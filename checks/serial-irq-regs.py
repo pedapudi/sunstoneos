@@ -25,12 +25,22 @@ GATE_RUNS = [['--image', '{elf:ret-serial}', '--output', '{output}']]
 UNIT = '/apps/os/serial.c'
 # The callbacks serial.c hands the UART driver (static functions, called through the driver's ops table).
 CALLBACKS = ('uart_read', 'uart_write', 'uart_now')
-# Calls through a pointer in the reached set. The UART driver reads and writes registers and the clock through its ops table
-# (a733_uart_*, service and the helpers inlined or static beside them), which serial.c fills with uart_read, uart_write and
-# uart_now: those callbacks are roots. Every other indirect call is in the scheduler's notification path (hook pointers the
-# disassembly cannot resolve); they are listed in the record as not followed, and the functions that make them are checked for
-# FP and SIMD use like the rest.
+# Calls through a pointer in the reached set, and where each one goes.
+# - The UART driver reads and writes registers and the clock through its ops table (a733_uart_*, service and the helpers
+#   beside them); serial.c fills the table with uart_read, uart_write and uart_now, which are roots.
+# - The scheduler's notification path (ss_control_*, consume, unlock, ss_owner_*, ss_deadline_expire, ss_notification_apply)
+#   calls through these tables, each filled once in kernel/scheduler/freertos.c: struct ss_control_ops (ssKernelInitialize: prepare, pause, apply,
+#   deferred, detach, adopt, drained, retired, dispatch), struct ss_owner_backend (ssKernelBackend: sgi, publish; barrier, wait
+#   and event are NULL and the owner code uses its architectural defaults), the registry retirement callback
+#   (ssKernelRetirement), the notification owner_wake (ssKernelNotificationWake), and the callbacks that
+#   ss_deadline_expire and ss_owner_drain receive from the scheduler loop (ssKernelExpired, ssKernelInspect). KERNEL_HOOKS names every function
+#   assigned there. They are roots, they must exist in the image (a renamed hook fails the check instead of dropping out of
+#   the walk), and their bodies are scanned like the rest. An indirect call from any other function fails.
 INDIRECT_DRIVER = ('a733_uart_', 'service', 'read_reg', 'write_reg', 'fifo_read', 'fifo_write', 'clock_ok')
+INDIRECT_KERNEL = ('ss_control_', 'ss_notification_apply', 'ss_owner_', 'ss_deadline_expire', 'consume', 'unlock')
+KERNEL_HOOKS = ('ssKernelControlPrepare', 'ssKernelControlPause', 'ssKernelApply', 'ssKernelControlDeferred', 'ssKernelDetach',
+                'ssKernelAdopt', 'ssKernelDrained', 'ssKernelRetired', 'ssKernelDispatch', 'ssKernelSGI', 'ssKernelPublishSGI',
+                'ssKernelRetirement', 'ssKernelNotificationWake', 'ssKernelExpired', 'ssKernelInspect')
 FP_REGISTER = re.compile(r'(?<![A-Za-z0-9_#.])[vqdsbh](?:[0-9]|[12][0-9]|3[01])(?![A-Za-z0-9_])')
 FP_MNEMONIC = re.compile(r'^(f[a-z0-9]+|ld[1-4]r?|st[1-4]|ins|dup|umov|smov|movi|mvni|cnt|addv|uaddlv|bsl|bit|bif|zip[12]|uzp[12]|trn[12]|ext|tbl|tbx|shl|ushr|sshr|xtn2?|aes[a-z0-9]*|sha[0-9a-z]+|pmull2?)$')
 FP_SYSREG = re.compile(r'\b(fpcr|fpsr|fpexc32_el2|cpacr_el1|cptr_el2|cptr_el3)\b')
@@ -83,7 +93,10 @@ def main():
         return starts[index] if index >= 0 else None
     roots = sorted(address for address, (name, _) in code.items() if name.startswith('os_serial_irq_'))
     assert roots, 'the image links no serial interrupt handler'
-    todo = list(roots) + [address for address, (name, _) in code.items() if name in CALLBACKS]
+    names_present = {name for name, _ in code.values()}
+    missing = [h for h in CALLBACKS + KERNEL_HOOKS if h not in names_present]
+    assert not missing, f'hook targets are not in the image (renamed or not linked): {missing}'
+    todo = list(roots) + [address for address, (name, _) in code.items() if name in CALLBACKS + KERNEL_HOOKS]
     reached, problems, indirect = set(), [], []
     while todo:
         start = todo.pop()
@@ -102,21 +115,22 @@ def main():
                 indirect.append((name, text))
             if uses_fp(mnemonic, operands):
                 problems.append(f'{name}: {text}')
-    # A blr is a call through a pointer: allowed only where serial.c or the stream engine calls the driver's register and
-    # clock callbacks (the driver reads its ops table), and the wake-up through the FreeRTOS notification.
     names = sorted({code[start][0] for start in reached})
-    hooks = [(f, t) for f, t in indirect if not f.startswith(INDIRECT_DRIVER)]
+    hooks = [(f, t) for f, t in indirect if f.startswith(INDIRECT_KERNEL)]
+    for function, text in indirect:
+        if not function.startswith(INDIRECT_DRIVER + INDIRECT_KERNEL):
+            problems.append(f'{function}: indirect call {text}')
     # The scan is not blind: the same predicate finds FP and SIMD instructions in functions the handlers do not reach.
     elsewhere = sorted({name for start, (name, body) in code.items() if start not in reached and
                         any(uses_fp(m, o) for m, o in body)})
     assert elsewhere, 'no function outside the handlers uses an FP or SIMD register: the scan would be vacuous'
     record = {'roots': [code[r][0] for r in roots], 'reached': len(reached), 'functions': names, 'problems': problems,
-              'indirect_calls': [f'{f}: {t}' for f, t in indirect], 'hooks_not_followed': sorted({f for f, _ in hooks}), 'fp_functions_not_reached': len(elsewhere)}
+              'indirect_calls': [f'{f}: {t}' for f, t in indirect], 'kernel_hook_callers': sorted({f for f, _ in hooks}), 'fp_functions_not_reached': len(elsewhere)}
     (a.output / 'serial-irq-regs.json').write_text(json.dumps(record, indent=1))
     if problems:
         raise SystemExit('FAIL serial handlers reach FP/SIMD or unexplained indirect calls:\n  ' + '\n  '.join(problems))
     print(f'PASS {len(roots)} serial interrupt handlers reach {len(reached)} functions; none uses a floating-point or vector '
-          f'register ({len(indirect) - len(hooks)} indirect calls through the driver callbacks, {len(hooks)} scheduler hook calls not followed; the scan finds FP or SIMD use in {len(elsewhere)} functions the handlers do not reach)')
+          f'register ({len(indirect) - len(hooks)} indirect calls through the driver callbacks, {len(hooks)} scheduler hook calls, whose targets are all roots; the scan finds FP or SIMD use in {len(elsewhere)} functions the handlers do not reach)')
 
 
 if __name__ == '__main__':
