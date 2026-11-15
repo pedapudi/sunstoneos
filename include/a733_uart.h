@@ -110,9 +110,9 @@ int a733_uart_exchange(struct a733_uart *, struct a733_uart_byte *, size_t,
 /* Arm/disarm THRE without transmitting. READY and exclusive task ownership
  * required; used to start an interrupt-driven transfer without FIFO polling. */
 int a733_uart_tx_irq(struct a733_uart *,unsigned enabled,uint64_t deadline);
-/* Arm or disarm the receive-data and character-timeout interrupts (IER bit 0) without moving a byte; the line-status
- * interrupt stays as configured. READY and exclusive ownership required, no DMA lease. A disarmed receiver lets the
- * RX FIFO fill and overrun, which a FIFO-depth measurement needs. */
+/* Arm or disarm the receive-side interrupts (data and character timeout, IER bit 0, and line status, bit 2) without moving
+ * a byte; modem status stays as configured. READY and exclusive ownership required, no DMA lease. A disarmed receiver lets
+ * the RX FIFO fill and overrun without an interrupt that nobody could clear, which a FIFO-depth measurement needs. */
 int a733_uart_rx_irq(struct a733_uart *,unsigned enabled,uint64_t deadline);
 /* Hold or release the transmitter (HALT bit 0, with the forced-configuration bit the BSP leaves set): data written
  * while held collects in the TX FIFO, which shows its depth. The register is read back. READY, no DMA lease. */
@@ -120,6 +120,9 @@ int a733_uart_hold_tx(struct a733_uart *,unsigned hold,uint64_t deadline);
 /* Empty both FIFOs: FCR with both reset bits, then the planned value, as configuration does. READY, no DMA lease. */
 int a733_uart_flush(struct a733_uart *,uint64_t deadline);
 /* TX and RX FIFO levels (TFL 0x80, RFL 0x84): 1 filled, -1 refused or faulted. Reads change no state. */
+/* Read LSR once, retain its error bits (overrun, parity, framing, break) in errors, and return the register in *lsr. A read
+ * clears those bits in the controller and leaves received bytes in the FIFO. READY, no DMA lease. */
+int a733_uart_line_status(struct a733_uart *,uint64_t deadline,uint32_t *lsr);
 int a733_uart_levels(struct a733_uart *,uint64_t deadline,unsigned *tx,unsigned *rx);
 /* Read-only receive FIFO level: 1 empty, 0 bytes remain, -1 refused or
  * faulted. Requires READY, FIFO enabled, exclusive task ownership and no DMA

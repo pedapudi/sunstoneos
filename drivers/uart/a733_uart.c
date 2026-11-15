@@ -254,9 +254,19 @@ int a733_uart_rx_irq(struct a733_uart *u,unsigned enabled,uint64_t deadline)
     if (u->state==A733_UART_FAULT) return u->state;
     if (u->state!=A733_UART_READY || u->dma_owned || u->dma_released) return -1;
     u->deadline=deadline;
-    uint32_t ier=(u->ier&~1u)|(enabled?1u:0u);
+    uint32_t ier=(u->ier&~5u)|(enabled?5u:0u);
     if (!write_reg(u,IER,ier)) return u->state;
     u->ier=ier;return u->state;
+}
+int a733_uart_line_status(struct a733_uart *u,uint64_t deadline,uint32_t *lsr)
+{
+    uint32_t v;
+    if (!u || !lsr || !deadline) return -1;
+    if (u->state==A733_UART_FAULT) return u->state;
+    if (u->state!=A733_UART_READY || u->dma_owned || u->dma_released) return -1;
+    u->deadline=deadline;
+    if (!read_reg(u,LSR,&v)) return u->state;
+    u->errors|=v&ERRORS;*lsr=v&255u;return u->state;
 }
 int a733_uart_hold_tx(struct a733_uart *u,unsigned hold,uint64_t deadline)
 {

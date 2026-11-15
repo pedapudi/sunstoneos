@@ -150,7 +150,7 @@ def load(path, supervised=False):
     """manifest.json -> normalized dict with integer fields."""
     raw = json.loads(Path(path).read_text())
     known = {'name', 'devices', 'cpu', 'regions', 'large_regions', 'audio', 'usb', 'deadlines', 'output_limit', 'host_ops', 'npu', 'gpu',
-             'i2c', 'rtc', 'abi'}
+             'i2c', 'serial', 'rtc', 'abi'}
     require(set(raw) <= known, '%s: unknown keys %s' % (path, sorted(set(raw) - known)))
     name = raw['name']
     require(isinstance(name, str) and re.fullmatch(r'[a-z][a-z0-9-]{0,14}', name) is not None,
@@ -229,6 +229,7 @@ def load(path, supervised=False):
             m['npu_graph_region_name'] = n['graph_region']
     m['gpu'] = load_gpu(name, raw.get('gpu'), required)
     m['i2c'] = load_i2c(name, raw.get('i2c', []))
+    m['serial'] = load_serial(name, raw.get('serial', []))
     require(raw.get('rtc', False) in (True, False), name + ': rtc is true or false')
     m['rtc'] = bool(raw.get('rtc', False))
     audio = raw.get('audio')
@@ -334,6 +335,37 @@ def load_i2c(name, items):
         rate = integer(item['max_rate_hz'], where + ' max_rate_hz', 1000, 400000)
         index, intid, symbol = I2C_BUSES[item['bus']]
         result.append({'bus': index, 'max_rate_hz': rate, 'intid': intid, 'symbol': symbol})
+    return result
+
+
+# The serial class (include/sunstone_serial.h): port names with the number in include/a733_uart_bus.h, the interrupt that each owns
+# (SPI number plus 32) and the FIFO depth in bytes (manual 18.10; checks/a733-uart.py compares this table with the driver's).
+# The console UART0 and the Bluetooth UART1 are not offered. Like the i2c section it is not part of the packed binary.
+SERIAL_PORTS = {'uart2': (2, 36, 256), 'uart3': (3, 37, 256), 'uart4': (4, 38, 256), 'uart5': (5, 39, 256),
+                'uart6': (6, 40, 256), 's_uart0': (7, 233, 64), 's_uart1': (8, 234, 64)}
+SERIAL_KEYS = {'port', 'normal', 'loopback', 'max_baud', 'rx_bytes', 'trace'}
+
+
+def load_serial(name, items):
+    """The serial section of manifest.json: a list of {port, normal, loopback, max_baud, rx_bytes, trace}."""
+    require(isinstance(items, list), name + ': serial is a list of {port, normal, loopback, max_baud, rx_bytes, trace}')
+    result, seen = [], set()
+    for i, item in enumerate(items):
+        where = '%s serial %d' % (name, i)
+        require(isinstance(item, dict) and {'port', 'max_baud'} <= set(item) <= SERIAL_KEYS,
+                where + ': keys are port, max_baud and, optionally, normal, loopback, rx_bytes and trace')
+        require(item['port'] in SERIAL_PORTS, where + ': port is one of %s' % ', '.join(sorted(SERIAL_PORTS)))
+        require(item['port'] not in seen, where + ': port declared twice')
+        seen.add(item['port'])
+        for flag in ('normal', 'loopback'):
+            require(item.get(flag, False) in (True, False), where + ': %s is true or false' % flag)
+        require(item.get('normal', False) or item.get('loopback', False), where + ': declare normal, loopback or both')
+        port, intid, fifo = SERIAL_PORTS[item['port']]
+        result.append({'port': port, 'name': item['port'], 'intid': intid, 'fifo': fifo, 'symbol': item['port'],
+                       'flags': (1 if item.get('normal', False) else 0) | (2 if item.get('loopback', False) else 0),
+                       'max_baud': integer(item['max_baud'], where + ' max_baud', 300, 4000000),
+                       'rx_bytes': integer(item.get('rx_bytes', 1024), where + ' rx_bytes', 1, 1 << 24),
+                       'trace': integer(item.get('trace', 0), where + ' trace', 0, 1 << 16)})
     return result
 
 
@@ -649,6 +681,23 @@ def ledger_entries(m):
     return len(m.get('large_regions', [])) + len(m.get('regions', [])) + 3 + owner_extents(m)
 
 
+def serial_tables(items):
+    """C lines for the serial declarations: one ring, trace and scratch array for each declared port."""
+    lines = []
+    for d in items:
+        n = d['port']
+        lines += ['static uint8_t ss_serial_rx_%d[%du];' % (n, d['rx_bytes']),
+                  'static uint8_t ss_serial_scratch_%d[%du];' % (n, 2 * d['fifo'])]
+        if d['trace']:
+            lines.append('static struct ss_serial_event ss_serial_trace_%d[%du];' % (n, d['trace']))
+    rows = ['{%du,%du,%du,%du,%du,ss_serial_rx_%d,%s,ss_serial_scratch_%d}' % (
+        d['port'], d['flags'], d['max_baud'], d['rx_bytes'], d['trace'], d['port'],
+        'ss_serial_trace_%d' % d['port'] if d['trace'] else '0', d['port']) for d in items]
+    lines += ['const struct os_serial_declaration ss_serial_declarations[%d] = {%s};' % (max(1, len(items)), ','.join(rows) or '{0}'),
+              'const unsigned ss_serial_declaration_count = %du;' % len(items)]
+    return lines
+
+
 def c_tables(m):
     noapp=m is None
     if noapp:
@@ -702,6 +751,8 @@ def c_tables(m):
              'const struct os_i2c_declaration ss_i2c_declarations[%d] = {%s};' % (
                  max(1, len(m.get('i2c', []))), ','.join('{%du,%du}' % (d['bus'], d['max_rate_hz']) for d in m.get('i2c', [])) or '{0,0}'),
              'const unsigned ss_i2c_declaration_count = %du;' % len(m.get('i2c', [])),
+             '/* The serial class declarations, with their ring, trace and handler storage (apps/os/serial.c). */',
+             ] + serial_tables(m.get('serial', [])) + [
              'const unsigned ss_rtc_declared = %du;' % (1 if m.get('rtc') else 0),
              '__attribute__((used,retain)) const struct os_application os_applications[] = {',
              '    OS_START_TABLE',
@@ -731,7 +782,7 @@ def c_tables(m):
              '#ifndef SUNSTONE_A733_HW_FACTS', '#ifdef SUNSTONE_A733_OS_DMA', '    {143,0,0xd8,os_dma0_irq},', '#else',
              '    {143,0,0xd8,os_audio_irq},', '#endif', '#endif',
              '#ifdef SUNSTONE_A733_OS_GPU', ('    {95,A733_SMP_APPLICATION_CORE,0xd8,os_gpu_queue_irq},' if m.get('cluster', 0) else '    {95,2,0xd8,os_gpu_queue_irq},'), '#endif',
-             ] + ['    {%d,0,0xd8,os_i2c_irq_%s},' % (d['intid'], d['symbol']) for d in m.get('i2c', [])] + (['    {228,0,0xd8,os_rtc_irq},'] if m.get('rtc') else []) + (
+             ] + ['    {%d,0,0xd8,os_i2c_irq_%s},' % (d['intid'], d['symbol']) for d in m.get('i2c', [])] + ['    {%d,0,0xd8,os_serial_irq_%s},' % (d['intid'], d['symbol']) for d in m.get('serial', [])] + (['    {228,0,0xd8,os_rtc_irq},'] if m.get('rtc') else []) + (
              # The G2D (GIC_SPI 51) and video decoder (ve@1c0e000, GIC_SPI 49) lines, for an application that declares
              # the device; each service enables its INTID in its own start entry (docs/designs/one-os-image.md).
              ['    {83,0,0xd8,os_g2d_irq},'] if declared & DEVICES['g2d'] else []) + (

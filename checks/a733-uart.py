@@ -16,7 +16,7 @@ a = p.parse_args()
 root = pathlib.Path(__file__).resolve().parents[1]
 a.output.mkdir(parents=True, exist_ok=False)
 inputs = ['include/a733_uart.h', 'drivers/uart/a733_uart.c', 'checks/a733-uart.c', 'checks/a733-uart.py',
-          'checks/uart-dma-core.c', 'include/a733_uart_platform_native.h']
+          'checks/uart-dma-core.c', 'include/a733_uart_platform_native.h', 'drivers/uart/a733_uart_bus.c', 'include/a733_uart_bus.h']
 manifest = {}
 for name in inputs:
     data = (root / name).read_bytes()
@@ -51,7 +51,7 @@ def run(cmd):
 compiler = shutil.which('clang-21')
 assert compiler
 exe = a.output / 'uart-model'
-log = run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g', '-Iinclude', inputs[1], inputs[2], '-o', str(exe)])
+log = run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g', '-Iinclude', inputs[1], inputs[2], inputs[6], '-o', str(exe)])
 log += run([str(exe)])
 log += run([str(exe), '--drain'])
 log += run([str(exe), '--capacity'])

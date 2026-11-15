@@ -253,3 +253,5 @@ changes and suspend/resume remain required.
 
 [core]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/uart/sunxi-uart-ng-core.c
 [header]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/uart/sunxi-uart-ng.h
+
+Applications reach the controllers through the [serial class](designs/serial-class.md), which carries the per-port table, the interrupt-driven stream engine and the loopback qualification run.

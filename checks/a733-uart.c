@@ -1,4 +1,5 @@
 #include "a733_uart.h"
+#include "a733_uart_bus.h"
 #include "register_latency.h"
 #include <assert.h>
 #include <stdio.h>
@@ -108,12 +109,27 @@ static void fcr_by_baud(void)
         assert(seen==3 && v[0]==cases[i].fcr && v[1]==(cases[i].fcr|6u) && v[2]==cases[i].fcr);
     }
 }
+/* The per-port table agrees with the planner (base, FIFO depth, DMA request) and with the platform binding's interrupt rule. */
+static void port_table(void)
+{
+    assert(a733_uart_port_data(A733_UART_PORT_COUNT)==0);
+    for (unsigned port=0;port<A733_UART_PORT_COUNT;++port) {
+        const struct a733_uart_port_data *d=a733_uart_port_data(port);
+        struct a733_uart_format f={port,8,2,0,0,24000000,115200,30000};
+        struct a733_uart_plan p;
+        assert(d && d->port==port && a733_uart_plan(&f,&p)==1);
+        assert(d->base==p.base && d->fifo_bytes==p.fifo_bytes && d->dma_request==a733_uart_dma_request(port));
+        assert(d->intid==(port<7 ? 34u+port : 233u+port-7) && d->gate && d->reset==d->gate<<16);
+        assert(d->bgr==(port<7 ? 0x02002e00u+4u*port : 0x0701018cu) && d->parent_register==(port<7 ? 0x02002538u : 0x07010010u));
+        assert((d->parent==A733_UART_PARENT_APB_UART)==(port<7));
+    }
+}
 /* The class service's controls: RX interrupt arm, transmit hold, FIFO flush and levels. */
 static void class_controls(void)
 {
     struct a733_uart u; struct model m;unsigned tx=9,rx=9;
     ready(&u,&m);
-    assert(u.ier==13u && a733_uart_rx_irq(&u,0,1000)==A733_UART_READY && u.ier==12u && m.regs[1]==12u);
+    assert(u.ier==13u && a733_uart_rx_irq(&u,0,1000)==A733_UART_READY && u.ier==8u && m.regs[1]==8u);
     assert(a733_uart_rx_irq(&u,1,1000)==A733_UART_READY && u.ier==13u && m.regs[1]==13u && a733_uart_rx_irq(&u,2,1000)==-1);
     assert(a733_uart_hold_tx(&u,1,1000)==A733_UART_READY && m.regs[0xa4/4]==3u);
     assert(a733_uart_hold_tx(&u,0,1000)==A733_UART_READY && m.regs[0xa4/4]==2u && a733_uart_hold_tx(&u,2,1000)==-1);
@@ -122,9 +138,12 @@ static void class_controls(void)
            m.trace_offset[before]==8 && m.trace_value[before]==0x87u && m.trace_offset[before+1]==8 && m.trace_value[before+1]==0x81u);
     m.regs[0x80/4]=7;m.regs[0x84/4]=300;
     assert(a733_uart_levels(&u,1000,&tx,&rx)==1 && tx==7 && rx==300 && a733_uart_levels(&u,1000,0,&rx)==-1);
+    uint32_t lsr=0;m.rx=0;m.lsr_error=2;
+    assert(a733_uart_line_status(&u,1000,&lsr)==A733_UART_READY && (lsr&2u) && (u.errors&2u) && !m.lsr_error &&
+           a733_uart_line_status(&u,1000,0)==-1);
     u.dma_owned=1; /* a DMA lease refuses every control */
     assert(a733_uart_rx_irq(&u,1,1000)==-1 && a733_uart_hold_tx(&u,1,1000)==-1 && a733_uart_flush(&u,1000)==-1 &&
-           a733_uart_levels(&u,1000,&tx,&rx)==-1);
+           a733_uart_levels(&u,1000,&tx,&rx)==-1 && a733_uart_line_status(&u,1000,&lsr)==-1);
 }
 /* Line modes: each case checks the MCR/RS485 control writes, the ninth-bit
  * data path and the refusals that leave hardware untouched. */
@@ -227,7 +246,7 @@ int main(int argc, char **argv)
         puts("UART drain waits for the shift register after FIFO empty.");
         return 0;
     }
-    plan_cases();fcr_by_baud();class_controls();ready(&u,&m);
+    plan_cases();fcr_by_baud();port_table();class_controls();ready(&u,&m);
     if (argc>1) {
         for(unsigned i=0;i<m.trace_count;++i) printf("%x %x\n",m.trace_offset[i],m.trace_value[i]);
         return 0;
