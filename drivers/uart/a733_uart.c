@@ -23,6 +23,7 @@
 #define RFL 0x84u
 #define HSK 0x88u        /* UART_HSK: 0xe5 selects DMA handshake mode. */
 #define DMA_REQ_EN 0x8cu /* bit0 RX, bit1 TX DMA request enable. */
+#define TFL 0x80u
 #define HALT 0xa4u
 #define HALT_DMA 0xc2u   /* HALT DMA_PTE_RX(7), PTE(6), CHCFG_AT_BUSY(1). */
 #define RS485_CTL 0xc0u  /* UART_485_CTL */
@@ -64,7 +65,7 @@ int a733_uart_plan(const struct a733_uart_format *f, struct a733_uart_plan *out)
     if (f->stop_half_bits != 2) p.lcr |= 4;
     if (f->parity) p.lcr |= 8u | (f->parity == 2 ? 16u : 0);
     p.mcr = f->auto_flow ? 0x22u : 0;
-    p.fcr = a733_uart_fcr(f->port);
+    p.fcr = a733_uart_fcr(f->baud);
     p.divisor = (uint32_t)div;
     p.actual_baud = f->clock_hz / (16u * p.divisor);
     *out = p;
@@ -246,6 +247,46 @@ int a733_uart_tx_irq(struct a733_uart *u,unsigned enabled,uint64_t deadline)
     uint32_t ier=(u->ier&~2u)|(enabled?2u:0u);
     if (!write_reg(u,IER,ier)) return u->state;
     u->ier=ier;return u->state;
+}
+int a733_uart_rx_irq(struct a733_uart *u,unsigned enabled,uint64_t deadline)
+{
+    if (!u || enabled>1 || !deadline) return -1;
+    if (u->state==A733_UART_FAULT) return u->state;
+    if (u->state!=A733_UART_READY || u->dma_owned || u->dma_released) return -1;
+    u->deadline=deadline;
+    uint32_t ier=(u->ier&~1u)|(enabled?1u:0u);
+    if (!write_reg(u,IER,ier)) return u->state;
+    u->ier=ier;return u->state;
+}
+int a733_uart_hold_tx(struct a733_uart *u,unsigned hold,uint64_t deadline)
+{
+    uint32_t v;
+    if (!u || hold>1 || !deadline) return -1;
+    if (u->state==A733_UART_FAULT) return u->state;
+    if (u->state!=A733_UART_READY || u->dma_owned || u->dma_released) return -1;
+    u->deadline=deadline;
+    if (!write_reg(u,HALT,hold?3u:2u) || !read_reg(u,HALT,&v)) return u->state;
+    if ((v&3u)!=(hold?3u:2u)) fault(u);
+    return u->state;
+}
+int a733_uart_flush(struct a733_uart *u,uint64_t deadline)
+{
+    if (!u || !deadline) return -1;
+    if (u->state==A733_UART_FAULT) return u->state;
+    if (u->state!=A733_UART_READY || u->dma_owned || u->dma_released) return -1;
+    u->deadline=deadline;
+    if (!write_reg(u,FCR,u->plan.fcr|6u) || !write_reg(u,FCR,u->plan.fcr)) return u->state;
+    return u->state;
+}
+int a733_uart_levels(struct a733_uart *u,uint64_t deadline,unsigned *tx,unsigned *rx)
+{
+    uint32_t t,r;
+    if (!u || !deadline || !tx || !rx) return -1;
+    if (u->state==A733_UART_FAULT) return -1;
+    if (u->state!=A733_UART_READY || u->dma_owned || u->dma_released) return -1;
+    u->deadline=deadline;
+    if (!read_reg(u,TFL,&t) || !read_reg(u,RFL,&r)) return -1;
+    *tx=t&0x1ffu;*rx=r&0x1ffu;return 1;
 }
 int a733_uart_rx_empty(struct a733_uart *u,uint64_t deadline)
 {

@@ -63,6 +63,12 @@ log += run([str(dma_exe)])
 trace = run([str(exe), '--trace'])
 rxtrg = re.search(r'if \(baud <= 9600\)\s*uart_port->reg\.fcr = SUNXI_UART_FCR_RXTRG_1CH[^;]*;\s*else\s*uart_port->reg\.fcr = SUNXI_UART_FCR_RXTRG_1_2\b', core.decode())
 assert rxtrg and int(re.search(r'#define SUNXI_UART_FCR_RXTRG_1_2\s+\((\d+) << 6\)', header)[1]) << 6 == 0x80
+# Our trigger follows it by baud on every port: RXTRG half full (0x80) above 9600 baud, one character at or below it, TXTRG 0
+# (the BSP's TXTRG acts only in PTIME mode, which the board configuration leaves off).
+ours = (root / inputs[0]).read_text()
+assert 'CONFIG_SW_UART_PTIME_MODE' in core.decode() and 'PTIME' not in (pathlib.Path.home() / '.cache/sunstoneos/sources/board-kernel-config/linux-sun60iw2-current-a733.config.a95129bf').read_text()
+assert re.search(r'a733_uart_fcr\(unsigned baud\)\s*\{ return baud > 9600u \? A733_UART_FCR_HALF : A733_UART_FCR_ONE; \}', ours)
+assert '#define A733_UART_FCR_HALF 0x81u' in ours and '#define A733_UART_FCR_ONE 0x01u' in ours
 expected = [(4,0),(8,0x81),(0xa4,3),(0xc,0x83),(0,1),(4,0),(0xa4,7),
             (0xc,3),(0xa4,2),(8,0x87),(8,0x81),(0x10,0x22),(4,13)]
 assert [tuple(int(v,16) for v in line.split()) for line in trace.splitlines()] == expected

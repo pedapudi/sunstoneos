@@ -17,13 +17,15 @@ struct a733_uart_plan {
     unsigned fifo_bytes;
     uint32_t fcr; /* FIFO enable and RX trigger, without the reset bits. */
 };
-/* Fixed RX FIFO trigger. The 256-byte FIFOs of UART1..6 trigger at half full,
- * as the Linux BSP does above 9600 baud, so automatic RTS does not throttle
- * the peer after every character and IRQ mode gets one RX interrupt per burst
- * (a receive timeout, IIR cause 12, ends a shorter burst). The 64-byte FIFOs of
- * UART0 and S_UART0..1 keep the one-character trigger. */
-static inline uint32_t a733_uart_fcr(unsigned port)
-{ return port && port < 7 ? 0x81u : 1u; }
+/* RX FIFO trigger by baud, on every port, as the Linux BSP chooses it (sunxi_uart_set_termios in
+ * sunxi-uart-ng-core.c): above 9600 baud the trigger is half full, so automatic RTS does not throttle the peer after every
+ * character and IRQ mode gets one RX interrupt per burst (a receive timeout, IIR cause 12, ends a shorter burst); at 9600
+ * or below it is one character. The BSP also sets the TX trigger to half full; that field acts only in PTIME mode, which
+ * the board configuration does not enable, so it stays 0 here. Half full is 128 bytes on a 256-byte FIFO and 32 on a 64-byte one. */
+#define A733_UART_FCR_ONE 0x01u
+#define A733_UART_FCR_HALF 0x81u
+static inline uint32_t a733_uart_fcr(unsigned baud)
+{ return baud > 9600u ? A733_UART_FCR_HALF : A733_UART_FCR_ONE; }
 int a733_uart_plan(const struct a733_uart_format *, struct a733_uart_plan *);
 /* DMA0 request line shared by RX and TX (manual table 13-2): UART0..6 use
  * 14..20 and S_UART0..1 use 50..51. Returns 0 for an invalid port. */
@@ -108,6 +110,17 @@ int a733_uart_exchange(struct a733_uart *, struct a733_uart_byte *, size_t,
 /* Arm/disarm THRE without transmitting. READY and exclusive task ownership
  * required; used to start an interrupt-driven transfer without FIFO polling. */
 int a733_uart_tx_irq(struct a733_uart *,unsigned enabled,uint64_t deadline);
+/* Arm or disarm the receive-data and character-timeout interrupts (IER bit 0) without moving a byte; the line-status
+ * interrupt stays as configured. READY and exclusive ownership required, no DMA lease. A disarmed receiver lets the
+ * RX FIFO fill and overrun, which a FIFO-depth measurement needs. */
+int a733_uart_rx_irq(struct a733_uart *,unsigned enabled,uint64_t deadline);
+/* Hold or release the transmitter (HALT bit 0, with the forced-configuration bit the BSP leaves set): data written
+ * while held collects in the TX FIFO, which shows its depth. The register is read back. READY, no DMA lease. */
+int a733_uart_hold_tx(struct a733_uart *,unsigned hold,uint64_t deadline);
+/* Empty both FIFOs: FCR with both reset bits, then the planned value, as configuration does. READY, no DMA lease. */
+int a733_uart_flush(struct a733_uart *,uint64_t deadline);
+/* TX and RX FIFO levels (TFL 0x80, RFL 0x84): 1 filled, -1 refused or faulted. Reads change no state. */
+int a733_uart_levels(struct a733_uart *,uint64_t deadline,unsigned *tx,unsigned *rx);
 /* Read-only receive FIFO level: 1 empty, 0 bytes remain, -1 refused or
  * faulted. Requires READY, FIFO enabled, exclusive task ownership and no DMA
  * lease. Detects short bursts while preserving IIR, BUSY, LSR and RBR. */

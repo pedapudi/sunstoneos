@@ -62,17 +62,17 @@ static int write32(void *cookie,uintptr_t a,uint32_t v)
     if (!access_allowed(n,a,1)) return 0;
     uintptr_t base=n->port<7 ? UINT32_C(0x02500000)+n->port*0x1000u : UINT32_C(0x07080000)+(n->port-7)*0x1000u;
     if (a>=base && a<=base+0xc0) {
-        /* FCR accepts only the port's planned trigger, with or without the
+        /* FCR accepts only the planned trigger of either baud class, with or without the
          * FIFO reset bits, and the DMA mode value. MCR accepts the planned
          * flow control alone or with loopback, IrDA SIR and RS-485 9-bit.
          * Offset 0 takes a ninth (RS-485 address) bit only as THR: after the
          * last MCR write selected RS-485 and while the last LCR write left
          * DLAB clear, so DLL never takes it. */
-        uint32_t fcr=a733_uart_fcr(n->port);
+        const uint32_t fcr_one=A733_UART_FCR_ONE,fcr_half=A733_UART_FCR_HALF;
         uint32_t mcr=v&~0x10u;
         unsigned ninth=a==base && n->mcr==0xa2 && !(n->lcr&0x80);
         if (v>(ninth ? 0x1ffu : 255u) || (a==base+0xa4 && (v&~7u) && v!=0xc2) ||
-            (a==base+8 && v!=fcr && v!=(fcr|6u) && v!=9) ||
+            (a==base+8 && v!=fcr_one && v!=(fcr_one|6u) && v!=fcr_half && v!=(fcr_half|6u) && v!=9) ||
             (a==base+0x10 && mcr!=0 && mcr!=0x22 && v!=0x40 && v!=0xa2) ||
             (a==base+0x88 && v!=0xe5) || (a==base+0x8c && v!=0 && v!=3) ||
             (a==base+0xc0 && v!=0 && v!=0x18)) return 0;
