@@ -86,7 +86,9 @@ def decode(payload):
         values['frame_ticks'] = frame
         values['measured'] = _measured(values, frame)
         records.append(values)
-    return {'records': records, 'count': count, 'expected': expected_count, 'failed': failed}
+    decoded = {'records': records, 'count': count, 'expected': expected_count, 'failed': failed}
+    decoded['summary'] = '\n'.join(summary(decoded))
+    return decoded
 
 
 def _measured(r, frame):
