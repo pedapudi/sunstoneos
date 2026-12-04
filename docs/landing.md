@@ -1,7 +1,8 @@
 # Landing a branch
 
-`tools/land.py` lands a worker branch on `bringup` without the coordinator. It
-merges `bringup` into the branch, runs the checks that the change earns,
+The coordinator uses `tools/land.py` to land a worker branch on `bringup`.
+Workers commit in their own worktrees and hand off the branch without pushing.
+The tool merges `bringup` into the branch, runs the checks that the change earns,
 fast-forwards `bringup` and pushes it. The checks scale with risk: a change to
 `docs/` runs three quick checks and no gate, and any other change runs the gate at landing, reusing
 a passing gate when one exists (below). Add `--full-gate` to request the full

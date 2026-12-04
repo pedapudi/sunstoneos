@@ -8,10 +8,10 @@ description: Diagnose or change A733 secondary CPU startup, GIC-600 initializati
 Multicore diagnosis, implementation and review may be delegated; only the
 coordinator runs board tests, following the
 [board operations skill](../sunstone-a733-board/SKILL.md).
-Use [current startup evidence](../../../docs/a733-smp-supervised.md) to establish
+Use [current CPU status](../../../docs/status/cpu.md) and its evidence to establish
 what has run; a successful instruction model is not a physical checkpoint.
 Read the [Arm/Linux comparison](../../../docs/a733-multicore-reference-audit.md)
-before changing the unobserved interrupt-initialization interval. Linux delegates
+before changing CPU power, publication or interrupt initialization. Linux delegates
 CPU power-on to PSCI firmware; its kernel driver alone is not the direct EL3
 startup contract. Distinguish required ordering from permitted reference choices.
 
@@ -32,7 +32,7 @@ Read only the layer implicated by the observation:
 | Identity, revision controls and publication | `platform/a733/cpu_coherence.c`, `docs/cpu-coherence.md` |
 | Local interrupt initialization | `platform/a733/cpu_continue.c`, `docs/cpu-continue.md` |
 | Cached EL3/EL1 transition and barriers | `platform/a733-smp-cached/continue.c`, `continue.S` and `docs/a733-smp-cached.md` |
-| Returning diagnostic and copied reports | `boot/a733/native-startup-probe.S`, `tools/run-native-startup-probe.py`, `checks/native-startup-probe.py` |
+| Returning diagnostics, progress and copied reports | `tools/board.py`, `tools/board_probe.py`, `include/sunstone_crumb.h`, `docs/board-probe-contract.md` |
 
 A power-state observation does not prove entry. ARRIVED does not prove RELEASED,
 and RELEASED does not prove interrupt readiness, cache coherence or scheduling.

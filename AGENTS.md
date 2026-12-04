@@ -88,7 +88,8 @@ changed branches ([docs/validation.md](docs/validation.md)). Do not run the
 affected gate after each commit: the gate runs once, at landing, and the landing
 reuses a passing gate ([docs/landing.md](docs/landing.md#the-gate-runs-once)). You
 may run it once before you ask for a landing. A commit, rebase or handoff does not
-invalidate test evidence. Driver and fixture authors follow
+invalidate test evidence. A full suite requires an explicit milestone or
+shared-dependency reason; `tools/land.py --full-gate` opts in to it. Driver and fixture authors follow
 [completion and timing validation](docs/driver-validation.md).
 
 ## Documents and evidence
@@ -110,6 +111,13 @@ in a design or status document.
   evidence directories. Assign file ownership first; two streams never edit the
   same file. Size the number of streams by independent file ownership and the
   coordinator's integration capacity, not to raise the worker count.
+- Each assignment names a usable device outcome, the fixed baseline image and
+  input, the unresolved question, owned files and the complete deliverable.
+  Agree on shared interfaces before parallel implementation. Keep a candidate
+  fixed while diagnosing a physical failure; change one variable per run.
+- Before freezing a package, exercise its complete nominal host flow. Report
+  implemented, software-tested and physically working scope explicitly; counts
+  of checks, commits or staged images are not device capability milestones.
 - Give implementation to one agent and review to another, each with concise
   task-specific context.
 - Before assigning a missing function, confirm in the current code that it is
@@ -165,6 +173,9 @@ in a design or status document.
 - Stop device communication at the first transport failure or disappearance.
   Do not retry a failed run automatically, loop resets or reconnections, or
   release a live run's lock because an observation timeout elapsed.
+- For explicit host cancellation or shutdown, use `tools/board.py stop PORT
+  --reason TEXT`. It retires verified host workers while preserving pause and
+  quarantine; it does not establish hardware recovery.
 - A cached USB ROM descriptor does not prove ROM execution. Respect the
   failed-instance record that `tools/usb-access.py` enforces.
 - Request a reconnect once, at the top of [docs/handoff.md](docs/handoff.md),
@@ -188,6 +199,8 @@ in a design or status document.
 - Never use `rm`. Move discarded files into
   `~/.cache/sunstoneos/trash/<descriptive-name>/`, or delete generated files
   with `tools/clean-generated.py`.
+  Its `worktrees` mode reports merged, clean, unused checkouts by default;
+  `--apply` removes only eligible worktrees through Git and keeps their branches.
 - Work on your own branch and preserve other workers' changes. Never pipe
   `git merge`; before committing, check for unmerged paths and conflict markers.
   Never use bare `git stash`; set work aside in a temporary commit.

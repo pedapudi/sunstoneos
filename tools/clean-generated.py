@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Delete generated SunstoneOS files that nothing references, within fixed roots.
 
-Deletes only under the build cache, the trash directory and session scratch
-directories. Refuses evidence, sources, host toolchains, checkpoints, inputs,
+Generated-file modes delete only under the build cache, trash and session scratch
+directories. Worktree mode uses Git to remove clean, merged, unused checkouts
+under ~/git/sunstoneos-worktrees and preserves every branch. Refuses evidence,
+sources, host toolchains, checkpoints, inputs,
 queue databases and tokens, and any build directory that an evidence record or
 board-queue entry names, because runners verify those files by hash.
 
@@ -11,8 +13,9 @@ board-queue entry names, because runners verify those files by hash.
   clean-generated.py stale-builds DAYS         # unreferenced builds untouched for DAYS
   clean-generated.py path PATH [PATH...]       # files or directories under an allowed root
   clean-generated.py slim-gates                # build products of the passing steps of gate directories (slim_gate)
-Refuses anything changed within the last 6 hours unless --recent is given, so a
-name pattern cannot remove a directory that a running agent is using.
+  clean-generated.py worktrees [NAME...]       # merged, clean, unused checkouts; branches are kept
+Refuses anything changed within the last 6 hours; --recent overrides this only
+for generated-file modes. Worktree cleanup always protects recent work.
 Add --apply to delete; without it the tool only reports what it would delete."""
 import argparse
 import json
@@ -20,12 +23,14 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
 CACHE = Path.home() / ".cache/sunstoneos"
+ROOT = Path(__file__).resolve().parents[1]
 BUILD, TRASH, EVIDENCE = CACHE / "build", CACHE / "trash", CACHE / "evidence"
 # Agent session scratch directories: claude-UID under the system temporary directory.
 ALLOWED = [BUILD, TRASH, Path(tempfile.gettempdir()) / ("claude-%d" % os.getuid())]
@@ -36,6 +41,183 @@ PINNED_BUILDS = {"sunxi-a733", "a733-ddr", "qemu-virt"}
 RECENT_HOURS = 6
 RECENT_OK = False
 REFERENCE = re.compile(r"\.cache/sunstoneos/build/([^/\"'\s]+)")
+
+
+def worktree_git(repository, *arguments):
+    return subprocess.run(['git', '-C', str(repository), *map(str, arguments)],
+                          env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0'},
+                          capture_output=True, text=True, check=True).stdout
+
+
+def worktree_users(root):
+    """Visible same-user cwd, arguments and open files beneath the worktree root."""
+    users = {}
+    def remember(value, pid):
+        try:
+            relative = Path(value.removesuffix(' (deleted)')).relative_to(root)
+        except ValueError:
+            return
+        if relative.parts:
+            users.setdefault(relative.parts[0], set()).add(pid)
+    for proc in Path('/proc').iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            if proc.stat().st_uid != os.getuid():
+                continue
+            remember(os.readlink(proc / 'cwd'), int(proc.name))
+            # An explicit cleanup argument can name a target without using it.
+            # The caller's actual cwd still needs protection.
+            if int(proc.name) in (os.getpid(), os.getppid()):
+                continue
+            for argument in (proc / 'cmdline').read_bytes().split(b'\0'):
+                remember(argument.decode(errors='replace'), int(proc.name))
+            for fd in (proc / 'fd').iterdir():
+                try:
+                    remember(os.readlink(fd), int(proc.name))
+                except OSError:
+                    pass
+        except OSError:
+            continue
+    return users
+
+
+def worktree_references(repository, root):
+    """Protect source paths cited by project evidence or unfinished queue jobs."""
+    references = {}
+    def visit(value, source):
+        if isinstance(value, dict):
+            for item in value.values():
+                visit(item, source)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item, source)
+        elif isinstance(value, str) and value.startswith('/'):
+            try:
+                relative = Path(value).relative_to(root)
+            except ValueError:
+                return
+            if relative.parts:
+                references.setdefault(relative.parts[0], set()).add(source)
+    evidence = Path(repository) / 'docs/evidence'
+    for path in sorted(evidence.rglob('*')) if evidence.exists() else []:
+        if path.suffix not in ('.json', '.jsonl') or not path.is_file():
+            continue
+        if path.suffix == '.jsonl':
+            values = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        else:
+            values = [json.loads(path.read_text())]
+        for value in values:
+            visit(value, str(path))
+    queue = CACHE / 'board-queue/state.json'
+    if queue.exists():
+        for job in json.loads(queue.read_text()).get('jobs', []):
+            if job.get('state') != 'done':
+                visit(job, 'unfinished queue entry ' + str(job.get('id')))
+    return references
+
+
+def worktree_dirty(path):
+    flags = worktree_git(path, 'ls-files', '-v', '-z')
+    if any(entry[0].islower() or entry[0] == 'S' for entry in flags.split('\0') if entry):
+        return 'index flags can hide local changes'
+    if worktree_git(path, 'status', '--porcelain=v1', '--untracked-files=all', '-z'):
+        return 'modified or untracked files'
+    ignored = worktree_git(path, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z')
+    if any('__pycache__' not in Path(name).parts or Path(name).suffix not in ('.pyc', '.pyo')
+           for name in ignored.split('\0') if name):
+        return 'ignored files other than Python bytecode'
+    return None
+
+
+def worktree_plan(repository=ROOT, root=None, base='bringup'):
+    root = Path(root or Path.home() / 'git/sunstoneos-worktrees').resolve()
+    raw = worktree_git(repository, 'worktree', 'list', '--porcelain')
+    records = [dict((line.split(' ', 1) + [''])[:2] for line in block.splitlines())
+               for block in raw.strip().split('\n\n')]
+    target = worktree_git(repository, 'rev-parse', '--verify', base + '^{commit}').strip()
+    users, references = worktree_users(root), worktree_references(repository, root)
+    result = []
+    for record in records:
+        if 'bare' in record:
+            continue
+        path = Path(record['worktree'])
+        reasons = []
+        if path.parent != root or path.is_symlink():
+            reasons.append('outside the fixed worktree root')
+        if path == Path(repository).resolve() or record.get('branch') in ('refs/heads/bringup', 'refs/heads/main'):
+            reasons.append('principal or current worktree')
+        if 'locked' in record or 'prunable' in record:
+            reasons.append('locked or stale registration')
+        row = {'path': str(path), 'head': record.get('HEAD'), 'branch': record.get('branch'),
+               'reasons': reasons, 'bytes': 0}
+        if reasons or not path.is_dir():
+            if not path.is_dir():
+                reasons.append('missing directory')
+            result.append(row)
+            continue
+        dirty = worktree_dirty(path)
+        if dirty:
+            reasons.append(dirty)
+        if subprocess.run(['git', '-C', str(repository), 'merge-base', '--is-ancestor', record['HEAD'], target],
+                          capture_output=True).returncode:
+            reasons.append('commit is not merged into ' + base)
+        if path.name in users:
+            reasons.append('used by visible processes ' + ','.join(map(str, sorted(users[path.name]))))
+        if path.name in references:
+            reasons.append('referenced by ' + '; '.join(sorted(references[path.name])))
+        if not RECENT_OK and time.time() - newest(path) < RECENT_HOURS * 3600:
+            reasons.append('changed within the last six hours')
+        if not reasons:
+            row['bytes'] = sum(p.lstat().st_blocks * 512 for p in path.rglob('*') if p.is_file() and not p.is_symlink())
+        result.append(row)
+    return {'base': target, 'worktree_root': str(root), 'worktrees': result}
+
+
+def clean_worktrees(repository=ROOT, root=None, names=(), apply=False, report=None):
+    plan = worktree_plan(repository, root)
+    if report and Path(report).resolve().is_relative_to(Path(plan['worktree_root'])):
+        raise SystemExit('The cleanup report must be outside the worktree root')
+    chosen = set(names)
+    rows = [r for r in plan['worktrees'] if not chosen or r['path'] in chosen or Path(r['path']).name in chosen]
+    matched = {n for n in chosen if any(n in (r['path'], Path(r['path']).name) for r in rows)}
+    if chosen - matched:
+        raise SystemExit('Unknown worktree: ' + ', '.join(sorted(chosen - matched)))
+    removed = []
+    for row in rows:
+        if row['reasons'] or not apply:
+            continue
+        # Recheck just before Git removes it. Git's own dirty/locked checks also
+        # remain active: never pass --force, and never delete the branch.
+        path = Path(row['path'])
+        users = worktree_users(Path(plan['worktree_root']))
+        references = worktree_references(repository, Path(plan['worktree_root']))
+        dirty = worktree_dirty(path)
+        if path.is_symlink() or path.parent != Path(plan['worktree_root']):
+            row['reasons'] = ['worktree path changed during cleanup']
+            continue
+        if dirty or path.name in users or worktree_git(path, 'rev-parse', 'HEAD').strip() != row['head']:
+            row['reasons'] = [dirty or ('process started during inspection' if path.name in users else 'HEAD changed during cleanup')]
+            continue
+        if path.name in references:
+            row['reasons'] = ['reference added during inspection']
+            continue
+        if not RECENT_OK and time.time() - newest(path) < RECENT_HOURS * 3600:
+            row['reasons'] = ['worktree changed during inspection']
+            continue
+        worktree_git(repository, 'worktree', 'remove', '--', row['path'])
+        removed.append(row['path'])
+    plan['removed'] = removed
+    eligible = [r for r in rows if not r['reasons']]
+    if report:
+        Path(report).parent.mkdir(parents=True, exist_ok=True)
+        Path(report).write_text(json.dumps(plan, indent=2) + '\n')
+    print('%s %d merged, clean, inactive worktrees (%0.2f GiB); %d protected.' % (
+        'Removed' if apply else 'Would remove', len(removed) if apply else len(eligible),
+        sum(r['bytes'] for r in eligible) / 2**30, len(rows) - len(eligible)))
+    for row in sorted(eligible, key=lambda r: r['bytes'], reverse=True)[:10]:
+        print('  %s (%0.1f MiB)' % (row['path'], row['bytes'] / 2**20))
+    return plan
 
 
 DECLARED = (re.compile(r"""(?<![\w.-])build/([A-Za-z0-9][\w.-]*)"""), re.compile(r"""['"]build['"]\s*/\s*['"]([A-Za-z0-9][\w.-]*)['"]"""))
@@ -322,13 +504,19 @@ def slim_after_gate(output, label, verdicts, passed):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", choices=("trash", "build", "stale-builds", "path", "slim-gates"))
+    parser.add_argument("mode", choices=("trash", "build", "stale-builds", "path", "slim-gates", "worktrees"))
     parser.add_argument("items", nargs="*")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--recent", action="store_true", help="allow paths changed within the last 6 hours")
+    parser.add_argument("--report", type=Path, help="write the worktree cleanup inventory as JSON")
     args = parser.parse_args()
     global RECENT_OK
     RECENT_OK = args.recent
+    if args.mode == 'worktrees':
+        clean_worktrees(names=args.items, apply=args.apply, report=args.report)
+        return
+    if args.report:
+        parser.error('--report is only supported for worktrees')
     references = referenced_builds()
     if args.mode == "slim-gates":
         gates = [g for g in sorted(BUILD.glob("gate-*")) if g.is_dir() and (g / "summary.txt").is_file()]

@@ -66,6 +66,7 @@ RETIRED_INDEX = 'checks/index.json'
 # positional parameter's name (output_arguments() puts the directory alone on the command).
 HOST_ONLY = {
     'board-runner.py': '--out',           # fake FEL and board under the output directory
+    'clean-worktrees.py': '--output',     # fake Git trees, evidence and queues under the output directory
     'usb-disconnect.py': '--output',      # sysfs metadata fixtures; no device is opened
     'usb-access-discover.py': '--output', # fixture sysfs tree; no device is opened
     'board-npu-on-admission.py': '--out',        # offline admission with a model of the runner
@@ -247,7 +248,9 @@ def entry(path, documents):
     if path.name in HOST_ONLY:
         areas, usb = set(), False
     areas = sorted(areas)
-    uses_argv = 'sys.argv[' in text
+    uses_argv = any(isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute)
+                    and isinstance(node.value.value, ast.Name) and node.value.value.id == 'sys'
+                    and node.value.attr == 'argv' for node in ast.walk(tree))
     is_library = library(tree, text)
     pure = (not is_library and not usb and not uses_argv and not set(areas) - NEUTRAL_AREAS
             and set(required) <= {HOST_ONLY.get(path.name, '--output')} and path.name not in NOT_PURE and path.name not in REQUALIFICATION)

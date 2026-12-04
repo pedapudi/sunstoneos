@@ -3,108 +3,87 @@ name: sunstone-a733-board
 description: Prepare and coordinate SunstoneOS physical tests on Orange Pi Zero 3W A733 boards, including FEL access, RAM-only boot, per-board evidence and failure recovery. Use for board operations or offline preparation of a board-test proposal.
 ---
 
-# Operate the selected A733 board with recoverable ownership
+# Run one observable A733 experiment through the current queue
 
-Use this repository's [working rules](../../../AGENTS.md) and current
-[handoff](../../../docs/handoff.md). This board is the A733-based Zero 3W;
-H618/H616 Zero 3 instructions are not interchangeable. RAM capacity, fitted
-components and attached peripherals require evidence for the particular board.
+Read [AGENTS.md](../../../AGENTS.md), the affected
+[subsystem status](../../../docs/handoff.md) and the
+[board runner](../../../docs/board-runner.md). This is the A733-based Zero 3W;
+H618/H616 Zero 3 procedures are not interchangeable. Board population, memory
+capacity and attached peripherals require evidence for the selected board.
 
-## Bind access to a physical port
+## Use the maintained build and submission path
 
-Only the primary coordinator operates hardware. Workers prepare artifacts and
-procedures offline. Use the [board queue](../../../docs/board-test-queue.md) for
-the current port, queue and token assignments. Token contents stay private.
+Use `tools/configure.py`, the configured build target, `tools/session.py build`
+and `tools/board.py submit --wait`. The session builder derives records from the
+image; the queue freezes required inputs and runs preflight before admission.
+Add a missing option to these tools rather than creating another configure,
+packaging or submission script. Use the configured host virtualenv.
 
-Set `SUNSTONE_USB_PORT` for each runner process. Use
-[`tools/usb-access.py`](../../../tools/usb-access.py) to discover that port,
-check its identity and session access, and acquire its existing `board_lock()`.
-The lock is per physical A733 port and survives USB re-enumeration. It does not
-reserve unrelated mimus boards. Queue ownership and the port lock serve different
-purposes; acquire both for a queued physical test.
+Workers prepare and submit images without opening USB. The coordinator owns
+physical runs. `board.py` holds the selected port lock and rechecks its identity
+through device operations. Different ports have independent queues and locks;
+unrelated application boards are outside this ownership.
 
-USB node numbers change. Bind a proposal to the observed instance and check it
-again under the lock. A visible FEL descriptor does not prove that ROM commands
-work after a failed launch. Respect the helper's failed-instance records.
+State the device operation, known baseline image and input, one changed variable,
+source-backed prediction and expected result. Supply the reference required by
+`submit`; keep hardware sequences in the component's maintained documentation.
+The [reference index](../../../docs/reference-index.md) routes to cached sources.
+A passing host check or a new diagnostic profile is not physical qualification.
 
-## Establish the prerequisites the next operation actually uses
+## Let the runner own preparation and recovery
 
-Follow [boot evidence](../../../docs/boot.md) and the existing runner for the
-chosen operation. Preserve the existing contents of both microSD cards; write only as [the goal](../../../docs/goal.md) section 4 permits. Inspect the command before running
-it; a tool's filename is not proof that it only touches RAM.
+The current runner resets into fresh FEL and initializes DRAM for each run.
+Do not build manual warm-return chains or issue separate preparation commands
+around it. Default development mode retires its private DRAM without promising
+old contents. Use `--preserve-dram` only for the preservation claims and
+predecessors described in the runner documentation.
 
-Read-only MMIO can still stall the processor if the target block is inaccessible.
-Establish the required power, clock and reset state before reading its registers.
-An exception handler or host timeout cannot guarantee recovery from a stalled bus
-access. Use documented always-accessible status registers for initial discovery.
-Check register read semantics too: a read can acknowledge or clear device state.
-During FEL communication, ROM owns the USB controller; inspecting its endpoint
-or interrupt registers can disrupt the transport used to collect the result.
-Prefer accessible clock/reset status for initial USB discovery.
+Returning images use host-armed WDT0 and
+[RTC breadcrumbs](../../../include/sunstone_crumb.h). Read progress with
+`tools/a733-crumbs.py` through the runner's result. Native probes follow the
+[probe contract](../../../docs/board-probe-contract.md); `board.py check` checks
+an image offline. A failed run must identify the last observed stage rather than
+only report a timeout. Watchdog reset and normal software return are distinct
+results; neither by itself establishes device retirement.
 
-- After a cold reconnect, establish protocol identity and DDR initialization
-  before native DRAM execution. DDR training and two page comparisons do not
-  qualify complete capacity, stability or DMA reachability.
-- After a demonstrated warm ROM return, reuse valid DDR evidence through that
-  recorded continuity. Refresh the current launcher state required by its
-  admission checks. Warm ROM may change cache and stack state; do not treat it
-  as the original cold session or rerun DDR training without a reason.
-- After native execution returns to a new ROM instance, its live SRAM belongs
-  to that ROM. Do not restore saved bytes over its current stack or scratch area.
-  Follow the runner's separate SRAM and DRAM restoration rules.
-- A second board needs its own identity, initialization and physical evidence.
-  Common immutable code and software checks may be reused. Electrical state,
-  ownership, power history and memory reservations do not transfer between boards.
+A visible FEL descriptor does not prove ROM commands work. Respect the
+failed-instance records in `tools/usb-access.py`, current permissions and the
+queue's paused state. Live node numbers belong in results, not reusable skills.
+Preserve both microSD cards under [goal section 4](../../../docs/goal.md).
+Neither current board has populated eMMC or UFS.
 
-Keep source-backed expectations, physical observations and assumptions distinct.
-An admission record describes established authority; setting its booleans cannot
-create that authority. Conversely, watchdog expiry and full multicore operation
-are not blanket prerequisites: inspect the selected image's actual dependencies.
+## Protect the transport and accessible register boundaries
 
-Trace the image's reset destination before imposing boot-input requirements.
-The reviewed normal return through RVBAR `0x20` and `RMR_EL3 = 2` enters FEL
-directly; it bypasses the full-reset boot-input sampler. A low input at
-`0x03000024` is therefore not a prerequisite for that return. Verify the actual
-image and pinned ROM instructions, following the
-[finite GPU return proof](../../../apps/gpu-finite/HOST.md).
-`sunxi-fel readl` writes and executes a helper at `0x71000`; protect that scratch
-before using it for a ROM check. Direct FEL reads of ROM are not an equivalent
-replacement: the recorded ROM transfer rejected them.
+Read-only MMIO can stall a processor when its block lacks power, clock or reset
+release. Establish access before reading device registers; an exception handler
+or host timeout cannot recover a stalled bus. Also check read semantics: reads
+can acknowledge interrupts or clear status.
 
-## Make one bounded attempt and preserve its outcome
+ROM owns the USB controller during FEL communication. Reading its endpoint or
+interrupt registers can disrupt result capture. Start with documented accessible
+clock/reset status. `sunxi-fel readl` executes a helper at `0x71000`; preserve its
+scratch through the existing reader rather than invoking it around the runner.
+Direct FEL reads of ROM are not equivalent to that helper.
 
-Before claiming the queue, freeze the image, host tools and required inputs.
-The proposal needs the target, changed behavior, prerequisite evidence, expected
-result, timeout, stop condition and evidence directory. Reuse the existing queue
-schema and component procedure instead of creating another execution framework.
-When freezing a host tool, include files that it hashes at runtime as well as
-Python imports. `run-launch-survey.py`, for example, requires
-`boot/a733/launch-survey.S` beneath its frozen repository root. Verify those
-paths and the final invocation's artifact hashes before claiming the queue.
-A preflight refusal before device access does not invalidate passing checks;
-repair the missing package input and resume the unexecuted operation.
+After a return, SRAM belongs to the new ROM. Never restore old bytes over its
+live stack or scratch. The runner owns its separate SRAM and DRAM rules. The
+normal RVBAR `0x20`/`RMR_EL3=2` path enters FEL directly; it does not imply the
+same boot-input requirements as a watchdog or full reset. Trace the selected
+image's actual reset path before imposing wiring requirements.
 
-Require reconnect permissions before intentional re-enumeration. On the first
-transport failure or disappearance, stop commands to that instance. Do not reset,
-redownload, probe repeatedly or use the other board to repeat an unchanged failure.
+## Finish or stop host ownership explicitly
 
-A timeout is not process completion. Poll the existing process/session handle;
-retain its queue claim and lock while it is live or its recovery is unresolved.
-Do not kill a retained runner merely to free a lock. After explicit physical
-recovery, verify the new instance and the exact old process before closing the
-old claim. Mark a claim finished only after the associated process has stopped.
+On the first transfer failure or disappearance, stop communication with that
+instance. Never loop retries or reset another board to repeat an unchanged
+failure. The result records the failure and recovery state.
 
-A host refusal before native execution can leave uploaded SRAM behind even when
-every transfer succeeded. Same-instance rollback needs a separate, reviewed
-proof: no native launch or failed transfer, unchanged USB identity, frozen SRAM
-backups and byte-for-byte restoration readbacks. Keep the claim and quarantine
-through an explicit handoff from the verified idle holder to the rollback
-process under the same port lock. Release them only after restoration and a
-successful ROM response. This exception does not recover native non-return or
-transport failure, and does not authorize an automatic retry.
+Use `board.py stop PORT --reason TEXT` to pause a port and retire verified host
+workers and helpers. It releases host ownership while preserving unresolved
+hardware state. Unknown or stale process identity is a refusal, not authority to
+kill another process. A stopped host job does not prove DMA completion, restored
+rails or a recovered board. Follow the runner's recovery procedure before reuse.
 
-On success, keep the copied result and required restoration evidence before
-releasing ownership. Report the observed function and its limits. Missing camera,
-display or microphone accessories block their physical qualification, while
-independent work continues. The [wiring guide](../../../docs/board-wiring.md)
-holds connector and recovery details; do not invent a recovery button.
+Record each prediction and result with `tools/evidence.py` under
+[the evidence rules](../../../docs/evidence.md). Update subsystem status only
+when its supported behavior changes. Missing camera, display, microphone or
+other accessories block their physical qualification; continue independent work.

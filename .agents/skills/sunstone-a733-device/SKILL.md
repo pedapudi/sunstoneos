@@ -5,6 +5,10 @@ description: Integrate A733 peripherals into native SunstoneOS applications and 
 
 # Deliver a complete native device path
 
+SunstoneOS provides device services through the application kit; applications
+live in their own repositories. Follow [the application ABI](../../../docs/designs/app-abi.md)
+and keep application-specific code out of the OS.
+
 Start with the assigned row in the [hardware matrix](../../../docs/hardware.md),
 its linked component document, and the accepted artifact named in the handoff.
 Find missing initialization, ownership, application access, interrupt, completion
@@ -132,12 +136,11 @@ visibility. Keep monitor writes away from unpublished dirty application lines.
 Startup must retain and validate session inputs before provider initialization.
 The [session contract](../../../docs/board-session-seal.md) binds identities and
 geometry; test fixtures that fabricate its authority cannot become launch evidence.
-When adding an application workload, trace its mode through the launcher, session
-validator and private boot identity hook before building. The combined Mimus
-keyboard workload passed application checks while its inherited identity hook
-still rejected every nonzero workload. Its private-hook check is
-`checks/mimus-board-identity.py`; it excludes shared CPU startup and models
-publication, so it establishes only that hook's admission behavior.
+Trace the application's manifest and device requirements through session
+encoding, the native validator and the boot identity hook. Build with the feature
+flags that select those actual branches. Use `tools/session.py check --admit`
+and the current runner's offline check; an isolated callback cannot establish
+that the complete native entry accepts its session.
 When adapting startup, trace where validated inputs live across exception-level
 transitions and BSS clearing. Preserve those inputs until their consumers finish;
 matching structure layouts alone do not establish their lifetime.
@@ -266,15 +269,12 @@ Prevent recurring fixture failures at setup:
   submission count and matching native terminal classification. Retained buffers
   alone cannot distinguish a fault from successful retained operation.
 - Use the configured tool paths and Python environment from accepted evidence.
-  Before the first configure, enumerate every required cached third-party
-  source/header path and effective feature flag from the accepted CMakeCache.
-  Verify those paths exist and preserve the generator, compiler and linker
-  invocations; copying compiler flags alone does not reproduce the configuration.
-  A direct OS configure also needs `SUNSTONE_A733_OS=ON` and
-  `SUNSTONE_MIMUS_BOARD_APPLICATION=ON`; options such as
-  `SUNSTONE_A733_OS_GPU=ON` do not enable the top-level target. Prefer an existing integration-gate variant
-  when it matches the requested profile. The cached `cfg.sh` supplies dependency
-  paths and reads the checkout's mimus source record, but does not select the OS.
+  Configure with `tools/configure.py`, which supplies pinned dependency paths,
+  and select the real OS or external-application target and feature flags.
+  Preserve the accepted generator, compiler and linker invocations. Use
+  `tools/session.py build` for typed sessions and `tools/board.py` for checking
+  and submission. Retired application selectors and cached configure scripts are
+  not the current build interface.
   Resolving a linker symlink can change invocation behavior; system Python may
   lack the native tooling's packages. Keep builds and downloads in the cache.
   For a small target with a shared-layout change, prefer rebuilding its
@@ -290,10 +290,10 @@ Host capture must match the frozen native producer's mode and result layout.
 Derive report magic, field widths and status meanings from the frozen native
 writer. A fixture assembled from the parser's own constants cannot establish
 that the native writer and host parser agree.
-For a new supervised caller, check its actual `run_session` entry policy as well
-as its capture callback. Direct callback fixtures missed unsupported result keys
-for H.264, DSI and UART. No host check covers a caller's actual entry policy, so
-review it by reading the code before queue or device access.
+Before freezing inputs, exercise one complete nominal producer, host capture
+and cleanup path with the real entry policy. Then run the changed refusal cases.
+Use the existing runner and evidence format; no per-attempt finalizer or copied
+approval chain is needed. Keep generated logs and results outside frozen inputs.
 
 Hand off changed behavior, frozen artifacts, checks and their limits, unresolved
 physical prerequisites, and the smallest next board procedure. Use existing
