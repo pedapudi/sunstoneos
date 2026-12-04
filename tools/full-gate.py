@@ -3,9 +3,10 @@
 
   full-gate.py [--cache DIR] [--bringup-worktree DIR] [--gate-command CMD]
 
-tools/land.py starts this after a code landing, in its own process; the coordinator can run it by hand. The gate
+tools/land.py --full-gate starts this after a code landing; the coordinator can also run it directly. The gate
 runs in its own worktree, detached at the tip, so no landing waits for it. One run at a time: a run that finds
-another running exits at once, and the running one is followed by the next landing's. The result is the file
+another running exits at once without testing its requested tip. Run it again explicitly if that tip still
+needs coverage after the active run finishes. The result is the file
 CACHE/full-gate.txt and one line in CACHE/full-gate.jsonl. A failure names the failing steps and the commit range
 since the last passing run. Exit status 0 when the gate passed, 1 when it failed. See docs/landing.md.
 """
@@ -83,7 +84,7 @@ def main(argv=None):
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
-                print('another full gate is running; this tip is covered by the next run')
+                print('another full gate is running; this requested tip was not tested; rerun explicitly if coverage is still needed')
                 return 0
             return run(args)
     except (land.Refused, host_space.SpaceShortage) as error:

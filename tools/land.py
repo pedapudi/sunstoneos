@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Land a worker branch on bringup: merge, check by risk, fast-forward and push.
 
-  land.py WORKTREE --reason TEXT [--approved-by coordinator]
+  land.py WORKTREE --reason TEXT [--approved-by coordinator] [--full-gate]
 
 A branch that changes only docs/ runs the evidence checks and the link check and no gate. Any other branch
-runs the gate in its affected mode, in a shared integration worktree. After a code landing the full suite
-starts on the bringup tip in the background (tools/full-gate.py) and blocks nothing. One lander runs at a time.
+runs the gate in its affected mode, in a shared integration worktree. With --full-gate, a code landing
+starts the full suite on the bringup tip in the background (tools/full-gate.py). One lander runs at a time.
 The lock is held from the merge through the push. If bringup moves during a gate, the tool merges again and
 gates again. The tool never resolves a conflict, never deletes files, never rewrites history, never forces a
 push and never pipes git merge output. See docs/landing.md.
@@ -349,7 +349,7 @@ def land(args):
             with open(cache / 'landings.jsonl', 'a') as log:
                 log.write(json.dumps(record) + '\n')
             print('landed %s (%s) on bringup; gate %s' % (tip, branch, label))
-            if label != 'docs-only' and args.full_gate_command:
+            if args.full_gate and label != 'docs-only' and args.full_gate_command:
                 # The full suite runs on the new tip in its own process and blocks nothing.
                 subprocess.Popen(args.full_gate_command + ['--cache', str(cache), '--bringup-worktree', str(bringup)],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -375,8 +375,10 @@ def main(argv=None):
                         'default: tools/integration-gate.py of the integration worktree')
     parser.add_argument('--evidence-command', default=os.environ.get('LAND_EVIDENCE_COMMAND'))
     parser.add_argument('--links-command', default=os.environ.get('LAND_LINKS_COMMAND'))
+    parser.add_argument('--full-gate', action='store_true',
+                        help='start the full suite in the background after a code landing')
     parser.add_argument('--full-gate-command', default=os.environ.get('LAND_FULL_GATE_COMMAND'),
-                        help='starts the full suite on the bringup tip after a code landing; empty: do not start it')
+                        help='command used by --full-gate; empty: do not start it')
     parser.add_argument('--registry-command', default=os.environ.get('LAND_REGISTRY_COMMAND'))
     parser.add_argument('--affected-command', default=os.environ.get('LAND_AFFECTED_COMMAND'))
     args = parser.parse_args(argv)

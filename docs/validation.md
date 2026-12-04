@@ -84,11 +84,20 @@ the OS build verifies every file it names against
 build when the map is missing, and the summary records its SHA-256.
 The optional GPU linear, mSBC, Cortex-A76 and CPU clock options are not
 variants of the gate; build them directly with `cfg.sh` when a change
-affects them. Run the full set once for integration acceptance. A worker builds and runs the checks it changed while it
-works and does not run the affected gate after each commit; the gate runs at landing ([landing](landing.md#the-gate-runs-once)).
-A worker may run `--affected bringup..HEAD` once on a clean tree before it asks for a landing, and the landing reuses that pass. Run all three baseline images, the integration
-gate and the check index once before the final integration report; reuse their
-results while relevant inputs remain unchanged.
+affects them.
+
+Request the full suite when a named milestone lacks integration evidence or a
+shared-dependency change creates a risk that focused checks cannot resolve.
+Select baseline images and check-index validation when their inputs or the
+acceptance requirement need them. A final report alone does not require new
+runs; report the checks performed, reused evidence and remaining gaps.
+
+A worker builds and runs the checks it changed while it works. The affected
+gate runs once at landing ([landing](landing.md#the-gate-runs-once)). A worker
+may run `--affected bringup..HEAD` once on a clean tree before requesting a
+landing, and the landing reuses that pass. Full-suite runs use an explicit
+`--full` gate invocation, `tools/full-gate.py`, or `tools/land.py --full-gate`.
+Reuse passing results while their relevant inputs remain unchanged.
 
 Each invocation uses a new label under `~/.cache/sunstoneos/build/gate-LABEL`.
 It records the selection, reason, revision, commands and logs. The builds use one directory per source checkout,

@@ -4,14 +4,14 @@
 merges `bringup` into the branch, runs the checks that the change earns,
 fast-forwards `bringup` and pushes it. The checks scale with risk: a change to
 `docs/` runs three quick checks and no gate, and any other change runs the gate at landing, reusing
-a passing gate when one exists (below). The full suite runs afterwards on the `bringup` tip, in its
-own process, and blocks nothing. `checks/land.py` checks the tool against a
-temporary origin.
+a passing gate when one exists (below). Add `--full-gate` to request the full
+suite on the `bringup` tip after a code landing. `checks/land.py` checks the
+tool against a temporary origin.
 
 ## Use
 
 ```
-tools/land.py WORKTREE --reason TEXT [--approved-by coordinator] [--restores PATH ...]
+tools/land.py WORKTREE --reason TEXT [--approved-by coordinator] [--restores PATH ...] [--full-gate]
 ```
 
 `WORKTREE` is the worker's own worktree, on its own `work/` branch, with every
@@ -36,7 +36,7 @@ The tool compares the diff against `bringup` with the glob `docs/**`.
   validate`, `tools/evidence.py sync --check` and `checks/docs-links.py` in the
   worker's worktree, and no gate. The landing record names the gate `docs-only`.
   A Markdown file outside `docs/` is code for this purpose.
-- **Anything else.** The tool starts the gate, `integration-gate.sh TREE LABEL
+- **Anything else.** The tool starts the gate, `tools/integration-gate.py TREE LABEL
   --reason TEXT --keep-going` with `--affected BASE..TIP` or, when it reuses a
   gate (below), `--changed PATH...`, and runs the check of the gate declarations
   (`checks/gate-inputs.py`) beside it. The gate selects the checks whose inputs
@@ -55,8 +55,8 @@ only what changed, and a worker cannot move the tree under the gate.
 
 A worker builds and runs the checks it changed while it works. It does not run
 the affected gate after each commit: the gate runs at landing. A worker that wants
-an early result runs `integration-gate.sh TREE LABEL --affected bringup..HEAD` once
-on a clean tree before it asks for a landing.
+an early result runs `tools/integration-gate.py TREE LABEL --reason TEXT
+--affected bringup..HEAD` once on a clean tree before requesting a landing.
 
 A passing `--affected` gate on a clean tree writes `gate-record.json` in its
 output: the git tree it ran on, the commit its range starts at, and the checks it
@@ -106,8 +106,8 @@ from that gate's tree is run on the landed tree.**
    tool does not undo the fast-forward.
 10. It prints the landed commit and the gate label, and appends one line to
     `~/.cache/sunstoneos/landings.jsonl` with the time, branch, landed tip, gate
-    label, reason and approver. After a code landing it starts `tools/full-gate.py`
-    in a new session and does not wait for it.
+    label, reason and approver. With `--full-gate`, a code landing also starts
+    `tools/full-gate.py` in a new session and does not wait for it.
 
 The tool never deletes files, never uses `git stash`, `git reset --hard` or
 `git clean`, never forces a push and never pipes the output of `git merge`. It
@@ -133,10 +133,16 @@ per slot and the wall-time steps that take `gate-timing.lock` are described in d
 ## Full suite on bringup
 
 `tools/full-gate.py` runs the gate with `--full` in its own worktree,
-`~/.cache/sunstoneos/full-gate-tree`, detached at the `bringup` tip. A code landing
-starts it; the coordinator can run it by hand. One run at a time: a run that
-finds another running exits at once, and the next landing's run covers the newer
-tip. It writes `~/.cache/sunstoneos/full-gate.txt` and appends one line to
+`~/.cache/sunstoneos/full-gate-tree`, detached at the `bringup` tip. Request it
+with `tools/land.py WORKTREE --reason TEXT --full-gate`, or run
+`python3 tools/full-gate.py` directly. State the milestone acceptance gap or
+shared-dependency risk that requires the full suite. A routine landing uses its
+affected gate and valid prior evidence.
+
+One run executes at a time. A request that finds another run active exits at
+once without testing its requested tip. After the active run finishes, inspect
+its recorded commit and rerun explicitly if the required coverage is missing.
+A completed run writes `~/.cache/sunstoneos/full-gate.txt` and appends one line to
 `~/.cache/sunstoneos/full-gate.jsonl` with the commit, label, duration, verdict,
 failing steps and the last passing commit. A failure names the failing steps and
 the commit range since the last passing run, `LAST_PASS..TIP`; the first bad
@@ -188,10 +194,9 @@ steps in 911 s. The items below are ordered by the time they would save; item 8 
 3. **A branch is often gated twice.** Workers have run a full `--affected` gate on their branch and then waited for the
    landing gate as well. A worker runs the checks its change affects; the landing gate is the gate. With item 1 fixed, a
    worker gate that is run is reused when its tree matches.
-4. **The full suite runs beside landing gates.** `tools/full-gate.py` starts after every code landing and takes about
-   1050 s. It holds its own lock, so it blocks no landing, but it shares the host's cores with the landing gates. Measure
-   the landing gate's time with and without a full-suite run beside it before deciding whether the full suite waits for
-   an empty landing queue.
+4. **Explicit full suites share host resources with landing gates.** A requested `tools/full-gate.py` run holds
+   its own lock but shares the host's cores with landing gates. If this contention delays a landing, schedule
+   the required full suite after the affected landing checks.
 5. **A full-suite failure reaches no one until a person reads it.** The 24 full-suite runs between the passing runs on
    commits e8bf93ea and 74901b408, about 12 hours apart, all failed in `checks/radio-result-channel.py`, whose test
    records carried bytes that the decoder refuses. The failure was found only when a worker's full gate hit it. `tools/land.py` could print the last full-suite verdict from
@@ -217,8 +222,9 @@ steps in 911 s. The items below are ordered by the time they would save; item 8 
 worker worktrees in the new directory `DIR`, and replaces the gate with a stub.
 It covers a code landing in affected mode, the three cases of the rule above
 (a reused gate, a partial rerun and the full run when no gate exists), the `docs/`-only landing that runs the
-evidence and link checks and no gate, the full suite starting after a code
-landing, a landing when `bringup` moves during the gate, the refusals for unmerged
+evidence and link checks and no gate, a default code landing that starts no full
+suite, explicit full-suite opt-in after a code landing, a landing when `bringup`
+moves during the gate, the refusals for unmerged
 paths, a failed gate, a check without gate declarations, protected paths, a dirty
 worktree, a branch with nothing to land and a held lock, and the coordinator
 approval. It also covers `tools/full-gate.py`, the union merge of two appended

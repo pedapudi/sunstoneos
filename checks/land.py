@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tools/land.py against a temporary bare origin: landing by risk, refusals, approval and the lock.
 
-Covers a code landing gated in affected mode and the full suite starting after it, the docs-only landing that
+Covers a code landing gated in affected mode and explicit full-suite opt-in, the docs-only landing that
 runs the evidence and link checks and no gate, a landing after bringup moved during the gate, the unmerged-path,
 registry, failed-gate, protected-path, dirty-worktree, nothing-to-land and concurrent-lander refusals, the
 coordinator approval of a protected path, tools/full-gate.py, the union merge of the evidence logs, and the
@@ -114,7 +114,9 @@ class Fixture:
         git(self.bringup, 'worktree', 'add', '-q', '-b', 'work/' + name, str(path), 'bringup')
         return path
 
-    def land(self, worker, *extra, reason='check', full_gate=''):
+    def land(self, worker, *extra, reason='check', full_gate=None):
+        if full_gate is None:
+            full_gate = '%s %s' % (sys.executable, self.root / 'full.py')
         env = {**ENV, 'LAND_CHECK_CACHE': str(self.cache), 'LAND_CHECK_BRINGUP': str(self.bringup)}
         command = [sys.executable, str(LAND), str(worker), '--reason', reason, '--cache', str(self.cache),
                    '--bringup-worktree', str(self.bringup),
@@ -389,7 +391,7 @@ def docs_only(fx):
     commit(w, 'docs/note.md', 'note\n', 'a note')
     commit(w, 'docs/evidence/x.jsonl', '{}\n', 'a record')
     runs, steps = fx.gate_runs(), len(fx.steps())
-    result = fx.land(w, full_gate='%s %s' % (sys.executable, fx.root / 'full.py'))
+    result = fx.land(w, '--full-gate', full_gate='%s %s' % (sys.executable, fx.root / 'full.py'))
     assert result.returncode == 0, result.stderr
     assert fx.gate_runs() == runs, 'a docs-only landing ran the gate'
     assert fx.steps()[steps:] == ['evidence validate', 'evidence sync', 'links'], fx.steps()
@@ -408,11 +410,21 @@ def docs_only(fx):
 
 
 def background_full_gate(fx):
-    """A code landing starts the full suite on the new tip and does not wait for it."""
+    """A code landing starts the full suite only with --full-gate, without waiting for it."""
+    # Earlier code landings supplied a valid full-suite command but did not opt in.
+    assert not (fx.cache / 'full-started').exists(), 'a default code landing started the full suite'
+    w = fx.worker('full-default')
+    commit(w, 'full-default.txt', 'x\n', 'code without a full suite')
+    result = fx.land(w)
+    assert result.returncode == 0, result.stderr
+    # Allow the stub time to write its marker if an unintended background process was launched.
+    time.sleep(0.2)
+    assert not (fx.cache / 'full-started').exists(), 'a default code landing started the full suite'
+    passed('a default code landing does not start the full suite')
     w = fx.worker('full-start')
     commit(w, 'full-start.txt', 'x\n', 'code')
     start = time.monotonic()
-    result = fx.land(w, full_gate='%s %s' % (sys.executable, fx.root / 'full.py'))
+    result = fx.land(w, '--full-gate', full_gate='%s %s' % (sys.executable, fx.root / 'full.py'))
     assert result.returncode == 0, result.stderr
     assert time.monotonic() - start < 5, 'the landing waited for the full suite'
     for _ in range(100):
@@ -421,7 +433,7 @@ def background_full_gate(fx):
         time.sleep(0.1)
     started = (fx.cache / 'full-started').read_text().split()
     assert 'bringup' in git(fx.bringup, 'rev-parse', '--abbrev-ref', 'HEAD') and str(fx.cache) in started, started
-    passed('a code landing starts the full suite in the background')
+    passed('an explicit code landing starts the full suite in the background')
 
 
 def full_gate(fx):
