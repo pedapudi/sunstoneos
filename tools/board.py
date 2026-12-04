@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import runpy
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -1436,7 +1437,8 @@ def port_idle(port):
 def process_identity(pid):
     try:
         fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')',1)[1].split()
-        return {'pid':pid,'start_ticks':fields[19],'state':fields[0]}
+        return {'pid':pid,'start_ticks':fields[19],'state':fields[0],
+                'pgrp':int(fields[2]),'session':int(fields[3])}
     except FileNotFoundError:
         return None
 
@@ -1444,6 +1446,83 @@ def process_identity(pid):
 def process_alive(identity):
     current = process_identity(identity['pid'])
     return bool(current and current['start_ticks']==identity['start_ticks'] and current['state']!='Z')
+
+
+def session_members(session):
+    return [current for path in Path('/proc').iterdir() if path.name.isdigit()
+            if (current:=process_identity(int(path.name))) and current['session']==session and current['state']!='Z']
+
+
+@contextlib.contextmanager
+def defer_shutdown():
+    """Finish recording a new child before SIGTERM or Ctrl-C enters shutdown."""
+    pending = []
+    previous = {sig:signal.getsignal(sig) for sig in (signal.SIGTERM,signal.SIGINT)}
+    for sig in previous:signal.signal(sig,lambda signum,frame:pending.append(signum))
+    try:yield
+    finally:
+        for sig,handler in previous.items():signal.signal(sig,handler)
+        if pending:signal.raise_signal(pending[0])
+
+
+def retire_process_group(identity, timeout=3):
+    """Stop one isolated runner session using pidfds, which cannot signal reused PIDs.
+
+    Freeze the verified leader and its session helpers before termination so
+    handlers cannot fork unrecorded children. Helpers must retain this session.
+    """
+    require(identity and identity.get('session')==identity['pid']==identity.get('pgrp'),
+            'Runner has no recorded isolated process session; host retirement is unresolved.')
+    require(identity['pid']!=os.getpid(), 'Refusing to stop the coordinator itself.')
+    handles = {}
+    def attach(current):
+        pid = current['pid']
+        fd = os.pidfd_open(pid)
+        if not process_alive(current):
+            os.close(fd)
+            raise ValueError('Runner identity changed; refusing to signal a reused PID.')
+        handles[pid] = (fd,current)
+        return fd
+    def send(fd, sig):
+        try:signal.pidfd_send_signal(fd,sig)
+        except ProcessLookupError:pass
+    def members():
+        return session_members(identity['pid'])
+    try:
+        current = process_identity(identity['pid'])
+        require(current and current['start_ticks']==identity['start_ticks'] and process_alive(identity),
+                'Runner identity is stale or stopped; refusing to signal its process group.')
+        leader = attach(current)
+        send(leader,signal.SIGSTOP)
+        deadline = time.monotonic()+timeout
+        while True:
+            current = process_identity(identity['pid'])
+            require(current and current['start_ticks']==identity['start_ticks'], 'Runner disappeared while freezing.')
+            if current['state'] in ('T','t'):break
+            require(time.monotonic()<deadline,'Runner could not be frozen; host retirement is unresolved.')
+            time.sleep(.01)
+        # Use pidfds for helpers too; a numeric process-group signal has a
+        # PID-reuse race if another controller kills the leader concurrently.
+        while True:
+            found = members()
+            for current in found:
+                if current['pid'] not in handles:
+                    send(attach(current),signal.SIGSTOP)
+            if all(current['state'] in ('T','t') for current in found):break
+            require(time.monotonic()<deadline,'Helpers could not be frozen; host retirement is unresolved.')
+            time.sleep(.01)
+        # Do not run termination handlers: they could issue device cleanup
+        # commands or fork helpers after the verified group was frozen.
+        for fd,_ in handles.values():send(fd,signal.SIGKILL)
+        deadline = time.monotonic()+timeout
+        while any(process_alive(current) for _,current in handles.values()) and time.monotonic()<deadline:
+            time.sleep(.02)
+        require(not members(),'Owned host processes remain; host retirement is unresolved.')
+    finally:
+        # A refusal must not strand a verified runner in SIGSTOP.
+        for fd,_ in handles.values():
+            send(fd,signal.SIGCONT)
+            os.close(fd)
 
 
 def run_reference(args):
@@ -2315,6 +2394,8 @@ class Queue:
             job = next((j for j in state['jobs'] if j['id']==identifier), None)
             if job is None or job['state']=='done':
                 return
+            if job.get('stop_requested') and not result.get('host_stop'):
+                return  # The coordinator must retire helpers and observe the port lock first.
             result['preflight'] = job.get('preflight')
             save(job['result_path'], result)
             images.record_board_words(result)
@@ -2424,12 +2505,18 @@ class Queue:
         with self.locked() as state:
             interrupted = [dict(j) for j in state['jobs'] if j['state']=='running' and j['id'] not in exclude]
         for job in interrupted:
+            if job.get('stop_requested'):
+                continue
             port = job['assigned_port']
             path = Path(job['directory'])/'run/result.json'
             lease = Path(job['directory'])/'runner-process.json'
             identity = json.loads(lease.read_text()) if lease.exists() else job.get('process')
             alive = identity is not None and process_alive(identity)
             if alive:
+                continue
+            if identity and identity.get('session') and session_members(identity['session']):
+                with self.locked() as state:
+                    self.pause(state,port,'Runner exited with live session helpers; host retirement is unresolved.')
                 continue
             if path.exists() and port_idle(port):
                 self.complete(job['id'],json.loads(path.read_text()))
@@ -2440,6 +2527,52 @@ class Queue:
                     self.complete(job['id'],{'outcome':'host-error','image_sha256':job['image_sha256'],
                         'port':port,'durations':{},'evidence_path':job['directory'],
                         'first_failure':{'site':'daemon-interrupted','detail':'No child result; image is not replayed.'}})
+
+    def stop(self, port, reason, identifier=None):
+        """Pause one port and retire its verified host runner without device commands."""
+        require(port in PORTS,'Invalid port.')
+        require(bool(reason.strip()),'A nonempty reason is required.')
+        with self.locked() as state:
+            job = next((j for j in state['jobs'] if j['state']=='running' and j.get('assigned_port')==port),None)
+            if identifier is not None:
+                require(job is not None and job['id']==identifier,'The selected entry is not running on this port.')
+            self.pause(state,port,'Coordinator stopped host activity: '+reason.strip())
+            if job is not None:
+                job['stop_requested'] = {'reason':reason.strip(),'time':time.time()}
+                job = dict(job)
+        if job is None:
+            idle = port_idle(port)
+            self.event('host-stop',port=port,reason=reason.strip(),retired=idle)
+            require(idle,'The host port lock is held without a recorded running entry; host retirement is unresolved.')
+            return None
+        try:
+            identity = job.get('process')
+            require(identity is not None,'No recorded runner identity; host retirement is unresolved.')
+            current = process_identity(identity['pid'])
+            # Even a dead recorded PID may have left live helpers. Only a live,
+            # verified isolated leader authorizes signalling its process group.
+            if current and current['start_ticks']!=identity['start_ticks']:
+                raise ValueError('Runner PID was reused; refusing to signal it.')
+            if process_alive(identity):
+                retire_process_group(identity)
+            else:
+                require(identity.get('session')==identity['pid']==identity.get('pgrp'),
+                        'Stopped legacy runner has no isolated session; host retirement is unresolved.')
+                require(not session_members(identity['pid']),
+                        'Runner exited with live helpers; host retirement is unresolved.')
+            require(port_idle(port),'The host port lock is still held; host retirement is unresolved.')
+            path = Path(job['directory'])/'run/result.json'
+            result = json.loads(path.read_text()) if path.exists() else {
+                'schema':'sunstone-board-result-v1','outcome':'host-error','image_sha256':job['image_sha256'],'port':port,
+                'durations':{},'evidence_path':job['directory'], 'quarantined':True,
+                'first_failure':{'site':'host-stop','detail':'Host execution cancelled; board retirement is unverified.'}}
+            result['host_stop'] = {'reason':reason.strip(),'host_retired':True,'device_commands':False}
+            self.complete(job['id'],result)
+            self.event('host-stop',port=port,job=job['id'],reason=reason.strip(),retired=True)
+            return job['id']
+        except (ValueError,OSError) as error:
+            self.event('host-stop',port=port,job=job['id'],reason=reason.strip(),retired=False,error=str(error))
+            raise
 
     def status(self):
         with self.locked() as state:
@@ -2486,6 +2619,11 @@ class Queue:
                             if process.poll() is None:
                                 continue
                             log.close()
+                            if session_members(process.pid) or not port_idle(port):
+                                try:self.stop(port,'Runner exited before its host session retired',job['id'])
+                                except (ValueError,OSError):pass
+                                del active[port]
+                                continue
                             path = Path(job['directory'])/'run/result.json'
                             if path.exists():
                                 result = json.loads(path.read_text())
@@ -2499,26 +2637,30 @@ class Queue:
                         if job is not None:
                             command = self.runner_command(job,port)
                             log = (Path(job['directory'])/'runner.log').open('a')
-                            process = subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT)
-                            with self.locked() as state:
-                                entry = next(j for j in state['jobs'] if j['id']==job['id'])
-                                entry['process'] = process_identity(process.pid)
-                            active[port] = (process,job,log)
+                            with defer_shutdown():
+                                with self.locked() as state:
+                                    entry = next(j for j in state['jobs'] if j['id']==job['id'])
+                                    if port in state['pauses'] or entry.get('stop_requested'):
+                                        log.close()
+                                        continue
+                                    process = subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+                                    active[port] = (process,job,log)
+                                    entry['process'] = process_identity(process.pid)
                     if once and not active:
                         status = self.status()['boards']
                         if not any(v['queued'] and not v['pause'] and port_idle(p) for p,v in status.items()):
                             return
                     time.sleep(.1 if active else .5)
             finally:
-                # An interrupted daemon waits for its existing children. It never
-                # kills a run, releases its device lock or launches a replacement.
+                # A normal shutdown retires the same scoped host sessions as
+                # explicit stop. A crash leaves identities for reconciliation.
                 for process,job,log in active.values():
-                    process.wait()
                     log.close()
-                    path = Path(job['directory'])/'run/result.json'
-                    if path.exists():
-                        self.complete(job['id'],json.loads(path.read_text()))
-                        self.fold_images(job)
+                    try:
+                        self.stop(job['assigned_port'],'Daemon shutdown',job['id'])
+                        process.wait(timeout=.1)
+                    except (ValueError,OSError,subprocess.TimeoutExpired):
+                        pass  # stop retained the claim, pause and refusal event.
 
     def fold_images(self, job):
         """After a run has finished, hold the entry's image copies as hard links to the queue's image store
@@ -2651,6 +2793,10 @@ def main(argv=None):
     withdraw = commands.add_parser('withdraw',help='Coordinator only: refuse one queued entry before launch.')
     withdraw.add_argument('entry')
     withdraw.add_argument('--reason',required=True)
+    stop = commands.add_parser('stop',help='Coordinator only: pause one port and stop its verified host processes without board I/O.')
+    stop.add_argument('port',choices=PORTS)
+    stop.add_argument('--entry',help='Require this running entry on the selected port.')
+    stop.add_argument('--reason',required=True)
     release = commands.add_parser('release',help='Coordinator only: clear the quarantine of a fresh instance after a watchdog reset.')
     release.add_argument('port',choices=PORTS)
     release.add_argument('--reason',required=True)
@@ -2689,8 +2835,15 @@ def main(argv=None):
     elif args.command=='withdraw':
         queue.withdraw(args.entry,args.reason)
         print(f'{args.entry} withdrawn')
+    elif args.command=='stop':
+        identifier = queue.stop(args.port,args.reason,args.entry)
+        print(f"{args.port} paused; host processes retired"+(f' (run {identifier})' if identifier else ''))
     elif args.command=='serve':
-        queue.serve(args.once)
+        def terminate(signum, frame):
+            raise SystemExit(128+signum)
+        previous = signal.signal(signal.SIGTERM,terminate)
+        try:queue.serve(args.once)
+        finally:signal.signal(signal.SIGTERM,previous)
     elif args.command=='watch':
         last = None
         while True:

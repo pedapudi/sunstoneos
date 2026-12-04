@@ -7,16 +7,19 @@ Optional --hello prepares a real generic CPU-return ELF without a board; the gen
 """
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import importlib.util
 import io
 import json
 import os
+import signal
 from pathlib import Path
 import struct
 import subprocess
 import sys
 import types
+import time
 from unittest.mock import patch
 
 if not __debug__:
@@ -1733,7 +1736,7 @@ def daemon_cases(out):
     boards=q.status()['boards']
     assert boards['3-1']['running'], 'A live child keeps its claim even after writing a result.'
     assert boards['3-1']['pause'] is None, 'Daemon recovery skips live children without pausing them.'
-    with patch.object(board,'process_alive',return_value=False):
+    with patch.object(board,'process_alive',return_value=False),patch.object(board,'session_members',return_value=[]):
         with contextlib.redirect_stdout(io.StringIO()):
             assert board.main(['--queue',str(q.root),'resume','3-3']) == 0
         assert q.status()['boards']['3-1']['running'], 'Only the daemon collects stopped orphans.'
@@ -1780,6 +1783,171 @@ def daemon_cases(out):
     assert all(not j['result'].get('launch_attempted') for j in finished)
     assert all(j['outcome']=='refused-before-launch' for j in state['history'])
     passed('daemon-drains-after-input-refusal-and-records-child-results')
+
+
+def stop_cases(out):
+    """Real host-only isolated runners hold fake locks; no USB or FEL process exists."""
+    root=out/'stop';root.mkdir()
+    queue=board.Queue(root/'queue')
+    children=[]
+    locks={port:root/(port+'.lock') for port in board.PORTS}
+    def idle(port):
+        with locks[port].open('a') as stream:
+            try:fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:return False
+            return True
+    def submit(port, label):
+        args=arguments(root,submit=True);args.port=port;args.hypothesis=label
+        return queue.submit(args)
+    code='''import fcntl,os,subprocess,sys,time
+from pathlib import Path
+lock=open(sys.argv[1],'a')
+fcntl.flock(lock,fcntl.LOCK_EX)
+child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(600)'],pass_fds=(lock.fileno(),))
+Path(sys.argv[2]).write_text(str(child.pid))
+time.sleep(600)
+'''
+    def launch(job,port):
+        claimed=queue.claim(port);assert claimed and claimed['id']==job['id']
+        ready=root/(job['id']+'.ready')
+        child=subprocess.Popen([sys.executable,'-c',code,str(locks[port]),str(ready)],start_new_session=True)
+        children.append(child)
+        deadline=time.monotonic()+3
+        while not ready.exists():
+            assert child.poll() is None and time.monotonic()<deadline
+            time.sleep(.01)
+        identity=board.process_identity(child.pid)
+        with queue.locked() as state:
+            next(j for j in state['jobs'] if j['id']==job['id'])['process']=identity
+        return child,identity,board.process_identity(int(ready.read_text()))
+    try:
+        with patch.object(board,'port_idle',side_effect=idle):
+            a=submit('3-1','cancel fake A');a_process,a_identity,a_helper=launch(a,'3-1')
+            b=submit('3-3','preserve fake B');b_process,b_identity,b_helper=launch(b,'3-3')
+            queued=submit('3-1','queued A stays queued')
+            assert not idle('3-1') and not idle('3-3')
+            # Even a prewritten result cannot archive a claim while stop owns it.
+            with queue.locked() as state:
+                next(j for j in state['jobs'] if j['id']==a['id'])['stop_requested']={'reason':'fixture'}
+            queue.complete(a['id'],{'outcome':'returned'})
+            assert queue.job(a['id'])['state']=='running'
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert board.main(['--queue',str(queue.root),'stop','3-1','--entry',a['id'],'--reason','cancel fake run'])==0
+            result=json.loads(Path(a['result_path']).read_text())
+            assert result['outcome']=='host-error' and result['quarantined'] and result['host_stop']['host_retired']
+            assert idle('3-1') and not board.process_alive(a_identity) and not board.process_alive(a_helper)
+            assert board.process_alive(b_identity) and board.process_alive(b_helper) and not idle('3-3')
+            assert queue.claim('3-1') is None and queue.job(queued['id'])['state']=='queued'
+            assert queue.status()['boards']['3-1']['pause'] and queue.status()['boards']['3-3']['pause'] is None
+            passed('host-stop-retires-selected-runner-and-helper-releases-lock-and-preserves-other-port')
+            # A stale PID must not signal the real live process bearing that PID.
+            with queue.locked() as state:
+                next(j for j in state['jobs'] if j['id']==b['id'])['process']=dict(b_identity,start_ticks='stale')
+            try:queue.stop('3-3','stale identity fixture',b['id'])
+            except ValueError as error:assert 'reused' in str(error)
+            else:raise AssertionError('a stale PID was accepted')
+            assert board.process_alive(b_identity) and queue.job(b['id'])['state']=='running'
+            assert queue.status()['boards']['3-3']['pause']
+            passed('host-stop-refuses-stale-identity-and-retains-paused-claim')
+            # A real failure and its hardware quarantine survive host retirement.
+            with queue.locked() as state:
+                next(j for j in state['jobs'] if j['id']==b['id'])['process']=b_identity
+            run=Path(b['directory'])/'run';run.mkdir()
+            failure={'outcome':'no-return','quarantined':True,'first_failure':{'site':'transport','detail':'fixture failure'}}
+            board.save(run/'result.json',failure)
+            queue.stop('3-3','retire failed fake runner',b['id'])
+            result=json.loads(Path(b['result_path']).read_text())
+            assert all(result[key]==value for key,value in failure.items()) and result['host_stop']['host_retired']
+            assert idle('3-3') and not board.process_alive(b_helper)
+            assert queue.status()['boards']['3-3']['pause']
+            passed('host-stop-preserves-failure-quarantine-and-pause')
+            # Existing live runners without a dedicated session require inspection.
+            queue.resume('3-1')
+            assert queue.claim('3-1')['id']==queued['id']
+            with queue.locked() as state:
+                legacy=board.process_identity(os.getpid())
+                next(j for j in state['jobs'] if j['id']==queued['id'])['process']={key:legacy[key] for key in ('pid','start_ticks','state')}
+            try:queue.stop('3-1','legacy fixture')
+            except ValueError as error:assert 'isolated' in str(error)
+            else:raise AssertionError('a legacy ungrouped process was signalled')
+            assert queue.job(queued['id'])['state']=='running' and queue.status()['boards']['3-1']['pause']
+            passed('host-stop-refuses-live-legacy-process-without-isolated-session')
+            # SIGTERM enters the daemon's bounded retirement path, including helpers.
+            shutdown=board.Queue(root/'shutdown')
+            args=arguments(root,submit=True);args.port='3-3';args.hypothesis='daemon shutdown fixture'
+            job=shutdown.submit(args)
+            ready=root/'shutdown.ready'
+            command=[sys.executable,'-c',code,str(locks['3-3']),str(ready)]
+            original_sleep=time.sleep
+            original_identity=board.process_identity
+            interrupted=False
+            def interrupt_registration(pid):
+                nonlocal interrupted
+                current=original_identity(pid)
+                if not interrupted and current and current['session']==pid and pid!=os.getpid():
+                    interrupted=True
+                    deadline=time.monotonic()+3
+                    while not ready.exists():
+                        assert time.monotonic()<deadline
+                        original_sleep(.01)
+                    os.kill(os.getpid(),signal.SIGTERM)
+                return current
+            with patch.object(board.Queue,'runner_command',return_value=command),patch.object(board,'process_identity',side_effect=interrupt_registration):
+                try:board.main(['--queue',str(shutdown.root),'serve'])
+                except SystemExit as error:assert error.code==143
+                else:raise AssertionError('daemon SIGTERM did not exit')
+            finished=shutdown.job(job['id'])
+            assert finished['state']=='done' and finished['result']['host_stop']['host_retired']
+            assert not board.process_alive(finished['process']) and idle('3-3')
+            assert shutdown.status()['boards']['3-3']['pause']
+            passed('daemon-sigterm-during-child-registration-retires-owned-host-session')
+            # A departed leader cannot authorize signalling surviving helpers.
+            orphan=board.Queue(root/'orphan')
+            args.hypothesis='exited leader fixture';job=orphan.submit(args)
+            ready=root/'orphan.ready';go=root/'orphan.exit'
+            orphan_code=code.rsplit('time.sleep(600)',1)[0]+'\nwhile not Path(sys.argv[3]).exists():time.sleep(.01)\n'
+            command=[sys.executable,'-c',orphan_code,str(locks['3-3']),str(ready),str(go)]
+            interrupted=False
+            def orphan_shutdown(seconds):
+                nonlocal interrupted
+                if not interrupted:
+                    interrupted=True
+                    deadline=time.monotonic()+3
+                    while not ready.exists():
+                        assert time.monotonic()<deadline
+                        original_sleep(.01)
+                    leader=orphan.job(job['id'])['process']
+                    go.write_text('exit')
+                    while board.process_alive(leader):
+                        assert time.monotonic()<deadline
+                        original_sleep(.01)
+                    os.kill(os.getpid(),signal.SIGTERM)
+                original_sleep(seconds)
+            helper=None
+            try:
+                with patch.object(board.Queue,'runner_command',return_value=command),patch.object(board.time,'sleep',side_effect=orphan_shutdown):
+                    try:board.main(['--queue',str(orphan.root),'serve'])
+                    except SystemExit as error:assert error.code==143
+                    else:raise AssertionError('daemon SIGTERM did not exit')
+                helper=board.process_identity(int(ready.read_text()))
+                assert helper and board.process_alive(helper) and not idle('3-3')
+                assert orphan.job(job['id'])['state']=='running' and orphan.status()['boards']['3-3']['pause']
+                orphan.recover()
+                assert orphan.job(job['id'])['state']=='running'
+                passed('daemon-shutdown-and-recovery-retain-claim-for-exited-leader-with-live-helper')
+            finally:
+                if helper and board.process_alive(helper):
+                    fd=os.pidfd_open(helper['pid'])
+                    try:
+                        assert board.process_alive(helper)
+                        signal.pidfd_send_signal(fd,signal.SIGKILL)
+                    finally:os.close(fd)
+    finally:
+        for child in children:
+            if child.poll() is None:
+                identity=board.process_identity(child.pid)
+                if identity and identity['session']==child.pid:board.retire_process_group(identity)
+            child.wait(timeout=3)
 
 
 def artifacts(out):
@@ -2478,7 +2646,7 @@ def main():
     parser.add_argument('--npu-case',action='append',default=[],
                         choices=('local-restart','model-switch','sdk-access','power-cycle'),
                         help='Run only selected finite NPU cases; repeat to resume unfinished cases.')
-    parser.add_argument('--only',default='transport,resident,card-recovery,queue,queue-integrity,policy,preflight,daemon,artifacts,reports,ddr,rails,offline',help='Comma-separated groups to resume.')
+    parser.add_argument('--only',default='transport,resident,card-recovery,queue,queue-integrity,policy,preflight,daemon,stop,artifacts,reports,ddr,rails,offline',help='Comma-separated groups to resume.')
     args=parser.parse_args()
     args.out.mkdir(parents=True,exist_ok=False)
     groups=args.only.split(',')
@@ -2500,6 +2668,7 @@ def main():
     if 'preflight' in groups:daemon_code_cases(args.out)
     if 'daemon' in groups:
         with patch.object(board,'port_idle',return_value=True):daemon_cases(args.out)
+    if 'stop' in groups:stop_cases(args.out)
     if 'artifacts' in groups:artifacts(args.out)
     if 'reports' in groups:report_cases(args.out,args.hello)
     if 'gpu-capture' in groups:gpu_capture_cases(args.out,args.gpu_image)

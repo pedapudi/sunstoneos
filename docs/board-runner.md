@@ -585,7 +585,41 @@ child result after that process stops; it never replays an interrupted image.
 Resume changes only the selected port's pause. Only the daemon collects orphan
 results; recovery skips a live runner even after it has written its result.
 An interrupted spawn with no recorded child identity remains paused for
-coordinator inspection. Shutdown waits for existing children.
+coordinator inspection. On a normal shutdown, including SIGTERM or Ctrl-C, the
+daemon uses the scoped host stop operation below for its live runners. A crash
+leaves their recorded identities for reconciliation.
+
+`$board stop PORT --reason TEXT` pauses the selected port and terminates its
+verified host runner and helpers. The coordinator alone uses it. Add
+`--entry ID` to require a particular running entry on that port. Queued entries
+remain queued, and the pause prevents their launch. A port with no running
+entry is paused without signalling a process.
+
+The daemon starts each runner in an isolated process session and records its
+PID, start time, process group and session. Stop takes the queue lock before
+launch admission and verifies this identity before sending signals. It opens
+Linux process descriptors (pidfds) that retain process identities, freezes the
+runner and its session helpers, then kills the frozen processes. This prevents
+termination handlers from issuing device cleanup commands or spawning helpers.
+Stop waits at most three seconds for freezing and three seconds for exit. It
+archives the claim only after the session has no live processes and the host
+port lock is free. It sends no board commands and performs no reset or retry.
+
+A missing or reused runner identity, a live runner without a recorded isolated
+session, surviving helpers or a held port lock leaves the claim and pause in
+place. The ledger records the refusal for coordinator inspection. Stop retains
+an existing runner result, including its failure and quarantine. If no result
+exists, it records `host-error`, a cancellation with unverified board retirement,
+and `quarantined: true`. Host retirement is recorded under `host_stop`; it does
+not establish board recovery. The port stays paused until the coordinator
+investigates and explicitly resumes it. Failed USB instance records remain in
+force.
+
+Shutdown signals received during worker launch are deferred until the daemon
+has registered the child and saved its identity. An exited runner with live
+session helpers keeps its claim and pauses the port, including during daemon
+shutdown and orphan recovery. The coordinator must inspect those helpers before
+retirement can be established.
 
 `$board withdraw ID --reason TEXT` removes one queued entry before it starts;
 the coordinator alone uses it. It takes the queue lock, accepts only an entry in
