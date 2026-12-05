@@ -56,17 +56,18 @@ FIFOs, configures flow control and verifies line/modem controls.
 It then enables receive, line-error and, when applicable, modem-status interrupts.
 The forced-configuration selection remains enabled as in the published driver.
 
-Every FIFO control write uses one fixed receive trigger per port. UART1–6 have
-256-byte FIFOs and trigger at half full (FCR 0x81, or 0x87 with both FIFO
-resets). UART0 and S_UART0–1 have 64-byte FIFOs and keep the one-character
-trigger (FCR 0x01 or 0x07). The pinned Linux driver also uses the half-full
-trigger above 9600 baud. With automatic flow control, the controller deasserts
-RTS when the receive FIFO reaches the trigger level. A one-character trigger
-would therefore stop the Bluetooth module after almost every byte at
+Every FIFO control write takes its receive trigger from the baud rate, as the
+pinned Linux driver does on every port. At 9600 baud or below the trigger is one
+character (FCR 0x01, or 0x07 with both FIFO resets). Above 9600 baud it is half
+full (FCR 0x81, or 0x87 with both resets). The transmit trigger stays 0, because
+the vendor driver's transmit trigger acts only in programmable-THRE mode, which
+the board configuration leaves off. With automatic flow control, the controller
+deasserts RTS when the receive FIFO reaches the trigger level. A one-character
+trigger would therefore stop the Bluetooth module after almost every byte at
 1,500,000 baud. In interrupt mode a burst shorter than the trigger level ends
 with a receive-timeout interrupt (IIR cause 12), which the driver services as
-received data. The native binding accepts only the planned values for the
-port, plus the DMA-mode value 0x09. The trigger behavior of this
+received data. The native binding accepts only the values for the port's
+baud rate, plus the DMA-mode value 0x09. The trigger behavior of this
 controller instance has not been measured on the board.
 
 Bluetooth uses UART1 without DMA. Each H4 transport step reads at most 64
@@ -252,3 +253,5 @@ changes and suspend/resume remain required.
 
 [core]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/uart/sunxi-uart-ng-core.c
 [header]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/uart/sunxi-uart-ng.h
+
+Applications reach the controllers through the [serial class](designs/serial-class.md), which carries the per-port table, the interrupt-driven stream engine and the loopback qualification run.

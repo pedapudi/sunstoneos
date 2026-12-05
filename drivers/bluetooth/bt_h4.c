@@ -61,7 +61,7 @@ int bt_h4_irq_enable(struct bt_h4 *q,uint64_t deadline)
     if(!q || !deadline || q->state!=BT_H4_ACTIVE || q->deferred_irq || q->tx_length ||
        q->staged || q->assembling!=q->count || q->next_serial!=1 ||
        q->binding.uart->dma_owned || q->binding.uart->dma_released ||q->binding.uart->mode!=A733_UART_MODE_UART ||
-       q->binding.uart->plan.fcr!=a733_uart_fcr(1) || (q->binding.uart->ier&15u)!=13u)return -1;
+       q->binding.uart->plan.fcr!=A733_UART_FCR_HALF || (q->binding.uart->ier&15u)!=13u)return -1;
     if(!valid(q,deadline))return -1;
     q->deferred_irq=1;return 1;
 }

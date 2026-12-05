@@ -149,6 +149,7 @@ for target, compiler, flags in [('host', a.cc, []),
             entry.pop('usb_devices')        # the USB controller count goes to the image tables
             entry.pop('i2c')                # the header I2C declarations go to the image tables
             entry.pop('rtc')                # the RTC declaration goes to the image tables
+            entry.pop('serial')             # the serial declarations go to the image tables
         assert decoded == described, name + ' decoder differs'
     include = ['-I', ROOT / 'include', '-I', generated['hello_compute']]
     main = out / 'main.o'

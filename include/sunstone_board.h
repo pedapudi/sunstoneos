@@ -23,6 +23,15 @@ struct sunstone_i2c_route {
     const char *name;
     uint8_t bus, bank, scl_pin, sda_pin, function, header_scl, header_sda;
 };
+/* A UART the class may grant (include/sunstone_serial.h). port is the number in include/a733_uart_bus.h. A port the board
+ * routes alone to the 40-pin header has its pad bank (enum a733_pin_bank), the multiplexing function that selects the UART
+ * (manual tables 18-27 to 18-38), the TX and RX pin numbers and their physical header positions (board manual V1.0 section
+ * 3.16.4); function 0 means the board does not route it, and that port is granted in loopback mode only, which uses no pin.
+ * The console UART0 and the Bluetooth UART1 have no entry, so they are never granted. */
+struct sunstone_serial_route {
+    const char *name;
+    uint8_t port, bank, function, tx_pin, rx_pin, header_tx, header_rx;
+};
 struct sunstone_board_description {
     const char *name;
     const struct ss_cpu_policy *cpu_policy;
@@ -36,6 +45,8 @@ struct sunstone_board_description {
     size_t usb_port_count;
     const struct sunstone_i2c_route *i2c_routes;
     size_t i2c_route_count;
+    const struct sunstone_serial_route *serial_routes;
+    size_t serial_route_count;
 };
 extern const struct ss_cpu_policy sunstone_orangepi_zero3w_cpu_policy;
 const struct sunstone_board_description *sunstone_board_orangepi_zero3w(void);

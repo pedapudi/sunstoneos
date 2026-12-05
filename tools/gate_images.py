@@ -70,6 +70,10 @@ IMAGES = {
     'ret-rtc': {'configure': [
         '-DSUNSTONE_APPLICATION=rtc-alarm',
     ], 'target': 'sunstone-a733-os-rtc-alarm', 'elf': 'sunstone-a733-os-rtc-alarm.elf'},
+    # the returning serial loopback image (apps/serial-loopback), whose handlers checks/serial-irq-regs.py reads
+    'ret-serial': {'configure': [
+        '-DSUNSTONE_APPLICATION=serial-loopback',
+    ], 'target': 'sunstone-a733-os-serial-loopback', 'elf': 'sunstone-a733-os-serial-loopback.elf'},
     # the returning latency diagnostic image
     'ret-latency': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',

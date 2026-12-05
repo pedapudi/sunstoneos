@@ -61,6 +61,19 @@ static const struct sunstone_i2c_route i2c[] = {
     {"i2c3",A733_I2C_TWI3,A733_PIN_E,3,4,2,21,26},
     {"s-i2c2",A733_I2C_S_TWI2,A733_PIN_L,4,5,3,28,27}
 };
+/* Serial. UART2 on PB0 and PB1 is the one UART the schematic (docs/board-wiring.md) puts alone on the header, at pins 11
+ * and 13. UART3 to UART6 and S_UART0 to S_UART1 have controllers the class can drive in loopback; their pads are shared
+ * with other header functions or not on the header, so the board description gives them no pin route. The console UART0 and
+ * the Bluetooth UART1 are not listed. */
+static const struct sunstone_serial_route serial[] = {
+    {"uart2",2,A733_PIN_B,2,0,1,11,13},
+    {"uart3",3,0,0,0,0,0,0},
+    {"uart4",4,0,0,0,0,0,0},
+    {"uart5",5,0,0,0,0,0,0},
+    {"uart6",6,0,0,0,0,0,0},
+    {"s-uart0",7,0,0,0,0,0,0},
+    {"s-uart1",8,0,0,0,0,0,0}
+};
 const struct ss_cpu_policy sunstone_orangepi_zero3w_cpu_policy = {
     .admitted=0xff,.reserved=0,.service=0xff,.application=0xff,.irq=0xff
 };
@@ -71,7 +84,8 @@ static const struct sunstone_board_description board = {
     .camera_sensors=sensors,.camera_sensor_count=sizeof(sensors)/sizeof(sensors[0]),
     .display_ports=displays,.display_port_count=sizeof(displays)/sizeof(displays[0]),
     .usb_ports=usb,.usb_port_count=sizeof(usb)/sizeof(usb[0]),
-    .i2c_routes=i2c,.i2c_route_count=sizeof(i2c)/sizeof(i2c[0])
+    .i2c_routes=i2c,.i2c_route_count=sizeof(i2c)/sizeof(i2c[0]),
+    .serial_routes=serial,.serial_route_count=sizeof(serial)/sizeof(serial[0])
 };
 const struct sunstone_board_description *sunstone_board_orangepi_zero3w(void)
 { return &board; }
