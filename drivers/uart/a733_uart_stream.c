@@ -1,11 +1,13 @@
 #include "a733_uart_stream.h"
 #include <string.h>
 
-void a733_uart_stream_init(struct a733_uart_stream *s, struct a733_uart *uart, uint8_t *rx, uint32_t rx_bytes,
+int a733_uart_stream_init(struct a733_uart_stream *s, struct a733_uart *uart, uint8_t *rx, uint32_t rx_bytes,
                            struct a733_uart_byte *scratch, struct ss_serial_event *trace, uint32_t trace_events)
 {
+    if (!a733_uart_stream_rx_valid(rx_bytes)) return 0;
     *s = (struct a733_uart_stream){.uart = uart, .rx = rx, .rx_bytes = rx_bytes, .scratch = scratch,
                                    .trace = trace, .trace_events = trace_events};
+    return 1;
 }
 static void ring_put(struct a733_uart_stream *s, uint8_t byte)
 {

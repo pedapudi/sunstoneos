@@ -145,7 +145,7 @@ static int declarations_valid(void)
         const struct os_serial_declaration *d=&ss_serial_declarations[i];
         const struct a733_uart_port_data *data=a733_uart_port_data(d->port);
         const struct sunstone_serial_route *r=route_of(d->port);
-        if(!data||!r||d->port<2||(seen&(1u<<d->port))||!scope_of(d->port)||!(d->flags&3u)||!d->max_baud||!d->rx_bytes||
+        if(!data||!r||d->port<2||(seen&(1u<<d->port))||!scope_of(d->port)||!(d->flags&3u)||!d->max_baud||!a733_uart_stream_rx_valid(d->rx_bytes)||
            !d->rx||!d->scratch||(d->trace_events&&!d->trace))return 0;
         if((d->flags&1u)&&!r->function)return 0;
         seen|=1u<<d->port;

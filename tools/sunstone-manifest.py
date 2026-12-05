@@ -360,11 +360,13 @@ def load_serial(name, items):
         for flag in ('normal', 'loopback'):
             require(item.get(flag, False) in (True, False), where + ': %s is true or false' % flag)
         require(item.get('normal', False) or item.get('loopback', False), where + ': declare normal, loopback or both')
+        rx_bytes = integer(item.get('rx_bytes', 1024), where + ' rx_bytes', 1, 1 << 24)
+        require(not (rx_bytes & (rx_bytes - 1)), where + ': rx_bytes is a power of two')
         port, intid, fifo = SERIAL_PORTS[item['port']]
         result.append({'port': port, 'name': item['port'], 'intid': intid, 'fifo': fifo, 'symbol': item['port'],
                        'flags': (1 if item.get('normal', False) else 0) | (2 if item.get('loopback', False) else 0),
                        'max_baud': integer(item['max_baud'], where + ' max_baud', 300, 4000000),
-                       'rx_bytes': integer(item.get('rx_bytes', 1024), where + ' rx_bytes', 1, 1 << 24),
+                       'rx_bytes': rx_bytes,
                        'trace': integer(item.get('trace', 0), where + ' trace', 0, 1 << 16)})
     return result
 

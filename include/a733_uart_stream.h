@@ -17,7 +17,7 @@ struct a733_uart_stream {
     struct a733_uart *uart;
     uint8_t *rx;
     uint32_t rx_bytes;
-    atomic_uint rx_head, rx_tail;       /* byte counts that never wrap: the interrupt produces, the application consumes */
+    atomic_uint rx_head, rx_tail;       /* wrapping byte counts: the interrupt produces, the application consumes */
     struct a733_uart_byte *scratch;     /* the driver's received bytes for one interrupt: one entry for each byte of the FIFO */
     struct ss_serial_event *trace;
     uint32_t trace_events;
@@ -30,7 +30,11 @@ struct a733_uart_stream {
 };
 /* The handler bound in microseconds: a whole 256-byte FIFO drained or filled stays far inside it. */
 #define A733_UART_STREAM_ISR_US 5000u
-void a733_uart_stream_init(struct a733_uart_stream *, struct a733_uart *, uint8_t *rx, uint32_t rx_bytes,
+/* Power-of-two rings preserve the physical index when the byte counts wrap. */
+static inline int a733_uart_stream_rx_valid(uint32_t bytes)
+{return bytes && bytes <= (UINT32_C(1) << 24) && !(bytes & (bytes - 1));}
+/* 1 initialized, 0 invalid ring capacity (the stream is unchanged). */
+int a733_uart_stream_init(struct a733_uart_stream *, struct a733_uart *, uint8_t *rx, uint32_t rx_bytes,
                            struct a733_uart_byte *scratch, struct ss_serial_event *trace, uint32_t trace_events);
 /* The controller interrupt, with the system counter in ticks (24 MHz) at entry; the driver's clock must be ticks / 24.
  * 1 an interrupt cause was served (the application is to be woken), 0 none was pending, -1 the driver faulted or refused

@@ -9,7 +9,8 @@
  * console UART0 and the Bluetooth UART1 are never granted). normal asks for the header pins: the OS grants it only where the
  * board description routes the port to the header, takes the pin lease at open and returns it at close. loopback asks for
  * the controller's internal loop (MCR LOOP): no pin lease and no pin mux, the TX pad stays idle; it is also the diagnostic
- * mode, the only one that accepts ss_serial_control. rx_bytes is the receive ring, trace the number of interrupt events kept.
+ * mode, the only one that accepts ss_serial_control. rx_bytes is the receive ring capacity, a power of two from 1 to
+ * 16777216 bytes; trace is the number of interrupt events kept.
  *
  * Every call returns at once: 1 done, 0 not yet (repeat the identical call after ss_serial_wait), -1 refused or failed.
  * Nothing polls. The controller interrupt moves every byte: it reads the receive FIFO into the ring, writes the pending
