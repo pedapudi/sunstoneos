@@ -6,6 +6,7 @@
 #define configSUPPORT_DYNAMIC_ALLOCATION 1
 #define configTOTAL_HEAP_SIZE (128U * 1024U)
 #endif
+#define configUSE_TRACE_FACILITY 1
 #define INCLUDE_uxTaskPriorityGet 1
 #define INCLUDE_vTaskPrioritySet 1
 #define INCLUDE_eTaskGetState 1

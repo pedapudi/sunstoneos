@@ -266,6 +266,14 @@ def main():
         return f'{file}:0x{number:016x}'
 
     cases = {
+        'boot-info-owner-values': ('adapter',
+            [('    bool boot = !xSchedulerRunning;', '    bool boot = false;')],
+            failure('checks/scheduler-partitioned-qemu.c', line(fixture,
+                '        configASSERT(info.uxCurrentPriority == uxTaskPriorityGet(boot_tasks[id]));'))),
+        'boot-info-owner-state': ('adapter',
+            [('    if (!xSchedulerRunning) {\n        struct ss_control_state desired;\n        ss_control_snapshot(&ssKernelControl, s->ready.slot, &desired);\n        return desired.dead ? SS_K_DEAD : desired.suspended ? SS_K_SUSPENDED : SS_K_READY;\n    }\n', '')],
+            failure('checks/scheduler-partitioned-qemu.c', line(fixture,
+                '        configASSERT(info.eCurrentState == (id == 3 ? eDeleted : id == 1 ? eSuspended : eReady));'))),
         # Reschedule bands (kernel/scheduler/bands.h): each old design fails the fixture's bands_verify.
         'band-publication-sgi0': ('adapter',
             [('vInterruptCore(ss_band(priority), (uint8_t)cpu);', 'vInterruptCore(0, (uint8_t)cpu);')],
