@@ -1,6 +1,6 @@
 # Serial class
 
-The serial class gives an application interrupt-driven access to the UART controllers UART2 to UART6 and S_UART0 to S_UART1 through `include/sunstone_serial.h`. The console UART0 and the Bluetooth UART1 are never granted. Status: implemented and host-tested; the loopback mode has not yet run on a board, and the normal mode (header pins) is compile-tested only.
+The serial class gives applications interrupt-driven access to UART2 through UART6 and S_UART0 through S_UART1 through `include/sunstone_serial.h`. UART0 belongs to the console and UART1 to Bluetooth. The class is implemented and host-tested. Internal loopback and header-pin operation remain physically unqualified.
 
 ## Interface
 
@@ -19,9 +19,9 @@ An application declares each port in the `serial` section of its manifest: the p
 
 ## Interrupt handler and floating-point state
 
-Every OS image builds its C sources with `-mgeneral-regs-only`. `checks/serial-irq-regs.py` reads the linked image, follows direct calls from each `os_serial_irq_*` handler, and fails if any reached function names a floating-point or vector register. The image keeps the default FP save on interrupt entry; the check shows the handlers would not need it. Indirect calls are followed only for the driver's register callbacks. The scheduler's hook pointers cannot be resolved from the disassembly and are listed in the check's record.
+Every OS image builds its C sources with `-mgeneral-regs-only`. `checks/serial-irq-regs.py` reads the linked image, follows direct calls from each `os_serial_irq_*` handler, and fails if any reached function names a floating-point or vector register. The image keeps the default FP save on interrupt entry; the check shows the handlers would not need it. The driver callbacks and the registered scheduler hook targets are explicit roots of the scan. An indirect call outside the documented driver and scheduler callers fails the check.
 
-## Loopback qualification run
+## Loopback qualification procedure
 
 `apps/serial-loopback` opens UART2 and S_UART0 in loopback at 115200 and 1,500,000 baud (divisors 13 and 1 at 24 MHz; 2080 and 160 counter ticks per 10-bit frame). `apps/serial-loopback/host.py` decodes the record and holds the prediction below. `checks/serial-loopback.py` runs the application, the stream engine and the driver against a model of the controller and shows that each prediction can fail.
 
@@ -42,4 +42,4 @@ Not measured: DMA request 16, pad electrical behavior, automatic flow control, a
 
 ## Time budget
 
-Frames dominate: the longest case is the depth test, 272 bytes at 115200 baud, about 24 ms; a whole configuration is under 60 ms and the four configurations about 0.2 s, plus about 1.2 s of start-up and admission. Every wait carries its predicted time plus 25 percent and at least 2 ms, so a hang ends in a decoded record. The manifest uses a 10 s run bound, 5 s return reserve and 2 s progress window. A normal returning run takes about 24 s on the board (the I2C scan took 22.8 to 23.2 s); a hang costs about 51 s (22.4 s launch, 15 s of session, 13.4 s terminal record), inside the 60 s session lifetime.
+Frames dominate: the longest case is the depth test, 272 bytes at 115200 baud, about 24 ms; a whole configuration is under 60 ms and the four configurations about 0.2 s, plus about 1.2 s of start-up and admission. Every wait carries its predicted time plus 25 percent and at least 2 ms, so a hang ends in a decoded record. The manifest uses a 10 s run bound, 5 s return reserve and 2 s progress window. The image has a 60 s session lifetime. Its launch, capture and return costs have not been measured on a board.

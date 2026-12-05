@@ -16,7 +16,7 @@ records. These results do not qualify every exposed bus or reset scenario.
 | Exposed I2C controllers (TWI0-3, S_TWI2) | qualified on the board (empty bus) | 128 of 128 address NACKs on each of ten scans; 107 us per probe at 100 kHz | [design](../designs/header-i2c.md), [class interface](../../include/sunstone_i2c.h) |
 | GPIO, mux, pull, drive, interrupt, debounce | host-tested | bank-qualified ownership | [pins](../pins.md) |
 | UART (nine controllers; UART2 IRQ and DMA applications) | host-tested | | [UART](../uart.md) |
-| Serial class (UART2 to UART6, S_UART0 to S_UART1; loopback and header pins) | built, loopback run pending | | [Serial class](../designs/serial-class.md) |
+| Serial class (UART2 to UART6, S_UART0 to S_UART1; loopback and header pins) | host-tested; physical loopback pending | | [Serial class](../designs/serial-class.md) |
 | SPI0-4 and S_SPI FIFO paths; SPI3 DMA command-response | host-tested | 4096-byte response; 65.792 ms of clocks at 500 kHz | [SPI](../spi.md), [native SPI DMA](../designs/spi-native-dma.md) |
 | PWM (fan, LED) and GPADC0-3 | host-tested | LRADC electrically blocked | [PWM](../pwm.md), [ADC](../adc-application.md) |
 | RTC RC-mode progression | qualified on the board | 1 s in about 1.1 s | `buses-rtc-rtc-rc-progression` |
