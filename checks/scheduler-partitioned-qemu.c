@@ -1281,6 +1281,25 @@ void kernel_main(void)
     vTaskDelete(boot_tasks[3]);
     vTaskCoreAffinitySet(boot_tasks[4], 1U << 0);
     vTaskPrioritySet(boot_tasks[4], 4);
+    /* Boot controls publish their desired values before owner queues consume
+     * them. Task information must agree with the individual API getters. */
+    for (unsigned id = 0; id < BOOT_TASKS; ++id) {
+        TaskStatus_t info;
+        vTaskGetInfo(boot_tasks[id], &info, pdFALSE, eInvalid);
+        configASSERT(info.eCurrentState == (id == 3 ? eDeleted : id == 1 ? eSuspended : eReady));
+        if (id == 3) continue;
+        configASSERT(info.uxCurrentPriority == uxTaskPriorityGet(boot_tasks[id]));
+        configASSERT(info.uxBasePriority == (id == 0 || id == 4 ? 4 : 2));
+        configASSERT(info.uxCoreAffinityMask == vTaskCoreAffinityGet(boot_tasks[id]));
+        configASSERT(eTaskGetState(boot_tasks[id]) == info.eCurrentState);
+    }
+    static TaskStatus_t boot_info[SS_OWNER_SLOTS];
+    UBaseType_t boot_count = uxTaskGetSystemState(boot_info, SS_OWNER_SLOTS, NULL);
+    unsigned seen = 0;
+    for (UBaseType_t i = 0; i < boot_count; ++i)
+        for (unsigned id = 0; id < BOOT_TASKS; ++id)
+            if (boot_info[i].xHandle == boot_tasks[id]) seen |= 1U << id;
+    configASSERT(seen == (1U << BOOT_TASKS) - 1U);
     vTaskStartScheduler();
     platform_panic("scheduler returned", 0);
 }

@@ -3704,6 +3704,11 @@ static bool ssKernelPin(TaskHandle_t handle, struct ss_kernel_pin *pin)
 }
 static unsigned ssKernelLogicalExecution(struct ssKernelTask *s)
 {
+    if (!xSchedulerRunning) {
+        struct ss_control_state desired;
+        ss_control_snapshot(&ssKernelControl, s->ready.slot, &desired);
+        return desired.dead ? SS_K_DEAD : desired.suspended ? SS_K_SUSPENDED : SS_K_READY;
+    }
     unsigned state = atomic_load_explicit(&s->execution, memory_order_acquire);
     return state == SS_K_TRANSFERRING ? atomic_load_explicit(&s->transfer_execution, memory_order_acquire) : state;
 }
@@ -3856,20 +3861,25 @@ static void ssKernelInfo(TaskHandle_t handle, TaskStatus_t *status, bool stack)
     }
     TCB_t *t = pin.descriptor->task;
     struct ssKernelTask *s = &ssKernelTasks[pin.slot];
+    struct ss_control_state desired;
+    bool boot = !xSchedulerRunning;
+    if (boot) ss_control_snapshot(&ssKernelControl, pin.slot, &desired);
     UBaseType_t irq = ssKernelObjectEnterFromISROn(t);
     *status = (TaskStatus_t){0};
     status->xHandle = t;
     status->pcTaskName = t->pcTaskName;
-    status->uxCurrentPriority = atomic_load_explicit(&s->effective, memory_order_acquire);
+    status->uxCurrentPriority = boot ? desired.effective_priority :
+        atomic_load_explicit(&s->effective, memory_order_acquire);
     status->pxStackBase = t->pxStack;
 #if ( ( portSTACK_GROWTH > 0 ) || ( configRECORD_STACK_HIGH_ADDRESS == 1 ) )
     status->pxTopOfStack = (StackType_t *)t->pxTopOfStack;
     status->pxEndOfStack = t->pxEndOfStack;
 #endif
     status->xTaskNumber = t->uxTCBNumber;
-    status->uxCoreAffinityMask = t->uxCoreAffinityMask;
+    status->uxCoreAffinityMask = boot ? (UBaseType_t)desired.affinity : t->uxCoreAffinityMask;
 #if ( configUSE_MUTEXES == 1 )
-    status->uxBasePriority = atomic_load_explicit(&s->base, memory_order_acquire);
+    status->uxBasePriority = boot ? desired.priority :
+        atomic_load_explicit(&s->base, memory_order_acquire);
 #endif
 #if ( configGENERATE_RUN_TIME_STATS == 1 )
     status->ulRunTimeCounter = ssKernelRuntime(t);
@@ -3890,10 +3900,10 @@ static void ssKernelInfo(TaskHandle_t handle, TaskStatus_t *status, bool stack)
 static UBaseType_t ssKernelForEach(TaskStatusCallbackFunction_t callback, void *context)
 {
     UBaseType_t count = 0;
-    /* Caller holds the global compatibility gate. Registry buckets are
+    /* Caller holds the global compatibility gate. Registry descriptors are
      * permanent; each callback also has a task lifetime pin. */
-    for (unsigned b = 0; b < SS_KERNEL_HANDLE_BUCKETS; ++b) {
-        uintptr_t handle = atomic_load_explicit(&ssKernelRegistry.bucket[b].handle, memory_order_acquire);
+    for (unsigned b = 0; b < SS_OWNER_SLOTS; ++b) {
+        uintptr_t handle = atomic_load_explicit(&ssKernelRegistry.descriptor[b].key, memory_order_acquire);
         if (!handle || handle == UINTPTR_MAX) continue;
         struct ss_kernel_pin pin;
         if (!ssKernelPin((TaskHandle_t)handle, &pin)) continue;

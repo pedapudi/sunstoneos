@@ -14,12 +14,15 @@ extern void *memcpy(void *,const void *,size_t);
 #define DEPTHS (configUNIQUE_INTERRUPT_PRIORITIES + 1u)
 #define EVENTS SS_LATENCY_CAUSE_EVENTS
 #define EVENT_ENABLE ((UINT64_C(1) << EVENTS) - 1)
-/* The A733 configuration defines the SGI value in FreeRTOSConfig.h. The QEMU
- * model relies on the port's default in port.c, which this file cannot see, so
- * the same default (target-list bit, Aff1 zero) is repeated here. */
 #ifndef portSGI1R_VALUE
+#ifdef SUNSTONE_LATENCY_MODEL
+/* The QEMU port addresses Aff0 through the target list. A733 requires its
+ * platform macro because its CPU index occupies Aff1. */
 #define portSGI1R_VALUE(interrupt, core) \
     ((uint64_t)(((1UL << (core)) & 0xFFFFu) | (((uint64_t)(interrupt) & 0xFu) << 24u)))
+#else
+#error "Latency cause capture requires the native platform SGI encoding"
+#endif
 #endif
 _Static_assert(configNUMBER_OF_CORES == SS_LATENCY_CAUSE_CORES, "cause topology");
 _Static_assert(portTASK_REGISTER_EL1_BIT == 56, "cause task tag");

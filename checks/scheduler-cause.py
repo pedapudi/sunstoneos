@@ -16,7 +16,9 @@ CHECK_INPUTS=['kernel/scheduler/latency_cause.c','kernel/scheduler/latency_cause
               'kernel/scheduler/freertos.c','kernel/scheduler/freertos_control.c',
               'kernel/scheduler/owner.c','runtime/latency_irq.c',
               'checks/scheduler-cause-host','checks/scheduler-pmu-support.c',
-              'kernel/scheduler/service_cycles.c','kernel/scheduler/service_cycles.h','checks/service-cycles-support.c']
+              'kernel/scheduler/service_cycles.c','kernel/scheduler/service_cycles.h','checks/service-cycles-support.c',
+              'platform/a733-smp-cached/FreeRTOSConfig.h','include/FreeRTOSConfig.h',
+              'include/a733_smp_placement.h','include/a733_cpu_power.h','include/sunstone_latency.h']
 RETURN,STACK,OUTPUT,SCRATCH=0x47fff000,0x47f00000,0x43010000,0x43000000
 CC=1<<31
 EVENTS=0x1f
@@ -40,7 +42,7 @@ class Model:
                    'pmuserenr_el0':0,'pmccfiltr_el0':0,'pmovsclr_el0':0,'daif':0,
                    'pmceid0_el0':PMCEID0,'midr_el1':0x410fd050,
                    **{f'pmevcntr{n}_el0':0 for n in range(5)},'mpidr_el1':0x80000000,'icc_ctlr_el1':0x40,'icc_pmr_el1':0xf0}
-        self.cache={};self.ops=[];self.writes=[];self.measuring=False;self.samples=[];self.violation=None
+        self.sgi_values=[];self.cache={};self.ops=[];self.writes=[];self.measuring=False;self.samples=[];self.violation=None
         self.dis=Cs(CS_ARCH_ARM64,CS_MODE_ARM)
         self.uc.hook_add(UC_HOOK_CODE,self.code);self.uc.hook_add(UC_HOOK_MEM_WRITE,self.write)
     def readq(self,address,n=1):return struct.unpack('<'+'Q'*n,self.uc.mem_read(address,n*8))
@@ -97,7 +99,7 @@ class Model:
             elif key.lower()=='daifset':
                 pair=any(self.sym[n]<=pc<self.sym[n]+self.size[n] for n in ['ss_latency_cause_irq_end','ss_latency_cause_tick_begin','ss_latency_cause_tick_end'])
                 if not((self.skip_mask and leaf) or (self.skip_pair_mask and pair)):self.regs['daif']|=value<<6
-            elif key=='icc_sgi1r_el1':pass
+            elif key=='icc_sgi1r_el1':self.sgi_values.append(value)
             elif key=='pmcr_el0':
                 # P (bit 1) and C (bit 2) reset the counters and read as zero (Arm ARM, PMCR_EL0 field descriptions).
                 if value&2:
@@ -116,7 +118,7 @@ class Model:
         self.call('ss_latency_cause_arm');self.call('ss_latency_cause_irq_begin',0,30)
         assert self.call('ss_latency_cause_core_ready',0)==1
 
-def build(out,name,defines,sources):
+def build(out,name,defines,sources,expect_error=None):
     flags=['/usr/bin/clang-21','--target=aarch64-none-elf','-march=armv8.1-a+lse','-mgeneral-regs-only',
            '-ffreestanding','-fno-builtin','-fno-stack-protector','-O2','-g','-Wall','-Wextra','-Werror',
            '-DSUNSTONE_LATENCY_CAUSE=1','-DSUNSTONE_LATENCY=1','-DSUNSTONE_SCHED_LATENCY_TRACE=1',
@@ -126,7 +128,11 @@ def build(out,name,defines,sources):
     for source in sources:
         obj=out/f'{name}-{Path(source).stem}.o';objects.append(obj)
         run=subprocess.run(flags+['-c',str(ROOT/source),'-o',str(obj)],text=True,capture_output=True,env=environment())
-        (out/(obj.stem+'.log')).write_text(run.stdout+run.stderr);assert not run.returncode,run.stderr
+        (out/(obj.stem+'.log')).write_text(run.stdout+run.stderr)
+        if expect_error:
+            assert run.returncode and expect_error in run.stderr,run.stderr
+            return
+        assert not run.returncode,run.stderr
     image=out/f'{name}.elf'
     subprocess.run([str(LLD),'-Ttext=0x41000000','-Tdata=0x41100000','-Tbss=0x41200000','-e','ss_latency_cause_arm',*map(str,objects),'-o',str(image)],check=True,env=environment())
     return image
@@ -344,6 +350,17 @@ def main():
     local_image=build(out,'local',['-DSUNSTONE_LATENCY_WAKE_SEGMENTS=1','-DSUNSTONE_LATENCY_RELEASE_MASK=0x11u'],
                       ('kernel/scheduler/latency_cause.c','checks/scheduler-pmu-support.c'))
     results=[]
+    generic_image=build(out,'cause-generic',['-DSS_CAUSE_HOST_GENERIC_SGI=1','-DSUNSTONE_LATENCY_MODEL=1'],
+                        ('kernel/scheduler/latency_cause.c','checks/scheduler-pmu-support.c'))
+    build(out,'missing-native',['-DSS_CAUSE_HOST_GENERIC_SGI=1'],('kernel/scheduler/latency_cause.c',),
+          expect_error='requires the native platform SGI encoding')
+    for actual,expected in ((image,0x10001),(generic_image,2)):
+        m=Model(actual);m.setup();m.call('ss_latency_cause_bench_request')
+        # Skip the seven cases preceding the first SGI sample.
+        m.uc.mem_write(m.sym['report']+6016+88,struct.pack('<15Q',*([64]*7+[0]*8)))
+        m.call('ss_latency_cause_tick_begin');m.call('ss_latency_cause_tick_end')
+        assert m.sgi_values==[expected],(str(actual),m.sgi_values,expected)
+    results.append('benchmark CPU1 SGI uses native Aff1 value 0x10001 or model target-list value 2; missing native encoding fails compilation')
     m=Model(image);m.call('ss_latency_cause_irq_begin',0,30);assert not m.call('ss_latency_cause_core_ready',0)
     m.call('ss_latency_cause_arm');m.el1=False;before=len(m.ops);m.call('ss_latency_cause_irq_begin',0,30)
     assert not any(i[1]=='mrs' and i[2].split(', ')[1] not in ['tpidrro_el0'] for i in m.ops[before:])
