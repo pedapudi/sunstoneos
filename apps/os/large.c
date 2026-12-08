@@ -355,6 +355,14 @@ void *os_owner_memory_below(uint64_t bytes, uint64_t align, unsigned attributes,
     if ((admitted && (attributes & (OS_MEMORY_EL0_READ | OS_MEMORY_EL0_WRITE))) || !ledger_prepare()) return 0;
     return os_owner_memory_from_below(&ledger, bytes, align, attributes, physical_limit);
 }
+/* The network stack's large storage (network/include/FreeRTOSIPConfig.h): taken when the radio owner starts the stack or a
+ * socket first needs it, so an image that never starts the network takes none. A closed socket gives its streams back. */
+void *sunstone_net_memory(size_t bytes) { return os_owner_memory(bytes, 0, OS_MEMORY_CACHED); }
+void sunstone_net_memory_release(void *memory)
+{
+    struct umem_buf b;
+    if (memory && ledger_ready > 0 && umem_lookup(&ledger, (uintptr_t)memory, &b) == UMEM_OK) (void)umem_free(&ledger, &b);
+}
 
 /* ---- The device ranges the EL3 terminal cleans (apps/os/device-ranges.h) ---- */
 uint64_t os_device_ranges_head;

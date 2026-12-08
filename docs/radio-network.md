@@ -85,7 +85,7 @@ The stack's window-sized storage is not part of the image. Each socket's receive
 and send streams, the segment table, the network buffers with their descriptors and
 the IP task's event queue come from `sunstone_net_memory`
 (`network/include/FreeRTOSIPConfig.h`). In the OS image that is the unified ledger
-(`apps/os/radio.c`): the buffers, descriptors and queue are taken when the radio owner
+(`apps/os/large.c`): the buffers, descriptors and queue are taken when the radio owner
 starts the stack, a stream when its socket first needs it, and a closed socket's
 streams go back. An image that never starts the network takes none of it. The
 network models have no ledger and take the same storage from a 16 MiB heap

@@ -14,7 +14,6 @@
 #include "a733_storage_digest.h"
 #include "sunstone_crumb.h"
 #include "sunstone_wifi_credential.h"
-#include "owner-memory.h"
 #include <string.h>
 static enum os_quiesce_result radio_quiesce_step(struct os_quiesce *);
 static struct os_quiesce radio_quiesce={
@@ -196,15 +195,4 @@ int os_radio_start(void)
     if(s&&!(s->granted&OS_GRANT_RADIO))return 1;
     if(!s||s->board.workload!=OS_RADIO_WORKLOAD||!board.handles[5]||!board.handles[6])return 0;
     return !os_returning()||os_quiesce_register(&radio_quiesce);
-}
-/* The network stack's large storage (network/include/FreeRTOSIPConfig.h) comes from the unified ledger when the radio
- * owner starts the stack or a socket first needs it; an image that never starts the network takes none. A closed socket
- * gives its streams back. */
-struct umem *os_large_umem(void);
-void *sunstone_net_memory(size_t bytes)
-{return os_owner_memory(bytes,0,OS_MEMORY_CACHED);}
-void sunstone_net_memory_release(void *memory)
-{
-    struct umem *ledger=os_large_umem();struct umem_buf b;
-    if(memory&&ledger&&umem_lookup(ledger,(uintptr_t)memory,&b)==UMEM_OK)(void)umem_free(ledger,&b);
 }

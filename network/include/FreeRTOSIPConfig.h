@@ -9,7 +9,7 @@ void sunstone_net_stack_free(void *);
  * (pvPortMallocLarge), the network buffers' descriptors and the IP task's event queue (patches/freertos-tcp-*-ledger.patch)
  * and the frames themselves (drivers/net/aic8800_network.c). It is taken when the stack starts or a socket first needs
  * it, so an image that never starts the network holds none of it. The OS image serves it from the unified ledger
- * (apps/os/radio.c); network/allocator.c serves it from the heap for images and models without one. */
+ * (apps/os/large.c); network/allocator.c serves it from the heap for images and models without one. */
 void *sunstone_net_memory(size_t bytes);
 void sunstone_net_memory_release(void *memory);
 #define pvPortMallocLarge(bytes) sunstone_net_memory(bytes)
