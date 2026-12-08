@@ -416,6 +416,13 @@ def run_case(image, parts, fields, name, width, height, stride, offset, refuse_c
         state['time'] += 1
         ret(m, state['time'])
 
+    def critical(m, enter, value=None):
+        # One emulated core: the kernel critical section only has to be entered and left in pairs, unnested. The
+        # handler and the owner's timeout disarm take it (the owner may run on another core than the handler).
+        assert state.get('critical', 0) == (0 if enter else 1), 'the kernel critical section is not entered and left in pairs'
+        state['critical'] = 1 if enter else 0
+        ret(m, value)
+
     def counter_now(m):
         state['time'] += 1
         put(m.reg_read(UC_ARM64_REG_X1), state['time'], 8)
@@ -548,6 +555,10 @@ def run_case(image, parts, fields, name, width, height, stride, offset, refuse_c
         'gicv3_spi_mask': lambda m: ret(m, 1),
         'vTaskGenericNotifyGiveFromISR': lambda m: ret(m),
         'ucPortGetCoreID': lambda m: ret(m, 0),
+        'vTaskEnterCritical': lambda m: critical(m, True),
+        'vTaskExitCritical': lambda m: critical(m, False),
+        'vTaskEnterCriticalFromISR': lambda m: critical(m, True, 0),
+        'vTaskExitCriticalFromISR': lambda m: critical(m, False),
         'os_application_wake_task': stop,
     }
     for symbol, callback in hooks.items():

@@ -153,7 +153,8 @@ def main():
         rows.append(kind)
     build = args.elf.resolve().parent
     generated = (build / 'os-image/main.c').read_text()
-    assert 'if(!i||(i==7&&(os_returning()||BOARD_RESIDENT())))vTaskCoreAffinitySet(board.handles[i],1);' in generated
+    # Every board task but USB2 with its interrupt, the supervisor (index 7) among them, is moved to core 0 before the start.
+    assert '#ifdef SUNSTONE_BOARD_USB2_IRQ\n        if(i!=4)\n#endif\n        vTaskCoreAffinitySet(board.handles[i],1);' in generated
     rows.append('generated-supervisor-core-zero')
     for seconds in (13.8148, 17, 67):
         m = Model(image, layout)

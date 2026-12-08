@@ -174,7 +174,7 @@ int os_large_start(void)
     for (unsigned i = 0; i < os_large_count(); ++i) loadable += !(os_large_record(i)->flags & SS_LARGE_HEAP);
     if (!loadable) return 1;                                              /* a heap alone needs no card */
     return xTaskCreateStaticAffinitySet(loader, "large-load", sizeof task_stack / sizeof task_stack[0], NULL, PRIORITY,
-                                        task_stack, &task_state, (UBaseType_t)1 << 0) != NULL;
+                                        task_stack, &task_state, A733_SMP_SERVICE_MASK) != NULL;
 }
 
 __attribute__((weak)) const struct os_large_device *os_large_device(void) { return 0; }

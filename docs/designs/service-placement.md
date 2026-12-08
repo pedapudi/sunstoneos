@@ -1,6 +1,6 @@
 # OS services on a build-time set of A55 cores
 
-Status: **design for review; stage 1 implemented.** An OS service task created without an explicit affinity runs on the
+Status: **design for review; stages 1 and 2 implemented.** An OS service task created without an explicit affinity runs on the
 cores of one build-time service mask. The default mask is core 0 alone, which is the placement of every image today.
 Later stages make the movable services safe off core 0 and measure on the board whether a wider mask helps. Run-time
 reservation of cores by pinning comes after that, and only if the board measurement shows that spreading services pays.
@@ -52,14 +52,14 @@ A local interrupt mask excludes a handler only on its own core.
 | `board-usb2` (USB2 and xHCI host) | core 0, explicit in IRQ images (`apps/board/main.c:413`) | INTID 187 handler | 187 to core 0 | none | kernel critical section on both sides | movable |
 | `board-watchdog` (the supervisor) | core 0, explicit (`main.patch:296`) | precise deadline | none | `cpu-return.c:324` fails with `0x73f` off core 0 | none | core 0 |
 | `os-thermal` | default | INTID 71 handler; precise deadline | 71 to core 0 | `checks/qemu-os-boot.py:872-877,1313-1314` require `thermal_cores=='1'` | kernel critical section on both sides | movable |
-| `sd-owner` | default | INTID 193 handler; requests | 193 to core 0 | `checks/event-sd.py:240` pins the route text; `checks/qemu-os-boot.py:1313` requires `sdowner_cores=='1'` | atomics and write-one-to-clear status | movable |
-| `large-load` | core 0, explicit (`large_load.c:177`) | notifications from the SD owner | none | none | none | movable |
+| `sd-owner` | default | INTID 193 handler; requests | 193 to core 0 | `checks/event-sd.py:240` pins the route text; `checks/qemu-os-boot.py:1313` requires `sdowner_cores=='1'` | atomics and write-one-to-clear status; before it reconfigures the controller, the owner waits until INTID 193 is masked and inactive, so no handler is still running on core 0 | movable |
+| `large-load` | the service mask (`large_load.c:177`) | notifications from the SD owner | none | none | none | movable |
 | `os-rtc` | core 0, explicit (`rtc.c:315`) | INTID 228 handler; precise deadline | 228 to core 0 | none | atomics and a distributor mask | core 0 |
 | `os-i2c` | core 0, explicit (`i2c.c:474`) | requests; the handler wakes the application directly | 43-46 and 237 to core 0 | none | **same core only** (`i2c.c:376,401`) | core 0 |
 | `os-serial` | core 0, explicit (`serial.c:580`) | requests; the handler wakes the application directly | one per port, to core 0 | `checks/serial-loopback.py:55` pins the route text | **same core only** (`serial.c:207-224,307`) | core 0 |
-| `os-g2d` | core 0, explicit (`g2d.c:847`) | INTID 83 handler; precise deadline | 83 to core 0 | none | atomics | movable |
-| `os-video-decode` | core 4, explicit (`video_decode.c:47,694`) | INTID 81 handler | 81 to core 0 | none | atomics and a distributor mask; already woken across cores | movable |
-| `os-audio`, `dma-boot`, `dma-service` | default, and core 0 through the DMA owner's configuration (`dma.c:129`, `audio.c:485`) | notifications; INTID 143 handler | 143 to core 0 | `dma_service.c:579` requires a nonempty mask | kernel critical section on both sides | movable |
+| `os-g2d` | the service mask (`g2d.c:847`) | INTID 83 handler; precise deadline | 83 to core 0 | none | atomics; the handler runs in the kernel critical section, and so does the owner's timeout disarm, so a handler on core 0 cannot write the engine after the owner has gone on to close it | movable |
+| `os-video-decode` | core 4, explicit (`video_decode.c:47,694`) | INTID 81 handler | 81 to core 0 | none | atomics and a distributor mask; already woken across cores | movable; stays on core 4 |
+| `os-audio`, `dma-boot`, `dma-service` | default, and the service mask through the DMA owner's configuration (`dma.c:129`, `audio.c:485`) | notifications; INTID 143 handler | 143 to core 0 | `dma_service.c:579` requires a nonempty mask | kernel critical section on both sides | movable |
 | `os-headset`, `bluetooth` | default | INTID 35 handler | 35 to core 0 | `configASSERT` of the binding (`headset.c:129`) | kernel critical section on both sides | movable |
 | `os-npu-boot`, `os-npu-app`, `npu-service`, `npu-power` | `1 << OS_NPU_CORE` (core 1) | INTID 97 handler; the direct queue's producer | 97 to `OS_NPU_CORE` | `os_npu_irq_bind` (`npu_irq.c:145`), the callbacks' core test (`npu_irq.c:48-53`), `npu_service.c:1313`, `npu_runtime_queue.c:290`, `checks/latency-npu.py:180-189` | **same core only:** the queue lock is `msr daifset` (`npu_runtime_queue.c:36-42`), and the queue sets `SCTLR_EL1.UCI` on that core | bound to the application's grant core |
 | `gpu-service` | `1 << grant->main_core` | INTID 95 handler | 95 to the grant's main core | `gpu.c:693-695` refuses a route core that differs from the grant's main core | the queue send and notification are cross-core safe | bound to a fixed route core (see below) |
@@ -133,19 +133,30 @@ Stage 3 measures the wake directly.
   with an A76 core must fail to compile. The OS image built from the default must have the same scheduler and
   creation code as before, and `checks/qemu-os-boot.py` still reads `thermal_cores=='1'` and `sdowner_cores=='1'`.
 
-### Stage 2: movable owners made safe off core 0, still on core 0 on the board
+### Stage 2: movable owners made safe off core 0 (implemented)
 
-- **Changes.** The movable owners in the table take the default affinity instead of an explicit core 0: `os-g2d`,
-  `os-video-decode`, `large-load`, the DMA owner's configured affinity, and the USB2 owner in IRQ images. The tick
-  pollers that use the default affinity get an explicit core-0 affinity. The source-text pins and the QEMU core checks
-  move to the service-mask rule.
-- **A route-versus-owner check, `checks/service-placement.py`.** It reads the linked image's route table and the
-  affinity argument of every service creation. It refuses a movable owner whose route core is not core 0, a bound
-  owner whose route core differs from its affinity (this generalizes `checks/latency-npu.py` to the GPU and every
-  owner), and a service that is in neither list. Mutants with a moved route and with a movable owner that keeps a core
-  test must fail it.
-- **QEMU run.** The QEMU OS boot built with `SUNSTONE_SERVICE_MASK` set to cores 0 to 5 runs each movable owner with its
-  handler on core 0 and the owner elsewhere, and records the cores each owner ran on.
+- **Changes.** `os-g2d`, `large-load` and the DMA owner's configured affinity take `A733_SMP_SERVICE_MASK` in place of
+  an explicit core 0. In IRQ images the USB2 owner keeps the default affinity. Every other board task in
+  `apps/os/main.patch` is moved to core 0 before the start: the supervisor, the tick pollers, and USB2 when it polls
+  without its interrupt. `os-video-decode` keeps its explicit core 4, where it already runs with its handler on core 0.
+  Two owners gained a cross-core exclusion. The G2D handler and the owner's timeout disarm take the kernel critical
+  section. Before the SD owner reconfigures the controller, it waits for INTID 193 to read inactive as well as masked.
+- **A route-versus-owner check, `checks/service-placement.py`.** It reads the route table of eleven linked OS images
+  and classes each entry's handler by its owner. A movable owner's interrupt must be routed to core 0. An owner bound to
+  core 0 (RTC, I2C, serial, the radio) must have its interrupt routed to core 0. Its start function must also create it
+  with affinity core 0 alone. The check reads that affinity from the RTC and serial images built with the mask spread
+  over cores 0 to 5 (`ret-rtc-spread`, `ret-serial-spread`), where an owner created on the service mask reads 0x3f.
+  The NPU and GPU owners are checked where their bindings are made. A handler in no class is refused. A moved route, a
+  core-0 owner on the service mask and an unclassed handler must each be refused, and an RTC owner rebuilt on the
+  service mask is refused by the spread image.
+- **QEMU runs.** `checks/qemu-os-boot.py` builds the storage-write image with the mask spread over cores 0 to 5. In
+  the first run the SD owner and the thermal service take that mask and the write enable succeeds. The least-load
+  placement left the SD owner on core 0 there, so a second run moves both services to cores 1 to 5 at the board's
+  start. The SD owner then serves the application's storage calls from core 5, and the enable succeeds. The QEMU board
+  has no A733 interrupt sources. The runs therefore cover the owners' task-side work off core 0, and the cross-core
+  interrupt wake is first exercised on the board in stage 3.
+- **Emulated G2D path.** `checks/os-g2d-operation.py` runs the image's handler and owner with the kernel critical
+  section modeled, and requires it to be entered and left in pairs on every path.
 
 ### Stage 3: the board measurement
 
