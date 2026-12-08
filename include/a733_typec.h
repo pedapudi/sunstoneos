@@ -7,7 +7,6 @@
 #include "a733_typec_pd.h"
 
 #define A733_TYPEC_FRESH_US UINT64_C(10000)
-#define A733_TYPEC_SERVICE_GAP_US UINT64_C(2000)
 /* While INT_N stays high, attached monitoring publishes from the pin alone
  * and repeats both I2C status reads at this interval. The last status read
  * is therefore younger than FRESH_US whenever a token is published. */
@@ -65,20 +64,25 @@ struct a733_typec {
     struct a733_typec_dp_token dp_published;
     struct a733_typec_pd pd;
     unsigned pd_turn;
-    uint64_t now,last_service,startup_deadline,transaction_deadline,until,
+    uint64_t now,startup_deadline,transaction_deadline,until,
         candidate_since,shutdown_deadline,cycle_start,status_at,stop_deadline;
     enum a733_typec_state state,after_measure;
     unsigned step,substep,transaction,measuring,candidate,polarity,cc[2],
         measure_result,classification_step,irq_level,
         enabled,prepared,bus_failed,shutdown_attempted;
     uint8_t value,status,measure_switch,measure_word;
+    /* When the provider task next calls a733_typec_poll, set by each poll: 0 at once (the poll made progress, or an
+     * I2C transfer is in flight), UINT64_MAX on an event only, otherwise an absolute time in microseconds. wait_irq
+     * asks for the INT_N interrupt during the wait: the PL9 level then carries the event the provider waits for. */
+    uint64_t wait_until;
+    unsigned wait_irq;
 };
 /* Zero private storage once, before concurrency. No hardware access. */
 int a733_typec_init(struct a733_typec *,const struct a733_typec_config *);
 /* Returns 0 when the attempt starts, -1 on refusal. One attempt; no automatic
  * reattach, role swap, reset retry or release. */
 int a733_typec_begin(struct a733_typec *,uint64_t deadline);
-/* Independent provider task continues this call after host failure. 0 pending,
+/* Independent provider task continues this call after host failure; wait_until and wait_irq say when. 0 pending,
  * 1 active observation, -1 permanently revoked (shutdown may still be pending).
  * Keep polling until OFF_RETAINED or UNCERTAIN; neither permits resource reuse.
  * If I2C faults, GPIO shutdown remains independent of the retained controller I2C mutex;

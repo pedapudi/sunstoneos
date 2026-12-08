@@ -24,6 +24,8 @@ int a733_typec_snapshot(struct a733_typec *t, struct a733_typec_token *k, uint64
 int a733_typec_native_init(struct a733_typec_native *n, const struct a733_typec_native_config *c)
 { (void)n; (void)c; ABSENT("typec init"); }
 int a733_typec_native_power_poll(struct a733_typec_native *n) { (void)n; ABSENT("typec power poll"); }
+uint64_t a733_typec_native_power_next(struct a733_typec_native *n, uint64_t t) { (void)n; (void)t; ABSENT("typec power wait"); }
+int a733_typec_native_irq_arm(struct a733_typec_native *n, uint64_t d) { (void)n; (void)d; ABSENT("typec interrupt"); }
 int a733_usb2_native_init(struct a733_usb2_native *n, const struct a733_usb2_platform_config *c,
     struct a733_platform_locks *l, void *t, struct device_memory_pool *p,
     struct a733_clock_leases *k, struct a733_rail_leases *r, struct a733_pmic *m,

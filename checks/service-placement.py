@@ -52,6 +52,8 @@ CORE0 = {
     'os_serial_irq_': ('os_serial_start', 'the owner\'s critical section excludes its handler only on the same core'),
     'os_radio_irq': (None, 'a733_radio_events_begin requires core 0; apps/os/main.patch pins the radio owner there'),
     'os_usb0_irq': (None, 'the owner rearms only after its handler returned on the same core; apps/os/main.patch pins it there'),
+    'os_typec_irq': (None, 'the Type-C provider rearms only after its handler returned on the same core; apps/os/main.patch pins it '
+                     'and the power task there'),
 }
 DEVICE = {
     'os_npu_irq': 'bound to the grant core: os_npu_irq_bind and checks/latency-npu.py compare route and owner',

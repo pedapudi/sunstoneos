@@ -394,6 +394,11 @@ enum a733_pins_result a733_pins_acquire_banked_checked(struct a733_pins *m,uint6
     if (!condition) return A733_PINS_INVALID;
     return acquire_banked(m,owner,r,count,condition,out,deadline,1);
 }
+/* An input read accepts a GPIO input or an EINT pin. The data register reports an EINT pin's level without a mux
+ * change: the vendor GPIO read remuxes to input only for a controller that sets irq_read_needs_mux
+ * (pinctrl-sunxi.c, sunxi_pinctrl_gpio_get), and neither A733 controller description sets it
+ * (pinctrl-sun60iw2.c, pinctrl-sun60iw2-r.c). */
+#define READABLE 16u
 static enum a733_pins_result subset_kind(struct a733_pins *m,const struct a733_pin_lease_banked *h,
     unsigned b,uint32_t mask,unsigned function,uint64_t deadline,unsigned banked)
 {
@@ -401,7 +406,8 @@ static enum a733_pins_result subset_kind(struct a733_pins *m,const struct a733_p
     if (m->failed) return A733_PINS_RECOVERY;
     if (!b || b>=A733_PIN_BANKS || !mask || (mask&~h->masks[b])) return A733_PINS_INVALID;
     for (unsigned p=0;p<32;++p) if (mask&(1u<<p)) {
-        if (m->pins[b][p].current.function!=function) return A733_PINS_INVALID;
+        const unsigned f=m->pins[b][p].current.function;
+        if (function==READABLE ? f!=0 && f!=14 : f!=function) return A733_PINS_INVALID;
         enum a733_pins_result r=verify_pin(m,b,p,deadline);
         if (r!=A733_PINS_OK) return checked(m,r);
     }
@@ -470,7 +476,7 @@ static enum a733_pins_result read_inputs(struct a733_pins *m,
 {
     enum a733_pins_result r=enter(m,deadline);
     if (r!=A733_PINS_OK) return r;
-    r=subset_kind(m,h,b,mask,0,deadline,banked);
+    r=subset_kind(m,h,b,mask,READABLE,deadline,banked);
     if (r!=A733_PINS_OK) return leave(m,r);
     uint32_t value;
     if (!in_time(m,deadline)) return leave(m,A733_PINS_BUSY);

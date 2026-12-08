@@ -62,12 +62,12 @@
      fail_close();a733_typec_revoke(&board.typec.provider);
  }
  static _Noreturn void park(void){for(;;)vTaskSuspend(NULL);}
-@@ -114,11 +145,32 @@
+@@ -114,11 +145,35 @@
   * returns; faults park it with ownership held. */
  static void pmic(void *unused)
  {
 -    (void)unused;for(;;){
-+    (void)unused;
++    (void)unused;unsigned typec_ready_notified=0;
 +#ifdef SUNSTONE_A733_RADIO_IRQ
 +    unsigned radio_ready_notified=0;
 +#endif
@@ -86,6 +86,9 @@
 +             * of their own (apps/os/usb0-wait.h). The handle exists before scheduling. */
 +            if(board.handles[1]&&!atomic_load_explicit(&providers.shared.usb_prepared,memory_order_acquire))
 +                xTaskNotifyGive(board.handles[1]);
++            /* The Type-C provider starts on PMIC readiness (apps/os/typec-wait.h); its handle exists before scheduling,
++             * and the notification survives a publication before the provider first waits. */
++            if(!typec_ready_notified&&board.handles[2]){typec_ready_notified=1;xTaskNotifyGive(board.handles[2]);}
 +#ifdef SUNSTONE_A733_RADIO_IRQ
 +            /* The handle exists before scheduling; the notification survives
 +             * a readiness publication before the radio starts waiting. */
@@ -97,12 +100,19 @@
          else if(ready<0){
              const struct a733_pmic *p=providers.domains.pmic;
              const uint32_t site=SUNSTONE_CRUMB_FAIL_SITE(PMIC),value=p&&p->rails?a733_power_authority_load(&p->rails->authority):~0u;
-@@ -136,6 +188,16 @@
+@@ -132,10 +187,23 @@
+         (void)ulTaskNotifyTake(pdTRUE,(TickType_t)ticks);
+     }
+ }
++#include "typec-wait.h"
+ static void typec(void *unused)
  {
      (void)unused;int started=0;
++    typec_owner_bind(BOARD_SERVICE_TYPEC);
      for(;;){
 +        if(os_returning()&&os_cpu_return_requested()&&!os_cpu_return_deadline_us()){vTaskDelay(1);continue;}
 +        if(a733_typec_native_stop_requested(&board.typec)){
++            typec_irq_retire();
 +            if(a733_typec_native_provider_stop_poll(&board.typec)){
 +                if(board.handles[4])xTaskNotifyGive(board.handles[4]);park();
 +            }
@@ -114,7 +124,7 @@
          if(!board_live(NULL)||a733_smp_counter()/24>=service_deadline())
              a733_typec_revoke(&board.typec.provider);
          if(!started&&board_live(NULL)&&atomic_load_explicit(&providers.shared.pmic_ready,memory_order_acquire)){
-@@ -143,6 +205,9 @@
+@@ -143,24 +211,30 @@
              started=1;
          }
          if(started)(void)a733_typec_poll(&board.typec.provider);
@@ -122,12 +132,20 @@
 +        if(board.typec.provider.state==A733_TYPEC_LOOK)os_usb_failure_checkpoint(2);
 +#endif
          BOARD_PROGRESS(BOARD_SERVICE_TYPEC);
-         /* Advance an owned I2C transfer without sleeping after each state.
-          * Attached monitoring reads status only once per REFRESH_US, so
-@@ -155,6 +220,13 @@
+-        /* Advance an owned I2C transfer without sleeping after each state;
+-         * otherwise sleep one tick. The OS image waits on the provider's
+-         * wait_until and the PL9 interrupt instead (apps/os/typec-wait.h). */
+-        if(board.typec.bus.state>=A733_TWI_BEGIN&&
+-           board.typec.bus.state<=A733_TWI_COMPLETE)taskYIELD();
+-        else vTaskDelay(1);
++        typec_provider_wait(started);
+     }
+ }
  static void power(void *unused)
  {
-     (void)unused;for(;;){
+-    (void)unused;for(;;){
++    (void)unused;typec_owner_bind(BOARD_SERVICE_POWER);
++    for(;;){
 +        if(os_returning()&&os_cpu_return_requested()&&!os_cpu_return_deadline_us()){vTaskDelay(1);continue;}
 +        if(a733_typec_native_stop_requested(&board.typec)){
 +            if(a733_typec_native_power_stop_poll(&board.typec)){
@@ -138,7 +156,15 @@
          if(!board_live(NULL)||a733_smp_counter()/24>=service_deadline())
              a733_typec_revoke(&board.typec.provider);
          (void)a733_typec_native_power_poll(&board.typec);
-@@ -169,6 +241,12 @@
+         BOARD_PROGRESS(BOARD_SERVICE_POWER);
+-        /* Retained or failed USB work never suspends this task. */
+-        vTaskDelay(1);
++        /* Retained or failed USB work never suspends this task: it waits for the next lease expiry or event. */
++        typec_owner_wait(BOARD_SERVICE_POWER,a733_typec_native_power_next(&board.typec,typec_now_us()));
+     }
+ }
+ static void radio_owner(void *unused)
+@@ -169,6 +243,12 @@
  #ifdef SUNSTONE_A733_OS
          os_wifi_credential_poll(); /* EL1: the credential leaves RAM once the application has finished */
  #endif
@@ -151,7 +177,7 @@
          if(!board_live(NULL)){
              (void)board_radio_external_failure(&radio);
              atomic_store_explicit(&board.radio_result,3,memory_order_release);
-@@ -181,34 +259,81 @@
+@@ -181,34 +261,81 @@
                  atomic_store_explicit(&board.radio_result,3,memory_order_release);
                  /* A failure that left nothing powered (a guard refusal, or a completed failure shutdown) is not a
                   * board failure: the session ends normally with the record. */
@@ -238,7 +264,7 @@
      }
  }
  #ifndef SUNSTONE_BOARD_SUPERVISED
-@@ -245,8 +370,16 @@
+@@ -245,8 +372,16 @@
  #elif defined(SUNSTONE_A733_OS)
  static void supervise(void *unused)
  {
@@ -256,7 +282,7 @@
          if(resident){
              /* The armed watchdog bounds every hang. A failure, an expired
               * service window, a service still silent at the loader's first
-@@ -256,7 +389,10 @@
+@@ -256,7 +391,10 @@
               * expiry is four seconds later. */
              if(!board_live(NULL)||board_resident_renew(board.handles[7],
                 board.session.session_start_ticks+4*A733_SMP_COUNTER_HZ)!=1){
@@ -268,7 +294,7 @@
                  if(a733_board_host_workload(board.session.workload))a733_typec_revoke(&board.typec.provider);
                  /* Status 5: renewal stopped. The reason reaches this core's
                   * retained slot, and on core 0 the resident result. */
-@@ -269,7 +405,10 @@
+@@ -269,7 +407,10 @@
              board_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),board_live_refusal(),SUNSTONE_CRUMB_HERE());
              if(a733_board_host_workload(board.session.workload))a733_typec_revoke(&board.typec.provider);
          }
@@ -280,7 +306,7 @@
      }
  }
  #else
-@@ -392,7 +531,9 @@
+@@ -396,7 +537,9 @@
  #ifdef SUNSTONE_BOARD_APPLICATION
      if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
  #endif
@@ -291,20 +317,20 @@
      TaskFunction_t functions[]={pmic,board_usb0_task,typec,power,board_host_task,radio_owner,radio_client,supervise};
      const char *names[]={"board-pmic","board-usb0","board-typec","board-power","board-usb2","board-radio","board-net","board-watchdog"};
      for(unsigned i=0;i<8;++i){
-@@ -407,10 +548,14 @@
+@@ -411,10 +554,14 @@
          board.handles[i]=xTaskCreateStatic(functions[i],names[i],2048,NULL,!i?3:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);
          if(!board.handles[i])platform_panic("board tasks",5);
  #if configNUMBER_OF_CORES > 1
 -        if(!i)vTaskCoreAffinitySet(board.handles[i],1);
+-#endif
 +        /* Core 0 keeps the supervisor, which publishes the EL3 stop record of the returning and resident lifetimes and
-+         * closes the CPU return there (apps/os/cpu-return.c), and every task here that polls each tick: the PMIC, USB0,
-+         * Type-C and power owners, the radio owner and client, and USB2 without its interrupt. USB2 with its interrupt
++         * closes the CPU return there (apps/os/cpu-return.c), the PMIC owner, the USB0, Type-C and power owners with their
++         * core-0 interrupt routes, the radio owner and client, and USB2 without its interrupt. USB2 with its interrupt
 +         * runs on the service mask and is woken from core 0 (docs/designs/service-placement.md). */
-+#ifdef SUNSTONE_BOARD_USB2_IRQ
-+        if(i!=4)
- #endif
--#ifdef SUNSTONE_BOARD_USB2_IRQ
+ #ifdef SUNSTONE_BOARD_USB2_IRQ
 -        if(i==4)vTaskCoreAffinitySet(board.handles[i],1);
++        if(i!=4)
++#endif
 +        vTaskCoreAffinitySet(board.handles[i],1);
  #endif
      }

@@ -17,8 +17,10 @@ parser.add_argument('--stop-cases',nargs='+',help='Selected shutdown continuatio
 parser.add_argument('--resume',action='store_true',help='Reuse the frozen ELF and archived checkpoints; execute only unfinished cases')
 parser.add_argument('--mode',choices=['all','build','execute'],default='all')
 parser.add_argument('--steady-max-reads',type=int,default=21,help='STATUS0 reads allowed in 100 ms of attached monitoring')
-parser.add_argument('--steady-old-loop',action='store_true',help='Model the earlier board loop that yielded after each monitoring step')
-parser.add_argument('--fault-cases',type=int,nargs='+',choices=range(1,9),default=list(range(1,9)),
+# Attached monitoring refreshes status every A733_TYPEC_REFRESH_US (5 ms): 20 timed wakes of each owner in 100 ms,
+# one more for the phase of the first. An empty port waits for the toggle interrupt alone: no timed wake.
+parser.add_argument('--steady-max-wakes',type=int,default=21,help='timed wakes of each owner allowed in 100 ms of attached monitoring')
+parser.add_argument('--fault-cases',type=int,nargs='+',choices=range(1,10),default=list(range(1,10)),
                     help='Fault continuations after nominal checkpoint setup; select failed or unexecuted cases')
 args=parser.parse_args();repo=args.repository.resolve();out=args.output.resolve()
 if args.resume:args.mode='execute'
@@ -108,7 +110,7 @@ for base,control in [(0x07083000,0x40),(0x07084000,0)]:
 u.cpr_write(3,3,14,0,0,24000000);u.reg_write(UC_ARM64_REG_PSTATE,0x345)
 u.reg_write(UC_ARM64_REG_SP,0x407ff000);u.reg_write(UC_ARM64_REG_LR,0x407fe000)
 state={'bus':{0x07083000:{'wire':0},0x07084000:{'wire':0}},'fusb':{1:0x80,0xa:255,0xe:255,0xf:1},
- 'pmic':{0xe:3,0x10:1,0x11:16,0x12:23},'interrupt':0,'status':0,'gpio':0,'events':[],
+ 'pmic':{0xe:3,0x10:1,0x11:16,0x12:23},'interrupt':0,'interrupta':0,'toggled':False,'status':0,'gpio':0,'events':[],
  'translations':0,'mmio':0,'delayed_stop':False,'vbus_low_samples':[],'debounce_reads':[]}
 checkpoints={};mode='nominal';panic=[];results=[];start_wall=time.monotonic();instruction_allowance=0
 if args.resume:
@@ -133,6 +135,8 @@ def status():
   threshold=((mdac&63)+1)*42
  value=(0x80 if on else 0)|(0x20 if voltage>threshold else 0)
  state['interrupt']|=(state['status']^value)&0xa0;state['status']=value
+ # Toggling stops on a result and latches I_TOGDONE once (FUSB302 data sheet, STATUS1A TOGSS and INTERRUPTA).
+ if f.get(8,0)&1 and partner and not state['toggled']:state['interrupta']|=0x40;state['toggled']=True
  return value
 
 def fusb_read(reg):
@@ -144,12 +148,14 @@ def fusb_read(reg):
  if reg==0x41:return 0
  if reg==0x42:
   v=state['interrupt'];state['interrupt']=0;state['debounce_reads'].append([test_time(),v]);return v
- if reg in (0x3e,0x3f):return 0
+ if reg==0x3e:v=state['interrupta'];state['interrupta']=0;return v
+ if reg==0x3f:return 0
  return state['fusb'].get(reg,0)
 def fusb_write(reg,value):
  status()
- if reg==0xc and value==1:state['fusb']={1:0x80,0xa:255,0xe:255,0xf:1};state['interrupt']=0
+ if reg==0xc and value==1:state['fusb']={1:0x80,0xa:255,0xe:255,0xf:1};state['interrupt']=state['interrupta']=0
  else:state['fusb'][reg]=value
+ if reg==8 and not value&1:state['toggled']=False
  status();state['events'].append(['fusb',reg,value,test_time()])
 
 def code(uc,a,n,context):
@@ -196,7 +202,8 @@ def read(uc,access,a,n,value,context):
   raise AssertionError(('MMIO after return deadline',hex(a),test_time()))
  state['mmio']+=1;put(symbols['typec_mmio_count'],state['mmio'])
  if a==0x07025010:
-  status();active=not(state['fusb'].get(6,0)&0x20) and bool(state['interrupt']&~state['fusb'].get(0xa,255))
+  status();f=state['fusb']
+  active=not(f.get(6,0)&0x20) and bool((state['interrupt']&~f.get(0xa,255))|(state['interrupta']&~f.get(0xe,255)))
   # Fault injection: the SY6280 enable remains high after the requested low.
   # Native pin-manager output verification must refuse the resulting readback.
   put(a,state['gpio']|(256 if variable('typec_low_fault') else 0)|(0 if active else 512));return
@@ -322,20 +329,27 @@ if args.block_only:
 assert all(which in checkpoints for which in (1,2,3,4))
 legacy_cases=[] if args.stop_only else [(1,1,'attach-cc2-detach'),(2,2,'external-vbus-refusal'),(3,3,'retained-i2c-independent-power-off'),
  (4,3,'provider-stall-power-off'),(5,3,'invalid-host-token'),(6,3,'registry-busy-pending-shutdown'),(7,4,'pre-pin-authority-loss'),
- (8,3,'steady-monitor-100ms')]
+ (8,3,'steady-monitor-100ms'),(8,3,'steady-monitor-100ms-poll-mutant'),
+ (9,1,'empty-port-idle-100ms'),(9,1,'empty-port-idle-100ms-poll-mutant')]
 for fault,point,name in legacy_cases:
  if name in completed_cases:continue
  if fault not in args.fault_cases:continue
  mode=name;context,memory,hardware=checkpoints[point]
  for a,data in memory:u.mem_write(a,data)
  u.context_restore(context);state=copy.deepcopy(hardware);put(symbols['typec_fault_case'],fault)
- if fault==8 and args.steady_old_loop:put(symbols['typec_steady_old_loop'],1)
+ mutant=name.endswith('-poll-mutant')
+ if mutant:put(symbols['typec_wait_mutant'],1)
  execute(name,u.reg_read(UC_ARM64_REG_PC))
- if fault==8:
-  steady={'polls':variable('typec_steady_polls'),'status_reads':variable('typec_steady_reads'),'mmio':variable('typec_steady_mmio')}
-  print(json.dumps({'steady_monitor_100ms':steady}),flush=True)
-  (out/'steady-monitor.json').write_text(json.dumps(steady,indent=2)+'\n')
-  assert 0<steady['status_reads']<=args.steady_max_reads
+ if fault in (8,9):
+  waits={'polls':variable('typec_steady_polls'),'status_reads':variable('typec_steady_reads'),'mmio':variable('typec_steady_mmio'),
+         'provider_wakes':variable('typec_provider_wakes'),'power_wakes':variable('typec_power_wakes')}
+  print(json.dumps({name:waits}),flush=True)
+  (out/(name+'.json')).write_text(json.dumps(waits,indent=2)+'\n')
+  limit=args.steady_max_wakes if fault==8 else 0
+  within=max(waits['provider_wakes'],waits['power_wakes'])<=limit
+  # The mutant shows the count sees a poll: the one-tick loop must exceed the limit.
+  assert within!=mutant,(name,waits,limit)
+  if fault==8 and not mutant:assert 0<waits['status_reads']<=args.steady_max_reads
 stop_cases=[(1,9,'stop-constructor'),*((1,10+i,'stop-stage-'+str(i)) for i in range(10)),
  (1,3,'stop-attached'),(2,3,'stop-inflight'),(3,3,'stop-i2c-fault'),(4,3,'stop-vbus-high'),
  (5,3,'stop-gpio-fault'),(6,3,'stop-deadline'),(7,3,'stop-transaction-deadline'),

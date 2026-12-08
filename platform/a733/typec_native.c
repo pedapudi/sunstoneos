@@ -14,6 +14,9 @@
 #define BGR UINT32_C(0x0701019c)
 #define APBS1 UINT32_C(0x07010010)
 #define SHARED (A733_CLOCK_APBS1|A733_CLOCK_REF|A733_CLOCK_OSC)
+/* The power task's pin lock retry after a write that found it busy: a small multiple of one register operation. */
+#define POWER_RETRY_US UINT64_C(50)
+static void notify(void *task){xTaskNotifyGive((TaskHandle_t)task);}
 static struct a733_typec_native *instance;
 static int same(const void *a,const void *b,size_t bytes)
 {const unsigned char *x=a,*y=b;for(size_t i=0;i<bytes;i++)if(x[i]!=y[i])return 0;return 1;}
@@ -155,7 +158,7 @@ static int prepare(void *p,uint64_t d)
         r=authority(n,0);if(r<0)goto fault;if(!r)return 0;
         enum a733_pins_result x=a733_pins_acquire_banked(n->config.pins,n->clock.owner,n->pin_requests,4,&n->pin,d);
         if(x==A733_PINS_BUSY)return 0;if(x!=A733_PINS_OK)goto fault;
-        atomic_store_explicit(&n->gpio_ready,1,memory_order_release);++n->stage;break;}
+        atomic_store_explicit(&n->gpio_ready,1,memory_order_release);notify(n->config.power_task);++n->stage;break;}
     case 8:
         r=authority(n,1);if(r<0)goto fault;if(!r)return 0;
         {enum a733_pins_result x=a733_pins_held_banked(n->config.pins,&n->pin,&owned,d);
@@ -212,7 +215,7 @@ static int vbus(void *p,unsigned on,uint64_t d)
     atomic_store_explicit(&n->result,0,memory_order_relaxed);
     atomic_store_explicit(&n->command_deadline,d,memory_order_relaxed);
     if(on)n->enable_issued=1;
-    atomic_store_explicit(&n->command,on?2u:1u,memory_order_release);return 0;
+    atomic_store_explicit(&n->command,on?2u:1u,memory_order_release);notify(n->config.power_task);return 0;
 }
 static int irq(void *p,unsigned *level,uint64_t d)
 {
@@ -250,9 +253,11 @@ int a733_typec_native_init(struct a733_typec_native *n,const struct a733_typec_n
     n->self=n;n->config=*c;n->sealed=*c;n->wiring=w;
     const unsigned pins[]={w->vbus_pin,w->irq_pin,w->scl_pin,w->sda_pin};
     const unsigned banks[]={w->vbus_bank,w->irq_bank,w->scl_bank,w->sda_bank};
+    /* PL9 is the FUSB302 INT_N, an EINT at level low (vendor sun60i-a733-orangepi-zero3w.dts, fusb302 node). The
+     * bank keeps the reset debounce, LOSC with no divider: the vendor tree names no input-debounce for r_pio. */
     for(unsigned i=0;i<4;i++)n->pin_requests[i]=(struct a733_pin_request_banked){
         .bank=banks[i],.pin=pins[i],.expected=c->expected[i],
-        .desired={i==0?1u:i==1?0u:w->i2c_function,0,0},.output_value=0};
+        .desired={i==0?1u:i==1?14u:w->i2c_function,0,0},.output_value=0,.irq_mode=i==1?3u:0u};
     n->bus_ops=(struct a733_twi_ops){now,bus_auth,bus_enter,bus_leave,bus_retain,bus_read,bus_write,bus_current};
     atomic_init(&n->gpio_ready,0);atomic_init(&n->command,0);atomic_init(&n->result,0);
     atomic_init(&n->output_state,0);atomic_init(&n->command_deadline,0);
@@ -270,6 +275,11 @@ static int power_stop(struct a733_typec_native *n,uint64_t t)
     }
     if(t>=n->power_shutdown_deadline&&atomic_load_explicit(&n->output_state,memory_order_acquire)!=1){n->power_fault=1;return 0;}
     return 1;
+}
+/* Publish the power task's answer; the first answer to a command wakes the provider task waiting on it. */
+static void answer(struct a733_typec_native *n,unsigned command,unsigned value)
+{
+    if(!atomic_exchange_explicit(&n->result,value,memory_order_acq_rel)&&command)notify(n->config.provider_task);
 }
 int a733_typec_native_power_poll(struct a733_typec_native *n)
 {
@@ -310,7 +320,7 @@ int a733_typec_native_power_poll(struct a733_typec_native *n)
     if(stop&&d>n->power_shutdown_deadline)d=n->power_shutdown_deadline;
     unsigned desired=stop?1:command;
     if(desired==1&&output==1){
-        atomic_store_explicit(&n->result,stop&&command==2?2u:1u,memory_order_release);
+        answer(n,command,stop&&command==2?2u:1u);
     }else if(desired&&(!atomic_load_explicit(&n->result,memory_order_acquire)||(stop&&output!=1))){
         if(desired==2&&t>=atomic_load_explicit(&n->command_deadline,memory_order_acquire)){
             if(!power_stop(n,t))return -1;desired=1;stop=1;
@@ -319,13 +329,41 @@ int a733_typec_native_power_poll(struct a733_typec_native *n)
             1u<<n->wiring->vbus_pin,desired==2?1u<<n->wiring->vbus_pin:0,d);
         if(r!=A733_PINS_OK){
             (void)power_stop(n,t);
-            if(r!=A733_PINS_BUSY){n->power_fault=1;atomic_store_explicit(&n->result,2,memory_order_release);}
+            if(r!=A733_PINS_BUSY){n->power_fault=1;answer(n,command,2);}
             return -1;
         }
         atomic_store_explicit(&n->output_state,desired,memory_order_release);
-        atomic_store_explicit(&n->result,stop&&command==2?2u:1u,memory_order_release);
+        answer(n,command,stop&&command==2?2u:1u);
     }
     return stop?-1:1;
+}
+uint64_t a733_typec_native_power_next(struct a733_typec_native *n,uint64_t t)
+{
+    if(!intact(n)||n->power_fault||atomic_load_explicit(&n->power_stopped,memory_order_acquire)||
+       !atomic_load_explicit(&n->gpio_ready,memory_order_acquire))return UINT64_MAX;
+    unsigned command=atomic_load_explicit(&n->command,memory_order_acquire);
+    unsigned output=atomic_load_explicit(&n->output_state,memory_order_acquire);
+    /* A shutdown or command the last poll could not write: its pin lock was busy. */
+    if((n->power_shutdown_deadline&&output!=1)||(command&&!atomic_load_explicit(&n->result,memory_order_acquire)))
+        return t+POWER_RETRY_US;
+    if(output!=2&&command!=2)return UINT64_MAX;
+    uint64_t progress=atomic_load_explicit(&n->provider.progress_until,memory_order_acquire);
+    uint64_t power=atomic_load_explicit(&n->provider.power_until,memory_order_acquire);
+    return progress<power?progress:power;
+}
+int a733_typec_native_irq_arm(struct a733_typec_native *n,uint64_t d)
+{
+    if(!current(n)||n->held)return -1;
+    int r=live(n);if(r!=1)return r;
+    const unsigned b=n->wiring->irq_bank;const uint32_t mask=1u<<n->wiring->irq_pin;
+    enum a733_pins_result x;
+    if(!n->irq_enabled){
+        x=a733_pins_irq_enable(n->config.pins,&n->pin,b,mask,1,d);
+        if(x!=A733_PINS_OK)return x==A733_PINS_BUSY?0:-1;
+        n->irq_enabled=1;
+    }
+    x=a733_pins_irq_ack(n->config.pins,&n->pin,b,mask,d);
+    return x==A733_PINS_OK?1:x==A733_PINS_BUSY?0:-1;
 }
 int a733_typec_native_stop_request(struct a733_typec_native *n,uint64_t deadline)
 {

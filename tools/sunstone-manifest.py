@@ -799,9 +799,13 @@ def c_tables(m):
              sd_guard, 'extern void os_sd_irq(void);', '#endif',
              '#ifdef SUNSTONE_A733_RADIO_IRQ', 'extern void os_radio_irq(void);', '#endif',
              'extern void os_g2d_irq(void);', 'extern void os_video_decode_irq(void);', 'extern void os_usb0_irq(void);',
+             'extern void os_typec_irq(void);',
              'const struct a733_irq_route a733_irq_routes[] = {', '    {71,0,0xd8,os_thermal_irq},',
              # The USB0 device controller (udc, GIC_SPI 156); its owner (apps/os/usb0-wait.h) enables the line.
              '    {188,0,0xd8,os_usb0_irq},',
+             # GPIOL (r_pio GIC_SPI 198), whose one EINT is PL9, the FUSB302 INT_N; the Type-C provider
+             # (apps/os/typec-wait.h) enables the line.
+             '    {230,0,0xd8,os_typec_irq},',
              '#ifdef SUNSTONE_BOARD_USB2_IRQ', '    {187,0,0xd8,board_host_irq},', '#endif',
              # The NPU's line, in every image; the hardware-facts probe takes it itself.
              '#ifndef SUNSTONE_A733_HW_FACTS', '    {97,OS_NPU_CORE,0xd8,os_npu_irq},', '#endif',
