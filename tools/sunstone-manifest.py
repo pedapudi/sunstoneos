@@ -810,11 +810,17 @@ def c_tables(m):
              sd_guard, '    {193,0,0xd8,os_sd_irq},', '#endif',
              '#if defined(SUNSTONE_A733_OS_HEADSET) && defined(SUNSTONE_A733_OS_HEADSET_IRQ)',
              '    {35,0,0xd8,os_headset_uart_irq},', '#endif',
-             '#ifdef SUNSTONE_A733_RADIO_IRQ', '    {194,0,0xd8,os_radio_irq},', '#endif',
+             ] + (
+             # The radio module's line, for an application that declares the radio: its owner runs only when the session
+             # grants the radio device. A line whose owner never runs has no one to clear it before the CPU return
+             # (checks/returning-irq-owners.py).
+             ['#ifdef SUNSTONE_A733_RADIO_IRQ', '    {194,0,0xd8,os_radio_irq},', '#endif'] if declared & DEVICES['radio'] else []) + [
              # DMA0's one line: the I2S stream's, or in an image with the RAM-copy service the handler of whichever
-             # of the two the session granted. The hardware-facts probe takes the line itself.
-             '#ifndef SUNSTONE_A733_HW_FACTS', '#ifdef SUNSTONE_A733_OS_DMA', '    {143,0,0xd8,os_dma0_irq},', '#else',
-             '    {143,0,0xd8,os_audio_irq},', '#endif', '#endif',
+             # of the two the session granted. The I2S stream alone owns it only for an application that declares I2S
+             # capture. The hardware-facts probe takes the line itself.
+             '#ifndef SUNSTONE_A733_HW_FACTS', '#ifdef SUNSTONE_A733_OS_DMA', '    {143,0,0xd8,os_dma0_irq},',
+             ] + (['#else', '    {143,0,0xd8,os_audio_irq},'] if declared & DEVICES['audio-i2s'] else []) + [
+             '#endif', '#endif',
              '#ifdef SUNSTONE_A733_OS_GPU', ('    {95,A733_SMP_APPLICATION_CORE,0xd8,os_gpu_queue_irq},' if m.get('cluster', 0) == CLUSTER['a76'] else '    {95,2,0xd8,os_gpu_queue_irq},'), '#endif',
              ] + ['    {%d,0,0xd8,os_i2c_irq_%s},' % (d['intid'], d['symbol']) for d in m.get('i2c', [])] + ['    {%d,0,0xd8,os_serial_irq_%s},' % (d['intid'], d['symbol']) for d in m.get('serial', [])] + (['    {228,0,0xd8,os_rtc_irq},'] if m.get('rtc') else []) + (
              # The G2D (GIC_SPI 51) and video decoder (ve@1c0e000, GIC_SPI 49) lines, for an application that declares
