@@ -234,6 +234,7 @@ static void issue_step(struct sunxi_sdio *h)
         size_t blocks = (h->request.bytes + 511u) / 512u;
         if (!(h->request.argument & START) && blocks > h->largest_read_blocks)
             h->largest_read_blocks = (uint16_t)(blocks > 65535u ? 65535u : blocks);
+        if (!(h->request.argument & START)) { ++h->counts.reads; h->counts.read_blocks += blocks; }
     }
     /* Preserve persistent SDIO/card interrupt bits; never request auto-CMD12. */
     uint32_t mask=(h->sdio_pending?0:SDIO_IRQ)|ERRORS|CMD_DONE;
@@ -373,8 +374,11 @@ static void transfer_step(struct sunxi_sdio *h)
      * one word when the level reads zero but FIFO-empty is clear, and the free
      * space for writes. Raw underrun/overflow remains a terminal error. */
     int write = (h->request.argument & START) != 0;
-    unsigned budget = h->wide ? SUNXI_SDIO_FIFO_BUDGET_WIDE : SUNXI_SDIO_FIFO_BUDGET;
-    for (unsigned moved = 0; moved < budget && h->result.transferred < h->request.bytes;) {
+    unsigned budget = h->wide ? SUNXI_SDIO_FIFO_BUDGET_WIDE : SUNXI_SDIO_FIFO_BUDGET, moved = 0, empty = 0;
+    uint64_t began = 0, ended;
+    const int data = h->result.transferred < h->request.bytes;
+    if (data && !sunxi_sdio_time(h, &began)) return;
+    while (moved < budget && h->result.transferred < h->request.bytes) {
         if (!rd(h, STATUS, &status)) return;
         h->result.status = status;
         unsigned level = SUNXI_SMHC_STATUS_FIFO_LEVEL(status), n;
@@ -385,7 +389,7 @@ static void transfer_step(struct sunxi_sdio *h)
         if (n > left) n = (unsigned)left;
         if (n > budget - moved) n = budget - moved;
         if (n && !h->wide) n = 1;
-        if (!n) break;
+        if (!n) { empty = 1; break; }
         for (unsigned i = 0; i < n; ++i) {
             uint8_t *p = h->request.data + h->result.transferred;
             if (write) {
@@ -398,6 +402,12 @@ static void transfer_step(struct sunxi_sdio *h)
             h->result.transferred += 4;
         }
         moved += n;
+    }
+    if (data) {
+        if (!sunxi_sdio_time(h, &ended)) return;
+        h->counts.copy += ended - began; h->counts.words += moved; ++h->counts.polls;
+        if (empty) ++h->counts.empty_ends;
+        else if (moved == budget && h->result.transferred < h->request.bytes) ++h->counts.cap_ends;
     }
     if (!h->response_seen || (h->request.bytes &&
         (!(h->result.interrupts & DATA_OVER) || h->result.transferred != h->request.bytes))) return;

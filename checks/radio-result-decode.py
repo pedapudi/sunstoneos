@@ -228,6 +228,28 @@ def main():
         pass
     else:
         raise SystemExit('a truncated data section was accepted')
+    # The data stage's time split (flags bit 16, version 6), after the data section. A 4,178 ms window with 1,048,576
+    # body bytes: 400 ms of copy over 262,144 words, waits on the card, the chip, scheduling and other wakes.
+    timed = bytearray(exchanged)
+    struct.pack_into('<I', timed, 8, 6)
+    struct.pack_into('<I', timed, 12, len(RECORD) + len(entry) + 16 + 48 + 16 + 28 + 64 + 36 + 60)
+    struct.pack_into('<I', timed, 36, head_flags | 1024 | 512 | 2048 | 8192 | 16384 | 32768 | 65536)
+    body = struct.pack('<6IiHHBBBB', 1048576, 1320, 720, 41000, 95000, 8000000, 0, 200, 1, 6, 0, 108, 3)
+    split = radio_result.decode(bytes(timed) + entry + counts + tail + rsn + slow + section + body + struct.pack(
+        '<15I', 8000000, 400000, 262144, 4096, 1024, 3000, 700, 2100, 1000000, 3000000, 1600000, 600000, 6000, 2000, 5))
+    assert split['data'] == done['data'] and split['address'] == done['address'], split['data']
+    t = split['timing']
+    assert t['window_ms'] == 8000 and t['parts_ms'] == {'copy': 400, 'card': 1000, 'idle': 3000, 'sched': 1600,
+                                                        'other_wait': 600, 'owner_rest': 1400}, t
+    assert t['parts_share']['idle'] == 0.375 and t['without_part_kbit_s']['idle'] == round(1048.6 * 8 / 5, 1), t
+    assert t['copy'] == {'words': 262144, 'ns_per_word': 1525.9, 'cycles_per_word': 2737.4, 'mbyte_s': 2.62,
+                         'card_bus_ms': 83.9}, t['copy']
+    assert t['polls'] == {'with_data': 4096, 'cap_ends': 1024, 'empty_ends': 3000, 'done_ends': 72,
+                          'bytes_per_poll': 256.0}, t['polls']
+    assert t['reads'] == {'count': 700, 'blocks': 2100, 'blocks_per_read': 3.0}, t['reads']
+    assert t['wakes'] == {'irq': 6000, 'other': 2000, 'budget_ends': 5, 'bytes_per_wake': 131.1,
+                          'sched_us_per_irq_wake': 266.7}, t['wakes']
+    assert radio_result.decode(prior + body)['timing'] is None
     assert radio_result.decode(bytes(full) + entry + struct.pack('<4I', 3, 12, 2, 4) + tail + rsn)['fault_site'] is None
     struct.pack_into('<I', full, 8, max(radio_result.VERSIONS) + 1)
     try:
@@ -249,7 +271,7 @@ def main():
         pass
     else:
         raise SystemExit('a truncated association tail was accepted')
-    print('PASS radio result decode: guard refusal with PG at 1.8 V and BLDO5 off, firmware progress, the association tail, the address section and the data section')
+    print('PASS radio result decode: guard refusal with PG at 1.8 V and BLDO5 off, firmware progress, the association tail, the address section, the data section and its time split')
 
 
 if __name__ == '__main__':

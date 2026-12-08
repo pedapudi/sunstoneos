@@ -955,8 +955,18 @@ int main(void)
                     break;
                 }
                 uint8_t encoded[1024];size_t n=a733_radio_report_encode(done,encoded,sizeof(encoded));
-                assert(n==a733_radio_report_bytes(done)&&(encoded[37]&128u)&&(encoded[37]&64u)&&encoded[8]==5&&
-                    !memcmp(encoded+n-36,d,36)&&!memcmp(encoded+n-100,&done->address,64));
+                /* The event build also measures the exchange: its time split follows the data section. */
+                const size_t t=done->has_timing?sizeof(done->timing):0;
+#ifdef SUNSTONE_A733_RADIO_IRQ
+                /* The models never block the owner in its online wait, so the waits stay zero; the window and its
+                 * place in the record are what is checked. */
+                assert(t&&!done->timing.irq_wakes&&!done->timing.other_wakes);
+#else
+                assert(!t);
+#endif
+                assert(n==a733_radio_report_bytes(done)&&(encoded[37]&128u)&&(encoded[37]&64u)&&encoded[8]==6&&
+                    !!(encoded[38]&1u)==!!t&&!memcmp(encoded+n-t,&done->timing,t)&&
+                    !memcmp(encoded+n-t-36,d,36)&&!memcmp(encoded+n-t-100,&done->address,64));
                 for(size_t i=0;i+4<=n;++i)assert(memcmp(encoded+i,answer,4));
                 for(size_t i=0;i+4<=sizeof(app);++i)assert(memcmp((const uint8_t *)&app+i,answer,4));
             }

@@ -69,6 +69,11 @@ struct sunxi_sdio {
     uint8_t thld_set;
     /* The fullest FIFO any STATUS read saw, in words, and the longest read issued, in 512-byte blocks rounded up. */
     uint16_t peak_level, largest_read_blocks;
+    /* Owner-only running counts for measuring the data path, in ops.now units where they are times. copy: time in the
+     * FIFO loops (status samples and word moves); words: FIFO words moved; polls: polls that had data left to move;
+     * cap_ends and empty_ends: of those, the polls that stopped at the per-poll word budget and at an empty (read) or
+     * full (write) FIFO; the rest finished their data. reads and read_blocks: CMD53 reads issued and their blocks. */
+    struct sunxi_sdio_counts { uint64_t copy, words, polls, cap_ends, empty_ends, reads, read_blocks; } counts;
 };
 
 /* Single serialized owner; no API is safe for concurrent task/ISR use.

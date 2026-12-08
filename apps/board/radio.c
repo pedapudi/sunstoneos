@@ -224,8 +224,20 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
     if(!r||!r->constructed)return -1;
     r->event_caller_limit=caller_limit;
     if(r->stage==ONLINE&&!atomic_load_explicit(&r->failed,memory_order_acquire)&&!r->platform.aborting&&
-       r->session.sockets.initialized&&r->session.sockets.event_bound&&!r->platform.stop_requested)
-        return sunstone_net_wait_owned(&r->session.sockets)?1:-1;
+       r->session.sockets.initialized&&r->session.sockets.event_bound&&!r->platform.stop_requested){
+        /* The wait is split at the radio's first interrupt, if it came while the owner was blocked: before it the
+         * owner waited on the card (a request in flight) or on the chip (none); after it, on being scheduled. */
+        const enum sunxi_sdio_state state=r->platform.host.state;
+        const int request=state==SUNXI_SDIO_QUEUED||state==SUNXI_SDIO_ACTIVE;
+        atomic_store_explicit(&r->events.irq_us,0,memory_order_relaxed);
+        const uint64_t blocked=sunstone_deadline_now_us();
+        const int woke=sunstone_net_wait_owned(&r->session.sockets);
+        const uint64_t running=sunstone_deadline_now_us(),irq=atomic_exchange_explicit(&r->events.irq_us,0,memory_order_relaxed);
+        if(irq&&irq>=blocked&&irq<=running){
+            *(request?&r->waits.card:&r->waits.idle)+=irq-blocked;r->waits.sched+=running-irq;++r->waits.irq_wakes;
+        }else{r->waits.other+=running-blocked;++r->waits.other_wakes;}
+        return woke?1:-1;
+    }
     int work=event_work(r);
     if(work)return work;
     int result=sunstone_deadline_wait_until(r->event_until);
@@ -599,7 +611,33 @@ static void address_record(struct board_radio *r,uint32_t flags)
         const uint64_t dropped=r->session.sockets.network.rx_dropped;
         r->data.rx_rate=r->session.data.rx_rate;r->data.rx_dropped=(uint8_t)(dropped<255u?dropped:255u);
         a733_radio_report_data(&r->report,&r->data);
+        if(r->timing_state==2)a733_radio_report_timing(&r->report,&r->timing);
     }
+}
+/* The data stage's time split opens when the owner first sees the resolved address and closes when it sees the
+ * exchange's end. Only the event build waits through board_radio_owner_wait, so only it measures. */
+static void timing_window(struct board_radio *r,int done)
+{
+#ifdef SUNSTONE_A733_RADIO_IRQ
+#define saturate(v) ((v)>UINT32_MAX?UINT32_MAX:(uint32_t)(v))
+    const uint64_t now=sunstone_deadline_now_us();
+    if(!r->timing_state){r->timing_at=now;r->waits_at=r->waits;r->counts_at=r->platform.host.counts;r->timing_state=1;}
+    if(!done||r->timing_state!=1)return;
+    const struct sunxi_sdio_counts *c=&r->platform.host.counts,*c0=&r->counts_at;
+    const struct board_radio_waits *w=&r->waits,*w0=&r->waits_at;
+    r->timing=(struct a733_radio_timing){
+        .us_window=saturate(now-r->timing_at),.us_copy=saturate(c->copy-c0->copy),.words=saturate(c->words-c0->words),
+        .polls=saturate(c->polls-c0->polls),.cap_ends=saturate(c->cap_ends-c0->cap_ends),
+        .empty_ends=saturate(c->empty_ends-c0->empty_ends),.reads=saturate(c->reads-c0->reads),
+        .read_blocks=saturate(c->read_blocks-c0->read_blocks),.us_card=saturate(w->card-w0->card),
+        .us_idle=saturate(w->idle-w0->idle),.us_sched=saturate(w->sched-w0->sched),.us_other=saturate(w->other-w0->other),
+        .irq_wakes=saturate(w->irq_wakes-w0->irq_wakes),.other_wakes=saturate(w->other_wakes-w0->other_wakes),
+        .budget_ends=saturate(w->budget_ends-w0->budget_ends)};
+    r->timing_state=2;
+#undef saturate
+#else
+    (void)r;(void)done;
+#endif
 }
 /* The address stage once the network has started. The client's resolve waits in the network service for the lease and
  * then queries the leased DNS server. When it has replied, a lease still held is taken offline through the IP task's
@@ -616,8 +654,11 @@ static enum board_radio_result address_poll(struct board_radio *r,enum a733_radi
     if(result==A733_SESSION_LOST){address_record(r,0);return retain(r);}
     if(!atomic_load_explicit(&r->address_result,memory_order_acquire))return publish(r,BOARD_RADIO_PENDING);
     /* The data stage: a resolved address is followed by the client's exchange, and the fence waits for its end. */
-    if(r->config.data&&atomic_load_explicit(&r->address_resolved,memory_order_acquire)&&
-       !atomic_load_explicit(&r->data_done,memory_order_acquire))return publish(r,BOARD_RADIO_PENDING);
+    if(r->config.data&&atomic_load_explicit(&r->address_resolved,memory_order_acquire)){
+        const int done=atomic_load_explicit(&r->data_done,memory_order_acquire);
+        timing_window(r,done);
+        if(!done)return publish(r,BOARD_RADIO_PENDING);
+    }
     if(!r->address_offline){
         if(!aic8800_network_address(n,NULL)){address_record(r,0);return retain(r);}
         /* Refused while the network service still holds the resolve's storage or a frame is in flight; a later pass
@@ -684,6 +725,7 @@ enum board_radio_result board_radio_poll(struct board_radio *r)
             !advanced(r,&before))break;
         if(!a733_counter_clock_now(&r->config.shared->counter,&now))return retain(r);
         if(now-start>=BOARD_RADIO_POLL_BUDGET_US){
+            ++r->waits.budget_ends;
 #ifdef SUNSTONE_A733_RADIO_IRQ
             r->event_ready=1;
 #endif

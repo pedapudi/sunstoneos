@@ -133,6 +133,14 @@ struct board_radio {
     unsigned data_step,data_sent,data_match;
     uint64_t data_handle,data_at,data_first;
     atomic_uint data_done;
+    /* The data stage's time split (struct a733_radio_timing): the owner's running wait counts, in microseconds where
+     * they are times, and both these and the controller's counts as they stood when the window opened. timing_state:
+     * 0 not open, 1 open, 2 closed and recorded in timing. */
+    struct board_radio_waits { uint64_t card,idle,sched,other,irq_wakes,other_wakes,budget_ends; } waits,waits_at;
+    struct sunxi_sdio_counts counts_at;
+    struct a733_radio_timing timing;
+    uint64_t timing_at;
+    unsigned timing_state;
     /* Link recovery: owner-drained events while reassociating, and the bound
      * for admitting recovery after a clean loss is first reported. */
     unsigned recovering;

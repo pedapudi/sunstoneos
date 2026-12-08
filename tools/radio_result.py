@@ -17,7 +17,12 @@ RSN_BYTES = 16           # struct a733_radio_rsn, present when head flags bit 11
 FAULT_BYTES = 16         # struct aic8800_fault_site, present when head flags bit 12 is set
 TRACE_BYTES = 28         # struct aic8800_transport_trace, present when head flags bit 13 is set
 ADDRESS_BYTES = 64       # struct aic8800_address_record, present when head flags bit 14 is set
-DATA_BYTES = 36          # struct a733_radio_data, present when head flags bit 15 is set; the last section
+DATA_BYTES = 36          # struct a733_radio_data, present when head flags bit 15 is set
+TIMING_BYTES = 60        # struct a733_radio_timing, present when head flags bit 16 is set; the last section
+# The radio owner runs on core 0, a Cortex-A55 at the approved CPU-L point (docs/cpu-start.md, docs/status/cpu-topology.md).
+OWNER_CORE_MHZ = 1794
+# Four data lines at 25 MHz (the radio's widened profile): the card's own rate, before any wait for the host.
+SDIO_BYTES_PER_US = 12.5
 # AIC8800_SITE file codes (include/aic8800_security.h).
 SITE_FILES = {0: 'other', 1: 'aic8800_supplicant.c', 2: 'aic8800_supplicant_os.c', 3: 'aic8800_sae.c',
               4: 'aic8800_sdio_transport.c', 5: 'aic8800_security.c'}
@@ -26,7 +31,7 @@ STOP_REASONS = ['external', 'deadline', 'completion', 'clock', 'link', 'generati
 TRANSPORT_ERRORS = ['none', 'host', 'timeout', 'setup', 'rx-bounds', 'unsupported-irq', 'message', 'firmware',
                     'runtime', 'wifi', 'data']
 # Record versions this decoder reads (A733_RADIO_RESULT_VERSION). Admission refuses an image that writes another.
-VERSIONS = (2, 3, 4, 5)
+VERSIONS = (2, 3, 4, 5, 6)
 RSN_CHECKS = ['passed', 'no-element', 'too-long', 'malformed', 'group-not-ccmp', 'pairwise-no-ccmp', 'mfp-required',
               'no-psk', 'other']
 # Suite types under OUI 00-0F-AC (IEEE 802.11-2020 Table 9-149 and Table 9-151).
@@ -66,7 +71,7 @@ def decode(data):
     tail = (ASSOC_BYTES if flags_of(data) & 512 else 0) + (SCAN_COUNTS_BYTES if flags_of(data) & 1024 else 0) + \
         (RSN_BYTES if flags_of(data) & 2048 else 0) + (FAULT_BYTES if flags_of(data) & 4096 else 0) + \
         (TRACE_BYTES if flags_of(data) & 8192 else 0) + (ADDRESS_BYTES if flags_of(data) & 16384 else 0) + \
-        (DATA_BYTES if flags_of(data) & 32768 else 0)
+        (DATA_BYTES if flags_of(data) & 32768 else 0) + (TIMING_BYTES if flags_of(data) & 65536 else 0)
     if total != HEAD_BYTES + ap_count * AP_BYTES + tail:
         raise ValueError('radio result length does not match its access point count')
     stage, failed, failure_stage, flags = struct.unpack_from('<4I', data, 24)
@@ -191,8 +196,9 @@ def decode(data):
     trace_bytes = TRACE_BYTES if flags & 8192 else 0
     address_bytes = ADDRESS_BYTES if flags & 16384 else 0
     data_bytes = DATA_BYTES if flags & 32768 else 0
-    # The sections after the association tail are read back from the end of the record; the data section is last.
-    sections_end = total - data_bytes - address_bytes
+    timing_bytes = TIMING_BYTES if flags & 65536 else 0
+    # The sections after the association tail are read back from the end of the record; the time split is last.
+    sections_end = total - timing_bytes - data_bytes - address_bytes
     if flags & 2048:
         check, group, rsn_flags, parse, version, capabilities, pairwise, akm = struct.unpack_from(
             '<3BbHH2I', data, sections_end - trace_bytes - fault_bytes - RSN_BYTES)
@@ -208,7 +214,9 @@ def decode(data):
     result['fault_site'] = decode_fault_site(data[end - FAULT_BYTES:end]) if fault_bytes else None
     result['transport_trace'] = decode_transport_trace(data[end:sections_end]) if trace_bytes else None
     result['address'] = decode_address(data[sections_end:sections_end + address_bytes]) if address_bytes else None
-    result['data'] = decode_data(data[total - data_bytes:total]) if data_bytes else None
+    data_end = total - timing_bytes
+    result['data'] = decode_data(data[data_end - data_bytes:data_end]) if data_bytes else None
+    result['timing'] = decode_timing(data[data_end:total], result['data']) if timing_bytes else None
     return result
 
 
@@ -239,6 +247,37 @@ def decode_data(raw):
             'throughput_kbit_s': round(body * 8 / (us_body / 1000), 1) if flags & 1 and us_body else None,
             'rx_rate_mbit_s': ('ht' if rx_rate == 0xff else rx_rate / 2) if rx_rate else None,
             'rx_dropped': rx_dropped}
+
+
+def decode_timing(raw, data):
+    """The data stage's time split (struct a733_radio_timing in include/a733_radio_result.h), from the radio owner's
+    side. Each part is also given as the throughput the body would reach if that part took no time and the rest of the
+    window stayed as it was: the parts run in series on one owner, so removing one shortens the window by its length.
+    The copy is also given per FIFO word, in nanoseconds and in owner-core cycles, and as the rate it moves data."""
+    (window, copy, words, polls, cap_ends, empty_ends, reads, read_blocks, card, idle, sched, other, irq_wakes,
+     other_wakes, budget_ends) = struct.unpack('<15I', raw)
+    waits = card + idle + sched + other
+    parts = {'copy': copy, 'card': card, 'idle': idle, 'sched': sched, 'other_wait': other,
+             'owner_rest': max(window - copy - waits, 0)}
+    rate = data.get('throughput_kbit_s') if data else None
+    wakes = irq_wakes + other_wakes
+    return {
+        'window_ms': window / 1000,
+        'parts_ms': {k: v / 1000 for k, v in parts.items()},
+        'parts_share': {k: round(v / window, 3) if window else None for k, v in parts.items()},
+        'without_part_kbit_s': {k: round(rate * window / (window - v), 1) if rate and window > v else None
+                                for k, v in parts.items()},
+        'copy': {'words': words, 'ns_per_word': round(copy * 1000 / words, 1) if words else None,
+                 'cycles_per_word': round(copy * OWNER_CORE_MHZ / words, 1) if words else None,
+                 'mbyte_s': round(words * 4 / copy, 2) if copy else None,
+                 'card_bus_ms': round(words * 4 / SDIO_BYTES_PER_US / 1000, 1)},
+        'polls': {'with_data': polls, 'cap_ends': cap_ends, 'empty_ends': empty_ends,
+                  'done_ends': polls - cap_ends - empty_ends, 'bytes_per_poll': round(words * 4 / polls, 1) if polls else None},
+        'reads': {'count': reads, 'blocks': read_blocks,
+                  'blocks_per_read': round(read_blocks / reads, 2) if reads else None},
+        'wakes': {'irq': irq_wakes, 'other': other_wakes, 'budget_ends': budget_ends,
+                  'bytes_per_wake': round(words * 4 / wakes, 1) if wakes else None,
+                  'sched_us_per_irq_wake': round(sched / irq_wakes, 1) if irq_wakes else None}}
 
 
 def decode_address(raw):

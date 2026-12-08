@@ -453,6 +453,26 @@ Head flags bit 15 marks a 36-byte data section after the address section (`struc
 
 The section holds no address, port or name.
 
+### The record splits the exchange's time on the radio owner
+
+Record version 6 adds head flags bit 16: a 60-byte section after the data section (`struct a733_radio_timing`). It
+splits the radio owner's time from the moment it sees the resolved address to the moment it sees the exchange end, so
+that the throughput's limit can be named from the board rather than inferred. Times are in microseconds.
+
+- **Copy:** the time inside the SD controller's FIFO loops, status samples included, and the words they moved. The
+  decoder gives the cost per word in nanoseconds and in core 0 cycles at 1,794 MHz.
+- **Controller polls:** the polls that had data to move, and how each ended: at the per-poll word budget with data
+  left, at an empty FIFO, or at the request's end. CMD53 reads and their blocks give the chip's aggregation.
+- **Waits:** each time the owner blocks, the radio's interrupt handler stamps the first interrupt. The owner's wait
+  splits at that stamp. The time before it counts as waiting on the card if an SD request was in flight, or on the chip
+  (no frame and no credit yet) if none was. The time after it counts as waiting to be scheduled. A wait that another
+  event ended (socket work from the client or the IP task, or a timer) counts whole as another wait.
+- **Passes:** owner passes that stopped at the pass's time budget with work left.
+
+The rest of the window is the owner running its other work, or preempted while runnable. Because these parts run in
+series on one task, the decoder also reports, for each part, the throughput the body would reach if that part took no
+time.
+
 ### The exchange is bounded by the startup deadline
 
 The data stage's bound is the 50 s startup deadline rather than the address stage's 17 s. The runtime lease (20 s,

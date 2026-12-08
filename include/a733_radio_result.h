@@ -18,9 +18,9 @@ enum a733_radio_stage {
 };
 #define A733_RADIO_RESULT_MAGIC UINT64_C(0x3152444152333337) /* bytes "733RADR1" */
 /* Version 3 adds the scan counts (head flags bit 10) and the RSN summary (bit 11); version 4 the address section (bit
- * 14); version 5 the data section (bit 15). The image exports the version it writes as os_radio_result_version, and admission refuses an image whose version
+ * 14); version 5 the data section (bit 15); version 6 the data stage's time split (bit 16). The image exports the version it writes as os_radio_result_version, and admission refuses an image whose version
  * the runner's decoder lacks. */
-#define A733_RADIO_RESULT_VERSION 5u
+#define A733_RADIO_RESULT_VERSION 6u
 /* Four supplies are observed (DCDC1, DCDC8, BLDO5, CLDO1); SDIO defines
  * function numbers 0 to 7. Both are protocol or topology counts, not caps. */
 #define A733_RADIO_RESULT_RAILS 4u
@@ -126,6 +126,25 @@ struct a733_radio_data {
     uint8_t step, result, rx_rate, rx_dropped;
 };
 _Static_assert(sizeof(struct a733_radio_data)==36,"data section");
+/* The data stage's time split (head flags bit 16), after the data section as the record's last. It covers the window
+ * from the owner seeing the resolved address to the owner seeing the exchange's end (us_window), and splits the
+ * radio owner's time in it. Times are microseconds; each field saturates.
+ * us_copy: in the SD controller's FIFO loops, status samples included; words: the FIFO words they moved; polls: the
+ * controller polls that had data to move; cap_ends: those that stopped at the per-poll word budget with data left;
+ * empty_ends: those that stopped at an empty receive (full transmit) FIFO. reads, read_blocks: CMD53 reads issued and
+ * their 512-byte blocks.
+ * The owner's waits, each from the moment it blocks: us_card, blocked with an SD request in flight until the radio's
+ * interrupt (the card had not yet filled the FIFO or ended the data); us_idle, blocked with no request in flight until
+ * that interrupt (the chip had raised nothing: no frame and no credit); us_sched, from that interrupt to the owner
+ * running again; us_other, blocked and woken by something else (socket work from the client or the IP task, or a
+ * timer), whole. irq_wakes and other_wakes count the two kinds of wake. budget_ends: owner passes that stopped at the
+ * pass's time budget with work left. The rest of the window, us_window less the copy and the waits, is the owner
+ * running its other work or preempted while runnable. */
+struct a733_radio_timing {
+    uint32_t us_window, us_copy, words, polls, cap_ends, empty_ends, reads, read_blocks;
+    uint32_t us_card, us_idle, us_sched, us_other, irq_wakes, other_wakes, budget_ends;
+};
+_Static_assert(sizeof(struct a733_radio_timing)==60,"timing section");
 #define A733_RADIO_DATA_COMPLETE 1u
 #define A733_RADIO_DATA_MALFORMED 2u
 #define A733_RADIO_DATA_STATUS 4u
@@ -162,7 +181,8 @@ struct a733_radio_report {
     struct aic8800_address_record address;
     struct a733_radio_data data;
     struct a733_radio_sdio sdio;
-    unsigned has_assoc,has_scan,has_rsn,has_fault,has_trace,has_address,has_data;
+    struct a733_radio_timing timing;
+    unsigned has_assoc,has_scan,has_rsn,has_fault,has_trace,has_address,has_data,has_timing;
 };
 /* Zero storage. Returns 0 if the allocator is incomplete. */
 int a733_radio_report_init(struct a733_radio_report *,const struct a733_radio_allocator *);
@@ -190,6 +210,8 @@ void a733_radio_report_trace(struct a733_radio_report *,const struct aic8800_tra
 void a733_radio_report_address(struct a733_radio_report *,const struct aic8800_address_record *);
 /* Set the data stage's section (head flags bit 15), the record's last section; a later call replaces it. */
 void a733_radio_report_data(struct a733_radio_report *,const struct a733_radio_data *);
+/* Set the data stage's time split (head flags bit 16), after the data section; a later call replaces it. */
+void a733_radio_report_timing(struct a733_radio_report *,const struct a733_radio_timing *);
 /* Set the association tail (and head flags bit 9). */
 void a733_radio_report_association(struct a733_radio_report *,const struct a733_radio_assoc *);
 void a733_radio_report_firmware(struct a733_radio_report *);

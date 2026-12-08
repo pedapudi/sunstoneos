@@ -380,6 +380,7 @@ static void fifo_threshold(void)
     static uint8_t bytes[12 * 512]; struct sunxi_sdio_request request;
     assert(sdio_card_cmd53(&card, 1, 0x0f, 0, 0, 512, bytes, sizeof(bytes), &request));
     m.stream = 1; m.stream_words = 512;
+    const struct sunxi_sdio_counts before = host.counts;
     assert(sunxi_sdio_submit(&host, &request, m.now + 1000));
     for (unsigned i = 0; i < 200 && host.state != SUNXI_SDIO_DONE && host.state != SUNXI_SDIO_FAULT; ++i) tick_host();
     if (host.state != SUNXI_SDIO_DONE)
@@ -389,6 +390,12 @@ static void fifo_threshold(void)
     assert(m.regs[0x100 / 4] == ((512u << 16) | 4u | 1u));
     assert(host.peak_level > SUNXI_SMHC_FIFO_DEPTH - 128u && host.peak_level <= SUNXI_SMHC_FIFO_DEPTH);
     assert(host.largest_read_blocks == 12);
+    /* The counts: one 12-block read, every word moved once, and each poll with data ended at the word budget, at an
+     * empty FIFO or, once, at the read's end. The card outruns the drain, so most end at the budget. */
+    const struct sunxi_sdio_counts *c = &host.counts;
+    assert(c->reads - before.reads == 1 && c->read_blocks - before.read_blocks == 12);
+    assert(c->words - before.words == sizeof(bytes) / 4 && c->cap_ends - before.cap_ends >= 6);
+    assert(c->polls - before.polls == c->cap_ends - before.cap_ends + c->empty_ends - before.empty_ends + 1);
     struct sunxi_sdio_result result; assert(sunxi_sdio_take_result(&host, &result));
     for (unsigned i = 0; i < sizeof(bytes); ++i) assert(bytes[i] == (uint8_t)i);
     assert(sunxi_sdio_quiesce(&host, m.now + 100));
