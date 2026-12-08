@@ -324,7 +324,9 @@ def read_result(exchange, image, epoch, generation):
     return decode_result(raw, epoch, generation, limit)
 
 
-WATCHDOG_MARKER, WATCHDOG_VERSION, CRUMB_RTC = 0x31544457534f5243, 2, 0x07090000
+WATCHDOG_MARKER, WATCHDOG_VERSIONS, CRUMB_RTC = 0x31544457534f5243, (2, 3), 0x07090000
+# The board prefix's lifetime_seconds (struct a733_board_session in include/a733_board_application.h).
+LIFETIME_OFFSET = 156
 
 
 def watchdog_marker(image):
@@ -332,7 +334,11 @@ def watchdog_marker(image):
 
     The host arms that WDT0 mode before launch. The image restarts it while its
     session is live, disarms it on its only normal return and records
-    breadcrumbs in RTC words (include/sunstone_crumb.h)."""
+    breadcrumbs in RTC words (include/sunstone_crumb.h). A version 2 marker
+    holds the image's compiled session lifetime. A version 3 marker holds none,
+    because the session carries it (session_seconds below); session_seconds is
+    then the lifetime tools/session.py writes by default, derived from the
+    image's manifest, and a runner that holds the session takes the session's."""
     raw = Path(image).read_bytes() if isinstance(image, (str, Path)) else bytes(image)
     elf = ELFFile(io.BytesIO(raw))
     table = elf.get_section_by_name('.symtab')
@@ -347,9 +353,17 @@ def watchdog_marker(image):
     data = section.data()[offset:offset + 40]
     require(section['sh_type'] == 'SHT_PROGBITS' and len(data) == 40, 'Watchdog marker has no image bytes.')
     magic, version, mode, rtc, seconds = struct.unpack('<5Q', data)
-    require((magic, version, rtc) == (WATCHDOG_MARKER, WATCHDOG_VERSION, CRUMB_RTC) and mode & 0xff0f == 1 and
+    if version == 3:
+        require(not seconds, 'A version 3 watchdog marker carries no lifetime.')
+        seconds = session_lifetime.derive(image_manifest(raw)['manifest'] or {'run_deadline_us': 0, 'return_reserve_us': 0})
+    require((magic, rtc) == (WATCHDOG_MARKER, CRUMB_RTC) and version in WATCHDOG_VERSIONS and mode & 0xff0f == 1 and
             1 <= mode >> 4 <= 11 and 1 <= seconds <= session_lifetime.MAX_SECONDS, 'Watchdog marker differs.')
     return {'mode': mode, 'session_seconds': seconds}
+
+
+def session_seconds(raw):
+    """The lifetime a session carries (the board prefix's lifetime_seconds); zero in a session written before it did."""
+    return struct.unpack_from('<I', raw, LIFETIME_OFFSET)[0]
 
 
 def usb_pool_geometry(elf):

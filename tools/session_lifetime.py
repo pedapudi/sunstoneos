@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Session lifetime of a returning OS image: derivation from the manifest, bounds and the refusal terms.
+"""Session lifetime of an OS session: the default derived from the manifest, bounds and the refusal terms.
 
-An image's session lifetime (A733_BOARD_SUPERVISED_SECONDS) is the time from the launcher arming the
-board to the diagnostic deadline, after which the watchdog returns the board to FEL. The lifetime is a
-property of the image's own application manifest:
+A session's lifetime is the time from the launcher arming the board to the diagnostic deadline, after which
+the watchdog returns the board to FEL. An OS session carries it (lifetime_seconds of the board prefix,
+include/a733_board_application.h). tools/session.py writes a given lifetime, or by default the one the
+application manifest needs:
 
     lifetime = max(FLOOR_SECONDS, ceil(STARTUP + SETUP + run_us + return_reserve_us))
 
 The OS session decoder (apps/os/session.c) refuses a manifest whose run deadline ends later than
 lifetime - return_reserve_us. The decoder runs in EL3 admission, so a refusal there stops the board with
-no application output. This module is the one host-side statement of the rule: the CMake configuration
-derives the compiled lifetime from it, the image link check and the runner pre-flight apply it.
+no application output. This module is the one host-side statement of the rule: tools/session.py derives
+and checks the lifetime with it, and the image link check and the runner pre-flight apply it.
 
 Bounds. Nothing in the board's hardware limits a session to 60 s or to 600 s:
   * the 24 MHz counter and the contract's deadline fields are 64 bits wide;
@@ -96,14 +97,14 @@ def derive(manifest):
 def check(run_us, reserve_us, seconds):
     """Raise LifetimeError naming the term the OS session decoder would refuse, as apps/os/session.c does."""
     if not 1 <= seconds <= MAX_SECONDS:
-        raise LifetimeError('lifetime_range', 'the image lifetime of %d s is outside 1..%d s' % (seconds, MAX_SECONDS))
+        raise LifetimeError('lifetime_range', 'the session lifetime of %d s is outside 1..%d s' % (seconds, MAX_SECONDS))
     lifetime_us = seconds * US
     if reserve_us >= lifetime_us:
         raise LifetimeError('return_reserve', 'manifest return_reserve_us %d is not shorter than the %d s session lifetime' % (
             reserve_us, seconds))
     if run_us > lifetime_us - reserve_us:
         raise LifetimeError('run_deadline', 'manifest run_us %d plus return_reserve_us %d exceeds the %d s session lifetime '
-                            'of this image by %d us; the decoder needs a lifetime of at least %d s, and the build derives %d s '
+                            'by %d us; the decoder needs a lifetime of at least %d s, and tools/session.py derives %d s '
                             'with the %d s startup and %d s setup allowance' % (
                                 run_us, reserve_us, seconds, run_us + reserve_us - lifetime_us,
                                 -(-(run_us + reserve_us) // US), max(FLOOR_SECONDS, required_seconds(run_us, reserve_us)),

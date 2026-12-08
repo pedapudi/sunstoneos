@@ -1,7 +1,8 @@
 """Read the existing immutable thermal window after a successful native return.
 
 The defining compilation unit and DWARF bind local objects to the exact ELF.
-Capture both objects before restoring uploaded RAM. This adds no native work.
+Capture both objects, then the reading rows that the table's pointer names in
+ledger DRAM below 4 GiB, before restoring uploaded RAM. This adds no native work.
 """
 import importlib.util
 from pathlib import Path
@@ -59,12 +60,11 @@ def _window_geometry(image):
         require(set(objects) == {'window', 'readings'}, 'Thermal producer objects absent.')
     w, r = objects['window'], objects['readings']
     require(set(w['members']) == {'header', 'first', 'collecting', 'ready'} and
-            set(r['members']) == {'rows', 'count', 'overflow', 'next'}, 'Thermal producer fields differ.')
+            set(r['members']) == {'rows', 'capacity', 'count', 'overflow', 'next'}, 'Thermal producer fields differ.')
     require(w['members']['header'] == 0 and w['members']['first'] in (report.LEGACY_HEADER_BYTES, report.HEADER_BYTES) and
-            r['members']['rows'] == 0 and r['members']['count'] % report.ROW_BYTES == 0 and
-            report.lifetime.thermal_rows(1) <= r['members']['count'] // report.ROW_BYTES <= report.MAX_ROWS and
+            r['members']['rows'] == 0 and r['bytes'] >= 8 and
             all(0 <= w['members'][k] <= w['bytes'] - 4 for k in ('first', 'collecting', 'ready')) and
-            all(0 <= r['members'][k] <= r['bytes'] - 4 for k in ('count', 'overflow')),
+            all(0 <= r['members'][k] <= r['bytes'] - 4 for k in ('capacity', 'count', 'overflow')),
             'Thermal producer geometry differs from report decoder.')
     return objects
 
@@ -114,6 +114,26 @@ def captures(layout):
                 for name, record in layout.get('owner_wakes', {}).items()]
 
 
+def _table(layout, copied):
+    """The rows pointer, capacity and count of the copied table head."""
+    r = copied['thermal-readings']
+    require(len(r) == layout['readings']['bytes'], 'Short thermal object capture.')
+    members = layout['readings']['members']
+    rows = struct.unpack_from('<Q', r, members['rows'])[0]
+    capacity, count = (struct.unpack_from('<I', r, members[k])[0] for k in ('capacity', 'count'))
+    return rows, capacity, count
+
+
+def rows_capture(layout, copied):
+    """The second read: the published rows, in the ledger DRAM that the OS took at run time below 4 GiB, which FEL
+    addresses. The capacity is the session lifetime's (ten rows per second plus two)."""
+    rows, capacity, count = _table(layout, copied)
+    require(report.lifetime.thermal_rows(2) <= capacity <= report.MAX_ROWS and 0 < count <= capacity and
+            rows % 4096 == 0 and 0x42200000 <= rows and rows + capacity * report.ROW_BYTES <= 1 << 32,
+            'Thermal table extent differs.')
+    return 'thermal-rows', rows, count * report.ROW_BYTES
+
+
 def decode_owners(layout, copied):
     owners = {}
     for name, record in layout.get('owner_wakes', {}).items():
@@ -148,13 +168,14 @@ def decode(layout, copied, epoch, generation):
         return struct.unpack_from('<I', raw, layout[name]['members'][field])[0]
     require(word(w, 'window', 'ready') == 1 and word(w, 'window', 'collecting') == 1,
             'Thermal window was not published.')
-    first, count = word(w, 'window', 'first'), word(r, 'readings', 'count')
+    _, capacity, count = _table(layout, copied)
+    first, rows = word(w, 'window', 'first'), copied.get('thermal-rows', b'')
     header_bytes = layout['window']['members']['first']
     h = report.header(w[:header_bytes], epoch, generation)
-    capacity = layout['readings']['members']['count'] // report.ROW_BYTES
-    require(first <= count <= capacity and h['rows'] <= count - first and
+    require(len(rows) == count * report.ROW_BYTES, 'Short thermal row capture.')
+    require(first <= count <= capacity <= report.MAX_ROWS and h['rows'] <= count - first and
             word(r, 'readings', 'overflow') in (0, 1), 'Thermal snapshot bounds differ.')
-    raw = w[:header_bytes] + r[first * report.ROW_BYTES:(first + h['rows']) * report.ROW_BYTES]
+    raw = w[:header_bytes] + rows[first * report.ROW_BYTES:(first + h['rows']) * report.ROW_BYTES]
     decoded = report.decode(raw, epoch, generation)
     decoded['classification'] = report.classify(decoded)
     if owners:

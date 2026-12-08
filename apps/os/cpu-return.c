@@ -17,9 +17,11 @@
 #include "npu.h"
 /* The host arms WDT0 in this mode before launch, waits for the session
  * length plus one interval, and reads the breadcrumbs at this address after a
- * watchdog reset (apps/os/cpu-return-host.py). */
+ * watchdog reset (apps/os/cpu-return-host.py). Version 3: the session carries
+ * its length (the board prefix's lifetime_seconds), so the last word, which
+ * held a compiled length in version 2, is zero. */
 __attribute__((used,retain)) const uint64_t os_cpu_return_watchdog[5]={
-    UINT64_C(0x31544457534f5243),2,SUNSTONE_CRUMB_WATCHDOG_MODE,SUNSTONE_CRUMB_RTC,A733_BOARD_SUPERVISED_SECONDS
+    UINT64_C(0x31544457534f5243),3,SUNSTONE_CRUMB_WATCHDOG_MODE,SUNSTONE_CRUMB_RTC,0
 };
 static atomic_uint closing,thermal_done,pmic_done,ready;
 static atomic_uint_fast64_t return_since_us;

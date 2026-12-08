@@ -244,6 +244,9 @@ for name,fail_step,mutation in cases:
   assert bytes(u.mem_read(im.address('os_gpu_return_report'),64))==raw
   (a.output/(name+'-result.bin')).write_bytes(u.mem_read(result_address,56))
   if thermal_layout is not None:
+   # The table's rows, which os_thermal_start takes from the ledger below 4 GiB: a 60 s session's 602.
+   rl=thermal_layout['readings'];u.mem_map(0x80100000,0x9000)
+   put(rl['address']+rl['members']['rows'],0x80100000,8);put(rl['address']+rl['members']['capacity'],602)
    policy=field(im.address('thermal','apps/os/thermal.c'),'os_thermal_service','policy')
    sf(policy,'a733_thermal_policy','seen',31,1);sf(policy,'a733_thermal_policy','cpu_critical_millicelsius',70000)
    for i in range(5):
@@ -256,6 +259,7 @@ for name,fail_step,mutation in cases:
     call('record_reading',state['time_us'],0)
    call('os_thermal_record_end',1)
    copied={label:bytes(u.mem_read(address,size)) for label,address,size in thermal_capture.captures(thermal_layout)}
+   label,address,size=thermal_capture.rows_capture(thermal_layout,copied);copied[label]=bytes(u.mem_read(address,size))
    assert thermal_capture.decode(thermal_layout,copied,epoch,generation)['classification']=='complete'
    for label,data in copied.items():(a.output/(name+'-'+label+'.bin')).write_bytes(data)
  rows.append({'name':name,'passed':True,'constructor_apis':state['setup'],'getter_calls':state['getter']})

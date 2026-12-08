@@ -10,7 +10,7 @@
  *           reads the heap: it must fault.
  *   mode 4: the main task creates a task that creates a task that writes the heap; no call puts either in the
  *           application's space, and the main task reads what the grandchild wrote.
- *   mode 2: read the byte after the region from the application's own space: it must fault.
+ *   mode 2: write the byte after the region: it must fault.
  *   mode 3: a worker task of the application writes the heap that the main task reads; no call attaches it. The
  *           main task waits on a flag the worker sets. */
 #include "heap_test-app.h"
@@ -102,7 +102,7 @@ void heap_test_main(const struct ss_grant *grant)
         for (;;) vTaskDelay(10);
     }
     if (mode == 2) {
-        (void)*(volatile uint8_t *)(base + capacity);                               /* the byte after the region */
+        *(volatile uint8_t *)(base + capacity) = 1;                                 /* the byte after the region */
         ss_fail(0xe03);
     }
     if (mode == 3) {

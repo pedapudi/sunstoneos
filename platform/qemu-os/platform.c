@@ -198,16 +198,20 @@ void platform_init(void) {
     for (unsigned i = 0; i < 128; ++i)
         level2[i] = (0x40000000UL + i * 0x200000UL) | (1UL << 10) |
             (3UL << 8) | (1UL << 6) | (1UL << 2) | (1UL << 54) | (1UL << 53) | 1;
+    /* Level-1 slot 1 above the first 256 MiB, which the virtual board keeps EL0 read-write for its RAM disk and
+     * scenario pages: EL1-only write-back blocks that carry an ASID (nG), as the A733 tables map DRAM behind the
+     * decode check. The board's 512 MiB end at 0x60000000; the ledger (apps/os/large.c) serves the OS's run-time
+     * memory, such as the thermal reading table, from them, as it does from DRAM on the A733. */
+    unsigned slot1_end = (0x60000000UL - 0x40000000UL) / 0x200000UL;
 #ifdef QEMU_OS_UPPER
-    /* The upper memory of the 4 GiB virtual board (0x80000000 to 0x140000000): EL1-only write-back blocks
-     * that carry an ASID (nG), as the A733 tables map it behind the decode check. */
+    /* The upper memory of the 4 GiB virtual board (0x80000000 to 0x140000000), and slot 1 up to 0x79000000, where
+     * the A733 profile stops mapping DRAM. */
     for (unsigned i = 2; i < 5; ++i)
         level1[i] = ((uint64_t)i << 30) | (1UL << 54) | (1UL << 53) | (1UL << 11) | (1UL << 10) | (3UL << 8) | (1UL << 2) | 1;
-    /* Level-1 slot 1 above the first 256 MiB, which the virtual board keeps EL0 read-write for its RAM disk and
-     * scenario pages: the same EL1-only blocks up to 0x79000000, where the A733 profile stops mapping DRAM. */
-    for (unsigned i = 128; i < (0x79000000UL - 0x40000000UL) / 0x200000UL; ++i)
-        level2[i] = (0x40000000UL + i * 0x200000UL) | (1UL << 54) | (1UL << 53) | (1UL << 11) | (1UL << 10) | (3UL << 8) | (1UL << 2) | 1;
+    slot1_end = (0x79000000UL - 0x40000000UL) / 0x200000UL;
 #endif
+    for (unsigned i = 128; i < slot1_end; ++i)
+        level2[i] = (0x40000000UL + i * 0x200000UL) | (1UL << 54) | (1UL << 53) | (1UL << 11) | (1UL << 10) | (3UL << 8) | (1UL << 2) | 1;
     level2[(0x41c00000UL - 0x40000000UL) >> 21] = 0;
     const uint64_t table_flags = (1UL << 54) | (1UL << 53) | (1UL << 10) | (3UL << 8) | (1UL << 2) | 3;
     table_alias[0] = (uintptr_t)level1 | table_flags;

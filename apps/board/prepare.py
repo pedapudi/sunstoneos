@@ -87,9 +87,12 @@ def request_bytes(address,identity,epoch,generation,lease,session):
     contract=struct.pack('<6Q',0,2,224,epoch,generation,generation^((1<<64)-1))+identity
     contract+=struct.pack('<14Q',0,0,0,0,lease,0,0,0,0,0,0,0,0x41f00000,592)+h
     return request,contract+bytes(4096-len(contract))
-def session_check(raw,usb_reference_modes=(1,2)):
+def session_check(raw,usb_reference_modes=(1,2),lifetime=False):
+    """lifetime: an OS session, which carries its lifetime in seconds at offset 156 (lifetime_seconds,
+    include/a733_board_application.h); the other board sessions keep it zero."""
     require(len(raw)==592 and struct.unpack_from('<3Q',raw)==(SESSION_MAGIC,2,592),'Distinct supervised session required.')
-    require(raw[112:144]==bytes(32) and raw[144:184]==bytes(40),'Supervised session must contain no timer/deadline claims.')
+    require(raw[112:144]==bytes(32) and raw[144:156]+raw[160:184]==bytes(36),'Supervised session must contain no timer/deadline claims.')
+    require(struct.unpack_from('<I',raw,156)[0]<=(3600 if lifetime else 0),'Session lifetime outside what the image admits.')
     require(struct.unpack_from('<I',raw,532)[0] in usb_reference_modes,'Unsupported USB0 reference/takeover mode.')
     workload=struct.unpack_from('<I',raw,400)[0];require(workload in (0,1,2,3,4,6,8,10,12,14) and (workload not in (4,6,8,10,12,14) or struct.unpack_from('<Q',raw)[0]==0x4153373342535332),'Unsupported fixed workload.')
     topology=struct.unpack_from('<I',raw,404)[0]

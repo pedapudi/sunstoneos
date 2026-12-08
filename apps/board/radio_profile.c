@@ -2,9 +2,9 @@
 #include "a733_storage_digest.h"
 #include <string.h>
 #ifdef SUNSTONE_BOARD_SUPERVISED
-/* Radio bounds are fixed offsets from the session start. Images with a shorter
- * supervised session still compile this file but never admit a radio profile. */
-#define BOARD_RADIO_SESSION_US ((uint64_t)A733_BOARD_SUPERVISED_SECONDS*1000000u)
+/* Radio bounds are fixed offsets from the session start. A shorter session
+ * never admits a radio profile. */
+#define BOARD_RADIO_SESSION_US ((uint64_t)a733_board_session_seconds(session)*1000000u)
 #define BOARD_RADIO_BOOTSTRAP_US 40000000u
 #define BOARD_RADIO_STARTUP_US 50000000u
 #define BOARD_RADIO_CLIENT_MARGIN_US 10000u

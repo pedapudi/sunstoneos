@@ -366,15 +366,15 @@ def elf_bytes(elf, symbol, size):
     return section.data()[offset:offset + size]
 
 
-def board_prefix(identity, epoch=0x1101, generation=0x2202, lease=0x3303):
-    """A supervised board session for workload 2: no USB host, no radio.
+def board_prefix(identity, lifetime, epoch=0x1101, generation=0x2202, lease=0x3303):
+    """A supervised board session for workload 2 that lasts lifetime seconds: no USB host, no radio.
 
     The values are the loader's claims; the OS validates their form
     (apps/board/admission.c) and the board's registers are seeded to agree
     with the ones that name inherited state (the PMIC bus pins)."""
     digest = lambda n: hashlib.sha256(n.encode()).digest()
     values = [BOARD_SESSION_MAGIC, 2, 592, epoch, generation, lease, identity, digest('qualification'),
-              0, 0, 0, 0, 0, 0, 0, 0,              # reload and recovery times, RTC fields
+              0, 0, 0, 0, 0, 0, 0, lifetime,       # reload and recovery times, RTC fields, session lifetime
               0, 0, 0,                             # deadline_us, session_start_ticks, reload_after_ticks
               1, 2, 3, 4, digest('wiring'), digest('memory'), digest('qualification'),
               0, bytes(32), 0, 0, bytes(32),       # SID authority and evidence, radio profile
@@ -403,13 +403,15 @@ def thermal_service(total, cpu_critical=0):
     return record
 
 
-def session_for(elf, input_bytes, cpu_critical=0):
-    """The complete sealed session of the image's application and its launch contract."""
+def session_for(elf, input_bytes, cpu_critical=0, lifetime=None):
+    """The complete sealed session of the image's application and its launch contract. The session lasts lifetime seconds,
+    by default the lifetime tools/session.py derives from the manifest."""
     info = host.image_manifest(elf)
+    lifetime = lifetime or host.session_lifetime.derive(info['manifest'])
     identity = elf_bytes(elf, 'a733_smp_build_id', 32)
     services = {host.THERMAL: thermal_service(host.PREFIX_BYTES + host.SERVICE_BYTES[host.THERMAL], cpu_critical)}
     given = input_bytes if isinstance(input_bytes, list) else [input_bytes] if input_bytes is not None else []
-    raw = host.session_bytes(board_prefix(identity), services, info['manifest'], info['sha256'],
+    raw = host.session_bytes(board_prefix(identity, lifetime), services, info['manifest'], info['sha256'],
                              info['manifest']['devices_required'], host.BIND_SID, given)
     epoch, generation, lease = struct.unpack_from('<3Q', raw, 24)
     # The supervised launch contract (apps/board/prepare.py request_bytes): the loader
@@ -849,8 +851,8 @@ def main():
     built = time.monotonic() - started
     no_usb_elf = no_usb_elf.result()
 
-    def run_case(name, elf, scenario_bytes, input_bytes=data, memory='512M', extra_inputs=(), cpu_critical=0):
-        raw, contract, info = session_for(elf, input_bytes, cpu_critical)
+    def run_case(name, elf, scenario_bytes, input_bytes=data, memory='512M', extra_inputs=(), cpu_critical=0, lifetime=None):
+        raw, contract, info = session_for(elf, input_bytes, cpu_critical, lifetime)
         given = input_bytes if isinstance(input_bytes, list) else [input_bytes] if input_bytes is not None else []
         inputs = [(info['manifest']['regions'][i]['address'], b) for i, b in enumerate(given)]
         inputs += list(extra_inputs)
@@ -1025,6 +1027,14 @@ def main():
     magic, version, main_core, workers, deadlines, late, elapsed, margin = struct.unpack('<QIIIIQQQ', bytes.fromhex(c.finished['result']))
     c.require((magic, version, main_core, workers, deadlines) == (0x3146494e414d4f4e, 1, 0xffffffff, 0, 10) and
               elapsed >= 1_000_000 and margin > 0, 'the manifest-less result differs')
+    # The same image in a session 37 s longer than the 60 s that tools/session.py derives for it: the session carries the
+    # lifetime, so the finish time, and with it the margin, moves by the difference (less the variation of the run's own time).
+    c = run_case('no-manifest-session-lifetime', no_manifest_elf, scenario(usb_ready_ms=usb_delay_ms), None, lifetime=97)
+    c.clean()
+    c.require(c.finished is not None and c.finished['payload_bytes'] == '48', 'the manifest-less application did not finish')
+    longer = struct.unpack('<QIIIIQQQ', bytes.fromhex(c.finished['result']))[7]
+    c.require(abs(longer - margin - 37_000_000) < 5_000_000,
+              'the margin moved by %d us, not by the 37 s of the longer session' % (longer - margin))
 
     # 10. The hardware facts probe (docs/hardware/a733-facts-probe.md): every core records its registers at EL1 before
     # the scheduler, the application returns the table, and the host decoder reads it. QEMU's GICv3 is not the
@@ -1149,7 +1159,8 @@ def main():
     c.failed_with('APPLICATION', 0xe24)
     c.require(int(c.failure['value'], 16) == 0x50000000 and int(c.failure['site'], 16) == 0x800e4e24,
               'heap fault address %s, site %s' % (c.failure['value'], c.failure['site']))
-    # The application's own space ends at the heap: the next byte is a kernel block, a permission fault.
+    # The application's writable space ends at the heap: a write to the next byte, a kernel block or memory the OS maps
+    # read-only (the thermal reading table), is a permission fault.
     c = run_case('heap-end-faults', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(2), '4G', [(0x50000000, stale)])
     c.failed_with('APPLICATION', 0xe24)
     c.require(int(c.failure['value'], 16) == 0x50800000, 'the byte after the heap faults at %s' % c.failure['value'])
@@ -1205,10 +1216,11 @@ def main():
     c.require(int(c.failure['value'], 16) == 0x8c000000, 'the byte after the upper region faults at %s' % c.failure['value'])
 
     # The main stack comes from upper memory with an unmapped guard block below it: an overflow is an EL0 fault in the guard.
+    # Admission takes the thermal reading table's block (0x50000000) first, then the guard block and the stack above it.
     c = run_case('main-stack-overflow-hits-guard', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(2), '4G')
     c.failed_with('APPLICATION', 0xe24)
     guard = int(c.failure['value'], 16)
-    c.require(0x50000000 <= guard < 0x50200000, 'the overflow faulted at %#x, not in the guard block 0x50000000..0x50200000' % guard)
+    c.require(0x50200000 <= guard < 0x50400000, 'the overflow faulted at %#x, not in the guard block 0x50200000..0x50400000' % guard)
 
     # A task that the application creates in its init hook, which the OS calls before the scheduler where no task creates
     # anything, runs in the application's space: it stores to the main task's ledger stack and to a region, and the main

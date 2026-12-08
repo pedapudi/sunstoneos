@@ -263,13 +263,13 @@ or its cpu-return copy, `apps/os/session.c`, `apps/board/admission.c`) with the
 compile definitions of the image's own configured build, links the image's build
 ID and manifest section, and runs them on the exact session bytes the runner
 uploads and the contract the launcher completes (arming time, startup, the
-image's lifetime). A refusal stops `check` and `submit` before any device access
+session's lifetime). A refusal stops `check` and `submit` before any device access
 and names the term the board's stop would name:
 
     EL3 admission would stop the board with a733_smp_stop(1, 0x168): session_decode (run_deadline);
-    manifest run_us 300000000 plus return_reserve_us 5000000 exceeds the 60 s session lifetime of this image by
-    245000000 us; the decoder needs a lifetime of at least 305 s, and the build derives 308 s with the 1 s startup
-    and 2 s setup allowance
+    manifest run_us 300000000 plus return_reserve_us 5000000 exceeds the 60 s session lifetime by 245000000 us;
+    the decoder needs a lifetime of at least 305 s, and tools/session.py derives 308 s with the 1 s startup and
+    2 s setup allowance
 
 `submit` builds the session from the frozen inputs with the recorded board words
 (`board_images.offline_words`) in place of a live read. The result is stored in

@@ -64,6 +64,22 @@ def put(address, fmt, *values):
     m.mem_write(address, struct.pack(fmt, *values))
 
 
+# The table's rows, which os_thermal_start takes from the ledger below 4 GiB: a 60 s session's 602.
+ROWS, CAPACITY = 0x60100000, 602
+m.mem_map(ROWS, 0x9000)
+readings = layout['readings']
+put(readings['address'] + readings['members']['rows'], '<Q', ROWS)
+put(readings['address'] + readings['members']['capacity'], '<I', CAPACITY)
+
+
+def capture():
+    """The runner's two reads: the objects, then the rows that the copied table head names."""
+    copied = {name: bytes(m.mem_read(address, size)) for name, address, size in thermal.captures(layout)}
+    name, address, size = thermal.rows_capture(layout, copied)
+    copied[name] = bytes(m.mem_read(address, size))
+    return copied
+
+
 # The embedded USB diagnostic has its own board; use the OS session owner.
 board = image.address('board', 'os-image/main.c') + image.layouts['board_application']['session']
 for key, value in (('epoch', 11), ('generation', 12)):
@@ -84,7 +100,7 @@ for n in range(1, 4):
         put(policy + fields['seen_us'] + i * 8, '<Q', time_us)
     call('record_reading', time_us, 0)
 call('os_thermal_record_end', 1)
-copied = {name: bytes(m.mem_read(address, size)) for name, address, size in thermal.captures(layout)}
+copied = capture()
 result = thermal.decode(layout, copied, 11, 12)
 assert result['classification'] == 'complete' and result['rows'] == 4
 assert result['recognition_generation'] == 7 and result['end_us'] - result['begin_us'] == 3 * period_us
@@ -95,7 +111,7 @@ time_us += period_us
 call('record_reading', time_us, 0)
 call('os_thermal_record_begin')
 call('os_thermal_record_end', 0)
-later = {name: bytes(m.mem_read(address, size)) for name, address, size in thermal.captures(layout)}
+later = capture()
 assert thermal.decode(layout, later, 11, 12) == result
 cases.append('later-samples-and-recognition-preserve-first-window')
 for field, value, message in [('ready', 0, 'not published'), ('first', 603, 'bounds differ')]:
@@ -108,6 +124,13 @@ for field, value, message in [('ready', 0, 'not published'), ('first', 603, 'bou
 refused(lambda: thermal.decode(layout, copied, 99, 12), 'session differs')
 refused(lambda: thermal.decode(layout, {**copied, 'thermal-readings': b''}, 11, 12), 'Short thermal')
 cases += ['reject-session-mismatch', 'reject-short-capture']
+for value, field in ((0x41300000, 'rows'), (ROWS + 8, 'rows'), (11, 'capacity')):
+    bad = bytearray(copied['thermal-readings'])
+    struct.pack_into('<Q' if field == 'rows' else '<I', bad, readings['members'][field], value)
+    refused(lambda: thermal.rows_capture(layout, {**copied, 'thermal-readings': bytes(bad)}), 'extent differs')
+    cases.append('reject-table-%s-%#x' % (field, value))
+refused(lambda: thermal.decode(layout, {**copied, 'thermal-rows': copied['thermal-rows'][:-1]}, 11, 12), 'Short thermal row')
+cases.append('reject-short-rows')
 for name, raw in copied.items():
     (a.output / (name + '.bin')).write_bytes(raw)
 (a.output / 'result.json').write_text(json.dumps(dict(status='PASS', cases=cases, geometry=layout,

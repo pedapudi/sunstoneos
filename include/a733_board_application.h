@@ -43,20 +43,25 @@ uint64_t a733_smp_result_magic(void);
 #define A733_OS_RETURN_CONTRACT_MAGIC UINT64_C(0x415337334f544331)
 #define A733_OS_RETURN_RESULT_MAGIC UINT64_C(0x415337334f545231)
 #define A733_OS_SESSION_BYTES 808u
-/* The session lifetime in seconds. The OS image build derives it from the application manifest
- * (tools/session_lifetime.py, cmake/sunstone-image.cmake); this default serves images with no
- * application and the other board images. The limit matches tools/session_lifetime.py MAX_SECONDS. */
+/* The session lifetime: the time from the launcher arming the board to the diagnostic deadline. An OS
+ * session carries it in lifetime_seconds, which tools/session.py writes (tools/session_lifetime.py), so one
+ * OS image runs sessions of different lifetimes. The other board images compile a fixed lifetime,
+ * A733_BOARD_SUPERVISED_SECONDS, and require that field to be zero. The limit matches
+ * tools/session_lifetime.py MAX_SECONDS. */
+#define A733_BOARD_LIFETIME_MAX_SECONDS 3600u
+#ifndef A733_BOARD_STARTUP_SECONDS
+#define A733_BOARD_STARTUP_SECONDS 1u
+#endif
+#ifndef SUNSTONE_A733_OS
 #ifndef A733_BOARD_SUPERVISED_SECONDS
 #define A733_BOARD_SUPERVISED_SECONDS 60u
 #endif
 #if A733_BOARD_SUPERVISED_SECONDS < 2 || A733_BOARD_SUPERVISED_SECONDS > 3600
 #error The session lifetime is outside 2..3600 seconds
 #endif
-#ifndef A733_BOARD_STARTUP_SECONDS
-#define A733_BOARD_STARTUP_SECONDS 1u
-#endif
 #if A733_BOARD_STARTUP_SECONDS < 1 || A733_BOARD_STARTUP_SECONDS >= A733_BOARD_SUPERVISED_SECONDS
 #error Invalid supervised board startup interval
+#endif
 #endif
 /* Existing0/1 include the USB2 source path. Supervised2/3 omit that path;
  * odd selections include radio. Supervised4 requires both USB leaf classes
@@ -71,7 +76,7 @@ struct a733_board_session {
     uint64_t magic,version,bytes,epoch,generation,lease;
     uint8_t image[32],qualification[32];
     uint64_t minimum_reload_us,maximum_recovery_us,guard_us,reset_by_us;
-    uint32_t rtc_control,rtc_divider,rtc_source,reserved0;
+    uint32_t rtc_control,rtc_divider,rtc_source,lifetime_seconds;
     uint64_t deadline_us;
     union {uint64_t reload_before_ticks;uint64_t session_start_ticks;};
     uint64_t reload_after_ticks;
@@ -99,6 +104,16 @@ struct a733_smp_contract;
 /* Pure input checks also used by the native EL3 admission and focused check. */
 _Static_assert(sizeof(struct a733_board_session)==592,"sealed board session geometry");
 _Static_assert(offsetof(struct a733_board_session,usb_topology)==404,"sealed USB topology offset");
+_Static_assert(offsetof(struct a733_board_session,lifetime_seconds)==156,"session lifetime offset");
+/* The session lifetime in seconds (see A733_BOARD_LIFETIME_MAX_SECONDS above). */
+static inline uint32_t a733_board_session_seconds(const struct a733_board_session *s)
+{
+#ifdef SUNSTONE_A733_OS
+    return s->lifetime_seconds;
+#else
+    (void)s;return A733_BOARD_SUPERVISED_SECONDS;
+#endif
+}
 int a733_board_session_valid(const struct a733_board_session *,uint64_t now_ticks);
 int a733_board_contract_valid(const struct a733_smp_contract *,
     const struct a733_board_session *,const uint8_t build_id[32],uint64_t now_ticks);

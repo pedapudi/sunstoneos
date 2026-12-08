@@ -9,6 +9,7 @@
 #include "application.h"
 #include "cpu-return.h"
 #include "quiesce.h"
+#include "owner-memory.h"
 #include "platform.h"
 #include "../board/application.h"
 #include "../board/session.h"
@@ -90,15 +91,18 @@ static uint64_t fresh_until(void)
     }
     return until+1000000;
 }
-/* The buffer holds the image's lifetime (tools/session_lifetime.py). One owner appends at most 8 rows/s plus
- * an initial and terminal row. Readers acquire the count; published rows
- * never change. No allocation, I/O, wait or additional THS read occurs here. */
-#define THERMAL_RECORDS (A733_BOARD_SUPERVISED_SECONDS*10u+2u)
+/* The table holds the session's lifetime: ten rows per second plus an initial and a terminal row
+ * (tools/session_lifetime.py thermal_rows), taken from the ledger at admission (os_thermal_memory). One
+ * owner appends at most 8 rows/s. Readers acquire the count; published rows never change. No allocation,
+ * I/O, wait or additional THS read occurs here. */
 /* The first count publication releases this immutable cadence origin to the
  * recognizer, which publishes its selected first slot in the version 2 header. */
 static uint64_t thermal_record_origin_us;
-static struct os_thermal_readings {
-    struct os_thermal_reading rows[THERMAL_RECORDS];
+/* One object at one address, which the runner reads after the return: "used" keeps the compiler from splitting
+ * it into a global per member. */
+static __attribute__((used)) struct os_thermal_readings {
+    struct os_thermal_reading *rows;
+    unsigned capacity;
     atomic_uint count,overflow;
     uint64_t next;
 } readings;
@@ -112,7 +116,7 @@ static void record_reading(uint64_t now,enum a733_thermal_level level)
     /* The first usable row starts the immutable record phase. Partial startup
      * sensor sets cannot establish a slot that no usable row can cover. */
     if(!readings.next){thermal_record_origin_us=now;readings.next=now;}
-    if(n==THERMAL_RECORDS){atomic_store_explicit(&readings.overflow,1,memory_order_release);return;}
+    if(n==readings.capacity){atomic_store_explicit(&readings.overflow,1,memory_order_release);return;}
     struct os_thermal_reading *r=&readings.rows[n];
     r->time_us=now;r->sequence=thermal.policy.sequence;r->seen=thermal.policy.seen;
     r->stale=thermal.policy.stale;r->level=(uint8_t)level;r->sensor=thermal.policy.sensor;
@@ -468,13 +472,27 @@ static int construct(const struct os_session *s)
 int os_thermal_task_privileged(void (*entry)(void *),void *context)
 {return !context&&entry==os_thermal_task;}
 int os_thermal_pins(struct a733_pin_handoff *pins){return pins&&os_session_admitted();}
+/* Admission (os_large_prepare): the reading table, before the application's tables are built, because the
+ * application's tasks read it (ss_activity_end reads the window's first row) and so their tables map it read-only. It
+ * lies below 4 GiB because the runner copies it over FEL, which has 32-bit addresses, after the return
+ * (apps/os/cpu-return-thermal.py). */
+int os_thermal_memory(void)
+{
+    const struct os_session *s=os_session_admitted();
+    if(readings.rows)return 1;
+    if(!s)return 0;
+    readings.capacity=a733_board_session_seconds(&s->board)*10u+2u;
+    readings.rows=os_owner_memory_below((uint64_t)readings.capacity*sizeof(*readings.rows),0,OS_MEMORY_EL0_READ,
+                                        UINT64_C(1)<<32);
+    return readings.rows!=0;
+}
 int os_thermal_start(void)
 {
     const struct os_session *s=os_session_admitted();
     if(!s)return 0;
     thermal.cpu_pages=os_cpu_boot_point_needed();
     if(!os_cpu_quiesce_register()||!os_quiesce_register(&thermal_quiesce))return 0;
-    if(!construct(s))return 0;
+    if(!readings.rows||!construct(s))return 0;
     /* A session that carries the CPU clock record, or an A76 application, starts from boot0's CPU-B point; the check is a
      * read of the CPU PLL words. Any other session reads nothing of the clock tree. */
     if(thermal.cpu_pages&&!os_cpu_admit())return 0;

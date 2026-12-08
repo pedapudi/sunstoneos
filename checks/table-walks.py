@@ -50,7 +50,7 @@ class PublicationModel(LEDGER.Model):
         self.trace = dict(stores=0, maintenance=0, published=False, barrier=None)
         # Peripheral memory admission is outside this case. The ledger,
         # allocation, export and application table builder execute normally.
-        names = ['os_npu_pool_prepare', 'os_capture_memory', 'os_usb_service_memory', 'board_fail_note']
+        names = ['os_npu_pool_prepare', 'os_capture_memory', 'os_usb_service_memory', 'os_thermal_memory', 'board_fail_note']
         if image.symbols.get('os_headset_memory', set()) - {0}:
             names.append('os_headset_memory')
         self.peripherals = {image.address(name): name for name in names}

@@ -320,7 +320,9 @@ void kernel_main(void)
         c.magic = A733_OS_RESIDENT_CONTRACT_MAGIC;
         qemu_os_watchdog_arm();
     } else {
-        c.diagnostic_deadline = start + A733_BOARD_SUPERVISED_SECONDS * A733_SMP_COUNTER_HZ;
+        /* The runner's launcher: the diagnostic deadline ends the lifetime the session carries. */
+        c.diagnostic_deadline = start + (uint64_t)((const struct a733_board_session *)(uintptr_t)A733_BOARD_SESSION_ADDRESS)
+            ->lifetime_seconds * A733_SMP_COUNTER_HZ;
         c.expires_at = c.diagnostic_deadline;
         c.magic = A733_OS_CONTRACT_MAGIC;
     }

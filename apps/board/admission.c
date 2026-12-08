@@ -14,7 +14,12 @@ int a733_board_session_valid(const struct a733_board_session *s,uint64_t now)
        !s->epoch||!s->generation||!s->lease||!present(s->image,32)||
        !present(s->qualification,32)||!present(s->wiring,32)||!present(s->memory,32)||
        !present(s->recovery,32)||memcmp(s->qualification,s->recovery,32)||
-       s->reserved0||s->usb_topology>1||(s->usb_topology&&
+#ifdef SUNSTONE_A733_OS
+       s->lifetime_seconds>A733_BOARD_LIFETIME_MAX_SECONDS||
+#else
+       s->lifetime_seconds||
+#endif
+       s->usb_topology>1||(s->usb_topology&&
          s->workload!=6&&s->workload!=8&&s->workload!=10&&s->workload!=12)||s->workload==5||s->workload==7||s->workload==9||s->workload==11||s->workload==13||s->workload>
 #if defined(SUNSTONE_BOARD_SUPERVISED) && defined(SUNSTONE_BOARD_USB_AUDIO)
        14
@@ -137,11 +142,13 @@ unsigned a733_board_contract_refusal(const struct a733_smp_contract *c,const str
            c->fel_flag||c->redirect_flag||c->redirect_entry||c->alternate_flag)
             return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_WATCHDOG_FIELDS);
     }else{
-        if(c->armed_at>now||c->armed_at>UINT64_MAX-A733_BOARD_SUPERVISED_SECONDS*A733_SMP_COUNTER_HZ)
+        /* The diagnostic deadline ends the session's lifetime after arming; the lifetime must outlast startup. */
+        const uint64_t seconds=a733_board_session_seconds(s);
+        if(c->armed_at>now||c->armed_at>UINT64_MAX-seconds*A733_SMP_COUNTER_HZ)
             return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_ARMED);
         if(c->startup_deadline!=c->armed_at+A733_BOARD_STARTUP_SECONDS*A733_SMP_COUNTER_HZ||now>=c->startup_deadline)
             return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_STARTUP);
-        if(c->diagnostic_deadline!=c->armed_at+A733_BOARD_SUPERVISED_SECONDS*A733_SMP_COUNTER_HZ)
+        if(seconds<=A733_BOARD_STARTUP_SECONDS||c->diagnostic_deadline!=c->armed_at+seconds*A733_SMP_COUNTER_HZ)
             return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_DIAGNOSTIC);
         if(c->expires_at!=c->diagnostic_deadline)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_EXPIRY);
         if(c->watchdog_mode||c->watchdog_configuration||c->watchdog_output||c->fel_flag||c->redirect_flag||

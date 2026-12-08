@@ -72,9 +72,10 @@ authority for a linked image.
 | `host_op_first`, `host_op_count` | The application's host-channel operation numbers, inside `0x00`-`0x7f` and outside `0x05`-`0x08`. The OS owns `0x05`-`0x08` and `0x80`-`0xff`. |
 | JSON only | `cpu.clock_grants` and `cpu.perf` set `clock_use`. `large_regions`, `usb`, `npu`, `gpu`, `i2c`, `serial` and `rtc` produce generated tables and no field of the head. [The application guide](../application-guide.md#the-manifest-states-the-applications-needs-at-build-time) describes each. |
 
-The OS image derives its session lifetime from `run_deadline_us` and
-`return_reserve_us` ([os-image.md](../os-image.md#the-session-lifetime-follows-the-manifest)).
-No manifest can exceed it.
+The session carries its lifetime; by default the session tool derives it from
+`run_deadline_us` and `return_reserve_us`
+([os-image.md](../os-image.md#the-session-carries-its-lifetime)). The OS refuses a
+session whose lifetime does not hold the manifest's deadlines.
 
 One field of `manifest.json` is not packed: `usb.input_events`, the depth of
 the USB input event queue, a power of two of at most 2^31. Only an

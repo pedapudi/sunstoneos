@@ -290,17 +290,39 @@ on its own deadlines and returns a 48-byte result.
 
 ### Stage 2: the session carries its lifetime
 
-The session lifetime becomes a session field, and its four consumers take it
-from there: the contract deadlines, the stage-2 loader and runner, the thermal
-record table and the watchdog marker. `A733_BOARD_SUPERVISED_SECONDS` and the
-configure-time lifetime computation are removed.
+The session lifetime becomes a session field, `lifetime_seconds` of the board
+prefix, and its consumers take it from there: the contract deadlines (EL3
+admission and the runner's launcher), the session decoder's deadline bound, the
+thermal record table and the radio profile bounds. The thermal record table takes
+its rows from the ledger below 4 GiB at admission, before the application's
+tables are built, which map the rows read-only because the application's tasks
+read the first row of a recording window (`ss_activity_end`). The
+runner copies them over FEL from the address in the table's head after the
+return. A table for the longest lifetime, 3600 s, would need 2 MB of image RAM,
+more than the latency images have free. The QEMU board maps its RAM above
+256 MiB for the ledger, as the A733 maps DRAM. The watchdog marker becomes
+version 3, whose lifetime word is zero; the runner reads the lifetime from the
+session. `tools/session.py build` writes the derived lifetime or the one given
+with `--lifetime-seconds`. The OS build no longer defines
+`A733_BOARD_SUPERVISED_SECONDS`, and the configure-time lifetime computation is
+removed; the other board images keep the macro as their fixed lifetime.
 
 - **Done when:** one image returns from two sessions of different lifetimes on
   the board, and the thermal record and the watchdog marker of each match its
-  session.
+  session. The board queue runs the runner of the landed tree, which takes the
+  lifetime from the image (for a version 3 marker, the lifetime derived from the
+  image's manifest), so before this stage lands the board run
+  uses the derived 60 s and shows that the image takes its lifetime from the
+  session; the QEMU case `no-manifest-session-lifetime` runs the same image with
+  a 97 s session. The run with a second lifetime follows the landing, and so
+  does the first board run of the runner's two-step thermal copy: the image
+  without a manifest records no thermal window, and an image that records one
+  (a recognition with `ss_activity_begin`) needs the landed runner.
 - **Checks:** `checks/session-lifetime.py`, `checks/os-lifetime-admission.py`,
   `checks/board-lifetime-admission.py`, `checks/stage2-session.py`,
-  `checks/card-boot.py` and `checks/qemu-os-boot.py`.
+  `checks/card-boot.py`, `checks/qemu-os-boot.py`,
+  `checks/os-cpu-return-thermal.py`, `checks/os-gpu-untouched.py` and
+  `checks/admission-preflight.py`.
 
 ### Stage 3: harness facts move to the session
 

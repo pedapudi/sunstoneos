@@ -49,6 +49,7 @@ locked through three GPU power cycles ([concurrent design](../designs/concurrent
 | Concurrent CPU, GPU and NPU operation ([design](../designs/concurrent-accel.md)) | correctness and retirement qualified on the board; throughput under CPU streaming open | 278,635 NPU completions with a GPU job in flight, no output mismatch, GPU and NPU retirement receipts valid, PLL_NPU word and lock unchanged through 52 PLL_GPU0 writes; with five workers streaming 6.5 GB/s the GPU job rate falls 63% (9,558 to 3,512 jobs/s) and the NPU relu rate 54% (177,768 to 81,744 jobs/s) | `1794707177945351013-cb244af9` in [latency.jsonl](../evidence/latency.jsonl) |
 | Lifetime from the contract magic in one OS image ([design](../designs/one-os-image.md#lifetime-word-and-sealed-session)) | returning: board-qualified for the scoped images; supervised: host-qualified EL3 stop paths; resident: bounded hello-compute completion and watchdog reset qualified on port 3-3 | resident: matching RTC session, core-0 EL3 stop `0x0111/0x5000`, no retained fault or board failure, return to FEL and lost DRAM | resident `1794474070488494360-23d98e20` below; returning `1793948483319321125-4d7fb7af` and the [NPU](npu.md), [latency](latency.md) and [radio](radio.md) records; supervised `1793940886685882479-99c7d548` and `1793943016757588735-a94fc5b2`; `checks/el3-stop-trace.py`, `checks/os-lifetime-admission.py`, `checks/os-sealed-session.py`, `checks/board-lifetime-admission.py` |
 | Application without a manifest ([design](../designs/application-manifest-removal.md#stage-1-an-application-without-a-manifest-builds-and-runs)) | board-qualified on port 3-3 | `apps/no-manifest` returns its 48-byte result with the default grant (any Cortex-A55 core, no worker cores); ten deadlines 100 ms apart, latest wake 32 µs late | `1796718735627560831-5f6246db` below; `checks/sunstone-app-abi.py`, `checks/qemu-os-boot.py` (`no-manifest-default`) |
+| Session lifetime carried by the session ([design](../designs/application-manifest-removal.md#stage-2-the-session-carries-its-lifetime)) | host-tested; board run pending | One OS image admits sessions of different lifetimes (`lifetime_seconds` of the board prefix); the thermal table takes its rows from the ledger and the runner copies them from the address in its head; the watchdog marker carries no lifetime | `checks/os-lifetime-admission.py`, `checks/board-lifetime-admission.py`, `checks/qemu-os-boot.py` (`no-manifest-session-lifetime`) |
 | Warm PCM-to-transcription time | open | target 0.05 times the audio duration | `application-recognition-time-target` (not run) |
 
 ## Open work
@@ -75,6 +76,19 @@ unqualified.
 7. Qualify continued resident supervision after application completion and autonomous card boot. The bounded hello-compute diagnostic passes over FEL with no USB0 grant; it intentionally stops renewal after successful completion. Ordinary resident builds continue supervision, with host evidence. USB0-granted FEL sessions still need ROM takeover admission and current rail readbacks ([entry contract and open work](../designs/resident-fel.md), [physical evidence](../evidence/application.jsonl)).
 8. Qualify ledger-backed USB host memory with one empty-port board run after port 3-1 recovers. Host cases and linked images pass at `usb.devices` counts 24 and 127; the manifest defaults to 24. Controller backing is NC, HID parser state is cached, and OS images reserve no linked arena ([design and host evidence](../designs/ledger-nc.md)).
 9. Size the USB serial slots (4 per port, `SS_USB_SERIAL_SLOTS` in `drivers/usb/host/serial.c`) from the application's manifest. Their transport-buffer loans already use NC ledger backing. The input event queue uses manifest `usb.input_events` (a power of two, default 1,024 for keyboard or mouse applications) and ledger storage from `os_usb_service_memory` in `apps/os/usb-service.c`.
+10. Run `apps/no-manifest` on the board with a session that carries its lifetime, the second stage of [the manifest removal](../designs/application-manifest-removal.md). Hypothesis:
+    - **Run.** Image `sunstone-a733-os-no-manifest`, returning lifetime, built with no compiled session lifetime (watchdog
+      marker version 3); session from `tools/session.py build --clock-grant` with the derived lifetime of 60 s in
+      `lifetime_seconds` (control profile, reviewed clock points, no device, no storage write). The landed runner reads
+      60 s from the image's version 3 marker, the lifetime derived from its manifest, so its contract and the session agree.
+    - **Prediction.** Admission accepts the contract against the session's 60 s, takes the 602-row thermal table
+      from the ledger, the thermal service starts, and the run returns the 48-byte result: `main_core` `0xffffffff`, 10 deadlines,
+      elapsed time from 1.000 to 1.010 s, and a margin from 52 to 55 s, the 60 s lifetime less the 5 s return reserve and
+      the time from arming to the end of the run. The first stage's run, with a compiled 60 s, had a 53.96 s margin.
+    - **Time budget.** As in the first stage's run: about 1 s of application time inside a 60 s session, with any
+      failure ending before the session deadline.
+    - **Failures.** A stop with detail `0x153` (timing, diagnostic) means the contract and the session disagree on the
+      lifetime; a failed application preparation means the ledger refused the table.
 
 ## Evidence
 

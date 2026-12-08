@@ -2,7 +2,7 @@
 
 Status: **implemented; host-tested**. The capture has no board qualification.
 
-The returning CPU image retains its first recognition's thermal report in RAM. USB operation 7 exposes the thermal report in ordinary OS images, but the returning profile completes without starting USB. The host therefore reads the existing thermal window and reading storage after successful ROM return, before restoring uploaded RAM, so that physical recognition has captured sensor readings across its compute interval.
+The returning CPU image retains its first recognition's thermal report in RAM. USB operation 7 exposes the thermal report in ordinary OS images, but the returning profile completes without starting USB. The host therefore reads the existing thermal window and reading storage after successful ROM return, before restoring uploaded RAM, so that physical recognition has captured sensor readings across its compute interval. The reading table's head (the row pointer, capacity and count) is in image RAM; its rows are in DRAM that admission took from the memory ledger below 4 GiB, sized for the session's lifetime. The host copies the head first, then the published rows at the address the head holds, and refuses a row extent outside DRAM above the image or beyond 4 GiB.
 
 ## How it works
 

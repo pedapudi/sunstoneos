@@ -123,7 +123,8 @@ def one_build(build, out):
     located = admission.find_build(image)
     session, contract = prepare(board, image, work)
     facts = admission.image_facts(image)
-    seconds = facts['seconds']
+    # A version 3 watchdog marker carries no lifetime: the session's board prefix does (lifetime_seconds).
+    seconds = facts['seconds'] or struct.unpack_from('<I', session, host.LIFETIME_OFFSET)[0]
     parsed = manifests.unpack(facts['manifest'])[0]
     run_us, reserve_us = parsed['run_deadline_us'], parsed['return_reserve_us']
     report = admission.preflight(image, session, contract, build=located, cache=cache)
@@ -203,8 +204,12 @@ def one_build(build, out):
         message = str(error)
     assert f'a733_smp_stop(1, {0x168:#x})' in message and 'at least' in message and 'derives' in message and f'{seconds} s' in message, message
     cases.append('refusal message')
-    # The submission path: `submit` runs the same admission on the frozen inputs, and a refusal queues nothing.
-    submit(board, admission, image, target, located, cache, work, cases)
+    # The submission path: `submit` runs the same admission on the frozen inputs, and a refusal queues nothing. The runner
+    # gives a session without a lifetime the one derived from the image's manifest, so the refused image needs a run
+    # deadline longer than the longest session (tools/session_lifetime.py MAX_SECONDS).
+    lifetime = load('admission_preflight_lifetime', ROOT / 'tools/session_lifetime.py')
+    too_long, _ = mutated_image(image, work / 'too-long', run_us=lifetime.MAX_SECONDS * 1_000_000)
+    submit(board, admission, image, too_long, located, cache, work, cases)
     return cases, seconds, (run_us, reserve_us), message
 
 
@@ -229,16 +234,15 @@ def submit(board, admission, image, refused_image, located, cache, work, cases):
     keep = board.images.policy
     board.images.policy = lambda *a, **k: None
     try:
-        # The refused image's harness was built in the check's cache; the submission finds it by the image digest.
         job = queue.submit(arguments(image, 'the unchanged image is admitted'))
         assert job['preflight'].get('admitted') is True, job['preflight']
         cases.append('submit admits the image')
         with queue.locked() as state:
             before = len(state['jobs']) + len(state['history'])
         try:
-            queue.submit(arguments(refused_image, 'the changed manifest is refused'))
-        except board.images.AdmissionRefusal as error:
-            assert 'session_decode (run_deadline)' in str(error) and '0x168' in str(error), str(error)
+            queue.submit(arguments(refused_image, 'a run deadline longer than the longest session is refused'))
+        except ValueError as error:
+            assert 'the longest session is %d s' % board.images.SESSION.MAX_SECONDS in str(error), str(error)
         else:
             raise AssertionError('submit queued an image the board would refuse')
         with queue.locked() as state:
@@ -246,7 +250,7 @@ def submit(board, admission, image, refused_image, located, cache, work, cases):
         assert before == after, 'a refused submission was queued'
         leftover = [d for d in (queue.root / 'entries').iterdir() if not (d / 'entry.json').exists()]
         assert not leftover, f'a refused submission left a half-built entry directory: {leftover}'
-        cases.append('submit refuses the changed manifest')
+        cases.append('submit refuses a run deadline longer than the longest session')
         # With no recorded board words the pre-flight cannot run: the submission refuses, and only a recorded reason queues it.
         with queue.locked() as state:
             before = len(state['jobs']) + len(state['history'])

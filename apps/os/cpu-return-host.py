@@ -458,6 +458,18 @@ def run_once(tx, launch, ready, bundle, p, evidence, record, journal, *, extents
         require(path.stat().st_size == size, 'Incomplete copied CPU return output.')
         base.sync_file(path)
         copied[name] = path.read_bytes()
+    thermal_rows_error = None
+    if 'thermal' in q:
+        # The rows are in ledger DRAM that the OS took at run time, so their address comes from the copied table head.
+        try:
+            name, address, size = thermal_capture.rows_capture(q['thermal'], copied)
+            path = evidence / (name + '.bin')
+            tx('read', hex(address), size, path)
+            require(path.stat().st_size == size, 'Incomplete copied CPU return output.')
+            base.sync_file(path)
+            copied[name] = path.read_bytes()
+        except (ValueError, struct.error) as error:
+            thermal_rows_error = str(error)
     result = mandatory_return(copied, q, p['epoch'], p['generation'])
     if 'cpu_rails' in q:
         result['cpu_rails'] = decode_rails(copied['cpu-rails'])
@@ -482,8 +494,8 @@ def run_once(tx, launch, ready, bundle, p, evidence, record, journal, *, extents
             record['gpu_capture_status'] = 'malformed'
             record['gpu_capture_error'] = str(error)
     if 'thermal' in q:
-        record['thermal_capture_sha256'] = {name: hashlib.sha256(copied[name]).hexdigest()
-                                            for name, _, _ in thermal_capture.captures(q['thermal'])}
+        record['thermal_capture_sha256'] = {name: hashlib.sha256(raw).hexdigest()
+                                            for name, raw in copied.items() if name.startswith(('thermal-', 'owner-wakes-'))}
         # Telemetry decoding cannot strand restored, responsive hardware with
         # raised CPU rails. The mandatory return proof above remains separate.
         try:
@@ -491,9 +503,9 @@ def run_once(tx, launch, ready, bundle, p, evidence, record, journal, *, extents
             record['thermal_capture_status'] = 'decoded'
         except (ValueError, KeyError, struct.error) as error:
             record['thermal_capture_status'] = 'malformed'
-            record['thermal_capture_error'] = str(error)
+            record['thermal_capture_error'] = thermal_rows_error or str(error)
             deferred_error = deferred_error or error
-            result['thermal_error'] = str(error)
+            result['thermal_error'] = thermal_rows_error or str(error)
     record.update(report_sha256=hashlib.sha256(copied['return-report']).hexdigest(),
                   output_sha256=hashlib.sha256(copied[OUTPUT]).hexdigest())
     journal()

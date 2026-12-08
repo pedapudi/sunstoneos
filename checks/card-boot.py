@@ -286,7 +286,7 @@ def main():
     thermal_offset = card.host.session_decode(original)['offsets'][card.host.THERMAL]
     invalid = [(name, offset, fmt, value) for name, offset, fmt, value in (
         ('minimum-reload',112,'Q',1),('maximum-recovery',120,'Q',1),('guard',128,'Q',1),('reset-by',136,'Q',1),
-        ('RTC-control',144,'I',1),('RTC-divider',148,'I',1),('RTC-source',152,'I',1),('board-reserved',156,'I',1),
+        ('RTC-control',144,'I',1),('RTC-divider',148,'I',1),('RTC-source',152,'I',1),('lifetime',156,'I',3601),
         ('deadline',160,'Q',1),('session-start',168,'Q',1),('reload-after',176,'Q',1),
         ('topology',184,'Q',0),('cold-master',192,'Q',0),('memory-authority',200,'Q',0),('recovery-authority',208,'Q',0),
         ('host-authority',408,'Q',1),('radio-authority',352,'Q',1),('prefix-reserved',582,'B',1),

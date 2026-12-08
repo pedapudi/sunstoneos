@@ -79,6 +79,8 @@ def validate_npu_on(words):
 
 
 SESSION = load('runner_session_lifetime', ROOT/'tools/session_lifetime.py')
+# lifetime_seconds of the board prefix (struct a733_board_session, include/a733_board_application.h).
+LIFETIME_OFFSET = 156
 
 
 class AdmissionRefusal(ValueError):
@@ -661,6 +663,15 @@ def prepare(args, info, live, out, *, dma_binding=None):
     struct.pack_into('<3Q', prefix, 24, epoch, generation, lease)
     parts, address, identity = base.image_parts(Path(args.image))
     prefix[48:80] = identity
+    # An image whose watchdog marker is version 3 takes its lifetime from the session (lifetime_seconds of the board prefix,
+    # include/a733_board_application.h); a template written before sessions carried one gets the image's default lifetime.
+    marker = symbol_bytes(args.image, 'os_cpu_return_watchdog')
+    session_lifetime = None
+    if marker is not None and struct.unpack_from('<Q', marker, 8)[0] >= 3:
+        session_lifetime = struct.unpack_from('<I', prefix, LIFETIME_OFFSET)[0] or info['watchdog']['session_seconds']
+        require(2 <= session_lifetime <= SESSION.MAX_SECONDS, 'The session lifetime of %d s is outside 2..%d s.' % (
+            session_lifetime, SESSION.MAX_SECONDS))
+        struct.pack_into('<I', prefix, LIFETIME_OFFSET, session_lifetime)
     radio_profile = None
     if 'os_radio_result_descriptor' in (info.get('symbols') or {}):
         # The scanning radio image: a workload 3 session that grants the radio device, a scan-only radio profile and
@@ -713,6 +724,8 @@ def prepare(args, info, live, out, *, dma_binding=None):
     magic = load('runner_host_admission', ROOT/'tools/host_admission.py').contract_magic(
         symbol_bytes(args.image, 'os_contract_profile'), lifetime)
     watchdog = dict(info['watchdog'])
+    if session_lifetime is not None:
+        watchdog['session_seconds'] = session_lifetime
     if lifetime == 'resident':
         watchdog['mode'] = 0x41
     launcher(out, len(session), watchdog['mode'], watchdog['session_seconds'], tree, magic)
@@ -1090,6 +1103,14 @@ def capture(owner, plan, args):
               for name, address, size in reads}
     require(owner.record.get('normal_return') and not owner.record.get('dram_lost'),
             'DRAM restoration requires a verified normal return.')
+    thermal_rows_error = None
+    if 'thermal' in geo:
+        # The rows are in ledger DRAM that the OS took at run time, so their address comes from the copied table head.
+        try:
+            name, address, size = records.thermal_capture.rows_capture(geo['thermal'], copied)
+            copied[name] = owner.read(address, size, out/(name + '.bin'))
+        except (ValueError, struct.error) as error:
+            thermal_rows_error = str(error)
     if 'device-ranges-head' in copied:
         # The first page of the published list is in DRAM that the OS chose at run time, so its address comes from the copied head.
         head = struct.unpack('<Q', copied['device-ranges-head'])[0]
@@ -1183,8 +1204,8 @@ def capture(owner, plan, args):
                 valid = False
                 decoded.update(gpu_capture_status='malformed', gpu_error=str(error))
         if 'thermal' in geo:
-            decoded['thermal_capture_sha256'] = {name: hashlib.sha256(copied[name]).hexdigest()
-                                                 for name, _, _ in records.thermal_capture.captures(geo['thermal'])}
+            decoded['thermal_capture_sha256'] = {name: hashlib.sha256(raw).hexdigest()
+                                                 for name, raw in copied.items() if name.startswith(('thermal-', 'owner-wakes-'))}
             try:
                 decoded['thermal'] = records.thermal_capture.decode(geo['thermal'], copied,
                                                                     plan['epoch'], plan['generation'])
@@ -1194,7 +1215,7 @@ def capture(owner, plan, args):
                     decoded['thermal_error'] = 'Thermal window is '+str(decoded['thermal'].get('classification'))
             except (ValueError, KeyError, struct.error) as error:
                 valid = False
-                decoded.update(thermal_capture_status='malformed', thermal_error=str(error))
+                decoded.update(thermal_capture_status='malformed', thermal_error=thermal_rows_error or str(error))
         else:
             decoded['thermal_capture_status'] = 'absent'
         return {'valid': valid, 'payload': payload, 'report': decoded}

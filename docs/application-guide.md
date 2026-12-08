@@ -317,8 +317,9 @@ The smallest manifest, from [apps/hello-compute](../apps/hello-compute/manifest.
 - **`deadlines.return_reserve_us`** (harness). Required. Time kept after the
   latest permitted `ss_finish` for the return path. Every manifest in this tree
   uses 5 s.
-- The image's session lifetime is `max(60 s, ceil(3 s + run_us +
-  return_reserve_us))` ([session lifetime](os-image.md#the-session-lifetime-follows-the-manifest),
+- The session carries its lifetime. By default `tools/session.py` writes
+  `max(60 s, ceil(3 s + run_us + return_reserve_us))`, and `--lifetime-seconds`
+  sets another ([session lifetime](os-image.md#the-session-carries-its-lifetime),
   `tools/session_lifetime.py`). `ss_grant()->finish_by_us` reports the
   resulting finish time; `ss_finish` after it fails with `0x756`.
 - **`deadlines.progress_window_us`** (supervision). Required. The longest

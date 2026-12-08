@@ -84,11 +84,22 @@ the input. `--check-only` prepares the bundle and compares the board's
 read-only clock, GPADC and SID state with the image's entry checks without a
 launch.
 
-## The session lifetime follows the manifest
+## The session carries its lifetime
 
-An image with an application derives its session lifetime
-(`A733_BOARD_SUPERVISED_SECONDS`) from that application's manifest at configure
-time ([session_lifetime.py](../tools/session_lifetime.py)):
+The session lifetime is the time from the launcher arming the board to the
+diagnostic deadline. The session carries it in seconds, in the board prefix
+field `lifetime_seconds`, so one image runs sessions of different lifetimes. EL3
+admission requires the contract's diagnostic deadline to fall that many seconds
+after arming, the session decoder bounds the manifest's deadlines by it, and the
+thermal reading table takes ten rows per second of it from the memory ledger,
+below 4 GiB, at admission. After the return the runner copies the table's head from image RAM
+and then the rows at the address the head holds.
+The image itself compiles no lifetime: its watchdog marker (version 3) leaves the
+lifetime word zero, and the runner takes the lifetime from the session.
+
+`tools/session.py build` writes the lifetime given with `--lifetime-seconds`, or
+by default the one [session_lifetime.py](../tools/session_lifetime.py) derives
+from the manifest:
 
     lifetime = max(60 s, ceil(1 s startup + 2 s setup + run_us + return_reserve_us))
 
@@ -96,19 +107,18 @@ The 1 s is `A733_BOARD_STARTUP_SECONDS`. The 2 s is an allowance (with the 1 s s
 start, application admission and input digests before `main`; an application
 that needs longer declares a longer `run_us`. The 60 s floor is the lifetime
 of an application that needs less, so its services and the runner's failure
-recovery keep their earlier timing. An image with no application keeps the
-header's 60 s. The OS session decoder refuses a manifest whose `run_us` ends later
-than the lifetime minus `return_reserve_us`; the derivation makes that
-impossible, and the image link check
-(no host check) refuses an image
-whose watchdog marker, manifest and compiled lifetime disagree.
+recovery keep their earlier timing. A given lifetime has no floor, but it must
+hold the startup and setup allowance, `run_us` and `return_reserve_us`. The OS
+session decoder refuses a manifest whose `run_us` ends later than the lifetime
+minus `return_reserve_us`; the derivation makes that impossible, and the image
+link check refuses a manifest that needs more than the longest session.
 
 The longest session is 3600 s (`MAX_SECONDS`). No hardware limit sits below it:
 the counter and the contract's deadline fields are 64 bits wide, the OS supervisor
 restarts the 16 s watchdog interval, and the DRAM backup, the restore and the RTC
 breadcrumbs do not depend on elapsed time. What grows with the lifetime is the
-thermal reading buffer (56 bytes every 100 ms, sized from the lifetime in
-`apps/os/thermal.c`: 2.0 MB at 3600 s) and the time the runner holds a board. The
+thermal reading table (56 bytes every 100 ms, sized from the session's lifetime
+in `apps/os/thermal.c`: 2.0 MB at 3600 s) and the time the runner holds a board. The
 breadcrumb timestamp wraps after 22,906 s of power-on time
 ([sunstone_crumb.h](../include/sunstone_crumb.h)). The 600 s limit in the
 [probe contract](board-probe-contract.md) applies to raw probe images only.

@@ -304,7 +304,7 @@ def evaluate(binary, session, completed, now):
     return {'detail': int(found[1], 16), 'decode': int(found[2]), 'stop': int(found[3], 16)}
 
 
-def explain(detail, image):
+def explain(detail, image, seconds=None):
     """Message for a refusal: the named term and, for the lifetime terms, the manifest numbers."""
     crumbs = load('host_admission_crumbs', ROOT / 'tools/a733-crumbs.py')
     named = crumbs.refusal_detail(detail)
@@ -315,7 +315,7 @@ def explain(detail, image):
         sunstone_manifest = load('host_admission_manifest', ROOT / 'tools/sunstone-manifest.py')
         parsed = sunstone_manifest.unpack(facts['manifest'])[0]
         try:
-            lifetime.check(parsed['run_deadline_us'], parsed['return_reserve_us'], facts['seconds'])
+            lifetime.check(parsed['run_deadline_us'], parsed['return_reserve_us'], seconds or facts['seconds'])
         except lifetime.LifetimeError as error:
             text += '; ' + str(error)
     return text, named
@@ -327,7 +327,10 @@ def preflight(image, session, contract, seconds=None, build=None, cache=None, li
     Returns {'admitted': True, ...}; raises AdmissionRefused naming the term, or Unavailable when the host
     admission cannot be built (the caller decides whether that blocks)."""
     facts = image_facts(image)
-    seconds = facts['seconds'] if seconds is None else seconds
+    if seconds is None:
+        # A version 3 watchdog marker carries no lifetime: the session does (lifetime_seconds of the board prefix at offset 156,
+        # include/a733_board_application.h).
+        seconds = facts['seconds'] or int.from_bytes(session[156:160], 'little')
     binary = build_harness(image, build, cache)
     magic = contract_magic(facts['contract_magics'], lifetime)
     completed, now = completed_contract(contract, seconds, magic)
@@ -338,7 +341,7 @@ def preflight(image, session, contract, seconds=None, build=None, cache=None, li
     report = {'admitted': detail == 0, 'detail': detail, 'decode_subterm': decode, 'lifetime_seconds': seconds, 'lifetime': lifetime,
               'harness': str(binary)}
     if detail:
-        message, named = explain(detail, image)
+        message, named = explain(detail, image, seconds)
         raise AdmissionRefused(message, detail, named['term'] if named else None, named.get('sub') if named else None)
     return report
 

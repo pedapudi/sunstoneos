@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """Check the session lifetime rule and the named admission refusals without a build.
 
-An OS image's session lifetime derives from its application manifest (tools/session_lifetime.py). The OS session
-decoder (apps/os/session.c) refuses a manifest whose run deadline ends later than the lifetime minus the return reserve.
+An OS session carries its lifetime (lifetime_seconds of the board prefix); tools/session.py writes the one
+tools/session_lifetime.py derives from the application manifest unless it is given another. The OS session decoder
+(apps/os/session.c) refuses a manifest whose run deadline ends later than the lifetime minus the return reserve.
 Cases:
   rule        derive() never returns a lifetime that check() refuses, at every boundary of run_us and return_reserve_us
               (exactly at the decoder's bound, one microsecond over, a reserve of the whole lifetime, a lifetime over the limit);
   manifests   every application manifest in the tree derives a lifetime inside 1..MAX_SECONDS that the decoder admits, and
               the set includes a manifest that the earlier fixed 60 s lifetime refused (a run over 55 s);
-  limits      the compiled lifetime range in include/a733_board_application.h, the host's watchdog-marker bound and the
-              thermal decoder's row bound all come from the same MAX_SECONDS;
+  limits      the session lifetime limit in include/a733_board_application.h and apps/board/prepare.py, the host's
+              watchdog-marker bound and the thermal decoder's row bound all come from the same MAX_SECONDS, and the thermal
+              table takes ten rows per second of the session's lifetime;
   table       the refusal terms and sub-terms in include/a733_admission_refusal.h are the ones tools/a733-crumbs.py decodes,
               every detail fits the 12-bit breadcrumb detail, and a breadcrumb word of an EL3 stop names its term;
-  sources     no source outside the lifetime derivation compiles a lifetime figure (a literal 60 in the consumers of
-              A733_BOARD_SUPERVISED_SECONDS).
+  sources     the OS consumers take the lifetime from the session (a733_board_session_seconds), none compiles
+              A733_BOARD_SUPERVISED_SECONDS or a lifetime figure, and the image build derives no lifetime.
 Usage: session-lifetime.py --output DIR
 """
 import argparse
@@ -30,7 +32,9 @@ import harness
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['tools/session_lifetime.py', 'include/a733_admission_refusal.h', 'include/a733_board_application.h',
                 'tools/a733-crumbs.py', 'apps/os/thermal-report.py', 'apps/os/host.py', 'apps/os/thermal.c', 'apps/os/session.c',
-                'apps/large-region-test/manifest-return.json', 'apps/storage-write-test/manifest.json']
+                'apps/large-region-test/manifest-return.json', 'apps/storage-write-test/manifest.json', 'apps/board/prepare.py',
+                'apps/board/radio_profile.c', 'apps/board/admission.c', 'apps/os/cpu-return.c', 'platform/qemu-os/board.c',
+                'cmake/sunstone-image.cmake']
 
 
 def load(name, path):
@@ -94,7 +98,8 @@ def manifests(lt):
 
 def limits(lt):
     header = (ROOT / 'include/a733_board_application.h').read_text()
-    assert f'A733_BOARD_SUPERVISED_SECONDS > {lt.MAX_SECONDS}' in header, 'the header limit differs from MAX_SECONDS'
+    assert f'#define A733_BOARD_LIFETIME_MAX_SECONDS {lt.MAX_SECONDS}u' in header, 'the header limit differs from MAX_SECONDS'
+    assert f'<=(3600 if lifetime else 0)' in (ROOT / 'apps/board/prepare.py').read_text() and lt.MAX_SECONDS == 3600
     host = load('lifetime_host', ROOT / 'apps/os/host.py')
     assert host.session_lifetime.MAX_SECONDS == lt.MAX_SECONDS
     images = (ROOT / 'tools/board_images.py').read_text()
@@ -102,7 +107,7 @@ def limits(lt):
     report = load('lifetime_thermal', ROOT / 'apps/os/thermal-report.py')
     assert report.MAX_ROWS == lt.thermal_rows(lt.MAX_SECONDS) and report.ROW_BYTES == lt.THERMAL_ROW_BYTES
     c = (ROOT / 'apps/os/thermal.c').read_text()
-    assert '#define THERMAL_RECORDS (A733_BOARD_SUPERVISED_SECONDS*10u+2u)' in c and lt.THERMAL_ROWS_PER_SECOND == 10 and lt.THERMAL_EXTRA_ROWS == 2
+    assert 'readings.capacity=a733_board_session_seconds(&s->board)*10u+2u;' in c and lt.THERMAL_ROWS_PER_SECOND == 10 and lt.THERMAL_EXTRA_ROWS == 2
     assert lt.CRUMB_WRAP_SECONDS > lt.MAX_SECONDS
 
 
@@ -132,13 +137,15 @@ def table():
 
 
 def sources():
-    """The consumers of the lifetime macro compile it, never a figure."""
-    users = ['apps/os/session.c', 'apps/os/thermal.c', 'apps/os/cpu-return.c', 'platform/qemu-os/board.c', 'apps/board/radio_profile.c',
-             'apps/os/prepare.py', 'apps/board/admission.c']
-    for name in users:
+    """The OS consumers read the session's lifetime; none compiles one."""
+    readers = ['apps/os/session.c', 'apps/os/thermal.c', 'apps/board/radio_profile.c', 'apps/board/admission.c']
+    for name in readers + ['apps/os/cpu-return.c', 'platform/qemu-os/board.c']:
         text = (ROOT / name).read_text()
-        assert 'A733_BOARD_SUPERVISED_SECONDS' in text, name
+        assert ('a733_board_session_seconds' in text) == (name in readers), name
         assert not re.search(r'(?<![\w.])(?:lifetime|session)[\w_]*\s*=\s*60\b', text), f'{name} compiles a lifetime figure'
+    for name in ('apps/os/session.c', 'apps/os/thermal.c', 'apps/os/cpu-return.c', 'platform/qemu-os/board.c'):
+        assert 'A733_BOARD_SUPERVISED_SECONDS' not in (ROOT / name).read_text(), f'{name} compiles the lifetime'
+    assert 'session_lifetime' not in (ROOT / 'cmake/sunstone-image.cmake').read_text(), 'the image build derives a lifetime'
 
 
 def main():

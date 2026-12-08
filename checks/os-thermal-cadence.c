@@ -18,7 +18,10 @@
 struct board_application board;
 struct board_provider providers;
 uint64_t cadence_state[12],cadence_read_times[256];
-uint8_t cadence_report[sizeof(struct os_thermal_report)+THERMAL_RECORDS*sizeof(struct os_thermal_reading)];
+/* The reading table of a 60 s session, which os_thermal_start takes from the ledger on the board. */
+#define CADENCE_ROWS (60u*10u+2u)
+static struct os_thermal_reading cadence_rows[CADENCE_ROWS];
+uint8_t cadence_report[sizeof(struct os_thermal_report)+CADENCE_ROWS*sizeof(struct os_thermal_reading)];
 static uint64_t read_delay;
 #define model_time host_time_us()
 static unsigned reads,clocks,failures,poll_ready,valid_mask;
@@ -63,7 +66,7 @@ enum a733_thermal_result cadence_read(struct a733_thermal *d,uint64_t deadline,s
  * sanitizer's global registration references the owner's operation tables; a call
  * fails the check. */
 #define NEVER(name) static void never_##name(void){fprintf(stderr,"FAIL %s called\n",#name);abort();}
-NEVER(translate)NEVER(token_status)NEVER(lock)NEVER(native)NEVER(cpu_admit)NEVER(session)
+NEVER(translate)NEVER(token_status)NEVER(lock)NEVER(native)NEVER(cpu_admit)NEVER(session)NEVER(memory)
 int aarch64_device_translate(uintptr_t a,int w,struct aarch64_translation *t){(void)a;(void)w;(void)t;never_translate();return 0;}
 enum a733_clock_result a733_clock_token_status(struct a733_clock_leases *c,const struct a733_clock_token *t)
 {(void)c;(void)t;never_token_status();return A733_CLOCK_OK;}
@@ -74,6 +77,7 @@ int a733_thermal_native_read(void *c,uintptr_t a,uint32_t *v){(void)c;(void)a;(v
 int a733_thermal_native_write(void *c,uintptr_t a,uint32_t v){(void)c;(void)a;(void)v;never_native();return 0;}
 int os_cpu_admit(void){never_cpu_admit();return 0;}
 const struct os_session *os_session_admitted(void){never_session();return NULL;}
+void *os_owner_memory_below(uint64_t b,uint64_t a,unsigned at,uint64_t l){(void)b;(void)a;(void)at;(void)l;never_memory();return NULL;}
 
 /* Operations: reset, step, begin/end window, delay, temperature, retaining,
  * rearm refusal, inactive startup. All production branches execute normally. */
@@ -82,6 +86,7 @@ int cadence_control(unsigned op,uint64_t at,uint64_t value)
     int result=1;host_reset_time_us(at);
     if(op==0){
         memset(&thermal,0,sizeof(thermal));memset(&readings,0,sizeof(readings));
+        readings.rows=cadence_rows;readings.capacity=CADENCE_ROWS;
         memset(&window,0,sizeof(window));memset(&providers,0,sizeof(providers));
         memset(&board,0,sizeof(board));memset(cadence_state,0,sizeof(cadence_state));
         memset(cadence_report,0,sizeof(cadence_report));
