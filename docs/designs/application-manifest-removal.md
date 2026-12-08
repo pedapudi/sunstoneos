@@ -1,8 +1,8 @@
 # Making the application manifest optional, then removing it
 
-**Status: design, for the owner's review. No code has changed.** The image
-keeps one primary application and its optional GPU peer; running several
-applications at once is outside this design.
+**Status: decided. The migration runs in seven stages, each landed after one
+board run.** The image keeps one primary application and its optional GPU
+peer; running several applications at once is outside this design.
 
 Today every application has a `manifest.json` ([the application
 interface](app-abi.md)). `tools/sunstone-manifest.py` turns it into the
@@ -25,9 +25,10 @@ carries today ends in one of three places:
   task, device or buffer is created, instead of from counts fixed at build time.
 - **The host's run description.** The inputs, the devices to grant, the run
   deadline, the CPU clock grant and the result size of one finite run belong to
-  the bring-up harness. They reach the image in the session, as several of them
-  already do. The run description is per run and is never linked into the
-  image. It applies only to finite runs: a resident application has none.
+  the bring-up harness. They are command-line options of the session tool and
+  the board runner, and reach the image in the session, as several of them
+  already do. They describe one run, so no per-application file holds them and
+  nothing links them into the image. A resident application has none.
 
 No field has a purpose that needs a build-time declaration by the application.
 Two purposes have no derivation from code, and both belong to the harness:
@@ -68,22 +69,22 @@ Purposes:
 | --- | --- | --- | --- |
 | `name` | 10 | Entry symbols and `<name>-app.h` (generator); registration equality (`tools/sunstone-image-link.py`); decoder lookup `apps/<name>/host.py` (`tools/board.py`) | Linking |
 | `devices.required`, `devices.optional` | 18 | Admission bound and required set (`apps/os/session.c`, `apps/os/host.py`); what the session grants (`tools/session.py`); linking the headset and video decoder (`cmake/sunstone-image.cmake`); G2D and video-decoder interrupt routes (generator); Wi-Fi refusal (`tools/board.py`) | Isolation, harness, linking |
-| `cpu.cluster` | 9 | Main core and GPU route (`apps/os/application.c`, generator); A76 boot-point check (`apps/os/cpu.c`) | Placement |
-| `cpu.workers` | 5 | Worker-core mask (`apps/os/grants.c`); wake and waiter tables of `workers + 1` (generator); card policy (`apps/os/card.py`); mimus `MIMUS_MAX_WORKERS` (`cmake/engine.cmake` in the port) | Placement, sizing |
+| `cpu.cluster` | 9 | Main core (`apps/os/application.c`); the GPU interrupt's route core in `a733_irq_routes` and `os_gpu_configuration` (generator), written at boot and compared with the main core when the GPU queue starts (`apps/os/gpu.c`); A76 boot-point check (`apps/os/cpu.c`) | Placement, linking |
+| `cpu.workers` | 5 | Worker-core mask (`apps/os/grants.c`); wake and waiter tables of `workers + 1`, `os_wake_capacity` and `os_large_waiter_capacity` (generator); card policy (`apps/os/card.py`); mimus `MIMUS_MAX_WORKERS` (`cmake/engine.cmake` in the port); planned: the cores that a released region's TLB invalidation reaches ([application memory layout](application-memory-layout.md), open item 2) | Placement, sizing |
 | `cpu.priority`, `cpu.stack_bytes` | 4 | Main-task creation (`apps/os/application.c`); static stack (generator) | Placement, sizing |
 | `cpu.heap_bytes` | 11 | Linked heap or an upper-memory heap region (`cmake/sunstone-image.cmake`, generator) | Sizing |
 | `cpu.clock_grants`, `cpu.perf` | 14 | Upper bound of the CPU clock grant (`apps/os/session.c`, `tools/session.py`, `apps/os/card.py`) | Isolation |
 | `regions` (input) | 96 for all regions | Upload addresses, lengths and digests (`input_facts` in `apps/os/host.py`, `tools/board_images.py`, `apps/os/prepare.py`, `apps/os/card.py`); INPUTS extent check (`apps/os/session.c`); authentication before main (`apps/os/application.c`) | Harness |
-| `regions` (work) | | Mapping in the application's space (`apps/os/large.c`, `platform/a733-smp-cached/memory.c`); `os_application_pins`; GPU leases and initializers (`apps/os/gpu.c`); DRAM backup (`backup_regions`) | Isolation, sizing |
+| `regions` (work) | | Mapping in the application's space (`apps/os/large.c`, `platform/a733-smp-cached/memory.c`); ledger table size `os_ledger_capacity` (generator); `os_application_pins`; GPU leases and initializers (`apps/os/gpu.c`); DRAM backup (`backup_regions`) | Isolation, sizing |
 | `regions` (output) | | Host readback after a run (`backup_regions`, `apps/os/cpu-return-host.py`) | Harness |
 | `regions` indices | | `<NAME>_REGION_*` and `ss_grant()->regions` (40 application files) | Linking |
 | `large_regions` | 18 | Card loader records (`apps/os/large.c`, `apps/os/large_sd.c`); SD loader linking (`cmake/sunstone-image.cmake`); `<NAME>_LARGE_*` | Harness, sizing, linking |
 | `audio` | 13 | Capture format and buffer size (`apps/os/capture.c`); capture length bounds (`apps/os/session.c`, `apps/os/host.py`) | Sizing, harness |
 | `usb.input_events` | 5 | Input queue depth (`apps/os/usb-service.c`) | Sizing |
 | `usb.devices` | 12 | USB host record count, compiled into the OS core (`cmake/sunstone-image.cmake`, `apps/os/usb-memory.c`) | Sizing |
-| `deadlines.run_us`, `return_reserve_us` | 24 | Session lifetime at configure time (`tools/session_lifetime.py`, `cmake/sunstone-image.cmake`); admission (`apps/os/session.c`); finish time (`apps/os/application.c`) | Harness |
+| `deadlines.run_us`, `return_reserve_us` | 24 | Session lifetime at configure time, `A733_BOARD_SUPERVISED_SECONDS` (`tools/session_lifetime.py`, `cmake/sunstone-image.cmake`), which also sizes the thermal record table (`apps/os/thermal.c`), sits in the watchdog marker (`apps/os/cpu-return.c`) and bounds the contract deadlines (`apps/os/prepare.py`, `tools/board_images.py`); admission (`apps/os/session.c`); finish time (`apps/os/application.c`) | Harness |
 | `deadlines.progress_window_us` | | Supervision window of the application row (generator, `tools/sunstone-image-link.py`) | Supervision |
-| `output_limit` | 39 | Result record size (generator); result geometry and decoding (`apps/os/host.py`, `tools/board_images.py`, `apps/os/cpu-return-host.py`) | Harness, sizing |
+| `output_limit` | 39 | Result record size, `ss_result_record` and `ss_result_capacity` (generator); result geometry and decoding (`apps/os/host.py`, `tools/board_images.py`, `apps/os/cpu-return-host.py`) | Harness, sizing |
 | `host_ops` | 5 | Mailbox request range (`apps/os/application.c`) | Harness |
 | `npu` | 41 | Session NPU record from `ss_application_npu` (`tools/session.py`); capacity admission (`apps/os/npu.c`); ring depth `<NAME>_NPU_IN_FLIGHT`; graph input region | Sizing, isolation |
 | `gpu` | 24 | Job bound `os_gpu_job_us`; compile-time capacity checks (generator) | Sizing |
@@ -114,22 +115,33 @@ of which already run once per object.
 **Placement.**
 
 - `cluster`, `priority` and `stack_bytes` come from a call in the init hook,
-  `ss_main_task(priority, stack_bytes, cluster)`. The OS then runs the init
+  `ss_main_task(priority, stack_bytes, affinity)`. The OS then runs the init
   hook before it creates the main task, where today it runs the hook after,
   and takes the stack from the ledger with a guard block, as it can today.
   Task creations in the hook name the application's space directly instead of
-  borrowing the main task's tag. Without the call the main task gets the
-  defaults below. The A76 boot-point check moves to this call and to any task
+  borrowing the main task's tag. Without the call the main task gets the stage
+  1 defaults: it runs on any Cortex-A55 core, as every task the application
+  creates without an affinity does, so an application without placement calls
+  behaves like ordinary FreeRTOS code. The A76 pair is placement an application
+  asks for. The A76 boot-point check moves to this call and to any task
   creation with an A76 affinity. Cost: once, at start.
-- `workers` stops being a count. `ss_grant()->worker_cores` lists every core of
-  the cluster's order (`os_worker_cores` in
-  [apps/os/grants.c](../../apps/os/grants.c)), since the application's task
-  creations already choose their affinity and are not limited by the mask.
+- `workers` stops being a count. For a main task placed on a fixed core,
+  `ss_grant()->worker_cores` lists every core of that cluster's order
+  (`os_worker_cores` in [apps/os/grants.c](../../apps/os/grants.c)), since the
+  application's task creations already choose their affinity and are not
+  limited by the mask. The default placement grants no worker cores.
 - The wake and large-region waiter tables of `workers + 1` entries become
-  per-task state: the wake flag in a FreeRTOS thread-local storage slot of the
-  waiting task, and the region waiters in a list whose nodes live on the waiting
-  tasks' stacks. `os_wake` then reads one slot instead of scanning a table,
-  inside the same critical section. Cost: lower than today.
+  lists whose nodes live on the waiting tasks' stacks: a task adds its node
+  when its wait begins and removes it when the wait ends. `os_wake` walks the
+  nodes of the tasks that are waiting, inside the same critical section, where
+  today it scans the table. The image has one FreeRTOS thread-local pointer
+  (`configNUM_THREAD_LOCAL_STORAGE_POINTERS` in `include/FreeRTOSConfig.h`),
+  which the deadline runtime uses, so the flag cannot live there. Cost: the
+  same as today.
+- The release protocol of run-time memory reaches the cores that run the
+  application's tasks. The OS records the union of their affinities at task
+  creation, where the planned protocol reads the manifest. Cost: once per
+  creation.
 
 **Memory.**
 
@@ -141,7 +153,7 @@ of which already run once per object.
   read or write, GPU read or write). The heap grows through the same path.
 - Mapping a block into an entry that was invalid needs a `DSB` and an `ISB` but
   no TLB invalidation, because the architecture does not cache translations
-  that fault. Confidence in this rule is high; stage 3 confirms it against the
+  that fault. Confidence in this rule is high; stage 4 confirms it against the
   Arm Architecture Reference Manual before relying on it. Cost: per allocation of
   2 MiB, never per access.
 - GPU leases and NPU buffers name allocations instead of manifest regions. The
@@ -170,6 +182,10 @@ of which already run once per object.
   service enables its interrupt itself, as the G2D and video-decoder services
   already do in their start entries; a class that is opened enables it at
   open. The CPU return saves the routes the image has, as it does now.
+- The GPU interrupt (95) is routed to one fixed core, and the GPU queue's start
+  stops comparing that core with the main core (`os_gpu_queue_start_entry` in
+  [apps/os/gpu.c](../../apps/os/gpu.c)). The GPU service's wake of its client
+  is already safe across cores, so the route needs no run-time source.
 - `usb.devices` becomes an option of the OS build, since it is already
   compiled into the shared OS core and every image of one build must agree on
   it.
@@ -180,7 +196,7 @@ of which already run once per object.
 **Supervision.**
 
 - `progress_window_us` comes from `ss_progress_window(us)` in the init hook,
-  with a default of 1 s, the value 32 of the 47 manifests use. Cost: once.
+  with the stage 1 default. Cost: once.
 
 **Harness.** The remaining fields, `deadlines.run_us`,
 `deadlines.return_reserve_us`, input and output regions, `large_regions`,
@@ -194,14 +210,18 @@ bound its run and collect a result. Each part of it changes as follows.
 
 - **Session.** `tools/session.py build` takes the run description: inputs, the
   devices to grant and the facts that support them, `run_us`, the return
-  reserve, the CPU clock grant and the capture length. It accepts these as
-  options or from the application's host module, `apps/<name>/host.py`, which
-  already supplies inputs and decodes results. The session header binds the
-  image's build identity instead of the manifest digest. The session lifetime,
-  today the configure-time constant `A733_BOARD_SUPERVISED_SECONDS`, becomes a
-  session field that the host computes with the same formula
-  (`tools/session_lifetime.py`). The stage-2 loader, the contract and the runner
-  take it from there; this is the largest single change of the design.
+  reserve, the CPU clock grant and the capture length, all as command-line
+  options; the board runner passes them through. The session header binds the
+  image's build identity instead of the manifest digest.
+- **Lifetime.** The session lifetime, today the configure-time constant
+  `A733_BOARD_SUPERVISED_SECONDS`, becomes a session field that the host
+  computes with the same formula (`tools/session_lifetime.py`). The stage-2
+  loader, the contract and the runner take it from there. The constant has
+  three more consumers. The thermal record table, sized for ten rows per second
+  of the lifetime, takes its rows from the ledger at admission. The watchdog
+  marker that the host reads after a watchdog reset carries the session's
+  lifetime, which the host already knows. The contract deadlines take the
+  session field. This is the largest single change of the design.
 - **`ss_grant()`.** It keeps the granted devices, the main and worker cores,
   the NPU core, the capture length and `finish_by_us`. Its region spans list the
   run's inputs, then its outputs, in run-description order.
@@ -228,7 +248,7 @@ bound its run and collect a result. Each part of it changes as follows.
   without allocating. `output_limit` is not needed. Cost: one allocation at
   `ss_finish`.
 
-## Migration in five stages
+## Migration in seven stages
 
 Each stage keeps every existing manifest working until the stage that deletes
 the fields it replaces. Every stage ends with one board run before the next
@@ -243,37 +263,50 @@ reason:
 
 | Field | Default | Reason |
 | --- | --- | --- |
-| `cpu.cluster`, `cpu.workers` | `a76`, 7 | An application with no other claim may use every core; the A76 pair is the fast pair, and 25 of 47 manifests choose it. |
-| `cpu.priority` | 2 | 44 of 47 manifests. |
-| `cpu.stack_bytes` | 16,384 | Covers 46 of 47 manifests. |
-| `cpu.heap_bytes` | 0 | 45 of 47 manifests. |
-| `cpu.clock_grants` | true | The returning lifetime requires a CPU clock grant. |
-| devices, regions, `large_regions`, `host_ops` | none | Nothing in the code declares them yet. |
-| `deadlines.run_us` | 0 | The session lifetime bounds the run. |
-| `deadlines.return_reserve_us` | 5 s | Every manifest uses 5 s. |
-| `deadlines.progress_window_us` | 1 s | 32 of 47 manifests. |
-| `output_limit` | 4,096 | Above the 48-byte failure record; the record costs 4 KiB of image RAM. |
+| `cpu.cluster`, `cpu.workers` | `a55-any`, 0 | The main task runs on any Cortex-A55 core (`A733_SMP_A55_MASK`), the affinity of every task the application creates without one, and the session grants no worker cores. The grant's `main_core` is `SS_MAIN_CORE_ANY`. |
+| `cpu.priority` | 2 | Below the OS's interrupt-driven service tasks (priorities 3 to 5), so they preempt the application on core 0; level with the storage tasks (the SD owner and the large-region loader), which share time with it; above priority 1, which stays free for the application's background tasks. |
+| `cpu.stack_bytes` | 4,096 | No main-task stack need is measured. This is the stack FreeRTOS gives its smallest task in this build (`configMINIMAL_STACK_SIZE`, 512 eight-byte words). |
+| `cpu.heap_bytes` | 0 | The field adds to the image's linked C heap; an application that states nothing uses that heap. |
+| `cpu.clock_grants` | true | The returning lifetime requires a CPU clock grant (`os_session_valid` in [apps/os/admission.c](../../apps/os/admission.c)). |
+| devices, regions, `large_regions`, `host_ops` | none | An application that needs them keeps its manifest until the stage that replaces them. |
+| `deadlines.run_us` | 0 | A run bound is the harness's decision; 0 leaves the session lifetime as the bound. |
+| `deadlines.return_reserve_us` | 5 s | The time the CPU return keeps before the session deadline (`OS_CPU_RETURN_RESERVE_US` in [apps/os/cpu-return.h](../../apps/os/cpu-return.h)). |
+| `deadlines.progress_window_us` | 1 s | The window of every OS service in the supervision table. |
+| `output_limit` | 48 | The smallest value that holds the failure record (`struct ss_failure`), which a failure return publishes in the output. The field leaves the manifest in stage 3. |
 
-An application that needs a device, a region or other values keeps its
-manifest in this stage.
+No existing application fits these defaults: each one that declares no device
+and no region needs a fixed core or worker cores, or returns more than 48 bytes. The
+stage adds `apps/no-manifest`, whose main task checks the default grant, waits
+on its own deadlines and returns a 48-byte result.
 
-- **Done when:** `apps/event-waits`, whose manifest declares no device and no
-  region, builds without its manifest, its session passes
-  `tools/session.py check --admit`, and it returns on the board with the result
-  its evidence records. Every other manifest in `apps/`, `checks/qemu-os/` and
-  the mimus port generates byte-identical sections and tables.
+- **Done when:** `apps/no-manifest` builds without a manifest, its session
+  passes `tools/session.py check --admit`, its QEMU case runs its main task on
+  a Cortex-A55 core and returns its result, and it returns the same result on
+  the board. Every other manifest in `apps/`, `checks/qemu-os/` and the mimus
+  port generates byte-identical sections and tables.
 - **Checks:** `checks/sunstone-app-abi.py` with a manifest-less case and the
   byte comparison, `checks/qemu-os-boot.py`, `checks/session-build.py`,
   `checks/deadline-owners.py` and `checks/docs-links.py`.
 
-The owner can stop after this stage: the manifest is then optional for
-applications that fit the defaults.
+### Stage 2: the session carries its lifetime
 
-### Stage 2: harness facts move to the session
+The session lifetime becomes a session field, and its four consumers take it
+from there: the contract deadlines, the stage-2 loader and runner, the thermal
+record table and the watchdog marker. `A733_BOARD_SUPERVISED_SECONDS` and the
+configure-time lifetime computation are removed.
+
+- **Done when:** one image returns from two sessions of different lifetimes on
+  the board, and the thermal record and the watchdog marker of each match its
+  session.
+- **Checks:** `checks/session-lifetime.py`, `checks/os-lifetime-admission.py`,
+  `checks/board-lifetime-admission.py`, `checks/stage2-session.py`,
+  `checks/card-boot.py` and `checks/qemu-os-boot.py`.
+
+### Stage 3: harness facts move to the session
 
 `tools/session.py` takes the run description; the session carries input
-addresses, the lifetime and the image identity; outputs and the result use the
-published record. The OS stops reading `devices` as an admission bound,
+addresses and the image identity; outputs and the result use the published
+record. The OS stops reading `devices` as an admission bound,
 `clock_use`, input and output regions, the deadlines, `output_limit` and
 `host_ops` from the manifest. For an image that still has a manifest, the
 session tool derives the run description from it, so existing applications run
@@ -282,18 +315,31 @@ unchanged.
 - **Applications:** the ten manifests with INPUT regions, in accel-overlap,
   cpu-npu-concurrency, gpu-fast, hello-compute, latency, npu-timing and
   storage-write-test; the two slot1-test manifests with OUTPUT regions; and
-  mimus, whose host module already fixes its inputs.
+  mimus, whose fixed inputs become session options.
 - **Done when:** hello-compute builds without a manifest and returns the
   Adler-32 of an input the host placed, on the board.
 - **Checks:** `checks/session-build.py`, `checks/os-session-host.py`,
-  `checks/admission-preflight.py`, `checks/session-lifetime.py`,
-  `checks/stage2-session.py`, `checks/runner-preservation.py`,
-  `checks/board-runner.py`, `checks/card-boot.py` and
-  `checks/qemu-os-boot.py`.
+  `checks/admission-preflight.py`, `checks/stage2-session.py`,
+  `checks/runner-preservation.py`, `checks/board-runner.py`,
+  `checks/card-boot.py` and `checks/qemu-os-boot.py`.
 
-### Stage 3: memory comes from the ledger at run time
+### Stage 4: applications acquire and release memory at run time
 
-`ss_memory_acquire` with mapping at allocation, a growing heap, GPU leases and
+`ss_memory_acquire` and `ss_memory_release` exist today only as open item 2 of
+[the application memory layout](application-memory-layout.md). This stage
+builds them: ledger pages, table-page extents, mapping at allocation and the
+release protocol, with the cores it reaches taken from the affinities recorded
+at task creation. Existing applications do not change.
+
+- **Done when:** the board run that open item 2 describes acquires and releases
+  256 MiB and 1 GiB regions from both clusters and records the release latency
+  and the zeroing rate.
+- **Checks:** `checks/ledger-nc.py`, `checks/memory-layout.py` and
+  `checks/qemu-os-boot.py` with an acquire and release case.
+
+### Stage 5: memory comes from the ledger at run time
+
+A growing heap, GPU leases and
 NPU buffers of allocations, and allocation zeroing. WORK regions,
 `heap_bytes` and the region initializers stop being read.
 
@@ -307,10 +353,11 @@ NPU buffers of allocations, and allocation zeroing. WORK regions,
   `checks/gpu-queue.c`, `checks/gpu-clients.c`, `checks/event-sd.py`, the
   large-region checks and `checks/qemu-os-boot.py`.
 
-### Stage 4: devices take their parameters at open
+### Stage 6: devices take their parameters at open
 
 Open-time parameters for capture, I2C, serial, RTC, NPU, GPU and USB input;
-interrupt routes for linked services at start; heavy services linked through
+interrupt routes for linked services at start; the GPU interrupt on a fixed
+core; heavy services linked through
 the application's `LIBRARIES`; `usb.devices` as an OS build option.
 
 - **Applications:** i2c-scan, serial-loopback, rtc-alarm, rtc-crystal,
@@ -324,10 +371,11 @@ the application's `LIBRARIES`; `usb.devices` as an OS build option.
   `checks/cpu-return-spi-table.py`, `checks/irq-general-regs.py` and
   `checks/deadline-owners.py`.
 
-### Stage 5: main-task attributes come from code, and the manifest is deleted
+### Stage 7: main-task attributes come from code, and the manifest is deleted
 
 This stage adds `ss_main_task` and `ss_progress_window` in the init hook,
-per-task wait state and the full worker mask. It then deletes:
+waiter nodes on the waiting tasks' stacks and the full worker mask. It then
+deletes:
 
 - the 47 manifests in `apps/`, the QEMU fixtures, and the mimus manifests and
   `checks/app-manifest.py` in the port;
@@ -341,16 +389,3 @@ per-task wait state and the full worker mask. It then deletes:
   application and one NPU application return their reference results on the
   board.
 - **Checks:** the full gate.
-
-## Decisions for the owner
-
-1. **Stage 1 defaults.** The design gives a manifest-less application the A76
-   pair and all seven worker cores. The alternative is the A55 cluster, which
-   avoids the A76 boot-point check but runs the main task on a slower core.
-2. **Where the run description lives.** The design puts it in the
-   application's host module (`apps/<name>/host.py`, and its equivalent in the
-   mimus port), next to the input list and decoder that the module already
-   provides. The alternative is command-line options only.
-3. **Where to stop.** Stage 1 makes the manifest optional, and stage 2 removes
-   the harness fields. Stages 3 to 5 depend on run-time mapping and open-time
-   device parameters, which change the OS more than the manifest does.
