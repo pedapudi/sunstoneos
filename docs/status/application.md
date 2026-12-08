@@ -48,7 +48,7 @@ locked through three GPU power cycles ([concurrent design](../designs/concurrent
 | Typed session for an image that grants a device (`tools/session.py`) | host-tested | control, NPU, GPU and credential-free radio-scan profiles have typed builders; USB host facts remain required | `checks/session-build.py`; [runner document](../board-runner.md) |
 | Concurrent CPU, GPU and NPU operation ([design](../designs/concurrent-accel.md)) | correctness and retirement qualified on the board; throughput under CPU streaming open | 278,635 NPU completions with a GPU job in flight, no output mismatch, GPU and NPU retirement receipts valid, PLL_NPU word and lock unchanged through 52 PLL_GPU0 writes; with five workers streaming 6.5 GB/s the GPU job rate falls 63% (9,558 to 3,512 jobs/s) and the NPU relu rate 54% (177,768 to 81,744 jobs/s) | `1794707177945351013-cb244af9` in [latency.jsonl](../evidence/latency.jsonl) |
 | Lifetime from the contract magic in one OS image ([design](../designs/one-os-image.md#lifetime-word-and-sealed-session)) | returning: board-qualified for the scoped images; supervised: host-qualified EL3 stop paths; resident: bounded hello-compute completion and watchdog reset qualified on port 3-3 | resident: matching RTC session, core-0 EL3 stop `0x0111/0x5000`, no retained fault or board failure, return to FEL and lost DRAM | resident `1794474070488494360-23d98e20` below; returning `1793948483319321125-4d7fb7af` and the [NPU](npu.md), [latency](latency.md) and [radio](radio.md) records; supervised `1793940886685882479-99c7d548` and `1793943016757588735-a94fc5b2`; `checks/el3-stop-trace.py`, `checks/os-lifetime-admission.py`, `checks/os-sealed-session.py`, `checks/board-lifetime-admission.py` |
-| Application without a manifest ([design](../designs/application-manifest-removal.md#stage-1-an-application-without-a-manifest-builds-and-runs)) | host-tested; board run pending | `apps/no-manifest` builds, its session is admitted, and its QEMU case returns from a Cortex-A55 core | `checks/sunstone-app-abi.py`, `checks/qemu-os-boot.py` (`no-manifest-default`) |
+| Application without a manifest ([design](../designs/application-manifest-removal.md#stage-1-an-application-without-a-manifest-builds-and-runs)) | board-qualified on port 3-3 | `apps/no-manifest` returns its 48-byte result with the default grant (any Cortex-A55 core, no worker cores); ten deadlines 100 ms apart, latest wake 32 µs late | `1796718735627560831-5f6246db` below; `checks/sunstone-app-abi.py`, `checks/qemu-os-boot.py` (`no-manifest-default`) |
 | Warm PCM-to-transcription time | open | target 0.05 times the audio duration | `application-recognition-time-target` (not run) |
 
 ## Open work
@@ -76,28 +76,12 @@ unqualified.
 8. Qualify ledger-backed USB host memory with one empty-port board run after port 3-1 recovers. Host cases and linked images pass at `usb.devices` counts 24 and 127; the manifest defaults to 24. Controller backing is NC, HID parser state is cached, and OS images reserve no linked arena ([design and host evidence](../designs/ledger-nc.md)).
 9. Size the USB serial slots (4 per port, `SS_USB_SERIAL_SLOTS` in `drivers/usb/host/serial.c`) from the application's manifest. Their transport-buffer loans already use NC ledger backing. The input event queue uses manifest `usb.input_events` (a power of two, default 1,024 for keyboard or mouse applications) and ledger storage from `os_usb_service_memory` in `apps/os/usb-service.c`.
 
-10. Run `apps/no-manifest` on the board, the first stage of [the manifest removal](../designs/application-manifest-removal.md). Hypothesis:
-    - **Run.** Image `sunstone-a733-os-no-manifest` (`-DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=no-manifest`), returning
-      lifetime, session from `tools/session.py build --clock-grant` (control profile, reviewed clock points, no device, no
-      storage write).
-    - **Prediction.** The run returns with a 48-byte result: magic `NOMANIF1`, version 1, `main_core` `0xffffffff`
-      (`SS_MAIN_CORE_ANY`), `worker_cores` 0, 10 deadlines reached, elapsed time from 1.000 to 1.010 s, the latest wake
-      below 1,000 µs after its deadline, and more than 40 s left before the finish time. The wake bound is loose: the
-      deadline wake is timer-driven, so tens of microseconds are expected, but no earlier record measures `ss_wait_until`
-      lateness on a Cortex-A55 core.
-    - **Time budget.** The session lifetime is 60 s from contract admission, the floor of `tools/session_lifetime.py`
-      (1 s start-up, 2 s setup, no run bound and a 5 s return reserve need 8 s). The application needs about 1 s. If a wait never returns, `ss_wait_until` fails
-      the application at the finish time, 5 s before the session deadline, and the failure return takes at most 3 s
-      (`OS_FAILURE_RETURN_US`), so every outcome ends before the session deadline.
-    - **Failures.** Detail `0x4e01` means the grant differs from the default (a device, region, fixed core or worker
-      core); `0x4e02` means the session ended or the finish time passed during a wait.
-
 ## Evidence
 
 Board results are records in `docs/evidence/application.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-application-20261101.md).
 
 <!-- evidence-table:begin -->
-14 records in `docs/evidence/application.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+15 records in `docs/evidence/application.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -115,4 +99,5 @@ Board results are records in `docs/evidence/application.jsonl`; add one with `to
 | `1794491353241460574-0a73bdb5` | 2026-11-12 | 3-3 | `00e11fb42d05` | returned | passed | run_total 135.03 s, compute 317.733 ms, compute_previous 317.766 ms, frames 512 frames |
 | `1794494318186325693-458570f3` | 2026-11-12 | 3-3 | `f547b9c3fa72` | returned | passed | run_total 135.769 s, compute 318.174 ms, frames 512 frames |
 | `1794502187341105927-1317448c` | 2026-11-12 | 3-3 | `19644ac31930` | returned | passed | run_total 137.225 s, compute 317.786 ms, frames 512 frames |
+| `1796718735627560831-5f6246db` | 2026-12-08 | 3-3 | `53483d18565d` | returned | passed | run_total 17.95 s, deadlines 10, late_max 32 us, elapsed 1.00001e+06 us, finish_margin 53.96 s |
 <!-- evidence-table:end -->
