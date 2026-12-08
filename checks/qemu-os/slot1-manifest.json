@@ -18,16 +18,6 @@
         "read"
       ],
       "bytes": 4096
-    },
-    {
-      "name": "big",
-      "kind": "work",
-      "access": [
-        "read",
-        "write"
-      ],
-      "bytes": 67108864,
-      "address": "0x51000000"
     }
   ],
   "deadlines": {

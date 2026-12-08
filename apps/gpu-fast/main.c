@@ -45,7 +45,12 @@ static int submit_ready(struct gpu_queue_context context,const struct gpu_queue_
 }
 void gpu_fast_main(const struct ss_grant *grant)
 {
-    if (grant->region_count!=4 || grant->regions[GPU_FAST_REGION_CONFIG].bytes!=sizeof(struct bench_input)) ss_fail(1);
+    if (grant->region_count!=1 || grant->regions[GPU_FAST_REGION_CONFIG].bytes!=sizeof(struct bench_input)) ss_fail(1);
+    /* The CPU fills the input, which the GPU reads; the GPU writes the output, which the CPU only reads; the samples are the CPU's. */
+    void *in,*out,*taken;
+    if (ss_memory_acquire(4096,SS_MEMORY_READ|SS_MEMORY_WRITE|SS_MEMORY_GPU_READ,&in)!=SS_MEMORY_OK ||
+        ss_memory_acquire(4096,SS_MEMORY_READ|SS_MEMORY_GPU_WRITE,&out)!=SS_MEMORY_OK ||
+        ss_memory_acquire(262144,SS_MEMORY_READ|SS_MEMORY_WRITE,&taken)!=SS_MEMORY_OK) ss_fail(1);
     struct bench_input input;
     memcpy(&input,grant->regions[GPU_FAST_REGION_CONFIG].base,sizeof(input));
     if (input.magic!=UINT32_C(0x31464750) || (input.jobs && input.jobs!=SAMPLES) ||
@@ -55,7 +60,7 @@ void gpu_fast_main(const struct ss_grant *grant)
     struct bench_result result={.magic=input.magic,.version=2,.payload_cache=input.payload_cache,
         .jobs=input.jobs,.frequency=(uint32_t)frequency};
     const struct gpu_queue_context_config config={.job_us=200000,.program=&gpu_queue_program,
-        .lease_count=2,.lease={{.region=GPU_FAST_REGION_OUTPUT},{.region=GPU_FAST_REGION_INPUT}},
+        .lease_count=2,.lease={{.address=(uintptr_t)out},{.address=(uintptr_t)in}},
         .payload_cache=input.payload_cache};
     struct gpu_queue_context context;
     struct gpu_queue_lease_info leases[2];
@@ -76,7 +81,7 @@ void gpu_fast_main(const struct ss_grant *grant)
                 record.sequence!=sequence) ss_fail(4);
         }
         result.warmup=WARMUP;
-        uint32_t *rtt=grant->regions[GPU_FAST_REGION_SAMPLES].base,*submit=rtt+SAMPLES,*irq=submit+SAMPLES,*wake=irq+SAMPLES;
+        uint32_t *rtt=taken,*submit=rtt+SAMPLES,*irq=submit+SAMPLES,*wake=irq+SAMPLES;
         uint32_t wake_samples=0;
         for (unsigned i=0;i<input.jobs;++i) {
             job.sequence=++sequence;

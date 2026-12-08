@@ -431,12 +431,23 @@ int os_large_release(uint64_t base)
 }
 
 /* A GPU queue lease (platform/a733/gpu_queue.c): memory that os_large_acquire took with GPU access, which no release
- * gives back, so the GPU's fixed map stays valid. Its access is the SS_ACCESS_* bits it was taken with. */
+ * gives back, so the GPU's fixed map stays valid; or an input region the manifest marks gpu-read, which the generator
+ * places on whole 2 MiB blocks and EL3 published before the run. The access is the SS_ACCESS_* bits. */
 int os_large_gpu_lease(uint64_t address, uint64_t *bytes, unsigned *access)
 {
+    if (!bytes || !access) return 0;
+    const struct ss_manifest *m = ss_application.manifest;
+    for (unsigned i = 0; m && i < m->region_count; ++i) {
+        const struct ss_region *r = &m->regions[i];
+        if (r->kind == SS_REGION_INPUT && (r->access & SS_ACCESS_GPU_READ) && r->address == address && r->bytes) {
+            *bytes = (r->bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1);
+            *access = r->access & (SS_ACCESS_READ | SS_ACCESS_GPU_READ);
+            return 1;
+        }
+    }
     struct umem_buf b;
     struct umem_extent e;
-    if (!admitted || !bytes || !access || umem_lookup(&ledger, address, &b) || umem_describe(&ledger, &b, &e, 0) ||
+    if (!admitted || umem_lookup(&ledger, address, &b) || umem_describe(&ledger, &b, &e, 0) ||
         e.owner != owner_asid || !(e.access & (SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE))) return 0;
     *bytes = e.bytes;
     *access = e.access;

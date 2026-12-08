@@ -30,9 +30,7 @@ int gpu_queue_peer_wait(uint32_t ticks)
 }
 void gpu_queue_peer_main(const struct ss_grant *grant)
 {
-    if (grant->devices!=SS_DEVICE_GPU || grant->region_count!=2 ||
-        grant->regions[0].bytes<PEER_OFFSET+8u*PEER_ELEMENTS ||
-        grant->regions[1].bytes<PEER_OFFSET+4u*PEER_ELEMENTS) ss_fail(0x760);
+    if (grant->devices!=SS_DEVICE_GPU || grant->region_count!=0) ss_fail(0x760);
     while (!atomic_load_explicit(&released,memory_order_acquire)) {
         if (ss_live()<0) ss_fail(0x761);
         ss_progress();vTaskDelay(1);
@@ -40,10 +38,10 @@ void gpu_queue_peer_main(const struct ss_grant *grant)
     struct gpu_queue_context c;
     struct gpu_queue_lease_info leases[GPU_QUEUE_LEASES];
     if (gpu_queue_context_join(&c,leases)!=GPU_QUEUE_OK) ss_fail(0x762);
-    uint32_t *input=(void *)((unsigned char *)grant->regions[0].base+PEER_OFFSET);
-    const volatile uint32_t *output=(void *)((unsigned char *)grant->regions[1].base+PEER_OFFSET);
-    if (leases[0].address!=(uintptr_t)grant->regions[1].base ||
-        leases[1].address!=(uintptr_t)grant->regions[0].base) ss_fail(0x763);
+    /* The owner's leases, in its order: the output, which the GPU writes, then the input, which the GPU reads. */
+    if (leases[0].bytes<PEER_OFFSET+4u*PEER_ELEMENTS || leases[1].bytes<PEER_OFFSET+8u*PEER_ELEMENTS) ss_fail(0x763);
+    uint32_t *input=(void *)((unsigned char *)(uintptr_t)leases[1].address+PEER_OFFSET);
+    const volatile uint32_t *output=(void *)((unsigned char *)(uintptr_t)leases[0].address+PEER_OFFSET);
     for (unsigned i=0;i<PEER_ELEMENTS;++i) {input[i]=11u*i;input[PEER_ELEMENTS+i]=5u*i+3u;}
     struct gpu_queue_job job={.sequence=1,.bindings=2,.argument_bytes=4,.groups={3,1,1},
         .binding={{.lease=0,.address=PEER_OFFSET,.sync_offset=PEER_OFFSET,.sync_bytes=4u*PEER_ELEMENTS},

@@ -158,12 +158,19 @@ of which already run once per object.
   translation which faults is never cached therefore does not apply. Each
   allocation and each release ends with one `TLBI ASIDE1IS` (stage 4). Cost:
   per allocation and per release, never per access.
-- GPU leases and NPU buffers name allocations instead of manifest regions. The
-  fixed GPU dispatch addresses in `apps/os/dispatch.h`, which the mimus GPU path
-  requires, go away. Zeroing at allocation replaces the region initializer
-  section.
-- `os_application_pins` is replaced by a check at allocation that the mapping
-  matches the requested access.
+- GPU leases name allocations instead of manifest regions: memory taken with a
+  GPU access bit, named by its address (`gpu_queue_lease_request` in
+  [include/gpu_queue.h](../../include/gpu_queue.h)). An input region marked
+  gpu-read stays leasable by its address until inputs leave the manifest. The GPU's map never
+  changes after the queue is created, so such memory is never released. GPU
+  output is mapped read-only at EL0 and EL1 in the application's space, which
+  replaces the boot tables' read-only alias of a GPU-written region. The fixed
+  GPU dispatch addresses of the mimus GPU path (`apps/os/dispatch.h`, now in
+  the mimus port) give way to the addresses of its allocations. The NPU's buffers
+  already come from its pool at admission and are sized in stage 6. Zeroing at
+  allocation replaces the region initializer section.
+- `os_application_pins` is replaced by the check at allocation that the
+  mapping matches the requested access (`app_space_set_access`).
 
 **Devices.**
 
@@ -409,14 +416,28 @@ a region or the NPU pool is refused. Existing applications do not change.
 
 ### Stage 5: memory comes from the ledger at run time
 
-A growing heap, GPU leases and
-NPU buffers of allocations, and allocation zeroing. WORK regions,
-`heap_bytes` and the region initializers stop being read.
+**Status: implemented; host checks and the board run are pending.** A growing
+heap, GPU leases of allocations, and allocation zeroing. WORK regions,
+`heap_bytes` and the region initializers stop being read: the manifest tool
+refuses them.
 
-- **Applications:** the 21 manifests with WORK regions; in mimus, the arena and
-  packed weights at literal addresses (`recorded.cc`, `paced.cc`), the GPU
-  path's fixed addresses (`gpu_linear.c`, `recognition-ss.cc`, and
-  `apps/os/dispatch.h` in SunstoneOS) and the fixed addresses in its checks.
+- **Heap.** The image links 1 MiB; `sbrk` grows the heap from the ledger
+  beyond it (`runtime_heap_grow`), first at the heap's end, else above it, as
+  [the application memory layout](application-memory-layout.md) describes. The
+  heap's large record, `runtime_heap_attach` and `heap_link_max` are gone.
+- **GPU.** `a733_gpu_queue_prepare` takes the ledger's lease lookup
+  (`os_large_gpu_lease`) in place of the manifest's region table. The trusted
+  GPU peer runs in the owner's address space, so it reaches the owner's leases;
+  its descriptor no longer lists the GPU regions it shares.
+- **Host.** The runner preserves outputs and uploads only.
+
+- **Applications:** the 21 manifests with WORK regions or a heap size; in
+  mimus, the OS application's arena and packed weights, which `recorded.cc`
+  and `paced.cc` placed at literal addresses, and the GPU path's arena and
+  output at the fixed dispatch addresses (`gpu_linear.c`, `gpu_hook.cc`,
+  `apps/os/dispatch.h` in the mimus port), which become allocations. The mimus
+  targets that own all memory (bare board images, QEMU models) keep their
+  literal addresses.
 - **Done when:** the mimus CPU recording and a GPU queue application reproduce
   their reference results on the board with allocated memory.
 - **Checks:** `checks/ledger-nc.py`, `checks/memory-layout.py`,

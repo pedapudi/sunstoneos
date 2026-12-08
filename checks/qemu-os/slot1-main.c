@@ -1,13 +1,14 @@
-/* Test application of checks/qemu-os-boot.py for a manifest region in level-1 slot 1 above the EL0 window
- * (docs/designs/application-memory-layout.md). Its 64 MiB work region is larger than the 48 MiB window, so the build
- * placed it in the slot 1 area and the OS mapped it for this application alone. The input region holds a mode:
- *   mode 0: write a pattern to every 4 KiB of the region, read it back, and finish with {tag, address, bytes, fold}.
- *   mode 1: read the first byte after the region: a permission fault at EL0.
+/* Test application of checks/qemu-os-boot.py for memory that ss_memory_acquire takes above the EL0 window
+ * (docs/designs/application-memory-layout.md). The 64 MiB it takes are larger than the 48 MiB window, so the ledger
+ * places them in the slot 1 area, and the OS maps them for this application alone. Built with SLOT1_BYTES of 1 GiB the
+ * extent lies in level-1 slot 2, above the unmapped hole. The input region holds a mode:
+ *   mode 0: write a pattern to every 4 KiB of the memory, read it back, and finish with {tag, address, bytes, fold}.
+ *   mode 1: read the first byte after the memory: a permission fault at EL0.
  *   mode 2: overflow the main stack, which the OS took from upper memory with a guard block below it: an EL0 fault in
  *           the guard block, which no space maps.
  *   mode 3: the init hook (which the OS calls before the scheduler, where no task creates anything) creates a task. The
  *           main task asks it to store to the main task's own stack, which only the application's space maps, and to the
- *           region; the child must run in the application's space, with no call. The result is {tag, stack word, region
+ *           memory; the child must run in the application's space, with no call. The result is {tag, stack word, region
  *           word, the child's task tag, the tag of an OS task that the same hook starts through
  *           os_task_create_static(NULL, ...), which must be none}. The child is made by the kit's
  *           ss_task_create_static_affinity_set. Built with SLOT1_DIRECT_CREATE the hook calls xTaskCreateStaticAffinitySet
@@ -18,6 +19,9 @@
 #include "os_space.h"
 #include "os-task.h"
 
+#ifndef SLOT1_BYTES
+#define SLOT1_BYTES (UINT64_C(64) << 20)
+#endif
 #define TAG UINT64_C(0x534c4f5431)        /* "SLOT1" */
 
 static uint64_t __attribute__((noinline)) burn(uint64_t depth)
@@ -69,8 +73,10 @@ void slot1_test_init(void)
 void slot1_test_main(const struct ss_grant *grant)
 {
     const uint64_t mode = ((const uint64_t *)grant->regions[SLOT1_TEST_REGION_INPUT].base)[0];
-    volatile uint64_t *big = grant->regions[SLOT1_TEST_REGION_BIG].base;
-    const uint64_t bytes = grant->regions[SLOT1_TEST_REGION_BIG].bytes;
+    const uint64_t bytes = SLOT1_BYTES;
+    void *taken;
+    if (ss_memory_acquire(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &taken) != SS_MEMORY_OK) ss_fail(0xe05);
+    volatile uint64_t *big = taken;
     if (mode == 1) {
         (void)*((volatile uint8_t *)big + bytes);
         ss_fail(0xe03);

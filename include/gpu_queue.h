@@ -144,8 +144,9 @@ struct gpu_queue_program {
 
 /* One lease adopts the first bytes of memory that ss_memory_acquire took with
  * a GPU access bit (include/sunstone_app.h), named by the address the call
- * returned. bytes is a multiple of 2 MiB at most the memory's size; zero takes
- * all of it. CPU and GPU access come from the bits the memory was taken with:
+ * returned, or of an input region that the manifest marks gpu-read, named by
+ * its address and rounded up to 2 MiB. bytes is a multiple of 2 MiB at most
+ * the memory's size; zero takes all of it. CPU and GPU access come from the bits the memory was taken with:
  * - CPU write and GPU read: the queue cleans each job's declared range
  *   before the kick;
  * - CPU read and GPU write: the application's mapping is read-only, at EL0
@@ -153,7 +154,7 @@ struct gpu_queue_program {
  *   and invalidates the whole lease once at creation, which removes lines
  *   from the zeroing and earlier reads, and each job's declared range after
  *   the timeline;
- * - CPU read and GPU read: no maintenance.
+ * - CPU read and GPU read: no maintenance (an input was published at boot).
  * Such memory is never released, so the GPU's map, which never changes, stays
  * valid. */
 struct gpu_queue_lease_request { uint64_t address, bytes; };

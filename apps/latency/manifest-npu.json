@@ -13,15 +13,6 @@
   },
   "regions": [
     {
-      "name": "traffic",
-      "kind": "work",
-      "access": [
-        "read",
-        "write"
-      ],
-      "bytes": 8388608
-    },
-    {
       "name": "models",
       "kind": "input",
       "access": [
