@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "a733_radio_result.h"
 #include "aic8800_firmware.h"
+#include "sunxi_sdio.h"
 #include <string.h>
 static unsigned platform_stage(const struct a733_radio_platform *p)
 {
@@ -78,6 +79,7 @@ void a733_radio_report_platform(struct a733_radio_report *r,const struct a733_ra
                 (uint8_t)(f->has_manufacturer?1:0),{0,0}};
         }
     }
+    a733_radio_report_sdio(r,&p->host);
 }
 void a733_radio_report_session_failure(struct a733_radio_report *r,unsigned line,unsigned stage)
 {if(line&&!r->head.fail_site)r->head.fail_site=(line<<16)|0x100u|(stage&0xfeffu);}
@@ -151,10 +153,26 @@ void a733_radio_report_fault_site(struct a733_radio_report *r,const struct aic88
 {if(!r->has_fault){r->fault=*f;r->has_fault=1;if(t&&!r->has_trace){r->trace=*t;r->has_trace=1;}}}
 void a733_radio_report_trace(struct a733_radio_report *r,const struct aic8800_transport_trace *t)
 {if(!r->has_trace){r->trace=*t;r->has_trace=1;}}
+void a733_radio_report_sdio(struct a733_radio_report *r,const struct sunxi_sdio *h)
+{
+    if(!h)return;
+    struct a733_radio_sdio *s=&r->sdio;
+    if(h->peak_level>s->peak_level)s->peak_level=h->peak_level;
+    if(h->largest_read_blocks>s->largest_read_blocks)
+        s->largest_read_blocks=(uint8_t)(h->largest_read_blocks>255u?255u:h->largest_read_blocks);
+    if((s->code&15u)||h->state!=SUNXI_SDIO_FAULT)return;
+    s->interrupts=h->result.interrupts;s->status=h->result.status;
+    s->transferred=(uint16_t)(h->result.transferred>65535u?65535u:h->result.transferred);
+    s->bytes=(uint16_t)(h->request.bytes>65535u?65535u:h->request.bytes);
+    s->code=(uint8_t)(((unsigned)h->result.error&15u)|(h->response_seen?16u:0)|((h->request.argument&(1u<<31))?32u:0)|
+        (h->request.command==53?64u:0));
+}
 void a733_radio_report_address(struct a733_radio_report *r,const struct aic8800_address_record *a)
 {r->address=*a;r->has_address=1;}
 void a733_radio_report_data(struct a733_radio_report *r,const struct a733_radio_data *d)
 {r->data=*d;r->has_data=1;}
+void a733_radio_report_timing(struct a733_radio_report *r,const struct a733_radio_timing *t)
+{r->timing=*t;r->has_timing=1;}
 static unsigned suite(const uint8_t *p,uint8_t *flags)
 {
     if(p[0]==0x00&&p[1]==0x0f&&p[2]==0xac)return p[3];
@@ -199,7 +217,7 @@ enum a733_radio_rsn_check a733_radio_rsn_classify(const struct a733_radio_rsn *s
 size_t a733_radio_report_bytes(const struct a733_radio_report *r)
 {return sizeof(r->head)+r->ap_count*sizeof(struct a733_radio_result_ap)+(r->has_scan?sizeof(r->scan):0)+
     (r->has_assoc?sizeof(r->assoc):0)+(r->has_rsn?sizeof(r->rsn):0)+(r->has_fault?sizeof(r->fault):0)+(r->has_trace?sizeof(r->trace):0)+
-    (r->has_address?sizeof(r->address):0)+(r->has_data?sizeof(r->data):0);}
+    (r->has_address?sizeof(r->address):0)+(r->has_data?sizeof(r->data):0)+(r->has_timing?sizeof(r->timing):0);}
 size_t a733_radio_report_encode(const struct a733_radio_report *r,void *out,size_t capacity)
 {
     size_t bytes=a733_radio_report_bytes(r);
@@ -213,7 +231,10 @@ size_t a733_radio_report_encode(const struct a733_radio_report *r,void *out,size
     if(r->has_trace)head.flags|=8192u;
     if(r->has_address)head.flags|=16384u;
     if(r->has_data)head.flags|=32768u;
+    if(r->has_timing)head.flags|=65536u;
     uint8_t *at=out;
+    const uint8_t *sdio=(const uint8_t *)&r->sdio;
+    for(unsigned i=0;i<A733_RADIO_RESULT_FUNCTIONS;++i)memcpy(head.functions[i].pad,sdio+2*i,2);
     memcpy(at,&head,sizeof(head));at+=sizeof(head);
     if(r->ap_count){memcpy(at,r->aps,r->ap_count*sizeof(*r->aps));at+=r->ap_count*sizeof(*r->aps);}
     if(r->has_scan){memcpy(at,&r->scan,sizeof(r->scan));at+=sizeof(r->scan);}
@@ -222,6 +243,7 @@ size_t a733_radio_report_encode(const struct a733_radio_report *r,void *out,size
     if(r->has_fault){memcpy(at,&r->fault,sizeof(r->fault));at+=sizeof(r->fault);}
     if(r->has_trace){memcpy(at,&r->trace,sizeof(r->trace));at+=sizeof(r->trace);}
     if(r->has_address){memcpy(at,&r->address,sizeof(r->address));at+=sizeof(r->address);}
-    if(r->has_data)memcpy(at,&r->data,sizeof(r->data));
+    if(r->has_data){memcpy(at,&r->data,sizeof(r->data));at+=sizeof(r->data);}
+    if(r->has_timing)memcpy(at,&r->timing,sizeof(r->timing));
     return bytes;
 }

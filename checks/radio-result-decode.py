@@ -48,6 +48,19 @@ def main():
                  'image_bytes_sent': 512, 'table_pairs_done': 2000}, f
     # Records already captured decode as they were written: the identity-stage run's record (entry
     # 1793750775070389039-2a278fd8) is stage 'identified', with the module's words, not 'firmware'.
+    # The SD controller in the function records' pad bytes: nothing recorded in a record before it was kept; the peak
+    # FIFO level, the longest read and a data CRC fault on a 12-block CMD53 read with the FIFO full, when it is.
+    assert r['sdio'] == {'peak_fifo_words': 0, 'largest_read_blocks': 0, 'fault': None}, r['sdio']
+    hosted = bytearray(RECORD)
+    packed = struct.pack('<2I3H2B', 0x400000a4, 0x0801ad09, 2048, 6144, 1024, 12, 6 | 16 | 64)
+    for k in range(8):
+        hosted[136 + 8 * k + 6:136 + 8 * k + 8] = packed[2 * k:2 * k + 2]
+    h = radio_result.decode(bytes(hosted))
+    assert h['sdio'] == {'peak_fifo_words': 1024, 'largest_read_blocks': 12, 'fault': {
+        'error': 'controller', 'cmd53': True, 'response_seen': True, 'write': False, 'transferred': 2048,
+        'bytes': 6144, 'rint': 0x400000a4, 'rint_errors': ['data-crc'], 'status': 0x0801ad09, 'fifo_full': True,
+        'fifo_level': 1024}}, h['sdio']
+    assert h['card'] == r['card']
     i = radio_result.decode(IDENTITY_RECORD)
     assert i['stage'] == 'identified' and i['stage_code'] == 6 and not i['failed'] and i['firmware'] is None
     assert i['identity'] == {'chip_word': 0xfb078820, 'subrevision_word': 0x821}
@@ -193,16 +206,20 @@ def main():
     struct.pack_into('<I', exchanged, 12, len(RECORD) + len(entry) + 16 + 48 + 16 + 28 + 64 + 36)
     struct.pack_into('<I', exchanged, 36, head_flags | 1024 | 512 | 2048 | 8192 | 16384 | 32768)
     prior = bytes(exchanged) + entry + counts + tail + rsn + slow + section
-    done = radio_result.decode(prior + struct.pack('<6IiHHBB2x', 1048576, 1320, 720, 41000, 95000, 8000000, 0, 200, 1, 6, 0))
+    done = radio_result.decode(prior + struct.pack('<6IiHHBBBB', 1048576, 1320, 720, 41000, 95000, 8000000, 0, 200, 1, 6, 0,
+                                                   108, 3))
     assert done['address'] == radio_result.decode(bytes(addressed) + entry + counts + tail + rsn + slow + section)['address']
     assert done['data'] == {'step': 'done', 'complete': True, 'malformed': False, 'status_not_200': False, 'excess': False,
                             'deadline_passed': False, 'failure': None, 'stack_result': None, 'http_status': 200,
                             'header_bytes': 1320, 'body_bytes': 1048576, 'receives': 720, 'connect_ms': 41.0,
-                            'first_byte_ms': 95.0, 'body_ms': 8000.0, 'throughput_kbit_s': 1048.6}, done['data']
+                            'first_byte_ms': 95.0, 'body_ms': 8000.0, 'throughput_kbit_s': 1048.6,
+                            'rx_rate_mbit_s': 54.0, 'rx_dropped': 3}, done['data']
     # A receive that timed out after part of the body: the failure and its stack result, no throughput.
     cut = radio_result.decode(prior + struct.pack('<6IiHHBB2x', 5000, 1320, 6, 41000, 95000, 0, -11, 200, 0, 5, 4))['data']
     assert cut['failure'] == 'timeout' and cut['stack_result'] == -11 and cut['step'] == 'close' and \
         cut['throughput_kbit_s'] is None and not cut['complete'], cut
+    # Version 5 images left the rate and drop bytes as zero padding: no rate is recorded.
+    assert cut['rx_rate_mbit_s'] is None and cut['rx_dropped'] == 0, cut
     assert all(v is None or isinstance(v, (bool, int, float)) or v in radio_result.NET_RESULTS + radio_result.DATA_STEPS
                for v in cut.values()), cut
     try:
@@ -211,6 +228,28 @@ def main():
         pass
     else:
         raise SystemExit('a truncated data section was accepted')
+    # The data stage's time split (flags bit 16, version 6), after the data section. A 4,178 ms window with 1,048,576
+    # body bytes: 400 ms of copy over 262,144 words, waits on the card, the chip, scheduling and other wakes.
+    timed = bytearray(exchanged)
+    struct.pack_into('<I', timed, 8, 6)
+    struct.pack_into('<I', timed, 12, len(RECORD) + len(entry) + 16 + 48 + 16 + 28 + 64 + 36 + 60)
+    struct.pack_into('<I', timed, 36, head_flags | 1024 | 512 | 2048 | 8192 | 16384 | 32768 | 65536)
+    body = struct.pack('<6IiHHBBBB', 1048576, 1320, 720, 41000, 95000, 8000000, 0, 200, 1, 6, 0, 108, 3)
+    split = radio_result.decode(bytes(timed) + entry + counts + tail + rsn + slow + section + body + struct.pack(
+        '<15I', 8000000, 400000, 262144, 4096, 1024, 3000, 700, 2100, 1000000, 3000000, 1600000, 600000, 6000, 2000, 5))
+    assert split['data'] == done['data'] and split['address'] == done['address'], split['data']
+    t = split['timing']
+    assert t['window_ms'] == 8000 and t['parts_ms'] == {'copy': 400, 'card': 1000, 'idle': 3000, 'sched': 1600,
+                                                        'other_wait': 600, 'owner_rest': 1400}, t
+    assert t['parts_share']['idle'] == 0.375 and t['without_part_kbit_s']['idle'] == round(1048.6 * 8 / 5, 1), t
+    assert t['copy'] == {'words': 262144, 'ns_per_word': 1525.9, 'cycles_per_word': 2737.4, 'mbyte_s': 2.62,
+                         'card_bus_ms': 83.9}, t['copy']
+    assert t['polls'] == {'with_data': 4096, 'cap_ends': 1024, 'empty_ends': 3000, 'done_ends': 72,
+                          'bytes_per_poll': 256.0}, t['polls']
+    assert t['reads'] == {'count': 700, 'blocks': 2100, 'blocks_per_read': 3.0}, t['reads']
+    assert t['wakes'] == {'irq': 6000, 'other': 2000, 'budget_ends': 5, 'bytes_per_wake': 131.1,
+                          'sched_us_per_irq_wake': 266.7}, t['wakes']
+    assert radio_result.decode(prior + body)['timing'] is None
     assert radio_result.decode(bytes(full) + entry + struct.pack('<4I', 3, 12, 2, 4) + tail + rsn)['fault_site'] is None
     struct.pack_into('<I', full, 8, max(radio_result.VERSIONS) + 1)
     try:
@@ -232,7 +271,7 @@ def main():
         pass
     else:
         raise SystemExit('a truncated association tail was accepted')
-    print('PASS radio result decode: guard refusal with PG at 1.8 V and BLDO5 off, firmware progress, the association tail, the address section and the data section')
+    print('PASS radio result decode: guard refusal with PG at 1.8 V and BLDO5 off, firmware progress, the association tail, the address section, the data section and its time split')
 
 
 if __name__ == '__main__':

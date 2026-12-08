@@ -98,10 +98,14 @@ increments `progress`, which lets an owner repeat polls while work advances.
 At one bit, a poll reads the status register before each FIFO word and moves at
 most 16 words. At four bits, one status sample sizes each burst, as in the
 SD/eMMC core: a read takes the FIFO fill level, or one word when the level reads
-zero but FIFO-empty is clear, and a write takes the free space. A poll moves at
-most 128 words, one 512-byte block, at four bits. The level interpretation is
-taken from the manual and has not been confirmed on the board. An overstated
-level would raise the raw FIFO underrun/overflow error, which is terminal.
+zero but FIFO-empty is clear, and a write takes the free space. At four bits a
+poll drains up to the FIFO's depth, 1,024 words. An earlier budget of 128 words
+a poll, copied from the SD/eMMC core, protected nothing: owners repeat polls
+without yielding while they advance, so it bounded no core time, and each
+512 bytes paid a poll's overhead. The owner's pass budget bounds its time on the
+core. The board confirmed the
+level field: a full FIFO read back as 1,024 words. An overstated level would
+raise the raw FIFO underrun/overflow error, which is terminal.
 
 A request remains owned until its completion result is taken. CMD53 buffers
 borrow caller storage and may be unaligned, but their length must be a multiple
@@ -155,12 +159,21 @@ wait for the controller's busy indication to clear. FIFO progress alone does
 not establish completion. Late raw controller errors take precedence over a
 success result.
 
-PIO uses no DMA descriptors or cache-maintenance operations. Its eventual worker
-must service the FIFO frequently enough to avoid overrun or underrun at the
-selected clock. At 25 MHz with four lines, a 1,024-byte FIFO fills or drains in
-about 80 microseconds. The register model does not qualify that scheduling
-behavior, and the manual does not state whether the controller stops the card
-clock when the FIFO is full or empty.
+PIO uses no DMA descriptors or cache-maintenance operations. The FIFO holds
+1,024 words (4 KiB). At 25 MHz with four lines it fills in about 330
+microseconds, so a read longer than 8 blocks fills it whenever the owner is away
+from the controller that long, for example while it runs other work or another
+task runs on its core. A full FIFO stops the card
+clock, and the manual (11.3.8.30) says the stop is clean only between blocks,
+with the card read threshold (THLD) set to the block size. Without it, the clock
+stopped inside a block and the block failed its CRC: a 12-block radio read did
+so twice on the board, with RINT bit 7 set and STATUS reporting the FIFO full at
+level 1,024 (entries `1796745933851556180-f7f17145` and
+`1796746342351083725-88a52d19`). Every read therefore sets THLD's read size to
+its block size, with its enable, and reads the register back. Quiesce restores
+the value found. The `fifo_threshold` case of `checks/sdio-controller.py` models
+a card that outruns the drain: the 12-block read completes with the threshold
+and fails its CRC without it.
 
 ## SDIO interrupt acknowledgement belongs to the function owner
 

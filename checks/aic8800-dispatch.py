@@ -24,7 +24,8 @@ INPUTS=["checks/aic8800-dispatch.c","checks/aic8800-dispatch.py","cmake/radio-di
  "drivers/net/aic8800_sdio_transport.c","include/aic8800_sdio_transport.h",
  "drivers/net/aic8800_network.c","include/aic8800_network.h","drivers/net/sunstone_net.c","include/sunstone_net.h",
  "cmake/radio-network.cmake","network/include/FreeRTOSConfig.h","network/include/FreeRTOSIPConfig.h",
- "patches/freertos-tcp-arp-hold.patch","patches/freertos-tcp-udp-arp-hold.patch"]
+ "patches/freertos-tcp-arp-hold.patch","patches/freertos-tcp-udp-arp-hold.patch",
+           "patches/freertos-tcp-ack-every-second-segment.patch"]
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def main():
  p=argparse.ArgumentParser(description=__doc__)

@@ -400,10 +400,10 @@ client resolves `speed.cloudflare.com` in place of `example.com`. When the resol
 one HTTP exchange through the SDK socket API (`include/sunstone_net.h`):
 
 1. `SUNSTONE_NET_OPEN_TCP`, then `SUNSTONE_NET_CONNECT` to the resolved address on port 80.
-2. `SUNSTONE_NET_SEND` of `GET /__down?bytes=1048576 HTTP/1.1` with `Host: speed.cloudflare.com` and
+2. `SUNSTONE_NET_SEND` of `GET /__down?bytes=4194304 HTTP/1.1` with `Host: speed.cloudflare.com` and
    `Connection: close`, an 85-byte request. Cloudflare's speed-test endpoint returns exactly the requested number of
    bytes with a `Content-Length` header, over plain HTTP.
-3. `SUNSTONE_NET_RECEIVE` of up to 1,472 bytes at a time until the header's blank line and then 1,048,576 body bytes
+3. `SUNSTONE_NET_RECEIVE` of up to 1,472 bytes at a time until the header's blank line and then 4,194,304 body bytes
    have arrived. The first header line must be `HTTP/1.x 200`.
 4. `SUNSTONE_NET_CLOSE`.
 
@@ -412,9 +412,27 @@ offline fence as the address stage does. A refused status, a malformed first lin
 reply or the client's bound closes the socket and ends the exchange; the stage still ends normally, with the failure in
 the record. A resolve without an address skips the exchange.
 
-The exchange measures what the stack and the radio deliver to an application. The pinned stack's receive window is four
-segments (`ipconfigTCP_RX_BUFFER_LENGTH`, 5,840 bytes), so the throughput is bounded by about 5,840 bytes per round
-trip: near 1.2 Mbit/s at a 40 ms round trip. Each receive is one request and reply through the network service.
+The exchange measures what the stack and the radio deliver to an application. Each receive is one request and reply
+through the network service.
+
+The first board run had a four-segment receive window (5,840 bytes) and measured 1.01 Mbit/s. The window is now the
+path's bandwidth-delay product, and the stack acknowledges every second segment ([radio-network.md](../radio-network.md)):
+
+- **Link rate.** The radio's profile joins without HT (`drivers/net/aic8800_wifi.c`), so the fastest downlink rate is
+  54 Mbit/s OFDM. One 1,460-byte segment is a 1,554-byte MPDU with its LLC, QoS and CCMP headers. It takes 397.5 µs of
+  air time: DIFS 28 µs, a mean backoff of 7.5 slots (67.5 µs), 258 µs of frame with its signal extension, SIFS and the
+  ACK frame. The station's own TCP ACK, one per two segments, takes another 181.5 µs. That is 488 µs a segment, 23.9
+  Mbit/s of TCP payload.
+- **Window.** The first window was 23.9 Mbit/s over the 19 ms round trip of the first run's connect, 40 segments. It is
+  now sized for the 99th-percentile path rather than the one path measured: the slowest link's rate, the SD bus at
+  100 Mbit/s (four lines at 25 MHz), times a 134 ms round trip, the 99th percentile of 9.03 billion RTTs measured from an
+  ISP's core to the internet (Sundberg et al., ACM IMC 2024). That is 1,148 segments, 1,676,080 bytes, with window
+  scaling ([radio-network.md](../radio-network.md)).
+- **Body size.** 4 MiB takes about 1.4 s at 23.9 Mbit/s, so the sender's ramp to the full window, two or three round
+  trips, is under 5% of the body time. At the first run's 1 Mbit/s it takes 34 s, inside the startup deadline.
+
+At lower downlink rates the same sum gives 22.5 Mbit/s at 48 Mbit/s, 19.2 at 36 and 14.9 at 24. The record holds the
+rate of the last unicast data frame, so a run's throughput can be compared with its own link.
 
 ### The data section holds counts, codes and times only
 
@@ -431,8 +449,36 @@ Head flags bit 15 marks a 36-byte data section after the address section (`struc
   trip, the latency measure); the first response bytes after the request's send (one round trip and the server's
   time); and the body, from the first response bytes to the last body byte. The decoder reports the throughput as the
   body's bits over the body time.
+- **Link:** the rate of the last unicast data frame the radio received, from the receive vector in the record's header
+  (a legacy rate in 0.5 Mbit/s units, or a mark for an HT or later format), and the received frames the network adapter
+  dropped because no network buffer or IP-task event was free. Both take the two bytes the first data section left as
+  padding.
 
 The section holds no address, port or name.
+
+### The record splits the exchange's time on the radio owner
+
+Record version 6 adds head flags bit 16: a 60-byte section after the data section (`struct a733_radio_timing`). It
+splits the radio owner's time from the moment it sees the resolved address to the moment it sees the exchange end, so
+that the throughput's limit can be named from the board rather than inferred. Times are in microseconds.
+
+- **Copy:** the time inside the SD controller's FIFO loops, status samples included, and the words they moved. The
+  decoder gives the cost per word in nanoseconds and in core 0 cycles at 1,794 MHz. The loop is timed once per poll,
+  with one clock read at its start and one at its end. From the image's disassembly, those two reads cost about 500
+  instructions a poll, about one word's cost. Each word costs about 460 instructions through the radio platform's
+  register access, including five counter reads, each behind an ISB, and two DSB SY barriers. The timing therefore adds
+  under 1% to a poll that moves a full FIFO, and the decoder's bytes per poll show the share for any run.
+- **Controller polls:** the polls that had data to move, and how each ended: at the per-poll word budget with data
+  left, at an empty FIFO, or at the request's end. CMD53 reads and their blocks give the chip's aggregation.
+- **Waits:** each time the owner blocks, the radio's interrupt handler stamps the first interrupt. The owner's wait
+  splits at that stamp. The time before it counts as waiting on the card if an SD request was in flight, or on the chip
+  (no frame and no credit yet) if none was. The time after it counts as waiting to be scheduled. A wait that another
+  event ended (socket work from the client or the IP task, or a timer) counts whole as another wait.
+- **Passes:** owner passes that stopped at the pass's time budget with work left.
+
+The rest of the window is the owner running its other work, or preempted while runnable. Because these parts run in
+series on one task, the decoder also reports, for each part, the throughput the body would reach if that part took no
+time.
 
 ### The exchange is bounded by the startup deadline
 

@@ -3,6 +3,7 @@
 #include "../apps/board/radio.c"
 #include "../drivers/net/a733_radio_result.c"
 #include <assert.h>
+#include <stddef.h>
 #include <stdio.h>
 static struct board_radio app;
 static struct a733_native_usb shared;
@@ -703,6 +704,21 @@ int main(void)
                     tr->status_reads==1&&!tr->rx_records&&(tr->irq&(2u|4u|8u))==(2u|4u|8u)&&tr->held_type==255u);
                 assert(n==a733_radio_report_bytes(failed)&&(encoded[37]&16u)&&(encoded[37]&32u)&&
                     !memcmp(encoded+n-28,tr,28)&&!memcmp(encoded+n-44,f,16));
+                /* The controller did not fault and moved no data: the function records' pad bytes stay zero. Its
+                 * first fault fills them, in order, with struct a733_radio_sdio; a later one changes only the peak
+                 * level and the longest read, which keep their largest values. */
+                const size_t pads=offsetof(struct a733_radio_result_head,functions)+6;
+                for(unsigned i=0;i<A733_RADIO_RESULT_FUNCTIONS;++i)assert(!encoded[pads+8*i]&&!encoded[pads+8*i+1]);
+                struct a733_radio_report hosted=*failed;struct sunxi_sdio h={0};
+                h.state=SUNXI_SDIO_FAULT;h.result=(struct sunxi_sdio_result){SUNXI_SDIO_CONTROLLER_ERROR,0,0x400000a4u,0x0801ad09u,2048};
+                h.request.command=53;h.request.bytes=6144;h.response_seen=1;h.peak_level=1024;h.largest_read_blocks=12;
+                a733_radio_report_sdio(&hosted,&h);
+                h.result.interrupts=0x800u;h.peak_level=7;h.largest_read_blocks=300;a733_radio_report_sdio(&hosted,&h);
+                const struct a733_radio_sdio expect={0x400000a4u,0x0801ad09u,2048,6144,1024,255,
+                    (uint8_t)(SUNXI_SDIO_CONTROLLER_ERROR|16u|64u)};
+                assert(a733_radio_report_encode(&hosted,encoded,sizeof(encoded))==n);
+                for(unsigned i=0;i<A733_RADIO_RESULT_FUNCTIONS;++i)
+                    assert(!memcmp(encoded+pads+8*i,(const uint8_t *)&expect+2*i,2));
                 break;}
             case STARTUP_DEADLINE:time_us=assoc.startup_deadline_us;end=board_radio_poll(&app);break;
             case BOARD_FAILED:end=board_radio_external_failure(&app);break;
@@ -904,6 +920,8 @@ int main(void)
                     }
                 }
                 assert(!atomic_load(&app.data_done)==(variant==DATA_CASES)&&!memcmp(app.data_peer,(uint8_t[4]){0},4));
+                /* The record takes the radio's last unicast rate and the adapter's drops, saturated at 255. */
+                app.session.data.rx_rate=108;app.session.sockets.network.rx_dropped=300;
                 session_result=A733_SESSION_MANAGEMENT;
                 for(unsigned polls=0;app.stage!=SCANNED;++polls)assert(polls<4&&board_radio_poll(&app)!=BOARD_RADIO_RETAINED);
                 const struct a733_radio_report *done=board_radio_report(&app);const struct a733_radio_data *d=&done->data;
@@ -917,7 +935,8 @@ int main(void)
                 switch(variant){
                 case DATA_COMPLETE:
                     assert(d->flags==A733_RADIO_DATA_COMPLETE&&!d->result&&d->status==200&&d->body_bytes==3000&&
-                        d->header_bytes==data_header_bytes&&d->receives==5&&d->us_connect==10&&d->us_first==30&&d->us_body==40);
+                        d->header_bytes==data_header_bytes&&d->receives==5&&d->us_connect==10&&d->us_first==30&&d->us_body==40&&
+                        d->rx_rate==108&&d->rx_dropped==255);
                     break;
                 case DATA_STATUS:
                     assert(d->flags==A733_RADIO_DATA_STATUS&&!d->result&&d->status==404&&!d->body_bytes&&
@@ -936,8 +955,18 @@ int main(void)
                     break;
                 }
                 uint8_t encoded[1024];size_t n=a733_radio_report_encode(done,encoded,sizeof(encoded));
-                assert(n==a733_radio_report_bytes(done)&&(encoded[37]&128u)&&(encoded[37]&64u)&&encoded[8]==5&&
-                    !memcmp(encoded+n-36,d,36)&&!memcmp(encoded+n-100,&done->address,64));
+                /* The event build also measures the exchange: its time split follows the data section. */
+                const size_t t=done->has_timing?sizeof(done->timing):0;
+#ifdef SUNSTONE_A733_RADIO_IRQ
+                /* The models never block the owner in its online wait, so the waits stay zero; the window and its
+                 * place in the record are what is checked. */
+                assert(t&&!done->timing.irq_wakes&&!done->timing.other_wakes);
+#else
+                assert(!t);
+#endif
+                assert(n==a733_radio_report_bytes(done)&&(encoded[37]&128u)&&(encoded[37]&64u)&&encoded[8]==6&&
+                    !!(encoded[38]&1u)==!!t&&!memcmp(encoded+n-t,&done->timing,t)&&
+                    !memcmp(encoded+n-t-36,d,36)&&!memcmp(encoded+n-t-100,&done->address,64));
                 for(size_t i=0;i+4<=n;++i)assert(memcmp(encoded+i,answer,4));
                 for(size_t i=0;i+4<=sizeof(app);++i)assert(memcmp((const uint8_t *)&app+i,answer,4));
             }

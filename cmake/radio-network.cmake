@@ -31,8 +31,11 @@ if(SUNSTONE_TCP_DIR AND SUNSTONE_RSN_DIR)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${SUNSTONE_TCP_DIR}/source/FreeRTOS_TCP_Transmission_IPv4.c"
     "${network_root}/patches/freertos-tcp-ipv4-return-checksum.patch")
-  # A datagram whose next hop has no ARP entry waits for the ARP reply instead of being dropped.
-  foreach(held ARP:freertos-tcp-arp-hold UDP_IPv4:freertos-tcp-udp-arp-hold)
+  # A datagram whose next hop has no ARP entry waits for the ARP reply instead of being dropped, and a received segment
+# is acknowledged when an earlier ACK is still postponed (at least every second segment). The IP task's event queue and
+# the network buffers' descriptors take their storage from sunstone_net_memory when the stack starts.
+  foreach(held ARP:freertos-tcp-arp-hold UDP_IPv4:freertos-tcp-udp-arp-hold
+    TCP_Transmission:freertos-tcp-ack-every-second-segment IP:freertos-tcp-event-queue-ledger)
     string(REPLACE ":" ";" held "${held}")
     list(GET held 0 held_unit)
     list(GET held 1 held_patch)
@@ -46,9 +49,13 @@ if(SUNSTONE_TCP_DIR AND SUNSTONE_RSN_DIR)
 # DNS runs in the IP task; use its actual nonblocking socket internals.
 set_property(SOURCE "${SUNSTONE_TCP_DIR}/source/FreeRTOS_DNS.c" APPEND PROPERTY
   COMPILE_DEFINITIONS DNS_BindSocket=sunstone_net_dns_bind DNS_CloseSocket=sunstone_net_dns_close)
+  apply_build_patch("${CMAKE_CURRENT_BINARY_DIR}/BufferAllocation_1.c"
+    "${SUNSTONE_TCP_DIR}/source/portable/BufferManagement/BufferAllocation_1.c" "${network_root}/patches/freertos-tcp-buffers-ledger.patch")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${SUNSTONE_TCP_DIR}/source/portable/BufferManagement/BufferAllocation_1.c" "${network_root}/patches/freertos-tcp-buffers-ledger.patch")
   add_executable(radio-network-model EXCLUDE_FROM_ALL ${network_sources} ${tcp_sources}
     "${FREERTOS_DIR}/event_groups.c" "${FREERTOS_DIR}/portable/MemMang/heap_4.c"
-    "${SUNSTONE_TCP_DIR}/source/portable/BufferManagement/BufferAllocation_1.c"
+    "${CMAKE_CURRENT_BINARY_DIR}/BufferAllocation_1.c"
     "${network_root}/network/allocator.c" "${network_root}/runtime/memmove.c" "${network_root}/checks/radio-network.c"
     "${network_root}/drivers/net/aic8800_network.c" "${network_root}/drivers/net/sunstone_net.c"
     "${network_root}/drivers/net/sunstone_sntp.c" "${network_root}/drivers/net/aic8800_data.c" "${network_root}/drivers/net/aic8800_wifi.c"
@@ -60,6 +67,10 @@ set_property(SOURCE "${SUNSTONE_TCP_DIR}/source/FreeRTOS_DNS.c" APPEND PROPERTY
     get_target_property(value kernel-check ${property})
     set_property(TARGET radio-network-model PROPERTY ${property} "${value}")
   endforeach()
+  # The model has no unified ledger, so its heap also holds the stack's large storage (network/allocator.c): each of the
+  # service's 4 sockets' streams (3,352,160 + 5,840 bytes), the segment table, the 1,160 frames (1,781,760 bytes) with
+  # their descriptors and the IP task's queue, beside the kernel's 256 KiB: about 15.6 MB.
+  target_compile_definitions(radio-network-model PRIVATE "SUNSTONE_NET_HEAP_BYTES=(16u*1024u*1024u)")
   target_include_directories(radio-network-model BEFORE PRIVATE "${network_root}/network/include" "${SUNSTONE_NETWORK_C_HEADERS}")
   target_include_directories(radio-network-model PRIVATE "${SUNSTONE_TCP_DIR}/source/include" "${SUNSTONE_TCP_DIR}/source/portable/Compiler/GCC")
   sunstone_enable_radio_security(radio-network-model "${SUNSTONE_RSN_DIR}")

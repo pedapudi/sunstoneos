@@ -1,0 +1,15 @@
+--- a/source/FreeRTOS_TCP_Transmission.c
++++ b/source/FreeRTOS_TCP_Transmission.c
+@@ -1196,7 +1196,12 @@
+             /* In case we're receiving data continuously, we might postpone sending
+              * an ACK to gain performance. */
+             /* lint e9007 is OK because 'uxIPHeaderSizeSocket()' has no side-effects. */
++            /* An ACK is postponed for one segment only: a segment that arrives while an
++             * earlier ACK is postponed is acknowledged at once, so at least every second
++             * segment is acknowledged (RFC 1122 section 4.2.3.2, RFC 5681 section 4.2).
++             * Otherwise a sender with a full window waits a round trip for each window. */
+             if( ( ulReceiveLength > 0U ) &&                           /* Data was sent to this socket. */
++                ( pxSocket->u.xTCP.pxAckMessage == NULL ) &&          /* No ACK is postponed yet. */
+                 ( lRxSpace >= lMinLength ) &&                         /* There is Rx space for more data. */
+                 ( pxSocket->u.xTCP.bits.bFinSent == ipFALSE_BOOL ) && /* Not in a closure phase. */
+                 ( xSendLength == xSizeWithoutData ) &&                /* No Tx data or options to be sent. */

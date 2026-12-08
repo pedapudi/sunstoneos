@@ -1,5 +1,7 @@
 #include "sdio_card.h"
 #include "aic8800_sdio_codec.h"
+#include "sunxi_smhc.h"
+#include "a733_radio_platform_native.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -13,6 +15,10 @@ struct model {
     unsigned bytes, position, status_reads, module_divisor, module_calls;
     int write, active, irq_level, allow_irq_ack, stall_fifo, hold_data_over;
     int no_cmd_done, hold_reset, r5_error, late_completion, fail_fifo, report_level, fail_module;
+    /* Streaming read: the card pushes stream_words words into the 1,024-word FIFO per host tick; arrived counts the
+     * bytes in so far. A full FIFO stops the card clock cleanly only between blocks with the read threshold at the
+     * block size (THLD, manual 11.3.8.30); anywhere else the model fails the block's CRC (RINT bit 7). */
+    int stream, crc; unsigned stream_words, arrived;
 };
 static struct model m;
 static struct sunxi_sdio host;
@@ -29,11 +35,19 @@ static int module_cb(void *context, unsigned divisor)
     assert(x->regs[0x04 / 4] == 0 && !(x->regs[0x18 / 4] & (1u << 31))); /* Card clock stopped. */
     x->module_divisor = divisor; return !x->fail_module;
 }
+/* The radio's register filter admits every offset the controller core uses (SDC1 at 0x04021000). */
 static int read_cb(void *context, uint32_t offset, uint32_t *out)
 {
     struct model *x = context; ++x->accesses; assert(offset < 0x400 && !(offset & 3));
+    assert(a733_radio_platform_native_address(UINT32_C(0x04021000) + offset, 0));
     if (offset == 0 && !x->hold_reset) x->regs[0] &= ~7u;
     if (offset == 0x38 && x->irq_level) x->regs[offset / 4] |= 1u << 16;
+    if (offset == 0x3c && x->stream) {
+        ++x->status_reads;
+        unsigned level = (x->arrived - x->position) / 4;
+        *out = (level ? 0 : 4u) | (level == SUNXI_SMHC_FIFO_DEPTH ? 8u : 0) | (uint32_t)level << 17;
+        return 1;
+    }
     if (offset == 0x3c) {
         ++x->status_reads;
         *out = x->active && !x->write && (x->stall_fifo || x->position == x->bytes) ? 4u : 0;
@@ -46,6 +60,7 @@ static int read_cb(void *context, uint32_t offset, uint32_t *out)
     if (offset == 0x200) {
         if (x->fail_fifo && x->position == 4) return 0;
         assert(x->active && !x->write && !x->stall_fifo && x->position + 4 <= x->bytes);
+        assert(!x->stream || x->position + 4 <= x->arrived);
         *out = 0;
         for (unsigned i = 0; i < 4; ++i) *out |= (uint32_t)(uint8_t)(x->position + i) << (8 * i);
         x->position += 4; ++x->words;
@@ -57,6 +72,7 @@ static int read_cb(void *context, uint32_t offset, uint32_t *out)
 static int write_cb(void *context, uint32_t offset, uint32_t value)
 {
     struct model *x = context; ++x->accesses; assert(offset < 0x400 && !(offset & 3));
+    assert(a733_radio_platform_native_address(UINT32_C(0x04021000) + offset, 1));
     assert(offset != 0x78); /* eMMC reset must not be toggled for this radio. */
     if (offset == 0x38) {
         if (value & (1u << 16)) assert(x->allow_irq_ack);
@@ -138,8 +154,22 @@ static void reset_model(void)
         .context = &m, .module_hz = 750000 };
     assert(sunxi_sdio_init(&host, &cfg));
 }
+static void card_step(void)
+{
+    if (!m.stream || !m.active || m.write || m.crc) return;
+    unsigned block = m.regs[0x10 / 4];
+    uint32_t threshold = m.regs[0x100 / 4];
+    int gated = (threshold & 1u) && ((threshold >> 16) & 0xfffu) == block;
+    for (unsigned i = 0; i < m.stream_words && m.arrived < m.bytes; ++i) {
+        unsigned level = (m.arrived - m.position) / 4;
+        if (gated && m.arrived % block == 0 && SUNXI_SMHC_FIFO_DEPTH - level < block / 4) break;
+        if (level == SUNXI_SMHC_FIFO_DEPTH) { m.regs[0x38 / 4] |= 1u << 7; m.crc = 1; break; }
+        m.arrived += 4;
+    }
+}
 static void tick_host(void)
 {
+    card_step();
     ++m.now; unsigned before = m.words;
     sunxi_sdio_poll(&host);
     assert(m.words - before <= (host.wide ? SUNXI_SDIO_FIFO_BUDGET_WIDE : SUNXI_SDIO_FIFO_BUDGET));
@@ -265,6 +295,15 @@ static void faults(void)
     assert(host.result.transferred == 64 && (host.result.interrupts & 8));
     assert(host.result.error == SUNXI_SDIO_TIMEOUT); retained();
 
+    /* A controller error bit (RINT bit 9, data timeout) while the read's FIFO is empty: the result keeps the raw
+     * interrupt bits and the status register read with them. */
+    reset_model(); prepare(); m.stall_fifo = 1; memset(data, 0, sizeof(data));
+    request = (struct sunxi_sdio_request){ .command = 53, .argument = 0x10001e40, .data = data, .bytes = sizeof(data) };
+    assert(sunxi_sdio_submit(&host, &request, m.now + 100));
+    tick_host(); tick_host(); m.regs[0x38 / 4] |= 1u << 9; tick_host();
+    assert(host.result.error == SUNXI_SDIO_CONTROLLER_ERROR && (host.result.interrupts & (1u << 9)) &&
+           host.result.status == 4u); retained();
+
     reset_model(); prepare(); m.late_completion = 1;
     request = (struct sunxi_sdio_request){ .command = 52 };
     assert(sunxi_sdio_submit(&host, &request, m.now + 100)); tick_host(); tick_host();
@@ -313,8 +352,8 @@ static void widen(void)
     m.report_level = 1; unsigned reads = m.status_reads;
     assert(sunxi_sdio_submit(&host, &request, m.now + 100));
     while (host.state == SUNXI_SDIO_QUEUED) tick_host(); /* FIFO reset, then issue. */
-    reads = m.status_reads; tick_host(); /* Response plus one level-sized 128-word burst. */
-    assert(m.words == 128 && m.status_reads - reads == 1);
+    reads = m.status_reads; tick_host(); /* Response plus the whole read: one level-sized 256-word burst. */
+    assert(m.words == 256 && m.status_reads - reads == 1);
     complete_after(&request);
     for (unsigned i = 0; i < sizeof(bytes); ++i) assert(bytes[i] == (uint8_t)i);
     /* An uncertain module change is terminal and retains the stopped controller. */
@@ -327,6 +366,45 @@ static void widen(void)
     assert(sunxi_sdio_widen(&host, 8, m.now + 100));
     for (unsigned i = 0; i < 20 && host.state == SUNXI_SDIO_WIDENING; ++i) tick_host();
     assert(host.result.error == SUNXI_SDIO_SETUP_ERROR && !host.wide); retained();
+}
+/* A 12-block read the card sends at 512 words per tick while the owner is away for three ticks: the FIFO fills. With the read
+ * threshold at the block size the card waits between blocks and the read completes; the threshold register keeps its
+ * other bits and quiesce restores the value found. */
+static void fifo_threshold(void)
+{
+    reset_model(); prepare(); enumerate();
+    assert(sunxi_sdio_widen(&host, 8, m.now + 100));
+    for (unsigned i = 0; i < 20 && host.state == SUNXI_SDIO_WIDENING; ++i) tick_host();
+    assert(host.state == SUNXI_SDIO_READY);
+    m.regs[0x100 / 4] = 4u; /* the write threshold enable, as found */
+    static uint8_t bytes[12 * 512]; struct sunxi_sdio_request request;
+    assert(sdio_card_cmd53(&card, 1, 0x0f, 0, 0, 512, bytes, sizeof(bytes), &request));
+    m.stream = 1; m.stream_words = 512;
+    const struct sunxi_sdio_counts before = host.counts;
+    assert(sunxi_sdio_submit(&host, &request, m.now + 1000));
+    for (unsigned i = 0; i < 200 && host.state != SUNXI_SDIO_DONE && host.state != SUNXI_SDIO_FAULT; ++i) {
+        /* A poll drains the whole FIFO, so the card fills it only while the owner is away: here for three ticks. */
+        if (i == 2) for (unsigned away = 0; away < 3; ++away) { card_step(); ++m.now; }
+        tick_host();
+    }
+    if (host.state != SUNXI_SDIO_DONE)
+        printf("fifo threshold: state %d error %d rint %#x moved %zu peak %u\n", (int)host.state, (int)host.result.error,
+               host.result.interrupts, host.result.transferred, host.peak_level);
+    assert(host.state == SUNXI_SDIO_DONE && !m.crc && host.result.transferred == sizeof(bytes));
+    assert(m.regs[0x100 / 4] == ((512u << 16) | 4u | 1u));
+    assert(host.peak_level > SUNXI_SMHC_FIFO_DEPTH - 128u && host.peak_level <= SUNXI_SMHC_FIFO_DEPTH);
+    assert(host.largest_read_blocks == 12);
+    /* The counts: one 12-block read, every word moved once, and each poll with data ended at the word budget, at an
+     * empty FIFO or, once, at the read's end. Only a poll that finds the FIFO full moves the whole budget. */
+    const struct sunxi_sdio_counts *c = &host.counts;
+    assert(c->reads - before.reads == 1 && c->read_blocks - before.read_blocks == 12);
+    assert(c->words - before.words == sizeof(bytes) / 4);
+    assert(c->polls - before.polls == c->cap_ends - before.cap_ends + c->empty_ends - before.empty_ends + 1);
+    struct sunxi_sdio_result result; assert(sunxi_sdio_take_result(&host, &result));
+    for (unsigned i = 0; i < sizeof(bytes); ++i) assert(bytes[i] == (uint8_t)i);
+    assert(sunxi_sdio_quiesce(&host, m.now + 100));
+    for (unsigned i = 0; i < 6 && host.state == SUNXI_SDIO_QUIESCING; ++i) tick_host();
+    assert(host.state == SUNXI_SDIO_QUIESCED && m.regs[0x100 / 4] == 4u);
 }
 /* Controller shutdown: card clock stopped and interrupts masked, each read back. */
 static void quiesce(void)
@@ -398,7 +476,7 @@ int main(int argc, char **argv)
         cis_shape(); puts("SDIO model: malformed function-extension tuple shapes rejected");
     } else {
         assert(argc == 1);
-        success(); faults(); select_and_io_fault(); cis_shape(); reinit_refusal(); widen(); quiesce();
+        success(); faults(); select_and_io_fault(); cis_shape(); reinit_refusal(); widen(); fifo_threshold(); quiesce();
         puts("SDIO model: enumeration, identity transfer, byte/block PIO, IRQ ownership, four-bit widening and retained faults passed");
     }
     return 0;

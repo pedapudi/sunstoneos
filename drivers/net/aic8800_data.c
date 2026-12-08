@@ -86,6 +86,15 @@ int aic8800_data_sent(struct aic8800_data *d,const void *owner)
     else {d->state=AIC8800_DATA_DONE;d->completion_deadline=d->deadline;}
     return 1;
 }
+/* The data rate from a received record's header (the reference's struct hw_rxhdr, aic8800_fdrv/rwnx_rx.h): its receive
+ * vector 1 starts at byte 12 with the format in the low four bits (0 non-HT, 1 non-HT duplicate), and the legacy rate
+ * code is the high four bits of byte 16. The codes map to rates as the reference's legrates_lut: 0 to 3 the DSSS and CCK
+ * rates, 8 to 15 the OFDM rates. Returns 0.5 Mbit/s units, 0xff for an HT or later format, 0 for an unused code. */
+static uint8_t rx_rate(const uint8_t *p)
+{
+    static const uint8_t half_mbit[16]={2,4,11,22,0,0,0,0,96,48,24,12,108,72,36,18};
+    return (p[12]&15)>1?0xffu:half_mbit[p[16]>>4];
+}
 /* One A-MSDU subframe at MPDU offset at: DA, SA, big-endian MSDU length, then
  * an RFC 1042 SNAP MSDU with an ordinary EtherType. Every subframe except the
  * last is padded to four bytes, as in the reference receive path. Returns the
@@ -161,6 +170,7 @@ enum aic8800_codec_result aic8800_data_response(struct aic8800_data *d,const voi
         if(!aic8800_security_rx_key(d->security,!!(m[4]&1),ccmp[3]>>6,tid,pn,&key_slot))return AIC8800_CODEC_UNRELATED;
         header+=8;
     }
+    if(!(m[4]&1))d->rx_rate=rx_rate(p); /* unicast: group frames go at a basic rate */
     if(amsdu) {
         /* Validate every subframe before committing the MPDU's packet number.
          * EAPOL is never accepted inside an aggregate. */
