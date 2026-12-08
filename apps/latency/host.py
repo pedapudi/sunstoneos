@@ -1176,7 +1176,11 @@ def decode_npu(payload, frequency, stream_mask):
 def npu_subphase_wakes(cores, npu, frequency):
     """Each core's busy wakes by sub-phase. The quota steps put busy wakes 32k to 32k + 31 in sub-phase k, each opened by
     its own wake 0. A wake whose ready stamp precedes the NPU state change that opened its sub-phase (the busy run's warm-up
-    for the first on sub-phase, its drain for the off sub-phase after) is counted as early."""
+    for the first on sub-phase, its drain for the off sub-phase after) is counted as early: part of its latency was spent
+    in the previous NPU state. The ready stamp of a core that times itself is the counter time of the kernel tick that
+    released it, so a tick that runs late makes a wake early although the wake was armed after the state change. A wake
+    that ran before that state change (ran_early) would mean the quota opened the sub-phase before the NPU changed state;
+    the workload raises the quota only after the change, so ran_early is zero in every result."""
     k_on = npu['on'].index(True)
     opened = [None] * NPU_SUBPHASES
     opened[k_on] = npu['runs'][1]['warm']
@@ -1193,6 +1197,7 @@ def npu_subphase_wakes(cores, npu, frequency):
             rows.append({'on': npu['on'][k], 'wake0_us': us[0], 'max_us': max(us), 'max_after_wake0_us': max(us[1:]),
                          'mean_us': sum(us) / len(us), 'mean_after_wake0_us': sum(us[1:]) / (len(us) - 1),
                          'early': sum(1 for w in part if opened[k] is not None and w['ready'] < opened[k]),
+                         'ran_early': sum(1 for w in part if opened[k] is not None and w['running'] < opened[k]),
                          'us': us, 'ready': [w['ready'] for w in part]})
         out.append(rows)
     return out
