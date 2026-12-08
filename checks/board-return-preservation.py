@@ -28,6 +28,8 @@ def main():
     sys.path.insert(0, str(args.tool_tree/'tools'))
     import board
     import board_images as images
+    # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
+    board.CACHE = args.out.resolve()/'board-cache'; board.CACHE.mkdir()
     records = images.load('preservation_real_return_host', args.host_tree/'apps/os/cpu-return-host.py')
     if args.npu_parser_tree:
         records.npu_capture=images.load('preservation_real_npu_parser',args.npu_parser_tree/'apps/os/npu-report.py')

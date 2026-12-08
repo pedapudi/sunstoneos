@@ -286,11 +286,17 @@ class Image:
 
     def application(self, name, sources, manifest):
         """The generated image binding of one application (tools/sunstone-manifest.py) and
-        the wrapper that reports its first instruction."""
+        the wrapper that reports its first instruction. Without a manifest the generator writes
+        the default one, as cmake/sunstone-application.cmake does."""
         cname = name.replace('-', '_')
         generated = self.work / 'app' / name
         generated.mkdir(parents=True, exist_ok=True)
-        shutil.copy(manifest, generated / 'manifest-input.json')
+        if manifest is None:
+            done = run([PYTHON, '-B', ROOT / 'tools/sunstone-manifest.py', 'default', '--name', name, '--output',
+                        generated / 'manifest-input.json'], self.log)
+            assert done.returncode == 0, done.stderr
+        else:
+            shutil.copy(manifest, generated / 'manifest-input.json')
         done = run([PYTHON, '-B', ROOT / 'tools/sunstone-manifest.py', 'emit', '--manifest',
                     generated / 'manifest-input.json', '--output', generated], self.log)
         assert done.returncode == 0, done.stderr
@@ -722,6 +728,11 @@ def main():
                                         ROOT / 'apps/storage-write-test/manifest.json')
         return image.build(application)
 
+    def build_no_manifest():
+        """An application registered without a manifest, which takes the generator's defaults."""
+        image = Image(out / 'build-no-manifest')
+        return image.build(image.application('no-manifest', ['apps/no-manifest/main.c'], None))
+
     def build_notify():
         """An application that is given the OS's notifications while it waits (docs/notifications.md)."""
         image = Image(out / 'build-notify')
@@ -823,6 +834,7 @@ def main():
         slot1_direct_elf = pool.submit(build_slot1_direct).result()
         heap_elf, heap_big_elf, heap_early_elf = heap_elf.result(), heap_big_elf.result(), heap_early.result()
         notify_elf = pool.submit(build_notify).result()
+        no_manifest_elf = pool.submit(build_no_manifest).result()
         tlbi_elfs = {k: pool.submit(build_tlbi, 'build-tlbi-%d-%d' % k, *k).result() for k in ((0, 1), (1, 1), (2, 10), (3, 1))}
         upper_elf = pool.submit(build_upper).result()
         usb_race_elf = pool.submit(build_usb_race).result()
@@ -1002,6 +1014,17 @@ def main():
     c.require(violation['core'] == '0' and 0x41000000 <= int(violation['SP_EL0'], 16) < 0x41200000,
               'the violation is not the code-block SP_EL0 on core 0: %s' % violation['line'])
     c.require(c.main is None, 'the application started after the violation')
+
+    # An application without a manifest: its main task runs on a Cortex-A55 core with the default grant (no device,
+    # region or worker core) and returns its 48-byte result after ten deadlines 100 ms apart (apps/no-manifest/main.c).
+    c = run_case('no-manifest-default', no_manifest_elf, scenario(usb_ready_ms=usb_delay_ms), None)
+    c.clean()
+    c.require(c.main is not None and int(c.main['core']) < 6 and c.main['regions'] == '0',
+              'the manifest-less main task ran off the A55 cores or was granted a region')
+    c.require(c.finished is not None and c.finished['payload_bytes'] == '48', 'the manifest-less application did not finish')
+    magic, version, main_core, workers, deadlines, late, elapsed, margin = struct.unpack('<QIIIIQQQ', bytes.fromhex(c.finished['result']))
+    c.require((magic, version, main_core, workers, deadlines) == (0x3146494e414d4f4e, 1, 0xffffffff, 0, 10) and
+              elapsed >= 1_000_000 and margin > 0, 'the manifest-less result differs')
 
     # 10. The hardware facts probe (docs/hardware/a733-facts-probe.md): every core records its registers at EL1 before
     # the scheduler, the application returns the table, and the host decoder reads it. QEMU's GICv3 is not the

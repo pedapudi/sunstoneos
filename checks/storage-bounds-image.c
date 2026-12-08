@@ -45,10 +45,15 @@ int main(int argc, char **argv)
         }
         struct a733_storage_bounds x = {0};
         assert(!a733_storage_bounds_parse(&x, bad, bn) && x.state == A733_BOUNDS_EMPTY);
+        /* A wrong magic, length or count makes verify read nothing, so the time bound counts no backup sector. */
+        if (i != 5 && i != 6) assert(a733_storage_bounds_backup_sectors(bad, bn) == 0);
     }
+    memcpy(bad, blob, n); memcpy(bad, A733_BOUNDS_MAGIC_SCRATCH, 8);
+    assert(a733_storage_bounds_backup_sectors(bad, n) == 0);           /* a scratch blob lists no backup sector */
     assert(a733_storage_bounds_parse(&b, blob, n) && b.state == A733_BOUNDS_PARSED);
     assert(!a733_storage_bounds_allows(&b, wfirst(&b, 0), 1));      /* parsed but not verified */
     unsigned backup_sectors = 0; for (unsigned i = 0; i < b.backups; ++i) backup_sectors += (unsigned)bcount(&b, i);
+    assert(a733_storage_bounds_backup_sectors(blob, n) == backup_sectors);   /* the sectors verify reads, counted before the copy */
     assert(a733_storage_bounds_verify(&b, read_sector, NULL) && b.state == A733_BOUNDS_VERIFIED && reads == backup_sectors);
     /* Boundaries of every write range. */
     for (unsigned i = 0; i < b.writes; ++i) {

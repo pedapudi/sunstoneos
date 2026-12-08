@@ -7,11 +7,16 @@ import argparse
 import pathlib
 import sys
 import struct
+import tempfile
 
 root = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / 'tools'))
 import board
 import radio_scan_prepare as prep
+
+# The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
+_scratch = tempfile.TemporaryDirectory(prefix='radio-stage-limit-')
+board.CACHE = pathlib.Path(_scratch.name)
 
 
 def parse(*arguments):

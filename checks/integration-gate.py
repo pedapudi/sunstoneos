@@ -112,7 +112,7 @@ def plan(value=None, changed=None, index=None):
                            'output_option': entry.get('output_option', '--output')})
     if set(changed or []) & {'tools/git-hooks/pre-push', 'checks/harness.py', 'checks/pre-push-hook.py', 'untracked-hook-input.txt'}:
         checks.append({'check': 'pre-push-hook.py', 'status': 'runnable', 'needs': [], 'output': True})
-    return {'baseline': 'sup', 'revisions': ['base', 'head'], 'range': value, 'changed': changed, 'checks': checks}
+    return {'baseline': 'sup', 'revisions': ['base', 'head'] if value else None, 'range': value, 'changed': changed, 'checks': checks}
 ''')
         (selector.parent / 'pre-push-hook.py').write_text('CHECK_INPUTS = ("untracked-hook-input.txt",)\nprint("fake hook fixture")\n')
         hook = source / 'tools/git-hooks/pre-push'
@@ -286,6 +286,23 @@ def plan(value=None, changed=None, index=None):
         self.assertEqual(record['base'], 'base')
         self.assertEqual(record['tree'], subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=self.source, text=True).strip())
         self.assertEqual(sorted(record['checks']), ['focused.py', 'progress.py'])
+
+    def test_landing_gate_records_its_tree_with_the_given_base(self):
+        # A --changed pass records its tree only when the caller names the base (tools/land.py passes the merged bringup commit).
+        base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.source, text=True).strip()
+        result = self.run_gate('--changed', 'focused.py', label='plain')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.sandbox / 'build/gate-plain/gate-record.json').exists())
+        result = self.run_gate('--changed', 'focused.py', '--record-base', 'HEAD', label='landing')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        record = json.loads((self.sandbox / 'build/gate-landing/gate-record.json').read_text())
+        self.assertEqual(record['base'], base)
+        self.assertEqual(record['tree'], subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=self.source, text=True).strip())
+        self.assertEqual(sorted(record['checks']), ['focused.py', 'progress.py'])
+        for args in (('--affected', 'HEAD~1..HEAD', '--record-base', 'HEAD'), ('--changed', 'focused.py', '--record-base', 'nonesuch')):
+            result = self.run_gate(*args, label='refused')
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn('--record-base', result.stderr)
 
     def test_parallel_checks_start_longest_first_by_earlier_timings(self):
         # The selection lists focused.py before progress.py. One worker shows the start order: the longest recorded step first.
