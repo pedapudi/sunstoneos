@@ -32,7 +32,7 @@ peripherals remain unqualified.
 
 ## Open work
 
-1. Complete the reviewed USB launch admission facts, then qualify the registered return path. The empty-port diagnostic reaches ATTACH before xHCI starts; it tests partial startup and Type-C stop only. Started-controller retirement needs an admitted adapter or hub and an attached device. Gen1 needs at least 900 mA plus image-bound COMB0 and topology authority.
+1. Qualify the registered return path on the board. The `usb-host` board profile in `tools/session-facts.json` pins the launch admission facts with their sources; `tools/session.py build --device-profile usb-host` (keyboard) or `usb-camera` (webcam) selects it, and both the image's EL3 admission and the runner admit the sessions. The FUSB302 Device ID and the DWC_usb31 release are read from the hardware, not pinned: the provider admits 0x80 to 0x82 and the platform the releases it programs. In the returning lifetime the host task waits in ATTACH for the Type-C provider's notification instead of polling every 50 µs, and USB0 does not run (it has only a resident session). The first empty-port run, entry `1796753009175084696-d01ff2ce`, admitted and launched, but the host task stopped before the one-second wake count closed; its failure value now names the exit, the platform phase and the Type-C state. Started-controller retirement needs an attached device: `apps/usb-webcam` checksums one UVC frame and returns. Gen1 needs at least 900 mA plus image-bound COMB0 and topology authority.
 2. Qualify physical devices, DMA visibility, interrupt delivery, source current and cutoff, sustained traffic, capture contents and continuity, serial flow control and overruns, repeated attachment and recovery. An overloaded output may stay above the controller threshold, so VBUS loss does not always reveal an overload.
 3. Qualify physical cold start, fabric and security ownership, and wider USB1, USB2 and DWC3 operation.
 4. Close the real-time gaps in the [real-time audit](driver-realtime-audit.md): a bounded privileged serial submission interface, more than one outstanding TX per endpoint, a connected IRQ wake path for the JPEG variant, and physical timing and idle current.
@@ -53,7 +53,7 @@ Designs: [USB0 takeover](../designs/usb-session-takeover.md) (`docs/evidence/usb
 Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-usb-20261101.md).
 
 <!-- evidence-table:begin -->
-4 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+5 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -61,4 +61,5 @@ Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evid
 | `1793570915607590841-5a219698` | 2026-11-01 | 3-1 | `28ee313dea47` | returned | passed | run_total 10.6 s |
 | `1793571535501560347-d0b1985c` | 2026-11-01 | 3-1 | `9a241f3c7a3e` | returned | passed | run_total 11.467 s, vbus_rise_max 6.8 ms, vbus_fall_max 2 ms |
 | `1793571557988499335-8426c3ed` | 2026-11-01 | 3-1 | `68a7b3702bfb` | returned | passed | run_total 20.616 s, vbus_rise_max 6.8 ms, vbus_fall_max 2 ms |
+| `1796753009175084696-d01ff2ce` | 2026-12-08 | 3-1 | `203b08d208b0` | watchdog-reset | failed | run_total 20.832 s, board_time_at_stop 13.0426 s |
 <!-- evidence-table:end -->

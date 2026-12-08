@@ -180,6 +180,16 @@ status refreshes. With an empty port neither task wakes. A restored one-tick
 loop wakes the GPIO task 99 times in each case, which shows the count sees a
 poll.
 
+The USB2 host task had the same gap before its controller starts. While its
+platform waits in ATTACH for the provider's first publication,
+`a733_usb2_host_deadline()` returned 50 µs ahead, so an empty port woke the
+task about 20,000 times a second. The task now sleeps until the platform
+deadline. The provider's wait (`typec_host_notify()` in
+[`typec-wait.h`](../../apps/os/typec-wait.h)) notifies it once when the first
+publication appears and once when the provider is revoked.
+[`check-native.py`](../../apps/usb-empty-fail/check-native.py) counts the
+three owners' wakes over one modeled second and fails a build that polls.
+
 ## Interrupt routes and remaining provider gaps
 
 The pinned vendor device tree declares GPIOL SPI 198, S_TWI0 SPI 203 and S_TWI1
