@@ -506,6 +506,13 @@ image refuses with reason 32's condition. The SD driver is unchanged, and the
 CARD_RD_THLD read threshold (manual 11.3.8.30) stays open work for the SD
 reads, because the close and this stop do not involve it.
 
+The rewrite with the fixed image (`510b8b43`, run
+`1796753759973490219-66ae8fab`) met every prediction: status 0, four write
+calls, 247,296 bytes, no mismatch, no re-zero, read-back `15bffc5a…` and
+sector 0 unchanged. Its return ended with `RETURN_ROM` on core 0, and the
+session reset passed through the gate's warm path (GP2 `0x0c024041`). Stage 1
+has passed.
+
 A host power loss after the first write cold-boots the new stopping stage 2,
 which makes the RMR return at once, as rule 3 requires. Slot B's OS image
 belongs to stage 3, which needs the OS changes listed above.
