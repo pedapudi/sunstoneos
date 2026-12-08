@@ -13,6 +13,7 @@
 #define BASE UINT32_C(0x07084000)
 #define BGR UINT32_C(0x0701019c)
 #define APBS1 UINT32_C(0x07010010)
+#define CCU UINT32_C(0x02002000)
 #define SHARED (A733_CLOCK_APBS1|A733_CLOCK_REF|A733_CLOCK_OSC)
 /* The power task's pin lock retry after a write that found it busy: a small multiple of one register operation. */
 #define POWER_RETRY_US UINT64_C(50)
@@ -152,8 +153,8 @@ static int prepare(void *p,uint64_t d)
         if(x==A733_PMIC_BUSY||x==A733_PMIC_PENDING)return 0;if(x!=A733_PMIC_READY)goto fault;++n->stage;break;}
     case 4:case 5:r=snapshot(n,n->stage-4);if(r<0)goto fault;if(r)++n->stage;break;
     case 6:{
-        static const uintptr_t pages[]={BASE,0x07010000,0x07025000,0x07090000};
-        if(!at(pages[n->index]))goto fault;if(++n->index==4){n->index=0;++n->stage;}break;}
+        static const uintptr_t pages[]={BASE,0x07010000,0x07025000,0x07090000,CCU};
+        if(!at(pages[n->index]))goto fault;if(++n->index==5){n->index=0;++n->stage;}break;}
     case 7:{
         r=authority(n,0);if(r<0)goto fault;if(!r)return 0;
         enum a733_pins_result x=a733_pins_acquire_banked(n->config.pins,n->clock.owner,n->pin_requests,4,&n->pin,d);
@@ -168,12 +169,17 @@ static int prepare(void *p,uint64_t d)
         n->held=1;
         /* S_TWI1 shares TWI0's register set. The PMU registers of S_TWI0 are
          * absent from its manual register map and are never probed here. */
-        if(!observed(n,APBS1,0x0700001f,0)||!observed(n,BGR,0x20002,0)||!before(n))goto fault;
-        /* APBS1 source0 is raw DCXO, not the normalized PLL_REF output.
-         * The shared OSC/APBS1 leases and remote exclusion retain this image. */
-        uint32_t oscillator=a733_mmio_read32_dsb_sy_both(UINT32_C(0x07090160));
-        if(!before(n)||(oscillator&UINT32_C(0x10000002))!=UINT32_C(0x10000002))goto fault;
-        n->input_hz=a733_clock_dcxo_hz(oscillator);
+        if(!observed(n,BGR,0x20002,0)||!before(n))goto fault;
+        /* APBS1 (R_CCU+0x10, manual 4.2.5.3) with M=1: source 0 is the raw DCXO, source 4 SYS_CLK24M, the normalized
+         * PLL_REF output. The boot firmware hands off source 4 (0x04000000 at every FEL handoff on both boards, with a
+         * 26 MHz DCXO), as apps/os/i2c.c accepts for S_TWI2. The shared OSC/APBS1/REF leases and remote exclusion
+         * retain this image. */
+        uint32_t apbs1=a733_mmio_read32_dsb_sy_both(APBS1),oscillator=a733_mmio_read32_dsb_sy_both(UINT32_C(0x07090160));
+        if(!before(n)||(apbs1&~UINT32_C(0x07000000)))goto fault;
+        if(apbs1==0){if((oscillator&UINT32_C(0x10000002))!=UINT32_C(0x10000002))goto fault;n->input_hz=a733_clock_dcxo_hz(oscillator);}
+        else if(apbs1==UINT32_C(0x04000000)){
+            if(!a733_clock_ref24_valid(oscillator,a733_mmio_read32_dsb_sy_both(CCU))||!before(n))goto fault;n->input_hz=24000000;}
+        else goto fault;
         if(!a733_twi_divider(n->input_hz,&n->divider,&n->rate_hz))goto fault;
         if(!update(n,BGR,0x20000,0x20000)||!update(n,BGR,2,2)||
            !observed(n,BASE+0xc,0xfc,0)||!observed(n,BASE+0x10,255,0xf8)||

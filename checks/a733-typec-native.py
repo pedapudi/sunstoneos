@@ -96,7 +96,7 @@ with elfpath.open('rb') as f:
  symbols={s.name:s['st_value'] for s in elf.get_section_by_name('.symtab').iter_symbols()}
 u=Uc(UC_ARCH_ARM64,UC_MODE_ARM)
 regions=[(0x40000000,0x800000),(0x03400000,0x1000),(0x07010000,0x1000),(0x07025000,0x1000),
- (0x07083000,0x2000),(0x07090000,0x1000)]
+ (0x07083000,0x2000),(0x07090000,0x1000),(0x02002000,0x1000)]
 for a,n in regions:u.mem_map(a,n)
 for a,data in segments:u.mem_write(a,data)
 def put(a,v,n=4):u.mem_write(a,int(v).to_bytes(n,'little'))
@@ -104,6 +104,9 @@ def get(a,n=4):return int.from_bytes(u.mem_read(a,n),'little')
 def variable(name,n=4):return get(symbols[name],n)
 def test_time():return variable('typec_test_time',8)
 put(0x07090160,0x10008002 if args.dcxo26 else 0x10000002);put(0x0701019c,0x10001)
+# The handoff that every FEL run reads on both boards: APBS1 (R_CCU+0x10) = 0x04000000, SYS_CLK24M with M=1, from PLL_REF
+# (CCU+0) normalized to 24 MHz, N=96 and M=104 from the 26 MHz DCXO (0xf8675f00), N=M=96 from a 24 MHz one.
+put(0x07010010,0x04000000);put(0x02002000,0xf8675f00 if args.dcxo26 else 0xf85f5f00)
 put(0x07025000,0x22);put(0x07025014,0x11);put(0x07025024,5)
 for base,control in [(0x07083000,0x40),(0x07084000,0)]:
  for off,v in [(0xc,control),(0x10,0xf8),(0x14,0x29 if args.dcxo26 and base==0x07083000 else 0x28),(0x20,0x30),(0x200,0xf81000),(0x210,0x80c0),(0x218,0x100010)]:put(base+off,v)
@@ -317,7 +320,7 @@ enabled=next(t for kind,a,v,t in events if kind=='mmio' and a==0x07025010 and v&
 assert enabled-state['debounce_reads'][0][0]>=120000
 assert [v for kind,a,v,t in events if kind=='mmio' and a==0x0701019c]==[0x30001,0x30003]
 divider=[v for kind,a,v,t in events if kind=='mmio' and a==0x07084014]
-assert len(divider)==1 and (26000000 if args.dcxo26 else 24000000)==100000*(1<<(divider[0]&7))*(((divider[0]>>3)&15)+1)*10
+assert len(divider)==1 and 24000000==100000*(1<<(divider[0]&7))*(((divider[0]>>3)&15)+1)*10
 assert all(not(v&0x30) for kind,a,v,t in events if kind=='fusb' and a==2)
 assert [v for kind,a,v,t in events if kind=='fusb' and a==3]==[0xb0]
 

@@ -53,7 +53,7 @@ Designs: [USB0 takeover](../designs/usb-session-takeover.md) (`docs/evidence/usb
 Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-usb-20261101.md).
 
 <!-- evidence-table:begin -->
-7 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+8 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -64,4 +64,5 @@ Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evid
 | `1796753009175084696-d01ff2ce` | 2026-12-08 | 3-1 | `203b08d208b0` | watchdog-reset | failed | run_total 20.832 s, board_time_at_stop 13.0426 s |
 | `1796754875879109206-38965e28` | 2026-12-08 | 3-1 | `e00de774a515` | watchdog-reset | failed | run_total 19.758 s |
 | `1796755019644667074-026c12ea` | 2026-12-08 | 3-1 | `598c901cfaa7` | watchdog-reset | failed | run_total 19.518 s |
+| `1796755150711426928-1c50b190` | 2026-12-08 | 3-1 | `c55c747d9a21` | watchdog-reset | failed | run_total 19.632 s |
 <!-- evidence-table:end -->
