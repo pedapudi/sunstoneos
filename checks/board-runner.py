@@ -136,7 +136,9 @@ class Model:
                 if early:
                     self.registers[board.crumbs.RTC+0x110]=0x0c040c02
             else:
-                self.registers[flag]=0x0c024041
+                # The OS stopped renewing the gate's 0xb1 arming, which stage 2 and the OS only restarted; its expiry reset
+                # the board through the warm path.
+                self.registers[flag]=0x0c0240b1
                 self.registers[board.crumbs.RTC+0x100]=0x5c0d0001
                 self.registers[board.crumbs.RTC+0x104]=board.crumbs.EL3_STOP<<16|0x5000
             self.registers[board.crumbs.WDT_MODE]=0
@@ -228,11 +230,16 @@ class Model:
                     if self.variant=='marker-unclearable' and value&0xffff!=board.crumbs.MARKER_SET:i+=3;continue
                     if self.variant=='marker-clear-sticks' and self.registers.get(address,0)==board.crumbs.MARKER_CLEAR:i+=3;continue
                 if self.variant=='rearm-ignored' and address==board.crumbs.WDT_MODE and value&0xffff==0xb1:i+=3;continue
-                if address==board.WDT_SRST and self.variant.startswith('card-once-stop') and \
+                if address==board.WDT_SRST and self.variant.startswith('card-once') and \
                         self.registers.get(board.crumbs.RESET_WORDS['flag'])==board.crumbs.BOOT_ONCE:
                     # The software reset starts the card boot: the gate, boot0 (DRAM training 5.1 s measured), stage 2's open and
-                    # slot load (about 1 s) and its own software reset; -fallback adds the 26 s wait and ROM 0x20.
-                    self.pending,self.reset_at=True,self.clock+(0.6+0.1+5.1+1+(26 if self.variant.endswith('fallback') else 0)+0.1)
+                    # slot load (about 1 s). The stopping stage 2 then resets the system itself; -fallback adds the 26 s wait and
+                    # ROM 0x20. A full card boot adds the image's modeled 1 s lifetime and the gate's 16 s 0xb1 interval.
+                    if self.variant.startswith('card-once-stop'):
+                        self.pending,self.reset_at=True,self.clock+(0.6+0.1+5.1+1+(26 if self.variant.endswith('fallback') else 0)+0.1)
+                    else:
+                        self.pending,self.reset_at=True,self.clock+0.6+0.1+5.1+1+1+16
+                        if self.variant=='card-once-late':self.reset_at=self.clock+board.boot_once_deadline(1)['total_s']+5
                     return types.SimpleNamespace(returncode=1,stdout='',stderr='injected: the device left during the request')
                 if address==board.WDT_SRST and self.variant.startswith('srst-'):
                     # The software reset test: the register resets the board at once, so the request loses its device (srst-resets),
@@ -1033,7 +1040,7 @@ def boot_once_cases(out):
     runner waits with no FEL session for the card boot to end in the image's watchdog reset."""
     flag,slot=board.crumbs.RESET_WORDS['flag'],{'runtime_sha256':'0'*64,'slot':'A','generation':1}
     terms=board.boot_once_deadline(1)
-    assert terms=={'arm_expiry_s':4,'gate_watchdog_s':16,'slot_load_s':30,'resident_session_s':1,'final_watchdog_s':4,'margin_s':10,'total_s':65},terms
+    assert terms=={'start_s':3,'gate_watchdog_s':16,'slot_load_s':30,'resident_session_s':1,'final_watchdog_s':16,'margin_s':10,'total_s':76},terms
     def run(variant):
         def configure(args):args.boot_once_slot=out/'slot.json';args.approved_by='coordinator'
         with patch.object(images,'boot_once_slot',return_value=slot):
@@ -1046,27 +1053,27 @@ def boot_once_cases(out):
     boot=result['boot_once']
     assert result['outcome']=='watchdog-reset' and board.result_passed(result,decoded=False) and result['expected_reset'],result
     assert boot['gp2_written']==board.crumbs.BOOT_ONCE==boot['gp2_readback'] and boot['passed'],boot
-    assert boot['reset_words']['flag']==0x0c024041 and boot['reset_words']['marker']==board.crumbs.MARKER_KEYED,boot
-    assert boot['gate']=={'cold':False,'warm':True,'unmarked':False,'once':False,'refused_step':0,'mode':0x41},boot['gate']
+    assert boot['reset_words']['flag']==0x0c0240b1 and boot['reset_words']['marker']==board.crumbs.MARKER_KEYED,boot
+    assert boot['gate']=={'cold':False,'warm':True,'unmarked':False,'once':False,'refused_step':0,'mode':0xb1},boot['gate']
     assert boot['last']==board.crumbs.EL3_STOP<<16|0x5000 and boot['stop_value']==0x5000 and boot['decoded']['last']['stage']==0x0111,boot
     assert boot['deadline']==terms and 13<boot['seconds_to_return']<terms['total_s'],boot
     assert result['boot_once_slot']==slot and result['dram_mode']=='sram-only' and not result['launch_attempted']
     assert_no_launch(model)
     write=next(i for i,c in enumerate(model.calls) if c[:3]==['writel',hex(flag),hex(board.crumbs.BOOT_ONCE)])
-    arm=[i for i,c in enumerate(model.calls) if '0x16aa0041' in c]
-    assert len(arm)==1 and write<arm[0],'One reset, after the value is written and read back.'
+    srst=[i for i,c in enumerate(model.calls) if c[:3]==['writel',hex(board.WDT_SRST),hex(board.WDT_SRST_RESET)]]
+    assert len(srst)==1 and write<srst[0] and not any('0x16aa0041' in c for c in model.calls),'One software reset, after the value is written and read back.'
     assert model.registers[flag]==0 and not model.quarantined,'The gate record is cleared at the return.'
     assert [c for c in model.calls if c[:1]==['version']].__len__()==1,'No second FEL contact before the card boot ends.'
     passed('boot-once-pass')
     result,model,owner=run('card-once-gp2-stuck')
     assert result['outcome']=='refused-before-launch' and 'read back' in result['first_failure']['detail'],result
-    assert result['boot_once']['gp2_readback']==0 and not any('0x16aa0041' in c for c in model.calls) and model.registers[flag]==0
+    assert result['boot_once']['gp2_readback']==0 and not any(hex(board.WDT_SRST) in c for c in model.calls) and model.registers[flag]==0
     assert_no_launch(model)
     passed('boot-once-gp2-not-read-back-refused-before-reset')
     for variant in ('card-once-no-return','card-once-late'):
         result,model,owner=run(variant)
         assert result['outcome']=='no-return' and model.quarantined and not board.result_passed(result,decoded=False),(variant,result)
-        assert sum('0x16aa0041' in c for c in model.calls)==1,'A board that has not returned is never reset again.'
+        assert sum(hex(board.WDT_SRST) in c for c in model.calls)==1,'A board that has not returned is never reset again.'
         assert model.clock>=board.boot_once_deadline(1)['total_s'],(variant,model.clock)
         assert result['boot_once']['gp2_readback']==board.crumbs.BOOT_ONCE and 'watchdog_return' not in owner.record
         assert_no_launch(model)

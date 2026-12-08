@@ -31,6 +31,11 @@ def module(name, path):
     return value
 
 
+# The card first stage's cold state at stage-2 entry: WDT0 counting the gate's 0xb1 arming with configuration 1 and
+# output 2; the loader's entry has cleared GP2.
+GATE_STATE = {0x02050014: 0xb1, 0x02050010: 1, 0x02050018: 2}
+
+
 def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, restarted=None, srst_resets=True, retained=False,
                  dmac=None):
     """Run actual enter() through refusal or image entry; model only MMIO/counter.
@@ -321,10 +326,14 @@ def main():
         if len(raw) < 656 or len(raw) > 4096:
             results.append(dict(name=name, accepted=expected, linked=False))
             continue
-        result = native_entry(image, raw)
+        # A boot-once boot of the gate: WDT0 counts the gate's 0xb1 arming and the kept record carries ONCE.
+        result = native_entry(image, raw, GATE_STATE, consumed=True, record=0x0c029041)
         if expected:
             assert result['terminal'] == 'entered', name
-            assert [address for address, _ in result['writes']] == [0x02050018, 0x02050010, 0x02050014, 0x0205000c]
+            # Stage 2 keeps the gate's arming (docs/designs/card-boot.md, rule 2): one restart, no mode, configuration
+            # or output write.
+            assert [address for address, _ in result['writes']] == [0x0205000c], result['writes']
+            assert result['registers'][0x02050014] == 0xb1
             epoch = struct.unpack_from('<Q', result['session'], 24)[0]
             assert 24000000 < epoch <= result['ticks']
             stamped = bytearray(raw)
@@ -336,6 +345,11 @@ def main():
             reserved = contract_layout['reserved']
             assert struct.unpack_from('<2Q', contract, reserved) == (SESSION, len(raw))
             assert contract[reserved + 16:reserved + 48] == hashlib.sha256(stamped).digest()
+            # The contract names the gate's arming and its 16 s window from the restart (the epoch).
+            fields = {f: struct.unpack_from('<Q', contract, contract_layout[f])[0] for f in
+                      ('armed_at', 'expires_at', 'watchdog_mode', 'watchdog_configuration', 'watchdog_output')}
+            assert fields == dict(armed_at=epoch, expires_at=epoch + 16 * 24000000, watchdog_mode=0xb1,
+                                  watchdog_configuration=1, watchdog_output=2), fields
             # The progress words name every entry step up to the armed watchdog.
             assert last_steps(result['marks']) == [(0x0b, 0), (0x0c, 0), (0x0d, 0), (0x0e, 0), (0x0f, 0)], result['marks']
         else:
@@ -350,32 +364,34 @@ def main():
             assert last_steps(result['marks']) == [(0x0b, 0)] and words[stage2_marks.FAULT] == stage2_marks.FINISH | 7, name
             assert words[stage2_marks.ESR] == detail, name
         results.append(dict(name=name, accepted=expected, linked=True))
-    # The card first stage's cold state at arming: WDT0 already counting at 0xb1
-    # with configuration 1 and output 2 and GP2 cleared by the loader's entry.
-    # Arming disarms it, then switches it to mode 0x41 with the same four
-    # writes as a disarmed entry: the board has shown expiry only for an
-    # arming from mode 0. Every other watchdog state is refused with no WDT0
-    # write.
-    gate = {0x02050014: 0xb1, 0x02050010: 1, 0x02050018: 2}
-    result = native_entry(image, plain, gate, consumed=True)
-    assert result['terminal'] == 'entered', 'gate-state-arms'
-    assert result['writes'][:1] == [[0x02050014, 0x16aa0000]], result['writes']
-    assert [address for address, _ in result['writes']] == [0x02050014, 0x02050018, 0x02050010, 0x02050014, 0x0205000c]
-    assert result['registers'][0x02050014] == 0x41 and result['registers'][0x02050010] == 1
-    assert result['registers'][0x02050018] == 2
-    # The arming the chain table records for the OS stage (tools/boot_chain.py) is the one this code makes.
+    # Rule 3: only a boot-once boot of the gate enters the OS. A cold power-up record, an unconsumed gate state or a
+    # FEL entry return to FEL through ROM 0x20 (status 8, detail 0xb1) with no WDT0 write. The image's restart is the
+    # gate's arming in the boot-chain table (tools/boot_chain.py): no mode write, so no arming of its own.
     chain = module('stage2_chain', 'tools/boot_chain.py')
     stage = next(s for s in chain.STAGES if s['name'] == 'os')
-    assert chain.armings(result['writes'], 0xb1) == [(stage['arming'], stage['mode'])], result['writes']
-    results.append(dict(name='gate-state-arms', accepted=True, linked=True))
+    result = native_entry(image, plain, GATE_STATE, consumed=True, record=0x0c029041)
+    assert chain.armings(result['writes'], 0xb1) == [] and (stage['mode'], stage['source']) == (
+        0xb1, 'boot/a733/card-fel-gate.S cold path'), result['writes']
+    results.append(dict(name='gate-arming-kept', accepted=True, linked=True))
+    for name, initial, record, consumed in (('cold-power-up-rom-return', GATE_STATE, 0x0c028000, True),
+                                            ('once-not-consumed-rom-return', GATE_STATE, 0x0c029041, False),
+                                            ('fel-entry-rom-return', {}, 0, False)):
+        result = native_entry(image, plain, initial, consumed=consumed, record=record)
+        assert result['terminal'] == 'refused', name
+        assert not any(0x02050000 <= address < 0x02051000 for address, _ in result['writes']), name
+        assert struct.unpack_from('<2Q', result['report'], 24) == (8, 0xb1), name
+        results.append(dict(name=name, accepted=False, linked=True))
+    gate = GATE_STATE
     for name, changed in (('wdt-0xb1-not-consumed', {}), ('wdt-armed-0x41', {0x02050014: 0x41}), ('wdt-0xb1-config-2', {0x02050010: 2}),
                           ('wdt-0xb1-output-1', {0x02050018: 1}), ('wdt-0xb1-config-bit8', {0x02050010: 0x101}),
                           ('gate-record-left-in-gp2', {0x07090108: 0x0c028000}),
                           ('gate-state-redirect-set', {0x070501c0: 1})):
-        result = native_entry(image, plain, {**gate, **changed}, consumed=name != 'wdt-0xb1-not-consumed')
+        result = native_entry(image, plain, {**gate, **changed}, consumed=name != 'wdt-0xb1-not-consumed',
+                              record=0x0c029041)
         assert result['terminal'] == 'refused', name
         assert not any(0x02050000 <= address < 0x02051000 for address, _ in result['writes']), name
-        assert struct.unpack_from('<2Q', result['report'], 24) == (8, 0), name
+        detail = 0xb1 if name == 'wdt-0xb1-not-consumed' else 0
+        assert struct.unpack_from('<2Q', result['report'], 24) == (8, detail), name
         results.append(dict(name=name, accepted=False, linked=True))
     result = dict(passed=True, physical_access=False, cases=results,
                   image_sha256=hashlib.sha256((args.build / 'a733-stage2.elf').read_bytes()).hexdigest(),

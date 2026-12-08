@@ -830,12 +830,13 @@ class Live:
         """Boot the card once under test control: write the boot-once value to GP2, reset through WDT0 and launch nothing.
 
         The first-stage gate on the card replaces the value with its cold record and boots boot0, DRAM training, the stage-2
-        monitor and the slot's resident test image, which ends in a WDT0 reset through the gate's warm path. No FEL session
+        monitor and the slot's resident test image, which ends when the gate's 0xb1 arming expires and the reset takes the
+        gate's warm path. The epoch starts with the software reset (WDT_SRST_REG) from a disarmed WDT0. No FEL session
         exists while the board is away; the wait is the worked deadline of boot_once_deadline(). The words at the next
         contact are read in one transaction before the gate record is cleared, and are recorded as boot_once.
 
         With `measure`, the card's stopping stage 2 never enters the image and the pass is its stop (BOOT_ONCE_MEASURES);
-        the wait has no session term. For 'stage2' the epoch starts with the software reset instead of the 0x41 expiry."""
+        the wait has no session term. For 'os' the epoch starts with the runner's 0x41 expiry instead."""
         flag, marker = crumbs.RESET_WORDS['flag'], crumbs.MARKER
         stop = BOOT_ONCE_MEASURES[measure] if measure else None
         terms = boot_once_deadline(0 if measure else session_seconds, measure)
@@ -852,7 +853,7 @@ class Live:
         self.journal()
         old = self.identity
         armed_at = self.now()
-        if stop and stop['start'] == 'srst':
+        if not stop or stop['start'] == 'srst':
             # As srst(): from a disarmed WDT0 (A733 manual 8.3.6.3); the board may leave USB before the request reports.
             mode = int(self.tx('readl', hex(crumbs.WDT_MODE)), 16) & 0xffff
             require(not mode & 1, 'The software reset starts from a disarmed WDT0; it read mode 0x%x.' % mode)
@@ -1403,9 +1404,12 @@ class Live:
             raise
 
 
-# The card boot under test control (--boot-once-slot). The record is the first-stage gate's warm record, 0x0c02 << 16 | WARM | the
-# WDT0 mode at entry (0x41), and the stop is the resident test's EL3 stop, stage 0x0111 with value 0x5000 (the stop-on-finish profile).
-BOOT_ONCE_RETURN_RECORD = crumbs.GATE_STAGE << 16 | crumbs.GATE_FLAGS['warm'] | 0x41
+# The card boot under test control (--boot-once-slot). The epoch starts with the software reset, as in the stage-2 runs; both card
+# boots that did not return started from a WDT0 expiry (docs/designs/card-boot.md, stage 2). Stage 2 and the OS keep the gate's
+# 0xb1 arming (rule 2), so the record is the gate's warm record of its expiry, 0x0c02 << 16 | WARM | 0xb1, and the stop is the
+# resident test's EL3 stop, stage 0x0111 with value 0x5000 (the stop-on-finish profile).
+BOOT_ONCE_GATE_COLD_MODE = 0xb1  # the gate arms WDT0 with this mode on its cold path; it covers boot0, DRAM training (about 5.1 s) and the package load
+BOOT_ONCE_RETURN_RECORD = crumbs.GATE_STAGE << 16 | crumbs.GATE_FLAGS['warm'] | BOOT_ONCE_GATE_COLD_MODE
 BOOT_ONCE_STOP = crumbs.EL3_STOP << 16 | 0x5000
 # --boot-once-measure STAGE: the card's stopping stage 2 ends the boot in STAGE (tools/boot_chain.py measurable()). For each
 # STAGE: how the runner starts the epoch, the gate record and LAST word that pass, and the deadline's stop term.
@@ -1419,7 +1423,6 @@ BOOT_ONCE_MEASURES = {
     'stage2': {'start': 'srst', 'gp2': 0x0c024000, 'last': 0x0c030e00, 'stop_s': 26},
 }
 BOOT_ONCE_SLOT_LOAD_S = 30      # the stage-2 loader's bound for the whole slot load (docs/boot-slots.md)
-BOOT_ONCE_GATE_COLD_MODE = 0xb1  # the gate arms WDT0 with this mode on its cold path; it covers boot0, DRAM training (about 5.1 s) and the package load
 BOOT_ONCE_MARGIN_S = 10         # the FEL re-enumeration margin every runner wait uses
 
 
@@ -1489,23 +1492,31 @@ def rearm_stage2_outcome(owner, reset):
 def boot_once_deadline(session_seconds, measure=None):
     """The worked deadline of a boot-once run, in seconds from the arming of WDT0, as named terms.
 
-    arm_expiry_s: the runner's WDT0 0x41 expires, resetting the board into the gate.
+    start_s: the software reset request's bound; the reset enters the gate's cold path.
     gate_watchdog_s: the gate's 16 s WDT0 bounds boot0, DRAM training and the package load up to the stage-2 monitor.
-    slot_load_s: the monitor renews WDT0 while it loads the slot; the loader's whole-load bound.
+    slot_load_s: the monitor restarts WDT0 while it loads the slot; the loader's whole-load bound.
     resident_session_s: the image's declared session duration (its watchdog marker), the bound the resident lifetime uses.
-    final_watchdog_s: the image stops renewing and WDT0 0x41 expires.
+    final_watchdog_s: the image stops renewing and the gate's 0xb1 arming expires, 16 s nominal after the last restart;
+    the board measured 16.97 to 18.17 s, which the margin covers.
     margin_s: FEL re-enumeration after the final reset.
-    A run that stops in stage 2 (`measure` 'stage2') starts with the software reset (start_s, the request's bound) and
-    has, in place of the session and final terms, the stop's wait from its last restart (stop_wait_s)."""
+    A run that stops in stage 2 (`measure` 'stage2') has, in place of the session and final terms, the stop's wait
+    from its last restart (stop_wait_s). The 'os' measure starts with the runner's 0x41 expiry (arm_expiry_s)."""
     if measure == 'stage2':
         terms = {'start_s': SRST_REQUEST_S, 'gate_watchdog_s': crumbs.interval(BOOT_ONCE_GATE_COLD_MODE),
                  'slot_load_s': BOOT_ONCE_SLOT_LOAD_S, 'stop_wait_s': BOOT_ONCE_MEASURES['stage2']['stop_s'],
                  'margin_s': BOOT_ONCE_MARGIN_S}
         terms['total_s'] = sum(terms.values())
         return terms
-    terms = {'arm_expiry_s': crumbs.interval(0x41), 'gate_watchdog_s': crumbs.interval(BOOT_ONCE_GATE_COLD_MODE),
+    if measure == 'os':
+        terms = {'arm_expiry_s': crumbs.interval(0x41), 'gate_watchdog_s': crumbs.interval(BOOT_ONCE_GATE_COLD_MODE),
+                 'slot_load_s': BOOT_ONCE_SLOT_LOAD_S, 'resident_session_s': session_seconds,
+                 'final_watchdog_s': BOOT_ONCE_MEASURES['os']['stop_s'],
+                 'margin_s': BOOT_ONCE_MARGIN_S}
+        terms['total_s'] = sum(terms.values())
+        return terms
+    terms = {'start_s': SRST_REQUEST_S, 'gate_watchdog_s': crumbs.interval(BOOT_ONCE_GATE_COLD_MODE),
              'slot_load_s': BOOT_ONCE_SLOT_LOAD_S, 'resident_session_s': session_seconds,
-             'final_watchdog_s': crumbs.interval(0x41), 'margin_s': BOOT_ONCE_MARGIN_S}
+             'final_watchdog_s': crumbs.interval(BOOT_ONCE_GATE_COLD_MODE), 'margin_s': BOOT_ONCE_MARGIN_S}
     terms['total_s'] = sum(terms.values())
     return terms
 

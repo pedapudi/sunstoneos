@@ -148,7 +148,7 @@ IMAGES = {
     'stage2': {'configure': [
         '-DSUNSTONE_A733_STAGE2=ON',
     ], 'target': 'a733-stage2', 'elf': 'a733-stage2.elf'},
-    # the diagnostic stage 2 that parks after its WDT0 0x41 arming (docs/designs/card-boot-chain.md, "Measuring the OS row")
+    # the stopping stage 2 that ends a boot-once boot at step 0x0e with a system reset (docs/designs/card-boot.md, stage 2)
     'stage2-armed-stop': {'configure': [
         '-DSUNSTONE_A733_STAGE2=ON',
     ], 'target': 'a733-stage2-armed-stop', 'elf': 'a733-stage2-armed-stop.elf'},

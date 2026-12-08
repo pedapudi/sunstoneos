@@ -281,22 +281,21 @@ board and optional grant generation both equal the selected slot generation.
    magic, copy its 128 bytes into report bytes 192..319 and clear its magic.
    Each boot of a slot repeats its generation, and the image refuses a
    contract whose generation a retained result already holds.
-3. Refuse with status 8 if WDT0 mode bit 0 or configuration bit 8 is set,
-   or the ROM redirect words or RTC FEL flag are nonzero. Otherwise write the reset output and four-second configuration, read
-   them back, read the counter as `armed_at`, enable the mode and restart it.
-   The arming must read back within one millisecond. This is the FEL
-   launcher's sequence without the redirect and FEL flag. If the mode
-   readback or the timing check fails after the mode write, the report holds
-   status 8 with the arming counter value as its detail. WDT0 then stays
-   armed with no ROM redirect, so the board leaves the ROM's FEL mode with a
-   cold reset within four seconds.
+3. Unless the card first stage's cold path ran and its record carries ONCE
+   (a boot-once boot), return to FEL through ROM `0x20` with status 8 and
+   detail `0xb1`. Refuse with status 8 and detail 0 unless WDT0 still holds
+   the gate's arming (mode `0xb1`, configuration 1, output 2), the ROM
+   redirect words are zero and GP2 is clear. Then write the WDT0 restart key
+   and read the counter as `armed_at`. Stage 2 writes no WDT0 mode,
+   configuration or output register
+   ([card-boot.md](designs/card-boot.md), rule 2).
 4. Write `armed_at` into the board session and optional recorded CPU grant
    as their fresh epoch, then hash every session byte.
 5. Clear the contract magic at `0x42004000`. Write version 2, the epoch, the
    slot generation and its inverse, the build ID named by the session and the
    session lease. Write `armed_at`, a startup deadline one second later, no
-   diagnostic deadline (`UINT64_MAX`) and expiry four seconds after arming.
-   Write the armed watchdog fields, zero FEL fields, and the session address,
+   diagnostic deadline (`UINT64_MAX`) and expiry 16 s after `armed_at`.
+   Write the gate's watchdog fields, zero FEL fields, and the session address,
    size and digest. Write the resident OS contract magic last.
 6. Publish the report with status 6, `armed_at` in report bytes 112..119 and
    the contract address in bytes 120..127, then mask interrupts, invalidate

@@ -11,7 +11,8 @@ zero. This check compiles the file for the host both ways, with the board sessio
                         (diagnostic), as is a session lifetime that does not outlast the 1 s startup; a lifetime above
                         3600 s fails the session check (session_bind, board prefix);
   os, resident          the resident contract (no deadline, expiry at armed plus 4 s, WDT0 mode 0x41, configuration 1,
-                        output 2, no FEL flag or redirect) is admitted;
+                        output 2, no FEL flag or redirect) is admitted, and so is the card's (the gate's mode 0xb1 with
+                        expiry at armed plus 16 s); each mode with the other's expiry, and any other mode, is refused;
   os, crossed           the resident magic with the supervised timing, and the supervised magic with the resident timing,
                         are refused as timing (diagnostic);
   os, FEL flag          a resident contract with the FEL flag set is refused as timing (watchdog_fields);
@@ -87,7 +88,18 @@ int main(void)
 #ifdef A733_BOARD_ADMITS_RESIDENT
     expect("os-supervised", a733_board_contract_refusal(&supervised, &s, a733_smp_build_id, now), 0);
     expect("os-resident", a733_board_contract_refusal(&resident, &s, a733_smp_build_id, now), 0);
-    struct a733_smp_contract c = supervised; c.magic = A733_BOARD_RESIDENT_CONTRACT_MAGIC;
+    struct a733_smp_contract c = resident; c.watchdog_mode = 0xb1; c.expires_at = armed + 16 * HZ;
+    expect("os-resident-card-gate-arming", a733_board_contract_refusal(&c, &s, a733_smp_build_id, now), 0);
+    c.expires_at = armed + 4 * HZ;
+    expect("os-resident-0xb1-four-second-expiry", a733_board_contract_refusal(&c, &s, a733_smp_build_id, now),
+           A733_REFUSAL(A733_REFUSAL_TIMING, A733_TIMING_EXPIRY));
+    c = resident; c.expires_at = armed + 16 * HZ;
+    expect("os-resident-0x41-16-second-expiry", a733_board_contract_refusal(&c, &s, a733_smp_build_id, now),
+           A733_REFUSAL(A733_REFUSAL_TIMING, A733_TIMING_EXPIRY));
+    c = resident; c.watchdog_mode = 0xa1;
+    expect("os-resident-other-mode", a733_board_contract_refusal(&c, &s, a733_smp_build_id, now),
+           A733_REFUSAL(A733_REFUSAL_TIMING, A733_TIMING_WATCHDOG_FIELDS));
+    c = supervised; c.magic = A733_BOARD_RESIDENT_CONTRACT_MAGIC;
     expect("os-resident-magic-supervised-timing", a733_board_contract_refusal(&c, &s, a733_smp_build_id, now), diagnostic);
     c = resident; c.magic = A733_BOARD_SUPERVISED_CONTRACT_MAGIC;
     expect("os-supervised-magic-resident-timing", a733_board_contract_refusal(&c, &s, a733_smp_build_id, now), diagnostic);
@@ -149,7 +161,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     admission = ROOT / 'apps/board/admission.c'
     code, text = build_and_run(out, 'os', admission, True)
-    assert code == 0 and text.count('ok ') == 30, text
+    assert code == 0 and text.count('ok ') == 34, text
     code, text = build_and_run(out, 'board', admission, False)
     assert code == 0 and text.count('ok ') == 4, text
     # Negative control: the timing branch forced to the supervised terms refuses the resident contract.

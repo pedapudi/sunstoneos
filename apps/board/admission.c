@@ -131,14 +131,17 @@ unsigned a733_board_contract_refusal(const struct a733_smp_contract *c,const str
         return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_WATCHDOG_FIELDS);
 #else
     if(lifetime==A733_LIFETIME_RESIDENT){
-        /* The stage-2 loader armed the four-second watchdog at armed_at. The
-         * watchdog is the only hang bound: no diagnostic deadline, no FEL return. */
-        if(c->armed_at>now||c->armed_at>UINT64_MAX-4*A733_SMP_COUNTER_HZ)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_ARMED);
+        /* WDT0 was restarted at armed_at, in the FEL launcher's four-second
+         * mode 0x41 or, from the card, in the gate's 16 s mode 0xb1
+         * (docs/designs/card-boot.md, rule 2). The watchdog is the only hang
+         * bound: no diagnostic deadline, no FEL return. */
+        const uint64_t window=(c->watchdog_mode==0xb1?16:4)*A733_SMP_COUNTER_HZ;
+        if(c->armed_at>now||c->armed_at>UINT64_MAX-window)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_ARMED);
         if(c->startup_deadline!=c->armed_at+A733_BOARD_STARTUP_SECONDS*A733_SMP_COUNTER_HZ||now>=c->startup_deadline)
             return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_STARTUP);
         if(c->diagnostic_deadline!=A733_SMP_NO_DEADLINE)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_DIAGNOSTIC);
-        if(c->expires_at!=c->armed_at+4*A733_SMP_COUNTER_HZ)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_EXPIRY);
-        if(c->watchdog_mode!=0x41||c->watchdog_configuration!=1||c->watchdog_output!=2||
+        if(c->expires_at!=c->armed_at+window)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_EXPIRY);
+        if((c->watchdog_mode!=0x41&&c->watchdog_mode!=0xb1)||c->watchdog_configuration!=1||c->watchdog_output!=2||
            c->fel_flag||c->redirect_flag||c->redirect_entry||c->alternate_flag)
             return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_WATCHDOG_FIELDS);
     }else{

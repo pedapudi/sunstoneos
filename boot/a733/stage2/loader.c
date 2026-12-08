@@ -528,32 +528,19 @@ static void system_reset(void)
     restarted = counter();
 }
 #else
-/* The FEL launcher's WDT0 sequence (platform/a733-smp/launch.c) without the
- * ROM redirect and RTC FEL flag: output reset, the four-second
- * configuration, then mode enable and one restart. Refuses a watchdog,
- * redirect or flag that another owner already set, except the card first
- * stage's 16 s watchdog (mode 0xb1, configuration 1, output 2), which it
- * disarms and then arms in the four-second mode. */
-static int arm(uint64_t *armed)
+/* Rule 2 of docs/designs/card-boot.md: the gate's 0xb1 arming is the only
+ * WDT0 arming in a card boot. The OS keeps it: stage 2 restarts it once more
+ * and the OS renews it with the restart key alone, so a hang in the OS, or
+ * its stop, ends in the gate's expiry and the warm path to FEL. The state is
+ * read again first (mode 0xb1, configuration 1, output 2, no redirect, GP2
+ * clear); the return value is the restart's counter value, 0 if refused. */
+static uint64_t keep(void)
 {
-    if (!a733_stage2_watchdog_state(gated)) return 0;
-    /* The gate's WDT0 is disarmed before the four-second arming: every
-     * arming that the board has shown to expire started from mode 0
-     * (docs/designs/card-boot-chain.md). The gap is a few register writes. */
-    if (gated) {
-        wr(0x02050014, 0x16aa0000);
-        if (rd(0x02050014) & 1) return 0;
-    }
-    wr(0x02050018, 0x16aa0002);
-    wr(0x02050010, 0x16aa0001);
-    if ((rd(0x02050018) & 0xffff) != 2 || (rd(0x02050010) & 0xffff) != 1 ||
-        ((rd(0x02050014) & 1) && !gated)) return 0;
-    *armed = counter();
-    wr(0x02050014, 0x16aa0041);
+    if (!gated || !a733_stage2_watchdog_state(1)) return 0;
     wr(0x0205000c, 0x14af);
+    restarted = counter();
     mark(0x0e00);
-    return (rd(0x02050014) & 0xffff) == 0x41 && (rd(0x02050010) & 0xffff) == 1 &&
-        (rd(0x02050018) & 0xffff) == 2 && counter() - *armed < A733_SMP_COUNTER_HZ / 1000;
+    return restarted;
 }
 #endif
 static const struct slot_extent *session_extent(const struct slot_header *h)
@@ -565,10 +552,10 @@ static const struct slot_extent *session_extent(const struct slot_header *h)
 /* Resident contract for the integrated OS image (docs/os-image.md). The slot
  * supplies the session page as an asset; the slot header's extent digest
  * already authenticated it. Typed service extents fit within the session page;
- * framing and persisted epochs are checked before watchdog arming. The loader
+ * framing and persisted epochs are checked before the watchdog restart. The loader
  * stamps a fresh board epoch, binds its new
  * digest, its size and the image build ID that the session names, and
- * publishes the contract magic last. Deadlines count from arming. */
+ * publishes the contract magic last. Deadlines count from that restart. */
 static _Noreturn void enter(const struct slot_header *h)
 {
     const struct slot_extent *e = session_extent(h);
@@ -596,10 +583,6 @@ static _Noreturn void enter(const struct slot_header *h)
         result[0] = 0;
         __asm__ volatile("dsb sy" ::: "memory");
     }
-    /* A zero detail means WDT0 mode was never written. A nonzero detail means
-     * the mode write happened and a readback or the timing check failed: WDT0
-     * stays armed, so the forced-FEL return ends in a cold reset within four
-     * seconds. */
     uint64_t armed = 0;
     mark(0x0d00);
 #ifdef A733_STAGE2_STOP_ARMED
@@ -623,7 +606,11 @@ static _Noreturn void enter(const struct slot_header *h)
     mark(0x0f00);
     finish(WATCHDOG, 0x1b1);
 #else
-    if (!arm(&armed) || !armed) finish(WATCHDOG, armed);
+    /* Rule 3: only a boot-once boot of the gate (ONCE in its record) enters
+     * the OS. Any other cold boot, such as a power-up, returns to FEL through
+     * ROM 0x20 (detail 0xb1), as in the stopping build. */
+    if (!gated || !(a733_stage2_report.reserved1[22] & 0x1000u)) finish(WATCHDOG, 0xb1);
+    if (!(armed = keep())) finish(WATCHDOG, 0);
     mark(0x0f00);
 #endif
     s->epoch = armed;
@@ -640,9 +627,11 @@ static _Noreturn void enter(const struct slot_header *h)
     c->armed_at = armed;
     c->startup_deadline = armed + A733_BOARD_STARTUP_SECONDS * A733_SMP_COUNTER_HZ;
     c->diagnostic_deadline = A733_SMP_NO_DEADLINE;
-    c->expires_at = armed + 4 * A733_SMP_COUNTER_HZ;
+    /* The gate's mode 0xb1 counts 16 s nominal; on the board's RC clock it
+     * measured 16.97 to 18.17 s (docs/designs/card-boot.md, rule 2). */
+    c->expires_at = armed + 16 * A733_SMP_COUNTER_HZ;
     c->lease = s->lease;
-    c->watchdog_mode = 0x41;
+    c->watchdog_mode = 0xb1;
     c->watchdog_configuration = 1;
     c->watchdog_output = 2;
     c->fel_flag = c->redirect_flag = c->redirect_entry = c->alternate_flag = 0;
