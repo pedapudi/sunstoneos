@@ -125,10 +125,11 @@ void sunstone_net_dns_close(Socket_t socket)
 /* A lookup is sent as up to ipconfigDNS_REQUEST_ATTEMPTS queries, each waiting DNS_ATTEMPT_MS for its answer, all
  * within the request's deadline. This is the pinned client's blocking path (prvGetHostByNameOp_WithRetry in
  * FreeRTOS_DNS.c, lines 1394-1420): ipconfigDNS_REQUEST_ATTEMPTS attempts (default 5, FreeRTOSIPConfigDefaults.h
- * line 2569), each waiting ipconfigDNS_RECEIVE_BLOCK_TIME_TICKS (default 5000 ms, line 2600). This profile sets that
- * wait to zero to select the callback path, which sends one query only, so the interval is named here. A query is
- * lost in transit for many reasons; the first one after a lease is always lost, because the stack sends an ARP
- * request for the next hop in its place (vProcessGeneratedUDPPacket_IPv4 in FreeRTOS_UDP_IPv4.c). */
+ * line 2569), each waiting ipconfigDNS_RECEIVE_BLOCK_TIME_TICKS (default 5000 ms, line 2600, also the Linux
+ * resolver's default timeout). This profile sets that wait to zero to select the callback path, which sends one
+ * query only, so the interval is named here. A query or its answer can be lost in transit; a query whose next hop
+ * has no ARP entry is not lost, because the patched UDP output holds it until the ARP reply
+ * (patches/freertos-tcp-udp-arp-hold.patch). */
 #define DNS_ATTEMPT_MS 5000u
 static void dns_result(const char *name,void *context,struct freertos_addrinfo *address)
 {

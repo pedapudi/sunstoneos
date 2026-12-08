@@ -160,10 +160,8 @@ static void dispatch_application(void *context)
     assert(sunstone_net_activate(&net));
     for(unsigned i=0;i<100&&!aic8800_network_ready(&net.network);++i)vTaskDelay(1);
     assert(aic8800_network_ready(&net.network)&&net.network.receive==transport.receive_owner);
+    /* The first datagram waits in the stack for the peer's ARP reply, then leaves (patches/freertos-tcp-udp-arp-hold.patch). */
     uint64_t udp=open_socket(0,7000);
-    struct sunstone_net_request r={.operation=SUNSTONE_NET_SEND,.handle=udp,.port=9000,.timeout=1000,.bytes=1};
-    memcpy(r.address,peer_ip,4);assert(call(&r).result==SUNSTONE_NET_OK);
-    for(unsigned i=0;i<1000&&!net.network.rx_packets;++i)vTaskDelay(1);assert(net.network.rx_packets);vTaskDelay(2);
     exchange(udp,"dispatcher UDP");
     assert(udp_packets==1&&eapol_records>=2&&supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED);
     assert(net.network.receive->record_count==4&&net.network.receive->discarded_diagnostics>=16);
@@ -173,7 +171,7 @@ static void dispatch_application(void *context)
     for(unsigned i=0;i<1000&&(transport.pending||m.card[1][4]||transport.cursor!=transport.rx_bytes);++i)vTaskDelay(1);
     assert(!transport.pending&&!m.card[1][4]&&transport.cursor==transport.rx_bytes);
     memset(receive,0,sizeof(receive));const uint8_t loss[]={3,0,1,0,0};control(receive,0x1805,loss,5);m.card[1][4]=1;
-    r=(struct sunstone_net_request){.operation=SUNSTONE_NET_EVENT,.timeout=1000};struct sunstone_net_reply result=call(&r);
+    struct sunstone_net_request r={.operation=SUNSTONE_NET_EVENT,.timeout=1000};struct sunstone_net_reply result=call(&r);
     assert(result.result==SUNSTONE_NET_OK&&result.event.kind==AIC8800_DISPATCH_STATION&&
         result.event.generation==1&&result.event.metadata.station.kind==AIC8800_WIFI_DISCONNECTION&&!result.event.metadata.station.payload);
     assert(!aic8800_network_ready(&net.network));

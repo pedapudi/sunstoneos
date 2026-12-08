@@ -1,0 +1,49 @@
+--- a/source/FreeRTOS_UDP_IPv4.c
++++ b/source/FreeRTOS_UDP_IPv4.c
+@@ -66,6 +66,10 @@
+ 
+ /*-----------------------------------------------------------*/
+ 
++/* Defined in FreeRTOS_ARP.c: hold a datagram until its next hop's ARP reply arrives. */
++BaseType_t xARPHoldPacket( NetworkBufferDescriptor_t * pxNetworkBuffer,
++                           uint32_t ulNextHop );
++
+ /**
+  * @brief Process the generated UDP packet and do other checks before sending the
+  *        packet such as ARP cache check and address resolution.
+@@ -268,9 +272,6 @@
+              * outstanding, and perform retransmissions if necessary. */
+             vARPRefreshCacheEntry( NULL, ulIPAddress, NULL );
+ 
+-            /* Generate an ARP for the required IP address. */
+-            iptracePACKET_DROPPED_TO_GENERATE_ARP( pxNetworkBuffer->xIPAddress.ulIP_IPv4 );
+-
+             /* 'ulIPAddress' might have become the address of the Gateway.
+              * Find the route again. */
+             pxNetworkBuffer->pxEndPoint = FreeRTOS_FindEndPointOnNetMask( ulIPAddress );
+@@ -279,12 +280,25 @@
+             {
+                 eReturned = eResolutionFailed;
+             }
++            else if( xARPHoldPacket( pxNetworkBuffer, ulIPAddress ) != pdFALSE )
++            {
++                /* The datagram waits, unchanged, for the reply to a separate request. */
++                FreeRTOS_OutputARPRequest_Multi( pxNetworkBuffer->pxEndPoint, ulIPAddress );
++                return;
++            }
+             else
+             {
++                /* Generate an ARP for the required IP address. */
++                iptracePACKET_DROPPED_TO_GENERATE_ARP( pxNetworkBuffer->xIPAddress.ulIP_IPv4 );
+                 pxNetworkBuffer->xIPAddress.ulIP_IPv4 = ulIPAddress;
+                 vARPGenerateRequestPacket( pxNetworkBuffer );
+             }
+         }
++        else if( xARPHoldPacket( pxNetworkBuffer, ulIPAddress ) != pdFALSE )
++        {
++            /* An ARP request for the next hop is outstanding; the datagram waits for its reply. */
++            return;
++        }
+         else
+         {
+             /* The lookup indicated that an ARP request has already been

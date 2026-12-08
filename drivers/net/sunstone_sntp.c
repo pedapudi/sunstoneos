@@ -90,8 +90,8 @@ static void collect(struct sunstone_sntp_client *c,uint64_t now)
             if(valid<0){abandon(c);break;}
             if(r->result==SUNSTONE_NET_OK)break; /* Another datagram: keep receiving. */
         }else if(r->result!=SUNSTONE_NET_TIMEOUT){abandon(c);break;}
-        /* Unanswered: an ARP miss may have consumed the request. Send again
-         * with a fresh nonce, so a reply to the earlier one is ignored. */
+        /* Unanswered: the request or its reply was lost. Send again with a
+         * fresh nonce, so a reply to the earlier one is ignored. */
         if(c->sent<c->config.attempts)c->stage=SEND;else abandon(c);
         break;}
     case CLOSE:

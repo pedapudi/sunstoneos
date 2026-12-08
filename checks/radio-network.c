@@ -346,17 +346,19 @@ static void application(void *context)
     }
     assert(!pvPortMalloc(configTOTAL_HEAP_SIZE)); /* Definite refusal preserves the finite heap. */
     uint64_t udp=open_socket(0,7000);
-    /* Pinned UDP output consumes a cache-miss datagram to generate ARP. */
+    /* UDP output holds a datagram whose next hop has no ARP entry, asks for the address and sends the datagram when the
+     * reply arrives (patches/freertos-tcp-udp-arp-hold.patch): the first datagram to the peer arrives and is echoed. */
     struct sunstone_net_request probe={.operation=SUNSTONE_NET_SEND,.handle=udp,.port=9000,.timeout=1000,.bytes=1};
-    memcpy(probe.address,peer_ip,4);assert(call(&probe).result==SUNSTONE_NET_OK);
-    for(unsigned i=0;i<1000&&!net.network.rx_packets;++i)vTaskDelay(1);
-    assert(net.network.rx_packets&&udp_packets==0);vTaskDelay(2);
+    memcpy(probe.address,peer_ip,4);probe.payload[0]='p';assert(call(&probe).result==SUNSTONE_NET_OK);
+    probe=(struct sunstone_net_request){.operation=SUNSTONE_NET_RECEIVE,.handle=udp,.timeout=1000,.bytes=32};
+    struct sunstone_net_reply echoed=call(&probe);
+    assert(echoed.result==SUNSTONE_NET_OK&&echoed.bytes==1&&echoed.payload[0]=='p'&&udp_packets==1);
     exchange(udp,"native UDP");
     struct sunstone_net_request r={.operation=SUNSTONE_NET_RECEIVE,.handle=udp,.timeout=10,.bytes=32};
     assert(call(&r).result==SUNSTONE_NET_TIMEOUT);exchange(udp,"UDP after timeout");
     uint64_t tcp=open_socket(1,7001);r=(struct sunstone_net_request){.operation=SUNSTONE_NET_CONNECT,.handle=tcp,.timeout=5000,.port=9000};
     memcpy(r.address,peer_ip,4);assert(call(&r).result==SUNSTONE_NET_OK);exchange(tcp,"native TCP");
-    assert(syn_packets==1&&tcp_packets==1&&udp_packets==2&&net.network.rx_packets>=4);
+    assert(syn_packets==1&&tcp_packets==1&&udp_packets==3&&net.network.rx_packets>=4);
     close_socket(tcp);close_socket(udp);
     /* Definite socket limit refusal and successful disposal permit reuse. */
     uint64_t handles[4];for(unsigned i=0;i<4;++i)handles[i]=open_socket(0,7100+i);
