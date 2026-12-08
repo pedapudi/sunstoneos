@@ -248,8 +248,8 @@
  
  bool dcd_init(uint8_t rhport, const tusb_rhport_init_t* rh_init) {
    (void) rh_init;
-@@ -860,8 +848,9 @@
-     | (1 << USBC_BP_INTUSBE_EN_SOF)
+@@ -860,8 +848,8 @@
+-    | (1 << USBC_BP_INTUSBE_EN_SOF)
      | (1 << USBC_BP_INTUSBE_EN_DISCONNECT)
      , USBC_REG_INTUSBE(USBC0_BASE));
 -  f1c100s_intc_clear_pend(F1C100S_IRQ_USBOTG);
@@ -260,7 +260,20 @@
  
    dcd_connect(rhport);
  
-@@ -893,23 +882,23 @@
+@@ -885,31 +873,33 @@
++/* The start-of-frame interrupt is enabled only while the device stack has an
++ * SOF consumer; otherwise it would raise the controller interrupt every
++ * 125 us microframe with nothing to deliver. */
+ void dcd_sof_enable(uint8_t rhport, bool en)
+ {
+   (void) rhport;
+-  (void) en;
+-
+-  // TODO implement later
++  if (en) USBC_REG_set_bit_b(USBC_BP_INTUSBE_EN_SOF, USBC_REG_INTUSBE(USBC0_BASE));
++  else USBC_REG_clear_bit_b(USBC_BP_INTUSBE_EN_SOF, USBC_REG_INTUSBE(USBC0_BASE));
+ }
+ 
  void dcd_int_enable(uint8_t rhport)
  {
    (void)rhport;
@@ -288,7 +301,7 @@
  }
  
  // Receive Set Address request, mcu port must also include status IN response
-@@ -1176,6 +1165,7 @@
+@@ -1176,6 +1166,7 @@
      /* ep0 FADDR must be 0 when (re)entering peripheral mode */
      USBC_SelectActiveEp(0);
      USBC_Dev_SetAddress(0);

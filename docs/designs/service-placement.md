@@ -1,9 +1,10 @@
 # OS services on a build-time set of A55 cores
 
-Status: **design for review; stages 1 and 2 implemented.** An OS service task created without an explicit affinity runs on the
-cores of one build-time service mask. The default mask is core 0 alone, which is the placement of every image today.
-Later stages make the movable services safe off core 0 and measure on the board whether a wider mask helps. Run-time
-reservation of cores by pinning comes after that, and only if the board measurement shows that spreading services pays.
+Status: **stages 1 and 2 implemented; stage 3 measured: spreading the services does not pay, and the default mask
+stays.** An OS service task created without an explicit affinity runs on the cores of one build-time service mask. The
+default mask is core 0 alone, which is the placement of every image. Stage 2 made the movable services safe off core 0.
+Stage 3 compared the default mask with cores 0, 4 and 5 on the board and found no gain beyond what one run per
+configuration can resolve, so run-time reservation of cores by pinning is not built.
 
 Terms used throughout:
 
@@ -46,7 +47,8 @@ A local interrupt mask excludes a handler only on its own core.
 | Task | Affinity today | Wake source | Route | Checks that assert route or core | Handler exclusion | Class |
 | --- | --- | --- | --- | --- | --- | --- |
 | `board-pmic` | core 0, explicit (`apps/board/main.c:410`) | polls every tick | none | `checks/qemu-os-boot.py:608-611`, `checks/power-domains-tree.py:100-105` pin the source text | no handler | core 0: tick poller |
-| `board-usb0`, `board-typec`, `board-power` | default | poll every tick (`vTaskDelay(1)`, `apps/board/main.c:152-211`) | none | none | no handler | core 0: tick pollers |
+| `board-usb0` | core 0 (`main.patch`) | INTID 188 handler, notifications and deadlines (`apps/os/usb0-wait.h`) | 188 to core 0 | `checks/service-placement.py` | the owner rearms only after its handler returned on the same core; kernel critical section on both sides | core 0: bound to its handler's core |
+| `board-typec`, `board-power` | default | poll every tick (`vTaskDelay(1)`, `apps/board/main.c:152-211`) | none | none | no handler | core 0: tick pollers |
 | `board-radio`, `board-net` (radio client) | core 0: explicit for the owner in IRQ images (`main.patch:299`), default for the client | poll every tick (`apps/board/main.c:166-211`); INTID 194 handler in IRQ images | 194 to core 0 | `a733_radio_events_begin` requires `portGET_CORE_ID()==0` (`a733_radio_events.c:35`); `checks/event-misc-radio-wiring.py:46-47` pins the text | kernel critical section on both sides | core 0: tick pollers |
 | the TCP/IP task | default | network events | none | none | none | movable |
 | `board-usb2` (USB2 and xHCI host) | core 0, explicit in IRQ images (`apps/board/main.c:413`) | INTID 187 handler | 187 to core 0 | none | kernel critical section on both sides | movable |
@@ -82,7 +84,7 @@ stage 2 compares the two.
 - **The supervisor.** The CPU return's close sequence notifies the terminals of cores 1 to 7 and then its own core's
   terminal last, so the priority-7 terminal cannot preempt the other seven notifications (`cpu-return.c:322-327`).
   The sequence fails with `0x73f` on any other core.
-- **The tick pollers:** the PMIC owner, `board-usb0`, `board-typec`, `board-power` and the radio owner and client.
+- **The tick pollers:** the PMIC owner, `board-typec`, `board-power` and the radio owner and client.
   Each wakes every tick to poll. On another core each would add one wake per millisecond to a core that is otherwise
   idle or running application work. Making them event-driven is open work outside this design. Until then, stage 2
   gives the three that use the default affinity an explicit core-0 affinity.
@@ -99,8 +101,9 @@ ordinary notification publication and an SGI. Routing each interrupt with its ow
 a run-time `GICD_IROUTER` write and a mask-drain-reroute handshake on every migration, and it would save about 1 µs per
 interrupt on devices whose rates make that worth under 1% of a core.
 
-**The cross-core wake cost is an estimate summed from separately measured parts.** No run has timed one wake both
-locally and across cores. The parts:
+**The cross-core wake costs about 2 µs more than a wake on the interrupt's core.** Stage 3 timed the SD loader's wake,
+from the handler's notification to the loader running: a mean of 3.97 µs with the loader on core 0 and 5.91 µs with it
+on core 4. The estimate below, summed from separately measured parts, predicted 0.8 to 1.1 µs plus the exit from WFI:
 
 - The SGI write with its barrier: 454 cycles median (evidence entry `1794502169612799798-8aea3851`).
 - A release to CPUs 2 to 7: 258 to 262 cycles on average, at most 366 (`1794642926946693792-c3a22eb5`,
@@ -108,9 +111,8 @@ locally and across cores. The parts:
 - The service pass on the owner's core: 959 to 1,279 cycles at the median, plus exception entry and exit.
 - The wake from WFI when the owner's core is idle: unmeasured.
 
-The sum is about 1,500 to 2,000 cycles, 0.8 to 1.1 µs at 1794 MHz, before the WFI exit. At the SD rate of about 390
-interrupts/s (4,615 in an 11.81 s read of 512 MiB, `1794487832614151591-483ff689`), that is about 0.04% of a core.
-Stage 3 measures the wake directly.
+The sum is about 1,500 to 2,000 cycles, 0.8 to 1.1 µs at 1794 MHz, before the WFI exit. At the SD rate of about 300 to
+390 interrupts/s (4,615 in a read of 512 MiB), the measured 2 µs is under 0.1% of a core.
 
 ### Requirements for an owner to move
 
@@ -158,34 +160,64 @@ Stage 3 measures the wake directly.
 - **Emulated G2D path.** `checks/os-g2d-operation.py` runs the image's handler and owner with the kernel critical
   section modeled, and requires it to be entered and left in pairs on every path.
 
-### Stage 3: the board measurement
+### Stage 3: the board measurement shows no gain from spreading
 
-Every run uses CPU-L 1794 MHz, CPU-B 2002 MHz and DRAM 2040 MHz, three runs per image, each prediction in its evidence
-record before the run. The candidate sets the service mask to cores 0, 4 and 5. The NPU owners (core 1), the GPU
-service and the applications' main tasks use cores 1 to 3 and 6 to 7, so cores 4 and 5 are the A55 cores those images
-leave free. The control is the same recipe with the default mask, which is today's placement.
+Each configuration ran once on port 3-3 at CPU-L 1794 MHz, CPU-B 2002 MHz and DRAM 2040 MHz. The control uses the
+default mask; the candidate sets the mask to cores 0, 4 and 5, the A55 cores that the measured images leave free. The
+records are in `docs/evidence/service-placement.jsonl`. Two measurements were added for this stage:
 
-- **Service wake latency.** For the SD owner: the time from the SD handler's entry to the owner running, p50, p99 and
-  maximum. This measures the cross-core wake that the estimate above sums. Prediction: the median rises by 0.5 to
-  2 µs. A rise above 5 µs means the estimate is wrong.
-- **Throughput.** SD read MB/s, USB transfer rate and NPU jobs/s. Prediction: SD and USB within 2%, since bus time
-  limits them; the NPU rate unchanged, since its owners stay on core 1.
-- **Core 0's worst busy wake.** Today 42.33 to 50.79 µs across three runs (`1794768349005512237-d9663a1e`,
-  `1794768381004364085-1649bff4`, `1794768411282102304-ff080e61`). Prediction: lower, by an uncertain amount. This
-  needs core 0's busy releases counted first: `admitted` in `apps/latency/workload.c` drops them today (open item 12 of
-  the [latency status](../status/latency.md)).
-- **The cores 1-7 bar.** The bar image (`ret-latency-bar` in `tools/gate_images.py`) with the candidate mask. Cores 1
-  to 3, 6 and 7 pass when each worst busy wake, as the maximum of three runs, is within the control's maximum plus
-  1 µs. Cores 4 and 5 carry services in this image; their figures are reported against the control and not held to the
-  bar.
+- The latency diagnostic samples core 0's busy-phase releases whatever task they find there
+  (`admitted` in `apps/latency/workload.c`). Before, it sampled only those that found core 0 idle.
+- The read-only large-region loader times each SD interrupt wait, from the handler's notification to the loader running,
+  in 0.5 µs bins (`struct ss_storage_owner_stats`, `include/sunstone_storage.h`).
 
-**Spreading pays** if core 0's worst busy wake or a throughput figure improves beyond run-to-run spread, the bar holds
-on cores 1 to 3, 6 and 7, and the SD wake stays within its budget. If it does not pay, the result is recorded here and
-the work stops with the default mask.
+**Core 0, the NPU and the cores 1-7 bar** come from the bar image with NPU jobs on core 0 (`ret-latency-npu`). Here the
+mask moves only the thermal service, which ran on core 5 in the candidate. The NPU owners, their interrupt and the
+producer stay on core 0.
 
-### Later, only if spreading pays: run-time claims by pinning
+| Figure | Control (mask 0x1) | Candidate (mask 0x31) |
+| --- | --- | --- |
+| Core 0 busy wake, maximum with NPU jobs | 41.92 µs | 44.50 µs |
+| Core 0 busy wake, maximum without NPU jobs | 60.50 µs (wake 0); 34.00 µs otherwise | 44.67 µs (wake 0); 31.25 µs otherwise |
+| Core 0 busy wake, mean per sub-phase | 20.8 to 28.3 µs | 19.2 to 28.6 µs |
+| NPU jobs/s alone | 141,557 | 141,821 (+0.19%) |
+| NPU jobs/s beside streams on cores 4-7 | 77,113 | 78,973 (+2.4%) |
+| Busy-wake maximum, cores 1, 2, 3, 6, 7 | 17.46, 15.79, 15.75, 27.62, 22.50 µs | 13.62, 14.08, 12.96, 22.83, 23.08 µs |
+| Busy-wake maximum, cores 4 and 5 (not judged) | 42.21, 72.17 µs | 37.29, 52.00 µs |
 
-An application task pinned to one core with the stock FreeRTOS SMP calls would remove that core from the service mask
-while the pin lasts. The scheduler mechanism for that needs its own design. One fact constrains it: a pin made at
+Core 0's means agree within 0.4 µs in every sub-phase. Its maxima differ by the first busy wake, which is slow for a
+cold cache whatever the mask (open item 14 of the [scheduler status](../status/scheduler.md)); the other wakes put the
+two masks within 3 µs. The NPU's rate beside the streams moved 2.4%, but within the candidate run its two NPU
+sub-phases differed by 3%. Its rate alone moved 0.19%, inside the predicted 0.5%. Cores 1-3, 6 and 7 hold
+the bar: each maximum is at or below the control's plus 1 µs.
+
+**SD read throughput and the SD wake** come from the large-region test, which reads a 512 MiB card file. The candidate
+placed the loader on core 4; INTID 193 stays on core 0.
+
+| Figure | Control: loader on core 0 | Candidate: loader on core 4 |
+| --- | --- | --- |
+| Load time, 512 MiB | 15.311 s (35.1 MB/s) | 14.669 s (36.6 MB/s) |
+| SD interrupts, all on core 0 | 4,615 | 4,615 |
+| SD wake mean, p50 bin, p99 bin, maximum | 3.97, 4.5, 4.5, 41.4 µs | 5.91, 6.0, 6.5, 7.25 µs |
+| Loader awake time | 2.855 s | 2.834 s |
+
+The cross-core wake added 1.94 µs on average, inside the predicted 0.5 to 2 µs. The wake's maximum fell from 41.4 µs on
+core 0 to 7.25 µs on core 4. The candidate loaded 4.2% faster, which placement cannot explain. The loader was awake for the
+same time in both runs, and the wake times differ by about 9 ms in total. The 0.63 s difference lies in the time the
+card took to complete its transfers. The same image class took 11.81 s on this board on 2026-11-12, so the card's own
+variation is larger than this difference. A second control run would measure the card's run-to-run spread directly.
+
+USB throughput is not measured: port 3-3 has no USB device that moves data, and the USB pollers stay on core 0.
+
+**Verdict.** Spreading does not pay. Core 0's worst busy wake is lower in the candidate only at its first, cold
+wake; its other wakes are within 3 µs of the control. No throughput figure gains more than the placement can cause: the
+NPU owners do not move, and the card bounds SD reads.
+The default mask stays. The candidate mask remains available as a build option
+(`-DSUNSTONE_SERVICE_MASK=0x31u`) for a later workload that loads core 0 with movable services.
+
+### Not built: run-time claims by pinning
+
+Stage 3 found no gain from spreading, so this mechanism is not built. An application task pinned to one core with the
+stock FreeRTOS SMP calls would remove that core from the service mask while the pin lasts. The scheduler mechanism for that needs its own design. One fact constrains it: a pin made at
 creation cannot wait for services to leave the core, because `os_task_create_static_affinity_set` creates inside
 `taskENTER_CRITICAL` (`apps/os/large.c:408-412`) and `ssKernelAddTask` keeps interrupts masked throughout.

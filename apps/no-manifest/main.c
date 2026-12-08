@@ -1,7 +1,9 @@
 /* no-manifest: an application registered without a manifest, which takes the defaults of tools/sunstone-manifest.py
  * (docs/designs/application-manifest-removal.md, stage 1). Its main task checks the default grant: no device, no
- * region, any Cortex-A55 core and no worker cores. It then waits for ten absolute deadlines 100 ms apart and returns
- * how late each wake came, in a result of 48 bytes, the default output limit. It uses no device. */
+ * region, any Cortex-A55 core and no worker cores. Once the clock owner is ready and the thermal service has a complete,
+ * fresh sensor set (ss_throttled() is 0), it waits for ten absolute deadlines 100 ms apart inside a recorded activity
+ * (ss_activity_begin and ss_activity_end), whose thermal window the runner copies after the return, and returns how late
+ * each wake came, in a result of 48 bytes, the default output limit. It uses no device. */
 #include "no_manifest-app.h"
 
 struct no_manifest_result {
@@ -28,6 +30,12 @@ void no_manifest_main(const struct ss_grant *grant)
         ss_fail(0x4e01);
     struct no_manifest_result result = {.magic = UINT64_C(0x3146494e414d4f4e), .version = 1,
                                         .main_core = grant->main_core, .worker_cores = grant->worker_cores};
+    while (!ss_clock_ready() || ss_throttled()) {
+        if (ss_live() < 0 || now_us() >= grant->finish_by_us) ss_fail(0x4e03);
+        ss_progress();
+        ss_wait_until(now_us() + 1000);
+    }
+    ss_activity_begin();
     const uint64_t start = now_us();
     for (unsigned i = 0; i < NO_MANIFEST_DEADLINES; ++i) {
         const uint64_t deadline = start + (uint64_t)(i + 1) * NO_MANIFEST_PERIOD_US;
@@ -43,6 +51,7 @@ void no_manifest_main(const struct ss_grant *grant)
         ++result.deadlines;
     }
     const uint64_t end = now_us();
+    ss_activity_end(1);
     result.elapsed_us = end - start;
     result.margin_us = grant->finish_by_us > end ? grant->finish_by_us - end : 0;
     ss_finish(&result, sizeof(result));

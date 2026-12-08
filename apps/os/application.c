@@ -290,6 +290,7 @@ void os_application_host_observed(int ready)
     attachment=board.host.platform.attachment;
     atomic_store_explicit(&observed_until,attachment.observed_us+A733_TYPEC_FRESH_US,memory_order_release);
     os_wake(main_task);
+    os_usb0_lease_renewed();
 
 }
 int os_application_export_live(void)
@@ -625,7 +626,9 @@ int ss_host_send(const struct ss_host_reply *reply)
     if(!reply||reply->bytes>SS_HOST_PAYLOAD_BYTES||(!reply->data&&reply->bytes)||
        atomic_load_explicit(&mailbox.state,memory_order_seq_cst)!=2)return -1;
     mailbox.reply=*reply;if(reply->bytes)memcpy(mailbox.payload,reply->data,reply->bytes);
-    mailbox.reply.data=mailbox.payload;atomic_store_explicit(&mailbox.state,3,memory_order_release);return 1;
+    mailbox.reply.data=mailbox.payload;atomic_store_explicit(&mailbox.state,3,memory_order_release);
+    os_usb0_notify(); /* the USB0 owner waits for the reply */
+    return 1;
 }
 int os_host_reply(struct ss_host_reply *reply,uint8_t payload[SS_HOST_PAYLOAD_BYTES])
 {

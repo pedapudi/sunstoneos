@@ -32,7 +32,13 @@ int ss_storage_close(void);
  * posted requests to it. */
 /* irq_entries counts, per core, the entries of the SD0 interrupt handler (INTID 193); irq_stray those that found the owner not ready
  * (the handler then masks the source); irq_recheck counts the interrupt waits that ended on the recheck timer, not the interrupt. */
-struct ss_storage_owner_stats { uint64_t elapsed_us, asleep_us, wakes; uint32_t irq_cores, owner_cores, caller_cores, irq_entries[8], irq_stray, irq_recheck; };
+/* The wake_ fields time, for the read-only large-region loader, each interrupt wait that the interrupt ended after the
+ * loader slept: from the handler's notification to the loader running, in ticks of the 24 MHz counter. wake_bins holds
+ * them in 12-tick (0.5 us) bins, the last open-ended. The write-capable owner leaves them zero. */
+#define SS_STORAGE_WAKE_BIN_TICKS 12u
+#define SS_STORAGE_WAKE_BINS 16u
+struct ss_storage_owner_stats { uint64_t elapsed_us, asleep_us, wakes; uint32_t irq_cores, owner_cores, caller_cores, irq_entries[8], irq_stray, irq_recheck;
+    uint32_t wake_count, wake_max_ticks; uint64_t wake_sum_ticks; uint16_t wake_bins[SS_STORAGE_WAKE_BINS]; };
 /* A read-only large-region loader publishes these statistics after its native
  * close proof. It returns 0 while active. Time after retirement counts as asleep;
  * observing statistics performs no device access. */
