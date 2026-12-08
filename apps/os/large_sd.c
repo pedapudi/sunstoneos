@@ -90,10 +90,31 @@ static atomic_uint close_proven;
 /* A read-only image publishes the existing storage statistics after close. */
 static _Atomic uint64_t read_started_us,read_closed_us,read_sleep_us,read_wakes,read_irq_recheck;
 static _Atomic uint32_t read_owner_cores;
+/* The interrupt-to-loader wake (struct ss_storage_owner_stats): os_sd_irq stamps its notification, and the loader times
+ * a wait that the interrupt ended after the wait began. Only the loader writes the totals. */
+static _Atomic uint64_t irq_notified_ticks;
+static uint32_t read_wake_count,read_wake_max_ticks;
+static uint64_t read_wake_sum_ticks;
+static uint16_t read_wake_bins[SS_STORAGE_WAKE_BINS];
+static inline uint64_t counter_ticks(void)
+{
+    uint64_t value;
+    __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(value) :: "memory");
+    return value;
+}
 static int read_sleep_until(uint64_t until,enum sunxi_mmc_wait hint)
 {
-    const uint64_t from=sunstone_deadline_now_us();
+    const uint64_t from=sunstone_deadline_now_us(),from_ticks=counter_ticks();
     const int result=sunstone_deadline_wait_until(until);
+    const uint64_t woke_ticks=counter_ticks(),notified=atomic_exchange_explicit(&irq_notified_ticks,0,memory_order_acquire);
+    if(result==SUNSTONE_DEADLINE_NOTIFIED&&notified>from_ticks&&notified<=woke_ticks){
+        const uint64_t ticks=woke_ticks-notified;
+        const uint64_t bin=ticks/SS_STORAGE_WAKE_BIN_TICKS;
+        ++read_wake_count;read_wake_sum_ticks+=ticks;
+        if(ticks>read_wake_max_ticks)read_wake_max_ticks=ticks>UINT32_MAX?UINT32_MAX:(uint32_t)ticks;
+        uint16_t *b=&read_wake_bins[bin<SS_STORAGE_WAKE_BINS?bin:SS_STORAGE_WAKE_BINS-1u];
+        if(*b<UINT16_MAX)++*b;
+    }
     atomic_fetch_add_explicit(&read_sleep_us,sunstone_deadline_now_us()-from,memory_order_relaxed);
     atomic_fetch_add_explicit(&read_wakes,1,memory_order_relaxed);
     if(hint==SUNXI_MMC_WAIT_IRQ&&result!=SUNSTONE_DEADLINE_NOTIFIED)
@@ -343,6 +364,9 @@ void os_sd_irq(void)
     atomic_fetch_or_explicit(&irq_bits, mista, memory_order_release);
     *(volatile uint32_t *)(uintptr_t)(SMHC0 + 0x38) = mista;
     BaseType_t woken = pdFALSE;
+#ifndef OS_SD_WRITE
+    atomic_store_explicit(&irq_notified_ticks, counter_ticks(), memory_order_release);
+#endif
     vTaskNotifyGiveFromISR(owner_task, &woken);
     portYIELD_FROM_ISR(woken);
 }
@@ -820,7 +844,9 @@ int ss_storage_owner_stats(struct ss_storage_owner_stats *out)
         .owner_cores=atomic_load_explicit(&read_owner_cores,memory_order_relaxed),
         .caller_cores=atomic_load_explicit(&read_owner_cores,memory_order_relaxed),
         .irq_stray=atomic_load_explicit(&irq_stray_count,memory_order_relaxed),
-        .irq_recheck=(uint32_t)atomic_load_explicit(&read_irq_recheck,memory_order_relaxed)};
+        .irq_recheck=(uint32_t)atomic_load_explicit(&read_irq_recheck,memory_order_relaxed),
+        .wake_count=read_wake_count,.wake_max_ticks=read_wake_max_ticks,.wake_sum_ticks=read_wake_sum_ticks};
+    memcpy(out->wake_bins,read_wake_bins,sizeof out->wake_bins);
     for(unsigned c=0;c<8;++c){
         out->irq_entries[c]=atomic_load_explicit(&irq_entry_count[c],memory_order_relaxed);
         if(out->irq_entries[c])out->irq_cores|=1u<<c;
