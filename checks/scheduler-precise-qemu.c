@@ -36,6 +36,20 @@
  *                 next take.
  *   expiry-race   CPU7 notifies CPU3's keyed wait at 41 points around its key. Each wait has exactly one outcome:
  *                 notified with the count taken, or expired with the count left for the next take. Both outcomes occur.
+ * The timeout cases repeat these for a notification wait with a tick timeout (ulTaskNotifyTake, xTaskNotifyWait), whose
+ * expiry also finishes it, and add the ends that are neither a notification nor an expiry:
+ *   timeout-finish        CPU2's two-tick take times out with no count, and the task takes no API mask after the expiry.
+ *   timeout-value         CPU2's state wait (xTaskNotifyWaitIndexed, clear on exit all bits) on a value with bits set and
+ *                         no notification pending times out: it reports the value, and the bits stay, since only a
+ *                         received notification is cleared on exit. The task takes no API mask after the expiry.
+ *   timeout-won           as expiry-won, for a tick take on CPU2: the notification wins and its count is taken.
+ *   timeout-race          as expiry-race, for a 20-tick take on CPU3, notified around its expected expiry.
+ *   timeout-repin         a take on CPU6, re-pinned to CPU2 while it waits, times out on CPU2 with no mask after it.
+ *   timeout-suspend       a take on CPU4 suspended while it waits takes no expiry while suspended; resumed after its
+ *                         timeout, it returns with no count.
+ *   timeout-suspend-notified  the same, notified while suspended: resumed, it returns the count.
+ *   timeout-abort         a take on CPU1 ended by xTaskAbortDelay returns no count, and no expiry follows.
+ *   timeout-delete        a task on CPU4 deleted while it waits leaves CPU4's heap empty, and no expiry follows.
  * Each wait must end, at or after its deadline; a deadline that no CPU serves leaves its actor waiting, and the
  * controller fails after 2000 of its ticks. The lateness of each wait is printed, not judged: on QEMU's single TCG
  * thread a CPU's interrupt waits for that CPU's turn. Prints "PASS precise deadlines:" when every case holds. */
@@ -49,7 +63,7 @@ extern bool ss_kernel_test_move(TaskHandle_t task, unsigned cpu);
 extern uint32_t qemu_smp_timer_irqs[configNUMBER_OF_CORES], qemu_smp_deadline_irqs, qemu_smp_sgi_irqs[configNUMBER_OF_CORES];
 
 #define ACTORS 7
-enum command { WAIT = 1, PAST, TAKE };
+enum command { WAIT = 1, PAST, TAKE, TICKS, STATE };
 struct actor {
     TaskHandle_t task;
     volatile unsigned command, done;
@@ -64,10 +78,16 @@ struct actor {
     volatile int outcome;
     volatile unsigned taking, raced, notify_in_expiry;
     volatile uint32_t left, resume_masks;
+    /* TICKS: ulTaskNotifyTake(pdTRUE, until) on index 0; STATE: xTaskNotifyWaitIndexed(1, 0, all bits, &value, until),
+     * with `left` the index-1 value after it. Outcome 1 when notified, 2 when not. */
+    volatile uint32_t value;
 };
 static struct actor actors[ACTORS];
-static StaticTask_t actor_state[ACTORS], control_state;
-static StackType_t actor_stack[ACTORS][1024], control_stack[2048];
+static StaticTask_t actor_state[ACTORS], control_state, victim_state;
+static StackType_t actor_stack[ACTORS][1024], control_stack[2048], victim_stack[1024];
+/* timeout-delete: the task deleted while it waits, and the expiries of its waits. */
+static TaskHandle_t victim;
+static volatile unsigned victim_waiting, victim_expired;
 
 /* The task whose API masks are counted on each CPU, from its wait's expiry until it returns, and the count. */
 static void *volatile counted[configNUMBER_OF_CORES];
@@ -102,9 +122,10 @@ static void fail(const char *what, uint64_t value)
 
 void ss_kernel_test_expired(unsigned cpu, void *task, uint64_t key)
 {
+    if (task == victim) __atomic_fetch_add(&victim_expired, 1, __ATOMIC_RELEASE);
     for (unsigned i = 0; i < ACTORS; ++i)
         if (actors[i].task == task) {
-            if (actors[i].command == TAKE || actors[i].command == WAIT) { counted_masks[cpu] = 0; counted[cpu] = task; }
+            if (actors[i].command >= WAIT && actors[i].command != PAST) { counted_masks[cpu] = 0; counted[cpu] = task; }
             /* expiry-won: hold the expiry, before its gate, until CPU7 has notified (or about 20 ms have passed). */
             if (actors[i].notify_in_expiry == 1) {
                 __atomic_store_n(&actors[i].notify_in_expiry, 2, __ATOMIC_RELEASE);
@@ -122,7 +143,9 @@ static void actor(void *argument)
     struct actor *a = &actors[(uintptr_t)argument];
     REQUIRE(sunstone_deadline_register(), "register", (uintptr_t)argument);
     for (;;) {
-        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        /* A notified wait returns its count, never an earlier wait's expiry result. */
+        const uint32_t commands = ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        REQUIRE(commands >= 1, "command", commands);
         if (a->command == WAIT) {
             const unsigned expired = a->expired;
             a->result = sunstone_deadline_wait_until(a->until);
@@ -136,11 +159,19 @@ static void actor(void *argument)
             a->past_key = key;
             /* The runtime's own check returns at once for a deadline that has passed. */
             a->result = sunstone_deadline_wait_until(sunstone_deadline_now_us());
-        } else if (a->command == TAKE) {
+        } else if (a->command == STATE) {
+            const unsigned expired = a->expired;
+            uint32_t value = 0;
+            a->outcome = xTaskNotifyWaitIndexed(1, 0, UINT32_MAX, &value, (TickType_t)a->until) == pdTRUE ? 1 : 2;
+            a->resume_masks = resume_masks(a, expired);
+            a->value = value;
+            a->left = ulTaskNotifyValueClearIndexed(NULL, 1, 0);
+        } else if (a->command == TAKE || a->command == TICKS) {
             const unsigned expired = a->expired;
             /* The command's own notification is taken: a notification from here on is the race's. */
             __atomic_store_n(&a->taking, 1, __ATOMIC_RELEASE);
-            a->outcome = ss_kernel_notify_take_until(0, a->until);
+            a->outcome = a->command == TAKE ? ss_kernel_notify_take_until(0, a->until) :
+                         ulTaskNotifyTake(pdTRUE, (TickType_t)a->until) ? 1 : 2;
             a->resume_masks = resume_masks(a, expired);
             /* In the race, the count left is read once the controller has notified. */
             while (a->raced == 1) vTaskDelay(1);
@@ -149,6 +180,14 @@ static void actor(void *argument)
         a->cpu = portGET_CORE_ID();
         a->command = 0;
         __atomic_store_n(&a->done, 1, __ATOMIC_RELEASE);
+    }
+}
+static void victim_task(void *unused)
+{
+    (void)unused;
+    for (;;) {
+        __atomic_store_n(&victim_waiting, 1, __ATOMIC_RELEASE);
+        (void)ulTaskNotifyTake(pdTRUE, 20);
     }
 }
 /* Wait in ticks of the controller's own core (CPU7) until the actor reports. */
@@ -328,13 +367,128 @@ static void control(void *unused)
     }
     REQUIRE(outcomes[1] && outcomes[2], "expiry-race-both", (uint64_t)outcomes[1] << 32 | outcomes[2]);
 
+    /* timeout-finish */
+    a = &actors[2];
+    start(a, TICKS, 2);
+    wait_done(a, "timeout-finish-done");
+    REQUIRE(a->outcome == 2 && a->left == 0 && a->cpu == 2 && a->expired_cpu == 2, "timeout-finish-outcome", a->outcome);
+    REQUIRE(a->resume_masks == 0, "timeout-finish", a->resume_masks);
+
+    /* timeout-value */
+    REQUIRE(xTaskNotifyIndexed(a->task, 1, 0x5, eSetBits) == pdPASS, "timeout-value-set", 0);
+    (void)xTaskNotifyStateClearIndexed(a->task, 1);
+    start(a, STATE, 2);
+    wait_done(a, "timeout-value-done");
+    REQUIRE(a->outcome == 2 && a->value == 0x5 && a->left == 0x5, "timeout-value",
+            (uint64_t)a->outcome << 48 | (uint64_t)a->value << 24 | a->left);
+    REQUIRE(a->resume_masks == 0, "timeout-value-resume", a->resume_masks);
+    (void)ulTaskNotifyValueClearIndexed(a->task, 1, UINT32_MAX);
+
+    /* timeout-won */
+    a->notify_in_expiry = 1;
+    start(a, TICKS, 2);
+    for (const uint64_t limit = counter() + 6250000; __atomic_load_n(&a->notify_in_expiry, __ATOMIC_ACQUIRE) != 2;)
+        REQUIRE(counter() < limit, "timeout-won-held", a->notify_in_expiry);
+    xTaskNotifyGive(a->task);
+    __atomic_store_n(&a->notify_in_expiry, 3, __ATOMIC_RELEASE);
+    wait_done(a, "timeout-won-done");
+    a->notify_in_expiry = 0;
+    REQUIRE(a->expired_cpu == 2, "timeout-won-expiry", a->expired_cpu);
+    REQUIRE(a->outcome == 1 && a->left == 0, "timeout-won", (uint64_t)a->outcome << 32 | a->left);
+
+    /* timeout-race: notified from 2.5 ms before the expected expiry, 20 of CPU3's 1 ms ticks after the wait starts,
+     * to 2.5 ms after it, every 125 us */
+    a = &actors[3];
+    unsigned timeouts[3] = {0};
+    for (int step = -20; step <= 20; ++step) {
+        a->taking = 0;
+        a->raced = 1;
+        start(a, TICKS, 20);
+        while (!__atomic_load_n(&a->taking, __ATOMIC_ACQUIRE)) {}
+        const uint64_t at = counter() + 20u * 62500u + (uint64_t)((int64_t)step * 7812);
+        while (counter() < at) {}
+        xTaskNotifyGive(a->task);
+        __atomic_store_n(&a->raced, 2, __ATOMIC_RELEASE);
+        wait_done(a, "timeout-race-done");
+        REQUIRE(a->outcome == 1 || a->outcome == 2, "timeout-race-outcome", a->outcome);
+        REQUIRE(a->left == (a->outcome == 2), "timeout-race", (uint64_t)a->outcome << 32 | a->left);
+        ++timeouts[a->outcome];
+    }
+    REQUIRE(timeouts[1] && timeouts[2], "timeout-race-both", (uint64_t)timeouts[1] << 32 | timeouts[2]);
+
+    /* timeout-repin: CPU6 to CPU2 */
+    a = &actors[6];
+    vTaskCoreAffinitySet(a->task, 1U << 6);
+    vTaskDelay(2);
+    start(a, TICKS, 20);
+    vTaskDelay(3);
+    REQUIRE(ss_kernel_test_deadlines(6) == 1, "timeout-repin-armed", ss_kernel_test_deadlines(6));
+    vTaskCoreAffinitySet(a->task, 1U << 2);
+    wait_done(a, "timeout-repin-done");
+    REQUIRE(a->outcome == 2 && a->left == 0 && a->cpu == 2 && a->expired_cpu == 2, "timeout-repin", a->outcome);
+    REQUIRE(a->resume_masks == 0, "timeout-repin-resume", a->resume_masks);
+
+    /* timeout-suspend and timeout-suspend-notified on CPU4 */
+    a = &actors[4];
+    vTaskCoreAffinitySet(a->task, 1U << 4);
+    vTaskDelay(2);
+    for (unsigned notify = 0; notify < 2; ++notify) {
+        const char *what = notify ? "timeout-suspend-notified" : "timeout-suspend";
+        const unsigned expired = a->expired;
+        start(a, TICKS, 10);
+        vTaskDelay(3);
+        REQUIRE(ss_kernel_test_deadlines(4) == 1, what, ss_kernel_test_deadlines(4));
+        vTaskSuspend(a->task);
+        if (notify) xTaskNotifyGive(a->task);
+        vTaskDelay(15);
+        REQUIRE(a->expired == expired && !a->done && ss_kernel_test_deadlines(4) == 0, what, a->expired - expired);
+        vTaskResume(a->task);
+        wait_done(a, what);
+        REQUIRE(a->outcome == (notify ? 1 : 2) && a->left == 0 && a->expired == expired, what,
+                (uint64_t)a->outcome << 32 | a->left);
+    }
+
+    /* timeout-abort on CPU1 */
+    a = &actors[1];
+    {
+        const unsigned expired = a->expired;
+        start(a, TICKS, 20);
+        vTaskDelay(3);
+        REQUIRE(ss_kernel_test_deadlines(1) == 1, "timeout-abort-armed", ss_kernel_test_deadlines(1));
+        REQUIRE(xTaskAbortDelay(a->task) == pdPASS, "timeout-abort-call", 0);
+        wait_done(a, "timeout-abort-done");
+        REQUIRE(a->outcome == 2 && a->left == 0, "timeout-abort", (uint64_t)a->outcome << 32 | a->left);
+        vTaskDelay(25);
+        REQUIRE(a->expired == expired, "timeout-abort-expired", a->expired - expired);
+        quiet_timer(1, "timeout-abort-heap");
+    }
+
+    /* timeout-delete on CPU4 */
+    victim = xTaskCreateStaticAffinitySet(victim_task, "victim", 1024, NULL, 3, victim_stack, &victim_state, 1U << 4);
+    REQUIRE(victim, "timeout-delete-create", 0);
+    for (unsigned turn = 0; !__atomic_load_n(&victim_waiting, __ATOMIC_ACQUIRE); ++turn) {
+        REQUIRE(turn < 2000, "timeout-delete-start", turn);
+        vTaskDelay(1);
+    }
+    vTaskDelay(3);
+    REQUIRE(ss_kernel_test_deadlines(4) == 1, "timeout-delete-armed", ss_kernel_test_deadlines(4));
+    {
+        const unsigned expired = victim_expired;
+        vTaskDelete(victim);
+        vTaskDelay(25);
+        REQUIRE(victim_expired == expired, "timeout-delete", victim_expired - expired);
+        quiet_timer(4, "timeout-delete-heap");
+    }
+
     platform_puts("precise lateness us:");
     number(" own-cpu=", late[0]); number(" power=", late[1]); number(" migrate=", late[2]);
     number(" repin=", late[3]); number(" repin-cpu0=", late[4]); number(" cpu0-repin=", late[5]);
     number("\nexpiry-race notified=", outcomes[1]); number(" expired=", outcomes[2]);
+    number(" timeout-race notified=", timeouts[1]); number(" expired=", timeouts[2]);
     platform_puts("\nPASS precise deadlines: own-CPU expiry with no CPU0 interrupt and no lock on its end, event cancel on the owner, past "
                   "deadline, empty heap stops the timer, migration, re-pin, re-pin to CPU0, CPU0 wait re-pinned, "
-                  "expiry-finished timeout with no mask, a notification that wins at expiry, one outcome per raced wait\n");
+                  "expiry-finished timeout with no mask, a notification that wins at expiry, one outcome per raced wait, "
+                  "and the same for tick-timeout notification waits, with re-pin, suspension, abort and deletion\n");
     platform_exit(0);
 }
 void vApplicationStackOverflowHook(TaskHandle_t task, char *name)

@@ -458,14 +458,27 @@ def main():
     }
     # A case of another linked model names it last; the rest run in scheduler-partitioned-qemu.
     cases.update({
-        # A keyed wait's timeout is finished by its expiry (ssKernelExpired), so the woken task takes no second masked section.
+        # A timed notification wait's timeout is finished by its expiry (ssKernelExpired), so the woken task takes no
+        # second masked section.
         'expiry-skips-finish': ('adapter',
-            [('        if (!won && s->notify_keyed) {', '        if (!won && false) {')],
-            ('FAIL precise own-cpu ', 'FAIL precise own-cpu-resume ', 'FAIL precise expiry-finish '), 'scheduler-precise-qemu'),
+            [('        if (!won) {\n            /* The timeout is finished here', '        if (!won && false) {\n            /* The timeout is finished here')],
+            ('FAIL precise own-cpu ', 'FAIL precise own-cpu-resume ', 'FAIL precise expiry-finish ', 'FAIL precise timeout-finish '),
+            'scheduler-precise-qemu'),
         # The expiry decides timeout against a notification under the gate: a won wait is the notification's, not a timeout.
         'expiry-overrides-notify': ('adapter',
-            [('        if (!won && s->notify_keyed) {', '        if (s->notify_keyed) {')],
-            'FAIL precise expiry-won ', 'scheduler-precise-qemu'),
+            [('        if (!won) {\n            /* The timeout is finished here', '        if (true) {\n            /* The timeout is finished here')],
+            (failure('freertos.c', line(adapter, '            configASSERT(f.matched && !f.condition);')), 'FAIL precise expiry-won ',
+             'FAIL precise timeout-won '), 'scheduler-precise-qemu'),
+        # A tick-timeout wait that its expiry finished returns the expiry's result without masking again.
+        'timeout-return-masks': ('adapter',
+            [('        if (s->notify_finished) {', '        if (false) {')],
+            'FAIL precise timeout-finish ', 'scheduler-precise-qemu'),
+        # Each blocking wait clears the expiry's flag, so a wait that a notification ends does not return an earlier
+        # wait's expiry result.
+        'expiry-flag-stale': ('adapter',
+            [('        s->notify_finished = false;\n        ssKernelBlock(ticks, true, SS_K_NOTIFICATION);',
+              '        ssKernelBlock(ticks, true, SS_K_NOTIFICATION);')],
+            'FAIL precise command ', 'scheduler-precise-qemu'),
         # A precise wait on CPUs 1-7 is ended by its own CPU's timer: CPU0 is not asked to serve it.
         'own-wait-published': ('runtime',
             [('    if(!own)publish(s);', '    publish(s);')],
