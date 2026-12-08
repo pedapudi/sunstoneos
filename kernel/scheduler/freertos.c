@@ -245,20 +245,25 @@ static _Atomic uint64_t ssKernelTime;
  * of them arms its own timer (CNTP, PPI 30) for its earliest deadline; a
  * platform that publishes the time base routes PPI 30 on those CPUs to
  * ss_kernel_local_timer_irq. Without a published time base the kernel keeps
- * CPU0's ticked time and releases. */
-static _Atomic uint64_t ssKernelEpoch;
-static uint64_t ssKernelPeriod, ssKernelSpan;
+ * CPU0's ticked time and releases. CPU0's tick reads the epoch and the period
+ * together (ssKernelNow), so the time base fills one line of its own rather
+ * than wherever the compiler places three separate variables; `used` keeps the
+ * optimizer from splitting the structure back into three. */
+static struct {
+    _Alignas(SS_CACHE_LINE) _Atomic uint64_t epoch;
+    uint64_t period, span;
+} ssKernelTimebase __attribute__((used));
 void ss_kernel_timebase(uint64_t epoch, uint64_t period)
 {
-    configASSERT(epoch && period && !atomic_load_explicit(&ssKernelEpoch, memory_order_relaxed));
+    configASSERT(epoch && period && !atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_relaxed));
     /* CPU0 publishes the epoch as it starts its tick, before any task runs:
      * no deadline holds a key in ticks once keys become counter values
      * (ssKernelCounterKeys). */
     for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c) configASSERT(!ssKernelCPUs[c].deadlines.count);
-    ssKernelPeriod = period;
+    ssKernelTimebase.period = period;
     /* Ticks after the epoch whose counter value fits in 64 bits. */
-    ssKernelSpan = (UINT64_MAX - epoch) / period;
-    atomic_store_explicit(&ssKernelEpoch, epoch, memory_order_release);
+    ssKernelTimebase.span = (UINT64_MAX - epoch) / period;
+    atomic_store_explicit(&ssKernelTimebase.epoch, epoch, memory_order_release);
 }
 static _Atomic uint64_t ssKernelAdminNext, ssKernelAdminServing;
 static struct ssKernelWaitSet ssKernelAdminWait;
@@ -434,13 +439,13 @@ static TaskHandle_t ssKernelCurrentSnapshot(unsigned cpu)
 static uint64_t ssKernelNow(void)
 {
 #if configSS_LOCAL_TIMERS
-    const uint64_t epoch = atomic_load_explicit(&ssKernelEpoch, memory_order_acquire);
+    const uint64_t epoch = atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_acquire);
     if (epoch) {
         /* EL0 reads the counter too (CNTKCTL_EL1.EL0PCTEN). A read the core
          * performs early can precede the epoch only on CPU0 at publication. */
         uint64_t count;
         __asm__ volatile("mrs %0, cntpct_el0" : "=r"(count) :: "memory");
-        return configINITIAL_TICK_COUNT + (count > epoch ? (count - epoch) / ssKernelPeriod : 0);
+        return configINITIAL_TICK_COUNT + (count > epoch ? (count - epoch) / ssKernelTimebase.period : 0);
     }
 #endif
     return atomic_load_explicit(&ssKernelTime, memory_order_acquire);
@@ -455,7 +460,7 @@ static uint64_t ssKernelNow(void)
 static inline bool ssKernelCounterKeys(void)
 {
 #if configSS_LOCAL_TIMERS
-    return atomic_load_explicit(&ssKernelEpoch, memory_order_acquire) != 0;
+    return atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_acquire) != 0;
 #else
     return false;
 #endif
@@ -478,11 +483,11 @@ static uint64_t ssKernelKeyNow(void)
 static uint64_t ssKernelTickKey(uint64_t tick)
 {
 #if configSS_LOCAL_TIMERS
-    const uint64_t epoch = atomic_load_explicit(&ssKernelEpoch, memory_order_acquire);
+    const uint64_t epoch = atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_acquire);
     if (epoch) {
         if (tick < configINITIAL_TICK_COUNT) return epoch;
-        if (tick - configINITIAL_TICK_COUNT >= ssKernelSpan) return UINT64_MAX;
-        return epoch + (tick - configINITIAL_TICK_COUNT) * ssKernelPeriod;
+        if (tick - configINITIAL_TICK_COUNT >= ssKernelTimebase.span) return UINT64_MAX;
+        return epoch + (tick - configINITIAL_TICK_COUNT) * ssKernelTimebase.period;
     }
 #endif
     return tick;
@@ -493,7 +498,7 @@ static uint64_t ssKernelTickKey(uint64_t tick)
 unsigned ss_kernel_tick_scan_mask(void)
 {
 #if configSS_LOCAL_TIMERS
-    if (atomic_load_explicit(&ssKernelEpoch, memory_order_acquire)) return 1u;
+    if (atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_acquire)) return 1u;
 #endif
     return (1u << configNUMBER_OF_CORES) - 1u;
 }
@@ -503,9 +508,9 @@ unsigned ss_kernel_tick_scan_mask(void)
  * diagnostic's ready stamps of deadline wakes. */
 uint64_t ss_latency_tick_counter(uint64_t tick)
 {
-    const uint64_t epoch = atomic_load_explicit(&ssKernelEpoch, memory_order_acquire);
-    configASSERT(epoch && tick >= configINITIAL_TICK_COUNT && tick - configINITIAL_TICK_COUNT < ssKernelSpan);
-    return epoch + (tick - configINITIAL_TICK_COUNT) * ssKernelPeriod;
+    const uint64_t epoch = atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_acquire);
+    configASSERT(epoch && tick >= configINITIAL_TICK_COUNT && tick - configINITIAL_TICK_COUNT < ssKernelTimebase.span);
+    return epoch + (tick - configINITIAL_TICK_COUNT) * ssKernelTimebase.period;
 }
 #endif
 static TCB_t *ssKernelSelf(void)
@@ -1463,7 +1468,7 @@ static void ssKernelCancel(struct ssKernelTask *s)
 static void ssKernelLocalArm(unsigned c, struct ssKernelCPU *cpu)
 {
     if (!c) return;
-    const uint64_t epoch = atomic_load_explicit(&ssKernelEpoch, memory_order_acquire);
+    const uint64_t epoch = atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_acquire);
     if (!epoch) return;
     /* With the epoch published, CPU0's tick reads CPU0's deadlines only. */
     if (!cpu->deadlines.unpublished) ss_deadline_unpublish(&cpu->deadlines);
@@ -1494,7 +1499,7 @@ static void ssKernelLocalArm(unsigned c, struct ssKernelCPU *cpu)
 void ss_kernel_local_timer_irq(void)
 {
     const unsigned c = ssKernelCPUId();
-    configASSERT(c && ssKernelIrqsDisabled() && atomic_load_explicit(&ssKernelEpoch, memory_order_relaxed));
+    configASSERT(c && ssKernelIrqsDisabled() && atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_relaxed));
     struct ssKernelCPU *cpu = &ssKernelCPUs[c];
     __asm__ volatile("msr cntp_ctl_el0, xzr\n isb" ::: "memory");
     cpu->timer_armed = UINT64_MAX;
@@ -1591,9 +1596,9 @@ static void ssKernelBlock(TickType_t ticks, bool indefinite, unsigned kind)
     const bool timed = !(indefinite && ticks == portMAX_DELAY);
     uint64_t key = 0;
     if (timed) {
-        uint64_t tick;
-        configASSERT(ss_deadline_after(ssKernelNow(), (uint64_t)ticks, &tick));
-        key = ssKernelTickKey(tick);
+        uint64_t deadline;
+        configASSERT(ss_deadline_after(ssKernelNow(), (uint64_t)ticks, &deadline));
+        key = ssKernelTickKey(deadline);
         /* UINT64_MAX means no deadline to a transfer (ssKernelDetachMasked). */
         configASSERT(key != UINT64_MAX);
     }
@@ -2281,7 +2286,7 @@ static BaseType_t ssKernelTick(void)
     configASSERT(ssKernelCPUId() == 0);
 #if configSS_LOCAL_TIMERS
     /* With the counter time base, CPUs 1-7 arm their own timers. */
-    const bool local = atomic_load_explicit(&ssKernelEpoch, memory_order_relaxed) != 0;
+    const bool local = atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_relaxed) != 0;
     const uint64_t now = local ? ssKernelNow() : atomic_fetch_add_explicit(&ssKernelTime, 1, memory_order_acq_rel) + 1;
     const unsigned cores = local ? 1u : configNUMBER_OF_CORES;
     /* Deadlines compare as keys, slices as ticks (ssKernelCounterKeys). */
