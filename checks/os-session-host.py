@@ -231,12 +231,12 @@ def main():
     altered = bytearray(wire)
     altered[624] ^= 1
     bad('image-identity', altered, 'image identity')
-    # The manifest no longer bounds the grant: USB storage, which the manifest does not declare, is admitted with its workload.
+    # The manifest still bounds the grant from above, because the build routes only a declared device's interrupt: USB
+    # storage, which the manifest does not declare, is refused even with its workload.
     altered = bytearray(wire)
     struct.pack_into('<I', altered, 616, 1)
     struct.pack_into('<I', altered, 400, 0)
-    assert host.session_decode(bytes(altered), manifest, identity)['devices'] == 1
-    cases.append('grant-outside-manifest-admitted')
+    bad('grant-outside-manifest', altered, 'does not declare')
     altered = bytearray(wire)
     struct.pack_into('<I', altered, 620, 0)
     bad('unbound-storage-free', altered, 'SID binding')

@@ -111,8 +111,12 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
         if(manifest_bytes<SS_MANIFEST_HEAD_BYTES||m!=(const void *)__start_sunstone_manifest||m->magic!=SS_MANIFEST_MAGIC||
            manifest_bytes!=m->bytes||!ss_manifest_size_valid(m))REFUSE(A733_DECODE_MANIFEST);
     }else if(manifest_bytes)REFUSE(A733_DECODE_MANIFEST);
-    /* The session is made for this build of the image; the run description, not the manifest, decides the grant. */
+    /* The session is made for this build of the image. The run description decides the grant among the devices the
+     * manifest declares: the build routes a device's interrupt only for a declared device (tools/sunstone-manifest.py),
+     * since a line is routed only where its owner runs (checks/returning-irq-owners.py), so a grant of another device
+     * would start an owner whose interrupt never arrives. */
     if(memcmp(h->image_sha256,a733_smp_build_id,32))REFUSE(A733_DECODE_MANIFEST);
+    if(h->devices&~(m->devices_required|m->devices_optional))REFUSE(A733_DECODE_DEVICES);
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
     if(!usb_memory_extent_valid(raw))REFUSE(A733_DECODE_EXTENT);
 #else

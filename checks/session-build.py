@@ -201,8 +201,8 @@ def main():
     refusal(lambda: session.devices_for(declared(names['usb-device']), {}, names), 'devices', 'usb-device', 'service')
     passed.append('USB0 device service: the manifest grants it only when declared and linked')
     passed.append('devices: none declared grants none; the GPU is granted when declared and linked, optional or required; a required class without pinned facts is refused naming it, an optional one is left out')
-    # The device grant is a run-description fact: the manifest no longer bounds it (apps/os/session.c), so the GPU session
-    # with its device bits forced to 0 decodes and is admitted; the application finds no GPU in ss_grant().
+    # The manifest bounds the device grant only from above (apps/os/session.c), so the GPU session with its device bits
+    # forced to 0 decodes and is admitted; the application finds no GPU in ss_grant().
     image, raw, _ = built['gpu']
     bare = bytearray(raw)
     fields = list(host.HEADER.unpack_from(bare, host.PREFIX_BYTES))
@@ -212,7 +212,7 @@ def main():
     assert not session.inspect(bytes(bare), image, host)['problems']
     verdict = session.admit(image, bytes(bare))
     assert verdict['admitted'] is True, verdict
-    passed.append('the GPU session with its device bits forced to 0 decodes and is admitted: the manifest bounds no grant')
+    passed.append('the GPU session with its device bits forced to 0 decodes and is admitted: the required set is not a bound')
     # one source tree
     image = built['control'][0]
     build_dir = admission.find_build(image)[0]

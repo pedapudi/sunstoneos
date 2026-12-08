@@ -285,6 +285,9 @@ def session_decode(raw, manifest=None, identity=None):
     run = None
     if manifest is not None or identity is not None:
         m = manifest or {}
+        # The build routes a device's interrupt only for a declared device (apps/os/session.c).
+        require(manifest is None or not devices & ~(m.get('devices_required', 0) | m.get('devices_optional', 0)),
+                'Session grants a device the manifest does not declare, whose interrupt the image does not route.')
         capture = devices & 12
         require(capture in (0, 4, 8), 'Multiple capture devices granted.')
 

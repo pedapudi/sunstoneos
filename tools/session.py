@@ -390,6 +390,11 @@ def describe(image, manifest_path=None, npu_declaration=None, host=None, clock_g
         if unknown:
             raise SessionError('devices: unknown class %s (tools/sunstone-manifest.py DEVICES)' % ', '.join(unknown))
         mask = sum(names[name] for name in set(devices))
+        # The build routes a device's interrupt only for a class the manifest declares, so admission grants no other.
+        undeclared = mask & ~(manifest['devices_required'] | manifest['devices_optional'])
+        if undeclared:
+            raise SessionError('devices: %s not declared by the manifest, so the image routes no interrupt for it' %
+                               ', '.join(name for name, bit in names.items() if bit & undeclared))
         declaration = {'devices_required': mask, 'devices_optional': 0}
     granted, left_out = devices_for(declaration, symbols, names, device_profile)
     plan = {'image': str(image), 'manifest': manifest, 'devices': granted, 'devices_left_out': left_out,
@@ -718,7 +723,7 @@ def main(argv=None):
     b.add_argument('--return-reserve-us', type=int, help='the time the CPU return keeps before the session deadline (default: the manifest\'s)')
     b.add_argument('--result-bytes', type=int, help='the most bytes ss_finish publishes (default: the manifest\'s output_limit)')
     b.add_argument('--device', action='append', metavar='NAME',
-                   help='a device class to grant (repeat; default: the classes the manifest declares)')
+                   help='a device class the manifest declares, to grant (repeat; default: the classes the manifest declares)')
     b.add_argument('--clock-grant', action='store_true', help='grant the CPU clock at the reviewed points')
     b.add_argument('--perf', choices=('high', 'low'), help='with --clock-grant: the performance-mode service and its boot mode')
     b.add_argument('--decoder', type=Path, help='the application decoder, copied to OUT/decoder.py')

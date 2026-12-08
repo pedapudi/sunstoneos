@@ -166,9 +166,13 @@ of which already run once per object.
 
 **Devices.**
 
-- The admission bound from `devices` is removed. Granting a device the
-  application never opens isolates nothing, because applications are trusted
-  and device calls already check the grant. The hardware rules stay in
+- The admission bound from `devices` stays until the interrupt routes leave
+  the manifest. The generator routes a device's interrupt only for a declared
+  device, because a line is routed only where its owner runs
+  (`checks/returning-irq-owners.py`); a grant of an undeclared device would
+  start an owner whose interrupt never arrives. Otherwise granting a device
+  the application never opens isolates nothing, because applications are
+  trusted and device calls already check the grant. The hardware rules stay in
   admission: one capture device, and the board workload word.
 - The device's parameters move to its open call, which already exists for
   most classes. Each open takes its buffer from the ledger. Cost: at open.
@@ -340,8 +344,8 @@ removed; the other board images keep the macro as their fixed lifetime.
 
 `tools/session.py` takes the run description; the session carries input
 addresses and the image identity; outputs and the result use the published
-record. The OS stops reading `devices` as an admission bound,
-`clock_use`, input and output regions, the deadlines, `output_limit` and
+record. The OS keeps `devices` only as the upper bound of the grant, since the
+interrupt routes still follow it, and stops reading `clock_use`, input and output regions, the deadlines, `output_limit` and
 `host_ops` from the manifest. For an image that still has a manifest, the
 session tool derives the run description from it, so existing applications run
 unchanged.
