@@ -1,0 +1,569 @@
+# Autonomous card boot that always returns the board to FEL
+
+**Status: design, with stage 0 of the qualification run on port 3-3 on
+2026-12-08 except its two runner measurements, and stage 1 prepared.** It
+builds on the first-stage gate that the port 3-3 card has held since
+2026-11-12 ([card-fel-recovery.md](card-fel-recovery.md)), the WDT0 chain
+analysis in [card-boot-chain.md](card-boot-chain.md), the slot layout in
+[boot-slots.md](../boot-slots.md) and the resident OS bundle in
+[autonomous-card-os.md](autonomous-card-os.md).
+
+The goal is a board that powers on and runs a SunstoneOS image from its
+microSD card with no host. The test runner (`tools/board.py`) needs the
+opposite: every board it serves must reach FEL, the boot ROM's USB loader,
+whenever it resets the board. Nobody can remove a card or replug a board, so
+a card boot that never gives control back would lock the runner out of that
+board. This design shows that a bootable card does receive control at every
+reset, and specifies how the card boot always hands control back.
+
+Terms used throughout:
+
+- **First stage.** The image that the ROM loads from the card into SRAM at
+  `0x47000`: the pinned boot0 (SHA-256 `829ea8e3…`) with its initial branch,
+  length and checksum changed, followed by the gate.
+- **Gate.** 756 bytes of AArch32 code at `0x83000`, at the end of the first
+  stage, that runs before boot0 and chooses between FEL and a card boot
+  ([source](../../boot/a733/card-fel-gate.S)).
+- **Marker.** RTC register IC_CHARA at `0x070901f0`. It reads zero only after
+  the RTC supply (VDD_RTC) has been lost, and any keyed write sets its low
+  half to `0x16aa`; software cannot clear it.
+- **Power epoch.** The interval between two losses of VDD_RTC.
+- **Boot-once value.** `0xb0070c02` in RTC general-purpose register 2 (GP2,
+  `0x07090108`), which the runner writes to request one card boot.
+- **Arming.** A write of an enabled mode to WDT0's mode register
+  `0x02050014`. A **restart** is a write of the key `0x14af` to
+  `0x0205000c`, which restarts the interval without changing the mode.
+
+## A bootable card receives control at every system reset
+
+The runner reaches FEL through a system reset, and the ROM loads a valid card
+first stage before it considers FEL. Each step below cites its source; ROM
+addresses are in the board's captured ROM (SHA-256 `a8e31821…`,
+`~/.cache/sunstoneos/evidence/rom-copy-20261016-084055/physical-rom.bin`).
+
+1. **The runner enters FEL by a WDT0 reset.** `reset()` in `tools/board.py`
+   arms WDT0 in mode `0x41` (4 s nominal, 4.5 s at the RC rate) and waits up
+   to 14 s for a new FEL instance. `sanity()` then checks the ROM's
+   forced-FEL words at `0x20`, and `mark_power_epoch()` records the reset
+   words. An image that ends normally makes an AArch32 warm reset through
+   RMR (`a733_cpu_reset_aarch32`) after writing `0x20` to `0x08001004`.
+   That reset also starts at the ROM reset vector `0x44` and reaches the
+   card: on port 3-3 every normal return leaves the gate's warm record in
+   GP2 (for example `0x0c024000` after the stage 0 capture,
+   `1796751333886765364-7fb32cab`). A watchdog reset of a hung image, the
+   runner's session reset and a power-up start at the same vector.
+2. **Two software redirects are checked first.** At `0x164`–`0x178` the ROM
+   loads the program counter from `0x070501c4` when `0x070501c0` holds
+   `0xfa50392f`; at `0x1e4`–`0x1fc` it tests the low half of `0x070501d4`
+   for `0xefe8`. Every first contact that records these words (244 on
+   port 3-1 and 21 on port 3-3 by 2026-12-08) read them as zero.
+3. **The FEL input selects FEL only when held low.** The ROM samples bit 8 of
+   `0x03000024` four times and enters FEL on four low samples (`0x10134`;
+   A733 User Manual V1.00 §3.1.4.1). The boards read `0x00000101`, so the
+   input is high and the ROM continues to the boot media. No register write
+   changes this input.
+4. **The microSD card is tried first.** SMHC0 heads every row of both
+   boot-media tables (manual Tables 3-2 and 3-4).
+5. **The SD loader tries three card locations.** The routine at `0xacf4`
+   selects sector 16 (`0xad38`), sector 256 (`0xad5c`) or sector 2064
+   (`0xad80`), and its caller tries them in that order (`0xb078`, `0xb094`,
+   `0xb0b0`). For each candidate it reads one sector into `0x47000`, retrying
+   once after a controller re-initialization; requires the magic `eGON.BT0`
+   (`0x3228`); requires a length that is a multiple of 512 and within the
+   ROM's bound (`0x27e8`); reads the whole image; and checks the additive
+   checksum (`0x3244`). The first candidate that passes is entered in
+   AArch32 (manual Figure 3-2). Only when all three fail does the ROM move to
+   the next medium and, with none present, to FEL.
+6. **The checksum does not always protect the body.** The checksum routine
+   verifies an image longer than 128 KiB only when bit 18 of the
+   eFuse-derived word that the ROM caches at `0x000f3504` is set (`0x3250`,
+   `0x2a7c`); the ROM fills that word from SID offset `0x10`
+   (`0x03006210`, read at `0x2aa0`). The stock boot0 (`0x3c000` bytes) and
+   the first stage (`0x3c400` bytes) are both longer. Until the bit is read,
+   a first stage with a valid header and a damaged body may run, and it
+   would run at every reset, because the header stays valid. The runner
+   reads both words at first contact once its change lands (stage 0).
+   Whether boot0's own checksum covers the TOC1 payload is unchecked.
+7. **The ROM honours no RTC FEL request.** The vendor request `0x5aa5a55a`
+   in GP2 is tested by boot0 (`829ea8e3@0x4a990`) and by the gate. The ROM
+   never reads GP2, so the request works only when card code honours it.
+
+**Conclusion.** With a valid header at sector 16, 256 or 2064, card code runs
+before FEL at every reset the runner uses. The board reaches FEL only when
+that code branches to ROM `0x20`, or when a reset it causes or leaves to a
+watchdog brings the board back to code that does. Two card boots on port
+3-3 did neither (2026-11-13, `1794619098327285673-8466a823`, and
+2026-11-14, `1794675338482809309-27c7ed0f`); each needed a user replug.
+
+## The installed gate returns every warm reset to FEL
+
+The gate reads GP2 and the marker and decides before boot0 runs:
+
+| State at gate entry | Decision |
+| --- | --- |
+| GP2 holds the vendor request `0x5aa5a55a` | Clear it, disarm WDT0, branch to ROM `0x20` (FEL) |
+| GP2 holds the boot-once value | Cold path once: record, disarm WDT0, arm `0xb1`, enter boot0 |
+| Marker low half zero (VDD_RTC was lost) | Cold path: set the marker, disarm WDT0, arm `0xb1`, enter boot0 |
+| Marker set, no request or boot-once value | Warm path: store a warm record in GP2, disarm WDT0, branch to ROM `0x20` |
+
+The marker is set by the gate's cold path or by the runner at its first
+contact, so without a boot-once value the card boots at most once per power
+epoch. The runner also clears a leftover boot-once value at first contact.
+
+The board queue's session records for port 3-3 from 2026-11-12 to the start
+of 2026-12-08 hold 60 first contacts and 58 returns that passed through the
+warm path, and none failed to return. Most returns are the RMR warm resets of
+step 1; the rest are WDT0 expiries. Twenty of those returns followed images that
+had written the card (`storage_boot_area` or `storage_scratch`), so the ROM's
+card read works after SunstoneOS's SD driver has used the card.
+
+Every card boot that went past the gate is listed below:
+
+| Card boot | Epoch started by | Last WDT0 mode write before the stop (inferred) | Returned |
+| --- | --- | --- | --- |
+| Boot-once, 2026-11-13 | WDT0 expiry | Stage 2's `0x41` over the gate's counting `0xb1`, after boot0 | No |
+| Power-up, 2026-11-13 (`1794643114289036712-ab8b9952`) | Power-up | The gate's `0xb1` from mode 0, before boot0 | Yes |
+| Boot-once, 2026-11-14 | WDT0 expiry | Stage 2's `0x41` after its own disarm, after boot0 | No |
+| Power-up, 2026-12-08 (`1796717516668170210-162af04e`) | Power-up | The gate's `0xb1` from mode 0, before boot0 | Yes |
+
+In the 2026-12-08 power-up, stage 2 recorded a failed slot load (status 4,
+step `0x0a`) and parked; the gate's arming reset the board into the warm path.
+The cause of that load failure is unexplained. Neither failed boot left a
+word that the runner read afterwards, so the mode write in the third column
+of the failed rows is inferred from the code that was installed, not
+observed. If stage 2 ran as written, it made the arming that was live when
+the reset was due; a hang in the ROM or boot0 before stage 2 would leave the
+gate's arming live instead.
+
+## Rejected escapes
+
+- **The runner writes the card's boot header only for a run and erases it
+  afterwards.** A run that strands leaves the header in place, because only a
+  FEL session can erase it, and the next power-up boots the card again. Each
+  run would also cost two boot-area writes, and the autonomous target needs a
+  header that stays on the card.
+- **The card boots only while an RTC or PMIC flag is set.** Both lose their
+  contents with VDD_RTC: on 2026-12-08 port 3-1's first contact read the
+  marker as zero after a power loss. A flag of this kind cannot enable a
+  power-on boot without a host. The runner keeps the boot-once value as its
+  one-boot request, which is this mechanism scoped to one reset.
+- **The runner sets the ROM redirect at every contact** (`0x070501c0` =
+  `0xfa50392f`, `0x070501c4` = `0x20`), so that the ROM enters FEL before
+  reading the card. Retention of these words across a WDT0 reset is
+  unmeasured. If the flag survived and the entry did not, the ROM would
+  branch to address 0 and back to the reset vector; if the entry survived and
+  the flag did not, the gate would refuse and park (failure mode F2 below).
+- **A second, independent watchdog.** The manual places S_TWD at
+  `0x07022000` but documents no registers for it.
+
+## The escape: one arming per card boot
+
+The card boot keeps the gate's decision and adds one rule for everything that
+runs after it:
+
+1. **The gate decides before boot0**, as tabled above. Its first stage is
+   already installed on port 3-3 and needs no change.
+2. **The gate's cold-path arming is the only WDT0 arming in a card boot.**
+   The gate writes mode 0, then `0xb1` (16 s nominal; 18.14 to 18.17 s
+   measured at the RC rate on port 3-1 and 16.97 s on port 3-3). It does
+   not read the arming back (`card-fel-gate.S`, the cold path's last WDT0
+   writes), so an arming that did not take leaves boot0 and everything
+   after it unguarded (failure mode F3). boot0 never accesses WDT0 (no
+   literal of `0x0205xxxx`;
+   [boot0 analysis](../vendor-firmware/boot-rom-and-boot0.md#boot0-takes-the-same-path-after-a-watchdog-reset-as-after-a-power-up)).
+   Stage 2 and the OS write only the restart key; neither writes the mode,
+   configuration or output register, and neither disarms. Every stage ends
+   either with the RMR return to ROM `0x20` or by ceasing restarts, after
+   which the arming expires within 18.2 s and the reset enters the gate's
+   warm path.
+3. **Stage 2 enters the OS only in a boot-once boot or for a slot that opts
+   in.** A host power loss cold-boots the card without warning, as on
+   2026-12-08. An image that restarts WDT0 indefinitely would then hold the
+   board until it fails, and a replug cannot recover it, because every
+   power-up repeats the boot. Stage 2 therefore enters the slot's image only
+   when the gate record carries the ONCE flag (`0x1000`, the runner's
+   boot-once request) or when the slot header sets an autonomous-boot flag;
+   otherwise it returns to FEL with the RMR return (`rom_return()` in
+   `boot/a733/stage2/loader.c`). Bench slots never set the flag, and a slot
+   that sets it holds an image whose session bounds its lifetime, such as
+   the resident completion diagnostic ([resident-fel.md](resident-fel.md)),
+   until a host request can stop an unbounded image (open work).
+4. **Card writes put the header sector last and re-zero it on a failed
+   read-back.** See
+   [Writing and removing the first stage](#writing-and-removing-the-first-stage).
+5. **The runner guards the gate's preconditions.** It already sets the marker
+   and clears a boot-once value at every first contact, and refuses a
+   boot-once run while `tools/boot_chain.py` names an unproven stage. It must
+   also refuse, on a port whose card holds the gate, any image whose launcher
+   writes the ROM redirect words: `platform/a733-smp/launch.c` and the
+   storage, device and observer launchers write `0x070501c0` and GP2 before
+   arming WDT0.
+
+Under rule 2 a card boot has one arming from mode 0, made before boot0's
+board setup and DRAM training, then restarts by stage 2, then either the RMR
+return or expiry. The elements of that history have these board records:
+
+| Element | Record |
+| --- | --- |
+| The gate's `0xb1` arming, made from FEL, expires in an epoch started by a WDT0 expiry | Port 3-1, `1794675168534838087-526c0fd2`, 18.158 s; port 3-3, `1796751412657024876-0fac5078`, 16.973 s |
+| The gate's arming, made before a full boot0 run, expires after stage 2 has restarted it, in an epoch started by a power-up | Both power-up card boots in the table above |
+| boot0 leaves the WDT0 clock on the RC oscillator | The 2026-12-08 port 3-3 contact read `LOSC_CTRL` `0x401c`, bit 0 clear, after boot0 had run; boot0's only clock-source store switches only when bit 0 reads set |
+
+The combination without a record is the gate's arming, made before a full
+boot0 run, expiring in an epoch that a WDT0 expiry started: the boot-once
+path (failure mode F5). The 2026-11-14 boot-once failure may have been this
+case, since it left no word to tell. Stage 2 of the qualification measures
+it with a stage 2 that falls back to the RMR return if the arming does not
+expire.
+
+Rule 2 removes the mode write by stage 2 after boot0, which the installed
+code would have made in both failures. It costs hang recovery time: a hung
+card image resets after at most 18.2 s instead of 4.5 s. A shorter interval
+would need an arming after boot0, the inferred cause of both failures.
+
+### Code changes the rules require
+
+Implemented on 2026-12-08 and host-checked:
+
+- **The stopping stage 2** (`a733-stage2-armed-stop`, built with
+  `A733_STAGE2_STOP_ARMED`) writes no WDT0 register but the restart key. In
+  a boot-once boot it writes step `0x0e`, stops restarting and waits
+  26 seconds after its last restart, the nominal 16 s interval plus the
+  runner's 10 s margin. The gate's arming should reset the board inside that
+  wait. If it does not, the build writes step `0x0f` and makes the RMR
+  return (status 8, detail `0x1b1`) instead of parking. Any other cold boot
+  makes the RMR return at once (detail `0xb1`). `checks/stage2-session.py`
+  runs these paths on the linked code.
+- **The raw-extent writer** (mode 10 of `apps/storage-write-test`) follows
+  the write order in
+  [Writing and removing the first stage](#writing-and-removing-the-first-stage)
+  for every extent longer than one sector that does not start at sector 0;
+  `checks/storage-write-guard.py` covers the order, a body that reads back
+  wrong and a header that reads back wrong.
+- **The runner** (`tools/board.py`) reads the ROM's cached word
+  `0x000f3504` and SID word `0x03006210` at every first contact, and
+  `--rearm-expiry srst` measures WDT0's software reset register
+  (stage 0). These need the coordinator's landing before they run.
+
+Still to do before stage 3:
+
+- **Stage 2 for the OS** drops `arm()`, enters the OS only under rule 3 and
+  publishes a resident contract that names mode `0xb1`, configuration 1 and
+  output 2, with `expires_at` 16 s after its last restart. The slot header
+  gains the autonomous-boot flag.
+- **The resident OS** admits that contract when entered from the card, and
+  its stop writes no WDT0 mode; it ends renewal.
+- **`tools/boot_chain.py`** models a card chain with exactly one arming, the
+  gate's, and `checks/card-boot-chain.py` and the stage-2 instruction models
+  fail on any write to `0x02050010`, `0x02050014` or `0x02050018` after the
+  gate. The runner's `--boot-once-measure` expectations change to the
+  stopping build's stop: GP2 `0x0c0240b1` and LAST step `0x0e`.
+- **The runner refuses redirect-writing images on a gated port** (rule 5).
+
+### Failure modes
+
+| | Condition | Result | Basis |
+| --- | --- | --- | --- |
+| F1 | No valid header at sectors 16, 256 or 2064 | ROM enters FEL | ROM steps 4 and 5 |
+| F2 | A ROM redirect word is nonzero at a warm gate entry | The gate records `0x82` and parks with WDT0 as found; the board stays off USB until a power loss | Gate source, `refuse`; every recorded contact read zero; rule 5 removes the known writers |
+| F3 | The gate's cold-path arming does not take | boot0, stage 2 and the OS run unguarded; a hang needs a replug, and the RMR return still reaches FEL | The cold path writes the arming with no read-back; the code `0x86` read-back exists only on the warm and request paths |
+| F4 | A hang in boot0, stage 2 or the OS | The arming expires within 18.2 s; the warm path enters FEL | Rule 2; elements in the table above |
+| F5 | The gate's arming does not expire after boot0 in an epoch started by a WDT0 expiry | The stopping stage 2 makes the RMR return after its 26 s wait; a hang in boot0 or stage 2 in this case needs a replug | Unmeasured; stage 2 of the qualification is the first run exposed to it |
+| F6 | A healthy image restarts WDT0 indefinitely | The runner cannot reach the board while the image runs; a replug repeats the boot | Rule 3 limits it to slots that opt in |
+| F7 | A first-stage write is interrupted | The header is absent (FEL) or the complete new image is present | Header-last order |
+| F8 | A header reads back wrong after its write | The writer writes the header sector as zeros again in the same session; if that also fails, a header that is valid enough for the ROM may boot a damaged body at every reset | Step 6; the runner's read of bit 18 tells whether the ROM would catch it |
+| F9 | Power is lost during a card boot | The next power-up repeats the cold path; the boot path writes nothing to the card | Stage 2 and the OS card path issue no card write |
+| F10 | The ROM hangs, or a power-up hangs before the gate arms WDT0 | A replug | Nothing is armed yet |
+| F11 | boot0's DRAM initialization fails | boot0 branches to ROM `0x20` (FEL); no replug | boot0's failure path |
+
+A hang without a host ends in FEL, where the board waits for a power cycle.
+A robot that should reboot itself after a hang needs a host-presence word
+separate from the marker, so that a warm reset can boot the card when no host
+has made contact in that epoch. That is a later decision.
+
+## What is written where
+
+Sectors are 512-byte card sectors. The port 3-3 card (CID
+`2750485344333247120000029d014c47`) holds this layout; the stage 0 capture
+of 2026-12-08 (`1796751333886765364-7fb32cab`) confirmed every row it read.
+
+| Sectors | Contents | Constraint |
+| --- | --- | --- |
+| 0 | MBR, one FAT32 partition at sector 139,264 | Unchanged by the boot path |
+| 16..497 | First stage, 246,784 bytes, SHA-256 `15bffc5a…` (gate `9a0c4b9d…`) | The ROM's first candidate |
+| 256 | Inside the first stage | boot0 body bytes; the pinned boot0 holds the magic only in its own header; the ROM's second candidate |
+| 2048 | A FAT32 boot sector left from the card's earlier partition | Not a ROM candidate |
+| 2064 | Zero | Must hold no `eGON.BT0` header; the ROM's third candidate |
+| 8192 | Slot A header | [boot-slots.md](../boot-slots.md) |
+| 16384 | Slot B header | Zero today |
+| 24496..24499 | boot0 parameter region | Must stay invalid; boot0 trains from it when valid |
+| 24576 | boot0's second TOC1 location | Must hold no TOC1 |
+| 32800.. | TOC1 package with the stage-2 monitor, at most 8,160 sectors | The earlier stopping build (96 sectors, arms `0x41`) until stage 1 |
+| 40960.. | Slot payloads | Allocation record |
+| 139264.. | FAT32 scratch partition, 60,928,000 sectors | `scratch-cards.json` |
+
+The first stage's eGON.BT0 header, at the start of sector 16:
+
+| Offset | Field | Value |
+| --- | --- | --- |
+| `0x00` | Branch | Into the gate at `0x83000` (stock: boot0's reset stub `0x47b00`) |
+| `0x04` | Magic | `eGON.BT0` |
+| `0x0c` | Checksum | 32-bit sum of all words, computed with this field set to `0x5f0a6c39` |
+| `0x10` | Length | `0x3c400` (stock `0x3c000`), a multiple of 512 within the ROM's `0xa7800` limit |
+| `0x18` | Run address | `0x47000` |
+
+The gate occupies file offsets `0x3c000` onward: its code, then a 32-bit WDT0
+policy word of zero, padded to two sectors. The gate's cold path continues at
+boot0's reset stub `0x47b00`; boot0 then loads the TOC1 at sector 32800 (or
+24576), and stage 2 loads the slot with the newest valid generation and falls
+back to the other.
+
+### Writing and removing the first stage
+
+The ROM may not verify the body (step 6), so every write order keeps either
+no valid header or a complete image. Mode 10 of `apps/storage-write-test`
+writes every extent longer than one sector, other than at sector 0, in this
+order; for the first stage the header sector is sector 16:
+
+1. Write the extent's first sector as zeros and read it back. The card is
+   now unbootable at sector 16.
+2. Write the rest of the extent and read it back. If it differs, stop; the
+   first sector stays zero.
+3. Write the first sector and read the extent back.
+4. If that read-back differs, write the first sector as zeros again in the
+   same session and read it back. The report's `recoveries` word is 1 when
+   the zeros read back and 2 when they did not.
+
+The same order serves the TOC1 and slot headers. Removing card boot takes one
+write: sector 16 as zeros. The ROM then finds no header at sector 16, none at
+sector 256 (boot0 body bytes) and none at sector 2064 (zero in the stage 0
+capture), and enters FEL. No other restore files are kept for the first
+stage.
+
+## Coexistence with the scratch partition and backups
+
+- **Separate write classes.** Scratch writes (`SSBW0004`) admit CMD25 only
+  inside the partition at 139,264 for this CID, so they cannot reach the boot
+  area. Boot-area writes use `storage_boot_area` with mode 10, whose ranges
+  end below the partition start.
+- **Backup before every boot-area write.** Goal section 4 requires a host
+  backup of the card and the backup-first update path with slot fallback. A
+  read-only capture immediately before each write supplies the backup of
+  sector 0 and sectors 16..511, whose hash the OS re-reads and compares
+  before its first write; the admission (`admit_boot_area` in
+  `tools/storage_bounds.py`) requires exactly those sectors. Layout extents
+  from sector 512 (the TOC1, slot headers and payloads) are outside that
+  backup; on this scratch card they hold only images that the repository
+  rebuilds, and slot fallback protects the slot being replaced.
+- **Slot fallback.** A new image goes into the slot that is not current, with
+  a higher generation, so the other slot remains the fallback.
+- **Port 3-1 stays without card boot.** Its card has no first stage and its
+  board is the control for every FEL-only measurement. One board therefore
+  always enters FEL without depending on card code.
+
+## Qualification stages
+
+Each stage is one board run per stated cause, stops at the first miss, and
+reuses the records above.
+
+### Stage 0: no card boot and no card write
+
+- **Board, read-only capture on port 3-3.** Run
+  `1796751333886765364-7fb32cab`, 2026-12-08: 508 sectors (0, 16..511,
+  2048, 2064, 8192, 16384, 24496..24499, 24576, 32800 and 40960). Every
+  predicted sector matched: the MBR with the FAT32 partition at 139,264; the
+  first stage `15bffc5a…` at 16..497 and zeros to 511; no `eGON.BT0` magic at
+  sector 256; zeros at 2064, 16384, 24496..24499 and 24576; slot A's header
+  at 8192; at 32800 the TOC1 header of the 32,360-byte stopping build. The
+  backup of sector 0 and sectors 16..511 hashes to `70fe2e36…`. Verdict:
+  passed.
+- **Board, FEL-only `--rearm-expiry gate` on port 3-3**
+  ([board-runner.md](../board-runner.md#wdt0-re-arm-expiry-test)). The gate's
+  code, built with the proof policy `0xb1`, runs from SRAM through the FEL
+  execute command after the runner's `0x41` session reset, disarms WDT0, arms
+  `0xb1` and returns to FEL; the runner waits for that arming to expire. Run
+  `1796751412657024876-0fac5078`, 2026-12-08: the reset came 16.973 s after
+  the execute request, inside the predicted 16 to 21 s window, through the
+  warm path. Port 3-1 measured 18.158 s for the same run, so the RC rate
+  differs by about 7% between the two boards. Verdict: passed.
+- **Board, `--rearm-expiry srst` on port 3-3**, after the runner change
+  lands. From a disarmed WDT0 in FEL the runner writes `0x16aa0001` to
+  WDT_SRST_REG (`0x02050008`, A733 manual 8.3.6.3). Prediction: a new FEL
+  instance within 10 s through the warm path, with gate record
+  `0x0c024000`. A reset that does not depend on the WDT0 counter would give
+  stage 2 a second way back besides the RMR return. If the write has no
+  effect, the board stays in FEL on the same instance. Budget: first contact
+  1 s, request 3 s at most, warm path and enumeration 2 s: 6 s, against the
+  10 s wait.
+- **Board words at first contact**, after the same landing: `0x000f3504`
+  and `0x03006210`, bit 18 of each, from every run on port 3-3. Bit 18 set
+  means the ROM checks the first stage's checksum (step 6).
+
+No reset in this stage passes through anything but the gate's warm path,
+which has returned in every recorded case. If an arming under test never
+fires, the board is still in FEL on the same instance at the deadline, and
+the runner disarms WDT0 there.
+
+### Stage 1: card writes, no card boot
+
+Two boot-area writes on the port 3-3 scratch card, each through mode 10 of
+the storage-write test image (`cc7e5667…`, built from this design's branch),
+with the backup `70fe2e36…` from the stage 0 capture:
+
+1. **The stopping stage 2.** The TOC1 package `9b7c1475…` (96 sectors at
+   32800; the 32,104-byte stopping build described above), layout direction.
+2. **The first stage again, header last.** The same first stage `15bffc5a…`
+   at 16..497, install direction with the manifest `0904c5b2…`. The bytes do
+   not change; the run qualifies the write order on the extent the ROM reads,
+   while a stop at any point leaves either sector 16 zero, which makes the
+   ROM enter FEL, or the installed image.
+
+Prediction for each: status 0, 0 mismatches, read-back hash equal to the
+candidate, `recoveries` 0, sector 0 unchanged; four write calls for the first
+stage (sector 16 zeros, 17..272, 273..497, then sector 16) and three for the
+TOC1. The session reset and the return reset pass through the gate's warm
+path. Budget from the 2026-11-14 write of the same TOC1 extent (19.3 s): about
+22 s each, against the image's 63 s session. The host pre-flight admits both
+against the coordinator's approval records, which name the files under
+`~/.cache/sunstoneos/build/card-boot-1208/s1/`.
+
+The runner never boots the card in this stage, because its marker is set at
+every contact and the gate's warm path reads neither the TOC1 nor the slots.
+The TOC1 write ran on 2026-12-08 (`1796752391438194120-b2ee1fd6`). The
+image then stopped in its return path (last stage `RETURN_POWER_DOWN`, core
+7) and the `0xb1` arming reset the board through the warm path, so its report
+was lost. A read-only capture right after it
+(`1796752466317653887-c00e5614`) read the new TOC1 header at 32800 and its
+next 14 sectors, and the backup sectors unchanged (`70fe2e36…`), and a
+second capture (`1796752734756861376-a0378089`) read all 96 sectors as
+`9b7c1475…`. The hang itself exercised the escape: the image stopped after
+its write, WDT0 reset the board, and the gate's warm path returned it to FEL
+with no replug.
+
+Core 7's power-down crumb is the last of the seven secondary power-downs
+that core 0 requests in turn; core 0 then waits for core 7 to power off,
+restores the interrupt controller and writes `RETURN_ROM`. Any failed wait
+there parks core 0 (`retained()` in
+`apps/cpu-runtime-qualification/runtime.c`) with the reason only in the
+DRAM report, which the reset lost. In 844 earlier runs whose last crumb was
+`RETURN_ROM` no return stopped at this point, and the return-path sources are
+identical to those of images that returned on 2026-12-08. The stop reason
+therefore cannot be named from this run. `retained()` now also writes the
+RTC crumb `RETURN_RETAINED` (core and reason), so a repeat names it.
+
+The first-stage rewrite with that image (`1796752816653233664-809c5f2f`)
+stopped at the same point, and the crumb named core 0 and reason 32:
+`os_cpu_return_spi_restore()` (`apps/os/cpu-return-spi.c`) refused. It
+refuses when the boot-time save found a routed SPI enabled, pending or
+active; when a routed SPI is still enabled; when an active SPI does not
+clear before the deadline; when a pending bit is set again after its clear,
+as a level interrupt that is still asserted does; or when a restored
+register reads back differently.
+
+A read-only capture after the rewrite (`1796752916597149289-d0a2d57d`) read
+sectors 16 to 497 as the first stage (`15bffc5a…`) and the backup sectors
+unchanged (`70fe2e36…`). The rewrite therefore completed, and the gate is
+still installed.
+
+The interrupt that refused is the USB0 controller's (MUSB, SPI 156, INTID
+188, level-high), not the SD controller's. The landing `506a03ff3` (2026-12-08,
+"Wake the USB0 owner on its controller interrupt") added INTID 188 to the
+route table of every image. The table below sorts the CPU-return runs by
+whether the image contains that landing:
+
+| Images | Runs that reached the return path | Returned |
+| --- | --- | --- |
+| Without `506a03ff3`, every kind | 846 | 846 |
+| Without it, storage-write with SD interrupt completion (modes 0, 2, 3, 9 and 10) | 26 on 3-3 | 26 |
+| With it, storage-write mode 10 (`b2ee1fd6`, `809c5f2f`) | 2 on 3-3 | 0 |
+
+The only other run of an image with that landing
+(`1796753009175084696-d01ff2ce`, port 3-1) stopped earlier, in the USB2 host
+task, so it does not bear on the return path. In the whole queue only
+`b2ee1fd6` ended on the last secondary power-down. The SD close is not the
+discriminator, because the 26 SD runs closed the controller the same way
+after interrupt-driven transfers.
+
+The mechanism follows from the code. The USB0 owner starts only when the
+session grants the USB device, which admission refuses in the returning
+lifetime (`docs/designs/remaining-owner-waits.md`). In a returning session
+the MUSB therefore stays as the boot ROM's FEL service left it, and the
+image may not touch it. A bus event during the session, such as the host
+suspending the idle link, raises the level line. The return then disables
+the line, clears its pending bit and reads it set again, because the line is
+still asserted. The image cannot clear a line whose device it does not own,
+so the route itself is the defect. The NPU image's boot check
+(`apps/npu-board/boot.patch`) refuses a pending INTID 188 at boot and has
+passed on the board, so the line rises during the session, not before the
+save.
+
+The route table now carries INTID 188 only for an application that declares
+the USB device, as it already did for G2D and the video decoder
+(`tools/sunstone-manifest.py`). The case `usb0-held` in
+`checks/cpu-return-spi-table.py` holds the line asserted after the save. The
+generated tables return, and the mutation that restores the route in every
+image refuses with reason 32's condition. The SD driver is unchanged, and the
+CARD_RD_THLD read threshold (manual 11.3.8.30) stays open work for the SD
+reads, because the close and this stop do not involve it.
+
+The rewrite with the fixed image (`510b8b43`, run
+`1796753759973490219-66ae8fab`) met every prediction: status 0, four write
+calls, 247,296 bytes, no mismatch, no re-zero, read-back `15bffc5a…` and
+sector 0 unchanged. Its return ended with `RETURN_ROM` on core 0, and the
+session reset passed through the gate's warm path (GP2 `0x0c024041`). Stage 1
+has passed.
+
+A host power loss after the first write cold-boots the new stopping stage 2,
+which makes the RMR return at once, as rule 3 requires. Slot B's OS image
+belongs to stage 3, which needs the OS changes listed above.
+
+### Stage 2: one boot-once card boot to stage 2's stop
+
+One `--boot-once-slot ... --boot-once-measure` run boots the stopping
+stage 2 from stage 1, after the runner's expectations change to its stop.
+It measures failure mode F5 and is the first run that can strand a board:
+a hang in boot0 or stage 2 while F5 holds needs a replug. It runs only after
+stage 0 passes on port 3-3 and the coordinator reviews it.
+
+Prediction: GP2 `0x0c0240b1` (the warm record with the mode the gate read),
+the marker `0x16aa16aa`, TAG `0x53320001`, LAST at step `0x0e` and FAULT 0.
+LAST at step `0x0f` with FAULT naming status 8 and ESR `0x1b1` means the
+arming did not expire within the wait and the RMR return brought the board
+back: F5 then holds, and the board is still reachable.
+
+Budget from the runner's arming: `0x41` expiry 4.5 s; card read and gate
+under 0.1 s; boot0 with DRAM training 5.1 s; stage 2 open, load and checks
+about 1 s, restarting WDT0 after each read; then about 17 to 18.2 s to the
+expiry and 2 s for the warm path and enumeration. The board returns about
+31 s after the arming, or about 39 s through the fallback (26 s wait). The
+deadline is 4.5 + 0.5 + 30 (stage 2's load bound) + 26 + 10 = 71 s.
+
+### Stage 3: one boot-once card boot into the OS
+
+One TOC1 write, under the same rules, replaces the stopping build with the
+stage 2 for the OS, and one slot write puts a self-ending OS image (the
+completion diagnostic) in slot B with a generation above slot A's. One
+boot-once run then enters the slot B image, which restarts WDT0 from its
+supervisor, completes its work and stops renewing. This proves card entry
+of the resident OS and its supervised stop. The deadline adds the image's
+session bound S to stage 2's: 71 + S seconds.
+
+### Stage 4: autonomous power-on
+
+The runner cannot remove power, so the power-on boot is recorded when it
+happens. With a slot that sets the autonomous-boot flag, the next host power
+loss cold-boots the card, runs that slot's image and returns through the
+gate. The runner's first contact then reads the gate's cold record, the
+stage-2 progress words and the OS result from the RTC words. This record
+qualifies autonomous boot.
+
+## Open work
+
+1. A host request that stops an unbounded image: the OS grants USB0 and, on a
+   host command, writes the vendor request to GP2 and ends renewal, so the
+   reset takes the gate's request path.
+2. A host-presence word, separate from the marker, if a robot without a host
+   must reboot its card image after a hang.
+3. Measure redirect-word retention across a WDT0 reset on port 3-1 before
+   relaxing rule 5, and narrow the gate's refusal to the word that ROM `0x20`
+   reads (`0x070501d4`); that change needs a first-stage write.

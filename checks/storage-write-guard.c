@@ -107,6 +107,16 @@ static int dev_write(void *c, uint64_t s, uint32_t n, const uint8_t *buf)
     }
     virtual_us += delay_us;                                  /* the slow card */
     if (s == 0 && getenv("DROP_SECTOR0")) return 1;          /* a card that acknowledges a write of sector 0 and keeps the old contents */
+    if (getenv("FLIP_WRITE")) {                              /* "S:K": the K-th write call that starts at sector S stores its first byte flipped */
+        static unsigned seen;
+        unsigned long long at = strtoull(getenv("FLIP_WRITE"), 0, 0);
+        unsigned k = (unsigned)strtoul(strchr(getenv("FLIP_WRITE"), ':') + 1, 0, 0);
+        if (s == at && ++seen == k) {
+            uint8_t first = buf[0] ^ 0xff;
+            if (pwrite(image_fd, buf, (size_t)n * 512, (off_t)s * 512) != (ssize_t)n * 512) return 0;
+            return pwrite(image_fd, &first, 1, (off_t)s * 512) == 1;
+        }
+    }
     if (s != 0 && getenv("CLOBBER_SECTOR0")) {               /* a write that also changes sector 0: another MBR */
         uint8_t other[512]; memset(other, 0x11, sizeof other); other[510] = 0x55; other[511] = 0xaa;
         if (pwrite(image_fd, other, 512, 0) != 512) return 0;

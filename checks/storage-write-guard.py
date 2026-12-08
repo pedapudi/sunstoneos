@@ -10,6 +10,8 @@ runs 512 MiB and derives its guard from the session deadline), over a file-backe
   read-back  mode 3 on the fast image: status 0 and no mismatches; on the slow image: status 12 (the file is short);
   extent     mode 10 on a fresh image: the candidate lands on its extent below the partition and reads back equal, nothing else changes, and an extent
              that differs from the blob's single write range, a partial sector, two write ranges or an extent reaching the partition write nothing;
+             the first sector is written as zeros first and with the candidate last; a body that reads back wrong leaves it zero, and a first sector
+             that reads back wrong is written as zeros again (recoveries 1);
   fresh      (fresh_format_cases) mode 9 with a new volume range inside a 1.1 GiB image's partition: a target outside the partition, or under the FAT32 cluster minimum,
              writes nothing; otherwise `fsck.fat -n` is clean at the volume's offset, the BPB equals `mkfs.fat -F 32 -s 32 -R 32 -a -h FIRST`, only the boot, FSInfo, backup
              boot, backup FSInfo, both FATs and the root cluster are written (the boot sector last) and nothing outside the volume changes; mode 0 then creates the file once
@@ -235,11 +237,26 @@ def extent_cases(binary, out):
 
     image = out / 'extent.img'; make_image(image)
     before = image.read_bytes()
-    d = run10(image, 'extent', blob([(16, 481)]), host.extent_input(16, candidate))
+    d, writes, _ = run_model(binary, image, BASE, PART, 10, 'extent', out, host.extent_input(16, candidate), blob([(16, 481)]))
     after = image.read_bytes()
     want = hashlib.sha256(candidate).hexdigest()
     assert d['status'] == 0 and not host.failures(d, want), d
-    assert d['written_bytes'] == len(candidate) and d['flushes'] == 2 and d['extent']['readback_sha256'] == want, d['extent']
+    # The first sector is zeroed first and written last (docs/designs/card-boot.md, "Writing and removing the first stage").
+    assert writes == [(16, 1), (17, 256), (273, 224), (16, 1)], writes
+    assert d['written_bytes'] == len(candidate) + 512 and d['flushes'] == 4 and d['extent']['readback_sha256'] == want, d['extent']
+    assert d['recoveries'] == 0, d
+    for name, flip, header in (('extent-body-flipped', '17:1', bytes(512)), ('extent-header-flipped', '16:2', bytes(512))):
+        image2 = out / f'{name}.img'; image2.write_bytes(before)
+        d2, writes2, _ = run_model(binary, image2, BASE, PART, 10, name, out, host.extent_input(16, candidate), blob([(16, 481)]),
+                                   env={'FLIP_WRITE': flip})
+        got = image2.read_bytes()
+        assert d2['status'] == 13 and host.failures(d2, want), (name, d2['status'])
+        assert got[16 * 512:17 * 512] == header, name + ': the first sector is not zero'
+        if name == 'extent-body-flipped':
+            assert writes2 == [(16, 1), (17, 256), (273, 224)] and d2['recoveries'] == 0, (name, writes2, d2['recoveries'])
+        else:
+            assert writes2 == [(16, 1), (17, 256), (273, 224), (16, 1), (16, 1)] and d2['recoveries'] == 1, (name, writes2, d2['recoveries'])
+            assert got[17 * 512:497 * 512] == candidate[512:], name
     assert after[16 * 512:497 * 512] == candidate, 'the extent does not hold the candidate'
     assert after[:16 * 512] == before[:16 * 512] and after[497 * 512:] == before[497 * 512:], 'a sector outside the extent changed'
     fsck_clean(image)
@@ -414,7 +431,7 @@ def boot_slot_case(binary, out):
     before = image.read_bytes()
     d, writes, _ = run_model(binary, image, base, part, 10, 'slot', work, mode_input, SB.encode_input([(first, 40960)], [(0, 1), (16, 496)], '00' * 32, CID))
     want = hashlib.sha256(candidate).hexdigest()
-    assert d['status'] == 0 and not host.failures(d, want) and d['written_bytes'] == len(candidate) and d['extent']['readback_sha256'] == want, d
+    assert d['status'] == 0 and not host.failures(d, want) and d['written_bytes'] == len(candidate) + 512 and d['extent']['readback_sha256'] == want, d
     after = image.read_bytes()
     assert after[first * 512:(first + 40960) * 512] == candidate and after[:first * 512] == before[:first * 512] and after[(first + 40960) * 512:] == before[(first + 40960) * 512:]
     assert sectors_of(writes) == set(range(first, first + 40960))
