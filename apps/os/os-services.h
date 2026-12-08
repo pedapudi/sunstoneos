@@ -85,14 +85,15 @@
  * tasks the entry can create whose entry function registers a deadline owner (sunstone_deadline_register): the tasks its
  * start function creates, and the tasks those tasks create. The count assumes that each creation call creates one task.
  * checks/deadline-owners.py derives the same number from the linked code of each image and refuses a column that
- * differs. The audio and dma rows both count the DMA0 pool's two tasks (OS_DMA_POOL_OWNERS). The large row counts
- * none: its loader registers only through the read-only SD0 binding (OS_LARGE_SD_DEADLINES). The sd row's task, the
- * write-capable image's SD0 owner, registers when it opens the card for the first storage call. */
+ * differs. The audio and dma rows both count the DMA0 pool's two tasks (OS_DMA_POOL_OWNERS). The npu row counts
+ * the EL0 queue's idle power owner, which the queue's open starts. The large row counts none: its loader registers
+ * only through the read-only SD0 binding (OS_LARGE_SD_DEADLINES). The sd row's task, the write-capable image's SD0
+ * owner, registers when it opens the card for the first storage call. */
 #define OS_START_ROWS(X) \
     X("thermal", os_thermal, os_thermal_start, OS_ALWAYS, 1) \
     X("large", os_large, os_large_start, OS_ALWAYS, 0) \
     X("tlbi", os_tlbi, os_tlbi_start, OS_WITH_TLBI, 1) \
-    X("npu", os_npu, os_npu_start, OS_ALWAYS, 3) \
+    X("npu", os_npu, os_npu_start, OS_ALWAYS, 4) \
     X("audio", os_audio, os_capture_start, OS_ALWAYS, 3) \
     X("dma", os_dma, os_dma_start, OS_WITH_DMA, 2) \
     X("radio", os_radio, os_radio_start, OS_ALWAYS, 0) \

@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Check the NPU idle clock gate around the direct queue's jobs, each case against a mutant it must catch.
+
+The whole of drivers/npu/npu_runtime_queue.c is compiled on the host with only its system-register reads and barriers
+replaced (REPLACE; the barrier forms of a733_mmio.h exist only for Arm), and checks/npu-idle-queue.c includes it, so the cases call the driver's own start(), irq(),
+power_idle() and npu_runtime_queue_ungate() with drivers/npu/npu_idle.c and drivers/npu/npu_queue.c. The NPU registers
+are plain memory: the check proves ordering and state, not timing or power (docs/designs/npu-idle-power-owner.md).
+
+  doorbell-ungate    the first job after a gated gap ungates at its start, completes, and wakes the owner once;
+                     mutant: start refuses a gated device, as before the in-place ungate
+  in-flight          no gate while a job (a joined sequence is one job) is in flight; mutant: the idle test ignores the queue
+  fence-while-gated  an interrupt while gated is retained and completes no fence; mutant: irq() drops the gated test
+  stop-ungates       the stop path's ungate runs the clocks; mutant: the ungate returns 1 without ungating
+  resume-irq         an interrupt pending after the ungate retains before the doorbell; mutant: the quiet result is ignored
+"""
+import argparse
+import hashlib
+from pathlib import Path
+import subprocess
+
+import host_rtos
+from harness import environment, save
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = 'drivers/npu/npu_runtime_queue.c'
+CHECK_INPUTS = ['drivers/npu/npu_runtime_queue.c', 'include/npu_runtime_queue.h', 'drivers/npu/npu_idle.c', 'include/npu_idle.h',
+                'include/a733_npu_idle.h', 'drivers/npu/npu_queue.c', 'include/npu_queue.h',
+                'checks/npu-idle-queue.c', 'checks/npu-idle-queue.py']
+REPLACE = [('__asm__ volatile("mrs %0, daif\\n msr daifset, #2" : "=r"(saved) :: "memory");', 'saved = 0;'),
+           ('__asm__ volatile("msr daif, %0" :: "r"(saved) : "memory");', '(void)saved;'),
+           ('__asm__ volatile("isb\\n mrs %0,cntpct_el0" : "=r"(value) :: "memory");', 'value = host_ticks();'),
+           ('__asm__ volatile("mrs %0,CurrentEL" : "=r"(el));', 'el = 4;'),
+           ('__asm__ volatile("mrs %0,mpidr_el1" : "=r"(mpidr));', 'mpidr = 0;'),
+           ('__asm__ volatile("mrs %0,cntfrq_el0" : "=r"(q->frequency));', 'q->frequency = 24000000;'),
+           ('__asm__ volatile("dsb sy" ::: "memory");', ';'),
+           ('a733_mmio_write32_dsb_sy_after(', 'a733_mmio_write32(')]
+MUTANTS = {
+    'doorbell-ungate': ('(q->power.phase == NPU_IDLE_RETAINED || q->power_stop || !ungate_here(q))',
+                        '(q->power.phase != NPU_IDLE_ON || q->power_stop)'),
+    'in-flight': ('return !q->queue.head &&\n        atomic_load_explicit(&q->queue.completed, memory_order_acquire) == '
+                  'q->queue.submitted &&\n', 'return '),
+    'fence-while-gated': ('if (q->power.initialized && q->power.phase != NPU_IDLE_ON) {\n        irq_fault(q, woken, '
+                          'NPU_IDLE_UNEXPECTED_IRQ); return;\n    }\n', ''),
+    'stop-ungates': ('q->power.phase == NPU_IDLE_RETAINED ? 0 : ungate_here(q);',
+                     'q->power.phase == NPU_IDLE_RETAINED ? 0 : 1;'),
+    'resume-irq': ('if (quiet != 1) {', 'if (0) {'),
+}
+
+
+def generate(text, mutant=None):
+    for old, new in REPLACE:
+        assert old in text, 'the driver no longer has: ' + old
+        text = text.replace(old, new)
+    assert '__asm__' not in text, 'an unreplaced system-register access remains'
+    if mutant:
+        old, new = mutant
+        assert text.count(old) == 1, 'the mutated text is not unique in the driver: ' + old
+        text = text.replace(old, new)
+    return '#include <stdint.h>\nuint64_t host_ticks(void);\n#line 1 "%s"\n%s' % (DRIVER, text)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=False)
+    digest = lambda: {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in CHECK_INPUTS}
+    inputs = digest()
+    text = (ROOT / DRIVER).read_text()
+    builds = {}
+    for label, mutant in [('worktree', None)] + [(case, MUTANTS[case]) for case in MUTANTS]:
+        generated = args.output / label / 'generated'
+        generated.mkdir(parents=True)
+        (generated / 'npu_runtime_queue_host.c').write_text(generate(text, mutant))
+        builds[label] = host_rtos.build(args.output / label, ['checks/npu-idle-queue.c', 'drivers/npu/npu_idle.c',
+                                        'drivers/npu/npu_queue.c'], 'npu-idle-queue', includes=[generated])
+    rows = []
+    for case in MUTANTS:
+        for label, expect in (('worktree', 0), (case, 1)):
+            run = subprocess.run([str(builds[label]), case], capture_output=True, text=True, env=environment())
+            (args.output / ('%s-%s.log' % (case, label))).write_text(run.stdout + run.stderr)
+            rows.append({'case': case, 'source': label, 'expected': expect, 'returncode': run.returncode,
+                         'output': run.stdout.strip().splitlines()[-1:]})
+            assert run.returncode == expect, (case, label, run.returncode, run.stdout, run.stderr)
+    assert inputs == digest(), 'inputs changed during the check'
+    save(args.output / 'result.json', {'passed': True, 'physical_access': False, 'cases': rows, 'inputs': inputs,
+         'limits': 'Driver C with plain-memory NPU registers and a modelled counter; no board timing or power.'})
+    print('PASS NPU idle gate: doorbell ungate, no gate in flight, no fence while gated, stop ungate, resume interrupt')
+
+
+if __name__ == '__main__':
+    main()

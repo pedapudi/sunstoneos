@@ -45,6 +45,7 @@ The manifest of an application has an `npu` section:
 - **graphs** names the graphs kept resident and bounds the size of each. A graph handed over at run time is declared by its bound; a graph named in a build-time list is an optional convenience.
 - **links** names the tensors that one graph passes to another without a copy.
 - **in_flight** is the most jobs kept submitted and not yet completed.
+- **sequences** (default 0) is the number of joined command sequences the application may register on its ring (see "Joined command sequences" below). It needs `in_flight` above 1, because only the ring runs them.
 
 The memory the declaration needs is computed: for each slot, the command buffer, the largest constant region, the largest input and output regions among its graphs and the staging area for the largest graph, plus the page tables for the device range these use (`npu_runtime_requirements`).
 
@@ -101,6 +102,17 @@ A network compiled as several graphs runs as a chain: graph g takes the output o
 | Pool use, 31 slots of add or relu | 6,291,456 of 8,388,608 bytes | this document, runtime accounting |
 | 18 resident graphs, one pass | 22.75 ms | `npu-resources-external-models` |
 | 18-graph chain | 24.63 ms | `npu-resources-chain` |
+
+## Joined command sequences
+
+A joined sequence runs several resident graphs as one NPU job with one completion. The application calls `ss_npu_queue_register_sequence(q, parts, count, &handle)` with the handles of distinct resident graphs, in execution order, before its first submit. The call returns 0 while the ring's owner task builds the sequence, then 1 with a new handle, or -1 when it is refused. A submit of that handle runs the parts in order; its fence completes once, after the last part.
+
+- **Commands.** At admission each declared sequence reserves one command allocation of one hardware fetch (524,288 bytes), placed after the bootstrap stream, mapped readable by the NPU behind a guard page and filled with END commands. Registration copies each part's stream into it with `a733_npu_sequence_prepare`, which keeps every part's final cache flush and stall and drops all completion events except the last part's. The parts' own streams are not changed, and both they and the sequence are checked against their recorded CRC-32C before the direct queue accepts them. A joined stream longer than one fetch is refused.
+- **Tensors.** The sequence has no tensors of its own. Its jobs read and write the parts' buffers through the parts' existing mappings, so registration adds no NPU mapping. The parts' tensor groups merge into one group at registration: a submit of the sequence cleans every dirty range in the group, and none of the parts' tensors is the CPU's again until the group is acquired.
+- **When.** The direct queue accepts commands only before its first job, so the ring refuses a registration after the first submit and holds submits and close while a registration is pending.
+- **Limit.** The declared count bounds the sequences, and a sequence names each resident graph at most once, so it has at most `slots` parts.
+
+On the board (port 3-3, NPU at 852 MHz and 800 mV, A55 submitting core at 1,794 MHz), two graph-relu slots linked output to input and joined into one sequence matched the reference in both outputs. Its first job ran with the second graph's input and output zeroed, so a match requires both parts in order in one job. A joined job took 10.41 µs on average over 64 jobs, against 12.17 µs for the same pair submitted as two dependent jobs (`1796748664211591031-22b42392`).
 
 ## Open work
 

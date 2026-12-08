@@ -122,6 +122,10 @@ CONTACT_WORDS['wdt_status'] = 0x02050004
 # RESET_WORDS. Then the ROM's software redirect words (flag, entry, alternate flag), which the card gate refuses nonzero.
 CONTACT_WORDS.update(losc_ctrl=RTC, losc_auto_swt_sta=RTC + 0x4,
                      redirect_flag=0x070501c0, redirect_entry=0x070501c4, alternate_flag=0x070501d4)
+# The word whose bit 18 decides whether the boot ROM checks the checksum of a card image longer than 128 KiB (ROM 0x3250,
+# 0x2a7c; docs/designs/card-boot.md step 6): the ROM's cached copy at 0x000f3504 and its eFuse source, SID offset 0x10
+# (ROM 0x2aa0 reads [0x03006200 + 16]). Both are read-only here.
+CONTACT_WORDS.update(rom_boot_config=0x000f3504, sid_boot_config=0x03006210)
 
 
 def contact_arguments():

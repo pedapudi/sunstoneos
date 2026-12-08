@@ -150,9 +150,18 @@ struct ss_npu_queue {
 };
 static struct ss_npu_queue ring;
 static int ring_open, open_asked;
+/* The joined sequence (ss_npu_queue_register_sequence): its parts' slots, in order; handle slots + 1 once registered. */
+#ifndef NPU_GRAPHS_DECL_SEQUENCES
+#define NPU_GRAPHS_DECL_SEQUENCES 0u
+#endif
+static unsigned sequence_part[64], sequence_parts, sequence_asked;
+static unsigned handles(void) { return ring.slots + (sequence_parts ? 1u : 0u); }
+/* A job's slots: a slot's job runs that slot; the sequence's job runs its parts in order. */
+#define SEQUENCE_SLOT 0xffffu
 
 static unsigned group_of(unsigned slot)
 {
+    if (slot == SEQUENCE_SLOT || slot == ring.slots) slot = sequence_part[0];
     for (unsigned e = 0; e < ring.links; ++e)
         if (ring.edge[e].consumer == slot || ring.edge[e].producer == slot) return ring.edge[e].producer < ring.edge[e].consumer ? ring.edge[e].producer : ring.edge[e].consumer;
     return slot;
@@ -184,6 +193,22 @@ int ss_npu_queue_open_linked(unsigned depth, const struct ss_npu_queue_edge *lin
 int ss_npu_queue_open(unsigned depth, struct ss_npu_queue **out) { return ss_npu_queue_open_linked(depth, NULL, 0, out); }
 int ss_npu_queue_register(struct ss_npu_queue *q, unsigned entry, ss_npu_handle *out)
 { if (q != &ring || !ring_open || !out || entry >= ring.slots) return 0; *out = entry + 1; return 1; }
+int ss_npu_queue_register_sequence(struct ss_npu_queue *q, const ss_npu_handle *parts, size_t count, ss_npu_handle *out)
+{
+    /* Before the first job, up to the declared sequences, distinct resident handles; pending once, as the owner joins them. */
+    if (q != &ring || !ring_open || !out || !parts || !count || count > ring.slots || ring.job_count || sequence_parts ||
+        NPU_GRAPHS_DECL_SEQUENCES < 1) return -1;
+    for (size_t i = 0; i < count; ++i) {
+        if (!parts[i] || parts[i] > ring.slots) return -1;
+        for (size_t k = 0; k < i; ++k) if (parts[k] == parts[i]) return -1;
+        if (group_of(parts[i] - 1) != group_of(parts[0] - 1)) return -1;   /* the model joins one group only */
+    }
+    if (!sequence_asked) { sequence_asked = 1; return 0; }
+    for (size_t i = 0; i < count; ++i) sequence_part[i] = parts[i] - 1;
+    sequence_parts = (unsigned)count;
+    *out = ring.slots + 1;
+    return 1;
+}
 int ss_npu_queue_tensor(struct ss_npu_queue *q, ss_npu_handle h, enum ss_npu_tensor_kind kind, unsigned index, struct ss_npu_tensor *t)
 {
     if (q != &ring || !ring_open || !t || !h || h > ring.slots || ring.owned[group_of(h - 1)]) return 0;
@@ -197,14 +222,14 @@ int ss_npu_queue_dirty(struct ss_npu_queue *q, ss_npu_handle h, enum ss_npu_tens
 { struct ss_npu_tensor t; return ss_npu_queue_tensor(q, h, kind, index, &t) && bytes && offset <= t.bytes && bytes <= t.bytes - offset; }
 int ss_npu_queue_submit(struct ss_npu_queue *q, ss_npu_handle h, struct ss_npu_fence after, uint64_t timeout, struct ss_npu_fence *fence)
 {
-    if (q != &ring || !ring_open || queue_closed || !h || h > ring.slots || !fence || !timeout) return -1;
+    if (q != &ring || !ring_open || queue_closed || !h || h > handles() || !fence || !timeout) return -1;
     if (after.value && (after.queue != &ring || after.value > ring.sequence)) return 0;
     if (ring.sequence - ring.released >= ring.depth) return 0;   /* backpressure: the declared depth is in flight */
     if (ring.job_count == ring.job_capacity) {
         ring.job_capacity = ring.job_capacity ? 2 * ring.job_capacity : 256;
         ring.jobs = realloc(ring.jobs, ring.job_capacity * sizeof(*ring.jobs));
     }
-    ring.jobs[ring.job_count++] = (struct job){h - 1, ++ring.sequence, after.value, 0, 0};
+    ring.jobs[ring.job_count++] = (struct job){h > ring.slots ? SEQUENCE_SLOT : h - 1, ++ring.sequence, after.value, 0, 0};
     ring.owned[group_of(h - 1)] = 1;
     *fence = (struct ss_npu_fence){&ring, ring.sequence};
     return 1;
@@ -218,8 +243,10 @@ int ss_npu_queue_status(struct ss_npu_queue *q, struct ss_npu_fence f)
     for (uint64_t s = 1; s <= f.value; ++s) {
         struct job *k = job_of(s);
         if (k->done) continue;
-        const struct model_graph *g = &model_graphs[k->slot];
-        compute(g, vector(npu_graph_count + k->slot), ring.in[k->slot], ring.out[k->slot]);
+        for (unsigned p = 0; p < (k->slot == SEQUENCE_SLOT ? sequence_parts : 1u); ++p) {
+            const unsigned slot = k->slot == SEQUENCE_SLOT ? sequence_part[p] : k->slot;
+            compute(&model_graphs[slot], vector(npu_graph_count + slot), ring.in[slot], ring.out[slot]);
+        }
         k->done = 1;
     }
     return 1;
@@ -233,7 +260,7 @@ int ss_npu_queue_release(struct ss_npu_queue *q, struct ss_npu_fence f)
 }
 int ss_npu_queue_acquire_handle(struct ss_npu_queue *q, ss_npu_handle h)
 {
-    if (q != &ring || !h || h > ring.slots) return -1;
+    if (q != &ring || !h || h > handles()) return -1;
     const unsigned group = group_of(h - 1);
     for (size_t i = 0; i < ring.job_count; ++i) if (group_of(ring.jobs[i].slot) == group && !ring.jobs[i].done) return 0;
     ring.owned[group] = 0;

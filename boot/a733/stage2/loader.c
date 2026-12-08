@@ -90,6 +90,13 @@ static _Alignas(64) struct sunxi_mmc_dma_descriptor descriptors[SUNXI_MMC_DMA_DE
 static uint64_t last_counter, lifetime_end;
 static unsigned stalled_samples, dma_owned, stopped;
 static int admitted, gated;
+static uint64_t restarted;  /* counter() at the last restart of the gate's WDT0 */
+#ifdef A733_STAGE2_STOP_ARMED
+/* The stop build's wait for the gate's 0xb1 expiry: the nominal 16 s interval
+ * plus the 10 s the runner allows beyond it (tools/board.py watch_expiry). The
+ * interval measured 16.97 s on port 3-3 and 18.14 to 18.17 s on port 3-1. */
+#define STOP_WAIT_S 26u
+#endif
 
 static uint64_t counter(void)
 {
@@ -298,7 +305,10 @@ static int card_read(uint64_t sector, uint32_t blocks, void *buffer)
         !sunxi_mmc_read(&card, sector, blocks, buffer, blocks * SUNXI_MMC_BLOCK_BYTES,
                         now + READ_US)) return 0;
     while (card.state == SUNXI_MMC_READING) sunxi_mmc_poll(&card);
-    if (gated) *(volatile uint32_t *)(uintptr_t)0x0205000c = 0x14af; /* Keep the gate's 16 s WDT0 from expiring. */
+    if (gated) { /* Keep the gate's 16 s WDT0 from expiring. */
+        *(volatile uint32_t *)(uintptr_t)0x0205000c = 0x14af;
+        restarted = counter();
+    }
     int done = card.state == SUNXI_MMC_DONE;
     record();
     if (done) { ++a733_stage2_report.reserved1[18]; a733_stage2_report.reserved1[19]+=(uint64_t)blocks*512u; }
@@ -461,6 +471,7 @@ static uint32_t rd(uintptr_t address)
     __asm__ volatile("dsb sy" ::: "memory");
     return value;
 }
+#ifndef A733_STAGE2_STOP_ARMED
 static void wr(uintptr_t address, uint32_t value)
 {
     __asm__ volatile("dsb sy" ::: "memory");
@@ -494,6 +505,7 @@ static int arm(uint64_t *armed)
     return (rd(0x02050014) & 0xffff) == 0x41 && (rd(0x02050010) & 0xffff) == 1 &&
         (rd(0x02050018) & 0xffff) == 2 && counter() - *armed < A733_SMP_COUNTER_HZ / 1000;
 }
+#endif
 static const struct slot_extent *session_extent(const struct slot_header *h)
 {
     for (unsigned i = 1; i < h->count; ++i)
@@ -541,19 +553,25 @@ static _Noreturn void enter(const struct slot_header *h)
     uint64_t armed = 0;
     mark(0x0d00);
 #ifdef A733_STAGE2_STOP_ARMED
-    /* The diagnostic build arms 0x41 only in a boot-once boot (ONCE in the
-     * gate record). Any other cold boot, such as a power-up, parks under the
-     * gate's 16 s watchdog, the arming the board has shown to recover; detail
-     * 0xb1 in ESR names this stop. */
-    if (!(a733_stage2_report.reserved1[22] & 0x1000u)) finish(WATCHDOG, 0xb1);
-#endif
+    /* The diagnostic build never enters the OS and writes no WDT0 register
+     * but the restart key. Any cold boot other than a boot-once boot of the
+     * gate (ONCE in its record), such as a power-up, returns to FEL through
+     * ROM 0x20 at once; detail 0xb1 in ESR names this stop. A boot-once boot
+     * stops restarting (step 0x0e) and waits for the gate's 0xb1 arming to
+     * expire: that reset measures the gate's arming after boot0 in a power
+     * epoch that a WDT0 expiry started (docs/designs/card-boot.md, failure
+     * mode F5). If no reset has come STOP_WAIT_S after the last restart, the
+     * build marks step 0x0f and returns to FEL through ROM 0x20 instead of
+     * parking, so a miss still returns the board (detail 0x1b1). */
+    if (!gated || !(a733_stage2_report.reserved1[22] & 0x1000u)) finish(WATCHDOG, 0xb1);
+    mark(0x0e00);
+    publish(ENTERED, 0);
+    while (counter() - restarted < (uint64_t)STOP_WAIT_S * A733_SMP_COUNTER_HZ) {}
+    mark(0x0f00);
+    finish(WATCHDOG, 0x1b1);
+#else
     if (!arm(&armed) || !armed) finish(WATCHDOG, armed);
     mark(0x0f00);
-#ifdef A733_STAGE2_STOP_ARMED
-    /* Stop with 0x41 armed from mode 0 and no OS entry: the reset that follows
-     * measures that arming's expiry after boot0 (docs/designs/card-boot-chain.md). */
-    publish(ENTERED, 0);
-    for (;;) __asm__ volatile("wfe");
 #endif
     s->epoch = armed;
     uint64_t digest[4];

@@ -34,6 +34,8 @@ UNITS = ('checks/os-npu-service.c', 'kernel/umem/umem.c', 'drivers/npu/npu_decla
          'drivers/npu/nbg_checksum.c', 'drivers/npu/nbg_relocation.c', 'drivers/storage/storage_digest.c',
          # checks/os-npu-service.c models the EL0 ring too (case 33), so its units are linked.
          'kernel/appmem/app_region.c', 'apps/os/npu-queue.c', 'runtime/npu_app_queue.c', 'drivers/npu/npu_queue.c',
+         # The joined sequences an application registers on the ring (ss_npu_queue_register_sequence).
+         'drivers/npu/npu_runtime_sequence.c', 'drivers/npu/a733_npu_sequence.c',
          # The owners wait on precise deadlines (runtime/deadline.c), as in checks/os-npu-service.py.
          'runtime/deadline.c')
 DEFINES = ['SUNSTONE_A733_OS=1',

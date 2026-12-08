@@ -54,8 +54,12 @@ int sunstone_deadline_owner_record(void *owner,struct sunstone_deadline_record *
 void sunstone_deadline_owner_progress(void *owner);
 /* Platform backend. Counter microseconds and CNTV compare share an epoch.
  * rearm only programs the comparator; irq wakes at most one expired owner.
- * program(0) disables the timer. kick requests CPU0 rearm after publication. */
+ * program(0) disables the timer. kick requests CPU0 rearm after publication.
+ * counter gives the first counter value at which now_us reaches a deadline,
+ * the key of the kernel's own-CPU wait; UINT64_MAX (a backend without one, or
+ * a deadline past the counter's range) keeps the wait on CPU0's path. */
 uint64_t sunstone_deadline_now_us(void);
+uint64_t sunstone_deadline_counter(uint64_t absolute_us);
 void sunstone_deadline_kick(void);
 void sunstone_deadline_program(uint64_t absolute_us);
 void sunstone_deadline_rearm(void);

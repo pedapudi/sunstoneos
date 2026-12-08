@@ -78,9 +78,10 @@ stage 2 compares the two.
 
 ## What stays on core 0, and why
 
-- **The tick and the precise-deadline expiry.** Core 0 alone advances global time (`ssKernelTick`), and
-  `platform_tick_setup` asserts that it runs there. The 16-slot deadline table shares core 0's compare, so the precise
-  wait of a service on another core expires on core 0 and wakes the service across cores.
+- **The tick and core 0's own precise-deadline expiry.** Core 0 alone advances global time (`ssKernelTick`), and
+  `platform_tick_setup` asserts that it runs there. A precise wait on cores 1 to 7
+  expires on the waiting core's own timer once the counter epoch is published; only core 0's own precise waits use
+  core 0's compare.
 - **The supervisor.** The CPU return's close sequence notifies the terminals of cores 1 to 7 and then its own core's
   terminal last, so the priority-7 terminal cannot preempt the other seven notifications (`cpu-return.c:322-327`).
   The sequence fails with `0x73f` on any other core.

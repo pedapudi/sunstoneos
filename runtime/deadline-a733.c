@@ -6,6 +6,11 @@ uint64_t sunstone_deadline_now_us(void)
     uint64_t count;__asm__ volatile("isb\n mrs %0,cntpct_el0":"=r"(count)::"memory");
     return count/24;
 }
+/* now_us is the counter's 24 MHz count divided by 24. */
+uint64_t sunstone_deadline_counter(uint64_t until)
+{
+    return until>UINT64_MAX/24?UINT64_MAX:until*24;
+}
 void sunstone_deadline_kick(void)
 {
 #ifdef SUNSTONE_DEADLINE_SINGLE_CORE

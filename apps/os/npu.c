@@ -479,13 +479,20 @@ int os_npu_open(void)
 /* What taking the application's graphs cost, for the runner to copy out of image RAM: the number of graphs, the bytes copied,
  * and the microseconds in the copy, the container decode and the layout, summed over the graphs. Graphs copied out of the
  * declared region at admission are timed there (the copy, then the runtime's prepare, whose layout includes each graph's
- * decode: decode_us is zero for them); graphs registered later add the runtime's own counters (npu_runtime_counters). */
+ * decode: decode_us is zero for them); graphs registered later add the runtime's own counters (npu_runtime_counters).
+ * The EL0 queue's close adds its idle clock gate's count of gates and ungates and the longest ungate in microseconds, from the
+ * doorbell's request to the quiet interrupt check (docs/designs/npu-idle-power-owner.md). */
 struct os_npu_register_record{
-    uint64_t graphs,bytes,copy_us,decode_us,layout_us,reserved[3];
+    uint64_t graphs,bytes,copy_us,decode_us,layout_us,idle_gates,idle_resumes,idle_resume_max_us;
     struct npu_service_wake_record wakes[3]; /* worker, bootstrap, mailbox */
 };
 struct os_npu_register_record os_npu_register_record;
 static struct os_npu_register_record sealed_record;
+void os_npu_idle_record(uint64_t gates,uint64_t resumes,uint64_t max_us)
+{
+    os_npu_register_record.idle_gates=gates;os_npu_register_record.idle_resumes=resumes;
+    os_npu_register_record.idle_resume_max_us=max_us;
+}
 void os_npu_publish_wakes(void)
 {
     /* The service is parked and the mailbox owns no device work. The final
@@ -534,7 +541,9 @@ int os_npu_register(const void *model,size_t bytes,unsigned *entry)
     const struct npu_runtime_counters *c=&RT.counters;
     os_npu_register_record=(struct os_npu_register_record){.graphs=sealed_record.graphs+c->registered,
         .bytes=sealed_record.bytes+c->registered_bytes,.copy_us=sealed_record.copy_us+c->register_copy_us,
-        .decode_us=sealed_record.decode_us+c->register_decode_us,.layout_us=sealed_record.layout_us+c->register_layout_us};
+        .decode_us=sealed_record.decode_us+c->register_decode_us,.layout_us=sealed_record.layout_us+c->register_layout_us,
+        .idle_gates=os_npu_register_record.idle_gates,.idle_resumes=os_npu_register_record.idle_resumes,
+        .idle_resume_max_us=os_npu_register_record.idle_resume_max_us};
     return 1;
 }
 int os_npu_load(unsigned entry)
@@ -809,7 +818,7 @@ int os_npu_pool_prepare(struct umem *led,uint16_t owner)
     /* The ring keeps graph i resident in slot i: each slot is sized by its own graph, not by the largest. The queue's
      * tables (handles, tensors, edges, ring entries) are reserved with the rest, from the declared links and jobs in flight. */
     if(queued){bounds.queue=1;bounds.queue_links=declared.links;bounds.queue_image_links=(unsigned)ss_npu_queue_edges.count;
-        bounds.queue_depth=declared.in_flight;}
+        bounds.queue_depth=declared.in_flight;bounds.sequences=declared.sequences;}
     /* Reserve the largest extent the NPU can address inside one 4 GiB window (its tables share one physical window and its
      * working address limit is the device-width table's), let prepare place the declaration from the start of it, then give
      * back what it did not use. Sizing the reservation first would admit every graph twice before the scheduler, which the
