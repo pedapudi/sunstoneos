@@ -240,7 +240,8 @@ def main():
         owners=[]
         def backend(*values):
             owner=Owner(*values,variant);owners.append(owner);return owner
-        thermal=types.SimpleNamespace(captures=lambda g:[],decode=lambda *v: {'classification':'complete'})
+        def no_rows(layout,copied):raise ValueError('the model has no thermal rows')   # read at the table head's address
+        thermal=types.SimpleNamespace(captures=lambda g:[],rows_capture=no_rows,decode=lambda *v: {'classification':'complete'})
         if variant=='thermal-malformed':thermal.decode=lambda *v:(_ for _ in ()).throw(ValueError('bad optional thermal'))
         info={'entry_guard':True,'descriptor':{},'generic':True}
         real_load=images.load

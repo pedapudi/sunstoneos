@@ -46,6 +46,9 @@ MAIN, CLIENT, BOOTSTRAP, WORKER = 0x5000, 0x3000, 0x4000, 0x9000
 APPLICATION_WORKER = 0x5800   # a second task of the application, also at EL0 on the board
 INPUT_REGION = 0x46000000  # the modeled vectors region of the application
 POOL, POOL_BYTES = 0x47400000, 0x800000  # the model's own NPU reservation; the OS publishes the range it takes from the ledger
+# The thermal reading table that admission takes from the ledger below 4 GiB (os_thermal_memory in apps/os/thermal.c): a 60 s
+# session's ten rows per second plus two, 56 bytes each.
+THERMAL_ROWS, THERMAL_CAPACITY, THERMAL_BYTES = 0x70200000, 602, 0x9000
 
 
 def module(name, path):
@@ -113,6 +116,9 @@ class Native(terminal.KernelPages, owners.Model):
         # The client's service health window is the board's, not under test (as in checks/cpu-npu-integration.py).
         self.hooks[layout.address('board_service_blocked_until')] = lambda: 1
         self.uc.mem_map(POOL, POOL_BYTES)
+        self.uc.mem_map(THERMAL_ROWS, THERMAL_BYTES)
+        readings, rf = layout.address('readings', 'apps/os/thermal.c'), layout.layouts['os_thermal_readings']
+        self.put64(readings+rf['rows'], THERMAL_ROWS); self.put32(readings+rf['capacity'], THERMAL_CAPACITY)
         # The application links no input: it reads the vectors region the runner uploads. The model sees a region of the
         # size of shufflenet-v2-published's input (150,528 bytes) with a fixed pattern, which the run must copy exactly.
         self.input_bytes = 150528
@@ -243,10 +249,16 @@ class Native(terminal.KernelPages, owners.Model):
 
     def advance_thermal(self, target):
         readings = self.layout.address('readings', 'apps/os/thermal.c')
-        next_field = self.layout.layouts['os_thermal_readings']['next']
-        while self.u64(readings+next_field)*24 <= target:
-            self.time = max(self.time, self.u64(readings+next_field)*24)
+        rf = self.layout.layouts['os_thermal_readings']
+        # Each reading publishes one row and moves the next reading time on; a table without room, or a reading that does
+        # not move it, fails here instead of looping.
+        while self.u64(readings+rf['next'])*24 <= target:
+            before = self.u64(readings+rf['next'])
+            assert self.u32(readings+rf['count']) < self.u32(readings+rf['capacity']), \
+                'the thermal table has no room for the reading at %d us' % before
+            self.time = max(self.time, before*24)
             self.sample_thermal()
+            assert self.u64(readings+rf['next']) > before, 'the thermal reading did not move the next reading time'
         self.time = max(self.time, target)
 
     def notify(self):
@@ -378,6 +390,8 @@ class Terminal(terminal.Model):
         owner.put64(self.s['os_device_ranges_head'], 0x70000000)
         self.uc.mem_write(0x41200000, bytes(owner.uc.mem_read(0x41200000, 0xe00000)))
         self.uc.mem_write(POOL, bytes(owner.uc.mem_read(POOL, POOL_BYTES)))
+        self.uc.mem_map(THERMAL_ROWS, THERMAL_BYTES)
+        self.uc.mem_write(THERMAL_ROWS, bytes(owner.uc.mem_read(THERMAL_ROWS, THERMAL_BYTES)))
         self.uc.mem_write(0x07090000,bytes(owner.uc.mem_read(0x07090000,4096)))
         # The NPU's reservation is a published device range (apps/os/device-ranges.h): the terminal cleans the ranges of the
         # list at EL3, whose tables map all DRAM.
@@ -547,7 +561,9 @@ def runner_cleanup(args, machine, geometry_host, epoch, generation, frozen):
             self.saved = {address:bytes(data) for address,data in self.memory}
             # Not preserved, only read: the first page of the published device range list, which the OS took from the ledger at run
             # time. FEL reads any DRAM; the OS cleans the page to DRAM when it publishes (apps/os/large.c).
-            self.readable = [(0x70000000, bytes(machine.uc.mem_read(0x70000000, 4096)))]
+            # The thermal rows likewise: the runner reads them at the address in the table's head.
+            self.readable = [(0x70000000, bytes(machine.uc.mem_read(0x70000000, 4096))),
+                             (THERMAL_ROWS, bytes(machine.uc.mem_read(THERMAL_ROWS, THERMAL_BYTES)))]
             self.elapsed_now = lambda:self.clock
             owners_seen.append(self)
         @contextlib.contextmanager
