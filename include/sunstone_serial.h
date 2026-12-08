@@ -1,16 +1,13 @@
 #ifndef SUNSTONE_SERIAL_H
 #define SUNSTONE_SERIAL_H
-/* Serial class (docs/designs/serial-class.md). An application declares the UARTs it uses in the "serial" section of its
- * manifest.json:
- *
- *   "serial": [{"port": "uart2", "normal": true, "loopback": true, "max_baud": 1500000, "rx_bytes": 1024, "trace": 64}]
- *
- * port is uart2 to uart6, s_uart0 or s_uart1 (enum a733_uart_bus port numbers 2 to 8 in include/a733_uart_bus.h: the
- * console UART0 and the Bluetooth UART1 are never granted). normal asks for the header pins: the OS grants it only where the
- * board description routes the port to the header, takes the pin lease at open and returns it at close. loopback asks for
- * the controller's internal loop (MCR LOOP): no pin lease and no pin mux, the TX pad stays idle; it is also the diagnostic
- * mode, the only one that accepts ss_serial_control. rx_bytes is the receive ring capacity, a power of two from 1 to
- * 16777216 bytes; trace is the number of interrupt events kept.
+/* Serial class (docs/designs/serial-class.md). An application opens a UART by its number with its format; it declares
+ * nothing beforehand. The ports are UART2 to UART6, S_UART0 and S_UART1 (enum a733_uart_bus port numbers 2 to 8 in
+ * include/a733_uart_bus.h: the console UART0 and the Bluetooth UART1 are never offered). Normal mode uses the header pins:
+ * the OS offers it only where the board description routes the port to the header and no device the session grants holds
+ * those pins, takes the pin lease at open and returns it at close. Loopback mode uses the controller's internal loop
+ * (MCR LOOP): no pin lease and no pin mux, the TX pad stays idle; it is also the diagnostic mode, the only one that accepts
+ * ss_serial_control. The receive ring and the trace come from the memory ledger at open, mapped for the application to
+ * read, and go back at close.
  *
  * Every call returns at once: 1 done, 0 not yet (repeat the identical call after ss_serial_wait), -1 refused or failed.
  * Nothing polls. The controller interrupt moves every byte: it reads the receive FIFO into the ring, writes the pending
@@ -29,14 +26,17 @@ extern "C" {
 #define SS_SERIAL_LOOPBACK 1u
 struct ss_serial_format {
     uint32_t baud;
-    uint32_t mode;            /* SS_SERIAL_NORMAL or SS_SERIAL_LOOPBACK, as declared */
+    uint32_t mode;            /* SS_SERIAL_NORMAL or SS_SERIAL_LOOPBACK */
     uint32_t data_bits;       /* 5 to 8 */
     uint32_t parity;          /* 0 none, 1 odd, 2 even */
     uint32_t stop_half_bits;  /* 2 one stop bit, 3 one and a half (five data bits), 4 two (six to eight data bits) */
+    uint32_t rx_bytes;        /* the receive ring's capacity, a power of two from 1 to 16777216 bytes */
+    uint32_t trace;           /* the interrupt events kept (ss_serial_event), 0 for none */
 };
-/* The configuration the manifest's declaration allows, then the controller, brought out of reset with the interrupt
- * unmasked. -1 if the port is not granted, the mode is not declared or routed, the baud rate is above max_baud or cannot be
- * made within 5000 ppm from the 24 MHz reference, or the controller or its pins are not in the state the OS expects.
+/* The ring and the trace, then the controller, brought out of reset with the interrupt unmasked. -1 if the port is not
+ * offered, normal mode is asked where the header pins are not offered, the ring size is not a power of two up to 2^24, the
+ * baud rate cannot be made within 5000 ppm from the 24 MHz reference, the memory ledger cannot serve the ring and the trace,
+ * or the controller or its pins are not in the state the OS expects.
  * Repeating it on an open port returns 1 and does nothing. */
 int ss_serial_open(unsigned port, const struct ss_serial_format *format);
 
@@ -67,7 +67,7 @@ struct ss_serial_event {
     uint8_t errors;           /* LSR error bits the handler saw */
     uint8_t reserved[2];
 };
-/* Interrupt event number index (from 0) since open or the last SS_SERIAL_TRACE_CLEAR, kept up to the declared trace size. 1 filled, 0 no such event yet, -1 not open. */
+/* Interrupt event number index (from 0) since open or the last SS_SERIAL_TRACE_CLEAR, kept up to the trace size of the open. 1 filled, 0 no such event yet, -1 not open. */
 int ss_serial_event(unsigned port, uint32_t index, struct ss_serial_event *event);
 /* Interrupts served on any port so far, and a sleep until that count differs from seen or wait_us passes: the pattern is
  * seen = ss_serial_events(); check state; ss_serial_wait(seen, us); wake-ups may coalesce. */
@@ -82,7 +82,7 @@ struct ss_serial_info {
     uint32_t cause[16];       /* served IIR causes */
     uint32_t line_errors;     /* LSR error bits seen since open: bit 1 overrun, 2 parity, 3 framing, 4 break, 7 error in FIFO */
     uint32_t rx_dropped;      /* bytes that found the ring full */
-    uint32_t events, events_dropped;   /* trace entries kept, and handler entries beyond the declared trace size */
+    uint32_t events, events_dropped;   /* trace entries kept, and handler entries beyond the trace size */
     uint32_t fault, fault_detail;      /* the first failure of the port, 0 for none */
 };
 /* Counters and the plan: valid for a granted port at any time, and the way to read why an open failed. 1 filled, -1 not granted. */

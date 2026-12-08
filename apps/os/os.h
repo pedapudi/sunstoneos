@@ -188,12 +188,6 @@ void os_i2c_irq_s_twi2(void);
  * manifest names, with their receive ring, interrupt-event trace and handler scratch storage; with none, the service touches
  * nothing. flags: bit 0 normal mode (header pins), bit 1 loopback. */
 #include "sunstone_serial.h"
-struct os_serial_declaration {
-    uint32_t port,flags,max_baud,rx_bytes,trace_events;
-    uint8_t *rx;
-    struct ss_serial_event *trace;
-    uint8_t *scratch;   /* two bytes for each byte of the port's FIFO: the driver's received byte and its status */
-};
 void os_serial_task(void *);
 int os_serial_task_privileged(void (*)(void *),void *);
 int os_serial_pins(struct a733_pin_handoff *);

@@ -27,6 +27,9 @@ int main(void)
         assert(!a733_uart_stream_init(&s, NULL, storage, size, NULL, NULL, 0));
         assert(s.rx_bytes == sizeof(storage)); /* refusal leaves the stream intact */
     }
+    /* The capacities ss_serial_open accepts (apps/os/serial.c): powers of two from 1 to 2^24. */
+    for (unsigned shift = 0; shift <= 24; ++shift) assert(a733_uart_stream_rx_valid(1u << shift));
+    assert(!a733_uart_stream_rx_valid(0) && !a733_uart_stream_rx_valid(1023) && !a733_uart_stream_rx_valid(1u << 25));
     assert(!a733_uart_stream_rx_valid((1u << 24) + 1));
     puts("PASS serial ring wrap, FIFO order, full/empty and invalid-capacity refusal");
 }

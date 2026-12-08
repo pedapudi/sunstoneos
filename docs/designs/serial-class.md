@@ -4,9 +4,9 @@ The serial class gives applications interrupt-driven access to UART2 through UAR
 
 ## Interface
 
-An application declares each port in the `serial` section of its manifest: the port name, whether it uses `normal` mode, `loopback` mode or both, the highest baud rate, the receive ring size and the number of interrupt events to keep. The receive ring capacity must be a power of two from 1 to 16,777,216 bytes. This preserves the ring index when its 32-bit byte counters wrap. The generated tables carry the declaration and its ring, event and handler storage.
+An application opens a port with `ss_serial_open`, whose format names the mode, the baud rate, the receive ring size and the number of interrupt events to keep; it declares nothing beforehand. Every image starts the owner task and routes the seven ports' interrupts. The receive ring capacity must be a power of two from 1 to 16,777,216 bytes. This preserves the ring index when its 32-bit byte counters wrap. At open the owner takes the ring and the event trace from the memory ledger, mapped for the application to read, and gives them back at close; the interrupt's FIFO scratch is part of the port's state.
 
-- **Normal mode** takes the pin lease for the header route that the board description gives the port, and the clock lease. The board description (`drivers/board/orangepi_zero3w.c`) routes only UART2 (PB0 and PB1, header pins 11 and 13). The other ports have no route and are granted in loopback mode only.
+- **Normal mode** takes the pin lease for the header route that the board description gives the port, and the clock lease. The board description (`drivers/board/orangepi_zero3w.c`) routes only UART2 (PB0 and PB1, header pins 11 and 13). The OS takes those pins at boot unless a device the session grants already holds them. The other ports have no route and open in loopback mode only.
 - **Loopback mode** sets MCR.LOOP. It takes no pin lease and writes no pin mux, so the TX pad keeps the state it had. It is also the diagnostic mode: `ss_serial_control` can hold the transmitter, disarm the receive interrupts, flush the FIFOs and sample the level and line registers.
 - Calls return 1 (done), 0 (repeat the identical call after `ss_serial_wait`) or -1 (refused or failed).
 
@@ -19,7 +19,7 @@ An application declares each port in the `serial` section of its manifest: the p
 
 ## Host validation
 
-`checks/serial-ring-wrap.py` checks receive order, full and empty states across 32-bit counter wrap, and manifest capacity refusal. `checks/serial-service.py` executes the real OS service and UART driver with modeled RTOS, lease providers and MMIO. It checks loopback and header-mode open/close, partial-open rollback, failed-close resource retention, quiesce fault reporting and invalid native declarations. These checks establish software behavior; they do not establish physical UART or pin operation.
+`checks/serial-ring-wrap.py` checks receive order, full and empty states across 32-bit counter wrap, and the capacities an open accepts. `checks/serial-service.py` executes the real OS service and UART driver with modeled RTOS, lease providers and MMIO. It checks loopback and header-mode open/close, partial-open rollback, failed-close resource retention, quiesce fault reporting, the ring memory taken at open and given back at close, and the refusal of an invalid ring size before any memory or register access. These checks establish software behavior; they do not establish physical UART or pin operation.
 
 ## Interrupt handler and floating-point state
 
