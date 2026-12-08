@@ -414,12 +414,14 @@ static void usb_poll_wait(void)
 /* The failure value of a host task that leaves its loop. Bits 3:0 the exit (1 board lost, 2 IRQ before, 3 poll
  * INVALID, 4 poll RETAINED, 5 IRQ after, 6 serve); 7:4 the platform phase; 8 platform failed; 9 native failed; 11:10
  * native stop phase; 16:12 Type-C state; 17 Type-C bus failed; 18 platform stopping; 21:19 the supply being read;
- * 31:24 the FUSB302 Device ID read. */
+ * 31:24 the FUSB302 Device ID read (0x80 to 0x82), or before it is read the Type-C adapter's preparation: bits 3:0 its
+ * stage, 4 setup fault, 5 bus fault, 6 power fault. */
 static uint32_t host_stop_value(unsigned why)
 {
     const struct a733_usb2_platform *p=&board.host.platform;const struct a733_typec *t=&board.typec.provider;
     return (why&15u)|(p->phase&15u)<<4|!!p->failed<<8|!!board.host.failed<<9|(board.host.stop_phase&3u)<<10|
-        ((unsigned)t->state&31u)<<12|!!t->bus_failed<<17|!!p->stop_phase<<18|(p->supply_index&7u)<<19|(uint32_t)t->device_id<<24;
+        ((unsigned)t->state&31u)<<12|!!t->bus_failed<<17|!!p->stop_phase<<18|(p->supply_index&7u)<<19|(uint32_t)(t->device_id?t->device_id:
+        (board.typec.stage&15u)|!!board.typec.setup_fault<<4|!!board.typec.bus_fault<<5|!!board.typec.power_fault<<6)<<24;
 }
 void board_host_task(void *unused)
 {
