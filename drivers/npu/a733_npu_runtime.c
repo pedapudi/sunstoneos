@@ -100,9 +100,9 @@ struct record { struct sizes size; unsigned entries; size_t coeff; };
  * windows. Each group starts and ends on a 2 MiB boundary. Device addresses leave one unmapped page after every
  * allocation. */
 struct placement {
-    size_t tables_bytes, arena, arena_bytes, bootstrap, bytes;
+    size_t tables_bytes, arena, arena_bytes, bootstrap, sequence0, bytes;
     size_t command0, read0, write0;
-    uint32_t bootstrap_device, command_device0, read_device0, write_device0;
+    uint32_t bootstrap_device, sequence_device0, command_device0, read_device0, write_device0;
 };
 /* The regions of one slot, running offsets from the three bases. */
 struct slot_dims {
@@ -155,13 +155,17 @@ size_t npu_runtime_tables_bytes(unsigned count, unsigned slots)
     const size_t per = sizeof(struct npu_runtime_model) + sizeof(struct nbg_assembly_layout) + 32;
     return ((size_t)count * per + 63) / 64 * 64 + (size_t)slots * ((sizeof(struct npu_runtime_slot) + 63) / 64 * 64);
 }
-static int place(struct placement *p, const struct sizes *z, size_t tables_bytes, const struct slot_dims *total)
+/* The joined sequences' command allocations follow the bootstrap stream, in CPU and device addresses, each with its guard page. */
+static int place(struct placement *p, const struct sizes *z, size_t tables_bytes, const struct slot_dims *total,
+                 unsigned sequences)
 {
     memset(p, 0, sizeof(*p));
     if (!z->command || !z->constant || !z->read || !z->write || z->constant > UINT32_MAX ||
         z->read > UINT32_MAX || z->write > UINT32_MAX) return 0;
     uint64_t device = NPU_RUNTIME_DEVICE_BASE;
     p->bootstrap_device = (uint32_t)device; device += (uint64_t)z->command + PAGE;
+    if (device + (uint64_t)sequences * (NPU_RUNTIME_COMMAND_BYTES + PAGE) > UINT64_C(1) << 32) return 0;
+    p->sequence_device0 = (uint32_t)device; device += (uint64_t)sequences * (NPU_RUNTIME_COMMAND_BYTES + PAGE);
     if (TENSOR_ROOTS) device = round_up(device, ROOT);
     p->command_device0 = (uint32_t)device; device += total->command_dev;
     if (TENSOR_ROOTS) device = round_up(device, ROOT);
@@ -177,6 +181,7 @@ static int place(struct placement *p, const struct sizes *z, size_t tables_bytes
     p->tables_bytes = pages(tables_bytes); offset += p->tables_bytes;
     p->arena = offset; offset += p->arena_bytes;
     p->bootstrap = offset; offset += z->command;
+    p->sequence0 = offset; offset += (size_t)sequences * NPU_RUNTIME_COMMAND_BYTES;
     if (TENSOR_ROOTS) offset = round_up(offset, UINT64_C(1) << 20);     /* a constant region's 1 MiB pages */
     p->command0 = offset; offset += total->command_cpu;
     offset = whole_groups(offset);
@@ -366,13 +371,19 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
      * layer's tables behind them, the service's tables and, for a queue image, the queue's. */
     const size_t scratch_entries = w->max_slot_entries > w->later_entries ? w->max_slot_entries : w->later_entries;
     const size_t scratch = scratch_entries * (sizeof(struct nbg_assembly_buffer) + sizeof(struct nbg_allocation_requirement));
-    const size_t buffers = 1 + 4 * (size_t)slots;
-    const size_t queue = bounds && bounds->queue ? ss_npu_queue_tables_bytes(slots, w->slot_tensors, bounds->queue_links, bounds->queue_depth) : 0;
-    const size_t queue_meta = bounds && bounds->queue ? ss_npu_queue_meta_bytes(slots, bounds->queue_image_links, bounds->queue_links) : 0;
+    /* A joined sequence is one more command allocation and, in the queue, one more handle (with no tensors of its own). */
+    const unsigned sequences = bounds ? bounds->sequences : 0;
+    if (sequences > UINT32_MAX - slots - 1) return NPU_DECLARATION_MEMORY;
+    const unsigned handles = slots + sequences;
+    const size_t buffers = 1 + 4 * (size_t)slots + sequences;
+    const size_t queue = bounds && bounds->queue ? ss_npu_queue_tables_bytes(handles, w->slot_tensors, bounds->queue_links, bounds->queue_depth) : 0;
+    const size_t queue_meta = bounds && bounds->queue ? ss_npu_queue_meta_bytes(handles, bounds->queue_image_links, bounds->queue_links) : 0;
     if (rt) {
         rt->spans = take_meta(b, (size_t)w->max_slot_entries * sizeof(*rt->spans));
         rt->scratch = take_meta(b, scratch); rt->scratch_bytes = scratch;
-        rt->commands = take_meta(b, ((size_t)slots + 1) * sizeof(*rt->commands));
+        rt->commands = take_meta(b, ((size_t)slots + 1 + sequences) * sizeof(*rt->commands));
+        rt->sequence = sequences ? take_meta(b, (size_t)sequences * sizeof(*rt->sequence)) : NULL;
+        rt->sequence_parts = sequences ? take_meta(b, (size_t)slots * sizeof(*rt->sequence_parts)) : NULL;
         rt->buffers = take_meta(b, buffers * sizeof(*rt->buffers));
         rt->memory_tables = take_meta(b, a733_npu_memory_tables_bytes(buffers));
         rt->service_tables = take_meta(b, npu_service_tables_bytes(slots, slots + 1));
@@ -382,14 +393,18 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
         if (b->failed) return NPU_DECLARATION_MEMORY;
     } else {
         (void)take_meta(b, (size_t)w->max_slot_entries * sizeof(struct npu_runtime_span)); (void)take_meta(b, scratch);
-        (void)take_meta(b, ((size_t)slots + 1) * sizeof(struct a733_npu_command)); (void)take_meta(b, buffers * sizeof(struct a733_npu_buffer));
+        (void)take_meta(b, ((size_t)slots + 1 + sequences) * sizeof(struct a733_npu_command)); (void)take_meta(b, buffers * sizeof(struct a733_npu_buffer));
+        if (sequences) {
+            (void)take_meta(b, (size_t)sequences * sizeof(struct npu_runtime_sequence));
+            (void)take_meta(b, (size_t)slots * sizeof(struct a733_npu_sequence_part));
+        }
         (void)take_meta(b, a733_npu_memory_tables_bytes(buffers)); (void)take_meta(b, npu_service_tables_bytes(slots, slots + 1));
         if (queue) { (void)take(b, queue); (void)take_meta(b, queue_meta); }
         if (b->failed) return NPU_DECLARATION_MEMORY;
     }
     w->meta_bytes = b->meta_used;
     const uint64_t place_begin = parts_now(rt);
-    if (!place(&w->p, z, b->used, total)) return NPU_DECLARATION_DEVICE_SPACE;
+    if (!place(&w->p, z, b->used, total, sequences)) return NPU_DECLARATION_DEVICE_SPACE;
     if (rt) {
         rt->parts.place_us += parts_now(rt) - place_begin;
         const uint64_t whole = parts_now(rt) - lay_begin;
@@ -527,6 +542,17 @@ int npu_runtime_prepare(struct npu_runtime *rt, const struct npu_runtime_config 
         s->end_mark = 0; s->model = UINT32_MAX;
         atomic_init(&s->state, NPU_RUNTIME_EMPTY);
     }
+    /* Each joined sequence's command allocation: END pairs until it is built, mapped readable like a slot's commands. */
+    rt->sequences = v.bounds.sequences;
+    for (unsigned k = 0; k < rt->sequences; ++k) {
+        struct npu_runtime_sequence *q = &rt->sequence[k];
+        REGION(q->command, p.sequence0 + (size_t)k * NPU_RUNTIME_COMMAND_BYTES, NPU_RUNTIME_COMMAND_BYTES,
+               p.sequence_device0 + k * (NPU_RUNTIME_COMMAND_BYTES + PAGE));
+        all[n++] = (struct a733_npu_buffer){q->command.cpu, q->command.physical, q->command.bytes,
+            q->command.device, A733_NPU_BUFFER_COMMAND, 0};
+        fill_end(q->command.cpu, q->command.bytes);
+        q->stream_bytes = 0; q->crc = 0;
+    }
 #undef REGION
     fill_end(rt->bootstrap.cpu, rt->bootstrap.bytes);
     const uint64_t native_begin = parts_now(rt);
@@ -538,6 +564,9 @@ int npu_runtime_prepare(struct npu_runtime *rt, const struct npu_runtime_config 
         !a733_npu_memory_command(&rt->native.memory, rt->bootstrap.device, &rt->commands[0])) return fault(rt);
     for (unsigned i = 0; i < v.slots; ++i)
         if (!a733_npu_memory_command(&rt->native.memory, rt->slot[i].command.device, &rt->commands[i + 1]))
+            return fault(rt);
+    for (unsigned k = 0; k < rt->sequences; ++k)
+        if (!a733_npu_memory_command(&rt->native.memory, rt->sequence[k].command.device, &rt->commands[v.slots + 1 + k]))
             return fault(rt);
     rt->table_crc = npu_runtime_crc32c(UINT32_MAX, (const void *)rt->native.memory.arena,
                                        rt->native.memory.image.bytes);

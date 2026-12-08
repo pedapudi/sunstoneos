@@ -129,14 +129,10 @@ static void controller(void *argument)
          * for them while the recorder is still armed; every other core must arm none for a wake CPU0 released. */
         bool pings = false;
         for (unsigned pair = 0; pair < LATENCY_CAUSE_PING_PAIRS; ++pair) pings |= result.ping.pair[pair].target_core == core;
-#ifdef SUNSTONE_LATENCY_PRECISE
-        /* A precise wake comes from CPU0's deadline interrupt, so a core outside the release mask may arm nothing. */
-        if (core && (SUNSTONE_LATENCY_RELEASE_MASK >> core & 1u)) configASSERT(pings || !w->arms);
-#else
+        /* A precise wait ends the same way, on its own core (kernel/scheduler/freertos.c, ss_kernel_notify_take_until). */
         if (core) configASSERT((SUNSTONE_LATENCY_RELEASE_MASK >> core & 1u) ? (pings || !w->arms) : w->arms != 0);
         /* Their timer samples, kept until the woken task ran, were recorded. */
         if (core && !(SUNSTONE_LATENCY_RELEASE_MASK >> core & 1u)) configASSERT(result.core[core].metric[SS_LAT_IRQ].count);
-#endif
 #endif
     }
     configASSERT(result.wake_segments.release_mask == SUNSTONE_LATENCY_RELEASE_MASK);

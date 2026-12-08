@@ -15,7 +15,7 @@ struct a733_usb2_platform_config {
     unsigned topology_mode; /* 0 legacy, 1 direct, 2 one self-powered root hub. */
     uint32_t fabric[3],fabric_hz[3]; /* AHB/NSI/MBUS exact held profiles. */
     uint32_t supply_uv[A733_USB2_SUPPLIES]; /* DCDC1, DC1SW2, DCDC9, ELDO6, CLDO5. */
-    uint32_t revision; /* Actual admitted DWC_usb31 release, checked after power. */
+    uint32_t revision; /* The admitted DWC_usb31 release, checked after power; 0 admits any supported release as read. */
 };
 struct a733_usb2_platform_ops {
     int (*now)(void *,uint64_t *);
@@ -55,6 +55,7 @@ struct a733_usb2_platform {
     unsigned ss_phase,ss_failed;uint64_t ss_wait;
     unsigned stop_phase,ss_stop_phase,ss_published;
     uint32_t ss_rtc_before,ss_dwc_before;
+    uint32_t revision; /* The DWC_usb31 VER_NUMBER as read in the GLOBAL phase; 0 before. */
     uint64_t stop_deadline,ss_stop_wait;
 };
 /* Zero private platform-lifetime storage before concurrency; dependencies use
@@ -71,6 +72,9 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *);
  */
 int a733_usb2_platform_live(struct a733_usb2_platform *,uint64_t generation,uint64_t deadline);
 int a733_usb2_platform_outside(struct a733_usb2_platform *,const void *,size_t);
+/* 1 while the platform waits in its ATTACH phase for the Type-C provider's first publication, which
+ * the provider announces to the host task; the host then has no earlier deadline. */
+int a733_usb2_platform_attaching(const struct a733_usb2_platform *);
 void a733_usb2_platform_lost(struct a733_usb2_platform *);
 /* Original host task, after controller DMA and IRQ quiescence. Restores only
  * owned local controls and reaps its PMIC observation; shared leases remain.

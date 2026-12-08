@@ -22,6 +22,9 @@
   The result is functional evidence only: QEMU's times are not the board's.
 - Decoder refusals. A job counted in an off sub-phase, a busy run that drained after the next off sub-phase began, a stream
   sweep in the NPU-alone window, and a last output that differed from the reference must each be refused.
+- The order. No busy wake may have run before the NPU state change that opened its sub-phase; a busy run whose warm-up
+  stamp is moved after the first on wake must be counted as having run one early. Wakes released by a late tick before
+  the change (early) are allowed in the model: QEMU's ticks run late when the host starves a vCPU.
 - The judge. apps/latency/npu-judge.py must give a verdict for cores 1-3 from the decoded model result once its model flag is
   cleared, and must refuse it while the flag is set.
 Usage: latency-npu.py --model DIR --image ELF --image-build DIR --default-image ELF --graphs DIR --output DIR
@@ -272,12 +275,23 @@ def decode_model(host, payload):
         host.decode_latency_cause, host.decode_latency_cause_ping = real_cause, real_ping
 
 
-def check_decoded(decoded):
+def check_decoded(host, decoded):
     npu = decoded['npu']
     assert npu['model'] and npu['core'] == 0 and npu['on'] == [False, True, True, False], npu['on']
     assert npu['alone']['jobs'] and all(npu['subphases'][k]['jobs'] for k in (1, 2)), 'the decoded NPU windows ran no jobs'
     assert not any(npu['subphases'][k]['jobs'] for k in (0, 3)), 'the decoded off sub-phases ran jobs'
-    assert len(npu['wakes']) == 8 and all(len(rows) == 4 and not any(r['early'] for r in rows) for rows in npu['wakes'])
+    # The model's ticks run late whenever the host starves a vCPU, so a wake armed after a state change can be released
+    # by a tick whose counter time precedes it (early). That no wake ran before its sub-phase's state change is the
+    # workload's ordering, and it holds at any host load.
+    assert len(npu['wakes']) == 8 and all(len(rows) == 4 and not any(r['ran_early'] for r in rows) for rows in npu['wakes'])
+    # Mutation: a busy run that warmed after the first wake of its on sub-phase ran, as if the quota had opened the
+    # sub-phase first, must count that wake as having run early.
+    k = npu['on'].index(True)
+    first = [w for w in decoded['cores'][0]['raw_wakes'] if w['metric'] == 'wake_busy'][npu['subphase_wakes'] * k]
+    late = json.loads(json.dumps(npu))
+    late['runs'][1]['warm'] = first['running'] + 1
+    assert host.npu_subphase_wakes(decoded['cores'], late, decoded['frequency'])[0][k]['ran_early'], \
+        'a wake that ran before its sub-phase opened was not counted'
     assert 'scheduler_trace' in decoded and 'wake_segments' in decoded
     print('PASS decode: the board decoder took the model result with its scheduler trace, wake segments and NPU section; '
           'loss %.2f in the model (QEMU times)' % npu['loss'])
@@ -358,7 +372,7 @@ def main():
     host = load_host()
     payload = run_model(args.qemu, args.model.resolve() / (TARGET + '.elf'), out)
     decoded = decode_model(host, payload)
-    check_decoded(decoded)
+    check_decoded(host, decoded)
     check_refusals(host, payload, out)
     check_judge(decoded, out)
     harness.save(out / 'result.json', {'passed': True})

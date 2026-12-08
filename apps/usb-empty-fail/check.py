@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the empty-port application's exact grant and injected failure."""
+"""Check the empty-port application's exact grant: it returns for a keyboard-only grant and fails otherwise."""
 import argparse
 import json
 import os
@@ -40,8 +40,8 @@ int main(int argc, char **argv)
  if (mode == 1) grant.devices = 0;
  if (mode == 2) grant.devices |= SS_DEVICE_USB_STORAGE;
  if (mode == 3) grant.region_count = 1;
- if (!setjmp(end)) usb_empty_fail_main(&grant);
- if (!mode) assert(terminal == 0x790 && value == 3);
+ if (!setjmp(end)) { usb_empty_fail_main(&grant); terminal = 1; }
+ if (!mode) assert(terminal == 1 && !value);
  else assert(terminal == 0x791 && !value);
  return 0;
 }
@@ -54,6 +54,6 @@ subprocess.run([args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=
 for case in range(4):
     subprocess.run([str(binary), str(case)], check=True, env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})
 result = {'cases': 4, 'physical_access': False,
-          'scope': 'Exact keyboard-only grant validation and deterministic failure; checkpoint waiting is tested through the native launcher.'}
+          'scope': 'Exact keyboard-only grant validation; checkpoint waiting and the wake measurement are tested through the native launcher.'}
 (args.build / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
 print(json.dumps(result))

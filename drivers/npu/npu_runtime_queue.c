@@ -56,16 +56,9 @@ static int owner(struct npu_runtime_queue *q)
 static int validate(void *cookie, const struct a733_npu_command *c)
 {
     struct npu_runtime_queue *q = cookie;
-    struct npu_runtime *rt = q->runtime;
-    /* Slow registration checks the exact pinned command reservation, its
-     * address-bearing bytes and its complete mapped fetch tail once. */
-    for (unsigned i = 0; i < rt->slots; ++i) {
-        const struct a733_npu_command *own = &rt->commands[i + 1];
-        if (c->device == own->device && c->readable_bytes == own->readable_bytes && c->token == own->token)
-            return atomic_load_explicit(&rt->slot[i].state, memory_order_acquire) == NPU_RUNTIME_READY &&
-                npu_runtime_stream_intact(rt, &rt->slot[i]);
-    }
-    return 0;
+    /* Slow registration checks the exact pinned command reservation (a slot's or a joined sequence's), its address-bearing
+     * bytes and its complete mapped fetch tail once. */
+    return npu_runtime_command_admitted(q->runtime, c);
 }
 static int window(struct npu_runtime_queue *q)
 {
@@ -116,10 +109,44 @@ static int cut_restore(struct npu_runtime_queue *q)
 }
 _Static_assert(sizeof(((struct npu_runtime_queue *)0)->cut_saved) >= sizeof(footer), "the saved commands hold one footer");
 #endif
+static int power_health(void *cookie);
+static void power_failed(struct npu_runtime_queue *q);
+static uint64_t ticks_to_us(struct npu_runtime_queue *q, uint64_t value);
+/* Ungate gated clocks where the device is needed: the doorbell of the next job, or a stop path. The caller holds the queue
+ * lock on the interrupt core, which the owner's gate also holds, so a gate and an ungate never interleave. The sequence is
+ * the owner's (npu_idle_resume, vip_drv_pm.c:142-220); an interrupt pending after it is retained as RESUME_IRQ before any
+ * job starts. 1 the clocks run, 0 the queue is retained. docs/designs/npu-idle-power-owner.md. */
+static int ungate_here(struct npu_runtime_queue *q)
+{
+    if (!q->power.initialized || q->power.phase == NPU_IDLE_ON) return 1;
+    const uint64_t began = ticks(), resumed = q->power.counters.resumes;
+    if (npu_idle_resume(&q->power) != 1 || q->power.phase != NPU_IDLE_ON) { power_failed(q); return 0; }
+    if (q->power.counters.resumes != resumed) {
+        const int quiet = q->power_config.quiet(q->runtime->service.irq_cookie);
+        if (quiet != 1) {
+            npu_idle_retain(&q->power, NPU_IDLE_RESUME_IRQ, 0, (uint32_t)quiet, 1);
+            power_failed(q); return 0;
+        }
+        const uint64_t us = ticks_to_us(q, ticks() - began);
+        ++q->power_stats.resume_requests;
+        q->power_stats.last_request_to_ready_us = us;
+        if (us > q->power_stats.max_request_to_ready_us) q->power_stats.max_request_to_ready_us = us;
+        q->power_rearm = 1;   /* the owner arms no alarm while gated: the next completion wakes it */
+    }
+    return 1;
+}
+int npu_runtime_queue_ungate(struct npu_runtime_queue *q)
+{
+    if (!q || !q->claimed) return 0;
+    const uint64_t saved = npu_runtime_queue_lock();
+    const int ready = q->power.phase == NPU_IDLE_RETAINED ? 0 : ungate_here(q);
+    npu_runtime_queue_unlock(saved);
+    return ready;
+}
 static int start(void *cookie, const struct a733_npu_command *c, uint64_t timeout)
 {
     struct npu_runtime_queue *q = cookie;
-    if (q->power.initialized && (q->power.phase != NPU_IDLE_ON || q->power_stop)) return 0;
+    if (q->power.initialized && (q->power.phase == NPU_IDLE_RETAINED || q->power_stop || !ungate_here(q))) return 0;
     if (timeout > UINT64_MAX / q->frequency) {
         sunstone_crumb_fail(SUNSTONE_CRUMB_FAIL_SITE(NPU), (uint32_t)timeout, SUNSTONE_CRUMB_HERE());
         return 0;
@@ -261,11 +288,13 @@ static void irq(void *cookie, BaseType_t *woken)
     }
     if (q->progress_from_isr) q->progress_from_isr(q->progress_cookie, woken);
     /* Completion refreshes the idle time and wakes no task; the owner's alarm
-     * observes it. */
+     * observes it. The first completion after an ungate at a doorbell wakes the
+     * owner once, so that it arms its idle alarm again. */
     if (q->power.initialized && !q->queue.head &&
         atomic_load_explicit(&q->queue.completed, memory_order_acquire) == q->queue.submitted &&
         !atomic_load_explicit(&q->queue.failed, memory_order_acquire))
         npu_idle_completed(&q->power, q->observed);
+    if (q->power_rearm && q->power_task) { q->power_rearm = 0; vTaskNotifyGiveFromISR(q->power_task, woken); }
 #ifdef SUNSTONE_NPU_QUEUE_TIMING
     q->irq_cpu_ticks += ticks() - since;
 #endif

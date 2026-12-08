@@ -264,6 +264,15 @@ static void wake_arm(void) {
 /* SGIs 0-3 taken on each core (checks/scheduler-partitioned-qemu.c reads them). */
 uint32_t qemu_smp_sgis[configNUMBER_OF_CORES][SS_BANDS + 1];
 #endif
+#ifdef SS_IRQ_COUNTS
+/* Interrupts taken on each core (checks/scheduler-precise-qemu.c reads them):
+ * its scheduler timer (PPI 30), the precise-deadline timer (PPI 27, CPU0 only)
+ * and the SGIs. */
+uint32_t qemu_smp_timer_irqs[configNUMBER_OF_CORES], qemu_smp_deadline_irqs, qemu_smp_sgi_irqs[configNUMBER_OF_CORES];
+#define IRQ_COUNT(counter) __atomic_fetch_add(&(counter), 1, __ATOMIC_RELAXED)
+#else
+#define IRQ_COUNT(counter) ((void)0)
+#endif
 void vApplicationIRQHandler(uint64_t interrupt) {
 #ifdef SS_WAKE
     {
@@ -297,16 +306,17 @@ void vApplicationIRQHandler(uint64_t interrupt) {
     }
 #endif
 #if configSS_LOCAL_TIMERS
-    if (interrupt == TIMER_IRQ && core()) ss_kernel_local_timer_irq();
+    if (interrupt == TIMER_IRQ && core()) { IRQ_COUNT(qemu_smp_timer_irqs[core()]); ss_kernel_local_timer_irq(); }
     else
 #endif
-    if (interrupt == TIMER_IRQ) FreeRTOS_Tick_Handler();
+    if (interrupt == TIMER_IRQ) { IRQ_COUNT(qemu_smp_timer_irqs[core()]); FreeRTOS_Tick_Handler(); }
 #ifdef SUNSTONE_TASK_DEADLINES
-    else if (interrupt == DEADLINE_IRQ && !core()) sunstone_deadline_irq();
+    else if (interrupt == DEADLINE_IRQ && !core()) { IRQ_COUNT(qemu_smp_deadline_irqs); sunstone_deadline_irq(); }
 #elif defined(SUNSTONE_LATENCY_NPU)
     else if (interrupt == DEADLINE_IRQ && !core()) latency_npu_model_irq();
 #endif
     else if (interrupt <= 3) { /* SGI 0 and the band SGIs (kernel/scheduler/bands.h) */
+        IRQ_COUNT(qemu_smp_sgi_irqs[core()]);
 #if configSS_BAND_SGIS
         __atomic_fetch_add(&qemu_smp_sgis[core()][interrupt], 1, __ATOMIC_RELAXED);
 #endif

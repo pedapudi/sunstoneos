@@ -90,3 +90,6 @@ void os_sd_irq(void) { ABSENT("sd interrupt"); }
 void os_usb0_irq(void) { ABSENT("usb0 interrupt"); }
 void os_usb0_notify(void) {}
 void os_usb0_lease_renewed(void) {}
+/* The route table also names the Type-C provider's PL9 handler (apps/os/typec-wait.h, linked through the OS patch of
+ * the board main); the virtual board has no Type-C port, so nothing raises its line. */
+void os_typec_irq(void) { ABSENT("typec interrupt"); }

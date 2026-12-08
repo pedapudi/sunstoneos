@@ -84,13 +84,20 @@ prove them. No runnable image may invent these identities to enable the port.
 ## Attachment and independent shutdown
 
 The provider first confirms the GPIO disable output, verifies the qualified FUSB302 device
-identity and initializes source-only polling with VCONN and PD transmission off.
+identity and initializes source-only toggling with VCONN and PD transmission off.
+Every interrupt source stays masked except I_TOGDONE, as in the Linux driver's
+`fusb302_init_interrupt()` and `fusb302_set_toggling()`. The provider sleeps
+until toggling stops on a result and INT_N falls. It then reads INTERRUPTA,
+which clears the interrupt, and the result in STATUS1A. After toggling stops it
+reads INTERRUPTA once more, so INT_N is high before VBUS can rise.
 It classifies both CC pins, then requires 120 ms of a stable Rd comparator result.
-During debounce it also reads the latched comparator-change interrupt, so a
-change between samples restarts attachment. It rechecks the other CC pin and
+The comparator-change interrupt latches while masked, so one read at the end of
+the 120 ms finds a change at any time in the window and restarts attachment.
+It rechecks the other CC pin and
 measures low VBUS before requesting the GPIO task to enable the switch.
 
-VBUS must rise within 275 ms. The provider then clears the interrupt registers
+VBUS must rise within 275 ms. The provider reads STATUS0 every 5 ms until VBUSOK
+rises; each read renews the progress lease. The provider then clears the interrupt registers
 and unmasks only the VBUSOK, comparator-change and overcurrent/temperature
 interrupts. Status reads do not clear them, so INT_N on PL9 stays low after any
 such change, and a low INT_N ends the attachment. Each attached poll samples
@@ -105,19 +112,26 @@ the STATUS0 request. Tokens expire after 10 ms. A short
 atomic publication lock and permanent revocation flag protect concurrent host
 snapshot/validation calls; the host never reads mutable service fields.
 
-Both Type-C tasks target one service interval per millisecond. The provider
-revokes admission when entry gaps exceed 2 ms, allowing headroom around a 1 ms
-RTOS tick. This scheduling guard does not extend the 5 ms I2C deadline or 10 ms
-attachment and power-health bounds. An active CC or PD transaction requires
-continued polling with task yields; a one-tick sleep is permitted only between
-transactions. The board task sleeps one tick whenever no I2C transfer is in
-flight. In a modeled 100 ms of attached monitoring, it makes 1,194 polls with
-18 status refreshes, against 2,557 polls and 37 refreshes when it also yielded
-after every changed monitoring step and read status on every cycle. Physical
-scheduler latency remains unqualified.
+Each provider poll records when it next needs one (`wait_until`) and whether
+INT_N carries the event it waits for (`wait_irq`). Holds that are minimums
+(comparator settle, debounce) end at their deadline. Waits on the GPIO task end
+on its notification. An I2C transfer in flight is polled again at once, with a
+task yield. A late poll does no harm, so the provider has no service-gap limit.
+While VBUS is on, the GPIO task drops it when the progress or attachment lease
+lapses, whatever the provider does. PL9 is an EINT at level low, on GPIOL's
+interrupt (INTID 230). In the OS image both tasks sleep on precise deadlines
+and that interrupt ([`typec-wait.h`](../apps/os/typec-wait.h)). In a modeled
+100 ms of attached monitoring, each task wakes 20 times, with 20 status
+refreshes. With an empty port neither task wakes. A restored one-tick loop
+wakes the GPIO task 99 times in either case. Physical scheduler latency remains
+unqualified.
 
 The GPIO task observes PL9 and checks deadlines renewed only by real provider
-progress and attachment observations. Host activity never extends them. Detach,
+progress and attachment observations. Host activity never extends them. While
+VBUS is on or commanded, it sleeps until the earlier of the two leases expires
+or PL9 falls; otherwise it waits for a command, GPIO readiness or a stop
+request. A revocation while VBUS is on therefore takes effect within one lease,
+at most 10 ms, or at the provider's next refresh, at most 5 ms. Detach,
 expiry or failure closes host admission permanently. The GPIO task lowers PL8
 independently of the I2C task and continues even when that task retains the
 S_TWI1 mutex.

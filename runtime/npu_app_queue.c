@@ -56,6 +56,7 @@ int ss_npu_queue_service_tables(struct ss_npu_queue *q,unsigned handles,size_t t
     q->member_words=ss_npu_queue_member_words(handles);
     for(unsigned i=0;i<handles;++i)q->group[i].members=carve(q,(size_t)q->member_words*4u);
     q->requested=carve(q,links*sizeof(*q->requested));
+    q->sequence_parts=carve(q,(size_t)handles*sizeof(*q->sequence_parts));
     q->entry=carve(q,(size_t)depth*sizeof(*q->entry));q->entry_capacity=depth;
     q->handle_capacity=handles;q->tensor_capacity=(unsigned)tensors;q->requested_capacity=links;
     /* The per-tensor tables are carved as handles are added, from the tensor budget, in this order and sizes. */
@@ -124,10 +125,44 @@ void ss_npu_queue_service_fail(struct ss_npu_queue *q,int isr)
     if(q&&atomic_exchange_explicit(&q->state,FAILED,memory_order_acq_rel)!=FAILED)
         q->backend.notify(q->context,q->producer,isr);
 }
+/* A registered sequence is the next handle. It has no tensors; its group is the union of its parts' groups, so that a submit
+ * of the sequence cleans every part's dirty tensors and acquiring any of them waits for the sequence's last use. No job has
+ * been published, so no group is owned by the device and none has a last use yet. */
+static void add_sequence(struct ss_npu_queue *q)
+{
+    const unsigned to=q->handle[q->sequence_parts[0]-1].group;
+    for(size_t i=1;i<q->sequence_count;++i){
+        const unsigned from=q->handle[q->sequence_parts[i]-1].group;
+        if(from==to)continue;
+        for(unsigned w=0;w<q->member_words;++w){q->group[to].members[w]|=q->group[from].members[w];q->group[from].members[w]=0;}
+        for(unsigned j=0;j<q->handles;++j)if(q->handle[j].group==from)q->handle[j].group=to;
+    }
+    const unsigned h=q->handles;
+    q->handle[h]=(struct ss_npu_queue_handle){.group=to};
+    memset(q->group[h].members,0,(size_t)q->member_words*4u);
+    q->group[to].members[h/32u]|=UINT32_C(1)<<(h%32u);
+    q->handles=h+1;
+}
+/* The owner's half of ss_npu_queue_register_sequence: the backend joins the parts, then the ring adds the handle. A list the
+ * application changed after asking (the tables are its memory) is checked again here before any use. */
+static int register_step(struct ss_npu_queue *q)
+{
+    int r=0;
+    if(q->backend.sequence&&q->handles<q->handle_capacity&&q->sequence_count&&q->sequence_count<=q->handle_capacity){
+        r=1;
+        for(size_t i=0;i<q->sequence_count;++i)if(!q->sequence_parts[i]||q->sequence_parts[i]>q->handles)r=0;
+        if(r)r=q->backend.sequence(q->context,q->sequence_parts,q->sequence_count);
+    }
+    if(r<0){ss_npu_queue_service_fail(q,0);return -1;}
+    if(r==1)add_sequence(q);
+    atomic_store_explicit(&q->registration,r==1?2u:3u,memory_order_release);
+    q->backend.notify(q->context,q->producer,0);return 1;
+}
 int ss_npu_queue_service_step(struct ss_npu_queue *q)
 {
     unsigned s=atomic_load_explicit(&q->state,memory_order_acquire);int r;
     if(s==FAILED)return -1;
+    if(s==READY&&atomic_load_explicit(&q->registration,memory_order_acquire)==1)return register_step(q);
     if(s!=OPEN_REQUEST&&s!=CLOSE_REQUEST)return 0;
     r=s==OPEN_REQUEST?q->backend.open(q->context,q->depth):q->backend.close(q->context);
     if(r==0)return 0;
@@ -140,6 +175,23 @@ int ss_npu_queue_service_step(struct ss_npu_queue *q)
 }
 int ss_npu_queue_register(struct ss_npu_queue *q,unsigned entry,ss_npu_handle *out)
 {if(!ready(q)||!out||entry>=q->handles)return 0;*out=entry+1;return 1;}
+int ss_npu_queue_register_sequence(struct ss_npu_queue *q,const ss_npu_handle *parts,size_t count,ss_npu_handle *out)
+{
+    if(!ready(q)||!out)return -1;
+    const unsigned r=atomic_load_explicit(&q->registration,memory_order_acquire);
+    if(!r){
+        if(!q->backend.sequence||!parts||!count||count>q->handle_capacity||q->handles>=q->handle_capacity||
+           atomic_load_explicit(&q->published,memory_order_acquire))return -1;
+        for(size_t i=0;i<count;++i)if(!parts[i]||parts[i]>q->handles)return -1;
+        memcpy(q->sequence_parts,parts,count*sizeof(*parts));q->sequence_count=count;
+        atomic_store_explicit(&q->registration,1,memory_order_release);
+        q->backend.request(q->context);return 0;
+    }
+    if(r==1)return 0;
+    atomic_store_explicit(&q->registration,0,memory_order_relaxed);
+    if(r!=2)return -1;
+    *out=q->handles;return 1;
+}
 int ss_npu_queue_tensor(struct ss_npu_queue *q,ss_npu_handle handle,enum ss_npu_tensor_kind kind,
     unsigned index,struct ss_npu_tensor *out)
 {
@@ -179,6 +231,8 @@ int ss_npu_queue_submit(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_np
     uint64_t timeout,struct ss_npu_fence *out)
 {
     if(!ready(q))return -1;
+    /* A registration waiting for the owner precedes every job (the backend joins streams only before the first). */
+    if(atomic_load_explicit(&q->registration,memory_order_acquire)==1)return 0;
     uint64_t tail=atomic_load_explicit(&q->published,memory_order_relaxed);
     if(!out||!handle||handle>q->handles||!timeout||timeout>1000000||tail==UINT64_MAX||tail>=q->job_limit||
        (after.value?(after.queue!=q||after.value>tail):after.queue!=NULL)||
@@ -297,6 +351,7 @@ int ss_npu_queue_close(struct ss_npu_queue *q)
     if(!producer(q))return -1;
     unsigned s=atomic_load_explicit(&q->state,memory_order_acquire);
     if(s==CLOSED)return 1;if(s==CLOSE_REQUEST)return 0;if(s!=READY)return -1;
+    if(atomic_load_explicit(&q->registration,memory_order_acquire)==1)return 0;
     if(atomic_load_explicit(&q->published,memory_order_acquire)!=atomic_load_explicit(&q->released,memory_order_acquire))return 0;
     for(unsigned i=0;i<q->handles;++i)if(q->group[i].device_owned)return 0;
     unsigned expected=READY;

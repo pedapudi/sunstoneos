@@ -4,18 +4,40 @@
 #include "sunstone_deadline_slot.h"
 #include "sunstone_task_self.h"
 #include <stdatomic.h>
+#include <stdbool.h>
 /* One slot for each registering task. Task handles remain valid for this image's lifetime. Each wait uses its owner's
  * slot even when the scheduler migrates the task to another CPU. The OS image's tables allocate the slots and give their
  * count (SUNSTONE_DEADLINE_IMAGE_SLOTS, sunstone_deadline.h); other builds size a static table by SUNSTONE_DEADLINE_SLOTS. */
 #ifdef SUNSTONE_DEADLINE_IMAGE_SLOTS
 extern struct sunstone_deadline_slot sunstone_deadline_slots[];
 extern const unsigned sunstone_deadline_slot_count;
+extern atomic_uint_fast64_t sunstone_deadline_published[];
 static struct sunstone_deadline_slot *const slots=sunstone_deadline_slots;
+static atomic_uint_fast64_t *const published=sunstone_deadline_published;
 #define DEADLINE_SLOTS sunstone_deadline_slot_count
 #else
 static struct sunstone_deadline_slot slots[SUNSTONE_DEADLINE_SLOTS];
+static atomic_uint_fast64_t published[(SUNSTONE_DEADLINE_SLOTS+63u)/64u];
 #define DEADLINE_SLOTS SUNSTONE_DEADLINE_SLOTS
 #endif
+/* Two paths end a wait. On CPUs 1-7 with the scheduler's counter time base, the kernel's precise wait
+ * (kernel/scheduler/freertos.c, ss_kernel_notify_take_until) puts the deadline in that CPU's own deadline heap and that
+ * CPU's timer ends it. Elsewhere (CPU0, a kernel without it, the host models) the wait publishes its slot: bit i of
+ * `published` is set while slot i waits on this path, CPU0 programs its deadline timer for the earliest published slot,
+ * and sunstone_deadline_irq notifies it. CPU0 reads only the published slots, so it never reads the line of a wait that
+ * its own CPU's timer ends. A published wait stays published if its task moves to another CPU; a wait in a CPU's heap
+ * moves with its task (ssKernelDetachMasked). */
+extern bool ss_kernel_own_deadlines(void) __attribute__((weak));
+/* 0: this path does not apply; 1: a notification ended the wait; 2: the kernel timed it out at the key. */
+extern int ss_kernel_notify_take_until(UBaseType_t index,uint64_t until) __attribute__((weak));
+/* Host fixtures link this file with a backend of their own and no kernel wait. */
+__attribute__((weak)) uint64_t sunstone_deadline_counter(uint64_t until){(void)until;return UINT64_MAX;}
+static void publish_slot(const struct sunstone_deadline_slot *s,bool on)
+{
+    const unsigned i=(unsigned)(s-slots);const uint64_t bit=UINT64_C(1)<<(i%64u);
+    if(on)atomic_fetch_or_explicit(&published[i/64u],bit,memory_order_release);
+    else atomic_fetch_and_explicit(&published[i/64u],~bit,memory_order_release);
+}
 /* The notification index that the calling task's deadline wait uses. The default is index 0, the task's own; the OS
  * returns SS_NOTIFY_DEADLINE for a task of an application, whose index 0 is the application's (include/sunstone_notify.h). */
 __attribute__((weak)) unsigned sunstone_deadline_notify_index(void){return 0;}
@@ -89,19 +111,35 @@ int sunstone_deadline_register_index(unsigned index)
     if(index>=configTASK_NOTIFICATION_ARRAY_ENTRIES)return 0;
     return bind(index+1);
 }
-static uint64_t earliest(void)
+/* The published slot with the earliest deadline, and that deadline in *first (0 when none is armed). */
+static struct sunstone_deadline_slot *earliest(uint64_t *first)
 {
-    uint64_t first=0;
-    for(unsigned i=0;i<DEADLINE_SLOTS;++i){
-        uint64_t d=atomic_load_explicit(&slots[i].deadline,memory_order_acquire);
-        if(d&&(!first||d<first))first=d;
-    }
-    return first;
+    struct sunstone_deadline_slot *slot=NULL;
+    *first=0;
+    for(unsigned w=0;w<(DEADLINE_SLOTS+63u)/64u;++w)
+        for(uint64_t bits=atomic_load_explicit(&published[w],memory_order_acquire);bits;bits&=bits-1){
+            struct sunstone_deadline_slot *s=&slots[w*64u+(unsigned)__builtin_ctzll(bits)];
+            uint64_t d=atomic_load_explicit(&s->deadline,memory_order_acquire);
+            if(d&&(!*first||d<*first)){*first=d;slot=s;}
+        }
+    return slot;
+}
+/* CPU0's path, inside the critical section: the slot becomes visible to CPU0's scan, and CPU0 programs its compare. */
+static void publish(struct sunstone_deadline_slot *s)
+{
+    publish_slot(s,true);
+    atomic_store_explicit(&rearm_requested,1,memory_order_release);
+    /* Publish before the SGI. A concurrent CPU0 scan may write an older
+     * compare, but this pending SGI then observes the newly published slot. */
+    sunstone_deadline_kick();
 }
 void sunstone_deadline_rearm(void)
 {
-    if(atomic_exchange_explicit(&rearm_requested,0,memory_order_acquire))
-        sunstone_deadline_program(earliest());
+    uint64_t first;
+    if(atomic_exchange_explicit(&rearm_requested,0,memory_order_acquire)){
+        (void)earliest(&first);
+        sunstone_deadline_program(first);
+    }
 }
 int sunstone_deadline_wait_until(uint64_t until)
 {
@@ -129,15 +167,36 @@ int sunstone_deadline_wait_until(uint64_t until)
         s->woken_us=now;taskEXIT_CRITICAL();return SUNSTONE_DEADLINE_EXPIRED;
     }
     atomic_store_explicit(&s->deadline,until,memory_order_release);
-    atomic_store_explicit(&rearm_requested,1,memory_order_release);
-    /* Publish before the SGI. A concurrent CPU0 scan may write an older
-     * compare, but this pending SGI then observes the newly published slot. */
-    sunstone_deadline_kick();
+    const uint64_t key=sunstone_deadline_counter(until);
+    /* CPU0's path publishes inside the critical section that arms the slot, so it takes the shared kernel lock once.
+     * The critical section keeps the task on its CPU while this decides. */
+    const bool own=ss_kernel_own_deadlines&&key!=UINT64_MAX&&ss_kernel_own_deadlines();
+    if(!own)publish(s);
     taskEXIT_CRITICAL();
+    const int outcome=own?ss_kernel_notify_take_until(index,key):0;
+    /* Only this task writes its slot on the kernel's path, and the kernel decided timeout against notification under
+     * the notification's own gate, so no timer hint can follow and the end takes no global lock. A device hint given
+     * after the wait returned stays for the next wait, which the public recheck rule admits. An expired wait woke when
+     * the counter reached its key, the first counter value at which now_us reaches until, so it woke at until; only a
+     * notified wait reads the counter. woken_us is stored before the release that disarms the slot, so a record that
+     * reads the slot disarmed also reads its wake time (sunstone_deadline_slot_record). */
+    if(__builtin_expect(outcome==2,1)){
+        __atomic_store_n(&s->woken_us,until,__ATOMIC_RELAXED);
+        atomic_store_explicit(&s->deadline,0,memory_order_release);
+        return SUNSTONE_DEADLINE_EXPIRED;
+    }
+    if(outcome){
+        __atomic_store_n(&s->woken_us,sunstone_deadline_now_us(),__ATOMIC_RELAXED);
+        atomic_store_explicit(&s->deadline,0,memory_order_release);
+        return SUNSTONE_DEADLINE_NOTIFIED;
+    }
+    /* The task moved to CPU0 between the decision and the kernel's mask: CPU0's path instead. */
+    if(own){taskENTER_CRITICAL();publish(s);taskEXIT_CRITICAL();}
     (void)ulTaskNotifyTakeIndexed(index,pdTRUE,portMAX_DELAY);
     taskENTER_CRITICAL();
     int expired=sunstone_deadline_now_us()>=until;
     atomic_store_explicit(&s->deadline,0,memory_order_release);
+    publish_slot(s,false);
     if(!s->woken_us)s->woken_us=sunstone_deadline_now_us();
     /* The ISR notifies while holding this same recursive kernel lock. Thus
      * cancellation cannot leave a late timer hint for the next operation.
@@ -148,19 +207,17 @@ int sunstone_deadline_wait_until(uint64_t until)
 }
 void sunstone_deadline_irq(void)
 {
-    uint64_t now=sunstone_deadline_now_us(),first=0;
-    struct sunstone_deadline_slot *due=NULL;
-    for(unsigned i=0;i<DEADLINE_SLOTS;++i){
-        uint64_t d=atomic_load_explicit(&slots[i].deadline,memory_order_acquire);
-        if(d&&d<=now&&(!first||d<first)){first=d;due=&slots[i];}
-    }
+    uint64_t now=sunstone_deadline_now_us(),first;
+    /* The earliest published deadline is due when any is. */
+    struct sunstone_deadline_slot *due=earliest(&first);
     BaseType_t woken=pdFALSE;
-    if(due){
+    if(due&&first<=now){
         UBaseType_t mask=taskENTER_CRITICAL_FROM_ISR();
         uint64_t d=atomic_load_explicit(&due->deadline,memory_order_relaxed);
         if(d&&d<=now){
             due->woken_us=now;
             atomic_store_explicit(&due->deadline,0,memory_order_release);
+            publish_slot(due,false);
             vTaskNotifyGiveIndexedFromISR(atomic_load_explicit(&due->owner,memory_order_relaxed),due->index,&woken);
         }
         taskEXIT_CRITICAL_FROM_ISR(mask);
@@ -168,7 +225,8 @@ void sunstone_deadline_irq(void)
     /* One notification per IRQ bounds the added kernel critical section.
      * Further due slots keep the level-sensitive compare pending. A remote
      * arm racing this scan also sends SGI0, which will correct a stale min. */
-    sunstone_deadline_program(earliest());
+    (void)earliest(&first);
+    sunstone_deadline_program(first);
     portYIELD_FROM_ISR(woken);
 }
 const struct sunstone_deadline_slot *sunstone_deadline_owner_slot(void *owner)
@@ -184,9 +242,11 @@ int sunstone_deadline_slot_record(const struct sunstone_deadline_slot *s,struct 
 {
     if(!s||!out)return 0;
     taskENTER_CRITICAL();
+    /* The end of a wait that its own CPU's timer ends takes no lock: it stores woken_us, then disarms with a release.
+     * Read armed first, with an acquire, so a disarmed record carries that wait's wake time. */
+    out->armed=atomic_load_explicit(&s->deadline,memory_order_acquire)!=0;
     out->sequence=s->sequence;out->deadline_us=s->last_deadline;
-    out->woken_us=s->woken_us;out->failed=s->failed;
-    out->armed=atomic_load_explicit(&s->deadline,memory_order_relaxed)!=0;
+    out->woken_us=__atomic_load_n(&s->woken_us,__ATOMIC_RELAXED);out->failed=s->failed;
     taskEXIT_CRITICAL();return 1;
 }
 int sunstone_deadline_owner_record(void *owner,struct sunstone_deadline_record *out)

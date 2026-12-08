@@ -8,7 +8,8 @@ multiply and a graph of 12 inputs and 10 outputs made from add by checks/nbg_wid
   case 33: the same with the queue's tables: the open path of apps/os/npu-queue.c loads all 400 graphs, links nothing, builds
            400 handles and claims the direct queue; then a SUBMIT of a command beyond the declared 400, and of another
            slot's command by a client that was not given it, are refused by the service. Run again with the queue image's
-           declaration and no linked graph: the owner registers graph-relu 31 times into 31 slots before the open.
+           declaration and no linked graph: the owner registers graph-relu 31 times into 31 slots before the open. Run once
+           more with six such slots and one declared sequence: the application joins two of them through the ring.
 The limits that remain are memory and the NPU's 4 GiB of device addresses; the pool is sized from the declaration.
 """
 import argparse, json, os, re, shutil, subprocess, sys
@@ -21,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
 CACHE = Path.home() / '.cache/sunstoneos'
 CHECK_INPUTS = ('tools/npu-fixtures.json', 'checks/os-npu-ungranted-traps.c', 'apps/os/npu.c', 'apps/os/npu-declaration.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h', 'apps/os/npu-queue.c', 'tools/npu-test-models.py', 'drivers/npu/a733_npu_runtime.c',
-                'drivers/npu/npu_service.c', 'drivers/npu/nbg_assembly.c', 'runtime/npu_app_queue.c',
+                'drivers/npu/npu_service.c', 'drivers/npu/nbg_assembly.c', 'runtime/npu_app_queue.c', 'drivers/npu/npu_runtime_sequence.c',
                 'checks/os-npu-service.c', 'checks/os-npu-service.py', 'checks/nbg_wide.py')
 sys.path.insert(0, str(ROOT / 'checks'))
 parser = argparse.ArgumentParser(description=__doc__)
@@ -86,6 +87,8 @@ UNITS = ('checks/os-npu-service.c', 'kernel/umem/umem.c', 'drivers/npu/npu_decla
          'drivers/npu/nbg_relocation.c', 'drivers/storage/storage_digest.c',
          # The EL0 ring is in every image; a declaration of more than one job in flight selects it (case 33).
          'kernel/appmem/app_region.c', 'apps/os/npu-queue.c', 'runtime/npu_app_queue.c', 'drivers/npu/npu_queue.c',
+         # The joined sequences an application registers on the ring (ss_npu_queue_register_sequence).
+         'drivers/npu/npu_runtime_sequence.c', 'drivers/npu/a733_npu_sequence.c',
          'runtime/deadline.c')
 DEFINES = ['SUNSTONE_A733_OS=1',
            'SUNSTONE_BOARD_APPLICATION=1', 'SUNSTONE_BOARD_SUPERVISED=1', 'OS_NPU_CORE=0u']
@@ -134,6 +137,18 @@ if not args.artifacts:
     line = done.stdout.strip().splitlines()[-1]
     assert line.startswith('queue: 31 handles, 31 registered'), line
     print('registered:', line)
+
+# Case 33 with a joined sequence (npu.sequences 1): six slots each registered with graph-relu (six, so that the refusal of
+# slot 5's command to a client not given it still runs); the application joins handles 1 and 2 through ss_npu_queue_register_sequence, and the sequence's command
+# allocation, its mapping, the joined stream and the unchanged parts are checked (check_sequence in checks/os-npu-service.c).
+if not args.artifacts:
+    done = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=True, timeout=3000,
+                          env={**environment(), 'REGISTER_LATER': '6', 'REGISTER_MODEL': str(relu), 'NPU_BOUNDS': '6,262144,262144',
+                               'NPU_SEQUENCES': '1'})
+    (out / 'case33-sequence.log').write_text(done.stdout + done.stderr)
+    assert done.returncode == 0, ('case 33 with a joined sequence', done.stdout[-800:], done.stderr[-2500:])
+    assert 'PASS a joined sequence' in done.stdout, done.stdout[-800:]
+    print('sequence:', done.stdout.strip().splitlines()[-1])
 
 # Case 33 with copies: the first ten graphs, then a second registration of each (npu_runtime_model.shares, a copy entry of
 # the graph index). Each copy must read its original's coefficients in the original's slot, map none of its own, and copy

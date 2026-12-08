@@ -160,7 +160,7 @@ IMAGES = {
         '-DSUNSTONE_PARTITIONED_SCHEDULER=ON',
     ], 'target': ['scheduler-partitioned-qemu', 'scheduler-partitioned-storm-qemu',
                   'scheduler-objects-qemu', 'scheduler-yield-qemu', 'scheduler-yield-storm-qemu',
-                  'scheduler-partitioned-heap-qemu'], 'elf': 'scheduler-partitioned-qemu.elf'},
+                  'scheduler-partitioned-heap-qemu', 'scheduler-precise-qemu'], 'elf': 'scheduler-partitioned-qemu.elf'},
     'latency-control-busy-model': {'configure': [
         '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_RESTORE_SPANS=ON',

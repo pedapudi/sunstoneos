@@ -118,7 +118,22 @@ def main():
         granted, left_out = session.devices_for(declared(bit, unsupported), linked, names, profile_name)
         assert granted == bit and set(left_out) == {'usb-storage', 'audio-i2s', 'audio-headset'}
         passed.append(profile_name + ' required and optional service selection')
-    refusal('USB profile has no fabricated board facts',
+    # The USB host profiles select the usb-host board profile, the control profile plus the host facts that
+    # tools/session-facts.json cites; a profile whose base is missing or itself has a base is refused.
+    for profile_name in ('usb-host', 'usb-camera'):
+        plan = {'device_profile': profile_name}
+        assert session.device_profile_facts(plan, data)['board_profile'] == 'usb-host' and plan['profile'] == 'usb-host'
+    resolved, control = session.resolved_profile(data, 'usb-host'), data['profiles']['control']
+    assert resolved['prefix']['workload'] == 0 and set(control['prefix']) <= set(resolved['prefix'])
+    assert all(resolved[kind] == {**control[kind], **data['profiles']['usb-host'].get(kind, {})} for kind in control)
+    passed.append('usb-host and usb-camera select the usb-host board profile over control')
+    for label, base in (('missing base', 'absent'), ('chained base', 'usb-host')):
+        variant = copy.deepcopy(data)
+        variant['profiles']['chained'] = {'base': base, 'prefix': {}}
+        refusal('profile with a ' + label, lambda variant=variant: session.resolved_profile(variant, 'chained'),
+                'not a profile without a base')
+    del data['device_profiles']['usb-host']
+    refusal('USB profile without reviewed facts',
             lambda: session.device_profile_facts({'device_profile': 'usb-host'}, data), 'no reviewed facts', 'usb-host')
     refusal('unsupported device profile', lambda: session.devices_for(declared(), {}, names, 'association'), 'unsupported')
     (args.output / 'result.json').write_text(json.dumps({'passed': True, 'physical_access': False, 'cases': passed,

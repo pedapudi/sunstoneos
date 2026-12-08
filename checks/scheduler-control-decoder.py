@@ -16,6 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/latency/host.py', 'apps/latency/control.h',
                 'include/sunstone_control.h', 'checks/scheduler-latency-trace.py']
 HZ = 24_000_000
+# One kernel tick in counter values. The decoder requires one wake per tick (apps/latency/host.py, missing_periods), so
+# the fixture's idle wakes take ticks 0-63 after IDLE0 and its busy wakes ticks 0-127 after BUSY0.
+TICK = HZ // 1000
+IDLE0 = 200
+BUSY0 = IDLE0 + 64 * TICK
 
 
 def load(path, name):
@@ -65,7 +70,7 @@ def pack(report):
 def base_payload(elapsed=1000, *, lock=24, masked=24):
     data = bytearray(63872)
     struct.pack_into('<3Q4I', data, 0, 0x53534C4154454E31, HZ, elapsed, 0xff, 0, 0, 1)
-    for p, bounds in enumerate(((0, 100), (100, 1000), (1000, 5000))):
+    for p, bounds in enumerate(((0, 100), (100, BUSY0), (BUSY0, BUSY0 + 129 * TICK))):
         struct.pack_into('<2Q', data, 20736 + p * 16, *bounds)
     for core in range(8):
         struct.pack_into('<4Q', data, 40 + core * 32, 2, 2097152, 2097152, 0)
@@ -76,13 +81,13 @@ def base_payload(elapsed=1000, *, lock=24, masked=24):
                              1, value, 10000, 0x1000, 0, 0, 0)
         if core == 0:
             struct.pack_into('<7Q', data, 320, 1, 1, 10000, 0x1000, 0, 0, 0)
-        for metric, phase, count, ready, delay in ((6, 1, 64, 200, 4), (7, 2, 128, 1200, 8)):
+        for metric, phase, count, ready, delay in ((6, 1, 64, IDLE0, 4), (7, 2, 128, BUSY0, 8)):
             struct.pack_into('<7Q', data, 320 + core * 640 + metric * 56,
                              count, delay, ready, 0x1000, 0, 0, 0)
             struct.pack_into('<7Q', data, 5440 + (phase * 8 + core) * 616 + metric * 56,
                              count, delay, delay, delay, ready, 0x1000, 0)
         for index in range(192):
-            ready, delay, metric, flag = (200 + index * 5, 4, 6, 1) if index < 64 else (1200 + (index - 64) * 5, 8, 7, 2)
+            ready, delay, metric, flag = (IDLE0 + index * TICK, 4, 6, 1) if index < 64 else (BUSY0 + (index - 64) * TICK, 8, 7, 2)
             struct.pack_into('<2Q2I', data, 20848 + (core * 192 + index) * 24,
                              ready, ready + delay, metric, flag)
     return bytes(data)
@@ -94,16 +99,18 @@ def scheduler_payload(source, version):
     report['header'][2:] = [16, 512]
     if version >= 3:
         for core in range(8):
-            report['wake'][core] = [1200, 1208, 7, core + 1,
-                1201, 1202, 1202, 1203, 1204, 0, 0, 0, 0, 0,
-                1, 1, 1, 0, 1205, 1206, core + 1, 1, 0, 1] + [0] * 48
+            # The chain's maximum is each core's first busy wake (base_payload).
+            b = BUSY0
+            report['wake'][core] = [b, b + 8, 7, core + 1,
+                b + 1, b + 2, b + 2, b + 3, b + 4, 0, 0, 0, 0, 0,
+                1, 1, 1, 0, b + 5, b + 6, core + 1, 1, 0, 1] + [0] * 48
             report['wake'][core][40:56] = [128, 1024, 8, 0, 0, 0, 0, 0, 128, 896, 7, 0, 0, 0, 0, 0]
             if version >= 4:
-                report['history'][core] = [1201, 1204, 1, 1, 1, 0, 0, 0, 0, 0]
+                report['history'][core] = [b + 1, b + 4, 1, 1, 1, 0, 0, 0, 0, 0]
     if version == 5:
         report['window'] = {'header': [1, 1, 0, 16],
-            'irqs': [[1, 30 | (0x3c0 << 16), 1200, 1201, 0x41001000, 1201, 1204]],
-            'selections': [[1205, 1206, 1, 1]]}
+            'irqs': [[1, 30 | (0x3c0 << 16), BUSY0, BUSY0 + 1, 0x41001000, BUSY0 + 1, BUSY0 + 4]],
+            'selections': [[BUSY0 + 5, BUSY0 + 6, 1, 1]]}
     return module.pack(report)
 
 
