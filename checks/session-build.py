@@ -178,7 +178,7 @@ def main():
     refusal(lambda: session.build(npu[0], out / 'r2', npu_declaration=other, inputs=npu[2]), 'npu declaration', 'declares')
     refusal(lambda: session.build(control[0], out / 'r2c', npu_declaration=other, inputs=control[2]), 'npu declaration', 'declares no NPU')
     (out / 'extra-input.bin').write_bytes(b'x')
-    refusal(lambda: session.build(control[0], out / 'r5', inputs=control[2] + [out / 'extra-input.bin']), 'inputs')   # one more file than the manifest has regions
+    refusal(lambda: session.build(npu[0], out / 'r5', inputs=npu[2] + [out / 'extra-input.bin']), 'inputs')   # one more file than the manifest has input regions
     refusal(lambda: session.pack('thermal', {'magic': 1}), 'thermal field')
     passed.append('a field no source gives, or a declaration the image contradicts, is an error naming it (thermal apb1, npu declaration, inputs)')
     # Devices come from the manifest and the image, with no flag.
