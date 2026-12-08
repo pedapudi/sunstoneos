@@ -454,6 +454,12 @@ int npu_runtime_queue_claim(struct npu_runtime_queue *q, struct npu_runtime *rt)
     return 1;
 }
 int npu_runtime_queue_return(struct npu_runtime_queue *q) { q->claimed = 0; return 1; }
+/* The open path starts the idle clock gate's owner after the claim, gating enabled (checks/npu-idle-queue.py covers the
+ * owner and the gate). */
+int npu_runtime_queue_power_start(struct npu_runtime_queue *q, const struct npu_runtime_queue_power_config *c)
+{ assert(q->claimed && c->enabled == 1 && c->part && c->quiet); q->power_config = *c; return 1; }
+int npu_runtime_queue_ungate(struct npu_runtime_queue *q) { return q->claimed ? 1 : 0; }
+int npu_application_irq_quiet(void *cookie) { (void)cookie; return 1; }
 /* Case 33: the open path of the OS queue (apps/os/npu-queue.c) with the declaration of the image: every resident graph is
  * loaded through the worker, a handle is built for each, the direct queue is claimed and the ring is ready. Before the open,
  * the service refuses a SUBMIT of a command beyond the declared slots and one of another slot's command. */

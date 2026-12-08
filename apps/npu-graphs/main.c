@@ -96,6 +96,34 @@ static void clock_words(uint64_t *a, uint64_t *b, uint64_t *c)
         for (unsigned i = 0; i < 7; ++i) { const char *at = strstr(line, keys[i]); if (at) v[i] = strtoul(at + strlen(keys[i]), NULL, 10); }
     *a = v[0] | v[1] << 16 | v[6] << 32 | v[4] << 40; *b = v[2] | v[3] << 16 | v[5] << 32; *c = 1;
 }
+#ifdef NPU_GRAPHS_IDLE
+#ifdef NPU_GRAPHS_QUEUE_LAT
+#error "the idle study and the latency study share the receipt's padding"
+#endif
+/* The idle clock gate study (docs/designs/npu-idle-power-owner.md); see npu_graphs_queue_main. */
+#define IDLE_MARKER UINT32_C(0x454c4449) /* "IDLE" */
+#define IDLE_GROUPS 3u
+#define IDLE_JOBS 32u
+#define IDLE_PERIOD_US 8000u     /* under the owner's 10 ms: a job at every wake keeps the clocks on */
+#ifndef IDLE_PHASE_US
+#define IDLE_PHASE_US 3200000u
+#endif
+_Static_assert(2 + IDLE_GROUPS * IDLE_JOBS + 5 + 4 <= (NPU_GRAPHS_BYTES - 1280) / 4, "the idle words fit the padding");
+/* One job, submitted when the one before has been released; the counter ticks from submit to the observed completion. */
+static uint32_t idle_job(struct ss_npu_queue *q, ss_npu_handle h, unsigned n)
+{
+    struct ss_npu_fence fence;
+    int r;
+    const uint64_t t0 = ss_counter_ticks();
+    while ((r = ss_npu_queue_submit(q, h, (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &fence)) == 0) ss_progress();
+    if (r < 0) queue_fault(31, n);
+    while ((r = ss_npu_queue_status(q, fence)) == 0) if (ss_live() < 0) queue_fault(32, n);
+    if (r < 0) queue_fault(33, n);
+    const uint32_t ticks = (uint32_t)(ss_counter_ticks() - t0);
+    if (ss_npu_queue_release(q, fence) != 1) queue_fault(34, n);
+    return ticks;
+}
+#endif
 static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
 {
     const struct npu_graph_vector *v = vector_of(0);
@@ -162,6 +190,48 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
         const uint32_t count = NPU_GRAPHS_QUEUE_LAT;
         memcpy(receipt.padding, &count, 4);
         memcpy(receipt.padding + 4, ticks, sizeof(ticks));
+    }
+#endif
+#ifdef NPU_GRAPHS_IDLE
+    /* Latency: IDLE_JOBS single jobs back to back, then as many each after a 5 ms idle gap (the clocks stay on: the owner gates
+     * after 10 ms) and after a 20 ms gap (gated). Thermal: the NPU idle with its clocks gated, then idle with its clocks on,
+     * on again, then gated (ABBA, so that a linear drift of the die temperature cancels), IDLE_PHASE_US each, at one CPU load:
+     * the task wakes every IDLE_PERIOD_US in every phase, and in the clocks-on phases runs one job at each wake. The OS records
+     * the thermal readings between ss_activity_begin and ss_activity_end. The padding holds 0 (no latency study), the marker,
+     * IDLE_GROUPS * IDLE_JOBS ticks, the five phase boundaries in microseconds after receipt.start and the jobs of each phase. */
+    {
+        static const uint32_t gaps_us[IDLE_GROUPS] = {0, 5000, 20000};
+        static const unsigned clocks_on[4] = {0, 1, 1, 0};
+        static uint32_t words[2 + IDLE_GROUPS * IDLE_JOBS + 5 + 4];
+        uint32_t *ticks = words + 2, *bounds = ticks + IDLE_GROUPS * IDLE_JOBS, *jobs = bounds + 5;
+        const uint64_t origin_us = receipt.start / 24;
+        words[1] = IDLE_MARKER;
+        (void)idle_job(q, h, 0);   /* the clocks are on and the caches warm before the first group */
+        for (unsigned g = 0; g < IDLE_GROUPS; ++g)
+            for (unsigned n = 0; n < IDLE_JOBS; ++n) {
+                if (gaps_us[g]) ss_wait_until(ss_counter_ticks() / 24 + gaps_us[g]);
+                ss_progress();
+                ticks[g * IDLE_JOBS + n] = idle_job(q, h, g * IDLE_JOBS + n);
+            }
+        while (!ss_clock_ready() || ss_throttled()) {
+            if (ss_live() < 0) queue_fault(35, 0);
+            ss_progress(); ss_wait_until(ss_counter_ticks() / 24 + 1000);
+        }
+        ss_activity_begin();
+        uint64_t at = ss_counter_ticks() / 24;
+        bounds[0] = (uint32_t)(at - origin_us);
+        for (unsigned p = 0; p < 4; ++p) {
+            for (const uint64_t end = at + IDLE_PHASE_US; at < end;) {
+                at += IDLE_PERIOD_US;
+                ss_wait_until(at);
+                ss_progress();
+                if (ss_live() < 0) queue_fault(36, p);
+                if (clocks_on[p]) { (void)idle_job(q, h, jobs[p]); ++jobs[p]; }
+            }
+            bounds[p + 1] = (uint32_t)(at - origin_us);
+        }
+        ss_activity_end(1);
+        memcpy(receipt.padding, words, sizeof(words));
     }
 #endif
 #ifdef NPU_GRAPHS_QUEUE_REPEAT

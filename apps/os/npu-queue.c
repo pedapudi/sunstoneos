@@ -2,6 +2,8 @@
 #include "os.h"
 #include "npu.h"
 #include "npu_runtime_queue.h"
+#include "a733_npu_idle.h"
+#include "a733_npu_irq.h"
 #include "sunstone_npu_queue_service.h"
 #include "aarch64_device_memory.h"
 #include "a733_mapping_check.h"
@@ -228,6 +230,12 @@ static int open_queue(void *unused,unsigned depth)
     if(npu_runtime_queue_claim(&direct,rt)!=1)return QFAIL(0x70a);
     for(unsigned i=0;i<rt->slots;++i)
         if(!npu_queue_register(&direct.queue,&commands[i],&rt->commands[i+1]))return QFAIL(0x70b);
+    /* The idle NPU's clocks are gated after 10 ms without a job and ungated by the next doorbell
+     * (docs/designs/npu-idle-power-owner.md). The owner runs on this core at the OS NPU client's priority: a producer above
+     * it that never blocks only delays the gate. */
+    const struct npu_runtime_queue_power_config power={.part=&a733_npu_idle_part,.enabled=1,.strict=0,.priority=3,
+        .quiet=npu_application_irq_quiet};
+    if(npu_runtime_queue_power_start(&direct,&power)!=1)return QFAIL(0x70e);
     /* Only the pinned producer on this core performs CIVAC. The same WB
      * identity view is used at EL0 and EL1; no NC alias is introduced. */
     CPU_READ_SCTLR(original_sctlr);
@@ -243,6 +251,7 @@ static int close_queue(void *unused)
 {
     (void)unused;if(!opened||os_npu_progress()!=1)return -1;
     int r=npu_runtime_queue_return(&direct);if(r!=1)return r;
+    os_npu_idle_record(direct.power.counters.gates,direct.power.counters.resumes,direct.power_stats.max_request_to_ready_us);
     CPU_WRITE_SCTLR(original_sctlr);
     os_npu_queue_end();
     if(os_npu_close()!=1)return -1;
@@ -346,4 +355,9 @@ int os_npu_queue_sdk_bind(void)
 }
 int os_npu_queue_sdk_step(void){return ss_npu_queue_service_step(&ring);}
 int os_npu_queue_sdk_closed(void){return closed;}
-void os_npu_queue_sdk_fail(void){ss_npu_queue_service_fail(&ring,0);}
+void os_npu_queue_sdk_fail(void)
+{
+    ss_npu_queue_service_fail(&ring,0);
+    /* The stop that follows reaches NPU registers outside a job: the clocks run first. */
+    if(opened&&!closed)(void)npu_runtime_queue_ungate(&direct);
+}

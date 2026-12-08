@@ -63,7 +63,7 @@ struct npu_runtime_queue {
     StackType_t power_stack[1024];
     uint64_t power_requested_at;
     atomic_uint power_started, power_stopped;
-    unsigned power_stop, power_resume, power_resume_irq;
+    unsigned power_stop, power_resume, power_resume_irq, power_rearm;
 };
 int npu_runtime_queue_claim(struct npu_runtime_queue *, struct npu_runtime *);
 /* Claim and bulk registration precede this optional call. The static EL1
@@ -79,6 +79,9 @@ int npu_runtime_queue_admit(struct npu_runtime_queue *);
  * context. This call needs no privileged system-register access and is safe
  * for the EL0 doorbell wrapper after its supervisor call has returned. */
 void npu_runtime_queue_power_kick(struct npu_runtime_queue *);
+/* A job start ungates gated clocks in place (the EL0 doorbell needs no owner wake). A stop path that reaches NPU registers
+ * outside a job calls this first: 1 the clocks run, 0 the queue is retained. */
+int npu_runtime_queue_ungate(struct npu_runtime_queue *);
 int npu_runtime_queue_wait_ready(struct npu_runtime_queue *);
 /* Admit and submit in one raw lock span, so the owner cannot gate between them.
  * 1 submitted; 0 the device is resuming and nothing changed (call wait_ready,

@@ -1,9 +1,10 @@
 # Gate the NPU clocks of the OS service when its queue is idle
 
-Status: design for review; not built. It connects the idle clock gating that the finite idle benchmark qualified
+Status: implemented and run once on the board; the latency prediction missed (see "Latency added"). It connects the
+idle clock gating that the finite idle benchmark qualified
 ([fast path](npu-fast-path.md#idle-gating-of-the-npu-clock)) to the NPU service of the OS image, whose applications
-submit through the EL0 ring. The OS image today never calls `npu_runtime_queue_power_start`, so its NPU stays clocked
-from OPEN to CLOSE ([status](../status/npu.md), open work item 6).
+submit through the EL0 ring: the queue's open starts the power owner, so the idle NPU's clocks are gated from the
+first 10 ms without a job until CLOSE.
 
 ## What changes and what stays
 
@@ -71,10 +72,16 @@ The first job after an idle period of at least 10 ms waits for the ungate; every
   the resume request to readiness was at most 25 µs, and at most 7.04 µs (169 ticks of the 24 MHz counter) in rounds
   4 and 5 (`1793595809517564687-116973a0`, `1793595893101543391-d845400a`). Those figures include waking the owner
   task, because the benchmark ungated in the owner.
-- **Predicted for the in-place ungate.** Eight register accesses, four DSB-completed writes and the 1 µs settle, with no task wake:
-  2 to 7 µs added to the first job, with the NPU core's interrupts masked for that time inside the doorbell. The NPU
-  core is a service core, outside the real-time bar on cores 1 to 7. The 100 µs resume budget of the benchmark stays
-  the acceptance limit.
+- **Measured for the in-place ungate** (run `1796750409898487948-0df9bb0d`, port 3-3, 852 MHz and 800 mV, the EL0
+  queue with 32 jobs after each gap). The ungate itself, from the doorbell's request to the quiet interrupt check,
+  took at most 7 µs. The first job after a 20 ms gap took 16.88 µs at the median against 7.13 µs after a 5 ms gap,
+  in which the clocks stay on, and 6.79 µs back to back: the gate adds 9.75 µs to that job. The prediction of 2 to
+  7 µs missed. About 3 µs of the added time lies in the first job after the ungate, after the ungate has finished;
+  its cause is not measured. The 100 µs resume budget of the benchmark stays the acceptance limit.
+- **Interrupt masking.** The ungate runs inside the doorbell's supervisor call, which already masks interrupts on the
+  NPU core, and extends that masked time by up to 7 µs at the first doorbell after a gated gap. The NPU core is core
+  1 in the default OS images, inside the real-time bar on cores 1 to 7, and CPU0, the service core, in the latency
+  images (`cmake/a733-os.cmake`, `SUNSTONE_LATENCY_NPU`).
 - **Jobs in a busy stream.** No added latency and no added work per job: the gate check runs only on the owner's
   alarm.
 
@@ -89,9 +96,18 @@ external meter can be attached. What the gate can save follows from what it stop
   power-down would;
 - it saves nothing in gaps shorter than 10 ms, and the idle delay is a hysteresis setting, not a measured break-even.
 
+The die temperature does not resolve the saving. In the run above the application held the idle NPU gated, then
+with its clocks on, on, then gated, 3.2 s each, waking every 8 ms in every phase and running one job at each wake in
+the clocks-on phases. The thermal window the OS records gives five sensors every 125 ms. One sensor code is 59 to
+62 m°C (`drivers/thermal/a733_thermal.c`), and one row varies with a standard deviation of about 250 m°C. Over the
+last 2.7 s of each phase the NPU sensor read 114 ± 55 m°C lower in the gated phases, but the two CPU sensors read
+147 and 159 m°C lower as well: the die was still warming, by 0.7 °C over the 12.8 s and at a falling rate, which the
+gated, on, on, gated order does not cancel. Relative to the CPU sensors the NPU sensor read 39 m°C higher in the
+gated phases, inside the noise. No saving is claimed.
+
 A measurement needs a current meter on the DCDC2 output or the board supply, with the control and gating images of
 the benchmark run back to back. Until then the change is justified by the vendor enabling the same suspension by
-default, at a measured latency cost of a few microseconds on the first job after idle.
+default, at a measured cost of 9.75 µs on the first job after idle.
 
 ## Joined sequences, in-flight jobs and the final fence
 
@@ -117,31 +133,49 @@ NPU clocks stopped (shared-SRAM access while gated is unqualified):
 
 - **CLOSE.** `npu_runtime_queue_return` stops the owner, which ungates before it parks; the close then runs as
   today.
-- **Failure return with the queue open.** The NPU stop path ungates in place, under the queue lock, before its first
-  other NPU register access, and the NPU capture at return reads registers only after that. A failed ungate retains
-  the queue and the failure return reports it, as for any retained NPU fault.
+- **Failure return with the queue open.** The OS NPU client fails the ring (`os_npu_queue_sdk_fail`) on a thermal
+  stop, a failed application or a retained fault, and then ungates in place under the queue lock. A failed ungate
+  retains the queue and the failure return reports it, as for any retained NPU fault. The runner's NPU records at
+  the return are copies of image memory and read no NPU register.
 
 ## Construction
 
-1. `apps/os/npu-queue.c`, after the claim: call `npu_runtime_queue_power_start` with `a733_npu_idle_part`, gating
-   enabled, non-strict budget, a priority above the application's on the NPU core, and the GIC query of the NPU
-   interrupt that the benchmark uses.
-2. `drivers/npu/npu_runtime_queue.c`: in `start()`, ungate in place when gated, in place of returning 0; in the
-   completion interrupt, notify the owner once after an ungate; in the owner, arm no alarm while gated.
-3. The NPU stop path: ungate in place before other register access when gated.
+1. `apps/os/npu-queue.c`, after the claim: `npu_runtime_queue_power_start` with `a733_npu_idle_part`, gating
+   enabled, non-strict budget, priority 3 (the OS NPU client's) on the NPU core, and the GIC query of the NPU
+   interrupt (`npu_application_irq_quiet`). No producer waits for the owner, so its priority only decides how soon
+   it gates when a producer at a higher priority keeps the core busy.
+2. `drivers/npu/npu_runtime_queue.c`: `start()` ungates in place when gated (`ungate_here`), and retains the queue
+   if an interrupt is pending after the ungate; the completion interrupt after an ungate notifies the owner once;
+   the owner arms no alarm while gated.
+3. The stop path: `os_npu_queue_sdk_fail` calls `npu_runtime_queue_ungate` after it fails the ring, so a thermal
+   stop or a failing application leaves the clocks running.
+4. The owner registers a deadline slot, so the npu row of `OS_START_ROWS` (`apps/os/os-services.h`) counts four
+   registering tasks, and `checks/deadline-owners.py` attributes the owner, which the ring's open reaches through a
+   function pointer, to that row.
+5. The queue's close records the gates, the ungates and the longest ungate in the NPU registration record that the
+   runner copies after the return (`npu_register` in `apps/os/cpu-return-host.py`).
 
 No new state machine, register list or manifest field: the part descriptor, `npu_idle.c` and the owner are the
 qualified ones.
 
 ## Checks and board qualification
 
-- **Host.** `checks/npu-idle.py` and the native owner check gain cases for an in-place ungate from the doorbell, a
-  publish that races the gate, a joined sequence whose parts must not be split by a gate, and a failure return while
-  gated, each with a mutation that the case must catch (ungate skipped, gate with a job queued, fence completed by an
-  interrupt while gated, stop path without the ungate).
-- **Board.** One run each of a control image (owner with gating disabled) and a gating image of the EL0 ring with a
-  joined sequence, at 852 MHz and 800 mV, with idle gaps of 9 ms (must not gate), 11 ms and 100 ms before groups of
-  cold jobs. Prediction: outputs equal the reference; the 9 ms gaps never gate; every gap of 11 ms or more gates once
-  and ungates once; the first job after a gated gap is 2 to 7 µs slower than the control's and never more than
-  100 µs; busy throughput and per-job latency equal the control's within the benchmark limits; ROM return with the
-  NPU stopped.
+- **Host.** `checks/npu-idle-queue.py` compiles the whole queue driver on the host, with only its system-register
+  reads and barriers replaced, and runs five cases, each also against a source mutation that it must catch:
+  - the first job after a gated gap ungates at its start, completes, and wakes the owner once (mutation: `start()`
+    refuses a gated device);
+  - no gate while a job is in flight, a joined sequence being one job (mutation: the idle test ignores the queue);
+  - an interrupt while gated completes no fence and retains the queue (mutation: the interrupt handler drops the
+    gated test);
+  - the stop path's ungate runs the clocks (mutation: it returns without ungating);
+  - an interrupt pending after the ungate retains the queue before the doorbell (mutation: the quiet check is
+    ignored).
+
+  A publish that races the gate is either case: the producer's doorbell and the owner's gate both run under the
+  local interrupt mask of the NPU core, so the job either starts gated and ungates (first case) or is in flight
+  when the owner looks (second case).
+- **Board.** Run `1796750409898487948-0df9bb0d` (port 3-3, 852 MHz and 800 mV): outputs equal the reference, the
+  queue closed and the board returned to the ROM; 34 gates and 34 ungates (32 gaps of 20 ms and two gated thermal
+  phases), none in the 5 ms gaps; the longest ungate 7 µs. The added latency of 9.75 µs missed the prediction of 2
+  to 7 µs, and the thermal comparison does not resolve a saving ("Power saved"). The image under test counted
+  16 deadline slots; the npu row's fourth slot was added after the run.

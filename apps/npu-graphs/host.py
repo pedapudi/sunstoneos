@@ -57,6 +57,8 @@ def decode(raw, names=None, sizes=None, faults=(), queue=False, sequence=False):
         result['clock'] = clock_of(words[9:16])
         if latency_of(raw):
             result['latency'] = latency_of(raw)
+        if idle_of(raw, start):
+            result['idle'] = idle_of(raw, start)
         result['clock'] = clock_of(words[9:16])
     result['passed'] = (matched == count - len(faults) and completed == matched and closed == 1 and
                         all(g['status'] == ('fault' if g['index'] in faults else 'match') for g in graphs))
@@ -171,6 +173,28 @@ def latency_of(raw):
     ticks = sorted(struct.unpack_from('<%dI' % count, raw, 4 * LATENCY_AT + 4))
     return {'count': count, 'min_us': ticks[0] / 24, 'p50_us': ticks[count // 2] / 24,
             'p99_us': ticks[min(count - 1, int(count * 0.99))] / 24, 'max_us': ticks[-1] / 24}
+
+
+IDLE_MARKER, IDLE_GROUPS, IDLE_JOBS, IDLE_GAPS_US = 0x454c4449, 3, 32, (0, 5000, 20000)
+
+
+def idle_of(raw, start):
+    """The idle clock gate study (NPU_GRAPHS_IDLE): per gap group (0, 5 and 20 ms before each job) the job times in
+    microseconds, and the four thermal phases (clocks gated, on, on, gated) as absolute counter microseconds, the time base
+    of the OS thermal rows, with their job counts; or None."""
+    if struct.unpack_from('<I', raw, 4 * LATENCY_AT + 4)[0] != IDLE_MARKER:
+        return None
+    words = struct.unpack_from('<%dI' % (IDLE_GROUPS * IDLE_JOBS + 9), raw, 4 * LATENCY_AT + 8)
+    groups = []
+    for g, gap in enumerate(IDLE_GAPS_US):
+        us = sorted(t / 24 for t in words[g * IDLE_JOBS:(g + 1) * IDLE_JOBS])
+        groups.append({'gap_us': gap, 'min_us': us[0], 'p50_us': us[IDLE_JOBS // 2], 'max_us': us[-1],
+                       'mean_us': sum(us) / IDLE_JOBS})
+    bounds = [start // 24 + b for b in words[IDLE_GROUPS * IDLE_JOBS:IDLE_GROUPS * IDLE_JOBS + 5]]
+    jobs = words[IDLE_GROUPS * IDLE_JOBS + 5:]
+    phases = [{'clocks': ('gated', 'on', 'on', 'gated')[p], 'begin_us': bounds[p], 'end_us': bounds[p + 1], 'jobs': jobs[p]}
+              for p in range(4)]
+    return {'groups': groups, 'gated_minus_ungated_p50_us': groups[2]['p50_us'] - groups[1]['p50_us'], 'phases': phases}
 
 
 def queue_expectation(depths, jobs, link=True, latency=0, engine_tolerance=None, joined=0):
