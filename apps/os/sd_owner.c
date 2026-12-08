@@ -24,6 +24,7 @@
 #include "fat32_rw.h"
 #include "sunstone_deadline.h"
 #include "sunstone_storage.h"
+#include "a733_storage_bounds.h"
 #include <stdatomic.h>
 #include <string.h>
 
@@ -361,6 +362,24 @@ static void main_wait(uint64_t limit, int (*done)(void))
         if (os_application_wait_unless(limit, done) == SUNSTONE_DEADLINE_ERROR) return;
     }
 }
+/* Set when the loader has released the card (os_large_device_close): it posts no request after that. */
+static atomic_int loader_done;
+/* How long the main task may wait for request r, from its post to its finish (apps/os/sd_hw.h derives each term): the
+ * bound of r's kind, a term per unit of r->count for the enable, whose count is the backup sectors it re-reads, and one
+ * loader request served ahead while the image's loader may still read the card. */
+static uint64_t request_bound_us(const struct request *r)
+{
+    static const struct { uint64_t fixed_us, per_unit_us; } bound[] = {
+        [K_READ] = {OS_SD_BOUND_READ_US, 0},          [K_ASYNC_READ] = {OS_SD_BOUND_READ_US, 0},
+        [K_WRITE] = {OS_SD_BOUND_WRITE_US, 0},        [K_CLASSIFIED_WRITE] = {OS_SD_BOUND_WRITE_US, 0},
+        [K_ENABLE] = {OS_SD_BOUND_STEP_US, OS_SD_BOUND_BACKUP_SECTOR_US},
+        [K_UNIT] = {OS_SD_BOUND_UNIT_US, 0},          [K_REGION] = {OS_SD_BOUND_STEP_US, 0},
+        [K_TRANSACTION] = {OS_SD_BOUND_STEP_US, 0},   [K_CLOSE] = {OS_SD_BOUND_CLOSE_US, 0},
+    };
+    uint64_t us = bound[r->kind].fixed_us + (uint64_t)r->count * bound[r->kind].per_unit_us;
+    if (os_large_reads_card() && !atomic_load(&loader_done)) us += OS_SD_BOUND_READ_US;
+    return us;
+}
 static _Atomic(struct request *) main_request;      /* the main task's request while it waits for it (post) */
 static int main_request_done(void)
 {
@@ -382,12 +401,12 @@ static int post(_Atomic(struct request *) *slot, struct request *r, int wait)
     if(!posted)return 0;                    /* one request per mailbox */
     xTaskNotifyGive(owner);
     if (!wait) return 1;
-    /* The main task first waits in its OS wait, up to OS_SD_PIECE_BOUND_US (sd_hw.h). The owner holds the request on this
-     * stack until it finishes, so past the bound the main task waits on as any caller does, and the supervisor stops the
-     * watchdog's renewal one progress window later. */
+    /* The main task first waits in its OS wait, up to its request's bound. The owner holds the request on this stack until
+     * it finishes, so past the bound the main task waits on as any caller does, and the supervisor stops the watchdog's
+     * renewal one progress window later. */
     if (xTaskGetCurrentTaskHandle() == os_application_main_task()) {
         atomic_store(&main_request, r);
-        main_wait(bound_from_now(OS_SD_PIECE_BOUND_US), main_request_done);
+        main_wait(bound_from_now(request_bound_us(r)), main_request_done);
         atomic_store(&main_request, NULL);
     }
     while (!atomic_load_explicit(&r->done, memory_order_acquire)) ulTaskNotifyTakeIndexed(WAIT_INDEX, pdTRUE, portMAX_DELAY);
@@ -409,6 +428,8 @@ int os_sd_start(void)
 
 /* The owner task: for the QEMU check that it holds no application tag. */
 TaskHandle_t os_sd_owner_task(void) { return owner; }
+/* The cores on which the owner has served requests, one bit each. */
+uint32_t os_sd_owner_cores_served(void) { return atomic_load(&owner_core_mask); }
 
 static int open_published(void) { return atomic_load(&ready) != 0; }
 /* Wait for the open's result, up to OS_SD_OPEN_BOUND_US (sd_hw.h); an open that has not finished by then answers 0. The
@@ -473,8 +494,8 @@ const struct os_large_device *os_large_device(void)
                                      hw->device->partition_first, hw->device->partition_sectors, hw->device->buffers};
     return &proxy;
 }
-/* The card stays open for the writer; the loader's release changes nothing. */
-void os_large_device_close(void) {}
+/* The card stays open for the writer; the loader's release only ends the term a loader read adds to a request's bound. */
+void os_large_device_close(void) { atomic_store(&loader_done, 1); }
 
 /* --- the writer's view -------------------------------------------------------------------------------------------- */
 /* Each request is built on its caller's stack and held there until the owner finishes it (post waits), so a task whose
@@ -516,7 +537,8 @@ static int writer_classified(void *c, uint64_t sector, uint32_t count, const uin
 static int writes_enable(const uint8_t *blob, size_t bytes)
 {
     if (!start()) return 0;
-    struct request enable = {.kind = K_ENABLE, .source = blob, .bytes = bytes};
+    const uint64_t backups = a733_storage_bounds_backup_sectors(blob, bytes);       /* the enable's count: its re-reads */
+    struct request enable = {.kind = K_ENABLE, .count = backups > UINT32_MAX ? UINT32_MAX : (uint32_t)backups, .source = blob, .bytes = bytes};
     if (!post(&writer_slot, &enable, 1)) return 0;
     struct request unit = {.kind = K_UNIT};
     if (!post(&writer_slot, &unit, 1)) return 0;

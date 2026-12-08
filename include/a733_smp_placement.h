@@ -8,14 +8,24 @@
  * once. No task created without an affinity runs on an A76 core.
  * An A76 application's main task and first worker use the A76 pair; the
  * manifest's cluster chooses it at run time (apps/os/application.c). Core 0
- * is the service core: shared peripheral interrupts, the PMIC task and every
- * OS service task created without an affinity run there
- * (include/os_space.h, os_space_default_affinity). An application's task
+ * is the service core: shared peripheral interrupts and the PMIC task run
+ * there, and every OS service task created without an affinity runs on the
+ * service mask below (include/os_space.h, os_space_default_affinity). An application's task
  * created without an affinity may run on any A55 core. */
 #define A733_SMP_A55_MASK 0x3Fu
 #define A733_SMP_SERVICE_CORE 0u
 #define A733_SMP_APPLICATION_CORE 6u
 #define A733_SMP_APPLICATION_WORKER_CORE 7u
+/* The cores on which an OS service task created without an affinity may run (docs/designs/service-placement.md).
+ * The default is the service core alone; a build sets another mask with the CMake variable SUNSTONE_SERVICE_MASK
+ * (cmake/service-mask.cmake). The mask always holds the service core, which takes the tick, the supervisor and the
+ * interrupts of every movable service, and never an A76 core. */
+#ifndef A733_SMP_SERVICE_MASK
+#define A733_SMP_SERVICE_MASK (1u << A733_SMP_SERVICE_CORE)
+#endif
+#if !((A733_SMP_SERVICE_MASK >> A733_SMP_SERVICE_CORE) & 1u) || (A733_SMP_SERVICE_MASK & ~A733_SMP_A55_MASK)
+#error "the service mask must hold the service core and only A55 cores"
+#endif
 #ifdef configNUMBER_OF_CORES
 #if (A733_SMP_A55_MASK >> configNUMBER_OF_CORES) || (A733_SMP_APPLICATION_CORE >= configNUMBER_OF_CORES) || \
     (A733_SMP_APPLICATION_WORKER_CORE >= configNUMBER_OF_CORES) || !((A733_SMP_A55_MASK >> A733_SMP_SERVICE_CORE) & 1u)

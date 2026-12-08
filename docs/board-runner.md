@@ -366,6 +366,10 @@ launch 10.7 s, DRAM 3.0 s and a total of 27.2 s with four gates running, against
   releases it while the board runs the application, and takes it again for the restore. A gate (`gate_slots.wait_for_board`) asks for the
   lock without waiting before it starts each step and waits while a runner holds it; the steps already running continue. The kernel frees the
   lock when a runner dies, and a runner that hangs holds a gate for no longer than the 60 s deadline it wrote into the lock file.
+  The runner finds the lock under its module's `CACHE`, so a check that runs the runner's code with a modeled board would take the real
+  lock and hold every gate. Every check that loads `tools/board.py` therefore assigns that module's `CACHE` to a directory inside its own
+  output, which also keeps the run evidence, queue trash and pre-flight scratch out of `~/.cache/sunstoneos`; `checks/gate-slots.py` fails a
+  check that loads the runner without that assignment.
 - **Gates stay off CPU 23.** The xhci interrupt of the board's USB port is handled almost entirely on CPU 23 (1.19 million of its interrupts
   there, `/proc/interrupts`), and the runner's FEL transfers wait on it. The gate and everything it starts run with CPU 23 removed from their
   affinity (`reserved_cpus` in `tools/gate-slots.json`). A nice +10 process does not delay a normal-priority thread's wake-up (99th percentile

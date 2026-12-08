@@ -131,6 +131,19 @@ static void unfilled(unsigned index)
     os_large_finish(index, SS_LARGE_READY, 0);
 }
 
+/* The task exists when a region is not the heap (os_large_start). A region with no source needs no card: when every region
+ * is like that the device is never opened. */
+int os_large_reads_card(void)
+{
+    int task = 0, card = 0;
+    for (unsigned i = 0; i < os_large_count(); ++i) {
+        const unsigned flags = os_large_record(i)->flags;
+        task |= !(flags & SS_LARGE_HEAP);
+        card |= !(flags & SS_LARGE_UNFILLED);
+    }
+    return task && card;
+}
+
 static void loader(void *unused)
 {
     (void)unused;
@@ -138,9 +151,7 @@ static void loader(void *unused)
     uint64_t isar0;
     __asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
     (void)storage_digest_use_extensions(((isar0 >> 12) & 15u) != 0);
-    /* A region with no source needs no card: when every region is like that the device is never opened. */
-    unsigned needing = 0;
-    for (unsigned i = 0; i < os_large_count(); ++i) if (!(os_large_record(i)->flags & SS_LARGE_UNFILLED)) ++needing;
+    const int needing = os_large_reads_card();
     const struct os_large_device *d = needing ? os_large_device() : 0;
     int mounted = 0;
     if (d) {
@@ -174,7 +185,7 @@ int os_large_start(void)
     for (unsigned i = 0; i < os_large_count(); ++i) loadable += !(os_large_record(i)->flags & SS_LARGE_HEAP);
     if (!loadable) return 1;                                              /* a heap alone needs no card */
     return xTaskCreateStaticAffinitySet(loader, "large-load", sizeof task_stack / sizeof task_stack[0], NULL, PRIORITY,
-                                        task_stack, &task_state, (UBaseType_t)1 << 0) != NULL;
+                                        task_stack, &task_state, A733_SMP_SERVICE_MASK) != NULL;
 }
 
 __attribute__((weak)) const struct os_large_device *os_large_device(void) { return 0; }

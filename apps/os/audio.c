@@ -482,7 +482,7 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
     audio->stream.stream=(struct a733_i2s_stream_profile){audio->stream.stream.format,
         a733_i2s_platform_stream_operations(),&audio->binding,A733_I2S_RECEIVE,10000,c->cyclic,A733_I2S_ROUTE_I2S0};
     audio->config=(struct a733_dma_pool_config){&audio->dma,&providers.shared.counter,&providers.shared.clocks,
-        &providers.shared.locks,240000,4096,5,1,dma_fatal,audio};
+        &providers.shared.locks,240000,4096,5,A733_SMP_SERVICE_MASK,dma_fatal,audio};
     /* The admitted lifetime chose the handoff's established facts (OS_AUDIO_DMA_ESTABLISHED); the pool takes the same. */
     if(!(os_lifetime()==A733_LIFETIME_RESIDENT?
          a733_dma_pool_session_stream_init(&audio->pool,&audio->config,&audio->stream,PERIODS,c->period_bytes):

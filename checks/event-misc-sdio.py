@@ -147,8 +147,23 @@ def main():
         exe=host_rtos.build(a.output/'build',units,'transport',shim=False,includes=[ROOT/'checks'])
         r=subprocess.run([str(exe)],text=True,capture_output=True,env=environment(),timeout=30)
         (a.output/'transport.log').write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
-        (a.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'protocol_event_planning':True},indent=2)+'\n')
-        print('PASS AIC function interrupt and precise credit planning');return
+        # The defect: acknowledging the SDIO latch after an empty status read instead of before it.
+        source=(ROOT/'drivers/net/aic8800_sdio_transport.c').read_text()
+        early='        if(t->card->host->events&&!sunxi_sdio_ack_irq(t->card->host))return 0;\n'
+        wait='if(t->card->host->events)t->irq_wait=!t->card->host->sdio_pending;'
+        assert source.count(early)==1 and source.count(wait)==1
+        mutant=a.output/'transport-late-ack.c'
+        mutant.write_text(source.replace(early,'').replace(wait,'if(t->card->host->events){'
+            'if(!sunxi_sdio_ack_irq(t->card->host)){fail(t,AIC8800_TRANSPORT_HOST_ERROR);break;}'
+            't->irq_wait=!t->card->host->sdio_pending;}'))
+        altered=[str(mutant) if n=='drivers/net/aic8800_sdio_transport.c' else n for n in units]
+        exe=host_rtos.build(a.output/'mutant',altered,'transport-late-ack',shim=False,includes=[ROOT/'checks'])
+        r=subprocess.run([str(exe)],text=True,capture_output=True,env=environment(),timeout=30)
+        (a.output/'mutant.log').write_text(r.stdout+r.stderr)
+        assert r.returncode and 'sunxi_sdio_event_prepare' in r.stderr,'late acknowledgement accepted'
+        (a.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'protocol_event_planning':True,
+            'late_ack_mutation_rejected':True},indent=2)+'\n')
+        print('PASS AIC function interrupt, latch kept across an empty read, and precise credit planning');return
     spec=importlib.util.spec_from_file_location('events',ROOT/'checks/event-misc-application.py')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     platform=(ROOT/'drivers/net/a733_radio_platform.c').read_text()

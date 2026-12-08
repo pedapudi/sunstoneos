@@ -18,6 +18,8 @@ def main():
     sys.path.insert(0, str(args.tool_tree/'tools'))
     import board
     import board_images as images
+    # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
+    board.CACHE = args.out.resolve()/'board-cache'; board.CACHE.mkdir()
     good = {0x070101ac: 1, 0x020025c0: 1 << 6, 0x020025e0: 1 << 18,
             0x07064000: 8, 0x07064008: 8}
     variants = [('off', {0x07064000:0, 0x07064008:0}), ('on', {}),

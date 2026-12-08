@@ -2,6 +2,46 @@
  * is exercised by event-misc-sdio.c with the real scheduler. */
 #define AIC8800_TRANSPORT_FIXTURE_MAIN transport_reference_main
 #include "aic8800-sdio-transport.c"
+/* The card raises its interrupt just after an empty status read. The model
+ * sets the controller's SDIO latch once and leaves the card's line low, so a
+ * latch cleared by software is not set again (edge latching; the manual does
+ * not say which, and this is the reading under which a lost wake is possible). */
+static int raise_after_empty, empty_read_issued, raised;
+static int raise_write(void *context, uint32_t offset, uint32_t value)
+{
+    if (offset == 0x18 && !(value & (1u << 21)) && (value & 63) == 52) {
+        uint32_t arg = m.regs[0x1c / 4];
+        if (raise_after_empty && !raised && !(arg >> 31) && ((arg >> 28) & 7) == 1 &&
+            ((arg >> 9) & 0x1ffff) == 4 && !m.card[1][4]) empty_read_issued = 1;
+    }
+    return transport_write(context, offset, value);
+}
+static int raise_now(void *context, uint64_t *out)
+{
+    /* The first clock read after the host returns the empty result: the
+     * command is over and the transport has not yet acted on the value. */
+    if (empty_read_issued && !raised && host.state == SUNXI_SDIO_READY) {
+        raised = 1; m.card[1][4] = 1; m.regs[0x38 / 4] |= 1u << 16;
+    }
+    return now_cb(context, out);
+}
+/* The owner sleeps only on an empty latch. A latch that is set when it arms
+ * (sunxi_sdio_event_prepare reads RINT after writing IMASK) wakes it. */
+static void interrupt_after_empty_read(void)
+{
+    begin(AIC8800_PAD_KEEP);setup();host.events=1;m.allow_irq_ack=1;drop_setup_confirmation=1;
+    host.config.ops.write32=raise_write;host.config.ops.now=raise_now;
+    raise_after_empty=1;empty_read_issued=raised=0;identity(2000);
+    for(unsigned i=0;i<1000&&transport.state==AIC8800_TRANSPORT_IDENTITY;++i){
+        if(transport.irq_wait&&!transport.pending&&!aic8800_transport_event_work(&transport,m.now)){
+            uint64_t until;
+            assert(raised&&sunxi_sdio_event_prepare(&host,&until)==1&&host.sdio_pending);
+        }
+        step();
+    }
+    assert(raised&&transport.state==AIC8800_TRANSPORT_COMPLETE);
+    raise_after_empty=0;
+}
 int main(void)
 {
     begin(AIC8800_PAD_KEEP);setup();
@@ -29,5 +69,6 @@ int main(void)
     commands=m.command_count;while(m.now+1<due)step();assert(m.command_count==commands);
     step();assert(m.now==due&&m.command_count==commands); /* admission, no premature command */
     step();assert(m.command_count==commands+1);
-    puts("PASS AIC empty receive waits for function IRQ; credit retries keep exact declared cadence");
+    interrupt_after_empty_read();
+    puts("PASS AIC empty receive waits for function IRQ; credit retries keep exact declared cadence; a card interrupt after an empty read stays latched");
 }
