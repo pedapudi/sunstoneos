@@ -870,6 +870,24 @@ reset); the OS terms come from the FEL-launched stop-on-finish runs of
 - No return by the 135 s deadline: the runner quarantines the instance and
   pauses the port. Stop all card work on 3-3 and ask for a replug.
 
+**Result, 2026-12-08 (`1796772109231632304-78184094`).** The writes
+(`c850c0f3`, `629c68a2`, `b3806199`) were confirmed by a 17-part capture.
+Stage 2 entered the resident OS from slot A, the OS ran, and the gate's
+`0xb1` expiry returned the board 25.331 s after the reset request (GP2
+`0x0c0240b1`). The OS did not complete: LAST `0x01115fff` is its EL3 stop
+with status 5 and detail `0xfff` (admission closed before the renewal),
+8.39 s into the epoch. FAULT `0xfa1c0000` (level `0xc`) is the thermal
+owner's loss of liveness recorded after an application failure; the
+application's own record was in DRAM and is lost.
+
+**Cause, from the host; not confirmed on the board.** The session's run
+description names a 25-byte input at `0x44000000` with its SHA-256. The FEL
+runs upload it; the slot holds only the runtime and the session, so in the
+card boot the bytes at `0x44000000` are what DRAM held. `apps/os/application.c`
+hashes each input before the application starts and fails with `0x753` when
+the digest differs. The slot plan needs the input as an asset
+(`--asset input-0.bin@0x44000000`), as `checks/card-boot.py` builds it.
+
 ### Stage 4: autonomous power-on
 
 The runner cannot remove power, so the power-on boot is recorded when it
