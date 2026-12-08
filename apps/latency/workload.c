@@ -2,6 +2,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "workload.h"
+#include "a733_smp_placement.h"
 #include <stdatomic.h>
 #include <stdbool.h>
 #ifdef SUNSTONE_LATENCY_MODEL
@@ -244,7 +245,10 @@ void ss_latency_current_set(unsigned core, void *task, int idle)
 static bool admitted(unsigned c, unsigned p)
 {
     void *running = atomic_load_explicit(&wake[c].running, memory_order_acquire);
-    /* A core outside the streaming mask stays idle in the busy phase. */
+    /* CPU0, the service core, runs OS services and device owners in the busy phase, so its sample counts whatever task
+     * its release finds there; the wake task, at the top priority, preempts it. */
+    if (p == BUSY && c == A733_SMP_SERVICE_CORE) return true;
+    /* Any other core outside the streaming mask stays idle in the busy phase. */
     if (p == IDLE || !LATENCY_STREAMS(c)) return atomic_load_explicit(&wake[c].running_idle, memory_order_relaxed);
     return running == load_task[c];
 }

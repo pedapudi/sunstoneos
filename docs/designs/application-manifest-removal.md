@@ -314,10 +314,10 @@ removed; the other board images keep the macro as their fixed lifetime.
   image's manifest), so before this stage lands the board run
   uses the derived 60 s and shows that the image takes its lifetime from the
   session; the QEMU case `no-manifest-session-lifetime` runs the same image with
-  a 97 s session. The run with a second lifetime follows the landing, and so
-  does the first board run of the runner's two-step thermal copy: the image
-  without a manifest records no thermal window, and an image that records one
-  (a recognition with `ss_activity_begin`) needs the landed runner.
+  a 97 s session. After the landing, `apps/no-manifest` records a thermal
+  window around its deadlines and returned on the board from a 60 s and a 97 s
+  session, with complete windows from tables of 602 and 972 rows that the
+  runner copied from the ledger.
 - **Checks:** `checks/session-lifetime.py`, `checks/os-lifetime-admission.py`,
   `checks/board-lifetime-admission.py`, `checks/stage2-session.py`,
   `checks/card-boot.py`, `checks/qemu-os-boot.py`,
