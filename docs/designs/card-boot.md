@@ -880,13 +880,48 @@ with status 5 and detail `0xfff` (admission closed before the renewal),
 owner's loss of liveness recorded after an application failure; the
 application's own record was in DRAM and is lost.
 
-**Cause, from the host; not confirmed on the board.** The session's run
-description names a 25-byte input at `0x44000000` with its SHA-256. The FEL
-runs upload it; the slot holds only the runtime and the session, so in the
-card boot the bytes at `0x44000000` are what DRAM held. `apps/os/application.c`
-hashes each input before the application starts and fails with `0x753` when
-the digest differs. The slot plan needs the input as an asset
-(`--asset input-0.bin@0x44000000`), as `checks/card-boot.py` builds it.
+**Cause: the input was not in the slot; reproduced on the host.** The
+session's run description names a 25-byte input at `0x44000000` with its
+SHA-256 (`369b1ccb`). The FEL runs upload it; slot A held only the runtime
+and the session, so in the card boot the bytes at `0x44000000` were what DRAM
+held. `apps/os/application.c` hashes each input before the application starts
+and fails with `0x753` when the digest differs.
+
+The QEMU board of `checks/qemu-os-boot.py` ran the same OS and application
+sources (resident lifetime, stop on finish) with that input record twice. The
+RTC words follow from the printed failures: LAST from the EL3 stop, and FAULT
+by running the `.Lfail_record` block of the stage 3 image's
+`apps/os/vectors.patch` in Unicorn on the failure sequence.
+
+| Run | Application | Failures | LAST | FAULT |
+|---|---|---|---|---|
+| input placed | finished, Adler-32 `55091c7d` | none | none | none |
+| input absent | failed | `0x753` on core 1, then the supervisor's `board_fail` on core 0 | `0x01115fff` | `0xfa1c0000` |
+
+Both words equal the board's. The device record differs: the board recorded
+the thermal owner's loss of liveness (ESR `0x2156`), QEMU the supervisor's
+(ESR `0x80001054`). Both follow from the closed admission, and only the first
+to reach the vector is kept, so which one wins depends on the phase of their
+20 ms and 25 ms periods. The script and logs are in
+`~/.cache/sunstoneos/build/card-boot-4-1208/qemu-input-stage3/`.
+
+**The application's word now survives the reset.** At level `0xc`, FAULT
+keeps the application's core in bits 22:20 and its site's low half
+(group 4 << 12 | detail) in bits 15:0, in place of SPSR.M and the low byte
+(`include/sunstone_crumb.h`). For the stage 3 failure it would have read
+`0xfa1c4753`, and `tools/a733-crumbs.py` decodes it as "application failure
+0x753 on core 1, then a device failure". `checks/crumb-second-record.py` runs
+the block on the stage 3 words.
+
+**The rerun.** The plan adds the input as an asset
+(`--asset input-0.bin@0x44000000`) and uses an image with the new FAULT word
+(`77ce7a9c`, runtime `dd29f0a5`). The planner writes the standby slot, which
+is B now that slot A generation 3 is selected; slot A stays as the fallback.
+Slot B generation 4 holds the runtime at 90112, the session at 98320 and the
+input at 98328, so the payload write covers 90112..98328 and the header
+16384. The s3conf capture covers 16384 and 90112..98322; a one-part
+read-only capture of 0, 16384 and 98323..98328 must confirm the other six
+sectors before the payload draft is final. TOC1 does not change.
 
 ### Stage 4: autonomous power-on
 

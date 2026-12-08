@@ -527,7 +527,10 @@ def decode(words, epoch, elf=None):
     if fault >> 24 == defines['FAULT_MAGIC'] and (fault >> 16) & 15 in (FAIL_LEVEL, FAIL_LEVEL_SECOND):
         result['board_failure'] = board_failure(words, defines, elf)
         if (fault >> 16) & 15 == FAIL_LEVEL_SECOND:
+            # FAULT bits 15:0 hold the application's site, not SPSR.M (include/sunstone_crumb.h): the device's level is not recorded.
             result['board_failure']['after_application_failure'] = True
+            result['board_failure']['exception_level'] = 'not recorded'
+            result['board_failure']['application_detail'] = fault & 0xfff
     elif fault >> 24 == defines['FAULT_MAGIC']:
         level = (fault >> 16) & 15
         result['fault'] = {'core': (fault >> 20) & 15, 'level': level, 'vector_slot': (fault >> 8) & 255,
@@ -556,8 +559,12 @@ def decode(words, epoch, elf=None):
                      (r['owner'], r['cluster'], r['driver_state']))
     if 'board_failure' in result:
         f = result['board_failure']
-        text = (f"{'device failure after an application failure' if f.get('after_application_failure') else 'first board failure'} on core {f['core']} at {f['exception_level']}: {f['group']} "
-                f"{f['site_kind']} {f['site']:#x}, value {f['value']}, caller {f['caller']}")
+        if f.get('after_application_failure'):
+            text = (f"application failure {f['application_detail']:#x} on core {f['core']}, then a device failure: {f['group']} "
+                    f"{f['site_kind']} {f['site']:#x}, value {f['value']}, caller {f['caller']}")
+        else:
+            text = (f"first board failure on core {f['core']} at {f['exception_level']}: {f['group']} "
+                    f"{f['site_kind']} {f['site']:#x}, value {f['value']}, caller {f['caller']}")
         if f.get('caller_source'):
             text += f" ({f['caller_source']})"
         if f['group'] == 'ce':

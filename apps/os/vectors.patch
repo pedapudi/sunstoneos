@@ -79,7 +79,7 @@
      // Use this core's reserved Secure Device stack regardless of the fault's SP.
      adrp x3, a733_cpu_entry_stacks
      add x3, x3, :lo12:a733_cpu_entry_stacks
-@@ -514,14 +574,128 @@
+@@ -514,14 +574,131 @@
      stp x0, x1, [sp, #-16]!
      mrs x0, esr_el1
      and x0, x0, #0xffff
@@ -156,8 +156,9 @@
 +    eret
 +.Lfail_second:
 +    // A device failure after an application failure (the failure return of an application whose NPU, GPU or other device then fails):
-+    // the first record names the application, so this later one, the device's, replaces the words and FAULT's level becomes 0xc
-+    // (SUNSTONE_CRUMB_FAIL_LEVEL_SECOND). Anything else keeps the first record. x3 = RTC base, w4 = FAULT, x0 = site, x1 = value, x2 = caller.
++    // this later record, the device's, replaces the words and FAULT's level becomes 0xc (SUNSTONE_CRUMB_FAIL_LEVEL_SECOND). FAULT's
++    // bits 15:0 then keep the application's site (group 4 << 12 | detail), so the reset preserves both failures. Anything else keeps
++    // the first record. x3 = RTC base, w4 = FAULT, x0 = site, x1 = value, x2 = caller.
 +    ubfx w5, w4, #16, #4
 +    cmp w5, #0xb
 +    b.ne 1b
@@ -168,11 +169,13 @@
 +    ubfx w5, w0, #12, #4
 +    cmp w5, #4
 +    b.eq 1b                   // and this one is not
++    ldr w5, [x3, #0x114]      // the application's site
++    and w4, w4, #0xfff00000   // magic and the application's core
++    orr w4, w4, #0xc0000
++    bfxil w4, w5, #0, #16
 +    str w0, [x3, #0x114]
 +    str w2, [x3, #0x118]
 +    str w1, [x3, #0x11c]
-+    bic w4, w4, #0xf0000
-+    orr w4, w4, #0xc0000
 +    dsb sy
 +    str w4, [x3, #0x110]
 +    dsb sy

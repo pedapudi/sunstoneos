@@ -94,10 +94,12 @@ static const char *const groups[] = {"NONE", "BOARD", "THERMAL", "CPU_RETURN", "
 void qemu_os_crumb(uint64_t stage, uint64_t value) { (void)stage; (void)value; }
 void qemu_os_crumb_fail(uint64_t site, uint64_t value, uint64_t caller)
 {
-    if (atomic_exchange(&failed, 1)) return;
+    /* A later failure is printed too, as LATER-FAILURE: on the A733 the EL1 vector lets a device failure that follows an
+     * application failure replace the RTC words (apps/os/vectors.patch, .Lfail_second), so the host needs the sequence. */
+    const int later = (int)atomic_exchange(&failed, 1);
     struct line l = {.used = 0};
     const unsigned group = (unsigned)(site >> 12) & 0xf;
-    put(&l, "FAILURE-RECORD group="); put(&l, group < sizeof(groups) / sizeof(*groups) ? groups[group] : "UNKNOWN");
+    put(&l, later ? "LATER-FAILURE group=" : "FAILURE-RECORD group="); put(&l, group < sizeof(groups) / sizeof(*groups) ? groups[group] : "UNKNOWN");
     put(&l, " detail="); put_hex(&l, site & 0xfff);
     put(&l, " site="); put_hex(&l, site & 0xffffffffu);
     put(&l, " value="); put_hex(&l, value & 0xffffffffu);
@@ -105,6 +107,7 @@ void qemu_os_crumb_fail(uint64_t site, uint64_t value, uint64_t caller)
     put(&l, " core="); put_dec(&l, core_id());
     put(&l, " t_us="); put_dec(&l, now_us());
     flush(&l);
+    if (later) return;
     /* The board goes on until its watchdog resets it; the monitor ends the run
      * after a short interval, which lets a supervising task add its stop detail. */
     atomic_store(&failed_at, now_us() + 1);
