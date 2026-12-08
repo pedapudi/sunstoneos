@@ -423,8 +423,11 @@ path's bandwidth-delay product, and the stack acknowledges every second segment 
   air time: DIFS 28 µs, a mean backoff of 7.5 slots (67.5 µs), 258 µs of frame with its signal extension, SIFS and the
   ACK frame. The station's own TCP ACK, one per two segments, takes another 181.5 µs. That is 488 µs a segment, 23.9
   Mbit/s of TCP payload.
-- **Window.** 23.9 Mbit/s over the 19 ms round trip of the first run's connect is 56,815 bytes, so the window is 40
-  segments (58,400 bytes). The window stays below 64 KiB, so no window scaling is needed.
+- **Window.** The first window was 23.9 Mbit/s over the 19 ms round trip of the first run's connect, 40 segments. It is
+  now sized for the 99th-percentile path rather than the one path measured: the slowest link's rate, the SD bus at
+  100 Mbit/s (four lines at 25 MHz), times a 134 ms round trip, the 99th percentile of 9.03 billion RTTs measured from an
+  ISP's core to the internet (Sundberg et al., ACM IMC 2024). That is 1,148 segments, 1,676,080 bytes, with window
+  scaling ([radio-network.md](../radio-network.md)).
 - **Body size.** 4 MiB takes about 1.4 s at 23.9 Mbit/s, so the sender's ramp to the full window, two or three round
   trips, is under 5% of the body time. At the first run's 1 Mbit/s it takes 34 s, inside the startup deadline.
 

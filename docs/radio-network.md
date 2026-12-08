@@ -23,12 +23,16 @@ release history with that archive before building.
 
 The private configuration enables software IP, UDP, and TCP checksums.
 It sets a 1500-byte MTU, a 1460-byte TCP MSS, a send stream of four MSS units and a
-receive stream of 80. The stack advertises half of the receive stream as the window, 40
-segments or 58,400 bytes. That is the path's bandwidth-delay product: a 54 Mbit/s legacy
-link carries about 24 Mbit/s of TCP payload, and the round trip to a public host was 19 ms.
-The network heap holds a full receive stream for each of the four sockets, 705,984 bytes in
-all. Each received frame holds a network buffer until the IP task has copied it, so there
-are 52 buffers: one window, eight ARP holds and the DHCP socket's four queued datagrams.
+receive stream of 2,296. The stack advertises half of the receive stream as the window,
+1,148 segments or 1,676,080 bytes, with window scaling. That is the bandwidth-delay product
+of the path's slowest link and its 99th-percentile round trip. The slowest link is the SD
+bus to the radio, four lines at 25 MHz, 100 Mbit/s; the radio's own top rate on 2.4 GHz is
+286.8 Mbit/s. The round trip is 134 ms, the 99th percentile of 9.03 billion RTTs measured
+from an ISP's core to the internet (Sundberg et al., ACM IMC 2024). A slower last mile or a
+longer path gets the same window and runs at window over round trip.
+Each received frame holds a network buffer until the IP task has copied it, so there are
+1,160 buffers (1.8 MB): one window, eight ARP holds and the DHCP socket's four queued
+datagrams. The out-of-order segment descriptors cover one window.
 IPv6 and service discovery remain required follow-on work.
 The application API supports UDP open, TCP open, connect, send, receive, close,
 address status, DNS resolution, listen, accept, and cancellation.
@@ -50,7 +54,7 @@ the reply stores the next hop's address
 `patches/freertos-tcp-arp-hold.patch`). It holds at most one datagram per
 next hop, and a later datagram to the same unresolved next hop is dropped as
 before. An unresolved next hop occupies an ARP cache row, so at most eight
-datagrams wait, out of 52 network buffers. The stack frees a held datagram when
+datagrams wait, out of 1,160 network buffers. The stack frees a held datagram when
 its next hop's row is wiped. That happens after five unanswered ARP requests,
 one per 10 s ARP timer period, or when the cache is cleared. The stack's ARP
 reply and timer events send or free a held datagram; nothing polls.
@@ -77,13 +81,24 @@ stack pointers. Task identity restricts access to each client's sockets.
 Public request and result spans must exclude the service, radio objects, and
 borrowed immutable firmware blobs; admission checks those ranges.
 
+The stack's window-sized storage is not part of the image. Each socket's receive
+and send streams, the segment table, the network buffers with their descriptors and
+the IP task's event queue come from `sunstone_net_memory`
+(`network/include/FreeRTOSIPConfig.h`). In the OS image that is the unified ledger
+(`apps/os/radio.c`): the buffers, descriptors and queue are taken when the radio owner
+starts the stack, a stream when its socket first needs it, and a closed socket's
+streams go back. An image that never starts the network takes none of it. The
+network models have no ledger and take the same storage from a 16 MiB heap
+(`cmake/radio-network.cmake`); images outside the OS take it from their 256 KiB heap,
+which cannot hold the buffers, so their stack does not start.
+
 The image reserves a 256 KiB heap for the pinned FreeRTOS `heap_4` allocator.
-The heap supplies socket objects, event groups, TCP streams, stack tasks, and
-stack queues. Definite allocation refusal leaves the allocator usable.
+The heap supplies socket objects, event groups, stack tasks, and stack queues.
+Definite allocation refusal leaves the allocator usable.
 The IP task and its interface remain allocated for the image lifetime.
 The service does not reset or replace a live stack instance.
 
-The Ethernet pool contains 24 fixed 1536-byte slots. The adapter copies each
+The Ethernet pool contains one 1536-byte slot for each network buffer. The adapter copies each
 outgoing frame into an eight-entry queue before releasing the stack's frame
 when requested. A full queue refuses the frame and releases that descriptor.
 The worker owns one additional current frame until its SDIO result is known.

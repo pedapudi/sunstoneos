@@ -1,0 +1,23 @@
+--- a/source/FreeRTOS_IP.c
++++ b/source/FreeRTOS_IP.c
+@@ -982,11 +982,15 @@
+     #if ( configSUPPORT_STATIC_ALLOCATION == 1 )
+     {
+         static StaticQueue_t xNetworkEventStaticQueue;
+-        static uint8_t ucNetworkEventQueueStorageArea[ ipconfigEVENT_QUEUE_LENGTH * sizeof( IPStackEvent_t ) ];
+-        xNetworkEventQueue = xQueueCreateStatic( ipconfigEVENT_QUEUE_LENGTH,
+-                                                 sizeof( IPStackEvent_t ),
+-                                                 ucNetworkEventQueueStorageArea,
+-                                                 &xNetworkEventStaticQueue );
++        uint8_t * ucNetworkEventQueueStorageArea = pvPortMallocLarge( ipconfigEVENT_QUEUE_LENGTH * sizeof( IPStackEvent_t ) );
++
++        if( ucNetworkEventQueueStorageArea != NULL )
++        {
++            xNetworkEventQueue = xQueueCreateStatic( ipconfigEVENT_QUEUE_LENGTH,
++                                                     sizeof( IPStackEvent_t ),
++                                                     ucNetworkEventQueueStorageArea,
++                                                     &xNetworkEventStaticQueue );
++        }
+     }
+     #else
+     {

@@ -24,7 +24,7 @@ static uint32_t tcp_next,peer_next=9001;
 static int entropy_failure,case_entropy,case_late,case_alias,case_inbound,case_rekey,case_sae,case_window;
 /* The window case: the peer answers one request with WINDOW_SEGMENTS full segments at once and counts the stack's ACKs. */
 #define WINDOW_SEGMENTS 8u
-static unsigned window_acks,window_largest;static uint32_t window_acked,window_first;
+static unsigned window_acks,window_largest,window_scale; /* window_scale: the stack's offered shift + 1, 0 none */static uint32_t window_acked,window_first;
 int sae_native_case(void);
 static unsigned dns_queries;
 static unsigned inbound_resets,backlog_refusals;
@@ -119,6 +119,22 @@ static void peer(const uint8_t *p,unsigned n)
         if(data_bytes){assert(be32(payload+4)==tcp_next);++tcp_packets;tcp_next+=data_bytes;
             inbound_packet(9000,peer_next,tcp_next,0x18,payload+header,data_bytes);peer_next+=data_bytes;}
         return;
+    }
+    /* The window case's peer offers window scaling (RFC 7323) in its SYN-ACK, so the stack's own offer takes effect. */
+    if(case_window&&(flags&2)){
+        for(unsigned at=20;at<header;){
+            const uint8_t kind=payload[at];
+            if(kind==0)break;
+            if(kind==1){++at;continue;}
+            assert(at+1<header&&payload[at+1]>=2&&at+payload[at+1]<=header);
+            if(kind==3&&payload[at+1]==3)window_scale=payload[at+2]+1u;
+            at+=payload[at+1];
+        }
+        ++syn_packets;tcp_next=be32(payload+4)+1;
+        uint8_t reply[58]={0};ip_header(reply,24,6);uint8_t *tcp=reply+34;
+        store16(tcp,be16(payload+2));store16(tcp+2,be16(payload));tcp[12]=6<<4;store16(tcp+14,8192);
+        store32(tcp+4,9000);store32(tcp+8,tcp_next);tcp[13]=0x12;tcp[20]=1;tcp[21]=3;tcp[22]=3;tcp[23]=7;
+        store16(tcp+16,protocol_checksum(reply+14,tcp,24,6));enqueue(reply,58);return;
     }
     if(case_window&&!(flags&2)&&!data_bytes){++window_acks;window_acked=be32(payload+8);if(!window_first)window_first=window_acked;
         if(be16(payload+14)>window_largest)window_largest=be16(payload+14);return;}
@@ -354,7 +370,7 @@ static void application(void *context)
     if(case_window){
         /* A burst of full segments into the bandwidth-delay window: the stack acknowledges at least every second
          * segment (patches/freertos-tcp-ack-every-second-segment.patch) rather than one ACK when its 20 ms delayed-ACK
-         * timer runs out, and advertises the 40-segment window (FreeRTOSIPConfig.h). Receive vectors carry legacy rate
+         * timer runs out, and advertises the 1,148-segment window, scaled (FreeRTOSIPConfig.h). Receive vectors carry legacy rate
          * code 12, 54 Mbit/s; the data path keeps it for the record. */
         uint64_t tcp=open_socket(1,7400); /* inbound_packet addresses local port 7400 */
         struct sunstone_net_request r={.operation=SUNSTONE_NET_CONNECT,.handle=tcp,.timeout=5000,.port=9000};
@@ -379,7 +395,11 @@ static void application(void *context)
         platform_puts("window ACKs/first-acked/largest/rate/dropped ");platform_hex(acks);platform_hex(window_first-start);
         platform_hex(window_largest);platform_hex(data.rx_rate);platform_hex(net.network.rx_dropped);platform_puts("\n");
         /* Each ACK covers two segments; one ACK for the whole burst is the stack's unpatched delayed ACK. */
-        assert(acks==WINDOW_SEGMENTS/2&&window_first-start==2*1460u&&window_largest==ipconfigTCP_RX_BUFFER_LENGTH/2);
+        /* The window is half the stream, 1,676,080 bytes: the stack offers the smallest shift that fits it in 16 bits (5)
+         * and advertises it scaled. */
+        unsigned shift=0;while((ipconfigTCP_RX_BUFFER_LENGTH/2u)>>shift>0xffffu)++shift;
+        assert(shift==5&&window_scale==shift+1u);
+        assert(acks==WINDOW_SEGMENTS/2&&window_first-start==2*1460u&&window_largest==(ipconfigTCP_RX_BUFFER_LENGTH/2u)>>shift);
         assert(data.rx_rate==108&&!net.network.rx_dropped);
         unsigned received=0;
         while(received<WINDOW_SEGMENTS*1460u){
