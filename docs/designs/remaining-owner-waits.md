@@ -60,7 +60,10 @@ The OS owner ([`usb0.c`](../../apps/os/usb0.c) with
   the distributor and notifies the owner. The owner's next pass reads and clears
   the controller status. The owner rearms the line only after a pass finds no
   work. An event after that pass keeps the level asserted, so the rearm
-  delivers it.
+  delivers it. The route exists only in images whose application declares
+  the USB device. In any other image no owner serves the MUSB, and a routed
+  line that a bus event holds asserted stops the CPU return
+  ([`card-boot.md`](card-boot.md), stage 1).
 - **A notification from another owner.** These are the application's reply
   (`ss_host_send`) and a renewed USB2 observation while output waits on the
   export lease. During startup the PMIC owner also notifies after each service
