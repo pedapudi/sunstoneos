@@ -17,6 +17,7 @@ struct umem_cpu_ops {
     void (*isb)(void *ctx);
     void (*tlbi_va_all_asids)(void *ctx, uint64_t va);           /* TLBI VAAE1IS */
     int (*dc_civac)(void *ctx, uint64_t va, uint64_t bytes);     /* clean and invalidate, complete before return; 0 on success */
+    void (*tlbi_asid)(void *ctx, uint16_t asid);                 /* TLBI ASIDE1IS; app_space_set_access callers use it */
 };
 
 /* A level-2 table that maps one gigabyte of the identity map starting at base (512 entries of 2 MiB). */

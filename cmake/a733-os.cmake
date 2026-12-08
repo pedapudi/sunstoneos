@@ -164,6 +164,16 @@ elseif(SUNSTONE_APPLICATION STREQUAL "heap-test")
   target_compile_definitions(heap-test PRIVATE HEAP_TEST_MODE=${SUNSTONE_HEAP_TEST_MODE}
     HEAP_TEST_NOTIFY_WAIT=${SUNSTONE_HEAP_TEST_NOTIFY_WAIT})
   add_sunstone_image(sunstone-a733-os-heap-test LIFETIME ${os_lifetime} APPLICATION heap-test)
+elseif(SUNSTONE_APPLICATION STREQUAL "memory-acquire")
+  # Memory while the application runs (docs/designs/application-memory-layout.md, open item 2): the ledger hands out
+  # upper memory only after the address-test decode check (cmake/a733-smp-cached.cmake).
+  if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
+    message(FATAL_ERROR "memory-acquire needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
+  endif()
+  add_sunstone_application(memory-acquire
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/memory-acquire/main.c"
+    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/memory-acquire/manifest.json")
+  add_sunstone_image(sunstone-a733-os-memory-acquire LIFETIME ${os_lifetime} APPLICATION memory-acquire)
 elseif(SUNSTONE_APPLICATION STREQUAL "slot1-test")
   if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
     message(FATAL_ERROR "slot1-test needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")

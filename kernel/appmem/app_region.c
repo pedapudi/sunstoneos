@@ -199,12 +199,16 @@ int app_space_build_tables(struct app_space *s, struct app_table_arena *a, const
                            const uint64_t *const base_tables[APP_REGION_SLOTS], const struct app_region_ledger *l,
                            uint16_t owner, uint16_t asid, unsigned flags)
 {
-    if (!s || !a || !base_l1 || !l || !asid || !owner || !a->page || (flags & ~APP_SPACE_NO_GIB_BLOCKS)) return APP_REGION_INVALID;
+    if (!s || !a || !base_l1 || !l || !asid || !owner || !a->page ||
+        (flags & ~(APP_SPACE_NO_GIB_BLOCKS | APP_SPACE_PRIVATE_TABLES))) return APP_REGION_INVALID;
     const uint64_t *base_l2 = base_tables ? base_tables[0] : 0;
-    /* Level-1 slot 1 above the floor: the owner's blocks there need a private copy of the kernel's level-2 table. */
+    const int private_tables = (flags & APP_SPACE_PRIVATE_TABLES) != 0;
+    /* Level-1 slot 1 above the floor: the owner's blocks there need a private copy of the kernel's level-2 table, as does
+     * every space with private tables whose kernel maps slot 1 by a table. */
     int whole1;
-    const int low = covered(l, owner, APP_REGION_FLOOR, APP_REGION_BASE, &whole1) != 0;
-    if (low) {
+    const int owns_low = covered(l, owner, APP_REGION_FLOOR, APP_REGION_BASE, &whole1) != 0;
+    const int low = owns_low || (private_tables && base_l2 && (base_l1[1] & 3) == APP_PTE_TABLE);
+    if (owns_low) {
         if (!base_l2 || (base_l1[1] & 3) != APP_PTE_TABLE) return APP_REGION_INVALID;
         for (unsigned j = (unsigned)((APP_REGION_FLOOR - UINT64_C(0x40000000)) / APP_REGION_BLOCK); j < BLOCKS_PER_SLOT; ++j) {
             uint64_t pa = UINT64_C(0x40000000) + (uint64_t)j * APP_REGION_BLOCK;
@@ -230,12 +234,15 @@ int app_space_build_tables(struct app_space *s, struct app_table_arena *a, const
             }
         } else if (!kernel_block(descriptor, lo)) return APP_REGION_INVALID;
     }
+    /* A slot gets a private level-2 page when the owner holds part of it, or holds all of it but it cannot be one 1 GiB
+     * block; with private tables, every slot the kernel maps gets one unless it is the owner's 1 GiB block. */
     unsigned need = 1 + (low ? 1u : 0u);
     for (unsigned slot = SLOT_FIRST; slot < SLOT_END; ++slot) {
         uint64_t lo = APP_REGION_GIB * slot;
         int whole;
-        if (covered(l, owner, lo, lo + APP_REGION_GIB, &whole) &&
-            (!whole || (flags & APP_SPACE_NO_GIB_BLOCKS) || !whole_slot_block(base_l1, base_tables, slot))) ++need;
+        const unsigned access = covered(l, owner, lo, lo + APP_REGION_GIB, &whole);
+        const int block = access && whole && !(flags & APP_SPACE_NO_GIB_BLOCKS) && whole_slot_block(base_l1, base_tables, slot);
+        if (!block && (access || (private_tables && base_l1[slot]))) ++need;
     }
     if (a->capacity - a->used < need) return APP_REGION_NO_TABLES;
 
@@ -259,8 +266,8 @@ int app_space_build_tables(struct app_space *s, struct app_table_arena *a, const
         uint64_t lo = APP_REGION_GIB * slot;
         int whole;
         unsigned access = covered(l, owner, lo, lo + APP_REGION_GIB, &whole);
-        if (!access) continue;
-        uint64_t block = whole && !(flags & APP_SPACE_NO_GIB_BLOCKS) ? whole_slot_block(base_l1, base_tables, slot) : 0;
+        if (!access && !(private_tables && base_l1[slot])) continue;
+        uint64_t block = access && whole && !(flags & APP_SPACE_NO_GIB_BLOCKS) ? whole_slot_block(base_l1, base_tables, slot) : 0;
         if (block) {
             (*root)[slot] = block & ~APP_PTE_AP_RO;
             (*root)[slot] |= ap_bits(access);
@@ -285,6 +292,42 @@ int app_space_build_tables(struct app_space *s, struct app_table_arena *a, const
     s->asid = asid;
     s->tables = used - a->used;
     a->used = used;
+    return APP_REGION_OK;
+}
+
+/* The space's own level-2 page for slot, or null: the root entry must be a table in the arena. */
+static uint64_t *private_page(const struct app_space *s, const struct app_table_arena *a, unsigned slot)
+{
+    const uint64_t d = s->root[slot];
+    if ((d & 3) != APP_PTE_TABLE) return 0;
+    const uint64_t pa = d & APP_PTE_ADDR_MASK;
+    if (pa < a->physical || (pa - a->physical) / 4096 >= a->used) return 0;
+    const uint64_t *own = s->root;
+    uint64_t *page = a->page[(pa - a->physical) / 4096];
+    return page == own ? 0 : page;
+}
+int app_space_set_access(struct app_space *s, const struct app_table_arena *a, const struct umem_cpu_ops *cpu,
+                         uint64_t base, uint64_t bytes, unsigned access)
+{
+    if (!s || !s->root || !a || !a->page || !cpu || !cpu->store || !cpu->dsb_ish || !bytes ||
+        (access & ~(unsigned)(APP_REGION_READ | APP_REGION_WRITE)) || (access && !(access & APP_REGION_READ)) ||
+        !aligned(base, APP_REGION_BLOCK) || !aligned(bytes, APP_REGION_BLOCK) || base < APP_REGION_FLOOR ||
+        base >= APP_REGION_LIMIT || bytes > APP_REGION_LIMIT - base) return APP_REGION_INVALID;
+    /* Every block is checked before the first store: a grant changes only the kernel's EL1-only block, a removal only a
+     * block that has EL0 access, so a refusal leaves the tables as they were. */
+    for (int store = 0; store < 2; ++store)
+        for (uint64_t pa = base; pa < base + bytes; pa += APP_REGION_BLOCK) {
+            uint64_t *page = private_page(s, a, (unsigned)(pa / APP_REGION_GIB));
+            if (!page) return APP_REGION_INVALID;
+            uint64_t *e = &page[(pa % APP_REGION_GIB) / APP_REGION_BLOCK];
+            const uint64_t kernel = *e & ~APP_PTE_AP_RO;
+            if (!store) {
+                if (!kernel_block(kernel, pa) || (access ? kernel != *e : kernel == *e)) return APP_REGION_INVALID;
+                continue;
+            }
+            cpu->store(cpu->ctx, e, access ? kernel | ap_bits(access) : kernel);
+        }
+    cpu->dsb_ish(cpu->ctx);
     return APP_REGION_OK;
 }
 

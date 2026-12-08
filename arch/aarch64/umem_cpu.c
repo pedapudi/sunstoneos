@@ -19,7 +19,9 @@ static int dc_civac(void *ctx, uint64_t va, uint64_t bytes)
     return aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE, (uintptr_t)va, (size_t)bytes) ? 0 : -1;
 }
 
-const struct umem_cpu_ops umem_cpu_el1 = {0, store, dsb_ish, isb, tlbi_va_all_asids, dc_civac};
+static void tlbi_asid(void *ctx, uint16_t asid) { (void)ctx; __asm__ volatile("tlbi aside1is, %0" :: "r"((uint64_t)asid << 48) : "memory"); }
+
+const struct umem_cpu_ops umem_cpu_el1 = {0, store, dsb_ish, isb, tlbi_va_all_asids, dc_civac, tlbi_asid};
 
 int umem_maintain_el1(void *ctx, enum umem_op op, uint64_t base, uint64_t bytes)
 {

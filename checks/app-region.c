@@ -467,6 +467,101 @@ static void policy_table_cases(void)
     assert((s.root[2] & 3) == 3); /* Mixed policy cannot coalesce. */
 }
 
+/* Run-time memory (app_space_set_access): the stores it makes, in order, through the instruction hooks. */
+static unsigned rt_stores, rt_dsbs, rt_store_after_dsb;
+static void rt_store(void *ctx, uint64_t *entry, uint64_t value) { (void)ctx; *entry = value; ++rt_stores; if (rt_dsbs) rt_store_after_dsb = 1; }
+static void rt_dsb(void *ctx) { (void)ctx; ++rt_dsbs; }
+static void rt_isb(void *ctx) { (void)ctx; }
+static void rt_tlbi_va(void *ctx, uint64_t va) { (void)ctx; (void)va; abort(); }
+static int rt_civac(void *ctx, uint64_t va, uint64_t bytes) { (void)ctx; (void)va; (void)bytes; abort(); }
+static void rt_tlbi_asid(void *ctx, uint16_t asid) { (void)ctx; (void)asid; abort(); }
+static const struct umem_cpu_ops rt_cpu = {0, rt_store, rt_dsb, rt_isb, rt_tlbi_va, rt_civac, rt_tlbi_asid};
+static void rt_reset(void) { rt_stores = rt_dsbs = rt_store_after_dsb = 0; }
+/* TLBI ASIDE1IS in the TLB model: every non-global entry of the ASID goes. */
+static void tlb_flush_asid(unsigned asid)
+{
+    for (unsigned i = 0; i < 32; ++i) if (tlb[i].valid && !tlb[i].global && tlb[i].asid == asid) tlb[i].valid = 0;
+}
+static void runtime_access_cases(void)
+{
+    build_kernel(0);
+    for (unsigned j = 64; j < 512; ++j) kernel_l2[j] = A733_EL1_DRAM_BLOCK(GIB + (uint64_t)j * 0x200000);
+    struct app_region_range usable[] = {{APP_REGION_FLOOR, 0x38000000}, {APP_REGION_BASE, 11 * GIB}};
+    struct app_region_ledger l;
+    assert(linit(&l, 0, 8, usable, 2) == 0);
+    /* Admission placed a 6 MiB region at the floor and the whole gigabyte at 0xc0000000. */
+    assert(app_region_acquire_at(&l, 1, APP_REGION_FLOOR, 6 * MIB, APP_REGION_READ | APP_REGION_WRITE) == 0);
+    assert(app_region_acquire_at(&l, 1, 3 * GIB, GIB, APP_REGION_READ | APP_REGION_WRITE) == 0);
+    const uint64_t *tables[APP_REGION_SLOTS] = {kernel_l2};
+    struct app_space s;
+    arena.used = 0;
+    assert(app_space_build_tables(&s, &arena, base_l1, tables, &l, 1, 1, 0) == 0 && s.tables == 2);
+    /* Private tables: the root, slot 1 and every upper slot but the owner's 1 GiB block, which stays a block. */
+    arena.used = 0;
+    assert(app_space_build_tables(&s, &arena, base_l1, tables, &l, 1, 1, APP_SPACE_PRIVATE_TABLES) == 0);
+    assert(s.tables == 12 && arena.used == 12 && (s.root[3] & 3) == 1);
+    const uint64_t t = app_space_ttbr0(&s);
+    /* Every block keeps the kernel's translation at EL1, and EL0 reaches exactly the owner's regions and the shared window. */
+    for (uint64_t va = GIB; va < 13 * GIB; va += 2 * MIB) {
+        struct result k = walk(root_pa, va, 3), r = walk(t, va, 3);
+        assert(k.fault == r.fault && k.pa == r.pa);
+        const int owned = (va >= APP_REGION_FLOOR && va < APP_REGION_FLOOR + 6 * MIB) || (va >= 3 * GIB && va < 4 * GIB);
+        EXPECT(walk(t, va, 0), owned ? FAULT_NONE : walk(root_pa, va, 0).fault);
+    }
+    /* A grant of 256 MiB in slot 2 changes 128 entries, then one barrier, and touches nothing else. */
+    const uint64_t g = 2 * GIB + 64 * MIB, gb = 256 * MIB;
+    memset(tlb, 0, sizeof tlb);
+    tlb_conflict = 0;
+    EXPECT(tlb_access(t, g, 2), FAULT_NONE);               /* an EL1 access through the space caches the EL1-only block */
+    static uint64_t before[16][512];
+    memcpy(before, arena_pages, sizeof before);
+    rt_reset();
+    assert(app_space_set_access(&s, &arena, &rt_cpu, g, gb, APP_REGION_READ | APP_REGION_WRITE) == 0);
+    assert(rt_stores == 128 && rt_dsbs == 1 && !rt_store_after_dsb);
+    unsigned changed = 0;
+    for (unsigned p = 0; p < 16; ++p) for (unsigned j = 0; j < 512; ++j) changed += before[p][j] != arena_pages[p][j];
+    assert(changed == 128);
+    EXPECT(walk(t, g, 1), FAULT_NONE); EXPECT(walk(t, g + gb - 1, 1), FAULT_NONE);
+    EXPECT(walk(t, g - 1, 0), FAULT_PERMISSION); EXPECT(walk(t, g + gb, 0), FAULT_PERMISSION);
+    /* Without the invalidation the cached EL1-only entry still refuses EL0: the caller's TLBI ASIDE1IS is required. */
+    EXPECT(tlb_access(t, g, 0), FAULT_PERMISSION);
+    tlb_flush_asid(1);
+    EXPECT(tlb_access(t, g, 1), FAULT_NONE);
+    assert(!tlb_conflict);
+    /* Another space (ASID 2) and the kernel's table still refuse EL0. */
+    EXPECT(walk(root_pa, g, 0), FAULT_PERMISSION);
+    /* A read-only grant across the slot 1 to slot 2 boundary. */
+    const uint64_t x = APP_REGION_BASE - 4 * MIB;
+    rt_reset();
+    assert(app_space_set_access(&s, &arena, &rt_cpu, x, 8 * MIB, APP_REGION_READ) == 0 && rt_stores == 4);
+    EXPECT(walk(t, x, 0), FAULT_NONE); EXPECT(walk(t, x + 8 * MIB - 1, 0), FAULT_NONE); EXPECT(walk(t, x, 1), FAULT_PERMISSION);
+    /* Refusals store nothing: a block already granted (here the last of the range), a removal of a block never granted, the
+     * owner's 1 GiB block, a slot without memory, an unaligned or empty range, a write-only access, the shared window. */
+    memcpy(before, arena_pages, sizeof before);
+    rt_reset();
+    assert(app_space_set_access(&s, &arena, &rt_cpu, g - 4 * MIB, 6 * MIB, APP_REGION_READ) == APP_REGION_INVALID);
+    assert(app_space_set_access(&s, &arena, &rt_cpu, g - 4 * MIB, 2 * MIB, 0) == APP_REGION_INVALID);
+    assert(app_space_set_access(&s, &arena, &rt_cpu, 3 * GIB, 2 * MIB, APP_REGION_READ) == APP_REGION_INVALID);
+    assert(app_space_set_access(&s, &arena, &rt_cpu, APP_REGION_FLOOR, 2 * MIB, APP_REGION_READ) == APP_REGION_INVALID);
+    assert(app_space_set_access(&s, &arena, &rt_cpu, g + MIB, 2 * MIB, APP_REGION_READ) == APP_REGION_INVALID);
+    assert(app_space_set_access(&s, &arena, &rt_cpu, 5 * GIB, 0, APP_REGION_READ) == APP_REGION_INVALID);
+    assert(app_space_set_access(&s, &arena, &rt_cpu, 5 * GIB, 2 * MIB, APP_REGION_WRITE) == APP_REGION_INVALID);
+    assert(app_space_set_access(&s, &arena, &rt_cpu, 0x44000000, 2 * MIB, APP_REGION_READ) == APP_REGION_INVALID);
+    assert(app_space_set_access(&s, &arena, &rt_cpu, APP_REGION_LIMIT, 2 * MIB, APP_REGION_READ) == APP_REGION_INVALID);
+    assert(rt_stores == 0 && !memcmp(before, arena_pages, sizeof before));
+    /* Removal makes each entry the kernel's again, byte for byte, and EL0 faults once the ASID's entries are invalidated. */
+    rt_reset();
+    assert(app_space_set_access(&s, &arena, &rt_cpu, g, gb, 0) == 0 && rt_stores == 128 && rt_dsbs == 1);
+    uint64_t *page = arena_pages[((s.root[2] & APP_PTE_ADDR_MASK) - arena_pa) / 4096];
+    for (uint64_t pa = g; pa < g + gb; pa += 2 * MIB) assert(page[(pa % GIB) / (2 * MIB)] == A733_EL1_DRAM_BLOCK(pa));
+    EXPECT(tlb_access(t, g, 0), FAULT_NONE);              /* the stale grant until the invalidation */
+    tlb_flush_asid(1);
+    EXPECT(tlb_access(t, g, 0), FAULT_PERMISSION);
+    EXPECT(walk(t, g, 3), FAULT_NONE);                    /* EL1 keeps its access */
+    assert(app_space_set_access(&s, &arena, &rt_cpu, x, 8 * MIB, 0) == 0);
+    arena.used = 0;
+}
+
 int main(void)
 {
     build_kernel(0);
@@ -588,7 +683,7 @@ int main(void)
     }
     EXPECT(walk(ta2, abase + abytes, 0), FAULT_PERMISSION);
     EXPECT(walk(ta2, bbase, 0), FAULT_PERMISSION);
-    assert(app_space_build_view(&sa2, &arena, base_l1, &l, 1, 4, 2) == APP_REGION_INVALID);
+    assert(app_space_build_view(&sa2, &arena, base_l1, &l, 1, 4, 4) == APP_REGION_INVALID);   /* an unknown flag */
     assert(app_space_build_view(&sa2, &arena, base_l1, &l, 0, 4, 0) == APP_REGION_INVALID);
     arena.used -= 4;   /* the view pages are scratch; later cases count arena pages from the five spaces */
 
@@ -718,6 +813,7 @@ int main(void)
     slot1_cases();
     pool_cases();
     policy_table_cases();
+    runtime_access_cases();
     puts("app-region host check passed");
     return 0;
 }

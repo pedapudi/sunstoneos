@@ -12,6 +12,7 @@
  * 39-bit input addresses, level-1 table. */
 #include <stddef.h>
 #include <stdint.h>
+#include "umem_policy.h"
 
 #define APP_REGION_BASE UINT64_C(0x80000000)       /* first byte of upper memory: the first level-1 slot with no EL0 mapping */
 #define APP_REGION_FLOOR UINT64_C(0x48000000)      /* lowest byte a usable range may start at: the end of the 128 MiB that EL0 reaches in every space */
@@ -135,6 +136,10 @@ int app_space_build(struct app_space *, struct app_table_arena *, const uint64_t
  * owner holds. APP_SPACE_NO_GIB_BLOCKS maps every slot with 2 MiB blocks even when a region covers it
  * whole, to measure what the 1 GiB blocks save in TLB entries. */
 #define APP_SPACE_NO_GIB_BLOCKS 1u
+/* APP_SPACE_PRIVATE_TABLES gives the space its own level-2 page for every slot the kernel maps, owned or not, except a slot
+ * that is the owner's 1 GiB block, so that app_space_set_access can later change single block entries without replacing a
+ * table descriptor that other cores' walks may have cached. A space needs at most APP_SPACE_PAGES pages either way. */
+#define APP_SPACE_PRIVATE_TABLES 2u
 int app_space_build_view(struct app_space *, struct app_table_arena *, const uint64_t base_l1[512],
                          const struct app_region_ledger *, uint16_t owner, uint16_t asid, unsigned flags);
 /* The same for a ledger that has ranges below APP_REGION_BASE, in level-1 slot 1 above APP_REGION_FLOOR. Slot 1 is a
@@ -150,6 +155,15 @@ int app_space_build_l2(struct app_space *, struct app_table_arena *, const uint6
 int app_space_build_tables(struct app_space *, struct app_table_arena *, const uint64_t base_l1[512],
                            const uint64_t *const base_tables[APP_REGION_SLOTS], const struct app_region_ledger *,
                            uint16_t owner, uint16_t asid, unsigned flags);
+/* Run-time memory (ss_memory_acquire, docs/designs/application-memory-layout.md): give EL0 access (APP_REGION_READ, with
+ * APP_REGION_WRITE for read-write) to the 2 MiB blocks of [base, base + bytes), or take it away with access 0. Each block
+ * must lie in a slot with the space's own level-2 page (APP_SPACE_PRIVATE_TABLES); a grant requires the kernel's EL1-only
+ * block there, a removal a block with EL0 access, which becomes the kernel's block again. All checks precede the first
+ * store; the entries are written through cpu->store and followed by cpu->dsb_ish. The entries changed from one valid
+ * descriptor to another, and a TLB may hold the old one under the space's ASID (an EL1 access through the space caches
+ * it), so the caller invalidates the ASID's entries before the access is relied on. a resolves the table addresses. */
+int app_space_set_access(struct app_space *, const struct app_table_arena *, const struct umem_cpu_ops *,
+                         uint64_t base, uint64_t bytes, unsigned access);
 /* The descriptor through which EL0 reaches va in the space (a 1 GiB, 2 MiB or 4 KiB leaf), or 0 when EL0 cannot make the
  * access: no valid leaf, or an access-permission field that denies it (a write needs read-write, AP[2:1] = 0b01). physical, when not null, receives the
  * physical address of va. This
