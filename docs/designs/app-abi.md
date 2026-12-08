@@ -12,6 +12,8 @@ from the manifest, and admits a session only when the session grants what the
 manifest declares. Applications reach the OS through `ss_*` functions. The OS
 core contains no application; external applications such as the mimus speech
 recognizer build against this kit ([layering audit](../layering-audit.md)).
+[The application guide](../application-guide.md) explains how to write,
+build and run an application against this interface.
 
 An image holds zero or one primary application. A primary GPU application may
 also admit one trusted GPU application through an immutable `ss_gpu_share`

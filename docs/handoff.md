@@ -48,7 +48,7 @@ in their subsystem file; host evidence establishes no physical qualification.
 - [Buses/RTC](status/buses-rtc.md): implemented; exposed I2C empty-bus scans, PMIC reads, RTC progression and watchdog records pass. The public serial service is host-tested; external UART, I2C and other peripheral qualification remains open.
 - [Security](status/security.md): implemented; CE exclusion, private memory, entropy evidence and returning execution remain blocked.
 - [PCIe](status/pcie.md): implemented; no endpoint is available for physical qualification.
-- [Application](status/application.md): implemented; paced recognition with thermal capture passes six fresh sessions. All 32 corpus recordings run exactly on the CPU at 0.028× real time aggregate; the default source pins reproduce one recording at 0.0332× on the board. Accelerator and autonomous execution remain open.
+- [Application](status/application.md): implemented; paced recognition with thermal capture passes six fresh sessions. All 32 corpus recordings run exactly on the CPU at 0.028× real time aggregate; the default source pins reproduce one recording at 0.0332× on the board. Accelerator and autonomous execution remain open. [The application guide](application-guide.md) explains how to write, build and run an application.
 
 ## Decisions for the owner
 
