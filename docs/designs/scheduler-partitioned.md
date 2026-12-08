@@ -926,11 +926,21 @@ The sub-tick wait for drivers, `sunstone_deadline_wait_until()`
 (`include/sunstone_deadline.h`, `runtime/deadline.c`), keeps one cache-line slot per
 registered owner. On CPUs 1-7, once the epoch is published, the wait enters the
 calling CPU's own deadline heap, keyed by the deadline's counter value
-(`ss_kernel_notify_take_until`), and that CPU's timer ends it. The expiry completes
-the notification wait's timeout under the notification gate, so the woken task returns
-without masking interrupts or taking a lock; a notification that wins the gate first
-keeps the outcome. On CPU0, and before the epoch, the wait publishes its slot in a
-bitmask and shares CPU0's virtual-timer compare, and CPU0 reads only published slots.
+(`ss_kernel_notify_take_until`), and that CPU's timer ends it. On CPU0, and before the
+epoch, the wait publishes its slot in a bitmask and shares CPU0's virtual-timer
+compare, and CPU0 reads only published slots.
+
+The expiry of any timed notification wait, the precise wait's and a tick timeout's
+(`ulTaskNotifyTake`, `xTaskNotifyWait`) alike, finishes the wait under the notification
+gate it already holds (`ssKernelExpired`). It leaves the notification value in the task
+and sets a flag, so the woken task returns without masking interrupts again. A
+notification that takes the gate first wins the wait and keeps its outcome; one that
+comes after the expiry stays pending for the next wait. Every accepted notification of
+a waiting task sets the gate's completion latch, so a wait that did not win has nothing
+to clear on exit or decrement, and the expiry's finish needs none of the wait's exit
+arguments. A suspension or an abort cancels the deadline, and the task finishes the
+wait itself, under the mask, when it runs again; a deletion cancels the deadline with
+the task.
 
 The design for the replacement: the physical generic counter defines one boot epoch,
 and the compatibility tick is `floor((counter - epoch) * 1000 / counter_hz)` reduced
