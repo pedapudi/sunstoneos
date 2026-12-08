@@ -315,17 +315,57 @@ void vPortFree(void *memory){arena_release(&allocations,memory);}
 int a733_radio_session_take_record(struct a733_radio_session *s,struct aic8800_dispatch_record *d)
 {assert(s==&app.session&&d==&app.diagnostic);return 1;}
 int sunstone_net_submit(struct sunstone_net *s,const struct sunstone_net_request *r,uint64_t *ticket)
-{assert(s==&app.session.sockets&&(app.config.address?r->operation==SUNSTONE_NET_RESOLVE&&r->timeout==app.config.resolve_timeout&&
-    r->bytes==11&&!memcmp(r->payload,"example.com",11):r->timeout==3));++submitted;*ticket=42+submitted-1;
+{
+ /* The data stage's requests after the resolve: each bounded, the request's bytes in order, a single socket. */
+ if(app.config.data&&app.client_ticket)
+    assert(s==&app.session.sockets&&r->timeout&&r->timeout<=portMAX_DELAY/2&&
+        (r->operation==SUNSTONE_NET_OPEN_TCP?!r->handle:r->handle==7)&&
+        (r->operation!=SUNSTONE_NET_SEND||(r->bytes==app.config.data_request_bytes-app.data_sent&&
+            !memcmp(r->payload,app.config.data_request+app.data_sent,r->bytes)))&&
+        (r->operation!=SUNSTONE_NET_RECEIVE||r->bytes==SUNSTONE_NET_BYTES)&&
+        (r->operation!=SUNSTONE_NET_CLOSE||r->timeout==1000));
+ else assert(s==&app.session.sockets&&(app.config.address?r->operation==SUNSTONE_NET_RESOLVE&&r->timeout==app.config.resolve_timeout&&
+    r->bytes==app.config.resolve_bytes&&!memcmp(r->payload,app.config.resolve_name,r->bytes):r->timeout==3));
+ ++submitted;*ticket=42+submitted-1;
  copied_request=*r;copied_ticket=*ticket;return 1;}
 /* The address stage's resolve reply: none until address_reply is set; the answer is a fixed address that the record and
  * the board object must not keep. */
 static const uint8_t answer[4]={0x5d,0xb8,0xd7,0x0e};
 static int address_reply=-1;
+/* The data stage's peer: a response in chunks (the status line split, the blank line split across two receives, then
+ * full payloads), its variant, and a receive held back. */
+enum {DATA_COMPLETE,DATA_STATUS,DATA_EXCESS,DATA_TIMEOUT,DATA_DEADLINE,DATA_CASES};
+static unsigned data_variant,data_held,data_sent_bytes,data_offset,data_chunk,data_closes;
+static uint8_t data_response[4096];
+static unsigned data_response_bytes,data_header_bytes;
+static int data_receive(struct sunstone_net_reply *r)
+{
+    if(data_held)return 0;
+    ++received;memset(r,0,sizeof(*r));r->ticket=copied_ticket;r->result=SUNSTONE_NET_OK;r->handle=7;
+    switch(copied_request.operation){
+    case SUNSTONE_NET_OPEN_TCP:break;
+    case SUNSTONE_NET_CONNECT:assert(!memcmp(copied_request.address,answer,4)&&copied_request.port==80);break;
+    case SUNSTONE_NET_SEND:
+        /* The first send takes ten bytes, the second the rest. */
+        r->stack_result=data_sent_bytes?copied_request.bytes:10;data_sent_bytes+=(unsigned)r->stack_result;break;
+    case SUNSTONE_NET_RECEIVE:{
+        assert(data_sent_bytes==app.config.data_request_bytes);
+        if(data_variant==DATA_TIMEOUT&&data_chunk==2){r->result=SUNSTONE_NET_TIMEOUT;r->stack_result=-11;break;}
+        unsigned want=data_chunk==0?5u:data_chunk==1?data_header_bytes-7u:SUNSTONE_NET_BYTES;
+        if(want>data_response_bytes-data_offset)want=data_response_bytes-data_offset;
+        assert(want);memcpy(r->payload,data_response+data_offset,want);r->bytes=(uint16_t)want;r->stack_result=(int)want;
+        data_offset+=want;++data_chunk;break;}
+    case SUNSTONE_NET_CLOSE:++data_closes;break;
+    default:assert(!"data request");
+    }
+    return 1;
+}
 int sunstone_net_receive(struct sunstone_net *s,struct sunstone_net_reply *r,TickType_t wait)
 {
  if(app.config.address){
-    assert(s==&app.session.sockets&&!wait);if(address_reply<0)return 0;
+    assert(s==&app.session.sockets&&!wait);
+    if(copied_request.operation!=SUNSTONE_NET_RESOLVE)return data_receive(r);
+    if(address_reply<0)return 0;
     ++received;memset(r,0,sizeof(*r));r->ticket=copied_ticket;r->result=(enum sunstone_net_result)address_reply;
     if(address_reply==SUNSTONE_NET_OK)memcpy(r->address,answer,4);
     return 1;
@@ -811,6 +851,93 @@ int main(void)
                 assert(n==a733_radio_report_bytes(done)&&(encoded[37]&64u)&&(encoded[37]&32u)&&!memcmp(encoded+n-64,a,64)&&
                     !memcmp(encoded+n-92,&done->trace,28));
                 /* The answer's address is in neither the record nor the board object. */
+                for(size_t i=0;i+4<=n;++i)assert(memcmp(encoded+i,answer,4));
+                for(size_t i=0;i+4<=sizeof(app);++i)assert(memcmp((const uint8_t *)&app+i,answer,4));
+            }
+            session_result=A733_SESSION_MANAGEMENT;ce_bytes=0;address_reply=-1;
+            /* The data stage: after a resolved address the client opens a TCP connection to it on port 80, sends the
+             * request, receives the header and exactly the body's bytes, and closes; the owner waits for the exchange
+             * before the fence, and the record's data section follows the address section. */
+            static const char request[]="GET /bytes HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+            struct board_radio_config data=addr;data.data=1;data.data_request=request;data.data_request_bytes=sizeof(request)-1;
+            data.data_body_bytes=3000;data.platform.lifetime_deadline_us=10000000;data.startup_deadline_us=5000000;
+            /* Refused: without the address stage, without a request, a request over one payload, no body, a startup
+             * deadline that leaves the close and the fence no room. */
+            bad=data;bad.address=0;assert(!board_radio_init(&app,&bad));memset(&app,0,sizeof(app));
+            bad=data;bad.data_request_bytes=0;assert(!board_radio_init(&app,&bad));memset(&app,0,sizeof(app));
+            bad=data;bad.data_request_bytes=SUNSTONE_NET_BYTES+1;assert(!board_radio_init(&app,&bad));memset(&app,0,sizeof(app));
+            bad=data;bad.data_body_bytes=0;assert(!board_radio_init(&app,&bad));memset(&app,0,sizeof(app));
+            bad=data;bad.startup_deadline_us=2000000;assert(!board_radio_init(&app,&bad));memset(&app,0,sizeof(app));
+            for(unsigned variant=0;variant<=DATA_CASES;++variant){
+                /* variant DATA_CASES: the resolve returns no address, and the stage ends without an exchange. */
+                a733_radio_report_release(&app.report);
+                memset(&app,0,sizeof(app));report_used=0;scheduler=taskSCHEDULER_NOT_STARTED;atomic_store(&recovery_state,1);
+                platform_steps=0;entropy_is_ready=0;entropy_is_failed=0;scan_events_left=0;scan_finished=0;abort_model=0;
+                ce_bytes=0;ce_draws=0;network_admit=1;address_reply=-1;net_has_address=1;net_offline_ok=1;park_ok=1;
+                data_variant=variant;data_held=0;data_sent_bytes=0;data_offset=0;data_chunk=0;data_closes=0;
+                int head=snprintf((char *)data_response,sizeof(data_response),"HTTP/1.1 %s\r\nContent-Length: 3000\r\n\r\n",
+                    variant==DATA_STATUS?"404 Not Found":"200 OK");
+                data_header_bytes=(unsigned)head;
+                data_response_bytes=data_header_bytes+3000u+(variant==DATA_EXCESS?1u:0u);
+                for(unsigned i=data_header_bytes;i<data_response_bytes;++i)data_response[i]=(uint8_t)i;
+                unsigned offline_calls=net_offline_calls;
+                assert(board_radio_init(&app,&data));scheduler=taskSCHEDULER_RUNNING;time_us=100;app.session.dispatcher.initialized=1;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);scan_events_left=3;
+                (void)board_radio_poll(&app);scan_finished=1;(void)board_radio_poll(&app);entropy_is_ready=1;
+                (void)board_radio_poll(&app);app.session.wifi.link=AIC8800_WIFI_SECURITY_PENDING;(void)board_radio_poll(&app);
+                app.session.wifi.link=AIC8800_WIFI_SECURED;app.session.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
+                time_us=500;ce_bytes=64;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&app.operation_deadline==5000000);
+                session_result=A733_SESSION_NETWORK;ce_bytes=8;
+                assert(board_radio_client_poll(&app)==0&&copied_request.operation==SUNSTONE_NET_RESOLVE);
+                address_reply=variant==DATA_CASES?SUNSTONE_NET_TIMEOUT:SUNSTONE_NET_OK;
+                assert(board_radio_client_poll(&app)==0&&atomic_load(&app.address_result)==(unsigned)address_reply+1u);
+                if(variant<DATA_CASES){
+                    /* The open is submitted with the resolve's reply; the owner waits for the exchange. */
+                    assert(app.data_step==1&&copied_request.operation==SUNSTONE_NET_OPEN_TCP&&!memcmp(app.data_peer,answer,4));
+                    assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&net_offline_calls==offline_calls);
+                    unsigned polls=0;
+                    while(!atomic_load(&app.data_done)){
+                        assert(++polls<20);time_us+=10;
+                        if(variant==DATA_DEADLINE&&app.data_step==4&&data_chunk==1)time_us=3000000; /* the client's bound */
+                        assert(board_radio_client_poll(&app)==0);
+                    }
+                }
+                assert(!atomic_load(&app.data_done)==(variant==DATA_CASES)&&!memcmp(app.data_peer,(uint8_t[4]){0},4));
+                session_result=A733_SESSION_MANAGEMENT;
+                for(unsigned polls=0;app.stage!=SCANNED;++polls)assert(polls<4&&board_radio_poll(&app)!=BOARD_RADIO_RETAINED);
+                const struct a733_radio_report *done=board_radio_report(&app);const struct a733_radio_data *d=&done->data;
+                assert(net_offline_calls==offline_calls+1&&done->has_address==1&&done->has_data==(variant!=DATA_CASES));
+                if(variant==DATA_CASES)continue;
+                /* Every exchange ends through the close of its one socket. */
+                assert(data_closes==1&&d->step==6);
+                /* Chunks: 5 bytes, the header less its last 2, then full payloads: the header ends in the third. The
+                 * polls are 10 us apart: the connect's reply comes one poll after its submit, the first response bytes
+                 * three after the first send (the second send and the receive between). */
+                switch(variant){
+                case DATA_COMPLETE:
+                    assert(d->flags==A733_RADIO_DATA_COMPLETE&&!d->result&&d->status==200&&d->body_bytes==3000&&
+                        d->header_bytes==data_header_bytes&&d->receives==5&&d->us_connect==10&&d->us_first==30&&d->us_body==40);
+                    break;
+                case DATA_STATUS:
+                    assert(d->flags==A733_RADIO_DATA_STATUS&&!d->result&&d->status==404&&!d->body_bytes&&
+                        d->header_bytes==data_header_bytes&&d->receives==3);
+                    break;
+                case DATA_EXCESS: /* the fifth payload holds one byte more than the body's rest */
+                    assert(d->flags==A733_RADIO_DATA_EXCESS&&!d->result&&d->status==200&&
+                        d->body_bytes==2u*SUNSTONE_NET_BYTES-2u&&d->receives==5);
+                    break;
+                case DATA_TIMEOUT:
+                    assert(d->flags==0&&d->result==SUNSTONE_NET_TIMEOUT+1u&&d->stack_result==-11&&!d->status&&
+                        d->header_bytes==data_header_bytes-2u&&d->receives==2);
+                    break;
+                case DATA_DEADLINE:
+                    assert(d->flags==A733_RADIO_DATA_DEADLINE&&!d->result&&d->receives==2&&!d->status);
+                    break;
+                }
+                uint8_t encoded[1024];size_t n=a733_radio_report_encode(done,encoded,sizeof(encoded));
+                assert(n==a733_radio_report_bytes(done)&&(encoded[37]&128u)&&(encoded[37]&64u)&&encoded[8]==5&&
+                    !memcmp(encoded+n-36,d,36)&&!memcmp(encoded+n-100,&done->address,64));
                 for(size_t i=0;i+4<=n;++i)assert(memcmp(encoded+i,answer,4));
                 for(size_t i=0;i+4<=sizeof(app);++i)assert(memcmp((const uint8_t *)&app+i,answer,4));
             }

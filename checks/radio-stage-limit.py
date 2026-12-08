@@ -25,7 +25,7 @@ assert parse().radio_stage_limit == 0
 for limit in prep.STAGE_LIMITS:
     assert parse('--radio-stage-limit', str(limit)).radio_stage_limit == limit
 # Values the profile does not define are refused at the command line.
-for bad in ('7', '-1', 'x', '1.5', ''):
+for bad in ('8', '-1', 'x', '1.5', ''):
     try:
         parse('--radio-stage-limit', bad)
     except SystemExit:
@@ -44,14 +44,14 @@ for limit in prep.STAGE_LIMITS:
     profile = prep.profile_bytes(bytearray(prefix), bytes(range(1, 33)), firmware, limit)
     assert profile[prep.STAGE_LIMIT_OFFSET] == limit and len(profile) == prep.PROFILE_BYTES
 assert prep.profile_bytes(bytearray(prefix), bytes(range(1, 33)), firmware)[prep.STAGE_LIMIT_OFFSET] == 0
-for bad in (7, -1, True, 'a', None):
+for bad in (8, -1, True, 'a', None):
     try:
         prep.profile_bytes(bytearray(prefix), bytes(range(1, 33)), firmware, bad)
     except ValueError:
         continue
     raise SystemExit('profile accepted stage limit ' + repr(bad))
 # The association and address stages declare their entropy unqualified and carry the association's time budget; no other
-# stage does. Only the address stage asks for DHCP and carries the network's bounds.
+# stage does. Only the address and data stages ask for DHCP and carry the network's bounds.
 for limit in prep.STAGE_LIMITS:
     profile = prep.profile_bytes(bytearray(prefix), bytes(range(1, 33)), firmware, limit)
     associating = limit in prep.ASSOCIATING_STAGES
@@ -63,9 +63,9 @@ for limit in prep.STAGE_LIMITS:
     acquisition, lease_cap = struct.unpack_from('<II', profile, prep.PROFILE['address_timeout_ticks'])
     tx = struct.unpack_from('<Q', profile, prep.PROFILE['tx_timeout_us'])[0]
     queue, resolve = struct.unpack_from('<II', profile, prep.PROFILE['queue_timeout_ticks'])
-    assert (limit == prep.ADDRESS_STAGE) == bool(dhcp) == bool(acquisition) == bool(lease_cap) == bool(tx) == bool(queue) == \
+    assert (limit in prep.ADDRESSING_STAGES) == bool(dhcp) == bool(acquisition) == bool(lease_cap) == bool(tx) == bool(queue) == \
         bool(resolve), (limit, dhcp, acquisition, lease_cap, tx, queue, resolve)
-    if limit == prep.ADDRESS_STAGE:
+    if limit in prep.ADDRESSING_STAGES:
         # Ticks are milliseconds. DHCP holds two discovers, the first at 250 ms with a 5 s wait for the offer, the second
         # with 10 s; or one discover and a request with its full 5 s wait. The resolve waits for the lease and then one DNS
         # answer, at least 4 s; each frame's transmission and queueing end well inside the resolve.
@@ -93,5 +93,12 @@ except ValueError:
 else:
     raise SystemExit('address stage accepted without --wifi')
 board.check_wifi_stage(parse('--radio-stage-limit', '6', '--wifi', 'name'))
+try:
+    board.check_wifi_stage(parse('--radio-stage-limit', '7'))
+except ValueError:
+    pass
+else:
+    raise SystemExit('data stage accepted without --wifi')
+board.check_wifi_stage(parse('--radio-stage-limit', '7', '--wifi', 'name'))
 board.check_wifi_stage(parse('--radio-stage-limit', '4'))
 print('PASS radio stage limit: option parsed and refused, frozen in the entry, written into the prepared profile')

@@ -36,8 +36,8 @@ a 232-byte head that gives the total length and the access point count, then one
 44-byte entry per access point, then the 16-byte scan counts when head flags
 bit 10 is set, then the 48-byte association tail when bit 9 is set, then the
 16-byte RSN summary when bit 11 is set, then the 16-byte fault site when bit 12
-is set, then the 28-byte transport trace when bit 13 is set, then the 64-byte address section when bit 14 is set. The head
-carries the record version (4 since the address section). The image exports the version it
+is set, then the 28-byte transport trace when bit 13 is set, then the 64-byte address section when bit 14 is set, then
+the 36-byte data section when bit 15 is set. The head carries the record version (5 since the data section). The image exports the version it
 writes as `os_radio_result_version`, and admission refuses an image whose
 version the runner's `tools/radio_result.py` does not read, naming both
 (`checks/radio-record-version.py`). The scan counts are:
@@ -389,6 +389,65 @@ The radio owner's deadline is 10 ms before the session end, and the session ends
 association budget on the prepared profile. `checks/radio-network-dhcp-dns.py` runs the stack against a scripted
 server for an offer and ACK, a NAK, and no reply, and `checks/board-radio.c` covers the fenced end, no lease and the
 bound.
+
+## The data stage fetches a known number of bytes from a public host over TCP
+
+Status: **host-tested**. No board run has reached it.
+
+`--radio-stage-limit 7` (`BOARD_RADIO_STAGE_DATA`) runs the address stage with the same profile and bounds, but the
+client resolves `speed.cloudflare.com` in place of `example.com`. When the resolve returns an address, the client runs
+one HTTP exchange through the SDK socket API (`include/sunstone_net.h`):
+
+1. `SUNSTONE_NET_OPEN_TCP`, then `SUNSTONE_NET_CONNECT` to the resolved address on port 80.
+2. `SUNSTONE_NET_SEND` of `GET /__down?bytes=1048576 HTTP/1.1` with `Host: speed.cloudflare.com` and
+   `Connection: close`, an 85-byte request. Cloudflare's speed-test endpoint returns exactly the requested number of
+   bytes with a `Content-Length` header, over plain HTTP.
+3. `SUNSTONE_NET_RECEIVE` of up to 1,472 bytes at a time until the header's blank line and then 1,048,576 body bytes
+   have arrived. The first header line must be `HTTP/1.x 200`.
+4. `SUNSTONE_NET_CLOSE`.
+
+The client then erases the address and wakes the owner, which has waited for the exchange; the stage ends through the
+offline fence as the address stage does. A refused status, a malformed first line, bytes beyond the body, a failed
+reply or the client's bound closes the socket and ends the exchange; the stage still ends normally, with the failure in
+the record. A resolve without an address skips the exchange.
+
+The exchange measures what the stack and the radio deliver to an application. The pinned stack's receive window is four
+segments (`ipconfigTCP_RX_BUFFER_LENGTH`, 5,840 bytes), so the throughput is bounded by about 5,840 bytes per round
+trip: near 1.2 Mbit/s at a 40 ms round trip. Each receive is one request and reply through the network service.
+
+### The data section holds counts, codes and times only
+
+Head flags bit 15 marks a 36-byte data section after the address section (`struct a733_radio_data` in
+`include/a733_radio_result.h`). It holds:
+
+- **Step:** the last step begun (open, connect, send, receive, close, done).
+- **Failure:** the first failing reply's result and its stack result.
+- **Flags:** every body byte arrived and the socket closed; the first line was malformed; the status was not 200; more
+  bytes came than the body's size; the client's bound passed.
+- **Counts:** the HTTP status, the header bytes through the blank line, the body bytes and the receives that carried
+  bytes.
+- **Times,** in microseconds on the client task: the connect from its submit to its reply (the TCP handshake, one round
+  trip, the latency measure); the first response bytes after the request's send (one round trip and the server's
+  time); and the body, from the first response bytes to the last body byte. The decoder reports the throughput as the
+  body's bits over the body time.
+
+The section holds no address, port or name.
+
+### The exchange is bounded by the startup deadline
+
+The data stage's bound is the 50 s startup deadline rather than the address stage's 17 s. The runtime lease (20 s,
+renewed 7 s before its end) renews inside it. The client gives every request the time left until 2 s before the
+startup deadline, and the close 1 s. The owner's offline fence then has the last 1 s. A request still waiting when its
+time ends returns a timeout and the client closes the socket.
+
+- **Nominal.** The address stage's answer comes 5 to 8.5 s after arming. A 40 ms round trip gives the handshake
+  and the first bytes within 0.2 s, and the body in about 7 s, so the stage ends by about 16 s.
+- **Worst case.** A slow path stops the exchange 2 s before the startup deadline; the record then has the bytes
+  received and the time bound passed.
+
+`checks/board-radio.c` covers a complete exchange, a refused status, excess bytes, a receive timeout, the client's
+bound and a resolve without an address, and it checks that neither the record nor the board object keeps the
+resolved address. A build in which the owner fences before the exchange ends, or one that accepts excess bytes, fails it.
 
 ## Entropy and credentials gate association only
 
