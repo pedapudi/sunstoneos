@@ -1,0 +1,147 @@
+# Gate the NPU clocks of the OS service when its queue is idle
+
+Status: design for review; not built. It connects the idle clock gating that the finite idle benchmark qualified
+([fast path](npu-fast-path.md#idle-gating-of-the-npu-clock)) to the NPU service of the OS image, whose applications
+submit through the EL0 ring. The OS image today never calls `npu_runtime_queue_power_start`, so its NPU stays clocked
+from OPEN to CLOSE ([status](../status/npu.md), open work item 6).
+
+## What changes and what stays
+
+The gate stops the clocks inside the NPU and nothing else. It writes two registers of the NPU's own window at
+`0x03600000`; it changes no power domain, rail, PLL, CCU gate or reset, and no voltage or frequency.
+
+| Resource | State while gated | Why |
+| --- | --- | --- |
+| NPU core clocks (`+0x000` bit 0) | stopped | the vendor's internal clock suspension, below |
+| PCK-600 domain 4 (NPU, row at `0x07064000`) | ON, unchanged | the ROM uses the shared SRAM at `0x74000-0xf3fff` for its stack and FEL scratch, and the A733 User Manual V1.00 section 2 requires the NPU powered while that SRAM is used ([power boundary](../npu.md#the-supported-npu-power-boundary-preserves-shared-sram)); a domain cycle would also need full startup, with the vendor's 2 ms wait after power (`vip_drv_device_platform.c:1385-1387`) |
+| DCDC2 (NPU VDD, shared with VDD-SYS, VDD-DRAM and others) | on at 800 mV | shared supply, boot-on and always-on in the vendor board tree (`sun60i-a733-orangepi-zero3w.dts:2123-2131,2931-2933`) |
+| PLL_NPU at 852 MHz, NPU CCU gate and reset | running, unchanged | a PLL relock and the startup sequencer would replace a microsecond resume with a millisecond one |
+| Page tables, mappings, slots, joined sequences, ring | unchanged | gating touches no memory |
+
+So the change is a clock gate, not a domain power-down. It goes to review because it writes NPU control registers
+outside a job.
+
+## Register sequence
+
+The sequence is the silicon branch of the pinned VIPLite 2 source, `vip_drv_pm.c:142-220` (SHA-256
+`f92cc17a7bf5b9fa40a2991dbf9e511eb4b0cddcf09829f2b047bfe4cf141d35`; `inc/vip_lite_config.h:161-163,470-475` selects
+silicon and enables internal clock suspension). The part descriptor `a733_npu_idle_part` (`include/a733_npu_idle.h`)
+holds every offset and bit; `drivers/npu/npu_idle.c` performs the sequence, unchanged from the qualified benchmark.
+
+| Step | Operations |
+| --- | --- |
+| Gate | Read `+0x000`; keep the scaler field, bits 8:2 (`0x100`). Write it with bit 0 (gate) and bit 9 (reload pulse) set, then with bit 9 clear. Wait at least 1 µs. No register is read afterwards. |
+| Ungate | Read `+0x000` (the only register read while gated). Write it with bit 0 clear and bit 9 set, then with bit 9 clear. Wait at least 1 µs. Read `+0x000` again: bit 0 still set means the clocks did not start, and the queue is retained. Read `+0x10c`; keep its scaler field, bits 7:1 (`0x80`), and pulse bit 0 high then low. Read the idle word `+0x004` and require all units idle under `0x7fffffff`, as `vipdrv_hw_wait_idle` does. |
+
+Each write completes with a DSB. The event word `+0x010` clears on read, so no power path reads it. Any unexpected
+readback, failed write or expired settle (bounded at 1 ms) retains the queue with the first failing step recorded,
+as in the benchmark; nothing retries.
+
+## When the NPU gates and ungates
+
+- **Gate.** The power owner, a static EL1 task on the NPU interrupt core, gates after 10 ms of continuous idle. It
+  waits on the shared deadline facility and is woken by no submission and no completion; under load its alarm fires
+  once per 10 ms and rearms. It gates only under the queue lock and only when the direct queue holds no job,
+  completions equal submissions, the last completion left every unit idle, the lifetime window is open and the
+  interrupt controller reports the NPU interrupt neither pending nor active. While gated it arms no alarm.
+- **Ungate, in place.** The device is needed only when a job starts. `start()` in `drivers/npu/npu_runtime_queue.c`,
+  which every job start passes through, runs the ungate sequence itself when the phase is gated, then queries the
+  interrupt controller once (a pending NPU interrupt after the ungate is retained as `RESUME_IRQ`) and writes the
+  command address and fetch word as today. For the EL0 ring that is the doorbell supervisor call, so the first job
+  after an idle period resumes without waking any task.
+- **Rearm.** The completion interrupt of the first job after an ungate notifies the owner once, so that it arms its
+  idle alarm again. All other completions wake no task.
+
+The doorbell, the completion interrupt and the owner run on the same core (`os_npu_queue_core`; the doorbell refuses
+any other core), and each holds that core's interrupts masked while it touches the queue, so the gate and an in-place
+ungate cannot interleave. No predicate over the ring is needed: an entry published while the device is gated starts
+through the doorbell, which ungates it. A gate that falls between a publish and its doorbell costs one ungate and
+changes no result.
+
+This replaces the benchmark's ungate-by-owner path (`npu_runtime_queue_admit`, `npu_runtime_queue_wait_ready`,
+`npu_runtime_queue_power_kick`) for the OS. The owner path was built for EL1 producers that can block; an EL0
+producer inside the doorbell cannot block or notify a task (`apps/os/npu-queue.c`, `notify`), and the in-place ungate
+needs neither.
+
+## Latency added
+
+The first job after an idle period of at least 10 ms waits for the ungate; every other job waits for nothing.
+
+- **Measured.** In the five gating rounds of the finite idle benchmark on port 3-3 (852 MHz, 800 mV), the time from
+  the resume request to readiness was at most 25 µs, and at most 7.04 µs (169 ticks of the 24 MHz counter) in rounds
+  4 and 5 (`1793595809517564687-116973a0`, `1793595893101543391-d845400a`). Those figures include waking the owner
+  task, because the benchmark ungated in the owner.
+- **Predicted for the in-place ungate.** Eight register accesses, four DSB-completed writes and the 1 µs settle, with no task wake:
+  2 to 7 µs added to the first job, with the NPU core's interrupts masked for that time inside the doorbell. The NPU
+  core is a service core, outside the real-time bar on cores 1 to 7. The 100 µs resume budget of the benchmark stays
+  the acceptance limit.
+- **Jobs in a busy stream.** No added latency and no added work per job: the gate check runs only on the owner's
+  alarm.
+
+## Power saved
+
+No figure exists, and none can be measured on these boards today. The PMIC provider reads no DCDC2 current or power
+(only revision, enable and voltage-selector bytes), DCDC2 also feeds VDD-SYS, VDD-DRAM and other loads, and no
+external meter can be attached. What the gate can save follows from what it stops:
+
+- it removes the dynamic power of the NPU's internal clock tree and idle units in gaps longer than 10 ms;
+- it keeps leakage of the powered domain, the running PLL_NPU and the shared rail, so it saves less than a domain
+  power-down would;
+- it saves nothing in gaps shorter than 10 ms, and the idle delay is a hysteresis setting, not a measured break-even.
+
+A measurement needs a current meter on the DCDC2 output or the board supply, with the control and gating images of
+the benchmark run back to back. Until then the change is justified by the vendor enabling the same suspension by
+default, at a measured latency cost of a few microseconds on the first job after idle.
+
+## Joined sequences, in-flight jobs and the final fence
+
+- **No gate during a job.** The direct queue holds a job from its start until its completion is accepted, and the
+  gate requires an empty queue. A joined sequence is one job: its parts run back to back in one fetch, their
+  intermediate events were removed when the sequence was built (`a733_npu_sequence_prepare`), so there is no
+  completion, and no idle window, between parts.
+- **The final fence.** A fence completes only in the completion interrupt, after the event word reads 1 and every
+  unit reads idle (`complete()`), so a sequence's fence completes after its last part's writes, as without gating.
+  An interrupt that arrives while the device is gated, or with no job queued, is retained as a fault without any
+  register access; it never completes or drops a fence.
+- **Timeouts.** A job's timeout starts when `start()` writes its doorbell, after the ungate, so the ungate does not
+  consume job time.
+- **Dependent jobs.** A job submitted with a dependency fence starts from the completion interrupt of its
+  predecessor, when the device is running; it never ungates.
+- **Registration.** Building a joined sequence writes command memory and registers it with the direct queue before
+  the first job. It accesses no NPU register, so the gate state does not matter to it.
+
+## Close, failure return and the ROM
+
+Every path that ends the NPU lifetime ungates first, so the NPU is never left gated and the ROM never runs with the
+NPU clocks stopped (shared-SRAM access while gated is unqualified):
+
+- **CLOSE.** `npu_runtime_queue_return` stops the owner, which ungates before it parks; the close then runs as
+  today.
+- **Failure return with the queue open.** The NPU stop path ungates in place, under the queue lock, before its first
+  other NPU register access, and the NPU capture at return reads registers only after that. A failed ungate retains
+  the queue and the failure return reports it, as for any retained NPU fault.
+
+## Construction
+
+1. `apps/os/npu-queue.c`, after the claim: call `npu_runtime_queue_power_start` with `a733_npu_idle_part`, gating
+   enabled, non-strict budget, a priority above the application's on the NPU core, and the GIC query of the NPU
+   interrupt that the benchmark uses.
+2. `drivers/npu/npu_runtime_queue.c`: in `start()`, ungate in place when gated, in place of returning 0; in the
+   completion interrupt, notify the owner once after an ungate; in the owner, arm no alarm while gated.
+3. The NPU stop path: ungate in place before other register access when gated.
+
+No new state machine, register list or manifest field: the part descriptor, `npu_idle.c` and the owner are the
+qualified ones.
+
+## Checks and board qualification
+
+- **Host.** `checks/npu-idle.py` and the native owner check gain cases for an in-place ungate from the doorbell, a
+  publish that races the gate, a joined sequence whose parts must not be split by a gate, and a failure return while
+  gated, each with a mutation that the case must catch (ungate skipped, gate with a job queued, fence completed by an
+  interrupt while gated, stop path without the ungate).
+- **Board.** One run each of a control image (owner with gating disabled) and a gating image of the EL0 ring with a
+  joined sequence, at 852 MHz and 800 mV, with idle gaps of 9 ms (must not gate), 11 ms and 100 ms before groups of
+  cold jobs. Prediction: outputs equal the reference; the 9 ms gaps never gate; every gap of 11 ms or more gates once
+  and ungates once; the first job after a gated gap is 2 to 7 µs slower than the control's and never more than
+  100 µs; busy throughput and per-job latency equal the control's within the benchmark limits; ROM return with the
+  NPU stopped.
