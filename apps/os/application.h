@@ -24,6 +24,12 @@ const struct ss_result *os_application_result(void);
 size_t os_application_result_capacity(void);
 /* Admission (os_large_prepare): take the published record, before the application's tables are built. */
 int os_result_memory(void);
+/* Run-time memory at EL1 (apps/os/large.c), for the memory service (apps/os/memory.c): a umem status. */
+int os_large_acquire(uint64_t bytes, unsigned access, uint64_t *base);
+int os_large_release(uint64_t base);
+/* The memory service's task: created by the large start entry, at EL1. */
+int os_memory_start(void);
+int os_memory_task_privileged(void (*entry)(void *));
 /* Generated: the table behind ss_grant()->regions, the session's inputs and outputs and the manifest's other regions. */
 extern struct ss_span ss_grant_spans[];
 struct a733_pin_handoff;

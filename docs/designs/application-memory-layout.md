@@ -1,6 +1,6 @@
 # Design: application memory sized from the build and the manifest
 
-Status: **qualified on the board** for the heap from the ledger, the main stack in the ledger, manifest regions in the 48 MiB window, the slot 1 area and the upper memory. Also qualified: preserving runs of those regions, and an NPU pool in the slot 1 area. **Implemented**, host and emulator checked: the layout record, scratch regions, the preservation estimate and budget, and constructors that run after the heap is attached. **Open**: the application image area above `0x4800_0000`, a layout record that writes the linker script, run-time memory requests, a stack pool with a guard block per worker, and removal of the heap threshold `heap_link_max`.
+Status: **qualified on the board** for the heap from the ledger, the main stack in the ledger, manifest regions in the 48 MiB window, the slot 1 area and the upper memory. Also qualified: preserving runs of those regions, and an NPU pool in the slot 1 area. **Implemented**, host and emulator checked: the layout record, scratch regions, the preservation estimate and budget, constructors that run after the heap is attached, and run-time memory requests (board-qualified). **Open**: the application image area above `0x4800_0000`, a layout record that writes the linker script, a stack pool with a guard block per worker, and removal of the heap threshold `heap_link_max`.
 
 Readers are assumed to know AArch64 stage-1 translation (Arm ARM DDI 0487, D8), the FreeRTOS SMP port, [memory-architecture.md](memory-architecture.md) and [large-app-regions.md](large-app-regions.md).
 
@@ -14,7 +14,7 @@ An application on SunstoneOS meets memory limits that come from constants in the
 | 2 | Data, bss, static stacks and heap: about 10 MiB | `RAM ... LENGTH = 14M` and `ASSERT(__bss_end <= 0x42000000)` in `link.ld`; `__heap_end <= 0x41c00000` in `cpu-return-host.py` | A heap above `heap_link_max` (4 MiB) comes from the ledger, so the manifest accepts up to 11 GiB of `heap_bytes`; linked data, bss and static stacks stay in the 10 MiB. |
 | 3 | Input, work and output regions, GPU buffers, NPU pool: one 48 MiB window | `window` in `tools/memory_layout.py` | Lifted. Regions continue into the slot 1 area (`0x4800_0000..0x7900_0000`) and the upper memory (`0x8000_0000` to the installed memory). |
 | 4 | EL0 reaches only `0x4000_0000..0x4800_0000` through the shared table | `platform/a733/platform.c` maps 64 blocks for EL0 | Lifted for regions the application is granted: its own tables map them (see "What EL0 reaches"). |
-| 5 | Large regions exist only at build time | [status/large-regions.md](../status/large-regions.md) | Open: run-time requests. |
+| 5 | Large regions exist only at build time | [status/large-regions.md](../status/large-regions.md) | Lifted by run-time requests (`ss_memory_acquire`). |
 
 Other constants: the board runner uploads and backs up the FEL reach, `0x4000_0000..0x1_0000_0000` (`tools/board_images.py`); the boot-slot planner loads below `0x4700_0000` (`tools/boot-slots.py`). The ledger's entry storage is sized at build time from the regions the manifests declare (no fixed count). A space needs at most `APP_SPACE_PAGES` (13) table pages. The manifest holds as many regions as it declares (at most 255).
 
@@ -27,7 +27,7 @@ Other constants: the board runner uploads and backs up the FEL reach, `0x4000_00
 | Where the application lives | Regions, heap and stacks in the slot 1 area and the upper memory, by the ledger. The image area (text, read-only data, data) above the OS core is open. |
 | How the application is mapped | By its own page tables at EL0, as [large-app-regions.md](large-app-regions.md) designs for upper memory. |
 | How the image is loaded | The FEL upload and the stage-2 loader write each ELF load segment to the address where it links, anywhere below 4 GiB. A first-stage loader that places data above 4 GiB is not built until a consumer needs it; loading an application as a code region (card speed, relocation, instruction-cache maintenance) waits for a plug-in consumer. |
-| Heap, stacks and large regions | Obtained from the region ledger when the application is admitted; run-time acquisition is open. |
+| Heap, stacks and large regions | Obtained from the region ledger when the application is admitted. While it runs, the application takes more with `ss_memory_acquire`. |
 | Hardware bounds | Checked against `include/dma_address_width.h` for each region from the devices the manifest names. |
 
 ## The memory map
@@ -119,32 +119,63 @@ The GPU admission accepts any 2 MiB aligned region below 2^36, so GPU buffers ta
 
 The NPU pool has no build parameter and no link-time symbol. The EL3 tables map every DRAM block that the decode check passed, and the return cleans the ranges that the OS published, so the pool can be anywhere the ledger has memory. `checks/npu-pool-isolation.py` builds the tables with the production memory layer at several pool placements, including one above 4 GiB, walks them with an independent walker over the whole 32-bit device space, and requires exact translations, permissions and unmapped guard pages.
 
-## Memory requests while the application runs (open)
-
-No SDK call exists yet; this is the design.
+## Memory requests while the application runs
 
 ```c
-struct ss_memory_request {
-    uint64_t bytes;       /* rounded up to 2 MiB */
-    uint64_t align;       /* 0: 2 MiB; at least 1 GiB for requests of 1 GiB or more */
-    uint32_t access;      /* SS_ACCESS_READ, SS_ACCESS_WRITE, SS_ACCESS_GPU_*, SS_ACCESS_NPU */
-    uint32_t flags;       /* SS_MEMORY_BELOW_4G; contents are always zeroed */
-};
-int ss_memory_acquire(const struct ss_memory_request *, void **base, uint64_t *bytes);
+enum { SS_MEMORY_READ = 1, SS_MEMORY_WRITE = 2 };
+int ss_memory_acquire(uint64_t bytes, unsigned access, void **base);
 int ss_memory_release(void *base);
 ```
 
-Like the other `ss_*` calls, these are plain calls at EL0. Each posts a request to an EL1 service task and blocks the caller on a task notification. They are setup and teardown operations, not for time-critical paths.
+`ss_memory_acquire` takes `bytes`, rounded up to whole 2 MiB blocks, from the ledger. It zeroes the memory and maps it
+in the application's tables with the access asked for, read or read-write. The address is also the physical address.
+`ss_memory_release` gives back memory that `ss_memory_acquire` returned. Both return `SS_MEMORY_OK` or a negative
+status (`include/sunstone_app.h`).
 
-**Ledger.** The ledger's entry storage is caller storage sized at build time from the manifests, so it cannot grow while the system runs. Run-time requests need entries kept in pages of 170 entries (24 bytes each) that the ledger extends from the metadata arena when a page fills. A request fails with `NO_SPACE` only when no free extent of the size exists, or with `NO_TABLES` when no table page is available. The manifest's `region_count` counts regions declared at admission; run-time requests do not use it.
+The work needs EL1: the ledger's metadata, the zeroing through the kernel's mapping and the TLB invalidation. Like the
+other `ss_*` calls, these are plain calls at EL0. Each one puts its request on the caller's stack, links it into one
+list and wakes the EL1 memory service task (`apps/os/memory.c`). The caller then sleeps on its request notification
+index. The main task sleeps in its OS wait, which the supervisor counts as blocked until the session ends: the work
+waits on no device and is bounded by the memory it zeroes. The service runs on the service cores at the lowest priority
+above idle, so zeroing delays no other service. These are setup and teardown calls, not calls for a control loop.
 
-**Table pages.** In place of the arena sized at build time, the arena takes a 2 MiB extent from the ledger as kernel-owned, EL1-only metadata when it is empty, giving 512 pages. A request costs at most two pages, so one extent serves 256 requests. The walker reads tables through the data cache (TCR_EL1 IRGN0 and ORGN0 are 1), and the service task writes them with cacheable stores followed by `DSB ISH`.
+**Ledger.** The unified ledger (`include/umem.h`) already takes its entry storage from the memory it manages, so a
+run-time request needs no storage sized at build time. A request fails with `SS_MEMORY_NO_SPACE` only when no free
+extent of the size exists. The extent is 2 MiB aligned. A 1 GiB alignment for large requests, which the earlier design
+proposed against fragmentation, is not used: the space maps run-time memory with 2 MiB blocks either way.
 
-**Update protocol.** The service task works on the application's root and level-2 pages while its tasks run on other cores.
+**Table pages.** Admission builds the space with its own level-2 page for every gigabyte the kernel maps
+(`APP_SPACE_PRIVATE_TABLES` in `include/app_region.h`). The exception is a gigabyte that one of the application's
+regions covers whole, which stays one 1 GiB block. That is at most the 13 pages the space could need before. A request
+therefore never replaces a table descriptor, whose old value other cores' walks may have cached. It changes only
+block entries of pages the space owns. The pages are registered with the cache-policy tables as before, so a chunk
+conversion keeps them in step.
 
-- **Acquire.** The entries covered are invalid, so no earlier translation can be in a TLB. The task writes the new level-2 page contents, then the level-1 entry that points to it, cleans and invalidates the lines of every page it wrote (`DC CIVAC` and `DSB SY`), and replies. The cleaning is required: the eight-core images walk their tables without the data caches, so a descriptor only in the writer's cache is invisible to the walker. The requesting core executes an `ISB` before it first touches the memory. Another core that faults on an address that was invalid retries and finds the entry.
-- **Release.** Break before make: write the entry invalid and `DSB ISH`. The extent stays reserved in the ledger until the invalidation described below has completed for every core that could hold an entry. A release of a region with a device grant is refused.
-- Resizing in place and changing permissions are not offered.
+**Mapping.** The application's space is a CPU space of the ledger (`umem_map`, `space_ops` in `apps/os/large.c`).
+`app_space_set_access` (`kernel/appmem/app_region.c`) gives EL0 access to the extent's blocks, or takes it away. Every
+block is checked before the first store: a grant needs the kernel's EL1-only block, a removal a block with EL0 access.
+
+**TLB invalidation.** A grant changes valid entries, not invalid ones, because every space maps all of DRAM at EL1. The
+block was the kernel's EL1-only block, and an EL1 access through the space (an interrupt handler on a core that runs
+the application, for example) can leave that entry in a TLB under the space's ASID. The architectural rule that a
+translation which faults is never cached does not cover this: the stale entry is valid and denies EL0 with a permission
+fault. `checks/app-region.py` shows the stale denial in its TLB model. Each grant and each removal therefore ends with
+one `TLBI ASIDE1IS` and `DSB ISH`. That form was measured in the soaks below and allowed up to 1,000 per second; it
+reaches every core, so no record of the application's cores is needed. A release removes the access, invalidates and
+only then returns the extent to the ledger (`umem_free`), so no other owner gets memory that a stale entry still maps.
+The requesting task executes an `ISB` before it returns from the call.
+
+**What a release accepts.** Only memory that `ss_memory_acquire` returned has the ledger's record of a mapping in the
+application's space. The heap, the stacks, the manifest's regions and the NPU pool were placed at admission and have
+none, so their release is refused with `SS_MEMORY_NOT_OWNED`. A device grant of run-time memory comes with stage 5 of
+[the manifest removal](application-manifest-removal.md).
+
+**Zeroing.** The service zeroes the extent and cleans it 2 MiB at a time, outside the ledger's lock, before it maps it.
+The ledger's zeroing hook stores 8 bytes at a time (`umem_maintain_el1`). On port 3-3 (`apps/memory-acquire`, entry
+`1796764520102396469-ade1feb4` in [application.jsonl](../evidence/application.jsonl)) a whole acquire, which is the zeroing,
+the clean, the mapping and the two wakes, took 198 to 200 ms for 1 GiB and 50 ms for 256 MiB, 5.4 GB/s, from a Cortex-A76
+task and from a Cortex-A55 task alike, because the service core does the work. The first acquire of the session, 256 MiB,
+took 143 ms (1.9 GB/s); the run does not show why. A release took 20 µs for 256 MiB and 33 µs for 1 GiB.
 
 ### Real-time cost of the broadcast invalidation
 
@@ -152,16 +183,10 @@ Like the other `ss_*` calls, these are plain calls at EL0. Each posts a request 
 
 - **When one can happen.** Only inside `ss_memory_release()` and `ss_memory_acquire()` calls of the application itself, executed by the service task. No interrupt handler, context switch, driver, fault handler or timer issues one. A context switch writes TTBR0 and needs no invalidation because every entry is non-global and carries an ASID. The static path (regions granted before the main task starts) issues none after boot.
 - **Never on a hot path.** An application's control loop acquires its memory before it enters the loop and releases it after it leaves.
-- **Acquire needs none.** The entries are invalid before the call, and Armv8 does not cache invalid entries, so acquire needs `DSB ISH` only.
-- **Release prefers the weaker forms**, in this order:
-  1. The kernel does not need the invalidation until the extent is reused, because the extent stays reserved in the ledger. The service task keeps a released extent reserved, with its entries invalid, until the application's teardown or until another request needs the space. A stale entry can only be reached by a bug of the application, which then reads memory that still belongs to it.
-  2. When the extent must be reused before teardown, the task invalidates locally with `TLBI ASIDE1` (not broadcast) on each core that runs a task of the application, by an inter-processor request to exactly those cores, known from the application's affinity masks in the manifest.
-  3. The broadcast form `TLBI ASIDE1IS` or `TLBI VAE1IS` is the fallback if the local form cannot be shown correct.
+- **One per call.** Acquire and release each issue one `TLBI ASIDE1IS` (see "TLB invalidation" above). The earlier plan assumed acquire needs none because its entries would be invalid; they are valid EL1-only entries. It also preferred a deferred or local invalidation on release. The broadcast form needs neither a reserved extent nor a record of the application's cores, and the soaks below allow it.
 - **Measured.** Soaks of 25 s on port 3-1 run the mimus recognition on eight workers with the control path at 10 kHz on core 4 (250,000 periods per soak) and an OS task on core 5 that issues 1,000 invalidations per second (`SUNSTONE_TLBI_ISSUER`, `apps/os/tlbi-issuer.c`; forms 1 `TLBI VAE1IS`, 2 `TLBI ASIDE1IS`, 3 `TLBI VMALLE1IS`). The page and ASID forms raise the control path's maximum latency from 3.33 us (no task) to 3.54 us at most, and the 99.99th percentile stays within 0.5 us. The all-entries form gave one soak of six at 5.62 us with a jitter of 5.38 us against the 5 us bound, which the data neither tie to the invalidation nor exclude. The page and ASID forms are therefore allowed as the fallback of the release protocol up to 1,000 per second; the all-entries form is not used. The record is `application-memory-layout-tlbi-soaks`. The earlier latency-diagnostic runs (issuing core waits at most 9.8, 8.6 and 6.8 us) could not resolve a few microseconds. Unmeasured: 100 per second, invalidations of entries the receiving cores use, and receivers on the Cortex-A76 cores.
 
-**Fragmentation.** The mapping stays identity, because device DMA uses physical addresses. A request therefore needs contiguous physical memory. First fit with 1 GiB alignment for large requests keeps large gaps whole. A request that fails for fragmentation reports the largest free extent so that the application can retry with less. If fragmentation shows in practice, the remedy is to separate virtual from physical addresses for CPU-only memory (discontiguous 2 MiB extents at consecutive virtual addresses). Memory that a master reads or writes stays identity mapped, or is reached through IOVA mappings by the masters behind the IOMMU (display, G2D, codecs, camera). Masters without an IOMMU (DMA0, xHCI, the PCIe endpoint, and the NPU aside from its own MMU) need physical contiguity or a per-transfer scatter list. This step is not scheduled.
-
-**Zeroing.** The service task zeroes a granted extent in 2 MiB steps at a priority below the application's and before it signals the reply. At 5 GB/s, the single-core read rate in [dram-bandwidth.md](dram-bandwidth.md), 1 GiB takes about 0.2 s. The write rate is a board measurement of the step that adds the call.
+**Fragmentation.** The mapping stays identity, because device DMA uses physical addresses. A request therefore needs contiguous physical memory. The ledger's size classes choose the extent. A request that fails for fragmentation returns `SS_MEMORY_NO_SPACE` and does not report the largest free extent. If fragmentation shows in practice, the remedy is to separate virtual from physical addresses for CPU-only memory (discontiguous 2 MiB extents at consecutive virtual addresses). Memory that a master reads or writes stays identity mapped, or is reached through IOVA mappings by the masters behind the IOMMU (display, G2D, codecs, camera). Masters without an IOMMU (DMA0, xHCI, the PCIe endpoint, and the NPU aside from its own MMU) need physical contiguity or a per-transfer scatter list. This step is not scheduled.
 
 ## Qualified runs
 
@@ -177,7 +202,7 @@ The records are in [the evidence file](../evidence/application-memory-layout.jso
 ## Limitations and open work
 
 1. **Application image area** (text, read-only data, data above the OS core): renamed application sections, a `layout.ld` produced from the record by a two-link build, boot-table text mapping at EL1 and EL0, stage-2 loader extents and thunk checks for the real size. Board run: a returning image whose text is 40 MiB, run to a normal return, with an EL1 call into the text.
-2. **Run-time requests** (`ss_memory_acquire`, `ss_memory_release`): ledger pages, table-page extents and the release protocol, with a board run that acquires and releases 256 MiB and 1 GiB regions from the A76 and A55 clusters and records the release latency and zeroing rate. It depends on the heap and on the slot 1 tables.
+2. **Run-time requests** (`ss_memory_acquire`, `ss_memory_release`): done. Checked on the host (`checks/app-region.py`), in QEMU (`checks/qemu-os-boot.py`, the `memory-` cases) and on port 3-3 by `apps/memory-acquire` (entry `1796764520102396469-ade1feb4`; see "Zeroing" in the section on memory requests).
 3. **Heap for every application**: remove `heap_link_max` so that every heap comes from the ledger when the decode check passes, with the linked heap as the fallback of an image whose decode check fails. This changes the mimus image, so it waits for a board run of mimus.
 4. **Stack pool**: worker stacks from the ledger with a guard block below each.
 5. **Planned checks** for the open items: `checks/memory-layout.py` equality of the record with the constants for every manifest and image and equal section sizes between the two links. Then `qemu-os-boot.py` with a 100 MiB text; a 256 MiB INPUT at `0x5000_0000` uploaded by FEL whose EL0 checksum equals the host's; one NPU graph from a 96 MiB pool above `0x4800_0000` with output equal to the 48 MiB pool run.

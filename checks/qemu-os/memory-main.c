@@ -1,0 +1,84 @@
+/* Test application of checks/qemu-os-boot.py for memory taken while the application runs (ss_memory_acquire,
+ * docs/designs/application-memory-layout.md). The input region holds a mode:
+ *   mode 0: acquire 256 MiB read-write and write a pattern to every 4 KiB, release it, and acquire 256 MiB again, which
+ *           must read zero wherever it lies; a task on a worker core acquires, writes and releases 64 MiB; then 1 GiB is
+ *           acquired, written at both ends and released; and the refusals: a second release, a release of the input
+ *           region, of an address inside an acquired extent, an acquire of no bytes and a write-only acquire. The result
+ *           is {tag, first base, second base, nonzero words seen, worker status, 1 GiB base, the five refusals packed in
+ *           bytes 0 to 4 as negated statuses}.
+ *   mode 1: acquire 64 MiB, release it and read its first byte: an EL0 fault at that address.
+ *   mode 2: acquire 64 MiB read-only, read it, then write its first byte: an EL0 fault at that address. */
+#include "memory_test-app.h"
+#include "FreeRTOS.h"
+#include "task.h"
+
+#define TAG UINT64_C(0x4d454d4f5259)      /* "MEMORY" */
+#define MIB (UINT64_C(1) << 20)
+
+static StaticTask_t worker_state;
+static StackType_t worker_stack[1024];
+static volatile int worker_status = 1;
+
+static void worker(void *unused)
+{
+    (void)unused;
+    void *p;
+    int s = ss_memory_acquire(64 * MIB, SS_MEMORY_READ | SS_MEMORY_WRITE, &p);
+    if (s == SS_MEMORY_OK) {
+        volatile uint64_t *w = p;
+        for (uint64_t i = 0; i < 64 * MIB / 8; i += 512) w[i] = i;
+        s = ss_memory_release(p);
+    }
+    worker_status = s;
+    for (;;) vTaskDelay(1000);
+}
+
+void memory_test_main(const struct ss_grant *grant)
+{
+    const uint64_t mode = ((const uint64_t *)grant->regions[MEMORY_TEST_REGION_INPUT].base)[0];
+    void *p;
+    if (mode == 1 || mode == 2) {
+        if (ss_memory_acquire(64 * MIB, mode == 1 ? SS_MEMORY_READ | SS_MEMORY_WRITE : SS_MEMORY_READ, &p)) ss_fail(0xe01);
+        volatile uint8_t *b = p;
+        if (mode == 1) {
+            if (ss_memory_release(p)) ss_fail(0xe02);
+            (void)*b;
+        } else {
+            if (b[64 * MIB - 1]) ss_fail(0xe03);
+            *b = 1;
+        }
+        ss_fail(0xe04);
+    }
+    uint64_t result[7] = {TAG};
+    if (ss_memory_acquire(256 * MIB, SS_MEMORY_READ | SS_MEMORY_WRITE, &p)) ss_fail(0xe05);
+    result[1] = (uintptr_t)p;
+    volatile uint64_t *w = p;
+    for (uint64_t i = 0; i < 256 * MIB / 8; i += 512) w[i] = ~i;
+    if (ss_memory_release(p)) ss_fail(0xe06);
+    if (ss_memory_acquire(256 * MIB, SS_MEMORY_READ | SS_MEMORY_WRITE, &p)) ss_fail(0xe07);
+    result[2] = (uintptr_t)p;
+    w = p;
+    for (uint64_t i = 0; i < 256 * MIB / 8; i += 512) result[3] += w[i] != 0;
+    if (!ss_task_create_static_affinity_set(worker, "memory-worker", 1024, NULL, 2, worker_stack, &worker_state,
+                                            grant->worker_cores)) ss_fail(0xe08);
+    while (worker_status == 1) { ss_progress(); vTaskDelay(1); }
+    result[4] = (uint64_t)(int64_t)worker_status;
+    void *g;
+    if (ss_memory_acquire(UINT64_C(1) << 30, SS_MEMORY_READ | SS_MEMORY_WRITE, &g)) ss_fail(0xe09);
+    result[5] = (uintptr_t)g;
+    volatile uint64_t *gw = g;
+    gw[0] = 1;
+    gw[(UINT64_C(1) << 30) / 8 - 1] = 2;
+    if (gw[0] + gw[(UINT64_C(1) << 30) / 8 - 1] != 3 || ss_memory_release(g)) ss_fail(0xe0a);
+    void *unused;
+    const int refusals[5] = {
+        ss_memory_release(g),
+        ss_memory_release(grant->regions[MEMORY_TEST_REGION_INPUT].base),
+        ss_memory_release((uint8_t *)p + 2 * MIB),
+        ss_memory_acquire(0, SS_MEMORY_READ, &unused),
+        ss_memory_acquire(2 * MIB, SS_MEMORY_WRITE, &unused),
+    };
+    for (unsigned i = 0; i < 5; ++i) result[6] |= (uint64_t)(uint8_t)-refusals[i] << (8 * i);
+    if (ss_memory_release(p)) ss_fail(0xe0b);
+    ss_finish(result, sizeof result);
+}

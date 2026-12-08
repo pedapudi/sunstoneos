@@ -223,6 +223,22 @@ int ss_large_wait(unsigned index, uint64_t timeout_us);
  * puts a task in the space when other code created the task, for example a task of the OS; call it before the
  * task first runs. It changes nothing for a task already in the space. */
 void ss_large_attach(void *task);
+/* Memory while the application runs (docs/designs/application-memory-layout.md). ss_memory_acquire takes bytes, rounded up
+ * to whole 2 MiB blocks, from the memory ledger, zeroes it and maps it in the application's tables with the access asked
+ * for: SS_MEMORY_READ, or SS_MEMORY_READ | SS_MEMORY_WRITE. *base receives its address, which is also its physical
+ * address. ss_memory_release gives back memory that ss_memory_acquire returned, at that address; the address faults at
+ * EL0 afterwards. An OS service task does the work while the caller sleeps: setup and teardown calls, which take about
+ * as long as zeroing the memory, not calls for a control loop. Both return SS_MEMORY_OK or a negative status. */
+enum { SS_MEMORY_READ = 1, SS_MEMORY_WRITE = 2 };
+enum ss_memory_status {
+    SS_MEMORY_OK = 0,
+    SS_MEMORY_INVALID = -1,      /* no bytes, more than the memory, or another access */
+    SS_MEMORY_NO_SPACE = -2,     /* no free extent of the size */
+    SS_MEMORY_NOT_OWNED = -3,    /* release of an address that ss_memory_acquire did not return */
+    SS_MEMORY_FAILED = -4        /* no application space, a session that is ending, or a refused table change */
+};
+int ss_memory_acquire(uint64_t bytes, unsigned access, void **base);
+int ss_memory_release(void *base);
 /* 1 live with the granted devices ready, 0 not ready yet, -1 ended. */
 int ss_live(void);
 /* One atomic store: this application's supervision record. */
