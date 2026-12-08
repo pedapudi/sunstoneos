@@ -154,7 +154,9 @@ def run(path, profile, case):
     capacity = image.address('os_return_irq_capacity')
     assert get(count) == get(capacity) == expected
     ids = [get(image.address('a733_irq_routes')+16*i, 2) for i in range(expected)]
-    assert {35,71,97,143} <= set(ids)
+    assert {35,71,97} <= set(ids)
+    # The fixture application declares neither I2S capture nor the radio, so neither owner runs and neither line is routed.
+    assert not {143,194} & set(ids), (case, 'I2S or radio route without its owner')
     # The fixture application declares no USB device, so the USB0 owner never runs and its line is not routed.
     assert (188 in ids) == (mutant_route(path)), (case, 'USB0 route without its owner')
     if 'gpu' in profile:

@@ -144,9 +144,9 @@ static void typec(void *unused)
         }
         if(started)(void)a733_typec_poll(&board.typec.provider);
         BOARD_PROGRESS(BOARD_SERVICE_TYPEC);
-        /* Advance an owned I2C transfer without sleeping after each state.
-         * Attached monitoring reads status only once per REFRESH_US, so
-         * every other poll sleeps one tick, inside SERVICE_GAP_US. */
+        /* Advance an owned I2C transfer without sleeping after each state;
+         * otherwise sleep one tick. The OS image waits on the provider's
+         * wait_until and the PL9 interrupt instead (apps/os/typec-wait.h). */
         if(board.typec.bus.state>=A733_TWI_BEGIN&&
            board.typec.bus.state<=A733_TWI_COMPLETE)taskYIELD();
         else vTaskDelay(1);
@@ -380,7 +380,11 @@ void a733_smp_diagnostic_start(void)
     b.pmic.owner=s->pmic_owner;b.pmic.identity=s->generation;b.pmic.startup_deadline=s->deadline_us;
     for(unsigned i=0;i<2;++i)b.pmic.pins[i]=(struct a733_pin_config){s->pmic_pins[i][0],s->pmic_pins[i][1],s->pmic_pins[i][2]};
     b.pins.authorized[A733_PIN_L]=UINT32_C(3);
-    if(a733_board_host_workload(s->workload))b.pins.authorized[A733_PIN_L]|=(UINT32_C(1)<<8)|(UINT32_C(1)<<9)|(UINT32_C(1)<<12)|(UINT32_C(1)<<13);
+    if(a733_board_host_workload(s->workload)){
+        b.pins.authorized[A733_PIN_L]|=(UINT32_C(1)<<8)|(UINT32_C(1)<<9)|(UINT32_C(1)<<12)|(UINT32_C(1)<<13);
+        /* PL9, the FUSB302 INT_N, is an EINT (platform/a733/typec_native.c); no other bank-L pin takes one. */
+        b.pins.irq_banks=UINT32_C(1)<<A733_PIN_L;
+    }
     b.pins.latch[0]=(struct a733_pin_latch_handoff){s->latch_identity,s->latch_owner,s->latch_known_mask,s->latch_value};
     if(a733_board_radio_workload(s->workload)){
         b.pins.authorized[A733_PIN_G]=0x3f;b.pins.authorized[A733_PIN_M]=3;

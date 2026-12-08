@@ -433,12 +433,10 @@ int os_large_translate_el0(uintptr_t cpu, int write, struct aarch64_translation 
     return 1;
 }
 unsigned aarch64_device_cache_stride(void) { return 64; }
+/* The production admission of a command (a resident slot's or a joined sequence's, each with its stream intact). */
 static int fake_validate(void *context, const struct a733_npu_command *c)
 {
-    const struct npu_runtime *rt = ((struct npu_runtime_queue *)context)->runtime;
-    for (unsigned i = 0; i < rt->slots; ++i)
-        if (c->device == rt->commands[i + 1].device && c->token == rt->commands[i + 1].token) return 1;
-    return 0;
+    return npu_runtime_command_admitted(((struct npu_runtime_queue *)context)->runtime, c);
 }
 static int fake_start(void *context, const struct a733_npu_command *c, uint64_t t) { (void)context; (void)c; (void)t; return 0; }
 static int fake_complete(void *context) { (void)context; return 0; }
@@ -456,10 +454,70 @@ int npu_runtime_queue_claim(struct npu_runtime_queue *q, struct npu_runtime *rt)
     return 1;
 }
 int npu_runtime_queue_return(struct npu_runtime_queue *q) { q->claimed = 0; return 1; }
+/* The open path starts the idle clock gate's owner after the claim, gating enabled (checks/npu-idle-queue.py covers the
+ * owner and the gate). */
+int npu_runtime_queue_power_start(struct npu_runtime_queue *q, const struct npu_runtime_queue_power_config *c)
+{ assert(q->claimed && c->enabled == 1 && c->part && c->quiet); q->power_config = *c; return 1; }
+int npu_runtime_queue_ungate(struct npu_runtime_queue *q) { return q->claimed ? 1 : 0; }
+int npu_application_irq_quiet(void *cookie) { (void)cookie; return 1; }
 /* Case 33: the open path of the OS queue (apps/os/npu-queue.c) with the declaration of the image: every resident graph is
  * loaded through the worker, a handle is built for each, the direct queue is claimed and the ring is ready. Before the open,
  * the service refuses a SUBMIT of a command beyond the declared slots and one of another slot's command. */
-static unsigned queue_handles, queue_wide_inputs, queue_denied, queue_invalid, queue_closed;
+static unsigned queue_handles, queue_wide_inputs, queue_denied, queue_invalid, queue_closed, queue_sequences;
+static int walk_tables(uint32_t device, int write);
+/* NPU_SEQUENCES (case 33): the ring joins handles 1 and 2 into one sequence through the public call
+ * (ss_npu_queue_register_sequence), and the joined stream, its mapping and the parts' streams are checked. */
+static void check_sequence(struct ss_npu_queue *q)
+{
+    struct npu_runtime *rt = &npu.device->runtime;
+    assert(rt->sequences == 1 && rt->slots >= 2 && rt->native.memory.count == 1 + 4 * rt->slots + rt->sequences);
+    const struct npu_runtime_slot *first = &rt->slot[0], *second = &rt->slot[1];
+    const uint32_t before[2] = {npu_runtime_crc32c(UINT32_MAX, (const void *)first->command.cpu, first->stream_bytes),
+                                npu_runtime_crc32c(UINT32_MAX, (const void *)second->command.cpu, second->stream_bytes)};
+    const struct npu_runtime_sequence *joined = &rt->sequence[0];
+    /* Reserved at prepare: one fetch, mapped readable and not writable, a guard page after it, all END pairs and unadmitted. */
+    assert(joined->command.bytes == NPU_RUNTIME_COMMAND_BYTES && !joined->stream_bytes);
+    assert(walk_tables((uint32_t)joined->command.device, 0) == 1 && walk_tables((uint32_t)joined->command.device, 1) == 2);
+    assert(walk_tables((uint32_t)(joined->command.device + joined->command.bytes - 1), 0) == 1);
+    assert(walk_tables((uint32_t)(joined->command.device + joined->command.bytes), 0) == 0);
+    const struct a733_npu_command *command = &rt->commands[rt->slots + 1];
+    assert(command->device == joined->command.device && !npu_runtime_command_admitted(rt, command));
+    /* A part named twice or beyond the handles is refused at the call; a valid list is pending until the owner's step. */
+    const ss_npu_handle twice[2] = {1, 1}, beyond[2] = {1, (ss_npu_handle)(q->handles + 1)}, parts[2] = {1, 2};
+    ss_npu_handle handle = 0;
+    assert(ss_npu_queue_register_sequence(q, beyond, 2, &handle) == -1);
+    int r = ss_npu_queue_register_sequence(q, twice, 2, &handle);
+    for (unsigned spin = 0; r == 0; ++spin) {
+        assert(spin < 100000 && os_npu_queue_sdk_step() >= 0);
+        r = ss_npu_queue_register_sequence(q, twice, 2, &handle);
+    }
+    assert(r == -1 && !joined->stream_bytes && q->handles == rt->slots);
+    r = ss_npu_queue_register_sequence(q, parts, 2, &handle);
+    for (unsigned spin = 0; r == 0; ++spin) {
+        assert(spin < 100000 && os_npu_queue_sdk_step() >= 0);
+        r = ss_npu_queue_register_sequence(q, parts, 2, &handle);
+    }
+    assert(r == 1 && handle == rt->slots + 1 && q->handles == rt->slots + 1);
+    /* The joined stream: the first part's commands without its completion, then the whole second part with its footer; the
+     * rest of the fetch is END pairs. The parts' streams are unchanged and stay admitted. */
+    const uint8_t *stream = (const uint8_t *)joined->command.cpu;
+    assert(joined->stream_bytes > second->stream_bytes && joined->stream_bytes < first->stream_bytes + second->stream_bytes);
+    assert(!memcmp(stream, (const void *)first->command.cpu, 64));
+    assert(!memcmp(stream + joined->stream_bytes - second->stream_bytes, (const void *)second->command.cpu, second->stream_bytes));
+    const uint32_t *tail = (const uint32_t *)(stream + joined->stream_bytes);
+    for (size_t i = 0; i < (joined->command.bytes - joined->stream_bytes) / 4; i += 2) assert(tail[i] == 0x10000000u);
+    assert(npu_runtime_crc32c(UINT32_MAX, (const void *)first->command.cpu, first->stream_bytes) == before[0]);
+    assert(npu_runtime_crc32c(UINT32_MAX, (const void *)second->command.cpu, second->stream_bytes) == before[1]);
+    assert(npu_runtime_command_admitted(rt, command) && npu_runtime_command_admitted(rt, &rt->commands[1]) &&
+           npu_runtime_command_admitted(rt, &rt->commands[2]));
+    /* A changed byte of the joined stream is not admitted. */
+    uint8_t *byte = (uint8_t *)joined->command.cpu + 8;
+    *byte ^= 1; assert(!npu_runtime_command_admitted(rt, command)); *byte ^= 1;
+    assert(npu_runtime_command_admitted(rt, command));
+    /* The declared sequences are all registered: another is refused at the call. */
+    assert(ss_npu_queue_register_sequence(q, parts, 2, &handle) == -1);
+    queue_sequences = 1;
+}
 /* SHARE_COPIES=N (case 33): the first N graphs of the catalogue, then a second registration of each (npu_runtime_model.shares), as a
  * copy entry of the graph index gives one. Once the open has loaded every slot, each copy must read its original's
  * coefficients in the original's slot: its own read-only region holds none, and its load copied none. */
@@ -565,6 +623,7 @@ static void queue_client(void *unused)
     }
     queue_handles = q->handles;
     if (share_copies) check_shared();
+    if (getenv("NPU_SEQUENCES")) check_sequence(q);
     for (unsigned h = 0; h < q->handles; ++h) if (q->handle[h].inputs >= 12) queue_wide_inputs = q->handle[h].inputs;
     for (unsigned spin = 0; spin < 100000; ++spin) {
         const int r = ss_npu_queue_close(q);
@@ -684,6 +743,11 @@ static void verify(void *unused)
         fflush(stdout);
         assert(finished && queue_handles == npu.device->runtime.slots && queue_closed && queue_denied && queue_invalid && !board_failures);
         assert(queue_registered == register_later);
+        if (getenv("NPU_SEQUENCES")) {
+            assert(queue_sequences == 1);
+            puts("PASS a joined sequence of two resident graphs registers through the ring: one fetch mapped read-only behind a guard "
+                 "page, the first part without its completion then the second whole, END after, parts unchanged and admitted");
+        }
         if (getenv("EXPECT_WIDE")) assert(queue_wide_inputs == 12);
         if (share_copies)
             printf("shared: %u copies, %u read their original's coefficients; no copy maps or copies coefficients of its own\n",
@@ -968,7 +1032,8 @@ int main(int argc, char **argv)
         bounds.per_graph = 1;
     }
     if (mode == 30 && getenv("NPU_QUEUE")) { bounds.queue = 1; bounds.queue_depth = 64; sscanf(getenv("NPU_QUEUE"), "%u,%u", &bounds.queue_links, &bounds.queue_image_links); }
-    if (mode == 33) { bounds.queue = 1; bounds.queue_links = 8; bounds.queue_image_links = 0; bounds.queue_depth = 64; bounds.capacity = register_later; }
+    if (mode == 33) { bounds.queue = 1; bounds.queue_links = 8; bounds.queue_image_links = 0; bounds.queue_depth = 64; bounds.capacity = register_later;
+                      bounds.sequences = getenv("NPU_SEQUENCES") ? (unsigned)atoi(getenv("NPU_SEQUENCES")) : 0; }
     const size_t scratch_bytes = npu_runtime_scratch_bytes(run_models, run_count);
     assert(scratch_bytes);
     bounds.scratch = aligned_alloc(64, (scratch_bytes + 63) & ~(size_t)63); bounds.scratch_bytes = scratch_bytes;
@@ -1033,6 +1098,11 @@ int main(int argc, char **argv)
         assert(os_npu_declaration_admitted(&declared) == NPU_DECLARATION_SLOTS);
         declared.in_flight = 2;
         assert(os_npu_declaration_admitted(&declared) == NPU_DECLARATION_OK);
+        /* Joined sequences run on the ring alone. */
+        declared.sequences = 1;
+        assert(os_npu_declaration_admitted(&declared) == NPU_DECLARATION_OK);
+        declared.in_flight = 1; declared.slots = 1; declared.graphs = 1;
+        assert(os_npu_declaration_admitted(&declared) == NPU_DECLARATION_SEQUENCES);
         first_site = first_value = first_caller = 0;     /* the refusal above left its note */
         session_record.npu.in_flight = 64;
         assert(os_npu_queued());

@@ -35,7 +35,7 @@ struct a733_typec_native {
     atomic_uint stop_power_ready,provider_stopped,power_stopped;
     uint64_t deadline,last_now,power_now,power_shutdown_deadline,power_stop_deadline;
     uint32_t divider,rate_hz,input_hz;
-    unsigned stage,index,held,bus_fault,setup_fault,power_fault,enable_issued,stop_phase;
+    unsigned stage,index,held,bus_fault,setup_fault,power_fault,enable_issued,stop_phase,irq_enabled;
 };
 /* One fixed TYPEC24 boot owner; zero private storage once before scheduling.
  * Physical qualification includes exact SY6280 population, source capacity,
@@ -47,7 +47,7 @@ struct a733_typec_native {
  * The PMIC provider has its independent task. This function performs no MMIO.
  */
 int a733_typec_native_init(struct a733_typec_native *,const struct a733_typec_native_config *);
-/* Separate power task, serviced at least every1ms. It consumes bounded atomic
+/* Separate power task, polled again at a733_typec_native_power_next. It consumes bounded atomic
  * requests, observes PL9, and disables PL8 on provider revocation or expired
  * real progress/attachment observations. xHCI never renews these deadlines.
  * It needs no I2C access, even when the provider task retains the I2C mutex.
@@ -62,6 +62,14 @@ int a733_typec_native_init(struct a733_typec_native *,const struct a733_typec_na
  * A power_fault is terminal.
  */
 int a733_typec_native_power_poll(struct a733_typec_native *);
+/* Power task, after each poll: when it next needs one, from the time t. UINT64_MAX means a notification only: a VBUS
+ * command or GPIO readiness from the provider task, a stop request, or the PL9 interrupt. While VBUS is on or
+ * commanded, the earlier of progress_until and power_until; a pending pin write retries after a short interval. */
+uint64_t a733_typec_native_power_next(struct a733_typec_native *,uint64_t t);
+/* Provider task, before a wait with wait_irq: enable PL9's EINT on first use, then clear its pending bit. INT_N is
+ * level low, so a level still low latches again at once and the caller's GIC rearm delivers it.
+ * 1 done, 0 busy, -1 fault. */
+int a733_typec_native_irq_arm(struct a733_typec_native *,uint64_t deadline);
 /* Host publishes one absolute supervisor deadline. No hardware access; an
  * accepted repeat must name the same deadline. These functions read immutable
  * configuration and atomic fields only. Result: 1 DONE, 0 PENDING, -1 FAULT. */

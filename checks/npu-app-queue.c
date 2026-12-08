@@ -6,14 +6,22 @@
 #include <string.h>
 static void idle_race(struct ss_npu_queue *);
 #define SS_NPU_QUEUE_AFTER_IDLE_CLEAR(q) idle_race(q)
-#include "../runtime/npu_app_queue.c"
+/* A mutation case (checks/npu-app-queue.py) compiles a changed copy of the ring in place of the real one. */
+#ifndef NPU_APP_QUEUE_SOURCE
+#define NPU_APP_QUEUE_SOURCE "../runtime/npu_app_queue.c"
+#endif
+#include NPU_APP_QUEUE_SOURCE
 #include "../drivers/npu/npu_queue.c"
 static struct ss_npu_queue q;
 static _Alignas(64) unsigned char input[2][64],output[2][64];
 static unsigned starts,finishes,bells,cache_calls,requests,notifications,waits;
 static unsigned running,race,fault,inside,closed,linked,admission_failure;
+/* The joined sequence (mode 10): the backend's registrations, its answer (1 joins, 0 refuses, -1 retains), the hardware
+ * completions, and a job that outlasts its timeout, which the completion check reports as a failure. */
+static unsigned sequence_calls,events,timed_out;
+static int sequence_answer=1;
 static struct npu_queue native_queue;
-static struct npu_queue_command native_command[2];
+static struct npu_queue_command native_command[3];
 static struct npu_queue_job native_job;
 static struct npu_queue_fence native_fence;
 static uintptr_t task=1;
@@ -46,17 +54,17 @@ static int open_backend(void *c,unsigned depth)
 }
 static int close_backend(void *c){(void)c;++closed;return 1;}
 static int validate_native(void *c,const struct a733_npu_command *cmd)
-{(void)c;return cmd->device==1||cmd->device==2;}
+{(void)c;return cmd->device>=1&&cmd->device<=3;}
 static int start_native(void *c,const struct a733_npu_command *cmd,uint64_t timeout)
 {
     (void)c;assert(!running&&timeout==100);++starts;running=cmd->device;
     return fault==1?-1:1;
 }
-static int complete_native(void *c){(void)c;return fault==2?-1:1;}
+static int complete_native(void *c){(void)c;return fault==2||timed_out?-1:1;}
 static void notify_native(void *c){(void)c;}
 static int start(void *c,unsigned h,uint64_t seq,uint64_t after,uint64_t timeout)
 {
-    (void)c;assert(!running&&h&&h<=2&&seq==starts+1&&after<seq&&timeout==100);
+    (void)c;assert(!running&&h&&h<=2+(native_command[2].owner!=NULL)&&seq==starts+1&&after<seq&&timeout==100);
     struct npu_queue_fence dep=after?(struct npu_queue_fence){&native_queue,after}:(struct npu_queue_fence){0};
     return npu_queue_submit(&native_queue,&native_job,&native_command[h-1],dep,timeout,&native_fence);
 }
@@ -79,11 +87,24 @@ static void notify(void *c,uintptr_t t,int isr)
 static void complete(void)
 {
     assert(running);unsigned h=running-1;
-    memcpy(output[h],linked&&h==1?output[0]:input[h],64);running=0;inside=1;
+    /* Device 3 is the joined sequence: both parts run in one job, in order, with one completion. */
+    if(h==2){memcpy(output[0],input[0],64);memcpy(output[1],linked?output[0]:input[1],64);}
+    else memcpy(output[h],linked&&h==1?output[0]:input[h],64);
+    running=0;inside=1;++events;
     npu_queue_irq(&native_queue);
     (void)ss_npu_queue_service_progress(&q,1,1);inside=0;
 }
 static void wait(void *c){(void)c;++waits;complete();}
+/* The OS's half of a registration: join handles 1 and 2 into the native command of device 3, which the direct queue accepts
+ * only before its first job. */
+static int sequence(void *c,const ss_npu_handle *parts,size_t count)
+{
+    (void)c;++sequence_calls;
+    if(sequence_answer!=1)return sequence_answer;
+    assert(count==2&&parts[0]==1&&parts[1]==2);
+    const struct a733_npu_command cmd={.device=3};
+    return npu_queue_register(&native_queue,&native_command[2],&cmd)?1:0;
+}
 static void idle_race(struct ss_npu_queue *unused)
 {
     (void)unused;
@@ -123,12 +144,116 @@ static void linked_case(void)
     assert(ss_npu_queue_close(&q)==0&&ss_npu_queue_service_step(&q)==1&&closed);
     puts("PASS declared alias, connected lease, dependency refill, dirty ownership and released receipt recovery");
 }
+/* Register handles 1 and 2 as one sequence: pending until the owner's step, then the third handle. */
+static ss_npu_handle register_pair(void)
+{
+    const ss_npu_handle parts[2]={1,2};ss_npu_handle s=0;
+    const unsigned asked=requests;
+    assert(ss_npu_queue_register_sequence(&q,parts,2,&s)==0&&requests==asked+1&&!s);
+    assert(ss_npu_queue_register_sequence(&q,parts,2,&s)==0);
+    assert(ss_npu_queue_service_step(&q)==1&&sequence_calls==1);
+    assert(ss_npu_queue_register_sequence(&q,parts,2,&s)==1&&s==3&&q.handles==3);
+    return s;
+}
+/* Mode 10: joined sequences on the ring of two unlinked handles (each copies its input to its output; the joined job does both). */
+static int sequence_case(const char *name)
+{
+    ss_npu_handle a,b;struct ss_npu_tensor t;struct ss_npu_fence f,g,h,unchanged={NULL,19};
+    assert(ss_npu_queue_register(&q,0,&a)&&a==1&&ss_npu_queue_register(&q,1,&b)&&b==2);
+    memset(input[0],41,64);memset(input[1],43,64);
+    if(!strcmp(name,"joined")){
+        /* One submit runs both parts as one job: one start, one completion, both outputs. The parts' tensors are one group
+         * from registration on: the first submit cleans all four, and neither part's output is the CPU's until it ends. */
+        const ss_npu_handle s=register_pair();
+        assert(ss_npu_queue_tensor(&q,s,SS_NPU_INPUT,0,&t)==0);   /* no tensors of its own */
+        assert(ss_npu_queue_submit(&q,s,(struct ss_npu_fence){0},100,&f)==1&&starts==1&&running==3&&cache_calls==4);
+        assert(ss_npu_queue_acquire_handle(&q,b)==0&&ss_npu_queue_acquire_handle(&q,a)==0);
+        assert(!ss_npu_queue_tensor(&q,b,SS_NPU_OUTPUT,0,&t));
+        complete();
+        assert(events==1&&finishes==1&&ss_npu_queue_status(&q,f)==1);
+        assert(ss_npu_queue_acquire_handle(&q,b)==1&&cache_calls==6&&output[0][0]==41&&output[1][0]==43);
+        assert(ss_npu_queue_release(&q,f)==1);
+        puts("PASS a joined sequence runs its parts as one job with one completion and one tensor group");return 0;
+    }
+    if(!strcmp(name,"single")){
+        /* A refused registration changes nothing; a registered one leaves its parts usable on their own; none is made after
+         * the first submit. */
+        const ss_npu_handle parts[2]={1,2};ss_npu_handle s=0;
+        sequence_answer=0;
+        assert(ss_npu_queue_register_sequence(&q,parts,2,&s)==0&&ss_npu_queue_service_step(&q)==1);
+        assert(ss_npu_queue_register_sequence(&q,parts,2,&s)==-1&&!s&&q.handles==2&&q.handle[0].group!=q.handle[1].group);
+        sequence_answer=1;sequence_calls=0;
+        s=register_pair();
+        assert(ss_npu_queue_tensor(&q,a,SS_NPU_INPUT,0,&t)&&t.data==input[0]&&t.bytes==64);
+        assert(ss_npu_queue_tensor(&q,b,SS_NPU_OUTPUT,0,&t)&&t.data==output[1]&&t.bytes==64);
+        assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},100,&f)==1&&running==1);
+        assert(ss_npu_queue_submit(&q,b,f,100,&g)==1);
+        complete();complete();
+        assert(events==2&&ss_npu_queue_status(&q,g)==1&&ss_npu_queue_acquire_handle(&q,b)==1);
+        assert(output[0][0]==41&&output[1][0]==43&&ss_npu_queue_release(&q,f)&&ss_npu_queue_release(&q,g));
+        assert(ss_npu_queue_register_sequence(&q,parts,2,&s)==-1);
+        puts("PASS the parts of a sequence run alone; a refused registration changes nothing; none follows the first job");return 0;
+    }
+    if(!strcmp(name,"backpressure")){
+        /* The ring holds three jobs: a fourth joined submit is refused as busy, changing nothing, until one is released. */
+        const ss_npu_handle s=register_pair();
+        assert(ss_npu_queue_submit(&q,s,(struct ss_npu_fence){0},100,&f)==1);
+        assert(ss_npu_queue_submit(&q,s,f,100,&g)==1&&ss_npu_queue_submit(&q,s,g,100,&h)==1);
+        assert(ss_npu_queue_submit(&q,s,h,100,&unchanged)==0&&unchanged.value==19);
+        complete();
+        assert(ss_npu_queue_submit(&q,s,h,100,&unchanged)==0&&unchanged.value==19);   /* complete, not yet released */
+        assert(ss_npu_queue_release(&q,f)==1&&ss_npu_queue_submit(&q,s,h,100,&unchanged)==1&&unchanged.value==4);
+        complete();complete();complete();
+        assert(events==4&&ss_npu_queue_status(&q,unchanged)==1);
+        puts("PASS a full ring refuses a joined submit as busy and accepts it once a receipt is released");return 0;
+    }
+    if(!strcmp(name,"timeout")){
+        /* A joined job that outlasts its timeout fails its completion check: the ring is retained, the waiter learns it, and
+         * nothing is finished, released or given back to the CPU. */
+        const ss_npu_handle s=register_pair();
+        assert(ss_npu_queue_submit(&q,s,(struct ss_npu_fence){0},100,&f)==1);
+        timed_out=1;
+        assert(ss_npu_queue_wait(&q,f)==-1&&atomic_load(&q.completed)==0&&native_job.held);
+        assert(ss_npu_queue_status(&q,f)==-1&&ss_npu_queue_acquire_handle(&q,b)==-1&&!ss_npu_queue_release(&q,f));
+        assert(q.group[q.handle[0].group].device_owned&&ss_npu_queue_close(&q)==-1&&!closed);
+        puts("PASS a joined job past its timeout retains the ring, its receipt and its buffers");return 0;
+    }
+    if(!strcmp(name,"cancel")){
+        /* The OS cancels the ring (a stopping session, os_npu_queue_sdk_fail) while a registration waits for the owner: the
+         * registrant is told, the owner joins nothing, and nothing can be submitted or closed. */
+        const ss_npu_handle parts[2]={1,2};ss_npu_handle s=0;
+        assert(ss_npu_queue_register_sequence(&q,parts,2,&s)==0);
+        ss_npu_queue_service_fail(&q,0);
+        assert(ss_npu_queue_register_sequence(&q,parts,2,&s)==-1&&!s);
+        assert(ss_npu_queue_service_step(&q)==-1&&sequence_calls==0&&!native_command[2].owner);
+        assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},100,&f)==-1&&starts==0&&ss_npu_queue_close(&q)==-1);
+        puts("PASS a cancelled ring ends a pending registration without joining anything");return 0;
+    }
+    if(!strcmp(name,"close")){
+        /* Close waits for a pending registration without asking the owner to close, then for the joined job's group to be
+         * acquired, and then takes one owner step. */
+        const ss_npu_handle parts[2]={1,2};ss_npu_handle s=0;
+        assert(ss_npu_queue_register_sequence(&q,parts,2,&s)==0);
+        const unsigned asked=requests;
+        assert(ss_npu_queue_close(&q)==0&&requests==asked&&atomic_load(&q.state)==READY);
+        assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},100,&f)==0);
+        assert(ss_npu_queue_service_step(&q)==1&&ss_npu_queue_register_sequence(&q,parts,2,&s)==1&&s==3);
+        assert(ss_npu_queue_submit(&q,s,(struct ss_npu_fence){0},100,&f)==1);
+        complete();
+        assert(ss_npu_queue_release(&q,f)==1&&ss_npu_queue_close(&q)==0&&requests==asked);   /* the group is the device's */
+        assert(ss_npu_queue_acquire_handle(&q,a)==1&&ss_npu_queue_close(&q)==0&&requests==asked+1);
+        assert(ss_npu_queue_service_step(&q)==1&&closed==1&&ss_npu_queue_close(&q)==1);
+        puts("PASS close waits for a pending registration and the joined group, then closes in one owner step");return 0;
+    }
+    fprintf(stderr,"unknown sequence case %s\n",name);return 2;
+}
 int main(int argc,char **argv)
 {
-    if(argc>1&&atoi(argv[1])>=3)linked=1;
-    if(argc>1&&atoi(argv[1])>=4)admission_failure=(unsigned)atoi(argv[1]);
+    const int mode=argc>1?atoi(argv[1]):0;
+    if(mode>=3&&mode!=10)linked=1;
+    if(mode>=4&&mode<=7)admission_failure=(unsigned)mode;
     const struct ss_npu_queue_backend b={identity,on_core,request,open_backend,close_backend,
-        start,finish,cache,doorbell,notify,wait};
+        start,finish,cache,doorbell,notify,wait,sequence};
     const struct npu_queue_ops ops={validate_native,start_native,complete_native,notify_native};
     assert(npu_queue_init(&native_queue,&ops,&q));
     for(unsigned i=0;i<2;++i){
@@ -172,6 +297,7 @@ int main(int argc,char **argv)
     assert(ss_npu_queue_service_step(&q)==1&&notifications==1);
     assert(ss_npu_queue_open(3,&pub)==1&&pub==&q);
     if(linked){linked_case();return 0;}
+    if(mode==10)return sequence_case(argc>2?argv[2]:"");
     ss_npu_handle a=0,bh=0;assert(ss_npu_queue_register(&q,0,&a)&&a==1);
     assert(ss_npu_queue_register(&q,1,&bh)&&bh==2);
     assert(!ss_npu_queue_register(&q,2,&bh));

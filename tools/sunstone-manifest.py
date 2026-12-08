@@ -238,7 +238,8 @@ def load(path, supervised=False):
     # the session record carries it (npu_word, apps/os/host.py), and the operating system admits it against capacity.
     if 'npu' in raw:
         n = raw['npu']
-        require(set(n) <= {'slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes', 'graph_region', 'observe'},
+        require(set(n) <= {'slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes', 'graph_region', 'observe',
+                           'sequences'},
                 name + ': unknown npu keys')
         require({'slots', 'in_flight', 'graphs'} <= set(n), name + ': npu declares slots, in_flight and graphs')
 
@@ -247,7 +248,12 @@ def load(path, supervised=False):
         m['npu'] = {'slots': count(n['slots'], 'slots', 1), 'in_flight': count(n['in_flight'], 'in_flight', 1),
                     'graphs': count(n['graphs'], 'graphs', 1), 'links': count(n.get('links', 0), 'links', 0),
                     'graph_bytes': count(n.get('graph_bytes', 0), 'graph_bytes', 0),
-                    'tensor_bytes': count(n.get('tensor_bytes', 0), 'tensor_bytes', 0), 'graph_region': 0}
+                    'tensor_bytes': count(n.get('tensor_bytes', 0), 'tensor_bytes', 0), 'graph_region': 0,
+                    'sequences': count(n.get('sequences', 0), 'sequences', 0)}
+        # sequences: the joined command sequences the application registers on its ring (ss_npu_queue_register_sequence); each
+        # reserves one command allocation of one hardware fetch. Only the ring (more than one job in flight) runs them.
+        require(not m['npu']['sequences'] or m['npu']['in_flight'] > 1,
+                name + ': npu sequences run on the ring, which needs in_flight above 1')
         # observe: the application samples its running jobs (ss_npu_observe), a diagnostic that the image build and the
         # admission refuse outside the returning lifetime. It becomes the session's OS_NPU_OBSERVE flag.
         require(n.get('observe', False) in (True, False), name + ': npu observe is true or false')
@@ -685,6 +691,8 @@ def c_header(m):
     if m.get('npu'):
         # The jobs the application keeps in flight: the depth of the ring it opens and of its own fence tables.
         lines.append('#define %s_NPU_IN_FLIGHT %du' % (c.upper(), m['npu']['in_flight']))
+        # The joined sequences it may register (ss_npu_queue_register_sequence).
+        lines.append('#define %s_NPU_SEQUENCES %du' % (c.upper(), m['npu']['sequences']))
     lines += ['#ifdef __cplusplus', '}', '#endif', '#endif', '']
     return '\n'.join(lines)
 
@@ -801,18 +809,28 @@ def c_tables(m):
              sd_guard, 'extern void os_sd_irq(void);', '#endif',
              '#ifdef SUNSTONE_A733_RADIO_IRQ', 'extern void os_radio_irq(void);', '#endif',
              'extern void os_g2d_irq(void);', 'extern void os_video_decode_irq(void);', 'extern void os_usb0_irq(void);',
+             'extern void os_typec_irq(void);',
              'const struct a733_irq_route a733_irq_routes[] = {', '    {71,0,0xd8,os_thermal_irq},',
+             # GPIOL (r_pio GIC_SPI 198), whose one EINT is PL9, the FUSB302 INT_N; the Type-C provider
+             # (apps/os/typec-wait.h) enables the line.
+             '    {230,0,0xd8,os_typec_irq},',
              '#ifdef SUNSTONE_BOARD_USB2_IRQ', '    {187,0,0xd8,board_host_irq},', '#endif',
              # The NPU's line, in every image; the hardware-facts probe takes it itself.
              '#ifndef SUNSTONE_A733_HW_FACTS', '    {97,OS_NPU_CORE,0xd8,os_npu_irq},', '#endif',
              sd_guard, '    {193,0,0xd8,os_sd_irq},', '#endif',
              '#if defined(SUNSTONE_A733_OS_HEADSET) && defined(SUNSTONE_A733_OS_HEADSET_IRQ)',
              '    {35,0,0xd8,os_headset_uart_irq},', '#endif',
-             '#ifdef SUNSTONE_A733_RADIO_IRQ', '    {194,0,0xd8,os_radio_irq},', '#endif',
+             ] + (
+             # The radio module's line, for an application that declares the radio: its owner runs only when the session
+             # grants the radio device. A line whose owner never runs has no one to clear it before the CPU return
+             # (checks/returning-irq-owners.py).
+             ['#ifdef SUNSTONE_A733_RADIO_IRQ', '    {194,0,0xd8,os_radio_irq},', '#endif'] if declared & DEVICES['radio'] else []) + [
              # DMA0's one line: the I2S stream's, or in an image with the RAM-copy service the handler of whichever
-             # of the two the session granted. The hardware-facts probe takes the line itself.
-             '#ifndef SUNSTONE_A733_HW_FACTS', '#ifdef SUNSTONE_A733_OS_DMA', '    {143,0,0xd8,os_dma0_irq},', '#else',
-             '    {143,0,0xd8,os_audio_irq},', '#endif', '#endif',
+             # of the two the session granted. The I2S stream alone owns it only for an application that declares I2S
+             # capture. The hardware-facts probe takes the line itself.
+             '#ifndef SUNSTONE_A733_HW_FACTS', '#ifdef SUNSTONE_A733_OS_DMA', '    {143,0,0xd8,os_dma0_irq},',
+             ] + (['#else', '    {143,0,0xd8,os_audio_irq},'] if declared & DEVICES['audio-i2s'] else []) + [
+             '#endif', '#endif',
              '#ifdef SUNSTONE_A733_OS_GPU', ('    {95,A733_SMP_APPLICATION_CORE,0xd8,os_gpu_queue_irq},' if m.get('cluster', 0) == CLUSTER['a76'] else '    {95,2,0xd8,os_gpu_queue_irq},'), '#endif',
              ] + ['    {%d,0,0xd8,os_i2c_irq_%s},' % (d['intid'], d['symbol']) for d in m.get('i2c', [])] + ['    {%d,0,0xd8,os_serial_irq_%s},' % (d['intid'], d['symbol']) for d in m.get('serial', [])] + (['    {228,0,0xd8,os_rtc_irq},'] if m.get('rtc') else []) + (
              # The G2D (GIC_SPI 51) and video decoder (ve@1c0e000, GIC_SPI 49) lines, for an application that declares
@@ -843,8 +861,9 @@ def c_tables(m):
         # The application's NPU declaration, linked for the host tools that build its session: a session grants the NPU
         # only to an application that declares it (tools/session.py, tools/board_images.py).
         n = m['npu']
-        lines += ['__attribute__((used,retain)) const uint32_t ss_application_npu[8]={%du,%du,%du,%du,%du,%du,%du,%du};' % tuple(
-            n[k] for k in ('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes', 'graph_region', 'flags')), '']
+        lines += ['__attribute__((used,retain)) const uint32_t ss_application_npu[9]={%du,%du,%du,%du,%du,%du,%du,%du,%du};' % tuple(
+            n[k] for k in ('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes', 'graph_region', 'flags',
+                           'sequences')), '']
     # Placement is an OS setting; the GPU route uses the same admitted pair.
     if noapp:
         lines=[line for line in lines if not any(key in line for key in ('os_core-app.h','os_core_init','app_stack','app_task','{\"os-core\",os_application'))]

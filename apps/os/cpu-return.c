@@ -130,7 +130,7 @@ int os_cpu_return_start(void)
 {
 #ifdef SUNSTONE_A733_OS_RADIO_SCAN
     if(board.session.workload!=3||board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
-#elif defined(SUNSTONE_A733_USB_FAILURE_TEST)
+#elif defined(SUNSTONE_A733_USB_RETURN)
     if(board.session.workload!=0||board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
 #else
     if(board.session.workload!=2||board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;

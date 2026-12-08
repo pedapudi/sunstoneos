@@ -36,6 +36,17 @@ int ss_npu_queue_open_linked(unsigned depth, const struct ss_npu_queue_edge *, s
 /* Slow lookup of an image-prepared resident entry; handles remain immutable.
  * 1 success, 0 unknown index. No command stream or device address is exposed. */
 int ss_npu_queue_register(struct ss_npu_queue *, unsigned prepared_entry, ss_npu_handle *);
+/* Join resident handles into one job: a slow asynchronous registration, made before the first submit, like the open: repeat
+ * until 1 (registered: *out is the new handle), 0 (pending) or -1 (refused, or the queue is retained). The list is read only
+ * on the first call; later calls poll. parts are distinct handles of resident graphs (ss_npu_queue_register), in execution
+ * order, and at most as many as the application declares sequences (manifest npu.sequences, docs/designs/npu-resources.md)
+ * can be registered. One submit of the new handle runs every part in that order as one device job: each part keeps its
+ * device flush and stall, so a part reads what the parts before it wrote (tensor links pass them without a copy), and only
+ * the last part completes, with one fence. The parts stay registered and usable on their own. The new handle has no tensors
+ * of its own: read and write them through the parts' handles. Registration joins the parts' tensor groups, so acquiring
+ * any of them waits for the last use of all of them (ss_npu_queue_acquire_handle). A joined job is at most one hardware
+ * command fetch long (524,280 bytes of commands); a longer one is refused. */
+int ss_npu_queue_register_sequence(struct ss_npu_queue *, const ss_npu_handle *parts, size_t count, ss_npu_handle *out);
 int ss_npu_queue_tensor(struct ss_npu_queue *, ss_npu_handle,
                        enum ss_npu_tensor_kind, unsigned, struct ss_npu_tensor *);
 /* Record CPU writes after acquisition. Initial tensor contents are all dirty;

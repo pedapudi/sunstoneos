@@ -184,7 +184,7 @@ def usb(out):
     assert 'if(os_quiesce_requested(&usb_quiesce))goto stopped;' in source
     assert 'if(os_quiesce_requested(&usb_quiesce))break;' in source
     patch = (ROOT / 'apps/os/main.patch').read_text()
-    assert 'if(board.typec.provider.state==A733_TYPEC_LOOK)os_usb_failure_checkpoint(2);' in patch
+    assert 'if(board.typec.provider.state==A733_TYPEC_LOOK&&board.typec.provider.wait_irq)os_usb_failure_checkpoint(2);' in patch
     assert patch.count('os_returning()&&os_cpu_return_requested()&&!os_cpu_return_deadline_us()') == 2
     assert '(!os_usb_quiesce_start||!os_usb_quiesce_start())' in patch
     print('PASS USB return: original owner orders halt, IRQ, broker, platform and Type-C proofs; faults stay latched; four mutants fail')

@@ -85,14 +85,15 @@
  * tasks the entry can create whose entry function registers a deadline owner (sunstone_deadline_register): the tasks its
  * start function creates, and the tasks those tasks create. The count assumes that each creation call creates one task.
  * checks/deadline-owners.py derives the same number from the linked code of each image and refuses a column that
- * differs. The audio and dma rows both count the DMA0 pool's two tasks (OS_DMA_POOL_OWNERS). The large row counts
- * none: its loader registers only through the read-only SD0 binding (OS_LARGE_SD_DEADLINES). The sd row's task, the
- * write-capable image's SD0 owner, registers when it opens the card for the first storage call. */
+ * differs. The audio and dma rows both count the DMA0 pool's two tasks (OS_DMA_POOL_OWNERS). The npu row counts
+ * the EL0 queue's idle power owner, which the queue's open starts. The large row counts none: its loader registers
+ * only through the read-only SD0 binding (OS_LARGE_SD_DEADLINES). The sd row's task, the write-capable image's SD0
+ * owner, registers when it opens the card for the first storage call. */
 #define OS_START_ROWS(X) \
     X("thermal", os_thermal, os_thermal_start, OS_ALWAYS, 1) \
     X("large", os_large, os_large_start, OS_ALWAYS, 0) \
     X("tlbi", os_tlbi, os_tlbi_start, OS_WITH_TLBI, 1) \
-    X("npu", os_npu, os_npu_start, OS_ALWAYS, 3) \
+    X("npu", os_npu, os_npu_start, OS_ALWAYS, 4) \
     X("audio", os_audio, os_capture_start, OS_ALWAYS, 3) \
     X("dma", os_dma, os_dma_start, OS_WITH_DMA, 2) \
     X("radio", os_radio, os_radio_start, OS_ALWAYS, 0) \
@@ -130,8 +131,9 @@ enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICE
  * - each linked start entry's owners column, with the DMA0 pool's two tasks (dma-boot and dma-service) counted once in
  *   an image that links both the audio and the dma rows: platform/a733/dma_pool_session.c creates them for one pool
  *   session per boot (its instance, which a second initialization refuses);
- * - the board's five registering tasks (apps/board/main.c): board-usb0 (apps/os/usb0-wait.h), board-usb2, board-radio,
- *   board-net and board-watchdog, the supervisor. board-pmic, board-typec and board-power register none;
+ * - the board's seven registering tasks (apps/board/main.c): board-usb0 (apps/os/usb0-wait.h), board-typec and
+ *   board-power (apps/os/typec-wait.h), board-usb2, board-radio, board-net and board-watchdog, the supervisor.
+ *   board-pmic registers none;
  * - the application's main task, and its GPU peer task in an image with the GPU queue (apps/os/application.c);
  * - the large-region loader task in an image that links the loader's read-only SD0 binding (apps/os/large_sd.c,
  *   SUNSTONE_A733_OS_LARGE_SD, set by cmake/sunstone-image.cmake for the image's tables). In a write-capable image the
@@ -139,7 +141,7 @@ enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICE
  * - the background load's tasks (runtime/bg_load.c), a measurement option;
  * - the latency diagnostic's wake tasks in its precise mode (apps/latency/workload.c), a measurement option. */
 #define OS_DMA_POOL_OWNERS 2u
-#define OS_BOARD_DEADLINE_OWNERS 5u
+#define OS_BOARD_DEADLINE_OWNERS 7u
 #define OS_APPLICATION_DEADLINE_OWNERS (1u + OS_WITH_GPU(1u +) 0u)
 #if defined(SUNSTONE_A733_OS_LARGE_SD) && !defined(SUNSTONE_A733_OS_SD_WRITE)
 #define OS_LARGE_SD_DEADLINES 1u

@@ -17,6 +17,10 @@ struct ss_npu_queue_backend {
     int (*doorbell)(void *);
     void (*notify)(void *, uintptr_t, int);
     void (*wait)(void *);
+    /* Optional, in the privileged owner task while the ring is ready and before its first submit: join the listed resident
+     * handles (one-based) into the next handle. The list is in the ring's tables, which the application can write: copy it
+     * before checking it. 1 registered, 0 refused with nothing changed, -1 retained. Without it every registration is refused. */
+    int (*sequence)(void *, const ss_npu_handle *, size_t);
 };
 struct ss_npu_cache_span { uintptr_t cpu; size_t bytes; };
 struct ss_npu_dirty_range { size_t first, end; };
@@ -48,6 +52,11 @@ struct ss_npu_queue {
     size_t requested_links;
     struct ss_npu_queue_edge *requested;
     size_t requested_capacity;               /* the links the declaration allows */
+    /* A joined sequence being registered (ss_npu_queue_register_sequence): its parts, copied once from the application's list
+     * into the tables (handle_capacity entries), and the state of the registration: 0 none, 1 asked, 2 registered, 3 refused. */
+    ss_npu_handle *sequence_parts;
+    size_t sequence_count;
+    atomic_uint registration;
     atomic_uint state, active;
     atomic_uint_fast64_t published, completed, released, waiter;
     uint64_t consuming, job_limit;
@@ -86,24 +95,28 @@ struct ss_npu_queue {
         uint32_t first_site, first_word;
     } pll;
 };
-/* The bytes of the tables for handles handles holding tensors tensors in all (inputs and outputs), links requested edges and a
- * ring of depth entries. */
+/* The bytes of the tables for handles handles (the resident graphs and the joined sequences) holding tensors tensors in all
+ * (inputs and outputs), links requested edges and a ring of depth entries. A sequence's list of parts takes a word for each
+ * handle. */
 static inline size_t ss_npu_queue_tables_bytes(unsigned handles, size_t tensors, size_t links, unsigned depth)
 {
     const size_t words = ss_npu_queue_member_words(handles);
-    return 64u + (size_t)handles * (sizeof(struct ss_npu_queue_handle) + sizeof(struct ss_npu_queue_group) + words * 4u + 32u) +
+    return 64u + (size_t)handles * (sizeof(struct ss_npu_queue_handle) + sizeof(struct ss_npu_queue_group) + words * 4u + 32u +
+                                    sizeof(ss_npu_handle)) +
            tensors * (sizeof(struct ss_npu_tensor) + 2u * sizeof(struct ss_npu_dirty_range) + sizeof(struct ss_npu_queue_alias) + 24u) +
            links * sizeof(struct ss_npu_queue_edge) + (size_t)depth * sizeof(struct ss_npu_queue_entry) + 64u;
 }
-/* What the runtime reserves for the queue of slots slots holding tensors tensors in all, with image_links edges in the image's
- * constant table and links more the application may ask for. The ring's tables, which EL0 writes by design, come from the
- * pool (ss_npu_queue_tables_bytes). The adapter's edge table (image + requested), the private copy of the requested edges and
- * one hardware command record for each handle (at most 64 bytes: apps/os/npu-queue.c checks it) are trusted by EL1 and come
- * from the metadata allocator (ss_npu_queue_meta_bytes). */
-static inline size_t ss_npu_queue_meta_bytes(unsigned slots, size_t image_links, size_t links)
+/* What the runtime reserves for the queue of handles handles (its slots and its joined sequences) holding tensors tensors in
+ * all, with image_links edges in the image's constant table and links more the application may ask for. The ring's tables,
+ * which EL0 writes by design, come from the pool (ss_npu_queue_tables_bytes). The adapter's edge table (image + requested),
+ * the private copy of the requested edges, one hardware command record for each handle (at most 64 bytes: apps/os/npu-queue.c
+ * checks it) and the private copy of a sequence's parts (a word for each handle) are trusted by EL1 and come from the metadata
+ * allocator (ss_npu_queue_meta_bytes). */
+static inline size_t ss_npu_queue_meta_bytes(unsigned handles, size_t image_links, size_t links)
 {
     return (((image_links + links) * sizeof(struct ss_npu_queue_edge) + 63u) & ~(size_t)63) +
-           ((links * sizeof(struct ss_npu_queue_edge) + 63u) & ~(size_t)63) + (size_t)slots * 64u;
+           ((links * sizeof(struct ss_npu_queue_edge) + 63u) & ~(size_t)63) + (size_t)handles * 64u +
+           (((size_t)handles * 4u + 63u) & ~(size_t)63);
 }
 /* After bind, before the ring opens: take memory for handles handles of up to tensors tensors in all, links requested edges
  * and a ring of depth entries. 0, leaving the queue unchanged, when the memory is too small (the open is refused and says so)

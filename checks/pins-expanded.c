@@ -323,6 +323,9 @@ int main(int argc,char **argv)
     assert(a733_pins_acquire_banked(&m,2,&e2,1,&b,100)==A733_PINS_OK);
     assert(a733_pins_irq_enable(&m,&a,A733_PIN_K,1u<<23,1,100)==A733_PINS_OK);
     assert(a733_pins_irq_enable(&m,&b,A733_PIN_K,1u<<22,1,100)==A733_PINS_OK);
+    /* The Type-C interrupt line's owner reads its level while the pin stays an EINT. */
+    *word(base(A733_PIN_K)+0x10)=1u<<23; value=0;
+    assert(a733_pins_read_inputs_banked(&m,&a,A733_PIN_K,1u<<23,&value,100)==A733_PINS_OK && value==(1u<<23));
     *word(irq(A733_PIN_K)+0x14)=(1u<<23)|(1u<<22)|(1u<<21); value=0;
     assert(a733_pins_irq_pending(&m,&a,A733_PIN_K,1u<<23,&value,100)==A733_PINS_OK && value==(1u<<23));
     assert(a733_pins_irq_ack(&m,&a,A733_PIN_K,1u<<22,100)==A733_PINS_INVALID);

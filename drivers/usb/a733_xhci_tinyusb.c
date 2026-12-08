@@ -169,6 +169,8 @@ uint64_t a733_usb2_host_deadline(struct a733_usb2_native *n)
     uint64_t now;
     if(n->core_started){if(!owner()||n!=host||n->core.ops.now(n->core.context,&now)!=1)return 0;}
     else if(!n->core_ops.now||n->core_ops.now(n,&now)!=1)return 0;
+    /* Before the attachment there is nothing to poll: the provider notifies the owner when it publishes or fails. */
+    if(!n->core_started&&a733_usb2_platform_attaching(&n->platform))return n->platform.config.deadline;
     if(!n->core_started||!n->stack_started){
         uint64_t retry=now>UINT64_MAX-50?UINT64_MAX:now+50;
         return retry<n->platform.config.deadline?retry:n->platform.config.deadline;
