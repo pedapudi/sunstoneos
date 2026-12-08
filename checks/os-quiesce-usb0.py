@@ -61,6 +61,9 @@ static void usb0_service_start(void);
 static _Noreturn void usb0_service_run(void (*f)(void));
 static void exchange(void){}
 static void platform_exit(unsigned code){(void)code;abort();}
+/* The owner's waits are checks/usb0-wait.py's subject; here registration succeeds and retirement does nothing. */
+static int usb0_wait_bind(void){return 1;}
+static void usb0_wait_retire(void){}
 '''
 
 CASES = r'''
