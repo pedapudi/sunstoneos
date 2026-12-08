@@ -449,8 +449,25 @@ DRAM report, which the reset lost. In 844 earlier runs whose last crumb was
 `RETURN_ROM` no return stopped at this point, and the return-path sources are
 identical to those of images that returned on 2026-12-08. The stop reason
 therefore cannot be named from this run. `retained()` now also writes the
-RTC crumb `RETURN_RETAINED` (core and reason), so a repeat names it. The
-first-stage write runs once with that image.
+RTC crumb `RETURN_RETAINED` (core and reason), so a repeat names it.
+
+The first-stage rewrite with that image (`1796752816653233664-809c5f2f`)
+stopped at the same point, and the crumb named core 0 and reason 32:
+`os_cpu_return_spi_restore()` (`apps/os/cpu-return-spi.c`) refused. It
+refuses when the boot-time save found a routed SPI enabled, pending or
+active; when a routed SPI is still enabled; when an active SPI does not
+clear before the deadline; when a pending bit is set again after its clear,
+as a level interrupt that is still asserted does; or when a restored
+register reads back differently. The SD controller's interrupt (SPI 161,
+INTID 193, level-high) is the routed interrupt that storage writes leave
+behind: `os_sd_close_owner()` in `apps/os/large_sd.c` returns without
+masking it or closing the controller when no lifetime is left or the mask
+does not settle. Both stops came from the current SD write path, which
+mode 10 last ran on the board on 2026-11-14 with an older driver; the
+read-only open (mode 6) returned on 2026-12-08. Which refusal fired, and
+whether the rewrite completed, remain open. Sector 16 holds either zeros
+(the ROM enters FEL) or the same first stage. Stage 1 stops here until the
+SD close is fixed.
 
 A host power loss after the first write cold-boots the new stopping stage 2,
 which makes the RMR return at once, as rule 3 requires. Slot B's OS image
