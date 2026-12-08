@@ -51,11 +51,13 @@ static int usb0_claim_start(void)
     return atomic_compare_exchange_strong_explicit(&usb0_startup,&state,USB0_STARTED,
         memory_order_acq_rel,memory_order_acquire);
 }
+static void usb0_wait_retire(void);
 static _Noreturn void stop(unsigned reason,int result)
 {
     const unsigned provider=reason==USB0_STOP_START_PROVIDER||reason==USB0_STOP_PROVIDER_RETAIN;
     const unsigned step=provider?(providers.shared.usb_step|(providers.shared.usb_rail_index<<8)):0;
     const uint32_t site=SUNSTONE_CRUMB_FAIL_RETURN|(SUNSTONE_CRUMB_FAIL_USB0<<12)|reason|((step&0x7fff)<<16);
+    usb0_wait_retire();
     if(!os_quiesce_fault(&usb0_quiesce,site,(uint32_t)result,__builtin_return_address(0)))
         board_fail_at(site,(uint32_t)result,__builtin_return_address(0));
     for(;;)vTaskSuspend(NULL);
@@ -76,7 +78,14 @@ static int usb0_live(void)
 #define USB0_PROVIDERS (&providers.shared)
 #define USB0_STOP(reason,result) stop(reason,result)
 #define USB0_PROVIDER_RESULT(result) (providers.shared.usb_step_result)
+static void usb0_wait_service(int busy,uint64_t start);
+static void usb0_wait_start(void);
+static void usb0_wait_retry(void);
+#define USB0_SERVICE_WAIT(busy,start) usb0_wait_service(busy,start)
+#define USB0_START_WAIT() usb0_wait_start()
+#define USB0_RETRY_WAIT() usb0_wait_retry()
 #include "../board/usb0_service.h"
+#include "usb0-wait.h"
 #ifdef SUNSTONE_A733_FAULT_PAGE
 #include "a733_fault.h"
 #endif
@@ -93,11 +102,11 @@ void tud_vendor_rx_cb(uint8_t interface,const uint8_t *buffer,uint32_t bytes)
 void tud_vendor_tx_complete_cb(uint8_t interface){if(interface)stop(USB0_STOP_TX_INTERFACE,interface);}
 void tud_vendor_tx_cb(uint8_t interface,uint32_t bytes)
 {
-    if(interface||!board_live(NULL)||bytes>sent-transferred||(app_success&&os_application_export_live()<0))stop(USB0_STOP_TX_TRANSFER,0);
+    if(interface||!board_live(NULL)||bytes>sent-transferred||(app_success&&usb0_export_live()<0))stop(USB0_STOP_TX_TRANSFER,0);
     transferred+=bytes;
     if(transferred==frame_bytes&&sent==frame_bytes){if(app_frame)os_host_delivered();frame_bytes=0;app_frame=0;}
 }
-static void queue(unsigned bytes){frame_bytes=bytes;sent=transferred=0;}
+static void queue(unsigned bytes){frame_bytes=bytes;sent=transferred=0;usb0_service_again=1;}
 static int os_request(void)
 {
     if(request.op==SS_HOST_RESULT_OP){
@@ -137,12 +146,12 @@ static void exchange(void)
 {
     BOARD_PROGRESS(BOARD_SERVICE_USB0);
     if(frame_bytes){if(!board_live(NULL))stop(USB0_STOP_OUTPUT_LIVE,0);
-        if(app_success){int live=os_application_export_live();if(live<0)stop(USB0_STOP_OUTPUT_EXPORT,live);if(!live)return;}
+        if(app_success){int live=usb0_export_live();if(live<0)stop(USB0_STOP_OUTPUT_EXPORT,live);if(!live)return;}
         sent+=tud_vendor_write(frame+sent,frame_bytes-sent);tud_vendor_flush();return;}
     if(waiting){
         struct ss_host_reply reply;
         if(!os_host_reply(&reply,frame+64))return;
-        if(reply.state==1){int live=os_application_export_live();if(live<0)stop(USB0_STOP_REPLY_EXPORT,live);if(!live)return;}
+        if(reply.state==1){int live=usb0_export_live();if(live<0)stop(USB0_STOP_REPLY_EXPORT,live);if(!live)return;}
         struct ss_host_frame *h=(void *)frame;
         *h=(struct ss_host_frame){.magic=SS_FRAME_MAGIC,.version=reply.version,.state=reply.state,.bytes=reply.bytes,
             .total=reply.total,.offset=request.offset,.storage=atomic_load_explicit(&board.result,memory_order_acquire),
@@ -162,5 +171,6 @@ void board_usb0_task(void *unused)
     if(!os_granted(OS_GRANT_USB0))for(;;)vTaskSuspend(NULL);
     if(!os_quiesce_register(&usb0_quiesce))stop(USB0_STOP_REGISTRATION,0);
     if(!usb0_claim_start())for(;;)vTaskSuspend(NULL);
+    if(!usb0_wait_bind())stop(USB0_STOP_REGISTRATION,1);
     usb0_service_start();os_application_usb_ready();usb0_service_run(exchange);
 }
