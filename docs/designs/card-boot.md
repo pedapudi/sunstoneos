@@ -648,6 +648,18 @@ rows. The run uses `--boot-once-slot` with the manifest of run
 `1794675338482809309-27c7ed0f` and its runtime ELF `0dffa6a2`, `--lifetime
 resident` and `--approved-by coordinator`.
 
+**Result, 2026-12-08 (`1796766276219039595-2eb811dd`).** Before the run, slot
+B received the current resident-stop hello image as generation 2 (payload
+`321ecfa6…` at 90112, header `e8d30ce1…` at 16384, both read back by capture),
+so stage 2 no longer reads slot A's 2026-11-14 image. The board returned in
+8.94 s with GP2 `0x0c024000`, the tag and the marker, but LAST `0x0c030a01` and
+FAULT `0x0c040b04`: stage 2 loaded slot B and passed its reset-policy and
+entry-state checks, then `card_stop()` refused, so `finish()` parked (card
+controller not stopped) and the park reset the system through
+`WDT_SRST_REG`. The park reset is the path that closed the second strand
+branch; the gate's `0xb1` arming did not fire. The stop at step `0x0e` was not
+reached; the next step is to find which `card_stop()` condition failed.
+
 **What tells us to stop.**
 
 - Before the run: any contact word that differs from stage 0 (the redirect
