@@ -5,8 +5,12 @@ Compile hello-compute and a synthetic manifest of twelve regions, more than the
 fixed table of manifest version 1 held, with every
 device bit and access bit, for the host and AArch64. Compare each
 section with the generator's packing, run hello-compute at input boundaries,
-and check malformed-manifest refusals. Repeat --manifest to include external
-application manifests in the same compiler-layout checks.
+and check malformed-manifest refusals. Generate the default manifest of an
+application without one and check its fields and layout the same way. Repeat
+--manifest to include external application manifests in the same
+compiler-layout checks. With --reference REV, every manifest in apps/ and
+checks/qemu-os/ and each --manifest must generate the same files with the
+generator of revision REV as with this tree's.
 """
 import argparse
 import hashlib
@@ -25,6 +29,7 @@ GATE_RUNS = [['--build', '{output}', '--cc', '/usr/bin/clang', '--clang', '/usr/
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument('--build', type=Path, required=True, help='empty or absent scratch directory')
 p.add_argument('--manifest', type=Path, action='append', default=[], help='additional application manifest (repeatable)')
+p.add_argument('--reference', help='git revision whose generator must produce identical files')
 p.add_argument('--cc', default='cc')
 p.add_argument('--clang', default='clang')
 p.add_argument('--objcopy', default=shutil.which('llvm-objcopy') or '/usr/lib/llvm-21/bin/llvm-objcopy')
@@ -87,7 +92,10 @@ generated = {}
 # A version 1 manifest: the hello-compute declaration with "abi": 1 (a fixed record of eight region entries).
 V1_PATH = a.build / 'v1-manifest.json'
 V1_PATH.write_text(json.dumps(dict(json.loads(HELLO.read_text()), name='abi-v1', abi=1), indent=2) + '\n')
-applications = [('hello_compute', HELLO), ('abi_fixture', RICH_PATH), ('abi_v1', V1_PATH)]
+# The default manifest of an application without one (DEFAULTS in tools/sunstone-manifest.py).
+DEFAULT_PATH = a.build / 'default-manifest.json'
+run(*TOOL, 'default', '--name', 'abi-default', '--output', DEFAULT_PATH)
+applications = [('hello_compute', HELLO), ('abi_fixture', RICH_PATH), ('abi_v1', V1_PATH), ('abi_default', DEFAULT_PATH)]
 for path in a.manifest:
     name = json.loads(path.read_text())['name'].replace('-', '_')
     assert name not in {n for n, _ in applications}, 'duplicate application name: ' + name
@@ -112,6 +120,13 @@ assert rich['audio'] == RICH['audio']
 assert (rich['run_deadline_us'], rich['return_reserve_us'], rich['progress_window_us']) == (1234567, 7654321, 2345678)
 assert (rich['host_op_first'], rich['host_op_count'], rich['output_limit']) == (0x11, 3, 64512)
 assert hello['regions'][0]['address'] == 0x44000000, hex(hello['regions'][0]['address'])
+default = json.loads((generated['abi_default'] / 'manifest.json').read_text())[0]
+assert (default['name'], default['devices_required'], default['devices_optional'], default['regions']) == ('abi-default', 0, 0, [])
+assert (default['cluster'], default['workers'], default['priority'], default['stack_bytes'], default['heap_bytes']) == (2, 0, 2, 4096, 0)
+assert (default['run_deadline_us'], default['return_reserve_us'], default['progress_window_us']) == (0, 5000000, 1000000)
+assert (default['output_limit'], default['clock_use'], default['host_op_count']) == (tool.FAILURE_RECORD_BYTES, 1, 0) == (48, 1, 0)
+tables = (generated['abi_default'] / 'sunstone-tables.c').read_text()
+assert '{"abi-default",UINT64_C(1000000)}' in tables and '{95,2,0xd8,os_gpu_queue_irq}' in tables
 
 # 2. Compile for both targets and compare the section bytes. The generated
 # header must carry the prototypes: -Wmissing-prototypes refuses
@@ -150,6 +165,7 @@ for target, compiler, flags in [('host', a.cc, []),
             entry.pop('i2c')                # the header I2C declarations go to the image tables
             entry.pop('rtc')                # the RTC declaration goes to the image tables
             entry.pop('serial')             # the serial declarations go to the image tables
+            entry.pop('npu', None)          # the NPU declaration goes to the session record and the image tables
         assert decoded == described, name + ' decoder differs'
     include = ['-I', ROOT / 'include', '-I', generated['hello_compute']]
     main = out / 'main.o'
@@ -286,6 +302,11 @@ radio['devices'] = {'required': ['radio'], 'optional': []}
 run(*TOOL, 'emit', '--manifest', a.build / 'radio.json', '--output', a.build / 'radio')
 assert json.loads((a.build / 'radio' / 'manifest.json').read_text())[0]['devices_required'] == 1 << 8
 refused(lambda v: v['cpu'].update(privilege='el1'), 'unknown cpu keys')
+# An a55-any main task has no fixed core to start a worker order, an NPU queue or a GPU route from.
+refused(lambda v: v['cpu'].update(cluster='a55-any', workers=1), 'an a55-any main task takes no workers')
+refused(lambda v: v['cpu'].update(cluster='a55-any') or v.update(npu={'slots': 1, 'in_flight': 1, 'graphs': 1}),
+        'an a55-any main task takes no workers')
+refused(lambda v: v['cpu'].update(cluster='a55-any') or v.update(gpu={'job_us': 1000}), 'an a55-any main task takes no workers')
 refused(lambda v: v.update(output_limit=tool.OUTPUT_LIMIT + 1), 'output_limit')
 assert tool.OUTPUT_LIMIT + tool.RESULT_HEADER_BYTES == 0xf00000
 # A supervised harness session ends within 60 s and the flag bounds the window there; without it
@@ -333,10 +354,33 @@ for name,gpu_address,neighbour_address,expected in (
     assert manifest['regions'][0]['address']==expected
     assert tool.span(manifest['regions'][0])==(expected,expected+tool.BLOCK)
     placement_paths.append(name)
+# 6. With --reference, the generator of that revision and this one write the same files for every manifest.
+reference_count = 0
+if a.reference:
+    old = a.build / 'reference'
+    old.mkdir()
+    archive = subprocess.run(['git', '-C', str(ROOT), 'archive', a.reference, 'tools', 'include', 'apps/os/os-services.h'],
+                             check=True, capture_output=True).stdout
+    subprocess.run(['tar', '-x', '-C', str(old)], input=archive, check=True)
+    manifests = sorted(set(ROOT.glob('apps/**/*manifest*.json')) | set(ROOT.glob('checks/qemu-os/*.json')) | set(a.manifest))
+    for i, path in enumerate(manifests):
+        outputs = []
+        for generator in (ROOT, old):
+            out = a.build / ('compare-%d-%s' % (i, 'new' if generator == ROOT else 'old'))
+            # A manifest that is a fragment of another build's input is refused by both generators alike.
+            done = subprocess.run([sys.executable, '-I', str(generator / 'tools/sunstone-manifest.py'), 'emit', '--manifest',
+                                   str(path), '--output', str(out)], capture_output=True, text=True)
+            outputs.append({'exit': done.returncode, 'stderr': done.stderr.encode(),
+                            **({f.name: f.read_bytes() for f in out.iterdir()} if out.exists() else {})})
+        assert outputs[0] == outputs[1], '%s: the generated files differ from %s: %s' % (
+            path, a.reference, sorted(k for k in outputs[0].keys() | outputs[1].keys() if outputs[0].get(k) != outputs[1].get(k)))
+        reference_count += 1
 result = {'passed': True, 'manifest_head_bytes': tool.MANIFEST_HEAD_BYTES,
           'hello_sha256': hashlib.sha256((generated['hello_compute'] / 'manifest.bin').read_bytes()).hexdigest(),
           'generic_sha256': hashlib.sha256((generated['abi_fixture'] / 'manifest.bin').read_bytes()).hexdigest()}
 result['gpu_rounded_span_cases']={'refusals':6,'accepted':placement_paths}
+result['default_sha256'] = hashlib.sha256((generated['abi_default'] / 'manifest.bin').read_bytes()).hexdigest()
+result['reference_identical'] = reference_count
 result['external_sha256'] = {name: hashlib.sha256((generated[name] / 'manifest.bin').read_bytes()).hexdigest()
-                             for name, _ in applications[3:]}
+                             for name, _ in applications[4:]}
 print(json.dumps(result))
