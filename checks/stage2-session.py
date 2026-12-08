@@ -31,14 +31,17 @@ def module(name, path):
     return value
 
 
-def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, restarted=None):
+def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, restarted=None, srst_resets=True, retained=False):
     """Run actual enter() through refusal or image entry; model only MMIO/counter.
 
     SD loading/hashing and CPU ownership precede this boundary. No SD operation
     is possible here; finish() observes an uninitialized card and the modeled
     cold owner has no retained secondaries. Each counter read advances the
     counter by `tick` ticks; `restarted` sets the counter value of the last
-    WDT0 restart, which the card reads would have stored.
+    WDT0 restart, which the card reads would have stored. A keyed write of
+    bit 0 to WDT_SRST_REG ends the run as a system reset when `srst_resets`,
+    as the board showed from FEL, and is otherwise ignored; `retained` makes
+    the cold owner report retained secondaries, so finish() parks.
     """
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     cpu.mem_map(0x41000000, 0x7000000)
@@ -73,6 +76,9 @@ def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, re
             return
         writes.append([base + offset, value])
         registers[base + offset] = value & 0xffff if base == 0x02050000 else value
+        if base + offset == 0x02050008 and value == 0x16aa0001 and srst_resets:
+            terminal.append('system-reset')
+            uc.emu_stop()
 
     for base in (0x02050000, 0x07050000, 0x07090000, 0x08001000):
         cpu.mmio_map(base, 0x1000, mmio_read, base, mmio_write, base)
@@ -89,7 +95,7 @@ def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, re
         uc.reg_write(a64.UC_ARM64_REG_PC, address + 4)
 
     def unretained(uc, address, size, unused):
-        uc.reg_write(a64.UC_ARM64_REG_X0, 0)
+        uc.reg_write(a64.UC_ARM64_REG_X0, 1 if retained else 0)
         uc.reg_write(a64.UC_ARM64_REG_PC, uc.reg_read(a64.UC_ARM64_REG_LR))
 
     def entered(uc, address, size, unused):
@@ -143,20 +149,47 @@ def armed_stop(args, image, plain, results):
     hz = 24000000
     restarted = 2 * hz  # after the modeled counter's start (1 s) and before entry
     rom = [[0x08001004, 0x20], [0x08001008, 0]]
-    # One counter read per modeled second, so the wait ends within the instruction budget.
+    wdt = lambda result: [w for w in result['writes'] if 0x02050000 <= w[0] < 0x02051000]
+    reset = [[0x02050014, 0x16aa0000], [0x02050008, 0x16aa0001]]
+    rearm = [[0x02050018, 0x16aa0002], [0x02050010, 0x16aa0001], [0x02050014, 0x16aa00b1], [0x0205000c, 0x14af]]
+    # A boot-once boot marks step 0x0e and resets the system through WDT_SRST_REG with WDT0 disarmed.
     result = native_entry(image, plain, gate, consumed=True, record=0x0c029041, tick=hz, restarted=restarted)
-    assert result['terminal'] == 'refused' and result['contract'] == bytes(len(result['contract'])), 'armed-stop-once'
-    assert not any(0x02050000 <= address < 0x02051000 for address, _ in result['writes']), result['writes']
+    assert result['terminal'] == 'system-reset' and result['contract'] == bytes(len(result['contract'])), result['terminal']
+    assert wdt(result) == reset and result['registers'][0x02050014] == 0, result['writes']
+    assert last_steps(result['marks'])[-1] == (0x0e, 0), result['marks']
+    assert struct.unpack_from('<2Q', result['report'], 24) == (6, 0), 'ENTERED is published before the reset'
+    assert result['session'] == plain, 'the stop comes before the session is stamped'
+    results.append(dict(name='armed-stop-once-system-reset', accepted=True, linked=True))
+    # A nonzero ROM redirect word would make the gate's warm path refuse and park: it is cleared before the reset.
+    result = native_entry(image, plain, {**gate, 0x070501c4: 0x47000000}, consumed=True, record=0x0c029041, tick=hz,
+                          restarted=restarted)
+    assert result['terminal'] == 'system-reset', result['terminal']
+    assert [0x070501c4, 0] in result['writes'] and result['writes'][-2:] == reset, result['writes']
+    assert last_steps(result['marks'])[-1] == (0x0e, 2), result['marks']
+    results.append(dict(name='armed-stop-redirect-cleared-before-system-reset', accepted=True, linked=True))
+    # If the reset does not happen, the gate's 0xb1 is written again from mode 0 in the gate's order, the wait counts
+    # 26 s from that restart, and the build returns through ROM 0x20 (one counter read per modeled second).
+    result = native_entry(image, plain, gate, consumed=True, record=0x0c029041, tick=hz, restarted=restarted, srst_resets=False)
+    assert result['terminal'] == 'refused', result['terminal']
+    assert wdt(result) == reset + rearm, result['writes']
     assert result['writes'][-2:] == rom, result['writes']
-    assert result['registers'][0x02050014] == 0xb1
+    assert result['registers'][0x02050014] == 0xb1 and result['registers'][0x02050010] == 1 and result['registers'][0x02050018] == 2
     steps = last_steps(result['marks'])
-    assert steps[-2:] == [(0x0e, 0), (0x0f, 0)], result['marks']
+    assert steps[-3:] == [(0x0e, 0), (0x0e, 1), (0x0f, 0)], result['marks']
     assert dict(result['marks'])[stage2_marks.ESR] == 0x1b1, result['marks']
     assert struct.unpack_from('<2Q', result['report'], 24) == (8, 0x1b1)
-    # The wait counts from the last restart and lasts 26 s; the counter advances 1 s per read in this model.
-    assert restarted + 26 * hz <= result['ticks'] <= restarted + 28 * hz, result['ticks']
-    assert result['session'] == plain, 'the stop comes before the session is stamped'
-    results.append(dict(name='armed-stop-once-waits-26-s-then-rom-return', accepted=True, linked=True))
+    assert restarted + 26 * hz <= result['ticks'], result['ticks']
+    results.append(dict(name='armed-stop-once-no-system-reset-rearms-waits-26-s-then-rom-return', accepted=True, linked=True))
+    # A park (retained secondaries) resets the system instead of waiting for WDT0; without the reset it parks with the
+    # gate's arming written again.
+    result = native_entry(image, plain, gate, consumed=False, record=0, tick=hz, retained=True)
+    assert result['terminal'] == 'system-reset' and wdt(result) == reset, (result['terminal'], result['writes'])
+    assert not any(w in rom for w in result['writes']), 'a park makes no ROM return'
+    results.append(dict(name='armed-stop-park-system-reset', accepted=True, linked=True))
+    result = native_entry(image, plain, gate, consumed=False, record=0, tick=hz, retained=True, srst_resets=False)
+    assert result['terminal'] == 'refused' and wdt(result) == reset + rearm, (result['terminal'], result['writes'])
+    assert result['registers'][0x02050014] == 0xb1
+    results.append(dict(name='armed-stop-park-no-system-reset-rearms-and-parks', accepted=True, linked=True))
     for name, record, consumed in (('armed-stop-cold-power-up-rom-return', 0x0c028000, True),
                                    ('armed-stop-not-consumed-rom-return', 0, False),
                                    ('armed-stop-once-not-consumed-rom-return', 0x0c029041, False)):

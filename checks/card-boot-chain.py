@@ -65,19 +65,20 @@ def main():
     assert chain.ACCEPTED == {}, 'An accepted risk is a coordinator decision with its reference, never a default'
     cases.append('replug-record-grants-boot0-and-stage2-only')
 
-    # A measuring run (--boot-once-measure) is allowed only for the last stage while it is the one stage without a
-    # recovery and its arming has expired in a FEL session.
-    assert chain.measurable('os') is None
-    for name in ('boot0', 'stage2', 'gate'):
-        assert 'only the last stage' in chain.measurable(name), name
-    assert 'one stage without a recovery' in chain.measurable('os', measured=without)
+    # A run that stops in a stage (--boot-once-measure) is allowed when every earlier stage has a recovery, the stage
+    # itself has one or is the only one without, and its arming has expired in a FEL session. The stopping stage 2 ends
+    # the boot in the stage-2 row, which the replug record covers.
+    assert chain.measurable('os') is None and chain.measurable('stage2') is None and chain.measurable('boot0') is None
+    assert 'no stage' in chain.measurable('gate')
+    assert 'every earlier stage has a recovery' in chain.measurable('os', measured=without)
+    assert 'every earlier stage has a recovery' in chain.measurable('stage2', measured=without)
     done = {**chain.MEASURED, (chain.FROM_ZERO, 0x41, chain.AFTER_BOOT0): ('fixture',)}
-    assert 'open: none' in chain.measurable('os', measured=done)
+    assert chain.measurable('os', measured=done) is None
     rearmed_os = chain.STAGES[:2] + (dict(chain.STAGES[2], arming=chain.REARM),)
     assert 'without a disarm' in chain.measurable('os', stages=rearmed_os)
     fel_os = {k: v for k, v in chain.MEASURED.items() if k != (chain.FROM_ZERO, 0x41, chain.FEL)}
     assert 'has not shown expire in a FEL session' in chain.measurable('os', measured=fel_os)
-    cases.append('measuring-run-only-for-the-last-unproven-stage')
+    cases.append('stopping-run-needs-every-earlier-recovery')
 
     # An acceptance of that risk grants only armings that the board has shown to expire in a FEL session.
     accepted = {chain.AFTER_BOOT0: {'by': 'model fixture', 'date': '2026-11-13', 'reference': 'none'}}

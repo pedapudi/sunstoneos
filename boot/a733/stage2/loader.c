@@ -96,6 +96,7 @@ static uint64_t restarted;  /* counter() at the last restart of the gate's WDT0 
  * plus the 10 s the runner allows beyond it (tools/board.py watch_expiry). The
  * interval measured 16.97 s on port 3-3 and 18.14 to 18.17 s on port 3-1. */
 #define STOP_WAIT_S 26u
+static void system_reset(void);
 #endif
 
 static uint64_t counter(void)
@@ -458,6 +459,12 @@ static _Noreturn void finish(uint64_t status, uint64_t detail)
     if (park) {
         a733_mark_word(A733_MARK_FAULT, fault | (uint32_t)park << 8);
         publish(park, status);
+#ifdef A733_STAGE2_STOP_ARMED
+        /* A park waits for WDT0, which a system reset does not need: the reset
+         * also stops the controller and the retained cores that kept the ROM
+         * return from running. */
+        system_reset();
+#endif
         for (;;) __asm__ volatile("wfe");
     }
     publish(status, detail);
@@ -471,13 +478,43 @@ static uint32_t rd(uintptr_t address)
     __asm__ volatile("dsb sy" ::: "memory");
     return value;
 }
-#ifndef A733_STAGE2_STOP_ARMED
 static void wr(uintptr_t address, uint32_t value)
 {
     __asm__ volatile("dsb sy" ::: "memory");
     *(volatile uint32_t *)address = value;
     __asm__ volatile("dsb sy" ::: "memory");
 }
+#ifdef A733_STAGE2_STOP_ARMED
+/* The stop's return to FEL without WDT0: WDT_SRST_REG (A733 manual 8.3.6.3)
+ * takes the key 0x16aa with bit 0 and resets the system. From FEL on port 3-3
+ * it reset the board in 0.57 s through the gate's warm path, with WDT0 in
+ * mode 0 and GP2 and the marker kept (docs/designs/card-boot.md, stage 0).
+ * The manual asks for the watchdog to be off, so WDT0 is disarmed first. If
+ * the board still runs SRST_WAIT_MS later, the reset did not happen: the
+ * gate's arming is written again from mode 0 in the gate's order (output,
+ * configuration, mode, restart), the arming the board has shown to expire
+ * after boot0, and the caller goes on. */
+#define SRST_WAIT_MS 100u
+static void system_reset(void)
+{
+    /* The gate's warm path refuses a nonzero ROM redirect word and parks
+     * without WDT0, so any return would strand the board (failure mode F2).
+     * Every contact has read them zero; a nonzero one is cleared here and
+     * named by step 0x0e02. */
+    static const uintptr_t redirect[] = {0x070501c0, 0x070501c4, 0x070501d4};
+    for (unsigned i = 0; i < 3; ++i)
+        if (rd(redirect[i])) { wr(redirect[i], 0); mark(0x0e02); }
+    wr(0x02050014, 0x16aa0000);
+    wr(0x02050008, 0x16aa0001);
+    const uint64_t from = counter();
+    while (counter() - from < (uint64_t)SRST_WAIT_MS * A733_SMP_COUNTER_HZ / 1000u) {}
+    wr(0x02050018, 0x16aa0002);
+    wr(0x02050010, 0x16aa0001);
+    wr(0x02050014, 0x16aa00b1);
+    wr(0x0205000c, 0x14af);
+    restarted = counter();
+}
+#else
 /* The FEL launcher's WDT0 sequence (platform/a733-smp/launch.c) without the
  * ROM redirect and RTC FEL flag: output reset, the four-second
  * configuration, then mode enable and one restart. Refuses a watchdog,
@@ -553,19 +590,21 @@ static _Noreturn void enter(const struct slot_header *h)
     uint64_t armed = 0;
     mark(0x0d00);
 #ifdef A733_STAGE2_STOP_ARMED
-    /* The diagnostic build never enters the OS and writes no WDT0 register
-     * but the restart key. Any cold boot other than a boot-once boot of the
-     * gate (ONCE in its record), such as a power-up, returns to FEL through
-     * ROM 0x20 at once; detail 0xb1 in ESR names this stop. A boot-once boot
-     * stops restarting (step 0x0e) and waits for the gate's 0xb1 arming to
-     * expire: that reset measures the gate's arming after boot0 in a power
-     * epoch that a WDT0 expiry started (docs/designs/card-boot.md, failure
-     * mode F5). If no reset has come STOP_WAIT_S after the last restart, the
-     * build marks step 0x0f and returns to FEL through ROM 0x20 instead of
-     * parking, so a miss still returns the board (detail 0x1b1). */
+    /* The stopping build never enters the OS. Any cold boot other than a
+     * boot-once boot of the gate (ONCE in its record), such as a power-up,
+     * returns to FEL through ROM 0x20 at once; detail 0xb1 in ESR names this
+     * stop. A boot-once boot marks step 0x0e and resets the system through
+     * WDT_SRST_REG, which needs no WDT0 counting. If that reset does not
+     * happen, the gate's 0xb1 arming is written again (step 0x0e01) and its
+     * expiry resets the board. If no reset has come STOP_WAIT_S after the last
+     * restart, the build marks step 0x0f and returns to FEL through ROM 0x20,
+     * so a miss of both resets still returns the board (detail 0x1b1)
+     * (docs/designs/card-boot.md, stage 2). */
     if (!gated || !(a733_stage2_report.reserved1[22] & 0x1000u)) finish(WATCHDOG, 0xb1);
     mark(0x0e00);
     publish(ENTERED, 0);
+    system_reset();
+    mark(0x0e01);   /* the system reset did not happen; WDT0 0xb1 again */
     while (counter() - restarted < (uint64_t)STOP_WAIT_S * A733_SMP_COUNTER_HZ) {}
     mark(0x0f00);
     finish(WATCHDOG, 0x1b1);

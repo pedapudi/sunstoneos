@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
 import os
 import signal
 from pathlib import Path
@@ -115,6 +116,16 @@ class Model:
             # the board through the warm path (card-once-other: boot0 found no package and entered FEL with the cold record).
             if self.variant=='card-once-other':
                 self.registers[flag]=0x0c029041
+            elif self.variant.startswith('card-once-stop'):
+                # The stopping stage 2 marked step 0x0e and reset the system through WDT_SRST_REG: the warm record reads WDT0
+                # mode 0. In -fallback neither that reset nor the gate's 0xb1 came, and the build returned through ROM 0x20
+                # after its 26 s wait (step 0x0f, FAULT finish with status 8), with the gate's 0xb1 still armed.
+                fallback=self.variant=='card-once-stop-fallback'
+                self.registers[flag]=0x0c0240b1 if fallback else 0x0c024000
+                self.registers[board.crumbs.RTC+0x100]=board.crumbs.STAGE2_TAG
+                self.registers[board.crumbs.RTC+0x104]=0x0c030f00 if fallback else 0x0c030e00
+                if fallback:
+                    self.registers[board.crumbs.RTC+0x110]=0x0c040008
             elif self.variant.startswith('card-once-measure'):
                 # The diagnostic stage 2 parked after its 0x41 arming (step 0x0f), or, in -early, at the card open (step 5)
                 # under the gate's 0xb1 after a finish that parked with the CPU policy retained.
@@ -217,6 +228,12 @@ class Model:
                     if self.variant=='marker-unclearable' and value&0xffff!=board.crumbs.MARKER_SET:i+=3;continue
                     if self.variant=='marker-clear-sticks' and self.registers.get(address,0)==board.crumbs.MARKER_CLEAR:i+=3;continue
                 if self.variant=='rearm-ignored' and address==board.crumbs.WDT_MODE and value&0xffff==0xb1:i+=3;continue
+                if address==board.WDT_SRST and self.variant.startswith('card-once-stop') and \
+                        self.registers.get(board.crumbs.RESET_WORDS['flag'])==board.crumbs.BOOT_ONCE:
+                    # The software reset starts the card boot: the gate, boot0 (DRAM training 5.1 s measured), stage 2's open and
+                    # slot load (about 1 s) and its own software reset; -fallback adds the 26 s wait and ROM 0x20.
+                    self.pending,self.reset_at=True,self.clock+(0.6+0.1+5.1+1+(26 if self.variant.endswith('fallback') else 0)+0.1)
+                    return types.SimpleNamespace(returncode=1,stdout='',stderr='injected: the device left during the request')
                 if address==board.WDT_SRST and self.variant.startswith('srst-'):
                     # The software reset test: the register resets the board at once, so the request loses its device (srst-resets),
                     # or it has no effect and the board stays in FEL on the same instance (srst-ignored).
@@ -1102,6 +1119,33 @@ def boot_once_cases(out):
     assert stage2['last']['step']==5 and stage2['finish']=={'status':2,'parked':'CPU policy retained','detail':'0x0',
                                                             'mmc_error':'0x0','mmc_interrupts':'0x0'},stage2
     passed('boot-once-measure-earlier-stop-is-named-by-the-words')
+    # --boot-once-measure stage2: the epoch starts with the software reset, never the 0x41 expiry; the stopping stage 2 resets
+    # the system at step 0x0e, so the warm record reads WDT0 mode 0. The deadline's stop term is the build's own wait.
+    loader=(ROOT/'boot/a733/stage2/loader.c').read_text()
+    assert re.search(r'#define STOP_WAIT_S (\d+)u',loader).group(1)==str(board.BOOT_ONCE_MEASURES['stage2']['stop_s'])
+    terms=board.boot_once_deadline(0,'stage2')
+    assert terms=={'start_s':board.SRST_REQUEST_S,'gate_watchdog_s':16,'slot_load_s':30,'stop_wait_s':26,'margin_s':10,'total_s':85},terms
+    def stop(variant):
+        def configure(args):
+            args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.boot_once_measure='stage2'
+        with patch.object(images,'boot_once_slot',return_value=slot):
+            return lifecycle(out/variant,variant,resident=True,configure=configure)
+    result,model,owner=stop('card-once-stop')
+    boot=result['boot_once']
+    assert boot['passed'] and result['expected_reset'] and boot['start'].startswith('srst transport failure'),boot
+    assert boot['deadline']==terms and boot['seconds_to_return']<terms['total_s'],boot
+    assert boot['expected']=={'gp2':0x0c024000,'marker':board.crumbs.MARKER_KEYED,'last':0x0c030e00,'fault':0,
+                              'tag':board.crumbs.STAGE2_TAG},boot['expected']
+    write=next(i for i,c in enumerate(model.calls) if c[:3]==['writel',hex(flag),hex(board.crumbs.BOOT_ONCE)])
+    reset=[i for i,c in enumerate(model.calls) if c[:3]==['writel',hex(board.WDT_SRST),hex(board.WDT_SRST_RESET)]]
+    assert len(reset)==1 and write<reset[0] and not any('0x16aa0041' in c for c in model.calls),'One software reset and no 0x41 arming.'
+    assert_no_launch(model)
+    passed('boot-once-stage2-starts-with-the-software-reset-and-passes-at-step-0e')
+    result,model,owner=stop('card-once-stop-fallback')
+    boot=result['boot_once']
+    assert not boot['passed'] and result['first_failure']['site']=='boot-once' and boot['observed']['last']==0x0c030f00,boot
+    assert boot['seconds_to_return']<terms['total_s'],boot
+    passed('boot-once-stage2-fallback-return-is-reported')
 
 
 def boot_once_slot_cases(out):
@@ -1123,7 +1167,7 @@ def boot_once_slot_cases(out):
     except ValueError as error:assert '--approved-by coordinator' in str(error),error
     else:raise AssertionError('A measuring boot-once run was admitted without the coordinator')
     args.approved_by='coordinator'
-    for stage,word in (('stage2','only the last stage'),('boot0','only the last stage')):
+    for stage,word in (('gate','no stage'),):
         args.boot_once_measure=stage
         try:images.boot_once_slot(args)
         except ValueError as error:assert word in str(error),error
@@ -1134,7 +1178,12 @@ def boot_once_slot_cases(out):
                       if name=='boot_once_runtime' else real_load(name,path)):
         assert images.boot_once_slot(args)['slot']=='A'
     args.boot_once_measure=args.approved_by=None
-    passed('boot-once-measure-only-the-last-unproven-stage')
+    args.boot_once_measure,args.approved_by='stage2','coordinator'
+    with patch.object(images,'load',lambda name,path:types.SimpleNamespace(flat_runtime=lambda image:runtime)
+                      if name=='boot_once_runtime' else real_load(name,path)):
+        assert images.boot_once_slot(args)['slot']=='A'
+    args.boot_once_measure=args.approved_by=None
+    passed('boot-once-measure-admitted-by-the-chain')
     card=types.SimpleNamespace(flat_runtime=lambda image:runtime,unproven=lambda:[])
     with patch.object(images,'load',return_value=card):
         write(images.hashlib.sha256(runtime).hexdigest())
