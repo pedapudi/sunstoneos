@@ -590,10 +590,14 @@ not create an asynchronous timeout. `sunstone_deadline_wait_until()`
 `runtime/deadline-a733.c`) lets a registered task wait until an absolute
 microsecond deadline or a notification on its index. A table sized for the
 image's declared owner tasks (16 slots by default for standalone profiles)
-shares CPU0's virtual-timer compare (`CNTV`) with the scheduler. A caller updates
-its slot and CPU0 callers rearm the compare directly; secondary callers publish a
-rearm request and send CPU0 an SGI, because the compare register is private to each
-core. The ISR retires one due slot per interrupt and notifies its task, so the added
+holds one slot per owner. Once the counter epoch is published, a caller on CPUs 1-7
+waits in its own CPU's deadline heap with the deadline's counter value as the key
+(`ss_kernel_notify_take_until`), and its own timer ends the wait
+([one-shot local timers](scheduler-partitioned.md#one-shot-local-timers-replace-periodic-scheduler-ticks)).
+Other callers publish their slot in a bitmask and share CPU0's virtual-timer compare
+(`CNTV`) with the scheduler: CPU0 callers rearm the compare directly, and secondary
+callers before the epoch publish a rearm request and send CPU0 an SGI, because the
+compare register is private to each core. The ISR reads only published slots, retires one due slot per interrupt and notifies its task, so the added
 critical section stays bounded and further due slots keep the level-sensitive
 compare pending. Registration reserves notification storage once and preserves
 notification index zero. Registered tasks must not be deleted. The caller rechecks
