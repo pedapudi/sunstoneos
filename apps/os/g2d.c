@@ -1,5 +1,5 @@
-/* G2D 2D engine service (SS_DEVICE_G2D, include/sunstone_g2d.h, docs/g2d-os.md). One owner task on core 0 does every
- * register access. Open follows the vendor g2d_open order (g2d.c 569-616, 672-688 in the pinned g2d_rcq source):
+/* G2D 2D engine service (SS_DEVICE_G2D, include/sunstone_g2d.h, docs/g2d-os.md). One owner task on the service mask
+ * (A733_SMP_SERVICE_MASK) does every register access. Open follows the vendor g2d_open order (g2d.c 569-616, 672-688 in the pinned g2d_rcq source):
  * PCK600 domain 1 through the shared power-domain owner, the G2D and DE_SYS resets deasserted, the module clock set to
  * PERI0_300M undivided with its gate off, the bus gate, the module gate, then g2d_bsp_open's local gates and resets.
  * Close gates and resets the engine in the g2d_clock_disable order (641-668); the domain stays ON.
@@ -515,8 +515,13 @@ static int await_finish(struct ss_g2d_done *d,unsigned status_off)
     const uint64_t until=now_us()+G2D_JOB_US;
     while(!atomic_load_explicit(&g2d.irq_seen,memory_order_acquire)){
         if(now_us()>=until){
-            /* Disarmed first: a handler that already took the interrupt sets irq_seen, which is read once more. */
-            if(atomic_exchange(&g2d.armed,0)&&!atomic_load(&g2d.irq_seen)){
+            /* Disarmed first: a handler that already took the interrupt sets irq_seen, which is read once more. The
+             * handler runs in the kernel critical section, so once the disarm is inside it no handler on another core
+             * is between its read of armed and its engine writes when the owner goes on to the close. */
+            taskENTER_CRITICAL();
+            const unsigned disarmed=atomic_exchange(&g2d.armed,0)&&!atomic_load(&g2d.irq_seen);
+            taskEXIT_CRITICAL();
+            if(disarmed){
                 uint32_t status=0;(void)g2d_rd(status_off,&status);
                 d->stray_finishes=atomic_load(&g2d.stray_finishes);d->stray_word=g2d.stray_word;
                 return fail(G2D_STEP_RUN_TIMEOUT,status);
@@ -784,6 +789,9 @@ static void os_g2d_task(void *unused)
 void os_g2d_irq(void)
 {
     BaseType_t woken=pdFALSE;
+    /* The owner may run on another core (A733_SMP_SERVICE_MASK): the critical section orders this handler's engine
+     * writes against the owner's timeout disarm (await_finish). */
+    const UBaseType_t saved=taskENTER_CRITICAL_FROM_ISR();
     atomic_fetch_add_explicit(&g2d.irq_count,1,memory_order_relaxed);
     const unsigned kind=atomic_load_explicit(&g2d.armed,memory_order_acquire);
     const uintptr_t rot_int=G2D+A733_G2D_ROT_BASE+A733_G2D_ROT_INT;
@@ -799,7 +807,7 @@ void os_g2d_irq(void)
             if(a.mask_rotate)a733_mmio_write32_dsb_sy_both(rot_int,a733_g2d_rot_int_masked(rot));
         }
         /* Only a stray: the operation stays armed and the owner is not woken. */
-        if(a.seen==3)return;
+        if(a.seen==3){taskEXIT_CRITICAL_FROM_ISR(saved);return;}
     }
     if(!kind||!atomic_exchange_explicit(&g2d.armed,0,memory_order_acq_rel)){
         /* No operation armed, or the owner's timeout disarmed it first: counted apart, so that it cannot overwrite a
@@ -819,6 +827,7 @@ void os_g2d_irq(void)
         atomic_store_explicit(&g2d.irq_seen,a.seen==1?1u:2u,memory_order_release);
     }
     if(owner)vTaskNotifyGiveIndexedFromISR(owner,SS_NOTIFY_DEADLINE,&woken);
+    taskEXIT_CRITICAL_FROM_ISR(saved);
     portYIELD_FROM_ISR(woken);
 }
 
@@ -844,7 +853,7 @@ int os_g2d_start(void)
      * grounds. The call takes effect only before the power service first runs. */
     settled_supply=(unsigned)a733_power_domains_settled_supply(&providers.domains);
     owner=xTaskCreateStaticAffinitySet(os_g2d_task,"os-g2d",sizeof(owner_stack)/sizeof(owner_stack[0]),NULL,4,
-        owner_stack,&owner_tcb,1);
+        owner_stack,&owner_tcb,A733_SMP_SERVICE_MASK);
     return owner!=NULL;
 }
 

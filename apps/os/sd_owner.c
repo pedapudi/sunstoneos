@@ -428,6 +428,8 @@ int os_sd_start(void)
 
 /* The owner task: for the QEMU check that it holds no application tag. */
 TaskHandle_t os_sd_owner_task(void) { return owner; }
+/* The cores on which the owner has served requests, one bit each. */
+uint32_t os_sd_owner_cores_served(void) { return atomic_load(&owner_core_mask); }
 
 static int open_published(void) { return atomic_load(&ready) != 0; }
 /* Wait for the open's result, up to OS_SD_OPEN_BOUND_US (sd_hw.h); an open that has not finished by then answers 0. The

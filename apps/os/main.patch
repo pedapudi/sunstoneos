@@ -287,16 +287,21 @@
      TaskFunction_t functions[]={pmic,board_usb0_task,typec,power,board_host_task,radio_owner,radio_client,supervise};
      const char *names[]={"board-pmic","board-usb0","board-typec","board-power","board-usb2","board-radio","board-net","board-watchdog"};
      for(unsigned i=0;i<8;++i){
-@@ -407,7 +544,11 @@
+@@ -407,10 +544,14 @@
          board.handles[i]=xTaskCreateStatic(functions[i],names[i],2048,NULL,!i?3:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);
          if(!board.handles[i])platform_panic("board tasks",5);
  #if configNUMBER_OF_CORES > 1
 -        if(!i)vTaskCoreAffinitySet(board.handles[i],1);
-+        /* The returning and resident supervisors use core 0, which publishes their EL3 stop record. */
-+        if(!i||(i==7&&(os_returning()||BOARD_RESIDENT())))vTaskCoreAffinitySet(board.handles[i],1);
-+#endif
-+#ifdef SUNSTONE_A733_RADIO_IRQ
-+        if(i==5)vTaskCoreAffinitySet(board.handles[i],1);
++        /* Core 0 keeps the supervisor, which publishes the EL3 stop record of the returning and resident lifetimes and
++         * closes the CPU return there (apps/os/cpu-return.c), and every task here that polls each tick: the PMIC, USB0,
++         * Type-C and power owners, the radio owner and client, and USB2 without its interrupt. USB2 with its interrupt
++         * runs on the service mask and is woken from core 0 (docs/designs/service-placement.md). */
++#ifdef SUNSTONE_BOARD_USB2_IRQ
++        if(i!=4)
  #endif
- #ifdef SUNSTONE_BOARD_USB2_IRQ
-         if(i==4)vTaskCoreAffinitySet(board.handles[i],1);
+-#ifdef SUNSTONE_BOARD_USB2_IRQ
+-        if(i==4)vTaskCoreAffinitySet(board.handles[i],1);
++        vTaskCoreAffinitySet(board.handles[i],1);
+ #endif
+     }
+     if(!a733_native_usb_bind(&providers.shared,board.handles[0],board.handles[1]))platform_panic("board bind",6);

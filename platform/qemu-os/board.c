@@ -31,7 +31,8 @@
 TaskHandle_t os_application_main_task(void);
 uint64_t os_sd_owner_entry_ttbr(void) __attribute__((weak));
 extern uint64_t os_space_kernel_ttbr;
-TaskHandle_t os_sd_owner_task(void) __attribute__((weak));   /* only an image with the SD owner has one */
+TaskHandle_t os_sd_owner_task(void) __attribute__((weak));
+uint32_t os_sd_owner_cores_served(void) __attribute__((weak));   /* only an image with the SD owner has one */
 
 /* Identity of the image. The session names it and the OS refuses a session
  * that does not (os_session_admitted). */
@@ -229,6 +230,10 @@ static void monitor(void *unused)
     const struct qemu_os_scenario *s = qemu_os_scenario();
     struct line l = {.used = 0};
     int cleared = 0;
+    if (s->fault == QEMU_OS_FAULT_SERVICES_OFF_CORE0) {
+        if (os_sd_owner_task && os_sd_owner_task()) vTaskCoreAffinitySet(os_sd_owner_task(), 0x3Eu);
+        vTaskCoreAffinitySet(os_thermal_task_handle(), 0x3Eu);
+    }
     for (;;) {
         vTaskDelay(1);
         const uint64_t t = now_us();
@@ -252,11 +257,12 @@ static void monitor(void *unused)
                 struct line s = {.used = 0};
                 TaskHandle_t owner = os_sd_owner_task ? os_sd_owner_task() : 0;
                 put(&s, "TASK-SPACE main="); put_dec(&s, xTaskGetApplicationTaskTag(os_application_main_task()) != 0);
-                /* The cores of OS services created without an affinity: the service core only (include/os_space.h). */
+                /* The affinity of OS services created without one: the build's service mask (include/os_space.h). */
                 put(&s, " thermal_cores="); put_dec(&s, vTaskCoreAffinityGet(os_thermal_task_handle()));
                 if (owner) {
                     put(&s, " sdowner="); put_dec(&s, xTaskGetApplicationTaskTag(owner) != 0);
                     put(&s, " sdowner_cores="); put_dec(&s, vTaskCoreAffinityGet(owner));
+                    put(&s, " sdowner_served="); put_dec(&s, os_sd_owner_cores_served());
                     put(&s, " sdentry="); put_dec(&s, os_sd_owner_entry_ttbr() != os_space_kernel_ttbr);   /* 1: it began in a space */
                 }
                 flush(&s);
