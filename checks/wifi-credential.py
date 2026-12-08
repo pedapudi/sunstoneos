@@ -484,6 +484,8 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     work = args.output.resolve()
+    # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
+    board.CACHE = work/'board-cache'; board.CACHE.mkdir()
     wifi = board.wifi_module()
     real = snapshot_real_residue()
     vector_cases(wifi)

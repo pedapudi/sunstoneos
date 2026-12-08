@@ -64,10 +64,10 @@ void os_usb_service_disconnected(unsigned devices)
     atomic_fetch_and_explicit(&connected,~devices,memory_order_release);
     if(devices&SS_DEVICE_USB_KEYBOARD)atomic_fetch_add_explicit(&input_epoch[0],1,memory_order_release);
     if(devices&SS_DEVICE_USB_MOUSE)atomic_fetch_add_explicit(&input_epoch[1],1,memory_order_release);
-    for(unsigned i=0;i<serial_SLOTS;++i){unsigned ready=1;
-        if(devices&SS_DEVICE_USB_SERIAL)atomic_compare_exchange_strong_explicit(&serial[i].lease.state,&ready,3,memory_order_acq_rel,memory_order_acquire);
-        ready=1;if(devices&SS_DEVICE_USB_CAMERA)atomic_compare_exchange_strong_explicit(&camera[i].lease.state,&ready,3,memory_order_acq_rel,memory_order_acquire);
-    }
+    for(unsigned i=0;devices&SS_DEVICE_USB_SERIAL&&i<serial_SLOTS;++i){unsigned ready=1;
+        atomic_compare_exchange_strong_explicit(&serial[i].lease.state,&ready,3,memory_order_acq_rel,memory_order_acquire);}
+    for(unsigned i=0;devices&SS_DEVICE_USB_CAMERA&&i<camera_SLOTS;++i){unsigned ready=1;
+        atomic_compare_exchange_strong_explicit(&camera[i].lease.state,&ready,3,memory_order_acq_rel,memory_order_acquire);}
     changed();
 }
 int os_usb_service_input(const struct ss_input_event *e)

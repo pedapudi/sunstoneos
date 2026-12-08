@@ -267,6 +267,10 @@ def main(argv=None):
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--affected', metavar='RANGE', help='select indexed checks for BASE..HEAD and one supervised OS baseline')
     selection.add_argument('--changed', nargs='+', metavar='PATH', help='select indexed checks for repository paths and one OS baseline')
+    parser.add_argument('--record-base', metavar='COMMIT',
+                        help='with --changed: on a pass, write gate-record.json with COMMIT as its base. The caller states that every '
+                        'check the paths do not affect has passed on a tree that differs from this one only by those paths '
+                        '(tools/land.py passes the bringup commit it merged)')
     parser.add_argument('--full', action='store_true', help='explicit broad integration milestone: all core and application central targets, every OS variant and all listed checks')
     parser.add_argument('--cache', type=Path, default=Path(os.environ.get('SUNSTONE_CACHE', Path.home() / '.cache/sunstoneos')))
     parser.add_argument('--build-root', type=Path, help='build and gate evidence directory; defaults to CACHE/build')
@@ -305,6 +309,15 @@ def main(argv=None):
     source, cache = args.source.resolve(), args.cache.resolve()
     if not (source / 'CMakeLists.txt').is_file():
         parser.error('source must be a SunstoneOS checkout')
+    if args.record_base:
+        if not args.changed:
+            parser.error('--record-base applies only to --changed; an --affected gate records the start of its range')
+        resolved = subprocess.run(['git', 'rev-parse', '--verify', '-q', args.record_base + '^{commit}'], cwd=source,
+                                  capture_output=True, text=True)
+        if resolved.returncode or subprocess.run(['git', 'merge-base', '--is-ancestor', resolved.stdout.strip(), 'HEAD'],
+                                                 cwd=source).returncode:
+            parser.error('--record-base must name a commit that HEAD contains')
+        args.record_base = resolved.stdout.strip()
     # A gate runs in one of the host's slots, whoever starts it: a direct call waits its turn behind the gates that wait before it
     # (a landing goes ahead of workers). The full suite takes its own lock so that it blocks no landing. The slot is held until
     # the process exits.
@@ -1000,11 +1013,14 @@ def main(argv=None):
         # No step failed, but these said nothing about the code: the gate is not a pass until they run again.
         note('INCONCLUSIVE selected integration checks: ' + ', '.join(inconclusive) + '; run them again')
         return conclude(1)
-    if affected_plan and affected_plan.get('revisions') and not changes:
-        # tools/land.py reuses this pass for a landing: the tree it ran on and the checks it selected with their inputs.
+    record_base = args.record_base or ((affected_plan or {}).get('revisions') or [None])[0]
+    if affected_plan and record_base and not changes:
+        # tools/land.py reuses this pass for a landing: the tree it ran on, the commit on bringup that the pass's evidence starts
+        # from, and the checks it selected with their inputs. A landing gate (--changed with --record-base) writes one too, so the
+        # next landing compares its tree with the tree that landed last (docs/landing.md, "The gate runs once").
         tree_hash = subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=source, text=True).strip()
         selected = [c['check'] for c in affected_plan['checks']]
-        (output / 'gate-record.json').write_text(json.dumps({'tree': tree_hash, 'base': affected_plan['revisions'][0], 'checks': {
+        (output / 'gate-record.json').write_text(json.dumps({'tree': tree_hash, 'base': record_base, 'checks': {
             name: index[name].get('inputs', []) for name in selected if name in index}}, indent=1) + '\n')
     note('PASS selected integration checks; unselected behavior is not revalidated')
     return conclude(0)

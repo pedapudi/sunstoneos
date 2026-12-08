@@ -23,6 +23,8 @@ def forbidden(*args, **kwargs):
 
 
 root = Path(tempfile.mkdtemp(prefix='sunstone-capture-policy-'))
+# The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
+board.CACHE = root / 'board-cache'; board.CACHE.mkdir()
 bundle = root / 'bundle'
 args = SimpleNamespace(fel=root / 'model-fel', evidence=root / 'must-not-exist',
                        bundle=bundle)

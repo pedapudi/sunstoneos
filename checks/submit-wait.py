@@ -42,6 +42,8 @@ def main():
     out = parser.parse_args().output
     out.mkdir(parents=True, exist_ok=True)
     board = load('submit_wait_board', ROOT / 'tools/board.py')
+    # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
+    board.CACHE = out.resolve() / 'board-cache'; board.CACHE.mkdir(exist_ok=True)
     results = {
         'returned': {'outcome': 'returned', 'stage': 'restore-rails', 'first_failure': None,
                      'decoded': {'passed': True, 'graphs': [{'name': 'g0', 'status': 'match'}]}},

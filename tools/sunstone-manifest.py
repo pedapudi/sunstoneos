@@ -5,11 +5,12 @@
 of unpinned regions, and writes a C source that places the binary manifest
 in the section "sunstone_manifest", a header with the region indices and the
 prototypes of the application's functions, and the packed bytes that the C
-compiler must reproduce. `decode` reads the bytes of that section, as host
-tools do from a linked image, and prints the manifests as JSON.
+compiler must reproduce. `default` writes the manifest of an application that
+has none, from its name and DEFAULTS. `decode` reads the bytes of that section,
+as host tools do from a linked image, and prints the manifests as JSON.
 
-An image holds one application. Status: prototype. The OS build does not
-call this tool yet.
+An image holds one application. cmake/sunstone-application.cmake runs `default`
+and `emit` at configure time.
 """
 import argparse
 import json
@@ -82,7 +83,7 @@ def c_constant(name, headers=('apps/os/os.h', 'apps/os/npu-session.h', 'include/
 DEVICES = {name.lower().replace('_', '-'): value for name, value in abi_enum('include/sunstone_app.h', 'SS_DEVICE_').items()
            if name != 'ALL'}
 CAPTURE = DEVICES['audio-i2s'] | DEVICES['audio-headset']
-CLUSTER = {'a55': 0, 'a76': 1}
+CLUSTER = {'a55': 0, 'a76': 1, 'a55-any': 2}   # SS_CLUSTER_* in include/sunstone_app.h
 KIND = {'input': 1, 'work': 2, 'output': 3}
 ACCESS = {'read': 1, 'write': 2, 'gpu-read': 4, 'gpu-write': 8, 'scratch': 16}
 # Application regions lie in the EL0 read-write blocks above the OS-owned
@@ -146,6 +147,29 @@ def integer(value, where, low=0, high=(1 << 64) - 1):
     return value
 
 
+# The manifest of an application that has none (docs/designs/application-manifest-removal.md, stage 1, gives the reason
+# for each value). It declares no device, region, large region or host operation.
+DEFAULTS = {
+    'devices': {'required': [], 'optional': []},
+    # The main task runs on any Cortex-A55 core, as every task the application creates without an affinity does.
+    # priority 2: below the interrupt-driven OS service tasks (3 to 5), level with the storage tasks, above 1.
+    # stack_bytes: configMINIMAL_STACK_SIZE, 512 eight-byte words. heap_bytes 0: the image's linked heap serves.
+    # clock_grants: the returning lifetime requires a CPU clock grant (os_session_valid, apps/os/admission.c).
+    'cpu': {'clock_grants': True, 'cluster': 'a55-any', 'workers': 0, 'priority': 2, 'stack_bytes': 4096, 'heap_bytes': 0},
+    'regions': [],
+    # run_us 0: the session lifetime bounds the run. return_reserve_us: OS_CPU_RETURN_RESERVE_US (apps/os/cpu-return.h).
+    # progress_window_us: the window of every OS service in the supervision table (c_tables).
+    'deadlines': {'run_us': 0, 'return_reserve_us': 5000000, 'progress_window_us': 1000000},
+    # The smallest limit that holds the failure record (struct ss_failure) a failure return publishes.
+    'output_limit': FAILURE_RECORD_BYTES,
+}
+
+
+def default_manifest(name):
+    """The manifest.json content of an application without one."""
+    return {'name': name, **json.loads(json.dumps(DEFAULTS))}
+
+
 def load(path, supervised=False):
     """manifest.json -> normalized dict with integer fields."""
     raw = json.loads(Path(path).read_text())
@@ -174,7 +198,11 @@ def load(path, supervised=False):
     for key in ('clock_grants', 'perf'):
         require(isinstance(cpu.get(key, False), bool), name + ': cpu.%s is true or false' % key)
     require(not cpu.get('perf', False) or cpu.get('clock_grants', False), name + ': cpu.perf needs cpu.clock_grants')
-    require(cpu.get('cluster', 'a55') in CLUSTER, name + ': cluster is a55 or a76')
+    require(cpu.get('cluster', 'a55') in CLUSTER, name + ': cluster is a55, a76 or a55-any')
+    # An a55-any main task has no fixed core, so no worker order starts from it and no NPU queue or GPU interrupt
+    # route can name its core (apps/os/application.c).
+    require(cpu.get('cluster') != 'a55-any' or not (cpu.get('workers', 0) or 'npu' in raw or 'gpu' in raw),
+            name + ': an a55-any main task takes no workers, NPU queue or GPU')
     m = {'name': name, 'devices_required': required, 'devices_optional': optional,
          'cluster': CLUSTER[cpu.get('cluster', 'a55')],
          'clock_use': (1 if cpu.get('clock_grants', False) else 0) | (2 if cpu.get('perf', False) else 0),
@@ -783,7 +811,7 @@ def c_tables(m):
              # of the two the session granted. The hardware-facts probe takes the line itself.
              '#ifndef SUNSTONE_A733_HW_FACTS', '#ifdef SUNSTONE_A733_OS_DMA', '    {143,0,0xd8,os_dma0_irq},', '#else',
              '    {143,0,0xd8,os_audio_irq},', '#endif', '#endif',
-             '#ifdef SUNSTONE_A733_OS_GPU', ('    {95,A733_SMP_APPLICATION_CORE,0xd8,os_gpu_queue_irq},' if m.get('cluster', 0) else '    {95,2,0xd8,os_gpu_queue_irq},'), '#endif',
+             '#ifdef SUNSTONE_A733_OS_GPU', ('    {95,A733_SMP_APPLICATION_CORE,0xd8,os_gpu_queue_irq},' if m.get('cluster', 0) == CLUSTER['a76'] else '    {95,2,0xd8,os_gpu_queue_irq},'), '#endif',
              ] + ['    {%d,0,0xd8,os_i2c_irq_%s},' % (d['intid'], d['symbol']) for d in m.get('i2c', [])] + ['    {%d,0,0xd8,os_serial_irq_%s},' % (d['intid'], d['symbol']) for d in m.get('serial', [])] + (['    {228,0,0xd8,os_rtc_irq},'] if m.get('rtc') else []) + (
              # The G2D (GIC_SPI 51) and video decoder (ve@1c0e000, GIC_SPI 49) lines, for an application that declares
              # the device; each service enables its INTID in its own start entry (docs/designs/one-os-image.md).
@@ -802,7 +830,7 @@ def c_tables(m):
              '__attribute__((used,retain)) const uint32_t os_gpu_configuration[8]={',
              ('    1,(uint32_t)(2*UINT64_C(%d)),OS_GPU_OPEN_US,OS_GPU_WAIT_TICKS,OS_GPU_PRIORITY,' % gpu_us if gpu_us else
               '    1,(uint32_t)(2*OS_GPU_OPEN_US),OS_GPU_OPEN_US,OS_GPU_WAIT_TICKS,OS_GPU_PRIORITY,'),
-             ('    A733_SMP_APPLICATION_CORE,' if m.get('cluster', 0) else '    2,'),
+             ('    A733_SMP_APPLICATION_CORE,' if m.get('cluster', 0) == CLUSTER['a76'] else '    2,'),
              '    A733_GPU_CORE_HZ,A733_GPU_SUPPLY_UV};', '#endif', '']
     if m.get('npu'):
         # The application's NPU declaration, linked for the host tools that build its session: a session grants the NPU
@@ -851,12 +879,22 @@ def main():
     e.add_argument('--output', type=Path, required=True)
     d = sub.add_parser('decode')
     d.add_argument('section', type=Path)
+    df = sub.add_parser('default', help='write the manifest of an application that has none')
+    df.add_argument('--name', required=True)
+    df.add_argument('--output', type=Path, required=True)
     dl = sub.add_parser('decode-large')
     dl.add_argument('section', type=Path)
     a = p.parse_args()
     if a.command == 'decode':
         json.dump(unpack(a.section.read_bytes()), sys.stdout, indent=2)
         print()
+        return
+    if a.command == 'default':
+        a.output.parent.mkdir(parents=True, exist_ok=True)
+        text = json.dumps(default_manifest(a.name), indent=2) + '\n'
+        if not a.output.exists() or a.output.read_text() != text:   # an unchanged file keeps CMake from rebuilding
+            a.output.write_text(text)
+        load(a.output)
         return
     if a.command == 'decode-large':
         json.dump(unpack_large(a.section.read_bytes()), sys.stdout, indent=2)

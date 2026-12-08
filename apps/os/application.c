@@ -425,7 +425,8 @@ int os_large_prepare(void);
 int os_application_prepare(void)
 {
     const struct os_session *s=os_session_admitted();const struct ss_manifest *m=ss_application.manifest;
-    if(m&&(m->priority>=configMAX_PRIORITIES||m->workers>=configNUMBER_OF_CORES||
+    if(m&&(m->priority>=configMAX_PRIORITIES||m->workers>=configNUMBER_OF_CORES||m->cluster>SS_CLUSTER_A55_ANY||
+           (m->cluster==SS_CLUSTER_A55_ANY&&m->workers)||
            m->stack_bytes<sizeof(StackType_t)||m->stack_bytes%sizeof(StackType_t)))return 0;
     if(!s||atomic_load_explicit(&prepared,memory_order_acquire))return 0;
     if(!m){
@@ -440,14 +441,18 @@ int os_application_prepare(void)
     grant.devices=os_session_devices();grant.region_count=m->region_count;
     /* An application on the A76 cores is placed there or the start is refused: the thermal start, which runs after this
      * and before the scheduler, checks the boot point for it (os_cpu_boot_point_needed) and refuses the start when the
-     * check fails. It is never placed on core 2. */
-    grant.main_core=m->cluster==SS_CLUSTER_A76?6:2;
+     * check fails. It is never placed on core 2. The A55_ANY main task has no fixed core: it takes the affinity of every
+     * application task created without one, and the session grants it no worker cores. */
+    const int any_core=m->cluster==SS_CLUSTER_A55_ANY;
+    grant.main_core=any_core?SS_MAIN_CORE_ANY:m->cluster==SS_CLUSTER_A76?6:2;
     /* The EL0 ring's producer runs on the NPU interrupt's core, a Cortex-A55 (os_npu_queue_core), and the grant names that core.
      * An application on the A55 cluster that the declaration puts on the ring is placed there and submits from its main task.
      * One on the A76 cluster keeps its cores and is refused unless the queue's core is one of its worker cores: it creates its
      * producer task there, in its init hook (the task takes the application's address space). */
     grant.npu_core=SS_NPU_CORE_NONE;
     if(os_npu_queued()){
+        /* The queue's producer runs on the queue's core, which a main task without a fixed core cannot be. */
+        if(any_core)return 0;
         if(m->cluster!=SS_CLUSTER_A76)grant.main_core=os_npu_queue_core();
         grant.npu_core=os_npu_queue_core();
     }
@@ -483,7 +488,8 @@ int os_application_prepare(void)
 #endif
     atomic_store_explicit(&prepared,1,memory_order_release);
     main_task=xTaskCreateStaticAffinitySet(main_entry,m->name,m->stack_bytes/sizeof(StackType_t),NULL,m->priority,
-        os_large_main_stack()?(StackType_t *)os_large_main_stack():ss_application.stack,ss_application.task,(UBaseType_t)1<<grant.main_core);
+        os_large_main_stack()?(StackType_t *)os_large_main_stack():ss_application.stack,ss_application.task,
+        any_core?(UBaseType_t)A733_SMP_A55_MASK:(UBaseType_t)1<<grant.main_core);
     if(!main_task)return 0;
     ss_large_attach(main_task);     /* the main task runs in the application's address space when it has regions */
 #ifdef SUNSTONE_SMP_NEWLIB

@@ -218,6 +218,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out',type=Path,required=True)
     args=parser.parse_args();args.out.mkdir(parents=True)
+    # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
+    board.CACHE=args.out.resolve()/'board-cache';board.CACHE.mkdir()
     routing(args.out)
     helper_cases()
     npu_cases(args.out)
