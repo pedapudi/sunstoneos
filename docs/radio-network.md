@@ -22,8 +22,14 @@ The source authenticator compares the complete source directory, license, and
 release history with that archive before building.
 
 The private configuration enables software IP, UDP, and TCP checksums.
-It sets a 1500-byte MTU, a 1460-byte TCP MSS, and four MSS units for each
-TCP send and receive stream. IPv6 and service discovery remain required follow-on work.
+It sets a 1500-byte MTU, a 1460-byte TCP MSS, a send stream of four MSS units and a
+receive stream of 80. The stack advertises half of the receive stream as the window, 40
+segments or 58,400 bytes. That is the path's bandwidth-delay product: a 54 Mbit/s legacy
+link carries about 24 Mbit/s of TCP payload, and the round trip to a public host was 19 ms.
+The network heap holds a full receive stream for each of the four sockets, 705,984 bytes in
+all. Each received frame holds a network buffer until the IP task has copied it, so there
+are 52 buffers: one window, eight ARP holds and the DHCP socket's four queued datagrams.
+IPv6 and service discovery remain required follow-on work.
 The application API supports UDP open, TCP open, connect, send, receive, close,
 address status, DNS resolution, listen, accept, and cancellation.
 
@@ -44,10 +50,21 @@ the reply stores the next hop's address
 `patches/freertos-tcp-arp-hold.patch`). It holds at most one datagram per
 next hop, and a later datagram to the same unresolved next hop is dropped as
 before. An unresolved next hop occupies an ARP cache row, so at most eight
-datagrams wait, out of 24 network buffers. The stack frees a held datagram when
+datagrams wait, out of 52 network buffers. The stack frees a held datagram when
 its next hop's row is wiped. That happens after five unanswered ARP requests,
 one per 10 s ARP timer period, or when the cache is cleared. The stack's ARP
 reply and timer events send or free a held datagram; nothing polls.
+
+The stack as released postpones the ACK for every full segment while the
+receive stream has room for two more, and sends it 20 ms after the last one
+(`prvSendData` in `FreeRTOS_TCP_Transmission.c`). A sender that fills the
+window then waits for that ACK, so each window costs a round trip plus 20 ms.
+`patches/freertos-tcp-ack-every-second-segment.patch` postpones an ACK for one
+segment only: a segment that arrives while an ACK is postponed is acknowledged
+at once, as RFC 1122 section 4.2.3.2 requires. The `window` case of
+`checks/radio-network.py` queues eight full segments to the IP task at once and
+sees four ACKs, the first for two segments; the released stack sends one ACK for
+all eight.
 A production image must link the same adapter, allocator, stack sources,
 configuration, and socket disposal hook with its qualified platform binding.
 

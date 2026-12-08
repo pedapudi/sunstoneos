@@ -904,6 +904,8 @@ int main(void)
                     }
                 }
                 assert(!atomic_load(&app.data_done)==(variant==DATA_CASES)&&!memcmp(app.data_peer,(uint8_t[4]){0},4));
+                /* The record takes the radio's last unicast rate and the adapter's drops, saturated at 255. */
+                app.session.data.rx_rate=108;app.session.sockets.network.rx_dropped=300;
                 session_result=A733_SESSION_MANAGEMENT;
                 for(unsigned polls=0;app.stage!=SCANNED;++polls)assert(polls<4&&board_radio_poll(&app)!=BOARD_RADIO_RETAINED);
                 const struct a733_radio_report *done=board_radio_report(&app);const struct a733_radio_data *d=&done->data;
@@ -917,7 +919,8 @@ int main(void)
                 switch(variant){
                 case DATA_COMPLETE:
                     assert(d->flags==A733_RADIO_DATA_COMPLETE&&!d->result&&d->status==200&&d->body_bytes==3000&&
-                        d->header_bytes==data_header_bytes&&d->receives==5&&d->us_connect==10&&d->us_first==30&&d->us_body==40);
+                        d->header_bytes==data_header_bytes&&d->receives==5&&d->us_connect==10&&d->us_first==30&&d->us_body==40&&
+                        d->rx_rate==108&&d->rx_dropped==255);
                     break;
                 case DATA_STATUS:
                     assert(d->flags==A733_RADIO_DATA_STATUS&&!d->result&&d->status==404&&!d->body_bytes&&

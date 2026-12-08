@@ -21,7 +21,10 @@ static struct {uint8_t bytes[1514];unsigned length;} peer_rx[8];
 static unsigned peer_head,peer_count,udp_packets,tcp_packets,syn_packets;
 static uint64_t peer_pn;
 static uint32_t tcp_next,peer_next=9001;
-static int entropy_failure,case_entropy,case_late,case_alias,case_inbound,case_rekey,case_sae;
+static int entropy_failure,case_entropy,case_late,case_alias,case_inbound,case_rekey,case_sae,case_window;
+/* The window case: the peer answers one request with WINDOW_SEGMENTS full segments at once and counts the stack's ACKs. */
+#define WINDOW_SEGMENTS 8u
+static unsigned window_acks,window_largest;static uint32_t window_acked,window_first;
 int sae_native_case(void);
 static unsigned dns_queries;
 static unsigned inbound_resets,backlog_refusals;
@@ -117,7 +120,10 @@ static void peer(const uint8_t *p,unsigned n)
             inbound_packet(9000,peer_next,tcp_next,0x18,payload+header,data_bytes);peer_next+=data_bytes;}
         return;
     }
+    if(case_window&&!(flags&2)&&!data_bytes){++window_acks;window_acked=be32(payload+8);if(!window_first)window_first=window_acked;
+        if(be16(payload+14)>window_largest)window_largest=be16(payload+14);return;}
     if(!(flags&2)&&!data_bytes)return;
+    if(case_window&&data_bytes){assert(be32(payload+4)==tcp_next);++tcp_packets;tcp_next+=data_bytes;return;}
     uint8_t reply[1514]={0};ip_header(reply,20+data_bytes,6);uint8_t *tcp=reply+34;
     store16(tcp,be16(payload+2));store16(tcp+2,be16(payload));tcp[12]=5<<4;store16(tcp+14,8192);
     if(flags&2){++syn_packets;tcp_next=be32(payload+4)+1;store32(tcp+4,9000);store32(tcp+8,tcp_next);tcp[13]=0x12;}
@@ -130,7 +136,7 @@ static void pump_rx(void)
     if(!peer_count||m.card[1][4]||transport.pending||transport.held||transport.cursor!=transport.rx_bytes)return;
     const uint8_t *p=peer_rx[peer_head].bytes;unsigned n=peer_rx[peer_head].length;
     assert(n>=14);memset(receive,0,sizeof(receive));unsigned bytes=24+8+8+n-14;
-    receive[0]=(uint8_t)bytes;receive[1]=(uint8_t)(bytes>>8);receive[36]=12;receive[48]=0x40;receive[49]=1;receive[50]=3;receive[51]=0xff;
+    receive[0]=(uint8_t)bytes;receive[1]=(uint8_t)(bytes>>8);receive[16]=0xc0;receive[36]=12;receive[48]=0x40;receive[49]=1;receive[50]=3;receive[51]=0xff;
     receive[60]=8;receive[61]=0x42;memcpy(receive+64,p,6);memcpy(receive+70,peer_mac,6);memcpy(receive+76,p+6,6);
     ++peer_pn;receive[84]=(uint8_t)peer_pn;receive[85]=(uint8_t)(peer_pn>>8);receive[87]=0x20;
     for(unsigned i=0;i<4;++i)receive[88+i]=(uint8_t)(peer_pn>>(16+8*i));
@@ -345,6 +351,47 @@ static void application(void *context)
         close_socket(udp);platform_puts("PASS network: late send retains actual accepted-byte result and handle\n");platform_exit(0);
     }
     assert(!pvPortMalloc(configTOTAL_HEAP_SIZE)); /* Definite refusal preserves the finite heap. */
+    if(case_window){
+        /* A burst of full segments into the bandwidth-delay window: the stack acknowledges at least every second
+         * segment (patches/freertos-tcp-ack-every-second-segment.patch) rather than one ACK when its 20 ms delayed-ACK
+         * timer runs out, and advertises the 40-segment window (FreeRTOSIPConfig.h). Receive vectors carry legacy rate
+         * code 12, 54 Mbit/s; the data path keeps it for the record. */
+        uint64_t tcp=open_socket(1,7400); /* inbound_packet addresses local port 7400 */
+        struct sunstone_net_request r={.operation=SUNSTONE_NET_CONNECT,.handle=tcp,.timeout=5000,.port=9000};
+        memcpy(r.address,peer_ip,4);assert(call(&r).result==SUNSTONE_NET_OK);
+        r=(struct sunstone_net_request){.operation=SUNSTONE_NET_SEND,.handle=tcp,.port=9000,.timeout=5000,.bytes=3};
+        memcpy(r.address,peer_ip,4);memcpy(r.payload,"GET",3);
+        assert(call(&r).result==SUNSTONE_NET_OK);
+        for(unsigned i=0;tcp_packets!=1;++i){assert(i<100);vTaskDelay(1);}
+        /* The whole burst waits in the IP task's queue, so the stack meets the segments back to back, as a radio
+         * delivers an aggregate, and no delayed-ACK timer runs between them. */
+        TaskHandle_t ip_task=FreeRTOS_GetIPTaskHandle();vTaskSuspend(ip_task);
+        uint64_t before=net.network.rx_packets;unsigned acks=window_acks;uint32_t start=peer_next;window_first=0;
+        vTaskSuspendAll();
+        uint8_t segment[1460];
+        for(unsigned i=0;i<WINDOW_SEGMENTS;++i){memset(segment,'a'+(int)i,sizeof(segment));
+            inbound_packet(9000,peer_next,tcp_next,0x10,segment,sizeof(segment));peer_next+=sizeof(segment);}
+        (void)xTaskResumeAll();
+        for(unsigned i=0;net.network.rx_packets-before<WINDOW_SEGMENTS;++i){assert(i<1000);vTaskDelay(1);}
+        vTaskResume(ip_task);
+        for(unsigned i=0;window_acked!=peer_next;++i){assert(i<1000);vTaskDelay(1);}
+        acks=window_acks-acks;
+        platform_puts("window ACKs/first-acked/largest/rate/dropped ");platform_hex(acks);platform_hex(window_first-start);
+        platform_hex(window_largest);platform_hex(data.rx_rate);platform_hex(net.network.rx_dropped);platform_puts("\n");
+        /* Each ACK covers two segments; one ACK for the whole burst is the stack's unpatched delayed ACK. */
+        assert(acks==WINDOW_SEGMENTS/2&&window_first-start==2*1460u&&window_largest==ipconfigTCP_RX_BUFFER_LENGTH/2);
+        assert(data.rx_rate==108&&!net.network.rx_dropped);
+        unsigned received=0;
+        while(received<WINDOW_SEGMENTS*1460u){
+            r=(struct sunstone_net_request){.operation=SUNSTONE_NET_RECEIVE,.handle=tcp,.timeout=5000,.bytes=1472};
+            struct sunstone_net_reply reply=call(&r);assert(reply.result==SUNSTONE_NET_OK&&reply.bytes);
+            for(unsigned i=0;i<reply.bytes;++i)assert(reply.payload[i]=='a'+(int)((received+i)/1460u));
+            received+=reply.bytes;
+        }
+        assert(received==WINDOW_SEGMENTS*1460u);
+        platform_puts("PASS network: a burst into the window is acknowledged every second segment; 54 Mbit/s rate kept\n");
+        platform_exit(0);
+    }
     uint64_t udp=open_socket(0,7000);
     /* UDP output holds a datagram whose next hop has no ARP entry, asks for the address and sends the datagram when the
      * reply arrives (patches/freertos-tcp-udp-arp-hold.patch): the first datagram to the peer arrives and is echoed. */
@@ -408,6 +455,7 @@ static void arguments(void)
     if(operation==0)for(unsigned i=0;i+7<sizeof(command);++i){
         if(!memcmp(command+i,"entropy",7))case_entropy=1;
         if(!memcmp(command+i,"late",4))case_late=1;
+        if(i+6<=sizeof(command)&&!memcmp(command+i,"window",6))case_window=1;
         if(!memcmp(command+i,"alias",5))case_alias=1;
         if(i+3<=sizeof(command)&&!memcmp(command+i,"sae",3))case_sae=1;
         if(!memcmp(command+i,"inbound",7))case_inbound=1;

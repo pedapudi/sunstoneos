@@ -594,7 +594,11 @@ static void address_record(struct board_radio *r,uint32_t flags)
     if(atomic_load_explicit(&r->net_random_short,memory_order_relaxed))a.flags|=AIC8800_ADDRESS_ENTROPY_SHORT;
     a733_radio_report_address(&r->report,&a);
     /* The data section once the client has ended its exchange; the client stops before the stage's bound. */
-    if(r->config.data&&atomic_load_explicit(&r->data_done,memory_order_acquire))a733_radio_report_data(&r->report,&r->data);
+    if(r->config.data&&atomic_load_explicit(&r->data_done,memory_order_acquire)){
+        const uint64_t dropped=r->session.sockets.network.rx_dropped;
+        r->data.rx_rate=r->session.data.rx_rate;r->data.rx_dropped=(uint8_t)(dropped<255u?dropped:255u);
+        a733_radio_report_data(&r->report,&r->data);
+    }
 }
 /* The address stage once the network has started. The client's resolve waits in the network service for the lease and
  * then queries the leased DNS server. When it has replied, a lease still held is taken offline through the IP task's
@@ -907,10 +911,13 @@ static int radio_authorize(void *cookie,const struct a733_radio_platform_config 
 /* The address stage's one lookup (BOARD_RADIO_STAGE_ADDRESS): an A query for this name through the leased DNS server. */
 static const char address_name[]="example.com";
 /* The data stage's exchange (BOARD_RADIO_STAGE_DATA): Cloudflare's public speed-test endpoint over plain HTTP, which
- * returns exactly the requested number of bytes. The client resolves the host's name in place of address_name. */
+ * returns exactly the requested number of bytes. The client resolves the host's name in place of address_name. 4 MiB
+ * takes about 1.4 s at the 24 Mbit/s a 54 Mbit/s legacy link carries, so the sender's ramp to the full window, two or
+ * three round trips, is under 5% of the body time; at the 1 Mbit/s of a 4-segment window it takes 34 s, inside the
+ * startup deadline. */
 static const char data_name[]="speed.cloudflare.com";
-static const char data_request[]="GET /__down?bytes=1048576 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nConnection: close\r\n\r\n";
-#define DATA_BODY_BYTES 1048576u
+static const char data_request[]="GET /__down?bytes=4194304 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nConnection: close\r\n\r\n";
+#define DATA_BODY_BYTES 4194304u
 /* A scan-only profile (version 7) needs no entropy qualification, crypto engine,
  * credential or TCP exchange, and association_timeout_us bounds its scan. Every
  * other field keeps its meaning. */

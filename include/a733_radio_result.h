@@ -101,12 +101,15 @@ _Static_assert(sizeof(struct a733_radio_rsn)==16,"RSN summary tail");
  * header_bytes counts the response through its blank line, body_bytes after it; receives counts the replies with bytes.
  * Times in microseconds, each between the client task's own submits and replies: us_connect from the connect's submit
  * to its reply (the TCP handshake, one round trip); us_first from the request's first send to the first response bytes
- * (one round trip and the server's time); us_body from the first response bytes to the last body byte. */
+ * (one round trip and the server's time); us_body from the first response bytes to the last body byte. rx_rate is the
+ * rate of the last unicast data frame the radio received, in 0.5 Mbit/s units (0xff an HT or later format, 0 none), and
+ * rx_dropped the received frames the network adapter dropped because no buffer or IP-task event was free (255 at most).
+ * Both take bytes version 5 left as padding, so a version 5 decoder reads them as zero padding. */
 struct a733_radio_data {
     uint32_t body_bytes, header_bytes, receives, us_connect, us_first, us_body;
     int32_t stack_result;
     uint16_t status, flags;
-    uint8_t step, result, pad[2];
+    uint8_t step, result, rx_rate, rx_dropped;
 };
 _Static_assert(sizeof(struct a733_radio_data)==36,"data section");
 #define A733_RADIO_DATA_COMPLETE 1u

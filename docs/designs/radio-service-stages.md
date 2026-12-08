@@ -400,10 +400,10 @@ client resolves `speed.cloudflare.com` in place of `example.com`. When the resol
 one HTTP exchange through the SDK socket API (`include/sunstone_net.h`):
 
 1. `SUNSTONE_NET_OPEN_TCP`, then `SUNSTONE_NET_CONNECT` to the resolved address on port 80.
-2. `SUNSTONE_NET_SEND` of `GET /__down?bytes=1048576 HTTP/1.1` with `Host: speed.cloudflare.com` and
+2. `SUNSTONE_NET_SEND` of `GET /__down?bytes=4194304 HTTP/1.1` with `Host: speed.cloudflare.com` and
    `Connection: close`, an 85-byte request. Cloudflare's speed-test endpoint returns exactly the requested number of
    bytes with a `Content-Length` header, over plain HTTP.
-3. `SUNSTONE_NET_RECEIVE` of up to 1,472 bytes at a time until the header's blank line and then 1,048,576 body bytes
+3. `SUNSTONE_NET_RECEIVE` of up to 1,472 bytes at a time until the header's blank line and then 4,194,304 body bytes
    have arrived. The first header line must be `HTTP/1.x 200`.
 4. `SUNSTONE_NET_CLOSE`.
 
@@ -412,9 +412,24 @@ offline fence as the address stage does. A refused status, a malformed first lin
 reply or the client's bound closes the socket and ends the exchange; the stage still ends normally, with the failure in
 the record. A resolve without an address skips the exchange.
 
-The exchange measures what the stack and the radio deliver to an application. The pinned stack's receive window is four
-segments (`ipconfigTCP_RX_BUFFER_LENGTH`, 5,840 bytes), so the throughput is bounded by about 5,840 bytes per round
-trip: near 1.2 Mbit/s at a 40 ms round trip. Each receive is one request and reply through the network service.
+The exchange measures what the stack and the radio deliver to an application. Each receive is one request and reply
+through the network service.
+
+The first board run had a four-segment receive window (5,840 bytes) and measured 1.01 Mbit/s. The window is now the
+path's bandwidth-delay product, and the stack acknowledges every second segment ([radio-network.md](../radio-network.md)):
+
+- **Link rate.** The radio's profile joins without HT (`drivers/net/aic8800_wifi.c`), so the fastest downlink rate is
+  54 Mbit/s OFDM. One 1,460-byte segment is a 1,554-byte MPDU with its LLC, QoS and CCMP headers. It takes 397.5 µs of
+  air time: DIFS 28 µs, a mean backoff of 7.5 slots (67.5 µs), 258 µs of frame with its signal extension, SIFS and the
+  ACK frame. The station's own TCP ACK, one per two segments, takes another 181.5 µs. That is 488 µs a segment, 23.9
+  Mbit/s of TCP payload.
+- **Window.** 23.9 Mbit/s over the 19 ms round trip of the first run's connect is 56,815 bytes, so the window is 40
+  segments (58,400 bytes). The window stays below 64 KiB, so no window scaling is needed.
+- **Body size.** 4 MiB takes about 1.4 s at 23.9 Mbit/s, so the sender's ramp to the full window, two or three round
+  trips, is under 5% of the body time. At the first run's 1 Mbit/s it takes 34 s, inside the startup deadline.
+
+At lower downlink rates the same sum gives 22.5 Mbit/s at 48 Mbit/s, 19.2 at 36 and 14.9 at 24. The record holds the
+rate of the last unicast data frame, so a run's throughput can be compared with its own link.
 
 ### The data section holds counts, codes and times only
 
@@ -431,6 +446,10 @@ Head flags bit 15 marks a 36-byte data section after the address section (`struc
   trip, the latency measure); the first response bytes after the request's send (one round trip and the server's
   time); and the body, from the first response bytes to the last body byte. The decoder reports the throughput as the
   body's bits over the body time.
+- **Link:** the rate of the last unicast data frame the radio received, from the receive vector in the record's header
+  (a legacy rate in 0.5 Mbit/s units, or a mark for an HT or later format), and the received frames the network adapter
+  dropped because no network buffer or IP-task event was free. Both take the two bytes the first data section left as
+  padding.
 
 The section holds no address, port or name.
 

@@ -221,9 +221,11 @@ DATA_STEPS = ['none', 'open', 'connect', 'send', 'receive', 'close', 'done']
 
 def decode_data(raw):
     """The data section (struct a733_radio_data in include/a733_radio_result.h): one HTTP GET over TCP. Counts, codes and
-    times only. Throughput is the body's bits over the time from the first response bytes to the last body byte."""
+    times only. Throughput is the body's bits over the time from the first response bytes to the last body byte. The
+    last two bytes, padding in images before they were filled, are the last unicast data frame's rate in 0.5 Mbit/s units
+    (0xff an HT or later format) and the received frames the network adapter dropped; zero reads as not recorded."""
     (body, header, receives, us_connect, us_first, us_body, stack_result, status, flags, step, reply,
-     _pad) = struct.unpack('<6IiHHBB2s', raw)
+     rx_rate, rx_dropped) = struct.unpack('<6IiHHBBBB', raw)
     return {'step': DATA_STEPS[step] if step < len(DATA_STEPS) else step,
             'complete': bool(flags & 1), 'malformed': bool(flags & 2), 'status_not_200': bool(flags & 4),
             'excess': bool(flags & 8), 'deadline_passed': bool(flags & 16),
@@ -233,7 +235,9 @@ def decode_data(raw):
             'connect_ms': us_connect / 1000 if step > 2 else None,
             'first_byte_ms': us_first / 1000 if receives else None,
             'body_ms': us_body / 1000 if flags & 1 else None,
-            'throughput_kbit_s': round(body * 8 / (us_body / 1000), 1) if flags & 1 and us_body else None}
+            'throughput_kbit_s': round(body * 8 / (us_body / 1000), 1) if flags & 1 and us_body else None,
+            'rx_rate_mbit_s': ('ht' if rx_rate == 0xff else rx_rate / 2) if rx_rate else None,
+            'rx_dropped': rx_dropped}
 
 
 def decode_address(raw):

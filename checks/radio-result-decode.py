@@ -193,16 +193,20 @@ def main():
     struct.pack_into('<I', exchanged, 12, len(RECORD) + len(entry) + 16 + 48 + 16 + 28 + 64 + 36)
     struct.pack_into('<I', exchanged, 36, head_flags | 1024 | 512 | 2048 | 8192 | 16384 | 32768)
     prior = bytes(exchanged) + entry + counts + tail + rsn + slow + section
-    done = radio_result.decode(prior + struct.pack('<6IiHHBB2x', 1048576, 1320, 720, 41000, 95000, 8000000, 0, 200, 1, 6, 0))
+    done = radio_result.decode(prior + struct.pack('<6IiHHBBBB', 1048576, 1320, 720, 41000, 95000, 8000000, 0, 200, 1, 6, 0,
+                                                   108, 3))
     assert done['address'] == radio_result.decode(bytes(addressed) + entry + counts + tail + rsn + slow + section)['address']
     assert done['data'] == {'step': 'done', 'complete': True, 'malformed': False, 'status_not_200': False, 'excess': False,
                             'deadline_passed': False, 'failure': None, 'stack_result': None, 'http_status': 200,
                             'header_bytes': 1320, 'body_bytes': 1048576, 'receives': 720, 'connect_ms': 41.0,
-                            'first_byte_ms': 95.0, 'body_ms': 8000.0, 'throughput_kbit_s': 1048.6}, done['data']
+                            'first_byte_ms': 95.0, 'body_ms': 8000.0, 'throughput_kbit_s': 1048.6,
+                            'rx_rate_mbit_s': 54.0, 'rx_dropped': 3}, done['data']
     # A receive that timed out after part of the body: the failure and its stack result, no throughput.
     cut = radio_result.decode(prior + struct.pack('<6IiHHBB2x', 5000, 1320, 6, 41000, 95000, 0, -11, 200, 0, 5, 4))['data']
     assert cut['failure'] == 'timeout' and cut['stack_result'] == -11 and cut['step'] == 'close' and \
         cut['throughput_kbit_s'] is None and not cut['complete'], cut
+    # Version 5 images left the rate and drop bytes as zero padding: no rate is recorded.
+    assert cut['rx_rate_mbit_s'] is None and cut['rx_dropped'] == 0, cut
     assert all(v is None or isinstance(v, (bool, int, float)) or v in radio_result.NET_RESULTS + radio_result.DATA_STEPS
                for v in cut.values()), cut
     try:

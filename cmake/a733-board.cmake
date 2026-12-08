@@ -147,8 +147,10 @@ list(APPEND board_tcp_sources "${board_tcp_return}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${SUNSTONE_TCP_DIR}/source/FreeRTOS_TCP_Transmission_IPv4.c"
   "${board_root}/patches/freertos-tcp-ipv4-return-checksum.patch")
-# A datagram whose next hop has no ARP entry waits for the ARP reply instead of being dropped.
-foreach(held ARP:freertos-tcp-arp-hold UDP_IPv4:freertos-tcp-udp-arp-hold)
+# A datagram whose next hop has no ARP entry waits for the ARP reply instead of being dropped, and a received segment
+# is acknowledged when an earlier ACK is still postponed (at least every second segment).
+foreach(held ARP:freertos-tcp-arp-hold UDP_IPv4:freertos-tcp-udp-arp-hold
+    TCP_Transmission:freertos-tcp-ack-every-second-segment)
   string(REPLACE ":" ";" held "${held}")
   list(GET held 0 held_unit)
   list(GET held 1 held_patch)
