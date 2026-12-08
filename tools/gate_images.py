@@ -152,6 +152,10 @@ IMAGES = {
     'stage2-armed-stop': {'configure': [
         '-DSUNSTONE_A733_STAGE2=ON',
     ], 'target': 'a733-stage2-armed-stop', 'elf': 'a733-stage2-armed-stop.elf'},
+    # the stopping stage 2 that waits for the gate's 0xb1 expiry, with the system reset as its fallback (docs/designs/card-boot.md, F5)
+    'stage2-expiry-stop': {'configure': [
+        '-DSUNSTONE_A733_STAGE2=ON',
+    ], 'target': 'a733-stage2-expiry-stop', 'elf': 'a733-stage2-expiry-stop.elf'},
     # the emulator models of the FreeRTOS SMP port (cmake/smp.cmake) that checks/smp-ticket-lock.py runs under QEMU
     'smp-models': {'configure': [
         '-DSUNSTONE_PARTITIONED_SCHEDULER=ON',

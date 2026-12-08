@@ -19,7 +19,8 @@ import stage2_marks
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--build', '{build:stage2}', '--output', '{output}'],
-             ['--build', '{build:stage2-armed-stop}', '--variant', 'armed-stop', '--output', '{output}']]
+             ['--build', '{build:stage2-armed-stop}', '--variant', 'armed-stop', '--output', '{output}'],
+             ['--build', '{build:stage2-expiry-stop}', '--variant', 'expiry-stop', '--output', '{output}']]
 SESSION, CONTRACT, RESULT, SLOT = 0x41f00000, 0x42004000, 0x42000000, 0x43000000
 ENTRY, GENERATION = 0x41000000, 37
 
@@ -37,7 +38,7 @@ GATE_STATE = {0x02050014: 0xb1, 0x02050010: 1, 0x02050018: 2}
 
 
 def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, restarted=None, srst_resets=True, retained=False,
-                 dmac=None):
+                 dmac=None, expiry=None):
     """Run actual enter() through refusal or image entry; model only MMIO/counter.
 
     SD loading/hashing and CPU ownership precede this boundary. No SD operation
@@ -48,7 +49,8 @@ def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, re
     bit 0 to WDT_SRST_REG ends the run as a system reset when `srst_resets`,
     as the board showed from FEL, and is otherwise ignored; `retained` makes
     the cold owner report retained secondaries, so finish() parks. `dmac` sets
-    the DMAC value the armed-stop build's card_stop() would have read.
+    the DMAC value the armed-stop build's card_stop() would have read. With `expiry` (counter ticks), an enabled WDT0
+    resets the board, ending the run as 'watchdog-expiry', at the first counter read that far after its last restart.
     """
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     cpu.mem_map(0x41000000, 0x7000000)
@@ -72,6 +74,7 @@ def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, re
     cpu.mem_write(RESULT, struct.pack('<Q', 0x415337334f525231) + bytes([0xa5]) * 120)
     registers, writes, terminal, marks = dict(initial or {}), [], [], []
     ticks = [24000000]
+    last_restart = [restarted]
 
     def mmio_read(uc, offset, size, base):
         assert size == 4
@@ -85,6 +88,8 @@ def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, re
             return
         writes.append([base + offset, value])
         registers[base + offset] = value & 0xffff if base == 0x02050000 else value
+        if base + offset == 0x0205000c and value == 0x14af:
+            last_restart[0] = ticks[0]
         if base + offset == 0x02050008 and value == 0x16aa0001 and srst_resets:
             terminal.append('system-reset')
             uc.emu_stop()
@@ -96,6 +101,11 @@ def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, re
         word = int.from_bytes(uc.mem_read(address, 4), 'little')
         if word & ~31 == 0xd53be020:  # MRS CNTPCT_EL0
             ticks[0] += tick
+            if expiry is not None and registers.get(0x02050014, 0) & 1 and last_restart[0] is not None and \
+                    ticks[0] - last_restart[0] >= expiry:
+                terminal.append('watchdog-expiry')
+                uc.emu_stop()
+                return
             uc.reg_write(a64.UC_ARM64_REG_X0 + (word & 31), ticks[0])
         elif word == 0xd503205f or word == 0xd503207f:  # WFE / WFI
             terminal.append('refused')
@@ -150,6 +160,51 @@ def last_steps(marks):
     return [stage2_marks.step(v) for a, v in marks if a == stage2_marks.LAST]
 
 
+def expiry_stop(args, image, plain, results, gate, hz, restarted, reset, rearm, rom, wdt):
+    """The expiry build measures failure mode F5 (docs/designs/card-boot.md): in a boot-once boot it stops restarting the
+    gate's 0xb1 and writes no WDT0 register, so the expiry resets the board with LAST at step 0x0e00. If no reset has come
+    STOP_WAIT_S (26 s) after the last restart, it marks step 0x0e03 and resets the system through WDT_SRST_REG; if that
+    fails too, the stopping build's re-arm and ROM 0x20 return follow."""
+    # The slowest measured 0xb1 interval (18.17 s, port 3-1) resets inside the wait, with no WDT0 write before it.
+    result = native_entry(image, plain, gate, consumed=True, record=0x0c029041, tick=hz, restarted=restarted,
+                          expiry=int(18.17 * hz))
+    assert result['terminal'] == 'watchdog-expiry' and wdt(result) == [], (result['terminal'], result['writes'])
+    assert last_steps(result['marks'])[-1] == (0x0e, 0) and struct.unpack_from('<2Q', result['report'], 24) == (6, 0)
+    assert dict(result['marks'])[stage2_marks.ESR] == 0xffffffff, result['marks']
+    results.append(dict(name='expiry-stop-once-gate-expiry-resets-at-step-0e', accepted=True, linked=True))
+    # A rate 38 percent below nominal (25.9 s) still resets inside the 26 s wait.
+    result = native_entry(image, plain, gate, consumed=True, record=0x0c029041, tick=hz, restarted=restarted,
+                          expiry=int(25.9 * hz))
+    assert result['terminal'] == 'watchdog-expiry' and last_steps(result['marks'])[-1] == (0x0e, 0), result['marks']
+    results.append(dict(name='expiry-stop-once-slow-expiry-within-wait', accepted=True, linked=True))
+    # No expiry: step 0x0e03, then the software reset with WDT0 disarmed, 26 s after the last restart.
+    result = native_entry(image, plain, gate, consumed=True, record=0x0c029041, tick=hz, restarted=restarted)
+    assert result['terminal'] == 'system-reset' and wdt(result) == reset, (result['terminal'], result['writes'])
+    assert last_steps(result['marks'])[-2:] == [(0x0e, 0), (0x0e, 3)], result['marks']
+    assert restarted + 26 * hz <= result['ticks'] < restarted + 28 * hz, result['ticks']
+    results.append(dict(name='expiry-stop-once-no-expiry-software-reset-after-26-s', accepted=True, linked=True))
+    # Neither reset: the gate's arming again, a second 26 s wait and the ROM 0x20 return.
+    result = native_entry(image, plain, gate, consumed=True, record=0x0c029041, tick=hz, restarted=restarted,
+                          srst_resets=False)
+    assert result['terminal'] == 'refused' and wdt(result) == reset + rearm and result['writes'][-2:] == rom, result['writes']
+    assert last_steps(result['marks'])[-4:] == [(0x0e, 0), (0x0e, 3), (0x0e, 1), (0x0f, 0)], result['marks']
+    assert struct.unpack_from('<2Q', result['report'], 24) == (8, 0x1b1)
+    results.append(dict(name='expiry-stop-once-neither-reset-rom-return', accepted=True, linked=True))
+    # Any other cold boot returns at once, as in the stopping build.
+    for name, record, consumed in (('expiry-stop-cold-power-up-rom-return', 0x0c028000, True),
+                                   ('expiry-stop-not-consumed-rom-return', 0, False)):
+        result = native_entry(image, plain, gate, consumed=consumed, record=record, tick=hz, expiry=int(16.97 * hz))
+        assert result['terminal'] == 'refused' and result['writes'][-2:] == rom, name
+        assert not any(0x02050000 <= address < 0x02051000 for address, _ in result['writes']), name
+        assert struct.unpack_from('<2Q', result['report'], 24) == (8, 0xb1), name
+        results.append(dict(name=name, accepted=False, linked=True))
+    summary = dict(passed=True, physical_access=False, variant=args.variant, cases=results,
+                   image_sha256=hashlib.sha256((args.build / 'a733-stage2-expiry-stop.elf').read_bytes()).hexdigest(),
+                   limits=['SD loading and electrical state are not modeled; the WDT0 expiry is a modeled counter bound.'])
+    (args.output / 'result.json').write_text(json.dumps(summary, indent=2) + '\n')
+    print(f'PASS cold stage-2 expiry stop: {len(results)} cases')
+
+
 def armed_stop(args, image, plain, results):
     """The diagnostic build never enters the OS and writes no WDT0 register. A boot-once boot stops restarting the gate's
     0xb1 and waits STOP_WAIT_S (26 s) after the last restart for its expiry, then returns to FEL through ROM 0x20; any
@@ -162,6 +217,8 @@ def armed_stop(args, image, plain, results):
     reset = [[0x02050014, 0x16aa0000], [0x02050008, 0x16aa0001]]
     rearm = [[0x02050018, 0x16aa0002], [0x02050010, 0x16aa0001], [0x02050014, 0x16aa00b1], [0x0205000c, 0x14af]]
     # A boot-once boot marks step 0x0e and resets the system through WDT_SRST_REG with WDT0 disarmed.
+    if args.variant == 'expiry-stop':
+        return expiry_stop(args, image, plain, results, gate, hz, restarted, reset, rearm, rom, wdt)
     result = native_entry(image, plain, gate, consumed=True, record=0x0c029041, tick=hz, restarted=restarted)
     assert result['terminal'] == 'system-reset' and result['contract'] == bytes(len(result['contract'])), result['terminal']
     assert wdt(result) == reset and result['registers'][0x02050014] == 0, result['writes']
@@ -225,7 +282,7 @@ def armed_stop(args, image, plain, results):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build', type=Path, required=True, help='current a733-stage2 ELF/binary directory')
-    parser.add_argument('--variant', choices=('enter', 'armed-stop'), default='enter',
+    parser.add_argument('--variant', choices=('enter', 'armed-stop', 'expiry-stop'), default='enter',
                         help='enter: a733-stage2, which enters the OS; armed-stop: the diagnostic a733-stage2-armed-stop')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
@@ -302,7 +359,8 @@ def main():
                '-I', str(ROOT / 'include'), str(ROOT / 'checks/stage2-session.c'),
                '-o', str(args.output / 'validator')]
     subprocess.run(command, check=True, env=environment())
-    elf = args.build / ('a733-stage2.elf' if args.variant == 'enter' else 'a733-stage2-armed-stop.elf')
+    elf = args.build / {'enter': 'a733-stage2.elf', 'armed-stop': 'a733-stage2-armed-stop.elf',
+                         'expiry-stop': 'a733-stage2-expiry-stop.elf'}[args.variant]
     image = Image(elf, ('a733_smp_contract',))
     contract_layout = image.layouts['a733_smp_contract']
     results = []
@@ -315,7 +373,7 @@ def main():
         results.append(dict(name=name, accepted=False, linked=True))
     assert mark_word(image, 1, 0x0c030100) == [[stage2_marks.LAST, 4, 0x0c030100]]
     results.append(dict(name='mark-word-writes-last', accepted=True, linked=True))
-    if args.variant == 'armed-stop':
+    if args.variant in ('armed-stop', 'expiry-stop'):
         return armed_stop(args, image, plain, results)
     for name, raw, expected in cases:
         path = args.output / (name + '.bin')

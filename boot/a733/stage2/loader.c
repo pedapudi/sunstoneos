@@ -94,7 +94,13 @@ static uint64_t restarted;  /* counter() at the last restart of the gate's WDT0 
 #ifdef A733_STAGE2_STOP_ARMED
 /* The stop build's wait for the gate's 0xb1 expiry: the nominal 16 s interval
  * plus the 10 s the runner allows beyond it (tools/board.py watch_expiry). The
- * interval measured 16.97 s on port 3-3 and 18.14 to 18.17 s on port 3-1. */
+ * interval counts the RTC's 32 kHz clock, which boot0 leaves on the internal
+ * RC oscillator divided from RC16M (A733 manual 9.1.4.6, RC calibration); the
+ * manual gives no tolerance for it. It measured 16.97 s on port 3-3 and 18.14
+ * to 18.17 s on port 3-1, an RC rate 6 and 12 percent below 32.768 kHz. The
+ * wait covers a rate down to 62 percent of nominal. The wait itself counts the
+ * 24 MHz crystal counter. A longer wait only delays the return; a shorter one
+ * could end a slow but working expiry and leave F5 unmeasured. */
 #define STOP_WAIT_S 26u
 static void system_reset(void);
 /* DMAC as card_stop() last read it, UINT32_MAX before any read; stored
@@ -600,6 +606,16 @@ static _Noreturn void enter(const struct slot_header *h)
     a733_mark_word(A733_MARK_ESR, STOP_DETAIL);
     mark(0x0e00);
     publish(ENTERED, 0);
+#ifdef A733_STAGE2_STOP_EXPIRY
+    /* The expiry build measures failure mode F5 of docs/designs/card-boot.md:
+     * it stops restarting WDT0 and waits for the gate's 0xb1 expiry, which
+     * resets the board with LAST still at step 0x0e00 and the warm record's
+     * mode 0xb1. If no reset has come STOP_WAIT_S after the last restart, it
+     * marks step 0x0e03 and takes the software reset below, whose warm record
+     * reads mode 0; the stop path after it is the stopping build's. */
+    while (counter() - restarted < (uint64_t)STOP_WAIT_S * A733_SMP_COUNTER_HZ) {}
+    mark(0x0e03);
+#endif
     system_reset();
     mark(0x0e01);   /* the system reset did not happen; WDT0 0xb1 again */
     while (counter() - restarted < (uint64_t)STOP_WAIT_S * A733_SMP_COUNTER_HZ) {}

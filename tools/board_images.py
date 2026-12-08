@@ -787,7 +787,8 @@ def boot_once_slot(args):
         # The card's stage 2 stops at the arming that covers this stage, so the run measures that arming's expiry
         # (docs/designs/card-boot-chain.md, "Measuring the OS row").
         require(getattr(args, 'approved_by', None) == 'coordinator', '--boot-once-measure requires --approved-by coordinator.')
-        reason = chain.measurable(measure)
+        # The expiry build stops in stage 2 as the stopping build does; only its reset differs.
+        reason = chain.measurable({'stage2-expiry': 'stage2'}.get(measure, measure))
         require(reason is None, 'Boot-once measurement refused: %s.' % reason)
     else:
         problems = chain.unproven()

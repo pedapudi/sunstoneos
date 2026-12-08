@@ -718,6 +718,66 @@ system through `WDT_SRST_REG` at step `0x0e`. ESR held DMAC as `0x200`.
 - No return by the 85 s deadline: the runner quarantines the instance and
   pauses the port. Stop all card work on 3-3 and ask for a replug.
 
+### Measuring F5 before stage 3
+
+**Hypothesis; not run.** One boot-once run on port 3-3 boots the card into
+the expiry stop build (`a733-stage2-expiry-stop`, built with
+`A733_STAGE2_STOP_EXPIRY`). The build loads the selected slot, stops the
+card, marks step `0x0e00` and then writes no WDT0 register, so the gate's
+`0xb1` arming expires 16.97 s after stage 2's last restart and the gate's
+warm path enters FEL. The run measures failure mode F5 without the strand
+risk of stage 3: the build keeps two fallbacks.
+
+1. If no reset has come 26 s after the last restart, it marks step `0x0e03`
+   and resets the system through `WDT_SRST_REG` with WDT0 disarmed, the
+   reset that returned both stage 2 runs.
+2. If that reset does not happen either, the stopping build's path follows:
+   the gate's arming again (step `0x0e01`), a second 26 s wait and the RMR
+   return (step `0x0f00`).
+
+The 26 s wait is the nominal 16 s interval plus 10 s. WDT0 counts the RTC's
+32 kHz clock, which boot0 leaves on the internal RC oscillator divided from
+RC16M (A733 manual 9.1.4.6); the manual gives no tolerance for it. The board
+measured 16.97 s on port 3-3 and 18.14 to 18.17 s on port 3-1, rates 6 and
+12 percent below 32.768 kHz. The wait covers a rate down to 62 percent of
+nominal. It counts the 24 MHz crystal counter. A longer wait only delays
+the return, while a shorter one could end a slow but working expiry and
+leave F5 unmeasured.
+
+**Which reset returned the board** shows in two words read at the first
+contact. The expiry leaves LAST `0x0c030e00` and the warm record GP2
+`0x0c0240b1` (mode `0xb1` at the gate's entry). The fallback reset leaves
+LAST `0x0c030e03` and GP2 `0x0c024000` (WDT0 disarmed before the request).
+The return time separates them as well.
+
+**Writes before the run.** One TOC1 write at 32800..32895: TOC1 `3519e6b4`
+with the expiry stop build (monitor `ba4257ff`, 32,512 bytes), replacing
+`9230a09d` (confirmed by capture `1796767523946424360-5e18a63e`). The slots
+stay as they are: stage 2 loads slot B (generation 2), and the run uses
+slot B's manifest and runtime ELF as the stage 2 runs did.
+
+**Runner.** `--boot-once-measure stage2-expiry` starts with the software
+reset, passes on GP2 `0x0c0240b1`, the stage-2 tag, LAST `0x0c030e00` and
+FAULT 0, and reports any other words.
+
+**Time budget**, in seconds from the reset request:
+
+| Term | Expected | Deadline term |
+| --- | --- | --- |
+| Reset request and reset | 0.6 | 3 |
+| ROM, gate cold path, boot0 | 5.2 | 16 |
+| Stage 2 to step `0x0e00` | 1.5 | 30 |
+| From the last restart to the expiry | 16.97 | 26 (the build's wait) |
+| The fallback's second wait, if the software reset fails | none | 26 |
+| Warm path and FEL enumeration | 1 | 10 |
+| Total | about 25 | 111 |
+
+**Stop rules.** LAST `0x0c030e00` with GP2 `0x0c0240b1` records F5 as
+measured; stage 3 may then be proposed. LAST `0x0c030e03` with GP2
+`0x0c024000` records that the expiry did not come in 26 s: stop, and do not
+run stage 3, because its return depends on that expiry. Any other words, or
+no return by 111 s, are handled as in stage 2.
+
 ### Stage 3: one boot-once card boot into the OS
 
 **Hypothesis; not run.** One boot-once run on port 3-3 boots the card into
@@ -741,10 +801,12 @@ pre-flight with the storage-write image `26da5ff8`:
 
 `tools/boot-slots.py` writes the slot that is not selected, and slot B
 (generation 2) is selected, so the image goes to slot A with generation 3
-and slot B stays as it is. No capture holds slot A: the slot drafts take
-their previous contents from the 2026-11 write inputs, which cover only
-40960..45065. A read-only capture of 8192 and 40960..49170 (17 parts with
-the backup probe) must replace them before the slot writes are approved.
+and slot B stays as it is. The slot drafts take their previous contents
+from the read-only capture of sectors 0, 8192 and 40960..49170 (17 parts,
+`1796768474867497402-bed00e45` to `1796768664648664802-a5dca063`): header
+`a6e2ca91`, payload span `145d51b4`. The TOC1 draft names `9230a09d` as the
+previous contents; once the F5 measurement below has written its own TOC1,
+this draft must be made again from that write's confirmation capture.
 
 **Prediction.** GP2 `0x0c0240b1` (warm record, mode `0xb1`), the marker
 keyed, the session tag, LAST `0x01115000` (EL3 stop, stop-on-finish), FAULT
@@ -773,30 +835,24 @@ reset); the OS terms come from the FEL-launched stop-on-finish runs of
   fallback was the RMR return 26 s later; no part of a passing run waited
   on WDT0. Stage 3 returns only through the expiry of the gate's arming, in
   an epoch started by a software reset and after boot0 (failure mode F5).
-  No board record shows that expiry. If it does not come, the parked OS
+  The F5 measurement above records that expiry first. If it does not come, the parked OS
   holds the board off USB until a replug, and the OS has no RMR fallback.
 - A hang anywhere in the OS depends on the same expiry (F4 and F5); in
   stage 2 a hang after the slot load was covered by the software reset in
   `finish()`.
 - An OS that keeps renewing (F6) needs a completed application with healthy
   services to stop; a failed or silent service also stops renewal. The
-  image is the one the FEL runs qualified to stop on finish.
+  image has the stop-on-finish configuration that the FEL runs qualified.
 - Unchanged: the gate decision, F2 (stage 2 and the OS write no redirect
   word), F3, and rule 3, which sends a power-up boot of this card to FEL
   through the RMR return before any OS entry.
 
-F5 can be measured first without this risk: a stopping stage 2 that, at
-step `0x0e`, stops restarting WDT0 without the software reset keeps the RMR
-return 26 s after its last restart as the fallback. A return with GP2
-`0x0c0240b1` and LAST `0x0c030e00` would show the expiry; LAST
-`0x0c030f00` would show its absence with no strand, assuming the RMR return
-works after a card boot, which no run has shown.
-
 **What tells us to stop.**
 
-- Before the run: a contact word that differs from stage 0, a capture of
-  slot A or the TOC1 that differs from its draft's previous contents, or a
-  pre-flight that does not admit. Then do not run.
+- Before the run: no F5 record of the gate's expiry (above), a contact word
+  that differs from stage 0, a capture of slot A or the TOC1 that differs
+  from its draft's previous contents, or a pre-flight that does not admit.
+  Then do not run.
 - After the run, only the predicted words meet the prediction. GP2
   `0x0c024000` with a stage-2 LAST means stage 2 refused before entry;
   LAST in the stage-2 range with the tag means the OS was not entered.

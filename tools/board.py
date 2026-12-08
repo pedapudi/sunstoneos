@@ -1418,9 +1418,14 @@ BOOT_ONCE_STOP = crumbs.EL3_STOP << 16 | 0x5000
 #   through WDT_SRST_REG, so the gate's warm record reads WDT0 mode 0. The runner starts the epoch the same way: both
 #   card boots that did not return started from a WDT0 expiry (docs/designs/card-boot.md, stage 2). If neither that
 #   reset nor the gate's 0xb1 comes, the build returns through ROM 0x20 STOP_WAIT_S (26 s) after its last WDT0 restart.
+#   stage2-expiry: the expiry build (A733_STAGE2_STOP_EXPIRY) marks step 0x0e and stops restarting WDT0, so the pass is the
+#   gate's warm record of its 0xb1 expiry with LAST still 0x0c030e00 (failure mode F5 of docs/designs/card-boot.md). With no
+#   expiry 26 s after the last restart it marks 0x0c030e03 and resets through WDT_SRST_REG (warm record mode 0); if that
+#   fails as well, the stopping build's re-arm and second 26 s wait follow (fallback_wait_s).
 BOOT_ONCE_MEASURES = {
     'os': {'start': 'wdt0', 'gp2': 0x0c024041, 'last': 0x0c030f00, 'stop_s': crumbs.interval(0x41)},
     'stage2': {'start': 'srst', 'gp2': 0x0c024000, 'last': 0x0c030e00, 'stop_s': 26},
+    'stage2-expiry': {'start': 'srst', 'gp2': 0x0c0240b1, 'last': 0x0c030e00, 'stop_s': 26, 'fallback_s': 26},
 }
 BOOT_ONCE_SLOT_LOAD_S = 30      # the stage-2 loader's bound for the whole slot load (docs/boot-slots.md)
 BOOT_ONCE_MARGIN_S = 10         # the FEL re-enumeration margin every runner wait uses
@@ -1499,12 +1504,14 @@ def boot_once_deadline(session_seconds, measure=None):
     final_watchdog_s: the image stops renewing and the gate's 0xb1 arming expires, 16 s nominal after the last restart;
     the board measured 16.97 to 18.17 s, which the margin covers.
     margin_s: FEL re-enumeration after the final reset.
-    A run that stops in stage 2 (`measure` 'stage2') has, in place of the session and final terms, the stop's wait
-    from its last restart (stop_wait_s). The 'os' measure starts with the runner's 0x41 expiry (arm_expiry_s)."""
-    if measure == 'stage2':
+    A run that stops in stage 2 (`measure` 'stage2' or 'stage2-expiry') has, in place of the session and final terms,
+    the stop's wait from its last restart (stop_wait_s), and for 'stage2-expiry' the second wait after a failed
+    software reset (fallback_wait_s). The 'os' measure starts with the runner's 0x41 expiry (arm_expiry_s)."""
+    if measure in ('stage2', 'stage2-expiry'):
+        stop = BOOT_ONCE_MEASURES[measure]
         terms = {'start_s': SRST_REQUEST_S, 'gate_watchdog_s': crumbs.interval(BOOT_ONCE_GATE_COLD_MODE),
-                 'slot_load_s': BOOT_ONCE_SLOT_LOAD_S, 'stop_wait_s': BOOT_ONCE_MEASURES['stage2']['stop_s'],
-                 'margin_s': BOOT_ONCE_MARGIN_S}
+                 'slot_load_s': BOOT_ONCE_SLOT_LOAD_S, 'stop_wait_s': stop['stop_s'],
+                 **({'fallback_wait_s': stop['fallback_s']} if 'fallback_s' in stop else {}), 'margin_s': BOOT_ONCE_MARGIN_S}
         terms['total_s'] = sum(terms.values())
         return terms
     if measure == 'os':

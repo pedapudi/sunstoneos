@@ -7,10 +7,12 @@ endif()
 set(stage2_root "${SUNSTONE_SOURCE_ROOT}")
 find_program(SUNSTONE_OBJCOPY NAMES llvm-objcopy-21 llvm-objcopy
   HINTS /usr/lib/llvm-21/bin REQUIRED)
-# a733-stage2 enters the slot's OS. a733-stage2-armed-stop is the diagnostic
-# build (docs/designs/card-boot-chain.md): in a boot-once boot it arms 0x41
-# from mode 0 and parks without entering the OS; in any other cold boot it
-# parks under the card first stage's 16 s watchdog.
+# a733-stage2 enters the slot's OS in a boot-once boot. The two stop builds
+# never enter it (docs/designs/card-boot.md, stage 2): a733-stage2-armed-stop
+# stops the card and resets the system through WDT_SRST_REG;
+# a733-stage2-expiry-stop stops the card and waits for the gate's 0xb1 expiry,
+# with that software reset as its fallback. Any other cold boot returns to FEL
+# through ROM 0x20 in all three.
 function(sunstone_a733_stage2 name)
   add_executable(${name} EXCLUDE_FROM_ALL
     "${stage2_root}/boot/a733/cold-entry.S"
@@ -43,6 +45,7 @@ function(sunstone_a733_stage2 name)
 endfunction()
 sunstone_a733_stage2(a733-stage2)
 sunstone_a733_stage2(a733-stage2-armed-stop A733_STAGE2_STOP_ARMED=1)
+sunstone_a733_stage2(a733-stage2-expiry-stop A733_STAGE2_STOP_ARMED=1 A733_STAGE2_STOP_EXPIRY=1)
 
 # Keep cold ownership within the fixed monitor reservation. SD and hashing
 # retain the shared -O2 setting; these control paths run only during boot.
