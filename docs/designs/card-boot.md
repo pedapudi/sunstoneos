@@ -434,9 +434,23 @@ image then stopped in its return path (last stage `RETURN_POWER_DOWN`, core
 7) and the `0xb1` arming reset the board through the warm path, so its report
 was lost. A read-only capture right after it
 (`1796752466317653887-c00e5614`) read the new TOC1 header at 32800 and its
-next 14 sectors, and the backup sectors unchanged (`70fe2e36…`). The header
-is written only after the rest of the extent reads back, so the write
-completed. The first-stage write waits until the return stop is understood.
+next 14 sectors, and the backup sectors unchanged (`70fe2e36…`), and a
+second capture (`1796752734756861376-a0378089`) read all 96 sectors as
+`9b7c1475…`. The hang itself exercised the escape: the image stopped after
+its write, WDT0 reset the board, and the gate's warm path returned it to FEL
+with no replug.
+
+Core 7's power-down crumb is the last of the seven secondary power-downs
+that core 0 requests in turn; core 0 then waits for core 7 to power off,
+restores the interrupt controller and writes `RETURN_ROM`. Any failed wait
+there parks core 0 (`retained()` in
+`apps/cpu-runtime-qualification/runtime.c`) with the reason only in the
+DRAM report, which the reset lost. In 844 earlier runs whose last crumb was
+`RETURN_ROM` no return stopped at this point, and the return-path sources are
+identical to those of images that returned on 2026-12-08. The stop reason
+therefore cannot be named from this run. `retained()` now also writes the
+RTC crumb `RETURN_RETAINED` (core and reason), so a repeat names it. The
+first-stage write runs once with that image.
 
 A host power loss after the first write cold-boots the new stopping stage 2,
 which makes the RMR return at once, as rule 3 requires. Slot B's OS image
