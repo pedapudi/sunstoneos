@@ -280,7 +280,7 @@ until a run measures a latency it can be tightened against.
 
 ## The address stage leases an IPv4 address and resolves one name
 
-Status: **host-tested**. No board run has reached it, and the IPv4 stack has not yet run on the board.
+Status: **board-tested**: the fourth run (entry 1796718877831321940-0dfae5ac) leased an address and resolved the name in one attempt.
 
 `--radio-stage-limit 6` (`BOARD_RADIO_STAGE_ADDRESS`) runs the association stage and then this one. It needs `--wifi
 NAME` as stage 5 does. The prepared profile sets the network's DHCP flag and the bounds below; the image refuses a stage-6
@@ -392,7 +392,8 @@ bound.
 
 ## The data stage fetches a known number of bytes from a public host over TCP
 
-Status: **host-tested**. No board run has reached it.
+Status: **board-tested** once (entry 1796731300878617160-ef881447): connect 19 ms, first bytes 71 ms after the request,
+the body in 8.32 s at 1.01 Mbit/s.
 
 `--radio-stage-limit 7` (`BOARD_RADIO_STAGE_DATA`) runs the address stage with the same profile and bounds, but the
 client resolves `speed.cloudflare.com` in place of `example.com`. When the resolve returns an address, the client runs
