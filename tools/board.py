@@ -834,10 +834,11 @@ class Live:
         exists while the board is away; the wait is the worked deadline of boot_once_deadline(). The words at the next
         contact are read in one transaction before the gate record is cleared, and are recorded as boot_once.
 
-        With `measure` (the OS row), the card's diagnostic stage 2 parks after arming WDT0 0x41 and never enters the image;
-        the pass is then its stop at step 0x0f, and the wait has no session term."""
+        With `measure`, the card's stopping stage 2 never enters the image and the pass is its stop (BOOT_ONCE_MEASURES);
+        the wait has no session term. For 'stage2' the epoch starts with the software reset instead of the 0x41 expiry."""
         flag, marker = crumbs.RESET_WORDS['flag'], crumbs.MARKER
-        terms = boot_once_deadline(0 if measure else session_seconds)
+        stop = BOOT_ONCE_MEASURES[measure] if measure else None
+        terms = boot_once_deadline(0 if measure else session_seconds, measure)
         record = self.record['boot_once'] = {'gp2_written': crumbs.BOOT_ONCE, 'deadline': terms, 'passed': False,
                                              'measure': measure}
         values = [int(x, 16) for x in self.tx('writel', hex(flag), hex(crumbs.BOOT_ONCE), 'readl', hex(flag), 'readl', hex(marker)).split()]
@@ -851,7 +852,17 @@ class Live:
         self.journal()
         old = self.identity
         armed_at = self.now()
-        self.arm(0x41)
+        if stop and stop['start'] == 'srst':
+            # As srst(): from a disarmed WDT0 (A733 manual 8.3.6.3); the board may leave USB before the request reports.
+            mode = int(self.tx('readl', hex(crumbs.WDT_MODE)), 16) & 0xffff
+            require(not mode & 1, 'The software reset starts from a disarmed WDT0; it read mode 0x%x.' % mode)
+            try:
+                self.tx('writel', hex(WDT_SRST), hex(WDT_SRST_RESET), timeout=SRST_REQUEST_S)
+                record['start'] = 'srst completed'
+            except TransportFailure as error:
+                record['start'] = 'srst transport failure: %s' % str(error)[:200]
+        else:
+            self.arm(0x41)
         self.recovery_deadline = armed_at+terms['total_s']
         record['reset_armed'] = True
         self.journal()
@@ -867,7 +878,7 @@ class Live:
                       breadcrumbs=words, decoded=decoded, last=words['last'], stop_value=words['last'] & 0xffff)
         expected = {'gp2': BOOT_ONCE_RETURN_RECORD, 'marker': crumbs.MARKER_KEYED, 'last': BOOT_ONCE_STOP, 'fault': 0}
         if measure:
-            expected.update(tag=crumbs.STAGE2_TAG, last=BOOT_ONCE_MEASURE_STOP)
+            expected.update(tag=crumbs.STAGE2_TAG, gp2=stop['gp2'], last=stop['last'])
         observed = {'gp2': reset['flag'], 'marker': reset['marker'], 'last': words['last'], 'fault': words['fault']}
         if measure:
             observed['tag'] = words['tag']
@@ -1396,8 +1407,17 @@ class Live:
 # WDT0 mode at entry (0x41), and the stop is the resident test's EL3 stop, stage 0x0111 with value 0x5000 (the stop-on-finish profile).
 BOOT_ONCE_RETURN_RECORD = crumbs.GATE_STAGE << 16 | crumbs.GATE_FLAGS['warm'] | 0x41
 BOOT_ONCE_STOP = crumbs.EL3_STOP << 16 | 0x5000
-# With --boot-once-measure the diagnostic stage 2 (a733-stage2-armed-stop) parks after its 0x41 arming: LAST is step 0x0f.
-BOOT_ONCE_MEASURE_STOP = 0x0c030f00
+# --boot-once-measure STAGE: the card's stopping stage 2 ends the boot in STAGE (tools/boot_chain.py measurable()). For each
+# STAGE: how the runner starts the epoch, the gate record and LAST word that pass, and the deadline's stop term.
+#   os: the 2026-11-14 diagnostic build parks after its 0x41 arming (LAST step 0x0f); the warm record of a 0x41 expiry.
+#   stage2: the stopping build (boot/a733/stage2/loader.c, A733_STAGE2_STOP_ARMED) marks step 0x0e and resets the system
+#   through WDT_SRST_REG, so the gate's warm record reads WDT0 mode 0. The runner starts the epoch the same way: both
+#   card boots that did not return started from a WDT0 expiry (docs/designs/card-boot.md, stage 2). If neither that
+#   reset nor the gate's 0xb1 comes, the build returns through ROM 0x20 STOP_WAIT_S (26 s) after its last WDT0 restart.
+BOOT_ONCE_MEASURES = {
+    'os': {'start': 'wdt0', 'gp2': 0x0c024041, 'last': 0x0c030f00, 'stop_s': crumbs.interval(0x41)},
+    'stage2': {'start': 'srst', 'gp2': 0x0c024000, 'last': 0x0c030e00, 'stop_s': 26},
+}
 BOOT_ONCE_SLOT_LOAD_S = 30      # the stage-2 loader's bound for the whole slot load (docs/boot-slots.md)
 BOOT_ONCE_GATE_COLD_MODE = 0xb1  # the gate arms WDT0 with this mode on its cold path; it covers boot0, DRAM training (about 5.1 s) and the package load
 BOOT_ONCE_MARGIN_S = 10         # the FEL re-enumeration margin every runner wait uses
@@ -1466,7 +1486,7 @@ def rearm_stage2_outcome(owner, reset):
     return outcome
 
 
-def boot_once_deadline(session_seconds):
+def boot_once_deadline(session_seconds, measure=None):
     """The worked deadline of a boot-once run, in seconds from the arming of WDT0, as named terms.
 
     arm_expiry_s: the runner's WDT0 0x41 expires, resetting the board into the gate.
@@ -1474,7 +1494,15 @@ def boot_once_deadline(session_seconds):
     slot_load_s: the monitor renews WDT0 while it loads the slot; the loader's whole-load bound.
     resident_session_s: the image's declared session duration (its watchdog marker), the bound the resident lifetime uses.
     final_watchdog_s: the image stops renewing and WDT0 0x41 expires.
-    margin_s: FEL re-enumeration after the final reset."""
+    margin_s: FEL re-enumeration after the final reset.
+    A run that stops in stage 2 (`measure` 'stage2') starts with the software reset (start_s, the request's bound) and
+    has, in place of the session and final terms, the stop's wait from its last restart (stop_wait_s)."""
+    if measure == 'stage2':
+        terms = {'start_s': SRST_REQUEST_S, 'gate_watchdog_s': crumbs.interval(BOOT_ONCE_GATE_COLD_MODE),
+                 'slot_load_s': BOOT_ONCE_SLOT_LOAD_S, 'stop_wait_s': BOOT_ONCE_MEASURES['stage2']['stop_s'],
+                 'margin_s': BOOT_ONCE_MARGIN_S}
+        terms['total_s'] = sum(terms.values())
+        return terms
     terms = {'arm_expiry_s': crumbs.interval(0x41), 'gate_watchdog_s': crumbs.interval(BOOT_ONCE_GATE_COLD_MODE),
              'slot_load_s': BOOT_ONCE_SLOT_LOAD_S, 'resident_session_s': session_seconds,
              'final_watchdog_s': crumbs.interval(0x41), 'margin_s': BOOT_ONCE_MARGIN_S}
@@ -2784,11 +2812,11 @@ def run_options(parser, submit=False):
                         'with no FEL session, for the slot image to run and end in its watchdog reset. IMAGE is the slot\'s runtime ELF, '
                         'checked against the slot manifest (the plan of tools/boot-slots.py); requires --lifetime resident and --approved-by '
                         'coordinator (docs/board-runner.md).')
-    parser.add_argument('--boot-once-measure', metavar='STAGE',
-                        help='With --boot-once-slot, measure the expiry of the arming that covers STAGE: the card\'s diagnostic stage 2 '
-                        'stops at that arming and leaves the reset to it. Allowed only for the last stage of tools/boot_chain.py when it '
-                        'is the one stage without a recovery and its arming has expired in a FEL session; requires --approved-by '
-                        'coordinator (docs/designs/card-boot-chain.md, "Measuring the OS row").')
+    parser.add_argument('--boot-once-measure', metavar='STAGE', choices=sorted(BOOT_ONCE_MEASURES),
+                        help='With --boot-once-slot, boot a card whose stopping stage 2 ends the boot in STAGE (os: parks after its 0x41 '
+                        'arming; stage2: resets the system through WDT_SRST_REG, and the runner starts the epoch the same way). Allowed '
+                        'when tools/boot_chain.py measurable() admits STAGE; requires --approved-by coordinator '
+                        '(docs/designs/card-boot.md, stage 2).')
     parser.add_argument('--no-preflight', metavar='REASON',
                         help='Queue or check an image whose host pre-flight cannot run; REASON is recorded in the entry and the result.')
     parser.add_argument('--descriptor', type=Path, help='Hash-bound image metadata; defaults to IMAGE.board.json.')

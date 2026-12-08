@@ -265,10 +265,10 @@ Still to do before stage 3:
 | | Condition | Result | Basis |
 | --- | --- | --- | --- |
 | F1 | No valid header at sectors 16, 256 or 2064 | ROM enters FEL | ROM steps 4 and 5 |
-| F2 | A ROM redirect word is nonzero at a warm gate entry | The gate records `0x82` and parks with WDT0 as found; the board stays off USB until a power loss | Gate source, `refuse`; every recorded contact read zero; rule 5 removes the known writers |
+| F2 | A ROM redirect word is nonzero at a warm gate entry | The gate records `0x82` and parks with WDT0 as found; the board stays off USB until a power loss | Gate source, `refuse`; every recorded contact read zero; rule 5 removes the known writers; the stopping stage 2 clears the words before its own resets |
 | F3 | The gate's cold-path arming does not take | boot0, stage 2 and the OS run unguarded; a hang needs a replug, and the RMR return still reaches FEL | The cold path writes the arming with no read-back; the code `0x86` read-back exists only on the warm and request paths |
 | F4 | A hang in boot0, stage 2 or the OS | The arming expires within 18.2 s; the warm path enters FEL | Rule 2; elements in the table above |
-| F5 | The gate's arming does not expire after boot0 in an epoch started by a WDT0 expiry | The stopping stage 2 makes the RMR return after its 26 s wait; a hang in boot0 or stage 2 in this case needs a replug | Unmeasured; stage 2 of the qualification is the first run exposed to it |
+| F5 | The gate's arming does not expire after boot0 | The stopping stage 2 resets the system itself and falls back to the RMR return after 26 s; a hang in boot0 or stage 2 in this case needs a replug | Unmeasured; consistent with the two card boots that started from a WDT0 expiry and did not return; the power-up boot returned through this arming |
 | F6 | A healthy image restarts WDT0 indefinitely | The runner cannot reach the board while the image runs; a replug repeats the boot | Rule 3 limits it to slots that opt in |
 | F7 | A first-stage write is interrupted | The header is absent (FEL) or the complete new image is present | Header-last order |
 | F8 | A header reads back wrong after its write | The writer writes the header sector as zeros again in the same session; if that also fails, the ROM's checksum refuses a damaged body and enters FEL | Step 6; bit 18 of `0x000f3504` and `0x03006210` read set on port 3-3 (stage 0) |
@@ -521,119 +521,145 @@ belongs to stage 3, which needs the OS changes listed above.
 
 ### Stage 2: one boot-once card boot to stage 2's stop
 
-**Hypothesis, for the coordinator's review; not run.** One boot-once run on
-port 3-3 boots the card as stage 1 left it and stops in stage 2. It
-measures failure mode F5: does the gate's `0xb1` arming expire after boot0
-in a power epoch that a WDT0 expiry started? It is the first run that can
-strand a board.
+**Hypothesis; not run.** One boot-once run on port 3-3 boots the card and
+stops in stage 2. The runner and the stopping stage 2 both reset the system
+through `WDT_SRST_REG`, so neither reset depends on a WDT0 expiry. The goal
+is a card boot that returns. It is the first run that can strand a board, so
+the owner is asked before it runs.
 
 **What the card holds.** The first stage `15bffc5a…` at 16..497 (gate and
-boot0, read back in stage 1), the TOC1 `9b7c1475…` at 32800 with the stopping
-stage 2 (`A733_STAGE2_STOP_ARMED`, 32,104 bytes), and slot A's header
-(`a6e2ca91`) at 8192 with the hello-compute image `0dffa6a2` of the
-2026-11-14 boot-once run. The stopping stage 2 writes no WDT0 register except
-the restart key. After a boot-once boot it loads slot A, marks step `0x0e`,
-stops restarting WDT0 and waits. If no reset comes 26 s after its last
-restart, it marks step `0x0f` and returns to FEL through the RMR return
-(ESR detail `0x1b1`). Any other cold boot, such as a power-up, returns to FEL
-at once (detail `0xb1`).
+boot0, read back in stage 1) and slot A's header (`a6e2ca91`) at 8192 with
+the hello-compute image `0dffa6a2` of the 2026-11-14 boot-once run. At 32800
+the card holds the TOC1 of the earlier stopping build (`9b7c1475…`); one
+mode-10 write replaces it before the run with the TOC1 `94a0c9ff…` (96
+sectors), which holds the resetting stopping build described here
+(`A733_STAGE2_STOP_ARMED`, 32,392 bytes, monitor `7b0b9624…`).
+
+**The stopping build returns three ways.** After a boot-once boot it loads
+slot A, restarting WDT0 after each read, marks step `0x0e`, publishes
+`ENTERED` and then:
+
+1. Clears any nonzero ROM redirect word (`0x070501c0`, `0x070501c4`,
+   `0x070501d4`) and marks step `0x0e02`, because the gate's warm path
+   refuses a nonzero one and parks (F2).
+2. Disarms WDT0 and writes the reset request to `WDT_SRST_REG`. Stage 0
+   measured this reset 0.567 s after the request from FEL; it keeps GP2 and
+   the marker and leaves WDT0 in mode 0.
+3. If the board still runs 100 ms later, it writes the gate's `0xb1` arming
+   again from mode 0, in the gate's order (output 2, configuration 1, mode
+   `0xb1`, restart), and marks step `0x0e01`. That arming from mode 0 is the
+   one the board has shown to expire after boot0 (the 2026-11-13 power-up
+   boot).
+4. If no reset comes 26 s after that restart, it marks step `0x0f` and
+   returns to FEL through the RMR return (ESR detail `0x1b1`).
+
+`finish()` resets the system the same way before it parks (FAULT bits 15:8 =
+11 when the card controller does not stop, 12 when a CPU stays retained), so
+a park no longer waits for WDT0. Any cold boot without the boot-once flag,
+such as a power-up, returns to FEL at once through `finish()` (detail
+`0xb1`). `checks/stage2-session.py --variant armed-stop` runs the built stop
+in a CPU model for each of these paths.
 
 **Sequence.** After first contact the runner writes the boot-once value to
-GP2, reads it back with the marker, and arms WDT0 `0x41`. The ROM loads the
-first stage and the gate takes its cold path: it writes its cold record,
-disarms WDT0 and arms `0xb1`. boot0 trains DRAM and loads the TOC1. Stage 2
-opens the card, loads slot A, restarting WDT0 after each read, and stops.
+GP2 and reads it back with the marker. With `--boot-once-measure stage2` it
+then requires WDT0 disarmed and writes the reset request to `WDT_SRST_REG`,
+accepting a USB failure of that request. The ROM loads the first stage and
+the gate takes its cold path with WDT0 in mode 0, as after a power-up: it
+writes its cold record, arms `0xb1` and enters boot0. boot0 trains DRAM and
+loads the TOC1. Stage 2 opens the card, loads slot A and resets the system
+from its stop. The gate takes its warm path into FEL.
 
-**Prediction.** The gate's `0xb1` expires about 17 s after stage 2's last
-restart; 3-3 measured 16.973 s for this arming in FEL. The board returns
-through the gate's warm path with GP2 `0x0c0240b1`, the marker
-`0x16aa16aa`, the stage-2 tag `0x53320001`, LAST `0x0c030e00` and FAULT 0.
-F5 then does not hold on this board.
+Both card boots that did not return (2026-11-13 and 2026-11-14) started from
+a WDT0 expiry reset; the one that returned started from a power-up. Starting
+from `WDT_SRST_REG` avoids the condition that both non-returns share. Whether
+this reset leaves boot0 in the same state as a power-up is unmeasured; the
+run measures it.
 
-**Worked time budget**, in seconds from the runner's `0x41` arming:
+**Prediction.** The board returns through the gate's warm path with GP2
+`0x0c024000` (WDT0 mode 0 at gate entry), the marker `0x16aa16aa`, the
+stage-2 tag `0x53320001`, LAST `0x0c030e00` and FAULT 0.
+
+**Worked time budget**, in seconds from the runner's reset request:
 
 | Term | Expected | Bound | Source |
 | --- | --- | --- | --- |
-| Runner's `0x41` expiry | 4.5 | 4.5 | Measured on every session reset |
+| Runner's reset request | 0.6 | 3 | Measured 0.567 s; the request's USB timeout bounds it |
 | ROM card read and gate | 0.1 | 0.1 | 482-sector first stage |
 | boot0: DRAM training, PMIC, TOC1 load | 5.1 | 18.2 | The `0xb1` arming resets a longer boot0; 18.2 s is the slowest measured `0xb1` interval (port 3-1) |
-| Stage 2: card open, slot headers, slot A load | 1 | 30 | The loader's bound for the whole slot load; each read restarts WDT0 |
-| Wait to the reset | 17.0 | 26 | The `0xb1` interval on 3-3; the stop's 26 s wait bounds it |
+| Stage 2: card open, slot headers, slot A load | 1 | 30 | The loader's bound for the slot load; each read restarts WDT0 |
+| Stop to reset | 0.6 | 26.1 | The reset request; else the re-armed `0xb1` (17.0 s on 3-3); the RMR return at 26 s bounds both |
 | Warm path and enumeration | 2 | 2 | Every warm-path return |
-| **Total** | **29.7** | **80.8** | |
+| **Total** | **9.4** | **79.4** | |
 
-The F5 path (no expiry, RMR return at 26 s) takes about 38.7 s. The deadline
-is the bound plus the runner's 10 s enumeration margin, rounded to the named
-terms `4 + 16 + 30 + 26 + 10 = 86` s. The runner's current boot-once
-deadline (64 s) has no stop-wait term and must change before the run.
+The runner's deadline sums its named terms: reset request 3, gate watchdog
+16, slot load 30, the stop's wait 26 and the enumeration margin 10, which
+gives 85 s.
 
-**Failure modes and recovery.** The SRST result of stage 0 bears on two of
-them. WDT_SRST_REG resets the system in 0.6 s, keeps GP2 and the marker, and
-leaves WDT0 in mode 0. Only running code can write it, so it recovers no
-hang. It is an in-image return as good as the RMR return.
+**Failure modes and recovery.**
 
 | Failure | What the runner sees | Recovery |
 | --- | --- | --- |
 | GP2 or the marker does not read back before the reset | Refusal before any reset | None needed; GP2 is cleared |
-| The runner's `0x41` does not reset the board | The same FEL instance at the deadline | The runner disarms WDT0; every `0x41` arming so far has expired |
+| WDT0 is armed when the runner would reset | Refusal before any reset | None needed |
+| The runner's reset request does not reset the board | The same FEL instance at the deadline | The runner disarms WDT0 and clears GP2; the request reset the board in stage 0 |
 | The ROM refuses the first stage: no header, or a bad checksum (bit 18 is set) | FEL at once; GP2 still holds the boot-once value | F1; the runner clears GP2 |
 | boot0's DRAM initialization fails | FEL at once with the gate's cold record | F11, boot0's branch to ROM `0x20` |
-| boot0 or stage 2 hangs before the wait | The `0xb1` reset, LAST below `0x0c030e00` | F4: the `0xb1` arming returns the board within 18.2 s, **unless F5 holds** |
+| boot0 or stage 2 hangs before the stop | The `0xb1` reset, GP2 `0x0c0240b1`, LAST below `0x0c030e00` | F4: the `0xb1` arming returns the board within 18.2 s, **unless F5 holds** |
 | Stage 2 refuses the card, the slot or its checks | FEL at once; FAULT names the status, LAST below `0x0e` | `finish()`'s RMR return |
-| `finish()` parks (FAULT bits 15:8 = 11 or 12) | The `0xb1` reset | F4, **unless F5 holds** |
-| F5 holds: the `0xb1` arming does not expire | Return after about 38.7 s, LAST `0x0c030f00`, FAULT status 8, ESR `0x1b1` | The stop's RMR return, which returned in all 846 runs whose last crumb was `RETURN_ROM` |
-| The gate's cold-path arming does not take (F3) | As for F5 | The stop's RMR return |
-| The gate's warm path refuses (F2) on the return | No return | Replug; every recorded contact read the redirect words zero |
+| `finish()` parks | A reset with GP2 `0x0c024000`, FAULT bits 15:8 = 11 or 12 | The reset request; if it fails, the re-armed `0xb1` |
+| The stop's reset request does not reset the board | GP2 `0x0c0240b1`, LAST `0x0c030e01` | The re-armed `0xb1` |
+| That `0xb1` does not expire either (F5) | Return after about 35 s, LAST `0x0c030f00`, FAULT status 8, ESR `0x1b1` | The stop's RMR return, which returned in all 846 runs whose last crumb was `RETURN_ROM` |
+| The gate's cold-path arming does not take (F3) | The stop returns as predicted | The stop's own reset; only a hang would need a replug |
+| The gate's warm path refuses (F2) | No return | Replug; the stop clears the redirect words before its resets, so only a hang return is exposed |
 | Power loss (F9) | No return in this run | The next power-up takes the cold path and stage 2 returns at once (detail `0xb1`) |
 
-Three branches strand the board: a hang in boot0 or stage 2 while F5 holds,
-a park in `finish()` while F5 holds, and F2. The first is exactly what the
-2026-11-14 run could have been ([card-boot-chain.md](card-boot-chain.md),
-"Card boots of this first stage"). That boot also started from a `0x41`
-expiry and returned no words, so no data rules it out. A strand takes 3-3 out
-of service until someone replugs it, and the user must be asked first.
+F5 is the case in which the gate's `0xb1` arming does not expire after boot0.
+Its cause is unknown; the two runs that did not return are consistent with it.
 
-**Starting the epoch with WDT_SRST_REG instead.** Both card boots that did
-not return started from a WDT0 expiry reset; the one that returned started
-from a power-up. In unattended use no card boot starts from an expiry,
-because every warm reset takes the gate's warm path into FEL. F5 therefore
-matters only to boot-once runs. If the runner starts the epoch with
-WDT_SRST_REG, WDT0 reads mode 0 at gate entry, as after a power-up, and GP2
-and the marker survive, which the cold path needs. That run would measure
-the production path more closely and avoid the condition that both
-non-returns share, but it would not measure F5. Whether a reset through
-WDT_SRST_REG leaves boot0 in the same state as a power-up is unmeasured.
-This is the coordinator's choice; the runner change is small (one more way
-to start the epoch).
+Two branches still strand the board:
+
+- **A hang in boot0 or stage 2 before the stop while F5 holds.** Code that
+  hangs cannot reset the board, and no second watchdog is measured on this
+  SoC. This is the risk the owner accepts by allowing the run.
+- **A hang return into the gate's warm path while a redirect word is
+  nonzero (F2).** Every recorded contact read the words zero, and rule 5
+  removes the known writers.
+
+A park while F5 holds no longer strands the board, because `finish()` resets
+the system before it parks. A strand takes 3-3 out of service until someone
+replugs it.
+
+**Prerequisites.**
+
+- The TOC1 write of `94a0c9ff…` to 32800 through mode 10 of the
+  storage-write test image `510b8b43…`, layout direction, with the backup
+  `70fe2e36…`. The write's approval record keys on the same ranges, backup and
+  card as the stage 1 TOC1 write, so it replaces that record. A draft is at
+  `~/.cache/sunstoneos/build/card-boot-2-1208/s2/drafts/`; the host
+  pre-flight admits the write against it. Prediction and budget as for the
+  stage 1 TOC1 write.
+- The owner's consent, because the hang branch above needs a replug.
+
+**Runner support.** `tools/board.py --boot-once-measure stage2` starts the
+epoch with the reset request, expects the words of the prediction and uses
+the 85 s deadline. `tools/boot_chain.py measurable()` admits a run that stops
+in a stage when every earlier stage has a recovery and the stage's arming has
+expired in a FEL session; the power-up record grants the boot0 and stage-2
+rows. The run uses `--boot-once-slot` with the manifest of run
+`1794675338482809309-27c7ed0f` and its runtime ELF `0dffa6a2`, `--lifetime
+resident` and `--approved-by coordinator`.
 
 **What tells us to stop.**
 
 - Before the run: any contact word that differs from stage 0 (the redirect
   words nonzero, `LOSC_CTRL` bit 0 set, the marker clear), or a pre-flight
-  that does not admit. Then stop, and do not run.
-- After the run, the prediction is met only by GP2 `0x0c0240b1`, LAST
-  `0x0c030e00` and FAULT 0. LAST `0x0c030f00` means F5 holds. Stage 3 then
-  waits until the OS's own arming no longer depends on an expiry after
-  boot0, because its stop path has no RMR fallback.
+  that does not admit. Then do not run.
+- After the run, only GP2 `0x0c024000`, LAST `0x0c030e00` and FAULT 0 meet
+  the prediction. LAST `0x0c030e01` or `0x0c030f00` means the stop's reset
+  request failed after a card boot; stop and diagnose it before stage 3.
 - Any other words: stop, record and diagnose from them; no second card boot.
-- No return by the 86 s deadline: the runner quarantines the instance and
+- No return by the 85 s deadline: the runner quarantines the instance and
   pauses the port. Stop all card work on 3-3 and ask for a replug.
-
-**Runner changes before the run.** The run is not admissible today:
-
-- `--boot-once-measure` expects the old diagnostic stage 2 (GP2
-  `0x0c024041`, LAST `0x0c030f00`). It needs a mode for this stop that
-  expects GP2 `0x0c0240b1`, LAST `0x0c030e00` and FAULT 0, and reports the
-  F5 words above as a separate, reachable result.
-- The deadline needs the stop's 26 s wait in place of the session and final
-  `0x41` terms: 86 s.
-- `measurable()` in `tools/boot_chain.py` admits only the last row of the
-  chain (the OS). This run measures the stage-2 row's `0xb1` after boot0 in
-  an expiry epoch, with the OS row absent. That needs a chain that ends at
-  stage 2 for this build, or a coordinator acceptance.
-- The slot: `--boot-once-slot` with the manifest of run
-  `1794675338482809309-27c7ed0f` and its runtime ELF `0dffa6a2`, `--lifetime
-  resident`, as that run used.
 
 ### Stage 3: one boot-once card boot into the OS
 

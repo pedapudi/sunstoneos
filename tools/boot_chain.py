@@ -104,20 +104,22 @@ def recovery(stage, measured=None, accepted=None):
 
 
 def measurable(name, stages=STAGES, measured=None, accepted=None):
-    """The reason a boot-once run that measures stage `name` is refused, or None when it may run.
+    """The reason a boot-once run that stops in stage `name` is refused, or None when it may run.
 
-    A run measures a stage when its image stops at the arming that covers the stage and leaves the reset to that arming
-    (docs/designs/card-boot-chain.md, "Measuring the OS row"). It may run only when the stage is the last of the chain,
-    is the only stage without a recovery, and its arming has expired on the board in a FEL session. Every earlier stage
-    is then covered, and the stage itself is the measurement."""
+    The card's stopping build ends the boot in that stage, so the stages after it never run
+    (docs/designs/card-boot-chain.md, "Measuring the OS row"; docs/designs/card-boot.md, stage 2). The run may go only
+    when every earlier stage has a recovery, the stage is the one stage up to it without one or has one itself, and
+    its arming has expired on the board in a FEL session. Every earlier stage is then covered, and the stage itself
+    is either covered or the measurement."""
     names = [s['name'] for s in stages]
-    if not names or name != names[-1]:
-        return 'only the last stage of the chain (%s) can be measured, not %r' % (names[-1] if names else 'none', name)
+    if name not in names:
+        return 'no stage %r in the chain (%s)' % (name, ', '.join(names) or 'none')
+    stages = stages[:names.index(name) + 1]
     stage = stages[-1]
     open_stages = [p.split(' ')[0] for p in unproven(stages, measured, accepted)]
-    if open_stages != [name]:
-        return 'stage %s can be measured only when it is the one stage without a recovery; open: %s' % (
-            name, ', '.join(open_stages) or 'none')
+    if open_stages not in ([], [name]):
+        return 'stage %s can be measured only when every earlier stage has a recovery; open: %s' % (
+            name, ', '.join(open_stages))
     if stage['arming'] != FROM_ZERO or (FROM_ZERO, stage['mode'], FEL) not in (MEASURED if measured is None else measured):
         return 'stage %s arms 0x%x %s, which the board has not shown expire in a FEL session' % (
             name, stage['mode'], 'from mode 0' if stage['arming'] == FROM_ZERO else 'without a disarm')
