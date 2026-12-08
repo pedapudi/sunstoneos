@@ -16,7 +16,7 @@ The check runs once per boot over at most 4096 session bytes. It allocates no
 memory and adds no device access. The monitor's code may occupy 32,768 bytes
 before the fixed cold report. The build that enters the OS occupies 32,688
 bytes and leaves 80; the diagnostic build `a733-stage2-armed-stop` occupies
-32,408. To fit the RTC progress words, `loader.c` and `cpu.c` build with
+32,472. To fit the RTC progress words, `loader.c` and `cpu.c` build with
 `-Oz`; the SD driver keeps `-Os` and the SHA-256 code keeps `-O2`. These are
 static sizes; boot latency is unmeasured.
 

@@ -440,6 +440,9 @@ def decode_stage2(words):
     elif fault >> 16 == 0x0c0e:
         result['exception'] = {'vector': fault & 0xff, 'esr': hex(words['esr']), 'elr': hex(words['elr']),
                                'far': hex(words['far'])}
+    if result.get('last', {}).get('step') == 0x0e and 'finish' not in result:
+        # The armed-stop build writes DMAC as card_stop() read it (0xffffffff: never read) before step 0x0e.
+        result['stop_dmac'] = hex(words['esr'])
     step = result.get('last', {}).get('name', 'no step')
     result['summary'] = 'stage 2 reached step %s' % step + (
         '; exception' if 'exception' in result else '; finish status %d' % result['finish']['status'] if 'finish' in result

@@ -97,6 +97,15 @@ static uint64_t restarted;  /* counter() at the last restart of the gate's WDT0 
  * interval measured 16.97 s on port 3-3 and 18.14 to 18.17 s on port 3-1. */
 #define STOP_WAIT_S 26u
 static void system_reset(void);
+/* DMAC as card_stop() last read it, UINT32_MAX before any read; stored
+ * inverted because stage-2 storage starts zeroed. The stop build reports it
+ * in ESR, so a run measures DMAC's reserved bits 30:8. */
+static uint32_t stop_dmac_inverted;
+#define DMAC_SEEN(v) (stop_dmac_inverted = ~(v), 0)
+#define STOP_DETAIL (~stop_dmac_inverted)
+#else
+#define DMAC_SEEN(v) 0
+#define STOP_DETAIL a733_stage2_report.mmc_error
 #endif
 
 static uint64_t counter(void)
@@ -337,7 +346,7 @@ static int card_stop(void)
         !a733_stage2_card_present() || !now_us(0,&now)) return 0;
     deadline=now+1000u;
     if (!read32(0,SUNXI_SMHC_GCTRL,&v) || (v&0x27u) ||
-        !read32(0,SUNXI_SMHC_DMAC,&v) || (v&(SUNXI_SMHC_DMAC_RESET|SUNXI_SMHC_DMAC_ON)) ||
+        !read32(0,SUNXI_SMHC_DMAC,&v) || DMAC_SEEN(v) || (v&(SUNXI_SMHC_DMAC_RESET|SUNXI_SMHC_DMAC_ON)) ||
         !read32(0,SUNXI_SMHC_IDST,&v) || (v&SUNXI_SMHC_IDST_ERRORS) || SUNXI_SMHC_IDST_STATE(v) ||
         !read32(0,SUNXI_SMHC_STATUS,&v) || (v&SUNXI_SMHC_STATUS_BUSY) ||
         !read32(0,SUNXI_SMHC_CMD,&v) || (v&SUNXI_SMHC_CMD_START) ||
@@ -605,6 +614,7 @@ static _Noreturn void enter(const struct slot_header *h)
      * so a miss of both resets still returns the board (detail 0x1b1)
      * (docs/designs/card-boot.md, stage 2). */
     if (!gated || !(a733_stage2_report.reserved1[22] & 0x1000u)) finish(WATCHDOG, 0xb1);
+    a733_mark_word(A733_MARK_ESR, STOP_DETAIL);
     mark(0x0e00);
     publish(ENTERED, 0);
     system_reset();
@@ -708,7 +718,7 @@ _Noreturn void a733_stage2_main(void)
             if (a733_stage2_reset_policy(gated) != 1 ||
                 a733_stage2_entry_state() != 1) finish(LOADED, headers[s].entry);
             mark(0x0a00 | s);
-            if (!card_stop()) finish(LOAD_FAILED,a733_stage2_report.mmc_error);
+            if (!card_stop()) finish(LOAD_FAILED,STOP_DETAIL);
             enter(&headers[s]);
         }
     }

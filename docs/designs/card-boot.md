@@ -676,7 +676,10 @@ ONCE flag or the RTC words. Both stop checks now require only bits 0 and 7
 clear. `checks/standalone-boot-loader.py` models reserved bits 10:8 reading
 `0x200`. Without the fix its boot-once case ends with the board's words, LAST
 `0x0c030a01` and FAULT `0x0c040b04`; with it, the case reaches the image
-entry.
+entry. To measure the reserved bits, the stop build reports DMAC as
+`card_stop()` last read it in ESR (`0xffffffff` when it was never read):
+before step `0x0e` on a stop, and as the finish detail when `card_stop()`
+refuses at step `0x0a`. ELR keeps the SD driver's error.
 
 **What tells us to stop.**
 

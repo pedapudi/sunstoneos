@@ -31,7 +31,8 @@ def module(name, path):
     return value
 
 
-def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, restarted=None, srst_resets=True, retained=False):
+def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, restarted=None, srst_resets=True, retained=False,
+                 dmac=None):
     """Run actual enter() through refusal or image entry; model only MMIO/counter.
 
     SD loading/hashing and CPU ownership precede this boundary. No SD operation
@@ -41,7 +42,8 @@ def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, re
     WDT0 restart, which the card reads would have stored. A keyed write of
     bit 0 to WDT_SRST_REG ends the run as a system reset when `srst_resets`,
     as the board showed from FEL, and is otherwise ignored; `retained` makes
-    the cold owner report retained secondaries, so finish() parks.
+    the cold owner report retained secondaries, so finish() parks. `dmac` sets
+    the DMAC value the armed-stop build's card_stop() would have read.
     """
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     cpu.mem_map(0x41000000, 0x7000000)
@@ -52,6 +54,8 @@ def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, re
         cpu.mem_write(image.address('gated'), (1).to_bytes(4, 'little'))
     if restarted is not None:
         cpu.mem_write(image.address('restarted'), restarted.to_bytes(8, 'little'))
+    if dmac is not None:  # Stored inverted (loader.c, stop_dmac_inverted).
+        cpu.mem_write(image.address('stop_dmac_inverted'), (dmac ^ 0xffffffff).to_bytes(4, 'little'))
     # The gate record the entry kept (report reserved1[22]); ONCE (0x1000) marks a boot-once boot.
     cpu.mem_write(image.address('a733_stage2_report') + 368, record.to_bytes(8, 'little'))
     header = bytearray(512)
@@ -157,9 +161,14 @@ def armed_stop(args, image, plain, results):
     assert result['terminal'] == 'system-reset' and result['contract'] == bytes(len(result['contract'])), result['terminal']
     assert wdt(result) == reset and result['registers'][0x02050014] == 0, result['writes']
     assert last_steps(result['marks'])[-1] == (0x0e, 0), result['marks']
+    assert dict(result['marks'])[stage2_marks.ESR] == 0xffffffff, 'ESR: no card_stop() DMAC read in this model'
     assert struct.unpack_from('<2Q', result['report'], 24) == (6, 0), 'ENTERED is published before the reset'
     assert result['session'] == plain, 'the stop comes before the session is stamped'
     results.append(dict(name='armed-stop-once-system-reset', accepted=True, linked=True))
+    # The DMAC value card_stop() read reaches ESR before the step 0x0e mark, reserved bits included.
+    result = native_entry(image, plain, gate, consumed=True, record=0x0c029041, tick=hz, restarted=restarted, dmac=0x200)
+    assert result['terminal'] == 'system-reset' and dict(result['marks'])[stage2_marks.ESR] == 0x200, result['marks']
+    results.append(dict(name='armed-stop-once-records-dmac', accepted=True, linked=True))
     # A nonzero ROM redirect word would make the gate's warm path refuse and park: it is cleared before the reset.
     result = native_entry(image, plain, {**gate, 0x070501c4: 0x47000000}, consumed=True, record=0x0c029041, tick=hz,
                           restarted=restarted)
