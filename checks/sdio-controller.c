@@ -352,8 +352,8 @@ static void widen(void)
     m.report_level = 1; unsigned reads = m.status_reads;
     assert(sunxi_sdio_submit(&host, &request, m.now + 100));
     while (host.state == SUNXI_SDIO_QUEUED) tick_host(); /* FIFO reset, then issue. */
-    reads = m.status_reads; tick_host(); /* Response plus one level-sized 128-word burst. */
-    assert(m.words == 128 && m.status_reads - reads == 1);
+    reads = m.status_reads; tick_host(); /* Response plus the whole read: one level-sized 256-word burst. */
+    assert(m.words == 256 && m.status_reads - reads == 1);
     complete_after(&request);
     for (unsigned i = 0; i < sizeof(bytes); ++i) assert(bytes[i] == (uint8_t)i);
     /* An uncertain module change is terminal and retains the stopped controller. */
@@ -367,7 +367,7 @@ static void widen(void)
     for (unsigned i = 0; i < 20 && host.state == SUNXI_SDIO_WIDENING; ++i) tick_host();
     assert(host.result.error == SUNXI_SDIO_SETUP_ERROR && !host.wide); retained();
 }
-/* A 12-block read the card sends at 512 words per tick while the host drains 128: the FIFO fills on the third tick. With the read
+/* A 12-block read the card sends at 512 words per tick while the owner is away for three ticks: the FIFO fills. With the read
  * threshold at the block size the card waits between blocks and the read completes; the threshold register keeps its
  * other bits and quiesce restores the value found. */
 static void fifo_threshold(void)
@@ -382,7 +382,11 @@ static void fifo_threshold(void)
     m.stream = 1; m.stream_words = 512;
     const struct sunxi_sdio_counts before = host.counts;
     assert(sunxi_sdio_submit(&host, &request, m.now + 1000));
-    for (unsigned i = 0; i < 200 && host.state != SUNXI_SDIO_DONE && host.state != SUNXI_SDIO_FAULT; ++i) tick_host();
+    for (unsigned i = 0; i < 200 && host.state != SUNXI_SDIO_DONE && host.state != SUNXI_SDIO_FAULT; ++i) {
+        /* A poll drains the whole FIFO, so the card fills it only while the owner is away: here for three ticks. */
+        if (i == 2) for (unsigned away = 0; away < 3; ++away) { card_step(); ++m.now; }
+        tick_host();
+    }
     if (host.state != SUNXI_SDIO_DONE)
         printf("fifo threshold: state %d error %d rint %#x moved %zu peak %u\n", (int)host.state, (int)host.result.error,
                host.result.interrupts, host.result.transferred, host.peak_level);
@@ -391,10 +395,10 @@ static void fifo_threshold(void)
     assert(host.peak_level > SUNXI_SMHC_FIFO_DEPTH - 128u && host.peak_level <= SUNXI_SMHC_FIFO_DEPTH);
     assert(host.largest_read_blocks == 12);
     /* The counts: one 12-block read, every word moved once, and each poll with data ended at the word budget, at an
-     * empty FIFO or, once, at the read's end. The card outruns the drain, so most end at the budget. */
+     * empty FIFO or, once, at the read's end. Only a poll that finds the FIFO full moves the whole budget. */
     const struct sunxi_sdio_counts *c = &host.counts;
     assert(c->reads - before.reads == 1 && c->read_blocks - before.read_blocks == 12);
-    assert(c->words - before.words == sizeof(bytes) / 4 && c->cap_ends - before.cap_ends >= 6);
+    assert(c->words - before.words == sizeof(bytes) / 4);
     assert(c->polls - before.polls == c->cap_ends - before.cap_ends + c->empty_ends - before.empty_ends + 1);
     struct sunxi_sdio_result result; assert(sunxi_sdio_take_result(&host, &result));
     for (unsigned i = 0; i < sizeof(bytes); ++i) assert(bytes[i] == (uint8_t)i);

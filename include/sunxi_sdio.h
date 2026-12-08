@@ -7,9 +7,11 @@
  * helper issues it when the host request limits allow. */
 #define SUNXI_SDIO_MAX_BYTES (511u * 512u)
 #define SUNXI_SDIO_FIFO_BUDGET 16u
-/* Four-bit default speed moves at most one 512-byte block per poll, sized from
- * one FIFO-level sample, as the SD/eMMC core does at the same clock. */
-#define SUNXI_SDIO_FIFO_BUDGET_WIDE 128u
+/* Four bits: a poll drains what the FIFO holds, up to its depth (1,024 words, SUNXI_SMHC_FIFO_DEPTH), sizing each
+ * burst from one FIFO-level sample. A smaller per-poll budget protected nothing: owners repeat polls without yielding
+ * while they advance, so it bounded no core time and only added a poll's overhead per 512 bytes. The owner's pass
+ * budget bounds how long it holds its core, and the radio owner runs on core 0, outside the real-time bar. */
+#define SUNXI_SDIO_FIFO_BUDGET_WIDE 1024u
 
 enum sunxi_sdio_state { SUNXI_SDIO_UNPREPARED, SUNXI_SDIO_PREPARING,
     SUNXI_SDIO_READY, SUNXI_SDIO_QUEUED, SUNXI_SDIO_ACTIVE,

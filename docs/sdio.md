@@ -98,8 +98,12 @@ increments `progress`, which lets an owner repeat polls while work advances.
 At one bit, a poll reads the status register before each FIFO word and moves at
 most 16 words. At four bits, one status sample sizes each burst, as in the
 SD/eMMC core: a read takes the FIFO fill level, or one word when the level reads
-zero but FIFO-empty is clear, and a write takes the free space. A poll moves at
-most 128 words, one 512-byte block, at four bits. The board confirmed the
+zero but FIFO-empty is clear, and a write takes the free space. At four bits a
+poll drains up to the FIFO's depth, 1,024 words. An earlier budget of 128 words
+a poll, copied from the SD/eMMC core, protected nothing: owners repeat polls
+without yielding while they advance, so it bounded no core time, and each
+512 bytes paid a poll's overhead. The owner's pass budget bounds its time on the
+core. The board confirmed the
 level field: a full FIFO read back as 1,024 words. An overstated level would
 raise the raw FIFO underrun/overflow error, which is terminal.
 
@@ -157,8 +161,9 @@ success result.
 
 PIO uses no DMA descriptors or cache-maintenance operations. The FIFO holds
 1,024 words (4 KiB). At 25 MHz with four lines it fills in about 330
-microseconds, so any read longer than 8 blocks fills it when the owner drains
-128 words a pass and runs other work between passes. A full FIFO stops the card
+microseconds, so a read longer than 8 blocks fills it whenever the owner is away
+from the controller that long, for example while it runs other work or another
+task runs on its core. A full FIFO stops the card
 clock, and the manual (11.3.8.30) says the stop is clean only between blocks,
 with the card read threshold (THLD) set to the block size. Without it, the clock
 stopped inside a block and the block failed its CRC: a 12-block radio read did

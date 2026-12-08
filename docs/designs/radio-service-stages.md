@@ -460,7 +460,11 @@ splits the radio owner's time from the moment it sees the resolved address to th
 that the throughput's limit can be named from the board rather than inferred. Times are in microseconds.
 
 - **Copy:** the time inside the SD controller's FIFO loops, status samples included, and the words they moved. The
-  decoder gives the cost per word in nanoseconds and in core 0 cycles at 1,794 MHz.
+  decoder gives the cost per word in nanoseconds and in core 0 cycles at 1,794 MHz. The loop is timed once per poll,
+  with one clock read at its start and one at its end. From the image's disassembly, those two reads cost about 500
+  instructions a poll, about one word's cost. Each word costs about 460 instructions through the radio platform's
+  register access, including five counter reads, each behind an ISB, and two DSB SY barriers. The timing therefore adds
+  under 1% to a poll that moves a full FIFO, and the decoder's bytes per poll show the share for any run.
 - **Controller polls:** the polls that had data to move, and how each ended: at the per-poll word budget with data
   left, at an empty FIFO, or at the request's end. CMD53 reads and their blocks give the chip's aggregation.
 - **Waits:** each time the owner blocks, the radio's interrupt handler stamps the first interrupt. The owner's wait
