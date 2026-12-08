@@ -530,10 +530,9 @@ the owner is asked before it runs.
 **What the card holds.** The first stage `15bffc5a…` at 16..497 (gate and
 boot0, read back in stage 1) and slot A's header (`a6e2ca91`) at 8192 with
 the hello-compute image `0dffa6a2` of the 2026-11-14 boot-once run. At 32800
-the card holds the TOC1 of the earlier stopping build (`9b7c1475…`); one
-mode-10 write replaces it before the run with the TOC1 `94a0c9ff…` (96
-sectors), which holds the resetting stopping build described here
-(`A733_STAGE2_STOP_ARMED`, 32,392 bytes, monitor `7b0b9624…`).
+the card holds the TOC1 `94a0c9ff…` (96 sectors) with the resetting stopping
+build described here (`A733_STAGE2_STOP_ARMED`, 32,392 bytes, monitor
+`7b0b9624…`).
 
 **The stopping build returns three ways.** After a boot-once boot it loads
 slot A, restarting WDT0 after each read, marks step `0x0e`, publishes
@@ -631,13 +630,13 @@ replugs it.
 
 **Prerequisites.**
 
-- The TOC1 write of `94a0c9ff…` to 32800 through mode 10 of the
-  storage-write test image `510b8b43…`, layout direction, with the backup
-  `70fe2e36…`. The write's approval record keys on the same ranges, backup and
-  card as the stage 1 TOC1 write, so it replaces that record. A draft is at
-  `~/.cache/sunstoneos/build/card-boot-2-1208/s2/drafts/`; the host
-  pre-flight admits the write against it. Prediction and budget as for the
-  stage 1 TOC1 write.
+- The TOC1 write of `94a0c9ff…` to 32800, done on 2026-12-08
+  (`1796757210072268260-fdd2559a`): mode 10 of the storage-write test image
+  `510b8b43…`, layout direction, backup `70fe2e36…`, under the coordinator's
+  record. Status 0, 49,664 bytes in three pieces, no mismatch or recovery,
+  read-back `94a0c9ff…`, and a clean return through `RETURN_ROM` in 19.6 s.
+  A read-only capture afterwards (`1796757255298764932-b8b952fe`) read sector
+  0 unchanged and all 96 sectors as `94a0c9ff…`.
 - The owner's consent, because the hang branch above needs a replug.
 
 **Runner support.** `tools/board.py --boot-once-measure stage2` starts the
