@@ -154,8 +154,7 @@ DEFAULTS = {
     # The main task runs on any Cortex-A55 core, as every task the application creates without an affinity does.
     # priority 2: below the interrupt-driven OS service tasks (3 to 5), level with the storage tasks, above 1.
     # stack_bytes: configMINIMAL_STACK_SIZE, 512 eight-byte words.
-    # clock_grants: the returning lifetime requires a CPU clock grant (os_session_valid, apps/os/admission.c).
-    'cpu': {'clock_grants': True, 'cluster': 'a55-any', 'workers': 0, 'priority': 2, 'stack_bytes': 4096},
+    'cpu': {'cluster': 'a55-any', 'workers': 0, 'priority': 2, 'stack_bytes': 4096},
     'regions': [],
     # run_us 0: the session lifetime bounds the run. return_reserve_us: OS_CPU_RETURN_RESERVE_US (apps/os/cpu-return.h).
     # progress_window_us: the window of every OS service in the supervision table (c_tables).
@@ -195,11 +194,11 @@ def load(path, supervised=False):
     cpu = raw['cpu']
     # The heap grows from the memory ledger at run time (runtime/newlib.c), so a manifest no longer sizes it.
     require('heap_bytes' not in cpu, name + ': cpu.heap_bytes is gone: the heap grows from the memory ledger')
-    cpu_keys = {'cluster', 'workers', 'priority', 'stack_bytes', 'clock_grants', 'perf'}
-    require(set(cpu) <= cpu_keys, name + ': unknown cpu keys %s' % sorted(set(cpu) - cpu_keys))
+    # The session grants the CPU clock and the performance-mode service (tools/session.py --clock-grant and --perf).
     for key in ('clock_grants', 'perf'):
-        require(isinstance(cpu.get(key, False), bool), name + ': cpu.%s is true or false' % key)
-    require(not cpu.get('perf', False) or cpu.get('clock_grants', False), name + ': cpu.perf needs cpu.clock_grants')
+        require(key not in cpu, name + ': cpu.%s is gone: tools/session.py --clock-grant and --perf grant the CPU clock' % key)
+    cpu_keys = {'cluster', 'workers', 'priority', 'stack_bytes'}
+    require(set(cpu) <= cpu_keys, name + ': unknown cpu keys %s' % sorted(set(cpu) - cpu_keys))
     require(cpu.get('cluster', 'a55') in CLUSTER, name + ': cluster is a55, a76 or a55-any')
     # An a55-any main task has no fixed core, so no worker order starts from it and no NPU queue or GPU interrupt
     # route can name its core (apps/os/application.c).
@@ -207,7 +206,8 @@ def load(path, supervised=False):
             name + ': an a55-any main task takes no workers, NPU queue or GPU')
     m = {'name': name, 'devices_required': required, 'devices_optional': optional,
          'cluster': CLUSTER[cpu.get('cluster', 'a55')],
-         'clock_use': (1 if cpu.get('clock_grants', False) else 0) | (2 if cpu.get('perf', False) else 0),
+         # clock_use: written zero until stage 7 removes the field; the session carries the CPU clock grant.
+         'clock_use': 0,
          # An A55 application's workers stay off the A76 cores: its main task and five workers fill cores 0 to 5
          # (apps/os/grants.c, os_worker_cores). An A76 application may use every core.
          'workers': integer(cpu.get('workers', 0), name + ' workers', 0, 7 if cpu.get('cluster', 'a55') == 'a76' else 5),

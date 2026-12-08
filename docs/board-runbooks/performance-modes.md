@@ -33,8 +33,7 @@ between them.
 ## Images and records
 
 - **Image A** (this lifetime): the one OS image with the NPU service and an
-  application whose manifest declares `cpu.clock_grants` and `cpu.perf`, and
-  whose NPU declaration names two jobs.
+  application whose NPU declaration names two jobs.
 - **Session.** `tools/session.py build ... --clock-grant --perf high` writes
   the CPU grant: both clusters, 1794 MHz for CPU-L and 2002 MHz for CPU-B,
   with `perf` 1 (high). The record carries no approval. The board queue

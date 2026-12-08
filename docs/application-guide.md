@@ -185,7 +185,7 @@ The smallest manifest, [hello-compute's](../checks/qemu-os/hello-manifest.json),
 {
   "name": "hello-compute",
   "devices": {"required": [], "optional": []},
-  "cpu": {"clock_grants": true, "cluster": "a55", "workers": 0, "priority": 2, "stack_bytes": 4096},
+  "cpu": {"cluster": "a55", "workers": 0, "priority": 2, "stack_bytes": 4096},
   "regions": [
     {"name": "input", "kind": "input", "access": ["read"], "bytes": 1048576}
   ],
@@ -223,15 +223,13 @@ The smallest manifest, [hello-compute's](../checks/qemu-os/hello-manifest.json),
   grows from the memory ledger beyond it while the application runs
   ([application memory layout](designs/application-memory-layout.md)), so
   `malloc` and `new` fail only when the memory is used up.
-- **`cpu.clock_grants`, `cpu.perf`** (isolation). Default false. They are the
-  upper bound of the CPU clock grant: a session may carry operating-point
-  changes only if `clock_grants` is true, and the performance-mode service only
-  if `perf` is also true (`os_session_decode_why` in
-  [apps/os/session.c](../apps/os/session.c)). A returning session must carry a
-  CPU clock grant (`os_session_valid` in [apps/os/admission.c](../apps/os/admission.c)),
-  so an application run by the board runner declares `clock_grants` and its
-  session is built with `--clock-grant`. Without the grant, admission refuses
-  the session and stops the board with code `0x169`.
+- **CPU clock grant.** The session, not the manifest, carries it:
+  `tools/session.py build --clock-grant` grants operating-point changes, and
+  `--perf high|low` adds the performance-mode service. A returning session must
+  carry the grant (`os_session_valid` in
+  [apps/os/admission.c](../apps/os/admission.c)); without it, admission refuses
+  the session and stops the board with code `0x169`. A manifest that names
+  `cpu.clock_grants` or `cpu.perf` is refused.
 
 ### Regions
 

@@ -86,8 +86,7 @@ def main():
         directory.mkdir(exist_ok=True)
         # The NPU declaration is the image's own (ss_application_npu); the builder takes it from there.
         inputs = placeholders(host, image, directory)
-        declares_grant = bool(host.image_manifest(image)['manifest']['clock_use'] & 1)
-        record = session.build(image, directory, inputs=inputs, clock_grant=declares_grant)
+        record = session.build(image, directory, inputs=inputs, clock_grant=True)
         raw = (directory / 'template/session.bin').read_bytes()
         assert record['profile'] == ('control' if name == 'gpu' else name), record['profile']
         assert record['devices'] == expected_devices[name], (name, record['devices'])

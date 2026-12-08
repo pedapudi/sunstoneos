@@ -4,8 +4,7 @@
     "required": [],
     "optional": []
   },
-  "cpu": {"clock_grants": true, 
-    "cluster": "a76",
+  "cpu": {"cluster": "a76",
     "workers": 1,
     "priority": 2,
     "stack_bytes": 16384

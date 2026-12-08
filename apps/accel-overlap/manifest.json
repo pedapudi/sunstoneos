@@ -1,7 +1,7 @@
 {
   "name": "accel-overlap",
   "devices": {"required": ["gpu"], "optional": []},
-  "cpu": {"cluster": "a76", "workers": 7, "priority": 3, "stack_bytes": 16384, "clock_grants": true},
+  "cpu": {"cluster": "a76", "workers": 7, "priority": 3, "stack_bytes": 16384},
   "regions": [
     {"name": "models", "kind": "input", "access": ["read"], "bytes": 4096},
     {"name": "vectors", "kind": "input", "access": ["read"], "bytes": 4096}

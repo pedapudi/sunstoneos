@@ -31,10 +31,10 @@ REMOVED = {
                                  '(os_lifetime(), BOARD_RESIDENT())',
     'SUNSTONE_BOARD_RESIDENT': 'the resident lifetime comes from the contract magic (BOARD_RESIDENT(), os_lifetime())',
     'SUNSTONE_A733_OS_CPU_CLOCK': 'every OS image links the CPU clock owner; the session grants it '
-                                  '(os_granted(OS_GRANT_CPU_CLOCK), manifest cpu.clock_grants)',
+                                  '(os_granted(OS_GRANT_CPU_CLOCK), tools/session.py --clock-grant)',
     'A733_A76_ADMITTED': 'every OS image links the A76 placement; the manifest cpu.cluster and the session grant select it',
-    'SUNSTONE_A733_OS_PERF': 'every OS image links the performance-mode service; the manifest perf declaration grants it',
-    'SUNSTONE_A733_OS_PERF_BOOT': 'the boot mode comes from the manifest perf declaration (tools/session.py --perf)',
+    'SUNSTONE_A733_OS_PERF': 'every OS image links the performance-mode service; tools/session.py --perf grants it',
+    'SUNSTONE_A733_OS_PERF_BOOT': 'the boot mode comes from the session (tools/session.py --perf)',
     'SUNSTONE_A733_OS_AUDIO': 'every OS image links I2S capture; the session grants it (SS_DEVICE_AUDIO_I2S)',
     'SUNSTONE_A733_OS_RADIO': 'every OS image links the Wi-Fi station; the session grants it (SS_DEVICE_RADIO)',
     'SUNSTONE_A733_OS_HEADSET': 'an image links the headset library when its application declares audio-headset; '

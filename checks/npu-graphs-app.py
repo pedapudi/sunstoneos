@@ -12,8 +12,7 @@ The application is built with the vectors, the manifest header and the model lis
   Its receipt must equal the board expectation (apps/npu-graphs/host.py queue_expectation for k = 1 to 128, 1,000 jobs, and
   the link), with no refusal for k up to 64 and refusals for k = 128;
 - the one-run-each image: graph-add and graph-relu with apps/npu-graphs/manifest.json. Both graphs must match.
-graph-add under 31 names is refused as a queue image: its linked pair cannot reproduce the reference. Both manifests declare
-cpu.clock_grants, without which the CPU-return admission refuses the session. Negative and mutation cases: a queue list
+graph-add under 31 names is refused as a queue image: its linked pair cannot reproduce the reference. Negative and mutation cases: a queue list
 shorter than the 31 declared slots has the open refused (fault 0xb001); a main.c that opens the ring without registering
 faults the same way, and one that guards on the graphs the OS image links (none) faults at 0xa100.
 """
@@ -107,11 +106,6 @@ def matches(raw, spec):
              if not (w == s if isinstance(s, int) else s['min'] <= w <= s['max'])]
     return wrong
 
-
-# The application runs in the returning lifetime, whose admission refuses a session without the CPU clock grant
-# (apps/os/admission.c); a session carries the grant only for a manifest that declares cpu.clock_grants.
-for manifest in ('manifest.json', 'manifest-queue.json'):
-    assert json.loads((APP / manifest).read_text())['cpu'].get('clock_grants') is True, manifest + ': no cpu.clock_grants'
 
 # The queue image: graph-relu under 31 names, the database and artifacts as the board image is built from them.
 aliases = a.output / 'aliases'

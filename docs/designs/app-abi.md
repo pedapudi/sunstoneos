@@ -70,7 +70,7 @@ authority for a linked image.
 | `progress_window_us` | Longest permitted gap between `ss_progress` calls of the main task; calls from other tasks do not count. A supervised harness session ends within 60 s (board admission refuses a longer one), so `emit --supervised` bounds the window by 60 s. Every OS image links both lifetimes and the contract selects one at run time, so without the flag the generator bounds the window only by the 64-bit supervision table field; a resident image has no session deadline. |
 | `output_limit` | Maximum bytes of the `ss_finish` result. `tools/session.py` writes it into the session's run fact as the result capacity, from which admission sizes the result record in the ledger. |
 | `host_op_first`, `host_op_count` | The application's host-channel operation numbers, inside `0x00`-`0x7f` and outside `0x05`-`0x08`. The OS owns `0x05`-`0x08` and `0x80`-`0xff`. |
-| JSON only | `cpu.clock_grants` and `cpu.perf` set `clock_use`. `large_regions`, `usb`, `npu`, `gpu`, `i2c`, `serial` and `rtc` produce generated tables and no field of the head. [The application guide](../application-guide.md#the-manifest-states-the-applications-needs-at-build-time) describes each. |
+| JSON only | `clock_use` is written zero; the session carries the CPU clock grant. `large_regions`, `usb`, `npu`, `gpu`, `i2c`, `serial` and `rtc` produce generated tables and no field of the head. [The application guide](../application-guide.md#the-manifest-states-the-applications-needs-at-build-time) describes each. |
 
 The session carries its lifetime; by default the session tool derives it from
 `run_deadline_us` and `return_reserve_us`

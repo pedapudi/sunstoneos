@@ -124,7 +124,7 @@ default = json.loads((generated['abi_default'] / 'manifest.json').read_text())[0
 assert (default['name'], default['devices_required'], default['devices_optional'], default['regions']) == ('abi-default', 0, 0, [])
 assert (default['cluster'], default['workers'], default['priority'], default['stack_bytes'], default['heap_bytes']) == (2, 0, 2, 4096, 0)
 assert (default['run_deadline_us'], default['return_reserve_us'], default['progress_window_us']) == (0, 5000000, 1000000)
-assert (default['output_limit'], default['clock_use'], default['host_op_count']) == (tool.FAILURE_RECORD_BYTES, 1, 0) == (48, 1, 0)
+assert (default['output_limit'], default['clock_use'], default['host_op_count']) == (tool.FAILURE_RECORD_BYTES, 0, 0) == (48, 0, 0)
 tables = (generated['abi_default'] / 'sunstone-tables.c').read_text()
 assert '{"abi-default",UINT64_C(1000000)}' in tables and '{95,2,0xd8,os_gpu_queue_irq}' in tables
 
