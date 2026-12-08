@@ -29,7 +29,7 @@ import board_images as images
 
 
 NPU_MAGIC = 0x415337334f4e5031
-FLAGS, GRAPH_REGION, DECLARATION = 52, 60, 240     # offsets in struct os_npu_session (apps/os/npu-session.h)
+FLAGS, SEQUENCES, GRAPH_REGION, DECLARATION = 52, 56, 60, 240     # offsets in struct os_npu_session (apps/os/npu-session.h)
 
 
 def symbol_bytes(image, name):
@@ -52,10 +52,12 @@ def npu_template(image, scratch):
     at = raw.find(struct.pack('<Q', NPU_MAGIC))
     if at < 0:
         raise SystemExit('the NPU session template has no NPU extent')
-    declared = struct.unpack('<8I', symbol_bytes(image, images.NPU_DECLARED))
+    raw_declared = symbol_bytes(image, images.NPU_DECLARED)
+    declared = struct.unpack('<%dI' % (len(raw_declared) // 4), raw_declared)
     struct.pack_into('<6I', raw, at + DECLARATION, *declared[:6])
     struct.pack_into('<I', raw, at + GRAPH_REGION, declared[6])
     struct.pack_into('<I', raw, at + FLAGS, declared[7])
+    struct.pack_into('<I', raw, at + SEQUENCES, declared[8] if len(declared) > 8 else 0)
     directory = Path(scratch) / 'template'
     directory.mkdir()
     (directory / 'session.bin').write_bytes(bytes(raw))

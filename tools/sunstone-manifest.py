@@ -238,7 +238,8 @@ def load(path, supervised=False):
     # the session record carries it (npu_word, apps/os/host.py), and the operating system admits it against capacity.
     if 'npu' in raw:
         n = raw['npu']
-        require(set(n) <= {'slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes', 'graph_region', 'observe'},
+        require(set(n) <= {'slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes', 'graph_region', 'observe',
+                           'sequences'},
                 name + ': unknown npu keys')
         require({'slots', 'in_flight', 'graphs'} <= set(n), name + ': npu declares slots, in_flight and graphs')
 
@@ -247,7 +248,12 @@ def load(path, supervised=False):
         m['npu'] = {'slots': count(n['slots'], 'slots', 1), 'in_flight': count(n['in_flight'], 'in_flight', 1),
                     'graphs': count(n['graphs'], 'graphs', 1), 'links': count(n.get('links', 0), 'links', 0),
                     'graph_bytes': count(n.get('graph_bytes', 0), 'graph_bytes', 0),
-                    'tensor_bytes': count(n.get('tensor_bytes', 0), 'tensor_bytes', 0), 'graph_region': 0}
+                    'tensor_bytes': count(n.get('tensor_bytes', 0), 'tensor_bytes', 0), 'graph_region': 0,
+                    'sequences': count(n.get('sequences', 0), 'sequences', 0)}
+        # sequences: the joined command sequences the application registers on its ring (ss_npu_queue_register_sequence); each
+        # reserves one command allocation of one hardware fetch. Only the ring (more than one job in flight) runs them.
+        require(not m['npu']['sequences'] or m['npu']['in_flight'] > 1,
+                name + ': npu sequences run on the ring, which needs in_flight above 1')
         # observe: the application samples its running jobs (ss_npu_observe), a diagnostic that the image build and the
         # admission refuse outside the returning lifetime. It becomes the session's OS_NPU_OBSERVE flag.
         require(n.get('observe', False) in (True, False), name + ': npu observe is true or false')
@@ -685,6 +691,8 @@ def c_header(m):
     if m.get('npu'):
         # The jobs the application keeps in flight: the depth of the ring it opens and of its own fence tables.
         lines.append('#define %s_NPU_IN_FLIGHT %du' % (c.upper(), m['npu']['in_flight']))
+        # The joined sequences it may register (ss_npu_queue_register_sequence).
+        lines.append('#define %s_NPU_SEQUENCES %du' % (c.upper(), m['npu']['sequences']))
     lines += ['#ifdef __cplusplus', '}', '#endif', '#endif', '']
     return '\n'.join(lines)
 
@@ -836,8 +844,9 @@ def c_tables(m):
         # The application's NPU declaration, linked for the host tools that build its session: a session grants the NPU
         # only to an application that declares it (tools/session.py, tools/board_images.py).
         n = m['npu']
-        lines += ['__attribute__((used,retain)) const uint32_t ss_application_npu[8]={%du,%du,%du,%du,%du,%du,%du,%du};' % tuple(
-            n[k] for k in ('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes', 'graph_region', 'flags')), '']
+        lines += ['__attribute__((used,retain)) const uint32_t ss_application_npu[9]={%du,%du,%du,%du,%du,%du,%du,%du,%du};' % tuple(
+            n[k] for k in ('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes', 'graph_region', 'flags',
+                           'sequences')), '']
     # Placement is an OS setting; the GPU route uses the same admitted pair.
     if noapp:
         lines=[line for line in lines if not any(key in line for key in ('os_core-app.h','os_core_init','app_stack','app_task','{\"os-core\",os_application'))]

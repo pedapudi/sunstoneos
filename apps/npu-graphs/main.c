@@ -41,6 +41,15 @@ void npu_graphs_init(void) {}
 #define QUEUE_KMAX (2 * QUEUE_DEPTH)
 #endif
 #define QUEUE_TIMEOUT_US 1000000u
+#ifdef NPU_GRAPHS_JOINED
+#ifdef NPU_GRAPHS_QUEUE_NO_LINK
+#error "the joined sequence is the linked pair: it needs the link"
+#endif
+/* The joined jobs, and the control pairs, of the timing comparison. */
+#ifndef JOINED_ROUNDS
+#define JOINED_ROUNDS 64u
+#endif
+#endif
 static void queue_fault(unsigned stage, uint32_t value) { ss_fail_value((0xb0u << 8) | stage, value); }
 /* Graph i of the model list: the OS image links none, so every graph is one the application carries and registers. */
 static unsigned graphs_listed(void) { return npu_graph_count + npu_graph_runtime_count; }
@@ -108,6 +117,21 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
     }
     ss_npu_handle h;
     if (!ss_npu_queue_register(q, 0, &h)) queue_fault(2, 0);
+#ifdef NPU_GRAPHS_JOINED
+    /* The linked pair as one joined sequence: handle 1's stream, its flush and stall, then handle 2's, with one completion.
+     * The direct queue registers commands only before its first job, so the sequence is registered before the sweep. */
+    ss_npu_handle joined, joined_parts[2] = {h, 0};
+    if (!ss_npu_queue_register(q, 1, &joined_parts[1])) queue_fault(21, 0);
+    {
+        int r;
+        const uint64_t t = ss_counter_ticks();
+        while ((r = ss_npu_queue_register_sequence(q, joined_parts, 2, &joined)) == 0) {
+            if (ss_live() < 0 || (ss_counter_ticks() - t) / 24 > 2000000) queue_fault(22, 0);
+            ss_progress(); vTaskDelay(1);
+        }
+        if (r != 1) queue_fault(23, (uint32_t)r);
+    }
+#endif
     write_inputs(q, h, v);
     size_t offset = 0;
     static struct ss_npu_fence fences[QUEUE_DEPTH];
@@ -248,6 +272,63 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
         receipt.differing_bytes[records] = bad;
         if (r->status == NPU_GRAPH_MATCH) ++receipt.completed;
         ++records;
+#ifdef NPU_GRAPHS_JOINED
+        /* The joined sequence. Handle 2's input (handle 1's output) and handle 2's output are zeroed first, so handle 2's
+         * output equals the reference only if the one job ran handle 1, then, after its flush and stall, handle 2. Record i
+         * holds 2 parts (input_bytes), JOINED_ROUNDS jobs (output_bytes), the ticks of the first joined job (ticks) and of
+         * JOINED_ROUNDS joined jobs (first_difference) and of as many control pairs (observed), each waited for before the
+         * next, and the wrong bytes of handle 1's output (expected) and of handle 2's (differing_bytes). */
+        struct npu_graph_record *j = &receipt.graph[records];
+        j->index = records; j->input_bytes = 2; j->output_bytes = JOINED_ROUNDS; j->status = NPU_GRAPH_NOT_RUN;
+        struct ss_npu_tensor middle, last;
+        if (!ss_npu_queue_tensor(q, h2, SS_NPU_INPUT, 0, &middle) || !ss_npu_queue_tensor(q, h2, SS_NPU_OUTPUT, 0, &last))
+            queue_fault(24, 0);
+        memset(middle.data, 0, middle.bytes); memset(last.data, 0, last.bytes);
+        if (!ss_npu_queue_dirty(q, h2, SS_NPU_INPUT, 0, 0, middle.bytes) || !ss_npu_queue_dirty(q, h2, SS_NPU_OUTPUT, 0, 0, last.bytes))
+            queue_fault(25, 0);
+        uint64_t pair_ticks = 0, joined_ticks = 0;
+        for (unsigned round = 0; round <= 2 * JOINED_ROUNDS; ++round) {
+            /* Round 0: the discriminating joined job. Then JOINED_ROUNDS control pairs and JOINED_ROUNDS joined jobs. */
+            const int pair = round >= 1 && round <= JOINED_ROUNDS;
+            struct ss_npu_fence fa, fb = {0};
+            const uint64_t t1 = ss_counter_ticks();
+            while ((s1 = ss_npu_queue_submit(q, pair ? h : joined, (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &fa)) == 0) ss_progress();
+            if (s1 < 0) queue_fault(26, round);
+            if (pair) {
+                while ((s1 = ss_npu_queue_submit(q, h2, fa, QUEUE_TIMEOUT_US, &fb)) == 0) ss_progress();
+                if (s1 < 0) queue_fault(26, round);
+            }
+            const struct ss_npu_fence end = pair ? fb : fa;
+            spins = 0;
+            while ((done = ss_npu_queue_status(q, end)) != 1) {
+                if (done < 0) queue_fault(27, round);
+                if ((++spins & 0x3ff) == 0) { ss_progress(); if (ss_live() < 0) queue_fault(16, round); }
+            }
+            const uint64_t took = ss_counter_ticks() - t1;
+            if (round == 0) j->ticks = took; else if (pair) pair_ticks += took; else joined_ticks += took;
+            if (ss_npu_queue_release(q, fa) != 1 || (pair && ss_npu_queue_release(q, fb) != 1)) queue_fault(28, round);
+            if (round == 0) {
+                waited = ss_counter_ticks();
+                while ((got = ss_npu_queue_acquire_handle(q, h2)) != 1) {
+                    if (got < 0 || (ss_counter_ticks() - waited) / 24 > 2000000) queue_fault(29, (uint32_t)got);
+                    ss_progress(); vTaskDelay(1);
+                }
+                unsigned wrong_first = 0, wrong_second = 0;
+                struct ss_npu_tensor t;
+                if (!ss_npu_queue_tensor(q, h, SS_NPU_OUTPUT, 0, &t) || !ss_npu_queue_tensor(q, h2, SS_NPU_OUTPUT, 0, &last) ||
+                    t.bytes != v->reference_bytes || last.bytes != v->reference_bytes) queue_fault(30, 0);
+                for (size_t b = 0; b < t.bytes; ++b) {
+                    wrong_first += ((const uint8_t *)t.data)[b] != v->reference[b];
+                    wrong_second += ((const uint8_t *)last.data)[b] != v->reference[b];
+                }
+                j->expected = wrong_first; receipt.differing_bytes[records] = wrong_second;
+                j->status = wrong_first == 0 && wrong_second == 0 ? NPU_GRAPH_MATCH : NPU_GRAPH_MISMATCH;
+            }
+        }
+        j->first_difference = joined_ticks; j->observed = pair_ticks;
+        if (j->status == NPU_GRAPH_MATCH) ++receipt.completed;
+        ++records;
+#endif
     }
 #endif
     /* The output after the last job equals the reference. */

@@ -17,6 +17,6 @@ const char *npu_declaration_name(enum npu_declaration_result r)
 {
     static const char *const names[] = {"ok", "declaration missing", "slots", "queue depth", "graphs", "image slots",
                                         "image graphs", "image links", "image tables", "model",
-                                        "device address space", "memory"};
+                                        "device address space", "memory", "sequences"};
     return (unsigned)r < sizeof(names) / sizeof(*names) ? names[r] : "unknown";
 }

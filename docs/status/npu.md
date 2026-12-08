@@ -19,6 +19,7 @@ The NPU path is implemented: native model decoding, mappings, shared-provider st
 | Loader admission and page-table containment | qualified on the board | MMU fault recovery about 32 ms | [loader admission](../designs/npu-loader-admission.md), `npu-status-admission-qualified` |
 | Graph kinds NN, SP, ACT, transpose, shader | qualified on the board | byte-equal to the simulator | `npu-status-board-scope` |
 | EL0 queue, 31 slots, depth 64, backpressure (the depth is the declared `in_flight` since the one-image NPU series) | qualified on the board | relu 5.45 µs per job, 183,400 jobs/s; add 10.4 µs | [resources](../designs/npu-resources.md), `npu-status-runs-and-queue` |
+| Joined command sequences on the EL0 ring (`npu.sequences`) | qualified on the board | two linked relu graphs as one job: 10.41 µs against 12.17 µs as two dependent jobs, outputs equal to the reference | [resources](../designs/npu-resources.md#joined-command-sequences), `1796748664211591031-22b42392` |
 | Run-time graph registration and links | qualified on the board | 31 graphs registered by the application in 12.5 ms, none linked into the OS | `npu-status-runs-and-queue`, `1793935520100554658-94afd2bd` |
 | Externally supplied models | qualified on the board | 18 graphs, 22.75 ms per pass | `npu-resources-external-models` |
 | Long attention layers (184 to 276 frames in 92-row blocks) | qualified on the board | 4.83 ms and 8.00 ms per job | `npu-status-long-attention-layers` |
@@ -55,7 +56,7 @@ The remaining NPU levers first, each with its saving and risk, then the qualific
 6. Call the idle power owner from the OS NPU service (`npu_runtime_queue_power_start` is not called by the operating system image), then repeat the idle benchmark there. Qualify shared SRAM access while the clocks are gated and recovery from a fault while suspended.
 7. Measure energy and the break-even idle time. The PMIC provider exposes no DCDC2 current or power readback, so idle savings need an external meter.
 8. Qualify the combined image repeatedly and across both models: the active-cancellation image, and a 20-cycle start, inference, CLOSE and local-stop image. Qualify repeated start and stop.
-9. Qualify the EL0 queue with the public-ring predicate in the power owner, and the saved generic sequence registration and returning diagnostic (`npu-el0-next-1101`). Repeat the add queue image with the clock record, so its figure is measured and not only granted.
+9. Qualify the EL0 queue with the public-ring predicate in the power owner (it depends on item 6), and the saved returning diagnostic (`npu-el0-next-1101`). Repeat the add queue image with the clock record, so its figure is measured and not only granted.
 10. Run larger command windows with the smaller doorbell word. A reservation that includes run-time graphs uses 512 KiB per command allocation; the manifest could declare a command size to shrink it.
 11. Qualify missing-interrupt expiry and no-work idle rates for the [precise service waits](../designs/npu-owner-events.md), and the direct queue's separate deadline path.
 12. Run the `restart-*` cases of no host check on a restart image; the other cases pass.
@@ -68,7 +69,7 @@ The remaining NPU levers first, each with its saving and risk, then the qualific
 Board results are records in `docs/evidence/npu.jsonl`; the `npu-status-*` records hold the results that earlier status prose described. Earlier prose evidence is in [the historical log](../history/status-npu-20261101.md).
 
 <!-- evidence-table:begin -->
-104 records in `docs/evidence/npu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+106 records in `docs/evidence/npu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -176,4 +177,6 @@ Board results are records in `docs/evidence/npu.jsonl`; the `npu-status-*` recor
 | `1794512615335201916-41b66297` | 2026-11-12 | 3-3 | `4c6c1a6027f3` | returned | passed | run_total 130.341 s, frames 512 frames, compute_time 271491 µs, load_time 93912 µs, layers_time 250211 µs, subsampling_tiles_time 24906 µs, subsampling_jobs 21470 µs, npu_job_wait 158103 µs, cpu_copy_and_convert 74023 µs, jobs 772 jobs, saturated_codes 0 codes, counted_codes 1.76864e+07 codes, launch_stage 115.299 s |
 | `1794522682691274524-5eac6fe7` | 2026-11-12 | 3-3 | `18f88be9346d` | returned | passed | run_total 132.223 s, frames 512 frames, compute_time 255330 µs, load_time 93928 µs, layers_time 234065 µs, subsampling_tiles_time 23923 µs, subsampling_jobs 21502 µs, npu_job_wait 142757 µs, cpu_copy_and_convert 73210 µs, position_tables_time 49596 µs, jobs 772 jobs, saturated_codes 0 codes, launch_stage 116.974 s |
 | `1794590078179771720-1d80956f` | 2026-11-13 | 3-3 | `7fc2ed6397fc` | returned | passed | run_total 132.03 s, frames 512 frames, compute_time 251269 µs, front_end_time 6333 µs, front_end_frames 4871 µs, front_end_prep 621 µs, head_time 9730 µs, head_in_hook 9732 µs, layers_time 242275 µs, npu_job_wait 142497 µs, end_wait 19482 µs, cpu_copy_and_convert 73462 µs, jobs 772 jobs, saturated_codes 0 codes, arena_peak 5.75331e+06 bytes |
+| `1796748626479685366-9c20a2eb` | 2026-12-08 | 3-3 | `11ca4509cd1d` | returned | passed | run_total 19.996 s, us_per_job_k2_to_128 5.47 us, refusals_k_le_64 0, refusals_k128 32979, linked_pair 13.1 us, cpu_l_mhz 1794 MHz |
+| `1796748664211591031-22b42392` | 2026-12-08 | 3-3 | `77a8faa0f7b5` | returned | passed | run_total 18.71 s, joined_job 10.41 us, dependent_pair 12.17 us, first_joined_job 12.8 us, wrong_bytes 0, refusals_k128 32905, cpu_l_mhz 1794 MHz |
 <!-- evidence-table:end -->

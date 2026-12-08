@@ -56,16 +56,9 @@ static int owner(struct npu_runtime_queue *q)
 static int validate(void *cookie, const struct a733_npu_command *c)
 {
     struct npu_runtime_queue *q = cookie;
-    struct npu_runtime *rt = q->runtime;
-    /* Slow registration checks the exact pinned command reservation, its
-     * address-bearing bytes and its complete mapped fetch tail once. */
-    for (unsigned i = 0; i < rt->slots; ++i) {
-        const struct a733_npu_command *own = &rt->commands[i + 1];
-        if (c->device == own->device && c->readable_bytes == own->readable_bytes && c->token == own->token)
-            return atomic_load_explicit(&rt->slot[i].state, memory_order_acquire) == NPU_RUNTIME_READY &&
-                npu_runtime_stream_intact(rt, &rt->slot[i]);
-    }
-    return 0;
+    /* Slow registration checks the exact pinned command reservation (a slot's or a joined sequence's), its address-bearing
+     * bytes and its complete mapped fetch tail once. */
+    return npu_runtime_command_admitted(q->runtime, c);
 }
 static int window(struct npu_runtime_queue *q)
 {

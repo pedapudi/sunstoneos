@@ -25,11 +25,13 @@
 /* Applications may provide one constant edge table in their image. */
 __attribute__((weak)) const struct ss_npu_queue_edges ss_npu_queue_edges={0};
 /* The adapter's tables come from the runtime's reservation in the NPU pool (os_npu_queue_tables), sized by the declaration:
- * the image's constant edges and those the application may add, the private copy of the requested edges and the hardware
- * command record of each handle. */
+ * the image's constant edges and those the application may add, the private copy of the requested edges, the hardware
+ * command record of each handle (the slots', then the joined sequences') and the private copy of a sequence's parts. */
 static struct ss_npu_queue_edge *edges,*requested_copy;
 static size_t edge_capacity,copy_capacity;
 static struct npu_queue_command *commands;
+static unsigned *sequence_slots;
+static unsigned sequences_built;   /* the joined sequences registered with the direct queue; handle slots + k + 1 is sequence k */
 _Static_assert(sizeof(struct npu_queue_command)<=64,"the runtime reserves 64 bytes for each handle's command record");
 static size_t edge_count;
 static unsigned edges_ready;
@@ -62,12 +64,14 @@ int os_npu_queue_tables(struct npu_runtime *rt)
     if(!rt||!rt->queue_tables||!rt->queue_meta||edges_ready)return 0;
     const size_t edge_bytes=((rt->queue_image_links+rt->queue_links)*sizeof(*edges)+63u)&~(size_t)63;
     const size_t copy_bytes=(rt->queue_links*sizeof(*requested_copy)+63u)&~(size_t)63;
-    if(ss_npu_queue_meta_bytes(rt->slots,rt->queue_image_links,rt->queue_links)>rt->queue_meta_bytes||
-       ss_npu_queue_tables_bytes(rt->slots,rt->queue_tensors,rt->queue_links,rt->queue_depth)>rt->queue_bytes||
-       !ss_npu_queue_service_tables(&ring,rt->slots,rt->queue_tensors,rt->queue_links,rt->queue_depth,rt->queue_tables,
+    const unsigned handles=rt->slots+rt->sequences;
+    if(ss_npu_queue_meta_bytes(handles,rt->queue_image_links,rt->queue_links)>rt->queue_meta_bytes||
+       ss_npu_queue_tables_bytes(handles,rt->queue_tensors,rt->queue_links,rt->queue_depth)>rt->queue_bytes||
+       !ss_npu_queue_service_tables(&ring,handles,rt->queue_tensors,rt->queue_links,rt->queue_depth,rt->queue_tables,
                                     rt->queue_bytes))return 0;
     uint8_t *at=rt->queue_meta;
     edges=(void *)at;at+=edge_bytes;requested_copy=(void *)at;at+=copy_bytes;commands=(void *)at;
+    at+=(size_t)handles*64u;sequence_slots=(void *)at;
     edge_capacity=rt->queue_image_links+rt->queue_links;copy_capacity=rt->queue_links;
     edges_ready=1;return 1;
 }
@@ -244,11 +248,32 @@ static int close_queue(void *unused)
     if(os_npu_close()!=1)return -1;
     closed=1;return 1;
 }
+/* Join resident handles into the next sequence (ss_npu_queue_register_sequence), in the owner task before the direct queue's
+ * first job: the direct queue registers commands only before it has run one. The parts are read once from the ring's tables
+ * into EL1 memory; the runtime checks that they are distinct loaded slots with intact streams and builds the sequence into its
+ * own reserved command allocation, which the direct queue then checks and registers like a slot's. */
+static int register_sequence(void *unused,const ss_npu_handle *parts,size_t count)
+{
+    (void)unused;
+    struct npu_runtime *rt=direct.runtime;
+    if(!opened||closed||os_npu_stopping()||!rt||sequences_built>=rt->sequences||!count||count>rt->slots||
+       direct.queue.submitted)return 0;
+    for(size_t i=0;i<count;++i){
+        const ss_npu_handle h=parts[i];
+        if(!h||h>rt->slots)return 0;
+        sequence_slots[i]=h-1;
+    }
+    const int built=npu_runtime_sequence_build(rt,sequences_built,sequence_slots,count);
+    if(built!=1)return built;
+    if(npu_queue_register(&direct.queue,&commands[rt->slots+sequences_built],&rt->commands[rt->slots+1+sequences_built])!=1)
+        return -1;
+    ++sequences_built;return 1;
+}
 static int start(void *unused,unsigned handle,uint64_t sequence,uint64_t after,uint64_t timeout)
 {
     (void)unused;(void)sequence;
     const struct os_session *s=os_session();
-    if(!opened||closed||os_npu_stopping()||!s||handle>ring.handles||!handle||handle>direct.runtime->slots)return -1;
+    if(!opened||closed||os_npu_stopping()||!s||handle>ring.handles||!handle||handle>direct.runtime->slots+sequences_built)return -1;
     struct npu_queue_fence dependency={0};
     if(after)dependency=(struct npu_queue_fence){&direct.queue,after};
     /* The handle lease keeps every DMA buffer pinned across record release. */
@@ -315,7 +340,7 @@ static void progress(void *unused,BaseType_t *woken)
 int os_npu_queue_sdk_bind(void)
 {
     const struct ss_npu_queue_backend b={identity,on_core,request,open_queue,close_queue,
-        start,finish,cache,doorbell,notify,wait_event};
+        start,finish,cache,doorbell,notify,wait_event,register_sequence};
     direct.progress_from_isr=progress;direct.progress_cookie=NULL;
     return ss_npu_queue_service_bind(&ring,&b,NULL);
 }

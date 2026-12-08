@@ -54,6 +54,7 @@ def decode(raw, names=None, sizes=None, faults=(), queue=False, sequence=False):
         result['clock'] = clock_of(words[9:16])
     if queue:
         result['queue'] = queue_rows(result)
+        result['clock'] = clock_of(words[9:16])
         if latency_of(raw):
             result['latency'] = latency_of(raw)
         result['clock'] = clock_of(words[9:16])
@@ -135,7 +136,17 @@ def queue_rows(result):
     bytes after the last job."""
     rows = []
     for g in result['graphs']:
-        if g['input_bytes'] == 1 and g['output_bytes'] == 1 and g is result['graphs'][-1]:
+        if g['input_bytes'] == 2 and rows and rows[-1].get('link'):
+            # The joined row (NPU_GRAPHS_JOINED): the linked pair as one joined sequence of 2 parts. The first joined job ran
+            # with handle 2's input and output zeroed, so both outputs equal the reference only if it ran both parts in
+            # order; then output_bytes control pairs and as many joined jobs, each waited for before the next.
+            rounds = g['output_bytes']
+            rows.append({'joined': True, 'first_joined_us': g['us'], 'joined_us': g['first_difference'] / 24 / rounds,
+                         'pair_us': g['observed'] / 24 / rounds, 'rounds': rounds, 'wrong_first_output_bytes': g['expected'],
+                         'wrong_output_bytes': g['differing_bytes'], 'status': g['status']})
+            continue
+        last = result['graphs'][-1]
+        if g['input_bytes'] == 1 and g['output_bytes'] == 1 and (g is last or (last['input_bytes'] == 2 and g['index'] == last['index'] - 1)):
             # The link row: one link chosen at open, one pair of jobs; the output of the second handle is the reference
             # only if the first handle's output reached its input.
             rows.append({'link': True, 'pair_us': g['first_difference'] / 24, 'wrong_output_bytes': g['differing_bytes'],
@@ -162,7 +173,7 @@ def latency_of(raw):
             'p99_us': ticks[min(count - 1, int(count * 0.99))] / 24, 'max_us': ticks[-1] / 24}
 
 
-def queue_expectation(depths, jobs, link=True, latency=0, engine_tolerance=None):
+def queue_expectation(depths, jobs, link=True, latency=0, engine_tolerance=None, joined=0):
     """The queue-mode receipt as u32 words: the counts and the output check are exact; the times and the refusals,
     which the study measures, are not.
 
@@ -171,12 +182,16 @@ def queue_expectation(depths, jobs, link=True, latency=0, engine_tolerance=None)
     results differ from the SDK simulator's by rounding (at most this many 16-bit steps, the same on every run): the match
     counts and statuses may read mismatch, the number of differing bytes is measured and the largest error must not exceed
     the tolerance. Without it the outputs must equal the simulator's byte for byte."""
-    n = len(depths) + (1 if link else 0)
+    # joined is the JOINED_ROUNDS of an image built with NPU_GRAPHS_JOINED: its row follows the link row, and both its
+    # outputs must equal the reference.
+    n = len(depths) + (1 if link else 0) + (1 if joined else 0)
     words64 = [MAGIC, 1, BYTES, n, n, n, 1, None, None] + [None] * 6 + [0]   # the clock words are measured
     for i, k in enumerate(depths):
         words64 += [i, k, jobs, 0, None, None, 0, None]
     if link:  # one link, one pair; the pair's time is measured, its output must equal the reference
         words64 += [len(depths), 1, 1, 0, None, 0, 0, None]
+    if joined:  # two parts, the rounds; the times are measured, the wrong bytes of the first output are zero
+        words64 += [len(depths) + 1, 2, joined, 0, None, None, 0, None]
     words64 += [0] * (BYTES // 8 - len(words64))
     words = []
     for value in words64:
@@ -186,7 +201,7 @@ def queue_expectation(depths, jobs, link=True, latency=0, engine_tolerance=None)
         words[LATENCY_AT + 1:LATENCY_AT + 1 + latency] = [ANY] * latency
     if engine_tolerance is not None:
         words[10] = {'min': 0, 'max': n}                           # graphs matched
-        for i in range(len(depths) + (1 if link else 0)):
+        for i in range(n):
             words[2 * (HEADER + 8 * i + 3)] = {'min': 0, 'max': 1}   # status: match or mismatch
             words[DIFFER_AT + i] = ANY
             words[MAX_ERROR_AT + i] = {'min': 0, 'max': engine_tolerance}
