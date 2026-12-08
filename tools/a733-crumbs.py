@@ -408,7 +408,7 @@ STAGE2_STEPS = {1: 'entry: gate record consumed (detail 1), absent (0) or clear 
                 3: 'remote writers', 4: 'CPU owner and cache clean', 5: 'card open', 6: 'slot A header',
                 7: 'slot B header', 8: 'slot load', 9: 'entry policy and entry state', 0x0a: 'card stop',
                 0x0b: 'session framing', 0x0c: 'SID evidence', 0x0d: 'OS entry decision',
-                0x0e: 'gate\'s WDT0 0xb1 restarted (stopping build: stop and system reset)',
+                0x0e: 'gate\'s WDT0 0xb1 restarted (stop builds: card stopped; 0x0e03: no expiry, system reset)',
                 0x0f: 'entering the OS (stopping build: no reset came)'}
 STAGE2_ADMISSION = {0: 'admitted', 1: 'parent clock', 2: 'interrupts not masked', 3: 'bus gate or reset', 4: 'module clock',
                     5: 'PF pin function', 6: 'PF pulls', 7: 'PF bank voltage', 8: 'command pending', 9: 'card busy',

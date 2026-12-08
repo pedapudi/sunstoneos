@@ -285,7 +285,7 @@ runner's refusal of redirect-writing images on a gated port (rule 5).
 | F2 | A ROM redirect word is nonzero at a warm gate entry | The gate records `0x82` and parks with WDT0 as found; the board stays off USB until a power loss | Gate source, `refuse`; every recorded contact read zero; rule 5 removes the known writers; the stopping stage 2 clears the words before its own resets |
 | F3 | The gate's cold-path arming does not take | boot0, stage 2 and the OS run unguarded; a hang needs a replug, and the RMR return still reaches FEL | The cold path writes the arming with no read-back; the code `0x86` read-back exists only on the warm and request paths |
 | F4 | A hang in boot0, stage 2 or the OS | The arming expires within 18.2 s; the warm path enters FEL | Rule 2; elements in the table above |
-| F5 | The gate's arming does not expire after boot0 | The stopping stage 2 resets the system itself and falls back to the RMR return after 26 s; a hang in boot0 or stage 2 in this case needs a replug | Unmeasured; consistent with the two card boots that started from a WDT0 expiry and did not return; the power-up boot returned through this arming |
+| F5 | The gate's arming does not expire after boot0 | The stopping stage 2 resets the system itself and falls back to the RMR return after 26 s; a hang in boot0 or stage 2 in this case needs a replug | Measured not to happen on port 3-3 in an epoch started by a software reset (`1796771435750716143-dc72d2c9`) and in one started by a power-up; the two card boots that started from a WDT0 expiry and did not return remain unexplained |
 | F6 | A healthy image restarts WDT0 indefinitely | The runner cannot reach the board while the image runs; a replug repeats the boot | Rule 3 limits it to slots that opt in |
 | F7 | A first-stage write is interrupted | The header is absent (FEL) or the complete new image is present | Header-last order |
 | F8 | A header reads back wrong after its write | The writer writes the header sector as zeros again in the same session; if that also fails, the ROM's checksum refuses a damaged body and enters FEL | Step 6; bit 18 of `0x000f3504` and `0x03006210` read set on port 3-3 (stage 0) |
@@ -720,7 +720,7 @@ system through `WDT_SRST_REG` at step `0x0e`. ESR held DMAC as `0x200`.
 
 ### Measuring F5 before stage 3
 
-**Hypothesis; not run.** One boot-once run on port 3-3 boots the card into
+**Measured on 2026-12-08; see the result below.** One boot-once run on port 3-3 boots the card into
 the expiry stop build (`a733-stage2-expiry-stop`, built with
 `A733_STAGE2_STOP_EXPIRY`). The build loads the selected slot, stops the
 card, marks step `0x0e00` and then writes no WDT0 register, so the gate's
@@ -771,6 +771,16 @@ FAULT 0, and reports any other words.
 | The fallback's second wait, if the software reset fails | none | 26 |
 | Warm path and FEL enumeration | 1 | 10 |
 | Total | about 25 | 111 |
+
+**Result, 2026-12-08 (`1796771435750716143-dc72d2c9`).** The TOC1
+`3519e6b4` was written in run `1796771369469631838-704d78f7` and confirmed
+by capture `1796771403803216938-6ee10091`. The card boot met the
+prediction: GP2 `0x0c0240b1`, the marker, the tag, LAST `0x0c030e00`, FAULT
+0 and ESR `0x200`, returning 25.323 s after the reset request (predicted
+25.3 s). The gate's arming expired; the fallback reset did not run. The
+interval from stage 2's last restart to the return was about 16.9 s, the
+port 3-3 interval. F5 is measured: the gate's `0xb1` arming, made from mode
+0 before boot0, expires after boot0 in an epoch started by a software reset.
 
 **Stop rules.** LAST `0x0c030e00` with GP2 `0x0c0240b1` records F5 as
 measured; stage 3 may then be proposed. LAST `0x0c030e03` with GP2
@@ -835,7 +845,7 @@ reset); the OS terms come from the FEL-launched stop-on-finish runs of
   fallback was the RMR return 26 s later; no part of a passing run waited
   on WDT0. Stage 3 returns only through the expiry of the gate's arming, in
   an epoch started by a software reset and after boot0 (failure mode F5).
-  The F5 measurement above records that expiry first. If it does not come, the parked OS
+  The F5 measurement above recorded that expiry once on port 3-3. If it does not come, the parked OS
   holds the board off USB until a replug, and the OS has no RMR fallback.
 - A hang anywhere in the OS depends on the same expiry (F4 and F5); in
   stage 2 a hang after the slot load was covered by the software reset in
