@@ -23,10 +23,14 @@ static inline void barrier(void){__asm__ volatile("dsb sy":::"memory");}
 static uint32_t rd(uintptr_t p){uint32_t v=*(volatile uint32_t *)p;barrier();return v;}
 static void wr(uintptr_t p,uint32_t v){*(volatile uint32_t *)p=v;barrier();}
 static int before(void){return a733_smp_counter()<a733_qualification_report.deadline;}
+#include "sunstone_crumb.h"
+/* A stop in the shutdown parks the core and leaves the reset to WDT0, which loses the report in DRAM; the RTC crumb keeps the
+ * core and the reason across that reset (RETURN_RETAINED, value core << 8 | reason). */
 static _Noreturn void retained(unsigned core,uint64_t reason)
 {
     if(core<8)a733_qualification_report.cpu[core].error=reason;
     a733_qualification_report.error=reason;barrier();
+    sunstone_crumb_el3(SUNSTONE_CRUMB_RETURN_RETAINED,(core&0xffu)<<8|(uint32_t)(reason<0xff?reason:0xff));
     for(;;)__asm__ volatile("wfe");
 }
 static int wait_word(uintptr_t p,uint32_t mask,uint32_t expected)
