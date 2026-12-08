@@ -2,7 +2,10 @@
 """Execute GPU peer notification selection, startup and precise fence waits.
 
 The actual application selector, runtime deadline wait and GPU notification
-publishers execute. Kernel delivery, task-local pointers and timeline values are modeled. The four-second primary/peer ordering
+publishers execute. Kernel delivery, task-local pointers and timeline values are modeled. Each wait
+case runs on both of the runtime's wait paths: the published path that CPU0's timer ends, and the
+kernel's precise wait on CPUs 1-7 (ss_kernel_notify_take_until), whose notification index must be
+the same. The four-second primary/peer ordering
 models the failed lifecycle handshake, not a physical latency prediction.
 """
 import argparse
@@ -37,7 +40,7 @@ def load(path):
     return image
 
 
-def run(path, case, ready_index=None, completion_index=None):
+def run(path, case, ready_index=None, completion_index=None, own=False):
     image = load(path)
     u = machine()
     u.mem_map(0x41000000, 0x2000000)
@@ -99,7 +102,8 @@ def run(path, case, ready_index=None, completion_index=None):
                  'ulTaskGenericNotifyTake', 'pvr_gpu_call', 'ss_live', 'ss_fail',
                  'gpu_queue_peer_main', 'board_service_deadline_register', 'application_entry_ready',
                  'os_session_inputs', 'a733_smp_counter', 'xTaskGenericNotify', 'vTaskGenericNotifyGiveFromISR',
-                 'pvTaskGetThreadLocalStoragePointer', 'vTaskSetThreadLocalStoragePointer'):
+                 'pvTaskGetThreadLocalStoragePointer', 'vTaskSetThreadLocalStoragePointer',
+                 'ss_kernel_own_deadlines', 'ss_kernel_notify_take_until'):
         if name in image.symbols:
             hooks[image.address(name)] = name
     hooks[0x80000200] = 'job-clock'
@@ -157,10 +161,14 @@ def run(path, case, ready_index=None, completion_index=None):
                 uc.emu_stop()
             else:
                 ret()
-        elif name == 'ulTaskGenericNotifyTake':
-            if not args[2]:
+        elif name == 'ss_kernel_own_deadlines':
+            ret(int(own))
+        elif name in ('ulTaskGenericNotifyTake', 'ss_kernel_notify_take_until'):
+            # The kernel's precise wait (index, key) returns 1 when notified; a zero-tick take drains.
+            if name == 'ulTaskGenericNotifyTake' and not args[2]:
                 ret()
                 return
+            assert (name == 'ss_kernel_notify_take_until') == own, (case, name, 'wrong wait path')
             state['wait_indices'].append(args[0])
             if case == 'direct-peer-irq':
                 assert completion_index is not None
@@ -236,17 +244,19 @@ def main():
     cases = ('main-selector', 'peer-selector', 'service-selector', 'startup-before-arm',
              'startup-during-arm', 'direct-peer-irq')
     rows += [run(args.image, case, ready_index, irq_index) for case in cases]
+    rows += [{**run(args.image, case, ready_index, irq_index, own=True), 'own': True}
+             for case in ('startup-during-arm', 'direct-peer-irq')]
     rejected = []
     wrong_index = (irq_index + 1) % 3
-    for case, image, ready, signal in [('startup-during-arm', args.image, wrong_index, irq_index),
-                                     ('direct-peer-irq', args.image, ready_index, wrong_index)] + (
-            [('peer-selector', args.baseline_image, ready_index, irq_index),
-             ('ready-publisher', args.baseline_image, ready_index, irq_index),
-             ('direct-peer-irq', args.baseline_image, ready_index, irq_index)] if args.baseline_image else []):
+    for case, image, ready, signal, own in [(c, args.image, r, s, own) for own in (False, True) for c, r, s in (
+            ('startup-during-arm', wrong_index, irq_index), ('direct-peer-irq', ready_index, wrong_index))] + (
+            [('peer-selector', args.baseline_image, ready_index, irq_index, False),
+             ('ready-publisher', args.baseline_image, ready_index, irq_index, False),
+             ('direct-peer-irq', args.baseline_image, ready_index, irq_index, False)] if args.baseline_image else []):
         try:
-            run(image, case, ready, signal)
+            run(image, case, ready, signal, own)
         except AssertionError as error:
-            rejected.append({'case': case, 'ready_index': ready, 'completion_index': signal,
+            rejected.append({'case': case, 'own': own, 'ready_index': ready, 'completion_index': signal,
                              'image': str(image), 'failure': str(error)})
         else:
             raise AssertionError(('negative control passed', case, ready))
