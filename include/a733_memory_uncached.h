@@ -6,7 +6,7 @@
  * 2 MiB block, 0x41c00000..0x41e00000, with the caller's alignment; the
  * extended layout reserves class `uncached`, 0x78000000..0x79000000.
  * OS USB-class images obtain their backing from the unified ledger at boot,
- * sized by usb.devices: 8 MiB for 24 devices, 14 MiB for 127. USB and retained
+ * sized by SUNSTONE_USB_HOST_DEVICES: 8 MiB for 24 devices, 14 MiB for 127. USB and retained
  * JPEG buffers keep separate child leases in that kernel-owned NC extent.
  *
  * Preparation and the getter behave as for the write-back pool. In the

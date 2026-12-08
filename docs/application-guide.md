@@ -289,8 +289,6 @@ The smallest manifest, [hello-compute's](../checks/qemu-os/hello-manifest.json),
   capture length outside `min_frames` to `max_frames`.
 - **`usb.input_events`** (sizing). Depth of the USB input event queue, a power of
   two; default 1,024. Only with `usb-keyboard` or `usb-mouse`.
-- **`usb.devices`** (sizing). Number of USB device records, 1 to 127; default 24.
-  Only with a USB host device.
 - **`gpu`** (sizing). `job_us`, the longest GPU job, is required when the GPU is
   required. `clients`, `depth`, `leases`, `bindings`, `argument_bytes` and
   `program_bytes` are compared with the build's GPU queue capacities at compile

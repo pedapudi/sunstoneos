@@ -20,9 +20,9 @@ then the records that fit before the 4 MiB shared data pool, then the rest
 after it. `A733_USB_MEMORY_PARENT_FOR(n)` gives the lease for `n` records and
 `A733_USB_MEMORY_ARENA_FOR(n)` the backing allocation: the lease plus
 the 3 MiB kept for retained JPEG buffers, in whole 2 MiB blocks.
-The manifest's `usb.devices` sets 1 to 127 records, defaulting to 24; controller
+The OS build setting `SUNSTONE_USB_HOST_DEVICES` sets 1 to 127 records, defaulting to 24; controller
 initialization also checks its actual MaxSlots. Shared OS and TinyUSB objects
-use the same generated `SUNSTONE_USB_HOST_DEVICES` value.
+use the same value (`cmake/usb-host-devices.cmake`).
 `SUNSTONE_USB_HOST_ENDPOINTS` sets 2 to 31 endpoint contexts per device,
 defaulting to four. At 24 devices the parent is `0x4fe000` bytes and the ledger
 backing is 8 MiB. At 127 devices the parent is `0x904000` bytes (5 records before

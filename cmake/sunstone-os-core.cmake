@@ -731,6 +731,8 @@ foreach(property COMPILE_OPTIONS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE
 endforeach()
 if(SUNSTONE_A733_OS_USB_CLASSES)
   target_compile_definitions(sunstone-os-settings INTERFACE SUNSTONE_USB_LEDGER_MEMORY=1)
+  include("${CMAKE_CURRENT_LIST_DIR}/usb-host-devices.cmake")
+  sunstone_usb_host_devices(sunstone-a733-os-core a733-board-usb2-host sunstone-os-settings)
 endif()
 # Keep libraries with their existing device owner. The main core is built even
 # when no application is selected; descriptors and result storage belong to images.
