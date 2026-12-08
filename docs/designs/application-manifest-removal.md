@@ -387,7 +387,8 @@ unchanged.
 
 ### Stage 4: applications acquire and release memory at run time
 
-**Status: implemented and host-checked; the board run is pending.** This stage
+**Status: done; board-qualified on port 3-3 (`1796764520102396469-ade1feb4` in
+[application.jsonl](../evidence/application.jsonl)).** This stage
 builds `ss_memory_acquire` and `ss_memory_release`, open item 2 of
 [the application memory layout](application-memory-layout.md), whose section
 "Memory requests while the application runs" describes the construction. It

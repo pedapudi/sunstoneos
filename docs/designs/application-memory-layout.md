@@ -1,6 +1,6 @@
 # Design: application memory sized from the build and the manifest
 
-Status: **qualified on the board** for the heap from the ledger, the main stack in the ledger, manifest regions in the 48 MiB window, the slot 1 area and the upper memory. Also qualified: preserving runs of those regions, and an NPU pool in the slot 1 area. **Implemented**, host and emulator checked: the layout record, scratch regions, the preservation estimate and budget, constructors that run after the heap is attached, and run-time memory requests (board run pending). **Open**: the application image area above `0x4800_0000`, a layout record that writes the linker script, a stack pool with a guard block per worker, and removal of the heap threshold `heap_link_max`.
+Status: **qualified on the board** for the heap from the ledger, the main stack in the ledger, manifest regions in the 48 MiB window, the slot 1 area and the upper memory. Also qualified: preserving runs of those regions, and an NPU pool in the slot 1 area. **Implemented**, host and emulator checked: the layout record, scratch regions, the preservation estimate and budget, constructors that run after the heap is attached, and run-time memory requests (board-qualified). **Open**: the application image area above `0x4800_0000`, a layout record that writes the linker script, a stack pool with a guard block per worker, and removal of the heap threshold `heap_link_max`.
 
 Readers are assumed to know AArch64 stage-1 translation (Arm ARM DDI 0487, D8), the FreeRTOS SMP port, [memory-architecture.md](memory-architecture.md) and [large-app-regions.md](large-app-regions.md).
 
@@ -14,7 +14,7 @@ An application on SunstoneOS meets memory limits that come from constants in the
 | 2 | Data, bss, static stacks and heap: about 10 MiB | `RAM ... LENGTH = 14M` and `ASSERT(__bss_end <= 0x42000000)` in `link.ld`; `__heap_end <= 0x41c00000` in `cpu-return-host.py` | A heap above `heap_link_max` (4 MiB) comes from the ledger, so the manifest accepts up to 11 GiB of `heap_bytes`; linked data, bss and static stacks stay in the 10 MiB. |
 | 3 | Input, work and output regions, GPU buffers, NPU pool: one 48 MiB window | `window` in `tools/memory_layout.py` | Lifted. Regions continue into the slot 1 area (`0x4800_0000..0x7900_0000`) and the upper memory (`0x8000_0000` to the installed memory). |
 | 4 | EL0 reaches only `0x4000_0000..0x4800_0000` through the shared table | `platform/a733/platform.c` maps 64 blocks for EL0 | Lifted for regions the application is granted: its own tables map them (see "What EL0 reaches"). |
-| 5 | Large regions exist only at build time | [status/large-regions.md](../status/large-regions.md) | Lifted by run-time requests (`ss_memory_acquire`); their board run is pending. |
+| 5 | Large regions exist only at build time | [status/large-regions.md](../status/large-regions.md) | Lifted by run-time requests (`ss_memory_acquire`). |
 
 Other constants: the board runner uploads and backs up the FEL reach, `0x4000_0000..0x1_0000_0000` (`tools/board_images.py`); the boot-slot planner loads below `0x4700_0000` (`tools/boot-slots.py`). The ledger's entry storage is sized at build time from the regions the manifests declare (no fixed count). A space needs at most `APP_SPACE_PAGES` (13) table pages. The manifest holds as many regions as it declares (at most 255).
 
@@ -171,9 +171,11 @@ none, so their release is refused with `SS_MEMORY_NOT_OWNED`. A device grant of 
 [the manifest removal](application-manifest-removal.md).
 
 **Zeroing.** The service zeroes the extent and cleans it 2 MiB at a time, outside the ledger's lock, before it maps it.
-The ledger's zeroing hook stores 8 bytes at a time (`umem_maintain_el1`). At 5 GB/s, the single-core read rate in
-[dram-bandwidth.md](dram-bandwidth.md), 1 GiB would take about 0.2 s; the store and clean rate is a measurement of the
-board run of `apps/memory-acquire`.
+The ledger's zeroing hook stores 8 bytes at a time (`umem_maintain_el1`). On port 3-3 (`apps/memory-acquire`, entry
+`1796764520102396469-ade1feb4` in [application.jsonl](../evidence/application.jsonl)) a whole acquire, which is the zeroing,
+the clean, the mapping and the two wakes, took 198 to 200 ms for 1 GiB and 50 ms for 256 MiB, 5.4 GB/s, from a Cortex-A76
+task and from a Cortex-A55 task alike, because the service core does the work. The first acquire of the session, 256 MiB,
+took 143 ms (1.9 GB/s); the run does not show why. A release took 20 µs for 256 MiB and 33 µs for 1 GiB.
 
 ### Real-time cost of the broadcast invalidation
 
@@ -200,7 +202,7 @@ The records are in [the evidence file](../evidence/application-memory-layout.jso
 ## Limitations and open work
 
 1. **Application image area** (text, read-only data, data above the OS core): renamed application sections, a `layout.ld` produced from the record by a two-link build, boot-table text mapping at EL1 and EL0, stage-2 loader extents and thunk checks for the real size. Board run: a returning image whose text is 40 MiB, run to a normal return, with an EL1 call into the text.
-2. **Run-time requests** (`ss_memory_acquire`, `ss_memory_release`): implemented, checked on the host (`checks/app-region.py`) and in QEMU (`checks/qemu-os-boot.py`, the `memory-` cases). Open: the board run of `apps/memory-acquire`, which acquires and releases 256 MiB and 1 GiB from a Cortex-A76 and a Cortex-A55 task and records the release latency and the zeroing rate.
+2. **Run-time requests** (`ss_memory_acquire`, `ss_memory_release`): done. Checked on the host (`checks/app-region.py`), in QEMU (`checks/qemu-os-boot.py`, the `memory-` cases) and on port 3-3 by `apps/memory-acquire` (entry `1796764520102396469-ade1feb4`; see "Zeroing" in the section on memory requests).
 3. **Heap for every application**: remove `heap_link_max` so that every heap comes from the ledger when the decode check passes, with the linked heap as the fallback of an image whose decode check fails. This changes the mimus image, so it waits for a board run of mimus.
 4. **Stack pool**: worker stacks from the ledger with a guard block below each.
 5. **Planned checks** for the open items: `checks/memory-layout.py` equality of the record with the constants for every manifest and image and equal section sizes between the two links. Then `qemu-os-boot.py` with a 100 MiB text; a 256 MiB INPUT at `0x5000_0000` uploaded by FEL whose EL0 checksum equals the host's; one NPU graph from a 96 MiB pool above `0x4800_0000` with output equal to the 48 MiB pool run.
