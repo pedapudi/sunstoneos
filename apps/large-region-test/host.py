@@ -5,14 +5,32 @@ import struct
 TAG_DONE = 0x4C52544F4E45
 SD_MAGIC = 0x53444F57414B4531
 SOURCE_BYTES = 512 << 20
-STATS = struct.Struct('<3Q13I4x')
+STATS = struct.Struct('<3Q15I4xQ16H')
+COUNTER_HZ = 24000000
+WAKE_BIN_TICKS = 12      # SS_STORAGE_WAKE_BIN_TICKS: 0.5 us bins, the last open-ended
+
+
+def wake_quantile(bins, count, fraction):
+    """The upper edge, in us, of the bin that holds the given fraction of the timed wakes (None for the open last bin)."""
+    need, seen = fraction * count, 0
+    for index, value in enumerate(bins):
+        seen += value
+        if seen >= need:
+            return None if index == len(bins) - 1 else (index + 1) * WAKE_BIN_TICKS * 1e6 / COUNTER_HZ
+    return None
 
 
 def stats(payload, offset):
     words = STATS.unpack_from(payload, offset)
+    count, bins = words[16], list(words[19:35])
     return dict(elapsed_us=words[0], asleep_us=words[1], wakes=words[2],
                 irq_cores=words[3], owner_cores=words[4], caller_cores=words[5],
-                irq_entries=list(words[6:14]), irq_stray=words[14], irq_recheck=words[15])
+                irq_entries=list(words[6:14]), irq_stray=words[14], irq_recheck=words[15],
+                wake_count=count, wake_bins=bins,
+                wake_max_us=words[17] * 1e6 / COUNTER_HZ,
+                wake_mean_us=words[18] * 1e6 / COUNTER_HZ / count if count else None,
+                wake_p50_us=wake_quantile(bins, count, 0.5) if count else None,
+                wake_p99_us=wake_quantile(bins, count, 0.99) if count else None)
 
 
 def decode(payload):
@@ -22,7 +40,7 @@ def decode(payload):
     magic, idle_us = struct.unpack_from('<2Q', payload, 216)
     if magic != SD_MAGIC or not idle_us:
         raise ValueError('The result lacks the SD wait observations.')
-    before, after = stats(payload, 232), stats(payload, 312)
+    before, after = stats(payload, 232), stats(payload, 232 + STATS.size)
     if after['wakes'] < before['wakes'] or after['elapsed_us'] < before['elapsed_us']:
         raise ValueError('The SD observations move backward.')
     wakes = after['wakes'] - before['wakes']
