@@ -458,16 +458,53 @@ refuses when the boot-time save found a routed SPI enabled, pending or
 active; when a routed SPI is still enabled; when an active SPI does not
 clear before the deadline; when a pending bit is set again after its clear,
 as a level interrupt that is still asserted does; or when a restored
-register reads back differently. The SD controller's interrupt (SPI 161,
-INTID 193, level-high) is the routed interrupt that storage writes leave
-behind: `os_sd_close_owner()` in `apps/os/large_sd.c` returns without
-masking it or closing the controller when no lifetime is left or the mask
-does not settle. Both stops came from the current SD write path, which
-mode 10 last ran on the board on 2026-11-14 with an older driver; the
-read-only open (mode 6) returned on 2026-12-08. Which refusal fired, and
-whether the rewrite completed, remain open. Sector 16 holds either zeros
-(the ROM enters FEL) or the same first stage. Stage 1 stops here until the
-SD close is fixed.
+register reads back differently.
+
+A read-only capture after the rewrite (`1796752916597149289-d0a2d57d`) read
+sectors 16 to 497 as the first stage (`15bffc5a…`) and the backup sectors
+unchanged (`70fe2e36…`). The rewrite therefore completed, and the gate is
+still installed.
+
+The interrupt that refused is the USB0 controller's (MUSB, SPI 156, INTID
+188, level-high), not the SD controller's. The landing `506a03ff3` (2026-12-08,
+"Wake the USB0 owner on its controller interrupt") added INTID 188 to the
+route table of every image. The table below sorts the CPU-return runs by
+whether the image contains that landing:
+
+| Images | Runs that reached the return path | Returned |
+| --- | --- | --- |
+| Without `506a03ff3`, every kind | 846 | 846 |
+| Without it, storage-write with SD interrupt completion (modes 0, 2, 3, 9 and 10) | 26 on 3-3 | 26 |
+| With it, storage-write mode 10 (`b2ee1fd6`, `809c5f2f`) | 2 on 3-3 | 0 |
+
+The only other run of an image with that landing
+(`1796753009175084696-d01ff2ce`, port 3-1) stopped earlier, in the USB2 host
+task, so it does not bear on the return path. In the whole queue only
+`b2ee1fd6` ended on the last secondary power-down. The SD close is not the
+discriminator, because the 26 SD runs closed the controller the same way
+after interrupt-driven transfers.
+
+The mechanism follows from the code. The USB0 owner starts only when the
+session grants the USB device, which admission refuses in the returning
+lifetime (`docs/designs/remaining-owner-waits.md`). In a returning session
+the MUSB therefore stays as the boot ROM's FEL service left it, and the
+image may not touch it. A bus event during the session, such as the host
+suspending the idle link, raises the level line. The return then disables
+the line, clears its pending bit and reads it set again, because the line is
+still asserted. The image cannot clear a line whose device it does not own,
+so the route itself is the defect. The NPU image's boot check
+(`apps/npu-board/boot.patch`) refuses a pending INTID 188 at boot and has
+passed on the board, so the line rises during the session, not before the
+save.
+
+The route table now carries INTID 188 only for an application that declares
+the USB device, as it already did for G2D and the video decoder
+(`tools/sunstone-manifest.py`). The case `usb0-held` in
+`checks/cpu-return-spi-table.py` holds the line asserted after the save. The
+generated tables return, and the mutation that restores the route in every
+image refuses with reason 32's condition. The SD driver is unchanged, and the
+CARD_RD_THLD read threshold (manual 11.3.8.30) stays open work for the SD
+reads, because the close and this stop do not involve it.
 
 A host power loss after the first write cold-boots the new stopping stage 2,
 which makes the RMR return at once, as rule 3 requires. Slot B's OS image
