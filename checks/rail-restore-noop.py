@@ -137,6 +137,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     out = parser.parse_args().output
     out.mkdir(parents=True, exist_ok=True)
+    # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
+    board.CACHE = out.resolve() / 'board-cache'; board.CACHE.mkdir(exist_ok=True)
     replayed, mutated = logs_cases()
     runner = runner_check()
     entry = next(iter(LOGS['refused'].values()))

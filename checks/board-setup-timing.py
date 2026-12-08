@@ -191,6 +191,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     out = parser.parse_args().output
     out.mkdir(parents=True, exist_ok=True)
+    # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
+    board.CACHE = out.resolve() / 'board-cache'; board.CACHE.mkdir(exist_ok=True)
     runner = runner_check()
     typical = RECORDS['normal_rail_return_seconds_median']
     recorded = RECORDS['refused_on_host_load']['rail_return']['seconds']

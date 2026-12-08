@@ -34,6 +34,8 @@ def main():
     a = ap.parse_args()
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
+    # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
+    board.CACHE = out / 'board-cache'; board.CACHE.mkdir()
     count = [0]
     refused = harness.refused
 

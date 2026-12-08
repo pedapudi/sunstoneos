@@ -13,8 +13,9 @@ a request notification. A caller opening that service waits for an event-group
 bit that the owner sets once the open's result is stored and never clears; a
 task notification cannot end that wait, and a call made after the open returns
 at once. The open itself is bounded by the owner's own deadlines, and a caller
-waits at most 22 s for it. The main task waits in its OS wait instead, which
-declares it blocked to the service supervisor, so a wait longer than its
+waits at most `OS_SD_OPEN_BOUND_US`, 47.4 s, for it. The main task waits in its
+OS wait instead, which declares it blocked to the service supervisor up to a
+bound derived for the open and for each request kind, so a wait longer than its
 progress window does not stop the watchdog's renewal ([the card
 reference](../sd-card.md#2-layers-and-ownership)). A request wait uses
 notification index 1, so application index zero remains available to the

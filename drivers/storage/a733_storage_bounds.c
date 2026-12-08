@@ -45,6 +45,19 @@ int a733_storage_bounds_parse(struct a733_storage_bounds *b, const uint8_t *blob
     return 1;
 }
 
+uint64_t a733_storage_bounds_backup_sectors(const uint8_t *blob, size_t bytes)
+{
+    if (!blob || bytes < HEADER + 16u || memcmp(blob, A733_BOUNDS_MAGIC, 8)) return 0;
+    uint32_t w = le32(blob + 8), k = le32(blob + 12);
+    if ((bytes - HEADER - 16u) % 16u || (bytes - HEADER - 16u) / 16u != (size_t)w + k) return 0;
+    uint64_t sectors = 0;
+    for (uint32_t i = 0; i < k; ++i) {
+        uint64_t count = le64(blob + HEADER + 16u * ((size_t)w + i) + 8);
+        sectors = count > UINT64_MAX - sectors ? UINT64_MAX : sectors + count;
+    }
+    return sectors;
+}
+
 int a733_storage_bounds_verify(struct a733_storage_bounds *b, int (*read)(void *, uint64_t, uint8_t *), void *context)
 {
     if (!b || !read || b->state != A733_BOUNDS_PARSED || !a733_storage_bounds_intact(b)) return 0;

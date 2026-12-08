@@ -52,6 +52,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     import host_priority
     import board
+    # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
+    board.CACHE = out.resolve() / 'board-cache'; board.CACHE.mkdir(exist_ok=True)
     parent_nice = subprocess.run([sys.executable, '-c', 'import os; print(os.nice(0))'], capture_output=True, text=True).stdout.strip()
     own, inherited = run_child('lower')
     assert own[1] == 3 and own[0] == min(int(parent_nice) + 10, 19) and inherited == own, (own, inherited)   # nice stops at 19: the gate itself runs at 10

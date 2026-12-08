@@ -513,6 +513,8 @@ def runner_cleanup(args, machine, geometry_host, epoch, generation, frozen):
     """Run the production runner against exact RAM exported by the native model."""
     sys.path.insert(0, str(args.tool_tree/'tools'))
     board = module('chain_production_board', args.tool_tree/'tools/board.py')
+    # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
+    board.CACHE = args.out.resolve()/'board-cache'; board.CACHE.mkdir()
     images = board.images
     assert callable(getattr(images,'npu_on_required',None)), 'Current PCK4 admission runner required.'
     geo = geometry_host.geometry(args.elf)
