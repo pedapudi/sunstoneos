@@ -1,6 +1,7 @@
 #include "sdio_card.h"
 #include "aic8800_sdio_codec.h"
 #include "sunxi_smhc.h"
+#include "a733_radio_platform_native.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -34,9 +35,11 @@ static int module_cb(void *context, unsigned divisor)
     assert(x->regs[0x04 / 4] == 0 && !(x->regs[0x18 / 4] & (1u << 31))); /* Card clock stopped. */
     x->module_divisor = divisor; return !x->fail_module;
 }
+/* The radio's register filter admits every offset the controller core uses (SDC1 at 0x04021000). */
 static int read_cb(void *context, uint32_t offset, uint32_t *out)
 {
     struct model *x = context; ++x->accesses; assert(offset < 0x400 && !(offset & 3));
+    assert(a733_radio_platform_native_address(UINT32_C(0x04021000) + offset, 0));
     if (offset == 0 && !x->hold_reset) x->regs[0] &= ~7u;
     if (offset == 0x38 && x->irq_level) x->regs[offset / 4] |= 1u << 16;
     if (offset == 0x3c && x->stream) {
@@ -69,6 +72,7 @@ static int read_cb(void *context, uint32_t offset, uint32_t *out)
 static int write_cb(void *context, uint32_t offset, uint32_t value)
 {
     struct model *x = context; ++x->accesses; assert(offset < 0x400 && !(offset & 3));
+    assert(a733_radio_platform_native_address(UINT32_C(0x04021000) + offset, 1));
     assert(offset != 0x78); /* eMMC reset must not be toggled for this radio. */
     if (offset == 0x38) {
         if (value & (1u << 16)) assert(x->allow_irq_ack);
