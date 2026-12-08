@@ -63,7 +63,10 @@ def failures(decoded):
     after = decoded['sd_after']
     if after['irq_cores'] != 1 or sum(after['irq_entries']) < SOURCE_BYTES // 131072:
         errors.append('The SD completion interrupt count or routing differs.')
-    if after['owner_cores'] != 1 or after['caller_cores'] != 1 or after['irq_stray'] or after['irq_recheck']:
+    # The loader runs on one core of the service mask (A55 cores 0-5); INTID 193 stays routed to CPU0.
+    owner = after['owner_cores']
+    if (not owner or owner & (owner - 1) or owner & ~0x3F or after['caller_cores'] != owner or
+            after['irq_stray'] or after['irq_recheck']):
         errors.append('SD owner placement, stray interrupts or completion deadlines differ.')
     if after['asleep_us'] > after['elapsed_us']:
         errors.append('The SD sleep duration exceeds the observation.')
