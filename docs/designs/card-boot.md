@@ -419,8 +419,8 @@ with the backup `70fe2e36…` from the stage 0 capture:
    ROM enter FEL, or the installed image.
 
 Prediction for each: status 0, 0 mismatches, read-back hash equal to the
-candidate, `recoveries` 0, sector 0 unchanged; five write calls for the first
-stage (sector 16 zeros, 17..272, 273..496, then sector 16) and four for the
+candidate, `recoveries` 0, sector 0 unchanged; four write calls for the first
+stage (sector 16 zeros, 17..272, 273..497, then sector 16) and three for the
 TOC1. The session reset and the return reset pass through the gate's warm
 path. Budget from the 2026-11-14 write of the same TOC1 extent (19.3 s): about
 22 s each, against the image's 63 s session. The host pre-flight admits both
@@ -429,6 +429,15 @@ against the coordinator's approval records, which name the files under
 
 The runner never boots the card in this stage, because its marker is set at
 every contact and the gate's warm path reads neither the TOC1 nor the slots.
+The TOC1 write ran on 2026-12-08 (`1796752391438194120-b2ee1fd6`). The
+image then stopped in its return path (last stage `RETURN_POWER_DOWN`, core
+7) and the `0xb1` arming reset the board through the warm path, so its report
+was lost. A read-only capture right after it
+(`1796752466317653887-c00e5614`) read the new TOC1 header at 32800 and its
+next 14 sectors, and the backup sectors unchanged (`70fe2e36…`). The header
+is written only after the rest of the extent reads back, so the write
+completed. The first-stage write waits until the return stop is understood.
+
 A host power loss after the first write cold-boots the new stopping stage 2,
 which makes the RMR return at once, as rule 3 requires. Slot B's OS image
 belongs to stage 3, which needs the OS changes listed above.
