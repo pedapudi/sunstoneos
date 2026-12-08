@@ -64,7 +64,8 @@ set(SUNSTONE_RELAXED_ALIGN
   "/drivers/storage/(fat32_ro|sdio_card)\\.c$"
   # The network stack and the supplicant.
   "/FreeRTOS-Plus-TCP-[^/]+/"
-  "/FreeRTOS_TCP_Transmission_IPv4\\.c$"
+  # The stack sources patched at build time (patches/freertos-tcp-*.patch), compiled from copies in the build directory.
+  "/FreeRTOS_(TCP_Transmission_IPv4|ARP|UDP_IPv4)\\.c$"
   "/wpa_supplicant-[^/]+/")
 
 # The strict memory routines are tuned for the Cortex-A55 although they stay strict: the tuned loops copy 1.7 times faster
