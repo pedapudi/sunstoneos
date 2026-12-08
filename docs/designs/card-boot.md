@@ -932,11 +932,36 @@ FAULT `0xfa0b0400` is a first board failure on core 0 at EL1. The thermal
 owner faulted when it started the sensors (`apps/os/thermal.c` line 351,
 driver fault site `0x100d3`: stage START, `drivers/thermal/a733_thermal.c`
 line 211, where `startup()` or `unlock()` refused), admission closed, and
-the EL3 stop recorded LAST `0x01115fff`. The record does not name the step
-of `startup()` that refused. The FEL runs pass it, so the leading suspect is
-state that boot0 leaves, since boot0 runs only in the card boot; the
-refusal of an inherited thermal service (`THS+0x04`, `+0x10`, `+0x14`,
-`+0x18` must read zero) is one such step. Not yet tested.
+the EL3 stop recorded LAST `0x01115fff`. The record did not name the step
+of `startup()` that refused.
+
+**Cause: the session carried the FEL ROM's APB1, and boot0 leaves another.**
+The thermal driver's first startup check requires APB1 (`CCU+0x518`, mask
+`0x0300001f`) to equal the configuration's value, which the OS took from the
+session. `tools/board_state.py` records that value from a FEL contact:
+`0x03000005` (PERI0/6, 100 MHz), the ROM's state, which no repository code
+writes. boot0 `829ea8e3` clears the mux and divider at `0x492fe`, leaving
+SYS24M/1, and nothing later in boot0 or stage 2 writes APB1. The other
+preconditions agree. boot0 enables GPADC24M (`0x49508`, called from
+`0x4b116`) as the FEL state has it, `0x80000000`. It does not touch the THS
+gate and reset, which startup sets itself. It does not touch the THS
+registers. The SID words are fuses. The driver reads no PMIC or rail. The QEMU
+board starts from boot0's APB1. With the session carrying `0x03000005`, the
+earlier owner fails with the board's site `0x215f`, and the fault now names
+line 104 of `drivers/thermal/a733_thermal.c`, the APB1 check
+(`~/.cache/sunstoneos/build/card-boot-4-1208/qemu-apb1-negative/`).
+
+**Fix.** The thermal owner reads APB1, GPADC24M and the oscillator word
+before it takes its clock lease (`a733_thermal_clock_fields`, as the I2C
+owner reads its parent clock). Startup compares them again under the lease,
+so the owner adopts any valid state the boot path left. It configures a
+closed GPADC24M itself. The session's `apb1`, `apb1_hz` and
+`configure_adc_clock` fields are no longer read by the OS. Removing them
+from the session is follow-up work. Every startup and clock check of the
+driver is on its own line and records that line in the fault site, which
+`tools/a733-crumbs.py` decodes. `checks/qemu-os-boot.py` adds
+`resident-boot0-apb1`, and `thermal-clock-closed` replaces the case that
+expected a closed sensor clock to fail.
 
 ### Stage 4: autonomous power-on
 

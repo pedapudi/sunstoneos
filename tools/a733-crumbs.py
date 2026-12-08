@@ -317,6 +317,12 @@ def board_failure(words, defines, elf):
                  'register_lock_retained')
         record['thermal_liveness_lost'] = [n for i, n in enumerate(names) if value >> i & 1]
         record['board_live_refusal_bits'] = value >> 8 & 7
+    if record['group'] == 'thermal' and value and value >> 29 == 0:
+        # The thermal driver's fault_site (drivers/thermal/a733_thermal.c): stage << 16 | source line. At startup and in the
+        # clock checks the line is the check that refused, one check per line; elsewhere it is the line that recorded the fault.
+        stage = value >> 16
+        record['thermal_driver_fault'] = {'stage': ('admit', 'start', 'active', 'failed', 'stopped')[stage] if stage < 5 else stage,
+                                          'line': value & 0xffff, 'file': 'drivers/thermal/a733_thermal.c'}
     if record['group'] == 'cpu_return' and record['site'] == CUTOFF:
         # value: low 32 bits of the return address of the application's latest ss_progress call (its waiting loop);
         # aux: the NPU retirement state, 15 bits, zero in an image without the NPU service.

@@ -90,59 +90,92 @@ static int clear(struct a733_thermal *p,unsigned offset,uint32_t value)
     if (!value) return 1;
     return timely(p) && p->ops.write(p->cookie,THS+offset,value&MASK)==1 && timely(p);
 }
+/* need(p,x): x, and when it fails, the first failing check's line in p->step for the fault site. Startup and the clock
+ * checks put one check on each line, so a fault at start names the register or condition that refused. */
+#define need(p,x) ((x) || refuse((p),__LINE__))
+static int refuse(struct a733_thermal *p,unsigned line)
+{if (!p->step) p->step=line;return 0;}
 static int clocks(struct a733_thermal *p,int enabled,uint32_t *cold_source)
 {
     uint32_t v,ref,oscillator;
-    if (!rd(p,UINT32_C(0x07090160),&oscillator) || !rd(p,CCU,&ref) ||
-        !a733_clock_ref24_valid(oscillator,ref) ||
-        !bits(p,CCU+0x518,0x0300001f,p->config.apb1)) return 0;
+    if (!need(p,rd(p,UINT32_C(0x07090160),&oscillator)) ||
+        !need(p,rd(p,CCU,&ref)) ||
+        !need(p,a733_clock_ref24_valid(oscillator,ref)) ||
+        !need(p,bits(p,CCU+0x518,0x0300001f,p->config.apb1))) return 0;
     /* SYS_CLK24M is normalized through PLL_REF. Raw DCXO is selectable only
      * when it also supplies 24 MHz (manual4.1.6.170, mux0 versus mux1). */
     unsigned direct24=a733_clock_dcxo_hz(oscillator)==24000000;
     if(cold_source)*cold_source=direct24?BIT(24):0;
     if (p->config.apb1>>24==3) {
-        if (!rd(p,CCU+0xa0,&v) || !a733_clock_peri0_valid(v) ||
-            !bits(p,CCU+0xa8,BIT(31),0) || !bits(p,CCU+0xac,0x8e000000,0) ||
-            !bits(p,CCU+0x1908,0x0a000a00,0x0a000a00) || !bits(p,CCU+0x1988,0x0a000000,0x0a000000)) return 0;
+        if (!need(p,rd(p,CCU+0xa0,&v)) ||
+            !need(p,a733_clock_peri0_valid(v)) ||
+            !need(p,bits(p,CCU+0xa8,BIT(31),0)) ||
+            !need(p,bits(p,CCU+0xac,0x8e000000,0)) ||
+            !need(p,bits(p,CCU+0x1908,0x0a000a00,0x0a000a00)) ||
+            !need(p,bits(p,CCU+0x1988,0x0a000000,0x0a000000))) return 0;
     }
-    if (!enabled && p->config.configure_adc_clock) return bits(p,CCU+0xfc0,BIT(31),0);
-    if(!rd(p,CCU+0xfc0,&v))return 0;
+    if (!enabled && p->config.configure_adc_clock) return need(p,bits(p,CCU+0xfc0,BIT(31),0));
+    if (!need(p,rd(p,CCU+0xfc0,&v))) return 0;
     v&=UINT32_C(0x8700001f);
-    return (v==UINT32_C(0x80000000) || (direct24&&v==UINT32_C(0x81000000))) &&
-        (!enabled || bits(p,CCU+0xfe4,0x10001,0x10001));
+    return need(p,v==UINT32_C(0x80000000) || (direct24&&v==UINT32_C(0x81000000))) &&
+        (!enabled || need(p,bits(p,CCU+0xfe4,0x10001,0x10001)));
+}
+int a733_thermal_clock_fields(uint32_t apb1,uint32_t gpadc,uint32_t oscillator,struct a733_thermal_config *c)
+{
+    if (!c) return 0;
+    apb1&=UINT32_C(0x0300001f);
+    unsigned parent=apb1>>24,div=(apb1&31)+1;
+    uint32_t hz=parent==0 ? 24000000u : parent==3 ? 600000000u : 0;
+    if (!hz || hz%div) return 0;
+    gpadc&=UINT32_C(0x8700001f);
+    unsigned direct24=a733_clock_dcxo_hz(oscillator)==24000000;
+    unsigned configure;
+    if (gpadc==UINT32_C(0x80000000) || (direct24&&gpadc==UINT32_C(0x81000000))) configure=0;
+    else if (!(gpadc>>31)) configure=1;
+    else return 0;
+    c->apb1=apb1;c->apb1_hz=hz/div;c->configure_adc_clock=configure;return 1;
 }
 static int startup(struct a733_thermal *p)
 {
     uint32_t words[3],cold_source;
     if (!clocks(p,0,&cold_source)) return 0;
-    for (unsigned i=0;i<3;++i) if (!rd(p,SID+4*i,&words[i])) return 0;
-    if (!a733_thermal_calibrate(words,&p->calibration)) return 0;
+    for (unsigned i=0;i<3;++i) if (!need(p,rd(p,SID+4*i,&words[i]))) return 0;
+    if (!need(p,a733_thermal_calibrate(words,&p->calibration))) return 0;
     if (p->config.configure_adc_clock &&
-        (!update(p,CCU+0xfc0,0x0700001f,cold_source) || !update(p,CCU+0xfc0,BIT(31),BIT(31)))) return 0;
-    if (!update(p,CCU+0xfe4,BIT(16),BIT(16)) || !update(p,CCU+0xfe4,1,1)) return 0;
+        (!need(p,update(p,CCU+0xfc0,0x0700001f,cold_source)) ||
+         !need(p,update(p,CCU+0xfc0,BIT(31),BIT(31))))) return 0;
+    if (!need(p,update(p,CCU+0xfe4,BIT(16),BIT(16))) ||
+        !need(p,update(p,CCU+0xfe4,1,1))) return 0;
     /* Refuse an inherited thermal/protection service instead of clearing it. */
-    if (!bits(p,THS+4,MASK,0) || !bits(p,THS+0x10,MASK,0) ||
-        !bits(p,THS+0x14,MASK,0) || !bits(p,THS+0x18,MASK,0)) return 0;
+    if (!need(p,bits(p,THS+4,MASK,0)) ||
+        !need(p,bits(p,THS+0x10,MASK,0)) ||
+        !need(p,bits(p,THS+0x14,MASK,0)) ||
+        !need(p,bits(p,THS+0x18,MASK,0))) return 0;
     for (unsigned i=0;i<3;++i) {
         uint32_t mask=i==2 ? 4095u : 0x0fff0fffu;
         uint32_t value=p->calibration.correction[2*i];
         if (i<2) value|=(uint32_t)p->calibration.correction[2*i+1]<<16;
-        if (!update(p,THS+0xa0+4*i,mask,value)) return 0;
+        if (!need(p,update(p,THS+0xa0+4*i,mask,value))) return 0;
     }
     /* A733-specific source writes these fixed acquisition/filter/period values. */
-    if (!update(p,THS,UINT32_MAX,0x01df002f) || !update(p,THS+8,0xfffff000,28u<<12) ||
-        !update(p,THS+0x30,7,5)) return 0;
+    if (!need(p,update(p,THS,UINT32_MAX,0x01df002f)) ||
+        !need(p,update(p,THS+8,0xfffff000,28u<<12)) ||
+        !need(p,update(p,THS+0x30,7,5))) return 0;
     for (unsigned i=0;i<5;++i) {
         const struct a733_thermal_limits *l=&p->config.limits[i];
         if ((p->config.alarm_mask&BIT(i)) &&
-            !update(p,THS+0x40+4*i,0x0fff0fff,((uint32_t)l->hot<<16)|l->hysteresis)) return 0;
+            !need(p,update(p,THS+0x40+4*i,0x0fff0fff,((uint32_t)l->hot<<16)|l->hysteresis))) return 0;
         unsigned shift=(i%2)*16;
         if ((p->config.critical_mask&BIT(i)) &&
-            !update(p,THS+0x80+4*(i/2),4095u<<shift,(uint32_t)l->critical<<shift)) return 0;
+            !need(p,update(p,THS+0x80+4*(i/2),4095u<<shift,(uint32_t)l->critical<<shift))) return 0;
     }
-    if (!clear(p,0x20,MASK) || !clear(p,0x24,MASK) || !clear(p,0x28,MASK) || !clear(p,0x2c,MASK) ||
-        !update(p,THS+0x14,MASK,p->config.critical_mask) ||
-        !update(p,THS+0x18,MASK,p->config.alarm_mask) || !update(p,THS+4,MASK,MASK)) return 0;
+    if (!need(p,clear(p,0x20,MASK)) ||
+        !need(p,clear(p,0x24,MASK)) ||
+        !need(p,clear(p,0x28,MASK)) ||
+        !need(p,clear(p,0x2c,MASK)) ||
+        !need(p,update(p,THS+0x14,MASK,p->config.critical_mask)) ||
+        !need(p,update(p,THS+0x18,MASK,p->config.alarm_mask)) ||
+        !need(p,update(p,THS+4,MASK,MASK))) return 0;
     return clocks(p,1,NULL);
 }
 static enum a733_thermal_result finish(struct a733_thermal *p,enum a733_thermal_result r)
@@ -151,7 +184,7 @@ static enum a733_thermal_result finish(struct a733_thermal *p,enum a733_thermal_
 #define fault(p) fault_at((p),__LINE__)
 static enum a733_thermal_result fault_at(struct a733_thermal *p,unsigned line)
 {
-    if (!p->fault) p->fault_site=p->stage<<16|(line&0xffffu);
+    if (!p->fault) p->fault_site=p->stage<<16|((p->step?p->step:line)&0xffffu);
     p->fault=1;
     if (p->held) {p->ops.retain(p->cookie);p->held=0;}
     if (a733_clock_retain(p->registry,&p->token)==A733_CLOCK_BUSY) return finish(p,A733_THERMAL_BUSY);
