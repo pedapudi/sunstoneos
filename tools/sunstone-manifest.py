@@ -153,9 +153,9 @@ DEFAULTS = {
     'devices': {'required': [], 'optional': []},
     # The main task runs on any Cortex-A55 core, as every task the application creates without an affinity does.
     # priority 2: below the interrupt-driven OS service tasks (3 to 5), level with the storage tasks, above 1.
-    # stack_bytes: configMINIMAL_STACK_SIZE, 512 eight-byte words. heap_bytes 0: the image's linked heap serves.
+    # stack_bytes: configMINIMAL_STACK_SIZE, 512 eight-byte words.
     # clock_grants: the returning lifetime requires a CPU clock grant (os_session_valid, apps/os/admission.c).
-    'cpu': {'clock_grants': True, 'cluster': 'a55-any', 'workers': 0, 'priority': 2, 'stack_bytes': 4096, 'heap_bytes': 0},
+    'cpu': {'clock_grants': True, 'cluster': 'a55-any', 'workers': 0, 'priority': 2, 'stack_bytes': 4096},
     'regions': [],
     # run_us 0: the session lifetime bounds the run. return_reserve_us: OS_CPU_RETURN_RESERVE_US (apps/os/cpu-return.h).
     # progress_window_us: the window of every OS service in the supervision table (c_tables).
@@ -193,7 +193,9 @@ def load(path, supervised=False):
     require(not wanted or (listed == wanted and bin(wanted).count('1') == 1),
             name + ': a required capture device excludes the other')
     cpu = raw['cpu']
-    cpu_keys = {'cluster', 'workers', 'priority', 'stack_bytes', 'heap_bytes', 'clock_grants', 'perf'}
+    # The heap grows from the memory ledger at run time (runtime/newlib.c), so a manifest no longer sizes it.
+    require('heap_bytes' not in cpu, name + ': cpu.heap_bytes is gone: the heap grows from the memory ledger')
+    cpu_keys = {'cluster', 'workers', 'priority', 'stack_bytes', 'clock_grants', 'perf'}
     require(set(cpu) <= cpu_keys, name + ': unknown cpu keys %s' % sorted(set(cpu) - cpu_keys))
     for key in ('clock_grants', 'perf'):
         require(isinstance(cpu.get(key, False), bool), name + ': cpu.%s is true or false' % key)
@@ -211,8 +213,8 @@ def load(path, supervised=False):
          'workers': integer(cpu.get('workers', 0), name + ' workers', 0, 7 if cpu.get('cluster', 'a55') == 'a76' else 5),
          'priority': integer(cpu['priority'], name + ' priority', 1, 30),
          'stack_bytes': integer(cpu['stack_bytes'], name + ' stack_bytes', 1024, 1 << 20),
-         'heap_bytes': integer(cpu.get('heap_bytes', 0), name + ' heap_bytes', 0, LARGE_GIB)}
-    require(m['stack_bytes'] % 16 == 0 and m['heap_bytes'] % 16 == 0, name + ': stack and heap are 16-byte multiples')
+         'heap_bytes': 0}
+    require(m['stack_bytes'] % 16 == 0, name + ': the stack is a 16-byte multiple')
     d = raw['deadlines']
     m['run_deadline_us'] = integer(d.get('run_us', 0), name + ' run_us')
     m['return_reserve_us'] = integer(d['return_reserve_us'], name + ' return_reserve_us')
@@ -303,7 +305,9 @@ def load(path, supervised=False):
         require(re.fullmatch(r'[a-z][a-z0-9_]{0,23}', r.get('name', '')) is not None and r['name'] not in names,
                 where + ': distinct name [a-z0-9_] required')
         names.append(r['name'])
-        require(r.get('kind') in KIND, where + ': kind is input, work or output')
+        # Work memory is taken while the application runs (ss_memory_acquire in include/sunstone_app.h).
+        require(r.get('kind') != 'work', where + ': a work region is memory the application takes with ss_memory_acquire')
+        require(r.get('kind') in KIND, where + ': kind is input or output')
         kind = KIND[r['kind']]
         access = 0
         for a in r.get('access', []):
@@ -349,7 +353,6 @@ def load(path, supervised=False):
         m['npu']['graph_region'] = names.index(wanted) + 1
         require(m['npu']['graphs'] == m['npu']['slots'], name + ': graphs taken from graph_region fill one slot each')
     m['large_regions'], m['large_names'] = load_large(name, raw.get('large_regions', []))
-    add_heap_region(name, m)
     return m
 
 
@@ -480,24 +483,6 @@ def load_large(name, items):
     return records, names
 
 
-LARGE_HEAP = 13         # SS_LARGE_HEAP | SS_LARGE_UNFILLED | SS_LARGE_WRITE in include/sunstone_large.h
-
-
-def add_heap_region(name, m):
-    """A heap above the linked limit is a region of the ledger: the last large record, read-write, with no source.
-
-    The image links only the OS's share of the heap then (cmake/sunstone-image.cmake), so the region holds the
-    manifest's heap_bytes on top of that share, rounded up to 2 MiB."""
-    layout = memory_layout.record()
-    if m['heap_bytes'] <= layout['heap_link_max']:
-        return
-    size = -(-(m['heap_bytes'] + layout['heap_base']) // BLOCK) * BLOCK
-    m['large_regions'].append({'index': len(m['large_regions']), 'flags': LARGE_HEAP, 'bytes': size, 'source_bytes': 0,
-                               'first_sector': 0, 'sha256': '0' * 64, 'path': ''})
-    require(sum(r['bytes'] for r in m['large_regions']) <= LARGE_GIB,
-            name + ': large regions and heap together exceed the 11 GiB of upper memory')
-
-
 def pack_large(m):
     return b''.join(LARGE.pack(r['index'], r['flags'], r['bytes'], r['source_bytes'], r['first_sector'],
                                bytes.fromhex(r['sha256']), r['path'].encode()) for r in m['large_regions'])
@@ -508,10 +493,8 @@ def unpack_large(raw):
     out = []
     for base in range(0, len(raw), LARGE.size):
         index, flags, size, source, sector, digest, path = LARGE.unpack_from(raw, base)
-        heap = flags == LARGE_HEAP
-        require(index == base // LARGE.size and not flags & ~15 and size and size % BLOCK == 0 and
-                ((flags & 4 and not source and not any(digest)) or (not flags & 4 and 0 < source <= size)) and
-                (not flags & 8 or heap),
+        require(index == base // LARGE.size and not flags & ~7 and size and size % BLOCK == 0 and
+                ((flags & 4 and not source and not any(digest)) or (not flags & 4 and 0 < source <= size)),
                 'large record at %d is malformed' % base)
         text = path.rstrip(b'\0')
         require(b'\0' not in text and len(path) - len(text) >= 1, 'large record at %d: path has no terminator' % base)
@@ -880,23 +863,7 @@ def c_tables(m):
             if gpu[key]:
                 lines.append('_Static_assert(%du <= GPU_QUEUE_%s, "%s declares gpu %s above the build capacity '
                              '(SUNSTONE_GPU_QUEUE_%s)");' % (gpu[key], macro, m['name'], key, macro))
-        lines.append('_Static_assert(%du <= GPU_QUEUE_TABLE_PAGES, "%s maps GPU regions that need more translation-table pages '
-                     'than the build capacity (SUNSTONE_GPU_QUEUE_TABLE_PAGES)");' % (gpu_table_pages(m), m['name']))
     return '\n'.join(lines)
-
-
-GPU_TABLE_FIXED_PAGES = 7   # the root, a directory and a leaf table for each of the PDS, USC and general heaps
-
-
-def gpu_table_pages(m):
-    """Most GPU translation-table pages the queue's mappings can need (pvr_gpu_vm_require): one leaf table for each 2 MiB
-    of a GPU-accessible region and, for each, the 1 GiB directory pages it spans plus one for a boundary."""
-    pages = GPU_TABLE_FIXED_PAGES
-    for r in m.get('regions', []):
-        if r['access'] & (ACCESS['gpu-read'] | ACCESS['gpu-write']):
-            size = -(-r['bytes'] // BLOCK) * BLOCK
-            pages += size // BLOCK + (size >> 30) + 2
-    return pages
 
 
 def main():

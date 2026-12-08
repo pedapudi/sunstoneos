@@ -90,17 +90,6 @@ struct ss_region {
     uint8_t sha256[32];
 };
 
-/* Optional application registration in the immutable section
- * "sunstone_region_initializers", aligned to 8 bytes. Before CPU mappings
- * become read-only, EL3 clears and publishes this prefix of a GPU-written
- * WORK region. No record means no initialization. The prefix must be a
- * positive multiple of eight within the region; reserved must be zero. */
-struct ss_region_initializer {
-    uint32_t region, reserved;
-    uint64_t zero_prefix_bytes;
-};
-SS_STATIC_ASSERT(sizeof(struct ss_region_initializer) == 16 &&
-    offsetof(struct ss_region_initializer, zero_prefix_bytes) == 8, "region initializer layout");
 
 /* Capture format; rate_hz zero means no capture. Samples are little-endian
  * signed integers, channels interleaved. Admission requires the session's
@@ -189,10 +178,11 @@ struct ss_grant {
 };
 
 /* Optional fixed composition of two trusted GPU applications. The immutable
- * image defines ss_gpu_share to consent to one shared program and every GPU
- * region of the owner manifest. The peer manifest repeats those exact regions;
- * its task receives a GPU-only grant on one of the owner's worker cores.
- * Both applications can address the shared map. They must use disjoint writes
+ * image defines ss_gpu_share to consent to one shared program and the owner's
+ * GPU memory. The peer manifest repeats the owner's regions; its task receives
+ * a GPU-only grant on one of the owner's worker cores and runs in the owner's
+ * address space, so it reaches the memory the owner's leases name
+ * (gpu_queue_context_join). Both applications can address the shared map. They must use disjoint writes
  * or synchronize access until each accepted job's record has been collected.
  * The owner controls create/open/close/recover and final session completion.
  * The peer entry returns after its work; the OS drains its owed record before
@@ -201,7 +191,7 @@ struct ss_gpu_share {
     const struct ss_manifest *owner, *manifest;
     void (*main)(const struct ss_grant *);
     const struct gpu_queue_program *program;
-    uint32_t shared_regions, reserved;
+    uint64_t reserved;
 };
 extern const struct ss_gpu_share ss_gpu_share;
 
@@ -224,18 +214,22 @@ int ss_large_wait(unsigned index, uint64_t timeout_us);
  * task first runs. It changes nothing for a task already in the space. */
 void ss_large_attach(void *task);
 /* Memory while the application runs (docs/designs/application-memory-layout.md). ss_memory_acquire takes bytes, rounded up
- * to whole 2 MiB blocks, from the memory ledger, zeroes it and maps it in the application's tables with the access asked
- * for: SS_MEMORY_READ, or SS_MEMORY_READ | SS_MEMORY_WRITE. *base receives its address, which is also its physical
- * address. ss_memory_release gives back memory that ss_memory_acquire returned, at that address; the address faults at
- * EL0 afterwards. An OS service task does the work while the caller sleeps: setup and teardown calls, which take about
- * as long as zeroing the memory, not calls for a control loop. Both return SS_MEMORY_OK or a negative status. */
-enum { SS_MEMORY_READ = 1, SS_MEMORY_WRITE = 2 };
+ * to whole 2 MiB blocks, from the memory ledger, zeroes it and maps it in the application's tables with the CPU access
+ * asked for: SS_MEMORY_READ, or SS_MEMORY_READ | SS_MEMORY_WRITE. *base receives its address, which is also its physical
+ * address. The GPU bits make the memory a GPU queue lease (include/gpu_queue.h): SS_MEMORY_GPU_READ for a buffer the GPU
+ * reads, SS_MEMORY_GPU_WRITE, without SS_MEMORY_WRITE, for one it writes and the CPU only reads. Memory with a GPU bit
+ * lives until the session ends, because the GPU's map never changes after the queue is created. ss_memory_release gives
+ * back other memory that ss_memory_acquire returned, at that address; the address faults at EL0 afterwards. An OS
+ * service task does the work while the caller sleeps: setup and teardown calls, which take about as long as zeroing the
+ * memory, not calls for a control loop. Both return SS_MEMORY_OK or a negative status. */
+enum { SS_MEMORY_READ = 1, SS_MEMORY_WRITE = 2, SS_MEMORY_GPU_READ = 4, SS_MEMORY_GPU_WRITE = 8 };
 enum ss_memory_status {
     SS_MEMORY_OK = 0,
     SS_MEMORY_INVALID = -1,      /* no bytes, more than the memory, or another access */
     SS_MEMORY_NO_SPACE = -2,     /* no free extent of the size */
     SS_MEMORY_NOT_OWNED = -3,    /* release of an address that ss_memory_acquire did not return */
-    SS_MEMORY_FAILED = -4        /* no application space, a session that is ending, or a refused table change */
+    SS_MEMORY_FAILED = -4,       /* no application space, a session that is ending, or a refused table change */
+    SS_MEMORY_BUSY = -5          /* release of memory with GPU access, which lives until the session ends */
 };
 int ss_memory_acquire(uint64_t bytes, unsigned access, void **base);
 int ss_memory_release(void *base);

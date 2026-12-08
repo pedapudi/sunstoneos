@@ -18,9 +18,7 @@ int os_gpu_share_admit(const struct ss_gpu_share *share,const struct ss_manifest
         m->output_limit || m->audio.rate_hz || m->audio.channels || m->audio.bits ||
         m->audio.min_frames || m->audio.max_frames || m->run_deadline_us ||
         m->return_reserve_us || m->progress_window_us ||
-        !m->region_count || m->region_count!=owner->region_count ||
-        m->region_count>32u ||   /* shared_regions is a 32-bit mask */
-        grant->region_count!=owner->region_count || !m->name[0] ||
+        m->region_count!=owner->region_count || grant->region_count!=owner->region_count || !m->name[0] ||
         !memchr(m->name,0,sizeof(m->name)) || !memcmp(m->name,owner->name,sizeof(m->name))) return 0;
     unsigned ended=0;
     for (unsigned i=0;i<SS_NAME_BYTES;++i) {
@@ -28,12 +26,8 @@ int os_gpu_share_admit(const struct ss_gpu_share *share,const struct ss_manifest
         if (!c) ended=1;
         else if (ended || !((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-')) return 0;
     }
-    uint32_t mapped=0;
-    for (unsigned i=0;i<m->region_count;++i) {
+    for (unsigned i=0;i<m->region_count;++i)
         if (memcmp(&m->regions[i],&owner->regions[i],sizeof(m->regions[i]))) return 0;
-        if (m->regions[i].access&(SS_ACCESS_GPU_READ|SS_ACCESS_GPU_WRITE)) mapped|=1u<<i;
-    }
-    if (!mapped || share->shared_regions!=mapped) return 0;
     *peer=*grant; peer->devices=SS_DEVICE_GPU; peer->worker_cores=0; peer->npu_core=SS_NPU_CORE_NONE;
     peer->capture_frames=0;
     unsigned core=0;
