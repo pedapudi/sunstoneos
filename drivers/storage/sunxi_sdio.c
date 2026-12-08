@@ -197,6 +197,18 @@ static void prepare_step(struct sunxi_sdio *h)
         h->state = SUNXI_SDIO_READY; return;
     }
 }
+/* Set THLD's read threshold to the block size, read back. The value found is kept for quiesce. */
+static int read_threshold(struct sunxi_sdio *h, uint32_t block)
+{
+    uint32_t value, want;
+    if (!rd(h, SUNXI_SMHC_THLD, &value)) return 0;
+    if (!h->thld_set) { h->thld_found = value; h->thld_set = 1; }
+    want = (value & ~SUNXI_SMHC_THLD_READ_MASK) | SUNXI_SMHC_THLD_READ_SIZE(block) | SUNXI_SMHC_THLD_READ_ENABLE;
+    if (value == want) return 1;
+    if (!wr(h, SUNXI_SMHC_THLD, want) || !rd(h, SUNXI_SMHC_THLD, &value)) return 0;
+    if (value != want) { sunxi_sdio_stop(h, SUNXI_SDIO_SETUP_ERROR); return 0; }
+    return 1;
+}
 static void issue_step(struct sunxi_sdio *h)
 {
     uint32_t value;
@@ -215,6 +227,13 @@ static void issue_step(struct sunxi_sdio *h)
         if (h->request.argument & START) command |= SUNXI_SMHC_CMD_WRITE;
         uint32_t block = h->request.block_bytes ? h->request.block_bytes : (uint32_t)h->request.bytes;
         if (!wr(h, BLKSZ, block) || !wr(h, BCNT, (uint32_t)h->request.bytes)) return;
+        /* A read longer than the FIFO fills it whenever the CPU drains more slowly than the card sends (25 MB/s at
+         * 50 MHz four-bit fills 4 KiB in 164 us). The read threshold at the block size makes the controller pause
+         * between blocks; without it the clock stops inside a block and the block's CRC fails. */
+        if (!(h->request.argument & START) && !read_threshold(h, block)) return;
+        size_t blocks = (h->request.bytes + 511u) / 512u;
+        if (!(h->request.argument & START) && blocks > h->largest_read_blocks)
+            h->largest_read_blocks = (uint16_t)(blocks > 65535u ? 65535u : blocks);
     }
     /* Preserve persistent SDIO/card interrupt bits; never request auto-CMD12. */
     uint32_t mask=(h->sdio_pending?0:SDIO_IRQ)|ERRORS|CMD_DONE;
@@ -313,7 +332,13 @@ static void quiesce_step(struct sunxi_sdio *h)
         if (!rd(h, CLKCR, &value)) return;
         if (value) { sunxi_sdio_stop(h, SUNXI_SDIO_SETUP_ERROR); return; }
         if (!wr(h, IMASK, 0) || !wr(h, IDIE, 0) ||
-            (h->events&&(!rd(h,GCTRL,&value)||!wr(h,GCTRL,value&~GLOBAL_IRQ))) || !barrier(h)) return;
+            (h->events&&(!rd(h,GCTRL,&value)||!wr(h,GCTRL,value&~GLOBAL_IRQ)))) return;
+        if (h->thld_set) {
+            if (!wr(h, SUNXI_SMHC_THLD, h->thld_found) || !rd(h, SUNXI_SMHC_THLD, &value)) return;
+            if (value != h->thld_found) { sunxi_sdio_stop(h, SUNXI_SDIO_SETUP_ERROR); return; }
+            h->thld_set = 0;
+        }
+        if (!barrier(h)) return;
         h->step = 2; return;
     default: {
         uint32_t clock, mask, dma, control=0;
@@ -353,6 +378,7 @@ static void transfer_step(struct sunxi_sdio *h)
         if (!rd(h, STATUS, &status)) return;
         h->result.status = status;
         unsigned level = SUNXI_SMHC_STATUS_FIFO_LEVEL(status), n;
+        if (level > h->peak_level) h->peak_level = (uint16_t)level;
         if (write) n = (status & SUNXI_SMHC_STATUS_FIFO_FULL) || level >= SUNXI_SMHC_FIFO_DEPTH ? 0 : SUNXI_SMHC_FIFO_DEPTH - level;
         else n = (status & SUNXI_SMHC_STATUS_FIFO_EMPTY) ? 0 : level ? level : 1;
         size_t left = (h->request.bytes - h->result.transferred) / 4;

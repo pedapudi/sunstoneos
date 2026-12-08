@@ -79,6 +79,7 @@ void a733_radio_report_platform(struct a733_radio_report *r,const struct a733_ra
                 (uint8_t)(f->has_manufacturer?1:0),{0,0}};
         }
     }
+    a733_radio_report_sdio(r,&p->host);
 }
 void a733_radio_report_session_failure(struct a733_radio_report *r,unsigned line,unsigned stage)
 {if(line&&!r->head.fail_site)r->head.fail_site=(line<<16)|0x100u|(stage&0xfeffu);}
@@ -152,14 +153,19 @@ void a733_radio_report_fault_site(struct a733_radio_report *r,const struct aic88
 {if(!r->has_fault){r->fault=*f;r->has_fault=1;if(t&&!r->has_trace){r->trace=*t;r->has_trace=1;}}}
 void a733_radio_report_trace(struct a733_radio_report *r,const struct aic8800_transport_trace *t)
 {if(!r->has_trace){r->trace=*t;r->has_trace=1;}}
-void a733_radio_report_host_fault(struct a733_radio_report *r,const struct sunxi_sdio *h)
+void a733_radio_report_sdio(struct a733_radio_report *r,const struct sunxi_sdio *h)
 {
-    if(r->host.flags||!h||h->state!=SUNXI_SDIO_FAULT)return;
-    r->host=(struct a733_radio_host_fault){.interrupts=h->result.interrupts,.status=h->result.status,
-        .transferred=(uint16_t)(h->result.transferred>65535u?65535u:h->result.transferred),
-        .bytes=(uint16_t)(h->request.bytes>65535u?65535u:h->request.bytes),.error=(uint8_t)h->result.error,
-        .command=h->request.command,.step=h->step,
-        .flags=(uint8_t)(1u|(h->response_seen?2u:0)|((h->request.argument&(1u<<31))?4u:0))};
+    if(!h)return;
+    struct a733_radio_sdio *s=&r->sdio;
+    if(h->peak_level>s->peak_level)s->peak_level=h->peak_level;
+    if(h->largest_read_blocks>s->largest_read_blocks)
+        s->largest_read_blocks=(uint8_t)(h->largest_read_blocks>255u?255u:h->largest_read_blocks);
+    if((s->code&15u)||h->state!=SUNXI_SDIO_FAULT)return;
+    s->interrupts=h->result.interrupts;s->status=h->result.status;
+    s->transferred=(uint16_t)(h->result.transferred>65535u?65535u:h->result.transferred);
+    s->bytes=(uint16_t)(h->request.bytes>65535u?65535u:h->request.bytes);
+    s->code=(uint8_t)(((unsigned)h->result.error&15u)|(h->response_seen?16u:0)|((h->request.argument&(1u<<31))?32u:0)|
+        (h->request.command==53?64u:0));
 }
 void a733_radio_report_address(struct a733_radio_report *r,const struct aic8800_address_record *a)
 {r->address=*a;r->has_address=1;}
@@ -224,8 +230,8 @@ size_t a733_radio_report_encode(const struct a733_radio_report *r,void *out,size
     if(r->has_address)head.flags|=16384u;
     if(r->has_data)head.flags|=32768u;
     uint8_t *at=out;
-    const uint8_t *host=(const uint8_t *)&r->host;
-    for(unsigned i=0;i<A733_RADIO_RESULT_FUNCTIONS;++i)memcpy(head.functions[i].pad,host+2*i,2);
+    const uint8_t *sdio=(const uint8_t *)&r->sdio;
+    for(unsigned i=0;i<A733_RADIO_RESULT_FUNCTIONS;++i)memcpy(head.functions[i].pad,sdio+2*i,2);
     memcpy(at,&head,sizeof(head));at+=sizeof(head);
     if(r->ap_count){memcpy(at,r->aps,r->ap_count*sizeof(*r->aps));at+=r->ap_count*sizeof(*r->aps);}
     if(r->has_scan){memcpy(at,&r->scan,sizeof(r->scan));at+=sizeof(r->scan);}

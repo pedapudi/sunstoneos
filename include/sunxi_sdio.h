@@ -64,6 +64,11 @@ struct sunxi_sdio {
     uint32_t version, card_hz;
     uint8_t step, response_seen, sdio_pending, entered, initialized, wide, divisor;
     uint8_t events,event_live;
+    /* The card-read threshold register (THLD) as found, restored by quiesce once a read has set it. */
+    uint32_t thld_found;
+    uint8_t thld_set;
+    /* The fullest FIFO any STATUS read saw, in words, and the longest read issued, in 512-byte blocks rounded up. */
+    uint16_t peak_level, largest_read_blocks;
 };
 
 /* Single serialized owner; no API is safe for concurrent task/ISR use.

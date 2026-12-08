@@ -27,19 +27,20 @@ enum a733_radio_stage {
 #define A733_RADIO_RESULT_FUNCTIONS 8u
 struct a733_radio_result_rail { uint8_t rail, enable, selector, flags; uint32_t programmed_uv; }; /* flags: bit0 enabled, bit1 decoded */
 struct a733_radio_result_function { uint16_t manufacturer, device; uint8_t class_code, present, pad[2]; };
-/* The SD controller's state when it faulted, from the first failure on. Version 5 left the two pad bytes of each of the
- * eight function records zero; in order they hold these 16 bytes, so a decoder without this section reads padding.
- * interrupts: the raw interrupt bits (RINT) the request had seen, including the error bits that ended it. status: the
- * status register (FIFO level, data and command state machines) read with them. transferred and bytes: the request's
- * data words moved, in bytes, and its length. error: enum sunxi_sdio_error. command: the SD command (52 or 53 for
- * the radio). step: the request's step in the controller. flags: bit 0 the controller had faulted (zero: no fault, and
- * the other fields are zero), bit 1 the command's response had arrived, bit 2 the request wrote data. */
-struct a733_radio_host_fault {
+/* The SD controller's FIFO use and its first fault. Version 5 left the two pad bytes of each of the eight function
+ * records zero; in order they hold these 16 bytes, so a decoder without this section reads padding.
+ * peak_level: the fullest the FIFO was at any STATUS read, in 32-bit words (1,024 is full). largest_read_blocks: the
+ * longest read issued, in 512-byte blocks rounded up. The rest is zero until the controller faults, and then holds
+ * that request: interrupts, the raw interrupt bits (RINT) it had seen, including the error bits that ended it;
+ * status, the status register (FIFO level, data and command state machines) read with them; transferred and bytes,
+ * the data moved and the request's length. code: bits 3:0 enum sunxi_sdio_error (0 no fault), bit 4 the command's
+ * response had arrived, bit 5 the request wrote data, bit 6 it was CMD53 (clear: CMD52 or an enumeration command). */
+struct a733_radio_sdio {
     uint32_t interrupts, status;
-    uint16_t transferred, bytes;
-    uint8_t error, command, step, flags;
+    uint16_t transferred, bytes, peak_level;
+    uint8_t largest_read_blocks, code;
 };
-_Static_assert(sizeof(struct a733_radio_host_fault)==2*A733_RADIO_RESULT_FUNCTIONS,"host fault in the function pads");
+_Static_assert(sizeof(struct a733_radio_sdio)==2*A733_RADIO_RESULT_FUNCTIONS,"SD controller in the function pads");
 /* frequency_mhz and channel are as reported; security is 0 (not parsed). ssid_bytes and ssid are always 0: the
  * layout keeps the fields so that records already captured still decode. */
 struct a733_radio_result_ap { uint8_t bssid[6], ssid_bytes; int8_t rssi_dbm; uint16_t frequency_mhz; uint8_t channel, security, ssid[32]; };
@@ -160,7 +161,7 @@ struct a733_radio_report {
     struct aic8800_transport_trace trace;
     struct aic8800_address_record address;
     struct a733_radio_data data;
-    struct a733_radio_host_fault host;
+    struct a733_radio_sdio sdio;
     unsigned has_assoc,has_scan,has_rsn,has_fault,has_trace,has_address,has_data;
 };
 /* Zero storage. Returns 0 if the allocator is incomplete. */
@@ -177,9 +178,10 @@ void a733_radio_report_session_failure(struct a733_radio_report *,unsigned line,
 void a733_radio_report_rsn(struct a733_radio_report *,const struct a733_radio_rsn *);
 /* Set the fault site section (head flags bit 12) and the transport trace after it (bit 13); the first pair set is kept.
  * The trace is the record's last section. */
-/* Keep the SD controller's fault (struct a733_radio_host_fault), once: later calls keep the first. No hardware access. */
+/* Update the SD controller's part (struct a733_radio_sdio): the peak FIFO level and longest read keep their largest
+ * values, and the first fault is kept. a733_radio_report_platform calls it. No hardware access. */
 struct sunxi_sdio;
-void a733_radio_report_host_fault(struct a733_radio_report *,const struct sunxi_sdio *);
+void a733_radio_report_sdio(struct a733_radio_report *,const struct sunxi_sdio *);
 void a733_radio_report_fault_site(struct a733_radio_report *,const struct aic8800_fault_site *,
     const struct aic8800_transport_trace *);
 /* Set the transport trace alone (head flags bit 13), when the stage ended without a fault; a trace already set is kept. */
