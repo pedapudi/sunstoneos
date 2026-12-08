@@ -169,9 +169,10 @@ bool ss_latency_timer_defer(unsigned core);
 void ss_latency_timer_irq(unsigned core, uint64_t due, uint64_t now, uintptr_t site);
 void ss_latency_timer_flush(unsigned core);
 void ss_latency_task_ready(void *task);
-/* The kernel calls this on the owning core when a deadline at kernel tick
- * `tick` expires for `task`, before the task becomes ready. */
-void ss_latency_deadline_ready(void *task, uint64_t tick);
+/* The kernel calls this on the owning core when a deadline expires for
+ * `task`, before the task becomes ready: `counter` is the counter value at
+ * which the deadline came due, the start of its tick for a tick wait. */
+void ss_latency_deadline_ready(void *task, uint64_t counter);
 /* The counter value at which kernel tick `tick` begins; it needs the time
  * base the platform publishes when it starts the tick. */
 uint64_t ss_latency_tick_counter(uint64_t tick);

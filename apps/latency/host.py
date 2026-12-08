@@ -1495,6 +1495,30 @@ def peel_latency_cause(payload, result_size=None):
     return payload, cause_tail, ping_tail, stream_mask
 
 
+KERNEL_TICK_HZ = 1000  # configTICK_RATE_HZ (include/FreeRTOSConfig.h)
+
+
+def missing_periods(cores, frequency):
+    """The places where a core's wake samples of one phase are not one kernel tick apart.
+
+    Each wake task takes one sample per kernel tick: a core outside the release mask waits for the next tick
+    (apps/latency/workload.c, wait_own), and CPU0's tick releases the others (ss_latency_tick_hook). A release stamp more
+    than one tick after the previous one marks a period that gave no sample, such as a wake that was not admitted or a
+    release CPU0 skipped because the previous wake was still pending; the remaining samples would then hide it from the
+    bar. The precise wait's stamps are rounded up to a microsecond, so the count of periods is rounded to the nearest.
+    Returns (core, metric, index, periods) for every pair whose release stamps are not one period apart."""
+    period = frequency // KERNEL_TICK_HZ
+    found = []
+    for core in cores:
+        for metric in ('wake_idle', 'wake_busy'):
+            ready = [w['ready'] for w in core['raw_wakes'] if w['metric'] == metric]
+            for index in range(1, len(ready)):
+                periods = (ready[index] - ready[index - 1] + period // 2) // period
+                if periods != 1:
+                    found.append((core['core'], metric, index, periods))
+    return found
+
+
 def decode(payload, dma=False):
     if len(payload) < RESULT_BYTES:
         raise ValueError(f'latency result must contain {RESULT_BYTES} bytes')
@@ -1730,6 +1754,10 @@ def decode(payload, dma=False):
         if not cause_tail:
             raise ValueError('wake segment report requires the cause profile')
         result['wake_segments'] = decode_wake_segments(wake_tail, frequency)
+    # The NPU load stops each core's samples between its sub-phases (npu.h), so only its sub-phases are periodic.
+    gaps = [] if npu_tail else missing_periods(cores, frequency)
+    if gaps:
+        raise ValueError('wake samples skip kernel periods (core, metric, sample, periods since the previous): %s' % gaps[:8])
     if npu_tail:
         if not cause_tail or not scheduler_tail:
             raise ValueError('NPU load report requires the traced cause profile')

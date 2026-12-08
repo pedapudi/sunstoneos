@@ -103,15 +103,22 @@ The table cannot drift from the code:
 The OS row can be measured only on the card, because its arming expires
 after boot0. The diagnostic stage-2 build `a733-stage2-armed-stop` (CMake
 definition `A733_STAGE2_STOP_ARMED`) runs the normal loader up to the OS
-entry and then:
+entry. Since 2026-12-08 it follows [card-boot.md](card-boot.md), which keeps
+the gate's `0xb1` as the only arming of a card boot, and it no longer arms
+`0x41`:
 
-- in a boot-once boot (the gate record carries the ONCE flag `0x1000`), arms
-  WDT0 `0x41` from mode 0 as the normal build does, writes LAST step `0x0f`
-  and parks on `wfe` without entering the OS. The reset about 4 seconds later
-  is the expiry of the OS row's arming after boot0;
-- in any other cold boot, such as a power-up, finishes with status 8 and
-  detail `0xb1` before arming and parks under the gate's 16-second `0xb1`,
-  the arming that the replug record shows returning the board to FEL.
+- in a boot-once boot (the gate record carries the ONCE flag `0x1000`), it
+  writes LAST step `0x0e`, stops restarting WDT0 and waits 26 seconds after
+  the last restart for the gate's `0xb1` to expire. That reset measures the
+  gate's arming after boot0 in a power epoch that a WDT0 expiry started. If
+  no reset comes, it writes step `0x0f` and returns to FEL through ROM `0x20`
+  with status 8 and detail `0x1b1`;
+- in any other cold boot, such as a power-up, it finishes at once with
+  status 8 and detail `0xb1` and returns to FEL through ROM `0x20`.
+
+The runner's `--boot-once-measure os` below still expects the earlier build's
+`0x41` stop. It must be changed to the new stop before the build is booted
+(card-boot.md, stage 2).
 
 `--boot-once-measure os` admits a boot-once run for this build. It requires
 `--approved-by coordinator`, and `measurable()` in `tools/boot_chain.py`
