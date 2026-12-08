@@ -416,7 +416,11 @@ a region or the NPU pool is refused. Existing applications do not change.
 
 ### Stage 5: memory comes from the ledger at run time
 
-**Status: implemented; host checks and the board run are pending.** A growing
+**Status: done.** Board runs 1796770453175294006-59d81c0f (the mimus CPU
+recording, mimus `78c585103`: reference text and checksums) and
+1796770423023818110-f825f920 (`queue-add`: checksum 8840) passed on allocated
+memory. The mimus run's heap peak stayed inside the linked 1 MiB, so heap
+growth has QEMU evidence only (`checks/qemu-os-boot.py`). A growing
 heap, GPU leases of allocations, and allocation zeroing. WORK regions,
 `heap_bytes` and the region initializers stop being read: the manifest tool
 refuses them.
