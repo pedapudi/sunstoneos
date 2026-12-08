@@ -313,7 +313,14 @@ def embedded_source_revision(image):
     return {'revision': data[4:44].decode(), 'known': data[44:45] == b'1', 'dirty': data[45:46] == b'1'}
 
 
-def inspect(image, kind, descriptor=None, host_tree=None, manifest=None):
+def reads_result(args):
+    """Whether the run reads the image's result record, which the record checks in inspect() exist to decode. Every run
+    that enters the image does; a boot-once run that stops in the card's stage 2 (--boot-once-measure) never enters it,
+    so a slot image built before a change to the record stays admissible for that run."""
+    return not getattr(args, 'boot_once_measure', None)
+
+
+def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, reads_result=True):
     tree = host_tree or ROOT
     host = load('board_records', tree / 'apps/os/host.py')
     names = symbols(image) if Path(image).read_bytes()[:4] == b'\x7fELF' else {}
@@ -369,18 +376,18 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None):
         require(generic or 'os_cpu_return_output' in names, 'No returning application result in image.')
         base = load('inspect_image_parts', ROOT/'tools/check-a733-smp.py')
         base.image_parts(Path(image))
-        if generic:
+        if generic and reads_result:
             host.result_geometry(image)
             returning = load('inspect_return_geometry', tree/'apps/os/cpu-return-host.py')
             geometry = returning.geometry(Path(image))
             if kind == 'gpu-return':
                 require('gpu_receipt' in geometry, 'GPU kind requires the linked GPU return receipt.')
-        else:
+        elif not generic and reads_result:
             legacy = load('inspect_legacy', (host_tree or GPU_TREE)/'apps/os/cpu-return-host.py')
             geometry = legacy.geometry(Path(image))
         if kind=='npu':
             require(NPU_DECLARED in names, 'NPU kind requires an application that declares the NPU.')
-        if generic and NPU_DECLARED in names:
+        if generic and reads_result and NPU_DECLARED in names:
             require('npu_stop' in geometry, 'NPU image requires its mandatory stop receipt.')
     else:
         require(descriptor.get('purpose')=='watchdog-reset-diagnostic','Raw probes admit only the intentional watchdog-reset diagnostic; use the native ELF contract.')
