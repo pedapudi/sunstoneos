@@ -38,7 +38,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-16 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+17 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -58,4 +58,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796718877831321940-0dfae5ac` | 2026-12-08 | 3-1 | `4d2e6e58e731` | returned | passed | run_total 29.888 s, eapol_received 2, eapol_sent 2, slowest_confirmation 0 ms, dhcp_discover_sent 1, dhcp_discover_first 249 ms, dhcp_offer_first 258 ms, dhcp_ack_first 304 ms, dhcp_naks 0, lease 86400 s, dns_servers 1, dns_lookups 1, dns_retries 0, tx_dropped 0, dns_queries 1, dns_responses 1, dns_query_first 321 ms, dns_response_first 352 ms, dns_answers 2, ip_task_wakes 105, ip_task_empty_wakes 89, transport_interrupts 0 |
 | `1796731300878617160-ef881447` | 2026-12-08 | 3-1 | `b932f91f93a2` | returned | passed | run_total 38.329 s, connect 18.982 ms, first_byte 71.149 ms, body_time 8324.3 ms, throughput 1007.7 kbit/s, body_bytes 1.04858e+06, header_bytes 1318, receives 750, http_status 200, dns_lookups 1, dns_retries 0, dns_time 53 ms, dhcp_ack_first 268 ms, ip_task_wakes 924 |
 | `1796745933851556180-f7f17145` | 2026-12-08 | 3-1 | `79acc33e295e` | returned | failed | run_total 30.906 s |
+| `1796746342351083725-88a52d19` | 2026-12-08 | 3-1 | `d294b48cda8e` | returned | failed | run_total 30.668 s |
 <!-- evidence-table:end -->
