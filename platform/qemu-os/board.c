@@ -33,6 +33,7 @@ uint64_t os_sd_owner_entry_ttbr(void) __attribute__((weak));
 extern uint64_t os_space_kernel_ttbr;
 TaskHandle_t os_sd_owner_task(void) __attribute__((weak));
 uint32_t os_sd_owner_cores_served(void) __attribute__((weak));   /* only an image with the SD owner has one */
+const uint64_t *os_large_tag(void);
 
 /* Identity of the image. The session names it and the OS refuses a session
  * that does not (os_session_admitted). */
@@ -267,8 +268,13 @@ static void monitor(void *unused)
                 }
                 flush(&s);
             }
+            /* The result record is application memory from the ledger (os_result_memory, apps/os/application.c), which
+             * only the application's space maps for EL0. The monitor, an EL0 task of the board, enters that space to
+             * read it, as the host reads it over FEL after the return on the A733. */
+            vTaskSetApplicationTaskTag(NULL, (TaskHookFunction_t)(uintptr_t)os_large_tag());
+            vTaskDelay(1);
             put(&l, "APP-FINISHED t_us="); put_dec(&l, t);
-            const struct ss_result *r = (const void *)ss_result_record;
+            const struct ss_result *r = os_application_result();
             put(&l, " status="); put_dec(&l, r->status);
             put(&l, " payload_bytes="); put_dec(&l, r->payload_bytes);
             put(&l, " result=");

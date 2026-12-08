@@ -503,7 +503,11 @@ def run_case(name, image):
     result = check_conversion(model, 1)
     tables = model.read(model.policy + model.field('umem_el1_map', 'split_pages'))
     reserved = []
+    # The ledger takes the work regions from the manifest; inputs and outputs come from the session's run description
+    # (apps/os/large.c ledger_prepare), which this model does not seal.
     for region in record['regions']:
+        if region['kind'] in ('input', 'output'):
+            continue
         base, size = int(region['address'], 0), region['bytes']
         extent = model.describe(base)
         assert extent['owner'] == 1, 'early table/device allocation takes a manifest-pinned extent'

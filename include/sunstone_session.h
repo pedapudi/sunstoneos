@@ -33,7 +33,7 @@ struct ss_session_header {
     uint32_t extents;
     uint32_t devices;               /* granted SS_DEVICE_* bitmap */
     uint32_t flags;                 /* SS_SESSION_* */
-    uint8_t manifests_sha256[32];   /* SHA-256 of the image's sunstone_manifest section */
+    uint8_t image_sha256[32];       /* the image's build identity (a733_smp_build_id) */
 };
 struct ss_extent {
     uint32_t type;
@@ -46,7 +46,9 @@ struct ss_extent {
 enum {
     SS_EXTENT_THERMAL = 1, SS_EXTENT_AUDIO = 2, SS_EXTENT_NPU = 3, SS_EXTENT_CPU_GRANT = 4, SS_EXTENT_JPEG = 5, SS_EXTENT_USB_MEMORY = 6,
     SS_EXTENT_DMA = 7,             /* adopted DMA0 RAM-copy service facts */
-    SS_EXTENT_INPUTS = 16           /* struct ss_input_fact per INPUT region, manifest order */
+    SS_EXTENT_INPUTS = 16,          /* struct ss_input_fact per input, in run-description order */
+    SS_EXTENT_OUTPUTS = 17,         /* struct ss_output_fact per output, in run-description order */
+    SS_EXTENT_RUN = 18              /* struct ss_run_fact: the run's deadlines and result size */
 };
 /* Optional USB class NC-pool geometry and read-only application alias.
  * The evidence field preserves the wire layout for host records; the image
@@ -56,13 +58,31 @@ struct ss_usb_memory_extent {
     uint8_t evidence[32];
 };
 SS_STATIC_ASSERT(sizeof(struct ss_usb_memory_extent)==64,"USB memory extent layout");
+/* The run description (docs/designs/application-manifest-removal.md, "The harness separates from the application").
+ * The host places each input and output in the application window (0x44000000 to 0x47000000) or in upper memory
+ * (from 0x48000000, on a 2 MiB boundary), and admission refuses one outside those areas or overlapping another. An input
+ * is the host's upload: the main task authenticates its bytes against sha256 before <name>_main, and upper memory maps
+ * it read-only. Admission takes an output's memory and zeroes it; the host reads it back after the run. The grant's
+ * region spans list the inputs, then the outputs, then the manifest's other regions. */
 struct ss_input_fact {
-    uint64_t bytes;
+    uint64_t address, bytes;
     uint8_t sha256[32];
 };
+struct ss_output_fact {
+    uint64_t address, bytes;
+};
+/* run_us bounds the run from the start of <name>_main (0: the session lifetime bounds it); the CPU return keeps
+ * return_reserve_us before the session deadline; result_bytes is the most that ss_finish may publish, and admission
+ * takes a record of that size below 4 GiB, where the runner's 32-bit FEL reads reach it. */
+struct ss_run_fact {
+    uint64_t run_us, return_reserve_us, result_bytes;
+};
+/* The most input and output facts one session page can hold, each at least 16 bytes: the size of the grant's span table. */
+#define SS_SESSION_FACTS_MAX ((SS_SESSION_MAX_BYTES - SS_SESSION_PREFIX_BYTES - 64u) / 16u)
 SS_STATIC_ASSERT(sizeof(struct ss_session_header) == 64 && offsetof(struct ss_session_header, devices) == 24 &&
-    offsetof(struct ss_session_header, manifests_sha256) == 32, "ss_session_header layout");
-SS_STATIC_ASSERT(sizeof(struct ss_extent) == 8 && sizeof(struct ss_input_fact) == 40, "ss_extent layout");
+    offsetof(struct ss_session_header, image_sha256) == 32, "ss_session_header layout");
+SS_STATIC_ASSERT(sizeof(struct ss_extent) == 8 && sizeof(struct ss_input_fact) == 48 && sizeof(struct ss_output_fact) == 16 &&
+    sizeof(struct ss_run_fact) == 24, "ss_extent layout");
 
 /* Host channel frame header: today's 64-byte USB0 response header. */
 #define SS_FRAME_MAGIC UINT32_C(0x424d494d)
@@ -84,7 +104,9 @@ SS_STATIC_ASSERT(sizeof(struct ss_host_frame) == 64 && offsetof(struct ss_host_f
 /* OS-owned result record that ss_finish writes; the payload follows. */
 #define SS_RESULT_MAGIC UINT64_C(0x31544c5553455241) /* "ARESULT1" */
 #define SS_RESULT_VERSION 1u
-enum { SS_RESULT_FINISHED = 1, SS_RESULT_FAILED = 2 };
+/* SS_RESULT_PUBLISHED: the record is the image's fixed one, and its 16-byte payload is the address and size of the
+ * published record, which the OS took below 4 GiB at admission and ss_finish fills. */
+enum { SS_RESULT_FINISHED = 1, SS_RESULT_FAILED = 2, SS_RESULT_PUBLISHED = 3 };
 struct ss_result {
     uint64_t magic, version, bytes;  /* bytes: header plus payload capacity */
     uint64_t epoch, generation, status, payload_bytes;

@@ -33,6 +33,15 @@ rows = []
 CARD_GATE = bytes.fromhex('00f020e3') * 6 + bytes(8)
 
 
+# Where the modeled OS published the result record: ledger DRAM below 4 GiB (apps/os/application.c os_result_memory).
+PUBLISHED_AT = 0x50000000
+
+
+def published_fixed(address, size, epoch, generation):
+    """The image's fixed result record naming a published record of size bytes at address (status SS_RESULT_PUBLISHED)."""
+    return struct.pack('<7Q2Q', 0x31544c5553455241, 1, 104, epoch, generation, 3, 16, address, size) + bytes(32)
+
+
 def passed(name):
     rows.append({'name':name,'passed':True})
     print('PASS',name)
@@ -2035,6 +2044,8 @@ def gpu_capture_cases(out, gpu_images):
             struct.pack_into('<7Q',output,0,0x31544c5553455241,1,len(output),epoch,generation,1,len(payload))
             output[56:56+len(payload)]=payload
             if variant=='foreign-output':struct.pack_into('<Q',output,24,epoch+1)
+            # The image's fixed record names the record the OS published at admission (apps/os/application.c).
+            fixed=published_fixed(PUBLISHED_AT,len(output),epoch,generation)
             version=3 if diagnostic else 1
             jobs=0 if diagnostic else 7
             flags=0 if diagnostic and diagnostic['stage']==1 else 63
@@ -2055,7 +2066,7 @@ def gpu_capture_cases(out, gpu_images):
             struct.pack_into('<I',r,thermal['readings']['members']['count'],1)
             if variant=='thermal-unknown':struct.pack_into('<I',w,thermal['window']['members']['ready'],0)
             if variant=='thermal-incomplete':struct.pack_into('<Q',r,0,101)
-            objects=[(geo['report_address'],copied_return_report(epoch)),(geo['output_address'],output),
+            objects=[(geo['report_address'],copied_return_report(epoch)),(geo['output_address'],fixed),(PUBLISHED_AT,output),
                      (gpu['address'],receipt),(thermal['window']['address'],w),(thermal['readings']['address'],r)]
             model=Model('normal')
             for address,data in objects:model.memory.update({address+n:b for n,b in enumerate(data)})
@@ -2160,7 +2171,8 @@ def report_cases(out,hello):
             args=arguments(control);args.image=hello;args.kind='cpu-return'
             model=Model('normal')
             output=struct.pack('<7Q',0x31544c5553455241,1,56+limit,2 if foreign else 1,2,1,8)+b'complete'+bytes(limit-8)
-            for address,data in [(geo['report_address'],copied_return_report(1)),(geo['output_address'],output)]:
+            fixed=published_fixed(PUBLISHED_AT,len(output),1,2)
+            for address,data in [(geo['report_address'],copied_return_report(1)),(geo['output_address'],fixed),(PUBLISHED_AT,output)]:
                 model.memory.update({address+n:b for n,b in enumerate(data)})
             class Backend(board.Live):
                 rail_phases=()

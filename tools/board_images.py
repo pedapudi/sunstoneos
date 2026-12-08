@@ -645,12 +645,15 @@ def prepare(args, info, live, out, *, dma_binding=None):
     image_info = records.image_manifest(args.image)
     if struct.unpack_from('<Q', raw, 592)[0] == records.SESSION_MAGIC:
         old = records.session_decode(raw)
-        services = {k: v for k, v in old['extents'].items() if k != records.INPUTS}
+        # The template's run description passes through: its input addresses, outputs, deadlines and result size.
+        run_kinds = (records.INPUTS, records.OUTPUTS, records.RUN_FACT)
+        services = {k: v for k, v in old['extents'].items() if k not in run_kinds}
+        template_run = records.decode_run(old['extents']) if records.RUN_FACT in old['extents'] else None
         devices, flags = old['devices'], old['flags']
     else:
         require(len(raw) == 904, 'Supply a typed session bundle for NPU/audio images.')
         services = {records.THERMAL: raw[592:808], records.CPU_GRANT: raw[808:904]}
-        devices, flags = 0, records.BIND_SID
+        devices, flags, template_run = 0, records.BIND_SID, None
     # The session grants the NPU exactly when the application declares it; only then does the host read the NPU records.
     npu_session = records.NPU in services
     require(npu_session == (NPU_DECLARED in (info.get('symbols') or {})),
@@ -711,10 +714,11 @@ def prepare(args, info, live, out, *, dma_binding=None):
     if not inputs and image_info['manifest']['name'] == 'hello-compute':
         inputs = [b'SunstoneOS board control\n']
     elif not inputs:
-        inputs = [(template/f'input-{i}.bin').read_bytes() for i, _ in enumerate(records.regions(image_info['manifest'], (1,)))]
+        count = len(template_run['inputs']) if template_run else len(records.regions(image_info['manifest'], (1,)))
+        inputs = [(template/f'input-{i}.bin').read_bytes() for i in range(count)]
     producer = load('runner_session_prepare', tree/'apps/os/prepare.py')
     meta = producer.prepare(args.image, prefix, services, inputs, out, devices=devices, flags=flags,
-                            npu_pool=records.parse_npu_pool(getattr(args, 'npu_pool', None)))
+                            npu_pool=records.parse_npu_pool(getattr(args, 'npu_pool', None)), run=template_run)
     if dma_authority is not None:
         write(out/'dma-authority.json', dma_authority)
     session = (out/'session.bin').read_bytes()
@@ -754,7 +758,8 @@ def prepare(args, info, live, out, *, dma_binding=None):
     returning = load('prepare_return_geometry', tree/'apps/os/cpu-return-host.py')
     plan = dict(meta, epoch=epoch, generation=generation, uploads=uploads, launch=['exe', '0x52000'],
                 host_admission=host_admission, watchdog=watchdog, lifetime=lifetime, format='generic', geometry=geometry,
-                return_host=returning, input_regions=list(meta['uploads']) + radio_regions, image_ram=returning.IMAGE_RAM)
+                return_host=returning, input_regions=list(meta['uploads']) + list(meta['outputs']) + radio_regions,
+                image_ram=returning.IMAGE_RAM)
     if getattr(args, 'wifi', None):
         credential_session(session, host_admission, records.manifest_tool.DEVICES['radio'])
         # The credential is a separate input, uploaded by the runner from memory (Live.deliver_credential); it is not
@@ -1111,6 +1116,14 @@ def capture(owner, plan, args):
             copied[name] = owner.read(address, size, out/(name + '.bin'))
         except (ValueError, struct.error) as error:
             thermal_rows_error = str(error)
+    # The published result record is in ledger DRAM that the OS took at admission; the fixed record names it.
+    published_error = None
+    try:
+        location = records.host.published_location(copied['output-record'], plan['epoch'], plan['generation'])
+        if location is not None:
+            copied['result-record'] = owner.read(location[0], location[1], out/'result-record.bin')
+    except (ValueError, struct.error) as error:
+        published_error = str(error)
     if 'device-ranges-head' in copied:
         # The first page of the published list is in DRAM that the OS chose at run time, so its address comes from the copied head.
         head = struct.unpack('<Q', copied['device-ranges-head'])[0]
@@ -1172,20 +1185,19 @@ def capture(owner, plan, args):
                 decoded['cpu_clock_error'] = str(error)
         decoded['output_capture_sha256'] = hashlib.sha256(copied['output-record']).hexdigest()
         try:
-            info = records.host.image_manifest(args.image)
             if owner.record.get('failure_return'):
                 # The image returned after its first failure. The record is
                 # the failure result, never an application result.
                 valid = False
                 try:
                     decoded['failure'], payload = records.host.decode_failure(
-                        copied['output-record'], plan['epoch'], plan['generation'], info['manifest']['output_limit'])
+                        copied['output-record'], plan['epoch'], plan['generation'])
                     decoded['output_capture_status'] = 'failure'
                 except (ValueError, KeyError, struct.error) as error:
                     decoded.update(output_capture_status='failure-record-absent', output_error=str(error))
             else:
-                payload = records.host.decode_result(copied['output-record'], plan['epoch'], plan['generation'],
-                                                      info['manifest']['output_limit'])
+                require('result-record' in copied, published_error or 'The fixed result record publishes no record.')
+                payload = records.host.decode_result(copied['result-record'], plan['epoch'], plan['generation'])
                 decoded['output_capture_status'] = 'decoded'
         except (ValueError, KeyError, struct.error) as error:
             valid = False

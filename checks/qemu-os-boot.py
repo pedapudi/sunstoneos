@@ -404,22 +404,26 @@ def thermal_service(total, cpu_critical=0):
 
 
 def session_for(elf, input_bytes, cpu_critical=0, lifetime=None):
-    """The complete sealed session of the image's application and its launch contract. The session lasts lifetime seconds,
-    by default the lifetime tools/session.py derives from the manifest."""
+    """The complete sealed session of the image's application, its launch contract, the image's manifest and the run
+    description. The run description is the one tools/session.py derives: the manifest's input regions, or, for an
+    application without them, inputs the host places. The session lasts lifetime seconds, by default the lifetime
+    tools/session.py derives from the run description."""
     info = host.image_manifest(elf)
-    lifetime = lifetime or host.session_lifetime.derive(info['manifest'])
+    given = input_bytes if isinstance(input_bytes, list) else [input_bytes] if input_bytes is not None else []
+    run = host.run_description(info['manifest'], given)
+    lifetime = lifetime or host.session_lifetime.derive({'run_deadline_us': run['run_us'],
+                                                         'return_reserve_us': run['return_reserve_us']})
     identity = elf_bytes(elf, 'a733_smp_build_id', 32)
     services = {host.THERMAL: thermal_service(host.PREFIX_BYTES + host.SERVICE_BYTES[host.THERMAL], cpu_critical)}
-    given = input_bytes if isinstance(input_bytes, list) else [input_bytes] if input_bytes is not None else []
-    raw = host.session_bytes(board_prefix(identity, lifetime), services, info['manifest'], info['sha256'],
-                             info['manifest']['devices_required'], host.BIND_SID, given)
+    raw = host.session_bytes(board_prefix(identity, lifetime), services, run,
+                             info['manifest']['devices_required'], host.BIND_SID, info['manifest'])
     epoch, generation, lease = struct.unpack_from('<3Q', raw, 24)
     # The supervised launch contract (apps/board/prepare.py request_bytes): the loader
     # stamps the times and the magic when it launches.
     h = hashlib.sha256(raw).digest()
     contract = struct.pack('<6Q', 0, 2, 224, epoch, generation, generation ^ (2 ** 64 - 1)) + identity
     contract += struct.pack('<14Q', 0, 0, 0, 0, lease, 0, 0, 0, 0, 0, 0, 0, SESSION_ADDRESS, len(raw)) + h
-    return raw, contract + bytes(4096 - len(contract)), info
+    return raw, contract + bytes(4096 - len(contract)), info, run
 
 
 SCENARIO = struct.Struct('<3Q2I5Q5i5iQQQQQQ3Q')
@@ -648,7 +652,7 @@ def main():
 
     def build_hello(name, services=None, usb=True):
         image = Image(out / name, services_source=services)
-        manifest = ROOT / 'apps/hello-compute/manifest.json'
+        manifest = ROOT / 'checks/qemu-os/hello-manifest.json'
         if usb:
             manifest = usb_manifest(name, manifest)
         application = image.application('hello-compute', ['apps/hello-compute/main.c'],
@@ -687,7 +691,7 @@ def main():
         else:
             image = Image(out / name, partitioned=scheduler, board_source=board)
             application = image.application('hello-compute', ['apps/hello-compute/main.c'],
-                                             usb_manifest(name, ROOT / 'apps/hello-compute/manifest.json'))
+                                             usb_manifest(name, ROOT / 'checks/qemu-os/hello-manifest.json'))
         return image.build(application)
 
     def build_el0_abort():
@@ -736,6 +740,11 @@ def main():
         image = Image(out / 'build-no-manifest')
         return image.build(image.application('no-manifest', ['apps/no-manifest/main.c'], None))
 
+    def build_hello_no_manifest():
+        """hello-compute as cmake/a733-os.cmake builds it: without a manifest, its input placed by the host."""
+        image = Image(out / 'build-hello-no-manifest')
+        return image.build(image.application('hello-compute', ['apps/hello-compute/main.c'], None))
+
     def build_notify():
         """An application that is given the OS's notifications while it waits (docs/notifications.md)."""
         image = Image(out / 'build-notify')
@@ -780,7 +789,7 @@ def main():
         """An application that is started while the transport becomes ready between its liveness test and its wait."""
         image = Image(out / 'build-usb-race', extra_sources=['checks/qemu-os/usb-race.c'])
         application = image.application('hello-compute', ['apps/hello-compute/main.c'],
-                                        usb_manifest('usb-race', ROOT / 'apps/hello-compute/manifest.json'))
+                                        usb_manifest('usb-race', ROOT / 'checks/qemu-os/hello-manifest.json'))
         return image.build(application, wraps=['board_service_blocked_until'])
 
     def build_slot1():
@@ -838,6 +847,7 @@ def main():
         heap_elf, heap_big_elf, heap_early_elf = heap_elf.result(), heap_big_elf.result(), heap_early.result()
         notify_elf = pool.submit(build_notify).result()
         no_manifest_elf = pool.submit(build_no_manifest).result()
+        hello_no_manifest_elf = pool.submit(build_hello_no_manifest).result()
         tlbi_elfs = {k: pool.submit(build_tlbi, 'build-tlbi-%d-%d' % k, *k).result() for k in ((0, 1), (1, 1), (2, 10), (3, 1))}
         upper_elf = pool.submit(build_upper).result()
         usb_race_elf = pool.submit(build_usb_race).result()
@@ -855,9 +865,8 @@ def main():
     no_usb_elf = no_usb_elf.result()
 
     def run_case(name, elf, scenario_bytes, input_bytes=data, memory='512M', extra_inputs=(), cpu_critical=0, lifetime=None):
-        raw, contract, info = session_for(elf, input_bytes, cpu_critical, lifetime)
-        given = input_bytes if isinstance(input_bytes, list) else [input_bytes] if input_bytes is not None else []
-        inputs = [(info['manifest']['regions'][i]['address'], b) for i, b in enumerate(given)]
+        raw, contract, info, run = session_for(elf, input_bytes, cpu_critical, lifetime)
+        inputs = list(run['inputs'])
         inputs += list(extra_inputs)
         output, status, seconds = boot(elf, raw, contract, scenario_bytes, inputs, out / (name + '.log'), memory=memory)
         case = Case(name, output, status, seconds, out / (name + '.log'))
@@ -1039,6 +1048,16 @@ def main():
     c.require(abs(longer - margin - 37_000_000) < 5_000_000,
               'the margin moved by %d us, not by the 37 s of the longer session' % (longer - margin))
 
+    # hello-compute without a manifest (docs/designs/application-manifest-removal.md, stage 3): the host places its input in
+    # the window, the session's INPUTS extent carries the address, the grant lists it first and the main task returns the
+    # Adler-32 of the bytes the host placed, in the record the OS published at admission.
+    c = run_case('hello-without-manifest', hello_no_manifest_elf, scenario(usb_ready_ms=usb_delay_ms))
+    c.clean()
+    c.require(c.main is not None and c.main['name'] == 'hello-compute' and c.main['regions'] == '1',
+              'the manifest-less hello-compute was not granted its one input')
+    c.require(c.finished is not None and c.finished['status'] == '1' and bytes.fromhex(c.finished['result']) == expected,
+              'the manifest-less hello-compute did not return the Adler-32 of its placed input')
+
     # 10. The hardware facts probe (docs/hardware/a733-facts-probe.md): every core records its registers at EL1 before
     # the scheduler, the application returns the table, and the host decoder reads it. QEMU's GICv3 is not the
     # A733's, so the table names the virtual board and can never be merged into the hardware facts.
@@ -1219,11 +1238,12 @@ def main():
     c.require(int(c.failure['value'], 16) == 0x8c000000, 'the byte after the upper region faults at %s' % c.failure['value'])
 
     # The main stack comes from upper memory with an unmapped guard block below it: an overflow is an EL0 fault in the guard.
-    # Admission takes the thermal reading table's block (0x50000000) first, then the guard block and the stack above it.
+    # Admission takes the thermal reading table's block (0x50000000) first, then the result record's (0x50200000,
+    # os_result_memory in apps/os/application.c), then the guard block and the stack above it.
     c = run_case('main-stack-overflow-hits-guard', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(2), '4G')
     c.failed_with('APPLICATION', 0xe24)
     guard = int(c.failure['value'], 16)
-    c.require(0x50200000 <= guard < 0x50400000, 'the overflow faulted at %#x, not in the guard block 0x50200000..0x50400000' % guard)
+    c.require(0x50400000 <= guard < 0x50600000, 'the overflow faulted at %#x, not in the guard block 0x50400000..0x50600000' % guard)
 
     # A task that the application creates in its init hook, which the OS calls before the scheduler where no task creates
     # anything, runs in the application's space: it stores to the main task's ledger stack and to a region, and the main

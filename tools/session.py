@@ -1,32 +1,41 @@
 #!/usr/bin/env python3
 """Build and check the typed board session of a SunstoneOS image, with no device access and no old queue entry.
 
-    session.py build IMAGE --out DIR [--manifest M] [--npu-declaration D] [--input FILE ...]
+    session.py build IMAGE --out DIR [--manifest M] [--npu-declaration D] [--input FILE ...] [--output BYTES ...]
+                             [--run-us N] [--return-reserve-us N] [--result-bytes N] [--device NAME ...] [--clock-grant]
                              [--decoder FILE] [--device-profile usb-host|radio-scan] [--lifetime-seconds N]
     session.py check DIR_OR_SESSION [--image IMAGE] [--admit [--lifetime returning|resident]] [--json]
 
 build writes the complete session of IMAGE to DIR/template/session.bin, the input files to DIR/template/input-N.bin, and DIR/session.json, which
 records what each field came from. The template is what `board.py submit --template DIR/template` takes; the runner draws a fresh epoch,
-generation and lease and re-derives the live thermal fields when it launches. --decoder copies the application's decoder (for example the one
-apps/npu-graphs/host.py writes) to DIR/decoder.py, the file that `board.py submit --decoder` takes. Every field is read from the image or from tools/session-facts.json:
+generation and lease and re-derives the live thermal fields when it launches; it keeps the run description. --decoder copies the application's
+decoder (for example the one apps/npu-graphs/host.py writes) to DIR/decoder.py, the file that `board.py submit --decoder` takes. Every field is
+read from the command line, the image or tools/session-facts.json:
 
-  image identity, manifest digest   the image's build ID (tools/check-a733-smp.py) and its sunstone_manifest section
-  devices, flags, workload          the device classes the manifest declares (required or optional) that the session can grant: the GPU, when the
+  image identity                    the image's build ID (tools/check-a733-smp.py), in the board prefix and the session header
+  run description                   the inputs (--input FILE, repeated), the outputs (--output BYTES, repeated), --run-us, --return-reserve-us
+                                    and --result-bytes, the most bytes ss_finish publishes (docs/designs/application-manifest-removal.md,
+                                    "The harness separates from the application"). The host places each input and output as the
+                                    generator places regions (apps/os/host.py run_description). For an image whose manifest declares
+                                    input or output regions, they take the regions' addresses, in the manifest's order, and a pinned
+                                    digest must match; an option not given takes the manifest's value, which the generator fills for an
+                                    application without a manifest (run_us 0, return reserve 5 s, result 48 bytes)
+  devices, flags, workload          --device NAME for each class to grant, or else the device classes the manifest declares (required or
+                                    optional), each granted when the session can grant it: the GPU, when the
                                     image links the GPU service. It has no session record, so the bit and the image's service are the whole
                                     grant. --device-profile radio-scan selects the passive scan producer and its pinned sources.
                                     USB host selection requires a reviewed profile that is not yet pinned. Other classes need facts
                                     this file does not pin (see DEVICE_FACTS); an optional one is left out
                                     and named in session.json, a required one is an error that names what is missing
-  which service records             the thermal record always; the CPU clock grant only with --clock-grant (and --perf), for a manifest
-                                    that declares cpu.clock_grants (cpu.perf); the NPU service when the application declares the NPU
+  which service records             the thermal record always; the CPU clock grant only with --clock-grant (and --perf); the NPU service
+                                    when the application declares the NPU
                                     (ss_application_npu; the NPU is a service, not a device bit); a DMA service is refused
   NPU flags                         the image's ss_application_npu (the manifest's npu.observe)
   NPU pool request                  --npu-pool BASE:BYTES (default 0:0: the allocator chooses)
   NPU declaration                   the image's ss_application_npu (the manifest's npu section); --npu-declaration D (a manifest with an
                                     npu section, or a bare slots/in_flight/graphs/links object) and --manifest M must agree with it
-  inputs                            --input FILE for each manifest input region, in order (their digests go into the session)
-  session lifetime                  --lifetime-seconds N, or the lifetime tools/session_lifetime.py derives from the manifest's run_us
-                                    and return_reserve_us; the OS admission refuses a lifetime the manifest's deadlines do not fit
+  session lifetime                  --lifetime-seconds N, or the lifetime tools/session_lifetime.py derives from the run description's
+                                    run_us and return reserve; the OS admission refuses a lifetime those deadlines do not fit
   board and evidence facts          tools/session-facts.json: the board prefix, thermal and grant records and the NPU authority words of
                                     the profile the image needs ("npu" for an application that declares the NPU, else "control")
   passive radio scan               --device-profile radio-scan requires the radio declaration and linked scan service. The existing
@@ -331,7 +340,8 @@ def declaration_of(path):
     return values
 
 
-def describe(image, manifest_path=None, npu_declaration=None, host=None, clock_grant=False, perf=None, device_profile=None):
+def describe(image, manifest_path=None, npu_declaration=None, host=None, clock_grant=False, perf=None, device_profile=None,
+             devices=None):
     """Everything about IMAGE that the session depends on, or a SessionError naming the field that cannot be determined."""
     host = host or records()
     image = Path(image)
@@ -354,16 +364,20 @@ def describe(image, manifest_path=None, npu_declaration=None, host=None, clock_g
             raise SessionError('manifest: %s does not pack to the manifest section of %s' % (manifest_path, image))
         declared = tool.load(manifest_path).get('npu')
     names = load('session_tool_devices', ROOT / 'tools/sunstone-manifest.py').DEVICES
-    granted, left_out = devices_for(manifest, symbols, names, device_profile)
-    plan = {'image': str(image), 'manifest': manifest, 'manifest_sha256': info['sha256'], 'devices': granted, 'devices_left_out': left_out,
+    declaration = manifest
+    if devices is not None:
+        # The run description names the classes to grant; each is granted as a required class is.
+        unknown = [name for name in devices if name not in names]
+        if unknown:
+            raise SessionError('devices: unknown class %s (tools/sunstone-manifest.py DEVICES)' % ', '.join(unknown))
+        mask = sum(names[name] for name in set(devices))
+        declaration = {'devices_required': mask, 'devices_optional': 0}
+    granted, left_out = devices_for(declaration, symbols, names, device_profile)
+    plan = {'image': str(image), 'manifest': manifest, 'devices': granted, 'devices_left_out': left_out,
             'flags': host.BIND_SID, 'services': ['thermal'], 'symbols': symbols, 'elf': elf}
     if clock_grant or perf:
-        # A CPU clock grant is written only on request, and only for an application whose manifest declares that it may use
-        # one (and perf). The maxima are the reviewed points; the runner's approval policy sees the record.
-        if not manifest['clock_use'] & 1:
-            raise SessionError('clock grant: the manifest of %s does not declare cpu.clock_grants' % manifest['name'])
-        if perf and not manifest['clock_use'] & 2:
-            raise SessionError('perf: the manifest of %s does not declare cpu.perf' % manifest['name'])
+        # A CPU clock grant is written only on request: the harness decides it. The maxima are the reviewed points; the
+        # runner's approval policy sees the record.
         plan['services'].append('cpu_grant')
         plan['perf'] = {'high': 1, 'low': 2}[perf] if perf else 0
     if SYMBOLS['npu'] in symbols:
@@ -389,12 +403,17 @@ def describe(image, manifest_path=None, npu_declaration=None, host=None, clock_g
     return plan
 
 
-def input_values(plan, inputs, host):
+def run_of(plan, inputs, host, outputs=(), run_us=None, return_reserve_us=None, result_bytes=None):
+    """The run description (apps/os/host.py run_description) from the command line and the manifest."""
     regions = host.regions(plan['manifest'], (1,))
-    if len(inputs) != len(regions):
+    if regions and len(inputs) != len(regions):
         raise SessionError('inputs: the manifest declares %d input regions and %d --input files were given (%s)'
-                           % (len(regions), len(inputs), ', '.join('%#x:%d' % (r['address'], r['bytes']) for r in regions) or 'none'))
-    return [Path(p).read_bytes() for p in inputs]
+                           % (len(regions), len(inputs), ', '.join('%#x:%d' % (r['address'], r['bytes']) for r in regions)))
+    try:
+        return host.run_description(plan['manifest'], [Path(p).read_bytes() for p in inputs], outputs, run_us,
+                                    return_reserve_us, result_bytes)
+    except ValueError as error:
+        raise SessionError('run description: %s' % error) from None
 
 
 def device_profile_facts(plan, data):
@@ -419,7 +438,7 @@ def device_profile_facts(plan, data):
     return selected
 
 
-def build_session(plan, inputs, fact_file=FACTS, host=None, entropy=secrets.randbits):
+def build_session(plan, fact_file=FACTS, host=None, entropy=secrets.randbits):
     """The session bytes for a described image, and the identity words it carries."""
     host = host or records()
     base = load('session_tool_image', ROOT / 'tools/check-a733-smp.py')
@@ -465,21 +484,23 @@ def build_session(plan, inputs, fact_file=FACTS, host=None, entropy=secrets.rand
         services[host.NPU] = pack('npu', npu)
     ordered = {k: services[k] for k in (host.THERMAL, host.CPU_GRANT, host.NPU) if k in services}
     try:
-        raw = host.session_bytes(prefix, ordered, plan['manifest'], plan['manifest_sha256'], plan['devices'], plan['flags'], inputs)
+        raw = host.session_bytes(prefix, ordered, plan['run'], plan['devices'], plan['flags'], plan['manifest'])
     except ValueError as error:
         raise SessionError('session: the decoder refuses it: %s' % error) from None
     return raw, {'epoch': epoch, 'generation': generation, 'lease': lease, 'address': address, 'identity': identity.hex()}
 
 
 def build(image, out, manifest=None, npu_declaration=None, inputs=(), decoder=None, fact_file=FACTS, npu_pool=(0, 0),
-          clock_grant=False, perf=None, device_profile=None, lifetime_seconds=None):
+          clock_grant=False, perf=None, device_profile=None, lifetime_seconds=None, outputs=(), run_us=None,
+          return_reserve_us=None, result_bytes=None, devices=None):
     """Write OUT/template/session.bin, input files and session.json; returns the record."""
     host = records()
-    plan = describe(image, manifest, npu_declaration, host, clock_grant, perf, device_profile)
-    plan['lifetime_seconds'] = session_lifetime(plan['manifest'], lifetime_seconds)
+    plan = describe(image, manifest, npu_declaration, host, clock_grant, perf, device_profile, devices)
+    plan['run'] = run_of(plan, inputs, host, outputs, run_us, return_reserve_us, result_bytes)
+    plan['lifetime_seconds'] = session_lifetime(plan['run'], lifetime_seconds)
     plan['npu_pool_request'] = tuple(npu_pool)
-    values = input_values(plan, inputs, host)
-    raw, ids = build_session(plan, values, fact_file, host)
+    values = [data for _, data in plan['run']['inputs']]
+    raw, ids = build_session(plan, fact_file, host)
     out = Path(out)
     template = out / 'template'
     template.mkdir(parents=True, exist_ok=True)
@@ -487,12 +508,15 @@ def build(image, out, manifest=None, npu_declaration=None, inputs=(), decoder=No
     for number, data in enumerate(values):
         (template / ('input-%d.bin' % number)).write_bytes(data)
     record = {'schema': SCHEMA, 'image': str(Path(image).resolve()), 'image_sha256': hashlib.sha256(Path(image).read_bytes()).hexdigest(),
-              'manifest_sha256': plan['manifest_sha256'], 'application': plan['manifest']['name'], 'profile': plan['profile'],
+              'application': plan['manifest']['name'], 'profile': plan['profile'],
               'facts': str(Path(fact_file).resolve().relative_to(ROOT)) if Path(fact_file).resolve().is_relative_to(ROOT) else str(fact_file),
               'facts_sha256': hashlib.sha256(Path(fact_file).read_bytes()).hexdigest(),
               'services': plan['services'], 'quiesce_actors': quiesce_actors(plan), 'devices': plan['devices'], 'devices_left_out': plan['devices_left_out'], 'flags': plan['flags'], 'session_bytes': len(raw),
               'session_sha256': hashlib.sha256(raw).hexdigest(), 'lifetime_seconds': plan['lifetime_seconds'], **ids,
-              'inputs': [{'file': 'template/input-%d.bin' % i, 'bytes': len(v), 'sha256': hashlib.sha256(v).hexdigest()} for i, v in enumerate(values)]}
+              'inputs': [{'file': 'template/input-%d.bin' % i, 'address': a, 'bytes': len(v), 'sha256': hashlib.sha256(v).hexdigest()}
+                         for i, (a, v) in enumerate(plan['run']['inputs'])],
+              'outputs': [{'address': a, 'bytes': n} for a, n in plan['run']['outputs']],
+              **{k: plan['run'][k] for k in ('run_us', 'return_reserve_us', 'result_bytes')}}
     if 'npu' in plan['services']:
         record['npu_declaration'] = dict(zip(('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes'), plan['npu_declaration']))
         record['npu_declaration_from'] = plan['npu_declaration_from']
@@ -513,16 +537,18 @@ def build(image, out, manifest=None, npu_declaration=None, inputs=(), decoder=No
     return record
 
 
-def session_lifetime(manifest, seconds=None):
-    """The session's lifetime in seconds: the given one, or the one tools/session_lifetime.py derives from the manifest. A given
-    lifetime must hold the startup and setup allowance, the run and the return reserve; the derived one also has the floor."""
+def session_lifetime(run, seconds=None):
+    """The session's lifetime in seconds: the given one, or the one tools/session_lifetime.py derives from the run description's
+    deadlines. A given lifetime must hold the startup and setup allowance, the run and the return reserve; the derived one also
+    has the floor."""
     lifetime = load('session_tool_lifetime', ROOT / 'tools/session_lifetime.py')
+    manifest = {'run_deadline_us': run['run_us'], 'return_reserve_us': run['return_reserve_us']}
     try:
         if seconds is None:
             return lifetime.derive(manifest)
         needed = lifetime.required_seconds(*lifetime.declared(manifest))
         if seconds < needed:
-            raise lifetime.LifetimeError('lifetime_range', 'the lifetime of %d s is shorter than the %d s the manifest needs '
+            raise lifetime.LifetimeError('lifetime_range', 'the lifetime of %d s is shorter than the %d s the run needs '
                                          '(startup, setup, run_us and return_reserve_us)' % (seconds, needed))
         lifetime.check(*lifetime.declared(manifest), seconds)
     except lifetime.LifetimeError as error:
@@ -542,22 +568,30 @@ def inspect(raw, image=None, host=None):
     """Decode a session and return its fields; with an image, also compare them with it and list the disagreements."""
     host = host or records()
     raw = bytes(raw)
-    info = host.image_manifest(image) if image else {'manifest': None, 'sha256': None}
+    info = host.image_manifest(image) if image else {'manifest': None}
+    identity = None
+    if image:
+        identity = load('session_tool_image', ROOT / 'tools/check-a733-smp.py').image_parts(Path(image))[2].hex()
     try:
-        decoded = host.session_decode(raw, info['manifest'] if image else None, info['sha256'] if image else None)
+        decoded = host.session_decode(raw, (info['manifest'] or {}) if image else None, identity)
     except ValueError as error:
         raise SessionError('decode: %s' % error) from None
     prefix = unpack('prefix', raw[:592])
     report = {'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest(), 'prefix': {k: prefix[k] for k in (
         'epoch', 'generation', 'lease', 'image', 'qualification', 'workload', 'usb_topology', 'lifetime_seconds')},
-        'manifest_sha256': decoded['manifest_sha256'], 'devices': decoded['devices'], 'flags': decoded['flags'], 'extents': {}}
+        'identity': decoded['identity'], 'devices': decoded['devices'], 'flags': decoded['flags'], 'extents': {}}
     problems = []
     names = {host.THERMAL: 'thermal', host.CPU_GRANT: 'cpu_grant', host.NPU: 'npu'}
     for kind, data in decoded['extents'].items():
         if kind in names:
             report['extents'][names[kind]] = unpack(names[kind], data)
         elif kind == host.INPUTS:
-            report['extents']['inputs'] = [{'bytes': n, 'sha256': d.hex()} for n, d in struct.iter_unpack(host.INPUT.format, data)]
+            report['extents']['inputs'] = [{'address': a, 'bytes': n, 'sha256': d.hex()}
+                                           for a, n, d in struct.iter_unpack(host.INPUT.format, data)]
+        elif kind == host.OUTPUTS:
+            report['extents']['outputs'] = [{'address': a, 'bytes': n} for a, n in struct.iter_unpack(host.OUTPUT.format, data)]
+        elif kind == host.RUN_FACT:
+            report['extents']['run'] = dict(zip(('run_us', 'return_reserve_us', 'result_bytes'), host.RUN.unpack(data)))
         else:
             report['extents']['kind %d' % kind] = {'bytes': len(data)}
     grant = report['extents'].get('cpu_grant')
@@ -580,11 +614,6 @@ def inspect(raw, image=None, host=None):
                 problems.append('npu flags: %#x differ from those the application declares (ss_application_npu)' % npu['flags'])
             if bool(npu['pool_base']) != bool(npu['pool_bytes']):
                 problems.append('npu pool request: base %#x and bytes %#x are both set or both zero' % (npu['pool_base'], npu['pool_bytes']))
-        manifest = host.image_manifest(image)['manifest'] or {}
-        if grant and not manifest.get('clock_use', 0) & 1:
-            problems.append('cpu_grant: the record is present and the manifest does not declare cpu.clock_grants')
-        if grant and grant['perf'] and not manifest.get('clock_use', 0) & 2:
-            problems.append('cpu_grant: the record carries perf and the manifest does not declare cpu.perf')
     report['problems'] = problems
     return report
 
@@ -619,13 +648,19 @@ def show(report, stream=sys.stdout):
     print('session %d bytes sha256 %s' % (report['bytes'], report['sha256']), file=stream)
     print('epoch %#x generation %#x lease %#x' % (p['epoch'], p['generation'], p['lease']), file=stream)
     print('image identity %s' % p['image'], file=stream)
-    print('manifest sha256 %s' % report['manifest_sha256'], file=stream)
+    print('session identity %s' % report['identity'], file=stream)
     print('devices %#x flags %d workload %d' % (report['devices'], report['flags'], p['workload']), file=stream)
     print('lifetime %d s' % p['lifetime_seconds'], file=stream)
     for name, value in report['extents'].items():
         if name == 'inputs':
             for i, item in enumerate(value):
-                print('input %d: %d bytes sha256 %s' % (i, item['bytes'], item['sha256']), file=stream)
+                print('input %d: %d bytes at %#x sha256 %s' % (i, item['bytes'], item['address'], item['sha256']), file=stream)
+        elif name == 'outputs':
+            for i, item in enumerate(value):
+                print('output %d: %d bytes at %#x' % (i, item['bytes'], item['address']), file=stream)
+        elif name == 'run':
+            print('run: run_us %d return_reserve_us %d result_bytes %d' % (value['run_us'], value['return_reserve_us'],
+                                                                         value['result_bytes']), file=stream)
         elif name == 'npu':
             print('npu: flags %#x pool request %#x+%#x declaration slots %d in_flight %d graphs %d links %d '
                   'graph_bytes %d tensor_bytes %d' % (value['flags'], value['pool_base'],
@@ -649,9 +684,16 @@ def main(argv=None):
     b.add_argument('--out', type=Path, required=True, help='output directory; template/session.bin goes under it')
     b.add_argument('--manifest', type=Path, help='the application manifest JSON; it must pack to the image\'s manifest section')
     b.add_argument('--npu-declaration', type=Path, help='manifest with an npu section, or a JSON object of slots, in_flight, graphs, links')
-    b.add_argument('--input', type=Path, action='append', default=[], help='a manifest input region\'s content, in region order (repeat)')
-    b.add_argument('--clock-grant', action='store_true', help='grant the CPU clock at the reviewed points (the manifest must declare cpu.clock_grants)')
-    b.add_argument('--perf', choices=('high', 'low'), help='with --clock-grant: the performance-mode service and its boot mode (the manifest must declare cpu.perf)')
+    b.add_argument('--input', type=Path, action='append', default=[], help='an input\'s content, in run-description order (repeat)')
+    b.add_argument('--output', type=lambda x: int(x, 0), action='append', default=[], metavar='BYTES',
+                   help='an output of BYTES, which admission zeroes and the host reads back, in run-description order (repeat)')
+    b.add_argument('--run-us', type=int, help='the run bound from the start of the main task (default: the manifest\'s)')
+    b.add_argument('--return-reserve-us', type=int, help='the time the CPU return keeps before the session deadline (default: the manifest\'s)')
+    b.add_argument('--result-bytes', type=int, help='the most bytes ss_finish publishes (default: the manifest\'s output_limit)')
+    b.add_argument('--device', action='append', metavar='NAME',
+                   help='a device class to grant (repeat; default: the classes the manifest declares)')
+    b.add_argument('--clock-grant', action='store_true', help='grant the CPU clock at the reviewed points')
+    b.add_argument('--perf', choices=('high', 'low'), help='with --clock-grant: the performance-mode service and its boot mode')
     b.add_argument('--decoder', type=Path, help='the application decoder, copied to OUT/decoder.py')
     b.add_argument('--device-profile', choices=tuple(DEVICE_PROFILES),
                    help='reviewed facts for a declared device: USB keyboard host or passive radio scan; requires its linked service')
@@ -672,7 +714,8 @@ def main(argv=None):
         if args.command == 'build':
             record = build(args.image, args.out, args.manifest, args.npu_declaration, args.input, args.decoder,
                            npu_pool=args.npu_pool, clock_grant=args.clock_grant, perf=args.perf, device_profile=args.device_profile,
-                           lifetime_seconds=args.lifetime_seconds)
+                           lifetime_seconds=args.lifetime_seconds, outputs=args.output, run_us=args.run_us,
+                           return_reserve_us=args.return_reserve_us, result_bytes=args.result_bytes, devices=args.device)
             print('wrote %s (%d bytes, profile %s, services %s)' % (args.out / 'template/session.bin', record['session_bytes'],
                                                                    record['profile'], ', '.join(record['services'])))
             print('submit with: board.py submit %s --template %s%s%s ...' % (

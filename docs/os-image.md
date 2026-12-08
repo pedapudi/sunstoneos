@@ -136,7 +136,8 @@ supervision and interrupt routing. The OS authenticates INPUT contents before
 calling the application main function. No application creates no main task.
 
 A session contains the 592-byte board prefix, a 64-byte header binding the
-manifest digest, and aligned typed extents. Device grants replace application
+image's build ID, and aligned typed extents, among them the run description
+(inputs, outputs and the run fact). Device grants replace application
 workload policy; the board prefix retains its transitional startup value.
 The stage-2 loader checks the opaque session header and board identity,
 stamps the prefix epoch and binds the complete session into the contract.

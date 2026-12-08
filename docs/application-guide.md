@@ -179,7 +179,7 @@ Each field serves one or more of these purposes:
 - **Placement:** the core and priority of the main task.
 - **Supervision:** how often the main task must report progress.
 
-The smallest manifest, from [apps/hello-compute](../apps/hello-compute/manifest.json):
+The smallest manifest, [hello-compute's](../checks/qemu-os/hello-manifest.json), which the QEMU checks build (the board image of hello-compute has none and takes its input from the session):
 
 ```json
 {
@@ -325,12 +325,14 @@ The smallest manifest, from [apps/hello-compute](../apps/hello-compute/manifest.
 - **`deadlines.progress_window_us`** (supervision). Required. The longest
   permitted gap between the main task's `ss_progress` calls. A longer gap stops
   the watchdog renewal and ends the session.
-- **`output_limit`** (harness and sizing). Largest `ss_finish` payload, at least
-  48 bytes, the size of the failure record that a failed run publishes in the
-  same place. The image reserves `56 + output_limit` bytes for the result
-  record, and the host reads the result geometry from it
-  (`result_geometry` in `apps/os/host.py`). `ss_finish` with more bytes fails
-  with `0x756`.
+- **`output_limit`** (harness). Largest `ss_finish` payload, at least 48 bytes.
+  `tools/session.py` writes it into the session as the run's result capacity
+  (`--result-bytes` sets another; an application without a manifest gets 48).
+  Admission allocates a result record of that capacity in the ledger below
+  4 GiB, and the image's fixed 104-byte record `ss_result_record` names its
+  address and size, which the host reads after the run. A failed run writes
+  its 48-byte failure record into the fixed record. `ss_finish` with more bytes
+  than the capacity fails with `0x756`.
 - **`host_ops`** (harness). `{first, count}`, the request numbers of the
   application's host mailbox, inside 0x00 to 0x7f and outside 0x05 to 0x08,
   which the OS keeps for its reports. Default none.
@@ -490,7 +492,7 @@ $board submit "$build/sunstone-a733-os-hello.elf" --kind cpu-return --port any -
 | `0x750` | The session ended or never became live before `<name>_main`. |
 | `0x751`, `0x752`, `0x753` | An INPUT region is missing from the session, the session ended during authentication, or its SHA-256 differs. |
 | `0x755` | `<name>_main` returned. |
-| `0x756` | `ss_finish` from a task other than the main task, after the finish time, or with more than `output_limit` bytes. |
+| `0x756` | `ss_finish` from a task other than the main task, after the finish time, or with more bytes than the session's result capacity. |
 | `0x757` | `ss_wait_until` or `ss_usb_wait` from a task without a deadline slot, or past the finish time. |
 | `0x7a1` | A direct FreeRTOS task creation in `<name>_init`. |
 

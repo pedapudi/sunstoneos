@@ -103,10 +103,12 @@ static int os_request(void)
     if(request.op==SS_HOST_RESULT_OP){
         if(request.flags||!request.count||request.count>SS_HOST_PAYLOAD_BYTES||request.argument)stop(USB0_STOP_RESULT_REQUEST,0);
         memset(frame,0,sizeof(frame));struct ss_host_frame *h=(void *)frame;
-        size_t total=sizeof(struct ss_result)+ss_result_capacity;
+        /* The published record, or the fixed one after a failure (os_application_result). */
+        const struct ss_result *r=os_application_result();
+        size_t total=(size_t)r->bytes;
         size_t n=0;unsigned ready=os_application_finished();
         if(ready&&request.offset<total){n=total-request.offset;if(n>request.count)n=request.count;
-            memcpy(frame+64,ss_result_record+request.offset,n);}
+            memcpy(frame+64,(const uint8_t *)r+request.offset,n);}
         *h=(struct ss_host_frame){.magic=SS_FRAME_MAGIC,.version=1,.state=ready,.bytes=n,
             .total=total,.offset=request.offset,.op=request.op,.epoch=board.session.epoch,.generation=board.session.generation};
         queue(64+n);return 1;

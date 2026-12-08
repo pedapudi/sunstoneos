@@ -46,6 +46,7 @@ int os_application_gpu_share_bind(struct pvr_compute_queue *q){(void)q;return 1;
 extern int os_headset_capture_frames(uint32_t *) __attribute__((weak));
 #include "npu.h"
 #include "cpu-return.h"
+#include "owner-memory.h"
 static struct ss_grant grant;
 static atomic_uint prepared,finished,usb_ready,activity_generation;
 static atomic_uint_fast64_t observed_until;
@@ -73,13 +74,38 @@ const struct ss_grant *ss_grant(void)
 }
 int os_application_finished(void)
 {return atomic_load_explicit(&finished,memory_order_acquire);}
+/* The published result record and its payload capacity, taken at admission (os_result_memory). */
+static struct ss_result *published;
+static size_t published_capacity;
+const struct ss_result *os_application_result(void)
+{
+    const struct ss_result *fixed=(const void *)ss_result_record;
+    return published&&fixed->status==SS_RESULT_PUBLISHED?published:fixed;
+}
+size_t os_application_result_capacity(void){return published_capacity;}
+int os_result_memory(void)
+{
+    const struct ss_run_fact *run=os_session_run();
+    if(published||!run||run->result_bytes>SIZE_MAX-sizeof(struct ss_result))return 0;
+    /* The application's main task writes it at EL0; the runner reads it over FEL, whose addresses are 32 bits. */
+    struct ss_result *r=os_owner_memory_below(sizeof(*r)+run->result_bytes,0,OS_MEMORY_EL0_WRITE,UINT64_C(1)<<32);
+    if(!r)return 0;
+    *r=(struct ss_result){SS_RESULT_MAGIC,SS_RESULT_VERSION,sizeof(*r)+run->result_bytes,board.session.epoch,
+        board.session.generation,0,0};
+    struct ss_result *fixed=(void *)ss_result_record;
+    const uint64_t location[2]={(uintptr_t)r,sizeof(*r)+run->result_bytes};
+    *fixed=(struct ss_result){SS_RESULT_MAGIC,SS_RESULT_VERSION,OS_RESULT_FIXED_BYTES,board.session.epoch,
+        board.session.generation,SS_RESULT_PUBLISHED,sizeof(location)};
+    memcpy(fixed+1,location,sizeof(location));
+    published=r;published_capacity=(size_t)run->result_bytes;
+    return 1;
+}
 int os_application_succeeded(void)
-{return os_application_finished()&&((const struct ss_result *)ss_result_record)->status==SS_RESULT_FINISHED;}
+{return os_application_finished()&&published&&published->status==SS_RESULT_FINISHED;}
 void os_application_failed(const struct ss_failure *failure,uint64_t epoch,uint64_t generation)
 {
     struct ss_result *r=(void *)ss_result_record;
-    if(ss_result_capacity<sizeof(*failure))return;
-    r->magic=SS_RESULT_MAGIC;r->version=SS_RESULT_VERSION;r->bytes=sizeof(*r)+ss_result_capacity;
+    r->magic=SS_RESULT_MAGIC;r->version=SS_RESULT_VERSION;r->bytes=OS_RESULT_FIXED_BYTES;
     r->epoch=epoch;r->generation=generation;
     memcpy(r+1,failure,sizeof(*failure));r->payload_bytes=sizeof(*failure);
     atomic_thread_fence(memory_order_release);
@@ -318,11 +344,19 @@ int os_application_pins(struct a733_pin_handoff *pins)
     const struct ss_manifest *m=ss_application.manifest;
     if(!pins||!os_session_admitted())return 0;
     if(!m)return 1;
+    const struct a733_mapping_rule read={A733_MAPPING_READ,1,{{A733_MAIR_NORMAL_WB,A733_SH_INNER}},1,1};
+    const struct a733_mapping_rule write={A733_MAPPING_READ_WRITE,1,{{A733_MAIR_NORMAL_WB,A733_SH_INNER}},1,1};
+    unsigned inputs=0,outputs=0;
+    const struct ss_input_fact *in=os_session_inputs(&inputs);const struct ss_output_fact *out=os_session_outputs(&outputs);
+    for(unsigned i=0;i<inputs;++i)
+        if(in[i].bytes&&!a733_mapping_check_pages(aarch64_device_translate,in[i].address,in[i].address,in[i].bytes,&read))return 0;
+    for(unsigned i=0;i<outputs;++i)
+        if(!a733_mapping_check_pages(aarch64_device_translate,out[i].address,out[i].address,out[i].bytes,&write))return 0;
     for(unsigned i=0;i<m->region_count;++i){
         const struct ss_region *r=&m->regions[i];
-        struct a733_mapping_rule rule={r->access&SS_ACCESS_WRITE?A733_MAPPING_READ_WRITE:A733_MAPPING_READ,
-            1,{{A733_MAIR_NORMAL_WB,A733_SH_INNER}},1,1};
-        if(!a733_mapping_check_pages(aarch64_device_translate,r->address,r->address,r->bytes,&rule))return 0;
+        if(r->kind==SS_REGION_INPUT||r->kind==SS_REGION_OUTPUT)continue;
+        if(!a733_mapping_check_pages(aarch64_device_translate,r->address,r->address,r->bytes,
+                                     r->access&SS_ACCESS_WRITE?&write:&read))return 0;
         if((r->access&SS_ACCESS_GPU_WRITE)&&!(r->access&SS_ACCESS_WRITE)){
             /* The GPU output must also refuse privileged writes, which is
              * stronger than the EL0 read-only contract. */
@@ -377,25 +411,26 @@ static void main_entry(void *unused)
         if(a733_smp_counter()/24>=board.session.deadline_us-10000&&application_entry_ready()!=1)ss_fail(0x750);
     }
     if(live<0)ss_fail(0x750);
-    const struct ss_manifest *m=ss_application.manifest;
-    unsigned input=0,count=0;
+    /* The inputs are the grant's first spans, in run-description order. */
+    unsigned count=0;
     const struct ss_input_fact *facts=os_session_inputs(&count);
-    for(unsigned i=0;i<m->region_count;++i)if(m->regions[i].kind==SS_REGION_INPUT){
-        if(input>=count)ss_fail(0x751);
+    const struct ss_run_fact *run=os_session_run();
+    if(!run||count>grant.region_count)ss_fail(0x751);
+    for(unsigned input=0;input<count;++input){
         sunstone_crumb(SUNSTONE_CRUMB_ASSET_START,input);
         struct storage_digest h;storage_digest_init(&h);
-        const uint8_t *p=grant.regions[i].base;size_t left=grant.regions[i].bytes;
+        const uint8_t *p=grant.regions[input].base;size_t left=grant.regions[input].bytes;
         while(left){size_t n=left>4096?4096:left;
             if(ss_live()!=1||!storage_digest_add(&h,p,n))ss_fail(0x752);
             p+=n;left-=n;ss_progress();}
         uint8_t hash[32];storage_digest_end(&h,hash);
         sunstone_crumb(SUNSTONE_CRUMB_ASSET_DONE,input);
-        if(memcmp(hash,facts[input++].sha256,32))ss_fail(0x753);
+        if(memcmp(hash,facts[input].sha256,32))ss_fail(0x753);
     }
     uint64_t now=a733_smp_counter()/24;
-    if(m->run_deadline_us){
-        if(now>UINT64_MAX-m->run_deadline_us)ss_fail(0x754);
-        uint64_t limit=now+m->run_deadline_us;
+    if(run->run_us){
+        if(now>UINT64_MAX-run->run_us)ss_fail(0x754);
+        uint64_t limit=now+run->run_us;
         if(!grant.finish_by_us||limit<grant.finish_by_us)grant.finish_by_us=limit;
     }
     atomic_store_explicit(&finish_by,grant.finish_by_us,memory_order_release);
@@ -438,7 +473,7 @@ int os_application_prepare(void)
 #endif
         return 1;
     }
-    grant.devices=os_session_devices();grant.region_count=m->region_count;
+    grant.devices=os_session_devices();
     /* An application on the A76 cores is placed there or the start is refused: the thermal start, which runs after this
      * and before the scheduler, checks the boot point for it (os_cpu_boot_point_needed) and refuses the start when the
      * check fails. It is never placed on core 2. The A55_ANY main task has no fixed core: it takes the affinity of every
@@ -458,10 +493,18 @@ int os_application_prepare(void)
     }
     if(!os_worker_cores(grant.main_core,m->workers,&grant.worker_cores))return 0;
     if(grant.npu_core!=SS_NPU_CORE_NONE&&!os_npu_core_granted(grant.main_core,grant.worker_cores,grant.npu_core))return 0;
-    unsigned count=0,input=0;const struct ss_input_fact *facts=os_session_inputs(&count);
+    /* The spans: the session's inputs, then its outputs, in run-description order, then the manifest's other regions. The
+     * generated table holds SS_SESSION_FACTS_MAX spans more than the manifest has regions, more than a session page holds. */
+    unsigned inputs=0,outputs=0,spans=0;
+    const struct ss_input_fact *in=os_session_inputs(&inputs);const struct ss_output_fact *out=os_session_outputs(&outputs);
+    const struct ss_run_fact *run=os_session_run();
+    if(!run||inputs+outputs>SS_SESSION_FACTS_MAX)return 0;
     grant.regions=ss_grant_spans;
-    for(unsigned i=0;i<m->region_count;++i){ss_grant_spans[i].base=(void *)(uintptr_t)m->regions[i].address;
-        ss_grant_spans[i].bytes=m->regions[i].kind==SS_REGION_INPUT?facts[input++].bytes:m->regions[i].bytes;}
+    for(unsigned i=0;i<inputs;++i)ss_grant_spans[spans++]=(struct ss_span){(void *)(uintptr_t)in[i].address,in[i].bytes};
+    for(unsigned i=0;i<outputs;++i)ss_grant_spans[spans++]=(struct ss_span){(void *)(uintptr_t)out[i].address,out[i].bytes};
+    for(unsigned i=0;i<m->region_count;++i)if(m->regions[i].kind!=SS_REGION_INPUT&&m->regions[i].kind!=SS_REGION_OUTPUT)
+        ss_grant_spans[spans++]=(struct ss_span){(void *)(uintptr_t)m->regions[i].address,m->regions[i].bytes};
+    grant.region_count=spans;
     if(grant.devices&SS_DEVICE_AUDIO_I2S)grant.capture_frames=s->audio.capture_samples;
     if(grant.devices&SS_DEVICE_AUDIO_HEADSET){
         if(!os_headset_capture_frames||!os_headset_capture_frames(&grant.capture_frames))return 0;
@@ -473,8 +516,8 @@ int os_application_prepare(void)
      * sealed session returned by os_session_admitted retains zero times. A
      * resident session has no end, so its application has no finish time. */
     if(os_lifetime()!=A733_LIFETIME_RESIDENT){
-        if(board.session.deadline_us<=m->return_reserve_us)return 0;
-        grant.finish_by_us=board.session.deadline_us-m->return_reserve_us;
+        if(board.session.deadline_us<=run->return_reserve_us)return 0;
+        grant.finish_by_us=board.session.deadline_us-run->return_reserve_us;
     }
 #ifdef SUNSTONE_A733_OS_GPU
     if (&ss_gpu_share) {
@@ -546,7 +589,7 @@ __attribute__((noinline)) _Noreturn void ss_fail(uint32_t detail)
 static int npu_retired(void){return os_npu_complete();}
 _Noreturn void ss_finish(const void *data,size_t bytes)
 {
-    if(xTaskGetCurrentTaskHandle()!=main_task || (!data&&bytes)||bytes>ss_result_capacity||os_application_finished()||
+    if(xTaskGetCurrentTaskHandle()!=main_task || (!data&&bytes)||!published||bytes>published_capacity||os_application_finished()||
        (grant.finish_by_us&&a733_smp_counter()/24>=grant.finish_by_us))ss_fail(0x756);
 #ifdef SUNSTONE_A733_OS_GPU
     application_wait_for(peer_finished,0x75d);
@@ -579,9 +622,8 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     /* The Wi-Fi credential does not leave RAM here: the wipe's cache maintenance (dc civac) traps at EL0, where
      * this task runs. The radio owner and the return supervisor, both EL1, wipe once os_application_finished()
      * holds (os_wifi_credential_poll); board_fail wipes directly only from EL1. */
-    struct ss_result *r=(void *)ss_result_record;
-    r->magic=SS_RESULT_MAGIC;r->version=SS_RESULT_VERSION;r->bytes=sizeof(*r)+ss_result_capacity;
-    r->epoch=board.session.epoch;r->generation=board.session.generation;
+    /* Admission wrote the record's header (os_result_memory). */
+    struct ss_result *r=published;
     r->payload_bytes=bytes;if(bytes)memcpy(r+1,data,bytes);
     r->status=SS_RESULT_FINISHED;
     atomic_store_explicit(&finished,1,memory_order_release);
@@ -596,8 +638,9 @@ static struct { atomic_uint state;_Atomic(TaskHandle_t) waiter;struct ss_host_re
 static int host_request_pending(void){return atomic_load_explicit(&mailbox.state,memory_order_seq_cst)!=0;}
 int os_host_offer(const struct ss_host_request *request)
 {
-    const struct ss_manifest *m=ss_application.manifest;
-    if(!m||!request||request->op<m->host_op_first||request->op-m->host_op_first>=m->host_op_count||
+    /* The application owns every request number below the OS's except the OS reports. */
+    if(!ss_application.manifest||!request||request->op>=SS_HOST_OS_FIRST||
+       (request->op>=SS_HOST_OS_REPORT_FIRST&&request->op<=SS_HOST_OS_REPORT_LAST)||
        atomic_load_explicit(&mailbox.state,memory_order_seq_cst))return 0;
     mailbox.request=*request;atomic_store_explicit(&mailbox.state,1,memory_order_seq_cst);
     TaskHandle_t waiter=atomic_load_explicit(&mailbox.waiter,memory_order_seq_cst);

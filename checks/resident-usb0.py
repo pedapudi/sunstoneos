@@ -92,8 +92,8 @@ def main():
     layout, rows = Image(args.elf, names), []
     image = linked.prior.fault.Image(args.elf)
     # Use the real producer for framing, facts, input records and CPU grant.
-    # Only the optional device declaration and its matching digest are model
-    # mutations; an undeclared device must still refuse native decoding.
+    # The session's device grant is the run description's (docs/designs/application-manifest-removal.md, stage 3): the
+    # manifest no longer bounds it, so a USB0 grant decodes whether or not the manifest declares the device.
     produced = args.out / ('produced-session-' + hashlib.sha256(args.elf.read_bytes()).hexdigest()[:16])
     if not produced.exists():
         data = args.out / 'input.bin'
@@ -103,27 +103,17 @@ def main():
                                '--input', str(data)], capture_output=True, text=True)
         assert done.returncode == 0, done.stderr
     raw = (produced / 'template/session.bin').read_bytes()
-    for declared, granted in ((False, False), (True, False), (True, True), (False, True)):
+    for granted in (False, True):
         m = linked.Model(image, layout)
-        mf = layout.layouts['ss_manifest']
-        manifest = m.u64(m.s['ss_application'] + layout.layouts['ss_application']['manifest'])
-        if declared:
-            m.put32(manifest + mf['devices_optional'], USB_DEVICE)
         wire = bytearray(raw)
-        manifest_bytes = m.u32(manifest + mf['bytes'])
-        wire[592 + 32:592 + 64] = hashlib.sha256(bytes(m.uc.mem_read(manifest, manifest_bytes))).digest()
         struct.pack_into('<I', wire, 592 + 24, USB_DEVICE if granted else 0)
         m.uc.mem_write(0x41f00000, bytes(wire))
         admitted = m.call(0, 'os_session_decode_why',
                           (0x41f00000, len(wire), 0x42100000, 0x42101000), budget=500000)
-        assert admitted == (not granted or declared), (declared, granted, admitted, m.u32(0x42101000))
-        if admitted:
-            actual = m.u32(0x42100000 + layout.layouts['os_session']['granted'])
-            assert bool(actual & USB0_GRANT) == granted
-        else:
-            assert m.u32(0x42101000) == 2  # A733_DECODE_MANIFEST: device was not declared.
-        rows.append({'case': 'native-session-decode', 'declared': declared, 'granted': granted,
-                     'admitted': bool(admitted)})
+        assert admitted, (granted, m.u32(0x42101000))
+        actual = m.u32(0x42100000 + layout.layouts['os_session']['granted'])
+        assert bool(actual & USB0_GRANT) == granted
+        rows.append({'case': 'native-session-decode', 'granted': granted, 'admitted': bool(admitted)})
     m = linked.Model(image, layout)
     assert m.call(0, 'os_composition_refused', (USB0_GRANT, 3)) != 0
     assert m.call(0, 'os_composition_refused', (USB0_GRANT, 2)) == 0

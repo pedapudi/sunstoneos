@@ -194,9 +194,9 @@ class Scenario:
         m.put64(s + self.layouts['a733_board_session']['generation'], 7)
         m.put64(s + self.layouts['a733_board_session']['deadline_us'], 10 ** 9)
         m.put64(self.board + self.layouts['board_application']['live_until'], 10 ** 9)
-        # Capacity of the result record, as the manifest sets it.
+        # The image's fixed result record, which holds the failure record (OS_RESULT_FIXED_BYTES, apps/os/application.h).
         self.result = self.local('ss_result_record')
-        self.capacity = struct.unpack('<Q', m.uc.mem_read(self.local('ss_result_capacity'), 8))[0]
+        self.capacity = records.FAILURE.size
 
     def local(self, name):
         found = self.syms.get(name, [])
@@ -302,7 +302,7 @@ class Scenario:
 
     def record(self):
         raw = bytes(self.model.uc.mem_read(self.result, 56 + self.capacity))
-        return records.decode_failure(raw, prior.EPOCH, 7, self.capacity)
+        return records.decode_failure(raw, prior.EPOCH, 7)
 
     def terminals(self, budget=4000000):
         """Run the eight per-core terminals from the point the tasks reach."""
@@ -384,7 +384,7 @@ def case_startup_refusal(elf, group, line, value, caller):
     site = group << 12 | line
     s.start(0, s.image.symbols['board_fail_note'], (site, value, caller))
     assert s.run_one(0) == 'return', 'the refusal note returns to board main'
-    file = s.local('ss_result_capacity')   # any readable address names the file
+    file = s.local('ss_result_record')   # any readable address names the file
     s.start(0, s.image.symbols['platform_panic'], (file, 11))
     for c in range(1, 8):
         s.start(c, s.image.symbols['a733_cached_el1'],
@@ -728,7 +728,7 @@ def main():
             m = s.model
             m.reg[6]['daif'] = 0x80 if masked else 0
             m.reg[6]['icc_pmr_el1'] = 0xff
-            file = s.local('ss_result_capacity')   # any readable address names the file
+            file = s.local('ss_result_record')   # any readable address names the file
             s.start(6, s.image.symbols['platform_panic'], (file, 1234))
             outcome = s.run_one(6)
             if masked:

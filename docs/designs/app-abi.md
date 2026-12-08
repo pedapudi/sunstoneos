@@ -68,7 +68,7 @@ authority for a linked image.
 | `run_deadline_us` | Longest time from the start of `<name>_main` to `ss_finish`. Zero means the session deadline less the return reserve bounds the run. |
 | `return_reserve_us` | Time between the latest permitted `ss_finish` and the session deadline, which the return path uses. |
 | `progress_window_us` | Longest permitted gap between `ss_progress` calls of the main task; calls from other tasks do not count. A supervised harness session ends within 60 s (board admission refuses a longer one), so `emit --supervised` bounds the window by 60 s. Every OS image links both lifetimes and the contract selects one at run time, so without the flag the generator bounds the window only by the 64-bit supervision table field; a resident image has no session deadline. |
-| `output_limit` | Maximum bytes of the `ss_finish` result. The image reserves `56 + output_limit` bytes for the record, so the only bound is the image RAM window `0x41000000`–`0x41f00000` that holds it; the link and the host's result geometry check refuse an image whose record does not fit. |
+| `output_limit` | Maximum bytes of the `ss_finish` result. `tools/session.py` writes it into the session's run fact as the result capacity, from which admission sizes the result record in the ledger. |
 | `host_op_first`, `host_op_count` | The application's host-channel operation numbers, inside `0x00`-`0x7f` and outside `0x05`-`0x08`. The OS owns `0x05`-`0x08` and `0x80`-`0xff`. |
 | JSON only | `cpu.clock_grants` and `cpu.perf` set `clock_use`. `large_regions`, `usb`, `npu`, `gpu`, `i2c`, `serial` and `rtc` produce generated tables and no field of the head. [The application guide](../application-guide.md#the-manifest-states-the-applications-needs-at-build-time) describes each. |
 
@@ -289,9 +289,12 @@ INPUT region in 4 KiB steps with progress reports. The CPU clock wait is the
 application's. Returning from `<name>_main` is a failure.
 
 **Result record.** `struct ss_result` holds magic, version, record size,
-epoch, generation, status and payload length, followed by the payload. The
-image reserves one record of 56 bytes plus `output_limit` in the symbol
-`ss_result_record`. OS operation `0x80` reads that record. The application has
+epoch, generation, status and payload length, followed by the payload.
+Admission allocates the record, 56 bytes plus the session's result capacity, in
+the ledger below 4 GiB, where the runner's 32-bit FEL reads reach. The image's
+fixed 104-byte record, the symbol `ss_result_record`, has status
+`SS_RESULT_PUBLISHED` and names that record's address and size; a failure
+overwrites it with the failure record. OS operation `0x80` reads the result. The application has
 a host-side decoder for its payload. A failed result carries a `struct
 ss_failure` payload written once for the first failure.
 
@@ -327,7 +330,7 @@ supplies the version word, state, total, tag and payload of its own replies.
 ```cmake
 add_sunstone_application(hello-compute
   SOURCES apps/hello-compute/main.c
-  MANIFEST apps/hello-compute/manifest.json)
+  MANIFEST checks/qemu-os/hello-manifest.json)
 add_sunstone_image(sunstone-a733-os-hello LIFETIME return APPLICATION hello-compute)
 ```
 

@@ -4,6 +4,7 @@
 #include "../board/session.h"
 #include "a733_storage_digest.h"
 #include "a733_admission_refusal.h"
+#include "boot.h"
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
 #include "a733_usb_memory.h"
 #endif
@@ -37,6 +38,40 @@ const void *os_session_extent(const void *raw,uint32_t type,size_t *bytes)
     }
     if(off!=h->bytes)return NULL;
     if(bytes)*bytes=found_bytes;return found;
+}
+/* The areas where the host places the run's inputs and outputs (tools/memory_layout.py): the application window, which
+ * every space maps, and upper memory in 2 MiB blocks, which admission takes from the ledger for the application. [*low,
+ * *high) is the memory the span occupies. */
+static const uint64_t areas[3][2]={{UINT64_C(0x44000000),UINT64_C(0x47000000)},{UINT64_C(0x48000000),UINT64_C(0x79000000)},
+    {UINT64_C(0x80000000),UINT64_C(0x340000000)}};
+static int placed(uint64_t address,uint64_t bytes,uint64_t *low,uint64_t *high)
+{
+    for(unsigned i=0;i<3;++i){
+        if(address<areas[i][0]||bytes>areas[i][1]-address||address>areas[i][1])continue;
+        if(i&&(address&UINT64_C(0x1fffff)))return 0;
+        *low=address;*high=i?(address+bytes+UINT64_C(0x1fffff))&~UINT64_C(0x1fffff):address+bytes;
+        return 1;
+    }
+    return 0;
+}
+/* Every input and output lies in an area, and none overlaps another or one of the manifest's other regions. */
+static int run_placed(const struct ss_input_fact *in,unsigned inputs,const struct ss_output_fact *out,unsigned outputs,
+                      const struct ss_manifest *m)
+{
+    const unsigned n=inputs+outputs;
+    for(unsigned i=0;i<n;++i){
+        uint64_t low,high;
+        if(!placed(i<inputs?in[i].address:out[i-inputs].address,i<inputs?in[i].bytes:out[i-inputs].bytes,&low,&high))return 0;
+        for(unsigned j=0;j<i;++j){
+            uint64_t a,b;(void)placed(j<inputs?in[j].address:out[j-inputs].address,j<inputs?in[j].bytes:out[j-inputs].bytes,&a,&b);
+            if(low<b&&a<high)return 0;
+        }
+        for(unsigned j=0;j<m->region_count;++j){
+            const struct ss_region *r=&m->regions[j];
+            if(r->kind!=SS_REGION_INPUT&&r->kind!=SS_REGION_OUTPUT&&low<r->address+r->bytes&&r->address<high)return 0;
+        }
+    }
+    return 1;
 }
 static int extent_copy(const void *raw,uint32_t type,void *target,size_t expected)
 {size_t bytes=0;const void *p=os_session_extent(raw,type,&bytes);if(!p||bytes!=expected)return 0;memcpy(target,p,bytes);return 1;}
@@ -76,9 +111,8 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
         if(manifest_bytes<SS_MANIFEST_HEAD_BYTES||m!=(const void *)__start_sunstone_manifest||m->magic!=SS_MANIFEST_MAGIC||
            manifest_bytes!=m->bytes||!ss_manifest_size_valid(m))REFUSE(A733_DECODE_MANIFEST);
     }else if(manifest_bytes)REFUSE(A733_DECODE_MANIFEST);
-    uint8_t hash[32];storage_digest_bytes(__start_sunstone_manifest,manifest_bytes,hash);
-    if(memcmp(hash,h->manifests_sha256,32)||(h->devices&m->devices_required)!=m->devices_required||
-       h->devices&~(m->devices_required|m->devices_optional))REFUSE(A733_DECODE_MANIFEST);
+    /* The session is made for this build of the image; the run description, not the manifest, decides the grant. */
+    if(memcmp(h->image_sha256,a733_smp_build_id,32))REFUSE(A733_DECODE_MANIFEST);
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
     if(!usb_memory_extent_valid(raw))REFUSE(A733_DECODE_EXTENT);
 #else
@@ -93,10 +127,8 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     if(!(h->devices&SS_DEVICE_USB_STORAGE)){
         if(capture||!(h->flags&SS_SESSION_BIND_SID))REFUSE(A733_DECODE_DEVICES);
     }
-    /* The headset is linked only into an image whose application declares it. */
+    /* The headset is linked only into an image whose application declares it, and the GPU service only into a GPU image. */
     if((h->devices&SS_DEVICE_AUDIO_HEADSET)&&!os_headset_start)REFUSE(A733_DECODE_DEVICES);
-    /* So is the video decoder service, exactly when the manifest declares the device (cmake/sunstone-image.cmake);
-     * the manifest comparison above already refuses any grant the manifest does not declare. */
 #ifndef SUNSTONE_A733_OS_GPU
     if(h->devices&SS_DEVICE_GPU)REFUSE(A733_DECODE_DEVICES);
 #endif
@@ -152,12 +184,6 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
      * epoch is zero, which means "this boot": only that form takes the board epoch. Any other value must be the board's,
      * or the grant is refused (a733_cpu_clock_grant_load compares it). */
     if(out->granted&OS_GRANT_CPU_CLOCK&&out->cpu_clock.clusters&&!out->cpu_clock.epoch)out->cpu_clock.epoch=out->board.epoch;
-    /* The manifest is the upper bound of what the application may be granted: clock changes only if it declares
-     * cpu.clock_grants, and the performance service only if it declares cpu.perf. */
-    if(out->granted&OS_GRANT_CPU_CLOCK){
-        if(out->cpu_clock.clusters&&!(m->clock_use&SS_CLOCK_GRANTS))REFUSE(A733_DECODE_EXTENT);
-        if(out->cpu_clock.perf&&!(m->clock_use&SS_CLOCK_PERF))REFUSE(A733_DECODE_EXTENT);
-    }
     /* On the wire the thermal record's bytes names the board prefix and every service record the session carries, so
      * the existing service validator sees its layout. */
     if(out->bytes!=os_session_wire_bytes(out->granted))REFUSE(A733_DECODE_EXTENT);
@@ -178,24 +204,24 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
 #else
     if(os_session_extent(raw,SS_EXTENT_JPEG,NULL))REFUSE(A733_DECODE_EXTENT);
 #endif
-    /* Scan INPUTS even for an application without inputs, validating the
-     * complete extent framing and duplicate-type rule. */
-    size_t input_bytes=0;const struct ss_input_fact *inputs=os_session_extent(raw,SS_EXTENT_INPUTS,&input_bytes);
-    unsigned n=0;for(unsigned i=0;i<m->region_count;++i)if(m->regions[i].kind==SS_REGION_INPUT)++n;
-    if(input_bytes!=n*sizeof(*inputs)||(n&&!inputs))REFUSE(A733_DECODE_INPUT);
-    n=0;for(unsigned i=0;i<m->region_count;++i)if(m->regions[i].kind==SS_REGION_INPUT){
-        const struct ss_region *r=&m->regions[i];const struct ss_input_fact *f=&inputs[n++];
-        uint8_t pinned=0;for(unsigned j=0;j<32;++j)pinned|=r->sha256[j];
-        if(f->bytes>r->bytes||(pinned&&(f->bytes!=r->bytes||memcmp(f->sha256,r->sha256,32))))REFUSE(A733_DECODE_INPUT);
-    }
+    /* The run description: the inputs and outputs the host placed, and the run fact. Scanning the extents also validates
+     * the complete framing and the duplicate-type rule. */
+    size_t input_bytes=0,output_bytes=0,run_bytes=0;
+    const struct ss_input_fact *inputs=os_session_extent(raw,SS_EXTENT_INPUTS,&input_bytes);
+    const struct ss_output_fact *outputs=os_session_extent(raw,SS_EXTENT_OUTPUTS,&output_bytes);
+    const struct ss_run_fact *run=os_session_extent(raw,SS_EXTENT_RUN,&run_bytes);
+    if(input_bytes%sizeof(*inputs)||output_bytes%sizeof(*outputs)||
+       !run_placed(inputs,(unsigned)(input_bytes/sizeof(*inputs)),outputs,(unsigned)(output_bytes/sizeof(*outputs)),m))
+        REFUSE(A733_DECODE_INPUT);
+    if(!run||run_bytes!=sizeof(*run))REFUSE(A733_DECODE_RUN_DEADLINE);
     /* The immutable supervised board prefix has zero time fields and carries
      * the session's lifetime. Contract admission binds the run to armed_at
      * plus that lifetime; main.c derives the absolute runtime deadline only
      * after admission. A resident session has no end. */
     if(os_lifetime()!=A733_LIFETIME_RESIDENT){
         const uint64_t lifetime_us=(uint64_t)a733_board_session_seconds(raw)*1000000;
-        if(m->return_reserve_us>=lifetime_us)REFUSE(A733_DECODE_RETURN_RESERVE);
-        if(m->run_deadline_us>lifetime_us-m->return_reserve_us)REFUSE(A733_DECODE_RUN_DEADLINE);
+        if(run->return_reserve_us>=lifetime_us)REFUSE(A733_DECODE_RETURN_RESERVE);
+        if(run->run_us>lifetime_us-run->return_reserve_us)REFUSE(A733_DECODE_RUN_DEADLINE);
     }
     if(!os_session_valid(out))REFUSE(A733_DECODE_SERVICE);
     return 1;
@@ -214,3 +240,7 @@ uint32_t os_session_devices(void)
 {const uint8_t *raw=board_session_sealed();return raw?((const struct ss_session_header *)(raw+SS_SESSION_PREFIX_BYTES))->devices:0;}
 const struct ss_input_fact *os_session_inputs(unsigned *count)
 {size_t bytes=0;const void *p=os_session_extent(board_session_sealed(),SS_EXTENT_INPUTS,&bytes);if(count)*count=bytes/sizeof(struct ss_input_fact);return p;}
+const struct ss_output_fact *os_session_outputs(unsigned *count)
+{size_t bytes=0;const void *p=os_session_extent(board_session_sealed(),SS_EXTENT_OUTPUTS,&bytes);if(count)*count=bytes/sizeof(struct ss_output_fact);return p;}
+const struct ss_run_fact *os_session_run(void)
+{size_t bytes=0;const void *p=os_session_extent(board_session_sealed(),SS_EXTENT_RUN,&bytes);return bytes==sizeof(struct ss_run_fact)?p:NULL;}

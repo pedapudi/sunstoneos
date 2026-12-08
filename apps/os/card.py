@@ -130,8 +130,8 @@ def cold_profile(raw, image, linked):
     require(decoded['devices'] == 0 and decoded['flags'] == host.BIND_SID and
             struct.unpack_from('<I', raw, 400)[0] == 2,
             'Card profile requires workload 2, SID binding and no device grants.')
-    require(set(decoded['extents']) <= {host.THERMAL, host.CPU_GRANT, host.INPUTS},
-            'Card profile supports only thermal, CPU and input records.')
+    require(set(decoded['extents']) <= {host.THERMAL, host.CPU_GRANT, host.INPUTS, host.RUN_FACT},
+            'Card profile supports only thermal, CPU, input and run records.')
     require(raw[80:112] == raw[280:312], 'Qualification and recovery identities differ.')
     # Pure service terms of apps/os/admission.c; physical authority remains external.
     thermal = decoded['extents'][host.THERMAL]
@@ -151,7 +151,6 @@ def cold_profile(raw, image, linked):
             'Cold thermal trip bounds differ from native admission.')
     grant = decoded['extents'].get(host.CPU_GRANT)
     if grant is not None:
-        require(linked['manifest']['clock_use'] & 1, 'The manifest does not declare CPU clock grants.')
         owner, = struct.unpack_from('<Q', grant, 24)
         clusters, little, big, changes = struct.unpack_from('<4I', grant, 48)
         require(owner and clusters == 3 and little and big and 1 <= changes <= 64 and not any(grant[64:96]),
@@ -161,11 +160,10 @@ def cold_profile(raw, image, linked):
 
 
 def asset_check(manifest, decoded, assets):
-    """Every input fact has one exact asset slice; every other asset byte is zero."""
+    """Every input fact has one exact asset slice at the address the session places it; every other asset byte is zero."""
     require(len(assets) <= 2, 'A card slot has room for at most two prepacked assets.')
-    declarations = host.regions(manifest, (host.manifest_tool.KIND['input'],))
     facts = decoded['extents'].get(host.INPUTS, b'')
-    require(len(facts) == len(declarations) * host.INPUT.size, 'Input fact count differs.')
+    require(len(facts) % host.INPUT.size == 0, 'Input fact count differs.')
     covered = [[] for _ in assets]
     load_base, load_limit = host.memory_layout.record()['boot_slot_load']
     reserved = ((0x41000000, 0x42200000), (0x47000000, 0x47400000))
@@ -176,10 +174,8 @@ def asset_check(manifest, decoded, assets):
                 'Asset overlaps OS or stage-2 memory.')
         require(all(load + len(data) <= other or other + len(value) <= load for other, value in assets[:index]),
                 'Asset memory extents overlap.')
-    for index, region in enumerate(declarations):
-        length, digest = host.INPUT.unpack_from(facts, index * host.INPUT.size)
+    for address, length, digest in host.INPUT.iter_unpack(facts):
         require(length > 0, 'Card inputs must carry nonempty data.')
-        address = region['address']
         matches = [(i, address - load) for i, (load, data) in enumerate(assets)
                    if load <= address and address + length <= load + len(data)]
         require(len(matches) == 1, 'Each declared input must be covered by one asset.')
@@ -249,7 +245,9 @@ def policy_check(policy_raw, raw, image_sha, stage2_sha, linked, decoded, card, 
 
 def template_check(raw, image):
     info = host.image_manifest(image)
-    decoded = host.session_decode(raw, info['manifest'], info['sha256'])
+    decoded = host.session_decode(raw, info['manifest'] or {}, raw[48:80].hex())
+    # The policy binds the image's manifest section by its digest.
+    decoded['manifest_sha256'] = info['sha256']
     require(struct.unpack_from('<2Q', raw, 24) == (0, 0), 'Cold session requires zero epoch and generation.')
     if decoded['flags'] & host.BIND_SID:
         require(struct.unpack_from('<Q', raw, 312)[0] and any(raw[320:352]), 'Cold SID binding required.')
