@@ -919,9 +919,10 @@ the block on the stage 3 words.
 is B now that slot A generation 3 is selected; slot A stays as the fallback.
 Slot B generation 4 holds the runtime at 90112, the session at 98320 and the
 input at 98328, so the payload write covers 90112..98328 and the header
-16384. The s3conf capture covers 16384 and 90112..98322; a one-part
-read-only capture of 0, 16384 and 98323..98328 must confirm the other six
-sectors before the payload draft is final. TOC1 does not change.
+16384. The s3conf capture covers 16384 and 90112..98322, and a read-only
+capture (`1796773202408659231-8789a4b4`) read the other six sectors, which
+are not zero; with them the payload's previous contents are `b49d7b19`.
+TOC1 does not change.
 
 ### Stage 4: autonomous power-on
 
