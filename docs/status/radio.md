@@ -38,7 +38,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-18 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+19 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -60,4 +60,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796745933851556180-f7f17145` | 2026-12-08 | 3-1 | `79acc33e295e` | returned | failed | run_total 30.906 s |
 | `1796746342351083725-88a52d19` | 2026-12-08 | 3-1 | `d294b48cda8e` | returned | failed | run_total 30.668 s |
 | `1796747141052374431-c4c9e84d` | 2026-12-08 | 3-1 | `20ab705efeed` | returned | failed | run_total 25.347 s |
+| `1796747268403234937-2074617f` | 2026-12-08 | 3-1 | `17611547593e` | returned | failed | run_total 34.524 s |
 <!-- evidence-table:end -->
