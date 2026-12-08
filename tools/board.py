@@ -1714,7 +1714,7 @@ def run_image(args, backend=Live):
             args.rail_helper = frozen
             info = None
         else:
-            info = images.inspect(frozen, args.kind, descriptor,args.host_tree, reads_result=images.reads_result(args))
+            info = images.inspect(frozen, args.kind, descriptor,args.host_tree)
             images.policy(info, args)
             if getattr(args, 'boot_once_slot', None):
                 boot_slot = images.boot_once_slot(args)
@@ -2036,7 +2036,7 @@ def check_image(args):
         manifest = json.loads(images.finite_npu_files(args)[0].read_bytes())
     info = images.inspect(args.image, args.kind,
                           json.loads(descriptor.read_text()) if descriptor.exists() else None,
-                          args.host_tree, manifest=manifest, reads_result=images.reads_result(args))
+                          args.host_tree, manifest=manifest)
     images.policy(info, args)
     evidence = evidence_directory(args.evidence)
     application_inputs(args, info, evidence)
@@ -2106,7 +2106,7 @@ def preflight_record(args, source, directory):
     descriptor = args.descriptor or Path(str(source)+'.board.json')
     try:
         info = images.inspect(source, args.kind, json.loads(descriptor.read_text()) if descriptor.exists() else None,
-                              args.host_tree, reads_result=images.reads_result(args))
+                              args.host_tree)
     except (ValueError, OSError, KeyError) as error:
         if args.kind in NOT_TYPED_KINDS:
             return {'admitted': None, 'preflight': 'not applicable', 'reason': 'image not inspectable: %s' % error}
@@ -2374,7 +2374,7 @@ class Queue:
                 manifest = json.loads(images.finite_npu_files(args)[0].read_bytes())
             info = images.inspect(source, args.kind,
                                   json.loads(descriptor.read_text()) if descriptor.exists() else None,
-                                  args.host_tree, manifest=manifest, reads_result=images.reads_result(args))
+                                  args.host_tree, manifest=manifest)
             application_inputs(args, info, directory)
         # Freeze all caller-controlled launch inputs before queue visibility.
         options = {'reference': 'none' if reference.get('none') else f"{reference['path']}#{reference['anchor']}"}

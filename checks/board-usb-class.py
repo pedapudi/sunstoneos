@@ -35,7 +35,7 @@ def passed(name):
 
 
 def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class_service=False,
-            extra=None, pool_input=False, result_bytes=104):
+            extra=None, pool_input=False):
     source = out/'fixture.S'
     functions = ['_start', *('sunstone_probe_'+n for n in
                  ('begin', 'complete', 'return', 'fault', 'quiesce', 'restore_interrupts', 'rom'))]
@@ -66,7 +66,7 @@ def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class
         text += '.global os_contract_profile\n.type os_contract_profile,%object\n'
         text += 'os_contract_profile: .quad 0x415337334f534331,0x415337334f524331,0x415337334f544331\n.size os_contract_profile,24\n'
         text += '.section .bss,"aw",%nobits\n.global ss_result_record,__bss_start,__bss_end,__heap_end\n'
-        text += '__bss_start:\n.type ss_result_record,%%object\nss_result_record: .zero %d\n.size ss_result_record,%d\n' % (result_bytes, result_bytes)
+        text += '__bss_start:\n.type ss_result_record,%object\nss_result_record: .zero 104\n.size ss_result_record,104\n'
         text += '__bss_end:\n.set __heap_end,0x41300000\n'
         text += '.section .monitor,"aw",%nobits\n.global __monitor_bss_start,__monitor_bss_end,__a733_smp_boot_stack_top\n'
         text += '.global a733_qualification_report,a733_qualification_stacks\n__monitor_bss_start:\n'
@@ -273,23 +273,6 @@ def wrappers(out):
         else:
             assert not selected
         passed('generic-kind-'+name)
-    # The result-record checks serve decoding the image's result, so they apply to every run that enters the image. A
-    # boot-once run that stops in the card's stage 2 never enters its slot image: one built before a change to the record
-    # (120 bytes, before the run's harness facts moved into the session) is admitted for that run and refused otherwise.
-    folder = out/'stale-result-record'
-    folder.mkdir()
-    stale = fixture(folder, generic=True, result_bytes=120)
-    enters, stops = argparse.Namespace(boot_once_measure=None), argparse.Namespace(boot_once_measure='stage2')
-    assert images.reads_result(enters) and not images.reads_result(stops)
-    try:
-        images.inspect(stale, 'cpu-return', reads_result=images.reads_result(enters))
-    except ValueError as error:
-        assert 'Result symbol differs' in str(error), error
-    else:
-        raise AssertionError('A run that enters the image admitted a stale result record.')
-    info = images.inspect(stale, 'cpu-return', reads_result=images.reads_result(stops))
-    assert info['generic'] and info['report_geometry'] is None and info['watchdog'], info
-    passed('stale-result-record-admitted-only-for-a-run-that-does-not-enter-the-image')
 
 
 def arena_admission(out):
