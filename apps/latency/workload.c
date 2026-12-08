@@ -318,6 +318,12 @@ static void wait_own(unsigned c)
             wake[c].deadline = until / 1000000u * f + (until % 1000000u * f + 999999u) / 1000000u;
             atomic_store_explicit(&wake[c].pending, 1, memory_order_release);
             configASSERT(ss_latency_deadline_wait_until(until) != SUNSTONE_DEADLINE_ERROR);
+#elif defined(SUNSTONE_LATENCY_NOTIFY_TIMEOUT)
+            /* The notification-timeout mode: the same one-tick phase through a timed notification wait that nothing
+             * notifies, on index 1, which the phase starts' gives on index 0 (start_own) cannot end. In the OS image index 1
+             * is the task's request-wait index, which the OS gives only to a task that made a request. */
+            atomic_store_explicit(&wake[c].pending, 1, memory_order_release);
+            configASSERT(ulTaskNotifyTakeIndexed(1, pdTRUE, 1) == 0);
 #else
             atomic_store_explicit(&wake[c].pending, 1, memory_order_release);
             vTaskDelay(1);
