@@ -30,7 +30,24 @@ address status, DNS resolution, listen, accept, and cancellation.
 The optional `cmake/radio-network.cmake` builds `radio-network-model` with
 `SUNSTONE_TCP_DIR`, `SUNSTONE_RSN_DIR`, and `SUNSTONE_NETWORK_C_HEADERS`.
 Private configuration headers precede the general kernel headers for this
-target. The external TCP and RSN sources remain unmodified and outside Git.
+target. The external TCP and RSN sources stay unmodified and outside Git. The
+build applies the patches in `patches/freertos-tcp-*.patch` to copies of the
+affected stack files.
+
+The stack as released turns an outgoing UDP datagram whose next hop has no ARP
+entry into the ARP request, so the datagram is lost
+(`vProcessGeneratedUDPPacket_IPv4` in `FreeRTOS_UDP_IPv4.c`). Two patches
+change this to what Linux does with a neighbour's unresolved queue. The stack
+keeps the datagram, sends a separate ARP request, and sends the datagram when
+the reply stores the next hop's address
+(`patches/freertos-tcp-udp-arp-hold.patch` and
+`patches/freertos-tcp-arp-hold.patch`). It holds at most one datagram per
+next hop, and a later datagram to the same unresolved next hop is dropped as
+before. An unresolved next hop occupies an ARP cache row, so at most eight
+datagrams wait, out of 24 network buffers. The stack frees a held datagram when
+its next hop's row is wiped. That happens after five unanswered ARP requests,
+one per 10 s ARP timer period, or when the cache is cleared. The stack's ARP
+reply and timer events send or free a held datagram; nothing polls.
 A production image must link the same adapter, allocator, stack sources,
 configuration, and socket disposal hook with its qualified platform binding.
 
@@ -75,8 +92,8 @@ receive waits are zero. The worker checks the deadline before advancing an
 operation and before reporting successful completion. A late result retains
 known byte counts, received payload, and the socket handle in its reply.
 A positive send result means that the stack accepted those bytes. On an ARP
-cache miss, the pinned UDP stack consumes the datagram to generate an ARP
-request. Applications needing reliable delivery must use an acknowledged
+cache miss the stack holds the datagram until the ARP reply (see the source
+section). Applications needing reliable delivery must use an acknowledged
 protocol or retry according to their protocol.
 
 Public FreeRTOS bind and close functions contain unbounded internal waits.
@@ -262,6 +279,20 @@ The temporary DNS socket closes synchronously, allowing the pinned stack's
 asynchronous response parser to receive replies without a lingering socket
 intercepting them.
 
+A query can be lost in transit, so the service retries a lookup the way the
+pinned client's blocking path does (`prvGetHostByNameOp_WithRetry` in
+`FreeRTOS_DNS.c`). It sends up to `ipconfigDNS_REQUEST_ATTEMPTS` queries (the
+stack's default is 5). Each waits 5 s, the stack's default
+`ipconfigDNS_RECEIVE_BLOCK_TIME_TICKS`, for its answer, and all of them fall
+within the request's deadline. The callback path the service uses sends one
+query only. The stack's DNS timer ends an unanswered attempt, and the IP task
+then issues the next one. An attempt shortened to the deadline is the last.
+The 5 s wait is also the Linux resolver's default timeout. The first lookup
+after a lease meets an empty ARP cache; its query waits in the stack for the
+ARP reply and then leaves, without a retry. The address-stage record counts
+attempts issued and retried (`dns_lookups`, `dns_retries` in
+`include/aic8800_address_trace.h`).
+
 Each client has one retained DNS slot. Completion is published only after the
 IP task finishes the previous callback dispatch. `sunstone_net_cancel` admits
 only the current client's outstanding ticket. Timeout, cancellation and address
@@ -380,11 +411,10 @@ callback. `sunstone_sntp_poll` advances one step and returns 0 while pending,
 
 One exchange performs these requests:
 
-1. RESOLVE the host name, when no address is configured. The pinned DNS client
-   sends a single query, so an ARP miss for the DNS server leaves the lookup
-   unanswered until its timeout. A timed-out lookup, or one refused as BUSY
-   while the IP task still holds the earlier lookup, is repeated until the
-   deadline.
+1. RESOLVE the host name, when no address is configured. The network service
+   retries an unanswered query within one request (see the DNS ownership
+   section). A request that still times out, or one refused as BUSY while
+   the IP task still holds the earlier lookup, is repeated until the deadline.
 2. OPEN_UDP with an automatically chosen local port.
 3. SEND one 48-byte version 4 client request to port 123. Its transmit
    timestamp is an 8-byte random nonce, which the server returns as the
@@ -393,9 +423,7 @@ One exchange performs these requests:
 4. RECEIVE datagrams. A datagram from another address or port, or for another
    nonce, is ignored and the client receives again. If no valid reply arrives
    before the request times out, the client sends a new request with a fresh
-   nonce, up to the configured number of requests. The pinned UDP stack
-   consumes a datagram that misses the ARP cache, so the first request to a new
-   server is usually lost.
+   nonce, up to the configured number of requests.
 5. CLOSE the socket, after success or failure. A CLOSE that fails leaves the
    socket retained and the exchange failed.
 

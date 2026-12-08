@@ -27,14 +27,17 @@ SCAN_SUPERVISED_VERSION = 8
 # How far the session runs (BOARD_RADIO_STAGE_* in apps/board/radio.h): 0 a full run (the scan), 1 enumeration, 2
 # enumeration plus the chip-ID words, 3 through the firmware upload, 4 the CE entropy stage alone (the module stays
 # unpowered), 5 association with the stored network and the four-way handshake (unqualified CE entropy, bring-up only),
-# 6 association, then DHCP and one DNS lookup through the leased server (the same entropy). It is a submit-time option
-# (board.py submit --radio-stage-limit N), frozen in the queue entry.
-STAGE_LIMITS = (0, 1, 2, 3, 4, 5, 6)
+# 6 association, then DHCP and one DNS lookup through the leased server (the same entropy), 7 the address stage for the
+# data host, then one HTTP GET over TCP to it. It is a submit-time option (board.py submit --radio-stage-limit N), frozen
+# in the queue entry.
+STAGE_LIMITS = (0, 1, 2, 3, 4, 5, 6, 7)
 ASSOCIATE_STAGE = 5
 ADDRESS_STAGE = 6
-ASSOCIATING_STAGES = (ASSOCIATE_STAGE, ADDRESS_STAGE)
+DATA_STAGE = 7
+ADDRESSING_STAGES = (ADDRESS_STAGE, DATA_STAGE)
+ASSOCIATING_STAGES = (ASSOCIATE_STAGE, ADDRESS_STAGE, DATA_STAGE)
 STAGE_LIMIT_OFFSET = 1861
-ENTROPY_UNQUALIFIED_OFFSET = 1862   # network_reserved[1]: 1 on the association and address stages, else 0
+ENTROPY_UNQUALIFIED_OFFSET = 1862   # network_reserved[1]: 1 on the association, address and data stages, else 0
 # The identity the profile expects (raw words, decoded again by the firmware engine): the words the board's module
 # returned at the identity stage (run 1793750775070389039-2a278fd8, port 3-1): chip word 0xfb078820, revision 7 (U03,
 # which the vendor drives with the u02 firmware set, aic_bsp_8800d80.c:676-690), not an H part, subrevision word 0x821.
@@ -141,7 +144,7 @@ def profile_bytes(prefix, evidence, firmware, stage_limit=0):
         struct.pack_into('<Q', raw, PROFILE['association_timeout_us'], 10000000)   # bounds the scan
         struct.pack_into('<Q', raw, PROFILE['security_timeout_us'], 14000000)  # the security stage
         struct.pack_into('<QQ', raw, PROFILE['runtime_lease_us'], 20000000, 7000000)
-        if stage_limit == ADDRESS_STAGE:
+        if stage_limit in ADDRESSING_STAGES:
             address_profile(raw)
         return bytes(raw)
     struct.pack_into('<Q', raw, PROFILE['association_timeout_us'], 20000000)   # bounds the scan
@@ -158,7 +161,8 @@ def address_profile(raw):
     full wait. The resolve, 16 s: it waits in the network service for the lease, then sends one A query and waits up to
     the rest of its bound (at least 4 s once the lease came within 12 s). The owner's stage bound adds 1 s for the
     offline fence (apps/board/radio.c). Each frame's transmission is bounded at 2 s and its time in the queue at 3 s.
-    The lease cap is 10 minutes; the stage ends long before it."""
+    The lease cap is 10 minutes; the stage ends long before it. The data stage uses the same bounds; its exchange is
+    bounded by the startup deadline in the image."""
     raw[PROFILE['network_dhcp']] = 1
     struct.pack_into('<II', raw, PROFILE['address_timeout_ticks'], 12000, 600000)
     struct.pack_into('<Q', raw, PROFILE['tx_timeout_us'], 2000000)

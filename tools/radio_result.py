@@ -16,7 +16,8 @@ SCAN_COUNTS_BYTES = 16   # struct a733_radio_scan_counts, present when head flag
 RSN_BYTES = 16           # struct a733_radio_rsn, present when head flags bit 11 is set
 FAULT_BYTES = 16         # struct aic8800_fault_site, present when head flags bit 12 is set
 TRACE_BYTES = 28         # struct aic8800_transport_trace, present when head flags bit 13 is set
-ADDRESS_BYTES = 64       # struct aic8800_address_record, present when head flags bit 14 is set; the last section
+ADDRESS_BYTES = 64       # struct aic8800_address_record, present when head flags bit 14 is set
+DATA_BYTES = 36          # struct a733_radio_data, present when head flags bit 15 is set; the last section
 # AIC8800_SITE file codes (include/aic8800_security.h).
 SITE_FILES = {0: 'other', 1: 'aic8800_supplicant.c', 2: 'aic8800_supplicant_os.c', 3: 'aic8800_sae.c',
               4: 'aic8800_sdio_transport.c', 5: 'aic8800_security.c'}
@@ -25,7 +26,7 @@ STOP_REASONS = ['external', 'deadline', 'completion', 'clock', 'link', 'generati
 TRANSPORT_ERRORS = ['none', 'host', 'timeout', 'setup', 'rx-bounds', 'unsupported-irq', 'message', 'firmware',
                     'runtime', 'wifi', 'data']
 # Record versions this decoder reads (A733_RADIO_RESULT_VERSION). Admission refuses an image that writes another.
-VERSIONS = (2, 3, 4)
+VERSIONS = (2, 3, 4, 5)
 RSN_CHECKS = ['passed', 'no-element', 'too-long', 'malformed', 'group-not-ccmp', 'pairwise-no-ccmp', 'mfp-required',
               'no-psk', 'other']
 # Suite types under OUI 00-0F-AC (IEEE 802.11-2020 Table 9-149 and Table 9-151).
@@ -64,7 +65,8 @@ def decode(data):
     ap_count = struct.unpack_from('<I', data, 216)[0]
     tail = (ASSOC_BYTES if flags_of(data) & 512 else 0) + (SCAN_COUNTS_BYTES if flags_of(data) & 1024 else 0) + \
         (RSN_BYTES if flags_of(data) & 2048 else 0) + (FAULT_BYTES if flags_of(data) & 4096 else 0) + \
-        (TRACE_BYTES if flags_of(data) & 8192 else 0) + (ADDRESS_BYTES if flags_of(data) & 16384 else 0)
+        (TRACE_BYTES if flags_of(data) & 8192 else 0) + (ADDRESS_BYTES if flags_of(data) & 16384 else 0) + \
+        (DATA_BYTES if flags_of(data) & 32768 else 0)
     if total != HEAD_BYTES + ap_count * AP_BYTES + tail:
         raise ValueError('radio result length does not match its access point count')
     stage, failed, failure_stage, flags = struct.unpack_from('<4I', data, 24)
@@ -187,8 +189,9 @@ def decode(data):
     fault_bytes = FAULT_BYTES if flags & 4096 else 0
     trace_bytes = TRACE_BYTES if flags & 8192 else 0
     address_bytes = ADDRESS_BYTES if flags & 16384 else 0
-    # The sections after the association tail are read back from the end of the record; the address section is last.
-    sections_end = total - address_bytes
+    data_bytes = DATA_BYTES if flags & 32768 else 0
+    # The sections after the association tail are read back from the end of the record; the data section is last.
+    sections_end = total - data_bytes - address_bytes
     if flags & 2048:
         check, group, rsn_flags, parse, version, capabilities, pairwise, akm = struct.unpack_from(
             '<3BbHH2I', data, sections_end - trace_bytes - fault_bytes - RSN_BYTES)
@@ -203,7 +206,8 @@ def decode(data):
     end = sections_end - trace_bytes
     result['fault_site'] = decode_fault_site(data[end - FAULT_BYTES:end]) if fault_bytes else None
     result['transport_trace'] = decode_transport_trace(data[end:sections_end]) if trace_bytes else None
-    result['address'] = decode_address(data[sections_end:total]) if address_bytes else None
+    result['address'] = decode_address(data[sections_end:sections_end + address_bytes]) if address_bytes else None
+    result['data'] = decode_data(data[total - data_bytes:total]) if data_bytes else None
     return result
 
 
@@ -212,12 +216,32 @@ NET_RESULTS = ['ok', 'invalid', 'busy', 'timeout', 'io', 'link-lost', 'address-l
 DNS_RCODES = ['no-error', 'format-error', 'server-failure', 'name-error', 'not-implemented', 'refused']
 
 
+DATA_STEPS = ['none', 'open', 'connect', 'send', 'receive', 'close', 'done']
+
+
+def decode_data(raw):
+    """The data section (struct a733_radio_data in include/a733_radio_result.h): one HTTP GET over TCP. Counts, codes and
+    times only. Throughput is the body's bits over the time from the first response bytes to the last body byte."""
+    (body, header, receives, us_connect, us_first, us_body, stack_result, status, flags, step, reply,
+     _pad) = struct.unpack('<6IiHHBB2s', raw)
+    return {'step': DATA_STEPS[step] if step < len(DATA_STEPS) else step,
+            'complete': bool(flags & 1), 'malformed': bool(flags & 2), 'status_not_200': bool(flags & 4),
+            'excess': bool(flags & 8), 'deadline_passed': bool(flags & 16),
+            'failure': ((NET_RESULTS[reply - 1] if reply - 1 < len(NET_RESULTS) else reply - 1) if reply else None),
+            'stack_result': stack_result if reply else None,
+            'http_status': status or None, 'header_bytes': header, 'body_bytes': body, 'receives': receives,
+            'connect_ms': us_connect / 1000 if step > 2 else None,
+            'first_byte_ms': us_first / 1000 if receives else None,
+            'body_ms': us_body / 1000 if flags & 1 else None,
+            'throughput_kbit_s': round(body * 8 / (us_body / 1000), 1) if flags & 1 and us_body else None}
+
+
 def decode_address(raw):
     """The address section (include/aic8800_address_trace.h): DHCP and DNS counts, codes and times, and where the IP task
     and the radio owner ran. It holds no address, MAC or name."""
     (flags, discovers, offers, requests, acks, naks, queries, responses, ignored, ms_discover, ms_offer, ms_request,
-     ms_ack, ms_query, ms_response, lease, answers, rcode, servers, reply, ip_wakes, ip_empty, ip_cores,
-     owner_cores) = struct.unpack('<I8H7IH3B3xIHBB', raw)
+     ms_ack, ms_query, ms_response, lease, answers, rcode, servers, reply, lookups, retries, tx_dropped, ip_wakes,
+     ip_empty, ip_cores, owner_cores) = struct.unpack('<I8H7IH6BIHBB', raw)
     def cores(mask): return [core for core in range(8) if mask >> core & 1]
     def at(count, ms): return ms if count else None
     return {
@@ -234,7 +258,10 @@ def decode_address(raw):
                 'time_ms': ms_response - ms_query if queries and responses and ms_response >= ms_query else None,
                 'id_matched': bool(flags & 256),
                 'rcode': (DNS_RCODES[rcode] if rcode < len(DNS_RCODES) else rcode) if responses else None,
-                'answers': answers if responses else None},
+                'answers': answers if responses else None,
+                # Zero in images before these counters.
+                'lookups': lookups, 'retries': retries},
+        'tx_dropped': tx_dropped,
         'resolve': {'reply': (NET_RESULTS[reply - 1] if reply - 1 < len(NET_RESULTS) else reply - 1) if reply else None,
                     'address_returned': bool(flags & 512)},
         'ignored_frames': ignored, 'dhcp_stopped': bool(flags & 1024), 'deadline_passed': bool(flags & 2048),

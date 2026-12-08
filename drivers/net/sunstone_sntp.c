@@ -66,9 +66,9 @@ static void collect(struct sunstone_sntp_client *c,uint64_t now)
     if(r->ticket!=c->ticket){c->stage=FAILED;c->failed=1;return;}
     switch(c->stage){
     case RESOLVE:
-        /* The pinned DNS sends one query; an ARP miss for the server consumes
-         * it, so a timed-out lookup is repeated until the deadline. BUSY means
-         * the IP task has not yet released the earlier lookup's slot. */
+        /* The network service repeats an unanswered query within one request;
+         * a request that still times out is repeated until the deadline. BUSY
+         * means the IP task has not yet released the earlier lookup's slot. */
         if(r->result==SUNSTONE_NET_OK){memcpy(c->server,r->address,4);c->stage=OPEN;}
         else if(r->result!=SUNSTONE_NET_TIMEOUT&&r->result!=SUNSTONE_NET_BUSY)abandon(c);
         break;
@@ -90,8 +90,8 @@ static void collect(struct sunstone_sntp_client *c,uint64_t now)
             if(valid<0){abandon(c);break;}
             if(r->result==SUNSTONE_NET_OK)break; /* Another datagram: keep receiving. */
         }else if(r->result!=SUNSTONE_NET_TIMEOUT){abandon(c);break;}
-        /* Unanswered: an ARP miss may have consumed the request. Send again
-         * with a fresh nonce, so a reply to the earlier one is ignored. */
+        /* Unanswered: the request or its reply was lost. Send again with a
+         * fresh nonce, so a reply to the earlier one is ignored. */
         if(c->sent<c->config.attempts)c->stage=SEND;else abandon(c);
         break;}
     case CLOSE:

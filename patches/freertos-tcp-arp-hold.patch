@@ -1,0 +1,137 @@
+--- a/source/FreeRTOS_ARP.c
++++ b/source/FreeRTOS_ARP.c
+@@ -131,6 +131,104 @@
+  * to ensure ARP tables are up to date and to detect IP address conflicts. */
+     static TickType_t xLastGratuitousARPTime = 0U;
+ 
++/** @brief Outgoing datagrams held while their next hop's ARP request is outstanding,
++ * at most one per next hop, as Linux holds packets in a neighbour's unresolved queue.
++ * An unresolved next hop occupies an ARP cache row, so at most ipconfigARP_CACHE_ENTRIES
++ * datagrams are held. A held datagram is sent when its next hop's MAC address is stored,
++ * and released when the next hop's row is wiped: after ipconfigMAX_ARP_RETRANSMISSIONS
++ * unanswered requests (vARPAgeCache), or when the cache is cleared. IP task only. */
++    static struct
++    {
++        NetworkBufferDescriptor_t * pxBuffer;
++        uint32_t ulNextHop;
++    } xARPHeld[ ipconfigARP_CACHE_ENTRIES ];
++
++    BaseType_t xARPHoldPacket( NetworkBufferDescriptor_t * pxNetworkBuffer,
++                               uint32_t ulNextHop );
++
++/**
++ * @brief Hold an outgoing datagram until the ARP reply for its next hop arrives.
++ * @return pdTRUE when held; pdFALSE when a datagram for that next hop is already held
++ *         or every slot is in use, and the caller keeps the buffer.
++ */
++    BaseType_t xARPHoldPacket( NetworkBufferDescriptor_t * pxNetworkBuffer,
++                               uint32_t ulNextHop )
++    {
++        BaseType_t x, xFree = -1;
++
++        for( x = 0; x < ipconfigARP_CACHE_ENTRIES; x++ )
++        {
++            if( xARPHeld[ x ].pxBuffer == NULL )
++            {
++                xFree = ( xFree < 0 ) ? x : xFree;
++            }
++            else if( xARPHeld[ x ].ulNextHop == ulNextHop )
++            {
++                return pdFALSE;
++            }
++        }
++
++        if( xFree >= 0 )
++        {
++            xARPHeld[ xFree ].pxBuffer = pxNetworkBuffer;
++            xARPHeld[ xFree ].ulNextHop = ulNextHop;
++        }
++
++        return ( xFree >= 0 ) ? pdTRUE : pdFALSE;
++    }
++
++/**
++ * @brief Send each held datagram whose next hop now has a valid row, and release each
++ *        whose next hop has no row (or every held datagram when xReleaseAll is set).
++ *        A sent datagram returns to vProcessGeneratedUDPPacket, which now finds the MAC.
++ */
++    static void prvARPServiceHeld( BaseType_t xReleaseAll )
++    {
++        BaseType_t x, xRow;
++
++        for( x = 0; x < ipconfigARP_CACHE_ENTRIES; x++ )
++        {
++            NetworkBufferDescriptor_t * pxBuffer = xARPHeld[ x ].pxBuffer;
++            BaseType_t xValid = pdFALSE, xPresent = pdFALSE;
++
++            if( pxBuffer == NULL )
++            {
++                continue;
++            }
++
++            for( xRow = 0; xRow < ipconfigARP_CACHE_ENTRIES; xRow++ )
++            {
++                if( ( xARPCache[ xRow ].ulIPAddress == xARPHeld[ x ].ulNextHop ) && ( xARPCache[ xRow ].ucAge > 0U ) )
++                {
++                    xPresent = pdTRUE;
++                    xValid = ( xARPCache[ xRow ].ucValid != ( uint8_t ) pdFALSE ) ? pdTRUE : xValid;
++                }
++            }
++
++            if( ( xReleaseAll == pdFALSE ) && ( xValid != pdFALSE ) )
++            {
++                IPStackEvent_t xEvent = { eStackTxEvent, pxBuffer };
++
++                xARPHeld[ x ].pxBuffer = NULL;
++
++                if( xSendEventStructToIPTask( &xEvent, ( TickType_t ) 0U ) != pdPASS )
++                {
++                    vReleaseNetworkBufferAndDescriptor( pxBuffer );
++                }
++            }
++            else if( ( xReleaseAll != pdFALSE ) || ( xPresent == pdFALSE ) )
++            {
++                xARPHeld[ x ].pxBuffer = NULL;
++                vReleaseNetworkBufferAndDescriptor( pxBuffer );
++            }
++            else
++            {
++                /* Still waiting for the ARP reply. */
++            }
++        }
++    }
++/*-----------------------------------------------------------*/
++
+ /**
+  * @brief Process the ARP packets.
+  *
+@@ -691,6 +789,11 @@
+                 }
+             }
+         }
++
++        if( pxMACAddress != NULL )
++        {
++            prvARPServiceHeld( pdFALSE );
++        }
+     }
+ /*-----------------------------------------------------------*/
+ 
+@@ -1137,6 +1240,8 @@
+             }
+         }
+ 
++        prvARPServiceHeld( pdFALSE );
++
+         xTimeNow = xTaskGetTickCount();
+ 
+         if( ( xLastGratuitousARPTime == ( TickType_t ) 0 ) || ( ( xTimeNow - xLastGratuitousARPTime ) > ( TickType_t ) arpGRATUITOUS_ARP_PERIOD ) )
+@@ -1441,6 +1546,8 @@
+         {
+             ( void ) memset( xARPCache, 0, sizeof( xARPCache ) );
+         }
++
++        prvARPServiceHeld( pxEndPoint == NULL ? pdTRUE : pdFALSE );
+     }
+ /*-----------------------------------------------------------*/
+ 

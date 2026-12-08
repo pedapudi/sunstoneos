@@ -50,6 +50,15 @@ struct board_radio_config {
     const char *resolve_name;
     unsigned resolve_bytes;
     TickType_t resolve_timeout; /* The resolve's bound in ticks, from the network's start: the lease and the lookup. */
+    /* The data stage (BOARD_RADIO_STAGE_DATA), on an address-stage owner: when the resolve returns an address, the client
+     * opens a TCP connection to it on port 80, sends data_request (data_request_bytes long, at most one network payload),
+     * and receives an HTTP response whose body is data_body_bytes long, then closes the socket. The owner waits for the
+     * exchange before the offline fence; the stage's bound is the startup deadline, and the client's own bound ends
+     * early enough for the close and the fence. */
+    unsigned data;
+    const char *data_request;
+    unsigned data_request_bytes;
+    uint32_t data_body_bytes;
     /* Stop after enumeration (no four-bit widening, no transport, no firmware), for the smallest
      * probe; the owner then reports BOARD_RADIO_SCANNED with the report at stage enumerated. */
     unsigned enumeration_only;
@@ -116,6 +125,14 @@ struct board_radio {
      * the owner's progress: network started, offline requested. */
     atomic_uint address_result,address_resolved;
     unsigned address_started,address_offline;
+    /* The data stage's client state: the step, the resolved peer (zeroed when the exchange ends), the request bytes sent,
+     * progress through the response header's closing blank line, its first bytes, the socket, and the times the
+     * measures start from. The owner reads data once data_done is set. */
+    struct a733_radio_data data;
+    uint8_t data_peer[4],data_head[12];
+    unsigned data_step,data_sent,data_match;
+    uint64_t data_handle,data_at,data_first;
+    atomic_uint data_done;
     /* Link recovery: owner-drained events while reassociating, and the bound
      * for admitting recovery after a clean loss is first reported. */
     unsigned recovering;
@@ -189,8 +206,13 @@ struct board_radio_profile {
  * is 1). The profile sets network_dhcp, address_timeout_ticks and lease_cap_ticks, tx_timeout_us and queue_timeout_ticks
  * for the network, and client_timeout_ticks for the resolve. */
 #define BOARD_RADIO_STAGE_ADDRESS 6u
+/* 7: the address stage, resolving the data host's name, then one HTTP GET over TCP to it (apps/board/radio.c). The
+ * profile is the address stage's. */
+#define BOARD_RADIO_STAGE_DATA 7u
 static inline int board_radio_stage_associates(unsigned stage)
-{return stage==BOARD_RADIO_STAGE_ASSOCIATE||stage==BOARD_RADIO_STAGE_ADDRESS;}
+{return stage>=BOARD_RADIO_STAGE_ASSOCIATE&&stage<=BOARD_RADIO_STAGE_DATA;}
+static inline int board_radio_stage_addresses(unsigned stage)
+{return stage==BOARD_RADIO_STAGE_ADDRESS||stage==BOARD_RADIO_STAGE_DATA;}
 static inline unsigned board_radio_profile_stage_limit(const struct board_radio_profile *f){return f->network_reserved[0];}
 static inline int board_radio_profile_scan_only(const struct board_radio_profile *f)
 {return f&&f->version==BOARD_RADIO_PROFILE_SCAN_VERSION;}
@@ -199,14 +221,14 @@ static inline int board_radio_profile_scan_only(const struct board_radio_profile
 static inline int board_radio_profile_network_valid(const struct board_radio_profile *p)
 {
     if(!p||p->network_dhcp>1||p->network_reserved[2])return 0;
-    /* Byte 1 declares unqualified entropy, on the association and address stages only. */
+    /* Byte 1 declares unqualified entropy, on the association, address and data stages only. */
     if(p->network_reserved[1]!=(board_radio_stage_associates(p->network_reserved[0])?1u:0u))return 0;
     /* Byte 0 is the stage limit of a scan-only profile; every other profile keeps it zero. */
     if(p->network_reserved[0]&&(!(p->version==BOARD_RADIO_PROFILE_SCAN_VERSION||p->version==BOARD_RADIO_PROFILE_SCAN_SUPERVISED_VERSION)||
-        p->network_reserved[0]>BOARD_RADIO_STAGE_ADDRESS))return 0;
-    /* A scan profile asks for an address on the address stage only, and then always through DHCP. */
+        p->network_reserved[0]>BOARD_RADIO_STAGE_DATA))return 0;
+    /* A scan profile asks for an address on the address and data stages only, and then always through DHCP. */
     if((p->version==BOARD_RADIO_PROFILE_SCAN_VERSION||p->version==BOARD_RADIO_PROFILE_SCAN_SUPERVISED_VERSION)&&
-       p->network_dhcp!=(p->network_reserved[0]==BOARD_RADIO_STAGE_ADDRESS?1u:0u))return 0;
+       p->network_dhcp!=(board_radio_stage_addresses(p->network_reserved[0])?1u:0u))return 0;
     if(p->version==BOARD_RADIO_PROFILE_VERSION||p->version==BOARD_RADIO_PROFILE_SUPERVISED_VERSION||
        p->version==BOARD_RADIO_PROFILE_SCAN_VERSION||p->version==BOARD_RADIO_PROFILE_SCAN_SUPERVISED_VERSION){if(p->tcp_mode)return 0;}
     else if(p->version==BOARD_RADIO_PROFILE_LISTENER_VERSION||p->version==BOARD_RADIO_PROFILE_LISTENER_SUPERVISED_VERSION){

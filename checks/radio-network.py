@@ -73,7 +73,8 @@ def main():
     names=["checks/radio-network.c","checks/radio-network.py","cmake/radio-network.cmake",
            "drivers/net/aic8800_network.c","drivers/net/sunstone_net.c","include/aic8800_network.h",
            "include/sunstone_net.h","network/allocator.c","network/include/FreeRTOSConfig.h",
-           "network/include/FreeRTOSIPConfig.h","docs/radio-network.md"]
+           "network/include/FreeRTOSIPConfig.h","docs/radio-network.md",
+           "patches/freertos-tcp-arp-hold.patch","patches/freertos-tcp-udp-arp-hold.patch"]
     names += ["checks/aic8800-runtime.c","checks/aic8800-sdio-transport.c","checks/sdio-controller.c"]
     if a.openssl:names += ["checks/sae-openssl-native.c","cmake/openssl.cmake","drivers/net/aic8800_sae.c",
         "drivers/net/aic8800_openssl.c","drivers/net/aic8800_openssl_libc.c","include/aic8800_openssl.h"]

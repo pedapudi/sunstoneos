@@ -147,6 +147,18 @@ list(APPEND board_tcp_sources "${board_tcp_return}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${SUNSTONE_TCP_DIR}/source/FreeRTOS_TCP_Transmission_IPv4.c"
   "${board_root}/patches/freertos-tcp-ipv4-return-checksum.patch")
+# A datagram whose next hop has no ARP entry waits for the ARP reply instead of being dropped.
+foreach(held ARP:freertos-tcp-arp-hold UDP_IPv4:freertos-tcp-udp-arp-hold)
+  string(REPLACE ":" ";" held "${held}")
+  list(GET held 0 held_unit)
+  list(GET held 1 held_patch)
+  apply_build_patch("${board_build}/FreeRTOS_${held_unit}.c" "${SUNSTONE_TCP_DIR}/source/FreeRTOS_${held_unit}.c"
+    "${board_root}/patches/${held_patch}.patch")
+  list(REMOVE_ITEM board_tcp_sources "${SUNSTONE_TCP_DIR}/source/FreeRTOS_${held_unit}.c")
+  list(APPEND board_tcp_sources "${board_build}/FreeRTOS_${held_unit}.c")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${SUNSTONE_TCP_DIR}/source/FreeRTOS_${held_unit}.c" "${board_root}/patches/${held_patch}.patch")
+endforeach()
 # DNS runs in the IP task; use its actual nonblocking socket internals.
 set_property(SOURCE "${SUNSTONE_TCP_DIR}/source/FreeRTOS_DNS.c" APPEND PROPERTY
   COMPILE_DEFINITIONS DNS_BindSocket=sunstone_net_dns_bind DNS_CloseSocket=sunstone_net_dns_close)

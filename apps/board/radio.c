@@ -24,6 +24,13 @@ static int event_work(void *);
 /* Elapsed time before an owner stops repeating advancing session steps. At
  * 25 MHz four-bit SDIO this covers the largest 4,096-byte receive. */
 #define BOARD_RADIO_POLL_BUDGET_US 500u
+/* The address stage's offline fence after the resolve: the IP task's down processing is one queued event and its
+ * acknowledgement another (aic8800_network_ip_event). */
+#define ADDRESS_FENCE_BOUND_US 1000000u
+/* The data stage's close: one queued event to the IP task and the socket's disposal. The client's exchange ends this
+ * bound and the fence's before the startup deadline, so that the owner's offline fence still runs inside it. */
+#define DATA_CLOSE_BOUND_US 1000000u
+#define DATA_PORT 80u
 static int platform_id(void *context,uint8_t id[16])
 {
     const struct board_radio_chip_id *source=context;
@@ -84,6 +91,10 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
         c->network.bootstrap!=c->session.owner_task||
         !c->resolve_name||!c->resolve_bytes||c->resolve_bytes>=SUNSTONE_NET_NAME_BYTES||
         !c->resolve_timeout||c->resolve_timeout>portMAX_DELAY/2))return 0;
+    /* The data stage: an address-stage owner, a request in one network payload, a body to count, and a startup deadline
+     * that leaves the close and the fence their bounds. */
+    if(c->data&&(!c->address||!c->data_request||!c->data_request_bytes||c->data_request_bytes>SUNSTONE_NET_BYTES||
+        !c->data_body_bytes||c->startup_deadline_us<=DATA_CLOSE_BOUND_US+ADDRESS_FENCE_BOUND_US))return 0;
     if(staged&&(!c->report_memory.release||!c->scan_timeout_us))return 0;
     if(!c->shared||!c->shared->used||!c->admit||!c->chip_id||!c->chip_id->secure_read_record||
         !c->recovery_state||!a733_ranges_disjoint(r,sizeof(*r),c->recovery_state,sizeof(*c->recovery_state))||
@@ -231,11 +242,13 @@ int board_radio_client_wait(struct board_radio *r)
     if(!r||!r->constructed||xTaskGetCurrentTaskHandle()!=r->config.network.clients[0])return -1;
     if(!r->client_registered){if(!sunstone_deadline_register())return -1;r->client_registered=1;}
     uint64_t until=r->platform.config.lifetime_deadline_us;
-    if(r->config.scan_only&&r->config.address&&!atomic_load_explicit(&r->address_result,memory_order_acquire)&&
+    if(r->config.scan_only&&r->config.address&&
+       (!atomic_load_explicit(&r->address_result,memory_order_acquire)||
+        (r->data_step&&!atomic_load_explicit(&r->data_done,memory_order_acquire)))&&
        !atomic_load_explicit(&r->failed,memory_order_acquire)&&atomic_load_explicit(&r->network_started,memory_order_acquire)){
-        /* The resolve's reply is queued, or the resolve is still to be submitted. */
+        /* A reply is queued, or the resolve or the data exchange's next request is still to be submitted. */
         if(r->client_pending&&uxQueueMessagesWaiting(r->session.sockets.clients[0].reply_queue))return 1;
-        if(!r->client_pending&&!r->client_ticket&&!r->client_retry)return 1;
+        if(!r->client_pending&&!r->client_retry&&(!r->client_ticket||r->data_step))return 1;
     }
     if(!r->config.scan_only){
         if(!r->startup_profile)return -1;
@@ -569,6 +582,10 @@ static void address_record(struct board_radio *r,uint32_t flags)
         unsigned empty=atomic_load_explicit(&n->ip_empty_wakes,memory_order_relaxed);
         a.ip_empty_wakes=(uint16_t)(empty<65535u?empty:65535u);
         a.ip_cores=(uint8_t)atomic_load_explicit(&n->ip_cores,memory_order_relaxed);
+        unsigned lookups=atomic_load_explicit(&r->session.sockets.dns_lookups,memory_order_relaxed),
+            retries=atomic_load_explicit(&r->session.sockets.dns_retries,memory_order_relaxed);
+        a.dns_lookups=(uint8_t)(lookups<255u?lookups:255u);a.dns_retries=(uint8_t)(retries<255u?retries:255u);
+        a.tx_dropped=(uint8_t)(n->tx_dropped<255u?n->tx_dropped:255u);
     }
     a.flags|=flags;
     unsigned result=atomic_load_explicit(&r->address_result,memory_order_acquire);
@@ -576,6 +593,8 @@ static void address_record(struct board_radio *r,uint32_t flags)
     if(atomic_load_explicit(&r->address_resolved,memory_order_acquire))a.flags|=AIC8800_ADDRESS_RESOLVED;
     if(atomic_load_explicit(&r->net_random_short,memory_order_relaxed))a.flags|=AIC8800_ADDRESS_ENTROPY_SHORT;
     a733_radio_report_address(&r->report,&a);
+    /* The data section once the client has ended its exchange; the client stops before the stage's bound. */
+    if(r->config.data&&atomic_load_explicit(&r->data_done,memory_order_acquire))a733_radio_report_data(&r->report,&r->data);
 }
 /* The address stage once the network has started. The client's resolve waits in the network service for the lease and
  * then queries the leased DNS server. When it has replied, a lease still held is taken offline through the IP task's
@@ -591,6 +610,9 @@ static enum board_radio_result address_poll(struct board_radio *r,enum a733_radi
         return retain(r);}
     if(result==A733_SESSION_LOST){address_record(r,0);return retain(r);}
     if(!atomic_load_explicit(&r->address_result,memory_order_acquire))return publish(r,BOARD_RADIO_PENDING);
+    /* The data stage: a resolved address is followed by the client's exchange, and the fence waits for its end. */
+    if(r->config.data&&atomic_load_explicit(&r->address_resolved,memory_order_acquire)&&
+       !atomic_load_explicit(&r->data_done,memory_order_acquire))return publish(r,BOARD_RADIO_PENDING);
     if(!r->address_offline){
         if(!aic8800_network_address(n,NULL)){address_record(r,0);return retain(r);}
         /* Refused while the network service still holds the resolve's storage or a frame is in flight; a later pass
@@ -766,9 +788,11 @@ enum board_radio_result board_radio_poll(struct board_radio *r)
                     wipe_pmk(r);
                 }
                 if(!r->config.address){r->stage=SCANNED;report_progress(r);return publish(r,BOARD_RADIO_SCANNED);}
-                /* The address stage's bound runs from here: the network's start, the lease, the resolve and the fence. */
+                /* The address stage's bound runs from here: the network's start, the lease, the resolve and the fence. The
+                 * data stage's bound is the startup deadline; the runtime lease renews inside it. */
                 if(!r->address_started){
-                    r->address_started=1;r->operation_deadline=bounded_deadline(r,now,r->config.address_timeout_us);
+                    r->address_started=1;r->operation_deadline=r->config.data?r->config.startup_deadline_us:
+                        bounded_deadline(r,now,r->config.address_timeout_us);
                 }
                 /* The network attaches once the transport is idle and the IP task has words for its first transaction
                  * identifiers (the stack draws DHCP's first one once, at its start); until then each pass tries again. */
@@ -882,9 +906,11 @@ static int radio_authorize(void *cookie,const struct a733_radio_platform_config 
 }
 /* The address stage's one lookup (BOARD_RADIO_STAGE_ADDRESS): an A query for this name through the leased DNS server. */
 static const char address_name[]="example.com";
-/* The fence's bound after the resolve's: the IP task's down processing is one queued event and its acknowledgement
- * another (aic8800_network_ip_event). */
-#define ADDRESS_FENCE_BOUND_US 1000000u
+/* The data stage's exchange (BOARD_RADIO_STAGE_DATA): Cloudflare's public speed-test endpoint over plain HTTP, which
+ * returns exactly the requested number of bytes. The client resolves the host's name in place of address_name. */
+static const char data_name[]="speed.cloudflare.com";
+static const char data_request[]="GET /__down?bytes=1048576 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nConnection: close\r\n\r\n";
+#define DATA_BODY_BYTES 1048576u
 /* A scan-only profile (version 7) needs no entropy qualification, crypto engine,
  * credential or TCP exchange, and association_timeout_us bounds its scan. Every
  * other field keeps its meaning. */
@@ -905,7 +931,7 @@ static int startup_profile_valid(const struct board_radio_profile *f,const uint8
             (!f->refill_timeout_us||!f->security_timeout_us||!f->command_timeout_us))return 0;
         /* The address stage: the network's transmit and queue bounds and the resolve's bound (the lease bounds are
          * checked with the network fields). The resolve and the fence end before the startup deadline. */
-        if(board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_ADDRESS&&
+        if(board_radio_stage_addresses(board_radio_profile_stage_limit(f))&&
             (!f->tx_timeout_us||!f->queue_timeout_ticks||f->queue_timeout_ticks>(uint32_t)(portMAX_DELAY/2)||
              !f->client_timeout_ticks||f->client_timeout_ticks>(uint32_t)(portMAX_DELAY/2)))return 0;
         if(f->tcp_mode||!f->association_timeout_us||f->startup_deadline_us<f->bootstrap_deadline_us||
@@ -948,9 +974,11 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
             .scan_only=1,.first_run_guard=1,.scan_timeout_us=f->association_timeout_us,
             .associate=board_radio_stage_associates(board_radio_profile_stage_limit(f)),
             .connect_timeout_us=f->refill_timeout_us,.security_timeout_us=f->security_timeout_us,
-            .address=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_ADDRESS,
+            .address=board_radio_stage_addresses(board_radio_profile_stage_limit(f)),
             .address_timeout_us=(uint64_t)f->client_timeout_ticks*(1000000u/configTICK_RATE_HZ)+ADDRESS_FENCE_BOUND_US,
             .resolve_name=address_name,.resolve_bytes=sizeof(address_name)-1u,
+            .data=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_DATA,
+            .data_request=data_request,.data_request_bytes=sizeof(data_request)-1u,.data_body_bytes=DATA_BODY_BYTES,
             .resolve_timeout=(TickType_t)f->client_timeout_ticks,
             .enumeration_only=board_radio_profile_stage_limit(f)!=BOARD_RADIO_STAGE_SCAN&&
                 !board_radio_stage_associates(board_radio_profile_stage_limit(f)),
@@ -967,6 +995,7 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
             .identity_only=board_radio_profile_stage_limit(f)>=BOARD_RADIO_STAGE_IDENTITY&&
                 !board_radio_stage_associates(board_radio_profile_stage_limit(f)),
             .firmware_only=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_FIRMWARE};
+        if(sc.data){sc.resolve_name=data_name;sc.resolve_bytes=sizeof(data_name)-1u;}
         for(unsigned i=0;i<4;++i)sc.session.firmware.blobs[i]=(struct aic8800_firmware_blob){
             (const uint8_t *)(uintptr_t)f->firmware_address[i],(size_t)f->firmware_bytes[i]};
         if(sc.address)sc.network.network=(struct aic8800_network_config){.entropy_record=f->platform_authority,
@@ -1095,16 +1124,115 @@ static int listener_poll(struct board_radio *r)
     if(submitted){r->client_ticket=ticket;r->client_pending=1;}
     return 0;
 }
+static uint32_t elapsed_us(uint64_t from,uint64_t to){return to<=from?0u:to-from>UINT32_MAX?UINT32_MAX:(uint32_t)(to-from);}
+/* The data stage's exchange has ended: the peer's address is erased and the owner is woken. */
+static void data_finish(struct board_radio *r)
+{
+    volatile uint8_t *peer=r->data_peer;for(unsigned i=0;i<4;++i)peer[i]=0;
+    r->data.step=6;atomic_store_explicit(&r->data_done,1,memory_order_release);
+    sunstone_net_event(); /* wakes the owner */
+}
+/* Response bytes: the header through its blank line, whose first line must be "HTTP/1.x 200", then the body, counted. */
+static void data_received(struct board_radio *r,const uint8_t *p,unsigned n,uint64_t now)
+{
+    struct a733_radio_data *d=&r->data;
+    if(!d->receives++){d->us_first=elapsed_us(r->data_at,now);r->data_first=now;}
+    unsigned i=0;
+    for(;i<n&&r->data_match<4;++i){
+        if(d->header_bytes<sizeof(r->data_head))r->data_head[d->header_bytes]=p[i];
+        ++d->header_bytes;
+        r->data_match=p[i]=="\r\n\r\n"[r->data_match]?r->data_match+1u:p[i]=='\r'?1u:0u;
+        if(r->data_match<4)continue;
+        const uint8_t *h=r->data_head;
+        if(d->header_bytes<sizeof(r->data_head)||memcmp(h,"HTTP/1.",7)||h[8]!=' '||h[9]<'0'||h[9]>'9'||h[10]<'0'||
+           h[10]>'9'||h[11]<'0'||h[11]>'9'){d->flags|=A733_RADIO_DATA_MALFORMED;break;}
+        d->status=(uint16_t)((h[9]-'0')*100+(h[10]-'0')*10+(h[11]-'0'));
+        if(d->status!=200){d->flags|=A733_RADIO_DATA_STATUS;break;}
+    }
+    if(d->flags&(A733_RADIO_DATA_MALFORMED|A733_RADIO_DATA_STATUS)){r->data_step=5;return;}
+    if(n-i>r->config.data_body_bytes-d->body_bytes){d->flags|=A733_RADIO_DATA_EXCESS;r->data_step=5;return;}
+    d->body_bytes+=n-i;
+    if(r->data_match==4&&d->body_bytes==r->config.data_body_bytes){d->us_body=elapsed_us(r->data_first,now);r->data_step=5;}
+}
+/* One reply of the exchange. A failed reply ends it, through the close when a socket is open. */
+static void data_reply(struct board_radio *r,const struct sunstone_net_reply *reply,uint64_t now)
+{
+    struct a733_radio_data *d=&r->data;
+    if(reply->ticket!=r->client_ticket||reply->result!=SUNSTONE_NET_OK){
+        if(!d->result){d->result=reply->ticket!=r->client_ticket?0xffu:(uint8_t)(reply->result+1u);d->stack_result=reply->stack_result;}
+        if(r->data_step==5)r->data_handle=0; /* a failed close ends the exchange */
+        r->data_step=r->data_handle?5u:6u;return;
+    }
+    switch(r->data_step){
+    case 1:r->data_handle=reply->handle;r->data_step=2;break;
+    case 2:d->us_connect=elapsed_us(r->data_at,now);r->data_step=3;break;
+    case 3:{unsigned left=r->config.data_request_bytes-r->data_sent;
+        r->data_sent+=reply->stack_result>0&&(unsigned)reply->stack_result<left?(unsigned)reply->stack_result:left;
+        if(r->data_sent==r->config.data_request_bytes)r->data_step=4;break;}
+    case 4:data_received(r,reply->payload,reply->bytes<=SUNSTONE_NET_BYTES?reply->bytes:SUNSTONE_NET_BYTES,now);break;
+    default:
+        r->data_handle=0;r->data_step=6;
+        if(!d->result&&!d->flags&&r->data_match==4&&d->body_bytes==r->config.data_body_bytes)d->flags|=A733_RADIO_DATA_COMPLETE;
+        break;
+    }
+}
+/* The next request of the exchange, each bounded by the client's end: the startup deadline less the close's and the
+ * fence's bounds. A bound passed before a request closes the socket or ends the exchange. */
+static void data_submit(struct board_radio *r)
+{
+    uint64_t end=r->config.startup_deadline_us-DATA_CLOSE_BOUND_US-ADDRESS_FENCE_BOUND_US,now;
+    if(!a733_counter_clock_now(&r->config.shared->counter,&now))now=end;
+    if(r->data_step<5&&now>=end){r->data.flags|=A733_RADIO_DATA_DEADLINE;r->data_step=r->data_handle?5u:6u;}
+    if(r->data_step>=6){data_finish(r);return;}
+    const uint64_t tick_us=1000000u/configTICK_RATE_HZ;
+    struct sunstone_net_request q={.handle=r->data_handle,.port=DATA_PORT,
+        .timeout=(TickType_t)(r->data_step==5?DATA_CLOSE_BOUND_US/tick_us:(end-now)/tick_us?(end-now)/tick_us:1u)};
+    switch(r->data_step){
+    case 1:q.operation=SUNSTONE_NET_OPEN_TCP;q.port=0;break;
+    case 2:q.operation=SUNSTONE_NET_CONNECT;memcpy(q.address,r->data_peer,4);break;
+    case 3:q.operation=SUNSTONE_NET_SEND;q.bytes=(uint16_t)(r->config.data_request_bytes-r->data_sent);
+        memcpy(q.payload,r->config.data_request+r->data_sent,q.bytes);break;
+    case 4:q.operation=SUNSTONE_NET_RECEIVE;q.bytes=SUNSTONE_NET_BYTES;break;
+    default:q.operation=SUNSTONE_NET_CLOSE;break;
+    }
+    uint64_t ticket;int submitted=board_radio_submit(r,&q,&ticket);
+    volatile uint8_t *copy=q.address;for(unsigned i=0;i<4;++i)copy[i]=0;
+#ifdef SUNSTONE_A733_RADIO_IRQ
+    r->client_retry=!submitted;
+#endif
+    if(!submitted)return;
+    r->client_ticket=ticket;r->client_pending=1;r->data.step=(uint8_t)r->data_step;
+    if(r->data_step==2||(r->data_step==3&&!r->data_sent))r->data_at=now;
+}
 /* The address stage's client: one RESOLVE, submitted when the network starts; it waits in the network service for the
  * lease, then for the DNS answer. The outcome goes to the owner, which ends the stage; the client never reports a
- * failure itself, so a missed lease or lookup still ends with the record. The answer's address is not kept. */
+ * failure itself, so a missed lease or lookup still ends with the record. The answer's address is kept only for the data
+ * stage's exchange, which follows a resolved address there and is erased when it ends. */
 static int address_client(struct board_radio *r)
 {
     if(xTaskGetCurrentTaskHandle()!=r->config.network.clients[0])return -1;
-    if(atomic_load_explicit(&r->address_result,memory_order_acquire)||atomic_load_explicit(&r->failed,memory_order_acquire)||
+    if(atomic_load_explicit(&r->failed,memory_order_acquire)||
        !atomic_load_explicit(&r->network_started,memory_order_acquire))return 0;
-    if(!r->client_pending){
-        if(r->client_ticket)return 0; /* one resolve only */
+    if(r->client_pending){
+        struct sunstone_net_reply reply;
+        if(!board_radio_receive(r,&reply,0))return 0;
+        r->client_pending=0;
+        if(r->data_step){
+            uint64_t now;if(!a733_counter_clock_now(&r->config.shared->counter,&now))now=0;
+            data_reply(r,&reply,now);
+        }else{
+            unsigned resolved=reply.ticket==r->client_ticket&&reply.result==SUNSTONE_NET_OK&&
+                (reply.address[0]|reply.address[1]|reply.address[2]|reply.address[3]);
+            if(resolved&&r->config.data){memcpy(r->data_peer,reply.address,4);r->data_step=1;}
+            atomic_store_explicit(&r->address_resolved,resolved,memory_order_release);
+            atomic_store_explicit(&r->address_result,reply.ticket==r->client_ticket?(unsigned)reply.result+1u:0xffu,
+                memory_order_release);
+            sunstone_net_event(); /* wakes the owner */
+        }
+        volatile uint8_t *answer=reply.address;for(unsigned i=0;i<4;++i)answer[i]=0;
+    }
+    if(r->client_pending)return 0;
+    if(!r->client_ticket){
         struct sunstone_net_request request={.operation=SUNSTONE_NET_RESOLVE,.timeout=r->config.resolve_timeout,
             .bytes=(uint16_t)r->config.resolve_bytes};
         memcpy(request.payload,r->config.resolve_name,r->config.resolve_bytes);
@@ -1113,18 +1241,7 @@ static int address_client(struct board_radio *r)
         r->client_retry=!submitted;
 #endif
         if(submitted){r->client_ticket=ticket;r->client_pending=1;}
-        return 0;
-    }
-    struct sunstone_net_reply reply;
-    if(!board_radio_receive(r,&reply,0))return 0;
-    r->client_pending=0;
-    unsigned resolved=reply.ticket==r->client_ticket&&reply.result==SUNSTONE_NET_OK&&
-        (reply.address[0]|reply.address[1]|reply.address[2]|reply.address[3]);
-    volatile uint8_t *answer=reply.address;for(unsigned i=0;i<4;++i)answer[i]=0;
-    atomic_store_explicit(&r->address_resolved,resolved,memory_order_release);
-    atomic_store_explicit(&r->address_result,reply.ticket==r->client_ticket?(unsigned)reply.result+1u:0xffu,
-        memory_order_release);
-    sunstone_net_event(); /* wakes the owner */
+    }else if(r->data_step&&!atomic_load_explicit(&r->data_done,memory_order_relaxed))data_submit(r);
     return 0;
 }
 int board_radio_client_poll(struct board_radio *r)

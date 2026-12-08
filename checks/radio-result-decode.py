@@ -148,8 +148,9 @@ def main():
     addressed = bytearray(alone)
     struct.pack_into('<I', addressed, 12, len(RECORD) + len(entry) + 16 + 48 + 16 + 28 + 64)
     struct.pack_into('<I', addressed, 36, head_flags | 1024 | 512 | 2048 | 8192 | 16384)
-    section = struct.pack('<I8H7IH3B3xIHBB', 1 | 2 | 4 | 8 | 16 | 32 | 128 | 256 | 512 | 1024, 1, 1, 1, 1, 0, 1, 1, 0,
-                          250, 262, 263, 271, 300, 318, 86400, 1, 0, 2, 1, 41, 9, 1, 1)
+    # One unanswered attempt issued again: two lookups, one retry, no frame discarded.
+    section = struct.pack('<I8H7IH6BIHBB', 1 | 2 | 4 | 8 | 16 | 32 | 128 | 256 | 512 | 1024, 1, 1, 1, 1, 0, 1, 1, 0,
+                          250, 262, 263, 271, 300, 318, 86400, 1, 0, 2, 1, 2, 1, 0, 41, 9, 1, 1)
     counts = struct.pack('<4I', 3, 12, 2, 4)
     decoded = radio_result.decode(bytes(addressed) + entry + counts + tail + rsn + slow + section)
     a = decoded['address']
@@ -160,14 +161,15 @@ def main():
                          'offer_ack_address_match': True, 'offer_ack_server_match': True, 'hostname_sent': False,
                          'dns_servers': 2, 'lease_published': True}, a['dhcp']
     assert a['dns'] == {'queries': 1, 'responses': 1, 'query_ms': 300, 'response_ms': 318, 'time_ms': 18, 'id_matched': True,
-                        'rcode': 'no-error', 'answers': 1}, a['dns']
+                        'rcode': 'no-error', 'answers': 1, 'lookups': 2, 'retries': 1}, a['dns']
+    assert a['tx_dropped'] == 0, a
     assert a['resolve'] == {'reply': 'ok', 'address_returned': True} and a['dhcp_stopped'] and not a['deadline_passed'], a
     # Placement: the IP task's wakes and the cores it and the radio owner ran on, one list entry per mask bit.
     assert a['ip_task'] == {'wakes': 41, 'empty_wakes': 9, 'cores': [0]} and a['owner_cores'] == [0], a
     placed = radio_result.decode(bytes(addressed) + entry + counts + tail + rsn + slow + section[:-2] + bytes([0x24, 0x81]))
     assert placed['address']['ip_task']['cores'] == [2, 5] and placed['address']['owner_cores'] == [0, 7], placed['address']
     # A refused request: one NAK, no ACK fields, no DNS exchange, the resolve's reply address-lost.
-    nak = struct.pack('<I8H7IH3B3xIHBB', 0, 2, 1, 1, 0, 1, 0, 0, 0, 250, 262, 263, 270, 0, 0, 0, 0, 0, 0, 7, 30, 12, 1, 1)
+    nak = struct.pack('<I8H7IH6BIHBB', 0, 2, 1, 1, 0, 1, 0, 0, 0, 250, 262, 263, 270, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 30, 12, 1, 1)
     a = radio_result.decode(bytes(addressed) + entry + counts + tail + rsn + slow + nak)['address']
     assert a['dhcp']['ack'] == {'received': 0, 'naks': 1, 'first_ms': 270} and a['dhcp']['lease_seconds'] is None and \
         a['dns']['rcode'] is None and a['dns']['time_ms'] is None and a['resolve']['reply'] == 'address-lost', a
@@ -186,6 +188,29 @@ def main():
         pass
     else:
         raise SystemExit('a truncated address section was accepted')
+    # The data stage (flags bit 15): the exchange's section, last, after the address section. Counts, codes and times only.
+    exchanged = bytearray(addressed)
+    struct.pack_into('<I', exchanged, 12, len(RECORD) + len(entry) + 16 + 48 + 16 + 28 + 64 + 36)
+    struct.pack_into('<I', exchanged, 36, head_flags | 1024 | 512 | 2048 | 8192 | 16384 | 32768)
+    prior = bytes(exchanged) + entry + counts + tail + rsn + slow + section
+    done = radio_result.decode(prior + struct.pack('<6IiHHBB2x', 1048576, 1320, 720, 41000, 95000, 8000000, 0, 200, 1, 6, 0))
+    assert done['address'] == radio_result.decode(bytes(addressed) + entry + counts + tail + rsn + slow + section)['address']
+    assert done['data'] == {'step': 'done', 'complete': True, 'malformed': False, 'status_not_200': False, 'excess': False,
+                            'deadline_passed': False, 'failure': None, 'stack_result': None, 'http_status': 200,
+                            'header_bytes': 1320, 'body_bytes': 1048576, 'receives': 720, 'connect_ms': 41.0,
+                            'first_byte_ms': 95.0, 'body_ms': 8000.0, 'throughput_kbit_s': 1048.6}, done['data']
+    # A receive that timed out after part of the body: the failure and its stack result, no throughput.
+    cut = radio_result.decode(prior + struct.pack('<6IiHHBB2x', 5000, 1320, 6, 41000, 95000, 0, -11, 200, 0, 5, 4))['data']
+    assert cut['failure'] == 'timeout' and cut['stack_result'] == -11 and cut['step'] == 'close' and \
+        cut['throughput_kbit_s'] is None and not cut['complete'], cut
+    assert all(v is None or isinstance(v, (bool, int, float)) or v in radio_result.NET_RESULTS + radio_result.DATA_STEPS
+               for v in cut.values()), cut
+    try:
+        radio_result.decode(prior + bytes(32))
+    except ValueError:
+        pass
+    else:
+        raise SystemExit('a truncated data section was accepted')
     assert radio_result.decode(bytes(full) + entry + struct.pack('<4I', 3, 12, 2, 4) + tail + rsn)['fault_site'] is None
     struct.pack_into('<I', full, 8, max(radio_result.VERSIONS) + 1)
     try:
@@ -207,7 +232,7 @@ def main():
         pass
     else:
         raise SystemExit('a truncated association tail was accepted')
-    print('PASS radio result decode: guard refusal with PG at 1.8 V and BLDO5 off, firmware progress, the association tail and the address section')
+    print('PASS radio result decode: guard refusal with PG at 1.8 V and BLDO5 off, firmware progress, the association tail, the address section and the data section')
 
 
 if __name__ == '__main__':
