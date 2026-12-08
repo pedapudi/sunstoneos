@@ -39,7 +39,7 @@ The tool compares the diff against `bringup` with the glob `docs/**`.
   A Markdown file outside `docs/` is code for this purpose.
 - **Anything else.** The tool starts the gate, `tools/integration-gate.py TREE LABEL
   --reason TEXT --keep-going` with `--affected BASE..TIP` or, when it reuses a
-  gate (below), `--changed PATH...`, and runs the check of the gate declarations
+  gate (below), `--changed PATH... --record-base BASE`, and runs the check of the gate declarations
   (`checks/gate-inputs.py`) beside it. The gate selects the checks whose inputs
   the diff touches and reports every failure. If that check finds a check that
   declares no `GATE_RUNS`, `GATE_BOARD` or `GATE_WAIVED`, the tool stops the gate and refuses.
@@ -59,12 +59,23 @@ the affected gate after each commit: the gate runs at landing. A worker that wan
 an early result runs `tools/integration-gate.py TREE LABEL --reason TEXT
 --affected bringup..HEAD` once on a clean tree before requesting a landing.
 
-A passing `--affected` gate on a clean tree writes `gate-record.json` in its
-output: the git tree it ran on, the commit its range starts at, and the checks it
-selected with their inputs. At landing, the tool picks the recorded gate whose
-range starts at a commit already on `bringup` and whose tree differs least from the
-merged tip, and applies one rule: **every check affected by any file that differs
-from that gate's tree is run on the landed tree.**
+A passing gate on a clean tree writes `gate-record.json` in its output: the git
+tree it ran on, a base commit, and the checks it selected with their inputs. Two
+kinds of gate write one:
+
+- **A gate with `--affected BASE..HEAD`.** The base is `BASE`. The checks it ran
+  passed on the tree, and every other check has the same inputs as at `BASE`.
+- **A landing gate.** It runs `--changed PATH...` over the files that differ from
+  an earlier recorded tree, and `tools/land.py` passes `--record-base` with the
+  `bringup` commit that it merged into the branch. The checks it ran passed on the
+  tree, and every other check has the same inputs as in the earlier recorded tree.
+
+A record whose base is on `bringup` therefore stands for a pass of every check on
+its tree, given that every commit on `bringup` passed the checks of its landing.
+At landing, the tool picks the recorded gate whose base is already on `bringup`
+and whose tree differs least from the merged tip, and applies one rule: **every
+check affected by any file that differs from that gate's tree is run on the
+landed tree.**
 
 - If no check is affected by those files, the gate is the landing's evidence and
   nothing reruns. The landing record names the gate `reused-` and the gate's
@@ -72,6 +83,11 @@ from that gate's tree is run on the landed tree.**
 - Otherwise the tool runs the gate with `--changed` over the differing files: those
   checks and the build of every image they use.
 - With no such gate, the tool runs `--affected BASE..TIP`, every check the branch affects.
+
+Because each landing gate records the tree it landed, the next landing compares
+its merged tip with that tree. The differing files are the branch's own, plus
+those of any landing since then that ran no gate: a `docs/` landing, or a landing
+whose files affected no check.
 
 ## Sequence
 
@@ -179,39 +195,32 @@ coordinator.
 
 Measured on 2026-11-15: five code landings took 911 to 1252 s of gate time each and ran 385 to 436 of the 486 steps
 that a full gate runs, though most of the branches changed fewer than 30 files. One landing that changed two lines of one check ran 386
-steps in 911 s. The items below are ordered by the time they would save; item 8 was found later and is unranked.
+steps in 911 s. The items below are ordered by the time they would save; item 7 was found later and is unranked.
 
-1. **A landing gate leaves no record for the next landing to reuse.** `tools/integration-gate.py` writes
-   `gate-record.json` only when its plan has a revision range, and a landing gate runs with `--changed`, which has none.
-   Of the 284 landing gates under `~/.cache/sunstoneos/build`, one has a record. The next landing therefore compares its
-   tree with an older worker gate, and every file that landed since then counts as changed: 28 files selected 285 checks
-   for the two-line change above, and 44 files selected 320 checks for the next landing. The fix is for a passing
-   landing gate to write a record for the landed tree, with the merged `bringup` commit as its base, and for
-   `checks/land.py` to show that a second landing after a first reruns only the checks that its own files affect.
-2. **A few shared files select most of the checks.** A change to a shared header or to `cmake/sunstone-os-core.cmake`
+1. **A few shared files select most of the checks.** A change to a shared header or to `cmake/sunstone-os-core.cmake`
    selects every check that inspects a linked OS image. Before changing the selection, measure which input files
    account for most selected checks. One candidate change is for a check to skip when the linked image and every other
    input it declares are byte-identical to those of its last passing run.
-3. **A branch is often gated twice.** Workers have run a full `--affected` gate on their branch and then waited for the
-   landing gate as well. A worker runs the checks its change affects; the landing gate is the gate. With item 1 fixed, a
-   worker gate that is run is reused when its tree matches.
-4. **Explicit full suites share host resources with landing gates.** A requested `tools/full-gate.py` run holds
+2. **A branch is often gated twice.** Workers have run a full `--affected` gate on their branch and then waited for the
+   landing gate as well. A worker runs the checks its change affects; the landing gate is the gate. A worker gate that
+   is run is still reused when its tree differs least from the merged tip.
+3. **Explicit full suites share host resources with landing gates.** A requested `tools/full-gate.py` run holds
    its own lock but shares the host's cores with landing gates. If this contention delays a landing, schedule
    the required full suite after the affected landing checks.
-5. **A full-suite failure reaches no one until a person reads it.** The 24 full-suite runs between the passing runs on
+4. **A full-suite failure reaches no one until a person reads it.** The 24 full-suite runs between the passing runs on
    commits e8bf93ea and 74901b408, about 12 hours apart, all failed in `checks/radio-result-channel.py`, whose test
    records carried bytes that the decoder refuses. The failure was found only when a worker's full gate hit it. `tools/land.py` could print the last full-suite verdict from
    `~/.cache/sunstoneos/full-gate.jsonl` and name the failing steps.
-6. **The coordinator's landing queue is a hand-written shell script per batch.** Two scripts failed on 2026-11-15: an
+5. **The coordinator's landing queue is a hand-written shell script per batch.** Two scripts failed on 2026-11-15: an
    empty process ID made the wait `kill -0 0`, which tests the caller's own process group and never ends, and a guard
    read another batch's log through a relative path after the script had changed into `bringup`. A queue tool in
    `tools/` that takes a list of worktrees, reviewed commits and reasons, and lands them in order with the
    clean-tree, already-landed and reviewed-commit checks, would replace these scripts.
-7. **Branches that edit the same files are found to conflict only at landing.** Two branches that both edited the
+6. **Branches that edit the same files are found to conflict only at landing.** Two branches that both edited the
    deadline runtime and the owner count conflicted with a third that landed first, and each then needed a merge, its
    checks and another gate. The coordinator can run `git merge-tree` of each reviewed branch against the branches
    already queued, and order or merge overlapping branches before any of them is gated.
-8. **Two gate checks take the real board lock.** `checks/credential-zero.py` and `checks/wifi-credential.py` run the
+7. **Two gate checks take the real board lock.** `checks/credential-zero.py` and `checks/wifi-credential.py` run the
    board runner's code with its default cache directory, so they take `~/.cache/sunstoneos/board-fel.lock`, which a
    runner holds only while it loads a board over FEL. While they hold it, every running gate pauses before its next
    step, as it would for a real board run: one landing gate paused six times in its first 10 minutes. These checks
@@ -222,7 +231,8 @@ steps in 911 s. The items below are ordered by the time they would save; item 8 
 `checks/land.py --output DIR` builds a bare origin, a `bringup` worktree and
 worker worktrees in the new directory `DIR`, and replaces the gate with a stub.
 It covers a code landing in affected mode, the three cases of the rule above
-(a reused gate, a partial rerun and the full run when no gate exists), the `docs/`-only landing that runs the
+(a reused gate, a partial rerun and the full run when no gate exists), two
+landings in a row in which the second reruns only the checks its own files affect, the `docs/`-only landing that runs the
 evidence and link checks and no gate, a default code landing that starts no full
 suite, explicit full-suite opt-in after a code landing, a landing when `bringup`
 moves during the gate, the refusals for unmerged
