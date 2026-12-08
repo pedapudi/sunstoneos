@@ -99,7 +99,7 @@ class Card:
         self.data, self.position, self.data_command = b'', 0, 0
         self.commands, self.reads, self.accesses = [], [], 0
         self.owner=None; self.dma=None; self.dma_events=[]; self.variant='normal'
-        self.reset_reads={}; self.idle_reads=0; self.dma_polls=0
+        self.reset_reads={}; self.idle_reads=0; self.dma_polls=0; self.dmac_values=[]
 
     def ownership(self,uc,buffer,size,phase):
         assert not buffer&63 and not size&511 and 512<=size<=131072
@@ -166,6 +166,13 @@ class Card:
             assert not drained
             value = int.from_bytes(self.data[self.position:self.position + 4], 'little')
             self.position += 4
+            return value
+        if offset == 0x80:
+            # DMAC bits 30:8 are reserved (A733 manual 11.3.8.25), so nothing promises they read 0. The model makes
+            # bits 10:8 read the burst size in FTRGL bits 30:28, as the DesignWare host's BMOD register (PBL) does;
+            # FTRGL and the IDMAC layouts match that host's. After any DMA read DMAC reads 0x200 with the IDMAC off.
+            value = self.reg[0x80 // 4] & ~0x700 | (self.reg[0x40 // 4] >> 28 & 7) << 8
+            self.dmac_values.append(value)
             return value
         return self.reg[offset // 4]
 
@@ -560,6 +567,7 @@ def main():
             report = bytes(cpu.mem_read(0x47008200, 512))
             assert struct.unpack_from('<Q', report, 368)[0] == gate_record, name
             result = {'case': name, 'entered_image_step': True, 'card_reads': len(card.reads),
+                      'final_dmac': hex(card.dmac_values[-1]),
                       'wdt_writes': [[hex(o), hex(v), r] for o, v, r, _ in wlog]}
             cases.append(result)
             return result
@@ -741,7 +749,9 @@ def main():
         for case, record in (('gate-cold', 0x0c0280b1), ('gate-cold-once', 0x0c0290b1), ('gate-cold-mode-0', 0x0c028000)):
             loaded = run(case, image(both), None, gate=dict(gp2=record, **armed, consumed=True, enters=True),
                          gate_record=record)
-            assert loaded['card_reads'] >= 3, case
+            # The card stop read DMAC 0x200 (burst length only) and entered, as 3-3's boot-once run would have
+            # (entry 1796766276219039595-2eb811dd parked at LAST 0x0c030a01 when the stop required DMAC to read 0).
+            assert loaded['card_reads'] >= 3 and loaded['final_dmac'] == '0x200', case
         # State (a): WDT0 disarmed and GP2 zero; nothing is written before enter().
         run('gate-absent-disarmed', image(both), None, gate=dict(gp2=0, mode=0, config=0, output=0, enters=True))
         # The clear does not read back: refused after one restart and one clear, before any card access.

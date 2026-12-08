@@ -68,8 +68,9 @@ STAGES = (
      'source': 'boot/a733/card-fel-gate.S cold path', 'arming': FROM_ZERO, 'mode': 0xb1, 'expires': AFTER_BOOT0},
     {'name': 'stage2', 'covers': 'stage 2: card open, slot headers and slot load (restarted after each card read)',
      'source': 'boot/a733/card-fel-gate.S cold path', 'arming': FROM_ZERO, 'mode': 0xb1, 'expires': AFTER_BOOT0},
-    {'name': 'os', 'covers': 'the OS from its entry to its stop, which leaves the reset to WDT0',
-     'source': 'boot/a733/stage2/loader.c arm()', 'arming': FROM_ZERO, 'mode': 0x41, 'expires': AFTER_BOOT0},
+    {'name': 'os', 'covers': 'the OS from its entry to its stop, which leaves the reset to WDT0; stage 2 and the OS only '
+                             'restart the gate\'s arming (docs/designs/card-boot.md, rule 2)',
+     'source': 'boot/a733/card-fel-gate.S cold path', 'arming': FROM_ZERO, 'mode': 0xb1, 'expires': AFTER_BOOT0},
 )
 
 WDT_MODE = 0x02050014

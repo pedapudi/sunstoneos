@@ -54,16 +54,20 @@ def main():
     assert chain.REARM_MEASURED and all(r.split(':')[0] in ids for r in chain.REARM_MEASURED)
     cases.append('measured-armings-cite-board-records')
 
-    # Today's chain: the port 3-3 replug (1794643114289036712-ab8b9952) measured the gate's 0xb1 from mode 0 expiring
-    # after boot0, which covers boot0 and stage 2. The OS row, stage 2's 0x41 from mode 0, has expired only in FEL.
+    # Today's chain has one arming, the gate's 0xb1 from mode 0, which stage 2 and the OS only restart
+    # (docs/designs/card-boot.md, rule 2). The port 3-3 replug (1794643114289036712-ab8b9952) measured it expiring after
+    # boot0, which covers every row.
     problems = chain.unproven()
-    assert [p.split(' ')[0] for p in problems] == ['os'] and 'expire after boot0 trained DRAM' in problems[0], problems
-    assert chain.recovery(chain.STAGES[0]) == chain.recovery(chain.STAGES[1]) == \
-        chain.MEASURED[(chain.FROM_ZERO, 0xb1, chain.AFTER_BOOT0)]
+    assert problems == [], problems
+    assert {(s['arming'], s['mode'], s['expires']) for s in chain.STAGES} == {(chain.FROM_ZERO, 0xb1, chain.AFTER_BOOT0)}
+    assert all(chain.recovery(s) == chain.MEASURED[(chain.FROM_ZERO, 0xb1, chain.AFTER_BOOT0)] for s in chain.STAGES)
     without = {k: v for k, v in chain.MEASURED.items() if k[2] == chain.FEL}
     assert [p.split(' ')[0] for p in chain.unproven(measured=without)] == [s['name'] for s in chain.STAGES]
     assert chain.ACCEPTED == {}, 'An accepted risk is a coordinator decision with its reference, never a default'
-    cases.append('replug-record-grants-boot0-and-stage2-only')
+    # The 2026-11-14 chain, with stage 2's 0x41 arming for the OS, stays refused.
+    armed_os = chain.STAGES[:2] + (dict(chain.STAGES[2], mode=0x41),)
+    assert [p.split(' ')[0] for p in chain.unproven(armed_os)] == ['os'], chain.unproven(armed_os)
+    cases.append('replug-record-grants-the-one-arming-chain')
 
     # A run that stops in a stage (--boot-once-measure) is allowed when every earlier stage has a recovery, the stage
     # itself has one or is the only one without, and its arming has expired in a FEL session. The stopping stage 2 ends
@@ -72,12 +76,11 @@ def main():
     assert 'no stage' in chain.measurable('gate')
     assert 'every earlier stage has a recovery' in chain.measurable('os', measured=without)
     assert 'every earlier stage has a recovery' in chain.measurable('stage2', measured=without)
-    done = {**chain.MEASURED, (chain.FROM_ZERO, 0x41, chain.AFTER_BOOT0): ('fixture',)}
-    assert chain.measurable('os', measured=done) is None
+    assert chain.measurable('os', stages=armed_os) is None
     rearmed_os = chain.STAGES[:2] + (dict(chain.STAGES[2], arming=chain.REARM),)
     assert 'without a disarm' in chain.measurable('os', stages=rearmed_os)
     fel_os = {k: v for k, v in chain.MEASURED.items() if k != (chain.FROM_ZERO, 0x41, chain.FEL)}
-    assert 'has not shown expire in a FEL session' in chain.measurable('os', measured=fel_os)
+    assert 'has not shown expire in a FEL session' in chain.measurable('os', stages=armed_os, measured=fel_os)
     cases.append('stopping-run-needs-every-earlier-recovery')
 
     # An acceptance of that risk grants only armings that the board has shown to expire in a FEL session.
@@ -99,14 +102,24 @@ def main():
     assert not any(c in p for p in problems for c in chain.REARM_OPEN)
     cases.append('pre-fix-chain-refused')
 
-    # The runner refuses a boot-once run before it reads the slot manifest.
+    # The runner refuses a boot-once run before it reads the slot manifest while a stage has no measured recovery.
     images = module('check_chain_board_images', 'tools/board_images.py')
+    real = images.load
+    images.load = lambda name, path: SimpleNamespace(unproven=lambda: chain.unproven(armed_os)) \
+        if path.name == 'boot_chain.py' else real(name, path)
     try:
         images.boot_once_slot(SimpleNamespace(image=args.output / 'absent.elf', boot_once_slot=args.output / 'absent.json'))
     except ValueError as error:
         assert 'no measured watchdog recovery' in str(error) and str(error).split('. ', 1)[1].startswith('os ('), error
     else:
         raise AssertionError('A boot-once run was admitted while a chain stage has no measured recovery')
+    finally:
+        images.load = real
+    # With today's chain the refusal is gone and the manifest is read next.
+    try:
+        images.boot_once_slot(SimpleNamespace(image=args.output / 'absent.elf', boot_once_slot=args.output / 'absent.json'))
+    except (FileNotFoundError, ValueError) as error:
+        assert 'no measured watchdog recovery' not in str(error), error
     cases.append('runner-refuses-boot-once')
 
     (args.output / 'result.json').write_text(json.dumps({'passed': True, 'physical_access': False, 'cases': cases,

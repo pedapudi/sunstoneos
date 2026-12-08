@@ -407,8 +407,9 @@ STAGE2_TAG = 0x53320001
 STAGE2_STEPS = {1: 'entry: gate record consumed (detail 1), absent (0) or clear not read back (2)', 2: 'counter',
                 3: 'remote writers', 4: 'CPU owner and cache clean', 5: 'card open', 6: 'slot A header',
                 7: 'slot B header', 8: 'slot load', 9: 'entry policy and entry state', 0x0a: 'card stop',
-                0x0b: 'session framing', 0x0c: 'SID evidence', 0x0d: 'WDT0 0x41 arming started',
-                0x0e: 'WDT0 0x41 written and restarted', 0x0f: 'WDT0 0x41 armed'}
+                0x0b: 'session framing', 0x0c: 'SID evidence', 0x0d: 'OS entry decision',
+                0x0e: 'gate\'s WDT0 0xb1 restarted (stop builds: card stopped; 0x0e03: no expiry, system reset)',
+                0x0f: 'entering the OS (stopping build: no reset came)'}
 STAGE2_ADMISSION = {0: 'admitted', 1: 'parent clock', 2: 'interrupts not masked', 3: 'bus gate or reset', 4: 'module clock',
                     5: 'PF pin function', 6: 'PF pulls', 7: 'PF bank voltage', 8: 'command pending', 9: 'card busy',
                     10: 'internal DMA', 11: 'PF6 writes', 12: 'module clock writes', 13: 'settle', 14: 'card absent'}
@@ -440,6 +441,9 @@ def decode_stage2(words):
     elif fault >> 16 == 0x0c0e:
         result['exception'] = {'vector': fault & 0xff, 'esr': hex(words['esr']), 'elr': hex(words['elr']),
                                'far': hex(words['far'])}
+    if result.get('last', {}).get('step') == 0x0e and 'finish' not in result:
+        # The armed-stop build writes DMAC as card_stop() read it (0xffffffff: never read) before step 0x0e.
+        result['stop_dmac'] = hex(words['esr'])
     step = result.get('last', {}).get('name', 'no step')
     result['summary'] = 'stage 2 reached step %s' % step + (
         '; exception' if 'exception' in result else '; finish status %d' % result['finish']['status'] if 'finish' in result

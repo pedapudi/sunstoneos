@@ -14,9 +14,9 @@ requirements.
 
 The check runs once per boot over at most 4096 session bytes. It allocates no
 memory and adds no device access. The monitor's code may occupy 32,768 bytes
-before the fixed cold report. The build that enters the OS occupies 32,672
-bytes and leaves 96; the diagnostic build `a733-stage2-armed-stop` occupies
-32,392. To fit the RTC progress words, `loader.c` and `cpu.c` build with
+before the fixed cold report. The build that enters the OS occupies 32,464
+bytes and leaves 304; the diagnostic build `a733-stage2-armed-stop` occupies
+32,472. To fit the RTC progress words, `loader.c` and `cpu.c` build with
 `-Oz`; the SD driver keeps `-Os` and the SHA-256 code keeps `-O2`. These are
 static sizes; boot latency is unmeasured.
 
@@ -33,11 +33,14 @@ In the second state the monitor restarts WDT0 first, then clears GP2 and
 requires the clear to read back (a failed clear ends with status 7, detail 5),
 and stores the record it read in report word `reserved1[22]` (byte offset 368).
 While loading it restarts WDT0 after every card read, so the 16 s interval does
-not expire during a normal load; the longest read is bounded by 0.5 s. Arming
-then disarms WDT0 and arms mode `0x41` with the same configuration and output
-writes and the same read-back and timing checks as in the first state; the
-board has shown expiry only after an arming from mode 0
-([card-boot-chain.md](../../../docs/designs/card-boot-chain.md)).
+not expire during a normal load; the longest read is bounded by 0.5 s. The
+build that enters the OS keeps the gate's arming: it enters only when the
+stored record carries ONCE (`0x1000`, a boot-once boot), reads the gate's
+WDT0 state again, writes the restart key once and names mode `0xb1` with a
+16 s expiry in the contract
+([card-boot.md](../../../docs/designs/card-boot.md), rules 2 and 3). Every
+other entry, including the first state, makes the RMR return to ROM `0x20`
+with status 8 and detail `0xb1`.
 
 ## Host verification
 

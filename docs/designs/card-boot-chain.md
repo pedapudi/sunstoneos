@@ -27,7 +27,7 @@ stages after it, and the arming that resets each one if it hangs, are:
 | --- | --- | --- |
 | boot0: DRAM training, PMIC writes, package load, monitor entry | The gate's 16-second arming (mode `0xb1`) from mode 0 | `1794643114289036712-ab8b9952` |
 | Stage 2: card open, slot headers and slot load | The same arming, restarted after each card read | `1794643114289036712-ab8b9952` |
-| The OS, from its entry to its stop | Stage 2's 4-second arming (mode `0x41`) from mode 0 | None; it has expired only in FEL sessions |
+| The OS, from its entry to its stop | The same arming: stage 2 for the OS and the OS write only the restart key ([card-boot.md](card-boot.md), rule 2) | `1794643114289036712-ab8b9952`, in an epoch started by a power-up; no record yet in an epoch started by a reset ([card-boot.md](card-boot.md), F5) |
 
 Every arming expires after boot0 has trained DRAM and written the PMIC.
 
