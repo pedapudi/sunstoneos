@@ -297,8 +297,6 @@ The smallest manifest, [hello-compute's](../checks/qemu-os/hello-manifest.json),
   declares it. The image links the declaration as `ss_application_npu` for the
   host's session tool, and the header defines `<NAME>_NPU_IN_FLIGHT`, the depth of
   the application's NPU ring ([NPU resources](designs/npu-resources.md)).
-- **`rtc`** (isolation and linking). `true` routes the RTC alarm interrupt and
-  allows `ss_rtc_open`.
 
 ### Session and result
 

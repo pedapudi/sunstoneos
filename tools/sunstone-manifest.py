@@ -173,10 +173,11 @@ def load(path, supervised=False):
     """manifest.json -> normalized dict with integer fields."""
     raw = json.loads(Path(path).read_text())
     known = {'name', 'devices', 'cpu', 'regions', 'large_regions', 'audio', 'usb', 'deadlines', 'output_limit', 'host_ops', 'npu', 'gpu',
-             'rtc', 'abi'}
+             'abi'}
     # Sections whose parameters an application now gives at open (docs/designs/application-manifest-removal.md, stage 6).
     gone = {'i2c': 'ss_i2c_open takes the bus and its rate',
-            'serial': 'ss_serial_open takes the port, the mode, the ring size and the trace size'}
+            'serial': 'ss_serial_open takes the port, the mode, the ring size and the trace size',
+            'rtc': 'every image starts the RTC owner; ss_rtc_open needs no declaration'}
     for key, why in gone.items():
         require(key not in raw, '%s: %s is gone: %s' % (path, key, why))
     require(set(raw) <= known, '%s: unknown keys %s' % (path, sorted(set(raw) - known)))
@@ -269,8 +270,6 @@ def load(path, supervised=False):
             require(isinstance(n['graph_region'], str), name + ': npu graph_region is the name of an input region')
             m['npu_graph_region_name'] = n['graph_region']
     m['gpu'] = load_gpu(name, raw.get('gpu'), required)
-    require(raw.get('rtc', False) in (True, False), name + ': rtc is true or false')
-    m['rtc'] = bool(raw.get('rtc', False))
     audio = raw.get('audio')
     if audio is not None or (required | optional) & CAPTURE:
         require(audio is not None, name + ': a capture device needs an audio format')
@@ -715,7 +714,6 @@ def c_tables(m):
              'const size_t ss_capture_capacity = %du;' % (capture_bytes(m) - 64 if capture_bytes(m) else 0),
              '/* The USB input queue\'s depth; admission takes the queue from the ledger (apps/os/usb-service.c). */',
              'const unsigned ss_usb_input_events = %du;' % m.get('usb_input_events', 0),
-             'const unsigned ss_rtc_declared = %du;' % (1 if m.get('rtc') else 0),
              '__attribute__((used,retain)) const struct os_application os_applications[] = {',
              '    OS_START_TABLE',
              '    {"%s",os_application_task_privileged,os_application_pins,os_application_start},' % m['name'],
@@ -754,7 +752,9 @@ def c_tables(m):
              ] + (['#else', '    {143,0,0xd8,os_audio_irq},'] if declared & DEVICES['audio-i2s'] else []) + [
              '#endif', '#endif',
              '#ifdef SUNSTONE_A733_OS_GPU', ('    {95,A733_SMP_APPLICATION_CORE,0xd8,os_gpu_queue_irq},' if m.get('cluster', 0) == CLUSTER['a76'] else '    {95,2,0xd8,os_gpu_queue_irq},'), '#endif',
-             ] + ['    {%d,0,0xd8,os_i2c_irq_%s},' % (intid, symbol) for _, intid, symbol in I2C_BUSES.values()] + ['    {%d,0,0xd8,os_serial_irq_%s},' % (intid, name) for name, (_, intid) in SERIAL_PORTS.items()] + (['    {228,0,0xd8,os_rtc_irq},'] if m.get('rtc') else []) + (
+             ] + ['    {%d,0,0xd8,os_i2c_irq_%s},' % (intid, symbol) for _, intid, symbol in I2C_BUSES.values()] + ['    {%d,0,0xd8,os_serial_irq_%s},' % (intid, name) for name, (_, intid) in SERIAL_PORTS.items()] + [
+             # The RTC alarm (GIC_SPI 196): every image starts its owner, which disarms an alarm left from before the boot.
+             '    {228,0,0xd8,os_rtc_irq},'] + (
              # The G2D (GIC_SPI 51) and video decoder (ve@1c0e000, GIC_SPI 49) lines, for an application that declares
              # the device; each service enables its INTID in its own start entry (docs/designs/one-os-image.md).
              ['    {83,0,0xd8,os_g2d_irq},'] if declared & DEVICES['g2d'] else []) + (

@@ -2,7 +2,6 @@
   "name": "rtc-crystal",
   "devices": {"required": [], "optional": []},
   "cpu": {"cluster": "a55", "workers": 0, "priority": 2, "stack_bytes": 8192},
-  "rtc": true,
   "deadlines": {"run_us": 45000000, "return_reserve_us": 5000000, "progress_window_us": 2000000},
   "output_limit": 2048
 }

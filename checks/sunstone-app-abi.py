@@ -161,7 +161,6 @@ for target, compiler, flags in [('host', a.cc, []),
             entry.pop('large_regions')      # the manifest section does not carry them; decode-large does
             entry.pop('gpu')                # the gpu declaration goes to the image tables, not the packed manifest
             entry.pop('usb_input_events')   # the USB input depth goes to the image tables, not the packed manifest
-            entry.pop('rtc')                # the RTC declaration goes to the image tables
             entry.pop('npu', None)          # the NPU declaration goes to the session record and the image tables
         assert decoded == described, name + ' decoder differs'
     include = ['-I', ROOT / 'include', '-I', generated['hello_compute']]
