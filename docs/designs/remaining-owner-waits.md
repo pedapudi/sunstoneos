@@ -1,8 +1,9 @@
 # Remaining device-owner waits
 
-Status: **source audit; implementation and physical validation remain open**.
-The scope is the PMIC, Type-C, GPIO power and supervisor tasks assembled from
-[`apps/board/main.c`](../../apps/board/main.c) and
+Status: **the USB0 device owner waits on its events (host-checked); the
+Type-C and GPIO power waits remain open; nothing here is measured on the
+board**. The scope is the PMIC, USB0, Type-C, GPIO power and supervisor tasks
+assembled from [`apps/board/main.c`](../../apps/board/main.c) and
 [`apps/os/main.patch`](../../apps/os/main.patch). Radio waits have a separate
 owner. The legacy USB diagnostic adapter remains in scope as a separate path.
 
@@ -17,6 +18,7 @@ Active I2C yields can add runnable passes beyond the timeout wakes below.
 | Task and live function | Current wait | Nominal timeout wakes per second |
 | --- | --- | --- |
 | PMIC, `pmic()` | `ulTaskNotifyTake()` with the delay from `a733_power_service_step()` | Returning: 0 before the session deadline. Resident: 2 from the 500 ms idle cap. |
+| USB0, `board_usb0_task()` (OS) | Controller interrupt, notifications and the session deadline ([below](#usb0-device-owner)) | 0 with an idle host. |
 | Type-C, `typec()` | One tick outside active I2C; `taskYIELD()` during a transfer | 1,000 when following the one-tick idle branch. |
 | GPIO power, `power()` | One tick, including while GPIO readiness is absent | 1,000. |
 | Supervisor, `supervise()` | Precise 20 ms deadlines | 50. |
@@ -24,6 +26,65 @@ Active I2C yields can add runnable passes beyond the timeout wakes below.
 The supervisor's [precise 20 ms cadence](supervisor-events.md) checks admission
 and return progress, and drives watchdog supervision. It retains 50 timer events
 per second. Reducing this rate requires a separate supervision-policy change.
+
+## Where these owners run
+
+None of the converted or open waits runs in a session the board queue admits
+today, so no board run can measure them yet:
+
+- The USB0 owner starts only when the session grants `usb-device`
+  ([`session.c`](../../apps/os/session.c)). Admission refuses that grant in the
+  returning lifetime ([`grants.c`](../../apps/os/grants.c), the first row of
+  `refused_compositions`), and no application manifest declares it. The owner
+  therefore runs only in a resident session.
+- The Type-C and GPIO power tasks start only for a host workload
+  (`a733_board_host_workload()`). The one application that declares a USB host
+  device, `apps/usb-empty-fail`, is host-checked only.
+
+In every other session these tasks are not created, or the USB0 owner suspends
+before its first wait.
+
+## USB0 device owner
+
+The OS owner ([`usb0.c`](../../apps/os/usb0.c) with
+[`usb0-wait.h`](../../apps/os/usb0-wait.h)) sleeps until one of these events:
+
+- **The controller interrupt.** The MUSB raises one level interrupt for every
+  endpoint FIFO event and for bus reset, suspend, resume and disconnect: GIC
+  SPI 156, INTID 188, in the vendor `udc` node. The handler masks the line in
+  the distributor and notifies the owner. The owner's next pass reads and clears
+  the controller status. The owner rearms the line only after a pass finds no
+  work. An event after that pass keeps the level asserted, so the rearm
+  delivers it.
+- **A notification from another owner.** These are the application's reply
+  (`ss_host_send`) and a renewed USB2 observation while output waits on the
+  export lease. During startup the PMIC owner also notifies after each service
+  step, because PMIC requests publish no completion of their own.
+- **A deadline.** During startup this is a USB0 platform register hold. At other
+  times it is the end of the session.
+
+The DCD enabled the start-of-frame interrupt, which fires every 125 µs
+microframe on a connected high-speed bus. No class here consumes it, so
+[`tinyusb-a733-dcd.patch`](../../patches/tinyusb-a733-dcd.patch) now enables it
+only through `dcd_sof_enable()`, when the stack has an SOF consumer.
+
+Three bounded retries cover conditions that publish nothing:
+
+- A provider health check that finds the clock, rail or PMIC metadata busy
+  retries after 50 µs.
+- A startup step that finds the rail ledger or a PMIC slot busy retries
+  after 1 ms, or at the next PMIC step if that comes first.
+- A rearm that the distributor defers (GICD_CTLR.RWP) retries every 10 µs.
+  After 1 ms of deferral the owner stops with `USB0_STOP_IRQ`.
+
+Under load, a burst that spends its 200 µs budget sleeps until 1 ms after the
+burst began. This keeps the share that the one-tick yield gave same-core work.
+
+[`checks/usb0-wait.py`](../../checks/usb0-wait.py) compiles the wait header and
+the shared service loop against a model of the controller level and the
+distributor. An idle host costs no wake in one second. A reply leaves within
+200 µs of the application's answer. A build that restores the 1 ms sleep after
+every burst fails the idle count.
 
 ## PMIC and power-domain service
 
@@ -92,6 +153,22 @@ not interrupt function 14. Its locked pin APIs do not supply an ISR-safe handler
 for the leased line. Binding PL9 also requires preserving the independent GPIO
 shutdown response to its latched low level.
 
+The Type-C provider and the GPIO power task therefore still poll. Converting
+them needs three changes together:
+
+- Bind PL9 as an EINT, level low, as the vendor tree declares for the FUSB302
+  (`sun60i-a733-orangepi-zero3w.dts`, the `fusb302` node). Its handler masks
+  INTID 230 and notifies both tasks; the tasks acknowledge the pin through
+  `a733_pins_irq_ack()`.
+- Replace the 2 ms provider service gap and the 1 ms power-service bound,
+  which assume a polling caller, with each task's next deadline.
+- Keep the 5 ms refresh while attached, because consumers hold a 10 ms
+  freshness lease.
+
+Whether the GPIO data register still reads the PL9 level while the pin is in
+its EINT function is not established. The power task's shutdown check depends
+on that read.
+
 The vendor PCK node declares no interrupt property. PCK-600 has mask/status
 registers at offsets `0x030` and `0x038`; their A733 GIC wiring is unproven.
 The vendor driver polls with a 10 ms bound. Neither the node nor the current
@@ -129,7 +206,7 @@ values match [`sources.lock.json`](../../sources.lock.json).
 
 | Reference and location | Revision and SHA-256 |
 | --- | --- |
-| Vendor `sun60iw2p1.dtsi`, `gpu-power/arch/arm64/boot/dts/allwinner/`; PCK lines 745–756, GPIOL 1374–1385, S_TWI0/1 1956–1984 | Linux `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`; `1c7313f655bdc4d018201664adcb1fa1d100280388b8975e193ebbfc6ad4ddfa` |
+| Vendor `sun60iw2p1.dtsi`, `gpu-power/arch/arm64/boot/dts/allwinner/`; PCK lines 745–756, GPIOL 1374–1385, S_TWI0/1 1956–1984, USB0 device controller 2434–2438 | Linux `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`; `1c7313f655bdc4d018201664adcb1fa1d100280388b8975e193ebbfc6ad4ddfa` |
 | Vendor `pck600_domains.c`, `gpu-power/drivers/pm_domain/`; command and acknowledgement bound, lines 112–121 | Same Linux revision; `2d9c2b60b3b264d1732538815d12570e45386d30b280a1d0b4f5b9780bdc49ee` |
 | Arm PCK-600 TRM, `gpu-isolation/pck600-trm.pdf`; section 4.2, pages 41–42 | `101150_0005_01_en-r0p5-issue01`; `32bd49afc93c0ecdb2b11663f73fbe90742203ac296a1d4aabb8172c3988e6ac` |
 | A733 user manual, `camera-research/A733_User_Manual_V1.00.pdf`; sections 18.11.6.1 and 18.11.7, TWI interrupt enable and control registers | `d0dc4d615be00b76e3a0818d0818eff8f69ffa15`; `cdd77e5779d3c69d41b5f237f3db3db51c67fdf0f3aca9a2eedc77d9420f248d` |

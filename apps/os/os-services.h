@@ -130,8 +130,8 @@ enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICE
  * - each linked start entry's owners column, with the DMA0 pool's two tasks (dma-boot and dma-service) counted once in
  *   an image that links both the audio and the dma rows: platform/a733/dma_pool_session.c creates them for one pool
  *   session per boot (its instance, which a second initialization refuses);
- * - the board's four registering tasks (apps/board/main.c): board-usb2, board-radio, board-net and board-watchdog, the
- *   supervisor. board-pmic, board-usb0, board-typec and board-power register none;
+ * - the board's five registering tasks (apps/board/main.c): board-usb0 (apps/os/usb0-wait.h), board-usb2, board-radio,
+ *   board-net and board-watchdog, the supervisor. board-pmic, board-typec and board-power register none;
  * - the application's main task, and its GPU peer task in an image with the GPU queue (apps/os/application.c);
  * - the large-region loader task in an image that links the loader's read-only SD0 binding (apps/os/large_sd.c,
  *   SUNSTONE_A733_OS_LARGE_SD, set by cmake/sunstone-image.cmake for the image's tables). In a write-capable image the
@@ -139,7 +139,7 @@ enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICE
  * - the background load's tasks (runtime/bg_load.c), a measurement option;
  * - the latency diagnostic's wake tasks in its precise mode (apps/latency/workload.c), a measurement option. */
 #define OS_DMA_POOL_OWNERS 2u
-#define OS_BOARD_DEADLINE_OWNERS 4u
+#define OS_BOARD_DEADLINE_OWNERS 5u
 #define OS_APPLICATION_DEADLINE_OWNERS (1u + OS_WITH_GPU(1u +) 0u)
 #if defined(SUNSTONE_A733_OS_LARGE_SD) && !defined(SUNSTONE_A733_OS_SD_WRITE)
 #define OS_LARGE_SD_DEADLINES 1u

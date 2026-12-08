@@ -47,7 +47,8 @@ A local interrupt mask excludes a handler only on its own core.
 | Task | Affinity today | Wake source | Route | Checks that assert route or core | Handler exclusion | Class |
 | --- | --- | --- | --- | --- | --- | --- |
 | `board-pmic` | core 0, explicit (`apps/board/main.c:410`) | polls every tick | none | `checks/qemu-os-boot.py:608-611`, `checks/power-domains-tree.py:100-105` pin the source text | no handler | core 0: tick poller |
-| `board-usb0`, `board-typec`, `board-power` | default | poll every tick (`vTaskDelay(1)`, `apps/board/main.c:152-211`) | none | none | no handler | core 0: tick pollers |
+| `board-usb0` | core 0 (`main.patch`) | INTID 188 handler, notifications and deadlines (`apps/os/usb0-wait.h`) | 188 to core 0 | `checks/service-placement.py` | the owner rearms only after its handler returned on the same core; kernel critical section on both sides | core 0: bound to its handler's core |
+| `board-typec`, `board-power` | default | poll every tick (`vTaskDelay(1)`, `apps/board/main.c:152-211`) | none | none | no handler | core 0: tick pollers |
 | `board-radio`, `board-net` (radio client) | core 0: explicit for the owner in IRQ images (`main.patch:299`), default for the client | poll every tick (`apps/board/main.c:166-211`); INTID 194 handler in IRQ images | 194 to core 0 | `a733_radio_events_begin` requires `portGET_CORE_ID()==0` (`a733_radio_events.c:35`); `checks/event-misc-radio-wiring.py:46-47` pins the text | kernel critical section on both sides | core 0: tick pollers |
 | the TCP/IP task | default | network events | none | none | none | movable |
 | `board-usb2` (USB2 and xHCI host) | core 0, explicit in IRQ images (`apps/board/main.c:413`) | INTID 187 handler | 187 to core 0 | none | kernel critical section on both sides | movable |
@@ -83,7 +84,7 @@ stage 2 compares the two.
 - **The supervisor.** The CPU return's close sequence notifies the terminals of cores 1 to 7 and then its own core's
   terminal last, so the priority-7 terminal cannot preempt the other seven notifications (`cpu-return.c:322-327`).
   The sequence fails with `0x73f` on any other core.
-- **The tick pollers:** the PMIC owner, `board-usb0`, `board-typec`, `board-power` and the radio owner and client.
+- **The tick pollers:** the PMIC owner, `board-typec`, `board-power` and the radio owner and client.
   Each wakes every tick to poll. On another core each would add one wake per millisecond to a core that is otherwise
   idle or running application work. Making them event-driven is open work outside this design. Until then, stage 2
   gives the three that use the default affinity an explicit core-0 affinity.
