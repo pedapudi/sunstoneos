@@ -668,18 +668,26 @@ reserved, so nothing promises they read 0. Every other reader tests the
 defined bits: the SD core's completion waits for the reset bit (0) to clear,
 SD admission refuses the enable bit (7), and the OS close tests both. No
 earlier board run had required the whole register to read 0 after a DMA read.
-A likely source of the nonzero reserved bits is the DesignWare host, whose
-`FTRGL` and IDMAC layouts this controller shares: its bits 10:8 read back the
-burst size that every read writes to `FTRGL` (`0x200`). The board's value is
-not recorded. Nothing in the refusal depends on the slot, its generation, the
-ONCE flag or the RTC words. Both stop checks now require only bits 0 and 7
-clear. `checks/standalone-boot-loader.py` models reserved bits 10:8 reading
-`0x200`. Without the fix its boot-once case ends with the board's words, LAST
+The second run measured `0x200`: reserved bit 9 set, as in the DesignWare
+host, whose `FTRGL` and IDMAC layouts this controller shares and whose bits
+10:8 read back the burst size that every read writes to `FTRGL` (8 beats).
+Nothing in the refusal depends on the slot, its generation, the ONCE flag or
+the RTC words. Both stop checks now require only bits 0 and 7 clear.
+`checks/standalone-boot-loader.py` models reserved bits 10:8 reading `0x200`.
+Without the fix its boot-once case ends with the board's words, LAST
 `0x0c030a01` and FAULT `0x0c040b04`; with it, the case reaches the image
 entry. To measure the reserved bits, the stop build reports DMAC as
 `card_stop()` last read it in ESR (`0xffffffff` when it was never read):
 before step `0x0e` on a stop, and as the finish detail when `card_stop()`
 refuses at step `0x0a`. ELR keeps the SD driver's error.
+
+**Second result, 2026-12-08 (`1796767622451232592-ba45f3ca`).** The TOC1
+`9230a09d` (the fixed stop build, monitor `51dc63b0`) was written in run
+`1796767492600718999-bfe24fbe` and confirmed by capture
+`1796767523946424360-5e18a63e`. The card boot then met the prediction: it
+returned in 8.948 s with GP2 `0x0c024000`, the tag and the marker, LAST
+`0x0c030e00` and FAULT 0. Stage 2 loaded slot B, stopped the card and reset the
+system through `WDT_SRST_REG` at step `0x0e`. ESR held DMAC as `0x200`.
 
 **What tells us to stop.**
 
