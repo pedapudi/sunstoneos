@@ -34,6 +34,15 @@ static void usb_fail_at(uint32_t site,uint32_t value,const void *caller)
 static int usb_return_unpublished(void)
 {return os_returning()&&os_cpu_return_requested()&&!os_cpu_return_deadline_us();}
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
+#include "owner-wakes.h"
+struct os_usb_owner_wakes os_usb_owner_wakes;
+void os_usb_empty_observe(uint64_t out[4])
+{
+    out[0]=atomic_load_explicit(&os_usb_owner_wakes.typec,memory_order_relaxed);
+    out[1]=atomic_load_explicit(&os_usb_owner_wakes.power,memory_order_relaxed);
+    out[2]=atomic_load_explicit(&os_usb_owner_wakes.host,memory_order_relaxed);
+    out[3]=board.typec.provider.device_id;
+}
 static atomic_uint usb_failure_checkpoints;
 void os_usb_failure_checkpoint(unsigned bits)
 {
@@ -312,6 +321,9 @@ void os_storage_service(void){if(!serve())usb_fail();}
 #ifdef SUNSTONE_BOARD_USB2_IRQ
 static void host_wait(void)
 {
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
+    atomic_fetch_add_explicit(&os_usb_owner_wakes.host,1,memory_order_relaxed);
+#endif
 #ifdef SUNSTONE_BOARD_HOST_DEADLINE
     /* The designated owner snapshots mutable host state before blocking.
      * Applications still use the mailbox; no EL0 caller enters the driver. */

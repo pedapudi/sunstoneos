@@ -64,12 +64,18 @@ include_guard(GLOBAL)
 # qualification builds make an image that admits the returning lifetime alone (SUNSTONE_A733_OS_RETURN_ONLY).
 set(os_return_only OFF)
 set(os_usb_failure_test OFF)
-if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
+set(os_usb_return OFF)
+# The USB host diagnostics run in the returning lifetime with the registered host and Type-C retirement: the
+# empty-port diagnostic, which fails after measuring its owners, and the webcam frame, which finishes normally.
+if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail" OR SUNSTONE_APPLICATION STREQUAL "usb-webcam")
   if(NOT SUNSTONE_A733_OS_USB_CLASSES OR SUNSTONE_A733_OS_USB_JPEG OR SUNSTONE_A733_OS_SD_WRITE OR
      SUNSTONE_A733_OS_RADIO_SCAN OR SUNSTONE_A733_OS_GPU OR SUNSTONE_A733_OS_DMA)
-    message(FATAL_ERROR "usb-empty-fail requires USB classes without JPEG, SD writes, radio, GPU or DMA")
+    message(FATAL_ERROR "${SUNSTONE_APPLICATION} requires USB classes without JPEG, SD writes, radio, GPU or DMA")
   endif()
-  set(os_usb_failure_test ON)
+  if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
+    set(os_usb_failure_test ON)
+  endif()
+  set(os_usb_return ON)
   set(os_return_only ON)
 endif()
 if(SUNSTONE_A733_OS_DMA OR SUNSTONE_A733_OS_RADIO_SCAN OR SUNSTONE_A733_OS_GPU_RECOVERY_TEST OR SUNSTONE_A733_OS_GPU_BISECT)
@@ -79,8 +85,8 @@ if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST AND
    (NOT SUNSTONE_A733_OS_GPU OR NOT SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle"))
   message(FATAL_ERROR "GPU recovery qualification requires the returning GPU lifecycle image")
 endif()
-# Only the empty-port diagnostic selects returning USB class retirement.
-if(SUNSTONE_A733_OS_USB_CLASSES AND os_return_only AND NOT os_usb_failure_test)
+# Only the USB host diagnostics select returning USB class retirement.
+if(SUNSTONE_A733_OS_USB_CLASSES AND os_return_only AND NOT os_usb_return)
   message(FATAL_ERROR "The USB class services exclude the returning lifetime, which this image's options require")
 endif()
 if(SUNSTONE_A733_OS_USB_CLASSES AND NOT SUNSTONE_BOARD_USB2_IRQ)
@@ -535,6 +541,7 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICAT
   # The image's tables hold the deadline slots, sized by the services the image links (include/sunstone_deadline.h).
   SUNSTONE_DEADLINE_IMAGE_SLOTS=1
   "$<$<BOOL:${os_usb_failure_test}>:SUNSTONE_A733_USB_FAILURE_TEST=1>"
+  "$<$<BOOL:${os_usb_return}>:SUNSTONE_A733_USB_RETURN=1>"
   "$<$<BOOL:${os_return_only}>:SUNSTONE_A733_OS_RETURN_ONLY=1>"
   "$<$<BOOL:${SUNSTONE_GPU_FAST_TIMING}>:SUNSTONE_GPU_FAST_TIMING=1>"
   "$<$<BOOL:${SUNSTONE_NPU_WAKE_TIMING}>:SUNSTONE_NPU_WAKE_TIMING=1>"

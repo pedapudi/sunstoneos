@@ -207,6 +207,33 @@ static void application_wait_for(int (*done)(void),uint32_t failure)
     }
 }
 #endif
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
+#include "owner-wakes.h"
+static int usb_empty_never(void){return 0;}
+static uint32_t usb_empty_saturate(uint64_t count,unsigned bits)
+{const uint64_t most=(UINT64_C(1)<<bits)-1;return (uint32_t)(count<most?count:most);}
+/* The empty-port diagnostic's measurement (apps/usb-empty-fail/main.c): one second with the port empty, after the host
+ * task reached ATTACH and the Type-C provider LOOK. Fails with the owners' wakes in the window: Type-C in bits 7:0, GPIO
+ * power in bits 15:8 and the host in bits 31:16, each saturating; the detail carries the FUSB302 Device ID the provider
+ * read in bits 23:16. */
+static _Noreturn void usb_empty_measure(void)
+{
+    uint64_t before[4],after[4],limit=board.session.deadline_us-10000;
+    const uint64_t finish=atomic_load_explicit(&finish_by,memory_order_acquire);
+    if(finish&&finish<limit)limit=finish;
+    os_usb_empty_observe(before);
+    const uint64_t end=a733_smp_counter()/24+1000000;
+    if(end>=limit)ss_fail(0x750);
+    while(a733_smp_counter()/24<end){
+        if(ss_live()<0)ss_fail(0x750);
+        ss_progress();
+        if(application_wait_until_unless(end,usb_empty_never)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x750);
+    }
+    os_usb_empty_observe(after);
+    ss_fail_value(0x790|(uint32_t)(after[3]&0xff)<<16,usb_empty_saturate(after[0]-before[0],8)|
+        usb_empty_saturate(after[1]-before[1],8)<<8|usb_empty_saturate(after[2]-before[2],16)<<16);
+}
+#endif
 /* The OS wait with a condition test after registration (see application_wait_until_unless). */
 int os_application_wait_unless(uint64_t until,int (*unless)(void)){return application_wait_until_unless(until,unless);}
 static int application_entry_ready(void)
@@ -412,8 +439,12 @@ static void main_entry(void *unused)
      * private owner predicate out of the application's public ABI. */
     extern int os_usb_failure_ready(void);
     application_wait_for(os_usb_failure_ready,0x750);
-#endif
+    /* The application checks its grant and returns; the launcher then counts the owners' wakes. */
+    ss_application.main(&grant);
+    usb_empty_measure();
+#else
     ss_application.main(&grant);ss_fail(0x755);
+#endif
 }
 int os_application_start(void)
 {return !ss_application.manifest||atomic_load_explicit(&prepared,memory_order_acquire);}

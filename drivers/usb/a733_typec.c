@@ -45,7 +45,7 @@ int a733_typec_init(struct a733_typec *s,const struct a733_typec_config *c)
        !c->qualification||!c->recovery||c->source_min_mv<4750||c->source_max_mv>5500||
        c->source_min_mv>c->source_max_mv||c->displayport>1||
        (c->displayport&&c->source_max_mv>5250)||c->source_ma<500||!c->zero_threshold_max_mv||
-       c->zero_threshold_max_mv>800||c->device_id<0x80||c->device_id>0x82||
+       c->zero_threshold_max_mv>800||(c->device_id&&(c->device_id<0x80||c->device_id>0x82))||
        !c->ops.outside||!c->ops.now||!c->ops.servicing||!c->ops.prepare||!c->ops.live||
        !c->ops.vbus||!c->ops.irq||!a733_ranges_disjoint(s,sizeof(*s),c,sizeof(*c))||
        !a733_ranges_disjoint(s,sizeof(*s),c->bus,sizeof(*c->bus)))return 0;
@@ -177,7 +177,9 @@ static int step(struct a733_typec *s)
     case A733_TYPEC_OFF:
         r=output(s,0);if(r==1)s->state=A733_TYPEC_ID;return r<0?-1:0;
     case A733_TYPEC_ID:
-        r=io(s,1,1,0);if(r==1){if(s->value!=s->config.device_id)return -1;s->state=A733_TYPEC_RESET;}return r<0?-1:0;
+        /* An image that pins no identity admits the version-A identities the data sheet's register map covers. */
+        r=io(s,1,1,0);if(r==1){if(s->config.device_id?s->value!=s->config.device_id:s->value<0x80||s->value>0x82)return -1;
+            s->device_id=s->value;s->state=A733_TYPEC_RESET;}return r<0?-1:0;
     case A733_TYPEC_RESET:
         r=io(s,0xc,s->step!=0,1);
         if(r==1){if(!s->step)++s->step;else if(!(s->value&1)){s->state=A733_TYPEC_SETUP;s->step=0;}}

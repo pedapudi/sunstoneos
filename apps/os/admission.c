@@ -12,13 +12,13 @@
 /* An image built with a service whose retirement is qualified only for the returning lifetime (the RAM-copy DMA
  * service, the scanning radio station, the GPU qualification builds) admits that lifetime alone
  * (SUNSTONE_A733_OS_RETURN_ONLY, cmake/sunstone-os-core.cmake). USB class images refuse the returning lifetime except
- * the empty-port diagnostic, which selects the registered host and Type-C retirement. */
+ * the USB host diagnostics (SUNSTONE_A733_USB_RETURN), which select the registered host and Type-C retirement. */
 #ifdef SUNSTONE_A733_OS_RETURN_ONLY
 #define OS_RETURN_ONLY 1
 #else
 #define OS_RETURN_ONLY 0
 #endif
-#if defined(SUNSTONE_A733_OS_USB_CLASSES) && !defined(SUNSTONE_A733_USB_FAILURE_TEST)
+#if defined(SUNSTONE_A733_OS_USB_CLASSES) && !defined(SUNSTONE_A733_USB_RETURN)
 #define OS_RETURNS 0
 #else
 #define OS_RETURNS 1
@@ -98,7 +98,7 @@ int os_session_valid(const struct os_session *s)
            cpu.owner==s->thermal_owner)return 0;
 #ifdef SUNSTONE_A733_OS_RADIO_SCAN
         if(returning&&(s->board.workload!=3||cpu.grant.clusters!=3||cpu.grant.changes<4||s->cpu_clock.perf))return 0;
-#elif defined(SUNSTONE_A733_USB_FAILURE_TEST)
+#elif defined(SUNSTONE_A733_USB_RETURN)
         if(returning&&(s->board.workload!=0||cpu.grant.clusters!=3||cpu.grant.changes<4||s->cpu_clock.perf))return 0;
 #else
         if(returning&&(s->board.workload!=2||cpu.grant.clusters!=3||cpu.grant.changes<4||s->cpu_clock.perf))return 0;

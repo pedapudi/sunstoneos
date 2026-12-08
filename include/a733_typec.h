@@ -41,7 +41,9 @@ struct a733_typec_config {
      */
     unsigned source_min_mv,source_max_mv,source_ma,zero_threshold_max_mv;
     unsigned displayport; /* Opt-in PD2 5V/500mA and four-lane DP C/E profile. */
-    uint8_t device_id; /* Exact qualified FUSB302MPX version/revision, 0x80..0x82. */
+    /* FUSB302MPX Device ID (register 0x01): an exact version/revision in 0x80..0x82, or 0 to admit any of them as read.
+     * The provider records the identity it read in struct a733_typec.device_id. */
+    uint8_t device_id;
 };
 enum a733_typec_state {
     A733_TYPEC_NEW,A733_TYPEC_PREPARE,A733_TYPEC_OFF,A733_TYPEC_ID,
@@ -71,6 +73,7 @@ struct a733_typec {
         measure_result,classification_step,irq_level,
         enabled,prepared,bus_failed,shutdown_attempted;
     uint8_t value,status,measure_switch,measure_word;
+    uint8_t device_id; /* The Device ID register as read in the ID state; 0 before. */
     /* When the provider task next calls a733_typec_poll, set by each poll: 0 at once (the poll made progress, or an
      * I2C transfer is in flight), UINT64_MAX on an event only, otherwise an absolute time in microseconds. wait_irq
      * asks for the INT_N interrupt during the wait: the PL9 level then carries the event the provider waits for. */

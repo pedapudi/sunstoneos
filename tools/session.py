@@ -2,7 +2,7 @@
 """Build and check the typed board session of a SunstoneOS image, with no device access and no old queue entry.
 
     session.py build IMAGE --out DIR [--manifest M] [--npu-declaration D] [--input FILE ...]
-                             [--decoder FILE] [--device-profile usb-host|radio-scan] [--lifetime-seconds N]
+                             [--decoder FILE] [--device-profile usb-host|usb-camera|radio-scan] [--lifetime-seconds N]
     session.py check DIR_OR_SESSION [--image IMAGE] [--admit [--lifetime returning|resident]] [--json]
 
 build writes the complete session of IMAGE to DIR/template/session.bin, the input files to DIR/template/input-N.bin, and DIR/session.json, which
@@ -14,7 +14,8 @@ apps/npu-graphs/host.py writes) to DIR/decoder.py, the file that `board.py submi
   devices, flags, workload          the device classes the manifest declares (required or optional) that the session can grant: the GPU, when the
                                     image links the GPU service. It has no session record, so the bit and the image's service are the whole
                                     grant. --device-profile radio-scan selects the passive scan producer and its pinned sources.
-                                    USB host selection requires a reviewed profile that is not yet pinned. Other classes need facts
+                                    --device-profile usb-host (a keyboard) or usb-camera grants the USB host class with the usb-host
+                                    board profile, whose facts and sources tools/session-facts.json records. Other classes need facts
                                     this file does not pin (see DEVICE_FACTS); an optional one is left out
                                     and named in session.json, a required one is an error that names what is missing
   which service records             the thermal record always; the CPU clock grant only with --clock-grant (and --perf), for a manifest
@@ -28,7 +29,9 @@ apps/npu-graphs/host.py writes) to DIR/decoder.py, the file that `board.py submi
   session lifetime                  --lifetime-seconds N, or the lifetime tools/session_lifetime.py derives from the manifest's run_us
                                     and return_reserve_us; the OS admission refuses a lifetime the manifest's deadlines do not fit
   board and evidence facts          tools/session-facts.json: the board prefix, thermal and grant records and the NPU authority words of
-                                    the profile the image needs ("npu" for an application that declares the NPU, else "control")
+                                    the profile the image needs ("npu" for an application that declares the NPU, "usb-host" for a USB
+                                    host device profile, else "control"); a profile with a base takes the base's records and replaces
+                                    the fields it names
   passive radio scan               --device-profile radio-scan requires the radio declaration and linked scan service. The existing
                                     runner producer supplies the profile and four verified firmware uploads. session.json records
                                     their addresses, sizes and hashes; no association input is read
@@ -116,17 +119,18 @@ GRANTABLE = {'gpu': 'os_gpu_queue_start_entry', 'usb-device': 'board_usb0_task',
              'video-decode': 'os_video_decode_start'}
 DEVICE_PROFILES = {
     'usb-host': ('usb-keyboard', ('os_usb_service_init', 'os_usb_quiesce_start')),
+    'usb-camera': ('usb-camera', ('os_usb_service_init', 'os_usb_quiesce_start', 'ss_usb_camera_acquire')),
     'radio-scan': ('radio', ('os_radio_start', 'os_radio_result_descriptor')),
 }
 RADIO_SCAN_SOURCES = ('tools/radio_scan_prepare.py', 'docs/designs/radio-vendor-power-sequence.md')
 # What the other classes need and the facts file does not pin: a grant of any of them is refused or left out.
-DEVICE_FACTS = {'usb-storage': 'the USB workload facts (workload 0, latch, Type-C and USB2 owners)',
-                'usb-keyboard': 'the USB workload facts (workload 0 or 4, latch, Type-C and USB2 owners)',
+DEVICE_FACTS = {'usb-storage': 'the USB storage workload (workload 0 with the storage service and its card facts)',
+                'usb-keyboard': 'a host workload unless the session selects --device-profile usb-host',
                 'audio-i2s': 'the audio extent and the DMA0 authority',
                 'audio-headset': 'the Bluetooth profile digest and the headset extent',
                 'usb-mouse': 'the USB class services, which the returning lifetime excludes',
                 'usb-serial': 'the USB class services, which the returning lifetime excludes',
-                'usb-camera': 'the USB class services, which the returning lifetime excludes',
+                'usb-camera': 'a host workload unless the session selects --device-profile usb-camera',
                 'radio': 'an explicit scan-only profile or association admission'}
 
 
@@ -286,6 +290,21 @@ def facts(path=FACTS):
     return data
 
 
+def resolved_profile(data, name):
+    """A profile's records; a profile with a base takes the base's records and replaces the fields it names."""
+    profiles = data['profiles']
+    profile = profiles.get(name)
+    if profile is None:
+        raise SessionError('profile: tools/session-facts.json has no profile %s' % name)
+    if 'base' not in profile:
+        return profile
+    base = profiles.get(profile['base'])
+    if base is None or 'base' in base:
+        raise SessionError('profile: %s names base %s, which is not a profile without a base' % (name, profile['base']))
+    kinds = (set(base) | set(profile)) - {'base'}
+    return {kind: {**base.get(kind, {}), **profile.get(kind, {})} for kind in kinds}
+
+
 def profile_values(profile, kind, derived):
     """The full value dictionary of a record: the profile's facts and the derived fields, refusing an overlap."""
     given = dict(profile.get(kind, {}))
@@ -426,9 +445,7 @@ def build_session(plan, inputs, fact_file=FACTS, host=None, entropy=secrets.rand
     _, address, identity = base.image_parts(Path(plan['image']))
     data = facts(fact_file)
     selected = device_profile_facts(plan, data)
-    profile = data['profiles'].get(plan['profile'])
-    if profile is None:
-        raise SessionError('profile: tools/session-facts.json has no profile %s' % plan['profile'])
+    profile = resolved_profile(data, plan['profile'])
     epoch, generation, lease = [entropy(62) | 1 for _ in range(3)]
     prefix = pack('prefix', profile_values(profile, 'prefix', {
         'magic': SESSION_MAGIC, 'version': SESSION_VERSION, 'bytes': 592, 'epoch': epoch, 'generation': generation,
