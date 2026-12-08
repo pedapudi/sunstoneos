@@ -105,10 +105,26 @@ host-access checks during startup, operation and stopping.
 
 Function interrupt bit 16 remains recorded while its receive data drains.
 Only that bit is suppressed in the controller mask; command and FIFO interrupts
-remain enabled for the transfers that drain it. An empty AIC receive-status
-read permits acknowledging bit 16 and checking for reassertion. A cleared source
-allows an idle receive owner to sleep for its next function interrupt. A
-reasserted source retains the declared protocol observation deadline.
+remain enabled for the transfers that drain it. The transport acknowledges bit 16
+immediately before each AIC receive-status read, the order of the reference
+driver: `sunxi_mmc_irq` writes the raw status back (lines 1342–1346) before
+`mmc_signal_sdio_irq` (line 1359) runs the function handler, and that handler,
+`aicwf_sdio_hal_irqhandler` in `aicwf_sdio.c`, reads function 1 register 4
+(lines 1549–1558). A card interrupt raised after the read therefore stays latched.
+If the read is empty and bit 16 has not been seen since the acknowledgement, the
+idle receive owner sleeps for its next function interrupt; arming reads the raw
+status after writing the mask, so a latch set in between wakes it at once. If
+bit 16 was seen, the owner keeps the declared protocol observation deadline.
+
+The A733 manual (section 11.3.8.15, `SMHC_RINTSTS` bit 16) calls the bit
+write-1-to-clear and does not say whether the controller sets it again while the
+card holds DAT1 low. Acknowledging after an empty read is correct only if it
+does. Two board runs that stopped at a pairwise key add
+(`1794738427185556712-c450b701`, `1794762013628333724-64b494b3`) read an empty
+status, acknowledged, saw no latch afterwards and received no interrupt for 6 s,
+while every passing run found the confirmation pending at its first read. That
+pattern is what a confirmation raised between the read and the acknowledgement
+produces when the controller does not set the bit again.
 
 Controller reset, clock-update completion and DAT0 release have no guaranteed
 completion interrupt in this path. Their observations use 50 µs absolute

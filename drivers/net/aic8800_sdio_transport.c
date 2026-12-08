@@ -457,6 +457,13 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
     case CREDIT: ok = cmd52(t, 1, 3, 0, 0, &r); break;
     case RX_STATUS:
         if(t->irq_wait)return 1;
+        /* Acknowledge the controller's SDIO latch before reading the status,
+         * as the reference does (sunxi-mmc.c sunxi_mmc_irq clears RINT before
+         * the function handler reads it). A card interrupt raised after this
+         * read then stays latched; acknowledging after an empty read would
+         * clear one raised between the two, and the latch does not set again
+         * while the card holds its interrupt. */
+        if(t->card->host->events&&!sunxi_sdio_ack_irq(t->card->host))return 0;
         ok = cmd52(t, 1, 4, 0, 0, &r); break;
     case RX_LENGTH: ok = cmd52(t, 1, 5, 0, 0, &r); break;
     case TX:
@@ -554,13 +561,9 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         t->raw_rx_status = value; trace_count(&t->trace_status_reads);
         if (value & 0x80) { fail(t, AIC8800_TRANSPORT_UNSUPPORTED_IRQ); break; }
         if (!value) {
-            if(t->card->host->events){
-                /* Keep IMASK16 suppressed while function work is held. Only
-                 * an empty device status permits acknowledging its raw latch.
-                 * A reasserted source keeps the declared protocol cadence. */
-                if(!sunxi_sdio_ack_irq(t->card->host)){fail(t,AIC8800_TRANSPORT_HOST_ERROR);break;}
-                t->irq_wait=!t->card->host->sdio_pending;
-            }
+            /* The latch was acknowledged before this read; one seen since
+             * keeps the declared protocol cadence instead of a wait. */
+            if(t->card->host->events)t->irq_wait=!t->card->host->sdio_pending;
             if(!t->irq_wait)delay(t, now, t->config.poll_interval);
             else t->wait_until=0;
             if (t->runtime) t->phase = RUNTIME_STEP;
