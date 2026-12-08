@@ -15,7 +15,8 @@ CHECK_INPUTS = ['apps/os/sd_owner.c', 'apps/os/large_sd.c', 'apps/os/large_load.
                 'drivers/storage/a733_mmc_platform.c', 'runtime/deadline.c',
                 'include/sunstone_notify.h', 'apps/os/main.patch', 'apps/board/main.c', 'cmake/patch.cmake', 'tools/sunstone-manifest.py',
                 'checks/event-sd.c', 'checks/event-sd.py', 'checks/os-quiesce-storage.py', 'apps/os/sd_hw.h',
-                'apps/os/services.c', 'apps/os/application.c', 'apps/os/os-services.h']
+                'apps/os/services.c', 'apps/os/application.c', 'apps/os/os-services.h', 'drivers/storage/a733_storage_bounds.c',
+                'include/a733_storage_bounds.h']
 
 
 def function(source, name):
@@ -46,9 +47,9 @@ def short_readiness_context(patch):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--case', action='append', choices=('production', 'idle-mutant', 'ready-mutant', 'manifest', 'platform', 'register', 'async', 'idle', 'patch', 'stats', 'concurrent', 'progress'))
+    parser.add_argument('--case', action='append', choices=('production', 'idle-mutant', 'ready-mutant', 'manifest', 'platform', 'register', 'async', 'idle', 'patch', 'stats', 'concurrent', 'progress', 'bounds'))
     args = parser.parse_args()
-    selected=set(args.case or ('production','idle-mutant','ready-mutant','manifest','platform','register','patch','stats','concurrent','progress'))
+    selected=set(args.case or ('production','idle-mutant','ready-mutant','manifest','platform','register','patch','stats','concurrent','progress','bounds'))
     args.output.mkdir(parents=True, exist_ok=True)
     owner = (ROOT/'apps/os/sd_owner.c').read_text()
     native = (ROOT/'apps/os/large_sd.c').read_text()
@@ -68,9 +69,21 @@ def main():
         a = source.index(start)
         return source[a:source.index('\n', a)]
     hw_header = (ROOT/'apps/os/sd_hw.h').read_text()
-    declared = '\n'.join([line(hw_header, '#define OS_SD_OPEN_BOUND_US'), line(hw_header, '#define OS_SD_PIECE_BOUND_US'),
-                          line(owner, 'static _Atomic(TaskHandle_t) main_waiting;'),
-                          line(owner, 'static _Atomic(struct request *) main_request;')])
+    # The bounds and the terms of their derivation, as sd_hw.h defines them.
+    terms = hw_header[hw_header.index('#define OS_SD_PAUSE_US'):hw_header.index('struct os_sd_hw {')]
+    declared = '\n'.join([terms, line(owner, 'static _Atomic(TaskHandle_t) main_waiting;'),
+                          line(owner, 'static _Atomic(struct request *) main_request;'),
+                          line(owner, 'static atomic_int loader_done;')])
+    # The request kinds and the request, as sd_owner.c defines them (the harness's owner serves these).
+    a = owner.index('enum kind {')
+    request = owner[a:owner.index('\n};', owner.index('struct request {', a)) + 3] + '\n'
+    (args.output/'event-sd-request.h').write_text(request)
+    kinds = {name.strip(): i for i, name in enumerate(owner[owner.index('{', a) + 1:owner.index('}', a)].split(','))}
+    # The enable's count: the backup sectors of the blob (drivers/storage/a733_storage_bounds.c).
+    bounds_source = (ROOT/'drivers/storage/a733_storage_bounds.c').read_text()
+    backups = '\n'.join([line((ROOT/'include/a733_storage_bounds.h').read_text(), '#define A733_BOUNDS_MAGIC '),
+                         line(bounds_source, '#define HEADER')] +
+                        [function(bounds_source, n) for n in ('le64', 'le32', 'a733_storage_bounds_backup_sectors')])
     # The main task's OS wait, from apps/os/application.c; the harness supplies its state.
     application = (ROOT/'apps/os/application.c').read_text()
     os_wait = '\n'.join(function(application, n) for n in ('os_application_main_task', 'os_wake', 'os_application_wake_task',
@@ -80,7 +93,8 @@ def main():
                   function(owner,'open_card')+'\n'+entry+'\n'+
                   '\n'.join(function(owner,n) for n in ('bound_from_now','main_wait','open_published','main_request_done'))+'\n'+
                   function(owner,'wait_ready')+'\n'+function(owner,'start')+'\n'+
-                  function(owner,'proxy_poll')+'\n'+function(owner,'finish')+'\n'+function(owner,'post')+'\n'+
+                  function(owner,'proxy_poll')+'\n'+function(owner,'finish')+'\n'+backups+'\n'+
+                  function(owner,'request_bound_us')+'\n'+function(owner,'post')+'\n'+function(owner,'os_large_device_close')+'\n'+
                   '\n'.join(function(owner,n) for n in ('writes_enable','reads_open','ss_storage_enable','ss_storage_open_read'))+'\n')
     (args.output/'event-sd-production.h').write_text(production)
     sources = ['checks/event-sd.c', 'runtime/deadline.c']
@@ -113,7 +127,7 @@ def main():
         directory = args.output/name
         directory.mkdir(exist_ok=True)
         (directory/'event-sd-production.h').write_text(text)
-        mutated = host_rtos.build(directory, sources, 'event-sd', includes=[directory], flags=['-Wno-unused-function'],defines=['SUNXI_MMC_READ_ONLY=1'])
+        mutated = host_rtos.build(directory, sources, 'event-sd', includes=[directory, args.output], flags=['-Wno-unused-function'],defines=['SUNXI_MMC_READ_ONLY=1'])
         mutants[name] = text
         run = subprocess.run([str(mutated), case], capture_output=True, text=True, env=environment(), timeout=30)
         (directory/'result.log').write_text(run.stdout+run.stderr)
@@ -126,7 +140,7 @@ def main():
         directory=args.output/'core-batch-poll';directory.mkdir(exist_ok=True)
         text=production.replace('if(sunxi_mmc_wait_hint(&p->core,NULL)!=SUNXI_MMC_WAIT_NONE)break;','')
         (directory/'event-sd-production.h').write_text(text)
-        mutant=host_rtos.build(directory,sources,'event-sd',includes=[directory],flags=['-Wno-unused-function'],defines=['SUNXI_MMC_READ_ONLY=1'])
+        mutant=host_rtos.build(directory,sources,'event-sd',includes=[directory, args.output],flags=['-Wno-unused-function'],defines=['SUNXI_MMC_READ_ONLY=1'])
         run=subprocess.run([str(mutant),'9'],capture_output=True,text=True,env=environment(),timeout=30)
         (directory/'result.log').write_text(run.stdout+run.stderr)
         assert run.returncode,'platform ignores IRQ wait hint'
@@ -171,7 +185,7 @@ def main():
         # One request struct shared by the kit's calls, as before the requests moved to each caller's stack: the refused
         # caller's assignment overwrites the request in the mailbox, and the owner then answers the refused caller.
         shared = 'static struct request shared_request;\n' + production
-        for local, used in (('struct request enable = {.kind = K_ENABLE, .source = blob, .bytes = bytes};', 'enable'),
+        for local, used in (('struct request enable = {.kind = K_ENABLE, .count = backups > UINT32_MAX ? UINT32_MAX : (uint32_t)backups, .source = blob, .bytes = bytes};', 'enable'),
                             ('struct request unit = {.kind = K_UNIT};', 'unit')):
             assert shared.count(local) >= 1, local
             shared = shared.replace(local, 'shared_request = (struct request)' + local[local.index('{'):-1] + ';\n    struct request *const ' + used + '_ = &shared_request;')
@@ -188,16 +202,21 @@ def main():
             directory = args.output/name
             directory.mkdir(exist_ok=True)
             (directory/'event-sd-production.h').write_text(text)
-            mutated = host_rtos.build(directory, sources, 'event-sd', includes=[directory], flags=['-Wno-unused-function'],
+            mutated = host_rtos.build(directory, sources, 'event-sd', includes=[directory, args.output], flags=['-Wno-unused-function'],
                                       defines=['SUNXI_MMC_READ_ONLY=1', 'SUNSTONE_DEADLINE_SLOTS=2u'])
             run = subprocess.run([str(mutated), case], capture_output=True, text=True, env=environment(), timeout=30)
             (directory/'result.log').write_text(run.stdout+run.stderr)
             assert run.returncode, name
             mutants[name] = text
+    # A request-bound case: (mode, kind name, count, loader state); see checks/event-sd.c modes 16 to 18.
+    def bound_case(mode, kind, units=0, loader=0):
+        return [mode, str(kinds[kind]), str(units), str(loader)]
+    long_inside = bound_case('16', 'K_WRITE')
     if 'progress' in selected:
-        for case in ('15', '16'):           # a slow open, a slow request: the main task's waits longer than its window
-            run=subprocess.run([str(exe),case],capture_output=True,text=True,env=environment(),timeout=30)
-            (args.output/f'case-{case}.log').write_text(run.stdout+run.stderr)
+        # A slow open, a slow request: the main task waits longer than its window.
+        for case in (['15'], long_inside):
+            run=subprocess.run([str(exe),*case],capture_output=True,text=True,env=environment(),timeout=60)
+            (args.output/f'case-{"-".join(case)}.log').write_text(run.stdout+run.stderr)
             assert not run.returncode,run.stdout+run.stderr
             logs.append(run.stdout.strip())
         # The main task waits as any other caller does, with no OS wait and so no blocked declaration: the supervisor's
@@ -206,19 +225,59 @@ def main():
         main_piece = 'if (xTaskGetCurrentTaskHandle() == os_application_main_task()) {\n        atomic_store(&main_request, r);'
         # One OS wait only: the wake at 1.6 s ends it, and the main task then waits for the bit undeclared.
         loop = 'while (!done() && sunstone_deadline_now_us() < limit) {'
-        for name, text, case in (('open-wait-undeclared', production.replace(main_open, 'if (0) {'), '15'),
-                                 ('one-os-wait', production.replace(loop, loop.replace('while', 'if', 1)), '15'),
+        for name, text, case in (('open-wait-undeclared', production.replace(main_open, 'if (0) {'), ['15']),
+                                 ('one-os-wait', production.replace(loop, loop.replace('while', 'if', 1)), ['15']),
                                  ('request-wait-undeclared', production.replace(main_piece, main_piece.replace(
-                                     'xTaskGetCurrentTaskHandle() == os_application_main_task()', '0')), '16')):
+                                     'xTaskGetCurrentTaskHandle() == os_application_main_task()', '0')), long_inside)):
             assert text != production, name
             directory = args.output/name
             directory.mkdir(exist_ok=True)
             (directory/'event-sd-production.h').write_text(text)
-            mutated = host_rtos.build(directory, sources, 'event-sd', includes=[directory], flags=['-Wno-unused-function'],
+            mutated = host_rtos.build(directory, sources, 'event-sd', includes=[directory, args.output], flags=['-Wno-unused-function'],
                                       defines=['SUNXI_MMC_READ_ONLY=1'])
-            run = subprocess.run([str(mutated), case], capture_output=True, text=True, env=environment(), timeout=30)
+            run = subprocess.run([str(mutated), *case], capture_output=True, text=True, env=environment(), timeout=60)
             (directory/'result.log').write_text(run.stdout+run.stderr)
             assert run.returncode and 'healthy_now' in run.stderr, (name, run.stdout+run.stderr)
+            mutants[name] = text
+    if 'bounds' in selected:
+        # Every kind the main task waits for (the asynchronous read is posted without a wait), and the enable with no
+        # backup sector and with two: held 1 us inside its bound, and past it.
+        waited = [(k, 0) for k in kinds if k != 'K_ASYNC_READ'] + [('K_ENABLE', 2)]
+        cases = [bound_case(m, k, u) for m in ('16', '17') for k, u in waited]
+        cases += [bound_case('17', 'K_UNIT', loader=2),            # the loader has released the card: no loader term
+                  bound_case('18', 'K_UNIT'), bound_case('18', 'K_WRITE')]   # behind a loader read
+        for case in cases:
+            run=subprocess.run([str(exe),*case],capture_output=True,text=True,env=environment(),timeout=60)
+            (args.output/f'case-{"-".join(case)}.log').write_text(run.stdout+run.stderr)
+            assert not run.returncode,(case,run.stdout+run.stderr)
+            logs.append(run.stdout.strip())
+        table = function(owner, 'request_bound_us')
+        lookup = 'uint64_t us = bound[r->kind].fixed_us + (uint64_t)r->count * bound[r->kind].per_unit_us;'
+        loader_term = 'if (os_large_reads_card() && !atomic_load(&loader_done)) us += OS_SD_BOUND_READ_US;'
+        assert table.count(lookup) == 1 and table.count(loader_term) == 1, 'request_bound_us changed its form'
+        # (name, replacement of the lookup or the loader term, the case it must fail, the sampler that must catch it)
+        for name, old, new, case, sampler in (
+                # One bound for every kind, the 2.5 s of one write piece after one loader read without recovery.
+                ('one-fixed-bound', lookup, '(void)bound; uint64_t us = UINT64_C(2500000);', long_inside, 'healthy_now'),
+                # One bound for every kind, the longest: a short request held past its own bound is not caught.
+                ('one-longest-bound', lookup, '(void)bound; uint64_t us = OS_SD_BOUND_WRITE_US;', bound_case('17', 'K_UNIT'), 'stale_now'),
+                # The enable bounded without its backup sector re-reads.
+                ('enable-without-reads', lookup, 'uint64_t us = bound[r->kind].fixed_us;', bound_case('16', 'K_ENABLE', 2), 'healthy_now'),
+                # No term for a loader read served ahead.
+                ('no-loader-term', loader_term, '', bound_case('18', 'K_UNIT'), 'healthy_now'),
+                # The loader term kept after the loader has released the card.
+                ('loader-term-after-release', loader_term, loader_term.replace(' && !atomic_load(&loader_done)', ''),
+                 bound_case('17', 'K_UNIT', loader=2), 'stale_now')):
+            text = production.replace(old, new)
+            assert text != production, name
+            directory = args.output/name
+            directory.mkdir(exist_ok=True)
+            (directory/'event-sd-production.h').write_text(text)
+            mutated = host_rtos.build(directory, sources, 'event-sd', includes=[directory, args.output], flags=['-Wno-unused-function'],
+                                      defines=['SUNXI_MMC_READ_ONLY=1'])
+            run = subprocess.run([str(mutated), *case], capture_output=True, text=True, env=environment(), timeout=60)
+            (directory/'result.log').write_text(run.stdout+run.stderr)
+            assert run.returncode and sampler in run.stderr, (name, run.stdout+run.stderr)
             mutants[name] = text
     if 'stats' in selected:
         run=subprocess.run([str(exe),'11'],capture_output=True,text=True,env=environment(),timeout=30)

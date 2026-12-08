@@ -33,6 +33,10 @@ int a733_storage_bounds_parse(struct a733_storage_bounds *, const uint8_t *blob,
 /* Read every backup sector in order with `read` (one sector per call, 512 bytes), hash the records (u64 little-endian
  * sector, 512 bytes) and compare. Returns 1 and opens the write ranges only when the hash matches. */
 int a733_storage_bounds_verify(struct a733_storage_bounds *, int (*read)(void *, uint64_t sector, uint8_t *out), void *context);
+/* The sectors that a733_storage_bounds_verify would read for this blob: the sum of its backup ranges' counts, saturating at
+ * UINT64_MAX. 0 for a scratch blob and for a blob whose magic, counts or length parse would refuse, because verify then
+ * reads nothing. It parses nothing and keeps nothing; a caller uses it to bound the verify's time before the blob is copied. */
+uint64_t a733_storage_bounds_backup_sectors(const uint8_t *blob, size_t bytes);
 /* 1 when verified and [first, first + blocks) lies inside one write range. */
 int a733_storage_bounds_allows(const struct a733_storage_bounds *, uint64_t first, uint64_t blocks);
 /* 1 when the blob names this card: its CID words (card.cid of the MMC core, bit 127 in word 0 bit 31) equal the identity in the blob's last 16 bytes. */
