@@ -107,7 +107,7 @@ static int op_civac(void *c, uint64_t va, uint64_t bytes)
     speculate();
     return civac_fails ? -1 : 0;
 }
-static const struct umem_cpu_ops cpu = {0, op_store, op_dsb, op_isb, op_tlbi, op_civac};
+static const struct umem_cpu_ops cpu = {0, op_store, op_dsb, op_isb, op_tlbi, op_civac, 0};
 
 static uint64_t split_pages_storage[UMEM_POLICY_UPPER_SLOTS][512] __attribute__((aligned(4096)));
 static struct umem_el1_map map;

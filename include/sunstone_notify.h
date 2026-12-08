@@ -9,7 +9,8 @@
  * request and the quiesce. Nothing else takes it in those tasks.
  *
  * Index 1 is the completion wait of a caller on a request that an OS service serves for it: the SD owner's
- * callers (apps/os/sd_owner.c). Legacy GPU diagnostic tasks also use index 1.
+ * callers (apps/os/sd_owner.c) and the memory service's callers (apps/os/memory.c). Legacy GPU diagnostic tasks
+ * also use index 1.
  * A task sleeps on index 1 for one such request at a time.
  *
  * Index 2 is the wait of an application task inside the runtime and the OS: the deadline wait

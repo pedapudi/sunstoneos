@@ -804,6 +804,12 @@ def main():
         application = image.application('slot1-test', ['checks/qemu-os/slot1-main.c'], ROOT / 'checks/qemu-os/slot1-manifest.json')
         return image.build(application)
 
+    def build_memory():
+        """An application that takes and gives back memory while it runs (ss_memory_acquire)."""
+        image = Image(out / 'build-memory', extra_defines=['-DQEMU_OS_UPPER=1'])
+        application = image.application('memory-test', ['checks/qemu-os/memory-main.c'], ROOT / 'checks/qemu-os/memory-manifest.json')
+        return image.build(application)
+
     def build_upper():
         """The same application with its region in level-1 slot 2, above the unmapped hole (step 6b)."""
         image = Image(out / 'build-upper', extra_defines=['-DQEMU_OS_UPPER=1'])
@@ -850,6 +856,7 @@ def main():
         hello_no_manifest_elf = pool.submit(build_hello_no_manifest).result()
         tlbi_elfs = {k: pool.submit(build_tlbi, 'build-tlbi-%d-%d' % k, *k).result() for k in ((0, 1), (1, 1), (2, 10), (3, 1))}
         upper_elf = pool.submit(build_upper).result()
+        memory_elf = pool.submit(build_memory).result()
         usb_race_elf = pool.submit(build_usb_race).result()
         wake_race_elf = pool.submit(build_wake_race).result()
         storage_write_space_elf = pool.submit(build_storage_write_space).result()
@@ -1261,6 +1268,24 @@ def main():
     # The hook runs during application startup, so the session ends in the startup panic, with the record the creation made.
     c.require('FAILURE-RECORD group=APPLICATION detail=0x7a1' in c.output and 'PANIC board application startup' in c.output,
               'the direct creation in the init hook was not refused with detail 0x7a1: %s' % c.output[-400:])
+
+    # Memory while the application runs: zeroed after an earlier owner wrote it, usable from a worker core, 1 GiB at once,
+    # and only memory the call returned can be given back.
+    c = run_case('memory-acquire-release', memory_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(0), '4G')
+    c.clean()
+    tag, first, second, nonzero, worker, gib, refusals = struct.unpack('<6Qq', bytes.fromhex(c.finished['result']))
+    c.require(tag == 0x4d454d4f5259 and first and second and not (first | second | gib) & 0x1fffff,
+              'memory result %#x, bases %#x %#x %#x' % (tag, first, second, gib))
+    c.require(nonzero == 0, '%d words of the second acquire were not zero' % nonzero)
+    c.require(worker == 0, 'the worker task\'s acquire and release returned %d' % worker)
+    # Second release, the input region, an address inside an extent: not owned (3); no bytes, write-only access: invalid (1).
+    c.require(refusals == 0x0101030303, 'refusals %#x' % refusals)
+    c = run_case('memory-released-faults', memory_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(1), '4G')
+    c.failed_with('APPLICATION', 0xe24)
+    c.require(not int(c.failure['value'], 16) & 0x1fffff, 'the released memory faulted at %s' % c.failure['value'])
+    c = run_case('memory-read-only-write-faults', memory_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(2), '4G')
+    c.failed_with('APPLICATION', 0xe24)
+    c.require(not int(c.failure['value'], 16) & 0x1fffff, 'the read-only memory faulted at %s' % c.failure['value'])
 
     # The transport becomes ready between the main task's liveness test and its wait: the wake-up finds no waiter, and the
     # task must still start, not sleep to the session deadline.

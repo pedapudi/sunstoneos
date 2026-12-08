@@ -8,6 +8,7 @@
 #include "app_large.h"
 #include "a733_storage_digest.h"
 #include "a733_smp_placement.h"
+#include "application.h"
 #include <string.h>
 
 #define PRIORITY 2
@@ -173,7 +174,8 @@ static void loader(void *unused)
 }
 
 /* The loader runs at EL1: it writes regions that the application sees read-only and drives the device. */
-int os_large_task_privileged(void (*entry)(void *), void *context) { (void)context; return entry == loader; }
+int os_large_task_privileged(void (*entry)(void *), void *context)
+{ (void)context; return entry == loader || os_memory_task_privileged(entry); }
 /* The SD binding authorizes the pins its card needs (apps/os/large_sd.c); a board without one authorizes none. */
 __attribute__((weak)) int os_large_sd_pins(struct a733_pin_handoff *pins) { (void)pins; return 1; }
 int os_large_pins(struct a733_pin_handoff *pins) { return os_large_sd_pins(pins); }
@@ -181,6 +183,8 @@ extern int os_sd_quiesce_register(void) __attribute__((weak));
 int os_large_start(void)
 {
     if(os_sd_quiesce_register&&!os_sd_quiesce_register())return 0;
+    /* The service of the application's run-time memory requests (apps/os/memory.c). */
+    if(!os_memory_start())return 0;
     unsigned loadable = 0;
     for (unsigned i = 0; i < os_large_count(); ++i) loadable += !(os_large_record(i)->flags & SS_LARGE_HEAP);
     if (!loadable) return 1;                                              /* a heap alone needs no card */

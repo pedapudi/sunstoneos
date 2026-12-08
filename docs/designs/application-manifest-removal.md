@@ -139,10 +139,9 @@ of which already run once per object.
   (`configNUM_THREAD_LOCAL_STORAGE_POINTERS` in `include/FreeRTOSConfig.h`),
   which the deadline runtime uses, so the flag cannot live there. Cost: the
   same as today.
-- The release protocol of run-time memory reaches the cores that run the
-  application's tasks. The OS records the union of their affinities at task
-  creation, where the planned protocol reads the manifest. Cost: once per
-  creation.
+- The release of run-time memory needs no record of the cores that run the
+  application's tasks: its TLB invalidation is the broadcast `TLBI ASIDE1IS`,
+  which reaches every core (stage 4).
 
 **Memory.**
 
@@ -152,11 +151,13 @@ of which already run once per object.
   [unified memory](unified-memory.md) already describe. Each allocation maps
   2 MiB blocks into the application's table with the access it asks for (CPU
   read or write, GPU read or write). The heap grows through the same path.
-- Mapping a block into an entry that was invalid needs a `DSB` and an `ISB` but
-  no TLB invalidation, because the architecture does not cache translations
-  that fault. Confidence in this rule is high; stage 4 confirms it against the
-  Arm Architecture Reference Manual before relying on it. Cost: per allocation of
-  2 MiB, never per access.
+- An allocation changes valid entries, not invalid ones: every space maps all
+  of DRAM at EL1, and the allocation gives EL0 access to blocks that were the
+  kernel's EL1-only blocks. A TLB can hold such an entry under the space's ASID
+  once EL1 code touched the block through the space. The rule that a
+  translation which faults is never cached therefore does not apply. Each
+  allocation and each release ends with one `TLBI ASIDE1IS` (stage 4). Cost:
+  per allocation and per release, never per access.
 - GPU leases and NPU buffers name allocations instead of manifest regions. The
   fixed GPU dispatch addresses in `apps/os/dispatch.h`, which the mimus GPU path
   requires, go away. Zeroing at allocation replaces the region initializer
@@ -181,8 +182,17 @@ of which already run once per object.
   - Capture format and frame bounds: a new `ss_capture_open`.
   - NPU ring depth, slots and graph sizes: `ss_npu_queue_open` and
     `ss_npu_queue_register`.
-  - The command allocation of a joined NPU sequence (`npu.sequences`): taken
-    when `ss_npu_queue_register_sequence` joins the sequence.
+  - The number of joined NPU sequences (`npu.sequences`): a parameter of
+    `ss_npu_queue_open`, which sizes the sequences' command allocations with
+    the rest of the NPU's memory. A command allocation cannot be taken when
+    `ss_npu_queue_register_sequence` joins the sequence. The NPU's page tables
+    are fixed from admission until the NPU closes (`a733_npu_memory_publish`
+    compares them with their canonical form before every job). Also, nothing
+    in the OS invalidates the NPU's translation cache ([npu-mmu.md](../npu-mmu.md)).
+    Mapping NPU memory while it runs will be needed for the one allocator across
+    the CPU, GPU and NPU ([unified memory](unified-memory.md)). That work belongs
+    in its own stream, with a board run that proves the NPU's translation-cache
+    flush.
   - GPU job bound: `gpu_queue_open`.
   - USB input queue depth: a new `ss_input_open`.
 - Interrupt routes for every linked service are written at start, and each
@@ -377,17 +387,25 @@ unchanged.
 
 ### Stage 4: applications acquire and release memory at run time
 
-`ss_memory_acquire` and `ss_memory_release` exist today only as open item 2 of
-[the application memory layout](application-memory-layout.md). This stage
-builds them: ledger pages, table-page extents, mapping at allocation and the
-release protocol, with the cores it reaches taken from the affinities recorded
-at task creation. Existing applications do not change.
+**Status: done; board-qualified on port 3-3 (`1796764520102396469-ade1feb4` in
+[application.jsonl](../evidence/application.jsonl)).** This stage
+builds `ss_memory_acquire` and `ss_memory_release`, open item 2 of
+[the application memory layout](application-memory-layout.md), whose section
+"Memory requests while the application runs" describes the construction. It
+needs no new ledger and no table pages beyond those the space already has. The
+ledger already takes its entry storage from the memory it manages. Every space
+now has its own level-2 page for each gigabyte at admission, at most the 13
+pages it could need before. The ledger's record of a mapping in the
+application's space marks run-time memory, so a release of the heap, the stack,
+a region or the NPU pool is refused. Existing applications do not change.
 
-- **Done when:** the board run that open item 2 describes acquires and releases
-  256 MiB and 1 GiB regions from both clusters and records the release latency
-  and the zeroing rate.
-- **Checks:** `checks/ledger-nc.py`, `checks/memory-layout.py` and
-  `checks/qemu-os-boot.py` with an acquire and release case.
+- **Done when:** the board run of `apps/memory-acquire` acquires and releases
+  256 MiB and 1 GiB from both clusters and records the release latency and the
+  zeroing rate.
+- **Checks:** `checks/app-region.py` (private tables, access changes, and the
+  TLB model's stale entry without the invalidation) and `checks/qemu-os-boot.py`
+  (`memory-acquire-release`, `memory-released-faults`,
+  `memory-read-only-write-faults`).
 
 ### Stage 5: memory comes from the ledger at run time
 

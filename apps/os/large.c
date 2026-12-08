@@ -323,8 +323,9 @@ int os_large_prepare(void)
     const uint64_t *base_tables[APP_REGION_SLOTS] = {base_l2};
     for (unsigned slot = 2; slot < 2 + UMEM_POLICY_UPPER_SLOTS; ++slot)
         if (policy_map.split_mask & (1u << (slot - 2))) base_tables[slot - 1] = policy_map.split_pages[slot - 2];
+    /* Private level-2 pages for every slot, so that run-time memory (os_large_acquire) changes only block entries. */
     int built = export_regions(owner_asid) && app_space_build_tables(&space, &arena, base_l1, base_tables, &view,
-        owner_asid, owner_asid, 0) == 0;
+        owner_asid, owner_asid, APP_SPACE_PRIVATE_TABLES) == 0;
     /* The heap record, when the manifest has one, becomes the C library's heap; an image whose library cannot
      * take it refuses the application rather than run with a heap of another size. */
     for (unsigned i = 0; built && i < count; ++i)
@@ -380,6 +381,61 @@ void sunstone_net_memory_release(void *memory)
 {
     struct umem_buf b;
     if (memory && ledger_ready > 0 && umem_lookup(&ledger, (uintptr_t)memory, &b) == UMEM_OK) (void)umem_free(&ledger, &b);
+}
+
+/* ---- Run-time memory of the application (apps/os/memory.c serves ss_memory_acquire and ss_memory_release) ---- */
+/* The application's space as a CPU space of the ledger: a mapping is EL0 access to the extent's blocks at its own address
+ * (the space is identity mapped), and the ledger's record of it is what marks the extent as run-time memory. The entries
+ * change between two valid descriptors, so every change ends with TLBI ASIDE1IS: one broadcast per request, the form the
+ * soaks measured (docs/designs/application-memory-layout.md). */
+_Static_assert(UMEM_PROT_READ == APP_REGION_READ && UMEM_PROT_WRITE == APP_REGION_WRITE, "access bits");
+static int space_flush(void *s, uint64_t address, uint64_t bytes)
+{
+    (void)address; (void)bytes;
+    umem_cpu_el1.tlbi_asid(0, ((struct app_space *)s)->asid);
+    umem_cpu_el1.dsb_ish(0);
+    umem_cpu_el1.isb(0);
+    return UMEM_OK;
+}
+static int space_map(void *s, const struct umem_buf *b, uint64_t offset, uint64_t bytes, unsigned prot, uint64_t *address)
+{
+    if (app_space_set_access(s, &arena, &umem_cpu_el1, b->base + offset, bytes, prot)) return UMEM_INVALID;
+    *address = b->base + offset;
+    return space_flush(s, *address, bytes);
+}
+static int space_unmap(void *s, uint64_t address, uint64_t bytes)
+{ return app_space_set_access(s, &arena, &umem_cpu_el1, address, bytes, 0) ? UMEM_HW : UMEM_OK; }
+static const struct umem_space_ops space_ops = {UMEM_SPACE_CPU, space_map, space_unmap, space_flush, 0};
+/* At EL1, in one task at a time (the memory service). The extent is whole 2 MiB blocks on a block boundary, zeroed and
+ * cleaned 2 MiB at a time outside the ledger's lock, then mapped. */
+int os_large_acquire(uint64_t bytes, unsigned access, uint64_t *base)
+{
+    if (!admitted || !bytes || bytes > APP_REGION_LIMIT - APP_REGION_FLOOR || !base ||
+        (access != APP_REGION_READ && access != (APP_REGION_READ | APP_REGION_WRITE))) return UMEM_INVALID;
+    struct umem_buf b;
+    struct umem_request r = {.bytes = (bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1), .align = APP_REGION_BLOCK,
+                             .owner = owner_asid, .access = (uint8_t)access};
+    int s = umem_alloc(&ledger, &r, &b);
+    if (s) return s;
+    while ((s = umem_prepare_step(&ledger, &b, APP_REGION_BLOCK)) == 0) {}
+    uint64_t address;
+    if (s < 0 || (s = umem_map(&ledger, &b, &space_ops, &space, 0, b.bytes, access, &address)) != UMEM_OK) {
+        (void)umem_free(&ledger, &b);
+        return s < 0 ? s : UMEM_HW;
+    }
+    *base = address;
+    return UMEM_OK;
+}
+/* Only an extent that os_large_acquire mapped has the space's mapping record, so the heap, the stack, the regions and the
+ * NPU pool, which admission placed, are refused. */
+int os_large_release(uint64_t base)
+{
+    struct umem_buf b;
+    struct umem_extent e;
+    if (!admitted || umem_lookup(&ledger, base, &b) || umem_describe(&ledger, &b, &e, 0) || e.owner != owner_asid)
+        return UMEM_NOT_OWNED;
+    const int s = umem_unmap(&ledger, &b, &space_ops, &space, base);
+    return s ? s : umem_free(&ledger, &b);
 }
 
 /* ---- The device ranges the EL3 terminal cleans (apps/os/device-ranges.h) ---- */
