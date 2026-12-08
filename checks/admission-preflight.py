@@ -8,9 +8,9 @@ section, the compile definitions of the image's own configured build) and runs i
 runner prepares. This check prepares the session and contract of each built image with the runner's own code
 (tools/board_images.py, with captured board words in place of a live read) and requires:
   accepted    the image's own manifest, session and contract are admitted;
-  run_us      a run deadline one microsecond past the lifetime minus the return reserve is refused as
-              session_decode (run_deadline), and one exactly at that bound is admitted;
-  reserve     a return reserve of the whole lifetime is refused as session_decode (return_reserve);
+  run_us      a session whose run fact (the RUN extent) has a run deadline one microsecond past the lifetime minus the
+              return reserve is refused as session_decode (run_deadline), and one exactly at that bound is admitted;
+  reserve     a run fact with a return reserve of the whole lifetime is refused as session_decode (return_reserve);
   build ID    a contract naming another build is refused as build_id;
   magic       a contract with another magic is refused as magic_version (magic);
   lifetimes   a contract with the supervised or the resident OS magic is refused as magic_version (magic) by a
@@ -22,7 +22,7 @@ runner prepares. This check prepares the session and contract of each built imag
   startup     an admission check after the startup deadline is refused as timing (startup);
   radio       for an image whose manifest requires the radio device (the scanning radio image, board workload 3): the
               radio device with the full station's workload 1, or with the storage-free workload 2, is refused as
-              session_decode (devices), and a session without the radio device as session_decode (manifest);
+              session_decode (devices), and a session without the radio device as session_decode (workload);
 and that the stop the board records for the unnamed (1, 1) admission stop equals the refusal in every case.
 Usage: admission-preflight.py --build BUILD_DIR [--build BUILD_DIR ...] --output DIR, where each BUILD_DIR is a configured
 build of one OS image with an application, built with its sunstone-a733-os-*.elf target.
@@ -45,8 +45,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 CHECK_INPUTS = ['tools/host_admission.py', 'tools/host_admission.c', 'tools/host_admission_io.c', 'tools/session_lifetime.py',
                 'include/a733_admission_refusal.h', 'apps/os/admission.c', 'apps/os/session.c', 'apps/board/admission.c',
                 'apps/os/lifetime.c', 'apps/os/host-admission-units.txt']
-MANIFEST_RUN, MANIFEST_RESERVE = 56, 64       # offsets of run_deadline_us and return_reserve_us in struct ss_manifest
-SESSION_MANIFEST_HASH = 592 + 32              # prefix bytes plus the offset of manifests_sha256 in the session header
+MANIFEST_RUN = 56                             # offset of run_deadline_us in struct ss_manifest
 # struct a733_smp_contract: reserved[] starts at 176; reserved[2..5] hold the session digest.
 CONTRACT_MAGIC, CONTRACT_EPOCH, CONTRACT_BUILD_ID, CONTRACT_DIGEST = 0, 24, 48, 192
 # A733_OS_CONTRACT_MAGIC and A733_OS_RESIDENT_CONTRACT_MAGIC (include/a733_board_application.h)
@@ -91,21 +90,28 @@ def prepare(board, image, out):
     return (out / 'bundle/session.bin').read_bytes(), (out / 'bundle/contract.bin').read_bytes()
 
 
-def mutated_image(image, out, run_us=None, reserve_us=None):
-    """A copy of the image with a changed manifest, and the session hash that goes with it."""
+def mutated_image(image, out, run_us):
+    """A copy of the image whose manifest states another run deadline, from which the runner derives the run fact."""
     from elftools.elf.elffile import ELFFile
     data = bytearray(image.read_bytes())
     with image.open('rb') as stream:
-        section = ELFFile(stream).get_section_by_name('sunstone_manifest')
-        offset, size = section['sh_offset'], section['sh_size']
-    if run_us is not None:
-        struct.pack_into('<Q', data, offset + MANIFEST_RUN, run_us)
-    if reserve_us is not None:
-        struct.pack_into('<Q', data, offset + MANIFEST_RESERVE, reserve_us)
+        offset = ELFFile(stream).get_section_by_name('sunstone_manifest')['sh_offset']
+    struct.pack_into('<Q', data, offset + MANIFEST_RUN, run_us)
     out.mkdir(parents=True, exist_ok=True)
     target = out / image.name
     target.write_bytes(data)
-    return target, hashlib.sha256(bytes(data[offset:offset + size])).digest()
+    return target
+
+
+def with_run(session, host, run_us=None, reserve_us=None):
+    """The session with its run fact (the RUN extent, struct ss_run_fact) changed."""
+    variant = bytearray(session)
+    offset = host.session_decode(session)['offsets'][host.RUN_FACT]
+    if run_us is not None:
+        struct.pack_into('<Q', variant, offset, run_us)
+    if reserve_us is not None:
+        struct.pack_into('<Q', variant, offset + 8, reserve_us)
+    return variant
 
 
 def one_build(build, out):
@@ -128,20 +134,18 @@ def one_build(build, out):
     # A version 3 watchdog marker carries no lifetime: the session's board prefix does (lifetime_seconds).
     seconds = facts['seconds'] or struct.unpack_from('<I', session, host.LIFETIME_OFFSET)[0]
     parsed = manifests.unpack(facts['manifest'])[0]
-    run_us, reserve_us = parsed['run_deadline_us'], parsed['return_reserve_us']
+    described = host.decode_run(host.session_decode(session)['extents'])
+    run_us, reserve_us = described['run_us'], described['return_reserve_us']
     report = admission.preflight(image, session, contract, build=located, cache=cache)
     assert report['admitted'] and report['lifetime_seconds'] == seconds, report
     cases = ['accepted']
 
     def run(label, expected, run_us=None, reserve_us=None, launcher_seconds=None, edit=None, delay=0, edit_session=None):
         """Run the admission of a variant; expected is None (admitted) or (term, sub) of the board's stop."""
-        target, digest = mutated_image(image, work / label.replace(' ', '-'), run_us, reserve_us)
-        variant = bytearray(session)
+        variant = with_run(session, host, run_us, reserve_us)
         if edit_session:
             edit_session(variant)
-        if run_us is not None or reserve_us is not None:
-            variant[SESSION_MANIFEST_HASH:SESSION_MANIFEST_HASH + 32] = digest
-        binary = admission.build_harness(target, located, cache)
+        binary = admission.build_harness(image, located, cache)
         completed, now = admission.completed_contract(contract, launcher_seconds or seconds, facts['contract_magic'])
         completed = bytearray(completed)
         completed[CONTRACT_DIGEST:CONTRACT_DIGEST + 32] = hashlib.sha256(bytes(variant)).digest()   # the runner digests the session it sends
@@ -189,17 +193,14 @@ def one_build(build, out):
         for workload in (1, 2):
             run('radio device with workload %d' % workload, ('session_decode', 'devices'),
                 edit_session=lambda s, w=workload: struct.pack_into('<I', s, PREFIX_WORKLOAD, w))
-        run('radio workload without the radio device', ('session_decode', 'manifest'),
+        run('radio workload without the radio device', ('session_decode', 'workload'),
             edit_session=lambda s: struct.pack_into('<I', s, SESSION_DEVICES, struct.unpack_from('<I', s, SESSION_DEVICES)[0] & ~radio))
     # The message the runner prints names the numbers of the lifetime terms.
-    target, digest = mutated_image(image, work / 'message', run_us=bound + 1)
-    admission.build_harness(target, located, cache)
-    variant = bytearray(session)
-    variant[SESSION_MANIFEST_HASH:SESSION_MANIFEST_HASH + 32] = digest
+    variant = with_run(session, host, run_us=bound + 1)
     variant_contract = bytearray(contract)
     variant_contract[CONTRACT_DIGEST:CONTRACT_DIGEST + 32] = hashlib.sha256(bytes(variant)).digest()
     try:
-        admission.preflight(target, bytes(variant), bytes(variant_contract), build=located, cache=cache)
+        admission.preflight(image, bytes(variant), bytes(variant_contract), build=located, cache=cache)
         raise AssertionError('a run deadline over the lifetime was admitted')
     except admission.AdmissionRefused as error:
         assert (error.term, error.sub) == ('session_decode', 'run_deadline'), (error.term, error.sub)
@@ -210,7 +211,7 @@ def one_build(build, out):
     # gives a session without a lifetime the one derived from the image's manifest, so the refused image needs a run
     # deadline longer than the longest session (tools/session_lifetime.py MAX_SECONDS).
     lifetime = load('admission_preflight_lifetime', ROOT / 'tools/session_lifetime.py')
-    too_long, _ = mutated_image(image, work / 'too-long', run_us=lifetime.MAX_SECONDS * 1_000_000)
+    too_long = mutated_image(image, work / 'too-long', run_us=lifetime.MAX_SECONDS * 1_000_000)
     submit(board, admission, image, too_long, located, cache, work, cases)
     return cases, seconds, (run_us, reserve_us), message
 

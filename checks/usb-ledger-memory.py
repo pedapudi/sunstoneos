@@ -137,7 +137,7 @@ def native_cases(image,count):
 def manifest_cases(out):
     spec=importlib.util.spec_from_file_location('usb_ledger_manifest',ROOT/'tools/sunstone-manifest.py')
     tool=importlib.util.module_from_spec(spec);spec.loader.exec_module(tool)
-    original=json.loads((ROOT/'apps/hello-compute/manifest.json').read_text())
+    original=json.loads((ROOT/'checks/qemu-os/hello-manifest.json').read_text())
     original['devices']['required']=['usb-storage']
     path=out/'usb-manifest.json';path.write_text(json.dumps(original))
     m=tool.assign(tool.load(path));assert m['usb_devices']==24
@@ -162,7 +162,7 @@ def cmake_cases(out):
     spec=importlib.util.spec_from_file_location('usb_cmake_manifest',ROOT/'tools/sunstone-manifest.py')
     tool=importlib.util.module_from_spec(spec);spec.loader.exec_module(tool)
     source=out/'cmake-source';source.mkdir()
-    raw=json.loads((ROOT/'apps/hello-compute/manifest.json').read_text())
+    raw=json.loads((ROOT/'checks/qemu-os/hello-manifest.json').read_text())
     directories={}
     for name,count in (('control',0),('host127',127),('host24',24)):
         value=json.loads(json.dumps(raw))

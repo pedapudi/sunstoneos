@@ -13,6 +13,7 @@
 #ifdef SUNSTONE_LATENCY_MODEL
 #include "platform.h"
 #else
+#include "latency-app.h"
 #include "sunstone_npu_queue.h"
 #endif
 
@@ -91,7 +92,6 @@ void latency_npu_fail(uint32_t detail, uint32_t value) { ss_fail_value(detail, v
 /* The vectors region of stage 1b (apps/accel-overlap/pack.py, version 1): the graph's input and its simulator reference. */
 struct vectors { uint32_t magic, version, input_offset, input_bytes, reference_offset, reference_bytes; };
 #define VECTORS_MAGIC 0x56564f41u
-#define REGION_VECTORS 2u
 static struct ss_npu_queue *queue;
 static ss_npu_handle relu;
 static const uint8_t *reference;
@@ -100,9 +100,9 @@ static uint64_t ticks_of_us(uint64_t us) { return ss_latency_counter_frequency()
 static void device_open(void)
 {
     const struct ss_grant *grant = ss_grant();
-    if (!grant || grant->npu_core != LATENCY_NPU_CORE || grant->region_count <= REGION_VECTORS) fail(LATENCY_NPU_FAIL_GRANT, 0);
-    const uint8_t *base = grant->regions[REGION_VECTORS].base;
-    const size_t bytes = grant->regions[REGION_VECTORS].bytes;
+    if (!grant || grant->npu_core != LATENCY_NPU_CORE || grant->region_count <= LATENCY_REGION_VECTORS) fail(LATENCY_NPU_FAIL_GRANT, 0);
+    const uint8_t *base = grant->regions[LATENCY_REGION_VECTORS].base;
+    const size_t bytes = grant->regions[LATENCY_REGION_VECTORS].bytes;
     const struct vectors *v = (const void *)base;
     if (bytes < sizeof(*v) || v->magic != VECTORS_MAGIC || v->version != 1 || v->input_offset > bytes ||
         v->input_bytes > bytes - v->input_offset || v->reference_offset > bytes || v->reference_bytes > bytes - v->reference_offset ||

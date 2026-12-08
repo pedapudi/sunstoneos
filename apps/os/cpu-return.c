@@ -149,13 +149,13 @@ int os_cpu_return_start(void)
  * collected every job and every worker's explicit terminal acknowledgment. */
 void os_cpu_return_begin(const uint8_t *text,size_t bytes)
 {
-    if((!text&&bytes)||bytes>ss_result_capacity||os_cpu_return_requested()||
+    if((!text&&bytes)||bytes>os_application_result_capacity()||os_cpu_return_requested()||
        a733_smp_counter()>=completion_cutoff())fail(0x738);
 #ifdef SUNSTONE_A733_OS_GPU_LINEAR
     if(!os_gpu_return_ready())fail(0x740);
 #endif
     if(!os_cpu_return_devices_ready())fail(0x741);
-    const struct ss_result *result=(const void *)ss_result_record;
+    const struct ss_result *result=os_application_result();
     if(result->magic!=SS_RESULT_MAGIC||result->status!=SS_RESULT_FINISHED||result->payload_bytes!=bytes)fail(0x738);
     sunstone_crumb(SUNSTONE_CRUMB_OUTPUT,(uint32_t)bytes);
     unsigned none=0;

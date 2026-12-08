@@ -92,8 +92,8 @@ def main():
     layout, rows = Image(args.elf, names), []
     image = linked.prior.fault.Image(args.elf)
     # Use the real producer for framing, facts, input records and CPU grant.
-    # Only the optional device declaration and its matching digest are model
-    # mutations; an undeclared device must still refuse native decoding.
+    # The build routes the USB0 interrupt only for an application that declares the USB device, so admission refuses a
+    # grant of an undeclared device (apps/os/session.c); the declaration is the only model mutation.
     produced = args.out / ('produced-session-' + hashlib.sha256(args.elf.read_bytes()).hexdigest()[:16])
     if not produced.exists():
         data = args.out / 'input.bin'
@@ -110,8 +110,6 @@ def main():
         if declared:
             m.put32(manifest + mf['devices_optional'], USB_DEVICE)
         wire = bytearray(raw)
-        manifest_bytes = m.u32(manifest + mf['bytes'])
-        wire[592 + 32:592 + 64] = hashlib.sha256(bytes(m.uc.mem_read(manifest, manifest_bytes))).digest()
         struct.pack_into('<I', wire, 592 + 24, USB_DEVICE if granted else 0)
         m.uc.mem_write(0x41f00000, bytes(wire))
         admitted = m.call(0, 'os_session_decode_why',
@@ -121,7 +119,7 @@ def main():
             actual = m.u32(0x42100000 + layout.layouts['os_session']['granted'])
             assert bool(actual & USB0_GRANT) == granted
         else:
-            assert m.u32(0x42101000) == 2  # A733_DECODE_MANIFEST: device was not declared.
+            assert m.u32(0x42101000) == 3  # A733_DECODE_DEVICES: the image routes no USB0 interrupt.
         rows.append({'case': 'native-session-decode', 'declared': declared, 'granted': granted,
                      'admitted': bool(admitted)})
     m = linked.Model(image, layout)

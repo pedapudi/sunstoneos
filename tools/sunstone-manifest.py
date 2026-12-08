@@ -332,6 +332,10 @@ def load(path, supervised=False):
                 require(address % BLOCK == 0, where + ': a pinned GPU address is 2 MiB aligned')
         regions.append({'address': address, 'bytes': size, 'kind': kind, 'access': access,
                         'sha256': digest or '0' * 64})
+    # The grant lists the run's inputs, then its outputs, then the other regions (apps/os/application.c); the table and the
+    # generated region numbers follow that order. Placement (assign) is unaffected: it takes pinned regions first.
+    order = sorted(range(len(regions)), key=lambda i: {KIND['input']: 0, KIND['output']: 1}.get(regions[i]['kind'], 2))
+    regions, names = [regions[i] for i in order], [names[i] for i in order]
     m['regions'] = regions
     if abi != VERSION:
         m['abi'] = abi      # recorded only for a version 1 record; absent means the current version
@@ -714,9 +718,10 @@ def owner_extents(m):
 
 
 def ledger_entries(m):
-    """Entries of the application's region view: its large regions and regions, three for the OS's own extents in its
-    space (the main stack and the NPU reservation among them), and the device owners' extents."""
-    return len(m.get('large_regions', [])) + len(m.get('regions', [])) + 3 + owner_extents(m)
+    """Entries of the application's region view: its large regions and regions, four for the OS's own extents in its
+    space (the main stack, the NPU reservation and the published result record among them), and the device owners'
+    extents. The run's inputs and outputs in upper memory add up to SS_SESSION_FACTS_MAX more (c_tables)."""
+    return len(m.get('large_regions', [])) + len(m.get('regions', [])) + 4 + owner_extents(m)
 
 
 def serial_tables(items):
@@ -753,17 +758,16 @@ def c_tables(m):
              'static StackType_t app_stack[%d / sizeof(StackType_t)];' % m['stack_bytes'],
              'static StaticTask_t app_task;',
              'const struct ss_application ss_application = {&%s_manifest,%s_init,%s_main,app_stack,&app_task};' % (c,c,c),
-             '__attribute__((used,retain,aligned(8))) uint8_t ss_result_record[%d];' % (56+m['output_limit']),
-             'const size_t ss_result_capacity = %du;' % m['output_limit'],
-             '/* The grant\'s span table: one entry per region the manifest declares. */',
-             'struct ss_span ss_grant_spans[%d];' % max(1, len(m.get('regions', []))),
+             '__attribute__((used,retain,aligned(8))) uint8_t ss_result_record[OS_RESULT_FIXED_BYTES];',
+             '/* The grant\'s span table: the most inputs and outputs a session holds, and the manifest\'s other regions. */',
+             'struct ss_span ss_grant_spans[SS_SESSION_FACTS_MAX + %du];' % len(m.get('regions', [])),
              '#include "app_large.h"',
              '/* Storage for the large regions this manifest declares: the count is the manifest\'s, not a constant. */',
              'const unsigned os_large_capacity = %du;' % len(m.get('large_regions', [])),
              'struct large_slot os_large_slot_storage[%d];' % max(1, len(m.get('large_regions', []))),
              '/* The ledger also holds the manifest regions that lie in the slot 1 area. */',
-             'const unsigned os_ledger_capacity = %du;' % ledger_entries(m),
-             'struct app_region_entry os_large_entry_storage[%d];' % ledger_entries(m),
+             'const unsigned os_ledger_capacity = %du + SS_SESSION_FACTS_MAX;' % ledger_entries(m),
+             'struct app_region_entry os_large_entry_storage[%du + SS_SESSION_FACTS_MAX];' % ledger_entries(m),
              '/* A task waits on one region at a time: one entry per task of the application. */',
              'const unsigned os_large_waiter_capacity = %du;' % (m.get('workers', 0) + 1),
              'TaskHandle_t os_large_waiter_task[%d];' % (m.get('workers', 0) + 1),

@@ -7,9 +7,11 @@
  * helper issues it when the host request limits allow. */
 #define SUNXI_SDIO_MAX_BYTES (511u * 512u)
 #define SUNXI_SDIO_FIFO_BUDGET 16u
-/* Four-bit default speed moves at most one 512-byte block per poll, sized from
- * one FIFO-level sample, as the SD/eMMC core does at the same clock. */
-#define SUNXI_SDIO_FIFO_BUDGET_WIDE 128u
+/* Four bits: a poll drains what the FIFO holds, up to its depth (1,024 words, SUNXI_SMHC_FIFO_DEPTH), sizing each
+ * burst from one FIFO-level sample. A smaller per-poll budget protected nothing: owners repeat polls without yielding
+ * while they advance, so it bounded no core time and only added a poll's overhead per 512 bytes. The owner's pass
+ * budget bounds how long it holds its core, and the radio owner runs on core 0, outside the real-time bar. */
+#define SUNXI_SDIO_FIFO_BUDGET_WIDE 1024u
 
 enum sunxi_sdio_state { SUNXI_SDIO_UNPREPARED, SUNXI_SDIO_PREPARING,
     SUNXI_SDIO_READY, SUNXI_SDIO_QUEUED, SUNXI_SDIO_ACTIVE,
@@ -64,6 +66,16 @@ struct sunxi_sdio {
     uint32_t version, card_hz;
     uint8_t step, response_seen, sdio_pending, entered, initialized, wide, divisor;
     uint8_t events,event_live;
+    /* The card-read threshold register (THLD) as found, restored by quiesce once a read has set it. */
+    uint32_t thld_found;
+    uint8_t thld_set;
+    /* The fullest FIFO any STATUS read saw, in words, and the longest read issued, in 512-byte blocks rounded up. */
+    uint16_t peak_level, largest_read_blocks;
+    /* Owner-only running counts for measuring the data path, in ops.now units where they are times. copy: time in the
+     * FIFO loops (status samples and word moves); words: FIFO words moved; polls: polls that had data left to move;
+     * cap_ends and empty_ends: of those, the polls that stopped at the per-poll word budget and at an empty (read) or
+     * full (write) FIFO; the rest finished their data. reads and read_blocks: CMD53 reads issued and their blocks. */
+    struct sunxi_sdio_counts { uint64_t copy, words, polls, cap_ends, empty_ends, reads, read_blocks; } counts;
 };
 
 /* Single serialized owner; no API is safe for concurrent task/ISR use.

@@ -304,19 +304,18 @@ def evaluate(binary, session, completed, now):
     return {'detail': int(found[1], 16), 'decode': int(found[2]), 'stop': int(found[3], 16)}
 
 
-def explain(detail, image, seconds=None):
-    """Message for a refusal: the named term and, for the lifetime terms, the manifest numbers."""
+def explain(detail, image, session, seconds=None):
+    """Message for a refusal: the named term and, for the lifetime terms, the run fact's numbers."""
     crumbs = load('host_admission_crumbs', ROOT / 'tools/a733-crumbs.py')
     named = crumbs.refusal_detail(detail)
     text = 'EL3 admission would stop the board with a733_smp_stop(1, %#x): %s' % (detail, named['meaning'] if named else 'unnamed')
     if named and named.get('sub') in ('return_reserve', 'run_deadline'):
         lifetime = load('host_admission_lifetime', ROOT / 'tools/session_lifetime.py')
-        facts = image_facts(image)
-        sunstone_manifest = load('host_admission_manifest', ROOT / 'tools/sunstone-manifest.py')
-        parsed = sunstone_manifest.unpack(facts['manifest'])[0]
+        records = load('host_admission_records', ROOT / 'apps/os/host.py')
         try:
-            lifetime.check(parsed['run_deadline_us'], parsed['return_reserve_us'], seconds or facts['seconds'])
-        except lifetime.LifetimeError as error:
+            run = records.decode_run(records.session_decode(session)['extents'])
+            lifetime.check(run['run_us'], run['return_reserve_us'], seconds or image_facts(image)['seconds'])
+        except (lifetime.LifetimeError, ValueError) as error:
             text += '; ' + str(error)
     return text, named
 
@@ -341,7 +340,7 @@ def preflight(image, session, contract, seconds=None, build=None, cache=None, li
     report = {'admitted': detail == 0, 'detail': detail, 'decode_subterm': decode, 'lifetime_seconds': seconds, 'lifetime': lifetime,
               'harness': str(binary)}
     if detail:
-        message, named = explain(detail, image, seconds)
+        message, named = explain(detail, image, session, seconds)
         raise AdmissionRefused(message, detail, named['term'] if named else None, named.get('sub') if named else None)
     return report
 

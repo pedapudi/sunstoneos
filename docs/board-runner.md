@@ -151,7 +151,9 @@ python3 tools/board.py submit BUILD/sunstone-a733-os.elf --kind cpu-return --por
 `tools/configure.py` takes the dependency paths from `sources.lock.json` through
 `checks/image_dependencies.py`, and refuses with the fetch command when one is
 missing. `tools/session.py build` writes the typed session of the image: the
-image identity and manifest digest, the service records the image links (thermal,
+image's build identity, the run description (the inputs with the addresses the
+host chose or the manifest declares, the outputs, the run deadline, the return
+reserve and the result capacity), the service records the image links (thermal,
 CPU clock grant, NPU), the NPU catalogue digest, client model and pool from the
 image's symbols, and the board and evidence facts of `tools/session-facts.json`.
 It uses the encoder of `apps/os/host.py`, which the runner and the host admission

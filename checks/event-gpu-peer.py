@@ -101,7 +101,7 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
                  'vTaskExitCritical', 'sunstone_deadline_now_us', 'sunstone_deadline_kick',
                  'ulTaskGenericNotifyTake', 'pvr_gpu_call', 'ss_live', 'ss_fail',
                  'gpu_queue_peer_main', 'board_service_deadline_register', 'application_entry_ready',
-                 'os_session_inputs', 'a733_smp_counter', 'xTaskGenericNotify', 'vTaskGenericNotifyGiveFromISR',
+                 'os_session_inputs', 'os_session_run', 'a733_smp_counter', 'xTaskGenericNotify', 'vTaskGenericNotifyGiveFromISR',
                  'pvTaskGetThreadLocalStoragePointer', 'vTaskSetThreadLocalStoragePointer',
                  'ss_kernel_own_deadlines', 'ss_kernel_notify_take_until'):
         if name in image.symbols:
@@ -137,6 +137,8 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
         elif name == 'os_session_inputs':
             put(args[0], 0, 4)
             ret()
+        elif name == 'os_session_run':
+            ret(0x80027000)      # a run fact of zeros: no run deadline and no result capacity
         elif name == 'ss_fail':
             raise AssertionError(('unexpected application failure', case, args[0]))
         elif name == 'gpu_queue_peer_main':

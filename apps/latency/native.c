@@ -1,5 +1,6 @@
 /* The same bounded CPU workload through the existing returning OS lifetime.
  * Native DMA is absent until the OS admits and drains a real DMA0 service. */
+#include "latency-app.h"
 #include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -77,7 +78,7 @@ void latency_init(void)
     uint64_t frequency;
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(frequency));
     ss_latency_init(frequency);
-    latency_workload_bind(grant->regions[0].base);
+    latency_workload_bind(grant->regions[LATENCY_REGION_TRAFFIC].base);
     latency_workload_init();
 }
 static int at_top(void)

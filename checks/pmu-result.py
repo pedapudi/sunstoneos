@@ -49,7 +49,7 @@ static struct ss_grant grant = {.main_core = 2};
 const struct ss_grant *ss_grant(void) { return &grant; }
 static struct ss_manifest manifest = {.output_limit = 64};
 const struct ss_application ss_application = {.manifest = &manifest};
-const size_t ss_result_capacity = 64;
+size_t os_application_result_capacity(void) { return 64; }
 void __real_vApplicationIRQHandler(uint64_t id) { (void)id; }
 void __real_ss_activity_begin(void) {}
 void __real_ss_activity_end(int success) { (void)success; }

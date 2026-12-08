@@ -165,7 +165,12 @@ for case in cases:
         text=b'MODEL ONLY GPU application output\n';u.mem_write(0x80001000,text)
         state['time']=57000000 if case=='begin-expired' else 56000000
         if case!='begin-expired':invoke('os_cpu_return_supervise')
-        result_address=image.address('ss_result_record')
+        # ss_finish's record is the one admission published (os_result_memory, apps/os/application.c), here in scratch.
+        result_address=0x80004000
+        put(image.address('published','/apps/os/application.c'),result_address,8)
+        put(image.address('published_capacity','/apps/os/application.c'),len(text),8)
+        fixed=image.address('ss_result_record')   # names the published record (status SS_RESULT_PUBLISHED)
+        sf(fixed,'ss_result','magic',0x31544c5553455241,8);sf(fixed,'ss_result','status',3,8)
         sf(result_address,'ss_result','magic',0x31544c5553455241,8)
         sf(result_address,'ss_result','status',1,8)
         sf(result_address,'ss_result','payload_bytes',len(text),8)

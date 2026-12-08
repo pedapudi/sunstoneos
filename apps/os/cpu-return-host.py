@@ -44,6 +44,8 @@ IMAGE_RAM = memory_layout.extent(LAYOUT['image']['image_ram'])
 RAM = tuple(LAYOUT['image']['ram'])
 # The copied result record's evidence name, which follow-up tools read.
 OUTPUT = 'recorded-output'
+# The published result record, copied from the address the fixed record (OUTPUT) names.
+PUBLISHED = 'result-record'
 
 
 
@@ -129,8 +131,9 @@ def layout(image):
 def geometry(image):
     """The return layout of an image whose application finishes with ss_finish.
 
-    Besides layout(): the result record, the manifest's WORK and OUTPUT
-    regions to back up, the thermal window to copy when the application
+    Besides layout(): the fixed result record, which names the published
+    record or holds a failure (apps/os/host.py published_location), the
+    manifest's WORK and OUTPUT regions to back up, the thermal window to copy when the application
     records one (os_thermal_record_begin and os_thermal_record_end) and, in an
     image that admits the host-armed watchdog, its marker."""
     image = Path(image)
@@ -348,10 +351,10 @@ def mandatory_return(copied, qualification, epoch, generation, failure_return=Fa
 
 
 def decode_record(copied, p, result, record, evidence):
-    """Default decoder: the OS result record's payload, written to result.bin."""
-    q = p['qualification']
-    payload = host.decode_result(copied[OUTPUT], p['epoch'], p['generation'],
-                                 q['output_bytes'] - host.RESULT.size)
+    """Default decoder: the payload of the published result record (copied after the fixed one), written to result.bin."""
+    if PUBLISHED not in copied:
+        raise ValueError(copied.get(PUBLISHED + '-error') or 'The fixed result record publishes no record.')
+    payload = host.decode_result(copied[PUBLISHED], p['epoch'], p['generation'])
     (evidence / 'result.bin').write_bytes(payload)
     base.sync_file(evidence / 'result.bin')
     result.update(payload_bytes=len(payload), payload_sha256=hashlib.sha256(payload).hexdigest())
@@ -471,6 +474,18 @@ def run_once(tx, launch, ready, bundle, p, evidence, record, journal, *, extents
             copied[name] = path.read_bytes()
         except (ValueError, struct.error) as error:
             thermal_rows_error = str(error)
+    # The published result record is in ledger DRAM that the OS took at admission, so its address comes from the fixed record.
+    try:
+        location = host.published_location(copied[OUTPUT], p['epoch'], p['generation'])
+        if location is not None:
+            path = evidence / (PUBLISHED + '.bin')
+            tx('read', hex(location[0]), location[1], path)
+            require(path.stat().st_size == location[1], 'Incomplete copied result record.')
+            base.sync_file(path)
+            copied[PUBLISHED] = path.read_bytes()
+            record['result_record_sha256'] = hashlib.sha256(copied[PUBLISHED]).hexdigest()
+    except (ValueError, struct.error) as error:
+        copied[PUBLISHED + '-error'] = str(error)
     result = mandatory_return(copied, q, p['epoch'], p['generation'])
     if 'cpu_rails' in q:
         result['cpu_rails'] = decode_rails(copied['cpu-rails'])
@@ -534,15 +549,14 @@ def run_once(tx, launch, ready, bundle, p, evidence, record, journal, *, extents
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Decode a copied OS result record into its payload.')
-    parser.add_argument('--image', type=Path, required=True)
+    parser = argparse.ArgumentParser(description='Decode a copied published result record into its payload.')
+    parser.add_argument('--image', type=Path)
     parser.add_argument('--record', type=Path, required=True)
     parser.add_argument('--epoch', type=lambda x: int(x, 0), required=True)
     parser.add_argument('--generation', type=lambda x: int(x, 0), required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    info = host.image_manifest(args.image)
-    payload = host.decode_result(args.record.read_bytes(), args.epoch, args.generation, info['manifest']['output_limit'])
+    payload = host.decode_result(args.record.read_bytes(), args.epoch, args.generation)
     with args.output.open('xb') as stream:
         stream.write(payload)
     print(json.dumps({'bytes': len(payload), 'sha256': hashlib.sha256(payload).hexdigest()}))
@@ -560,7 +574,10 @@ def capture_result(tx, image, epoch, generation, output):
     output = Path(output)
     require(not output.exists(), "Result capture destination already exists.")
     tx("read", hex(geometry["address"]), geometry["bytes"], output)
-    raw = output.read_bytes()
-    info = host.image_manifest(image)
-    payload = host.decode_result(raw, epoch, generation, info["manifest"]["output_limit"])
+    location = host.published_location(output.read_bytes(), epoch, generation)
+    require(location is not None, "The image returned a failure, not a result.")
+    published = output.with_name(output.name + ".published")
+    tx("read", hex(location[0]), location[1], published)
+    raw = published.read_bytes()
+    payload = host.decode_result(raw, epoch, generation)
     return {"payload": payload, "record_sha256": hashlib.sha256(raw).hexdigest()}

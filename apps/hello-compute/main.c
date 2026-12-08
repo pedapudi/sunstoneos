@@ -1,6 +1,8 @@
 /* hello-compute: the smallest application on the SunstoneOS interface
  * (docs/designs/app-abi.md). It computes the Adler-32 checksum (RFC 1950)
- * of its one input region and returns it with ss_finish. It uses no device.
+ * of its one input and returns it with ss_finish. It uses no device and has
+ * no manifest: the run description gives the input, which the host places,
+ * and the grant lists it first (include/sunstone_session.h).
  * It runs on the host model in checks/sunstone-app-abi.py and links into the
  * hello-compute OS image; built with the CPU-return lifetime, that image is
  * the control image of tools/dev-run.py, and apps/hello-compute/host.py
@@ -13,7 +15,8 @@ struct hello_compute_result {
     uint32_t reserved;
     uint64_t bytes;
 };
-_Static_assert(sizeof(struct hello_compute_result) == 16, "hello-compute result is the manifest's output_limit");
+/* 16 bytes fit the 48 that a session grants by default (--result-bytes of tools/session.py). */
+_Static_assert(sizeof(struct hello_compute_result) <= 48, "hello-compute result fits the default result size");
 
 /* 5552 is the largest count for which the sums cannot overflow 32 bits
  * before the modular reduction (RFC 1950, zlib NMAX). Twelve blocks are
@@ -23,7 +26,8 @@ _Static_assert(sizeof(struct hello_compute_result) == 16, "hello-compute result 
 
 void hello_compute_main(const struct ss_grant *grant)
 {
-    const struct ss_span *input = &grant->regions[HELLO_COMPUTE_REGION_INPUT];
+    if (grant->region_count < 1) ss_fail(2);
+    const struct ss_span *input = &grant->regions[0];
     const uint8_t *p = input->base;
     size_t left = input->bytes;
     uint32_t a = 1, b = 0;

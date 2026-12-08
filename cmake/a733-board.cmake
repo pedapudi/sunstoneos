@@ -147,8 +147,11 @@ list(APPEND board_tcp_sources "${board_tcp_return}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${SUNSTONE_TCP_DIR}/source/FreeRTOS_TCP_Transmission_IPv4.c"
   "${board_root}/patches/freertos-tcp-ipv4-return-checksum.patch")
-# A datagram whose next hop has no ARP entry waits for the ARP reply instead of being dropped.
-foreach(held ARP:freertos-tcp-arp-hold UDP_IPv4:freertos-tcp-udp-arp-hold)
+# A datagram whose next hop has no ARP entry waits for the ARP reply instead of being dropped, and a received segment
+# is acknowledged when an earlier ACK is still postponed (at least every second segment). The IP task's event queue,
+# like the network buffers' descriptors below, takes its storage from sunstone_net_memory when the stack starts.
+foreach(held ARP:freertos-tcp-arp-hold UDP_IPv4:freertos-tcp-udp-arp-hold
+    TCP_Transmission:freertos-tcp-ack-every-second-segment IP:freertos-tcp-event-queue-ledger)
   string(REPLACE ":" ";" held "${held}")
   list(GET held 0 held_unit)
   list(GET held 1 held_patch)
@@ -162,9 +165,12 @@ endforeach()
 # DNS runs in the IP task; use its actual nonblocking socket internals.
 set_property(SOURCE "${SUNSTONE_TCP_DIR}/source/FreeRTOS_DNS.c" APPEND PROPERTY
   COMPILE_DEFINITIONS DNS_BindSocket=sunstone_net_dns_bind DNS_CloseSocket=sunstone_net_dns_close)
+apply_build_patch("${board_build}/BufferAllocation_1.c" "${SUNSTONE_TCP_DIR}/source/portable/BufferManagement/BufferAllocation_1.c"
+  "${board_root}/patches/freertos-tcp-buffers-ledger.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${SUNSTONE_TCP_DIR}/source/portable/BufferManagement/BufferAllocation_1.c" "${board_root}/patches/freertos-tcp-buffers-ledger.patch")
 list(APPEND board_sources ${board_tcp_sources} "${FREERTOS_DIR}/event_groups.c"
-  "${FREERTOS_DIR}/portable/MemMang/heap_4.c"
-  "${SUNSTONE_TCP_DIR}/source/portable/BufferManagement/BufferAllocation_1.c")
+  "${FREERTOS_DIR}/portable/MemMang/heap_4.c" "${board_build}/BufferAllocation_1.c")
 set_source_files_properties(${board_tcp_sources} PROPERTIES COMPILE_OPTIONS "-Wno-unused-parameter")
 if(SUNSTONE_PARTITIONED_SCHEDULER)
   sunstone_scheduler_partitioned_sources(board_sources "${storage_base}")

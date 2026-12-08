@@ -68,6 +68,11 @@ def fixture(root, args, image=None, link_check=None, asset_values=None):
               (args.asset if asset_values is None else asset_values))]
     declared = card.host.regions(manifest, (card.host.manifest_tool.KIND['input'],))
     inputs = []
+    # An image without declared inputs takes one ordinary input, which the session tool places; its asset is loaded at
+    # the address of the session's input fact.
+    placed = not assets and not declared
+    if placed:
+        inputs.append(write(root/'input-0.bin', b'ordinary card input 0\n'))
     if not assets:
         for index, region in enumerate(declared):
             assert not any(bytes.fromhex(region['sha256'])), 'Pinned input needs --asset.'
@@ -80,8 +85,12 @@ def fixture(root, args, image=None, link_check=None, asset_values=None):
                      data[region['address']-load:] for load, data in assets
                      if load <= region['address'] < load + len(data))
         inputs.append(write(root/('input-%d.bin' % index), value))
-    asset_files = [write(root/('packed-%d.bin' % index), data) for index, (_, data) in enumerate(assets)]
     session_tool.build(image, root/'session-build', inputs=inputs, clock_grant=bool(manifest['clock_use'] & 1))
+    info = card.host.image_manifest(image)
+    if placed:
+        facts = card.host.session_decode((root/'session-build/template/session.bin').read_bytes())['extents'][card.host.INPUTS]
+        assets = [(address, (root/'input-0.bin').read_bytes()) for address, _, _ in card.host.INPUT.iter_unpack(facts)]
+    asset_files = [write(root/('packed-%d.bin' % index), data) for index, (_, data) in enumerate(assets)]
     raw = bytearray((root/'session-build/template/session.bin').read_bytes())
     decoded = card.host.session_decode(raw)
     struct.pack_into('<2Q', raw, 24, 0, 0)
@@ -99,7 +108,7 @@ def fixture(root, args, image=None, link_check=None, asset_values=None):
     policy = {'schema': card.POLICY, 'scope': card.SCOPE, 'evidence_class': 'model-fixture',
               'identity': 'model-card-fixture', 'target': {'port': '3-1', 'sysfs': '/MODEL/3-1'},
               'sid_words': words, 'sid_authority': 99, 'image_sha256': card.sha(image.read_bytes()),
-              'stage2_sha256': card.sha(args.stage2.read_bytes()), 'manifest_sha256': decoded['manifest_sha256'],
+              'stage2_sha256': card.sha(args.stage2.read_bytes()), 'manifest_sha256': info['sha256'],
               'workers': manifest['workers'], 'evidence': evidence}
     if card.host.CPU_GRANT in decoded['offsets']:
         offset = decoded['offsets'][card.host.CPU_GRANT]
@@ -330,10 +339,9 @@ def main():
     refusal(base,args.output,'nonzero-asset-padding',{'asset':[str(padded)+'@'+hex(load)]+base.asset[1:]})
     facts=card.host.session_decode(base.session.read_bytes())['extents'][card.host.INPUTS]
     spans=[]
-    for i,region in enumerate(card.host.regions(card.host.image_manifest(base.image)['manifest'],(card.host.manifest_tool.KIND['input'],))):
-        length,_=card.host.INPUT.unpack_from(facts,i*card.host.INPUT.size)
-        if load<=region['address'] and region['address']+length<=load+len(first.read_bytes()):
-            spans.append((region['address']-load,region['address']-load+length))
+    for address,length,_ in card.host.INPUT.iter_unpack(facts):
+        if load<=address and address+length<=load+len(first.read_bytes()):
+            spans.append((address-load,address-load+length))
     for before,after in zip(sorted(spans),sorted(spans)[1:]):
         if before[1]<after[0]:
             changed=bytearray(first.read_bytes());changed[before[1]]=1

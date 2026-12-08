@@ -231,6 +231,11 @@ for name,fail_step,mutation in cases:
   result_address=im.address('ss_result_record')
   if fail_step==0:
    text=b'MODEL ONLY CPU return with GPU never opened\n';u.mem_write(0x80001000,text)
+   # ss_finish's record is the one admission published (os_result_memory, apps/os/application.c), here in scratch.
+   result_address=0x80010000
+   put(im.address('published','/apps/os/application.c'),result_address,8)
+   put(im.address('published_capacity','/apps/os/application.c'),len(text),8)
+   fixed=im.address('ss_result_record');sf(fixed,'ss_result','magic',0x31544c5553455241,8);sf(fixed,'ss_result','status',3,8)
    sf(result_address,'ss_result','magic',0x31544c5553455241,8)
    sf(result_address,'ss_result','status',1,8)
    sf(result_address,'ss_result','payload_bytes',len(text),8)

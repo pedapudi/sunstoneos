@@ -75,12 +75,27 @@ def type_size(path, name):
     return sizes.pop()
 
 
+RESULT = 0x41fc0000   # the modeled published result record (Native)
+
 class Native(terminal.KernelPages, owners.Model):
     """An admitted runtime before OPEN; no completed/parked/stop flag is seeded."""
     def __init__(self, image, layout, payload):
         super().__init__(image, layout)
         self.payload = payload
         self.words = struct.unpack('<216Q', payload)
+        # The result record admission publishes in ledger DRAM (os_result_memory, apps/os/application.c), sized for the
+        # receipt; the model places it in image RAM above the stack, which the terminal phase copies.
+        put = lambda name, value: self.uc.mem_write(layout.address(name, 'apps/os/application.c'), struct.pack('<Q', value))
+        session = self.board+layout.layouts['board_application']['session']
+        self.uc.mem_write(RESULT, struct.pack('<7Q', 0x31544c5553455241, 1, 56+len(payload),
+                                              self.u64(session+layout.layouts['a733_board_session']['epoch']),
+                                              self.u64(session+layout.layouts['a733_board_session']['generation']), 0, 0))
+        put('published', RESULT); put('published_capacity', len(payload))
+        # The fixed record names the published one (status SS_RESULT_PUBLISHED).
+        self.uc.mem_write(layout.address('ss_result_record'), struct.pack('<7Q', 0x31544c5553455241, 1, 104,
+                                              self.u64(session+layout.layouts['a733_board_session']['epoch']),
+                                              self.u64(session+layout.layouts['a733_board_session']['generation']), 3, 16) +
+                         struct.pack('<2Q', RESULT, 56+len(payload)))
         self.current_task, self.scheduler = MAIN, 1
         self.time = self.words[8]
         self.n = layout.address('npu', 'apps/os/npu.c')
@@ -645,7 +660,7 @@ def runner_cleanup(args, machine, geometry_host, epoch, generation, frozen):
     assert result['rail_runs']['restore-rails']['image_sha256']==board.POST_RAIL_HELPER_SHA256
     transport=owners_seen[0]
     assert all(bytes(data)==transport.saved[address] for address,data in transport.memory)
-    for filename in ('return-report.bin','output-record.bin','npu-stop.bin'):
+    for filename in ('return-report.bin','output-record.bin','result-record.bin','npu-stop.bin'):
         assert (output/filename).read_bytes()==(args.out/filename).read_bytes(),filename
     save(args.out/'runner-events.json',transport.events)
     return dict(result_sha256=images.sha(output/'result.json'),outcome=result['outcome'],
@@ -685,13 +700,17 @@ def main():
     assert [len(x) for x in returns.sweeps] == [18944]+[2560]*5+[5120]*2
     walk = image.symbols['os_cpu_return_walk']
     assert all(returns.u64(walk+16*core) and returns.u64(walk+16*core+8) >= returns.u64(walk+16*core) for core in range(8))
-    record = layout.address('ss_result_record')
+    record = RESULT
     envelope = bytes(returns.uc.mem_read(record, 56+len(payload)))
     stop = bytes(returns.uc.mem_read(native.report, 104))
     cpu_report = bytes(returns.uc.mem_read(returns.report, 8880))
     assert envelope == bytes(native.uc.mem_read(record, len(envelope)))
     assert stop == bytes(native.uc.mem_read(native.report, 104))
-    (args.out/'output-record.bin').write_bytes(envelope)
+    # The fixed record names the published one, which holds the result (apps/os/application.c os_result_memory).
+    fixed = bytes(returns.uc.mem_read(layout.address('ss_result_record'), 104))
+    assert fixed == bytes(native.uc.mem_read(layout.address('ss_result_record'), 104))
+    (args.out/'output-record.bin').write_bytes(fixed)
+    (args.out/'result-record.bin').write_bytes(envelope)
     (args.out/'npu-stop.bin').write_bytes(stop)
     (args.out/'return-report.bin').write_bytes(cpu_report)
     frozen = args.out/'decoder.py'
@@ -700,7 +719,7 @@ def main():
     host = module('chain_native_return_host', args.tool_tree/'apps/os/cpu-return-host.py')
     generation = native.u64(native.board+layout.layouts['board_application']['session']+
                             layout.layouts['a733_board_session']['generation'])
-    assert host.host.decode_result(envelope, epoch, generation, 1728) == payload
+    assert host.host.decode_result(envelope, epoch, generation) == payload
     assert decoder.decode(payload)['jobs'] == 4
     host.mandatory_return({'return-report':cpu_report, 'npu-stop':stop}, {'npu_stop':{}}, epoch, generation)
     cleanup = runner_cleanup(args, returns, host, epoch, generation, frozen)
@@ -717,7 +736,7 @@ def main():
                 'production-runner-RAM-restoration','approved-post-ROM-helper-admission-and-RAM-restoration'],
         upstream_fault=dict(first_failure=failed.failures[0], terminal_entered=False),
         artifacts={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in
-                   (args.out/'output-record.bin',args.out/'npu-stop.bin',args.out/'return-report.bin')},
+                   (args.out/'output-record.bin',args.out/'result-record.bin',args.out/'npu-stop.bin',args.out/'return-report.bin')},
         sources={name:hashlib.sha256(((ROOT if name.startswith('checks/') else args.tool_tree)/name).read_bytes()).hexdigest() for name in CHECK_INPUTS}))
     print('PASS composed CPU/NPU native return chain and upstream late-IRQ refusal')
 

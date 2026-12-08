@@ -2133,7 +2133,7 @@ def preflight_record(args, source, directory):
 
 
 def application_inputs(args, info, evidence):
-    """Freeze consumed inputs and validate their manifest bounds before device access."""
+    """Freeze consumed inputs and check that a run description holds them before device access."""
     if not info.get('generic'):
         return
     host = images.load('runner_application_manifest', ROOT/'apps/os/host.py')
@@ -2160,7 +2160,7 @@ def application_inputs(args, info, evidence):
     if not values and manifest['name'] == 'hello-compute':
         values = [b'SunstoneOS board control\n']
     if values:
-        host.input_facts(manifest, values)
+        host.run_description(manifest, values)
         args.input = [images.write(evidence/f'input-{i}.bin', value) for i, value in enumerate(values)]
 
 

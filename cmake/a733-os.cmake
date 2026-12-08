@@ -19,9 +19,11 @@ elseif(SUNSTONE_APPLICATION STREQUAL "hello-compute")
   if(NOT SUNSTONE_HELLO_CLUSTER MATCHES "^(a55|a76)$")
     message(FATAL_ERROR "SUNSTONE_HELLO_CLUSTER must be a55 or a76")
   endif()
-  set(hello_manifest "${SUNSTONE_SOURCE_ROOT}/apps/hello-compute/manifest.json")
+  # On the Cortex-A55 cluster hello-compute has no manifest (the generator's defaults); the A76 placement needs its
+  # manifest until the main task's attributes come from code (docs/designs/application-manifest-removal.md, stage 7).
+  set(hello_manifest)
   if(SUNSTONE_HELLO_CLUSTER STREQUAL "a76")
-    set(hello_manifest "${SUNSTONE_SOURCE_ROOT}/apps/hello-compute/manifest-a76.json")
+    set(hello_manifest MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/hello-compute/manifest-a76.json")
   endif()
   set(hello_pmu_inputs)
   if(SUNSTONE_PMU_RESULT)
@@ -29,7 +31,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "hello-compute")
   endif()
   add_sunstone_application(hello-compute
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/hello-compute/main.c"
-    MANIFEST "${hello_manifest}" INPUTS ${hello_pmu_inputs})
+    ${hello_manifest} INPUTS ${hello_pmu_inputs})
   add_sunstone_image(sunstone-a733-os-hello LIFETIME ${os_lifetime} APPLICATION hello-compute)
   if(SUNSTONE_PMU_RESULT)
     target_sources(sunstone-a733-os-hello PRIVATE ${hello_pmu_inputs})

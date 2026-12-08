@@ -65,10 +65,10 @@ int board_identity_prepare(uint64_t deadline)
     uint64_t el,sctlr;
     __asm__ volatile("mrs %0, CurrentEL\n mrs %1, sctlr_el3":"=r"(el),"=r"(sctlr));
     if(el!=12||(sctlr&5)||!a733_board_session_valid(s,a733_smp_counter())||!os_workload_valid(s->workload))return 0;
-    const struct ss_manifest *m=ss_application.manifest;
-    for(unsigned i=0;m&&i<m->region_count;++i)
-        if(m->regions[i].kind==SS_REGION_INPUT&&
-           a733_cpu_coherence_publish(m->regions[i].address,m->regions[i].bytes,deadline)!=1)return 0;
+    /* The host wrote the session's inputs over FEL; their placement was checked by the session decode in EL3 admission. */
+    unsigned inputs=0;const struct ss_input_fact *in=os_session_inputs(&inputs);
+    for(unsigned i=0;i<inputs;++i)
+        if(a733_cpu_coherence_publish(in[i].address,in[i].bytes,deadline)!=1)return 0;
 #ifdef SUNSTONE_A733_OS_GPU
     if(!os_application_initialize_regions(deadline))return 0;
 #endif

@@ -54,7 +54,7 @@ def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class
          flags)) + '\n.size sunstone_probe_marker,112\n'
     if generic:
         records = images.load('usb_fixture_records', ROOT/'apps/os/host.py')
-        manifest = records.manifest_tool.assign(records.manifest_tool.load(ROOT/'apps/hello-compute/manifest.json'))
+        manifest = records.manifest_tool.assign(records.manifest_tool.load(ROOT/'checks/qemu-os/hello-manifest.json'))
         (out/'manifest.bin').write_bytes(records.manifest_tool.pack(manifest))
         text += '.global a733_smp_build_id\n.type a733_smp_build_id,%object\na733_smp_build_id: .zero 32\n.size a733_smp_build_id,32\n'
         text += '.section sunstone_manifest,"a"\n.incbin "' + str(out/'manifest.bin') + '"\n'
@@ -66,7 +66,7 @@ def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class
         text += '.global os_contract_profile\n.type os_contract_profile,%object\n'
         text += 'os_contract_profile: .quad 0x415337334f534331,0x415337334f524331,0x415337334f544331\n.size os_contract_profile,24\n'
         text += '.section .bss,"aw",%nobits\n.global ss_result_record,__bss_start,__bss_end,__heap_end\n'
-        text += '__bss_start:\n.type ss_result_record,%object\nss_result_record: .zero 120\n.size ss_result_record,120\n'
+        text += '__bss_start:\n.type ss_result_record,%object\nss_result_record: .zero 104\n.size ss_result_record,104\n'
         text += '__bss_end:\n.set __heap_end,0x41300000\n'
         text += '.section .monitor,"aw",%nobits\n.global __monitor_bss_start,__monitor_bss_end,__a733_smp_boot_stack_top\n'
         text += '.global a733_qualification_report,a733_qualification_stacks\n__monitor_bss_start:\n'
@@ -197,11 +197,10 @@ def typed_inputs(out):
     services = {records.THERMAL: thermal, records.JPEG: jpeg, records.USB_MEMORY: memory}
     geometry_only = dict(services)
     geometry_only[records.USB_MEMORY] = memory[:32] + bytes(32)
-    records.session_bytes(prefix, geometry_only, manifest['manifest'], manifest['sha256'],
-                          0, records.BIND_SID, [b'old input'])
+    run = records.run_description(manifest['manifest'], [b'old input'])
+    records.session_bytes(prefix, geometry_only, run, 0, records.BIND_SID, manifest['manifest'])
     passed('USB-memory-geometry-does-not-create-authority')
-    original = records.session_bytes(prefix, services, manifest['manifest'], manifest['sha256'],
-                                     0, records.BIND_SID, [b'old input'])
+    original = records.session_bytes(prefix, services, run, 0, records.BIND_SID, manifest['manifest'])
     (folder/'session.bin').write_bytes(original)
     args = args_for(image, out/'unused', True)
     args.kind, args.template = 'cpu-return', folder
@@ -220,7 +219,7 @@ def typed_inputs(out):
     with patch.object(images, 'load', side_effect=modeled_state):
         plan = images.prepare(args, info, {'words': {}}, folder/'prepared')
     raw = (folder/'prepared/session.bin').read_bytes()
-    updated = records.session_decode(raw, manifest['manifest'], manifest['sha256'])
+    updated = records.session_decode(raw, manifest['manifest'], raw[48:80].hex())
     assert updated['extents'][records.USB_MEMORY] == memory
     assert updated['extents'][records.JPEG][:592] == raw[:592] != original[:592]
     assert updated['extents'][records.JPEG][592:] == jpeg[592:]

@@ -14,7 +14,8 @@
 static struct aic8800_network *stack_owner;
 extern void sunstone_net_event(void) __attribute__((weak));
 static void owner_event(void){if(sunstone_net_event)sunstone_net_event();}
-static _Alignas(16) uint8_t network_buffers[ipconfigNUM_NETWORK_BUFFER_DESCRIPTORS][1536];
+/* The frames, taken once from sunstone_net_memory when the stack first starts (FreeRTOSIPConfig.h). */
+static uint8_t (*network_buffers)[1536];
 _Static_assert(ipBUFFER_PADDING+ipconfigNETWORK_MTU+ipSIZE_OF_ETH_HEADER<=1536,"network pool capacity");
 int aic8800_network_storage_valid(const void *p,size_t bytes,const struct aic8800_network_config *c)
 {
@@ -273,6 +274,9 @@ int aic8800_network_activate(struct aic8800_network *n,const struct aic8800_netw
     FreeRTOS_AddNetworkInterface(&n->interface);
     FreeRTOS_FillEndPoint(&n->interface,&n->endpoint,c->address,c->netmask,c->gateway,c->dns,c->transport->wifi->mac);
     n->endpoint.bits.bWantDHCP=c->dhcp;atomic_store(&n->address_started,xTaskGetTickCount());
+    if(!network_buffers&&!(network_buffers=sunstone_net_memory(sizeof(*network_buffers)*ipconfigNUM_NETWORK_BUFFER_DESCRIPTORS))){
+        aic8800_network_fault(n);return 0;
+    }
     stack_owner=n;atomic_store(&n->ready,1);
     if(FreeRTOS_IPInit_Multi()!=pdPASS){aic8800_network_fault(n);return 0;}n->stack_started=1;return 1;
 }

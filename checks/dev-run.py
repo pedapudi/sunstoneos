@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import types
 from unittest.mock import patch
-GATE_RUNS = [['--out', '{output}']]
+GATE_RUNS = [['--out', '{output}', '--image', '{elf:card-profile}']]
 
 if not __debug__:
     raise RuntimeError('Checks require assertions.')
@@ -103,7 +103,7 @@ def offline(out):
         words.update({hex(a):int(v,16) for a,v in zip(addresses,t['stdout'].split())})
     captured=out/'captured.json';captured.write_text(json.dumps({'words':words}))
     with patch.object(board, 'Live', side_effect=AssertionError('Offline preparation touched USB')), contextlib.redirect_stdout(io.StringIO()):
-        assert board.development(['cpu-return','--image',str(dev.CONTROL_IMAGE),'--state',str(captured),
+        assert board.development(['cpu-return','--image',str(IMAGE),'--state',str(captured),
                                   '--no-preflight','the control image is a cached build whose admission sources are not in this tree',
                                   '--evidence',str(out/'offline'),'--queue',str(out/'private-queue')]) == 0
     report=json.loads((out/'offline/admission.json').read_text())
@@ -114,7 +114,7 @@ def offline(out):
     captured.write_text(json.dumps({'words':bad}))
     try:
         with patch.object(board, 'Live', side_effect=AssertionError('Offline refusal touched USB')), contextlib.redirect_stdout(io.StringIO()):
-            board.development(['cpu-return','--image',str(dev.CONTROL_IMAGE),'--state',str(captured),
+            board.development(['cpu-return','--image',str(IMAGE),'--state',str(captured),
                                '--no-preflight','the control image is a cached build whose admission sources are not in this tree',
                                '--force','--evidence',str(out/'unsafe'),'--queue',str(out/'private-queue')])
     except ValueError as error:
@@ -194,7 +194,7 @@ def queued_decoder(out):
     import argparse
     parser=argparse.ArgumentParser()
     board.run_options(parser, submit=True)
-    args=parser.parse_args([str(dev.CONTROL_IMAGE),'--kind','cpu-return','--port','3-1',
+    args=parser.parse_args([str(IMAGE),'--kind','cpu-return','--port','3-1',
                            '--no-preflight','cached control image; its admission sources are not in this tree',
                            '--decode-application','--decoder',str(decoder),
                            '--reference','docs/board-runner.md#submit-a-frozen-image-and-hypothesis'])
@@ -217,7 +217,12 @@ def queued_decoder(out):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out',type=Path,required=True)
+    # An OS image of the current session and result formats; the runner's default, the cached control image
+    # (tools/board_state.py CONTROL_IMAGE), is rebuilt from the landed tree.
+    parser.add_argument('--image',type=Path,default=dev.CONTROL_IMAGE)
     args=parser.parse_args();args.out.mkdir(parents=True)
+    global IMAGE
+    IMAGE=args.image
     # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
     board.CACHE=args.out.resolve()/'board-cache';board.CACHE.mkdir()
     routing(args.out)

@@ -62,6 +62,15 @@ class Model(terminal.KernelPages,owner.Model):
   self.put64(self.report,0x000000015255504e);self.put32(self.report+8,104)
   self.put64(self.report+16,4660);self.put64(self.report+24,9)
   self.uc.mem_write(0x41f00000,b'producer-receipt')
+  # The result record admission publishes in ledger DRAM (os_result_memory, apps/os/application.c), here in the image's
+  # scratch above the model's stack.
+  session=self.board+layout.layouts['board_application']['session'];sf=layout.layouts['a733_board_session']
+  self.result=0x41fc0000;self.uc.mem_write(self.result,struct.pack('<7Q',0x31544c5553455241,1,56+4096,
+   self.u64(session+sf['epoch']),self.u64(session+sf['generation']),0,0))
+  self.put64(layout.address('published','apps/os/application.c'),self.result)
+  self.put64(layout.address('published_capacity','apps/os/application.c'),4096)
+  self.uc.mem_write(layout.address('ss_result_record'),struct.pack('<7Q',0x31544c5553455241,1,104,
+   self.u64(session+sf['epoch']),self.u64(session+sf['generation']),3,16))   # names the published record
   for name,fn in [('a733_counter_clock_now',self.clock_now),('npu_runtime_send',self.send),
    ('npu_runtime_collect',self.collect),('npu_runtime_stop_poll',self.local_stop),
    ('npu_runtime_startup_poll',lambda:0),('npu_service_activate',lambda:0)]:self.hooks[layout.address(name)]=fn
@@ -231,7 +240,7 @@ if not a.late_isr_only:
   payload=a.payload.read_bytes() if a.payload else b'producer-receipt'
   m.uc.mem_write(0x41f00000,payload)
   m.call(6,'ss_finish',(0x41f00000,len(payload)))
-  record=layout.address('ss_result_record');finished=layout.address('finished','apps/os/application.c')
+  record=m.result;finished=layout.address('finished','apps/os/application.c')
   if variant=='complete':
    assert m.stop=='suspended' and m.u32(finished)==1 and m.u64(record)==0x31544c5553455241,(m.stop,m.u32(finished),hex(m.u64(record)),m.failures)
    assert m.u32(m.flags['closing'])==1 and not m.failures

@@ -68,6 +68,13 @@ def run_image(path,output):
         put(field(session,'a733_board_session','epoch'),123,8);put(field(session,'a733_board_session','generation'),456,8)
         put(field(board,'board_application','live_until'),60000000,8)
         put(prepared,1);put(field(grant,'ss_grant','devices'),16 if case=='granted-never-constructed' else 0)
+        # The record that admission publishes (os_result_memory, apps/os/application.c), modeled in scratch memory.
+        published,capacity=0x80002000,64
+        u.mem_write(published,struct.pack('<7Q',0x31544c5553455241,1,56+capacity,123,456,0,0))
+        put(image.address('published','/apps/os/application.c'),published,8)
+        put(image.address('published_capacity','/apps/os/application.c'),capacity,8)
+        fixed=image.address('ss_result_record')   # names the published record (status SS_RESULT_PUBLISHED)
+        u.mem_write(fixed,struct.pack('<7Q',0x31544c5553455241,1,104,123,456,3,16))
         assert bytes(u.mem_read(gpu,gpu_bytes))==bytes(gpu_bytes),'GPU state must start wholly zero'
         state={'clock_us':1000000,'task':task,'terminal':None,'cpu_return_entries':0,'retire_entries':0,'quiesce_entries':0,'worker_callbacks':[]}
         if case=='wrong-task':state['task']=task+16
@@ -115,13 +122,12 @@ def run_image(path,output):
             assert (state['terminal'] is not None) if terminal else u.reg_read(UC_ARM64_REG_PC)==0x80000000,(case,name,'execution budget or unexpected terminal')
             return u.reg_read(UC_ARM64_REG_X0)&0xffffffff
         if case=='no-gpu-grant':assert call('os_gpu_queue_start_entry')==1
-        capacity=get(image.address('ss_result_capacity'),8)
         payload=b'GPU-free application result\n' if capacity>=28 else b'GPU-free'
         assert 0<len(payload)<=capacity,(str(path),'fixture payload exceeds registered result capacity')
         u.mem_write(0x80001000,payload)
         call('ss_finish',0x80001000,len(payload),terminal=True)
         success=case in ('no-gpu-grant','granted-never-constructed')
-        result_address=image.address('ss_result_record');receipt=bytes(u.mem_read(image.address('os_gpu_return_report'),64))
+        result_address=published;receipt=bytes(u.mem_read(image.address('os_gpu_return_report'),64))
         finished=get(image.address('finished','/apps/os/application.c'))
         closing=get(image.address('closing','/apps/os/cpu-return.c'))
         passed=not state['worker_callbacks'] and state['retire_entries']<=1 and state['quiesce_entries']<=1
@@ -130,7 +136,7 @@ def run_image(path,output):
             if passed:
                 result=bytes(u.mem_read(result_address,56+len(payload)))
                 assert struct.unpack_from('<7Q',result)==(0x31544c5553455241,1,
-                    56+get(image.address('ss_result_capacity'),8),123,456,1,len(payload))
+                    56+capacity,123,456,1,len(payload))
                 assert result[56:]==payload
                 decoded=decoder.decode(receipt,123,456,require,allow_untouched=True)
                 assert decoded=={'jobs':0,'gpu_untouched':True,'device_never_opened':True}

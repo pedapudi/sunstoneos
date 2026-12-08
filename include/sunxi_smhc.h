@@ -68,7 +68,16 @@
 #define SUNXI_SMHC_STATUS_DAT3 (1u << 8) /* Level of DAT3 (manual 11.3.8.16 CARD_PRESENT). */
 #define SUNXI_SMHC_STATUS_BUSY ((1u << 10) | (1u << 9) | (15u << 4)) /* Data FSM, card DAT0, command FSM. */
 #define SUNXI_SMHC_STATUS_FIFO_LEVEL(status) (((status) >> 17) & 0x7ffu)
-#define SUNXI_SMHC_FIFO_DEPTH 256u /* Words; FIFOTH documents 256 x 32 bits. */
+/* Words: the manual's 4 KiB FIFO SRAM (1024 x 32). A radio read faulted with STATUS reporting the FIFO full at level
+ * 1,024, holding the last 4,096 bytes of a 6,144-byte read (board entry 1796746342351083725-88a52d19). */
+#define SUNXI_SMHC_FIFO_DEPTH 1024u
+/* Card threshold control (THLD, 0x100): the read threshold in bytes in bits 27:16 and its enable in bit 0. With the
+ * threshold at the block size, the controller starts a read block only when the FIFO has room for all of it, so a
+ * full FIFO stops the card clock between blocks rather than inside one (manual 11.3.8.30). The board kernel's
+ * thld_ctl writes the same fields (sunxi-mmc-v5p3x.c:647-701). */
+#define SUNXI_SMHC_THLD_READ_SIZE(bytes) ((uint32_t)(bytes) << 16)
+#define SUNXI_SMHC_THLD_READ_MASK 0x0fff0001u
+#define SUNXI_SMHC_THLD_READ_ENABLE 1u
 
 /* Internal DMA (IDMAC), as the board kernel's sunxi-mmc.c and sunxi-mmc.h use
  * it at 2ac08e8c (H:148-149, 254-291). GCTRL bit 31 routes the FIFO to the CPU;

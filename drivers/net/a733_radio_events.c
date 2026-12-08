@@ -57,6 +57,9 @@ void a733_radio_events_irq(struct a733_radio_events *e)
     }
     atomic_store_explicit(&e->pending,1,memory_order_release);
     ++e->interrupts;
+    uint64_t none=0;
+    (void)atomic_compare_exchange_strong_explicit(&e->irq_us,&none,sunstone_deadline_now_us(),memory_order_relaxed,
+        memory_order_relaxed);
     taskEXIT_CRITICAL_FROM_ISR(saved);
     BaseType_t woken=pdFALSE;
     vTaskNotifyGiveFromISR(e->owner,&woken);portYIELD_FROM_ISR(woken);

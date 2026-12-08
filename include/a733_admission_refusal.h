@@ -27,13 +27,13 @@ enum a733_refusal_sub_timing {
 };
 enum a733_refusal_sub_decode {
     A733_DECODE_FRAMING = 1,          /* session size, header magic, version, flags or device bits */
-    A733_DECODE_MANIFEST = 2,         /* manifest section, its digest, or the granted devices against it */
+    A733_DECODE_MANIFEST = 2,         /* manifest section, or the session's image identity against the build */
     A733_DECODE_DEVICES = 3,          /* a device combination this image does not support */
     A733_DECODE_WORKLOAD = 4,         /* the board prefix's workload against the granted devices */
     A733_DECODE_EXTENT = 5,           /* a service extent that is missing, misplaced or of the wrong size */
-    A733_DECODE_INPUT = 6,            /* an input fact against its manifest region */
-    A733_DECODE_RETURN_RESERVE = 7,   /* manifest return_reserve_us is not shorter than the session lifetime */
-    A733_DECODE_RUN_DEADLINE = 8,     /* manifest run_us ends later than the lifetime minus return_reserve_us */
+    A733_DECODE_INPUT = 6,            /* an input or output outside the areas or overlapping another */
+    A733_DECODE_RETURN_RESERVE = 7,   /* the run fact's return_reserve_us is not shorter than the session lifetime */
+    A733_DECODE_RUN_DEADLINE = 8,     /* no run fact, or its run_us ends later than the lifetime minus return_reserve_us */
     A733_DECODE_SERVICE = 9,          /* os_session_valid: a service record field */
     A733_DECODE_AUDIO_FRAMES = 10,    /* the capture block against the manifest's audio bounds */
 };

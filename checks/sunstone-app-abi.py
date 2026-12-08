@@ -41,7 +41,7 @@ spec = importlib.util.spec_from_file_location('sunstone_manifest', ROOT / 'tools
 tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tool)
 TOOL = [sys.executable, '-I', str(ROOT / 'tools/sunstone-manifest.py')]
-HELLO = ROOT / 'apps/hello-compute/manifest.json'
+HELLO = ROOT / 'checks/qemu-os/hello-manifest.json'
 # This fixture belongs to the ABI check and contains no application inputs.
 RICH = {
     'name': 'abi-fixture',

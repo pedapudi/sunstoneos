@@ -14,6 +14,9 @@ struct a733_radio_events {
     atomic_uint pending,failed;
     unsigned initialized,started,registered,masked,retired;
     uint64_t wakes,interrupts,deadline_wakes;
+    /* The microsecond clock (sunstone_deadline_now_us) at the first interrupt since the owner last cleared it: the
+     * handler sets it only from zero, and the owner exchanges it for zero around its waits. */
+    _Atomic uint64_t irq_us;
 };
 int a733_radio_events_init(struct a733_radio_events *,struct a733_radio_platform *,TaskHandle_t);
 /* Owner-only route validation before the platform starts. No route mutation. */

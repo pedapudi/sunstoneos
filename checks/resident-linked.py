@@ -53,6 +53,8 @@ class Model(trace.Trace):
         self.finished = layout.address('finished', 'apps/os/application.c')
         self.completion = layout.address('completion_stop')
         self.put32(self.finished, 1)
+        # The record admission publishes (os_result_memory, apps/os/application.c); the model places it on the fixed record.
+        self.put64(layout.address('published', 'apps/os/application.c'), self.s['ss_result_record'])
         self.put64(self.s['ss_result_record'] + 40, 1)
         self.put32(0x02050014, 0x41)
         self.hooks = {self.s['os_session_admitted']: lambda: self.session,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Freeze a manifest-bound typed session and application inputs without device access.
+"""Freeze a typed session and application inputs without device access.
 
 This produces offline inputs. The caller must separately establish board,
 service and recovery authority before using a transport launcher.
@@ -85,15 +85,23 @@ def build_launcher(out, session_bytes, clang, lld, watchdog_mode=None):
     require(0 < (out / 'launch.bin').stat().st_size <= 0xc00, 'OS launcher exceeds reserved SRAM.')
 
 
-def prepare(image, prefix, services, inputs, output, *, devices, flags=0, npu_pool=(0, 0)):
+def prepare(image, prefix, services, inputs, output, *, devices, flags=0, npu_pool=(0, 0), run=None):
+    """Freeze the session and inputs. run is the run description to keep (apps/os/host.py decode_run, as a template session
+    carries it): its input addresses, outputs, deadlines and result size, with these input bytes. Without it the run
+    description is derived from the image's manifest (apps/os/host.py run_description)."""
     image = Path(image).read_bytes()
     info = host.image_manifest(image)
     prefix = bytes(prefix)
     values = [bytes(data) for data in inputs]
-    facts, uploads = host.input_facts(info['manifest'], values)
+    if run is None:
+        run = host.run_description(info['manifest'], values)
+    else:
+        require(len(run['inputs']) == len(values), 'Input count differs from the run description.')
+        run = dict(run, inputs=[(entry[0], data) for entry, data in zip(run['inputs'], values)])
+    facts, uploads = host.input_facts(run)
     # A placement request exists only when the caller passes one; the template's own words never carry over.
     services = host.set_npu_pool_request(services, *npu_pool)
-    session = host.session_bytes(prefix, services, info['manifest'], info['sha256'], devices, flags, values)
+    session = host.session_bytes(prefix, services, run, devices, flags, info['manifest'])
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
     files = {'image.elf': image, 'session.bin': session}
@@ -103,9 +111,10 @@ def prepare(image, prefix, services, inputs, output, *, devices, flags=0, npu_po
     for name, data in files.items():
         (output / name).write_bytes(data)
     record = {'schema': SCHEMA, 'physical_access': False, 'admission_required': True,
-              'manifest_sha256': info['sha256'], 'devices': devices, 'flags': flags,
+              'identity': prefix[48:80].hex(), 'devices': devices, 'flags': flags,
               'epoch': struct.unpack_from('<Q', prefix, 24)[0],
               'generation': struct.unpack_from('<Q', prefix, 32)[0], 'uploads': uploads,
+              'outputs': [{'address': a, 'bytes': n} for a, n in run['outputs']],
               'files': {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
     (output / 'prepared.json').write_text(json.dumps(record, indent=2) + '\n')
     return validate_bundle(output)
@@ -124,19 +133,19 @@ def validate_bundle(output):
         require(hashlib.sha256(data).hexdigest() == digest, 'Session input changed.')
         files[name] = data
     info = host.image_manifest(files['image.elf'])
-    require(info['sha256'] == record['manifest_sha256'], 'Application manifest changed.')
-    decoded = host.session_decode(files['session.bin'], info['manifest'], info['sha256'])
+    decoded = host.session_decode(files['session.bin'], info['manifest'] or {}, record['identity'])
     require((decoded['devices'], decoded['flags']) == (record['devices'], record['flags']), 'Device grant changed.')
     expected = []
-    for index, region in enumerate(host.regions(info['manifest'], (1,))):
+    for index, (address, size, digest) in enumerate(decoded['run']['inputs']):
         name = 'input-%d.bin' % index
         require(name in files, 'Missing frozen input.')
-        expected.append({'name': name, 'address': region['address'], 'bytes': len(files[name]),
-                         'sha256': hashlib.sha256(files[name]).hexdigest()})
+        require((len(files[name]), hashlib.sha256(files[name]).hexdigest()) == (size, digest),
+                'Session inputs differ from frozen uploads.')
+        expected.append({'name': name, 'address': address, 'bytes': size, 'sha256': digest})
     require(record['uploads'] == expected and set(files) == {'image.elf', 'session.bin'} | {x['name'] for x in expected},
-            'Upload plan differs from manifest.')
-    facts, _ = host.input_facts(info['manifest'], [files[x['name']] for x in expected])
-    require(decoded['extents'].get(host.INPUTS, b'') == facts, 'Session inputs differ from frozen uploads.')
+            'Upload plan differs from the session.')
+    require(record['outputs'] == [{'address': a, 'bytes': n} for a, n in decoded['run']['outputs']],
+            'Outputs differ from the session.')
     require(struct.unpack_from('<2Q', files['session.bin'], 24) == (record['epoch'], record['generation']),
             'Session identity changed.')
     return record

@@ -218,8 +218,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     host = module('stage2_host', 'apps/os/host.py')
     slots = module('stage2_slots', 'tools/boot-slots.py')
-    manifest = host.manifest_tool.assign(host.manifest_tool.load(ROOT / 'apps/hello-compute/manifest.json'))
-    manifest_hash = hashlib.sha256(host.manifest_tool.pack(manifest)).hexdigest()
+    manifest = host.manifest_tool.assign(host.manifest_tool.load(ROOT / 'checks/qemu-os/hello-manifest.json'))
     prefix = bytearray(host.PREFIX_BYTES)
     struct.pack_into('<3Q', prefix, 0, 0x4153373342535332, 2, host.PREFIX_BYTES)
     struct.pack_into('<Q', prefix, 40, 9)
@@ -232,7 +231,7 @@ def main():
         services = {host.THERMAL: thermal}
         if grant:
             services[host.CPU_GRANT] = grant
-        raw = host.session_bytes(prefix, services, manifest, manifest_hash, 0, host.BIND_SID, [b'Wikipedia'])
+        raw = host.session_bytes(prefix, services, host.run_description(manifest, [b'Wikipedia']), 0, host.BIND_SID, manifest)
         # SID checking is independent of cold framing and uses MMIO. The model
         # leaves the optional flag clear so it exercises only this boundary.
         raw = bytearray(slots.os_session_generation(raw, GENERATION))

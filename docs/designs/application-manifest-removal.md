@@ -87,6 +87,7 @@ Purposes:
 | `output_limit` | 39 | Result record size, `ss_result_record` and `ss_result_capacity` (generator); result geometry and decoding (`apps/os/host.py`, `tools/board_images.py`, `apps/os/cpu-return-host.py`) | Harness, sizing |
 | `host_ops` | 5 | Mailbox request range (`apps/os/application.c`) | Harness |
 | `npu` | 41 | Session NPU record from `ss_application_npu` (`tools/session.py`); capacity admission (`apps/os/npu.c`); ring depth `<NAME>_NPU_IN_FLIGHT`; graph input region | Sizing, isolation |
+| `npu.sequences` | | Number of joined command sequences, which travels in the session's NPU record (`tools/session.py`); each reserves one command allocation of one hardware fetch at admission, mapped read-only for the NPU behind a guard page (`apps/os/npu-queue.c`, `drivers/npu/a733_npu_runtime.c`) | Sizing |
 | `gpu` | 24 | Job bound `os_gpu_job_us`; compile-time capacity checks (generator) | Sizing |
 | `i2c`, `serial`, `rtc` | 4, 5, 2 | Declared buses and ports, rings and interrupt routes (`apps/os/i2c.c`, `apps/os/serial.c`, `apps/os/rtc.c`, generator) | Isolation, sizing, linking |
 | `abi` | 5 | Version 1 record layout (generator) | Compatibility |
@@ -165,9 +166,13 @@ of which already run once per object.
 
 **Devices.**
 
-- The admission bound from `devices` is removed. Granting a device the
-  application never opens isolates nothing, because applications are trusted
-  and device calls already check the grant. The hardware rules stay in
+- The admission bound from `devices` stays until the interrupt routes leave
+  the manifest. The generator routes a device's interrupt only for a declared
+  device, because a line is routed only where its owner runs
+  (`checks/returning-irq-owners.py`); a grant of an undeclared device would
+  start an owner whose interrupt never arrives. Otherwise granting a device
+  the application never opens isolates nothing, because applications are
+  trusted and device calls already check the grant. The hardware rules stay in
   admission: one capture device, and the board workload word.
 - The device's parameters move to its open call, which already exists for
   most classes. Each open takes its buffer from the ledger. Cost: at open.
@@ -176,6 +181,8 @@ of which already run once per object.
   - Capture format and frame bounds: a new `ss_capture_open`.
   - NPU ring depth, slots and graph sizes: `ss_npu_queue_open` and
     `ss_npu_queue_register`.
+  - The command allocation of a joined NPU sequence (`npu.sequences`): taken
+    when `ss_npu_queue_register_sequence` joins the sequence.
   - GPU job bound: `gpu_queue_open`.
   - USB input queue depth: a new `ss_input_open`.
 - Interrupt routes for every linked service are written at start, and each
@@ -224,7 +231,10 @@ bound its run and collect a result. Each part of it changes as follows.
   session field. This is the largest single change of the design.
 - **`ss_grant()`.** It keeps the granted devices, the main and worker cores,
   the NPU core, the capture length and `finish_by_us`. Its region spans list the
-  run's inputs, then its outputs, in run-description order.
+  run's inputs, then its outputs, in run-description order, then the work
+  regions of a manifest that still declares them. The manifest generator orders
+  declared regions the same way, so the generated `<NAME>_REGION_<REGION>`
+  constants index the spans.
 - **`ss_live()`.** Unchanged. It reports device readiness and the end of a
   session, and in the resident lifetime it reports only readiness.
 - **`ss_host_recv` and `ss_host_send`.** They become calls of the `usb-device`
@@ -239,14 +249,20 @@ bound its run and collect a result. Each part of it changes as follows.
   `<name>_main`. A pinned digest becomes a property of the run description.
   Card-resident inputs (today `large_regions`) become session records for the
   existing loader.
-- **Outputs and result.** An output named in the run description is allocated
-  and zeroed at admission and read back by the host. `ss_finish` copies the
-  result into a record that the OS allocates below 4 GiB, because the runner's
-  FEL reads use 32-bit addresses, and publishes its address and length in the
-  return record that the host already reads. A fixed record of 104 bytes stays
-  in the image so that a failure can always publish its 48-byte failure record
-  without allocating. `output_limit` is not needed. Cost: one allocation at
-  `ss_finish`.
+- **Outputs and result.** An output named in the run description is taken from
+  the ledger and zeroed at admission and read back by the host. The run
+  description also states the result capacity (`result_bytes`). Admission
+  allocates a result record of that capacity in the ledger below 4 GiB, because
+  the runner's FEL reads use 32-bit addresses, and writes its address and
+  length into a fixed 104-byte record in the image (status
+  `SS_RESULT_PUBLISHED`), which the host already reads. The allocation happens
+  at admission because `ss_finish` runs in the main task at EL0, and the OS
+  builds the application's page tables, which must map the record writable,
+  before the application starts. `ss_finish` copies the result into the
+  published record. A failure writes its 48-byte failure record into the fixed
+  record, so a failure return publishes without allocating. `output_limit` is
+  not needed: for an image that still has a manifest, the session tool takes
+  `result_bytes` from it.
 
 ## Migration in seven stages
 
@@ -328,8 +344,8 @@ removed; the other board images keep the macro as their fixed lifetime.
 
 `tools/session.py` takes the run description; the session carries input
 addresses and the image identity; outputs and the result use the published
-record. The OS stops reading `devices` as an admission bound,
-`clock_use`, input and output regions, the deadlines, `output_limit` and
+record. The OS keeps `devices` only as the upper bound of the grant, since the
+interrupt routes still follow it, and stops reading `clock_use`, input and output regions, the deadlines, `output_limit` and
 `host_ops` from the manifest. For an image that still has a manifest, the
 session tool derives the run description from it, so existing applications run
 unchanged.
@@ -340,6 +356,20 @@ unchanged.
   mimus, whose fixed inputs become session options.
 - **Done when:** hello-compute builds without a manifest and returns the
   Adler-32 of an input the host placed, on the board.
+- **Status:** implemented and host-checked. The session header carries the
+  image's build identity (`a733_smp_build_id`), and the session carries three
+  run-description extents: INPUTS (address, length and pinned digest of each
+  input), OUTPUTS (address and length) and RUN (`run_us`, the return reserve and
+  `result_bytes`). `tools/session.py build` takes them as options (`--input`,
+  `--output`, `--run-us`, `--return-reserve-us`, `--result-bytes`, `--device`)
+  and derives the rest from a manifest when the image has one. The A55
+  hello-compute image has no manifest; the QEMU case `hello-without-manifest`
+  returns the Adler-32 of a 64 KiB input that the host placed in the window.
+  The mimus manifest is unchanged: the session tool derives its run
+  description, and its fixed inputs become session options in the mimus
+  repository. The board run follows the landing, because the board queue runs
+  the landed runner, which reads neither the new session nor the published
+  result record.
 - **Checks:** `checks/session-build.py`, `checks/os-session-host.py`,
   `checks/admission-preflight.py`, `checks/stage2-session.py`,
   `checks/runner-preservation.py`, `checks/board-runner.py`,

@@ -51,7 +51,7 @@ def main():
     # Small independent ranges exercise the generic mechanism without allocating
     # an image's 18 MiB reservation in the host fixture.
     geo = {'report_address':0x42006000, 'report_bytes':len(report),
-           'output_address':0x41200000, 'output_bytes':64,
+           'output_address':0x41200000, 'output_bytes':104,
            'monitor':[0x42000000,0x42010000], 'cached_writable':[0x41200000,0x41201000],
            'application_regions':[{'address':0x45000000,'bytes':4096}],
            'npu_stop':{'address':0x41200100,'bytes':104}, 'thermal':{}}
@@ -166,8 +166,10 @@ def main():
             if self.variant in FAILURES:
                 self.put(geo['output_address'],struct.pack('<7Q',0x31544c5553455241,1,104,epoch,generation,2,48)+FAILURE_RECORD)
             else:
+                # The fixed record names the record the OS published at admission, here in the application region.
                 self.put(geo['output_address'], b'bad' if self.variant=='output-malformed' else
-                         struct.pack('<7Q',0x31544c5553455241,1,64,epoch,generation,1,8)+b'complete')
+                         struct.pack('<7Q2Q',0x31544c5553455241,1,104,epoch,generation,3,16,0x45000000,64)+bytes(32))
+                self.put(0x45000000,struct.pack('<7Q',0x31544c5553455241,1,64,epoch,generation,1,8)+b'complete')
             if self.variant.startswith('gpu-'):
                 gpu = struct.pack('<8Q', 0x3152475033333741, 1, 64, epoch, generation, 7, 63, 960000)
                 if self.variant != 'gpu-legacy':

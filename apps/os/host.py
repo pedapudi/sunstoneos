@@ -29,11 +29,14 @@ SESSION_MAGIC, SESSION_VERSION = 0x324e4f4953534553, 1
 BIND_SID = 1
 HEADER = struct.Struct('<QQIIII32s')
 EXTENT = struct.Struct('<II')
-INPUT = struct.Struct('<Q32s')
+# The run description (include/sunstone_session.h): struct ss_input_fact, ss_output_fact and ss_run_fact.
+INPUT = struct.Struct('<QQ32s')
+OUTPUT = struct.Struct('<QQ')
+RUN = struct.Struct('<3Q')
 # The extent types of include/sunstone_session.h, and the records of the OS services as apps/os/os-services.h declares them.
 EXTENTS = manifest_tool.abi_enum('include/sunstone_session.h', 'SS_EXTENT_')
-THERMAL, AUDIO, NPU, CPU_GRANT, JPEG, USB_MEMORY, INPUTS, DMA = (EXTENTS[n] for n in (
-    'THERMAL', 'AUDIO', 'NPU', 'CPU_GRANT', 'JPEG', 'USB_MEMORY', 'INPUTS', 'DMA'))
+THERMAL, AUDIO, NPU, CPU_GRANT, JPEG, USB_MEMORY, INPUTS, DMA, OUTPUTS, RUN_FACT = (EXTENTS[n] for n in (
+    'THERMAL', 'AUDIO', 'NPU', 'CPU_GRANT', 'JPEG', 'USB_MEMORY', 'INPUTS', 'DMA', 'OUTPUTS', 'RUN'))
 RECORDS = {EXTENTS[extent[len('SS_EXTENT_'):]]: {'grant': grant, 'bytes': manifest_tool.c_constant(size),
                                                   'magic': manifest_tool.c_constant(magic), 'version': manifest_tool.c_constant(version)}
            for grant, extent, _field, size, magic, version, _need in manifest_tool.os_service_rows('OS_RECORD_ROWS')}
@@ -44,12 +47,14 @@ SERVICE_VERSION = {kind: r['version'] for kind, r in RECORDS.items()}
 NPU_DECLARATION_OFFSET = 240  # slots, in_flight, graphs, links: four u32
 SERVICE_MAGIC = {THERMAL: 0x415337334f534131, **{kind: r['magic'] for kind, r in RECORDS.items()}}
 RESULT_MAGIC, RESULT_VERSION, RESULT_FINISHED = 0x31544c5553455241, 1, 1
-RESULT_FAILED = 2
+RESULT_FAILED, RESULT_PUBLISHED = 2, 3
 # include/sunstone_session.h struct ss_failure
 FAILURE = struct.Struct('<Q4IQ2IQ')
 FAILURE_MAGIC, FAILURE_VERSION = 0x3130454c49414653, 1
 FAILURE_CONTEXTS = {1: 'running', 2: 'startup', 3: 'fault'}
 RESULT = struct.Struct('<7Q')
+# The image's fixed result record (OS_RESULT_FIXED_BYTES in apps/os/application.h): the header and the failure record.
+RESULT_FIXED_BYTES = RESULT.size + FAILURE.size
 FRAME_MAGIC, RESULT_OP = 0x424d494d, 0x80
 FRAME = struct.Struct('<8I2Q16s')
 REQUEST = struct.Struct('<BBHIQ')
@@ -121,25 +126,117 @@ def parse_npu_pool(text):
     return base, size
 
 
-def input_facts(manifest, inputs):
-    declared = regions(manifest, (manifest_tool.KIND['input'],))
-    require(len(inputs) == len(declared), 'Input count differs from manifest.')
+def run_description(manifest, inputs=(), outputs=(), run_us=None, return_reserve_us=None, result_bytes=None):
+    """The run description of a session (docs/designs/application-manifest-removal.md, "The harness separates from the
+    application"): {'inputs': [(address, data)], 'outputs': [(address, bytes)], 'run_us', 'return_reserve_us',
+    'result_bytes'}.
+
+    For a manifest that declares input or output regions, each input goes at its region's address, in the manifest's
+    order, and a pinned digest must match; outputs are the declared regions. Otherwise the host places the inputs and
+    outputs (output sizes in outputs) as the generator places regions (tools/sunstone-manifest.py assign): from the start
+    of the application window, then the slot 1 area, then upper memory, clear of the manifest's other regions. The
+    deadlines and the result size default to the manifest's, which the generator fills for an application without one.
+
+    The grant lists the inputs, then the outputs, then the manifest's other regions, whose generated indexes
+    (<NAME>_REGION_<REGION>) count the declared inputs and outputs; a manifest with other regions therefore takes no
+    host-placed inputs or outputs."""
+    m = manifest or {}
+    values = [bytes(data) for data in inputs]
+    declared = regions(m, (manifest_tool.KIND['input'],))
+    declared_outputs = regions(m, (manifest_tool.KIND['output'],))
+    others = [r for r in m.get('regions', []) if r['kind'] not in (manifest_tool.KIND['input'], manifest_tool.KIND['output'])]
+    require(declared or not (values and others),
+            'The manifest declares regions whose grant indexes host-placed inputs would shift; it takes no inputs.')
+    require(declared_outputs or not (outputs and others),
+            'The manifest declares regions whose grant indexes host-placed outputs would shift; it takes no outputs.')
+    if declared:
+        require(len(values) == len(declared), 'Input count differs from manifest.')
+        for region, data in zip(declared, values):
+            pinned = bytes.fromhex(region['sha256'])
+            require(len(data) <= region['bytes'], 'Input length exceeds manifest region.')
+            require(not any(pinned) or len(data) == region['bytes'] and hashlib.sha256(data).digest() == pinned,
+                    'Input differs from pinned manifest digest or length.')
+        placed_inputs = [(r['address'], data) for r, data in zip(declared, values)]
+    else:
+        placed_inputs = list(zip(place([max(1, len(v)) for v in values], m), values))
+    if declared_outputs:
+        require(not outputs, 'The manifest declares the outputs.')
+        placed_outputs = [(r['address'], r['bytes']) for r in declared_outputs]
+    else:
+        sizes = [int(n) for n in outputs]
+        require(all(n > 0 for n in sizes), 'An output has at least one byte.')
+        placed_outputs = list(zip(place(sizes, m, [len(v) for v in values], [a for a, _ in placed_inputs]), sizes))
+    run = {'inputs': placed_inputs, 'outputs': placed_outputs,
+           'run_us': m.get('run_deadline_us', 0) if run_us is None else run_us,
+           'return_reserve_us': m.get('return_reserve_us', 5000000) if return_reserve_us is None else return_reserve_us,
+           'result_bytes': m.get('output_limit', FAILURE.size) if result_bytes is None else result_bytes}
+    require(all(type(run[k]) is int and 0 <= run[k] < 1 << 64 for k in ('run_us', 'return_reserve_us', 'result_bytes')),
+            'Run deadlines and result size are unsigned 64-bit integers.')
+    return run
+
+
+def place(sizes, manifest, taken_sizes=(), taken_addresses=()):
+    """Addresses for spans of the given sizes, placed by the generator's rule around the manifest's other regions and the
+    spans already placed (taken_addresses with taken_sizes)."""
+    others = [r for r in (manifest or {}).get('regions', []) if r['kind'] not in (1, 3)]
+    pinned = [dict(r) for r in others] + [{'address': a, 'bytes': max(1, n), 'kind': 1, 'access': 1, 'sha256': '0' * 64}
+                                          for a, n in zip(taken_addresses, taken_sizes)]
+    fresh = [{'address': None, 'bytes': n, 'kind': 1, 'access': 1, 'sha256': '0' * 64} for n in sizes]
+    m = {'name': (manifest or {}).get('name', 'run'), 'regions': pinned + fresh,
+         'region_names': ['r%d' % i for i in range(len(pinned) + len(fresh))]}
+    manifest_tool.assign(m)
+    return [r['address'] for r in m['regions'][len(pinned):]]
+
+
+def input_facts(run):
+    """The INPUTS extent of a run description and its upload plan."""
     facts, uploads = bytearray(), []
-    for index, (region, data) in enumerate(zip(declared, inputs)):
-        data = bytes(data)
+    for index, (address, data) in enumerate(run['inputs']):
         digest = hashlib.sha256(data).digest()
-        pinned = bytes.fromhex(region['sha256'])
-        require(len(data) <= region['bytes'], 'Input length exceeds manifest region.')
-        require(not any(pinned) or len(data) == region['bytes'] and digest == pinned,
-                'Input differs from pinned manifest digest or length.')
-        facts.extend(INPUT.pack(len(data), digest))
-        uploads.append({'index': index, 'address': region['address'], 'bytes': len(data),
-                        'sha256': digest.hex()})
+        facts.extend(INPUT.pack(address, len(data), digest))
+        uploads.append({'index': index, 'address': address, 'bytes': len(data), 'sha256': digest.hex()})
     return bytes(facts), uploads
 
 
-def session_decode(raw, manifest=None, manifest_sha256=None):
-    """Decode a typed session."""
+def run_extents(run):
+    """The INPUTS, OUTPUTS and RUN extents of a run description, the absent lists left out."""
+    facts, _ = input_facts(run)
+    records = {INPUTS: facts} if facts else {}
+    if run['outputs']:
+        records[OUTPUTS] = b''.join(OUTPUT.pack(a, n) for a, n in run['outputs'])
+    records[RUN_FACT] = RUN.pack(run['run_us'], run['return_reserve_us'], run['result_bytes'])
+    return records
+
+
+def decode_run(extents):
+    """The run description that a decoded session carries, inputs as (address, bytes, sha256 hex)."""
+    facts, outputs, run = extents.get(INPUTS, b''), extents.get(OUTPUTS, b''), extents.get(RUN_FACT)
+    require(len(facts) % INPUT.size == 0 and len(outputs) % OUTPUT.size == 0 and run is not None and len(run) == RUN.size,
+            'Malformed run description extents.')
+    run_us, reserve, result = RUN.unpack(run)
+    return {'inputs': [(a, n, d.hex()) for a, n, d in INPUT.iter_unpack(facts)], 'outputs': list(OUTPUT.iter_unpack(outputs)),
+            'run_us': run_us, 'return_reserve_us': reserve, 'result_bytes': result}
+
+
+def run_placed(run, manifest=None):
+    """The placement rule of the OS (apps/os/session.c run_placed): every input and output in an area, upper memory on
+    2 MiB blocks, and none overlapping another or one of the manifest's other regions."""
+    spans = []
+    for address, size in [(a, n) for a, n, *_ in run['inputs']] + list(run['outputs']):
+        area = next((i for i, (low, high) in enumerate(manifest_tool.AREAS) if low <= address and address + size <= high), None)
+        require(area is not None and (area == 0 or address % manifest_tool.BLOCK == 0),
+                'Input or output at %#x (%d bytes) is outside the window and upper memory.' % (address, size))
+        end = address + size if area == 0 else -(-(address + size) // manifest_tool.BLOCK) * manifest_tool.BLOCK
+        spans.append((address, end))
+    others = [(r['address'], r['address'] + r['bytes']) for r in (manifest or {}).get('regions', []) if r['kind'] not in (1, 3)]
+    for i, (low, high) in enumerate(spans):
+        require(all(high <= a or b <= low for a, b in spans[:i] + others), 'Inputs or outputs overlap.')
+
+
+def session_decode(raw, manifest=None, identity=None):
+    """Decode a typed session. With identity (the image's build ID, hex) the session must name that build; with identity or
+    a manifest the admission rules of apps/os/session.c apply (the manifest only supplies its audio bounds and the
+    regions the run must not overlap)."""
     raw = bytes(raw)
     require(PREFIX_BYTES + HEADER.size <= len(raw) <= MAX_BYTES, 'Invalid typed session size.')
     magic, version, size, count, devices, flags, digest = HEADER.unpack_from(raw, PREFIX_BYTES)
@@ -183,13 +280,14 @@ def session_decode(raw, manifest=None, manifest_sha256=None):
         require(len(value)==856 and value[:PREFIX_BYTES]==raw[:PREFIX_BYTES], 'JPEG extent prefix differs.')
         require(struct.unpack_from('<3Q',value,PREFIX_BYTES)==(0x415337334a504132,4,856), 'Invalid camera JPEG extent header.')
         require(not any(value[768:832]), 'Camera JPEG extent must not fabricate fixture or reference identity.')
-    if manifest_sha256 is not None:
-        require(digest.hex() == manifest_sha256, 'Session manifest digest differs from image.')
-    if manifest is not None or manifest_sha256 is not None:
+    if identity is not None:
+        require(digest.hex() == identity, 'Session image identity differs from the image build ID.')
+    run = None
+    if manifest is not None or identity is not None:
         m = manifest or {}
-        required, optional = m.get('devices_required', 0), m.get('devices_optional', 0)
-        require(devices & required == required and not devices & ~(required | optional),
-                'Session device grant differs from manifest.')
+        # The build routes a device's interrupt only for a declared device (apps/os/session.c).
+        require(manifest is None or not devices & ~(m.get('devices_required', 0) | m.get('devices_optional', 0)),
+                'Session grants a device the manifest does not declare, whose interrupt the image does not route.')
         capture = devices & 12
         require(capture in (0, 4, 8), 'Multiple capture devices granted.')
 
@@ -202,32 +300,24 @@ def session_decode(raw, manifest=None, manifest_sha256=None):
             require(workload == (1 if devices & 1 else 3), 'Board workload differs from the radio grant.')
         else:
             require(workload == expected or workload == 4 and devices & 3 == 3, 'Board workload differs from device grant.')
-        facts = extents.get(INPUTS, b'')
-        declared = regions(manifest, (manifest_tool.KIND['input'],))
-        require(len(facts) == INPUT.size * len(declared), 'INPUTS extent count differs from manifest.')
-        for index, region in enumerate(declared):
-            size, actual = INPUT.unpack_from(facts, index * INPUT.size)
-            pinned = bytes.fromhex(region['sha256'])
-            require(size <= region['bytes'], 'Input length exceeds manifest region.')
-            require(not any(pinned) or size == region['bytes'] and actual == pinned,
-                    'INPUTS extent differs from pinned manifest digest or length.')
+        run = decode_run(extents)
+        run_placed(run, m)
         if capture == manifest_tool.DEVICES['audio-i2s']:
             require(AUDIO in extents, 'Capture grant requires audio service extent.')
             samples = struct.unpack_from('<I', extents[AUDIO], 164)[0]
             require(m['audio']['min_frames'] <= samples <= m['audio']['max_frames'],
                     'Capture length differs from manifest.')
-    return {'devices': devices, 'flags': flags, 'manifest_sha256': digest.hex(),
+    return {'devices': devices, 'flags': flags, 'identity': digest.hex(), 'run': run,
             'extents': extents, 'offsets': offsets}
 
 
-def session_bytes(prefix, services, manifest, manifest_sha256, devices, flags=0, inputs=()):
-    """Build a typed session from existing board and service record producers."""
+def session_bytes(prefix, services, run, devices, flags=0, manifest=None):
+    """Build a typed session from existing board and service record producers and a run description (run_description).
+    The header names the image's build ID, which the prefix carries (its image field)."""
     require(len(prefix) == PREFIX_BYTES, 'Board prefix size differs.')
-    facts, _ = input_facts(manifest, inputs)
     records = dict(services)
-    require(INPUTS not in records, 'INPUTS must come from the input producer.')
-    if facts:
-        records[INPUTS] = facts
+    require(not {INPUTS, OUTPUTS, RUN_FACT} & set(records), 'The run description supplies the INPUTS, OUTPUTS and RUN extents.')
+    records.update(run_extents(run))
     body = bytearray()
     for kind, data in records.items():
         data = bytes(data)
@@ -235,19 +325,20 @@ def session_bytes(prefix, services, manifest, manifest_sha256, devices, flags=0,
         body.extend(data)
         body.extend(bytes((-len(data)) % 8))
     raw = bytes(prefix) + HEADER.pack(SESSION_MAGIC, SESSION_VERSION, PREFIX_BYTES + HEADER.size + len(body),
-                                    len(records), devices, flags, bytes.fromhex(manifest_sha256)) + body
-    session_decode(raw, manifest, manifest_sha256)
+                                    len(records), devices, flags, bytes(prefix[48:80])) + body
+    session_decode(raw, manifest or {}, bytes(prefix[48:80]).hex())
     return raw
 
 
 def result_geometry(image):
+    """The image's fixed result record (ss_result_record): the record a failure publishes, and before that the address
+    and size of the published record (published_location)."""
     info = image_manifest(image)
-    require(info['manifest'] is not None, 'Result requires an application manifest.')
     table = info['elf'].get_section_by_name('.symtab')
     found = [s for s in table.iter_symbols() if s.name == 'ss_result_record' and s['st_shndx'] != 'SHN_UNDEF'] if table else []
-    size = RESULT.size + info['manifest']['output_limit']
+    size = RESULT_FIXED_BYTES
     require(len(found) == 1 and found[0]['st_info']['bind'] == 'STB_GLOBAL' and found[0]['st_size'] == size,
-            'Result symbol differs from manifest capacity.')
+            'Result symbol differs from the fixed record.')
     symbol = found[0]
     index, address = symbol['st_shndx'], int(symbol['st_value'])
     require(symbol['st_info']['type'] == 'STT_OBJECT' and type(index) is int and
@@ -264,21 +355,39 @@ def result_geometry(image):
     return {'address': address, 'bytes': size}
 
 
-def decode_result(raw, epoch, generation, output_limit=None):
+def decode_result(raw, epoch, generation):
+    """The payload of a published result record that ss_finish completed (status FINISHED)."""
     raw = bytes(raw)
     require(len(raw) >= RESULT.size, 'Truncated application result.')
     magic, version, capacity, actual, actual_generation, status, used = RESULT.unpack_from(raw)
     require((magic, version, capacity, actual, actual_generation, status) ==
             (RESULT_MAGIC, RESULT_VERSION, len(raw), epoch, generation, RESULT_FINISHED),
             'Application result is incomplete or belongs to another session.')
-    require(output_limit is None or len(raw) == RESULT.size + output_limit,
-            'Application result capacity differs from manifest.')
     require(used <= len(raw) - RESULT.size, 'Application result payload exceeds capacity.')
     return raw[RESULT.size:RESULT.size + used]
 
 
-def decode_failure(raw, epoch, generation, output_limit=None):
-    """The record of a failure return: result status FAILED and an ss_failure payload.
+def published_location(raw, epoch, generation, result_bytes=None):
+    """(address, bytes) of the published record that the fixed record names (status PUBLISHED), or None when the fixed
+    record holds a failure. The record lies below 4 GiB, where the runner's FEL reads reach; with result_bytes (the
+    session's) its size must be that capacity plus the header."""
+    raw = bytes(raw)
+    require(len(raw) == RESULT_FIXED_BYTES, 'The fixed result record is %d bytes.' % RESULT_FIXED_BYTES)
+    magic, version, capacity, actual, actual_generation, status, used = RESULT.unpack_from(raw)
+    if (magic, status) == (RESULT_MAGIC, RESULT_FAILED):
+        return None
+    require((magic, version, capacity, actual, actual_generation, status, used) ==
+            (RESULT_MAGIC, RESULT_VERSION, len(raw), epoch, generation, RESULT_PUBLISHED, 16),
+            'The fixed result record publishes no record of this session.')
+    address, size = struct.unpack_from('<2Q', raw, RESULT.size)
+    require(RESULT.size <= size and 0x40000000 <= address and address + size <= 1 << 32 and
+            (result_bytes is None or size == RESULT.size + result_bytes),
+            'The published result record at %#x (%d bytes) is outside DRAM below 4 GiB or of another size.' % (address, size))
+    return address, size
+
+
+def decode_failure(raw, epoch, generation):
+    """The record of a failure return: the fixed record with status FAILED and an ss_failure payload.
 
     The generation is zero when the failure preceded the sealed session.
     Returns the decoded fields and the payload bytes."""
@@ -287,7 +396,6 @@ def decode_failure(raw, epoch, generation, output_limit=None):
     magic, version, capacity, actual, actual_generation, status, used = RESULT.unpack_from(raw)
     require((magic, version, capacity, actual, status) == (RESULT_MAGIC, RESULT_VERSION, len(raw), epoch, RESULT_FAILED) and
             actual_generation in (generation, 0), 'Failure result is absent or belongs to another session.')
-    require(output_limit is None or len(raw) == RESULT.size + output_limit, 'Failure result capacity differs from manifest.')
     require(used == FAILURE.size and used <= len(raw) - RESULT.size, 'Failure record has the wrong length.')
     payload = raw[RESULT.size:RESULT.size + used]
     magic, version, context, site, value, caller, core, reserved, counter = FAILURE.unpack(payload)
@@ -300,20 +408,21 @@ def decode_failure(raw, epoch, generation, output_limit=None):
 def read_result(exchange, image, epoch, generation):
     """Read one complete OS result over the caller-owned framed transport.
 
-    Return None when the first frame reports an unfinished application. Each
-    exchange runs once; transport errors propagate to the owner without retry.
+    The OS serves the published record, whose size the first frame gives. Return None when the first frame reports an
+    unfinished application. Each exchange runs once; transport errors propagate to the owner without retry.
     """
-    info = image_manifest(image)
-    require(info['manifest'] is not None, 'Result requires an application manifest.')
-    limit = info['manifest']['output_limit']
-    total, raw = RESULT.size + limit, bytearray()
-    while len(raw) < total:
-        offset, count = len(raw), min(1024, total - len(raw))
+    total, raw = None, bytearray()
+    while total is None or len(raw) < total:
+        offset = len(raw)
+        count = 1024 if total is None else min(1024, total - offset)
         frame = bytes(exchange(REQUEST.pack(RESULT_OP, 0, count, offset, 0)))
         require(len(frame) >= FRAME.size, 'Truncated result frame.')
         magic, version, state, size, capacity, actual_offset, storage, op, actual_epoch, actual_generation, tag = FRAME.unpack_from(frame)
-        require((magic, version, capacity, actual_offset, storage, op, actual_epoch, actual_generation, tag) ==
-                (FRAME_MAGIC, 1, total, offset, 0, RESULT_OP, epoch, generation, bytes(16)),
+        if total is None and state:
+            require(RESULT.size <= capacity, 'Result frame names no complete record.')
+            total, count = capacity, min(count, capacity)
+        require((magic, version, actual_offset, storage, op, actual_epoch, actual_generation, tag) ==
+                (FRAME_MAGIC, 1, offset, 0, RESULT_OP, epoch, generation, bytes(16)) and (total is None or capacity == total),
                 'Result frame identity or geometry differs.')
         require(state in (0, 1) and len(frame) == FRAME.size + size, 'Invalid result frame state or size.')
         if not state:
@@ -321,7 +430,7 @@ def read_result(exchange, image, epoch, generation):
             return None
         require(size == count, 'Incomplete result frame payload.')
         raw.extend(frame[FRAME.size:])
-    return decode_result(raw, epoch, generation, limit)
+    return decode_result(raw, epoch, generation)
 
 
 WATCHDOG_MARKER, WATCHDOG_VERSIONS, CRUMB_RTC = 0x31544457534f5243, (2, 3), 0x07090000

@@ -84,7 +84,7 @@ _Noreturn void __wrap_ss_finish(const void *data, size_t bytes)
     require_main();
     if (active) __wrap_ss_activity_end(1);
     if (!complete || !ss_application.manifest || (!data && bytes) ||
-        ss_result_capacity < sizeof captured || bytes > ss_result_capacity - sizeof captured) ss_fail(0x7b06);
+        os_application_result_capacity() < sizeof captured || bytes > os_application_result_capacity() - sizeof captured) ss_fail(0x7b06);
     unsigned char *result = pvPortMalloc(bytes + sizeof captured);
     if (!result) ss_fail(0x7b07);
     memcpy(result, &captured, sizeof captured);

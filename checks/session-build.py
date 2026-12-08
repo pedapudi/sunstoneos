@@ -113,11 +113,11 @@ def main():
     passed.append('NPU flags other than the application declares are reported by check --image, and an undefined flag is refused by the EL3 admission (%s)' % verdict['refusal'].split(': ')[-1])
     image, raw, _ = built['control']
     wrong = bytearray(raw)
-    wrong[592 + 32 + 7] ^= 1                  # a byte of the session header's manifest digest
-    refusal(lambda: session.inspect(bytes(wrong), image, host), 'manifest digest')
+    wrong[592 + 32 + 7] ^= 1                  # a byte of the session header's image identity (the build ID)
+    refusal(lambda: session.inspect(bytes(wrong), image, host), 'image identity')
     verdict = session.admit(image, bytes(wrong))
     assert verdict['admitted'] is False and verdict['term'] == 'session_decode', verdict
-    passed.append('a wrong manifest digest is refused by decode and by the EL3 admission')
+    passed.append('a session for another image identity is refused by decode and by the EL3 admission')
     # The CPU clock grant is written only on request. A session built without one carries no grant record, and the returning
     # image, which needs the grant for its return path, refuses it at EL3 admission.
     image, raw, inputs = built['control']
@@ -128,14 +128,15 @@ def main():
     verdict = session.admit(image, plain)
     assert verdict['admitted'] is False and verdict['term'] == 'session_decode' or verdict['admitted'] is False, verdict
     passed.append('a session built without --clock-grant has no grant record and the returning image refuses it')
-    # The grant may ask only for what the manifest declares: perf needs cpu.perf, and the builder says so.
-    refusal(lambda: session.build(image, out / 'perf-undeclared', inputs=inputs, clock_grant=True, perf='high'), 'perf', 'cpu.perf')
-    perfed = bytearray(raw)
-    grant_at = host.session_decode(raw)['offsets'][host.CPU_GRANT]
-    struct.pack_into('<I', perfed, grant_at + 64, 1)         # perf: the high boot mode, which the manifest does not declare
-    verdict = session.admit(image, bytes(perfed))
-    assert verdict['admitted'] is False and verdict['term'] == 'session_decode', verdict
-    passed.append('a grant that carries perf for a manifest without cpu.perf is refused by the EL3 admission')
+    # The performance mode is a run-description fact (--perf), which the builder writes for any image. The returning
+    # lifetime runs at the granted clock points and admits no performance mode (apps/os/admission.c), so its EL3
+    # admission refuses the grant.
+    session.build(image, out / 'perf-returning', inputs=inputs, clock_grant=True, perf='high')
+    perfed = (out / 'perf-returning/template/session.bin').read_bytes()
+    assert struct.unpack_from('<I', perfed, host.session_decode(perfed)['offsets'][host.CPU_GRANT] + 64)[0] == 1
+    verdict = session.admit(image, perfed)
+    assert verdict['admitted'] is False and (verdict['term'], verdict['sub']) == ('session_decode', 'service'), verdict
+    passed.append('a perf grant builds from the run description and the returning image refuses it at EL3 admission')
     # check --admit --lifetime: the lifetime reaches host_admission.preflight (default returning), and a CLI call carries it to admit().
     image, raw, _ = built['control']
     seen = []
@@ -200,17 +201,18 @@ def main():
     refusal(lambda: session.devices_for(declared(names['usb-device']), {}, names), 'devices', 'usb-device', 'service')
     passed.append('USB0 device service: the manifest grants it only when declared and linked')
     passed.append('devices: none declared grants none; the GPU is granted when declared and linked, optional or required; a required class without pinned facts is refused naming it, an optional one is left out')
-    # With the device bits forced to 0 the GPU session no longer matches the manifest that requires the GPU.
+    # The manifest bounds the device grant only from above (apps/os/session.c), so the GPU session with its device bits
+    # forced to 0 decodes and is admitted; the application finds no GPU in ss_grant().
     image, raw, _ = built['gpu']
     bare = bytearray(raw)
     fields = list(host.HEADER.unpack_from(bare, host.PREFIX_BYTES))
     assert fields[4] == 0x10, fields
     fields[4] = 0
     host.HEADER.pack_into(bare, host.PREFIX_BYTES, *fields)
-    refusal(lambda: session.inspect(bytes(bare), image, host), 'device grant differs from manifest')
+    assert not session.inspect(bytes(bare), image, host)['problems']
     verdict = session.admit(image, bytes(bare))
-    assert verdict['admitted'] is False and verdict['term'] == 'session_decode', verdict
-    passed.append('the GPU session with its device bits forced to 0 is refused by decode and by the EL3 admission')
+    assert verdict['admitted'] is True, verdict
+    passed.append('the GPU session with its device bits forced to 0 decodes and is admitted: the required set is not a bound')
     # one source tree
     image = built['control'][0]
     build_dir = admission.find_build(image)[0]

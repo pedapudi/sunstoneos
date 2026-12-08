@@ -13,9 +13,18 @@ struct ss_application {
     StaticTask_t *task;
 };
 extern const struct ss_application ss_application;
+/* The fixed result record in image RAM: a struct ss_result and room for the 48-byte failure record, so that a failure
+ * publishes without allocating. From admission it holds SS_RESULT_PUBLISHED and the address and size of the published
+ * record, which the OS takes below 4 GiB with the session's result_bytes of payload; a failure overwrites it. */
 extern uint8_t ss_result_record[];
-extern const size_t ss_result_capacity;
-/* Generated: one span per manifest region, the table behind ss_grant()->regions. */
+#define OS_RESULT_FIXED_BYTES (sizeof(struct ss_result)+sizeof(struct ss_failure))
+/* The record the host reads now: the fixed record after a failure or before admission, else the published one. */
+const struct ss_result *os_application_result(void);
+/* The payload capacity of the published record: the session's result_bytes, 0 before admission. */
+size_t os_application_result_capacity(void);
+/* Admission (os_large_prepare): take the published record, before the application's tables are built. */
+int os_result_memory(void);
+/* Generated: the table behind ss_grant()->regions, the session's inputs and outputs and the manifest's other regions. */
 extern struct ss_span ss_grant_spans[];
 struct a733_pin_handoff;
 struct os_application {

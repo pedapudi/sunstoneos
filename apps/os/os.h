@@ -333,6 +333,9 @@ int os_session_decode_why(const void *,size_t,struct os_session *,unsigned *why)
 const void *os_session_extent(const void *,uint32_t,size_t *);
 uint32_t os_session_devices(void);
 const struct ss_input_fact *os_session_inputs(unsigned *);
+const struct ss_output_fact *os_session_outputs(unsigned *);
+/* The run fact of the admitted session (SS_EXTENT_RUN); admission refuses a session without one. */
+const struct ss_run_fact *os_session_run(void);
 /* Interval between watchdog renewals while every service is in its window. */
 #define OS_RENEW_US 1000000u
 /* 1 when every service has fresh progress or a valid bounded wait certificate;

@@ -19,7 +19,8 @@ REFERENCES = {
 }
 SOURCES = ["checks/sdio-controller.c", "drivers/storage/sunxi_sdio.c",
            "drivers/storage/sdio_card.c", "drivers/net/aic8800_sdio_codec.c"]
-HEADERS = ["include/sunxi_sdio.h", "include/sdio_card.h", "include/aic8800_sdio_codec.h"]
+HEADERS = ["include/sunxi_sdio.h", "include/sdio_card.h", "include/aic8800_sdio_codec.h", "include/sunxi_smhc.h",
+           "include/a733_radio_platform_native.h", "include/a733_radio_platform.h"]
 
 
 def digest(path):

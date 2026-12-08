@@ -5,6 +5,7 @@
 #include "app_large.h"
 #include "../board/application.h"
 #include "sunstone_crumb.h"
+#include "os.h"
 #include "application.h"
 #include "sunstone_app.h"
 #include "os_space.h"
@@ -147,14 +148,25 @@ static int ledger_prepare(void)
     app_asid_pool_init(&asids, mmfr0, tcr);
     owner_asid = app_asid_alloc(&asids);
     if (!owner_asid) return 0;
-    /* Pinned application inputs precede every allocation, including table
-     * storage and a host constructed before application admission. */
+    /* The run's inputs and outputs and the manifest's other regions, all at addresses the host or the build chose, precede
+     * every allocation, including table storage and a host constructed before application admission. The application
+     * reads an input and writes an output. */
     const struct ss_manifest *manifest = ss_application.manifest;
     for (unsigned i = 0; manifest && i < manifest->region_count; ++i) {
         const struct ss_region *r = &manifest->regions[i];
+        if (r->kind == SS_REGION_INPUT || r->kind == SS_REGION_OUTPUT) continue;
         if (r->address >= APP_REGION_FLOOR && region_take_at(owner_asid, r->address, r->bytes,
                 APP_REGION_READ | (r->access & SS_ACCESS_WRITE ? APP_REGION_WRITE : 0))) return 0;
     }
+    unsigned inputs = 0, outputs = 0;
+    const struct ss_input_fact *in = os_session_inputs(&inputs);
+    const struct ss_output_fact *out = os_session_outputs(&outputs);
+    for (unsigned i = 0; i < inputs; ++i)
+        if (in[i].address >= APP_REGION_FLOOR && in[i].bytes && region_take_at(owner_asid, in[i].address, in[i].bytes, APP_REGION_READ))
+            return 0;
+    for (unsigned i = 0; i < outputs; ++i)
+        if (out[i].address >= APP_REGION_FLOOR && out[i].bytes &&
+            region_take_at(owner_asid, out[i].address, out[i].bytes, APP_REGION_READ | APP_REGION_WRITE)) return 0;
     /* One page per upper gigabyte, taken from the ledger. Splitting before any
      * application root exists keeps later free-chunk conversions local to L2. */
     struct umem_buf pages;
@@ -225,6 +237,9 @@ static int export_regions(uint16_t owner)
     memset(os_large_entry_storage, 0, sizeof *os_large_entry_storage * os_ledger_capacity);
     (void)umem_for_each(&ledger, owner, export_one, &x);
     if (!x.refused) (void)umem_for_each(&ledger, UMEM_OWNER_KERNEL, export_one, &x);
+    /* The table builder scans the view once per block it maps: it sees the exported entries, not the storage sized for
+     * the most a session can describe. */
+    view.capacity = x.count;
     return !x.refused;
 }
 
@@ -256,11 +271,7 @@ static int large_failed(unsigned step)
 int os_large_prepare(void)
 {
     unsigned count = __start_sunstone_large_regions ? (unsigned)(__stop_sunstone_large_regions - __start_sunstone_large_regions) : 0;
-    /* The manifest's own regions that the build placed in the slot 1 area belong to this application's space. */
     const struct ss_manifest *manifest = ss_application.manifest;
-    unsigned placed = 0;
-    for (unsigned i = 0; manifest && i < manifest->region_count; ++i)
-        placed += manifest->regions[i].address >= APP_REGION_FLOOR;
     if (admitted) return large_failed(1);
     uint64_t ttbr;
     __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr));
@@ -268,9 +279,8 @@ int os_large_prepare(void)
     static uint64_t base_l1[512], base_l2[512];
     os_kernel_l1_head(base_l1);
     os_kernel_l2_slot1(base_l2);
-    /* An application with upper memory to use also takes its main stack from it, with a guard block below. */
-    struct app_region_range available[APP_REGION_SLOTS];
-    if (!count && !placed && !usable_ranges(base_l1, base_l2, available, APP_REGION_SLOTS)) return 1;
+    /* Every application takes its published result record from the ledger, and its main stack too, with a guard block
+     * below. */
     if (!ledger_prepare()) return large_failed(3);
     os_kernel_l1_head(base_l1);
     os_kernel_l2_slot1(base_l2);
@@ -285,6 +295,14 @@ int os_large_prepare(void)
      * session that grants the headset. */
     if (!os_capture_memory() || !os_usb_service_memory() || !os_thermal_memory() ||
         (os_headset_memory && !os_headset_memory())) return large_failed(10);
+    /* The published result record (apps/os/application.c), which the main task writes in ss_finish. */
+    if (!os_result_memory()) return large_failed(11);
+    /* Every output starts zeroed, in the window as in upper memory, which the kernel's tables map at EL1. */
+    {
+        unsigned outputs = 0;
+        const struct ss_output_fact *out = os_session_outputs(&outputs);
+        for (unsigned i = 0; i < outputs; ++i) memset((void *)(uintptr_t)out[i].address, 0, (size_t)out[i].bytes);
+    }
     /* The main stack: a 2 MiB block that the guard owner holds below it, so that an overflow is an EL0 fault in memory
      * no space maps. The stack is at the bottom of its own block. Where no extent is free the static stack stays. */
     if (manifest) {
@@ -354,6 +372,14 @@ void *os_owner_memory_below(uint64_t bytes, uint64_t align, unsigned attributes,
 {
     if ((admitted && (attributes & (OS_MEMORY_EL0_READ | OS_MEMORY_EL0_WRITE))) || !ledger_prepare()) return 0;
     return os_owner_memory_from_below(&ledger, bytes, align, attributes, physical_limit);
+}
+/* The network stack's large storage (network/include/FreeRTOSIPConfig.h): taken when the radio owner starts the stack or a
+ * socket first needs it, so an image that never starts the network takes none. A closed socket gives its streams back. */
+void *sunstone_net_memory(size_t bytes) { return os_owner_memory(bytes, 0, OS_MEMORY_CACHED); }
+void sunstone_net_memory_release(void *memory)
+{
+    struct umem_buf b;
+    if (memory && ledger_ready > 0 && umem_lookup(&ledger, (uintptr_t)memory, &b) == UMEM_OK) (void)umem_free(&ledger, &b);
 }
 
 /* ---- The device ranges the EL3 terminal cleans (apps/os/device-ranges.h) ---- */
