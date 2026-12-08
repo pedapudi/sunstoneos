@@ -924,6 +924,20 @@ capture (`1796773202408659231-8789a4b4`) read the other six sectors, which
 are not zero; with them the payload's previous contents are `b49d7b19`.
 TOC1 does not change.
 
+**Rerun result, 2026-12-08 (`1796773759089937026-957dc553`).** The slot B
+writes (`12b65937`, `d55679fd`) were confirmed by a 17-part capture. Stage 2
+entered the OS from slot B and the gate's expiry returned the board 25.337 s
+after the reset request. The application did not fail first this time:
+FAULT `0xfa0b0400` is a first board failure on core 0 at EL1. The thermal
+owner faulted when it started the sensors (`apps/os/thermal.c` line 351,
+driver fault site `0x100d3`: stage START, `drivers/thermal/a733_thermal.c`
+line 211, where `startup()` or `unlock()` refused), admission closed, and
+the EL3 stop recorded LAST `0x01115fff`. The record does not name the step
+of `startup()` that refused. The FEL runs pass it, so the leading suspect is
+state that boot0 leaves, since boot0 runs only in the card boot; the
+refusal of an inherited thermal service (`THS+0x04`, `+0x10`, `+0x14`,
+`+0x18` must read zero) is one such step. Not yet tested.
+
 ### Stage 4: autonomous power-on
 
 The runner cannot remove power, so the power-on boot is recorded when it
