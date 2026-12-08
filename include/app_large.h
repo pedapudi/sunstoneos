@@ -39,6 +39,9 @@ struct os_large_device {
 const struct os_large_device *os_large_device(void);
 /* Called by the loader task after its last region: release the device (the SD binding restores clock, pins and rail). */
 void os_large_device_close(void);
+/* 1 when the image's loader task reads the card (apps/os/large_load.c): a region that is not the heap starts the task, and
+ * a region with a source makes it open the device. Fixed for the image. */
+int os_large_reads_card(void);
 /* The loader's access to the admitted regions (apps/os/large.c). */
 unsigned os_large_count(void);
 struct aarch64_translation;

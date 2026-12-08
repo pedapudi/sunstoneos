@@ -99,5 +99,7 @@ int main(void)
     assert(os_usb_service_idle()&&serial_releases==3);
     assert(changes==before_dispatch+1);
     os_usb_service_dispatch();assert(changes==before_dispatch+1);
+    /* A camera disconnect retires only the camera leases; the serial array is larger, so its bound must not index them. */
+    os_usb_service_disconnected(SS_DEVICE_USB_CAMERA|SS_DEVICE_USB_SERIAL);
     assert(ss_usb_serial_write_result(10,&actual)==-1&&actual==0);return 0;
 }
