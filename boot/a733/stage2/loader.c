@@ -323,7 +323,11 @@ static int header_read(uint64_t sector,struct slot_header *header)
     return 1;
 }
 /* Completion of the final read already returned IDMAC ownership. Stop only
- * an idle controller; do not reset a transfer whose completion is uncertain. */
+ * an idle controller; do not reset a transfer whose completion is uncertain.
+ * IDMAC is off when DMAC's enable (7) and reset (0) bits read clear, as the
+ * core and the OS close test it. The A733 manual (11.3.8.25) defines only
+ * bits 31 (write-only), 7, 1 and 0 of DMAC; bits 30:8 are reserved and need
+ * not read 0. */
 static int card_stop(void)
 {
     uint32_t v;
@@ -333,7 +337,7 @@ static int card_stop(void)
         !a733_stage2_card_present() || !now_us(0,&now)) return 0;
     deadline=now+1000u;
     if (!read32(0,SUNXI_SMHC_GCTRL,&v) || (v&0x27u) ||
-        !read32(0,SUNXI_SMHC_DMAC,&v) || v ||
+        !read32(0,SUNXI_SMHC_DMAC,&v) || (v&(SUNXI_SMHC_DMAC_RESET|SUNXI_SMHC_DMAC_ON)) ||
         !read32(0,SUNXI_SMHC_IDST,&v) || (v&SUNXI_SMHC_IDST_ERRORS) || SUNXI_SMHC_IDST_STATE(v) ||
         !read32(0,SUNXI_SMHC_STATUS,&v) || (v&SUNXI_SMHC_STATUS_BUSY) ||
         !read32(0,SUNXI_SMHC_CMD,&v) || (v&SUNXI_SMHC_CMD_START) ||

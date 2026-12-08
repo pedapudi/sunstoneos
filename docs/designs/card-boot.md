@@ -656,9 +656,27 @@ so stage 2 no longer reads slot A's 2026-11-14 image. The board returned in
 FAULT `0x0c040b04`: stage 2 loaded slot B and passed its reset-policy and
 entry-state checks, then `card_stop()` refused, so `finish()` parked (card
 controller not stopped) and the park reset the system through
-`WDT_SRST_REG`. The park reset is the path that closed the second strand
-branch; the gate's `0xb1` arming did not fire. The stop at step `0x0e` was not
-reached; the next step is to find which `card_stop()` condition failed.
+`WDT_SRST_REG`. That reset came 8.94 s after the reset request, before the
+gate's 16 s `0xb1` interval could end, so this run says nothing about whether
+that arming expires (F5). The stop at step `0x0e` was not reached.
+
+**Cause of the refusal.** `card_stop()` and `a733_stage2_card_gate()` required
+the whole IDMAC control register `DMAC` to read 0. The A733 manual (11.3.8.25,
+SMHC0-2) defines only bit 31 (`DES_LOAD_CTRL`, write-only), bit 7
+(`IDMAC_ENB`), bit 1 (`FIX_BUST_CTRL`) and bit 0 (`IDMAC_RST`); bits 30:8 are
+reserved, so nothing promises they read 0. Every other reader tests the
+defined bits: the SD core's completion waits for the reset bit (0) to clear,
+SD admission refuses the enable bit (7), and the OS close tests both. No
+earlier board run had required the whole register to read 0 after a DMA read.
+A likely source of the nonzero reserved bits is the DesignWare host, whose
+`FTRGL` and IDMAC layouts this controller shares: its bits 10:8 read back the
+burst size that every read writes to `FTRGL` (`0x200`). The board's value is
+not recorded. Nothing in the refusal depends on the slot, its generation, the
+ONCE flag or the RTC words. Both stop checks now require only bits 0 and 7
+clear. `checks/standalone-boot-loader.py` models reserved bits 10:8 reading
+`0x200`. Without the fix its boot-once case ends with the board's words, LAST
+`0x0c030a01` and FAULT `0x0c040b04`; with it, the case reaches the image
+entry.
 
 **What tells us to stop.**
 

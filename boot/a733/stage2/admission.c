@@ -217,7 +217,8 @@ int a733_stage2_card_gate(void)
 {
     if (!retained() || rd(SDC0+SUNXI_SMHC_CLKCR) ||
         (rd(SDC0+SUNXI_SMHC_CMD)&SUNXI_SMHC_CMD_START) ||
-        (rd(SDC0+SUNXI_SMHC_STATUS)&SUNXI_SMHC_STATUS_BUSY) || rd(SDC0+SUNXI_SMHC_DMAC) ||
+        (rd(SDC0+SUNXI_SMHC_STATUS)&SUNXI_SMHC_STATUS_BUSY) ||
+        (rd(SDC0+SUNXI_SMHC_DMAC)&(SUNXI_SMHC_DMAC_RESET|SUNXI_SMHC_DMAC_ON)) ||
         !update(CCU_SMHC0_CLK,MODULE_MASK,running_module&~MODULE_GATE)) return 0;
     selected=0;
     return a733_stage2_time_valid();
