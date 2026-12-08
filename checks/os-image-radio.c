@@ -99,11 +99,12 @@ void os_check_run(void)
     reseal();check(!board_radio_profile_runtime(&out,PROFILE,b,digest),37);
     nominal();b->deadline_us=UINT64_MAX/24;PROFILE->version=BOARD_RADIO_PROFILE_LISTENER_VERSION;reseal();
     check(!board_radio_profile_runtime(&out,PROFILE,b,digest),38);
-    /* A supervised session takes the board's bounds: a session that ends BOARD_RADIO_SESSION_US after it starts gets
-     * the board's offsets, where they fit before the session's end, and an unbounded session is refused. */
+    /* A supervised session takes the board's bounds: a session that ends its lifetime (60 s in the board prefix) after it
+     * starts gets the board's offsets, where they fit before the session's end, and an unbounded session is refused. */
     model_lifetime=A733_LIFETIME_SUPERVISED;
-    const int fits=BOARD_RADIO_STARTUP_US<BOARD_RADIO_SESSION_US-BOARD_RADIO_CLIENT_MARGIN_US;
-    nominal();b->session_start_ticks=24*UINT64_C(5000000);b->deadline_us=5000000+BOARD_RADIO_SESSION_US;
+    nominal();b->lifetime_seconds=60;
+    const int fits=BOARD_RADIO_STARTUP_US<BOARD_RADIO_SESSION_US(b)-BOARD_RADIO_CLIENT_MARGIN_US;
+    b->session_start_ticks=24*UINT64_C(5000000);b->deadline_us=5000000+BOARD_RADIO_SESSION_US(b);
     check(board_radio_profile_runtime(&out,PROFILE,b,digest)==fits,40);
     check(!fits||(out.version==BOARD_RADIO_PROFILE_LISTENER_VERSION&&out.bootstrap_deadline_us==5000000+BOARD_RADIO_BOOTSTRAP_US&&
         out.startup_deadline_us==5000000+BOARD_RADIO_STARTUP_US&&
