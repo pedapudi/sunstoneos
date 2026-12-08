@@ -129,7 +129,7 @@
          }
          if(started)(void)a733_typec_poll(&board.typec.provider);
 +#ifdef SUNSTONE_A733_USB_FAILURE_TEST
-+        if(board.typec.provider.state==A733_TYPEC_LOOK)os_usb_failure_checkpoint(2);
++        if(board.typec.provider.state==A733_TYPEC_LOOK&&board.typec.provider.wait_irq)os_usb_failure_checkpoint(2);
 +#endif
          BOARD_PROGRESS(BOARD_SERVICE_TYPEC);
 -        /* Advance an owned I2C transfer without sleeping after each state;
