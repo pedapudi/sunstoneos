@@ -55,7 +55,22 @@ foreach(prop INCLUDE_DIRECTORIES COMPILE_OPTIONS LINK_OPTIONS LINK_DEPENDS COMPI
  endif()
 endforeach()
 set_target_properties(radio-network-dhcp-dns-model PROPERTIES SUFFIX ".elf")
+set(mutant_units ${{units}})
+list(REMOVE_ITEM mutant_units "{ROOT}/drivers/net/sunstone_net.c")
+list(APPEND mutant_units "{project}/sunstone_net_no_retry.c")
+add_executable(radio-network-dhcp-dns-no-retry ${{mutant_units}} "{ROOT}/checks/radio-network-dhcp-dns.c")
+foreach(prop INCLUDE_DIRECTORIES COMPILE_OPTIONS LINK_OPTIONS LINK_DEPENDS COMPILE_DEFINITIONS)
+ get_target_property(value radio-network-model ${{prop}})
+ if(value)
+  set_property(TARGET radio-network-dhcp-dns-no-retry PROPERTY ${{prop}} "${{value}}")
+ endif()
+endforeach()
+set_target_properties(radio-network-dhcp-dns-no-retry PROPERTIES SUFFIX ".elf")
 ''')
+    # The defect: an unanswered DNS query is never sent again within its request.
+    production=(ROOT/'drivers/net/sunstone_net.c').read_text();retry='if(!address&&q->attempt_full&&'
+    assert production.count(retry)==1
+    write_changed(project/'sunstone_net_no_retry.c',production.replace(retry,'if(0&&!address&&q->attempt_full&&'))
     toolchain=out/'toolchain.cmake';write_changed(toolchain,f'''set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR aarch64)
 set(CMAKE_C_COMPILER "{a.clang}")
@@ -71,7 +86,7 @@ set(CMAKE_EXE_LINKER_FLAGS_INIT "--ld-path={a.linker}")
 include("{ROOT}/cmake/aarch64-clang.cmake")
 ''')
     if not record.get('built'):
-        commands=[['cmake','-S',str(project),'-B',str(out/'build'),'-DCMAKE_TOOLCHAIN_FILE='+str(toolchain),'-DFREERTOS_DIR='+str(a.kernel),'-DSUNSTONE_TCP_DIR='+str(a.tcp),'-DSUNSTONE_RSN_DIR='+str(a.rsn),'-DSUNSTONE_NETWORK_C_HEADERS='+str(a.headers),'-DCMAKE_EXPORT_COMPILE_COMMANDS=ON'],['cmake','--build',str(out/'build'),'--target','radio-network-dhcp-dns-model','-j4']]
+        commands=[['cmake','-S',str(project),'-B',str(out/'build'),'-DCMAKE_TOOLCHAIN_FILE='+str(toolchain),'-DFREERTOS_DIR='+str(a.kernel),'-DSUNSTONE_TCP_DIR='+str(a.tcp),'-DSUNSTONE_RSN_DIR='+str(a.rsn),'-DSUNSTONE_NETWORK_C_HEADERS='+str(a.headers),'-DCMAKE_EXPORT_COMPILE_COMMANDS=ON'],['cmake','--build',str(out/'build'),'--target','radio-network-dhcp-dns-model','radio-network-dhcp-dns-no-retry','-j4']]
         for cmd in commands:
             if cmd[1]=='-S' and any(old['command']==cmd and old['exit_code']==0 for old in record['commands']):continue
             r=subprocess.run(cmd,capture_output=True,text=True);record['commands'].append({'command':cmd,'exit_code':r.returncode,'stdout':r.stdout,'stderr':r.stderr});save()
@@ -91,5 +106,16 @@ include("{ROOT}/cmake/aarch64-clang.cmake")
         cmd=[str(a.qemu),'-M','virt,gic-version=3,secure=off,virtualization=off',*harness.QEMU_DETERMINISTIC,'-cpu','cortex-a53','-m','128M','-nographic','-nic','none','-monitor','none','-semihosting-config','enable=on,target=native,arg='+case,'-kernel',str(out/'build/radio-network-dhcp-dns-model.elf')]
         r=harness.run_qemu(cmd,harness.qemu_kill_seconds('radio-network-dhcp-dns'));record['cases'][case]={'command':cmd,'exit_code':r.returncode,'stdout':r.stdout,'stderr':r.stderr};save()
         if r.returncode:raise RuntimeError(r.stdout+r.stderr)
-    record['result']='PASS new actual-stack DHCP/DNS/SNTP cases only; no physical RF, credentials, entropy, or networking qualification';save();print(record['result'])
+    # Without the retry the first lookup with a fixed address, its query lost to the ARP request, ends unanswered: the
+    # static case fails at that resolve's result.
+    source=(ROOT/'checks/radio-network-dhcp-dns.c').read_text().splitlines()
+    start=next(i for i,text in enumerate(source) if 'value=resolve("answer.test",7000);' in text)
+    line=next(i+1 for i,text in enumerate(source) if i>start and 'assert(value.result==SUNSTONE_NET_OK&&' in text)
+    if record.get('mutant',{}).get('rejected') is not True:
+        cmd=[str(a.qemu),'-M','virt,gic-version=3,secure=off,virtualization=off',*harness.QEMU_DETERMINISTIC,'-cpu','cortex-a53','-m','128M','-nographic','-nic','none','-monitor','none','-semihosting-config','enable=on,target=native,arg=static','-kernel',str(out/'build/radio-network-dhcp-dns-no-retry.elf')]
+        r=harness.run_qemu(cmd,harness.qemu_kill_seconds('radio-network-dhcp-dns'))
+        rejected=r.returncode!=0 and ('radio-network-dhcp-dns.c:0x%016x'%line) in r.stdout+r.stderr
+        record['mutant']={'command':cmd,'exit_code':r.returncode,'stdout':r.stdout,'stderr':r.stderr,'rejected':rejected};save()
+        assert rejected,'a DNS lookup whose only query was lost, with no retry, was accepted'
+    record['result']='PASS new actual-stack DHCP/DNS/SNTP cases only, and a lookup without a retry after its lost query is rejected; no physical RF, credentials, entropy, or networking qualification';save();print(record['result'])
 if __name__=='__main__':main()

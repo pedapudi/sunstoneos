@@ -569,6 +569,10 @@ static void address_record(struct board_radio *r,uint32_t flags)
         unsigned empty=atomic_load_explicit(&n->ip_empty_wakes,memory_order_relaxed);
         a.ip_empty_wakes=(uint16_t)(empty<65535u?empty:65535u);
         a.ip_cores=(uint8_t)atomic_load_explicit(&n->ip_cores,memory_order_relaxed);
+        unsigned lookups=atomic_load_explicit(&r->session.sockets.dns_lookups,memory_order_relaxed),
+            retries=atomic_load_explicit(&r->session.sockets.dns_retries,memory_order_relaxed);
+        a.dns_lookups=(uint8_t)(lookups<255u?lookups:255u);a.dns_retries=(uint8_t)(retries<255u?retries:255u);
+        a.tx_dropped=(uint8_t)(n->tx_dropped<255u?n->tx_dropped:255u);
     }
     a.flags|=flags;
     unsigned result=atomic_load_explicit(&r->address_result,memory_order_acquire);

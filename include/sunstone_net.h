@@ -71,6 +71,9 @@ struct sunstone_net_dns {
     uint32_t address;
     atomic_uint state,callback_ready;
     atomic_uint_fast64_t cancel_requested;
+    /* IP task only after START: attempts issued, and whether the latest one had the full attempt interval (an attempt
+     * shortened to the request's deadline is the last). */
+    uint8_t attempts,attempt_full;
 };
 struct sunstone_net_pending {struct sunstone_net_message message;unsigned slot;uint8_t active,started,deadline_seen;};
 /* A native provider binds its already-admitted transport interrupt to owner.
@@ -108,6 +111,9 @@ struct sunstone_net {
     atomic_uint activation,failed,client_gate,offline;
     atomic_uint ip_waiters; /* Client bits armed before a possibly full IP queue. */
     atomic_uint client_gate_waiters; /* Client bits; bit CLIENTS names the owned worker. */
+    /* IP task writes, the owner reads for its record: DNS attempts issued to the stack, and those issued again after
+     * an attempt went unanswered. */
+    atomic_uint dns_lookups,dns_retries;
     uint8_t initialized,owned_poll,event_bound;
 };
 /* Trusted initialization before scheduling. Configuration and task identities

@@ -122,9 +122,28 @@ BaseType_t sunstone_net_dns_bind(Socket_t socket,uint16_t port)
 }
 void sunstone_net_dns_close(Socket_t socket)
 {configASSERT(xIsCallingFromIPTask());if(socket&&socket!=FREERTOS_INVALID_SOCKET)(void)vSocketClose(socket);}
+/* A lookup is sent as up to ipconfigDNS_REQUEST_ATTEMPTS queries, each waiting DNS_ATTEMPT_MS for its answer, all
+ * within the request's deadline. This is the pinned client's blocking path (prvGetHostByNameOp_WithRetry in
+ * FreeRTOS_DNS.c, lines 1394-1420): ipconfigDNS_REQUEST_ATTEMPTS attempts (default 5, FreeRTOSIPConfigDefaults.h
+ * line 2569), each waiting ipconfigDNS_RECEIVE_BLOCK_TIME_TICKS (default 5000 ms, line 2600). This profile sets that
+ * wait to zero to select the callback path, which sends one query only, so the interval is named here. A query is
+ * lost in transit for many reasons; the first one after a lease is always lost, because the stack sends an ARP
+ * request for the next hop in its place (vProcessGeneratedUDPPacket_IPv4 in FreeRTOS_UDP_IPv4.c). */
+#define DNS_ATTEMPT_MS 5000u
 static void dns_result(const char *name,void *context,struct freertos_addrinfo *address)
 {
     (void)name;struct sunstone_net_dns *q=context;configASSERT(xIsCallingFromIPTask());
+    /* The pinned parser ignores a reply without answers, so no address means this attempt timed out (in the stack's
+     * DNS timer, vDNSCheckCallBack). The stack has already removed the attempt; the next one is issued from the IP
+     * task's next step, which this wake brings forward. */
+    if(!address&&q->attempt_full&&q->attempts<ipconfigDNS_REQUEST_ATTEMPTS&&service){
+        unsigned expected=SUNSTONE_DNS_WAIT;
+        if(atomic_compare_exchange_strong(&q->state,&expected,SUNSTONE_DNS_START)){
+            atomic_fetch_add_explicit(&service->dns_retries,1,memory_order_relaxed);
+            IPStackEvent_t wake={eNoEvent,NULL};(void)xSendEventStructToIPTask(&wake,0);
+        }
+        return;
+    }
     if(atomic_load(&q->state)==SUNSTONE_DNS_WAIT){
         q->address=address&&address->ai_family==FREERTOS_AF_INET&&address->ai_addr?
             address->ai_addr->sin_address.ulIP_IPv4:0;
@@ -164,7 +183,9 @@ void sunstone_net_ip_step(void)
          * owner independently enforces its earlier absolute tick deadline. */
         uint64_t remaining=q->deadline_us-now;
         uint64_t milliseconds=remaining/1000+(remaining%1000!=0);
-        if(!milliseconds)milliseconds=1;if(milliseconds>portMAX_DELAY/2)milliseconds=portMAX_DELAY/2;
+        if(!milliseconds)milliseconds=1;
+        q->attempt_full=milliseconds>DNS_ATTEMPT_MS;if(q->attempt_full)milliseconds=DNS_ATTEMPT_MS;++q->attempts;
+        atomic_fetch_add_explicit(&s->dns_lookups,1,memory_order_relaxed);
         atomic_store(&q->callback_ready,0);atomic_store(&q->state,SUNSTONE_DNS_WAIT);
         uint32_t value=FreeRTOS_gethostbyname_a(q->name,dns_result,q,(TickType_t)milliseconds);
         if(value){FreeRTOS_gethostbyname_cancel(q);q->address=value;atomic_store(&q->state,SUNSTONE_DNS_DONE);}
@@ -340,7 +361,7 @@ static void operation(struct sunstone_net *s,struct sunstone_net_pending *p)
             if(state!=SUNSTONE_DNS_IDLE){reply(s,p,SUNSTONE_NET_BUSY,0,NULL,0,NULL);return;}
             memcpy(q->name,r->payload,r->bytes);q->name[r->bytes]=0;q->ticket=p->message.ticket;
             q->submitted=p->message.submitted;q->timeout=r->timeout;q->deadline_us=p->message.deadline_us;q->address=0;
-            atomic_store(&q->state,SUNSTONE_DNS_START);p->started=1;
+            q->attempts=0;atomic_store(&q->state,SUNSTONE_DNS_START);p->started=1;
         }else if(state==SUNSTONE_DNS_DONE){
             unsigned expected=SUNSTONE_DNS_DONE;
             if(!atomic_compare_exchange_strong(&q->state,&expected,SUNSTONE_DNS_IDLE))return;

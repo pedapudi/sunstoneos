@@ -28,14 +28,17 @@
  * ip_wakes: the IP task's wakes since the network's activation, each a return from its event-queue wait; ip_empty_wakes, those that
  * carried no event (eNoEvent): the wait's timeout for the stack's timers, or one of the driver's two bare wake-ups (the
  * stack's start and the offline marker). ip_empty_wakes saturates at 65535. ip_cores and owner_cores: bit n set
- * when the IP task woke on, or the radio owner polled the network on, core n. */
+ * when the IP task woke on, or the radio owner polled the network on, core n.
+ * dns_lookups: DNS attempts the resolver issued to the stack; dns_retries: attempts issued again after one went
+ * unanswered; tx_dropped: frames the network discarded before the transport (queue bound, or no address for a
+ * non-DHCP frame). Each saturates at 255; images before these fields wrote zero. */
 struct aic8800_address_record {
     uint32_t flags;
     uint16_t discovers, offers, requests, acks, naks, queries, responses, ignored;
     uint32_t ms_discover, ms_offer, ms_request, ms_ack, ms_query, ms_response;
     uint32_t lease_seconds;
     uint16_t answers;
-    uint8_t rcode, dns_servers, result, pad[3];
+    uint8_t rcode, dns_servers, result, dns_lookups, dns_retries, tx_dropped;
     uint32_t ip_wakes;
     uint16_t ip_empty_wakes;
     uint8_t ip_cores, owner_cores;

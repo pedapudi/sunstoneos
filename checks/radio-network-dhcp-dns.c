@@ -12,7 +12,7 @@
 static unsigned offers,acks,queries,renewals,silent_dhcp,static_mode,drop_ack,omit_lease_mode,omit_lease;
 /* nak_mode: the server answers every request with a NAK. foreign_offers: offers sent for another transaction (the first
  * discover's identifier with one bit changed), which neither the stack nor the address trace may take. */
-static unsigned nak_mode,naks_sent,foreign_offers;
+static unsigned nak_mode,naks_sent,foreign_offers,drop_answers;
 static const uint8_t answer_ip[4]={10,0,0,7};
 static void reply_udp(const uint8_t *request,unsigned bytes,const uint8_t *payload,unsigned length,int dhcp)
 {
@@ -88,6 +88,7 @@ static void service_peer(const uint8_t *p,unsigned n)
         while(at<length&&body[at]){unsigned count=body[at++];assert(count<=63&&count<=length-at&&used+count+1<sizeof(name));if(used)name[used++]='.';memcpy(name+used,body+at,count);used+=count;at+=count;}
         name[used]=0;assert(at+5==length&&be16(body+at+1)==1&&be16(body+at+3)==1);
         if(strlen(name)==11&&!memcmp(name,"silent.test",11))return;
+        if(drop_answers){--drop_answers;return;}
         uint8_t out[512]={0};assert(length+16<=sizeof(out));memcpy(out,body,length);store16(out+2,0x8180);store16(out+6,1);
         at=length;out[at++]=0xc0;out[at++]=12;store16(out+at,1);at+=2;store16(out+at,1);at+=2;store32(out+at,60);at+=4;store16(out+at,4);at+=2;memcpy(out+at,answer_ip,4);at+=4;
         if(strlen(name)==10&&!memcmp(name,"wrong.test",10))out[0]^=1;
@@ -200,17 +201,29 @@ static void address_application(void *unused)
             !trace->naks&&(trace->flags&want)==want&&!(trace->flags&AIC8800_ADDRESS_HOSTNAME_SENT)&&trace->lease_seconds==120&&
             trace->dns_servers==1&&trace->ms_discover<=trace->ms_offer&&trace->ms_offer<=trace->ms_request&&trace->ms_request<=trace->ms_ack);
     }
-    /* Prime the real ARP path before DNS's intentionally single nonblocking send. */
-    uint64_t udp=open_socket(0,7400);struct sunstone_net_request prime={.operation=SUNSTONE_NET_SEND,.handle=udp,.timeout=500,.bytes=5,.port=9000};
-    memcpy(prime.address,peer_ip,4);memcpy(prime.payload,"prime",5);assert(call(&prime).result==SUNSTONE_NET_OK);
     uint32_t arp_ip;memcpy(&arp_ip,peer_ip,4);MACAddress_t arp_mac;NetworkEndPoint_t *arp_endpoint=NULL;
-    unsigned arp_wait;
-    for(arp_wait=0;arp_wait<500;++arp_wait){
-        if(eARPGetCacheEntry(&arp_ip,&arp_mac,&arp_endpoint)==eResolutionCacheHit)break;
-        vTaskDelay(1);
+    if(!static_mode){
+        /* This model caps a lease at 2 s, shorter than one DNS attempt interval (5 s), so the DHCP case sends to the
+         * server first to fill its ARP entry and resolves in one attempt; the fixed-address case below covers the retry. */
+        uint64_t udp=open_socket(0,7400);struct sunstone_net_request prime={.operation=SUNSTONE_NET_SEND,.handle=udp,.timeout=500,.bytes=5,.port=9000};
+        memcpy(prime.address,peer_ip,4);memcpy(prime.payload,"prime",5);assert(call(&prime).result==SUNSTONE_NET_OK);
+        unsigned arp_wait;
+        for(arp_wait=0;arp_wait<500&&eARPGetCacheEntry(&arp_ip,&arp_mac,&arp_endpoint)!=eResolutionCacheHit;++arp_wait)vTaskDelay(1);
+        assert(arp_wait<500);close_socket(udp);
+        value=resolve("answer.test",500);assert(value.result==SUNSTONE_NET_OK&&!memcmp(value.address,answer_ip,4)&&queries==1);
+        assert(atomic_load(&net.dns_lookups)==1&&!atomic_load(&net.dns_retries));
+    }else{
+    /* The first lookup with a fixed address meets an empty ARP cache, as the first lookup after a lease does on the
+     * board: the stack sends an ARP request for the DNS server in place of the first query. The service issues the
+     * lookup again after one attempt interval (5 s), and that query is answered. */
+    assert(eARPGetCacheEntry(&arp_ip,&arp_mac,&arp_endpoint)==eResolutionCacheMiss);
+    value=resolve("answer.test",7000);
+    platform_puts("DNS lookups/retries ");platform_hex(atomic_load(&net.dns_lookups));platform_hex(atomic_load(&net.dns_retries));platform_puts("\n");
+    assert(value.result==SUNSTONE_NET_OK&&!memcmp(value.address,answer_ip,4)&&queries==1);
+    assert(atomic_load(&net.dns_lookups)==2&&atomic_load(&net.dns_retries)==1);
     }
-    assert(arp_wait<500&&arp_endpoint==&net.network.endpoint&&!memcmp(arp_mac.ucBytes,peer_mac,6));close_socket(udp);
-    value=resolve("answer.test",500);assert(value.result==SUNSTONE_NET_OK&&!memcmp(value.address,answer_ip,4)&&queries);
+    arp_endpoint=NULL;assert(eARPGetCacheEntry(&arp_ip,&arp_mac,&arp_endpoint)==eResolutionCacheHit&&
+        arp_endpoint==&net.network.endpoint&&!memcmp(arp_mac.ucBytes,peer_mac,6));
     /* The first query and its response: one of each, the identifier matched, no error and one answer. */
     {const struct aic8800_address_record *t=&net.network.address_trace.record;
      assert(t->queries==queries&&t->responses==1&&(t->flags&AIC8800_ADDRESS_DNS_MATCH)&&!t->rcode&&t->answers==1&&
@@ -224,6 +237,14 @@ static void address_application(void *unused)
      platform_puts("IP task wakes/empty/cores, owner cores ");platform_hex(wakes);platform_hex(empty);
      platform_hex(atomic_load(&net.network.ip_cores));platform_hex(t->owner_cores);platform_puts("\n");
      assert(wakes>=t->discovers+t->offers+t->acks&&empty<wakes&&atomic_load(&net.network.ip_cores)==1u&&t->owner_cores==1u);}
+    if(static_mode){
+    /* With the server's ARP entry held, the server's first answer is lost: the attempt times out and the second
+     * query is answered within the same request. */
+    drop_answers=1;value=resolve("answer.test",7000);
+    platform_puts("DNS lookups/retries after a lost answer ");platform_hex(atomic_load(&net.dns_lookups));platform_hex(atomic_load(&net.dns_retries));platform_puts("\n");
+    assert(value.result==SUNSTONE_NET_OK&&!memcmp(value.address,answer_ip,4)&&queries==3&&!drop_answers);
+    assert(atomic_load(&net.dns_lookups)==4&&atomic_load(&net.dns_retries)==2);
+    }
     value=resolve("wrong.test",40);assert(value.result==SUNSTONE_NET_TIMEOUT||value.result==SUNSTONE_NET_IO);
     for(unsigned i=0;i<1000&&atomic_load(&net.dns[0].state)!=SUNSTONE_DNS_CANCELED&&atomic_load(&net.dns[0].state)!=SUNSTONE_DNS_IDLE;++i)vTaskDelay(1);
     assert(atomic_load(&net.dns[0].state)==SUNSTONE_DNS_CANCELED||atomic_load(&net.dns[0].state)==SUNSTONE_DNS_IDLE);

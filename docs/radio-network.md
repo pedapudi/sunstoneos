@@ -262,6 +262,21 @@ The temporary DNS socket closes synchronously, allowing the pinned stack's
 asynchronous response parser to receive replies without a lingering socket
 intercepting them.
 
+A query can be lost in transit, so the service retries a lookup the way the
+pinned client's blocking path does (`prvGetHostByNameOp_WithRetry` in
+`FreeRTOS_DNS.c`). It sends up to `ipconfigDNS_REQUEST_ATTEMPTS` queries (the
+stack's default is 5). Each waits 5 s, the stack's default
+`ipconfigDNS_RECEIVE_BLOCK_TIME_TICKS`, for its answer, and all of them fall
+within the request's deadline. The callback path the service uses sends one
+query only. The stack's DNS timer ends an unanswered attempt, and the IP task
+then issues the next one. An attempt shortened to the deadline is the last.
+The first lookup after a lease always loses its first query. The ARP cache
+does not yet hold the next hop, so the stack sends an ARP request in the
+query's place (`vProcessGeneratedUDPPacket_IPv4` in `FreeRTOS_UDP_IPv4.c`).
+That lookup is answered about one attempt interval after the lease. The
+address-stage record counts attempts issued and retried (`dns_lookups`,
+`dns_retries` in `include/aic8800_address_trace.h`).
+
 Each client has one retained DNS slot. Completion is published only after the
 IP task finishes the previous callback dispatch. `sunstone_net_cancel` admits
 only the current client's outstanding ticket. Timeout, cancellation and address
@@ -380,11 +395,10 @@ callback. `sunstone_sntp_poll` advances one step and returns 0 while pending,
 
 One exchange performs these requests:
 
-1. RESOLVE the host name, when no address is configured. The pinned DNS client
-   sends a single query, so an ARP miss for the DNS server leaves the lookup
-   unanswered until its timeout. A timed-out lookup, or one refused as BUSY
-   while the IP task still holds the earlier lookup, is repeated until the
-   deadline.
+1. RESOLVE the host name, when no address is configured. The network service
+   retries an unanswered query within one request (see the DNS ownership
+   section). A request that still times out, or one refused as BUSY while
+   the IP task still holds the earlier lookup, is repeated until the deadline.
 2. OPEN_UDP with an automatically chosen local port.
 3. SEND one 48-byte version 4 client request to port 123. Its transmit
    timestamp is an 8-byte random nonce, which the server returns as the

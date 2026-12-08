@@ -216,8 +216,8 @@ def decode_address(raw):
     """The address section (include/aic8800_address_trace.h): DHCP and DNS counts, codes and times, and where the IP task
     and the radio owner ran. It holds no address, MAC or name."""
     (flags, discovers, offers, requests, acks, naks, queries, responses, ignored, ms_discover, ms_offer, ms_request,
-     ms_ack, ms_query, ms_response, lease, answers, rcode, servers, reply, ip_wakes, ip_empty, ip_cores,
-     owner_cores) = struct.unpack('<I8H7IH3B3xIHBB', raw)
+     ms_ack, ms_query, ms_response, lease, answers, rcode, servers, reply, lookups, retries, tx_dropped, ip_wakes,
+     ip_empty, ip_cores, owner_cores) = struct.unpack('<I8H7IH6BIHBB', raw)
     def cores(mask): return [core for core in range(8) if mask >> core & 1]
     def at(count, ms): return ms if count else None
     return {
@@ -234,7 +234,10 @@ def decode_address(raw):
                 'time_ms': ms_response - ms_query if queries and responses and ms_response >= ms_query else None,
                 'id_matched': bool(flags & 256),
                 'rcode': (DNS_RCODES[rcode] if rcode < len(DNS_RCODES) else rcode) if responses else None,
-                'answers': answers if responses else None},
+                'answers': answers if responses else None,
+                # Zero in images before these counters.
+                'lookups': lookups, 'retries': retries},
+        'tx_dropped': tx_dropped,
         'resolve': {'reply': (NET_RESULTS[reply - 1] if reply - 1 < len(NET_RESULTS) else reply - 1) if reply else None,
                     'address_returned': bool(flags & 512)},
         'ignored_frames': ignored, 'dhcp_stopped': bool(flags & 1024), 'deadline_passed': bool(flags & 2048),

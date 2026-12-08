@@ -148,8 +148,9 @@ def main():
     addressed = bytearray(alone)
     struct.pack_into('<I', addressed, 12, len(RECORD) + len(entry) + 16 + 48 + 16 + 28 + 64)
     struct.pack_into('<I', addressed, 36, head_flags | 1024 | 512 | 2048 | 8192 | 16384)
-    section = struct.pack('<I8H7IH3B3xIHBB', 1 | 2 | 4 | 8 | 16 | 32 | 128 | 256 | 512 | 1024, 1, 1, 1, 1, 0, 1, 1, 0,
-                          250, 262, 263, 271, 300, 318, 86400, 1, 0, 2, 1, 41, 9, 1, 1)
+    # One unanswered attempt issued again: two lookups, one retry, no frame discarded.
+    section = struct.pack('<I8H7IH6BIHBB', 1 | 2 | 4 | 8 | 16 | 32 | 128 | 256 | 512 | 1024, 1, 1, 1, 1, 0, 1, 1, 0,
+                          250, 262, 263, 271, 300, 318, 86400, 1, 0, 2, 1, 2, 1, 0, 41, 9, 1, 1)
     counts = struct.pack('<4I', 3, 12, 2, 4)
     decoded = radio_result.decode(bytes(addressed) + entry + counts + tail + rsn + slow + section)
     a = decoded['address']
@@ -160,14 +161,15 @@ def main():
                          'offer_ack_address_match': True, 'offer_ack_server_match': True, 'hostname_sent': False,
                          'dns_servers': 2, 'lease_published': True}, a['dhcp']
     assert a['dns'] == {'queries': 1, 'responses': 1, 'query_ms': 300, 'response_ms': 318, 'time_ms': 18, 'id_matched': True,
-                        'rcode': 'no-error', 'answers': 1}, a['dns']
+                        'rcode': 'no-error', 'answers': 1, 'lookups': 2, 'retries': 1}, a['dns']
+    assert a['tx_dropped'] == 0, a
     assert a['resolve'] == {'reply': 'ok', 'address_returned': True} and a['dhcp_stopped'] and not a['deadline_passed'], a
     # Placement: the IP task's wakes and the cores it and the radio owner ran on, one list entry per mask bit.
     assert a['ip_task'] == {'wakes': 41, 'empty_wakes': 9, 'cores': [0]} and a['owner_cores'] == [0], a
     placed = radio_result.decode(bytes(addressed) + entry + counts + tail + rsn + slow + section[:-2] + bytes([0x24, 0x81]))
     assert placed['address']['ip_task']['cores'] == [2, 5] and placed['address']['owner_cores'] == [0, 7], placed['address']
     # A refused request: one NAK, no ACK fields, no DNS exchange, the resolve's reply address-lost.
-    nak = struct.pack('<I8H7IH3B3xIHBB', 0, 2, 1, 1, 0, 1, 0, 0, 0, 250, 262, 263, 270, 0, 0, 0, 0, 0, 0, 7, 30, 12, 1, 1)
+    nak = struct.pack('<I8H7IH6BIHBB', 0, 2, 1, 1, 0, 1, 0, 0, 0, 250, 262, 263, 270, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 30, 12, 1, 1)
     a = radio_result.decode(bytes(addressed) + entry + counts + tail + rsn + slow + nak)['address']
     assert a['dhcp']['ack'] == {'received': 0, 'naks': 1, 'first_ms': 270} and a['dhcp']['lease_seconds'] is None and \
         a['dns']['rcode'] is None and a['dns']['time_ms'] is None and a['resolve']['reply'] == 'address-lost', a
