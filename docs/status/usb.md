@@ -27,12 +27,12 @@ peripherals remain unqualified.
 | USB0 takeover from the ROM device session (port 3-3) | qualified on the board | exchange of 40 bytes sent, 1 packet received | [design](../designs/usb-session-takeover.md), `usb-session-takeover-r9-v3` |
 | Type-C source-disabled control, one-second VBUS pulse, ten-second VBUS hold (port 3-1, TYPEC24 empty) | qualified on the board | VBUS rise at most 6.8 ms, fall at most 2.0 ms | [usb.jsonl](../evidence/usb.jsonl) |
 | Host classes: HID, BOT sector reads, serial bridges, UVC, UAC1 microphone | host-tested | 640 by 480 YUYV at 30 frames/s needs 18.432 MB/s | [design](../designs/usb-host-classes.md) |
-| Registered host and Type-C retirement | host-tested | one shared three-second return deadline | [owner audit](../designs/failure-return-audit.md) |
+| Registered host and Type-C retirement | empty port qualified on the board (port 3-1); started controller host-tested | one shared three-second return deadline | [owner audit](../designs/failure-return-audit.md), [usb.jsonl](../evidence/usb.jsonl) |
 | Loaded-port operation, attached peripherals, higher modes | open | none | open work 1 to 6 |
 
 ## Open work
 
-1. Qualify the registered return path on the board. The `usb-host` board profile in `tools/session-facts.json` pins the launch admission facts with their sources; `tools/session.py build --device-profile usb-host` (keyboard) or `usb-camera` (webcam) selects it, and both the image's EL3 admission and the runner admit the sessions. The FUSB302 Device ID and the DWC_usb31 release are read from the hardware, not pinned: the provider admits 0x80 to 0x82 and the platform the releases it programs. In the returning lifetime the host task waits in ATTACH for the Type-C provider's notification instead of polling every 50 µs, and USB0 does not run (it has only a resident session). The first empty-port run, entry `1796753009175084696-d01ff2ce`, admitted and launched, but the host task stopped before the one-second wake count closed; its failure value now names the exit, the platform phase and the Type-C state. Started-controller retirement needs an attached device: `apps/usb-webcam` checksums one UVC frame and returns. Gen1 needs at least 900 mA plus image-bound COMB0 and topology authority.
+1. Qualify the registered return path with a device attached. The `usb-host` board profile in `tools/session-facts.json` pins the launch admission facts with their sources; `tools/session.py build --device-profile usb-host` (keyboard) or `usb-camera` (webcam) selects it. The FUSB302 Device ID and the DWC_usb31 release are read from the hardware, not pinned. On 3-1 with TYPEC24 empty, entry `1796755470812831084-aaa770a3` admitted the session, started the USB2 host, Type-C and GPIO power owners, read Device ID 0x81, reached ATTACH and returned through the registered USB return with VBUS off. In one second with the provider waiting on its toggle interrupt the three owners woke 1, 0 and 0 times; before, the Type-C and power owners woke at the 1 ms tick and the host every 50 µs. USB0 does not run in a returning session. The empty-port run stops before xHCI starts; started-controller retirement needs an attached device: `apps/usb-webcam` checksums one UVC frame and returns, and its session is admitted. Gen1 needs at least 900 mA plus image-bound COMB0 and topology authority.
 2. Qualify physical devices, DMA visibility, interrupt delivery, source current and cutoff, sustained traffic, capture contents and continuity, serial flow control and overruns, repeated attachment and recovery. An overloaded output may stay above the controller threshold, so VBUS loss does not always reveal an overload.
 3. Qualify physical cold start, fabric and security ownership, and wider USB1, USB2 and DWC3 operation.
 4. Close the real-time gaps in the [real-time audit](driver-realtime-audit.md): a bounded privileged serial submission interface, more than one outstanding TX per endpoint, a connected IRQ wake path for the JPEG variant, and physical timing and idle current.
@@ -42,7 +42,7 @@ peripherals remain unqualified.
 
 ## Host and Type-C
 
-**Board-qualified scope:** None.
+**Board-qualified scope:** With TYPEC24 empty on port 3-1, the admitted host session starts the USB2 host, Type-C and GPIO power owners, which then sleep on their events, and returns through the registered USB return (open work 1). Attached devices are unqualified.
 
 TYPEC24, the USB-C and DisplayPort connector, requires a USB-C adapter or hub. The native stack supplies Type-C ownership, USB2 and selected Gen1 profiles, bounded hubs, HID, BOT sector reads and recovery, serial bridges, UVC and UAC1 microphone capture. Hot-plug inside an admitted adapter or hub connection is implemented; removing TYPEC24 requires a new source session. The runner accepts finite `usb-class` probes through the watchdog marker, quiescence hook and normal-return receipt. The OS has registered host drain and Type-C stop under the returning lifetime; their physical qualification still depends on the admitted topology and source-power facts. Image hashes and superseded queue entries are in [the image guide](../usb-host-images.md). See [host USB](../usb2-host.md) and [Type-C](../typec.md).
 
@@ -53,7 +53,7 @@ Designs: [USB0 takeover](../designs/usb-session-takeover.md) (`docs/evidence/usb
 Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-usb-20261101.md).
 
 <!-- evidence-table:begin -->
-9 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+10 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -66,4 +66,5 @@ Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evid
 | `1796755019644667074-026c12ea` | 2026-12-08 | 3-1 | `598c901cfaa7` | watchdog-reset | failed | run_total 19.518 s |
 | `1796755150711426928-1c50b190` | 2026-12-08 | 3-1 | `c55c747d9a21` | watchdog-reset | failed | run_total 19.632 s |
 | `1796755368690674221-b472733f` | 2026-12-08 | 3-1 | `e27cb62d664e` | failure-return | inconclusive | run_total 23.073 s, typec_wakes 90, power_wakes 0, host_wakes 0 |
+| `1796755470812831084-aaa770a3` | 2026-12-08 | 3-1 | `31968e447a04` | failure-return | passed | run_total 23.021 s, typec_wakes 1, power_wakes 0, host_wakes 0, return_rom_after_power_on 13.0634 s |
 <!-- evidence-table:end -->
