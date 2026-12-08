@@ -318,8 +318,8 @@ def main():
             failure('checks/scheduler-partitioned-qemu.c', line(fixture,
                 '    configASSERT(admission_waiting == kind);'))),
         'gate-admission-notification': ('adapter',
-            [('    return ssKernelNotifyWaitMasked(ssKernelTaskMask(), index, clear_entry,',
-              '    return ssKernelNotifyWaitMasked(portSET_INTERRUPT_MASK(), index, clear_entry,')],
+            [('    configASSERT(index < configTASK_NOTIFICATION_ARRAY_ENTRIES);\n    UBaseType_t irq = ssKernelTaskMask();',
+              '    configASSERT(index < configTASK_NOTIFICATION_ARRAY_ENTRIES);\n    UBaseType_t irq = portSET_INTERRUPT_MASK();')],
             failure('freertos.c', line(adapter, '    configASSERT(gate != SS_GATE_HELD &&'))),
         'gate-admission-object-suspend': ('adapter',
             [('static __attribute__((noinline)) void ssKernelObjectSuspendOnAt(const void *object, uintptr_t site)\n{\n    UBaseType_t irq = ssKernelTaskMask();',
@@ -461,7 +461,7 @@ def main():
         # A keyed wait's timeout is finished by its expiry (ssKernelExpired), so the woken task takes no second masked section.
         'expiry-skips-finish': ('adapter',
             [('        if (!won && s->notify_keyed) {', '        if (!won && false) {')],
-            ('FAIL precise own-cpu-resume ', 'FAIL precise expiry-finish '), 'scheduler-precise-qemu'),
+            ('FAIL precise own-cpu ', 'FAIL precise own-cpu-resume ', 'FAIL precise expiry-finish '), 'scheduler-precise-qemu'),
         # The expiry decides timeout against a notification under the gate: a won wait is the notification's, not a timeout.
         'expiry-overrides-notify': ('adapter',
             [('        if (!won && s->notify_keyed) {', '        if (s->notify_keyed) {')],
@@ -469,10 +469,11 @@ def main():
         # A precise wait on CPUs 1-7 is ended by its own CPU's timer: CPU0 is not asked to serve it.
         'own-wait-published': ('runtime',
             [('    if(!own)publish(s);', '    publish(s);')],
-            ('FAIL precise own-cpu-cpu0-sgi ', 'FAIL precise own-cpu-cntv '), 'scheduler-precise-qemu'),
+            ('FAIL precise own-cpu ', 'FAIL precise own-cpu-cpu0-sgi ', 'FAIL precise own-cpu-cntv '), 'scheduler-precise-qemu'),
         # The end of an own-CPU wait takes no lock or mask: the slot is the waiting task's alone.
         'own-end-locks': ('runtime',
-            [('        (void)taken;\n', '        (void)taken;taskENTER_CRITICAL();taskEXIT_CRITICAL();\n')],
+            [('        __atomic_store_n(&s->woken_us,until,__ATOMIC_RELAXED);\n',
+              '        taskENTER_CRITICAL();taskEXIT_CRITICAL();__atomic_store_n(&s->woken_us,until,__ATOMIC_RELAXED);\n')],
             'FAIL precise own-cpu-resume ', 'scheduler-precise-qemu'),
     })
     for name in args.case or cases:

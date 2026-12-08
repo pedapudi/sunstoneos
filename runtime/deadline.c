@@ -29,7 +29,7 @@ static atomic_uint_fast64_t published[(SUNSTONE_DEADLINE_SLOTS+63u)/64u];
  * moves with its task (ssKernelDetachMasked). */
 extern bool ss_kernel_own_deadlines(void) __attribute__((weak));
 /* 0: this path does not apply; 1: a notification ended the wait; 2: the kernel timed it out at the key. */
-extern int ss_kernel_notify_take_until(UBaseType_t index,uint64_t until,uint32_t *value) __attribute__((weak));
+extern int ss_kernel_notify_take_until(UBaseType_t index,uint64_t until) __attribute__((weak));
 /* Host fixtures link this file with a backend of their own and no kernel wait. */
 __attribute__((weak)) uint64_t sunstone_deadline_counter(uint64_t until){(void)until;return UINT64_MAX;}
 static void publish_slot(const struct sunstone_deadline_slot *s,bool on)
@@ -168,23 +168,27 @@ int sunstone_deadline_wait_until(uint64_t until)
     }
     atomic_store_explicit(&s->deadline,until,memory_order_release);
     const uint64_t key=sunstone_deadline_counter(until);
-    /* The critical section keeps the task on its CPU while this decides. */
-    const bool own=ss_kernel_own_deadlines&&ss_kernel_notify_take_until&&key!=UINT64_MAX&&ss_kernel_own_deadlines();
+    /* CPU0's path publishes inside the critical section that arms the slot, so it takes the shared kernel lock once.
+     * The critical section keeps the task on its CPU while this decides. */
+    const bool own=ss_kernel_own_deadlines&&key!=UINT64_MAX&&ss_kernel_own_deadlines();
     if(!own)publish(s);
     taskEXIT_CRITICAL();
-    uint32_t taken;
-    const int outcome=own?ss_kernel_notify_take_until(index,key,&taken):0;
-    if(outcome){
-        /* Only this task writes its slot on this path, and the kernel decided timeout against notification under the
-         * notification's own gate, so no timer hint can follow and the end takes no global lock. A device hint given
-         * after the wait returned stays for the next wait, which the public recheck rule admits. An expired wait woke
-         * when the counter reached its key, the first counter value at which now_us reaches until, so it woke at until;
-         * only a notified wait reads the counter. woken_us is stored before the release that disarms the slot, so a
-         * record that reads the slot disarmed also reads its wake time (sunstone_deadline_slot_record). */
-        (void)taken;
-        __atomic_store_n(&s->woken_us,outcome==2?until:sunstone_deadline_now_us(),__ATOMIC_RELAXED);
+    const int outcome=own?ss_kernel_notify_take_until(index,key):0;
+    /* Only this task writes its slot on the kernel's path, and the kernel decided timeout against notification under
+     * the notification's own gate, so no timer hint can follow and the end takes no global lock. A device hint given
+     * after the wait returned stays for the next wait, which the public recheck rule admits. An expired wait woke when
+     * the counter reached its key, the first counter value at which now_us reaches until, so it woke at until; only a
+     * notified wait reads the counter. woken_us is stored before the release that disarms the slot, so a record that
+     * reads the slot disarmed also reads its wake time (sunstone_deadline_slot_record). */
+    if(__builtin_expect(outcome==2,1)){
+        __atomic_store_n(&s->woken_us,until,__ATOMIC_RELAXED);
         atomic_store_explicit(&s->deadline,0,memory_order_release);
-        return outcome==2?SUNSTONE_DEADLINE_EXPIRED:SUNSTONE_DEADLINE_NOTIFIED;
+        return SUNSTONE_DEADLINE_EXPIRED;
+    }
+    if(outcome){
+        __atomic_store_n(&s->woken_us,sunstone_deadline_now_us(),__ATOMIC_RELAXED);
+        atomic_store_explicit(&s->deadline,0,memory_order_release);
+        return SUNSTONE_DEADLINE_NOTIFIED;
     }
     /* The task moved to CPU0 between the decision and the kernel's mask: CPU0's path instead. */
     if(own){taskENTER_CRITICAL();publish(s);taskEXIT_CRITICAL();}

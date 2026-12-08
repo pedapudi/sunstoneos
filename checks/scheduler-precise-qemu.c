@@ -39,7 +39,7 @@
  * Each wait must end, at or after its deadline; a deadline that no CPU serves leaves its actor waiting, and the
  * controller fails after 2000 of its ticks. The lateness of each wait is printed, not judged: on QEMU's single TCG
  * thread a CPU's interrupt waits for that CPU's turn. Prints "PASS precise deadlines:" when every case holds. */
-extern int ss_kernel_notify_take_until(UBaseType_t index, uint64_t until, uint32_t *value);
+extern int ss_kernel_notify_take_until(UBaseType_t index, uint64_t until);
 extern UBaseType_t __real_uxPortSetInterruptMask(void);
 extern void __real_vTaskEnterCritical(void);
 extern void *volatile pxCurrentTCBs[];
@@ -63,7 +63,7 @@ struct actor {
      * it, and the API masks the task took between the expiry and the return (UINT32_MAX when no expiry counted). */
     volatile int outcome;
     volatile unsigned taking, raced, notify_in_expiry;
-    volatile uint32_t value, left, resume_masks;
+    volatile uint32_t left, resume_masks;
 };
 static struct actor actors[ACTORS];
 static StaticTask_t actor_state[ACTORS], control_state;
@@ -129,21 +129,19 @@ static void actor(void *argument)
             a->resume_masks = resume_masks(a, expired);
             a->woke_us = sunstone_deadline_now_us();
         } else if (a->command == PAST) {
-            uint32_t value = 1;
             const uint64_t key = counter() - 1, start = counter();
-            REQUIRE(ss_kernel_notify_take_until(0, key, &value) == 2 && value == 0, "past-take", value);
+            const int outcome = ss_kernel_notify_take_until(0, key);
+            REQUIRE(outcome == 2, "past-take", outcome);
             a->past_ticks = counter() - start;
             a->past_key = key;
             /* The runtime's own check returns at once for a deadline that has passed. */
             a->result = sunstone_deadline_wait_until(sunstone_deadline_now_us());
         } else if (a->command == TAKE) {
-            uint32_t value = UINT32_MAX;
             const unsigned expired = a->expired;
             /* The command's own notification is taken: a notification from here on is the race's. */
             __atomic_store_n(&a->taking, 1, __ATOMIC_RELEASE);
-            a->outcome = ss_kernel_notify_take_until(0, a->until, &value);
+            a->outcome = ss_kernel_notify_take_until(0, a->until);
             a->resume_masks = resume_masks(a, expired);
-            a->value = value;
             /* In the race, the count left is read once the controller has notified. */
             while (a->raced == 1) vTaskDelay(1);
             a->left = ulTaskNotifyTake(pdTRUE, 0);
@@ -293,7 +291,7 @@ static void control(void *unused)
     a = &actors[2];
     start(a, TAKE, counter() + 62500);
     wait_done(a, "expiry-finish-done");
-    REQUIRE(a->outcome == 2 && a->value == 0 && a->left == 0 && a->cpu == 2, "expiry-finish-outcome", a->outcome);
+    REQUIRE(a->outcome == 2 && a->left == 0 && a->cpu == 2, "expiry-finish-outcome", a->outcome);
     REQUIRE(a->expired_cpu == 2 && a->expired_key == a->until, "expiry-finish-expiry", a->expired_key);
     REQUIRE(a->resume_masks == 0, "expiry-finish", a->resume_masks);
 
@@ -307,8 +305,7 @@ static void control(void *unused)
     wait_done(a, "expiry-won-done");
     a->notify_in_expiry = 0;
     REQUIRE(a->expired_cpu == 2, "expiry-won-expiry", a->expired_cpu);
-    REQUIRE(a->outcome == 1 && a->value == 1 && a->left == 0, "expiry-won",
-            (uint64_t)a->outcome << 48 | (uint64_t)a->value << 32 | a->left);
+    REQUIRE(a->outcome == 1 && a->left == 0, "expiry-won", (uint64_t)a->outcome << 32 | a->left);
 
     /* expiry-race: CPU7 notifies CPU3's wait from 2.5 ms before its key to 2.5 ms after it, every 125 us */
     a = &actors[3];
@@ -326,8 +323,7 @@ static void control(void *unused)
         wait_done(a, "expiry-race-done");
         REQUIRE(a->outcome == 1 || a->outcome == 2, "expiry-race-outcome", a->outcome);
         /* One notification, one outcome: taken by a notified wait, left by an expired one. */
-        REQUIRE(a->outcome == 1 ? a->value == 1 && a->left == 0 : a->value == 0 && a->left == 1, "expiry-race",
-                (uint64_t)a->value << 32 | a->left);
+        REQUIRE(a->left == (a->outcome == 2), "expiry-race", (uint64_t)a->outcome << 32 | a->left);
         ++outcomes[a->outcome];
     }
     REQUIRE(outcomes[1] && outcomes[2], "expiry-race-both", (uint64_t)outcomes[1] << 32 | outcomes[2]);

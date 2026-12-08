@@ -127,14 +127,12 @@ struct ssKernelTask {
     bool indefinite, unordered, off_cpu;
     bool suspended, dead, cleanup_queued, resources_destroyed, cleanup_control_deferred;
     bool offcpu_wait, detach_pending;
-    /* A keyed notification wait (ss_kernel_notify_take_until) takes and clears
-     * the count. When its deadline expires first, the expiry finishes the wait
-     * under the notification gate it already holds and leaves the count taken
-     * here with notify_finished set, so the woken task returns without masking
-     * again. Both flags are written when the task blocks; notify_finished is
-     * set only by the expiry, under the gate. */
+    /* notify_keyed is set while a keyed notification wait
+     * (ss_kernel_notify_take_until) blocks. When its deadline expires first,
+     * the expiry finishes the wait under the notification gate it already
+     * holds and sets notify_finished, so the woken task returns without
+     * masking again. */
     bool notify_keyed, notify_finished;
-    uint32_t notify_value;
     struct ss_deadline_entry deadline;
 };
 #define SS_K_SAME_LINE(a, b) (offsetof(struct ssKernelTask, a) / SS_CACHE_LINE == \
@@ -142,7 +140,7 @@ struct ssKernelTask {
 _Static_assert(SS_K_SAME_LINE(owner, notification[0]), "a wake's first line holds owner state and notification zero");
 _Static_assert(SS_K_SAME_LINE(ready, generation), "the ready link shares its line with the wait record");
 _Static_assert(SS_K_SAME_LINE(wait_kind, deadline.owner), "the wait flags share a line with the deadline owner");
-_Static_assert(SS_K_SAME_LINE(wait_kind, notify_value), "a keyed expiry's result shares the wait flags' line");
+_Static_assert(SS_K_SAME_LINE(wait_kind, notify_finished), "a keyed expiry's result shares the wait flags' line");
 #undef SS_K_SAME_LINE
 struct ssKernelCPU {
     struct ss_owner run;
@@ -1659,8 +1657,7 @@ static void ssKernelExpired(void *context, const struct ss_deadline_result *resu
              * for the next wait: one outcome per wait generation. The keyed
              * wait takes the whole count (no decrement; clear_exit applies
              * only to state waits). */
-            s->notify_value = ss_notification_wait_finish(&guard, &s->notify_wait,
-                s->generation, 0, false, true).value;
+            (void)ss_notification_wait_finish(&guard, &s->notify_wait, s->generation, 0, false, true);
             s->notify_finished = true;
         } else if (!won) {
             /* Timeout closes WAITING while holding the notification gate. A
@@ -2427,32 +2424,84 @@ static BaseType_t ssKernelNotify(TaskHandle_t task, UBaseType_t index,
     SS_PH_END(0);
     return result.accepted ? pdPASS : pdFAIL;
 }
-/* The notification wait, with the API mask `irq` already held. It ends after
- * `ticks` kernel ticks, or at deadline key `key` when `keyed`; a keyed wait is
- * a count wait that takes the whole count (clear_exit 0, no decrement). *expired,
- * when given, says whether the kernel timed the wait out. A keyed wait whose
- * deadline expired was finished by the expiry (ssKernelExpired), so its task
- * returns from the yield without a second masked section. */
-static uint32_t ssKernelNotifyWaitMasked(UBaseType_t irq, UBaseType_t index, uint32_t clear_entry,
-                                         uint32_t clear_exit, bool count, bool decrement,
-                                         TickType_t ticks, bool keyed, uint64_t key, bool *matched,
-                                         bool *expired)
+static uint32_t ssKernelNotifyWait(UBaseType_t index, uint32_t clear_entry,
+                                   uint32_t clear_exit, bool count, bool decrement,
+                                   TickType_t ticks, bool *matched)
 {
-    configASSERT(!keyed || (count && !clear_exit && !decrement));
     configASSERT(index < configTASK_NOTIFICATION_ARRAY_ENTRIES);
+    UBaseType_t irq = ssKernelTaskMask();
     struct ssKernelTask *s = ssKernelCurrent();
     struct ss_notification_guard guard;
     ss_notification_gate_begin(&s->notification[index], &ssKernelBackend, &guard);
     configASSERT(s->generation != UINT64_MAX);
     uint64_t generation = s->generation + 1;
     bool block = ss_notification_wait_enter(&guard, &s->notify_wait, generation,
-                      count ? SS_NOTIFY_WAIT_COUNT : SS_NOTIFY_WAIT_STATE, clear_entry, keyed || ticks != 0);
+                      count ? SS_NOTIFY_WAIT_COUNT : SS_NOTIFY_WAIT_STATE, clear_entry, ticks != 0);
     if (block) {
         s->notify_index = (unsigned)index;
-        s->notify_keyed = keyed;
+        ssKernelBlock(ticks, true, SS_K_NOTIFICATION);
+        configASSERT(s->generation == generation);
+    } else s->generation = generation;
+    ss_notification_gate_end(&guard);
+    portCLEAR_INTERRUPT_MASK(irq);
+    if (block) portYIELD();
+    irq = portSET_INTERRUPT_MASK();
+    ss_notification_gate_begin(&s->notification[index], &ssKernelBackend, &guard);
+    bool timeout = !ticks || atomic_load_explicit(&s->outcome, memory_order_acquire) != SS_K_EVENT_READY;
+    struct ss_notification_finish result = ss_notification_wait_finish(&guard, &s->notify_wait,
+                                      generation, clear_exit, decrement, timeout);
+    ss_notification_gate_end(&guard);
+    portCLEAR_INTERRUPT_MASK(irq);
+    if (matched) *matched = result.matched && result.condition;
+    return result.value;
+}
+/* The end of a keyed wait that its expiry did not finish: a notification
+ * ended it, or was pending at entry, or a wait abort ended it. Kept out of
+ * line so that the expired return stays on the lines around the yield. */
+static __attribute__((noinline, cold)) int ssKernelTakeUntilNotified(struct ssKernelTask *s, UBaseType_t index,
+                                                                     uint64_t generation)
+{
+    s->notify_keyed = false;
+    UBaseType_t irq = portSET_INTERRUPT_MASK();
+    struct ss_notification_guard guard;
+    ss_notification_gate_begin(&s->notification[index], &ssKernelBackend, &guard);
+    const bool timeout = atomic_load_explicit(&s->outcome, memory_order_acquire) != SS_K_EVENT_READY;
+    (void)ss_notification_wait_finish(&guard, &s->notify_wait, generation, 0, false, timeout);
+    ss_notification_gate_end(&guard);
+    portCLEAR_INTERRUPT_MASK(irq);
+    return 1;
+}
+/* The precise wait (runtime/deadline.c): take and clear the notification
+ * count of `index`, or time out when the counter reaches `until`. The deadline
+ * joins this CPU's own heap like a tick wait's, keyed by its counter value, so
+ * this CPU's timer ends the wait and no other CPU takes part; an event wakes it
+ * earlier, and its owner cancels the deadline as it resumes the task. Returns
+ * 2 when the counter reached `until` first, 1 when a notification (or a wait
+ * abort) ended the wait, and 0, taking nothing, where the path does not apply:
+ * on CPU0, before the counter epoch, or for a deadline past the counter's
+ * range. A deadline that has passed readies the task in the first service
+ * pass. The expired return has the shape of vTaskDelay's: the expiry already
+ * finished the wait, so after the yield the task tests one flag and returns. */
+int ss_kernel_notify_take_until(UBaseType_t index, uint64_t until)
+{
+    UBaseType_t irq = ssKernelTaskMask();
+    /* The mask keeps the task on this CPU until it blocks. */
+    if (!ssKernelCPUId() || !ssKernelCounterKeys() || until == UINT64_MAX) {
+        portCLEAR_INTERRUPT_MASK(irq);
+        return 0;
+    }
+    configASSERT(index < configTASK_NOTIFICATION_ARRAY_ENTRIES);
+    struct ssKernelTask *s = ssKernelCurrent();
+    struct ss_notification_guard guard;
+    ss_notification_gate_begin(&s->notification[index], &ssKernelBackend, &guard);
+    configASSERT(s->generation != UINT64_MAX);
+    const uint64_t generation = s->generation + 1;
+    const bool block = ss_notification_wait_enter(&guard, &s->notify_wait, generation, SS_NOTIFY_WAIT_COUNT, 0, true);
+    if (block) {
+        s->notify_index = (unsigned)index;
+        s->notify_keyed = true;
         s->notify_finished = false;
-        if (keyed) ssKernelBlockKey(true, key, SS_K_NOTIFICATION);
-        else ssKernelBlock(ticks, true, SS_K_NOTIFICATION);
+        ssKernelBlockKey(true, until, SS_K_NOTIFICATION);
         configASSERT(s->generation == generation);
     } else s->generation = generation;
     ss_notification_gate_end(&guard);
@@ -2461,54 +2510,12 @@ static uint32_t ssKernelNotifyWaitMasked(UBaseType_t irq, UBaseType_t index, uin
         portYIELD();
         /* The expiry made this task ready after it set the flag, and the
          * switch that resumed it orders that store before this load. */
-        if (s->notify_finished) {
-            if (matched) *matched = s->notify_value != 0;
-            if (expired) *expired = true;
-            return s->notify_value;
+        if (__builtin_expect(s->notify_finished, 1)) {
+            s->notify_keyed = false;
+            return 2;
         }
     }
-    irq = portSET_INTERRUPT_MASK();
-    ss_notification_gate_begin(&s->notification[index], &ssKernelBackend, &guard);
-    const unsigned outcome = atomic_load_explicit(&s->outcome, memory_order_acquire);
-    bool timeout = (!keyed && !ticks) || outcome != SS_K_EVENT_READY;
-    struct ss_notification_finish result = ss_notification_wait_finish(&guard, &s->notify_wait,
-                                      generation, clear_exit, decrement, timeout);
-    ss_notification_gate_end(&guard);
-    portCLEAR_INTERRUPT_MASK(irq);
-    if (matched) *matched = result.matched && result.condition;
-    if (expired) *expired = block && outcome == SS_K_TIMED_OUT;
-    return result.value;
-}
-static uint32_t ssKernelNotifyWait(UBaseType_t index, uint32_t clear_entry,
-                                   uint32_t clear_exit, bool count, bool decrement,
-                                   TickType_t ticks, bool *matched)
-{
-    return ssKernelNotifyWaitMasked(ssKernelTaskMask(), index, clear_entry, clear_exit, count, decrement,
-                                    ticks, false, 0, matched, NULL);
-}
-/* The precise wait (runtime/deadline.c): take and clear the notification
- * count of `index`, or time out when the counter reaches `until`. The deadline
- * joins this CPU's own heap like a tick wait's, so this CPU's timer ends the
- * wait at that counter value and no other CPU takes part; an event wakes it
- * earlier, and its owner cancels the deadline as it resumes the task. Only
- * CPUs 1-7 with the counter time base arm their own timers: on CPU0, or
- * before the epoch, this returns 0 at once and the caller keeps its own
- * deadline path. A deadline that has passed readies the task in the first
- * service pass. With the count taken in *value it returns 2 when the kernel
- * timed the wait out, the counter having reached `until`, and 1 when a
- * notification ended it first (or a wait abort did, with no count). It returns
- * 0, taking nothing, when this path does not apply. */
-int ss_kernel_notify_take_until(UBaseType_t index, uint64_t until, uint32_t *value)
-{
-    UBaseType_t irq = ssKernelTaskMask();
-    /* The mask keeps the task on this CPU until it blocks. */
-    if (!ssKernelCPUId() || !ssKernelCounterKeys() || until == UINT64_MAX) {
-        portCLEAR_INTERRUPT_MASK(irq);
-        return 0;
-    }
-    bool expired = false;
-    *value = ssKernelNotifyWaitMasked(irq, index, 0, 0, true, false, 0, true, until, NULL, &expired);
-    return expired ? 2 : 1;
+    return ssKernelTakeUntilNotified(s, index, generation);
 }
 /* Whether a precise wait of the calling task, on the CPU it runs on now, takes
  * ss_kernel_notify_take_until's path. The caller keeps the answer valid only
