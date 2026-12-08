@@ -265,6 +265,15 @@ static void faults(void)
     assert(host.result.transferred == 64 && (host.result.interrupts & 8));
     assert(host.result.error == SUNXI_SDIO_TIMEOUT); retained();
 
+    /* A controller error bit (RINT bit 9, data timeout) while the read's FIFO is empty: the result keeps the raw
+     * interrupt bits and the status register read with them. */
+    reset_model(); prepare(); m.stall_fifo = 1; memset(data, 0, sizeof(data));
+    request = (struct sunxi_sdio_request){ .command = 53, .argument = 0x10001e40, .data = data, .bytes = sizeof(data) };
+    assert(sunxi_sdio_submit(&host, &request, m.now + 100));
+    tick_host(); tick_host(); m.regs[0x38 / 4] |= 1u << 9; tick_host();
+    assert(host.result.error == SUNXI_SDIO_CONTROLLER_ERROR && (host.result.interrupts & (1u << 9)) &&
+           host.result.status == 4u); retained();
+
     reset_model(); prepare(); m.late_completion = 1;
     request = (struct sunxi_sdio_request){ .command = 52 };
     assert(sunxi_sdio_submit(&host, &request, m.now + 100)); tick_host(); tick_host();

@@ -48,6 +48,18 @@ def main():
                  'image_bytes_sent': 512, 'table_pairs_done': 2000}, f
     # Records already captured decode as they were written: the identity-stage run's record (entry
     # 1793750775070389039-2a278fd8) is stage 'identified', with the module's words, not 'firmware'.
+    # The SD controller's fault in the function records' pad bytes: none in a record before it was kept; a data
+    # timeout during a 1,536-byte CMD53 read, with its raw interrupt and status bits, when it is.
+    assert r['host_fault'] is None, r['host_fault']
+    hosted = bytearray(RECORD)
+    fault = struct.pack('<2I2H4B', 0x20c, 0x00a20106, 1024, 1536, 6, 53, 4, 3)
+    for k in range(8):
+        hosted[136 + 8 * k + 6:136 + 8 * k + 8] = fault[2 * k:2 * k + 2]
+    h = radio_result.decode(bytes(hosted))
+    assert h['host_fault'] == {'error': 'controller', 'command': 53, 'step': 4, 'response_seen': True, 'write': False,
+                               'transferred': 1024, 'bytes': 1536, 'rint': 0x20c, 'rint_errors': ['data-timeout'],
+                               'status': 0x00a20106, 'fifo_level': 0x51}, h['host_fault']
+    assert h['card'] == r['card']
     i = radio_result.decode(IDENTITY_RECORD)
     assert i['stage'] == 'identified' and i['stage_code'] == 6 and not i['failed'] and i['firmware'] is None
     assert i['identity'] == {'chip_word': 0xfb078820, 'subrevision_word': 0x821}

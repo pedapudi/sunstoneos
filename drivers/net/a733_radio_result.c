@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "a733_radio_result.h"
 #include "aic8800_firmware.h"
+#include "sunxi_sdio.h"
 #include <string.h>
 static unsigned platform_stage(const struct a733_radio_platform *p)
 {
@@ -151,6 +152,15 @@ void a733_radio_report_fault_site(struct a733_radio_report *r,const struct aic88
 {if(!r->has_fault){r->fault=*f;r->has_fault=1;if(t&&!r->has_trace){r->trace=*t;r->has_trace=1;}}}
 void a733_radio_report_trace(struct a733_radio_report *r,const struct aic8800_transport_trace *t)
 {if(!r->has_trace){r->trace=*t;r->has_trace=1;}}
+void a733_radio_report_host_fault(struct a733_radio_report *r,const struct sunxi_sdio *h)
+{
+    if(r->host.flags||!h||h->state!=SUNXI_SDIO_FAULT)return;
+    r->host=(struct a733_radio_host_fault){.interrupts=h->result.interrupts,.status=h->result.status,
+        .transferred=(uint16_t)(h->result.transferred>65535u?65535u:h->result.transferred),
+        .bytes=(uint16_t)(h->request.bytes>65535u?65535u:h->request.bytes),.error=(uint8_t)h->result.error,
+        .command=h->request.command,.step=h->step,
+        .flags=(uint8_t)(1u|(h->response_seen?2u:0)|((h->request.argument&(1u<<31))?4u:0))};
+}
 void a733_radio_report_address(struct a733_radio_report *r,const struct aic8800_address_record *a)
 {r->address=*a;r->has_address=1;}
 void a733_radio_report_data(struct a733_radio_report *r,const struct a733_radio_data *d)
@@ -214,6 +224,8 @@ size_t a733_radio_report_encode(const struct a733_radio_report *r,void *out,size
     if(r->has_address)head.flags|=16384u;
     if(r->has_data)head.flags|=32768u;
     uint8_t *at=out;
+    const uint8_t *host=(const uint8_t *)&r->host;
+    for(unsigned i=0;i<A733_RADIO_RESULT_FUNCTIONS;++i)memcpy(head.functions[i].pad,host+2*i,2);
     memcpy(at,&head,sizeof(head));at+=sizeof(head);
     if(r->ap_count){memcpy(at,r->aps,r->ap_count*sizeof(*r->aps));at+=r->ap_count*sizeof(*r->aps);}
     if(r->has_scan){memcpy(at,&r->scan,sizeof(r->scan));at+=sizeof(r->scan);}

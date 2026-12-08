@@ -109,6 +109,7 @@ def decode(data):
         man, dev, cls, present = struct.unpack_from('<2H2B', data, 136 + 8 * i)
         if present:
             result['card']['functions'].append({'function': i, 'manufacturer': man, 'device': dev, 'class': cls})
+    result['host_fault'] = decode_host_fault(b''.join(data[136 + 8 * i + 6:136 + 8 * i + 8] for i in range(8)))
     chip, sub, fw_flags, fail_site = struct.unpack_from('<4I', data, 200)
     fw_progress = struct.unpack_from('<I', data, 228)[0]
     result['identity'] = {'chip_word': chip, 'subrevision_word': sub}
@@ -276,6 +277,24 @@ def decode_address(raw):
 
 def site(value):
     return {'file': SITE_FILES.get(value >> 12, value >> 12), 'line': value & 0xfff} if value else None
+
+
+HOST_ERRORS = ['none', 'io', 'timeout', 'clock', 'variant', 'setup', 'controller', 'response', 'card']
+# SMHC raw interrupt bits (RINT) that end a request (SUNXI_SMHC_ERRORS in include/sunxi_smhc.h).
+RINT_ERRORS = {1: 'response-error', 6: 'response-crc', 7: 'data-crc', 8: 'response-timeout', 9: 'data-timeout',
+               11: 'fifo-run', 12: 'hardware-locked', 13: 'start-bit', 15: 'end-bit'}
+
+
+def decode_host_fault(raw):
+    """The SD controller's state at its first fault (struct a733_radio_host_fault in include/a733_radio_result.h), kept
+    in the function records' pad bytes. None when the controller did not fault (and in records before it was kept)."""
+    interrupts, status, transferred, length, error, command, step, flags = struct.unpack('<2I2H4B', raw)
+    if not flags & 1:
+        return None
+    return {'error': HOST_ERRORS[error] if error < len(HOST_ERRORS) else error, 'command': command, 'step': step,
+            'response_seen': bool(flags & 2), 'write': bool(flags & 4), 'transferred': transferred, 'bytes': length,
+            'rint': interrupts, 'rint_errors': [name for bit, name in RINT_ERRORS.items() if interrupts >> bit & 1],
+            'status': status, 'fifo_level': (status >> 17) & 0x7ff}
 
 
 def decode_fault_site(raw):

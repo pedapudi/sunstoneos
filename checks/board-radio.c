@@ -3,6 +3,7 @@
 #include "../apps/board/radio.c"
 #include "../drivers/net/a733_radio_result.c"
 #include <assert.h>
+#include <stddef.h>
 #include <stdio.h>
 static struct board_radio app;
 static struct a733_native_usb shared;
@@ -703,6 +704,18 @@ int main(void)
                     tr->status_reads==1&&!tr->rx_records&&(tr->irq&(2u|4u|8u))==(2u|4u|8u)&&tr->held_type==255u);
                 assert(n==a733_radio_report_bytes(failed)&&(encoded[37]&16u)&&(encoded[37]&32u)&&
                     !memcmp(encoded+n-28,tr,28)&&!memcmp(encoded+n-44,f,16));
+                /* The controller did not fault: the function records' pad bytes stay zero. A faulted controller's
+                 * first fault fills them, in order, with struct a733_radio_host_fault; a later one changes nothing. */
+                const size_t pads=offsetof(struct a733_radio_result_head,functions)+6;
+                for(unsigned i=0;i<A733_RADIO_RESULT_FUNCTIONS;++i)assert(!encoded[pads+8*i]&&!encoded[pads+8*i+1]);
+                struct a733_radio_report hosted=*failed;struct sunxi_sdio h={0};
+                h.state=SUNXI_SDIO_FAULT;h.result=(struct sunxi_sdio_result){SUNXI_SDIO_CONTROLLER_ERROR,0,0x20cu,0xa20106u,1024};
+                h.request.command=53;h.request.bytes=1536;h.step=4;h.response_seen=1;
+                a733_radio_report_host_fault(&hosted,&h);h.result.interrupts=0x800u;a733_radio_report_host_fault(&hosted,&h);
+                const struct a733_radio_host_fault expect={0x20cu,0xa20106u,1024,1536,SUNXI_SDIO_CONTROLLER_ERROR,53,4,1u|2u};
+                assert(a733_radio_report_encode(&hosted,encoded,sizeof(encoded))==n);
+                for(unsigned i=0;i<A733_RADIO_RESULT_FUNCTIONS;++i)
+                    assert(!memcmp(encoded+pads+8*i,(const uint8_t *)&expect+2*i,2));
                 break;}
             case STARTUP_DEADLINE:time_us=assoc.startup_deadline_us;end=board_radio_poll(&app);break;
             case BOARD_FAILED:end=board_radio_external_failure(&app);break;

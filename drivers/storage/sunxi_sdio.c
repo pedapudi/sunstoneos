@@ -228,12 +228,22 @@ static void issue_step(struct sunxi_sdio *h)
  * degrees, sample delay zero with the enable bit. Preparation set both. */
 #define DRIVE_PH180 (3u << 16)
 #define SAMPLE_DELAY 0xbfu
+/* A controller error ends the request. The result keeps the raw interrupt bits that named it and the status
+ * register (FIFO level and state machines) read at that moment, so the fault can be told apart afterwards. */
+static void controller_fault(struct sunxi_sdio *h, uint32_t raw)
+{
+    uint32_t status;
+    h->result.interrupts |= raw;
+    if (!rd(h, STATUS, &status)) return;
+    h->result.status = status;
+    sunxi_sdio_stop(h, SUNXI_SDIO_CONTROLLER_ERROR);
+}
 static int controller_errors(struct sunxi_sdio *h)
 {
     uint32_t raw;
     if (!rd(h, RINT, &raw)) return 0;
     h->sdio_pending |= (raw & SDIO_IRQ) != 0;
-    if (raw & ERRORS) { sunxi_sdio_stop(h, SUNXI_SDIO_CONTROLLER_ERROR); return 0; }
+    if (raw & ERRORS) { controller_fault(h, raw); return 0; }
     return 1;
 }
 int sunxi_sdio_widen(struct sunxi_sdio *h, unsigned divisor, uint64_t deadline)
@@ -320,7 +330,7 @@ static void transfer_step(struct sunxi_sdio *h)
     if (!rd(h, RINT, &raw)) return;
     h->sdio_pending |= (raw & SDIO_IRQ) != 0;
     h->result.interrupts |= raw;
-    if (raw & ERRORS) { sunxi_sdio_stop(h, SUNXI_SDIO_CONTROLLER_ERROR); return; }
+    if (raw & ERRORS) { controller_fault(h, raw); return; }
     if ((h->result.interrupts & CMD_DONE) && !h->response_seen) {
         if (!rd(h, RESP, &h->result.response)) return;
         h->response_seen = 1;
@@ -371,7 +381,7 @@ static void transfer_step(struct sunxi_sdio *h)
     /* Observe late controller errors before accepting a completed transfer. */
     if (!rd(h, RINT, &raw)) return;
     h->result.interrupts |= raw; h->sdio_pending |= (raw & SDIO_IRQ) != 0;
-    if (raw & ERRORS) { sunxi_sdio_stop(h, SUNXI_SDIO_CONTROLLER_ERROR); return; }
+    if (raw & ERRORS) { controller_fault(h, raw); return; }
     if (!wr(h, RINT, h->result.interrupts & 0xffffu)) return;
     h->state = SUNXI_SDIO_DONE;
 }
