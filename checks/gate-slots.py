@@ -17,7 +17,9 @@ Every case runs real processes on a temporary home directory, so the file locks 
   footprint-run the tick-footprint check runs QEMU on one thread with a fixed icount, so host load cannot change how many busy
                ticks it traces, and kills it at a multiple of its slowest measured run in the same JSON;
   board-hold   a gate holds its step while a runner is in its FEL work, a dead runner holds nothing, and gates keep off the reserved CPUs;
-  stale-ticket a waiting gate that is killed leaves no ticket behind that holds the queue.
+  stale-ticket a waiting gate that is killed leaves no ticket behind that holds the queue;
+  board-cache  every check that loads tools/board.py points the runner's CACHE at a directory of its own, so that no check takes
+               CACHE/board-fel.lock, which holds every running gate, or writes run evidence or scratch into the real cache.
 Usage: gate-slots.py --output DIR
 """
 import argparse
@@ -25,6 +27,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import select
 import subprocess
 import sys
@@ -338,6 +341,40 @@ def case_board_hold(home):
     assert gate_slots.load_config()['reserved_cpus'], 'no CPU is reserved for the USB interrupt'
 
 
+# A check loads the board runner by name (import board, import board as NAME) or from its path (NAME = load(..., 'tools/board.py')).
+BOARD_IMPORT = re.compile(r"^\s*import board(?: as (\w+))?\s*(?:#.*)?$|^\s*(\w+)\s*=\s*\w+\([^\n]*tools/board\.py'\)", re.M)
+
+
+def board_cache_offenders(checks):
+    """{check: module name} for each check that loads tools/board.py and never assigns that module's CACHE.
+
+    tools/board.py resolves CACHE when it runs: run_image takes CACHE/board-fel.lock (gate_slots.BoardFel) and writes its default evidence
+    under CACHE, and the queue and the pre-flight put trash and scratch there. One assignment after the check makes its output directory
+    keeps all of them in that directory."""
+    offenders = {}
+    for path in checks:
+        text = path.read_text()
+        for match in BOARD_IMPORT.finditer(text):
+            name = match.group(1) or match.group(2) or 'board'
+            if not re.search(r'\b%s\.CACHE\s*=(?!=)' % re.escape(name), text):
+                offenders[path.name] = name
+    return offenders
+
+
+def case_board_cache(home):
+    """No check takes the real board lock: every check that loads the runner redirects its CACHE. The rule finds a check that does not."""
+    bare = home / 'bare.py'
+    bare.write_text("import board\nboard.run_image(args)\n")
+    loaded = home / 'loaded.py'
+    loaded.write_text("runner = load('x', ROOT / 'tools/board.py')\nrunner.CACHE = out / 'board-cache'\n")
+    patched = home / 'patched.py'
+    patched.write_text("import board as b\nwith patch.object(b, 'CACHE', root):\n    pass\n")
+    assert board_cache_offenders([bare, loaded, patched]) == {'bare.py': 'board', 'patched.py': 'b'}, board_cache_offenders([bare, loaded, patched])
+    offenders = board_cache_offenders(sorted((ROOT / 'checks').glob('*.py')))
+    assert not offenders, 'checks that load tools/board.py and leave its CACHE at the real cache, where run_image takes ' \
+        'board-fel.lock and holds every gate: %s' % ', '.join(sorted(offenders))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
@@ -352,7 +389,8 @@ def main():
     case_footprint_run()
     print('PASS footprint-run')
     for name, case in (('two-gates', case_two_gates), ('timing-lock', case_timing_lock), ('timing-landing-first', case_timing_landing_first),
-                       ('landing-jump', case_landing_jump), ('stale-ticket', case_stale_ticket), ('board-hold', case_board_hold)):
+                       ('landing-jump', case_landing_jump), ('stale-ticket', case_stale_ticket), ('board-hold', case_board_hold),
+                       ('board-cache', case_board_cache)):
         home = args.output / name
         home.mkdir()
         case(home)
