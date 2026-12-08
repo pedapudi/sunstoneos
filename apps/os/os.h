@@ -175,7 +175,6 @@ int os_dma_return_ready(void);
 #endif
 /* The header I2C class (include/sunstone_i2c.h, apps/os/i2c.c). The generated tables declare the controllers the
  * application's manifest names; with none, the service touches nothing. */
-struct os_i2c_declaration {uint32_t bus,max_rate_hz;};
 void os_i2c_task(void *);
 int os_i2c_task_privileged(void (*)(void *),void *);
 int os_i2c_pins(struct a733_pin_handoff *);

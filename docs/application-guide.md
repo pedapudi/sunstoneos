@@ -297,9 +297,6 @@ The smallest manifest, [hello-compute's](../checks/qemu-os/hello-manifest.json),
   declares it. The image links the declaration as `ss_application_npu` for the
   host's session tool, and the header defines `<NAME>_NPU_IN_FLIGHT`, the depth of
   the application's NPU ring ([NPU resources](designs/npu-resources.md)).
-- **`i2c`** (isolation, sizing and linking). A list of `{bus, max_rate_hz}` for
-  the header buses `twi0` to `twi3` and `s_twi2`, at 1 kHz to 400 kHz. The image
-  routes and grants only declared buses.
 - **`serial`** (isolation, sizing and linking). A list of UARTs (`uart2` to
   `uart6`, `s_uart0`, `s_uart1`) with `max_baud`, `normal` and/or `loopback`, and
   optional `rx_bytes` (default 1,024) and `trace`. The image reserves each
