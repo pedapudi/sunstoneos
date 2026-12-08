@@ -112,6 +112,8 @@ def one_build(build, out):
     admission = load('admission_preflight_host_admission', ROOT / 'tools/host_admission.py')
     crumbs = load('admission_preflight_crumbs', ROOT / 'tools/a733-crumbs.py')
     board = load('admission_preflight_board', ROOT / 'tools/board.py')
+    # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
+    board.CACHE = out.resolve() / ('board-cache-' + build.name); board.CACHE.mkdir(parents=True, exist_ok=True)
     manifests = load('admission_preflight_manifest', ROOT / 'tools/sunstone-manifest.py')
     host = load('admission_preflight_session_records', ROOT / 'apps/os/host.py')
     found = list(build.glob('sunstone-a733-os-*.elf'))

@@ -1954,7 +1954,7 @@ def artifacts(out):
     root=out/'qualification';root.mkdir()
     source=ROOT/'checks/board-runner-probe.S'
     subprocess.run(['/usr/bin/clang-21','--target=aarch64-none-elf','-c',str(source),'-o',str(root/'watchdog-probe.o')],check=True)
-    subprocess.run([str(board.CACHE/'host/usr/bin/ld.lld-21'),'-Ttext=0x41000000','--oformat=binary',
+    subprocess.run([str(images.CACHE/'host/usr/bin/ld.lld-21'),'-Ttext=0x41000000','--oformat=binary',
                     str(root/'watchdog-probe.o'),'-o',str(root/'watchdog-probe.bin')],check=True)
     image=root/'watchdog-probe.bin'
     board.save(Path(str(image)+'.board.json'),{'schema':'sunstone-board-probe-v1','purpose':'watchdog-reset-diagnostic','image_sha256':images.sha(image),
@@ -2649,6 +2649,8 @@ def main():
     parser.add_argument('--only',default='transport,resident,card-recovery,queue,queue-integrity,policy,preflight,daemon,stop,artifacts,reports,ddr,rails,offline',help='Comma-separated groups to resume.')
     args=parser.parse_args()
     args.out.mkdir(parents=True,exist_ok=False)
+    # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
+    board.CACHE=args.out.resolve()/'board-cache';board.CACHE.mkdir()
     groups=args.only.split(',')
     if 'transport' in groups:transport_cases(args.out);removed_cases(args.out);automatic_restore_cases(args.out)
     if 'resident' in groups:resident_cases(args.out);resident_launcher_cases(args.out)

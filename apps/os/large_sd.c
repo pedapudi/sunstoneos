@@ -41,9 +41,12 @@
 /* The write-capable open's wait for the PMIC service: 1 ms pauses. */
 #define PMIC_PAUSES 10000u
 #ifdef OS_SD_WRITE
-#define GIC_REARM_TRIES 100u
-_Static_assert(OS_SD_OPEN_BOUND_US >= (PMIC_PAUSES + 1u) * 1000u + 2u * IDENTIFY_US + READ_US + GIC_REARM_TRIES * 1000u,
-               "the main task's bound for the open (sd_hw.h) covers its deadlines");
+/* The cap on the pauses of each wait for the distributor: the mask (sd_irq_mask_settled) and the re-arm (irq_resume,
+ * os_sd_open_owner). */
+#define GIC_TRIES 100u
+/* The main task's bounds (sd_hw.h) are sums of these terms. */
+_Static_assert(OS_SD_IDENTIFY_US == IDENTIFY_US && OS_SD_READ_US == READ_US && OS_SD_PMIC_PAUSES == PMIC_PAUSES &&
+               OS_SD_GIC_TRIES == GIC_TRIES, "the open's terms in sd_hw.h are this file's constants");
 #endif
 /* The initial busy retry cadence of sunxi_mmc.c:busy_wait, also used for
  * register conditions whose admitted interface supplies no notification. */
@@ -357,7 +360,7 @@ static int sd_irq_mask_settled(void)
     if (!os_sd_diag[0]) os_sd_diag[2] = sd_irq_state() | (uint64_t)atomic_load_explicit(&irq_stray_count, memory_order_relaxed) << 8;     /* before the mask */
     if (!gicv3_spi_mask(&sd_gic)) return 0;
 #ifdef OS_SD_WRITE
-    for (unsigned tries = 0; tries < 100; ++tries) {
+    for (unsigned tries = 0; tries < GIC_TRIES; ++tries) {
 #else
     const uint64_t until=now_us()+100000u;
     for (;;) {
@@ -394,7 +397,7 @@ static int irq_resume(void)
     if (!a733_mmc_platform_irq(&platform, 1)) return 0;
     irq_live = 1;
 #ifdef OS_SD_WRITE
-    for (unsigned tries = 0; tries < 100; ++tries) {
+    for (unsigned tries = 0; tries < GIC_TRIES; ++tries) {
 #else
     const uint64_t until=now_us()+100000u;
     for (;;) {
@@ -828,7 +831,8 @@ int ss_storage_owner_stats(struct ss_storage_owner_stats *out)
 
 #ifdef OS_SD_WRITE
 #define WRITE_US 2000000u
-_Static_assert(OS_SD_PIECE_BOUND_US == WRITE_US + READ_US, "the main task's bound for a request (sd_hw.h)");
+_Static_assert(OS_SD_WRITE_US == WRITE_US && OS_SD_RECOVER_US == RECOVER_US && OS_SD_RECOVERIES == A733_MMC_RECOVERIES,
+               "the request terms in sd_hw.h are this file's constants");
 static uint8_t *blob_copy;                       /* sized from the input at enable time, kept for the image's lifetime */
 
 /* The wait loop: poll, then sleep on the interrupt or a one-shot timer, as the core's hint says. */
@@ -1026,7 +1030,7 @@ const struct os_sd_hw *os_sd_open_owner(void)
     if (!a733_mmc_platform_irq(&platform, 1)) { (void)DIAG(9, 1); return 0; }
     irq_live = 1; irq_owner_on = 1;
     int armed = 0;
-    for (unsigned tries = 0; tries < GIC_REARM_TRIES && !armed; ++tries) {
+    for (unsigned tries = 0; tries < GIC_TRIES && !armed; ++tries) {
         if(!sd_admission()||!sd_time_left(config.lifetime_deadline_us)){irq_live=0;return 0;}
         int r = gicv3_spi_rearm(&sd_gic);
         if (r < 0) { irq_live = 0; (void)DIAG(9, 2); return 0; }

@@ -218,9 +218,10 @@ def gate_failures(summary):
 
 
 def prior_gate(args, worktree, tip):
-    """The passing affected gate whose tree differs least from the tip's tree: (gate directory name, differing paths), or None.
+    """The recorded passing gate whose tree differs least from the tip's tree: (gate directory name, differing paths), or None.
 
-    tools/integration-gate.py writes gate-record.json only for a passing --affected gate on a clean tree."""
+    tools/integration-gate.py writes gate-record.json for a passing gate on a clean tree that ran --affected, or --changed with
+    --record-base: a landing gate (verify) records the tree it landed, so the next landing differs from it only by its own files."""
     records = sorted((args.cache / 'build').glob('gate-*/gate-record.json'), key=lambda p: p.stat().st_mtime, reverse=True)
     best = None
     for record in records[:50]:
@@ -259,7 +260,8 @@ def verify(args, worktree, base, tip, names, label):
     prior = prior_gate(args, worktree, tip)
     scope = ['--affected', '%s..%s' % (base, tip)]
     if prior:
-        scope = ['--changed', *prior[1]]
+        # The pass becomes the record that the next landing compares with: its evidence starts at the bringup commit merged here.
+        scope = ['--changed', *prior[1], '--record-base', base]
         if not prior[1] or not affected_checks(args, tree, prior[1]):
             run_step('checks/gate-inputs.py', args.registry_command + ['--output', str(args.cache / 'build' / ('registry-' + label + '.json'))], tree)
             print('reusing gate %s: no check is affected by the %d paths that differ from its tree' % (prior[0], len(prior[1])))

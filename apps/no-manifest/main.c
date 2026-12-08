@@ -1,0 +1,49 @@
+/* no-manifest: an application registered without a manifest, which takes the defaults of tools/sunstone-manifest.py
+ * (docs/designs/application-manifest-removal.md, stage 1). Its main task checks the default grant: no device, no
+ * region, any Cortex-A55 core and no worker cores. It then waits for ten absolute deadlines 100 ms apart and returns
+ * how late each wake came, in a result of 48 bytes, the default output limit. It uses no device. */
+#include "no_manifest-app.h"
+
+struct no_manifest_result {
+    uint64_t magic;          /* "NOMANIF1", little-endian */
+    uint32_t version;        /* 1 */
+    uint32_t main_core;      /* ss_grant()->main_core: SS_MAIN_CORE_ANY */
+    uint32_t worker_cores;   /* ss_grant()->worker_cores: 0 */
+    uint32_t deadlines;      /* deadlines reached, NO_MANIFEST_DEADLINES */
+    uint64_t late_max_us;    /* the latest return after a deadline */
+    uint64_t elapsed_us;     /* from the first wait to the last return */
+    uint64_t margin_us;      /* finish_by_us minus the time of ss_finish */
+};
+_Static_assert(sizeof(struct no_manifest_result) == 48, "the result fits the default output limit");
+
+#define NO_MANIFEST_DEADLINES 10u
+#define NO_MANIFEST_PERIOD_US 100000u
+
+static uint64_t now_us(void) { return ss_counter_ticks() / 24; }
+
+void no_manifest_main(const struct ss_grant *grant)
+{
+    if (!grant || grant->devices || grant->region_count || grant->main_core != SS_MAIN_CORE_ANY || grant->worker_cores ||
+        grant->npu_core != SS_NPU_CORE_NONE || !grant->finish_by_us)
+        ss_fail(0x4e01);
+    struct no_manifest_result result = {.magic = UINT64_C(0x3146494e414d4f4e), .version = 1,
+                                        .main_core = grant->main_core, .worker_cores = grant->worker_cores};
+    const uint64_t start = now_us();
+    for (unsigned i = 0; i < NO_MANIFEST_DEADLINES; ++i) {
+        const uint64_t deadline = start + (uint64_t)(i + 1) * NO_MANIFEST_PERIOD_US;
+        uint64_t time = now_us();
+        /* A wake hint may return early: wait again until the deadline has passed. */
+        while (time < deadline) {
+            if (ss_live() < 0 || time >= grant->finish_by_us) ss_fail(0x4e02);
+            ss_progress();
+            ss_wait_until(deadline);
+            time = now_us();
+        }
+        if (time - deadline > result.late_max_us) result.late_max_us = time - deadline;
+        ++result.deadlines;
+    }
+    const uint64_t end = now_us();
+    result.elapsed_us = end - start;
+    result.margin_us = grant->finish_by_us > end ? grant->finish_by_us - end : 0;
+    ss_finish(&result, sizeof(result));
+}

@@ -12,6 +12,8 @@ from the manifest, and admits a session only when the session grants what the
 manifest declares. Applications reach the OS through `ss_*` functions. The OS
 core contains no application; external applications such as the mimus speech
 recognizer build against this kit ([layering audit](../layering-audit.md)).
+[The application guide](../application-guide.md) explains how to write,
+build and run an application against this interface.
 
 An image holds zero or one primary application. A primary GPU application may
 also admit one trusted GPU application through an immutable `ss_gpu_share`
@@ -59,15 +61,16 @@ authority for a linked image.
 | --- | --- |
 | `name` | 1-15 characters `[a-z0-9-]`. The application provides `<name>_main(const struct ss_grant *)` and optionally `<name>_init(void)`, with `-` written as `_`; the generated header declares both. |
 | `devices_required`, `devices_optional` | Device bitmaps: USB storage, USB keyboard, I2S capture, headset capture, GPU, USB mouse, USB serial, USB camera, radio, USB0 device service (`usb-device`), G2D 2D engine (`g2d`) and video decoder (`video-decode`). The G2D and video decoder services have start entries only and do nothing yet. The session grants every required device and any subset of the optional ones, with at most one capture device. USB0 and its host channel require the `usb-device` grant; the other USB classes name USB2 host peripherals. Thermal supervision is always present. The NPU client is selected by its service record. |
-| `cluster`, `workers` | Preferred cluster of the main task and the number of worker tasks. The main task gets the first core of the cluster's pair: core 6 for the A76 pair, or core 2 for the A55 pair when the A76 cores are not admitted. The first worker gets the second core of that pair, and further workers the remaining cores in ascending order. |
-| `priority`, `stack_bytes`, `heap_bytes` | FreeRTOS priority and stack of the main task, which runs at EL0, and the bytes the application adds to the image's C and C++ heap. A heap above 4 MiB is a region of upper memory, zero filled as the allocator takes it ([application-memory-layout.md](application-memory-layout.md)). |
-| `regions[region_count]` | Physical ranges, as many as the application declares, up to 255 (`region_count` is one byte of the head), with kind, access and digest. INPUT regions are uploaded by the host and must not be written by the trusted application; `bytes` is the maximum content length, or the exact length when the manifest pins a SHA-256. WORK regions are private working memory; OUTPUT regions are written by the application and read by the host after the run. Access bits are CPU read, CPU write, GPU read, GPU write and scratch (work or output that the board runner does not back up or restore). A WORK region with GPU write and without CPU write is a GPU output region that the CPU only reads. Unpinned regions are placed on 2 MiB boundaries in the application window `0x44000000`-`0x47000000`. An optional `sunstone_region_initializers` section names a zero prefix that EL3 clears and publishes in a GPU-written WORK region. |
+| `cluster`, `workers` | Cluster of the main task and the number of worker cores granted. The main task runs on core 6 for `a76`, on core 2 for `a55`, and on the NPU queue's core 1 for `a55` with the NPU queue. For `a55-any` it runs on any Cortex-A55 core, the affinity of every application task created without one; the grant's `main_core` is `SS_MAIN_CORE_ANY`, and the generator refuses workers, an NPU declaration and a GPU declaration with it. Worker cores follow in a fixed order: 7, 2, 3, 4, 5, 0, 1 for `a76`; 3, 4, 5, 0, 1 for `a55`; 2, 3, 4, 5, 0 with the NPU queue (`os_worker_cores` in [apps/os/grants.c](../../apps/os/grants.c)). The OS creates no worker task. An `a76` application is never moved to the A55 cores: its start is refused when the CPU boot-point check fails. |
+| `priority`, `stack_bytes`, `heap_bytes` | FreeRTOS priority and stack of the main task, which runs at EL0, and the bytes the application adds to the image's C and C++ heap. The OS refuses a priority of 8 or more (`configMAX_PRIORITIES`). A heap above 4 MiB is a region of upper memory, zero filled as the allocator takes it ([application-memory-layout.md](application-memory-layout.md)). |
+| `regions[region_count]` | Physical ranges, as many as the application declares, up to 255 (`region_count` is one byte of the head), with kind, access and digest. INPUT regions are uploaded by the host and must not be written by the trusted application; `bytes` is the maximum content length, or the exact length when the manifest pins a SHA-256. WORK regions are private working memory; OUTPUT regions are written by the application and read by the host after the run. Access bits are CPU read, CPU write, GPU read, GPU write and scratch (work or output that the board runner does not back up or restore). A WORK region with GPU write and without CPU write is a GPU output region that the CPU only reads. Unpinned regions are placed on 2 MiB boundaries in the application window `0x44000000`-`0x47000000`, then in the slot 1 area `0x48000000`-`0x79000000`, then in upper memory from `0x80000000`. An optional `sunstone_region_initializers` section names a zero prefix that EL3 clears and publishes in a GPU-written WORK region. |
 | `audio` | Rate, channels, sample bits, and the minimum and maximum frames of one capture, when a capture device is listed. |
 | `run_deadline_us` | Longest time from the start of `<name>_main` to `ss_finish`. Zero means the session deadline less the return reserve bounds the run. |
 | `return_reserve_us` | Time between the latest permitted `ss_finish` and the session deadline, which the return path uses. |
-| `progress_window_us` | Longest permitted gap between `ss_progress` calls from any task of the application. A supervised harness session ends within 60 s (board admission refuses a longer one), so `emit --supervised` bounds the window by 60 s. Every OS image links both lifetimes and the contract selects one at run time, so without the flag the generator bounds the window only by the 64-bit supervision table field; a resident image has no session deadline. |
+| `progress_window_us` | Longest permitted gap between `ss_progress` calls of the main task; calls from other tasks do not count. A supervised harness session ends within 60 s (board admission refuses a longer one), so `emit --supervised` bounds the window by 60 s. Every OS image links both lifetimes and the contract selects one at run time, so without the flag the generator bounds the window only by the 64-bit supervision table field; a resident image has no session deadline. |
 | `output_limit` | Maximum bytes of the `ss_finish` result. The image reserves `56 + output_limit` bytes for the record, so the only bound is the image RAM window `0x41000000`–`0x41f00000` that holds it; the link and the host's result geometry check refuse an image whose record does not fit. |
 | `host_op_first`, `host_op_count` | The application's host-channel operation numbers, inside `0x00`-`0x7f` and outside `0x05`-`0x08`. The OS owns `0x05`-`0x08` and `0x80`-`0xff`. |
+| JSON only | `cpu.clock_grants` and `cpu.perf` set `clock_use`. `large_regions`, `usb`, `npu`, `gpu`, `i2c`, `serial` and `rtc` produce generated tables and no field of the head. [The application guide](../application-guide.md#the-manifest-states-the-applications-needs-at-build-time) describes each. |
 
 The OS image derives its session lifetime from `run_deadline_us` and
 `return_reserve_us` ([os-image.md](../os-image.md#the-session-lifetime-follows-the-manifest)).
@@ -128,7 +131,7 @@ follows the declaration with no edit.
 and runs the OS size test on it and on malformed variants.
 
 
-The generator refuses a manifest that breaks these rules. Examples are an INPUT with write access, overlapping regions or a region outside the window; a
+The generator refuses a manifest that breaks these rules. Examples are an INPUT with write access, overlapping regions or a region outside the placement areas; a
 host range that meets an OS operation. It also refuses a required capture device listed
 together with the other capture device, a capture device without a format, and an unknown device or CPU key.
 
@@ -306,16 +309,19 @@ supplies the version word, state, total, tag and payload of its own replies.
   capture, and the C and C++ runtime. Each device service (I2S capture,
   headset, GPU) and each selectable OS service (radio station, NPU client) is
   a separate object library.
-- **`add_sunstone_application(name SOURCES ... MANIFEST ...)`**: an object
+- **`add_sunstone_application(name SOURCES ... [MANIFEST ...])`**: an object
   library of the application's sources, compiled with the core's flags and the
   generated `<name>-app.h`, and the path of its manifest. The manifest passes
-  through `configure_file`, so a field may name a CMake variable.
-- **`add_sunstone_image(target LIFETIME supervised|resident|return APPLICATION name)`**:
+  through `configure_file`, so a field may name a CMake variable. Without
+  `MANIFEST`, `tools/sunstone-manifest.py default` writes the default manifest
+  for the name.
+- **`add_sunstone_image(target LIFETIME supervised|return APPLICATION name)`**:
   the image. It runs the generator over the manifest and the OS device table,
   links the core, the device services that the manifest lists and the
   application, and adds the manifest and the application sources to the build
-  identity. An image is a choice of lifetime and application; the session grants
-  the OS services, the NPU among them.
+  identity. An image is a choice of lifetime and application; a supervised image
+  also admits resident sessions. The session grants the OS services, the NPU
+  among them.
 
 ```cmake
 add_sunstone_application(hello-compute
@@ -328,13 +334,14 @@ The generator writes, from the manifest and an OS-owned device table:
 
 - **Start list:** the OS service entries, then the application's entry with
   generated `task_privileged`, `pins` and `start` functions. `pins` checks the
-  region mappings from the region table; `start` calls `<name>_init` and
-  creates the main task.
+  region mappings from the region table. The OS creates the main task before
+  the scheduler starts and then calls `<name>_init`; `start` creates nothing.
 - **Supervision table:** board services, then the application's service with
   its `progress_window_us`, then the OS services.
 - **Interrupt routes:** each device and OS service row of the device table
   names its INTID, handler and core rule. Thermal 71 and I2S DMA 143 go to
-  core 0, NPU 97 to the NPU core, and GPU 95 to the application's main core.
+  core 0, NPU 97 to the NPU core, and GPU 95 to core 6 for an `a76` application
+  and core 2 otherwise.
   The return path saves the generated routes and no others.
 - **Region table:** address, size, kind and access of every region. The `pins`
   hook checks it; EL3 publication cleans INPUT regions; the return terminal
@@ -596,7 +603,7 @@ failed replay. With `paced=0`, copied windows are available immediately.
   UndefinedBehaviorSanitizer and AArch64 instruction emulation. No host check
   executes the linked instructions of a generic application with this capture
   path.
-- Admission costs one SHA-256 over the 552-byte manifest per boot. Input
+- Admission costs one SHA-256 over the manifest, 104 bytes plus 56 per region, per boot. Input
   authentication hashes each INPUT region in 4 KiB steps in the main task
   (14.2 MB for the mimus inputs). Each `ss_*` call is a direct function call
   with atomic accesses and no exception entry.

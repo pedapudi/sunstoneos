@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """tools/land.py against a temporary bare origin: landing by risk, refusals, approval and the lock.
 
-Covers a code landing gated in affected mode and explicit full-suite opt-in, the docs-only landing that
+Covers a code landing gated in affected mode and explicit full-suite opt-in, the reuse of a recorded gate and two landings
+in a row, the docs-only landing that
 runs the evidence and link checks and no gate, a landing after bringup moved during the gate, the unmerged-path,
 registry, failed-gate, protected-path, dirty-worktree, nothing-to-land and concurrent-lander refusals, the
 coordinator approval of a protected path, tools/full-gate.py, the union merge of the evidence logs, and the
@@ -39,10 +40,12 @@ with open(cache / "gate-args", "a") as log:
 runs = cache / "gate-runs"
 runs.write_text(runs.read_text() + label + "\\n" if runs.exists() else label + "\\n")
 (cache / "build" / ("gate-" + label)).mkdir(parents=True)
-if (cache / "record-on").exists() and "--affected" in sys.argv:    # the record of a passing affected gate on a clean tree
+# The record of a passing gate on a clean tree: the real gate writes one for --affected, and for --changed with --record-base.
+if (cache / "record-on").exists() and ("--affected" in sys.argv or "--record-base" in sys.argv):
     import json, subprocess
     git = lambda *a: subprocess.run(["git", "-C", worktree, *a], capture_output=True, text=True).stdout.strip()
-    base = git("rev-parse", sys.argv[sys.argv.index("--affected") + 1].split("..")[0])
+    base = git("rev-parse", sys.argv[sys.argv.index("--record-base") + 1] if "--record-base" in sys.argv
+               else sys.argv[sys.argv.index("--affected") + 1].split("..")[0])
     (cache / "build" / ("gate-" + label) / "gate-record.json").write_text(json.dumps({"tree": git("rev-parse", "HEAD^{tree}"), "base": base, "checks": {}}))
 failed = (cache / "gate-fail").exists() or (Path(worktree) / "bad.txt").exists()
 summary = "FAIL kernel\\n" if failed else "PASS selected\\n"
@@ -59,10 +62,11 @@ sys.exit(1 if failed else 0)
 '''
 
 
-# Stub of checks/affected.py --changed PATH... --json: a path under tools/input selects one check.
+# Stub of checks/affected.py --changed PATH... --json: each path under tools/input selects one check of its own name.
 AFFECTED = '''import json, sys
+from pathlib import Path
 paths = sys.argv[sys.argv.index("--changed") + 1:-1]
-print(json.dumps({"checks": [{"check": "x.py"}] if any(p.startswith("tools/input") for p in paths) else []}))
+print(json.dumps({"checks": [{"check": Path(p).stem + ".py"} for p in paths if p.startswith("tools/input")]}))
 '''
 
 STEP = '''import os, sys
@@ -145,6 +149,10 @@ class Fixture:
 
     def origin_tip(self):
         return git(self.origin, 'rev-parse', 'bringup')
+
+
+def is_ancestor(cwd, older, newer):
+    return subprocess.run(['git', '-C', str(cwd), 'merge-base', '--is-ancestor', older, newer], env=ENV).returncode == 0
 
 
 def passed(name):
@@ -330,6 +338,30 @@ def reuse_gate(fx):
     assert fx.gate_runs() == runs + 1 and '--changed tools/input.py' in args and '--affected' not in args, args
     assert fx.records()[-1]['gate'].startswith('land-partial-')
     passed('a merged path that affects a check reruns only the affected checks')
+    # Two landings in a row. Both branches start from the same bringup commit and each changes one input; the first lands,
+    # and the second merges it. The first landing's gate records the landed tree, so the second differs from a recorded
+    # tree only by its own file and reruns only the check that file affects. Without that record the nearest recorded tree
+    # is older, and the first branch's file counts as changed too.
+    first, second = fx.worker('first'), fx.worker('second')
+    commit(first, 'tools/input-first.py', 'x\n', 'first input')
+    commit(second, 'tools/input-second.py', 'x\n', 'second input')
+    result = fx.land(first)
+    assert result.returncode == 0, result.stderr
+    landed = fx.records()[-1]['gate']
+    record = json.loads((fx.cache / 'build' / ('gate-' + landed) / 'gate-record.json').read_text())
+    assert record['tree'] == git(first, 'rev-parse', 'HEAD^{tree}'), record
+    assert is_ancestor(fx.bringup, record['base'], 'bringup') and record['base'] != git(first, 'rev-parse', 'HEAD'), record
+    runs = fx.gate_runs()
+    result = fx.land(second)
+    assert result.returncode == 0, result.stderr
+    args = fx.gate_args()[-1].split()
+    changed = args[args.index('--changed') + 1:args.index('--record-base')]
+    assert fx.gate_runs() == runs + 1 and changed == ['tools/input-second.py'], args
+    selected = json.loads(subprocess.run([sys.executable, str(fx.root / 'affected.py'), '--changed', *changed, '--json'],
+                                         capture_output=True, text=True, check=True).stdout)['checks']
+    assert [c['check'] for c in selected] == ['input-second.py'], selected
+    print('measured: the second of two landings selected %d check' % len(selected))
+    passed('a landing gate records the landed tree: the next landing reruns only the checks its own files affect')
 
 
 def stale_guard(fx):
