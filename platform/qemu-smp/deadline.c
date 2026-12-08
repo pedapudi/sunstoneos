@@ -18,6 +18,12 @@ uint64_t sunstone_deadline_now_us(void)
     const uint64_t f=frequency();
     return count/f*1000000u+count%f*1000000u/f;
 }
+uint64_t sunstone_deadline_counter(uint64_t until)
+{
+    const uint64_t f=frequency();
+    if(until/1000000u>(UINT64_MAX-f)/f)return UINT64_MAX;
+    return until/1000000u*f+(until%1000000u*f+999999u)/1000000u;
+}
 void sunstone_deadline_kick(void)
 {
     vInterruptCore(0,0);
@@ -25,7 +31,7 @@ void sunstone_deadline_kick(void)
 void sunstone_deadline_program(uint64_t until)
 {
     if(!until){__asm__ volatile("msr cntv_ctl_el0,xzr\n isb":::"memory");return;}
-    const uint64_t f=frequency(),compare=until/1000000u*f+(until%1000000u*f+999999u)/1000000u,enable=1;
+    const uint64_t compare=sunstone_deadline_counter(until),enable=1;
     __asm__ volatile("msr cntv_cval_el0,%0\n msr cntv_ctl_el0,%1\n isb"
         ::"r"(compare),"r"(enable):"memory");
 }

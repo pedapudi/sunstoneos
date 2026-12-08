@@ -127,6 +127,14 @@ struct ssKernelTask {
     bool indefinite, unordered, off_cpu;
     bool suspended, dead, cleanup_queued, resources_destroyed, cleanup_control_deferred;
     bool offcpu_wait, detach_pending;
+    /* A keyed notification wait (ss_kernel_notify_take_until) takes and clears
+     * the count. When its deadline expires first, the expiry finishes the wait
+     * under the notification gate it already holds and leaves the count taken
+     * here with notify_finished set, so the woken task returns without masking
+     * again. Both flags are written when the task blocks; notify_finished is
+     * set only by the expiry, under the gate. */
+    bool notify_keyed, notify_finished;
+    uint32_t notify_value;
     struct ss_deadline_entry deadline;
 };
 #define SS_K_SAME_LINE(a, b) (offsetof(struct ssKernelTask, a) / SS_CACHE_LINE == \
@@ -134,6 +142,7 @@ struct ssKernelTask {
 _Static_assert(SS_K_SAME_LINE(owner, notification[0]), "a wake's first line holds owner state and notification zero");
 _Static_assert(SS_K_SAME_LINE(ready, generation), "the ready link shares its line with the wait record");
 _Static_assert(SS_K_SAME_LINE(wait_kind, deadline.owner), "the wait flags share a line with the deadline owner");
+_Static_assert(SS_K_SAME_LINE(wait_kind, notify_value), "a keyed expiry's result shares the wait flags' line");
 #undef SS_K_SAME_LINE
 struct ssKernelCPU {
     struct ss_owner run;
@@ -156,7 +165,7 @@ struct ssKernelCPU {
      * due; any CPU may store it, since each stored value was checked. */
     _Atomic uint32_t control_checked;
     uint64_t control_seen[2];
-    /* The kernel tick this CPU's timer is armed for, UINT64_MAX when it is
+    /* The counter value this CPU's timer compares, UINT64_MAX when it is
      * stopped (configSS_LOCAL_TIMERS; written only by this CPU). */
     uint64_t timer_armed;
     bool command_no_wait[SS_OWNER_SLOTS], command_delete[SS_OWNER_SLOTS];
@@ -243,6 +252,10 @@ static uint64_t ssKernelPeriod, ssKernelSpan;
 void ss_kernel_timebase(uint64_t epoch, uint64_t period)
 {
     configASSERT(epoch && period && !atomic_load_explicit(&ssKernelEpoch, memory_order_relaxed));
+    /* CPU0 publishes the epoch as it starts its tick, before any task runs:
+     * no deadline holds a key in ticks once keys become counter values
+     * (ssKernelCounterKeys). */
+    for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c) configASSERT(!ssKernelCPUs[c].deadlines.count);
     ssKernelPeriod = period;
     /* Ticks after the epoch whose counter value fits in 64 bits. */
     ssKernelSpan = (UINT64_MAX - epoch) / period;
@@ -432,6 +445,48 @@ static uint64_t ssKernelNow(void)
     }
 #endif
     return atomic_load_explicit(&ssKernelTime, memory_order_acquire);
+}
+/* Deadline keys (kernel/scheduler/deadline.h, stage D). With the counter time
+ * base, a key is the counter value at which a wait ends: a tick wait's key is
+ * the value at which its tick begins, and a precise wait's key is its own
+ * counter value (ss_kernel_notify_take_until), so the two kinds share each
+ * CPU's heap and the timer compares the key itself. Without the time base
+ * (local timers off, or before the platform publishes the epoch) a key is a
+ * kernel tick. */
+static inline bool ssKernelCounterKeys(void)
+{
+#if configSS_LOCAL_TIMERS
+    return atomic_load_explicit(&ssKernelEpoch, memory_order_acquire) != 0;
+#else
+    return false;
+#endif
+}
+/* Now, as a key. A counter read the core performs early is an earlier now,
+ * which can only postpone an expiry. */
+static uint64_t ssKernelKeyNow(void)
+{
+#if configSS_LOCAL_TIMERS
+    if (ssKernelCounterKeys()) {
+        uint64_t count;
+        __asm__ volatile("mrs %0, cntpct_el0" : "=r"(count) :: "memory");
+        return count;
+    }
+#endif
+    return ssKernelNow();
+}
+/* The key of kernel tick `tick`, UINT64_MAX (no key) for a tick beyond the
+ * counter's 64-bit range. */
+static uint64_t ssKernelTickKey(uint64_t tick)
+{
+#if configSS_LOCAL_TIMERS
+    const uint64_t epoch = atomic_load_explicit(&ssKernelEpoch, memory_order_acquire);
+    if (epoch) {
+        if (tick < configINITIAL_TICK_COUNT) return epoch;
+        if (tick - configINITIAL_TICK_COUNT >= ssKernelSpan) return UINT64_MAX;
+        return epoch + (tick - configINITIAL_TICK_COUNT) * ssKernelPeriod;
+    }
+#endif
+    return tick;
 }
 #ifdef SUNSTONE_LATENCY_CAUSE
 /* The CPUs whose deadlines CPU0's tick reads: all of them, or CPU0 alone when
@@ -1399,11 +1454,13 @@ static void ssKernelCancel(struct ssKernelTask *s)
 #endif
 /* CPU c of 1-7, with the API mask held: arm its timer for the earlier of its
  * next deadline and its slice deadline, or stop the timer when it has
- * neither. The timer registers are written only when that tick changed. EL0
- * cannot write them (CNTKCTL_EL1.EL0PTEN is clear), so there an earlier tick
- * sends this CPU SGI 0, whose interrupt exit arms it at EL1; a later one keeps
- * the earlier compare, whose interrupt finds nothing due and arms again. CPU0
- * keeps the periodic tick. */
+ * neither, so that a CPU with nothing due takes no timer interrupt and waits
+ * in WFI. A deadline's key is the compare value; the slice's tick converts to
+ * the counter value at which it begins. The timer registers are written only
+ * when that value changed. EL0 cannot write them (CNTKCTL_EL1.EL0PTEN is
+ * clear), so there an earlier compare sends this CPU SGI 0, whose interrupt
+ * exit arms it at EL1; a later one keeps the earlier compare, whose interrupt
+ * finds nothing due and arms again. CPU0 keeps the periodic tick. */
 static void ssKernelLocalArm(unsigned c, struct ssKernelCPU *cpu)
 {
     if (!c) return;
@@ -1411,27 +1468,24 @@ static void ssKernelLocalArm(unsigned c, struct ssKernelCPU *cpu)
     if (!epoch) return;
     /* With the epoch published, CPU0's tick reads CPU0's deadlines only. */
     if (!cpu->deadlines.unpublished) ss_deadline_unpublish(&cpu->deadlines);
-    uint64_t tick = atomic_load_explicit(&cpu->slice_deadline, memory_order_relaxed), next;
-    if (ss_deadline_next(&cpu->deadlines, &next) && next < tick) tick = next;
-    if (tick < configINITIAL_TICK_COUNT) tick = configINITIAL_TICK_COUNT;
-    if (tick != UINT64_MAX && tick - configINITIAL_TICK_COUNT >= ssKernelSpan) tick = UINT64_MAX;
-    if (tick == cpu->timer_armed) return;
+    uint64_t compare = ssKernelTickKey(atomic_load_explicit(&cpu->slice_deadline, memory_order_relaxed)), next;
+    if (ss_deadline_next(&cpu->deadlines, &next) && next < compare) compare = next;
+    if (compare == cpu->timer_armed) return;
     if (!((ullPortGetTaskRegister() >> portTASK_REGISTER_EL1_BIT) & 1U)) {
-        if (tick < cpu->timer_armed) ssKernelForce(c);
+        if (compare < cpu->timer_armed) ssKernelForce(c);
         return;
     }
     SS_ARM_BEGIN(c);
-    if (tick == UINT64_MAX) {
+    if (compare == UINT64_MAX) {
         __asm__ volatile("msr cntp_ctl_el0, xzr\n isb" ::: "memory");
     } else {
-        const uint64_t compare = epoch + (tick - configINITIAL_TICK_COUNT) * ssKernelPeriod;
         __asm__ volatile("msr cntp_cval_el0, %0" :: "r"(compare) : "memory");
         if (cpu->timer_armed == UINT64_MAX)
             __asm__ volatile("msr cntp_ctl_el0, %0" :: "r"(UINT64_C(1)) : "memory");
         __asm__ volatile("isb" ::: "memory");
     }
     SS_ARM_END(c);
-    cpu->timer_armed = tick;
+    cpu->timer_armed = compare;
 }
 /* PPI 30 on CPU c of 1-7 (the platform's interrupt handler calls this): stop
  * the timer. The interrupt exit's service expires the due deadline or slice
@@ -1503,7 +1557,9 @@ static void ssKernelMakeReady(struct ssKernelTask *s)
     if (!current || s->ready.priority == current->priority)
         ssKernelSliceRefresh(c, false);
 }
-static void ssKernelBlock(TickType_t ticks, bool indefinite, unsigned kind)
+/* Block the current task in a wait of `kind` that ends at deadline key `key`
+ * when `timed`, and lasts until its event otherwise. */
+static void ssKernelBlockKey(bool timed, uint64_t key, unsigned kind)
 {
     unsigned c = ssKernelCPUId();
     struct ssKernelTask *s = ssKernelCurrent();
@@ -1519,20 +1575,30 @@ static void ssKernelBlock(TickType_t ticks, bool indefinite, unsigned kind)
     ++s->generation;
     atomic_store_explicit(&s->published_wait_generation, s->generation, memory_order_release);
     s->wait_kind = kind;
-    s->indefinite = indefinite && ticks == portMAX_DELAY;
+    s->indefinite = !timed;
     atomic_store_explicit(&s->outcome, SS_K_WAITING, memory_order_release);
     atomic_store_explicit(&s->execution, SS_K_BLOCKED, memory_order_release);
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
     extern void ss_kernel_test_wait_blocked(unsigned, uint64_t) __attribute__((weak));
     if (ss_kernel_test_wait_blocked) ss_kernel_test_wait_blocked(s->ready.slot, s->generation);
 #endif
-    if (!s->indefinite) {
-        uint64_t deadline;
-        configASSERT(ss_deadline_after(ssKernelNow(), (uint64_t)ticks, &deadline));
+    if (timed)
         configASSERT(ss_deadline_insert(&ssKernelCPUs[c].deadlines, &s->deadline,
-                                        s, s->generation, deadline));
-    }
+                                        s, s->generation, key));
     ssKernelCPUs[c].reschedule = true;
+}
+static void ssKernelBlock(TickType_t ticks, bool indefinite, unsigned kind)
+{
+    const bool timed = !(indefinite && ticks == portMAX_DELAY);
+    uint64_t key = 0;
+    if (timed) {
+        uint64_t tick;
+        configASSERT(ss_deadline_after(ssKernelNow(), (uint64_t)ticks, &tick));
+        key = ssKernelTickKey(tick);
+        /* UINT64_MAX means no deadline to a transfer (ssKernelDetachMasked). */
+        configASSERT(key != UINT64_MAX);
+    }
+    ssKernelBlockKey(timed, key, kind);
 }
 static void ssKernelInspect(void *context, unsigned slot, unsigned hint_priority)
 {
@@ -1574,14 +1640,29 @@ static void ssKernelExpired(void *context, const struct ss_deadline_result *resu
     struct ssKernelTask *s = result->context;
     if (s->generation != result->generation || s->dead) return;
     if (atomic_load_explicit(&s->execution, memory_order_acquire) != SS_K_BLOCKED) return;
+#ifdef SS_KERNEL_TEST_DEADLINES
+    extern void ss_kernel_test_expired(unsigned cpu, void *task, uint64_t key);
+    ss_kernel_test_expired(ssKernelCPUId(), s->ready.context, result->deadline);
+#endif
 #ifdef SUNSTONE_LATENCY
-    ss_latency_deadline_ready(s->ready.context, result->deadline);
+    ss_latency_deadline_ready(s->ready.context,
+        ssKernelCounterKeys() ? result->deadline : ss_latency_tick_counter(result->deadline));
 #endif
     if (s->wait_kind == SS_K_NOTIFICATION) {
         struct ss_notification_guard guard;
         ss_notification_gate_begin(&s->notification[s->notify_index], &ssKernelBackend, &guard);
         bool won = ss_notification_wait_observe(&guard, &s->notify_wait, s->generation);
-        if (!won) {
+        if (!won && s->notify_keyed) {
+            /* A keyed wait's timeout is finished here, under the gate a
+             * notifier must also take, so a notify that races this expiry
+             * either won above or finds the wait closed and stays pending
+             * for the next wait: one outcome per wait generation. The keyed
+             * wait takes the whole count (no decrement; clear_exit applies
+             * only to state waits). */
+            s->notify_value = ss_notification_wait_finish(&guard, &s->notify_wait,
+                s->generation, 0, false, true).value;
+            s->notify_finished = true;
+        } else if (!won) {
             /* Timeout closes WAITING while holding the notification gate. A
              * later producer may update the value, but cannot claim another
              * scheduler completion for this same expired wait. */
@@ -1653,7 +1734,7 @@ static bool ssKernelServiceOnce(unsigned c, struct ssKernelCPU *cpu)
     if (!cpu->selecting) {
         SS_PH_BEGIN;
         SS_SERVICE_TRACE_BEGIN;
-        ss_deadline_expire(&cpu->deadlines, ssKernelNow(), SS_DEADLINE_BATCH,
+        ss_deadline_expire(&cpu->deadlines, ssKernelKeyNow(), SS_DEADLINE_BATCH,
                            ssKernelExpired, NULL);
         SS_SERVICE_TRACE_END(c, 3);
         SS_PH_END(6);
@@ -1671,7 +1752,7 @@ static bool ssKernelServiceOnce(unsigned c, struct ssKernelCPU *cpu)
         atomic_store_explicit(&cpu->slice_deadline, UINT64_MAX, memory_order_release);
     }
     uint64_t next;
-    return (ss_deadline_next(&cpu->deadlines, &next) && next <= ssKernelNow()) ||
+    return (ss_deadline_next(&cpu->deadlines, &next) && next <= ssKernelKeyNow()) ||
         ss_owner_has_pending(&cpu->run) || ssKernelControlPending(c) || ssKernelRepairDue(cpu, c);
 }
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
@@ -1684,7 +1765,7 @@ unsigned long ss_kernel_test_continuations(void) { return ssKernelContinuations;
 static bool ssKernelCommandDue(unsigned c, struct ssKernelCPU *cpu)
 {
     uint64_t next;
-    return (ss_deadline_next(&cpu->deadlines, &next) && next <= ssKernelNow()) ||
+    return (ss_deadline_next(&cpu->deadlines, &next) && next <= ssKernelKeyNow()) ||
         ssKernelControlPending(c) || ssKernelRepairDue(cpu, c);
 }
 #endif
@@ -2027,9 +2108,9 @@ static bool ssKernelIRQSwitchReady(unsigned c, struct ssKernelCPU *cpu)
         if (priority <= current->priority) return false;
     }
     if (ssKernelControlPending(c) || ssKernelRepairDue(cpu, c)) return false;
-    uint64_t now = ssKernelNow(), deadline;
-    if ((ss_deadline_next(&cpu->deadlines, &deadline) && deadline <= now) ||
-        atomic_load_explicit(&cpu->slice_deadline, memory_order_relaxed) <= now)
+    uint64_t deadline;
+    if ((ss_deadline_next(&cpu->deadlines, &deadline) && deadline <= ssKernelKeyNow()) ||
+        atomic_load_explicit(&cpu->slice_deadline, memory_order_relaxed) <= ssKernelNow())
         return false;
     /* A global suspension still acknowledges this owner's checkpoint. Do it
      * last so the ordinary fallback retains its existing checkpoint order. */
@@ -2073,7 +2154,7 @@ bool ss_kernel_test_irq_prepare(unsigned kind)
         configASSERT(s->generation != UINT64_MAX);
         ss_deadline_entry_init(&test->stale);
         configASSERT(ss_deadline_insert(&cpu->deadlines, &test->stale, s,
-                                       UINT64_MAX, ssKernelNow()));
+                                       UINT64_MAX, ssKernelKeyNow()));
     } else if (kind == 3) {
         atomic_store_explicit(&cpu->slice_deadline, ssKernelNow(), memory_order_release);
     } else if (kind == 4) {
@@ -2207,9 +2288,12 @@ static BaseType_t ssKernelTick(void)
     const bool local = atomic_load_explicit(&ssKernelEpoch, memory_order_relaxed) != 0;
     const uint64_t now = local ? ssKernelNow() : atomic_fetch_add_explicit(&ssKernelTime, 1, memory_order_acq_rel) + 1;
     const unsigned cores = local ? 1u : configNUMBER_OF_CORES;
+    /* Deadlines compare as keys, slices as ticks (ssKernelCounterKeys). */
+    const uint64_t key_now = local ? ssKernelKeyNow() : now;
 #else
     uint64_t now = atomic_fetch_add_explicit(&ssKernelTime, 1, memory_order_acq_rel) + 1;
     const unsigned cores = configNUMBER_OF_CORES;
+    const uint64_t key_now = now;
 #endif
     for (unsigned c = 0; c < cores; ++c) {
 #ifdef SUNSTONE_LATENCY_CAUSE
@@ -2219,10 +2303,10 @@ static BaseType_t ssKernelTick(void)
         enum ss_deadline_state state = ss_deadline_snapshot(&ssKernelCPUs[c].deadlines.published, &next);
 #ifdef SUNSTONE_LATENCY_CAUSE
         uint64_t cause_slice = atomic_load_explicit(&ssKernelCPUs[c].slice_deadline, memory_order_acquire);
-        bool cause_due = state == SS_DEADLINE_UNKNOWN || (state == SS_DEADLINE_VALUE && next <= now) || cause_slice <= now;
+        bool cause_due = state == SS_DEADLINE_UNKNOWN || (state == SS_DEADLINE_VALUE && next <= key_now) || cause_slice <= now;
         if (cause_due) {
 #else
-        if (state == SS_DEADLINE_UNKNOWN || (state == SS_DEADLINE_VALUE && next <= now) ||
+        if (state == SS_DEADLINE_UNKNOWN || (state == SS_DEADLINE_VALUE && next <= key_now) ||
             atomic_load_explicit(&ssKernelCPUs[c].slice_deadline, memory_order_acquire) <= now) {
 #endif
             if (c) ssKernelForce(c);
@@ -2343,36 +2427,95 @@ static BaseType_t ssKernelNotify(TaskHandle_t task, UBaseType_t index,
     SS_PH_END(0);
     return result.accepted ? pdPASS : pdFAIL;
 }
-static uint32_t ssKernelNotifyWait(UBaseType_t index, uint32_t clear_entry,
-                                   uint32_t clear_exit, bool count, bool decrement,
-                                   TickType_t ticks, bool *matched)
+/* The notification wait, with the API mask `irq` already held. It ends after
+ * `ticks` kernel ticks, or at deadline key `key` when `keyed`; a keyed wait is
+ * a count wait that takes the whole count (clear_exit 0, no decrement). *expired,
+ * when given, says whether the kernel timed the wait out. A keyed wait whose
+ * deadline expired was finished by the expiry (ssKernelExpired), so its task
+ * returns from the yield without a second masked section. */
+static uint32_t ssKernelNotifyWaitMasked(UBaseType_t irq, UBaseType_t index, uint32_t clear_entry,
+                                         uint32_t clear_exit, bool count, bool decrement,
+                                         TickType_t ticks, bool keyed, uint64_t key, bool *matched,
+                                         bool *expired)
 {
+    configASSERT(!keyed || (count && !clear_exit && !decrement));
     configASSERT(index < configTASK_NOTIFICATION_ARRAY_ENTRIES);
-    UBaseType_t irq = ssKernelTaskMask();
     struct ssKernelTask *s = ssKernelCurrent();
     struct ss_notification_guard guard;
     ss_notification_gate_begin(&s->notification[index], &ssKernelBackend, &guard);
     configASSERT(s->generation != UINT64_MAX);
     uint64_t generation = s->generation + 1;
     bool block = ss_notification_wait_enter(&guard, &s->notify_wait, generation,
-                      count ? SS_NOTIFY_WAIT_COUNT : SS_NOTIFY_WAIT_STATE, clear_entry, ticks != 0);
+                      count ? SS_NOTIFY_WAIT_COUNT : SS_NOTIFY_WAIT_STATE, clear_entry, keyed || ticks != 0);
     if (block) {
         s->notify_index = (unsigned)index;
-        ssKernelBlock(ticks, true, SS_K_NOTIFICATION);
+        s->notify_keyed = keyed;
+        s->notify_finished = false;
+        if (keyed) ssKernelBlockKey(true, key, SS_K_NOTIFICATION);
+        else ssKernelBlock(ticks, true, SS_K_NOTIFICATION);
         configASSERT(s->generation == generation);
     } else s->generation = generation;
     ss_notification_gate_end(&guard);
     portCLEAR_INTERRUPT_MASK(irq);
-    if (block) portYIELD();
+    if (block) {
+        portYIELD();
+        /* The expiry made this task ready after it set the flag, and the
+         * switch that resumed it orders that store before this load. */
+        if (s->notify_finished) {
+            if (matched) *matched = s->notify_value != 0;
+            if (expired) *expired = true;
+            return s->notify_value;
+        }
+    }
     irq = portSET_INTERRUPT_MASK();
     ss_notification_gate_begin(&s->notification[index], &ssKernelBackend, &guard);
-    bool timeout = !ticks || atomic_load_explicit(&s->outcome, memory_order_acquire) != SS_K_EVENT_READY;
+    const unsigned outcome = atomic_load_explicit(&s->outcome, memory_order_acquire);
+    bool timeout = (!keyed && !ticks) || outcome != SS_K_EVENT_READY;
     struct ss_notification_finish result = ss_notification_wait_finish(&guard, &s->notify_wait,
                                       generation, clear_exit, decrement, timeout);
     ss_notification_gate_end(&guard);
     portCLEAR_INTERRUPT_MASK(irq);
     if (matched) *matched = result.matched && result.condition;
+    if (expired) *expired = block && outcome == SS_K_TIMED_OUT;
     return result.value;
+}
+static uint32_t ssKernelNotifyWait(UBaseType_t index, uint32_t clear_entry,
+                                   uint32_t clear_exit, bool count, bool decrement,
+                                   TickType_t ticks, bool *matched)
+{
+    return ssKernelNotifyWaitMasked(ssKernelTaskMask(), index, clear_entry, clear_exit, count, decrement,
+                                    ticks, false, 0, matched, NULL);
+}
+/* The precise wait (runtime/deadline.c): take and clear the notification
+ * count of `index`, or time out when the counter reaches `until`. The deadline
+ * joins this CPU's own heap like a tick wait's, so this CPU's timer ends the
+ * wait at that counter value and no other CPU takes part; an event wakes it
+ * earlier, and its owner cancels the deadline as it resumes the task. Only
+ * CPUs 1-7 with the counter time base arm their own timers: on CPU0, or
+ * before the epoch, this returns 0 at once and the caller keeps its own
+ * deadline path. A deadline that has passed readies the task in the first
+ * service pass. With the count taken in *value it returns 2 when the kernel
+ * timed the wait out, the counter having reached `until`, and 1 when a
+ * notification ended it first (or a wait abort did, with no count). It returns
+ * 0, taking nothing, when this path does not apply. */
+int ss_kernel_notify_take_until(UBaseType_t index, uint64_t until, uint32_t *value)
+{
+    UBaseType_t irq = ssKernelTaskMask();
+    /* The mask keeps the task on this CPU until it blocks. */
+    if (!ssKernelCPUId() || !ssKernelCounterKeys() || until == UINT64_MAX) {
+        portCLEAR_INTERRUPT_MASK(irq);
+        return 0;
+    }
+    bool expired = false;
+    *value = ssKernelNotifyWaitMasked(irq, index, 0, 0, true, false, 0, true, until, NULL, &expired);
+    return expired ? 2 : 1;
+}
+/* Whether a precise wait of the calling task, on the CPU it runs on now, takes
+ * ss_kernel_notify_take_until's path. The caller keeps the answer valid only
+ * while it cannot move, as in a critical section. */
+bool ss_kernel_own_deadlines(void)
+{
+    return ssKernelCPUId() && ssKernelCounterKeys();
 }
 
 /* Owner callbacks retain the per-task control FIFO. Object preparation uses a
@@ -3323,6 +3466,28 @@ static void ssKernelPullServe(unsigned c)
         if (cpu->run.ready_bitmap == 0) break;
     }
 }
+#ifdef SS_KERNEL_TEST_DEADLINES
+/* checks/scheduler-precise-qemu.c: a CPU's deadline count and armed compare,
+ * read by another CPU while that CPU is idle, and a move of a task to `cpu`
+ * as an idle pull requests one. */
+unsigned ss_kernel_test_deadlines(unsigned cpu)
+{
+    return __atomic_load_n(&ssKernelCPUs[cpu].deadlines.count, __ATOMIC_ACQUIRE);
+}
+uint64_t ss_kernel_test_timer_armed(unsigned cpu)
+{
+    return __atomic_load_n(&ssKernelCPUs[cpu].timer_armed, __ATOMIC_ACQUIRE);
+}
+bool ss_kernel_test_move(TaskHandle_t task, unsigned cpu)
+{
+    struct ss_kernel_pin pin;
+    if (!ssKernelHandlePin(task, &pin)) return false;
+    struct ssKernelMutation move = { .command = SS_K_MOVE, .argument = cpu, .slot = pin.slot };
+    (void)ss_control_publish(&ssKernelControl, pin.slot, ssKernelMutate, &move);
+    ss_kernel_handle_put(&pin);
+    return move.changed;
+}
+#endif
 static void ssKernelPullIdle(unsigned c, bool idle)
 {
 #ifdef SS_KERNEL_TEST_NO_IDLE_PULL

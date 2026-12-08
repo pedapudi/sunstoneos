@@ -279,16 +279,17 @@ void ss_latency_task_ready(void *task)
         return;
     }
 }
-/* The kernel calls this on the owning core when a deadline at kernel tick
- * `tick` expires for `task`, before it makes the task ready. */
-void ss_latency_deadline_ready(void *task, uint64_t tick)
+/* The kernel calls this on the owning core when a deadline that came due at
+ * the counter value `counter` expires for `task`, before it makes the task
+ * ready. */
+void ss_latency_deadline_ready(void *task, uint64_t counter)
 {
     unsigned p = atomic_load_explicit(&phase, memory_order_acquire);
     if (p != IDLE && p != BUSY) return;
     const unsigned c = portGET_CORE_ID();
     if (c >= LATENCY_CORES || LATENCY_RELEASED(c) || task != wake_task[c] ||
         !atomic_load_explicit(&wake[c].pending, memory_order_acquire) || !admitted(c, p)) return;
-    wake[c].released = wake[c].deadline = ss_latency_tick_counter(tick);
+    wake[c].released = wake[c].deadline = counter;
     wake[c].metric = p == IDLE ? SS_LAT_SCHED_IDLE : SS_LAT_SCHED_BUSY;
 }
 /* A core that times itself keeps its timer sample, taken at its interrupt's

@@ -769,6 +769,8 @@ def c_tables(m):
              ' * OS_DEADLINE_OWNERS; runtime/deadline.c). Only these tables see every service the image links. */',
              '#ifdef SUNSTONE_DEADLINE_IMAGE_SLOTS', '#include "sunstone_deadline_slot.h"',
              'struct sunstone_deadline_slot sunstone_deadline_slots[OS_DEADLINE_OWNERS];',
+             '/* Bit i is set while slot i waits on CPU0\'s deadline timer (runtime/deadline.c). */',
+             'atomic_uint_fast64_t sunstone_deadline_published[(OS_DEADLINE_OWNERS + 63u) / 64u];',
              'const unsigned sunstone_deadline_slot_count = OS_DEADLINE_OWNERS;', '#endif',
              '/* The capture buffer: the 64-byte headroom and the declared frames. Admission takes it from the ledger (apps/os/capture.c). */',
              'const size_t ss_capture_bytes = %du;' % capture_bytes(m),
