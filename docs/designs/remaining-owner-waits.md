@@ -192,6 +192,9 @@ deadline. The provider's wait (`typec_host_notify()` in
 publication appears and once when the provider is revoked.
 [`check-native.py`](../../apps/usb-empty-fail/check-native.py) counts the
 three owners' wakes over one modeled second and fails a build that polls.
+On the board (port 3-1, TYPEC24 empty, entry `1796755470812831084-aaa770a3`) the
+Type-C, GPIO power and host owners woke 1, 0 and 0 times in one second once the
+provider waited on its toggle interrupt.
 
 ## Interrupt routes and remaining provider gaps
 
