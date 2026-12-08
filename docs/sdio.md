@@ -168,9 +168,12 @@ The raw SDIO interrupt bit is separate from command completion. Polls retain
 it in `sdio_pending`; command-status acknowledgements exclude bit 16.
 A command completion therefore cannot discard a function interrupt.
 
-After the function owner services the interrupt source on the card, it may call
-`sunxi_sdio_ack_irq` while the host is ready. The core acknowledges only bit 16
-and reads back raw status. Immediate reassertion remains pending. An
+The function owner calls `sunxi_sdio_ack_irq` while the host is ready and
+immediately before it reads the card's interrupt cause, so a cause raised after
+that read leaves the bit set. The core acknowledges only bit 16 and reads back
+raw status; a bit set again by then remains pending. The manual does not say
+whether the controller sets the bit again while the card holds its interrupt,
+so an owner never acknowledges after reading an empty cause. An
 acknowledgement failure retains the error and stops further access.
 
 This component polls raw status and keeps controller interrupt delivery disabled.

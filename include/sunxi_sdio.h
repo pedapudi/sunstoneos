@@ -102,9 +102,10 @@ void sunxi_sdio_poll(struct sunxi_sdio *);
 /* DONE becomes READY. FAULT is copied but remains terminal with request retained.
  * Output must not overlap host or borrowed request data. */
 int sunxi_sdio_take_result(struct sunxi_sdio *, struct sunxi_sdio_result *);
-/* Polling preserves the SDIO raw interrupt bit. The sole owner may acknowledge
- * it only in READY after servicing the function's interrupt source; immediate
- * reassertion remains latched. This is not a GIC interrupt binding. */
+/* Polling preserves the SDIO raw interrupt bit. The sole owner acknowledges it
+ * in READY immediately before reading the function's interrupt cause, so a
+ * cause raised after that read stays latched; a bit set again by the readback
+ * remains pending. This is not a GIC interrupt binding. */
 int sunxi_sdio_ack_irq(struct sunxi_sdio *);
 /* Shared monotonic observation for the card worker; no backend calls in FAULT. */
 int sunxi_sdio_time(struct sunxi_sdio *, uint64_t *);

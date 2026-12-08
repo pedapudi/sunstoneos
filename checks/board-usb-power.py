@@ -27,6 +27,8 @@ def main():
     parser.add_argument('--from-phase', choices=('ddr-helper-return', 'additional'))
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
+    # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
+    board.CACHE = args.out.resolve() / 'board-cache'; board.CACHE.mkdir()
     results = []
 
     def passed(name):

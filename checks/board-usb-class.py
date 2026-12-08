@@ -352,6 +352,8 @@ def main():
     parser.add_argument('--only', choices=('all', 'admission', 'typed', 'wrappers', 'arena'), default='all')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
+    # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
+    board.CACHE = args.out.resolve() / 'board-cache'; board.CACHE.mkdir()
     if args.only in ('all', 'admission'):
         admission(args.out)
     if args.only in ('all', 'typed'):
