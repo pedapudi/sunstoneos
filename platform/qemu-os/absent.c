@@ -83,3 +83,13 @@ int board_radio_shutdown(struct board_radio *radio,uint64_t deadline)
  * read-only card region links the card interrupt route
  * (tools/sunstone-manifest.py); no interrupt reaches this entry. */
 void os_sd_irq(void) { ABSENT("sd interrupt"); }
+
+/* The fixed-state USB transport (board.c) has no controller: the route table
+ * names the USB0 handler, and nothing raises its line. The transport carries
+ * no requests, so the wake-ups of the real owner have nothing to wake. */
+void os_usb0_irq(void) { ABSENT("usb0 interrupt"); }
+void os_usb0_notify(void) {}
+void os_usb0_lease_renewed(void) {}
+/* The route table also names the Type-C provider's PL9 handler (apps/os/typec-wait.h, linked through the OS patch of
+ * the board main); the virtual board has no Type-C port, so nothing raises its line. */
+void os_typec_irq(void) { ABSENT("typec interrupt"); }

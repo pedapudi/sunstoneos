@@ -914,6 +914,40 @@ class Live:
         require(values == [0xb1, 1, 2], 'The re-arm readback differs: %s.' % values)
         return self.watch_expiry(armed_at, 'runner')
 
+    def srst(self):
+        """--rearm-expiry srst: reset the board through WDT0's software reset register, FEL only (docs/designs/card-boot.md, stage 0).
+
+        A733 manual 8.3.6.3: WDT_SRST_REG at 0x02050008 takes the key 0x16aa in bits 31:16, and bit 0 resets the system; the
+        watchdog functions should be disabled when it is used. The runner reads WDT0 disarmed, writes the key with bit 0 and waits
+        for a new FEL instance, which a reset reaches through the card gate's warm path. The board may leave USB before the FEL
+        request reports, so a request that fails at the transport still counts as sent. If no new instance appears within
+        SRST_WAIT_S and the request completed, the board is still in FEL on the same instance: the register did not reset it."""
+        mode = int(self.tx('readl', hex(crumbs.WDT_MODE)), 16) & 0xffff
+        require(not mode & 1, 'The software reset test starts from a disarmed WDT0; it read mode 0x%x.' % mode)
+        record = self.record['rearm_expiry'] = {'variant': 'srst', 'mode': mode, 'interval_s': 0, 'deadline_s': SRST_WAIT_S,
+                                                'reset': None}
+        self.recovery_deadline = self.now()+SRST_WAIT_S
+        sent_at = self.now()
+        try:
+            self.tx('writel', hex(WDT_SRST), hex(WDT_SRST_RESET), timeout=SRST_REQUEST_S)
+            record['request'] = 'completed'
+        except TransportFailure as error:
+            record['request'] = 'transport failure: %s' % str(error)[:200]
+        self.journal()
+        try:
+            self.wait(max(0, sent_at+SRST_WAIT_S-self.now()))
+        except NoReturn:
+            if record['request'] != 'completed':
+                raise  # the request failed and the board did not return: its state is unknown
+            self.record.pop('no_return', None)
+            words = [int(x, 16) for x in self.tx('readl', hex(WDT_SRST), 'readl', hex(crumbs.WDT_MODE)).split()]
+            record.update(reset=False, seconds_waited=round(self.now()-sent_at, 3), srst_after=words[0], mode_after=words[1] & 0xffff)
+            self.journal()
+            return False
+        record.update(reset=True, seconds_after_arm=round(self.now()-sent_at, 3))
+        self.journal()
+        return True
+
     def rearm_stage2(self):
         """Replay the WDT0 history of the 2026-11-14 boot-once card boot without boot0 and time the reset.
 
@@ -1370,6 +1404,13 @@ BOOT_ONCE_MARGIN_S = 10         # the FEL re-enumeration margin every runner wai
 
 
 REARM_WINDOW_S = 5  # a reset counts as the 16 s interval when it appears within this many seconds after it
+# --rearm-expiry srst: WDT0's software reset register (A733 manual 8.3.6.3) and the key with bit 0, which resets the system.
+WDT_SRST, WDT_SRST_RESET = 0x02050008, 0x16aa0001
+# The FEL request's own bound: the board may leave USB while the request is in flight, and the wait for a new instance starts after it.
+SRST_REQUEST_S = 3
+# The wait for the reset's new instance: the request bound, the gate's warm path and enumeration (about 2 s measured after a WDT0
+# reset), with margin for the host. A reset that comes within it matches; none means the register did not reset the board.
+SRST_WAIT_S = 10
 # --rearm-expiry stage2: the seconds between the gate's cold-path arming and stage 2's arm(), in place of boot0's DRAM training
 # (about 5.1 s measured) and the package load, kept short so the gate's 0xb1 cannot expire first.
 REARM_STAGE2_GAP_S = 3
@@ -1392,6 +1433,23 @@ def rearm_outcome(owner, reset):
     if not record['matched']:
         owner.record['rearm_failure'] = 'The reset came %.3f s after the re-arm, outside %d..%d s.' % (
             seconds, record['interval_s'], record['interval_s']+REARM_WINDOW_S)
+    owner.journal()
+    return 'watchdog-reset'
+
+
+def srst_outcome(owner, reset):
+    """Classify the software reset test: a new instance within SRST_WAIT_S matches; none, with the board still in FEL on the same
+    instance, is a failure-return that leaves the port usable."""
+    record = owner.record['rearm_expiry']
+    if not reset:
+        record['matched'] = False
+        owner.record['rearm_failure'] = 'No reset within %d s of the software reset request; WDT_SRST read 0x%x.' % (
+            SRST_WAIT_S, record['srst_after'])
+        owner.journal()
+        return 'failure-return'
+    before, after, words = owner.returned()
+    owner.record['dram_lost'] = True
+    record.update(mode_at_return=before, matched=True)
     owner.journal()
     return 'watchdog-reset'
 
@@ -1678,6 +1736,11 @@ def run_image(args, backend=Live):
                     # FEL register writes only: nothing is uploaded or launched.
                     result['dram_mode'] = 'sram-only'
                     outcome = timed('rearm-expiry', lambda: rearm_outcome(owner, owner.rearm_runner()))
+                    return rearm_result(result, owner, outcome, evidence, started, stage)
+                if getattr(args, 'rearm_expiry', None) == 'srst':
+                    # One FEL register write: nothing is uploaded or launched.
+                    result['dram_mode'] = 'sram-only'
+                    outcome = timed('rearm-expiry', lambda: srst_outcome(owner, owner.srst()))
                     return rearm_result(result, owner, outcome, evidence, started, stage)
                 if getattr(args, 'rearm_expiry', None) == 'stage2':
                     # The arming replay runs in the launcher SRAM only: no DRAM, nothing launched.
@@ -2709,11 +2772,12 @@ def run_options(parser, submit=False):
     parser.add_argument('--marker-clear-test', action='store_true',
                         help='At first contact, write 0x16aa0000 to the cold-boot marker, read it, set it again and record both '
                         'readbacks (docs/designs/card-fel-recovery.md); requires --approved-by coordinator.')
-    parser.add_argument('--rearm-expiry', choices=('runner', 'gate', 'stage2'),
+    parser.add_argument('--rearm-expiry', choices=('runner', 'gate', 'stage2', 'srst'),
                         help='Measure whether a WDT0 re-arm with no disarm resets the board (docs/board-runner.md, "WDT0 re-arm expiry test"): '
                              '"runner" arms 0x41, then writes 0xb1 and restarts it over FEL and launches nothing; "gate" runs the '
                              'warm-entry SRAM proof, which re-arms 0xb1 over the runner\'s 0x41, and leaves WDT0 armed; "stage2" resets '
-                             'through the card gate, then replays the gate\'s cold-path arming and, 3 s later, stage 2\'s arm(). '
+                             'through the card gate, then replays the gate\'s cold-path arming and, 3 s later, stage 2\'s arm(); "srst" writes WDT0\'s '
+                             'software reset register from a disarmed WDT0 over FEL and times the reset (A733 manual 8.3.6.3). '
                              'Requires --approved-by coordinator and the warm-entry proof image.')
     parser.add_argument('--boot-once-slot', type=Path, metavar='MANIFEST.json',
                         help='Boot the card once instead of launching over FEL: write the boot-once value to GP2, reset through WDT0 and wait, '

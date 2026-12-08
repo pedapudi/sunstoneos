@@ -319,6 +319,7 @@ def decode_published(copied, geometry):
         words = struct.unpack_from('<8Q', copied['npu-register'])
         graphs = words[0]
         out['npu_register'] = {'graphs': graphs, 'bytes': words[1], 'copy_us': words[2], 'decode_us': words[3], 'layout_us': words[4],
+                               'idle_gates': words[5], 'idle_resumes': words[6], 'idle_resume_max_us': words[7],
                                'per_graph_us': {'copy': words[2] / graphs, 'decode': words[3] / graphs, 'layout': words[4] / graphs}
                                if graphs else None}
         if len(copied['npu-register']) == 208:

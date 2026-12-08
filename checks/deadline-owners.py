@@ -104,8 +104,12 @@ CALLBACKS = {
                     'which registers at its entry (drivers/dma/dma_service.c)',
     'dma.c:mask': 'the RAM-copy service\'s retirement callback (dma_service_bind_retirement), called by the dma-service '
                   'worker, which registers at its entry',
-    'npu_runtime_queue.c:power_owner': 'the entry of the NPU queue\'s power worker, which no OS code creates '
-                                       '(npu_runtime_queue_power_start has no OS caller)',
+}
+# Creating functions reached only through a function pointer, with the term whose tasks reach that pointer: their
+# registering creations belong to that term.
+POINTER_CREATORS = {
+    'npu_runtime_queue_power_start': ('npu', 'the EL0 queue\'s open (apps/os/npu-queue.c open_queue, a backend function of '
+                                      'the ring that the npu entry\'s client task serves) starts the idle power owner'),
 }
 
 
@@ -328,6 +332,10 @@ def analyse(image):
         found, missing = image.tasks(roots, boundary)
         terms[name] = found
         unresolved += missing
+    for creator, (term, _) in POINTER_CREATORS.items():
+        for here, function, entry, candidates in image.sites:
+            if term in terms and image.name(function) == creator:
+                terms[term] |= {(here, e) for e in ([entry] if entry else candidates) if image.registers(e)}
     everything = set().union(*terms.values())
     shared, excluded = collections.defaultdict(set), set()
     for task in everything:

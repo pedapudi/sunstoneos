@@ -99,6 +99,11 @@ elseif(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-empty-fail/main.c"
     MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/usb-empty-fail/manifest.json")
   add_sunstone_image(sunstone-a733-os-usb-empty-fail LIFETIME return APPLICATION usb-empty-fail)
+elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam")
+  add_sunstone_application(usb-webcam
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/main.c"
+    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/manifest.json")
+  add_sunstone_image(sunstone-a733-os-usb-webcam LIFETIME return APPLICATION usb-webcam)
 elseif(SUNSTONE_APPLICATION STREQUAL "headset-fixture")
   # Declares the headset device, so the image links the headset library with the Bluetooth stack and mSBC.
   add_sunstone_application(headset-fixture

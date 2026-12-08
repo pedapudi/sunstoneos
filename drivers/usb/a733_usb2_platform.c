@@ -28,13 +28,18 @@ int a733_usb2_platform_outside(struct a733_usb2_platform *p,const void *v,size_t
         a733_pmic_outside(p->pmic,v,n)==1&&
         p->typec->config.ops.outside(p->typec->config.context,v,n)==1;
 }
+/* The DWC_usb31 releases whose global programming follows the pinned dwc3 core (VER_NUMBER, "1.10a" to "2.00a"). */
+static int supported(uint32_t revision)
+{
+    switch(revision){case 0x3131302a:case 0x3132302a:case 0x3136302a:case 0x3137302a:
+        case 0x3138302a:case 0x3139302a:case 0x3230302a:return 1;default:return 0;}
+}
 static int valid(const struct a733_usb2_platform_config *c)
 {
     if(!c->owner||!c->identity||!c->topology||!c->deadline||c->lifetime_deadline<c->deadline||
         c->topology_mode>2||(c->topology_mode&&!c->superspeed)||c->superspeed>1||c->companion_root>1||(c->companion_root&&!c->superspeed)||c->pck_client>=A733_GPU_RESOURCE_CLIENTS||c->supply_uv[0]!=c->supply_uv[1])return 0;
     for(unsigned i=0;i<A733_USB2_SUPPLIES;++i)if(!c->supply_uv[i])return 0;
-    switch(c->revision){case 0x3131302a:case 0x3132302a:case 0x3136302a:case 0x3137302a:
-        case 0x3138302a:case 0x3139302a:case 0x3230302a:break;default:return 0;}
+    if(c->revision&&!supported(c->revision))return 0;
     for(unsigned i=0;i<3;++i){unsigned m=parent_mhz[i][(c->fabric[i]>>24)&7],d=(c->fabric[i]&31)+1;
         if((c->fabric[i]&~fabric_mask[i])||(i&&!(c->fabric[i]&B(31)))||!m||
             m*1000000u%d||c->fabric_hz[i]!=m*1000000u/d)return 0;}
@@ -61,6 +66,8 @@ int a733_usb2_platform_init(struct a733_usb2_platform *p,const struct a733_usb2_
         .rails=rails,.pmic=pmic,.pck=pck,.typec=typec,.deadline=c->deadline};
     atomic_init(&p->busy,0);return 1;
 }
+int a733_usb2_platform_attaching(const struct a733_usb2_platform *p)
+{return p&&p->self==p&&!p->failed&&!p->stop_phase&&p->phase==ATTACH;}
 static int timely(struct a733_usb2_platform *p)
 {uint64_t n;if(p->ops.now(p->cookie,&n)!=1||!a733_monotonic_advance(n,&p->last_now))return 0;return n<p->deadline&&n<p->config.lifetime_deadline;}
 static int health(struct a733_usb2_platform *);
@@ -160,14 +167,14 @@ static int masked(struct a733_usb2_platform *p)
 static int globals(struct a733_usb2_platform *p)
 {
     uint32_t id,revision,mode,power,phy;
-    if(!rd(p,DWC+0xc120,&id)||(id>>16)!=0x3331||!rd(p,DWC+0xc1a0,&revision)||revision!=p->config.revision||
+    if(!rd(p,DWC+0xc120,&id)||(id>>16)!=0x3331||!rd(p,DWC+0xc1a0,&revision)||(p->config.revision?revision!=p->config.revision:!supported(revision))||
         !rd(p,DWC+0xc140,&mode)||((mode&3)!=1&&(mode&3)!=2)||!rd(p,DWC+0xc144,&power)||
         ((power>>24)&3)>1||!rd(p,DWC+0xc14c,&phy)||(((phy>>2)&3)!=1&&((phy>>2)&3)!=3)||
         (p->config.superspeed&&(!(phy&3)||(phy&3)>2)))return 0;
     /* Board phy_type=utmi: eight-bit interface, source-defined turnaround9.
      * Both suspend quirks and ENBLSLPM are disabled for the active profile. */
     if(!update(p,DWC+0xc200,0x80003d58,9u<<10)||!update(p,DWC+0xc2c0,B(31)|B(17),0))return 0;
-    uint32_t ctl=(1500u<<19)|B(12);
+    p->revision=revision;uint32_t ctl=(1500u<<19)|B(12);
     if(revision==0x3230302a&&((power>>24)&3))ctl|=1;
     /* 24MHz reference: integer period41ns, residual adjustment2032, decrement10. */
     return update(p,DWC+0xc110,0xfff8383b,ctl)&&

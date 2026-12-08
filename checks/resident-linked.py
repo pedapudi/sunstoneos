@@ -107,6 +107,8 @@ class USBModel(Model):
         self.reg[1]['currentel'] = 4
         self.svc_mode = 4  # The retained physical owner runs at EL1t, using SP_EL0.
         self.hooks[self.s['a733_pmic_result']] = lambda: result
+        # The owner registers its precise-wait slot before startup (apps/os/usb0-wait.h); the kernel slots are not modeled.
+        self.hooks[self.s['board_service_deadline_register']] = lambda: 1
 
     def code(self, uc, address, size, unused):
         if address == self.s['vTaskSuspend']:

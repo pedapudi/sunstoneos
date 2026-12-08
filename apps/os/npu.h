@@ -55,6 +55,7 @@ unsigned os_npu_stopped(void);
 int os_npu_progress(void);
 int os_npu_wait(void); /* Client task: notification or absolute session/stop deadline. */
 void os_npu_publish_wakes(void); /* Client task, after the stopped proof. */
+void os_npu_idle_record(uint64_t gates,uint64_t resumes,uint64_t max_us); /* The EL0 queue's close. */
 /* Published finite result with local stop complete and no retained failure. */
 int os_npu_complete(void);
 /* Task context only: preserve a late atomic failure before generic cleanup. */

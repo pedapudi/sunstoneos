@@ -37,6 +37,11 @@ def compile_image(args, profile, mutant=None):
     begin = tables.index('const struct a733_irq_route a733_irq_routes[]')
     end = tables.index('\n', tables.index('const unsigned os_return_irq_capacity=', begin))
     declaration = tables[begin:end]
+    if mutant == 'usb0-route-always':
+        # The route table before the USB0 route followed the declaration: line 188 in every image.
+        thermal = '    {71,0,0xd8,os_thermal_irq},\n'
+        assert declaration.count(thermal) == 1 and '{188,' not in declaration
+        declaration = declaration.replace(thermal, thermal+'    {188,0,0xd8,os_usb0_irq},\n')
     memory = (args.tree/'platform/a733-smp-cached/memory.c').read_text()
     start = memory.index('    for (unsigned i = 0; i < 512; ++i) {\n        uintptr_t a = 0x42000000')
     end_mapping = memory.index(';', memory.index('    a733_cached_el1_l2[16] = 0;', start))+1
@@ -76,7 +81,7 @@ void fixture_monitor_mapping(void){
     if 'usb' in profile:
         flags += ['-DSUNSTONE_BOARD_USB2_IRQ=1']
     source = args.tree/'apps/os/cpu-return-spi.c'
-    if mutant:
+    if mutant in ('hardcap-four', 'stale-resave'):
         text = source.read_text()
         if mutant == 'hardcap-four':
             old = 'a733_irq_route_count>os_return_irq_capacity'
@@ -118,6 +123,10 @@ def readonly_word(elf, symbols, name):
     return int.from_bytes(section.data()[offset:offset+4], 'little')
 
 
+def mutant_route(path):
+    return path.parent.name.endswith('usb0-route-always')
+
+
 def run(path, profile, case):
     image = Image(path, {'qualification_report', 'os_return_irq'})
     with path.open('rb') as stream:
@@ -145,7 +154,11 @@ def run(path, profile, case):
     capacity = image.address('os_return_irq_capacity')
     assert get(count) == get(capacity) == expected
     ids = [get(image.address('a733_irq_routes')+16*i, 2) for i in range(expected)]
-    assert {35,71,97,143} <= set(ids)
+    assert {35,71,97} <= set(ids)
+    # The fixture application declares neither I2S capture nor the radio, so neither owner runs and neither line is routed.
+    assert not {143,194} & set(ids), (case, 'I2S or radio route without its owner')
+    # The fixture application declares no USB device, so the USB0 owner never runs and its line is not routed.
+    assert (188 in ids) == (mutant_route(path)), (case, 'USB0 route without its owner')
     if 'gpu' in profile:
         assert expected >= 5 and 95 in ids
     if 'usb' in profile:
@@ -159,7 +172,7 @@ def run(path, profile, case):
         put(address, value, 8 if address >= GIC+0x6000 else 4)
     report = image.address('a733_qualification_report')
     put(report+image.layouts['qualification_report']['deadline'], 100000, 8)
-    state = {'post_clean': False, 'writes': [], 'gic_reads': 0, 'fail_readback': False}
+    state = {'post_clean': False, 'writes': [], 'gic_reads': 0, 'fail_readback': False, 'held': None}
     def invoke(name):
         u.reg_write(UC_ARM64_REG_SP, 0x420e0000)
         u.reg_write(UC_ARM64_REG_LR, 0x423ff000)
@@ -182,7 +195,9 @@ def run(path, profile, case):
             state['writes'].append((address, size, value))
             if 0x280 <= address-GIC < 0x300:
                 target = address-0x80
-                put(target, get(target)&~value)
+                held = state['held']
+                keep = 1<<(held%32) if held is not None and target == GIC+0x200+held//32*4 else 0
+                put(target, get(target)&~(value&~keep))
     def read(uc, access, address, size, value, unused):
         if GIC <= address < GIC+0x10000:
             state['gic_reads'] += 1
@@ -196,6 +211,17 @@ def run(path, profile, case):
         put(GIC+base+last//32*4, 1<<(last%32))
     invoke('os_cpu_return_spi_save')
     saved_count = image.address('saved_count')
+    if case == 'usb0-held':
+        # usb0-held: in a returning lifetime no owner serves the MUSB, which stays as the boot ROM's FEL service left it.
+        # A bus event during the session (the host suspending the idle link) raises its level line, INTID 188, after
+        # the save; the distributor then shows the line pending again after every GICD_ICPENDR write. The return must
+        # survive it: a routed line refuses the restore, and an image whose application declares no USB device does
+        # not route it.
+        state['held'] = 188
+        put(GIC+0x200+188//32*4, get(GIC+0x200+188//32*4) | 1<<(188%32))
+        result = invoke('os_cpu_return_spi_restore')
+        assert result, (case, 'routed held line', 188 in ids, get(saved_count))
+        return {'case':case, 'routes':expected, 'usb0_routed':188 in ids, 'restored':bool(result)}
     if case.startswith('save-'):
         assert get(saved_count) == 0 and not invoke('os_cpu_return_spi_restore'), (case, 'failed initial save accepted')
         return {'case':case, 'routes':expected, 'refused':True}
@@ -252,17 +278,18 @@ def main():
     mapping_hash = table_hash = None
     cases = ('success', 'save-enabled', 'save-pending', 'save-active', 'resave-overflow',
              'resave-table', 'resave-enabled', 'restore-control', 'restore-enabled',
-             'restore-active-deadline', 'restore-readback')
+             'restore-active-deadline', 'restore-readback', 'usb0-held')
     for profile in ('headset', 'gpu-headset', 'usb-gpu-headset'):
         image, mapping_hash, table_hash = compile_image(args, profile)
         rows.extend(run(image, profile, case) for case in cases)
     rejected = []
-    for name, case in (('hardcap-four', 'success'), ('stale-resave', 'resave-table')):
+    for name, case in (('hardcap-four', 'success'), ('stale-resave', 'resave-table'), ('usb0-route-always', 'usb0-held')):
         image, _, _ = compile_image(args, 'gpu-headset', name)
         try:
             run(image, 'gpu-headset', case)
         except AssertionError as error:
-            diagnostic = 'declaration-sized save refused' if name == 'hardcap-four' else 'old save survived refused re-save'
+            diagnostic = {'hardcap-four': 'declaration-sized save refused', 'stale-resave': 'old save survived refused re-save',
+                          'usb0-route-always': 'routed held line'}[name]
             assert diagnostic in str(error), (name, 'wrong mutant failure', str(error))
             rejected.append({'mutation':name, 'failure':str(error)})
         else:

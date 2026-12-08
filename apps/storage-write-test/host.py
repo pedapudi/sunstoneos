@@ -110,7 +110,9 @@ def decode(payload):
         digests = payload[8 * len(FIELDS):8 * len(FIELDS) + 64]
         out['extent'] = {'written_bytes': out['written_bytes'], 'pieces': out['flushes'], 'readback_sha256': digests[:32].hex(),
                          'candidate_sha256': digests[32:].hex(), 'sector0_expected': out['volume_size'] == 1,
-                         'write_seconds': sec(out['flush_ticks']), 'readback_seconds': sec(out['read_ticks'])}
+                         'write_seconds': sec(out['flush_ticks']), 'readback_seconds': sec(out['read_ticks']),
+                         # 1: the final read-back differed and the first sector was written as zeros again and read back zero; 2: that re-zero failed
+                         'first_sector_rezeroed': out['recoveries']}
     out['phase_seconds'] = {k: sec(out[k + '_ticks']) for k in ('create', 'generate', 'flush', 'close', 'total')}
     out['flush_latency_ms'] = {k: sec(out['flush_' + k]) * 1e3 for k in ('p50', 'p99', 'max')}
     if out['owner_elapsed_us']:
@@ -136,7 +138,7 @@ def failures(decoded, candidate_sha256=None):
         wanted = candidate_sha256 or e['candidate_sha256']
         if decoded['status'] == 0 and decoded['mismatches'] == 0 and e['sector0_expected'] and e['readback_sha256'] == e['candidate_sha256'] == wanted:
             return []
-        return [f"status {decoded['status']} detail {decoded['detail']} mismatches {decoded['mismatches']} sector0 as expected {e['sector0_expected']} "
+        return [f"status {decoded['status']} detail {decoded['detail']} mismatches {decoded['mismatches']} first sector re-zeroed {e['first_sector_rezeroed']} sector0 as expected {e['sector0_expected']} "
                 f"read-back {e['readback_sha256']} candidate {e['candidate_sha256']}"]
     if decoded['mismatches'] == 0 and (decoded['status'] == 0 or guard_stop(decoded)):
         return []

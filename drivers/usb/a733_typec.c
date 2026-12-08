@@ -11,6 +11,12 @@
 #define DEBOUNCE_US UINT64_C(120000)
 #define RISE_US UINT64_C(275000)
 #define FALL_US UINT64_C(650000)
+/* A poll that found a lock, ledger or publication busy for one nonblocking call of another owner, which publishes no
+ * release, polls again after a small multiple of such a call. */
+#define RETRY_US UINT64_C(50)
+/* Setup waits on clock, rail and PMIC requests that publish no completion to this task; it polls again at the former
+ * one-tick cadence. Supply settling (5,160 us) and verification bound this phase. */
+#define PREPARE_RETRY_US UINT64_C(1000)
 static int same(const void *a,const void *b,size_t bytes)
 {const unsigned char *x=a,*y=b;for(size_t i=0;i<bytes;i++)if(x[i]!=y[i])return 0;return 1;}
 static int intact(struct a733_typec *s)
@@ -22,6 +28,7 @@ static int clock_read(struct a733_typec *s)
 static void fault(struct a733_typec *s)
 {
     a733_typec_revoke(s);
+    s->wait_until=0;s->wait_irq=0;
     if(!s->shutdown_attempted){
         s->shutdown_attempted=1;s->state=A733_TYPEC_SHUTDOWN;s->transaction=0;s->step=0;
         if(!a733_deadline_after(s->now,FALL_US,&s->shutdown_deadline))s->shutdown_deadline=UINT64_MAX;
@@ -38,7 +45,7 @@ int a733_typec_init(struct a733_typec *s,const struct a733_typec_config *c)
        !c->qualification||!c->recovery||c->source_min_mv<4750||c->source_max_mv>5500||
        c->source_min_mv>c->source_max_mv||c->displayport>1||
        (c->displayport&&c->source_max_mv>5250)||c->source_ma<500||!c->zero_threshold_max_mv||
-       c->zero_threshold_max_mv>800||c->device_id<0x80||c->device_id>0x82||
+       c->zero_threshold_max_mv>800||(c->device_id&&(c->device_id<0x80||c->device_id>0x82))||
        !c->ops.outside||!c->ops.now||!c->ops.servicing||!c->ops.prepare||!c->ops.live||
        !c->ops.vbus||!c->ops.irq||!a733_ranges_disjoint(s,sizeof(*s),c,sizeof(*c))||
        !a733_ranges_disjoint(s,sizeof(*s),c->bus,sizeof(*c->bus)))return 0;
@@ -50,7 +57,7 @@ int a733_typec_begin(struct a733_typec *s,uint64_t deadline)
 {
     if(!intact(s)||s->state!=A733_TYPEC_NEW||s->config.ops.servicing(s->config.context)!=1||
        !deadline||!clock_read(s)||deadline<=s->now)return -1;
-    s->startup_deadline=deadline;s->last_service=s->now;s->state=A733_TYPEC_PREPARE;return 0;
+    s->startup_deadline=deadline;s->state=A733_TYPEC_PREPARE;return 0;
 }
 /* Repeated polls advance this one actual shared-engine transaction. */
 static int io(struct a733_typec *s,unsigned reg,unsigned reading,unsigned value)
@@ -87,7 +94,7 @@ static int measured(struct a733_typec *s)
     switch(s->measuring){
     case 0:r=setting(s,2,s->measure_switch,255);if(r==1)++s->measuring;return r<0?-1:0;
     case 1:r=setting(s,4,s->measure_word,127);if(r==1){if(!a733_deadline_after(s->now,100,&s->until))return -1;++s->measuring;}return r<0?-1:0;
-    case 2:if(s->now>=s->until)++s->measuring;return 0;
+    case 2:if(s->now>=s->until)++s->measuring;else s->wait_until=s->until;return 0;
     case 3:r=io(s,0x40,1,0);if(r==1){s->status=s->value;s->measure_result=!!(s->value&COMP);s->state=s->after_measure;}return r<0?-1:0;
     default:return -1;
     }
@@ -113,6 +120,8 @@ static int output(struct a733_typec *s,unsigned on)
     if(s->stop_deadline&&d>s->stop_deadline)d=s->stop_deadline;
     int r=s->config.ops.vbus(s->config.context,on,d);
     if(r==1)s->enabled=on;
+    /* The power task notifies this task when it answers; d bounds the wait if it does not. */
+    else if(!r)s->wait_until=d;
     return r;
 }
 static int active(struct a733_typec *s)
@@ -122,6 +131,7 @@ static int active(struct a733_typec *s)
     case 0:{
         uint64_t d;if(!a733_deadline_after(s->now,1000,&d))return -1;
         r=s->config.ops.irq(s->config.context,&s->irq_level,d);
+        if(!r)s->wait_until=s->now+RETRY_US;
         if(r!=1)return r<0?-1:0;
         if(!s->irq_level)return -1;
         /* RISE cleared the interrupt registers and unmasked only VBUSOK,
@@ -154,17 +164,22 @@ static int active(struct a733_typec *s)
 }
 static int step(struct a733_typec *s)
 {
+    /* All interrupt sources stay masked except I_TOGDONE, which LOOK waits on; the last row clears the global
+     * INT_MASK once the masks hold, as the Linux driver's fusb302_init_interrupt and set_toggling do. */
     static const uint8_t setup[][3]={{0x0b,0x0f,0x0f},{2,0,255},{3,0xb0,0xf7},
-        {6,0x24,0x2f},{7,0,0x73},{8,6,0xef},{9,0,0x5f},{0xa,255,255},{0xe,255,255},{0xf,1,1}};
+        {6,0x24,0x2f},{7,0,0x73},{8,6,0xef},{9,0,0x5f},{0xa,255,255},{0xe,0xbf,255},{0xf,1,1},{6,4,0x2f}};
     int r;
     switch(s->state){
     case A733_TYPEC_PREPARE:
         r=s->config.ops.prepare(s->config.context,s->startup_deadline);
-        if(r==1){s->prepared=1;s->state=A733_TYPEC_OFF;}return r<0?-1:0;
+        if(r==1){s->prepared=1;s->state=A733_TYPEC_OFF;}else if(!r)s->wait_until=s->now+PREPARE_RETRY_US;
+        return r<0?-1:0;
     case A733_TYPEC_OFF:
         r=output(s,0);if(r==1)s->state=A733_TYPEC_ID;return r<0?-1:0;
     case A733_TYPEC_ID:
-        r=io(s,1,1,0);if(r==1){if(s->value!=s->config.device_id)return -1;s->state=A733_TYPEC_RESET;}return r<0?-1:0;
+        /* An image that pins no identity admits the version-A identities the data sheet's register map covers. */
+        r=io(s,1,1,0);if(r==1){if(s->config.device_id?s->value!=s->config.device_id:s->value<0x80||s->value>0x82)return -1;
+            s->device_id=s->value;s->state=A733_TYPEC_RESET;}return r<0?-1:0;
     case A733_TYPEC_RESET:
         r=io(s,0xc,s->step!=0,1);
         if(r==1){if(!s->step)++s->step;else if(!(s->value&1)){s->state=A733_TYPEC_SETUP;s->step=0;}}
@@ -177,13 +192,24 @@ static int step(struct a733_typec *s)
         }
         s->step=0;s->state=A733_TYPEC_LOOK;return 0;
     case A733_TYPEC_LOOK:
+        /* Toggling raises I_TOGDONE when it stops on a result, the one interrupt SETUP leaves unmasked, so INT_N
+         * wakes the provider. Read INTERRUPTA, which clears it, then the toggle result in STATUS1A. */
         if(s->step==0){r=setting(s,8,0x27,0xef);if(r==1)++s->step;return r<0?-1:0;}
-        if(s->step==1){
+        if(s->step==1){r=io(s,0x3e,1,0);if(r==1)++s->step;return r<0?-1:0;}
+        if(s->step==2){
             r=io(s,0x3d,1,0);
-            if(r==1){unsigned result=(s->value>>3)&7;if(result==1||result==2)++s->step;else if(result)return -1;}
+            if(r==1){
+                unsigned result=(s->value>>3)&7;
+                if(result==1||result==2)++s->step;
+                else if(result)return -1;
+                else{s->step=1;s->wait_until=UINT64_MAX;s->wait_irq=1;}
+            }
             return r<0?-1:0;
         }
-        r=setting(s,8,6,0xef);
+        if(s->step==3){r=setting(s,8,6,0xef);if(r==1)++s->step;return r<0?-1:0;}
+        /* With toggling off, clear an I_TOGDONE latched after the first read, so INT_N is high when the power task
+         * starts watching it. */
+        r=io(s,0x3e,1,0);
         if(r==1){s->step=0;s->classification_step=0;measure(s,0xc4,38,A733_TYPEC_CLASSIFY);}
         return r<0?-1:0;
     case A733_TYPEC_MEASURE:return measured(s);
@@ -208,6 +234,8 @@ static int step(struct a733_typec *s)
             if(r==1){s->candidate_since=s->now;s->step=1;}return r<0?-1:0;
         }
         if(s->step==1){
+            /* I_COMP_CHNG latches a detach at any time in the window, so one check at its end finds it. */
+            if(s->now-s->candidate_since<DEBOUNCE_US){s->wait_until=s->candidate_since+DEBOUNCE_US;return 0;}
             r=io(s,0x40,1,0);
             if(r==1){if(s->value&COMP){s->state=A733_TYPEC_LOOK;s->step=0;}else s->step=2;}
             return r<0?-1:0;
@@ -246,7 +274,15 @@ static int step(struct a733_typec *s)
     case A733_TYPEC_RISE:
         if(s->now>=s->until)return -1;
         if(s->step==0){
-            r=io(s,0x40,1,0);if(r==1){if(s->value&COMP)return -1;if(s->value&VBUSOK)++s->step;}return r<0?-1:0;
+            /* Each read renews progress_until, so the reads come at REFRESH_US, inside the power task's FRESH_US
+             * lease, until VBUSOK or the rise limit. */
+            r=io(s,0x40,1,0);
+            if(r==1){
+                if(s->value&COMP)return -1;
+                if(s->value&VBUSOK)++s->step;
+                else s->wait_until=s->now+A733_TYPEC_REFRESH_US<s->until?s->now+A733_TYPEC_REFRESH_US:s->until;
+            }
+            return r<0?-1:0;
         }
         /* Clear observations caused by our own threshold/mux changes, then
          * enable only VBUS/CC and overtemperature/OCP interrupt sources. */
@@ -273,7 +309,7 @@ static int step(struct a733_typec *s)
         if(!s->measure_result&&!(s->status&VBUSOK)){s->state=A733_TYPEC_OFF_RETAINED;return 0;}
         if(s->now>=s->shutdown_deadline){s->state=A733_TYPEC_UNCERTAIN;return -1;}
         measure(s,0,0x40,A733_TYPEC_DISCHARGE);return 0;
-    case A733_TYPEC_OFF_RETAINED:case A733_TYPEC_UNCERTAIN:return 0;
+    case A733_TYPEC_OFF_RETAINED:case A733_TYPEC_UNCERTAIN:s->wait_until=UINT64_MAX;return 0;
     default:return -1;
     }
 }
@@ -283,13 +319,18 @@ int a733_typec_poll(struct a733_typec *s)
     if(s->config.ops.servicing(s->config.context)!=1)return -1;
     unsigned zero=0;if(!atomic_compare_exchange_strong_explicit(&s->entered,&zero,1,memory_order_acquire,memory_order_relaxed)){a733_typec_revoke(s);return -1;}
     int r=0;unsigned oldstep=s->step,oldstage=s->state;enum a733_twi_state oldbus=s->config.bus->state;
+    s->wait_until=0;s->wait_irq=0;
     if(!clock_read(s)){fault(s);s->state=A733_TYPEC_UNCERTAIN;goto done;}
+    /* No service-gap limit: a late poll only lengthens a hold that is a minimum (settle, debounce) or checks a limit
+     * at the poll (startup, rise, discharge). While VBUS is on, the power task drops it when progress_until or
+     * power_until lapses, whatever this task does. */
     if(!s->shutdown_attempted&&
        (atomic_load_explicit(&s->revoked,memory_order_acquire)||
-        (s->state<A733_TYPEC_MONITOR&&s->now>=s->startup_deadline)||
-        (s->prepared&&s->now-s->last_service>A733_TYPEC_SERVICE_GAP_US)))fault(s);
-    s->last_service=s->now;
-    if(s->prepared&&!s->shutdown_attempted){r=s->config.ops.live(s->config.context);if(r<0)fault(s);else if(!r)goto done;}
+        (s->state<A733_TYPEC_MONITOR&&s->now>=s->startup_deadline)))fault(s);
+    if(s->prepared&&!s->shutdown_attempted){
+        r=s->config.ops.live(s->config.context);
+        if(r<0)fault(s);else if(!r){s->wait_until=s->now+RETRY_US;goto done;}
+    }
     r=step(s);
     if(!clock_read(s)||r<0){if(!s->shutdown_attempted)fault(s);else if(s->state!=A733_TYPEC_UNCERTAIN)s->state=A733_TYPEC_UNCERTAIN;}
     if(oldstep!=s->step||oldstage!=(unsigned)s->state||oldbus!=s->config.bus->state){
@@ -298,9 +339,19 @@ int a733_typec_poll(struct a733_typec *s)
     if(r==2&&!s->shutdown_attempted){
         int health=s->config.ops.live(s->config.context);
         if(health<0||!clock_read(s))fault(s);
-        else if(health==1){r=publish(s);if(r==1){s->step=0;s->pd_turn=s->config.displayport;}else if(r<0)fault(s);}
-        else r=0;
+        else if(health==1){
+            r=publish(s);
+            if(r==1){
+                s->step=0;s->pd_turn=s->config.displayport;
+                /* Monitoring sleeps until the next status refresh, or until INT_N reports a change. */
+                if(!s->pd_turn){s->wait_until=s->status_at+A733_TYPEC_REFRESH_US;s->wait_irq=1;}
+            }else if(r<0)fault(s);
+            else s->wait_until=s->now+RETRY_US;
+        }
+        else{r=0;s->wait_until=s->now+RETRY_US;}
     }
+    /* An I2C transfer in flight is polled again at once. */
+    if(s->config.bus->state>=A733_TWI_BEGIN&&s->config.bus->state<=A733_TWI_COMPLETE){s->wait_until=0;s->wait_irq=0;}
 done:
     atomic_store_explicit(&s->entered,0,memory_order_release);
     return atomic_load_explicit(&s->revoked,memory_order_acquire)?-1:r==1?1:0;

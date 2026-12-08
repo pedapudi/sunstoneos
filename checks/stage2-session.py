@@ -31,12 +31,14 @@ def module(name, path):
     return value
 
 
-def native_entry(image, raw, initial=None, consumed=False, record=0):
+def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, restarted=None):
     """Run actual enter() through refusal or image entry; model only MMIO/counter.
 
     SD loading/hashing and CPU ownership precede this boundary. No SD operation
     is possible here; finish() observes an uninitialized card and the modeled
-    cold owner has no retained secondaries.
+    cold owner has no retained secondaries. Each counter read advances the
+    counter by `tick` ticks; `restarted` sets the counter value of the last
+    WDT0 restart, which the card reads would have stored.
     """
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     cpu.mem_map(0x41000000, 0x7000000)
@@ -45,6 +47,8 @@ def native_entry(image, raw, initial=None, consumed=False, record=0):
     cpu.mem_write(SESSION, raw)
     if consumed:  # The entry consumed the card first stage's cold state.
         cpu.mem_write(image.address('gated'), (1).to_bytes(4, 'little'))
+    if restarted is not None:
+        cpu.mem_write(image.address('restarted'), restarted.to_bytes(8, 'little'))
     # The gate record the entry kept (report reserved1[22]); ONCE (0x1000) marks a boot-once boot.
     cpu.mem_write(image.address('a733_stage2_report') + 368, record.to_bytes(8, 'little'))
     header = bytearray(512)
@@ -76,7 +80,7 @@ def native_entry(image, raw, initial=None, consumed=False, record=0):
     def special(uc, address, size, unused):
         word = int.from_bytes(uc.mem_read(address, 4), 'little')
         if word & ~31 == 0xd53be020:  # MRS CNTPCT_EL0
-            ticks[0] += 24
+            ticks[0] += tick
             uc.reg_write(a64.UC_ARM64_REG_X0 + (word & 31), ticks[0])
         elif word == 0xd503205f or word == 0xd503207f:  # WFE / WFI
             terminal.append('refused')
@@ -132,31 +136,41 @@ def last_steps(marks):
 
 
 def armed_stop(args, image, plain, results):
-    """The diagnostic build: a boot-once boot arms 0x41 from mode 0 and parks without entering the OS; any other cold
-    boot parks before arming, under the gate's 16 s watchdog."""
-    chain = module('stage2_chain', 'tools/boot_chain.py')
-    stage = next(s for s in chain.STAGES if s['name'] == 'os')
+    """The diagnostic build never enters the OS and writes no WDT0 register. A boot-once boot stops restarting the gate's
+    0xb1 and waits STOP_WAIT_S (26 s) after the last restart for its expiry, then returns to FEL through ROM 0x20; any
+    other cold boot returns at once (docs/designs/card-boot.md, stage 2)."""
     gate = {0x02050014: 0xb1, 0x02050010: 1, 0x02050018: 2}
-    result = native_entry(image, plain, gate, consumed=True, record=0x0c029041)
+    hz = 24000000
+    restarted = 2 * hz  # after the modeled counter's start (1 s) and before entry
+    rom = [[0x08001004, 0x20], [0x08001008, 0]]
+    # One counter read per modeled second, so the wait ends within the instruction budget.
+    result = native_entry(image, plain, gate, consumed=True, record=0x0c029041, tick=hz, restarted=restarted)
     assert result['terminal'] == 'refused' and result['contract'] == bytes(len(result['contract'])), 'armed-stop-once'
-    assert [address for address, _ in result['writes']] == [0x02050014, 0x02050018, 0x02050010, 0x02050014, 0x0205000c]
-    assert result['registers'][0x02050014] == 0x41
-    assert chain.armings(result['writes'], 0xb1) == [(stage['arming'], stage['mode'])], result['writes']
-    assert last_steps(result['marks'])[-1] == (0x0f, 0), result['marks']
+    assert not any(0x02050000 <= address < 0x02051000 for address, _ in result['writes']), result['writes']
+    assert result['writes'][-2:] == rom, result['writes']
+    assert result['registers'][0x02050014] == 0xb1
+    steps = last_steps(result['marks'])
+    assert steps[-2:] == [(0x0e, 0), (0x0f, 0)], result['marks']
+    assert dict(result['marks'])[stage2_marks.ESR] == 0x1b1, result['marks']
+    assert struct.unpack_from('<2Q', result['report'], 24) == (8, 0x1b1)
+    # The wait counts from the last restart and lasts 26 s; the counter advances 1 s per read in this model.
+    assert restarted + 26 * hz <= result['ticks'] <= restarted + 28 * hz, result['ticks']
     assert result['session'] == plain, 'the stop comes before the session is stamped'
-    results.append(dict(name='armed-stop-once-arms-0x41-and-parks', accepted=True, linked=True))
-    for name, record, consumed in (('armed-stop-cold-power-up-keeps-0xb1', 0x0c028000, True),
-                                   ('armed-stop-not-consumed-keeps-0xb1', 0, False)):
+    results.append(dict(name='armed-stop-once-waits-26-s-then-rom-return', accepted=True, linked=True))
+    for name, record, consumed in (('armed-stop-cold-power-up-rom-return', 0x0c028000, True),
+                                   ('armed-stop-not-consumed-rom-return', 0, False),
+                                   ('armed-stop-once-not-consumed-rom-return', 0x0c029041, False)):
         result = native_entry(image, plain, gate, consumed=consumed, record=record)
         assert result['terminal'] == 'refused', name
         assert not any(0x02050000 <= address < 0x02051000 for address, _ in result['writes']), name
+        assert result['writes'][-2:] == rom, (name, result['writes'])
         assert struct.unpack_from('<2Q', result['report'], 24) == (8, 0xb1), name
         words = dict(result['marks'])
         assert last_steps(result['marks'])[-1] == (0x0d, 0) and words[stage2_marks.ESR] == 0xb1, name
         results.append(dict(name=name, accepted=False, linked=True))
     summary = dict(passed=True, physical_access=False, variant=args.variant, cases=results,
                    image_sha256=hashlib.sha256((args.build / 'a733-stage2-armed-stop.elf').read_bytes()).hexdigest(),
-                   limits=['SD loading, electrical state and the watchdog expiry itself are not modeled.'])
+                   limits=['SD loading, electrical state, the watchdog expiry and the RMR warm reset itself are not modeled.'])
     (args.output / 'result.json').write_text(json.dumps(summary, indent=2) + '\n')
     print(f'PASS cold stage-2 armed stop: {len(results)} cases')
 

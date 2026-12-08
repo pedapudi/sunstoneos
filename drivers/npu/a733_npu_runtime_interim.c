@@ -114,3 +114,31 @@ int npu_runtime_stream_intact(struct npu_runtime *rt, struct npu_runtime_slot *s
     rt->counters.tail_bytes += s->command.bytes - s->stream_bytes;
     return !differ;
 }
+
+/* A built sequence: its stream as it was built, and END pairs to the end of its allocation (the controller fetches all of it). */
+static int sequence_intact(struct npu_runtime *rt, const struct npu_runtime_sequence *q)
+{
+    const size_t stream = q->stream_bytes;
+    if (!stream || (stream & 7) || stream > q->command.bytes) return 0;
+    rt->counters.address_bytes += stream;
+    if (npu_runtime_crc32c(UINT32_MAX, (const void *)q->command.cpu, stream) != q->crc) return 0;
+    typedef uint64_t __attribute__((may_alias)) pair;
+    const pair *tail = (const pair *)q->command.cpu;
+    uint64_t differ = 0;
+    for (size_t i = stream / 8; i < q->command.bytes / 8; ++i) differ |= tail[i] ^ UINT64_C(0x10000000);
+    rt->counters.tail_bytes += q->command.bytes - stream;
+    return !differ;
+}
+static int same_command(const struct a733_npu_command *a, const struct a733_npu_command *b)
+{ return a->device == b->device && a->readable_bytes == b->readable_bytes && a->token == b->token; }
+int npu_runtime_command_admitted(struct npu_runtime *rt, const struct a733_npu_command *c)
+{
+    if (!rt || !c) return 0;
+    for (unsigned i = 0; i < rt->slots; ++i)
+        if (same_command(c, &rt->commands[i + 1]))
+            return atomic_load_explicit(&rt->slot[i].state, memory_order_acquire) == NPU_RUNTIME_READY &&
+                npu_runtime_stream_intact(rt, &rt->slot[i]);
+    for (unsigned k = 0; k < rt->sequences; ++k)
+        if (same_command(c, &rt->commands[rt->slots + 1 + k])) return sequence_intact(rt, &rt->sequence[k]);
+    return 0;
+}

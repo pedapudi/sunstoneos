@@ -1176,7 +1176,11 @@ def decode_npu(payload, frequency, stream_mask):
 def npu_subphase_wakes(cores, npu, frequency):
     """Each core's busy wakes by sub-phase. The quota steps put busy wakes 32k to 32k + 31 in sub-phase k, each opened by
     its own wake 0. A wake whose ready stamp precedes the NPU state change that opened its sub-phase (the busy run's warm-up
-    for the first on sub-phase, its drain for the off sub-phase after) is counted as early."""
+    for the first on sub-phase, its drain for the off sub-phase after) is counted as early: part of its latency was spent
+    in the previous NPU state. The ready stamp of a core that times itself is the counter time of the kernel tick that
+    released it, so a tick that runs late makes a wake early although the wake was armed after the state change. A wake
+    that ran before that state change (ran_early) would mean the quota opened the sub-phase before the NPU changed state;
+    the workload raises the quota only after the change, so ran_early is zero in every result."""
     k_on = npu['on'].index(True)
     opened = [None] * NPU_SUBPHASES
     opened[k_on] = npu['runs'][1]['warm']
@@ -1193,6 +1197,7 @@ def npu_subphase_wakes(cores, npu, frequency):
             rows.append({'on': npu['on'][k], 'wake0_us': us[0], 'max_us': max(us), 'max_after_wake0_us': max(us[1:]),
                          'mean_us': sum(us) / len(us), 'mean_after_wake0_us': sum(us[1:]) / (len(us) - 1),
                          'early': sum(1 for w in part if opened[k] is not None and w['ready'] < opened[k]),
+                         'ran_early': sum(1 for w in part if opened[k] is not None and w['running'] < opened[k]),
                          'us': us, 'ready': [w['ready'] for w in part]})
         out.append(rows)
     return out
@@ -1490,6 +1495,30 @@ def peel_latency_cause(payload, result_size=None):
     return payload, cause_tail, ping_tail, stream_mask
 
 
+KERNEL_TICK_HZ = 1000  # configTICK_RATE_HZ (include/FreeRTOSConfig.h)
+
+
+def missing_periods(cores, frequency):
+    """The places where a core's wake samples of one phase are not one kernel tick apart.
+
+    Each wake task takes one sample per kernel tick: a core outside the release mask waits for the next tick
+    (apps/latency/workload.c, wait_own), and CPU0's tick releases the others (ss_latency_tick_hook). A release stamp more
+    than one tick after the previous one marks a period that gave no sample, such as a wake that was not admitted or a
+    release CPU0 skipped because the previous wake was still pending; the remaining samples would then hide it from the
+    bar. The precise wait's stamps are rounded up to a microsecond, so the count of periods is rounded to the nearest.
+    Returns (core, metric, index, periods) for every pair whose release stamps are not one period apart."""
+    period = frequency // KERNEL_TICK_HZ
+    found = []
+    for core in cores:
+        for metric in ('wake_idle', 'wake_busy'):
+            ready = [w['ready'] for w in core['raw_wakes'] if w['metric'] == metric]
+            for index in range(1, len(ready)):
+                periods = (ready[index] - ready[index - 1] + period // 2) // period
+                if periods != 1:
+                    found.append((core['core'], metric, index, periods))
+    return found
+
+
 def decode(payload, dma=False):
     if len(payload) < RESULT_BYTES:
         raise ValueError(f'latency result must contain {RESULT_BYTES} bytes')
@@ -1725,6 +1754,10 @@ def decode(payload, dma=False):
         if not cause_tail:
             raise ValueError('wake segment report requires the cause profile')
         result['wake_segments'] = decode_wake_segments(wake_tail, frequency)
+    # The NPU load stops each core's samples between its sub-phases (npu.h), so only its sub-phases are periodic.
+    gaps = [] if npu_tail else missing_periods(cores, frequency)
+    if gaps:
+        raise ValueError('wake samples skip kernel periods (core, metric, sample, periods since the previous): %s' % gaps[:8])
     if npu_tail:
         if not cause_tail or not scheduler_tail:
             raise ValueError('NPU load report requires the traced cause profile')

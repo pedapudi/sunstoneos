@@ -204,6 +204,7 @@ enum {
     SUNSTONE_CRUMB_PROBE_CLEAN = 0x0803,
     SUNSTONE_CRUMB_PROBE_POLICY = 0x0804, /* inherited policy; core << 12 | PWPR */
     SUNSTONE_CRUMB_RETURN_ROM = 0x0503,     /* value: WDT0 mode after disarm */
+    SUNSTONE_CRUMB_RETURN_RETAINED = 0x0504, /* value: core << 8 | reason; the return's shutdown stopped and parked (retained() in apps/cpu-runtime-qualification/runtime.c) */
     SUNSTONE_CRUMB_NPU_WAIT_STARTUP = 0x0601,
     SUNSTONE_CRUMB_NPU_OPEN = 0x0602,
     SUNSTONE_CRUMB_NPU_BOOTSTRAP_READY = 0x0603,

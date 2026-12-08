@@ -217,6 +217,13 @@ class Model:
                     if self.variant=='marker-unclearable' and value&0xffff!=board.crumbs.MARKER_SET:i+=3;continue
                     if self.variant=='marker-clear-sticks' and self.registers.get(address,0)==board.crumbs.MARKER_CLEAR:i+=3;continue
                 if self.variant=='rearm-ignored' and address==board.crumbs.WDT_MODE and value&0xffff==0xb1:i+=3;continue
+                if address==board.WDT_SRST and self.variant.startswith('srst-'):
+                    # The software reset test: the register resets the board at once, so the request loses its device (srst-resets),
+                    # or it has no effect and the board stays in FEL on the same instance (srst-ignored).
+                    if self.variant=='srst-resets':
+                        self.pending,self.reset_at=True,self.clock+2
+                        return types.SimpleNamespace(returncode=1,stdout='',stderr='injected: the device left during the request')
+                    i+=3;continue
                 self.registers[address] = value&0xffff if address in (board.crumbs.WDT_MODE,board.crumbs.WDT_CONFIG,board.crumbs.WDT_OUTPUT) else value
                 if address==board.crumbs.WDT_RESTART and self.variant.startswith('rearm-'):
                     # The re-arm test: the runner's 0x41 would reset in 4 s; the 0xb1 written over it resets 16 s after its
@@ -913,6 +920,7 @@ def rearm_expiry_cases(out):
             assert not board.result_passed(result,decoded=False)
         passed('rearm-expiry-'+variant)
     rearm_stage2_cases(out)
+    srst_cases(out)
     # Admission: coordinator approval and the warm-entry proof image; frozen in the queue entry.
     args=arguments(out,'--kind','probe',development=True);args.rearm_expiry='runner'
     info={'card_fel_recovery':{'profile':{'entry':2}},'descriptor':{}}
@@ -925,6 +933,29 @@ def rearm_expiry_cases(out):
     command=board.Queue.runner_command(job,'3-1')
     assert 'rearm_expiry' in board.FROZEN_OPTIONS and command[command.index('--rearm-expiry')+1]=='gate',command
     passed('rearm-expiry-requires-approval-and-the-warm-proof')
+
+
+def srst_cases(out):
+    """--rearm-expiry srst: one FEL write of WDT_SRST from a disarmed WDT0. A reset that loses the request's device and returns through
+    the gate's warm path matches; a write with no effect leaves the board in FEL on the same instance, which stays usable."""
+    def configure(args):args.rearm_expiry='srst'
+    for variant in ('srst-resets','srst-ignored'):
+        result,model,owner=lifecycle(out/variant,variant,recovery=True,entry=2,configure=configure)
+        test=result['rearm_expiry']
+        assert not model.quarantined,(variant,result)
+        sent=[c for c in model.calls if hex(board.WDT_SRST) in c and 'writel' in c]
+        assert sent==[['writel',hex(board.WDT_SRST),hex(board.WDT_SRST_RESET)]],sent
+        assert not any(c[0] in ('exe','reset64') for c in model.calls) and result['dram_mode']=='sram-only',variant
+        assert test['variant']=='srst' and test['mode']==0 and test['deadline_s']==board.SRST_WAIT_S,test
+        if variant=='srst-resets':
+            assert test['request'].startswith('transport failure') and test['reset'] and test['matched'],test
+            assert result['outcome']=='watchdog-reset' and result['expected_reset'] and not result.get('first_failure'),result
+            assert board.result_passed(result,decoded=False)
+        else:
+            assert test['request']=='completed' and test['reset'] is False and not test['matched'],test
+            assert result['outcome']=='failure-return' and 'software reset request' in result['first_failure']['detail'],result
+            assert not board.result_passed(result,decoded=False) and not owner.armed
+        passed('rearm-expiry-'+variant)
 
 
 def rearm_stage2_cases(out):
@@ -1173,7 +1204,8 @@ def transport_cases(out):
             contact=result['power_epoch'][0]['contact']
             assert contact=={'rtc_100':0x5c0dc5f9,'rtc_104':0x0c030007,'rtc_108':0x0c028000,'rtc_10c':0x19cf2,'rtc_110':0xfa030001,
                              'rtc_114':0x96000010,'rtc_118':0x41019db8,'rtc_11c':0x47008000,'wdt_status':1,
-                             'losc_ctrl':0x401c,'losc_auto_swt_sta':0,'redirect_flag':0,'redirect_entry':0,'alternate_flag':0},contact
+                             'losc_ctrl':0x401c,'losc_auto_swt_sta':0,'redirect_flag':0,'redirect_entry':0,'alternate_flag':0,
+                             'rom_boot_config':0,'sid_boot_config':0},contact
             # One read-only transaction, and the first register access after the ROM checks.
             read=next(i for i,c in enumerate(model.calls) if hex(0x0709011c) in c)
             assert 'writel' not in model.calls[read] and not any(c[0]=='writel' for c in model.calls[:read]),model.calls[:read+1]

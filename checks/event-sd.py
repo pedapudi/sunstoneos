@@ -54,6 +54,13 @@ def main():
     owner = (ROOT/'apps/os/sd_owner.c').read_text()
     native = (ROOT/'apps/os/large_sd.c').read_text()
     waits = '\n'.join(function(native, name) for name in ('read_sleep_until','os_sd_pmic_ready', 'read_pmic_ready', 'read_wait_until', 'read_drive','ss_storage_owner_stats'))
+    # The interrupt-to-loader wake timing that read_sleep_until and ss_storage_owner_stats use, as large_sd.c declares it;
+    # the host has no generic timer, so the counter reads the deadline clock at 24 ticks per microsecond.
+    a = native.index('static _Atomic uint64_t irq_notified_ticks;')
+    timing = native[a:native.index('static int read_sleep_until', a)]
+    counter = '__asm__ volatile("isb\\n mrs %0, cntvct_el0" : "=r"(value) :: "memory");'
+    assert timing.count(counter) == 1, 'the loader no longer reads the generic counter'
+    waits = timing.replace(counter, 'value = sunstone_deadline_now_us() * 24u;') + waits
     entry = function(owner, 'owner_main')
     entry = entry.replace('__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr));', 'ttbr=0;')
     tag = 'entry_tagged = xTaskGetApplicationTaskTag(NULL) != NULL;'

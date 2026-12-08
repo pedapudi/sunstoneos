@@ -724,8 +724,11 @@ all eight RTC general-purpose words `0x07090100..0x0709011c` (tag, LAST, GP2,
 time, fault, ESR, ELR, FAR), the WDT0 interrupt status `0x02050004`, the RTC
 clock-source control and status words `LOSC_CTRL` (`0x07090000`) and
 `LOSC_AUTO_SWT_STA` (`0x07090004`), and the ROM redirect flag, entry and
-alternate flag (`0x070501c0`, `0x070501c4`, `0x070501d4`), and records them
-under `contact`. WDT0 counts the RTC 32 kHz clock in configuration 1, and
+alternate flag (`0x070501c0`, `0x070501c4`, `0x070501d4`), the boot ROM's
+cached boot-configuration word `0x000f3504` and its eFuse source, SID offset
+`0x10` (`0x03006210`), and records them under `contact`. Bit 18 of that word
+decides whether the ROM checks the checksum of a card image longer than
+128 KiB ([card-boot.md](designs/card-boot.md), step 6). WDT0 counts the RTC 32 kHz clock in configuration 1, and
 vendor boot0 rewrites `LOSC_CTRL`; the card first stage refuses to enter FEL
 while a redirect word is nonzero. These words survive a watchdog reset and a power
 loss short enough to keep VDD_RTC up. After a run that never returned, they
@@ -861,6 +864,15 @@ image, measures whether such a re-arm resets the board:
   it reads and the status `arm()` would return; the result's `rearm_writes`
   holds them. `checks/rearm-stage2.py` runs the replay's bytes under Unicorn
   and compares its register accesses with the gate and stage-2 sources.
+- `srst`: not a re-arm. From a disarmed WDT0 the runner writes the key
+  `0x16aa` with bit 0 to WDT0's software reset register `0x02050008` (A733
+  manual 8.3.6.3), which resets the system, and waits up to 10 seconds for a
+  new FEL instance. The board may leave USB before the request reports, so a
+  request that fails at the transport still counts as sent. A new instance
+  matches; if none appears and the request completed, the board is still in
+  FEL on the same instance and the outcome is `failure-return`. A failed
+  request with no new instance is a no-return. The run uploads and launches
+  nothing.
 
 The runner then reads WDT0 without a disarm and waits for a new FEL instance
 until 10 seconds after the interval of the mode it read: 16 seconds for

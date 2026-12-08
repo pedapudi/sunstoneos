@@ -3,7 +3,7 @@
 
     session.py build IMAGE --out DIR [--manifest M] [--npu-declaration D] [--input FILE ...] [--output BYTES ...]
                              [--run-us N] [--return-reserve-us N] [--result-bytes N] [--device NAME ...] [--clock-grant]
-                             [--decoder FILE] [--device-profile usb-host|radio-scan] [--lifetime-seconds N]
+                             [--decoder FILE] [--device-profile usb-host|usb-camera|radio-scan] [--lifetime-seconds N]
     session.py check DIR_OR_SESSION [--image IMAGE] [--admit [--lifetime returning|resident]] [--json]
 
 build writes the complete session of IMAGE to DIR/template/session.bin, the input files to DIR/template/input-N.bin, and DIR/session.json, which
@@ -24,7 +24,8 @@ read from the command line, the image or tools/session-facts.json:
                                     optional), each granted when the session can grant it: the GPU, when the
                                     image links the GPU service. It has no session record, so the bit and the image's service are the whole
                                     grant. --device-profile radio-scan selects the passive scan producer and its pinned sources.
-                                    USB host selection requires a reviewed profile that is not yet pinned. Other classes need facts
+                                    --device-profile usb-host (a keyboard) or usb-camera grants the USB host class with the usb-host
+                                    board profile, whose facts and sources tools/session-facts.json records. Other classes need facts
                                     this file does not pin (see DEVICE_FACTS); an optional one is left out
                                     and named in session.json, a required one is an error that names what is missing
   which service records             the thermal record always; the CPU clock grant only with --clock-grant (and --perf); the NPU service
@@ -37,7 +38,9 @@ read from the command line, the image or tools/session-facts.json:
   session lifetime                  --lifetime-seconds N, or the lifetime tools/session_lifetime.py derives from the run description's
                                     run_us and return reserve; the OS admission refuses a lifetime those deadlines do not fit
   board and evidence facts          tools/session-facts.json: the board prefix, thermal and grant records and the NPU authority words of
-                                    the profile the image needs ("npu" for an application that declares the NPU, else "control")
+                                    the profile the image needs ("npu" for an application that declares the NPU, "usb-host" for a USB
+                                    host device profile, else "control"); a profile with a base takes the base's records and replaces
+                                    the fields it names
   passive radio scan               --device-profile radio-scan requires the radio declaration and linked scan service. The existing
                                     runner producer supplies the profile and four verified firmware uploads. session.json records
                                     their addresses, sizes and hashes; no association input is read
@@ -100,7 +103,7 @@ THERMAL = [('magic', 'Q'), ('version', 'Q'), ('bytes', 'Q'), ('thermal_owner', '
 GRANT = [('magic', 'Q'), ('version', 'Q'), ('bytes', 'Q'), ('owner', 'Q'), ('epoch', 'Q'), ('generation', 'Q'), ('clusters', 'I'),
          ('max_mhz', '2I'), ('changes', 'I'), ('perf', 'I'), ('reserved', '28s')]
 NPU = [('magic', 'Q'), ('version', 'Q'), ('bytes', 'Q'), ('owner', 'Q'), ('command_admission', 'Q'), ('supervisor', 'Q'),
-       ('pck_client', 'I'), ('flags', 'I'), ('reserved', 'I'), ('graph_region', 'I'), ('pool_base', 'Q'), ('pool_bytes', 'Q'),
+       ('pck_client', 'I'), ('flags', 'I'), ('sequences', 'I'), ('graph_region', 'I'), ('pool_base', 'Q'), ('pool_bytes', 'Q'),
        ('admission', '32s'), ('clock', '32s'), ('power', '32s'), ('supervision', '32s'), ('ddr', '32s'),
        ('slots', 'I'), ('in_flight', 'I'), ('graphs', 'I'), ('links', 'I'), ('graph_bytes', 'I'), ('tensor_bytes', 'I')]
 LAYOUTS = {'prefix': (PREFIX, 592), 'thermal': (THERMAL, 216), 'cpu_grant': (GRANT, 96), 'npu': (NPU, 264)}
@@ -111,7 +114,7 @@ OS_MAGIC = 0x415337334f534131                                   # the thermal re
 DERIVED = {'prefix': {'magic', 'version', 'bytes', 'epoch', 'generation', 'lease', 'image', 'lifetime_seconds', '_pad'},
            'thermal': {'magic', 'version', 'bytes'},
            'cpu_grant': {'magic', 'version', 'bytes', 'epoch', 'generation', 'clusters', 'max_mhz', 'perf', 'reserved'},
-           'npu': {'magic', 'version', 'bytes', 'flags', 'reserved', 'graph_region', 'pool_base', 'pool_bytes',
+           'npu': {'magic', 'version', 'bytes', 'flags', 'sequences', 'graph_region', 'pool_base', 'pool_bytes',
                    'slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes'}}
 # Symbols that tell which services a session grants: every OS image links the NPU service, and an application that declares
 # the NPU in its manifest records the declaration (tools/sunstone-manifest.py).
@@ -125,17 +128,18 @@ GRANTABLE = {'gpu': 'os_gpu_queue_start_entry', 'usb-device': 'board_usb0_task',
              'video-decode': 'os_video_decode_start'}
 DEVICE_PROFILES = {
     'usb-host': ('usb-keyboard', ('os_usb_service_init', 'os_usb_quiesce_start')),
+    'usb-camera': ('usb-camera', ('os_usb_service_init', 'os_usb_quiesce_start', 'ss_usb_camera_acquire')),
     'radio-scan': ('radio', ('os_radio_start', 'os_radio_result_descriptor')),
 }
 RADIO_SCAN_SOURCES = ('tools/radio_scan_prepare.py', 'docs/designs/radio-vendor-power-sequence.md')
 # What the other classes need and the facts file does not pin: a grant of any of them is refused or left out.
-DEVICE_FACTS = {'usb-storage': 'the USB workload facts (workload 0, latch, Type-C and USB2 owners)',
-                'usb-keyboard': 'the USB workload facts (workload 0 or 4, latch, Type-C and USB2 owners)',
+DEVICE_FACTS = {'usb-storage': 'the USB storage workload (workload 0 with the storage service and its card facts)',
+                'usb-keyboard': 'a host workload unless the session selects --device-profile usb-host',
                 'audio-i2s': 'the audio extent and the DMA0 authority',
                 'audio-headset': 'the Bluetooth profile digest and the headset extent',
                 'usb-mouse': 'the USB class services, which the returning lifetime excludes',
                 'usb-serial': 'the USB class services, which the returning lifetime excludes',
-                'usb-camera': 'the USB class services, which the returning lifetime excludes',
+                'usb-camera': 'a host workload unless the session selects --device-profile usb-camera',
                 'radio': 'an explicit scan-only profile or association admission'}
 
 
@@ -295,6 +299,21 @@ def facts(path=FACTS):
     return data
 
 
+def resolved_profile(data, name):
+    """A profile's records; a profile with a base takes the base's records and replaces the fields it names."""
+    profiles = data['profiles']
+    profile = profiles.get(name)
+    if profile is None:
+        raise SessionError('profile: tools/session-facts.json has no profile %s' % name)
+    if 'base' not in profile:
+        return profile
+    base = profiles.get(profile['base'])
+    if base is None or 'base' in base:
+        raise SessionError('profile: %s names base %s, which is not a profile without a base' % (name, profile['base']))
+    kinds = (set(base) | set(profile)) - {'base'}
+    return {kind: {**base.get(kind, {}), **profile.get(kind, {})} for kind in kinds}
+
+
 def profile_values(profile, kind, derived):
     """The full value dictionary of a record: the profile's facts and the derived fields, refusing an overlap."""
     given = dict(profile.get(kind, {}))
@@ -382,7 +401,11 @@ def describe(image, manifest_path=None, npu_declaration=None, host=None, clock_g
         plan['perf'] = {'high': 1, 'low': 2}[perf] if perf else 0
     if SYMBOLS['npu'] in symbols:
         plan['services'].append('npu')
-        linked = struct.unpack('<8I', symbol_bytes(elf, symbols, SYMBOLS['npu']))
+        raw_declared = symbol_bytes(elf, symbols, SYMBOLS['npu'])
+        # Eight words, and since the joined sequences a ninth: the sequences the application may register (0 when absent).
+        linked = struct.unpack('<%dI' % (len(raw_declared) // 4), raw_declared)
+        if len(linked) < 9:
+            linked = linked + (0,) * (9 - len(linked))
         plan['npu_declaration'] = linked[:6]
         plan['npu_declaration_from'] = '%s (%s)' % (image, SYMBOLS['npu'])
         plan['npu_graph_region'] = linked[6]
@@ -393,6 +416,7 @@ def describe(image, manifest_path=None, npu_declaration=None, host=None, clock_g
             if values != linked[:6]:
                 raise SessionError('npu declaration: %s declares %s and the image %s' % (source, values, linked[:6]))
         plan['npu_flags'] = linked[7]
+        plan['npu_sequences'] = linked[8]
     elif npu_declaration or declared:
         raise SessionError('npu declaration: the application of %s declares no NPU, so its session grants none' % image)
     plan['profile'] = 'npu' if 'npu' in plan['services'] else 'control'
@@ -445,9 +469,7 @@ def build_session(plan, fact_file=FACTS, host=None, entropy=secrets.randbits):
     _, address, identity = base.image_parts(Path(plan['image']))
     data = facts(fact_file)
     selected = device_profile_facts(plan, data)
-    profile = data['profiles'].get(plan['profile'])
-    if profile is None:
-        raise SessionError('profile: tools/session-facts.json has no profile %s' % plan['profile'])
+    profile = resolved_profile(data, plan['profile'])
     epoch, generation, lease = [entropy(62) | 1 for _ in range(3)]
     prefix = pack('prefix', profile_values(profile, 'prefix', {
         'magic': SESSION_MAGIC, 'version': SESSION_VERSION, 'bytes': 592, 'epoch': epoch, 'generation': generation,
@@ -478,7 +500,7 @@ def build_session(plan, fact_file=FACTS, host=None, entropy=secrets.randbits):
         slots, in_flight, graphs, links, graph_bytes, tensor_bytes = plan['npu_declaration']
         npu = profile_values(profile, 'npu', {
             'magic': host.SERVICE_MAGIC[host.NPU], 'version': host.SERVICE_VERSION[host.NPU], 'bytes': host.SERVICE_BYTES[host.NPU],
-            'flags': plan['npu_flags'], 'reserved': 0, 'graph_region': plan['npu_graph_region'], 'pool_base': plan['npu_pool_request'][0], 'pool_bytes': plan['npu_pool_request'][1],
+            'flags': plan['npu_flags'], 'sequences': plan.get('npu_sequences', 0), 'graph_region': plan['npu_graph_region'], 'pool_base': plan['npu_pool_request'][0], 'pool_bytes': plan['npu_pool_request'][1],
             'slots': slots, 'in_flight': in_flight, 'graphs': graphs, 'links': links,
             'graph_bytes': graph_bytes, 'tensor_bytes': tensor_bytes})
         services[host.NPU] = pack('npu', npu)
@@ -610,8 +632,12 @@ def inspect(raw, image=None, host=None):
         if npu and SYMBOLS['npu'] not in symbols:
             problems.append('npu: the session has an NPU record and the application declares no NPU')
         if npu and SYMBOLS['npu'] in symbols:
-            if npu['flags'] != struct.unpack('<8I', symbol_bytes(elf, symbols, SYMBOLS['npu']))[7]:
+            declared = symbol_bytes(elf, symbols, SYMBOLS['npu'])
+            declared = struct.unpack('<%dI' % (len(declared) // 4), declared)
+            if npu['flags'] != declared[7]:
                 problems.append('npu flags: %#x differ from those the application declares (ss_application_npu)' % npu['flags'])
+            if npu['sequences'] != (declared[8] if len(declared) > 8 else 0):
+                problems.append('npu sequences: %d differ from those the application declares (ss_application_npu)' % npu['sequences'])
             if bool(npu['pool_base']) != bool(npu['pool_bytes']):
                 problems.append('npu pool request: base %#x and bytes %#x are both set or both zero' % (npu['pool_base'], npu['pool_bytes']))
     report['problems'] = problems
@@ -663,9 +689,10 @@ def show(report, stream=sys.stdout):
                                                                          value['result_bytes']), file=stream)
         elif name == 'npu':
             print('npu: flags %#x pool request %#x+%#x declaration slots %d in_flight %d graphs %d links %d '
-                  'graph_bytes %d tensor_bytes %d' % (value['flags'], value['pool_base'],
+                  'graph_bytes %d tensor_bytes %d sequences %d' % (value['flags'], value['pool_base'],
                                                       value['pool_bytes'], value['slots'], value['in_flight'], value['graphs'],
-                                                      value['links'], value['graph_bytes'], value['tensor_bytes']), file=stream)
+                                                      value['links'], value['graph_bytes'], value['tensor_bytes'],
+                                                      value['sequences']), file=stream)
         elif name == 'cpu_grant':
             print('cpu_grant: clusters %d max_mhz %s changes %d perf %d epoch %#x generation %#x' % (
                 value['clusters'], value['max_mhz'], value['changes'], value['perf'], value['epoch'], value['generation']), file=stream)

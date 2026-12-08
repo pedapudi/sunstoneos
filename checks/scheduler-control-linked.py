@@ -58,6 +58,7 @@ CHECK_INPUTS = ['tools/qemu-critical-path.c', 'tools/qemu-plugin-glib', 'kernel/
                 'patches/freertos-partitioned-api.patch', 'patches/freertos-partitioned-objects.patch',
                 'checks/scheduler-partitioned-qemu.c',
                 'checks/scheduler-partitioned-qemu-config/FreeRTOSConfig.h',
+                'checks/scheduler-precise-qemu.c', 'runtime/deadline.c', 'platform/qemu-smp/deadline.c',
                 'checks/scheduler-objects-qemu.c', 'checks/scheduler-yield-qemu.c']
 
 
@@ -79,18 +80,23 @@ def main():
     build, output = args.build_dir.resolve(), args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     env = dict(environment(), TMPDIR=str(output))
-    target = build / 'CMakeFiles/scheduler-partitioned-qemu.dir'
-    flags = dict(re.findall(r'^(C_(?:DEFINES|INCLUDES|FLAGS)) = (.*)$',
-                            (target / 'flags.make').read_text(), re.M))
-    compile_flags = shlex.split(' '.join(flags[k] for k in ('C_DEFINES', 'C_INCLUDES', 'C_FLAGS')))
-    asm_flags = dict(re.findall(r'^(ASM_(?:DEFINES|INCLUDES|FLAGS)) = (.*)$', (target / 'flags.make').read_text(), re.M))
-    asm_flags = shlex.split(' '.join(asm_flags[k] for k in ('ASM_DEFINES', 'ASM_INCLUDES', 'ASM_FLAGS')))
-    link = shlex.split((target / 'link.txt').read_text())
+
+    def model_commands(model):
+        """A linked model's C and assembler flags and its link command, from its build directory."""
+        target = build / f'CMakeFiles/{model}.dir'
+        made = (target / 'flags.make').read_text()
+        flags = dict(re.findall(r'^((?:C|ASM)_(?:DEFINES|INCLUDES|FLAGS)) = (.*)$', made, re.M))
+        return (shlex.split(' '.join(flags[k] for k in ('C_DEFINES', 'C_INCLUDES', 'C_FLAGS'))),
+                shlex.split(' '.join(flags[k] for k in ('ASM_DEFINES', 'ASM_INCLUDES', 'ASM_FLAGS'))),
+                shlex.split((target / 'link.txt').read_text()))
+    compile_flags, asm_flags, link = model_commands('scheduler-partitioned-qemu')
     adapter = (ROOT / 'kernel/scheduler/freertos.c').read_text()
     tasks = (build / 'freertos-smp/tasks.c').read_text()
     port = (build / 'freertos-smp/port.c').read_text()
     port_asm = (build / 'freertos-smp/portASM.S').read_text()
     fixture = (ROOT / 'checks/scheduler-partitioned-qemu.c').read_text()
+    precise = (ROOT / 'checks/scheduler-precise-qemu.c').read_text()
+    runtime = (ROOT / 'runtime/deadline.c').read_text()
 
     times, times_lock = {}, threading.Lock()      # host seconds of each QEMU run, written to qemu-times.json
 
@@ -204,6 +210,7 @@ def main():
             ('scheduler-yield-qemu', 'PASS yield:', 8),
             ('scheduler-yield-storm-qemu', 'PASS yield:', 8),
             ('scheduler-partitioned-heap-qemu', 'PASS partitioned heap lifecycle:', 2),
+            ('scheduler-precise-qemu', 'PASS precise deadlines:', 8),
         ):
             directory = output / name
             directory.mkdir(exist_ok=True)
@@ -449,35 +456,74 @@ def main():
             failure('freertos.c', line(adapter,
                 '        configASSERT(!atomic_load_explicit(&s->cleanup_shield, memory_order_acquire));'))),
     }
+    # A case of another linked model names it last; the rest run in scheduler-partitioned-qemu.
+    cases.update({
+        # A timed notification wait's timeout is finished by its expiry (ssKernelExpired), so the woken task takes no
+        # second masked section.
+        'expiry-skips-finish': ('adapter',
+            [('        if (!won) {\n            /* The timeout is finished here', '        if (!won && false) {\n            /* The timeout is finished here')],
+            ('FAIL precise own-cpu ', 'FAIL precise own-cpu-resume ', 'FAIL precise expiry-finish ', 'FAIL precise timeout-finish '),
+            'scheduler-precise-qemu'),
+        # The expiry decides timeout against a notification under the gate: a won wait is the notification's, not a timeout.
+        'expiry-overrides-notify': ('adapter',
+            [('        if (!won) {\n            /* The timeout is finished here', '        if (true) {\n            /* The timeout is finished here')],
+            (failure('freertos.c', line(adapter, '            configASSERT(f.matched && !f.condition);')), 'FAIL precise expiry-won ',
+             'FAIL precise timeout-won '), 'scheduler-precise-qemu'),
+        # A tick-timeout wait that its expiry finished returns the expiry's result without masking again.
+        'timeout-return-masks': ('adapter',
+            [('        if (s->notify_finished) {', '        if (false) {')],
+            'FAIL precise timeout-finish ', 'scheduler-precise-qemu'),
+        # Each blocking wait clears the expiry's flag, so a wait that a notification ends does not return an earlier
+        # wait's expiry result.
+        'expiry-flag-stale': ('adapter',
+            [('        s->notify_finished = false;\n        ssKernelBlock(ticks, true, SS_K_NOTIFICATION);',
+              '        ssKernelBlock(ticks, true, SS_K_NOTIFICATION);')],
+            'FAIL precise command ', 'scheduler-precise-qemu'),
+        # A precise wait on CPUs 1-7 is ended by its own CPU's timer: CPU0 is not asked to serve it.
+        'own-wait-published': ('runtime',
+            [('    if(!own)publish(s);', '    publish(s);')],
+            ('FAIL precise own-cpu ', 'FAIL precise own-cpu-cpu0-sgi ', 'FAIL precise own-cpu-cntv '), 'scheduler-precise-qemu'),
+        # The end of an own-CPU wait takes no lock or mask: the slot is the waiting task's alone.
+        'own-end-locks': ('runtime',
+            [('        __atomic_store_n(&s->woken_us,until,__ATOMIC_RELAXED);\n',
+              '        taskENTER_CRITICAL();taskEXIT_CRITICAL();__atomic_store_n(&s->woken_us,until,__ATOMIC_RELAXED);\n')],
+            'FAIL precise own-cpu-resume ', 'scheduler-precise-qemu'),
+    })
     for name in args.case or cases:
-        kind, changes, expected = cases[name]
+        kind, changes, expected, *named = cases[name]
+        model = named[0] if named else 'scheduler-partitioned-qemu'
+        compile_flags, asm_flags, link = model_commands(model)
         directory = output / name
         directory.mkdir(exist_ok=True)
-        code = {'adapter': adapter, 'port': port, 'asm': port_asm, 'tasks': tasks, 'fixture': fixture}[kind]
+        code = {'adapter': adapter, 'port': port, 'asm': port_asm, 'tasks': tasks, 'runtime': runtime,
+                'fixture': precise if model == 'scheduler-precise-qemu' else fixture}[kind]
         for before, after in changes:
             assert code.count(before) == 1, (name, before)
             code = code.replace(before, after)
         source = directory / {'adapter': 'freertos.c', 'port': 'port.c', 'asm': 'portASM.S',
-                              'tasks': 'tasks.c', 'fixture': 'fixture.c'}[kind]
+                              'tasks': 'tasks.c', 'fixture': 'fixture.c', 'runtime': 'deadline.c'}[kind]
         source.write_text(code)
         if kind == 'adapter':
             unit = directory / 'tasks.c'
             original = '#include "freertos.c"'
             assert tasks.count(original) == 1
             unit.write_text(tasks.replace(original, '#include "' + str(source) + '"'))
-            original_object = 'CMakeFiles/scheduler-partitioned-qemu.dir/freertos-smp/tasks.c.obj'
+            original_object = f'CMakeFiles/{model}.dir/freertos-smp/tasks.c.obj'
         elif kind == 'tasks':
             unit = source
-            original_object = 'CMakeFiles/scheduler-partitioned-qemu.dir/freertos-smp/tasks.c.obj'
+            original_object = f'CMakeFiles/{model}.dir/freertos-smp/tasks.c.obj'
         elif kind == 'fixture':
             unit = source
-            original_object = 'CMakeFiles/scheduler-partitioned-qemu.dir/checks/scheduler-partitioned-qemu.c.obj'
+            original_object = f'CMakeFiles/{model}.dir/checks/{model}.c.obj'
+        elif kind == 'runtime':
+            unit = source
+            original_object = f'CMakeFiles/{model}.dir/runtime/deadline.c.obj'
         elif kind == 'asm':
             unit = source
-            original_object = 'CMakeFiles/scheduler-partitioned-qemu.dir/freertos-smp/portASM.S.obj'
+            original_object = f'CMakeFiles/{model}.dir/freertos-smp/portASM.S.obj'
         else:
             unit = source
-            original_object = 'CMakeFiles/scheduler-partitioned-qemu.dir/freertos-smp/port.c.obj'
+            original_object = f'CMakeFiles/{model}.dir/freertos-smp/port.c.obj'
         obj, elf = directory / 'changed.o', directory / 'negative.elf'
         command = [link[0], '--target=aarch64-none-elf', *(asm_flags if kind == 'asm' else compile_flags),
                    *(['-mgeneral-regs-only'] if kind in ('adapter', 'tasks') else []), '-c', str(unit), '-o', str(obj)]

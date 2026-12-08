@@ -28,11 +28,11 @@
  *  10  write one raw extent below the partition (the boot-area class of tools/storage_bounds.py): the mode input is a 512-byte header (u32 10, u32 0,
  *      u64 first sector) followed by the candidate sectors, up to one boot slot of 40,960 sectors. The extent must equal the blob's single write range, or
  *      nothing is written (status 14). The OS re-reads the blob's backup ranges before the first write. The application writes the extent in ascending
- *      pieces from the flush region, reads it back, compares it with the candidate and re-reads sector 0. An extent that does not start at sector 0 must
+ *      pieces from the flush region with its first sector last (write_extent), reads it back, compares it with the candidate and re-reads sector 0. An extent that does not start at sector 0 must
  *      leave sector 0 as it was; an extent that starts at sector 0 (an MBR write) must leave sector 0 equal to the candidate's first sector (status 15
  *      otherwise). The application then re-reads the MBR, so a new partition entry takes effect, and mounts and unmounts that FAT32 partition without writing,
  *      so a raw write ends at a validated filesystem point (status 4 when the MBR no longer holds exactly one FAT32 entry, 5 when the mount fails).
- *      Result: written_bytes the bytes written, flushes the pieces, flush_ticks and read_ticks the write and read-back times, mismatches and first_mismatch
+ *      Result: written_bytes the bytes written (with the zero sectors), flushes the pieces, recoveries the first sector's re-zero (write_extent), flush_ticks and read_ticks the write and read-back times, mismatches and first_mismatch
  *      the read-back comparison, volume_size 1 when sector 0 read as expected (see above), and the histogram words 0..7 the read-back SHA-256 and 8..15
  *      the candidate's SHA-256, both computed on the board.
  * The result (512 bytes) carries the write rate, the flush latency percentiles, the wear counters, the owner task's busy
@@ -414,7 +414,41 @@ static int extent_of(const struct ss_span *bounds, const struct ss_span *mode, u
     return le64(b + 48) == *first && le64(b + 56) == *count;
 }
 
-/* Write the candidate over [first, first + count), read it back and compare. Returns 0, or an error status with r.detail the failing sector. */
+/* Write sectors [from, to) of the candidate (or zeros when src is null) at first + from, in pieces from the flush region. */
+static int write_range(const uint8_t *src, uint64_t first, uint64_t from, uint64_t to, uint32_t piece)
+{
+    for (uint64_t done = from; done < to; ) {
+        uint32_t n = to - done < piece ? (uint32_t)(to - done) : piece;
+        if (src) memcpy(scratch, src + done * 512u, (size_t)n * 512u);     /* the owner writes from the registered flush region */
+        else memset(scratch, 0, (size_t)n * 512u);
+        if (device.write(device.context, first + done, n, scratch) != 1) { r.detail = first + done; return E_WRITE; }
+        done += n; r.written_bytes += (uint64_t)n * 512u; ++r.flushes; ss_progress();
+    }
+    return OK;
+}
+
+/* Read sectors [from, to) back and compare them with the candidate (or zeros when want is null), adding the bytes read to got
+ * when given. Returns E_READ, or OK with the differing bytes counted in r.mismatches. */
+static int read_range(const uint8_t *want, uint64_t first, uint64_t from, uint64_t to, uint32_t piece, struct sha256 *got)
+{
+    for (uint64_t done = from; done < to; ) {
+        uint32_t n = to - done < piece ? (uint32_t)(to - done) : piece;
+        if (device.read(device.context, first + done, n, scratch) != 1) { r.detail = first + done; return E_READ; }
+        if (got) sha256_add(got, scratch, (size_t)n * 512u);
+        for (size_t i = 0; i < (size_t)n * 512u; ++i)
+            if (scratch[i] != (want ? want[done * 512u + i] : 0)) { if (!r.mismatches++) r.first_mismatch = done * 512u + i; }
+        done += n; ss_progress();
+    }
+    return OK;
+}
+
+/* Write the candidate over [first, first + count), read it back and compare. Returns 0, or an error status with r.detail the
+ * failing sector. The ROM and boot0 accept an image by its first sector (an eGON.BT0 header, a TOC1 header or a slot header), so
+ * an extent of more than one sector that does not start at sector 0 keeps that sector invalid until the rest reads back whole
+ * (docs/designs/card-boot.md, "Writing and removing the first stage"): the first sector is written as zeros and read back, then
+ * the other sectors are written and read back, and the first sector is written last. If the final read-back of the extent
+ * differs, the first sector is written as zeros again in the same session; r.recoveries is then 1 when the zeros read back and
+ * 2 when they did not. An MBR write is sector 0 alone and is written directly. */
 static int write_extent(const uint8_t *candidate, uint64_t first, uint64_t count)
 {
     static uint8_t sector0[2][512] __attribute__((aligned(64)));
@@ -424,27 +458,34 @@ static int write_extent(const uint8_t *candidate, uint64_t first, uint64_t count
     if (!piece || device.read(device.context, 0, 1, sector0[0]) != 1) { r.detail = 0; return E_READ; }
     struct sha256 want, got;
     sha256_init(&want); sha256_add(&want, candidate, (size_t)count * 512u); sha256_end(&want, (uint8_t *)r.histogram + 32);
+    uint64_t staged = first != 0 && count > 1;                         /* 1: the first sector goes last */
+    int e;
     uint64_t w0 = ss_counter_ticks();
-    for (uint64_t done = 0; done < count; ) {
-        uint32_t n = count - done < piece ? (uint32_t)(count - done) : piece;
-        memcpy(scratch, candidate + done * 512u, (size_t)n * 512u);     /* the owner writes from the registered flush region */
-        if (device.write(device.context, first + done, n, scratch) != 1) { r.detail = first + done; return E_WRITE; }
-        done += n; r.written_bytes = done * 512u; ++r.flushes; ss_progress();
+    if (staged) {
+        if ((e = write_range(0, first, 0, 1, piece)) || (e = read_range(0, first, 0, 1, piece, 0))) return e;
+        if (r.mismatches) { r.detail = first; return E_MISMATCH; }
+    }
+    if ((e = write_range(candidate, first, staged, count, piece))) return e;
+    if (staged) {
+        if ((e = read_range(candidate, first, 1, count, piece, 0))) return e;
+        if (r.mismatches) return E_MISMATCH;                          /* the first sector still reads as zeros */
+        if ((e = write_range(candidate, first, 0, 1, piece))) return e;
     }
     uint64_t w1 = ss_counter_ticks();
     r.flush_ticks = w1 - w0;
     sha256_init(&got);
-    for (uint64_t done = 0; done < count; ) {
-        uint32_t n = count - done < piece ? (uint32_t)(count - done) : piece;
-        if (device.read(device.context, first + done, n, scratch) != 1) { r.detail = first + done; return E_READ; }
-        sha256_add(&got, scratch, (size_t)n * 512u);
-        const uint8_t *c = candidate + done * 512u;
-        if (memcmp(scratch, c, (size_t)n * 512u))
-            for (size_t i = 0; i < (size_t)n * 512u; ++i) if (scratch[i] != c[i]) { if (!r.mismatches++) r.first_mismatch = done * 512u + i; }
-        done += n; ss_progress();
-    }
+    e = read_range(candidate, first, 0, count, piece, &got);
     sha256_end(&got, (uint8_t *)r.histogram);
     r.read_ticks = ss_counter_ticks() - w1;
+    if (!e && r.mismatches && staged) {
+        uint64_t seen = r.mismatches, at = r.first_mismatch;
+        r.mismatches = 0;
+        int z = write_range(0, first, 0, 1, piece);
+        if (!z) z = read_range(0, first, 0, 1, piece, 0);
+        r.recoveries = !z && !r.mismatches ? 1 : 2;
+        r.mismatches = seen; r.first_mismatch = at;
+    }
+    if (e) return e;
     if (device.read(device.context, 0, 1, sector0[1]) != 1) { r.detail = 0; return E_READ; }
     r.volume_size = !memcmp(first == 0 ? candidate : sector0[0], sector0[1], 512);      /* an MBR write must leave the candidate's first sector there */
     if (r.mismatches) return E_MISMATCH;
@@ -519,6 +560,7 @@ void storage_write_main(const struct ss_grant *grant)
         if (extent_first + extent_count > base) r.status = E_EXTENT;               /* below the partition only */
         else r.status = (uint64_t)write_extent((const uint8_t *)mode->base + EXTENT_HEADER, extent_first, extent_count);
         memcpy(hashes, r.histogram, sizeof hashes);
+        uint64_t rezeroed = r.recoveries;                                            /* write_extent's re-zero of the first sector */
         /* Raw writes have no filesystem proof until mount and clean unmount validate them. An MBR write may have moved the partition, so the entry is read again. */
         if (!mbr_partition(&base, &sectors)) { if (!r.status) r.status = E_MBR; }
         else {
@@ -527,6 +569,7 @@ void storage_write_main(const struct ss_grant *grant)
             else if ((verified = fwr_unmount(&volume)) && !r.status) { r.status = E_CLOSE; r.detail = (uint64_t)-verified; }
         }
         collect(); memcpy(r.histogram, hashes, sizeof hashes);                    /* the hashes replace the wear histogram, which raw writes do not fill */
+        r.recoveries = rezeroed;                                                     /* a raw write reports its re-zero in place of the filesystem's recovery count */
         r.total_ticks = ss_counter_ticks() - t_start; finish_report();
     }
     int rc = mount(base, sectors);

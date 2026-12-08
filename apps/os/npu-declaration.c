@@ -22,7 +22,7 @@ static struct npu_tables image_tables(void)
 }
 struct npu_declaration os_npu_declaration_of(const struct os_npu_session *n)
 {
-    return (struct npu_declaration){n->slots,n->in_flight,n->graphs,n->links,n->graph_bytes,n->tensor_bytes};
+    return (struct npu_declaration){n->slots,n->in_flight,n->graphs,n->links,n->graph_bytes,n->tensor_bytes,n->sequences};
 }
 /* A refused declaration leaves its reason in the first-failure record, as the value of a record in group NPU. */
 static enum npu_declaration_result refused_declaration(enum npu_declaration_result r)
@@ -39,5 +39,7 @@ enum npu_declaration_result os_npu_declaration_admitted(const struct os_npu_sess
     const enum npu_declaration_result r=npu_declaration_check(&d,&need,&tables);
     /* The synchronous service has one client task, so exactly one slot. */
     if(r==NPU_DECLARATION_OK&&!os_npu_session_queued(n)&&d.slots!=1)return refused_declaration(NPU_DECLARATION_SLOTS);
+    /* Joined sequences run on the ring alone. */
+    if(r==NPU_DECLARATION_OK&&!os_npu_session_queued(n)&&d.sequences)return refused_declaration(NPU_DECLARATION_SEQUENCES);
     return r==NPU_DECLARATION_OK?r:refused_declaration(r);
 }

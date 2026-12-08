@@ -3,7 +3,8 @@
  "comment": "The board and evidence facts of a typed session that no image carries: the board prefix, the thermal and CPU grant records and, for an image with the NPU service, the NPU authority words. tools/session.py build adds what the image determines (image identity, manifest digest, epoch, generation, lease, NPU catalogue, client model, pool and declaration, the thermal record size) and refuses a field that this file and the image leave open. Every 32-byte value is an evidence digest or approval digest copied from the reviewed session below; this file establishes none of the facts they identify.",
  "profiles_comment": {
   "control": "for an OS image without the NPU service. Source: the reviewed control session ~/.cache/sunstoneos/evidence/wdt-breadcrumbs-1031/control/offline-proof/prepared/board/session-template.bin (SHA-256 777113d67f5e9da2b8230ef0b3324df4e9bf8b8d70b44af817e013cde828bed7), the default template of tools/board_images.py.",
-  "npu": "for an application that declares the NPU. Source: checks/data/npu-session-template/session.bin (SHA-256 767fec56e4e25de1b8d255252cde6a310da3a905e605826b18bc6e6540c7df0a), a typed session that ran the NPU service on the board. Its evidence words (qualification, wiring, memory, recovery, thermal supervision, CPU grant approval) differ from the control profile's: it is a separate evidence set, not a variant of the same one."
+  "npu": "for an application that declares the NPU. Source: checks/data/npu-session-template/session.bin (SHA-256 767fec56e4e25de1b8d255252cde6a310da3a905e605826b18bc6e6540c7df0a), a typed session that ran the NPU service on the board. Its evidence words (qualification, wiring, memory, recovery, thermal supervision, CPU grant approval) differ from the control profile's: it is a separate evidence set, not a variant of the same one.",
+  "usb-host": "for an OS image that grants a USB host class (a host workload): the control profile's records with the host facts below in its prefix. workload 0: the OS session's rule for a USB class grant (apps/os/session.c) and the empty-port diagnostic's (apps/os/cpu-return.c). typec_owner 110, usb2_owner 111, latch_identity 112 and latch_owner 113 are new identities, distinct from the control profile's 101-109. Bank L latch: known_mask 0x3fff covers PL0-PL13; latch_value 0 is the PL_DAT reset value (A733 User Manual V1.00 18.14.7.3), and no stage before the OS writes PL_DAT: the runner reads PL_CFG1 0x00ffffff and PL_PUL0 0x5, the reset values (18.14.7.2, 18.14.7.6), at every fresh FEL (tools/board_usb_power.py), so no bank-L pin is a GPIO output at handoff. typec_pins: PL8, PL9, PL12 and PL13 at reset, function 15 (IO disable), pull 0, drive 1 (18.14.7.2, 18.14.7.5, 18.14.7.6), in a733_pin_config order (function, pull, drive). source_min_mv 4750 and source_max_mv 5500: the USB Type-C vSafe5V range of the board's TYPEC16 input, which the SY6280 switches to VBUS_TYPEC (schematic v1.2 sheet 11, docs/typec.md). source_ma 500: USB 2.0 default current; the SY6280's 4.7 kOhm ISET resistor sets a nominal 1.45 A limit (data sheet 1.0E: 6800/RSET; 0.75-1.25 A at 6.8 kOhm). zero_threshold_max_mv 800: the vSafe0V bound the FUSB302 code-0 VBUS comparator must stay under; its nominal threshold is 420 mV with no published tolerance, so this states the requirement, not a measurement. fusb_device_id 0 and usb2_revision 0: neither has been read on this board, so the provider admits the FUSB302 version-A identities 0x80-0x82 as read and the USB2 platform the DWC_usb31 releases it supports as read; each run records what it read. pck_client 2: free of the NPU's 1 and the GPU's 7. usb_supply_uv, as programmed at handoff (the platform reads each and refuses any other value; the OS writes none): DCDC1 and DC1SW2 3.3 V, which the SD path reads on every passing storage run; DCDC9 1.24 V (register 0x1a = 0xc8, selector 72) and ELDO6 0.8 V (0x3f = 0x0c), the PMIC rail probe's reads on the 3-3 board (docs/power.md), which the vendor device tree leaves as the boot firmware set them (sun60i-a733-orangepi-zero3w.dts: 0.5-3.4 V, boot-on); CLDO5 1.8 V, the vendor tree's serdes1v8 supply, which the SD path reads enabled at 1.8 V (drivers/storage/a733_mmc_platform.c). The control profile's 1.2 V and 0.9 V were not read from a board: on 3-1 the first USB host run with them stopped in the SUPPLY phase (entry 1796754875879109206-38965e28). The other prefix words, thermal and CPU grant records are the control profile's."
  },
  "profiles": {
   "control": {
@@ -228,6 +229,33 @@
     "supervision": "7d4a15aeb4e7839f9ed5826300e534774702884c13939475840839e564bb554d",
     "ddr": "c82e0a324c9748984b98081d61a3deb65ffd9e73e823d86fb883ab771cce22fa"
    }
+  },
+  "usb-host": {
+   "base": "control",
+   "prefix": {
+    "workload": 0,
+    "typec_owner": 110,
+    "usb2_owner": 111,
+    "latch_identity": 112,
+    "latch_owner": 113,
+    "latch_known_mask": 16383,
+    "latch_value": 0,
+    "usb_supply_uv": [
+     3300000,
+     3300000,
+     1240000,
+     800000,
+     1800000
+    ],
+    "usb2_revision": 0,
+    "pck_client": 2,
+    "source_min_mv": 4750,
+    "source_max_mv": 5500,
+    "source_ma": 500,
+    "zero_threshold_max_mv": 800,
+    "fusb_device_id": 0,
+    "typec_pins": "0f00010f00010f00010f0001"
+   }
   }
  },
  "device_profiles": {
@@ -238,6 +266,14 @@
     "tools/radio_scan_prepare.py": "e6172e9be761fc96e9506287bf61fe7bc3bcc3e47f3f1405256d51164cd8b755",
     "docs/designs/radio-vendor-power-sequence.md": "fa2efdfe40fd4040c94562324b6cb4582c7d57e2f3ad649df6ba0679f98269da"
    }
+  },
+  "usb-host": {
+   "board_profile": "usb-host",
+   "comment": "A USB host class grant: the usb-host board profile's prefix. The facts and their sources are in profiles_comment['usb-host']."
+  },
+  "usb-camera": {
+   "board_profile": "usb-host",
+   "comment": "A UVC webcam grant: the usb-host board profile's prefix, as for usb-host. The facts and their sources are in profiles_comment['usb-host']."
   }
  }
 }

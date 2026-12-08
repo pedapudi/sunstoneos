@@ -67,6 +67,10 @@ int os_application_export_live(void);
 /* USB0 owner only: one request until its reply has completed on USB. */
 int os_host_offer(const struct ss_host_request *);
 int os_host_reply(struct ss_host_reply *,uint8_t [SS_HOST_PAYLOAD_BYTES]);
+/* Wake the USB0 owner (apps/os/usb0-wait.h): after the application's reply, and after a renewed USB2 observation while
+ * the owner's output waits on the export lease. No effect before the owner starts. */
+void os_usb0_notify(void);
+void os_usb0_lease_renewed(void);
 void os_host_delivered(void);
 void os_storage_service(void);
 int os_capture_start(void);

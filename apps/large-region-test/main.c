@@ -72,7 +72,7 @@ struct large_region_test_result {
 #ifdef SUNSTONE_LARGE_REGION_SD_COUNTERS
     uint64_t sd_magic,idle_us;
     struct ss_storage_owner_stats sd_before,sd_after;
-    uint64_t reserved[15];
+    uint64_t reserved[3];
 #else
     uint64_t reserved[512 / 8 - 8 - CONTROL_PASSES - 1 - FULL_PASSES - 1 - 2 - 2];
 #endif

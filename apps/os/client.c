@@ -46,6 +46,17 @@ int os_usb_failure_ready(void)
 static int usb_stop_fault(unsigned detail,unsigned value)
 {usb_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|detail,value,SUNSTONE_CRUMB_HERE());return -1;}
 void os_application_usb_changed(void);
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
+#include "owner-wakes.h"
+struct os_usb_owner_wakes os_usb_owner_wakes;
+void os_usb_empty_observe(uint64_t out[4])
+{
+    out[0]=atomic_load_explicit(&os_usb_owner_wakes.typec,memory_order_relaxed);
+    out[1]=atomic_load_explicit(&os_usb_owner_wakes.power,memory_order_relaxed);
+    out[2]=atomic_load_explicit(&os_usb_owner_wakes.host,memory_order_relaxed);
+    out[3]=board.typec.provider.device_id;
+}
+#endif
 #ifdef SUNSTONE_A733_OS_USB_JPEG
 #include "sunstone_usb_service.h"
 #include "sunstone_usb_jpeg.h"
@@ -312,6 +323,9 @@ void os_storage_service(void){if(!serve())usb_fail();}
 #ifdef SUNSTONE_BOARD_USB2_IRQ
 static void host_wait(void)
 {
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
+    atomic_fetch_add_explicit(&os_usb_owner_wakes.host,1,memory_order_relaxed);
+#endif
 #ifdef SUNSTONE_BOARD_HOST_DEADLINE
     /* The designated owner snapshots mutable host state before blocking.
      * Applications still use the mailbox; no EL0 caller enters the driver. */
@@ -397,8 +411,21 @@ static void usb_poll_wait(void)
     }
 }
 #endif
+/* The failure value of a host task that leaves its loop. Bits 3:0 the exit (1 board lost, 2 IRQ before, 3 poll
+ * INVALID, 4 poll RETAINED, 5 IRQ after, 6 serve); 7:4 the platform phase; 8 platform failed; 9 native failed; 11:10
+ * native stop phase; 16:12 Type-C state; 17 Type-C bus failed; 18 platform stopping; 21:19 the supply being read;
+ * 31:24 the FUSB302 Device ID read (0x80 to 0x82), or before it is read the Type-C adapter's preparation: bits 3:0 its
+ * stage, 4 setup fault, 5 bus fault, 6 power fault. */
+static uint32_t host_stop_value(unsigned why)
+{
+    const struct a733_usb2_platform *p=&board.host.platform;const struct a733_typec *t=&board.typec.provider;
+    return (why&15u)|(p->phase&15u)<<4|!!p->failed<<8|!!board.host.failed<<9|(board.host.stop_phase&3u)<<10|
+        ((unsigned)t->state&31u)<<12|!!t->bus_failed<<17|!!p->stop_phase<<18|(p->supply_index&7u)<<19|(uint32_t)(t->device_id?t->device_id:
+        (board.typec.stage&15u)|!!board.typec.setup_fault<<4|!!board.typec.bus_fault<<5|!!board.typec.power_fault<<6)<<24;
+}
 void board_host_task(void *unused)
 {
+    unsigned why=0;
     if(!sunstone_deadline_register()){usb_fail();for(;;)vTaskSuspend(NULL);}
     if(os_quiesce_requested(&usb_quiesce))goto stopped;
     (void)unused;board.host.dual_leaf=!!(os_session_devices()&SS_DEVICE_USB_KEYBOARD);
@@ -418,20 +445,20 @@ void board_host_task(void *unused)
     for(;;){
         if(usb_return_unpublished()){usb_return_wait(0);continue;}
         if(os_quiesce_requested(&usb_quiesce))break;
-        if(!board_live(NULL))break;
+        if(!board_live(NULL)){why=1;break;}
 #ifdef SUNSTONE_BOARD_USB2_IRQ
-        int ready=board_host_irq_before();if(ready<0)break;
+        int ready=board_host_irq_before();if(ready<0){why=2;break;}
         if(!ready){host_wait();continue;}
 #endif
         enum a733_usb2_result r=a733_usb2_native_poll(&board.host);
-        if(r==A733_USB2_RETAINED||r==A733_USB2_INVALID)break;
+        if(r==A733_USB2_RETAINED||r==A733_USB2_INVALID){why=r==A733_USB2_INVALID?3:4;break;}
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
         /* ATTACH (6) follows the five supply observations and precedes all
          * local controller programming in a733_usb2_platform_poll. */
         if(board.host.platform.phase==6u&&!board.host.core_started)os_usb_failure_checkpoint(1);
 #endif
 #ifdef SUNSTONE_BOARD_USB2_IRQ
-        if(board_host_irq_after()<0)break;
+        if(board_host_irq_after()<0){why=5;break;}
 #endif
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
         camera_poll();
@@ -441,7 +468,7 @@ void board_host_task(void *unused)
         os_usb_service_dispatch();
 #endif
         os_application_host_observed(r==A733_USB2_READY);
-        if(r==A733_USB2_READY&&!serve())break;
+        if(r==A733_USB2_READY&&!serve()){why=6;break;}
 #ifdef SUNSTONE_BOARD_USB2_IRQ
         host_wait();
 #else
@@ -458,6 +485,8 @@ stopped:
         }
         for(;;)vTaskSuspend(NULL);
     }
+    /* Read before the stop below changes the owners' states. */
+    const uint32_t stop_value=host_stop_value(why);
 #ifdef SUNSTONE_BOARD_USB2_IRQ
     board_host_irq_stop();
 #endif
@@ -466,6 +495,7 @@ stopped:
 #endif
     atomic_store_explicit(&storage.state,4,memory_order_release);
     a733_usb2_native_lost(&board.host);a733_typec_revoke(&board.typec.provider);
-    atomic_store_explicit(&board.result,2,memory_order_release);usb_fail();
+    atomic_store_explicit(&board.result,2,memory_order_release);
+    usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),stop_value,SUNSTONE_CRUMB_HERE());
     for(;;)vTaskSuspend(NULL);
 }

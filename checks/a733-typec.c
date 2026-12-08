@@ -29,7 +29,8 @@ volatile unsigned typec_block_only;
 volatile unsigned typec_fault_case,typec_mmio_count,typec_translation_count,typec_checkpoint_id;
 volatile unsigned typec_wire_fault,typec_partner_cc=1,typec_external_vbus,typec_delay_stop;
 volatile uint64_t typec_monitor_request;
-volatile unsigned typec_steady_polls,typec_steady_reads,typec_steady_mmio,typec_steady_old_loop;
+volatile unsigned typec_steady_polls,typec_steady_reads,typec_steady_mmio,typec_wait_mutant;
+volatile unsigned typec_provider_wakes,typec_power_wakes,typec_notified[4];
 volatile unsigned typec_stop_case,typec_low_fault,typec_restore_fault,typec_pin_restore_fault;
 volatile uint64_t typec_shared_deadline,typec_access_deadline;
 volatile unsigned typec_cross_deadline,typec_deadline_crossed,typec_late_mmio,typec_pin_delay;
@@ -38,6 +39,11 @@ static unsigned stop_check(void);
 BaseType_t xTaskGetSchedulerState(void)
 {return scheduler?taskSCHEDULER_RUNNING:taskSCHEDULER_NOT_STARTED;}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return (TaskHandle_t)(uintptr_t)current_task;}
+BaseType_t xTaskGenericNotify(TaskHandle_t task,UBaseType_t index,uint32_t value,eNotifyAction action,uint32_t *previous)
+{
+    (void)value;(void)previous;uintptr_t t=(uintptr_t)task;
+    assert(!index&&action==eIncrement&&(t==1||t==3));++typec_notified[t];return pdPASS;
+}
 QueueHandle_t xQueueCreateMutexStatic(const uint8_t type,StaticQueue_t *buffer)
 {(void)type;return (QueueHandle_t)buffer;}
 static unsigned queue_index(QueueHandle_t q)
@@ -86,6 +92,7 @@ static void finish_setup(void)
     assert(a733_pins_native_init(&pin_native,&pin_locks));
     struct a733_pin_handoff handoff={0};
     for(unsigned b=1;b<A733_PIN_BANKS;b++)handoff.authorized[b]=a733_pin_bank_mask(b);
+    handoff.irq_banks=1u<<A733_PIN_L;
     for(unsigned b=0;b<2;b++)handoff.latch[b]=(struct a733_pin_latch_handoff){100+b,900,a733_pin_bank_mask(A733_PIN_L+b),0};
     assert(a733_pins_init_banks(&pins,&pin_native.operations,&pin_native,&handoff));
     assert(a733_pmic_native_init(&pmic_native,&locks,(void *)2));
@@ -107,8 +114,52 @@ static int service(unsigned run_provider)
     if(!port.provider.prepared)assert(a733_pmic_poll(&pmic)!=A733_PMIC_RETAINED);
     current_task=3;int power=a733_typec_native_power_poll(&port);
     current_task=1;int result=run_provider?a733_typec_poll(&port.provider):0;
+    /* The OS provider clears PL9's pending bit before each wait on INT_N (apps/os/typec-wait.h). */
+    if(run_provider&&port.provider.wait_irq)assert(a733_typec_native_irq_arm(&port,typec_test_time+1000)==1);
     if(!atomic_load(&port.provider.revoked))assert(power>=0);
     return result;
+}
+/* The OS loop of apps/os/typec-wait.h over `span` microseconds: each owner runs when the wait it chose after its
+ * last pass ends. An I2C transfer in flight is polled every 25 us and is not a wake. INT_N stays high in these cases,
+ * so no interrupt wakes an owner; a notification wakes the task it names at once. The mutant restores the one-tick
+ * sleep of the polling loop. */
+static uint64_t power_wait(uint64_t now)
+{return typec_wait_mutant?now+1000:a733_typec_native_power_next(&port,now);}
+static void paced(uint64_t span)
+{
+    const uint64_t end=typec_test_time+span;
+    typec_notified[1]=typec_notified[3]=0;
+    uint64_t q=power_wait(typec_test_time),p=port.provider.wait_until;
+    if(typec_wait_mutant&&p)p=typec_test_time+1000;
+    for(;;){
+        const uint64_t now=typec_test_time;
+        if(typec_notified[1]){typec_notified[1]=0;if(p)p=now;}
+        if(typec_notified[3]){typec_notified[3]=0;q=now;}
+        const uint64_t at=!p?now+25:p<q?p:q;
+        if(at>=end)break;
+        typec_test_time=at>now?at:now+25;
+        if(q<=typec_test_time){
+            ++typec_power_wakes;current_task=3;
+            if(!atomic_load(&port.provider.revoked))assert(a733_typec_native_power_poll(&port)>=0);
+            q=power_wait(typec_test_time);
+        }
+        if(!p||p<=typec_test_time){
+            if(p)++typec_provider_wakes;
+            unsigned idle=!port.provider.transaction;
+            current_task=1;assert(a733_typec_poll(&port.provider)>=0&&!atomic_load(&port.provider.revoked));
+            ++typec_steady_polls;
+            if(idle&&port.provider.transaction&&port.bus.reg==0x40)++typec_steady_reads;
+            if(port.provider.wait_irq)assert(a733_typec_native_irq_arm(&port,typec_test_time+1000)==1);
+            p=port.provider.wait_until;
+            if(typec_wait_mutant&&p)p=typec_test_time+1000;
+            if(port.provider.state==A733_TYPEC_MONITOR){
+                struct a733_typec_token t;
+                assert(a733_typec_snapshot(&port.provider,&t,typec_test_time+1000)==1);
+                assert(typec_test_time-t.observed_us<A733_TYPEC_FRESH_US);
+            }
+        }
+    }
+    typec_test_time=end;
 }
 static void retained(void)
 {
@@ -144,6 +195,13 @@ unsigned typec_native_check(void)
         if(port.provider.state==A733_TYPEC_LOOK&&!look_saved){
             look_saved=1;typec_checkpoint(1);
             if(typec_fault_case==1)typec_partner_cc=2;
+            if(typec_fault_case==9){
+                /* An empty port: toggling finds nothing, and both owners wait for an event alone. */
+                typec_partner_cc=0;paced(100000);
+                assert(port.provider.state==A733_TYPEC_LOOK&&port.provider.wait_until==UINT64_MAX&&port.provider.wait_irq);
+                assert(a733_typec_native_power_next(&port,typec_test_time)==UINT64_MAX&&atomic_load(&port.output_state)==1);
+                return 0;
+            }
         }
         if(port.provider.state==A733_TYPEC_SAFE0&&!safe_saved){
             safe_saved=1;typec_checkpoint(2);
@@ -197,21 +255,10 @@ unsigned typec_native_check(void)
         service(0);retained();return 0;
     }
     if(typec_fault_case==8){
-        /* Board cadence for 100 ms of attached monitoring: yield while an I2C
-         * transfer is in flight, otherwise sleep one 1 ms tick. Every
-         * published token stays fresh and the service gap holds. The old
-         * loop also yielded after each changed monitoring step. */
-        uint64_t end=typec_test_time+100000;unsigned mmio=typec_mmio_count,progress=0;
-        while(typec_test_time<end){
-            if((port.bus.state<A733_TWI_BEGIN||port.bus.state>A733_TWI_COMPLETE)&&!progress)typec_test_time+=975;
-            unsigned idle=!port.provider.transaction,step=port.provider.step;
-            assert(service(1)>=0&&!atomic_load(&port.provider.revoked));++typec_steady_polls;
-            progress=typec_steady_old_loop&&!port.provider.pd_turn&&port.provider.step&&port.provider.step!=step;
-            if(idle&&port.provider.transaction&&port.bus.reg==0x40)++typec_steady_reads;
-            struct a733_typec_token t;
-            assert(a733_typec_snapshot(&port.provider,&t,typec_test_time+1000)==1);
-            assert(typec_test_time-t.observed_us<A733_TYPEC_FRESH_US);
-        }
+        /* 100 ms of attached monitoring under the OS waits. Every published token stays fresh while both owners
+         * sleep between status refreshes. */
+        unsigned mmio=typec_mmio_count;
+        paced(100000);
         typec_steady_mmio=typec_mmio_count-mmio;
         assert(port.provider.state==A733_TYPEC_MONITOR&&typec_steady_reads);return 0;
     }

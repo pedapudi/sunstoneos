@@ -6,6 +6,7 @@
 #include "a733_storage_digest.h"
 #include "npu_declaration.h"
 #include "npu_pool.h"
+#include "a733_npu_sequence.h"
 #ifndef UINT_MAX
 #define UINT_MAX 0xffffffffu
 #endif
@@ -67,8 +68,12 @@ enum { NPU_REGISTER_NONE, NPU_REGISTER_NOT_ADMISSIBLE, NPU_REGISTER_TOO_LARGE, N
 /* queue: reserve the tables of the EL0 queue too (ss_npu_queue_tables_bytes): the links an application may ask for at run
  * time (queue_links), the edges the image's constant table holds (queue_image_links) and the ring's entries, one for each
  * job the application declares in flight (queue_depth). */
+/* sequences: the joined command sequences the application may register (npu_runtime_sequence_build): one command allocation
+ * of one hardware fetch each (NPU_RUNTIME_COMMAND_BYTES), mapped readable by the NPU from prepare on, and one more handle in
+ * the queue's tables for each. A joined stream longer than one fetch is refused when it is built. */
 struct npu_runtime_bounds { unsigned capacity; size_t graph_bytes, tensor_bytes; unsigned per_graph;
-                            void *scratch; size_t scratch_bytes; unsigned queue, queue_links, queue_image_links, queue_depth; };
+                            void *scratch; size_t scratch_bytes; unsigned queue, queue_links, queue_image_links, queue_depth;
+                            unsigned sequences; };
 struct npu_runtime_config {
     const struct npu_runtime_model *models; /* count entries; the caller keeps them alive until prepare returns */
     unsigned count, slots;
@@ -133,6 +138,9 @@ struct npu_runtime_counters {
  * Application code must not modify these fields. */
 struct npu_runtime_region { uintptr_t cpu; uint64_t physical; size_t bytes; uint32_t device; };
 struct npu_runtime_span { uintptr_t cpu; size_t bytes; };
+/* A joined command sequence: its command allocation, the bytes of its stream (0 until it is built) and the CRC of the stream,
+ * the reference of its integrity check (npu_runtime_command_admitted). */
+struct npu_runtime_sequence { struct npu_runtime_region command; uint32_t stream_bytes, crc; };
 struct npu_runtime_slot {
     _Alignas(64) atomic_uint state;
     unsigned model, phase, span;
@@ -187,7 +195,12 @@ struct npu_runtime {
     struct a733_npu_buffer bootstrap;
     uint32_t table_crc, bootstrap_crc;
     struct a733_npu_native native;
-    struct a733_npu_command *commands; /* slots + 1, in the reservation */
+    struct a733_npu_command *commands; /* slots + 1 + sequences, in the reservation: the bootstrap, each slot's, each sequence's */
+    struct npu_runtime_sequence *sequence; /* sequences entries, in the metadata */
+    unsigned sequences;
+    /* The work list of a build: one part for each slot, the most a sequence of distinct slots has (metadata; none without
+     * sequences). */
+    struct a733_npu_sequence_part *sequence_parts;
     struct npu_service service;
     struct a733_npu_startup *startup;
     /* Worker-private LOAD state: one load runs at a time. */
@@ -304,6 +317,17 @@ int npu_runtime_collect(struct npu_runtime *, unsigned slot, uint64_t ticket,
  * section is NBG_INPUT or NBG_OUTPUT. Returns 1 on success. */
 int npu_runtime_tensor(const struct npu_runtime *, unsigned slot, enum nbg_section_id, unsigned index,
                        struct npu_runtime_tensor *);
+
+/* Join the streams of resident slots into sequence index (one of the declared sequences, not yet built), in execution order:
+ * each part keeps its final flush and stall, and only the last part raises the completion event (a733_npu_sequence.h). The
+ * owner of the resident runtime only, while every part is READY and no job runs. Each part's stream is checked intact before
+ * it is read; the parts are not changed and stay usable. The sequence reads and writes the parts' own buffers, through the
+ * mappings the parts already have. Returns 1 built and cleaned to memory, 0 refused with nothing changed (a part that is not
+ * a distinct READY slot, a sequence already built, a stream longer than one fetch), -1 a part whose stream changed. */
+int npu_runtime_sequence_build(struct npu_runtime *, unsigned index, const unsigned *slots, size_t count);
+/* Whether c is the command of a READY slot or of a built sequence, and its bytes are those that were admitted: the slot's
+ * address-bearing bytes or the sequence's stream, and END pairs to the end of the fetch. The direct queue's registration check. */
+int npu_runtime_command_admitted(struct npu_runtime *, const struct a733_npu_command *c);
 
 /* Interim integrity checks, in drivers/npu/a733_npu_runtime_interim.c until
  * the fixed read-only mappings exist. Worker or preparation only. */

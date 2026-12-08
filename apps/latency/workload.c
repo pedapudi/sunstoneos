@@ -2,6 +2,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "workload.h"
+#include "a733_smp_placement.h"
 #include <stdatomic.h>
 #include <stdbool.h>
 #ifdef SUNSTONE_LATENCY_MODEL
@@ -244,7 +245,10 @@ void ss_latency_current_set(unsigned core, void *task, int idle)
 static bool admitted(unsigned c, unsigned p)
 {
     void *running = atomic_load_explicit(&wake[c].running, memory_order_acquire);
-    /* A core outside the streaming mask stays idle in the busy phase. */
+    /* CPU0, the service core, runs OS services and device owners in the busy phase, so its sample counts whatever task
+     * its release finds there; the wake task, at the top priority, preempts it. */
+    if (p == BUSY && c == A733_SMP_SERVICE_CORE) return true;
+    /* Any other core outside the streaming mask stays idle in the busy phase. */
     if (p == IDLE || !LATENCY_STREAMS(c)) return atomic_load_explicit(&wake[c].running_idle, memory_order_relaxed);
     return running == load_task[c];
 }
@@ -275,16 +279,17 @@ void ss_latency_task_ready(void *task)
         return;
     }
 }
-/* The kernel calls this on the owning core when a deadline at kernel tick
- * `tick` expires for `task`, before it makes the task ready. */
-void ss_latency_deadline_ready(void *task, uint64_t tick)
+/* The kernel calls this on the owning core when a deadline that came due at
+ * the counter value `counter` expires for `task`, before it makes the task
+ * ready. */
+void ss_latency_deadline_ready(void *task, uint64_t counter)
 {
     unsigned p = atomic_load_explicit(&phase, memory_order_acquire);
     if (p != IDLE && p != BUSY) return;
     const unsigned c = portGET_CORE_ID();
     if (c >= LATENCY_CORES || LATENCY_RELEASED(c) || task != wake_task[c] ||
         !atomic_load_explicit(&wake[c].pending, memory_order_acquire) || !admitted(c, p)) return;
-    wake[c].released = wake[c].deadline = ss_latency_tick_counter(tick);
+    wake[c].released = wake[c].deadline = counter;
     wake[c].metric = p == IDLE ? SS_LAT_SCHED_IDLE : SS_LAT_SCHED_BUSY;
 }
 /* A core that times itself keeps its timer sample, taken at its interrupt's
@@ -313,6 +318,12 @@ static void wait_own(unsigned c)
             wake[c].deadline = until / 1000000u * f + (until % 1000000u * f + 999999u) / 1000000u;
             atomic_store_explicit(&wake[c].pending, 1, memory_order_release);
             configASSERT(ss_latency_deadline_wait_until(until) != SUNSTONE_DEADLINE_ERROR);
+#elif defined(SUNSTONE_LATENCY_NOTIFY_TIMEOUT)
+            /* The notification-timeout mode: the same one-tick phase through a timed notification wait that nothing
+             * notifies, on index 1, which the phase starts' gives on index 0 (start_own) cannot end. In the OS image index 1
+             * is the task's request-wait index, which the OS gives only to a task that made a request. */
+            atomic_store_explicit(&wake[c].pending, 1, memory_order_release);
+            configASSERT(ulTaskNotifyTakeIndexed(1, pdTRUE, 1) == 0);
 #else
             atomic_store_explicit(&wake[c].pending, 1, memory_order_release);
             vTaskDelay(1);
