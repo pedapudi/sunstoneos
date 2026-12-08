@@ -61,9 +61,10 @@ enum {
     SS_DEVICE_VIDEO_DECODE = 1u << 11, /* Video decoder */
     SS_DEVICE_ALL = (1u << 12) - 1
 };
-/* Preferred cluster of the main task. Without A76 admission the OS grants
- * the A55 pair 2-3 instead of the A76 pair 6-7. */
-enum { SS_CLUSTER_A55 = 0, SS_CLUSTER_A76 = 1 };
+/* Cluster of the main task (apps/os/application.c). A55: core 2. A76: core 6; the start is refused when the A76 boot
+ * point check fails, never moved to the A55 cores. A55_ANY: any Cortex-A55 core, the affinity of every task the
+ * application creates without one, with no worker cores; ss_grant()->main_core is SS_MAIN_CORE_ANY. */
+enum { SS_CLUSTER_A55 = 0, SS_CLUSTER_A76 = 1, SS_CLUSTER_A55_ANY = 2 };
 enum { SS_REGION_INPUT = 1, SS_REGION_WORK = 2, SS_REGION_OUTPUT = 3 };
 enum {
     SS_ACCESS_READ = 1u << 0,      /* CPU read at the application's level */
@@ -173,6 +174,8 @@ struct ss_span {
 };
 /* struct ss_grant.npu_core when the session grants no NPU queue. */
 #define SS_NPU_CORE_NONE 0xffffffffu
+/* struct ss_grant.main_core when the main task may run on any Cortex-A55 core (SS_CLUSTER_A55_ANY). */
+#define SS_MAIN_CORE_ANY 0xffffffffu
 struct ss_grant {
     uint32_t devices;               /* granted subset of required | optional */
     uint32_t main_core;

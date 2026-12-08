@@ -127,6 +127,7 @@ services run on other cores.
 | `a76` | 6 | 7, 2, 3, 4, 5, 0, 1 |
 | `a55` | 2 | 3, 4, 5, 0, 1 |
 | `a55` with the NPU queue declared | 1 | 2, 3, 4, 5, 0 |
+| `a55-any` (the default without a manifest) | any of 0 to 5 (`SS_MAIN_CORE_ANY`) | none |
 
 `workers` takes the first entries of the right-hand column
 (`os_worker_cores` in [apps/os/grants.c](../apps/os/grants.c)), and
@@ -158,7 +159,15 @@ interrupt routes, region tables and table sizes
 Host tools read the section back from the linked image to build the session,
 upload inputs and read the result. A
 [separate design](designs/application-manifest-removal.md) makes the manifest
-optional and then removes it; until then every application needs one.
+optional and then removes it.
+
+An application registered without `MANIFEST` gets a default manifest that
+`tools/sunstone-manifest.py default` writes from its name and the `DEFAULTS`
+table: no device, region or host operation; the main task at priority 2 with a
+4 KiB stack on any Cortex-A55 core (cluster `a55-any`) and no worker cores; a
+CPU clock grant; a 5 s return reserve, a 1 s progress window and a 48-byte
+result. [apps/no-manifest](../apps/no-manifest/main.c) is such an application.
+An application that needs anything else keeps its manifest.
 
 Each field serves one or more of these purposes:
 
@@ -399,7 +408,8 @@ add_sunstone_image(sunstone-a733-os-hello LIFETIME ${os_lifetime} APPLICATION he
 ```
 
 To add an application, add an `elseif(SUNSTONE_APPLICATION STREQUAL "<name>")`
-branch with the same two calls, its sources and its manifest. Then configure,
+branch with the same two calls, its sources and, unless the defaults fit, its
+manifest. Then configure,
 build and prepare a session:
 
 ```sh
