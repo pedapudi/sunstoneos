@@ -43,7 +43,7 @@ struct video_encode_check_result {
     struct venc_check_record info;
     uint8_t jpeg[VE_CHECK_JPEG_MAX];
 };
-_Static_assert(sizeof(struct video_encode_check_result) <= 262144, "the result fits the manifest's output_limit");
+_Static_assert(sizeof(struct video_encode_check_result) <= 262144, "the result fits the session's 262,144-byte result size (--result-bytes)");
 
 static struct ss_video_encode_jpeg job;
 static int encode(void) { return ss_video_encode_jpeg(&job); }
