@@ -338,6 +338,13 @@ static void board_progress(unsigned service){assert(service==OS_SERVICE_RADIO);+
 #define BOARD_PROGRESS(service) board_progress(service)
 static _Noreturn void park(void){++parks;longjmp(pass_end,1);}
 static void vTaskDelay(unsigned ticks){assert(ticks==1);++delays;longjmp(pass_end,1);}
+#define SUNSTONE_CRUMB_FAIL_BOARD 0x1u
+static unsigned board_fails;
+static uint32_t board_radio_trail(void *r){assert(r==&radio);return 0;}
+static void board_fail_at(uint32_t site,uint32_t value,const void *caller){(void)site;(void)value;(void)caller;++board_fails;}
+/* The board's park records a stop outside a return (board_park_at, checked in event-misc-radio-wiring); every pass
+ * here parks inside one. */
+#define PARK(value) ((void)(value),park())
 '''
     cases = r'''
 static void pass(unsigned request,unsigned done,unsigned pending,unsigned result,unsigned admitted)
@@ -346,7 +353,7 @@ static void pass(unsigned request,unsigned done,unsigned pending,unsigned result
     board_polls=quiesce_polls=module_polls=scan_steps=delays=parks=progress=credentials=external=revokes=0;
     atomic_store(&board.radio_result,0);atomic_store(&providers.shared.pmic_ready,1);
     if(!setjmp(pass_end))radio_owner(NULL);
-    assert(credentials==1&&!external&&!revokes);
+    assert(credentials==1&&!external&&!revokes&&!board_fails);
     assert(module_polls==headset);
     unsigned stopped=done||(request&&result==2);
     assert(parks==(stopped&&!pending)&&delays==!parks&&progress==!parks);

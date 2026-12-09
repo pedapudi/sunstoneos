@@ -243,6 +243,15 @@ int os_cpu_return_failure(uint32_t site,uint32_t value,const void *caller)
     if(((site>>12)&15u)!=SUNSTONE_CRUMB_FAIL_APPLICATION)return 0;
     return failure_claim(SS_FAILURE_RUNNING,site,value,caller);
 }
+/* Unlike a device failure, which retains resources that only the watchdog reset releases, an owner whose wait failed
+ * still holds a device it can stop: it is not parked, so its registered quiesce step runs in the return. */
+int os_cpu_return_owner_failure(uint32_t site,uint32_t value,const void *caller)
+{
+    if(atomic_load_explicit(&closing,memory_order_acquire)&&!atomic_load_explicit(&failing,memory_order_acquire))return 0;
+    board_fail_note(site,value,caller);
+    if(xTaskGetSchedulerState()==taskSCHEDULER_NOT_STARTED||!core_can_schedule())return 0;
+    return failure_claim(SS_FAILURE_RUNNING,site,value,caller);
+}
 /* platform_panic and the unexpected-interrupt path: a software-detected
  * fault on a core that can still run. A fault with interrupts or priorities
  * masked, in a critical section or in an interrupt, cannot be handed to a

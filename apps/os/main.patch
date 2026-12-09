@@ -45,7 +45,7 @@
  /* This hook is used by the existing cached EL1/EL3 fatal paths. It only closes
   * atomic admission; those paths record their own fault, and EL3 cannot use
   * the breadcrumb SVC. The independent watchdog owns recovery from stopped CPUs. */
-@@ -99,7 +122,15 @@
+@@ -99,10 +122,28 @@
  {
      uint64_t el;
      __asm__ volatile("mrs %0, CurrentEL":"=r"(el));
@@ -62,11 +62,25 @@
      fail_close();a733_typec_revoke(&board.typec.provider);
  }
  static _Noreturn void park(void){for(;;)vTaskSuspend(NULL);}
-@@ -114,11 +145,35 @@
++/* Every board task that stops for good parks here. Outside a return, and before a failure closed the board, a stop is
++ * a failure: it is recorded at the caller's site with the owner's state as the value, so no task parks silently.
++ * During a return, or after a recorded failure, the return or that failure carries the record. */
++static __attribute__((noinline)) _Noreturn void board_park_at(uint32_t site,uint32_t value,const void *caller)
++{
++    if(!atomic_load_explicit(&board.fatal,memory_order_acquire)&&!os_cpu_return_requested()&&!os_cpu_return_failing())
++        board_fail_at(site,value,caller);
++    park();
++}
++#define PARK(value) board_park_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),(value),SUNSTONE_CRUMB_HERE())
+ void vApplicationStackOverflowHook(TaskHandle_t task,char *name)
+ {
+     /* The EL0 fault vector abandons its task on a reserved stack, outside the task's own. */
+@@ -114,11 +155,35 @@
   * returns; faults park it with ownership held. */
  static void pmic(void *unused)
  {
 -    (void)unused;for(;;){
+-        if(!board_live(NULL))park();
 +    (void)unused;unsigned typec_ready_notified=0;
 +#ifdef SUNSTONE_A733_RADIO_IRQ
 +    unsigned radio_ready_notified=0;
@@ -74,7 +88,7 @@
 +    for(;;){
 +        /* The returning lifetime's PMIC stop, once its supervisor requests it (apps/os/cpu-return.c). */
 +        os_cpu_return_pmic();
-         if(!board_live(NULL))park();
++        if(!board_live(NULL))PARK(board_live_refusal());
          const uint32_t ticks=a733_power_service_step(&providers.domains);
          const int ready=a733_power_service_ready(&providers.domains);
 -        if(ready>0)atomic_store_explicit(&providers.shared.pmic_ready,1,memory_order_release);
@@ -100,7 +114,14 @@
          else if(ready<0){
              const struct a733_pmic *p=providers.domains.pmic;
              const uint32_t site=SUNSTONE_CRUMB_FAIL_SITE(PMIC),value=p&&p->rails?a733_power_authority_load(&p->rails->authority):~0u;
-@@ -132,10 +187,22 @@
+@@ -126,16 +191,28 @@
+             if(!os_cpu_return_pmic_fault(site,value,SUNSTONE_CRUMB_HERE()))
+ #endif
+                 board_fail_at(site,value,SUNSTONE_CRUMB_HERE());
+-            park();
++            PARK(value);
+         }
+         BOARD_PROGRESS(BOARD_SERVICE_PMIC);
          (void)ulTaskNotifyTake(pdTRUE,(TickType_t)ticks);
      }
  }
@@ -113,7 +134,7 @@
 +        if(a733_typec_native_stop_requested(&board.typec)){
 +            typec_irq_retire();
 +            if(a733_typec_native_provider_stop_poll(&board.typec)){
-+                if(board.handles[4])xTaskNotifyGive(board.handles[4]);park();
++                if(board.handles[4])xTaskNotifyGive(board.handles[4]);PARK((uint32_t)board.typec.provider.state);
 +            }
 +            BOARD_PROGRESS(BOARD_SERVICE_TYPEC);
 +            if(board.typec.bus.state>=A733_TWI_BEGIN&&board.typec.bus.state<=A733_TWI_COMPLETE)taskYIELD();
@@ -123,7 +144,7 @@
          if(!board_live(NULL)||a733_smp_counter()/24>=service_deadline())
              a733_typec_revoke(&board.typec.provider);
          if(!started&&board_live(NULL)&&atomic_load_explicit(&providers.shared.pmic_ready,memory_order_acquire)){
-@@ -143,24 +210,30 @@
+@@ -143,24 +220,30 @@
              started=1;
          }
          if(started)(void)a733_typec_poll(&board.typec.provider);
@@ -148,7 +169,7 @@
 +    for(;;){
 +        if(a733_typec_native_stop_requested(&board.typec)){
 +            if(a733_typec_native_power_stop_poll(&board.typec)){
-+                if(board.handles[4])xTaskNotifyGive(board.handles[4]);park();
++                if(board.handles[4])xTaskNotifyGive(board.handles[4]);PARK((uint32_t)board.typec.provider.state);
 +            }
 +            BOARD_PROGRESS(BOARD_SERVICE_POWER);vTaskDelay(1);continue;
 +        }
@@ -163,7 +184,7 @@
      }
  }
  static void radio_owner(void *unused)
-@@ -169,6 +242,12 @@
+@@ -169,6 +252,12 @@
  #ifdef SUNSTONE_A733_OS
          os_wifi_credential_poll(); /* EL1: the credential leaves RAM once the application has finished */
  #endif
@@ -176,13 +197,14 @@
          if(!board_live(NULL)){
              (void)board_radio_external_failure(&radio);
              atomic_store_explicit(&board.radio_result,3,memory_order_release);
-@@ -181,34 +260,81 @@
+@@ -181,34 +270,103 @@
                  atomic_store_explicit(&board.radio_result,3,memory_order_release);
                  /* A failure that left nothing powered (a guard refusal, or a completed failure shutdown) is not a
                   * board failure: the session ends normally with the record. */
 -                if(!a733_radio_platform_clean(&radio.platform)){
 +                if(!a733_radio_platform_clean(&radio.platform)&&
 +                   !os_radio_quiesce_fault((uint32_t)r,SUNSTONE_CRUMB_HERE())){
++                    board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90du,board_radio_trail(&radio),SUNSTONE_CRUMB_HERE());
                      atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
                      a733_typec_revoke(&board.typec.provider);
                  }
@@ -191,7 +213,7 @@
 +radio_return_wait:
 +        /* The same owner task serves the module's Bluetooth client when the session grants the headset. */
 +        if(os_module_poll&&os_granted(OS_GRANT_HEADSET))os_module_poll();
-+        if(parked&&(!os_headset_quiesce_pending||!os_headset_quiesce_pending()))park();
++        if(parked&&(!os_headset_quiesce_pending||!os_headset_quiesce_pending()))PARK(board_radio_trail(&radio));
 +        /* A failed radio stops reporting, so the resident watchdog resets the board; a guard refusal changed nothing and keeps reporting. */
 +        if(atomic_load_explicit(&board.radio_result,memory_order_acquire)!=3||a733_radio_platform_clean(&radio.platform))BOARD_PROGRESS(OS_SERVICE_RADIO);
 +#ifdef SUNSTONE_A733_RADIO_IRQ
@@ -204,12 +226,22 @@
 +        int waited=until?board_radio_owner_wait(&radio,until):-1;
 +        if(waited<0){
 +            atomic_store_explicit(&board.radio_result,3,memory_order_release);
-+            if(!os_radio_quiesce_fault(0x909u,SUNSTONE_CRUMB_HERE())){ /* no return yet: fail the board with the trail, never park silently */ board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x909u,board_radio_trail(&radio),SUNSTONE_CRUMB_HERE());
-+                atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
-+                a733_typec_revoke(&board.typec.provider);
++            const uint32_t trail=board_radio_trail(&radio);
++            int claimed=0;
++            if(!os_radio_quiesce_fault(0x909u,SUNSTONE_CRUMB_HERE())){
++                /* No return yet. The radio is still this task's to stop, so claim the failure return and keep running:
++                 * the radio's quiesce step shuts it down and the record comes back. Where no return can be claimed,
++                 * fail the board with the trail. */
++                claimed=os_cpu_return_owner_failure(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x909u,trail,SUNSTONE_CRUMB_HERE());
++                if(!claimed){
++                    board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x909u,trail,SUNSTONE_CRUMB_HERE());
++                    atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
++                    a733_typec_revoke(&board.typec.provider);
++                }
 +            }
 +            if(board.handles[6])xTaskNotifyGive(board.handles[6]);
-+            park();
++            if(claimed)continue;
++            PARK(trail);
 +        }
 +        if(!waited)vTaskDelay(1); /* Unbound reference composition only. */
 +#else
@@ -228,6 +260,7 @@
 -                atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
 -                a733_typec_revoke(&board.typec.provider);
 +                if(!os_radio_quiesce_fault((uint32_t)r,SUNSTONE_CRUMB_HERE())){
++                    board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90eu,board_radio_trail(&radio),SUNSTONE_CRUMB_HERE());
 +                    atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
 +                    a733_typec_revoke(&board.typec.provider);
 +                }
@@ -242,19 +275,29 @@
              }
          }
 +radio_client_wait:
-+        if(os_radio_quiesce_requested())park();
++        if(os_radio_quiesce_requested())PARK(board_radio_trail(&radio));
 +        if(board_live(NULL)&&atomic_load_explicit(&board.radio_result,memory_order_acquire)!=3)
 +            BOARD_PROGRESS(OS_SERVICE_NETWORK);
 +#ifdef SUNSTONE_A733_RADIO_IRQ
 +        int waited=board_radio_client_wait(&radio);
 +        if(waited<0){
 +            atomic_store_explicit(&board.radio_result,3,memory_order_release);
-+            if(!os_radio_quiesce_fault(0x90au,SUNSTONE_CRUMB_HERE())){ /* no return yet: fail the board with the trail, never park silently */ board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90au,board_radio_trail(&radio),SUNSTONE_CRUMB_HERE());
-+                atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
-+                a733_typec_revoke(&board.typec.provider);
++            const uint32_t trail=board_radio_trail(&radio);
++            int claimed=0;
++            if(!os_radio_quiesce_fault(0x90au,SUNSTONE_CRUMB_HERE())){
++                /* No return yet. The radio is still this task's to stop, so claim the failure return and keep running:
++                 * the radio's quiesce step shuts it down and the record comes back. Where no return can be claimed,
++                 * fail the board with the trail. */
++                claimed=os_cpu_return_owner_failure(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90au,trail,SUNSTONE_CRUMB_HERE());
++                if(!claimed){
++                    board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90au,trail,SUNSTONE_CRUMB_HERE());
++                    atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
++                    a733_typec_revoke(&board.typec.provider);
++                }
 +            }
 +            if(board.handles[5])xTaskNotifyGive(board.handles[5]);
-+            park();
++            if(claimed)continue;
++            PARK(trail);
 +        }
 +        if(!waited)vTaskDelay(1); /* Unbound reference composition only. */
 +#else
@@ -263,7 +306,7 @@
      }
  }
  #ifndef SUNSTONE_BOARD_SUPERVISED
-@@ -245,8 +371,16 @@
+@@ -245,8 +403,16 @@
  #elif defined(SUNSTONE_A733_OS)
  static void supervise(void *unused)
  {
@@ -272,7 +315,7 @@
 +    struct os_supervisor_wait wait={0};
 +    if(!os_supervisor_wait_init(&wait)){
 +        board_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0x7d0u,SUNSTONE_CRUMB_HERE());
-+        park();
++        PARK(0x7d0u);
 +    }
      for(;;){
 +        /* The returning lifetime restarts the host-armed WDT0, bounds the session and runs the return
@@ -281,7 +324,7 @@
          if(resident){
              /* The armed watchdog bounds every hang. A failure, an expired
               * service window, a service still silent at the loader's first
-@@ -256,7 +390,10 @@
+@@ -256,7 +422,10 @@
               * expiry is four seconds later. */
              if(!board_live(NULL)||board_resident_renew(board.handles[7],
                 board.session.session_start_ticks+4*A733_SMP_COUNTER_HZ)!=1){
@@ -293,19 +336,19 @@
                  if(a733_board_host_workload(board.session.workload))a733_typec_revoke(&board.typec.provider);
                  /* Status 5: renewal stopped. The reason reaches this core's
                   * retained slot, and on core 0 the resident result. */
-@@ -269,7 +406,10 @@
+@@ -269,7 +438,10 @@
              board_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),board_live_refusal(),SUNSTONE_CRUMB_HERE());
              if(a733_board_host_workload(board.session.workload))a733_typec_revoke(&board.typec.provider);
          }
 -        vTaskDelay(pdMS_TO_TICKS(20));
 +        if(os_supervisor_wait_next(&wait)<0){
 +            board_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0x7d1u,SUNSTONE_CRUMB_HERE());
-+            park();
++            PARK(0x7d1u);
 +        }
      }
  }
  #else
-@@ -396,7 +536,9 @@
+@@ -396,7 +568,9 @@
  #ifdef SUNSTONE_BOARD_APPLICATION
      if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
  #endif
@@ -316,7 +359,7 @@
      TaskFunction_t functions[]={pmic,board_usb0_task,typec,power,board_host_task,radio_owner,radio_client,supervise};
      const char *names[]={"board-pmic","board-usb0","board-typec","board-power","board-usb2","board-radio","board-net","board-watchdog"};
      for(unsigned i=0;i<8;++i){
-@@ -411,10 +553,14 @@
+@@ -411,10 +585,14 @@
          board.handles[i]=xTaskCreateStatic(functions[i],names[i],2048,NULL,!i?3:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);
          if(!board.handles[i])platform_panic("board tasks",5);
  #if configNUMBER_OF_CORES > 1

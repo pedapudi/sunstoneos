@@ -532,7 +532,7 @@ static void owner_body(void)
 void os_hio_task(void *unused)
 {
     (void)unused;
-    if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
+    if(sunstone_deadline_register()!=1){board_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0,SUNSTONE_CRUMB_HERE());for(;;)vTaskSuspend(NULL);}
     owner_body();
 }
 

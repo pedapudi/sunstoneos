@@ -23,15 +23,18 @@ def main():
     (a.output/'patch.log').write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
     spec=importlib.util.spec_from_file_location('extract',ROOT/'checks/event-misc-application.py')
     extract=importlib.util.module_from_spec(spec);spec.loader.exec_module(extract)
-    source=generated.read_text();production=''.join(extract.function(source,n) for n in ('radio_owner','radio_client'))
+    source=generated.read_text();park=extract.function(source,'board_park_at')+next(l for l in source.splitlines() if l.startswith('#define PARK('))+'\n'
+    production=park+''.join(extract.function(source,n) for n in ('radio_owner','radio_client'))
     (a.output/'radio-loops.inc').write_text(production)
     shims=(ROOT/'apps/os/radio.c').read_text();shims=shims[shims.index('static unsigned radio_wait_registered'):shims.index('static struct board_radio_profile profile;')]
     (a.output/'radio-shims.inc').write_text(shims.replace('#endif\n',''))
     sources=['checks/event-misc-radio-wiring.c','runtime/deadline.c']
     exe=host_rtos.build(a.output/'build',sources,'wiring',includes=[a.output])
-    for mode in range(6):
-        r=subprocess.run([str(exe),str(mode)],capture_output=True,text=True,env=environment(),timeout=30)
-        (a.output/(str(mode)+'.log')).write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
+    # A failed owner or client wait claims the failure return and keeps running when it can (claim), and otherwise fails
+    # the board with the radio trail.
+    for args in [[str(m)] for m in range(6)]+[['2','claim'],['3','claim']]:
+        r=subprocess.run([str(exe),*args],capture_output=True,text=True,env=environment(),timeout=30)
+        (a.output/('-'.join(args)+'.log')).write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
     mutant=production.replace('int waited=until?board_radio_owner_wait(&radio,until):-1;','vTaskDelay(1);int waited=until?board_radio_owner_wait(&radio,until):-1;')
     assert mutant!=production;(a.output/'radio-loops.inc').write_text(mutant)
     exe=host_rtos.build(a.output/'mutant',sources,'wiring-mutant',includes=[a.output])

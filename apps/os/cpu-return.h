@@ -29,6 +29,10 @@ int os_cpu_return_requested(void);
 int os_cpu_return_failing(void);
 int os_cpu_return_prescheduler_requested(void);
 int os_cpu_return_failure(uint32_t site,uint32_t value,const void *caller);
+/* A service owner whose own wait failed outside a return, with its device still under its control: the failure return is
+ * claimed, and the owner keeps running so that its quiesce step stops the device. 1: claimed (or a claimed return is
+ * already running); 0: the failure keeps its watchdog ending, and the caller fails the board. */
+int os_cpu_return_owner_failure(uint32_t site,uint32_t value,const void *caller);
 int os_cpu_return_unexpected_interrupt(unsigned interrupt,const void *caller);
 int os_cpu_return_panic(const char *file,unsigned line,const void *caller);
 int os_cpu_return_clock_done(void);
