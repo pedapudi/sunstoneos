@@ -22,6 +22,9 @@ Runs, each with its expected outcome:
   re-synchronizes, rewrites the region and completes.
 - interrupt, then a rerun: the package's interrupt_after stops the write 300 kB in and resets the chip into its partly
   written flash, as the board run does; the rerun of a normal package completes.
+- watchdog: the new firmware's watchdog resets the chip 1 s after the reset into it, so the device leaves the bus and
+  enumerates again during the console phase. The console follows the new attachment and records it (the link record:
+  one attach, one drop, same VID:PID and serial number), and captures the second boot.
 - unplug, then a rerun: the device is unplugged mid-write and stays away; the run fails with no-device. Plugged back in
   with the half-written flash, it is still reached through ROM download mode and the rerun completes.
 Mutants, each of which must be refused as named:
@@ -171,6 +174,10 @@ def main():
         assert decoded['report']['chip'] == 'esp32s3' and decoded['report']['mac'] == '02:00:00:00:00:01'
         assert decoded['report']['flash_bytes'] == FLASH_BYTES and decoded['met'] == 3
         flash_holds(flash, pairs, name)
+        link = decoded['link']
+        assert (link['identity'], link['usb'], link['serial_same'], link['attaches'], link['drops'], link['gone']) == \
+            (1, '303a:1001', True, 0, 0, False), link
+        assert link['sent'] == 1 and link['send_failed'] == 0 and 0 < link['first_byte_ms'] <= link['last_byte_ms'], link
         lines.append(f"{name}: {len(pairs)} regions written and MD5-checked in {seen['now_us'] / 1e6:.1f} s of model time")
 
     decoded, _, seen, _ = execute('identify', 'none', packages['identify'])
@@ -200,6 +207,15 @@ def main():
     assert decoded['report']['resyncs'] >= 1 and seen['download_resets'] >= 2, (decoded['report'], seen)
     flash_holds(flash, layout_a, 'drop')
     lines.append(f"drop: power lost mid-write, {decoded['report']['resyncs']} re-sync, all regions pass")
+
+    decoded, _, seen, _ = execute('watchdog', 'watchdog', packages['layout-a'])
+    assert not host.failures(decoded), host.failures(decoded)
+    link = decoded['link']
+    assert (link['identity'], link['usb'], link['serial_same'], link['attaches'], link['drops'], link['gone']) == \
+        (1, '303a:1001', True, 1, 1, False), link
+    assert decoded['console'].count('model firmware booted') == 2 and link['last_byte_ms'] > 1000, decoded['console']
+    lines.append(f"watchdog: the firmware re-enumerated {link['first_byte_ms']}-{link['last_byte_ms']} ms after the reset; "
+                 'the console followed it and recorded one attach and one drop')
 
     decoded, again, seen, flash = execute('unplug', 'unplug', packages['layout-a'], packages['layout-a'])
     assert decoded['stage'] == 'write' and decoded['status'] == 'no-device', (decoded['stage'], decoded['status'])
@@ -239,7 +255,7 @@ def main():
     lines.append(f'{len(refusals)} mutants refused as named; no run wrote an eFuse register')
     print('\n'.join(lines))
     print('PASS esp-flash against the ESP32-S3 model: 2 layouts, compressed and raw, identify-only, a resent packet, '
-          'a stalled device, a power loss, an interrupted write and an unplug with rerun complete; 10 mutants are refused')
+          'a stalled device, a watchdog reset during the console, a power loss, an interrupted write and an unplug with rerun complete; 10 mutants are refused')
 
 
 if __name__ == '__main__':

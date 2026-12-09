@@ -51,6 +51,7 @@ static struct {
     enum mode mode;
     int attached, disconnected, lines;
     uint64_t attachment, attach_at, reset_at;
+    uint64_t watchdog_at; int watchdog_armed;   /* mutant "watchdog": the firmware's RTC watchdog resets the chip */
     enum mode reset_to;
     uint8_t *flash;
     uint8_t in[0x8000]; size_t in_len; int in_escape, in_frame;
@@ -137,8 +138,15 @@ static void boot(enum mode mode, uint64_t delay)
 
 static void service_attach(void)
 {
+    if(m.watchdog_at && m.now >= m.watchdog_at) {
+        /* An RTC watchdog reset resets the USB-Serial-JTAG with the chip: the device leaves the bus and enumerates again
+         * (board entry 1796806484924109101-9476a4b9), here after 300 ms, running the firmware once more. */
+        m.watchdog_at = 0;
+        boot(FIRMWARE, 300000u);
+    }
     if(m.mode == RESETTING && m.now >= m.reset_at) {
         m.mode = m.reset_to;
+        if(m.mode == FIRMWARE && m.watchdog_armed) { m.watchdog_armed = 0; m.watchdog_at = m.now + 1000000u; }
         static const char rom[] = "ESP-ROM:esp32s3-20210327\nwaiting for download\n";
         static const char app[] = "ESP-ROM:esp32s3-20210327\nmodel firmware booted\n";
         if(m.mode == ROM) emit_raw((const uint8_t *)rom, sizeof(rom) - 1, m.now);
@@ -384,6 +392,7 @@ static uint64_t next_event(void)
         if(m.rx[i % 4096u].at > m.now) { if(m.rx[i % 4096u].at < next) next = m.rx[i % 4096u].at; break; }
     if(m.tx_busy && m.tx_done_at > m.now && m.tx_done_at < next) next = m.tx_done_at;
     if(m.mode == RESETTING && m.reset_at > m.now && m.reset_at < next) next = m.reset_at;
+    if(m.watchdog_at > m.now && m.watchdog_at < next) next = m.watchdog_at;
     return next;
 }
 
@@ -564,6 +573,9 @@ int main(int argc, char **argv)
      * timeout there (about 6 s), shorter than three. */
     if(!strcmp(m.mutant, "stall")) { m.stall_block = 2; m.stall_us = 10000000u; }
     if(!strcmp(m.mutant, "unplug")) { m.drop_after = 300000; m.drop_forever = 1; }
+    /* The new firmware hangs and its watchdog resets the chip 1 s after the reset into it (the bootloader's RTC
+     * watchdog does this to a firmware that stops in its startup). */
+    if(!strcmp(m.mutant, "watchdog")) m.watchdog_armed = 1;
     /* The device is running its firmware and attached when the session starts. */
     m.mode = FIRMWARE; m.attach_at = 1; m.now = 0;
     service_attach(); advance(1);

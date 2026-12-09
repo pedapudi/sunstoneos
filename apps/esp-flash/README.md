@@ -165,12 +165,17 @@ python3 apps/esp-flash/package.py out.espf --flash-args BUILD/flash_args --chip 
   stored bytes, resets the chip into its partly written flash and reports the write stage as interrupted. A later run
   of a normal package must complete.
 - After the reset into the new firmware, the application captures the console for `--console-ms` milliseconds,
-  sends each `--send` line (`~MS` waits instead) and records which `--expect` strings appeared.
+  sends each `--send` line (`~MS` waits instead) and records which `--expect` strings appeared. The console follows
+  the device if it leaves the bus and enumerates again, as after a watchdog reset.
 
 `package.py` refuses a package whose regions overlap or are not sector aligned. The component checks again on the
 device, against the flash size the chip reports.
 
-The result record holds the stage reached, the status, the espflash report and up to 4 KiB of console text.
+The result record holds the stage reached, the status, the espflash report, the USB link as the console phase left it
+and up to 4 KiB of console text. The link part tells a firmware that went quiet on the same connection from one that
+left the bus: the identity at the end (VID:PID, whether the serial number is unchanged), the attachments, drops and
+cancelled requests during the console phase, the lines the device did not take, and when the first and last bytes
+arrived after the reset.
 `host.py` decodes it: `python3 apps/esp-flash/host.py result.bin`. Its `failures()` lists a stage short of the end, a
 region that failed and each unmet expectation.
 
@@ -202,7 +207,7 @@ lists the references it follows and how sure it is of each.
 The check writes two layouts (an ESP-IDF layout with bootloader, partition table, application and data partition,
 compressed and raw; and a merged image with a data region at 2 MiB) and an identify-only package. It recovers from a
 packet corrupted in transit, from a power loss in the middle of a region, and from an unplug followed by a rerun on the
-half-written chip. It requires the expected refusal for a block written wrongly (MD5), a region past the end of flash,
+half-written chip. Its console follows a firmware whose watchdog resets the chip and enumerates it again. It requires the expected refusal for a block written wrongly (MD5), a region past the end of flash,
 overlapping regions, an unaligned region, the wrong chip, the wrong MAC, secure boot, flash encryption and secure
 download mode. No run may write an eFuse register.
 

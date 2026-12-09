@@ -12,16 +12,31 @@
 #include <string.h>
 
 #define MAGIC UINT64_C(0x31485346505345)   /* "ESPFSH1", checked by host.py */
-#define VERSION 1u
+#define VERSION 2u
 #define CONSOLE_KEEP 4096u
 #define MAX_EXPECT 16u
 #define PROGRESS_WINDOW_US 2000000u   /* manifest.json deadlines.progress_window_us */
+
+/* The USB link as the console phase left it, read once the capture ends. A firmware that hangs shows as silence on an
+ * unchanged attachment; one that resets by a watchdog, or moves its console off the USB-Serial-JTAG, leaves the bus and
+ * enumerates again (a new attachment, perhaps another VID:PID or serial number). */
+struct link {
+    int32_t identity;             /* ss_usb_serial_identity at the end: 1 attached, 0 none, -1 not granted */
+    uint16_t vid, pid;            /* of the device attached at the end */
+    uint32_t serial_same;         /* 1: its USB serial number is the one flashed (the number itself stays out) */
+    uint32_t attaches;            /* attachments during the console phase: end number minus the number at its start */
+    uint32_t drops, cancels, gone;   /* port counters during the console phase (struct espflash_port) */
+    uint32_t sent, send_failed;   /* console lines written, and those the device did not take */
+    uint32_t first_byte_ms, last_byte_ms;   /* after the reset; 0 when nothing arrived */
+    uint32_t reserved;
+};
 
 struct result {
     uint64_t magic;
     uint32_t version, stage, status, expected, met, console_bytes, console_lost;
     uint32_t interrupted;   /* 1: the package's interrupt_after stopped the write on purpose */
     struct espflash_report report;
+    struct link link;
     char console[CONSOLE_KEEP];
 };
 
@@ -63,13 +78,22 @@ static void keep(const uint8_t *data, size_t n)
     result.console_lost += (uint32_t)(n - take);
 }
 
+static uint64_t console_reset_us;
+
 static void capture_until(uint64_t deadline_us)
 {
-    uint8_t chunk[256];
+    /* A byte at a time, so that the first and last byte times are when they arrived. */
     for(;;) {
-        size_t n = espflash_port_read_until(&port, chunk, sizeof(chunk), deadline_us);
-        keep(chunk, n);
-        if(n < sizeof(chunk) && espflash_now_us() >= deadline_us) return;
+        uint8_t byte;
+        if(!espflash_port_read_until(&port, &byte, 1, deadline_us)) {
+            /* Nothing by the deadline, or the device left: the port follows a new attachment unless it is gone. */
+            if(port.gone || espflash_now_us() >= deadline_us) return;
+            continue;
+        }
+        uint32_t ms = (uint32_t)((espflash_now_us() - console_reset_us) / 1000u);
+        if(!result.link.first_byte_ms) result.link.first_byte_ms = ms ? ms : 1u;
+        result.link.last_byte_ms = ms ? ms : 1u;
+        keep(&byte, 1);
     }
 }
 
@@ -85,6 +109,9 @@ static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, ui
 {
     struct { const uint8_t *text; uint32_t bytes; } expect[MAX_EXPECT];
     uint32_t expects = 0;
+    struct ss_usb_serial_identity start = port.device;
+    uint32_t drops = port.drops, cancels = port.cancels;
+    console_reset_us = reset_us;
     for(uint32_t pos = 0; pos < bytes;) {
         uint32_t end = pos;
         while(end < bytes && script[end] != '\n') end++;
@@ -92,10 +119,12 @@ static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, ui
             const uint8_t *arg = script + pos + 2;
             uint32_t n = end - pos - 2;
             if(script[pos] == '>') {
-                (void)espflash_port_write(&port, arg, n);
-                (void)espflash_port_write(&port, (const uint8_t *)"\n", 1);
                 port.timer_end_us = espflash_now_us() + (uint64_t)ESPFLASH_MIN_TIMEOUT_MS * 1000u;
-                (void)espflash_port_flush(&port);
+                result.link.sent++;
+                if(espflash_port_write(&port, arg, n) != ESP_LOADER_SUCCESS ||
+                   espflash_port_write(&port, (const uint8_t *)"\n", 1) != ESP_LOADER_SUCCESS ||
+                   espflash_port_flush(&port) != ESP_LOADER_SUCCESS)
+                    result.link.send_failed++;
             } else if(script[pos] == '~') {
                 uint32_t ms = 0;
                 for(uint32_t i = 0; i < n && arg[i] >= '0' && arg[i] <= '9'; i++) ms = ms * 10u + (uint32_t)(arg[i] - '0');
@@ -107,6 +136,17 @@ static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, ui
         pos = end + 1;
     }
     capture_until(reset_us + (uint64_t)console_ms * 1000u);
+    struct ss_usb_serial_identity end;
+    memset(&end, 0, sizeof(end));
+    result.link.identity = ss_usb_serial_identity(&end);
+    if(result.link.identity == 1) {
+        result.link.vid = end.vid; result.link.pid = end.pid;
+        result.link.serial_same = !strncmp(end.serial, start.serial, sizeof(end.serial));
+        result.link.attaches = (uint32_t)(end.attachment - start.attachment);
+    }
+    result.link.drops = port.drops - drops;
+    result.link.cancels = port.cancels - cancels;
+    result.link.gone = (uint32_t)port.gone;
     result.expected = expects;
     for(uint32_t i = 0; i < expects; i++)
         if(contains(result.console, result.console_bytes, (const char *)expect[i].text, expect[i].bytes)) result.met |= 1u << i;
