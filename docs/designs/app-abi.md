@@ -77,11 +77,8 @@ The session carries its lifetime; by default the session tool derives it from
 ([os-image.md](../os-image.md#the-session-carries-its-lifetime)). The OS refuses a
 session whose lifetime does not hold the manifest's deadlines.
 
-One field of `manifest.json` is not packed: `usb.input_events`, the depth of
-the USB input event queue, a power of two of at most 2^31. Only an
-application that lists the USB keyboard or mouse may declare it; one that
-omits it gets 1,024 events, the depth the USB input image was built with. The
-generated tables carry the depth (`ss_usb_input_events`), and admission takes
+The USB input event queue's depth is not in the manifest: the application
+gives it to `ss_input_open`, a power of two of at most 2^31, and the open takes
 the queue from the unified ledger.
 
 **Version.** `SS_MANIFEST_VERSION` is 2. Version 1 held a fixed table of eight

@@ -14,10 +14,19 @@
  * Without an EL0 attribute only EL1 reaches the memory: the kernel's tables map the ledger's DRAM at EL1 alone and no
  * application's tables map a kernel extent without EL0 access. An application's tables map whole 2 MiB blocks, so an
  * EL0-visible request is rounded to 2 MiB blocks on a block boundary; it must be made at admission, before the tables are
- * built (os_owner_memory refuses it later). */
+ * built (os_owner_memory refuses it later). A device class that the application opens later takes its EL0-visible memory
+ * with os_memory_held_acquire instead. */
 #include "umem.h"
 #include <stdint.h>
 #include <string.h>
+
+/* Memory a device class takes for the application at open (a serial ring, a capture buffer, the USB input queue), from any
+ * task: the request waits for the memory service, which maps the extent in the application's space with the CPU access
+ * given (SS_MEMORY_READ, or with SS_MEMORY_WRITE) and invalidates its TLB entries once (apps/os/memory.c). The extent is
+ * whole 2 MiB blocks, zeroed. ss_memory_release refuses it; only os_memory_held_release gives it back. Both return an
+ * SS_MEMORY_ status. */
+int os_memory_held_acquire(uint64_t bytes, unsigned access, void **base);
+int os_memory_held_release(void *base);
 
 enum { OS_MEMORY_CACHED = 0, OS_MEMORY_DEVICE = 1u << 0, OS_MEMORY_EL0_READ = 1u << 1, OS_MEMORY_EL0_WRITE = 1u << 2 };
 #define OS_MEMORY_ATTRIBUTES (OS_MEMORY_DEVICE | OS_MEMORY_EL0_READ | OS_MEMORY_EL0_WRITE)

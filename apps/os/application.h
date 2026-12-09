@@ -30,10 +30,8 @@ int os_large_release(uint64_t base, unsigned held);
 /* Memory a device class takes for the application at open (os_memory_held_acquire): mapped with the CPU access given, never
  * with GPU access, and given back only through os_large_release(base, 1). */
 int os_large_acquire_held(uint64_t bytes, unsigned access, uint64_t *base);
-/* The memory service's form of both, from any task: the request waits for the service, which maps or unmaps the extent and
- * invalidates the application's TLB entries once (apps/os/memory.c). The extent is whole 2 MiB blocks, zeroed. */
-int os_memory_held_acquire(uint64_t bytes, unsigned access, void **base);
-int os_memory_held_release(void *base);
+/* os_memory_held_acquire and os_memory_held_release, the memory service's form of both, are in owner-memory.h. */
+#include "owner-memory.h"
 int os_large_gpu_lease(uint64_t address, uint64_t *bytes, unsigned *access);
 /* The memory service's task: created by the large start entry, at EL1. */
 int os_memory_start(void);

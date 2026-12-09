@@ -432,6 +432,16 @@ struct ss_input_event {
     int32_t value, x, y, wheel;
     uint32_t buttons, modifiers;
 };
+/* Open the input queue with room for `events` events, a power of two of at most
+ * 2^31: the report rate times the longest the application can be away from
+ * ss_input_event. The queue's memory comes from the memory ledger and stays
+ * until the session ends. 1: open, also when it already is with the same depth;
+ * -1: refused (another depth, no keyboard or mouse grant, or no memory). The
+ * queue holds events from the open on; earlier events are dropped. */
+int ss_input_open(uint32_t events);
+/* Take the oldest event: 1 with *event, 0 when none is queued, -1 before
+ * ss_input_open, without the grant, or after the device disconnected. A full
+ * queue fails the session. */
 int ss_input_event(struct ss_input_event *event);
 /* Main application task: sleep until a class completion or wait_us expires.
  * Call the class operation again after waking; notifications may coalesce. */

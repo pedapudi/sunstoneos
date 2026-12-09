@@ -285,8 +285,6 @@ The smallest manifest, [hello-compute's](../checks/qemu-os/hello-manifest.json),
   and maximum frames of one capture. Required with a capture device; also used
   by recorded-PCM replay. It sizes the capture buffer, and admission refuses a
   capture length outside `min_frames` to `max_frames`.
-- **`usb.input_events`** (sizing). Depth of the USB input event queue, a power of
-  two; default 1,024. Only with `usb-keyboard` or `usb-mouse`.
 - **`npu`** (sizing and isolation). `slots`, `in_flight` and `graphs` are
   required; `links`, `graph_bytes`, `tensor_bytes`, `graph_region` and `observe`
   are optional. The session grants the NPU service only to an application that
@@ -335,7 +333,7 @@ grouped by device class; the header comments define each one.
 | Thermal | `ss_throttled`, `ss_thermal_status`, `ss_activity_begin`, `ss_activity_end` | [sunstone_app.h](../include/sunstone_app.h) |
 | Memory | `ss_large_base`, `ss_large_status`, `ss_large_wait`, `ss_large_attach` | [sunstone_app.h](../include/sunstone_app.h), [sunstone_large.h](../include/sunstone_large.h) |
 | Host channel (USB0, `usb-device`) | `ss_host_recv`, `ss_host_send` | [sunstone_app.h](../include/sunstone_app.h) |
-| USB host classes | `ss_storage_read`, `ss_key_report`, `ss_input_event`, `ss_usb_wait`, `ss_usb_serial_*`, `ss_usb_camera_*` | [sunstone_app.h](../include/sunstone_app.h) |
+| USB host classes | `ss_storage_read`, `ss_key_report`, `ss_input_open`, `ss_input_event`, `ss_usb_wait`, `ss_usb_serial_*`, `ss_usb_camera_*` | [sunstone_app.h](../include/sunstone_app.h) |
 | Audio capture | `ss_capture`, `ss_capture_replay_open` | [sunstone_app.h](../include/sunstone_app.h) |
 | NPU | `ss_npu_model_*`, `ss_npu_run`, `ss_npu_close`, `ss_npu_register_graph`; the queue `ss_npu_queue_*` | [sunstone_app.h](../include/sunstone_app.h), [sunstone_npu_queue.h](../include/sunstone_npu_queue.h) |
 | GPU compute | `gpu_queue_open`, `gpu_queue_context_create`, `gpu_queue_context_join`, `gpu_queue_submit*`, `gpu_queue_wait*`, `gpu_queue_close` | [gpu_queue.h](../include/gpu_queue.h) |
