@@ -392,7 +392,7 @@ int a733_video_platform_init(struct a733_video_platform *p,
  const struct a733_video_platform_config *c,const struct a733_video_platform_ops *o,void *cookie)
 {
     if(!p||!o||!o->admit||!o->memory||!o->drain)return 0;
-    const struct a733_video_unit_ops unit={o->now_us,o->enter,o->leave,o->read,o->write,o->spin_now_us,0};
+    const struct a733_video_unit_ops unit={o->now_us,o->enter,o->leave,o->read,o->write,o->spin_now_us,o->write_batch};
     const struct a733_video_platform_ops ops=*o;
     if(!decoder_init(&p->decoder,c,&unit,cookie,jpeg_admit,jpeg_memory,p))return 0;
     p->ops=ops;p->cookie=cookie;
@@ -429,6 +429,18 @@ static int jpeg_write(void *v,uint64_t token,uint32_t off,unsigned width,uint32_
     struct a733_video_platform *p=v;
     return codec_write(&p->decoder,token,off,width,value,d,jpeg_write_allowed(off,width));
 }
+/* n 32-bit words under one hold: every offset allowlisted before the first store, the leases and the deadline checked at the hold's start
+ * and end by the core's lock and unlock, the stores as one batch (a733_video_unit_write_batch). */
+int a733_video_platform_jpeg_write_many(void *v,uint64_t token,const uint32_t (*pairs)[2],unsigned n,uint64_t d)
+{
+    struct a733_video_platform *p=v;if(!p)return -1;
+    struct a733_video_decoder *dec=&p->decoder;struct a733_video_unit *u=&dec->unit;
+    if(!pairs||!n||u->failed||!dec->prepared||token!=u->token||d!=u->deadline)return fail(u);
+    for(unsigned i=0;i<n;++i)if(!jpeg_write_allowed(pairs[i][0],4))return fail(u);
+    if(lock(u)!=1)return fail(u);
+    if(a733_video_unit_write_batch(u,VE,pairs,n)!=1)return -1;
+    return unlock(u);
+}
 static int finish(void *v,uint64_t token,uint64_t d)
 {
     struct a733_video_platform *p=v;struct a733_video_unit *u=&p->decoder.unit;
@@ -443,9 +455,10 @@ int a733_video_platform_retained_copy(void *v,uint64_t token,uint64_t d,
     struct a733_video_platform *p=v;
     return p?retained_copy(&p->decoder,token,d,copy,cookie):-1;
 }
+/* The platform's write_many is opt-in: a caller that runs the executor on the batch sets it in a copy of the table (the OS service does). */
 const struct a733_video_jpeg_ops *a733_video_platform_jpeg_ops(void)
 {
-    static const struct a733_video_jpeg_ops ops={jpeg_now,jpeg_acquire,jpeg_prepare,jpeg_read,jpeg_write,finish};
+    static const struct a733_video_jpeg_ops ops={jpeg_now,jpeg_acquire,jpeg_prepare,jpeg_read,jpeg_write,finish,0};
     return &ops;
 }
 
@@ -660,4 +673,11 @@ int a733_video_platform_native_write(void *cookie,uintptr_t a,unsigned width,uin
     uint32_t mask;
     if(a733_video_platform_write_policy(a,width,value,native_policy_read,cookie,&mask)!=1)return -1;
     return a733_video_unit_native_write(a,width,mask,value);
+}
+int a733_video_platform_native_write_batch(void *cookie,uintptr_t base,const uint32_t (*pairs)[2],unsigned n)
+{
+    (void)cookie;
+    if(base!=VE||!pairs||!n)return -1;
+    for(unsigned i=0;i<n;++i)if(!jpeg_write_allowed(pairs[i][0],4))return -1;
+    return a733_video_unit_native_write_batch(base,pairs,n);
 }

@@ -15,7 +15,7 @@ Native JPEG, H.264, HEVC and DI301 paths have host, instruction or device-model 
 | JPEG, H.264, HEVC decode and DI301 deinterlacing | host-tested | none | [video-codecs.md](../video-codecs.md), [video-platform.md](../video-platform.md) |
 | Decoder cold start of PLL_VE0 at 624 MHz (N=78, P0=3) | host-tested | 5 writes and at most 109 reads, once per power lifetime | [design](../designs/video-pll.md), `video-pll-host` |
 | Encoder cold start (PLL_VE1 at 624 MHz, power domain 3) | board-qualified, one run | PLL lock in 4 reads; 11 open writes and 7 close writes, once per power lifetime | [design](../designs/video-encode.md#the-cold-start-of-the-encoder), `video-encode-cold` |
-| Numerical device output, baseline JPEG in the OS image | board-qualified, one fixture | trigger to INTID 81 13.5 us; decode request 8.06 ms | [video-decode-os.md](../video-decode-os.md#board-stages) |
+| Numerical device output, baseline JPEG in the OS image | board-qualified, one fixture | trigger to INTID 81 13.5 us; decode request 4.34 ms with the programming batched (8.06 ms with single writes) | [video-decode-os.md](../video-decode-os.md#board-stages) |
 | JPEG encode service (`video-encode` class, venc-check application) | board-run: any size to 1920 by 1080 tried, four 4:2:0 formats, qualities 10 to 99, streaming | 871 pictures per second at 640 by 480 and 296 at 1280 by 720, owner CPU 6 and 3.6 percent of the encode, p99 latency 2.30 and 6.76 ms; the smooth picture's PSNR is within 0.17 dB of a prediction that carries the device's measured DC rounding (luma q=8, 16, 32 and chroma q=9 measured; chroma at other qualities not yet) | [design](../designs/video-encode.md#the-service-and-the-interface) |
 | Numerical device output, H.264, HEVC and other JPEG inputs | open | none | open work 1 |
 
@@ -34,7 +34,7 @@ Design: [video decoder PLL](../designs/video-pll.md) (`docs/evidence/video-pll.j
 Board results are records in `docs/evidence/video.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-video-20261101.md).
 
 <!-- evidence-table:begin -->
-14 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+15 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -52,4 +52,5 @@ Board results are records in `docs/evidence/video.jsonl`; add one with `tools/ev
 | `1796821147316476800-94b338c7` | 2026-12-09 | 3-1 | `57c9929cbb9c` | returned | passed | run_total 27.269 s |
 | `1796824310868305956-27320de3` | 2026-12-09 | 3-1 | `cc5b6663b217` | host-error | passed | run_total 21.99 s |
 | `1796824409619545820-6fd9fb67` | 2026-12-09 | 3-1 | `b68cfc7da746` | returned | passed | run_total 22.388 s |
+| `1796825653925532711-6a3ca539` | 2026-12-09 | 3-1 | `2b5e517f8735` | returned | passed | run_total 18.272 s |
 <!-- evidence-table:end -->
