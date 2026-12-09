@@ -1,7 +1,7 @@
 # Flash an Espressif microcontroller over USB serial
 
-Status: implemented and host-tested against a model of the ESP32-S3 loader. On board 3-3 it has identified an
-ESP32-S3 over USB-Serial-JTAG; writing and the reset into the new firmware are being qualified.
+Status: implemented, host-tested against a model of the ESP32-S3 loader, and qualified on board 3-3 with an ESP32-S3
+on USB-Serial-JTAG (see "Board results"). Other Espressif chips are untested on a board.
 
 This directory holds two things:
 
@@ -44,8 +44,8 @@ SunstoneOS USB serial class. The OS contains no flashing code.
 since erasing one would erase part of another. Every region must end within the detected flash. It then writes each
 region and compares the chip's MD5 of the written range with the region's MD5.
 
-`espflash_run` resets the chip into its flash firmware. A chip whose USB serial port is part of the chip may keep its USB
-connection through the reset (the ESP32-S3's USB-Serial-JTAG does) or enumerate again; either attachment will do.
+`espflash_run` resets the chip into its flash firmware. A chip whose USB serial port is part of the chip may keep its
+USB connection through the reset (the ESP32-S3's USB-Serial-JTAG does) or enumerate again; either attachment will do.
 
 Each call returns an `enum espflash_status` (0 is success). Nothing prints. `struct espflash_report` records the chip,
 its revision, MAC, flash size, the USB identity, connection and reset times, and for each region its status, attempts,
@@ -178,18 +178,43 @@ python3 apps/esp-flash/package.py out.espf --flash-args BUILD/flash_args --chip 
 device, against the flash size the chip reports.
 
 The result record holds the stage reached, the status, the espflash report, the USB link as the console phase left it
-and up to 63 KiB of console text. Expectations are matched against everything received, kept or not. The link part
-tells a firmware that went quiet on the same connection from one that left the bus: the identity at the end (VID:PID, whether the serial number is unchanged), the attachments, drops and
-cancelled requests during the console phase, failed line-control and receive calls, the lines the device did not
-take, the class's record of endpoint halts it recovered (count, last completion code, endpoint and state), and when
-the first and last bytes arrived after the reset. The application releases any receive lease it holds before it
-finishes.
+and up to 63 KiB of console text. Expectations are matched against everything received, kept or not. The link part tells
+a firmware that went quiet on the same connection from one that left the bus: the identity at the end (VID:PID, whether
+the serial number is unchanged), the attachments, drops and cancelled requests during the console phase, failed
+line-control and receive calls, the lines the device did not take, the class's record of endpoint halts it recovered
+(count, last completion code, endpoint and state), and when the first and last bytes arrived after the reset. The
+application releases any receive lease it holds before it finishes.
 
 `host.py` decodes it: `python3 apps/esp-flash/host.py result.bin`. Its `failures()` lists a stage short of the end, a
 region that failed and each unmet expectation.
 
 Build the image with `SUNSTONE_A733_OS=ON`, `SUNSTONE_A733_OS_USB_CLASSES=ON`, `SUNSTONE_BOARD_USB2_IRQ=ON` and
 `SUNSTONE_APPLICATION=esp-flash`; the target is `sunstone-a733-os-esp-flash`.
+
+## Board results
+
+Board 3-3, an Orange Pi with an A733, has a Seeed XIAO ESP32-S3 Sense (camera detached) on its USB-C host port. Each
+run below is a board-queue entry; its record holds the console text and the link record.
+
+- **Two programs with different layouts.** Mimus's speech-recognition firmware (bootloader, partition table,
+  application and a 7.4 MB model at 0xd0000) wrote and passed its MD5 checks in about 41 s (entry
+  1796809093718794892-4f3b2ab2). An ESP-IDF counter program (application at 0x20000) wrote over it in 1.6 s and ran
+  (1796809952799172101-3d1b929f), once the component reset the flash chip after connecting.
+- **An interrupted write.** A write stopped 3,000,000 stored bytes into the model left the bootloader and application
+  intact (1796811835285410900-8181862b). Mimus booted, found the model's checksum wrong ("no model: kCrcMismatch")
+  and kept answering its console (1796811977423415128-b84640a6). A full rewrite through ROM download mode recovered
+  the chip (1796810266533320890-dc3698b6).
+- **USB link.** The host's bulk IN endpoint halts on transaction errors while mimus tunes its PSRAM timing at boot.
+  With halt recovery in the USB host, each mimus boot shows two recovered halts and the console continues
+  (1796811775041400189-41e5cab9).
+- **Microphone.** With mimus restored (model loaded, checksums correct), two STAT readings 4 s apart showed 179,200
+  and 243,200 samples at 15,986 Hz with no overruns (1796812250858247192-776ccf75). Two 0.5 s audio captures through
+  mimus's STREAM command decoded to 8,000 samples each with an RMS of 10 to 11 counts about the DC offset and peaks of
+  31 to 39 counts, about -70 dBFS (1796812307981604529-fe838f0c). The microphone delivers samples at its rate; no
+  sound was played to it, so these figures are the room's noise floor.
+
+Two runs failed in the OS and returned no result: a USB shutdown wait at return (1796810436316088341-ab725f6e), and a
+thermal-owner clock failure during a console phase that carried STREAM audio (1796812119762570071-958c0ace).
 
 ## What the USB serial class provides
 
@@ -218,8 +243,8 @@ compressed and raw; and a merged image with a data region at 2 MiB) and an ident
 packet corrupted in transit, from a power loss in the middle of a region, and from an unplug followed by a rerun on the
 half-written chip. It resets flash left in high-performance mode, so the new firmware boots. Its console follows a
 firmware whose watchdog resets the chip and enumerates it again. It requires the expected refusal for a block written
-wrongly (MD5), a region past the end of flash, overlapping regions, an unaligned region, the wrong chip, the wrong MAC, secure boot, flash encryption and secure
-download mode. No run may write an eFuse register.
+wrongly (MD5), a region past the end of flash, overlapping regions, an unaligned region, the wrong chip, the wrong MAC,
+secure boot, flash encryption and secure download mode. No run may write an eFuse register.
 
 ## Findings in esp-serial-flasher 2.1.0
 
