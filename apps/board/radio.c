@@ -428,9 +428,10 @@ static void trail_owner(struct board_radio *r)
     const struct aic8800_sdio_transport *t=&r->session.transport;
     const unsigned credit=t->credit_read<31u?t->credit_read:31u,status=t->raw_rx_status<7u?t->raw_rx_status:7u;
     const unsigned held=t->initialized&&t->data&&t->data->state==AIC8800_DATA_REQUEST&&t->credit_until>r->platform.host.last_now;
-    /* The controller's card-interrupt state as it stands, read without changing it. */
+    /* The controller's card-interrupt state as it stands, read without changing it. The platform's view reads only
+     * once the card is ready and no controller step runs; a register access outside a step would fault the controller. */
     uint32_t mask=0,raw=0;
-    const unsigned seen=sunxi_sdio_irq_view(&r->platform.host,&mask,&raw);
+    const unsigned seen=a733_radio_platform_sdio_irq_view(&r->platform,&raw,&mask);
     const unsigned latched=seen&&(raw&SUNXI_SMHC_INT_SDIO),enabled=seen&&(mask&SUNXI_SMHC_INT_SDIO);
     atomic_store_explicit(&r->trail_owner,(r->trail_result&3u)<<21|credit<<16|held<<14|status<<11|latched<<10|
         enabled<<9|(r->platform.host.sdio_pending?1u:0u)<<8|(t->irq_wait?1u:0u)<<7|tx<<5|rx<<3|(depth<3u?depth:3u)<<1|

@@ -176,10 +176,6 @@ int a733_radio_session_start_network(struct a733_radio_session *s,const struct s
  c->network.random32==a733_radio_entropy_random32&&c->network.sequence==a733_radio_entropy_sequence&&
  c->network.entropy_context==&app.entropy);++network_calls;return 1;}
 int aic8800_network_ready(const struct aic8800_network *n){assert(n==&app.session.sockets.network);return 1;}
-/* The controller's card-interrupt state the trail reads (sunxi_sdio_irq_view). */
-static uint32_t trail_imask,trail_rint;
-int sunxi_sdio_irq_view(struct sunxi_sdio *h,uint32_t *mask,uint32_t *raw)
-{assert(h==&app.platform.host);*mask=trail_imask;*raw=trail_rint;return 1;}
 /* The progress trail's network counts (board_radio_trail). */
 static unsigned trail_depth;
 unsigned aic8800_network_tx_depth(const struct aic8800_network *n){assert(n==&app.session.sockets.network);return trail_depth;}
@@ -301,10 +297,11 @@ static void *arena_allocate(void *context,size_t bytes)
     void *p=report_arena+report_used;report_used+=bytes;return p;
 }
 static void arena_release(void *context,void *memory){assert(context==&allocations);(void)memory;}
-/* The controller view at a fault: the SDIO interrupt latched and unmasked. */
+/* The controller view at a fault: the SDIO interrupt latched and unmasked, unless a trail case sets its own. */
 static unsigned irq_views;
+static uint32_t view_rint=1u<<16,view_imask=1u<<16;
 int a733_radio_platform_sdio_irq_view(struct a733_radio_platform *p,uint32_t *raw,uint32_t *mask)
-{assert(p==&app.platform);++irq_views;*raw=1u<<16;*mask=1u<<16;return 1;}
+{assert(p==&app.platform);++irq_views;*raw=view_rint;*mask=view_imask;return 1;}
 /* Shutdown model: the platform steps PENDING twice, then DOWN. */
 static unsigned shutdown_calls,shutdown_ok=1,platform_steps;
 int a733_radio_platform_shutdown(struct a733_radio_platform *p,const struct a733_radio_borrow *t,uint64_t d)
@@ -786,7 +783,8 @@ int main(void)
                     (f->supplicant>>4)==1&&f->actions==(1u|2u|8u)&&f->ms==(uint16_t)((app.operation_deadline+1)/1000u));
                 uint8_t encoded[1024];size_t n=a733_radio_report_encode(failed,encoded,sizeof(encoded));
                 const struct aic8800_transport_trace *tr=&failed->trace;
-                assert(failed->has_trace&&irq_views==1&&tr->tx_id==36&&(tr->tx_flags&(1u|2u|8u))==(1u|2u|8u)&&tr->credit==4&&
+                /* The failing poll's trail and its fault trace each read the controller view once. */
+                assert(failed->has_trace&&irq_views==2&&tr->tx_id==36&&(tr->tx_flags&(1u|2u|8u))==(1u|2u|8u)&&tr->credit==4&&
                     tr->status_reads==1&&!tr->rx_records&&(tr->irq&(2u|4u|8u))==(2u|4u|8u)&&tr->held_type==255u);
                 assert(n==a733_radio_report_bytes(failed)&&(encoded[37]&16u)&&(encoded[37]&32u)&&
                     !memcmp(encoded+n-28,tr,28)&&!memcmp(encoded+n-44,f,16));
@@ -925,25 +923,25 @@ int main(void)
                      * frames sent and received since the owner's previous poll and the adapter's queue (each saturating at
                      * 3), with bit 15 clear and the bound not yet passed; the next poll handled none. */
                     struct aic8800_network *n=&app.session.sockets.network;
-                    session_result=A733_SESSION_BUSY;trail_depth=3;app.session.transport.credit_read=70;
+                    session_result=A733_SESSION_BUSY;trail_depth=3;app.session.transport.credit_read=70;view_rint=view_imask=0;
                     n->tx_bus_completions+=20;n->rx_packets+=2;n->rx_dropped+=1;
                     assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&app.operation_deadline==2500);
                     assert(board_radio_trail(&app)==(1u<<21|31u<<16|3u<<5|3u<<3|3u<<1));
                     /* The receive path's state: frames waiting in the chip (status 5, saturating at 7), the card interrupt
                      * enabled in the mask but not latched, none pending in the driver, and the transport waiting for it. */
-                    trail_imask=SUNXI_SMHC_INT_SDIO;app.session.transport.raw_rx_status=9;app.session.transport.irq_wait=1;
+                    view_imask=SUNXI_SMHC_INT_SDIO;app.session.transport.raw_rx_status=9;app.session.transport.irq_wait=1;
                     assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&
                         board_radio_trail(&app)==(1u<<21|31u<<16|7u<<11|1u<<9|1u<<7|3u<<1));
-                    trail_imask=0;trail_rint=SUNXI_SMHC_INT_SDIO;app.session.transport.raw_rx_status=0;
+                    view_imask=0;view_rint=SUNXI_SMHC_INT_SDIO;app.session.transport.raw_rx_status=0;
                     app.session.transport.irq_wait=0;app.platform.host.sdio_pending=1;
                     assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&
                         board_radio_trail(&app)==(1u<<21|31u<<16|1u<<10|1u<<8|3u<<1));
-                    trail_rint=0;app.platform.host.sdio_pending=0;
+                    view_rint=0;app.platform.host.sdio_pending=0;
                     assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&board_radio_trail(&app)==(1u<<21|31u<<16|3u<<1));
                     time_us=2500;assert(board_radio_poll(&app)==BOARD_RADIO_RETAINED);
                     /* The failing poll writes the trail once more: the bound has passed. */
                     assert(board_radio_trail(&app)==(1u<<21|31u<<16|3u<<1|1u));
-                    trail_depth=0;app.session.transport.credit_read=0;
+                    trail_depth=0;app.session.transport.credit_read=0;view_rint=view_imask=1u<<16;
                     assert(app.report.has_address&&(app.report.address.flags&AIC8800_ADDRESS_DEADLINE)&&!app.report.address.result&&
                         !(app.report.address.flags&AIC8800_ADDRESS_PUBLISHED)&&net_offline_calls==offline_calls);
                     session_result=A733_SESSION_MANAGEMENT;continue;
