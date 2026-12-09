@@ -92,8 +92,10 @@ static int observe(struct a733_usb2_platform *p)
 static int permitted(struct a733_usb2_platform *p){return observe(p)==1;}
 static int rd(struct a733_usb2_platform *p,uintptr_t a,uint32_t *v)
 {return permitted(p)&&p->ops.read(p->cookie,a,v)==1&&permitted(p);}
+static int bad(struct a733_usb2_platform *p,uintptr_t a,uint32_t r)
+{if(!p->check_address){p->check_address=(uint32_t)a;p->check_value=r;}return 0;}
 static int ck(struct a733_usb2_platform *p,uintptr_t a,uint32_t m,uint32_t v)
-{uint32_t r;return rd(p,a,&r)&&(r&m)==v;}
+{uint32_t r;if(!rd(p,a,&r))return 0;if((r&m)==v)return 1;return bad(p,a,r);}
 static int update(struct a733_usb2_platform *p,uintptr_t a,uint32_t m,uint32_t v)
 {
     uint32_t r,got;if(!rd(p,a,&r))return 0;uint32_t next=(r&~m)|v;
@@ -145,19 +147,22 @@ static int parents(struct a733_usb2_platform *p)
 {
     uint32_t osc,ref,pll,a,b,g,s;
     /* USB2 reference/MF/suspend select SYS24M, not raw DCXO. */
-    if(!rd(p,0x07090160,&osc)||!rd(p,CCU,&ref)||!a733_clock_ref24_valid(osc,ref))return 0;
+    if(!rd(p,0x07090160,&osc)||!rd(p,CCU,&ref))return 0;
+    if(!a733_clock_ref24_valid(osc,ref))return bad(p,CCU,ref);
     unsigned n;
     for(unsigned i=0;i<3;++i)if(!ck(p,CCU+fabric_off[i],fabric_mask[i],p->config.fabric[i]))return 0;
-    if(!rd(p,CCU+0xa0,&pll)||!a733_clock_peri0_valid(pll)||
-        !rd(p,CCU+0xa8,&a)||(a&B(31))||!rd(p,CCU+0xac,&b)||(b&B(27))||
-        !rd(p,CCU+0x1908,&g)||!rd(p,CCU+0x1988,&s))return 0;
-    n=((pll>>8)&255)+1;if(n<53||n>105)return 0;
+    if(!rd(p,CCU+0xa0,&pll)||!rd(p,CCU+0xa8,&a)||!rd(p,CCU+0xac,&b)||!rd(p,CCU+0x1908,&g)||!rd(p,CCU+0x1988,&s))return 0;
+    if(!a733_clock_peri0_valid(pll))return bad(p,CCU+0xa0,pll);
+    if(a&B(31))return bad(p,CCU+0xa8,a);
+    if(b&B(27))return bad(p,CCU+0xac,b);
+    n=((pll>>8)&255)+1;if(n<53||n>105)return bad(p,CCU+0xa0,pll);
     for(unsigned i=0;i<5;++i){unsigned mhz=i<3?parent_mhz[i][(p->config.fabric[i]>>24)&7]:i==3?480:600;
         unsigned d,branches;switch(mhz){case 24:continue;case 600:d=(((pll>>20)&7)+1)*2;branches=B(11)|B(9);break;
         case 400:d=(((pll>>20)&7)+1)*3;branches=B(11)|B(2)|B(1);break;
         case 800:d=((pll>>16)&7)+1;branches=B(10);break;
         case 480:d=((pll>>2)&7)+1;branches=B(8)|B(7);break;default:return 0;}
-        uint32_t e=branches<<16;if((g&(branches|e))!=(branches|e)||(s&e)!=e||24*n!=mhz*d)return 0;}
+        uint32_t e=branches<<16;if((g&(branches|e))!=(branches|e))return bad(p,CCU+0x1908,g);
+        if((s&e)!=e)return bad(p,CCU+0x1988,s);if(24*n!=mhz*d)return bad(p,CCU+0xa0,pll);}
     return ck(p,CCU+0x13c0,0x8700001f,0x81000005)&&ck(p,CCU+0x13c4,B(16),B(16))&&
         ck(p,CCU+0x5c0,B(8),B(8))&&ck(p,CCU+0x5e0,B(28),B(28))&&
         ck(p,CCU+0x1b28,0x30001,0x20000)&&ck(p,0x070101ac,1,1)&&

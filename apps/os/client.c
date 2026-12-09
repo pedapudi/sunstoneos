@@ -534,7 +534,10 @@ stopped:
     /* When the provider was revoked first, the value is its fault record (a733_typec fault_record) if it faulted itself,
      * else the revoking call's return address, instead of the state. */
     const struct a733_typec *tp=&board.typec.provider;
-    usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|aux<<16,!fp->fault_revoked?stop_value:tp->fault_record?tp->fault_record:
+    /* A register check that failed: aux is the register address's bits 14:0, the value what it read. */
+    if(fp->check_address)
+        usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(fp->check_address&0x7fffu)<<16,fp->check_value,SUNSTONE_CRUMB_HERE());
+    else usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|aux<<16,!fp->fault_revoked?stop_value:tp->fault_record?tp->fault_record:
         tp->revoked_by?(uint32_t)tp->revoked_by:stop_value,SUNSTONE_CRUMB_HERE());
 #else
     usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),stop_value,SUNSTONE_CRUMB_HERE());
