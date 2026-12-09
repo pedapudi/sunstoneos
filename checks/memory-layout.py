@@ -133,8 +133,8 @@ def check_sources(record):
 
 
 def check_consumers(record):
-    manifest = load_module('layout_manifest', ROOT / 'tools/sunstone-manifest.py')
-    require(tuple(manifest.WINDOW) == tuple(record['window']), 'manifest tool window differs')
+    abi = load_module('layout_abi', ROOT / 'tools/sunstone_abi.py')
+    require(tuple(abi.WINDOW) == tuple(record['window']), 'application window of the ABI tool differs')
     slots = load_module('layout_boot_slots', ROOT / 'tools/boot-slots.py')
     require((slots.LOAD_BASE, slots.LOAD_LIMIT) == tuple(record['boot_slot_load']), 'boot-slot planner load range differs')
     images = load_module('layout_board_images', ROOT / 'tools/board_images.py')
@@ -255,52 +255,34 @@ def check_shape(record):
 
 
 def check_placement(record):
-    """The manifest tool places regions in the window, then in the slot 1 area, and refuses the rest."""
-    import json, tempfile
-    manifest = load_module('layout_placement', ROOT / 'tools/sunstone-manifest.py')
-
-    def placed(regions):
-        base = {'name': 'placement', 'devices': {'required': [], 'optional': []},
-                'cpu': {'cluster': 'a55', 'workers': 0, 'priority': 2, 'stack_bytes': 4096},
-                'regions': regions, 'deadlines': {'return_reserve_us': 1000000, 'progress_window_us': 1000000},
-                'output_limit': 64}
-        with tempfile.NamedTemporaryFile('w', suffix='.json') as handle:
-            json.dump(base, handle)
-            handle.flush()
-            m = manifest.load(handle.name)
-        manifest.assign(m)
-        return [r['address'] for r in m['regions']]
-
-    window, area = record['window'], record['slot1_area']
-    work = lambda name, mib, **extra: dict(name=name, kind='output', access=['read', 'write'], bytes=mib << 20, **extra)
-    require(placed([work('a', 1)]) == [window[0]], 'a small region is not at the window start')
-    require(placed([work('a', 40), work('b', 20)]) == [window[0], area[0]],
-            'a region that does not fit the rest of the window is not at the slot 1 area start')
-    require(placed([work('a', 64)]) == [area[0]], 'a region larger than the window is not at the slot 1 area start')
-    require(placed([work('a', 64, address=area[0] + (16 << 20))]) == [area[0] + (16 << 20)], 'a pinned slot 1 region moved')
-    # The upper memory (step 6b): first fit continues there when the slot 1 area is full, a pinned region may lie there, and
-    # nothing may cross the unmapped hole below it or run past the installed memory.
-    upper = record['upper_area']
+    """The host places a run's inputs and outputs in the window, then in the slot 1 area, then in the upper memory, and refuses
+    what does not fit (tools/sunstone_abi.py place)."""
+    abi = load_module('layout_placement', ROOT / 'tools/sunstone_abi.py')
+    window, area, upper = record['window'], record['slot1_area'], record['upper_area']
+    place = lambda mib, taken=(): abi.place([m << 20 for m in mib], [(a, n << 20) for a, n in taken])
+    require(place([1]) == [window[0]], 'a small span is not at the window start')
+    require(place([40, 20]) == [window[0], area[0]],
+            'a span that does not fit the rest of the window is not at the slot 1 area start')
+    require(place([64]) == [area[0]], 'a span larger than the window is not at the slot 1 area start')
+    require(place([64], [(area[0], 64)]) == [area[0] + (64 << 20)], 'a span does not follow the memory already taken')
+    # The upper memory: first fit continues there when the slot 1 area is full.
     area_mib = (area[1] - area[0]) >> 20
-    require(placed([work('a', area_mib - 8), work('b', 100)]) == [area[0], upper[0]],
-            'a region that does not fit the slot 1 area is not at the start of the upper memory')
-    require(placed([work('a', area_mib - 8), work('b', 100), work('c', 100)]) == [area[0], upper[0], upper[0] + (100 << 20)],
-            'the second region of the upper memory does not follow the first')
-    require(placed([work('a', 64, address=upper[0] + (8 << 30))]) == [upper[0] + (8 << 30)], 'a pinned upper region moved')
-    # The last 2 MiB block of the map is the DRAM decode probe's: a region ends at the block, and one that includes it is refused.
-    top = 2 << 20
-    require(placed([work('a', 64, address=upper[1] - top - (64 << 20))]) == [upper[1] - top - (64 << 20)],
-            'a pinned region that ends at the probe block was refused')
-    require(placed([work('a', 64, address=upper[0] + (8 << 20)), work('b', 8)]) == [upper[0] + (8 << 20), window[0]],
-            'an unpinned region does not take the window beside a pinned upper region')
+    require(place([area_mib - 8, 100]) == [area[0], upper[0]],
+            'a span that does not fit the slot 1 area is not at the start of the upper memory')
+    require(place([area_mib - 8, 100, 100]) == [area[0], upper[0], upper[0] + (100 << 20)],
+            'the second span of the upper memory does not follow the first')
+    require(place([8], [(upper[0] + (8 << 20), 64)]) == [window[0]],
+            'a span does not take the window beside memory taken in the upper memory')
     require(upper[0] == 0x80000000 and upper[1] == record['dram'][1], 'the upper memory is not from 0x80000000 to the installed memory')
-    for bad in (dict(address=window[1] - (2 << 20)), dict(address=area[0] + 4096), dict(address=area[1] - (2 << 20)),
-                dict(address=upper[0] - (32 << 20)), dict(address=upper[1] - (32 << 20)), dict(address=upper[1] - top - (62 << 20)), dict(address=upper[0] + 4096)):
-        try:
-            placed([work('a', 64, **bad)])
-        except SystemExit:
-            continue
-        fail('a region at %s was accepted' % bad)
+    # The last 2 MiB block of the map is the DRAM decode probe's: spans end at the block, and one that includes it is refused.
+    last = ((upper[1] - upper[0]) >> 20) - 2
+    require(place([area_mib, last]) == [area[0], upper[0]], 'a span that ends at the probe block was refused')
+    try:
+        place([area_mib, last + 2])
+    except ValueError:
+        pass
+    else:
+        fail('a span that includes the probe block was placed')
 
 
 def check_pools(record, images):

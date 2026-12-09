@@ -10,8 +10,8 @@ A fake network lives in a temporary config directory under the output directory,
   readback, and no byte of the password or the PMK, raw, hex or base64, appears in any file of the queue, the entry, the
   ledger, state.json or the result;
 - the scan fails when the PMK or the password is written into the entry (mutation);
-- a missing file, a changed fingerprint, a bad file mode and a bad directory mode refuse the run before launch, and so
-  does an image whose application does not declare the radio device;
+- a missing file, a changed fingerprint, a bad file mode and a bad directory mode refuse the run before launch, and a
+  session that does not grant the radio device, or has no radio workload, is refused at its preparation;
 - the OS receiver (apps/os/wifi_credential.c) decodes the record, refuses malformed ones and wipes it.
 
 No device is opened.
@@ -235,9 +235,8 @@ def wifi_module():
     return board.wifi_module()
 
 
-def dry_run(queue, job, wifi, entry, radio=True):
-    """Claim the job and run it as the daemon's child would, with the modeled board. radio: the image's application
-    declares the radio device."""
+def dry_run(queue, job, wifi, entry):
+    """Claim the job and run it as the daemon's child would, with the modeled board."""
     Dry.model = Board()
     with patch.object(board, 'port_idle', return_value=True):
         claimed = queue.claim('3-1')
@@ -250,11 +249,7 @@ def dry_run(queue, job, wifi, entry, radio=True):
     info = {'generic': True, 'entry_guard': False, 'finite_npu': False}
     stub = types.SimpleNamespace(verify_delivered=lambda a: None)
     real_load = images.load
-    host = real_load('wifi_check_records', ROOT/'apps/os/host.py')
-    declared = host.manifest_tool.DEVICES['radio'] if radio else 0
-    records = types.SimpleNamespace(manifest_tool=host.manifest_tool,
-                                    image_manifest=lambda image: {'manifest': {'devices_required': 0, 'devices_optional': declared}})
-    stubs = {'storage_bounds': stub, 'wifi_records': records}
+    stubs = {'storage_bounds': stub}
     with patch.object(images, 'inspect', return_value=info), patch.object(images, 'policy'), \
          patch.object(images, 'dma_admission', return_value=None), patch.object(board, 'application_inputs'), \
          patch.object(images, 'symbols', return_value={'ss_wifi_credential': (0x41000000, 4)}), \
@@ -384,14 +379,6 @@ def refusal_cases(wifi, config, work):
     (config/'home.json').unlink()
     (config/'moved').rename(config/'home.json')
     passed('bad-file-mode-bad-directory-mode-and-link-refused-before-launch')
-    # Every OS image links the receiver; an application that does not declare the radio device never reads the credential.
-    queue, job = submit('no-radio')
-    result, model = dry_run(queue, job, wifi, entry, radio=False)
-    assert result['outcome'] == 'refused-before-launch' and not result['launch_attempted'], result
-    assert 'does not declare the radio device' in result['first_failure']['detail'], result['first_failure']
-    assert model is None or not model.memory, 'the board was written before the refusal'
-    scan(queue.root, needles)
-    passed('application-without-the-radio-device-refused-before-launch')
     session_rule_cases(images.load('wifi_rule_records', ROOT/'apps/os/host.py'))
     wifi.load('home', config)
 
@@ -400,7 +387,7 @@ def session_rule_cases(host):
     """The session that receives a credential is one that wipes it: tools/board_images.py credential_session, which
     prepare calls whenever a credential is named, refuses any other session before an upload."""
     import inspect
-    radio = host.manifest_tool.DEVICES['radio']
+    radio = host.abi.DEVICES['radio']
     admitted = {'admitted': True}
 
     def session(workload, devices):

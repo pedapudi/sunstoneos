@@ -11,11 +11,14 @@
  *   3  let a worker task write a heap block, and the main task read it back. No call attaches the worker: a task
  *      starts in the space of the task that creates it.
  * The result is deterministic: it holds no time or address that varies between boots. */
-#include "heap_test-app.h"
+#include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdlib.h>
 #include <unistd.h>
+
+void heap_test_main(const struct ss_grant *grant);
+void heap_test_init(void);
 
 #ifndef HEAP_TEST_NOTIFY_WAIT
 #define HEAP_TEST_NOTIFY_WAIT 0
@@ -45,7 +48,7 @@ struct heap_test_result {
     uint64_t notify_count;        /* 1 when the main task saw the worker's flag within 2 s, 0 for the timeout */
     uint64_t worker_readback;     /* the fold of the words the worker read back after it wrote them */
 };
-_Static_assert(sizeof(struct heap_test_result) == 128, "result is the manifest's output_limit");
+_Static_assert(sizeof(struct heap_test_result) == 128, "result size is the --result-bytes of its session");
 
 static StaticTask_t intruder_state, worker_state;
 static StackType_t intruder_stack[512], worker_stack[512];
@@ -80,6 +83,11 @@ static void worker(void *unused)
     for (;;) vTaskDelay(1000);
 }
 
+void heap_test_init(void)
+{
+    ss_main_task(2, 16384, SS_CORE(2));
+    ss_progress_window(2000000);
+}
 void heap_test_main(const struct ss_grant *grant)
 {
     static struct heap_test_result r;

@@ -105,6 +105,12 @@ static void initialize(void)
     assert(xTaskGetSchedulerState()==taskSCHEDULER_NOT_STARTED);
     assert(pvr_compute_queue_client_bind(&q));
 }
+/* apps/os/grants.c (declared in apps/os/os.h, which this fixture does not include). */
+uint32_t os_worker_cores(unsigned main_core);
+unsigned os_first_worker(unsigned main_core);
+struct os_session;
+/* The session is not admitted here: apps/os/grants.c, which names the worker cores of a main core, links without it. */
+const struct os_session *os_session_validated(void){return NULL;}
 #ifndef GPU_CLIENT_BASELINE
 /* The worker's effect: it publishes the completion record, then returns the slot. */
 static void complete(unsigned client,unsigned sequence,unsigned result)
@@ -118,24 +124,19 @@ static void complete(unsigned client,unsigned sequence,unsigned result)
 static void peer_entry(const struct ss_grant *g){(void)g;}
 static void admission(void)
 {
-    typedef SS_MANIFEST_STORAGE(1) manifest_storage_t;
-    manifest_storage_t owner_storage={.manifest={.magic=SS_MANIFEST_MAGIC,.version=SS_MANIFEST_VERSION,
-        .bytes=SS_MANIFEST_HEAD_BYTES+sizeof(struct ss_region),
-        .name="owner",.devices_required=SS_DEVICE_GPU,.priority=2,.stack_bytes=4096,.region_count=1}};
-    struct ss_manifest *owner_ptr=&owner_storage.manifest,*owner=owner_ptr;(void)owner;
-    owner_ptr->regions[0]=(struct ss_region){.address=0x44000000,.bytes=4096,.kind=SS_REGION_INPUT,.access=SS_ACCESS_READ};
-    manifest_storage_t peer_storage=owner_storage;
-    struct ss_manifest *peer=&peer_storage.manifest;memcpy(peer->name,"peer\0",5);
     struct gpu_queue_program program={0};
-    struct ss_gpu_share share={owner,peer,peer_entry,&program,0};
-    static struct ss_span spans[1]={{(void *)0x44000000,4096}};
-    struct ss_grant grant={.devices=SS_DEVICE_GPU,.main_core=2,.worker_cores=8,.region_count=1,.regions=spans},out;
-    assert(os_gpu_share_admit(&share,owner,&grant,&out));assert(out.main_core==3&&out.worker_cores==0&&out.devices==SS_DEVICE_GPU);
-    for(unsigned i=0;i<12;++i){struct ss_gpu_share a=share;manifest_storage_t m_storage=peer_storage;struct ss_manifest *m_ptr=&m_storage.manifest;struct ss_grant g=grant;a.manifest=m_ptr;
+    struct ss_gpu_share share={"peer",2,4096,peer_entry,&program};
+    /* A main task on core 2 (a Cortex-A55 core) has the other A55 cores as worker cores, and the peer takes its first. */
+    struct ss_grant grant={.devices=SS_DEVICE_GPU,.main_core=2,.worker_cores=os_worker_cores(2)},out;
+    assert(os_gpu_share_admit(&share,"owner",2,&grant,&out));
+    assert(out.main_core==os_first_worker(2)&&out.main_core==3&&out.worker_cores==0&&out.devices==SS_DEVICE_GPU);
+    for(unsigned i=0;i<14;++i){struct ss_gpu_share a=share;struct ss_grant g=grant;unsigned owner_priority=2;const char *owner="owner";
         switch(i){case 0:g.worker_cores=0;break;case 1:g.worker_cores=1u<<31;break;case 2:g.worker_cores=1u<<2;break;
-        case 3:m_ptr->devices_optional=SS_DEVICE_USB_STORAGE;break;case 4:m_ptr->regions[0].access|=SS_ACCESS_WRITE;break;
-        case 5:a.reserved=1;break;case 6:m_ptr->stack_bytes=16392;break;case 7:m_ptr->workers=1;break;case 8:m_ptr->stack_bytes=8;break;case 9:m_ptr->stack_bytes=24;break;case 10:m_ptr->name[0]='A';break;case 11:m_ptr->name[6]='a';break;}
-        assert(!os_gpu_share_admit(&a,owner,&g,&out));
+        case 3:g.devices=0;break;case 4:g.main_core=8;break;case 5:g.worker_cores=1u<<4|1u<<5;break;   /* not the first worker */
+        case 6:a.stack_bytes=16392;break;case 7:a.stack_bytes=8;break;case 8:a.stack_bytes=24;break;
+        case 9:a.name="Peer";break;case 10:a.name="peer_x";break;case 11:a.priority=3;break;case 12:owner="peer";break;
+        case 13:a.program=NULL;break;}
+        assert(!os_gpu_share_admit(&a,owner,owner_priority,&g,&out));
     }
 }
 #endif

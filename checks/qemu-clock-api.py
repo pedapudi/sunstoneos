@@ -44,10 +44,9 @@ def run(output, tickless=False, negative=None):
         defines += ['-DSUNSTONE_OWNER_TICKLESS=1']
         sources += ['runtime/tickless.c', 'kernel/scheduler/tickless.c', 'kernel/scheduler/tickless_clock.c']
     image = ClockImage(output, extra_defines=defines, extra_sources=sources, partitioned=True)
-    app = image.application('clock-api', ['checks/qemu-os/clock-api-main.c'],
-                            root/'checks/qemu-os/clock-api-manifest.json')
+    app = image.application('clock-api', ['checks/qemu-os/clock-api-main.c'])
     elf = image.build(app, wraps=['vApplicationIRQHandler'])
-    raw, contract, _, _ = qemu.session_for(elf, None)
+    raw, contract, _ = qemu.session_for(elf, None)
     log = output/'clock-api.log'
     text, status, seconds = qemu.boot(elf, raw, contract, qemu.scenario(limit_ms=8000), [], log)
     case = qemu.Case('scheduler-clock-apis', text, status, seconds, log)

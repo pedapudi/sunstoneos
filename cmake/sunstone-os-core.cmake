@@ -497,8 +497,8 @@ if(SUNSTONE_ACCEL_NSI_COUNTERS)
   target_compile_definitions(sunstone-a733-os-gpu PRIVATE SUNSTONE_ACCEL_NSI_COUNTERS=1)
 endif()
 # The loader's SD0 binding (apps/os/large_sd.c) holds three 128 KiB transfer buffers, so an image links it only when
-# it reads or writes the card in large pieces: SUNSTONE_A733_OS_SD_WRITE, or an application whose manifest declares large
-# regions (add_sunstone_image decides). Without it the loader's weak stubs report no device and authorize no pins.
+# it reads or writes the card in large pieces: SUNSTONE_A733_OS_SD_WRITE, or an application that lists sunstone-a733-os-sd in its
+# LIBRARIES (add_sunstone_image decides). Without it the loader's weak stubs report no device and authorize no pins.
 add_library(sunstone-a733-os-sd OBJECT EXCLUDE_FROM_ALL "${os_root}/apps/os/large_sd.c")
 target_link_libraries(sunstone-a733-os-sd PRIVATE sunstone-os-settings)
 list(APPEND os_external_inputs "${os_root}/apps/os/large_sd.c")

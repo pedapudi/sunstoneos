@@ -18,7 +18,7 @@ diagnostic, its privileged service task also waits for local stop and parks
 the providers before publishing completion. The application observes the
 resulting quiescent state.
 
-The OS NPU service uses this mailbox when the image has an application manifest.
+The OS NPU service uses this mailbox when the image has an application.
 Images without an application retain the built-in catalogue diagnostic. The
 application must close the NPU before finishing. Thermal STOP also closes the
 slot and makes the application mailbox unavailable.

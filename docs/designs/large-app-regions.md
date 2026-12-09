@@ -183,10 +183,10 @@ than 4 GiB (exFAT) loads in 128 KiB steps. Its argument checks mirror
 
 ## SDK interface
 
-An application declares large regions in an optional section,
-`sunstone_large_regions`, aligned to 8 bytes, beside the manifest. The manifest
-head does not change; `sunstone_region_initializers` set the
-precedent for an optional section.
+The session lists the large regions (`tools/session.py build --large`), in the
+session extent `SS_EXTENT_LARGE`, one `struct ss_large_region`
+(`include/sunstone_large.h`) for each region in index order. The application
+names a region by its index in that list.
 
 | Field | Bytes | Meaning |
 | --- | --- | --- |
@@ -234,8 +234,8 @@ The pieces below are implemented in the OS image and checked on the host and in 
 - **Counts.** No tuning constant bounds a count. The usable upper memory is 11 level-1 slots, which bounds the
   usable ranges and the pages of a space (`APP_SPACE_PAGES` = the root and one level-2 table per slot = 12). The
   number of regions is bounded by the memory (each takes a 2 MiB block) and their total by 11 GiB. The ledger
-  takes caller storage for as many regions as the manifest declares; the generated tables size it, the loaded
-  slots and the waiter list (one entry per task of the application, which is its workers plus the main task).
+  takes caller storage for as many regions as the session lists; the session sizes it and the loaded
+  slots. Waiters are a list with one entry for each waiting task.
 - **Admission** (`apps/os/large.c`) runs in `os_application_prepare()`. The usable memory is read from the
   installed kernel table, so an image whose decode check failed has none and the application does not start.
 - **Task switch.** `traceTASK_SWITCHED_IN()`, defined in the OS `FreeRTOSConfig.h` files only, calls
@@ -252,9 +252,8 @@ The pieces below are implemented in the OS image and checked on the host and in 
   round trip in one space and 289.34 with a TTBR0 write at each switch. The difference is 0.18 ticks (7.5 ns) per round trip, 3.8 ns per
   switch, four instructions' time. This is not hardware time. The OS test application runs the same benchmark, so
   the figure on the board is one run away.
-- **SDK.** `ss_large_wait`, `ss_large_base`, `ss_large_status` and `ss_large_attach`. There is no call to take a
-  region after start: the ledger and the tables are sized from the manifest at build time, so run-time requests
-  are backlog (see the status page for what they need).
+- **SDK.** `ss_large_wait`, `ss_large_base`, `ss_large_status` and `ss_large_attach`. Large regions are taken at start from the session's list; working memory taken while the application runs is `ss_memory_acquire`
+  ([application-memory-layout.md](application-memory-layout.md)).
 - **ASIDs.** An ASID comes from `app_asid_alloc()` (`kernel/appmem/app_region.c`), which gives each number out once and
   never takes one back. The bound comes from the hardware: `app_asid_pool_init()` reads `ID_AA64MMFR0_EL1.ASIDBits`
   (bits 7:4; 0 is 8 bits and 2 is 16 bits) and `TCR_EL1.AS` (bit 36). The pool hands out 1 to 65535 only when the

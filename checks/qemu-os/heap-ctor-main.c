@@ -2,7 +2,11 @@
  * step 2b). A static constructor takes 1024 bytes from sbrk before the scheduler runs, where the ledger cannot serve a
  * request. The linked heap holds it, zeroed, at the heap's start, and the main task's own first block follows it.
  * Result {tag, constructor block, 1 if it was not zero, first block of the main task, heap peak, linked heap start}. */
-#include "heap_test-app.h"
+#include "sunstone_app.h"
+
+void heap_test_main(const struct ss_grant *grant);
+void heap_test_init(void);
+
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -26,6 +30,11 @@ __attribute__((constructor)) static void take_early(void)
     if (constructor_block == (void *)-1) return;
     for (unsigned i = 0; i < 1024; ++i) constructor_dirty |= ((volatile uint8_t *)constructor_block)[i];
     memset(constructor_block, 0xa5, 1024);
+}
+
+void heap_test_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
 }
 
 void heap_test_main(const struct ss_grant *grant)

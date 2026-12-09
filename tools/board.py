@@ -1744,11 +1744,7 @@ def run_image(args, backend=Live):
                 require(info.get('generic') and 'ss_wifi_credential' in images.symbols(frozen),
                         'The image does not receive a Wi-Fi credential (it does not link ss_wifi_credential); refused before device access.')
                 # Every OS image links the receiver; only a session that grants the radio device reads the credential and
-                # wipes it at the session end, so the application must declare that device.
-                records = images.load('wifi_records', ROOT/'apps/os/host.py')
-                declared = records.image_manifest(frozen)['manifest'] or {}
-                require((declared.get('devices_required', 0) | declared.get('devices_optional', 0)) & records.manifest_tool.DEVICES['radio'],
-                        'The application does not declare the radio device, so no session of it reads a Wi-Fi credential; refused before device access.')
+                # wipes it at the session end, which the preparation checks (tools/board_images.py credential_session).
             dma_binding = images.dma_admission(args, info)
             application_inputs(args, info, evidence)
             images.load('storage_bounds', ROOT/'tools/storage_bounds.py').verify_delivered(args)
@@ -2154,10 +2150,10 @@ def application_inputs(args, info, evidence):
     """Freeze consumed inputs and check that a run description holds them before device access."""
     if not info.get('generic'):
         return
-    host = images.load('runner_application_manifest', ROOT/'apps/os/host.py')
-    manifest = host.image_manifest(args.image)['manifest']
-    if getattr(args, 'decode_application', False) and not args.decoder:
-        candidate = ROOT/'apps'/manifest['name']/'host.py'
+    host = images.load('runner_application_records', ROOT/'apps/os/host.py')
+    application = host.image_info(args.image)['application']
+    if getattr(args, 'decode_application', False) and not args.decoder and application:
+        candidate = ROOT/'apps'/application/'host.py'
         if candidate.is_file():
             args.decoder = candidate
     decoder = None
@@ -2175,10 +2171,10 @@ def application_inputs(args, info, evidence):
     values = [p.read_bytes() for p in args.input]
     if not values and getattr(args, 'decode_application', False) and decoder and hasattr(decoder, 'inputs'):
         values = decoder.inputs()
-    if not values and manifest['name'] == 'hello-compute':
+    if not values and application == 'hello-compute':
         values = [b'SunstoneOS board control\n']
     if values:
-        host.run_description(manifest, values)
+        host.run_description(values)
         args.input = [images.write(evidence/f'input-{i}.bin', value) for i, value in enumerate(values)]
 
 
@@ -2433,7 +2429,7 @@ class Queue:
             elif args.kind=='gpu-return':
                 shutil.copytree(template, directory/'template')
             else:
-                # Generic sessions need service facts and manifest inputs,
+                # Generic sessions need service facts and inputs,
                 # without the old application's assets or binaries.
                 destination = directory/'template'
                 destination.mkdir()

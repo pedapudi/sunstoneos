@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/dma-events/main.c', 'apps/dma-events/report.h', 'apps/dma-events/manifest.json',
+CHECK_INPUTS = ['apps/dma-events/main.c', 'apps/dma-events/report.h', 
                 'apps/os/dma.c', 'drivers/dma/dma_service.c', 'include/dma_service.h', 'include/sunstone_dma.h']
 
 
@@ -28,16 +28,12 @@ def main():
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    subprocess.run([str(Path.home() / '.cache/sunstoneos/venv/bin/python3'), '-B',
-                    str(ROOT / 'tools/sunstone-manifest.py'), 'emit', '--manifest',
-                    str(ROOT / 'apps/dma-events/manifest.json'), '--output', str(out)], check=True,
-                   capture_output=True, text=True)
     consumer = r'''
 #include <assert.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <string.h>
-#include "dma_events-app.h"
+#include "sunstone_app.h"
 #include "sunstone_dma.h"
 #include "report.h"
 static jmp_buf ended;
@@ -48,6 +44,8 @@ static struct dma_event_result captured;
 static const struct ss_grant grant={.main_core=6,.finish_by_us=5000000};
 const struct ss_grant *ss_grant(void){return &grant;}
 uint64_t ss_counter_ticks(void){return time_us*24;}
+int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity){(void)priority;(void)stack_bytes;(void)affinity;return 0;}
+int ss_progress_window(uint64_t window_us){(void)window_us;return 0;}
 int ss_live(void){return 1;}
 void ss_progress(void){}
 int ss_clock_ready(void){return 1;}
@@ -102,7 +100,7 @@ int main(int argc,char **argv){
     puts("PASS native DMA consumer: exact output, no-event idle, corrupt byte, retained timeout, idle wake, job expiry and missing IRQ");
 }
 '''
-    includes = [out, ROOT / 'include', ROOT / 'apps/dma-events']
+    includes = [ROOT / 'include', ROOT / 'apps/dma-events']
     run = execute(out, 'consumer', consumer, includes)
     assert run.returncode == 0, run.stdout + run.stderr
     print(run.stdout.strip())
@@ -153,21 +151,22 @@ struct dma_service_wait_record { atomic_uint_fast64_t waits,wakes,idle_us,idle_n
 static struct dma_service_wait_record dma_service_wake_record;
 static struct { struct { unsigned admitted;atomic_uint state;struct { unsigned initialized;atomic_uint_fast64_t irq_deliveries;
     atomic_uint idle_waiting; } service; } pool; } dma;
-static struct { void *task; } ss_application;
+static void *main_task;
 static unsigned dma_quiesce,return_ready,worker_retired;
 static TaskHandle_t current;
 static TaskHandle_t xTaskGetCurrentTaskHandle(void){return current;}
+static TaskHandle_t os_application_main_task(void){return main_task;}
 static int os_quiesce_requested(const unsigned *q){assert(q==&dma_quiesce);return dma_quiesce;}
 static int os_dma_return_ready(void){return return_ready;}
 static int dma_service_retired(const void *service){assert(service==&dma.pool.service);return worker_retired;}
-static int caller(void){return current==ss_application.task&&!return_ready&&!dma_quiesce;}
+static int caller(void){return current==main_task&&!return_ready&&!dma_quiesce;}
 '''
     stats_cases = r'''
 static void refused(struct ss_dma_owner_stats *out){
     struct ss_dma_owner_stats before=*out;assert(!ss_dma_owner_stats(out)&&!memcmp(&before,out,sizeof(before)));
 }
 int main(void){
-    ss_application.task=current=(void *)1;dma.pool.admitted=dma.pool.service.initialized=1;
+    main_task=current=(void *)1;dma.pool.admitted=dma.pool.service.initialized=1;
     atomic_store(&dma.pool.state,A733_DMA_POOL_READY);worker_retired=1;
     atomic_store(&dma_service_wake_record.waits,11);atomic_store(&dma_service_wake_record.wakes,7);
     atomic_store(&dma_service_wake_record.idle_us,1000000);atomic_store(&dma_service_wake_record.idle_notifications,3);
@@ -180,7 +179,7 @@ int main(void){
     memset(&out,0xa5,sizeof(out));
     current=(void *)2;refused(&out);current=(void *)1;
     dma_quiesce=1;refused(&out);dma_quiesce=0;
-    ss_application.task=current=NULL;refused(&out);ss_application.task=current=(void *)1;
+    main_task=current=NULL;refused(&out);main_task=current=(void *)1;
     assert(!ss_dma_owner_stats(NULL));
     dma.pool.admitted=0;refused(&out);dma.pool.admitted=1;
     dma.pool.service.initialized=0;refused(&out);dma.pool.service.initialized=1;
@@ -192,10 +191,10 @@ int main(void){
 }
 '''
     stats_variants = {'owner-stats': stats_body,
-        'owner-stats-wrong-caller': stats_body.replace('xTaskGetCurrentTaskHandle()!=(TaskHandle_t)ss_application.task', '0'),
+        'owner-stats-wrong-caller': stats_body.replace('xTaskGetCurrentTaskHandle()!=os_application_main_task()', '0'),
         'owner-stats-quiesce': stats_body.replace('os_quiesce_requested(&dma_quiesce)', '0'),
         'owner-stats-early-retirement': stats_body.replace('.retired=os_dma_return_ready()!=0', '.retired=dma_service_retired(&dma.pool.service)!=0'),
-        'owner-stats-post-retirement': stats_body.replace('!ss_application.task||xTaskGetCurrentTaskHandle()!=(TaskHandle_t)ss_application.task', '!caller()')}
+        'owner-stats-post-retirement': stats_body.replace('!os_application_main_task()||xTaskGetCurrentTaskHandle()!=os_application_main_task()', '!caller()')}
     for name, body in stats_variants.items():
         run = execute(out, name, stats_prelude + body + stats_cases, [ROOT / 'include'])
         assert (run.returncode == 0) == (name == 'owner-stats'), run.stdout + run.stderr

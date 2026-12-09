@@ -10,7 +10,8 @@
  *
  * Usage: serial-loopback-model OUTPUT.bin [mutant]   where mutant is one of: none, trigger-one (the old 64-byte-port FCR),
  * fifo16 (a 16-byte FIFO), no-timeout (the receive timeout never fires). */
-#include "serial_loopback-app.h"
+#include "sunstone_app.h"
+void serial_loopback_main(const struct ss_grant *grant);
 #include "sunstone_serial.h"
 #include "a733_uart.h"
 #include "a733_uart_stream.h"
@@ -251,6 +252,8 @@ _Noreturn void ss_finish(const void *data, size_t size)
     fclose(f);
     exit(0);
 }
+int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
+int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 _Noreturn void ss_fail(uint32_t d) { fprintf(stderr, "ss_fail %#x\n", d); exit(2); }
 
 uint32_t ss_serial_events(void) { return event_seq; }

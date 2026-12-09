@@ -8,7 +8,7 @@
 #define LATENCY_CAUSE_PING_SAMPLES 256u
 #define LATENCY_CAUSE_PING_PAIRS 2u
 #define LATENCY_CAUSE_PING_BYTES 3392u
-/* One quarter of the latency manifest's one-second progress window. */
+/* One quarter of the one-second progress window of the latency application. */
 #define LATENCY_CAUSE_PING_TIMEOUT_US 250000u
 
 enum latency_cause_ping_status {

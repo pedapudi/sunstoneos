@@ -1,10 +1,9 @@
 #ifndef SUNSTONE_LARGE_H
 #define SUNSTONE_LARGE_H
-/* Large application regions (docs/designs/large-app-regions.md): the record an application declares
- * in the optional section "sunstone_large_regions", and the status the SDK reports. The record is
- * little-endian data of 320 bytes; the section holds an array of them in index order, aligned to 8 bytes.
- * An application declares as many as it needs; the bound is the upper memory itself (each region takes at
- * least one 2 MiB block, and the regions of one application together fit in it). */
+/* Large application regions (docs/designs/large-app-regions.md): the record the session lists for each region
+ * (SS_EXTENT_LARGE, tools/session.py --large), and the status the SDK reports. The record is little-endian data
+ * of 320 bytes; the extent holds an array of them in index order. Each region takes at least one 2 MiB block,
+ * and the regions of one session together fit the upper memory. */
 #include <stddef.h>
 #include <stdint.h>
 

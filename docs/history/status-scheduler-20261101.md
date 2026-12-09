@@ -150,7 +150,7 @@ reserves the available levels. It does not enforce an application policy.
 | ---: | --- | --- |
 | 0 | Kernel idle tasks, one pinned to each core | [cached configuration](../../platform/a733-smp-cached/FreeRTOSConfig.h#L13) |
 | 1 | Diagnostic memory/background load; available for background application work | [latency workload](../../apps/latency/workload.c#L171) |
-| 2 | CPU latency application's main task | [latency manifest](../../apps/latency/manifest.json#L4) |
+| 2 | CPU latency application's main task | latency manifest (`apps/latency/manifest.json`, removed with the manifest) |
 | 3 | PMIC owner, NPU application client and recorded mimus board application | [board tasks](../../apps/board/main.c#L339), [NPU tasks](../../apps/os/npu.c#L294), external application's manifest |
 | 4 | USB, radio, watchdog supervision, thermal, audio, Bluetooth, GPU and DMA service work | [board tasks](../../apps/board/main.c#L339), [thermal](../../apps/os/thermal.c#L319), [GPU](../../apps/os/gpu-runtime.h#L4), [DMA](../../apps/os/dma.c#L58) |
 | 5 | Type-C and power owners | [board tasks](../../apps/board/main.c#L339) |

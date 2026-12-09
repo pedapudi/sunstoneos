@@ -7,7 +7,7 @@ headset profile rules and the four SID words are modeled; shared CPU startup
 does not run. Every image links the radio station; the build's link check
 names whether it links the headset:
 
-- every build publishes its manifest INPUT regions, and a second call
+- every build publishes the session's input regions, and a second call
   publishes nothing;
 - every build admits workloads 0 to 4; the session decode ties the workload to
   the device grant;
@@ -46,6 +46,10 @@ WORKLOAD, SID_AUTHORITY, PROFILE_ADDRESS, PROFILE_BYTES = 400, 312, 352, 360
 SID_WORDS = (0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00)
 DEADLINE = 100000
 PROFILE_V3_BYTES, PROFILE_V4_BYTES = 832, 888
+# The session's inputs (struct ss_input_fact in the INPUTS extent of the sealed session): address, bytes, digest.
+INPUTS = [(0x44000000, 4096), (0x44200000, 3 << 20)]
+assets = [(address, size, DEADLINE) for address, size in INPUTS]
+SESSION_MAGIC, SESSION_VERSION, EXTENT_INPUTS = 0x324e4f4953534553, 1, 16
 
 
 def main():
@@ -60,20 +64,6 @@ def main():
     with image.open('rb') as source:
         elf = ELFFile(source)
         segments = [(s['p_vaddr'], s.data()) for s in elf.iter_segments() if s['p_type'] == 'PT_LOAD']
-        # Application inputs are declared by the linked manifest, including
-        # images with no application section.
-        section = elf.get_section_by_name('sunstone_manifest')
-        assets = []
-        if section is not None and section['sh_size']:          # an image with no application has an empty section
-            import importlib.util
-            spec = importlib.util.spec_from_file_location('manifest', Path(__file__).resolve().parents[1] / 'tools/sunstone-manifest.py')
-            manifest_tool = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(manifest_tool)
-            manifests = manifest_tool.unpack(section.data())
-            for manifest in manifests:
-                assets.extend((region['address'], region['bytes'], DEADLINE)
-                              for region in manifest['regions'] if region['kind'] == 1)
-
         symbols = {}
         for s in elf.get_section_by_name('.symtab').iter_symbols():
             if s['st_value'] and s['st_info']['type'] == 'STT_FUNC':
@@ -102,8 +92,10 @@ def main():
         struct.pack_into('<Q', session, SID_AUTHORITY, 0x5151)
         struct.pack_into('<2Q', session, PROFILE_ADDRESS, 0x43000000, 1872)
         cpu.mem_write(SESSION, bytes(session))
-        sealed = bytearray(session + bytes(64))
-        struct.pack_into('<I', sealed, DEVICES, devices)
+        facts = b''.join(struct.pack('<QQ32s', address, size, bytes(32)) for address, size in INPUTS)
+        body = struct.pack('<II', EXTENT_INPUTS, len(facts)) + facts
+        header = struct.pack('<QQIIII32s', SESSION_MAGIC, SESSION_VERSION, 592 + 64 + len(body), 1, devices, 0, bytes(32))
+        sealed = bytearray(session + header + body)
         cpu.mem_write(SEALED, bytes(sealed))
         cpu.mem_write(0x03006200, struct.pack('<4I', *SID_WORDS))
         profile = bytes((i * 7 + 3) & 255 for i in range(profile_bytes))

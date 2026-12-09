@@ -27,7 +27,7 @@ enum a733_refusal_sub_timing {
 };
 enum a733_refusal_sub_decode {
     A733_DECODE_FRAMING = 1,          /* session size, header magic, version, flags or device bits */
-    A733_DECODE_MANIFEST = 2,         /* manifest section, or the session's image identity against the build */
+    A733_DECODE_IMAGE = 2,            /* the session's image identity against the build */
     A733_DECODE_DEVICES = 3,          /* a device combination this image does not support */
     A733_DECODE_WORKLOAD = 4,         /* the board prefix's workload against the granted devices */
     A733_DECODE_EXTENT = 5,           /* a service extent that is missing, misplaced or of the wrong size */
@@ -35,7 +35,7 @@ enum a733_refusal_sub_decode {
     A733_DECODE_RETURN_RESERVE = 7,   /* the run fact's return_reserve_us is not shorter than the session lifetime */
     A733_DECODE_RUN_DEADLINE = 8,     /* no run fact, or its run_us ends later than the lifetime minus return_reserve_us */
     A733_DECODE_SERVICE = 9,          /* os_session_valid: a service record field */
-    A733_DECODE_AUDIO_FRAMES = 10,    /* the capture block against the manifest's audio bounds */
+    A733_DECODE_AUDIO_FRAMES = 10,    /* the capture block against the session's audio bounds */
 };
 enum a733_refusal_sub_magic { A733_MAGIC_MAGIC = 1, A733_MAGIC_VERSION = 2, A733_MAGIC_SIZE = 3 };
 enum a733_refusal_sub_field { A733_FIELD_IDENTITY = 1 };    /* epoch, generation, inverse generation or lease */

@@ -1,7 +1,6 @@
 #ifndef SUNSTONE_G2D_H
 #define SUNSTONE_G2D_H
-/* G2D 2D engine class: memory-to-memory 2D operations. An application declares the g2d device in its manifest.json
- * ("devices": {"required": ["g2d"]}); the session grants it with SS_DEVICE_G2D. One OS owner task does every register
+/* G2D 2D engine class: memory-to-memory 2D operations. The session grants the g2d device with SS_DEVICE_G2D (--device). One OS owner task does every register
  * access (apps/os/g2d.c, docs/g2d-os.md). Every call returns at once: 1 done, 0 not yet (repeat the identical call after
  * ss_g2d_wait), -1 refused or failed. One request is in flight. */
 #include <stddef.h>
@@ -99,8 +98,7 @@ struct ss_g2d_closed {
     uint32_t de_di_open, reserved;
     uint64_t closed_ticks;
 };
-/* A surface: width by height pixels starting offset bytes into one of the application's large regions (manifest.json
- * "large_regions"; ss_large_base gives its address), rows stride bytes apart. The output's region must be writable.
+/* A surface: width by height pixels starting offset bytes into one of the application's large regions (the session's --large list; ss_large_base gives its address), rows stride bytes apart. The output's region must be writable.
  * format is one of the eight 32-bit RGB orders (0 ARGB8888 to 7 BGRX8888, the vendor's codes), 4 bytes a pixel, or a
  * YUV 4:2:2 format, a source of SS_G2D_CONVERT only. SS_G2D_FORMAT_NV16 has one byte of luma a pixel at offset, and a
  * second plane of interleaved chroma pairs, one pair for two pixels, chroma_stride bytes a row, at chroma_offset in

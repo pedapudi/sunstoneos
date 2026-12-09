@@ -1,0 +1,146 @@
+/* The image's fixed composition: the application binding, the result record and span table, the OS service tables and
+ * the interrupt routes. The image's build compiles this file with the application's name and entry
+ * (cmake/sunstone-image.cmake): SUNSTONE_APPLICATION_NAME, a string, and SUNSTONE_APPLICATION_ENTRY, the name with '-'
+ * replaced by '_'. An image without an application defines neither. */
+#include "os.h"
+#include "application.h"
+#include "irq_table.h"
+#include "a733_smp_placement.h"
+#ifdef SUNSTONE_APPLICATION_ENTRY
+#define ENTRY_(name, suffix) name##suffix
+#define ENTRY(name, suffix) ENTRY_(name, suffix)
+extern void ENTRY(SUNSTONE_APPLICATION_ENTRY, _init)(void) __attribute__((weak));
+extern void ENTRY(SUNSTONE_APPLICATION_ENTRY, _main)(const struct ss_grant *);
+const struct ss_application ss_application = {SUNSTONE_APPLICATION_NAME, ENTRY(SUNSTONE_APPLICATION_ENTRY, _init),
+                                              ENTRY(SUNSTONE_APPLICATION_ENTRY, _main)};
+#define APPLICATION_ROW SUNSTONE_APPLICATION_NAME
+#else
+const struct ss_application ss_application = {0};
+#define APPLICATION_ROW "os-core"
+#endif
+__attribute__((used,retain,aligned(8))) uint8_t ss_result_record[OS_RESULT_FIXED_BYTES];
+/* The grant's span table: the most inputs and outputs a session holds. */
+struct ss_span ss_grant_spans[SS_SESSION_FACTS_MAX];
+/* The start entries and supervised tasks of the OS services (apps/os/os-services.h). */
+OS_START_PROTOTYPES
+/* One deadline slot for each task of the image that can register a deadline owner (apps/os/os-services.h,
+ * OS_DEADLINE_OWNERS; runtime/deadline.c). Only these tables see every service the image links. */
+#ifdef SUNSTONE_DEADLINE_IMAGE_SLOTS
+#include "sunstone_deadline_slot.h"
+struct sunstone_deadline_slot sunstone_deadline_slots[OS_DEADLINE_OWNERS];
+/* Bit i is set while slot i waits on CPU0's deadline timer (runtime/deadline.c). */
+atomic_uint_fast64_t sunstone_deadline_published[(OS_DEADLINE_OWNERS + 63u) / 64u];
+const unsigned sunstone_deadline_slot_count = OS_DEADLINE_OWNERS;
+#endif
+__attribute__((used,retain)) const struct os_application os_applications[] = {
+    OS_START_TABLE
+#ifdef SUNSTONE_APPLICATION_ENTRY
+    {SUNSTONE_APPLICATION_NAME,os_application_task_privileged,os_application_pins,os_application_start},
+#endif
+};
+const unsigned os_application_count=sizeof(os_applications)/sizeof(os_applications[0]);
+__attribute__((used,retain)) const struct os_service os_services[OS_SERVICES] = {
+    {"board-pmic",1000000},{"board-usb0",1000000},{"board-typec",1000000},
+    {"board-power",1000000},{"board-usb2",1000000},
+    {APPLICATION_ROW,0},      /* the window is os_application_window_us (ss_progress_window) */
+    OS_SERVICE_TABLE
+};
+#ifdef SUNSTONE_BOARD_USB2_IRQ
+extern void board_host_irq(void);
+#endif
+#ifdef SUNSTONE_A733_HW_FACTS
+extern void os_hw_facts_irq(void);
+#endif
+#if defined(SUNSTONE_A733_OS_HEADSET) && defined(SUNSTONE_A733_OS_HEADSET_IRQ)
+extern void os_headset_uart_irq(void);
+#endif
+#if defined(SUNSTONE_A733_OS_SD_WRITE) || defined(SUNSTONE_A733_OS_LARGE_SD)
+extern void os_sd_irq(void);
+#endif
+#ifdef SUNSTONE_A733_RADIO_IRQ
+extern void os_radio_irq(void);
+#endif
+extern void os_g2d_irq(void);
+extern void os_video_decode_irq(void);
+extern void os_usb0_irq(void);
+extern void os_typec_irq(void);
+const struct a733_irq_route a733_irq_routes[] = {
+    {71,0,0xd8,os_thermal_irq},
+    /* GPIOL (r_pio GIC_SPI 198), whose one EINT is PL9, the FUSB302 INT_N; the Type-C provider (apps/os/typec-wait.h)
+     * enables the line. */
+    {230,0,0xd8,os_typec_irq},
+#ifdef SUNSTONE_BOARD_USB2_IRQ
+    {187,0,0xd8,board_host_irq},
+#endif
+    /* The NPU's line, in every image; the hardware-facts probe takes it itself. */
+#ifndef SUNSTONE_A733_HW_FACTS
+    {97,OS_NPU_CORE,0xd8,os_npu_irq},
+#endif
+#if defined(SUNSTONE_A733_OS_SD_WRITE) || defined(SUNSTONE_A733_OS_LARGE_SD)
+    {193,0,0xd8,os_sd_irq},
+#endif
+#if defined(SUNSTONE_A733_OS_HEADSET) && defined(SUNSTONE_A733_OS_HEADSET_IRQ)
+    {35,0,0xd8,os_headset_uart_irq},
+#endif
+    /* Every linked service's line is routed here, and each owner enables its line at start or at open. A line whose owner
+     * never starts stays quiet: its controller is unpowered or held in reset until the owner starts it, as for a device that
+     * a session does not grant. The radio module's line is routed in the radio station's build (SUNSTONE_A733_OS_RADIO_SCAN),
+     * the one image whose sessions start its owner. */
+#if defined(SUNSTONE_A733_RADIO_IRQ) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+    {194,0,0xd8,os_radio_irq},
+#endif
+    /* DMA0's one line: in an image with the RAM-copy service the handler of whichever of the two the session granted.
+     * Without that service, the I2S stream's line in resident images only: the returning lifetime refuses the audio grant
+     * (apps/os/grants.c), so a returning image has no owner to clear it before the CPU return. The hardware-facts probe
+     * takes the line itself. */
+#ifndef SUNSTONE_A733_HW_FACTS
+#ifdef SUNSTONE_A733_OS_DMA
+    {143,0,0xd8,os_dma0_irq},
+#elif defined(SUNSTONE_IMAGE_RESIDENT)
+    {143,0,0xd8,os_audio_irq},
+#endif
+#endif
+    /* The GPU (GIC_SPI 63) on the service core, where os_gpu_queue_start_entry runs its worker. */
+#ifdef SUNSTONE_A733_OS_GPU
+    {95,A733_SMP_SERVICE_CORE,0xd8,os_gpu_queue_irq},
+#endif
+    /* The I2C buses (include/sunstone_i2c.h) and serial ports (include/sunstone_serial.h, the console UART0 and the
+     * Bluetooth UART1 excepted): every image links both owners, and each enables a line at its open. */
+    {43,0,0xd8,os_i2c_irq_twi0},
+    {44,0,0xd8,os_i2c_irq_twi1},
+    {45,0,0xd8,os_i2c_irq_twi2},
+    {46,0,0xd8,os_i2c_irq_twi3},
+    {237,0,0xd8,os_i2c_irq_s_twi2},
+    {36,0,0xd8,os_serial_irq_uart2},
+    {37,0,0xd8,os_serial_irq_uart3},
+    {38,0,0xd8,os_serial_irq_uart4},
+    {39,0,0xd8,os_serial_irq_uart5},
+    {40,0,0xd8,os_serial_irq_uart6},
+    {233,0,0xd8,os_serial_irq_s_uart0},
+    {234,0,0xd8,os_serial_irq_s_uart1},
+    /* The RTC alarm (GIC_SPI 196): every image starts its owner, which disarms an alarm left from before the boot. */
+    {228,0,0xd8,os_rtc_irq},
+    /* The G2D (GIC_SPI 51) in every image, and the video decoder (ve@1c0e000, GIC_SPI 49) where it is linked; each
+     * service enables its INTID in its own start entry (docs/designs/one-os-image.md). */
+    {83,0,0xd8,os_g2d_irq},
+#ifdef SUNSTONE_A733_OS_VIDEO_DECODE
+    {81,0,0xd8,os_video_decode_irq},
+#endif
+    /* The USB0 device controller (udc, GIC_SPI 156) in resident images only: its owner (apps/os/usb0-wait.h) runs only when
+     * the session grants it, which the returning lifetime refuses (apps/os/grants.c). Without an owner the MUSB stays as the
+     * boot ROM's FEL service left it, its level line can stay asserted, and the CPU return refuses a routed line that it
+     * cannot clear (apps/os/cpu-return-spi.c, reason 32). */
+#ifdef SUNSTONE_IMAGE_RESIDENT
+    {188,0,0xd8,os_usb0_irq},
+#endif
+#ifdef SUNSTONE_A733_HW_FACTS
+    {97,0,0xd8,os_hw_facts_irq},{143,0,0xd8,os_hw_facts_irq},{95,0,0xd8,os_hw_facts_irq},
+#endif
+};
+const unsigned a733_irq_route_count=sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0]);
+#include "cpu-return-spi.h"
+/* The CPU return saves each routed interrupt's distributor state: one record for each route. */
+struct os_return_irq os_return_irq_saved[sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0])]
+    __attribute__((section(".bss.a733_smp_monitor"),aligned(128)));
+const unsigned os_return_irq_capacity=sizeof(os_return_irq_saved)/sizeof(os_return_irq_saved[0]);
+

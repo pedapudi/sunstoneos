@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Session lifetime of an OS session: the default derived from the manifest, bounds and the refusal terms.
+"""Session lifetime of an OS session: the default derived from the run, bounds and the refusal terms.
 
 A session's lifetime is the time from the launcher arming the board to the diagnostic deadline, after which
 the watchdog returns the board to FEL. An OS session carries it (lifetime_seconds of the board prefix,
 include/a733_board_application.h). tools/session.py writes a given lifetime, or by default the one the
-application manifest needs:
+run needs:
 
     lifetime = max(FLOOR_SECONDS, ceil(STARTUP + SETUP + run_us + return_reserve_us))
 
-The OS session decoder (apps/os/session.c) refuses a manifest whose run deadline ends later than
+The OS session decoder (apps/os/session.c) refuses a session whose run deadline ends later than
 lifetime - return_reserve_us. The decoder runs in EL3 admission, so a refusal there stops the board with
 no application output. This module is the one host-side statement of the rule: tools/session.py derives
 and checks the lifetime with it, and the image link check and the runner pre-flight apply it.
@@ -26,8 +26,6 @@ counter ticks) wraps at 22,906 s, which is the hardware encoding limit above it.
 contract's separate 600 s limit (docs/board-probe-contract.md) governs raw probe images only.
 """
 import argparse
-import json
-from pathlib import Path
 import sys
 
 US = 1_000_000
@@ -47,7 +45,7 @@ STARTUP_SECONDS = 1
 # the 1 s EL3 startup bound plus the 2 s below is 3 s. A run longer than the allowance is clipped by the session bound
 # (grant->finish_by_us), never extended.
 SETUP_SECONDS = 2
-# The lifetime of an image whose manifest needs less. It leaves the services' own start and the
+# The lifetime of a run that needs less. It leaves the services' own start and the
 # runner's failure recovery as they were; it is a floor, not a limit.
 FLOOR_SECONDS = 60
 MAX_SECONDS = 3600
@@ -69,26 +67,17 @@ class LifetimeError(ValueError):
         self.term = term
 
 
-def declared(manifest):
-    """(run_us, return_reserve_us) of a manifest dictionary: JSON deadlines or the decoded binary fields."""
-    d = manifest.get('deadlines')
-    if d is not None:
-        return int(d.get('run_us', 0)), int(d.get('return_reserve_us', 0))
-    return int(manifest['run_deadline_us']), int(manifest['return_reserve_us'])
-
-
 def required_seconds(run_us, reserve_us):
-    """Whole seconds the manifest needs: startup, setup, the run and the return reserve."""
+    """Whole seconds a run needs: startup, setup, the run and the return reserve."""
     need_us = (STARTUP_SECONDS + SETUP_SECONDS) * US + run_us + reserve_us
     return -(-need_us // US)
 
 
-def derive(manifest):
-    """The lifetime in seconds for an application manifest (dictionary)."""
-    run_us, reserve_us = declared(manifest)
+def derive(run_us, reserve_us):
+    """The lifetime in seconds for a run of run_us with return_reserve_us reserve_us."""
     seconds = max(FLOOR_SECONDS, required_seconds(run_us, reserve_us))
     if seconds > MAX_SECONDS:
-        raise LifetimeError('lifetime_range', 'the manifest needs a %d s session (startup %d s, setup %d s, run_us %d, '
+        raise LifetimeError('lifetime_range', 'the run needs a %d s session (startup %d s, setup %d s, run_us %d, '
                             'return_reserve_us %d); the longest session is %d s (tools/session_lifetime.py)' % (
                                 seconds, STARTUP_SECONDS, SETUP_SECONDS, run_us, reserve_us, MAX_SECONDS))
     return seconds
@@ -100,10 +89,10 @@ def check(run_us, reserve_us, seconds):
         raise LifetimeError('lifetime_range', 'the session lifetime of %d s is outside 1..%d s' % (seconds, MAX_SECONDS))
     lifetime_us = seconds * US
     if reserve_us >= lifetime_us:
-        raise LifetimeError('return_reserve', 'manifest return_reserve_us %d is not shorter than the %d s session lifetime' % (
+        raise LifetimeError('return_reserve', 'return_reserve_us %d is not shorter than the %d s session lifetime' % (
             reserve_us, seconds))
     if run_us > lifetime_us - reserve_us:
-        raise LifetimeError('run_deadline', 'manifest run_us %d plus return_reserve_us %d exceeds the %d s session lifetime '
+        raise LifetimeError('run_deadline', 'run_us %d plus return_reserve_us %d exceeds the %d s session lifetime '
                             'by %d us; the decoder needs a lifetime of at least %d s, and tools/session.py derives %d s '
                             'with the %d s startup and %d s setup allowance' % (
                                 run_us, reserve_us, seconds, run_us + reserve_us - lifetime_us,
@@ -117,20 +106,21 @@ def thermal_rows(seconds):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    parser.add_argument('--manifest', type=Path, help='application manifest JSON; print the derived lifetime in seconds')
+    parser.add_argument('--run-us', type=int, help='print the lifetime derived for this run_us (with --return-reserve-us)')
+    parser.add_argument('--return-reserve-us', type=int, default=5000000)
     parser.add_argument('--get', choices=('floor', 'max', 'startup', 'setup'))
     args = parser.parse_args(argv)
     if args.get:
         print({'floor': FLOOR_SECONDS, 'max': MAX_SECONDS, 'startup': STARTUP_SECONDS, 'setup': SETUP_SECONDS}[args.get])
         return 0
-    if args.manifest:
+    if args.run_us is not None:
         try:
-            print(derive(json.loads(args.manifest.read_text())))
+            print(derive(args.run_us, args.return_reserve_us))
         except LifetimeError as error:
-            print('error: %s: %s' % (args.manifest, error), file=sys.stderr)
+            print('error: %s' % error, file=sys.stderr)
             return 1
         return 0
-    parser.error('give --manifest or --get')
+    parser.error('give --run-us or --get')
 
 
 if __name__ == '__main__':

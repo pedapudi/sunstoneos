@@ -1,7 +1,7 @@
 # Mimus as an external SunstoneOS application
 
 Mimus's `port/sunstoneos-split` branch owns its native application under
-`sunstoneos/`: recognizer entry, manifest, WAV capture adapter, USB operations
+`sunstoneos/`: recognizer entry, WAV capture adapter, USB operations
 0–4, transcript decoder, tensor placement, GPU linear kernel, model
 preparation and recognition checks. Its engine and formatter remain in the
 mimus repository's existing firmware components.
@@ -24,8 +24,8 @@ changes under `firmware/` or `host/`.
 The application retains the P4 all-int8 reference model and punctuation
 overlay, exact arithmetic and disabled floating-point contraction. Its
 preparation tool changes only Orange Pi target metadata and the corresponding
-hash references. Model bodies remain unchanged. INPUT regions in the linked
-manifest bind the staged model and recording identities.
+hash references. Model bodies remain unchanged. The inputs of the session
+bind the staged model and recording identities.
 
 ## Checks
 

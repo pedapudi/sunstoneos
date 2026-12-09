@@ -29,7 +29,7 @@ from harness import Image, machine, save  # noqa: E402
 GATE_RUNS = [['--output', '{output}', '--image', '{elf:ret-g2d}', '--image', '{elf:ret-vdec}', '--image', '{elf:ret-rtc}',
               '--image', '{elf:ret-serial}', '--image', '{elf:ret-gpu}', '--image', '{elf:ret-npu-load}',
               '--image', '{elf:ret-radio-scan}', '--image', '{elf:ret-latency}']]
-CHECK_INPUTS = ['checks/returning-irq-owners.py', 'tools/sunstone-manifest.py', 'apps/os/grants.c', 'apps/os/os-services.h']
+CHECK_INPUTS = ['checks/returning-irq-owners.py', 'apps/os/image-tables.c', 'apps/os/grants.c', 'apps/os/os-services.h']
 
 A733_LIFETIME_RETURN = 3  # enum a733_lifetime, include/a733_board_application.h
 # Grant bits: OS_GRANT_ROWS in apps/os/os-services.h.

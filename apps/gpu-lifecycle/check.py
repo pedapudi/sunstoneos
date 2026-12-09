@@ -16,12 +16,12 @@ p.add_argument('--cc', default='/usr/bin/clang-21')
 a = p.parse_args()
 a.build.mkdir(parents=True, exist_ok=True)
 generated = a.build / 'generated'
-subprocess.run([sys.executable, str(ROOT/'tools/sunstone-manifest.py'), 'emit', '--manifest',
-                str(ROOT/'apps/gpu-lifecycle/manifest.json'), '--output', str(generated)], check=True)
+generated.mkdir(parents=True, exist_ok=True)
 (generated/'FreeRTOS.h').write_text('#include <stdint.h>\ntypedef uint64_t TickType_t;\n')
 (generated/'task.h').write_text('TickType_t xTaskGetTickCount(void);\nvoid vTaskDelay(TickType_t);\n')
 fixture = r'''
-#include "gpu_lifecycle-app.h"
+#include "sunstone_app.h"
+void gpu_lifecycle_main(const struct ss_grant *grant);
 #include "gpu_queue.h"
 #include <assert.h>
 #include <setjmp.h>
@@ -35,7 +35,8 @@ static uint64_t ticks;
 static unsigned attempts, delays;
 static uint64_t counter_ticks=2400;
 static unsigned idle_waits;
-const struct ss_manifest gpu_lifecycle_manifest={0}, gpu_queue_peer_manifest={0};
+int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity){(void)priority;(void)stack_bytes;(void)affinity;return 0;}
+int ss_progress_window(uint64_t window_us){(void)window_us;return 0;}
 void gpu_queue_peer_main(const struct ss_grant *g) {(void)g;}
 void gpu_queue_peer_release(void) {assert(submits==1 && !releases);++releases;}
 int gpu_queue_peer_accepted(uint32_t ticks) {assert(ticks==50 && submits==1 && releases==1);accepted=mode!=14;return accepted;}

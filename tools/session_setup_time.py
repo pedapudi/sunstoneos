@@ -42,13 +42,13 @@ def measure(entries, since=''):
             result = json.loads((run / 'result.json').read_text())
             report = (run / 'return-report.bin').read_bytes()
             lifetime = host.watchdog_marker(run / 'image.elf')['session_seconds']
-            manifest = host.image_manifest(run / 'image.elf')['manifest']
+            application = host.image_info(run / 'image.elf')['application']
         except (OSError, ValueError, KeyError, struct.error):
             continue
         if result.get('outcome') not in ('returned', 'failure-return') or crumbs['last']['name'] != 'RETURN_ROM':
             continue
         deadline_s = struct.unpack_from('<Q', report, 32)[0] / 24e6
-        table[manifest['name']].append(crumbs['last']['seconds_since_power_on'] - (deadline_s - lifetime))
+        table[application].append(crumbs['last']['seconds_since_power_on'] - (deadline_s - lifetime))
     return table
 
 
@@ -70,7 +70,7 @@ def overhead(entries, since=''):
             crumbs = json.loads((run / 'breadcrumbs.json').read_text())
             report = (run / 'return-report.bin').read_bytes()
             lifetime = host.watchdog_marker(run / 'image.elf')['session_seconds']
-            if host.image_manifest(run / 'image.elf')['manifest']['name'] != 'storage-write' or crumbs['last']['name'] != 'RETURN_ROM':
+            if host.image_info(run / 'image.elf')['application'] != 'storage-write' or crumbs['last']['name'] != 'RETURN_ROM':
                 continue
             result = decoder.decode((run / 'output.bin').read_bytes())
         except (OSError, ValueError, KeyError, struct.error):

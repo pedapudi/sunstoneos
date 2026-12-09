@@ -6,9 +6,12 @@
  * 256 MiB, A76 1 GiB, A55 256 MiB, A55 1 GiB) its base, bytes, acquire and release time in counter ticks (24 MHz), the
  * nonzero words seen and the fold written XOR the fold read}. A status other than SS_MEMORY_OK ends the session with
  * ss_fail(0xa00 | index << 4 | -status). */
-#include "memory_acquire-app.h"
+#include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"
+
+void memory_acquire_main(const struct ss_grant *grant);
+void memory_acquire_init(void);
 
 #define TAG UINT64_C(0x4d454d4143515231)     /* "MEMACQR1" */
 #define MIB (UINT64_C(1) << 20)
@@ -58,6 +61,11 @@ static void worker(void *unused)
     for (;;) vTaskDelay(1000);
 }
 
+void memory_acquire_init(void)
+{
+    ss_main_task(2, 16384, SS_CORE(6));
+    ss_progress_window(2000000);
+}
 void memory_acquire_main(const struct ss_grant *grant)
 {
     (void)grant;

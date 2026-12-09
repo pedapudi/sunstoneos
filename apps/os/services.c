@@ -84,7 +84,8 @@ static int services_state(uint64_t now,unsigned *first)
         /* main.c creates these three tasks only for host workloads. Keep
          * their stable service IDs without demanding reports from absent tasks. */
         if(!(required&(1u<<i)))continue;
-        if(i==OS_SERVICE_APPLICATION&&(!ss_application.manifest||os_application_finished()))continue;
+        if(i==OS_SERVICE_APPLICATION&&(!ss_application.main||os_application_finished()))continue;
+        const uint64_t window=i==OS_SERVICE_APPLICATION?os_application_window_us:os_services[i].window_us;
         /* The finite caller publishes only after actual local stop. Its
          * suspended terminal state needs no artificial heartbeat. */
         if(i==OS_SERVICE_NPU&&os_npu_complete())continue;
@@ -113,7 +114,7 @@ static int services_state(uint64_t now,unsigned *first)
                     r.woken_us:r.deadline_us;
                 /* A lost or late alarm cannot extend the device deadline.
                  * Early device notification starts the same window sooner. */
-                if(now>=observation&&now-observation>os_services[i].window_us){*first=i;return 0;}
+                if(now>=observation&&now-observation>window){*first=i;return 0;}
                 if(r.woken_us){
                     continue;
                 }
@@ -123,10 +124,12 @@ static int services_state(uint64_t now,unsigned *first)
         uint64_t t=atomic_load_explicit(&seen[i],memory_order_acquire);
         if(!t){if(!pending)*first=i;pending=1;continue;}
         /* A record newer than now comes from another core's later read. */
-        if(t<now&&now-t>os_services[i].window_us){*first=i;return 0;}
+        if(t<now&&now-t>window){*first=i;return 0;}
     }
     return pending?-1:1;
 }
+/* The application's supervision window (ss_progress_window); its row of os_services names it. */
+uint64_t os_application_window_us=1000000;
 int os_services_healthy(uint64_t now)
 {unsigned first;return services_state(now,&first);}
 /* Supervising task only: why renewal was refused. The supervisor stops at

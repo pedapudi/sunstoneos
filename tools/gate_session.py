@@ -3,13 +3,13 @@
 
 Usage: gate_session.py IMAGE.elf OUTPUT.bin [--npu BOUNDS]
 
-An image whose application uses the NPU (it links ss_application_npu, SS_APPLICATION_USES_NPU) takes its NPU extent from
+An image whose application uses the NPU (it links an NPU entry point, tools/sunstone_abi.py NPU_ENTRY_POINTS) takes its NPU extent from
 checks/data/npu-session-template (a queue entry's typed session), and the extent is made to state BOUNDS (tools/session.py
 --npu; the image's gate recipe names them, tools/gate_images.py 'npu'): the six bounds, the sequences, the graph region and the
 flags. The session names no pool, because the image takes it from the ledger when it admits the application.
 
 The session is built by tools/board_images.py exactly as `board.py check` builds it: the same preparation, the same typed
-extents, one placeholder byte for each INPUT region. Two inputs stand in for a live read of the board, as in `submit`'s
+extents, one placeholder byte for each input the recipe names (--inputs). Two inputs stand in for a live read of the board, as in `submit`'s
 pre-flight (board_images.offline_words): the captured board words of the evidence cache, and, for an image with the NPU
 profile, a modeled NPU-on entry state (the gates open and PCK4 policy and status ON). Neither enters the session bytes beyond the
 derived thermal fields and the entry check, which is why a host check can use them. A machine without the evidence capture
@@ -47,8 +47,8 @@ def symbol_bytes(image, name):
 def npu_template(image, scratch, bounds):
     """A template directory whose session states BOUNDS (a file or dictionary, tools/session.py npu_bounds)."""
     import struct
-    if images.NPU_DECLARED not in images.symbols(image):
-        raise SystemExit(f'{image} does not use the NPU ({images.NPU_DECLARED})')
+    if not images.uses_npu(images.symbols(image)):
+        raise SystemExit(f'{image} does not use the NPU ({", ".join(images.ABI.NPU_ENTRY_POINTS)})')
     spec = importlib.util.spec_from_file_location('gate_session_tool', ROOT / 'tools/session.py')
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
@@ -79,7 +79,7 @@ def storage_read_session(image, scratch):
     return (out / 'session-template.bin').read_bytes()
 
 
-def session_for(image, scratch, bounds=None):
+def session_for(image, scratch, bounds=None, inputs=0):
     if 'storage_read_consumer' in images.symbols(image):
         return storage_read_session(image, scratch)
     words = images.offline_words()
@@ -93,15 +93,13 @@ def session_for(image, scratch, bounds=None):
     parser = argparse.ArgumentParser()
     board.run_options(parser, False)
     parser.add_argument('--evidence', type=Path)
-    host = images.load('gate_session_records', ROOT / 'apps/os/host.py')
-    manifest = host.image_manifest(image)['manifest']
     values = [str(image), '--port', '3-1', '--evidence', str(Path(scratch) / 'run'), '--kind', 'cpu-return', '--preserve-dram']
-    if images.NPU_DECLARED in images.symbols(image):
+    if images.uses_npu(images.symbols(image)):
         # The NPU extents come from a typed session template: a session of a queue entry for an NPU image, kept in the repository.
         if bounds is None:
             raise SystemExit(f'{image} uses the NPU: name its session bounds with --npu')
         values += ['--template', str(npu_template(image, scratch, bounds))]
-    for number, _ in enumerate(host.regions(manifest, (1,))):
+    for number in range(inputs):
         path = Path(scratch) / f'input-{number}.bin'
         path.write_bytes(b'x')
         values += ['--input', str(path)]
@@ -120,9 +118,10 @@ def main():
     parser.add_argument('image', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--npu', type=Path, metavar='BOUNDS', help='the NPU bounds of an image that uses the NPU (tools/session.py --npu)')
+    parser.add_argument('--inputs', type=int, default=0, help='the number of run-description inputs the application reads')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='gate-session-') as scratch:
-        data = session_for(args.image.resolve(), scratch, args.npu)
+        data = session_for(args.image.resolve(), scratch, args.npu, args.inputs)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(data)
     print(f'{args.output}: {len(data)} bytes')

@@ -2,7 +2,7 @@
 
 Status: implemented and qualified on the board (ten open/job/close cycles with a peer job, full recorded recognition, injected-timeout recovery); host-tested. Recovery from a shader that never becomes idle, separate application address spaces and the submit-path timing through the queue are not qualified.
 
-The GPU compute queue is the OS service through which an application runs a compute program on the A733 GPU. The application creates one context with one program from `apps/gpu-program/compile.py` and up to four leases of its own manifest regions, submits jobs, and waits for each job's completion record. The application interface is [`include/gpu_queue.h`](../../include/gpu_queue.h). The service worker uses [`include/pvr_compute_queue.h`](../../include/pvr_compute_queue.h) (`drivers/gpu/pvr_compute_queue.c`), and the A733 constructor is [`platform/a733/gpu_queue.c`](../../platform/a733/gpu_queue.c). `SUNSTONE_A733_OS_GPU` selects the service. The external mimus application and [`apps/queue-add`](../../apps/queue-add/README.md) use the same application kit.
+The GPU compute queue is the OS service through which an application runs a compute program on the A733 GPU. The application creates one context with one program from `apps/gpu-program/compile.py` and up to four leases of memory it holds, submits jobs, and waits for each job's completion record. The application interface is [`include/gpu_queue.h`](../../include/gpu_queue.h). The service worker uses [`include/pvr_compute_queue.h`](../../include/pvr_compute_queue.h) (`drivers/gpu/pvr_compute_queue.c`), and the A733 constructor is [`platform/a733/gpu_queue.c`](../../platform/a733/gpu_queue.c). `SUNSTONE_A733_OS_GPU` selects the service. The external mimus application and [`apps/queue-add`](../../apps/queue-add/README.md) use the same application kit.
 
 Finding 6 of [the layering audit](../layering-audit.md) classes a per-application GPU session as a defect that blocks a second application. An image classifier with a GPU preprocessing kernel must use the queue by adding files under its own `apps/<name>/` directory only. The qualification service (`drivers/gpu/pvr_compute_service.c`), with its 4,096-byte input and 3,968-byte output limits (`include/pvr_compute_package.h:7-8`), is separate.
 
@@ -70,7 +70,7 @@ The interface is plain C without FreeRTOS types, so host checks and applications
 
 The worker, with the device COLD:
 
-1. checks the program descriptor and every lease request against the application's region table;
+1. checks the program descriptor and every lease request against the application's memory;
 2. copies the program into the context's program pages;
 3. plans the mappings, acquires the planned GPU table pages and builds the context's GPU address space once;
 4. cleans and invalidates each GPU-written lease once;
@@ -89,17 +89,17 @@ The worker reaches the kick in one step with no tick wait.
 
 ### A job binds leases in place
 
-A binding names a lease, the byte offset in it that the program receives as a GPU address, and a byte range for cache maintenance (`struct gpu_queue_binding`). The queue copies no buffer data. Maintenance follows the access bits of the lease's region and touches only the declared range, rounded out to 64-byte lines:
+A binding names a lease, the byte offset in it that the program receives as a GPU address, and a byte range for cache maintenance (`struct gpu_queue_binding`). The queue copies no buffer data. Maintenance follows the access bits of the lease's memory and touches only the declared range, rounded out to 64-byte lines:
 
-| Region access | At creation | Before the kick | After the timeline update |
+| Memory access | At creation | Before the kick | After the timeline update |
 | --- | --- | --- | --- |
 | CPU read and write, GPU read | None | Clean the range to the point of coherency | None |
 | CPU read, GPU write | Clean and invalidate the whole lease | None | Clean and invalidate the range (`DC CIVAC`) |
 | CPU read, GPU read | None | None | None |
 
 - **CPU read and write, GPU read** (mimus's arena): the CPU writes through a write-back mapping, so each job's range is cleaned before the kick.
-- **CPU read, GPU write** (mimus's output region): the CPU mapping is read-only at EL1 and EL0, because AArch64 has no access encoding that is writable at EL1 and read-only at EL0 (`platform/a733-smp-cached/memory.c:109-117`). Reads leave clean lines. The clean and invalidate at creation removes lines from boot-time accesses and the one after each job removes lines the CPU read before the GPU wrote. `DC IVAC` would fault on the read-only mapping (`docs/designs/gpu-recognition.md:235`), so both use `DC CIVAC`, which needs read permission only.
-- **CPU read, GPU read** (INPUT regions, such as mimus's model files): the EL3 publication step cleans them before the OS runs, from the generated region table of the [application interface](app-abi.md), and nothing writes them afterwards.
+- **CPU read, GPU write** (mimus's output): the CPU mapping is read-only at EL1 and EL0, because AArch64 has no access encoding that is writable at EL1 and read-only at EL0 (`platform/a733-smp-cached/memory.c:109-117`). Reads leave clean lines. The clean and invalidate at creation removes lines from boot-time accesses and the one after each job removes lines the CPU read before the GPU wrote. `DC IVAC` would fault on the read-only mapping (`docs/designs/gpu-recognition.md:235`), so both use `DC CIVAC`, which needs read permission only.
+- **CPU read, GPU read** (session inputs, such as mimus's model files): the EL3 publication step cleans them before the OS runs, from the session's run description (the [application interface](app-abi.md)), and nothing writes them afterwards.
 
 Creation refuses a region with both CPU write and GPU write, because a CPU store between the clean and the invalidate would be written back over GPU output. It also refuses a region without CPU read, because `DC CIVAC` needs it. A range of zero bytes skips maintenance. The range limits maintenance only: the GPU MMU confines a program to the leases of its context, and a program can read any byte of any lease and write any byte of a GPU-writable one.
 
@@ -216,24 +216,9 @@ The primary application requests reversible device transitions through `gpu_queu
 
 ## Memory and MMU
 
-### Leases adopt manifest regions
+### Leases adopt memory by address
 
-The region table belongs to the [application interface](app-abi.md): each image has a table with the address, size, kind and access of every region in the application's manifest (`struct ss_region`, `include/sunstone_app.h`). Virtual address equals physical address, and unpinned regions are placed on 2 MiB boundaries. The platform's CPU tables, the EL3 publication of INPUT regions and the read-only CPU mapping of GPU-written regions come from that design. The queue adds no region table and no CPU mapping rule.
-
-A lease request names a region index and a byte count. The count is a multiple of 2 MiB, at most the region's size rounded up to 2 MiB; zero takes the whole rounded region. The rounded tail lies inside the region's 2 MiB placement, so it belongs to the same application, and the manifest and runtime independently refuse lease tails that intersect another region, including an unleased one. mimus's four leases:
-
-| Lease | Region | Address | Region bytes | Lease bytes | Access |
-| --- | --- | --- | --- | --- | --- |
-| 0, output | `gpu_output` | `0x46c00000` | 4 MiB | 2 MiB | read, gpu-write |
-| 1, base model | `base_model` | `0x44000000` | 7,501,968 | 8 MiB | read, gpu-read |
-| 2, overlay model | `overlay_model` | `0x44800000` | 6,560,592 | 8 MiB | read, gpu-read |
-| 3, arena | `arena` | `0x46000000` | 12 MiB | 12 MiB | read, write, gpu-read |
-
-The region values come from `apps/mimus-board/manifest.json`. The device-memory pools back no lease, so no application buffer is cleared through a write-back alias. Program copies are confined to the immutable `sunstone_gpu_program` section admitted from application objects.
-
-### GPU virtual address equals physical address
-
-Every lease maps at its physical address. Physical addresses lie below 2^36, and the firmware PDS, USC and general heaps start at `0xda00000000`, `0xe000000000` and `0x8000000000`, so data addresses never collide with internal mappings. A program's pointers equal the application's CPU pointers, and no GPU address allocator is needed.
+A lease request names an address and a byte count. The address is the one that `ss_memory_acquire` returned for memory taken with a GPU access bit, or the address of a session input that starts on a 2 MiB block with no other input or output in its blocks ([application interface](app-abi.md)). Virtual address equals physical address. The count is a multiple of 2 MiB, at most the memory's size; zero takes all of it. The queue refuses a lease that intersects another extent. The platform's CPU tables, the EL3 publication of inputs and the read-only CPU mapping of GPU-written memory come from that design. The queue adds no region table and no CPU mapping rule. The device-memory pools back no lease, so no application buffer is cleared through a write-back alias. Program copies are confined to the immutable `sunstone_gpu_program` section admitted from application objects.
 
 Every lease maps with 256 KiB GPU pages. BRN 71317 makes the hardware encodings for 1 MiB and 2 MiB pages unsafe on this GPU, and the shared A733 planner refuses larger pages. One 2 MiB GPU region uses one page size (`include/pvr_gpu_vm.h:12-17`). Lease alignment remains 2 MiB.
 
@@ -301,10 +286,6 @@ The mimus kernel uses the GRID ABI. Its argument record is 32 bytes, which excee
 - **The PDS copies the record from memory into unified registers 0-7 with `DOUTD`.** The dispatch program keeps the GRID program's 15 instruction words and 112 data bytes, and the job page is unchanged, so no job pays an extra cost. The program's unified register allocation grows from 8 to 12. Each task makes one 32-byte copy instead of 64 requests, and each lane has two fewer memory waits. The instruction's destination field selects the unified store or the common store (`src/imagination/csbgen/rogue/pds.xml`, `DOUTD_DEST`). Every `DOUTD` control word in pinned Mesa selects the common store. These are the words built by `pvr_pds_encode_dma_burst`, the compute program's work-group count copy in `src/imagination/vulkan/pds/pvr_pds.c`, and the command-buffer, blit and SPM programs. Mesa fills unified registers from memory only with `DDMAD`, for vertex attributes (`src/imagination/vulkan/pds/pvr_pipeline_pds.c`). A unified-store `DOUTD` for a compute task therefore needs a board run before any program depends on it.
 
 A change to the mimus kernel goes on the sunstoneos branch of the mimus port.
-
-### The application registers startup initialization
-
-An application may place `ss_region_initializer` records in the immutable `sunstone_region_initializers` section. A record names a manifest region and a prefix length. EL3 validates every record before the first store, clears each prefix with aligned 64-bit stores and publishes it before CPU read-only mappings take effect. Prefixes must fit CPU-readable, GPU-written WORK regions that the CPU cannot write. An absent registration clears nothing. Mimus registers its GPU output region and 64 KiB tag prefix in `apps/mimus/gpu_linear.c`; the image check verifies that registration data comes from application objects and remains immutable.
 
 ## Performance and failure classes
 

@@ -4,8 +4,15 @@
  * width in the upper and the height in the lower 32 bits of the last word. The OS selects the format (VGA YUYV when the
  * camera offers it, docs/designs/usb-host-classes.md). The normal return then drains and halts the controller and stops
  * the Type-C source (the registered return path, docs/status/usb.md). */
-#include "usb_webcam-app.h"
+#include "sunstone_app.h"
 
+void usb_webcam_main(const struct ss_grant *grant);
+void usb_webcam_init(void);
+
+void usb_webcam_init(void)
+{
+    ss_main_task(2, 4096, SS_CORE(2));
+}
 void usb_webcam_main(const struct ss_grant *grant)
 {
     if (grant->devices != SS_DEVICE_USB_CAMERA || grant->region_count) ss_fail(1);

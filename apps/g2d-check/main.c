@@ -4,10 +4,15 @@
  * unconverted into a rectangle that overlaps the first; closes the engine; and returns the open, run and close records
  * with the CRC-32 of both surfaces before and after. The geometry, both rectangles and both surfaces' contents all
  * come from one seed, from which apps/g2d-check/host.py computes the expected CRC-32 values and decodes the result. */
-#include "g2d_check-app.h"
+#include "sunstone_app.h"
 #include "sunstone_g2d.h"
 #include "sunstone_large.h"
 #include <string.h>
+
+void g2d_check_main(const struct ss_grant *grant);
+void g2d_check_init(void);
+#define G2D_CHECK_LARGE_SURFACE 0u
+#define G2D_CHECK_LARGE_SOURCE 1u
 
 #define G2D_CHECK_MAGIC UINT32_C(0x4b433247) /* "G2CK" */
 #define G2D_CHECK_SEED UINT32_C(0xbb67ae85)
@@ -34,7 +39,7 @@ struct g2d_check_result {
     struct g2d_check_plan plan;
     struct g2d_check_op op[G2D_CHECK_OPS];
 };
-_Static_assert(sizeof(struct g2d_check_result) <= 2048, "the result fits the manifest's output_limit");
+_Static_assert(sizeof(struct g2d_check_result) <= 2048, "the result fits the --result-bytes of its session");
 
 static uint32_t next(uint32_t *x)
 {
@@ -111,6 +116,10 @@ static uint8_t *region(unsigned index, size_t bytes)
     return base && capacity >= bytes ? base : NULL;
 }
 
+void g2d_check_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
+}
 void g2d_check_main(const struct ss_grant *grant)
 {
     (void)grant;

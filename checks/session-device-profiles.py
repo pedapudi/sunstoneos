@@ -38,7 +38,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     session = load('session_device_profiles', ROOT / 'tools/session.py')
-    names = load('session_devices', ROOT / 'tools/sunstone-manifest.py').DEVICES
+    names = load('session_devices', ROOT / 'tools/sunstone_abi.py').DEVICES
     passed = []
 
     def refusal(label, function, *words):
@@ -51,7 +51,7 @@ def main():
         raise AssertionError('accepted ' + label)
 
     out = args.output / 'radio'
-    record = session.build(args.radio_elf, out, clock_grant=True, device_profile='radio-scan')
+    record = session.build(args.radio_elf, out, clock_grant=True, device_profile='radio-scan', devices=('radio',))
     raw = (out / 'template/session.bin').read_bytes()
     report = session.inspect(raw, args.radio_elf)
     assert not report['problems'] and report['devices'] == names['radio']
@@ -84,7 +84,7 @@ def main():
     assert [(item['address'], (out / item['file']).read_bytes()) for item in uploads] == [(address, data) for address, _, data in expected_uploads]
     passed.append('profile and four firmware uploads match existing runner producer and session digest')
 
-    refusal('required radio has no implicit scan grant', lambda: session.describe(args.radio_elf), 'radio')
+    refusal('a named radio has no implicit scan grant', lambda: session.describe(args.radio_elf, devices=('radio',)), 'radio')
     data = session.facts()
     mutations = [('missing profile facts', lambda d: d['device_profiles'].pop('radio-scan'), 'no reviewed facts'),
                  ('wrong board profile', lambda d: d['device_profiles']['radio-scan'].update(board_profile='npu'), 'board profile control'),
@@ -98,26 +98,21 @@ def main():
         path = args.output / ('facts-%d.json' % number)
         path.write_text(json.dumps(variant))
         refusal(label, lambda path=path: session.build(args.radio_elf, args.output / 'refused', fact_file=path,
-                                                      clock_grant=True, device_profile='radio-scan'), word)
+                                                      clock_grant=True, device_profile='radio-scan', devices=('radio',)), word)
 
-    declared = lambda required=0, optional=0: {'devices_required': required, 'devices_optional': optional}
     for profile_name, (device, symbols) in session.DEVICE_PROFILES.items():
         linked = dict.fromkeys(symbols, (0, 0))
         bit = names[device]
-        assert session.devices_for(declared(bit), linked, names, profile_name) == (bit, {})
-        assert session.devices_for(declared(0, bit), linked, names, profile_name) == (bit, {})
-        assert session.devices_for(declared(0, bit), linked, names)[0] == 0
+        assert session.devices_for((device,), linked, names, profile_name) == bit
+        refusal(profile_name + ' device without its profile', lambda: session.devices_for((device,), linked, names), 'devices', device)
         for symbol in symbols:
             absent = {key: value for key, value in linked.items() if key != symbol}
             refusal(profile_name + ' missing ' + symbol,
-                    lambda absent=absent: session.devices_for(declared(bit), absent, names, profile_name), 'service', symbol)
-            granted, left_out = session.devices_for(declared(0, bit), absent, names, profile_name)
-            assert granted == 0 and device in left_out
-        refusal(profile_name + ' undeclared device', lambda: session.devices_for(declared(), linked, names, profile_name), 'declared')
-        unsupported = names['usb-storage'] | names['audio-i2s'] | names['audio-headset']
-        granted, left_out = session.devices_for(declared(bit, unsupported), linked, names, profile_name)
-        assert granted == bit and set(left_out) == {'usb-storage', 'audio-i2s', 'audio-headset'}
-        passed.append(profile_name + ' required and optional service selection')
+                    lambda absent=absent: session.devices_for((device,), absent, names, profile_name), 'service', symbol)
+        refusal(profile_name + ' without its device', lambda: session.devices_for((), linked, names, profile_name), '--device', device)
+        refusal(profile_name + ' with a class it cannot serve',
+                lambda: session.devices_for((device, 'usb-storage'), linked, names, profile_name), 'usb-storage', 'pins no facts')
+        passed.append(profile_name + ' service selection')
     # The USB host profiles select the usb-host board profile, the control profile plus the host facts that
     # tools/session-facts.json cites; a profile whose base is missing or itself has a base is refused.
     for profile_name in ('usb-host', 'usb-camera'):
@@ -135,7 +130,7 @@ def main():
     del data['device_profiles']['usb-host']
     refusal('USB profile without reviewed facts',
             lambda: session.device_profile_facts({'device_profile': 'usb-host'}, data), 'no reviewed facts', 'usb-host')
-    refusal('unsupported device profile', lambda: session.devices_for(declared(), {}, names, 'association'), 'unsupported')
+    refusal('unsupported device profile', lambda: session.devices_for((), {}, names, 'association'), 'unsupported')
     (args.output / 'result.json').write_text(json.dumps({'passed': True, 'physical_access': False, 'cases': passed,
                                                        'image_sha256': record['image_sha256']}, indent=2) + '\n')
     print('PASS %d session device-profile cases; native EL3 admission accepted' % len(passed))

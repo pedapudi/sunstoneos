@@ -23,9 +23,8 @@ address before the four-byte element count in the job's argument block. The
 program uses the inline argument ABI (`GPU_QUEUE_ABI_GRID_INLINE`): the PDS writes
 that 12-byte block into unified registers once per task, so no lane loads it.
 
-`main.c` includes `program.h`, so the image needs only `main.c` and the manifest's
-generated sources. The application kit must generate `queue_add-app.h` from
-`manifest.json`. Select the OS GPU service when building the image.
+`main.c` includes `program.h`, so the image needs only `main.c`. Select the OS GPU service when building the
+image.
 
 The OpenCL source is `vector_add.cl`. `program.h` contains its compiled PowerVR
 Unified Shading Cluster instructions and a `gpu_queue_program` descriptor.
@@ -60,8 +59,8 @@ Submit-to-kick timing requires separate coordinator instrumentation.
 
 Build the returning eight-job image with `SUNSTONE_APPLICATION=queue-add`,
 `SUNSTONE_A733_OS_GPU=ON` and
-`CMAKE_C_FLAGS=-DQUEUE_ADD_JOBS=8`. The manifest selects the A55 application
-cluster.
+`CMAKE_C_FLAGS=-DQUEUE_ADD_JOBS=8`. The init hook places the main task on a
+Cortex-A55 core.
 The coordinator must supply the image's ordinary dependency paths and supervised
 session inputs. A board run also requires the generic application's launcher and
 result-capture integration, then the coordinator's `tools/dev-run.py` path.

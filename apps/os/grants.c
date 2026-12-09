@@ -35,18 +35,19 @@ size_t os_session_wire_bytes(unsigned granted)
     return A733_OS_SESSION_BYTES OS_RECORD_ROWS(RECORD_BYTES);
 #undef RECORD_BYTES
 }
-/* The cores of an application's workers. They fill the main task's cluster first, its pair before any other core. Cores 0
- * and 1 carry the shared interrupts, the PMIC task and the NPU interrupt, so they come last: a manifest takes them only by
- * asking for more workers than the other cores hold. An A55 manifest never reaches the A76 cores. A manifest that asks for
- * more workers than its order holds is refused, not placed on cores it did not name. The mask is ORed into *mask. */
-int os_worker_cores(unsigned main_core,unsigned workers,uint32_t *mask)
+/* The cores that an application whose main task runs on main_core may use for its other tasks (ss_grant()->worker_cores):
+ * the other Cortex-A55 cores, and from an A76 main task every other core. The application's task creations choose their
+ * affinity; the mask says where they may go. */
+uint32_t os_worker_cores(unsigned main_core)
+{return main_core<8?((main_core>=6?0xffu:SS_CORES_A55)&~(1u<<main_core)):0;}
+/* The worker core a single extra task takes first (the GPU peer): the main task's cluster, its pair before any other core.
+ * Cores 0 and 1 carry the shared interrupts, the PMIC task and the NPU interrupt, so they come last. 8 when there is none. */
+unsigned os_first_worker(unsigned main_core)
 {
-    static const uint8_t order_a76[]={7,2,3,4,5,0,1},order_a55[]={3,4,5,0,1},order_queue[]={2,3,4,5,0};
-    const uint8_t *order=main_core==6?order_a76:main_core==1?order_queue:order_a55;
-    const unsigned count=main_core==6?sizeof(order_a76):main_core==1?sizeof(order_queue):sizeof(order_a55);
-    if(workers>count)return 0;
-    for(unsigned i=0;i<workers;++i)*mask|=1u<<order[i];
-    return 1;
+    static const uint8_t preference[]={6,7,2,3,4,5,0,1};
+    const uint32_t mask=os_worker_cores(main_core);
+    for(unsigned i=0;i<sizeof(preference);++i)if(mask>>preference[i]&1u)return preference[i];
+    return 8;
 }
 /* Whether a task of the application can be the NPU queue's producer: the main task runs on the queue's core, or that core is
  * one of the granted worker cores, where the application creates the task. */

@@ -225,7 +225,7 @@ interleaving.
 
 ### Method
 
-The larger-job build of accel-overlap (`SUNSTONE_ACCEL_OVERLAP_LARGE`, with `apps/accel-overlap/manifest-large.json`)
+The larger-job build of accel-overlap (`SUNSTONE_ACCEL_OVERLAP_LARGE`)
 runs nine one-second phases:
 
 - **GPU job.** An add of two 262,144-element arrays: 2 MiB read and 1 MiB written per job, four jobs in flight in four
@@ -1044,7 +1044,7 @@ CPUs 4-7 stream, the cause, wake-segment and scheduler traces) with `SUNSTONE_LA
   reads, from the linked image, the affinity that `os_npu_start` passes and the route that `os_npu_irq_bind` requires,
   and refuses a mutant relinked without that definition.
 - **Graph.** Stage 1b's relu: 16 rows of 176 int16 values (`tools/npu-fixtures.json`), 5,632 bytes in and out per job, eight jobs in flight. The input
-  regions are those of the stage 1b run, byte for byte; `apps/latency/manifest-npu.json` pins their addresses and
+  regions are those of the stage 1b run, byte for byte; the latency application's session pins their addresses and
   SHA-256 digests, and `checks/latency-npu.py` repacks them from the `npu-graphs` fixture and compares.
 - **Producer.** `apps/latency/npu.c` runs at EL0 on CPU0 at priority 2, below the wake tasks. It opens the queue and
   registers the graph before the idle phase, and closes it after the busy phase, so neither cost falls in a measured window.

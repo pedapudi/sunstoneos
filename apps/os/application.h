@@ -4,13 +4,12 @@
 #include "sunstone_session.h"
 #include "FreeRTOS.h"
 #include "task.h"
-/* Immutable image binding. Only the generated image unit names an app. */
+/* Immutable image binding (apps/os/image-tables.c): the registered name and the entry points; all null in an image without
+ * an application. */
 struct ss_application {
-    const struct ss_manifest *manifest;
+    const char *name;
     void (*init)(void);
     void (*main)(const struct ss_grant *);
-    StackType_t *stack;
-    StaticTask_t *task;
 };
 extern const struct ss_application ss_application;
 /* The fixed result record in image RAM: a struct ss_result and room for the 48-byte failure record, so that a failure
@@ -36,7 +35,7 @@ int os_large_gpu_lease(uint64_t address, uint64_t *bytes, unsigned *access);
 /* The memory service's task: created by the large start entry, at EL1. */
 int os_memory_start(void);
 int os_memory_task_privileged(void (*entry)(void *));
-/* Generated: the table behind ss_grant()->regions, the session's inputs and outputs and the manifest's other regions. */
+/* The table behind ss_grant()->regions: the session's inputs and outputs (apps/os/image-tables.c). */
 extern struct ss_span ss_grant_spans[];
 struct a733_pin_handoff;
 struct os_application {
@@ -54,6 +53,8 @@ int os_application_prepare(void);
 struct pvr_compute_queue;
 int os_application_gpu_share_bind(struct pvr_compute_queue *);
 int os_application_deadline(void);
+/* 1 when a task was placed on a Cortex-A76 core before the scheduler started (ss_main_task and the init hook's creations). */
+int os_application_on_a76(void);
 unsigned os_application_activity_generation(void);
 int os_application_finished(void);
 int os_application_succeeded(void);

@@ -15,8 +15,8 @@ int os_watchdog_reload(void *owner){assert(owner==&ticks);++reloads;return 1;}
 int os_application_finished(void){return finished;}
 int os_application_succeeded(void){return succeeded;}
 int os_npu_complete(void){return 0;}
-static const struct ss_manifest manifest={0};
-const struct ss_application ss_application={.manifest=&manifest};
+static void model_main(const struct ss_grant *grant){(void)grant;}
+const struct ss_application ss_application={.name="model",.main=model_main};
 const struct os_session *os_session_admitted(void)
 {
 #define EVERY(name,bit,with) |OS_GRANT_##name

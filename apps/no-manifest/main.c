@@ -1,10 +1,13 @@
-/* no-manifest: an application registered without a manifest, which takes the defaults of tools/sunstone-manifest.py
- * (docs/designs/application-manifest-removal.md, stage 1). Its main task checks the default grant: no device, no
- * region, any Cortex-A55 core and no worker cores. Once the clock owner is ready and the thermal service has a complete,
- * fresh sensor set (ss_throttled() is 0), it waits for ten absolute deadlines 100 ms apart inside a recorded activity
- * (ss_activity_begin and ss_activity_end), whose thermal window the runner copies after the return, and returns how late
- * each wake came, in a result of 48 bytes, the default output limit. It uses no device. */
-#include "no_manifest-app.h"
+/* no-manifest: the application that tests the default placement. It has no init hook, so its main task has priority 2, a
+ * 4096-byte stack and any Cortex-A55 core, and its grant (docs/application-guide.md) is the one a session gives an
+ * application that asks for nothing: no device, no input, no NPU, no worker cores. Its main task checks that grant. Once the
+ * clock owner is ready and the thermal service has a complete, fresh sensor set (ss_throttled() is 0), it waits for ten
+ * absolute deadlines 100 ms apart inside a recorded activity (ss_activity_begin and ss_activity_end), whose thermal window the
+ * runner copies after the return, and returns how late each wake came, in a result of 48 bytes, the default result size of a
+ * session. It uses no device. */
+#include "sunstone_app.h"
+
+void no_manifest_main(const struct ss_grant *grant);
 
 struct no_manifest_result {
     uint64_t magic;          /* "NOMANIF1", little-endian */
@@ -16,7 +19,7 @@ struct no_manifest_result {
     uint64_t elapsed_us;     /* from the first wait to the last return */
     uint64_t margin_us;      /* finish_by_us minus the time of ss_finish */
 };
-_Static_assert(sizeof(struct no_manifest_result) == 48, "the result fits the default output limit");
+_Static_assert(sizeof(struct no_manifest_result) == 48, "the result fits the default result size");
 
 #define NO_MANIFEST_DEADLINES 10u
 #define NO_MANIFEST_PERIOD_US 100000u

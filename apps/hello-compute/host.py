@@ -11,7 +11,7 @@ import struct
 import zlib
 
 RESULT = struct.Struct('<IIQ')
-INPUT_BYTES = 1048576   # the manifest's input region
+INPUT_BYTES = 1048576   # the size of the input the board control runs on
 
 
 def inputs():

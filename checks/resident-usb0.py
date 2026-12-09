@@ -88,12 +88,12 @@ def main():
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     names = {'board_application', 'a733_board_session', 'os_session', 'board_provider',
-             'a733_native_usb', 'a733_cached_runtime', 'ss_grant', 'ss_manifest', 'ss_application'}
+             'a733_native_usb', 'a733_cached_runtime', 'ss_grant', 'ss_application'}
     layout, rows = Image(args.elf, names), []
     image = linked.prior.fault.Image(args.elf)
     # Use the real producer for framing, facts, input records and CPU grant.
-    # A resident image routes the USB0 interrupt whatever its manifest declares (tools/sunstone-manifest.py), so admission
-    # grants the USB device without a declaration (apps/os/session.c); the grant bit is the only mutation.
+    # A resident image routes the USB0 interrupt (apps/os/image-tables.c), so admission grants the USB device without any
+    # application setting (apps/os/session.c); the grant bit is the only mutation.
     produced = args.out / ('produced-session-' + hashlib.sha256(args.elf.read_bytes()).hexdigest()[:16])
     if not produced.exists():
         data = args.out / 'input.bin'

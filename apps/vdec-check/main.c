@@ -5,7 +5,7 @@
  * (also after a failed open or decode); and returns the record, the decode's answer and the 2,304 decoded bytes.
  * Before the open it waits for the CPU clock owner to finish the session grant's requests (CPU-L, CPU-B and the DSU at
  * their top points) and records the operating points it reports. apps/vdec-check/host.py decodes the result. */
-#include "vdec_check-app.h"
+#include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "sunstone_large.h"
@@ -14,8 +14,13 @@
 #include "record.h"
 #include <string.h>
 
+void vdec_check_main(const struct ss_grant *grant);
+void vdec_check_init(void);
+#define VDEC_CHECK_LARGE_JPEG 0u
+#define VDEC_CHECK_LARGE_PIXELS 1u
+
 /* The bound on the clock owner's requests: its three transitions take well under a second (docs/os-image-history.md,
- * the recognizer's one-second bound), inside the manifest's 5 s run deadline. */
+ * the recognizer's one-second bound), inside its 5 s run deadline (--run-us). */
 #define VD_CHECK_CLOCK_TICKS UINT64_C(48000000) /* 2 s at 24 MHz */
 
 #define VD_CHECK_MAGIC UINT32_C(0x4b434456) /* "VDCK" */
@@ -37,7 +42,7 @@ struct video_decode_check_result {
     struct vdec_check_record info;
     uint8_t pixels[VD_CHECK_PIXELS];
 };
-_Static_assert(sizeof(struct video_decode_check_result) <= 12288, "the result fits the manifest's output_limit");
+_Static_assert(sizeof(struct video_decode_check_result) <= 12288, "the result fits the --result-bytes of its session");
 
 static struct ss_video_decode_jpeg job;
 static int decode(void) { return ss_video_decode_jpeg(&job); }
@@ -77,6 +82,10 @@ static uint8_t *region(unsigned index, size_t bytes)
     return base && capacity >= bytes ? base : NULL;
 }
 
+void vdec_check_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
+}
 void vdec_check_main(const struct ss_grant *grant)
 {
     (void)grant;

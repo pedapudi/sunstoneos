@@ -1,7 +1,7 @@
 #ifndef SUNSTONE_DEADLINE_SLOT_H
 #define SUNSTONE_DEADLINE_SLOT_H
 /* One deadline owner's slot (runtime/deadline.c). Only the deadline runtime reads or writes the fields. The type is in a
- * header so that the OS image's tables can allocate the slots (tools/sunstone-manifest.py, SUNSTONE_DEADLINE_IMAGE_SLOTS). */
+ * header so that the OS image's tables can allocate the slots (apps/os/image-tables.c, SUNSTONE_DEADLINE_IMAGE_SLOTS). */
 #include <stdatomic.h>
 #include <stdint.h>
 #include "sunstone_cache_line.h"

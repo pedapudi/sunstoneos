@@ -26,8 +26,8 @@
 #endif
 
 #define LATENCY_CORES 8U
-/* The manifest's output_limit (apps/latency/cmake/application.cmake): traced
- * and control profiles declare 131072 bytes and the cause profile 147456.
+/* The result size a session must grant (--result-bytes of tools/session.py): the traced
+ * and control profiles 131072 bytes and the cause profile 147456.
  * Each cause section adds its own allowance: service cycles 32768, band
  * probes 4096, wake segments 65536 and the NPU load 4096. */
 #ifdef SUNSTONE_LATENCY_CAUSE

@@ -40,7 +40,7 @@ It then requires:
    the scheduler starts, or a secondary core's power-on entry at EL3. An entry names the unit that defines the
    function, so a static name that several units define (observe, worker) excludes only that unit's function;
 4. the application's init hook and main have their addresses taken only in the image's application table
-   (sunstone-tables.c, which tools/sunstone-manifest.py writes).
+   (apps/os/image-tables.c).
 
 The walk includes the panic path (configASSERT calls platform_panic) and the fault entries, so printf, memchr and the
 other FP users of newlib are proven unreachable from them as well. Four mutations must each fail: an FP instruction
@@ -87,7 +87,7 @@ CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns
                 'apps/board/FreeRTOSConfig.h', 'apps/camera/FreeRTOSConfig.h', 'apps/hdmi/FreeRTOSConfig.h',
                 'CMakeLists.txt', 'cmake', 'tools/gate_images.py', 'tools/integration-gate.py', 'checks/fp-context.S',
                 # the application table whose init hook and main the walk excludes
-                'apps/os/application.h', 'tools/sunstone-manifest.py')
+                'apps/os/application.h', 'apps/os/image-tables.c')
 VECTORS = 'a733_cached_el1_vectors'
 # Functions that reach FP code and whose addresses only task code, boot code or the secondary cores' EL3 entry uses
 # (the application's init hook and main are excluded through ss_application, rule 4, not here):
@@ -124,10 +124,10 @@ TASK_ONLY = {
         'qualification, which its main creates on each worker core'),
 }
 FP_REGISTER = re.compile(r'^[qdshbv]\d+$')
-# The application table (apps/os/application.h): manifest, init, main, stack, task; the walk reads init and main.
+# The application table (apps/os/application.h): name, init, main; the walk reads init and main.
 APPLICATION = 'ss_application'
 APPLICATION_ENTRIES = {8: 'init', 16: 'main'}
-APPLICATION_TABLE = 'sunstone-tables.c'
+APPLICATION_TABLE = 'image-tables.c'
 
 
 class Image:

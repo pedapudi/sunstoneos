@@ -516,9 +516,9 @@ so the route itself is the defect. The NPU image's boot check
 passed on the board, so the line rises during the session, not before the
 save.
 
-The route table now carries INTID 188 only for an application that declares
-the USB device, as it already did for G2D and the video decoder
-(`tools/sunstone-manifest.py`). The case `usb0-held` in
+The route table carries INTID 188 only in an image that routes the USB
+device (a resident image), as it does for the services the image links
+(`apps/os/image-tables.c`). The case `usb0-held` in
 `checks/cpu-return-spi-table.py` holds the line asserted after the save. The
 generated tables return, and the mutation that restores the route in every
 image refuses with reason 32's condition. The SD driver is unchanged, and the

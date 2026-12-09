@@ -87,21 +87,20 @@ def build_launcher(out, session_bytes, clang, lld, watchdog_mode=None):
 
 def prepare(image, prefix, services, inputs, output, *, devices, flags=0, npu_pool=(0, 0), run=None):
     """Freeze the session and inputs. run is the run description to keep (apps/os/host.py decode_run, as a template session
-    carries it): its input addresses, outputs, deadlines and result size, with these input bytes. Without it the run
-    description is derived from the image's manifest (apps/os/host.py run_description)."""
+    carries it): its input addresses, outputs, deadlines and result size, with these input bytes. Without it the inputs are
+    placed and the other terms take their defaults (apps/os/host.py run_description)."""
     image = Path(image).read_bytes()
-    info = host.image_manifest(image)
     prefix = bytes(prefix)
     values = [bytes(data) for data in inputs]
     if run is None:
-        run = host.run_description(info['manifest'], values)
+        run = host.run_description(values)
     else:
         require(len(run['inputs']) == len(values), 'Input count differs from the run description.')
         run = dict(run, inputs=[(entry[0], data) for entry, data in zip(run['inputs'], values)])
     facts, uploads = host.input_facts(run)
     # A placement request exists only when the caller passes one; the template's own words never carry over.
     services = host.set_npu_pool_request(services, *npu_pool)
-    session = host.session_bytes(prefix, services, run, devices, flags, info['manifest'])
+    session = host.session_bytes(prefix, services, run, devices, flags)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
     files = {'image.elf': image, 'session.bin': session}
@@ -132,8 +131,7 @@ def validate_bundle(output):
         data = (output / name).read_bytes()
         require(hashlib.sha256(data).hexdigest() == digest, 'Session input changed.')
         files[name] = data
-    info = host.image_manifest(files['image.elf'])
-    decoded = host.session_decode(files['session.bin'], info['manifest'] or {}, record['identity'])
+    decoded = host.session_decode(files['session.bin'], record['identity'])
     require((decoded['devices'], decoded['flags']) == (record['devices'], record['flags']), 'Device grant changed.')
     expected = []
     for index, (address, size, digest) in enumerate(decoded['run']['inputs']):

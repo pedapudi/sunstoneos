@@ -58,7 +58,7 @@ def main():
     check()
     cases.append('legacy-session-without-review-history-claim-or-helper-image')
     typed = host.session_bytes(raw[:592], {host.THERMAL: raw[592:808], host.CPU_GRANT: raw[808:]},
-                               host.run_description(None), 0, host.BIND_SID)
+                               host.run_description(), 0, host.BIND_SID)
     check(typed)
     cases.append('typed-session-without-review-history-claim-or-helper-image')
     for name, offset, fmt, value, reason in (

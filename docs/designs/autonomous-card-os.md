@@ -104,12 +104,12 @@ session hashes, manifest worker count, board identity and target, four SID words
 and SID authority. Its fixed evidence references identify the session's
 qualification and recovery, wiring, memory and four thermal records; the
 qualification and recovery hashes must agree, as native board admission requires.
-The manifest worker count excludes the application's owner task; seven workers
+The worker count excludes the application's owner task; seven workers
 and the owner form the eight-task recorded configuration.
 A CPU grant also requires the matching read-only CPU clock and supply record
 ([B1](cpu-a76-dvfs.md)), the SID bin's two vendor
-maxima and voltages, and a transition budget of 1 to 64 per boot. The manifest
-must declare clock grants. This profile requires both clusters, performance
+maxima and voltages, and a transition budget of 1 to 64 per boot. The session
+must carry clock grants. This profile requires both clusters, performance
 mode zero and all 28 reserved CPU bytes zero. The policy's SHA-256 stays in the
 host bundle. These identities do not establish physical facts or authorize a
 card write. The evidence class is `board-records` or
@@ -214,10 +214,9 @@ constant-size session stamping.
 4. Provide recovery for interruption of the monitor and boot0 writes.
 5. Resolve EL1 watchdog renewal requiring BOOT input low while cold resident
    admission permits it high. This discrepancy remains open for card boot.
-6. Update the external application's manifest to declare CPU clock grants for
-   the vendor-point cold profile. The pinned recorded manifest declares eight
-   execution tasks but no clock grant; its host bundle cannot qualify that
-   profile. The ordinary-file fixture explicitly records `cpu_authority: false`.
+6. Build the external application's session with CPU clock grants for
+   the vendor-point cold profile. The pinned recorded session carries no clock
+   grant; its host bundle cannot qualify that profile. The ordinary-file fixture explicitly records `cpu_authority: false`.
 7. Define the cold-boot capture path. A session without USB0 has no live export.
    Loader reports reside in DRAM, and the next OS entry clears the RTC session
    record. A rebooting card image therefore needs a capture mechanism before

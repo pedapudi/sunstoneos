@@ -450,11 +450,11 @@ SEEDS.append(dict(name='gic.cpuif.icc_igrpen0_el1.read_traps_to_el3', source='IC
 
 FROM_SOURCE = 'from-source'
 ROUTES = (  # INTID, core, stored (Secure) priority, route-table file and line, images
-    (71, 0, 0xd8, 'tools/sunstone-manifest.py:345', 'every OS image'),
-    (187, 0, 0xd8, 'tools/sunstone-manifest.py:346', 'images with SUNSTONE_BOARD_USB2_IRQ'),
-    (97, 1, 0xd8, 'tools/sunstone-manifest.py:347', 'NPU images (OS_NPU_CORE is 1, apps/os/npu.h:6)'),
-    (143, 0, 0xd8, 'tools/sunstone-manifest.py:348-349', 'audio and DMA images'),
-    (95, 0, 0xd8, 'tools/sunstone-manifest.py:350', 'GPU images (core 2 or the application core)'),
+    (71, 0, 0xd8, 'apps/os/image-tables.c:68', 'every OS image'),
+    (187, 0, 0xd8, 'apps/os/image-tables.c:73', 'images with SUNSTONE_BOARD_USB2_IRQ'),
+    (97, 1, 0xd8, 'apps/os/image-tables.c:77', 'every OS image but the probe (OS_NPU_CORE is 1, apps/os/npu.h:6)'),
+    (143, 0, 0xd8, 'apps/os/image-tables.c:98-100', 'images with the DMA service, and resident images (I2S)'),
+    (95, 0, 0xd8, 'apps/os/image-tables.c:105', 'GPU images (the service core)'),
     (149, 0, 0xd8, 'apps/isp0/irq.h:26', 'ISP0 image'), (153, 0, 0xd8, 'apps/isp0/irq.h:26', 'ISP0 image'),
     (161, 0, 0xd8, 'apps/isp0/irq.h:26', 'ISP0 image'),
 )
@@ -603,7 +603,7 @@ def annotate(document):
     own = {e['name'] for e in sources}
     document['facts'] = [e for e in document['facts'] if e['name'] not in own] + sources
     routed = {r[0]: r for r in ROUTES}
-    # The hw-facts image routes 71, 95, 97 and 143 itself (tools/sunstone-manifest.py SUNSTONE_A733_HW_FACTS).
+    # The hw-facts image routes 71, 95, 97 and 143 itself (apps/os/image-tables.c SUNSTONE_A733_HW_FACTS).
     image_routes = {71, 95, 97, 143}
     resolved = 'platform/a733/cpu_continue.c:115'  # the source_ref of a priority this function resolved on an earlier run
     for item in document['facts']:

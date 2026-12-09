@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Check that storage failure injection follows a complete, validated region load."""
 import argparse
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -15,25 +14,14 @@ parser.add_argument('--cc', default='/usr/bin/clang-21')
 args = parser.parse_args()
 args.build.mkdir(parents=True, exist_ok=True)
 app = ROOT / 'apps/large-region-test'
-normal = json.loads((app / 'manifest-return.json').read_text())
-manifest = json.loads((app / 'manifest-failure-read.json').read_text())
-expected = json.loads(json.dumps(normal))
-expected['deadlines']['run_us'] = 40_000_000
-assert manifest == expected, 'The diagnostic changes only the declared run time.'
-spec = importlib.util.spec_from_file_location('region_test_file', ROOT / 'tools/region_test_file.py')
-stream = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(stream)
-region = manifest['large_regions'][0]
-assert region['source_bytes'] == stream.SIZE == 536_870_912
-assert region['sha256'] == stream.EXPECTED_SHA256
-assert region['file'] == '/sunstone-test/sunstone-region-test.bin'
 generated = args.build / 'generated'
-subprocess.run([sys.executable, '-B', str(ROOT / 'tools/sunstone-manifest.py'), 'emit',
-                '--manifest', str(app / 'manifest-failure-read.json'), '--output', str(generated)], check=True)
+generated.mkdir(parents=True, exist_ok=True)
 (generated / 'FreeRTOS.h').write_text('#include <stdint.h>\ntypedef uint64_t TickType_t;\n')
 (generated / 'task.h').write_text('void vTaskDelay(TickType_t ticks);\n')
 fixture = r'''
-#include "large_region-app.h"
+#include "sunstone_app.h"
+void large_region_main(const struct ss_grant *grant);
+#define LARGE_REGION_LARGE_WEIGHTS 0u
 #include <assert.h>
 #include <setjmp.h>
 #include <stdlib.h>
@@ -66,6 +54,9 @@ void *ss_large_base(unsigned index, size_t *bytes)
  *bytes = mode == 10 ? 536870912 : 1073741824;
  return mode == 9 ? 0 : &loaded;
 }
+int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity)
+{ (void)priority; (void)stack_bytes; (void)affinity; return 0; }
+int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 _Noreturn void ss_fail(uint32_t detail) { terminal = detail; longjmp(end, 1); }
 _Noreturn void ss_fail_value(uint32_t detail, uint32_t v)
 { terminal = detail; value = v; longjmp(end, 1); }
@@ -89,7 +80,7 @@ subprocess.run([args.cc, *flags, '-fsanitize=address,undefined', '-fno-sanitize-
                 str(args.build / 'fixture.c'), str(app / 'failure.c'), '-o', str(binary)], check=True)
 for case in range(12):
     subprocess.run([str(binary), str(case)], check=True, env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})
-result = {'cases': 12, 'manifest_matches_recorded_stream': True, 'physical_access': False,
+result = {'cases': 12, 'physical_access': False,
           'scope': 'Application control flow with modeled loader status; physical card data and retirement remain untested.'}
 (args.build / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
 print(json.dumps(result))

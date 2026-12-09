@@ -23,22 +23,12 @@ execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/../ve
   ${npu_graph_runtime_option}
   COMMAND_ERROR_IS_FATAL ANY)
 # The backpressure study: the application opens the EL0 ring on the routed core (a Cortex-A55) and declares the 31 slots
-# and the 64 in-flight jobs that select the ring (apps/os/npu-session.h).
+# and the 64 in-flight jobs that select the ring (apps/os/npu-session.h). The study's main task runs on a Cortex-A55 core, the
+# one-run-each loop's on a Cortex-A76 core (npu_graphs_init). Both sessions grant a 1728-byte result (--result-bytes) and a 20 s
+# run deadline for the study, 8 s for the loop (--run-us).
 set(SUNSTONE_NPU_GRAPHS_QUEUE OFF CACHE BOOL "Run the EL0 queue backpressure study instead of the one-run-each loop")
-# A build of graphs that need other resources than the default declaration names a manifest of its own.
-set(SUNSTONE_NPU_GRAPHS_MANIFEST "" CACHE FILEPATH "Manifest for the graphs application (empty: apps/npu-graphs/manifest.json)")
-set(npu_graph_manifest "${CMAKE_CURRENT_LIST_DIR}/../manifest.json")
-if(NOT SUNSTONE_NPU_GRAPHS_MANIFEST STREQUAL "")
-  set(npu_graph_manifest "${SUNSTONE_NPU_GRAPHS_MANIFEST}")
-endif()
-if(SUNSTONE_NPU_GRAPHS_QUEUE)
-  if(SUNSTONE_NPU_GRAPHS_MANIFEST STREQUAL "")
-    set(npu_graph_manifest "${CMAKE_CURRENT_LIST_DIR}/../manifest-queue.json")
-  endif()
-endif()
 add_sunstone_application(npu-graphs
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../main.c" "${npu_graph_vectors}"
-  MANIFEST "${npu_graph_manifest}"
   INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/.."
   INPUTS "${CMAKE_CURRENT_LIST_DIR}/../vectors.py" "${CMAKE_CURRENT_LIST_DIR}/../vectors.h" "${CMAKE_CURRENT_LIST_DIR}/../receipt.h")
 set(SUNSTONE_NPU_GRAPHS_QUEUE_DEFS "" CACHE STRING "Definitions for the queue study: QUEUE_JOBS=n, QUEUE_KMAX=n, NPU_GRAPHS_QUEUE_NO_LINK=1")

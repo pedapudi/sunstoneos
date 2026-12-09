@@ -800,6 +800,27 @@ from the stage 1 defaults, or `large_regions`:
 
 ### Stage 7: main-task attributes come from code, and the manifest is deleted
 
+**Status: implemented and host-gated; the board runs wait for the runner.** The
+board runner prepares a session with the host tools of the bringup tree, and
+those tools read the manifest section, so an image built at this stage can run on
+the board only once this stage has landed. The construction:
+
+- Placement: the init hook runs before the OS creates the main task and calls
+  `ss_main_task` and `ss_progress_window` (include/sunstone_app.h). A refused
+  call refuses the application's start. The main stack is the 2 MiB ledger block
+  above a guard block, so the hook may ask for up to 2 MiB.
+- NPU use: the host tools derive it from the image's symbols, any of
+  `ss_npu_run`, `ss_npu_register_graph` and `ss_npu_queue_open_linked`
+  (`NPU_ENTRY_POINTS` in tools/sunstone_abi.py). Linker garbage collection
+  leaves none of them in an image whose application does not call the NPU.
+- Large regions are session records (`SS_EXTENT_LARGE`,
+  `tools/session.py build --large`); the EL3 decoder checks their framing and
+  the ledger checks each record when it admits them.
+- The image's binding, service tables and interrupt routes are one fixed source
+  file, apps/os/image-tables.c, compiled with the application's name and entry.
+- Host tools share tools/sunstone_abi.py for the interface numbers, the input
+  placement and the large-region records.
+
 This stage adds `ss_main_task` and `ss_progress_window` in the init hook,
 waiter nodes on the waiting tasks' stacks and the full worker mask. It then
 deletes:

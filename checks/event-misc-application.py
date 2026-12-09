@@ -26,7 +26,8 @@ def main():
     args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=False)
     source=(ROOT/'apps/os/application.c').read_text()
     names=('os_wake','os_wait_begin','os_wait_end','application_wait_until_unless','application_wait_for')
-    production='\n'.join(function(source,name) for name in names)
+    waiters = source[source.index('struct os_waiter {'):source.index('static atomic_uint main_wake_pending;')]
+    production=waiters+'\n'.join(function(source,name) for name in names)
     (args.output/'application-events.inc').write_text(production)
     exe=host_rtos.build(args.output/'build',['checks/event-misc-application.c','runtime/deadline.c'],
                         'application-events',includes=[args.output],link=['-Wl,--wrap=sunstone_deadline_wait_until'])

@@ -13,9 +13,8 @@
 #ifdef SUNSTONE_LATENCY_MODEL
 #include "platform.h"
 #else
-#include "latency-app.h"
+#include "sunstone_app.h"
 #include "sunstone_npu_queue.h"
-SS_APPLICATION_USES_NPU;
 #endif
 
 /* The producer's commands. A command runs once, when its sequence moves: a completion may leave a notification behind. */

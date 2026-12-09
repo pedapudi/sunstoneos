@@ -18,10 +18,8 @@ static jmp_buf app_return;
 static TaskHandle_t main_task;
 static atomic_uint main_wake_pending;
 static atomic_uint_fast64_t finish_by;
-const unsigned os_wake_capacity=1;
-TaskHandle_t os_wake_task[1];unsigned os_wake_gave[1];
 enum {OS_SERVICE_APPLICATION};
-static struct {uint64_t window_us;} os_services[1]={{1000000}};
+static uint64_t os_application_window_us=1000000;
 static struct {struct {uint64_t deadline_us;} session;} board={.session={3000000}};
 static int board_service_blocked_until(unsigned service,uint64_t until)
 {assert(service==OS_SERVICE_APPLICATION&&until<=board.session.deadline_us);return 1;}
@@ -82,6 +80,7 @@ void ss_usb_wait(uint32_t relative)
 _Noreturn void ss_finish(const void *data,size_t bytes)
 {assert(bytes==16);memcpy(&output,data,bytes);finished_at=host_time_us();finished=1;longjmp(app_return,1);}
 void radio_scan_main(const struct ss_grant *);
+int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity){(void)priority;(void)stack_bytes;(void)affinity;return 0;}
 /* Deadline edge cases for ss_wait_until: one microsecond in the past, now,
  * one counter microsecond ahead and one scheduler tick (1 ms) ahead. */
 #define EDGE_NOW UINT64_C(500000)

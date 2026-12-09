@@ -1,6 +1,6 @@
 --- input
 +++ output
-@@ -1,8 +1,8 @@
+@@ -1,7 +1,7 @@
  /* Current-port success terminal and control preservation. No interrupted
   * stack access occurs on the fatal path. Success has a distinct SVC and SMC
   * PC; only that path selects a dedicated Secure Device cleanup stack. */
@@ -9,8 +9,7 @@
  #include "a733_fault.h"
  #include "a733_cpu_reset.h"
  .section .text.qualification,"ax"
- .balign 4
-@@ -208,6 +208,7 @@
+@@ -209,6 +209,7 @@
  a733_qualification_system_restore:
      mov x20, x0
      mov x21, x1
@@ -18,7 +17,7 @@
      address x23, a733_qualification_report
      // Current EL3 translation must still select the production NS WB alias.
      mrs x2, sctlr_el3
-@@ -220,7 +221,11 @@
+@@ -221,7 +222,11 @@
      cmp x2, x3
      b.ne qualification_park
      mov x24, #0x41200000
@@ -31,20 +30,8 @@
      add x25, x25, #63
      and x25, x25, #-64
      mov x2, #0x42000000
-@@ -229,8 +234,21 @@
-     // Linker RAM is mapped by 2MiB blocks. Require the NS bit, WB index1,
-     // inner-shareable field and access flag before cleaning each block.
+@@ -232,6 +237,9 @@
      address x26, a733_cached_el3_l2
-+    // The manifest is immutable CODE. x27 walks regions after image RAM.
-+    address x27, __start_sunstone_manifest
-+    address x28, __stop_sunstone_manifest
-+    cmp x27, x28
-+    b.eq .Lno_regions
-+    ldrb w28, [x27, #86]
-+    add x27, x27, #104
-+    b .Lclean
-+.Lno_regions:
-+    mov x28, #0
  .Lclean:
      check_time
 +    mov x2, #0x80000000
@@ -53,7 +40,7 @@
      mov x2, #0x40000000
      sub x2, x24, x2
      lsr x2, x2, #21
-@@ -244,10 +262,110 @@
+@@ -245,10 +253,98 @@
      mov x4, #0x725
      cmp x3, x4
      b.ne qualification_park
@@ -90,20 +77,8 @@
 +    b .Lnext_region
 +.Lnext_region:
 +    cbnz x22, .Lranges_next
-+    cbz x28, .Lclean_finished
-+    sub x28, x28, #1
-+    ldr w2, [x27, #16]
-+    ldp x24, x25, [x27]
-+    add x27, x27, #56
-+    cmp w2, #2
-+    b.eq .Lregion
-+    cmp w2, #3
-+    b.ne .Lnext_region
-+.Lregion:
-+    add x25, x24, x25
-+    b .Lclean
 +.Lclean_finished:
-+    // After every manifest extent, clean every range that the OS published as visible to a device or written by one
++    // After image RAM, clean every range that the OS published as visible to a device or written by one
 +    // (apps/os/device-ranges.h). The head of the list is a word in image RAM; each page is a 4 KiB block of DRAM that the
 +    // OS owns: the next page, the count, then {base, bytes} pairs. x22 selects this phase for .Lnext_region; x27 is the
 +    // page and x28 the next entry in it. A page or a range outside the DRAM above the image, or one that a block of the EL3
@@ -166,7 +141,7 @@
      dsb sy
      add x2, x23, #688
      add x2, x2, x20, lsl #10
-@@ -348,6 +466,17 @@
+@@ -349,6 +445,17 @@
  
  a733_qualification_power_down:
      // x0 core, x1 epoch; use only Device report/register stores from here.
@@ -184,7 +159,7 @@
      address x2, a733_qualification_report
      add x2, x2, #688
      add x2, x2, x0, lsl #10
-@@ -367,11 +496,109 @@
+@@ -368,11 +475,109 @@
      orr w4, w4, #2
      str w4, [x3]
      dsb sy

@@ -159,7 +159,7 @@ def cold_profile(raw, image, linked):
     return decoded
 
 
-def asset_check(manifest, decoded, assets):
+def asset_check(decoded, assets):
     """Every input fact has one exact asset slice at the address the session places it; every other asset byte is zero."""
     require(len(assets) <= 2, 'A card slot has room for at most two prepacked assets.')
     facts = decoded['extents'].get(host.INPUTS, b'')
@@ -198,12 +198,11 @@ def policy_check(policy_raw, raw, image_sha, stage2_sha, linked, decoded, card, 
     require(isinstance(p, dict), 'Cold policy must be an object.')
     grant = decoded['extents'].get(host.CPU_GRANT)
     required = {'schema', 'scope', 'evidence_class', 'identity', 'target', 'image_sha256', 'stage2_sha256',
-                'manifest_sha256', 'canonical_session_sha256', 'workers', 'sid_words', 'sid_authority', 'evidence'}
+                'canonical_session_sha256', 'sid_words', 'sid_authority', 'evidence'}
     require(set(p) == required | ({'cpu'} if grant is not None else set()), 'Unexpected cold policy fields.')
     require(p['schema'] == POLICY and p['scope'] == SCOPE and p['image_sha256'] == image_sha and
-            p['stage2_sha256'] == stage2_sha and p['manifest_sha256'] == decoded['manifest_sha256'] and
-            p['canonical_session_sha256'] == sha(canonical_session(raw)) and
-            type(p['workers']) is int and p['workers'] == linked['manifest']['workers'] and p['target'] == card['target'] and
+            p['stage2_sha256'] == stage2_sha and p['canonical_session_sha256'] == sha(canonical_session(raw)) and
+            p['target'] == card['target'] and
             isinstance(p['identity'], str) and p['identity'], 'Cold policy binding differs.')
     require(p['evidence_class'] in ('board-records', 'model-fixture'), 'Unsupported cold evidence class.')
     words = p['sid_words']
@@ -244,10 +243,7 @@ def policy_check(policy_raw, raw, image_sha, stage2_sha, linked, decoded, card, 
 
 
 def template_check(raw, image):
-    info = host.image_manifest(image)
-    decoded = host.session_decode(raw, info['manifest'] or {}, raw[48:80].hex())
-    # The policy binds the image's manifest section by its digest.
-    decoded['manifest_sha256'] = info['sha256']
+    decoded = host.session_decode(raw, raw[48:80].hex())
     require(struct.unpack_from('<2Q', raw, 24) == (0, 0), 'Cold session requires zero epoch and generation.')
     if decoded['flags'] & host.BIND_SID:
         require(struct.unpack_from('<Q', raw, 312)[0] and any(raw[320:352]), 'Cold SID binding required.')
@@ -453,9 +449,9 @@ def prepare(args):
     require(profile is not None and profile['size'] >= 16 and
             struct.unpack_from('<Q', elf.read(profile['value'], profile['size']), 8)[0] == 0x415337334f524331,
             'The linked OS does not admit the resident lifetime.')
-    require(linked['manifest'] is not None, 'Card bundle requires one linked application manifest.')
+    require(host.image_info(inputs['image'])['application'] is not None, 'Card bundle requires one linked application.')
     decoded = cold_profile(inputs['session'], inputs['image'], linked)
-    asset_check(linked['manifest'], decoded, assets)
+    asset_check(decoded, assets)
     monitor_check(inputs['stage2_elf'], inputs['stage2'], package)
     runtime = flat_runtime(inputs['image'])
     allocation, card = metadata(inputs['allocation']), metadata(inputs['card'])
@@ -505,8 +501,7 @@ def prepare(args):
                   'card_cid': card['cid'], 'original_backup': {'bytes': original.bytes, 'sha256': original.sha256},
                   'current_card_image': {'bytes': current.bytes, 'sha256': current.sha256},
                   'allocation_sha256': sha(inputs['allocation']), 'image_sha256': sha(inputs['image']),
-                  'stage2_sha256': sha(inputs['stage2']), 'manifest_sha256': decoded['manifest_sha256'],
-                  'workers': linked['manifest']['workers'], 'canonical_session_sha256': sha(canonical_session(inputs['session'])),
+                  'stage2_sha256': sha(inputs['stage2']), 'canonical_session_sha256': sha(canonical_session(inputs['session'])),
                   'cpu_authority': host.CPU_GRANT in decoded['extents'],
                   'slot': slot['slot'], 'generation': slot['generation'], 'extents': slot['extents'],
                   'storage_sessions': len(storage['sessions']),

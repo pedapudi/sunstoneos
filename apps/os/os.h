@@ -117,9 +117,9 @@ size_t os_session_wire_bytes(unsigned granted);
 /* The row (from 1) of the refused composition table that the granted set matches in the lifetime (enum a733_lifetime),
  * or 0 (apps/os/grants.c). */
 unsigned os_composition_refused(unsigned granted,unsigned lifetime);
-/* ORs the cores of this many workers of a main task on main_core into *mask; 0 when the manifest asks for more than its
- * cluster order holds (apps/os/grants.c). */
-int os_worker_cores(unsigned main_core,unsigned workers,uint32_t *mask);
+/* The worker cores of a main task on main_core, and the one a single extra task takes first (apps/os/grants.c). */
+uint32_t os_worker_cores(unsigned main_core);
+unsigned os_first_worker(unsigned main_core);
 int os_npu_core_granted(unsigned main_core,uint32_t worker_cores,unsigned npu_core);
 const char *os_composition_reason(unsigned row);
 #define OS_SESSION_VERSION 1u
@@ -171,8 +171,8 @@ void os_dma_irq(void);
 void os_dma0_irq(void);
 int os_dma_return_ready(void);
 #endif
-/* The header I2C class (include/sunstone_i2c.h, apps/os/i2c.c). The generated tables declare the controllers the
- * application's manifest names; with none, the service touches nothing. */
+/* The header I2C class (include/sunstone_i2c.h, apps/os/i2c.c). The image's tables (apps/os/image-tables.c) name the controllers the
+ * session grants; with none, the service touches nothing. */
 void os_i2c_task(void *);
 int os_i2c_task_privileged(void (*)(void *),void *);
 int os_i2c_pins(struct a733_pin_handoff *);
@@ -182,8 +182,8 @@ void os_i2c_irq_twi1(void);
 void os_i2c_irq_twi2(void);
 void os_i2c_irq_twi3(void);
 void os_i2c_irq_s_twi2(void);
-/* The serial class (include/sunstone_serial.h, apps/os/serial.c). The generated tables declare the UARTs the application's
- * manifest names, with their receive ring, interrupt-event trace and handler scratch storage; with none, the service touches
+/* The serial class (include/sunstone_serial.h, apps/os/serial.c). The image's tables (apps/os/image-tables.c) name the UARTs the
+ * session grants, with their receive ring, interrupt-event trace and handler scratch storage; with none, the service touches
  * nothing. flags: bit 0 normal mode (header pins), bit 1 loopback. */
 #include "sunstone_serial.h"
 void os_serial_task(void *);
@@ -242,7 +242,7 @@ int os_ce_retire_step(uint64_t deadline_us);
 #endif
 /* The headset service (apps/os/headset.c, with the Bluetooth stack and the
  * mSBC codec) is an object library that an image links only when its
- * application's manifest declares the audio-headset device. The OS core
+ * application lists it in its LIBRARIES (cmake/sunstone-application.cmake). The OS core
  * reaches it through weak references: in an image without it, a session that
  * grants the headset device is refused (apps/os/session.c).
  *
@@ -306,6 +306,8 @@ int os_capture(unsigned g,const uint8_t **wav,size_t *bytes);
  * supervisor requires progress only from the services the session grants (apps/os/services.c). */
 struct os_service { const char *name; uint64_t window_us; };
 extern const struct os_service os_services[OS_SERVICES];
+/* The application's window, which replaces its row's (ss_progress_window; apps/os/services.c). */
+extern uint64_t os_application_window_us;
 void board_service_progress(unsigned);
 /* Bind this service once to its owning task and fixed deadline slot. A fresh
  * wait certificate supports a separately bounded operation health deadline. */

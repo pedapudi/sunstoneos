@@ -28,6 +28,8 @@ static uint64_t new_first, new_count, new_fatsz;   /* mode 9 with a new volume: 
  * write calls is cut after N write calls on any host. */
 static uint64_t virtual_us;
 uint64_t ss_counter_ticks(void) { return virtual_us * 24u; }                               /* 24 MHz */
+int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
+int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 int ss_clock_ready(void) { return 1; }
 static uint64_t finish_by_us;             /* the session's own deadline in the counter's microseconds; 0 none */
 static int cut_enabled;

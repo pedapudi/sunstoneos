@@ -1,9 +1,12 @@
 /* Returning scheduler fixture: declared timers, one copied result, no device
  * access or attached application input. */
-#include "event_waits-app.h"
+#include "sunstone_app.h"
 #include <stdint.h>
 #include "sunstone_bg.h"
 #include "sunstone_tlbi.h"
+
+void event_waits_main(const struct ss_grant *grant);
+void event_waits_init(void);
 #if !defined(SUNSTONE_BG_LOAD) || !defined(SUNSTONE_TLBI_ISSUER) || SUNSTONE_TLBI_ISSUER != 0 || !defined(SUNSTONE_TLBI_CORE) || SUNSTONE_TLBI_CORE != 5
 #error "Select background measurement and the TLBI control form"
 #endif
@@ -37,6 +40,10 @@ static int at_top(void)
     if(ss_clock_info(line,sizeof(line))<(int)(sizeof(prefix)-1))return 0;
     for(unsigned i=0;i<sizeof(prefix)-1;++i)if(line[i]!=prefix[i])return 0;
     return 1;
+}
+void event_waits_init(void)
+{
+    ss_main_task(2, 4096, SS_CORE(6));
 }
 void event_waits_main(const struct ss_grant *grant)
 {

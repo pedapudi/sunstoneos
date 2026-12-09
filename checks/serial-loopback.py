@@ -2,7 +2,7 @@
 """Run the serial-loopback application against a model of the UART and compare its record with the prediction.
 
 apps/serial-loopback/main.c, the stream engine (drivers/uart/a733_uart_stream.c) and the UART driver
-(drivers/uart/a733_uart.c) are compiled unmodified with the manifest tool's generated header and linked to
+(drivers/uart/a733_uart.c) are compiled unmodified and linked to
 checks/serial-loopback-model.c: a DesignWare UART in its internal loop (FIFOs, shifter, receive trigger, character timeout,
 TX-empty interrupt, overrun, HALT) and a fake serial class with the owner and interrupt latencies. The run's record is decoded by
 apps/serial-loopback/host.py, whose failures() holds the prediction of docs/designs/serial-class.md. The model is only as good as its
@@ -14,7 +14,7 @@ Mutants, each of which must fail the decoder with the named departure:
 - fifo16: a 16-byte FIFO, so the depth case sees 16 where 256 and 64 are predicted.
 - no-timeout: the receive timeout never fires, so the short burst is never reported.
 
-The generated tables the manifest tool writes for the application are also checked for the interrupt routes and the absence of
+The image's interrupt route table (apps/os/image-tables.c) is also checked for the interrupt routes and the absence of
 serial storage.
 
 Usage: serial-loopback.py --output DIR"""
@@ -46,9 +46,7 @@ def main():
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=False)
     host = load_host()
-    run([sys.executable, 'tools/sunstone-manifest.py', 'emit', '--manifest', 'apps/serial-loopback/manifest.json',
-         '--output', str(a.output / 'manifest')])
-    tables = (a.output / 'manifest/sunstone-tables.c').read_text()
+    tables = (ROOT / 'apps/os/image-tables.c').read_text()
     # The image routes every serial port's line, and the tables carry no serial storage: the ring and the trace are taken
     # at open (apps/os/serial.c).
     for intid, name in ((36, 'uart2'), (37, 'uart3'), (38, 'uart4'), (39, 'uart5'), (40, 'uart6'), (233, 's_uart0'),
@@ -58,7 +56,7 @@ def main():
     compiler = shutil.which('clang-21') or shutil.which('clang')
     exe = a.output / 'serial-loopback-model'
     run([compiler, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g', '-Iinclude',
-         '-I' + str(a.output / 'manifest'), 'apps/serial-loopback/main.c', 'checks/serial-loopback-model.c',
+         'apps/serial-loopback/main.c', 'checks/serial-loopback-model.c',
          'drivers/uart/a733_uart.c', 'drivers/uart/a733_uart_stream.c', '-o', str(exe)])
     results = {}
     for mutant in ('none', 'trigger-one', 'fifo16', 'no-timeout'):

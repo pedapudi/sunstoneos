@@ -16,7 +16,7 @@
  * provider notifies it once when that publication appears and once when the provider is revoked
  * (typec_host_notify).
  *
- * The owners and the handler run on core 0 (the route in tools/sunstone-manifest.py and the board task affinity in
+ * The owners and the handler run on core 0 (the route in apps/os/image-tables.c and the board task affinity in
  * apps/os/main.patch), so when an owner runs the handler has returned; the kernel critical section orders the
  * handler's mask against the provider's rearm. Include once, from apps/os/main.patch, after the board state. */
 #ifndef SUNSTONE_OS_TYPEC_WAIT_H

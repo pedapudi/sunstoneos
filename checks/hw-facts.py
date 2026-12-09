@@ -70,8 +70,6 @@ def test_layout():
     assert hw.CORE_OFFSET == 64 + 16 * hw.SHARED_SLOTS and hw.TABLE_BYTES == hw.CORE_OFFSET + 16 * hw.CORES * hw.CORE_SLOTS
     assert (ROOT / 'include/a733_hw_facts_table.inc').read_text() == hw.table_inc(), \
         'include/a733_hw_facts_table.inc differs from the catalogue; run tools/hw_facts.py gen'
-    manifest = json.loads((ROOT / 'apps/hw-facts/manifest.json').read_text())
-    assert manifest['output_limit'] == hw.TABLE_BYTES
     ids = [spec_id for spec_id, _ in hw.CORE_SPECS + hw.SHARED_SPECS]
     assert len(set(hw.CORE_SPECS)) == len(hw.CORE_SPECS) and len(set(hw.SHARED_SPECS)) == len(hw.SHARED_SPECS) and ids
     names = [d['name'] for k in hw.CORE_SPECS + hw.SHARED_SPECS for d in hw.FACTS[k]]

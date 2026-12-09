@@ -4,7 +4,10 @@
  * (apps/g2d-check/host.py). Built with -DNO_CONVERT, the copy ignores the output format, as an engine that converts
  * nothing would. Built with -DEXACT_TRANSPARENT, it copies alpha-0 pixels like any other. ss_finish writes the result
  * to the file named by the first argument. */
-#include "g2d_check-app.h"
+#include "sunstone_app.h"
+void g2d_check_main(const struct ss_grant *grant);
+int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
+int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 #include "sunstone_g2d.h"
 #include <stdio.h>
 #include <stdlib.h>

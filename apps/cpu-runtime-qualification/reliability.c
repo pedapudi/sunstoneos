@@ -6,6 +6,9 @@
 #include "reliability.h"
 #include <stdatomic.h>
 
+void cpu_reliability_main(const struct ss_grant *grant);
+void cpu_reliability_init(void);
+
 struct slot {
     _Alignas(64) atomic_uint published;
     _Alignas(64) atomic_uint consumed;
@@ -81,6 +84,7 @@ static void worker(void *argument)
 }
 void cpu_reliability_init(void)
 {
+    ss_main_task(2, 8192, SS_CORE(6));
     const struct ss_grant *grant=ss_grant();
     admitted_tick=xTaskGetTickCount();
     require(grant && grant->main_core==6 && grant->worker_cores==0xbf,6,0);

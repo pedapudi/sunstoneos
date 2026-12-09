@@ -2,7 +2,7 @@
 
 **Status: implemented.**
 
-An application declares regions of upper memory, up to the 11 GiB the board maps, in its manifest. The OS takes them from a ledger before the scheduler starts, gives the application its own address space (ASID-tagged translation tables, switched at the task switch), and a loader task fills each region from a FAT32 file or a raw card extent and checks its SHA-256. A manifest heap above 4 MiB is the application's last large region (`SS_LARGE_HEAP`), zero filled by `_sbrk`. The same ledger now serves the NPU, the kernel's metadata and the device range list, as one allocator over all DRAM above the OS image: [unified memory](../designs/unified-memory.md). Designs: [large application regions](../designs/large-app-regions.md), [application memory layout](../designs/application-memory-layout.md); creating the test file: [region test file](../designs/region-test-file-write.md).
+An application declares regions of upper memory, up to the 11 GiB the board maps, in the session. The OS takes them from a ledger before the scheduler starts, gives the application its own address space (ASID-tagged translation tables, switched at the task switch), and a loader task fills each region from a FAT32 file or a raw card extent and checks its SHA-256. The same ledger now serves the NPU, the kernel's metadata and the device range list, as one allocator over all DRAM above the OS image: [unified memory](../designs/unified-memory.md). Designs: [large application regions](../designs/large-app-regions.md), [application memory layout](../designs/application-memory-layout.md); creating the test file: [region test file](../designs/region-test-file-write.md).
 
 **Software evidence:** host, emulator.
 

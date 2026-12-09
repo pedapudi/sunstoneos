@@ -1,6 +1,6 @@
---- link.ld
-+++ link-os.ld
-@@ -2,36 +2,58 @@
+--- input
++++ output
+@@ -2,21 +2,43 @@
  PROVIDE(_freertos_vector_table = a733_cached_el1_vectors);
  MEMORY {
      CODE (rx) : ORIGIN = 0x41000000, LENGTH = 2M
@@ -26,24 +26,6 @@
          __start_sunstone_gpu_program = .;
          KEEP(*(sunstone_gpu_program))
          __stop_sunstone_gpu_program = .;
--    } > CODE
-+    } > RODATA
-     sunstone_region_initializers : ALIGN(8) {
-         __start_sunstone_region_initializers = .;
-         KEEP(*(sunstone_region_initializers))
-         __stop_sunstone_region_initializers = .;
--    } > CODE
-+    } > RODATA
-     sunstone_large_regions : ALIGN(8) {
-         __start_sunstone_large_regions = .;
-         KEEP(*(sunstone_large_regions))
-         __stop_sunstone_large_regions = .;
--    } > CODE
-+    } > RODATA
-     sunstone_manifest : ALIGN(8) {
-         __start_sunstone_manifest = .;
-         KEEP(*(sunstone_manifest))
-         __stop_sunstone_manifest = .;
 -    } > CODE
 +    } > RODATA
 +    /* The sealed session (apps/os/sealed.c), last in RODATA: the 2 MiB block

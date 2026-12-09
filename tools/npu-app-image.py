@@ -5,27 +5,31 @@ The OS image links no graph: the application registers each compiled graph at ru
 region. This tool makes everything a board run of such an application needs from three inputs, so that a run is reproducible
 from the repository and these inputs:
 
-  --app DIR      the application's source directory: the manifest template (manifest.json, or --manifest), the NPU bounds
-                 template (npu.json, or --npu), host.py (the result decoder) and its CMake application file. Its repository stays with its owner; the tool only reads it.
+  --app DIR      the application's source directory: the NPU bounds template (npu.json, or --npu), host.py (the result decoder)
+                 and its CMake application file. Its repository stays with its owner; the tool only reads it.
   --graphs DIR   artifacts.json (name -> {model, inputs, references} files) and list.json ({"npu_models": [names]}): the compiled
                  graphs in the order the application registers them. They come from the application's own graph pipeline.
-  --data PATH    the application's second input region, as a file or a directory that holds vectors.region.
+  --data PATH    the application's second input, as a file or a directory that holds vectors.region.
 
 It writes, under --out:
 
   pack/models.region   the compiled graphs, led by an index page (tools/npu-external-pack.py): "NMDL", version, count, then the
                        offset and length of each graph
   pack/vectors.region  a copy of --data
-  manifest.json        the application's manifest with both regions' addresses, sizes and SHA-256 filled in
   npu.json             the session's NPU bounds (tools/session.py --npu): the template's, with those derived from the graphs:
                        slots and graphs are the count, graph_bytes the largest graph rounded up to whole pages, and
                        tensor_bytes the largest region the OS layout gives a graph's reads (its inputs) or writes (its memory
                        pool and outputs), from the OS's own decoder and layout (tools/npu_graph_layout.py). The same bound
                        serves a graph sealed at admission and one registered later. in_flight defaults to --queue-depth
   image/               the OS image (cfg.sh and CMake, as the integration gate builds), unless --no-build
-  session/             tools/session.py build for that image, unless --no-build
+  session/             tools/session.py build for that image, unless --no-build: the two files are the session's first two inputs, which
+                       the application names by their index (models 0, vectors 1); the host places them from the start of the
+                       application window and takes their digests
   decoder-frozen.py    with --freeze-decoder: the decoder bound to this image (see below); the session and the submit line use it
   recipe.txt           the commands, to repeat the build and to submit
+
+The session's run time, result size and devices are options of tools/session.py (--run-us, --result-bytes, --device); pass
+them with --session-args 'ARGS'. The application's own README names the values it needs.
 
 An application whose decoder must be bound to the image (its host.py offers --freeze-image ELF --decoder-output FILE, such as
 apps/cpu-npu-concurrency: the decode needs the mode and the linked reference) is built with --freeze-decoder 'ARGS', the
@@ -39,10 +43,11 @@ Example:
       --graphs work/tE16 --data work/data/enc512/vectors.region --out build/encoder
 """
 import argparse
-import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -55,13 +60,6 @@ CACHE = Path(os.environ.get('SUNSTONE_CACHE', Path.home() / '.cache/sunstoneos')
 
 def align(n):
     return -(-n // PAGE) * PAGE
-
-
-def region_entry(manifest, name):
-    for r in manifest['regions']:
-        if r['name'] == name:
-            return r
-    raise SystemExit('the application manifest has no region named ' + name)
 
 
 def graph_bounds(artifacts, names):
@@ -78,11 +76,23 @@ def graph_bounds(artifacts, names):
 
 
 def pack(args, out):
+    """The packed graphs and a copy of the data. The addresses in the packer's maps are those the host gives the session's
+    first two inputs (tools/sunstone_abi.py place), so the packer runs once for the sizes and again with the addresses."""
+    abi = ABI()
     pack_dir = out / 'pack'
     scratch = out / 'pack-scratch'
-    subprocess.run([sys.executable, str(ROOT / 'tools/npu-external-pack.py'), '--artifacts', str(args.graphs / 'artifacts.json'),
-                    '--models', str(args.graphs / 'list.json'), '--models-address', hex(args.models_address),
-                    '--vectors-address', hex(args.vectors_address), '--output', str(scratch)], check=True, capture_output=True)
+
+    def run(models_address, vectors_address):
+        shutil.rmtree(scratch, ignore_errors=True)
+        subprocess.run([sys.executable, str(ROOT / 'tools/npu-external-pack.py'), '--artifacts', str(args.graphs / 'artifacts.json'),
+                        '--models', str(args.graphs / 'list.json'), '--models-address', hex(models_address),
+                        '--vectors-address', hex(vectors_address), '--output', str(scratch)], check=True, capture_output=True)
+        return (scratch / 'models.region').stat().st_size
+
+    models_address = abi.WINDOW[0]
+    models_bytes = run(models_address, models_address)
+    vectors_address = abi.place([models_bytes, args.data.stat().st_size])[1]
+    run(models_address, vectors_address)
     pack_dir.mkdir()
     shutil.move(str(scratch / 'models.region'), pack_dir / 'models.region')
     shutil.copy2(args.data, pack_dir / 'vectors.region')
@@ -90,19 +100,27 @@ def pack(args, out):
     return pack_dir / 'models.region', pack_dir / 'vectors.region'
 
 
-def write_manifest(args, out, models, vectors, count, bounds):
-    manifest = json.loads((args.app / args.manifest).read_text())
-    for name, path, address in (('models', models, args.models_address), ('vectors', vectors, args.vectors_address)):
-        r = region_entry(manifest, name)
-        data = path.read_bytes()
-        r.update(bytes=len(data), address=hex(address), sha256=hashlib.sha256(data).hexdigest())
-    (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+def application_name(app):
+    """The name the application registers (add_sunstone_application in its cmake/application.cmake), else its directory's."""
+    found = re.search(r'add_sunstone_application\(\s*([a-z][a-z0-9-]*)', (app / 'cmake/application.cmake').read_text()
+                      if (app / 'cmake/application.cmake').is_file() else '')
+    return found.group(1) if found else app.name
+
+
+def ABI():
+    spec = importlib.util.spec_from_file_location('npu_app_image_abi', ROOT / 'tools/sunstone_abi.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def write_bounds(args, out, count, bounds):
+    """The session's NPU bounds: the application's template, with those the graphs imply."""
     npu = json.loads((args.app / args.npu).read_text())
     npu.update(slots=count, graphs=count, graph_bytes=bounds[0], tensor_bytes=bounds[1])
     npu.setdefault('in_flight', args.queue_depth)
     npu.setdefault('links', 0)
     (out / 'npu.json').write_text(json.dumps(npu, indent=2) + '\n')
-    return manifest
 
 
 def main():
@@ -111,17 +129,14 @@ def main():
     p.add_argument('--graphs', type=Path, required=True)
     p.add_argument('--data', type=Path, required=True)
     p.add_argument('--out', type=Path, required=True)
-    p.add_argument('--models-address', type=lambda x: int(x, 0), default=0x44000000)
-    p.add_argument('--vectors-address', type=lambda x: int(x, 0), default=0x45200000)
-    p.add_argument('--manifest', default='manifest.json', help='the manifest template in --app')
     p.add_argument('--npu', default='npu.json', help='the NPU bounds template in --app (tools/session.py --npu)')
     p.add_argument('--define', action='append', default=[], metavar='NAME=VALUE', help='an extra CMake cache entry for the image')
     p.add_argument('--freeze-decoder', metavar='ARGS', help="the arguments that bind the application's decoder to the image (host.py --freeze-image)")
     p.add_argument('--queue-depth', type=int, default=64)
-    p.add_argument('--manifest-variable', default='SUNSTONE_NPU_ENCODER_MANIFEST',
-                   help='the CMake cache variable through which the application takes its manifest')
+    p.add_argument('--session-args', default='', metavar='ARGS',
+                   help="more options for tools/session.py build, such as '--run-us 20000000 --result-bytes 4096 --device gpu'")
     p.add_argument('--cfg', type=Path, default=CACHE / 'bin/cfg.sh', help='the host configuration script (cfg.sh SRC BUILD args...)')
-    p.add_argument('--no-build', action='store_true', help='write the regions, the manifest and the NPU bounds only')
+    p.add_argument('--no-build', action='store_true', help='write the data and the NPU bounds only')
     args = p.parse_args()
     args.app, args.graphs, args.out = args.app.resolve(), args.graphs.resolve(), args.out.resolve()
     if args.data.is_dir():
@@ -133,8 +148,8 @@ def main():
     args.out.mkdir(parents=True, exist_ok=False)
     models, vectors = pack(args, args.out)
     bounds = graph_bounds(artifacts, names)
-    manifest = write_manifest(args, args.out, models, vectors, len(names), bounds)
-    name = manifest['name']
+    write_bounds(args, args.out, len(names), bounds)
+    name = application_name(args.app)
     freezable = '--freeze-image' in (args.app / 'host.py').read_text()
     if freezable and not args.freeze_decoder:
         raise SystemExit('the application decoder binds to the image (host.py --freeze-image): pass --freeze-decoder with its arguments, for example "--mode 1"')
@@ -145,7 +160,6 @@ def main():
                  '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_MIMUS_BOARD_APPLICATION=ON', '-DSUNSTONE_APPLICATION=' + name,
                  '-DSUNSTONE_APPLICATION_%s_ROOT=%s' % (name, args.app),
                  '-DSUNSTONE_MIMUS_WORKERS=2',
-                 '-D%s=%s' % (args.manifest_variable, args.out / 'manifest.json'),
                  *('-D' + d for d in args.define)]
     build = ['cmake', '--build', str(image), '--target', 'sunstone-a733-os', '-j4']
     elf = image / 'sunstone-a733-os.elf'
@@ -153,9 +167,8 @@ def main():
     freeze = [sys.executable, '-B', str(args.app / 'host.py'), '--freeze-image', str(elf), '--decoder-output', str(decoder),
               *shlex.split(args.freeze_decoder or '')]
     make_session = [sys.executable, '-B', str(ROOT / 'tools/session.py'), 'build', str(elf), '--out', str(session),
-                    '--manifest', str(args.out / 'manifest.json'), '--npu', str(args.out / 'npu.json'),
-                    '--input', str(models), '--input', str(vectors),
-                    '--decoder', str(decoder)]
+                    '--npu', str(args.out / 'npu.json'), '--input', str(models), '--input', str(vectors),
+                    '--decoder', str(decoder), *shlex.split(args.session_args)]
     # The returning admission refuses a session without the CPU clock grant (apps/os/admission.c); the grant needs no
     # performance service (--perf is for other images).
     make_session.append('--clock-grant')

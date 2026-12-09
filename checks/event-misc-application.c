@@ -9,11 +9,8 @@
 #include <stdlib.h>
 static TaskHandle_t main_task;
 static atomic_uint main_wake_pending;
-const unsigned os_wake_capacity=1;
-TaskHandle_t os_wake_task[1];
-unsigned os_wake_gave[1];
 static struct {struct {uint64_t deadline_us;} session;} board;
-static struct {uint64_t window_us;} os_services[1]={{1000000}};
+static uint64_t os_application_window_us=1000000;
 enum {OS_SERVICE_APPLICATION};
 static atomic_uint_fast64_t finish_by;
 static unsigned complete,progresses,waits,race;
@@ -51,7 +48,7 @@ static void owner(void *unused)
     application_wait_for(done,1);
     assert(complete&&progresses==1&&waits==(race?0u:1u));
     assert(host_time_us()==(race?0u:2000000u));
-    assert(!os_wake_task[0]&&!os_wake_gave[0]);
+    assert(!waiters);
 }
 int main(int argc,char **argv)
 {

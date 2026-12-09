@@ -53,11 +53,10 @@ def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class
          0x42000100, 256, pool[0] if pool_input else 0, 16 if pool_input else 0,
          flags)) + '\n.size sunstone_probe_marker,112\n'
     if generic:
-        records = images.load('usb_fixture_records', ROOT/'apps/os/host.py')
-        manifest = records.manifest_tool.assign(records.manifest_tool.load(ROOT/'checks/qemu-os/hello-manifest.json'))
-        (out/'manifest.bin').write_bytes(records.manifest_tool.pack(manifest))
         text += '.global a733_smp_build_id\n.type a733_smp_build_id,%object\na733_smp_build_id: .zero 32\n.size a733_smp_build_id,32\n'
-        text += '.section sunstone_manifest,"a"\n.incbin "' + str(out/'manifest.bin') + '"\n'
+        # The application record (apps/os/application.h): the registered name, no init hook and no main.
+        text += '.section .rodata,"a"\napplication_name: .asciz "hello-compute"\n.balign 8\n'
+        text += '.global ss_application\n.type ss_application,%object\nss_application: .quad application_name,0,0\n.size ss_application,24\n'
         text += '.global __a733_smp_result, __a733_smp_contract, __a733_smp_contract_end\n'
         text += '.set __a733_smp_result,0x42000000\n.set __a733_smp_contract,0x42004000\n.set __a733_smp_contract_end,0x42005000\n'
         text += '.section .rodata,"a"\n.global os_cpu_return_watchdog\n.type os_cpu_return_watchdog,%object\n'
@@ -86,7 +85,7 @@ def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class
     script = out/'fixture.ld'
     script.write_text('ENTRY(_start)\nPHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); monitor PT_LOAD FLAGS(6); pool PT_LOAD FLAGS(6); extra PT_LOAD FLAGS(6); }\nSECTIONS { '
                       '. = 0x41000000; .text : { *(.text) } :text '
-                      '.rodata : { *(.rodata) } :text sunstone_manifest : { *(sunstone_manifest) } :text ' +
+                      '.rodata : { *(.rodata) } :text ' +
                       ('.bss 0x41200000 (NOLOAD) : { *(.bss) } :data .monitor 0x42005000 (NOLOAD) : { *(.monitor) } :monitor ' if generic else '') +
                       (f'.uncached_pool {pool[0]} (NOLOAD) : {{ *(.uncached_pool) }} :pool ' if pool else '') +
                       (f'.extra {extra} (NOLOAD) : {{ *(.extra) }} :extra ' if extra else '') + '}\n')
@@ -187,7 +186,7 @@ def typed_inputs(out):
     folder.mkdir()
     image = fixture(folder, generic=True)
     records = images.load('typed_records', ROOT/'apps/os/host.py')
-    manifest = records.image_manifest(image)
+    assert records.image_info(image)['application'] == 'hello-compute'
     prefix = bytearray(592)
     struct.pack_into('<I', prefix, 400, 2)
     thermal = struct.pack('<3Q', records.SERVICE_MAGIC[records.THERMAL], 1, 808) + bytes(192)
@@ -197,10 +196,10 @@ def typed_inputs(out):
     services = {records.THERMAL: thermal, records.JPEG: jpeg, records.USB_MEMORY: memory}
     geometry_only = dict(services)
     geometry_only[records.USB_MEMORY] = memory[:32] + bytes(32)
-    run = records.run_description(manifest['manifest'], [b'old input'])
-    records.session_bytes(prefix, geometry_only, run, 0, records.BIND_SID, manifest['manifest'])
+    run = records.run_description([b'old input'])
+    records.session_bytes(prefix, geometry_only, run, 0, records.BIND_SID)
     passed('USB-memory-geometry-does-not-create-authority')
-    original = records.session_bytes(prefix, services, run, 0, records.BIND_SID, manifest['manifest'])
+    original = records.session_bytes(prefix, services, run, 0, records.BIND_SID)
     (folder/'session.bin').write_bytes(original)
     args = args_for(image, out/'unused', True)
     args.kind, args.template = 'cpu-return', folder
@@ -219,7 +218,7 @@ def typed_inputs(out):
     with patch.object(images, 'load', side_effect=modeled_state):
         plan = images.prepare(args, info, {'words': {}}, folder/'prepared')
     raw = (folder/'prepared/session.bin').read_bytes()
-    updated = records.session_decode(raw, manifest['manifest'], raw[48:80].hex())
+    updated = records.session_decode(raw, raw[48:80].hex())
     assert updated['extents'][records.USB_MEMORY] == memory
     assert updated['extents'][records.JPEG][:592] == raw[:592] != original[:592]
     assert updated['extents'][records.JPEG][592:] == jpeg[592:]

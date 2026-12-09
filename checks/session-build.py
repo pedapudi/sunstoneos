@@ -2,11 +2,11 @@
 """Check that tools/session.py builds a session that the image's own EL3 admission admits, and refuses what it cannot determine.
 
 The check uses three images that the gate builds from the tree under test (checks/gate-inputs.json): a CPU-return image whose application
-uses no NPU and no device, one whose application uses the NPU (ss_application_npu) with the bounds of
-apps/cpu-npu-concurrency/npu.json, and the GPU image, whose manifest requires the GPU. It reads no queue entry and no other worktree's build. For each image it requires:
+uses no NPU and no device, one whose application uses the NPU (it links an NPU entry point) with the bounds of
+apps/cpu-npu-concurrency/npu.json, and the GPU image, whose session names the GPU device. It reads no queue entry and no other worktree's build. For each image it requires:
   decode      tools/session.py check decodes the built session with apps/os/host.py and finds no disagreement with the image;
-  devices     the session grants the device bits the manifest declares and the image can serve: the GPU session grants the GPU (0x10), the
-              NPU session grants no device (the NPU is a service), and a manifest that declares none grants none;
+  devices     the session grants the device bits it names and the image can serve: the GPU session grants the GPU (0x10), the
+              NPU session grants no device (the NPU is a service), and a session that names none grants none;
   admission   the image's own EL3 admission (tools/host_admission.py, compiled from the image's source tree) admits the session and its
               launch contract (admitted: true);
 and, across them:
@@ -14,8 +14,7 @@ and, across them:
               refused by decode and by the EL3 admission;
   refusals    a field that no source determines, or a source that contradicts the image, is an error that names it: a facts file
               without a thermal field, NPU bounds missing for an application that uses the NPU or given for one that does not,
-              bounds that break their own rules, a required device the facts do not pin, an input count that differs from the
-              manifest;
+              bounds that break their own rules, a device the facts do not pin or the image does not serve;
   source      the host admission refuses a source tree other than the one the image's build directory was configured from, a tree that no
               longer exists, and an image that does not carry the build ID its build directory recorded.
 Usage: session-build.py --control-elf ELF --npu-elf ELF --gpu-elf ELF --output DIR
@@ -49,11 +48,10 @@ def load(name, path):
     return module
 
 
-def placeholders(host, image, out):
-    """One placeholder file for each manifest input region, as the gate's other session checks use."""
-    regions = host.regions(host.image_manifest(image)['manifest'], (1,))
+def placeholders(count, out):
+    """One placeholder file for each input the image's application reads, as the gate's other session checks use."""
     files = []
-    for number, _ in enumerate(regions):
+    for number in range(count):
         path = out / f'input-{number}.bin'
         path.write_bytes(b'x')
         files.append(path)
@@ -72,9 +70,9 @@ def refusal(function, *words):
 def main():
     global SESSION
     parser = argparse.ArgumentParser()
-    parser.add_argument('--control-elf', type=Path, required=True, help='a CPU-return OS image whose application declares no NPU')
-    parser.add_argument('--npu-elf', type=Path, required=True, help='a CPU-return OS image whose application declares the NPU')
-    parser.add_argument('--gpu-elf', type=Path, required=True, help='a CPU-return OS image with the GPU service whose application requires the GPU')
+    parser.add_argument('--control-elf', type=Path, required=True, help='a CPU-return OS image whose application uses no NPU')
+    parser.add_argument('--npu-elf', type=Path, required=True, help='a CPU-return OS image whose application uses the NPU')
+    parser.add_argument('--gpu-elf', type=Path, required=True, help='a CPU-return OS image with the GPU service whose application uses the GPU')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     out = args.output
@@ -85,12 +83,16 @@ def main():
     passed = []
     built = {}
     expected_devices = {'control': 0, 'npu': 0, 'gpu': 0x10}
+    # The inputs each application reads: apps/latency reads none, apps/cpu-npu-concurrency its model list and input tensor
+    # (grant->regions[0] and [1]), apps/gpu-lifecycle none.
+    input_counts = {'control': 0, 'npu': 2, 'gpu': 0}
     for name, image in (('control', args.control_elf), ('npu', args.npu_elf), ('gpu', args.gpu_elf)):
         directory = out / name
         directory.mkdir(exist_ok=True)
         # The NPU image's session states the bounds of its application (the gate image ret-npu-load is apps/cpu-npu-concurrency).
-        inputs = placeholders(host, image, directory)
-        record = session.build(image, directory, inputs=inputs, clock_grant=True, npu=NPU_BOUNDS if name == 'npu' else None)
+        inputs = placeholders(input_counts[name], directory)
+        record = session.build(image, directory, inputs=inputs, clock_grant=True, npu=NPU_BOUNDS if name == 'npu' else None,
+                               devices=('gpu',) if name == 'gpu' else ())
         raw = (directory / 'template/session.bin').read_bytes()
         assert record['profile'] == ('control' if name == 'gpu' else name), record['profile']
         assert record['devices'] == expected_devices[name], (name, record['devices'])
@@ -177,42 +179,22 @@ def main():
     bad = out / 'npu-bounds-sequences.json'
     bad.write_text(json.dumps({'slots': 1, 'in_flight': 1, 'graphs': 1, 'sequences': 1}))
     refusal(lambda: session.build(npu[0], out / 'r2s', npu=bad, inputs=npu[2]), 'npu bounds', 'in_flight above 1')
-    (out / 'extra-input.bin').write_bytes(b'x')
-    refusal(lambda: session.build(npu[0], out / 'r5', npu=NPU_BOUNDS, inputs=npu[2] + [out / 'extra-input.bin']), 'inputs')   # one more file than the manifest has input regions
     refusal(lambda: session.pack('thermal', {'magic': 1}), 'thermal field')
-    passed.append('a field no source gives, or bounds the image or their rules contradict, is an error naming it (thermal apb1, npu, inputs)')
-    # Devices come from the manifest and the image, with no flag.
-    names = load('session_build_names', ROOT / 'tools/sunstone-manifest.py').DEVICES
-    declared = lambda required=0, optional=0: {'devices_required': required, 'devices_optional': optional}
+    passed.append('a field no source gives, or bounds the image or their rules contradict, is an error naming it (thermal apb1, npu)')
+    # Devices come from the names the session states (--device) and the image: a named class is granted when the image links its
+    # service and the facts allow it, and otherwise refused with what is missing.
+    names = host.abi.DEVICES
     linked = {session.GRANTABLE['gpu']: (0, 0)}
-    assert session.devices_for(declared(), linked, names) == (0, {})
-    assert session.devices_for(declared(names['gpu']), linked, names) == (names['gpu'], {})
-    assert session.devices_for(declared(0, names['gpu']), linked, names) == (names['gpu'], {})
-    granted, left_out = session.devices_for(declared(0, names['gpu'] | names['audio-i2s'] | names['usb-storage']), linked, names)
-    assert granted == names['gpu'] and set(left_out) == {'audio-i2s', 'usb-storage'}, (granted, left_out)
-    assert session.devices_for(declared(0, names['gpu']), {}, names)[0] == 0                      # no GPU service in the image
-    refusal(lambda: session.devices_for(declared(names['gpu']), {}, names), 'devices', 'gpu', 'service')
-    refusal(lambda: session.devices_for(declared(names['usb-storage']), linked, names), 'devices', 'usb-storage', 'pins no facts')
-    refusal(lambda: session.devices_for(declared(names['radio']), linked, names), 'devices', 'radio')
+    assert session.devices_for((), linked, names) == 0
+    assert session.devices_for(('gpu',), linked, names) == names['gpu']
+    refusal(lambda: session.devices_for(('gpu',), {}, names), 'devices', 'gpu', 'service')              # no GPU service in the image
+    refusal(lambda: session.devices_for(('usb-storage',), linked, names), 'devices', 'usb-storage', 'pins no facts')
+    refusal(lambda: session.devices_for(('radio',), linked, names), 'devices', 'radio')
     usb_linked = {session.GRANTABLE['usb-device']: (0, 0)}
-    assert session.devices_for(declared(), usb_linked, names) == (0, {})
-    assert session.devices_for(declared(names['usb-device']), usb_linked, names) == (names['usb-device'], {})
-    assert session.devices_for(declared(0, names['usb-device']), usb_linked, names) == (names['usb-device'], {})
-    refusal(lambda: session.devices_for(declared(names['usb-device']), {}, names), 'devices', 'usb-device', 'service')
-    passed.append('USB0 device service: the manifest grants it only when declared and linked')
-    passed.append('devices: none declared grants none; the GPU is granted when declared and linked, optional or required; a required class without pinned facts is refused naming it, an optional one is left out')
-    # The manifest bounds the device grant only from above (apps/os/session.c), so the GPU session with its device bits
-    # forced to 0 decodes and is admitted; the application finds no GPU in ss_grant().
-    image, raw, _ = built['gpu']
-    bare = bytearray(raw)
-    fields = list(host.HEADER.unpack_from(bare, host.PREFIX_BYTES))
-    assert fields[4] == 0x10, fields
-    fields[4] = 0
-    host.HEADER.pack_into(bare, host.PREFIX_BYTES, *fields)
-    assert not session.inspect(bytes(bare), image, host)['problems']
-    verdict = session.admit(image, bytes(bare))
-    assert verdict['admitted'] is True, verdict
-    passed.append('the GPU session with its device bits forced to 0 decodes and is admitted: the required set is not a bound')
+    assert session.devices_for((), usb_linked, names) == 0
+    assert session.devices_for(('usb-device',), usb_linked, names) == names['usb-device']
+    refusal(lambda: session.devices_for(('usb-device',), {}, names), 'devices', 'usb-device', 'service')
+    passed.append('devices: none named grants none; the GPU and the USB0 device service are granted when named and linked; a class that is not linked or has no pinned facts is refused naming it')
     # one source tree
     image = built['control'][0]
     build_dir = admission.find_build(image)[0]

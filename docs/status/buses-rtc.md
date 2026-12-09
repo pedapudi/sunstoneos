@@ -50,7 +50,7 @@ reaps the request, releases the client lease and restores inherited bus and pins
 [pmic-supply-observation.jsonl](../evidence/pmic-supply-observation.jsonl) records second-board read-only selectors.
 These are register observations rather than analog voltage measurements.
 
-Header TWI0-3 and S_TWI2 are bound by `apps/os/i2c.c` and `drivers/i2c/a733_i2c_bus.c`: an application declares the controllers in its manifest, and the OS holds an exclusive clock scope and the two pins of each open controller, programs the rate from the live parent clock, and completes each transfer from the controller interrupt. See [the design](../designs/header-i2c.md) for the vendor sequence, the routes and the board scan prediction, and [the controller inventory](../../drivers/i2c/README.md) for the wiring evidence.
+Header TWI0-3 and S_TWI2 are bound by `apps/os/i2c.c` and `drivers/i2c/a733_i2c_bus.c`: an application opens a controller with `ss_i2c_open`, and the OS holds an exclusive clock scope and the two pins of each open controller, programs the rate from the live parent clock, and completes each transfer from the controller interrupt. See [the design](../designs/header-i2c.md) for the vendor sequence, the routes and the board scan prediction, and [the controller inventory](../../drivers/i2c/README.md) for the wiring evidence.
 
 ## UART
 

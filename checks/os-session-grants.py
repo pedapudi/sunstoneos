@@ -14,7 +14,7 @@ from pathlib import Path
 from harness import CLANG, environment
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ('apps/os/grants.c', 'apps/os/os.h', 'apps/os/os-services.h', 'apps/os/host.py', 'tools/sunstone-manifest.py')
+CHECK_INPUTS = ('apps/os/grants.c', 'apps/os/os.h', 'apps/os/os-services.h', 'apps/os/host.py', 'tools/sunstone_abi.py')
 # The grants, records and supervised ids come from the declaration (apps/os/os-services.h): the harness prints the grant
 # bits and service ids as C compiles them, and the host builder's records (apps/os/host.py) are read from the same rows.
 GATE_RUNS = [['--build', '{build:sup}', '--output', '{output}']]
@@ -24,13 +24,9 @@ HARNESS = r'''
 const struct os_session *os_session_validated(void){return NULL;}
 int main(void)
 {
-    for(unsigned m=1;m<=6;m+=m==2?1:m==3?3:1){   /* main cores 1, 2 and 6 */
-        if(m!=1&&m!=2&&m!=6)continue;
-        for(unsigned w=0;w<=8;++w){uint32_t mask=0;int ok=os_worker_cores(m,w,&mask);printf("W %u %u %d %u\n",m,w,ok,mask);}
-    }
+    for(unsigned m=0;m<=8;++m)printf("W %u %u %u\n",m,os_worker_cores(m),os_first_worker(m));
 #define GRANT(NAME,bit,with) printf("G %s %u %d\n",#NAME,(unsigned)OS_GRANT_##NAME,(int)OS_LINKED_##NAME);all|=OS_GRANT_##NAME;
-    for(unsigned m=1;m<=6;++m)for(unsigned w=0;w<=8;++w){uint32_t mask=0;if(!os_worker_cores(m,w,&mask))continue;
-        printf("C %u %u %d\n",m,w,os_npu_core_granted(m,mask,os_npu_queue_core()));}
+    for(unsigned m=0;m<8;++m)printf("C %u %d\n",m,os_npu_core_granted(m,os_worker_cores(m),os_npu_queue_core()));
     printf("Q %u\n",os_npu_queue_core());
     unsigned all=0;OS_GRANT_ROWS(GRANT)
 #define SERVICE(NAME,name,window,grant,with) with(printf("S %s %u %u %s\n",#NAME,(unsigned)OS_SERVICE_##NAME,(unsigned)(grant),name);)
@@ -90,12 +86,12 @@ def main():
     grants, supervised, count = {}, [], 0
     for line in subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout.splitlines():
         if line.startswith('W '):
-            _, main, workers, ok, mask = line.split()
-            placement[(int(main), int(workers))] = (int(ok), int(mask))
+            _, main, mask, first = line.split()
+            placement[int(main)] = (int(mask), int(first))
             continue
         if line.startswith('C '):
-            _, main, workers, granted = line.split()
-            npu_granted[(int(main), int(workers))] = int(granted)
+            _, main, granted = line.split()
+            npu_granted[int(main)] = int(granted)
             continue
         if line.startswith('Q '):
             queue_core = int(line.split()[1])
@@ -127,32 +123,29 @@ def main():
     callers = sorted(str(p.relative_to(ROOT)) for p in [*(ROOT / 'apps').rglob('*.c'), *(ROOT / 'drivers').rglob('*.c')]
                      if re.search(r'\bos_session_validated\(|\bos_session_valid\(|\bos_session_decode', p.read_text()))
     assert set(callers) <= {'apps/os/admission.c', 'apps/os/session.c', 'apps/os/start.c', 'apps/os/grants.c'}, callers
-    # Worker placement: within the main task's cluster first, the interrupt cores 0 and 1 last, and an A55 manifest never
-    # on the A76 cores; more workers than the order holds are refused.
+    # Worker placement: a main task on a Cortex-A55 core may use the other A55 cores, one on a Cortex-A76 core every other core,
+    # and none without a main core; the first worker of a single extra task (the GPU peer) is in the main task's cluster before
+    # any other core, and the interrupt cores 0 and 1 come last.
     bits = lambda *c: sum(1 << x for x in c)
-    expect = {(2, 0): (1, 0), (2, 1): (1, bits(3)), (2, 3): (1, bits(3, 4, 5)), (2, 4): (1, bits(3, 4, 5, 0)),
-              (2, 5): (1, bits(3, 4, 5, 0, 1)), (2, 6): (0, 0),
-              (6, 1): (1, bits(7)), (6, 5): (1, bits(7, 2, 3, 4, 5)), (6, 7): (1, bits(7, 2, 3, 4, 5, 0, 1)), (6, 8): (0, 0),
-              (1, 4): (1, bits(2, 3, 4, 5)), (1, 5): (1, bits(2, 3, 4, 5, 0)), (1, 6): (0, 0)}
-    for key, (ok, mask) in expect.items():
-        assert placement[key] == (ok, mask), (key, placement[key], (ok, mask))
-    # The NPU core of the grant (struct ss_grant.npu_core): the main task of an A55 application is placed on the queue's core
-    # (always granted); an A76 application is granted it as a worker core only from seven workers on; an A55 application on core
-    # 2 only from five. The grant and the queue's own test (apps/os/npu-queue.c on_core) use the one function.
+    a55, every = bits(0, 1, 2, 3, 4, 5), bits(*range(8))
+    expect = {m: ((a55 if m < 6 else every) & ~(1 << m) if m < 8 else 0) for m in range(9)}
+    assert {m: mask for m, (mask, _) in placement.items()} == expect, placement
+    first = {0: 2, 1: 2, 2: 3, 3: 2, 4: 2, 5: 2, 6: 7, 7: 6, 8: 8}
+    assert {m: core for m, (_, core) in placement.items()} == first, placement
+    # The NPU core of the grant (struct ss_grant.npu_core): the main task of an application is placed on the queue's core or the
+    # queue's core is one of its worker cores, where the application creates the task, so every main core is granted it. The
+    # grant and the queue's own test (apps/os/npu-queue.c on_core) use the one function.
     assert queue_core == 1, queue_core
-    assert npu_granted[(1, 0)] == 1 and npu_granted[(6, 7)] == 1 and npu_granted[(6, 6)] == 0 and npu_granted[(6, 1)] == 0
-    assert npu_granted[(2, 5)] == 1 and npu_granted[(2, 4)] == 0, npu_granted
+    assert npu_granted == {m: 1 for m in range(8)}, npu_granted
     queue_source = (ROOT / 'apps/os/npu-queue.c').read_text()
     assert 'portGET_CORE_ID()==os_npu_queue_core()' in queue_source and 'OS_NPU_CORE' not in queue_source, 'the queue tests another core'
     application_source = (ROOT / 'apps/os/application.c').read_text()
-    assert application_source.count('os_npu_queue_core()') == 2 and 'OS_NPU_CORE' not in application_source, 'the grant names another core'
+    assert application_source.count('os_npu_queue_core()') == 1 and 'OS_NPU_CORE' not in application_source, 'the grant names another core'
     mutated = queue_source.replace('os_npu_queue_core()', '2u')
     assert 'portGET_CORE_ID()==os_npu_queue_core()' not in mutated      # the mutation the two assertions above refuse
-    for (main, workers), (ok, mask) in placement.items():
-        if main != 6 and ok:
-            assert not mask & bits(6, 7), (main, workers)
-        if ok and workers <= 3 and main == 2:
-            assert not mask & bits(0, 1), (main, workers)
+    for main, (mask, _) in placement.items():
+        if main < 6:
+            assert not mask & bits(6, 7), main
     import importlib.util
     spec = importlib.util.spec_from_file_location('session_host', ROOT / 'apps/os/host.py')
     host = importlib.util.module_from_spec(spec)
@@ -187,7 +180,7 @@ def main():
     every = sum(grants.values())
     assert [n for _, n, _, _ in supervised] == list(range(6, 6 + len(supervised))) and count == 6 + len(supervised), (supervised, count)
     assert all(not needs & ~every for _, _, needs, _ in supervised), supervised
-    declared = host.manifest_tool.os_service_rows('OS_SUPERVISED_ROWS')
+    declared = host.abi.os_service_rows('OS_SUPERVISED_ROWS')
     assert all(row[4] == 'OS_ALWAYS' for row in declared), declared
     assert [s[0] for s in supervised] == [row[0] for row in declared]
     (args.output / 'result.json').write_text(json.dumps({'passed': True, 'subsets': len(rows[1]), 'refused_minimal_sets': {

@@ -12,11 +12,11 @@ from harness import environment
 ROOT=Path(__file__).resolve().parents[1]
 GATE_RUNS=[['--output','{output}'],['--readiness-only','--output','{output}']]
 CHECK_INPUTS=['runtime/bg_load.c','include/sunstone_bg.h','include/sunstone_bg_count.h','include/sunstone_tlbi.h',
-    'apps/os/tlbi-issuer.c','apps/event-waits/main.c','apps/event-waits/manifest.json','apps/event-waits/host.py',
+    'apps/os/tlbi-issuer.c','apps/event-waits/main.c','apps/event-waits/host.py',
     'apps/event-waits/cmake/application.cmake','checks/event-misc-background-stop.py','checks/event-misc-background-stop.c',
     'checks/event-misc-workload-readiness.c','checks/event-misc-application.py','checks/host_rtos.py','checks/harness.py',
     'runtime/deadline.c','checks/host/host_rtos.c','checks/host/host_deadline.c','checks/host/FreeRTOSConfig.h',
-    'tools/sunstone-manifest.py','include/sunstone_app.h']
+    'include/sunstone_app.h']
 def report(output,data):
     data['inputs_sha256']={name:hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in CHECK_INPUTS}
     (output/'result.json').write_text(json.dumps(data,indent=2)+'\n')
@@ -56,23 +56,20 @@ def main():
     if a.native_only:
         if not a.smp_build:p.error('--native-only requires --smp-build naming a configured base directory')
         cache=Path.home()/'.cache/sunstoneos'
-        generated=a.output/'generated'
-        cmd=[sys.executable,'-B',str(ROOT/'tools/sunstone-manifest.py'),'emit','--manifest',str(ROOT/'apps/event-waits/manifest.json'),'--output',str(generated)]
-        r=subprocess.run(cmd,capture_output=True,text=True);(a.output/'manifest.log').write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
         flags=[str(host_rtos.CLANG),'--target=aarch64-none-elf','-mcpu=cortex-a55','-std=c11','-O2','-Wall','-Wextra','-Werror',
             '-ffreestanding','-fno-builtin','-mgeneral-regs-only','-include','stdint.h','-DSUNSTONE_BG_LOAD=1','-DSUNSTONE_TLBI_ISSUER=0','-DSUNSTONE_TLBI_CORE=5',
-            '-DconfigUSE_APPLICATION_TASK_TAG=1','-DINCLUDE_xTaskGetCurrentTaskHandle=1','-I'+str(generated),
+            '-DconfigUSE_APPLICATION_TASK_TAG=1','-DINCLUDE_xTaskGetCurrentTaskHandle=1',
             '-I'+str(ROOT/'platform/a733-smp-cached'),'-I'+str(ROOT/'include'),'-I'+str(ROOT/'apps/os'),
             '-I'+str(ROOT/'apps/board'),'-I'+str(ROOT/'runtime/include'),'-Wno-unused-function',
             '-I'+str(a.smp_build/'freertos-smp/include'),'-I'+str(a.smp_build/'freertos-a733-smp-cached'),
             '-isystem',str(cache/'host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/aarch64-none-elf/include')]
-        commands=[cmd]
+        commands=[]
         for index,unit in enumerate(['apps/event-waits/main.c','runtime/bg_load.c','apps/os/tlbi-issuer.c']):
             command=[*flags,'-c',str(ROOT/unit),'-o',str(a.output/(str(index)+'.o'))];commands.append(command)
             r=subprocess.run(command,capture_output=True,text=True);(a.output/(str(index)+'.log')).write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
         report(a.output,{'passed':True,'physical_access':False,'commands':commands,
             'limits':'Selected native fixture and background source objects; full image requires central deadline capacity integration.'})
-        print('PASS returning workload manifest and selected native source objects');return
+        print('PASS selected native source objects');return
     spec=importlib.util.spec_from_file_location('events',ROOT/'checks/event-misc-application.py')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     source=(ROOT/'runtime/bg_load.c').read_text()

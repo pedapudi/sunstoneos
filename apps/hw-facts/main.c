@@ -1,12 +1,19 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* The hardware facts application (docs/hardware/a733-facts-probe.md): returns the table that every core filled at
  * EL1 before the scheduler started. It uses no device and writes no register. */
-#include "hw_facts-app.h"
+#include "sunstone_app.h"
 #include "a733_hw_facts.h"
+
+void hw_facts_main(const struct ss_grant *grant);
+void hw_facts_init(void);
 
 /* Written by every core at EL1 before the scheduler (platform/a733/hw_facts.c). */
 struct hwf_table hwf_table __attribute__((aligned(16), used)) = HWF_TABLE_INITIALIZER;
 
+void hw_facts_init(void)
+{
+    ss_main_task(2, 4096, SS_CORE(2));
+}
 void hw_facts_main(const struct ss_grant *grant)
 {
     (void)grant;

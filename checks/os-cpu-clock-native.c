@@ -1,12 +1,12 @@
 /* Exercise the OS CPU register adapter, including its actual MMIO accessors.
  * Unicorn supplies register storage; no CPU or PMIC hardware is accessed. */
 #include "../apps/os/cpu.c"
-/* The session and the application as the adapter modes below set them. */
+/* The session, and whether the application placed a task on the A76 cores, as the adapter modes below set them. */
 static struct os_session adapter_session;
-static struct ss_manifest adapter_manifest;
+static int adapter_on_a76;
 const struct os_session *os_session_admitted(void){return &adapter_session;}
 int os_granted(unsigned mask){return mask&&(adapter_session.granted&mask)==mask;}
-const struct ss_application ss_application={.manifest=&adapter_manifest};
+int os_application_on_a76(void){return adapter_on_a76;}
 /* The performance service is outside this adapter: a session without perf never reaches it. */
 int os_perf_step(struct a733_cpu_clock *c,const struct a733_thermal_policy *p,int burst){(void)c;(void)p;(void)burst;return -1;}
 uint32_t os_perf_fault_word(int burst){(void)burst;return 0;}
@@ -33,6 +33,6 @@ int os_cpu_adapter_check(unsigned mode,uintptr_t address,uint32_t value)
     if(mode==5){adapter_session.granted=0;return os_cpu_clock_step(&adapter_policy);}
     /* Mode 6: the boot-point check is needed by a session with the CPU clock record (address 1) and by an A76 application
      * (value 1), and by no other. */
-    if(mode==6){adapter_session.granted=address?OS_GRANT_CPU_CLOCK:0;adapter_manifest.cluster=(uint8_t)value;return os_cpu_boot_point_needed();}
+    if(mode==6){adapter_session.granted=address?OS_GRANT_CPU_CLOCK:0;adapter_on_a76=(int)value;return os_cpu_boot_point_needed();}
     return 0;
 }

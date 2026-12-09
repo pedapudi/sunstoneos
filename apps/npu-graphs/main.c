@@ -12,9 +12,11 @@
 /* The ring's depth: the jobs kept in flight, within the session's in_flight (npu-queue.json, npu-joined.json). */
 #define QUEUE_DEPTH 64u
 #endif
-SS_APPLICATION_USES_NPU;
 #include <string.h>
 #include <stdlib.h>
+
+void npu_graphs_main(const struct ss_grant *grant);
+void npu_graphs_init(void);
 
 static struct npu_graph_receipt receipt;
 static uint8_t output[1024 * 1024 / 16];
@@ -26,7 +28,16 @@ static uint8_t output[1024 * 1024 / 16];
 static _Noreturn void fault(unsigned stage, unsigned graph, uint32_t value)
 { ss_fail_value((stage << 8) | graph, value); }
 
-void npu_graphs_init(void) {}
+/* The one-run-each loop runs on a Cortex-A76 core. The queue study runs on a Cortex-A55 core, where the EL0 ring's producer
+ * is (apps/os/npu-session.h), so the main task submits itself. */
+void npu_graphs_init(void)
+{
+#ifdef NPU_GRAPHS_QUEUE
+    ss_main_task(2, 16384, SS_CORE(2));
+#else
+    ss_main_task(2, 16384, SS_CORE(6));
+#endif
+}
 
 #ifdef NPU_GRAPHS_QUEUE
 /* Backpressure depth: one resident graph is submitted again and again through the EL0 ring while the application keeps at
@@ -434,7 +445,7 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
     receipt.max_error[0] = largest; receipt.max_error[1] = sum_abs; receipt.max_error[2] = far;
 #ifdef NPU_GRAPHS_QUEUE_DUMP
     /* Diagnostic image: the result is the output tensors as the NPU wrote them (not the receipt), so that a difference
-     * from the simulator can be located; the manifest's output_limit (at most 65,536) holds them. */
+     * from the simulator can be located; the session's result size (at most 65,536) holds them. */
     static uint8_t dump[NPU_GRAPHS_QUEUE_DUMP];
     size_t dump_at = 0;
     for (unsigned i = 0;; ++i) {

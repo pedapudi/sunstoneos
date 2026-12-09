@@ -40,7 +40,7 @@ locked through three GPU power cycles ([concurrent design](../designs/concurrent
 
 | Capability | Status | Key figure | Evidence and design |
 | --- | --- | --- | --- |
-| Application kit, manifest and session ([design](../designs/app-abi.md)) | implemented | 104-byte manifest head plus 56 bytes per region, 4,096-byte session page | `app-abi-host-layout-checks` in [app-abi.jsonl](../evidence/app-abi.jsonl) |
+| Application kit and session ([design](../designs/app-abi.md)) | implemented | 4,096-byte session page: a 592-byte board prefix, a 64-byte header with the image identity, typed extents | `app-abi-host-layout-checks` in [app-abi.jsonl](../evidence/app-abi.jsonl) |
 | OS-only, hello-compute and external-mimus builds | host-tested | 12 OS variants, 84 indexed checks passed | `application-host-gate-selection` in [application.jsonl](../evidence/application.jsonl) |
 | Failure return to the boot ROM ([design](../designs/failure-return.md)) | host-tested; selected GPU, NPU and read-only storage failures board-qualified | 13 registered owner identities; three selected failures return without watchdog reset or secondary owner fault | [owner audit](../designs/failure-return-audit.md), [records](../evidence/failure-return.jsonl) |
 | Eight-worker CPU-only mimus recording | qualified on the board | 90-frame reference matched, seven secondaries off | [CPU status](cpu.md) |
@@ -77,7 +77,7 @@ unqualified.
 6. Add broader application inputs, native audio input, autonomous card boot, fault recovery and concurrent thermal qualification.
 7. Qualify continued resident supervision after application completion and autonomous card boot. The bounded hello-compute diagnostic passes over FEL with no USB0 grant; it intentionally stops renewal after successful completion. Ordinary resident builds continue supervision, with host evidence. USB0-granted FEL sessions still need ROM takeover admission and current rail readbacks ([entry contract and open work](../designs/resident-fel.md), [physical evidence](../evidence/application.jsonl)).
 8. Qualify ledger-backed USB host memory with one empty-port board run after port 3-1 recovers. Host cases and linked images pass at device counts 24 and 127; the build setting `SUNSTONE_USB_HOST_DEVICES` defaults to 24. Controller backing is NC, HID parser state is cached, and OS images reserve no linked arena ([design and host evidence](../designs/ledger-nc.md)).
-9. Size the USB serial slots (4 per port, `SS_USB_SERIAL_SLOTS` in `drivers/usb/host/serial.c`) from the application's manifest. Their transport-buffer loans already use NC ledger backing. The input event queue uses manifest `usb.input_events` (a power of two, default 1,024 for keyboard or mouse applications) and ledger storage from `os_usb_service_memory` in `apps/os/usb-service.c`.
+9. Size the USB serial slots (4 per port, `SS_USB_SERIAL_SLOTS` in `drivers/usb/host/serial.c`) from the session. Their transport-buffer loans already use NC ledger backing. The application gives the input event queue's depth to `ss_input_open` (a power of two), and the queue takes ledger storage from `os_usb_service_memory` in `apps/os/usb-service.c`.
 
 ## Evidence
 
