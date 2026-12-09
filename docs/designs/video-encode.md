@@ -149,6 +149,35 @@ The input is NV12: reading the same bytes as planar gives 14 dB. The chroma figu
 quantiser rounding for chroma are the candidates) and the record is `failed` for that reason alone. The owner's CPU time is
 dominated by the staging and file copies through non-cacheable memory, which the streaming stage removes.
 
+## CPU cost of a frame and the chroma gap
+
+**Where the 4.16 ms went.** Stamps in the record place it: 2.4 ms in the byte-wise scan of the poisoned guard pages (16 KiB of
+non-cacheable reads at about 150 ns), about 1 ms in the 460,800-byte copy into non-cacheable memory, and the rest in the 159
+register writes. The scan checked what the IOMMU already guarantees (a transfer past the extent faults), so it was removed. The
+owner now maps the application's regions in place, cleans the picture's lines by range (41 us for 7,200 lines) and cleans and
+invalidates the output's by range, so no copy remains. Programming cost 7 us a write because each write was its own register-lock hold with
+lease checks and clock reads; the 24 programming words and 128 quantiser words are now two batches. Result, same file bit for bit:
+
+| Run | Owner time per frame | Programming |
+| --- | --- | --- |
+| stage 1 (staging copies, byte scan, single writes) | 4.16 ms | about 1.1 ms |
+| in-place mapping, range maintenance | 1.41 ms | 1,132 us |
+| plus batched writes | 0.555 ms | 289 us |
+
+The encode itself takes 1.12 ms, so the owner still spends half that. What remains is 289 us of programming (14 polls with reads and the
+two batches), 209 us after the interrupt (acknowledgment, count, the IOMMU scan, a 14 KB range operation, the hash, the record's
+reads) and 57 us before it. Stage 2's streaming removes most of it: a stream programs the quantiser and the geometry once, writes only the
+addresses, trigger and acknowledgment per frame, and overlaps the owner's work on frame N with the encode of frame N+1.
+
+**The chroma gap.** The decoded chroma equals the prediction's in every AC level: all 75,600 AC levels of each chroma plane
+equal the prediction's, though most are zero. Only the DC level differs, and by a fixed rule: with the block's DC coefficient c (the sum of its
+level-shifted samples over 8) and the chroma divisor 9, the device rounds up from 7 of 9 where the standard rounds up from 4.5
+(a DC that reads 2 low in chroma, 0.25 of a pixel level; the bias in the decoded chroma is -0.27 to -0.28). Luma's DC threshold lies
+at 3.5 to 3.6 of 8 where the standard has 4. So the prediction and the setup are right (the file's tables are the standard ones, and the
+prediction matches ffmpeg's own encoder to 0.3 dB); the device quantises the DC coefficient with its own rounding. The frame is smooth, so
+few blocks have AC energy and the DC rule shows alone. The next run encodes a textured frame, which exercises every coefficient position,
+and the prediction then gets the measured DC rule as a stated, tested model of the part.
+
 ## Stages
 
 1. One JPEG encode of a 640 by 480 frame generated on the board, decoded on the host and compared by PSNR with the

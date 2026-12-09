@@ -268,6 +268,14 @@ static void encode_case(void)
     int r=0;unsigned n=0;
     while(!r&&run.state!=A733_JPEG_ENCODE_TRIGGER&&++n<5000)r=a733_jpeg_encode_poll(&run);
     assert(!r&&run.state==A733_JPEG_ENCODE_TRIGGER&&!c.trig&&!x.p.encoder.unit.failed);
+    assert(x.p.encoder.prepared);
+    /* A batch is judged whole before its first write: one offset outside the allowlist refuses all of it. */
+    {
+        const uint32_t bad[2][2]={{0xa00,1},{0x808,2}};
+        const unsigned writes=c.jpeg_writes;
+        assert(a733_encode_platform_jpeg_ops()->write_many(&x.p,42,bad,2,2000000)==-1&&c.jpeg_writes==writes);
+        x.p.encoder.unit.failed=0;
+    }
     const unsigned programmed=c.jpeg_writes;
     /* resets 2, enables 2, programming 24, quantiser 128, status clear 1. */
     assert(programmed==2+2+24+128+1);

@@ -5,7 +5,8 @@
 #include <stdint.h>
 #define A733_JPEG_ENCODE_RAW_BYTES 460800u
 #define A733_JPEG_ENCODE_DMA_INPUT_BYTES 462848u
-#define A733_JPEG_ENCODE_CAPACITY 1048576u
+#define A733_JPEG_ENCODE_CAPACITY 1048576u /* the largest output capacity of a job */
+#define A733_JPEG_ENCODE_MIN_CAPACITY 16384u /* the smallest: the header and a bounded file; a part that stops at the capacity fails the job */
 #define A733_JPEG_ENCODE_HEADER_BYTES 623u
 struct a733_jpeg_encode_job {
     const uint8_t *input;
@@ -25,6 +26,10 @@ struct a733_jpeg_encode_ops {
      * before and after bounded chunks. Return1 only after final digest. This
      * authorizes publication alone, never DMA reclamation or another job. */
     int (*copied)(void *,uint64_t,size_t,uint64_t);
+    /* Optional: n offset and value pairs written in order under one hold of the register lock and one check of the
+     * leases, which is the cost of a write when each is made alone (about 7 us on the board). Same authority and deadline
+     * rules as write. NULL: the executor writes one pair per poll. */
+    int (*write_many)(void *,uint64_t,const uint32_t (*)[2],unsigned,uint64_t);
 };
 enum a733_jpeg_encode_state { A733_JPEG_ENCODE_NEW,A733_JPEG_ENCODE_ACQUIRE,
  A733_JPEG_ENCODE_PREPARE,A733_JPEG_ENCODE_RESET_READ,A733_JPEG_ENCODE_RESET_HIGH,

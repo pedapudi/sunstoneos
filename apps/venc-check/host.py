@@ -55,7 +55,8 @@ ENCODE = (('state', 'I', 1), ('index', 'I', 1), ('status', 'I', 1), ('bits', 'I'
           ('iova', 'I', 2), ('mapped', 'I', 2), ('irq_count', 'I', 1), ('stray', 'I', 1), ('seen', 'I', 1),
           ('guard', 'I', 1), ('scan', 'I', 1), ('reserved', 'I', 1), ('iommu_fault', 'I', 10), ('gic', 'I', 3),
           ('reserved2', 'I', 1), ('begin_ticks', 'Q', 1), ('armed_ticks', 'Q', 1), ('trigger_ticks', 'Q', 1),
-          ('irq_ticks', 'Q', 1), ('finish_ticks', 'Q', 1), ('done_ticks', 'Q', 1), ('output_sha256', 'B', 32),
+          ('irq_ticks', 'Q', 1), ('finish_ticks', 'Q', 1), ('done_ticks', 'Q', 1), ('maintenance_ticks', 'Q', 1),
+          ('program_ticks', 'Q', 1), ('output_sha256', 'B', 32),
           ('log', 'I', 2 * LOG))
 RECORD = (('magic', 'I', 1), ('bytes', 'I', 1), ('entry', 'I', len(WORDS)), ('started', 'I', len(WORDS)),
           ('closed', 'I', len(WORDS)), ('cold', COLD, 1), ('feature', 'I', 1), ('identity_high', 'I', 1),
