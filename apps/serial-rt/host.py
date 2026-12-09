@@ -10,7 +10,7 @@ import struct
 HEADER = struct.Struct('<QIIIIII')
 TRANSFER = struct.Struct('<16I16I4Q')
 STATS = struct.Struct('<10I48I')
-BURST = struct.Struct('<14I')
+BURST = struct.Struct('<15I')
 MAGIC = 0x31545254524553
 SWEEPS = 12
 SOAKS = 2
@@ -22,7 +22,7 @@ TRANSFER_FIELDS = ('port', 'baud_request', 'baud_actual', 'open_status', 'close_
 TRANSFER_TICKS = ('armed_ticks', 'first_ticks', 'last_write_empty_ticks', 'last_rx_ticks')
 STATS_FIELDS = ('samples', 'coalesced', 'overflow', 'reserved', 'p50', 'p90', 'p99', 'p999', 'max', 'min')
 BURST_FIELDS = ('port', 'baud_request', 'bursts', 'bytes_each', 'open_status', 'close_status', 'status', 'mismatches',
-                'interrupts', 'c2', 'c4', 'c12', 'other', 'reserved')
+                'interrupts', 'c2', 'c4', 'c12', 'other', 'fault', 'fault_detail')
 PORT_NAMES = {2: 'uart2', 7: 's_uart0'}
 SIZE = HEADER.size + SWEEPS * TRANSFER.size + SOAKS * (TRANSFER.size + 2 * STATS.size) + BURSTS * (BURST.size + STATS.size)
 assert HEADER.size == 32
@@ -134,7 +134,8 @@ def failures(decoded):
     for b in decoded['burst']:
         tag = f"bursts {b['port_name']}@{b['baud_request']}"
         if b['open_status'] != 1 or b['close_status'] != 1 or b['status'] or b['mismatches']:
-            out.append(f"{tag}: open {b['open_status']} close {b['close_status']} status {b['status']:#x} wrong {b['mismatches']}")
+            out.append(f"{tag}: open {b['open_status']} close {b['close_status']} status {b['status']:#x} wrong {b['mismatches']} "
+                       f"fault {b['fault']}/{b['fault_detail']:#x}")
         if b['c12'] != b['bursts'] or b['c4'] or b['other']:
             out.append(f"{tag}: {b['c12']} timeout interrupts for {b['bursts']} bursts, {b['c4']} data, {b['other']} other")
     return out

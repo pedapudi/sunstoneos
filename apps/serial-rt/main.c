@@ -36,7 +36,7 @@ struct transfer {   /* one port, one baud rate, one pass of data */
 };
 struct burst_run {
     uint32_t port, baud_request, bursts, bytes_each, open_status, close_status, status, mismatches, interrupts, c2, c4, c12, other;
-    uint32_t reserved;
+    uint32_t fault, fault_detail;
     struct stats wake;
 };
 struct soak_run {struct transfer t; struct stats rx_wake, tx_wake;};
@@ -154,6 +154,7 @@ static int open_port(unsigned port,uint32_t baud,uint32_t trace,struct transfer 
     int s;
     while((s=ss_serial_open(port,&f))==0)ss_serial_wait(ss_serial_events(),2000);
     t->port=port;t->baud_request=baud;t->open_status=(uint32_t)s;
+    if(s!=1){struct ss_serial_info info;if(ss_serial_info(port,&info)==1){t->fault=info.fault;t->fault_detail=info.fault_detail;}}
     return s==1;
 }
 static void close_port(unsigned port,uint32_t *status)
@@ -215,7 +216,7 @@ static void bursts(struct burst_run *b,unsigned port,uint32_t baud,uint32_t coun
     struct run r={port,0,0,0,0,0,0};
     b->port=port;b->baud_request=baud;b->bursts=count;b->bytes_each=each;
     tx_state=rx_state=0x5eed5eedu;
-    if(!open_port(port,baud,32768,&t)){b->open_status=t.open_status;report.failed=1;return;}
+    if(!open_port(port,baud,32768,&t)){b->open_status=t.open_status;b->fault=t.fault;b->fault_detail=t.fault_detail;report.failed=1;return;}
     b->open_status=1;
     samples_reset();
     const uint32_t burst_us=each*10u*1000000u/baud;
