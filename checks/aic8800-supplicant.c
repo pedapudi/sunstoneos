@@ -228,6 +228,19 @@ int main(int argc,char **argv)
         /* Replayed decrypted record stays raw for the generic consumer. */
         memset(receive,0,sizeof(receive));memcpy(receive,record,n);m.card[1][4]=1;until_held();assert(!aic8800_transport_peek_data(&transport,&view));
         assert(aic8800_transport_consume(&transport));idle();
+        /* Block-acknowledged MPDUs arrive in any order: the pairwise key takes a lower number once while it is above
+         * the window's floor. 64 larger numbers push 11 and 12 out; 40, skipped, is still taken once. */
+        unsigned slot;
+        for(uint64_t pn=12;pn>=11;--pn){assert(aic8800_security_rx_key(&security,0,0,0,pn,&slot)&&!slot);aic8800_security_rx_commit(&security,slot,0,pn);}
+        assert(!aic8800_security_rx_key(&security,0,0,0,11,&slot)&&!aic8800_security_rx_key(&security,0,0,0,12,&slot));
+        for(uint64_t pn=13;pn<=77;++pn)if(pn!=40){assert(aic8800_security_rx_key(&security,0,0,0,pn,&slot));aic8800_security_rx_commit(&security,slot,0,pn);}
+        assert(security.keys[0].pn[0]==77&&security.window_floor[0]==12&&security.window_count[0]==AIC8800_SECURITY_WINDOW);
+        assert(!aic8800_security_rx_key(&security,0,0,0,12,&slot)&&!aic8800_security_rx_key(&security,0,0,0,13,&slot));
+        assert(aic8800_security_rx_key(&security,0,0,0,40,&slot));aic8800_security_rx_commit(&security,slot,0,40);
+        assert(!aic8800_security_rx_key(&security,0,0,0,40,&slot)&&security.window_floor[0]==13);
+        /* Group keys keep a strictly increasing number: a lower one never seen is still refused. */
+        assert(aic8800_security_rx_key(&security,1,1,16,9,&slot)&&slot==2);aic8800_security_rx_commit(&security,slot,16,9);
+        assert(!aic8800_security_rx_key(&security,1,1,16,8,&slot));
         assert(aic8800_transport_retire_security(&transport,m.now+10000));
         for(unsigned i=0;i<3000&&supplicant.state!=AIC8800_SUPPLICANT_RETIRED;++i)step();
         assert(supplicant.state==AIC8800_SUPPLICANT_RETIRED&&deletes==3&&ports==3&&!aic8800_security_open(&security));

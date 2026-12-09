@@ -624,7 +624,7 @@ def c_tables(m):
              'extern void os_headset_uart_irq(void);', '#endif',
              sd_guard, 'extern void os_sd_irq(void);', '#endif',
              '#ifdef SUNSTONE_A733_RADIO_IRQ', 'extern void os_radio_irq(void);', '#endif',
-             'extern void os_g2d_irq(void);', 'extern void os_video_decode_irq(void);', 'extern void os_usb0_irq(void);',
+             'extern void os_g2d_irq(void);', 'extern void os_video_decode_irq(void);', 'extern void os_video_encode_irq(void);', 'extern void os_usb0_irq(void);',
              'extern void os_typec_irq(void);',
              'const struct a733_irq_route a733_irq_routes[] = {', '    {71,0,0xd8,os_thermal_irq},',
              # GPIOL (r_pio GIC_SPI 198), whose one EINT is PL9, the FUSB302 INT_N; the Type-C provider
@@ -658,6 +658,8 @@ def c_tables(m):
              # service enables its INTID in its own start entry (docs/designs/one-os-image.md).
              '    {83,0,0xd8,os_g2d_irq},',
              '#ifdef SUNSTONE_A733_OS_VIDEO_DECODE', '    {81,0,0xd8,os_video_decode_irq},', '#endif',
+             # The video encoder (ve2@1c10000, GIC_SPI 48) where it is linked.
+             '#ifdef SUNSTONE_A733_OS_VIDEO_ENCODE', '    {80,0,0xd8,os_video_encode_irq},', '#endif',
              # The USB0 device controller (udc, GIC_SPI 156) in resident images only: its owner (apps/os/usb0-wait.h) runs
              # only when the session grants it, which the returning lifetime refuses (apps/os/grants.c). Without an owner
              # the MUSB stays as the boot ROM's FEL service left it, its level line can stay asserted, and the CPU return

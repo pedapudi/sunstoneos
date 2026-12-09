@@ -577,6 +577,39 @@ static void domain2_cases(void)
     puts("PASS domain 2: no gate read, delay row and ON command, adoption, refusals with bit 14 alone, "
          "timeout retention, no power-off, transition record, back-to-back measurement");
 }
+/* Domain 3 (VE_ENC), the video encoder's: the same profile as domain 2 (no gate read, DCDC2), on its own slot and
+ * fault bit. A request writes the delay row and the ON command at domain 3's PPU block and nothing in another's. */
+static void domain3_cases(void)
+{
+    struct a733_power_domain_row row={0};struct a733_rail_token token={0};
+    setup();d.ppu[3][0]=(d.ppu[3][0]&~15u);d.ppu[3][2]=(d.ppu[3][2]&~15u);d.ccu_5c0=d.ccu_5e0=0;d.ack_us=0;
+    assert(a733_power_domain_row_init(&row,&d.owner,3,90,&token));
+    domains_boot();token=domains_rail(90,A733_RAIL_DCDC2);
+    unsigned from=d.trace_n;
+    assert(a733_power_domain_request(&row,1));service_step();
+    assert(settle(&row,NULL)==A733_POWER_ROW_ON && (d.ppu[3][0]&15)==8 && (d.ppu[3][2]&15)==8);
+    assert(!gate_reads_since(from));
+    unsigned n=0;
+    for(unsigned i=from;i<d.trace_n;++i)if(d.trace[i].write) {
+        assert(d.trace[i].address>=A733_POWER_PCK_DOMAIN(3) && d.trace[i].address<A733_POWER_PCK_DOMAIN(3)+0x1000);++n;
+    }
+    assert(n==6 && d.owner.transition[4].commands==1 && row.transition.commands==1);
+    /* Adopted ON: no write. */
+    setup();d.ppu[3][0]|=8;d.ppu[3][2]|=8;d.ack_us=0;row=(struct a733_power_domain_row){0};token=(struct a733_rail_token){0};
+    assert(a733_power_domain_row_init(&row,&d.owner,3,91,&token));
+    domains_boot();token=domains_rail(91,A733_RAIL_DCDC2);
+    from=d.trace_n;assert(a733_power_domain_request(&row,1));service_step();
+    assert(a733_power_domain_state(&row)==A733_POWER_ROW_ON && !writes_since(from) && !d.owner.transition[4].commands);
+    /* Incoherent: refused with no write and only bit 15. */
+    setup();d.ppu[3][0]|=8;d.ack_us=0;row=(struct a733_power_domain_row){0};token=(struct a733_rail_token){0};
+    assert(a733_power_domain_row_init(&row,&d.owner,3,92,&token));
+    domains_boot();token=domains_rail(92,A733_RAIL_DCDC2);
+    from=d.trace_n;assert(a733_power_domain_request(&row,1));service_step();
+    assert(a733_power_domain_state(&row)==A733_POWER_ROW_REFUSED && !writes_since(from));
+    assert((a733_power_authority_load(&m.rails.authority)&(A733_POWER_DOMAIN1_FAULT|A733_POWER_DOMAIN2_FAULT|
+        A733_POWER_DOMAIN3_FAULT|A733_POWER_DOMAIN4_FAULT|A733_POWER_DOMAIN5_FAULT))==A733_POWER_DOMAIN3_FAULT);
+    puts("PASS domain 3: no gate read, delay row and ON command in its own block, adoption, incoherent refusal on bit 15");
+}
 /* The owner's two row deadlines (include/a733_power_domains.h), for domains 1, 2, 4 and 5 on the actual owner: supply
  * verification ends by the supply deadline taken before the first step, and the ON answer comes by the row deadline
  * taken at the request, also when a busy rail ledger delays the admission by one retry. The worst case acknowledges
@@ -631,6 +664,7 @@ int main(int argc,char **argv)
     }
     if(argc==2 && !strcmp(argv[1],"--domain-traces")){domain_traces();return 0;}
     if(argc==2 && !strcmp(argv[1],"--domain2")){domain2_cases();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--domain3")){domain3_cases();return 0;}
     if(argc==2)gpu_trace_run(argv[1]);
     /* An image with no row verifies nothing and reads no PMIC register. */
     setup();domains_boot();
@@ -899,7 +933,7 @@ int main(int argc,char **argv)
     unsigned seen=99;from=d.trace_n;assert(a733_power_domain_check(&d.owner,4,&seen)==1 && seen==0 && !writes_since(from));
     d.ccu_5e0&=~(1u<<18);assert(a733_power_domain_check(&d.owner,4,NULL)==0);d.ccu_5e0|=1u<<18;
     d.ppu[4][2]|=8;assert(a733_power_domain_check(&d.owner,4,NULL)==0);d.ppu[4][2]&=~8u;
-    assert(!writes_since(from) && a733_power_domain_check(&d.owner,3,NULL)==0);
+    assert(!writes_since(from) && a733_power_domain_check(&d.owner,6,NULL)==0);
     n2=domains_rail(72,A733_RAIL_DCDC2);assert(a733_power_domain_request(&npu,1));
     service_step();assert(a733_power_domain_state(&npu)==A733_POWER_ROW_ON && (d.ppu[4][0]&15)==8);
     const unsigned request=atomic_load(&npu.request),pins=m.rails.pins[n2.id&(A733_RAIL_CLIENTS-1)];

@@ -52,11 +52,14 @@ The [published sender][tx] and [message structures][abi] define these exchanges:
 | Disconnect confirmation | `0x1804` | Retain its bounded opaque payload; the source sender defines no checked status layout |
 | Disconnect indication | `0x1805` | Require the six-byte layout and preserve reason, interface, fast-transition, and reassociation fields |
 
-Connect requests use open-system 802.11 authentication, a host-controlled port,
-unencrypted control-port frames, and disabled HT capability. The control-port
-EtherType is EAPOL `0x888e` in network byte order. Listen interval, multicast-wait,
-UAPSD queue mask, and unused fields are zero for this explicit legacy profile.
-The management worker has already disabled power saving and HT/VHT/HE claims.
+Connect requests use open-system 802.11 authentication, a host-controlled port
+and unencrypted control-port frames. The control-port EtherType is EAPOL
+`0x888e` in network byte order. Listen interval, multicast-wait, UAPSD queue
+mask, and unused fields are zero. `DISABLE_HT` stays clear, as the source sets
+it only for WEP or TKIP pairwise ciphers: with it the firmware associates
+without HT whatever the management configuration claims. The HT, VHT and HE
+capabilities come from the management configuration
+([radio-wifi.md](radio-wifi.md)).
 
 The open profile includes no security information element. The WPA2 profile
 also sets the source's WPA/WPA2 flag and includes a canonical RSN information
@@ -74,7 +77,7 @@ On successful association, the indication must match the selected BSSID,
 frequency, band, and interface. Its access-point index must fit the firmware's
 station limit. The reported width may be any defined channel width (20, 40, 80,
 160 or 80+80 MHz) and is kept in the event: the reference uses it without a check,
-and the firmware may report the access point's own width for this legacy profile.
+and the firmware may report the access point's own width.
 The worker reports `ASSOCIATED_OPEN` or `SECURITY_PENDING` according to the
 selected security profile. A nonzero association status is reported with the
 link disconnected; no automatic retry occurs. Connect confirmations reporting
@@ -98,7 +101,7 @@ its reaction to the differences marked "open" is a board observation.
 | Step | Reference | Native | Status |
 | --- | --- | --- | --- |
 | Connect request layout | 320 bytes; SSID at 0, BSSID 34, channel 40, flags 48, ethertype 52, IE length 54, authentication type 56, interface 61, IEs 64 | The same offsets; unwritten fields zero in both | Same |
-| Connect flags | `CONTROL_PORT_HOST` and `WPA_WPA2_IN_USE` (9); `DISABLE_HT` only for WEP or TKIP; `CONTROL_PORT_NO_ENC` only for IEEE 802.1X without WPA | 15: adds `CONTROL_PORT_NO_ENC` and `DISABLE_HT` for the legacy profile | Open. The first handshake is unaffected. With `NO_ENC`, EAPOL stays unencrypted after key installation, which a group or pairwise rekey may need to change |
+| Connect flags | `CONTROL_PORT_HOST` and `WPA_WPA2_IN_USE` (9); `DISABLE_HT` only for WEP or TKIP; `CONTROL_PORT_NO_ENC` only for IEEE 802.1X without WPA | 11: adds `CONTROL_PORT_NO_ENC`; 3 for an open network | Open. The first handshake is unaffected. With `NO_ENC`, EAPOL stays unencrypted after key installation, which a group or pairwise rekey may need to change |
 | Channel flags and power in the connect request and the channel configuration | `get_chan_flags()` returns 0 in the shipped build (`RADAR_OR_IR_DETECT` off); transmit power 0 in the connect request | `NO_IR` on every channel, and the catalogue's maximum power | Open. A firmware that honours `NO_IR` could withhold authentication frames: the connect would then time out or be refused |
 | UAPSD queues | Voice queue bit set by default | 0 | Cosmetic for association |
 | RSN element | The supplicant's element, copied into the request | 22 bytes: version 1, CCMP group and pairwise, PSK, no capabilities; the same bytes in message 2 | Same for a WPA2-PSK CCMP access point |

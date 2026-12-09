@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""The radio data stage's measurement peer on the local network (apps/board/radio.c, lan_submit).
+
+Run it on a host on the board's network before a stage 7 run; it serves one exchange and writes its measurements as
+JSON. The board finds it by a UDP broadcast to PORT and connects to it over TCP. The peer then:
+
+1. measures the idle round trip for IDLE_S with ICMP echoes, then sends 'G';
+2. times the board's UP_BYTES upload, first byte to last;
+3. sends DOWN_BYTES and times them to the board's 'D', which the board sends after the last byte;
+4. reads the board's frame stream to its end: FRAMES slots at FRAME_RATE a second, FRAME_BYTES each, every frame led by
+   a 16-byte header (b'SSFR', its slot, the microseconds from the stream's origin to its first send, the frames the board
+   skipped so far).
+
+Echoes go to the board and to this host's default gateway every PING_S through all four phases, so each phase's round
+trip on the board's side can be read beside this host's own leg to the access point. Echoes use an unprivileged ICMP
+socket (net.ipv4.ping_group_range must include the user's group).
+
+A frame's latency runs from its slot to its last byte here. The board's clock and this host's are related by the
+smallest difference between a frame's first bytes arriving here and the board's first send of it; that smallest
+difference is the clock offset plus the network's shortest one-way delay, so latencies read short by that one-way delay,
+which is at most half the smallest idle round trip.
+
+The output holds counts, sizes, times and rates only: no address, port beyond PORT, name or MAC.
+"""
+import argparse
+import json
+import math
+import os
+import select
+import socket
+import struct
+import threading
+import time
+
+# These match apps/board/radio.c (LAN_*).
+PORT = 41730
+ASK = b'sunstone-lan-peer?'
+ANSWER = b'sunstone-lan-peer!'
+UP_BYTES = 4194304
+DOWN_BYTES = 4194304
+FRAME_BYTES = 100000
+FRAMES = 150
+FRAME_RATE = 30
+HEAD = struct.Struct('<4sIII')
+# The peer's own choices.
+IDLE_S = 3.0
+PING_S = 0.01
+PING_LOST_S = 1.0
+QUIET_S = 2.0
+
+
+def now():
+    return time.monotonic_ns() / 1e9
+
+
+def default_gateway():
+    """This host's IPv4 default gateway, from the kernel's routing table; held in memory only."""
+    with open('/proc/net/route') as f:
+        for line in f.read().splitlines()[1:]:
+            fields = line.split()
+            if fields[1] == '00000000' and int(fields[3], 16) & 2:
+                return socket.inet_ntoa(struct.pack('<I', int(fields[2], 16)))
+    return None
+
+
+class Pinger(threading.Thread):
+    """ICMP echoes to each target every PING_S, each tagged with the phase current when it was sent."""
+
+    def __init__(self, targets):
+        super().__init__(daemon=True)
+        self.phase = 'idle'
+        self.stop = threading.Event()
+        self.probes = {}
+        self.sockets = {}
+        for name, address in targets.items():
+            if not address:
+                continue
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
+            s.connect((address, 0))
+            s.setblocking(False)
+            self.sockets[s] = name
+            self.probes[name] = {}
+
+    def run(self):
+        seq = 0
+        due = now()
+        while not self.stop.is_set():
+            t = now()
+            if t >= due:
+                seq = (seq + 1) & 0xffff
+                for s, name in self.sockets.items():
+                    try:
+                        s.send(struct.pack('!BBHHH', 8, 0, 0, 0, seq) + b'sunstone')
+                        self.probes[name][seq] = [now(), self.phase, None]
+                    except OSError:
+                        pass
+                due += PING_S
+                if due < t:
+                    due = t + PING_S
+            ready, _, _ = select.select(list(self.sockets), [], [], max(0.0, due - now()))
+            for s in ready:
+                while True:
+                    try:
+                        reply = s.recv(2048)
+                    except BlockingIOError:
+                        break
+                    at = now()
+                    if len(reply) >= 8 and reply[0] == 0:
+                        probe = self.probes[self.sockets[s]].get(struct.unpack_from('!H', reply, 6)[0])
+                        if probe and probe[2] is None:
+                            probe[2] = at - probe[0]
+
+    def retag(self, since, phase):
+        """Move the probes sent at or after since to phase."""
+        for probes in self.probes.values():
+            for probe in probes.values():
+                if probe[0] >= since:
+                    probe[1] = phase
+
+    def summary(self, end):
+        result = {}
+        for name, probes in self.probes.items():
+            phases = {}
+            for sent, phase, rtt in probes.values():
+                if sent > end - PING_LOST_S:
+                    continue
+                entry = phases.setdefault(phase, {'rtt': [], 'lost': 0})
+                if rtt is None:
+                    entry['lost'] += 1
+                else:
+                    entry['rtt'].append(rtt * 1000)
+            result[name] = {phase: dict(spread(entry['rtt']), sent=len(entry['rtt']) + entry['lost'], lost=entry['lost'])
+                            for phase, entry in phases.items()}
+        return result
+
+
+def spread(values):
+    """p50, p99 and maximum, in the values' unit, by nearest rank."""
+    if not values:
+        return {'p50': None, 'p99': None, 'max': None}
+    v = sorted(values)
+    def rank(p): return round(v[max(0, math.ceil(p * len(v)) - 1)], 3)
+    return {'p50': rank(0.5), 'p99': rank(0.99), 'max': round(v[-1], 3)}
+
+
+def receive_exact(connection, count):
+    data = bytearray()
+    while len(data) < count:
+        chunk = connection.recv(min(1 << 20, count - len(data)))
+        if not chunk:
+            raise EOFError('the board closed early')
+        data += chunk
+    return data
+
+
+def discover(deadline):
+    """Answer the board's asks until it connects; return the connection and the board's address."""
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    udp.bind(('', PORT))
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(('', PORT))
+    listener.listen(1)
+    asks = 0
+    board = None
+    try:
+        while now() < deadline:
+            ready, _, _ = select.select([udp, listener], [], [], max(0.0, deadline - now()))
+            if udp in ready:
+                data, source = udp.recvfrom(2048)
+                if data == ASK:
+                    asks += 1
+                    board = source[0]
+                    udp.sendto(ANSWER, source)
+            if listener in ready:
+                connection, source = listener.accept()
+                if board is None or source[0] != board:
+                    connection.close()
+                    continue
+                return connection, board, asks
+        raise TimeoutError('no board connected before the deadline; asks answered: %d' % asks)
+    finally:
+        udp.close()
+        listener.close()
+
+
+def frames(connection):
+    """Read the frame stream to its end: the board's close, or QUIET_S without bytes once a frame has arrived (the
+    board's close discards the socket without a FIN, so the stream's end may only show as silence). Returns per-frame
+    (slot, board start us, skipped, first arrival, last arrival) and how the stream ended."""
+    got = []
+    buffer = bytearray()
+    first = None
+    connection.settimeout(QUIET_S)
+    while True:
+        try:
+            chunk = connection.recv(1 << 20)
+        except socket.timeout:
+            if got:
+                return got, 'quiet'
+            continue
+        at = now()
+        if not chunk:
+            break
+        if first is None:
+            first = at
+        buffer += chunk
+        while len(buffer) >= FRAME_BYTES:
+            magic, slot, start_us, skipped = HEAD.unpack_from(buffer, 0)
+            if magic != b'SSFR':
+                raise ValueError('frame header')
+            got.append((slot, start_us, skipped, first, at))
+            del buffer[:FRAME_BYTES]
+            first = at if buffer else None
+    if buffer:
+        raise ValueError('the stream ended inside a frame')
+    return got, 'closed'
+
+
+def frame_summary(got, end):
+    if not got:
+        return {'received': 0, 'missed': FRAMES}
+    offset = min(first - start_us / 1e6 for _, start_us, _, first, _ in got)
+    latency = [(last - offset - slot / FRAME_RATE) * 1000 for slot, _, _, _, last in got]
+    send = [(last - offset - start_us / 1e6) * 1000 for _, start_us, _, _, last in got]
+    slots = [g[0] for g in got]
+    return {'slots': FRAMES, 'received': len(got), 'missed': FRAMES - len(got),
+            'skipped_by_board': got[-1][2] + (FRAMES - 1 - slots[-1]),
+            'in_order': slots == sorted(set(slots)),
+            'latency_ms': spread(latency), 'send_to_received_ms': spread(send),
+            'delivered_mbit_s': round(len(got) * FRAME_BYTES * 8 / (FRAMES / FRAME_RATE) / 1e6, 2), 'end': end}
+
+
+def serve(wait_s):
+    connection, board, asks = discover(now() + wait_s)
+    connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    connection.settimeout(60)
+    pinger = Pinger({'board': board, 'gateway': default_gateway()})
+    pinger.start()
+    result = {'asks_answered': asks}
+    try:
+        time.sleep(IDLE_S)
+        pinger.phase = 'up'
+        connection.sendall(b'G')
+        data = connection.recv(1 << 20)
+        first = now()
+        count = len(data)
+        while count < UP_BYTES:
+            chunk = connection.recv(min(1 << 20, UP_BYTES - count))
+            if not chunk:
+                raise EOFError('the board closed during the upload')
+            count += len(chunk)
+        last = now()
+        result['up'] = {'bytes': count, 'seconds': round(last - first, 4),
+                        'mbit_s': round(count * 8 / (last - first) / 1e6, 3)}
+        pinger.phase = 'down'
+        start = now()
+        connection.sendall(bytes(DOWN_BYTES))
+        if receive_exact(connection, 1) != b'D':
+            raise ValueError('the board did not acknowledge the download')
+        end = now()
+        result['down'] = {'bytes': DOWN_BYTES, 'seconds': round(end - start, 4),
+                          'mbit_s': round(DOWN_BYTES * 8 / (end - start) / 1e6, 3)}
+        pinger.phase = 'frames'
+        got, end = frames(connection)
+        result['frames'] = frame_summary(got, end)
+        pinger.phase = 'after'
+        if got:
+            pinger.retag(got[-1][4], 'after')
+    except (OSError, EOFError, ValueError) as error:
+        result['error'] = type(error).__name__ + ': ' + str(error).replace(board, 'board')
+    finally:
+        connection.close()
+        end = now()
+        time.sleep(PING_LOST_S)
+        pinger.stop.set()
+        pinger.join()
+        result['rtt_ms'] = pinger.summary(end + PING_LOST_S)
+    return result
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--out', required=True, help='JSON file for the measurements')
+    p.add_argument('--wait', type=float, default=600, help='seconds to wait for the board to ask and connect')
+    a = p.parse_args()
+    try:
+        result = serve(a.wait)
+    except (OSError, TimeoutError) as error:
+        result = {'error': type(error).__name__ + ': ' + str(error)}
+    tmp = a.out + '.part'
+    with open(tmp, 'w') as f:
+        json.dump(result, f, indent=2)
+        f.write('\n')
+    os.replace(tmp, a.out)
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == '__main__':
+    main()

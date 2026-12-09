@@ -21,8 +21,9 @@
 #define A733_POWER_DOMAIN4_FAULT  (1u << 12)
 #define A733_POWER_DOMAIN5_FAULT  (1u << 13)
 #define A733_POWER_DOMAIN2_FAULT  (1u << 14)
+#define A733_POWER_DOMAIN3_FAULT  (1u << 15)
 _Static_assert(((A733_POWER_SUPPLY_DONE | A733_POWER_DCDC2_VERIFIED | A733_POWER_DCDC4_VERIFIED |
-    A733_POWER_DOMAIN1_FAULT | A733_POWER_DOMAIN2_FAULT | A733_POWER_DOMAIN4_FAULT | A733_POWER_DOMAIN5_FAULT) &
+    A733_POWER_DOMAIN1_FAULT | A733_POWER_DOMAIN2_FAULT | A733_POWER_DOMAIN3_FAULT | A733_POWER_DOMAIN4_FAULT | A733_POWER_DOMAIN5_FAULT) &
     (A733_POWER_PROVIDER_READY | A733_POWER_PMIC_TRANSFER)) == 0, "state-word bits are disjoint");
 
 #define A733_POWER_PCK_DOMAIN(domain) (UINT32_C(0x07060000) + UINT32_C(0x1000) * (domain))
@@ -72,7 +73,7 @@ struct a733_power_domain {
     unsigned delays_ready; /* all five delay words written and read back */
     uint64_t command_at, deadline;
 };
-#define A733_POWER_DOMAINS 4u /* 1, 4, 5 and 2 */
+#define A733_POWER_DOMAINS 5u /* 1, 4, 5, 2 and 3 */
 struct a733_power_domains {
     struct a733_power_domains *self;
     struct a733_pmic *pmic;
@@ -123,18 +124,18 @@ int a733_power_domains_settled_supply(struct a733_power_domains *);
  * one read gap. The service task then holds its core for up to that bound.
  * Returns 0 once the service has run. */
 int a733_power_domains_measure_transitions(struct a733_power_domains *);
-/* Register a zeroed row before the service task first runs: domain 1, 2, 4 or
+/* Register a zeroed row before the service task first runs: domain 1, 2, 3, 4 or
  * 5, the consumer's owner identity and its rail token, which must hold the
- * domain's supply (DCDC2 for domains 1, 2 and 4, DCDC4 for domain 5) by the time
+ * domain's supply (DCDC2 for domains 1, 2, 3 and 4, DCDC4 for domain 5) by the time
  * of the first request. The token storage stays at this address and is not
  * changed while the row is counted. Returns 1 on success, no hardware access.
  * Inline, so that the GPU platform registers its row without linking the
  * owner. The NPU startup uses a domain-4 row and retains it at local CLOSE;
- * the video decoder uses a domain-2 row. */
+ * the video decoder uses a domain-2 row and the video encoder a domain-3 row. */
 static inline int a733_power_domain_row_init(struct a733_power_domain_row *r, struct a733_power_domains *d,
     unsigned domain, uint64_t owner, const struct a733_rail_token *rail)
 {
-    if (!r || r->domains || !d || d->self != d || d->running || (domain != 1 && domain != 2 && domain != 4 && domain != 5) ||
+    if (!r || r->domains || !d || d->self != d || d->running || (domain != 1 && domain != 2 && domain != 3 && domain != 4 && domain != 5) ||
         !owner || !rail || !a733_ranges_disjoint(r, sizeof(*r), d, sizeof(*d))) return 0;
     *r = (struct a733_power_domain_row){.domains = d, .rail = rail, .next = d->rows, .notify = d->ops.notify,
         .notify_context = d->context, .owner = owner, .domain = domain};

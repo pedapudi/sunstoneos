@@ -59,6 +59,9 @@ struct board_radio_config {
     const char *data_request;
     unsigned data_request_bytes;
     uint32_t data_body_bytes;
+    /* With data: first ask the local network for a measurement peer (tools/lan_peer.py) by one UDP broadcast, repeated;
+     * when one answers, the exchange runs with it in place of the HTTP request (apps/board/radio.c, lan_submit). */
+    unsigned lan;
     /* Stop after enumeration (no four-bit widening, no transport, no firmware), for the smallest
      * probe; the owner then reports BOARD_RADIO_SCANNED with the report at stage enumerated. */
     unsigned enumeration_only;
@@ -133,6 +136,16 @@ struct board_radio {
     unsigned data_step,data_sent,data_match;
     uint64_t data_handle,data_at,data_first;
     atomic_uint data_done;
+    /* The exchange's time split window, which the client sets and the owner follows: 1 open, 2 closed. The HTTP
+     * exchange opens it at its first request and closes it at its end; the local peer's, around its download. */
+    atomic_uint data_window;
+    /* The local peer's exchange (config.lan): its step, the peer's address (zeroed when the exchange ends), the socket,
+     * the discovery's attempts and start, the bytes of the current phase, and the frame stream's state: its origin, the
+     * next slot, the current frame's bytes taken, the frames skipped, the current frame's header and the time the client
+ * waits until before the next slot. */
+    unsigned lan_step,lan_attempts,lan_bytes,lan_frame,lan_frame_bytes,lan_skipped;
+    uint8_t lan_peer[4],lan_head[16];
+    uint64_t lan_handle,lan_at,lan_origin,lan_until;
     /* The data stage's time split (struct a733_radio_timing): the owner's running wait counts, in microseconds where
      * they are times, and both these and the controller's counts as they stood when the window opened. timing_state:
      * 0 not open, 1 open, 2 closed and recorded in timing. */
@@ -214,8 +227,9 @@ struct board_radio_profile {
  * is 1). The profile sets network_dhcp, address_timeout_ticks and lease_cap_ticks, tx_timeout_us and queue_timeout_ticks
  * for the network, and client_timeout_ticks for the resolve. */
 #define BOARD_RADIO_STAGE_ADDRESS 6u
-/* 7: the address stage, resolving the data host's name, then one HTTP GET over TCP to it (apps/board/radio.c). The
- * profile is the address stage's. */
+/* 7: the address stage, resolving the data host's name, then one HTTP GET over TCP to it (apps/board/radio.c), or, when
+ * a measurement peer on the local network answers first, a measured exchange with that peer. The profile is the address
+ * stage's. */
 #define BOARD_RADIO_STAGE_DATA 7u
 static inline int board_radio_stage_associates(unsigned stage)
 {return stage>=BOARD_RADIO_STAGE_ASSOCIATE&&stage<=BOARD_RADIO_STAGE_DATA;}
