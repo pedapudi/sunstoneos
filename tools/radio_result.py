@@ -22,7 +22,7 @@ TIMING_BYTES = 60        # struct a733_radio_timing, present when head flags bit
 FLOW_BYTES = 80          # struct a733_radio_flow, present when head flags bit 17 is set
 STATION_BYTES = 128      # struct a733_radio_station, present when head flags bit 18 is set; the last section
 STATION_BYTES_96 = 96    # the station section before it carried rx_seen
-PHASES_BYTES = 256       # struct a733_radio_phases, present when head flags bit 19 is set; after the station section
+PHASES_BYTES = 272       # struct a733_radio_phases, present when head flags bit 19 is set; after the station section
 EXCHANGE_PHASES = ('up_reference', 'up_current', 'down', 'stream')
 WAIT_REASONS = ('nothing_queued', 'held_for_buffers', 'sd_request', 'queued_not_held')
 # The radio owner runs on core 0, a Cortex-A55 at the approved CPU-L point (docs/cpu-start.md, docs/status/cpu-topology.md).
@@ -199,7 +199,8 @@ def decode(data):
             'entropy_unqualified': bool(values['flags'] & 1), 'ssid_matched': bool(values['flags'] & 2),
             'rsn_psk_ccmp': bool(values['flags'] & 4), 'target_built': bool(values['flags'] & 8),
             'entropy_ready': bool(values['flags'] & 16), 'credential_present': bool(values['flags'] & 32),
-            'entropy_failed': bool(values['flags'] & 64),
+            'entropy_failed': bool(values['flags'] & 64), 'firmware_offers_5ghz': bool(values['flags'] & 128),
+            'ssid_heard_on_5ghz': bool(values['flags'] & 256),
             'candidates': values['candidates'], 'frequency_mhz': values['frequency_rssi'] & 0xffff,
             'rssi_dbm': rssi - 65536 if rssi >= 32768 else rssi,
             'ms_connect_mod_65536': values['ms_connect'], 'ms_authorized_mod_65536': values['ms_authorized']}
@@ -247,9 +248,9 @@ def decode_phases(raw):
     TCP payload each, so it is an upper bound on the phase's goodput."""
     phases = {}
     for i, name in enumerate(EXCHANGE_PHASES):
-        window, *rest = struct.unpack_from('<16I', raw, i * 64)
+        window, *rest = struct.unpack_from('<17I', raw, i * 68)
         waits, (sent, received, refused, holds_reserve, holds_cap) = rest[:4], rest[4:9]
-        passes, session_polls, us_poll, us_session, us_live, us_net = rest[9:]
+        passes, session_polls, us_poll, us_session, us_live, us_net, transfers = rest[9:]
         if not window:
             phases[name] = None
             continue
@@ -258,7 +259,8 @@ def decode_phases(raw):
         phases[name] = {'window_ms': round(window / 1000, 3), 'ms': split,
                         'share': {k: round(v * 1000 / window, 3) for k, v in split.items()},
                         'sent': sent, 'received': received, 'refused': refused,
-                        'holds_reserve': holds_reserve, 'holds_cap': holds_cap,
+                        'holds_reserve': holds_reserve, 'holds_cap': holds_cap, 'transfers': transfers,
+                        'frames_per_transfer': round(sent / transfers, 2) if transfers else None,
                         'sent_mbit_s': round(sent * 1460 * 8 / window, 2),
                         'owner': {'passes': passes, 'session_polls': session_polls, 'poll_ms': round(us_poll / 1000, 3),
                                   'session_ms': round(us_session / 1000, 3), 'live_ms': round(us_live / 1000, 3),

@@ -238,19 +238,19 @@ static int event_work(void *cookie)
 #endif
 #ifdef SUNSTONE_A733_RADIO_IRQ
 /* The local exchange's phases (struct a733_radio_phases), timed by the owner from the client's lan_phase. */
-static void phase_counts(const struct board_radio *r,uint64_t c[11])
+static void phase_counts(const struct board_radio *r,uint64_t c[12])
 {
     const struct aic8800_network *n=&r->session.sockets.network;const struct aic8800_sdio_transport *t=&r->session.transport;
     c[0]=n->tx_bus_completions;c[1]=n->rx_packets;c[2]=n->tx_refused;c[3]=t->flow.holds_reserve;c[4]=t->flow.holds_cap;
     for(unsigned i=0;i<4u;++i)c[5+i]=r->profile[i];
-    c[9]=r->session.live_us;c[10]=r->session.net_us;
+    c[9]=r->session.live_us;c[10]=r->session.net_us;c[11]=r->session.data.transfers;
 }
 /* Writes the phase being timed as it stands at now. */
 static void phase_close(struct board_radio *r,uint64_t now)
 {
     if(r->phase_seen-1u>=4u)return;
 #define u32(v) ((v)>UINT32_MAX?UINT32_MAX:(uint32_t)(v))
-    uint64_t c[11];phase_counts(r,c);
+    uint64_t c[12];phase_counts(r,c);
     struct a733_radio_phase *p=&r->phases.phase[r->phase_seen-1u];
     p->us_window=u32(now-r->phase_at);
     for(unsigned i=0;i<4u;++i)p->us_wait[i]=u32(r->phase_wait[i]);
@@ -259,6 +259,7 @@ static void phase_close(struct board_radio *r,uint64_t now)
     p->passes=u32(c[5]-r->phase_base[5]);p->session_polls=u32(c[6]-r->phase_base[6]);
     p->us_poll=u32(c[7]-r->phase_base[7]);p->us_session=u32(c[8]-r->phase_base[8]);
     p->us_live=u32(c[9]-r->phase_base[9]);p->us_net=u32(c[10]-r->phase_base[10]);
+    p->transfers=u32(c[11]-r->phase_base[11]);
 #undef u32
 }
 static void phase_follow(struct board_radio *r,uint64_t now)
@@ -608,6 +609,7 @@ static void assoc_update(struct board_radio *r)
     if(!r->config.associate||r->wiped||!r->config.report_memory.allocate)return;
     struct a733_radio_assoc *a=&r->assoc;
     a->flags|=1u; /* the entropy is unqualified: bring-up only */
+    if(r->session.wifi.band_5g)a->flags|=128u; /* the firmware's stack-start confirmation offers 5 GHz */
     a->link=(uint32_t)r->session.wifi.link;a->status=r->session.wifi.station_event.status;
     a->supplicant=(uint32_t)r->session.supplicant.state;a->rsn=(uint32_t)r->session.supplicant.rsn_state;
     a->eapol_rx=r->session.supplicant.eapol_rx;a->eapol_tx=r->session.supplicant.eapol_tx;
@@ -668,6 +670,7 @@ static void assoc_candidate(struct board_radio *r,const struct aic8800_dispatch_
     r->assoc.flags|=32u;
     if(ssid_bytes!=sc->ssid_bytes||memcmp(ssid,sc->ssid,ssid_bytes))return;
     ++r->assoc.candidates;r->assoc.flags|=2u;
+    if(sc->band)r->assoc.flags|=256u; /* the credential's SSID heard on 5 GHz */
     const uint8_t *element=NULL;size_t n=0;int passed=0,became=0;
     if(e->bytes>36&&e->bytes<=sizeof(e->payload)){
         const uint8_t *ie=e->payload+36,*end=e->payload+e->bytes;

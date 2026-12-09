@@ -27,7 +27,7 @@ static int eapol(const uint8_t *p,size_t n)
 int aic8800_data_init(struct aic8800_data *d)
 {
     if(!d||d->initialized)return 0;
-    struct aic8800_data fresh={0};fresh.initialized=1;*d=fresh;return 1;
+    memset(d,0,sizeof(*d));d->initialized=1;return 1;
 }
 int aic8800_data_claim(struct aic8800_data *d,const void *owner,const struct aic8800_wifi *w,uint64_t now)
 {
@@ -51,10 +51,49 @@ void aic8800_data_observe(struct aic8800_data *d,const void *owner,uint64_t now)
     if(active(d)&&(!linked(d)||d->result.generation!=d->wifi->association_generation))
         aic8800_data_stop(d,owner,AIC8800_DATA_LINK_ERROR);
 }
+static uint32_t start_of(const struct aic8800_data *d,unsigned i){return i?d->ends[i-1u]:0u;}
+/* Removes the first lead packed frames, or with lead 0 those whose deadline has passed at now, and moves the rest, in
+ * order, to the front of the request; the worker's deadline becomes the earliest kept. Returns the frames removed. */
+static unsigned compact(struct aic8800_data *d,unsigned lead,uint64_t now)
+{
+    unsigned kept=0;uint32_t at=0;
+    for(unsigned i=0;i<d->frames;++i){
+        if(lead?i<lead:now>=d->deadlines[i])continue;
+        const uint32_t from=start_of(d,i),bytes=d->ends[i]-from;
+        if(from!=at)memmove(d->request+at,d->request+from,bytes);
+        at+=bytes;d->ends[kept]=at;d->deadlines[kept]=d->deadlines[i];d->ahead[kept]=d->ahead[i];++kept;
+    }
+    const unsigned removed=d->frames-kept;d->frames=kept;
+    for(unsigned i=0;i<kept;++i)if(!i||d->deadlines[i]<d->deadline)d->deadline=d->deadlines[i];
+    return removed;
+}
 int aic8800_data_expire(struct aic8800_data *d,const void *owner,uint64_t now)
 {
-    if(!d||!d->initialized||d->owner!=owner||d->state!=AIC8800_DATA_REQUEST||d->result.eapol||now<d->deadline)return 0;
-    d->result.expired=1;d->result.bus_transferred=0;d->state=AIC8800_DATA_DONE;return 1;
+    if(!d||!d->initialized||d->owner!=owner||d->state!=AIC8800_DATA_REQUEST||d->result.eapol||d->lent||
+        now<d->deadline)return 0;
+    d->frames_expired+=compact(d,0,now);
+    if(!d->frames){d->result.expired=1;d->state=AIC8800_DATA_DONE;}
+    return 1;
+}
+/* Packs an ordinary frame after the packed ones, or ahead of all but the frames packed ahead before it, which keeps
+ * those in their order. */
+static void pack(struct aic8800_data *d,const uint8_t *p,size_t n,uint64_t deadline,int ahead)
+{
+    const size_t payload=n-14,length=28+payload,record=(4+length+3)&~(size_t)3;
+    unsigned i=d->frames;
+    if(ahead){i=0;while(i<d->frames&&d->ahead[i])++i;}
+    const uint32_t at=start_of(d,i),end=d->frames?d->ends[d->frames-1u]:0u;
+    if(at<end){
+        memmove(d->request+at+record,d->request+at,end-at);
+        for(unsigned k=d->frames;k>i;--k){
+            d->ends[k]=d->ends[k-1u]+(uint32_t)record;d->deadlines[k]=d->deadlines[k-1u];d->ahead[k]=d->ahead[k-1u];}
+    }
+    uint8_t *q=d->request+at;
+    memset(q,0,32);put16(q,(uint16_t)length);q[2]=1;q[3]=aic8800_sdio_header_crc(q);put16(q+4,(uint16_t)payload);
+    memcpy(q+12,p,14);q[26]=1; /* AC_BE */ q[27]=d->wifi->peer_qos?0:0xff;q[28]=d->wifi->vif;q[29]=d->wifi->ap_index;
+    memcpy(q+32,p+14,payload);memset(q+4+length,0,record-4-length);
+    d->ends[i]=at+(uint32_t)record;d->deadlines[i]=deadline;d->ahead[i]=(uint8_t)!!ahead;++d->frames;
+    if(d->frames==1u||deadline<d->deadline)d->deadline=deadline;
 }
 int aic8800_data_authorize_open(struct aic8800_data *d,const void *owner,uint64_t record)
 {
@@ -63,10 +102,19 @@ int aic8800_data_authorize_open(struct aic8800_data *d,const void *owner,uint64_
     d->open_authority=record;d->open_generation=d->wifi->association_generation;return 1;
 }
 int aic8800_data_send(struct aic8800_data *d,const void *owner,const uint8_t *p,size_t n,uint64_t now,uint64_t deadline)
+{ return aic8800_data_send_ahead(d,owner,p,n,now,deadline,0); }
+int aic8800_data_send_ahead(struct aic8800_data *d,const void *owner,const uint8_t *p,size_t n,uint64_t now,
+    uint64_t deadline,int ahead)
 {
-    if(!d||!d->initialized||d->owner!=owner||d->state!=AIC8800_DATA_IDLE||!p||n<14||
+    if(!d||!d->initialized||d->owner!=owner||!p||n<14||
         n>AIC8800_DATA_ETHERNET_BYTES||now<d->last_now||deadline<=now||!linked(d)||!equal(p+6,d->wifi->mac,6))return 0;
     unsigned control=be16(p+12)==0x888e;
+    /* An ordinary frame joins packed ordinary frames of the same association while none is lent to a transfer. */
+    if(d->state==AIC8800_DATA_REQUEST&&!control&&!d->result.eapol&&!d->lent&&d->frames<AIC8800_DATA_AGGREGATE&&
+        d->result.generation==d->wifi->association_generation&&port_open(d)&&be16(p+12)>=1536){
+        pack(d,p,n,deadline,ahead);d->last_now=now;return 1;
+    }
+    if(d->state!=AIC8800_DATA_IDLE)return 0;
     const uint8_t pae[]={1,0x80,0xc2,0,0,3};
     if(control) {
         if(!eapol(p+14,n-14)||(!equal(p,d->wifi->target.bssid,6)&&!equal(p,pae,6))||
@@ -74,25 +122,44 @@ int aic8800_data_send(struct aic8800_data *d,const void *owner,const uint8_t *p,
     }else if(!port_open(d)||be16(p+12)<1536)return 0;
     d->result=(struct aic8800_data_result){.generation=d->wifi->association_generation,.eapol=(uint8_t)control};
     if(control)d->result.sequence=d->next_sequence++;
-    memset(d->request,0,sizeof(d->request));
     uint8_t *q=d->request;size_t payload=n-14,length=28+payload;
+    memset(q,0,AIC8800_DATA_PACKET_BYTES);
     put16(q,(uint16_t)length);q[2]=1;q[3]=aic8800_sdio_header_crc(q);
     put16(q+4,(uint16_t)payload);if(control)put32(q+8,0x80000000u|d->result.sequence);
     memcpy(q+12,p,14);
     q[26]=1; /* AC_BE */ q[27]=d->wifi->peer_qos?0:0xff;
     q[28]=d->wifi->vif;q[29]=d->wifi->ap_index;
     memcpy(q+32,p+14,payload);
-    size_t bytes=(4+length+3)&~(size_t)3;
-    if(bytes%512)bytes+=4;
-    d->request_bytes=(bytes+511)&~(size_t)511;
+    d->frames=1;d->lent=0;d->ends[0]=(uint32_t)((4+length+3)&~(size_t)3);d->deadlines[0]=deadline;d->request_bytes=0;
+    d->ahead[0]=(uint8_t)!!ahead;
     d->last_now=now;d->deadline=deadline;d->completion_deadline=0;d->state=AIC8800_DATA_REQUEST;return 1;
+}
+unsigned aic8800_data_lend(struct aic8800_data *d,const void *owner,unsigned allowed)
+{
+    if(!d||!d->initialized||d->owner!=owner||d->state!=AIC8800_DATA_REQUEST||d->lent||!d->frames||!allowed)return 0;
+    const unsigned count=allowed<d->frames?allowed:d->frames;
+    /* The end mark: a zero-length header after the last frame lent, unless that frame ends a block. A transfer of
+     * fewer frames than are packed saves the next frame's first bytes under the mark. The rest of the last block
+     * is zero when no frame follows, and the following frame's bytes otherwise, which the chip reads past the mark
+     * as it does the vendor's unused buffer. */
+    const uint32_t end=d->ends[count-1u];size_t bytes=end;
+    if(end%512u){
+        if(count<d->frames)memcpy(d->mark_saved,d->request+end,4);
+        memset(d->request+end,0,4);bytes+=4;
+    }
+    bytes=(bytes+511u)&~(size_t)511u;
+    if(count==d->frames)memset(d->request+end,0,bytes-end);
+    d->lent=count;d->request_bytes=bytes;return count;
 }
 int aic8800_data_sent(struct aic8800_data *d,const void *owner)
 {
-    if(!d||d->owner!=owner||d->state!=AIC8800_DATA_REQUEST)return 0;
-    d->result.bus_transferred=1;
-    if(d->result.eapol)d->state=AIC8800_DATA_WAITING;
-    else {d->state=AIC8800_DATA_DONE;d->completion_deadline=d->deadline;}
+    if(!d||d->owner!=owner||d->state!=AIC8800_DATA_REQUEST||!d->lent)return 0;
+    d->result.bus_transferred=1;++d->transfers;
+    if(d->result.eapol){d->lent=0;d->frames=0;d->state=AIC8800_DATA_WAITING;return 1;}
+    const unsigned count=d->lent;d->lent=0;d->frames_sent+=count;
+    if(count<d->frames&&d->ends[count-1u]%512u)memcpy(d->request+d->ends[count-1u],d->mark_saved,4);
+    compact(d,count,0);
+    if(!d->frames){d->state=AIC8800_DATA_DONE;d->completion_deadline=d->deadline;}
     return 1;
 }
 /* The PHY data rate of a received record in Mbit/s, rounded down, from its header (the reference's struct hw_rxhdr,

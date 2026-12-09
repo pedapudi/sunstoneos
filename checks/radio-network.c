@@ -189,9 +189,14 @@ static int network_write(void *context,uint32_t offset,uint32_t value)
 {
     int ok=write_cb(context,offset,value);
     if(offset==0x200&&m.write&&m.position==m.bytes){
-        assert(m.transmitted[2]==1);unsigned payload=m.transmitted[4]|(unsigned)m.transmitted[5]<<8;
-        assert(payload<=1500&&payload+32<=m.bytes);uint8_t ethernet[1514];
-        memcpy(ethernet,m.transmitted+12,14);memcpy(ethernet+14,m.transmitted+32,payload);peer(ethernet,payload+14);
+        /* Every frame of the transfer, up to its end mark (aic8800_data.h AIC8800_DATA_AGGREGATE). */
+        for(unsigned at=0;at+4<=m.bytes;){
+            const unsigned length=(m.transmitted[at]|(unsigned)m.transmitted[at+1]<<8)&0x0fffu;if(!length)break;
+            assert(m.transmitted[at+2]==1);unsigned payload=m.transmitted[at+4]|(unsigned)m.transmitted[at+5]<<8;
+            assert(payload<=1500&&length==28+payload&&at+4+length<=m.bytes);uint8_t ethernet[1514];
+            memcpy(ethernet,m.transmitted+at+12,14);memcpy(ethernet+14,m.transmitted+at+32,payload);peer(ethernet,payload+14);
+            at+=(4+length+3)&~3u;
+        }
     }
     return ok;
 }

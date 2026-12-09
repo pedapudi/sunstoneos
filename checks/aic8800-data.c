@@ -6,7 +6,7 @@
 static struct aic8800_wifi wifi;
 static struct aic8800_data data;
 static uint8_t expected[2][1536], rx_packet[128], ethernet[1514];
-static unsigned sent_data;
+static unsigned sent_data,last_frames,aggregate_case;
 static int uncertain_write, late_bus;
 static int data_clock(void *ctx,uint64_t *out)
 {
@@ -39,9 +39,10 @@ static int data_write(void *ctx,uint32_t off,uint32_t value)
     if(off==0x200&&m.write&&m.position==m.bytes&&wifi.state==AIC8800_WIFI_REQUEST)++wifi_commands;
     else if(off==0x200&&m.write&&m.position==m.bytes) {
         ++sent_data;assert(m.bytes==data.request_bytes&&!memcmp(m.transmitted,data.request,m.bytes));
-        if(chip.enabled){if(!chip_free())chip.wedged=1;else ++chip.queued;}
+        last_frames=data.lent; /* each frame takes one of the chip's buffers */
+        if(chip.enabled){if(chip_free()<last_frames)chip.wedged=1;else chip.queued+=last_frames;}
         assert(host.request.data==data.request); /* CMD53 borrows the worker's packet. */
-        assert(!memcmp(m.transmitted,expected[data.result.eapol?0:1],m.bytes));
+        if(!aggregate_case)assert(last_frames==1&&!memcmp(m.transmitted,expected[data.result.eapol?0:1],m.bytes));
     }
     return ok;
 }
@@ -170,6 +171,74 @@ static void rate_cases(void)
         data.rx_rate=0xee;rx(record,n);until_held();assert(data.rx_rate==cases[i].mbit);
         assert(aic8800_transport_consume(&transport)&&aic8800_transport_consume(&transport)&&!data.held);idle();
     }
+}
+/* The records of the last transfer: each frame's first payload byte, at most 64; returns the frames before the end
+ * mark, and checks that each matches the golden frame but for that byte and that the mark and its block are whole. */
+static unsigned transfer_frames(uint8_t first[64])
+{
+    unsigned at=0,frames=0;
+    while(at+4<=m.bytes){
+        const unsigned length=(m.transmitted[at]|(unsigned)m.transmitted[at+1]<<8)&0x0fffu;if(!length)break;
+        assert(length==28+1500&&frames<64);first[frames++]=m.transmitted[at+32];
+        uint8_t record[1532];memcpy(record,m.transmitted+at,sizeof(record));record[32]=expected[1][32];
+        assert(!memcmp(record,expected[1],sizeof(record)));at+=1532;
+    }
+    assert(at%512?at+4<=m.bytes&&!m.transmitted[at]&&!m.transmitted[at+1]&&!m.transmitted[at+2]&&!m.transmitted[at+3]:1);
+    assert(m.bytes==((at%512?at+4:at)+511)/512*512);
+    return frames;
+}
+static void pack_frame(uint8_t marker,int ahead,uint64_t deadline)
+{
+    ethernet[14]=marker;assert(aic8800_transport_send_data_ahead(&transport,ethernet,sizeof(ethernet),ahead,deadline));
+}
+/* Aggregation, as the vendor's aicwf_sdio_send (aic8800_fdrv/aicwf_sdio.c): the frames packed while a frame waits for the
+ * chip's buffers go in one transfer, at most the free count less the reserve and at most AIC8800_DATA_AGGREGATE, each
+ * as its own record and the transfer ended by a zero-length header; frames from the urgent queue go ahead of the data
+ * in their own order, and a frame that waits past its deadline leaves alone. */
+static void aggregate_cases(void)
+{
+    struct aic8800_data_result result;uint8_t first[64];
+    checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));aggregate_case=1;
+    chip.enabled=1;chip.pool=40;chip.queued=35;chip.received=chip.wedged=chip.woke=chip.asleep=0;m.card[1][3]=40;
+    transport.flow_reference=1; /* no frame cap: the reserve alone limits the transfer */
+    for(unsigned i=0;i<5;++i)pack_frame((uint8_t)(0x40+i),0,m.now+2000);
+    assert(data.frames==5);
+    for(unsigned i=0;i<1000&&sent_data<1u;++i)step();
+    assert(sent_data==1&&last_frames==3&&transfer_frames(first)==3&&first[0]==0x40&&first[2]==0x42&&m.bytes==4608);
+    for(unsigned i=0;i<1000&&data.frames!=2u;++i)step();
+    assert(data.frames==2&&data.state==AIC8800_DATA_REQUEST&&chip.queued==38);
+    chip.queued=35;for(unsigned i=0;i<1000&&sent_data<2u;++i)step();
+    assert(sent_data==2&&last_frames==2&&transfer_frames(first)==2&&first[0]==0x43&&first[1]==0x44&&m.bytes==3072);
+    for(unsigned i=0;i<1000&&data.state!=AIC8800_DATA_DONE;++i)step();
+    assert(aic8800_transport_take_data_result(&transport,&result)&&result.bus_transferred&&!result.expired);
+    assert(data.frames_sent==5&&data.transfers==2&&!data.frames_expired);idle();
+    /* Frames from the urgent queue go ahead of the data, in their order. */
+    chip.queued=38;pack_frame(0x50,0,m.now+2000);pack_frame(0x51,0,m.now+2000);pack_frame(0x60,1,m.now+2000);
+    pack_frame(0x61,1,m.now+2000);chip.queued=0;for(unsigned i=0;i<1000&&sent_data<3u;++i)step();
+    assert(sent_data==3&&transfer_frames(first)==4&&first[0]==0x60&&first[1]==0x61&&first[2]==0x50&&first[3]==0x51);
+    for(unsigned i=0;i<1000&&data.state!=AIC8800_DATA_DONE;++i)step();
+    assert(aic8800_transport_take_data_result(&transport,&result));idle();
+    /* At most 64 frames are packed, and a chip with 127 free buffers takes them all in one 98,304-byte transfer. */
+    chip.queued=38;{unsigned packed=0;ethernet[14]=0x70;
+        while(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),transport.deadline))++packed; /* 0.5 s on this bus */
+        assert(packed==AIC8800_DATA_AGGREGATE&&data.frames==AIC8800_DATA_AGGREGATE);}
+    chip.pool=127;chip.queued=0;for(unsigned i=0;i<20000&&sent_data<4u;++i)step();
+    assert(sent_data==4&&last_frames==64&&transfer_frames(first)==64&&m.bytes==98304);
+    for(unsigned i=0;i<20000&&data.state!=AIC8800_DATA_DONE;++i)step();
+    assert(aic8800_transport_take_data_result(&transport,&result));idle();chip.pool=40;
+    /* A frame that waits past its deadline leaves alone; the one packed after it, with a later deadline, stays. The
+     * chip still delivers frames meanwhile, so the transport does not count it wedged. */
+    chip.queued=38;pack_frame(0x80,0,m.now+300);pack_frame(0x81,0,m.now+2000);
+    for(unsigned i=0;i<1000&&!(transport.credit_until>m.now);++i)step();
+    {uint8_t notice[12];cfm(notice,0,0);rx(notice,sizeof(notice));}raw();
+    for(unsigned i=0;i<1000&&data.frames==2u;++i)step();
+    assert(data.frames==1&&data.frames_expired==1&&data.state==AIC8800_DATA_REQUEST&&transport.state==AIC8800_TRANSPORT_RUNTIME);
+    chip.queued=0;for(unsigned i=0;i<1000&&sent_data<5u;++i)step();
+    assert(sent_data==5&&transfer_frames(first)==1&&first[0]==0x81);
+    for(unsigned i=0;i<1000&&data.state!=AIC8800_DATA_DONE;++i)step();
+    assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
+    transport.flow_reference=0;chip.enabled=0;chip.queued=0;aggregate_case=0;
+    checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
 }
 int main(int argc,char **argv)
 {
@@ -401,6 +470,7 @@ int main(int argc,char **argv)
     assert(wifi.answers==1u&&wifi.answer[0].rate==0x2c0bu&&wifi.answer[0].failed==77u&&!wifi.answer[0].rssi);
     bus_done();assert(sent_data==probe_sent+1&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);
     idle();chip.enabled=0;chip.queued=0;m.now+=2000;
+    aggregate_cases();
     /* A frame held at the reserve for its whole deadline while the chip delivers nothing: the chip has wedged, and
      * the transport fails so that the radio's failure shutdown runs and its record returns. */
     const unsigned wedge_sent=sent_data;
@@ -410,5 +480,5 @@ int main(int argc,char **argv)
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));late_bus=1;
     bus_done();assert(data.state==AIC8800_DATA_FAULT&&data.result.bus_transferred);retained_fault();
-    puts("AIC data: source descriptors, credits, EAPOL status, open-port authority, retained RX, reorder-flagged and A-MSDU receive, generation revocation and uncertain completion passed");return 0;
+    puts("AIC data: source descriptors, credits, packed transfers, EAPOL status, open-port authority, retained RX, reorder-flagged and A-MSDU receive, generation revocation and uncertain completion passed");return 0;
 }

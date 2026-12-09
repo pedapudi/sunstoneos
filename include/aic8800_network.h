@@ -54,6 +54,7 @@ struct aic8800_network {
     uint8_t urgent_storage[AIC8800_NETWORK_URGENT_SLOTS*sizeof(struct aic8800_network_packet)];
     struct aic8800_network_packet current;
     uint64_t generation,rx_packets,tx_bus_completions,rx_dropped,tx_dropped,tx_refused;
+    uint64_t seen_sent,seen_expired; /* the data worker's frames_sent and frames_expired as last counted */
     atomic_uint ready,failed,address_ready,address_failed,address_sequence;
     atomic_uint offline_request,offline_ack,offline,resume_request;
     atomic_uint lost; /* Offline after a clean unsolicited link loss, until resume. */
@@ -65,6 +66,7 @@ struct aic8800_network {
     struct aic8800_address_trace address_trace; /* Owner task: DHCP and DNS frames as they pass (aic8800_address_trace.h). */
     atomic_uint ip_wakes,ip_empty_wakes,ip_cores; /* IP task: its wakes and the cores it woke on (aic8800_network_ip_event). */
     uint8_t initialized,owns_current,active,down_sent,stack_started;
+    uint8_t current_urgent; /* current came from the urgent queue: it goes ahead of the data frames packed unsent */
     atomic_uint room_wanted,room_ready;
     uint64_t room_posts; /* owner: wakes sent to the IP task for room */ /* TCP data waits for room; the IP task is to re-check (aic8800_network.c room) */
 };

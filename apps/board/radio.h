@@ -179,7 +179,7 @@ struct board_radio {
      * phase it is timing, phase_at its start, phase_base the counts then, phase_wait its blocked time by reason. */
     atomic_uint lan_phase;
     unsigned phase_seen;
-    uint64_t phase_at,phase_base[11],phase_wait[4];
+    uint64_t phase_at,phase_base[12],phase_wait[4];
     /* Owner profile counts since the network started: passes, session polls, and microseconds in each. */
     uint64_t profile[4];
     struct a733_radio_phases phases;

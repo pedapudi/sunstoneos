@@ -73,7 +73,8 @@ _Static_assert(sizeof(struct a733_radio_result_head)%4==0,"head alignment");
  * aic8800_supplicant_state and the WPA state machine's state. eapol_rx and eapol_tx: EAPOL frames received from and sent
  * to the access point (the four-way handshake is received 1 and 3, sent 2 and 4). flags: bit 0 entropy unqualified (bring-up
  * only), 1 a scan result carried the credential's SSID, 2 its RSN element offers PSK and CCMP, 3 a target was built, 4 the CE
- * entropy reservoir was ready, 5 the credential was present at EL1, 6 the CE entropy source failed or is missing. candidates: scan results with the credential's SSID.
+ * entropy reservoir was ready, 5 the credential was present at EL1, 6 the CE entropy source failed or is missing, 7 the
+ * firmware's stack-start confirmation offers 5 GHz, 8 a scan result with the credential's SSID was on 5 GHz. candidates: scan results with the credential's SSID.
  * frequency_rssi: low 16 bits the matched access point's frequency in MHz, high 16 bits its RSSI in dBm as int16.
  * ms_connect and ms_authorized: the clock reading in milliseconds, modulo 65536, when connect started and when the
  * supplicant authorized. */
@@ -210,14 +211,15 @@ _Static_assert(sizeof(struct a733_radio_station)==128,"station section");
  * refused; holds_reserve, holds_cap: flow-control readings that held a frame at the buffer reserve or at the frame cap.
  * passes: the owner's calls of board_radio_poll, and us_poll the time spent in them; session_polls: the radio session
  * polls those passes made, and us_session the time spent in them (the transport, the SDIO host and the network service);
- * us_live, of that, proving the platform live on each session poll, and us_net in the network service.
+ * us_live, of that, proving the platform live on each session poll, and us_net in the network service. transfers: the
+ * CMD53 writes that carried the sent frames (aic8800_data transfers), so sent / transfers is the frames per transfer.
  * A phase not reached is zero. */
 struct a733_radio_phase {
     uint32_t us_window,us_wait[4],sent,received,refused,holds_reserve,holds_cap;
-    uint32_t passes,session_polls,us_poll,us_session,us_live,us_net;
+    uint32_t passes,session_polls,us_poll,us_session,us_live,us_net,transfers;
 };
 struct a733_radio_phases { struct a733_radio_phase phase[4]; };
-_Static_assert(sizeof(struct a733_radio_phases)==256,"phases section");
+_Static_assert(sizeof(struct a733_radio_phases)==272,"phases section");
 #define A733_RADIO_DATA_COMPLETE 1u
 #define A733_RADIO_DATA_MALFORMED 2u
 #define A733_RADIO_DATA_STATUS 4u

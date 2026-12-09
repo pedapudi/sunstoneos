@@ -76,7 +76,7 @@ def main():
     assert assoc == {'stage': 'authorized', 'link': 'secured', 'status_code': 0, 'supplicant_state': 2, 'rsn_state': 9,
                      'eapol_received': 4, 'eapol_sent': 4, 'entropy_unqualified': True, 'ssid_matched': True,
                      'rsn_psk_ccmp': True, 'target_built': True, 'entropy_ready': True, 'credential_present': True,
-                     'entropy_failed': False, 'candidates': 2, 'frequency_mhz': 2437, 'rssi_dbm': -41,
+                     'entropy_failed': False, 'firmware_offers_5ghz': False, 'ssid_heard_on_5ghz': False, 'candidates': 2, 'frequency_mhz': 2437, 'rssi_dbm': -41,
                      'ms_connect_mod_65536': 15000, 'ms_authorized_mod_65536': 15900}, assoc
     assert radio_result.decode(RECORD)['association'] is None
     # An access point entry holds BSSID, RSSI, frequency and channel. An entry with an SSID length or SSID bytes is

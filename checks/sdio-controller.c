@@ -21,7 +21,7 @@
 struct model {
     uint32_t regs[256], r1_status;
     uint8_t card[8][0x20000];
-    uint8_t transmitted[4096];
+    uint8_t transmitted[511u * 512u]; /* the largest CMD53 write (SUNXI_SDIO_MAX_BYTES) */
     uint64_t now;
     unsigned accesses, words, ready_requests, command_count;
     unsigned bytes, position, status_reads, module_divisor, module_calls;

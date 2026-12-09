@@ -299,6 +299,7 @@ int aic8800_network_activate(struct aic8800_network *n,const struct aic8800_netw
         c->transport->card->host->state!=SUNXI_SDIO_READY)return 0;
     if(a733_ranges_overlap_or_wrap(n,sizeof(*n),c,sizeof(*c)))return 0;
     memset(n,0,sizeof(*n));n->initialized=1;n->config=*c;n->generation=generation;
+    if(c->transport->data){n->seen_sent=c->transport->data->frames_sent;n->seen_expired=c->transport->data->frames_expired;}
     aic8800_address_trace_start(&n->address_trace,c->transport->wifi->mac,c->transport->card->host->last_now);
     if(c->dispatcher)n->receive=c->dispatcher;
     else{
@@ -324,14 +325,19 @@ static void close_link(struct aic8800_network *n)
     atomic_store_explicit(&n->offline,1,memory_order_release);atomic_store(&n->address_ready,0);
     IPStackEvent_t wake={eNoEvent,NULL};(void)xSendEventStructToIPTask(&wake,0);
 }
-/* Take a finished ordinary transmission; 0 when its result is not plain bus completion. */
+/* Count the frames the data worker has put on the bus or dropped at their deadline since the last poll, which it does
+ * while it packs more, and take its result once every packed frame has left; 0 when that result is not ordinary. */
 static int collect(struct aic8800_network *n,struct aic8800_sdio_transport *t)
 {
+    const struct aic8800_data *d=t->data;
+    if(d->frames_sent!=n->seen_sent||d->frames_expired!=n->seen_expired){
+        n->tx_bus_completions+=d->frames_sent-n->seen_sent;n->tx_dropped+=d->frames_expired-n->seen_expired;
+        n->seen_sent=d->frames_sent;n->seen_expired=d->frames_expired;owner_event();
+    }
     struct aic8800_data_result result;
-    if(!n->active||t->data->state!=AIC8800_DATA_DONE||!aic8800_transport_take_data_result(t,&result))return 1;
-    if(result.expired){n->active=0;n->owns_current=0;++n->tx_dropped;owner_event();return 1;} /* dropped at its deadline */
-    if(result.eapol||!result.bus_transferred)return 0;
-    n->active=0;n->owns_current=0;++n->tx_bus_completions;owner_event();return 1;
+    if(!n->active||d->state!=AIC8800_DATA_DONE||!aic8800_transport_take_data_result(t,&result))return 1;
+    if(result.eapol||(!result.bus_transferred&&!result.expired))return 0;
+    n->active=0;owner_event();return 1;
 }
 /* The firmware dropped the station and no transfer, command, CFM deadline or
  * security operation is outstanding, so no completion remains uncertain. */
@@ -370,7 +376,11 @@ void aic8800_network_pools(unsigned *free,unsigned *lowest,unsigned *events)
     *events=started&&xNetworkEventQueue?(unsigned)uxQueueSpacesAvailable(xNetworkEventQueue):0u;
 }
 unsigned aic8800_network_tx_depth(const struct aic8800_network *n)
-{return n&&n->initialized&&n->tx?(unsigned)(uxQueueMessagesWaiting(n->urgent)+uxQueueMessagesWaiting(n->tx))+n->owns_current:0u;}
+{
+    if(!n||!n->initialized||!n->tx)return 0u;
+    const struct aic8800_data *d=n->config.transport->data;
+    return (unsigned)(uxQueueMessagesWaiting(n->urgent)+uxQueueMessagesWaiting(n->tx))+n->owns_current+(n->active&&d?d->frames:0u);
+}
 int aic8800_network_lost(const struct aic8800_network *n)
 {return n&&n->initialized&&!atomic_load(&n->failed)&&atomic_load(&n->lost);}
 void aic8800_network_poll(struct aic8800_network *n)
@@ -411,22 +421,25 @@ void aic8800_network_poll(struct aic8800_network *n)
         else owner_event(); /* Another queued TX or buffered RX may now proceed. */
         return;
     }
-    if(!n->owns_current&&xQueueReceive(n->urgent,&n->current,0)==pdPASS)n->owns_current=1;
-    if(!n->owns_current&&xQueueReceive(n->tx,&n->current,0)==pdPASS){n->owns_current=1;room(n);}
-    if(n->owns_current&&!n->active){
+    /* Pack queued frames into the data worker while it takes them (aic8800_data_send): frames queued while a transfer
+     * or a buffer reading is in flight go together in the next transfer, as the vendor's aggregation sends them. A
+     * packed frame is copied, so its queue slot is free at once. */
+    for(;;){
+        if(!n->owns_current&&xQueueReceive(n->urgent,&n->current,0)==pdPASS){n->owns_current=1;n->current_urgent=1;}
+        if(!n->owns_current&&xQueueReceive(n->tx,&n->current,0)==pdPASS){n->owns_current=1;n->current_urgent=0;room(n);}
+        if(!n->owns_current)return;
         if(n->current.generation!=n->generation){aic8800_network_fault(n);return;}
-        if((TickType_t)(xTaskGetTickCount()-n->current.queued)>=n->config.queue_timeout){++n->tx_dropped;n->owns_current=0;owner_event();return;}
+        if((TickType_t)(xTaskGetTickCount()-n->current.queued)>=n->config.queue_timeout){++n->tx_dropped;n->owns_current=0;owner_event();continue;}
         if(!aic8800_network_ready(n))return;
         if(!aic8800_network_address(n,NULL)&&!(n->config.dhcp&&!atomic_load(&n->address_failed)&&address_expired(n)==0&&dhcp_packet(n->current.ethernet,n->current.bytes))){
-            ++n->tx_dropped;n->owns_current=0;owner_event();return;
+            ++n->tx_dropped;n->owns_current=0;owner_event();continue;
         }
         uint64_t now=t->card->host->last_now;
         uint64_t deadline;
         if(!a733_deadline_after(now,n->config.tx_timeout,&deadline)){aic8800_network_fault(n);return;}
         if(deadline>t->deadline)deadline=t->deadline;
-        if(aic8800_transport_send_data(t,n->current.ethernet,n->current.bytes,deadline)){
-            n->active=1;aic8800_address_observe(&n->address_trace,1,n->current.ethernet,n->current.bytes,now);
-        }
+        if(!aic8800_transport_send_data_ahead(t,n->current.ethernet,n->current.bytes,n->current_urgent,deadline))return;
+        n->active=1;n->owns_current=0;aic8800_address_observe(&n->address_trace,1,n->current.ethernet,n->current.bytes,now);
     }
 }
 

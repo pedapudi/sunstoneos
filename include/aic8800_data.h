@@ -4,6 +4,13 @@
 struct aic8800_security;
 #define AIC8800_DATA_ETHERNET_BYTES 1514u
 #define AIC8800_DATA_PACKET_BYTES 1536u
+/* Ordinary frames packed into one CMD53, as the vendor's aicwf_sdio_aggr does (aic8800_fdrv/aicwf_sdio.c): each frame
+ * is its 4-byte SDIO header, its 28-byte host descriptor and its payload, padded to 4 bytes; the transfer ends with 4
+ * zero bytes (a zero-length header) unless it fills its last 512-byte block, and is padded to whole blocks. At most
+ * the vendor's tx_aggr_counter (64) frames go together, its MAX_AGGR_TXPKT_LEN of 64 packets: a full 1,514-byte frame
+ * takes 1,532 bytes, so 64 of them and the end mark fit in 64 x 1,536. Each frame takes one of the chip's buffers. */
+#define AIC8800_DATA_AGGREGATE 64u
+#define AIC8800_DATA_REQUEST_BYTES (AIC8800_DATA_AGGREGATE*AIC8800_DATA_PACKET_BYTES)
 enum aic8800_data_state { AIC8800_DATA_IDLE, AIC8800_DATA_REQUEST,
     AIC8800_DATA_WAITING, AIC8800_DATA_DONE, AIC8800_DATA_FAULT };
 enum aic8800_data_error { AIC8800_DATA_NO_ERROR, AIC8800_DATA_TIME_ERROR,
@@ -42,14 +49,24 @@ struct aic8800_data {
      * rx_seen); a record can meet several. */
 #define AIC8800_DATA_RX_SEEN 8u
     uint32_t rx_seen[AIC8800_DATA_RX_SEEN];
-    size_t request_bytes;
+    size_t request_bytes; /* the lent transfer's bytes, whole blocks (aic8800_data_lend) */
+    /* Frames packed in request, the first lent of them to the transfer in flight, the end of each frame's record
+     * (4-byte aligned, no end mark) and each frame's deadline. An EAPOL frame goes alone. */
+    unsigned frames, lent;
+    uint32_t ends[AIC8800_DATA_AGGREGATE];
+    uint64_t deadlines[AIC8800_DATA_AGGREGATE];
+    uint8_t ahead[AIC8800_DATA_AGGREGATE]; /* packed ahead of the data frames (aic8800_data_send_ahead) */
+    uint8_t mark_saved[4]; /* the bytes the lent transfer's end mark covers, restored when it completes */
+    /* Ordinary frames put on the bus, frames dropped unsent at their deadline, and the transfers that carried them,
+     * since the worker started: the adapter counts from these. */
+    uint64_t frames_sent, frames_expired, transfers;
     const uint8_t *held_record;
     const uint8_t *amsdu; /* Held A-MSDU MPDU in the transport receive buffer. */
     size_t amsdu_next,amsdu_end;
     struct aic8800_data_result result;
     struct aic8800_data_frame frame;
-    /* The CMD53 write of a data frame: whole 64-byte lines, which descriptor DMA reads. */
-    _Alignas(64) uint8_t request[AIC8800_DATA_PACKET_BYTES];
+    /* The CMD53 write of the packed frames: whole 64-byte lines, which descriptor DMA reads. */
+    _Alignas(64) uint8_t request[AIC8800_DATA_REQUEST_BYTES];
     uint8_t ethernet[AIC8800_DATA_ETHERNET_BYTES];
 };
 _Static_assert(AIC8800_DATA_PACKET_BYTES%64u==0,"the data frame is whole cache lines");
@@ -69,8 +86,17 @@ _Static_assert(AIC8800_DATA_PACKET_BYTES%64u==0,"the data frame is whole cache l
 int aic8800_data_init(struct aic8800_data *);
 int aic8800_data_claim(struct aic8800_data *, const void *, const struct aic8800_wifi *, uint64_t);
 int aic8800_data_authorize_open(struct aic8800_data *, const void *, uint64_t record);
+/* Packs a frame. An ordinary frame joins the frames already packed while none is lent and fewer than
+ * AIC8800_DATA_AGGREGATE are; an EAPOL frame needs the worker idle and goes alone. */
 int aic8800_data_send(struct aic8800_data *, const void *, const uint8_t *, size_t, uint64_t, uint64_t);
+/* As aic8800_data_send; an ordinary frame with ahead set goes in front of the frames packed (a ping's reply or a TCP
+ * acknowledgement from the adapter's urgent queue). */
+int aic8800_data_send_ahead(struct aic8800_data *, const void *, const uint8_t *, size_t, uint64_t, uint64_t, int ahead);
 void aic8800_data_observe(struct aic8800_data *, const void *, uint64_t);
+/* Lends the first frames packed, at most allowed (at least 1), to one transfer: writes its end mark and sets
+ * request_bytes. Returns the frames lent, 0 when nothing can be lent. */
+unsigned aic8800_data_lend(struct aic8800_data *, const void *, unsigned allowed);
+/* The lent transfer completed: its frames leave, the rest move to the front. DONE when none is left. */
 int aic8800_data_sent(struct aic8800_data *, const void *);
 enum aic8800_codec_result aic8800_data_response(struct aic8800_data *, const void *,
     const struct aic8800_sdio_response *, uint64_t);

@@ -216,6 +216,9 @@ int aic8800_transport_take_scan(struct aic8800_sdio_transport *, struct aic8800_
 int aic8800_transport_start_data(struct aic8800_sdio_transport *, struct aic8800_data *);
 int aic8800_transport_authorize_open_data(struct aic8800_sdio_transport *, uint64_t record);
 int aic8800_transport_send_data(struct aic8800_sdio_transport *, const uint8_t *ethernet, size_t, uint64_t deadline);
+/* As aic8800_transport_send_data; ahead puts an ordinary frame in front of the data frames packed and not yet lent. */
+int aic8800_transport_send_data_ahead(struct aic8800_sdio_transport *, const uint8_t *ethernet, size_t, int ahead,
+    uint64_t deadline);
 int aic8800_transport_take_data_result(struct aic8800_sdio_transport *, struct aic8800_data_result *);
 /* Copy RX before generic consume; generation identifies its association. This
  * view remains inspectable after FAULT, but grants no current send authority. */

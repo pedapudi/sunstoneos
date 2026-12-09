@@ -22,8 +22,9 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
 /* Data flow control, after the vendor's aicwf_sdio_tx_process (aic8800_fdrv/aicwf_sdio.c). Function 1 register 3 counts
  * the chip's free buffers. A data frame needs more than DATA_RESERVE free, which leaves buffers for commands (the
  * vendor's DATA_FLOW_CTRL_THRESH). The vendor spends a reading at once, on one aggregate of at most the count less
- * the reserve; this transport sends one frame per transfer, so each data frame reads the count immediately before its
- * transfer and no reading is used again. The buffers are shared with frames the chip receives, which take them
+ * the reserve, and so does this transport: the data worker packs the frames queued meanwhile (AIC8800_DATA_AGGREGATE),
+ * each transfer reads the count immediately before it, and no reading is used again. With one frame per transfer, run
+ * 5b2cac21 found the chip freeing its buffers at about 1,000 frames a second while it transmitted at HE-MCS 11. The buffers are shared with frames the chip receives, which take them
  * between readings without the host's knowledge: an aggregate from the access point can take many at once, so a
  * count kept across transfers can overstate the chip's room and overrun it.
  *
@@ -112,8 +113,8 @@ static void hold_end(struct aic8800_sdio_transport *t,uint64_t now)
     if(t->flow.hold_since&&now-t->flow.hold_since>t->flow.hold_max)t->flow.hold_max=now-t->flow.hold_since;
     t->flow.hold_since=0;
 }
-/* The configured command timeout covers this many receive bytes; a larger
- * aggregate read gets one timeout per started unit. */
+/* The configured command timeout covers this many bytes; a larger aggregate,
+ * a read or a packed write of data frames, gets one timeout per started unit. */
 #define RX_TIMEOUT_BYTES 4096u
 static int independent(const struct aic8800_sdio_transport *t, const void *p, size_t n)
 {
@@ -386,11 +387,13 @@ int aic8800_transport_authorize_open_data(struct aic8800_sdio_transport *t,uint6
     t->entered=0;return ok;
 }
 int aic8800_transport_send_data(struct aic8800_sdio_transport *t,const uint8_t *p,size_t n,uint64_t deadline)
+{ return aic8800_transport_send_data_ahead(t,p,n,0,deadline); }
+int aic8800_transport_send_data_ahead(struct aic8800_sdio_transport *t,const uint8_t *p,size_t n,int ahead,uint64_t deadline)
 {
     if(!runtime_idle(t)||!t->data||(t->supplicant&&t->supplicant->state!=AIC8800_SUPPLICANT_AUTHORIZED)||
         !independent(t,p,n)||deadline>t->deadline||(t->supplicant&&n>=14&&p[12]==0x88&&p[13]==0x8e))return 0;
     uint64_t now;t->entered=1;int ok=observe(t,&now);
-    if(ok)ok=aic8800_data_send(t->data,t,p,n,now,deadline);
+    if(ok)ok=aic8800_data_send_ahead(t->data,t,p,n,now,deadline,ahead);
     if(ok){t->phase=RUNTIME_STEP;t->wait_until=0;}
     t->entered=0;return ok;
 }
@@ -488,8 +491,9 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
 #endif
     if ((t->phase == RX_STATUS || t->phase == RUNTIME_STEP) && power_sleep_due(t, now)) t->phase = POWER_SLEEP;
     uint64_t timeout = t->config.command_timeout;
-    if (t->phase == RX) {
-        uint64_t units = (t->rx_bytes + RX_TIMEOUT_BYTES - 1) / RX_TIMEOUT_BYTES;
+    if (t->phase == RX || (t->phase == TX && t->data_tx)) {
+        const size_t bytes = t->phase == RX ? t->rx_bytes : t->tx_bytes;
+        uint64_t units = (bytes + RX_TIMEOUT_BYTES - 1) / RX_TIMEOUT_BYTES;
         if (timeout > UINT64_MAX / units) return 0;
         timeout *= units;
     }
@@ -556,11 +560,10 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
                 memcpy(t->tx,t->security->request,t->tx_bytes);
                 t->security_tx=1;t->phase=CREDIT;
             } else if(t->data && t->data->state == AIC8800_DATA_REQUEST && !(t->credit_until>now)) {
-                /* The data worker's request stays unchanged until aic8800_data_sent,
-                 * so CMD53 borrows it directly instead of copying it into tx. */
-                t->tx_bytes=t->data->request_bytes;
-                if(!t->tx_bytes||t->tx_bytes>sizeof(t->data->request)||t->tx_bytes%512)return 0;
-                t->data_tx=1;t->phase=CREDIT;
+                /* The reading decides how many of the packed frames go (CREDIT); the data worker then lends
+                 * them, and its request stays unchanged until aic8800_data_sent, so CMD53 borrows it directly
+                 * instead of copying it into tx. */
+                t->tx_bytes=0;t->data_tx=1;t->phase=CREDIT;
             } else if(!t->irq_wait)t->phase = RX_STATUS;
         } else if (t->runtime->state != AIC8800_RUNTIME_VERIFYING&&!t->irq_wait) t->phase = RX_STATUS;
         if (t->phase == CREDIT && t->power.asleep) { t->power.resume = CREDIT; t->power.reads = 0; t->phase = POWER_WAKE; }
@@ -711,6 +714,14 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             if (value < t->flow.credit_min || t->flow.reads == 1u) t->flow.credit_min = value;
             if (used > t->flow.used_max) t->flow.used_max = used;
             if (value > DATA_RESERVE && (used < AIC8800_FRAME_CAP || t->flow_reference)) {
+                /* As the vendor's aicwf_sdio_send: one transfer carries at most the free count less the reserve,
+                 * and with the frame cap no more than leaves fewer than AIC8800_FRAME_CAP in use. */
+                unsigned allowed = value - DATA_RESERVE;
+                if (!t->flow_reference && AIC8800_FRAME_CAP - used < allowed) allowed = AIC8800_FRAME_CAP - used;
+                const unsigned lent = aic8800_data_lend(t->data, t, allowed);
+                t->tx_bytes = t->data->request_bytes;
+                if (!lent || !t->tx_bytes || t->tx_bytes > sizeof(t->data->request) || t->tx_bytes % 512) {
+                    fail(t, AIC8800_TRANSPORT_DATA_ERROR); break; }
                 t->flow.reason = 0; t->phase = TX; break; }
             t->flow.reason = value > DATA_RESERVE ? 2u : 1u;
             ++*(value > DATA_RESERVE ? &t->flow.holds_cap : &t->flow.holds_reserve);
