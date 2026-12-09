@@ -100,7 +100,7 @@
          else if(ready<0){
              const struct a733_pmic *p=providers.domains.pmic;
              const uint32_t site=SUNSTONE_CRUMB_FAIL_SITE(PMIC),value=p&&p->rails?a733_power_authority_load(&p->rails->authority):~0u;
-@@ -132,10 +187,23 @@
+@@ -132,10 +187,22 @@
          (void)ulTaskNotifyTake(pdTRUE,(TickType_t)ticks);
      }
  }
@@ -110,7 +110,6 @@
      (void)unused;int started=0;
 +    typec_owner_bind(BOARD_SERVICE_TYPEC);
      for(;;){
-+        if(os_returning()&&os_cpu_return_requested()&&!os_cpu_return_deadline_us()){vTaskDelay(1);continue;}
 +        if(a733_typec_native_stop_requested(&board.typec)){
 +            typec_irq_retire();
 +            if(a733_typec_native_provider_stop_poll(&board.typec)){
@@ -124,7 +123,7 @@
          if(!board_live(NULL)||a733_smp_counter()/24>=service_deadline())
              a733_typec_revoke(&board.typec.provider);
          if(!started&&board_live(NULL)&&atomic_load_explicit(&providers.shared.pmic_ready,memory_order_acquire)){
-@@ -143,24 +211,31 @@
+@@ -143,24 +210,30 @@
              started=1;
          }
          if(started)(void)a733_typec_poll(&board.typec.provider);
@@ -147,7 +146,6 @@
 -    (void)unused;for(;;){
 +    (void)unused;typec_owner_bind(BOARD_SERVICE_POWER);
 +    for(;;){
-+        if(os_returning()&&os_cpu_return_requested()&&!os_cpu_return_deadline_us()){vTaskDelay(1);continue;}
 +        if(a733_typec_native_stop_requested(&board.typec)){
 +            if(a733_typec_native_power_stop_poll(&board.typec)){
 +                if(board.handles[4])xTaskNotifyGive(board.handles[4]);park();
@@ -165,7 +163,7 @@
      }
  }
  static void radio_owner(void *unused)
-@@ -169,6 +244,12 @@
+@@ -169,6 +242,12 @@
  #ifdef SUNSTONE_A733_OS
          os_wifi_credential_poll(); /* EL1: the credential leaves RAM once the application has finished */
  #endif
@@ -178,7 +176,7 @@
          if(!board_live(NULL)){
              (void)board_radio_external_failure(&radio);
              atomic_store_explicit(&board.radio_result,3,memory_order_release);
-@@ -181,34 +262,81 @@
+@@ -181,34 +260,81 @@
                  atomic_store_explicit(&board.radio_result,3,memory_order_release);
                  /* A failure that left nothing powered (a guard refusal, or a completed failure shutdown) is not a
                   * board failure: the session ends normally with the record. */
@@ -265,7 +263,7 @@
      }
  }
  #ifndef SUNSTONE_BOARD_SUPERVISED
-@@ -245,8 +373,16 @@
+@@ -245,8 +371,16 @@
  #elif defined(SUNSTONE_A733_OS)
  static void supervise(void *unused)
  {
@@ -283,7 +281,7 @@
          if(resident){
              /* The armed watchdog bounds every hang. A failure, an expired
               * service window, a service still silent at the loader's first
-@@ -256,7 +392,10 @@
+@@ -256,7 +390,10 @@
               * expiry is four seconds later. */
              if(!board_live(NULL)||board_resident_renew(board.handles[7],
                 board.session.session_start_ticks+4*A733_SMP_COUNTER_HZ)!=1){
@@ -295,7 +293,7 @@
                  if(a733_board_host_workload(board.session.workload))a733_typec_revoke(&board.typec.provider);
                  /* Status 5: renewal stopped. The reason reaches this core's
                   * retained slot, and on core 0 the resident result. */
-@@ -269,7 +408,10 @@
+@@ -269,7 +406,10 @@
              board_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),board_live_refusal(),SUNSTONE_CRUMB_HERE());
              if(a733_board_host_workload(board.session.workload))a733_typec_revoke(&board.typec.provider);
          }
@@ -307,7 +305,7 @@
      }
  }
  #else
-@@ -396,7 +538,9 @@
+@@ -396,7 +536,9 @@
  #ifdef SUNSTONE_BOARD_APPLICATION
      if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
  #endif
@@ -318,7 +316,7 @@
      TaskFunction_t functions[]={pmic,board_usb0_task,typec,power,board_host_task,radio_owner,radio_client,supervise};
      const char *names[]={"board-pmic","board-usb0","board-typec","board-power","board-usb2","board-radio","board-net","board-watchdog"};
      for(unsigned i=0;i<8;++i){
-@@ -411,10 +555,14 @@
+@@ -411,10 +553,14 @@
          board.handles[i]=xTaskCreateStatic(functions[i],names[i],2048,NULL,!i?3:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);
          if(!board.handles[i])platform_panic("board tasks",5);
  #if configNUMBER_OF_CORES > 1

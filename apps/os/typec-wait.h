@@ -16,6 +16,12 @@
  * provider notifies it once when that publication appears and once when the provider is revoked
  * (typec_host_notify).
  *
+ * Neither owner pauses while a CPU return is requested and its deadline D is not yet published, as the host task does:
+ * with VBUS on they monitor an energized output, and the provider's publication and the power task's lease last only
+ * A733_TYPEC_FRESH_US (10 ms), shorter than the supervisor's 20 ms cadence that publishes D. A pause that long left the
+ * publication stale, and the host's next liveness check revoked the attachment (entry 1796803745350026415-8c79fed7).
+ * Their own operations carry their own deadlines; the USB quiesce stops them in order once D is published.
+ *
  * The owners and the handler run on core 0 (the route in tools/sunstone-manifest.py and the board task affinity in
  * apps/os/main.patch), so when an owner runs the handler has returned; the kernel critical section orders the
  * handler's mask against the provider's rearm. Include once, from apps/os/main.patch, after the board state. */
