@@ -166,6 +166,14 @@ option names its needs ([the removal design](designs/application-manifest-remova
   `ss_npu_run`, `ss_npu_register_graph` or `ss_npu_queue_open_linked`
   (`NPU_ENTRY_POINTS` in `tools/sunstone_abi.py`), and its session then states
   the NPU bounds with `--npu`.
+- **Wi-Fi power save:** what the image links. An application that defines
+  `const struct ss_wifi ss_wifi` ([sunstone_wifi.h](../include/sunstone_wifi.h))
+  states whether the station favours latency or power. `SS_WIFI_LOW_LATENCY`
+  keeps the station awake and is what an image without the definition gets.
+  `SS_WIFI_LOW_POWER` lets the station doze between beacons, which saves power
+  and costs latency and throughput
+  ([measurements](radio-wifi.md#power-save-is-the-openers-choice-and-off-by-default)).
+  The OS reads the statement when it opens the station.
 - **OS services beyond the core's:** `LIBRARIES` of `add_sunstone_application`,
   such as the headset and video-decoder services and the SD card loader
   (`sunstone-a733-os-sd`), which an application links when it uses large
@@ -245,7 +253,7 @@ grouped by device class; the header comments define each one.
 | UART | `ss_serial_*` | [sunstone_serial.h](../include/sunstone_serial.h) |
 | RTC | `ss_rtc_*` | [sunstone_rtc.h](../include/sunstone_rtc.h) |
 | microSD owner (write-capable images) | `ss_storage_enable`, `ss_storage_open_read`, `ss_storage_region`, `ss_storage_close` and diagnostics | [sunstone_storage.h](../include/sunstone_storage.h) |
-| Radio | `ss_radio_status` | [sunstone_app.h](../include/sunstone_app.h) |
+| Radio | `ss_radio_status`; the statement `ss_wifi` | [sunstone_app.h](../include/sunstone_app.h), [sunstone_wifi.h](../include/sunstone_wifi.h) |
 
 The USB class calls return 1 for a result, 0 while pending and -1 on refusal
 or disconnect; the other headers state their own return values. A class's wait

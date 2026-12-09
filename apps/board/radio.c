@@ -4,6 +4,7 @@
 #include "a733_range.h"
 #include "a733_storage_digest.h"
 #include "sunstone_wifi_credential.h"
+#include "sunstone_wifi.h"
 #include <string.h>
 /* Present in the OS image only (apps/os); the association stage fails cleanly without them. */
 extern void os_ce_entropy_begin(void) __attribute__((weak));
@@ -1248,6 +1249,18 @@ static void ce_leave(void *cookie)
 {struct board_radio_ce_provider *p=cookie;a733_platform_lock_leave(&p->shared->locks,A733_PLATFORM_REGISTER_LOCK);}
 static void ce_retain(void *cookie)
 {struct board_radio_ce_provider *p=cookie;(void)a733_platform_lock_retain(&p->shared->locks,A733_PLATFORM_REGISTER_LOCK);}
+/* The station's power save is the application's choice (include/sunstone_wifi.h): an image that defines ss_wifi states
+ * it, and any other image gets the radio profile's mode, which the board profile sets to off. */
+extern const struct ss_wifi ss_wifi __attribute__((weak));
+static uint8_t wifi_power(const struct ss_wifi *stated,uint8_t profile_mode)
+{
+    if(!stated)return profile_mode;
+    return stated->power==SS_WIFI_LOW_POWER?AIC8800_WIFI_POWER_ON:AIC8800_WIFI_POWER_OFF;
+}
+static struct aic8800_wifi_config wifi_config(const struct board_radio_profile *f)
+{
+    struct aic8800_wifi_config c=f->wifi;c.power_save=wifi_power(&ss_wifi,c.power_save);return c;
+}
 static int ce_authorize(void *cookie,const struct a733_ce_config *c,const struct a733_clock_token *t,
     const struct a733_ce_memory *memory)
 {
@@ -1367,7 +1380,7 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
         sc.session=(struct a733_radio_session_config){.owner_task=owner,.owner=f->session_owner,
             .bootstrap_deadline=f->bootstrap_deadline_us,.runtime_lease_us=f->runtime_lease_us,
             .renew_margin_us=f->renew_margin_us,.proof_us=BOARD_RADIO_POLL_BUDGET_US,.transport=f->transport,.bootstrap=f->bootstrap,
-            .firmware={.identity=f->radio_identity,.profile=1},.runtime={.binding_timeout=f->binding_timeout_us},.wifi=f->wifi,
+            .firmware={.identity=f->radio_identity,.profile=1},.runtime={.binding_timeout=f->binding_timeout_us},.wifi=wifi_config(f),
             .enumeration_only=sc.enumeration_only,
             .identity_only=board_radio_profile_stage_limit(f)>=BOARD_RADIO_STAGE_IDENTITY&&
                 !board_radio_stage_associates(board_radio_profile_stage_limit(f)),
@@ -1403,7 +1416,7 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
     c.session=(struct a733_radio_session_config){.owner_task=owner,.owner=f->session_owner,
         .bootstrap_deadline=f->bootstrap_deadline_us,.runtime_lease_us=f->runtime_lease_us,
         .renew_margin_us=f->renew_margin_us,.proof_us=BOARD_RADIO_POLL_BUDGET_US,.transport=f->transport,.bootstrap=f->bootstrap,
-        .firmware={.identity=f->radio_identity,.profile=1},.runtime={.binding_timeout=f->binding_timeout_us},.wifi=f->wifi};
+        .firmware={.identity=f->radio_identity,.profile=1},.runtime={.binding_timeout=f->binding_timeout_us},.wifi=wifi_config(f)};
     for(unsigned i=0;i<4;++i)c.session.firmware.blobs[i]=(struct aic8800_firmware_blob){
         (const uint8_t *)(uintptr_t)f->firmware_address[i],(size_t)f->firmware_bytes[i]};
     c.security=(struct aic8800_supplicant_config){.entropy_record=f->entropy_record,

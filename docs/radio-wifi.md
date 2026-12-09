@@ -167,10 +167,17 @@ firmware's handler for the management configuration sends itself the
 power-save mode request, and the confirmation of that request sets the
 power-save module's state. Two board runs with `ps_on` 0 read that state from
 firmware memory once a second and found power save off and its timer idle in
-every reading ([radio service stages](designs/radio-service-stages.md)). An
-application has no call of its own for this setting yet: the board's radio
-profile (`tools/radio_scan_prepare.py`) fills the field for the image, and it
-selects off.
+every reading ([radio service stages](designs/radio-service-stages.md)).
+
+An application states the choice by defining `ss_wifi` in its image
+([sunstone_wifi.h](../include/sunstone_wifi.h),
+[application guide](application-guide.md#each-need-is-stated-in-the-init-hook-the-session-or-the-linked-code)):
+`SS_WIFI_LOW_LATENCY` selects off and `SS_WIFI_LOW_POWER` selects
+`AIC8800_WIFI_POWER_ON`, the mode the board runs measured. The radio owner
+reads the statement when it opens the station. An image without the statement
+gets the mode in the board's radio profile (`tools/radio_scan_prepare.py`),
+which is off. No board run has used the statement itself; the host check of
+the radio owner covers the mapping.
 
 Measured with the firmware whose Wi-Fi image was built on 2025-12-12, one run
 for each row:
@@ -249,7 +256,22 @@ firmware of 2024-07-03, and the memory addresses they used belong to that
 image.
 
 HE stays available through `he`. Keep it off until an HE run is at least as
-fast as VHT with the same access point and channel.
+fast as VHT with the same access point and channel. Work on HE stopped on
+2026-12-09 in this state, with the firmware of 2025-12-12 and power save off:
+uploads of 52.7 Mbit/s and downloads of 25.2 Mbit/s against VHT's 72.2 and
+56.4, three gaps of 12 ms or more holding 21% of the traced upload, and one
+flow-control hold of 187 ms.
+
+The next step, if HE is taken up again, is to record which firmware code holds
+a queue during each long gap. The firmware's patch structure can redirect the
+entries of the functions that stop an access category's queue
+(`txl_cntrl_halt_ac`, the HE EDCA halt in `txl_he_mu_edca_start`, and any
+other caller that defers a transmission) to short stubs in unused firmware
+RAM. Each stub stores a timestamp, the access category, its caller's return
+address and a reason in a small ring, and the host reads the ring with
+`DBG_MEM_READ_REQ` after each phase and aligns it with its own trace of buffer
+releases. The stubs' RAM and the entry addresses in the pinned image have not
+been worked out.
 
 ## Binding and Wi-Fi share one outstanding command
 
