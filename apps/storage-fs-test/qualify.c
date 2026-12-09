@@ -255,6 +255,7 @@ static void rate_step(struct sfq_env *e, struct sfq_rate *s, unsigned index, uin
         if (w != (ssize_t)request) { s->status = (uint64_t)(w < 0 ? -w : EIO); (void)ss_close(e->fs, fd); return; }
         latency[i] = dt > UINT32_MAX ? UINT32_MAX : (uint32_t)dt;
         s->write_ticks += dt; ++s->requests;
+        if (dt > 5 * 24000u) { if (s->slow_calls < 4) { s->slow_at[s->slow_calls] = i; s->slow_ticks[s->slow_calls] = dt; } ++s->slow_calls; }
         due += period;
         if (period && t1 > due) ++s->overruns;
         tick(e);

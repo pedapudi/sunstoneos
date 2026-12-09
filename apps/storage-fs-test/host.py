@@ -9,7 +9,7 @@ import struct
 
 TAG = 0x5346515445535421
 COUNTER_HZ = 24_000_000
-RESULT_BYTES = 1536
+RESULT_BYTES = 2048
 SEED_FUNC, SEED_REPL, SEED_CUT = 0x46, 0x52, 0x43
 FIRST_PIECES = (1, 511, 512, 513, 4096, 65536, 100003, 1048576, 1048583)
 SECOND_PIECES = (777, 3, 262144, 1000003)
@@ -20,7 +20,7 @@ CUT_STATUS = {0x10: 'no data file', 0x11: 'no marker records', 0x12: 'data file 
 STATUS = {1: 'bounds refused', 2: 'flush region refused', 3: 'no block device', 4: 'no single FAT32 partition in the MBR', 5: 'mount failed',
           7: 'unmount failed', 8: 'file error before the cut', 9: 'unknown mode', 10: 'no room for the cut window', 0x20: 'functional step failed',
           0x21: 'throughput step failed', **CUT_STATUS}
-RATE = 'request_bytes total_bytes requests write_ticks fsync_ticks close_ticks p50 p99 p999 max mismatches status period_ticks overruns'.split()
+RATE = 'request_bytes total_bytes requests write_ticks fsync_ticks close_ticks p50 p99 p999 max mismatches status period_ticks overruns slow_calls slow_at0 slow_at1 slow_at2 slow_at3 slow_ticks0 slow_ticks1 slow_ticks2 slow_ticks3'.split()
 RAW = 'raw_start_sector raw_run_bytes raw_run_ticks raw_run_max_ticks raw_run_status raw_piece_bytes raw_piece_ticks raw_piece_status'.split()
 HEAD = 'tag mode status detail counter_hz au_sectors buffer_bytes partition_base func_step func_errno func_bytes func_repl_bytes func_remounts'.split()
 CUT = ('cut_marker cut_size cut_records cut_bad_records cut_mismatches cut_first_mismatch cut_post_write cut_recoveries cut_recovered_clusters '

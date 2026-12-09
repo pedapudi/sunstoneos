@@ -14,7 +14,7 @@
 #define SFQ_MAX_REQUESTS 8192u          /* the largest request count of one rate step: latency samples are kept for each */
 #define SFQ_CUT_CHUNK 65536u
 #define SFQ_MARK_MAGIC UINT64_C(0x534651494d41524b)     /* "SFQIMARK" */
-#define SFQ_RESULT_BYTES 1536u
+#define SFQ_RESULT_BYTES 2048u
 
 /* One sequential-write step: `total` bytes written through ss_write in requests of `request` bytes into a new file,
  * then one fsync and one close, then the file read back and compared with the stream. Latencies are the ticks one
@@ -24,6 +24,7 @@ struct sfq_rate {
     uint64_t p50, p99, p999, max;               /* ticks per ss_write call */
     uint64_t mismatches, status;
     uint64_t period_ticks, overruns;            /* paced step: the spacing of requests, and the calls that ended after the next one was due */
+    uint64_t slow_calls, slow_at[4], slow_ticks[4];   /* the calls that took more than 5 ms: their number, and the index and ticks of the first four */
 };
 
 struct sfq_result {

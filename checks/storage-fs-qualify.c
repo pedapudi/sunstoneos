@@ -88,15 +88,35 @@ static int mount_volume(void)
     c.base = part_base; c.sectors = part_sectors;
     c.cluster_buffer = cluster_buf; c.cluster_buffer_bytes = sizeof cluster_buf; c.fat_window = window;
     c.recovery_bitmap = bitmap; c.recovery_bitmap_bytes = sizeof bitmap;
+    c.grow_bytes = 64u << 20;                          /* as the board application */
     int rc = fwr_mount(&volume, &c);
     return rc ? rc : ss_fs_init(&fs, &volume, pool, BUFFER);
 }
 static int remount(void *x) { (void)x; int rc = fwr_unmount(&volume); return rc ? rc : mount_volume(); }
-static uint64_t model_ticks(void) { static uint64_t t; return t += 24; }
+#include <time.h>
+#include <sys/mman.h>
+#include <fcntl.h>
+#include <unistd.h>
+static uint64_t model_ticks(void)
+{
+    static uint64_t t; static int real = -1;
+    if (real < 0) real = getenv("SFQ_REAL_TIME") != NULL;
+    if (!real) return t += 24;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ((uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec) * 24 / 1000;
+}
 static void progress(void) {}
 
 static void load(const char *path, uint64_t base, uint64_t sectors, uint32_t au)
 {
+    if (getenv("SFQ_MAP")) {                          /* a large sparse image, mapped privately: no snapshot, so no sweep */
+        int fd = open(path, O_RDONLY);
+        assert(fd >= 0);
+        card_bytes = (uint64_t)lseek(fd, 0, SEEK_END);
+        card = mmap(NULL, card_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_NORESERVE, fd, 0);
+        assert(card != MAP_FAILED);
+        snapshot = NULL;
+    } else {
     FILE *f = fopen(path, "rb");
     assert(f);
     fseek(f, 0, SEEK_END); card_bytes = (uint64_t)ftell(f); fseek(f, 0, SEEK_SET);
@@ -104,6 +124,7 @@ static void load(const char *path, uint64_t base, uint64_t sectors, uint32_t au)
     assert(card && snapshot && fread(card, 1, card_bytes, f) == card_bytes);
     fclose(f);
     memcpy(snapshot, card, card_bytes);
+    }
     part_base = base; part_sectors = sectors; au_sectors = au;
     const uint8_t *b = card + base * 512;
     uint32_t reserved = b[14] | b[15] << 8, total = b[32] | b[33] << 8 | b[34] << 16 | (uint32_t)b[35] << 24, info = b[48] | b[49] << 8;
@@ -134,13 +155,13 @@ static int cmd_functional(const char *out)
     static const struct { uint64_t request, total; } plan[SFQ_RATES] = {{4096, 1u << 20}, {65536, 2u << 20}, {1u << 20, 4u << 20}};
     for (unsigned i = 0; i < SFQ_RATES; ++i) {
         sfq_rate(&e, r, i, plan[i].request, plan[i].total, 0);
-        printf("rate %u status=%llu mismatches=%llu requests=%llu\n", i, (unsigned long long)r->rate[i].status, (unsigned long long)r->rate[i].mismatches,
-               (unsigned long long)r->rate[i].requests);
+        printf("rate %u status=%llu mismatches=%llu requests=%llu p50us=%.1f p99us=%.1f maxus=%.1f\n", i, (unsigned long long)r->rate[i].status,
+               (unsigned long long)r->rate[i].mismatches, (unsigned long long)r->rate[i].requests, r->rate[i].p50 / 24.0, r->rate[i].p99 / 24.0, r->rate[i].max / 24.0);
     }
     for (unsigned i = 0; i < SFQ_RATES; ++i) {
         sfq_paced(&e, r, i, plan[i].request, plan[i].total, 4000, 0);
-        printf("paced %u status=%llu mismatches=%llu requests=%llu\n", i, (unsigned long long)r->paced[i].status, (unsigned long long)r->paced[i].mismatches,
-               (unsigned long long)r->paced[i].requests);
+        printf("paced %u status=%llu mismatches=%llu requests=%llu p50us=%.1f p99us=%.1f maxus=%.1f\n", i, (unsigned long long)r->paced[i].status,
+               (unsigned long long)r->paced[i].mismatches, (unsigned long long)r->paced[i].requests, r->paced[i].p50 / 24.0, r->paced[i].p99 / 24.0, r->paced[i].max / 24.0);
     }
     assert(fwr_unmount(&volume) == 0);
     printf("runs started=%u busy_polls=%u\n", runs_started, runs_polled_busy);

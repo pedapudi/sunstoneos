@@ -7,5 +7,5 @@
     {"name": "mode", "kind": "input", "access": ["read"], "bytes": 4096}
   ],
   "deadlines": {"run_us": 55000000, "return_reserve_us": 5000000, "progress_window_us": 2000000},
-  "output_limit": 1536
+  "output_limit": 2048
 }
