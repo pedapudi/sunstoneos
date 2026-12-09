@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build and check the typed board session of a SunstoneOS image, with no device access and no old queue entry.
 
-    session.py build IMAGE --out DIR [--manifest M] [--npu-declaration D] [--input FILE ...] [--output BYTES ...]
+    session.py build IMAGE --out DIR [--manifest M] [--npu BOUNDS] [--input FILE ...] [--output BYTES ...]
                              [--run-us N] [--return-reserve-us N] [--result-bytes N] [--device NAME ...] [--clock-grant]
                              [--decoder FILE] [--device-profile usb-host|usb-camera|radio-scan] [--lifetime-seconds N]
     session.py check DIR_OR_SESSION [--image IMAGE] [--admit [--lifetime returning|resident]] [--json]
@@ -29,12 +29,14 @@ read from the command line, the image or tools/session-facts.json:
                                     this file does not pin (see DEVICE_FACTS); an optional one is left out
                                     and named in session.json, a required one is an error that names what is missing
   which service records             the thermal record always; the CPU clock grant only with --clock-grant (and --perf); the NPU service
-                                    when the application declares the NPU
-                                    (ss_application_npu; the NPU is a service, not a device bit); a DMA service is refused
-  NPU flags                         the image's ss_application_npu (the manifest's npu.observe)
+                                    with --npu, which an application that uses the NPU needs (it links ss_application_npu,
+                                    SS_APPLICATION_USES_NPU in include/sunstone_app.h; the NPU is a service, not a device bit); a DMA
+                                    service is refused
+  NPU bounds                        --npu BOUNDS, a JSON object (npu_bounds): slots, in_flight, graphs, links, graph_bytes,
+                                    tensor_bytes, sequences, observe and graph_input. Admission reserves the NPU's memory for them;
+                                    ss_npu_queue_open asks for a depth and sequences within them
+                                    (docs/designs/application-manifest-removal.md, stage 6)
   NPU pool request                  --npu-pool BASE:BYTES (default 0:0: the allocator chooses)
-  NPU declaration                   the image's ss_application_npu (the manifest's npu section); --npu-declaration D (a manifest with an
-                                    npu section, or a bare slots/in_flight/graphs/links object) and --manifest M must agree with it
   session lifetime                  --lifetime-seconds N, or the lifetime tools/session_lifetime.py derives from the run description's
                                     run_us and return reserve; the OS admission refuses a lifetime those deadlines do not fit
   board and evidence facts          tools/session-facts.json: the board prefix, thermal and grant records and the NPU authority words of
@@ -118,7 +120,10 @@ DERIVED = {'prefix': {'magic', 'version', 'bytes', 'epoch', 'generation', 'lease
                    'slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes'}}
 # Symbols that tell which services a session grants: every OS image links the NPU service, and an application that declares
 # the NPU in its manifest records the declaration (tools/sunstone-manifest.py).
+# An application that uses the NPU links this marker (SS_APPLICATION_USES_NPU, include/sunstone_app.h): the runner and the CPU
+# return read an image's NPU records only when it is there, and its session must then carry the NPU record.
 SYMBOLS = {'npu': 'ss_application_npu'}
+NPU_BOUNDS = ('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes')
 REVIEWED = ROOT / 'tools/cpu-reviewed-points.json'
 # Device classes a session can grant, and the symbol that shows the image links the service behind each. The GPU, G2D and video
 # decoder have no session extent; the decoder (apps/os/host.py) and the EL3 admission (apps/os/session.c) check only the bit, the
@@ -342,24 +347,38 @@ def symbol_bytes(elf, symbols, name):
     raise SessionError('symbol %s has no bytes in the image file' % name)
 
 
-def declaration_of(path):
-    """(slots, in_flight, graphs, links, graph_bytes, tensor_bytes) of a manifest's npu section or a bare declaration object."""
-    raw = json.loads(Path(path).read_text())
-    if 'npu' in raw:
-        manifest = load('session_tool_manifest', ROOT / 'tools/sunstone-manifest.py')
-        n = manifest.load(path)['npu']
-    else:
-        extra = set(raw) - {'slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes'}
-        if extra:
-            raise SessionError('npu declaration %s has unknown keys %s' % (path, sorted(extra)))
-        n = {k: raw.get(k, 0) for k in ('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes')}
-    values = tuple(n[k] for k in ('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes'))
-    if not (values[0] and values[1] and values[2]) or not all(type(v) is int and 0 <= v < 1 << 32 for v in values):
-        raise SessionError('npu declaration needs slots, in_flight and graphs of at least 1, each below 2^32')
-    return values
+def npu_bounds(source):
+    """The session's NPU bounds from SOURCE, a JSON file or a dictionary (docs/designs/application-manifest-removal.md, stage 6).
+
+    slots, in_flight and graphs are at least 1; links, graph_bytes, tensor_bytes and sequences default to 0. sequences are the
+    joined sequences the application may register; they run on the ring, so they need in_flight above 1. observe (default false)
+    sets OS_NPU_OBSERVE. graph_input names the run-description input (0 is the first --input) that holds the compiled graphs
+    behind an index (apps/os/npu-graph-index.h); the record's graph_region is its number plus one, since the grant lists the
+    run's inputs first. Returns the record's words: the six bounds, sequences, flags and graph_region."""
+    raw = json.loads(Path(source).read_text()) if not isinstance(source, dict) else dict(source)
+    extra = set(raw) - set(NPU_BOUNDS) - {'sequences', 'observe', 'graph_input'}
+    if extra:
+        raise SessionError('npu bounds: unknown keys %s' % sorted(extra))
+    values = {k: raw.get(k, 0) for k in NPU_BOUNDS + ('sequences',)}
+    if not all(type(v) is int and 0 <= v < 1 << 32 for v in values.values()):
+        raise SessionError('npu bounds: every count is an integer below 2^32')
+    if not (values['slots'] and values['in_flight'] and values['graphs']):
+        raise SessionError('npu bounds: slots, in_flight and graphs are at least 1')
+    if values['sequences'] and values['in_flight'] < 2:
+        raise SessionError('npu bounds: sequences run on the ring, which needs in_flight above 1')
+    if raw.get('observe', False) not in (True, False):
+        raise SessionError('npu bounds: observe is true or false')
+    graph_region = 0
+    if 'graph_input' in raw:
+        if type(raw['graph_input']) is not int or raw['graph_input'] < 0:
+            raise SessionError('npu bounds: graph_input is the number of a run-description input')
+        if values['graphs'] != values['slots']:
+            raise SessionError('npu bounds: graphs taken from graph_input fill one slot each, so graphs equals slots')
+        graph_region = raw['graph_input'] + 1
+    return {**values, 'flags': 1 if raw.get('observe', False) else 0, 'graph_region': graph_region}
 
 
-def describe(image, manifest_path=None, npu_declaration=None, host=None, clock_grant=False, perf=None, device_profile=None,
+def describe(image, manifest_path=None, npu=None, host=None, clock_grant=False, perf=None, device_profile=None,
              devices=None):
     """Everything about IMAGE that the session depends on, or a SessionError naming the field that cannot be determined."""
     host = host or records()
@@ -375,13 +394,11 @@ def describe(image, manifest_path=None, npu_declaration=None, host=None, clock_g
                                % (name.split('_')[1], name, what))
     if 'ss_result_record' not in symbols or 'os_cpu_return_watchdog' not in symbols:
         raise SessionError('image: %s is not a returning OS image (no ss_result_record or os_cpu_return_watchdog)' % image)
-    declared = None
     if manifest_path:
         tool = load('session_tool_manifest', ROOT / 'tools/sunstone-manifest.py')
         packed = tool.pack(tool.assign(tool.load(manifest_path)))
         if packed != info['section']:
             raise SessionError('manifest: %s does not pack to the manifest section of %s' % (manifest_path, image))
-        declared = tool.load(manifest_path).get('npu')
     names = load('session_tool_devices', ROOT / 'tools/sunstone-manifest.py').DEVICES
     declaration = manifest
     if devices is not None:
@@ -401,26 +418,14 @@ def describe(image, manifest_path=None, npu_declaration=None, host=None, clock_g
         # runner's approval policy sees the record.
         plan['services'].append('cpu_grant')
         plan['perf'] = {'high': 1, 'low': 2}[perf] if perf else 0
-    if SYMBOLS['npu'] in symbols:
+    if (SYMBOLS['npu'] in symbols) != (npu is not None):
+        raise SessionError('npu: the application of %s %s the NPU (%s), and the session %s NPU bounds (--npu)' % (
+            image, 'uses' if SYMBOLS['npu'] in symbols else 'does not use', SYMBOLS['npu'],
+            'states no' if npu is None else 'states'))
+    if npu is not None:
         plan['services'].append('npu')
-        raw_declared = symbol_bytes(elf, symbols, SYMBOLS['npu'])
-        # Eight words, and since the joined sequences a ninth: the sequences the application may register (0 when absent).
-        linked = struct.unpack('<%dI' % (len(raw_declared) // 4), raw_declared)
-        if len(linked) < 9:
-            linked = linked + (0,) * (9 - len(linked))
-        plan['npu_declaration'] = linked[:6]
-        plan['npu_declaration_from'] = '%s (%s)' % (image, SYMBOLS['npu'])
-        plan['npu_graph_region'] = linked[6]
-        given = [(str(npu_declaration), declaration_of(npu_declaration))] if npu_declaration else []
-        if declared:
-            given.append((str(manifest_path), tuple(declared[k] for k in ('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes'))))
-        for source, values in given:
-            if values != linked[:6]:
-                raise SessionError('npu declaration: %s declares %s and the image %s' % (source, values, linked[:6]))
-        plan['npu_flags'] = linked[7]
-        plan['npu_sequences'] = linked[8]
-    elif npu_declaration or declared:
-        raise SessionError('npu declaration: the application of %s declares no NPU, so its session grants none' % image)
+        plan['npu'] = npu_bounds(npu)
+        plan['npu_from'] = str(npu) if not isinstance(npu, dict) else 'given'
     plan['profile'] = 'npu' if 'npu' in plan['services'] else 'control'
     if device_profile and granted & names[DEVICE_PROFILES[device_profile][0]]:
         if 'npu' in plan['services']:
@@ -499,12 +504,9 @@ def build_session(plan, fact_file=FACTS, host=None, entropy=secrets.randbits):
             grant['epoch'] = grant['generation'] = 0       # a record that grants nothing names no session
         services[host.CPU_GRANT] = pack('cpu_grant', grant)
     if 'npu' in plan['services']:
-        slots, in_flight, graphs, links, graph_bytes, tensor_bytes = plan['npu_declaration']
         npu = profile_values(profile, 'npu', {
             'magic': host.SERVICE_MAGIC[host.NPU], 'version': host.SERVICE_VERSION[host.NPU], 'bytes': host.SERVICE_BYTES[host.NPU],
-            'flags': plan['npu_flags'], 'sequences': plan.get('npu_sequences', 0), 'graph_region': plan['npu_graph_region'], 'pool_base': plan['npu_pool_request'][0], 'pool_bytes': plan['npu_pool_request'][1],
-            'slots': slots, 'in_flight': in_flight, 'graphs': graphs, 'links': links,
-            'graph_bytes': graph_bytes, 'tensor_bytes': tensor_bytes})
+            'pool_base': plan['npu_pool_request'][0], 'pool_bytes': plan['npu_pool_request'][1], **plan['npu']})
         services[host.NPU] = pack('npu', npu)
     ordered = {k: services[k] for k in (host.THERMAL, host.CPU_GRANT, host.NPU) if k in services}
     try:
@@ -514,12 +516,12 @@ def build_session(plan, fact_file=FACTS, host=None, entropy=secrets.randbits):
     return raw, {'epoch': epoch, 'generation': generation, 'lease': lease, 'address': address, 'identity': identity.hex()}
 
 
-def build(image, out, manifest=None, npu_declaration=None, inputs=(), decoder=None, fact_file=FACTS, npu_pool=(0, 0),
+def build(image, out, manifest=None, npu=None, inputs=(), decoder=None, fact_file=FACTS, npu_pool=(0, 0),
           clock_grant=False, perf=None, device_profile=None, lifetime_seconds=None, outputs=(), run_us=None,
           return_reserve_us=None, result_bytes=None, devices=None):
     """Write OUT/template/session.bin, input files and session.json; returns the record."""
     host = records()
-    plan = describe(image, manifest, npu_declaration, host, clock_grant, perf, device_profile, devices)
+    plan = describe(image, manifest, npu, host, clock_grant, perf, device_profile, devices)
     plan['run'] = run_of(plan, inputs, host, outputs, run_us, return_reserve_us, result_bytes)
     plan['lifetime_seconds'] = session_lifetime(plan['run'], lifetime_seconds)
     plan['npu_pool_request'] = tuple(npu_pool)
@@ -542,8 +544,8 @@ def build(image, out, manifest=None, npu_declaration=None, inputs=(), decoder=No
               'outputs': [{'address': a, 'bytes': n} for a, n in plan['run']['outputs']],
               **{k: plan['run'][k] for k in ('run_us', 'return_reserve_us', 'result_bytes')}}
     if 'npu' in plan['services']:
-        record['npu_declaration'] = dict(zip(('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes'), plan['npu_declaration']))
-        record['npu_declaration_from'] = plan['npu_declaration_from']
+        record['npu'] = plan['npu']
+        record['npu_from'] = plan['npu_from']
     if plan.get('device_profile'):
         record['device_profile'] = plan['device_profile']
         record['device_profile_sources'] = plan.get('device_profile_sources', {})
@@ -630,16 +632,10 @@ def inspect(raw, image=None, host=None):
             problems.append('prefix image: %s differs from the image build ID %s' % (prefix['image'], identity.hex()))
         npu = report['extents'].get('npu')
         if SYMBOLS['npu'] in symbols and not npu:
-            problems.append('npu: the application declares the NPU and the session has no NPU record')
+            problems.append('npu: the application uses the NPU and the session has no NPU record')
         if npu and SYMBOLS['npu'] not in symbols:
-            problems.append('npu: the session has an NPU record and the application declares no NPU')
+            problems.append('npu: the session has an NPU record and the application does not use the NPU')
         if npu and SYMBOLS['npu'] in symbols:
-            declared = symbol_bytes(elf, symbols, SYMBOLS['npu'])
-            declared = struct.unpack('<%dI' % (len(declared) // 4), declared)
-            if npu['flags'] != declared[7]:
-                problems.append('npu flags: %#x differ from those the application declares (ss_application_npu)' % npu['flags'])
-            if npu['sequences'] != (declared[8] if len(declared) > 8 else 0):
-                problems.append('npu sequences: %d differ from those the application declares (ss_application_npu)' % npu['sequences'])
             if bool(npu['pool_base']) != bool(npu['pool_bytes']):
                 problems.append('npu pool request: base %#x and bytes %#x are both set or both zero' % (npu['pool_base'], npu['pool_bytes']))
     report['problems'] = problems
@@ -712,7 +708,8 @@ def main(argv=None):
     b.add_argument('image', type=Path)
     b.add_argument('--out', type=Path, required=True, help='output directory; template/session.bin goes under it')
     b.add_argument('--manifest', type=Path, help='the application manifest JSON; it must pack to the image\'s manifest section')
-    b.add_argument('--npu-declaration', type=Path, help='manifest with an npu section, or a JSON object of slots, in_flight, graphs, links')
+    b.add_argument('--npu', type=Path, metavar='BOUNDS',
+                   help='the NPU bounds, a JSON object (npu_bounds); required exactly when the application uses the NPU')
     b.add_argument('--input', type=Path, action='append', default=[], help='an input\'s content, in run-description order (repeat)')
     b.add_argument('--output', type=lambda x: int(x, 0), action='append', default=[], metavar='BYTES',
                    help='an output of BYTES, which admission zeroes and the host reads back, in run-description order (repeat)')
@@ -741,7 +738,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == 'build':
-            record = build(args.image, args.out, args.manifest, args.npu_declaration, args.input, args.decoder,
+            record = build(args.image, args.out, args.manifest, args.npu, args.input, args.decoder,
                            npu_pool=args.npu_pool, clock_grant=args.clock_grant, perf=args.perf, device_profile=args.device_profile,
                            lifetime_seconds=args.lifetime_seconds, outputs=args.output, run_us=args.run_us,
                            return_reserve_us=args.return_reserve_us, result_bytes=args.result_bytes, devices=args.device)

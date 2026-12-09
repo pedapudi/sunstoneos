@@ -48,6 +48,7 @@ struct ss_npu_queue {
     void *context;
     uintptr_t producer;
     unsigned depth, handles, edges_admitted;
+    unsigned sequences;                      /* the joined sequences the application asked for at open */
     /* Edges the application asked for at open (ss_npu_queue_open_linked); the backend copies and checks them. */
     size_t requested_links;
     struct ss_npu_queue_edge *requested;

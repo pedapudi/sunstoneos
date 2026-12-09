@@ -157,7 +157,6 @@ for target, compiler, flags in [('host', a.cc, []),
         described = json.loads((gen / 'manifest.json').read_text())
         for entry in described:
             entry.pop('large_regions')      # the manifest section does not carry them; decode-large does
-            entry.pop('npu', None)          # the NPU declaration goes to the session record and the image tables
         assert decoded == described, name + ' decoder differs'
     include = ['-I', ROOT / 'include', '-I', generated['hello_compute']]
     main = out / 'main.o'

@@ -172,14 +172,16 @@ def default_manifest(name):
 def load(path, supervised=False):
     """manifest.json -> normalized dict with integer fields."""
     raw = json.loads(Path(path).read_text())
-    known = {'name', 'devices', 'cpu', 'regions', 'large_regions', 'deadlines', 'output_limit', 'host_ops', 'npu', 'abi'}
+    known = {'name', 'devices', 'cpu', 'regions', 'large_regions', 'deadlines', 'output_limit', 'host_ops', 'abi'}
     # Sections whose parameters an application now gives at open (docs/designs/application-manifest-removal.md, stage 6).
     gone = {'i2c': 'ss_i2c_open takes the bus and its rate',
             'serial': 'ss_serial_open takes the port, the mode, the ring size and the trace size',
             'rtc': 'every image starts the RTC owner; ss_rtc_open needs no declaration',
             'gpu': 'gpu_queue_context_create takes the job bound; the build sets the queue capacities',
             'audio': 'ss_capture_open takes the capture format and frame bounds',
-            'usb': 'ss_input_open takes the input queue depth; SUNSTONE_USB_HOST_DEVICES sets the USB host device count'}
+            'usb': 'ss_input_open takes the input queue depth; SUNSTONE_USB_HOST_DEVICES sets the USB host device count',
+            'npu': 'the session states the NPU bounds (tools/session.py --npu), ss_npu_queue_open takes the depth and sequences '
+                   'within them, and the application marks its use with SS_APPLICATION_USES_NPU'}
     for key, why in gone.items():
         require(key not in raw, '%s: %s is gone: %s' % (path, key, why))
     require(set(raw) <= known, '%s: unknown keys %s' % (path, sorted(set(raw) - known)))
@@ -208,10 +210,9 @@ def load(path, supervised=False):
     cpu_keys = {'cluster', 'workers', 'priority', 'stack_bytes'}
     require(set(cpu) <= cpu_keys, name + ': unknown cpu keys %s' % sorted(set(cpu) - cpu_keys))
     require(cpu.get('cluster', 'a55') in CLUSTER, name + ': cluster is a55, a76 or a55-any')
-    # An a55-any main task has no fixed core, so no worker order starts from it and no NPU queue can name its core
-    # (apps/os/application.c).
-    require(cpu.get('cluster') != 'a55-any' or not (cpu.get('workers', 0) or 'npu' in raw),
-            name + ': an a55-any main task takes no workers or NPU queue')
+    # An a55-any main task has no fixed core, so no worker order starts from it (apps/os/application.c, which also refuses
+    # it an NPU ring at admission).
+    require(cpu.get('cluster') != 'a55-any' or not cpu.get('workers', 0), name + ': an a55-any main task takes no workers')
     m = {'name': name, 'devices_required': required, 'devices_optional': optional,
          'cluster': CLUSTER[cpu.get('cluster', 'a55')],
          # clock_use: written zero until stage 7 removes the field; the session carries the CPU clock grant.
@@ -244,33 +245,6 @@ def load(path, supervised=False):
     require(not count or first + count <= OS_REPORTS[0] or OS_REPORTS[1] <= first,
             name + ': host operations overlap the OS reports 0x05..0x08')
     require(count or not first, name + ': an empty host range starts at 0')
-    # What the application declares of the NPU (docs/designs/npu-resources.md). It is not part of the packed binary:
-    # the session record carries it (npu_word, apps/os/host.py), and the operating system admits it against capacity.
-    if 'npu' in raw:
-        n = raw['npu']
-        require(set(n) <= {'slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes', 'graph_region', 'observe',
-                           'sequences'},
-                name + ': unknown npu keys')
-        require({'slots', 'in_flight', 'graphs'} <= set(n), name + ': npu declares slots, in_flight and graphs')
-
-        def count(value, label, low):
-            return integer(len(value) if isinstance(value, list) else value, name + ' npu ' + label, low, (1 << 32) - 1)
-        m['npu'] = {'slots': count(n['slots'], 'slots', 1), 'in_flight': count(n['in_flight'], 'in_flight', 1),
-                    'graphs': count(n['graphs'], 'graphs', 1), 'links': count(n.get('links', 0), 'links', 0),
-                    'graph_bytes': count(n.get('graph_bytes', 0), 'graph_bytes', 0),
-                    'tensor_bytes': count(n.get('tensor_bytes', 0), 'tensor_bytes', 0), 'graph_region': 0,
-                    'sequences': count(n.get('sequences', 0), 'sequences', 0)}
-        # sequences: the joined command sequences the application registers on its ring (ss_npu_queue_register_sequence); each
-        # reserves one command allocation of one hardware fetch. Only the ring (more than one job in flight) runs them.
-        require(not m['npu']['sequences'] or m['npu']['in_flight'] > 1,
-                name + ': npu sequences run on the ring, which needs in_flight above 1')
-        # observe: the application samples its running jobs (ss_npu_observe), a diagnostic that the image build and the
-        # admission refuse outside the returning lifetime. It becomes the session's OS_NPU_OBSERVE flag.
-        require(n.get('observe', False) in (True, False), name + ': npu observe is true or false')
-        m['npu']['flags'] = 1 if n.get('observe', False) else 0
-        if 'graph_region' in n:
-            require(isinstance(n['graph_region'], str), name + ': npu graph_region is the name of an input region')
-            m['npu_graph_region_name'] = n['graph_region']
     # The capture format is ss_capture_open's; the record's words stay zero until stage 7 removes them.
     m['audio'] = {'rate_hz': 0, 'channels': 0, 'bits': 0, 'min_frames': 0, 'max_frames': 0}
     regions, names = [], []
@@ -320,14 +294,6 @@ def load(path, supervised=False):
     if abi != VERSION:
         m['abi'] = abi      # recorded only for a version 1 record; absent means the current version
     m['region_names'] = names
-    # The input region that holds the application's compiled NPU graphs, behind an index (tools/npu-external-pack.py): the
-    # session record names it by its place in this list plus one, and admission copies the graphs out of it.
-    if 'npu_graph_region_name' in m:
-        wanted = m.pop('npu_graph_region_name')
-        require(wanted in names and regions[names.index(wanted)]['kind'] == KIND['input'],
-                name + ': npu graph_region names an input region of the manifest')
-        m['npu']['graph_region'] = names.index(wanted) + 1
-        require(m['npu']['graphs'] == m['npu']['slots'], name + ': graphs taken from graph_region fill one slot each')
     m['large_regions'], m['large_names'] = load_large(name, raw.get('large_regions', []))
     return m
 
@@ -586,11 +552,6 @@ def c_header(m):
     for i, n in enumerate(m['large_names']):
         lines.append('#define %s_LARGE_%s %du' % (c.upper(), n.upper(), i))
     lines.append('#define %s_LARGE_COUNT %du' % (c.upper(), len(m['large_names'])))
-    if m.get('npu'):
-        # The jobs the application keeps in flight: the depth of the ring it opens and of its own fence tables.
-        lines.append('#define %s_NPU_IN_FLIGHT %du' % (c.upper(), m['npu']['in_flight']))
-        # The joined sequences it may register (ss_npu_queue_register_sequence).
-        lines.append('#define %s_NPU_SEQUENCES %du' % (c.upper(), m['npu']['sequences']))
     lines += ['#ifdef __cplusplus', '}', '#endif', '#endif', '']
     return '\n'.join(lines)
 
@@ -710,13 +671,6 @@ def c_tables(m):
              'struct os_return_irq os_return_irq_saved[sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0])]',
              '    __attribute__((section(".bss.a733_smp_monitor"),aligned(128)));',
              'const unsigned os_return_irq_capacity=sizeof(os_return_irq_saved)/sizeof(os_return_irq_saved[0]);', '']
-    if m.get('npu'):
-        # The application's NPU declaration, linked for the host tools that build its session: a session grants the NPU
-        # only to an application that declares it (tools/session.py, tools/board_images.py).
-        n = m['npu']
-        lines += ['__attribute__((used,retain)) const uint32_t ss_application_npu[9]={%du,%du,%du,%du,%du,%du,%du,%du,%du};' % tuple(
-            n[k] for k in ('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes', 'graph_region', 'flags',
-                           'sequences')), '']
     if noapp:
         lines=[line for line in lines if not any(key in line for key in ('os_core-app.h','os_core_init','app_stack','app_task','{\"os-core\",os_application'))]
         lines.insert(4,'const struct ss_application ss_application={0};')

@@ -40,10 +40,10 @@ REMOVED = {
     'SUNSTONE_A733_OS_HEADSET': 'an image links the headset library when its application declares audio-headset; '
                                 'the session grants it',
     'SUNSTONE_A733_OS_MSBC': 'mSBC is always linked with the headset; the Bluetooth profile mode selects it',
-    'SUNSTONE_A733_OS_NPU': 'every OS image links the NPU service; a manifest npu section grants it '
+    'SUNSTONE_A733_OS_NPU': 'every OS image links the NPU service; the session\'s NPU bounds grant it '
                             '(os_granted(OS_GRANT_NPU))',
-    'SUNSTONE_A733_OS_NPU_QUEUE': 'every OS image links the NPU ring; npu.in_flight above one selects it',
-    'SUNSTONE_A733_OS_NPU_OBSERVE': 'every OS image links the NPU observer; the manifest npu.observe flag selects it',
+    'SUNSTONE_A733_OS_NPU_QUEUE': 'every OS image links the NPU ring; the session\'s in_flight above one selects it',
+    'SUNSTONE_A733_OS_NPU_OBSERVE': 'every OS image links the NPU observer; the session\'s observe flag selects it',
 }
 # Uses that stay on purpose: (tree-relative path, option) -> reason.
 ALLOWED = {

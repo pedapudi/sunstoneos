@@ -797,7 +797,10 @@ def main(argv=None):
             run('fixture-' + name, [python, *[value.replace('{directory}', str(fixture_directory(name))) for value in recipe['build']]])
         for image in sessions:
             if results.get('img-' + image + '-build') == 'PASS':
-                run('session-' + image, [python, 'tools/gate_session.py', image_file(image), session_file(image)])
+                # An image that uses the NPU names the session's NPU bounds in its recipe (tools/gate_images.py 'npu').
+                bounds = inputs['images'].get(image, {}).get('npu')
+                run('session-' + image, [python, 'tools/gate_session.py', image_file(image), session_file(image),
+                                         *(['--npu', bounds] if bounds else [])])
             else:
                 skip('session-' + image, 'img-' + image + '-build did not pass')
         for name in (configured if args.full else applications):

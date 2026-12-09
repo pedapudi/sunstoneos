@@ -1,0 +1,9 @@
+{
+  "slots": 1,
+  "in_flight": 8,
+  "graphs": 1,
+  "links": 0,
+  "graph_bytes": 8192,
+  "tensor_bytes": 8192,
+  "graph_input": 0
+}

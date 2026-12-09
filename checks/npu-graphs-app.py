@@ -28,8 +28,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path.home() / '.cache/sunstoneos'
 CHECK_INPUTS = ('apps/npu-graphs/main.c', 'apps/npu-graphs/vectors.py', 'apps/npu-graphs/host.py', 'apps/npu-graphs/receipt.h',
-                'apps/npu-graphs/vectors.h', 'apps/npu-graphs/queue-aliases.py', 'apps/npu-graphs/manifest-queue.json', 'apps/npu-graphs/manifest-joined.json',
-                'apps/npu-graphs/manifest.json', 'include/sunstone_app.h', 'include/sunstone_npu_queue.h',
+                'apps/npu-graphs/vectors.h', 'apps/npu-graphs/queue-aliases.py', 'apps/npu-graphs/manifest-queue.json', 'apps/npu-graphs/npu-queue.json', 'apps/npu-graphs/npu-joined.json',
+                'apps/npu-graphs/manifest.json', 'apps/npu-graphs/npu.json', 'include/sunstone_app.h', 'include/sunstone_npu_queue.h',
                 'tools/sunstone-manifest.py', 'tools/npu_graph_layout.py', 'checks/npu-graphs-app/sdk.c',
                 'apps/os/admission.c')
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
@@ -62,7 +62,11 @@ def run(command, **options):
     return done
 
 
-def image(case, names, database, manifest, queue, main=None, defines=()):
+# The session's NPU bounds of each manifest's image (tools/session.py --npu); the joined image names its own.
+BOUNDS = {'manifest.json': 'npu.json', 'manifest-queue.json': 'npu-queue.json'}
+
+
+def image(case, names, database, manifest, queue, main=None, defines=(), bounds=None):
     """Build the application for one model list and run it: (exit status, stdout, receipt bytes)."""
     out = a.output / case
     out.mkdir(parents=True, exist_ok=True)
@@ -84,7 +88,7 @@ def image(case, names, database, manifest, queue, main=None, defines=()):
     (out / 'model_graphs.c').write_text(
         '#include <stddef.h>\nstruct model_graph { int kind; unsigned inputs, outputs; size_t in_bytes[4], out_bytes[4]; size_t read, write; };\n'
         'const struct model_graph model_graphs[] = {%s};\n' % ','.join(rows))
-    npu = json.loads(manifest.read_text())['npu']
+    npu = json.loads((bounds or APP / BOUNDS[manifest.name]).read_text())
     decl = ['-DNPU_GRAPHS_DECL_%s=%du' % (k.upper(), npu.get(k, 0)) for k in ('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes',
                                                                           'sequences')]
     binary = out / 'application'
@@ -122,21 +126,23 @@ assert result['passed'] and rows[-1]['link'] and rows[-1]['status'] == 'match', 
 assert all(r['refusals'] == 0 for r in rows[:-1] if r['k'] <= 64) and rows[-2]['k'] == 128 and rows[-2]['refusals'] > 0, rows
 print('queue image: 31 slots, receipt equals the board expectation; refusals at k=128:', rows[-2]['refusals'])
 
-# The joined image: the same, with one declared sequence (apps/npu-graphs/manifest-joined.json); the linked pair is registered
+# The joined image: the same, with one sequence in its session's bounds (apps/npu-graphs/npu-joined.json), which it asks for at
+# open; the linked pair is registered
 # as one joined sequence before the sweep, and the joined row follows the link row. Its first joined job runs with handle 2's
 # input and output zeroed, so both outputs equal the reference only if it ran both parts in order.
-status, text, raw = image('joined', names, aliases / 'models.json', APP / 'manifest-joined.json', True, defines=['NPU_GRAPHS_JOINED=1'])
+status, text, raw = image('joined', names, aliases / 'models.json', APP / 'manifest-queue.json', True, defines=['NPU_GRAPHS_JOINED=1'],
+                          bounds=APP / 'npu-joined.json')
 assert status == 0 and raw, text
 wrong = matches(raw, host.queue_expectation(DEPTHS, 1000, joined=64))
 assert not wrong, ('joined receipt differs from the board expectation', wrong[:8])
 rows = host.decode(raw, queue=True)['queue']
 assert rows[-2]['link'] and rows[-1]['joined'] and rows[-1]['status'] == 'match' and rows[-1]['rounds'] == 64, rows[-2:]
 print('joined image: the linked pair as one joined sequence matches the reference; receipt equals the board expectation')
-# Mutation: an image that declares no sequence is refused the registration (fault 0xb017, the answer -1).
+# Mutation: a session that states no sequence refuses an open that asks for one (fault 0xb001, the answer -1).
 status, text, raw = image('joined-undeclared', names, aliases / 'models.json', APP / 'manifest-queue.json', True,
                           defines=['NPU_GRAPHS_JOINED=1'])
-assert status == 2 and 'FIRST_FAULT detail=0000b017 value=ffffffff' in text, text
-print('PASS mutation: the joined image without a declared sequence fails its registration, fault 0xb017')
+assert status == 2 and 'FIRST_FAULT detail=0000b001 value=ffffffff' in text, text
+print('PASS mutation: the joined image opened with a sequence its session does not state is refused, fault 0xb001')
 
 # A list shorter than the declared slots: the open is refused.
 status, text, raw = image('queue-short', names[:3], aliases / 'models.json', APP / 'manifest-queue.json', True)

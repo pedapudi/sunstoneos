@@ -5,9 +5,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* The ring holds as many jobs as the application declares in flight (manifest npu.in_flight, docs/designs/npu-resources.md):
- * its entries are carved with its other tables when the application is admitted, and an open deeper than the declaration
- * is refused. The application's generated header names the depth (<NAME>_NPU_IN_FLIGHT, tools/sunstone-manifest.py). */
+/* The ring holds as many jobs as the open asks for (depth), at most the session's in_flight (its NPU bounds, tools/session.py
+ * --npu; docs/designs/npu-resources.md): its entries are carved with its other tables when the application is admitted,
+ * and an open deeper than the session's bound is refused. */
 /* The queue has a handle for every resident graph the application declares and as many tensors in a handle as its graph has:
  * their tables, the group bitmaps and the tables of edges are allocated when the queue opens, from the NPU pool and sized by
  * the declaration (docs/designs/npu-resources.md). Only the ring's depth is fixed (above): a full ring is backpressure. */
@@ -24,23 +24,28 @@ struct ss_npu_tensor { void *data; size_t bytes; };
 enum ss_npu_tensor_kind { SS_NPU_INPUT, SS_NPU_OUTPUT };
 /* One trusted EL0 producer, pinned to the NPU IRQ core, owns one queue for
  * its entire lifetime. Open is a slow asynchronous request: repeat until 1
- * (ready), 0 (pending), or -1 (refused/retained). depth is fixed at open.
- * Prepared entries and their DMA allocations are admitted by the image. */
-int ss_npu_queue_open(unsigned depth, struct ss_npu_queue **);
+ * (ready), 0 (pending), or -1 (refused/retained). depth and sequences (the
+ * joined sequences the application will register) are fixed at open; each
+ * must lie within the bounds the session states (its NPU record's in_flight
+ * and sequences), for which admission reserved the NPU's memory before the
+ * NPU's page tables were fixed. The session states them because the NPU's
+ * memory cannot yet be mapped while it runs; once it can, the open alone will
+ * size them (docs/designs/application-manifest-removal.md, stage 6). */
+int ss_npu_queue_open(unsigned depth, unsigned sequences, struct ss_npu_queue **);
 /* The same open, with tensor links chosen at run time instead of the image's constant table: after the scheduler has
  * started, the application passes up to its declared npu.links edges (manifest, docs/designs/npu-resources.md). The OS
  * copies the table once, checks every edge against the loaded graphs (same representation and size, one producer for each
  * consumer input) and links them before the ring becomes ready. A refused table refuses the open (-1). The table is read
  * only on the first call; later calls poll. */
-int ss_npu_queue_open_linked(unsigned depth, const struct ss_npu_queue_edge *, size_t count, struct ss_npu_queue **);
+int ss_npu_queue_open_linked(unsigned depth, unsigned sequences, const struct ss_npu_queue_edge *, size_t count,
+                             struct ss_npu_queue **);
 /* Slow lookup of an image-prepared resident entry; handles remain immutable.
  * 1 success, 0 unknown index. No command stream or device address is exposed. */
 int ss_npu_queue_register(struct ss_npu_queue *, unsigned prepared_entry, ss_npu_handle *);
 /* Join resident handles into one job: a slow asynchronous registration, made before the first submit, like the open: repeat
  * until 1 (registered: *out is the new handle), 0 (pending) or -1 (refused, or the queue is retained). The list is read only
  * on the first call; later calls poll. parts are distinct handles of resident graphs (ss_npu_queue_register), in execution
- * order, and at most as many as the application declares sequences (manifest npu.sequences, docs/designs/npu-resources.md)
- * can be registered. One submit of the new handle runs every part in that order as one device job: each part keeps its
+ * order, and at most as many as the open asked for (ss_npu_queue_open's sequences) can be registered. One submit of the new handle runs every part in that order as one device job: each part keeps its
  * device flush and stall, so a part reads what the parts before it wrote (tensor links pass them without a copy), and only
  * the last part completes, with one fence. The parts stay registered and usable on their own. The new handle has no tensors
  * of its own: read and write them through the parts' handles. Registration joins the parts' tensor groups, so acquiring

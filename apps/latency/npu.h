@@ -17,7 +17,7 @@
 #define LATENCY_NPU_SUBPHASE_WAKES 32u
 #define LATENCY_NPU_ON_MASK 0x6u      /* sub-phases 1 and 2 */
 #define LATENCY_NPU_CORE 0u
-#define LATENCY_NPU_IN_FLIGHT 8u      /* the manifest's npu.in_flight */
+#define LATENCY_NPU_IN_FLIGHT 8u      /* the ring's depth, the session's in_flight (apps/latency/npu.json) */
 #define LATENCY_NPU_RUNS 2u           /* the NPU-alone window's run, then the busy phase's */
 /* The NPU-alone window, and the completions a run reaches before a measured window opens on it. */
 #define LATENCY_NPU_ALONE_MS 200u

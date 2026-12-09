@@ -187,19 +187,10 @@ of which already run once per object.
   - I2C bus and rate: `ss_i2c_open`.
   - Serial baud, receive ring and trace depth: `ss_serial_open`.
   - Capture format and frame bounds: a new `ss_capture_open`.
-  - NPU ring depth, slots and graph sizes: `ss_npu_queue_open` and
-    `ss_npu_queue_register`.
-  - The number of joined NPU sequences (`npu.sequences`): a parameter of
-    `ss_npu_queue_open`, which sizes the sequences' command allocations with
-    the rest of the NPU's memory. A command allocation cannot be taken when
-    `ss_npu_queue_register_sequence` joins the sequence. The NPU's page tables
-    are fixed from admission until the NPU closes (`a733_npu_memory_publish`
-    compares them with their canonical form before every job). Also, nothing
-    in the OS invalidates the NPU's translation cache ([npu-mmu.md](../npu-mmu.md)).
-    Mapping NPU memory while it runs will be needed for the one allocator across
-    the CPU, GPU and NPU ([unified memory](unified-memory.md)). That work belongs
-    in its own stream, with a board run that proves the NPU's translation-cache
-    flush.
+  - NPU ring depth and joined sequences: `ss_npu_queue_open`, within the
+    bounds the session states (slots, depth, graph sizes and sequences). The
+    session states them because the NPU's memory is reserved and its page
+    tables fixed at admission; see the stage 6 plan, "NPU".
   - GPU job bound: `gpu_queue_open`.
   - USB input queue depth: a new `ss_input_open`.
 - Interrupt routes for every linked service are written at start, and each
@@ -468,7 +459,147 @@ the application's `LIBRARIES`; `usb.devices` as an OS build option.
 
 #### Plan
 
-**Status: implemented except the NPU; the board run is pending.** Every removed field is
+**Status: implemented; the board run is pending.** Every removed field is
+refused by the manifest loader (`load` in `tools/sunstone-manifest.py`), and its
+words in `struct ss_manifest` are written as zero until stage 7 deletes the
+struct. Each class lands in its own commit with the applications that use it.
+
+**Memory at open.** A buffer that the application's tasks read comes from the
+ledger through the memory service (`apps/os/memory.c`), which maps it into the
+application's space with one `TLBI ASIDE1IS`, as it does for
+`ss_memory_acquire`. The class holds it: `ss_memory_release` refuses it, and
+the class's close returns it. The application's tables map 2 MiB blocks, so each open takes
+whole blocks; a serial port with a 1 KiB ring holds 2 MiB. One extent per open
+is the fewest parts, and the largest case, every class open at once, holds a
+few tens of MiB. A buffer that only EL1 reads is kernel pages.
+
+**Capture.**
+- Open: `ss_capture_open(const struct ss_audio_format *)`, the existing format
+  record (rate, channels, bits, `min_frames`, `max_frames`). The I2S DMA pool and
+  stream binding stay at start, because `platform/a733/dma_pool_session.c` and
+  `dma_startup.c` run only before the scheduler; the open gives the stream its
+  format and buffer before the first `ss_capture`. Replay and the headset take
+  the format from the open.
+- Memory: 64 bytes of headroom plus `max_frames` frames (at least 8,192 bytes),
+  from the ledger at open.
+- Leaves: `audio`, `ss_capture_bytes`, `ss_capture_capacity`.
+- Session and admission: the capture length (the audio record's
+  `capture_samples`, or the headset's frames) is checked against the open's
+  bounds; `apps/os/session.c` and `apps/os/host.py` stop reading `audio`.
+- Checks: `checks/os-audio-replay.py`, `checks/os-image-audio.py`,
+  `checks/os-session-host.py`.
+
+**I2C.**
+- Open: `ss_i2c_open(bus, rate_hz)` as now. The rate bound becomes 400 kHz,
+  the I2C fast mode, in the per-bus data (`a733_i2c_bus_data`): the manual
+  programs no higher rate, and no device on the header is measured.
+- Memory: none. The owner task starts in every image.
+- Pins: authority over each header route in the board description is handed
+  over at boot, except pins that a granted device claims. The I2S grant takes
+  PB5, PB6 and PB8, which excludes TWI1 (PB7, PB8); opening TWI1 is then refused.
+- Leaves: `i2c`, `ss_i2c_declarations`.
+- Checks: `checks/i2c-bus.py`, `checks/a733-i2c-bus.c`.
+
+**Serial.**
+- Open: `ss_serial_open(port, format)`; `struct ss_serial_format` gains
+  `rx_bytes` (a power of two) and `trace` (events kept). `max_baud` goes: the open
+  already refuses a rate that the 24 MHz reference cannot make within 5,000 ppm.
+  The mode field replaces `normal` and `loopback`. Pins as for I2C.
+- Memory: the ring and the trace, EL0-readable, from the ledger at open; the
+  FIFO scratch is kernel pages.
+- Leaves: `serial`, `ss_serial_declarations` and the generated rings.
+- Checks: `checks/serial-loopback.py`, `checks/serial-ring-wrap.py`,
+  `checks/serial-service.py`.
+
+**RTC.**
+- Open: `ss_rtc_open` as now. The owner starts in every image. Its start clears
+  a stale alarm and its interrupt enable, because the RTC domain keeps both
+  across resets and a level left asserted would stop the CPU return.
+- Leaves: `rtc`, `ss_rtc_declared`.
+- Checks: `checks/rtc-*-cases.py`, `checks/os-rtc-fault-return.py`.
+
+**NPU.** The session states the NPU's bounds, and `ss_npu_queue_open` asks
+for a depth and a number of joined sequences within them.
+- Bounds: `tools/session.py build --npu BOUNDS` takes a JSON object with
+  `slots`, `in_flight`, `graphs`, `links`, `graph_bytes`, `tensor_bytes`,
+  `sequences`, `observe` and `graph_input`, and writes them into the
+  session's NPU record. `graph_input` is the number of the run-description
+  input that holds the compiled graphs (0 is the first `--input`). The
+  record's `graph_region` is that number plus one, because the grant lists
+  the run's inputs first. Each NPU application keeps its bounds next to its
+  manifest (`npu.json`, or one file per variant, such as
+  `apps/npu-graphs/npu-queue.json`). `tools/npu-app-image.py` writes them
+  with the bounds it derives from the graphs.
+- Admission is unchanged. It reserves the NPU's memory for the bounds and
+  builds the NPU's page tables before the scheduler starts, as before.
+- Open: `ss_npu_queue_open(depth, sequences, &queue)` and
+  `ss_npu_queue_open_linked(depth, sequences, edges, count, &queue)`. The
+  open refuses a depth above the session's `in_flight` (fault 0x701) or more
+  sequences than the session's `sequences` (fault 0x70f).
+  `ss_npu_queue_register_sequence` registers at most as many sequences as
+  the open asked for.
+- Marker: an application that uses the NPU writes `SS_APPLICATION_USES_NPU`
+  once (`include/sunstone_app.h`). The macro links `ss_application_npu`, a
+  single word. The runner (`tools/board_images.py`), the CPU return's
+  geometry (`apps/os/cpu-return-host.py`) and `tools/session.py` read an
+  image's NPU records only when the marker is present, and `--npu` is
+  required exactly then. The marker goes when those tools read the session's
+  NPU record instead.
+- Leaves: the `npu` section, the generated `<NAME>_NPU_IN_FLIGHT` and
+  `<NAME>_NPU_SEQUENCES`, and the image's copy of the bounds. Each
+  application now defines its ring depth in its own code.
+- Stated twice: the depth and the sequences are stated in the session's
+  bounds and again at the open. The bounds exist because the NPU's memory is
+  reserved and mapped at admission. The NPU's page tables are fixed from
+  admission until the NPU closes, and nothing in the OS invalidates its
+  translation cache ([npu-mmu.md](../npu-mmu.md)). Once NPU memory can be
+  mapped while the NPU runs, the open alone sizes the ring and the
+  sequences, and the session's bounds go. That work belongs to the unified
+  memory stream ([unified memory](unified-memory.md)).
+- Checks: `checks/npu-graphs-app.py`, `checks/npu-app-queue.py`,
+  `checks/os-npu-service.py`, `checks/session-build.py`,
+  `checks/npu-app-image.py`, `checks/latency-npu.py`.
+
+**GPU.** `a733_gpu_queue_prepare` takes the ledger's lease lookup
+  (`os_large_gpu_lease`) in place of the manifest's region table. The trusted
+  GPU peer runs in the owner's address space, so it reaches the owner's leases;
+  its descriptor no longer lists the GPU regions it shares.
+- **Host.** The runner preserves outputs and uploads only.
+
+- **Applications:** the 21 manifests with WORK regions or a heap size; in
+  mimus, the OS application's arena and packed weights, which `recorded.cc`
+  and `paced.cc` placed at literal addresses, and the GPU path's arena and
+  output at the fixed dispatch addresses (`gpu_linear.c`, `gpu_hook.cc`,
+  `apps/os/dispatch.h` in the mimus port), which become allocations. The mimus
+  targets that own all memory (bare board images, QEMU models) keep their
+  literal addresses.
+- **Done when:** the mimus CPU recording and a GPU queue application reproduce
+  their reference results on the board with allocated memory.
+- **Checks:** `checks/ledger-nc.py`, `checks/memory-layout.py`,
+  `checks/gpu-queue.c`, `checks/gpu-clients.c`, `checks/event-sd.py`, the
+  large-region checks and `checks/qemu-os-boot.py`.
+
+### Stage 6: devices take their parameters at open
+
+Open-time parameters for capture, I2C, serial, RTC, NPU, GPU and USB input;
+interrupt routes for linked services at start; the GPU interrupt on a fixed
+core; heavy services linked through
+the application's `LIBRARIES`; `usb.devices` as an OS build option.
+
+- **Applications:** i2c-scan, serial-loopback, rtc-alarm, rtc-crystal,
+  headset-fixture, vdec-check, the three G2D applications, the NPU and GPU
+  applications, and mimus (capture, NPU encoder, GPU).
+- **Done when:** each of those applications builds without a manifest, and one
+  device application per class that has board evidence today repeats its result.
+- **Checks:** `checks/os-audio-replay.py`, `checks/serial-loopback.py`,
+  `checks/serial-ring-wrap.py`, `checks/usb-ledger-memory.py`,
+  `checks/os-npu-service.py`, `checks/gpu-queue.c`,
+  `checks/cpu-return-spi-table.py`, `checks/irq-general-regs.py` and
+  `checks/deadline-owners.py`.
+
+#### Plan
+
+**Status: implemented; the board run is pending.** Every removed field is
 refused by the manifest loader (`load` in `tools/sunstone-manifest.py`), and its
 words in `struct ss_manifest` are written as zero until stage 7 deletes the
 struct. Each class lands in its own commit with the applications that use it.

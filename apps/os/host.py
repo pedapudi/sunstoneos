@@ -85,20 +85,6 @@ def regions(manifest, kinds):
     return [dict(r) for r in (manifest or {}).get('regions', []) if r['kind'] in kinds]
 
 
-def npu_graph_region(manifest_path):
-    """The place plus one of the input region that holds the application's NPU graphs, or 0 when the application registers them."""
-    m = manifest_tool.load(manifest_path)
-    return m.get('npu', {}).get('graph_region', 0)
-
-
-def npu_declaration(manifest_path):
-    """The declaration of the manifest's npu section (tools/sunstone-manifest.py): slots, in_flight, graphs, links."""
-    m = manifest_tool.load(manifest_path)
-    require('npu' in m, 'The manifest declares no NPU resources.')
-    n = m['npu']
-    return (n['slots'], n['in_flight'], n['graphs'], n['links'], n.get('graph_bytes', 0), n.get('tensor_bytes', 0))
-
-
 NPU_POOL_REQUEST_OFFSET = 64  # pool_base, pool_bytes: two u64 after the owner words and the four u32 (apps/os/npu-session.h)
 
 

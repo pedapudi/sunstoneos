@@ -48,7 +48,7 @@ graph and the input arrive in the manifest's two input regions, `models` and `ve
 starts with the graph index that `tools/npu-external-pack.py` writes ("NMDL", version, count, then each graph's offset and
 length) and holds the graph behind it; `vectors` holds the input tensors. The application reads the index, registers the graph
 with the OS at run time (`ss_npu_register_graph`, as the declaration's `graph_bytes` and `tensor_bytes` bound it) and runs the
-input from the second region. It does not name `npu.graph_region`: that field needs the ring (more than one job in flight),
+input from the second region. Its NPU bounds (`npu.json`) name no `graph_input`: that field needs the ring (more than one job in flight),
 and this application runs the synchronous service.
 
 ```text

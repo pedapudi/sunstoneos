@@ -589,12 +589,29 @@ static void queue_client(void *unused)
         const struct npu_runtime_model *m = &os_npu_models[register_model];
         assert(os_npu_register(m->data, m->bytes, &entry) == 0 && npu.device->runtime.register_refusal == NPU_REGISTER_FULL);
     }
+    if (getenv("MUTATE_SEQUENCES")) {
+        /* The open asks for one more joined sequence than the session states: it is refused, with its own failure detail
+         * (0x70f), since admission reserved command allocations for the session's sequences only. */
+        struct ss_npu_queue *m = NULL;
+        for (unsigned spin = 0;; ++spin) {
+            const int r = ss_npu_queue_open(os_npu_in_flight(), os_npu_sequences() + 1u, &m);
+            if (r == 1) { fprintf(stderr, "the queue opened with more sequences than the session states\n"); abort(); }
+            if (r < 0) break;
+            assert(spin < 100000);
+            (void)os_npu_queue_sdk_step();
+            (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
+        }
+        assert(first_site && (first_value & 0xffff) == 0x70f);
+        puts("PASS an open asking for more sequences than the session states is refused, failure detail 0x70f");
+        fflush(stdout);
+        _exit(0);
+    }
     if (getenv("MUTATE_POOL_UNMAPPED")) {
         /* The pool is outside the application's mappings: the open must be refused, and the failure record must name the
          * statement that refused it (the mapped() test of a slot's read region: detail 0x70c). */
         struct ss_npu_queue *m = NULL;
         for (unsigned spin = 0;; ++spin) {
-            const int r = ss_npu_queue_open(os_npu_in_flight(), &m);
+            const int r = ss_npu_queue_open(os_npu_in_flight(), 0, &m);
             if (r == 1) { fprintf(stderr, "the queue opened with its pool outside the application's mappings\n"); abort(); }
             if (r < 0) break;
             assert(spin < 100000);
@@ -615,7 +632,7 @@ static void queue_client(void *unused)
     }
     struct ss_npu_queue *q = NULL;
     for (unsigned spin = 0;; ++spin) {
-        const int r = ss_npu_queue_open(os_npu_in_flight(), &q);
+        const int r = ss_npu_queue_open(os_npu_in_flight(), os_npu_sequences(), &q);
         if (r == 1) break;
         assert(r == 0 && spin < 100000);
         assert(os_npu_queue_sdk_step() >= 0);
@@ -1105,6 +1122,7 @@ int main(int argc, char **argv)
         assert(os_npu_declaration_admitted(&declared) == NPU_DECLARATION_SEQUENCES);
         first_site = first_value = first_caller = 0;     /* the refusal above left its note */
         session_record.npu.in_flight = 64;
+        session_record.npu.sequences = bounds.sequences;   /* the most sequences the open may ask for */
         assert(os_npu_queued());
         assert(os_npu_queue_prepare(&npu.device->runtime));   /* the bind and the tables, as the admission-time preparation runs them */
     }

@@ -392,6 +392,12 @@ int ss_npu_model_find(const char *name,unsigned *index);
  * A failed service permanently retains the request and buffers until session
  * teardown. Request publication wakes the owner through an EL0-safe RTOS
  * notification; completion is acquired through the mailbox atomics. */
+/* An application that uses the NPU (ss_npu_run or the ring of sunstone_npu_queue.h) writes SS_APPLICATION_USES_NPU once, at
+ * file scope. The session then must state the NPU's bounds (tools/session.py --npu), and the runner and the CPU return read the
+ * image's NPU records. The marker carries nothing else: the bounds are the session's
+ * (docs/designs/application-manifest-removal.md, stage 6). */
+#define SS_APPLICATION_USES_NPU extern const uint32_t ss_application_npu[1]; \
+    __attribute__((used,retain)) const uint32_t ss_application_npu[1]={1}
 /* Upper bound of one request: the NPU address space of 32 bits less the 0x10000000 base where a slot's regions start
  * (drivers/npu/a733_npu_runtime.c, place). The session's declared tensor_bytes bounds each graph more tightly at admission. */
 #define SS_NPU_MAX_TENSOR_BYTES 0xf0000000u
@@ -407,11 +413,11 @@ int ss_npu_last_fault(struct ss_npu_fault_info *);
  * rebuilt. Call repeatedly with identical arguments until it completes: 0 pending, 1 registered (*index is the model index
  * for ss_npu_run), -2 refused (not admissible, beyond the declared graph bounds or the declared graph count), -1
  * unavailable or retained failure. The OS copies the graph into memory of its own before it admits it and reads only that
- * copy afterwards: once this returns 1 the application may reuse or free its buffer. The session must declare graph_bytes
- * and tensor_bytes (npu section of the manifest). */
+ * copy afterwards: once this returns 1 the application may reuse or free its buffer. The session must state graph_bytes
+ * and tensor_bytes (its NPU bounds, tools/session.py --npu). */
 int ss_npu_register_graph(const void *graph,size_t bytes,unsigned *index);
 /* Why the last ss_npu_register_graph was refused (-2); zero when it was not. A session that names its graph region
- * (npu.graph_region in the manifest) has its pool sized exactly from those graphs at admission and has no room for another:
+ * (graph_input of its NPU bounds) has its pool sized exactly from those graphs at admission and has no room for another:
  * its registration is refused with SS_NPU_REGISTER_SEALED, never by shrinking or sharing what the others hold. */
 enum ss_npu_register_refusal {
     SS_NPU_REGISTER_NONE, SS_NPU_REGISTER_NOT_ADMISSIBLE, SS_NPU_REGISTER_TOO_LARGE, SS_NPU_REGISTER_FULL,

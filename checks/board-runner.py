@@ -2396,7 +2396,7 @@ def rail_cases(out):
 
 
 def generic_npu_case(out, hello, image):
-    """A generic image whose application declares the NPU (ss_application_npu), such as the gate image ret-npu-load."""
+    """A generic image whose application uses the NPU (ss_application_npu), such as the gate image ret-npu-load."""
     import gate_session
     root=out/'generic-npu';root.mkdir()
     source=json.loads((board.state.EVIDENCE/'sol-resume-20261031/port-3-3/cpu-thermal-state/session.json').read_text())
@@ -2407,7 +2407,7 @@ def generic_npu_case(out, hello, image):
         words.update({hex(address):int(value,16) for address,value in zip(addresses,transaction['stdout'].split())})
     for address,mask in images.NPU_ENTRY_GATES.items():words[hex(address)]=words.get(hex(address),0)|mask
     for address in images.NPU_PCK4:words[hex(address)]=8
-    template=gate_session.npu_template(image,root)
+    template=gate_session.npu_template(image,root,ROOT/'apps/cpu-npu-concurrency/npu.json')
     # The session grants the NPU exactly when the application declares it. A typed NPU record for an application that
     # declares no NPU is refused, and so is the control template, which has no NPU record, for one that declares it.
     args=arguments(root,'--kind','cpu-return','--template',str(template));args.image=hello

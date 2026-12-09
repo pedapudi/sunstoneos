@@ -54,8 +54,8 @@ def require(ok, message):
         raise ValueError(message)
 
 
-# Every OS image links the NPU service; a session grants it only to an application whose manifest declares the NPU, which
-# the image records in ss_application_npu (tools/sunstone-manifest.py).
+# Every OS image links the NPU service; a session grants it only to an application that uses the NPU, which marks the image
+# with ss_application_npu (SS_APPLICATION_USES_NPU, include/sunstone_app.h).
 NPU_DECLARED = 'ss_application_npu'
 
 

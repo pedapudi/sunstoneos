@@ -119,7 +119,7 @@ static void queue(void)
     assert(!ss_npu_queue_service_tables(&ring, HANDLES, tensors, links, depth, memory, need - 64));   /* too small: refused */
     assert(ss_npu_queue_service_tables(&ring, HANDLES, tensors, links, depth, memory, need));
     struct ss_npu_queue *q;
-    assert(ss_npu_queue_open_linked(4, NULL, 0, &q) == 0);                                      /* request the open: state OPEN_REQUEST */
+    assert(ss_npu_queue_open_linked(4, 0, NULL, 0, &q) == 0);                                      /* request the open: state OPEN_REQUEST */
     /* 400 handles, each of 12 inputs and 10 outputs, each with its own read and write allocation. */
     const size_t window = 1u << 20, tensor = 4096;
     uint8_t *arena = big(4096, (size_t)HANDLES * 2 * window);

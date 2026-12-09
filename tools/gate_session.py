@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Write the session bytes the runner would send for a built OS image, for the gate's host checks. No device access.
 
-Usage: gate_session.py IMAGE.elf OUTPUT.bin
+Usage: gate_session.py IMAGE.elf OUTPUT.bin [--npu BOUNDS]
 
-An image whose application declares the NPU (ss_application_npu) takes its NPU extent from checks/data/npu-session-template (a
-queue entry's typed session), and the extent is made to describe this image: the declaration, the graph region and the flags
-are read from ss_application_npu; the session names no pool, because the image takes it from the
-ledger when it admits the application.
+An image whose application uses the NPU (it links ss_application_npu, SS_APPLICATION_USES_NPU) takes its NPU extent from
+checks/data/npu-session-template (a queue entry's typed session), and the extent is made to state BOUNDS (tools/session.py
+--npu; the image's gate recipe names them, tools/gate_images.py 'npu'): the six bounds, the sequences, the graph region and the
+flags. The session names no pool, because the image takes it from the ledger when it admits the application.
 
 The session is built by tools/board_images.py exactly as `board.py check` builds it: the same preparation, the same typed
 extents, one placeholder byte for each INPUT region. Two inputs stand in for a live read of the board, as in `submit`'s
@@ -44,20 +44,23 @@ def symbol_bytes(image, name):
     raise SystemExit(f'{image} has no {name}')
 
 
-def npu_template(image, scratch):
-    """A template directory whose session carries this image's NPU declaration."""
-    import shutil
+def npu_template(image, scratch, bounds):
+    """A template directory whose session states BOUNDS (a file or dictionary, tools/session.py npu_bounds)."""
     import struct
+    if images.NPU_DECLARED not in images.symbols(image):
+        raise SystemExit(f'{image} does not use the NPU ({images.NPU_DECLARED})')
+    spec = importlib.util.spec_from_file_location('gate_session_tool', ROOT / 'tools/session.py')
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    n = tool.npu_bounds(bounds)
     raw = bytearray((ROOT / 'checks/data/npu-session-template/session.bin').read_bytes())
     at = raw.find(struct.pack('<Q', NPU_MAGIC))
     if at < 0:
         raise SystemExit('the NPU session template has no NPU extent')
-    raw_declared = symbol_bytes(image, images.NPU_DECLARED)
-    declared = struct.unpack('<%dI' % (len(raw_declared) // 4), raw_declared)
-    struct.pack_into('<6I', raw, at + DECLARATION, *declared[:6])
-    struct.pack_into('<I', raw, at + GRAPH_REGION, declared[6])
-    struct.pack_into('<I', raw, at + FLAGS, declared[7])
-    struct.pack_into('<I', raw, at + SEQUENCES, declared[8] if len(declared) > 8 else 0)
+    struct.pack_into('<6I', raw, at + DECLARATION, *(n[k] for k in tool.NPU_BOUNDS))
+    struct.pack_into('<I', raw, at + GRAPH_REGION, n['graph_region'])
+    struct.pack_into('<I', raw, at + FLAGS, n['flags'])
+    struct.pack_into('<I', raw, at + SEQUENCES, n['sequences'])
     directory = Path(scratch) / 'template'
     directory.mkdir()
     (directory / 'session.bin').write_bytes(bytes(raw))
@@ -76,7 +79,7 @@ def storage_read_session(image, scratch):
     return (out / 'session-template.bin').read_bytes()
 
 
-def session_for(image, scratch):
+def session_for(image, scratch, bounds=None):
     if 'storage_read_consumer' in images.symbols(image):
         return storage_read_session(image, scratch)
     words = images.offline_words()
@@ -95,7 +98,9 @@ def session_for(image, scratch):
     values = [str(image), '--port', '3-1', '--evidence', str(Path(scratch) / 'run'), '--kind', 'cpu-return', '--preserve-dram']
     if images.NPU_DECLARED in images.symbols(image):
         # The NPU extents come from a typed session template: a session of a queue entry for an NPU image, kept in the repository.
-        values += ['--template', str(npu_template(image, scratch))]
+        if bounds is None:
+            raise SystemExit(f'{image} uses the NPU: name its session bounds with --npu')
+        values += ['--template', str(npu_template(image, scratch, bounds))]
     for number, _ in enumerate(host.regions(manifest, (1,))):
         path = Path(scratch) / f'input-{number}.bin'
         path.write_bytes(b'x')
@@ -114,9 +119,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('image', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--npu', type=Path, metavar='BOUNDS', help='the NPU bounds of an image that uses the NPU (tools/session.py --npu)')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='gate-session-') as scratch:
-        data = session_for(args.image.resolve(), scratch)
+        data = session_for(args.image.resolve(), scratch, args.npu)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(data)
     print(f'{args.output}: {len(data)} bytes')

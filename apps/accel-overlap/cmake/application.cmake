@@ -1,5 +1,6 @@
 # Concurrent GPU, NPU and CPU streaming work (main.c), with the completion latency of both accelerators on one counter. The OS
-# takes the relu graph from the models region at admission (npu.graph_region); tools/npu-app-image.py writes the manifest.
+# takes the relu graph from the models input at admission (graph_input of npu.json, the session's NPU bounds);
+# tools/npu-app-image.py writes the manifest and the bounds.
 if(NOT SUNSTONE_A733_OS_GPU OR NOT SUNSTONE_GPU_FAST_TIMING OR NOT SUNSTONE_NPU_WAKE_TIMING OR NOT SUNSTONE_ACCEL_PLL_WATCH)
   message(FATAL_ERROR "accel-overlap needs SUNSTONE_A733_OS_GPU, SUNSTONE_GPU_FAST_TIMING, SUNSTONE_NPU_WAKE_TIMING and "
                       "SUNSTONE_ACCEL_PLL_WATCH: it reads both completion stamps and the PLL_NPU watch")
