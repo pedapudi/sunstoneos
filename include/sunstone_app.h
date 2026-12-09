@@ -460,6 +460,25 @@ struct ss_usb_serial_line {
 };
 int ss_usb_serial_configure(uint64_t sequence, const struct ss_usb_serial_line *line);
 int ss_usb_serial_config_result(uint64_t sequence);
+/* Set the modem control lines of the attached device: CDC SET_CONTROL_LINE_STATE with wValue `lines` (bit 0 DTR, bit 1
+ * RTS); vendor serial bridges take their own equivalent request. Returns as ss_usb_serial_configure: 1 queued, 0 repeat
+ * after ss_usb_wait, -1 refused or disconnected. The result comes from ss_usb_serial_config_result(sequence): control
+ * and configure share one sequence space and one outstanding request. Configure asserts both lines after it sets the
+ * line coding, as a terminal does on open; a later control call sets them as the application needs. */
+#define SS_USB_SERIAL_LINES 1
+enum { SS_USB_SERIAL_DTR = 1u, SS_USB_SERIAL_RTS = 2u };
+int ss_usb_serial_control(uint64_t sequence, unsigned lines);
+/* The attached serial device's identity: its vendor and product IDs, its serial-number string (UTF-8, NUL-terminated,
+ * empty when the device has none or refuses it in US English, language 0x0409, and cut at 63 bytes on a character
+ * boundary) and an attachment number. The number increases on every attach, so a device that resets and enumerates
+ * again reads a new one. 1 when a device is attached and identified, 0 while none is (or its identity is still being
+ * read), -1 when the session does not grant usb-serial. */
+struct ss_usb_serial_identity {
+    uint64_t attachment;
+    uint16_t vid, pid;
+    char serial[64];
+};
+int ss_usb_serial_identity(struct ss_usb_serial_identity *identity);
 struct ss_usb_frame_slice { const uint8_t *data; size_t bytes; };
 enum { SS_USB_FRAME_MJPEG = 1, SS_USB_FRAME_YUYV = 2 };
 struct ss_usb_camera_frame {

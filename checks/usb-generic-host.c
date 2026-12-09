@@ -213,7 +213,7 @@ int main(int argc,char **argv)
         puts("PASS generic TinyUSB HID enumeration, report parsing and IRQ completion");
     }else if(fixture_class==2){
         struct ss_usb_serial_buffer b;int got=0;
-        for(unsigned k=0;k<10000&&!got&&!n.failed;++k){poll();os_usb_service_dispatch();got=ss_usb_serial_acquire(&b);}
+        for(unsigned k=0;k<10000&&!got&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();got=ss_usb_serial_acquire(&b);}
         if(n.failed||got!=1)fprintf(stderr,"serial failed result%d failed%u controls%u packets%u phase%u time%llu\n",got,n.failed,control_count,bulk_sent,n.core.phase,(unsigned long long)m.now);
         assert(!n.failed&&got==1&&b.bytes==64);
 #if SUNSTONE_USB_APP_ALIAS
@@ -233,7 +233,7 @@ int main(int argc,char **argv)
         os_usb_service_dispatch();size_t actual=0;int sent=0;
         if(direct_write)for(unsigned k=0;m.now<tx_ready_at&&k<1000;++k){
             assert(ss_usb_serial_write_result(1,&actual)==0);poll();}
-        for(unsigned k=0;k<10000&&!sent&&!n.failed;++k){poll();os_usb_service_dispatch();sent=ss_usb_serial_write_result(1,&actual);}
+        for(unsigned k=0;k<10000&&!sent&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();sent=ss_usb_serial_write_result(1,&actual);}
         assert(sent==1&&actual==64&&serial_echoes==1&&!n.failed);
         if(!strcmp(argv[1],"serial-stale")){
             /* Replay the hardware record only after its real callback. It must
@@ -242,7 +242,7 @@ int main(int argc,char **argv)
             assert(n.failed&&serial_echoes==1);puts("PASS stale direct TX record retains after delayed matched completion");return 0;
         }
         hold_data=1;registers[0x440/4]=(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
-        for(unsigned k=0;k<10000&&(!removals||!disables)&&!n.failed;++k){poll();os_usb_service_dispatch();}
+        for(unsigned k=0;k<10000&&(!removals||!disables)&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();}
         assert(removals==1&&disables==1&&!n.failed);
         for(unsigned k=0;k<64;++k)assert(b.data[k]==(uint8_t)(k*17+3));
         assert(ss_usb_serial_release(b.token)==1);os_usb_service_dispatch();
@@ -251,7 +251,7 @@ int main(int argc,char **argv)
         hold_data=0;bulk_sent=0;registers[0x440/4]=1|(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
         for(unsigned k=0;k<18000&&!tuh_mounted(1)&&!n.failed;++k)poll();assert(tuh_mounted(1)&&!n.failed);
         for(unsigned k=0;k<10000&&!tuh_cdc_mounted(0)&&!n.failed;++k)poll();assert(tuh_cdc_mounted(0)&&!n.failed);
-        got=0;for(unsigned k=0;k<10000&&!got&&!n.failed;++k){poll();os_usb_service_dispatch();got=ss_usb_serial_acquire(&b);}
+        got=0;for(unsigned k=0;k<10000&&!got&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();got=ss_usb_serial_acquire(&b);}
         assert(got==1&&b.bytes==64&&!n.failed);assert(ss_usb_serial_release(b.token)==1);os_usb_service_dispatch();
         puts("PASS generic TinyUSB CP2102 zero-copy app echo, held detach lease and reattachment");
     }else{

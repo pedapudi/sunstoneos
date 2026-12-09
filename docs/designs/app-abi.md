@@ -520,7 +520,23 @@ actual completion or failure after controller drain. Disconnect alone does not
 release a pending write. `ss_usb_serial_configure` sets baud rate, data bits,
 parity, stop bits and flow control through the upstream class driver's
 bridge-specific requests; the serial demo configures 1,000,000 baud, eight
-data bits, no parity and one stop bit before receiving.
+data bits, no parity and one stop bit before receiving. Configure then asserts
+DTR and RTS, as a terminal does when it opens a port.
+
+`ss_usb_serial_control` sets DTR (bit 0) and RTS (bit 1) to the values the
+application gives, with CDC `SET_CONTROL_LINE_STATE` or the bridge's own
+request. Devices use these lines for more than flow control: the ESP32 boot
+loader, for example, enters download mode on a DTR and RTS sequence. Control
+and configure share one sequence space and one outstanding request, and both
+report through `ss_usb_serial_config_result`.
+
+`ss_usb_serial_identity` copies the attached device's vendor ID, product ID,
+serial-number string and attachment number. The attachment number increases
+on every attach, so an application can find a device by its IDs and serial
+number and notice that it reset and enumerated again. The host task reads the
+serial number in US English (language 0x0409) when the device attaches, and
+reports the device to the application only after that read. A device with no
+serial number, or one that refuses that language, reads as an empty string.
 
 Class calls return one for a result, zero while pending and minus one on
 refusal or disconnect. `ss_usb_wait` sleeps until a class completion or

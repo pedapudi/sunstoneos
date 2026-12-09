@@ -139,11 +139,15 @@ void os_usb_serial_native_release(uint64_t);
 int os_usb_serial_native_write(uint64_t,const void *,size_t);
 int os_usb_serial_native_configure(const struct ss_usb_serial_line *);
 int os_usb_serial_native_configured(void);
+int os_usb_serial_native_control(unsigned);
+void os_usb_serial_native_poll(void);
 void os_usb_serial_native_stopped(void);
 static int usb_configure(void *unused,const struct ss_usb_serial_line *line)
 {(void)unused;return os_usb_serial_native_configure(line);}
 static int usb_configured(void *unused)
 {(void)unused;return os_usb_serial_native_configured();}
+static int usb_control(void *unused,unsigned lines)
+{(void)unused;return os_usb_serial_native_control(lines);}
 static void os_usb_camera_native_release(uint64_t);
 static int camera_started,camera_connected;
 static uint64_t camera_token;
@@ -482,7 +486,7 @@ void board_host_task(void *unused)
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
     const struct os_usb_service_ops service_ops={.wake=usb_request_wake,
         .release=usb_release,.write=usb_write,.configure=usb_configure,
-        .configured=usb_configured,.changed=usb_changed};
+        .configured=usb_configured,.changed=usb_changed,.control=usb_control};
     os_usb_service_init(&service_ops,NULL);
     a733_usb2_generic_enable(&board.host);
     a733_usb2_set_input(&board.host,usb_input,NULL);
@@ -523,6 +527,7 @@ void board_host_task(void *unused)
 #ifdef SUNSTONE_A733_OS_USB_JPEG
         decode_poll();
 #endif
+        os_usb_serial_native_poll();
         os_usb_service_dispatch();
 #endif
         os_application_host_observed(r==A733_USB2_READY);
