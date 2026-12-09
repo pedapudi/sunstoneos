@@ -1,4 +1,4 @@
-# One service owns PCK600 domains 1, 2, 4 and 5
+# One service owns PCK600 domains 1, 2, 3, 4 and 5
 
 Status: **implemented and host-modeled**. On port 3-3 on 2026-10-24, two
 returning images ran it: one made 32 PMIC snapshots and the adoption reads
@@ -13,9 +13,8 @@ reached state, and a delay row (`+0x170`, `+0x174`, `+0xc00`–`+0xc10`) that th
 pinned vendor driver initializes when it registers each domain.
 [`drivers/power/a733_power_domains.c`](../drivers/power/a733_power_domains.c)
 is the writer of domain 1 (DE_SYS, the display engine and G2D), domain 2
-(VE_DEC, the video decoder), domain 4 (NPU) and domain 5 (GPU_TOP). HDMI and
-DisplayPort write domain 10 themselves, and the video encoder only reads
-domain 3. The video decoder requests domain 2 through its row and writes no
+(VE_DEC, the video decoder), domain 3 (VE_ENC, the video encoder), domain 4 (NPU) and domain 5 (GPU_TOP). HDMI and
+DisplayPort write domain 10 themselves. The video decoder and encoder request domains 2 and 3 through their rows and write no
 PCK600 register. The design and its review are in
 [docs/designs/power-domains.md](designs/power-domains.md).
 
