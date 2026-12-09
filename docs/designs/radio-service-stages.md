@@ -1104,6 +1104,22 @@ response seen, 0 bytes transferred, the FIFO empty (level 0, not full), raw inte
 bit, controller status 0x0001a106. The controller itself reported no data timeout or CRC error. This is the first such
 fault in these runs.
 
+Run 1796837294894022464-c3e3f97a (commit a4d923efd, decoded by that commit's tools/radio_result.py) told the firmware that
+Bluetooth was off: MM_SET_COEX_REQ with bt_on 0, where the vendor sends 1 and no Bluetooth host attaches. If the
+firmware gave Wi-Fi only a time slot in each coexistence cycle, the chip's buffer releases would come 1 to 2 ms apart
+and the uploads would rise several-fold. They did not. Grouping the credit count's rises that come within 1 ms of each
+other, the first 1.65 s of the upload with the current flow control had 100 releases of a median 11 frames, a median
+7.3 ms apart (10th percentile 1.2 ms, 90th 40.4 ms). The same grouping of run d06ba8c5's trace gives 114 releases of
+11 frames, 9.3 ms apart (1.3 and 33.4 ms). Uploads ran at 12.27 and 9.15 Mbit/s, the download at 6.55 Mbit/s with 54
+retransmissions, and the stream delivered 81 frames (p50 1.29 s), all within the spread of the earlier runs.
+
+The same run recorded the rate control's per-rate attempts and successes (struct rc_rate_stats in
+ME_RC_STATS_CFM) at each station probe. Attempts nearly equal successes: 152 and 152 in the upload with the current
+flow control, 212 and 200 in the download, 204 and 195 in the stream. The answers' rates at HE-SU MCS 10 and 11, 80
+MHz, show 35 of 35, 8 of 8, 38 of 38, 26 of 26 and 67 of 76. So transmissions are not retried out of sight either.
+Neither coexistence time-slicing nor retries sets the chip's pace. The link ran at HE-SU MCS 9 to 11 at 80 MHz with no
+failed transmission, and the SD read fault at close did not recur.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
