@@ -108,8 +108,9 @@ level field: a full FIFO read back as 1,024 words. An overstated level would
 raise the raw FIFO underrun/overflow error, which is terminal.
 
 A request remains owned until its completion result is taken. CMD53 buffers
-borrow caller storage and may be unaligned, but their length must be a multiple
-of four bytes. Input/configuration/output alias checks precede state writes.
+borrow caller storage, and their length must be a multiple of four bytes. With
+programmed I/O a buffer may be unaligned; with descriptor DMA it must be
+64-byte aligned (see the next section). Input/configuration/output alias checks precede state writes.
 Callback context storage must remain independent and alive under the platform
 contract; its extent is not known to the core.
 
@@ -126,6 +127,67 @@ recovery must establish controller/card quiescence before disposing of retained
 state or reinitializing it. A write that reports failure may already have taken
 effect. The `transferred` count records confirmed software progress; it does not
 prove that an unsuccessful operation had no device effects.
+
+## CMD53 data moves by descriptor DMA
+
+**Why.** In stage 7 run `15d927b7` the CPU FIFO copy took 1,046 ns per
+32-bit word: 3.8 MB/s, against the 12.5 MB/s that four lines at 25 MHz carry.
+The cost was not the FIFO. Every word passed the radio platform's whole
+register admission (`a733_radio_platform.c:host_access` and
+`a733_radio_platform_native.c:read32`):
+
+- six owner-task checks, each of which masks and restores interrupts;
+- up to five clock samples, each an ISB, a counter read and a compare-and-swap
+  on the clock's shared history word;
+- the platform's busy-flag compare-and-swap;
+- a DSB SY on each side of the load.
+
+The SD/eMMC core admits once per burst and moves 21.9 MB/s (about 183 ns per
+word) through the same kind of FIFO.
+
+The board kernel never moves SMHC data with the CPU: `sunxi_mmc_set_dat`
+starts the controller's internal DMA (IDMAC) for every data command
+(`sunxi-mmc.c`). The native core does the same for every CMD53 when its
+configuration names a descriptor list (`sunxi_sdio_config.dma`), so no data
+word passes through the CPU.
+
+**How.**
+
+1. Before the command, the core resets the FIFO, the DMA interface and the
+   IDMAC, routes the FIFO to the DMA (GCTRL bit 31 clear), and waits for the
+   resets to clear (`sunxi_mmc_start_dma`).
+2. It chains the buffer in 4 KiB descriptors, the last pointing at a zeroed
+   slot (`sunxi_mmc_init_idma_des`). The largest CMD53, 261,632 bytes, needs 64
+   descriptors and the spare slot (`SUNXI_SDIO_DMA_DESCRIPTORS`). It cleans the
+   buffer's cache lines, writes DLBA, clears IDST, sets GCTRL's DMA enable and
+   writes DMAC `0x82` (fixed burst, IDMAC on). For a read, when the owner waits
+   on events, IDIE enables the receive interrupt, as the board kernel does.
+3. The transfer is complete when the response, data-over and, for a read,
+   IDST's receive bit have been seen, and every used descriptor's OWN bit is
+   clear. The core then invalidates a read's buffer. An IDST error bit (fatal
+   bus error, descriptor unavailable, card error summary, abnormal summary)
+   ends the request with `SUNXI_SDIO_CONTROLLER_ERROR`; `result.dma_status`
+   keeps IDST.
+4. FTRGL is the board kernel's v5p3x value `0x200700f8`: 8-word bursts, receive
+   watermark 7, transmit watermark 248.
+5. Quiesce resets the IDMAC, clears GCTRL's DMA enable and reads DMAC back.
+   Only DMAC's defined bits (31, 7, 1, 0) must read zero: the reserved bits
+   10:8 read `0x200` on the board ([card boot](designs/card-boot.md)).
+
+**Buffers.** With DMA a CMD53 buffer is 64-byte aligned and below 16 GiB, and
+the caller owns its length rounded up to 64 bytes, which the cache maintenance
+covers. The radio's CMD53 buffers are the transport's receive and command
+buffers and the data path's frame; each is aligned to 64 bytes and a whole
+number of lines. Before the scheduler starts,
+`a733_radio_platform_native_dma` checks each through the page tables (identity
+mapping, write-back, inner shareable) and takes the descriptor list from the
+Normal non-cacheable boot pool. Its cache maintenance refuses any buffer
+outside those three. The list is never released, because a request that
+faulted can leave the IDMAC holding it. The radio register filter admits the
+IDMAC registers DMAC, DLBA, IDST and IDIE.
+
+Programmed I/O remains for a configuration without a descriptor list, such as
+the register models that predate DMA.
 
 ## Counted SDIO transfers do not send automatic CMD12
 
@@ -248,11 +310,21 @@ and late completion, invalid CIS pointer). The cases and their evidence are in
 [the evidence file](evidence/sdio.jsonl). The card layer uses the runtime's
 `memset` plus the controller API.
 
+The fixture's later `dma` case, which the integration gate's `sdio-controller`
+check runs, moves a block write, the largest radio receive aggregate (112
+blocks, 14 descriptors) and a 20-byte byte-mode read by descriptor DMA with no
+FIFO access. It checks that the buffer is cleaned before the IDMAC starts and
+invalidated only after the data is in place, that an owner waiting on events
+sleeps until the receive interrupt after data-over, and that unaligned buffers
+are refused. It also covers an IDMAC error and shutdown. On the board, stage 7
+moved a 4 MiB body by descriptor DMA with no controller fault (entry
+`1796805268294727684-663ac163`).
+
 The controller run performed no physical operations or measurements. The
 native identity application exists, but fitted rail/pin authority and reusable
 shutdown remain unresolved; see its return design (since removed).
 Physical qualification needs real shared-resource admission and bounded FIFO
-service. Four-bit operation, high-speed timing, DMA, arbitrary CMD53 tails,
+service. Four-bit operation, high-speed timing, arbitrary CMD53 tails,
 function setup, firmware upload, network/HCI operation and recovery remain
 physically unqualified. Software implementation and physical operation are
 separate claims.

@@ -66,6 +66,14 @@ int a733_radio_entropy_sequence(void *p,uint32_t a,uint16_t b,uint32_t c,uint16_
 int a733_radio_platform_native_init(struct a733_radio_platform_native *n,struct a733_platform_locks *l,
     void *owner,int (*admit)(void *,const struct a733_radio_platform_config *,const struct a733_clock_token *),void *p)
 {assert(n==&app.native&&l==&shared.locks&&owner==task&&admit);(void)p;return 1;}
+/* Descriptor DMA covers exactly the CMD53 buffers: the transport's receive and command buffers and the data frame. */
+int a733_radio_platform_native_dma(struct a733_radio_platform_native *n,const struct a733_radio_dma_region *r,unsigned count)
+{
+    assert(n==&app.native&&count==3&&r[0].base==app.session.transport.rx&&r[0].bytes==sizeof(app.session.transport.rx)&&
+        r[1].base==app.session.transport.tx&&r[1].bytes==sizeof(app.session.transport.tx)&&
+        r[2].base==app.session.data.request&&r[2].bytes==sizeof(app.session.data.request));
+    return 1;
+}
 int a733_radio_platform_init(struct a733_radio_platform *p,const struct a733_radio_platform_config *c,
     const struct a733_radio_platform_ops *o,void *cookie,struct a733_clock_leases *cl,
     struct a733_pins *pi,struct a733_rail_leases *ra,struct a733_pmic *pm)
@@ -710,7 +718,7 @@ int main(void)
                 const size_t pads=offsetof(struct a733_radio_result_head,functions)+6;
                 for(unsigned i=0;i<A733_RADIO_RESULT_FUNCTIONS;++i)assert(!encoded[pads+8*i]&&!encoded[pads+8*i+1]);
                 struct a733_radio_report hosted=*failed;struct sunxi_sdio h={0};
-                h.state=SUNXI_SDIO_FAULT;h.result=(struct sunxi_sdio_result){SUNXI_SDIO_CONTROLLER_ERROR,0,0x400000a4u,0x0801ad09u,2048};
+                h.state=SUNXI_SDIO_FAULT;h.result=(struct sunxi_sdio_result){SUNXI_SDIO_CONTROLLER_ERROR,0,0x400000a4u,0x0801ad09u,2048,0};
                 h.request.command=53;h.request.bytes=6144;h.response_seen=1;h.peak_level=1024;h.largest_read_blocks=12;
                 a733_radio_report_sdio(&hosted,&h);
                 h.result.interrupts=0x800u;h.peak_level=7;h.largest_read_blocks=300;a733_radio_report_sdio(&hosted,&h);

@@ -186,7 +186,7 @@ static int radio_try_setup(enum a733_radio_rail supply)
         .card={.supported_ocr=0x00300000,.command_timeout=20000,.ready_poll_interval=100}};
     for(unsigned i=0;i<8;++i)config.desired[i].function=i<6?2:i==6?0:1;
     const struct a733_radio_platform_ops ops={radio_now,radio_current,radio_admit,radio_enter,
-        radio_leave,radio_retain,radio_read,radio_write,radio_barrier};
+        radio_leave,radio_retain,radio_read,radio_write,radio_barrier,NULL,NULL};
     int ok=a733_radio_platform_init(&r.radio,&config,&ops,&r,&r.power.clocks,
         &r.power.pins,&r.power.rails,&r.power.provider);
     if(ok&&guard_config)assert(a733_radio_platform_first_run_guard(&r.radio)&&!a733_radio_platform_first_run_guard(&r.radio));
@@ -511,7 +511,9 @@ int main(void)
     assert(status==A733_RADIO_RETAINED && !r.first_host_at && !r.radio.initial_module);
     retained_without_io();
     assert(!a733_radio_platform_native_address(0x04021078,1));
-    assert(!a733_radio_platform_native_address(0x04021084,1));
+    /* The IDMAC registers are the radio owner's: it moves CMD53 data by descriptor DMA. */
+    assert(a733_radio_platform_native_address(0x04021084,1)&&a733_radio_platform_native_address(0x04021088,1));
+    assert(!a733_radio_platform_native_address(0x04021090,1));
     assert(!a733_radio_platform_native_address(0x04020000,1));
     assert(!a733_radio_platform_native_address(0x020025c0,1));
     assert(!a733_radio_platform_native_address(0x07025040,1));

@@ -2,6 +2,7 @@
 #define SUNSTONE_SUNXI_SDIO_H
 #include <stddef.h>
 #include <stdint.h>
+#include "sunxi_smhc.h"
 
 /* The largest CMD53: 511 counted blocks of 512 bytes, as the pinned Linux SDIO
  * helper issues it when the host request limits allow. */
@@ -12,6 +13,10 @@
  * while they advance, so it bounded no core time and only added a poll's overhead per 512 bytes. The owner's pass
  * budget bounds how long it holds its core, and the radio owner runs on core 0, outside the real-time bar. */
 #define SUNXI_SDIO_FIFO_BUDGET_WIDE 1024u
+/* Descriptor DMA (IDMAC): the largest CMD53 in 4 KiB descriptors, plus the zeroed slot the last one points at. */
+#define SUNXI_SDIO_DMA_DESCRIPTORS ((SUNXI_SDIO_MAX_BYTES + SUNXI_SMHC_DMA_SEGMENT - 1u) / SUNXI_SMHC_DMA_SEGMENT + 1u)
+#define SUNXI_SDIO_DMA_BEFORE 0u /* dma_sync: clean the buffer to the point of coherency before the transfer. */
+#define SUNXI_SDIO_DMA_AFTER 1u  /* dma_sync: invalidate it after a read. */
 
 enum sunxi_sdio_state { SUNXI_SDIO_UNPREPARED, SUNXI_SDIO_PREPARING,
     SUNXI_SDIO_READY, SUNXI_SDIO_QUEUED, SUNXI_SDIO_ACTIVE,
@@ -33,6 +38,9 @@ struct sunxi_sdio_ops {
     /* Optional; required only by sunxi_sdio_widen. Select the PERI0 400 MHz
      * parent and this linear module divisor while the card clock is stopped. */
     int (*module)(void *, unsigned divisor);
+    /* Optional; required with config.dma. Cache maintenance of an identity-mapped CMD53 buffer, 64-byte aligned, over
+     * its length rounded up to 64 bytes: SUNXI_SDIO_DMA_BEFORE cleans it, SUNXI_SDIO_DMA_AFTER invalidates it. */
+    int (*dma_sync)(void *, uint8_t *buffer, size_t bytes, unsigned phase);
 };
 struct sunxi_sdio_config {
     struct sunxi_sdio_ops ops;
@@ -43,18 +51,25 @@ struct sunxi_sdio_config {
      * No CCU, pin, regulator, eMMC reset, or DMA ownership is acquired here.
      */
     uint32_t module_hz;
+    /* NULL: CMD53 data moves through the CPU FIFO (programmed I/O). Otherwise every CMD53 uses the controller's
+     * descriptor DMA, as the board kernel moves all SMHC data (sunxi-mmc.c sunxi_mmc_set_dat): SUNXI_SDIO_DMA_DESCRIPTORS
+     * entries of identity-mapped, non-cacheable memory, 64-byte aligned, below 16 GiB, that only this core writes. */
+    volatile struct sunxi_mmc_dma_descriptor *dma;
 };
 struct sunxi_sdio_request {
     uint32_t argument;
     uint8_t command; /* Only CMD3, CMD5, CMD7, CMD52, CMD53. */
     uint16_t block_bytes; /* CMD53 block mode only; 4..512, multiple of 4. */
-    uint8_t *data; /* CMD53: borrowed exclusively through completion/fault. */
-    size_t bytes; /* 4..SUNXI_SDIO_MAX_BYTES, whole words; buffers may be unaligned. */
+    /* CMD53: borrowed exclusively through completion/fault. With DMA it is 64-byte aligned and below 16 GiB, and the
+     * caller owns its length rounded up to 64 bytes, which the cache maintenance covers. */
+    uint8_t *data;
+    size_t bytes; /* 4..SUNXI_SDIO_MAX_BYTES, whole words; programmed-I/O buffers may be unaligned. */
 };
 struct sunxi_sdio_result {
     enum sunxi_sdio_error error;
     uint32_t response, interrupts, status;
     size_t transferred;
+    uint32_t dma_status; /* With DMA: the IDMAC status (IDST) last read for this request. */
 };
 struct sunxi_sdio {
     struct sunxi_sdio_config config;
@@ -65,14 +80,16 @@ struct sunxi_sdio {
     uint64_t progress; /* Owner-only count of polls that changed state or moved FIFO words. */
     uint32_t version, card_hz;
     uint8_t step, response_seen, sdio_pending, entered, initialized, wide, divisor;
+    uint8_t dma_received; /* The current DMA read's last descriptor has closed (IDST receive interrupt seen). */
     uint8_t events,event_live;
     /* The card-read threshold register (THLD) as found, restored by quiesce once a read has set it. */
     uint32_t thld_found;
     uint8_t thld_set;
     /* The fullest FIFO any STATUS read saw, in words, and the longest read issued, in 512-byte blocks rounded up. */
     uint16_t peak_level, largest_read_blocks;
-    /* Owner-only running counts for measuring the data path, in ops.now units where they are times. copy: time in the
-     * FIFO loops (status samples and word moves); words: FIFO words moved; polls: polls that had data left to move;
+    /* Owner-only running counts for measuring the data path, in ops.now units where they are times. copy: CPU time
+     * spent moving data: the FIFO loops (status samples and word moves), or with DMA the cache maintenance; words: words
+     * moved, by the CPU or by the DMA; polls: polls that had data left to move;
      * cap_ends and empty_ends: of those, the polls that stopped at the per-poll word budget and at an empty (read) or
      * full (write) FIFO; the rest finished their data. reads and read_blocks: CMD53 reads issued and their blocks. */
     struct sunxi_sdio_counts { uint64_t copy, words, polls, cap_ends, empty_ends, reads, read_blocks; } counts;

@@ -78,7 +78,7 @@ def main():
     hw_header = (ROOT/'apps/os/sd_hw.h').read_text()
     # The bounds and the terms of their derivation, as sd_hw.h defines them.
     terms = hw_header[hw_header.index('#define OS_SD_PAUSE_US'):hw_header.index('struct os_sd_hw {')]
-    declared = '\n'.join([terms, line(owner, 'static _Atomic(TaskHandle_t) main_waiting;'),
+    declared = '\n'.join([line(hw_header, '#define OS_SD_WRITE_PIECE_SECTORS'), terms, line(owner, 'static _Atomic(TaskHandle_t) main_waiting;'),
                           line(owner, 'static _Atomic(struct request *) main_request;'),
                           line(owner, 'static atomic_int loader_done;')])
     # The request kinds and the request, as sd_owner.c defines them (the harness's owner serves these).
@@ -101,7 +101,7 @@ def main():
                   '\n'.join(function(owner,n) for n in ('bound_from_now','main_wait','open_published','main_request_done'))+'\n'+
                   function(owner,'wait_ready')+'\n'+function(owner,'start')+'\n'+
                   function(owner,'proxy_poll')+'\n'+function(owner,'finish')+'\n'+backups+'\n'+
-                  function(owner,'request_bound_us')+'\n'+function(owner,'post')+'\n'+function(owner,'os_large_device_close')+'\n'+
+                  function(owner,'request_bound_us')+'\n'+function(owner,'wait_request')+'\n'+function(owner,'post')+'\n'+function(owner,'os_large_device_close')+'\n'+
                   '\n'.join(function(owner,n) for n in ('writes_enable','reads_open','ss_storage_enable','ss_storage_open_read'))+'\n')
     (args.output/'event-sd-production.h').write_text(production)
     sources = ['checks/event-sd.c', 'runtime/deadline.c']

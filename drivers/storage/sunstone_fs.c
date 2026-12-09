@@ -19,14 +19,16 @@ int ss_errno(int s)
 }
 #define FAIL(s) (-ss_errno(s))
 
-int ss_fs_init(struct ss_fs *fs, struct fwr_volume *v, uint8_t *pool, size_t buffer_bytes)
+int ss_fs_init_files(struct ss_fs *fs, struct fwr_volume *v, uint8_t *pool, size_t buffer_bytes, unsigned files)
 {
-    if (!fs || !v || !pool || buffer_bytes < FWR_SECTOR || buffer_bytes % FWR_SECTOR) return -EINVAL;
+    if (!fs || !v || !pool || buffer_bytes < FWR_SECTOR || buffer_bytes % FWR_SECTOR || !files || files > SS_FS_MAX_FILES) return -EINVAL;
     memset(fs, 0, sizeof *fs);
-    fs->volume = v; fs->pool = pool; fs->buffer_bytes = buffer_bytes;
+    fs->volume = v; fs->pool = pool; fs->buffer_bytes = buffer_bytes; fs->file_limit = files;
     for (unsigned i = 0; i < SS_FS_MAX_FILES; ++i) fs->files[i].buffer = pool + (size_t)i * buffer_bytes;
     return 0;
 }
+int ss_fs_init(struct ss_fs *fs, struct fwr_volume *v, uint8_t *pool, size_t buffer_bytes)
+{ return ss_fs_init_files(fs, v, pool, buffer_bytes, SS_FS_MAX_FILES); }
 
 #define FD_BASE 3
 static struct ss_fs_file *get(struct ss_fs *fs, int fd)
@@ -40,8 +42,8 @@ int ss_open(struct ss_fs *fs, const char *path, int flags)
 {
     if (!fs || !path || strlen(path) >= SS_FS_PATH_MAX) return -EINVAL;
     unsigned i = 0;
-    while (i < SS_FS_MAX_FILES && fs->files[i].used) ++i;
-    if (i == SS_FS_MAX_FILES) return -EMFILE;
+    while (i < fs->file_limit && fs->files[i].used) ++i;
+    if (i == fs->file_limit) return -EMFILE;
     struct ss_fs_file *f = &fs->files[i];
     int access = flags & 3;
     uint64_t size = 0;
@@ -93,9 +95,19 @@ ssize_t ss_write(struct ss_fs *fs, int fd, const void *data, size_t n)
         size_t k = fwr_write(&f->file, p + done, n - done);
         done += k;
         if (f->file.failed) return -EIO;
-        if (done < n || k == 0) {
-            int64_t r = fwr_service(&f->file, 0);
+        /* On a card with write-behind this starts the write of a full unit and returns at once; the caller blocks only when the
+         * buffer is full and the card is still writing the unit before it, which means the card is the slower side. */
+        int64_t r = fwr_service(&f->file, 0);
+        if (r < 0) return FAIL((int)r);
+        if (!k) {
+            int w = fwr_wait(&f->file);
+            if (w) return FAIL(w);
+            r = fwr_service(&f->file, 0);
             if (r < 0) return FAIL((int)r);
+            if (r == 0 && f->file.size - (f->file.written_to & ~(uint64_t)(FWR_SECTOR - 1)) >= f->file.capacity) {
+                r = fwr_service(&f->file, 1);                  /* nothing flushable at an aligned end: write what is buffered */
+                if (r < 0) return FAIL((int)r);
+            }
         }
     }
     f->position = f->file.size;
