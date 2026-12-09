@@ -472,6 +472,37 @@ int main(int argc,char **argv)
     chip.queued-=4;bus_done();
     assert(sent_data==before+1&&transport.flow.used==AIC8800_FRAME_CAP-4u&&aic8800_transport_take_data_result(&transport,&result));
     idle();
+    /* The drain measured: 4 buffers freed in the bus frame time after the cap hold. Filled to the cap again, the next
+     * hold reads again when half the cap should have drained at that rate, 8 x 85 / 4 ticks, here bounded by the
+     * vendor's longest back-off step (10 ms, 100 ticks). When the air then frees 9, the next hold waits 8 / 9 of that
+     * interval; a frame for the urgent lane ends that wait at once. */
+    assert(transport.drain.freed==4u&&transport.drain.ticks>=82u&&transport.drain.ticks<=90u);
+    const uint64_t most=100u;
+    for(unsigned round=0;round<2;++round){
+        while(chip.queued<AIC8800_FRAME_CAP){assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+            bus_done();assert(aic8800_transport_take_data_result(&transport,&result));idle();}
+        const uint32_t holds=transport.flow.holds_cap;const unsigned sent=sent_data;
+        assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+        for(unsigned i=0;i<1000&&transport.flow.holds_cap<holds+1u;++i)step();
+        const uint64_t want=(transport.drain.ticks*(AIC8800_FRAME_CAP/2u)+transport.drain.freed-1u)/transport.drain.freed;
+        const uint64_t expect=want<most?want:most;
+        assert(transport.credit_until>=flow_read_at+expect&&transport.credit_until<=flow_read_at+expect+8u);
+        if(!round){
+            assert(want>most);chip.queued-=9;
+            for(unsigned i=0;i<1000&&sent_data==sent;++i)step();
+            assert(sent_data==sent+1&&transport.drain.freed==9u);
+            bus_done();assert(aic8800_transport_take_data_result(&transport,&result));idle();
+            continue;}
+        assert(want<most&&want>=82u);
+        const unsigned reads=flow_reads;
+        {unsigned i=0;while(i++<100&&!aic8800_transport_send_data_ahead(&transport,ethernet,sizeof(ethernet),1,m.now+2000))step();
+         assert(i<=100&&m.now<transport.credit_until);}
+        for(unsigned i=0;i<200&&sent_data==sent;++i)step();
+        assert(sent_data==sent+1&&flow_reads==reads+1&&m.now<transport.credit_until);
+        chip.queued-=8;
+        for(unsigned i=0;i<1000&&data.state!=AIC8800_DATA_DONE;++i)step();
+        assert(sent_data==sent+2&&aic8800_transport_take_data_result(&transport,&result));idle();
+    }
     /* A count above the capacity counts as none in use. Once the chip has read 60 and its frames have gone, it reads
      * 40 again with the air idle: the next frame goes. The largest count ever seen, kept as the capacity, would count
      * 20 in use for good and hold every later frame at the cap. */

@@ -103,6 +103,10 @@ struct aic8800_sdio_transport {
      * (aic8800_sdio_transport.c, CREDIT). */
     uint8_t credit_read, credit_pool;
     uint64_t credit_until;
+    /* The chip's drain while full (aic8800_sdio_transport.c, CREDIT): at is the host clock of the last reading that
+     * held a frame at the frame cap and value that reading; freed and ticks are the buffers the next reading found
+     * freed and the time between them, the last such interval that freed any. */
+    struct { uint64_t at, ticks; uint8_t value, freed; } drain;
     /* Data flow control as it went, for the record (a733_radio_flow): readings taken for data frames, readings that held
      * a frame at the reserve or at the frame cap, frames dropped at their deadline, the lowest reading, the last decision
      * (0 sent, 1 reserve, 2 cap), the buffers in use at the last reading and the most, the longest one frame waited

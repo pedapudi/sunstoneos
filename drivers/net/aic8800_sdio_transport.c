@@ -571,7 +571,8 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
                 t->tx_bytes=sizeof(t->security->request);
                 memcpy(t->tx,t->security->request,t->tx_bytes);
                 t->security_tx=1;t->phase=CREDIT;
-            } else if(t->data && t->data->state == AIC8800_DATA_REQUEST && !(t->credit_until>now)) {
+            } else if(t->data && t->data->state == AIC8800_DATA_REQUEST &&
+                      (!(t->credit_until>now) || aic8800_data_ahead(t->data))) {
                 /* The reading decides how many of the packed frames go (CREDIT); the data worker then lends
                  * them, and its request stays unchanged until aic8800_data_sent, so CMD53 borrows it directly
                  * instead of copying it into tx. */
@@ -737,6 +738,13 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
              * ahead of the data (aic8800_data_send_ahead) are not held by it: the count it reads also includes frames
              * the chip has received and the host not yet read, which run 02de1723's download held its
              * acknowledgements behind 4,933 times. */
+            /* The chip's drain rate while it was full: the buffers freed since a reading that held a frame at the cap,
+             * over the time since it. Nothing is sent between the two, so the count rose by what the air took. */
+            if (t->drain.at) {
+                if (value > t->drain.value && now > t->drain.at) {
+                    t->drain.freed = (uint8_t)(value - t->drain.value); t->drain.ticks = now - t->drain.at; }
+                t->drain.at = 0;
+            }
             const unsigned room = value > DATA_RESERVE ? value - DATA_RESERVE : 0u;
             unsigned allowed = t->flow_reference ? room : used < AIC8800_FRAME_CAP ? AIC8800_FRAME_CAP - used : 0u;
             if (allowed > room) allowed = room;
@@ -760,6 +768,21 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             if (value <= DATA_RESERVE) {
                 if (t->flow.hold_polls < UINT16_MAX) ++t->flow.hold_polls;
                 back_off = us_ticks(t, t->flow.hold_polls < 30u ? 200u : t->flow.hold_polls < 40u ? 2000u : 10000u);
+            } else {
+                /* At the cap, read again when the measured drain has freed half the cap, so the transfer that follows
+                 * carries that many frames while the other half keeps the air busy: refilling takes one reading and
+                 * one write, tens of microseconds, against the 1.3 ms the air takes for 8 frames at 74 Mbit/s. At 200
+                 * MHz a bus frame time is 15 us, and re-reading that often in run 1796848337953452091-81247584 held
+                 * frames at the cap 4,969 times in its upload, sent one frame per transfer as each buffer came free,
+                 * and spent the owner's time on readings. Without a measurement yet, one bus frame time; at most the
+                 * vendor's longest back-off step, 10 ms; a received record ends the wait sooner, as does a frame for
+                 * the urgent lane (RUNTIME_STEP). */
+                if (t->drain.freed) {
+                    const uint64_t wait = (t->drain.ticks * (AIC8800_FRAME_CAP / 2u) + t->drain.freed - 1u) / t->drain.freed;
+                    const uint64_t most = us_ticks(t, 10000u);
+                    back_off = wait < back_off ? back_off : wait > most ? most : wait;
+                }
+                t->drain.at = now; t->drain.value = value;
             }
             if (!a733_deadline_after(now, back_off, &t->credit_until)) {
                 fail(t, AIC8800_TRANSPORT_TIMEOUT); break; }
@@ -858,7 +881,7 @@ int aic8800_transport_event_work(const struct aic8800_sdio_transport *t,uint64_t
     return t->phase==RUNTIME_STEP&&((t->runtime&&
         (t->runtime->state==AIC8800_RUNTIME_REQUEST||t->runtime->state==AIC8800_RUNTIME_VERIFYING))||
         (t->wifi&&(t->wifi->state==AIC8800_WIFI_REQUEST||t->wifi->state==AIC8800_WIFI_PREPARING))||
-        (t->data&&t->data->state==AIC8800_DATA_REQUEST&&!(t->credit_until>now))||
+        (t->data&&t->data->state==AIC8800_DATA_REQUEST&&(!(t->credit_until>now)||aic8800_data_ahead(t->data)))||
         (t->security&&t->security->state==AIC8800_SECURITY_REQUEST));
 }
 static uint64_t earlier_future(uint64_t a,uint64_t b,uint64_t now)
