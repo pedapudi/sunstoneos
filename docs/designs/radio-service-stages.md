@@ -753,6 +753,18 @@ during the download went unanswered. The download stopped at 4,023,760 of
 silences in both directions. The record does not show which wait held the
 owner; a normal return writes no trail.
 
+Run 1796819223912111456-3d0af815 counted only the host's own frames as air held
+in the chip. The board answered all 301 idle pings, p50 6.2 ms against the
+gateway's 3.3 ms. The upload then reached the peer at 224,840 bytes in 2.36 s
+and stopped; the board answered 126 of 6,258 pings after that. The return
+ended as before with `0x757` and `0x90b`, and the watchdog reset lost the DRAM
+record with its flow section. The trail `0x8d040400` shows the upload step
+with 3.3 MiB taken by the stack, one frame queued, a last reading of 2 (the
+reserve) and a pass that sent and received nothing, before the stage's bound.
+Each data frame read the count immediately before its transfer, so a count
+kept across transfers did not cause this stall: the chip held all but two of
+its buffers while the host received nothing from it.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
