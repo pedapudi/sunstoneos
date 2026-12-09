@@ -1046,9 +1046,13 @@ card did not boot. The owner then repeats the unplug and waits longer.
 - The boot-once card boot of the flagged slot (step 2). It runs every stage
   that the power-up runs, except the gate's cold-path decision and boot0's
   start from power-on reset.
-- The result word on the board, which the 2026-12-08 FEL run
-  `1796779122408269440-0c09e2bb` shows: FAR read `0x7d1c0955`, the first word
-  of the result record, with ESR 16 and ELR `0x52534c54`.
+- The result word on the board. The 2026-12-08 FEL run
+  `1796779122408269440-0c09e2bb` read FAR `0x7d1c0955`, the first word of the
+  result record, with ESR 16 and ELR `0x52534c54`. The boot-once card boot
+  `1796796651445943844-e92c094d` of slot B generation 6 (header `185b8b12`,
+  payload `ec360a4e`) read the same three words after the reset that loses
+  DRAM, with LAST `0x01115000`, FAULT 0 and GP2 `0x0c0240b1`, 25.335 s after
+  the reset request.
 
 Two things are measured only by the power cycle: whether the gate's cold path
 runs without a boot-once value, and whether stage 2's slot load succeeds after
