@@ -35,6 +35,8 @@ static enum os_quiesce_result radio_quiesce_step(struct os_quiesce *q)
 extern struct board_radio *os_board_radio(void);
 static void radio_quiesce_expired(struct os_quiesce *q)
 {(void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90bu,board_radio_trail(os_board_radio()),SUNSTONE_CRUMB_HERE());}
+/* The CPU0 supervisor's call (os_cpu_return_supervise): the radio's stall watch. */
+void os_radio_watch(void){board_radio_watch(os_board_radio(),a733_smp_counter()/24u);}
 int os_radio_quiesce_requested(void)
 {return os_quiesce_requested(&radio_quiesce);}
 int os_radio_quiesce_parked(void)

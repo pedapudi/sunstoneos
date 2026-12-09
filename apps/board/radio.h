@@ -163,18 +163,17 @@ struct board_radio {
      * by the owner before station_done. The owner's own: flow_set once it has chosen the reference flow control,
      * station_asking what its request in flight is for (0 none, 1 a round, 2 a sample), station_index each round's
      * answer number (counting from 1).
-     * From the first upload to the exchange's end (sampling, set by the client) the owner samples the stack's pools
-     * every SAMPLE_US (radio.c station_poll): sample_due, the next, on the deadline clock; samples, newest first, packed
-     * as radio.c sample_word does; sample_count the samples taken; sample_origin the frames on the bus when sampling
-     * began, and sample_sent the count at sample_sent_at, when it last changed. A stall fails the board with the
-     * samples (radio.c stall_fail), so that they survive the watchdog in the breadcrumbs. */
+     * From the first upload to the exchange's end (sampling, set by the client) the owner asks for the statistics every
+     * STATION_US (radio.c station_poll): sample_due, the next, on the deadline clock. The CPU0 supervisor's stall
+     * watch (board_radio_watch) keeps its own state in watch. */
     unsigned lan_round;
     atomic_uint station_wanted,station_done,sampling;
     uint32_t station_rate[2],station_failed[2];
     uint8_t flow_set,station_asking,station_index[2];
-    uint32_t sample_count;
-    uint64_t sample_due,sample_origin,sample_sent,sample_sent_at;
-    uint32_t samples[3];
+    uint64_t sample_due;
+    /* Written only by board_radio_watch: the next sample's time, the frames on the bus when sampling began and at
+     * sent_at (when the count last changed), the last three samples (newest first) and done once it has failed. */
+    struct board_radio_watch {uint64_t due,origin,sent,sent_at;uint32_t samples[3];uint8_t done;} watch;
     uint8_t lan_peer[4],lan_head[16];
     uint64_t lan_handle,lan_at,lan_origin,lan_until;
     /* The data stage's time split (struct a733_radio_timing): the owner's running wait counts, in microseconds where
@@ -335,6 +334,8 @@ int board_radio_watchdog(struct board_radio *,uint64_t *progress,uint64_t *deadl
  *   0     set when that poll came at or after the stage's bound (the address and data stage's own, else the startup's)
  * A receive status above 0 with no card interrupt latched, enabled or pending names a lost interrupt. */
 uint32_t board_radio_trail(const struct board_radio *);
+/* The stall watch (radio.c): called by the CPU0 supervisor about every 20 ms with the system counter in microseconds. */
+void board_radio_watch(struct board_radio *,uint64_t now_us);
 /* Configured client task: one bounded TCP open/connect/send/checked receive/
  * close exchange. Returns0 pending,1 complete,-1 retained failure. */
 int board_radio_client_poll(struct board_radio *);

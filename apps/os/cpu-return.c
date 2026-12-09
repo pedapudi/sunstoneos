@@ -290,6 +290,7 @@ void os_cpu_return_pmic(void)
     }
     for(;;)vTaskSuspend(NULL);
 }
+extern void os_radio_watch(void) __attribute__((weak));
 void os_cpu_return_supervise(void)
 {
     bounded();
@@ -297,6 +298,8 @@ void os_cpu_return_supervise(void)
      * stalled supervisor stops the restarts, so WDT0 resets one interval later. */
     sunstone_watchdog_restart();
     if(!os_cpu_return_requested()){
+        /* The radio's stall watch (apps/os/radio.c), in images with the radio station. */
+        if(os_radio_watch)os_radio_watch();
         uint64_t cutoff=os_cpu_return_cutoff();
 #ifdef SUNSTONE_A733_OS_GPU_LINEAR
         /* The recognizer starts this phase before its original cutoff, after

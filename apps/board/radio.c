@@ -440,6 +440,54 @@ static void trail_owner(struct board_radio *r)
         enabled<<9|(r->platform.host.sdio_pending?1u:0u)<<8|(t->irq_wait?1u:0u)<<7|tx<<5|rx<<3|(depth<3u?depth:3u)<<1|
         (now>=bound),memory_order_relaxed);
 }
+/* The stall watch. From the first upload to the exchange's end, every WATCH_US, it samples the stack's pools: the
+ * free network buffers, with the frames put on the bus since sampling began (aic8800_network_pools). The stalled
+ * uploads stopped after 153 to 159 full segments, and both directions went silent. If no frame goes on the bus for
+ * STALL_FAIL_MS, the upload has stalled: runs 3d0af815 to 49022362 stopped for good within 2.4 s and never resumed,
+ * while an upload moving at all sends a frame every few milliseconds and the board answers the peer's pings. The watch
+ * then fails the board with its last three samples and the pool's lowest free count, as the first failure, so that the
+ * breadcrumbs keep them through the watchdog reset that loses the DRAM record.
+ * In 49022362 a check in the owner never fired: the owner had stopped running its periodic work. The watch therefore
+ * runs on the CPU0 supervisor, which restarts the watchdog every 20 ms while the session is live
+ * (os_cpu_return_supervise), and reads the owner's counters without writing them. */
+#define WATCH_US 250000u
+#define STALL_FAIL_MS 1500u
+#ifdef SUNSTONE_A733_RADIO_IRQ
+/* One pool sample in 24 bits: bits 10:0 the free network buffers (at most 1,160), 23:11 the frames put on the bus since
+ * sampling began, divided by 8 (saturating at 8,191). */
+static uint32_t sample_word(unsigned free,uint64_t sent)
+{
+    const uint64_t eighths=sent/8u;
+    return (free<2047u?free:2047u)|(uint32_t)(eighths<8191u?eighths:8191u)<<11;
+}
+/* The stalled upload's failure: site 0x90c in the board group. The three samples, newest first, fill 72 bits: bits
+ * 31:0 in the value (FAR), 63:32 in the caller (ELR), 71:64 in ESR bits 23:16; ESR bits 30:24 hold the lowest free
+ * count since the stack started, divided by 16 (at most 127). tools/radio_result.py decode_stall_crumbs reads them. */
+extern void board_fail_at(uint32_t site,uint32_t value,const void *caller) __attribute__((weak));
+#endif
+void board_radio_watch(struct board_radio *r,uint64_t now)
+{
+#ifdef SUNSTONE_A733_RADIO_IRQ
+    struct board_radio_watch *w=r?&r->watch:NULL;
+    if(!w||!r->constructed||w->done||!board_fail_at||!atomic_load_explicit(&r->sampling,memory_order_acquire)||
+       atomic_load_explicit(&r->data_done,memory_order_acquire)||atomic_load_explicit(&r->failed,memory_order_acquire))return;
+    const uint64_t sent=__atomic_load_n(&r->session.sockets.network.tx_bus_completions,__ATOMIC_RELAXED);
+    if(!w->due){w->due=now;w->origin=sent;w->sent=sent;w->sent_at=now;}
+    if(sent!=w->sent){w->sent=sent;w->sent_at=now;}
+    if(now<w->due)return;
+    w->due=now+WATCH_US;
+    unsigned free=0,lowest=0,events=0;aic8800_network_pools(&free,&lowest,&events);(void)events;
+    w->samples[2]=w->samples[1];w->samples[1]=w->samples[0];w->samples[0]=sample_word(free,sent-w->origin);
+    if(now-w->sent_at<(uint64_t)STALL_FAIL_MS*1000u)return;
+    w->done=1;
+    const uint64_t low=(uint64_t)w->samples[0]|(uint64_t)w->samples[1]<<24|(uint64_t)(w->samples[2]&0xffffu)<<48;
+    const uint32_t aux=(w->samples[2]>>16&0xffu)|(uint32_t)((lowest/16u)<127u?lowest/16u:127u)<<8;
+    board_fail_at(1u<<12|0x90cu|aux<<16, /* SUNSTONE_CRUMB_FAIL_BOARD */
+        (uint32_t)low,(const void *)(uintptr_t)(uint32_t)(low>>32));
+#else
+    (void)r;(void)now;
+#endif
+}
 uint32_t board_radio_trail(const struct board_radio *r)
 {
     if(!r)return 0;
@@ -776,41 +824,10 @@ static void timing_window(struct board_radio *r,int done)
  * Wi-Fi worker; the answer goes to the client (station_done) and, after the first, the transport changes to its current
  * flow control with its stall probe ready to run again. A request refused while the worker is busy is tried at the next pass.
  *
- * From the first upload to the exchange's end the owner samples the stack's pools every SAMPLE_US: the free network
- * buffers, with the frames put on the bus since sampling began (aic8800_network_pools). Every SAMPLE_STATION-th sample
- * it also asks the firmware for the station's statistics, kept in the Wi-Fi worker's answers. The stalled uploads
- * stopped after 153 to 159 full segments; a pool that a sent frame never returns would run out at a fixed count, and
- * the samples show whether the free buffers fall in step with the frames sent. If no frame goes on the bus for
- * STALL_FAIL_MS, the upload has stalled (runs 3d0af815 to f3522ea6 stopped for good within 2.4 s and never resumed; an
- * upload moving at all sends a frame every few milliseconds, and the board answers the peer's pings while idle). The
- * owner then fails the board with its last three samples and the pool's lowest free count, which the breadcrumbs keep
- * through the watchdog reset that loses the DRAM record. */
+ * From the first upload to the exchange's end the owner asks for the station's statistics every STATION_US, kept in the
+ * Wi-Fi worker's answers. */
 #define LAN_UPLOADS 2u /* the local exchange's uploads: reference flow control, then current */
-#define SAMPLE_US 250000u
-#define SAMPLE_STATION 4u
-#define STALL_FAIL_MS 1500u
-/* One pool sample in 24 bits: bits 10:0 the free network buffers (at most 1,160), 23:11 the frames put on the bus since
- * sampling began, divided by 8 (saturating at 8,191). */
-#ifdef SUNSTONE_A733_RADIO_IRQ
-static uint32_t sample_word(unsigned free,uint64_t sent)
-{
-    const uint64_t eighths=sent/8u;
-    return (free<2047u?free:2047u)|(uint32_t)(eighths<8191u?eighths:8191u)<<11;
-}
-/* The stalled upload's failure: site 0x90c in the board group. The three samples, newest first, fill 72 bits: bits
- * 31:0 in the value (FAR), 63:32 in the caller (ELR), 71:64 in ESR bits 23:16; ESR bits 30:24 hold the lowest free
- * count since the stack started, divided by 16 (at most 127). tools/radio_result.py decode_stall_crumbs reads them. */
-extern void board_fail_at(uint32_t site,uint32_t value,const void *caller) __attribute__((weak));
-static void stall_fail(struct board_radio *r,unsigned lowest)
-{
-    if(!board_fail_at)return; /* a composition without the board's failure record (the host model) */
-    const uint64_t low=(uint64_t)r->samples[0]|(uint64_t)r->samples[1]<<24|(uint64_t)(r->samples[2]&0xffffu)<<48;
-    const uint32_t aux=(r->samples[2]>>16&0xffu)|(uint32_t)((lowest/16u)<127u?lowest/16u:127u)<<8;
-    board_fail_at(1u<<12|0x90cu|aux<<16, /* SUNSTONE_CRUMB_FAIL_BOARD */
-        (uint32_t)low,(const void *)(uintptr_t)(uint32_t)(low>>32));
-    atomic_store_explicit(&r->sampling,0,memory_order_release);r->sample_due=0; /* once */
-}
-#endif
+#define STATION_US 1000000u
 /* Ask the firmware for the station's statistics through the Wi-Fi worker; 1 if sent. */
 static int station_ask(struct board_radio *r)
 {
@@ -850,15 +867,10 @@ static void station_poll(struct board_radio *r)
     if(!atomic_load_explicit(&r->sampling,memory_order_acquire)||atomic_load_explicit(&r->data_done,memory_order_acquire)){
         r->sample_due=0;return;}
     const uint64_t us=sunstone_deadline_now_us();
-    const uint64_t sent=r->session.sockets.initialized?r->session.sockets.network.tx_bus_completions:0u;
-    if(!r->sample_due){r->sample_due=us;r->sample_origin=sent;r->sample_sent=sent;r->sample_sent_at=us;}
-    if(sent!=r->sample_sent){r->sample_sent=sent;r->sample_sent_at=us;}
+    if(!r->sample_due)r->sample_due=us;
     if(us>=r->sample_due){
-        unsigned free=0,lowest=0,events=0;aic8800_network_pools(&free,&lowest,&events);(void)events;
-        r->samples[2]=r->samples[1];r->samples[1]=r->samples[0];r->samples[0]=sample_word(free,sent-r->sample_origin);
-        if(!(r->sample_count++%SAMPLE_STATION)&&!r->station_asking&&station_ask(r))r->station_asking=2;
-        r->sample_due=us+SAMPLE_US;
-        if(us-r->sample_sent_at>=(uint64_t)STALL_FAIL_MS*1000u)stall_fail(r,lowest);
+        if(!r->station_asking&&station_ask(r))r->station_asking=2;
+        r->sample_due=us+STATION_US;
     }
 #endif
 }
