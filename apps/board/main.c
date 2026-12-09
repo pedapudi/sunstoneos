@@ -407,8 +407,14 @@ void a733_smp_diagnostic_start(void)
            &&i!=7
 #endif
            )continue;
-        /* The power service runs below USB0, on A55 core 0. */
-        board.handles[i]=xTaskCreateStatic(functions[i],names[i],2048,NULL,!i?3:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);
+        /* The power service runs below USB0, on A55 core 0. The radio's client (board-net) runs at priority 2, below the
+         * IP task (3, FreeRTOSIPConfig.h ipconfigIP_TASK_PRIORITY) and the radio owner (4), as an application's main
+         * task does (docs/application-guide.md): data then flows from the client through the IP task to the owner, each
+         * stage preempting the one that feeds it. At priority 4 the client and the owner traded its sends (one request
+         * of 1,472 bytes every 50 us) while the IP task, on the same core, did not run until the 3.35 MB send stream
+         * was full: each upload began with 120 ms in which nothing was transmitted (run
+         * 1796853323608576526-acd25217). */
+        board.handles[i]=xTaskCreateStatic(functions[i],names[i],2048,NULL,!i?3:i==2||i==3?5:i==6?2:4,board.stacks[i],&board.tasks[i]);
         if(!board.handles[i])platform_panic("board tasks",5);
 #if configNUMBER_OF_CORES > 1
         if(!i)vTaskCoreAffinitySet(board.handles[i],1);
