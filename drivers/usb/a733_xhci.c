@@ -880,7 +880,7 @@ uint64_t a733_xhci_next_deadline(const struct a733_xhci *x)
     if(x->stop_phase&&x->phase<P_RUNNING&&x->deadline<next)next=x->deadline;
     if(x->stop_phase==S_HALT_WAIT&&x->halt_deadline<next)next=x->halt_deadline;
     if(!x->require_ss&&(x->stop_phase?x->port_reset==2:
-       x->port_reset&&x->devices[0].port_ready<3)&&x->reset_deadline<next)next=x->reset_deadline;
+       x->port_reset&&!x->detaching&&x->devices[0].port_ready<3)&&x->reset_deadline<next)next=x->reset_deadline;
     if(x->command_kind&&x->command_deadline<next)next=x->command_deadline;
     for(unsigned j=0;j<A733_XHCI_DEVICES;++j){
         const struct a733_xhci_device *d=&x->devices[j];
@@ -900,7 +900,10 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
     if(x->stop_phase)return A733_XHCI_INVALID;
     if(x->phase==P_ACTIVE) {
         x->deadline=x->lifetime_deadline;uint32_t source=1;
-        if(!x->require_ss&&x->port_reset&&x->devices[0].port_ready<3&&x->reset_deadline<x->deadline){
+        /* The reset bounds the port until its device is addressed. A teardown clears port_ready while port_reset
+         * stays set until it ends, and the reset's deadline no longer applies then (entry
+         * 1796806003991980965-ac979bdd: a device attached past that deadline failed the host when it left). */
+        if(!x->require_ss&&x->port_reset&&!x->detaching&&x->devices[0].port_ready<3&&x->reset_deadline<x->deadline){
             x->deadline=x->reset_deadline;const uint64_t ms=(x->reset_deadline-x->reset_started)/1000u;
             source=2|(x->port_reset&15u)<<8|(uint32_t)(ms<0xffffu?ms:0xffffu)<<12;}
         if(x->command_kind&&x->command_deadline<x->deadline){x->deadline=x->command_deadline;source=3|(x->command_kind&31u)<<3;}

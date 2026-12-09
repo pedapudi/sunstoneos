@@ -272,7 +272,10 @@ int main(int argc,char **argv)
         assert(ss_usb_serial_identity(&again)==1&&again.attachment==2&&!strcmp(again.serial,"0001"));
         assert(ss_usb_serial_release(b.token)==1);os_usb_service_dispatch();
         /* A device that resets itself and returns before the port is read: CCS stays set, CSC is set and the port is
-         * disabled. The host tears the old device down and enumerates the new connection. */
+         * disabled. The host tears the old device down and enumerates the new connection. The device first stays
+         * attached past the deadline of the port reset that enumerated it, which no longer bounds anything. */
+        {const uint64_t idle=n.core.reset_deadline+1000;while(m.now<idle&&!n.failed){poll();os_usb_serial_native_poll();os_usb_service_dispatch();}}
+        assert(!n.failed);
         registers[0x440/4]=1|(1u<<9)|(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
         for(unsigned k=0;k<10000&&(removals<2||disables<2)&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();}
         assert(removals==2&&disables==2&&!n.failed);
