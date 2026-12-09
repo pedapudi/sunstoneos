@@ -53,7 +53,7 @@ Designs: [USB0 takeover](../designs/usb-session-takeover.md) (`docs/evidence/usb
 Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-usb-20261101.md).
 
 <!-- evidence-table:begin -->
-15 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+19 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -72,4 +72,8 @@ Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evid
 | `1796800993333150057-efa66e80` | 2026-12-09 | 3-3 | `a43cc9e5db73` | failure-return | passed | run_total 19.026 s, cc_class 0 x5 |
 | `1796801777994423255-69b460d9` | 2026-12-09 | 3-3 | `69377692e721` | watchdog-reset | passed | run_total 17.56 s, fault_record 0 xa2988e2a |
 | `1796802196116683483-f6180002` | 2026-12-09 | 3-3 | `a9fe680f27f1` | watchdog-reset | failed | run_total 16.395 s, serdes_13c0 0 x0 |
+| `1796802871446315087-dfcf2c0a` | 2026-12-09 | 3-3 | `28c042a9fb85` | watchdog-reset | failed | run_total 31.638 s, stop_reason 5 code |
+| `1796803878482733172-7472131e` | 2026-12-09 | 3-3 | `2ca54af24131` | returned | passed | run_total 36.239 s, vid 12346 x0, pid 4097 x0, speed 1 xhci-psi, interfaces 3 count |
+| `1796804001753804215-36087b44` | 2026-12-09 | 3-3 | `fcd3b041efac` | returned | passed | run_total 36.997 s, vid 12346 x0, pid 4097 x0 |
+| `1796804003696319865-35077b75` | 2026-12-09 | 3-3 | `fcd3b041efac` | returned | passed | run_total 36.727 s, vid 12346 x0, pid 4097 x0 |
 <!-- evidence-table:end -->
