@@ -422,8 +422,9 @@ static void observation_revoke(struct a733_typec *s,unsigned reason,uint64_t age
     if(s->observation_revoke||atomic_load_explicit(&s->revoked,memory_order_acquire))return;
     (void)age;idle/=1000;
     const uint64_t wait=s->wait_until<s->now?0:(s->wait_until-s->now)/100;
-    s->observation_revoke=0xc0000000u|reason<<28|(a733_typec_diagnostic()&0x0ffc0000u)|!!s->transaction<<17|
-        (uint32_t)(wait>511?511:wait)<<8|(uint32_t)(idle>255?255:idle);
+    (void)wait;
+    s->observation_revoke=0xc0000000u|reason<<28|(a733_typec_diagnostic()&0x0ffc7f00u)|!!s->transaction<<17|
+        (uint32_t)(idle>255?255:idle);
 }
 static int observation(struct a733_typec *s,struct a733_typec_token *out,uint64_t deadline)
 {
