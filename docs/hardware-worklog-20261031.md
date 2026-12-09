@@ -2325,7 +2325,7 @@ to the stated scope:
   security modes remain unqualified or required.
   Native startup now hashes its private profile before deriving runtime settings,
   closing the earlier live-memory hash/copy gap; focused binding checks pass.
-  [Station power save](radio-wifi.md#station-power-save-follows-the-source-management-configuration)
+  [Station power save](radio-wifi.md#power-save-is-the-openers-choice-and-off-by-default)
   is **implemented** as the source management configuration, gated by the
   firmware's power-save feature; source-structure host checks pass. Reconnect
   and loss recovery admit any access point of the same network (same SSID

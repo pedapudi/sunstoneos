@@ -140,16 +140,19 @@ that limit. A bad MAC address is a terminal failure; there is no generated
 address fallback. Confirmations whose source sender ignores the payload retain
 their bounded bytes without an invented zero-status or empty-payload rule.
 
-## Station power save follows the source management configuration
+## Power save is the opener's choice, and off by default
 
-The `power_save` field of the Wi-Fi configuration selects one of three modes.
-In power save, the firmware lets the station doze between beacons while the
-access point buffers its traffic.
+Power save trades latency for power: the firmware lets the station doze
+between beacons while the access point buffers its traffic. A mains-powered
+real-time application wants the station awake; a battery device may accept
+the latency. The `power_save` field of the Wi-Fi configuration, which the code
+that opens the station fills in, selects one of three modes. A zeroed
+configuration selects off.
 
 | Mode | `ps_on` | `dpsm` | Meaning |
 | --- | --- | --- | --- |
-| `AIC8800_WIFI_POWER_OFF` (0) | 0 | 0 | The station stays awake |
-| `AIC8800_WIFI_POWER_ON` (1) | 1 | 0 | The reference full-MAC default |
+| `AIC8800_WIFI_POWER_OFF` (0) | 0 | 0 | The station stays awake. The default, and the board radio profile's choice |
+| `AIC8800_WIFI_POWER_ON` (1) | 1 | 0 | Legacy power save; the vendor driver's default |
 | `AIC8800_WIFI_POWER_DYNAMIC` (2) | 1 | 1 | Dynamic power save, which leaves doze while traffic is active |
 
 The worker writes these two booleans into the management configuration
@@ -157,16 +160,30 @@ request, as `rwnx_send_me_config_req` does. The source clears `ps_on` when the
 version confirmation lacks the power-save feature (`MM_FEAT_PS_BIT`, bit 2 of
 the feature word). The worker does the same and records the applied mode in
 `power_mode`, so a caller can see that the request had no effect. Values above
-2 and nonzero reserved bytes refuse initialization. The field occupies former
-tail padding, so the configuration remains 288 bytes and the 1,872-byte board
-radio profile keeps its layout; a zero byte keeps power save off.
+2 and nonzero reserved bytes refuse initialization.
 
-The board's radio profile (`tools/radio_scan_prepare.py`) selects
-`AIC8800_WIFI_POWER_ON`, the vendor's module defaults (`ps_on` 1, `dpsm` 0 in
-`rwnx_mod_params.c`). Since the vendor sends no `ME_SET_PS_MODE_REQ`, the
-station stays awake. Board runs with `ps_on` 0 and 1 showed the same
-throughput and the same pace of transmit-buffer releases
-([radio service stages](designs/radio-service-stages.md)).
+With `ps_on` 1 the station is in power save without any further request. The
+firmware's handler for the management configuration sends itself the
+power-save mode request, and the confirmation of that request sets the
+power-save module's state. Two board runs with `ps_on` 0 read that state from
+firmware memory once a second and found power save off and its timer idle in
+every reading ([radio service stages](designs/radio-service-stages.md)). An
+application has no call of its own for this setting yet: the board's radio
+profile (`tools/radio_scan_prepare.py`) fills the field for the image, and it
+selects off.
+
+Measured with the firmware whose Wi-Fi image was built on 2025-12-12, one run
+for each row:
+
+| Mode | Power save | Upload, Mbit/s | Download, Mbit/s | Stream latency p99, ms | Ping p99 during upload, ms |
+| --- | --- | --- | --- | --- | --- |
+| VHT | on | 72.0 | 44.3 | 351 (this host's own link was disturbed) | 125 |
+| VHT | off | 72.2 | 56.4 | 42 | 125 |
+| HE | on | 61.8 | 21.6 | 676 (this host's own link was disturbed) | 136 |
+| HE | off | 52.7 | 25.2 | 70 | 122 |
+
+Power save does not explain the ping's p99 under upload or HE's deficit against
+VHT; both stay with power save off.
 
 The pinned driver defines `ME_SET_PS_MODE_REQ` but never sends it, and its
 `set_power_mgmt` callback is empty. The native worker likewise has no runtime

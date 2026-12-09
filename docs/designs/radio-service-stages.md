@@ -1249,6 +1249,28 @@ So the newer firmware removes most of the HE stall: the HE upload rose from 9 to
 download from about 10 to 22 Mbit/s. HE still trails VHT on the same access point and channel (72 and 44 Mbit/s), and
 gaps of 12 to 26 ms remain, so the station keeps associating with VHT by default.
 
+The statements above that the station stayed awake with ps_on 1 are wrong. The firmware's ME_CONFIG handler sends
+MM_SET_PS_MODE_REQ itself when ps_on is 1, and that request's confirmation sets the first byte of the firmware's
+power-save state (0x0019127c in the image built 2025-12-12). The code that keeps the station awake for a time after
+received traffic runs only while that byte is set, with timers of 20 ms in this image and 4 and 8 ms in the image
+built 2024-07-03. Every run from 8c8618f9 on, with ps_on 1, was therefore in legacy power save. Two runs from
+work/wifi-fw-newer-instr-1209 sent ps_on 0 and read that byte and the power-save timer's state after each one-second
+statistics probe. The 11 and 12 readings of the two runs all found power save off and the timer idle.
+
+- Run 1796848461634301903-736dd89c (commit b54e5cd31, VHT): uploads 15.79 and 72.17 Mbit/s, download 56.40 Mbit/s,
+  stream 150 of 150 frames with p50 12.8 ms and p99 42.4 ms. The board's ping round trip during the upload had a median
+  of 10.3 ms and a p99 of 125.1 ms. In the traced upload the chip freed buffers a median of 8.5 ms apart; 13 gaps of 12
+  ms or more (median 20.7 ms, longest 48.9 ms) held 67% of the trace. The longest flow-control hold was 11.7 ms.
+- Run 1796848509273663918-de556133 (commit 6918a1792, HE): uploads 15.43 and 52.74 Mbit/s, download 25.24 Mbit/s,
+  stream 150 of 150 frames with p50 12.8 ms and p99 70.4 ms. The ping's p99 during the upload was 122.4 ms. In the
+  traced upload the chip freed buffers a median of 3.3 ms apart; 3 gaps of 12 ms or more (median 47.3 ms, longest 56.1
+  ms) held 21% of the trace. One flow-control hold lasted 186.9 ms and the stall probe ran and was answered.
+
+So power save is not what holds HE below VHT, and it does not set the ping's p99 of about 125 ms under upload, which
+all four runs with this firmware share. Gaps of 12 ms or more between buffer releases also occur under VHT at 72
+Mbit/s, where they hold more of the trace than under HE, so that measure does not separate a stalled upload from a
+fast one at these rates. The board's radio profile now selects power save off (docs/radio-wifi.md).
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
