@@ -313,6 +313,13 @@ static void load_follow(struct board_radio *r,unsigned ended)
     }
     radio_timeline_list(t,RADIO_TL_LOAD_IP,ended,0,load.ip_ready_us);
     radio_timeline_list(t,RADIO_TL_LOAD_IP,ended,1,load.ip_blocked_us);
+    radio_timeline_list(t,RADIO_TL_LOAD_IP,ended,2,load.ip_run_us);
+    struct radio_timeline_passes *p=&t->passes[ended<5u?ended:0u];
+    for(unsigned k=0;k<RADIO_PASS_KINDS;++k){
+        radio_timeline_list(t,RADIO_TL_LOAD_PASS,ended,k,(uint32_t)p->us[k]);
+        radio_timeline_list(t,RADIO_TL_LOAD_PASSES,ended,k,p->n[k]);
+    }
+    *p=(struct radio_timeline_passes){0};
 }
 static void phase_follow(struct board_radio *r,uint64_t now)
 {

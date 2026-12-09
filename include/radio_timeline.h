@@ -65,10 +65,18 @@ enum radio_timeline_kind {
     RADIO_TL_LOAD_TASK,  /* a the task's index, b the phase, us its microseconds on core 0 less interrupts */
     RADIO_TL_LOAD_IRQ,   /* a the phase, b the interrupt number (65535 the rest), us microseconds in it */
     RADIO_TL_LOAD_IRQS,  /* a the phase, b the interrupt number, us how many were taken */
-    RADIO_TL_LOAD_IP,    /* a the phase, b 0 ready but not running, 1 blocked; us the IP task's microseconds so */
+    RADIO_TL_LOAD_IP,    /* a the phase, b 0 ready but not running, 1 blocked, 2 running; us the IP task's
+                          * microseconds so, on whichever core it runs */
+    RADIO_TL_LOAD_PASS,  /* a the phase, b the kind of owner pass (enum radio_timeline_pass), us their microseconds */
+    RADIO_TL_LOAD_PASSES,/* a the phase, b the kind of owner pass, us how many */
     RADIO_TL_KINDS
 };
 struct radio_timeline_event { uint32_t us; uint8_t kind, a; uint16_t b; };
+/* The owner's passes, from a wake to the next sleep, by what they did, and its waits from a sleep to the next wake. A
+ * pass moves data when it logs a write, a receive read, a dequeue, a network request or an echo; it only reads
+ * registers when it logs nothing but receive status and credit readings; otherwise it is empty. */
+enum radio_timeline_pass { RADIO_PASS_DATA, RADIO_PASS_REGISTERS, RADIO_PASS_EMPTY, RADIO_PASS_WAIT, RADIO_PASS_KINDS };
+struct radio_timeline_passes { uint64_t us[RADIO_PASS_KINDS]; uint32_t n[RADIO_PASS_KINDS]; };
 #define RADIO_TIMELINE_EVENTS 16384u
 #define RADIO_TIMELINE_SILENCE_US 100000u
 #define RADIO_TIMELINE_GAPS 4u
@@ -127,6 +135,8 @@ struct radio_timeline {
     struct radio_timeline_event *capture_event;
     uint32_t capture_capacity, capture_from, capture_until;
     uint8_t phase, started;
+    uint32_t wake_us, sleep_us, pass_data, pass_registers; /* the owner's current pass or wait */
+    struct radio_timeline_passes passes[5]; /* per phase, 0 outside the phases */
     uint32_t echo_logged; /* echo events offered to the list; atomic */
     struct radio_timeline_echo open[RADIO_TIMELINE_ECHOES_OPEN];
     struct radio_timeline_gap gap[RADIO_TIMELINE_GAPS];
@@ -278,6 +288,18 @@ static inline void radio_timeline_log(struct radio_timeline *t,unsigned kind,uns
     if(kind==RADIO_TL_ENQUEUE||kind==RADIO_TL_NET_SUBMIT||kind==RADIO_TL_IP_EVENT||kind==RADIO_TL_ECHO_TAKE||
        kind==RADIO_TL_ECHO_REPLY)return;
     radio_timeline_settle(t,seq,0);
+    struct radio_timeline_passes *p=&t->passes[t->phase<5u?t->phase:0u];
+    if(kind==RADIO_TL_WAKE){
+        if(t->sleep_us){p->us[RADIO_PASS_WAIT]+=us-t->sleep_us;++p->n[RADIO_PASS_WAIT];}
+        t->wake_us=us;t->sleep_us=0;t->pass_data=t->pass_registers=0;
+    }else if(kind==RADIO_TL_SLEEP){
+        if(t->wake_us){
+            const unsigned c=t->pass_data?RADIO_PASS_DATA:t->pass_registers?RADIO_PASS_REGISTERS:RADIO_PASS_EMPTY;
+            p->us[c]+=us-t->wake_us;++p->n[c];
+        }
+        t->sleep_us=us;t->wake_us=0;
+    }else if(kind==RADIO_TL_RX_STATUS||kind==RADIO_TL_CREDIT)++t->pass_registers;
+    else if(kind!=RADIO_TL_PHASE)++t->pass_data;
     if(kind==RADIO_TL_RX_READ||kind==RADIO_TL_TX_END){
         const unsigned d=kind==RADIO_TL_TX_END;
         if(t->phase&&us-t->last_us[d]>=RADIO_TIMELINE_SILENCE_US)radio_timeline_silence(t,d,us,seq);

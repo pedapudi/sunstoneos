@@ -111,6 +111,18 @@ int main(int argc, char **argv)
     }
     assert(echo_ms == 30 + 40 + 50);
     printf("echoes: %u events listed, the three longest of four kept\n", t.echo_logged);
+    /* The owner's passes by what they did, and its waits: a 30 us pass with a write, a 20 us pass with a status read
+     * alone, a 10 us empty pass, and the waits between them. */
+    const struct radio_timeline_passes before = t.passes[RADIO_TIMELINE_ECHO_PHASE];
+    at(us += 100, RADIO_TL_WAKE, 0, 0); at(us + 10, RADIO_TL_TX_START, 1, 100); at(us += 30, RADIO_TL_SLEEP, 0, 0);
+    at(us += 50, RADIO_TL_WAKE, 0, 0); at(us + 5, RADIO_TL_RX_STATUS, 0, 0); at(us += 20, RADIO_TL_SLEEP, 0, 0);
+    at(us += 40, RADIO_TL_WAKE, 0, 0); at(us += 10, RADIO_TL_SLEEP, 0, 0);
+    const struct radio_timeline_passes *after = &t.passes[RADIO_TIMELINE_ECHO_PHASE];
+    assert(after->n[RADIO_PASS_DATA] == before.n[RADIO_PASS_DATA] + 1 && after->us[RADIO_PASS_DATA] == before.us[RADIO_PASS_DATA] + 30);
+    assert(after->n[RADIO_PASS_REGISTERS] == before.n[RADIO_PASS_REGISTERS] + 1 &&
+           after->us[RADIO_PASS_REGISTERS] == before.us[RADIO_PASS_REGISTERS] + 20);
+    assert(after->n[RADIO_PASS_EMPTY] == before.n[RADIO_PASS_EMPTY] + 1 && after->us[RADIO_PASS_EMPTY] == before.us[RADIO_PASS_EMPTY] + 10);
+    assert(after->n[RADIO_PASS_WAIT] == before.n[RADIO_PASS_WAIT] + 2 && after->us[RADIO_PASS_WAIT] == before.us[RADIO_PASS_WAIT] + 90);
     radio_timeline_finish(&t);
     assert(!t.capture);
     const size_t bytes = radio_timeline_bytes(&t);
