@@ -303,23 +303,28 @@ The register-model fixture [checks/sdio-controller.c](../checks/sdio-controller.
 has no retained runner. A sanitizer run of it covered enumeration with two
 functions, manufacturer inheritance, CMD52 read-after-write, a 20-byte radio
 identity command, byte-mode and block-mode transfers, interrupt reassertion,
-CMD7 status and partial FIFO failure. Its `dma` case moves a block write, the
-largest radio receive aggregate (112 blocks, 14 descriptors) and a 20-byte
-byte-mode read by descriptor DMA with no FIFO access, checks the clean before
-the IDMAC starts and the invalidate only after the data is in place, the wait
-on the receive interrupt after data-over, refusals of unaligned buffers, an
-IDMAC error and shutdown. It also covered malformed function-extension tuples, refusal
+CMD7 status and partial FIFO failure. It also covered malformed function-extension tuples, refusal
 to reinitialize active or faulted objects, four-bit widening and the error
 cases (version rejection, reset timeout, clock regression, R5 errors, missing
 and late completion, invalid CIS pointer). The cases and their evidence are in
 [the evidence file](evidence/sdio.jsonl). The card layer uses the runtime's
 `memset` plus the controller API.
 
+The fixture's later `dma` case, which the integration gate's `sdio-controller`
+check runs, moves a block write, the largest radio receive aggregate (112
+blocks, 14 descriptors) and a 20-byte byte-mode read by descriptor DMA with no
+FIFO access. It checks that the buffer is cleaned before the IDMAC starts and
+invalidated only after the data is in place, that an owner waiting on events
+sleeps until the receive interrupt after data-over, and that unaligned buffers
+are refused. It also covers an IDMAC error and shutdown. On the board, stage 7
+moved a 4 MiB body by descriptor DMA with no controller fault (entry
+`1796805268294727684-663ac163`).
+
 The controller run performed no physical operations or measurements. The
 native identity application exists, but fitted rail/pin authority and reusable
 shutdown remain unresolved; see its return design (since removed).
 Physical qualification needs real shared-resource admission and bounded FIFO
-service. Four-bit operation, high-speed timing, DMA, arbitrary CMD53 tails,
+service. Four-bit operation, high-speed timing, arbitrary CMD53 tails,
 function setup, firmware upload, network/HCI operation and recovery remain
 physically unqualified. Software implementation and physical operation are
 separate claims.

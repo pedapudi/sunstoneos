@@ -467,7 +467,9 @@ that the throughput's limit can be named from the board rather than inferred. Ti
   with one clock read at its start and one at its end. From the image's disassembly, those two reads cost about 500
   instructions a poll, about one word's cost. Each word costs about 460 instructions through the radio platform's
   register access, including five counter reads, each behind an ISB, and two DSB SY barriers. The timing therefore adds
-  under 1% to a poll that moves a full FIFO, and the decoder's bytes per poll show the share for any run.
+  under 1% to a poll that moves a full FIFO, and the decoder's bytes per poll show the share for any run. With
+  descriptor DMA ([SDIO](../sdio.md#cmd53-data-moves-by-descriptor-dma)) no word passes through the CPU: the part then
+  times the cache clean before each transfer and the invalidate after each read, and the words are those the DMA moved.
 - **Controller polls:** the polls that had data to move, and how each ended: at the per-poll word budget with data
   left, at an empty FIFO, or at the request's end. CMD53 reads and their blocks give the chip's aggregation.
 - **Waits:** each time the owner blocks, the radio's interrupt handler stamps the first interrupt. The owner's wait
@@ -496,6 +498,29 @@ dropped frames. Over the 4,237 ms window:
 The copy moved 1,585,792 words at 1,046 ns a word (1,876 cycles at 1,794 MHz), 3.8 MB/s, against the bus's 12.5 MB/s;
 the bus itself is never waited on. The prediction of 0.3 to 0.6 us a word missed: the platform's per-word access path
 costs about three times the instruction count it was predicted from. No part dominates; the copy is the largest.
+
+The cost was the access path, not the FIFO: each word passed the platform's whole register admission, and the SD card
+core, which admits once per burst, moves 21.9 MB/s through the same kind of FIFO. The board kernel moves all SMHC data
+by descriptor DMA, and so does the radio now ([SDIO](../sdio.md#cmd53-data-moves-by-descriptor-dma)). With it (entry
+1796805268294727684-663ac163) the same fetch took 3,952 ms, 8.49 Mbit/s, at the same 54 Mbit/s legacy rate with no
+dropped frames. Over the 4,017 ms window:
+
+| Part | Time | Share | Body rate without it |
+| --- | --- | --- | --- |
+| Idle, waiting for the radio | 2,105 ms | 52% | 17.8 Mbit/s |
+| Owner's other work or preempted | 1,499 ms | 37% | 13.5 Mbit/s |
+| Other waits | 213 ms | 5% | 9.0 Mbit/s |
+| Card, waiting for the bus | 160 ms | 4% | 8.8 Mbit/s |
+| Waiting to be scheduled after the interrupt | 32 ms | 0.8% | 8.6 Mbit/s |
+| Cache maintenance (was the FIFO copy) | 8 ms | 0.2% | 8.5 Mbit/s |
+
+The copy part fell from 1,659 ms to 8 ms (4.8 ns a word), inside the prediction of under 50 ms. The throughput
+prediction of 11 to 24 Mbit/s missed. The time the copy freed went to waiting for the radio's next frame, up from
+1,209 ms to 2,105 ms, and to the owner's other work, up from 1,082 ms to 1,499 ms over 14,929 wakes (4,693 of them on
+the interrupt). The card part is now visible because the owner waits for the DMA instead of copying behind the bus. The
+owner drains the chip sooner, so there are more reads (3,022 against 1,884) carrying fewer blocks (3.98 against 5.77).
+The host path no longer bounds the body: the radio sits idle half of the window, so frames arrive no faster than
+8.5 Mbit/s from the link or the internet path. A peer on the local network separates the two.
 
 ### The exchange is bounded by the startup deadline
 
