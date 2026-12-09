@@ -127,14 +127,16 @@ static int attachment(struct a733_usb2_platform *p)
         t.generation!=p->attachment.generation||t.polarity!=p->attachment.polarity))return -1;
     r=a733_typec_validate(p->typec,&t,p->deadline);if(r==1)p->attachment=t;return r;
 }
-static enum a733_usb2_result fault(struct a733_usb2_platform *p)
+static enum a733_usb2_result fault_at(struct a733_usb2_platform *p,unsigned line)
 {
+    if(!p->failed){p->fault_line=line;p->fault_revoked=atomic_load_explicit(&p->typec->revoked,memory_order_acquire)!=0;}
     p->failed=1;a733_typec_revoke(p->typec);
     if(p->held){p->ops.retain(p->cookie);p->held=0;}
     if(p->clock.id&&!p->clock_retained&&a733_clock_retain(p->clocks,&p->clock)!=A733_CLOCK_BUSY)p->clock_retained=1;
     if(p->rail.id&&!p->rail_retained&&a733_rail_retain(p->rails,&p->rail)!=A733_RAIL_BUSY)p->rail_retained=1;
     return A733_USB2_RETAINED;
 }
+#define fault(p) fault_at(p,__LINE__)
 static enum a733_usb2_result finish(struct a733_usb2_platform *p,enum a733_usb2_result r)
 {if(p->held){p->ops.leave(p->cookie);p->held=0;}atomic_store_explicit(&p->busy,0,memory_order_release);return r;}
 static int enter(struct a733_usb2_platform *p)

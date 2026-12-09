@@ -525,6 +525,15 @@ stopped:
     atomic_store_explicit(&storage.state,4,memory_order_release);
     a733_usb2_native_lost(&board.host);a733_typec_revoke(&board.typec.provider);
     atomic_store_explicit(&board.result,2,memory_order_release);
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
+    /* Aux (site bits 30:16): the platform's first fault line in bits 8:0, whether the Type-C provider was revoked before
+     * it in bit 9, and the Type-C adapter's setup, bus and power faults in bits 12:10. */
+    const struct a733_usb2_platform *fp=&board.host.platform;
+    const uint32_t aux=(fp->fault_line&0x1ffu)|!!fp->fault_revoked<<9|!!board.typec.setup_fault<<10|
+        !!board.typec.bus_fault<<11|!!board.typec.power_fault<<12;
+    usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|aux<<16,stop_value,SUNSTONE_CRUMB_HERE());
+#else
     usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),stop_value,SUNSTONE_CRUMB_HERE());
+#endif
     for(;;)vTaskSuspend(NULL);
 }
