@@ -38,7 +38,7 @@ static unsigned memory_acquires,memory_releases;
 static void *memory_held;
 static uint64_t memory_bytes_asked;
 static int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
-{assert(!memory_held&&access==SS_MEMORY_READ&&bytes);memory_bytes_asked=bytes;memory_held=calloc(1,bytes);assert(memory_held);
+{assert(!memory_held&&access==(SS_MEMORY_READ|SS_MEMORY_WRITE)&&bytes);memory_bytes_asked=bytes;memory_held=calloc(1,bytes);assert(memory_held);
  ++memory_acquires;*base=memory_held;return SS_MEMORY_OK;}
 static int os_memory_held_release(void *base)
 {assert(base&&base==memory_held);free(memory_held);memory_held=NULL;++memory_releases;return SS_MEMORY_OK;}

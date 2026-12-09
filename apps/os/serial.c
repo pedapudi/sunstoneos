@@ -374,9 +374,11 @@ static void open_port(struct port *p,unsigned n)
     enum stage stage=S_NONE;
     const uint64_t owner_id=OWNER_BASE+n+1,limit=lease_now()+50000,wall=now_us()+50000;
     const int normal=p->format.mode==SS_SERIAL_NORMAL;
-    /* The ring and the trace first: the application reads them, so they come from the ledger mapped for it. */
+    /* The ring and the trace first: the application reads them, so they come from the ledger mapped for it. They are mapped read-write:
+     * the controller interrupt writes them from core 0, where it can interrupt an application task whose address space is the current
+     * one, and an EL0 read-only mapping is read-only to EL1 as well (the application is trusted, docs/memory-protection.md). */
     void *memory=NULL;
-    if(os_memory_held_acquire(memory_bytes(&p->format),SS_MEMORY_READ,&memory)!=SS_MEMORY_OK)ABANDON(F_MEMORY,0);
+    if(os_memory_held_acquire(memory_bytes(&p->format),SS_MEMORY_READ|SS_MEMORY_WRITE,&memory)!=SS_MEMORY_OK)ABANDON(F_MEMORY,0);
     p->memory=memory;
     if(!parent_valid(p))ABANDON(F_PARENT,rd(p->data->parent_register));
     enum a733_clock_result c=A733_CLOCK_BUSY;
