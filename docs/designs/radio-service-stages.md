@@ -1148,6 +1148,24 @@ scan request. Releases came a median 5.1 ms apart between freezes of a median 30
 of the time. Uploads ran at 10.06 and 12.58 Mbit/s, the download at 6.69 Mbit/s, all within the earlier spread. So the
 NO_IR flag does not cause the freezes.
 
+The firmware's one trace line names a mechanism. In 802.11ax, a station that has switched to the access point's MU
+EDCA parameters uses them until its MU EDCA timer, counted in units of 8 TU (8.192 ms), runs out. The firmware image
+names the steps (txl_he_mu_edca_start, txl_he_edca_queue_halted). The vendor's host driver sends no MU EDCA message
+(MM_SET_MU_EDCA_REQ is defined in lmac_msg.h and never sent), so the firmware applies the access point's parameters
+itself. The freezes of runs d06ba8c5 to 66daf614 (215 of 12 ms or longer) do not cluster at multiples of 8.192 ms. The
+station sent no trigger-based frames, and no statistic counts received trigger frames.
+
+Run 1796840730000803579-704352fb (commit 0489a9613 on work/wifi-instrument-1209) sent ME_CONFIG he_supp 0, so the
+station joined with VHT at 80 MHz (VHT MCS 9, no failed transmissions). The record kept the access point's MU EDCA
+Parameter Set element from its scan result: best effort AIFSN 3, ECWmin 4, ECWmax 10, timer 6 x 8 TU (49.2 ms);
+background AIFSN 7, timer 8.2 ms; video AIFSN 2, timer 8.2 ms; voice AIFSN 2, timer 41.0 ms. The firmware printed nothing during the traced
+upload and download, and one 32-byte line, not kept, in the reference upload. The upload with the current flow control ran at 59.15 Mbit/s, against 9.8 to 13.3
+in the HE runs. The download ran at 40.17 Mbit/s, with the peer's round trip at a median of 17 ms and 3
+retransmissions. The stream delivered all 150 frames, p50 20 ms. The reference upload, one frame per transfer, ran at
+16.12 Mbit/s. So the HE association's MU EDCA handling causes the freezes. The vendor's HE capabilities are the ones
+this driver sends: aic8800-wifi compares the ME_CONFIG bytes with the vendor's compiled structure. The vendor's driver
+would therefore meet the same freezes with this access point.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
