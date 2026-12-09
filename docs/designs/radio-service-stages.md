@@ -1183,6 +1183,13 @@ Three runs then tested two fixes that keep HE, all from work/wifi-instrument-120
   9.49 Mbit/s. The board's ping round trip during the upload with the current flow control was p50 51 ms, p99 137 ms,
   max 157 ms, against 26, 132 and 132 ms in the VHT run.
 
+Run 1796841722083009554-71e861da (commit b92140f03 on work/wifi-throughput-1209, no instrumentation) ran the shipped
+image, which associates with VHT by default (docs/radio-wifi.md). The station joined with VHT MCS 9 at 80 MHz with no
+failed transmissions, and the run returned without a fault. The upload with the current flow control ran at 74.43
+Mbit/s and the reference upload at 16.67 Mbit/s. The download ran at 56.18 Mbit/s. The stream delivered all 150 frames,
+p50 14.6 ms, p99 28.7 ms, max 31.0 ms. The board's ping round trip had a median of 15.3 ms during the upload and 15.9 ms
+during the download, with a p99 of 128.7 and 28.8 ms.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
