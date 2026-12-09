@@ -2,7 +2,9 @@
 #define SUNSTONE_AIC8800_WIFI_H
 #include "aic8800_sdio_codec.h"
 #define AIC8800_WIFI_CHANNELS 42u
-#define AIC8800_WIFI_FRAME_BYTES 1000u
+/* The largest scan-result frame: the firmware's 1,024-byte message parameters (IPC_E2A_MSG_SIZE_BASE, 256 words, in
+ * the reference's ipc_shared.h) less the result's 12-byte header. */
+#define AIC8800_WIFI_FRAME_BYTES 1012u
 struct aic8800_wifi_channel { uint16_t frequency; uint8_t band, flags; int8_t max_power_dbm; };
 struct aic8800_wifi_config {
     /* Nonzero records identify the caller-approved module RF profile and channel
@@ -33,7 +35,9 @@ struct aic8800_wifi_scan_result {
     /* Owned by worker; valid only while held. Copy before consume. */
     const uint8_t *frame;
 };
-struct aic8800_wifi_scan_summary { uint32_t received; uint8_t vif, status, reported_results, accepted; };
+/* skipped: scan results whose frame was shorter than a beacon, longer than the frame buffer or the message, of another
+ * frame type, or had a malformed element; their records stay with the transport like another interface's results. */
+struct aic8800_wifi_scan_summary { uint32_t received, skipped; uint8_t vif, status, reported_results, accepted; };
 enum aic8800_wifi_security { AIC8800_WIFI_OPEN = 1, AIC8800_WIFI_WPA2_PSK_CCMP };
 enum aic8800_wifi_link { AIC8800_WIFI_LINK_DOWN, AIC8800_WIFI_CONNECTING,
     AIC8800_WIFI_ASSOCIATED_OPEN, AIC8800_WIFI_SECURITY_PENDING, AIC8800_WIFI_DISCONNECTING, AIC8800_WIFI_LINK_UNRESOLVED, AIC8800_WIFI_SECURED };

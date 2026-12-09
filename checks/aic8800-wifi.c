@@ -26,7 +26,8 @@ static unsigned result_record(uint8_t *p,int foreign)
     params[7]=255;params[8]=foreign?2:1;params[9]=(uint8_t)-48;
     params[12]=0x80;
     for(unsigned i=0;i<6;++i)params[28+i]=(uint8_t)(0x22+i);
-    params[48]=0;params[49]=corrupt_result?31:4;memcpy(params+50,"test",4);
+    params[48]=0;params[49]=corrupt_result==1?31:4;memcpy(params+50,"test",4);
+    if(corrupt_result==2){params[0]=0xf5;params[1]=3;} /* 1,013 bytes: past the buffer and the message */
     return message(p,0x1004,params,sizeof(params));
 }
 static int wifi_write(void *ctx,uint32_t off,uint32_t value)
@@ -87,12 +88,13 @@ static void run_scan(void)
                 assert(!aic8800_transport_scan(&transport,m.now+1000));++seen;
             }else{
                 struct aic8800_sdio_response raw;assert(aic8800_transport_peek(&transport,&raw));
-                assert(raw.message_id==0x1004&&raw.parameters[8]==2); /* Foreign VIF retained. */
+                /* A foreign VIF's result, or one whose frame was skipped, stays raw. */
+                assert(raw.message_id==0x1004&&(raw.parameters[8]==2||corrupt_result));
             }
             assert(aic8800_transport_consume(&transport));
         }
     }
-    if(!corrupt_result)assert(seen==1);
+    assert(seen==!corrupt_result);
 }
 /* Confirmation lengths, as the reference's command manager reads them (rwnx_cmds.c copies param_len as sent and the
  * handlers read only their fields): each message is accepted at the bytes this driver reads and refused one byte
@@ -225,8 +227,12 @@ int main(int argc,char **argv)
     assert(aic8800_transport_take_scan(&transport,&summary));
     assert(summary.received==1&&summary.reported_results==1&&!summary.status&&wifi.state==AIC8800_WIFI_READY);
 
-    restore_ready();corrupt_result=1;assert(aic8800_transport_scan(&transport,m.now+2000));run_scan();
-    assert(wifi.error==AIC8800_WIFI_RESULT_ERROR&&!wifi.held&&wifi.summary.received==0);wifi_fault();
+    /* A frame from the air that cannot be parsed or held is skipped and counted; the scan completes. */
+    for(int corrupt=1;corrupt<=2;++corrupt) {
+        restore_ready();corrupt_result=corrupt;assert(aic8800_transport_scan(&transport,m.now+2000));run_scan();
+        assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&!wifi.error&&!wifi.held&&wifi.summary.received==0&&wifi.summary.skipped==1);
+        idle();assert(aic8800_transport_take_scan(&transport,&summary)&&summary.skipped==1&&summary.reported_results==1);
+    }
     restore_ready();final_status=7;assert(aic8800_transport_scan(&transport,m.now+2000));run_scan();
     assert(wifi.summary.status==7&&wifi.error==AIC8800_WIFI_STATUS_ERROR);wifi_fault();
     restore_ready();drop_scan=1;assert(aic8800_transport_scan(&transport,m.now+2000));

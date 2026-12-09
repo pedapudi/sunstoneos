@@ -172,17 +172,20 @@ static int scan_result(struct aic8800_wifi *w,const struct aic8800_sdio_response
     uint16_t length=le16(p),freq=le16(p+4);int found=0;
     for(unsigned i=0;i<w->config.channel_count;++i)
         if(w->config.channels[i].frequency==freq&&w->config.channels[i].band==p[6])found=1;
-    if(!found||length<36||length>AIC8800_WIFI_FRAME_BYTES||length>n-12)return -1;
+    if(!found)return -1;
+    /* The frame is whatever a nearby station transmitted, so a frame this worker cannot hold or parse is skipped and
+     * counted, as the reference passes it to cfg80211, which drops it; it never stops the worker. */
+    if(length<36||length>AIC8800_WIFI_FRAME_BYTES||length>n-12)goto skip;
     const uint8_t *frame=p+12;uint16_t fc=le16(frame);
-    if((fc&0x00fc)!=0x0080&&(fc&0x00fc)!=0x0050)return -1;
+    if((fc&0x00fc)!=0x0080&&(fc&0x00fc)!=0x0050)goto skip;
     struct aic8800_wifi_scan_result result={.frequency=freq,.frame_control=le16(p+2),.frame_bytes=length,
         .rssi_dbm=(int8_t)p[9],.band=p[6],.vif=p[8],.frame=w->frame};
     for(unsigned i=0;i<6;++i)result.bssid[i]=frame[16+i];
     size_t at=36;
     while(at<length) {
-        if(length-at<2||frame[at+1]>length-at-2)return -1;
+        if(length-at<2||frame[at+1]>length-at-2)goto skip;
         if(frame[at]==0) {
-            if(result.has_ssid||frame[at+1]>32)return -1;
+            if(result.has_ssid||frame[at+1]>32)goto skip;
             result.has_ssid=1;result.ssid_bytes=frame[at+1];
             for(unsigned i=0;i<result.ssid_bytes;++i)result.ssid[i]=frame[at+2+i];
         }
@@ -191,6 +194,7 @@ static int scan_result(struct aic8800_wifi *w,const struct aic8800_sdio_response
     if(w->held||w->summary.received==UINT32_MAX)return -1;
     for(unsigned i=0;i<length;++i)w->frame[i]=frame[i];
     w->result=result;w->held=1;w->held_record=r->record;++w->summary.received;return 1;
+skip:if(w->summary.skipped<UINT32_MAX)++w->summary.skipped;return 0;
 }
 static void completed(struct aic8800_wifi *w)
 {

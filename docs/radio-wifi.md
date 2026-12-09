@@ -186,14 +186,21 @@ membership, interface identity, and every information-element boundary before
 publishing BSSID, SSID, and RSSI. Results for a different interface remain raw
 records for their consumer.
 
-One result of at most 1,000 frame bytes fits owned worker storage. The complete
+One result of at most 1,012 frame bytes fits owned worker storage: the
+firmware's message parameters are 1,024 bytes (`IPC_E2A_MSG_SIZE_BASE`, 256
+words, in the source's `ipc_shared.h`), and the result's header takes 12. The complete
 frame remains available alongside parsed metadata. A held result blocks aggregate
 reuse and new transfers; neither another result nor completion can overwrite it.
 `aic8800_transport_peek_scan` returns a borrowed view valid until generic
 `aic8800_transport_consume`. Consumers must copy asynchronous work before
 consuming it. Output views cannot overlap any retained radio object or artifact.
-Larger or malformed frames retain the original receive aggregate in a terminal
-fault rather than being truncated or silently discarded.
+The frame is whatever a nearby station transmitted. A frame shorter than a
+beacon's fixed fields, longer than the storage or than its message, of a type
+other than beacon or probe response, or with an element that overruns the frame
+or a second SSID is skipped: the summary counts it in `skipped`, and its record
+stays raw for the generic consumer, as another interface's result does. The
+source passes such frames to cfg80211, which drops them. A result on a channel
+outside the configured list is a firmware error and still stops the worker.
 
 After completion and aggregate drain, `aic8800_transport_take_scan` copies the
 summary and acknowledges it. This permits another scan. The summary distinguishes
@@ -233,7 +240,7 @@ explicit model assumption; it does not execute firmware or replay its upload.
 
 The lifecycle passed calibration/MAC/version retention, late-binding serialization,
 foreign-interface result preservation, BSSID/SSID/RSSI decoding, backpressure,
-summary acknowledgment, malformed information elements, failed final status,
+summary acknowledgment, skipped malformed and oversized frames, failed final status,
 missing confirmation, and partial transmission. A focused follow-up passes final
 and intermediate confirmation deadlines that expire across a state transition.
 The already-passing lifecycle and source transcript were reused.
