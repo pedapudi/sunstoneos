@@ -128,8 +128,6 @@ static unsigned amsdu(uint8_t *record,unsigned damage)
     for(unsigned i=0;i<6;++i)q[22+i]=(uint8_t)(0x40+i);
     if(damage==1)q[13]=15;      /* Declared length runs past the MPDU. */
     if(damage==2){q[20]=0x88;q[21]=0x8e;} /* EAPOL inside an aggregate. */
-    if(damage==3)m[24]=0;      /* Hardware A-MSDU bit without the QoS bit. */
-    if(damage==3)record[48]|=1;
     unsigned n=26+28+28;record[0]=(uint8_t)n;record[1]=0;return n+60;
 }
 static void amsdu_cases(void)
@@ -144,7 +142,7 @@ static void amsdu_cases(void)
     assert(aic8800_transport_peek_data(&transport,&view)&&view.bytes==20&&view.ethernet[0]==0xff);
     assert(view.ethernet[6]==9&&view.ethernet[14]==0x40&&view.ethernet[19]==0x45);
     assert(aic8800_transport_consume(&transport)&&!data.held);idle();
-    for(unsigned damage=1;damage<=3;++damage){rx(record,amsdu(record,damage));raw();}
+    for(unsigned damage=1;damage<=2;++damage){rx(record,amsdu(record,damage));raw();}
 }
 /* The PHY rate kept from a unicast record's receive vector, in Mbit/s rounded down: IEEE 802.11-2020 rate tables. */
 static void rate_cases(void)
@@ -218,11 +216,17 @@ int main(int argc,char **argv)
     unsigned commands=m.command_count;step();assert(m.command_count==commands);
     assert(!aic8800_transport_peek_data(&transport,(void *)data.ethernet));
     assert(aic8800_transport_consume(&transport));idle();assert(!data.held);
-    /* Unsupported encrypted, monitor, hardware-AMSDU-without-QoS, foreign,
-     * truncated and LLC records stay raw. */
-    const unsigned offsets[]={36,48,48,49,60,84,95};
-    const uint8_t masks[]={12,0x80,1,3,4,1,0xff};
-    for(unsigned i=0;i<7;++i){uint8_t record[128];memcpy(record,rx_packet,128);record[offsets[i]]^=masks[i];rx(record,128);raw();}
+    /* Monitor, other-interface and non-data records, a CCMP status whose security header does not fit the frame, and
+     * malformed EAPOL stay raw. */
+    const unsigned offsets[]={36,48,49,60,95};
+    const uint8_t masks[]={12,0x80,3,4,0xff};
+    for(unsigned i=0;i<5;++i){uint8_t record[128];memcpy(record,rx_packet,128);record[offsets[i]]^=masks[i];rx(record,128);raw();}
+    assert(data.rx_drop[0]==1&&data.rx_drop[2]==1&&data.rx_drop[3]==1&&data.rx_drop[4]==1&&data.rx_drop[6]==1);
+    /* As in the reference host (rwnx_rx.c), the hardware A-MSDU flag yields to the QoS control's and the LLC header is
+     * not checked: these records are delivered. */
+    const unsigned taken[]={48,84};const uint8_t flips[]={1,1};
+    for(unsigned i=0;i<2;++i){uint8_t record[128];memcpy(record,rx_packet,128);record[taken[i]]^=flips[i];rx(record,128);
+        until_held();assert(aic8800_transport_peek_data(&transport,&view));assert(aic8800_transport_consume(&transport));idle();}
     /* QoS without reorder/AMSDU has a bounded two-byte header extension. */
     uint8_t qos[128];memcpy(qos,rx_packet,128);memmove(qos+86,qos+84,12);qos[84]=qos[85]=0;qos[60]|=0x80;qos[0]+=2;
     rx(qos,128);until_held();assert(aic8800_transport_peek_data(&transport,&view)&&view.bytes==18);

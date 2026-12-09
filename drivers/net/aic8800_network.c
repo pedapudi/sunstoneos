@@ -40,7 +40,9 @@ int aic8800_network_storage_valid(const void *p,size_t bytes,const struct aic880
 }
 static int authority_for(const struct aic8800_sdio_transport *t,uint64_t generation)
 {
-    if(!t||!t->wifi||!t->data||t->state!=AIC8800_TRANSPORT_RUNTIME||t->wifi->state!=AIC8800_WIFI_READY||
+    /* A liveness request in flight (aic8800_wifi_probe) leaves the link as it was (aic8800_data.c linked()). */
+    if(!t||!t->wifi||!t->data||t->state!=AIC8800_TRANSPORT_RUNTIME||
+        (t->wifi->state!=AIC8800_WIFI_READY&&!(t->wifi->probing&&t->wifi->state!=AIC8800_WIFI_FAULT))||
         t->wifi->association_generation!=generation)return 0;
     if(t->wifi->link==AIC8800_WIFI_ASSOCIATED_OPEN)
         return t->data->open_authority&&t->data->open_generation==generation;

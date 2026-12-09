@@ -38,6 +38,10 @@ struct aic8800_data {
      * leaves no other count. */
 #define AIC8800_DATA_RX_DROPS 8u
     uint32_t rx_drop[AIC8800_DATA_RX_DROPS];
+    /* Accepted records by a condition this host refused on until it matched the reference (aic8800_data.c, enum
+     * rx_seen); a record can meet several. */
+#define AIC8800_DATA_RX_SEEN 8u
+    uint32_t rx_seen[AIC8800_DATA_RX_SEEN];
     size_t request_bytes;
     const uint8_t *held_record;
     const uint8_t *amsdu; /* Held A-MSDU MPDU in the transport receive buffer. */

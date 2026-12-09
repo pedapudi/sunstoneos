@@ -32,7 +32,7 @@ enum aic8800_supplicant_state { AIC8800_SUPPLICANT_NEW, AIC8800_SUPPLICANT_HANDS
 enum aic8800_supplicant_action_kind { AIC8800_SUPPLICANT_EAPOL, AIC8800_SUPPLICANT_KEY };
 struct aic8800_supplicant_action {
     enum aic8800_supplicant_action_kind kind;
-    uint8_t bytes[AIC8800_DATA_ETHERNET_BYTES], key[16], rsc[6], pairwise, key_id;
+    uint8_t bytes[AIC8800_DATA_ETHERNET_BYTES], key[16], pairwise, key_id;
     uint16_t length;
 };
 struct aic8800_supplicant_timer { void (*handler)(void *,void *);void *context,*argument;uint64_t due; };

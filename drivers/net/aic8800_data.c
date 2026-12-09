@@ -145,15 +145,24 @@ static void deliver_subframe(struct aic8800_data *d)
     memcpy(d->ethernet,m+at,12);memcpy(d->ethernet+12,m+at+20,length-6);
     d->frame.bytes=(uint16_t)(length+6);d->amsdu_next=subframe(d,m,at,d->amsdu_end);
 }
-/* Why the receive path refused a data record for this station (aic8800_data rx_drop): its length; the receive
- * descriptor (not an upload, an 802.11 MPDU, four addresses, another interface or station, an error or a decryption
- * status); the 802.11 header (not FromDS data, fragmented, addresses); a null or CF subtype; the CCMP header; the key or
- * replay check; the port closed or an unencrypted frame on a secured link; and the payload (SNAP, A-MSDU subframes,
- * EAPOL). */
-enum rx_drop { RX_DROP_LENGTH, RX_DROP_DESCRIPTOR, RX_DROP_HEADER, RX_DROP_SUBTYPE, RX_DROP_CCMP, RX_DROP_REPLAY,
-    RX_DROP_PORT, RX_DROP_PAYLOAD };
+/* The receive path follows the reference host (rwnx_rx.c rwnx_rxdataind_aicwf): the firmware has already decrypted
+ * the frame, checked its packet number, filtered its addresses and enforced the controlled port, so the host checks
+ * only what it needs to turn the record into an Ethernet frame. Why it refused a data record for this station
+ * (aic8800_data rx_drop): its length; not marked for upload; an 802.11 MPDU (management), four-address or monitor
+ * record; another interface; an 802.11 header that is not FromDS data or is fragmented (the reference reassembles
+ * fragments; this host does not); a null or CF subtype; a malformed EAPOL frame or A-MSDU subframe. */
+enum rx_drop { RX_DROP_LENGTH, RX_DROP_UPLOAD, RX_DROP_MPDU, RX_DROP_INTERFACE, RX_DROP_HEADER, RX_DROP_SUBTYPE,
+    RX_DROP_PAYLOAD };
 _Static_assert(RX_DROP_PAYLOAD<AIC8800_DATA_RX_DROPS,"drop reasons");
 #define DROP(reason) do{ ++d->rx_drop[reason]; return AIC8800_CODEC_UNRELATED; }while(0)
+/* Records this host refused until it matched the reference, counted where it now accepts them (aic8800_data rx_seen):
+ * another station index; a receive error bit; a decryption status other than none or CCMP-128; a Protected bit that
+ * disagrees with the decryption status; a transmitter other than the access point or a unicast receiver other than
+ * this station; the port closed; unencrypted on a secured link; an EtherType below 1536. */
+enum rx_seen { RX_SEEN_STATION, RX_SEEN_ERROR, RX_SEEN_DECRYPTION, RX_SEEN_PROTECTED, RX_SEEN_ADDRESS,
+    RX_SEEN_PORT_CLOSED, RX_SEEN_UNENCRYPTED, RX_SEEN_ETHERTYPE };
+_Static_assert(RX_SEEN_ETHERTYPE<AIC8800_DATA_RX_SEEN,"seen conditions");
+#define SEEN(condition,reason) do{ if(condition)++d->rx_seen[reason]; }while(0)
 enum aic8800_codec_result aic8800_data_response(struct aic8800_data *d,const void *owner,
     const struct aic8800_sdio_response *r,uint64_t now)
 {
@@ -175,59 +184,47 @@ enum aic8800_codec_result aic8800_data_response(struct aic8800_data *d,const voi
     if((r->transport_type&0x10)||!p||r->record_bytes<60||d->held||!linked(d))return AIC8800_CODEC_UNRELATED;
     size_t n=le16(p);if(n!=r->record_bytes-60||n<24)DROP(RX_DROP_LENGTH);
     uint32_t flags=le32(p+48),status=le32(p+36);
-    unsigned encrypted=((status>>2)&7)==3;
-    /* upload required; management, four-address and monitor records stay
-     * opaque. Error/decryption bits are not fabricated as success. Records that
-     * need reordering are delivered in arrival order; the CCMP replay check then
-     * drops any older packet number. As in the reference SDIO receive path,
-     * A-MSDU follows the QoS control bit; a set hardware bit without it is refused. */
-    if(!(flags&0x40)||(flags&0x86)||p[49]!=d->wifi->vif||
-        (p[50]!=d->wifi->ap_index&&p[50]!=0xff)||(status&0x3e0)||
-        ((status&0x1c)&&!encrypted))DROP(RX_DROP_DESCRIPTOR);
+    /* hw_rxhdr: flags bit 6 upload (the reference forwards only these), bit 1 an 802.11 MPDU, bit 2 four addresses,
+     * bit 7 a monitor record, byte 49 the interface, byte 50 the station; status bits 2-4 the decryption status
+     * (RWNX_RX_HD_DECR_*), bits 5-9 the receive error bits. */
+    unsigned decryption=(status>>2)&7;
+    if(!(flags&0x40))DROP(RX_DROP_UPLOAD);
+    if(flags&0x86)DROP(RX_DROP_MPDU);
+    if(p[49]!=d->wifi->vif)DROP(RX_DROP_INTERFACE);
+    SEEN(p[50]!=d->wifi->ap_index&&p[50]!=0xff,RX_SEEN_STATION);SEEN(status&0x3e0,RX_SEEN_ERROR);
+    SEEN(decryption&&decryption!=3,RX_SEEN_DECRYPTION);
     const uint8_t *m=p+60;uint16_t fc=le16(m);
-    if((fc&0x000f)!=8||(fc&0x0300)!=0x0200||(fc&0x8400)||
-        (!!(fc&0x4000)!=encrypted)||
-        (le16(m+22)&15)||!equal(m+10,d->wifi->target.bssid,6)||
-        (!(m[4]&1)&&!equal(m+4,d->wifi->mac,6)))DROP(RX_DROP_HEADER);
+    if((fc&0x000f)!=8||(fc&0x0300)!=0x0200||(fc&0x0400)||(le16(m+22)&15))DROP(RX_DROP_HEADER);
+    SEEN(!!(fc&0x4000)!=(decryption==3),RX_SEEN_PROTECTED);
+    SEEN(!equal(m+10,d->wifi->target.bssid,6)||(!(m[4]&1)&&!equal(m+4,d->wifi->mac,6)),RX_SEEN_ADDRESS);
     /* Only data or QoS data; null/CF variants are not Ethernet MSDUs. */
     if((fc&0x00f0)!=0&&(fc&0x00f0)!=0x0080)DROP(RX_DROP_SUBTYPE);
-    size_t header=(fc&0x0080)?26:24;
+    /* As the reference: QoS adds two bytes and HT control (the Order bit) four; the security header is 4 bytes for
+     * WEP, 8 for TKIP and CCMP-128, and none otherwise; A-MSDU follows the QoS control's bit. */
+    size_t header=((fc&0x0080)?26:24)+((fc&0x8000)?4:0);
     unsigned amsdu=(fc&0x0080)&&(m[24]&0x80);
-    if(n<header+8||((flags&1)&&!amsdu))DROP(RX_DROP_LENGTH);
-    unsigned key_slot=0,tid=(fc&0x80)?m[24]&15:16;uint64_t pn=0;
-    if(encrypted) {
-        if(n<header+16)DROP(RX_DROP_LENGTH);
-        const uint8_t *ccmp=m+header;
-        if(ccmp[2]||(ccmp[3]&0x3f)!=0x20)DROP(RX_DROP_CCMP);
-        pn=(uint64_t)ccmp[0]|(uint64_t)ccmp[1]<<8;
-        for(unsigned i=0;i<4;++i)pn|=(uint64_t)ccmp[4+i]<<(16+8*i);
-        if(!aic8800_security_rx_key(d->security,!!(m[4]&1),ccmp[3]>>6,tid,pn,&key_slot))DROP(RX_DROP_REPLAY);
-        header+=8;
-    }
+    header+=decryption==1?4:decryption==2||decryption==3?8:0;
+    if(n<header+8)DROP(RX_DROP_LENGTH);
     if(!(m[4]&1))d->rx_rate=rx_rate(p); /* unicast: group frames go at a basic rate */
+    const int secured=d->wifi->target.security==AIC8800_WIFI_WPA2_PSK_CCMP;
     if(amsdu) {
-        /* Validate every subframe before committing the MPDU's packet number.
-         * EAPOL is never accepted inside an aggregate. */
-        if(!port_open(d)||(d->wifi->target.security==AIC8800_WIFI_WPA2_PSK_CCMP&&!encrypted))DROP(RX_DROP_PORT);
+        /* EAPOL is never accepted inside an aggregate. */
+        SEEN(!port_open(d),RX_SEEN_PORT_CLOSED);SEEN(secured&&decryption!=3,RX_SEEN_UNENCRYPTED);
         for(size_t at=header;at<n;)if(!(at=subframe(d,m,at,n)))DROP(RX_DROP_PAYLOAD);
         d->frame=(struct aic8800_data_frame){.generation=d->wifi->association_generation,.ethernet=d->ethernet,
-            .encrypted=(uint8_t)encrypted,.vif=d->wifi->vif,.ap_index=d->wifi->ap_index};
+            .encrypted=(uint8_t)!!decryption,.vif=d->wifi->vif,.ap_index=d->wifi->ap_index};
         d->amsdu=m;d->amsdu_next=header;d->amsdu_end=n;deliver_subframe(d);
-        if(encrypted)aic8800_security_rx_commit(d->security,key_slot,tid,pn);
         d->held_record=r->record;d->held=1;return AIC8800_CODEC_UNRELATED;
     }
-    const uint8_t snap[]={0xaa,0xaa,3,0,0,0};
-    if(!equal(m+header,snap,6))DROP(RX_DROP_PAYLOAD);
     size_t bytes=n-header-8+14;if(bytes>AIC8800_DATA_ETHERNET_BYTES)DROP(RX_DROP_LENGTH);
-    unsigned control=be16(m+header+6)==0x888e;
+    unsigned type=be16(m+header+6),control=type==0x888e;
     if(control) {if(!eapol(m+header+8,n-header-8))DROP(RX_DROP_PAYLOAD);}
-    else if(!port_open(d)||be16(m+header+6)<1536||
-        (d->wifi->target.security==AIC8800_WIFI_WPA2_PSK_CCMP&&!encrypted))DROP(RX_DROP_PORT);
+    else {SEEN(!port_open(d),RX_SEEN_PORT_CLOSED);SEEN(secured&&decryption!=3,RX_SEEN_UNENCRYPTED);
+        SEEN(type<1536,RX_SEEN_ETHERTYPE);}
     for(unsigned i=0;i<6;++i){d->ethernet[i]=m[4+i];d->ethernet[6+i]=m[16+i];}
     memcpy(d->ethernet+12,m+header+6,bytes-12);
     d->frame=(struct aic8800_data_frame){.generation=d->wifi->association_generation,.ethernet=d->ethernet,
-        .bytes=(uint16_t)bytes,.eapol=(uint8_t)control,.encrypted=(uint8_t)encrypted,.vif=d->wifi->vif,.ap_index=d->wifi->ap_index};
-    if(encrypted)aic8800_security_rx_commit(d->security,key_slot,tid,pn);
+        .bytes=(uint16_t)bytes,.eapol=(uint8_t)control,.encrypted=(uint8_t)!!decryption,.vif=d->wifi->vif,.ap_index=d->wifi->ap_index};
     d->held_record=r->record;d->held=1;return AIC8800_CODEC_UNRELATED;
 }
 void aic8800_data_consumed(struct aic8800_data *d,const void *owner,const uint8_t *record)

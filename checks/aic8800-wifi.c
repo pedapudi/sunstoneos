@@ -163,7 +163,7 @@ static void confirmation_lengths(void)
 
     /* MM_KEY_ADD_CFM: status and hw_key_idx. The board's firmware sends these two bytes alone (run 6, entry
      * 1794745255109339882-f869332f); the reference struct's two alignment bytes are not read. */
-    static struct aic8800_security s;static const uint8_t key[16]={1},rsc[6]={0};static uint8_t supplicant_stub;
+    static struct aic8800_security s;static const uint8_t key[16]={1};static uint8_t supplicant_stub;
     for(unsigned n=1;n<=70;++n) {
         if(n>2&&n!=4&&n!=70)continue;
         memset(&w,0,sizeof(w));assert(aic8800_wifi_init(&w,&length_config));assert(aic8800_wifi_claim(&w,&transport,1,100000,1));
@@ -171,7 +171,7 @@ static void confirmation_lengths(void)
         w.association_generation=1;w.vif=1;w.ap_index=0;
         memset(&s,0,sizeof(s));assert(aic8800_security_init(&s));
         assert(aic8800_security_claim(&s,&transport,&w,(struct aic8800_supplicant *)(void *)&supplicant_stub,1));
-        assert(aic8800_security_add(&s,&transport,1,0,key,rsc,2,100000)&&aic8800_security_sent(&s,&transport));
+        assert(aic8800_security_add(&s,&transport,1,0,key,2,100000)&&aic8800_security_sent(&s,&transport));
         memset(p,0,sizeof(p));p[1]=10;
         struct aic8800_sdio_response r={.has_message=1,.message_id=37,.parameter_bytes=n,.parameters=p};
         enum aic8800_codec_result result=aic8800_security_response(&s,&transport,&r,3);

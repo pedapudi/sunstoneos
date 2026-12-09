@@ -187,7 +187,9 @@ _Static_assert(sizeof(struct a733_radio_flow)==80,"flow section");
  * upload (reference flow control), the stall probe, and the second upload (current flow control).
  * rx_drop: received data records for the station that the receive path refused, by reason (aic8800_data.c enum
  * rx_drop). indication: the message IDs of the last eight unclaimed records carrying a message, oldest first, and
- * indications how many there were (aic8800_dispatch.h recent_ids). */
+ * indications how many there were (aic8800_dispatch.h recent_ids). rx_seen: accepted data records by each condition
+ * the receive path refused on before it matched the reference host (aic8800_data.c enum rx_seen). Records from
+ * before rx_seen hold 96 bytes, with rx_drop in the earlier reasons (tools/radio_result.py RX_DROPS_96). */
 struct a733_radio_station {
     uint32_t rate[4], failed[4];
     uint8_t answers, first, stall, second;
@@ -195,8 +197,9 @@ struct a733_radio_station {
     uint32_t rx_drop[8];
     uint16_t indication[8];
     uint32_t indications, reserved;
+    uint32_t rx_seen[8];
 };
-_Static_assert(sizeof(struct a733_radio_station)==96,"station section");
+_Static_assert(sizeof(struct a733_radio_station)==128,"station section");
 #define A733_RADIO_DATA_COMPLETE 1u
 #define A733_RADIO_DATA_MALFORMED 2u
 #define A733_RADIO_DATA_STATUS 4u

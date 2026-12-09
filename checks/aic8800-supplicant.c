@@ -30,6 +30,7 @@ static uint8_t delayed[512];
 static struct aic8800_dispatch dispatcher;
 static int window;
 static unsigned window_records,window_data,window_events;
+static unsigned probes;
 static uint64_t window_pn=20,window_latency,window_release;
 static uint8_t window_held[AIC8800_TRANSPORT_RX_BYTES],window_held_blocks;
 static unsigned rx_frame(uint8_t *p,const uint8_t *eapol,unsigned n,int encrypted,uint64_t pn,unsigned keyid,int group);
@@ -117,6 +118,8 @@ static int security_write(void *ctx,uint32_t off,uint32_t value)
                 }
             } else if(id==38) {
                 assert(p[16]>=11&&p[16]<=13);++deletes;uint8_t opaque[]={0xa5,0x5a};control_reply(39,opaque,2);
+            } else if(id==0x75) {
+                ++probes; /* MM_GET_STA_INFO_REQ: the case answers it itself, later. */
             } else {
                 assert(id==5124&&p[14]==2&&p[16]==3&&p[17]<=1);++ports;
                 uint8_t opaque[]={0x12,0x34};control_reply(5125,opaque,2);
@@ -213,50 +216,55 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<15;++i){uint8_t n[2];assert(fread(n,1,2,f)==2);sizes[i]=n[0]|(unsigned)n[1]<<8;assert(sizes[i]<=256&&fread(vectors[i],1,sizes[i],f)==sizes[i]);}
     assert(fgetc(f)==EOF&&!fclose(f));checkpoint();
     if(!strcmp(argv[2],"lifecycle")) {
-        authorized();security.keys[0].pn[16]=9;security.keys[2].pn[16]=7;
-        inject(7);settled();assert(key_adds==2&&security.keys[0].pn[16]==9&&security.keys[2].pn[16]==7);
+        authorized();
+        inject(7);settled();assert(key_adds==2);
         /* Equal replay is discarded by the actual RSN implementation. */
         assert(eapol_tx==2);
         /* Independent group rekey exercises GTK install before its response. */
-        eapol_tx=3;expected_eapol=10;inject(9);settled();assert(key_adds==3&&eapol_tx==4&&ports==2&&security.keys[3].pn[16]==5);
+        eapol_tx=3;expected_eapol=10;inject(9);settled();assert(key_adds==3&&eapol_tx==4&&ports==2);
         assert(trace[5]==36&&trace[6]==0x1000a&&trace[7]==5124);
         inject(9);settled();assert(key_adds==3&&eapol_tx==4);
         uint8_t record[128]={0},payload[]={1,2,3,4};unsigned n=rx_frame(record,payload,4,1,10,0,0);record[98]=8;record[99]=0;
         idle();memset(receive,0,sizeof(receive));memcpy(receive,record,n);m.card[1][4]=1;until_held();
         struct aic8800_data_frame view;assert(aic8800_transport_peek_data(&transport,&view)&&view.encrypted&&!view.eapol);
-        assert(security.keys[0].pn[16]==10);assert(aic8800_transport_consume(&transport));idle();
-        /* Replayed decrypted record stays raw for the generic consumer. */
-        memset(receive,0,sizeof(receive));memcpy(receive,record,n);m.card[1][4]=1;until_held();assert(!aic8800_transport_peek_data(&transport,&view));
         assert(aic8800_transport_consume(&transport));idle();
-        /* Block-acknowledged MPDUs arrive in any order: the pairwise key takes a lower number once while it is above
-         * the window's floor. 64 larger numbers push 11 and 12 out; 40, skipped, is still taken once. */
-        unsigned slot;
-        for(uint64_t pn=12;pn>=11;--pn){assert(aic8800_security_rx_key(&security,0,0,0,pn,&slot)&&!slot);aic8800_security_rx_commit(&security,slot,0,pn);}
-        assert(!aic8800_security_rx_key(&security,0,0,0,11,&slot)&&!aic8800_security_rx_key(&security,0,0,0,12,&slot));
-        for(uint64_t pn=13;pn<=77;++pn)if(pn!=40){assert(aic8800_security_rx_key(&security,0,0,0,pn,&slot));aic8800_security_rx_commit(&security,slot,0,pn);}
-        assert(security.keys[0].pn[0]==77&&security.window_floor[0]==12&&security.window_count[0]==AIC8800_SECURITY_WINDOW);
-        assert(!aic8800_security_rx_key(&security,0,0,0,12,&slot)&&!aic8800_security_rx_key(&security,0,0,0,13,&slot));
-        assert(aic8800_security_rx_key(&security,0,0,0,40,&slot));aic8800_security_rx_commit(&security,slot,0,40);
-        assert(!aic8800_security_rx_key(&security,0,0,0,40,&slot)&&security.window_floor[0]==13);
-        /* Group keys keep a strictly increasing number: a lower one never seen is still refused. */
-        assert(aic8800_security_rx_key(&security,1,1,16,9,&slot)&&slot==2);aic8800_security_rx_commit(&security,slot,16,9);
-        assert(!aic8800_security_rx_key(&security,1,1,16,8,&slot));
+        /* The firmware checks the packet number, as the reference host assumes (rwnx_rx.c): the host delivers a
+         * repeated or lower number it is handed. */
+        for(unsigned i=0;i<2;++i){memset(receive,0,sizeof(receive));memcpy(receive,record,n);m.card[1][4]=1;until_held();
+            assert(aic8800_transport_peek_data(&transport,&view)&&view.encrypted);assert(aic8800_transport_consume(&transport));idle();
+            n=rx_frame(record,payload,4,1,3,0,0);record[98]=8;record[99]=0;}
+        /* Run 22efd11d: MM_GET_STA_INFO_REQ, read once a second during the upload, left the Wi-Fi worker busy, and the
+         * security worker took that for a lost link: it revoked authorization for good, and every later data record
+         * (3,368 in that run) met a closed port. A unicast CCMP IPv4 frame from the access point, as the run's records
+         * were (HE MCS 11 unicast; the header fields were not recorded), now passes while the request is in flight and
+         * after its answer, and the port stays open. */
+        assert(aic8800_security_open(&security)&&aic8800_wifi_probe(&wifi,&transport,m.now,m.now+60000));
+        n=rx_frame(record,payload,4,1,30,0,0);record[98]=8;record[99]=0;
+        idle();memset(receive,0,sizeof(receive));memcpy(receive,record,n);m.card[1][4]=1;until_held();
+        assert(wifi.probing&&wifi.state!=AIC8800_WIFI_READY&&aic8800_security_open(&security)&&security.authorized);
+        assert(aic8800_transport_peek_data(&transport,&view)&&view.encrypted&&!view.eapol&&view.ethernet[12]==8);
+        assert(aic8800_transport_consume(&transport));idle();
+        for(unsigned i=0;i<400&&!probes;++i)step();
+        assert(probes==1&&wifi.probing&&aic8800_security_open(&security));
+        uint8_t info[12]={0};memset(receive,0,sizeof(receive));message(receive,0x76,info,12);m.card[1][4]=1;
+        for(unsigned i=0;i<400&&wifi.probing;++i)step();
+        assert(!wifi.probing&&wifi.state==AIC8800_WIFI_READY&&wifi.answers==1&&aic8800_security_open(&security));
+        idle();memset(receive,0,sizeof(receive));memcpy(receive,record,n);m.card[1][4]=1;until_held();
+        assert(aic8800_transport_peek_data(&transport,&view)&&view.encrypted);assert(aic8800_transport_consume(&transport));idle();
+        assert(!data.rx_seen[5]);
         assert(aic8800_transport_retire_security(&transport,m.now+10000));
         for(unsigned i=0;i<3000&&supplicant.state!=AIC8800_SUPPLICANT_RETIRED;++i)step();
         assert(supplicant.state==AIC8800_SUPPLICANT_RETIRED&&deletes==3&&ports==3&&!aic8800_security_open(&security));
         assert(allzero(security.keys,sizeof(security.keys))&&allzero(supplicant.config.pmk,32));
         assert(allzero(supplicant.small,sizeof(supplicant.small))&&allzero(supplicant.large,sizeof(supplicant.large)));
         idle();assert(aic8800_transport_finish_security(&transport));assert(!transport.security&&!transport.supplicant&&!data.security);
-        puts("RSN lifecycle: independent four-way/group messages, ordered key/port confirmation, replay PN, decrypted RX and key retirement passed");return 0;
+        puts("RSN lifecycle: independent four-way/group messages, ordered key/port confirmation, decrypted RX as the firmware delivers it, a liveness request that keeps the port open, and key retirement passed");return 0;
     }
     if(!strcmp(argv[2],"reinstall")) {
         authorized();expected_eapol=10;inject(9);settled();assert(key_adds==3);
-        security.keys[0].pn[16]=11;security.keys[2].pn[16]=12;security.keys[3].pn[16]=13;
         expected_eapol=12;inject(11);settled();assert(key_adds==3);
-        assert(security.keys[0].pn[16]==11&&security.keys[2].pn[16]==12&&security.keys[3].pn[16]==13);
         expected_eapol=14;inject(13);settled();assert(key_adds==3&&eapol_tx==5);
-        assert(security.keys[0].pn[16]==11&&security.keys[2].pn[16]==12&&security.keys[3].pn[16]==13);
-        puts("RSN reinstall refusal: authenticated higher-replay M3/group retransmissions resend responses without key or PN reset");return 0;
+        puts("RSN reinstall refusal: authenticated higher-replay M3/group retransmissions resend responses without reinstalling a key");return 0;
     }
     if(!strcmp(argv[2],"burst")) {
         inject(5);hold_response=1;

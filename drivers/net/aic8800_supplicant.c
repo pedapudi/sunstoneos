@@ -55,7 +55,7 @@ static int set_key(void *ctx,int link_id,enum wpa_alg alg,const u8 *addr,int key
         !(flag&KEY_FLAG_RX)||(pairwise&&!(flag&KEY_FLAG_TX))) {aic8800_supplicant_stop(s);return -1;}
     struct aic8800_supplicant_action *a=reserve(s);if(!a)return -1;
     a->kind=AIC8800_SUPPLICANT_KEY;a->pairwise=(uint8_t)pairwise;a->key_id=(uint8_t)key_id;
-    os_memcpy(a->key,key,16);os_memcpy(a->rsc,seq,6);return 0;
+    os_memcpy(a->key,key,16);return 0;
 }
 static int ether_send(void *ctx,const u8 *dest,u16 proto,const u8 *p,size_t n)
 {
@@ -189,7 +189,7 @@ void aic8800_supplicant_step(struct aic8800_supplicant *s,uint64_t now)
         if(!s->action_active){
             int ok=a->kind==AIC8800_SUPPLICANT_EAPOL?
                 aic8800_data_send(s->data,s->owner,a->bytes,a->length,now,deadline):
-                aic8800_security_add(s->security,s->owner,a->pairwise,a->key_id,a->key,a->rsc,now,deadline);
+                aic8800_security_add(s->security,s->owner,a->pairwise,a->key_id,a->key,now,deadline);
             if(!ok){aic8800_supplicant_stop(s);return;}s->action_active=1;return;
         }
         if(a->kind==AIC8800_SUPPLICANT_EAPOL&&s->data->state==AIC8800_DATA_DONE){

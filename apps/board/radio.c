@@ -705,6 +705,7 @@ static void flow_record(struct board_radio *r)
             s.rate[i]=w->answer[k].rate;s.failed[i]=w->answer[k].failed;s.rssi[i]=w->answer[k].rssi;
         }
         for(unsigned i=0;i<8u;++i)s.rx_drop[i]=r->session.data.rx_drop[i];
+        for(unsigned i=0;i<8u;++i)s.rx_seen[i]=r->session.data.rx_seen[i];
         const struct aic8800_dispatch *dp=&r->session.dispatcher;
         s.indications=dp->recent_count;
         for(unsigned i=0;i<8u;++i)s.indication[i]=dp->recent_ids[i];

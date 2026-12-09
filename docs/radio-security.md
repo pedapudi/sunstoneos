@@ -239,31 +239,33 @@ the same receive stream. The access point may retransmit dropped messages.
 
 Unknown commands and unsupported receive formats retain the existing raw-record
 ownership path. A generic dispatcher must consume or explicitly dispose those
-records; retaining one pauses further bus work. This includes rejected CCMP replay
-records and unsupported aggregation or reordering formats. They are not counted
+records; retaining one pauses further bus work. This includes unsupported
+aggregation formats. They are not counted
 as delivered Ethernet frames.
 
 ## Data access depends on installed keys and association generation
 
-The data worker admits the published firmware-decrypted CCMP receive format. It
-checks the source descriptor, protected-frame bit, CCMP header, key identifier,
-packet number, address direction and LLC framing before exposing Ethernet bytes.
-The packet-number baseline comes from the authenticated key handshake. Separate
-counters cover each traffic identifier and non-QoS traffic. A counter advances
-only after the complete Ethernet frame is retained. Equal or lower numbers remain
-raw records.
+The data worker admits the published firmware-decrypted receive format. The
+firmware decrypts each frame, checks its packet number and applies the controlled
+port, so the host, like the reference host (`rwnx_rx.c`), checks none of these
+(docs/radio-data.md). The network adapter passes ordinary frames to the stack
+only while the supplicant is authorized and the port confirmed open.
 
 The pinned receive source removes the eight-byte CCMP header before LLC conversion
 and does not subtract a separate integrity trailer on this path. SunstoneOS follows
-that layout. Firmware integrity checking and decrypted-length semantics must be
-confirmed on hardware; this adapter does not perform an independent CCMP decrypt
-or message-integrity check. Plaintext ordinary traffic remains refused on a WPA2
-association, while EAPOL can pass before authorization.
+that layout. This adapter does not perform an independent CCMP decrypt or
+message-integrity check.
+
+Authorization lasts while the association stands: the same generation, a link
+that is securing or secured, and a Wi-Fi worker that is idle or answering a
+liveness request (`MM_GET_STA_INFO_REQ`). In run 22efd11d, before the liveness
+request counted, the first statistics request revoked authorization for the rest
+of the association.
 
 The upstream implementation prevents reinstalling the same pairwise or group key
 when authenticated messages are retransmitted. The native key worker also avoids
-reinstalling identical material into its existing slot. These paths preserve
-receive packet numbers. A new association generation revokes all previous data
+reinstalling identical material into its existing slot. These paths keep the
+firmware's receive packet numbers. A new association generation revokes all previous data
 authority and faults an attached security owner. Successful software association
 alone never grants ordinary data access.
 
@@ -353,8 +355,8 @@ undefined-behavior sanitizers. Python HMAC-SHA1 and AES key wrapping independent
 construct synthetic access-point messages and expected station responses.
 
 Passing cases cover the four-way handshake, group renewal, equal-replay
-refusal, authenticated higher-replay retransmissions without key or packet-number
-reset, decrypted receive ownership, raw replay retention and confirmed key
+refusal, authenticated higher-replay retransmissions without key reinstallation,
+decrypted receive ownership, authorization kept through a liveness request, and confirmed key
 retirement. Focused failure cases cover invalid message authentication, oversized
 EAPOL length, entropy refusal, rejected keys, uncertain transmission, deadline
 expiry and generation revocation. A retransmission burst verifies that the oldest

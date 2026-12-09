@@ -1,16 +1,21 @@
-/* Bounded D80 key/controlled-port worker. The pinned firmware ABI uses no
- * receive replay-counter field; host packet numbers are therefore retained. */
+/* Bounded D80 key/controlled-port worker. The firmware decrypts received frames, checks their packet numbers and
+ * enforces the controlled port (ME_SET_CONTROL_PORT_REQ); as in the reference host (rwnx_rx.c), the host repeats
+ * none of those checks. */
 #define AIC8800_SITE_FILE 5u
 #include "aic8800_security.h"
-static uint64_t pn48(const uint8_t *p)
-{uint64_t v=0;for(unsigned i=0;i<6;++i)v|=(uint64_t)p[i]<<(8*i);return v;}
 static int equal(const uint8_t *a,const uint8_t *b,unsigned n)
 {unsigned diff=0;for(unsigned i=0;i<n;++i)diff|=a[i]^b[i];return !diff;}
 void aic8800_security_zero(void *p,size_t n)
 {volatile uint8_t *q=p;while(n--)*q++=0;}
+/* The association this worker serves still stands. A liveness request in flight (aic8800_wifi_probe) leaves the link
+ * as it was, as in aic8800_data.c linked(); revoking authorization for one would close the port for good. */
+static int link_kept(const struct aic8800_security *s)
+{const struct aic8800_wifi *w=s->wifi;
+ return w&&w->association_generation==s->generation&&(w->state==AIC8800_WIFI_READY||(w->probing&&w->state!=AIC8800_WIFI_FAULT))&&
+    (w->link==AIC8800_WIFI_SECURITY_PENDING||w->link==AIC8800_WIFI_SECURED);}
+/* ... and the Wi-Fi worker is idle, so a key or port command may start. */
 static int same_link(const struct aic8800_security *s)
-{return s->wifi&&s->wifi->association_generation==s->generation&&s->wifi->state==AIC8800_WIFI_READY&&
-    (s->wifi->link==AIC8800_WIFI_SECURITY_PENDING||s->wifi->link==AIC8800_WIFI_SECURED);}
+{return link_kept(s)&&s->wifi->state==AIC8800_WIFI_READY;}
 static int active(const struct aic8800_security *s)
 {return s->state==AIC8800_SECURITY_REQUEST||s->state==AIC8800_SECURITY_WAITING;}
 void aic8800_security_stop(struct aic8800_security *s,const void *owner)
@@ -28,7 +33,7 @@ void aic8800_security_observe(struct aic8800_security *s,const void *owner,uint6
     if(active(s)&&now>=s->deadline){stop_for(s,owner,AIC8800_SECURITY_STOP_DEADLINE);return;}
     if(s->completion_deadline&&now>=s->completion_deadline){stop_for(s,owner,AIC8800_SECURITY_STOP_COMPLETION);return;}
     s->last_now=now;s->completion_deadline=0;
-    if(!same_link(s)) {
+    if(!link_kept(s)) {
         s->authorized=0;
         if(s->wifi->association_generation!=s->generation)stop_for(s,owner,AIC8800_SECURITY_STOP_GENERATION);
         else if(!s->retiring&&active(s))stop_for(s,owner,AIC8800_SECURITY_STOP_LINK);
@@ -57,18 +62,17 @@ static int admit(struct aic8800_security *s,const void *owner,uint64_t now,uint6
         now>=s->last_now&&deadline>now&&s->wifi->association_generation==s->generation;
 }
 int aic8800_security_add(struct aic8800_security *s,const void *owner,unsigned pairwise,unsigned key_id,
-    const uint8_t key[16],const uint8_t rsc[6],uint64_t now,uint64_t deadline)
+    const uint8_t key[16],uint64_t now,uint64_t deadline)
 {
     if(!admit(s,owner,now,deadline)||s->retiring||!same_link(s)||pairwise>1||key_id>3||
-        (pairwise&&key_id)||!key||!rsc)return 0;
+        (pairwise&&key_id)||!key)return 0;
     unsigned slot=pairwise?0:1+key_id;
     if(s->keys[slot].valid&&equal(s->keys[slot].material,key,16)) {
-        /* Already installed: do not reinstall or reset replay state. */
+        /* Already installed: do not reinstall, which would reset the firmware's receive packet number. */
         s->state=AIC8800_SECURITY_DONE;return 1;
     }
     s->pending_key=(struct aic8800_security_key){.generation=s->generation,.pairwise=(uint8_t)pairwise,.key_id=(uint8_t)key_id};
     for(unsigned i=0;i<16;++i)s->pending_key.material[i]=key[i];
-    for(unsigned i=0;i<AIC8800_SECURITY_TIDS;++i)s->pending_key.pn[i]=pn48(rsc);
     s->slot=(uint8_t)slot;s->operation=AIC8800_SECURITY_ADD;s->last_now=now;s->deadline=deadline;
     encode(s,36,44);uint8_t *p=s->request+16;p[0]=(uint8_t)key_id;p[1]=pairwise?s->wifi->ap_index:0xff;
     p[4]=16;for(unsigned i=0;i<16;++i)p[8+i]=key[i];p[40]=2;p[41]=s->wifi->vif;p[43]=(uint8_t)pairwise;return 1;
@@ -106,7 +110,6 @@ enum aic8800_codec_result aic8800_security_response(struct aic8800_security *s,c
         if(r->parameters[0])goto fail;
         for(unsigned i=0;i<AIC8800_SECURITY_KEYS;++i)if(i!=s->slot&&s->keys[i].valid&&s->keys[i].hardware_index==r->parameters[1])goto fail;
         s->pending_key.hardware_index=r->parameters[1];s->pending_key.valid=1;s->keys[s->slot]=s->pending_key;
-        if(!s->slot)for(unsigned i=0;i<AIC8800_SECURITY_TIDS;++i){s->window_count[i]=0;s->window_floor[i]=s->keys[0].pn[i];}
         aic8800_security_zero(&s->pending_key,sizeof(s->pending_key));
     } else if(s->operation==AIC8800_SECURITY_DELETE) aic8800_security_zero(&s->keys[s->slot],sizeof(s->keys[0]));
     else {
@@ -118,27 +121,4 @@ enum aic8800_codec_result aic8800_security_response(struct aic8800_security *s,c
 fail:stop_for(s,owner,AIC8800_SECURITY_STOP_CONFIRMATION);return AIC8800_CODEC_MALFORMED;
 }
 int aic8800_security_open(const struct aic8800_security *s)
-{return s&&s->initialized&&s->state!=AIC8800_SECURITY_FAULT&&s->authorized&&s->port_confirmed&&same_link(s);}
-int aic8800_security_rx_key(struct aic8800_security *s,unsigned group,unsigned key_id,unsigned tid,uint64_t pn,unsigned *slot)
-{
-    if(!s||s->state==AIC8800_SECURITY_FAULT||!same_link(s)||group>1||key_id>3||tid>=AIC8800_SECURITY_TIDS||!pn||!slot||(!group&&key_id))return 0;
-    unsigned at=group?1+key_id:0;const struct aic8800_security_key *k=&s->keys[at];
-    if(!k->valid||k->generation!=s->generation)return 0;
-    if(pn<=k->pn[tid]) {
-        if(at||pn<=s->window_floor[tid])return 0;
-        for(unsigned i=0;i<s->window_count[tid];++i)if(s->window[tid][i]==pn)return 0;
-    }
-    *slot=at;return 1;
-}
-void aic8800_security_rx_commit(struct aic8800_security *s,unsigned slot,unsigned tid,uint64_t pn)
-{
-    if(!s||slot>=AIC8800_SECURITY_KEYS||tid>=AIC8800_SECURITY_TIDS)return;
-    if(pn>s->keys[slot].pn[tid])s->keys[slot].pn[tid]=pn;
-    if(slot)return;
-    /* Keep the window's largest numbers: a full window drops its smallest, which becomes the floor. */
-    uint64_t *w=s->window[tid];unsigned n=s->window_count[tid];
-    if(n<AIC8800_SECURITY_WINDOW){w[n]=pn;s->window_count[tid]=(uint8_t)(n+1);return;}
-    unsigned low=0;for(unsigned i=1;i<n;++i)if(w[i]<w[low])low=i;
-    if(pn<w[low]){s->window_floor[tid]=pn;return;}
-    s->window_floor[tid]=w[low];w[low]=pn;
-}
+{return s&&s->initialized&&s->state!=AIC8800_SECURITY_FAULT&&s->authorized&&s->port_confirmed&&link_kept(s);}

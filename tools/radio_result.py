@@ -20,7 +20,8 @@ ADDRESS_BYTES = 64       # struct aic8800_address_record, present when head flag
 DATA_BYTES = 36          # struct a733_radio_data, present when head flags bit 15 is set
 TIMING_BYTES = 60        # struct a733_radio_timing, present when head flags bit 16 is set
 FLOW_BYTES = 80          # struct a733_radio_flow, present when head flags bit 17 is set
-STATION_BYTES = 96       # struct a733_radio_station, present when head flags bit 18 is set; the last section
+STATION_BYTES = 128      # struct a733_radio_station, present when head flags bit 18 is set; the last section
+STATION_BYTES_96 = 96    # the station section before it carried rx_seen
 # The radio owner runs on core 0, a Cortex-A55 at the approved CPU-L point (docs/cpu-start.md, docs/status/cpu-topology.md).
 OWNER_CORE_MHZ = 1794
 # Four data lines at 25 MHz (the radio's widened profile): the card's own rate, before any wait for the host.
@@ -75,6 +76,10 @@ def decode(data):
         (TRACE_BYTES if flags_of(data) & 8192 else 0) + (ADDRESS_BYTES if flags_of(data) & 16384 else 0) + \
         (DATA_BYTES if flags_of(data) & 32768 else 0) + (TIMING_BYTES if flags_of(data) & 65536 else 0) + \
         (FLOW_BYTES if flags_of(data) & 131072 else 0) + (STATION_BYTES if flags_of(data) & 262144 else 0)
+    station_bytes = STATION_BYTES
+    if flags_of(data) & 262144 and total == HEAD_BYTES + ap_count * AP_BYTES + tail - STATION_BYTES + STATION_BYTES_96:
+        station_bytes = STATION_BYTES_96
+        tail += STATION_BYTES_96 - STATION_BYTES
     if total != HEAD_BYTES + ap_count * AP_BYTES + tail:
         raise ValueError('radio result length does not match its access point count')
     stage, failed, failure_stage, flags = struct.unpack_from('<4I', data, 24)
@@ -201,7 +206,7 @@ def decode(data):
     data_bytes = DATA_BYTES if flags & 32768 else 0
     timing_bytes = TIMING_BYTES if flags & 65536 else 0
     flow_bytes = FLOW_BYTES if flags & 131072 else 0
-    station_bytes = STATION_BYTES if flags & 262144 else 0
+    station_bytes = station_bytes if flags & 262144 else 0
     # The sections after the association tail are read back from the end of the record; the station answers are last.
     total -= station_bytes
     sections_end = total - flow_bytes - timing_bytes - data_bytes - address_bytes
@@ -241,7 +246,7 @@ def decode_rate_info(value):
 def decode_station(raw):
     """The station section (struct a733_radio_station): the firmware's MM_GET_STA_INFO answers in order, and which
     followed the first upload, the stall probe and the second upload."""
-    values = struct.unpack('<8I4B4b8I8H2I', raw)
+    values = struct.unpack('<8I4B4b8I8H2I' + ('8I' if len(raw) == STATION_BYTES else ''), raw)
     rates, failed, (answers, first, stall, second), rssi = values[:4], values[4:8], values[8:12], values[12:16]
     drops, ids, indications = values[16:24], values[24:32], values[32]
     seen = min(indications, 8)
@@ -252,12 +257,16 @@ def decode_station(raw):
     def pick(number): return next((k for k in kept if k['number'] == number), None)
     return {'answers': answers, 'after_first_upload': pick(first), 'stall_probe': pick(stall),
             'after_second_upload': pick(second), 'all': kept,
-            'rx_dropped_by': dict(zip(RX_DROPS, drops)), 'unclaimed_indications': indications,
-            'last_unclaimed_ids': ['%#06x' % i for i in recent]}
+            'rx_dropped_by': dict(zip(RX_DROPS if len(raw) == STATION_BYTES else RX_DROPS_96, drops)),
+            'rx_accepted_with': dict(zip(RX_SEEN, values[34:42])) if len(raw) == STATION_BYTES else None,
+            'unclaimed_indications': indications, 'last_unclaimed_ids': ['%#06x' % i for i in recent]}
 
 
-# aic8800_data.c enum rx_drop.
-RX_DROPS = ['length', 'descriptor', 'header', 'subtype', 'ccmp-header', 'key-or-replay', 'port', 'payload']
+# aic8800_data.c enum rx_drop and enum rx_seen; RX_DROPS_96 the reasons of 96-byte station sections.
+RX_DROPS = ['length', 'not-upload', 'mpdu-4addr-monitor', 'other-interface', 'header', 'subtype', 'payload', 'unused']
+RX_SEEN = ['other-station', 'error-bit', 'other-decryption', 'protected-mismatch', 'address', 'port-closed',
+           'unencrypted-on-secured', 'ethertype-below-1536']
+RX_DROPS_96 = ['length', 'descriptor', 'header', 'subtype', 'ccmp-header', 'key-or-replay', 'port', 'payload']
 
 
 FLOW_HOLDS = ['none', 'reserve', 'frame-cap']
