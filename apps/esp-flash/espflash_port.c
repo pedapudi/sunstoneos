@@ -209,6 +209,8 @@ size_t espflash_port_read_until(struct espflash_port *port, uint8_t *data, size_
     return n;
 }
 
+void espflash_port_close(struct espflash_port *port) { release_rx(port); }
+
 void espflash_port_discard(struct espflash_port *port)
 {
     release_rx(port);

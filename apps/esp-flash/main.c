@@ -31,6 +31,10 @@ struct link {
     uint32_t resets;              /* "! reset" lines carried out: the chip reset into its firmware again */
     uint32_t control_failures;    /* DTR/RTS requests that failed during the console phase */
     uint32_t receive_failures;    /* receive calls that failed during the console phase */
+    /* The class's halt record for the attachment at the end (ss_usb_serial_identity): endpoint halts the host recovered,
+     * those already counted when the console phase began, and the last halt's xHCI completion code, endpoint address
+     * and endpoint context state, and the CLEAR_FEATURE(ENDPOINT_HALT) requests the device accepted. */
+    uint32_t halts, halts_before, halt_code, halt_endpoint, halt_state, clears;
 };
 
 struct result {
@@ -66,6 +70,7 @@ static int interrupting_read(void *context, uint32_t pos, void *buffer, uint32_t
 
 static void finish(uint32_t stage, int status)
 {
+    espflash_port_close(&port);   /* a held receive lease would keep the USB service from idle at return */
     result.stage = stage;
     result.status = (uint32_t)status;
     ss_finish(&result, offsetof(struct result, console) + result.console_bytes);
@@ -113,7 +118,9 @@ static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, ui
 {
     struct { const uint8_t *text; uint32_t bytes; } expect[MAX_EXPECT];
     uint32_t expects = 0;
-    struct ss_usb_serial_identity start = port.device;
+    struct ss_usb_serial_identity start;
+    if(ss_usb_serial_identity(&start) != 1) start = port.device;
+    result.link.halts_before = start.attachment == port.device.attachment ? start.halts : 0;
     uint32_t drops = port.drops, cancels = port.cancels;
     uint32_t control_failures = port.control_failures, receive_failures = port.receive_failures;
     console_reset_us = reset_us;
@@ -155,6 +162,9 @@ static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, ui
         result.link.vid = end.vid; result.link.pid = end.pid;
         result.link.serial_same = !strncmp(end.serial, start.serial, sizeof(end.serial));
         result.link.attaches = (uint32_t)(end.attachment - start.attachment);
+        result.link.halts = end.halts; result.link.halt_code = end.halt_code;
+        result.link.halt_endpoint = end.halt_endpoint; result.link.halt_state = end.halt_state;
+        result.link.clears = end.clears;
     }
     result.link.drops = port.drops - drops;
     result.link.cancels = port.cancels - cancels;

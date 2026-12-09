@@ -181,7 +181,9 @@ The result record holds the stage reached, the status, the espflash report, the 
 and up to 4 KiB of console text. The link part tells a firmware that went quiet on the same connection from one that
 left the bus: the identity at the end (VID:PID, whether the serial number is unchanged), the attachments, drops and
 cancelled requests during the console phase, failed line-control and receive calls, the lines the device did not
-take, and when the first and last bytes arrived after the reset.
+take, the class's record of endpoint halts it recovered (count, last completion code, endpoint and state), and when
+the first and last bytes arrived after the reset. The application releases any receive lease it holds before it
+finishes.
 
 `host.py` decodes it: `python3 apps/esp-flash/host.py result.bin`. Its `failures()` lists a stage short of the end, a
 region that failed and each unmet expectation.

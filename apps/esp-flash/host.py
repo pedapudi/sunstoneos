@@ -2,7 +2,7 @@
 """Host side of esp-flash: decode the result record.
 
 The record (apps/esp-flash/main.c struct result) is a 40-byte header, the espflash report (apps/esp-flash/espflash.h
-struct espflash_report, 600 bytes), the USB link as the console phase left it (main.c struct link, 56 bytes) and the
+struct espflash_report, 600 bytes), the USB link as the console phase left it (main.c struct link, 80 bytes) and the
 console text captured after the reset into the new firmware. decode() returns
 the fields with names; failures() lists what makes the run a failure: a stage short of the end, a status other than OK, a
 region that did not pass its MD5 check, or a console expectation that was not met.
@@ -15,8 +15,8 @@ REPORT = struct.Struct('<IIIIIIIIHH6sH16s4xQQII')
 REGION = struct.Struct('<IIIIQQ')
 REGIONS = 16
 REPORT_BYTES = REPORT.size + REGIONS * REGION.size
-LINK = struct.Struct('<iHHIIIIIIIIIIII')
-assert HEADER.size == 40 and REPORT_BYTES == 600 and LINK.size == 56
+LINK = struct.Struct('<iHHIIIIIIIIIIIIIIIIII')
+assert HEADER.size == 40 and REPORT_BYTES == 600 and LINK.size == 80
 HEAD_BYTES = HEADER.size + REPORT_BYTES + LINK.size
 STAGES = {1: 'package', 2: 'connect', 3: 'write', 4: 'run', 5: 'console', 6: 'done'}
 STATUS = ('ok', 'no-device', 'wrong-device', 'no-sync', 'wrong-chip', 'unsupported-chip', 'secure-download',
@@ -45,11 +45,13 @@ def decode(payload):
         rows.append(dict(offset=offset, size=size, status=status_name(rstatus), attempts=attempts, write_us=write_us,
                          verify_us=verify_us))
     (identity, l_vid, l_pid, serial_same, attaches, l_drops, l_cancels, gone, sent, send_failed, first_ms, last_ms,
-     resets, control_failures, receive_failures) = LINK.unpack_from(payload, HEADER.size + REPORT_BYTES)
+     resets, control_failures, receive_failures, halts, halts_before, halt_code, halt_endpoint, halt_state,
+     clears) = LINK.unpack_from(payload, HEADER.size + REPORT_BYTES)
     link = dict(identity=identity, usb=f'{l_vid:04x}:{l_pid:04x}', serial_same=bool(serial_same), attaches=attaches,
                 drops=l_drops, cancels=l_cancels, gone=bool(gone), sent=sent, send_failed=send_failed,
                 first_byte_ms=first_ms, last_byte_ms=last_ms, resets=resets, control_failures=control_failures,
-                receive_failures=receive_failures)
+                receive_failures=receive_failures, halts=halts, halts_before=halts_before, halt_code=halt_code,
+                halt_endpoint=f'{halt_endpoint:#04x}', halt_state=halt_state, clears=clears)
     text = payload[HEAD_BYTES:HEAD_BYTES + console_bytes]
     if len(text) != console_bytes:
         raise ValueError(f'console text is {len(text)} bytes, the record says {console_bytes}')
@@ -93,6 +95,8 @@ def summary(decoded):
                      f"attaches {k['attaches']} drops {k['drops']} cancels {k['cancels']} gone {k['gone']} "
                      f"lines sent {k['sent']} not taken {k['send_failed']} resets {k['resets']} "
                      f"failed control {k['control_failures']} receive {k['receive_failures']} "
+                     f"halts {k['halts']} (before the console {k['halts_before']}, last: code {k['halt_code']} "
+                     f"endpoint {k['halt_endpoint']} state {k['halt_state']}) clears {k['clears']} "
                      f"bytes from {k['first_byte_ms']} "
                      f"to {k['last_byte_ms']} ms after the reset")
     if decoded['console']:

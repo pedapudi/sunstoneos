@@ -46,6 +46,8 @@ int espflash_port_attached(struct espflash_port *port, uint32_t wait_ms);
 int espflash_port_reattached(struct espflash_port *port, uint32_t wait_ms);
 /* Submit buffered bytes and wait until the class has taken them. */
 esp_loader_error_t espflash_port_flush(struct espflash_port *port);
+/* Release a receive lease still held, before the application finishes. */
+void espflash_port_close(struct espflash_port *port);
 /* Drop received bytes not yet read. */
 void espflash_port_discard(struct espflash_port *port);
 /* Read up to `bytes` that arrive before deadline_us; returns the count. Used for the firmware console after a reset. */
