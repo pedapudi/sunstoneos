@@ -415,13 +415,15 @@ int a733_typec_stop_poll(struct a733_typec *s,uint64_t deadline)
     (void)a733_typec_poll(s);
     return s->state==A733_TYPEC_OFF_RETAINED?1:s->state==A733_TYPEC_UNCERTAIN?-1:0;
 }
+/* The OS diagnostic build supplies where the provider task was and the owners' scheduler states (bits 27:18). */
+__attribute__((weak)) uint32_t a733_typec_diagnostic(void){return 0;}
 static void observation_revoke(struct a733_typec *s,unsigned reason,uint64_t age,uint64_t idle)
 {
     if(s->observation_revoke||atomic_load_explicit(&s->revoked,memory_order_acquire))return;
     (void)age;idle/=1000;
     const uint64_t wait=s->wait_until<s->now?0:(s->wait_until-s->now)/100;
-    s->observation_revoke=0xc0000000u|reason<<28|((unsigned)s->state&31u)<<23|(s->step&15u)<<19|!!s->transaction<<18|
-        !!s->wait_irq<<17|(uint32_t)(wait>511?511:wait)<<8|(uint32_t)(idle>255?255:idle);
+    s->observation_revoke=0xc0000000u|reason<<28|(a733_typec_diagnostic()&0x0ffc0000u)|!!s->transaction<<17|
+        (uint32_t)(wait>511?511:wait)<<8|(uint32_t)(idle>255?255:idle);
 }
 static int observation(struct a733_typec *s,struct a733_typec_token *out,uint64_t deadline)
 {
