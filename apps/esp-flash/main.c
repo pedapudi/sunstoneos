@@ -13,7 +13,8 @@
 
 #define MAGIC UINT64_C(0x31485346505345)   /* "ESPFSH1", checked by host.py */
 #define VERSION 2u
-#define CONSOLE_KEEP 4096u
+#define CONSOLE_KEEP 7168u   /* the result (720 bytes before the text) stays within manifest.json output_limit 8192 */
+#define EXPECT_WINDOW 256u   /* longest expectation; each is matched against the stream, kept text or not */
 #define MAX_EXPECT 16u
 #define PROGRESS_WINDOW_US 2000000u   /* manifest.json deadlines.progress_window_us */
 
@@ -76,8 +77,28 @@ static void finish(uint32_t stage, int status)
     ss_finish(&result, offsetof(struct result, console) + result.console_bytes);
 }
 
+/* Expectations are matched as bytes arrive, against the last EXPECT_WINDOW bytes, so text past CONSOLE_KEEP still
+ * counts: every occurrence of an expectation ends at some byte. */
+static struct { const uint8_t *text; uint32_t bytes; } expect[MAX_EXPECT];
+static uint32_t expects;
+static uint8_t window[EXPECT_WINDOW];
+static uint64_t streamed;
+
+static void match(uint8_t byte)
+{
+    window[streamed++ % EXPECT_WINDOW] = byte;
+    for(uint32_t i = 0; i < expects; i++) {
+        uint32_t n = expect[i].bytes;
+        if((result.met >> i & 1u) || !n || n > EXPECT_WINDOW || n > streamed) continue;
+        uint32_t j = 0;
+        while(j < n && window[(streamed - n + j) % EXPECT_WINDOW] == expect[i].text[j]) j++;
+        if(j == n) result.met |= 1u << i;
+    }
+}
+
 static void keep(const uint8_t *data, size_t n)
 {
+    for(size_t i = 0; i < n; i++) match(data[i]);
     size_t room = CONSOLE_KEEP - result.console_bytes;
     size_t take = n < room ? n : room;
     memcpy(result.console + result.console_bytes, data, take);
@@ -104,20 +125,21 @@ static void capture_until(uint64_t deadline_us)
     }
 }
 
-static int contains(const char *text, size_t bytes, const char *needle, size_t n)
-{
-    for(size_t i = 0; n && i + n <= bytes; i++) if(!memcmp(text + i, needle, n)) return 1;
-    return 0;
-}
-
 /* Run the console script: "> CMD" sends CMD and a newline, "~ MS" captures for MS milliseconds, "! reset" resets the
  * chip into its firmware again (a firmware that went quiet then shows whether the USB link still carries a boot log),
  * "? TEXT" is an expectation checked against everything captured. Capture continues until console_ms after the first
  * reset. */
 static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, uint32_t console_ms)
 {
-    struct { const uint8_t *text; uint32_t bytes; } expect[MAX_EXPECT];
-    uint32_t expects = 0;
+    expects = 0; streamed = 0;
+    for(uint32_t pos = 0; pos < bytes;) {   /* the expectations first: they are matched while the script runs */
+        uint32_t end = pos;
+        while(end < bytes && script[end] != '\n') end++;
+        if(end - pos >= 2 && script[pos] == '?' && script[pos + 1] == ' ' && expects < MAX_EXPECT) {
+            expect[expects].text = script + pos + 2; expect[expects].bytes = end - pos - 2; expects++;
+        }
+        pos = end + 1;
+    }
     struct ss_usb_serial_identity start;
     if(ss_usb_serial_identity(&start) != 1) start = port.device;
     result.link.halts_before = start.attachment == port.device.attachment ? start.halts : 0;
@@ -148,8 +170,6 @@ static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, ui
                 uint32_t ms = 0;
                 for(uint32_t i = 0; i < n && arg[i] >= '0' && arg[i] <= '9'; i++) ms = ms * 10u + (uint32_t)(arg[i] - '0');
                 capture_until(espflash_now_us() + (uint64_t)ms * 1000u);
-            } else if(script[pos] == '?' && expects < MAX_EXPECT) {
-                expect[expects].text = arg; expect[expects].bytes = n; expects++;
             }
         }
         pos = end + 1;
@@ -172,8 +192,6 @@ static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, ui
     result.link.control_failures = port.control_failures - control_failures;
     result.link.receive_failures = port.receive_failures - receive_failures;
     result.expected = expects;
-    for(uint32_t i = 0; i < expects; i++)
-        if(contains(result.console, result.console_bytes, (const char *)expect[i].text, expect[i].bytes)) result.met |= 1u << i;
 }
 
 void esp_flash_main(const struct ss_grant *grant)
