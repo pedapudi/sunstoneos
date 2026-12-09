@@ -152,6 +152,12 @@ void a733_radio_report_set_aside(struct a733_radio_report *r,uint64_t set_aside)
     r->scan.set_aside=set_aside>UINT32_MAX?UINT32_MAX:(uint32_t)set_aside;
     if(set_aside)r->has_scan=1;
 }
+void a733_radio_report_scan_skips(struct a733_radio_report *r,const struct aic8800_wifi_scan_skips *s)
+{
+    uint64_t any=0;
+    for(unsigned i=0;i<AIC8800_WIFI_SKIPS;++i)any+=s->by_reason[i];
+    if(any){r->skips=*s;r->has_skips=1;}
+}
 void a733_radio_report_association(struct a733_radio_report *r,const struct a733_radio_assoc *a)
 {r->assoc=*a;r->has_assoc=1;}
 void a733_radio_report_rsn(struct a733_radio_report *r,const struct a733_radio_rsn *s)
@@ -233,7 +239,7 @@ size_t a733_radio_report_bytes(const struct a733_radio_report *r)
     (r->has_assoc?sizeof(r->assoc):0)+(r->has_rsn?sizeof(r->rsn):0)+(r->has_fault?sizeof(r->fault):0)+(r->has_trace?sizeof(r->trace):0)+
     (r->has_address?sizeof(r->address):0)+(r->has_data?sizeof(r->data):0)+(r->has_timing?sizeof(r->timing):0)+
     (r->has_flow?sizeof(r->flow):0)+(r->has_station?sizeof(r->station):0)+(r->has_phases?sizeof(r->phases):0)+
-    (r->has_host_timeout?sizeof(r->host_timeout):0);}
+    (r->has_skips?sizeof(r->skips):0)+(r->has_host_timeout?sizeof(r->host_timeout):0);}
 size_t a733_radio_report_encode(const struct a733_radio_report *r,void *out,size_t capacity)
 {
     size_t bytes=a733_radio_report_bytes(r);
@@ -251,6 +257,7 @@ size_t a733_radio_report_encode(const struct a733_radio_report *r,void *out,size
     if(r->has_flow)head.flags|=131072u;
     if(r->has_station)head.flags|=262144u;
     if(r->has_phases)head.flags|=524288u;
+    if(r->has_skips)head.flags|=1048576u;
     if(r->has_host_timeout)head.flags|=2097152u;
     uint8_t *at=out;
     const uint8_t *sdio=(const uint8_t *)&r->sdio;
@@ -268,6 +275,7 @@ size_t a733_radio_report_encode(const struct a733_radio_report *r,void *out,size
     if(r->has_flow){memcpy(at,&r->flow,sizeof(r->flow));at+=sizeof(r->flow);}
     if(r->has_station){memcpy(at,&r->station,sizeof(r->station));at+=sizeof(r->station);}
     if(r->has_phases){memcpy(at,&r->phases,sizeof(r->phases));at+=sizeof(r->phases);}
+    if(r->has_skips){memcpy(at,&r->skips,sizeof(r->skips));at+=sizeof(r->skips);}
     if(r->has_host_timeout)memcpy(at,&r->host_timeout,sizeof(r->host_timeout));
     return bytes;
 }

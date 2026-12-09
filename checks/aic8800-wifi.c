@@ -251,7 +251,7 @@ int main(int argc,char **argv)
         restore_ready();corrupt_result=corrupt;assert(aic8800_transport_scan(&transport,m.now+2000));run_scan();
         assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&!wifi.error&&!wifi.held&&wifi.summary.received==0&&wifi.summary.skipped==count);
         idle();assert(aic8800_transport_take_scan(&transport,&summary)&&summary.skipped==count&&summary.reported_results==1);
-        const struct aic8800_wifi_scan_skips *k=&summary.skips;
+        const struct aic8800_wifi_scan_skips *k=&wifi.skips;
         for(unsigned i=0;i<AIC8800_WIFI_SKIPS;++i)assert(k->by_reason[i]==(i==skips[corrupt-1].reason?count:0u));
         assert(k->last_reason==skips[corrupt-1].reason&&k->last_frequency==skips[corrupt-1].frequency);
         assert(k->last_bytes==skips[corrupt-1].bytes&&k->last_band==skips[corrupt-1].band);

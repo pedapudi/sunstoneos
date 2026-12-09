@@ -53,6 +53,9 @@ version the runner's `tools/radio_result.py` does not read, naming both
   the Wi-Fi worker skips one it cannot use and counts it by reason: a message
   too short, a channel not configured, a malformed element, or another frame
   type (`enum aic8800_wifi_skip`). A skipped result never stops the worker.
+  When the worker skipped any, head flags bit 20 (record version 8) adds its
+  counts by reason and the last skipped result's reason, frequency, band and
+  length, 24 bytes before the host timeout section; nothing identifying.
 
 The listed count equals sightings minus merges minus dropped, and the decoder
 refuses a record where it does not. The head's `aps_reported` is the larger of

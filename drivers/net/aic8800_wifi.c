@@ -236,7 +236,7 @@ int aic8800_wifi_sent(struct aic8800_wifi *w,const void *owner)
  * The last skipped result's frequency, band and message length are kept for the record; nothing identifying is. */
 static int skip_result(struct aic8800_wifi *w,enum aic8800_wifi_skip reason,const uint8_t *p,size_t n)
 {
-    struct aic8800_wifi_scan_skips *s=&w->summary.skips;
+    struct aic8800_wifi_scan_skips *s=&w->skips;
     if(s->by_reason[reason]<UINT32_MAX)++s->by_reason[reason];
     if(w->summary.skipped<UINT32_MAX)++w->summary.skipped;
     s->last_reason=(uint8_t)reason;s->last_bytes=n>UINT16_MAX?UINT16_MAX:(uint16_t)n;

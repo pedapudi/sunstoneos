@@ -51,17 +51,18 @@ struct aic8800_wifi_scan_result {
  * OTHER: neither a beacon nor a probe response, or longer than the frame buffer. */
 enum aic8800_wifi_skip { AIC8800_WIFI_SKIP_SHORT, AIC8800_WIFI_SKIP_CHANNEL, AIC8800_WIFI_SKIP_ELEMENTS,
     AIC8800_WIFI_SKIP_OTHER, AIC8800_WIFI_SKIPS };
-/* by_reason: skipped results by enum aic8800_wifi_skip. The last skipped result's reason, frequency in MHz (0 when the
- * message ends before it), band (0xff when the message ends before it) and parameter bytes. Nothing identifying. */
+/* Skipped scan results since the worker's init, across scans. by_reason: by enum aic8800_wifi_skip. The last skipped
+ * result's frequency in MHz (0 when the message ends before it), parameter bytes, band (0xff when the message ends
+ * before it) and reason. Nothing identifying. The radio record carries it as is (a733_radio_result.h). */
 struct aic8800_wifi_scan_skips {
     uint32_t by_reason[AIC8800_WIFI_SKIPS];
     uint16_t last_frequency, last_bytes;
-    uint8_t last_band, last_reason;
+    uint8_t last_band, last_reason, reserved[2];
 };
-/* skipped: scan results skipped for any reason (skips holds them by reason); their records stay with the transport
- * like another interface's results. */
-struct aic8800_wifi_scan_summary { uint32_t received, skipped; uint8_t vif, status, reported_results, accepted;
-    struct aic8800_wifi_scan_skips skips; };
+_Static_assert(sizeof(struct aic8800_wifi_scan_skips)==24,"scan skips");
+/* skipped: this scan's results skipped for any reason (the worker's skips hold them by reason); their records stay
+ * with the transport like another interface's results. */
+struct aic8800_wifi_scan_summary { uint32_t received, skipped; uint8_t vif, status, reported_results, accepted; };
 enum aic8800_wifi_security { AIC8800_WIFI_OPEN = 1, AIC8800_WIFI_WPA2_PSK_CCMP };
 enum aic8800_wifi_link { AIC8800_WIFI_LINK_DOWN, AIC8800_WIFI_CONNECTING,
     AIC8800_WIFI_ASSOCIATED_OPEN, AIC8800_WIFI_SECURITY_PENDING, AIC8800_WIFI_DISCONNECTING, AIC8800_WIFI_LINK_UNRESOLVED, AIC8800_WIFI_SECURED };
@@ -104,6 +105,7 @@ struct aic8800_wifi {
     uint32_t calibration_addresses[4], version[6];
     struct aic8800_wifi_scan_result result;
     struct aic8800_wifi_scan_summary summary;
+    struct aic8800_wifi_scan_skips skips;
     const uint8_t *held_record;
     uint16_t last_cfm_id, last_cfm_bytes, expected_cfm;
     uint16_t max_stations;
