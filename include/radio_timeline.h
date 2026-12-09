@@ -14,9 +14,15 @@
  * RADIO_TIMELINE_AFTER events after it. When the span is too long, its first and last parts are kept and `cut` marks
  * the join. The longest RADIO_TIMELINE_GAPS silences are kept.
  *
+ * An echo request to the board is followed from the owner's handing it to the IP task, through the IP task's taking
+ * it and queueing the reply, to the owner's taking the reply and the end of the write that carries it. Inside the
+ * current-flow uploads (RADIO_TIMELINE_ECHO_PHASE) every echo event is also kept in a list, so each echo the peer
+ * timed (tools/lan_peer.py) can be split into its parts on the board, and the RADIO_TIMELINE_ECHO_WINDOWS echoes
+ * longest on the board are kept with the events from shortly before the request to after the reply's write.
+ *
  * Any task may log; the slot is claimed atomically. The IP task's and the client's events take no part in finding
- * silences, so the copying runs on the radio owner alone. A copy may catch an IP-task event half written; the
- * timeline is diagnostic and accepts that.
+ * silences or following echoes, so the copying runs on the radio owner alone. A copy may catch an IP-task event half
+ * written; the timeline is diagnostic and accepts that.
  *
  * Every function here is inline, so the transport, network and record code log without linking another unit. */
 enum radio_timeline_kind {
@@ -39,6 +45,14 @@ enum radio_timeline_kind {
     RADIO_TL_NET_TAKE,   /* the service takes a request from its queue: a operation, b bytes / 4 */
     RADIO_TL_NET_SEND,   /* the service's FreeRTOS_send for a request: a 0 bytes taken, 1 none (retried), 2 stream
                           * full (retried), 3 an error; b bytes taken / 4 */
+    RADIO_TL_IP_EVENT,   /* the IP task takes an event from its queue: a the event (eIPEvent_t; 255 none, the wait timed
+                          * out), b events still queued */
+    /* An echo's events carry the low byte of its ICMP sequence in a; the peer numbers its echoes 1, 2, ... */
+    RADIO_TL_ECHO_RX,    /* the owner hands an echo request to the IP task: b events queued ahead of it */
+    RADIO_TL_ECHO_TAKE,  /* the IP task takes it: b events still queued behind it */
+    RADIO_TL_ECHO_REPLY, /* the IP task queues the reply: b frames then in the urgent lane */
+    RADIO_TL_ECHO_WRITE, /* the owner takes the reply from the urgent lane: b frames then in the bulk lane */
+    RADIO_TL_ECHO_SENT,  /* the write carrying the reply ended: b data frames in that write */
     RADIO_TL_KINDS
 };
 struct radio_timeline_event { uint32_t us; uint8_t kind, a; uint16_t b; };
@@ -52,14 +66,33 @@ struct radio_timeline_event { uint32_t us; uint8_t kind, a; uint16_t b; };
 /* Ring slots not trusted when copying, for a writer that claimed one but has not finished writing it. */
 #define RADIO_TIMELINE_MARGIN 64u
 #define RADIO_TIMELINE_NO_CUT 0xffffu
+/* Echoes. The phase whose echoes are followed: the current-flow uploads (apps/board/radio.c, the phase of every upload
+ * after the reference one). An echo window spans the echo's time on the board, 100 to 200 ms in run
+ * 1796853912497247831-22d6c99a, at about 35,000 events a second: up to 7,000 events. The list holds 6 events per echo
+ * (RX, TAKE, REPLY, WRITE, SENT, and room for one repeat) at the peer's 100 echoes a second (tools/lan_peer.py
+ * PING_S) for 6.8 s of uploads, ten times the 0.6 s of two current-flow uploads at 67 Mbit/s. Echoes the owner follows
+ * at once: up to 20 are on the board within 200 ms at that rate. */
+#define RADIO_TIMELINE_ECHO_PHASE 2u
+#define RADIO_TIMELINE_ECHO_WINDOWS 3u
+#define RADIO_TIMELINE_ECHO_WINDOW_EVENTS 8192u
+#define RADIO_TIMELINE_ECHO_EVENTS 4096u
+#define RADIO_TIMELINE_ECHOES_OPEN 32u
+/* The direction of an echo window's head, and of the head that carries the echo list. */
+#define RADIO_TIMELINE_ECHO 2u
+#define RADIO_TIMELINE_ECHO_LIST 3u
 struct radio_timeline_gap_head {
     uint32_t start_us, end_us; /* the last activity before the silence, and what ended it */
     uint8_t direction, phase;  /* 0 receive, 1 transmit; the phase it fell in */
     uint16_t events, cut, reserved; /* events kept; the index of the first event after the join, or NO_CUT */
 };
 struct radio_timeline_gap { struct radio_timeline_gap_head head; struct radio_timeline_event event[RADIO_TIMELINE_GAP_EVENTS]; };
+struct radio_timeline_echo_window {
+    struct radio_timeline_gap_head head; struct radio_timeline_event event[RADIO_TIMELINE_ECHO_WINDOW_EVENTS]; };
+/* An echo request the owner has handed to the IP task: state 1 at the IP task, 2 its reply taken for the radio, 3 the
+ * reply in a write that has started; 0 a free entry. */
+struct radio_timeline_echo { uint32_t rx_us, rx_seq; uint8_t sequence, state, followed; };
 /* The record section's trailer (a733_radio_result.h, flag bit 23): it ends the section, after the gaps (each its head
- * and events) and the tail events. */
+ * and events: the silences, the echo windows and the echo list) and the tail events. */
 struct radio_timeline_trailer {
     uint32_t bytes, logged, silences, stream_origin_us, tail_events;
     uint16_t gaps, silence_ms;
@@ -73,70 +106,143 @@ struct radio_timeline {
     uint32_t head; /* events logged; atomic */
     uint32_t last_us[2], last_seq[2];
     uint32_t silences; /* silences found, kept or not */
-    uint32_t capture_from, capture_until; /* events still to copy after the silence in gap capture */
-    int8_t capture;
+    /* The window still taking the events after it: its head and events, NULL when none, and the ring's events still
+     * to copy into it. */
+    struct radio_timeline_gap_head *capture;
+    struct radio_timeline_event *capture_event;
+    uint32_t capture_capacity, capture_from, capture_until;
     uint8_t phase, started;
+    uint32_t echo_logged; /* echo events offered to the list; atomic */
+    struct radio_timeline_echo open[RADIO_TIMELINE_ECHOES_OPEN];
     struct radio_timeline_gap gap[RADIO_TIMELINE_GAPS];
+    struct radio_timeline_echo_window echo_window[RADIO_TIMELINE_ECHO_WINDOWS];
+    struct radio_timeline_event echo[RADIO_TIMELINE_ECHO_EVENTS];
     struct radio_timeline_event ring[RADIO_TIMELINE_EVENTS];
 };
 static inline void radio_timeline_start(struct radio_timeline *t,uint64_t (*now_us)(void))
 {
-    memset(t,0,sizeof(*t));t->now_us=now_us;t->origin_us=now_us();t->stream_origin_us=UINT32_MAX;t->capture=-1;
-    t->started=1;
+    memset(t,0,sizeof(*t));t->now_us=now_us;t->origin_us=now_us();t->stream_origin_us=UINT32_MAX;t->started=1;
 }
 static inline uint32_t radio_timeline_us(const struct radio_timeline *t){return (uint32_t)(t->now_us()-t->origin_us);}
 /* The oldest event the ring still holds whole. */
 static inline uint32_t radio_timeline_oldest(uint32_t head)
 { return head>RADIO_TIMELINE_EVENTS-RADIO_TIMELINE_MARGIN?head-(RADIO_TIMELINE_EVENTS-RADIO_TIMELINE_MARGIN):0u; }
-static inline uint16_t radio_timeline_copy(const struct radio_timeline *t,struct radio_timeline_gap *g,uint32_t from,
-    uint32_t to)
+static inline uint16_t radio_timeline_copy(const struct radio_timeline *t,struct radio_timeline_gap_head *h,
+    struct radio_timeline_event *event,uint32_t capacity,uint32_t from,uint32_t to)
 {
-    uint16_t n=g->head.events;
-    for(uint32_t s=from;s<to&&n<RADIO_TIMELINE_GAP_EVENTS;++s)g->event[n++]=t->ring[s%RADIO_TIMELINE_EVENTS];
-    g->head.events=n;return n;
+    uint16_t n=h->events;
+    for(uint32_t s=from;s<to&&n<capacity;++s)event[n++]=t->ring[s%RADIO_TIMELINE_EVENTS];
+    h->events=n;return n;
 }
-/* Copies what is due of the events after a kept silence: all of them once logged, or as many as the ring holds. */
+/* Copies what is due of the events after a kept window: all of them once logged, or as many as the ring holds. */
 static inline void radio_timeline_settle(struct radio_timeline *t,uint32_t head,int finish)
 {
-    if(t->capture<0||(!finish&&head<t->capture_until))return;
+    if(!t->capture||(!finish&&head<t->capture_until))return;
     const uint32_t to=head<t->capture_until?head:t->capture_until,oldest=radio_timeline_oldest(head);
-    radio_timeline_copy(t,&t->gap[t->capture],t->capture_from>oldest?t->capture_from:oldest,to);
-    t->capture=-1;
+    radio_timeline_copy(t,t->capture,t->capture_event,t->capture_capacity,t->capture_from>oldest?t->capture_from:oldest,to);
+    t->capture=NULL;
+}
+/* The slot for a window `length` long among `count` heads `stride` bytes apart: a free one, else the shortest kept if
+ * shorter; -1 when every kept window is at least as long. */
+static inline int radio_timeline_slot(const void *first,size_t stride,unsigned count,uint32_t length)
+{
+    int slot=-1;uint32_t shortest=length;
+    for(unsigned i=0;i<count;++i){
+        const struct radio_timeline_gap_head *h=(const void *)((const uint8_t *)first+i*stride);
+        if(!h->events)return (int)i;
+        if(h->end_us-h->start_us<shortest){slot=(int)i;shortest=h->end_us-h->start_us;}
+    }
+    return slot;
+}
+/* Keeps the events from RADIO_TIMELINE_BEFORE before start_seq to end_seq in a window of `capacity` events, and the
+ * RADIO_TIMELINE_AFTER after it as they come. A span too long keeps its first and last parts; cut marks the join. */
+static inline void radio_timeline_keep(struct radio_timeline *t,struct radio_timeline_gap_head *h,
+    struct radio_timeline_event *event,uint32_t capacity,uint32_t start_seq,uint32_t end_seq)
+{
+    const uint32_t oldest=radio_timeline_oldest(end_seq+1u);
+    uint32_t from=start_seq>RADIO_TIMELINE_BEFORE?start_seq-RADIO_TIMELINE_BEFORE:0u;
+    if(from<oldest)from=oldest;
+    const uint32_t room=capacity-RADIO_TIMELINE_AFTER;
+    if(end_seq+1u-from<=room)radio_timeline_copy(t,h,event,capacity,from,end_seq+1u);
+    else{
+        radio_timeline_copy(t,h,event,capacity,from,from+room/2u);h->cut=h->events;
+        radio_timeline_copy(t,h,event,capacity,end_seq+1u-(room-room/2u),end_seq+1u);
+    }
+    t->capture=h;t->capture_event=event;t->capture_capacity=capacity;
+    t->capture_from=end_seq+1u;t->capture_until=end_seq+1u+RADIO_TIMELINE_AFTER;
 }
 static inline void radio_timeline_silence(struct radio_timeline *t,unsigned direction,uint32_t end_us,uint32_t end_seq)
 {
-    const uint32_t start_us=t->last_us[direction],start_seq=t->last_seq[direction],length=end_us-start_us;
+    const uint32_t start_us=t->last_us[direction],start_seq=t->last_seq[direction];
     ++t->silences;
     radio_timeline_settle(t,end_seq,1);
-    int slot=-1;
-    for(unsigned i=0;i<RADIO_TIMELINE_GAPS;++i){
-        const struct radio_timeline_gap_head *h=&t->gap[i].head;
-        if(!h->events){slot=(int)i;break;}
-        if(h->end_us-h->start_us<length&&(slot<0||
-            h->end_us-h->start_us<t->gap[slot].head.end_us-t->gap[slot].head.start_us))slot=(int)i;
-    }
+    const int slot=radio_timeline_slot(&t->gap[0].head,sizeof(t->gap[0]),RADIO_TIMELINE_GAPS,end_us-start_us);
     if(slot<0)return;
     struct radio_timeline_gap *g=&t->gap[slot];
     g->head=(struct radio_timeline_gap_head){.start_us=start_us,.end_us=end_us,.direction=(uint8_t)direction,
         .phase=t->phase,.cut=RADIO_TIMELINE_NO_CUT};
-    const uint32_t oldest=radio_timeline_oldest(end_seq+1u);
-    uint32_t from=start_seq>RADIO_TIMELINE_BEFORE?start_seq-RADIO_TIMELINE_BEFORE:0u;
-    if(from<oldest)from=oldest;
-    const uint32_t room=RADIO_TIMELINE_GAP_EVENTS-RADIO_TIMELINE_AFTER;
-    if(end_seq+1u-from<=room)radio_timeline_copy(t,g,from,end_seq+1u);
-    else{
-        radio_timeline_copy(t,g,from,from+room/2u);g->head.cut=g->head.events;
-        radio_timeline_copy(t,g,end_seq+1u-(room-room/2u),end_seq+1u);
+    radio_timeline_keep(t,&g->head,g->event,RADIO_TIMELINE_GAP_EVENTS,start_seq,end_seq);
+}
+/* Claims the next ring slot and writes the event; returns its index. */
+static inline uint32_t radio_timeline_put(struct radio_timeline *t,unsigned kind,unsigned a,unsigned b,uint32_t us)
+{
+    const uint32_t seq=__atomic_fetch_add(&t->head,1u,__ATOMIC_RELAXED);
+    struct radio_timeline_event *e=&t->ring[seq%RADIO_TIMELINE_EVENTS];
+    e->us=us;e->kind=(uint8_t)kind;e->a=(uint8_t)(a<255u?a:255u);e->b=(uint16_t)(b<65535u?b:65535u);
+    return seq;
+}
+static inline void radio_timeline_list(struct radio_timeline *t,unsigned kind,unsigned a,unsigned b,uint32_t us)
+{
+    const uint32_t i=__atomic_fetch_add(&t->echo_logged,1u,__ATOMIC_RELAXED);
+    if(i<RADIO_TIMELINE_ECHO_EVENTS)
+        t->echo[i]=(struct radio_timeline_event){.us=us,.kind=(uint8_t)kind,.a=(uint8_t)a,.b=(uint16_t)(b<65535u?b:65535u)};
+}
+/* The owner's part of following echoes: a request handed on, its reply taken, and the writes that carry replies. */
+static inline void radio_timeline_echo(struct radio_timeline *t,unsigned kind,unsigned a,uint32_t us,uint32_t seq)
+{
+    struct radio_timeline_echo *o=t->open;
+    if(kind==RADIO_TL_ECHO_RX){
+        unsigned k=0;
+        for(unsigned i=0;i<RADIO_TIMELINE_ECHOES_OPEN;++i){
+            if(!o[i].state){k=i;break;}
+            if(o[i].rx_us-o[k].rx_us>(uint32_t)INT32_MAX)k=i; /* the oldest, overwritten when none is free */
+        }
+        o[k]=(struct radio_timeline_echo){.rx_us=us,.rx_seq=seq,.sequence=(uint8_t)a,.state=1,
+            .followed=t->phase==RADIO_TIMELINE_ECHO_PHASE};
+    }else if(kind==RADIO_TL_ECHO_WRITE){
+        int k=-1;
+        for(unsigned i=0;i<RADIO_TIMELINE_ECHOES_OPEN;++i)
+            if(o[i].state==1&&o[i].sequence==(uint8_t)a&&(k<0||o[k].rx_us-o[i].rx_us<(uint32_t)INT32_MAX))k=(int)i;
+        if(k>=0)o[k].state=2;
+    }else if(kind==RADIO_TL_TX_START&&a){
+        for(unsigned i=0;i<RADIO_TIMELINE_ECHOES_OPEN;++i)if(o[i].state==2)o[i].state=3;
+    }else if(kind==RADIO_TL_TX_END&&a){
+        for(unsigned i=0;i<RADIO_TIMELINE_ECHOES_OPEN;++i){
+            if(o[i].state!=3)continue;
+            o[i].state=0;
+            const uint32_t end_seq=radio_timeline_put(t,RADIO_TL_ECHO_SENT,o[i].sequence,a,us);
+            if(!o[i].followed)continue;
+            radio_timeline_list(t,RADIO_TL_ECHO_SENT,o[i].sequence,a,us);
+            radio_timeline_settle(t,end_seq,1);
+            const int slot=radio_timeline_slot(&t->echo_window[0].head,sizeof(t->echo_window[0]),RADIO_TIMELINE_ECHO_WINDOWS,
+                us-o[i].rx_us);
+            if(slot<0)continue;
+            struct radio_timeline_echo_window *w=&t->echo_window[slot];
+            w->head=(struct radio_timeline_gap_head){.start_us=o[i].rx_us,.end_us=us,.direction=RADIO_TIMELINE_ECHO,
+                .phase=t->phase,.cut=RADIO_TIMELINE_NO_CUT};
+            radio_timeline_keep(t,&w->head,w->event,RADIO_TIMELINE_ECHO_WINDOW_EVENTS,o[i].rx_seq,end_seq);
+        }
     }
-    t->capture=(int8_t)slot;t->capture_from=end_seq+1u;t->capture_until=end_seq+1u+RADIO_TIMELINE_AFTER;
 }
 static inline void radio_timeline_log(struct radio_timeline *t,unsigned kind,unsigned a,unsigned b)
 {
     if(!t||!t->started)return;
-    const uint32_t us=radio_timeline_us(t),seq=__atomic_fetch_add(&t->head,1u,__ATOMIC_RELAXED);
-    struct radio_timeline_event *e=&t->ring[seq%RADIO_TIMELINE_EVENTS];
-    e->us=us;e->kind=(uint8_t)kind;e->a=(uint8_t)(a<255u?a:255u);e->b=(uint16_t)(b<65535u?b:65535u);
-    if(kind==RADIO_TL_ENQUEUE||kind==RADIO_TL_NET_SUBMIT)return; /* the IP task's and the client's */
+    const uint32_t us=radio_timeline_us(t),seq=radio_timeline_put(t,kind,a,b,us);
+    const int echo=kind>=RADIO_TL_ECHO_RX&&kind<=RADIO_TL_ECHO_SENT;
+    if(echo&&t->phase==RADIO_TIMELINE_ECHO_PHASE)radio_timeline_list(t,kind,a,b,us);
+    /* the IP task's and the client's */
+    if(kind==RADIO_TL_ENQUEUE||kind==RADIO_TL_NET_SUBMIT||kind==RADIO_TL_IP_EVENT||kind==RADIO_TL_ECHO_TAKE||
+       kind==RADIO_TL_ECHO_REPLY)return;
     radio_timeline_settle(t,seq,0);
     if(kind==RADIO_TL_RX_READ||kind==RADIO_TL_TX_END){
         const unsigned d=kind==RADIO_TL_TX_END;
@@ -149,6 +255,7 @@ static inline void radio_timeline_log(struct radio_timeline *t,unsigned kind,uns
         }
         t->phase=(uint8_t)(a-1u<4u?a:0u);
     }
+    radio_timeline_echo(t,kind,a,us,seq);
 }
 /* Ends the timeline for the record: the silence still open in the current phase, and the copy after the last. */
 static inline void radio_timeline_finish(struct radio_timeline *t)
@@ -162,12 +269,27 @@ static inline uint32_t radio_timeline_tail(const struct radio_timeline *t)
     const uint32_t head=__atomic_load_n(&t->head,__ATOMIC_RELAXED),oldest=radio_timeline_oldest(head);
     const uint32_t n=head-oldest;return n<RADIO_TIMELINE_TAIL?n:RADIO_TIMELINE_TAIL;
 }
+static inline uint32_t radio_timeline_echo_events(const struct radio_timeline *t)
+{
+    const uint32_t n=__atomic_load_n(&t->echo_logged,__ATOMIC_RELAXED);
+    return n<RADIO_TIMELINE_ECHO_EVENTS?n:RADIO_TIMELINE_ECHO_EVENTS;
+}
 static inline size_t radio_timeline_bytes(const struct radio_timeline *t)
 {
     size_t bytes=sizeof(struct radio_timeline_trailer)+radio_timeline_tail(t)*sizeof(struct radio_timeline_event);
     for(unsigned i=0;i<RADIO_TIMELINE_GAPS;++i)if(t->gap[i].head.events)
         bytes+=sizeof(struct radio_timeline_gap_head)+t->gap[i].head.events*sizeof(struct radio_timeline_event);
+    for(unsigned i=0;i<RADIO_TIMELINE_ECHO_WINDOWS;++i)if(t->echo_window[i].head.events)
+        bytes+=sizeof(struct radio_timeline_gap_head)+t->echo_window[i].head.events*sizeof(struct radio_timeline_event);
+    if(radio_timeline_echo_events(t))
+        bytes+=sizeof(struct radio_timeline_gap_head)+radio_timeline_echo_events(t)*sizeof(struct radio_timeline_event);
     return bytes;
+}
+static inline uint8_t *radio_timeline_put_window(uint8_t *at,const struct radio_timeline_gap_head *h,
+    const struct radio_timeline_event *event)
+{
+    memcpy(at,h,sizeof(*h));at+=sizeof(*h);
+    memcpy(at,event,h->events*sizeof(*event));return at+h->events*sizeof(*event);
 }
 /* Writes the section (radio_timeline_bytes of it) and returns its end. */
 static inline uint8_t *radio_timeline_encode(const struct radio_timeline *t,uint8_t *at)
@@ -175,11 +297,15 @@ static inline uint8_t *radio_timeline_encode(const struct radio_timeline *t,uint
     struct radio_timeline_trailer tr={.bytes=(uint32_t)radio_timeline_bytes(t),.logged=__atomic_load_n(&t->head,__ATOMIC_RELAXED),
         .silences=t->silences,.stream_origin_us=t->stream_origin_us,.tail_events=radio_timeline_tail(t),
         .silence_ms=(uint16_t)(RADIO_TIMELINE_SILENCE_US/1000u)};
-    for(unsigned i=0;i<RADIO_TIMELINE_GAPS;++i){
-        const struct radio_timeline_gap *g=&t->gap[i];
-        if(!g->head.events)continue;
-        ++tr.gaps;memcpy(at,&g->head,sizeof(g->head));at+=sizeof(g->head);
-        memcpy(at,g->event,g->head.events*sizeof(g->event[0]));at+=g->head.events*sizeof(g->event[0]);
+    for(unsigned i=0;i<RADIO_TIMELINE_GAPS;++i)if(t->gap[i].head.events){
+        ++tr.gaps;at=radio_timeline_put_window(at,&t->gap[i].head,t->gap[i].event);}
+    for(unsigned i=0;i<RADIO_TIMELINE_ECHO_WINDOWS;++i)if(t->echo_window[i].head.events){
+        ++tr.gaps;at=radio_timeline_put_window(at,&t->echo_window[i].head,t->echo_window[i].event);}
+    const uint32_t echoes=radio_timeline_echo_events(t);
+    if(echoes){
+        const struct radio_timeline_gap_head h={.start_us=t->echo[0].us,.end_us=t->echo[echoes-1u].us,
+            .direction=RADIO_TIMELINE_ECHO_LIST,.phase=RADIO_TIMELINE_ECHO_PHASE,.events=(uint16_t)echoes,.cut=RADIO_TIMELINE_NO_CUT};
+        ++tr.gaps;at=radio_timeline_put_window(at,&h,t->echo);
     }
     for(uint32_t s=tr.logged-tr.tail_events;s<tr.logged;++s){
         memcpy(at,&t->ring[s%RADIO_TIMELINE_EVENTS],sizeof(t->ring[0]));at+=sizeof(t->ring[0]);}

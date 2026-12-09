@@ -66,6 +66,15 @@ static void drop_queued(struct aic8800_network *n)
 }
 /* A frame for the urgent lane (AIC8800_NETWORK_URGENT_SLOTS): ARP, ICMP, or a TCP segment with no payload whose only
  * flags are ACK and PSH. A SYN, FIN or RST stays in order behind the data before it. */
+/* The ICMP sequence of an IPv4 echo of `type` (8 a request, 0 a reply), for the radio's event timeline; -1 for any
+ * other frame. */
+static int echo_sequence(const uint8_t *p,size_t bytes,unsigned type)
+{
+    if(bytes<34||p[12]!=8||p[13]!=0||(p[14]>>4)!=4||p[23]!=1)return -1;
+    const unsigned ihl=(p[14]&15u)*4u;
+    if(ihl<20||14u+ihl+8u>bytes||p[14+ihl]!=type)return -1;
+    return p[14+ihl+6]<<8|p[14+ihl+7];
+}
 static int urgent(const uint8_t *p,size_t bytes)
 {
     const unsigned type=(unsigned)p[12]<<8|p[13];
@@ -250,6 +259,8 @@ static BaseType_t output(NetworkInterface_t *interface,NetworkBufferDescriptor_t
             const unsigned lane=!urgent(p,packet.bytes);QueueHandle_t q=lane?n->tx:n->urgent;
             result=xQueueSend(q,&packet,0);
             radio_timeline_log(n->timeline,RADIO_TL_ENQUEUE,lane|(result==pdPASS?0u:2u),(unsigned)uxQueueMessagesWaiting(q));
+            const int echo=n->timeline&&result==pdPASS?echo_sequence(p,packet.bytes,0):-1;
+            if(echo>=0)radio_timeline_log(n->timeline,RADIO_TL_ECHO_REPLY,(unsigned)echo&255u,(unsigned)uxQueueMessagesWaiting(q));
             if(result==pdPASS)owner_event();
             else ++n->tx_refused;
         }
@@ -431,6 +442,9 @@ void aic8800_network_poll(struct aic8800_network *n)
             memcpy(buffer->pucEthernetBuffer,frame.ethernet,frame.bytes);buffer->xDataLength=frame.bytes;
             buffer->pxInterface=&n->interface;buffer->pxEndPoint=&n->endpoint;
             IPStackEvent_t event={eNetworkRxEvent,buffer};
+            const int echo=n->timeline?echo_sequence(frame.ethernet,frame.bytes,8):-1;
+            if(echo>=0)radio_timeline_log(n->timeline,RADIO_TL_ECHO_RX,(unsigned)echo&255u,
+                xNetworkEventQueue?(unsigned)uxQueueMessagesWaitingFromISR(xNetworkEventQueue):0u);
             if(xSendEventStructToIPTask(&event,0)==pdPASS)++n->rx_packets;
             else{vReleaseNetworkBufferAndDescriptor(buffer);++n->rx_dropped;}
         }else ++n->rx_dropped;
@@ -449,7 +463,10 @@ void aic8800_network_poll(struct aic8800_network *n)
          * (output, above), and the owner looks again. */
         if(!n->owns_current&&uxQueueMessagesWaitingFromISR(n->urgent)&&xQueueReceive(n->urgent,&n->current,0)==pdPASS){
             n->owns_current=1;n->current_urgent=1;
-            radio_timeline_log(n->timeline,RADIO_TL_DEQUEUE,0,(unsigned)uxQueueMessagesWaitingFromISR(n->urgent));}
+            radio_timeline_log(n->timeline,RADIO_TL_DEQUEUE,0,(unsigned)uxQueueMessagesWaitingFromISR(n->urgent));
+            const int echo=n->timeline?echo_sequence(n->current.ethernet,n->current.bytes,0):-1;
+            if(echo>=0)radio_timeline_log(n->timeline,RADIO_TL_ECHO_WRITE,(unsigned)echo&255u,
+                (unsigned)uxQueueMessagesWaitingFromISR(n->tx));}
         if(!n->owns_current&&uxQueueMessagesWaitingFromISR(n->tx)&&xQueueReceive(n->tx,&n->current,0)==pdPASS){
             n->owns_current=1;n->current_urgent=0;room(n);
             radio_timeline_log(n->timeline,RADIO_TL_DEQUEUE,1,(unsigned)uxQueueMessagesWaitingFromISR(n->tx));}
@@ -480,6 +497,13 @@ void aic8800_network_ip_event(unsigned event,void *data)
     atomic_fetch_add_explicit(&n->ip_wakes,1,memory_order_relaxed);
     if(event==(unsigned)eNoEvent)atomic_fetch_add_explicit(&n->ip_empty_wakes,1,memory_order_relaxed);
     atomic_fetch_or_explicit(&n->ip_cores,1u<<portGET_CORE_ID(),memory_order_relaxed);
+    if(n->timeline){
+        const NetworkBufferDescriptor_t *b=event==(unsigned)eNetworkRxEvent?data:NULL;
+        const int echo=b&&b->pucEthernetBuffer?echo_sequence(b->pucEthernetBuffer,b->xDataLength,8):-1;
+        const unsigned queued=xNetworkEventQueue?(unsigned)uxQueueMessagesWaitingFromISR(xNetworkEventQueue):0u;
+        if(echo>=0)radio_timeline_log(n->timeline,RADIO_TL_ECHO_TAKE,(unsigned)echo&255u,queued);
+        else radio_timeline_log(n->timeline,RADIO_TL_IP_EVENT,event,queued);
+    }
     if(atomic_exchange(&n->room_ready,0))wake_senders();
     if(!atomic_load(&n->offline))return;
     configASSERT(xIsCallingFromIPTask());

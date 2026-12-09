@@ -43,11 +43,18 @@ def main():
         spec.loader.exec_module(decoder)
         decoded = decoder.decode_timeline(section.read_bytes())
         # The host cases find 13 silences and keep the four longest, longest first; the 300 ms transmit silence was cut.
-        assert len(decoded['gaps']) == 4 and decoded['silences'] == 13 and decoded['stream_origin_us'] is None
-        lengths = [g['silence_ms'] for g in decoded['gaps']]
+        silences = [g for g in decoded['gaps'] if g['direction'] in ('receive', 'transmit')]
+        assert len(silences) == 4 and decoded['silences'] == 13 and decoded['stream_origin_us'] is None
+        lengths = [g['silence_ms'] for g in silences]
         assert lengths == sorted(lengths, reverse=True) and min(lengths) >= 140, lengths
-        assert any(g['direction'] == 'transmit' and g['cut'] is not None for g in decoded['gaps'])
-        assert all(g['phase'] == 'up_reference' for g in decoded['gaps'])
+        assert any(g['direction'] == 'transmit' and g['cut'] is not None for g in silences)
+        assert all(g['phase'] == 'up_reference' for g in silences)
+        # The three longest echoes of four, and the list of every echo event in the current-flow uploads.
+        echoes = sorted(g['silence_ms'] for g in decoded['gaps'] if g['direction'] == 'echo')
+        assert echoes == [30, 40, 50] and all(g['phase'] == 'up_current' for g in decoded['gaps'] if g['direction'] == 'echo'), echoes
+        listed = [g for g in decoded['gaps'] if g['direction'] == 'echo_list']
+        assert len(listed) == 1 and [e[1] for e in listed[0]['events'][:5]] == [
+            'echo_rx', 'echo_take', 'echo_reply', 'echo_write', 'echo_sent'], listed
         assert decoded['tail'] and decoded['tail'][-1][1] == 'phase'
     result = {"result": "passed" if run.returncode == 0 else "failed", "command": command,
               "exit_code": run.returncode,
