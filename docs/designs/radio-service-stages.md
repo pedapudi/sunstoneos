@@ -867,6 +867,20 @@ before stopping, close to the 1 Mbit/s DSSS rate, and the completed ones ran at
 19 to 23 Mbit/s. That points to the chip's own transmit rate, which no record
 has yet shown.
 
+Run 1796827326823268947-75451661 read MM_GET_STA_INFO every 250 ms from the
+upload's start. It returned normally with its record, the first stalled run to
+do so. The peer received no upload bytes, and the board answered none of
+6,006 pings during the upload and received no frame for 39 s. All 158 answers,
+the last ones well into the stall, gave the same transmit rate: HE SU MCS 11
+at 20 MHz, with zero failed transmissions. The owner put 313 data frames on the
+bus. Every flow-control reading was 127 free, so no frame was held. The rate did
+not collapse: the firmware reports that it sends at its top rate without
+failures, yet nothing arrives and nothing comes back. The stall check (no data
+frame to the chip for 1.5 s with frames queued) did not fire, because TCP
+queued nothing once its window was full. Unlike b28da977 (223,380 bytes), this
+upload delivered nothing, so sampling from its first frame may itself have
+contributed.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
