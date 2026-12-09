@@ -936,6 +936,33 @@ port was closed, the owner sampled throughout the silence. Here either the
 owner stopped running its periodic work, or frames kept reaching the bus at
 intervals under 1.5 s.
 
+The owner had stopped. A held frame re-reads the chip's buffer count one bus
+frame time later, 123 us. That deadline could pass after the owner's event
+check and before the OS supervision certificate, which refuses any deadline
+that is no longer in the future. The owner's wait then failed, and the owner
+task parked with no record, because a failed wait records nothing unless a
+return is in progress. The owner now reads a refused certificate whose deadline
+has passed as work that is ready, and a failed owner or client wait now fails
+the board with the radio trail at site `0x909` or `0x90a`. The other OS
+services certify their session bound rather than a short timer, so they are
+not exposed to this race. The planner check reproduces the race and fails on
+the old rule.
+
+Run 1796830833871058519-c7f6c80d tested that change; the image was built from
+the tree committed as b2ff6a171. The board ran every phase and returned
+normally at 52 s with no failure breadcrumb. Both 4 MiB uploads completed: with
+the reference flow control in 4.88 s (6.87 Mbit/s), with the current flow
+control in 20.3 s (1.65 Mbit/s). The 4 MiB download took 2.20 s (15.2 Mbit/s).
+During the uploads the firmware reported HE-SU MCS 11 at 20 MHz with no failed
+transmissions, so the earlier drain near 1 Mbit/s was the stalled owner, not
+the transmit rate. Board round trips had p50 6.5 ms idle, 584 ms during the
+reference upload and 23.8 ms during the current one. This host's own round
+trip to its gateway had p50 3.30 ms idle and 2.90 ms during the upload, so
+the host's link was not the limit. The image-stream phase delivered 11 of 150
+frames, with p50 latency 2.38 s and 1.76 Mbit/s delivered; that phase is the
+next problem. The runner marked the run a failure only because its decoder
+predates the 128-byte station section; this branch's decoder reads the record.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
