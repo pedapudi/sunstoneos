@@ -41,6 +41,9 @@ void sunstone_net_memory_release(void *memory);
 #define ipconfigDNS_RECEIVE_BLOCK_TIME_TICKS 0
 void sunstone_net_ip_step(void);
 void sunstone_net_ip_event(unsigned,void *);
+/* Nonzero while the network interface has room for another frame; TCP data waits in its socket's stream otherwise
+ * (patches/freertos-tcp-send.patch). IP task only. */
+int sunstone_net_tx_room(void);
 #define iptraceNETWORK_EVENT_RECEIVED(event) sunstone_net_ip_event((event),xReceivedEvent.pvData)
 #define ipconfigUSE_LLMNR 0
 #define ipconfigUSE_MDNS 0

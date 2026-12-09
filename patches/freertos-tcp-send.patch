@@ -1,6 +1,27 @@
 --- a/source/FreeRTOS_TCP_Transmission.c
 +++ b/source/FreeRTOS_TCP_Transmission.c
-@@ -1196,7 +1196,12 @@
+@@ -852,7 +852,19 @@
+              * Because some TCP-stacks (like uIP) use it for flow-control. */
+             if( pxSocket->u.xTCP.usMSS > 1U )
+             {
+-                lDataLen = ( int32_t ) ulTCPWindowTxGet( pxTCPWindow, pxSocket->u.xTCP.ulWindowSize, &lStreamPos );
++                /* Data waits in the stream while the network interface has no room for
++                 * another frame (sunstone_net_tx_room), so the interface paces the stack
++                 * without blocking the IP task in its output. The interface re-arms the
++                 * socket's timer when room returns; until then the timer is not re-armed
++                 * every tick. */
++                if( sunstone_net_tx_room() != 0 )
++                {
++                    lDataLen = ( int32_t ) ulTCPWindowTxGet( pxTCPWindow, pxSocket->u.xTCP.ulWindowSize, &lStreamPos );
++                }
++                else if( pxSocket->u.xTCP.usTimeout == 0U )
++                {
++                    pxSocket->u.xTCP.usTimeout = ( uint16_t ) ipMS_TO_MIN_TICKS( tcpMAXIMUM_TCP_WAKEUP_TIME_MS );
++                }
+             }
+ 
+             if( lDataLen > 0 )
+@@ -1196,7 +1208,12 @@
              /* In case we're receiving data continuously, we might postpone sending
               * an ACK to gain performance. */
              /* lint e9007 is OK because 'uxIPHeaderSizeSocket()' has no side-effects. */

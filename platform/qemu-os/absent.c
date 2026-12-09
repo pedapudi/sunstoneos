@@ -52,6 +52,9 @@ int board_radio_client_poll(struct board_radio *r) { (void)r; ABSENT("radio clie
 int board_radio_client_result(const struct board_radio *r, unsigned *bytes) { (void)r; (void)bytes; ABSENT("radio result"); }
 int board_radio_watchdog(struct board_radio *r, uint64_t *progress, uint64_t *deadline)
 { (void)r; (void)progress; (void)deadline; ABSENT("radio watchdog"); }
+/* The radio quiesce's expiry records the radio's trail (apps/os/radio.c); there is no radio here and no trail. */
+struct board_radio *os_board_radio(void) { return 0; }
+uint32_t board_radio_trail(const struct board_radio *r) { (void)r; return 0; }
 int board_radio_profile_runtime(struct board_radio_profile *o, const struct board_radio_profile *i,
     const struct a733_board_session *s, uint8_t d[32])
 { (void)o; (void)i; (void)s; (void)d; ABSENT("radio profile"); }

@@ -148,11 +148,12 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${SUNSTONE_TCP_DIR}/source/FreeRTOS_TCP_Transmission_IPv4.c"
   "${board_root}/patches/freertos-tcp-ipv4-return-checksum.patch")
 # A datagram whose next hop has no ARP entry waits for the ARP reply instead of being dropped, and a received segment
-# is acknowledged when an earlier ACK is still postponed (at least every second segment). The IP task's event queue,
+# is acknowledged when an earlier ACK is still postponed (at least every second segment). TCP data waits in its stream
+# while the network interface has no room for another frame (sunstone_net_tx_room). The IP task's event queue,
 # like the network buffers' descriptors below, takes its storage from sunstone_net_memory when the stack starts, and
 # the unit exports the IP task's entry so that the OS can start it at EL1.
 foreach(held ARP:freertos-tcp-arp-hold UDP_IPv4:freertos-tcp-udp-arp-hold
-    TCP_Transmission:freertos-tcp-ack-every-second-segment IP:freertos-tcp-event-queue-ledger)
+    TCP_Transmission:freertos-tcp-send IP:freertos-tcp-event-queue-ledger)
   string(REPLACE ":" ";" held "${held}")
   list(GET held 0 held_unit)
   list(GET held 1 held_patch)

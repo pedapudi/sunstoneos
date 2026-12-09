@@ -72,6 +72,7 @@ eDHCPCallbackAnswer_t xApplicationDHCPHook_Multi(eDHCPCallbackPhase_t phase, Net
 { (void)phase; (void)endpoint; (void)address; return eDHCPContinue; }
 void sunstone_net_ip_event(unsigned event, void *data) { (void)event; (void)data; }
 void sunstone_net_ip_step(void) {}
+int sunstone_net_tx_room(void) { return 1; }
 
 /* ---- The stream ------------------------------------------------------------- */
 static uint8_t pattern(uint32_t i) { return (uint8_t)(i * 7u + 3u); }

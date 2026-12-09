@@ -9,6 +9,8 @@
 #include "FreeRTOS_IP_Private.h"
 #include "FreeRTOS_DHCP.h"
 #include "FreeRTOS_TCP_IP.h"
+#include "FreeRTOS_IP_Timers.h"
+#include "FreeRTOS_Stream_Buffer.h"
 #include "NetworkBufferManagement.h"
 #include "task.h"
 #include <string.h>
@@ -45,8 +47,16 @@ static int authority_for(const struct aic8800_sdio_transport *t,uint64_t generat
     return t->wifi->link==AIC8800_WIFI_SECURED&&t->supplicant&&
         t->supplicant->state==AIC8800_SUPPLICANT_AUTHORIZED&&aic8800_security_open(t->security);
 }
+/* Room for the stack. TCP data that found the queue full waits in its socket's stream (aic8800_network_tx_room). Once
+ * the owner has taken half the queue, the IP task is told, and it re-checks every socket with data: the half left
+ * queued keeps the bus busy while the IP task refills the rest. */
+static void room(struct aic8800_network *n)
+{
+    if(uxQueueSpacesAvailable(n->tx)>=AIC8800_NETWORK_TX_SLOTS/2u&&atomic_exchange(&n->room_wanted,0)){
+        atomic_store(&n->room_ready,1);(void)xSendEventToIPTask(eTCPTimerEvent);}
+}
 static void drop_queued(struct aic8800_network *n)
-{struct aic8800_network_packet packet;while(xQueueReceive(n->tx,&packet,0)==pdPASS)++n->tx_dropped;}
+{struct aic8800_network_packet packet;while(xQueueReceive(n->tx,&packet,0)==pdPASS)++n->tx_dropped;room(n);}
 int aic8800_network_ready(const struct aic8800_network *n)
 {return n&&n->initialized&&!atomic_load(&n->offline)&&!atomic_load(&n->failed)&&atomic_load(&n->ready);}
 static int address_expired(const struct aic8800_network *n)
@@ -214,11 +224,9 @@ static BaseType_t output(NetworkInterface_t *interface,NetworkBufferDescriptor_t
             (n->config.dhcp&&!atomic_load(&n->address_failed)&&address_expired(n)==0&&dhcp_packet(p,descriptor->xDataLength)))) {
             struct aic8800_network_packet packet={.generation=n->generation,.queued=xTaskGetTickCount(),.bytes=(uint16_t)descriptor->xDataLength};
             memcpy(packet.ethernet,p,packet.bytes);
-            /* Backpressure: a full queue blocks the IP task until the owner takes the next frame for the bus, which the
-             * queue itself signals; nothing is dropped. The wait's bound is the queue's own staleness bound, which the
-             * owner applies to a queued frame, so only a stalled radio ends it. Any other caller (none in this stack)
-             * does not wait: the owner task drains this queue and must never block on it. */
-            result=xQueueSend(n->tx,&packet,xIsCallingFromIPTask()?n->config.queue_timeout:0);
+            /* Never waits: the IP task must stay free to receive. TCP data checks for room first and waits in its
+             * stream (aic8800_network_tx_room); a frame that still finds the queue full is refused and counted. */
+            result=xQueueSend(n->tx,&packet,0);
             if(result==pdPASS)owner_event();
             else ++n->tx_refused;
         }
@@ -315,7 +323,24 @@ static int lost_cleanly(const struct aic8800_network *n,const struct aic8800_sdi
         (!s||(s->state!=AIC8800_SUPPLICANT_FAULT&&!s->count&&!s->action_active&&!s->port_pending))&&
         atomic_load(&n->offline_request)!=UINT_MAX;
 }
-_Static_assert(AIC8800_NETWORK_TX_SLOTS==SEND_REPEATED_COUNT,"the queue holds one burst of the stack's transmissions");
+int aic8800_network_tx_room(void)
+{
+    struct aic8800_network *n=stack_owner;
+    if(!n||!n->initialized||!n->tx||!aic8800_network_ready(n))return 1; /* output drops it; TCP retransmits */
+    /* Wanted before the check: a slot the owner frees after this check then sees the request (room). */
+    atomic_store(&n->room_wanted,1);
+    return uxQueueSpacesAvailable(n->tx)!=0;
+}
+/* IP task: re-arm every TCP socket that holds data, so the timer check that follows sends what has room. */
+static void wake_senders(void)
+{
+    const ListItem_t *end=listGET_END_MARKER(&xBoundTCPSocketsList);
+    for(const ListItem_t *i=listGET_HEAD_ENTRY(&xBoundTCPSocketsList);i!=end;i=listGET_NEXT(i)){
+        FreeRTOS_Socket_t *s=listGET_LIST_ITEM_OWNER(i);
+        if(s->u.xTCP.txStream&&uxStreamBufferGetSize(s->u.xTCP.txStream))s->u.xTCP.usTimeout=1u;
+    }
+    vIPSetTCPTimerExpiredState(pdTRUE);
+}
 uint64_t aic8800_network_tx_refused(const struct aic8800_network *n){return n?n->tx_refused:0;}
 unsigned aic8800_network_tx_depth(const struct aic8800_network *n)
 {return n&&n->initialized&&n->tx?(unsigned)uxQueueMessagesWaiting(n->tx)+n->owns_current:0u;}
@@ -359,7 +384,7 @@ void aic8800_network_poll(struct aic8800_network *n)
         else owner_event(); /* Another queued TX or buffered RX may now proceed. */
         return;
     }
-    if(!n->owns_current&&xQueueReceive(n->tx,&n->current,0)==pdPASS)n->owns_current=1;
+    if(!n->owns_current&&xQueueReceive(n->tx,&n->current,0)==pdPASS){n->owns_current=1;room(n);}
     if(n->owns_current&&!n->active){
         if(n->current.generation!=n->generation){aic8800_network_fault(n);return;}
         if((TickType_t)(xTaskGetTickCount()-n->current.queued)>=n->config.queue_timeout){++n->tx_dropped;n->owns_current=0;owner_event();return;}
@@ -387,6 +412,7 @@ void aic8800_network_ip_event(unsigned event,void *data)
     atomic_fetch_add_explicit(&n->ip_wakes,1,memory_order_relaxed);
     if(event==(unsigned)eNoEvent)atomic_fetch_add_explicit(&n->ip_empty_wakes,1,memory_order_relaxed);
     atomic_fetch_or_explicit(&n->ip_cores,1u<<portGET_CORE_ID(),memory_order_relaxed);
+    if(atomic_exchange(&n->room_ready,0))wake_senders();
     if(!atomic_load(&n->offline))return;
     configASSERT(xIsCallingFromIPTask());
     unsigned epoch=atomic_load_explicit(&n->offline_request,memory_order_acquire);

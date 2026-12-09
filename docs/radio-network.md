@@ -65,7 +65,7 @@ The stack as released postpones the ACK for every full segment while the
 receive stream has room for two more, and sends it 20 ms after the last one
 (`prvSendData` in `FreeRTOS_TCP_Transmission.c`). A sender that fills the
 window then waits for that ACK, so each window costs a round trip plus 20 ms.
-`patches/freertos-tcp-ack-every-second-segment.patch` postpones an ACK for one
+`patches/freertos-tcp-send.patch` postpones an ACK for one
 segment only: a segment that arrives while an ACK is postponed is acknowledged
 at once, as RFC 1122 section 4.2.3.2 requires. The `window` case of
 `checks/radio-network.py` queues eight full segments to the IP task at once and
@@ -77,7 +77,7 @@ full, the stack's `FreeRTOS_send` returns `-ENOSPC` rather than waiting, because
 acknowledgement frees the stream, the socket's wake callback runs the service again, and the SEND completes, or it
 ends at its own bound. The `upload` case of `checks/radio-network.py` sends 33 segments to a peer that acknowledges
 nothing until the last one arrives, so the whole upload must fit in the send window; it fails with the earlier
-two-segment window, and it fails when the adapter's full queue drops a frame instead of holding the IP task back.
+two-segment window, and it stalls when the adapter does not re-arm the waiting socket once its queue has room.
 A production image must link the same adapter, allocator, stack sources,
 configuration, and socket disposal hook with its qualified platform binding.
 
@@ -109,13 +109,21 @@ The service does not reset or replace a live stack instance.
 
 The Ethernet pool contains one 1536-byte slot for each network buffer. The adapter copies each
 outgoing frame into an eight-entry queue before releasing the stack's frame
-when requested. When the queue is full the IP task waits for the radio owner to
-take the next frame for the bus, so a burst is held back rather than dropped and
-turned into TCP loss. The wait ends early only at the queue's staleness bound,
-which only a stalled radio reaches; the frame is then refused and counted
-(`aic8800_network_tx_refused`). A failed or paused adapter drops its queued frames
-at once, which frees a waiting IP task, so the stack's down or offline fence does
-not wait for that bound. Eight entries hold one burst of the stack's
+when requested. Output never waits: the IP task also receives frames, serves
+socket requests and runs timers, so a wait there delays all of them behind the
+bus. TCP data instead waits in its socket's send stream. Before it cuts a
+segment, the stack asks whether the queue has room (`sunstone_net_tx_room`,
+`patches/freertos-tcp-send.patch`), and when it has none the segment is not cut
+and the socket's timer is not re-armed every tick. Once the radio owner has taken
+half the queue for the bus, it sets a flag and sends the IP task a timer event;
+the IP task re-arms every socket holding data, and the timer check that follows
+sends what has room. The half still queued keeps the bus busy meanwhile. Any
+other frame that finds the queue full is refused and counted
+(`aic8800_network_tx_refused`). The `upload-request` case of
+`checks/radio-network.py` opens a socket while the queue is full of upload
+segments and needs the reply within 5 ticks; an IP task waiting in output for a
+slot took 247. A failed or paused adapter drops its queued frames at once.
+Eight entries hold one burst of the stack's
 transmissions (`SEND_REPEATED_COUNT`), which keeps the bus busy between owner
 wakes; the reasoning is at `AIC8800_NETWORK_TX_SLOTS`.
 The worker owns one additional current frame until its SDIO result is known.

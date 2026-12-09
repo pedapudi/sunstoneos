@@ -21,7 +21,7 @@ static struct {uint8_t bytes[1514];unsigned length;} peer_rx[8];
 static unsigned peer_head,peer_count,udp_packets,tcp_packets,syn_packets;
 static uint64_t peer_pn;
 static uint32_t tcp_next,peer_next=9001;
-static int entropy_failure,case_entropy,case_late,case_alias,case_inbound,case_rekey,case_sae,case_window,case_upload,case_fault,case_credit;
+static int entropy_failure,case_entropy,case_late,case_alias,case_inbound,case_rekey,case_sae,case_window,case_upload,case_request,case_credit;
 /* The window case: the peer answers one request with WINDOW_SEGMENTS full segments at once and counts the stack's ACKs. */
 #define WINDOW_SEGMENTS 8u
 static uint32_t upload_first,upload_total,upload_repeats,upload_opened;
@@ -384,7 +384,7 @@ static void application(void *context)
     assert(!pvPortMalloc(configTOTAL_HEAP_SIZE)); /* Definite refusal preserves the finite heap. */
     if(case_window){
         /* A burst of full segments into the bandwidth-delay window: the stack acknowledges at least every second
-         * segment (patches/freertos-tcp-ack-every-second-segment.patch) rather than one ACK when its 20 ms delayed-ACK
+         * segment (patches/freertos-tcp-send.patch) rather than one ACK when its 20 ms delayed-ACK
          * timer runs out, and advertises the 1,148-segment window, scaled (FreeRTOSIPConfig.h). Receive vectors carry legacy rate
          * code 12, 54 Mbit/s; the data path keeps it for the record. */
         uint64_t tcp=open_socket(1,7400); /* inbound_packet addresses local port 7400 */
@@ -471,14 +471,16 @@ static void application(void *context)
             assert(reply.result==SUNSTONE_NET_OK&&reply.stack_result>0&&(unsigned)reply.stack_result<=r.bytes);
             sent+=(unsigned)reply.stack_result;++sends;
         }
-        if(case_fault){
-            /* The IP task waits in output for a slot. A fault frees it within the owner's next pass, not at the queue's
-             * bound (5,000 ticks here): the owner drops the queued frames. */
+        if(case_request){
+            /* With the adapter's queue full, the IP task still serves a socket request at once: it does not wait in
+             * output for a slot, which a bus frame time frees (about 35 ticks here). Requests, received frames and
+             * timers all wait for the IP task. */
             for(unsigned i=0;aic8800_network_tx_depth(&net.network)!=AIC8800_NETWORK_TX_SLOTS+1u;++i){assert(i<1000);vTaskDelay(1);}
-            const unsigned wakes=atomic_load(&net.network.ip_wakes);aic8800_network_fault(&net.network);
-            for(unsigned i=0;atomic_load(&net.network.ip_wakes)==wakes||aic8800_network_tx_depth(&net.network)>1u;++i){
-                assert(i<20);vTaskDelay(1);}
-            platform_puts("PASS network: a fault frees the IP task waiting on the full adapter queue\n");
+            const TickType_t start=xTaskGetTickCount();const uint64_t udp=open_socket(0,7300);
+            const TickType_t took=xTaskGetTickCount()-start;
+            platform_puts("upload request ticks/depth ");platform_hex(took);platform_hex(aic8800_network_tx_depth(&net.network));platform_puts("\n");
+            assert(udp&&took<5);
+            platform_puts("PASS network: the IP task serves a request while the adapter queue is full of upload segments\n");
             platform_exit(0);
         }
         for(unsigned i=0;tcp_next-upload_first!=total;++i){
@@ -556,7 +558,7 @@ static void arguments(void)
         if(!memcmp(command+i,"late",4))case_late=1;
         if(i+6<=sizeof(command)&&!memcmp(command+i,"window",6))case_window=1;
         if(i+6<=sizeof(command)&&!memcmp(command+i,"upload",6))case_upload=1;
-        if(i+5<=sizeof(command)&&!memcmp(command+i,"fault",5))case_fault=1;
+        if(i+14<=sizeof(command)&&!memcmp(command+i,"upload-request",14))case_request=1;
         if(i+12<=sizeof(command)&&!memcmp(command+i,"credit-stall",12))case_credit=1;
         if(!memcmp(command+i,"alias",5))case_alias=1;
         if(i+3<=sizeof(command)&&!memcmp(command+i,"sae",3))case_sae=1;

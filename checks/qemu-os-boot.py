@@ -185,7 +185,7 @@ QUOTE_A733 = {'drivers/gpu/a733_gpu_resources_native.c', 'drivers/i2c/a733_i2c.c
 # The stack's units patched at build time, in the order cmake/a733-board.cmake applies them.
 TCP_PATCHES = [('FreeRTOS_TCP_Transmission_IPv4.c', 'freertos-tcp-ipv4-return-checksum.patch'),
                ('FreeRTOS_ARP.c', 'freertos-tcp-arp-hold.patch'), ('FreeRTOS_UDP_IPv4.c', 'freertos-tcp-udp-arp-hold.patch'),
-               ('FreeRTOS_TCP_Transmission.c', 'freertos-tcp-ack-every-second-segment.patch'),
+               ('FreeRTOS_TCP_Transmission.c', 'freertos-tcp-send.patch'),
                ('FreeRTOS_IP.c', 'freertos-tcp-event-queue-ledger.patch'),
                ('portable/BufferManagement/BufferAllocation_1.c', 'freertos-tcp-buffers-ledger.patch')]
 BOARD_SOURCES = ['platform/qemu-os/start.S', 'platform/qemu-os/platform.c', 'platform/qemu-os/board.c', 'platform/qemu-os/lifetime.c',

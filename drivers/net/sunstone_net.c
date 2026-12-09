@@ -612,6 +612,7 @@ int sunstone_net_cancel(struct sunstone_net *s,uint64_t ticket)
     atomic_store(&s->cancel[i],ticket);sunstone_net_event();return 1;
 }
 
+int sunstone_net_tx_room(void){return aic8800_network_tx_room();}
 void sunstone_net_ip_event(unsigned event,void *data)
 {
     sunstone_net_ip_step();aic8800_network_ip_event(event,data);

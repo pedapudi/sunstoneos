@@ -9,10 +9,10 @@
 #include "aic8800_address_trace.h"
 #include <stdatomic.h>
 /* The frames queued between the IP task and the radio owner. The owner takes one for the bus once the previous frame's
- * transfer completes, which frees a slot; an IP task whose output found the queue full waits for that slot
- * (aic8800_network.c output), so no frame is dropped here. The queue holds one burst of the stack's transmissions
- * (SEND_REPEATED_COUNT segments per socket check, FreeRTOS_TCP_IP.h), so the IP task writes a burst in one wake and the
- * owner finds the next frame ready after every transfer: a frame's transfer (1,536 bytes at the SD bus's 100 Mbit/s,
+ * transfer completes, which frees a slot. TCP data that finds the queue full waits in its socket's stream until the
+ * owner has taken half of it (aic8800_network.c room), so the IP task never waits on the queue. The queue holds one burst
+ * of the stack's transmissions (SEND_REPEATED_COUNT segments per socket check, FreeRTOS_TCP_IP.h), so the IP task writes
+ * a burst in one wake and the owner finds the next frame ready after every transfer: a frame's transfer (1,536 bytes at the SD bus's 100 Mbit/s,
  * 123 us) is longer than an owner wake (about 92 us in run 1796810345882506817-37d58d46). The chip's own transmit
  * buffers (its credits) are a second queue ahead of the air; repeating them here would only lengthen the standing
  * queue, at 123 us per frame. */
@@ -57,6 +57,7 @@ struct aic8800_network {
     struct aic8800_address_trace address_trace; /* Owner task: DHCP and DNS frames as they pass (aic8800_address_trace.h). */
     atomic_uint ip_wakes,ip_empty_wakes,ip_cores; /* IP task: its wakes and the cores it woke on (aic8800_network_ip_event). */
     uint8_t initialized,owns_current,active,down_sent,stack_started;
+    atomic_uint room_wanted,room_ready; /* TCP data waits for room; the IP task is to re-check (aic8800_network.c room) */
 };
 /* One stack instance for its image lifetime. Fresh storage; sole radio task
  * calls activate/poll. Stack callbacks only enqueue copied packets. Contexts,
@@ -85,6 +86,8 @@ int aic8800_network_lost(const struct aic8800_network *);
  * AIC8800_NETWORK_TX_SLOTS + 1). */
 unsigned aic8800_network_tx_depth(const struct aic8800_network *);
 /* Frames the IP task's output gave up on after waiting the queue's whole bound for a slot (a stalled radio). */
+/* Nonzero while the queue has room for another frame; IP task only (sunstone_net_tx_room). */
+int aic8800_network_tx_room(void);
 uint64_t aic8800_network_tx_refused(const struct aic8800_network *);
 int aic8800_network_offline_ready(struct aic8800_network *);
 int aic8800_network_resume(struct aic8800_network *);
