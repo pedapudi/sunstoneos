@@ -52,6 +52,7 @@ struct a733_usb2_platform {
     atomic_uint busy;
     uint64_t deadline,last_now;
     unsigned phase,supply_index,held,failed,clock_retained,rail_retained;
+    unsigned serdes_step; /* The SERDES phase's step; see serdes() in a733_usb2_platform.c. */
     unsigned ss_phase,ss_failed;uint64_t ss_wait;
     unsigned stop_phase,ss_stop_phase,ss_published;
     uint32_t ss_rtc_before,ss_dwc_before;

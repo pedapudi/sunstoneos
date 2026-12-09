@@ -13,7 +13,15 @@
 #define DWC UINT32_C(0x06a00000)
 #define PHY UINT32_C(0x06b00000)
 #define BUSY_US 2000u /* Longest provider BUSY repeated inside one access. */
-enum { CLOCK,RAIL,RAIL_WAIT,ADMIT,PCK,SUPPLY,ATTACH,BASELINE,CLOCKS,PHY_SETUP,SS_SETUP,GLOBAL,READY };
+enum { CLOCK,RAIL,RAIL_WAIT,ADMIT,PCK,SUPPLY,ATTACH,SERDES,BASELINE,CLOCKS,PHY_SETUP,SS_SETUP,GLOBAL,READY };
+/* The common SERDES clock, serdes-phy-cfg at CCU+0x13c0, as the vendor combo PHY sets it for USB: 100 MHz
+ * (sunxi-cadence-combophy.c combo0_usb_phy_init, clk_set_rate 100000000), from pll-peri0-600m (mux 1 of
+ * ccu-sun60iw2.c serdes_phy_cfg_parents) divided by M=6. DisplayPort's 0x80000000 (sys24M, apps/displayport/native.c)
+ * is the vendor DP path, which enables the clock without setting a rate; the two disagree and USB takes the vendor
+ * USB value. */
+#define SERDES_CFG UINT32_C(0x81000005)
+#define SERDES_CFG_MASK UINT32_C(0x8700001f)
+#define SERDES_RESET B(16) /* RST_BUS_SERDES, CCU+0x13c4 bit 16 (ccu-sun60iw2.c): global to every SERDES user. */
 static const enum a733_rail supplies[A733_USB2_SUPPLIES+1]={A733_RAIL_DCDC1,A733_RAIL_DC1SW2,
     A733_RAIL_DCDC9,A733_RAIL_ELDO6,A733_RAIL_CLDO5,A733_RAIL_DCDC2};
 static const uint32_t fabric_off[]={0x500,0x580,0x588};
@@ -143,6 +151,61 @@ static enum a733_usb2_result finish(struct a733_usb2_platform *p,enum a733_usb2_
 {if(p->held){p->ops.leave(p->cookie);p->held=0;}atomic_store_explicit(&p->busy,0,memory_order_release);return r;}
 static int enter(struct a733_usb2_platform *p)
 {if(!p||p->self!=p||p->ops.current(p->cookie)!=1)return 0;unsigned z=0;return atomic_compare_exchange_strong_explicit(&p->busy,&z,1,memory_order_acquire,memory_order_relaxed);}
+/* The clock token: SERDES_COMMON shared to adopt the common SERDES clock and reset, or, with cold set, SERDES_COMMON
+ * and COMB0 exclusive to configure them, which excludes every other SERDES user (each holds SERDES_COMMON) and the
+ * COMB0 USB3/DisplayPort lane users while the global reset changes. Either way the selected parent PERI0 and FABRIC are
+ * reserved explicitly, as a733_clock_leases.h requires of SERDES_COMMON. */
+static enum a733_clock_result acquire(struct a733_usb2_platform *p,unsigned cold)
+{
+    const a733_clock_mask_t serdes=cold?0:A733_CLOCK_SERDES_COMMON;
+    const a733_clock_mask_t comb0=cold||p->config.superspeed?A733_CLOCK_COMB0:0;
+    return a733_clock_acquire(p->clocks,p->config.owner,
+        A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_PERI0|A733_CLOCK_FABRIC|serdes|A733_CLOCK_USB_PCIE_DOMAIN,
+        A733_CLOCK_USB2|comb0|(cold?A733_CLOCK_SERDES_COMMON:0),p->deadline,&p->clock);
+}
+/* Bring up or adopt the common SERDES clock and reset before the host's own clocks (vendor sunxi-cadence-combophy.c:
+ * sunxi_cadence_phy_serdes_init deasserts the SERDES reset after the 1.8 V supply, which SUPPLY verified; the USB PHY
+ * init then sets and enables the 100 MHz clock). Step 0 reads both under the shared token: at the configured values
+ * the host adopts them. Otherwise, as after a FEL boot, where both read 0 (clock-audit read B on 3-3, 2026-10-25), the
+ * host swaps to the cold token (steps 1, 2), deasserts the reset and sets the clock (step 3), then swaps back to the
+ * shared token (steps 4, 5) so other users may share them. The configuration stays when the host stops: it is the
+ * shared stable state. Returns 1 when done, 0 to continue, -1 on a fault. */
+static int serdes_window(struct a733_usb2_platform *p)
+{
+    int l=p->ops.enter(p->cookie,p->deadline);if(l!=1)return l;p->held=1;
+    int o=observe(p);if(o!=1){p->ops.leave(p->cookie);p->held=0;return o;}
+    return 1;
+}
+static int serdes(struct a733_usb2_platform *p)
+{
+    enum a733_clock_result c;uint32_t cfg,reset;int r;
+    switch(p->serdes_step){
+    case 0:case 3:
+        r=serdes_window(p);if(r!=1)return r;
+        if(!rd(p,CCU+0x13c0,&cfg)||!rd(p,CCU+0x13c4,&reset))return -1;
+        if((cfg&SERDES_CFG_MASK)==SERDES_CFG&&(reset&SERDES_RESET)){
+            p->ops.leave(p->cookie);p->held=0;
+            if(!p->serdes_step)return 1;
+            p->serdes_step=4;return 0;
+        }
+        if(!p->serdes_step){p->ops.leave(p->cookie);p->held=0;p->serdes_step=1;return 0;}
+        if(!(reset&SERDES_RESET)&&!update(p,CCU+0x13c4,SERDES_RESET,SERDES_RESET))return -1;
+        /* Mux and divider with the gate off, then the gate, as the clock framework sets a rate and enables. */
+        if((cfg&SERDES_CFG_MASK)!=(SERDES_CFG&~B(31))&&!update(p,CCU+0x13c0,SERDES_CFG_MASK,SERDES_CFG&~B(31)))return -1;
+        if(!update(p,CCU+0x13c0,SERDES_CFG_MASK,SERDES_CFG)||!ck(p,CCU+0x13c4,SERDES_RESET,SERDES_RESET))return -1;
+        p->ops.leave(p->cookie);p->held=0;p->serdes_step=4;return 0;
+    case 1:case 4:
+        c=a733_clock_release(p->clocks,&p->clock,p->deadline);
+        if(c==A733_CLOCK_BUSY)return 0;if(c!=A733_CLOCK_OK)return -1;
+        p->clock=(struct a733_clock_token){0};++p->serdes_step;return 0;
+    case 2:case 5:
+        c=acquire(p,p->serdes_step==2);
+        if(c==A733_CLOCK_BUSY)return 0;if(c!=A733_CLOCK_OK)return -1;
+        if(p->serdes_step==5)return 1;
+        p->serdes_step=3;return 0;
+    default:return -1;
+    }
+}
 static int parents(struct a733_usb2_platform *p)
 {
     uint32_t osc,ref,pll,a,b,g,s;
@@ -198,10 +261,9 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
     if(h<0)return finish(p,fault(p));if(!h)return finish(p,A733_USB2_PENDING);
     if(p->phase>ATTACH){h=attachment(p);if(h<0)return finish(p,fault(p));if(!h)return finish(p,A733_USB2_PENDING);}
     switch(p->phase){
-    case CLOCK:{enum a733_clock_result r=a733_clock_acquire(p->clocks,p->config.owner,
-        A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_PERI0|A733_CLOCK_FABRIC|A733_CLOCK_SERDES_COMMON|A733_CLOCK_USB_PCIE_DOMAIN,
-        A733_CLOCK_USB2|(p->config.superspeed?A733_CLOCK_COMB0:0),p->deadline,&p->clock);if(r==A733_CLOCK_BUSY)break;
+    case CLOCK:{enum a733_clock_result r=acquire(p,0);if(r==A733_CLOCK_BUSY)break;
         if(r!=A733_CLOCK_OK)return finish(p,fault(p));++p->phase;break;}
+    case SERDES:{int r=serdes(p);if(r<0)return finish(p,fault(p));if(r==1){p->serdes_step=0;++p->phase;}break;}
     case RAIL:{a733_rail_mask_t mask=0;for(unsigned i=0;i<A733_USB2_SUPPLIES+(p->config.superspeed?1u:0u);++i)mask|=A733_RAIL_BIT(supplies[i]);
         enum a733_rail_result r=a733_rail_acquire(p->rails,p->config.owner,mask,0,p->deadline,&p->rail);
         if(r==A733_RAIL_BUSY)break;if(r!=A733_RAIL_PENDING)return finish(p,fault(p));++p->phase;break;}
@@ -324,7 +386,8 @@ failed:
 }
 uint32_t a733_usb2_platform_mask(uintptr_t a)
 {
-    switch(a){case CCU+0x1348:return 0x87000000;case CCU+0x1350:return 0x8100001f;
+    switch(a){case CCU+0x13c0:return SERDES_CFG_MASK;case CCU+0x13c4:return SERDES_RESET;
+    case CCU+0x1348:return 0x87000000;case CCU+0x1350:return 0x8100001f;
     case CCU+0x1354:case CCU+0x1364:return 0x8700001f;case CCU+0x135c:return B(16);
     case 0x06c00008:return 0x330010;case PHY+0x10:return 0x428;case PHY+0x18:return UINT32_MAX;
     case DWC+0xc200:return 0x80003d58;case DWC+0xc2c0:return B(31)|B(17);
