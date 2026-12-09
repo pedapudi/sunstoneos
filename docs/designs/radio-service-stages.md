@@ -1218,6 +1218,19 @@ Mbit/s and the reference upload at 16.67 Mbit/s. The download ran at 56.18 Mbit/
 p50 14.6 ms, p99 28.7 ms, max 31.0 ms. The board's ping round trip had a median of 15.3 ms during the upload and 15.9 ms
 during the download, with a p99 of 128.7 and 28.8 ms.
 
+Two runs from work/wifi-vendor-bus-1209 then tested the vendor's flow control on a held frame: the vendor back-off
+(200 us, 2 ms, then 10 ms between readings) and the receive status read only on the card's interrupt
+([radio-data.md](../radio-data.md)). In run 1796843029872964901-a983ea13 a frame held right after a received record
+waited for an interrupt the controller does not latch again, for up to 116 ms. The upload with the current flow
+control ran at 26.37 Mbit/s and the download at 22.39 Mbit/s; 143 of 150 stream frames arrived, p99 575 ms. Run
+1796844115141530184-d9d584c3 (commit cd02cce15) read the status after a record and returned without a fault. Its
+longest hold was 18 ms, against 29 ms in run 71e861da. The upload with the current flow control ran at 46.45 Mbit/s and
+the download at 33.09 Mbit/s, against 74.43 and 56.18. The stream delivered all 150 frames, p50 14.6 ms, p99 49.5 ms.
+The board's ping round trip had a median of 27.3 ms during that upload and 21.6 ms during the download, with a p99 of
+128.9 and 44.4 ms. That upload held frames at the frame cap 1,120 times for 168 ms of its 862 ms, where run 71e861da
+held once. The vendor has no frame cap: its back-off waits for a chip out of buffers. A frame held at the cap waits for
+the air to send a few frames, about 0.2 ms each at that rate, and the back-off's 2 ms and 10 ms steps outlast that.
+
 The MU EDCA word's layout was then derived from the firmware's MM_SET_MU_EDCA_REQ handler and the code that applies the
 access point's element; both treat it the same way. The word is an MU AC Parameter Record's three bytes, little-endian:
 AIFSN in bits 3:0, ECWmin in 11:8, ECWmax in 15:12 and the timer in 23:16. Bits 7:4 and 31:24 are ignored. The handler
