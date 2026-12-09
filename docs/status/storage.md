@@ -39,6 +39,7 @@ with loader close, but excludes interrupted writes and transport recovery
 | A bound per SD request kind on the main task's wait | open, ACMD13, region and close qualified on the board; read, write and enable bounds host-tested | the OS session, 1.42 s, bounds the open against its 47.4 s bound | [request bounds](../sd-card.md#2-layers-and-ownership); `1796717516668170210-162af04e` |
 | SDK file API (`sunstone_fs.h`) on the card, port 3-3 | qualified on the board | create, append, fsync, close, reopen, SHA-256 read-back, rename, replace and unlink across two mount cycles; 224 MiB read back, 0 mismatches; 12.2 to 12.3 MB/s at 64 KiB and 1 MiB requests with the closing fsync; p99 call latency 5 us at 64 KiB and 987 ms at 1 MiB (one flush) | [file API qualification](../sd-card.md#12-how-to-test-a-change); `1796805694700392104-10a0eb03` |
 | Write-behind in the file API (SD owner writes one unit while the caller fills the buffer) | qualified on the board | 12.46 and 12.45 MB/s at 64 KiB and 1 MiB requests, 100 percent of the card's 12.46 MB/s in 4 MiB runs; a producer paced at 8 MB/s sees a maximum call of 1.7 ms (16 MiB buffer) | [file API on the card](../sd-card.md#11-measured-performance-and-limits); `1796807181694947465-2b33dc47` |
+| Power loss during file API writes (session end, watchdog reset) | qualified on the board, two cuts | the volume mounts with recovery; every fsynced byte intact and every byte the stream; the unsynced tail absent; one cut freed 4 clusters between a chain and its directory entry | [interrupted writes](../sd-card.md#10-the-fat32-layer); `1796807437582117648-bbe6394c`, `1796807608969171821-563dcda0` |
 | DDR50, GPT, multiple volumes | open | | |
 | Resident card bundle and update plans | host-tested | Four authenticated extents; physical qualification remains false | [Card design](../designs/autonomous-card-os.md); `card-boot-typed-bundle-host` |
 | Autonomous OS boot from the card | open | No identified full backup or production slot reservation | [Card design](../designs/autonomous-card-os.md) |
@@ -64,7 +65,7 @@ with loader close, but excludes interrupted writes and transport recovery
 Board results are records in [`docs/evidence/storage.jsonl`](../evidence/storage.jsonl); add one with `tools/evidence.py add`. Design records are in [sd-uhs](../evidence/sd-uhs.jsonl), [sd-uhs-recovery](../evidence/sd-uhs-recovery.jsonl), [sd-dma](../evidence/sd-dma.jsonl), [storage-write](../evidence/storage-write.jsonl), [mmc-multiblock-write](../evidence/mmc-multiblock-write.jsonl), [region-test-file-write](../evidence/region-test-file-write.jsonl) and [spi-native-dma](../evidence/spi-native-dma.jsonl). Earlier prose evidence is in [the historical log](../history/status-storage-20261101.md).
 
 <!-- evidence-table:begin -->
-75 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+79 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -143,4 +144,8 @@ Board results are records in [`docs/evidence/storage.jsonl`](../evidence/storage
 | `1796806573268792876-a69109f3` | 2026-12-09 | 3-3 | `56c5c289bf83` | returned | inconclusive | run_total 53.057 s, raw_run_rate 12.38 MB/s, raw_piece_rate 12.45 MB/s, paced_max_4k 221.7 ms, paced_max_64k 222.1 ms, paced_max_1m 223.5 ms |
 | `1796806835002331727-33a15965` | 2026-12-09 | 3-3 | `c772bda2fe2f` | returned | inconclusive | run_total 55.356 s, raw_run_rate 12.44 MB/s, slow_call 221.2 ms |
 | `1796807181694947465-2b33dc47` | 2026-12-09 | 3-3 | `014e544fb293` | returned | passed | run_total 59.404 s, raw_run_rate 12.46 MB/s, raw_piece_rate 15.34 MB/s, raw_run_max 705 ms, rate_64k 12.46 MB/s, rate_1m 12.45 MB/s, unpaced_p99_64k 58 us, unpaced_p99_1m 701 ms, unpaced_max_1m 701 ms, paced_p50_4k 0.9 us, paced_p50_64k 8.8 us, paced_p50_1m 156 us, paced_p99_4k 1.6 us, paced_p99_64k 564 us, paced_p99_1m 962 us, paced_max_4k 1.71 ms, paced_max_64k 1.73 ms, paced_max_1m 0.96 ms, mismatches 0 |
+| `1796807350705575882-ab6a07e0` | 2026-12-09 | 3-3 | `204a8469189d` | watchdog-reset | passed | run_total 71.613 s |
+| `1796807437582117648-bbe6394c` | 2026-12-09 | 3-3 | `204a8469189d` | returned | passed | run_total 23.359 s, cut_marker 3.4603e+07 B, cut_size 3.4603e+07 B, cut_records 33, cut_mismatches 0, cut_recoveries 1, cut_recovered_clusters 0 |
+| `1796807528689342208-86b4b9db` | 2026-12-09 | 3-3 | `658b491cb649` | watchdog-reset | passed | run_total 71.491 s |
+| `1796807608969171821-563dcda0` | 2026-12-09 | 3-3 | `658b491cb649` | returned | passed | run_total 20.721 s, cut_marker 6.81574e+06 B, cut_size 6.81574e+06 B, cut_records 104, cut_mismatches 0, cut_recoveries 1, cut_recovered_clusters 4 |
 <!-- evidence-table:end -->
