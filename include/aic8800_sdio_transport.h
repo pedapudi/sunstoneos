@@ -92,6 +92,16 @@ struct aic8800_sdio_transport {
      * (aic8800_sdio_transport.c, CREDIT). */
     uint8_t credit_read, credit_pool;
     uint64_t credit_until;
+    uint64_t chip_clear; /* host clock when the host's data frames will all have left the chip, at the assumed rate */
+    /* Data flow control as it went, for the record (a733_radio_flow): readings taken for data frames, readings that held
+     * a frame at the reserve or at the air cap, frames dropped at their deadline, the lowest reading, the last decision
+     * (0 sent, 1 reserve, 2 cap), the rate the estimate used, the last and largest held air, and the longest one frame
+     * waited (host ticks). */
+    struct {
+        uint32_t reads, holds_reserve, holds_cap, expired;
+        uint8_t credit_min, reason, rate;
+        uint64_t held, held_max, hold_since, hold_max;
+    } flow;
     /* CMD53 buffers, whole 64-byte lines each: descriptor DMA reaches them and cache maintenance covers them. */
     _Alignas(64) uint8_t tx[AIC8800_TRANSPORT_TX_BYTES];
     _Alignas(64) uint8_t rx[AIC8800_TRANSPORT_RX_BYTES];

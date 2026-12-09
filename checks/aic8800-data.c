@@ -249,6 +249,7 @@ int main(int argc,char **argv)
      * transfer takes the buffers a reading before it showed free: the third frame must wait for the host to read them
      * rather than overrun the chip. A count kept from one reading across transfers sends it and wedges the chip. */
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
+    data.rx_rate=54; /* a received rate at which the air cap (below) does not bind on these frames */
     chip.enabled=1;chip.pool=8;chip.queued=chip.received=chip.wedged=0;flow_reads=0;
     for(unsigned i=0;i<4;++i){
         if(i==2){uint8_t burst[12];cfm(burst,0,0);memset(receive,0,sizeof(receive));memcpy(receive,burst,sizeof(burst));
@@ -294,25 +295,35 @@ int main(int argc,char **argv)
     assert(aic8800_transport_take_data_result(&transport,&result)&&result.expired&&!result.bus_transferred);idle();
     m.card[1][3]=3;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
     bus_done();assert(sent_data==11&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
-    /* Air held in the chip. At 6 Mbit/s a full frame takes 2.05 ms of air (20.5 ticks here). With a pool of 20, a
-     * reading of 16 (4 frames held, 8.2 ms) lets a frame go, and 15 (5 frames, 10.2 ms) holds it back though above the
-     * reserve; the next reading follows one bus frame time (82 ticks), longer than half the held air. A reading of 5
-     * (15 frames, 30.7 ms) reads again after half that air, 154 ticks. */
+    /* Air held in the chip: only the host's own frames count, drained at the received rate.
+     * An idle start. The pool was learned at 20 while busy; now, with none of the host's frames in the chip, it reads 15
+     * (its other buffers hold received frames or its own work) at a received rate of 6 Mbit/s. The frame goes at its
+     * first reading. Counting the pool less the reading as held frames (5 frames, 10.2 ms at 6 Mbit/s, over the 10 ms
+     * cap) held it at every reading until its deadline. */
     data.rx_rate=6;
     m.card[1][3]=20;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
-    bus_done();assert(aic8800_transport_take_data_result(&transport,&result));idle();
-    m.card[1][3]=16;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
-    bus_done();assert(sent_data==13&&aic8800_transport_take_data_result(&transport,&result));idle();
+    bus_done();assert(aic8800_transport_take_data_result(&transport,&result));idle();m.now+=200;
     m.card[1][3]=15;flow_reads=0;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
-    for(unsigned i=0;i<1000&&flow_reads<1;++i)step();
-    const uint64_t held=flow_read_at;m.card[1][3]=5;
+    bus_done();assert(sent_data==13&&flow_reads==1&&aic8800_transport_take_data_result(&transport,&result));idle();
+    /* Before any rate is known the estimate drains at 1 Mbit/s and never stops a frame into an empty chip. */
+    data.rx_rate=0;m.now+=200;flow_reads=0;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    bus_done();assert(sent_data==14&&flow_reads==1&&aic8800_transport_take_data_result(&transport,&result));idle();
+    /* The cap and its timer. At 1 Mbit/s a frame of the request's 1,5xx bytes takes about 12.2 ms of air (122 ticks here);
+     * with a bus fast enough that its frame time is no floor, the next frame is held at the cap (one frame left in a pool
+     * of 20) and read again after half the held air, about 61 ticks, when it goes. */
+    data.rx_rate=1;host.card_hz=25000000;m.now+=2000;m.card[1][3]=19;
+    assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    bus_done();assert(sent_data==15&&aic8800_transport_take_data_result(&transport,&result));idle();
+    const uint32_t caps=transport.flow.holds_cap;flow_reads=0;
+    assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    for(unsigned i=0;i<1000&&transport.flow.holds_cap==caps;++i)step();
+    const uint64_t held=flow_read_at,air=transport.flow.held;
     for(unsigned i=0;i<1000&&flow_reads<2;++i)step();
-    assert(flow_reads==2&&flow_read_at-held>=82&&flow_read_at-held<=82+8&&sent_data==13);
-    const uint64_t full=flow_read_at;
-    for(unsigned i=0;i<1000&&flow_reads<3;++i)step();
-    assert(flow_reads==3&&flow_read_at-full>=154&&flow_read_at-full<=154+8&&sent_data==13);
-    m.card[1][3]=20;bus_done();assert(sent_data==14&&aic8800_transport_take_data_result(&transport,&result));idle();
-    data.rx_rate=0;
+    printf("air cap: held %llu ticks, re-read after %llu, cap holds %u, reads %u\n",(unsigned long long)air,
+        (unsigned long long)(flow_read_at-held),transport.flow.holds_cap-caps,flow_reads);fflush(stdout);
+    assert(transport.flow.holds_cap==caps+1&&air>=100&&flow_reads==2&&flow_read_at-held>=air/2&&flow_read_at-held<=air/2+8);
+    bus_done();assert(sent_data==16&&aic8800_transport_take_data_result(&transport,&result));idle();
+    host.card_hz=375000;data.rx_rate=0;m.now+=2000;
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));late_bus=1;
     bus_done();assert(data.state==AIC8800_DATA_FAULT&&data.result.bus_transferred);retained_fault();
