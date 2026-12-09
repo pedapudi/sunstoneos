@@ -815,6 +815,16 @@ received, which suggests that frames still arrived while transmission had
 stopped; the trail's last pass shows none, so this is unconfirmed. The probe
 now runs after 100 ms of any hold.
 
+Run 1796824527325119873-c9c1de17 adopted the vendor's power control and
+management sequence (docs/radio-transport.md, docs/radio-wifi.md). It returned
+normally with a clean failure before the scan. The session failed with the Wi-Fi
+worker's time error: a management command went unconfirmed within its 500 ms
+bound. The firmware had started; the record does not say which command
+went unanswered. The candidates are the messages new to this image: stack
+start, firmware version, channel access and coexistence. The power-control
+writes are also suspect: 4 to register 2 before binding, where the vendor writes
+it after, and the sleep after 30 ms idle.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
