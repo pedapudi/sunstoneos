@@ -37,12 +37,12 @@ def block():
     return '\n'.join(l[1:] for l in lines[i:j])
 
 
-def assemble(text, directory, clang='clang-21', lld=None):
+def assemble(text, directory, clang='clang-21', lld=None, entry='.Lfail_record'):
     lld = lld or Path.home() / '.cache/sunstoneos/host/usr/lib/llvm-21/bin/ld.lld'
     directory.mkdir(parents=True, exist_ok=True)
     source = directory / 'handler.S'
     source.write_text('#include "sealed-lifetime.h"\n.text\n.global entry\nentry:\n'
-                      '    stp x0, x1, [sp, #-16]!\n    b .Lfail_record\n' + text.replace('eret', 'b done') +
+                      '    stp x0, x1, [sp, #-16]!\n    b ' + entry + '\n' + text.replace('eret', 'b done') +
                       '\ndone:\n    nop\n.global finish\nfinish:\n    nop\n.balign 4096\n.global os_sealed\nos_sealed:\n    .space 8192\n')
     obj, image = directory / 'handler.o', directory / 'handler.bin'
     subprocess.run([clang, '--target=aarch64-none-elf', '-I', str(ROOT / 'apps/os'),
@@ -104,6 +104,35 @@ def main():
                            ('the replacement without the application\'s site', 'bfxil w4, w5, #0, #16', 'nop')):
         assert text.count(old) == 1, name
         assert check(text.replace(old, new), 'mutant-' + str(abs(hash(name)) % 1000)), 'the check did not notice ' + name
+    # The result word (SVC #0x5c0f, .Lresult_record): a finished application's payload bytes, first word and marker,
+    # stored only while FAULT is clear and only under the returning (3) and resident (2) lifetimes.
+    def result(text, label):
+        code = assemble(text, args.output / label, entry='.Lresult_record')
+        symbols = subprocess.run(['llvm-nm-21', str(args.output / label / 'handler.o')], capture_output=True, text=True).stdout
+        sealed = int(re.search(r'^([0-9a-f]+) T os_sealed', symbols, re.M).group(1), 16)
+        done = CODE + int(re.search(r'^([0-9a-f]+) T finish', symbols, re.M).group(1), 16)
+        wrong = []
+        for name, lifetime, fault, stored in (('returning, FAULT clear', 3, 0, True), ('resident, FAULT clear', 2, 0, True),
+                                              ('resident after a failure', 2, 0xfa1c4753, False), ('supervised', 1, 0, False)):
+            uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+            uc.mem_map(CODE, 0x100000); uc.mem_write(CODE, code); uc.mem_map(STACK, 0x10000); uc.mem_map(RTC, 0x1000)
+            uc.reg_write(UC_ARM64_REG_CPACR_EL1, 3 << 20)
+            uc.mem_write(RTC + 0x110, struct.pack('<4I', fault, 0x11111111, 0x22222222, 0x33333333))
+            uc.mem_write(CODE + sealed + 4100, struct.pack('<I', lifetime))
+            uc.reg_write(UC_ARM64_REG_SP, STACK + 0x8000)
+            uc.reg_write(UC_ARM64_REG_X0, 0x7d1c0955); uc.reg_write(UC_ARM64_REG_X1, 16)
+            uc.emu_start(CODE, done, count=1000)
+            got = struct.unpack('<4I', bytes(uc.mem_read(RTC + 0x110, 16)))
+            want = (fault, 16, 0x52534c54, 0x7d1c0955) if stored else (fault, 0x11111111, 0x22222222, 0x33333333)
+            if got != want:
+                wrong.append('%s: %s, wanted %s' % (name, [hex(x) for x in got], [hex(x) for x in want]))
+        return wrong
+    problem = result(text, 'result')
+    assert not problem, problem
+    for name, old, new in (('the result word without the FAULT test', 'cbnz w2, 4f', 'nop'),
+                           ('the result word without the lifetime test', 'b.ne 4f\n3:', 'nop\n3:')):
+        assert text.count(old) == 1, name
+        assert result(text.replace(old, new), 'result-mutant-' + str(abs(hash(name)) % 1000)), 'the check did not notice ' + name
     spec = importlib.util.spec_from_file_location('crumbs', ROOT / 'tools/a733-crumbs.py')
     crumbs = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(crumbs)
@@ -143,8 +172,13 @@ def main():
     record = decoded['board_failure']
     assert record['application_detail'] == 0x753 and record['core'] == 1 and record['group'] == 'thermal', record
     assert 'application failure 0x753 on core 1, then a device failure: thermal' in decoded['summary'], decoded['summary']
+    words = dict.fromkeys(crumbs.WORDS, 0)
+    words.update(tag=0x5c0dfa45, last=0x01115000, esr=16, elr=0x52534c54, far=0x7d1c0955)
+    decoded = crumbs.decode(words, 0xfa45)
+    assert decoded['result'] == {'payload_bytes': 16, 'first_word': '0x7d1c0955'}, decoded
+    assert 'result 0x7d1c0955 (16 bytes)' in decoded['summary'], decoded['summary']
     print('PASS second record: a device failure replaces an application failure in the retained words (level 0xc) and nothing else replaces a record; '
-          '7 seeded records, 18 owner decodes, the stage 3 words, 3 mutants fail')
+          '7 seeded records, 18 owner decodes, the stage 3 words, 3 mutants fail; result word: 4 cases, 2 mutants fail, decoded')
 
 
 if __name__ == '__main__':

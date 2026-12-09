@@ -1,7 +1,8 @@
 /* Entry and exception vectors of the virtual OS board: platform/qemu-smp/start.S
- * with the two breadcrumb supervisor calls of the A733 returning images
- * (include/sunstone_crumb.h): 0x5c0d records a stage and 0x5c0e records the
- * first board failure. Here they call the board's records in board.c. */
+ * with the three breadcrumb supervisor calls of the A733 returning images
+ * (include/sunstone_crumb.h): 0x5c0d records a stage, 0x5c0e records the
+ * first board failure and 0x5c0f a finished application's result word. Here
+ * they call the board's records in board.c. */
 .section .text.boot, "ax"
 .global _start
 _start:
@@ -134,6 +135,9 @@ synchronous_exception:
     mov x1, #0x5c0e
     cmp x0, x1
     b.eq .Lfail
+    mov x1, #0x5c0f
+    cmp x0, x1
+    b.eq .Lresult
     ldp x0, x1, [sp], #16
     b FreeRTOS_SWI_Handler
 .Lcrumb:
@@ -166,6 +170,21 @@ synchronous_exception:
     stp x18, x30, [sp, #128]
     ldp x0, x1, [sp, #160]
     bl qemu_os_crumb_fail
+    b .Lcrumb_return
+.Lresult:
+    // sunstone_crumb_result(word, bytes).
+    sub sp, sp, #160
+    stp x2, x3, [sp, #0]
+    stp x4, x5, [sp, #16]
+    stp x6, x7, [sp, #32]
+    stp x8, x9, [sp, #48]
+    stp x10, x11, [sp, #64]
+    stp x12, x13, [sp, #80]
+    stp x14, x15, [sp, #96]
+    stp x16, x17, [sp, #112]
+    stp x18, x30, [sp, #128]
+    ldp x0, x1, [sp, #160]
+    bl qemu_os_crumb_result
 .Lcrumb_return:
     ldp x2, x3, [sp, #0]
     ldp x4, x5, [sp, #16]

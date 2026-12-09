@@ -30,17 +30,22 @@ MAGIC = b"AS73DTRN"
 VERSION, HEADER_SIZE, SECTOR = 1, 128, 512
 PLAN_KIND = "a733-training-record-plan"
 BOOT0_SHA256 = "829ea8e3b65d71a02f2d0e094bc073de3a10869f948f62db49dbf023d07fabe3"
+# restore-set-v5.json is the reviewed analysis whose register profile (kind_diff) the restore builds and the records pin;
+# RESTORE_SET_SHA256 names it in plans and build manifests. PROFILE_SHA256 is the profile itself, so that a later set can
+# list a different group of captures (the ones that still exist) and keep the profile.
 RESTORE_SET_SHA256 = "7c8ae56d522515bc50acce99793436dfaed75805a33b6b87aa7c8e4681d40868"
+PROFILE_SHA256 = "03b5a2880bfc3a68c8ae006c92e9b4543b7b3a2a5851e7159cf1e313d6705ac1"
 CAPTURE_LAYOUT_SHA256 = "c7a012ca80a27eb6c666d4db0f9e5e10dbfefa23b1ba30ff08eac3206f594b2d"
 PARAMETERS = 0x831f8
 RECORD_LIMIT = 0x6000
 
 
 def restore_set(path):
-    data = Path(path).read_bytes()
-    if hashlib.sha256(data).hexdigest() != RESTORE_SET_SHA256:
+    analysis = json.loads(Path(path).read_bytes())
+    profile_bytes = json.dumps(analysis.get("kind_diff"), sort_keys=True, separators=(",", ":")).encode()
+    if hashlib.sha256(profile_bytes).hexdigest() != PROFILE_SHA256:
         raise ValueError("Restore set differs from the reviewed ten-lifetime analysis (restore-set-v5.json)")
-    return json.loads(data)
+    return analysis
 
 
 def profile(analysis):

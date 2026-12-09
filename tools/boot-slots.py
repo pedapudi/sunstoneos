@@ -23,6 +23,11 @@ BOOT_AREA_SECTORS = 40960
 ALLOCATION_UNIT = 8192  # 4 MiB, a common SD erase/allocation unit.
 SLOT_MAGIC = int.from_bytes(b'AS73SLOT', 'big')
 VERSION, EXTENTS, IMAGE, ASSET = 1, 4, 1, 2
+# Header flag: stage 2 enters the slot on any cold boot of the card gate, not only a boot-once boot (rule 3 of
+# docs/designs/card-boot.md, stage 4). Only an image that stops itself may carry it: the linked stop-on-finish
+# profile (apps/os/services.c, os_resident_test_profile) ends renewal when the application finishes.
+AUTONOMOUS = 1
+STOP_ON_FINISH_PROFILE = struct.pack('<3Q', 0x3154534554525353, 1, 0x5000)
 LOAD_BASE, LOAD_LIMIT = memory_layout.record()['boot_slot_load']
 HEADER = struct.Struct('<QIIQQIIQ16x')
 EXTENT = struct.Struct('<QQQII32s')
@@ -56,9 +61,9 @@ def read_at(fd, sector, count):
     return data
 
 
-def pack_header(slot, generation, entry, extents):
+def pack_header(slot, generation, entry, extents, flags=0):
     body = HEADER.pack(SLOT_MAGIC, VERSION, 'AB'.index(slot), generation,
-                       ~generation & MASK64, len(extents), 0, entry)
+                       ~generation & MASK64, len(extents), flags, entry)
     for e in extents:
         body += EXTENT.pack(e['first_sector'], e['bytes'], e['load'], e['kind'], 0,
                             bytes.fromhex(e['sha256']))
@@ -74,7 +79,7 @@ def check_header(raw, slot, card_sectors):
     if hashlib.sha256(raw[:480]).digest() != raw[480:512]:
         return 'digest', None
     if (version != VERSION or index != 'AB'.index(slot) or not generation
-            or inverse != ~generation & MASK64 or not 1 <= count <= EXTENTS or flags
+            or inverse != ~generation & MASK64 or not 1 <= count <= EXTENTS or flags & ~AUTONOMOUS
             or any(raw[48:64]) or any(raw[320:480])):
         return 'fields', None
     extents = []
@@ -100,7 +105,8 @@ def check_header(raw, slot, card_sectors):
     image = extents[0]
     if entry & 3 or entry < image['load'] or entry - image['load'] >= image['bytes']:
         return 'fields', None
-    return 'valid', {'slot': slot, 'generation': generation, 'entry': entry, 'extents': extents}
+    return 'valid', {'slot': slot, 'generation': generation, 'entry': entry, 'extents': extents,
+                     'autonomous': bool(flags & AUTONOMOUS)}
 
 
 def inspect(fd, card_sectors):
@@ -366,14 +372,20 @@ def plan(args):
                             'load': load, 'kind': kind, 'sha256': sha(data)})
         if len(payload) > region['blocks'] * SECTOR:
             raise ValueError('Payload exceeds slot %s' % slot)
-        header = pack_header(slot, generation, args.entry, extents)
+        flags = 0
+        if getattr(args, 'autonomous', False):
+            image_path = parse_load(args.image)[0]
+            if Path(image_path).read_bytes().count(STOP_ON_FINISH_PROFILE) != 1:
+                raise ValueError('An autonomous slot needs a stop-on-finish image (one os_resident_test_profile)')
+            flags = AUTONOMOUS
+        header = pack_header(slot, generation, args.entry, extents, flags)
         if check_header(header, slot, card_sectors)[0] != 'valid':
             raise ValueError('Slot contents violate the loader admission rules')
         # After an interrupted apply that wrote its header, the new slot is
         # selected and a fresh plan would overwrite the previous image.
         active = current['slots'][current['selected']]['parsed'] if current['selected'] else None
         same = lambda e: (e['bytes'], e['load'], e['kind'], e['sha256'])
-        if active and active['entry'] == args.entry and \
+        if active and active['entry'] == args.entry and active['autonomous'] == bool(flags) and \
                 [same(e) for e in active['extents']] == [same(e) for e in extents]:
             raise ValueError('Selected slot %s already holds these contents; if an earlier plan '
                              'stopped, resume it with apply' % current['selected'])
@@ -401,7 +413,8 @@ def plan(args):
         write_new(output / record['file'], data)
     result = {'schema': 1, 'kind': PLAN_KIND, 'card_sectors': card_sectors,
               'allocation_sha256': sha(allocation_raw), 'slot': slot, 'generation': generation,
-              'entry': args.entry, 'extents': extents, 'before': public(current), 'writes': records,
+              'entry': args.entry, 'autonomous': bool(flags), 'extents': extents, 'before': public(current),
+              'writes': records,
               'output_directory': str(output)}
     write_new(output / 'plan.json', (json.dumps(result, indent=2) + '\n').encode())
     return result
@@ -502,6 +515,9 @@ def main(argv=None):
     p.add_argument('--os-session', help='Unassigned zero-epoch typed OS session; bind its slot generation')
     p.add_argument('--legacy-os-session', action='store_true', help='Use the historical fixed recorded OS session layout')
     p.add_argument('--container', help='prepare-microsd-boot.py manifest to install after the slot')
+    p.add_argument('--autonomous', action='store_true',
+                   help='Set the autonomous-boot flag: stage 2 enters this slot on any cold boot of the card gate, such as a '
+                   'power-up (docs/designs/card-boot.md, stage 4); the image must carry the stop-on-finish profile')
     p.add_argument('--output', required=True, help='New plan directory')
     p = sub.add_parser('apply', help='Apply a plan to an ordinary card image file')
     p.add_argument('--plan', required=True)

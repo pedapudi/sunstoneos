@@ -704,6 +704,12 @@ def main():
         bad[1]['load'] = 0x47000000 - 1024  # Asset would run into the monitor reservation.
         forged[header_b * 512:header_b * 512 + 512] = slots.pack_header('B', 2, 0x41000000, bad)
         run('slot-b-load-window', forged, (1, 'A', True))
+        # Stage 4: the autonomous-boot flag (bit 0) leaves slot B valid; any other flag bit makes its header 'fields'.
+        for name, flags, expected in (('slot-b-autonomous-flag', 1, 'B'), ('slot-b-unknown-flag', 2, 'A')):
+            flagged = image(both)
+            flagged[header_b * 512:header_b * 512 + 512] = slots.pack_header('B', plan_data['generation'], plan_data['entry'],
+                                                                             plan_data['extents'], flags)
+            run(name, flagged, (1, expected, True))
         faulted = run('read-fault', image(both), (11, None, False),
                       fail_sector=extent('B', 0)['first_sector'])
         assert faulted['mmc_error'] == 6 and faulted['slots']['B']['load'] == 'read'

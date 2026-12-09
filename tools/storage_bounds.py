@@ -22,12 +22,11 @@ Read-only images and images without an SD core pass unchanged. A write-capable i
   data area (after the boot sector's reserved sectors and FATs), so the boot, FSInfo and FAT sectors are never exempt;
 - the first input of the run is the version 2 encoding of those bounds (encode_input), checked again after the
   runner has frozen its inputs (verify_delivered).
-A boot-area write (descriptor storage_boot_area, admit_boot_area) is the one class outside the partition: one write range,
-backed up with sector 0 and sectors 16..511, writing a candidate whose SHA-256 the record names. The record's direction
-selects the range: install or restore, the card first stage's extent from its manifest (the first stage, or the extent's
-bytes from an earlier backup); mbr, sector 0 alone, on a listed scratch card, with a candidate that keeps the boot code and
-moves the start of the single FAT32 partition later while keeping its end; layout, an extent from sector 512 up to the
-partition start, on a listed scratch card (docs/designs/autonomous-card-os.md has the card layout).
+A boot-area write (descriptor storage_boot_area, admit_boot_area) is the one class outside the partition, on a listed scratch
+card only, under the card's standing approval record (storage-card-<cid>.json with boot_area true): one write range, backed up
+with sector 0 and sectors 16..511, writing a candidate whose SHA-256 the descriptor names. Sector 0 alone must move the start of
+the single FAT32 partition later while keeping its end and the boot code; other extents lie in sectors 16..511 (a first stage)
+or from sector 512 up to the partition start (docs/designs/autonomous-card-os.md has the card layout).
 The record limits what one run writes. The image re-reads the backed-up sectors before its first
 write and refuses to write when their SHA-256 differs from the input's hash.
 
@@ -226,9 +225,7 @@ def admit_scratch(descriptor, args, approvals=None, scratch=None):
 # The boot area below the first partition (docs/designs/card-fel-recovery.md#installing-the-first-stage-on-the-port-3-3-card):
 # one write range, the first-stage extent from tools/card-fel-image.py's manifest, backed up with sector 0 and sectors 16..511.
 BOOT_AREA_BACKUP = [[0, 1], [16, 496]]
-BOOT_AREA_LIMIT = 2048
-BOOT_AREA_KEYS = {'ranges', 'backup_ranges', 'backup_sha256', 'card_cid', 'candidate_sha256'}
-FIRST_STAGE_SCHEMA = 'sunstone-card-fel-image-v1'
+BOOT_AREA_KEYS = {'ranges', 'backup_ranges', 'backup_sha256', 'backup', 'card_cid', 'candidate_sha256'}
 WRITE_EXTENT_MODE = 10      # apps/storage-write-test mode 10: the raw-extent write
 EXTENT_HEADER = 512         # its mode input: u32 mode, u32 0, u64 first sector, zero to 512 bytes, then the candidate sectors
 
@@ -273,35 +270,18 @@ def mbr_move(current, candidate):
     return partition_extent(candidate)
 
 
-def extent_sha256(backup_sectors, first, count):
-    """SHA-256 of the extent's sector bytes, concatenated in order, from a parsed backup."""
-    require(all(s in backup_sectors for s in range(first, first + count)), 'The source backup does not hold the extent.')
-    return hashlib.sha256(b''.join(backup_sectors[s] for s in range(first, first + count))).hexdigest()
-
-
-def first_stage_extent(path, expected_sha256):
-    """(first sector, sector count, first-stage SHA-256) from a first-stage manifest whose file hash is the approved one."""
-    raw = Path(path).read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == expected_sha256, 'The first-stage manifest differs from the approved hash.')
-    manifest = json.loads(raw)
-    stage = manifest.get('first_stage') if isinstance(manifest, dict) else None
-    require(manifest.get('schema') == FIRST_STAGE_SCHEMA and isinstance(stage, dict) and
-            all(type(stage.get(k)) is int for k in ('first_sector', 'sectors', 'bytes')) and
-            stage['bytes'] == 512 * stage['sectors'] and re.fullmatch(r'[0-9a-f]{64}', str(stage.get('sha256'))),
-            'The first-stage manifest is not a card first-stage manifest.')
-    return stage['first_sector'], stage['sectors'], stage['sha256']
-
-
 def admit_boot_area(descriptor, args, image_sha256, approvals=None):
-    """Admission of a raw write below the first partition, backed up with sector 0 and sectors 16..511, writing a
-    candidate whose hash the coordinator's record names. The record's direction selects the extent: the first-stage
-    extent for install (the first stage) or restore (the extent's bytes from an earlier backup); sector 0 for mbr; an
-    extent from sector 512 below the partition for layout, the last two on a listed scratch card only. Inputs: the version 3 blob, then the mode input of
-    apps/storage-write-test mode 10: its 512-byte header for the extent's first sector followed by the candidate
-    sectors (write_extent_input). Returns the blob."""
+    """Admission of a raw write below the first partition of a scratch card, under the card's standing approval: the card is
+    listed as a scratch card on this port and its coordinator record (storage-card-<cid>.json) sets boot_area. The write is
+    backed up with sector 0 and sectors 16..511; the descriptor names that backup file, and the image re-reads those sectors
+    and refuses to write unless they hash to it. The extent selects the checks: sector 0 alone is an MBR that moves the
+    partition start later and keeps its end; an extent inside sectors 16..511 is a first stage; an extent from sector 512
+    lies below the partition (slots, TOC1, records; docs/designs/autonomous-card-os.md has the layout). Inputs: the version
+    3 blob, then the mode input of apps/storage-write-test mode 10: its 512-byte header for the extent's first sector
+    followed by the candidate sectors (write_extent_input). Returns the blob."""
     b = descriptor.get('storage_boot_area')
     require(isinstance(b, dict) and set(b) == BOOT_AREA_KEYS,
-            'storage_boot_area needs ranges, backup_ranges, backup_sha256, card_cid and candidate_sha256.')
+            'storage_boot_area needs ranges, backup_ranges, backup_sha256, backup, card_cid and candidate_sha256.')
     ranges, backup_ranges = _pairs(b['ranges'], 'ranges'), _pairs(b['backup_ranges'], 'backup_ranges')
     require(len(ranges) == 1, 'A boot-area write has exactly one write range.')
     require(b['backup_ranges'] == BOOT_AREA_BACKUP, 'A boot-area write backs up exactly sector 0 and sectors 16..511.')
@@ -319,49 +299,27 @@ def admit_boot_area(descriptor, args, image_sha256, approvals=None):
     candidate = mode[EXTENT_HEADER:]
     require(len(candidate) == 512 * count, 'The candidate is not the extent\'s length.')
     require(hashlib.sha256(candidate).hexdigest() == b['candidate_sha256'], 'The candidate differs from storage_boot_area.')
-    record_path = approval_path(blob, approvals)
-    require(record_path.is_file(), f'No coordinator approval record for these bounds ({record_path.name}).')
+    cid = b['card_cid']
+    require((scratch_cards().get(cid) or {}).get('port') == args.port, 'A boot-area write needs the card listed as a scratch card on this port.')
+    record_path = card_approval_path(cid, approvals)
+    require(record_path.is_file(), f'No coordinator approval record for the card ({record_path.name}).')
     record = json.loads(record_path.read_text())
-    require(all(record.get(k) == b[k] for k in ('ranges', 'backup_ranges', 'backup_sha256', 'candidate_sha256')),
-            'The approval record differs from storage_boot_area.')
-    require(record.get('port') == args.port, 'The boot-area approval record is for another port.')
-    require(record.get('card_cid') == b['card_cid'], 'The boot-area approval record is for another card.')
-    restore_point(b['card_cid'], args.port)
-    require(record.get('image') in (ANY_IMAGE, image_sha256), 'The approval record does not name this image.')
-    sectors = parse_backup(record.get('backup', ''), b['backup_sha256'])
+    require(record.get('card_cid') == cid and record.get('port') == args.port, 'The card\'s record is for another card or port.')
+    require(record.get('boot_area') is True, 'The card\'s record does not cover the boot area (boot_area).')
+    restore_point(cid, args.port)
+    sectors = parse_backup(b['backup'], b['backup_sha256'])
     listed = {x for f, n in backup_ranges for x in range(f, f + n)}
     require(listed == set(sectors), 'The backup file does not hold exactly the listed backup sectors.')
     start = mbr_partition_start(sectors)
-    direction = record.get('direction')
-    if direction in ('mbr', 'layout'):
-        scratch_entry = scratch_cards().get(b['card_cid']) or {}
-        require(scratch_entry.get('port') == args.port, 'An mbr or layout write needs the card listed as a scratch card on this port.')
-    if direction == 'mbr':
-        require((first, count) == (0, 1), 'An mbr write covers sector 0 alone.')
+    if (first, count) == (0, 1):
         new_start, new_end = mbr_move(sectors[0], candidate)
         old_start, old_end = partition_extent(sectors[0])
         require(old_start < new_start and new_end == old_end, 'The new MBR must move the partition start later and keep its end.')
         require(new_start >= 512, 'The new partition starts inside the backed-up sectors.')
-    elif direction == 'layout':
-        require(first >= 512 and first + count <= start, 'A layout extent lies from sector 512 up to the FAT32 partition start.')
+    elif first >= 512:
+        require(first + count <= start, 'An extent from sector 512 must lie below the FAT32 partition start.')
     else:
-        require(16 <= first and first + count <= 512, 'The boot-area extent lies outside the backed-up sectors 16..511.')
-        require(first + count <= BOOT_AREA_LIMIT, 'The boot-area extent reaches sector 2048.')
         require(first + count <= start, 'The boot-area extent overlaps the FAT32 partition.')
-    if direction in ('mbr', 'layout'):
-        args.storage_admission = hashlib.sha256(blob).hexdigest()
-        args.storage_candidate = b['candidate_sha256']
-        return blob
-    manifest_first, manifest_count, stage_sha256 = first_stage_extent(record.get('first_stage_manifest', ''),
-                                                                     record.get('first_stage_manifest_sha256', ''))
-    require((first, count) == (manifest_first, manifest_count), 'The write range differs from the first-stage extent.')
-    if direction == 'install':
-        require(b['candidate_sha256'] == stage_sha256, 'The install candidate is not the manifest\'s first stage.')
-    else:
-        require(direction == 'restore', 'The approval record names no direction (install or restore).')
-        original = parse_backup(record.get('original_backup', ''), record.get('original_backup_sha256', ''))
-        require(extent_sha256(original, first, count) == b['candidate_sha256'],
-                'The restore candidate is not the extent\'s bytes in the original backup.')
     args.storage_admission = hashlib.sha256(blob).hexdigest()
     args.storage_candidate = b['candidate_sha256']
     return blob

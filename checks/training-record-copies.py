@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Check paired record selection and backup-first plans on ordinary files.
 
-Records come from actual preserved captures. Card geometry and storage sessions
+Records come from actual captures. The set's own p0 capture of port 3-3 is built here. The other two records were built
+from captures of 2026-10-25 whose directories the evidence cleanup of 2026-12-08 deleted; their original bytes are kept in
+the restore set's directory with the capture they came from, and are checked by hash. Card geometry and storage sessions
 come from the real producers; all sector interruptions are host models.
 """
 import argparse
@@ -17,7 +19,7 @@ import struct
 
 ROOT=Path(__file__).resolve().parents[1]
 GATE_RUNS = [
-    ['--restore-set', '{cache}/evidence/dram-restore-v5-1031/restore-set-v5.json', '--boot0', '{cache}/sources/board-boot/boot0_sdcard_orangepizero3w.fex', '--output', '{output}'],
+    ['--restore-set', '{cache}/evidence/dram-restore-v6-1208/restore-set-v6.json', '--boot0', '{cache}/sources/board-boot/boot0_sdcard_orangepizero3w.fex', '--output', '{output}'],
 ]
 def module(name,file):
     spec=importlib.util.spec_from_file_location(name,ROOT/'tools'/file)
@@ -39,7 +41,12 @@ def actual(session,port):
     path=next(Path(c['path']) for c in analysis['captures'] if f'board-session-20261025-{session}/' in c['path']
               and c['port']==port and c['path'].endswith('capture-1'))
     return t.build(t.from_capture(path,a.restore_set,a.boot0,1))
-one,two,foreign=actual(27,'3-3'),actual(25,'3-3'),actual(35,'3-1')
+def preserved(port):
+    kept=json.loads((a.restore_set.parent/'records.json').read_text())['records']
+    item=next(r for r in kept if r['port']==port);data=(a.restore_set.parent/item['file']).read_bytes()
+    assert hashlib.sha256(data).hexdigest()==item['sha256'] and len(data)==item['bytes'],item['file']
+    t.parse(data);return data
+one,two,foreign=preserved('3-3'),actual(25,'3-3'),preserved('3-1')
 assert one!=two
 for name,data in [('reference',one),('next-reference',two),('other-board',foreign)]: (a.output/(name+'.bin')).write_bytes(data)
 image=a.output/'card.img'

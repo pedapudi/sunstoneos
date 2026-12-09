@@ -38,7 +38,7 @@ GATE_STATE = {0x02050014: 0xb1, 0x02050010: 1, 0x02050018: 2}
 
 
 def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, restarted=None, srst_resets=True, retained=False,
-                 dmac=None, expiry=None):
+                 dmac=None, expiry=None, flags=0):
     """Run actual enter() through refusal or image entry; model only MMIO/counter.
 
     SD loading/hashing and CPU ownership precede this boundary. No SD operation
@@ -51,6 +51,7 @@ def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, re
     the cold owner report retained secondaries, so finish() parks. `dmac` sets
     the DMAC value the armed-stop build's card_stop() would have read. With `expiry` (counter ticks), an enabled WDT0
     resets the board, ending the run as 'watchdog-expiry', at the first counter read that far after its last restart.
+    `flags` is the slot header's flags word (bit 0: the autonomous-boot flag).
     """
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     cpu.mem_map(0x41000000, 0x7000000)
@@ -67,7 +68,7 @@ def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, re
     cpu.mem_write(image.address('a733_stage2_report') + 368, record.to_bytes(8, 'little'))
     header = bytearray(512)
     struct.pack_into('<Q', header, 16, GENERATION)
-    struct.pack_into('<I', header, 32, 2)
+    struct.pack_into('<2I', header, 32, 2, flags)
     struct.pack_into('<Q', header, 40, ENTRY)
     struct.pack_into('<3Q', header, 128, 40960, len(raw), SESSION)
     cpu.mem_write(SLOT, bytes(header))
@@ -435,6 +436,19 @@ def main():
                                             ('once-not-consumed-rom-return', GATE_STATE, 0x0c029041, False),
                                             ('fel-entry-rom-return', {}, 0, False)):
         result = native_entry(image, plain, initial, consumed=consumed, record=record)
+        assert result['terminal'] == 'refused', name
+        assert not any(0x02050000 <= address < 0x02051000 for address, _ in result['writes']), name
+        assert struct.unpack_from('<2Q', result['report'], 24) == (8, 0xb1), name
+        results.append(dict(name=name, accepted=False, linked=True))
+    # Stage 4: a slot with the autonomous-boot flag enters on a cold power-up record of the gate, keeping the gate's
+    # arming with one restart. The flag does not admit a boot that the gate did not make.
+    result = native_entry(image, plain, GATE_STATE, consumed=True, record=0x0c028000, flags=1)
+    assert result['terminal'] == 'entered' and [a for a, _ in result['writes']] == [0x0205000c], result['writes']
+    assert last_steps(result['marks'])[-1] == (0x0f, 0), result['marks']
+    results.append(dict(name='autonomous-cold-power-up-enters', accepted=True, linked=True))
+    for name, initial, record, consumed in (('autonomous-gate-not-consumed-rom-return', GATE_STATE, 0x0c028000, False),
+                                            ('autonomous-fel-entry-rom-return', {}, 0, False)):
+        result = native_entry(image, plain, initial, consumed=consumed, record=record, flags=1)
         assert result['terminal'] == 'refused', name
         assert not any(0x02050000 <= address < 0x02051000 for address, _ in result['writes']), name
         assert struct.unpack_from('<2Q', result['report'], 24) == (8, 0xb1), name

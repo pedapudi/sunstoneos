@@ -392,12 +392,12 @@ lie outside every partition.
   unchanged and GP2 holds `0x0c024041`, the warm record with the mode `0x41`
   that the runner armed.
 - **Boot-area storage admission.** Descriptor key `storage_boot_area`
-  (`tools/storage_bounds.py:admit_boot_area`) admits one write range equal to
-  the extent in the first-stage manifest, ending below sector 2048 and below
-  the partition start, with backup ranges `[0,1]` and `[16,496]`. The
-  approval record names the backup, the candidate's SHA-256, the manifest and
-  its hash, and the direction: `install` requires the manifest's first stage,
-  and `restore` requires the extent's bytes from a named earlier backup.
+  (`tools/storage_bounds.py:admit_boot_area`) admits one write range below
+  the partition start, with backup ranges `[0,1]` and `[16,496]`, on a
+  scratch card whose standing record sets `boot_area` (2026-12-08; before
+  that, each write had its own record naming a first-stage manifest and an
+  install or restore direction). The descriptor names the backup and the
+  candidate's SHA-256.
 - **Raw-extent write.** Mode 10 of `apps/storage-write-test` takes the bounds
   blob and a mode input that holds a 512-byte header and the candidate
   sectors. `ss_storage_enable` re-reads the backup ranges and refuses unless

@@ -940,6 +940,10 @@ def main():
     c.require(c.main['core'] == '2' and c.main['regions'] == '1', 'application placement or grant differs')
     c.require(c.finished is not None and c.finished['status'] == '1', 'the application did not finish')
     c.require(bytes.fromhex(c.finished['result']) == expected, 'the result differs from the Adler-32 of the input')
+    # The result word beside the stop reason (SVC #0x5c0f): the payload's first word, the Adler-32, and its length.
+    crumb = lines(c.output, 'RESULT-CRUMB')
+    c.require(len(crumb) == 1 and int(crumb[0]['word'], 16) == adler32(data) and crumb[0]['bytes'] == str(len(expected)),
+              'the result word differs from the result record: %s' % crumb)
     c.require(int(c.main['t_us']) <= int(c.finished['t_us']), 'the application finished before it started')
     c.require(c.cleared is not None, 'the OS never cleared the thermal throttle')
     boot_line = lines(c.output, 'BOOT')[0]
@@ -1021,6 +1025,8 @@ def main():
     c.require('USB0-START' not in c.output, 'an ungranted resident USB0 task started')
     c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected
               and int(c.finished['t_us']) >= 5_000_000, 'the resident session did not outlive the first watchdog expiry')
+    crumb = lines(c.output, 'RESULT-CRUMB')
+    c.require(len(crumb) == 1 and int(crumb[0]['word'], 16) == adler32(data), 'the resident result word differs: %s' % crumb)
     # The card boot's handoff: the board holds boot0's APB1 (SYS24M/1, the virtual board's seed), while the session
     # carries the FEL ROM's (PERI0/6, 100 MHz), as tools/board_state.py records it from a FEL contact. The thermal owner
     # reads APB1 itself, so its startup adopts boot0's value and the application finishes; an owner that takes the
