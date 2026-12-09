@@ -963,6 +963,13 @@ driver is on its own line and records that line in the fault site, which
 `resident-boot0-apb1`, and `thermal-clock-closed` replaces the case that
 expected a closed sensor clock to fail.
 
+A FEL run of hello-compute with the change (`1796774464669189673-3e1d992e`,
+port 3-1) started thermal on the FEL handoff's PERI0/6 path. It returned the
+Adler-32 of its input and came back normally in 21.76 s. The next card boot
+uses slot A generation 5 (runtime `0112671c` of the stop-on-finish image
+`b57df615`, cold session `ec8194fe`, input `369b1ccb`), drafted from the
+17-part capture `s12cap`. The payload's previous contents are `3dac29ca`.
+
 ### Stage 4: autonomous power-on
 
 The runner cannot remove power, so the power-on boot is recorded when it
