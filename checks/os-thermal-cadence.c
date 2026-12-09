@@ -24,7 +24,7 @@ static struct os_thermal_reading cadence_rows[CADENCE_ROWS];
 uint8_t cadence_report[sizeof(struct os_thermal_report)+CADENCE_ROWS*sizeof(struct os_thermal_reading)];
 static uint64_t read_delay;
 #define model_time host_time_us()
-static unsigned reads,clocks,failures,poll_ready,valid_mask;
+static unsigned reads,clocks,failures,poll_ready,valid_mask,read_fault;
 static int rearm_ok;
 static int32_t temperature;
 
@@ -43,17 +43,23 @@ int os_cpu_clock_step(const struct a733_thermal_policy *p){(void)p;++clocks;retu
 int os_cpu_clock_busy(void){return (int)clock_busy;}
 /* The NPU admission window that the step publishes; this model checks the CPU path only. */
 void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now){(void)allow;(void)stop;(void)until;(void)now;}
+static uint32_t last_fail_value;
 void board_fail_at(uint32_t site,uint32_t value,const void *caller)
-{(void)site;(void)value;(void)caller;++failures;}
+{(void)site;(void)caller;last_fail_value=value;++failures;}
 int gicv3_spi_mask(const struct gicv3_spi *irq){(void)irq;return 1;}
 int gicv3_spi_rearm(const struct gicv3_spi *irq){(void)irq;return rearm_ok;}
+/* The registry latches its fault flag when a driver retains its token, as drivers/clock/a733_clock_leases.c does. */
 enum a733_clock_result a733_clock_retain(struct a733_clock_leases *c,const struct a733_clock_token *t)
-{(void)c;(void)t;return A733_CLOCK_OK;}
+{(void)c;(void)t;atomic_store_explicit(&providers.shared.clocks.failed,1,memory_order_release);return A733_CLOCK_OK;}
 enum a733_thermal_result cadence_poll(struct a733_thermal *d)
 {(void)d;return poll_ready?A733_THERMAL_READY:A733_THERMAL_PENDING;}
 enum a733_thermal_result cadence_read(struct a733_thermal *d,uint64_t deadline,struct a733_thermal_sample *s)
 {
-    (void)d;(void)deadline;
+    (void)deadline;
+    if(read_fault){
+        /* A driver fault, as fault_at in drivers/thermal/a733_thermal.c: its site, the fault flag, the token retained. */
+        d->fault=1;d->fault_site=read_fault;(void)a733_clock_retain(NULL,NULL);return A733_THERMAL_RETAINED;
+    }
     if(reads<256)cadence_read_times[reads]=model_time;
     ++reads;host_advance_us(read_delay);
     if(!valid_mask)return A733_THERMAL_AGAIN;
@@ -91,7 +97,7 @@ int cadence_control(unsigned op,uint64_t at,uint64_t value)
         memset(&board,0,sizeof(board));memset(cadence_state,0,sizeof(cadence_state));
         memset(cadence_report,0,sizeof(cadence_report));
         thermal_record_origin_us=0;
-        clock_busy=0;reads=clocks=failures=0;read_delay=0;poll_ready=0;rearm_ok=1;temperature=40000;valid_mask=31;
+        clock_busy=0;reads=clocks=failures=read_fault=0;last_fail_value=0;read_delay=0;poll_ready=0;rearm_ok=1;temperature=40000;valid_mask=31;
         thermal.handle=xTaskGetCurrentTaskHandle();thermal.active=1;thermal.masked=1;
         thermal.driver.initialized=1;board.session.deadline_us=at+60000000;
         board.session.epoch=11;board.session.generation=12;
@@ -121,6 +127,9 @@ int cadence_control(unsigned op,uint64_t at,uint64_t value)
     else if(op==12)result=(int)idle_deadline();
     else if(op==13)clock_busy=(unsigned)value;
     else if(op==14){rearm_ok=0;thermal.masked=1;}
+    else if(op==15)read_fault=(unsigned)value;
+    else if(op==17){thermal.driver.fault=1;thermal.driver.fault_site=(uint32_t)value;atomic_store_explicit(&providers.shared.clocks.failed,1,memory_order_release);}
+    else if(op==16)result=(int)last_fail_value;
     cadence_state[0]=atomic_load_explicit(&readings.count,memory_order_acquire);
     cadence_state[1]=readings.next;cadence_state[2]=reads;cadence_state[3]=clocks;
     cadence_state[4]=failures;cadence_state[5]=thermal.active;
