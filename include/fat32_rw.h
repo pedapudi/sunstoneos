@@ -106,6 +106,7 @@ struct fwr_volume {
     uint32_t spc, csize, reserved, fat_sectors, root, clusters, au, max_write;
     uint32_t free_clusters, next_hint;     /* 0xffffffff: unknown */
     uint8_t fsinfo_valid, dirty_set, fats;
+    uint8_t align_ok;                      /* some cluster starts on an allocation unit boundary (data_start is a multiple of gcd(spc, au)) */
     uint32_t window_first;                 /* FAT sector index of the window start; ~0u: none */
     uint32_t window_valid_sectors;
     uint8_t in_recovery;

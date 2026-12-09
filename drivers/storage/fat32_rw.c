@@ -250,6 +250,10 @@ static int mount_transaction(struct fwr_volume *v, const struct fwr_config *cfg)
     v->spc = spc; v->csize = spc * S; v->reserved = reserved; v->fats = (uint8_t)fats; v->fat_sectors = fsz;
     v->root = root; v->clusters = clusters;
     v->fat1 = cfg->base + reserved; v->fat2 = v->fat1 + fsz; v->data_start = cfg->base + data;
+    { /* A run can start on an allocation unit boundary only when a cluster does: cluster sectors are data_start + k * spc. A volume formatted
+       * without that alignment has none, and a search for one would read the whole FAT to find that out, at every reservation. */
+      uint32_t a = v->spc, b = v->au; while (b) { uint32_t t = a % b; a = b; b = t; }
+      v->align_ok = v->data_start % a == 0; }
     uint32_t info = le16(b + 48);
     if (info && info != 0xffff && info < reserved) {
         uint8_t save[S];
@@ -597,7 +601,7 @@ static int find_free_run_once(struct fwr_volume *v, uint32_t want, int align, st
 
 static int find_free_run(struct fwr_volume *v, uint32_t want, int align, struct fwr_run *out)
 {
-    if (align && (uint64_t)want * v->csize >= (uint64_t)v->au * S) {
+    if (align && v->align_ok && (uint64_t)want * v->csize >= (uint64_t)v->au * S) {
         int r = find_free_run_once(v, want, 1, out);
         if (r == FWR_OK && out->length == want) return r;
         if (r != FWR_OK && r != FWR_FULL) return r;
@@ -1082,6 +1086,9 @@ static int start_flight(struct fwr_file *f)
     int stop;
     r = plan_run(f, boff, end, unaligned_ok, &sector, &sectors, &stop);
     if (r) return r < 0 ? r : 0;
+    /* One flush unit at most: the card writes in allocation units, and the caller that waits for a run waits no longer than one unit's write. */
+    uint64_t unit = flush_unit(f), unit_end = sector - sector % unit + unit;
+    if (sector + sectors > unit_end) sectors = unit_end - sector;
     if (sectors > 0x7fffffffu || !guard(v, sector, (uint32_t)sectors)) return FWR_REFUSED;
     if (d->yield) d->yield(d->context);
     if (d->write_start(d->context, sector, (uint32_t)sectors, f->buffer, v->transaction_token) != 1) return 0;

@@ -26,6 +26,7 @@ APP = ROOT / 'apps/storage-fs-test'
 spec = importlib.util.spec_from_file_location('storage_fs_host', APP / 'host.py')
 host = importlib.util.module_from_spec(spec); spec.loader.exec_module(host)
 BASE, PART_SECTORS, AU = 32768, 131072, 128
+ODD_SECTORS = 140000          # two sectors a cluster, 33 reserved and no alignment: the data area starts off every cluster boundary of the unit
 MIB = 1 << 20
 
 
@@ -71,6 +72,18 @@ def main():
         assert 'status=0 mismatches=0' in line, line
     print(text.strip())
 
+    assert 'align_ok=1' in text, text
+    # A volume formatted without alignment has no cluster on an allocation unit boundary; the allocator must not search for one (on the board
+    # a 29 GB volume of this kind cost every reservation a scan of the whole FAT, 220 ms in the caller).
+    odd = out / 'unaligned.img'
+    with open(odd, 'wb') as f:
+        f.truncate((BASE + ODD_SECTORS) * 512)
+    subprocess.run(['/usr/sbin/mkfs.fat', '-F', '32', '-s', '2', '-R', '33', '-a', '-n', 'SUNSTONE', '--offset', str(BASE), str(odd), str(ODD_SECTORS // 2)], check=True, capture_output=True)
+    text2 = run(binary, 'functional', odd, BASE, ODD_SECTORS, AU, out / 'unaligned-out.img')
+    m = re.search(r'data_start_mod_spc=(\d+) align_ok=(\d)', text2)
+    assert m and int(m.group(1)) != 0 and m.group(2) == '0' and 'functional step=0' in text2, text2
+    for line in re.findall(r'^(?:rate|paced) .*', text2, re.M):
+        assert 'status=0 mismatches=0' in line, line
     # whole-card test of the volume the functional pass left: the host's FAT32 checker
     # (the image has the partition at BASE, so check a copy that starts there)
     part = out / 'functional-part.img'

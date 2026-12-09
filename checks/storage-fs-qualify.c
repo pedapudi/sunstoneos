@@ -22,7 +22,7 @@ static int cut_hit;
  * buffer as it is then, so a service that moved or reused the buffer early writes wrong bytes, and any other device call while the
  * run is queued is refused. A poll without wait reports it still running twice before it finishes. */
 static struct { int active; uint64_t sector; uint32_t count; const uint8_t *buffer; unsigned polls; } run;
-static unsigned runs_started, runs_polled_busy;
+static unsigned runs_started, runs_polled_busy, device_reads;
 static void refuse_busy(const char *call) { if (run.active) { fprintf(stderr, "%s while a write-behind run is under way\n", call); exit(5); } }
 static int dev_write(void *c, uint64_t s, uint32_t n, const uint8_t *buf);
 static int write_start(void *c, uint64_t sector, uint32_t count, const uint8_t *buffer, uint32_t token)
@@ -51,6 +51,7 @@ static int dev_read(void *c, uint64_t s, uint32_t n, uint8_t *buf)
 {
     (void)c;
     refuse_busy("read");
+    ++device_reads;
     if ((s + n) * 512 > card_bytes) { fprintf(stderr, "read outside the card\n"); exit(3); }
     memcpy(buf, card + s * 512, (size_t)n * 512);
     return 1;
@@ -88,7 +89,7 @@ static int mount_volume(void)
     c.base = part_base; c.sectors = part_sectors;
     c.cluster_buffer = cluster_buf; c.cluster_buffer_bytes = sizeof cluster_buf; c.fat_window = window;
     c.recovery_bitmap = bitmap; c.recovery_bitmap_bytes = sizeof bitmap;
-    c.grow_bytes = 64u << 20;                          /* as the board application */
+    if (getenv("SFQ_MAP")) c.grow_bytes = 64u << 20;     /* the board application's step, on a volume large enough for it */
     int rc = fwr_mount(&volume, &c);
     return rc ? rc : ss_fs_init(&fs, &volume, pool, BUFFER);
 }
@@ -164,7 +165,7 @@ static int cmd_functional(const char *out)
                (unsigned long long)r->paced[i].mismatches, (unsigned long long)r->paced[i].requests, r->paced[i].p50 / 24.0, r->paced[i].p99 / 24.0, r->paced[i].max / 24.0);
     }
     assert(fwr_unmount(&volume) == 0);
-    printf("runs started=%u busy_polls=%u\n", runs_started, runs_polled_busy);
+    printf("runs started=%u busy_polls=%u reads=%u data_start_mod_spc=%llu align_ok=%u\n", runs_started, runs_polled_busy, device_reads, (unsigned long long)(volume.data_start % volume.spc), volume.align_ok);
     dump(out);
     return 0;
 }
