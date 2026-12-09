@@ -245,20 +245,37 @@ Implemented on 2026-12-08 and host-checked:
   `--rearm-expiry srst` measures WDT0's software reset register
   (stage 0). These need the coordinator's landing before they run.
 
-Still to do before stage 3:
+Implemented for stage 3 on 2026-12-08 (`work/card-boot-4-1208`) and
+host-checked:
 
-- **Stage 2 for the OS** drops `arm()`, enters the OS only under rule 3 and
-  publishes a resident contract that names mode `0xb1`, configuration 1 and
-  output 2, with `expires_at` 16 s after its last restart. The slot header
-  gains the autonomous-boot flag.
-- **The resident OS** admits that contract when entered from the card, and
-  its stop writes no WDT0 mode; it ends renewal.
-- **`tools/boot_chain.py`** models a card chain with exactly one arming, the
-  gate's, and `checks/card-boot-chain.py` and the stage-2 instruction models
-  fail on any write to `0x02050010`, `0x02050014` or `0x02050018` after the
-  gate. The runner's `--boot-once-measure` expectations change to the
-  stopping build's stop: GP2 `0x0c0240b1` and LAST step `0x0e`.
-- **The runner refuses redirect-writing images on a gated port** (rule 5).
+- **Stage 2 for the OS** (`a733-stage2`) has no `arm()`. Under rule 3 it
+  enters the OS only when the gate record carries ONCE, and otherwise makes
+  the RMR return (detail `0xb1`). It reads the gate's state again (mode
+  `0xb1`, configuration 1, output 2, no redirect word, GP2 clear), writes the
+  restart key once, marks step `0x0e` and publishes a resident contract that
+  names mode `0xb1`, configuration 1 and output 2, with `armed_at` at that
+  restart and `expires_at` 16 s later. `checks/stage2-session.py` runs these
+  paths on the linked code and requires the restart to be its only WDT0
+  write.
+- **The resident OS** admits that contract: `apps/board/admission.c`
+  accepts mode `0x41` with a 4 s expiry (the FEL launcher's arming) or mode
+  `0xb1` with a 16 s expiry, and `apps/os/watchdog.c` renews either mode
+  with the restart key alone. The EL3 boot already compares WDT0 with the
+  contract's fields. The supervisor still requires the first service
+  reports within 4 s of `armed_at`; under `0xb1` a miss stops renewal and the
+  reset follows at the gate's expiry. The stop ends renewal and writes no
+  WDT0 register. `checks/board-lifetime-admission.py` covers both modes and
+  the crossed expiries.
+- **`tools/boot_chain.py`** gives the OS row the gate's arming, which the
+  2026-11-13 power-up record covers, so no row is open and the runner
+  admits a full boot-once run.
+- **The runner** starts every full boot-once run with the software reset,
+  expects the gate's warm record of the `0xb1` expiry (GP2 `0x0c0240b1`)
+  and the resident EL3 stop (LAST `0x01115000`), and uses the deadline in
+  stage 3 below.
+
+Still open: the slot header's autonomous-boot flag (stage 4) and the
+runner's refusal of redirect-writing images on a gated port (rule 5).
 
 ### Failure modes
 
@@ -268,7 +285,7 @@ Still to do before stage 3:
 | F2 | A ROM redirect word is nonzero at a warm gate entry | The gate records `0x82` and parks with WDT0 as found; the board stays off USB until a power loss | Gate source, `refuse`; every recorded contact read zero; rule 5 removes the known writers; the stopping stage 2 clears the words before its own resets |
 | F3 | The gate's cold-path arming does not take | boot0, stage 2 and the OS run unguarded; a hang needs a replug, and the RMR return still reaches FEL | The cold path writes the arming with no read-back; the code `0x86` read-back exists only on the warm and request paths |
 | F4 | A hang in boot0, stage 2 or the OS | The arming expires within 18.2 s; the warm path enters FEL | Rule 2; elements in the table above |
-| F5 | The gate's arming does not expire after boot0 | The stopping stage 2 resets the system itself and falls back to the RMR return after 26 s; a hang in boot0 or stage 2 in this case needs a replug | Unmeasured; consistent with the two card boots that started from a WDT0 expiry and did not return; the power-up boot returned through this arming |
+| F5 | The gate's arming does not expire after boot0 | The stopping stage 2 resets the system itself and falls back to the RMR return after 26 s; a hang in boot0 or stage 2 in this case needs a replug | Measured not to happen on port 3-3 in an epoch started by a software reset (`1796771435750716143-dc72d2c9`) and in one started by a power-up; the two card boots that started from a WDT0 expiry and did not return remain unexplained |
 | F6 | A healthy image restarts WDT0 indefinitely | The runner cannot reach the board while the image runs; a replug repeats the boot | Rule 3 limits it to slots that opt in |
 | F7 | A first-stage write is interrupted | The header is absent (FEL) or the complete new image is present | Header-last order |
 | F8 | A header reads back wrong after its write | The writer writes the header sector as zeros again in the same session; if that also fails, the ROM's checksum refuses a damaged body and enters FEL | Step 6; bit 18 of `0x000f3504` and `0x03006210` read set on port 3-3 (stage 0) |
@@ -648,6 +665,47 @@ rows. The run uses `--boot-once-slot` with the manifest of run
 `1794675338482809309-27c7ed0f` and its runtime ELF `0dffa6a2`, `--lifetime
 resident` and `--approved-by coordinator`.
 
+**Result, 2026-12-08 (`1796766276219039595-2eb811dd`).** Before the run, slot
+B received the current resident-stop hello image as generation 2 (payload
+`321ecfa6…` at 90112, header `e8d30ce1…` at 16384, both read back by capture),
+so stage 2 no longer reads slot A's 2026-11-14 image. The board returned in
+8.94 s with GP2 `0x0c024000`, the tag and the marker, but LAST `0x0c030a01` and
+FAULT `0x0c040b04`: stage 2 loaded slot B and passed its reset-policy and
+entry-state checks, then `card_stop()` refused, so `finish()` parked (card
+controller not stopped) and the park reset the system through
+`WDT_SRST_REG`. That reset came 8.94 s after the reset request, before the
+gate's 16 s `0xb1` interval could end, so this run says nothing about whether
+that arming expires (F5). The stop at step `0x0e` was not reached.
+
+**Cause of the refusal.** `card_stop()` and `a733_stage2_card_gate()` required
+the whole IDMAC control register `DMAC` to read 0. The A733 manual (11.3.8.25,
+SMHC0-2) defines only bit 31 (`DES_LOAD_CTRL`, write-only), bit 7
+(`IDMAC_ENB`), bit 1 (`FIX_BUST_CTRL`) and bit 0 (`IDMAC_RST`); bits 30:8 are
+reserved, so nothing promises they read 0. Every other reader tests the
+defined bits: the SD core's completion waits for the reset bit (0) to clear,
+SD admission refuses the enable bit (7), and the OS close tests both. No
+earlier board run had required the whole register to read 0 after a DMA read.
+The second run measured `0x200`: reserved bit 9 set, as in the DesignWare
+host, whose `FTRGL` and IDMAC layouts this controller shares and whose bits
+10:8 read back the burst size that every read writes to `FTRGL` (8 beats).
+Nothing in the refusal depends on the slot, its generation, the ONCE flag or
+the RTC words. Both stop checks now require only bits 0 and 7 clear.
+`checks/standalone-boot-loader.py` models reserved bits 10:8 reading `0x200`.
+Without the fix its boot-once case ends with the board's words, LAST
+`0x0c030a01` and FAULT `0x0c040b04`; with it, the case reaches the image
+entry. To measure the reserved bits, the stop build reports DMAC as
+`card_stop()` last read it in ESR (`0xffffffff` when it was never read):
+before step `0x0e` on a stop, and as the finish detail when `card_stop()`
+refuses at step `0x0a`. ELR keeps the SD driver's error.
+
+**Second result, 2026-12-08 (`1796767622451232592-ba45f3ca`).** The TOC1
+`9230a09d` (the fixed stop build, monitor `51dc63b0`) was written in run
+`1796767492600718999-bfe24fbe` and confirmed by capture
+`1796767523946424360-5e18a63e`. The card boot then met the prediction: it
+returned in 8.948 s with GP2 `0x0c024000`, the tag and the marker, LAST
+`0x0c030e00` and FAULT 0. Stage 2 loaded slot B, stopped the card and reset the
+system through `WDT_SRST_REG` at step `0x0e`. ESR held DMAC as `0x200`.
+
 **What tells us to stop.**
 
 - Before the run: any contact word that differs from stage 0 (the redirect
@@ -660,15 +718,266 @@ resident` and `--approved-by coordinator`.
 - No return by the 85 s deadline: the runner quarantines the instance and
   pauses the port. Stop all card work on 3-3 and ask for a replug.
 
+### Measuring F5 before stage 3
+
+**Measured on 2026-12-08; see the result below.** One boot-once run on port 3-3 boots the card into
+the expiry stop build (`a733-stage2-expiry-stop`, built with
+`A733_STAGE2_STOP_EXPIRY`). The build loads the selected slot, stops the
+card, marks step `0x0e00` and then writes no WDT0 register, so the gate's
+`0xb1` arming expires 16.97 s after stage 2's last restart and the gate's
+warm path enters FEL. The run measures failure mode F5 without the strand
+risk of stage 3: the build keeps two fallbacks.
+
+1. If no reset has come 26 s after the last restart, it marks step `0x0e03`
+   and resets the system through `WDT_SRST_REG` with WDT0 disarmed, the
+   reset that returned both stage 2 runs.
+2. If that reset does not happen either, the stopping build's path follows:
+   the gate's arming again (step `0x0e01`), a second 26 s wait and the RMR
+   return (step `0x0f00`).
+
+The 26 s wait is the nominal 16 s interval plus 10 s. WDT0 counts the RTC's
+32 kHz clock, which boot0 leaves on the internal RC oscillator divided from
+RC16M (A733 manual 9.1.4.6); the manual gives no tolerance for it. The board
+measured 16.97 s on port 3-3 and 18.14 to 18.17 s on port 3-1, rates 6 and
+12 percent below 32.768 kHz. The wait covers a rate down to 62 percent of
+nominal. It counts the 24 MHz crystal counter. A longer wait only delays
+the return, while a shorter one could end a slow but working expiry and
+leave F5 unmeasured.
+
+**Which reset returned the board** shows in two words read at the first
+contact. The expiry leaves LAST `0x0c030e00` and the warm record GP2
+`0x0c0240b1` (mode `0xb1` at the gate's entry). The fallback reset leaves
+LAST `0x0c030e03` and GP2 `0x0c024000` (WDT0 disarmed before the request).
+The return time separates them as well.
+
+**Writes before the run.** One TOC1 write at 32800..32895: TOC1 `3519e6b4`
+with the expiry stop build (monitor `ba4257ff`, 32,512 bytes), replacing
+`9230a09d` (confirmed by capture `1796767523946424360-5e18a63e`). The slots
+stay as they are: stage 2 loads slot B (generation 2), and the run uses
+slot B's manifest and runtime ELF as the stage 2 runs did.
+
+**Runner.** `--boot-once-measure stage2-expiry` starts with the software
+reset, passes on GP2 `0x0c0240b1`, the stage-2 tag, LAST `0x0c030e00` and
+FAULT 0, and reports any other words.
+
+**Time budget**, in seconds from the reset request:
+
+| Term | Expected | Deadline term |
+| --- | --- | --- |
+| Reset request and reset | 0.6 | 3 |
+| ROM, gate cold path, boot0 | 5.2 | 16 |
+| Stage 2 to step `0x0e00` | 1.5 | 30 |
+| From the last restart to the expiry | 16.97 | 26 (the build's wait) |
+| The fallback's second wait, if the software reset fails | none | 26 |
+| Warm path and FEL enumeration | 1 | 10 |
+| Total | about 25 | 111 |
+
+**Result, 2026-12-08 (`1796771435750716143-dc72d2c9`).** The TOC1
+`3519e6b4` was written in run `1796771369469631838-704d78f7` and confirmed
+by capture `1796771403803216938-6ee10091`. The card boot met the
+prediction: GP2 `0x0c0240b1`, the marker, the tag, LAST `0x0c030e00`, FAULT
+0 and ESR `0x200`, returning 25.323 s after the reset request (predicted
+25.3 s). The gate's arming expired; the fallback reset did not run. The
+interval from stage 2's last restart to the return was about 16.9 s, the
+port 3-3 interval. F5 is measured: the gate's `0xb1` arming, made from mode
+0 before boot0, expires after boot0 in an epoch started by a software reset.
+
+**Stop rules.** LAST `0x0c030e00` with GP2 `0x0c0240b1` records F5 as
+measured; stage 3 may then be proposed. LAST `0x0c030e03` with GP2
+`0x0c024000` records that the expiry did not come in 26 s: stop, and do not
+run stage 3, because its return depends on that expiry. Any other words, or
+no return by 111 s, are handled as in stage 2.
+
 ### Stage 3: one boot-once card boot into the OS
 
-One TOC1 write, under the same rules, replaces the stopping build with the
-stage 2 for the OS, and one slot write puts a self-ending OS image (the
-completion diagnostic) in slot B with a generation above slot A's. One
-boot-once run then enters the slot B image, which restarts WDT0 from its
-supervisor, completes its work and stops renewing. This proves card entry
-of the resident OS and its supervised stop. The deadline adds the image's
-session bound S to stage 2's: 71 + S seconds.
+**Hypothesis; not run.** One boot-once run on port 3-3 boots the card into
+the resident completion diagnostic (hello-compute, built to stop on
+finish). The OS starts, runs the application, stops renewing WDT0 and
+parks, and the gate's `0xb1` arming resets the board into the gate's warm
+path and FEL. The run shows card entry of the resident OS and that the
+gate's arming, kept by stage 2 and the OS, ends a card boot that runs past
+stage 2.
+
+**Writes before the run**, drafted from captures and admitted by the
+pre-flight with the storage-write image `26da5ff8`:
+
+1. TOC1 at 32800..32895: the OS-entering stage 2 (monitor `f6132175`,
+   32,464 bytes) as TOC1 `6e0fbb97`, replacing `9230a09d` (confirmed by
+   capture `1796767523946424360-5e18a63e`).
+2. Slot A payload at 40960..49170 (8211 sectors, `591e8970`): the OS
+   runtime `b6e08434` at `0x41000000` and its cold session `038dcfaf` at
+   `0x41f00000`, generation 3.
+3. Slot A header at 8192 (`dd8e5178`), last.
+
+`tools/boot-slots.py` writes the slot that is not selected, and slot B
+(generation 2) is selected, so the image goes to slot A with generation 3
+and slot B stays as it is. The slot drafts take their previous contents
+from the read-only capture of sectors 0, 8192 and 40960..49170 (17 parts,
+`1796768474867497402-bed00e45` to `1796768664648664802-a5dca063`): header
+`a6e2ca91`, payload span `145d51b4`. The TOC1 draft names `9230a09d` as the
+previous contents; once the F5 measurement below has written its own TOC1,
+this draft must be made again from that write's confirmation capture.
+
+**Prediction.** GP2 `0x0c0240b1` (warm record, mode `0xb1`), the marker
+keyed, the session tag, LAST `0x01115000` (EL3 stop, stop-on-finish), FAULT
+0 and no board-failure record. Return about 30 s after the reset request.
+
+**Time budget**, in seconds from the reset request:
+
+| Term | Expected | Deadline term |
+| --- | --- | --- |
+| Reset request and reset | 0.6 | 3 (request bound) |
+| ROM, gate cold path, boot0 with DRAM training | 5.2 | 16 (the gate's arming) |
+| Stage 2: card open, slot load, card stop, entry | 1.5 | 30 (slot-load bound) |
+| OS startup, service reports, application, supervising pass | 5.0 | 60 (the session's declared lifetime) |
+| From the last restart to the `0xb1` expiry | 16.97 (port 3-3); 18.17 is the slowest measured | 16 |
+| Warm path and FEL enumeration | 1 | 10 (margin, which also covers the RC clock's excess over 16 s) |
+| Total | about 30 | 135 |
+
+The stage 2 terms come from the stage 2 runs (8.94 s to step `0x0e` and its
+reset); the OS terms come from the FEL-launched stop-on-finish runs of
+2026-11-12, whose budget was startup 1 s, service reports 2 s, application
+2 s and one supervising pass of 20 ms.
+
+**What changes in the strand risk compared with stage 2.**
+
+- Stage 2 returned through its own software reset at step `0x0e`, and its
+  fallback was the RMR return 26 s later; no part of a passing run waited
+  on WDT0. Stage 3 returns only through the expiry of the gate's arming, in
+  an epoch started by a software reset and after boot0 (failure mode F5).
+  The F5 measurement above recorded that expiry once on port 3-3. If it does not come, the parked OS
+  holds the board off USB until a replug, and the OS has no RMR fallback.
+- A hang anywhere in the OS depends on the same expiry (F4 and F5); in
+  stage 2 a hang after the slot load was covered by the software reset in
+  `finish()`.
+- An OS that keeps renewing (F6) needs a completed application with healthy
+  services to stop; a failed or silent service also stops renewal. The
+  image has the stop-on-finish configuration that the FEL runs qualified.
+- Unchanged: the gate decision, F2 (stage 2 and the OS write no redirect
+  word), F3, and rule 3, which sends a power-up boot of this card to FEL
+  through the RMR return before any OS entry.
+
+**What tells us to stop.**
+
+- Before the run: no F5 record of the gate's expiry (above), a contact word
+  that differs from stage 0, a capture of slot A or the TOC1 that differs
+  from its draft's previous contents, or a pre-flight that does not admit.
+  Then do not run.
+- After the run, only the predicted words meet the prediction. GP2
+  `0x0c024000` with a stage-2 LAST means stage 2 refused before entry;
+  LAST in the stage-2 range with the tag means the OS was not entered.
+  Stop and diagnose from the words; no second card boot.
+- No return by the 135 s deadline: the runner quarantines the instance and
+  pauses the port. Stop all card work on 3-3 and ask for a replug.
+
+**Result, 2026-12-08 (`1796772109231632304-78184094`).** The writes
+(`c850c0f3`, `629c68a2`, `b3806199`) were confirmed by a 17-part capture.
+Stage 2 entered the resident OS from slot A, the OS ran, and the gate's
+`0xb1` expiry returned the board 25.331 s after the reset request (GP2
+`0x0c0240b1`). The OS did not complete: LAST `0x01115fff` is its EL3 stop
+with status 5 and detail `0xfff` (admission closed before the renewal),
+8.39 s into the epoch. FAULT `0xfa1c0000` (level `0xc`) is the thermal
+owner's loss of liveness recorded after an application failure; the
+application's own record was in DRAM and is lost.
+
+**Cause: the input was not in the slot; reproduced on the host.** The
+session's run description names a 25-byte input at `0x44000000` with its
+SHA-256 (`369b1ccb`). The FEL runs upload it; slot A held only the runtime
+and the session, so in the card boot the bytes at `0x44000000` were what DRAM
+held. `apps/os/application.c` hashes each input before the application starts
+and fails with `0x753` when the digest differs.
+
+The QEMU board of `checks/qemu-os-boot.py` ran the same OS and application
+sources (resident lifetime, stop on finish) with that input record twice. The
+RTC words follow from the printed failures: LAST from the EL3 stop, and FAULT
+by running the `.Lfail_record` block of the stage 3 image's
+`apps/os/vectors.patch` in Unicorn on the failure sequence.
+
+| Run | Application | Failures | LAST | FAULT |
+|---|---|---|---|---|
+| input placed | finished, Adler-32 `55091c7d` | none | none | none |
+| input absent | failed | `0x753` on core 1, then the supervisor's `board_fail` on core 0 | `0x01115fff` | `0xfa1c0000` |
+
+Both words equal the board's. The device record differs: the board recorded
+the thermal owner's loss of liveness (ESR `0x2156`), QEMU the supervisor's
+(ESR `0x80001054`). Both follow from the closed admission, and only the first
+to reach the vector is kept, so which one wins depends on the phase of their
+20 ms and 25 ms periods. The script and logs are in
+`~/.cache/sunstoneos/build/card-boot-4-1208/qemu-input-stage3/`.
+
+**The application's word now survives the reset.** At level `0xc`, FAULT
+keeps the application's core in bits 22:20 and its site's low half
+(group 4 << 12 | detail) in bits 15:0, in place of SPSR.M and the low byte
+(`include/sunstone_crumb.h`). For the stage 3 failure it would have read
+`0xfa1c4753`, and `tools/a733-crumbs.py` decodes it as "application failure
+0x753 on core 1, then a device failure". `checks/crumb-second-record.py` runs
+the block on the stage 3 words.
+
+**The rerun.** The plan adds the input as an asset
+(`--asset input-0.bin@0x44000000`) and uses an image with the new FAULT word
+(`77ce7a9c`, runtime `dd29f0a5`). The planner writes the standby slot, which
+is B now that slot A generation 3 is selected; slot A stays as the fallback.
+Slot B generation 4 holds the runtime at 90112, the session at 98320 and the
+input at 98328, so the payload write covers 90112..98328 and the header
+16384. The s3conf capture covers 16384 and 90112..98322, and a read-only
+capture (`1796773202408659231-8789a4b4`) read the other six sectors, which
+are not zero; with them the payload's previous contents are `b49d7b19`.
+TOC1 does not change.
+
+**Rerun result, 2026-12-08 (`1796773759089937026-957dc553`).** The slot B
+writes (`12b65937`, `d55679fd`) were confirmed by a 17-part capture. Stage 2
+entered the OS from slot B and the gate's expiry returned the board 25.337 s
+after the reset request. The application did not fail first this time:
+FAULT `0xfa0b0400` is a first board failure on core 0 at EL1. The thermal
+owner faulted when it started the sensors (`apps/os/thermal.c` line 351,
+driver fault site `0x100d3`: stage START, `drivers/thermal/a733_thermal.c`
+line 211, where `startup()` or `unlock()` refused), admission closed, and
+the EL3 stop recorded LAST `0x01115fff`. The record did not name the step
+of `startup()` that refused.
+
+**Cause: the session carried the FEL ROM's APB1, and boot0 leaves another.**
+The thermal driver's first startup check requires APB1 (`CCU+0x518`, mask
+`0x0300001f`) to equal the configuration's value, which the OS took from the
+session. `tools/board_state.py` records that value from a FEL contact:
+`0x03000005` (PERI0/6, 100 MHz), the ROM's state, which no repository code
+writes. boot0 `829ea8e3` clears the mux and divider at `0x492fe`, leaving
+SYS24M/1, and nothing later in boot0 or stage 2 writes APB1. The other
+preconditions agree. boot0 enables GPADC24M (`0x49508`, called from
+`0x4b116`) as the FEL state has it, `0x80000000`. It does not touch the THS
+gate and reset, which startup sets itself. It does not touch the THS
+registers. The SID words are fuses. The driver reads no PMIC or rail. The QEMU
+board starts from boot0's APB1. With the session carrying `0x03000005`, the
+earlier owner fails with the board's site `0x215f`, and the fault now names
+line 104 of `drivers/thermal/a733_thermal.c`, the APB1 check
+(`~/.cache/sunstoneos/build/card-boot-4-1208/qemu-apb1-negative/`).
+
+**Fix.** The thermal owner reads APB1, GPADC24M and the oscillator word
+before it takes its clock lease (`a733_thermal_clock_fields`, as the I2C
+owner reads its parent clock). Startup compares them again under the lease,
+so the owner adopts any valid state the boot path left. It configures a
+closed GPADC24M itself. The session's `apb1`, `apb1_hz` and
+`configure_adc_clock` fields are no longer read by the OS. Removing them
+from the session is follow-up work. Every startup and clock check of the
+driver is on its own line and records that line in the fault site, which
+`tools/a733-crumbs.py` decodes. `checks/qemu-os-boot.py` adds
+`resident-boot0-apb1`, and `thermal-clock-closed` replaces the case that
+expected a closed sensor clock to fail.
+
+A FEL run of hello-compute with the change (`1796774464669189673-3e1d992e`,
+port 3-1) started thermal on the FEL handoff's PERI0/6 path. It returned the
+Adler-32 of its input and came back normally in 21.76 s. The next card boot
+uses slot A generation 5 (runtime `0112671c` of the stop-on-finish image
+`b57df615`, cold session `ec8194fe`, input `369b1ccb`), drafted from the
+17-part capture `s12cap`. The payload's previous contents are `3dac29ca`.
+
+**Result with the fix, 2026-12-08 (`1796778626624819975-bec3976e`).** The
+slot A generation 5 writes (`03338b10`, `3caadbe9`) were confirmed by a
+17-part capture. Stage 2 entered the OS from slot A, thermal started from
+boot0's APB1, hello-compute finished, and the supervisor stopped renewal
+with LAST `0x01115000` (completion) and FAULT 0. The gate's `0xb1` expiry
+returned the board 25.316 s after the reset request (GP2 `0x0c0240b1`). This
+qualifies stage 3. The application's result record is in DRAM, which the
+reset loses, so the completion stop is the result the board keeps.
 
 ### Stage 4: autonomous power-on
 

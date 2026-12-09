@@ -458,8 +458,14 @@ static int construct(const struct os_session *s)
     thermal.irq=(struct gicv3_spi){0x03400000,A733_THERMAL_INTID};thermal.masked=1;
     atomic_init(&thermal.failed,0);atomic_init(&thermal.pending,0);
     thermal.config=(struct a733_thermal_config){.owner=s->thermal_owner,.handoff=s->thermal_authority,
-        .startup_deadline_us=deadline(),.apb1=s->apb1,.apb1_hz=s->apb1_hz,
-        .configure_adc_clock=s->configure_adc_clock,.alarm_mask=31,.critical_mask=31};
+        .startup_deadline_us=deadline(),.alarm_mask=31,.critical_mask=31};
+    /* APB1 and GPADC24M as the boot path left them, not as the session recorded them from a FEL handoff: the FEL ROM
+     * leaves APB1 at PERI0/6 and boot0 at SYS24M/1, so a card boot refused the session's value at startup (stage 3
+     * rerun, 1796773759089937026-957dc553). Read before the lease; startup compares them again under it. */
+    uint32_t apb1,gpadc,oscillator;
+    if(!a733_thermal_native_read(NULL,0x02002518,&apb1)||!a733_thermal_native_read(NULL,0x02002fc0,&gpadc)||
+       !a733_thermal_native_read(NULL,0x07090160,&oscillator)||
+       !a733_thermal_clock_fields(apb1,gpadc,oscillator,&thermal.config))return 0;
     for(unsigned i=0;i<5;++i)thermal.config.limits[i]=(struct a733_thermal_limits){s->limits[i][0],s->limits[i][1],s->limits[i][2]};
     a733_clock_mask_t shared=A733_CLOCK_FABRIC|A733_CLOCK_REF|A733_CLOCK_OSC;
     a733_clock_mask_t exclusive=A733_CLOCK_THS;

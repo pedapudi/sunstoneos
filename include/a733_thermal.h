@@ -63,13 +63,21 @@ struct a733_thermal {
     uint64_t deadline,last_now;
     uint32_t sequence;
     unsigned initialized,stage,fault,held;
-    unsigned fault_site; /* first fault: stage << 16 | driver source line */
+    /* first fault: stage << 16 | driver source line: the failing check's line when a startup or clock check refused
+     * (step), otherwise the line that recorded the fault */
+    unsigned fault_site,step;
 };
 /* Pure A733-specific packed eFuse decoding. Missing/erased sensor words or an
  * unrepresentable correction fail without changing output; no guessed trim.
  * The final word's upper 24 bits belong to other functions and are ignored. */
 int a733_thermal_calibrate(const uint32_t words[3],struct a733_thermal_calibration *);
 int a733_thermal_temperature(uint16_t code,int32_t *millicelsius);
+/* The configuration's clock fields from the registers as the boot path left them: APB1 (CCU+0x518), GPADC24M
+ * (CCU+0xfc0) and the oscillator word (RTC+0x160). The owner reads them before it takes its clock lease, and startup
+ * compares them again under the lease, so it adopts any valid state: the FEL ROM leaves APB1 at PERI0/6, boot0 at
+ * SYS24M/1 (boot0 829ea8e3 at 0x492fe). 0 when APB1 is not SYS24M or PERI0 with an exact divider, or GPADC24M is
+ * enabled with another source or divider. */
+int a733_thermal_clock_fields(uint32_t apb1,uint32_t gpadc,uint32_t oscillator,struct a733_thermal_config *);
 /* Zero private storage once. Object/config/ops/token/registry must be disjoint
  * and remain alive. Borrow the actual registry token immutably for this entire
  * lifetime: THS exclusive, GPADC24M stable or exclusive, FABRIC/REF/OSC stable,

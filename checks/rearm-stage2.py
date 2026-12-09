@@ -43,15 +43,11 @@ DISARM = [('w', MODE, 0x16aa0000), ('r', MODE)]
 SETUP = [('w', OCFG, 0x16aa0002), ('w', CFG, 0x16aa0001), ('r', OCFG), ('r', CFG), ('r', MODE)]
 ARM = [('w', MODE, 0x16aa0041), ('w', RESTART, 0x14af), ('w', LAST, 0x0c030e00)]
 FINAL = [('r', MODE), ('r', CFG), ('r', OCFG)]
-# The source lines the sequences above were written from.
+# The source lines the sequences above were written from. Stage 2's arm() (boot/a733/stage2/loader.c up to a4b3432d1) is
+# gone: under rule 2 of docs/designs/card-boot.md stage 2 only restarts the gate's arming. The replay keeps that arming
+# as the --rearm-expiry stage2 measurement made it, so its lines are no longer matched against the loader.
 SOURCES = {'boot/a733/card-fel-gate.S': ['ldr r2,=0x16aa0002', 'str r2,[r5,#4]', 'ldr r2,=0x16aa0001', 'str r2,[r5,#-4]',
                                          'ldr r2,=0x16aa0000|A733_CARD_FEL_COLD_WATCHDOG', 'ldr r2,=0x14af', 'str r2,[r5,#-8]'],
-           'boot/a733/stage2/loader.c': ['wr(0x02050014, 0x16aa0000);', 'if (rd(0x02050014) & 1) return 0;',
-                                         'wr(0x02050018, 0x16aa0002);', 'wr(0x02050010, 0x16aa0001);',
-                                         "if ((rd(0x02050018) & 0xffff) != 2 || (rd(0x02050010) & 0xffff) != 1 ||",
-                                         '((rd(0x02050014) & 1) && !gated)) return 0;', '*armed = counter();',
-                                         'wr(0x02050014, 0x16aa0041);', 'wr(0x0205000c, 0x14af);', 'mark(0x0e00);',
-                                         "return (rd(0x02050014) & 0xffff) == 0x41 && (rd(0x02050010) & 0xffff) == 1 &&"],
            'boot/a733/stage2/admission.c': ['return !rd(0x070501c0) && !rd(0x070501c4) && !rd(0x070501d4);',
                                             'if (!redirects_clear() || rd(RTC_GP2)) return 0;',
                                             'return (rd(WDT0_MODE) & 0xffff) == GATE_MODE && (rd(WDT0_CONFIG) & 0xffff) == 1 &&']}

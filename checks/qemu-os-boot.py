@@ -390,12 +390,12 @@ def board_prefix(identity, lifetime, epoch=0x1101, generation=0x2202, lease=0x33
     return raw
 
 
-def thermal_service(total, cpu_critical=0):
-    """The thermal owner's record (struct os_session after the board prefix)."""
+def thermal_service(total, cpu_critical=0, apb1=(0, 24000000)):
+    """The thermal owner's record (struct os_session after the board prefix). apb1 is the record's APB1 word and rate."""
     h = lambda n: hashlib.sha256(n.encode()).digest()
     record = struct.pack('<5Q', OS_SERVICE_MAGIC, 1, total, 0x7e40a1, 0x7e40a2)
     record += h('thermal-initial') + h('thermal-electrical') + h('thermal-clocks') + h('thermal-supervision')
-    record += struct.pack('<2I4B', 0, 24000000, 0, 31, 31, 0)
+    record += struct.pack('<2I4B', *apb1, 0, 31, 31, 0)
     for hot, hysteresis, critical in ((1500, 1600, 1400),) * 5:
         record += struct.pack('<3H', hot, hysteresis, critical)
     record += bytes(2) + struct.pack('<I', cpu_critical)       # cpu_critical_millicelsius; zero keeps the 110 C default
@@ -403,7 +403,7 @@ def thermal_service(total, cpu_critical=0):
     return record
 
 
-def session_for(elf, input_bytes, cpu_critical=0, lifetime=None):
+def session_for(elf, input_bytes, cpu_critical=0, lifetime=None, apb1=(0, 24000000)):
     """The complete sealed session of the image's application, its launch contract, the image's manifest and the run
     description. The run description is the one tools/session.py derives: the manifest's input regions, or, for an
     application without them, inputs the host places. The session lasts lifetime seconds, by default the lifetime
@@ -414,7 +414,7 @@ def session_for(elf, input_bytes, cpu_critical=0, lifetime=None):
     lifetime = lifetime or host.session_lifetime.derive({'run_deadline_us': run['run_us'],
                                                          'return_reserve_us': run['return_reserve_us']})
     identity = elf_bytes(elf, 'a733_smp_build_id', 32)
-    services = {host.THERMAL: thermal_service(host.PREFIX_BYTES + host.SERVICE_BYTES[host.THERMAL], cpu_critical)}
+    services = {host.THERMAL: thermal_service(host.PREFIX_BYTES + host.SERVICE_BYTES[host.THERMAL], cpu_critical, apb1)}
     raw = host.session_bytes(board_prefix(identity, lifetime), services, run,
                              info['manifest']['devices_required'], host.BIND_SID, info['manifest'])
     epoch, generation, lease = struct.unpack_from('<3Q', raw, 24)
@@ -861,8 +861,9 @@ def main():
     built = time.monotonic() - started
     no_usb_elf = no_usb_elf.result()
 
-    def run_case(name, elf, scenario_bytes, input_bytes=data, memory='512M', extra_inputs=(), cpu_critical=0, lifetime=None):
-        raw, contract, info, run = session_for(elf, input_bytes, cpu_critical, lifetime)
+    def run_case(name, elf, scenario_bytes, input_bytes=data, memory='512M', extra_inputs=(), cpu_critical=0, lifetime=None,
+                 apb1=(0, 24000000)):
+        raw, contract, info, run = session_for(elf, input_bytes, cpu_critical, lifetime, apb1)
         inputs = list(run['inputs'])
         inputs += list(extra_inputs)
         output, status, seconds = boot(elf, raw, contract, scenario_bytes, inputs, out / (name + '.log'), memory=memory)
@@ -929,10 +930,16 @@ def main():
               'the stop record holds %#x, not channel 3 near 62000 mC' % word)
 
     # 5. An OS service that fails to start ends the session with a named record, not a hang.
-    for fault, group in ((1, 'THERMAL'), (2, 'THERMAL'), (3, 'PMIC')):
+    for fault, group in ((1, 'THERMAL'), (3, 'PMIC')):
         c = run_case('service-start-fault-%d' % fault, os_elf, scenario(fault=fault, usb_ready_ms=usb_delay_ms))
         c.failed_with(group)
         c.require(int(c.failure['t_us']) < 1_000_000, 'the record came late: %s us' % c.failure['t_us'])
+    # A closed sensor clock is a state the thermal owner establishes itself: it reads GPADC24M before its lease, takes
+    # the clock exclusively and configures it, so the application finishes.
+    c = run_case('thermal-clock-closed', os_elf, scenario(fault=2, usb_ready_ms=usb_delay_ms))
+    c.clean()
+    c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected,
+              'the application did not finish after the thermal owner configured the closed sensor clock')
 
     # 6. The latency CPU control reaches its main entry on the Cortex-A76 pair's first core.
     c = run_case('latency-main-entry', latency_elf, scenario(linger_us=1, usb_ready_ms=usb_delay_ms), None)
@@ -963,6 +970,15 @@ def main():
     c.require('USB0-START' not in c.output, 'an ungranted resident USB0 task started')
     c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected
               and int(c.finished['t_us']) >= 5_000_000, 'the resident session did not outlive the first watchdog expiry')
+    # The card boot's handoff: the board holds boot0's APB1 (SYS24M/1, the virtual board's seed), while the session
+    # carries the FEL ROM's (PERI0/6, 100 MHz), as tools/board_state.py records it from a FEL contact. The thermal owner
+    # reads APB1 itself, so its startup adopts boot0's value and the application finishes; an owner that takes the
+    # session's value refuses at its APB1 check (stage 3 rerun, 1796773759089937026-957dc553).
+    c = run_case('resident-boot0-apb1', no_usb_elf, scenario(fault=4, usb_ready_ms=60000, hold_ms=5000, lifetime=2),
+                 apb1=(0x03000005, 100000000))
+    c.clean()
+    c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected,
+              'the resident session did not finish from boot0\'s APB1 with the FEL value in the session')
     c = run_case('resident-service-stall', os_elf, scenario(fault=5, usb_ready_ms=usb_delay_ms, hold_ms=4000, lifetime=2))
     c.failed_with('BOARD')
     c.require('STOP status=5 detail=2' in c.output, 'the supervisor did not name the stalled transport')

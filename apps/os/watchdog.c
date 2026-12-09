@@ -1,5 +1,7 @@
-/* Resident WDT0 renewal. The stage-2 loader armed WDT0 in its four-second
- * mode with no ROM redirect and no RTC FEL flag. The shared reload in
+/* Resident WDT0 renewal. WDT0 is armed in the FEL launcher's four-second
+ * mode 0x41 or, in a card boot, the gate's 16 s mode 0xb1, with no ROM
+ * redirect and no RTC FEL flag; EL3 admission bound the mode to the
+ * contract. The shared reload in
  * platform/a733/maintenance_watchdog.c requires the FEL-launched redirect,
  * so it refuses this state; this unit checks the resident state instead and
  * keeps the same ordering: register mutex, armed-state readback, one CTRL
@@ -21,10 +23,11 @@ static int mappings(void)
         if(!a733_mapping_check(aarch64_device_translate,addresses[i],addresses[i],i==0?&writable:&readable))return 0;
     return 1;
 }
-/* Armed four-second mode, reset output, no ROM redirect or FEL flag. */
+/* Armed in either mode, reset output, no ROM redirect or FEL flag. */
 static int armed(void)
 {
-    return (a733_mmio_read32_dsb_sy_both(0x02050014)&0xffff)==0x41&&
+    const uint32_t mode=a733_mmio_read32_dsb_sy_both(0x02050014)&0xffff;
+    return (mode==0x41||mode==0xb1)&&
         (a733_mmio_read32_dsb_sy_both(0x02050010)&0xffff)==1&&
         (a733_mmio_read32_dsb_sy_both(0x02050018)&0xffff)==2&&
         !(a733_mmio_read32_dsb_sy_both(0x03000024)&0x100)&&

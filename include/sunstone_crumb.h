@@ -64,8 +64,10 @@
 #define SUNSTONE_CRUMB_SVC 0x5c0d
 #define SUNSTONE_CRUMB_FAIL_SVC 0x5c0e
 #define SUNSTONE_CRUMB_FAIL_LEVEL 0xbu
-/* FAULT's level after a device failure that follows an application failure (the failure return): the words then hold the device's site, value
- * and caller, and the application's failure is the one the claim recorded in the result. Only that one replacement; every other later failure leaves the record. */
+/* FAULT's level after a device failure that follows an application failure (the failure return): ESR, ELR and FAR then hold the device's site,
+ * value and caller, and FAULT keeps the application's core in bits 22:20 and its site's low half (group 4 << 12 | detail) in bits 15:0, in place
+ * of SPSR.M and the low byte. The reset loses the DRAM result, so this half-word is the application's failure after a card boot. Only that one
+ * replacement; every other later failure leaves the record. */
 #define SUNSTONE_CRUMB_FAIL_LEVEL_SECOND 0xcu
 /* Board failure site groups (ESR bits 15:12). */
 #define SUNSTONE_CRUMB_FAIL_BOARD 0x1u      /* board_fail(context) or a board site; value: context or site detail */

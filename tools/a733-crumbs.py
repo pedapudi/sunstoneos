@@ -317,6 +317,12 @@ def board_failure(words, defines, elf):
                  'register_lock_retained')
         record['thermal_liveness_lost'] = [n for i, n in enumerate(names) if value >> i & 1]
         record['board_live_refusal_bits'] = value >> 8 & 7
+    if record['group'] == 'thermal' and value and value >> 29 == 0:
+        # The thermal driver's fault_site (drivers/thermal/a733_thermal.c): stage << 16 | source line. At startup and in the
+        # clock checks the line is the check that refused, one check per line; elsewhere it is the line that recorded the fault.
+        stage = value >> 16
+        record['thermal_driver_fault'] = {'stage': ('admit', 'start', 'active', 'failed', 'stopped')[stage] if stage < 5 else stage,
+                                          'line': value & 0xffff, 'file': 'drivers/thermal/a733_thermal.c'}
     if record['group'] == 'cpu_return' and record['site'] == CUTOFF:
         # value: low 32 bits of the return address of the application's latest ss_progress call (its waiting loop);
         # aux: the NPU retirement state, 15 bits, zero in an image without the NPU service.
@@ -407,8 +413,9 @@ STAGE2_TAG = 0x53320001
 STAGE2_STEPS = {1: 'entry: gate record consumed (detail 1), absent (0) or clear not read back (2)', 2: 'counter',
                 3: 'remote writers', 4: 'CPU owner and cache clean', 5: 'card open', 6: 'slot A header',
                 7: 'slot B header', 8: 'slot load', 9: 'entry policy and entry state', 0x0a: 'card stop',
-                0x0b: 'session framing', 0x0c: 'SID evidence', 0x0d: 'WDT0 0x41 arming started',
-                0x0e: 'WDT0 0x41 written and restarted', 0x0f: 'WDT0 0x41 armed'}
+                0x0b: 'session framing', 0x0c: 'SID evidence', 0x0d: 'OS entry decision',
+                0x0e: 'gate\'s WDT0 0xb1 restarted (stop builds: card stopped; 0x0e03: no expiry, system reset)',
+                0x0f: 'entering the OS (stopping build: no reset came)'}
 STAGE2_ADMISSION = {0: 'admitted', 1: 'parent clock', 2: 'interrupts not masked', 3: 'bus gate or reset', 4: 'module clock',
                     5: 'PF pin function', 6: 'PF pulls', 7: 'PF bank voltage', 8: 'command pending', 9: 'card busy',
                     10: 'internal DMA', 11: 'PF6 writes', 12: 'module clock writes', 13: 'settle', 14: 'card absent'}
@@ -440,6 +447,9 @@ def decode_stage2(words):
     elif fault >> 16 == 0x0c0e:
         result['exception'] = {'vector': fault & 0xff, 'esr': hex(words['esr']), 'elr': hex(words['elr']),
                                'far': hex(words['far'])}
+    if result.get('last', {}).get('step') == 0x0e and 'finish' not in result:
+        # The armed-stop build writes DMAC as card_stop() read it (0xffffffff: never read) before step 0x0e.
+        result['stop_dmac'] = hex(words['esr'])
     step = result.get('last', {}).get('name', 'no step')
     result['summary'] = 'stage 2 reached step %s' % step + (
         '; exception' if 'exception' in result else '; finish status %d' % result['finish']['status'] if 'finish' in result
@@ -523,7 +533,10 @@ def decode(words, epoch, elf=None):
     if fault >> 24 == defines['FAULT_MAGIC'] and (fault >> 16) & 15 in (FAIL_LEVEL, FAIL_LEVEL_SECOND):
         result['board_failure'] = board_failure(words, defines, elf)
         if (fault >> 16) & 15 == FAIL_LEVEL_SECOND:
+            # FAULT bits 15:0 hold the application's site, not SPSR.M (include/sunstone_crumb.h): the device's level is not recorded.
             result['board_failure']['after_application_failure'] = True
+            result['board_failure']['exception_level'] = 'not recorded'
+            result['board_failure']['application_detail'] = fault & 0xfff
     elif fault >> 24 == defines['FAULT_MAGIC']:
         level = (fault >> 16) & 15
         result['fault'] = {'core': (fault >> 20) & 15, 'level': level, 'vector_slot': (fault >> 8) & 255,
@@ -552,8 +565,12 @@ def decode(words, epoch, elf=None):
                      (r['owner'], r['cluster'], r['driver_state']))
     if 'board_failure' in result:
         f = result['board_failure']
-        text = (f"{'device failure after an application failure' if f.get('after_application_failure') else 'first board failure'} on core {f['core']} at {f['exception_level']}: {f['group']} "
-                f"{f['site_kind']} {f['site']:#x}, value {f['value']}, caller {f['caller']}")
+        if f.get('after_application_failure'):
+            text = (f"application failure {f['application_detail']:#x} on core {f['core']}, then a device failure: {f['group']} "
+                    f"{f['site_kind']} {f['site']:#x}, value {f['value']}, caller {f['caller']}")
+        else:
+            text = (f"first board failure on core {f['core']} at {f['exception_level']}: {f['group']} "
+                    f"{f['site_kind']} {f['site']:#x}, value {f['value']}, caller {f['caller']}")
         if f.get('caller_source'):
             text += f" ({f['caller_source']})"
         if f['group'] == 'ce':
