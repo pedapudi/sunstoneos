@@ -65,6 +65,7 @@ enum fault_step { F_NONE, F_PARENT=1, F_CLOCK, F_GATE, F_PINS, F_RESET, F_BEGIN,
     F_CLOSE_GATE, F_CLOSE_PINS, F_CLOSE_CLOCK, F_ISR, F_TX, F_CONTROL, F_MEMORY };
 
 struct port {
+    unsigned yield;   /* the early wake readied a task on this core: yield when the handler ends */
     const struct a733_uart_port_data *data;
     const struct sunstone_serial_route *route;
     struct gicv3_spi gic;
@@ -202,6 +203,16 @@ static void isr_fault(struct port *p,int state)
     os_application_wake_task_from_isr(p->waiter,(long *)&woken);
     portYIELD_FROM_ISR(woken);
 }
+/* A receive cause is known, the FIFO not yet drained: wake the reader now, so that its processing overlaps the drain (the
+ * bytes reach the ring one at a time). The wake after the drain follows in irq(). */
+static void early_wake(void *context)
+{
+    struct port *p=context;
+    atomic_fetch_add_explicit(&event_seq,1,memory_order_release);
+    BaseType_t woken=pdFALSE;
+    os_application_wake_task_from_isr(p->waiter,(long *)&woken);
+    if(woken)p->yield=1;
+}
 static void irq(unsigned n)
 {
     struct port *p=&ports[n];
@@ -213,12 +224,13 @@ static void irq(unsigned n)
         return;
     }
     const int served=a733_uart_stream_irq(&p->stream,ticks);
-    if(served<0){isr_fault(p,p->uart.state);return;}
-    if(!served)return;
+    if(served<0){p->yield=0;isr_fault(p,p->uart.state);return;}
+    if(!served){p->yield=0;return;}
     atomic_fetch_add_explicit(&event_seq,1,memory_order_release);
     BaseType_t woken=pdFALSE;
     _Static_assert(sizeof(woken)==sizeof(long),"BaseType_t is long");
     os_application_wake_task_from_isr(p->waiter,(long *)&woken);
+    if(p->yield){p->yield=0;woken=!pdFALSE;}
     portYIELD_FROM_ISR(woken);
 }
 void os_serial_irq_uart2(void){irq(2);}
@@ -230,15 +242,19 @@ void os_serial_irq_s_uart0(void){irq(7);}
 void os_serial_irq_s_uart1(void){irq(8);}
 
 /* --- owner: open ---------------------------------------------------------------------------------------------------- */
-/* The parent clock must be what the driver's divisor assumes: source 0 and divider 0 of APB_UART (the normalized 24 MHz
- * reference) or of APBS1 (the raw 24 MHz oscillator). The register is read before the lease and compared after it. */
+/* The parent clock must be what the driver's divisor assumes: 24 MHz with no divider. APB_UART takes source 0 and divider 0
+ * (the normalized 24 MHz reference). APBS1 takes source 0 (the raw 24 MHz oscillator) or source 4 (SYS_CLK24M, the normalized
+ * reference, which the boot code leaves selected: the same two sources apps/os/i2c.c accepts for S_TWI2). The register is
+ * read before the lease and compared after it. */
 static int parent_valid(struct port *p)
 {
     const uint32_t v=rd(p->data->parent_register),osc=rd(OSC);
     p->inherited_parent=v;
-    if(v&UINT32_C(0x0700001f))return 0;
-    if(p->data->parent==A733_UART_PARENT_APB_UART)return a733_clock_ref24_valid(osc,rd(CCU));
-    return (osc&(UINT32_C(1)<<28|UINT32_C(2)))==(UINT32_C(1)<<28|UINT32_C(2))&&a733_clock_dcxo_hz(osc)==CLOCK_HZ;
+    if(v&UINT32_C(0x0300001f))return 0;
+    const uint32_t source=v>>24;
+    if(p->data->parent==A733_UART_PARENT_APB_UART)return source==0&&a733_clock_ref24_valid(osc,rd(CCU));
+    if(source==4)return a733_clock_ref24_valid(osc,rd(CCU));
+    return source==0&&(osc&(UINT32_C(1)<<28|UINT32_C(2)))==(UINT32_C(1)<<28|UINT32_C(2))&&a733_clock_dcxo_hz(osc)==CLOCK_HZ;
 }
 static struct a733_pin_config inherited_pin(unsigned bank,unsigned pin,int *ok)
 {
@@ -358,9 +374,11 @@ static void open_port(struct port *p,unsigned n)
     enum stage stage=S_NONE;
     const uint64_t owner_id=OWNER_BASE+n+1,limit=lease_now()+50000,wall=now_us()+50000;
     const int normal=p->format.mode==SS_SERIAL_NORMAL;
-    /* The ring and the trace first: the application reads them, so they come from the ledger mapped for it. */
+    /* The ring and the trace first: the application reads them, so they come from the ledger mapped for it. They are mapped read-write:
+     * the controller interrupt writes them from core 0, where it can interrupt an application task whose address space is the current
+     * one, and an EL0 read-only mapping is read-only to EL1 as well (the application is trusted, docs/memory-protection.md). */
     void *memory=NULL;
-    if(os_memory_held_acquire(memory_bytes(&p->format),SS_MEMORY_READ,&memory)!=SS_MEMORY_OK)ABANDON(F_MEMORY,0);
+    if(os_memory_held_acquire(memory_bytes(&p->format),SS_MEMORY_READ|SS_MEMORY_WRITE,&memory)!=SS_MEMORY_OK)ABANDON(F_MEMORY,0);
     p->memory=memory;
     if(!parent_valid(p))ABANDON(F_PARENT,rd(p->data->parent_register));
     enum a733_clock_result c=A733_CLOCK_BUSY;
@@ -435,6 +453,7 @@ static void open_port(struct port *p,unsigned n)
     /* The interrupt: live first, then the line (which the teardown masks from here on). */
     a733_uart_stream_init(&p->stream,&p->uart,p->memory,p->format.rx_bytes,p->scratch,
         p->format.trace?(struct ss_serial_event *)(p->memory+p->format.rx_bytes):NULL,p->format.trace);
+    p->stream.early=early_wake;p->stream.early_context=p;p->yield=0;
     atomic_store_explicit(&p->live,1,memory_order_release);
     stage=S_IRQ;
     r=0;
