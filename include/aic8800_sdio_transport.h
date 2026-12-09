@@ -51,8 +51,9 @@ struct aic8800_identity_admission {
     uint32_t address, value;
     uint8_t awake, no_outstanding_debug_operations;
 };
-/* The most air the host's data frames may hold in the chip (aic8800_sdio_transport.c, data flow control). */
-#define AIC8800_AIR_CAP_MS 10u
+/* The most chip buffers in use at which a data frame may still go (aic8800_sdio_transport.c, data flow control): about
+ * the frames one aggregate carries, so the chip can fill an aggregate while a reply waits behind at most that many. */
+#define AIC8800_FRAME_CAP 16u
 struct aic8800_sdio_transport {
     struct sdio_card *card;
     struct aic8800_firmware *firmware;
@@ -94,15 +95,14 @@ struct aic8800_sdio_transport {
      * (aic8800_sdio_transport.c, CREDIT). */
     uint8_t credit_read, credit_pool;
     uint64_t credit_until;
-    uint64_t chip_clear; /* host clock when the host's data frames will all have left the chip, at the assumed rate */
     /* Data flow control as it went, for the record (a733_radio_flow): readings taken for data frames, readings that held
-     * a frame at the reserve or at the air cap, frames dropped at their deadline, the lowest reading, the last decision
-     * (0 sent, 1 reserve, 2 cap), the rate the estimate used, the last and largest held air, and the longest one frame
-     * waited (host ticks), and whether a record arrived while the current frame was held. */
+     * a frame at the reserve or at the frame cap, frames dropped at their deadline, the lowest reading, the last decision
+     * (0 sent, 1 reserve, 2 cap), the buffers in use at the last reading and the most, the longest one frame waited
+     * (host ticks), and whether a record arrived while the current frame was held. */
     struct {
         uint32_t reads, holds_reserve, holds_cap, expired;
-        uint8_t credit_min, reason, rate, rx_since_hold;
-        uint64_t held, held_max, hold_since, hold_max;
+        uint8_t credit_min, reason, used, used_max, rx_since_hold;
+        uint64_t hold_since, hold_max;
     } flow;
     /* CMD53 buffers, whole 64-byte lines each: descriptor DMA reaches them and cache maintenance covers them. */
     _Alignas(64) uint8_t tx[AIC8800_TRANSPORT_TX_BYTES];

@@ -696,10 +696,11 @@ The trail fits one word for the records a watchdog reset leaves. Every return
 that reached the network, normal or not, also carries the owner's flow section
 in the DRAM record (`struct a733_radio_flow`, record version 7, decoded as
 `flow` by `tools/radio_result.py`). It holds the transport's flow-control
-counts: readings taken for data frames, holds at the reserve and at the air
+counts: readings taken for data frames, holds at the reserve and at the frame
 cap, frames dropped late, and the last, lowest and largest readings. It holds
-the air estimate's rate, the last and largest held air, the cap and the longest
-hold. It holds the adapter's queue depth, refusals and room wakes. It holds
+the chip's buffers in use at the last reading and the most, the cap and the
+longest hold. Before the frame cap, the same bytes held an air-time estimate's
+rate, held air and cap, but no board record decoded them. It holds the adapter's queue depth, refusals and room wakes. It holds
 the owner's passes: those with frames sent or received, the last pass's and the
 most per pass. Finally it holds the owner's longest wait and what that wait
 held, the longest stall with frames queued and none sent (with the reading,

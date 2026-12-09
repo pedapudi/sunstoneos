@@ -224,24 +224,23 @@ def decode(data):
     return result
 
 
-FLOW_HOLDS = ['none', 'reserve', 'air-cap']
+FLOW_HOLDS = ['none', 'reserve', 'frame-cap']
 OWNER_WAITS = ['nothing-queued', 'frame-held-for-buffers', 'sd-request', 'frame-queued']
 
 
 def decode_flow(raw):
     """The radio owner's flow section (struct a733_radio_flow in include/a733_radio_result.h): the transport's
     flow-control counts, the adapter's queues and the owner's passes. Counts and times only."""
-    (passes, passes_tx, passes_rx, reads, holds_reserve, holds_cap, expired, tx_refused, room_posts, held, held_max,
-     hold_max, cap, wait_max, stall_max, rx_gap_max, credit_last, credit_min, credit_pool, rate, reason, wait_reason,
+    (passes, passes_tx, passes_rx, reads, holds_reserve, holds_cap, expired, tx_refused, room_posts, used, used_max,
+     hold_max, cap, wait_max, stall_max, rx_gap_max, credit_last, credit_min, credit_pool, _zero, reason, wait_reason,
      stall_reason, stall_credit, stall_depth, depth, last_wait, last_tx, last_rx, max_tx, max_rx,
      flags) = struct.unpack('<16I16B', raw)
     def name(names, value): return names[value] if value < len(names) else value
     return {'passes': {'all': passes, 'with_tx': passes_tx, 'with_rx': passes_rx, 'last_tx': last_tx,
                        'last_rx': last_rx, 'max_tx': max_tx, 'max_rx': max_rx},
             'credit': {'reads': reads, 'last': credit_last, 'lowest': credit_min, 'pool': credit_pool,
-                       'holds_reserve': holds_reserve, 'holds_cap': holds_cap, 'last_hold': name(FLOW_HOLDS, reason)},
-            'air': {'rate_mbit_s': rate, 'held_us': held, 'held_max_us': held_max, 'cap_us': cap,
-                    'longest_hold_us': hold_max},
+                       'holds_reserve': holds_reserve, 'holds_cap': holds_cap, 'last_hold': name(FLOW_HOLDS, reason),
+                       'in_use': used, 'in_use_max': used_max, 'cap': cap, 'longest_hold_us': hold_max},
             'queues': {'depth': depth, 'refused': tx_refused, 'expired': expired,
                        'room_posts': room_posts, 'tcp_waits_for_room': bool(flags & 1)},
             'owner': {'longest_wait_us': wait_max, 'longest_wait_with': name(OWNER_WAITS, wait_reason),

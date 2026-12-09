@@ -26,45 +26,22 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
  * count kept across transfers can overstate the chip's room and overrun it.
  *
  * Frames in the chip wait for the air ahead of any later frame, a ping's reply or a TCP acknowledgement included, so a
- * data frame is sent only while the host's own frames still in the chip take less than AIC8800_AIR_CAP_MS of air. Only
- * frames the host sent can be in the chip's transmit queue: the transport keeps the host clock at which they will all
- * have left (chip_clear), adding each frame's air time at the PHY rate of the last unicast frame received (aic8800_data
- * rx_rate, the only rate the host learns), or at 1 Mbit/s, the lowest 802.11 rate, before any is known. A rate set too
- * low only slows the drain the estimate assumes; the estimate empties with time, so it can delay a frame but never
- * hold one for good. The buffer count bounds it too: the largest reading seen is the chip's pool, and the pool less a
- * reading is at most the frames the chip holds.
+ * data frame is also sent only while fewer than AIC8800_FRAME_CAP buffers are in use. The largest reading seen is the
+ * chip's pool, and the pool less a reading is the buffers in use: at most the host's frames still in the chip, since
+ * received frames and the chip's own work take buffers too. The cap is a count of frames, not air time: the host learns
+ * no transmit rate from the chip, and an air estimate at an assumed rate held one frame at a time at a low one.
  *
  * The chip frees a buffer when it has sent the frame over the air, and raises no interrupt for it: the vendor
  * re-reads the register in a delay loop. Here a reading that does not let the frame go ends its turn instead, and
  * the receive path runs. The next reading follows the first received record, because a peer's reply (a TCP
- * acknowledgement, say) follows frames the chip has sent, or else half the held air time after this reading; never
- * sooner than one bus frame time, the time one frame takes to cross the bus. */
+ * acknowledgement, say) follows frames the chip has sent, or else one bus frame time after this reading, the time one
+ * frame takes to cross the bus, which no frame in the chip can drain faster than. */
 #define DATA_RESERVE 2u
-#define FLOOR_RATE_MBIT 1u
 /* A full data frame's transfer: 1,536 bytes over the four data lines the host runs (sunxi_sdio.h). */
 static uint64_t frame_ticks(const struct aic8800_sdio_transport *t)
 {
     const uint64_t hz=t->card->host->card_hz?t->card->host->card_hz:1u;
     return (UINT64_C(1536)*8u*1000u*t->config.ticks_per_ms+4u*hz-1u)/(4u*hz);
-}
-/* The rate the air-time estimate uses, in Mbit/s: the last received unicast rate, or the floor before any. */
-static unsigned air_rate(const struct aic8800_sdio_transport *t)
-{
-    const unsigned rate=t->data?t->data->rx_rate:0u;
-    return rate?rate:FLOOR_RATE_MBIT;
-}
-/* The air time of bytes at that rate (Mbit/s is bits per microsecond). */
-static uint64_t air_ticks(const struct aic8800_sdio_transport *t,uint64_t bytes)
-{
-    const unsigned rate=air_rate(t);
-    return (bytes*8u*t->config.ticks_per_ms+1000u*rate-1u)/(1000u*rate);
-}
-/* The air time of the host's frames still in the chip, bounded by the frames the reading leaves room for. */
-static uint64_t held_air(const struct aic8800_sdio_transport *t,uint64_t now,uint8_t value)
-{
-    const uint64_t sent=t->chip_clear>now?t->chip_clear-now:0u,
-        counted=air_ticks(t,UINT64_C(1536)*(uint64_t)(t->credit_pool-value));
-    return sent<counted?sent:counted;
 }
 /* A held data frame has gone to the bus or been dropped: the longest hold so far. */
 static void hold_end(struct aic8800_sdio_transport *t,uint64_t now)
@@ -606,16 +583,15 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         if (t->data_tx) {
             t->credit_read = value;
             if (value > t->credit_pool) t->credit_pool = value;
-            const uint64_t held = held_air(t, now, value);
-            ++t->flow.reads; t->flow.held = held; t->flow.rate = (uint8_t)air_rate(t);
+            const uint8_t used = (uint8_t)(t->credit_pool - value);
+            ++t->flow.reads; t->flow.used = used;
             if (value < t->flow.credit_min || t->flow.reads == 1u) t->flow.credit_min = value;
-            if (held > t->flow.held_max) t->flow.held_max = held;
-            if (value > DATA_RESERVE && held < (uint64_t)AIC8800_AIR_CAP_MS * t->config.ticks_per_ms) {
-                t->flow.reason = 0; t->phase = TX; break; }
+            if (used > t->flow.used_max) t->flow.used_max = used;
+            if (value > DATA_RESERVE && used < AIC8800_FRAME_CAP) { t->flow.reason = 0; t->phase = TX; break; }
             t->flow.reason = value > DATA_RESERVE ? 2u : 1u;
             ++*(value > DATA_RESERVE ? &t->flow.holds_cap : &t->flow.holds_reserve);
             if (!t->flow.hold_since) { t->flow.hold_since = now; t->flow.rx_since_hold = 0; }
-            if (!a733_deadline_after(now, held / 2u > frame_ticks(t) ? held / 2u : frame_ticks(t), &t->credit_until)) {
+            if (!a733_deadline_after(now, frame_ticks(t), &t->credit_until)) {
                 fail(t, AIC8800_TRANSPORT_TIMEOUT); break; }
             t->data_tx = 0; t->irq_wait = 0; t->phase = RX_STATUS;
         } else if (value && t->tx_bytes < (size_t)value * 1536) {
@@ -630,7 +606,6 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         } else if(t->data_tx) {
             if(!aic8800_data_sent(t->data,t)) {fail(t,AIC8800_TRANSPORT_DATA_ERROR);break;}
             t->data_tx=0;hold_end(t,now);
-            t->chip_clear=(t->chip_clear>now?t->chip_clear:now)+air_ticks(t,t->data->request_bytes);
         } else if (t->wifi && t->wifi->state == AIC8800_WIFI_REQUEST) {
             if (!aic8800_wifi_sent(t->wifi, t)) { fail(t, AIC8800_TRANSPORT_WIFI_ERROR); break; }
         } else if (t->runtime) {
