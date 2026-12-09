@@ -131,6 +131,11 @@ function(add_sunstone_image target)
   if(IMAGE_APPLICATION)
     get_target_property(app_libraries ${IMAGE_APPLICATION} SUNSTONE_APPLICATION_LIBRARIES)
   endif()
+  # The video decoder and encoder services share one unit core (drivers/video/a733_video_unit.c), linked once for an image that
+  # carries either or both.
+  if(NOT SUNSTONE_A733_OS_USB_JPEG AND "${app_libraries}" MATCHES "sunstone-a733-os-video-(decode|encode)")
+    list(APPEND app_libraries sunstone-a733-os-video-core)
+  endif()
   target_link_libraries(${target} PRIVATE ${app_libraries}
     "${newlib_sysroot}/lib/libstdc++.a" "${newlib_sysroot}/lib/libsupc++.a"
     "${smp_libc}/lib/libm.a" "${smp_libc}/lib/libc.a"

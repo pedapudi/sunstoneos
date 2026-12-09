@@ -241,6 +241,11 @@ def picture(r):
         out['psnr_db'][name] = round(psnr(got, want), 3)
         out['predicted_db'][name] = round(predicted_psnr(want, table), 3)
     out['max_gap_db'] = round(max(abs(out['psnr_db'][n] - out['predicted_db'][n]) for n in names), 3)
+    # The other reading of the same input bytes: planar 4:2:0, Cb at Y plus 307,200 and Cr at Y plus 384,000 (the addresses
+    # the trace programs). When the part read the picture that way, these figures match the prediction and the NV12 ones do not.
+    uv = np.frombuffer(nv12, np.uint8)[W * H:]
+    planar = (uv[:W * H // 4].reshape(H // 2, W // 2), uv[W * H // 4:].reshape(H // 2, W // 2))
+    out['planar_reading_psnr_db'] = {n: round(psnr(g, w), 3) for n, g, w in zip(('cb', 'cr'), decoded[1:], planar)}
     return out
 
 
@@ -295,7 +300,8 @@ def failures(r, pic):
     if not all(pic['quantiser'].values()):
         f.append(f"the quantiser tables are not the standard ones scaled for quality 75: {pic['quantiser']}")
     if pic['max_gap_db'] > PSNR_TOLERANCE_DB:
-        f.append(f"PSNR {pic['psnr_db']} differs from the quantiser's prediction {pic['predicted_db']} by {pic['max_gap_db']} dB")
+        f.append(f"PSNR {pic['psnr_db']} differs from the quantiser's prediction {pic['predicted_db']} by {pic['max_gap_db']} dB; "
+                 f"against the planar reading of the chroma bytes: {pic['planar_reading_psnr_db']}")
     clock = r['clock']
     cpu_l, cpu_b = clock[0] & 0xffff, clock[0] >> 16 & 0xffff
     if not r['clock_ready'] or (cpu_l, cpu_b) != TOP_POINTS[:2]:
@@ -307,7 +313,7 @@ def report(r, pic):
     enc, done = r['info']['encode'], r['done']
     us = lambda t: t / TICKS_PER_US
     return {'jpeg_bytes': done['output_bytes'], 'psnr_db': pic['psnr_db'], 'predicted_db': pic['predicted_db'],
-            'max_gap_db': pic['max_gap_db'],
+            'max_gap_db': pic['max_gap_db'], 'planar_reading_psnr_db': pic['planar_reading_psnr_db'],
             'trigger_to_irq_us': round(us(enc['irq_ticks'] - enc['trigger_ticks']), 2),
             'irq_to_acknowledged_us': round(us(enc['finish_ticks'] - enc['irq_ticks']), 2),
             'request_to_trigger_us': round(us(enc['trigger_ticks'] - enc['begin_ticks']), 1),

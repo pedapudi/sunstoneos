@@ -373,6 +373,11 @@ foreach(pair "return-runtime.c|return-runtime|${os_qualification}/runtime.c"
   list(APPEND os_patches "${patch_file}")
   list(APPEND os_external_inputs "${original}")
 endforeach()
+if(NOT SUNSTONE_A733_OS_USB_JPEG)
+  # The video unit core is shared by the decoder and encoder services: its own library, linked once whichever of them an
+  # image carries (cmake/sunstone-image.cmake). The USB JPEG option links it into the core instead.
+  list(APPEND os_added drivers/video/a733_video_unit.c)
+endif()
 list(APPEND os_added apps/os/quiesce.c apps/os/cpu-return.c apps/os/cpu-return-el0.S apps/os/cpu-return-spi.c apps/os/cpu-return-entry.c)
 list(APPEND os_include_dirs "${os_build}")
 list(APPEND os_external_inputs "${os_qualification}/runtime.h" "${os_build}/cpu-return-runtime.h")
@@ -453,7 +458,7 @@ list(REMOVE_DUPLICATES os_sources)
 # Device implementations are separate object libraries. Each selected owner
 # receives the same OS configuration; the core itself holds shared services.
 set(os_service_targets)
-foreach(service audio headset gpu npu radio video-decode video-encode)
+foreach(service audio headset gpu npu radio video-core video-decode video-encode)
   set(service_sources)
   foreach(source IN LISTS os_sources)
     set(selected FALSE)
@@ -471,6 +476,8 @@ foreach(service audio headset gpu npu radio video-decode video-encode)
       set(selected TRUE)
     elseif(service STREQUAL "video-encode" AND source MATCHES "/apps/os/video_encode\\.c$")
       set(selected TRUE)
+    elseif(service STREQUAL "video-core" AND source MATCHES "/drivers/video/a733_video_unit\\.c$")
+      set(selected TRUE)
     endif()
     if(selected)
       list(APPEND service_sources "${source}")
@@ -481,11 +488,13 @@ foreach(service audio headset gpu npu radio video-decode video-encode)
     add_library(sunstone-a733-os-${service} OBJECT EXCLUDE_FROM_ALL ${service_sources})
     target_link_libraries(sunstone-a733-os-${service} PRIVATE sunstone-os-settings)
     list(APPEND os_external_inputs ${service_sources})
-    if(service STREQUAL "video-decode")
+    if(service STREQUAL "video-core")
+      # Linked with the decoder or the encoder service, whichever the image has.
+    elseif(service STREQUAL "video-decode")
       # Linked into an image whose application lists it in LIBRARIES, with the decoder binding unless the core already has
       # it. The image's tables take its start entry from the definition.
       if(NOT SUNSTONE_A733_OS_USB_JPEG)
-        set(video_decode_binding drivers/video/a733_video_platform.c drivers/video/a733_video_unit.c
+        set(video_decode_binding drivers/video/a733_video_platform.c
           drivers/video/a733_video_jpeg.c drivers/video/a733_video_jpeg_run.c)
         list(TRANSFORM video_decode_binding PREPEND "${os_root}/")
         target_sources(sunstone-a733-os-video-decode PRIVATE ${video_decode_binding})
@@ -495,9 +504,8 @@ foreach(service audio headset gpu npu radio video-decode video-encode)
         INTERFACE SUNSTONE_A733_OS_VIDEO_DECODE=1)
     elseif(service STREQUAL "video-encode")
       # Linked into an image whose application lists it in LIBRARIES, with the encoder binding and its JPEG executor.
-      # The shared video unit core is part of each service library, so one image links one of the two services.
       set(video_encode_binding drivers/video/a733_video_encode_platform.c drivers/video/a733_video_jpeg_encode.c
-        drivers/video/a733_video_jpeg_encode_tables.c drivers/video/a733_video_unit.c)
+        drivers/video/a733_video_jpeg_encode_tables.c)
       list(TRANSFORM video_encode_binding PREPEND "${os_root}/")
       target_sources(sunstone-a733-os-video-encode PRIVATE ${video_encode_binding})
       list(APPEND os_external_inputs ${video_encode_binding})

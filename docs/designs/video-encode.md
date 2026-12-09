@@ -84,8 +84,8 @@ and 21 mutants.
 ([jpeg-encode-native.md](../jpeg-encode-native.md)); a request for another size is refused, not approximated.
 
 `apps/os/video_encode.c` is the owner. It is a service library that an image links when its application lists
-`sunstone-a733-os-video-encode` in LIBRARIES, with the shared video unit core: one image links one of the decoder and
-encoder services until that core is split out. The owner task runs at priority 3 on core 5. The service differs from the
+`sunstone-a733-os-video-encode` in LIBRARIES. The shared video unit core is its own library, linked once for an image that
+carries the decoder, the encoder or both (cmake/sunstone-image.cmake); an image with both links and has 12 start entries. The owner task runs at priority 3 on core 5. The service differs from the
 decoder's in three places:
 
 - **Buffers.** The application owns the picture and the output file as large regions of its ledger. The owner stages the
@@ -131,7 +131,59 @@ every guard byte is intact; the executor makes 159 writes with the trigger `0xb1
 1. One JPEG encode of a 640 by 480 frame generated on the board, decoded on the host and compared by PSNR with the
    source (above). The JPEG programming is the pinned vendor trace's, which has never run on a board, so the first run tests it as
    well as the clock; a bad picture will show in the output and the record.
-2. Repeated frames per image lifetime: the executor and the binding take a new job per frame on the same open and the
-   same mappings, and the interface gains a queue of frames. Sizes beyond 640 by 480 need the geometry registers of the
-   trace generalized, which the vendor library shows only for VGA; the derivation comes before the run.
+2. Repeated frames of any size, quality and format on one open (below).
 3. H.264, from the existing binding.
+
+## Stage 2 plan
+
+Two limits bind stage 2: no fixed picture size, and the decoder and encoder in one image.
+
+**Geometry, quality and format as functions.** Every register that the VGA trace fixes is a function of the job: width,
+height, strides, pixel format, quality and the buffer addresses. The hardware limits come from the part (the manual: 64
+megapixels in a snapshot; 4K at 15 frames per second), checked against the library's own size test (`jpegInitSize`), and the
+interface reports them through `ss_video_encode_caps`. The derivation, before any board run:
+
+1. Trace the pinned vendor library (`JpegEncEncode`) under the instruction emulator that produced the VGA trace, for a grid of
+   sizes (multiples and non-multiples of 16, odd and very wide shapes), every pixel format the library accepts and
+   qualities 1, 25, 50, 75 and 100. The emulator needs no device.
+2. Express each written word as a closed form of the job (the VGA values suggest `0xa00` and `0xa2c` carry the size in
+   8-pixel units and `0xa14` the 16-pixel column count; the planar offsets `0xa7c` and `0xa80` follow the plane sizes). A form is
+   accepted only when it reproduces every traced point and has a reason in the vendor sources; a table of points is not.
+3. Derive the file header from the job: the quantiser tables from the standard scaling of the Annex K tables, the frame header from
+   the size, the rest fixed; the 128 reciprocal words from the tables. The host test compares header and words with the traced
+   ones for the whole grid.
+4. Size every buffer from the job: the staging buffers from the picture and the output buffer from the worst-case file the
+   library's own bound gives for the picture, with the capacity register and the interrupt bound scaled to the size.
+
+The pixel format of the VGA trace is open: it supplies a chroma address at Y plus 307,200 bytes and a third at Y plus 384,000,
+which is also exactly where a planar 4:2:0 picture's Cr plane would start. The first board run therefore also judges
+the format: `venc-check/host.py` reports the chroma PSNR against both readings of the same bytes, NV12 (interleaved) and planar
+(Cb then Cr), so one run settles which one stage 1 programmed.
+
+**Streaming.** One open serves many frames: the binding takes a new job per picture on the same mappings and the same
+deadline policy (a job's deadline is its own), the owner keeps a ring of staging buffers sized at open from the largest
+picture declared there or per call, and the interface becomes a queue of jobs with one completion per picture. The owner overlaps
+the CPU copy of frame n+1 with the device encoding frame n; the interrupt wakes it for the acknowledgment and copy-out. The
+application's buffers can be mapped directly once cache maintenance on write-back memory is in the owner's path (clean the
+picture before the trigger, invalidate the output after the interrupt), which removes the staging copy. The stage reports frames
+per second at 640 by 480 and 1280 by 720, the 99th-percentile per-frame latency from request to written output, and the owner's CPU
+time per frame, from the same stamps as stage 1.
+
+**Decoder and encoder in one image.** The shared unit core is split out (done; see above). What else the two services touch in
+common, and why none of it needs a reference count:
+
+| Shared resource | Decoder | Encoder | Rule |
+| --- | --- | --- | --- |
+| PLL | PLL_VE0 (exclusive scope) | PLL_VE1 (exclusive scope) | different PLLs; each service programs and stops its own |
+| Power domain | 2 | 3 | different rows of the one owner |
+| `0x5e4` MBUS clock gates | bit 18 | bit 1 | one key write sets all four bits; a second opener finds the key set and writes nothing; neither closes it |
+| Reset and bus gates `0xa8c` | bits 18, 2 | bits 16, 0 | disjoint owned bits in the native write rule |
+| Register lock, IOMMU owner, GIC | shared | shared | already serialize by lock and by master |
+| PCK client, rail token | first free client, own owner id | second free client, own owner id | distinct leases |
+
+A reference count appears only when two consumers need one PLL: the encoder's module running on PLL_VE0, or the decoder's on
+PLL_VE1. Neither service does; the write rule refuses a retune of a PLL while another module runs on it, which is the guard that a
+count would replace. When a consumer must share a PLL, the clock registry's shared scope already counts holders.
+
+The image check of stage 2 links both services and opens both in one run: decode the stage-1 file back to YU12 and compare it with
+the source frame, which also exercises the 0x5e4 and IOMMU interplay.
