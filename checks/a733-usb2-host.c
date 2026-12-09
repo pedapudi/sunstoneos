@@ -35,6 +35,7 @@ static const uint8_t hid_descriptor[]={5,1,9,6,0xa1,1,5,7,0x19,0xe0,0x29,0xe7,0x
  0x75,1,0x95,8,0x81,2,0x95,1,0x75,8,0x81,1,0x95,6,0x75,8,0x15,0,0x25,0x65,
  5,7,0x19,0,0x29,0x65,0x81,0,0xc0};
 static unsigned irq_model,irq_begins,irq_releases,irq_advances,irq_race;
+static uint8_t rung[256][32]; /* Doorbells rung since the model last consumed them, by slot and DCI. */
 static uint64_t irq_last_erdp,imod_at;
 static unsigned irq_moderation,irq_empty; /* The moderation case, and EHB releases with no event consumed. */
 static unsigned ss_hub,companion_mode,topology_fault;
@@ -528,6 +529,8 @@ static int ww(void *v,uint32_t off,uint32_t value)
     (void)v;assert(off<0x8000&&!(off&3));accessed=busy_inject||busy_stuck;
     core_completion();
     if(off>=0x2000)assert(!reset_effect.pending&&!cnr_effect.pending&&!run_effect.pending&&!port_effect.pending);
+    /* xHCI 1.2 section 4.6.9: a doorbell write for a Stopped endpoint restarts it. */
+    if(off>0x2000&&off<0x2000+4*256&&value<32)rung[off/4-0x2000/4][value]=1;
     if(irq_model&&off==0x44){assert(value==8);registers[off/4]&=~value;return 1;}
     if(irq_model&&off==0x1020){
         if(value&1)assert(!(registers[0x44/4]&8));

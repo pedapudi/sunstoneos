@@ -157,9 +157,13 @@ static void generic_wire(void)
     }
     for(unsigned j=0;j<A733_XHCI_DEVICES;++j)for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i){
         struct a733_xhci_device *d=&x->devices[j];struct a733_xhci_endpoint *e=&d->endpoints[i];
+        /* A doorbell restarts a Stopped endpoint (xHCI 1.2 section 4.6.9): a new TD after a cancel. Nothing else does,
+         * so a teardown's Stop holds until its completion is consumed. */
+        if(d->slot&&e->number&&rung[d->slot][e->number]){
+            uint8_t *c=d->device+e->number*x->context_bytes;rung[d->slot][e->number]=0;
+            if((get32(c)&7)==3)put32(c,(get32(c)&~7u)|1);
+        }
         if((e->pending!=2&&e->pending!=10&&e->pending!=11)||!e->pending_trb||e->pending_trb==last_transfer[j][i])continue;
-        /* A new TD's doorbell restarts an endpoint a cancel left Stopped. */
-        if(e->pending==2){uint8_t *c=d->device+e->number*x->context_bytes;if((get32(c)&7)==3)put32(c,(get32(c)&~7u)|1);}
         /* The device NAKs a held request's status stage. */
         if(!i&&hold_control&&e->kind==4)continue;
         if(e->pending==11)continue; /* Stopping: the stop ends this TD. */
