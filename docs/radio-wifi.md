@@ -188,20 +188,27 @@ request offers HE (802.11ax). It is 0 by default, and the board's radio profile
 leaves it 0. The station then associates with VHT at up to 80 MHz. The vendor
 sends `he_supp` 1; this is a deliberate departure from the vendor.
 
-With HE, the firmware stops transmitting for tens of milliseconds at a time.
-The cause is not known. The board runs recorded in the
-[radio service stages](designs/radio-service-stages.md) show the freezes and
-exclude two causes:
+With HE the station is slower than with VHT on the same access point and
+channel. The board runs recorded in the
+[radio service stages](designs/radio-service-stages.md) show it for both
+firmware builds the loader has pinned ([radio firmware](radio-firmware.md)):
 
-- In nine HE runs at 80 MHz, the chip freed transmit buffers in short runs
-  about 5 ms apart, broken by freezes of 12 to 118 ms (median 22 to 33 ms).
-  The freezes held 74 to 83% of the traced upload time. Uploads ran at 9.0 to
-  13.8 Mbit/s and downloads at 5.8 to 10.6 Mbit/s.
-- With the same access point and channel, the VHT runs had no freezes. The
-  shipped image uploaded at 74.43 Mbit/s and downloaded at 56.18 Mbit/s, and
-  the video-like stream delivered 150 of 150 frames with a median latency of
-  14.6 ms.
-- The MU EDCA parameters are not the cause. In 802.11ax, a station that sends
+| Firmware (Wi-Fi image built) | Mode | Upload, Mbit/s | Download, Mbit/s | Stream frames delivered |
+| --- | --- | --- | --- | --- |
+| 2025-12-12, pinned now | VHT | 72.0 | 44.3 | 150 of 150 |
+| 2025-12-12, pinned now | HE | 61.8 | 21.6 | 150 of 150 |
+| 2024-07-03 | VHT | 59.2 to 74.4 | 40.2 to 56.2 | 150 of 150 |
+| 2024-07-03 | HE | 9.0 to 13.8 | 5.8 to 10.6 | 76 to 82 of 150 |
+
+- With the firmware of 2024-07-03, in nine HE runs at 80 MHz, the chip freed
+  transmit buffers in short runs about 5 ms apart, broken by freezes of 12 to
+  118 ms (median 22 to 33 ms). The freezes held 74 to 83% of the traced upload
+  time. The VHT runs had no freezes.
+- With the firmware of 2025-12-12, in one HE run, the chip freed buffers a
+  median of 3.2 ms apart. Twelve gaps of 12 to 26 ms (median 17 ms) held 40% of
+  the traced upload. Their cause is not known. No VHT run with this firmware
+  has a trace.
+- The MU EDCA parameters are not the cause of the freezes. In 802.11ax, a station that sends
   data in a trigger-based frame then contends with the access point's MU EDCA
   parameters until a timer runs out. The firmware stores those parameters when
   it prints "set mu edca", and applies them only when a trigger-based frame
@@ -220,8 +227,12 @@ exclude two causes:
   Record's three bytes, little-endian. AIFSN is in bits 3:0, ECWmin in 11:8,
   ECWmax in 15:12 and the MU EDCA timer in 23:16.
 
-HE stays available through `he`. Keep it off until the cause of the freezes is
-found and removed.
+The findings about MU EDCA and triggered uplink above were made with the
+firmware of 2024-07-03, and the memory addresses they used belong to that
+image.
+
+HE stays available through `he`. Keep it off until an HE run is at least as
+fast as VHT with the same access point and channel.
 
 ## Binding and Wi-Fi share one outstanding command
 

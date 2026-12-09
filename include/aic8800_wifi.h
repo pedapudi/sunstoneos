@@ -21,9 +21,9 @@ struct aic8800_wifi_config {
      * enum aic8800_wifi_power. It applies only when the firmware reports the
      * power-save feature; reserved bytes must be zero.
      * he: 1 to associate with HE (802.11ax), 0 (the default) to associate with
-     * VHT at most. With HE the firmware's transmission stalls for tens of
-     * milliseconds at a time, for a cause not yet found; docs/radio-wifi.md has
-     * the measurements and the causes excluded. Keep it 0 until then. */
+     * VHT at most. With HE the station uploads and downloads more slowly than
+     * with VHT on the same access point; docs/radio-wifi.md has the measurements.
+     * Keep it 0 until an HE run is at least as fast. */
     uint8_t power_save, he, reserved[2];
 };
 /* Source ME_CONFIG power-save settings: ON sets ps_on, DYNAMIC also sets dpsm. */

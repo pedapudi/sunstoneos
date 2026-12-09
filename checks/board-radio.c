@@ -500,7 +500,7 @@ int main(void)
         .platform={.lifetime_deadline_us=10000},.ce={.profile=A733_CE_TRNG_ONLY},
         .startup_deadline_us=8000,.client_deadline_us=9500,.peer_port=80,.request_bytes=4,.response_bytes=4,
         .client_timeout_ticks=3,.firmware_address={0x43010000,0x43020000,0x43030000,0x43040000},
-        .firmware_bytes={1708,24744,23288,341260}};
+        .firmware_bytes={1708,28468,23272,341260}};
     memcpy(admitted.chip_id,id.words,sizeof(admitted.chip_id));
     uint8_t digest[32];storage_digest_bytes(&admitted,sizeof(admitted),digest);
     assert(startup_profile_valid(&admitted,digest,&id));

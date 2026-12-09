@@ -27,8 +27,8 @@ The [published normal-mode mapping][bootstrap] selects these artifacts:
 
 | Verified identity | Bluetooth ADID, patch, and table | Wi-Fi image | Native admission |
 | --- | --- | --- | --- |
-| Non-H revision 3 or 7, source U02/U03 | Published U02 artifacts | `fmacfw_8800d80_u02.bin` | Accepted with exact sizes and hashes |
-| H flag with accepted revision 1, 3, 7, or 15 | Published U02 artifacts | `fmacfw_8800d80_h_u02.bin` | Accepted with exact sizes and hashes |
+| Non-H revision 3 or 7, source U02/U03 | linux-firmware U02 artifacts | linux-firmware `fmacfw_8800d80_u02.bin` | Accepted with exact sizes and hashes; run on the board |
+| H flag with accepted revision 1, 3, 7, or 15 | linux-firmware U02 artifacts | Orange Pi `fmacfw_8800d80_h_u02.bin` | Accepted with exact sizes and hashes; this pairing has run on no hardware |
 | Non-H revision 1, source U01 | U01 artifacts | U01 image | Refused because the inspected overlay lacks the required artifacts |
 | Non-H revision 15, source D80 U04 | U04 artifacts | U02 Wi-Fi image | Refused because the required Bluetooth artifacts are absent |
 | Any other revision | Unspecified | Unspecified | Refused |
@@ -77,7 +77,7 @@ records are interpreted. Bounded record validation checks lengths, types,
 mode-field count, and the first record's destinations. The engine never mutates
 the artifact: configuration substitutions are applied to individual outgoing
 requests. The pinned table contains seven records, no extension images, and
-2,880 executable address/value pairs. Its version record is informational.
+2,878 executable address/value pairs. Its version record is informational.
 
 ## Bluetooth patching precedes Wi-Fi startup
 
@@ -89,12 +89,12 @@ zeros unused bytes and the transport pads each request to 1,536 bytes.
 | Stage | Implemented operation |
 | --- | --- |
 | Bluetooth ADID | Upload 1,708 bytes to radio address `0x00201940` |
-| Bluetooth patch | Upload 24,744 bytes to `0x001e0000`, the destination selected by the table |
+| Bluetooth patch | Upload 28,468 bytes to `0x001e0000`, the destination selected by the table |
 | Bluetooth table | Apply all executable pairs in source order; replace the nine mode values with the admitted defaults |
 | Bluetooth power-on delay | Wait at least 500 microseconds after the power-on record |
 | Wi-Fi image | Upload the selected normal image to `0x00120000` |
 | Wi-Fi metadata reads | Read configuration base, patch-structure base, version, and patch-buffer base from the uploaded image's source-defined locations |
-| Wi-Fi patch publication | Publish both magic words, one patch pair, and zero block sizes for the four optional patch blocks |
+| Wi-Fi patch publication | Publish both magic words, three patch pairs, and zero block sizes for the four optional patch blocks |
 | Wi-Fi start | Send `HOST_START_APP_AUTO`, value 1, at `0x00120000` and retain its confirmation |
 
 These addresses belong to the radio processor's memory space. They are never
@@ -103,7 +103,7 @@ used as A733 CPU or MMIO pointers.
 ## Optional block writes for long table runs
 
 The source loader writes each Bluetooth table pair with its own confirmed memory
-write. In the pinned table, the trap record ends with 2,766 pairs whose radio-RAM
+write. In the pinned table, the trap record ends with 2,763 pairs whose radio-RAM
 addresses increase by four from `0x0020b43c`. Each word write is a 512-byte
 request followed by a status poll and a confirmation, so that run dominates the
 bootstrap command count.
@@ -114,8 +114,8 @@ at least 16 consecutive pairs in one record have consecutive word addresses belo
 `0x40000000`; each block write carries up to 256 words. Register writes at
 `0x40000000` and above, the substituted mode record, and shorter runs keep
 individual word writes in record order. With the pinned table, the Bluetooth
-table needs 125 commands instead of 2,880, and the complete upload needs 501
-instead of 3,256.
+table needs 126 commands instead of 2,878, and the complete upload needs 509
+instead of 3,261.
 
 The source does not write this table with block writes, and no hardware
 readback has confirmed that the radio accepts them for this region. The default
@@ -123,18 +123,33 @@ value 0 keeps the source's per-pair sequence. Enabling the option requires a
 board run that reads the run back with memory-read requests after the upload.
 
 The accepted images contain version `0x06090101`. Both name patch structure
-`0x00174000` and pair buffer `0x0017cd7c`; their configuration bases are
-`0x001730dc` for non-H and `0x0017310c` for H. The engine checks each device-read
+`0x00174000`. The non-H image names pair buffer `0x0017b57c` and configuration
+base `0x00170f40`; the H image names `0x0017cd7c` and `0x0017310c`. The engine checks each device-read
 value against the corresponding bytes in the verified image before publishing
 patch pointers. This checks the required metadata; it does not read back and
 compare the entire uploaded image.
 
-The admitted AMSDU patch writes the source's configuration offset `0x0170`
-with value `0x0100000a`, as the source's normal SDIO configuration does. Access
-points send A-MSDUs only to HT stations, and the Wi-Fi profile claims HT. System and masked RF configuration tables are empty
+The engine writes three patch pairs, each an offset in the firmware's
+configuration structure and a value. They are the SDIO table of the vendor's
+driver release 2026_0123 built with 5 GHz and AMSDU receive
+(`patch_tbl_8800d80` in its `aic8800d80_compat.c`):
+
+| Offset | Value | Meaning |
+| --- | --- | --- |
+| `0x00b4` | `0xf3010001` | The value the vendor's table gives with 5 GHz enabled. The vendor's driver for linux-firmware writes the same word. The pinned driver source of 2024 did not write it. |
+| `0x0170` | `0x0100000a` | AMSDU receive. Access points send A-MSDUs only to HT stations, and the Wi-Fi profile claims HT. |
+| `0x0188` | `0x00000001` | The default user flags, which the image also holds before the write. |
+
+The configuration structure has the same layout in the images of 2024-07-03 and
+2025-12-12: their initial values differ in two words only, at `0x0044` and
+`0x00b8`. System and masked RF configuration tables are empty
 for the selected SDIO profile. The engine does not copy USB-only operations.
 
 ## A studied patch of the HE trigger responder is not applied
+
+The addresses of code and data in this section are those of the non-H image
+built on 2024-07-03, which the loader pinned when the patch was studied. They
+do not hold for the image pinned now.
 
 The non-H Wi-Fi image is Thumb-2 code for a Cortex-M processor. It loads and
 runs at `0x00120000`, with its vector table first. The vendor's patch structure
@@ -142,8 +157,8 @@ at `0x00174000` lets the host change words of that image without changing the
 file. The host writes two magic words, a count and a list of pairs, each an
 address and a value. The firmware's start-up code writes every value to its
 address before the Wi-Fi stack runs, and then copies up to four blocks, which
-the source leaves empty. The source uses one pair, for the AMSDU configuration
-word. A second pair can therefore replace any word of the image.
+the source leaves empty. The source uses its pairs for configuration words. One more pair can therefore
+replace any word of the image.
 
 One such patch was built and run on the board, and then withdrawn:
 
@@ -222,21 +237,57 @@ External recovery must quiesce the device before releasing this lifetime.
 
 ## Artifact provenance and redistribution remain separate
 
-The artifacts come from the [published firmware overlay][artifacts] at revision
-`dc163b0ed2e0272d9ee31977a0e0a04884f0ae61`. The inspected tree has no firmware
-license file or radio-specific redistribution grant. Its README only identifies
-it as Orange Pi firmware; Linux driver licensing does not establish terms for
-these separate binaries. The implementation records their identity and loads
-caller-supplied bytes. It adds no firmware blob to Git or an OS distribution.
-Applicable redistribution terms remain a packaging dependency.
+The Bluetooth data, Bluetooth patch, patch table and non-H Wi-Fi image come
+from [linux-firmware][artifacts] at revision
+`8d279b943f1f55a9be0dfbe8df7329e4a233791f`, directory `aic/aic8800d80`. The
+vendor submitted them there together with its Linux driver. The Wi-Fi image was
+built on 2025-12-12 and reports version `v6.9.1.1`. linux-firmware's
+`LICENSES/LICENSE.aic` permits anyone to copy and redistribute the files
+unchanged and to use them on their intended hardware. It does not permit
+modifying the binaries.
 
-| Artifact | Bytes | SHA-256 |
-| --- | --- | --- |
-| `fw_adid_8800d80_u02.bin` | 1,708 | `a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56` |
-| `fw_patch_8800d80_u02.bin` | 24,744 | `4ad4eede4d347c45ed61b23508e7843dc884f0e411bf957f95410001d0cfc4d0` |
-| `fw_patch_table_8800d80_u02.bin` | 23,288 | `5ff184105fdc4c4679e026418f4da293efec8df02a3a3ca22cee723c17df4a60` |
-| `fmacfw_8800d80_u02.bin` | 341,212 | `55b5a20865aca7cd2edaae1733a36da45d2b0b29060bc243d8e9ec212e139f6c` |
-| `fmacfw_8800d80_h_u02.bin` | 341,260 | `ae8d548df96c132c445f888b91eab5ef03c19991b8bdef4fc12ebfcbf9f953e7` |
+linux-firmware has no image for the H chip, and the vendor's driver for it
+refuses H chips. The H image stays the one from the
+[Orange Pi firmware repository][artifacts-h] at revision
+`dc163b0ed2e0272d9ee31977a0e0a04884f0ae61`, which states no licence. The
+implementation records each file's identity and loads caller-supplied bytes. It
+adds no firmware blob to Git or an OS distribution.
+
+| Artifact | Source | Bytes | SHA-256 |
+| --- | --- | --- | --- |
+| `fw_adid_8800d80_u02.bin` | linux-firmware | 1,708 | `a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56` |
+| `fw_patch_8800d80_u02.bin` | linux-firmware | 28,468 | `be3d13e5cf1adb18a57dc829da34f6bf9450ace5c92b8d9baa39f55ba310318f` |
+| `fw_patch_table_8800d80_u02.bin` | linux-firmware | 23,272 | `6fb9284b3d1d6ba88e1495adce7c2da02c0cc8cd0df83a6ca23c2f8a5f0d8a45` |
+| `fmacfw_8800d80_u02.bin` | linux-firmware | 332,536 | `ea91583a4b0004d8e8e7fb304b49a85df9468ddca42fb52841e37c7bb825de42` |
+| `fmacfw_8800d80_h_u02.bin` | Orange Pi | 341,260 | `ae8d548df96c132c445f888b91eab5ef03c19991b8bdef4fc12ebfcbf9f953e7` |
+
+Until 2026-12-09 the loader pinned Orange Pi's files for every role, with a
+Wi-Fi image built on 2024-07-03. The board runner still serves an image built
+with that catalogue: `tools/radio_scan_prepare.py` lists both sets and gives an
+image the set whose Wi-Fi image hash its catalogue carries.
+
+### The host interface did not change between the two builds
+
+The comparison used the pinned driver source of 2024, the vendor's driver for
+the linux-firmware files (the wireless-next series "wifi: aic: Add AIC8800D80
+and D80N SDIO FullMAC driver", version 5 of 2026-11-16) and the vendor's SDIO
+driver release 2026_0123:
+
+- **Messages.** Every message this driver sends has the same number and the
+  same structure in all three sources. Both firmware images register handlers
+  for the same message numbers, apart from four the driver does not use.
+- **Data path.** The transmit descriptor, the transmit confirmation and the
+  receive descriptors are the same.
+- **Upload and start.** The block-write upload, the four metadata reads, the
+  patch structure and the start request are the same. The Bluetooth patch
+  table keeps its record types and its first record's two destinations.
+- **Patch pairs.** The newer drivers write the configuration word at `0x00b4`;
+  the engine now does too.
+- **Not adopted.** The vendor's driver for linux-firmware also asks the
+  firmware for temperature compensation every 15 s and enables per-channel
+  power limits in the user flags. The vendor's own SDIO release leaves both
+  off, and so does this driver. The transmit power table still comes from the
+  2022 user configuration file of the Orange Pi repository.
 
 ## Integrated evidence and focused follow-up checks
 
@@ -245,8 +296,8 @@ artifact hashes, constructs an independent expected command transcript from
 those artifacts and the pinned message enum, then builds the real firmware,
 transport, codec, card, and controller implementations with sanitizers.
 
-The complete H-image model traversed 3,256 commands: 361 image blocks, 2,880
-Bluetooth pairs, four metadata reads, ten Wi-Fi patch writes, and start. The model
+The complete H-image model traversed 3,261 commands: 364 image blocks, 2,878
+Bluetooth pairs, four metadata reads, fourteen Wi-Fi patch writes, and start. The model
 checks 1,536-byte packet padding, FIFO credits, stage order, the power-on delay,
 non-echo write fields, nonzero opaque block status, and unrelated/binding record
 backpressure. Fault cases cover missing confirmation, partial transmission, and
@@ -274,7 +325,7 @@ same identified device model: once with per-pair table writes and once with
 block writes for long runs. A radio-memory model applies every word and block
 write and answers metadata reads from that memory. Both runs leave identical
 radio RAM between `0x00100000` and `0x00300000` and the same ordered register
-writes, and the block-write run needs 125 table commands instead of 2,880.
+writes, and the block-write run needs 126 table commands instead of 2,878.
 
 Both changed runtime files compile once for freestanding AArch64 with Clang
 21.1.8 and warnings as errors. Commands, source/object hashes, and symbols are
@@ -284,7 +335,7 @@ and the evidence-reuse rationale are in `final-inputs.json` at the evidence root
 
 ```sh
 python3 checks/aic8800-firmware.py \
-  --artifacts /path/to/pinned/aic8800d80 \
+  --artifacts /path/to/radio/source/cache \
   --reference-dir /path/to/pinned/aic8800_bsp \
   --evidence /path/outside/repository/radio-firmware-evidence
 ```
@@ -304,5 +355,6 @@ and `aicsdio.c` (`f08bcfa63f9b7226f4b26832ee9b6088c057fd5ee06389f3ad872f13f9246f
 
 [bootstrap]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_8800d80.c
 [sender]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_driver.c
-[artifacts]: https://github.com/orangepi-xunlong/firmware/tree/dc163b0ed2e0272d9ee31977a0e0a04884f0ae61/aic8800d80
+[artifacts]: https://gitlab.com/kernel-firmware/linux-firmware/-/tree/8d279b943f1f55a9be0dfbe8df7329e4a233791f/aic/aic8800d80
+[artifacts-h]: https://github.com/orangepi-xunlong/firmware/tree/dc163b0ed2e0272d9ee31977a0e0a04884f0ae61/aic8800d80
 [sha256]: https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf

@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
 ROOT=Path(__file__).resolve().parents[1]
 GATE_RUNS = [
-    ['--tcp', '{cache}/sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7', '--rsn', '{cache}/sources/radio/stacks/wpa_supplicant-2.12', '--kernel', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973', '--headers', '{cache}/host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/aarch64-none-elf/include', '--linker', '{cache}/host/usr/lib/llvm-21/bin/ld.lld', '--qemu', '{cache}/host/usr/bin/qemu-system-aarch64', '--reference-dir', '{cache}/sources/radio/kernel/drivers/net/wireless/aic8800/aic8800_fdrv', '--firmware', '{cache}/sources/radio/firmware/aic8800d80', '--evidence', '{output}'],
+    ['--tcp', '{cache}/sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7', '--rsn', '{cache}/sources/radio/stacks/wpa_supplicant-2.12', '--kernel', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973', '--headers', '{cache}/host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/aarch64-none-elf/include', '--linker', '{cache}/host/usr/lib/llvm-21/bin/ld.lld', '--qemu', '{cache}/host/usr/bin/qemu-system-aarch64', '--reference-dir', '{cache}/sources/radio/kernel/drivers/net/wireless/aic8800/aic8800_fdrv', '--firmware', '{cache}/sources/radio/linux-firmware/aic/aic8800d80', '--evidence', '{output}'],
 ]
 REFERENCES={
  "aicwf_txrxif.c":"2c22a400aa25e38fa908d0f43313081811aa8b988641464555ed1643585e8ce4",
@@ -30,14 +30,16 @@ def main():
  out=a.evidence.resolve();out.mkdir(parents=True,exist_ok=True);source=out/"project";source.mkdir(exist_ok=True)
  for name,h in REFERENCES.items():assert sha(a.reference_dir/name)==h,name
  blobs=[("fw_adid_8800d80_u02.bin","a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56"),
-        ("fw_patch_8800d80_u02.bin","4ad4eede4d347c45ed61b23508e7843dc884f0e411bf957f95410001d0cfc4d0"),
-        ("fw_patch_table_8800d80_u02.bin","5ff184105fdc4c4679e026418f4da293efec8df02a3a3ca22cee723c17df4a60"),
+        ("fw_patch_8800d80_u02.bin","be3d13e5cf1adb18a57dc829da34f6bf9450ace5c92b8d9baa39f55ba310318f"),
+        ("fw_patch_table_8800d80_u02.bin","6fb9284b3d1d6ba88e1495adce7c2da02c0cc8cd0df83a6ca23c2f8a5f0d8a45"),
         ("fmacfw_8800d80_h_u02.bin","ae8d548df96c132c445f888b91eab5ef03c19991b8bdef4fc12ebfcbf9f953e7")]
  assembly=out/"firmware.S"
  lines=['.section .rodata.session_blobs,"a"']
+ # linux-firmware has no H image; it stays Orange Pi's, in the sibling directory of the radio source cache.
+ located=lambda name:(a.firmware.parents[2]/"firmware/aic8800d80" if "_h_" in name else a.firmware)/name
  for i,(name,h) in enumerate(blobs):
-  assert sha(a.firmware/name)==h,name
-  lines += ['.balign 16',f'.global session_blob{i}',f'session_blob{i}:',f'.incbin "{a.firmware/name}"']
+  assert sha(located(name))==h,name
+  lines += ['.balign 16',f'.global session_blob{i}',f'session_blob{i}:',f'.incbin "{located(name)}"']
  assembly.write_text("\n".join(lines)+"\n")
  (source/"CMakeLists.txt").write_text(f'cmake_minimum_required(VERSION 3.24)\nproject(session_composition C ASM)\nadd_subdirectory("{ROOT}" base)\nif(NOT TARGET radio-dispatch-model)\ninclude("{ROOT}/cmake/radio-dispatch.cmake")\nendif()\ninclude("{ROOT}/cmake/radio-session.cmake")\n')
  toolchain=out/"toolchain.cmake";toolchain.write_text(f'set(CMAKE_SYSTEM_NAME Generic)\nset(CMAKE_SYSTEM_PROCESSOR aarch64)\nset(CMAKE_C_COMPILER clang)\nset(CMAKE_ASM_COMPILER clang)\nset(CMAKE_C_COMPILER_TARGET aarch64-none-elf)\nset(CMAKE_ASM_COMPILER_TARGET aarch64-none-elf)\nset(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\nset(CMAKE_EXE_LINKER_FLAGS_INIT "--ld-path={a.linker}")\nset(SUNSTONE_LLD "{a.linker}")\n# The repository toolchain also defines the path-map helpers its CMakeLists uses.\ninclude("{ROOT}/cmake/aarch64-clang.cmake")\n')
@@ -61,7 +63,7 @@ def main():
   target_dir=elf.parent/"CMakeFiles/radio-session-model.dir"
   paths.update(path for path in target_dir.iterdir() if path.is_file() and path.suffix in (".txt",".make"))
   paths.update(ROOT.glob("cmake/*.cmake"))
-  paths.update(a.firmware/name for name,_ in blobs)
+  paths.update(located(name) for name,_ in blobs)
   paths.update(a.reference_dir/name for name in REFERENCES)
   compiler=shutil.which("clang");assert compiler;paths.add(Path(compiler).resolve())
   for dep in (out/"build").rglob("*.d"):

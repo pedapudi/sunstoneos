@@ -8,7 +8,7 @@ static struct bluetooth_profile profile={.magic=BLUETOOTH_PROFILE_MAGIC,.version
     .wiring_evidence={1},.sid_evidence={2},.fresh_transport_evidence={3},.pm_latch={6,7,0x3f,0},
     .radio={.owner=20,.topology={.identity=2}},.wake={.authority=5,.desired={{1,0,0},{0,0,0}}},
     .uart={.owner=21,.route=A733_UART1_BLUETOOTH,.format={1,8,2,0,1,24000000,1500000,0}},
-    .firmware_address={0x43010000,0x43020000,0x43030000,0x43040000},.firmware_bytes={1708,24744,23288,341260},
+    .firmware_address={0x43010000,0x43020000,0x43030000,0x43040000},.firmware_bytes={1708,28468,23272,341260},
     .session_owner=22,.runtime_lease_us=10000000,.renew_margin_us=3000000,
     .command_timeout_us=500000,.frame_timeout_us=100000,.binding_timeout_us=1000000};
 static int valid(void)

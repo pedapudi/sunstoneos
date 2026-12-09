@@ -26,7 +26,7 @@ def host_checks():
     observe=load('addressing_observe',ROOT/'apps/board/observe.py')
     raw=bytearray(1872);struct.pack_into('<QII',raw,0,0x3152464f52545353,4,1872)
     struct.pack_into('<4Q',raw,432,0x43010000,0x43020000,0x43030000,0x43040000)
-    struct.pack_into('<4Q',raw,464,1708,24744,23288,341260)
+    struct.pack_into('<4Q',raw,464,1708,28468,23272,341260)
     struct.pack_into('<H',raw,1336,7)
     session=bytearray(592);struct.pack_into('<6Q',session,0,0x4153373342535332,2,592,31,37,41)
     struct.pack_into('<QQ',session,352,0x43000000,len(raw));struct.pack_into('<I',session,400,3)

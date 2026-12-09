@@ -1224,6 +1224,31 @@ So neither MU EDCA mode nor triggered uplink causes the freezes, and the patch i
 the HE association that these runs do not identify. In both runs the firmware's rate control gave its HE rates at 80
 MHz success probabilities from 57 to 100%, at a received signal of about -30 dBm.
 
+The firmware in those runs was Orange Pi's, with a Wi-Fi image built on 2024-07-03. The loader then pinned
+linux-firmware's AIC8800D80 files, with a Wi-Fi image built on 2025-12-12 (docs/radio-firmware.md), and two runs
+repeated the exchange with them. In both, the loader verified and uploaded the files, the firmware started, and the
+station associated and completed all four phases.
+
+- Run 1796845627513486451-0aecdc88 (commit ef5914354 on work/wifi-fw-newer-1209, no instrumentation) associated with
+  VHT MCS 9 at 80 MHz with no failed transmissions, and the run returned without a fault. The upload with the current
+  flow control ran at 72.02 Mbit/s and the reference upload at 16.30 Mbit/s, against 74.43 and 16.67 Mbit/s in run
+  71e861da. The download ran at 44.27 Mbit/s, against 56.18 Mbit/s in run 71e861da and 40.17 Mbit/s in run 704352fb.
+  The board's ping round trip during the upload had a median of 20.5 ms and a p99 of 125.4 ms, against 15.3 and 128.7
+  ms. The stream delivered all 150 frames, p50 18.9 ms and p99 350.8 ms, against 14.6 and 28.7 ms. During the stream
+  this host's own round trip to the access point had a p99 of 141.5 ms, against 18.9 ms in run 71e861da, so the
+  stream's p99 does not compare the two firmware builds.
+- Run 1796845682147315169-fbb0a555 (commit 7f38aa0e3 on work/wifi-fw-newer-instr-1209: the instrumented HE image of
+  commit 6497bd047 with the new loader) associated with HE-SU MCS 11 at 80 MHz. The upload with the current flow
+  control ran at 61.85 Mbit/s and the reference upload at 16.04 Mbit/s; the download ran at 21.58 Mbit/s; the stream
+  delivered all 150 frames, p50 32.7 ms and p99 675.5 ms, with this host's own round trip at a p99 of 209.8 ms. In the
+  traced upload the chip freed buffers a median of 3.2 ms apart. Twelve gaps were 12 ms or longer, with a median of
+  17.1 ms and a longest of 26.5 ms, and they held 40% of the trace. With the earlier firmware such gaps had medians of
+  25.6 to 28.0 ms, ran up to 65 ms and held 78 to 83%.
+
+So the newer firmware removes most of the HE stall: the HE upload rose from 9 to 12 Mbit/s to 62 Mbit/s and the
+download from about 10 to 22 Mbit/s. HE still trails VHT on the same access point and channel (72 and 44 Mbit/s), and
+gaps of 12 to 26 ms remain, so the station keeps associating with VHT by default.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.

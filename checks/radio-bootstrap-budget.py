@@ -25,17 +25,17 @@ from pathlib import Path
 import re
 import sys
 GATE_RUNS = [
-    ['--firmware', '{cache}/sources/radio/firmware/aic8800d80', '--four-bit', '--profile', 'radio'],
-    ['--firmware', '{cache}/sources/radio/firmware/aic8800d80', '--four-bit', '--profile', 'headset'],
+    ['--firmware', '{cache}/sources/radio/linux-firmware/aic/aic8800d80', '--four-bit', '--profile', 'radio'],
+    ['--firmware', '{cache}/sources/radio/linux-firmware/aic/aic8800d80', '--four-bit', '--profile', 'headset'],
 ]
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 BLOBS = {
     "fw_adid_8800d80_u02.bin": "a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56",
-    "fw_patch_8800d80_u02.bin": "4ad4eede4d347c45ed61b23508e7843dc884f0e411bf957f95410001d0cfc4d0",
-    "fw_patch_table_8800d80_u02.bin": "5ff184105fdc4c4679e026418f4da293efec8df02a3a3ca22cee723c17df4a60",
-    "fmacfw_8800d80_u02.bin": "55b5a20865aca7cd2edaae1733a36da45d2b0b29060bc243d8e9ec212e139f6c",
+    "fw_patch_8800d80_u02.bin": "be3d13e5cf1adb18a57dc829da34f6bf9450ace5c92b8d9baa39f55ba310318f",
+    "fw_patch_table_8800d80_u02.bin": "6fb9284b3d1d6ba88e1495adce7c2da02c0cc8cd0df83a6ca23c2f8a5f0d8a45",
+    "fmacfw_8800d80_u02.bin": "ea91583a4b0004d8e8e7fb304b49a85df9468ddca42fb52841e37c7bb825de42",
     "fmacfw_8800d80_h_u02.bin": "ae8d548df96c132c445f888b91eab5ef03c19991b8bdef4fc12ebfcbf9f953e7",
 }
 # Minimum SD clock cycles (SD Physical Layer Simplified Specification timing).
@@ -74,7 +74,9 @@ def main():
     args = parser.parse_args()
     data = {}
     for name, expected in BLOBS.items():
-        content = (args.firmware / name).read_bytes()
+        # linux-firmware has no H image; it stays Orange Pi's, in the sibling directory of the radio source cache.
+        directory = args.firmware.parents[2] / "firmware/aic8800d80" if "_h_" in name else args.firmware
+        content = (directory / name).read_bytes()
         if hashlib.sha256(content).hexdigest() != expected:
             raise SystemExit(f"{name}: unexpected artifact")
         data[name] = content

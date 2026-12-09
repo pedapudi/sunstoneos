@@ -9,7 +9,7 @@ from pathlib import Path
 import struct
 
 ROOT = Path(__file__).resolve().parents[1]
-GATE_RUNS = [['--output', '{output}', '--firmware', '{cache}/sources/radio/firmware/aic8800d80']]
+GATE_RUNS = [['--output', '{output}', '--firmware', '{cache}/sources/radio/linux-firmware/aic/aic8800d80']]
 
 
 def load(name, path):

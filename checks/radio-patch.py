@@ -8,14 +8,14 @@ import json
 from pathlib import Path
 import struct
 import sys
-GATE_RUNS = [['{cache}/sources/radio/firmware/aic8800d80/fw_patch_table_8800d80_u02.bin']]
+GATE_RUNS = [['{cache}/sources/radio/linux-firmware/aic/aic8800d80/fw_patch_table_8800d80_u02.bin']]
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("radio_patch", ROOT / "tools/inspect-radio-patch.py")
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-EXPECTED = "5ff184105fdc4c4679e026418f4da293efec8df02a3a3ca22cee723c17df4a60"
+EXPECTED = "6fb9284b3d1d6ba88e1495adce7c2da02c0cc8cd0df83a6ca23c2f8a5f0d8a45"
 
 
 def record(kind, count, payload):
@@ -28,13 +28,13 @@ def main():
     args = parser.parse_args()
     result = module.read_table(args.table)
     assert result["sha256"] == EXPECTED, "unexpected published artifact"
-    assert result["bytes"] == 23288
+    assert result["bytes"] == 23272
     assert [r["type"] for r in result["records"]] == list(range(7))
-    assert [r["pair_count"] for r in result["records"]] == [4, 2793, 48, 9, 3, 23, 8]
+    assert [r["pair_count"] for r in result["records"]] == [4, 2790, 49, 9, 3, 23, 8]
     info = result["records"][0]["info"]
-    assert info["adid"] == [0x1e602c, 0x201940]
-    assert info["patch"] == [0x1e6030, 0x1e0000]
-    assert result["records"][-1]["version"] == "- Jul 11 2024 10:38:54 - git 73d2ce5"
+    assert info["adid"] == [0x1e6dbc, 0x201940]
+    assert info["patch"] == [0x1e6dc0, 0x1e0000]
+    assert result["records"][-1]["version"] == "- Sep 23 2024 12:04:34 - git fe00fa3"
     tag = module.TAG.ljust(16, b"\xa5")
     malformed = {
         "tag": b"wrong" + bytes(11),

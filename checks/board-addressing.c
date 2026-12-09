@@ -16,7 +16,7 @@ int main(void)
         .platform_evidence={1},.ce_evidence={2},.entropy_evidence={3},
         .ce={.profile=A733_CE_TRNG_ONLY},.peer_port=80,.request_bytes=4,.response_bytes=7,
         .client_timeout_ticks=3,.firmware_address={0x43010000,0x43020000,0x43030000,0x43040000},
-        .firmware_bytes={1708,24744,23288,341260}};
+        .firmware_bytes={1708,28468,23272,341260}};
     memcpy(raw.chip_id,id.words,sizeof(raw.chip_id));
     struct a733_board_session s={.generation=2,.session_start_ticks=24,.deadline_us=60000001};
     struct board_radio_profile out;uint8_t digest[32],expected[32];

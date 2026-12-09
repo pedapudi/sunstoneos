@@ -178,7 +178,7 @@ def main():
     put('uart.format', '8I', 1, 8, 2, 0, 1, 24000000, 1500000, 0)
     put('uart.deferred_irq', 'I', 1)
     put('identity', '2I4B', 3 << 16, 0, 3, 0, 0, 1)
-    firmware = Path.home()/'.cache/sunstoneos/sources/radio/firmware/aic8800d80'
+    firmware = Path.home()/'.cache/sunstoneos/sources/radio/linux-firmware/aic/aic8800d80'
     payloads = []
     for i, (name, address) in enumerate(zip(('fw_adid_8800d80_u02.bin', 'fw_patch_8800d80_u02.bin',
             'fw_patch_table_8800d80_u02.bin', 'fmacfw_8800d80_u02.bin'),

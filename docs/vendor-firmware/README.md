@@ -426,18 +426,22 @@ The AIC8800D80 radio provides Wi-Fi and Bluetooth, and the host loads its
 firmware over SDIO. The native loader uploads the Bluetooth data, patch and
 patch table, then one Wi-Fi image chosen by the chip revision, as described in
 the
-[radio firmware record](../radio-firmware.md). The files come from the
+[radio firmware record](../radio-firmware.md). The Bluetooth files and the
+non-H Wi-Fi image come from
+[linux-firmware](https://gitlab.com/kernel-firmware/linux-firmware/-/tree/8d279b943f1f55a9be0dfbe8df7329e4a233791f/aic/aic8800d80)
+at revision `8d279b943f1f55a9be0dfbe8df7329e4a233791f`. The H Wi-Fi image, which
+linux-firmware lacks, comes from the
 [Orange Pi firmware repository](https://github.com/orangepi-xunlong/firmware/tree/dc163b0ed2e0272d9ee31977a0e0a04884f0ae61/aic8800d80)
 at revision `dc163b0ed2e0272d9ee31977a0e0a04884f0ae61`. The combined image,
-the RF-test image and the user configuration share that directory; the loader
-uses none of them.
+the RF-test image and the user configuration are in that repository too; the
+loader uses none of them.
 
 | Item | Role | Pinned source | Bytes | SHA-256 |
 | --- | --- | --- | ---: | --- |
-| `radio-bt-adid` | AIC8800D80 Bluetooth ADID data (U02), uploaded to radio address 0x00201940 | [fw_adid_8800d80_u02.bin](https://raw.githubusercontent.com/orangepi-xunlong/firmware/dc163b0ed2e0272d9ee31977a0e0a04884f0ae61/aic8800d80/fw_adid_8800d80_u02.bin) | 1,708 | `a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56` |
-| `radio-bt-patch` | AIC8800D80 Bluetooth patch (U02), uploaded to radio address 0x001e0000 | [fw_patch_8800d80_u02.bin](https://raw.githubusercontent.com/orangepi-xunlong/firmware/dc163b0ed2e0272d9ee31977a0e0a04884f0ae61/aic8800d80/fw_patch_8800d80_u02.bin) | 24,744 | `4ad4eede4d347c45ed61b23508e7843dc884f0e411bf957f95410001d0cfc4d0` |
-| `radio-bt-patch-table` | AIC8800D80 Bluetooth patch table (U02): seven records of address/value pairs | [fw_patch_table_8800d80_u02.bin](https://raw.githubusercontent.com/orangepi-xunlong/firmware/dc163b0ed2e0272d9ee31977a0e0a04884f0ae61/aic8800d80/fw_patch_table_8800d80_u02.bin) | 23,288 | `5ff184105fdc4c4679e026418f4da293efec8df02a3a3ca22cee723c17df4a60` |
-| `radio-wifi` | AIC8800D80 Wi-Fi image for non-H chip revisions (U02), uploaded to radio address 0x00120000 | [fmacfw_8800d80_u02.bin](https://raw.githubusercontent.com/orangepi-xunlong/firmware/dc163b0ed2e0272d9ee31977a0e0a04884f0ae61/aic8800d80/fmacfw_8800d80_u02.bin) | 341,212 | `55b5a20865aca7cd2edaae1733a36da45d2b0b29060bc243d8e9ec212e139f6c` |
+| `radio-bt-adid` | AIC8800D80 Bluetooth ADID data (U02), uploaded to radio address 0x00201940 | [fw_adid_8800d80_u02.bin](https://gitlab.com/kernel-firmware/linux-firmware/-/raw/8d279b943f1f55a9be0dfbe8df7329e4a233791f/aic/aic8800d80/fw_adid_8800d80_u02.bin) | 1,708 | `a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56` |
+| `radio-bt-patch` | AIC8800D80 Bluetooth patch (U02), uploaded to radio address 0x001e0000 | [fw_patch_8800d80_u02.bin](https://gitlab.com/kernel-firmware/linux-firmware/-/raw/8d279b943f1f55a9be0dfbe8df7329e4a233791f/aic/aic8800d80/fw_patch_8800d80_u02.bin) | 28,468 | `be3d13e5cf1adb18a57dc829da34f6bf9450ace5c92b8d9baa39f55ba310318f` |
+| `radio-bt-patch-table` | AIC8800D80 Bluetooth patch table (U02): seven records of address/value pairs | [fw_patch_table_8800d80_u02.bin](https://gitlab.com/kernel-firmware/linux-firmware/-/raw/8d279b943f1f55a9be0dfbe8df7329e4a233791f/aic/aic8800d80/fw_patch_table_8800d80_u02.bin) | 23,272 | `6fb9284b3d1d6ba88e1495adce7c2da02c0cc8cd0df83a6ca23c2f8a5f0d8a45` |
+| `radio-wifi` | AIC8800D80 Wi-Fi image for non-H chip revisions (U02), uploaded to radio address 0x00120000 | [fmacfw_8800d80_u02.bin](https://gitlab.com/kernel-firmware/linux-firmware/-/raw/8d279b943f1f55a9be0dfbe8df7329e4a233791f/aic/aic8800d80/fmacfw_8800d80_u02.bin) | 332,536 | `ea91583a4b0004d8e8e7fb304b49a85df9468ddca42fb52841e37c7bb825de42` |
 | `radio-wifi-h` | AIC8800D80 Wi-Fi image for H chip revisions (U02), uploaded to radio address 0x00120000 | [fmacfw_8800d80_h_u02.bin](https://raw.githubusercontent.com/orangepi-xunlong/firmware/dc163b0ed2e0272d9ee31977a0e0a04884f0ae61/aic8800d80/fmacfw_8800d80_h_u02.bin) | 341,260 | `ae8d548df96c132c445f888b91eab5ef03c19991b8bdef4fc12ebfcbf9f953e7` |
 | `radio-wifi-bt-combined` | AIC8800D80 combined Wi-Fi and Bluetooth image (U02); not selected by the normal SDIO mode and not loaded | [fmacfwbt_8800d80_u02.bin](https://raw.githubusercontent.com/orangepi-xunlong/firmware/dc163b0ed2e0272d9ee31977a0e0a04884f0ae61/aic8800d80/fmacfwbt_8800d80_u02.bin) | 341,512 | `efd4bf622e6b7a92bd264c64bcb9002a2e293f8941b7fd891ca4dd6915648cb6` |
 | `radio-rf-test` | AIC8800D80 RF-test image (U02); not loaded | [lmacfw_rf_8800d80_u02.bin](https://raw.githubusercontent.com/orangepi-xunlong/firmware/dc163b0ed2e0272d9ee31977a0e0a04884f0ae61/aic8800d80/lmacfw_rf_8800d80_u02.bin) | 254,610 | `4e8b1efb5d9bb299aaf950d6a25e3ca71d42e012d42fd3ec3b49759cc64b38b2` |

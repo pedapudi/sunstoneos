@@ -248,7 +248,7 @@ static void model_setup(void)
         .transport={.variant=AIC8800_TRANSPORT_D80_BOOTSTRAP,.pad=AIC8800_PAD_KEEP,.ticks_per_ms=1000,.command_timeout=100000,.poll_interval=1000},
         .bootstrap={1,0x40500058,0x40,1,1},
         .firmware={.identity={.chip_word=0x00c30000,.subrevision_word=0x70},.profile=1,
-            .blobs={{session_blob0,1708},{session_blob1,24744},{session_blob2,23288},{session_blob3,341260}}},
+            .blobs={{session_blob0,1708},{session_blob1,28468},{session_blob2,23272},{session_blob3,341260}}},
         .runtime={model_id,&m,1000000},
         .wifi={.rf_profile_record=1,.channel_policy_record=2,.profile=1,.channel_count=1,.channels={{2412,0,1,17}}}};
     const uint8_t *blob=c.firmware.blobs[0].data;
