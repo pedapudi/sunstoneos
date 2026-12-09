@@ -143,8 +143,7 @@ def check_symbols(source):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     bounds = [{'name': prefix + name, 'shndx': 1, 'value': 0}
-              for name in ('sunstone_gpu_program', 'sunstone_region_initializers',
-                           'sunstone_large_regions')
+              for name in ('sunstone_gpu_program',)
               for prefix in ('__start_', '__stop_')]
     cases = []
     for symbol, admitted in (('eTaskGetState', True), ('ss_latency_task_suspended', True),
@@ -161,8 +160,7 @@ def check_symbols(source):
                                    if '--undefined-only' in command else 'fixture_app T 0 4\n')
 
         with patch.object(module.subprocess, 'run', side_effect=nm), \
-                patch.object(module, 'Elf', return_value=empty), \
-                patch.object(module, 'application_manifest', return_value={'regions': []}):
+                patch.object(module, 'Elf', return_value=empty):
             try:
                 result = module.application_symbols(elf, [Path(__file__)], [], [], 'fixture-nm')
             except AssertionError as error:

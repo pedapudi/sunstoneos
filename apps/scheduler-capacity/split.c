@@ -5,6 +5,9 @@
 #include "split-result.h"
 #include <stdatomic.h>
 #include <string.h>
+
+void cpu_split_main(const struct ss_grant *grant);
+void cpu_split_init(void);
 _Static_assert(configNUMBER_OF_CORES==CAPACITY_CORES,"eight-core diagnostic");
 _Static_assert(configTASK_NOTIFICATION_ARRAY_ENTRIES>=2,"private completion notification");
 static _Alignas(64) struct split_result result;
@@ -79,6 +82,7 @@ static void run_phase(struct split_phase *p,unsigned mode)
 }
 void cpu_split_init(void)
 {
+    ss_main_task(2, 16384, SS_CORE(6));
     const struct ss_grant *g=ss_grant();
     if(!g||g->main_core!=6||g->worker_cores!=0xbf)ss_fail(0xcb01);
     for(unsigned c=0;c<CAPACITY_CORES;++c){

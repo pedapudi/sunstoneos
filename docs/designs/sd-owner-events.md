@@ -56,7 +56,7 @@ its close proof. The statistics include completed waits, sleep duration, owner
 placement, interrupt entries and interrupt waits that expire. Time after the
 loader retires counts as asleep. Reading this record performs no device access.
 
-The short region diagnostic uses the existing 40-second manifest with the normal
+The short region diagnostic uses the existing 40-second session bound with the normal
 application source. It returns the normal success tag after the file passes its
 digest check, the memory and task-switch measurements finish, and the retired
 loader completes a one-second idle observation. Two storage-statistics snapshots

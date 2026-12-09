@@ -4,7 +4,7 @@ Host-side Python and C under `tools/` and `apps/` refuse to run against a board 
 
 ## Inputs that gate execution
 
-An image manifest linked into the executable defines the consumed application regions and the result capacity. A fixed native model catalogue defines the bytes its driver accepts. Runtime file inventories cover bytes uploaded to the device or parsed as direct safety inputs. Ancillary source copies, logs and unused manifest or template archives do not affect launch. Object and header records are required when a builder reuses compiled objects whose native layouts depend on those headers.
+The session defines the consumed application inputs, outputs and the result capacity. A fixed native model catalogue defines the bytes its driver accepts. Runtime file inventories cover bytes uploaded to the device or parsed as direct safety inputs. Ancillary source copies, logs and unused manifest or template archives do not affect launch. Object and header records are required when a builder reuses compiled objects whose native layouts depend on those headers.
 
 An image hash, a historical host-source snapshot, a queue-ready state or a claim string does not establish current hardware state.
 
@@ -34,7 +34,7 @@ SD profile 3 requires `--allow-sd-1v8` when preparing inputs and when launching 
 | [tools/usb_guard.py](../tools/usb_guard.py) | The shared USB re-enumeration budget and the host xHCI health check; refuses board work after the controller has died. |
 | [tools/usb-access.py](../tools/usb-access.py) | Grants and revokes access to the single attached FEL device; refuses to choose among several. |
 | [tools/host_admission.py](../tools/host_admission.py) | Runs the EL3 admission of an OS image on the host, using the image's own admission code, before a board run. |
-| [tools/session_lifetime.py](../tools/session_lifetime.py) | Derives the session lifetime of a returning image from its manifest and applies the bounds and refusal terms. |
+| [tools/session_lifetime.py](../tools/session_lifetime.py) | Derives the session lifetime of a returning image from its run deadlines and applies the bounds and refusal terms. |
 | [tools/board_usb_power.py](../tools/board_usb_power.py) | Observes and recovers the VBUS enable on PL8 (TYPEC24). |
 | [tools/storage-update.py](../tools/storage-update.py), [tools/storage-read-returning.py](../tools/storage-read-returning.py) | Preserve card bytes and prepare bounded native updates; prepare and decode bounded SD0 reads without device access. |
 | [tools/host_space.py](../tools/host_space.py), [tools/host_priority.py](../tools/host_priority.py) | Keep the gate, the landing and the board runner off `/tmp`, refuse to start where space is short, and set the scheduling priority of host processes that share the machine with the runner. |

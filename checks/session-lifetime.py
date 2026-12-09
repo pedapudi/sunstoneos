@@ -2,13 +2,11 @@
 """Check the session lifetime rule and the named admission refusals without a build.
 
 An OS session carries its lifetime (lifetime_seconds of the board prefix); tools/session.py writes the one
-tools/session_lifetime.py derives from the application manifest unless it is given another. The OS session decoder
-(apps/os/session.c) refuses a manifest whose run deadline ends later than the lifetime minus the return reserve.
+tools/session_lifetime.py derives from the run description's run time and return reserve unless it is given another. The OS
+session decoder (apps/os/session.c) refuses a session whose run deadline ends later than the lifetime minus the return reserve.
 Cases:
   rule        derive() never returns a lifetime that check() refuses, at every boundary of run_us and return_reserve_us
               (exactly at the decoder's bound, one microsecond over, a reserve of the whole lifetime, a lifetime over the limit);
-  manifests   every application manifest in the tree derives a lifetime inside 1..MAX_SECONDS that the decoder admits, and
-              the set includes a manifest that the earlier fixed 60 s lifetime refused (a run over 55 s);
   limits      the session lifetime limit in include/a733_board_application.h and apps/board/prepare.py, the host's
               watchdog-marker bound and the thermal decoder's row bound all come from the same MAX_SECONDS, and the thermal
               table takes ten rows per second of the session's lifetime;
@@ -32,7 +30,7 @@ import harness
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['tools/session_lifetime.py', 'include/a733_admission_refusal.h', 'include/a733_board_application.h',
                 'tools/a733-crumbs.py', 'apps/os/thermal-report.py', 'apps/os/host.py', 'apps/os/thermal.c', 'apps/os/session.c',
-                'apps/large-region-test/manifest-return.json', 'apps/storage-write-test/manifest.json', 'apps/board/prepare.py',
+                'apps/board/prepare.py',
                 'apps/board/radio_profile.c', 'apps/board/admission.c', 'apps/os/cpu-return.c', 'platform/qemu-os/board.c',
                 'cmake/sunstone-image.cmake']
 
@@ -49,11 +47,11 @@ def rule(lt):
     for run_us in (0, 1, 2_000_000, 55_000_000, 59_999_999, 60_000_000, 120_000_000, 300_000_000, 3_000_000_000):
         for reserve_us in (0, 1, 5_000_000, 30_000_000):
             if lt.required_seconds(run_us, reserve_us) > lt.MAX_SECONDS:
-                harness.refused(lambda: lt.derive({'deadlines': {'run_us': run_us, 'return_reserve_us': reserve_us}}), 'longest session',
+                harness.refused(lambda: lt.derive(run_us, reserve_us), 'longest session',
                                 lt.LifetimeError)
                 cases += 1
                 continue
-            seconds = lt.derive({'deadlines': {'run_us': run_us, 'return_reserve_us': reserve_us}})
+            seconds = lt.derive(run_us, reserve_us)
             lt.check(run_us, reserve_us, seconds)            # the derived lifetime is admitted
             assert seconds >= lt.FLOOR_SECONDS and seconds * 1_000_000 >= run_us + reserve_us + (lt.STARTUP_SECONDS + lt.SETUP_SECONDS) * 1_000_000 - 999_999
             cases += 1
@@ -71,29 +69,8 @@ def rule(lt):
         else:
             raise AssertionError(term)
     # A five-minute test declares run_us and gets a session that holds it.
-    assert lt.derive({'deadlines': {'run_us': 300_000_000, 'return_reserve_us': 5_000_000}}) == 308
+    assert lt.derive(300_000_000, 5_000_000) == 308
     return cases + 6
-
-
-def manifests(lt):
-    seen, over = 0, []
-    for path in sorted(list((ROOT / 'apps').glob('*/manifest*.json')) + list((ROOT / 'checks/qemu-os').glob('*manifest*.json'))):
-        try:
-            text = json.loads(path.read_text())
-        except ValueError:
-            continue                                             # templates with build-time substitutions
-        if 'deadlines' not in text:
-            continue
-        seconds = lt.derive(text)
-        run_us, reserve_us = lt.declared(text)
-        lt.check(run_us, reserve_us, seconds)
-        assert 1 <= seconds <= lt.MAX_SECONDS, path
-        seen += 1
-        if run_us + reserve_us > 60_000_000:
-            over.append((path.relative_to(ROOT).as_posix(), seconds))
-    assert seen >= 15, f'only {seen} manifests found'
-    assert any(name == 'apps/large-region-test/manifest-return.json' and seconds == 128 for name, seconds in over), over
-    return seen, over
 
 
 def limits(lt):
@@ -155,14 +132,11 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     lt = load('lifetime_rule', ROOT / 'tools/session_lifetime.py')
     cases = rule(lt)
-    seen, over = manifests(lt)
     limits(lt)
     terms, subs = table()
     sources()
-    (args.output / 'result.json').write_text(json.dumps({'status': 'PASS', 'rule_cases': cases, 'manifests': seen, 'over_sixty': over,
-                                                          'terms': terms, 'sub_terms': subs}, indent=2) + '\n')
-    print(f'PASS session lifetime: {cases} rule cases; {seen} manifests derive a lifetime the decoder admits '
-          f'({len(over)} needed more than the earlier fixed 60 s); {terms} refusal terms with {subs} sub-terms agree with the decoder table')
+    (args.output / 'result.json').write_text(json.dumps({'status': 'PASS', 'rule_cases': cases, 'terms': terms, 'sub_terms': subs}, indent=2) + '\n')
+    print(f'PASS session lifetime: {cases} rule cases; {terms} refusal terms with {subs} sub-terms agree with the decoder table')
 
 
 if __name__ == '__main__':

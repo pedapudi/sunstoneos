@@ -7,7 +7,7 @@
  * 0-5 are Cortex-A55 and cores 6-7 Cortex-A76; cached entry checks MIDR_EL1
  * once. No task created without an affinity runs on an A76 core.
  * An A76 application's main task and first worker use the A76 pair; the
- * manifest's cluster chooses it at run time (apps/os/application.c). Core 0
+ * main task's affinity (ss_main_task) chooses it at run time (apps/os/application.c). Core 0
  * is the service core: shared peripheral interrupts and the PMIC task run
  * there, and every OS service task created without an affinity runs on the
  * service mask below (include/os_space.h, os_space_default_affinity). An application's task

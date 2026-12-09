@@ -1,5 +1,5 @@
 # Select one application of the native OS core. An empty selection builds the
-# same OS services with no application task or application manifest.
+# same OS services with no application task.
 set(SUNSTONE_APPLICATION "" CACHE STRING "Registered OS application name; empty builds only OS services")
 include("${CMAKE_CURRENT_LIST_DIR}/sunstone-os-core.cmake")
 if(NOT TARGET sunstone-a733-os-core)
@@ -19,19 +19,16 @@ elseif(SUNSTONE_APPLICATION STREQUAL "hello-compute")
   if(NOT SUNSTONE_HELLO_CLUSTER MATCHES "^(a55|a76)$")
     message(FATAL_ERROR "SUNSTONE_HELLO_CLUSTER must be a55 or a76")
   endif()
-  # On the Cortex-A55 cluster hello-compute has no manifest (the generator's defaults); the A76 placement needs its
-  # manifest until the main task's attributes come from code (docs/designs/application-manifest-removal.md, stage 7).
-  set(hello_manifest)
-  if(SUNSTONE_HELLO_CLUSTER STREQUAL "a76")
-    set(hello_manifest MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/hello-compute/manifest-a76.json")
-  endif()
   set(hello_pmu_inputs)
   if(SUNSTONE_PMU_RESULT)
     list(APPEND hello_pmu_inputs "${SUNSTONE_SOURCE_ROOT}/apps/hello-compute/pmu.c")
   endif()
   add_sunstone_application(hello-compute
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/hello-compute/main.c"
-    ${hello_manifest} INPUTS ${hello_pmu_inputs})
+    INPUTS ${hello_pmu_inputs})
+  if(SUNSTONE_HELLO_CLUSTER STREQUAL "a76")
+    target_compile_definitions(hello-compute PRIVATE HELLO_COMPUTE_A76=1)
+  endif()
   add_sunstone_image(sunstone-a733-os-hello LIFETIME ${os_lifetime} APPLICATION hello-compute)
   if(SUNSTONE_PMU_RESULT)
     target_sources(sunstone-a733-os-hello PRIVATE ${hello_pmu_inputs})
@@ -42,29 +39,25 @@ elseif(SUNSTONE_APPLICATION STREQUAL "vdec-check")
   # Stage 1 measures PCK600 transitions back to back (docs/power-domains.md).
   add_sunstone_application(vdec-check
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/vdec-check/main.c"
-    LIBRARIES sunstone-a733-os-video-decode
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/vdec-check/manifest.json")
+    LIBRARIES sunstone-a733-os-video-decode)
   target_compile_definitions(sunstone-a733-os-video-decode PRIVATE SUNSTONE_VIDEO_DECODE_MEASURE=1)
   add_sunstone_image(sunstone-a733-os-vdec-check LIFETIME ${os_lifetime} APPLICATION vdec-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "venc-check")
   # Links the video encoder service, so the image routes INTID 80 and a session may grant the device (docs/designs/video-encode.md).
   add_sunstone_application(venc-check
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/venc-check/main.c"
-    LIBRARIES sunstone-a733-os-video-encode
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/venc-check/manifest.json")
+    LIBRARIES sunstone-a733-os-video-encode)
   target_compile_definitions(sunstone-a733-os-video-encode PRIVATE SUNSTONE_VIDEO_ENCODE_MEASURE=1)
   add_sunstone_image(sunstone-a733-os-venc-check LIFETIME ${os_lifetime} APPLICATION venc-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "g2d-check")
   # Declares the G2D device: the session grants it and the image routes INTID 83 (docs/g2d-os.md).
   add_sunstone_application(g2d-check
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-check/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/g2d-check/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-check/main.c")
   add_sunstone_image(sunstone-a733-os-g2d-check LIFETIME ${os_lifetime} APPLICATION g2d-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "g2d-rotate")
   # The first rotate-module stage: four degrees into disjoint rectangles (docs/g2d-os.md#rotate-module).
   add_sunstone_application(g2d-rotate
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-rotate/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/g2d-rotate/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-rotate/main.c")
   add_sunstone_image(sunstone-a733-os-g2d-rotate LIFETIME ${os_lifetime} APPLICATION g2d-rotate)
 elseif(SUNSTONE_APPLICATION STREQUAL "g2d-convert")
   # The camera-frame conversion stage: packed YUYV to RGB and scaling for model input, with the Lanczos vertical variant
@@ -73,33 +66,34 @@ elseif(SUNSTONE_APPLICATION STREQUAL "g2d-convert")
     message(FATAL_ERROR "g2d-convert programs the Lanczos vertical variant: configure with -DSUNSTONE_G2D_CONVERT_VARIANTS=ON")
   endif()
   add_sunstone_application(g2d-convert
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-convert/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/g2d-convert/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-convert/main.c")
   add_sunstone_image(sunstone-a733-os-g2d-convert LIFETIME ${os_lifetime} APPLICATION g2d-convert)
 elseif(SUNSTONE_APPLICATION STREQUAL "i2c-scan")
   add_sunstone_application(i2c-scan
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/i2c-scan/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/i2c-scan/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/i2c-scan/main.c")
   add_sunstone_image(sunstone-a733-os-i2c-scan LIFETIME ${os_lifetime} APPLICATION i2c-scan)
 elseif(SUNSTONE_APPLICATION STREQUAL "serial-loopback")
   add_sunstone_application(serial-loopback
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/serial-loopback/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/serial-loopback/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/serial-loopback/main.c")
   add_sunstone_image(sunstone-a733-os-serial-loopback LIFETIME ${os_lifetime} APPLICATION serial-loopback)
+elseif(SUNSTONE_APPLICATION STREQUAL "serial-rt")
+  add_sunstone_application(serial-rt
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/serial-rt/main.c")
+  add_sunstone_image(sunstone-a733-os-serial-rt LIFETIME ${os_lifetime} APPLICATION serial-rt)
+elseif(SUNSTONE_APPLICATION STREQUAL "pin-rt")
+  add_sunstone_application(pin-rt SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/pin-rt/main.c")
+  add_sunstone_image(sunstone-a733-os-pin-rt LIFETIME ${os_lifetime} APPLICATION pin-rt)
 elseif(SUNSTONE_APPLICATION STREQUAL "rtc-alarm")
   add_sunstone_application(rtc-alarm
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/rtc-alarm/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/rtc-alarm/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/rtc-alarm/main.c")
   add_sunstone_image(sunstone-a733-os-rtc-alarm LIFETIME ${os_lifetime} APPLICATION rtc-alarm)
 elseif(SUNSTONE_APPLICATION STREQUAL "rtc-crystal")
   add_sunstone_application(rtc-crystal
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/rtc-crystal/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/rtc-crystal/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/rtc-crystal/main.c")
   add_sunstone_image(sunstone-a733-os-rtc-crystal LIFETIME ${os_lifetime} APPLICATION rtc-crystal)
 elseif(SUNSTONE_APPLICATION STREQUAL "memcpy-bench")
   add_sunstone_application(memcpy-bench
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/memcpy-bench/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/memcpy-bench/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/memcpy-bench/main.c")
   add_sunstone_image(sunstone-a733-os-memcpy-bench LIFETIME ${os_lifetime} APPLICATION memcpy-bench)
 elseif(SUNSTONE_APPLICATION STREQUAL "dma-events")
   include("${SUNSTONE_SOURCE_ROOT}/apps/dma-events/cmake/application.cmake")
@@ -111,18 +105,15 @@ elseif(SUNSTONE_APPLICATION STREQUAL "esp-flash")
   add_sunstone_image(sunstone-a733-os-esp-flash LIFETIME return APPLICATION esp-flash)
 elseif(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
   add_sunstone_application(usb-empty-fail
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-empty-fail/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/usb-empty-fail/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-empty-fail/main.c")
   add_sunstone_image(sunstone-a733-os-usb-empty-fail LIFETIME return APPLICATION usb-empty-fail)
 elseif(SUNSTONE_APPLICATION STREQUAL "usbserial-probe")
   add_sunstone_application(usbserial-probe
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usbserial-probe/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/usbserial-probe/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usbserial-probe/main.c")
   add_sunstone_image(sunstone-a733-os-usbserial-probe LIFETIME return APPLICATION usbserial-probe)
 elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam")
   add_sunstone_application(usb-webcam
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/main.c")
   add_sunstone_image(sunstone-a733-os-usb-webcam LIFETIME return APPLICATION usb-webcam)
 elseif(SUNSTONE_APPLICATION STREQUAL "headset-fixture")
   # Links the headset library with the Bluetooth stack and mSBC.
@@ -131,16 +122,14 @@ elseif(SUNSTONE_APPLICATION STREQUAL "headset-fixture")
   endif()
   add_sunstone_application(headset-fixture
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/headset-fixture/main.c"
-    LIBRARIES sunstone-a733-os-headset
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/headset-fixture/manifest.json")
+    LIBRARIES sunstone-a733-os-headset)
   add_sunstone_image(sunstone-a733-os LIFETIME ${os_lifetime} APPLICATION headset-fixture)
 elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
   if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
     message(FATAL_ERROR "radio-scan needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
   endif()
   add_sunstone_application(radio-scan
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/radio-scan/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/radio-scan/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/radio-scan/main.c")
   option(SUNSTONE_RADIO_SCAN_FAILURE_TEST "Inject application failure after a successful radio scan" OFF)
   target_compile_definitions(radio-scan PRIVATE
     "$<$<BOOL:${SUNSTONE_RADIO_SCAN_FAILURE_TEST}>:SUNSTONE_RADIO_SCAN_FAILURE_TEST=1>")
@@ -151,25 +140,21 @@ elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
   if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
     message(FATAL_ERROR "large-region-test needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
   endif()
-  # The test runs on the A76 cluster with CPU clock grants. The session lifetime follows the manifest's run deadline
-  # (tools/session_lifetime.py).
-  set(large_region_manifest "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/manifest-return.json")
+  # The test runs on the A76 cluster with CPU clock grants. Its session lists the card file as large region 0
+  # (tools/session.py --large) and grants a 120 s run deadline (--run-us), 40 s for the short read and the failure
+  # variant; the lifetime follows the run deadline (tools/session_lifetime.py). The image links the card loader.
   set(large_region_source "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/main.c")
-  option(SUNSTONE_LARGE_REGION_FAIL_AFTER_READ "Fail the application after the declared card file passes its digest check" OFF)
-  option(SUNSTONE_LARGE_REGION_SHORT_READ "Read the declared card file with the existing 40-second manifest and report SD waits" OFF)
+  option(SUNSTONE_LARGE_REGION_FAIL_AFTER_READ "Fail the application after the card file listed in the session passes its digest check" OFF)
+  option(SUNSTONE_LARGE_REGION_SHORT_READ "Read the card file listed in the session and report SD waits" OFF)
   if(SUNSTONE_LARGE_REGION_SHORT_READ AND (SUNSTONE_LARGE_REGION_FAIL_AFTER_READ OR SUNSTONE_A733_OS_SD_WRITE))
     message(FATAL_ERROR "The short read requires read-only storage and the normal application result")
   endif()
-  if(SUNSTONE_LARGE_REGION_SHORT_READ)
-    set(large_region_manifest "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/manifest-failure-read.json")
-  endif()
   if(SUNSTONE_LARGE_REGION_FAIL_AFTER_READ)
-    set(large_region_manifest "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/manifest-failure-read.json")
     set(large_region_source "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/failure.c")
   endif()
   add_sunstone_application(large-region
     SOURCES "${large_region_source}"
-    MANIFEST "${large_region_manifest}")
+    LIBRARIES sunstone-a733-os-sd)
   if(SUNSTONE_LARGE_REGION_SHORT_READ)
     target_compile_definitions(large-region PRIVATE SUNSTONE_LARGE_REGION_SD_COUNTERS=1)
   endif()
@@ -183,8 +168,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "heap-test")
   endif()
   set(SUNSTONE_HEAP_TEST_MODE "0" CACHE STRING "0: use the heap; 1: read it from a task in no space; 2: read the byte after it; 3: share it with a worker")
   add_sunstone_application(heap-test
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/heap-test/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/heap-test/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/heap-test/main.c")
   set(SUNSTONE_HEAP_TEST_NOTIFY_WAIT "0" CACHE STRING "1: mode 3 waits for the worker's task notification, not its flag")
   target_compile_definitions(heap-test PRIVATE HEAP_TEST_MODE=${SUNSTONE_HEAP_TEST_MODE}
     HEAP_TEST_NOTIFY_WAIT=${SUNSTONE_HEAP_TEST_NOTIFY_WAIT})
@@ -196,19 +180,15 @@ elseif(SUNSTONE_APPLICATION STREQUAL "memory-acquire")
     message(FATAL_ERROR "memory-acquire needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
   endif()
   add_sunstone_application(memory-acquire
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/memory-acquire/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/memory-acquire/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/memory-acquire/main.c")
   add_sunstone_image(sunstone-a733-os-memory-acquire LIFETIME ${os_lifetime} APPLICATION memory-acquire)
 elseif(SUNSTONE_APPLICATION STREQUAL "slot1-test")
   if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
     message(FATAL_ERROR "slot1-test needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
   endif()
   set(SUNSTONE_SLOT1_TEST_MODE "0" CACHE STRING "0: use the region; 1: use it, then read the byte after it; 2: overflow the main stack")
-  set(SUNSTONE_SLOT1_TEST_MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/slot1-test/manifest.json" CACHE FILEPATH
-    "The manifest of slot1-test (apps/slot1-test/manifest-preserve.json: one output region, for the preserving run)")
   add_sunstone_application(slot1-test
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/slot1-test/main.c"
-    MANIFEST "${SUNSTONE_SLOT1_TEST_MANIFEST}")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/slot1-test/main.c")
   target_compile_definitions(slot1-test PRIVATE SLOT1_TEST_MODE=${SUNSTONE_SLOT1_TEST_MODE})
   add_sunstone_image(sunstone-a733-os-slot1-test LIFETIME ${os_lifetime} APPLICATION slot1-test)
 elseif(SUNSTONE_APPLICATION STREQUAL "large-6g")
@@ -219,8 +199,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "large-6g")
   set(SUNSTONE_LARGE_6G_PROBE 0 CACHE STRING "large-6g: 0 bandwidth and integrity, 1 below, 2 above, 3 other space")
   set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/apps/large-6g/main.c" PROPERTIES COMPILE_DEFINITIONS LARGE_6G_PROBE=${SUNSTONE_LARGE_6G_PROBE})
   add_sunstone_application(large-6g
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/large-6g/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/large-6g/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/large-6g/main.c")
   add_sunstone_image(sunstone-a733-os-large-6g LIFETIME ${os_lifetime} APPLICATION large-6g)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-write-test")
   # Creates the region test file through the FAT32 write service; the image is write-capable, so the runner needs the
@@ -231,8 +210,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "storage-write-test")
   add_sunstone_application(storage-write
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/main.c"
             "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/sha256_ce.S"
-            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/manifest.json")
+            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c")
   add_sunstone_image(sunstone-a733-os-storage-write-test LIFETIME ${os_lifetime} APPLICATION storage-write)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-fs-test")
   # Qualifies the SDK file API (include/sunstone_fs.h) on the card; write-capable like storage-write-test, so the runner needs
@@ -245,8 +223,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "storage-fs-test")
             "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test/qualify.c"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/sunstone_fs.c"
-    INCLUDE_DIRECTORIES "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test/manifest.json")
+    INCLUDE_DIRECTORIES "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test")
   add_sunstone_image(sunstone-a733-os-storage-fs-test LIFETIME ${os_lifetime} APPLICATION storage-fs)
 elseif(SUNSTONE_APPLICATION STREQUAL "latency-cost")
   include("${SUNSTONE_SOURCE_ROOT}/apps/latency-cost/cmake/application.cmake")
@@ -292,7 +269,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "table-walks")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/table-walks/main.c"
       "${SUNSTONE_SOURCE_ROOT}/apps/table-walks/walk.S"
       "${SUNSTONE_SOURCE_ROOT}/platform/a733/cpu_pmu.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/table-walks/manifest.json"
     INPUTS "${SUNSTONE_SOURCE_ROOT}/apps/table-walks/privilege.c"
     INCLUDE_DIRECTORIES "${SUNSTONE_SOURCE_ROOT}/apps/table-walks")
   # The exception-code walk (checks/irq-general-regs.py) counts the walk worker, a task entry whose address the
@@ -319,7 +295,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "dram-nsi")
   endif()
   add_sunstone_image(sunstone-a733-os-dram-nsi LIFETIME ${os_lifetime} APPLICATION dram-nsi)
 elseif(SUNSTONE_APPLICATION STREQUAL "no-manifest")
-  # No MANIFEST: the defaults of tools/sunstone-manifest.py apply.
+  # No init hook: the application tests the default placement (apps/no-manifest/main.c).
   add_sunstone_application(no-manifest SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/no-manifest/main.c")
   add_sunstone_image(sunstone-a733-os-no-manifest LIFETIME ${os_lifetime} APPLICATION no-manifest)
 elseif(SUNSTONE_APPLICATION STREQUAL "hw-facts")
@@ -327,13 +303,11 @@ elseif(SUNSTONE_APPLICATION STREQUAL "hw-facts")
     message(FATAL_ERROR "The hardware facts image requires SUNSTONE_A733_HW_FACTS=ON and SUNSTONE_A733_CPU_TOPOLOGY=ON")
   endif()
   add_sunstone_application(hw-facts
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/hw-facts/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/hw-facts/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/hw-facts/main.c")
   add_sunstone_image(sunstone-a733-os-hw-facts LIFETIME ${os_lifetime} APPLICATION hw-facts)
 elseif(SUNSTONE_APPLICATION MATCHES "^queue-(add|gemm)$")
   add_sunstone_application(${SUNSTONE_APPLICATION}
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}/manifest.json"
     INCLUDE_DIRECTORIES "${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}")
   if(SUNSTONE_APPLICATION STREQUAL "queue-gemm")
     option(SUNSTONE_GPU_GEMM_CONTROL "Use direct global loads for the GEMM control" OFF)
@@ -347,8 +321,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-fast")
     message(FATAL_ERROR "GPU benchmark requires the GPU and optional GPU timing")
   endif()
   add_sunstone_application(gpu-fast
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-fast/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/gpu-fast/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-fast/main.c")
   add_sunstone_image(sunstone-a733-os-gpu-fast LIFETIME ${os_lifetime} APPLICATION gpu-fast)
 elseif(SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
   if(NOT SUNSTONE_A733_OS_GPU)
@@ -365,12 +338,10 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
   set(os_lifecycle_sources "${SUNSTONE_SOURCE_ROOT}/apps/gpu-lifecycle/main.c")
   if(SUNSTONE_GPU_LIFECYCLE_PEER)
     list(APPEND os_lifecycle_sources
-      "${SUNSTONE_SOURCE_ROOT}/apps/gpu-queue-peer/main.c"
-      "${SUNSTONE_SOURCE_ROOT}/apps/gpu-queue-peer/manifest.c")
+      "${SUNSTONE_SOURCE_ROOT}/apps/gpu-queue-peer/main.c")
   endif()
   add_sunstone_application(gpu-lifecycle
     SOURCES ${os_lifecycle_sources}
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/gpu-lifecycle/manifest.json"
     INCLUDE_DIRECTORIES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-lifecycle"
       "${SUNSTONE_SOURCE_ROOT}/apps/gpu-queue-peer")
   # The exception-code walk (checks/irq-general-regs.py) counts the peer's entry, which the owner table holds, among
@@ -387,8 +358,7 @@ elseif(SUNSTONE_APPLICATION MATCHES "^usb-(input|serial|camera)$")
     message(FATAL_ERROR "USB demos require SUNSTONE_A733_OS_USB_CLASSES=ON")
   endif()
   add_sunstone_application(${SUNSTONE_APPLICATION}
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}/main.c"
-    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}/manifest.json")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}/main.c")
   if(SUNSTONE_A733_OS_USB_JPEG)
     target_compile_definitions(${SUNSTONE_APPLICATION} PRIVATE SUNSTONE_A733_OS_USB_JPEG=1)
   endif()

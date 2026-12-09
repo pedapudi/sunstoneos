@@ -40,7 +40,7 @@ entries. Rebuild them after the empty-port results pass and finite class
 cleanup is integrated. No physical host result is claimed.
 
 The native images implement OS-owned HID input, USB serial and UVC camera
-services. Application manifests grant each class separately. Host checks and
+services. Sessions grant each class separately. Host checks and
 native links pass; physical device operation and sustained traffic remain
 unqualified. The accepted objective remains incomplete.
 

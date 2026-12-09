@@ -9,8 +9,10 @@
  *      flush. No result is returned;
  *   3  the power-loss check, lifetime 2: mount (the volume is dirty, so recovery runs), read the markers and the data file back,
  *      write again, delete the test files and report.
- * The result is struct sfq_result (qualify.h), decoded by host.py. Rates are figures only for an image at the approved top points. */
-#include "storage_fs-app.h"
+ * The result is struct sfq_result (qualify.h), decoded by host.py. Rates are figures only for an image at the approved top points.
+ * Its session places the two inputs in that order (bounds, at most 64 KiB, then mode, 4 KiB), a 55 s run deadline (--run-us) and
+ * a 2,048-byte result (--result-bytes). */
+#include "sunstone_app.h"
 #include "qualify.h"
 #include "fat32_rw.h"
 #include <string.h>
@@ -143,6 +145,18 @@ static void raw_rates(uint64_t deadline)
     int rc = mount_volume();                                   /* a validated filesystem point, before the card closes */
     if (!rc) rc = fwr_unmount(&volume);
     if (rc && !r.status) { r.status = E_UNMOUNT; r.detail = (uint64_t)-rc; }
+}
+
+void storage_fs_main(const struct ss_grant *grant);
+void storage_fs_init(void);
+#define STORAGE_FS_REGION_BOUNDS 0u    /* the session's inputs, in order */
+#define STORAGE_FS_REGION_MODE 1u
+
+/* The main task on an A76 core (core 6) with a 64 KiB stack, and a 2 s progress window. */
+void storage_fs_init(void)
+{
+    ss_main_task(2, 65536, SS_CORE(6));
+    ss_progress_window(2000000);
 }
 
 void storage_fs_main(const struct ss_grant *grant)

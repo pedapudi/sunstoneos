@@ -10,8 +10,9 @@
  *
  * The result (64 bytes): the VID and PID, the attachment numbers before and after the watchdog reset, flags, the SYNC
  * replies before the watchdog reset, the bytes received, the first reply's first 16 decoded bytes and the serial
- * number's first 27 bytes. */
-#include "usbserial_probe-app.h"
+ * number's first 27 bytes. Its session grants the USB serial device (--device usb-serial) and a 10 s run deadline (--run-us).
+ */
+#include "sunstone_app.h"
 #include <string.h>
 
 enum { WAIT_US = 20000, RESET_STEP_US = 100000, SYNC_TRIES = 10, SYNC_WAIT_US = 100000 };
@@ -199,6 +200,15 @@ static void write_reg(uint32_t address, uint32_t value, unsigned code)
     frame[n++] = 0xc0;
     write_all(frame, n, code);
 }
+void usbserial_probe_main(const struct ss_grant *grant);
+void usbserial_probe_init(void);
+
+/* The main task on core 2 with an 8 KiB stack. */
+void usbserial_probe_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
+}
+
 void usbserial_probe_main(const struct ss_grant *grant)
 {
     if (grant->devices != SS_DEVICE_USB_SERIAL || grant->region_count) ss_fail(1);

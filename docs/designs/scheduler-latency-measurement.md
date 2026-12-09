@@ -142,7 +142,7 @@ The diagnostic acknowledgment query waits for suspended execution and the
 owner-cleared saved-frame bit. A logical task-state query alone cannot
 establish that boundary.
 The report appends a versioned, aligned tail to the existing latency result;
-the diagnostic manifest declares a 128 KiB output capacity.
+the diagnostic session gives a 128 KiB result capacity.
 
 The timer reads and record copies add work. Instrumented durations include that
 cost, and no constant overhead is subtracted. The existing workload takes 64
@@ -353,8 +353,8 @@ wrapper, which continues to record CPU0's scheduler timer.
 
 The aligned control tail occupies 17,536 bytes. Without scheduler tracing the
 complete report occupies 81,408 bytes; with the declared version-five tracing
-capacities it occupies 131,072 bytes. The manifest grants 131,072 output bytes
-and a fifteen-second application deadline. Control qualification rejects PMU
+capacities it occupies 131,072 bytes. The session grants 131,072 result bytes
+and a fifteen-second run deadline. Control qualification rejects PMU
 accounting and per-span PMU recording because their counters conflict with the
 task-path refill measurement.
 

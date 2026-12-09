@@ -76,14 +76,16 @@ tools/boot-slots.py
 
 # The grants that decide which services run and which CPU clock and rail writes a session may request: the session
 # decode, the admission checks, the granted set and its cache, the service declaration, the CPU clock owner, the session
-# builder and the manifest generator that writes the grant's bounds.
+# builder, the host tool that reads the device bits and decides from the linked symbols whether an application uses the NPU
+# (tools/sunstone_abi.py), and the image's service, supervision and interrupt tables (apps/os/image-tables.c).
 apps/os/cpu.c
 apps/os/admission.c
 apps/os/session.c
 apps/os/grants.c
 apps/os/os-services.h
 tools/session.py
-tools/sunstone-manifest.py
+tools/sunstone_abi.py
+apps/os/image-tables.c
 tools/cpu-reviewed-points.json
 
 # The landing tool and its protected list.

@@ -20,7 +20,7 @@ from harness import Image, machine, save, environment
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--build', '{build:headset}', '--output', '{output}']]
-CHECK_INPUTS = ['apps/os/cpu-return-spi.c', 'apps/os/cpu-return.h', 'apps/os/cpu-return-spi.h', 'tools/sunstone-manifest.py',
+CHECK_INPUTS = ['apps/os/cpu-return-spi.c', 'apps/os/cpu-return.h', 'apps/os/cpu-return-spi.h', 'apps/os/image-tables.c',
                 'checks/cpu-return-spi-table.py', 'platform/a733-smp-cached/irq_table.h',
                 'platform/a733-smp-cached/irq_table.c', 'platform/a733-smp-cached/memory.c',
                 'platform/a733-smp-cached/link.ld']
@@ -30,10 +30,7 @@ GIC, MONITOR, TABLES = 0x03400000, 0x42000000, 0x421f0000
 def compile_image(args, profile, mutant=None):
     where = args.output/(profile + ('-' + mutant if mutant else ''))
     where.mkdir()
-    spec = importlib.util.spec_from_file_location('spi_manifest', args.tree/'tools/sunstone-manifest.py')
-    generator = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(generator)
-    tables = generator.c_tables(None)
+    tables = (args.tree/'apps/os/image-tables.c').read_text()
     begin = tables.index('const struct a733_irq_route a733_irq_routes[]')
     end = tables.index('\n', tables.index('const unsigned os_return_irq_capacity=', begin))
     declaration = tables[begin:end]
@@ -47,7 +44,7 @@ def compile_image(args, profile, mutant=None):
     end_mapping = memory.index(';', memory.index('    a733_cached_el1_l2[16] = 0;', start))+1
     mapping = memory[start:end_mapping]
     handlers = sorted(set(re.findall(r',\s*([A-Za-z_]\w*)\s*}', declaration)))
-    fixture = '#include "os.h"\n#include "irq_table.h"\n#include "cpu-return-runtime.h"\n'
+    fixture = '#include "os.h"\n#include "irq_table.h"\n#include "a733_smp_placement.h"\n#include "cpu-return-runtime.h"\n'
     fixture += '\n'.join('void '+name+'(void){}' for name in handlers) + '\n' + declaration + '\n'
     fixture += '''
 #define MONITOR_DATA __attribute__((section(".bss.a733_smp_monitor")))

@@ -8,7 +8,7 @@ stages 2 (repeated frames) and 3 (H.264) need no new structure.
 
 Any application that holds raw pictures and needs compressed ones uses the encoder: a camera pipeline that sends
 frames over a network, a recorder, a thumbnail generator. The encoder is a device class like the decoder
-([video-decode-os.md](../video-decode-os.md)): an application declares `video-encode` in its manifest, one OS owner task
+([video-decode-os.md](../video-decode-os.md)): a session grants `video-encode` (`tools/session.py build --device video-encode`), one OS owner task
 makes every register access, and the application calls a class interface. The interface names no application and no
 platform. It takes a picture format, dimensions, a codec and its parameters, and buffers that the application owns; the
 per-part facts (register values, supported sizes and formats) stay behind it in the encoder binding, and the board

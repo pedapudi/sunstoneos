@@ -45,7 +45,9 @@ def run_image(path,output):
                      for m in typ.iter_children() if m.tag=='DW_TAG_member'}))
     assert len(private)==1,'Private GPU state must be unambiguous'
     gpu_bytes,gpu_fields=private[0]
-    cases=['no-gpu-grant','granted-never-constructed','wrong-task','missing-admission','null-application-task',
+    # The GPU service reads the application's task from the same handle ss_finish checks (os_application_main_task), so
+    # a finish from the main task always names it: there is no case with the application task unknown.
+    cases=['no-gpu-grant','granted-never-constructed','wrong-task','missing-admission',
            'bound-gpu-client','expired-cutoff','nonzero-platform-performance']
     cases += ['nonzero-'+field for field in gpu_fields]
     rows=[]
@@ -58,7 +60,9 @@ def run_image(path,output):
         def get(address,size=4):return int.from_bytes(u.mem_read(address,size),'little')
         def field(base,typ,name):return base+image.layouts[typ][name]
         gpu=image.address('gpu','/apps/os/gpu.c')
-        app=image.address('ss_application');app_task_address=field(app,'ss_application','task');task=get(app_task_address,8)
+        # The main task's handle, as the OS sets it when it creates the task: the address of its task storage.
+        app_task_address=image.address('main_task','/apps/os/application.c');task=image.address('main_task_state','/apps/os/application.c')
+        put(app_task_address,task,8)
         assert task,'Image must register an application task'
         grant=image.address('grant','/apps/os/application.c')
         prepared=image.address('prepared','/apps/os/application.c')
@@ -79,7 +83,6 @@ def run_image(path,output):
         state={'clock_us':1000000,'task':task,'terminal':None,'cpu_return_entries':0,'retire_entries':0,'quiesce_entries':0,'worker_callbacks':[]}
         if case=='wrong-task':state['task']=task+16
         elif case=='missing-admission':put(prepared,0)
-        elif case=='null-application-task':put(app_task_address,0,8)
         elif case=='bound-gpu-client':put(image.address('os_gpu_client_task','/apps/os/gpu.c'),task,8)
         elif case=='expired-cutoff':state['clock_us']=55000000
         elif case=='nonzero-platform-performance':put(gpu+gpu_fields['power']+image.layouts['a733_gpu_platform']['perf'],1,1)

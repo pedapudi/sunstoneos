@@ -49,12 +49,12 @@ static uint32_t mhz(enum a733_cpu_domain d)
 {return report.domain[d].decoded?(uint32_t)(report.domain[d].hz/1000000u):0;}
 static atomic_uint boot_point;
 /* The boot-point check is needed by a session that carries the CPU clock record (the owner reads the clock tree, and a
- * grant starts from boot0's CPU-B point) and by an application placed on the A76 cores. */
+ * grant starts from boot0's CPU-B point) and by an application with a task placed on the A76 cores before the scheduler
+ * starts (apps/os/application.c). */
 int os_cpu_boot_point_needed(void)
 {
     const struct os_session *s=os_session_admitted();
-    const struct ss_manifest *m=ss_application.manifest;
-    return (s&&(s->granted&OS_GRANT_CPU_CLOCK))||(m&&m->cluster==SS_CLUSTER_A76);
+    return (s&&(s->granted&OS_GRANT_CPU_CLOCK))||os_application_on_a76();
 }
 /* 1 once os_cpu_admit has passed; EL0-safe. */
 int os_cpu_boot_point_ok(void){return (int)atomic_load_explicit(&boot_point,memory_order_acquire);}

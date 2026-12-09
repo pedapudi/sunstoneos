@@ -30,6 +30,8 @@
 #include "sunstone_npu_queue_service.h"
 #include "npu_runtime_queue.h"
 #include "../apps/board/application.h"
+/* The session's inputs (apps/os/session.c): this fixture grants no graph input region, so there are none. */
+const struct ss_input_fact *os_session_inputs(unsigned *count){if(count)*count=0;return NULL;}
 #include <assert.h>
 #include <sys/mman.h>
 #include <stdio.h>

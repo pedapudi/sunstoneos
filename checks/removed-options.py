@@ -32,7 +32,7 @@ REMOVED = {
     'SUNSTONE_BOARD_RESIDENT': 'the resident lifetime comes from the contract magic (BOARD_RESIDENT(), os_lifetime())',
     'SUNSTONE_A733_OS_CPU_CLOCK': 'every OS image links the CPU clock owner; the session grants it '
                                   '(os_granted(OS_GRANT_CPU_CLOCK), tools/session.py --clock-grant)',
-    'A733_A76_ADMITTED': 'every OS image links the A76 placement; the manifest cpu.cluster and the session grant select it',
+    'A733_A76_ADMITTED': 'every OS image links the A76 placement; the ss_main_task affinity of the application and the session grant select it',
     'SUNSTONE_A733_OS_PERF': 'every OS image links the performance-mode service; tools/session.py --perf grants it',
     'SUNSTONE_A733_OS_PERF_BOOT': 'the boot mode comes from the session (tools/session.py --perf)',
     'SUNSTONE_A733_OS_AUDIO': 'every OS image links I2S capture; the session grants it (SS_DEVICE_AUDIO_I2S)',
@@ -54,6 +54,8 @@ ALLOWED = {
     ('apps/os/os-services.h', 'SUNSTONE_A733_OS_HEADSET'):
         'the image build defines the name for the headset library and the image tables that reference it',
     ('cmake/sunstone-image.cmake', 'SUNSTONE_A733_OS_HEADSET'): 'defines the name for an image that links the headset',
+    ('apps/os/image-tables.c', 'SUNSTONE_A733_OS_HEADSET'):
+        'the image tables route the headset UART only in an image that links the headset library',
     ('cmake/sunstone-os-core.cmake', 'SUNSTONE_A733_OS_HEADSET'): 'defines the name for the headset library',
     ('checks/os-audio-replay.py', 'SUNSTONE_A733_OS_HEADSET'):
         'asserts that the image build does not define the name for the capture unit',
@@ -159,7 +161,7 @@ def self_test():
         ('apps/os/example.patch', '-#ifdef SUNSTONE_A733_OS_RADIO\n+#ifdef SUNSTONE_A733_OS_AUDIO\n', 1),
         ('cmake/example.cmake', 'if(SUNSTONE_A733_OS_CPU_CLOCK)\nendif()\n# SUNSTONE_A733_OS_PERF in a comment\n', 1),
         ('CMakeLists.txt', 'add_definitions(-DSUNSTONE_A733_OS_RESIDENT)\n', 1),
-        ('apps/x/manifest.json', '{"options": ["SUNSTONE_A733_OS_NPU_QUEUE"]}\n', 1),
+        ('apps/x/options.json', '{"options": ["SUNSTONE_A733_OS_NPU_QUEUE"]}\n', 1),
         ('tools/example.py', "flags = ['-DSUNSTONE_A733_OS_PERF_BOOT=high']\n# SUNSTONE_A733_OS_MSBC was removed\n", 1),
         ('apps/os/example.c', '/* SUNSTONE_A733_OS_NPU was removed */\nint SUNSTONE_A733_OS_NPU_COUNT;\n', 0),
     ]

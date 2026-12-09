@@ -9,7 +9,7 @@ import host_rtos
 from harness import environment
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/radio-scan/main.c', 'apps/radio-scan/manifest.json', 'apps/os/radio_scan.c',
+CHECK_INPUTS = ['apps/radio-scan/main.c', 'apps/os/radio_scan.c',
                 'apps/os/application.c', 'include/sunstone_app.h', 'runtime/deadline.c',
                 'apps/board/radio.h', 'checks/event-radio-scan.c', 'checks/event-radio-scan.py']
 GATE_RUNS = [['--output', '{output}']]
@@ -41,20 +41,16 @@ def main():
     assert 'atomic_store_explicit(&state,' not in producer
     producer_unit = enum+'\n'+declarations+'\n'+'\n'.join(function(producer, name) for name in
         ('publish_state', 'os_radio_scan_step', 'ss_radio_status'))
-    runtime_unit = '\n'.join(function(runtime, name) for name in
+    runtime_unit = runtime[runtime.index('struct os_waiter {'):runtime.index('static atomic_uint main_wake_pending;')] + '\n'.join(function(runtime, name) for name in
         ('os_wake', 'os_application_wake_main', 'os_wait_begin', 'os_wait_end',
          'application_wait_until_unless', 'application_wait_until', 'ss_wait_until', 'ss_usb_wait'))
-    generated = args.output/'generated'
-    subprocess.run([sys.executable, '-B', str(ROOT/'tools/sunstone-manifest.py'), 'emit', '--manifest',
-                    str(ROOT/'apps/radio-scan/manifest.json'), '--output', str(generated)],
-                   check=True, env=environment())
     def build(where, radio_app=app, radio_producer=producer_unit, os_wait=runtime_unit):
         where.mkdir(parents=True, exist_ok=True)
         (where/'event-radio-producer.h').write_text(radio_producer)
         (where/'event-radio-runtime.h').write_text(os_wait)
         (where/'radio-app.c').write_text(radio_app)
         return host_rtos.build(where, ['checks/event-radio-scan.c', where/'radio-app.c', 'runtime/deadline.c'],
-            'event-radio-scan', includes=[generated, where])
+            'event-radio-scan', includes=[where])
     executable = build(args.output/'host')
     rows = []
     for case in range(20):

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """The stage 3b NPU load of the latency diagnostic (apps/latency/npu.h): its image, its model, its decoder and its judge.
 
-- The manifest. apps/latency/manifest-npu.json pins the input regions of stage 1b's relu: the graph-relu entry of the npu-graphs
-  fixture, packed by apps/accel-overlap/pack.py and tools/npu-app-image.py --no-build. The check repacks them and requires the
-  same manifest, so the image's admission digests match the regions a run uploads.
+- The bounds. apps/latency/npu.json states the session's NPU bounds for stage 1b's relu: the graph-relu entry of the npu-graphs
+  fixture, packed by apps/accel-overlap/pack.py and tools/npu-app-image.py --no-build. The check repacks it and requires the
+  same bounds.
 - The placement. The board image (ret-latency-npu) routes INTID 97 to CPU0 and the bar image without the load
-  (ret-latency-bar) keeps it on CPU1: OS_NPU_CORE reaches the generated route table only under the option.
+  (ret-latency-bar) keeps it on CPU1: OS_NPU_CORE reaches the route table (apps/os/image-tables.c) only under the option.
 - The owner's core. The OS builds apps/os/npu*.c in their own object library (sunstone-a733-os-npu), so the route table
   and the owner can be compiled for different cores. From each linked image's code the check reads the affinity that
   os_npu_start passes to every task it creates and the GICD_IROUTER value that os_npu_irq_bind requires for INTID 97.
@@ -48,7 +48,7 @@ import harness
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--model', '{build:latency-npu-model}', '--image', '{elf:ret-latency-npu}', '--image-build', '{build:ret-latency-npu}',
               '--default-image', '{elf:ret-latency-bar}', '--graphs', '{fixture:npu-graphs}', '--output', '{output}']]
-CHECK_INPUTS = ('apps/latency/host.py', 'apps/latency/npu-judge.py', 'apps/latency/manifest-npu.json', 'apps/latency/npu.json', 'apps/latency/npu.h',
+CHECK_INPUTS = ('apps/latency/host.py', 'apps/latency/npu-judge.py', 'apps/latency/npu.json', 'apps/latency/npu.h',
                 'apps/accel-overlap/pack.py', 'tools/npu-app-image.py', 'tools/npu-external-pack.py', 'tools/npu_graph_layout.py')
 TARGET = 'latency-partitioned-pmu-model'
 NPU_INTID = 97
@@ -66,7 +66,7 @@ def load_host():
     return host
 
 
-def check_manifest(graphs, out):
+def check_bounds(graphs, out):
     fixture = json.loads((graphs / 'artifacts.json').read_text())
     work = out / 'graphs'
     work.mkdir()
@@ -76,13 +76,11 @@ def check_manifest(graphs, out):
     subprocess.run([sys.executable, '-B', str(ROOT / 'apps/accel-overlap/pack.py'), '--graphs', str(work), '--output', str(vectors)],
                    check=True, capture_output=True)
     subprocess.run([sys.executable, '-B', str(ROOT / 'tools/npu-app-image.py'), '--app', str(ROOT / 'apps/latency'),
-                    '--manifest', 'manifest-npu.json', '--graphs', str(work), '--data', str(vectors), '--out', str(out / 'pin'),
-                    '--queue-depth', '8', '--manifest-variable', 'SUNSTONE_LATENCY_NPU_MANIFEST', '--no-build'],
+                    '--graphs', str(work), '--data', str(vectors), '--out', str(out / 'pin'), '--queue-depth', '8', '--no-build'],
                    check=True, capture_output=True)
-    for rebuilt, pinned in (('manifest.json', 'manifest-npu.json'), ('npu.json', 'npu.json')):
-        assert json.loads((out / 'pin' / rebuilt).read_text()) == json.loads((ROOT / 'apps/latency' / pinned).read_text()), (
-            'apps/latency/%s differs from what the npu-graphs fixture packs to' % pinned, out / 'pin')
-    print('PASS manifest: the pinned NPU bounds and region digests are those of the repacked graph-relu regions')
+    assert json.loads((out / 'pin/npu.json').read_text()) == json.loads((ROOT / 'apps/latency/npu.json').read_text()), (
+        'apps/latency/npu.json differs from what the npu-graphs fixture packs to', out / 'pin')
+    print('PASS bounds: the NPU bounds of apps/latency/npu.json are those of the repacked graph-relu regions')
 
 
 def routes(elf_path):
@@ -198,6 +196,9 @@ def mutant_without_define(build, elf, out):
              if any(' -o ' in l and shlex.split(l)[shlex.split(l).index('-o') + 1] == elf.name for l in p.read_text().splitlines())]
     assert len(links) == 1, 'no single link command writes %s' % elf.name
     link = shlex.split(next(l for l in links[0].read_text().splitlines() if ' -o ' in l))
+    # CMake moves the objects into response files (@CMakeFiles/...rsp, relative to the build directory) when the link command
+    # would be too long, which depends on the length of the build directory's path.
+    link = [x for w in link for x in (shlex.split((build / w[1:]).read_text()) if w.startswith('@') else [w])]
     work = out / 'mutant-no-npu-define'
     work.mkdir()
     replaced = 0
@@ -366,7 +367,7 @@ def main():
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    check_manifest(args.graphs.resolve(), out)
+    check_bounds(args.graphs.resolve(), out)
     check_routes(args.image, args.default_image)
     check_owner(args.image.resolve(), args.image_build.resolve(), args.default_image.resolve(), out)
     host = load_host()

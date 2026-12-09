@@ -2,17 +2,24 @@
  * Bluetooth stack and the mSBC codec (cmake/sunstone-image.cmake). The gate builds it to check that library; the
  * profile's mode chooses CVSD (2) or mSBC (3) at run time, so one image covers both codecs. It captures one segment and
  * finishes with its length. */
-#include "headset_fixture-app.h"
+#include "sunstone_app.h"
+
+void headset_fixture_main(const struct ss_grant *grant);
+void headset_fixture_init(void);
 
 struct headset_fixture_result {
     uint64_t bytes;
     uint32_t frames, reserved;
 };
-_Static_assert(sizeof(struct headset_fixture_result) <= 48, "headset-fixture result fits the manifest's output_limit");
+_Static_assert(sizeof(struct headset_fixture_result) <= 48, "headset-fixture result fits the --result-bytes of its session");
 
 /* The headset's format, 16 kHz mono 16-bit, with room for ten seconds of samples. */
 static const struct ss_audio_format format = {16000, 1, 16, 1, 160000};
 
+void headset_fixture_init(void)
+{
+    ss_main_task(2, 4096, SS_CORE(2));
+}
 void headset_fixture_main(const struct ss_grant *grant)
 {
     if (ss_capture_open(&format) != 1) ss_fail(3);

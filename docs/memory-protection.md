@@ -25,7 +25,7 @@ the table, lie inside EL0 read-write data blocks.
 | `0x0`–`0x4000_0000` | MMIO | 1 GiB block, Device-nGnRnE, XN | none |
 | `0x4000_0000`–`0x4100_0000` | boot0 and launcher | 2 MiB blocks, WB, XN | read-write |
 | `0x4100_0000`–`0x4120_0000` | text | one 2 MiB block, WB, read-only | read-only, executable |
-| `0x4120_0000`–`0x4140_0000` | OS images: read-only data, the application manifest and the sealed session | one 2 MiB block, WB, read-only, XN | read-only |
+| `0x4120_0000`–`0x4140_0000` | OS images: read-only data and the sealed session | one 2 MiB block, WB, read-only, XN | read-only |
 | `0x4140_0000`–`0x4200_0000` | data, BSS, stacks, heap | WB, XN | read-write |
 | `0x4200_0000`–`0x4220_0000` | secure monitor and tables | invalid | none |
 | `0x4220_0000`–`0x4800_0000` | boot assets; recognizer models, input and arena | WB, XN | read-write |
@@ -66,8 +66,8 @@ replaces, so EL0 can read and write both local pools.
 
 ## Read-only data has its own execute-never block in the OS image
 
-The OS link script places `.rodata`, the exception tables, the application
-manifest and the other read-only sections, and last the sealed session, in a
+The OS link script places `.rodata`, the exception tables
+and the other read-only sections, and last the sealed session, in a
 `RODATA` region of one 2 MiB block at `0x4120_0000`, between the text block and
 RAM, which now starts at `0x4140_0000` (12 MiB). The table builder sets that
 block's level-2 entry to AP[2:1] = 0b11 and sets UXN and PXN

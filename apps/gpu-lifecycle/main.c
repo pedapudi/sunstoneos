@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-#include "gpu_lifecycle-app.h"
+#include "sunstone_app.h"
 #include "gpu_queue.h"
 #include "../queue-add/program.h"
 #include "FreeRTOS.h"
@@ -23,15 +23,18 @@
 /* The fixed peer application is linked only into the sharing image. */
 #if GPU_LIFECYCLE_PEER
 #include "peer.h"
-GPU_QUEUE_PEER_COMPOSITION(gpu_lifecycle_manifest, gpu_queue_program);
+GPU_QUEUE_PEER_COMPOSITION(gpu_queue_program);
 #endif
+
+void gpu_lifecycle_main(const struct ss_grant *grant);
+void gpu_lifecycle_init(void);
 
 struct lifecycle_result {
     uint32_t magic, mode, opens, closes, jobs, sequence, checksum;
     uint32_t fault_result, fault_detail, recoveries, peer_jobs, elements;
     uint32_t kick_to_done_us[CYCLES];
 };
-_Static_assert(sizeof(struct lifecycle_result) == 88, "lifecycle result matches the manifest");
+_Static_assert(sizeof(struct lifecycle_result) == 88, "lifecycle result size is the one the host decodes");
 
 static int submit_ready(struct gpu_queue_context context, const struct gpu_queue_job *job)
 {
@@ -66,6 +69,11 @@ static uint32_t checked_output(const volatile uint32_t *output, uint32_t sequenc
     return checksum;
 }
 
+void gpu_lifecycle_init(void)
+{
+    ss_main_task(2, 4096, SS_CORE(2));
+    ss_progress_window(5000000);
+}
 void gpu_lifecycle_main(const struct ss_grant *grant)
 {
     /* The CPU fills the input, which the GPU reads; the GPU writes the output, which the CPU only reads. */

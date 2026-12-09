@@ -9,8 +9,10 @@
 #include <string.h>
 #ifdef CPU_NPU_WITH_NPU
 #include "vectors.h"
-SS_APPLICATION_USES_NPU;
 #endif
+
+void cpu_npu_load_main(const struct ss_grant *grant);
+void cpu_npu_load_init(void);
 static struct cpu_npu_matrix matrix[8];
 static struct cpu_npu_receipt receipt;
 static StaticTask_t tasks[8];
@@ -179,7 +181,7 @@ static uint64_t index_word(const uint8_t *at,unsigned bytes)
     for(unsigned i=0;i<bytes;++i)v|=(uint64_t)at[i]<<(8*i);
     return v;
 }
-/* The runner uploads two input regions (the manifest's models and vectors). The first starts with an index: "NMDL", version 1,
+/* The runner uploads two input regions (the session's models and vectors inputs). The first starts with an index: "NMDL", version 1,
  * the graph count, then each graph's offset and length (tools/npu-external-pack.py). The second holds the input tensors. */
 static void vectors(const struct ss_grant *grant)
 {
@@ -245,6 +247,7 @@ static _Noreturn void failure_finish(void)
 }
 void cpu_npu_load_init(void)
 {
+    ss_main_task(2, 16384, SS_CORE(6));
     const struct ss_grant *g=ss_grant();
     require(g&&g->main_core==6&&g->worker_cores==0xbf,0x86,6);
 #ifdef CPU_NPU_WITH_NPU

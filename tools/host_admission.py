@@ -4,7 +4,7 @@
 A returning image stops at EL3 admission (a733_smp_stop(1, detail)) when its contract or session is refused. This
 tool builds, for the host, the admission code of the image under test: apps/os/admission.c (or the cpu-return
 patched copy in the build tree), apps/os/session.c, apps/board/admission.c, the storage digest, the image's build
-ID and its manifest section, all with the compile definitions of the image's own configured build. It then runs
+ID and its application's name, all with the compile definitions of the image's own configured build. It then runs
 them on the bytes the runner will send: the session uploaded to A733_BOARD_SESSION_ADDRESS and the contract the
 launcher completes (platform/a733-smp-supervised/launch.c: arming time, startup deadline, diagnostic deadline and
 expiry from the image's lifetime). A refusal names the failing term as the board's stop detail does
@@ -116,16 +116,16 @@ def contract_magic(profile, lifetime='returning'):
 
 
 def image_facts(image):
-    """Manifest section, returning contract magic, admitted magics and lifetime of an OS image with an application."""
+    """Application name, returning contract magic, admitted magics and lifetime of an OS image with an application."""
     with Path(image).open('rb') as stream:
         elf = ELFFile(stream)
-        section = elf.get_section_by_name('sunstone_manifest')
         profile = symbol_bytes(elf, 'os_contract_profile')
         marker = symbol_bytes(elf, 'os_cpu_return_watchdog')
-        if section is None or not section['sh_size'] or profile is None or marker is None:
-            raise Unavailable('not a returning OS image with an application manifest')
+        application = load('host_admission_records', ROOT / 'apps/os/host.py').image_info(image)['application']
+        if application is None or profile is None or marker is None:
+            raise Unavailable('not a returning OS image with an application')
         import struct
-        return {'manifest': section.data(), 'contract_magic': returning_magic(profile),
+        return {'application': application, 'contract_magic': returning_magic(profile),
                 'contract_magics': profile,
                 'profile': [m for m in struct.unpack_from('<%dQ' % (len(profile) // 8), profile) if m],
                 'seconds': struct.unpack_from('<5Q', marker)[4]}
@@ -248,16 +248,12 @@ def build_harness(image, build=None, cache=None):
     if done.returncode:
         raise Unavailable('cannot compile the image NPU data: %s' % done.stderr.strip()[:400])
     objects.append(out / 'image-npu.o')
-    (out / 'manifest.bin').write_bytes(facts['manifest'])
-    (out / 'manifest.c').write_text(
-        '#include "application.h"\n__asm__(".section sunstone_manifest,\\"a\\"\\n.balign 8\\n.global __start_sunstone_manifest\\n'
-        '__start_sunstone_manifest:\\n.incbin \\"%s\\"\\n.global __stop_sunstone_manifest\\n__stop_sunstone_manifest:\\n.text\\n");\n'
-        'extern const struct ss_manifest __start_sunstone_manifest[];\n'
-        'const struct ss_application ss_application = {__start_sunstone_manifest, 0, 0, 0, 0};\n' % (out / 'manifest.bin'))
-    done = run([*cc, *defines, *includes, '-I' + str(source / 'apps/os'), '-c', out / 'manifest.c', '-o', out / 'manifest.o'])
+    (out / 'application.c').write_text('#include "application.h"\n'
+                                       'const struct ss_application ss_application = {"%s", 0, 0};\n' % facts['application'])
+    done = run([*cc, *defines, *includes, '-I' + str(source / 'apps/os'), '-c', out / 'application.c', '-o', out / 'application.o'])
     if done.returncode:
-        raise Unavailable('cannot compile the manifest section: %s' % done.stderr.strip()[:400])
-    objects.append(out / 'manifest.o')
+        raise Unavailable('cannot compile the application record: %s' % done.stderr.strip()[:400])
+    objects.append(out / 'application.o')
     (out / 'starts.c').write_text(''.join('int %s(void) { return 1; }\n' % name for name in linked_starts(image)) or 'typedef int none;\n')
     done = run([*cc, '-c', out / 'starts.c', '-o', out / 'starts.o'])
     if done.returncode:

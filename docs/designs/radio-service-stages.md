@@ -374,7 +374,7 @@ Each frame has 2 s to transmit and 3 s in the queue. The lease cap is 10 minutes
 also stops at the 50 s startup deadline (`bounded_deadline` in `apps/board/radio.c`).
 
 Three later deadlines follow in session time. The radio client application must finish by 55 s: the 60 s session end
-less the 5 s return reserve in `apps/radio-scan/manifest.json`, which is earlier than its 52 s run bound from its start.
+less the 5 s return reserve of its session, which is earlier than its 52 s run bound from its start.
 The radio owner's deadline is 10 ms before the session end, and the session ends at 60 s.
 
 - **Nominal.** On the board, firmware is confirmed about 2 s into the session and association authorizes about 4.5 s

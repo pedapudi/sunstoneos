@@ -14,9 +14,13 @@
  *   LARGE_6G_PROBE 2: the byte above the region: a fault.
  *   LARGE_6G_PROBE 3: a task that runs in no application space reads the region's first byte: a fault.
  * Probes 1 to 3 first read the region's first and last words, so a fault they report is the probe's own. */
-#include "large_6g-app.h"
+#include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"
+
+void large_6g_main(const struct ss_grant *grant);
+void large_6g_init(void);
+#define LARGE_6G_LARGE_BIG 0u
 
 #ifndef LARGE_6G_PROBE
 #define LARGE_6G_PROBE 0
@@ -123,7 +127,7 @@ struct result {
     uint64_t sink;
     uint64_t reserved[64 - 8 - 3 * WINDOW_PASSES - 3 * FULL_PASSES - 6];
 };
-_Static_assert(sizeof(struct result) == 512, "result is the manifest's output_limit");
+_Static_assert(sizeof(struct result) == 512, "result size is the --result-bytes of its session");
 
 #if LARGE_6G_PROBE == 3
 static StaticTask_t intruder_state;
@@ -137,6 +141,11 @@ static void intruder(void *unused)
 }
 #endif
 
+void large_6g_init(void)
+{
+    ss_main_task(2, 16384, SS_CORE(6));
+    ss_progress_window(2000000);
+}
 void large_6g_main(const struct ss_grant *grant)
 {
     (void)grant;

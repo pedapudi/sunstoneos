@@ -4,18 +4,16 @@ if(SUNSTONE_A733_OS_GPU OR
   message(FATAL_ERROR "The CPU/NPU diagnostic requires an OS image without the GPU, DMA and USB class services")
 endif()
 set(cpu_npu_sources "${CMAKE_CURRENT_LIST_DIR}/../main.c" "${CMAKE_CURRENT_LIST_DIR}/../platform-puts.c")
-# Neither the OS image nor the application links the graph or the input: the runner uploads them as the manifest's two input
-# regions (tools/npu-app-image.py packs them) and the application registers the graph from the first at run time. The artifacts
-# give the application its reference output. With them the application uses the NPU (SS_APPLICATION_USES_NPU), and its
-# session states the NPU bounds of npu.json and grants the NPU service; without them it is the CPU control.
+# Neither the OS image nor the application links the graph or the input: the runner uploads them as the session's two inputs,
+# models then vectors (tools/npu-app-image.py packs them), and the application registers the graph from the first at run time.
+# The artifacts give the application its reference output. With them the application uses the NPU, and its session states the
+# NPU bounds of npu.json and grants the NPU service; without them it is the CPU control, which has no input. Both sessions
+# grant an 8 s run deadline (--run-us) and a 1728-byte result (--result-bytes).
 set(SUNSTONE_CPU_NPU_ARTIFACTS "" CACHE FILEPATH "Artifacts map of the reviewed shufflenet-v2-published graph and vectors (empty: the CPU control)")
-set(cpu_npu_manifest "${CMAKE_CURRENT_LIST_DIR}/../manifest.json")
-set(SUNSTONE_CPU_NPU_MANIFEST "${CMAKE_CURRENT_LIST_DIR}/../manifest-npu.json" CACHE FILEPATH "Manifest of the combined profile (tools/npu-app-image.py passes the one with the regions' digests)")
 if(NOT SUNSTONE_CPU_NPU_ARTIFACTS STREQUAL "")
   if(NOT EXISTS "${SUNSTONE_CPU_NPU_ARTIFACTS}")
     message(FATAL_ERROR "CPU/NPU overlap diagnostic: SUNSTONE_CPU_NPU_ARTIFACTS names no file")
   endif()
-  set(cpu_npu_manifest "${SUNSTONE_CPU_NPU_MANIFEST}")
   set(cpu_npu_vectors "${CMAKE_CURRENT_BINARY_DIR}/cpu-npu-vectors.c")
   execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/../vectors.py"
     --artifacts "${SUNSTONE_CPU_NPU_ARTIFACTS}" --models "${SUNSTONE_SOURCE_ROOT}/checks/data/npu-test-model-list.json"
@@ -25,7 +23,6 @@ if(NOT SUNSTONE_CPU_NPU_ARTIFACTS STREQUAL "")
 endif()
 add_sunstone_application(cpu-npu-load
   SOURCES ${cpu_npu_sources}
-  MANIFEST "${cpu_npu_manifest}"
   INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/.."
   INPUTS "${CMAKE_CURRENT_LIST_DIR}/../vectors.py" "${CMAKE_CURRENT_LIST_DIR}/../vectors.h" "${CMAKE_CURRENT_LIST_DIR}/../receipt.h" "${CMAKE_CURRENT_LIST_DIR}/../gemm.h")
 target_compile_options(cpu-npu-load PRIVATE -ffp-contract=off)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the short read manifest, native result layout and SD result decoder."""
+"""Check the short read application, native result layout and SD result decoder."""
 import argparse
 import importlib.util
 import json
@@ -10,7 +10,6 @@ from harness import environment
 
 ROOT=Path(__file__).resolve().parents[1]
 CHECK_INPUTS=['apps/large-region-test/main.c','apps/large-region-test/host.py',
-              'apps/large-region-test/manifest-return.json','apps/large-region-test/manifest-failure-read.json',
               'include/sunstone_storage.h','checks/event-sd-app.c','checks/event-sd-app.py']
 
 
@@ -28,15 +27,10 @@ def main():
     start=source.index('struct large_region_test_result {');end=source.index('};',start)+2
     model=source[start:end]+'\n'+extraction.function(source,'large_region_main')
     (args.output/'event-sd-app-production.h').write_text(model)
-    generated=args.output/'generated'
-    subprocess.run([sys.executable,'-B',str(ROOT/'tools/sunstone-manifest.py'),'emit','--manifest',
-                    str(app/'manifest-failure-read.json'),'--output',str(generated)],check=True,env=environment())
-    normal=json.loads((app/'manifest-return.json').read_text());short=json.loads((app/'manifest-failure-read.json').read_text())
-    normal['deadlines']['run_us']=40000000;assert short==normal
     executable=args.output/'app'
     subprocess.run(['/usr/bin/clang-21','-std=c11','-O1','-Wall','-Wextra','-Werror','-Wno-unused-function',
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all','-DSUNSTONE_LARGE_REGION_SD_COUNTERS=1',
-                    '-I'+str(ROOT/'include'),'-I'+str(generated),'-I'+str(args.output),
+                    '-I'+str(ROOT/'include'),'-I'+str(args.output),
                     str(ROOT/'checks/event-sd-app.c'),'-o',str(executable)],check=True,env=environment())
     decoder=load('sd_app_decoder',app/'host.py')
     for case in range(9):

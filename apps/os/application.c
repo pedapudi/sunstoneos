@@ -114,8 +114,8 @@ void os_application_failed(const struct ss_failure *failure,uint64_t epoch,uint6
 }
 /* The OS's wake-ups of an application task (docs/notifications.md): they use the runtime's index, never the
  * application's index 0, and reach the task only while it sleeps in an OS wait that registered here, so that a
- * deadline wait of the application does not end because of an OS event. Sized by the generated tables: one entry per
- * application task. */
+ * deadline wait of the application does not end because of an OS event. A wait registers a node on the waiting task's
+ * stack (os_wait_begin) and removes it when it ends (os_wait_end), inside the critical section that os_wake takes. */
 unsigned sunstone_deadline_notify_index(void)
 {
     /* The trusted GPU peer runs in the application's space; its fence and runtime waits own index 2. */
@@ -125,9 +125,8 @@ unsigned sunstone_deadline_notify_index(void)
     /* An application task, tagged when the application starts, waits on the runtime's index; an OS service task on its own. */
     return xTaskGetApplicationTaskTag(NULL)?SS_NOTIFY_DEADLINE:SS_NOTIFY_OWN;
 }
-extern const unsigned os_wake_capacity;
-extern TaskHandle_t os_wake_task[];
-extern unsigned os_wake_gave[];
+struct os_waiter { TaskHandle_t task; unsigned gave; struct os_waiter *next; };
+static struct os_waiter *waiters;
 /* A wake-up of the main task that finds it with no registered wait is kept here, and the main task's next OS wait
  * consumes it right after it registers, so an event between the caller's test and the registration is not lost. */
 static atomic_uint main_wake_pending;
@@ -136,7 +135,7 @@ static void os_wake(TaskHandle_t task)
     if(!task)return;
     unsigned found=0;
     taskENTER_CRITICAL();
-    for(unsigned i=0;i<os_wake_capacity;++i)if(os_wake_task[i]==task){found=1;os_wake_gave[i]=1;xTaskNotifyGiveIndexed(task,SS_NOTIFY_DEADLINE);}
+    for(struct os_waiter *w=waiters;w;w=w->next)if(w->task==task){found=1;w->gave=1;xTaskNotifyGiveIndexed(task,SS_NOTIFY_DEADLINE);}
     if(!found&&task==main_task)atomic_store_explicit(&main_wake_pending,1,memory_order_release);
     taskEXIT_CRITICAL();
 }
@@ -150,29 +149,25 @@ void os_application_wake_task_from_isr(TaskHandle_t task,long *woken)
     if(!task)return;
     unsigned found=0;
     UBaseType_t mask=taskENTER_CRITICAL_FROM_ISR();
-    for(unsigned i=0;i<os_wake_capacity;++i)
-        if(os_wake_task[i]==task){found=1;os_wake_gave[i]=1;vTaskNotifyGiveIndexedFromISR(task,SS_NOTIFY_DEADLINE,(BaseType_t *)woken);}
+    for(struct os_waiter *w=waiters;w;w=w->next)
+        if(w->task==task){found=1;w->gave=1;vTaskNotifyGiveIndexedFromISR(task,SS_NOTIFY_DEADLINE,(BaseType_t *)woken);}
     if(!found&&task==main_task)atomic_store_explicit(&main_wake_pending,1,memory_order_release);
     taskEXIT_CRITICAL_FROM_ISR(mask);
 }
 /* From a task: the wake-up os_wake gives the main task, for any application task. */
 void os_application_wake_task(TaskHandle_t task){os_wake(task);}
-static unsigned os_wait_begin(TaskHandle_t task)
+static void os_wait_begin(struct os_waiter *w)
 {
-    unsigned slot=os_wake_capacity;
     taskENTER_CRITICAL();
-    for(unsigned i=0;i<os_wake_capacity&&slot==os_wake_capacity;++i)if(!os_wake_task[i]){os_wake_task[i]=task;os_wake_gave[i]=0;slot=i;}
+    w->next=waiters;waiters=w;
     taskEXIT_CRITICAL();
-    return slot;
 }
-static void os_wait_end(unsigned slot)
+static void os_wait_end(struct os_waiter *w)
 {
-    if(slot>=os_wake_capacity)return;
     taskENTER_CRITICAL();
-    os_wake_task[slot]=NULL;
+    for(struct os_waiter **p=&waiters;*p;p=&(*p)->next)if(*p==w){*p=w->next;break;}
     /* What the OS gave after the wait returned would end the application's next wait on index 0. */
-    if(os_wake_gave[slot])(void)ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0);
-    os_wake_gave[slot]=0;
+    if(w->gave)(void)ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0);
     taskEXIT_CRITICAL();
 }
 void os_application_usb_ready(void)
@@ -205,15 +200,16 @@ static int application_wait_until_unless(uint64_t until,int (*unless)(void))
 {
     if(xTaskGetCurrentTaskHandle()==main_task){
         uint64_t limit=board.session.deadline_us;
-        uint64_t window=os_services[OS_SERVICE_APPLICATION].window_us;
+        uint64_t window=os_application_window_us;
         uint64_t health=until>UINT64_MAX-window?UINT64_MAX:until+window;
         if(health>limit)health=limit;
         if(!board_service_blocked_until(OS_SERVICE_APPLICATION,health))return SUNSTONE_DEADLINE_ERROR;
     }
-    const unsigned slot=os_wait_begin(xTaskGetCurrentTaskHandle());
+    struct os_waiter self={xTaskGetCurrentTaskHandle(),0,NULL};
+    os_wait_begin(&self);
     const int kept=xTaskGetCurrentTaskHandle()==main_task&&atomic_exchange_explicit(&main_wake_pending,0,memory_order_acq_rel);
     const int result=kept||(unless&&unless())?0:sunstone_deadline_wait_until(until);
-    os_wait_end(slot);
+    os_wait_end(&self);
     return result;
 }
 static int application_wait_until(uint64_t until){return application_wait_until_unless(until,NULL);}
@@ -400,9 +396,8 @@ int os_application_task_privileged(void (*entry)(void *),void *context)
         (ulSunstoneControlTaskPrivileged&&ulSunstoneControlTaskPrivileged(entry,context));}
 int os_application_pins(struct a733_pin_handoff *pins)
 {
-    const struct ss_manifest *m=ss_application.manifest;
     if(!pins||!os_session_admitted())return 0;
-    if(!m)return 1;
+    if(!ss_application.main)return 1;
     const struct a733_mapping_rule read={A733_MAPPING_READ,1,{{A733_MAIR_NORMAL_WB,A733_SH_INNER}},1,1};
     const struct a733_mapping_rule write={A733_MAPPING_READ_WRITE,1,{{A733_MAIR_NORMAL_WB,A733_SH_INNER}},1,1};
     unsigned inputs=0,outputs=0;
@@ -503,21 +498,71 @@ static void main_entry(void *unused)
 #endif
 }
 int os_application_start(void)
-{return !ss_application.manifest||atomic_load_explicit(&prepared,memory_order_acquire);}
+{return !ss_application.main||atomic_load_explicit(&prepared,memory_order_acquire);}
 int os_application_deadline(void)
 {
     uint64_t limit=atomic_load_explicit(&finish_by,memory_order_acquire);
     return !limit||os_application_finished()||a733_smp_counter()/24<limit;
 }
 int os_large_prepare(void);
+const uint64_t *os_large_tag(void);
+/* The main task's placement (ss_main_task), with the defaults of an application that makes no placement call: priority 2,
+ * below the interrupt-driven OS service tasks (3 to 5) and level with the storage tasks; configMINIMAL_STACK_SIZE, 512
+ * eight-byte words; any Cortex-A55 core, the affinity of every task the application creates without one. */
+static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={2,4096,SS_CORES_A55};
+static uint32_t main_affinity;
+static StackType_t static_stack[4096/sizeof(StackType_t)];
+static StaticTask_t main_task_state;
+/* Set before the scheduler starts when the main task or a task of the init hook may run on a Cortex-A76 core: the thermal
+ * start then checks the A76 boot point (os_cpu_boot_point_needed). */
+static unsigned a76_placed;
+int os_application_on_a76(void){return a76_placed;}
+/* The grant's cores from the placement. One core: the main task runs there, and the worker cores are every other core the
+ * application may use (os_worker_cores). Several cores: the main task runs on any of them, with no worker cores. With an NPU
+ * queue the EL0 ring's producer runs on the NPU interrupt's core, a Cortex-A55 (os_npu_queue_core): a main task on A55 cores
+ * runs there and submits itself; one on an A76 core keeps it, and the queue's core must be a worker core, where the
+ * application creates its producer task in its init hook. */
+static int place(void)
+{
+    uint32_t affinity=placement.affinity;
+    grant.npu_core=SS_NPU_CORE_NONE;
+    if(os_npu_queued()){
+        grant.npu_core=os_npu_queue_core();
+        if(!(affinity&SS_CORES_A76))affinity=SS_CORE(grant.npu_core);
+    }
+    const int one=!(affinity&(affinity-1u));
+    grant.main_core=one?(uint32_t)__builtin_ctz(affinity):SS_MAIN_CORE_ANY;
+    grant.worker_cores=one?os_worker_cores(grant.main_core):0;
+    if(grant.npu_core!=SS_NPU_CORE_NONE&&!os_npu_core_granted(grant.main_core,grant.worker_cores,grant.npu_core))return 0;
+    main_affinity=affinity;
+    if(affinity&SS_CORES_A76)a76_placed=1;
+    return 1;
+}
+/* Set when the init hook makes a placement call that is refused: the application then does not start, so a hook that
+ * ignores the return still cannot run its main task where it did not ask. */
+static int hook_refused;
+int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity)
+{
+    if(!os_space_app_init_active)return -1;
+    const uint64_t most=os_large_main_stack()?UINT64_C(0x200000):sizeof(static_stack);
+    if(!priority||priority>=configMAX_PRIORITIES||stack_bytes<sizeof(static_stack)||stack_bytes>most||
+       stack_bytes%sizeof(StackType_t)||!affinity||(affinity&~0xffu)){hook_refused=1;return -1;}
+    const __typeof__(placement) before=placement;
+    placement.priority=priority;placement.stack_bytes=stack_bytes;placement.affinity=affinity;
+    if(!place()){placement=before;(void)place();hook_refused=1;return -1;}
+    return 0;
+}
+int ss_progress_window(uint64_t window_us)
+{
+    if(!os_space_app_init_active)return -1;
+    if(!window_us){hook_refused=1;return -1;}
+    os_application_window_us=window_us;return 0;
+}
 int os_application_prepare(void)
 {
-    const struct os_session *s=os_session_admitted();const struct ss_manifest *m=ss_application.manifest;
-    if(m&&(m->priority>=configMAX_PRIORITIES||m->workers>=configNUMBER_OF_CORES||m->cluster>SS_CLUSTER_A55_ANY||
-           (m->cluster==SS_CLUSTER_A55_ANY&&m->workers)||
-           m->stack_bytes<sizeof(StackType_t)||m->stack_bytes%sizeof(StackType_t)))return 0;
+    const struct os_session *s=os_session_admitted();
     if(!s||atomic_load_explicit(&prepared,memory_order_acquire))return 0;
-    if(!m){
+    if(!ss_application.main){
 #ifdef SUNSTONE_SMP_NEWLIB
         void runtime_smp_init(void);runtime_smp_init();
 #endif
@@ -527,27 +572,9 @@ int os_application_prepare(void)
         return 1;
     }
     grant.devices=os_session_devices();
-    /* An application on the A76 cores is placed there or the start is refused: the thermal start, which runs after this
-     * and before the scheduler, checks the boot point for it (os_cpu_boot_point_needed) and refuses the start when the
-     * check fails. It is never placed on core 2. The A55_ANY main task has no fixed core: it takes the affinity of every
-     * application task created without one, and the session grants it no worker cores. */
-    const int any_core=m->cluster==SS_CLUSTER_A55_ANY;
-    grant.main_core=any_core?SS_MAIN_CORE_ANY:m->cluster==SS_CLUSTER_A76?6:2;
-    /* The EL0 ring's producer runs on the NPU interrupt's core, a Cortex-A55 (os_npu_queue_core), and the grant names that core.
-     * An application on the A55 cluster that the declaration puts on the ring is placed there and submits from its main task.
-     * One on the A76 cluster keeps its cores and is refused unless the queue's core is one of its worker cores: it creates its
-     * producer task there, in its init hook (the task takes the application's address space). */
-    grant.npu_core=SS_NPU_CORE_NONE;
-    if(os_npu_queued()){
-        /* The queue's producer runs on the queue's core, which a main task without a fixed core cannot be. */
-        if(any_core)return 0;
-        if(m->cluster!=SS_CLUSTER_A76)grant.main_core=os_npu_queue_core();
-        grant.npu_core=os_npu_queue_core();
-    }
-    if(!os_worker_cores(grant.main_core,m->workers,&grant.worker_cores))return 0;
-    if(grant.npu_core!=SS_NPU_CORE_NONE&&!os_npu_core_granted(grant.main_core,grant.worker_cores,grant.npu_core))return 0;
-    /* The spans: the session's inputs, then its outputs, in run-description order, then the manifest's other regions. The
-     * generated table holds SS_SESSION_FACTS_MAX spans more than the manifest has regions, more than a session page holds. */
+    if(!place())return 0;
+    /* The spans: the session's inputs, then its outputs, in run-description order. The table holds SS_SESSION_FACTS_MAX
+     * spans, more than a session page holds. */
     unsigned inputs=0,outputs=0,spans=0;
     const struct ss_input_fact *in=os_session_inputs(&inputs);const struct ss_output_fact *out=os_session_outputs(&outputs);
     const struct ss_run_fact *run=os_session_run();
@@ -555,13 +582,10 @@ int os_application_prepare(void)
     grant.regions=ss_grant_spans;
     for(unsigned i=0;i<inputs;++i)ss_grant_spans[spans++]=(struct ss_span){(void *)(uintptr_t)in[i].address,in[i].bytes};
     for(unsigned i=0;i<outputs;++i)ss_grant_spans[spans++]=(struct ss_span){(void *)(uintptr_t)out[i].address,out[i].bytes};
-    for(unsigned i=0;i<m->region_count;++i)if(m->regions[i].kind!=SS_REGION_INPUT&&m->regions[i].kind!=SS_REGION_OUTPUT)
-        ss_grant_spans[spans++]=(struct ss_span){(void *)(uintptr_t)m->regions[i].address,m->regions[i].bytes};
     grant.region_count=spans;
     if(grant.devices&SS_DEVICE_AUDIO_I2S)grant.capture_frames=s->audio.capture_samples;
     if(grant.devices&SS_DEVICE_AUDIO_HEADSET){
         if(!os_headset_capture_frames||!os_headset_capture_frames(&grant.capture_frames))return 0;
-        if(grant.capture_frames>m->audio.max_frames)return 0;
     }
     /* Large regions come from the ledger before any task exists; a refusal stops the application. */
     if(!os_large_prepare())return 0;
@@ -572,25 +596,7 @@ int os_application_prepare(void)
         if(board.session.deadline_us<=run->return_reserve_us)return 0;
         grant.finish_by_us=board.session.deadline_us-run->return_reserve_us;
     }
-#ifdef SUNSTONE_A733_OS_GPU
-    if (&ss_gpu_share) {
-        if (!os_gpu_share_admit(&ss_gpu_share,m,&grant,&peer_grant)) return 0;
-        grant.worker_cores&=~(1u<<peer_grant.main_core);
-        peer_task=xTaskCreateStaticAffinitySet(peer_entry,ss_gpu_share.manifest->name,
-            ss_gpu_share.manifest->stack_bytes/sizeof(StackType_t),NULL,ss_gpu_share.manifest->priority,
-            peer_stack,&peer_task_state,(UBaseType_t)1<<peer_grant.main_core);
-        if (!peer_task) return 0;
-    }
-#endif
     atomic_store_explicit(&prepared,1,memory_order_release);
-    main_task=xTaskCreateStaticAffinitySet(main_entry,m->name,m->stack_bytes/sizeof(StackType_t),NULL,m->priority,
-        os_large_main_stack()?(StackType_t *)os_large_main_stack():ss_application.stack,ss_application.task,
-        any_core?(UBaseType_t)A733_SMP_A55_MASK:(UBaseType_t)1<<grant.main_core);
-    if(!main_task)return 0;
-    ss_large_attach(main_task);     /* the main task runs in the application's address space when it has regions */
-#ifdef SUNSTONE_A733_OS_GPU
-    ss_large_attach(peer_task);     /* the GPU peer reaches the owner's GPU memory (ss_gpu_share) */
-#endif
 #ifdef SUNSTONE_SMP_NEWLIB
     void runtime_smp_init(void);runtime_smp_init();
 #endif
@@ -602,24 +608,50 @@ int os_application_prepare(void)
     runtime_init();
 #endif
     if(ss_application.init){
-        /* No task creates anything while the hook runs (the scheduler has not started). The hook creates tasks through the
-         * kit's ss_task_create_static_affinity_set, which names the application's space; a direct FreeRTOS creation there is
+        /* The hook runs before the scheduler starts and before the main task exists: it may place the main task
+         * (ss_main_task), set the supervision window (ss_progress_window) and create tasks through the kit's
+         * ss_task_create_static_affinity_set, which names the application's space; a direct FreeRTOS creation there is
          * refused (include/os_space.h). */
         os_space_app_init_active=1;
         ss_application.init();
         os_space_app_init_active=0;
+        if(hook_refused)return 0;
     }
+#ifdef SUNSTONE_A733_OS_GPU
+    if (&ss_gpu_share) {
+        if (!os_gpu_share_admit(&ss_gpu_share,ss_application.name,placement.priority,&grant,&peer_grant)) return 0;
+        grant.worker_cores&=~(1u<<peer_grant.main_core);
+        peer_task=xTaskCreateStaticAffinitySet(peer_entry,ss_gpu_share.name,
+            ss_gpu_share.stack_bytes/sizeof(StackType_t),NULL,ss_gpu_share.priority,
+            peer_stack,&peer_task_state,(UBaseType_t)1<<peer_grant.main_core);
+        if (!peer_task) return 0;
+    }
+#endif
+    main_task=xTaskCreateStaticAffinitySet(main_entry,ss_application.name,placement.stack_bytes/sizeof(StackType_t),NULL,
+        placement.priority,os_large_main_stack()?(StackType_t *)os_large_main_stack():static_stack,&main_task_state,
+        (UBaseType_t)main_affinity);
+    if(!main_task)return 0;
+    ss_large_attach(main_task);     /* the main task runs in the application's address space */
+#ifdef SUNSTONE_A733_OS_GPU
+    ss_large_attach(peer_task);     /* the GPU peer reaches the owner's GPU memory (ss_gpu_share) */
+#endif
     return 1;
 }
 /* The kit's task creation (include/sunstone_app.h): the new task runs in the application's space, whichever task or hook calls.
- * The space is the tag of the caller when a task calls, and of the main task in the init hook, where nothing runs yet. A caller
- * that carries no tag is not an application's task, and the creation is refused (null). */
+ * The space is the tag of the caller when a task calls, and the application's own in the init hook, where nothing runs yet.
+ * A caller that carries no tag is not an application's task, and the creation is refused (null). A task on a Cortex-A76 core
+ * needs the A76 boot point: the hook's creation asks the thermal start to check it, and a later one is refused unless the
+ * check ran. */
 void *ss_task_create_static_affinity_set(void (*entry)(void *),const char *name,uint32_t stack_words,void *arg,
     unsigned long priority,void *stack,void *tcb,unsigned long affinity)
 {
-    const void *space=(const void *)(xTaskGetSchedulerState()==taskSCHEDULER_NOT_STARTED?
-        xTaskGetApplicationTaskTag(main_task):xTaskGetApplicationTaskTag(NULL));
+    const int hook=xTaskGetSchedulerState()==taskSCHEDULER_NOT_STARTED;
+    const void *space=hook?(os_space_app_init_active?(const void *)os_large_tag():NULL):(const void *)xTaskGetApplicationTaskTag(NULL);
     if(!space)return NULL;
+    if(affinity&SS_CORES_A76){
+        if(hook)a76_placed=1;
+        else if(!os_cpu_boot_point_ok())return NULL;
+    }
     return os_task_create_static_affinity_set(space,entry,name,stack_words,arg,(UBaseType_t)priority,
         (StackType_t *)stack,(StaticTask_t *)tcb,(UBaseType_t)affinity);
 }
@@ -704,7 +736,7 @@ static int host_request_pending(void){return atomic_load_explicit(&mailbox.state
 int os_host_offer(const struct ss_host_request *request)
 {
     /* The application owns every request number below the OS's except the OS reports. */
-    if(!ss_application.manifest||!request||request->op>=SS_HOST_OS_FIRST||
+    if(!ss_application.main||!request||request->op>=SS_HOST_OS_FIRST||
        (request->op>=SS_HOST_OS_REPORT_FIRST&&request->op<=SS_HOST_OS_REPORT_LAST)||
        atomic_load_explicit(&mailbox.state,memory_order_seq_cst))return 0;
     mailbox.request=*request;atomic_store_explicit(&mailbox.state,1,memory_order_seq_cst);

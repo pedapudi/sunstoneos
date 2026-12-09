@@ -6,14 +6,14 @@ after the range. extent() converts a pair to (address, bytes).
 
 docs/designs/application-memory-layout.md describes the layout. This module
 holds the values that the host tools used to repeat in their own constants:
-the manifest tool, the CPU-return host, the board image preparation and the
+the ABI tool (tools/sunstone_abi.py), the CPU-return host, the board image preparation and the
 boot-slot planner import the record from here. The linker scripts, the table
 builders and `apps/os/identity.c` still hold the same numbers as text; the
 check checks/memory-layout.py compares those files with this record, so a
 change in one place without the other fails on the host.
 
 The record reproduces the layout of the images built today. Later steps of the
-design compute it from the linked section sizes and the manifest.
+design compute it from the linked section sizes.
 
     memory_layout.py          print the record as JSON
     memory_layout.py --get K  print the integer record[K], for the build
@@ -37,7 +37,7 @@ def record():
             # linker memory regions CODE and RAM of platform/a733-smp-cached/link.ld
             'code': (0x41000000, 0x41200000),
             'ram': (0x41200000, 0x42000000),
-            # The OS image (apps/os/sealed-link.patch) moves read-only data, the manifest and the sealed session out of CODE
+            # The OS image (apps/os/sealed-link.patch) moves read-only data and the sealed session out of CODE
             # into this block, which EL1 and EL0 map read-only and execute-never, and starts its RAM after it.
             'os_rodata': (0x41200000, 0x41400000),
             # image RAM as the board runner backs it up and the CPU-return host reports it
@@ -56,14 +56,14 @@ def record():
             'bss_first': 0x42005000,
             'tables': 0x421f0000,
         },
-        # Input, work and output regions of a manifest, GPU buffers and the NPU pool.
+        # A run's inputs and outputs, GPU buffers and the NPU pool.
         'window': (0x44000000, 0x47000000),
         # A region that does not fit the window goes in level-1 slot 1 above the EL0 window, in 2 MiB blocks, below
         # the first byte of the A733 profile that the kernel table leaves unmapped; the OS maps it for its
         # application alone (docs/designs/application-memory-layout.md).
         'slot1_area': (0x48000000, 0x79000000),
         # The upper memory above the unmapped hole 0x79000000..0x80000000: level-1 slots 2 to 12, to the end of the installed
-        # memory. A manifest region may lie here too, in 2 MiB blocks (docs/designs/application-memory-layout.md, step 6b).
+        # memory. A run's input or output may lie here too, in 2 MiB blocks (docs/designs/application-memory-layout.md, step 6b).
         'upper_area': (0x80000000, 0x340000000),
         # The part of DRAM that the board runner backs up, restores and uploads into: all that FEL addresses, since its
         # read and write commands carry 32-bit addresses (docs/designs/application-memory-layout.md).

@@ -18,10 +18,13 @@
  * queue has cleaned and invalidated its input buffer: the destination moves by 67232 bytes a pass through 3 MiB. They run
  * the strict routines, ss_memcpy_unaligned and ss_memset_unaligned, and the first unaligned routines (kept here for the
  * comparison), which stored the head and the tail of a copy again out of order. */
-#include "memcpy_bench-app.h"
+#include "sunstone_app.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+
+void memcpy_bench_main(const struct ss_grant *grant);
+void memcpy_bench_init(void);
 #undef memcpy
 #undef memset
 void *memcpy(void *restrict dest, const void *restrict src, size_t count);
@@ -33,7 +36,7 @@ void *ss_memmove_unaligned(void *dest, const void *src, size_t count);
 struct bench_case { uint32_t routine, size, src_offset, dst_offset; uint64_t iterations, ticks; };
 _Static_assert(sizeof(struct bench_case) == 32, "record layout");
 struct bench_result { uint32_t cases, cluster_mhz_hint; uint64_t counter_hz; struct bench_case record[96]; };
-_Static_assert(sizeof(struct bench_result) <= 4096, "output_limit");
+_Static_assert(sizeof(struct bench_result) <= 4096, "the result fits the --result-bytes of its session");
 
 enum { STRICT_COPY, UNALIGNED_COPY, STRICT_SET, UNALIGNED_SET, ROWS_STRICT, ROWS_COPY, ROWS_MOVE, COLD_STRICT, COLD_COPY, COLD_OVERLAP };
 #define TARGET_BYTES (32u << 20)
@@ -141,6 +144,10 @@ static void measure_rows(unsigned routine, uint8_t *work, uint32_t stride, uint3
     *c = (struct bench_case){routine, ROW_COUNT * ROW_BYTES, stride, 0, passes, end - begin};
 }
 
+void memcpy_bench_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
+}
 void memcpy_bench_main(const struct ss_grant *grant)
 {
     (void)grant;

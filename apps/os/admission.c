@@ -24,7 +24,7 @@
 #define OS_RETURNS 1
 #endif
 /* The OS contract magics this image admits, by lifetime (supervised, resident, returning; 0 for a lifetime it does not
- * admit). Offline card preparation and the runner's launcher read these compiled constants, so a manifest cannot
+ * admit). Offline card preparation and the runner's launcher read these compiled constants, so a session cannot
  * relabel an image's lifetime. */
 __attribute__((used,retain)) const uint64_t os_contract_profile[3]={OS_RETURN_ONLY?0:A733_OS_CONTRACT_MAGIC,
     OS_RETURN_ONLY?0:A733_OS_RESIDENT_CONTRACT_MAGIC,OS_RETURNS?A733_OS_RETURN_CONTRACT_MAGIC:0};
@@ -112,7 +112,7 @@ int os_session_valid(const struct os_session *s)
         const struct os_npu_session *n=&s->npu;
         if(n->magic!=OS_NPU_SESSION_MAGIC||n->version!=OS_NPU_SESSION_VERSION||n->bytes!=sizeof(*n)||!n->owner||
            !n->command_admission||!n->supervisor||n->pck_client>=16||n->pck_client==s->board.pck_client||
-           /* A region number is 1-based into the manifest table, whose count is one byte; npu.c checks it against the manifest. */
+           /* A graph input number is 1-based into the session's inputs, whose count is one byte; npu.c checks it against them. */
            !os_npu_session_flags_admitted(n,returning)||n->graph_region>UINT8_MAX||os_npu_declaration_admitted(n)!=NPU_DECLARATION_OK||
            !present(n->admission,32)||
            !present(n->clock,32)||!present(n->power,32)||!present(n->supervision,32)||!present(n->ddr,32)||
@@ -144,7 +144,7 @@ int os_session_valid(const struct os_session *s)
 }
 /* Zero when the contract and the session at A733_BOARD_SESSION_ADDRESS are admitted; otherwise the named refusal of
  * include/a733_admission_refusal.h. The terms are checked in the order the stop detail lists them: contract
- * identity, the session decode (which includes the manifest's fit in the lifetime), the session digest, then the
+ * identity, the session decode (which includes the run deadline's fit in the lifetime), the session digest, then the
  * board prefix against the contract (build ID, timing, fields). */
 unsigned a733_smp_contract_refusal(const struct a733_smp_contract *c,uint64_t now)
 {
@@ -154,7 +154,7 @@ unsigned a733_smp_contract_refusal(const struct a733_smp_contract *c,uint64_t no
     const unsigned lifetime=os_contract_lifetime(c->magic);
     if(!lifetime)return A733_REFUSAL(A733_REFUSAL_MAGIC_VERSION,A733_MAGIC_MAGIC);
     if(c->reserved[0]!=A733_BOARD_SESSION_ADDRESS)return A733_REFUSAL(A733_REFUSAL_SESSION_BIND,A733_BIND_CONTRACT);
-    /* The decode applies the terms of the lifetime the contract names (the manifest's fit, the DMA handoff, the
+    /* The decode applies the terms of the lifetime the contract names (the run deadline's fit, the DMA handoff, the
      * refused compositions). */
     unsigned why=0;
     *(volatile unsigned *)&os_admitting_lifetime=lifetime;

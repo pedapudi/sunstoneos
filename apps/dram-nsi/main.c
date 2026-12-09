@@ -6,13 +6,16 @@
  * boot0's order and reads them back. Each core reads its Arm performance counters around every read
  * window (the result keeps the last timed window). A phase runs the variants of result.h once with the words as found and, with DN_WRITE, once
  * after the write. */
-#include "dram_nsi-app.h"
+#include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdatomic.h>
 #include <string.h>
 #include "result.h"
 #include "portable.h"
+
+void dram_nsi_main(const struct ss_grant *grant);
+void dram_nsi_init(void);
 _Static_assert(configNUMBER_OF_CORES == DN_CORES, "eight physical cores required");
 _Static_assert(sizeof(struct dn_result) <= 16384, "output grant");
 _Static_assert(DN_REGION_BYTES + DN_STAGGER_WRAP <= DN_SLOT_BYTES, "a region fits its slot");
@@ -198,6 +201,7 @@ void dram_nsi_worker(void *arg)
 }
 void dram_nsi_init(void)
 {
+    ss_main_task(2, 8192, SS_CORE(6));
     const struct ss_grant *g = ss_grant();
     if (!g || g->main_core != 6 || g->worker_cores != 0xbf) ss_fail(0xc701);
     for (unsigned core = 0; core < DN_CORES; ++core) {

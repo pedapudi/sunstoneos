@@ -30,10 +30,10 @@ enum ss_npu_tensor_kind { SS_NPU_INPUT, SS_NPU_OUTPUT };
  * and sequences), for which admission reserved the NPU's memory before the
  * NPU's page tables were fixed. The session states them because the NPU's
  * memory cannot yet be mapped while it runs; once it can, the open alone will
- * size them (docs/designs/application-manifest-removal.md, stage 6). */
+ * size them. */
 int ss_npu_queue_open(unsigned depth, unsigned sequences, struct ss_npu_queue **);
 /* The same open, with tensor links chosen at run time instead of the image's constant table: after the scheduler has
- * started, the application passes up to its declared npu.links edges (manifest, docs/designs/npu-resources.md). The OS
+ * started, the application passes up to the npu.links edges its session grants (docs/designs/npu-resources.md). The OS
  * copies the table once, checks every edge against the loaded graphs (same representation and size, one producer for each
  * consumer input) and links them before the ring becomes ready. A refused table refuses the open (-1). The table is read
  * only on the first call; later calls poll. */

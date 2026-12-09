@@ -14,7 +14,13 @@
  *   mode 2: write the byte after the 2 MiB block: it must fault.
  *   mode 3: a worker task of the application writes the heap that the main task reads; no call attaches it. The
  *           main task waits on a flag the worker sets. */
-#include "heap_test-app.h"
+#include "sunstone_app.h"
+
+void heap_test_main(const struct ss_grant *grant);
+void heap_test_init(void);
+/* The session's only input (checks/qemu-os-boot.py) is the first of the grant's regions. */
+#define HEAP_TEST_REGION_INPUT 0u
+
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stddef.h>
@@ -86,6 +92,11 @@ static void finish(uint64_t tag, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
 {
     const uint64_t result[5] = {tag, a, b, c, d};
     ss_finish(result, sizeof(result));
+}
+
+void heap_test_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
 }
 
 void heap_test_main(const struct ss_grant *grant)

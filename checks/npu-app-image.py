@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
-"""tools/npu-app-image.py packs graphs and writes the manifest and NPU bounds of an NPU application: the index page, the digests, the bounds.
+"""tools/npu-app-image.py packs graphs and writes the data and NPU bounds of an NPU application: the index page, the bounds.
 
 The tool is run with --no-build on a synthetic application with compiled graphs: graph-add and graph-relu of the test graphs
 and shufflenet-v2-published, the graph the CPU/NPU diagnostic registers. The check reads the models region back through its
-index, compares every graph with its source, and requires the manifest to carry the regions' own digests and the NPU bounds
+index, compares every graph with its source, and requires the data to be copied whole and the NPU bounds
 (npu.json) to be those the graphs imply: the count, the largest graph in whole pages, and tensor_bytes the largest read or write region of the OS
 layout. For shufflenet that is its write region, the 1,093,632-byte memory pool and the 4,096-byte output (1,097,728 bytes),
 which is also what apps/cpu-npu-concurrency/npu.json states; graph-add and graph-relu alone give 16,384 (graph-add's
-two inputs). A changed graph or data file must change its region's digest.
+two inputs). A changed graph or data file must change its packed file.
 """
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import struct
@@ -42,10 +41,6 @@ app, graphs = a.output / 'app', a.output / 'graphs'
 app.mkdir()
 graphs.mkdir()
 (app / 'host.py').write_text('# decoder\n')
-(app / 'manifest.json').write_text(json.dumps({
-    'name': 'synthetic', 'regions': [
-        {'name': 'models', 'kind': 'input', 'access': ['read'], 'bytes': 0, 'address': '0x0', 'sha256': '0' * 64},
-        {'name': 'vectors', 'kind': 'input', 'access': ['read'], 'bytes': 0, 'address': '0x0', 'sha256': '0' * 64}]}))
 (app / 'npu.json').write_text(json.dumps({'slots': 1, 'in_flight': 8, 'graphs': 1, 'links': 0}))
 tests = json.loads((a.graphs / 'artifacts.json').read_text())
 sources = [tests['graph-add'], tests['graph-relu'], json.loads(a.catalogue.read_text())['shufflenet-v2-published']]
@@ -70,11 +65,7 @@ assert (magic, version, count) == (b'NMDL', 1, 3), (magic, version, count)
 for i, graph in enumerate(sizes):
     offset, length = struct.unpack_from('<QQ', models, 16 + 16 * i)
     assert offset % PAGE == 0 and length == graph and models[offset:offset + length] == Path(artifacts[names[i]]['model']).read_bytes(), i
-manifest = json.loads((out / 'manifest.json').read_text())
-regions = {r['name']: r for r in manifest['regions']}
-assert regions['models']['sha256'] == hashlib.sha256(models).hexdigest() and regions['models']['bytes'] == len(models)
-assert regions['vectors']['sha256'] == hashlib.sha256(data.read_bytes()).hexdigest()
-assert regions['models']['address'] == '0x44000000' and regions['vectors']['address'] == '0x45200000'
+assert (out / 'pack/vectors.region').read_bytes() == data.read_bytes() and not (out / 'manifest.json').exists()
 npu = json.loads((out / 'npu.json').read_text())
 assert (npu['slots'], npu['graphs'], npu['in_flight'], npu['links']) == (3, 3, 8, 0), npu
 assert sizes[2] == 964224 and npu['graph_bytes'] == 966656 and npu['tensor_bytes'] == 1097728, npu
@@ -88,16 +79,16 @@ assert (small['graphs'], small['tensor_bytes']) == (2, 16384), small
 (graphs / 'list.json').write_text(json.dumps({'npu_models': names}))
 assert (out / 'recipe.txt').read_text().count('\n') == 4
 
-# a changed graph or data file changes the digest of its region
+# a changed graph or data file changes its packed file
 relu = (graphs / 'g1.nb').read_bytes()
 (graphs / 'g1.nb').write_bytes(Path(tests['graph-sub']['model']).read_bytes())
 tool(app, graphs, data, a.output / 'out2')
-assert json.loads((a.output / 'out2/manifest.json').read_text())['regions'][0]['sha256'] != regions['models']['sha256']
+assert (a.output / 'out2/pack/models.region').read_bytes() != models
 (graphs / 'g1.nb').write_bytes(relu)
 data.write_bytes(bytes(reversed(data.read_bytes())))
 tool(app, graphs, data, a.output / 'out3')
-changed = {r['name']: r for r in json.loads((a.output / 'out3/manifest.json').read_text())['regions']}
-assert changed['vectors']['sha256'] != regions['vectors']['sha256'] and changed['models']['sha256'] == regions['models']['sha256']
+assert (a.output / 'out3/pack/vectors.region').read_bytes() == data.read_bytes() != (out / 'pack/vectors.region').read_bytes()
+assert (a.output / 'out3/pack/models.region').read_bytes() == models
 
 # an application whose decoder binds to the image: the recipe freezes it and submits the frozen decoder; the unfrozen form is refused
 (app / 'host.py').write_text('# decoder\n# host.py --freeze-image ELF --decoder-output FILE --mode N\n')
@@ -111,4 +102,4 @@ assert '--freeze-image' in lines[2] and '--mode 1' in lines[2] and '--decoder-ou
 assert '--decoder ' + frozen in lines[3] and '--decoder ' + frozen in lines[4], lines[3:]
 assert 'session/decoder.py' not in lines[4], lines[4]
 (app / 'host.py').write_text('# decoder\n')
-print('PASS NPU application image tool: index, digests, declaration and sensitivity to the graphs and the data')
+print('PASS NPU application image tool: index, data, declaration and sensitivity to the graphs and the data')

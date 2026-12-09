@@ -1,7 +1,6 @@
 #ifndef SUNSTONE_VIDEO_DECODE_H
 #define SUNSTONE_VIDEO_DECODE_H
-/* Video decoder class (the VE decoder: JPEG, H.264 and HEVC). An application declares the video-decode device in its
- * manifest.json ("devices": {"required": ["video-decode"]}); the session grants it with SS_DEVICE_VIDEO_DECODE. One OS
+/* Video decoder class (the VE decoder: JPEG, H.264 and HEVC). The session grants the video-decode device with SS_DEVICE_VIDEO_DECODE (--device). One OS
  * owner task does every register access (apps/os/video_decode.c, docs/video-decode-os.md). Every call returns at once:
  * 1 done, 0 not yet (repeat the identical call after ss_video_decode_wait), -1 refused or failed. One request is in
  * flight.

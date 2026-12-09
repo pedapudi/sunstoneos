@@ -37,7 +37,7 @@ struct espflash_port {
 };
 
 void espflash_port_init(struct espflash_port *port);
-/* Longest single sleep, after which the port calls ss_progress(): half the manifest's progress window. 0: no limit. */
+/* Longest single sleep, after which the port calls ss_progress(): half the application's progress window (ss_progress_window). 0: no limit. */
 void espflash_port_progress(uint64_t window_us);
 uint64_t espflash_now_us(void);
 /* Wait until a device is attached and return its identity; 0 when none arrives within wait_ms. */

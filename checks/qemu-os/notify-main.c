@@ -10,7 +10,13 @@
  *           expire, and the give must still be there afterwards: {tag, status, elapsed us, take}.
  *   mode 3: a device hint ends the deadline wait early. The next wait of the application on index 0 must then time
  *           out: {tag, status, elapsed us, take, elapsed us of the take}. */
-#include "notify_test-app.h"
+#include "sunstone_app.h"
+
+void notify_test_main(const struct ss_grant *grant);
+void notify_test_init(void);
+/* The session's only input (checks/qemu-os-boot.py) is the first of the grant's regions. */
+#define NOTIFY_TEST_REGION_INPUT 0u
+
 #include "FreeRTOS.h"
 #include "task.h"
 #include "application.h"
@@ -43,6 +49,11 @@ static void giver(void *unused)
 }
 
 static uint64_t now_us(void) { return sunstone_deadline_now_us(); }
+
+void notify_test_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
+}
 
 void notify_test_main(const struct ss_grant *grant)
 {

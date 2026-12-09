@@ -113,15 +113,13 @@ def main():
     host = load('esp_flash_host', 'apps/esp-flash/host.py')
     package = load('esp_flash_package', 'apps/esp-flash/package.py')
     upstream = upstream_dir()
-    run([sys.executable, 'tools/sunstone-manifest.py', 'emit', '--manifest', 'apps/esp-flash/manifest.json',
-         '--output', str(a.output / 'manifest')])
     compiler = shutil.which('clang-21') or shutil.which('clang')
     exe = a.output / 'esp-flash-model'
     # esp_loader.c spi_flash_command shifts 1 into the sign bit of an int (1 << 31), which C leaves undefined and every
     # target compiler evaluates as intended; that one check is off so the sanitizers judge the rest.
     run([compiler, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-sanitize=shift-base',
          '-g', '-DSERIAL_FLASHER_LOG_LEVEL=0', '-DMD5Init=espflash_MD5Init', '-DMD5Update=espflash_MD5Update',
-         '-DMD5Final=espflash_MD5Final', '-Iinclude', '-I' + str(a.output / 'manifest'), '-Iapps/esp-flash',
+         '-DMD5Final=espflash_MD5Final', '-Iinclude', '-Iapps/esp-flash',
          '-I' + str(upstream / 'include'), '-I' + str(upstream / 'private_include'), *APP, 'checks/esp-flash-model.c',
          *[str(upstream / f) for f in UPSTREAM], '-lz', '-o', str(exe)])
 

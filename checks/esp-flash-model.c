@@ -29,8 +29,9 @@
  *     reads with is not modelled; only that the flash must be reset before the firmware runs.
  *   - Duplicate data packets: the stub applies a data packet only when its sequence number is the next one and
  *     answers an error otherwise. The real stub's handling of a repeated sequence number is not modelled. */
-#include "esp_flash-app.h"
+#include "sunstone_app.h"
 #include "usb_serial_lines.h"
+void esp_flash_main(const struct ss_grant *grant);    /* apps/esp-flash/main.c */
 #include "md5_hash.h"
 #include <setjmp.h>
 #include <stdio.h>
@@ -428,6 +429,8 @@ void ss_usb_wait(uint32_t wait_us) { advance(m.now + wait_us); }
 void ss_progress(void) {}
 const struct ss_grant *ss_grant(void) { return &grant; }
 int ss_live(void) { return 1; }
+int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
+int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 
 int ss_usb_serial_identity(struct ss_usb_serial_identity *id)
 {

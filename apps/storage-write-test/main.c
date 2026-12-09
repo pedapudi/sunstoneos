@@ -37,9 +37,14 @@
  *      the candidate's SHA-256, both computed on the board.
  * The result (512 bytes) carries the write rate, the flush latency percentiles, the wear counters, the owner task's busy
  * time, and the measured CPU clock. Rates are figures only for an image at the approved top operating points. */
-#include "storage_write-app.h"
+#include "sunstone_app.h"
 #include "fat32_rw.h"
 #include <string.h>
+
+void storage_write_main(const struct ss_grant *grant);
+void storage_write_init(void);
+#define STORAGE_WRITE_REGION_BOUNDS 0u
+#define STORAGE_WRITE_REGION_MODE 1u
 
 #define MIB (UINT64_C(1) << 20)
 #ifndef FILE_BYTES                                /* the host guard check shrinks the file and the guard */
@@ -61,7 +66,7 @@
 #define TAG UINT64_C(0x5357544553544f4b)          /* "SWTESTOK" */
 #define COUNTER_HZ UINT64_C(24000000)
 /* The long modes stop with time left to sync, close, unmount and report: CLOSE_RESERVE_US before the session's own deadline
- * (grant->finish_by_us, which the OS derives from the manifest's run deadline and the session lifetime). The guard is therefore a
+ * (grant->finish_by_us, which the OS derives from the session's run deadline and the session lifetime). The guard is therefore a
  * function of the declared lifetime; no figure here is fitted to it. A build may set GUARD_US to stop that long after the phase began
  * instead (the host guard checks, which scale the file and the guard down). */
 #ifndef CLOSE_RESERVE_US
@@ -208,7 +213,7 @@ struct result {
     uint32_t irq_entries[8];                         /* handler entries of INTID 193 per core */
     uint64_t sdmode[5];                              /* the bus speed mode and its steps (ss_storage_mode; apps/os/large_sd.c, os_sd_mode) */
 };
-_Static_assert(sizeof(struct result) == 512, "result is the manifest's output_limit");
+_Static_assert(sizeof(struct result) == 512, "result size is the --result-bytes of its session");
 static struct result r;
 
 static int card_open, activity;
@@ -492,6 +497,11 @@ static int write_extent(const uint8_t *candidate, uint64_t first, uint64_t count
     return r.volume_size ? OK : E_SECTOR0;
 }
 
+void storage_write_init(void)
+{
+    ss_main_task(2, 65536, SS_CORE(6));
+    ss_progress_window(2000000);
+}
 void storage_write_main(const struct ss_grant *grant)
 {
     const struct ss_span *bounds = &grant->regions[STORAGE_WRITE_REGION_BOUNDS], *mode = &grant->regions[STORAGE_WRITE_REGION_MODE];

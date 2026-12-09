@@ -254,7 +254,7 @@ static void monitor(void *unused)
         const uint64_t t = now_us();
         const uint64_t failure = atomic_load(&failed_at);
         if (failure && t >= failure + FAILURE_GRACE_US) {
-            put(&l, "APP-TASK-STATE state="); put_dec(&l, (uint64_t)eTaskGetState((TaskHandle_t)ss_application.task));
+            put(&l, "APP-TASK-STATE state="); put_dec(&l, (uint64_t)eTaskGetState(os_application_main_task()));
             flush(&l);
             board_exit(3);
         }

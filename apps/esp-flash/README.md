@@ -86,13 +86,12 @@ Include `component.cmake`, then add its sources, include directories and definit
 include("${SUNSTONE_SOURCE_ROOT}/apps/esp-flash/component.cmake")
 add_sunstone_application(my-robot
   SOURCES main.c ${ESPFLASH_SOURCES}
-  MANIFEST manifest.json
   INCLUDE_DIRECTORIES ${ESPFLASH_INCLUDE_DIRECTORIES})
 target_compile_definitions(my-robot PRIVATE ${ESPFLASH_DEFINITIONS})
 ```
 
-The application's manifest must require the `usb-serial` device, and the image must be built with
-`SUNSTONE_A733_OS_USB_CLASSES=ON`. The definitions compile out the library's logging and rename its MD5 functions, which
+The application's session must grant the `usb-serial` device (`tools/session.py build --device usb-serial`), and the
+image must be built with `SUNSTONE_A733_OS_USB_CLASSES=ON`. The definitions compile out the library's logging and rename its MD5 functions, which
 would otherwise collide with the MD5 that the OS core links for Wi-Fi.
 
 A minimal use:

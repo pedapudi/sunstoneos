@@ -23,8 +23,8 @@ int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
 }
 int os_memory_held_release(void *base){check(base==capture_storage&&held_acquires,234);--held_acquires;++held_releases;return SS_MEMORY_OK;}
 static const struct ss_audio_format capture_format={16000,1,16,16000,CAPTURE_MAX_FRAMES};
-static const struct ss_manifest manifest;
-const struct ss_application ss_application={.manifest=&manifest};
+static void model_main(const struct ss_grant *grant){(void)grant;}
+const struct ss_application ss_application={.name="model",.main=model_main};
 static struct os_session session;
 static const struct ss_grant grant={.devices=SS_DEVICE_AUDIO_I2S};
 const struct ss_grant *ss_grant(void){return &grant;}

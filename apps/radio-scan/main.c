@@ -2,13 +2,20 @@
  * or failed, and finishes with a short summary. The OS then shuts the module down with a readback at each
  * step, publishes the full scan result (apps/os/radio_scan.c) and returns to the host.
  * It requires the radio device, which grants it the OS radio station. */
-#include "radio_scan-app.h"
+#include "sunstone_app.h"
+
+void radio_scan_main(const struct ss_grant *grant);
+void radio_scan_init(void);
 
 struct radio_scan_result {
     uint32_t stage, failed, done, reserved;
 };
-_Static_assert(sizeof(struct radio_scan_result) == 16, "radio-scan result is the manifest's output_limit");
+_Static_assert(sizeof(struct radio_scan_result) == 16, "radio-scan result size is the --result-bytes of its session");
 
+void radio_scan_init(void)
+{
+    ss_main_task(2, 4096, SS_CORE(2));
+}
 void radio_scan_main(const struct ss_grant *grant)
 {
     if(!grant||!grant->finish_by_us)ss_fail(2);

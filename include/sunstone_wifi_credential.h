@@ -7,7 +7,7 @@
  * has the runner upload one 256-byte record as its own input, at SS_WIFI_CREDENTIAL_ADDRESS, from memory and never
  * from a file (docs/wifi-credentials.md). The address lies in the radio profile span 0x43000000..0x43100000, whose
  * blocks are EL1 read-write with no EL0 access (platform/a733-smp-cached/memory.c), so no application can read it.
- * The record is not part of the sealed session, the manifest inputs or any result word.
+ * The record is not part of the sealed session, the session inputs or any result word.
  *
  * Record layout (little-endian), shared with tools/wifi-credential.py (RECORD_*):
  *   0   magic "SSWIFIC1"   8  version (1)   12  reserved (0)

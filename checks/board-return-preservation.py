@@ -246,13 +246,13 @@ def main():
         info={'entry_guard':True,'descriptor':{},'generic':True}
         real_load=images.load
         def selected_load(name,path):
-            if name=='runner_application_manifest':
-                return types.SimpleNamespace(image_manifest=lambda image: {'manifest':{'name':'model','output_limit':48 if variant in FAILURES else 8}})
+            # The model image is no ELF: the application's name and the run description come from a stand-in.
+            if name=='runner_application_records':
+                return types.SimpleNamespace(image_info=lambda image: {'application':'model'},run_description=lambda values: None)
             return real_load(name,path)
         with patch.object(images,'inspect',return_value=info),patch.object(images,'policy'),\
              (contextlib.nullcontext() if variant=='decoder-bound' else patch.object(board,'application_inputs')),\
              patch.object(images,'load',side_effect=selected_load),patch.object(records,'thermal_capture',thermal),\
-             patch.object(records.host,'image_manifest',return_value={'manifest':{'output_limit':48 if variant in FAILURES else 8}}),\
              contextlib.redirect_stdout(io.StringIO()):
             result=board.run_image(options,backend)
         good=variant in ('normal','output-malformed','thermal-malformed','npu-mismatch','npu-refused','npu-telemetry-malformed','npu-sdk','decoder-bound',

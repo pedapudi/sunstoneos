@@ -507,6 +507,25 @@ enum a733_pins_result a733_pins_write_outputs(struct a733_pins *m,
     for (unsigned p=0;p<32;++p) if (mask&(1u<<p)) m->pins[b][p].current_output=(levels>>p)&1;
     return leave(m,A733_PINS_OK);
 }
+/* Change the pull of one leased input or interrupt pin, keeping the manager's record of the pin in step: a pull written behind the
+ * manager's back fails the verification of the pin at release, which faults the manager. */
+enum a733_pins_result a733_pins_set_pull_banked(struct a733_pins *m,const struct a733_pin_lease_banked *h,
+    unsigned b,unsigned p,unsigned pull,uint64_t deadline)
+{
+    if (!m || !h || p>=32 || pull>2) return A733_PINS_INVALID;
+    enum a733_pins_result r=enter(m,deadline);
+    if (r!=A733_PINS_OK) return r;
+    r=subset_kind(m,h,b,UINT32_C(1)<<p,READABLE,deadline,1);
+    if (r!=A733_PINS_OK) return leave(m,r);
+    struct a733_pin_fields f;
+    if (!a733_pin_fields_banked(b,p,&f)) return leave(m,A733_PINS_INVALID);
+    struct a733_pin_state *s=&m->pins[b][p];
+    unsigned attempted=0;
+    r=rmw(m,f.pull_address,3u<<f.pull_shift,(uint32_t)s->current.pull<<f.pull_shift,(uint32_t)pull<<f.pull_shift,deadline,&attempted);
+    if (r!=A733_PINS_OK) return leave(m,r==A733_PINS_BUSY ? r : fault(m));
+    s->current.pull=(uint8_t)pull;
+    return leave(m,A733_PINS_OK);
+}
 enum a733_pins_result a733_pins_irq_enable(struct a733_pins *m,
     const struct a733_pin_lease_banked *h,unsigned b,uint32_t mask,unsigned enable,uint64_t deadline)
 {

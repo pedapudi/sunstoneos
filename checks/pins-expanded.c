@@ -228,10 +228,38 @@ static void pm_startup(void)
     assert(a733_pins_acquire_banked(&m,1,&out,1,&a,100)==A733_PINS_INVALID && !a.id && writes==before);
     puts("PM startup: live-output preservation, inactive-latch initialization, future priming, inherited-output restore, retained first-write failure and strict/malformed handoffs passed");
 }
+/* The pull of a leased input and of a leased interrupt pin changes through the manager, which keeps its record in step: the release
+ * after the change restores the inherited pull and succeeds. An output pin and a pin the lease does not hold refuse. */
+static void pull_change(void)
+{
+    struct a733_pin_lease_banked a={0};
+    setup(0);
+    struct a733_pin_request_banked in=req(A733_PIN_D,1,0);
+    in.desired.pull=1;
+    assert(a733_pins_acquire_banked(&m,1,&in,1,&a,100)==A733_PINS_OK);
+    struct a733_pin_fields f; assert(a733_pin_fields_banked(A733_PIN_D,1,&f));
+    assert(((*word(f.pull_address)>>f.pull_shift)&3)==1);
+    assert(a733_pins_set_pull_banked(&m,&a,A733_PIN_D,1,2,100)==A733_PINS_OK);
+    assert(((*word(f.pull_address)>>f.pull_shift)&3)==2 && m.pins[A733_PIN_D][1].current.pull==2);
+    assert(a733_pins_set_pull_banked(&m,&a,A733_PIN_D,2,1,100)==A733_PINS_INVALID);   /* not leased */
+    assert(a733_pins_set_pull_banked(&m,&a,A733_PIN_D,1,3,100)==A733_PINS_INVALID);
+    assert(a733_pins_release_banked(&m,&a,1,100)==A733_PINS_OK && !m.failed);
+    assert(((*word(f.pull_address)>>f.pull_shift)&3)==1);   /* the inherited pull of the setup: up */
+    struct a733_pin_request_banked out=req(A733_PIN_D,1,1);
+    out.output_value=1;
+    assert(a733_pins_acquire_banked(&m,1,&out,1,&a,100)==A733_PINS_OK);
+    assert(a733_pins_set_pull_banked(&m,&a,A733_PIN_D,1,1,100)==A733_PINS_INVALID);   /* an output pin */
+    assert(a733_pins_release_banked(&m,&a,1,100)==A733_PINS_OK);
+    struct a733_pin_request_banked edge=req(A733_PIN_D,1,14);
+    assert(a733_pins_acquire_banked(&m,1,&edge,1,&a,100)==A733_PINS_OK);
+    assert(a733_pins_set_pull_banked(&m,&a,A733_PIN_D,1,1,100)==A733_PINS_OK);
+    assert(a733_pins_release_banked(&m,&a,1,100)==A733_PINS_OK && !m.failed);
+}
 int main(int argc,char **argv)
 {
     if (argc==2 && !strcmp(argv[1],"--pm-startup")) { pm_startup(); return 0; }
     assert(argc==1);
+    pull_change();
     setup(0);
     struct a733_pin_request_banked bt[4];
     for (unsigned i=0;i<4;++i) bt[i]=req(A733_PIN_G,6+i,2);

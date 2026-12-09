@@ -4,7 +4,7 @@ IMAGES are CMake recipes built once per tree state, with one target or a list of
 'project' configures that directory of the checkout on its own: tools/build_graph.configure_command); the gate's
 OS variants (VARIANTS) are named directly and need no recipe.
 {elf:X} and {build:X} are an image's ELF and build directory, {session:X} the session bytes tools/gate_session.py builds for
-image X (with the NPU bounds the recipe's 'npu' names, for an image that uses the NPU), {bundle:X} the probe ELF that apps/board-bundles-power/build-opp.py builds for bundle X (BUNDLES lists its arguments),
+image X (with the NPU bounds the recipe's 'npu' names, for an image that uses the NPU, and one placeholder input for each of the recipe's 'inputs', the inputs its application reads), {bundle:X} the probe ELF that apps/board-bundles-power/build-opp.py builds for bundle X (BUNDLES lists its arguments),
 {fixture:X} the directory of fixture X (FIXTURES). A fixture is host data that checks read and that a cleanup of the cache may delete,
 so the gate runs its idempotent build command before the checks that name it and a build that is current does nothing.
 """
@@ -57,7 +57,8 @@ IMAGES = {
         '-DSUNSTONE_APPLICATION=cpu-npu-load',
         '-DSUNSTONE_APPLICATION_cpu-npu-load_ROOT={source}/apps/cpu-npu-concurrency',
         '-DSUNSTONE_CPU_NPU_ARTIFACTS={cache}/build/npu-board/session-artifacts.json',
-    ], 'target': 'sunstone-a733-os', 'elf': 'sunstone-a733-os.elf', 'npu': 'apps/cpu-npu-concurrency/npu.json'},
+    ], 'target': 'sunstone-a733-os', 'elf': 'sunstone-a733-os.elf', 'npu': 'apps/cpu-npu-concurrency/npu.json',
+        'inputs': 2},   # the model list and the input tensor: grant->regions[0] and [1] of apps/cpu-npu-concurrency/main.c
     # the returning GPU image of apps/gpu-lifecycle (apps/gpu-lifecycle/README.md)
     'ret-gpu': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
@@ -123,8 +124,8 @@ IMAGES = {
         '-DSUNSTONE_LATENCY_PRECISE=ON',
     ], 'target': 'sunstone-a733-os-latency', 'elf': 'sunstone-a733-os-latency.elf'},
     # the bar image with the stage 3b NPU load (apps/latency/npu.h): stage 1b's relu at eight jobs in flight, alone before the
-    # streams and in the middle two of four busy sub-phases, with the NPU's owner, interrupt and producer on CPU0; the manifest
-    # is apps/latency/manifest-npu.json, whose input regions checks/latency-npu.py rebuilds from the npu-graphs fixture
+    # streams and in the middle two of four busy sub-phases, with the NPU's owner, interrupt and producer on CPU0; the session's
+    # inputs are the ones checks/latency-npu.py rebuilds from the npu-graphs fixture
     'ret-latency-npu': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_LATENCY=ON',

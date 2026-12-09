@@ -506,7 +506,7 @@ Nonsecure EL1 is stored as 0xd8.
 
 | Item | Where | Sequence | Match |
 | --- | --- | --- | --- |
-| INTID 97, OS and board images | `platform/a733-smp-cached/irq_table.c:53-91`; `tools/sunstone-manifest.py:346` | At EL3 with the groups off: IGROUPR bit set, IGRPMODR bit clear, ICFGR level, IPRIORITYR 0xd8 (Secure view), IROUTER core 1; one barrier; read back all; refuse when the source is enabled, pending or active; enable stays with the service | Same set of fields as Linux. The order differs: priority is written (Linux relies on its default) and the group is written (Linux writes it in bulk) |
+| INTID 97, OS and board images | `platform/a733-smp-cached/irq_table.c:53-91`; `apps/os/image-tables.c` (the route table) | At EL3 with the groups off: IGROUPR bit set, IGRPMODR bit clear, ICFGR level, IPRIORITYR 0xd8 (Secure view), IROUTER core 1; one barrier; read back all; refuse when the source is enabled, pending or active; enable stays with the service | Same set of fields as Linux. The order differs: priority is written (Linux relies on its default) and the group is written (Linux writes it in bulk) |
 | INTID 97, finite image | `apps/npu-interrupt/irq-route.c:60-73` | Same order at EL3, route 0, priority 0xd8 | As above |
 | INTID 97 bind | `platform/a733/npu_irq.c` `bind_refusal` | At Nonsecure EL1, before the scheduler: checks listed below | Linux has no analogue |
 | INTID 97 enable | `npu_irq.c` `rearm` through `gicv3_spi_rearm` | ISENABLER after the device mask is armed | Same last step as Linux |
@@ -539,8 +539,8 @@ requires `priority >= A733_IRQ_TABLE_MIN_PRIORITY = 0xb0`
 (`platform/a733-smp-cached/irq_table.h:25`), which compares a Secure-view value
 with the Nonsecure-view mask. A route priority between 0xb0 and 0xd7 passes the
 check but is stored above the stored PMR 0xd8, so its handler preempts API
-critical sections. The generated table holds the USB host route at 0xb0
-(`tools/sunstone-manifest.py:345`) under `SUNSTONE_BOARD_USB2_IRQ`. Whether that
+critical sections. The route table holds the USB host route at 0xb0
+(`apps/os/image-tables.c`) under `SUNSTONE_BOARD_USB2_IRQ`. Whether that
 handler calls `FromISR` functions is not derived here; the minimum should read 0xd8
 for the Secure-view table. This change is left for the owner of the USB route.
 

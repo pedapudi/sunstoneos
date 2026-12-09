@@ -63,28 +63,10 @@ function(add_sunstone_image target)
     message(FATAL_ERROR "add_sunstone_image requires LIFETIME and a registered APPLICATION")
   endif()
   if(IMAGE_APPLICATION)
-  get_target_property(directory ${IMAGE_APPLICATION} SUNSTONE_MANIFEST_DIRECTORY)
-  get_target_property(name ${IMAGE_APPLICATION} SUNSTONE_APPLICATION_NAME)
-  string(REPLACE "-" "_" cname "${name}")
-  set(manifest_source "${directory}/${cname}-manifest.c")
+    get_target_property(name ${IMAGE_APPLICATION} SUNSTONE_APPLICATION_NAME)
+    string(REPLACE "-" "_" cname "${name}")
   else()
     set(name "")
-    set(directory "${CMAKE_CURRENT_BINARY_DIR}/sunstone-applications/none")
-    file(MAKE_DIRECTORY "${directory}")
-    execute_process(COMMAND "${Python3_EXECUTABLE}" "${SUNSTONE_SOURCE_ROOT}/tools/sunstone-manifest.py"
-      emit --no-application --output "${directory}" COMMAND_ERROR_IS_FATAL ANY)
-    set(manifest_source)
-  endif()
-  # An application that observes its NPU jobs (npu.observe, apps/os/npu-observe.c) runs a diagnostic: only an image that
-  # admits the returning lifetime links it, and the admission refuses the declaration in any other lifetime
-  # (OS_NPU_OBSERVE, apps/os/npu-session.h).
-  if(IMAGE_APPLICATION)
-    get_target_property(observe_manifest ${IMAGE_APPLICATION} SUNSTONE_MANIFEST)
-    file(READ "${observe_manifest}" observe_manifest_text)
-    string(JSON observe ERROR_VARIABLE observe_error GET "${observe_manifest_text}" npu observe)
-    if(NOT observe_error AND observe AND NOT IMAGE_LIFETIME STREQUAL "return")
-      message(FATAL_ERROR "${IMAGE_APPLICATION} observes its NPU jobs (npu.observe), which only the returning lifetime admits")
-    endif()
   endif()
   if(target STREQUAL "sunstone-a733-os")
     set(output "${CMAKE_CURRENT_BINARY_DIR}/os-image")
@@ -92,12 +74,16 @@ function(add_sunstone_image target)
     set(output "${CMAKE_CURRENT_BINARY_DIR}/os-image/${target}")
   endif()
   file(MAKE_DIRECTORY "${output}")
-  add_executable(${target} EXCLUDE_FROM_ALL ${manifest_source}
-    "${directory}/sunstone-tables.c")
+  # The image's fixed composition, compiled with the application's name and entry (apps/os/image-tables.c).
+  add_executable(${target} EXCLUDE_FROM_ALL "${SUNSTONE_SOURCE_ROOT}/apps/os/image-tables.c")
+  if(IMAGE_APPLICATION)
+    target_compile_definitions(${target} PRIVATE "SUNSTONE_APPLICATION_NAME=\"${name}\""
+      "SUNSTONE_APPLICATION_ENTRY=${cname}")
+  endif()
   get_target_property(devices sunstone-a733-os-core SUNSTONE_DEVICE_OBJECTS)
   target_link_libraries(${target} PRIVATE sunstone-os-settings sunstone-a733-os-core ${devices}
     ${IMAGE_APPLICATION} a733-board-usb2-host)
-  # The image's tables route the USB0 device controller only in the resident lifetime (tools/sunstone-manifest.py).
+  # The image's tables route the USB0 device controller only in the resident lifetime (apps/os/image-tables.c).
   if(IMAGE_LIFETIME STREQUAL "supervised")
     target_compile_definitions(${target} PRIVATE SUNSTONE_IMAGE_RESIDENT=1)
   endif()
@@ -108,14 +94,15 @@ function(add_sunstone_image target)
     target_sources(${target} PRIVATE "${SUNSTONE_SOURCE_ROOT}/runtime/pmu_result.c")
     target_link_options(${target} PRIVATE -Wl,--wrap=ss_activity_begin -Wl,--wrap=ss_activity_end -Wl,--wrap=ss_finish)
   endif()
-  # The SD0 binding of the large-region loader and its transfer buffers: only where the card is used in large pieces.
+  # The SD0 binding of the large-region loader and its transfer buffers: only where the card is used in large pieces, in a
+  # write-capable build or for an application that lists the loader in LIBRARIES.
   set(image_uses_card ${SUNSTONE_A733_OS_SD_WRITE})
+  set(app_libraries)
   if(IMAGE_APPLICATION)
-    get_target_property(card_manifest ${IMAGE_APPLICATION} SUNSTONE_MANIFEST)
-    file(READ "${card_manifest}" card_manifest_text)
-    string(JSON large_count ERROR_VARIABLE large_error LENGTH "${card_manifest_text}" large_regions)
-    if(NOT large_error AND large_count GREATER 0)
+    get_target_property(app_libraries ${IMAGE_APPLICATION} SUNSTONE_APPLICATION_LIBRARIES)
+    if("sunstone-a733-os-sd" IN_LIST app_libraries)
       set(image_uses_card ON)
+      list(REMOVE_ITEM app_libraries sunstone-a733-os-sd)
     endif()
   endif()
   if(image_uses_card)
@@ -127,10 +114,6 @@ function(add_sunstone_image target)
   # Services with large dependencies (the headset with its Bluetooth stack and mSBC codec, the video decoder) are linked
   # because the application's registration lists them in LIBRARIES (add_sunstone_application); each carries the definition
   # that puts its start entry in the image's tables (apps/os/os-services.h).
-  set(app_libraries)
-  if(IMAGE_APPLICATION)
-    get_target_property(app_libraries ${IMAGE_APPLICATION} SUNSTONE_APPLICATION_LIBRARIES)
-  endif()
   # The video decoder and encoder services share one unit core (drivers/video/a733_video_unit.c), linked once for an image that
   # carries either or both.
   if(NOT SUNSTONE_A733_OS_USB_JPEG AND "${app_libraries}" MATCHES "sunstone-a733-os-video-(decode|encode)")
@@ -140,7 +123,6 @@ function(add_sunstone_image target)
     "${newlib_sysroot}/lib/libstdc++.a" "${newlib_sysroot}/lib/libsupc++.a"
     "${smp_libc}/lib/libm.a" "${smp_libc}/lib/libc.a"
     "${NEWLIB_ROOT}/lib/gcc/aarch64-none-elf/14.3.1/libgcc.a")
-  target_include_directories(${target} PRIVATE "${directory}")
   get_target_property(options sunstone-a733-os-core LINK_OPTIONS)
   list(FILTER options EXCLUDE REGEX "Map,|__runtime_heap_size")
   # The linked heap; beyond it the heap grows from the memory ledger (tools/memory_layout.py, runtime/newlib.c).
@@ -167,9 +149,8 @@ function(add_sunstone_image target)
   get_target_property(app_inputs ${IMAGE_APPLICATION} SUNSTONE_APPLICATION_INPUTS)
   sunstone_application_closure(${IMAGE_APPLICATION} closure_inputs closure_settings "")
   list(APPEND app_inputs ${closure_inputs})
-  list(APPEND app_inputs "${manifest_input}" "${directory}/manifest.json" ${manifest_source} "${directory}/${cname}-app.h")
   endif()
-  list(APPEND inputs ${app_inputs} "${directory}/sunstone-tables.c"
+  list(APPEND inputs ${app_inputs} "${SUNSTONE_SOURCE_ROOT}/apps/os/image-tables.c"
     "${SUNSTONE_SOURCE_ROOT}/cmake/sunstone-application.cmake"
     "${SUNSTONE_SOURCE_ROOT}/cmake/sunstone-image.cmake")
   list(REMOVE_DUPLICATES inputs)
@@ -234,7 +215,7 @@ function(add_sunstone_image target)
   endif()
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND "${Python3_EXECUTABLE}" "${SUNSTONE_SOURCE_ROOT}/tools/sunstone-image-link.py"
-      --image "$<TARGET_FILE:${target}>" --manifest "${directory}/manifest.bin"
+      --image "$<TARGET_FILE:${target}>"
       --application "${name}" --build-id "${output}/build-id.txt"
       --lifetime "${IMAGE_LIFETIME}" --output "${output}/link-check.json"
       --nm "${CMAKE_NM}" ${symbol_arguments}

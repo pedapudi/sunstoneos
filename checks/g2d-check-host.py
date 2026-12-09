@@ -36,7 +36,7 @@ def build_and_run(out, name, defines):
     cc = shutil.which('clang-21') or shutil.which('clang') or shutil.which('gcc')
     binary, result = out / name, out / (name + '.bin')
     command = [cc, '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
-               '-fno-sanitize-recover=all', '-Ichecks/g2d-check-host', '-Iinclude', *defines,
+               '-fno-sanitize-recover=all', '-Iinclude', *defines,
                'apps/g2d-check/main.c', 'checks/g2d-check-host/sdk.c', '-o', str(binary)]
     done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
     if done.returncode:

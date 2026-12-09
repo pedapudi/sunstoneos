@@ -249,7 +249,7 @@ static void large_cases(void)
     struct app_region_range none[1];
     struct app_region_ledger empty;
     assert(linit(&empty, 1, 8, none, 0) == 0 && large_admit(&empty, 5, ok, 2, slots, 8) == APP_REGION_NO_SPACE);
-    /* The number of records is the manifest's: five records are valid, and a ledger sized for four refuses the
+    /* The number of records is the session's: five records are valid, and a ledger sized for four refuses the
      * fifth entry and holds nothing. */
     struct ss_large_region five[5] = {record(0, 2 * MIB, "/a"), record(1, 2 * MIB, "/b"), record(2, 2 * MIB, "/c"),
                                       record(3, 2 * MIB, "/d"), record(4, 2 * MIB, "/e")};

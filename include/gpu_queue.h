@@ -4,7 +4,7 @@
  * service (docs/designs/gpu-compute-queue.md).
  *
  * An application creates one context with one program and up to
- * GPU_QUEUE_LEASES leases of its own manifest regions. The native path retains
+ * GPU_QUEUE_LEASES leases of memory it owns. The native path retains
  * up to GPU_QUEUE_DEPTH jobs across all clients and returns one completion
  * record per job. A job binds leased ranges in place, gives
  * a grid of workgroups and a small argument block, and carries the
@@ -142,7 +142,7 @@ struct gpu_queue_program {
 
 /* One lease adopts the first bytes of memory that ss_memory_acquire took with
  * a GPU access bit (include/sunstone_app.h), named by the address the call
- * returned, or of an input region that the manifest marks gpu-read, named by
+ * returned, or of a session input that starts on a 2 MiB block with no other input or output in its blocks, named by
  * its address and rounded up to 2 MiB. bytes is a multiple of 2 MiB at most
  * the memory's size; zero takes all of it. CPU and GPU access come from the bits the memory was taken with:
  * - CPU write and GPU read: the queue cleans each job's declared range

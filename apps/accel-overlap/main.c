@@ -21,7 +21,6 @@
  * In each, the devices run for 20 ms, then the OS counter owner (include/a733_nsi_counters.h) begins both ports with a
  * 100 ms period. The counts latch at each period end, so both banks are sampled 3 ms before and 2 ms after each of five
  * period ends, with the jobs collected so far, and the devices stop after the last sample. */
-#include "accel_overlap-app.h"
 #include "sunstone_app.h"
 #include "sunstone_npu_queue.h"
 #include "sunstone_npu_queue_service.h"
@@ -48,9 +47,13 @@ static void counters_poll(void);
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdatomic.h>
+
+void accel_overlap_main(const struct ss_grant *grant);
+void accel_overlap_init(void);
+#define ACCEL_OVERLAP_REGION_MODELS 0u
+#define ACCEL_OVERLAP_REGION_VECTORS 1u
 /* The ring's depth: the jobs kept in flight, the session's in_flight (apps/accel-overlap/npu.json). */
 #define ACCEL_OVERLAP_NPU_IN_FLIGHT 8u
-SS_APPLICATION_USES_NPU;
 #include <string.h>
 
 #ifdef ACCEL_OVERLAP_LARGE
@@ -893,6 +896,7 @@ static void clock_words(void)
 
 void accel_overlap_init(void)
 {
+    ss_main_task(3, 16384, SS_CORE(6));
     const struct ss_grant *g = ss_grant();
     if (!g || g->main_core != MAIN_CORE || g->npu_core != NPU_CORE || !(g->worker_cores >> NPU_CORE & 1u)) ss_fail(0x060);
     for (unsigned w = 0; w < STREAM_WORKERS; ++w)

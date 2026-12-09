@@ -8,7 +8,13 @@
  *           bytes 0 to 4 as negated statuses}.
  *   mode 1: acquire 64 MiB, release it and read its first byte: an EL0 fault at that address.
  *   mode 2: acquire 64 MiB read-only, read it, then write its first byte: an EL0 fault at that address. */
-#include "memory_test-app.h"
+#include "sunstone_app.h"
+
+void memory_test_main(const struct ss_grant *grant);
+void memory_test_init(void);
+/* The session's only input (checks/qemu-os-boot.py) is the first of the grant's regions. */
+#define MEMORY_TEST_REGION_INPUT 0u
+
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -31,6 +37,11 @@ static void worker(void *unused)
     }
     worker_status = s;
     for (;;) vTaskDelay(1000);
+}
+
+void memory_test_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
 }
 
 void memory_test_main(const struct ss_grant *grant)
@@ -60,7 +71,7 @@ void memory_test_main(const struct ss_grant *grant)
     w = p;
     for (uint64_t i = 0; i < 256 * MIB / 8; i += 512) result[3] += w[i] != 0;
     if (!ss_task_create_static_affinity_set(worker, "memory-worker", 1024, NULL, 2, worker_stack, &worker_state,
-                                            grant->worker_cores)) ss_fail(0xe08);
+                                            grant->worker_cores & -grant->worker_cores)) ss_fail(0xe08);
     while (worker_status == 1) { ss_progress(); vTaskDelay(1); }
     result[4] = (uint64_t)(int64_t)worker_status;
     void *g;

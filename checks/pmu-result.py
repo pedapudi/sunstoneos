@@ -47,8 +47,8 @@ TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (void *)mock_task; }
 TaskHandle_t os_application_main_task(void) { return (void *)0x1234; }
 static struct ss_grant grant = {.main_core = 2};
 const struct ss_grant *ss_grant(void) { return &grant; }
-static struct ss_manifest manifest = {.output_limit = 64};
-const struct ss_application ss_application = {.manifest = &manifest};
+static void model_main(const struct ss_grant *grant) { (void)grant; }
+const struct ss_application ss_application = {.name = "model", .main = model_main};
 size_t os_application_result_capacity(void) { return 64; }
 void __real_vApplicationIRQHandler(uint64_t id) { (void)id; }
 void __real_ss_activity_begin(void) {}

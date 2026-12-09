@@ -10,7 +10,8 @@
  *
  * Usage: serial-loopback-model OUTPUT.bin [mutant]   where mutant is one of: none, trigger-one (the old 64-byte-port FCR),
  * fifo16 (a 16-byte FIFO), no-timeout (the receive timeout never fires). */
-#include "serial_loopback-app.h"
+#include "sunstone_app.h"
+void serial_loopback_main(const struct ss_grant *grant);
 #include "sunstone_serial.h"
 #include "a733_uart.h"
 #include "a733_uart_stream.h"
@@ -187,12 +188,30 @@ static unsigned current;
 static const unsigned fifo_of[PORTS] = {64, 256, 256, 256, 256, 256, 256, 64, 64};
 static unsigned fifo_for(unsigned p) { return !strcmp(mutant, "fifo16") ? 16u : fifo_of[p]; }
 
+/* The early wake: once for each receive-data or timeout interrupt, before the drain has put a byte in the ring, with the trace entry
+ * already published (ticks and cause). */
+static unsigned early_calls, early_head_entry, early_events_entry;
+static uint64_t early_ticks_entry;
+static void early_wake(void *context)
+{
+    struct a733_uart_stream *s = context;
+    ++early_calls;
+    assert(atomic_load(&s->rx_head) == early_head_entry);
+    if (early_events_entry >= s->trace_events) return;   /* the trace is full: no entry to publish */
+    assert(atomic_load(&s->events) == early_events_entry + 1u && s->early_index == early_events_entry);
+    assert(s->trace[s->early_index].ticks == early_ticks_entry && (s->trace[s->early_index].cause == 4 || s->trace[s->early_index].cause == 12));
+}
 static void dispatch(void)
 {
     hw.in_handler = 1;
+    const unsigned before = early_calls, rx_causes = hw.stream->cause[4] + hw.stream->cause[12];
+    early_ticks_entry = now;
+    early_head_entry = atomic_load(&hw.stream->rx_head);
+    early_events_entry = atomic_load(&hw.stream->events);
     int r = a733_uart_stream_irq(hw.stream, now);
     hw.in_handler = 0;
     assert(r >= 0);
+    assert(early_calls - before == hw.stream->cause[4] + hw.stream->cause[12] - rx_causes);
     if (r > 0) ++event_seq;
     settle_line();
 }
@@ -251,6 +270,8 @@ _Noreturn void ss_finish(const void *data, size_t size)
     fclose(f);
     exit(0);
 }
+int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
+int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 _Noreturn void ss_fail(uint32_t d) { fprintf(stderr, "ss_fail %#x\n", d); exit(2); }
 
 uint32_t ss_serial_events(void) { return event_seq; }
@@ -282,6 +303,7 @@ int ss_serial_open(unsigned n, const struct ss_serial_format *f)
     s = a733_uart_mode(&p->uart, A733_UART_MODE_LOOPBACK, now / 24u + 20000u);
     assert(s == A733_UART_READY && p->uart.mode == A733_UART_MODE_LOOPBACK);
     a733_uart_stream_init(&p->stream, &p->uart, p->rx, sizeof(p->rx), (struct a733_uart_byte *)p->scratch, p->trace, 64);
+    p->stream.early = early_wake; p->stream.early_context = &p->stream;
     hw.stream = &p->stream;
     hw.enabled = 1;
     p->open = 1; p->format = *f; p->mode_loop = 1;

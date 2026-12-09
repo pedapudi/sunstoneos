@@ -10,7 +10,7 @@ at `c2dcb5a9`. The [application interface](designs/app-abi.md) and
 
 The OS owns device services, session admission, supervision and generic
 application launch/result handling. The application owns recognition, its
-models, manifests, capture wrappers and recognition checks. The merged
+models, capture wrappers and recognition checks. The merged
 reference cleanup keeps the shared USB emulator in SunstoneOS and accepts
 explicit application inputs for preparation and validation.
 
@@ -34,7 +34,7 @@ Inspect current source before assigning work from a historical finding.
 | --- | --- | --- |
 | L0, SoC and board support | Register-level drivers, clocks, rails, PMIC, the EL3 monitor, boot | No |
 | L1, OS kernel and services | Scheduling, memory and DMA, interrupt routing, power, clock and thermal policy, and device services with generic interfaces: GPU compute queue, NPU job submission, audio capture, USB transport, storage | No |
-| L2, application framework | Image composition, the application manifest and interface, the session contract, the host launch and return protocol, the host channel, the test harness | Only through manifests |
+| L2, application framework | Image composition, the application interface, the session contract, the host launch and return protocol, the host channel, the test harness | Only through the session |
 | L3, applications | mimus and other applications: their models, kernels, input sizes, output formats, deadlines and policies | Yes |
 
 A **leak** is L0–L2 code that names, is sized for, or branches on one
@@ -80,7 +80,7 @@ The OS cannot be configured without a mimus checkout
 
 - **Correct structure:** an OS core target built from L0 and L1 sources, and
   an `add_sunstone_application()` CMake function that links one or more
-  applications and their manifests. mimus becomes one caller.
+  applications. mimus becomes one caller.
 - **Severity:** blocks a second application. **Effort:** large.
 
 ### 2. No application interface exists; images are told apart by numbered workloads
@@ -98,8 +98,8 @@ The OS cannot be configured without a mimus checkout
 - **Per-application session overlays:** mimus overlays its own fields on the
   storage session at fixed offsets
   (`platform/a733-storage-maintenance/session.h:7-13`).
-- **Correct structure:** a manifest in each application image that declares
-  devices, CPU requests, memory regions, deadlines, host-message range and an
+- **Correct structure:** the application's code states its placement, and the
+  session states devices, inputs, outputs, deadlines and an
   opaque parameter block. The session becomes a generic prefix, a list of
   typed extents and the hashed application block. The boot loader checks the
   session length and digest only.
@@ -141,9 +141,9 @@ calls against `platform/a733-smp-cached/boot.c`, `link.ld` and
   `mimus_asset_address[3]` (`apps/os/identity.c:226`).
 - **Correct structure:** a generic `ss_finish(result, bytes)` that writes an
   OS-owned result record. Cleaned and backed-up ranges, upload regions and
-  reserves all come from the manifest. The interrupt save list is derived
+  reserves all come from the session. The interrupt save list is derived
   from the interrupt table, and the host decodes results with the
-  manifest's decoder.
+  application's decoder.
 - **Severity:** blocks a second application. **Effort:** medium.
 
 ### 5. The host channel is the mimus USB protocol, and OS diagnostics travel inside it
@@ -159,7 +159,7 @@ mimus handler (`apps/mimus-board/usb0.c:13-35,75-110`).
 
 ### 6. Applications use the generic GPU compute queue
 
-The production service accepts a trusted program, manifest-region leases and
+The production service accepts a trusted program, leases of GPU memory and
 160-byte jobs through `include/gpu_queue.h`. The OS owns the firmware,
 interrupt, device lifecycle and immutable GPU map. The external mimus
 application owns its linear kernel, tensor admission, placement and CPU
@@ -169,9 +169,8 @@ change to the driver.
 Host queue, arithmetic and native instruction checks and independent source
 review pass. Physical queue execution remains unqualified. The small generic
 qualification service remains separate, as the
-[queue design](designs/gpu-compute-queue.md) specifies. Startup initialization comes from immutable application registration records
-that name manifest regions and prefix lengths. Other output regions receive
-no implicit clear.
+[queue design](designs/gpu-compute-queue.md) specifies. The queue clears no output
+memory implicitly.
 
 ### 7. The NPU admits only networks listed inside the driver, through one built-in client
 
@@ -192,7 +191,7 @@ no implicit clear.
   networks (`include/a733_device_memory_layout.h:16-35`,
   `drivers/npu/nbg_sh_nt.c:28-61`).
 - **Correct structure:** a model table supplied at link time and composed
-  from application manifests, runtime slots handed to registered
+  from the applications' registrations, runtime slots handed to registered
   application tasks, and per-session deadline limits. The single-model
   path is retired in favour of `npu_runtime`.
 - **Severity:** blocks a second application. **Effort:** medium.
@@ -263,12 +262,12 @@ these defaults. Application-kit grants select their own main and worker cores.
   adapter and runner against fixed addresses.
 - **Gate assumes mimus:** the integration gate configures every OS variant
   with the mimus application (`tools/integration-gate.py:225,232`).
-- **Correct structure:** one launcher driven by the manifest, with prepare
+- **Correct structure:** one launcher driven by the session, with prepare
   and run steps, and one shared helper module. The gate builds the OS
   without applications, then runs each application's own checks.
 - **Severity:** awkward. **Effort:** large.
 - **Status:** implemented for CPU-return images. `tools/dev-run.py` builds
-  the typed session, uploads and backups from the image's manifest and runs
+  the typed session, uploads and backups from the session and runs
   hello-compute or an external application such as mimus through
   `apps/os/prepare.py` and `apps/os/cpu-return-host.py`. GPU-return and NPU
   images still have per-application runners.
@@ -298,10 +297,10 @@ interface before the services that use it.
 
    Each move is small and touches files outside the work in progress on GPU
    bisection, NPU inference and watchdog recovery.
-2. **Application interface and OS core target:** define the manifest and
-   the L2 interface header, build the OS core without mimus, and add
+2. **Application interface and OS core target:** define the
+   L2 interface header, build the OS core without mimus, and add
    `add_sunstone_application()`. In the same step:
-   - generate the start list from the manifests;
+   - generate the start list from the applications' names;
    - replace workload numbers with a device bitmap;
    - make the boot loader treat the session as opaque.
 
@@ -309,10 +308,10 @@ interface before the services that use it.
    proves the interface.
 3. **Generic launch, return and host channel:**
    - `ss_finish()` for results;
-   - ranges to clean and back up, taken from the manifest;
+   - ranges to clean and back up, taken from the session;
    - an interrupt save list derived from the interrupt table;
    - an OS-owned host channel with operation ranges;
-   - one launcher driven by the manifest.
+   - one launcher driven by the session.
 4. **Device services:**
    - the GPU compute queue, replacing both current compute services;
    - the NPU link-time model table and multi-client slots;
@@ -332,8 +331,7 @@ A new application that is not mimus, for example an image classifier on the
 NPU with a GPU preprocessing kernel, must build, upload, launch and return
 its results with these properties:
 
-- it adds files only under its own `apps/<name>/` directory and its
-  manifest;
+- it adds files only under its own `apps/<name>/` directory;
 - it edits nothing under `drivers/`, `platform/`, `boot/`, the OS core
   build files or `tools/`;
 - mimus passes its existing recognition checks as an application of the

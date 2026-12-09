@@ -5,13 +5,14 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "timing.h"
-#include "npu_timing-app.h"
 #include <string.h>
+
+void npu_timing_main(const struct ss_grant *grant);
+void npu_timing_init(void);
 
 #define TIMEOUT_US 1000000u
 /* The ring's depth, within the session's in_flight (npu.json). */
 #define DEPTH 64u
-SS_APPLICATION_USES_NPU;
 static struct npu_timing_result result;
 static uint32_t ticks[NPU_TIMING_JOBS];
 static struct ss_npu_queue *queue;
@@ -21,7 +22,10 @@ static struct ss_npu_fence fences[DEPTH];
 /* The graph being timed, in the top byte of every fault value: a failure record names its graph. */
 static unsigned current;
 static _Noreturn void fault(unsigned site, uint32_t value) { ss_fail_value((0xe0u << 8) | site, current << 24 | (value & 0xffffffu)); }
-void npu_timing_init(void) {}
+void npu_timing_init(void)
+{
+    ss_main_task(2, 16384, SS_CORE(2));
+}
 
 static void write_inputs(unsigned g, const uint8_t *data, uint64_t bytes)
 {

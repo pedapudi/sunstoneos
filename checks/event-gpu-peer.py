@@ -22,7 +22,7 @@ CHECK_INPUTS = ['apps/os/application.c', 'runtime/deadline.c', 'drivers/gpu/gpu_
                 'drivers/gpu/pvr_compute_fast.c', 'include/pvr_compute_fast.h', 'include/sunstone_notify.h',
                 'apps/gpu-queue-peer/main.c', 'apps/gpu-lifecycle/main.c']
 APP = '/apps/os/application.c'
-TYPES = {'board_application', 'a733_board_session', 'ss_application', 'ss_manifest', 'ss_grant',
+TYPES = {'board_application', 'a733_board_session', 'ss_application', 'ss_grant',
          'pvr_gpu_service', 'pvr_gpu_service_config', 'pvr_compute_queue', 'pvr_compute_fast', 'fast_call',
          'pvr_mips_buffer', 'pvr_fw_buffer'}
 
@@ -91,8 +91,7 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
     if case == 'ready-publisher':
         current = task
         app = image.address('ss_application')
-        manifest = 0x80020000
-        put(field(app, 'ss_application', 'manifest'), manifest)
+        put(field(app, 'ss_application', 'main'), 0x80020000)
         grant = image.address('grant', APP)
         put(field(grant, 'ss_grant', 'finish_by_us'), 60000000)
 

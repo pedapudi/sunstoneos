@@ -4,7 +4,7 @@ Status: **design**, with the ledger core **implemented** and checked on the host
 
 Readers are assumed to know AArch64 stage-1 translation, the FreeRTOS SMP port and non-coherent DMA. They should also have read [memory-architecture.md](memory-architecture.md), [memory-map-12g.md](memory-map-12g.md), [application-memory-layout.md](application-memory-layout.md), [large-app-regions.md](large-app-regions.md), [dma-high-memory.md](dma-high-memory.md), [npu-resources.md](npu-resources.md) and [../memory-protection.md](../memory-protection.md).
 
-The board has 12 GiB of LPDDR5 at `0x4000_0000`..`0x3_4000_0000`. Today four allocators and a set of fixed windows divide it: the region ledger over upper memory, the `dma32` and `uncached` device pools, the NPU pool, and the manifest tool's application window. A buffer in one of them cannot move to another, and each fixed window bounds what a device can use.
+The board has 12 GiB of LPDDR5 at `0x4000_0000`..`0x3_4000_0000`. Today four allocators and a set of fixed windows divide it: the region ledger over upper memory, the `dma32` and `uncached` device pools, the NPU pool, and the session tool's application window. A buffer in one of them cannot move to another, and each fixed window bounds what a device can use.
 
 One ledger owns all DRAM above the OS image. A buffer has an owner, a size, a cache policy and a set of mappings: in the EL0 address spaces of applications, in the GPU MMU, in the NPU MMU and in the shared IOMMU tables. Buffers are allocated at run time and freed back to the ledger. Every bound is one of two kinds: the memory itself, or a hardware limit that a source or a board measurement supports. A build parameter, a window chosen for convenience, or a second fixed table is an artificial cap, and the migration removes each one.
 
@@ -29,13 +29,13 @@ Each row gives the value, where the code sets it, the reason the code or its doc
 | C11 | Unowned hole | `0x7900_0000`..`0x8000_0000`, 112 MiB, invalid at EL1 | `platform/a733-smp-cached/memory.c`; `include/a733_device_memory_layout.h` | "no owner, and the boot0 secure region is not located" | Unproven hardware fact. The secure region has no pinned source |
 | C12 | Vendor monitor reservation | `0x4800_0000`..`0x4900_0000` | Vendor `sun60iw2p1.dtsi` | Reserved for the vendor BL31 | Hardware source, but the SunstoneOS TOC1 package omits that monitor, so the range is free ([remote-writers.md](../remote-writers.md)) |
 | C13 | EL0 reach through the shared table | `0x4000_0000`..`0x4800_0000`, 128 MiB | `platform/a733/platform.c` (64 blocks); `el0` in `tools/memory_layout.py`; `APP_REGION_FLOOR` in `include/app_region.h` | "DRAM above `0x48000000` is closed to EL0" in the cached profile; one boot table serves every EL0 task | Software |
-| C14 | Application window | `0x4400_0000`..`0x4700_0000`, 48 MiB | `window` in `tools/memory_layout.py` | Placement window for manifest regions, GPU buffers and the NPU pool | Software |
-| C15 | Slot 1 area and upper area | `0x4800_0000`..`0x7900_0000`; `0x8000_0000`..`0x3_4000_0000` | `slot1_area`, `upper_area` in `tools/memory_layout.py` | Manifest tool placement order | Software |
-| C16 | Boot assets and legacy USB arena | `0x4220_0000`..`0x4800_0000`; legacy USB arena `0x4220_0000`..`0x42a0_0000`, 8 MiB | `include/a733_usb_memory.h` (`A733_USB_MEMORY_BASE/END` in non-ledger profiles), existing manifests | Pinned runner uploads and legacy diagnostics; OS USB backing comes from the ledger | Software |
+| C14 | Application window | `0x4400_0000`..`0x4700_0000`, 48 MiB | `window` in `tools/memory_layout.py` | Placement window for session inputs and outputs, GPU buffers and the NPU pool | Software |
+| C15 | Slot 1 area and upper area | `0x4800_0000`..`0x7900_0000`; `0x8000_0000`..`0x3_4000_0000` | `slot1_area`, `upper_area` in `tools/memory_layout.py` | Session tool placement order | Software |
+| C16 | Boot assets and legacy USB arena | `0x4220_0000`..`0x4800_0000`; legacy USB arena `0x4220_0000`..`0x42a0_0000`, 8 MiB | `include/a733_usb_memory.h` (`A733_USB_MEMORY_BASE/END` in non-ledger profiles), existing images | Pinned runner uploads and legacy diagnostics; OS USB backing comes from the ledger | Software |
 | C17 | Region ledger granule and floor | 2 MiB extents, 12 level-1 slots, floor `0x4800_0000` | `APP_REGION_BLOCK`, `APP_REGION_SLOTS`, `APP_REGION_FLOOR` in `include/app_region.h` | Smallest extent that a block descriptor maps; the floor is the end of the shared EL0 window | Granule: software (4 KiB pages exist). Slots: hardware (level-1 entries over 12 GiB) |
 | C18 | Application spaces per image | one space, 13 table pages | `arena_pages[APP_SPACE_PAGES][512]` and one `space` in `apps/os/large.c` | Admission builds the one application's space | Software |
 | C19 | ASID count | 255, or 65,535 with `TCR_EL1.AS` | `app_asid_pool` in `include/app_region.h` | `ID_AA64MMFR0_EL1.ASIDBits` and `TCR_EL1.AS` | Hardware (Arm ARM D8) |
-| C20 | Regions per manifest; heap | regions from the manifest (at most 255, the one-byte `region_count`); the heap grows from the ledger beyond its linked 1 MiB | `region_count` in `include/sunstone_app.h`; `heap_base` in `tools/memory_layout.py` | Manifest format; "not a limit" per the layout design | Software |
+| C20 | Regions per session; heap | the session's inputs and outputs (`SS_SESSION_FACTS_MAX`); the heap grows from the ledger beyond its linked 1 MiB | `ss_grant_spans` in `apps/os/image-tables.c`; `heap_base` in `tools/memory_layout.py` | Session format; "not a limit" per the layout design | Software |
 | C21 | Table arena | 16 pages (64 KiB) | [large-app-regions.md](large-app-regions.md), "Page tables and TLB reach" | Sized for 13 pages per space | Software |
 | C22 | Runner reach and boot-slot load | FEL addresses below 4 GiB; slots load below `0x4700_0000` | `runner_dram`, `boot_slot_load` in `tools/memory_layout.py` | The FEL request record has 32-bit address and length (sunxi-tools `b92f4ed3`) | Hardware for the host runner only. It does not bound run-time memory |
 | C23 | SD loader buffers | three 128 KiB buffers below 4 GiB | `apps/os/large_sd.c` | "no board result shows a transfer into memory above 4 GiB" | Software; the controller descriptor holds the address shifted right by 2, which would reach 2^34 |
@@ -104,7 +104,7 @@ The ledger owns every byte from `0x4220_0000` (the end of the OS image, monitor 
 The region ledger of `kernel/appmem/app_region.c` is the starting point. It keeps the properties that the board qualified: extents of one owner, the 1 GiB placement preference for large regions, release with refusal for non-owners, and `app_region_owner_of()`. It gains these properties:
 
 - **Page granularity.** An extent is a multiple of 4 KiB, the smallest unit that every consumer maps (CPU, GPU, NPU and IOMMU all use 4 KiB pages). The 2 MiB block stays the CPU mapping unit for extents that are 2 MiB aligned and 2 MiB long; smaller extents get level-3 tables.
-- **Run-time growth.** Entry storage grows by carving 4 KiB pages from the ledger itself, owned by the kernel and mapped in no application space. The entry count is bounded by memory: at 88 bytes an entry, 3,145,728 buffers of 4 KiB would use 264 MiB, and measured use with 40,000 live buffers of up to 128 KiB is 5.4 MiB. No entry table is sized from manifests.
+- **Run-time growth.** Entry storage grows by carving 4 KiB pages from the ledger itself, owned by the kernel and mapped in no application space. The entry count is bounded by memory: at 88 bytes an entry, 3,145,728 buffers of 4 KiB would use 264 MiB, and measured use with 40,000 live buffers of up to 128 KiB is 5.4 MiB. No entry table is sized from the session.
 - **Ordered index.** Extents sit in one treap ordered by address, and free extents also in a list per policy and size class. Lookup, insertion and removal take a logarithmic number of steps. A request with no constraint takes the first extent of the next larger size class, so it visits few extents: with 40,000 live buffers the 99th percentile is 79 steps and the worst 178. A request with an alignment, window, physical limit or non-default policy visits every free extent of the classes it can fit, so its worst case grows with fragmentation (5,036 steps measured). A release costs 87 steps on average and 272 at worst.
 - **Constraints per request.** A request names a size, an alignment, a physical window (`phys_max`, the exclusive upper bound, and optionally a naturally aligned window that the extent may not cross) and a cache policy. Placement is first fit among the extents of the next larger size class (the request's own class last, or first with `UMEM_REUSE`), and aligned to the largest device page of the devices in the request. A request of 1 GiB or more is placed on a 1 GiB boundary when one is free.
 - **Owners.** An owner is an application space (ASID), the kernel, or a service. The kernel owner keeps its extents out of every application space, as the NPU pool does today.
@@ -187,7 +187,7 @@ Memory without an EL0 attribute remains EL1-only in every root. An EL0-visible
 request rounds to 2 MiB blocks and must precede application table construction;
 the helper refuses it afterwards. The OS installs `convert_chunk` and supports
 `OS_MEMORY_DEVICE`. `os_owner_memory_below()` adds a device's physical limit.
-Lazy initialization reserves manifest-pinned regions before table or device
+Lazy initialization reserves session-pinned regions before table or device
 allocations, and subsequent admission reuses the same ledger.
 
 The OS build setting `SUNSTONE_USB_HOST_DEVICES` sizes USB from 1 to 127 devices, default 24. Its controller and retained
@@ -258,7 +258,7 @@ One table replaces the scattered width constants. Each row has a device, the phy
 
 **Checks stay at EL1.** The ledger, the table builders, cache maintenance and every device register write run at EL1. EL0 holds handles and mapped pointers only. Handles carry a generation, so a stale handle is refused after free.
 
-**Sharing.** An application shares a buffer with another by naming the peer; the OS maps it into the peer's space only when the peer's manifest declares the same channel. A refused share changes nothing.
+**Sharing.** An application shares a buffer with another by naming the peer; the OS maps it into the peer's space only when the peer names the same channel. A refused share changes nothing.
 
 ## Cache coherence and maintenance
 
@@ -425,7 +425,7 @@ A run that returns a different result changes the device-width table of "Each de
 
 ### Step 4: the application window
 
-**Scope.** The application window, the slot 1 area, the boot assets range and the USB arena become ledger buffers. A manifest region with address 0 is placed by the ledger at admission; a region with a pinned address (runner uploads) uses `UMEM_AT`. The shared EL0 table shrinks to `0x4000_0000`..`0x4220_0000`. `window`, `el0`, `slot1_area`, `upper_area` and `boot_slot_load` leave `tools/memory_layout.py`, `APP_REGION_FLOOR` becomes the OS image end, the manifest tool places regions with the ledger's rules, and the heap threshold `heap_link_max` goes. Rows C13 to C16, C17 (granule), C20 and C21 fall. Rows C1 to C3 stay.
+**Scope.** The application window, the slot 1 area, the boot assets range and the USB arena become ledger buffers. A session input or output with address 0 is placed by the ledger at admission; one with a pinned address (runner uploads) uses `UMEM_AT`. The shared EL0 table shrinks to `0x4000_0000`..`0x4220_0000`. `window`, `el0`, `slot1_area`, `upper_area` and `boot_slot_load` leave `tools/memory_layout.py`, `APP_REGION_FLOOR` becomes the OS image end, the session tool places regions with the ledger's rules, and the heap threshold `heap_link_max` goes. Rows C13 to C16, C17 (granule), C20 and C21 fall. Rows C1 to C3 stay.
 
 **Host checks.**
 
@@ -433,7 +433,7 @@ A run that returns a different result changes the device-width table of "Each de
 - `checks/app-region.c` over the 4 KiB granule, level-3 mappings, mappings added after start, and a buffer shared between two spaces; the TLB model of the existing check shows both outcomes of a global entry.
 - The golden boot-table comparison (`checks/device-memory-capacity.py`) for the shrunken EL0 map: EL0 access exists for the OS image only.
 - `checks/region-el0.py` on QEMU: every address of the old window faults for a space that does not own it.
-- Application manifests built with the pinned addresses of the existing records produce the same admission result as before.
+- Sessions built with the pinned addresses of the existing records produce the same admission result as before.
 
 **Board run.** The qualified probe image that runs EL0 routines in three address spaces. Each space owns one 8 MiB buffer placed by the ledger inside the old window range (`0x4400_0000`..`0x4700_0000`), one 3 MiB buffer in the slot 1 area and one 1 GiB region in upper memory, and each routine reads and writes its own buffers and then touches the other two spaces' buffers.
 
@@ -483,4 +483,4 @@ Each needs a board measurement unless it says otherwise.
 - A buffer is one physically contiguous extent. Fragmentation after long runs can refuse a large request while memory is free. A buffer of several extents is a later extension; it needs EL0 addresses that differ from physical addresses, which the identity mapping excludes today.
 - Masters of one IOMMU bank share an address space, so containment between those masters is by mapping lifetime.
 - The OS image stays EL0-readable and writable. SDK calls are plain function calls and no system-call gate is planned: per-application page tables and the device MMUs isolate buffers at no per-access cost, and application performance takes priority over containing the OS image.
-- The design adds no quota. An application can exhaust memory; a manifest-declared reservation that admission guarantees is the extension if a deployment needs it.
+- The design adds no quota. An application can exhaust memory; a reservation that the session states and admission guarantees is the extension if a deployment needs it.

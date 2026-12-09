@@ -38,8 +38,8 @@ reopen and recovery. Other submission results stop the diagnostic.
 
 The primary application takes its input and output with `ss_memory_acquire`, uses input bytes 0–519 and output
 bytes 0–259. The
-peer uses ranges beginning at byte 1,024. The manifest grants one worker for
-the peer task, a 20-second application budget and five seconds for return.
+peer uses ranges beginning at byte 1,024. The main task runs on core 2 (its init hook), and the peer task on
+the first worker core of that main core, core 3. The session grants a 20-second run deadline (`--run-us`) and five seconds for return.
 The image's existing supervised session and watchdog bound its whole lifetime.
 Only the coordinator runs a prepared returning image on a board.
 

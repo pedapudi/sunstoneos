@@ -11,8 +11,10 @@
  *   4. closes the encoder (also after a failed open or encode) and returns the record, the stamps, the smooth file and the
  *      first textured file.
  * Every smooth picture must come out as the first did (the later ones are started with only the addresses reprogrammed), and
- * every textured one as the first textured one. apps/venc-check/host.py decodes the result. */
-#include "venc_check-app.h"
+ * every textured one as the first textured one. apps/venc-check/host.py decodes the result.
+ * Its session grants the video encoder (--device video-encode), lists the two large regions, "frame" (8 MiB) then "jpeg" (2 MiB), read-write
+ * and unfilled (--large), a 5 s run deadline (--run-us) and a 2 MiB result (--result-bytes). */
+#include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "sunstone_large.h"
@@ -158,6 +160,15 @@ static const struct grid_config grid_configs[VE_CHECK_GRID] = {
     {640, 480, 640, SS_VIDEO_FORMAT_NV21, 10},   {1024, 16, 1024, SS_VIDEO_FORMAT_YV12, 75}};
 #define VE_CHECK_720_IN 0x180000u  /* input slot bytes of the 1280 by 720 stream: 1.5 MiB, four of them */
 #define VE_CHECK_720_OUT0 1048576u /* the stream's output slots follow the grid's 1 MiB output */
+
+void venc_check_main(const struct ss_grant *grant);
+void venc_check_init(void);
+
+/* The main task on core 2 with an 8 KiB stack. */
+void venc_check_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
+}
 
 void venc_check_main(const struct ss_grant *grant)
 {

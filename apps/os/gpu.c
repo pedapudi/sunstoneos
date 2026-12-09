@@ -332,7 +332,7 @@ int os_gpu_queue_quiesce(void)
     if (!board_live(NULL)) return 0;
     if (!os_gpu_client_task) {
         const unsigned char *bytes=(const unsigned char *)&gpu;
-        if (xTaskGetCurrentTaskHandle()!=(TaskHandle_t)ss_application.task) return 0;
+        if (xTaskGetCurrentTaskHandle()!=os_application_main_task()) return 0;
         for (size_t i=0;i<sizeof(gpu);++i) if (bytes[i]) return 0;
         return 1;
     }
@@ -442,7 +442,7 @@ static int gpu_return_untouched_body(int supervisor)
     const struct pvr_compute_queue *m=&gpu.session.component;
     const int unconstructed=zero_bytes(&gpu,sizeof(gpu));
     const int cold=!unconstructed&&!gpu.constructor_refusal;
-    const TaskHandle_t client=unconstructed?(TaskHandle_t)ss_application.task:os_gpu_client_task;
+    const TaskHandle_t client=unconstructed?os_application_main_task():os_gpu_client_task;
     if(!client || (!supervisor&&xTaskGetCurrentTaskHandle()!=client) ||
        (unconstructed&&(os_gpu_client_task||!ss_grant())) || gpu.constructor_refusal>14 ||
        (cold ? (!gpu.started || gpu.component!=m || !p->initialized || !b->initialized ||
@@ -687,8 +687,8 @@ int os_gpu_queue_start_entry(void)
 {
     const struct ss_grant *grant=ss_grant();
     if(!grant||!(grant->devices&SS_DEVICE_GPU))return 1;
-    if(!ss_application.manifest||!ss_application.task)return 0;
-    os_gpu_client_task=(TaskHandle_t)ss_application.task;
+    if(!ss_application.main||!os_application_main_task())return 0;
+    os_gpu_client_task=os_application_main_task();
     /* The service core takes the GPU's interrupt and its worker, so their work stays off the application's cores
      * (docs/designs/service-placement.md). A client on another core pays one cross-core wake per completion. */
     for(unsigned i=0;i<a733_irq_route_count;++i)

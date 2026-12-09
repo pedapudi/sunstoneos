@@ -4,9 +4,11 @@
  * if the OS had notified the task for its own purposes. The program runs the
  * application's init and main and writes the result it passes to ss_finish. */
 #include "task.h"
-#include "dram_nsi-app.h"
+#include "sunstone_app.h"
 #include "../result.h"
 #include <string.h>
+void dram_nsi_init(void);
+void dram_nsi_main(const struct ss_grant *);
 #include <time.h>
 static __thread StaticTask_t *self;
 static __thread unsigned my_core = 6;
@@ -93,6 +95,12 @@ void ss_finish(const void *result, size_t bytes)
     fwrite(result, 1, bytes, stdout);
     fflush(stdout);
     exit(0);
+}
+/* The OS places the main task from the init hook; the host program has one main thread on core 6. */
+int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity)
+{
+    (void)priority; (void)stack_bytes;
+    return affinity == SS_CORE(6) ? 0 : -1;
 }
 void ss_fail(uint32_t detail) { fprintf(stderr, "ss_fail %x\n", detail); exit(1); }
 int main(void)

@@ -15,21 +15,6 @@ SECTIONS {
         KEEP(*(sunstone_gpu_program))
         __stop_sunstone_gpu_program = .;
     } > CODE
-    sunstone_region_initializers : ALIGN(8) {
-        __start_sunstone_region_initializers = .;
-        KEEP(*(sunstone_region_initializers))
-        __stop_sunstone_region_initializers = .;
-    } > CODE
-    sunstone_large_regions : ALIGN(8) {
-        __start_sunstone_large_regions = .;
-        KEEP(*(sunstone_large_regions))
-        __stop_sunstone_large_regions = .;
-    } > CODE
-    sunstone_manifest : ALIGN(8) {
-        __start_sunstone_manifest = .;
-        KEEP(*(sunstone_manifest))
-        __stop_sunstone_manifest = .;
-    } > CODE
     /* C++ metadata carries writable ELF flags. Keep it with writable RAM
      * rather than the read-only executable block, including the GOT. */
     .init_array : {

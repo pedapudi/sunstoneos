@@ -6,8 +6,8 @@
  * the OS offers it only where the board description routes the port to the header and no device the session grants holds
  * those pins, takes the pin lease at open and returns it at close. Loopback mode uses the controller's internal loop
  * (MCR LOOP): no pin lease and no pin mux, the TX pad stays idle; it is also the diagnostic mode, the only one that accepts
- * ss_serial_control. The receive ring and the trace come from the memory ledger at open, mapped for the application to
- * read, and go back at close.
+ * ss_serial_control. The receive ring and the trace come from the memory ledger at open, mapped read-write for the application to read (the handler can run while an application task is current, and a read-only EL0
+ * mapping is read-only to EL1 too), and go back at close.
  *
  * Every call returns at once: 1 done, 0 not yet (repeat the identical call after ss_serial_wait), -1 refused or failed.
  * Nothing polls. The controller interrupt moves every byte: it reads the receive FIFO into the ring, writes the pending

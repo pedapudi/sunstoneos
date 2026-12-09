@@ -758,7 +758,7 @@ void latency_workload_run(struct latency_result *out)
 #ifdef SUNSTONE_LATENCY_CAUSE
     /* The load workers are suspended and every measured wake has completed.
      * One barrier sample per tick lets CPU1 consume its reschedule SGI before
-     * the next sample. Progress and the manifest run budget bound this wait. */
+     * the next sample. Progress and the run budget bound this wait. */
     ss_latency_cause_bench_request();
     while (!ss_latency_cause_bench_done()) wait_tick();
     configASSERT(latency_cause_ping_start(ss_latency_counter_frequency()));

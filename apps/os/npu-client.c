@@ -137,7 +137,7 @@ void os_npu_client_task(void *unused)
         if(os_npu_stopped()){r->refused=1;goto done;}
         if(os_npu_wait()!=1)RETAIN(0x605);
     }
-    if(ss_application.manifest) {
+    if(ss_application.main) {
         /* Application completion must follow ss_npu_close. Thermal stop also
          * closes this slot through its sole owner. */
         while(!os_npu_stopping()) {
@@ -153,7 +153,7 @@ void os_npu_client_task(void *unused)
         if(!os_npu_stopped())goto close;
         goto done;
     }
-    /* An image without an application manifest has no client: the service opens and closes. */
+    /* An image without an application has no client: the service opens and closes. */
     r->refused=1;
 close:
     if(os_npu_close()!=1)RETAIN(0x60b);
@@ -163,7 +163,7 @@ wait_stop:
         if(os_npu_wait()!=1)RETAIN(0x607);
     }
 done:
-    if(ss_application.manifest) {
+    if(ss_application.main) {
         /* The session selects no job count: an application runs the jobs it submits, and the report gives that count in
          * both words. An image without an application runs none, and both words are zero. */
         r->jobs=sdk_jobs;r->jobs_selected=sdk_jobs;r->output_bytes=sdk_output_bytes;r->pattern=0;

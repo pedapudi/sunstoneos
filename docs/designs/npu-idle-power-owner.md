@@ -155,7 +155,7 @@ NPU clocks stopped (shared-SRAM access while gated is unqualified):
 5. The queue's close records the gates, the ungates and the longest ungate in the NPU registration record that the
    runner copies after the return (`npu_register` in `apps/os/cpu-return-host.py`).
 
-No new state machine, register list or manifest field: the part descriptor, `npu_idle.c` and the owner are the
+No new state machine, register list or session field: the part descriptor, `npu_idle.c` and the owner are the
 qualified ones.
 
 ## Checks and board qualification

@@ -3,6 +3,9 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "result.h"
+
+void cpu_capacity_main(const struct ss_grant *grant);
+void cpu_capacity_init(void);
 _Static_assert(configNUMBER_OF_CORES==CAPACITY_CORES,"eight physical cores required");
 _Static_assert(sizeof(struct capacity_result)<=65536,"output grant");
 /* Public wrapper supplied by the OS; tasks only read the boot snapshot. */
@@ -34,6 +37,7 @@ static void worker(void *arg)
 }
 void cpu_capacity_init(void)
 {
+    ss_main_task(2, 8192, SS_CORE(6));
     const struct ss_grant *g=ss_grant();
     if(!g||g->main_core!=6||g->worker_cores!=0xbf)ss_fail(0xca01);
     for(unsigned core=0;core<CAPACITY_CORES;++core){

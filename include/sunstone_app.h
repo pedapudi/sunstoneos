@@ -1,13 +1,11 @@
 #ifndef SUNSTONE_APP_H
 #define SUNSTONE_APP_H
-/* SunstoneOS application interface (docs/designs/app-abi.md).
+/* SunstoneOS application interface (docs/application-guide.md).
  *
- * An application is code linked into the OS image together with one
- * manifest. The manifest is little-endian data in the section
- * "sunstone_manifest"; host tools and OS admission read it from the linked
- * image. tools/sunstone-manifest.py generates it from the application's
- * manifest.json, and checks/sunstone-app-abi.py compares the bytes that the
- * C compiler lays out with the bytes that the tool packs. */
+ * An application is code linked into the OS image. Its registration names it
+ * (add_sunstone_application in cmake/sunstone-application.cmake); its init
+ * hook places its main task (ss_main_task); the session states its inputs,
+ * outputs, devices and deadlines (tools/session.py). */
 #include <stddef.h>
 #include <stdint.h>
 #include "gpu_queue.h"
@@ -26,20 +24,6 @@ extern "C" {
 #define SS_ALIGNAS _Alignas
 #define SS_NORETURN _Noreturn
 #endif
-
-#define SS_MANIFEST_MAGIC UINT64_C(0x5453464e4d505041) /* "APPMNFST" */
-#define SS_MANIFEST_VERSION 2u
-/* Version 1 is a fixed record of SS_MANIFEST_V1_REGIONS region entries
- * (SS_MANIFEST_V1_BYTES). The OS still admits it; the region entries start at
- * the same offset, and region_count says how many are in use. */
-#define SS_MANIFEST_VERSION_1 1u
-#define SS_MANIFEST_V1_REGIONS 8u
-#define SS_NAME_BYTES 16u
-/* Bytes of an application manifest before its region table. The table holds
- * region_count entries, as many as the application declares; the section
- * bytes of one manifest are SS_MANIFEST_HEAD_BYTES plus region_count times
- * sizeof(struct ss_region). */
-#define SS_MANIFEST_HEAD_BYTES 104u
 
 /* Devices an application uses. USB0, the host channel, and the thermal
  * service are always present and have no bit. The NPU client is an OS service
@@ -62,101 +46,22 @@ enum {
     SS_DEVICE_VIDEO_ENCODE = 1u << 12, /* Video encoder */
     SS_DEVICE_ALL = (1u << 13) - 1
 };
-/* Cluster of the main task (apps/os/application.c). A55: core 2. A76: core 6; the start is refused when the A76 boot
- * point check fails, never moved to the A55 cores. A55_ANY: any Cortex-A55 core, the affinity of every task the
- * application creates without one, with no worker cores; ss_grant()->main_core is SS_MAIN_CORE_ANY. */
-enum { SS_CLUSTER_A55 = 0, SS_CLUSTER_A76 = 1, SS_CLUSTER_A55_ANY = 2 };
-enum { SS_REGION_INPUT = 1, SS_REGION_WORK = 2, SS_REGION_OUTPUT = 3 };
 enum {
     SS_ACCESS_READ = 1u << 0,      /* CPU read at the application's level */
     SS_ACCESS_WRITE = 1u << 1,     /* CPU write */
     SS_ACCESS_GPU_READ = 1u << 2,
-    SS_ACCESS_GPU_WRITE = 1u << 3,
-    SS_ACCESS_SCRATCH = 1u << 4    /* work or output the board runner does not back up or restore; no OS code reads it */
+    SS_ACCESS_GPU_WRITE = 1u << 3
 };
-
-/* One physical range; virtual address equals physical address. The build
- * assigns the address when manifest.json omits it. INPUT: bytes is the
- * maximum content length, and the exact length when sha256 is nonzero.
- * CPU access is a trusted application contract. Current mappings keep INPUT
- * regions writable; the existing GPU output profile enforces CPU read-only
- * access. INPUT authentication does not protect against later application writes.
- * WORK and OUTPUT: bytes is the capacity. sha256 is zero except for an INPUT
- * whose content the manifest pins; otherwise the session supplies it. */
-struct ss_region {
-    uint64_t address;
-    uint64_t bytes;
-    uint32_t kind;
-    uint32_t access;
-    uint8_t sha256[32];
-};
-
 
 /* Capture format, given to ss_capture_open. Samples are little-endian signed
  * integers, channels interleaved. min_frames..max_frames bounds the frames of
  * one capture: the session's capture length with I2S, the headset's segment
- * bound, or the replay window. The manifest's copy (ss_manifest.audio) is
- * written as zero and read by nothing. */
+ * bound, or the replay window. */
 struct ss_audio_format {
     uint32_t rate_hz;
     uint16_t channels, bits;
     uint32_t min_frames, max_frames;
 };
-
-/* clock_use: the application may be granted CPU operating-point changes, and, with them, the performance-mode service. */
-enum { SS_CLOCK_GRANTS = 1, SS_CLOCK_PERF = 2 };
-struct ss_manifest {
-    uint64_t magic;
-    uint32_t version, bytes;          /* bytes == SS_MANIFEST_HEAD_BYTES + region_count * sizeof(struct ss_region) */
-    char name[SS_NAME_BYTES];         /* NUL-padded [a-z0-9-] */
-    uint32_t devices_required;        /* SS_DEVICE_* the session must grant */
-    uint32_t devices_optional;        /* SS_DEVICE_* the session may also grant */
-    uint8_t cluster;                  /* SS_CLUSTER_* */
-    uint8_t workers;                  /* worker tasks besides the main task */
-    uint8_t priority;                 /* FreeRTOS priority of the main task, at EL0 */
-    uint8_t reserved0;
-    uint32_t stack_bytes;             /* main task stack */
-    uint64_t heap_bytes;              /* added to the image's C/C++ heap */
-    uint64_t run_deadline_us;         /* main start to ss_finish; 0: session bound */
-    uint64_t return_reserve_us;       /* latest ss_finish to the session deadline */
-    uint64_t progress_window_us;      /* longest gap between ss_progress calls */
-    uint32_t output_limit;            /* maximum ss_finish bytes */
-    /* Within 0x00..0x7f and outside the OS operations 0x05..0x08; the OS
-     * also owns 0x80..0xff. */
-    uint8_t host_op_first, host_op_count;
-    uint8_t region_count;
-    uint8_t clock_use;                /* SS_CLOCK_*: what the application may ask of the CPU clock service */
-    struct ss_audio_format audio;
-    struct ss_region regions[];       /* region_count entries, in manifest order */
-};
-/* Storage for a manifest of n regions, for generated sources, hand-written
- * manifests and tests: the union supplies the bytes that the flexible
- * array needs. Access it as .manifest. */
-#define SS_MANIFEST_V1_BYTES (SS_MANIFEST_HEAD_BYTES + SS_MANIFEST_V1_REGIONS * 56u)
-#define SS_MANIFEST_STORAGE(n) union { struct ss_manifest manifest; \
-    SS_ALIGNAS(8) unsigned char bytes[SS_MANIFEST_HEAD_BYTES + (n) * 56u]; }
-
-/* Nonzero when the version and size of a manifest in the section agree: version 2
- * is the head plus region_count entries, version 1 the fixed eight-entry record. */
-static inline int ss_manifest_size_valid(const struct ss_manifest *m)
-{
-    if (m->version == SS_MANIFEST_VERSION)
-        return m->bytes == SS_MANIFEST_HEAD_BYTES + (size_t)m->region_count * sizeof(struct ss_region);
-    return m->version == SS_MANIFEST_VERSION_1 && m->bytes == SS_MANIFEST_V1_BYTES &&
-           m->region_count <= SS_MANIFEST_V1_REGIONS;
-}
-
-SS_STATIC_ASSERT(sizeof(struct ss_region) == 56 && offsetof(struct ss_region, kind) == 16 &&
-    offsetof(struct ss_region, sha256) == 24, "ss_region layout");
-SS_STATIC_ASSERT(sizeof(struct ss_audio_format) == 16 && offsetof(struct ss_audio_format, min_frames) == 8 &&
-    offsetof(struct ss_audio_format, max_frames) == 12, "ss_audio_format layout");
-SS_STATIC_ASSERT(offsetof(struct ss_manifest, name) == 16 && offsetof(struct ss_manifest, devices_required) == 32 &&
-    offsetof(struct ss_manifest, cluster) == 40 && offsetof(struct ss_manifest, stack_bytes) == 44 &&
-    offsetof(struct ss_manifest, heap_bytes) == 48 && offsetof(struct ss_manifest, run_deadline_us) == 56 &&
-    offsetof(struct ss_manifest, return_reserve_us) == 64 && offsetof(struct ss_manifest, progress_window_us) == 72 &&
-    offsetof(struct ss_manifest, output_limit) == 80 && offsetof(struct ss_manifest, host_op_first) == 84 &&
-    offsetof(struct ss_manifest, region_count) == 86 && offsetof(struct ss_manifest, audio) == 88 &&
-    offsetof(struct ss_manifest, regions) == SS_MANIFEST_HEAD_BYTES && sizeof(struct ss_manifest) == SS_MANIFEST_HEAD_BYTES, "ss_manifest layout");
 
 /* What the admitted session granted the application. Immutable once the
  * main task starts. */
@@ -166,14 +71,14 @@ struct ss_span {
 };
 /* struct ss_grant.npu_core when the session grants no NPU queue. */
 #define SS_NPU_CORE_NONE 0xffffffffu
-/* struct ss_grant.main_core when the main task may run on any Cortex-A55 core (SS_CLUSTER_A55_ANY). */
+/* struct ss_grant.main_core when the main task may run on any of several cores (ss_main_task). */
 #define SS_MAIN_CORE_ANY 0xffffffffu
 struct ss_grant {
-    uint32_t devices;               /* granted subset of required | optional */
+    uint32_t devices;               /* SS_DEVICE_* the session grants */
     uint32_t main_core;
     uint32_t worker_cores;          /* one bit per granted worker core */
     uint32_t region_count;
-    const struct ss_span *regions;  /* region_count spans in manifest order; the image sizes the table from the manifest */
+    const struct ss_span *regions;  /* the session's inputs, then its outputs, in run-description order */
     uint32_t capture_frames;        /* I2S: exact frames; headset: profile-derived maximum; 0 without capture */
     uint32_t npu_core;              /* the core whose task may use the NPU queue (SS_NPU_CORE_NONE without it): the main core on the
                                      * A55 cluster, else a worker core, on which the application creates its producer task */
@@ -182,19 +87,21 @@ struct ss_grant {
 
 /* Optional fixed composition of two trusted GPU applications. The immutable
  * image defines ss_gpu_share to consent to one shared program and the owner's
- * GPU memory. The peer manifest repeats the owner's regions; its task receives
- * a GPU-only grant on one of the owner's worker cores and runs in the owner's
- * address space, so it reaches the memory the owner's leases name
- * (gpu_queue_context_join). Both applications can address the shared map. They must use disjoint writes
- * or synchronize access until each accepted job's record has been collected.
- * The owner controls create/open/close/recover and final session completion.
- * The peer entry returns after its work; the OS drains its owed record before
- * publishing completion. No descriptor means one application as before. */
+ * GPU memory. The peer's task, named name, at priority (at most the main
+ * task's) with a stack of stack_bytes (1024 to OS_GPU_PEER_STACK_BYTES, a
+ * multiple of 16), receives a GPU-only grant on the first worker core of the
+ * owner and runs in the owner's address space, so it reaches the memory the
+ * owner's leases name (gpu_queue_context_join). Both applications can address
+ * the shared map. They must use disjoint writes or synchronize access until
+ * each accepted job's record has been collected. The owner controls
+ * create/open/close/recover and final session completion. The peer entry
+ * returns after its work; the OS drains its owed record before publishing
+ * completion. No descriptor means one application as before. */
 struct ss_gpu_share {
-    const struct ss_manifest *owner, *manifest;
+    const char *name;
+    uint32_t priority, stack_bytes;
     void (*main)(const struct ss_grant *);
     const struct gpu_queue_program *program;
-    uint64_t reserved;
 };
 extern const struct ss_gpu_share ss_gpu_share;
 
@@ -205,7 +112,7 @@ extern const struct ss_gpu_share ss_gpu_share;
  * Applications are trusted code. Device calls enforce grants; they do not
  * isolate hostile application memory accesses. */
 const struct ss_grant *ss_grant(void);
-/* Large regions declared in the section "sunstone_large_regions" (sunstone_large.h). */
+/* Large regions that the session lists (tools/session.py --large, sunstone_large.h), by their index in that list. */
 /* Base of large region index once it is ready, else NULL; *bytes receives its capacity. */
 void *ss_large_base(unsigned index, size_t *bytes);
 int ss_large_status(unsigned index, struct ss_large_status *out);
@@ -326,8 +233,8 @@ int ss_capture(uint32_t sequence, void **pcm, size_t *bytes);
  * A late consumer catches up to that clock. No wait, device or sample conversion
  * occurs inside this call. 1 opened, 0 refused; ss_capture returns -1 at EOF. */
 int ss_capture_replay_open(uint32_t region, uint64_t offset, uint32_t frames, uint32_t paced);
-/* Host channel. A request carries an operation number inside the manifest's
- * range. The OS passes the next request only after the USB transfer of the
+/* Host channel. A request carries an operation number below 0x80 other than
+ * the OS reports 0x05 to 0x08: the application owns the rest. The OS passes the next request only after the USB transfer of the
  * previous reply has completed, so each request also confirms delivery of
  * the previous reply. The OS sends nothing for a request until the
  * application replies. */
@@ -393,12 +300,6 @@ int ss_npu_model_find(const char *name,unsigned *index);
  * A failed service permanently retains the request and buffers until session
  * teardown. Request publication wakes the owner through an EL0-safe RTOS
  * notification; completion is acquired through the mailbox atomics. */
-/* An application that uses the NPU (ss_npu_run or the ring of sunstone_npu_queue.h) writes SS_APPLICATION_USES_NPU once, at
- * file scope. The session then must state the NPU's bounds (tools/session.py --npu), and the runner and the CPU return read the
- * image's NPU records. The marker carries nothing else: the bounds are the session's
- * (docs/designs/application-manifest-removal.md, stage 6). */
-#define SS_APPLICATION_USES_NPU extern const uint32_t ss_application_npu[1]; \
-    __attribute__((used,retain)) const uint32_t ss_application_npu[1]={1}
 /* Upper bound of one request: the NPU address space of 32 bits less the 0x10000000 base where a slot's regions start
  * (drivers/npu/a733_npu_runtime.c, place). The session's declared tensor_bytes bounds each graph more tightly at admission. */
 #define SS_NPU_MAX_TENSOR_BYTES 0xf0000000u
@@ -555,6 +456,25 @@ int ss_usb_camera_decode(uint64_t token, struct ss_usb_decoded_frame *frame);
  * running application task creates with a direct FreeRTOS call still takes its creator's space. */
 void *ss_task_create_static_affinity_set(void (*entry)(void *), const char *name, uint32_t stack_words, void *arg,
                                          unsigned long priority, void *stack, void *tcb, unsigned long affinity);
+/* Cores for affinities: the six Cortex-A55 cores are 0 to 5, the two Cortex-A76 cores 6 and 7. */
+#define SS_CORE(n) (1u << (n))
+#define SS_CORES_A55 0x3fu
+#define SS_CORES_A76 0xc0u
+/* The main task's placement, from the init hook only. Without the call the main task has priority 2, below the OS's
+ * interrupt-driven service tasks, a 4096-byte stack and the affinity SS_CORES_A55, as every task the application creates
+ * without an affinity. affinity is a mask of cores 0 to 7. One core places the main task there, and ss_grant()->worker_cores
+ * then names every other core the application may use (the other Cortex-A55 cores, and on an A76 core every other core);
+ * the application's own task creations choose their affinity. Several cores let the main task run on any of them, with
+ * main_core SS_MAIN_CORE_ANY and no worker cores. A main task on a Cortex-A76 core, or any task the application creates there,
+ * needs the A76 boot point, which the OS checks before the scheduler starts; after that, a creation on an A76 core is refused
+ * unless the check ran. stack_bytes is a multiple of 8 from 4096 to 2 MiB, the block the OS maps above an unmapped
+ * guard block. In a session with an NPU queue a main task on Cortex-A55 cores runs on the queue's core (ss_grant()->npu_core).
+ * Returns 0, or -1 outside the init hook or for a value it refuses; a refusal in the hook also refuses the application's
+ * start. */
+int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity);
+/* The longest gap between ss_progress calls that supervision allows, in microseconds; 1 s without the call. Init hook only.
+ * Returns 0, or -1 outside the init hook or for 0, which also refuses the application's start. */
+int ss_progress_window(uint64_t window_us);
 /* Copy the result into the OS result record and end this application. In a
  * returning lifetime the OS then returns to the host; in the resident
  * lifetime the record stays readable over the host channel. Refused
@@ -567,11 +487,14 @@ SS_NORETURN void ss_fail(uint32_t detail);
  * unchanged in the first-failure breadcrumb. */
 SS_NORETURN void ss_fail_value(uint32_t detail,uint32_t value);
 
-/* Provided by the application, named after the manifest name with '-'
- * replaced by '_'; tools/sunstone-manifest.py generates their prototypes in
- * <name>-app.h. <name>_init is optional and runs once before the scheduler
- * starts; <name>_main runs in the main task, at EL0, after the OS has
- * authenticated every INPUT region. Returning from <name>_main is a failure. */
+/* Provided by the application, named after its registered name with '-'
+ * replaced by '_': void <name>_main(const struct ss_grant *) and the optional
+ * void <name>_init(void). <name>_init runs once before the scheduler starts
+ * and before the OS creates the main task; it may place the main task
+ * (ss_main_task), set the supervision window (ss_progress_window) and create
+ * tasks (ss_task_create_static_affinity_set). <name>_main runs in the main
+ * task, at EL0, after the OS has authenticated every input. Returning from
+ * <name>_main is a failure. */
 
 #ifdef __cplusplus
 }

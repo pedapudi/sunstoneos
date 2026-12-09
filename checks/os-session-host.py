@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Check generic host records against compiled manifest and C result producers."""
+"""Check generic host records against a compiled application and C result producer."""
 import argparse
-import copy
 import hashlib
 import importlib.util
 import json
@@ -33,25 +32,20 @@ def main():
     args = parser.parse_args()
     out = args.output
     out.mkdir(parents=True, exist_ok=False)
-    gen = out / 'generated'
     def run(*argv):
         done = subprocess.run(list(map(str, argv)), capture_output=True, text=True, env=environment())
         with (out / 'commands.log').open('a') as log:
             log.write(repr(list(map(str, argv))) + '\n' + done.stdout + done.stderr)
         assert done.returncode == 0, done.stderr
-    run(sys.executable, ROOT / 'tools/sunstone-manifest.py', 'emit', '--manifest',
-        ROOT / 'checks/qemu-os/hello-manifest.json', '--output', gen)
     # This existing C call model uses the public header to produce the result.
     image = out / 'hello-compute'
     layout = out / 'result-layout.c'
     layout.write_text('#include "sunstone_session.h"\n'
                       'unsigned char ss_result_record[sizeof(struct ss_result) + sizeof(struct ss_failure)];\n')
-    run(CLANG, '-std=c11', '-O2', '-no-pie', '-Wl,-Ttext-segment=0x41000000', '-I', ROOT / 'include', '-I', gen,
-        ROOT / 'checks/sunstone-app-abi.c', ROOT / 'apps/hello-compute/main.c',
-        gen / 'hello_compute-manifest.c', layout, '-o', image)
-    info = host.image_manifest(image)
-    manifest = info['manifest']
-    assert info['section'] == (gen / 'manifest.bin').read_bytes()
+    run(CLANG, '-std=c11', '-O2', '-no-pie', '-Wl,-Ttext-segment=0x41000000', '-I', ROOT / 'include',
+        ROOT / 'checks/sunstone-app-abi.c', ROOT / 'apps/hello-compute/main.c', layout, '-o', image)
+    info = host.image_info(image)
+    assert 'ss_result_record' in info['symbols'] and not info['npu']
     data = b'Wikipedia'
     source = out / 'input.bin'
     source.write_bytes(data)
@@ -80,19 +74,19 @@ def main():
                      host.PREFIX_BYTES + len(thermal))
     services = {host.THERMAL: bytes(thermal)}
     identity = bytes(prefix[48:80]).hex()
-    run_desc = host.run_description(manifest, [data])
-    wire = host.session_bytes(prefix, services, run_desc, 0, host.BIND_SID, manifest)
+    run_desc = host.run_description([data], run_us=2000000, result_bytes=64)
+    wire = host.session_bytes(prefix, services, run_desc, 0, host.BIND_SID)
     bound = slots.os_session_generation(wire, 37)
     assert struct.unpack_from('<2Q', bound, 24) == (0, 37)
     assert bound[host.PREFIX_BYTES:] == wire[host.PREFIX_BYTES:]
-    assert host.session_decode(bound, manifest, identity)['identity'] == identity
+    assert host.session_decode(bound, identity)['identity'] == identity
     refused(lambda: slots.os_session_generation(bound, 38), 'unassigned zero-epoch')
     cpu_thermal = bytearray(services[host.THERMAL])
     struct.pack_into('<Q', cpu_thermal, 16, host.PREFIX_BYTES + len(cpu_thermal) + host.SERVICE_BYTES[host.CPU_GRANT])
     cpu_grant = struct.pack('<6Q4I32s', host.SERVICE_MAGIC[host.CPU_GRANT], 1, 96, 0x99, 0, 0,
                             3, 2016, 2002, 32, bytes([1]) * 32)
     cpu_wire = host.session_bytes(prefix, {host.THERMAL: cpu_thermal, host.CPU_GRANT: cpu_grant},
-                                  run_desc, 0, host.BIND_SID, manifest)
+                                  run_desc, 0, host.BIND_SID)
     cpu_bound = slots.os_session_generation(cpu_wire, 38)
     expected_grant = bytearray(cpu_grant)
     struct.pack_into('<Q', expected_grant, 40, 38)
@@ -100,36 +94,29 @@ def main():
     no_cluster = struct.pack('<6Q4I32s', host.SERVICE_MAGIC[host.CPU_GRANT], 1, 96, 0x99, 0, 0,
                              0, 0, 0, 0, bytes(32))
     no_cluster_wire = host.session_bytes(prefix, {host.THERMAL: cpu_thermal, host.CPU_GRANT: no_cluster},
-                                         run_desc, 0, host.BIND_SID, manifest)
+                                         run_desc, 0, host.BIND_SID)
     assert host.session_decode(slots.os_session_generation(no_cluster_wire, 39))['extents'][host.CPU_GRANT] == no_cluster
-    decoded = host.session_decode(wire, manifest, identity)
+    decoded = host.session_decode(wire, identity)
     assert decoded['extents'][host.THERMAL] == services[host.THERMAL]
     facts, uploads = host.input_facts(run_desc)
     assert decoded['extents'][host.INPUTS] == facts
-    assert uploads == [{'index': 0, 'address': manifest['regions'][0]['address'], 'bytes': len(data),
+    assert uploads == [{'index': 0, 'address': 0x44000000, 'bytes': len(data),
                         'sha256': hashlib.sha256(data).hexdigest()}]
-    # The run fact carries the manifest's deadlines and output_limit when the session tool derives the description.
-    assert decoded['run']['run_us'] == manifest['run_deadline_us'] and decoded['run']['result_bytes'] == manifest['output_limit']
-    # Without input regions the host places the inputs and outputs as the generator places regions: from the window's start,
-    # each on a 2 MiB boundary (an application without a manifest has the generator's default one).
-    default_path = out / 'default-manifest.json'
-    default_path.write_text(json.dumps(host.manifest_tool.default_manifest('hello-compute')))
-    default = host.manifest_tool.assign(host.manifest_tool.load(default_path))
-    placed = host.run_description(default, [data, bytes(3 << 20)], [4096])
+    # The run fact carries the run description's run time, return reserve and result size.
+    assert (decoded['run']['run_us'], decoded['run']['return_reserve_us'], decoded['run']['result_bytes']) == (2000000, 5000000, 64)
+    # The host places the inputs and outputs from the window's start, each on a 2 MiB boundary, and a description without
+    # options carries the defaults.
+    placed = host.run_description([data, bytes(3 << 20)], [4096])
     assert [a for a, _ in placed['inputs']] == [0x44000000, 0x44200000] and placed['outputs'] == [(0x44600000, 4096)]
     assert (placed['run_us'], placed['return_reserve_us'], placed['result_bytes']) == (0, 5000000, 48)
-    placed_wire = host.session_bytes(prefix, services, placed, 0, host.BIND_SID, default)
-    assert host.session_decode(placed_wire, default, identity)['run']['outputs'] == [(0x44600000, 4096)]
-    headset = copy.deepcopy(manifest)
-    headset['devices_optional'] = 1 | 8
+    placed_wire = host.session_bytes(prefix, services, placed, 0, host.BIND_SID)
+    assert host.session_decode(placed_wire, identity)['run']['outputs'] == [(0x44600000, 4096)]
+    # A session that grants the headset has no audio extent.
     headset_prefix = bytearray(prefix)
     struct.pack_into('<I', headset_prefix, 400, 0)
-    headset_wire = host.session_bytes(headset_prefix, services, run_desc, 1 | 8, manifest=headset)
-    assert host.AUDIO not in host.session_decode(headset_wire, headset, identity)['extents']
-    # An I2S session's capture length must name some frames; ss_capture_open checks it against the format's bounds, which
-    # the manifest no longer carries.
-    i2s = copy.deepcopy(manifest)
-    i2s['devices_optional'] = 1 | 4
+    headset_wire = host.session_bytes(headset_prefix, services, run_desc, 1 | 8)
+    assert host.AUDIO not in host.session_decode(headset_wire, identity)['extents']
+    # An I2S session's capture length must name some frames; ss_capture_open checks it against the format's bounds.
     i2s_thermal = bytearray(services[host.THERMAL])
     struct.pack_into('<Q', i2s_thermal, 16, host.PREFIX_BYTES + len(i2s_thermal) + host.SERVICE_BYTES[host.AUDIO])
 
@@ -138,14 +125,14 @@ def main():
         struct.pack_into('<3Q', audio, 0, host.SERVICE_MAGIC[host.AUDIO], host.SERVICE_VERSION[host.AUDIO], len(audio))
         struct.pack_into('<I', audio, 164, samples)
         return host.session_bytes(headset_prefix, {host.THERMAL: bytes(i2s_thermal), host.AUDIO: bytes(audio)}, run_desc,
-                                  1 | 4, manifest=i2s)
+                                  1 | 4)
     for samples in (1, 16000, 1 << 24):
-        assert struct.unpack_from('<I', host.session_decode(i2s_session(samples), i2s, identity)['extents'][host.AUDIO],
+        assert struct.unpack_from('<I', host.session_decode(i2s_session(samples), identity)['extents'][host.AUDIO],
                                   164)[0] == samples
     refused(lambda: i2s_session(0), 'Capture length is zero')
     bundle = out / 'bundle'
-    frozen = prepare.prepare(image, prefix, services, [data], bundle, devices=0, flags=host.BIND_SID)
-    assert frozen['uploads'][0]['address'] == manifest['regions'][0]['address']
+    frozen = prepare.prepare(image, prefix, services, [data], bundle, devices=0, flags=host.BIND_SID, run=run_desc)
+    assert frozen['uploads'][0]['address'] == 0x44000000
     assert (bundle / 'session.bin').read_bytes() == wire
     empty_bundle = out / 'empty-bundle'
     prepare.prepare(image, prefix, services, [b''], empty_bundle, devices=0, flags=host.BIND_SID)
@@ -159,15 +146,15 @@ def main():
     refused(lambda: prepare.validate_bundle(bundle), 'input changed')
     (bundle / 'input-0.bin').write_bytes(data)
     prepare.validate_bundle(bundle)
-    cases = ['compiled-manifest', 'C-result-producer', 'result-symbol-fixed-record', 'run-fact-from-manifest',
+    cases = ['compiled-application', 'C-result-producer', 'result-symbol-fixed-record', 'run-fact-from-description',
              'host-placed-inputs-and-outputs',
              'framed-result', 'framed-result-not-ready', 'truncated-result-frame', 'typed-session-producer',
-             'manifest-upload', 'headset-without-I2S-extent', 'I2S-capture-length-nonzero', 'actual-bundle-producer',
+             'input-upload', 'headset-without-I2S-extent', 'I2S-capture-length-nonzero', 'actual-bundle-producer',
              'actual-empty-input-bundle-and-result', 'changed-frozen-input',
              'actual-slot-generation-binder', 'assigned-slot-refused',
              'slot-binder-CPU-generation', 'slot-binder-no-cluster-preserved']
     image_raw = image.read_bytes()
-    elf = host.image_manifest(image)['elf']
+    elf = host.image_info(image)['elf']
     table = elf.get_section_by_name('.symtab')
     result_index = next(index for index, symbol in enumerate(table.iter_symbols()) if symbol.name == 'ss_result_record')
     result_offset = table['sh_offset'] + result_index * table['sh_entsize']
@@ -193,7 +180,7 @@ def main():
     run(CLANG, '--target=aarch64-none-elf', '-c', runtime_source, '-o', runtime_object)
     run(LLD, '-T', runtime_link, runtime_object, '-o', runtime_image)
     runtime_raw = runtime_image.read_bytes()
-    runtime_elf = host.image_manifest(runtime_raw)['elf']
+    runtime_elf = host.image_info(runtime_raw)['elf']
     card.flat_runtime(runtime_raw)
     # Mutate an actual load segment into a BSS-only reserved-memory collision.
     load_index = next(index for index, segment in enumerate(runtime_elf.iter_segments())
@@ -207,7 +194,7 @@ def main():
     native_identity = None
     if args.image:
         native = args.image.read_bytes()
-        native_elf = host.image_manifest(native)['elf']
+        native_elf = host.image_info(native)['elf']
         flat = card.flat_runtime(native)
         initialized = [p for p in native_elf.iter_segments() if p['p_type'] == 'PT_LOAD' and p['p_filesz']]
         assert len(flat) == max(p['p_vaddr'] + p['p_filesz'] for p in initialized) - 0x41000000
@@ -240,19 +227,18 @@ def main():
         native_identity = {'path': str(args.image.resolve()), 'sha256': hashlib.sha256(native).hexdigest(),
                            'runtime_bytes': len(flat)}
     def bad(name, raw, reason):
-        refused(lambda: host.session_decode(raw, manifest, identity), reason)
+        refused(lambda: host.session_decode(raw, identity), reason)
         cases.append(name)
     bad('truncated-header', wire[:655], 'session size')
     altered = bytearray(wire)
     altered[624] ^= 1
     bad('image-identity', altered, 'image identity')
-    # The manifest no longer bounds the grant: the image routes every linked service's interrupt, so USB storage, which the
-    # manifest does not declare, is accepted with its workload.
+    # The image routes every linked service's interrupt, so a session may grant USB storage with its workload.
     altered = bytearray(wire)
     struct.pack_into('<I', altered, 616, 1)
     struct.pack_into('<I', altered, 400, 0)
-    assert host.session_decode(bytes(altered), manifest, identity)['devices'] == 1
-    cases.append('grant-outside-manifest-accepted')
+    assert host.session_decode(bytes(altered), identity)['devices'] == 1
+    cases.append('storage-grant-accepted')
     altered = bytearray(wire)
     struct.pack_into('<I', altered, 620, 0)
     bad('unbound-storage-free', altered, 'SID binding')
@@ -269,24 +255,19 @@ def main():
             'overlap')
     cases.append('overlapping-inputs')
     upper = dict(run_desc, inputs=[(0x48001000, data)])
-    refused(lambda: host.session_bytes(prefix, services, upper, 0, host.BIND_SID, manifest), 'outside the window')
+    refused(lambda: host.session_bytes(prefix, services, upper, 0, host.BIND_SID), 'outside the window')
     cases.append('upper-input-off-block')
     altered = bytearray(wire)
     struct.pack_into('<I', altered, decoded['offsets'][host.RUN_FACT] - 8, 20)
-    refused(lambda: host.session_decode(bytes(altered), manifest, identity), 'run description')
+    refused(lambda: host.session_decode(bytes(altered), identity), 'run description')
     cases.append('missing-run-fact')
     # An unknown extension is allowed, but its alignment and uniqueness still apply.
-    extended = host.session_bytes(prefix, {**services, 19: b'x'}, run_desc, 0, host.BIND_SID, manifest)
+    extended = host.session_bytes(prefix, {**services, 29: b'x'}, run_desc, 0, host.BIND_SID)
     altered = bytearray(extended)
-    altered[host.session_decode(extended)['offsets'][19] + 1] = 1
+    altered[host.session_decode(extended)['offsets'][29] + 1] = 1
     bad('nonzero-padding', altered, 'padding')
-    pinned = copy.deepcopy(manifest)
-    pinned['regions'][0].update(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
-    host.run_description(pinned, [data])
-    refused(lambda: host.run_description(pinned, [b'wrongdata']), 'pinned manifest')
-    cases.append('pinned-input-mismatch')
     for name, offset, value, reason in [('result-status', 40, 0, 'incomplete'),
-                                         ('result-overflow', 48, 65, 'capacity'),
+                                         ('result-overflow', 48, 49, 'capacity'),
                                          ('result-session', 24, 99, 'another session')]:
         altered = bytearray(result.read_bytes())
         struct.pack_into('<Q', altered, offset, value)
@@ -300,7 +281,7 @@ def main():
     failure = host.RESULT.pack(host.RESULT_MAGIC, 1, host.RESULT_FIXED_BYTES, 5, 6, host.RESULT_FAILED, 48) + bytes(48)
     assert host.published_location(failure, 5, 6) is None
     cases += ['published-location', 'published-above-4GiB', 'published-other-session', 'fixed-record-failure']
-    # The actual linked manifest supplies backup regions; the input-only image
+    # The linked image supplies backup regions; the input-only image
     # contributes no private spans, and uploaded adjacent ranges are merged.
     assert host.backup_regions(image, [{'address': 0x41000000, 'bytes': 0x1000},
                                        {'address': 0x41001000, 'bytes': 0x1000}]) == [
@@ -308,7 +289,6 @@ def main():
     (out / 'session.bin').write_bytes(wire)
     summary = {'passed': True, 'physical_access': False, 'cases': cases,
                'image_sha256': hashlib.sha256(image.read_bytes()).hexdigest(),
-               'manifest_sha256': info['sha256'],
                'native_image': native_identity,
                'scope': 'Real compiled application and C result producer; board and services are modeled opaque records.'}
     (out / 'result.json').write_text(json.dumps(summary, indent=2) + '\n')

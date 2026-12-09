@@ -2,7 +2,7 @@
  * fixed start list and the tasks the supervisor watches. Everything else is derived from these rows:
  * - in C, the grant bits, whether the image links a service, the service ids and the supervision table (apps/os/os.h),
  *   the session decode of the records (apps/os/session.c), their wire size (apps/os/grants.c), the progress the
- *   supervisor requires (apps/os/services.c), the start list (written by tools/sunstone-manifest.py from the macros) and
+ *   supervisor requires (apps/os/services.c), the start list (apps/os/image-tables.c, from the macros) and
  *   the image's deadline-owner slots (OS_DEADLINE_OWNERS);
  * - in Python, the record sizes, magics and versions of the host session builder (apps/os/host.py) and the grants and
  *   records that checks/os-session-grants.py covers, which read the rows of this file.
@@ -107,6 +107,7 @@
     X("headset", os_headset, os_headset_start, OS_WITH_HEADSET, 2) \
     X("i2c", os_i2c, os_i2c_start, OS_ALWAYS, 1) \
     X("serial", os_serial, os_serial_start, OS_ALWAYS, 1) \
+    X("hio", os_hio, os_hio_start, OS_ALWAYS, 1) \
     X("rtc", os_rtc, os_rtc_start, OS_ALWAYS, 1) \
     X("g2d", os_g2d, os_g2d_start, OS_ALWAYS, 1) \
     X("video-decode", os_video_decode, os_video_decode_start, OS_WITH_VIDEO_DECODE, 1) \
@@ -134,7 +135,7 @@ enum { OS_GRANT_ROWS(OS_GRANT_LINKED_) };
 #define OS_SERVICE_ID_(NAME, name, window_us, grant, with) with(OS_SERVICE_##NAME,)
 enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICES };
 /* The deadline owners of the image, one slot each (runtime/deadline.c): every task that can register one. The image's
- * own tables size the slots from this sum (tools/sunstone-manifest.py), since only they see the services that the image
+ * own tables size the slots from this sum (apps/os/image-tables.c), since only they see the services that the image
  * links per application (the headset and the video decoder). The terms:
  * - each linked start entry's owners column, with the DMA0 pool's two tasks (dma-boot and dma-service) counted once in
  *   an image that links both the audio and the dma rows: platform/a733/dma_pool_session.c creates them for one pool

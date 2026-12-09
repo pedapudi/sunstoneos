@@ -13,7 +13,13 @@
  *           os_task_create_static(NULL, ...), which must be none}. The child is made by the kit's
  *           ss_task_create_static_affinity_set. Built with SLOT1_DIRECT_CREATE the hook calls xTaskCreateStaticAffinitySet
  *           directly and the OS must fail the session with detail 0x7a1 at the creation. */
-#include "slot1_test-app.h"
+#include "sunstone_app.h"
+
+void slot1_test_main(const struct ss_grant *grant);
+void slot1_test_init(void);
+/* The session's only input (checks/qemu-os-boot.py) is the first of the grant's regions. */
+#define SLOT1_TEST_REGION_INPUT 0u
+
 #include "FreeRTOS.h"
 #include "task.h"
 #include "os_space.h"
@@ -60,6 +66,7 @@ static void child(void *unused)
 /* Runs once before the scheduler, from os_application_prepare. */
 void slot1_test_init(void)
 {
+    ss_main_task(2, 8192, SS_CORE(2));
     #ifdef SLOT1_DIRECT_CREATE
     /* A direct FreeRTOS creation in the init hook has no space to take: the OS refuses it with detail 0x7a1. */
     (void)xTaskCreateStaticAffinitySet(child, "init-child", 512, NULL, 3, child_stack, &child_state, 0xffu);

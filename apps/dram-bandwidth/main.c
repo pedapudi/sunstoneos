@@ -6,13 +6,16 @@
  * reads a different slice from the previous pass, so no core re-reads what its
  * own caches hold. The result carries the elapsed counter ticks of each pass
  * (first start to last finish) and the digests that prove the data was read. */
-#include "dram_bandwidth-app.h"
+#include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdatomic.h>
 #include <string.h>
 #include "result.h"
 #include "portable.h"
+
+void dram_bandwidth_main(const struct ss_grant *grant);
+void dram_bandwidth_init(void);
 _Static_assert(configNUMBER_OF_CORES == BW_CORES, "eight physical cores required");
 _Static_assert(sizeof(struct bw_result) <= 16384, "output grant");
 static struct bw_result result;
@@ -75,6 +78,7 @@ static void worker(void *arg)
 }
 void dram_bandwidth_init(void)
 {
+    ss_main_task(2, 8192, SS_CORE(6));
     const struct ss_grant *g = ss_grant();
     if (!g || g->main_core != 6 || g->worker_cores != 0xbf) ss_fail(0xb701);
     for (unsigned core = 0; core < BW_CORES; ++core) {

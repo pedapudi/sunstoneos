@@ -4,8 +4,9 @@
  *
  * The result (struct result, decoded by host.py) holds the espflash report, which of the console expectations were met
  * and the console text captured after the reset. The application finishes with that record whatever the outcome; it
- * fails the session only when the input is unusable. */
-#include "esp_flash-app.h"
+ * fails the session only when the input is unusable. Its session grants the USB serial device (--device usb-serial),
+ * places the package as its one input, up to 16 MiB, and takes a 65,536-byte result (--result-bytes). */
+#include "sunstone_app.h"
 #include "espflash.h"
 #include "espflash_package.h"
 #include "espflash_port.h"
@@ -13,11 +14,11 @@
 
 #define MAGIC UINT64_C(0x31485346505345)   /* "ESPFSH1", checked by host.py */
 #define VERSION 2u
-#define CONSOLE_KEEP 64512u  /* 63 KiB: with the 720-byte head the result stays within manifest.json output_limit 65536.
+#define CONSOLE_KEEP 64512u  /* 63 KiB: with the 720-byte head the result stays within the session's 65,536-byte result.
                                  * A boot log and a second of mimus STREAM audio (about 43 KB of base64) fit. */
 #define EXPECT_WINDOW 256u   /* longest expectation; each is matched against the stream, kept text or not */
 #define MAX_EXPECT 16u
-#define PROGRESS_WINDOW_US 2000000u   /* manifest.json deadlines.progress_window_us */
+#define PROGRESS_WINDOW_US 2000000u   /* the supervision window that esp_flash_init sets (ss_progress_window) */
 
 /* The USB link as the console phase left it, read once the capture ends. A firmware that hangs shows as silence on an
  * unchanged attachment; one that resets by a watchdog, or moves its console off the USB-Serial-JTAG, leaves the bus and
@@ -47,7 +48,7 @@ struct result {
     struct link link;
     char console[CONSOLE_KEEP];
 };
-_Static_assert(sizeof(struct result) <= 65536u, "the result must fit manifest.json output_limit");
+_Static_assert(sizeof(struct result) <= 65536u, "the result must fit the session's 65,536-byte result");
 
 enum { STAGE_PACKAGE = 1, STAGE_CONNECT, STAGE_WRITE, STAGE_RUN, STAGE_CONSOLE, STAGE_DONE };
 
@@ -194,6 +195,17 @@ static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, ui
     result.link.control_failures = port.control_failures - control_failures;
     result.link.receive_failures = port.receive_failures - receive_failures;
     result.expected = expects;
+}
+
+void esp_flash_main(const struct ss_grant *grant);
+void esp_flash_init(void);
+#define ESP_FLASH_REGION_PACKAGE 0u    /* the session's one input */
+
+/* The main task on core 2 with a 16 KiB stack, and a 2 s progress window. */
+void esp_flash_init(void)
+{
+    ss_main_task(2, 16384, SS_CORE(2));
+    ss_progress_window(PROGRESS_WINDOW_US);
 }
 
 void esp_flash_main(const struct ss_grant *grant)

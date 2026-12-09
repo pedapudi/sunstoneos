@@ -23,8 +23,8 @@
  * (0x80000000 to 0x340000000), which bounds the usable ranges (a range is a run of slots) and the level-2
  * pages of one space (a slot has one level-2 table however many regions touch it), so a space needs at most
  * APP_SPACE_PAGES pages: the root and one table per slot. The number of regions is bounded by the memory:
- * each takes at least one 2 MiB block. A ledger holds the regions the manifests declare; the caller gives it
- * storage for that many, which the image sizes at build time from the manifests. */
+ * each takes at least one 2 MiB block. A ledger holds the regions the session names; the caller gives it
+ * storage for that many, which the image sizes from the session's input, output and large-region limits. */
 #define APP_REGION_SLOTS 12u
 #define APP_REGION_MAX_REGIONS ((APP_REGION_LIMIT - APP_REGION_FLOOR) / APP_REGION_BLOCK)
 #define APP_SPACE_PAGES (1u + APP_REGION_SLOTS)

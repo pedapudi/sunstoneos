@@ -3,9 +3,12 @@
  * report. The scan is the application's whole workload; the OS service does every register operation and the controller
  * interrupt completes every probe (apps/os/i2c.c). The result is the 32-byte header and one 152-byte record per
  * (bus, rate) in the order scanned; apps/i2c-scan/host.py decodes it. */
-#include "i2c_scan-app.h"
+#include "sunstone_app.h"
 #include "sunstone_i2c.h"
 #include <string.h>
+
+void i2c_scan_main(const struct ss_grant *grant);
+void i2c_scan_init(void);
 
 #define MAGIC UINT64_C(0x3143325f5343414e)   /* "NAC_2C1" little-endian marker, checked by host.py */
 #define BUSES 5u
@@ -77,6 +80,11 @@ static void scan(struct record *r,unsigned bus,uint32_t rate)
     r->close_ticks=ss_counter_ticks()-t2;
     if(ss_i2c_info(bus,&info)==1){r->lines_close=info.lines_close;r->fault=info.fault;r->fault_detail=info.fault_detail;}
     if(status!=1)report.failed=1;
+}
+void i2c_scan_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
+    ss_progress_window(2000000);
 }
 void i2c_scan_main(const struct ss_grant *grant)
 {
