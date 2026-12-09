@@ -14,21 +14,21 @@ parser.add_argument('--cc', default='/usr/bin/clang-21')
 args = parser.parse_args()
 args.build.mkdir(parents=True, exist_ok=True)
 app = ROOT / 'apps/usb-empty-fail'
-manifest = json.loads((app / 'manifest.json').read_text())
-assert manifest['devices'] == {'required': ['usb-keyboard'], 'optional': []}
-assert manifest['regions'] == []
 generated = args.build / 'generated'
-subprocess.run([sys.executable, '-B', str(ROOT / 'tools/sunstone-manifest.py'), 'emit',
-                '--manifest', str(app / 'manifest.json'), '--output', str(generated)], check=True)
+generated.mkdir(parents=True, exist_ok=True)
 (generated / 'FreeRTOS.h').write_text('#include <stdint.h>\ntypedef uint64_t TickType_t;\n')
 (generated / 'task.h').write_text('void vTaskDelay(TickType_t);\n')
 fixture = r'''
-#include "usb_empty_fail-app.h"
+#include "sunstone_app.h"
+void usb_empty_fail_main(const struct ss_grant *grant);
 #include <assert.h>
 #include <setjmp.h>
 #include <stdlib.h>
 static jmp_buf end;
 static unsigned mode, terminal, value;
+int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity)
+{ (void)priority; (void)stack_bytes; (void)affinity; return 0; }
+int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 int ss_live(void) { assert(!"The empty port never becomes attached."); return 0; }
 _Noreturn void ss_fail(uint32_t detail) { terminal = detail; longjmp(end, 1); }
 _Noreturn void ss_fail_value(uint32_t detail, uint32_t v)

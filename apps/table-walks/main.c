@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Forced EL1 table walks on a pinned Cortex-A76 task in the OS image. */
-#include "table_walks-app.h"
+#include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "a733_cpu_coherence.h"
@@ -8,6 +8,9 @@
 #include "result.h"
 #include <stdatomic.h>
 #include <string.h>
+
+void table_walks_main(const struct ss_grant *grant);
+void table_walks_init(void);
 static struct table_walk_result result;
 static StaticTask_t worker_state;
 static StackType_t worker_stack[1024];
@@ -17,6 +20,8 @@ void table_walks_worker(void *arg);
 
 void table_walks_init(void)
 {
+    ss_main_task(2, 8192, SS_CORE(6));
+    ss_progress_window(3000000);
     worker_task = xTaskCreateStaticAffinitySet(table_walks_worker, "table-walks", 1024, NULL, 3,
         worker_stack, &worker_state, 1u << 6);
     if (!worker_task) ss_fail(0x7a01);

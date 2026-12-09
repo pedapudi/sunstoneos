@@ -7,13 +7,15 @@
  * time to its last chunk, so the host computes a rate per core and the sum of the rates
  * of cores that read at the same time, without a tail where fast cores have finished. */
 #include "sunstone_app.h"
-#include "dram_scaling-app.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdatomic.h>
 #include <string.h>
 #include "result.h"
 #include "portable.h"
+
+void dram_scaling_main(const struct ss_grant *grant);
+void dram_scaling_init(void);
 _Static_assert(configNUMBER_OF_CORES == DS_CORES, "eight physical cores required");
 _Static_assert(sizeof(struct ds_result) <= 16384, "output grant");
 _Static_assert(DS_REGION_BYTES + DS_STAGGER_WRAP <= DS_SLOT_BYTES, "a region fits its slot");
@@ -110,6 +112,7 @@ static void worker(void *arg)
 }
 void dram_scaling_init(void)
 {
+    ss_main_task(2, 8192, SS_CORE(6));
     const struct ss_grant *g = ss_grant();
     if (!g || g->main_core != 6 || g->worker_cores != 0xbf) ss_fail(0xc701);
     for (unsigned core = 0; core < DS_CORES; ++core) {

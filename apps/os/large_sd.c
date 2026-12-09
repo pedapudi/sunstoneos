@@ -8,7 +8,10 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "app_large.h"
+#include "app_region.h"
 #include "../board/application.h"
+#include "../board/session.h"
+#include "os.h"
 #include "a733_mmc_platform_native.h"
 #include "a733_mapping_check.h"
 #include "a733_memory_uncached.h"
@@ -53,15 +56,18 @@ _Static_assert(OS_SD_IDENTIFY_US == IDENTIFY_US && OS_SD_READ_US == READ_US && O
 #define REGISTER_RECHECK_US 100u
 #define DMA_BUFFER (SUNXI_MMC_MAX_DMA_BLOCKS * 512u)
 
-/* True when the image declares a large region that the card loads: the PF bank must then be authorized at boot. */
-extern const struct ss_large_region __start_sunstone_large_regions[] __attribute__((weak));
-extern const struct ss_large_region __stop_sunstone_large_regions[] __attribute__((weak));
+/* True when the session lists a large region that the card loads (SS_EXTENT_LARGE): the PF bank must then be authorized at
+ * boot. */
 int os_large_sd_declared(void)
 {
 #ifdef OS_SD_WRITE
     return 1;                           /* a write-capable image always uses the card */
 #else
-    return __start_sunstone_large_regions && __start_sunstone_large_regions != __stop_sunstone_large_regions;
+    size_t bytes = 0;
+    const struct ss_large_region *r = os_session_extent(board_session_sealed(), SS_EXTENT_LARGE, &bytes);
+    for (size_t i = 0; r && i < bytes / sizeof(*r); ++i)
+        if (!(r[i].flags & SS_LARGE_UNFILLED)) return 1;
+    return 0;
 #endif
 }
 /* PF0 to PF6 are SD0 and its card detect (apps/sd-read-probe/main.c). */
@@ -338,7 +344,7 @@ static uint64_t first_fault_detail; static unsigned first_fault_piece, first_fau
 static uint64_t last_sector; static uint32_t last_count; static uint8_t *last_dma;
 /* --- completion by interrupt ------------------------------------------------------------------------------------------ */
 /* SMHC0 is GIC SPI 161, INTID 193, level high (board kernel sun60iw2p1.dtsi, sdc0). The route is emitted with the image's
- * routes (tools/sunstone-manifest.py). The handler follows the board kernel's sunxi_mmc_irq (sunxi-mmc.c:1271): read the
+ * routes (apps/os/image-tables.c). The handler follows the board kernel's sunxi_mmc_irq (sunxi-mmc.c:1271): read the
  * masked status, accumulate it, write the same bits back to the raw status to acknowledge, wake the waiter. The core arms
  * the mask per command, so nothing asserts while the card is idle; IDST stays with the core (the IDMAC interrupts are off). */
 static TaskHandle_t owner_task;
@@ -972,7 +978,10 @@ static int hw_enable_writes(const uint8_t *blob, size_t bytes)
 static int hw_set_write_region(uint8_t *base, size_t bytes)
 {
     uintptr_t a = (uintptr_t)base, e = a + bytes;
-    if (write_region || !base || (a & 63u) || bytes < 4096 || (bytes & 511u) || e < a || a < 0x42200000u || e > 0x48000000u) return 0;
+    /* The region is application memory from the ledger (ss_memory_acquire), which lies from APP_REGION_FLOOR to the end of the installed memory, or a
+     * manifest region in the window below it; memory_ok below requires the owner's own table to map every page of it writable and cacheable. The
+     * controller's DMA address is 34 bits, which covers all installed memory. */
+    if (write_region || !base || (a & 63u) || bytes < 4096 || (bytes & 511u) || e < a || a < UINT64_C(0x42200000) || e > APP_REGION_LIMIT) return 0;
     uintptr_t own[3][2] = {{(uintptr_t)buffers, sizeof buffers}, {(uintptr_t)write_buffer, sizeof write_buffer},
                            {(uintptr_t)descriptors, SUNXI_MMC_DMA_DESCRIPTORS * sizeof *descriptors}};
     for (unsigned i = 0; i < 3; ++i) if (a < own[i][0] + own[i][1] && own[i][0] < e) return 0;

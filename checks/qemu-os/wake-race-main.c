@@ -4,12 +4,23 @@
  *   mode 1: the USB state changes (os_application_usb_changed) after ss_usb_wait was called and before it registered.
  * The wrapper in wake-race.c makes the event happen at that point. Each call must end at the event, not at its 2 s timeout.
  * Result {tag, call result, elapsed us}. */
-#include "wake_race-app.h"
+#include "sunstone_app.h"
+
+void wake_race_main(const struct ss_grant *grant);
+void wake_race_init(void);
+/* The session's only input (checks/qemu-os-boot.py) is the first of the grant's regions. */
+#define WAKE_RACE_REGION_INPUT 0u
+
 #include "FreeRTOS.h"
 #include "task.h"
 #include "sunstone_deadline.h"
 
 volatile unsigned wake_race_mode;     /* 0: not armed, else 1 + the mode of the event the wrapper makes */
+
+void wake_race_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
+}
 
 void wake_race_main(const struct ss_grant *grant)
 {

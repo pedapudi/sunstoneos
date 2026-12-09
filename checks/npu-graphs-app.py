@@ -7,11 +7,11 @@ tools/npu_graph_layout.py); the EL0 ring, which opens only when every declared s
 declared depth is in flight and joins linked tensors; and ss_finish, which stops at detail 0x75f unless the client was
 closed. graph-add and graph-relu are computed, so a linked pair gives the output the device would.
 
-The application is built with the vectors, the manifest header and the model list of the board images:
-- the queue image: graph-relu under 31 names (apps/npu-graphs/queue-aliases.py) with apps/npu-graphs/manifest-queue.json.
+The application is built with the vectors, the session's NPU bounds and the model list of the board images:
+- the queue image: graph-relu under 31 names (apps/npu-graphs/queue-aliases.py) with the bounds of apps/npu-graphs/npu-queue.json.
   Its receipt must equal the board expectation (apps/npu-graphs/host.py queue_expectation for k = 1 to 128, 1,000 jobs, and
   the link), with no refusal for k up to 64 and refusals for k = 128;
-- the one-run-each image: graph-add and graph-relu with apps/npu-graphs/manifest.json. Both graphs must match.
+- the one-run-each image: graph-add and graph-relu with the bounds of apps/npu-graphs/npu.json. Both graphs must match.
 graph-add under 31 names is refused as a queue image: its linked pair cannot reproduce the reference. Negative and mutation cases: a queue list
 shorter than the 31 declared slots has the open refused (fault 0xb001); a main.c that opens the ring without registering
 faults the same way, and one that guards on the graphs the OS image links (none) faults at 0xa100.
@@ -28,9 +28,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path.home() / '.cache/sunstoneos'
 CHECK_INPUTS = ('apps/npu-graphs/main.c', 'apps/npu-graphs/vectors.py', 'apps/npu-graphs/host.py', 'apps/npu-graphs/receipt.h',
-                'apps/npu-graphs/vectors.h', 'apps/npu-graphs/queue-aliases.py', 'apps/npu-graphs/manifest-queue.json', 'apps/npu-graphs/npu-queue.json', 'apps/npu-graphs/npu-joined.json',
-                'apps/npu-graphs/manifest.json', 'apps/npu-graphs/npu.json', 'include/sunstone_app.h', 'include/sunstone_npu_queue.h',
-                'tools/sunstone-manifest.py', 'tools/npu_graph_layout.py', 'checks/npu-graphs-app/sdk.c',
+                'apps/npu-graphs/vectors.h', 'apps/npu-graphs/queue-aliases.py', 'apps/npu-graphs/npu-queue.json', 'apps/npu-graphs/npu-joined.json',
+                'apps/npu-graphs/npu.json', 'include/sunstone_app.h', 'include/sunstone_npu_queue.h',
+                'tools/npu_graph_layout.py', 'checks/npu-graphs-app/sdk.c',
                 'apps/os/admission.c')
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
 CLANG = '/usr/bin/clang-21'
@@ -62,11 +62,7 @@ def run(command, **options):
     return done
 
 
-# The session's NPU bounds of each manifest's image (tools/session.py --npu); the joined image names its own.
-BOUNDS = {'manifest.json': 'npu.json', 'manifest-queue.json': 'npu-queue.json'}
-
-
-def image(case, names, database, manifest, queue, main=None, defines=(), bounds=None):
+def image(case, names, database, bounds, queue, main=None, defines=()):
     """Build the application for one model list and run it: (exit status, stdout, receipt bytes)."""
     out = a.output / case
     out.mkdir(parents=True, exist_ok=True)
@@ -75,7 +71,6 @@ def image(case, names, database, manifest, queue, main=None, defines=(), bounds=
     env = dict(os.environ, SUNSTONE_NPU_MODEL_DB=str(database))
     run([sys.executable, str(APP / 'vectors.py'), '--artifacts', str(database.parent / 'artifacts.json'), '--models',
          str(out / 'linked.json'), '--runtime-models', str(out / 'list.json'), '--output', str(out / 'vectors.c')], env=env)
-    run([sys.executable, str(ROOT / 'tools/sunstone-manifest.py'), 'emit', '--manifest', str(manifest), '--output', str(out / 'app')])
     entries = {m['name']: m for m in json.loads(database.read_text())['models']}
     table = json.loads((database.parent / 'artifacts.json').read_text())
     layout = npu_graph_layout.regions([table[n]['model'] for n in names])
@@ -88,12 +83,12 @@ def image(case, names, database, manifest, queue, main=None, defines=(), bounds=
     (out / 'model_graphs.c').write_text(
         '#include <stddef.h>\nstruct model_graph { int kind; unsigned inputs, outputs; size_t in_bytes[4], out_bytes[4]; size_t read, write; };\n'
         'const struct model_graph model_graphs[] = {%s};\n' % ','.join(rows))
-    npu = json.loads((bounds or APP / BOUNDS[manifest.name]).read_text())
+    npu = json.loads(bounds.read_text())
     decl = ['-DNPU_GRAPHS_DECL_%s=%du' % (k.upper(), npu.get(k, 0)) for k in ('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes',
                                                                           'sequences')]
     binary = out / 'application'
     run([CLANG, '-std=gnu11', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', '-w',
-         '-I' + str(MODEL), '-I' + str(out / 'app'), '-I' + str(APP), '-I' + str(ROOT / 'include'), *decl,
+         '-I' + str(MODEL), '-I' + str(APP), '-I' + str(ROOT / 'include'), *decl,
          *(['-DNPU_GRAPHS_QUEUE=1'] if queue else []), *('-D' + d for d in defines), str(main or a.main), str(MODEL / 'sdk.c'), str(out / 'vectors.c'),
          str(out / 'model_graphs.c'), '-lm', '-o', str(binary)])
     receipt = out / 'receipt.bin'
@@ -116,7 +111,7 @@ aliases = a.output / 'aliases'
 run([sys.executable, str(APP / 'queue-aliases.py'), '--graph', 'graph-relu', '--count', '31', '--artifacts', str(artifacts_path),
      '--output', str(aliases)])
 names = json.loads((aliases / 'list.json').read_text())['npu_models']
-status, text, raw = image('queue', names, aliases / 'models.json', APP / 'manifest-queue.json', True)
+status, text, raw = image('queue', names, aliases / 'models.json', APP / 'npu-queue.json', True)
 assert status == 0 and raw, text
 wrong = matches(raw, host.queue_expectation(DEPTHS, 1000))
 assert not wrong, ('queue receipt differs from the board expectation', wrong[:8])
@@ -130,8 +125,7 @@ print('queue image: 31 slots, receipt equals the board expectation; refusals at 
 # open; the linked pair is registered
 # as one joined sequence before the sweep, and the joined row follows the link row. Its first joined job runs with handle 2's
 # input and output zeroed, so both outputs equal the reference only if it ran both parts in order.
-status, text, raw = image('joined', names, aliases / 'models.json', APP / 'manifest-queue.json', True, defines=['NPU_GRAPHS_JOINED=1'],
-                          bounds=APP / 'npu-joined.json')
+status, text, raw = image('joined', names, aliases / 'models.json', APP / 'npu-joined.json', True, defines=['NPU_GRAPHS_JOINED=1'])
 assert status == 0 and raw, text
 wrong = matches(raw, host.queue_expectation(DEPTHS, 1000, joined=64))
 assert not wrong, ('joined receipt differs from the board expectation', wrong[:8])
@@ -139,13 +133,13 @@ rows = host.decode(raw, queue=True)['queue']
 assert rows[-2]['link'] and rows[-1]['joined'] and rows[-1]['status'] == 'match' and rows[-1]['rounds'] == 64, rows[-2:]
 print('joined image: the linked pair as one joined sequence matches the reference; receipt equals the board expectation')
 # Mutation: a session that states no sequence refuses an open that asks for one (fault 0xb001, the answer -1).
-status, text, raw = image('joined-undeclared', names, aliases / 'models.json', APP / 'manifest-queue.json', True,
+status, text, raw = image('joined-undeclared', names, aliases / 'models.json', APP / 'npu-queue.json', True,
                           defines=['NPU_GRAPHS_JOINED=1'])
 assert status == 2 and 'FIRST_FAULT detail=0000b001 value=ffffffff' in text, text
 print('PASS mutation: the joined image opened with a sequence its session does not state is refused, fault 0xb001')
 
 # A list shorter than the declared slots: the open is refused.
-status, text, raw = image('queue-short', names[:3], aliases / 'models.json', APP / 'manifest-queue.json', True)
+status, text, raw = image('queue-short', names[:3], aliases / 'models.json', APP / 'npu-queue.json', True)
 assert status == 2 and 'FIRST_FAULT detail=0000b001 value=ffffffff' in text, text
 print('queue image with 3 of 31 slots: the open is refused, fault 0xb001')
 
@@ -156,7 +150,7 @@ adds = a.output / 'aliases-add'
 run([sys.executable, str(APP / 'queue-aliases.py'), '--graph', 'graph-add', '--count', '31', '--artifacts', str(artifacts_path),
      '--output', str(adds)])
 status, text, raw = image('queue-add', json.loads((adds / 'list.json').read_text())['npu_models'], adds / 'models.json',
-                          APP / 'manifest-queue.json', True)
+                          APP / 'npu-queue.json', True)
 assert status == 0 and raw, text
 link = host.decode(raw, queue=True)['queue'][-1]
 assert link['link'] and link['status'] == 'mismatch', link
@@ -168,7 +162,7 @@ plain.mkdir(exist_ok=True)
 (plain / 'models.json').write_text(json.dumps(fixtures))
 (plain / 'artifacts.json').write_text(json.dumps(artifacts))
 pair = ['graph-add', 'graph-relu']
-status, text, raw = image('plain', pair, plain / 'models.json', APP / 'manifest.json', False)
+status, text, raw = image('plain', pair, plain / 'models.json', APP / 'npu.json', False)
 assert status == 0 and raw, text
 entries = {m['name']: m for m in fixtures['models']}
 sizes = [tuple(sum(t['logical_bytes'] for t in entries[n][f]) for f in ('inputs', 'outputs')) for n in pair]
@@ -179,15 +173,15 @@ print('one-run-each image: graph-add and graph-relu match')
 # Mutations of main.c, each the defect of the main.c before registration (fa2e0c13 to this series): the queue image opens the
 # ring without registering a graph, and the one-run-each image guards on the graphs the OS image links, which are none.
 source = a.main.read_text()
-for case, queue, listed, database, manifest, old, new, detail in (
-        ('no-registration', True, names, aliases / 'models.json', APP / 'manifest-queue.json',
+for case, queue, listed, database, bounds, old, new, detail in (
+        ('no-registration', True, names, aliases / 'models.json', APP / 'npu-queue.json',
          '    register_graphs();\n    uint64_t begin', '    uint64_t begin', 'b001'),
-        ('linked-guard', False, pair, plain / 'models.json', APP / 'manifest.json',
+        ('linked-guard', False, pair, plain / 'models.json', APP / 'npu.json',
          'if (total == 0 || total > NPU_GRAPHS_MAX)', 'if (npu_graph_count == 0 || total > NPU_GRAPHS_MAX)', 'a100')):
     assert source.count(old) == 1, case
     mutant = a.output / (case + '-main.c')
     mutant.write_text(source.replace(old, new))
-    status, text, raw = image(case, listed, database, manifest, queue, main=mutant)
+    status, text, raw = image(case, listed, database, bounds, queue, main=mutant)
     assert status == 2 and 'FIRST_FAULT detail=0000' + detail in text, (case, text)
     print('mutation %s: fault 0x%s' % (case, detail))
 print('PASS npu-graphs application on the host model')

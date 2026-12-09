@@ -22878,7 +22878,7 @@
   },
   {
    "name": "config.spi71.stored_priority",
-   "source": "source: tools/sunstone-manifest.py:345 applied at platform/a733-smp-cached/irq_table.c:73-74",
+   "source": "source: apps/os/image-tables.c:68 applied at platform/a733-smp-cached/irq_table.c:73-74",
    "view": {
     "el": 3,
     "security": "secure",
@@ -22887,12 +22887,12 @@
    "core": null,
    "status": "from-source",
    "value": 216,
-   "source_ref": "tools/sunstone-manifest.py:345 applied at platform/a733-smp-cached/irq_table.c:73-74",
+   "source_ref": "apps/os/image-tables.c:68 applied at platform/a733-smp-cached/irq_table.c:73-74",
    "note": "route of every OS image"
   },
   {
    "name": "config.spi71.route_core",
-   "source": "source: tools/sunstone-manifest.py:345 applied at platform/a733-smp-cached/irq_table.c:76",
+   "source": "source: apps/os/image-tables.c:68 applied at platform/a733-smp-cached/irq_table.c:76",
    "view": {
     "el": 3,
     "security": "secure",
@@ -22901,7 +22901,7 @@
    "core": null,
    "status": "from-source",
    "value": 0,
-   "source_ref": "tools/sunstone-manifest.py:345 applied at platform/a733-smp-cached/irq_table.c:76",
+   "source_ref": "apps/os/image-tables.c:68 applied at platform/a733-smp-cached/irq_table.c:76",
    "note": "route of every OS image"
   },
   {
@@ -22962,7 +22962,7 @@
   },
   {
    "name": "config.spi187.stored_priority",
-   "source": "source: tools/sunstone-manifest.py:346 applied at platform/a733-smp-cached/irq_table.c:73-74",
+   "source": "source: apps/os/image-tables.c:73 applied at platform/a733-smp-cached/irq_table.c:73-74",
    "view": {
     "el": 3,
     "security": "secure",
@@ -22971,12 +22971,12 @@
    "core": null,
    "status": "from-source",
    "value": 216,
-   "source_ref": "tools/sunstone-manifest.py:346 applied at platform/a733-smp-cached/irq_table.c:73-74",
+   "source_ref": "apps/os/image-tables.c:73 applied at platform/a733-smp-cached/irq_table.c:73-74",
    "note": "route of images with SUNSTONE_BOARD_USB2_IRQ"
   },
   {
    "name": "config.spi187.route_core",
-   "source": "source: tools/sunstone-manifest.py:346 applied at platform/a733-smp-cached/irq_table.c:76",
+   "source": "source: apps/os/image-tables.c:73 applied at platform/a733-smp-cached/irq_table.c:76",
    "view": {
     "el": 3,
     "security": "secure",
@@ -22985,7 +22985,7 @@
    "core": null,
    "status": "from-source",
    "value": 0,
-   "source_ref": "tools/sunstone-manifest.py:346 applied at platform/a733-smp-cached/irq_table.c:76",
+   "source_ref": "apps/os/image-tables.c:73 applied at platform/a733-smp-cached/irq_table.c:76",
    "note": "route of images with SUNSTONE_BOARD_USB2_IRQ"
   },
   {
@@ -23014,7 +23014,7 @@
    "status": "from-source",
    "value": 1,
    "source_ref": "platform/a733-smp-cached/irq_table.c:70",
-   "note": "route of NPU images (OS_NPU_CORE is 1, apps/os/npu.h:6)"
+   "note": "route of every OS image but the probe (OS_NPU_CORE is 1, apps/os/npu.h:6)"
   },
   {
    "name": "config.spi97.group_modifier",
@@ -23028,7 +23028,7 @@
    "status": "from-source",
    "value": 0,
    "source_ref": "platform/a733-smp-cached/irq_table.c:71",
-   "note": "route of NPU images (OS_NPU_CORE is 1, apps/os/npu.h:6)"
+   "note": "route of every OS image but the probe (OS_NPU_CORE is 1, apps/os/npu.h:6)"
   },
   {
    "name": "config.spi97.trigger_level",
@@ -23042,11 +23042,11 @@
    "status": "from-source",
    "value": 1,
    "source_ref": "platform/a733-smp-cached/irq_table.c:72",
-   "note": "route of NPU images (OS_NPU_CORE is 1, apps/os/npu.h:6)"
+   "note": "route of every OS image but the probe (OS_NPU_CORE is 1, apps/os/npu.h:6)"
   },
   {
    "name": "config.spi97.stored_priority",
-   "source": "source: tools/sunstone-manifest.py:347 applied at platform/a733-smp-cached/irq_table.c:73-74",
+   "source": "source: apps/os/image-tables.c:77 applied at platform/a733-smp-cached/irq_table.c:73-74",
    "view": {
     "el": 3,
     "security": "secure",
@@ -23055,12 +23055,12 @@
    "core": null,
    "status": "from-source",
    "value": 216,
-   "source_ref": "tools/sunstone-manifest.py:347 applied at platform/a733-smp-cached/irq_table.c:73-74",
-   "note": "route of NPU images (OS_NPU_CORE is 1, apps/os/npu.h:6)"
+   "source_ref": "apps/os/image-tables.c:77 applied at platform/a733-smp-cached/irq_table.c:73-74",
+   "note": "route of every OS image but the probe (OS_NPU_CORE is 1, apps/os/npu.h:6)"
   },
   {
    "name": "config.spi97.route_core",
-   "source": "source: tools/sunstone-manifest.py:347 applied at platform/a733-smp-cached/irq_table.c:76",
+   "source": "source: apps/os/image-tables.c:77 applied at platform/a733-smp-cached/irq_table.c:76",
    "view": {
     "el": 3,
     "security": "secure",
@@ -23069,8 +23069,8 @@
    "core": null,
    "status": "from-source",
    "value": 1,
-   "source_ref": "tools/sunstone-manifest.py:347 applied at platform/a733-smp-cached/irq_table.c:76",
-   "note": "route of NPU images (OS_NPU_CORE is 1, apps/os/npu.h:6)"
+   "source_ref": "apps/os/image-tables.c:77 applied at platform/a733-smp-cached/irq_table.c:76",
+   "note": "route of every OS image but the probe (OS_NPU_CORE is 1, apps/os/npu.h:6)"
   },
   {
    "name": "config.spi97.ns_view_priority",
@@ -23083,7 +23083,7 @@
    "core": null,
    "status": "derived",
    "value": 176,
-   "note": "IHI0069 4.8.1: (stored << 1) & 0xff; INTID 97 measured 0xb0 for stored 0xd8; route of NPU images (OS_NPU_CORE is 1, apps/os/npu.h:6)",
+   "note": "IHI0069 4.8.1: (stored << 1) & 0xff; INTID 97 measured 0xb0 for stored 0xd8; route of every OS image but the probe (OS_NPU_CORE is 1, apps/os/npu.h:6)",
    "derived_from": "config.spi97.stored_priority"
   },
   {
@@ -23098,7 +23098,7 @@
    "status": "from-source",
    "value": 1,
    "source_ref": "platform/a733-smp-cached/irq_table.c:70",
-   "note": "route of audio and DMA images"
+   "note": "route of images with the DMA service, and resident images (I2S)"
   },
   {
    "name": "config.spi143.group_modifier",
@@ -23112,7 +23112,7 @@
    "status": "from-source",
    "value": 0,
    "source_ref": "platform/a733-smp-cached/irq_table.c:71",
-   "note": "route of audio and DMA images"
+   "note": "route of images with the DMA service, and resident images (I2S)"
   },
   {
    "name": "config.spi143.trigger_level",
@@ -23126,11 +23126,11 @@
    "status": "from-source",
    "value": 1,
    "source_ref": "platform/a733-smp-cached/irq_table.c:72",
-   "note": "route of audio and DMA images"
+   "note": "route of images with the DMA service, and resident images (I2S)"
   },
   {
    "name": "config.spi143.stored_priority",
-   "source": "source: tools/sunstone-manifest.py:348-349 applied at platform/a733-smp-cached/irq_table.c:73-74",
+   "source": "source: apps/os/image-tables.c:98-100 applied at platform/a733-smp-cached/irq_table.c:73-74",
    "view": {
     "el": 3,
     "security": "secure",
@@ -23139,12 +23139,12 @@
    "core": null,
    "status": "from-source",
    "value": 216,
-   "source_ref": "tools/sunstone-manifest.py:348-349 applied at platform/a733-smp-cached/irq_table.c:73-74",
-   "note": "route of audio and DMA images"
+   "source_ref": "apps/os/image-tables.c:98-100 applied at platform/a733-smp-cached/irq_table.c:73-74",
+   "note": "route of images with the DMA service, and resident images (I2S)"
   },
   {
    "name": "config.spi143.route_core",
-   "source": "source: tools/sunstone-manifest.py:348-349 applied at platform/a733-smp-cached/irq_table.c:76",
+   "source": "source: apps/os/image-tables.c:98-100 applied at platform/a733-smp-cached/irq_table.c:76",
    "view": {
     "el": 3,
     "security": "secure",
@@ -23153,8 +23153,8 @@
    "core": null,
    "status": "from-source",
    "value": 0,
-   "source_ref": "tools/sunstone-manifest.py:348-349 applied at platform/a733-smp-cached/irq_table.c:76",
-   "note": "route of audio and DMA images"
+   "source_ref": "apps/os/image-tables.c:98-100 applied at platform/a733-smp-cached/irq_table.c:76",
+   "note": "route of images with the DMA service, and resident images (I2S)"
   },
   {
    "name": "config.spi143.ns_view_priority",
@@ -23167,7 +23167,7 @@
    "core": null,
    "status": "derived",
    "value": 176,
-   "note": "IHI0069 4.8.1: (stored << 1) & 0xff; INTID 97 measured 0xb0 for stored 0xd8; route of audio and DMA images",
+   "note": "IHI0069 4.8.1: (stored << 1) & 0xff; INTID 97 measured 0xb0 for stored 0xd8; route of images with the DMA service, and resident images (I2S)",
    "derived_from": "config.spi143.stored_priority"
   },
   {
@@ -23182,7 +23182,7 @@
    "status": "from-source",
    "value": 1,
    "source_ref": "platform/a733-smp-cached/irq_table.c:70",
-   "note": "route of GPU images (core 2 or the application core)"
+   "note": "route of GPU images (the service core)"
   },
   {
    "name": "config.spi95.group_modifier",
@@ -23196,7 +23196,7 @@
    "status": "from-source",
    "value": 0,
    "source_ref": "platform/a733-smp-cached/irq_table.c:71",
-   "note": "route of GPU images (core 2 or the application core)"
+   "note": "route of GPU images (the service core)"
   },
   {
    "name": "config.spi95.trigger_level",
@@ -23210,11 +23210,11 @@
    "status": "from-source",
    "value": 1,
    "source_ref": "platform/a733-smp-cached/irq_table.c:72",
-   "note": "route of GPU images (core 2 or the application core)"
+   "note": "route of GPU images (the service core)"
   },
   {
    "name": "config.spi95.stored_priority",
-   "source": "source: tools/sunstone-manifest.py:350 applied at platform/a733-smp-cached/irq_table.c:73-74",
+   "source": "source: apps/os/image-tables.c:105 applied at platform/a733-smp-cached/irq_table.c:73-74",
    "view": {
     "el": 3,
     "security": "secure",
@@ -23223,12 +23223,12 @@
    "core": null,
    "status": "from-source",
    "value": 216,
-   "source_ref": "tools/sunstone-manifest.py:350 applied at platform/a733-smp-cached/irq_table.c:73-74",
-   "note": "route of GPU images (core 2 or the application core)"
+   "source_ref": "apps/os/image-tables.c:105 applied at platform/a733-smp-cached/irq_table.c:73-74",
+   "note": "route of GPU images (the service core)"
   },
   {
    "name": "config.spi95.route_core",
-   "source": "source: tools/sunstone-manifest.py:350 applied at platform/a733-smp-cached/irq_table.c:76",
+   "source": "source: apps/os/image-tables.c:105 applied at platform/a733-smp-cached/irq_table.c:76",
    "view": {
     "el": 3,
     "security": "secure",
@@ -23237,8 +23237,8 @@
    "core": null,
    "status": "from-source",
    "value": 0,
-   "source_ref": "tools/sunstone-manifest.py:350 applied at platform/a733-smp-cached/irq_table.c:76",
-   "note": "route of GPU images (core 2 or the application core)"
+   "source_ref": "apps/os/image-tables.c:105 applied at platform/a733-smp-cached/irq_table.c:76",
+   "note": "route of GPU images (the service core)"
   },
   {
    "name": "config.spi95.ns_view_priority",
@@ -23251,7 +23251,7 @@
    "core": null,
    "status": "derived",
    "value": 176,
-   "note": "IHI0069 4.8.1: (stored << 1) & 0xff; INTID 97 measured 0xb0 for stored 0xd8; route of GPU images (core 2 or the application core)",
+   "note": "IHI0069 4.8.1: (stored << 1) & 0xff; INTID 97 measured 0xb0 for stored 0xd8; route of GPU images (the service core)",
    "derived_from": "config.spi95.stored_priority"
   },
   {

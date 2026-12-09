@@ -1,6 +1,6 @@
 /* Admission of the application's large regions through the ledger (docs/designs/large-app-regions.md).
- * It runs once, on one core, before the scheduler starts. The records come from the section
- * "sunstone_large_regions"; the usable upper memory comes from the board: the ranges that the DRAM
+ * It runs once, on one core, before the scheduler starts. The records come from the session
+ * (SS_EXTENT_LARGE); the usable upper memory comes from the board: the ranges that the DRAM
  * decode check passed. */
 #include "app_large.h"
 #include "../board/application.h"
@@ -25,8 +25,9 @@
 #include <stdint.h>
 #include <string.h>
 
-extern const struct ss_large_region __start_sunstone_large_regions[] __attribute__((weak));
-extern const struct ss_large_region __stop_sunstone_large_regions[] __attribute__((weak));
+#include "../board/session.h"
+/* The session's large-region records, in index order (SS_EXTENT_LARGE); none without the extent. */
+static const struct ss_large_region *large_records;
 
 /* The usable upper memory is what the installed kernel tables map as the EL1-only non-global block: the 2 MiB blocks
  * of level-1 slot 1 from 0x48000000 (the first 128 MiB are the window every space shares) and each level-1 slot from
@@ -67,11 +68,13 @@ __attribute__((weak)) void os_large_report(const struct large_slot *slot, const 
 /* The application's ASID, taken once from the pool and never given back (include/app_region.h). */
 static struct app_asid_pool asids;
 static uint16_t owner_asid;
-/* Sized by the image's generated tables from the manifest. */
-extern const unsigned os_large_capacity;
-extern struct large_slot os_large_slot_storage[];
-extern const unsigned os_ledger_capacity;
-extern struct app_region_entry os_large_entry_storage[];
+/* The large regions a session page can list, and the view's entries: those regions, the session's inputs and outputs, and
+ * five extents of the OS in the application's space (the main stack, the NPU reservation, the published result record, the
+ * thermal reading table and the headset's state). */
+#define LARGE_CAPACITY SS_SESSION_LARGE_MAX
+#define LEDGER_CAPACITY (SS_SESSION_LARGE_MAX + SS_SESSION_FACTS_MAX + 5u)
+static struct large_slot slots[LARGE_CAPACITY];
+static struct app_region_entry view_entries[LEDGER_CAPACITY];
 /* The ledger of the unified memory allocator (docs/designs/unified-memory.md). Its first entries come from this array;
  * it carves the pages for the rest from the memory it manages. The chunk policy bytes cover the DRAM the ledger can
  * hold, 2 MiB each, from the first byte of usable memory to the end of the installed memory. */
@@ -86,7 +89,6 @@ static struct app_region_ledger view;
 /* One space: the root and a level-2 table per upper slot, the most it can need (app_region.h). */
 static uint64_t arena_pages[APP_SPACE_PAGES][512] __attribute__((aligned(4096)));
 static struct app_table_arena arena;
-static struct large_slot *const slots = os_large_slot_storage;
 static struct app_space space;
 static unsigned slot_count;
 static int admitted, ledger_ready;
@@ -215,15 +217,15 @@ static int export_one(void *ctx, const struct umem_extent *e)
 {
     struct export_state *x = ctx;
     if (e->owner == UMEM_OWNER_KERNEL && !e->access) return 0;
-    if (x->count >= os_ledger_capacity) { x->refused = 1; return 1; }
-    os_large_entry_storage[x->count++] = (struct app_region_entry){e->base, e->bytes, x->owner, e->access};
+    if (x->count >= LEDGER_CAPACITY) { x->refused = 1; return 1; }
+    view_entries[x->count++] = (struct app_region_entry){e->base, e->bytes, x->owner, e->access};
     return 0;
 }
 static int export_regions(uint16_t owner)
 {
     struct export_state x = {0, 0, owner};
-    view = (struct app_region_ledger){.entry = os_large_entry_storage, .capacity = os_ledger_capacity};
-    memset(os_large_entry_storage, 0, sizeof *os_large_entry_storage * os_ledger_capacity);
+    view = (struct app_region_ledger){.entry = view_entries, .capacity = LEDGER_CAPACITY};
+    memset(view_entries, 0, sizeof view_entries);
     (void)umem_for_each(&ledger, owner, export_one, &x);
     if (!x.refused) (void)umem_for_each(&ledger, UMEM_OWNER_KERNEL, export_one, &x);
     /* The table builder scans the view once per block it maps: it sees the exported entries, not the storage sized for
@@ -259,8 +261,9 @@ static int large_failed(unsigned step)
 }
 int os_large_prepare(void)
 {
-    unsigned count = __start_sunstone_large_regions ? (unsigned)(__stop_sunstone_large_regions - __start_sunstone_large_regions) : 0;
-    const struct ss_manifest *manifest = ss_application.manifest;
+    size_t record_bytes = 0;
+    large_records = os_session_extent(board_session_sealed(), SS_EXTENT_LARGE, &record_bytes);
+    unsigned count = (unsigned)(record_bytes / sizeof(struct ss_large_region));
     if (admitted) return large_failed(1);
     uint64_t ttbr;
     __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr));
@@ -273,8 +276,8 @@ int os_large_prepare(void)
     if (!ledger_prepare()) return large_failed(3);
     os_kernel_l1_head(base_l1);
     os_kernel_l2_slot1(base_l2);
-    if (!owner_asid || count > os_large_capacity) return large_failed(2);
-    if (large_admit_with(&region_allocator, owner_asid, __start_sunstone_large_regions, count, slots, os_large_capacity)) return large_failed(7);
+    if (!owner_asid || count > LARGE_CAPACITY || record_bytes % sizeof(struct ss_large_region)) return large_failed(2);
+    if (large_admit_with(&region_allocator, owner_asid, large_records, count, slots, LARGE_CAPACITY)) return large_failed(7);
     /* The NPU's reservation comes from what the regions left: the largest extent it can address, trimmed to what the runtime
      * places. It belongs to the application and is mapped in its space. A refusal is recorded and leaves the NPU unprepared
      * (os_npu_start refuses); it does not stop the application. */
@@ -292,13 +295,15 @@ int os_large_prepare(void)
         for (unsigned i = 0; i < outputs; ++i) memset((void *)(uintptr_t)out[i].address, 0, (size_t)out[i].bytes);
     }
     /* The main stack: a 2 MiB block that the guard owner holds below it, so that an overflow is an EL0 fault in memory
-     * no space maps. The stack is at the bottom of its own block. Where no extent is free the static stack stays. */
-    if (manifest) {
+     * no space maps. The stack is at the bottom of its own block, whose size bounds the stack the init hook may ask for
+     * (ss_main_task), which runs after the tables are built. In an image without an application, or where no extent is
+     * free, the static stack stays. */
+    if (ss_application.main) {
         uint64_t base, bytes;
         if (region_take(0, APP_REGION_GUARD_OWNER, 2 * APP_REGION_BLOCK, 0, &base, &bytes) == 0) {
             (void)region_give(0, APP_REGION_GUARD_OWNER, base);
             if (region_take_at(APP_REGION_GUARD_OWNER, base, APP_REGION_BLOCK, 0) == 0 &&
-                region_take_at(owner_asid, base + APP_REGION_BLOCK, manifest->stack_bytes, APP_REGION_READ | APP_REGION_WRITE) == 0)
+                region_take_at(owner_asid, base + APP_REGION_BLOCK, APP_REGION_BLOCK, APP_REGION_READ | APP_REGION_WRITE) == 0)
                 main_stack = (void *)(uintptr_t)(base + APP_REGION_BLOCK);
             else
                 (void)region_give(0, APP_REGION_GUARD_OWNER, base);     /* give back what the pair took */
@@ -396,7 +401,7 @@ static const struct umem_space_ops space_ops = {UMEM_SPACE_CPU, space_map, space
 /* The extent's access record marks memory a device class holds (os_memory_held_acquire): the bit is above the SS_ACCESS_*
  * bits and no space builder maps it, which read only the CPU bits. */
 #define HELD 0x80u
-_Static_assert(!(HELD & (SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE | SS_ACCESS_SCRATCH)),
+_Static_assert(!(HELD & (SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE)),
                "the held mark is outside the access bits");
 static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t at, uint64_t *base)
 {
@@ -441,19 +446,33 @@ int os_large_release(uint64_t base, unsigned held)
 }
 
 /* A GPU queue lease (platform/a733/gpu_queue.c): memory that os_large_acquire took with GPU access, which no release
- * gives back, so the GPU's fixed map stays valid; or an input region the manifest marks gpu-read, which the generator
- * places on whole 2 MiB blocks and EL3 published before the run. The access is the SS_ACCESS_* bits. */
+ * gives back, so the GPU's fixed map stays valid; or an input of the session that starts on a 2 MiB block, which the GPU
+ * reads: its blocks hold no other input or output, and nothing writes them after the upload. The access is the SS_ACCESS_*
+ * bits. */
+static int input_on_blocks(uint64_t address, uint64_t *bytes)
+{
+    unsigned inputs = 0, outputs = 0;
+    const struct ss_input_fact *in = os_session_inputs(&inputs);
+    const struct ss_output_fact *out = os_session_outputs(&outputs);
+    if (address & (APP_REGION_BLOCK - 1)) return 0;
+    for (unsigned i = 0; i < inputs; ++i) {
+        if (in[i].address != address || !in[i].bytes) continue;
+        const uint64_t end = (address + in[i].bytes + APP_REGION_BLOCK - 1) & ~(uint64_t)(APP_REGION_BLOCK - 1);
+        for (unsigned j = 0; j < inputs; ++j)
+            if (j != i && in[j].address < end && in[j].address + in[j].bytes > address) return 0;
+        for (unsigned j = 0; j < outputs; ++j)
+            if (out[j].address < end && out[j].address + out[j].bytes > address) return 0;
+        *bytes = end - address;
+        return 1;
+    }
+    return 0;
+}
 int os_large_gpu_lease(uint64_t address, uint64_t *bytes, unsigned *access)
 {
     if (!bytes || !access) return 0;
-    const struct ss_manifest *m = ss_application.manifest;
-    for (unsigned i = 0; m && i < m->region_count; ++i) {
-        const struct ss_region *r = &m->regions[i];
-        if (r->kind == SS_REGION_INPUT && (r->access & SS_ACCESS_GPU_READ) && r->address == address && r->bytes) {
-            *bytes = (r->bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1);
-            *access = r->access & (SS_ACCESS_READ | SS_ACCESS_GPU_READ);
-            return 1;
-        }
+    if (input_on_blocks(address, bytes)) {
+        *access = SS_ACCESS_READ | SS_ACCESS_GPU_READ;
+        return 1;
     }
     struct umem_buf b;
     struct umem_extent e;
@@ -536,16 +555,14 @@ TaskHandle_t os_task_create_static(const void *space,TaskFunction_t entry,const 
 }
 static uint64_t owner_ttbr;          /* the application's tag points here */
 
-/* Tasks of the application that wait for a region: a task waits on one region at a time, so the list holds
- * one entry per task of the application (the main task and its workers), sized by the generated tables. */
-extern const unsigned os_large_waiter_capacity;
-extern TaskHandle_t os_large_waiter_task[];
-extern unsigned os_large_waiter_region[];
-#define WAITER_GAVE 0x80000000u       /* in os_large_waiter_region: the loader gave this waiter a notification */
+/* A task waiting for a region: a node on its stack, linked into the list while the wait lasts, inside the kernel
+ * critical section that the loader's wake-up takes. */
+struct large_waiter { TaskHandle_t task; unsigned region, gave; struct large_waiter *next; };
+static struct large_waiter *large_waiters;
 
 struct large_slot *os_large_slot_mutable(unsigned index) { return index < slot_count ? &slots[index] : 0; }
 const struct ss_large_region *os_large_record(unsigned index)
-{ return index < slot_count ? &__start_sunstone_large_regions[index] : 0; }
+{ return index < slot_count ? &large_records[index] : 0; }
 
 /* The space's tag value; the hook installs it at the switch to a tagged task. */
 static void install_space(uint64_t kernel_ttbr)
@@ -590,11 +607,11 @@ void os_large_finish(unsigned index, unsigned state, uint32_t error)
     if (index >= slot_count) return;
     slots[index].error = error;
     __atomic_store_n(&slots[index].state, state, __ATOMIC_RELEASE);
-    taskENTER_CRITICAL();           /* a waiter leaves its entry in the same critical section */
-    for (unsigned i = 0; i < os_large_waiter_capacity; ++i)
-        if (os_large_waiter_task[i] && (os_large_waiter_region[i] & ~WAITER_GAVE) == index) {
-            os_large_waiter_region[i] |= WAITER_GAVE;
-            xTaskNotifyGiveIndexed(os_large_waiter_task[i], SS_NOTIFY_DEADLINE);
+    taskENTER_CRITICAL();           /* a waiter leaves the list in the same critical section */
+    for (struct large_waiter *w = large_waiters; w; w = w->next)
+        if (w->region == index) {
+            w->gave = 1;
+            xTaskNotifyGiveIndexed(w->task, SS_NOTIFY_DEADLINE);
         }
     taskEXIT_CRITICAL();
 }
@@ -602,13 +619,11 @@ void os_large_finish(unsigned index, unsigned state, uint32_t error)
 int ss_large_wait(unsigned index, uint64_t timeout_us)
 {
     if (index >= slot_count) return -1;
-    TaskHandle_t self = xTaskGetCurrentTaskHandle();
-    unsigned entry = os_large_waiter_capacity;
+    struct large_waiter self = {xTaskGetCurrentTaskHandle(), index, 0, 0};
     taskENTER_CRITICAL();
-    for (unsigned i = 0; i < os_large_waiter_capacity && entry == os_large_waiter_capacity; ++i)
-        if (!os_large_waiter_task[i]) { os_large_waiter_task[i] = self; os_large_waiter_region[i] = index; entry = i; }
+    self.next = large_waiters;
+    large_waiters = &self;
     taskEXIT_CRITICAL();
-    if (entry == os_large_waiter_capacity) return -1;            /* more waiting tasks than the application has */
     TickType_t ticks = (TickType_t)((timeout_us + 999) / 1000), start = xTaskGetTickCount();
     int result = 0;
     for (;;) {
@@ -620,9 +635,10 @@ int ss_large_wait(unsigned index, uint64_t timeout_us)
         (void)ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE, pdTRUE, ticks - used);
     }
     taskENTER_CRITICAL();
-    os_large_waiter_task[entry] = 0;
+    for (struct large_waiter **w = &large_waiters; *w; w = &(*w)->next)
+        if (*w == &self) { *w = self.next; break; }
     /* A notification the loader gave after the wait returned would end the application's next wait on index 0. */
-    if (os_large_waiter_region[entry] & WAITER_GAVE) (void)ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE, pdTRUE, 0);
+    if (self.gave) (void)ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE, pdTRUE, 0);
     taskEXIT_CRITICAL();
     return result;
 }

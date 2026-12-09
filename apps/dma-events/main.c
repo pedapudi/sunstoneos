@@ -1,8 +1,11 @@
 /* Finite consumer of the OS RAM-copy owner; no direct device access. */
-#include "dma_events-app.h"
+#include "sunstone_app.h"
 #include "sunstone_dma.h"
 #include "report.h"
 #include <string.h>
+
+void dma_events_main(const struct ss_grant *grant);
+void dma_events_init(void);
 static uint64_t deadline;
 static uint64_t now(void){return ss_counter_ticks()/24;}
 static void wait(void)
@@ -31,6 +34,10 @@ static void top(void)
     const char expected[]="CLOCK cpu_l_mhz=1794 cpu_b_mhz=2002 cpu_l_mv=1000 cpu_b_mv=1050 ";
     while(!ss_clock_ready()||ss_throttled())wait();
     if(ss_clock_info(line,sizeof(line))<(int)(sizeof(expected)-1)||memcmp(line,expected,sizeof(expected)-1))ss_fail(0xd03);
+}
+void dma_events_init(void)
+{
+    ss_main_task(2, 4096, SS_CORE(6));
 }
 void dma_events_main(const struct ss_grant *grant)
 {

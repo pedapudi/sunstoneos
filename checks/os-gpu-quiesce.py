@@ -49,7 +49,8 @@ for case in a.case or CASES:
     q=field(field(gpu,'gpu_private','session'),'a733_gpu_queue','component')
     backend=field(gpu,'gpu_private','backend');power=field(gpu,'gpu_private','power')
     board=image.address('board');session=field(board,'board_application','session')
-    task=get(field(image.address('ss_application'),'ss_application','task'),8);assert task
+    # The main task's handle, as the OS sets it when it creates the task: the address of its task storage.
+    task=image.address('main_task_state','/apps/os/application.c');put(image.address('main_task','/apps/os/application.c'),task,8)
     sf(board,'board_application','live_until',60000000,8);sf(session,'a733_board_session','deadline_us',60000000,8)
     state={'time':100,'operation':None,'ticket':0,'requests':[],'deadlines':[],'waits':0,'creates':0,'delays':0}
     if case!='unconstructed':

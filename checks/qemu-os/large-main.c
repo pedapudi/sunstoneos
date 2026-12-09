@@ -10,7 +10,14 @@
  * into it,
  * and writes and reads back both ends of the buffer: the 64-byte headroom before the samples and the last byte of the
  * 8,192 bytes of frames that a 4,096-frame mono 16-bit open takes. */
-#include "large_test-app.h"
+#include "sunstone_app.h"
+
+void large_test_main(const struct ss_grant *grant);
+void large_test_init(void);
+/* The session's only input (checks/qemu-os-boot.py) is the first of the grant's regions. */
+#define LARGE_TEST_REGION_INPUT 0u
+#define LARGE_TEST_LARGE_WEIGHTS 0u
+
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -55,6 +62,11 @@ static void intruder(void *unused)
     (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);   /* until the creator has taken it out of the space */
     (void)*region;                                /* no application space: a permission fault at EL0 */
     ss_fail(0xe02);                               /* never reached */
+}
+
+void large_test_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
 }
 
 void large_test_main(const struct ss_grant *grant)

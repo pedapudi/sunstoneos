@@ -54,13 +54,17 @@ def require(ok, message):
         raise ValueError(message)
 
 
-# Every OS image links the NPU service; a session grants it only to an application that uses the NPU, which marks the image
-# with ss_application_npu (SS_APPLICATION_USES_NPU, include/sunstone_app.h).
-NPU_DECLARED = 'ss_application_npu'
+# Every OS image links the NPU service; a session grants it only to an application that uses the NPU, which its image shows by
+# linking an NPU entry point (tools/sunstone_abi.py NPU_ENTRY_POINTS).
+ABI = load('board_images_abi', ROOT/'tools/sunstone_abi.py')
+
+
+def uses_npu(symbols):
+    return ABI.uses_npu(symbols or {})
 
 
 def npu_on_required(info):
-    return bool(info.get('finite_npu') or NPU_DECLARED in info.get('symbols', {}))
+    return bool(info.get('finite_npu') or uses_npu(info.get('symbols')))
 
 
 def validate_npu_on(words):
@@ -387,8 +391,8 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
             legacy = load('inspect_legacy', (host_tree or GPU_TREE)/'apps/os/cpu-return-host.py')
             geometry = legacy.geometry(Path(image))
         if kind=='npu':
-            require(NPU_DECLARED in names, 'NPU kind requires an application that declares the NPU.')
-        if generic and enters and NPU_DECLARED in names:
+            require(uses_npu(names), 'NPU kind requires an application that uses the NPU.')
+        if generic and enters and uses_npu(names):
             require('npu_stop' in geometry, 'NPU image requires its mandatory stop receipt.')
     else:
         require(descriptor.get('purpose')=='watchdog-reset-diagnostic','Raw probes admit only the intentional watchdog-reset diagnostic; use the native ELF contract.')
@@ -639,7 +643,7 @@ def prepare(args, info, live, out, *, dma_binding=None):
                     (0x52c00, out/'board/request.bin'), (0x52d00, out/'board/report-zero.bin'), (0x52000, out/'board/launch.bin')]
         return dict(meta, uploads=uploads, launch=['exe', '0x52000'], format='legacy', host=host,
                     geometry=host.geometry(Path(args.image)))
-    # A typed-session bundle can carry NPU service facts and arbitrary manifest inputs.
+    # A typed-session bundle can carry NPU service facts and arbitrary inputs.
     # The reviewed legacy control template also supplies board/thermal/CPU facts
     # for the OS-only hello-compute control; no application asset is copied.
     template, session_path = session_template(args)
@@ -650,7 +654,7 @@ def prepare(args, info, live, out, *, dma_binding=None):
                 'DMA preparation requires frozen authority bound to the original USB instance.')
     dma_authority = admission.authority if admission is not None else None
     raw = admission.session if admission is not None else session_path.read_bytes()
-    image_info = records.image_manifest(args.image)
+    application = records.image_info(args.image)['application']
     if struct.unpack_from('<Q', raw, 592)[0] == records.SESSION_MAGIC:
         old = records.session_decode(raw)
         # The template's run description passes through: its input addresses, outputs, deadlines and result size.
@@ -662,12 +666,12 @@ def prepare(args, info, live, out, *, dma_binding=None):
         require(len(raw) == 904, 'Supply a typed session bundle for NPU/audio images.')
         services = {records.THERMAL: raw[592:808], records.CPU_GRANT: raw[808:904]}
         devices, flags, template_run = 0, records.BIND_SID, None
-    # The session grants the NPU exactly when the application declares it; only then does the host read the NPU records.
+    # The session grants the NPU exactly when the application uses it; only then does the host read the NPU records.
     npu_session = records.NPU in services
-    require(npu_session == (NPU_DECLARED in (info.get('symbols') or {})),
-            'The session carries an NPU record exactly when the application declares the NPU: the record is %s and the '
+    require(npu_session == uses_npu(info.get('symbols')),
+            'The session carries an NPU record exactly when the application uses the NPU: the record is %s and the '
             'application %s.' % ('present' if npu_session else 'absent',
-                                 'declares it' if NPU_DECLARED in (info.get('symbols') or {}) else 'does not'))
+                                 'uses it' if uses_npu(info.get('symbols')) else 'does not'))
     geometry = info['report_geometry']
     prefix = bytearray(raw[:592])
     epoch, generation, lease = [secrets.randbits(62) | 1 for _ in range(3)]
@@ -687,7 +691,7 @@ def prepare(args, info, live, out, *, dma_binding=None):
     if 'os_radio_result_descriptor' in (info.get('symbols') or {}):
         # The scanning radio image: a workload 3 session that grants the radio device, a scan-only radio profile and
         # the firmware it names.
-        devices |= records.manifest_tool.DEVICES['radio']
+        devices |= records.abi.DEVICES['radio']
         scan = load('radio_scan_prepare', ROOT/'tools/radio_scan_prepare.py')
         reference = (ROOT/'docs/designs/radio-vendor-power-sequence.md').read_bytes()
         radio_profile = scan.apply(prefix, hashlib.sha256(reference).digest(),
@@ -719,10 +723,10 @@ def prepare(args, info, live, out, *, dma_binding=None):
     thermal[176] = derived['configure_adc_clock']
     services[records.THERMAL] = thermal
     inputs = [p.read_bytes() for p in args.input]
-    if not inputs and image_info['manifest']['name'] == 'hello-compute':
+    if not inputs and application == 'hello-compute':
         inputs = [b'SunstoneOS board control\n']
     elif not inputs:
-        count = len(template_run['inputs']) if template_run else len(records.regions(image_info['manifest'], (1,)))
+        count = len(template_run['inputs']) if template_run else 0
         inputs = [(template/f'input-{i}.bin').read_bytes() for i in range(count)]
     producer = load('runner_session_prepare', tree/'apps/os/prepare.py')
     meta = producer.prepare(args.image, prefix, services, inputs, out, devices=devices, flags=flags,
@@ -769,7 +773,7 @@ def prepare(args, info, live, out, *, dma_binding=None):
                 return_host=returning, input_regions=list(meta['uploads']) + list(meta['outputs']) + radio_regions,
                 image_ram=returning.IMAGE_RAM)
     if getattr(args, 'wifi', None):
-        credential_session(session, host_admission, records.manifest_tool.DEVICES['radio'])
+        credential_session(session, host_admission, records.abi.DEVICES['radio'])
         # The credential is a separate input, uploaded by the runner from memory (Live.deliver_credential); it is not
         # a file of the bundle. Only its extent is known here, so the preservation list can cover it.
         wifi = load('runner_wifi_credential', ROOT/'tools/wifi-credential.py')
@@ -831,7 +835,7 @@ def preserving(args):
 
 
 def preservation_regions(plan):
-    """Union the linked image/monitor, manifest, input and device DRAM extents."""
+    """Union the linked image/monitor, application, input and device DRAM extents."""
     geo = plan['geometry']
     extents = [plan['image_ram'], (geo['report_address'], geo['report_bytes']),
                (geo['output_address'], geo['output_bytes'])]
@@ -846,7 +850,7 @@ def preservation_regions(plan):
         require(type(address) is int and type(size) is int and size > 0 and
                 RUNNER_DRAM[0] <= address < address + size <= RUNNER_DRAM[1],
                 'Preservation extent %#x..%#x is outside the DRAM the runner can address (%#x..%#x, the reach of a '
-                '32-bit FEL address); a region there is marked scratch in the manifest or is not preserved.' % (
+                '32-bit FEL address); a run that needs memory there cannot be preserved.' % (
                     address, address + size, RUNNER_DRAM[0], RUNNER_DRAM[1]))
         high = address + size
         if merged and address <= merged[-1][0] + merged[-1][1]:
@@ -869,7 +873,7 @@ def require_budget(plan, budget_seconds):
     if budget_seconds is not None:
         require(seconds <= budget_seconds,
                 'The preserving plan moves %d MiB and takes about %.0f s (%d MiB read and written at %d kB/s); '
-                'the submission allows %.0f s. Mark the regions that need no preservation scratch or raise the budget.' % (
+                'the submission allows %.0f s. Raise the budget or preserve fewer regions.' % (
                     total >> 20, seconds, total >> 20, memory_layout.record()['fel_bytes_per_second'] // 1000,
                     budget_seconds))
     return total, seconds
@@ -1340,46 +1344,12 @@ def rail_log_facts(log):
             'operations': len(re.findall(r'^VOLT ', log, re.M))}
 
 
-def post_rail_refused_at_target(values, log):
-    """Record of a refusal that is a verified no-op, or None.
-
-    The post-ROM helper is built to take DCDC5 from the 1000 mV an image left it at to 800 mV, and refuses ("CPU supplies") a
-    board whose rails are not at that entry point. A board whose rails are already at the restore target (an image that never
-    raised them, such as an NPU loader test) is in the state the helper would have produced. The helper's own readbacks show
-    it: it refused before any operation (no VOLT line, no COMPLETE), it printed DCDC5 and DCDC3 at 800 mV from the PMIC, and
-    the three CPU clock rows it read are the boot words. Nothing else is accepted as a no-op."""
-    facts = rail_log_facts(log)
-    supply = facts['supply']
-    if not (values[0] == 0x534b4552 and facts['refused'] == ['board bundle 33: CPU supplies'] and not facts['operations'] and
-            supply.get('dcdc5_uv') == 800000 and supply.get('dcdc3_uv') == 800000 and supply.get('bin') == 4 and
-            supply.get('dcxo_hz') == 26000000 and 'COMPLETE' not in log and not re.search(r'^(?:FAIL|STOPPED)\b', log, re.M)):
-        return None
-    for name, pll, mux, mhz in (('CPU-L', 0xf8802600, 0x03010000, 494), ('CPU-B', 0xf8802700, 0x03000000, 1014),
-                                ('DSU', 0xf8802600, 0x03010105, 494)):
-        rows = re.findall(r'^' + name + r' before (.+)$', log, re.M)
-        if len(rows) != 1:
-            return None
-        f = {k: int(v, 0) for k, v in (x.split('=') for x in rows[0].split())}
-        if not (f['pll'] == pll and f['mux'] == mux and f['mhz'] == mhz):
-            return None
-    return {'outcome': 'already-at-target', 'helper': 'refused: CPU supplies (entry point differs from the restore target)',
-            'dcdc5_uv': 800000, 'dcdc3_uv': 800000, 'written': False}
-
-
 def post_rail_outcome(values, log):
-    """Restored, or a verified no-op; otherwise RailRestoreRefused with the helper's facts."""
+    """The pinned rail helper after a return: both CPU rails at 800 mV, lowered or already there (the helper writes
+    no rail already at 800 mV); otherwise RailRestoreRefused with the helper's facts."""
     try:
-        return dict(post_rail_result(values, log), outcome='restored')
+        return dict(rail_result(values, log), outcome='restored')
     except ValueError as error:
-        noop = post_rail_refused_at_target(values, log)
-        if noop:
-            return noop
         raise RailRestoreRefused(str(error), {'outcome': 'refused', 'reason': str(error), 'facts': rail_log_facts(log)})
 
 
-def post_rail_result(values, log):
-    """The approved DCDC5-only helper requires DCDC3 already at 800 mV."""
-    followup = load('board_post_rail_result', ROOT/'apps/os/cpu-return-followup.py')
-    return followup.helper_result({'complete': True, 'transport_failed': False,
-        'automatic_access': True, 'mode': 'kernel',
-        'result': dict(zip(('magic', 'stage', 'status'), values[:3]))}, log)

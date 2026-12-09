@@ -57,39 +57,17 @@ def record(path, data):
     return write(path, (json.dumps(data, indent=2) + '\n').encode())
 
 
-def fixture(root, args, image=None, link_check=None, asset_values=None):
+def fixture(root, args, image=None, link_check=None):
     root.mkdir()
     image = image or args.image
     linked = checker.check(image)
     if link_check is None:
         link_check = args.link_check if image == args.image else record(root/'link.json', dict(linked, passed=True))
-    manifest = card.host.image_manifest(image)['manifest']
-    assets = [(load, path.read_bytes()) for path, load in (slots.parse_load(value) for value in
-              (args.asset if asset_values is None else asset_values))]
-    declared = card.host.regions(manifest, (card.host.manifest_tool.KIND['input'],))
-    inputs = []
-    # An image without declared inputs takes one ordinary input, which the session tool places; its asset is loaded at
-    # the address of the session's input fact.
-    placed = not assets and not declared
-    if placed:
-        inputs.append(write(root/'input-0.bin', b'ordinary card input 0\n'))
-    if not assets:
-        for index, region in enumerate(declared):
-            assert not any(bytes.fromhex(region['sha256'])), 'Pinned input needs --asset.'
-            data = ('ordinary card input %d\n' % index).encode()
-            path = write(root/('asset-%d.bin' % index), data)
-            assets.append((region['address'], data))
-    for index, region in enumerate(declared):
-        pinned = any(bytes.fromhex(region['sha256']))
-        value = next(data[region['address']-load:region['address']-load+region['bytes']] if pinned else
-                     data[region['address']-load:] for load, data in assets
-                     if load <= region['address'] < load + len(data))
-        inputs.append(write(root/('input-%d.bin' % index), value))
+    # One ordinary input, which the session tool places; its asset is loaded at the address of the session's input fact.
+    inputs = [write(root/'input-0.bin', b'ordinary card input 0\n')]
     session_tool.build(image, root/'session-build', inputs=inputs, clock_grant=True)
-    info = card.host.image_manifest(image)
-    if placed:
-        facts = card.host.session_decode((root/'session-build/template/session.bin').read_bytes())['extents'][card.host.INPUTS]
-        assets = [(address, (root/'input-0.bin').read_bytes()) for address, _, _ in card.host.INPUT.iter_unpack(facts)]
+    facts = card.host.session_decode((root/'session-build/template/session.bin').read_bytes())['extents'][card.host.INPUTS]
+    assets = [(address, (root/'input-0.bin').read_bytes()) for address, _, _ in card.host.INPUT.iter_unpack(facts)]
     asset_files = [write(root/('packed-%d.bin' % index), data) for index, (_, data) in enumerate(assets)]
     raw = bytearray((root/'session-build/template/session.bin').read_bytes())
     decoded = card.host.session_decode(raw)
@@ -108,8 +86,7 @@ def fixture(root, args, image=None, link_check=None, asset_values=None):
     policy = {'schema': card.POLICY, 'scope': card.SCOPE, 'evidence_class': 'model-fixture',
               'identity': 'model-card-fixture', 'target': {'port': '3-1', 'sysfs': '/MODEL/3-1'},
               'sid_words': words, 'sid_authority': 99, 'image_sha256': card.sha(image.read_bytes()),
-              'stage2_sha256': card.sha(args.stage2.read_bytes()), 'manifest_sha256': info['sha256'],
-              'workers': manifest['workers'], 'evidence': evidence}
+              'stage2_sha256': card.sha(args.stage2.read_bytes()), 'evidence': evidence}
     if card.host.CPU_GRANT in decoded['offsets']:
         offset = decoded['offsets'][card.host.CPU_GRANT]
         raw[offset+32:offset+48] = bytes(16)
@@ -255,8 +232,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('image', 'link-check', 'stage2', 'stage2-elf', 'boot0', 'output'):
         parser.add_argument('--'+name, type=Path, required=True)
-    parser.add_argument('--asset', action='append', default=[])
-    parser.add_argument('--cpu-image', type=Path, help='Optional actual image whose manifest declares CPU clock grants.')
+    parser.add_argument('--cpu-image', type=Path, help='Optional actual image whose session takes a CPU clock grant.')
     parser.add_argument('--diagnostic-image', type=Path, help='Actual stop-on-finish ELF for the production-image refusal.')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
@@ -320,7 +296,6 @@ def main():
     refusal(base,args.output,'stale-board-epoch',session_edit=lambda r:struct.pack_into('<Q',r,24,1))
     refusal(base,args.output,'persisted-board-generation',session_edit=lambda r:struct.pack_into('<Q',r,32,1))
     refusal(base,args.output,'unsupported-policy-schema',policy_edit=lambda d:d.update(schema='a733-os-card-policy-v1'))
-    refusal(base,args.output,'wrong-policy-workers',policy_edit=lambda d:d.update(workers=d['workers']+1))
     card_record = json.loads(base.card.read_text()); card_record['sectors'] -= 1
     refusal(base,args.output,'wrong-card-capacity',{'card':record(args.output/'bad-card.json',card_record)})
     allocation = json.loads(base.allocation.read_text()); allocation['backup']['sha256'] = '0'*64
@@ -348,7 +323,7 @@ def main():
     boot0 = bytearray(base.boot0.read_bytes()); boot0[-1] ^= 1
     refusal(base,args.output,'boot0-mismatch',{'boot0':write(args.output/'bad-boot0.bin',boot0)})
     if args.cpu_image:
-        cpu = fixture(args.output/'cpu-fixture',args,image=args.cpu_image,asset_values=[])
+        cpu = fixture(args.output/'cpu-fixture',args,image=args.cpu_image)
     else:
         cpu = base
     raw = cpu.session.read_bytes(); decoded = card.host.session_decode(raw)

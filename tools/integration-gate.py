@@ -799,8 +799,10 @@ def main(argv=None):
             if results.get('img-' + image + '-build') == 'PASS':
                 # An image that uses the NPU names the session's NPU bounds in its recipe (tools/gate_images.py 'npu').
                 bounds = inputs['images'].get(image, {}).get('npu')
+                # An image whose application reads inputs names how many (tools/gate_images.py 'inputs').
+                count = inputs['images'].get(image, {}).get('inputs')
                 run('session-' + image, [python, 'tools/gate_session.py', image_file(image), session_file(image),
-                                         *(['--npu', bounds] if bounds else [])])
+                                         *(['--npu', bounds] if bounds else []), *(['--inputs', str(count)] if count else [])])
             else:
                 skip('session-' + image, 'img-' + image + '-build did not pass')
         for name in (configured if args.full else applications):

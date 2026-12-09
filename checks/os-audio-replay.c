@@ -6,11 +6,11 @@
 #include <stdlib.h>
 #endif
 volatile unsigned audio_replay_result;
-static SS_MANIFEST_STORAGE(1) manifest_storage;
 /* The format of the next open. */
 static struct ss_audio_format format;
-const struct ss_application ss_application={.manifest=&manifest_storage.manifest};
-#define manifest (manifest_storage.manifest)
+/* The session's inputs: the grant's first spans (apps/os/capture.c); the model gives their number. */
+static unsigned model_inputs;
+const struct ss_input_fact *os_session_inputs(unsigned *count){if(count)*count=model_inputs;return NULL;}
 static struct ss_span spans[1];
 static struct ss_grant grant;
 static uint64_t counter;
@@ -50,12 +50,11 @@ int os_audio_stream_stop(void){check(0,96);return -1;}
 static void reset(unsigned frames,unsigned channels,unsigned bits,unsigned header)
 {
     memset(&replay,0,sizeof(replay));memset(&opened,0,sizeof(opened));memset(&grant,0,sizeof(grant));
-    memset(&manifest_storage,0,sizeof(manifest_storage));grant.regions=spans;held=0;
+    grant.regions=spans;held=0;
     for(size_t i=0;i<sizeof(input);++i)input[i]=(uint8_t)(i*17+7);
     memset(capture_storage,0xa5,sizeof(capture_storage));
     format=(struct ss_audio_format){16000,channels,bits,1,1024};
-    manifest.region_count=grant.region_count=1;
-    manifest.regions[0]=(struct ss_region){.kind=SS_REGION_INPUT,.access=SS_ACCESS_READ,.bytes=sizeof(input)};
+    grant.region_count=model_inputs=1;
     spans[0]=(struct ss_span){input,header+(size_t)frames*channels*(bits/8)};
     counter=0;active=granted=1;
 }
@@ -102,9 +101,9 @@ void audio_replay_run(unsigned selected)
         spans[0].base=capture_storage;check(!ss_capture_replay_open(0,44,128,0),55);
         spans[0].base=(void *)(UINTPTR_MAX-3);check(!ss_capture_replay_open(0,44,128,0),56);
         spans[0].base=NULL;check(!ss_capture_replay_open(0,44,128,0),57);
-        spans[0].base=input;manifest.regions[0].kind=SS_REGION_WORK;check(!ss_capture_replay_open(0,44,128,0),58);
-        manifest.regions[0].kind=SS_REGION_INPUT;manifest.regions[0].access=0;check(!ss_capture_replay_open(0,44,128,0),59);
-        manifest.regions[0].access=SS_ACCESS_READ;granted=0;check(!ss_capture_replay_open(0,44,128,0),60);granted=1;
+        /* A span that is not one of the session's inputs, such as an output, is refused. */
+        spans[0].base=input;model_inputs=0;check(!ss_capture_replay_open(0,44,128,0),58);model_inputs=1;
+        granted=0;check(!ss_capture_replay_open(0,44,128,0),60);granted=1;
         active=0;check(!ss_capture_replay_open(0,44,128,0),61);active=1;
         check(ss_capture_replay_open(0,44,128,0)&&!ss_capture_replay_open(0,44,128,0),62);
         check(ss_capture(0,&pcm,&bytes)==-1&&ss_capture(1,NULL,&bytes)==-1&&ss_capture(1,&pcm,NULL)==-1,63);

@@ -1,11 +1,20 @@
 /* Read the declared card file completely before exercising application failure. */
-#include "large_region-app.h"
+#include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"
+
+void large_region_main(const struct ss_grant *grant);
+void large_region_init(void);
+#define LARGE_REGION_LARGE_WEIGHTS 0u
 
 #define SOURCE_BYTES (UINT64_C(512) << 20)
 #define REGION_BYTES (UINT64_C(1) << 30)
 
+void large_region_init(void)
+{
+    ss_main_task(2, 16384, SS_CORE(6));
+    ss_progress_window(2000000);
+}
 void large_region_main(const struct ss_grant *grant)
 {
     (void)grant;
@@ -26,6 +35,6 @@ void large_region_main(const struct ss_grant *grant)
         status.loaded != SOURCE_BYTES || status.total != SOURCE_BYTES) ss_fail(0x782);
     size_t bytes;
     if (!ss_large_base(LARGE_REGION_LARGE_WEIGHTS, &bytes) || bytes != REGION_BYTES) ss_fail(0x783);
-    /* READY requires the loader's SHA-256 to match the immutable manifest. */
+    /* READY requires the loader's SHA-256 to match the digest of the region's record. */
     ss_fail_value(0x780, (uint32_t)status.loaded);
 }

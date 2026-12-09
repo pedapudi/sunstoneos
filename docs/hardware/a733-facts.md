@@ -38,9 +38,9 @@ An interrupt may call the FromISR API when its stored priority is at least 0xd8,
 | 0 to 3 | Reschedule SGIs (`kernel/scheduler/bands.h`) | Non-secure 1 (`cpu_continue.c:115`) | 0xd8, 0xf0, 0xe8, 0xe0 (`continue.c:136`) | 0xb0, 0xe0, 0xd0, 0xc0 (the Non-secure view of the stored values) | Per core | Edge |
 | 27 | Shared timer (CNTV) | Non-secure 1 (`continue.c:150-151`) | 0xd8 for the OS write of 0xb0, the API mask (`platform.c:126`); 0xd8 where EL3 sets it (NPU finite image, `apps/npu-finite/deadline.c:15-20`) | 0xb0 (`config.intid27.stored_priority_written_ns`; the write rule is measured with 0xd8, which read 0xd0, the band-3 mask); 0xb0 in the NPU finite image (entry `1793587317962103239-5bbfc48d`) | Per core; core 0 handles it | Level (`continue.c:152-154`) |
 | 30 | Scheduler tick (CNTP) | Non-secure 1 (`cpu_continue.c:115`) | 0xd8 for the OS write of 0xb0, the API mask (`platform.c:118`) | 0xb0 (the write rule, measured on PPI 27) | Per core; core 0 handles it | Level (`cpu_continue.c:118`) |
-| 97 | NPU | Non-secure 1 (`irq_table.c:70-71`) | 0xd8 (`sunstone-manifest.py:347`) | 0xb0 (measured) | Core 1, `OS_NPU_CORE` (`apps/os/npu.h:6`, `irq_table.c:76`) | Level (`irq_table.c:72`) |
-| 187 | USB2 host | Non-secure 1 | 0xd8 (`sunstone-manifest.py:346`) | 0xb0 (derived, `config.spi187.ns_view_priority`) | Core 0 | Level |
-| 71, 143, 95 | Thermal, DMA0, GPU | Non-secure 1 | 0xd8 (`sunstone-manifest.py:345-350`) | 0xb0 | Core 0 (GPU: application core) | Level |
+| 97 | NPU | Non-secure 1 (`irq_table.c:70-71`) | 0xd8 (`image-tables.c:77`) | 0xb0 (measured) | Core 1, `OS_NPU_CORE` (`apps/os/npu.h:6`, `irq_table.c:76`) | Level (`irq_table.c:72`) |
+| 187 | USB2 host | Non-secure 1 | 0xd8 (`image-tables.c:73`) | 0xb0 (derived, `config.spi187.ns_view_priority`) | Core 0 | Level |
+| 71, 143, 95 | Thermal, DMA0, GPU | Non-secure 1 | 0xd8 (`image-tables.c:68-105`) | 0xb0 | Core 0 (GPU: the service core) | Level |
 
 Every route stores at least 0xd8, the stored value of the API mask; the route installer refuses a lower priority
 (`A733_IRQ_TABLE_MIN_PRIORITY`, `platform/a733-smp-cached/irq_table.h`).

@@ -436,10 +436,11 @@ class Model:
 
 
 def lifecycle(root,variant,restore=False,dirty=None,grant='absent',resident=False,recovery=False,entry=1,configure=None,
-              verify=None,uploads=None,setup=None):
+              verify=None,uploads=None,setup=None,helper=False):
     root.mkdir()
     args=arguments(root, development=resident or recovery)
     if configure:configure(args)
+    if helper:args.kind='rail-helper';args.approved_by='coordinator'
     if resident:args.lifetime='resident'
     if recovery:args.kind='probe';args.approved_by='coordinator'
     args.restore_rails=restore
@@ -464,6 +465,7 @@ def lifecycle(root,variant,restore=False,dirty=None,grant='absent',resident=Fals
             if variant == 'restore-failure' and phase == 'restore-rails':
                 raise ValueError('Rail helper refused post-return supplies')
             if variant=='rail-refusal':raise ValueError('Rail helper refused CPU supplies')
+            if helper:self.record['rails']={'outcome':'restored','dcdc3_uv':800000,'dcdc5_uv':800000}
         def live_state(self):
             words={hex(0x8871000+0x1000*d+o):v for d in range(3)
                    for o,v in ((0,board.state.BOOT_PLL[d]),(0x1c,board.state.BOOT_MUX[d]))}
@@ -506,6 +508,7 @@ def lifecycle(root,variant,restore=False,dirty=None,grant='absent',resident=Fals
     info={'entry_guard':not recovery,'descriptor':{},'watchdog':{'mode':0xb1,'session_seconds':1}}
     if recovery:info['card_fel_recovery']=True
     with patch.object(images,'inspect',return_value=info),patch.object(images,'policy'), \
+         patch.object(board.state,'RAIL_HELPER_SHA256',images.sha(args.image) if helper else board.state.RAIL_HELPER_SHA256), \
          patch.object(board.os,'access',return_value=True),contextlib.redirect_stdout(io.StringIO()), \
          (patch.object(board.crumbs,'parse_return',side_effect=ValueError('injected return decoder bug')) if variant=='return-decoder' else contextlib.nullcontext()):
         result=board.run_image(args,Backend)
@@ -2157,7 +2160,7 @@ def gpu_capture_cases(out, gpu_images):
         assert info['generic'] and 'thermal' in geo
         diagnostic=gpu.get('bisect')
         host=images.load('capture_fixture_host',ROOT/'apps/os/host.py')
-        limit=host.image_manifest(image)['manifest']['output_limit']
+        limit=host.FAILURE.size        # the result size of a session that states none (apps/os/host.py run_description)
         variants=['normal','foreign-output','foreign-gpu','foreign-thermal','thermal-unknown','thermal-incomplete','short-gpu']
         if diagnostic:
             variants+=['wrong-diagnostic','normal-for-diagnostic']
@@ -2283,7 +2286,7 @@ def report_cases(out,hello):
         assert result['outcome']=='refused-before-launch' and 'CPU return Secure Device allocations differ' in result['first_failure']['detail']
         passed('malformed-report-mmio-address-refused-before-transport')
         try:images.inspect(hello,'npu')
-        except ValueError as error:assert 'NPU kind requires an application that declares the NPU' in str(error),str(error)
+        except ValueError as error:assert 'NPU kind requires an application that uses the NPU' in str(error),str(error)
         else:raise AssertionError('CPU image relabeled as NPU accepted')
         passed('npu-kind-refuses-image-without-native-npu-service')
         try:images.inspect(hello,'gpu-return')
@@ -2292,7 +2295,7 @@ def report_cases(out,hello):
         passed('gpu-kind-refuses-image-without-linked-gpu-receipt')
         geo=images.inspect(hello,'cpu-return')['report_geometry']
         assert 'gpu_receipt' not in geo and 'thermal' not in geo
-        limit=host.host.image_manifest(hello)['manifest']['output_limit']
+        limit=host.host.FAILURE.size   # the result size of a session that states none (apps/os/host.py run_description)
         for foreign in (False,True):
             control=root/('cpu-foreign-output' if foreign else 'cpu-normal-output');control.mkdir()
             args=arguments(control);args.image=hello;args.kind='cpu-return'
@@ -2398,6 +2401,13 @@ def rail_cases(out):
     except ValueError as error:assert 'refused' in str(error)
     else:raise AssertionError('unsafe rail helper refusal accepted')
     passed('rail-normalization-idempotence-and-unsafe-supply-refusal')
+    # A rail-helper run is not inspected, so it has no image facts: it resets, brings up DRAM, runs the pinned helper
+    # and returns its rails record. 9f79713d4 read the card-recovery fact from the missing facts and failed at reset.
+    result,model,owner=lifecycle(out/'rail-helper-kind','normal',helper=True)
+    assert result['outcome']=='returned' and result['first_failure'] is None,result
+    assert owner.rail_phases==['rails'] and 'dram' in result['durations'],(owner.rail_phases,result['durations'])
+    assert result['return_report']['dcdc3_uv']==800000,result
+    passed('rail-helper-kind-runs-the-pinned-helper')
     # (seconds from the arm to the board's return and enumeration, seconds more before the host notices and talks to it).
     # A loaded host delays the second figure only; the countdown runs on the board, so only the first decides.
     timing={'normal':(6,0),'expired':(20,0),'boundary':(14,0),'delayed-disarm':(6,0),'suspend':(6,0),'loaded-host':(2,15)}
@@ -2442,7 +2452,7 @@ def rail_cases(out):
 
 
 def generic_npu_case(out, hello, image):
-    """A generic image whose application uses the NPU (ss_application_npu), such as the gate image ret-npu-load."""
+    """A generic image whose application uses the NPU (it links ss_npu_run), such as the gate image ret-npu-load."""
     import gate_session
     root=out/'generic-npu';root.mkdir()
     source=json.loads((board.state.EVIDENCE/'sol-resume-20261031/port-3-3/cpu-thermal-state/session.json').read_text())
@@ -2619,7 +2629,7 @@ def finite_npu_cases(out, image_root, state, fixture, host_tree=None, cases=()):
 def preflight_cases(out):
     """An unavailable host pre-flight refuses; only a recorded --no-preflight reason lets it through."""
     root=out/'preflight';root.mkdir()
-    typed={'generic':True,'symbols':{'ss_application_npu':(0,32)}}
+    typed={'generic':True,'symbols':{'ss_npu_run':(0,32)}}
     cache=root/'cache';cache.mkdir()           # no capture and no recorded words here, as on a machine without the evidence cache
     on={'status':'ON','words':{hex(a):m for a,m in images.NPU_ENTRY_GATES.items()}|{hex(a):8 for a in images.NPU_PCK4}}
     def prepare(args,info,live,out_dir,**kw):

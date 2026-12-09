@@ -17,12 +17,13 @@
 #define LATENCY_NPU_SUBPHASE_WAKES 32u
 #define LATENCY_NPU_ON_MASK 0x6u      /* sub-phases 1 and 2 */
 #define LATENCY_NPU_CORE 0u
+#define LATENCY_REGION_VECTORS 1u      /* the session's second input: the models first, then the vectors */
 #define LATENCY_NPU_IN_FLIGHT 8u      /* the ring's depth, the session's in_flight (apps/latency/npu.json) */
 #define LATENCY_NPU_RUNS 2u           /* the NPU-alone window's run, then the busy phase's */
 /* The NPU-alone window, and the completions a run reaches before a measured window opens on it. */
 #define LATENCY_NPU_ALONE_MS 200u
 #define LATENCY_NPU_WARM_JOBS 64u
-/* Nested deadlines inside the run budget (the manifest's run_us, 8 s), each several times its expected time: the queue's open
+/* Nested deadlines inside the run budget (the session's run deadline, 8 s), each several times its expected time: the queue's open
  * and registration (the 96-graph encoder's open took 285 ms, docs/status/large-regions.md), one job (accel-overlap's bound),
  * the warm-up of a run (64 jobs, 0.4 ms at stage 1's 177,768 jobs/s), its drain (eight jobs and one output compare), one busy
  * sub-phase (32 wakes at 1 ms) and the close. The worst case, with every deadline reached, comes to about 5 s.

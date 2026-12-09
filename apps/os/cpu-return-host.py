@@ -133,7 +133,7 @@ def geometry(image):
 
     Besides layout(): the fixed result record, which names the published
     record or holds a failure (apps/os/host.py published_location), the
-    manifest's WORK and OUTPUT regions to back up, the thermal window to copy when the application
+    regions to back up, the thermal window to copy when the application
     records one (os_thermal_record_begin and os_thermal_record_end) and, in an
     image that admits the host-armed watchdog, its marker."""
     image = Path(image)
@@ -168,15 +168,15 @@ def geometry(image):
         result['radio_result'] = {'address': address, 'bytes': size}
     # The OS publishes the DRAM ranges that a device reads or writes when it allocates them (apps/os/device-ranges.h); the EL3
     # terminal cleans them from the list whose head is this word of image RAM. Nothing about them is known at link time, and
-    # the runner neither backs them up nor restores them: their contents are scratch, as a manifest region marked scratch is.
+    # the runner neither backs them up nor restores them: their contents are scratch.
     begin, end = result['cached_writable']
     ranges = device_ranges_geometry(symbols, result['cached_writable'])
     if ranges:
         result['device_ranges_head'] = ranges
     # What a run publishes about where its device memory went and how long the terminal's walk of it took (apps/os/device-ranges.h).
-    # Every image links the NPU service, but only a session of an application that uses the NPU (ss_application_npu,
-    # SS_APPLICATION_USES_NPU in include/sunstone_app.h) grants it, so only such an image's NPU records are read.
-    npu = 'ss_application_npu' in symbols
+    # Every image links the NPU service, but only a session of an application that uses the NPU (its image links an NPU
+    # entry point, tools/sunstone_abi.py NPU_ENTRY_POINTS) grants it, so only such an image's NPU records are read.
+    npu = host.abi.uses_npu(symbols)
     for symbol, key, bytes_ in (('os_cpu_return_walk', 'return_walk', 128), ('os_npu_guard_record', 'npu_guard', 64),
                               ('os_npu_register_record', 'npu_register', (64, 208)),
                               ('os_npu_prepare_record', 'npu_prepare', 128)):

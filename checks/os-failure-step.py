@@ -14,7 +14,7 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ('apps/os', 'apps/board/main.c', 'tools/session.py', 'tools/sunstone-manifest.py',
+CHECK_INPUTS = ('apps/os', 'apps/board/main.c', 'tools/session.py', 'tools/sunstone_abi.py',
                 'include/sunstone_app.h', 'include/sunstone_session.h')
 FORBIDDEN = r'\b(?:platform_exit|board_fail(?:_at)?|fail_close|a733_smp_exit_privileged)\s*\('
 
@@ -174,31 +174,26 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--source-root', type=Path, default=ROOT, help='source under review; default this checkout')
     parser.add_argument('--session', type=Path, help='check this session.json inventory instead of all synthetic grant cases')
-    parser.add_argument('--manifest', type=Path, help='manifest JSON supplying card-backed large regions')
+    parser.add_argument('--large', type=Path, help='JSON list of the session\'s large regions (tools/session.py --large), some of them card-backed')
     parser.add_argument('--service', action='append', help='limit a staged conversion to these session service records (repeat)')
     args = parser.parse_args()
     root = args.source_root.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
     session = load('failure_step_session', ROOT / 'tools/session.py')
     session.ROOT = root
-    manifest_tool = load('failure_step_manifest', root / 'tools/sunstone-manifest.py')
-    manifest = manifest_tool.load(args.manifest) if args.manifest else None
+    abi = load('failure_step_abi', root / 'tools/sunstone_abi.py')
+    large = json.loads(args.large.read_text()) if args.large else []
     if args.session:
         plans = [json.loads(args.session.read_text())]
     elif args.service:
         plans = [{'services': args.service}]
     else:
         plans = [{'services': ['thermal']}]
-        for grant, *_ in manifest_tool.os_service_rows('OS_GRANT_ROWS'):
+        for grant, *_ in abi.os_service_rows('OS_GRANT_ROWS'):
             plans.append({'services': ['thermal', grant.lower()]})
-        for name, bit in manifest_tool.DEVICES.items():
+        for name, bit in abi.DEVICES.items():
             plans.append({'services': ['thermal'], 'devices': bit})
         plans.append({'services': ['thermal'], 'storage': True})
-    # Optional but ungranted device declarations create no owner, and a
-    # future unknown service or device must not silently disappear.
-    empty = session.quiesce_actors({'services': ['thermal']})
-    assert session.quiesce_actors({'services': ['thermal'], 'manifest': {
-        'devices_optional': sum(manifest_tool.DEVICES.values())}}) == empty
     for bad in ({'services': ['unknown_service']}, {'devices': 1 << 63}):
         try:
             session.quiesce_actors(bad)
@@ -207,9 +202,9 @@ def main():
         else:
             raise AssertionError('unknown session grant was ignored')
     assert 'STORAGE' in session.quiesce_actors({'symbols': {'os_sd_quiesce_register': 1}})
-    assert 'STORAGE' in session.quiesce_actors({}, {'large_regions': [{'source_bytes': 512}]})
-    assert 'STORAGE' not in session.quiesce_actors({}, {'large_regions': [{'source_bytes': 0}]})
-    scenarios = sorted({tuple(session.quiesce_actors(plan, manifest)) for plan in plans})
+    assert 'STORAGE' in session.quiesce_actors({'large': [{'source_bytes': 512}]})
+    assert 'STORAGE' not in session.quiesce_actors({'large': [{'source_bytes': 0}]})
+    scenarios = sorted({tuple(session.quiesce_actors(dict(plan, large=large) if large else plan)) for plan in plans})
     required = sorted({actor for actors in scenarios for actor in actors})
     sources = {str(p.relative_to(root)): p.read_text() for p in (root / 'apps/os').glob('*.c')}
     errors = source_problems(sources, required)

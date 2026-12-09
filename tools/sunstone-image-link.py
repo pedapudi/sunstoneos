@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the application manifest and generated tables in a native OS image."""
+"""Validate the fixed tables and the application symbol boundary of a native OS image."""
 import argparse
 import hashlib
 import importlib.util
@@ -71,22 +71,7 @@ class Elf:
 
 
 
-def application_manifest(elf):
-    decoder = module('sunstone_manifest', Path(__file__).resolve().parents[1] / 'tools/sunstone-manifest.py')
-    sections = [section for name, section in zip(elf.names, elf.sections) if name == 'sunstone_manifest']
-    assert len(sections) == 1, 'image must contain one application manifest section'
-    section = sections[0]
-    raw = elf.data[section[4]:section[4] + section[5]]
-    manifests = decoder.unpack(raw)
-    assert len(manifests) == 1, 'image must contain one application'
-    for name, expected in (('__start_sunstone_manifest', section[3]),
-                           ('__stop_sunstone_manifest', section[3] + section[5])):
-        symbols = [symbol for symbol in elf.symbols if symbol['name'] == name and symbol['shndx'] != 0]
-        assert len(symbols) == 1 and symbols[0]['value'] == expected, name
-    return {'sha256': hashlib.sha256(raw).hexdigest(), **manifests[0]}
-
-
-def check(image, manifest=None, application=None):
+def check(image, application=None):
     image = Path(image)
     elf = Elf(image.read_bytes())
     # Returning launchers save mutable image RAM. C++ metadata and linker
@@ -132,23 +117,17 @@ def check(image, manifest=None, application=None):
         starts.append({'name': elf.cstring(name)})
     names = [s['name'] for s in starts]
     assert len(set(names)) == len(names), 'duplicate start entries'
-    sections = [s for name, s in zip(elf.names, elf.sections) if name == 'sunstone_manifest']
     if application is None:
-        application = application_manifest(elf)['name'] if sections and sections[0][5] else 'none'
+        # The registered name, from the image's binding (struct ss_application, apps/os/image-tables.c): its name pointer
+        # is null in an image without an application.
+        pointer = struct.unpack_from('<Q', read('ss_application'))[0]
+        application = elf.cstring(pointer) if pointer else 'none'
     names_defined = {symbol['name'] for symbol in defined}
-    if application != 'none':
-        # The session carries its lifetime (tools/session.py), so a returning image's watchdog marker carries none: version 3
-        # with a zero last word. The manifest must still fit in the longest session, or tools/session.py cannot build one for it.
-        if 'os_cpu_return_watchdog' in names_defined:
-            marker = struct.unpack_from('<5Q', read('os_cpu_return_watchdog'))
-            assert marker[1] == 3 and marker[4] == 0, 'the watchdog marker is not version 3 with no lifetime: %r' % (marker,)
-        lifetime = module('session_lifetime', Path(__file__).resolve().parents[1] / 'tools/session_lifetime.py')
-        manifest_fields = application_manifest(elf)
-        try:
-            lifetime.derive({'run_deadline_us': manifest_fields['run_deadline_us'],
-                             'return_reserve_us': manifest_fields['return_reserve_us']})
-        except lifetime.LifetimeError as error:
-            raise AssertionError('session lifetime (%s): %s' % (error.term, error))
+    # The session carries its lifetime (tools/session.py), so a returning image's watchdog marker carries none: version 3
+    # with a zero last word.
+    if application != 'none' and 'os_cpu_return_watchdog' in names_defined:
+        marker = struct.unpack_from('<5Q', read('os_cpu_return_watchdog'))
+        assert marker[1] == 3 and marker[4] == 0, 'the watchdog marker is not version 3 with no lifetime: %r' % (marker,)
     features = {'audio': 'os_audio_stream_open', 'radio': 'os_radio_start', 'headset': 'os_headset_start',
                 'npu': 'os_npu_start', 'gpu_queue': 'os_gpu_queue_start',
                 'cpu_clock': 'os_cpu_clock_step', 'perf_modes': 'os_perf_boot_mode'}
@@ -161,28 +140,16 @@ def check(image, manifest=None, application=None):
     services = []
     for offset in range(0, len(service_data), 16):
         name, window = struct.unpack_from('<QQ', service_data, offset)
-        assert window, 'zero supervision progress window'
+        # Row 5 is the application's: its window is os_application_window_us, which the init hook may set
+        # (ss_progress_window), so the table holds 0 there.
+        assert window or offset == 5 * 16, 'zero supervision progress window'
         services.append({'name': elf.cstring(name), 'window_us': window})
     result['services'] = services
     if application == 'none':
-        assert not sections or not sections[0][5], 'application manifest in an empty OS image'
         assert not any(n['name'] == 'none' for n in starts), 'empty image starts an application'
-        result['manifest'] = None
     else:
-        parsed = application_manifest(elf)
-        assert parsed['name'] == application, 'application name differs from registration'
-        assert len(sections) == 1, 'application section absent'
-        section = sections[0]
-        if manifest is not None:
-            assert elf.data[section[4]:section[4] + section[5]] == Path(manifest).read_bytes(), 'compiled manifest differs from generated bytes'
-        assert services[5] == {'name': application, 'window_us': parsed['progress_window_us']}, 'application supervision differs from manifest'
+        assert services[5]['name'] == application, 'application supervision row differs from registration'
         assert names.count(application) == 1, 'application start entry absent'
-        regions = parsed['regions']
-        allocated = [(s[3], s[3] + s[5]) for s in elf.sections if s[2] & 2 and s[5]]
-        for region in regions:
-            start, end = region['address'], region['address'] + region['bytes']
-            assert all(end <= low or high <= start for low, high in allocated), 'application region overlaps OS image'
-        result['manifest'] = parsed
     return result
 
 
@@ -240,7 +207,7 @@ def breadcrumb_lifetime(elf):
     return 'os_crumb_lifetime'
 
 
-def application_symbols(elf, objects, libraries, runtime_libraries, nm, large_expected=None):
+def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     """Applications may use their closure, public calls, FreeRTOS and C/C++."""
     def symbols(paths, defined):
         if not paths:
@@ -258,10 +225,13 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm, large_ex
     kit = Path(__file__).resolve().parents[1] / 'include'
     header = ''.join((kit / name).read_text() for name in
                      ('sunstone_app.h', 'gpu_queue.h', 'sunstone_latency.h', 'sunstone_dma.h', 'sunstone_storage.h',
-                      'sunstone_npu_queue.h', 'sunstone_i2c.h', 'sunstone_rtc.h', 'sunstone_serial.h'))
+                      'sunstone_npu_queue.h', 'sunstone_i2c.h', 'sunstone_rtc.h', 'sunstone_serial.h', 'sunstone_gpio.h', 'sunstone_pwm.h'))
     # The G2D and video decoder class headers arrive with their services; each one is read once it exists.
-    header += ''.join((kit / name).read_text() for name in ('sunstone_g2d.h', 'sunstone_video_decode.h')
+    header += ''.join((kit / name).read_text() for name in ('sunstone_g2d.h', 'sunstone_video_decode.h', 'sunstone_video_encode.h')
                       if (kit / name).exists())
+    # Comments go first: one that names a call with a parenthesis after it would otherwise run on to the next declaration's
+    # semicolon and hide that declaration (the comment before ss_usb_serial_write in sunstone_app.h).
+    header = re.sub(r'/\*.*?\*/|//[^\n]*', '', header, flags=re.S)
     public_calls = set(re.findall(r'\b((?:ss_|gpu_queue_)[a-z0-9_]+)\s*\([^;{}]*\)\s*;', header))
     # A measurement call, not part of the application kit: an image built with SUNSTONE_TLBI_ISSUER links the issuer's
     # sample copy (include/sunstone_tlbi.h), which the scheduler measurement application reads.
@@ -269,6 +239,8 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm, large_ex
     # Likewise an image built with SUNSTONE_VIDEO_DECODE_MEASURE links the video decoder's stage-1 record copy
     # (apps/vdec-check/record.h), which the vdec-check application reads.
     public_calls.add('vdec_check_record')
+    # And the video encoder's (apps/venc-check/record.h), which the venc-check application reads.
+    public_calls.add('venc_check_record')
     # Object inventories include references in discarded sections. A public
     # call remains valid when no live caller keeps its implementation linked.
     allowed |= public_calls
@@ -277,20 +249,6 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm, large_ex
     allowed |= {'ss_memcpy_unaligned', 'ss_memmove_unaligned', 'ss_memset_unaligned'}
     if 'os_crumb_lifetime' in external:
         allowed.add(breadcrumb_lifetime(elf))
-    # An explicit shared-GPU descriptor names its own generated manifest.
-    # Admit that immutable object only, using the selected image manifest's
-    # exact bytes and section bounds rather than a symbol-name suffix.
-    manifests = [(n, section) for n, section in zip(elf.names, elf.sections)
-                 if n == 'sunstone_manifest' and section[5]]
-    if manifests:
-        assert len(manifests) == 1, 'ambiguous generated application manifest'
-        section = manifests[0][1]
-        selected = application_manifest(elf)['name'].replace('-', '_') + '_manifest'
-        manifest_objects = [symbol for symbol in elf.symbols if symbol['name'] == selected and symbol['shndx']]
-        assert len(manifest_objects) == 1 and manifest_objects[0]['bind'] == 1 and manifest_objects[0]['type'] == 1 and \
-            (manifest_objects[0]['value'], manifest_objects[0]['size']) == (section[3], section[5]) and \
-            section[2] & 7 == 2, 'generated manifest object differs from the immutable application section'
-        allowed.add(selected)
     allowed |= {name for name in linked if re.match(r'^(?:[xv]|ux|ul|uc|pv|pc)[A-Z]', name)
                 or name == 'eTaskGetState'}
     # FreeRTOS configASSERT is a board-supplied kernel callback.
@@ -300,7 +258,7 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm, large_ex
     # Application registration and program bytes enter immutable image
     # sections with exact bounds. Neither section may contain OS-owned data.
     admitted = {}
-    for name, alignment in (('sunstone_gpu_program', 4), ('sunstone_region_initializers', 8), ('sunstone_large_regions', 8)):
+    for name, alignment in (('sunstone_gpu_program', 4),):
         chunks = []
         for path in objects:
             obj = Elf(Path(path).read_bytes())
@@ -308,11 +266,7 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm, large_ex
         sections = [s for n, s in zip(elf.names, elf.sections) if n == name]
         assert len(sections) <= 1, 'multiple application sections: ' + name
         raw = b'' if not sections else elf.data[sections[0][4]:sections[0][4] + sections[0][5]]
-        if name == 'sunstone_large_regions' and large_expected is not None:
-            # The records come from the generated manifest object, which is the image's, not the application's.
-            assert raw == large_expected, 'large region records differ from the generated bytes'
-        else:
-            assert raw == b''.join(chunks), 'section contains data outside application objects: ' + name
+        assert raw == b''.join(chunks), 'section contains data outside application objects: ' + name
         bounds = []
         for marker in ('__start_' + name, '__stop_' + name):
             values = [s['value'] for s in elf.symbols if s['name'] == marker and s['shndx']]
@@ -324,27 +278,13 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm, large_ex
             assert section[2] & 2 and not section[2] & 1, 'application section must be immutable: ' + name
             assert section[3] == bounds[0], 'section start differs: ' + name
         admitted[name] = raw
-    large = admitted['sunstone_large_regions']
-    assert len(large) % 320 == 0, 'large region records extent'
-    large_records = [dict(zip(('index', 'flags', 'bytes', 'source_bytes', 'first_sector', 'sha256', 'path'),
-                              struct.unpack_from('<IIQQQ32s256s', large, 320 * i))) for i in range(len(large) // 320)]
-    for i, record in enumerate(large_records):
-        flags = record['flags']
-        assert record['index'] == i and not flags & ~7 and record['bytes'] % 0x200000 == 0 and \
-            ((flags & 4 and not record['source_bytes'] and not any(record['sha256'])) or
-             (not flags & 4 and 0 < record['source_bytes'] <= record['bytes'])), 'large region record %d' % i
-    # Memory is zeroed when the application takes it (ss_memory_acquire), so no record asks the OS to clear a region.
-    initializers = admitted['sunstone_region_initializers']
-    assert not initializers, 'region initializers are gone: ss_memory_acquire zeroes the memory it returns'
     return {'objects': len(objects), 'libraries': len(libraries), 'external_symbols': len(external),
-            'gpu_program_bytes': len(admitted['sunstone_gpu_program']),
-            'region_initializers': len(initializers) // 16, 'large_regions': len(large_records)}
+            'gpu_program_bytes': len(admitted['sunstone_gpu_program'])}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image', type=Path, required=True)
-    parser.add_argument('--manifest', type=Path, required=True)
     parser.add_argument('--application', required=True)
     parser.add_argument('--build-id', type=Path, required=True)
     parser.add_argument('--lifetime', choices=('supervised', 'return'), required=True)
@@ -357,12 +297,12 @@ def main():
                         help='objects of the OS core, its device objects and the application, for the report of which memory routines each links')
     args = parser.parse_args()
     try:
-        result = check(args.image, args.manifest, args.application)
+        result = check(args.image, args.application)
         assert result['build_id'] == args.build_id.read_text().strip(), 'linked build identity differs from generated identity'
         if args.application != 'none':
             result['symbol_boundary'] = application_symbols(Elf(args.image.read_bytes()),
                 args.application_objects, args.application_library, args.runtime_library,
-                args.nm, (args.manifest.parent / 'large.bin').read_bytes())
+                args.nm)
         objects = [path for group in args.memory_objects for path in group]
         if objects:
             result['memory_routines'] = memory_routines(objects, args.nm, args.image)

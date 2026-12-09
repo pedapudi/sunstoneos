@@ -1,6 +1,6 @@
 /* Optional diagnostic sampling on the serialized runtime worker. The app
  * callback receives ordinary data; this adapter owns all register access.
- * Every image links it; only an application whose manifest declares
+ * Every image links it; only an application whose session sets
  * npu.observe may register, and the admission refuses that declaration
  * outside the returning lifetime (OS_NPU_OBSERVE, apps/os/npu-session.h). */
 #include "npu.h"

@@ -37,7 +37,7 @@ def main():
     binary = out / 'interrupt'
     cc = [str(harness.CLANG), '-std=gnu11', '-O1', '-g', '-w', *harness.SANITIZE, f'-DFILE_BYTES=({g.FILE}u*1u)', '-DGUARD_US=600000000000ull',
           '-DINT_CAP=(16*MIB)', '-DCUT_WINDOW_US=400000ull', '-DSYNC_EVERY=(1*MIB)',
-          f'-I{ROOT}/checks/storage-write-guard-stubs', f'-I{ROOT}/include', str(ROOT / 'checks/storage-write-guard.c'),
+          f'-I{ROOT}/include', str(ROOT / 'checks/storage-write-guard.c'),
           str(ROOT / 'drivers/storage/fat32_rw.c'), '-o', str(binary)]
     r = subprocess.run(cc, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr

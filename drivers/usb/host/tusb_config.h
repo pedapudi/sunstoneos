@@ -46,7 +46,10 @@
 #define CFG_TUH_ENUMERATION_BUFSIZE (SUNSTONE_USB_HOST_GENERIC ? 4096 : 256)
 #define CFG_TUH_TASK_QUEUE_SZ 8
 #define CFG_TUH_TASK_EVENTS_PER_RUN 2
-#define CFG_TUH_CONTROL_TIMEOUT_MS 1000
+/* TinyUSB's own bound on a control request that has no caller timeout (enumeration, class setup): USB_CTRL_GET_TIMEOUT
+ * and USB_CTRL_SET_TIMEOUT in Linux include/linux/usb.h. On expiry it cancels that request only (hcd_edpt_abort_xfer);
+ * an application bounds its own requests with ss_usb_serial_config_cancel. */
+#define CFG_TUH_CONTROL_TIMEOUT_MS 5000
 #define CFG_TUH_MEM_ALIGN __attribute__((aligned(64)))
 #define CFG_TUH_MEM_SECTION
 #define CFG_TUSB_MEM_ALIGN __attribute__((aligned(64)))

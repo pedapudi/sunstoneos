@@ -65,7 +65,7 @@ An immutable ELF marker identifies the completion diagnostic
 
 ## USB0 ownership requires its device grant
 
-The manifest names the USB0 vendor device service as `usb-device`
+The session grants the USB0 vendor device service as `usb-device`
 (`SS_DEVICE_USB_DEVICE`). Session decoding derives `OS_GRANT_USB0` from that
 device bit. It adds no service extent. The board creates the USB0 task only
 when the session grants it, independently of the lifetime. The application
@@ -91,7 +91,7 @@ directory. The [application evidence](../evidence/application.jsonl), entry
 `1794474070488494360-23d98e20`, records the matching session and core-0
 EL3 stop `0x0111/0x5000`, with no retained fault or board failure. The watchdog
 resets to FEL and DRAM is lost. The diagnostic excludes USB0 through its
-manifest and session grant. This result qualifies the marked completion test;
+session grant. This result qualifies the marked completion test;
 it does not measure indefinite resident supervision.
 
 ## Open work

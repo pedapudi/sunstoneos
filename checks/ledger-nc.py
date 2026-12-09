@@ -30,8 +30,7 @@ GATE_RUNS = [['--image', '{elf:ret-walks-cached}', '--output', '{output}']]
 CHECK_INPUTS = ['apps/os/large.c', 'apps/os/owner-memory.h', 'kernel/umem/umem.c',
                 'kernel/umem/umem_policy.c', 'arch/aarch64/umem_cpu.c',
                 'arch/aarch64/device_memory.c', 'include/umem.h', 'include/umem_policy.h',
-                'include/os_memory_tables.h', 'docs/designs/unified-memory.md',
-                'apps/slot1-test/manifest-preserve.json']
+                'include/os_memory_tables.h', 'docs/designs/unified-memory.md']
 
 CASES = ('owner-nc-allocation', 'private-l2-policy', 'chunk-in-use', 'maintenance-refusal',
          'nc-to-wb', 'omit-cache', 'omit-tlbi', 'out-of-map', 'pinned-reservations',
@@ -359,23 +358,6 @@ class Model:
     def owner(self, pointer):
         return self.describe(pointer)['owner']
 
-    def manifest(self, record):
-        application = self.image.address('ss_application')
-        pointer = self.read(application + self.field('ss_application', 'manifest'))
-        head, region_size = self.image.sizes['ss_manifest'], self.image.sizes['ss_region']
-        at = 0x47010000
-        self.u.mem_write(at, bytes(self.u.mem_read(pointer, head)) + bytes(len(record['regions']) * region_size))
-        self.u.mem_write(at + self.field('ss_manifest', 'name'), record['name'].encode().ljust(16, b'\0'))
-        self.u.mem_write(at + self.field('ss_manifest', 'region_count'), len(record['regions']).to_bytes(1, 'little'))
-        for index, region in enumerate(record['regions']):
-            address = at + self.field('ss_manifest', 'regions') + index * region_size
-            access = sum({'read': 1, 'write': 2, 'scratch': 16}[value] for value in region['access'])
-            fields = {'address': (int(region['address'], 0), 8), 'bytes': (region['bytes'], 8),
-                      'kind': ({'input': 1, 'output': 3}[region['kind']], 4), 'access': (access, 4)}
-            for name, (value, width) in fields.items():
-                self.u.mem_write(address + self.field('ss_region', name), value.to_bytes(width, 'little'))
-        self.write_words(application + self.field('ss_application', 'manifest'), [at])
-
 
 def signed(value):
     value &= 0xffffffff
@@ -489,11 +471,9 @@ def run_case(name, image):
         assert model.read(root + 2 * 8) == 2 * GIB | KERNEL_FLAGS | (1 << 6)
         return dict(status=result, cache_and_table_operations=0, unchanged_policy=0)
     assert name == 'pinned-reservations'
-    record = json.loads((Path(__file__).resolve().parents[1] / 'apps/slot1-test/manifest-preserve.json').read_text())
-    model.manifest(record)
+    # Data that a host placed in a session's output: 8 MiB at 0x4a000000 (apps/slot1-test).
     samples = []
-    for index, region in enumerate(record['regions']):
-        base, size = int(region['address'], 0), region['bytes']
+    for index, (base, size) in enumerate([(0x4a000000, 8 << 20)]):
         for address in (base, base + size - 64):
             value = bytes([0xa1 + index]) * 64
             model.u.mem_write(address, value)
@@ -502,10 +482,9 @@ def run_case(name, image):
     assert pointer, 'early device allocation is refused despite free memory'
     result = check_conversion(model, 1)
     tables = model.read(model.policy + model.field('umem_el1_map', 'split_pages'))
-    # The manifest pins only inputs and outputs, which the ledger takes from the session's run description
-    # (apps/os/large.c ledger_prepare) and this model does not seal; work memory is taken at run time, so no manifest
-    # extent is left for the early table and device allocations to avoid. What remains is that they leave the pinned
-    # data alone.
+    # The ledger takes inputs and outputs from the session's run description (apps/os/large.c ledger_prepare), which this model
+    # does not seal; work memory is taken at run time. What remains is that the early table and device allocations leave data
+    # placed in an output alone.
     assert all(bytes(model.u.mem_read(address, 64)) == value for address, value in samples), 'pinned data changes during owner setup'
     return dict(**result, table_pages=hex(tables))
 
@@ -562,9 +541,9 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     image_sha256 = hashlib.sha256(args.image.read_bytes()).hexdigest()
     image = harness.Image(args.image, layout_names=('umem', 'umem_request', 'umem_buf', 'umem_extent',
-        'umem_el1_map', 'umem_policy_table', 'ss_manifest', 'ss_region', 'ss_application', 'app_space'))
+        'umem_el1_map', 'umem_policy_table', 'app_space'))
     image.tcr = a733_tcr.for_image(args.image)
-    image.sizes = structure_sizes(args.image, ('ss_manifest', 'ss_region', 'umem_policy_table'))
+    image.sizes = structure_sizes(args.image, ('umem_policy_table',))
     image.admitted_storage = variable_storage(args.image, 'apps/os/large.c', 'admitted')
     selected = args.case or tuple(name for name in CASES if name != 'omit-table-clean' or not image.tcr & 0xf00)
     cases = {name: run_case(name, image) for name in selected}

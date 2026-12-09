@@ -29,10 +29,12 @@ static int write(void *c,uint64_t sequence,const void *p,size_t bytes)
 static int configure(void *c,const struct ss_usb_serial_line *line)
 {(void)c;assert(line->baud==1000000&&line->bits==8);++configurations;return 1;}
 static int config_result(void *c){(void)c;return configured;}
+static unsigned controls,control_lines;
+static int control(void *c,unsigned lines){(void)c;++controls;control_lines=lines;return 1;}
 int main(void)
 {
     const struct os_usb_service_ops ops={.wake=wake,.release=release,.write=write,
-        .configure=configure,.configured=config_result,.changed=changed};
+        .configure=configure,.configured=config_result,.changed=changed,.control=control};
     os_usb_service_init(&ops,0);
     /* Before the open the queue has no reader: an event is dropped, and the application's read is refused. */
     struct ss_input_event early={.kind=SS_INPUT_KEY,.usage=4},read;
@@ -70,6 +72,21 @@ int main(void)
     assert(ss_usb_serial_configure(1,&line)==1);os_usb_service_dispatch();
     assert(ss_usb_serial_config_result(1)==0);configured=1;os_usb_service_dispatch();
     assert(ss_usb_serial_config_result(1)==1);
+    /* Control lines share configure's sequence space and its one outstanding request. */
+    assert(ss_usb_serial_control(1,SS_USB_SERIAL_DTR)==-1&&ss_usb_serial_control(2,4)==-1);
+    configured=0;assert(ss_usb_serial_control(2,SS_USB_SERIAL_RTS)==1&&ss_usb_serial_control(3,0)==0);
+    assert(ss_usb_serial_configure(3,&line)==0);os_usb_service_dispatch();
+    assert(controls==1&&control_lines==SS_USB_SERIAL_RTS&&configurations==1&&ss_usb_serial_config_result(2)==0);
+    configured=1;os_usb_service_dispatch();assert(ss_usb_serial_config_result(2)==1);
+    /* Identity: 0 until the host owner publishes one, a copy after, 0 again once it is withdrawn. */
+    struct ss_usb_serial_identity id;assert(ss_usb_serial_identity(NULL)==-1&&ss_usb_serial_identity(&id)==0);
+    struct ss_usb_serial_identity esp={.attachment=4,.vid=0x303a,.pid=0x1001};memcpy(esp.serial,"F4:12",6);
+    os_usb_service_serial_identity(&esp);
+    assert(ss_usb_serial_identity(&id)==1&&id.attachment==4&&id.vid==0x303a&&id.pid==0x1001&&!strcmp(id.serial,"F4:12"));
+    os_usb_service_serial_identity(NULL);assert(ss_usb_serial_identity(&id)==0);
+    os_usb_service_serial_identity(&esp);os_usb_service_disconnected(SS_DEVICE_USB_SERIAL);
+    assert(ss_usb_serial_identity(&id)==0&&ss_usb_serial_control(4,0)==-1);os_usb_service_connected(SS_DEVICE_USB_SERIAL);
+    grant.devices&=~SS_DEVICE_USB_SERIAL;assert(ss_usb_serial_identity(&id)==-1);grant.devices|=SS_DEVICE_USB_SERIAL;
 
     /* An ungranted input class is skipped, and old epochs are discarded. */
     grant.devices|=SS_DEVICE_USB_KEYBOARD;
@@ -100,9 +117,9 @@ int main(void)
     /* Application exit retains receive memory while zero-copy TX borrows it. */
     value.token=9;assert(os_usb_service_serial(&value)==1);assert(ss_usb_serial_acquire(&out)==1);
     assert(ss_usb_serial_write(10,out.data,out.bytes)==1);os_usb_service_dispatch();
-    assert(ss_usb_serial_configure(2,&line)==1);
+    assert(ss_usb_serial_configure(5,&line)==1);
     os_usb_service_retire();os_usb_service_dispatch();assert(!os_usb_service_idle()&&serial_releases==2);
-    assert(configurations==1&&ss_usb_serial_config_result(2)==-1);
+    assert(configurations==1&&ss_usb_serial_config_result(5)==-1);
     /* Controller stop proof lets the host retire an aborted transmit. */
     os_usb_service_stopped();int before_dispatch=changes;os_usb_service_dispatch();
     assert(os_usb_service_idle()&&serial_releases==3);

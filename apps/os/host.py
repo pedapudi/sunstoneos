@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline SunstoneOS manifest, typed-session and result records.
+"""Offline SunstoneOS typed-session and result records.
 
 Application payloads remain opaque. Device evidence and transport ownership
 are validated by the caller before it uses these records for a board launch.
@@ -21,7 +21,7 @@ def module(name, path):
     return value
 
 
-manifest_tool = module('ss_host_manifest', ROOT / 'tools/sunstone-manifest.py')
+abi = module('ss_host_abi', ROOT / 'tools/sunstone_abi.py')
 memory_layout = module('ss_host_memory_layout', ROOT / 'tools/memory_layout.py')
 session_lifetime = module('ss_host_session_lifetime', ROOT / 'tools/session_lifetime.py')
 PREFIX_BYTES, MAX_BYTES = 592, 4096
@@ -34,12 +34,13 @@ INPUT = struct.Struct('<QQ32s')
 OUTPUT = struct.Struct('<QQ')
 RUN = struct.Struct('<3Q')
 # The extent types of include/sunstone_session.h, and the records of the OS services as apps/os/os-services.h declares them.
-EXTENTS = manifest_tool.abi_enum('include/sunstone_session.h', 'SS_EXTENT_')
+EXTENTS = abi.abi_enum('include/sunstone_session.h', 'SS_EXTENT_')
 THERMAL, AUDIO, NPU, CPU_GRANT, JPEG, USB_MEMORY, INPUTS, DMA, OUTPUTS, RUN_FACT = (EXTENTS[n] for n in (
     'THERMAL', 'AUDIO', 'NPU', 'CPU_GRANT', 'JPEG', 'USB_MEMORY', 'INPUTS', 'DMA', 'OUTPUTS', 'RUN'))
-RECORDS = {EXTENTS[extent[len('SS_EXTENT_'):]]: {'grant': grant, 'bytes': manifest_tool.c_constant(size),
-                                                  'magic': manifest_tool.c_constant(magic), 'version': manifest_tool.c_constant(version)}
-           for grant, extent, _field, size, magic, version, _need in manifest_tool.os_service_rows('OS_RECORD_ROWS')}
+LARGE = EXTENTS['LARGE']     # struct ss_large_region per large region (tools/sunstone_abi.py large_records)
+RECORDS = {EXTENTS[extent[len('SS_EXTENT_'):]]: {'grant': grant, 'bytes': abi.c_constant(size),
+                                                  'magic': abi.c_constant(magic), 'version': abi.c_constant(version)}
+           for grant, extent, _field, size, magic, version, _need in abi.os_service_rows('OS_RECORD_ROWS')}
 SERVICE_BYTES = {THERMAL: 216, **{kind: r['bytes'] for kind, r in RECORDS.items()}}
 # The NPU record is version 4 (apps/os/npu-session.h): the declaration, the bounds of its run-time graphs and the input region
 # that holds the graphs admission copies.
@@ -65,24 +66,30 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def image_manifest(image):
-    """Read the linked section; JSON supplied beside an image is not authority."""
+def image_info(image):
+    """The image's ELF, its defined symbols ({name: (address, size)}) and its application's registered name (None in an
+    image without one), read from the linked image."""
     raw = Path(image).read_bytes() if isinstance(image, (str, Path)) else bytes(image)
     elf = ELFFile(io.BytesIO(raw))
-    sections = [s for s in elf.iter_sections() if s.name == 'sunstone_manifest']
-    require(len(sections) <= 1, 'Ambiguous application manifest section.')
-    section = sections[0] if sections else None
-    packed = section.data() if section else b''
-    require(not section or section['sh_type'] == 'SHT_PROGBITS' and section['sh_flags'] & 2 and not section['sh_flags'] & 1,
-            'Application manifest must be immutable allocated data.')
-    manifests = manifest_tool.unpack(packed) if packed else []
-    require(len(manifests) <= 1, 'One application per image required.')
-    return {'sha256': hashlib.sha256(packed).hexdigest(), 'manifest': manifests[0] if manifests else None,
-            'section': packed, 'elf': elf}
+    table = elf.get_section_by_name('.symtab')
+    symbols = {s.name: (int(s['st_value']), int(s['st_size'])) for s in (table.iter_symbols() if table else ())
+               if s.name and s['st_shndx'] != 'SHN_UNDEF'}
 
+    def read(address, size):
+        for section in elf.iter_sections():
+            low = section['sh_addr']
+            if section['sh_type'] == 'SHT_PROGBITS' and low <= address and address + size <= low + section['sh_size']:
+                return section.data()[address - low:address - low + size]
+        return b''
 
-def regions(manifest, kinds):
-    return [dict(r) for r in (manifest or {}).get('regions', []) if r['kind'] in kinds]
+    # struct ss_application (apps/os/application.h): the name pointer first, null without an application.
+    application = None
+    if 'ss_application' in symbols:
+        pointer = int.from_bytes(read(symbols['ss_application'][0], 8) or bytes(8), 'little')
+        if pointer:
+            text = read(pointer, 80)
+            application = text.split(b'\0', 1)[0].decode() if text else None
+    return {'elf': elf, 'symbols': symbols, 'application': application, 'npu': abi.uses_npu(symbols)}
 
 
 NPU_POOL_REQUEST_OFFSET = 64  # pool_base, pool_bytes: two u64 after the owner words and the four u32 (apps/os/npu-session.h)
@@ -112,57 +119,25 @@ def parse_npu_pool(text):
     return base, size
 
 
-def run_description(manifest, inputs=(), outputs=(), run_us=None, return_reserve_us=None, result_bytes=None):
+def run_description(inputs=(), outputs=(), run_us=0, return_reserve_us=5000000, result_bytes=None):
     """The run description of a session (docs/designs/application-manifest-removal.md, "The harness separates from the
     application"): {'inputs': [(address, data)], 'outputs': [(address, bytes)], 'run_us', 'return_reserve_us',
     'result_bytes'}.
 
-    For a manifest that declares input or output regions, each input goes at its region's address, in the manifest's
-    order, and a pinned digest must match; outputs are the declared regions. Otherwise the host places the inputs and
-    outputs (output sizes in outputs) as the generator places regions (tools/sunstone-manifest.py assign): from the start
-    of the application window, then the slot 1 area, then upper memory, clear of the manifest's other regions. The
-    deadlines and the result size default to the manifest's, which the generator fills for an application without one."""
-    m = manifest or {}
+    The host places the inputs, then the outputs (their sizes in outputs), from the start of the application window, then
+    the slot 1 area, then upper memory (tools/sunstone_abi.py place). run_us 0 lets the session lifetime bound the run; the
+    return reserve defaults to OS_CPU_RETURN_RESERVE_US (apps/os/cpu-return.h); the result size defaults to the failure
+    record (struct ss_failure), the least a failure return publishes."""
     values = [bytes(data) for data in inputs]
-    declared = regions(m, (manifest_tool.KIND['input'],))
-    declared_outputs = regions(m, (manifest_tool.KIND['output'],))
-    if declared:
-        require(len(values) == len(declared), 'Input count differs from manifest.')
-        for region, data in zip(declared, values):
-            pinned = bytes.fromhex(region['sha256'])
-            require(len(data) <= region['bytes'], 'Input length exceeds manifest region.')
-            require(not any(pinned) or len(data) == region['bytes'] and hashlib.sha256(data).digest() == pinned,
-                    'Input differs from pinned manifest digest or length.')
-        placed_inputs = [(r['address'], data) for r, data in zip(declared, values)]
-    else:
-        placed_inputs = list(zip(place([max(1, len(v)) for v in values], m), values))
-    if declared_outputs:
-        require(not outputs, 'The manifest declares the outputs.')
-        placed_outputs = [(r['address'], r['bytes']) for r in declared_outputs]
-    else:
-        sizes = [int(n) for n in outputs]
-        require(all(n > 0 for n in sizes), 'An output has at least one byte.')
-        placed_outputs = list(zip(place(sizes, m, [len(v) for v in values], [a for a, _ in placed_inputs]), sizes))
-    run = {'inputs': placed_inputs, 'outputs': placed_outputs,
-           'run_us': m.get('run_deadline_us', 0) if run_us is None else run_us,
-           'return_reserve_us': m.get('return_reserve_us', 5000000) if return_reserve_us is None else return_reserve_us,
-           'result_bytes': m.get('output_limit', FAILURE.size) if result_bytes is None else result_bytes}
+    sizes = [int(n) for n in outputs]
+    require(all(n > 0 for n in sizes), 'An output has at least one byte.')
+    addresses = abi.place([max(1, len(v)) for v in values] + sizes)
+    run = {'inputs': list(zip(addresses[:len(values)], values)), 'outputs': list(zip(addresses[len(values):], sizes)),
+           'run_us': run_us, 'return_reserve_us': return_reserve_us,
+           'result_bytes': FAILURE.size if result_bytes is None else result_bytes}
     require(all(type(run[k]) is int and 0 <= run[k] < 1 << 64 for k in ('run_us', 'return_reserve_us', 'result_bytes')),
             'Run deadlines and result size are unsigned 64-bit integers.')
     return run
-
-
-def place(sizes, manifest, taken_sizes=(), taken_addresses=()):
-    """Addresses for spans of the given sizes, placed by the generator's rule around the manifest's other regions and the
-    spans already placed (taken_addresses with taken_sizes)."""
-    others = [r for r in (manifest or {}).get('regions', []) if r['kind'] not in (1, 3)]
-    pinned = [dict(r) for r in others] + [{'address': a, 'bytes': max(1, n), 'kind': 1, 'access': 1, 'sha256': '0' * 64}
-                                          for a, n in zip(taken_addresses, taken_sizes)]
-    fresh = [{'address': None, 'bytes': n, 'kind': 1, 'access': 1, 'sha256': '0' * 64} for n in sizes]
-    m = {'name': (manifest or {}).get('name', 'run'), 'regions': pinned + fresh,
-         'region_names': ['r%d' % i for i in range(len(pinned) + len(fresh))]}
-    manifest_tool.assign(m)
-    return [r['address'] for r in m['regions'][len(pinned):]]
 
 
 def input_facts(run):
@@ -195,30 +170,28 @@ def decode_run(extents):
             'run_us': run_us, 'return_reserve_us': reserve, 'result_bytes': result}
 
 
-def run_placed(run, manifest=None):
+def run_placed(run):
     """The placement rule of the OS (apps/os/session.c run_placed): every input and output in an area, upper memory on
-    2 MiB blocks, and none overlapping another or one of the manifest's other regions."""
+    2 MiB blocks, and none overlapping another."""
     spans = []
     for address, size in [(a, n) for a, n, *_ in run['inputs']] + list(run['outputs']):
-        area = next((i for i, (low, high) in enumerate(manifest_tool.AREAS) if low <= address and address + size <= high), None)
-        require(area is not None and (area == 0 or address % manifest_tool.BLOCK == 0),
+        area = next((i for i, (low, high) in enumerate(abi.AREAS) if low <= address and address + size <= high), None)
+        require(area is not None and (area == 0 or address % abi.BLOCK == 0),
                 'Input or output at %#x (%d bytes) is outside the window and upper memory.' % (address, size))
-        end = address + size if area == 0 else -(-(address + size) // manifest_tool.BLOCK) * manifest_tool.BLOCK
+        end = address + size if area == 0 else -(-(address + size) // abi.BLOCK) * abi.BLOCK
         spans.append((address, end))
-    others = [(r['address'], r['address'] + r['bytes']) for r in (manifest or {}).get('regions', []) if r['kind'] not in (1, 3)]
     for i, (low, high) in enumerate(spans):
-        require(all(high <= a or b <= low for a, b in spans[:i] + others), 'Inputs or outputs overlap.')
+        require(all(high <= a or b <= low for a, b in spans[:i]), 'Inputs or outputs overlap.')
 
 
-def session_decode(raw, manifest=None, identity=None):
+def session_decode(raw, identity=None, admit=False):
     """Decode a typed session. With identity (the image's build ID, hex) the session must name that build; with identity or
-    a manifest the admission rules of apps/os/session.c apply (the manifest only supplies the regions the run must not
-    overlap)."""
+    admit the admission rules of apps/os/session.c apply."""
     raw = bytes(raw)
     require(PREFIX_BYTES + HEADER.size <= len(raw) <= MAX_BYTES, 'Invalid typed session size.')
     magic, version, size, count, devices, flags, digest = HEADER.unpack_from(raw, PREFIX_BYTES)
     require((magic, version, size) == (SESSION_MAGIC, SESSION_VERSION, len(raw)), 'Invalid typed session header.')
-    require(not flags & ~BIND_SID and not devices & ~sum(manifest_tool.DEVICES.values()), 'Unknown session devices or flags.')
+    require(not flags & ~BIND_SID and not devices & ~sum(abi.DEVICES.values()), 'Unknown session devices or flags.')
     extents, offsets, offset = {}, {}, PREFIX_BYTES + HEADER.size
     for _ in range(count):
         require(offset + EXTENT.size <= len(raw), 'Truncated session extent header.')
@@ -246,6 +219,11 @@ def session_decode(raw, manifest=None, identity=None):
         declaration = struct.unpack_from('<6I', extents[NPU], NPU_DECLARATION_OFFSET)
         require(declaration[0] and declaration[1] and declaration[2],
                 'The NPU record declares no slots, in-flight depth or graphs.')
+    if LARGE in extents:
+        require(len(extents[LARGE]) % abi.LARGE.size == 0 and
+                len(extents[LARGE]) // abi.LARGE.size <= (MAX_BYTES - PREFIX_BYTES - 64) // abi.LARGE.size and
+                all(abi.LARGE.unpack_from(extents[LARGE], i)[0] == i // abi.LARGE.size
+                    for i in range(0, len(extents[LARGE]), abi.LARGE.size)), 'Malformed large-region records.')
     if USB_MEMORY in extents:
         value=extents[USB_MEMORY]
         require(len(value)==64 and struct.unpack_from('<4Q',value)==(1,0x42200000,0x800000,0x7a000000),
@@ -258,8 +236,7 @@ def session_decode(raw, manifest=None, identity=None):
     if identity is not None:
         require(digest.hex() == identity, 'Session image identity differs from the image build ID.')
     run = None
-    if manifest is not None or identity is not None:
-        m = manifest or {}
+    if admit or identity is not None:
         # The image routes every linked service's interrupt; the EL3 admission bounds the grant by the services it links.
         capture = devices & 12
         require(capture in (0, 4, 8), 'Multiple capture devices granted.')
@@ -268,14 +245,14 @@ def session_decode(raw, manifest=None, identity=None):
                 'Session without storage requires SID binding and no capture.')
         workload = struct.unpack_from('<I', raw, 400)[0]
         expected = 0 if devices & 0xe2 else 0 if devices & 1 else 2
-        if devices & manifest_tool.DEVICES['radio']:
+        if devices & abi.DEVICES['radio']:
             # The radio station: the full station (1) with USB storage, the scanning station (3) without the USB host.
             require(workload == (1 if devices & 1 else 3), 'Board workload differs from the radio grant.')
         else:
             require(workload == expected or workload == 4 and devices & 3 == 3, 'Board workload differs from device grant.')
         run = decode_run(extents)
-        run_placed(run, m)
-        if capture == manifest_tool.DEVICES['audio-i2s']:
+        run_placed(run)
+        if capture == abi.DEVICES['audio-i2s']:
             require(AUDIO in extents, 'Capture grant requires audio service extent.')
             # The open checks the length against its format's frame bounds (ss_capture_open); admission has no format.
             require(struct.unpack_from('<I', extents[AUDIO], 164)[0], 'Capture length is zero.')
@@ -283,7 +260,7 @@ def session_decode(raw, manifest=None, identity=None):
             'extents': extents, 'offsets': offsets}
 
 
-def session_bytes(prefix, services, run, devices, flags=0, manifest=None):
+def session_bytes(prefix, services, run, devices, flags=0):
     """Build a typed session from existing board and service record producers and a run description (run_description).
     The header names the image's build ID, which the prefix carries (its image field)."""
     require(len(prefix) == PREFIX_BYTES, 'Board prefix size differs.')
@@ -298,14 +275,14 @@ def session_bytes(prefix, services, run, devices, flags=0, manifest=None):
         body.extend(bytes((-len(data)) % 8))
     raw = bytes(prefix) + HEADER.pack(SESSION_MAGIC, SESSION_VERSION, PREFIX_BYTES + HEADER.size + len(body),
                                     len(records), devices, flags, bytes(prefix[48:80])) + body
-    session_decode(raw, manifest or {}, bytes(prefix[48:80]).hex())
+    session_decode(raw, bytes(prefix[48:80]).hex())
     return raw
 
 
 def result_geometry(image):
     """The image's fixed result record (ss_result_record): the record a failure publishes, and before that the address
     and size of the published record (published_location)."""
-    info = image_manifest(image)
+    info = image_info(image)
     table = info['elf'].get_section_by_name('.symtab')
     found = [s for s in table.iter_symbols() if s.name == 'ss_result_record' and s['st_shndx'] != 'SHN_UNDEF'] if table else []
     size = RESULT_FIXED_BYTES
@@ -418,8 +395,8 @@ def watchdog_marker(image):
     breadcrumbs in RTC words (include/sunstone_crumb.h). A version 2 marker
     holds the image's compiled session lifetime. A version 3 marker holds none,
     because the session carries it (session_seconds below); session_seconds is
-    then the lifetime tools/session.py writes by default, derived from the
-    image's manifest, and a runner that holds the session takes the session's."""
+    then the lifetime tools/session.py writes by default for a run without
+    deadlines, and a runner that holds the session takes the session's."""
     raw = Path(image).read_bytes() if isinstance(image, (str, Path)) else bytes(image)
     elf = ELFFile(io.BytesIO(raw))
     table = elf.get_section_by_name('.symtab')
@@ -436,7 +413,7 @@ def watchdog_marker(image):
     magic, version, mode, rtc, seconds = struct.unpack('<5Q', data)
     if version == 3:
         require(not seconds, 'A version 3 watchdog marker carries no lifetime.')
-        seconds = session_lifetime.derive(image_manifest(raw)['manifest'] or {'run_deadline_us': 0, 'return_reserve_us': 0})
+        seconds = session_lifetime.derive(0, 5000000)
     require((magic, rtc) == (WATCHDOG_MARKER, CRUMB_RTC) and version in WATCHDOG_VERSIONS and mode & 0xff0f == 1 and
             1 <= mode >> 4 <= 11 and 1 <= seconds <= session_lifetime.MAX_SECONDS, 'Watchdog marker differs.')
     return {'mode': mode, 'session_seconds': seconds}
@@ -467,16 +444,10 @@ def usb_pool_geometry(elf):
     return None
 
 
-def backup_regions(image, uploads=(), scratch=False):
-    """Union uploaded spans with the manifest OUTPUT regions that the runner preserves.
-
-    A region the manifest marks scratch is left out; scratch=True keeps it, for the ranges that the CPU-return
-    terminal cleans, which does not depend on what the runner saves."""
-    info = image_manifest(image)
-    spans = [(r['address'], r['address'] + r['bytes']) for r in
-             regions(info['manifest'], (manifest_tool.KIND['output'],))
-             if scratch or not r['access'] & manifest_tool.ACCESS['scratch']]
-    spans.extend((r['address'], r['address'] + r['bytes']) for r in uploads if r['bytes'])
+def backup_regions(image, uploads=()):
+    """Union uploaded spans, and the image's USB pool, that the runner preserves; the image links no other region."""
+    info = image_info(image)
+    spans = [(r['address'], r['address'] + r['bytes']) for r in uploads if r['bytes']]
     pool = usb_pool_geometry(info['elf'])
     if pool:
         spans.append((pool['address'], pool['address'] + pool['bytes']))

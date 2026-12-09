@@ -54,9 +54,8 @@ static int placed(uint64_t address,uint64_t bytes,uint64_t *low,uint64_t *high)
     }
     return 0;
 }
-/* Every input and output lies in an area, and none overlaps another or one of the manifest's other regions. */
-static int run_placed(const struct ss_input_fact *in,unsigned inputs,const struct ss_output_fact *out,unsigned outputs,
-                      const struct ss_manifest *m)
+/* Every input and output lies in an area, and none overlaps another. */
+static int run_placed(const struct ss_input_fact *in,unsigned inputs,const struct ss_output_fact *out,unsigned outputs)
 {
     const unsigned n=inputs+outputs;
     for(unsigned i=0;i<n;++i){
@@ -65,10 +64,6 @@ static int run_placed(const struct ss_input_fact *in,unsigned inputs,const struc
         for(unsigned j=0;j<i;++j){
             uint64_t a,b;(void)placed(j<inputs?in[j].address:out[j-inputs].address,j<inputs?in[j].bytes:out[j-inputs].bytes,&a,&b);
             if(low<b&&a<high)return 0;
-        }
-        for(unsigned j=0;j<m->region_count;++j){
-            const struct ss_region *r=&m->regions[j];
-            if(r->kind!=SS_REGION_INPUT&&r->kind!=SS_REGION_OUTPUT&&low<r->address+r->bytes&&r->address<high)return 0;
         }
     }
     return 1;
@@ -97,6 +92,7 @@ static int usb_memory_extent_valid(const void *raw)
 /* The headset library's start entry: absent (null) in an image that does not link it. */
 extern int os_headset_start(void) __attribute__((weak));
 extern int os_video_decode_start(void) __attribute__((weak));
+extern int os_video_encode_start(void) __attribute__((weak));
 int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,unsigned *why)
 {
     if(why)*why=0;
@@ -104,19 +100,11 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     const uint8_t *p=raw;const struct ss_session_header *h=(const void *)(p+SS_SESSION_PREFIX_BYTES);
     if(h->magic!=SS_SESSION_MAGIC||h->version!=SS_SESSION_VERSION||h->bytes!=bytes||
        h->flags&~SS_SESSION_BIND_SID||h->devices&~SS_DEVICE_ALL)REFUSE(A733_DECODE_FRAMING);
-    const struct ss_manifest empty={0};
-    const struct ss_manifest *m=ss_application.manifest?ss_application.manifest:&empty;
-    extern const uint8_t __start_sunstone_manifest[],__stop_sunstone_manifest[];
-    size_t manifest_bytes=(uintptr_t)__stop_sunstone_manifest-(uintptr_t)__start_sunstone_manifest;
-    if(ss_application.manifest){
-        if(manifest_bytes<SS_MANIFEST_HEAD_BYTES||m!=(const void *)__start_sunstone_manifest||m->magic!=SS_MANIFEST_MAGIC||
-           manifest_bytes!=m->bytes||!ss_manifest_size_valid(m))REFUSE(A733_DECODE_MANIFEST);
-    }else if(manifest_bytes)REFUSE(A733_DECODE_MANIFEST);
     /* The session is made for this build of the image. The run description decides the grant; the image routes the
-     * interrupt of every service it links (tools/sunstone-manifest.py), so a grant is bounded by what the image links:
+     * interrupt of every service it links (apps/os/image-tables.c), so a grant is bounded by what the image links:
      * the checks below refuse a device whose service is absent. The USB0 device controller is routed only in resident
      * images, and the returning lifetime refuses its grant (apps/os/grants.c). */
-    if(memcmp(h->image_sha256,a733_smp_build_id,32))REFUSE(A733_DECODE_MANIFEST);
+    if(memcmp(h->image_sha256,a733_smp_build_id,32))REFUSE(A733_DECODE_IMAGE);
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
     if(!usb_memory_extent_valid(raw))REFUSE(A733_DECODE_EXTENT);
 #else
@@ -135,6 +123,7 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
      * service only into a GPU image and the radio station only into its own build. */
     if((h->devices&SS_DEVICE_AUDIO_HEADSET)&&!os_headset_start)REFUSE(A733_DECODE_DEVICES);
     if((h->devices&SS_DEVICE_VIDEO_DECODE)&&!os_video_decode_start)REFUSE(A733_DECODE_DEVICES);
+    if((h->devices&SS_DEVICE_VIDEO_ENCODE)&&!os_video_encode_start)REFUSE(A733_DECODE_DEVICES);
 #ifndef SUNSTONE_A733_OS_RADIO_SCAN
     if(h->devices&SS_DEVICE_RADIO)REFUSE(A733_DECODE_DEVICES);
 #endif
@@ -220,8 +209,13 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     const struct ss_output_fact *outputs=os_session_extent(raw,SS_EXTENT_OUTPUTS,&output_bytes);
     const struct ss_run_fact *run=os_session_extent(raw,SS_EXTENT_RUN,&run_bytes);
     if(input_bytes%sizeof(*inputs)||output_bytes%sizeof(*outputs)||
-       !run_placed(inputs,(unsigned)(input_bytes/sizeof(*inputs)),outputs,(unsigned)(output_bytes/sizeof(*outputs)),m))
+       !run_placed(inputs,(unsigned)(input_bytes/sizeof(*inputs)),outputs,(unsigned)(output_bytes/sizeof(*outputs))))
         REFUSE(A733_DECODE_INPUT);
+    /* The large regions (sunstone_large.h): whole records, at most a page's worth. The ledger checks each record when it
+     * admits them at start (large_admit, which runs at EL1 under the MMU), so the EL3 decoder checks only the framing. */
+    size_t large_bytes=0;
+    const struct ss_large_region *large=os_session_extent(raw,SS_EXTENT_LARGE,&large_bytes);
+    if(large&&(large_bytes%sizeof(*large)||large_bytes/sizeof(*large)>SS_SESSION_LARGE_MAX))REFUSE(A733_DECODE_EXTENT);
     if(!run||run_bytes!=sizeof(*run))REFUSE(A733_DECODE_RUN_DEADLINE);
     /* The immutable supervised board prefix has zero time fields and carries
      * the session's lifetime. Contract admission binds the run to armed_at

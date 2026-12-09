@@ -140,7 +140,7 @@ def main():
     defines, _ = crumbs.header()
     owners = {v: k[len('QUIESCE_'):].lower().removesuffix('_owner')
               for k, v in defines.items() if k.startswith('QUIESCE_')}
-    assert len(owners) == 18 and defines['QUIESCE_I2C'] == 13
+    assert len(owners) == 20 and defines['QUIESCE_I2C'] == 13
     assert defines['QUIESCE_USB0'] == 12 and defines['FAIL_USB0'] != defines['FAIL_QUIESCE']
     usb0_site = (0x80000000 | defines['FAIL_USB0'] << 24 | defines['QUIESCE_USB0'] << 16 |
                  defines['FAIL_QUIESCE'] << 12 | 24)
@@ -178,7 +178,7 @@ def main():
     assert decoded['result'] == {'payload_bytes': 16, 'first_word': '0x7d1c0955'}, decoded
     assert 'result 0x7d1c0955 (16 bytes)' in decoded['summary'], decoded['summary']
     print('PASS second record: a device failure replaces an application failure in the retained words (level 0xc) and nothing else replaces a record; '
-          '7 seeded records, 18 owner decodes, the stage 3 words, 3 mutants fail; result word: 4 cases, 2 mutants fail, decoded')
+          '7 seeded records, 20 owner decodes, the stage 3 words, 3 mutants fail; result word: 4 cases, 2 mutants fail, decoded')
 
 
 if __name__ == '__main__':

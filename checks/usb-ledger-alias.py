@@ -299,11 +299,11 @@ class AliasModel(ledger.Model):
 
 def prepare_image(path):
     layouts = ('umem', 'umem_request', 'umem_buf', 'umem_extent', 'umem_el1_map', 'umem_policy_table',
-               'ss_manifest', 'ss_region', 'ss_application', 'app_space', 'device_memory_pool', 'device_memory_extent')
+               'app_space', 'device_memory_pool', 'device_memory_extent')
     image = harness.Image(path, layout_names=layouts)
     image.tcr = ledger.a733_tcr.for_image(path)
     assert image.tcr == ledger.a733_tcr.CACHED_WALK, 'USB ledger cases require cacheable table walks'
-    image.sizes = ledger.structure_sizes(path, ('ss_manifest', 'ss_region', 'umem_policy_table'))
+    image.sizes = ledger.structure_sizes(path, ('umem_policy_table',))
     image.admitted_storage = ledger.variable_storage(path, 'apps/os/large.c', 'admitted')
     image.devices = array_count(path, 'a733_xhci', 'devices')
     image.endpoints = array_count(path, 'a733_xhci_device', 'endpoints')

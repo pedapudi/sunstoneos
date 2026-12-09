@@ -24,12 +24,12 @@ static struct {
 int ss_capture_replay_open(uint32_t region,uint64_t offset,uint32_t frames,uint32_t paced)
 {
     const struct ss_grant *g=ss_grant();
-    const struct ss_manifest *m=ss_application.manifest;
     const struct ss_audio_format *f=&opened.format;
-    if(!g||!m||ss_live()!=1||!opened.buffer||replay.opened||paced>1||
+    unsigned inputs=0;(void)os_session_inputs(&inputs);
+    /* The replay reads an input of the session: the grant's first spans. */
+    if(!g||ss_live()!=1||!opened.buffer||replay.opened||paced>1||
        (g->devices&(SS_DEVICE_AUDIO_I2S|SS_DEVICE_AUDIO_HEADSET))||
-       region>=g->region_count||region>=m->region_count||
-       m->regions[region].kind!=SS_REGION_INPUT||!(m->regions[region].access&SS_ACCESS_READ)||
+       region>=g->region_count||region>=inputs||
        !frames||frames<f->min_frames||frames>f->max_frames)return 0;
     const struct ss_span *s=&g->regions[region];
     uint32_t frame=f->channels*(f->bits/8);

@@ -6,10 +6,15 @@
  * rotate that fails, so the record names that rotate and its degrees, then closes the engine and returns the open, rotate and close records with the
  * CRC-32 of both surfaces before and after. Both surfaces' contents come from one seed, from which
  * apps/g2d-rotate/host.py computes every candidate output and decodes the result. */
-#include "g2d_rotate-app.h"
+#include "sunstone_app.h"
 #include "sunstone_g2d.h"
 #include "sunstone_large.h"
 #include <string.h>
+
+void g2d_rotate_main(const struct ss_grant *grant);
+void g2d_rotate_init(void);
+#define G2D_ROTATE_LARGE_SURFACE 0u
+#define G2D_ROTATE_LARGE_SOURCE 1u
 
 #define G2D_ROTATE_MAGIC UINT32_C(0x52543247) /* "G2TR" */
 #define G2D_ROTATE_SEED UINT32_C(0x3c6ef372)
@@ -45,7 +50,7 @@ struct g2d_rotate_result {
     struct g2d_rotate_plan plan;
     struct g2d_rotate_op op[G2D_ROTATE_OPS];
 };
-_Static_assert(sizeof(struct g2d_rotate_result) <= 2048, "the result fits the manifest's output_limit");
+_Static_assert(sizeof(struct g2d_rotate_result) <= 2048, "the result fits the --result-bytes of its session");
 _Static_assert(G2D_ROTATE_STRIDE % 8u == 0, "the output pitch is a multiple of 8 bytes");
 
 static uint32_t next(uint32_t *x)
@@ -97,6 +102,10 @@ static uint32_t word(const uint8_t *surface, uint32_t x, uint32_t y)
     return v;
 }
 
+void g2d_rotate_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
+}
 void g2d_rotate_main(const struct ss_grant *grant)
 {
     (void)grant;

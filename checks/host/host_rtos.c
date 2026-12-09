@@ -134,7 +134,9 @@ StackType_t *pxPortInitialiseStack(StackType_t *top, TaskFunction_t code, void *
 extern void *volatile pxCurrentTCB;
 void vPortYield(void)
 {
-    if (in_isr) { switch_pending = 1; return; }
+    /* A yield requested in an interrupt, in a critical section or under an interrupt mask is taken when it ends, as the
+     * target's pended switch is: a task that notifies another inside a critical section keeps the section whole. */
+    if (in_isr || critical || mask_level) { switch_pending = 1; return; }
     struct host_context *from = current;
     vTaskSwitchContext();
     transfer(from, context_of(pxCurrentTCB));

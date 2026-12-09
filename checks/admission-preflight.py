@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Check that the host pre-flight runs an OS image's own EL3 admission and names the failing term.
 
-An image whose manifest did not fit its session lifetime once reached the board and stopped at EL3 admission with
+An image whose run did not fit its session lifetime once reached the board and stopped at EL3 admission with
 the unnamed a733_smp_stop(1, 1). tools/host_admission.py builds the image's admission code for the host (apps/os/
-admission.c or its cpu-return copy, apps/os/session.c, apps/board/admission.c, the image's build ID and manifest
-section, the compile definitions of the image's own configured build) and runs it on the session and contract the
+admission.c or its cpu-return copy, apps/os/session.c, apps/board/admission.c, the image's build ID and application
+name, the compile definitions of the image's own configured build) and runs it on the session and contract the
 runner prepares. This check prepares the session and contract of each built image with the runner's own code
 (tools/board_images.py, with captured board words in place of a live read) and requires:
-  accepted    the image's own manifest, session and contract are admitted;
+  accepted    the image's own session and contract are admitted;
   run_us      a session whose run fact (the RUN extent) has a run deadline one microsecond past the lifetime minus the
               return reserve is refused as session_decode (run_deadline), and one exactly at that bound is admitted;
   reserve     a run fact with a return reserve of the whole lifetime is refused as session_decode (return_reserve);
@@ -20,7 +20,7 @@ runner prepares. This check prepares the session and contract of each built imag
   digest      a contract with another session digest is refused as session_bind (digest);
   launcher    a launcher that arms another lifetime than the image's is refused as timing (diagnostic);
   startup     an admission check after the startup deadline is refused as timing (startup);
-  radio       for an image whose manifest requires the radio device (the scanning radio image, board workload 3): the
+  radio       for an image whose session grants the radio device (the scanning radio image, board workload 3): the
               radio device with the full station's workload 1, or with the storage-free workload 2, is refused as
               session_decode (devices), and a session without the radio device as session_decode (workload);
 and that the stop the board records for the unnamed (1, 1) admission stop equals the refusal in every case.
@@ -34,6 +34,7 @@ from pathlib import Path
 import shutil
 import struct
 import sys
+import types
 GATE_RUNS = [['--build', '{build:ret-latency}', '--build', '{build:ret-radio-scan}', '--output', '{output}']]
 
 sys.dont_write_bytecode = True
@@ -45,7 +46,6 @@ sys.path.insert(0, str(ROOT / 'tools'))
 CHECK_INPUTS = ['tools/host_admission.py', 'tools/host_admission.c', 'tools/host_admission_io.c', 'tools/session_lifetime.py',
                 'include/a733_admission_refusal.h', 'apps/os/admission.c', 'apps/os/session.c', 'apps/board/admission.c',
                 'apps/os/lifetime.c', 'apps/os/host-admission-units.txt']
-MANIFEST_RUN = 56                             # offset of run_deadline_us in struct ss_manifest
 # struct a733_smp_contract: reserved[] starts at 176; reserved[2..5] hold the session digest.
 CONTRACT_MAGIC, CONTRACT_EPOCH, CONTRACT_BUILD_ID, CONTRACT_DIGEST = 0, 24, 48, 192
 # A733_OS_CONTRACT_MAGIC and A733_OS_RESIDENT_CONTRACT_MAGIC (include/a733_board_application.h)
@@ -60,22 +60,20 @@ def load(name, path):
     return module
 
 
-def prepare(board, image, out):
+def prepare(board, image, out, inputs=0):
     """The runner's session and contract for the image, as tools/board_images.py builds them."""
     import argparse as ap
     images = board.images
     parser = ap.ArgumentParser()
     board.run_options(parser, False)
     parser.add_argument('--evidence', type=Path)
-    host = images.load('admission_preflight_records', ROOT / 'apps/os/host.py')
-    manifest = host.image_manifest(image)['manifest']
-    inputs = []
-    for i, region in enumerate(host.regions(manifest, (1,))):
+    paths = []
+    for i in range(inputs):
         path = out / f'input-{i}.bin'
         path.write_bytes(b'x')
-        inputs.append(str(path))
+        paths.append(str(path))
     values = [str(image), '--port', '3-1', '--evidence', str(out / 'run'), '--kind', 'cpu-return', '--preserve-dram']
-    for path in inputs:
+    for path in paths:
         values += ['--input', path]
     args = parser.parse_args(values)
     words = images.offline_words()
@@ -90,17 +88,21 @@ def prepare(board, image, out):
     return (out / 'bundle/session.bin').read_bytes(), (out / 'bundle/contract.bin').read_bytes()
 
 
-def mutated_image(image, out, run_us):
-    """A copy of the image whose manifest states another run deadline, from which the runner derives the run fact."""
-    from elftools.elf.elffile import ELFFile
-    data = bytearray(image.read_bytes())
-    with image.open('rb') as stream:
-        offset = ELFFile(stream).get_section_by_name('sunstone_manifest')['sh_offset']
-    struct.pack_into('<Q', data, offset + MANIFEST_RUN, run_us)
+def too_long_template(board, out, run_us):
+    """A session template whose run description states run_us: the runner keeps the template's run description, so a run
+    longer than the longest session reaches the submission pre-flight."""
+    host = board.images.load('admission_preflight_template_records', ROOT / 'apps/os/host.py')
+    raw = board.images.session_template(types.SimpleNamespace(template=None, kind='cpu-return', records=None))[1].read_bytes()
+    if struct.unpack_from('<Q', raw, host.PREFIX_BYTES)[0] == host.SESSION_MAGIC:
+        old = host.session_decode(raw)
+        run_kinds = (host.INPUTS, host.OUTPUTS, host.RUN_FACT)
+        services, devices, flags = {k: v for k, v in old['extents'].items() if k not in run_kinds}, old['devices'], old['flags']
+    else:   # the control template's session is the board prefix, the thermal record and the CPU clock grant (tools/board_images.py)
+        services, devices, flags = {host.THERMAL: raw[592:808], host.CPU_GRANT: raw[808:904]}, 0, host.BIND_SID
+    session = host.session_bytes(raw[:host.PREFIX_BYTES], services, host.run_description(run_us=run_us), devices, flags)
     out.mkdir(parents=True, exist_ok=True)
-    target = out / image.name
-    target.write_bytes(data)
-    return target
+    (out / 'session.bin').write_bytes(session)
+    return out
 
 
 def with_run(session, host, run_us=None, reserve_us=None):
@@ -120,7 +122,6 @@ def one_build(build, out):
     board = load('admission_preflight_board', ROOT / 'tools/board.py')
     # The board runner's FEL lock, run evidence and scratch go to this check's own directory (checks/gate-slots.py).
     board.CACHE = out.resolve() / ('board-cache-' + build.name); board.CACHE.mkdir(parents=True, exist_ok=True)
-    manifests = load('admission_preflight_manifest', ROOT / 'tools/sunstone-manifest.py')
     host = load('admission_preflight_session_records', ROOT / 'apps/os/host.py')
     found = list(build.glob('sunstone-a733-os-*.elf'))
     assert len(found) == 1, f'{build}: expected one sunstone-a733-os-*.elf, found {len(found)}'
@@ -133,7 +134,6 @@ def one_build(build, out):
     facts = admission.image_facts(image)
     # A version 3 watchdog marker carries no lifetime: the session's board prefix does (lifetime_seconds).
     seconds = facts['seconds'] or struct.unpack_from('<I', session, host.LIFETIME_OFFSET)[0]
-    parsed = manifests.unpack(facts['manifest'])[0]
     described = host.decode_run(host.session_decode(session)['extents'])
     run_us, reserve_us = described['run_us'], described['return_reserve_us']
     report = admission.preflight(image, session, contract, build=located, cache=cache)
@@ -186,8 +186,8 @@ def one_build(build, out):
     run('another session digest', ('session_bind', 'digest'), edit=lambda c: c.__setitem__(CONTRACT_DIGEST, c[CONTRACT_DIGEST] ^ 1))
     run('launcher arms another lifetime', ('timing', 'diagnostic'), launcher_seconds=seconds + 30)
     run('check after the startup deadline', ('timing', 'startup'), delay=admission.COUNTER_HZ * 2)
-    radio = manifests.DEVICES['radio']
-    if parsed['devices_required'] & radio:
+    radio = host.abi.DEVICES['radio']
+    if struct.unpack_from('<I', session, SESSION_DEVICES)[0] & radio:
         # The radio device grants the station only with this image's radio workload (apps/os/session.c).
         assert struct.unpack_from('<I', session, PREFIX_WORKLOAD)[0] == 3 and struct.unpack_from('<I', session, SESSION_DEVICES)[0] & radio
         for workload in (1, 2):
@@ -207,45 +207,42 @@ def one_build(build, out):
         message = str(error)
     assert f'a733_smp_stop(1, {0x168:#x})' in message and 'at least' in message and 'derives' in message and f'{seconds} s' in message, message
     cases.append('refusal message')
-    # The submission path: `submit` runs the same admission on the frozen inputs, and a refusal queues nothing. The runner
-    # gives a session without a lifetime the one derived from the image's manifest, so the refused image needs a run
-    # deadline longer than the longest session (tools/session_lifetime.py MAX_SECONDS).
+    # The submission path: `submit` runs the same admission on the frozen inputs, and a refusal queues nothing. The template's
+    # session keeps its lifetime, so the refused submission names a run deadline longer than the longest session
+    # (tools/session_lifetime.py MAX_SECONDS).
     lifetime = load('admission_preflight_lifetime', ROOT / 'tools/session_lifetime.py')
-    too_long = mutated_image(image, work / 'too-long', run_us=lifetime.MAX_SECONDS * 1_000_000)
+    too_long = too_long_template(board, work / 'too-long', lifetime.MAX_SECONDS * 1_000_000)
     submit(board, admission, image, too_long, located, cache, work, cases)
     return cases, seconds, (run_us, reserve_us), message
 
 
-def submit(board, admission, image, refused_image, located, cache, work, cases):
+def submit(board, admission, image, refused_template, located, cache, work, cases):
     import argparse as ap
     parser = ap.ArgumentParser()
     board.run_options(parser, True)
     parser.add_argument('--evidence', type=Path)
     parser.add_argument('--worker', default='worker')
     parser.add_argument('--hypothesis', default='h')
-    host = board.images.load('admission_preflight_submit_records', ROOT / 'apps/os/host.py')
-    names = []
-    for i, _ in enumerate(host.regions(host.image_manifest(image)['manifest'], (1,))):
-        names += ['--input', str(work / f'input-{i}.bin')]
 
-    def arguments(path, hypothesis):
-        return parser.parse_args([str(path), '--port', 'any', '--kind', 'cpu-return', '--preserve-dram',
+    def arguments(hypothesis, template=None):
+        return parser.parse_args([str(image), '--port', 'any', '--kind', 'cpu-return', '--preserve-dram',
                                   '--reference', 'docs/board-runner.md#submit-a-frozen-image-and-hypothesis',
-                                  '--worker', 'worker', '--hypothesis', hypothesis, *names])
+                                  '--worker', 'worker', '--hypothesis', hypothesis,
+                                  *(['--template', str(template)] if template else [])])
 
     queue = board.Queue(work / 'queue')
     keep = board.images.policy
     board.images.policy = lambda *a, **k: None
     try:
-        job = queue.submit(arguments(image, 'the unchanged image is admitted'))
+        job = queue.submit(arguments('the unchanged image is admitted'))
         assert job['preflight'].get('admitted') is True, job['preflight']
         cases.append('submit admits the image')
         with queue.locked() as state:
             before = len(state['jobs']) + len(state['history'])
         try:
-            queue.submit(arguments(refused_image, 'a run deadline longer than the longest session is refused'))
+            queue.submit(arguments('a run deadline longer than the session lifetime is refused', refused_template))
         except ValueError as error:
-            assert 'the longest session is %d s' % board.images.SESSION.MAX_SECONDS in str(error), str(error)
+            assert 'session_decode (run_deadline)' in str(error) and 'exceeds the' in str(error), str(error)
         else:
             raise AssertionError('submit queued an image the board would refuse')
         with queue.locked() as state:
@@ -253,14 +250,14 @@ def submit(board, admission, image, refused_image, located, cache, work, cases):
         assert before == after, 'a refused submission was queued'
         leftover = [d for d in (queue.root / 'entries').iterdir() if not (d / 'entry.json').exists()]
         assert not leftover, f'a refused submission left a half-built entry directory: {leftover}'
-        cases.append('submit refuses a run deadline longer than the longest session')
+        cases.append('submit refuses a run deadline longer than the session lifetime')
         # With no recorded board words the pre-flight cannot run: the submission refuses, and only a recorded reason queues it.
         with queue.locked() as state:
             before = len(state['jobs']) + len(state['history'])
 
         def refused_unavailable():
             try:
-                queue.submit(arguments(image, 'no recorded words'))
+                queue.submit(arguments('no recorded words'))
             except board.PreflightUnavailable as error:
                 assert 'Pre-flight cannot run' in str(error), str(error)
                 return True
@@ -274,7 +271,7 @@ def submit(board, admission, image, refused_image, located, cache, work, cases):
             with patch.object(board, 'apply_override', lambda args, record: record):
                 assert not refused_unavailable(), 'the check does not detect warn-and-continue'
             cases.append('submit refuses an unavailable pre-flight; warn-and-continue fails this check')
-            overridden = arguments(image, 'override')
+            overridden = arguments('override')
             overridden.no_preflight = 'words rebuilt by the next run'
             job = queue.submit(overridden)
             assert job['preflight']['override'] == 'words rebuilt by the next run' and job['preflight']['unavailable'], job['preflight']

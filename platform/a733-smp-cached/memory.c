@@ -149,7 +149,7 @@ int a733_cached_memory_prepare(void)
         a733_cpu_coherence_tables(a733_cached_el1_l1, a733_cached_el1_l2,
             (uintptr_t)a733_cached_el1_l2, 1) != 1) return 0;
 #if defined(SUNSTONE_A733_OS)
-    /* Read-only data, the manifest and the sealed session have their own level-2 block, the OS link script's RODATA
+    /* Read-only data, the application tables and the sealed session have their own level-2 block, the OS link script's RODATA
      * (apps/os/sealed-link.patch). AP = 0b11 makes it read-only at EL1 and EL0, and UXN and PXN make it execute-never
      * at both; it stays write-back inner shareable and one block entry. EL3 keeps its entry: it writes the sealed
      * session with translation off. */

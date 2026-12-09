@@ -5,11 +5,17 @@
 #define a733_cpu_clock_inspect model_inspect
 #define a733_cpu_clock_burst model_burst
 #define a733_cpu_clock_request model_request
+#define a733_cpu_clock_settle model_settle
+#define a733_cpu_clock_report(read,cookie,out) model_report(read,cookie,out) /* function-like: the struct tag keeps its name */
+#define os_quiesce_requested model_quiesce_requested
 #include "../apps/os/cpu.c"
 #undef a733_cpu_clock_init
 #undef a733_cpu_clock_inspect
 #undef a733_cpu_clock_burst
 #undef a733_cpu_clock_request
+#undef a733_cpu_clock_settle
+#undef a733_cpu_clock_report
+#undef os_quiesce_requested
 struct board_application board;
 struct board_provider providers;
 static uint32_t fail_site,fail_value;static unsigned fail_notes;
@@ -17,7 +23,8 @@ void board_fail_note(uint32_t site,uint32_t value,const void *caller){(void)call
 static struct os_session session;
 static struct a733_thermal_policy thermal_policy;
 static uint64_t time_us=100;
-static unsigned inspections,requests,domains[3],targets[3],pending,selected;
+static unsigned inspections,requests,domains[3],targets[3],pending,selected,returning,settles,settled[2];
+static enum a733_cpu_clock_status pending_status=A733_CPU_CLOCK_COMPLETE;
 volatile unsigned os_check_result;
 static void check(int ok,unsigned code)
 {if(!ok){os_check_result=code;__asm__ volatile("brk #0");for(;;){}}}
@@ -34,7 +41,17 @@ uint32_t os_perf_fault_word(int burst){check(session.cpu_clock.perf!=0,92);retur
 /* The supervised lifetime: the returning units (apps/os/cpu-return*.c) are outside this owner model, and the entry guard
  * that the returning lifetime adds is never reached. */
 unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
-int os_cpu_return_requested(void){return 0;}
+/* Modes 4-6 request the return after the inspections, and the clock owner's quiesce class with it. */
+int os_cpu_return_requested(void){return (int)returning;}
+int model_quiesce_requested(const struct os_quiesce *q){return returning&&q==&clock_quiesce;}
+/* CPU-B at boot0's 1014 MHz through its PLL (source 3), the other domains at their boot points. */
+int model_report(int (*read)(void *,uintptr_t,uint32_t *),void *cookie,struct a733_cpu_clock_report *r)
+{
+    (void)read;(void)cookie;*r=(struct a733_cpu_clock_report){.dcxo_hz=26000000,.bin=4,.binned=1};
+    static const uint32_t boot[3]={494,1014,494};
+    for(unsigned i=0;i<3;++i)r->domain[i]=(struct a733_cpu_clock_domain){.source=3,.hz=boot[i]*UINT64_C(1000000),.decoded=1};
+    return 1;
+}
 int os_cpu_return_failing(void){return 0;}
 /* The readiness publication wakes the application's main task once (apps/os/cpu.c publish_ready). */
 static unsigned ready_wakes;
@@ -56,7 +73,7 @@ enum a733_cpu_clock_status model_inspect(struct a733_cpu_clock *c,enum a733_cpu_
 enum a733_cpu_clock_status model_burst(struct a733_cpu_clock *c,uint64_t budget)
 {
     (void)c;check(budget==200,3);
-    if(pending){pending=0;return A733_CPU_CLOCK_COMPLETE;}
+    if(pending){pending=0;return pending_status;}
     return A733_CPU_CLOCK_READY;
 }
 enum a733_cpu_clock_status model_request(struct a733_cpu_clock *c,enum a733_cpu_domain d,uint32_t target,uint64_t end)
@@ -65,6 +82,15 @@ enum a733_cpu_clock_status model_request(struct a733_cpu_clock *c,enum a733_cpu_
     domains[requests]=d;targets[requests++]=target;
     if(selected==2&&requests==1)return A733_CPU_CLOCK_RETAINED;
     if(d<2)c->applied_mhz[d]=target;
+    pending=1;return A733_CPU_CLOCK_PENDING;
+}
+/* A settle lowers the cluster's rail to its rate's point: 800 mV for CPU-L at 494 MHz and CPU-B at 1014 MHz in bin 4.
+ * Mode 5's first settle expires instead. */
+enum a733_cpu_clock_status model_settle(struct a733_cpu_clock *c,enum a733_cpu_domain d,uint64_t end)
+{
+    check(returning&&settles<2&&end>time_us&&d<2&&c->rail_uv[d],30);
+    settled[settles++]=d;
+    if(selected==5)pending_status=A733_CPU_CLOCK_EXPIRED;else c->rail_uv[d]=800000;
     pending=1;return A733_CPU_CLOCK_PENDING;
 }
 void os_cpu_owner_check(unsigned mode)
@@ -81,6 +107,31 @@ void os_cpu_owner_check(unsigned mode)
     check(os_cpu_clock_step(&thermal_policy)==1,6);
     check(os_cpu_clock_step(&thermal_policy)==1&&inspections==2&&!requests,7);
     if(mode==1){check(os_cpu_clock_ready(),8);goto done;}
+    if(mode>=4){
+        /* Entry 1796799500515299089-6fc4aca4 on 3-3: both raises expired after their voltage writes, so the return found
+         * CPU-L at 494 MHz with DCDC5 at 1000 mV and CPU-B at 1014 MHz with DCDC3 at 1050 mV, and no clock changed. Mode
+         * 6 also has CPU-B raised to 2002 MHz, which the return lowers first. */
+        owner.driver.rail_uv[0]=1000000;owner.driver.rail_uv[1]=1050000;
+        if(mode==6)owner.driver.applied_mhz[A733_CPU_BIG]=2002;
+        const unsigned before=owner.count;
+        returning=1;
+        if(mode==6)check(os_cpu_clock_step(&thermal_policy)==1&&requests==1&&targets[0]==1014&&!settles,31);
+        check(os_cpu_clock_step(&thermal_policy)==1&&settles==1&&settled[0]==A733_CPU_LITTLE,32);
+        if(mode==5){
+            /* An expired settle wrote nothing: the return goes on, and its readback shows DCDC5 still at 1000 mV for the
+             * runner's rail helper. A retained settle would fail the return (RETAINED refuses at the step's top). */
+            check(os_cpu_clock_step(&thermal_policy)==1&&settles==2&&!fail_notes,33);
+            check(os_cpu_clock_step(&thermal_policy)==1&&os_cpu_return_clock_done()&&!fail_notes,38);
+            check(os_cpu_return_rail_uv[0]==1000000&&os_cpu_return_rail_uv[1]==1050000,39);
+            goto done;
+        }
+        check(os_cpu_clock_step(&thermal_policy)==1&&settles==2&&settled[1]==A733_CPU_BIG,34);
+        check(os_cpu_clock_step(&thermal_policy)==1&&os_cpu_return_clock_done()&&!fail_notes,35);
+        check(os_cpu_return_rail_uv[0]==800000&&os_cpu_return_rail_uv[1]==800000,36);
+        /* Only the CPU-B lowering is a change; the settles change no clock. */
+        check(owner.count==before+(mode==6)&&requests==(mode==6),37);
+        goto done;
+    }
     if(mode==3){
         /* With perf the inspections lead straight to FOLLOW and the service; its failure ends the owner with the
          * service's word in the record, in phase FOLLOW. */

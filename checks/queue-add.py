@@ -15,11 +15,9 @@ p.add_argument('--cc', default='clang')
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 a = p.parse_args()
 a.build.mkdir(parents=True, exist_ok=True)
-generated = a.build / 'generated'
-subprocess.run([sys.executable, str(ROOT/'tools/sunstone-manifest.py'), 'emit',
-                '--manifest', str(ROOT/'apps/queue-add/manifest.json'), '--output', str(generated)], check=True)
 fixture = r'''
-#include "queue_add-app.h"
+#include "sunstone_app.h"
+void queue_add_main(const struct ss_grant *grant);
 #include "gpu_queue.h"
 #include <assert.h>
 #include <setjmp.h>
@@ -106,6 +104,8 @@ int gpu_queue_close(struct gpu_queue_context ctx, uint32_t ticks)
 /* The application's own delay calls, counted and checked, then run on the real kernel. */
 void __real_vTaskDelay(TickType_t n);
 void __wrap_vTaskDelay(TickType_t n) { assert(n == 1);++delays;__real_vTaskDelay(n); }
+int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
+int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 int ss_live(void) { return mode == 16 && delays == 2 ? -1 : 1; }
 void ss_progress(void) { ++progress; }
 _Noreturn void ss_fail(uint32_t detail) { terminal=detail;longjmp(done,1); }
@@ -153,7 +153,7 @@ int main(int argc, char **argv)
 (a.build/'fixture.c').write_text(fixture)
 import host_rtos
 from harness import environment
-flags=['-std=c11','-Wall','-Wextra','-Werror','-I'+str(ROOT/'include'),'-I'+str(generated)]
+flags=['-std=c11','-Wall','-Wextra','-Werror','-I'+str(ROOT/'include')]
 cases=[]
 case_names=['success-with-partial-workgroup-and-unsigned-wrap','missing-device','create-refused',
             'lease-address-mismatch','submit-parked','wait-timeout','wrong-output','close-fault',
@@ -169,10 +169,10 @@ for jobs,definitions in [(1,[]),(8,['QUEUE_ADD_JOBS=8'])]:
     # Kernel objects are compiled per build directory: the wrap case starts the tick near
     # the 64-bit limit (configINITIAL_TICK_COUNT), so it has its own.
     binary=host_rtos.build(a.build/'kernel',[a.build/'fixture.c',ROOT/'apps/queue-add/main.c'],
-                           'queue-add-'+str(jobs),defines=definitions,includes=[generated],link=link)
+                           'queue-add-'+str(jobs),defines=definitions,includes=[],link=link)
     wrap=host_rtos.build(a.build/'kernel-wrap',[a.build/'fixture.c',ROOT/'apps/queue-add/main.c'],
                          'queue-add-wrap-'+str(jobs),defines=definitions+['configINITIAL_TICK_COUNT=(UINT64_MAX-100)'],
-                         includes=[generated],link=link)
+                         includes=[],link=link)
     injected=[(mode,1) for mode in range(19)]
     if jobs == 8:injected += [(mode,8) for mode in (4,5,6,8,9,10,11,12,13,14,15,16,17,18)]
     for mode,fail_at in injected:
@@ -183,7 +183,7 @@ for jobs,definitions in [(1,[]),(8,['QUEUE_ADD_JOBS=8'])]:
                     '-c',str(ROOT/'apps/queue-add/main.c'),'-o',str(a.build/('queue-add-'+str(jobs)+'.o'))],check=True)
 # Negative control: a wait that ignores the session end must fail the parked-session-ended case.
 mutant=host_rtos.mutated(a.build,'apps/queue-add/main.c','ss_live() < 0 || ','0 || ')
-control=host_rtos.build(a.build/'kernel',[a.build/'fixture.c',mutant],'queue-add-control',includes=[generated,ROOT/'apps/queue-add'],
+control=host_rtos.build(a.build/'kernel',[a.build/'fixture.c',mutant],'queue-add-control',includes=[ROOT/'apps/queue-add'],
                         link=link,flags=['-w'])
 assert run_case(control,16,1)!=0,'control passed'
 for jobs in (0,9):

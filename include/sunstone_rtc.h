@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_RTC_H
 #define SUNSTONE_RTC_H
-/* RTC class: absolute time and one non-waking alarm. An application declares it with "rtc": true in its manifest.json.
+/* RTC class: absolute time and one non-waking alarm. Every image starts the RTC owner, and every application may call it.
  * The RTC runs from the internal RC oscillator the board starts with; the OS never changes the clock source, and the
  * RC rate is not asserted: ss_rtc_alarm reports the system-counter ticks across the alarm interval, from which the
  * caller derives the measured RTC second. Every call returns at once: 1 done, 0 not yet (repeat the identical call

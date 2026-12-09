@@ -7,7 +7,8 @@
 #include <stdio.h>
 #include <sys/mman.h>
 struct board_application board;
-const struct ss_application ss_application={.manifest=(const void *)1};
+static void model_main(const struct ss_grant *grant){(void)grant;}
+const struct ss_application ss_application={.name="model",.main=model_main};
 const unsigned os_npu_client_model=0;
 static struct os_session session;
 static char input[4]="abc",output[4],tensor_input[4],tensor_output[4];

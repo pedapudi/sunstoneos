@@ -214,12 +214,14 @@ int main(int argc,char **argv)
         uint64_t original=now+2000;
         assert(a733_xhci_stop(&x,original)==0);
         assert(complete(deadline)==-1&&x.stop_deadline==original&&memory()==DEVICE_MEMORY_RETAINED);
-    }else if(is("command-timeout")||is("transfer-deadline")){
-        if(is("transfer-deadline")){
-            x.devices[0].endpoints[1].deadline=now+300;
-            assert(a733_xhci_stop(&x,deadline)==0);assert(x.devices[0].deadline==now+300);
-            now+=301;
-        }else deadline=now+5000;
+    }else if(is("transfer-deadline")){
+        /* A pending transfer carries no host deadline: its submitter's deadline passing neither bounds the teardown
+         * nor fails the stop, which drains the controller as usual. */
+        x.devices[0].endpoints[1].deadline=now+300;
+        assert(a733_xhci_stop(&x,deadline)==0);assert(x.devices[0].deadline>now+300);
+        now+=301;done(deadline);
+    }else if(is("command-timeout")){
+        deadline=now+5000;
         assert(complete(deadline)==-1&&x.failed&&!halt_writes&&memory()==DEVICE_MEMORY_RETAINED);
     }else if(never_halt||halt_error||is("wrong-completion")||is("port-reset-timeout")||is("lost")||is("error")){
         assert(complete(deadline)==-1&&x.failed&&memory()==DEVICE_MEMORY_RETAINED);

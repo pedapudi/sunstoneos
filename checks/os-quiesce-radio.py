@@ -173,26 +173,17 @@ int main(void)
 
 def application(out, compiler):
     """Run the actual application with normal and forced-success termination."""
-    (out / 'radio_scan-app.h').write_text(r'''
-#include <stdint.h>
-#include <stddef.h>
-struct ss_grant {uint64_t finish_by_us;};
-struct ss_radio_status {uint32_t stage,failed,done,reserved;};
-int ss_live(void);void ss_progress(void);void ss_radio_status(struct ss_radio_status *);
-uint64_t ss_counter_ticks(void);void ss_wait_until(uint64_t);
-_Noreturn void ss_fail(uint32_t);
-_Noreturn void ss_finish(const void *,size_t);
-''')
     fixture = out / 'scan-failure.c'
     fixture.write_text(r'''
 #include <assert.h>
 #include <setjmp.h>
 #include <stdlib.h>
-#include "radio_scan-app.h"
+#include "sunstone_app.h"
 static jmp_buf terminal;
 static struct ss_radio_status status;
 static unsigned failure,finished,progress,waits,polls;
 void radio_scan_main(const struct ss_grant *);
+int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity){(void)priority;(void)stack_bytes;(void)affinity;return 0;}
 int ss_live(void){return 1;}
 void ss_progress(void){++progress;}
 void ss_radio_status(struct ss_radio_status *s){*s=status;if(!polls++)s->done=0;}
@@ -213,7 +204,7 @@ int main(int argc,char **argv)
 ''')
     for forced in (False, True):
         binary = out / ('scan-forced' if forced else 'scan-normal')
-        subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I'+str(out),
+        subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-I'+str(ROOT / 'include'),
                         *(['-DSUNSTONE_RADIO_SCAN_FAILURE_TEST=1'] if forced else []),
                         str(ROOT / 'apps/radio-scan/main.c'), str(fixture), '-o', str(binary)], check=True)
         for stage, failed in ((7, 0), (7, 1), (6, 0)):

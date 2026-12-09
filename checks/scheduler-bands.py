@@ -70,7 +70,7 @@ def values(header, platform, work):
 def device_priorities(platform, platform_c=None):
     """The priority each device interrupt has in the view the band masks compare against (ICC_PMR_EL1's)."""
     stored = set()
-    sources = [ROOT / 'tools/sunstone-manifest.py', *sorted(ROOT.glob('apps/*/irq.c')), *sorted(ROOT.glob('apps/*/irq.h'))]
+    sources = [ROOT / 'apps/os/image-tables.c', *sorted(ROOT.glob('apps/*/irq.c')), *sorted(ROOT.glob('apps/*/irq.h'))]
     for path in sources:
         text = path.read_text()
         if 'a733_irq_route' not in text:

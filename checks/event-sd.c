@@ -137,15 +137,15 @@ static int a733_board_host_workload(unsigned workload){(void)workload;return 1;}
 static int os_application_finished(void){return 0;}
 static int os_watchdog_reload(void *owner){(void)owner;return 1;}
 static int os_npu_complete(void){return 0;}
-static const struct { const void *manifest; } ss_application={(void *)1};
+struct ss_grant;
+static void application_main(const struct ss_grant *grant){(void)grant;}
+static const struct { void (*main)(const struct ss_grant *); } ss_application={application_main};
+extern uint64_t os_application_window_us;     /* apps/os/os.h; services.c defines it */
 #include "../apps/os/services.c"
 /* The state of the main task's OS wait (apps/os/application.c), whose functions event-sd.py extracts. The main task is
  * the test task in the progress cases and no task in the others. */
 static TaskHandle_t main_task;
 static atomic_uint main_wake_pending;
-const unsigned os_wake_capacity=4;
-TaskHandle_t os_wake_task[4];
-unsigned os_wake_gave[4];
 static struct { struct { uint64_t deadline_us; } session; } board={{100000000u}};
 #include "event-sd-production.h"
 /* The supervisor's verdict on the application while its main task waits: a sample in the shim's script task, where every
@@ -198,6 +198,7 @@ static uint64_t expected_bound(enum kind kind,uint32_t units,int loader_term)
     case K_READ: case K_ASYNC_READ: us=OS_SD_STEP_US+OS_SD_READ_WORST_US;break;
     case K_WRITE: case K_CLASSIFIED_WRITE: us=OS_SD_STEP_US+OS_SD_WRITE_WORST_US;break;
     case K_ENABLE: us=OS_SD_STEP_US+(uint64_t)units*OS_SD_READ_WORST_US;break;
+    case K_WRITE_RANGE: us=OS_SD_STEP_US+OS_SD_WRITE_WORST_US+(uint64_t)units*((OS_SD_STEP_US+OS_SD_WRITE_WORST_US+OS_SD_WRITE_PIECE_SECTORS-1u)/OS_SD_WRITE_PIECE_SECTORS);break;
     case K_UNIT: us=OS_SD_STEP_US+OS_SD_READ_US+OS_SD_PAUSE_US;break;
     case K_REGION: case K_TRANSACTION: us=OS_SD_STEP_US;break;
     case K_CLOSE: us=OS_SD_STEP_US+OS_SD_GIC_TRIES*OS_SD_PAUSE_US+OS_SD_CLOSE_WORST_US;break;

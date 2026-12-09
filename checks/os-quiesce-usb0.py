@@ -174,9 +174,9 @@ def main():
         spec.loader.exec_module(module)
         return module
     session = load('usb0_session', ROOT / 'tools/session.py')
-    manifest = load('usb0_manifest', ROOT / 'tools/sunstone-manifest.py')
-    device = session.quiesce_actors({'devices': manifest.DEVICES['usb-device']})
-    host = session.quiesce_actors({'devices': manifest.DEVICES['usb-keyboard']})
+    abi = load('usb0_abi', ROOT / 'tools/sunstone_abi.py')
+    device = session.quiesce_actors({'devices': abi.DEVICES['usb-device']})
+    host = session.quiesce_actors({'devices': abi.DEVICES['usb-keyboard']})
     assert 'USB0' in device and 'USB' not in device
     assert 'USB' in host and 'USB0' not in host
     source = (ROOT / 'apps/os/usb0.c').read_text()

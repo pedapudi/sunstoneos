@@ -6,6 +6,9 @@
 #include "result.h"
 #include <stdatomic.h>
 
+void latency_cost_main(const struct ss_grant *grant);
+void latency_cost_init(void);
+
 static struct cost_result result;
 struct cost_irq_control latency_cost_irq;
 static StaticTask_t sender_state[8], receiver_state[8];
@@ -59,6 +62,7 @@ static void sender(void *argument)
 }
 void latency_cost_init(void)
 {
+    ss_main_task(2, 8192, SS_CORE(6));
     const struct ss_grant *grant = ss_grant();
     if (!grant || grant->main_core != 6 || grant->worker_cores != 0xbf) ss_fail(0xc01);
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(result.frequency));

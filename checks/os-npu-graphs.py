@@ -60,8 +60,8 @@ for label, listing in (('a1', 'models-a1.json'), ('a2', 'models-a2.json'), ('b',
     exe = host_rtos.build(work / 'exe', [*UNITS, generated / 'npu-models.c'],
                           'os-npu-graphs', defines=DEFINES, includes=includes,
                           flags=['-Wno-error', '-w', '-ffunction-sections', '-fdata-sections'], link=['-Wl,--gc-sections'])
-    # The reservation also covers graphs registered later (7 more of 262144 bytes, tensors of 262144 bytes, as the manifest of
-    # the graphs application declares): small graphs make those bounds the size of every region, whole pages.
+    # The reservation also covers graphs registered later (7 more of 262144 bytes, tensors of 262144 bytes, as the NPU bounds of
+    # the graphs application state): small graphs make those bounds the size of every region, whole pages.
     done = subprocess.run([str(exe), '22', str(inputs)], capture_output=True, text=True,
                           env={**environment(), 'NPU_BOUNDS': '7,262144,262144'}, timeout=1800)
     (work / 'run.log').write_text(done.stdout + done.stderr)

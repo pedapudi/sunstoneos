@@ -1,6 +1,5 @@
 /* The same bounded CPU workload through the existing returning OS lifetime.
  * Native DMA is absent until the OS admits and drains a real DMA0 service. */
-#include "latency-app.h"
 #include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -66,13 +65,17 @@ void latency_workload_progress(void)
     if (ss_throttled()) ss_fail(0xb05);
     ss_progress();
 }
+void latency_main(const struct ss_grant *grant);
+void latency_init(void);
+
 void latency_init(void)
 {
+    ss_main_task(2, 8192, SS_CORE(6));
     const struct ss_grant *grant = ss_grant();
     if (!grant || grant->main_core != 6 || grant->worker_cores != 0xbf) ss_fail(0xb02);
 #ifdef SUNSTONE_LATENCY_NPU
-    /* The NPU ring's producer, the NPU's owner tasks and its interrupt on CPU0 (cmake/a733-os.cmake), and the models and
-     * vectors regions of manifest-npu.json. */
+    /* The NPU ring's producer, the NPU's owner tasks and its interrupt on CPU0 (cmake/a733-os.cmake), and the session's models and
+     * vectors inputs. */
     if (grant->npu_core != LATENCY_NPU_CORE || grant->region_count != 2) ss_fail_value(LATENCY_NPU_FAIL_GRANT, grant->npu_core);
 #endif
     uint64_t frequency;

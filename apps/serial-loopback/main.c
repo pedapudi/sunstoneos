@@ -6,9 +6,12 @@
  *
  * The result is the 32-byte header and one config_record per (port, baud) in the order run; apps/serial-loopback/host.py
  * decodes it and compares it with the prediction (docs/designs/serial-class.md). */
-#include "serial_loopback-app.h"
+#include "sunstone_app.h"
 #include "sunstone_serial.h"
 #include <string.h>
+
+void serial_loopback_main(const struct ss_grant *grant);
+void serial_loopback_init(void);
 
 #define MAGIC UINT64_C(0x31504f4f4c524553)   /* "SERLOOP1" little-endian, checked by host.py */
 #define VERSION 1u
@@ -189,6 +192,11 @@ static void run_config(struct config_record *r,unsigned port,uint32_t baud)
     r->close_ticks=ss_counter_ticks()-t1;
     if(ss_serial_info(port,&info)==1&&!r->fault){r->fault=info.fault;r->fault_detail=info.fault_detail;}
     if(status!=1)report.failed=1;
+}
+void serial_loopback_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
+    ss_progress_window(2000000);
 }
 void serial_loopback_main(const struct ss_grant *grant)
 {

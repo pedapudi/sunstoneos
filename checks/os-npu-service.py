@@ -126,7 +126,7 @@ assert done.returncode == 0, ('case 33', done.stdout[-800:], done.stderr[-2500:]
 print(done.stdout.strip().splitlines()[-1])
 
 # Case 33 with the queue image's declaration and no linked graph (every OS image since the one-image series): 31 slots and 31
-# graphs of graph_bytes and tensor_bytes 262,144 (apps/npu-graphs/manifest-queue.json); the owner registers graph-relu 31
+# graphs of graph_bytes and tensor_bytes 262,144 (apps/npu-graphs/npu-queue.json); the owner registers graph-relu 31
 # times, a 32nd registration is refused as full, and the open loads each registered graph into its slot.
 if not args.artifacts:
     relu = next(i for i, n in enumerate(names) if n.endswith('-graph-relu'))

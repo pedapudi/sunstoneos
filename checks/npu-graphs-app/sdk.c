@@ -19,7 +19,6 @@
 #include "sunstone_app.h"
 #include "sunstone_npu_queue.h"
 #include "vectors.h"
-#include "npu_graphs-app.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +28,8 @@ struct model_graph { int kind; unsigned inputs, outputs; size_t in_bytes[4], out
 extern const struct model_graph model_graphs[];
 enum { OTHER, ADD, RELU };
 
+void npu_graphs_main(const struct ss_grant *grant);
+int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
 static const char *destination;
 /* Time is the model's own: a microsecond for every counter read and a millisecond for every task delay, so the application's
  * timeouts end the same way on every run. */

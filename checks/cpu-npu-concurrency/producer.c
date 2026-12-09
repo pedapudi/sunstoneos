@@ -77,6 +77,7 @@ static uint64_t now_ticks(void){return slot[self].clock;}   /* the caller's time
 uint64_t ss_counter_ticks(void){return COUNTER_BASE+advance(COUNTER_COST);}
 unsigned host_core(void){return !strcmp(scenario,"wrong-core")&&core==3?2:core;}
 const struct ss_grant *ss_grant(void){return &grant;}
+int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity){(void)priority;(void)stack_bytes;(void)affinity;return 0;}
 int ss_live(void){return 1;}
 /* Model the OS: throttled until the clock grant completes 30 ms after start,
  * as the initial THROTTLE state holds until every sensor has been read. */

@@ -122,7 +122,7 @@ a733_cpu_coherence_publish:
     cbz x1, .Lrefuse
     adds x1, x0, x1
     b.cs .Lrefuse
-    // The installed memory ends at 0x340000000 (12 GiB from 0x40000000): a manifest region may lie anywhere in it.
+    // The installed memory ends at 0x340000000 (12 GiB from 0x40000000): a session input or output may lie anywhere in it.
     mov x3, #0x40000000
     movk x3, #0x3, lsl #32
     cmp x1, x3

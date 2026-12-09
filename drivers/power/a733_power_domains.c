@@ -28,16 +28,18 @@
  * gates (0x5c0 bit 0, 0x5e0 bit 14) are CLK_IS_CRITICAL (ccu-sun60iw2.c lines
  * 622 and 663) and belong to the decoder, so its masks are empty; its supply,
  * VDD-VE, is DCDC2 (schematic v1.2, sheets 2 and 6). Slots keep their order:
- * domain 2 was added last. */
+ * domain 2 was added after them and domain 3 last. Domain 3, VE_ENC, is the video encoder's, with the
+ * same supply (VDD-VE on DCDC2) and, like domain 2, critical master gates that its consumer opens. */
 struct profile { unsigned id; uint32_t ahb, mbus; enum a733_rail rail; unsigned verified, fault, gates_after_on; };
 static const struct profile profiles[A733_POWER_DOMAINS]={
     {1,BIT(5),BIT(11),A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN1_FAULT,0},
     {4,BIT(6),BIT(18),A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN4_FAULT,0},
     {5,BIT(7),BIT(16),A733_RAIL_DCDC4,A733_POWER_DCDC4_VERIFIED,A733_POWER_DOMAIN5_FAULT,1},
     {2,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN2_FAULT,0},
+    {3,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN3_FAULT,0},
 };
 static int slot(unsigned id)
-{return id==1 ? 0 : id==4 ? 1 : id==5 ? 2 : id==2 ? 3 : -1;}
+{return id==1 ? 0 : id==4 ? 1 : id==5 ? 2 : id==2 ? 3 : id==3 ? 4 : -1;}
 static struct a733_power_authority *word(const struct a733_power_domains *d)
 {return &d->pmic->rails->authority;}
 static int clock(struct a733_power_domains *d,uint64_t *now)

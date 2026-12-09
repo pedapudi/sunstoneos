@@ -1,6 +1,7 @@
 /* Production region application control flow and result layout; memory and
  * device status are modeled. This does not measure native throughput. */
-#include "large_region-app.h"
+#include "sunstone_app.h"
+#define LARGE_REGION_LARGE_WEIGHTS 0u
 #include "sunstone_storage.h"
 #include <assert.h>
 #include <setjmp.h>

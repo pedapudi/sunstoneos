@@ -1,13 +1,24 @@
 /* hello-compute: the smallest application on the SunstoneOS interface
  * (docs/designs/app-abi.md). It computes the Adler-32 checksum (RFC 1950)
- * of its one input and returns it with ss_finish. It uses no device and has
- * no manifest: the run description gives the input, which the host places,
- * and the grant lists it first (include/sunstone_session.h).
+ * of its one input and returns it with ss_finish. It uses no device: the run
+ * description gives the input, which the host places, and the grant lists it
+ * first (include/sunstone_session.h). Built with SUNSTONE_HELLO_CLUSTER=a76
+ * (cmake/a733-os.cmake) its main task runs on core 6, a Cortex-A76.
  * It runs on the host model in checks/sunstone-app-abi.py and links into the
  * hello-compute OS image; built with the CPU-return lifetime, that image is
  * the control image of tools/dev-run.py, and apps/hello-compute/host.py
  * decodes its result. */
-#include "hello_compute-app.h"
+#include "sunstone_app.h"
+
+void hello_compute_main(const struct ss_grant *grant);
+
+#ifdef HELLO_COMPUTE_A76
+void hello_compute_init(void);
+void hello_compute_init(void)
+{
+    ss_main_task(2, 4096, SS_CORE(6));
+}
+#endif
 
 /* The result that ss_finish returns, little-endian. */
 struct hello_compute_result {

@@ -53,6 +53,9 @@ static uint64_t a733_smp_counter(void) {return usb_now*24;}
 static void os_usb_service_retire(void) {}
 static void os_usb_service_dispatch(void) {assert(halt_result==1&&irq_result==1);}
 static int os_usb_service_idle(void) {return broker_idle;}
+static unsigned os_usb_service_busy(void) {return 0;}
+static uint32_t usb_stop_state(void) {return 0;}
+static int usb_return_waits(unsigned step,uint32_t state) {(void)step;(void)state;return 0;}
 static void os_usb_service_stopped(void) {assert(halt_result==1&&irq_result==1);++broker_stops;}
 static void os_usb_serial_native_stopped(void) {assert(halt_result==1&&irq_result==1);}
 static int a733_xhci_stop_draining(const void *core) {(void)core;return halt_result==0;}
@@ -184,8 +187,13 @@ def usb(out):
     assert 'if(os_quiesce_requested(&usb_quiesce))goto stopped;' in source
     assert 'if(os_quiesce_requested(&usb_quiesce))break;' in source
     patch = (ROOT / 'apps/os/main.patch').read_text()
-    assert 'if(board.typec.provider.state==A733_TYPEC_LOOK&&board.typec.provider.wait_irq)os_usb_failure_checkpoint(2);' in patch
-    assert patch.count('os_returning()&&os_cpu_return_requested()&&!os_cpu_return_deadline_us()') == 2
+    # Checkpoint 2: the provider waits in LOOK on its toggle interrupt, or has abandoned a toggle result (a733_typec dropped[]).
+    assert ('if(board.typec.provider.state==A733_TYPEC_LOOK&&(board.typec.provider.wait_irq||board.typec.provider.dropped[0]||\n'
+            '+           board.typec.provider.dropped[1]||board.typec.provider.dropped[2]||board.typec.provider.dropped[3]||'
+            'board.typec.provider.dropped[4]))os_usb_failure_checkpoint(2);') in patch
+    # The Type-C provider and power task keep polling while a return's deadline is unpublished: they monitor an
+    # energized output on a 10 ms freshness lease, shorter than the supervisor's 20 ms cadence (apps/os/typec-wait.h).
+    assert patch.count('os_returning()&&os_cpu_return_requested()&&!os_cpu_return_deadline_us()') == 0
     assert '(!os_usb_quiesce_start||!os_usb_quiesce_start())' in patch
     print('PASS USB return: original owner orders halt, IRQ, broker, platform and Type-C proofs; faults stay latched; four mutants fail')
 

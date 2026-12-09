@@ -13,7 +13,7 @@ from harness import environment
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/os/sd_owner.c', 'apps/os/large_sd.c', 'apps/os/large_load.c',
                 'drivers/storage/a733_mmc_platform.c', 'runtime/deadline.c',
-                'include/sunstone_notify.h', 'apps/os/main.patch', 'apps/board/main.c', 'cmake/patch.cmake', 'tools/sunstone-manifest.py',
+                'include/sunstone_notify.h', 'apps/os/main.patch', 'apps/board/main.c', 'cmake/patch.cmake', 'apps/os/image-tables.c',
                 'checks/event-sd.c', 'checks/event-sd.py', 'checks/os-quiesce-storage.py', 'apps/os/sd_hw.h',
                 'apps/os/services.c', 'apps/os/application.c', 'apps/os/os-services.h', 'drivers/storage/a733_storage_bounds.c',
                 'include/a733_storage_bounds.h']
@@ -47,9 +47,9 @@ def short_readiness_context(patch):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--case', action='append', choices=('production', 'idle-mutant', 'ready-mutant', 'manifest', 'platform', 'register', 'async', 'idle', 'patch', 'stats', 'concurrent', 'progress', 'bounds'))
+    parser.add_argument('--case', action='append', choices=('production', 'idle-mutant', 'ready-mutant', 'route', 'platform', 'register', 'async', 'idle', 'patch', 'stats', 'concurrent', 'progress', 'bounds'))
     args = parser.parse_args()
-    selected=set(args.case or ('production','idle-mutant','ready-mutant','manifest','platform','register','patch','stats','concurrent','progress','bounds'))
+    selected=set(args.case or ('production','idle-mutant','ready-mutant','route','platform','register','patch','stats','concurrent','progress','bounds'))
     args.output.mkdir(parents=True, exist_ok=True)
     owner = (ROOT/'apps/os/sd_owner.c').read_text()
     native = (ROOT/'apps/os/large_sd.c').read_text()
@@ -78,7 +78,7 @@ def main():
     hw_header = (ROOT/'apps/os/sd_hw.h').read_text()
     # The bounds and the terms of their derivation, as sd_hw.h defines them.
     terms = hw_header[hw_header.index('#define OS_SD_PAUSE_US'):hw_header.index('struct os_sd_hw {')]
-    declared = '\n'.join([terms, line(owner, 'static _Atomic(TaskHandle_t) main_waiting;'),
+    declared = '\n'.join([line(hw_header, '#define OS_SD_WRITE_PIECE_SECTORS'), terms, line(owner, 'static _Atomic(TaskHandle_t) main_waiting;'),
                           line(owner, 'static _Atomic(struct request *) main_request;'),
                           line(owner, 'static atomic_int loader_done;')])
     # The request kinds and the request, as sd_owner.c defines them (the harness's owner serves these).
@@ -93,7 +93,7 @@ def main():
                         [function(bounds_source, n) for n in ('le64', 'le32', 'a733_storage_bounds_backup_sectors')])
     # The main task's OS wait, from apps/os/application.c; the harness supplies its state.
     application = (ROOT/'apps/os/application.c').read_text()
-    os_wait = '\n'.join(function(application, n) for n in ('os_application_main_task', 'os_wake', 'os_application_wake_task',
+    os_wait = application[application.index('struct os_waiter {'):application.index('static atomic_uint main_wake_pending;')] + '\n'.join(function(application, n) for n in ('os_application_main_task', 'os_wake', 'os_application_wake_task',
                          'os_wait_begin', 'os_wait_end', 'application_wait_until_unless', 'os_application_wait_unless'))
     production = (states+'\n'+group+'\n'+declared+'\n'+os_wait+'\n'+function(platform_source,'controller')+'\n'+waits+'\n'+
                   function(owner,'owner_open_allowed')+'\n'+function(owner,'publish_ready')+'\n'+
@@ -101,7 +101,7 @@ def main():
                   '\n'.join(function(owner,n) for n in ('bound_from_now','main_wait','open_published','main_request_done'))+'\n'+
                   function(owner,'wait_ready')+'\n'+function(owner,'start')+'\n'+
                   function(owner,'proxy_poll')+'\n'+function(owner,'finish')+'\n'+backups+'\n'+
-                  function(owner,'request_bound_us')+'\n'+function(owner,'post')+'\n'+function(owner,'os_large_device_close')+'\n'+
+                  function(owner,'request_bound_us')+'\n'+function(owner,'wait_request')+'\n'+function(owner,'post')+'\n'+function(owner,'os_large_device_close')+'\n'+
                   '\n'.join(function(owner,n) for n in ('writes_enable','reads_open','ss_storage_enable','ss_storage_open_read'))+'\n')
     (args.output/'event-sd-production.h').write_text(production)
     sources = ['checks/event-sd.c', 'runtime/deadline.c']
@@ -291,20 +291,15 @@ def main():
         (args.output/'case-11.log').write_text(run.stdout+run.stderr)
         assert not run.returncode,run.stdout+run.stderr
         logs.append(run.stdout.strip())
-    # The generator admits INTID 193 only when it links the card binding.
-    spec = importlib.util.spec_from_file_location('manifest_sd_events', ROOT/'tools/sunstone-manifest.py')
-    manifest = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(manifest)
-    if 'manifest' in selected:
+    # The image routes INTID 193 only when it links the card binding (the SD write owner or the large-region loader).
+    if 'route' in selected:
         publisher=(ROOT/'apps/os/main.patch').read_text()
         assert publisher.index('atomic_store_explicit(&providers.shared.pmic_ready,1,memory_order_release);')<publisher.index('if(os_sd_pmic_ready)os_sd_pmic_ready();')
-        base=manifest.load(ROOT/'apps/heap-test/manifest.json')
-        assert '#ifdef SUNSTONE_A733_OS_SD_WRITE\nextern void os_sd_irq' in manifest.c_tables(base)
-        base['large_regions']=[{'flags':0}]
-        tables=manifest.c_tables(base)
-        assert '#if 1\nextern void os_sd_irq' in tables
-        assert '#if 1\n    {193,0,0xd8,os_sd_irq}' in tables
-        print('PASS read-only card route; heap-only images retain conditional SD route')
+        tables=(ROOT/'apps/os/image-tables.c').read_text()
+        condition='#if defined(SUNSTONE_A733_OS_SD_WRITE) || defined(SUNSTONE_A733_OS_LARGE_SD)\n'
+        assert condition+'extern void os_sd_irq' in tables
+        assert condition+'    {193,0,0xd8,os_sd_irq},' in tables
+        print('PASS card route only in images that link the card binding')
     print('\n'.join(logs))
     (args.output/'result.json').write_text(json.dumps({'passed': True, 'physical_access': False,
         'cases': len(logs), 'mutations_refused': [*mutants,'core-batch-poll','readiness-patch-short-context'],

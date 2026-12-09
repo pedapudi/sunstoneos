@@ -12,7 +12,7 @@ images without opening a USB device.
 options cannot bypass admission. Offline application checks use `board.py check
 IMAGE --kind cpu-return --state CAPTURE --evidence OUTPUT`; native probes keep
 the default `probe` kind. The [admission inventory](launch-admission.md) lists
-retired transports, retained hardware checks and manifest-generated READMEs.
+retired transports, retained hardware checks and generated READMEs.
 
 Use `~/.cache/sunstoneos/venv/bin/python3 -B tools/board.py` in this checkout.
 The examples abbreviate that command as `$board`:
@@ -152,21 +152,17 @@ python3 tools/board.py submit BUILD/sunstone-a733-os.elf --kind cpu-return --por
 `checks/image_dependencies.py`, and refuses with the fetch command when one is
 missing. `tools/session.py build` writes the typed session of the image: the
 image's build identity, the run description (the inputs with the addresses the
-host chose or the manifest declares, the outputs, the run deadline, the return
+host chose, the outputs, the run deadline, the return
 reserve and the result capacity), the service records the image links (thermal,
 CPU clock grant, NPU), the NPU bounds of `--npu`, and the board and evidence facts of `tools/session-facts.json`.
 It uses the encoder of `apps/os/host.py`, which the runner and the host admission
 also use, and it reads no earlier queue entry. A field that no source determines
 is an error that names it; an image with a DMA service is refused because the facts file pins nothing for it.
-The session grants the device classes that the manifest declares and the image can serve, with no option to set bits: the GPU
-(required or optional) when the image links the GPU service, which has no session record and needs only the device bit and the
-control profile's workload 2. The NPU is a service, not a device bit; `--npu` selects it. Every other class
-(USB storage and keyboard, I2S and headset capture, the USB class devices, the radio) needs facts the file does not pin: a required
-one is an error that names what is missing, an optional one is left out and listed as `devices_left_out` in `session.json`.
+The session grants each device class that `--device` names when the image links its service and the facts file pins what the class needs. The GPU has no session record and needs only the device bit and the
+control profile's workload 2. The NPU is a service, not a device bit; `--npu` selects it. A named class that the image cannot serve, or whose facts the file does not pin (USB storage and keyboard, I2S and headset capture, the USB class devices, the radio), is an error that names what is missing.
 `tools/session.py check DIR [--admit]` decodes the session, compares it with the
 image and, with `--admit`, runs the image's own EL3 admission on it. An image
-whose application uses the NPU (it links `ss_application_npu`, written by
-`SS_APPLICATION_USES_NPU`) needs `--npu`, a JSON object of the session's NPU
+whose application uses the NPU (it links an NPU entry point, `NPU_ENTRY_POINTS` in `tools/sunstone_abi.py`) needs `--npu`, a JSON object of the session's NPU
 bounds (`slots`, `in_flight`, `graphs`, `links`, `graph_bytes`, `tensor_bytes`,
 `sequences`, `observe` and `graph_input`), because the image does not carry
 them; any other image refuses it.
@@ -180,15 +176,15 @@ The hypothesis is the prediction: it states the result that the diff of our code
 us to expect, and the runner does not compare the output with any expected value. The coordinator compares the
 decoded result with the hypothesis in review. The queue freezes the image, inputs and template bytes at submission;
 the runner refuses a claim whose frozen bytes changed. It uses the host code that the daemon started with, and the
-result records that code's Git revision. `--input FILE` supplies each manifest input in order. Without an
+result records that code's Git revision. `--input FILE` supplies each input in order. Without an
 input argument, hello-compute receives `SunstoneOS board control` followed by a
 newline. Its result is the little-endian Adler-32 checksum, a zero reserved
 word and the input length, packed as `<IIQ`.
 
 `--template DIR` selects a typed-session bundle containing `session.bin` and
 `input-N.bin`, or a legacy bundle containing `board/session-template.bin` and
-`assets/`. Generic images preserve typed service extents and regenerate manifest
-input facts. Preparation refreshes the JPEG extent's embedded board prefix with
+`assets/`. Generic images preserve typed service extents and regenerate the input
+facts. Preparation refreshes the JPEG extent's embedded board prefix with
 the outer session identity. The default CPU template supplies the
 cached board, thermal and CPU grant records. GPU ladder images use the cached
 GPU template and host source tree; `--host-tree DIR` selects another compatible
@@ -265,13 +261,13 @@ coordinator lands the runner changes and restarts the daemon before submission.
 `a733_smp_contract_refusal` and `os_session_decode_why` (`apps/os/admission.c`
 or its cpu-return copy, `apps/os/session.c`, `apps/board/admission.c`) with the
 compile definitions of the image's own configured build, links the image's build
-ID and manifest section, and runs them on the exact session bytes the runner
+ID, and runs them on the exact session bytes the runner
 uploads and the contract the launcher completes (arming time, startup, the
 session's lifetime). A refusal stops `check` and `submit` before any device access
 and names the term the board's stop would name:
 
     EL3 admission would stop the board with a733_smp_stop(1, 0x168): session_decode (run_deadline);
-    manifest run_us 300000000 plus return_reserve_us 5000000 exceeds the 60 s session lifetime by 245000000 us;
+    run_us 300000000 plus return_reserve_us 5000000 exceeds the 60 s session lifetime by 245000000 us;
     the decoder needs a lifetime of at least 305 s, and tools/session.py derives 308 s with the 1 s startup and
     2 s setup allowance
 
@@ -435,13 +431,12 @@ reading it back or by an on-board digest (see
 helpers, rail normalization and the submitted image. The returned watchdog state
 and retained RTC breadcrumbs are classified before any DRAM result read.
 
-The post-ROM rail helper (`--restore-rails`, the default) is built to take DCDC5 from the 1000 mV an image left it at to
-800 mV, and refuses ("CPU supplies") a board whose rails are not at that entry point. An image that never raised the rails
-(the NPU loader tests) leaves them at 800 mV, which is the restore target. The runner treats that refusal as a verified no-op
-when the helper's own readbacks show it refused before any operation, DCDC5 and DCDC3 at 800 mV, and the three boot clock
-rows; the result records `rail_restore.outcome` as `already-at-target` (or `restored`). Any other refusal leaves the application's
-outcome as it was, records `rails_restored` false, `rails_unrestored` true and the helper's facts, and pauses the port until
-someone checks the rails.
+The post-ROM rail helper (`--restore-rails`, the default) is the pinned helper that also runs before every launch
+(`state.RAIL_HELPER`, board bundle 33). It lowers DCDC3 and then DCDC5 to 800 mV from any voltage between 800 mV and the
+bin's top point, and writes nothing to a rail already at 800 mV, so an image that never raised the rails and one whose
+raises expired with DCDC3 at 1,050 mV are both restored. The result records `rail_restore.outcome` as `restored`, with the
+entry voltages and the rails written. A refusal leaves the application's outcome as it was, records `rails_restored`
+false, `rails_unrestored` true and the helper's facts, and pauses the port until someone checks the rails.
 
 ## Verify uploads by digest
 
@@ -531,7 +526,7 @@ the fake board, including a flipped byte and a short write.
 The images authenticate only part of what they receive. EL3 admission checks the
 typed session's SHA-256 against the contract, the radio service checks its
 profile against a digest the session carries, and the OS application checks
-each manifest input's SHA-256 before the application starts (`ss_fail(0x753)`,
+each input's SHA-256 before the application starts (`ss_fail(0x753)`,
 which the runner reports as an image failure). The image's load segments are
 bound only by the 32-byte build identity that the contract names. The contract,
 the request, the launcher and the zeroed result and report pages have field or
@@ -679,12 +674,11 @@ operations remain in the existing backup-first update path and must meet
 [goal section 4](goal.md). Read-only execution grants no card or NVMe writes.
 
 `--kind npu` supports two returning image formats. Generic OS images require
-both the returning watchdog contract and an application that declares the NPU
-(`ss_application_npu`), and use
+both the returning watchdog contract and an application that uses the NPU
+(it links an NPU entry point), and use
 typed service sessions. `--host-tree` selects their geometry, session producer
 and return validators; submission hashes that source tree as well as the runner.
-With `--preserve-dram`, before image uploads the runner saves the image and monitor DRAM, manifest WORK
-and OUTPUT regions, uploaded INPUT spans and the linked NPU pool. It merges
+With `--preserve-dram`, before image uploads the runner saves the image and monitor DRAM, uploaded input spans and the linked NPU pool. It merges
 overlapping preservation spans and refuses uploads outside protected DRAM or
 the launcher SRAM reservation. Backups use chunks of at most four MiB with
 SHA-256 hashes.
@@ -699,8 +693,8 @@ the instance and prevents the post-ROM rail helper. Malformed application output
 or optional telemetry fails the result after established cleanup. With
 `--restore-rails`, guarded CPU images run the pinned helper after restored DRAM
 and verified boot clocks, including when functional result validation fails.
-The post-ROM helper is separately pinned: it requires DCDC3 already at 800 mV
-and DCDC5 at 1000 mV, then lowers DCDC5 to 800 mV. Each helper preserves its
+The post-ROM helper is the pre-launch helper: it lowers either CPU rail from any
+approved operating point to 800 mV. Each helper preserves its
 full linked DRAM image, including BSS, stacks and heap, and its result buffer.
 It restores those bytes after its validated normal return. Finite native NPU diagnostics use the preparation and
 retirement rules described below. Neither format's serialization establishes

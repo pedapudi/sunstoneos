@@ -7,12 +7,16 @@
  *
  * The bandwidth is a figure only for an image at the approved top operating points (run it in the OS image
  * with the CPU grant in its session); the result records the counter and the clock record is the host's. */
-#include "large_region-app.h"
+#include "sunstone_app.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #ifdef SUNSTONE_LARGE_REGION_SD_COUNTERS
 #include "sunstone_storage.h"
 #endif
+
+void large_region_main(const struct ss_grant *grant);
+void large_region_init(void);
+#define LARGE_REGION_LARGE_WEIGHTS 0u
 
 #define MIB (UINT64_C(1) << 20)
 #define CONTROL_BYTES (40 * MIB)
@@ -77,8 +81,13 @@ struct large_region_test_result {
     uint64_t reserved[512 / 8 - 8 - CONTROL_PASSES - 1 - FULL_PASSES - 1 - 2 - 2];
 #endif
 };
-_Static_assert(sizeof(struct large_region_test_result) == 512, "result is the manifest's output_limit");
+_Static_assert(sizeof(struct large_region_test_result) == 512, "result size is the --result-bytes of its session");
 
+void large_region_init(void)
+{
+    ss_main_task(2, 16384, SS_CORE(6));
+    ss_progress_window(2000000);
+}
 void large_region_main(const struct ss_grant *grant)
 {
     static struct large_region_test_result r;

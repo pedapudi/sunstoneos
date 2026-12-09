@@ -16,7 +16,10 @@
  * - -DMISS changes one even pixel of the first conversion's exact region;
  * - -DFAIL_OP=n fails operation n (counted from 0) at step 62 (a timeout) with nothing written.
  * ss_finish writes the result to the file named by the first argument. */
-#include "g2d_convert-app.h"
+#include "sunstone_app.h"
+void g2d_convert_main(const struct ss_grant *grant);
+int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
+int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 #include "sunstone_g2d.h"
 #include "a733_g2d_convert.c"
 #include <stdio.h>

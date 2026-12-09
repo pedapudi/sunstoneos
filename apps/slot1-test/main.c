@@ -8,7 +8,10 @@
  *   1  the same write and read-back, ending in ss_fail(0x1e10) on a difference, then a read of the first byte after
  *      the memory: the guard block, which no space maps, so an EL0 permission fault at level 2.
  *   2  overflow the main stack: an EL0 write fault in the guard block just below the stack. */
-#include "slot1_test-app.h"
+#include "sunstone_app.h"
+
+void slot1_test_main(const struct ss_grant *grant);
+void slot1_test_init(void);
 
 #ifndef SLOT1_TEST_MODE
 #define SLOT1_TEST_MODE 0
@@ -23,6 +26,11 @@ static uint64_t __attribute__((noinline)) burn(uint64_t depth)
     return depth ? burn(depth - 1) + frame[0] : frame[0];
 }
 
+void slot1_test_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
+    ss_progress_window(2000000);
+}
 void slot1_test_main(const struct ss_grant *grant)
 {
     (void)grant;

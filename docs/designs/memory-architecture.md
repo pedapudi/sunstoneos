@@ -133,6 +133,6 @@ Open work:
 5. **`apps/gpu-finite`** cleans the fixed range `0x4800_0000`–`0x4808_6000` at exit; a rebuild against `dma32` places its 88-page payload at `0x4803_0000`–`0x4808_8000`, so the range must come from the actual extents first.
 6. **Ledger NC board qualification.** The OS enables cacheable walks and
    publishes mutable tables through their protected EL1 alias. The free-chunk
-   converter and manifest-sized USB backing are host-tested; the empty-port
+   converter and the USB backing are host-tested; the empty-port
    board run remains pending ([design](ledger-nc.md)).
 7. **Board runs** that fix the provisional rows, each recording the CPU-L, CPU-B and DSU clocks: extended pool check cycles on core 0; worst-case acquire and an empty critical-section pair on cores 0 and 6; describe and one xHCI register read; plain clean per absent line over 1 GiB and 64 KiB; stage 2 first and second GPU session open on core 6 (target 0 lines cleaned on first open, one 1 GiB clean of at most 80 M A76 cycles on reopen); the recognizer at EL0 with each forbidden access raising its expected fault class; the GPU completing checksummed jobs through 2 MiB device-MMU entries; the stage 2 DRAM check for 12,288 MiB with patterns above `0x8000_0000` not aliasing into low DRAM. The predictions are the `memory-architecture-board-*` records in [the evidence file](../evidence/memory-architecture.jsonl).

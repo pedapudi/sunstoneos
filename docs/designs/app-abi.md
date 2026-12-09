@@ -4,158 +4,131 @@
 peer, or no application. Host-tested; the board-qualified application paths are
 in [the application status](../status/application.md).
 
-An application on SunstoneOS is code linked into the OS image together with a
-manifest: a fixed-layout record that declares the devices, CPUs, memory,
-deadlines and host-message operations that the application needs. The OS
-builds its start list, supervision table, interrupt routes and memory checks
-from the manifest, and admits a session only when the session grants what the
-manifest declares. Applications reach the OS through `ss_*` functions. The OS
-core contains no application; external applications such as the mimus speech
-recognizer build against this kit ([layering audit](../layering-audit.md)).
+An application on SunstoneOS is code linked into the OS image. It places its
+main task and states its supervision window in its init hook, and each
+session states the inputs, outputs, devices and deadlines of one run. The OS
+builds its start list, supervision table and interrupt routes from the
+application's name and the services the image links, and admits a session only
+when the image can serve what the session grants. Applications reach the OS
+through `ss_*` functions. The OS core contains no application; external
+applications such as the mimus speech recognizer build against this kit
+([layering audit](../layering-audit.md)).
 [The application guide](../application-guide.md) explains how to write,
 build and run an application against this interface.
 
 An image holds zero or one primary application. A primary GPU application may
 also admit one trusted GPU application through an immutable `ss_gpu_share`
-descriptor. The peer has its own manifest, task and GPU-only grant. Both
-applications share one program and identical region records. The
-primary manifest remains the session, input and result authority. General
-composition with separate input, result or host-operation records is
-unsupported.
+descriptor. The peer has its own task and a GPU-only grant. Both applications
+share one program and the primary's memory map. The primary application
+remains the session, input and result authority. General composition with
+separate input, result or host-operation records is unsupported.
 
 ## The kit
 
-- `include/sunstone_app.h`: the manifest layout and the application calls.
+- `include/sunstone_app.h`: the grant, the application calls and the init-hook
+  calls that place the main task.
 - `include/sunstone_session.h`: the session, host frame and result layouts.
-- `tools/sunstone-manifest.py`: generates the manifest section and the
-  application's function prototypes from `manifest.json`, and decodes the
-  section again.
+- `tools/sunstone_abi.py`: reads the interface numbers from the headers and
+  tells host tools what an image links: its entry points, its application name
+  and whether it uses the NPU.
 - `apps/hello-compute/`: an application in this repository that returns the
-  Adler-32 checksum of an input region.
-- `checks/sunstone-app-abi.py`: compiles hello-compute and a synthetic
-  manifest for the host and for `aarch64-none-elf`, compares their sections
-  with the generator, runs hello-compute at input boundaries, and checks
-  malformed manifests. Repeatable `--manifest PATH` arguments add external
-  manifests. Application-specific input and runtime-bound assertions live in
-  each application repository.
+  Adler-32 checksum of its input.
+- `checks/sunstone-app-abi.py`: compiles hello-compute for the host and for
+  `aarch64-none-elf` and runs it at input boundaries. Application-specific
+  input and runtime-bound assertions live in each application repository.
 - The CPU-return launch path for any application: `apps/os/prepare.py` builds
   the SRAM launcher, launch request and contract, `apps/os/cpu-return-host.py`
   reads the return layout and performs one returning run, and
-  `tools/dev-run.py` prepares the typed session from the image's manifest and
-  runs the image. Its default image is hello-compute built with the CPU-return
-  lifetime.
+  `tools/dev-run.py` builds the typed session for the image and runs it. Its
+  default image is hello-compute built with the CPU-return lifetime.
 
 An application that uses the queue gives its job bound when it creates the context, and the queue refuses a request above the build's capacities ([capacities](gpu-compute-queue.md#capacities-come-from-the-build)).
 
-## The manifest declares what an application needs
+## The application and the session state what a run needs
 
-Each application has a `manifest.json`. At configure time,
-`tools/sunstone-manifest.py` validates it, assigns addresses to regions that
-do not pin one, and generates two files: a C file that places a
-`struct ss_manifest` in the section `sunstone_manifest`, and `<name>-app.h`
-with the prototypes of the application's functions and its region indices.
-CMake reads the JSON form before anything is compiled; the section is the
-authority for a linked image.
+The application's code states its identity and placement:
 
-| Field | Meaning |
-| --- | --- |
-| `name` | 1-15 characters `[a-z0-9-]`. The application provides `<name>_main(const struct ss_grant *)` and optionally `<name>_init(void)`, with `-` written as `_`; the generated header declares both. |
-| `devices_required`, `devices_optional` | Device bitmaps: USB storage, USB keyboard, I2S capture, headset capture, GPU, USB mouse, USB serial, USB camera, radio, USB0 device service (`usb-device`), G2D 2D engine (`g2d`) and video decoder (`video-decode`). The G2D and video decoder services have start entries only and do nothing yet. The session grants every required device and any subset of the optional ones, with at most one capture device. USB0 and its host channel require the `usb-device` grant; the other USB classes name USB2 host peripherals. Thermal supervision is always present. The NPU client is selected by its service record. |
-| `cluster`, `workers` | Cluster of the main task and the number of worker cores granted. The main task runs on core 6 for `a76`, on core 2 for `a55`, and on the NPU queue's core 1 for `a55` with the NPU queue. For `a55-any` it runs on any Cortex-A55 core, the affinity of every application task created without one; the grant's `main_core` is `SS_MAIN_CORE_ANY`, and the generator refuses workers, an NPU declaration and a GPU declaration with it. Worker cores follow in a fixed order: 7, 2, 3, 4, 5, 0, 1 for `a76`; 3, 4, 5, 0, 1 for `a55`; 2, 3, 4, 5, 0 with the NPU queue (`os_worker_cores` in [apps/os/grants.c](../../apps/os/grants.c)). The OS creates no worker task. An `a76` application is never moved to the A55 cores: its start is refused when the CPU boot-point check fails. |
-| `priority`, `stack_bytes`, `heap_bytes` | FreeRTOS priority and stack of the main task, which runs at EL0. The OS refuses a priority of 8 or more (`configMAX_PRIORITIES`). `heap_bytes` is always zero: the heap grows from the ledger ([application-memory-layout.md](application-memory-layout.md)). |
-| `regions[region_count]` | Physical ranges, as many as the application declares, up to 255 (`region_count` is one byte of the head), with kind, access and digest. INPUT regions are uploaded by the host and must not be written by the trusted application; `bytes` is the maximum content length, or the exact length when the manifest pins a SHA-256. The generator refuses WORK regions, whose memory the application takes with `ss_memory_acquire`; OUTPUT regions are written by the application and read by the host after the run. Access bits are CPU read, CPU write, GPU read, GPU write and scratch (work or output that the board runner does not back up or restore). Unpinned regions are placed on 2 MiB boundaries in the application window `0x44000000`-`0x47000000`, then in the slot 1 area `0x48000000`-`0x79000000`, then in upper memory from `0x80000000`. An optional `sunstone_region_initializers` section names a zero prefix that EL3 clears and publishes in a GPU-written WORK region. |
-| `audio` | Rate, channels, sample bits, and the minimum and maximum frames of one capture, when a capture device is listed. |
-| `run_deadline_us` | Longest time from the start of `<name>_main` to `ss_finish`. Zero means the session deadline less the return reserve bounds the run. |
-| `return_reserve_us` | Time between the latest permitted `ss_finish` and the session deadline, which the return path uses. |
-| `progress_window_us` | Longest permitted gap between `ss_progress` calls of the main task; calls from other tasks do not count. A supervised harness session ends within 60 s (board admission refuses a longer one), so `emit --supervised` bounds the window by 60 s. Every OS image links both lifetimes and the contract selects one at run time, so without the flag the generator bounds the window only by the 64-bit supervision table field; a resident image has no session deadline. |
-| `output_limit` | Maximum bytes of the `ss_finish` result. `tools/session.py` writes it into the session's run fact as the result capacity, from which admission sizes the result record in the ledger. |
-| `host_op_first`, `host_op_count` | The application's host-channel operation numbers, inside `0x00`-`0x7f` and outside `0x05`-`0x08`. The OS owns `0x05`-`0x08` and `0x80`-`0xff`. |
-| JSON only | `clock_use` is written zero; the session carries the CPU clock grant. `large_regions`, `usb`, `npu` and `gpu` produce generated tables and no field of the head. [The application guide](../application-guide.md#the-manifest-states-the-applications-needs-at-build-time) describes each. |
+- **Name and entry points.** The registration names the application
+  (`add_sunstone_application`, a lowercase letter followed by `[a-z0-9-]`). The application
+  defines `<name>_main(const struct ss_grant *)` and optionally
+  `<name>_init(void)`, with `-` written as `_`, and declares them itself.
+- **Main task.** The init hook calls `ss_main_task(priority, stack_bytes,
+  affinity)` and `ss_progress_window(window_us)`. Without the calls the main
+  task has priority 2, a 4 KiB stack and the affinity `SS_CORES_A55`, and the
+  supervision window is 1 s. One core in the affinity fixes the main core. The
+  worker cores are then every other core the application may use: the other
+  Cortex-A55 cores, and from a Cortex-A76 main core every other core
+  (`os_worker_cores` in [apps/os/grants.c](../../apps/os/grants.c)). Several
+  cores let the main task run on any of them, and the grant's `main_core` is
+  `SS_MAIN_CORE_ANY` with no worker cores. The OS creates no worker task; the
+  application creates its own and chooses their affinity. The OS refuses a
+  priority of 8 or more (`configMAX_PRIORITIES`). An application with a main
+  task or a task on a Cortex-A76 core is never moved to the A55 cores: its
+  start is refused when the CPU boot-point check fails. The heap grows from
+  the ledger ([application-memory-layout.md](application-memory-layout.md)).
+- **NPU.** The image uses the NPU when it links `ss_npu_run`,
+  `ss_npu_register_graph` or `ss_npu_queue_open_linked`
+  (`NPU_ENTRY_POINTS` in `tools/sunstone_abi.py`). With the NPU queue, a main
+  task on the A55 cores runs on the queue's core.
+- **Capture format.** The application gives `ss_capture_open` the sample rate,
+  channels, sample bits and the minimum and maximum frames of one capture.
+- **USB input queue.** The application gives `ss_input_open` the event queue's
+  depth, a power of two of at most 2^31, and the open takes the queue from the
+  unified ledger.
+
+The session states the run (`tools/session.py build`): the inputs the host
+uploads, the outputs the host reads back, the large regions, the devices to
+grant, the run deadline, the return reserve and the result size. Each input
+and output has an address that the host places and a length. The host places
+them on 2 MiB boundaries in the application window `0x44000000`-`0x47000000`,
+then in the slot 1 area `0x48000000`-`0x79000000`, then in upper memory from
+`0x80000000`. The grant's `regions` span table lists the inputs, then the
+outputs, in run-description order, and the application names a region by its
+index. The session grants a device only when the image links its service. USB0
+and its host channel require the `usb-device` grant, and the other USB classes
+name USB2 host peripherals. At most one capture device is granted. Thermal
+supervision is always present, and the NPU client is selected by its service
+record. The CPU clock grant is the session's, and a returning session must
+carry it. Large regions are session records (`SS_EXTENT_LARGE`,
+[large regions](large-app-regions.md)).
 
 The session carries its lifetime; by default the session tool derives it from
-`run_deadline_us` and `return_reserve_us`
+the run deadline and the return reserve
 ([os-image.md](../os-image.md#the-session-carries-its-lifetime)). The OS refuses a
-session whose lifetime does not hold the manifest's deadlines.
+session whose lifetime does not hold them.
 
-The USB input event queue's depth is not in the manifest: the application
-gives it to `ss_input_open`, a power of two of at most 2^31, and the open takes
-the queue from the unified ledger.
-
-**Version.** `SS_MANIFEST_VERSION` is 2. Version 1 held a fixed table of eight
-regions in a 552-byte record. Version 2 keeps the 104-byte head
-(`SS_MANIFEST_HEAD_BYTES`) and follows it with `region_count` 56-byte region
-entries, so `bytes` is 104 plus 56 times `region_count`. Section readers walk
-the manifests by `bytes`. In `struct ss_grant`, `regions` is a pointer to
-`region_count` spans, which the generated image tables size from the manifest
-(`ss_grant_spans`); an application indexes it as before. The OS still
-admits a version 1 record: `ss_manifest_size_valid` (include/sunstone_app.h)
-accepts version 1 with `bytes` equal to `SS_MANIFEST_V1_BYTES` (552) and a
-`region_count` of at most `SS_MANIFEST_V1_REGIONS` (8), and version 2 with the
-size above. The region entries start at the same offset in both, so the same
-code reads them. `tools/sunstone-manifest.py` decodes both and records
-`"abi": 1` for a version 1 record.
-
-**The NPU core.** `struct ss_grant.npu_core` replaced a reserved word, so the grant keeps its 40 bytes and needs no new version. It
-names the core whose task may use the NPU queue (`SS_NPU_CORE_NONE`, `0xffffffff`, when the session grants none). The OS fills it
+**The NPU core.** `struct ss_grant.npu_core` names the core whose task may use the NPU queue (`SS_NPU_CORE_NONE`, `0xffffffff`, when the session grants none). The OS fills it
 from `os_npu_queue_core()` (`apps/os/npu.h`), the same function that the queue's own test calls (`apps/os/npu-queue.c`). An
-application on the A55 cluster is placed on that core and submits from its main task; one on the A76 cluster keeps its cores,
-must have that core among its workers (admission refuses it otherwise), and creates its producer task there in its init hook,
+application on the A55 cores is placed on that core and submits from its main task; one with its main task on an A76 core keeps its cores,
+must have that core among its worker cores (the placement call is refused otherwise), and creates its producer task there in its init hook,
 with `ss_task_create_static_affinity_set` (include/sunstone_app.h), which creates the task in the application's address space; a direct FreeRTOS creation in the hook is refused with detail 0x7a1. The task that opens the queue is its producer.
 
-**Migration.** An application is compiled with the image against the SDK
-header, so the grant change needs a rebuild and no other source change for
-applications that index `grant->regions[i]` or read `regions` from a manifest.
-A manifest that `tools/sunstone-manifest.py` generates (mimus, for example)
-follows the declaration with no edit.
+`struct ss_grant.regions` is a pointer to `region_count` spans, which the
+image tables size from the session (`ss_grant_spans`). An input is the host's
+upload; the main task authenticates it against the session's SHA-256 before
+`<name>_main`. Admission refuses an input or output outside the placement
+areas or overlapping another. Admission takes an output's memory and zeroes
+it, and the host reads it back after the run. An input in the application
+window has a writable mapping, so the trusted application must not write it;
+upper memory maps an input read-only.
 
-- To keep version 1, add `"abi": 1` to `manifest.json`. The tool then emits
-  the 552-byte record with `SS_MANIFEST_VERSION_1`, pads the table with zero
-  entries, and refuses more than eight regions. The record is accepted as
-  before. This is for an application that cannot yet change its region count.
-- To move to version 2, drop `"abi"`. The record shrinks to the 104-byte head
-  plus the declared regions, and the declaration may hold up to 255 regions.
-- A hand-written manifest sets `.version = SS_MANIFEST_VERSION` and
-  `.bytes = SS_MANIFEST_HEAD_BYTES + n * sizeof(struct ss_region)`, or keeps
-  version 1 with `SS_MANIFEST_VERSION_1`, `SS_MANIFEST_V1_BYTES` and an
-  eight-entry table. Use `SS_MANIFEST_STORAGE(n)` for a stored copy.
-- `struct ss_grant.regions` is a pointer in both. Code that assigns
-  `grant.regions[i]` in a host test points `grant.regions` at its own span
-  table first. A prebuilt object compiled against the old `ss_grant`, where
-  `regions` was an inline array of eight spans, does not link into a
-  version 2 image unchanged and must be rebuilt.
+## Host tools and admission read the image
 
-`checks/sunstone-app-abi.py` builds a version 1 manifest from
-`"abi": 1`, compares the compiled section with the tool's bytes, decodes it,
-and runs the OS size test on it and on malformed variants.
-
-
-The generator refuses a manifest that breaks these rules. Examples are an INPUT with write access, overlapping regions or a region outside the placement areas; a
-host range that meets an OS operation. It also refuses a required capture device listed
-together with the other capture device, a capture device without a format, and an unknown device or CPU key.
-
-CPU access flags are declarations for trusted applications. General INPUT
-regions retain writable hardware mappings; only the GPU output profile
-enforces a separate read-only CPU mapping. Per-region CPU protection is not
-implemented.
-
-## Host tools and admission read the manifest section
-
-The base linker script keeps `sunstone_manifest` in the read-only image block
-between `__start_sunstone_manifest` and `__stop_sunstone_manifest`.
-
-- **Host tools** read the section from the ELF image with the decoder in
-  `tools/sunstone-manifest.py`. The upload step takes INPUT addresses, sizes
-  and pinned digests from it. The return step takes the WORK and OUTPUT ranges
-  to back up and the result size. The session writer takes the SHA-256 of the
-  section and the device rules.
-- **The image link check** decodes the section and compares it with the
-  generated start list, service table, interrupt routes and region table. It
-  also refuses an application object that references a symbol outside its own
-  sources, the `ss_*` calls, FreeRTOS and the C and C++ libraries.
-- **OS admission** runs once, before the start hooks. It computes the SHA-256
-  of the section and compares it with the session header, so a session
-  prepared for another build of the application is refused. It then checks the
-  session against the manifest.
+- **Host tools** read the application's name, the symbols that tell what the
+  image links, and the image identity from the ELF image
+  (`image_info` in [apps/os/host.py](../../apps/os/host.py)). The session
+  tool takes the inputs, outputs and options of the run from its arguments and
+  the device rules from the image's linked services. The upload step places
+  the inputs and the return step reads the outputs and the result.
+- **The image link check** (`tools/sunstone-image-link.py`) compares the start
+  list, service table and interrupt routes of the linked image with the
+  registration. It also refuses an application object that references a symbol
+  outside its own sources, the `ss_*` calls, FreeRTOS and the C and C++
+  libraries.
+- **OS admission** runs once, before the start hooks. It compares the session
+  header's image identity with the build's identity, so a session prepared for
+  another build of the image is refused. It then checks the session against
+  what the image links.
 
 ## The session is a board prefix and typed extents
 
@@ -165,7 +138,7 @@ sealed copy in `apps/board/session.c`.
 | Offset | Bytes | Contents |
 | --- | --- | --- |
 | 0 | 592 | `struct a733_board_session`, the board prefix |
-| 592 | 64 | `struct ss_session_header`: magic, version, total bytes, extent count, granted device bitmap, flags, SHA-256 of the manifest section |
+| 592 | 64 | `struct ss_session_header`: magic, version, total bytes, extent count, granted device bitmap, flags, the image's build identity |
 | 656 | variable | Extents: an 8-byte `{type, bytes}` header and its payload, each padded to 8 bytes |
 
 Extent types (`include/sunstone_session.h`):
@@ -174,10 +147,11 @@ Extent types (`include/sunstone_session.h`):
   facts (2, whose `capture_samples` is the capture length), NPU client facts
   (3), the CPU clock grant (4), the JPEG session (5), the USB memory
   reservation (6) and the adopted DMA0 service facts (7).
-- **INPUTS** (16): a length and SHA-256 for each INPUT region, in manifest
+- **The run description**: INPUTS (16), an address, length and SHA-256 for
+  each input; OUTPUTS (17), an address and length for each output; RUN (18),
+  the run deadline, the return reserve and the result size; and LARGE (19),
+  one record for each large region. Inputs and outputs are in run-description
   order.
-
-A session with NPU, CPU grant and three INPUT regions is 1,392 bytes.
 
 **Stage-2 loader.** The loader includes no OS header and performs these steps:
 
@@ -199,26 +173,27 @@ card with a malformed grant is refused before it is written.
 **OS admission** checks:
 
 - the board prefix with the board validator, and the header magic, version,
-  length and manifest-section digest;
+  length and image identity (the header's digest equals the build's identity);
 - that the extents are in bounds and padded, and that each type appears at
   most once;
 - every OS service extent with its validator. For the CPU grant, admission
   copies the extent, stamps the prefix epoch into the copy when the grant
   names clusters, and calls `a733_cpu_clock_grant_load`; a grant without
   clusters keeps the zero epoch that the function requires;
-- that the granted devices contain the required devices, lie within the
-  required and optional devices, and hold at most one capture device;
+- that every granted device has a service in the image (a device without its
+  linked service is refused) and that the grant holds at most one capture
+  device;
 - that an image without the USB class services grants no mouse, serial or
   camera device and grants a keyboard only with USB storage;
 - that a grant without USB storage has no capture device, no radio service and the
   `SS_SESSION_BIND_SID` flag (the recorded mode without storage, which the
   loader binds to the board's SID words);
-- that the audio extent's `capture_samples` lies within the manifest's
-  `min_frames` and `max_frames`;
-- that the INPUTS extent has one entry per INPUT region, with each length
-  within its region and each digest equal to the manifest's pinned digest
-  where one exists;
-- for finite lifetimes, that the session deadline leaves the run deadline and
+- that the audio extent has a nonzero `capture_samples` (the application's
+  capture format bounds it when the application opens the capture);
+- that every input and output lies in a placement area, on a 2 MiB boundary in
+  upper memory, and overlaps no other, and that the large records are well
+  formed;
+- for finite lifetimes, that the session lifetime leaves the run deadline and
   the return reserve.
 
 The board prefix keeps a `workload` word that must agree with the device
@@ -240,12 +215,12 @@ grants.
 
 | Call | Behaviour |
 | --- | --- |
-| `ss_grant()` | Immutable record of the grant: devices, main core, worker cores, region spans (actual INPUT lengths), capture length and the finish-by time. |
+| `ss_grant()` | Immutable record of the grant: devices, main core, worker cores, region spans (inputs, then outputs; the inputs' actual lengths), capture length and the finish-by time. |
 | `ss_live()` | 1 when the session is live and the granted devices are ready, 0 while they are starting, -1 once the session has ended. |
 | `ss_progress()` | One atomic store into the application's supervision record. |
 | `ss_throttled()` | Thermal load hint. |
 | `ss_clock_ready()` | 1 once the CPU clock owner has finished the grant's requests, or when the image grants no CPU operating points. |
-| `ss_capture(sequence, &pcm, &bytes)` | PCM in the manifest format, with `capture_frames` exact for I2S and an upper bound for headset segments. The 64 bytes before the samples belong to the caller, so an application writes a WAV header in place without a copy. |
+| `ss_capture(sequence, &pcm, &bytes)` | PCM in the format given to `ss_capture_open`, with `capture_frames` exact for I2S and an upper bound for headset segments. The 64 bytes before the samples belong to the caller, so an application writes a WAV header in place without a copy. |
 | `ss_host_recv(&request, wait_us)`, `ss_host_send(&reply)` | A mailbox for one 16-byte request in the application's range, and its reply of up to 1,024 bytes plus a 16-byte application tag. The USB0 owner wakes the waiting task with a task notification. It passes the next request only after the USB transfer of the previous reply completed, so a request also confirms delivery of the previous reply. The OS sends nothing for an application request until the application replies. |
 | `ss_storage_read(sector, data)`, `ss_key_report(&report)` | One 512-byte read from the USB storage leaf, and the next boot-keyboard report, both served by the OS USB2 owner. |
 | `ss_npu_model_count()`, `ss_npu_model_info(index, &model)`, `ss_npu_model_find(name, &index)` | Discover immutable image-linked model names, tensor counts and concatenated byte sizes. Find resolves a semantic name to the image-local index. |
@@ -280,9 +255,10 @@ models without exception vectors.
 The mailbox keeps application code out of the EL1 USB0 owner: a fault or block
 in application code cannot stop the OS fault and thermal reports.
 
-**Main task.** The OS creates the main task from the manifest. Before it calls
+**Main task.** The OS creates the main task from the placement that the init
+hook set, or the default. Before it calls
 `<name>_main`, the task waits for `ss_live() == 1` and authenticates every
-INPUT region in 4 KiB steps with progress reports. The CPU clock wait is the
+input in 4 KiB steps with progress reports. The CPU clock wait is the
 application's. Returning from `<name>_main` is a failure.
 
 **Result record.** `struct ss_result` holds magic, version, record size,
@@ -310,53 +286,50 @@ supplies the version word, state, total, tag and payload of its own replies.
   capture, and the C and C++ runtime. Each device service (I2S capture,
   headset, GPU) and each selectable OS service (radio station, NPU client) is
   a separate object library.
-- **`add_sunstone_application(name SOURCES ... [MANIFEST ...])`**: an object
-  library of the application's sources, compiled with the core's flags and the
-  generated `<name>-app.h`, and the path of its manifest. The manifest passes
-  through `configure_file`, so a field may name a CMake variable. Without
-  `MANIFEST`, `tools/sunstone-manifest.py default` writes the default manifest
-  for the name.
+- **`add_sunstone_application(name SOURCES ... [LIBRARIES ...] [INPUTS ...])`**:
+  an object library of the application's sources, compiled with the core's
+  flags. `LIBRARIES` lists the OS services that the application links beyond
+  the core's, such as the headset and video decoder.
 - **`add_sunstone_image(target LIFETIME supervised|return APPLICATION name)`**:
-  the image. It runs the generator over the manifest and the OS device table,
-  links the core, the device services that the manifest lists and the
-  application, and adds the manifest and the application sources to the build
-  identity. An image is a choice of lifetime and application; a supervised image
-  also admits resident sessions. The session grants the OS services, the NPU
-  among them.
+  the image. It compiles `apps/os/image-tables.c` with the application's name
+  and entry point, links the core, the device services and the application,
+  and adds the application sources to the build identity. An image is a choice
+  of lifetime and application; a supervised image also admits resident
+  sessions. The session grants the OS services, the NPU among them.
 
 ```cmake
 add_sunstone_application(hello-compute
-  SOURCES apps/hello-compute/main.c
-  MANIFEST checks/qemu-os/hello-manifest.json)
+  SOURCES apps/hello-compute/main.c)
 add_sunstone_image(sunstone-a733-os-hello LIFETIME return APPLICATION hello-compute)
 ```
 
-The generator writes, from the manifest and an OS-owned device table:
+`apps/os/image-tables.c` defines, from the application's name and the services
+the image links:
 
 - **Start list:** the OS service entries, then the application's entry with
-  generated `task_privileged`, `pins` and `start` functions. `pins` checks the
-  region mappings from the region table. The OS creates the main task before
-  the scheduler starts and then calls `<name>_init`; `start` creates nothing.
-- **Supervision table:** board services, then the application's service with
-  its `progress_window_us`, then the OS services.
-- **Interrupt routes:** each device and OS service row of the device table
-  names its INTID, handler and core rule. Thermal 71 and I2S DMA 143 go to
-  core 0, NPU 97 to the NPU core, and GPU 95 to core 6 for an `a76` application
-  and core 2 otherwise.
-  The return path saves the generated routes and no others.
-- **Region table:** address, size, kind and access of every region. The `pins`
-  hook checks it; EL3 publication cleans INPUT regions; the return terminal
-  cleans WORK and OUTPUT regions; host tools back up WORK and OUTPUT regions.
-- **Image settings:** the service compile definitions that the OS options set,
-  and the heap size.
+  `os_application_task_privileged`, `os_application_pins` and
+  `os_application_start`. `os_application_pins` checks the mappings of the
+  session's inputs and outputs. The OS creates the main task before the
+  scheduler starts and then calls `<name>_init`.
+- **Supervision table:** board services, then the application's service, then
+  the OS services. The application's row holds window 0; the live window is
+  `os_application_window_us`, which `ss_progress_window` sets (default 1 s).
+- **Interrupt routes:** each device and OS service row names its INTID,
+  handler and core rule. Thermal 71 and I2S DMA 143 go to core 0, NPU 97 to
+  the NPU core, and GPU 95 to the service core. The return path saves these
+  routes and no others.
+- **Result record and span table:** the fixed 104-byte `ss_result_record`, and
+  the grant's `ss_grant_spans`, sized for the most inputs and outputs a session
+  holds.
+- **Deadline slots:** one for each task that can register a deadline owner.
 
 ## Two trusted GPU applications share one admitted memory map
 
-`ss_gpu_share` names the primary manifest, peer manifest, peer entry, shared
-program descriptor and the mask of shared GPU regions. Admission runs before
-scheduling. It checks every region record against the primary, requires an
-existing GPU grant and consumes one granted worker core for the peer. The peer
-cannot add devices, regions, inputs, heap, workers or host operations. Its
+`ss_gpu_share` names the peer task, its priority and stack, its entry and the
+shared program descriptor. Admission runs before scheduling. It requires an
+existing GPU grant and a fixed main core, and runs the peer on the first
+worker core of that main core (`os_first_worker`). The peer
+cannot add devices, inputs, outputs, heap or workers. Its
 stack is bounded by the OS's fixed 16 KiB storage.
 
 The peer calls `gpu_queue_context_join` after the primary creates the context.
@@ -418,7 +391,7 @@ directory; `--full` builds every selected application. Core builds clear all
 external selectors. Application names and check names must be unique, and the
 gate records and rechecks every selected checkout's Git state.
 
-### Device composition hooks preserve dependency and manifest identity
+### Device composition hooks preserve dependency and image identity
 
 A registered port may define the following CMake functions. The OS calls them
 while composing the I2S and Bluetooth diagnostic images. `kit_root` is the
@@ -493,7 +466,7 @@ no application field name.
 ## USB input, serial and camera services
 
 Applications request `usb-keyboard`, `usb-mouse`, `usb-serial` and
-`usb-camera` independently in their manifest. Images select these services
+`usb-camera` independently in their session. Images select these services
 with `SUNSTONE_A733_OS_USB_CLASSES=ON`. A class grant does not grant USB
 controller register access. The USB owner task receives interrupt completions
 and application request notifications, and dispatches class work in task
@@ -517,14 +490,30 @@ actual completion or failure after controller drain. Disconnect alone does not
 release a pending write. `ss_usb_serial_configure` sets baud rate, data bits,
 parity, stop bits and flow control through the upstream class driver's
 bridge-specific requests; the serial demo configures 1,000,000 baud, eight
-data bits, no parity and one stop bit before receiving.
+data bits, no parity and one stop bit before receiving. Configure then asserts
+DTR and RTS, as a terminal does when it opens a port.
+
+`ss_usb_serial_control` sets DTR (bit 0) and RTS (bit 1) to the values the
+application gives, with CDC `SET_CONTROL_LINE_STATE` or the bridge's own
+request. Devices use these lines for more than flow control: the ESP32 boot
+loader, for example, enters download mode on a DTR and RTS sequence. Control
+and configure share one sequence space and one outstanding request, and both
+report through `ss_usb_serial_config_result`.
+
+`ss_usb_serial_identity` copies the attached device's vendor ID, product ID,
+serial-number string and attachment number. The attachment number increases
+on every attach, so an application can find a device by its IDs and serial
+number and notice that it reset and enumerated again. The host task reads the
+serial number in US English (language 0x0409) when the device attaches, and
+reports the device to the application only after that read. A device with no
+serial number, or one that refuses that language, reads as an empty string.
 
 Class calls return one for a result, zero while pending and minus one on
 refusal or disconnect. `ss_usb_wait` sleeps until a class completion or
 timeout; interrupt completions and owner-task publications wake the
 application. Disconnect retires queued unread leases and input events; held
 leases remain readable until explicit release. The demos `usb-input`,
-`usb-serial` and `usb-camera` each have their own manifest and build without
+`usb-serial` and `usb-camera` each build without
 external application sources. The first returns its first input event, the
 second echoes one receive buffer and returns the receive and transmit byte counts. The third checksums a frame in place, releases it and returns its
 sequence, byte count, checksum and dimensions. The software ownership contract
@@ -566,16 +555,16 @@ an application that guesses another payload address.
 
 ## Recorded PCM can use the capture interface without a device
 
-An application can declare an audio format and an authenticated INPUT region
+An application can open an audio format and use an authenticated input
 without requesting a capture device. The image reserves capture storage from
-the manifest's maximum frame count. `ss_capture_replay_open(region, offset,
+the maximum frame count of the format. `ss_capture_replay_open(region, offset,
 frames, paced)` selects raw PCM in that region. The offset can skip a container
 header; the service does not parse containers or convert samples.
 
-The source format is the manifest's sample rate, channel count and signed
+The source format is the opened sample rate, channel count and signed
 little-endian sample width. Replay accepts one or two channels and 16-, 24- or
 32-bit containers. The region length after the offset contains whole frames,
-and the requested window fits the source, capture storage and manifest frame
+and the requested window fits the source, capture storage and the format's frame
 bounds. A granted I2S or headset device excludes replay. Opening replay changes
 no device ownership and is allowed once per image lifetime.
 
@@ -585,7 +574,7 @@ buffer, with 64 writable bytes before the PCM. Input bytes remain unchanged.
 Repeating a completed sequence returns the same output. Requesting the next
 sequence releases the earlier output; stale sequences are refused even while
 pacing is pending. EOF returns -1 without changing the output arguments. A
-shorter final window succeeds only when it meets the manifest's minimum frame
+shorter final window succeeds only when it meets the format's minimum frame
 count.
 
 With `paced=1`, the first request starts a recording clock. A window becomes
@@ -597,15 +586,15 @@ failed replay. With `paced=0`, copied windows are available immediately.
 
 ## Validation and limits
 
-- `checks/sunstone-app-abi.py`: manifest layout, generator and decoder
-  agreement, malformed manifests.
+- `checks/sunstone-app-abi.py`: the compiled layout of the interface and
+  hello-compute at input boundaries.
 - `checks/os-audio-replay.py`: the production capture implementation compiled
   without I2S or headset support, under AddressSanitizer,
   UndefinedBehaviorSanitizer and AArch64 instruction emulation. No host check
   executes the linked instructions of a generic application with this capture
   path.
-- Admission costs one SHA-256 over the manifest, 104 bytes plus 56 per region, per boot. Input
-  authentication hashes each INPUT region in 4 KiB steps in the main task
+- Admission costs one comparison of the image identity per boot. Input
+  authentication hashes each input in 4 KiB steps in the main task
   (14.2 MB for the mimus inputs). Each `ss_*` call is a direct function call
   with atomic accesses and no exception entry.
 
@@ -616,4 +605,4 @@ Layout figures and host-check results are records in [app-abi.jsonl](../evidence
 1. Time the staged recorded run from entry to the first recognition, and the
    host's 16 KiB transcript collection (16 reads), on the board; both
    predictions are recorded as not run.
-2. Enforce per-region CPU protection; CPU access flags are declarations.
+2. Map inputs in the application window read-only; only upper memory does.

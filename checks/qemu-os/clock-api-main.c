@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#include "clock_api-app.h"
+#include "sunstone_app.h"
+
+void clock_api_main(const struct ss_grant *grant);
+void clock_api_init(void);
+
 #include "FreeRTOS.h"
 #include "task.h"
 #include "timers.h"
@@ -34,6 +38,11 @@ void __wrap_vApplicationIRQHandler(uint64_t interrupt)
 }
 static void callback(TimerHandle_t timer) { (void)timer; atomic_fetch_add(&calls, 1); }
 static void require(bool value, uint32_t detail) { if (!value) ss_fail(detail); }
+void clock_api_init(void)
+{
+    ss_main_task(3, 8192, SS_CORE(6));
+}
+
 void clock_api_main(const struct ss_grant *grant)
 {
     (void)grant;

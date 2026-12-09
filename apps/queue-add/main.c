@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: MIT */
-#include "queue_add-app.h"
+#include "sunstone_app.h"
 #include "gpu_queue.h"
 #include "program.h"
 #include "FreeRTOS.h"
 #include "task.h"
+
+void queue_add_main(const struct ss_grant *grant);
+void queue_add_init(void);
 
 #define ELEMENTS 65u
 #define WAIT_TICKS 500u
@@ -16,8 +19,12 @@ struct queue_add_result {
     uint32_t jobs, elements, checksum, sequence;
     uint32_t kick_to_done_us[MAX_JOBS];
 };
-_Static_assert(sizeof(struct queue_add_result) == 48, "queue-add result fits the manifest");
+_Static_assert(sizeof(struct queue_add_result) == 48, "queue-add result fits the default result size");
 
+void queue_add_init(void)
+{
+    ss_main_task(2, 4096, SS_CORE(2));
+}
 void queue_add_main(const struct ss_grant *grant)
 {
     /* The CPU fills the input, which the GPU reads; the GPU writes the output, which the CPU only reads. */

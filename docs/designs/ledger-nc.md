@@ -47,7 +47,7 @@ level-3 page participates in the cold Non-secure flush and checksum on every
 core. All cores complete entry before the OS starts editing these tables.
 
 Lazy ledger initialization precedes USB construction and application admission.
-It reserves every manifest-pinned region first. Eleven level-2 pages, one per
+It reserves every pinned session input and output first. Eleven level-2 pages, one per
 upper gigabyte, then come from the end of the largest free write-back extent.
 This takes 45,056 bytes without fragmenting the low aligned free range. Each
 mapped upper slot splits before any application root exists.
@@ -101,7 +101,7 @@ all 32,768 maintenance operands per chunk, ordering, failure atomicity, private
 copies, pinned extents and refusal of a chunk in use. Omission controls remove
 cache maintenance or translation invalidation and must fail the model.
 
-`checks/usb-ledger-memory.py` checks manifest counts, shared CMake composition,
+`checks/usb-ledger-memory.py` checks USB counts, shared CMake composition,
 typed parent leases and refusal paths at 24 and 127 records.
 `checks/usb-hid-ledger.py` checks cached parser allocation, callback readiness
 and retained failure paths at both counts.
@@ -112,4 +112,4 @@ payload-only permissions and the absence of a linked NC arena.
 The models establish instruction execution and software ownership, not physical
 cache visibility or controller DMA. The required empty-port board run remains
 unexecuted. Attached-device traffic, repeated lifecycle and the separate
-manifest declaration for serial slot depth remain open.
+declaration of the serial slot depth remain open.

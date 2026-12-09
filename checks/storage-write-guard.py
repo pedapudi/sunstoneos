@@ -17,7 +17,7 @@ runs 512 MiB and derives its guard from the session deadline), over a file-backe
              boot, backup FSInfo, both FATs and the root cluster are written (the boot sector last) and nothing outside the volume changes; mode 0 then creates the file once
              sector 0 points at the volume. Mode 10 at sector 0 writes an MBR that moves the partition to the volume and mounts it there; an MBR pointing at an unformatted area
              fails at the mount (status 5), an MBR with no FAT32 entry at status 4, a sector 0 write the card drops at status 13, a write elsewhere that changes sector 0 at status 15;
-  slot       (boot_slot_case) mode 10 with one boot slot of 40,960 sectors writes and reads back equal, and the manifest's mode region is the header plus those sectors;
+  slot       (boot_slot_case) mode 10 with one boot slot of 40,960 sectors writes and reads back equal, and the mode input is the header plus those sectors;
   format     mode 9 on the whole-file image (a scratch card's restore): status 0, `fsck.fat -n` clean, the file and its directory gone, the whole partition outside the
              FATs, the boot sector's label and the FSInfo counts the only other writes, the geometry kept; the region file then created again by mode 0, whole and equal to the stream.
 """
@@ -104,7 +104,7 @@ def main():
     binary = out / 'guard'
     cc = [str(harness.CLANG), '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *harness.SANITIZE,
           f'-DFILE_BYTES=({FILE}u*1u)', '-DGUARD_US=50000',
-          f'-I{ROOT}/checks/storage-write-guard-stubs', f'-I{ROOT}/include',
+          f'-I{ROOT}/include',
           str(ROOT / 'checks/storage-write-guard.c'), str(ROOT / 'drivers/storage/fat32_rw.c'), '-o', str(binary)]
     r = subprocess.run(cc, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
@@ -413,16 +413,14 @@ def fresh_format_cases(binary, out):
 
 
 def boot_slot_case(binary, out):
-    """Mode 10 with one boot slot: 40,960 sectors (20 MiB) below the partition write and read back equal; the mode region of the manifest holds them."""
+    """Mode 10 with one boot slot: 40,960 sectors (20 MiB) below the partition write and read back equal; the mode input holds them."""
     work = out / 'slot'; work.mkdir(exist_ok=True)
     base, part = 65536, 262144
     image = work / 'slot.img'; make_image(image, base, part)
     candidate = bytes((i * 7 + (i >> 9) * 3) & 0xff for i in range(40960 * 512))
     first = 16
     mode_input = host.extent_input(first, candidate)
-    manifest = json.loads((ROOT / 'apps/storage-write-test/manifest.json').read_text())
-    region = next(r for r in manifest['regions'] if r['name'] == 'mode')
-    assert region['bytes'] == len(mode_input) == 512 + 40960 * 512, (region['bytes'], len(mode_input))
+    assert len(mode_input) == 512 + 40960 * 512, len(mode_input)
     try:
         host.extent_input(first, candidate + bytes(512))
         raise AssertionError('a candidate longer than the mode region was accepted')

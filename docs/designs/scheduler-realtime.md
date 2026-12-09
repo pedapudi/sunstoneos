@@ -11,16 +11,16 @@ are in [latency status](../status/latency.md).
 
 ## Service priorities fit within eight levels
 
-Larger numbers preempt smaller numbers on an eligible core. Application manifests
-supply their priority; the table describes the services and reserves the free
+Larger numbers preempt smaller numbers on an eligible core. Applications
+choose their main task's priority with `ss_main_task`; the table describes the services and reserves the free
 levels. It does not enforce an application policy.
 
 | Priority | Use or reservation | Source |
 | ---: | --- | --- |
 | 0 | Kernel idle tasks, one pinned to each core | [cached configuration](../../platform/a733-smp-cached/FreeRTOSConfig.h#L13) |
 | 1 | Diagnostic memory/background load; available for background application work | [latency workload](../../apps/latency/workload.c#L171) |
-| 2 | CPU latency application's main task | [latency manifest](../../apps/latency/manifest.json#L4) |
-| 3 | PMIC owner, NPU application client and recorded mimus board application | [board tasks](../../apps/board/main.c#L339), [NPU tasks](../../apps/os/npu.c#L294), external application's manifest |
+| 2 | CPU latency application's main task | [latency application](../../apps/latency/) |
+| 3 | PMIC owner, NPU application client and recorded mimus board application | [board tasks](../../apps/board/main.c#L339), [NPU tasks](../../apps/os/npu.c#L294), external application's init hook |
 | 4 | USB, radio, watchdog supervision, thermal, audio, Bluetooth, GPU and DMA service work | [board tasks](../../apps/board/main.c#L339), [thermal](../../apps/os/thermal.c#L319), [GPU](../../apps/os/gpu-runtime.h#L4), [DMA](../../apps/os/dma.c#L58) |
 | 5 | Type-C and power owners | [board tasks](../../apps/board/main.c#L339) |
 | 6 | Available for a bounded urgent service with a demonstrated need | [priority count](../../include/FreeRTOSConfig.h#L38) |
@@ -372,7 +372,7 @@ more than in the idle phase.
 Status: **approved design**, not implemented; it follows the landing of the
 line-per-core change above. It replaces the measurement options
 `SUNSTONE_LATENCY_L3_PARTITION` and `SUNSTONE_LATENCY_STREAM_MASK` with a
-declaration in the application manifest and the board description.
+declaration in the application's code and the board description.
 
 #### What the partition gives and costs
 
@@ -399,8 +399,8 @@ them.
 
 #### The declaration
 
-- **Application manifest**, a new optional `cpu.realtime` object:
-  `{"cores": N, "l3_way_groups": G}`. N is how many cores run the application's
+- **Application declaration**, a new optional constant that the application
+  defines, as it defines `ss_gpu_share`, holding `{cores: N, l3_way_groups: G}`. N is how many cores run the application's
   real-time tasks; G is how many way groups those cores keep to themselves.
   Without the object the image writes nothing.
 - **Board description**, per-part data in the board port: the real-time core
@@ -414,9 +414,8 @@ them.
   the sum of 2^(4+g) for g below G and 2^g for g from G to 3: 0x1E for one
   group, 0x3C for two, 0x78 for three.
 
-An image holds one application, and its manifest is compiled in
-(`ss_application.manifest`), so the EL3 boot code reads the declaration from
-the image itself. The image's build ID covers it, and the session carries no
+An image holds one application, and its declaration is compiled in, so the
+EL3 boot code reads the declaration from the image itself. The image's build ID covers it, and the session carries no
 new record.
 
 The partition protects the real-time cores' lines only while streaming work
@@ -424,13 +423,12 @@ stays off those cores. Placing the application's streaming workers and the OS's
 bulk services on the other cores is the core-isolation decision in "Real-time
 cores may need to exclude streaming work". This design depends on it and does
 not settle it (see the open items below). The latency fixture then streams on the cores outside the
-declared set, and its stream mask becomes a value derived from its manifest.
+declared set, and its stream mask becomes a value derived from its declaration.
 
 #### Admission
 
-The manifest generator (`tools/sunstone-manifest.py`) refuses a declaration
-outside these hardware bounds, and the EL3 boot code checks the same bounds
-against the board description before any write:
+The EL3 boot code checks a declaration against these hardware bounds and the
+board description before any write:
 
 1. 1 ≤ G ≤ groups − 1, which is 3 on the A733. Scheme 0 keeps at least one
    group, because the other cores, accelerator coherency port (ACP) requests
@@ -495,13 +493,13 @@ on either side.
 
 #### Checks
 
-- **Host**: manifest cases that refuse G = 0, G = 4, N = 0 and N equal to every
+- **Host**: declaration cases that refuse G = 0, G = 4, N = 0 and N equal to every
   core, and accept the latency fixture's declaration. A host test of the EL3
   value derivation gives 0x1E, 0x3C and 0x78 and the per-core scheme IDs. A
   check that no build option names the partition or the stream mask.
 - **QEMU**: the QEMU board description declares no L3 groups, so the start
   code writes nothing there.
-- **Board**: one cause-build run with the latency manifest declaring four cores
+- **Board**: one cause-build run with the latency application declaring four cores
   and one group. Prediction: the figures of entry
   `1794605350026314973-495cffbe` within their spread, a boot read of 0 on every
   core, and readbacks 0x1E and scheme IDs 1, 1, 1, 1, 0, 0, 0, 0.
@@ -511,12 +509,12 @@ on either side.
 - Core isolation stays an open decision. The partition does not place work:
   the scheduler still decides where streaming workers and bulk services run,
   and this design does not change that.
-- The manifest declaration is also where the scheduler's real-time core set
+- The application's declaration is also where the scheduler's real-time core set
   should come from when isolation is decided, so that one declaration names the
   cores that keep an L3 way group and the cores that streaming work avoids.
 - The declaration does not pass through a session grant, as the CPU clock grant
   does: the partition changes no voltage, clock or rail, and the image's build
-  ID covers the manifest.
+  ID covers the declaration.
 - An application on the A76 cores has no real-time set yet; the board order
   holds only A55 cores.
 

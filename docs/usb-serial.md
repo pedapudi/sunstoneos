@@ -72,6 +72,67 @@ Other caller buffers use one bounded copy into an acquired noncacheable OUT
 page. The caller still retains its buffer until the asynchronous write result.
 The fallback is limited to 4096 bytes and refuses concurrent writes.
 
+## A request ends by its caller's cancel or the device's disconnect
+
+A USB device may NAK a transfer for as long as it likes. A bulk IN on an idle
+port stays on the ring until data arrives, and an ESP32 ROM NAKs bulk OUT
+while it erases flash. The host therefore sets no deadline on transfers. Only
+host faults fail the host: HCE or HSE in USBSTS, a command that does not
+complete within 5 s, or a lost controller.
+
+An application bounds its own requests. When its timeout passes it calls
+`ss_usb_serial_write_cancel` or `ss_usb_serial_config_cancel` with the request's
+sequence. The host stops that endpoint (Stop Endpoint), moves its dequeue
+pointer past the transfer (Set TR Dequeue Pointer) and then reports the result:
+2 for a cancelled request, with the bytes the device took for a write, or the
+request's own result if it finished first. Other endpoints of the device are
+untouched. TinyUSB bounds control requests that have no caller timeout, such as
+enumeration, at 5 s (`CFG_TUH_CONTROL_TIMEOUT_MS`, after Linux's
+`USB_CTRL_SET_TIMEOUT`). On expiry it cancels that request in the same way.
+
+## The host recovers a halted endpoint itself
+
+A transaction error, babble or a STALL halts the endpoint. An ESP32-S3 can
+cause a transaction error by not answering a bulk IN while it tunes PSRAM with
+its caches off. Before this recovery, such an endpoint stayed halted: the
+console stopped at "Enter psram timing tuning" and stayed silent across a chip
+reset (entries `1796810022730254936-a52ad5c7` and
+`1796810266533320890-dc3698b6`).
+
+The host recovers a halted bulk or interrupt endpoint of a generic device or a
+hub in four steps, as Linux does with `usb_clear_halt` for cdc-acm and
+usb-serial:
+
+1. Reset Endpoint, which also returns the host's data toggle to 0.
+2. Set TR Dequeue Pointer, past the halted transfer.
+3. CLEAR_FEATURE(ENDPOINT_HALT) to the device, which returns its toggle to 0.
+4. The transfer again. An IN that moved no data is armed again; an IN that
+   moved data completes with it. An OUT is sent again from the first byte the
+   device did not take.
+
+A class therefore sees no error from a device that recovers. If the device does
+not answer the clear, the host asks again after 1 ms, doubling the wait up to
+1 s. A device that stays silent then costs one request a second. One that
+returns waits at most about as long again as it was away. A STALLed clear means
+the device refuses it, and the caller gets the error. A cancel ends the
+recovery with the caller's result 2. A disconnect ends it as it ends any
+request: the device is torn down and its pending requests fail with -1.
+
+`ss_usb_serial_identity` reports the halt record for the attachment: the number
+of halts, the last one's xHCI completion code, endpoint and endpoint context
+state, and the clears the device accepted.
+
+`checks/usb-generic-host.py` covers these cases against a modeled CP2102:
+
+- a bulk IN NAKed for 6 s;
+- a bulk OUT NAKed for 5 s that then completes;
+- cancelled bulk OUT and control requests, after which the port keeps working;
+- a control request whose status stage is NAKed when the device leaves;
+- a bulk IN halted by a transaction error whose first four clears fail, which
+  then receives again;
+- the OS return's USB shutdown after that halt, and while the device holds a
+  write and a control request.
+
 ## Host checks exercise upstream code and ownership
 
 Run `checks/usb-serial.py --output OUT` in an integrated checkout. During

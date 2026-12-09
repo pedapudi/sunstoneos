@@ -23,6 +23,12 @@ int ss_clock_info(char *line,size_t bytes)
 }
 _Noreturn void ss_fail(uint32_t detail){platform_exit(detail);for(;;);}
 _Noreturn void ss_finish(const void *result,size_t bytes){(void)result;(void)bytes;platform_exit(0);for(;;);}
+/* The main task's placement that the init hook asks for (ss_main_task): this model creates the task itself, on core 6 with the
+ * stack above, and checks that the hook asks for the same. */
+static unsigned requested_priority;
+static uint32_t requested_stack,requested_affinity;
+int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity)
+{requested_priority=priority;requested_stack=stack_bytes;requested_affinity=affinity;return 0;}
 /* The kit's task creation (include/sunstone_app.h) on this model image, which has no application address space. */
 void *ss_task_create_static_affinity_set(void (*entry)(void *),const char *name,uint32_t stack_words,void *arg,
     unsigned long priority,void *stack,void *tcb,unsigned long affinity)
@@ -36,6 +42,7 @@ void a733_smp_diagnostic_start(void)
     configASSERT(xTaskCreateStaticAffinitySet(main_entry,"cpu-rel-main",2048,NULL,2,
         main_stack,&main_state,1UL<<6));
     cpu_reliability_init();
+    configASSERT(requested_priority==2&&requested_stack==sizeof(main_stack)&&requested_affinity==(1u<<6));
     vTaskStartScheduler();platform_exit(99);
 }
 void vApplicationStackOverflowHook(TaskHandle_t task,char *name)

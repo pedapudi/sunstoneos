@@ -16,11 +16,11 @@ int os_npu_quiesce_fault(uint32_t site,uint32_t value,const void *caller)
 {return os_quiesce_fault(&report_quiesce,site,value,caller);}
 struct board_application board;
 struct board_provider providers;
-static struct ss_manifest manifest;
 #ifdef REPORT_BUILTIN
 const struct ss_application ss_application={0};
 #else
-const struct ss_application ss_application={.manifest=&manifest};
+static void model_main(const struct ss_grant *grant){(void)grant;}
+const struct ss_application ss_application={.name="model",.main=model_main};
 #endif
 const unsigned os_npu_client_model=3;
 static const uint8_t input[]={1,2,3,4};
@@ -103,7 +103,7 @@ int main(int argc,char **argv)
     struct os_npu_report report;os_npu_report_copy((uint8_t *)&report);
     assert(atomic_load(&report.finished)&&report.model==3);
 #ifdef REPORT_BUILTIN
-    /* An image without an application manifest has no client: the service opens and closes, and the report says refused. */
+    /* An image without an application has no client: the service opens and closes, and the report says refused. */
     assert(!mode&&!submits&&!failed&&os_npu_complete());
     assert(report.stopped&&!report.retained&&report.refused&&!report.jobs&&!report.output_bytes&&!report.mismatches);
     assert(!report.jobs_selected);   /* the session sets no job count, and no application ran */

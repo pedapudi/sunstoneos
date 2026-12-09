@@ -128,22 +128,6 @@ def native_cases(image,count):
     return dict(devices=count,parent_bytes=parent,backing_bytes=total,cases=cases)
 
 
-def manifest_cases(out):
-    """The count is no longer the application's: a manifest that names usb.devices is refused, and the tables carry none."""
-    spec=importlib.util.spec_from_file_location('usb_ledger_manifest',ROOT/'tools/sunstone-manifest.py')
-    tool=importlib.util.module_from_spec(spec);spec.loader.exec_module(tool)
-    original=json.loads((ROOT/'checks/qemu-os/hello-manifest.json').read_text())
-    original['devices']['required']=['usb-storage']
-    path=out/'usb-manifest.json'
-    for value in (1,24,127):
-        raw=json.loads(json.dumps(original));raw['usb']={'devices':value};path.write_text(json.dumps(raw))
-        harness.refused(lambda:tool.load(path),'SUNSTONE_USB_HOST_DEVICES',SystemExit)
-    path.write_text(json.dumps(original))
-    m=tool.assign(tool.load(path))
-    assert 'usb_devices' not in m and 'ss_usb_devices' not in tool.c_tables(m)
-    return dict(refused=[1,24,127],tables_carry_no_count=True)
-
-
 def cmake_cases(out):
     """cmake/usb-host-devices.cmake: the default, an accepted setting on all three targets, and the out-of-range settings."""
     source=out/'cmake-source';source.mkdir()
@@ -184,10 +168,9 @@ endif()
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--output',type=Path,required=True)
     args=p.parse_args();out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
-    manifest=manifest_cases(out)
     cmake=cmake_cases(out)
     native=[native_cases(build(out/str(n),n),n) for n in (24,127)]
-    harness.save(out/'result.json',dict(passed=True,physical_access=False,manifest=manifest,cmake=cmake,native=native,
+    harness.save(out/'result.json',dict(passed=True,physical_access=False,cmake=cmake,native=native,
         scope='Actual AArch64 OS NC-pool constructor, native binding predicate and lease allocator; owner allocation and alias publication are modeled. No controller DMA executes.'))
     print('PASS USB ledger backing: build setting 24/127, NC request, publication order, leases, aliases and refusal paths')
 

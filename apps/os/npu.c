@@ -785,9 +785,10 @@ int os_npu_pool_prepare(struct umem *led,uint16_t owner)
     struct npu_meta *const meta=meta_init(led);
     if(g->graph_region){
         if(!queued)return UNPREPARED(0x816);    /* the synchronous service reloads one slot with different graphs: no slot is sized by one graph */
-        const struct ss_manifest *const m=ss_application.manifest;
-        if(!m||g->graph_region>m->region_count||m->regions[g->graph_region-1].kind!=SS_REGION_INPUT)return UNPREPARED(0x817);
-        const struct ss_region *const region=&m->regions[g->graph_region-1];
+        unsigned inputs=0;
+        const struct ss_input_fact *const in=os_session_inputs(&inputs);
+        if(g->graph_region>inputs)return UNPREPARED(0x817);
+        const struct ss_input_fact *const region=&in[g->graph_region-1];
         const uint8_t *const source=(const uint8_t *)(uintptr_t)region->address;
         if(os_npu_index_check(source,region->bytes,declared.graphs,declared.graph_bytes)!=OS_NPU_INDEX_OK||
            declared.slots!=declared.graphs)return UNPREPARED(0x818);

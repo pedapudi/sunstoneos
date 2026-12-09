@@ -1,10 +1,14 @@
 /* SPDX-License-Identifier: MIT */
-#include "gpu_fast-app.h"
+#include "sunstone_app.h"
 #include "gpu_queue.h"
 #include "../queue-add/program.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <string.h>
+
+void gpu_fast_main(const struct ss_grant *grant);
+void gpu_fast_init(void);
+#define GPU_FAST_REGION_CONFIG 0u
 
 #define SAMPLES 10000u
 #define WARMUP 64u
@@ -42,6 +46,10 @@ static int submit_ready(struct gpu_queue_context context,const struct gpu_queue_
         ss_progress();vTaskDelay(1);
     }
     return r;
+}
+void gpu_fast_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
 }
 void gpu_fast_main(const struct ss_grant *grant)
 {

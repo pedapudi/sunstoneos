@@ -27,7 +27,7 @@
 #include <string.h>
 #define BIT(n) (UINT32_C(1)<<(n))
 #define PHYS UINT64_C(0x79000000)
-#define HOLD 1000000u /* The core's bound on a held transaction error. */
+#define HOLD 1000000u /* The bound the core once put on a held transfer; a NAKed transfer now outlives it. */
 static _Alignas(4096) uint8_t dma[A733_XHCI_MEMORY_BYTES];
 static struct device_memory_pool pool;
 static struct device_memory_lease lease;
@@ -138,7 +138,8 @@ static void command_step(void)
             event(32,e->pending_trb,4,e->length,dci,slot);set_state(ep,2);put64(ep+8,e->pending_trb|(e->ring[(e->pending_trb-e->ring_pa)/16].control&1));code=19;
         }else{
             /* Force Stopped Event: the interrupted TD, or the empty ring's dequeue TRB. */
-            unsigned busy=e->pending==2&&e->pending_trb;
+            /* A TD on the ring: an ordinary one (2) or one whose cancel issued this stop (11). */
+            unsigned busy=(e->pending==2||e->pending==11)&&e->pending_trb;
             uint64_t dequeue=busy?e->pending_trb|(e->ring[(e->pending_trb-e->ring_pa)/16].control&1):(e->ring_pa+16*e->index)|e->cycle;
             event(32,dequeue&~UINT64_C(15),busy?26:27,busy?e->length:0,dci,slot);
             set_state(ep,3);put64(ep+8,dequeue);
@@ -263,18 +264,19 @@ int main(int argc,char **argv)
         /* The hub status TD stays outstanding while its child is replaced. Like
          * the TinyUSB adapter's, it may carry the session lifetime. */
         uint8_t status=0x5a;hold=BIT(1);
-        assert(a733_xhci_transfer(&x,3,0x81,&status,1,is("hub-error-expiry")?x.lifetime_deadline:now+50000000));
-        if(is("hub-error-expiry")){
-            /* The hub stays attached after the error; no port change follows. */
-            struct a733_xhci_endpoint *e=&x.devices[0].endpoints[1];unsigned slot=x.devices[0].slot,base=notice_count;
+        assert(a733_xhci_transfer(&x,3,0x81,&status,1,is("hub-error")?x.lifetime_deadline:now+50000000));
+        if(is("hub-error")){
+            /* The hub stays attached after the error; no port change follows. The core resets the endpoint at once,
+             * moves its dequeue pointer past the TD and reports the error to the endpoint's caller, which clears the
+             * hub's halt and asks again. The host stays live. */
+            struct a733_xhci_endpoint *e=&x.devices[0].endpoints[1];unsigned slot=x.devices[0].slot,base=notice_count,from=command_count;
             UNTIL(e->pending==2);uint8_t *ep=context(slot)+64*e->number;
             set_state(ep,2);put64(ep+8,e->pending_trb|(e->ring[(e->pending_trb-e->ring_pa)/16].control&1));
-            uint64_t errored=now;event(32,e->pending_trb,4,1,e->number,slot);
-            for(unsigned i=0;i<4;++i)assert(step()!=A733_XHCI_RETAINED);
-            assert(e->pending==5&&!e->caller&&notice_count==base);
-            retained();assert(now>=errored+HOLD&&now<errored+HOLD+1000&&now+HOLD<x.lifetime_deadline);
-            assert(status==0x5a&&notice_count==base+1&&notices[base].kind==A733_XHCI_REMOVE&&notices[base].result==2);
-            puts("PASS a held hub status error retains after the hold bound, long before the session lifetime");return 0;
+            event(32,e->pending_trb,4,1,e->number,slot);UNTIL(notice_count>base);
+            assert(!x.failed&&status==0x5a&&notices[base].kind==A733_XHCI_TRANSFER&&notices[base].result==2&&
+                   !notices[base].bytes&&count(14,e->number,from)==1&&count(16,e->number,from)==1&&!count(15,0,from)&&!e->pending);
+            assert(x.devices[0].halts==1&&x.devices[0].halt_code==4&&x.devices[0].halt_state==2&&x.devices[0].halt_endpoint==0x81);
+            puts("PASS a hub status transaction error is reset and reported at once; the host stays live");return 0;
         }
         if(is("tier-order")){
             /* A second-tier hub can own a lower record than its child: a leaf
@@ -346,17 +348,32 @@ int main(int argc,char **argv)
     uint8_t held[512];memset(held,0x5a,sizeof(held));hold=BIT(1);
     assert(a733_xhci_transfer(&x,1,0x81,held,512,now+3000000));
     for(unsigned i=0;i<4;++i)assert(step()!=A733_XHCI_RETAINED);assert(d->endpoints[1].pending==2);
-    if(is("transaction-error")||is("error-expiry")){
-        /* The TD ends with a transaction error and its endpoint halts. */
+    if(is("transaction-error")||is("error-recover")){
+        /* The TD ends with a transaction error and its endpoint halts. The core resets the endpoint, moves its dequeue
+         * pointer past the TD and reports the error to that caller only, without a cancel, a deadline or a host
+         * failure; the device's other endpoint keeps its ring. */
         struct a733_xhci_endpoint *e=&d->endpoints[1];uint8_t *ep=context(slot)+64*e->number;
         set_state(ep,2);put64(ep+8,e->pending_trb|(e->ring[(e->pending_trb-e->ring_pa)/16].control&1));
-        unsigned base=notice_count;uint64_t errored=now;event(32,e->pending_trb,4,512,e->number,slot);
-        for(unsigned i=0;i<4;++i)assert(step()!=A733_XHCI_RETAINED);
-        assert(e->pending==5&&!e->caller&&notice_count==base);
-        if(is("error-expiry")){
-            retained();assert(now>=errored+HOLD&&now<errored+HOLD+1000);
+        unsigned base=notice_count,from=command_count;event(32,e->pending_trb,4,512,e->number,slot);
+        UNTIL(notice_count>base);
+        assert(!x.failed&&!e->caller&&notices[base].kind==A733_XHCI_TRANSFER&&notices[base].endpoint==0x81&&
+               notices[base].result==2&&!notices[base].bytes&&count(14,e->number,from)==1&&count(16,e->number,from)==1&&
+               !count(15,0,from)&&!e->pending);
+        if(is("error-recover")){
+            uint8_t *ctx=context(slot)+64*e->number;
+            assert((get32(ctx)&7)==3&&(get64(ctx+8)&~UINT64_C(15))==e->ring_pa+16*e->index);
             for(unsigned k=0;k<512;++k)assert(held[k]==0x5a);
-            puts("PASS a held transaction error without a disconnect retains after the hold bound");return 0;
+            /* A transfer that NAKs, then a cancel: Stop Endpoint and Set TR Dequeue, result 3. */
+            uint8_t again[512];memset(again,0x5a,sizeof(again));base=notice_count;from=command_count;
+            assert(a733_xhci_transfer(&x,1,0x81,again,512,x.lifetime_deadline));
+            UNTIL(e->pending==2);const uint64_t submitted=now;
+            while(now<submitted+2*HOLD)assert(step()!=A733_XHCI_RETAINED);
+            assert(!x.failed&&e->pending==2&&notice_count==base);
+            assert(a733_xhci_cancel(&x,1,0x81)==1);UNTIL(notice_count>base);
+            assert(!x.failed&&notices[base].result==3&&!notices[base].bytes&&count(15,e->number,from)==1&&
+                   count(16,e->number,from)==1&&!e->pending&&a733_xhci_cancel(&x,1,0x81)==-1);
+            for(unsigned k=0;k<512;++k)assert(again[k]==0x5a);
+            puts("PASS a transaction error is reset and reported at once; a NAKed transfer ends by its caller's cancel");return 0;
         }
     }
     unsigned base=notice_count,from=command_count,bells=doorbells;uint64_t unplugged=now;
@@ -381,7 +398,8 @@ int main(int argc,char **argv)
     }
     UNTIL(!x.detaching);
     assert(count(10,0,from)==1&&commands[command_count-1].kind==10&&commands[command_count-1].slot==slot);
-    if(is("stop-race")||is("transaction-error"))assert(count(14,3,from)==1&&count(15,3,from)==(unsigned)is("stop-race"));
+    if(is("stop-race"))assert(count(14,3,from)==1&&count(15,3,from)==1);
+    else if(is("transaction-error"))assert(!count(14,3,from)&&!count(15,3,from)); /* Already Stopped by its recovery. */
     else assert(count(15,0,from)==3&&count(15,1,from)==1&&count(15,3,from)==1&&count(15,4,from)==1);
     cleared(0,slot);assert(!x.extra_endpoint_owner&&!x.announced&&notice_count==base+1&&doorbells==bells&&memory()==DEVICE_MEMORY_DEVICE);
     for(unsigned k=0;k<512;++k)assert(held[k]==0x5a);

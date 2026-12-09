@@ -192,6 +192,10 @@ BOARD_SOURCES = ['platform/qemu-os/start.S', 'platform/qemu-os/platform.c', 'pla
                  'platform/qemu-os/mmio.c', 'platform/qemu-os/absent.c', 'platform/qemu-os/snprintf.c']
 
 
+# The session options of each linked image's application (Image.application), which session_for reads.
+SESSIONS = {}
+
+
 class Image:
     """Compile and link one image of the virtual board.
 
@@ -296,38 +300,36 @@ class Image:
     def object(self, source, extra=()):
         return (Path(source), tuple(extra))
 
-    def application(self, name, sources, manifest):
-        """The generated image binding of one application (tools/sunstone-manifest.py) and
-        the wrapper that reports its first instruction. Without a manifest the generator writes
-        the default one, as cmake/sunstone-application.cmake does."""
+    def application(self, name, sources, devices=(), run_us=2_000_000, return_reserve_us=5_000_000, result_bytes=64,
+                    outputs=(), large=None):
+        """The wrapper that reports one application's first instruction, its units, and the options of the session that
+        runs it: the devices it is granted, its run and return-reserve times, the result size, its outputs' sizes and the
+        large regions the session lists (tools/sunstone_abi.py large_records). The image's tables
+        (apps/os/image-tables.c) are compiled with the application's name and entry, as cmake/sunstone-image.cmake does."""
         cname = name.replace('-', '_')
         generated = self.work / 'app' / name
         generated.mkdir(parents=True, exist_ok=True)
-        if manifest is None:
-            done = run([PYTHON, '-B', ROOT / 'tools/sunstone-manifest.py', 'default', '--name', name, '--output',
-                        generated / 'manifest-input.json'], self.log)
-            assert done.returncode == 0, done.stderr
-        else:
-            shutil.copy(manifest, generated / 'manifest-input.json')
-        done = run([PYTHON, '-B', ROOT / 'tools/sunstone-manifest.py', 'emit', '--manifest',
-                    generated / 'manifest-input.json', '--output', generated], self.log)
-        assert done.returncode == 0, done.stderr
         (generated / 'wrap.c').write_text(
             '#include "sunstone_app.h"\n#include "qemu_os.h"\n'
             'extern void __real_%s_main(const struct ss_grant *);\n'
             'void __wrap_%s_main(const struct ss_grant *grant)\n'
             '{ qemu_os_app_entry("%s", grant); __real_%s_main(grant); }\n' % (cname, cname, name, cname))
-        units = [(generated / 'sunstone-tables.c', ()), (generated / ('%s-manifest.c' % cname), ()),
-                 (generated / 'wrap.c', ())] + [(ROOT / s, ()) for s in sources]
-        return generated, units, '--wrap=%s_main' % cname
+        units = [(generated / 'wrap.c', ())] + [(ROOT / s, ()) for s in sources]
+        session = {'devices': sum(host.abi.DEVICES[d] for d in devices), 'run_us': run_us,
+                   'return_reserve_us': return_reserve_us, 'result_bytes': result_bytes, 'outputs': list(outputs),
+                   'large': large}
+        tables = ('-DSUNSTONE_APPLICATION_NAME="%s"' % name, '-DSUNSTONE_APPLICATION_ENTRY=%s' % cname)
+        return generated, units, '--wrap=%s_main' % cname, session, tables
 
     def build(self, application, services_source=None, define=(), cache=None, wraps=()):
         """Link the image; returns the ELF path."""
-        generated, app_units, wrap = application
+        generated, app_units, wrap, session, tables = application
         k = self.prepare_kernel()
         sources = qemu_sources(self.work.parent / 'os-image-sources')
-        units = [(ROOT / s, ('-iquote', str(ROOT / 'platform/a733')) if s in QUOTE_A733 else ())
+        units = [(ROOT / s, ('-iquote', str(ROOT / 'platform/a733')) if s in QUOTE_A733 else
+                  tables if s == 'apps/os/image-tables.c' else ())
                  for s in sources + BOARD_SOURCES + [e for e in self.extra_sources if e not in sources]]
+        assert 'apps/os/image-tables.c' in sources, 'the OS image no longer links apps/os/image-tables.c'
         units += app_units + self.extra_units
         units += [(k / 'tasks.c', ()), (k / 'port.c', ('-Dnpu_service_task_privileged=a733_storage_native_task_privileged',)),
                   (k / 'portASM.S', ()), (k / 'queue.c' if self.partitioned else self.kernel / 'queue.c', ()),
@@ -352,6 +354,7 @@ class Image:
                     '-T', ROOT / 'platform/qemu-os/link.ld', '-Map', self.work / 'os.map',
                     '-o', elf, *objects], self.log)
         assert done.returncode == 0, 'link failed:\n' + done.stderr
+        SESSIONS[elf] = session
         return elf
 
 
@@ -417,26 +420,27 @@ def thermal_service(total, cpu_critical=0, apb1=(0, 24000000)):
 
 
 def session_for(elf, input_bytes, cpu_critical=0, lifetime=None, apb1=(0, 24000000)):
-    """The complete sealed session of the image's application, its launch contract, the image's manifest and the run
-    description. The run description is the one tools/session.py derives: the manifest's input regions, or, for an
-    application without them, inputs the host places. The session lasts lifetime seconds, by default the lifetime
-    tools/session.py derives from the run description."""
-    info = host.image_manifest(elf)
+    """The complete sealed session of the image's application, its launch contract and the run description. The
+    application's session options (Image.application) give its devices, run and return-reserve times, result size, outputs
+    and large regions; the inputs come from the case, and the host places them (tools/sunstone_abi.py place). The session
+    lasts lifetime seconds, by default the lifetime tools/session.py derives from the run description."""
+    options = SESSIONS[Path(elf)]
     given = input_bytes if isinstance(input_bytes, list) else [input_bytes] if input_bytes is not None else []
-    run = host.run_description(info['manifest'], given)
-    lifetime = lifetime or host.session_lifetime.derive({'run_deadline_us': run['run_us'],
-                                                         'return_reserve_us': run['return_reserve_us']})
+    run = host.run_description(given, options['outputs'], options['run_us'], options['return_reserve_us'],
+                               options['result_bytes'])
+    lifetime = lifetime or host.session_lifetime.derive(run['run_us'], run['return_reserve_us'])
     identity = elf_bytes(elf, 'a733_smp_build_id', 32)
     services = {host.THERMAL: thermal_service(host.PREFIX_BYTES + host.SERVICE_BYTES[host.THERMAL], cpu_critical, apb1)}
-    raw = host.session_bytes(board_prefix(identity, lifetime), services, run,
-                             info['manifest']['devices_required'], host.BIND_SID, info['manifest'])
+    if options['large']:
+        services[host.LARGE] = host.abi.large_records(options['large'])
+    raw = host.session_bytes(board_prefix(identity, lifetime), services, run, options['devices'], host.BIND_SID)
     epoch, generation, lease = struct.unpack_from('<3Q', raw, 24)
     # The supervised launch contract (apps/board/prepare.py request_bytes): the loader
     # stamps the times and the magic when it launches.
     h = hashlib.sha256(raw).digest()
     contract = struct.pack('<6Q', 0, 2, 224, epoch, generation, generation ^ (2 ** 64 - 1)) + identity
     contract += struct.pack('<14Q', 0, 0, 0, 0, lease, 0, 0, 0, 0, 0, 0, 0, SESSION_ADDRESS, len(raw)) + h
-    return raw, contract + bytes(4096 - len(contract)), info, run
+    return raw, contract + bytes(4096 - len(contract)), run
 
 
 SCENARIO = struct.Struct('<3Q2I5Q5i5iQQQQQQ3Q')
@@ -474,18 +478,12 @@ for _word in struct.iter_unpack('<Q', LARGE_FILE):
 RAMDISK_ADDRESS = 0x48000000
 
 
-def large_manifest_path(path, digest, file, with_digest=True):
-    """manifest.json of the large-region test application: one 1 GiB region loaded from a 4 MiB file. The application also
-    opens capture, which holds a buffer from the memory service for its tasks (checks/qemu-os/large-main.c)."""
-    manifest = {"name": "large-test", "devices": {"required": [], "optional": []},
-                "cpu": {"cluster": "a55", "workers": 1, "priority": 2, "stack_bytes": 8192},
-                "regions": [{"name": "input", "kind": "input", "access": ["read"], "bytes": 4096}],
-                "large_regions": [{"name": "weights", "bytes": 1 << 30, "source_bytes": len(file), "access": ["read"],
-                                   "file": "/sunstone-test/sunstone-region-test.bin", **({"sha256": digest} if with_digest else {})}],
-                "deadlines": {"run_us": 2000000, "return_reserve_us": 5000000, "progress_window_us": 1000000},
-                "output_limit": 64}
-    Path(path).write_text(json.dumps(manifest, indent=2) + '\n')
-    return path
+def large_region(file, digest=None):
+    """The large regions of the large-region test application's session: one 1 GiB region loaded from a 4 MiB file, with its
+    digest or without. The application also opens capture, which holds a buffer from the memory service for its tasks
+    (checks/qemu-os/large-main.c)."""
+    return [{'name': 'weights', 'bytes': 1 << 30, 'source_bytes': len(file), 'access': ['read'],
+             'file': '/sunstone-test/sunstone-region-test.bin', **({'sha256': digest} if digest else {})}]
 
 
 def ramdisk(work, tag, tree):
@@ -665,21 +663,11 @@ def main():
     expected = struct.pack('<IIQ', adler32(data), 0, len(data))
     results = []
 
-    def usb_manifest(name, source):
-        """The USB scenarios declare the modeled device they exercise."""
-        declaration = json.loads(source.read_text())
-        declaration['devices']['required'].append('usb-device')
-        manifest = out / (name + '-manifest.json')
-        manifest.write_text(json.dumps(declaration))
-        return manifest
-
     def build_hello(name, services=None, usb=True):
         image = Image(out / name, services_source=services)
-        manifest = ROOT / 'checks/qemu-os/hello-manifest.json'
-        if usb:
-            manifest = usb_manifest(name, manifest)
+        # The USB scenarios are granted the modeled device they exercise.
         application = image.application('hello-compute', ['apps/hello-compute/main.c'],
-                                         manifest)
+                                        devices=['usb-device'] if usb else [])
         return image.build(application)
 
     def build_latency():
@@ -687,7 +675,7 @@ def main():
                       extra_sources=['runtime/latency.c',
                                      'runtime/latency_irq.c'], latency=True)
         application = image.application('latency', ['apps/latency/native.c', 'apps/latency/workload.c'],
-                                         ROOT / 'apps/latency/manifest.json')
+                                        run_us=12_000_000, result_bytes=65536)
         return image.build(application)
 
     def build_latency_direct():
@@ -700,7 +688,7 @@ def main():
         mutated.write_text(text.replace('ss_task_create_static_affinity_set(', 'xTaskCreateStaticAffinitySet('))
         image = Image(out / 'build-latency-direct', extra_defines=['-DSUNSTONE_LATENCY=1', '-I' + str(ROOT / 'apps/latency')],
                       extra_sources=['runtime/latency.c', 'runtime/latency_irq.c'], latency=True)
-        application = image.application('latency', ['apps/latency/native.c', mutated], ROOT / 'apps/latency/manifest.json')
+        application = image.application('latency', ['apps/latency/native.c', mutated], run_us=12_000_000, result_bytes=65536)
         return image.build(application)
 
     def build_partitioned(name, latency=False, scheduler=True, board=None):
@@ -710,29 +698,27 @@ def main():
                           extra_sources=['runtime/latency.c',
                                          'runtime/latency_irq.c'], latency=True, partitioned=scheduler)
             application = image.application('latency', ['apps/latency/native.c', 'apps/latency/workload.c'],
-                                             ROOT / 'apps/latency/manifest.json')
+                                            run_us=12_000_000, result_bytes=65536)
         else:
             image = Image(out / name, partitioned=scheduler, board_source=board)
-            application = image.application('hello-compute', ['apps/hello-compute/main.c'],
-                                             usb_manifest(name, ROOT / 'checks/qemu-os/hello-manifest.json'))
+            application = image.application('hello-compute', ['apps/hello-compute/main.c'], devices=['usb-device'])
         return image.build(application)
 
     def build_el0_abort():
         image = Image(out / 'build-el0-abort')
-        application = image.application('el0-abort', ['checks/qemu-os/el0-abort-main.c'],
-                                         ROOT / 'checks/qemu-os/el0-abort-manifest.json')
+        application = image.application('el0-abort', ['checks/qemu-os/el0-abort-main.c'])
         return image.build(application)
 
-    def build_large(name, manifest):
-        """An application that declares large regions, on the board with 4 GiB of RAM and the upper map."""
+    def build_large(name, large):
+        """An application whose session lists large regions, on the board with 4 GiB of RAM and the upper map."""
         image = Image(out / name, extra_defines=['-DQEMU_OS_UPPER=1'])
-        application = image.application('large-test', ['checks/qemu-os/large-main.c'], manifest)
+        application = image.application('large-test', ['checks/qemu-os/large-main.c'], large=large)
         return image.build(application)
 
-    def build_6g(name, manifest):
+    def build_6g(name, large):
         """The 6 GiB test application (apps/large-6g) with a region of the emulator's size."""
         image = Image(out / name, extra_defines=['-DQEMU_OS_UPPER=1'])
-        application = image.application('large-6g', ['apps/large-6g/main.c'], manifest)
+        application = image.application('large-6g', ['apps/large-6g/main.c'], run_us=50_000_000, result_bytes=512, large=large)
         return image.build(application)
 
     def build_storage_write():
@@ -743,7 +729,7 @@ def main():
                                                                    'drivers/storage/a733_storage_bounds.c'])
         application = image.application('storage-write', ['apps/storage-write-test/main.c', 'drivers/storage/fat32_rw.c',
                                                            'apps/storage-write-test/sha256_ce.S'],
-                                        ROOT / 'apps/storage-write-test/manifest.json')
+                                        run_us=55_000_000, result_bytes=512)
         return image.build(application)
 
     def build_storage_write_space(name='build-storage-write-space', service_mask=()):
@@ -755,75 +741,69 @@ def main():
                       extra_sources=['apps/os/sd_owner.c', 'platform/qemu-os/sd_hw.c', 'drivers/storage/a733_storage_bounds.c'])
         application = image.application('storage-write', ['apps/storage-write-test/main.c', 'drivers/storage/fat32_rw.c',
                                                            'apps/storage-write-test/sha256_ce.S'],
-                                        ROOT / 'apps/storage-write-test/manifest.json')
+                                        run_us=55_000_000, result_bytes=512)
         return image.build(application)
 
-    def build_no_manifest():
-        """An application registered without a manifest, which takes the generator's defaults."""
-        image = Image(out / 'build-no-manifest')
-        return image.build(image.application('no-manifest', ['apps/no-manifest/main.c'], None))
-
-    def build_hello_no_manifest():
-        """hello-compute as cmake/a733-os.cmake builds it: without a manifest, its input placed by the host."""
-        image = Image(out / 'build-hello-no-manifest')
-        return image.build(image.application('hello-compute', ['apps/hello-compute/main.c'], None))
+    def build_default_placement():
+        """An application with no init hook and a session of the default options: its placement, grant, run time and result
+        size are the defaults."""
+        image = Image(out / 'build-default-placement')
+        return image.build(image.application('no-manifest', ['apps/no-manifest/main.c'], run_us=0, result_bytes=48))
 
     def build_notify():
         """An application that is given the OS's notifications while it waits (docs/notifications.md)."""
         image = Image(out / 'build-notify')
-        application = image.application('notify-test', ['checks/qemu-os/notify-main.c'], ROOT / 'checks/qemu-os/notify-manifest.json')
+        application = image.application('notify-test', ['checks/qemu-os/notify-main.c'])
         return image.build(application)
 
     def build_tlbi(name, form, period):
         """The invalidation task of apps/os/tlbi-issuer.c, on core 5."""
         image = Image(out / name, extra_defines=['-DSUNSTONE_TLBI_ISSUER=%d' % form, '-DSUNSTONE_TLBI_PERIOD_TICKS=%d' % period,
                                                  '-DSUNSTONE_TLBI_CORE=5'], extra_sources=['apps/os/tlbi-issuer.c'])
-        application = image.application('tlbi-test', ['checks/qemu-os/tlbi-main.c'], ROOT / 'checks/qemu-os/tlbi-manifest.json')
+        application = image.application('tlbi-test', ['checks/qemu-os/tlbi-main.c'])
         return image.build(application)
 
     def build_wake_race():
         """An application whose waits are given their event between the test and the registration."""
         image = Image(out / 'build-wake-race', extra_sources=['checks/qemu-os/wake-race.c'])
-        application = image.application('wake-race', ['checks/qemu-os/wake-race-main.c'],
-                                        usb_manifest('wake-race', ROOT / 'checks/qemu-os/wake-race-manifest.json'))
+        application = image.application('wake-race', ['checks/qemu-os/wake-race-main.c'], devices=['usb-device'])
         return image.build(application, wraps=['board_service_blocked_until'])
 
-    def build_heap(name, manifest):
+    def build_heap(name):
         """An application whose heap grows beyond the linked 4096 bytes, so that the ledger serves it (step 1 of
         docs/designs/application-memory-layout.md). The C library's sbrk is linked in; its allocator is not."""
         image = Image(out / name, extra_defines=['-DQEMU_OS_UPPER=1'], extra_sources=['runtime/newlib.c'])
-        application = image.application('heap-test', ['checks/qemu-os/heap-main.c'], manifest)
+        application = image.application('heap-test', ['checks/qemu-os/heap-main.c'])
         return image.build(application)
 
-    def build_heap_ctor(name, manifest):
+    def build_heap_ctor(name):
         """The heap application whose static constructor takes a block from sbrk before the main task runs."""
         image = Image(out / name, extra_defines=['-DQEMU_OS_UPPER=1', '-DSUNSTONE_NEWLIB=1'], extra_sources=['runtime/newlib.c'])
-        application = image.application('heap-test', ['checks/qemu-os/heap-ctor-main.c'], manifest)
+        application = image.application('heap-test', ['checks/qemu-os/heap-ctor-main.c'])
         return image.build(application)
 
     def build_usb_race():
         """An application that is started while the transport becomes ready between its liveness test and its wait."""
         image = Image(out / 'build-usb-race', extra_sources=['checks/qemu-os/usb-race.c'])
-        application = image.application('hello-compute', ['apps/hello-compute/main.c'],
-                                        usb_manifest('usb-race', ROOT / 'checks/qemu-os/hello-manifest.json'))
+        application = image.application('hello-compute', ['apps/hello-compute/main.c'], devices=['usb-device'])
         return image.build(application, wraps=['board_service_blocked_until'])
 
     def build_slot1():
         """An application with memory in level-1 slot 1 above the EL0 window."""
         image = Image(out / 'build-slot1', extra_defines=['-DQEMU_OS_UPPER=1'])
-        application = image.application('slot1-test', ['checks/qemu-os/slot1-main.c'], ROOT / 'checks/qemu-os/slot1-manifest.json')
+        application = image.application('slot1-test', ['checks/qemu-os/slot1-main.c'])
         return image.build(application)
 
     def build_slot1_direct():
         """The same application, whose init hook creates its task by a direct FreeRTOS call."""
         image = Image(out / 'build-slot1-direct', extra_defines=['-DQEMU_OS_UPPER=1', '-DSLOT1_DIRECT_CREATE=1'])
-        application = image.application('slot1-test', ['checks/qemu-os/slot1-main.c'], ROOT / 'checks/qemu-os/slot1-manifest.json')
+        application = image.application('slot1-test', ['checks/qemu-os/slot1-main.c'])
         return image.build(application)
 
     def build_memory():
         """An application that takes and gives back memory while it runs (ss_memory_acquire)."""
         image = Image(out / 'build-memory', extra_defines=['-DQEMU_OS_UPPER=1'])
-        application = image.application('memory-test', ['checks/qemu-os/memory-main.c'], ROOT / 'checks/qemu-os/memory-manifest.json')
+        application = image.application('memory-test', ['checks/qemu-os/memory-main.c'], run_us=60_000_000)
         return image.build(application)
 
     def build_network(name, radio_source=None):
@@ -844,21 +824,20 @@ def main():
         quiet = ('-Wno-unused-parameter',)
         image.extra_units = [(u, quiet) for u in units.values()] + [
             (tcp / 'portable/NetworkInterface/loopback/loopbackNetworkInterface.c', quiet)]
-        application = image.application('network-test', ['checks/qemu-os/network-main.c'],
-                                         ROOT / 'checks/qemu-os/network-manifest.json')
+        application = image.application('network-test', ['checks/qemu-os/network-main.c'], run_us=60_000_000)
         return image.build(application, wraps=('pvPortMalloc', 'vPortFree', 'a733_storage_native_task_privileged',
                                                 'a733_smp_diagnostic_start'))
 
     def build_upper():
         """The same application taking 1 GiB, which lies in level-1 slot 2, above the unmapped hole (step 6b)."""
         image = Image(out / 'build-upper', extra_defines=['-DQEMU_OS_UPPER=1', '-DSLOT1_BYTES=0x40000000'])
-        application = image.application('slot1-test', ['checks/qemu-os/slot1-main.c'], ROOT / 'checks/qemu-os/slot1-manifest.json')
+        application = image.application('slot1-test', ['checks/qemu-os/slot1-main.c'])
         return image.build(application)
 
     def build_facts():
         image = Image(out / 'build-hw-facts', extra_defines=['-DSUNSTONE_A733_HW_FACTS=1'],
                       extra_sources=['platform/a733/hw_facts.c'])
-        application = image.application('hw-facts', ['apps/hw-facts/main.c'], ROOT / 'apps/hw-facts/manifest.json')
+        application = image.application('hw-facts', ['apps/hw-facts/main.c'], result_bytes=hw_facts.TABLE_BYTES)
         return image.build(application)
 
     old_scheduler = unguarded_prestart_scheduler(out / 'prestart-yield-scheduler')
@@ -875,22 +854,22 @@ def main():
         latency_direct_elf = pool.submit(build_latency_direct)
         el0_elf = pool.submit(build_el0_abort)
         facts_elf = pool.submit(build_facts)
-        large_elf = pool.submit(build_large, 'build-large', large_manifest_path(out / 'large-manifest.json', LARGE_DIGEST, LARGE_FILE))
-        large_nodigest_elf = pool.submit(build_large, 'build-large-nodigest', large_manifest_path(out / 'large-nodigest-manifest.json', LARGE_DIGEST, LARGE_FILE, False))
-        large_big_elf = pool.submit(build_large, 'build-large-too-big', ROOT / 'checks/qemu-os/large-too-big-manifest.json')
-        manifest_6g = json.loads((ROOT / 'apps/large-6g/manifest.json').read_text())
-        manifest_6g['large_regions'][0]['bytes'] = 256 << 20
-        (out / 'large-6g-manifest.json').write_text(json.dumps(manifest_6g))
-        large_6g_elf = pool.submit(build_6g, 'build-large-6g', out / 'large-6g-manifest.json')
+        large_elf = pool.submit(build_large, 'build-large', large_region(LARGE_FILE, LARGE_DIGEST))
+        large_nodigest_elf = pool.submit(build_large, 'build-large-nodigest', large_region(LARGE_FILE))
+        # Three regions of 1.5, 1.5 and 1 GiB, more than the board's upper memory holds.
+        too_big = [{'name': n, 'bytes': b, 'source_bytes': 1 << 20, 'file': '/%s.bin' % n, 'sha256': LARGE_DIGEST}
+                   for n, b in (('a', 3 << 29), ('b', 3 << 29), ('c', 1 << 30))]
+        large_big_elf = pool.submit(build_large, 'build-large-too-big', too_big)
+        # The emulator's region: 256 MiB, readable and writable, with no source.
+        large_6g_elf = pool.submit(build_6g, 'build-large-6g', [{'name': 'big', 'bytes': 256 << 20, 'access': ['read', 'write']}])
         storage_write_elf = pool.submit(build_storage_write)
-        heap_elf = pool.submit(build_heap, 'build-heap', ROOT / 'checks/qemu-os/heap-manifest.json')
-        heap_ctor = pool.submit(build_heap_ctor, 'build-heap-ctor', ROOT / 'checks/qemu-os/heap-manifest.json')
+        heap_elf = pool.submit(build_heap, 'build-heap')
+        heap_ctor = pool.submit(build_heap_ctor, 'build-heap-ctor')
         slot1_elf = pool.submit(build_slot1).result()
         slot1_direct_elf = pool.submit(build_slot1_direct).result()
         heap_elf = heap_elf.result()
         notify_elf = pool.submit(build_notify).result()
-        no_manifest_elf = pool.submit(build_no_manifest).result()
-        hello_no_manifest_elf = pool.submit(build_hello_no_manifest).result()
+        default_elf = pool.submit(build_default_placement).result()
         tlbi_elfs = {k: pool.submit(build_tlbi, 'build-tlbi-%d-%d' % k, *k).result() for k in ((0, 1), (1, 1), (2, 10), (3, 1))}
         upper_elf = pool.submit(build_upper).result()
         memory_elf = pool.submit(build_memory).result()
@@ -914,7 +893,7 @@ def main():
 
     def run_case(name, elf, scenario_bytes, input_bytes=data, memory='512M', extra_inputs=(), cpu_critical=0, lifetime=None,
                  apb1=(0, 24000000)):
-        raw, contract, info, run = session_for(elf, input_bytes, cpu_critical, lifetime, apb1)
+        raw, contract, run = session_for(elf, input_bytes, cpu_critical, lifetime, apb1)
         inputs = list(run['inputs'])
         inputs += list(extra_inputs)
         output, status, seconds = boot(elf, raw, contract, scenario_bytes, inputs, out / (name + '.log'), memory=memory)
@@ -937,7 +916,8 @@ def main():
               'the application did not reach its main entry with the OS live')
     c.require(int(c.main['t_us']) >= usb_delay_ms * 1000,
               'the application started before the USB transport was ready, so its wait path never ran')
-    c.require(c.main['core'] == '2' and c.main['regions'] == '1', 'application placement or grant differs')
+    # hello-compute asks for no placement: its main task runs on any Cortex-A55 core (cores 0 to 5) and its grant lists its one input.
+    c.require(int(c.main['core']) < 6 and c.main['regions'] == '1', 'application placement or grant differs')
     c.require(c.finished is not None and c.finished['status'] == '1', 'the application did not finish')
     c.require(bytes.fromhex(c.finished['result']) == expected, 'the result differs from the Adler-32 of the input')
     # The result word beside the stop reason (SVC #0x5c0f): the payload's first word, the Adler-32, and its length.
@@ -1082,7 +1062,7 @@ def main():
     c = run_case('partitioned-normal-start', partitioned_elf, scenario(usb_ready_ms=usb_delay_ms))
     c.clean()
     c.require(c.main is not None and c.main['name'] == 'hello-compute' and c.main['live'] == '1'
-              and c.main['core'] == '2', 'the application did not reach its main entry with the OS live')
+              and int(c.main['core']) < 6, 'the application did not reach its main entry with the OS live')
     c.require(c.finished is not None and c.finished['status'] == '1'
               and bytes.fromhex(c.finished['result']) == expected, 'the application did not finish with the right result')
     c = run_case('partitioned-latency-main-entry', partitioned_latency_elf, scenario(linger_us=1, usb_ready_ms=usb_delay_ms), None)
@@ -1099,34 +1079,25 @@ def main():
               'the violation is not the code-block SP_EL0 on core 0: %s' % violation['line'])
     c.require(c.main is None, 'the application started after the violation')
 
-    # An application without a manifest: its main task runs on a Cortex-A55 core with the default grant (no device,
-    # region or worker core) and returns its 48-byte result after ten deadlines 100 ms apart (apps/no-manifest/main.c).
-    c = run_case('no-manifest-default', no_manifest_elf, scenario(usb_ready_ms=usb_delay_ms), None)
+    # An application with no init hook, in a session of the default options: its main task runs on a Cortex-A55 core with the
+    # default grant (no device, input or worker core) and returns its 48-byte result after ten deadlines 100 ms apart
+    # (apps/no-manifest/main.c).
+    c = run_case('default-placement', default_elf, scenario(usb_ready_ms=usb_delay_ms), None)
     c.clean()
     c.require(c.main is not None and int(c.main['core']) < 6 and c.main['regions'] == '0',
-              'the manifest-less main task ran off the A55 cores or was granted a region')
-    c.require(c.finished is not None and c.finished['payload_bytes'] == '48', 'the manifest-less application did not finish')
+              'the default main task ran off the A55 cores or was granted a region')
+    c.require(c.finished is not None and c.finished['payload_bytes'] == '48', 'the default application did not finish')
     magic, version, main_core, workers, deadlines, late, elapsed, margin = struct.unpack('<QIIIIQQQ', bytes.fromhex(c.finished['result']))
     c.require((magic, version, main_core, workers, deadlines) == (0x3146494e414d4f4e, 1, 0xffffffff, 0, 10) and
-              elapsed >= 1_000_000 and margin > 0, 'the manifest-less result differs')
+              elapsed >= 1_000_000 and margin > 0, 'the default application result differs')
     # The same image in a session 37 s longer than the 60 s that tools/session.py derives for it: the session carries the
     # lifetime, so the finish time, and with it the margin, moves by the difference (less the variation of the run's own time).
-    c = run_case('no-manifest-session-lifetime', no_manifest_elf, scenario(usb_ready_ms=usb_delay_ms), None, lifetime=97)
+    c = run_case('default-placement-session-lifetime', default_elf, scenario(usb_ready_ms=usb_delay_ms), None, lifetime=97)
     c.clean()
-    c.require(c.finished is not None and c.finished['payload_bytes'] == '48', 'the manifest-less application did not finish')
+    c.require(c.finished is not None and c.finished['payload_bytes'] == '48', 'the default application did not finish')
     longer = struct.unpack('<QIIIIQQQ', bytes.fromhex(c.finished['result']))[7]
     c.require(abs(longer - margin - 37_000_000) < 5_000_000,
               'the margin moved by %d us, not by the 37 s of the longer session' % (longer - margin))
-
-    # hello-compute without a manifest (docs/designs/application-manifest-removal.md, stage 3): the host places its input in
-    # the window, the session's INPUTS extent carries the address, the grant lists it first and the main task returns the
-    # Adler-32 of the bytes the host placed, in the record the OS published at admission.
-    c = run_case('hello-without-manifest', hello_no_manifest_elf, scenario(usb_ready_ms=usb_delay_ms))
-    c.clean()
-    c.require(c.main is not None and c.main['name'] == 'hello-compute' and c.main['regions'] == '1',
-              'the manifest-less hello-compute was not granted its one input')
-    c.require(c.finished is not None and c.finished['status'] == '1' and bytes.fromhex(c.finished['result']) == expected,
-              'the manifest-less hello-compute did not return the Adler-32 of its placed input')
 
     # 10. The hardware facts probe (docs/hardware/a733-facts-probe.md): every core records its registers at EL1 before
     # the scheduler, the application returns the table, and the host decoder reads it. QEMU's GICv3 is not the

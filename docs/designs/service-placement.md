@@ -33,7 +33,7 @@ Terms used throughout:
 
 The table covers the tasks of the OS image: `apps/board/main.c` as patched by
 [main.patch](../../apps/os/main.patch), the `apps/os` services and the drivers they start. Routes come from
-the table that `tools/sunstone-manifest.py` generates, which EL3 boot code writes once into `GICD_IROUTER`
+the table in [`apps/os/image-tables.c`](../../apps/os/image-tables.c), which EL3 boot code writes once into `GICD_IROUTER`
 (`a733_irq_table_route`, [irq_table.c](../../platform/a733-smp-cached/irq_table.c)). Every route is targeted
 (`Interrupt_Routing_Mode` 0). Nothing rewrites a route while the scheduler runs, except the CPU return, which restores
 the boot value. An interrupt delivered to a core other than its table entry's core stops the board with status 4
@@ -61,6 +61,7 @@ A local interrupt mask excludes a handler only on its own core.
 | `os-serial` | core 0, explicit (`serial.c:580`) | requests; the handler wakes the application directly | one per port, to core 0 | `checks/serial-loopback.py:55` pins the route text | **same core only** (`serial.c:207-224,307`) | core 0 |
 | `os-g2d` | the service mask (`g2d.c:847`) | INTID 83 handler; precise deadline | 83 to core 0 | none | atomics; the handler runs in the kernel critical section, and so does the owner's timeout disarm, so a handler on core 0 cannot write the engine after the owner has gone on to close it | movable |
 | `os-video-decode` | core 4, explicit (`video_decode.c:47,694`) | INTID 81 handler | 81 to core 0 | none | atomics and a distributor mask; already woken across cores | movable; stays on core 4 |
+| `os-video-encode` | core 5, explicit (`video_encode.c`, `VE_CPU`) | INTID 80 handler | 80 to core 0 | none | atomics and a distributor mask; already woken across cores | movable; stays on core 5 |
 | `os-audio`, `dma-boot`, `dma-service` | default, and the service mask through the DMA owner's configuration (`dma.c:129`, `audio.c:485`) | notifications; INTID 143 handler | 143 to core 0 | `dma_service.c:579` requires a nonempty mask | kernel critical section on both sides | movable |
 | `os-headset`, `bluetooth` | default | INTID 35 handler | 35 to core 0 | `configASSERT` of the binding (`headset.c:129`) | kernel critical section on both sides | movable |
 | `os-npu-boot`, `os-npu-app`, `npu-service`, `npu-power` | `1 << OS_NPU_CORE` (core 1) | INTID 97 handler; the direct queue's producer | 97 to `OS_NPU_CORE` | `os_npu_irq_bind` (`npu_irq.c:145`), the callbacks' core test (`npu_irq.c:48-53`), `npu_service.c:1313`, `npu_runtime_queue.c:290`, `checks/latency-npu.py:180-189` | **same core only:** the queue lock is `msr daifset` (`npu_runtime_queue.c:36-42`), and the queue sets `SCTLR_EL1.UCI` on that core | bound to the application's grant core |

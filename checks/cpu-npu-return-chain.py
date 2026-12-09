@@ -634,12 +634,11 @@ def runner_cleanup(args, machine, geometry_host, epoch, generation, frozen):
                 self.events.append('native-RAM-import');return ''
             assert values==('reset64','0x41000000'),values
             self.helper_running=True
-            self.put(board.POST_RAIL_HELPER_DRAM[0],bytes([109])*board.POST_RAIL_HELPER_DRAM[1])
-            followup=images.load('chain_post_helper_parser',args.tool_tree/'apps/os/cpu-return-followup.py')
+            self.put(board.RAIL_HELPER_DRAM[0],bytes([109])*board.RAIL_HELPER_DRAM[1])
             lines=[f'{name} {phase} pll={pll:#x} mux={mux:#x} mhz={mhz} pat0=0 pat1=0 lfm=0'
                    for name,pll,mux,mhz in board.state.BOOT_ROWS for phase in ('before','after')]
             lines+=['SUPPLY dcdc5_uv=1000000 dcdc3_uv=800000 bin=4 dcxo_hz=26000000',
-                    'VOLT dcdc5_selector=30 dcdc5_uv=800000',followup.COMPLETE]
+                    'VOLT dcdc5_selector=30 dcdc5_uv=800000',board.state.RAIL_COMPLETE]
             data=('\n'.join(lines)+'\n').encode();raw=bytearray(16384)
             struct.pack_into('<4Q',raw,0,0x534b4552,5,0,len(data));raw[256:256+len(data)]=data
             self.put(0x42000000,raw);return ''
@@ -657,14 +656,14 @@ def runner_cleanup(args, machine, geometry_host, epoch, generation, frozen):
     assert result['outcome']=='returned',result
     assert result['native_retirement_validated'] and result['dram_restored'] and result['rails_restored']
     assert result['decoded']['jobs']==4 and result['decoded']['overlap_mask']==15
-    assert result['rail_runs']['restore-rails']['image_sha256']==board.POST_RAIL_HELPER_SHA256
+    assert result['rail_runs']['restore-rails']['image_sha256']==board.state.RAIL_HELPER_SHA256
     transport=owners_seen[0]
     assert all(bytes(data)==transport.saved[address] for address,data in transport.memory)
     for filename in ('return-report.bin','output-record.bin','result-record.bin','npu-stop.bin'):
         assert (output/filename).read_bytes()==(args.out/filename).read_bytes(),filename
     save(args.out/'runner-events.json',transport.events)
     return dict(result_sha256=images.sha(output/'result.json'),outcome=result['outcome'],
-                dram_restored=True,post_helper_sha256=board.POST_RAIL_HELPER_SHA256,
+                dram_restored=True,rail_helper_sha256=board.state.RAIL_HELPER_SHA256,
                 decoder_image_sha256=result['image_sha256'])
 
 

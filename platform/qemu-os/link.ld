@@ -11,21 +11,6 @@ MEMORY {
 SECTIONS {
     .text : { KEEP(*(.text.boot)) KEEP(*(.text.vectors)) *(.text*) } > CODE
     .rodata : { *(.rodata*) } > CODE
-    sunstone_manifest : ALIGN(8) {
-        __start_sunstone_manifest = .;
-        KEEP(*(sunstone_manifest))
-        __stop_sunstone_manifest = .;
-    } > CODE
-    sunstone_region_initializers : ALIGN(8) {
-        __start_sunstone_region_initializers = .;
-        KEEP(*(sunstone_region_initializers))
-        __stop_sunstone_region_initializers = .;
-    } > CODE
-    sunstone_large_regions : ALIGN(8) {
-        __start_sunstone_large_regions = .;
-        KEEP(*(sunstone_large_regions))
-        __stop_sunstone_large_regions = .;
-    } > CODE
     __ram_start = ORIGIN(RAM);
     .data : { *(.data*) } > RAM
     /* Weak references to absent functions load their address from here; without a place the linker puts the

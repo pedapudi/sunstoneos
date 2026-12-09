@@ -328,6 +328,22 @@ static uint32_t critical_reading(void)
  * (board fatal, service window, session deadline). */
 static uint32_t lost_liveness(void)
 {
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
+    /* The diagnostic build reports the USB2 host platform's first fault instead when it failed the clock registry:
+     * 0xb0000000, its fault line (a733_usb2_platform.c) in bits 8:0, the Type-C provider revoked before it in bit 9,
+     * the Type-C power task's stop reason in bits 12:10, the provider's own fault in bit 13 with its state in bits
+     * 18:14, and the provider's present state in bits 23:19. Otherwise the retaining call's return address. */
+    if(atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)&&a733_clock_failed_by){
+        const struct a733_usb2_platform *p=&board.host.platform;const struct a733_typec *t=&board.typec.provider;
+        /* Revoked first with neither a provider fault nor a power-task stop: the revoking call's return address. */
+        if(p->failed&&p->fault_revoked&&!t->fault_record&&!board.typec.stop_reason&&t->observation_revoke)
+            return t->observation_revoke;
+        if(p->failed&&p->fault_revoked&&!t->fault_record&&!board.typec.stop_reason&&t->revoked_by)return (uint32_t)t->revoked_by;
+        if(p->failed)return 0xb0000000u|(p->fault_line&0x1ffu)|!!p->fault_revoked<<9|(board.typec.stop_reason&7u)<<10|
+            !!t->fault_record<<13|(t->fault_record&31u)<<14|((unsigned)t->state&31u)<<19;
+        return (uint32_t)a733_clock_failed_by;
+    }
+#endif
     return 0x20000000u|(board_live(NULL)?0u:1u)|(os_application_deadline()?0u:2u)|
         (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?4u:0u)|
         (atomic_load_explicit(&thermal.failed,memory_order_acquire)?8u:0u)|(a733_smp_counter()/24<deadline()?0u:16u)|
@@ -339,7 +355,9 @@ static int fault_from(uint32_t site,const void *here)
 /* Owner task only. 1 after a completed bounded step, -1 once failed. */
 static int step(void)
 {
-    if(!owner()&&!thermal.retaining){thermal.critical_word=lost_liveness();cancel();thermal.retaining=1;}
+    /* A driver fault retained the clock token, which is what owner() then sees; the driver's own fault site names the
+     * cause, and lost_liveness() would hide it behind the registry's flag. */
+    if(!owner()&&!thermal.retaining){thermal.critical_word=thermal.driver.fault?0:lost_liveness();cancel();thermal.retaining=1;}
     if(thermal.retaining){
         (void)mask();
         if(thermal.retaining==1&&a733_clock_retain(&providers.shared.clocks,&thermal.token)!=A733_CLOCK_BUSY)thermal.retaining=2;
@@ -366,7 +384,11 @@ static int step(void)
         if(!a733_counter_clock_now(&providers.shared.counter,&t))return fault();
         level=a733_thermal_policy_update(&thermal.policy,t,thermal.driver.fault?A733_THERMAL_INVALID:r,&sample);
         record_reading(t,level);
-        if(level==A733_THERMAL_CRITICAL){thermal.critical_word=critical_reading();return fault();}
+        /* A read that faulted the driver has already retained the clock token, and the next pass would find only the lost
+         * owner. Stop now, with the driver's fault site as the failure value: it names the cause, which the reading behind
+         * a CRITICAL level (from the invalid read) does not. */
+        if(level==A733_THERMAL_CRITICAL||thermal.driver.fault){
+            thermal.critical_word=thermal.driver.fault?0:critical_reading();return fault();}
         /* The final missing channel may arrive without changing policy level,
          * so the transition callback alone cannot release startup throttling. */
         publish_load(level);

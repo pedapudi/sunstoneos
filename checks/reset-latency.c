@@ -40,8 +40,8 @@ uint64_t a733_fault_pending;
 #ifdef SUNSTONE_OS_APPLICATION_H
 /* Keep every service selected: the modeled application is present and live,
  * and workload 4 creates the Type-C, power and USB host service tasks. */
-static const struct ss_manifest model_manifest={0};
-const struct ss_application ss_application={.manifest=&model_manifest};
+static void model_main(const struct ss_grant *grant){(void)grant;}
+const struct ss_application ss_application={.name="model",.main=model_main};
 int os_application_finished(void){return 0;}
 /* The modeled NPU service never finishes, so it keeps the periodic-progress path as every other service. */
 int os_npu_complete(void){return 0;}
@@ -54,7 +54,7 @@ const struct os_session *os_session_admitted(void)
 }
 /* The runtime deadline is the board's own, beyond the longest case here. */
 uint64_t board_runtime_deadline_us(void){return UINT64_C(3600)*1000000;}
-/* The image's table (tools/sunstone-manifest.py): the board's services, the application, then the declared ones. The
+/* The image's table (apps/os/image-tables.c): the board's services, the application, then the declared ones. The
  * model's session grants every service, so the supervisor requires every one of them. */
 const struct os_service os_services[OS_SERVICES]={
     {"board-pmic",1000000},{"board-usb0",1000000},{"board-typec",1000000},

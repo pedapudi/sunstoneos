@@ -1,8 +1,11 @@
 /* Crystal selection qualification. Open the RTC on the inherited RC, time five RTC seconds against the system
  * counter, select the 32.768 kHz crystal, read the calendar across the switch, time ten RTC seconds, then repeat the
  * set, alarm and read of rtc-alarm on the new source. apps/rtc-crystal/host.py decodes the result. */
-#include "rtc_crystal-app.h"
+#include "sunstone_app.h"
 #include "sunstone_rtc.h"
+
+void rtc_crystal_main(const struct ss_grant *grant);
+void rtc_crystal_init(void);
 #define MAGIC UINT64_C(0x315f5359525f4354)
 #define SET_DAY 20770u
 #define SET_HMS ((5u<<16))
@@ -21,6 +24,11 @@ struct report {
 };
 static struct report report;
 #define STEP(call) do{int r_; report.step++; while((r_=(call))==0){ss_progress();ss_rtc_wait(500000);} if(r_<0){report.failed=report.step;ss_finish(&report,sizeof report);}}while(0)
+void rtc_crystal_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
+    ss_progress_window(2000000);
+}
 void rtc_crystal_main(const struct ss_grant *grant)
 {
     (void)grant;

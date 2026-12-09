@@ -29,11 +29,17 @@
  * column 112 of each frame-R scale with the count of its rows that are not constant, and the whole output of each
  * frame-Q scale. It stops at the first operation that fails, closes the engine and returns the records.
  * apps/g2d-convert/host.py rebuilds the frames from the seed and decodes the result. */
-#include "g2d_convert-app.h"
+#include "sunstone_app.h"
 #include "sunstone_g2d.h"
 #include "sunstone_large.h"
 #include <string.h>
 #include "a733_g2d_csc_tables.h"
+
+void g2d_convert_main(const struct ss_grant *grant);
+void g2d_convert_init(void);
+#define G2D_CONVERT_LARGE_SURFACE 0u
+#define G2D_CONVERT_LARGE_SOURCE 1u
+#define G2D_CONVERT_LARGE_REFERENCE 2u
 
 #define G2D_CONVERT_MAGIC UINT32_C(0x56433247) /* "G2CV" */
 #define G2D_CONVERT_SEED UINT32_C(0xbb67ae85)
@@ -269,6 +275,10 @@ static void measure(struct g2d_convert_op *o, const uint8_t *out, const uint8_t 
         }
 }
 
+void g2d_convert_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(6));
+}
 void g2d_convert_main(const struct ss_grant *grant)
 {
     static struct g2d_convert_result result;

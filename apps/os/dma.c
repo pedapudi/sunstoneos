@@ -117,7 +117,7 @@ int os_dma_start(void)
 {
     const struct os_session *s=os_session_admitted();
     uint64_t now;
-    if(!s||!ss_application.task||!a733_counter_clock_now(&providers.shared.counter,&now)||
+    if(!s||!os_application_main_task()||!a733_counter_clock_now(&providers.shared.counter,&now)||
        now>UINT64_MAX-100000)return 0;
     if(!os_quiesce_register(&dma_quiesce))return 0;
     dma.handoff=s->dma.handoff;
@@ -129,7 +129,7 @@ int os_dma_start(void)
         .priority=4,.affinity=A733_SMP_SERVICE_MASK,.fatal=fatal
     };
     return a733_dma_pool_session_init(&dma.pool,&dma.config)&&
-        dma_service_bind(&dma.pool.service,0,(TaskHandle_t)ss_application.task,1)&&
+        dma_service_bind(&dma.pool.service,0,os_application_main_task(),1)&&
         dma_service_bind_event(&dma.pool.service,0,client_event,&dma)&&
         dma_service_i2s_irq_bind(&dma.irq,&dma.pool.service,A733_SMP_COUNTER_HZ)&&
         dma_service_bind_retirement(&dma.pool.service,mask,&dma.irq);
@@ -142,7 +142,7 @@ int os_dma_return_ready(void)
 {return atomic_load_explicit(&dma.ready,memory_order_acquire)!=0;}
 static int caller(void)
 {
-    return xTaskGetCurrentTaskHandle()==(TaskHandle_t)ss_application.task&&
+    return xTaskGetCurrentTaskHandle()==os_application_main_task()&&
         !os_dma_return_ready()&&!os_quiesce_requested(&dma_quiesce);
 }
 static int request(enum dma_service_operation op,struct dma_service_reply *reply)
@@ -221,7 +221,7 @@ int ss_dma_retire(void)
 }
 int ss_dma_owner_stats(struct ss_dma_owner_stats *out)
 {
-    if(!out||!ss_application.task||xTaskGetCurrentTaskHandle()!=(TaskHandle_t)ss_application.task||
+    if(!out||!os_application_main_task()||xTaskGetCurrentTaskHandle()!=os_application_main_task()||
        os_quiesce_requested(&dma_quiesce)||!dma.pool.admitted||!dma.pool.service.initialized)return 0;
     unsigned state=atomic_load_explicit(&dma.pool.state,memory_order_acquire);
     if(state!=A733_DMA_POOL_READY&&state!=A733_DMA_POOL_FAILED)return 0;

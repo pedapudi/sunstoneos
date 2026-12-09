@@ -2,7 +2,7 @@
 """Prove from the linked code of the OS images that the deadline-owner bound is exact (apps/os/os-services.h).
 
 Every task that calls sunstone_deadline_register or sunstone_deadline_register_index takes one slot of a table that the image's own tables size by
-OS_DEADLINE_OWNERS (runtime/deadline.c, tools/sunstone-manifest.py). The bound is a sum of terms: the owners column of each
+OS_DEADLINE_OWNERS (runtime/deadline.c, apps/os/image-tables.c). The bound is a sum of terms: the owners column of each
 linked start entry (OS_START_ROWS), less the DMA0 pool's two tasks when both the audio and the dma entries count them,
 plus the board's registering tasks, the application's, the large-region loader's, the background load's and the
 latency diagnostic's precise-mode wake tasks. This check counts the registering tasks of each linked image and compares
@@ -24,7 +24,7 @@ application's preparation (os_application_prepare, which creates the main task a
 create at most one task; every creation that can register in these images uses static task storage that only one call
 can hold. The exceptions are the creations of ARRAYS, each in a loop that passes one element of a static TCB array per
 task: such a creation counts as many tasks as the array has elements, the array's size over the size of the main
-task's TCB (ss_application.task), and must be the only creation of its entry, inside its declared function.
+task's TCB (main_task_state in apps/os/application.c), and must be the only creation of its entry, inside its declared function.
 
 A registration can also be reached through a function pointer, such as a retirement callback that a service worker
 calls. The check finds each function that calls sunstone_deadline_register and that no registering task reaches by
@@ -58,7 +58,7 @@ import harness
 from elftools.elf.elffile import ELFFile
 
 ROOT = Path(__file__).resolve().parents[1]
-GATE_RUNS = [['--elf', '{elf:sup}', '--elf', '{elf:headset}', '--elf', '{elf:ret-gpu}', '--elf', '{elf:ret-vdec}',
+GATE_RUNS = [['--elf', '{elf:sup}', '--elf', '{elf:headset}', '--elf', '{elf:ret-gpu}', '--elf', '{elf:ret-vdec}', '--elf', '{elf:ret-venc}',
               '--elf', '{elf:ret-g2d}', '--elf', '{elf:os-deadline-owners}', '--elf', '{elf:ret-latency-bar-precise}',
               '--mutant-build', '{build:sup}',
               '--output', '{output}']]
@@ -66,7 +66,7 @@ GATE_RUNS = [['--elf', '{elf:sup}', '--elf', '{elf:headset}', '--elf', '{elf:ret
 # bound: a change to one selects this check. The OS and board applications are listed as directories; a new file
 # outside them that creates a registering task must be added here.
 CHECK_INPUTS = ['apps/os', 'apps/board', 'runtime/deadline.c', 'include/sunstone_deadline.h',
-                'include/sunstone_deadline_slot.h', 'tools/sunstone-manifest.py', 'tools/gate_images.py',
+                'include/sunstone_deadline_slot.h', 'apps/os/image-tables.c', 'tools/gate_images.py',
                 'cmake/sunstone-image.cmake', 'drivers/dma/dma_service.c', 'drivers/gpu/gpu_queue.c',
                 'drivers/gpu/pvr_gpu_service.c', 'drivers/net/a733_radio_events.c', 'drivers/net/sunstone_net.c',
                 'drivers/net/a733_radio_session.c', 'drivers/npu/npu_runtime_queue.c', 'drivers/npu/npu_service.c',
@@ -90,8 +90,8 @@ LATENCY_ROOT = 'latency_workload_init'
 # Creations that make one task per element of a static TCB array: entry -> (creating function, TCB array, why).
 ARRAYS = {'workload.c:wake_worker': (LATENCY_ROOT, 'wake_state', 'the latency workload creates one wake task per core in '
                                      'a loop, each with its own wake_state element')}
-# The application table (apps/os/application.h): manifest, init, main, stack, task; the task field sizes a TCB.
-APPLICATION_TASK_OFFSET = 32
+# The static TCB of the application's main task (apps/os/application.c); its size is sizeof(StaticTask_t).
+MAIN_TASK_TCB = 'main_task_state'
 # Creations whose task can register but that the OS never creates, with the reason.
 EXCLUDED = {
     'sunstone_net.c:worker': 'the network service creates its own worker only in sunstone_net_init; the OS binds the '
@@ -253,18 +253,9 @@ class Image:
     def registers(self, entry):
         return bool(self.reach(entry) & self.register)
 
-    def object_at(self, address):
-        """The size of the object symbol that starts at address."""
-        sizes = {s['st_size'] for s in self.symbols.values() if s['st_info']['type'] == 'STT_OBJECT' and
-                 s['st_value'] == address and s['st_size']}
-        assert len(sizes) == 1, 'no single object at %#x' % address
-        return sizes.pop()
-
     def tcb_size(self):
-        """sizeof(StaticTask_t): the size of the application main task's TCB, which ss_application names."""
-        table = self.symbols['ss_application']
-        task = struct.unpack('<Q', self.read(table['st_value'] + APPLICATION_TASK_OFFSET, 8))[0]
-        return self.object_at(task)
+        """sizeof(StaticTask_t): the size of the application main task's TCB."""
+        return self.symbols[MAIN_TASK_TCB]['st_size']
 
     def word(self, symbol, size=4):
         s = self.symbols[symbol]
@@ -512,7 +503,7 @@ def main():
     # The raised copy is included first; its include guard then keeps the tables' own include of the header out.
     header = args.output / 'raised-os-services.h'
     header.write_text(raised)
-    elf = mutant_image(args.mutant_build, args.elf[0], args.output, 'mutant-tables', lambda p: p.name == 'sunstone-tables.c',
+    elf = mutant_image(args.mutant_build, args.elf[0], args.output, 'mutant-tables', lambda p: p.name == 'image-tables.c',
                        lambda source: '#include "%s"\n' % header + source)
     caught_raised = [r for r in mutated(elf, raised) if r.startswith(first + ':') and 'registering tasks for' in r]
     assert caught_raised, 'the tables with a raised RTC column passed the comparison'

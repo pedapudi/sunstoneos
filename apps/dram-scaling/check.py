@@ -3,7 +3,6 @@
 """Check the C result layout, the chunk orders, the digests and the decoder's rejection paths on the host,
 and run the real main.c and kernel.c on host threads against a stand-in for the FreeRTOS calls."""
 import argparse
-import json
 import re
 import struct
 import subprocess
@@ -62,9 +61,3 @@ for env in ({}, {'SHIM_SPURIOUS': '1'}):
     decoded = host.decode(done.stdout)
     assert all(c['sum_gb_per_s'] > 0 for c in decoded['configs'])
 print('task protocol passes with and without early wake-ups; the digests of the image match the decoder')
-
-lifetime = int(re.search(r'#define A733_BOARD_SUPERVISED_SECONDS (\d+)u',
-                         (here.parents[1] / 'include/a733_board_application.h').read_text()).group(1)) * 1000000
-d = json.loads((here / 'manifest.json').read_text())['deadlines']
-assert d['return_reserve_us'] < lifetime and d['run_us'] <= lifetime - d['return_reserve_us']
-print('manifest deadlines fit the supervised session lifetime')

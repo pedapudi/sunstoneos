@@ -15,7 +15,8 @@ mkdir -p $B/graphs $B/data
 # $B/graphs: artifacts.json with the graph-relu entry of the compiled graph variants, and list.json {"npu_models": ["graph-relu"]}
 python3 -B apps/accel-overlap/pack.py --graphs $B/graphs --output $B/data/vectors.region
 ~/.cache/sunstoneos/venv/bin/python3 -B tools/npu-app-image.py --app $PWD/apps/accel-overlap --graphs $B/graphs \
-    --data $B/data/vectors.region --out $B/image --queue-depth 8 --manifest-variable SUNSTONE_ACCEL_OVERLAP_MANIFEST \
+    --data $B/data/vectors.region --out $B/image --queue-depth 8 \
+    --session-args '--run-us 25000000 --result-bytes 2048 --device gpu' \
     --define SUNSTONE_A733_OS_GPU=ON --define SUNSTONE_GPU_FAST_TIMING=ON \
     --define SUNSTONE_NPU_WAKE_TIMING=ON --define SUNSTONE_ACCEL_PLL_WATCH=ON
 ```
@@ -30,21 +31,21 @@ devices pipelined under five sets of streaming workers, with a dependent-load ch
 latency. Its result is 1,488 bytes (version 2), and host.py applies the stage-1b predictions and decision rule to it
 ([design](../../docs/designs/concurrent-accel.md#stage-1b-the-loss-follows-the-number-of-cpu-streams)).
 
-Adding `--define SUNSTONE_ACCEL_OVERLAP_LARGE=ON` with `--manifest manifest-large.json` builds the larger-job sweep:
+Adding `--define SUNSTONE_ACCEL_OVERLAP_LARGE=ON` with `--result-bytes 4096` in the session arguments builds the larger-job sweep:
 262,144-element GPU adds in four 1 MiB output slots and a 1024x176 relu (the graphs directory names the `relu-large`
 fixture), in nine phases that add device-alone controls and three interleaved streams on one core. Each GPU phase ends
 with two serial jobs per slot, one with a one-line sync range and one with the whole slot, which time the output cache
 maintenance. Its result is 2,944 bytes (version 3).
 
-`--define SUNSTONE_ACCEL_OVERLAP_WIDTH=ON`, with the same manifest, builds the GPU-width run: the larger-job build with
+`--define SUNSTONE_ACCEL_OVERLAP_WIDTH=ON`, with the same session arguments, builds the GPU-width run: the larger-job build with
 the add of [add4/vector_add4.cl](add4/vector_add4.cl), in which each lane adds four consecutive elements, and only the
 GPU-alone phase. A job runs 2,048 workgroups. [add4/program.h](add4/program.h) holds the compiled program and
 [add4/sources.json](add4/sources.json) its compiler record; `apps/gpu-program/compile.py compile --profile 3
 --queue-program --inline-arguments` reproduces it. Like the one-element add, it receives its arguments in unified
 registers once per task. The result keeps the 2,944-byte layout with version 4 and the later phases zero.
 
-`--define SUNSTONE_ACCEL_OVERLAP_COUNTERS=ON`, with the OS option `SUNSTONE_ACCEL_NSI_COUNTERS=ON` and `--manifest
-manifest-counters.json`, builds the NSI counter run. Its graphs directory names four relu graphs of 1,024 rows, in
+`--define SUNSTONE_ACCEL_OVERLAP_COUNTERS=ON`, with the OS option `SUNSTONE_ACCEL_NSI_COUNTERS=ON` and `--result-bytes 16384`
+in the session arguments, builds the NSI counter run. Its graphs directory names four relu graphs of 1,024 rows, in
 this order: `relu-large` (176 values per row), `relu-w128`, `relu-w144-s320` and `relu-w256`; pack.py then writes a version-2
 vectors region with one input and one reference per graph. `relu-w144-s320` is the compiled `relu-w144` with its output
 rows at a 320-byte stride: `tools/npu-row-stride.py graph --source GRAPHS/relu-w144 --out GRAPHS --stride 320` writes it

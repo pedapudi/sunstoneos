@@ -328,7 +328,7 @@ logging, while the application's `compute_us` timer remains unchanged.
 `runtime/pmu_result.c` prefixes the result with 48 bytes containing the core,
 cycles, retired instructions, a 32-bit modular data-walk delta and counter ticks.
 The end snapshot precedes allocation and packing. The exact allocation must fit
-the manifest's output capacity. `tools/pmu-result.py` freezes the original
+the session's result capacity. `tools/pmu-result.py` freezes the original
 application decoder inside a standalone prefix decoder, preserving its binding
 and reference validation. `checks/pmu-result.py` exercises readiness, rollover,
 task ownership, bounds and delegation without claiming physical PMU behavior.

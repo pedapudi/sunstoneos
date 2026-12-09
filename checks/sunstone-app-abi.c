@@ -1,12 +1,18 @@
 /* Host model of the SunstoneOS application calls for hello-compute
- * (checks/sunstone-app-abi.py). It grants the one input region from a file,
- * runs hello_compute_main, and writes the OS result record that ss_finish
- * produces. Device calls refuse; liveness is always 1. */
-#include "hello_compute-app.h"
+ * (checks/sunstone-app-abi.py). It grants the one input from a file, runs
+ * hello_compute_main, and writes the OS result record that ss_finish
+ * produces, with the payload capacity of a session's default result size.
+ * Device calls refuse; liveness is always 1. */
+#include "sunstone_app.h"
 #include "sunstone_session.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+void hello_compute_main(const struct ss_grant *grant);
+
+/* The default --result-bytes of tools/session.py. */
+#define RESULT_BYTES 48u
 
 static struct ss_grant grant;
 static unsigned long progress;
@@ -31,36 +37,32 @@ _Noreturn void ss_fail(uint32_t detail)
 }
 _Noreturn void ss_finish(const void *result, size_t bytes)
 {
-    const struct ss_manifest *m = &hello_compute_manifest;
-    if (bytes > m->output_limit) ss_fail(0x100);
-    static uint8_t record[sizeof(struct ss_result) + 65536];
-    struct ss_result header = {SS_RESULT_MAGIC, SS_RESULT_VERSION, sizeof(struct ss_result) + m->output_limit,
+    if (bytes > RESULT_BYTES) ss_fail(0x100);
+    static uint8_t record[sizeof(struct ss_result) + RESULT_BYTES];
+    struct ss_result header = {SS_RESULT_MAGIC, SS_RESULT_VERSION, sizeof(struct ss_result) + RESULT_BYTES,
                                0, 0, SS_RESULT_FINISHED, bytes};
     memcpy(record, &header, sizeof(header));
     memcpy(record + sizeof(header), result, bytes);
     FILE *f = fopen(result_path, "wb");
-    if (!f || fwrite(record, 1, sizeof(header) + m->output_limit, f) != sizeof(header) + m->output_limit ||
-        fclose(f))
-        exit(4);
+    if (!f || fwrite(record, 1, sizeof(record), f) != sizeof(record) || fclose(f)) exit(4);
     fprintf(stderr, "progress %lu\n", progress);
     exit(0);
 }
 
 int main(int argc, char **argv)
 {
-    const struct ss_manifest *m = &hello_compute_manifest;
-    if (argc != 3 || m->magic != SS_MANIFEST_MAGIC || m->region_count != 1 ||
-        m->regions[0].kind != SS_REGION_INPUT) return 2;
+    if (argc != 3) return 2;
     result_path = argv[2];
     FILE *f = fopen(argv[1], "rb");
     if (!f) return 2;
-    /* One byte more than the region holds detects an oversized input. */
-    size_t capacity = (size_t)m->regions[0].bytes;
-    uint8_t *data = malloc(capacity + 1);
-    size_t n = data ? fread(data, 1, capacity + 1, f) : 0;
+    /* The session's input is as long as the file. */
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    rewind(f);
+    uint8_t *data = malloc(size > 0 ? (size_t)size : 1);
+    size_t n = data && size > 0 ? fread(data, 1, (size_t)size, f) : 0;
     fclose(f);
-    if (!data) return 2;
-    if (n > capacity) return 5;
+    if (!data || (size > 0 && n != (size_t)size)) return 2;
     static struct ss_span spans[1];
     spans[0] = (struct ss_span){data, n};
     grant.region_count = 1;

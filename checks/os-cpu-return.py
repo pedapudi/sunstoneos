@@ -2,17 +2,16 @@
 """Execute the linked OS success terminal with modeled service completion and GIC.
 
 The source owners' completion acknowledgments are fixture inputs. The terminal
-validates the mapping of every 2 MiB block of image RAM, of the OUTPUT
-regions of the image's application manifest and of the published device ranges,
-and both ends of each range; an image without such regions skips the region alias
+validates the mapping of every 2 MiB block of image RAM, of the
+image's linked ranges and of the published device ranges,
+and both ends of each range; an image without such linked ranges skips the region alias
 case. The caches are cleaned by set/way as each core goes down: the model supplies
 the measured geometry of each core (CLIDR and CCSIDR from docs/hardware/a733-facts.json:
 Cortex-A55 on cores 0 to 5, Cortex-A76 on 6 and 7),
 records every DC CISW operand per core and checks that each secondary covers its
 L1 and L2, that core 0 covers L1, L2 and L3, that core 0's L3 sweep follows every
 secondary's last operation, and that no core stores to Normal memory after its own
-first operation. Images linked before the application manifest use the fixed
-recognizer arena.
+first operation.
 """
 import argparse
 import importlib.util
@@ -36,13 +35,13 @@ from harness import Image, save
 # (device_take in apps/os/npu.c), and `npu` holds its address. The models place it in mapped image RAM above the image's device
 # pool and below the fixtures at 0x41f00000.
 NPU_DEVICE = 0x41e00000
-GRANTS = {name: 1 << int(bit, 0) for name, bit, _ in records.manifest_tool.os_service_rows('OS_GRANT_ROWS')}
+GRANTS = {name: 1 << int(bit, 0) for name, bit, _ in records.abi.os_service_rows('OS_GRANT_ROWS')}
 
 
 def service_grants(image):
     """Service records of the linked CPU/NPU return fixtures: the CPU clock grant, which every returning session carries
-    (apps/os/admission.c), and the NPU when the image links its declaration."""
-    return (GRANTS['NPU'] if 'ss_application_npu' in image.symbols else 0) | GRANTS['CPU_CLOCK']
+    (apps/os/admission.c), and the NPU when the application uses it (it links an NPU entry point)."""
+    return (GRANTS['NPU'] if records.abi.uses_npu(image.symbols) else 0) | GRANTS['CPU_CLOCK']
 
 
 def npu_device(model, symbols, layout, npu):
@@ -91,10 +90,9 @@ class KernelPages:
 
 
 def cleaned_regions(path):
-    """The application ranges that the success terminal cleans after image RAM."""
-    if records.image_manifest(path)['manifest'] is None:
-        return [(0x46000000, 0x47000000)]
-    return [(r['address'], r['address'] + r['bytes']) for r in records.backup_regions(path, scratch=True)]
+    """The image's own ranges that the success terminal cleans after image RAM (its USB pool); the session's outputs are the
+    published ranges below."""
+    return [(r['address'], r['address'] + r['bytes']) for r in records.backup_regions(path)]
 
 
 # The caches as measured on the board (docs/hardware/a733-facts.json, facts cpu.clidr_el1 and cache.ccsidr_el1.selN, status

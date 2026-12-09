@@ -26,10 +26,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'checks'))
 from harness import Image, machine, save  # noqa: E402
 
-GATE_RUNS = [['--output', '{output}', '--image', '{elf:ret-g2d}', '--image', '{elf:ret-vdec}', '--image', '{elf:ret-rtc}',
+GATE_RUNS = [['--output', '{output}', '--image', '{elf:ret-g2d}', '--image', '{elf:ret-vdec}', '--image', '{elf:ret-venc}', '--image', '{elf:ret-rtc}',
               '--image', '{elf:ret-serial}', '--image', '{elf:ret-gpu}', '--image', '{elf:ret-npu-load}',
               '--image', '{elf:ret-radio-scan}', '--image', '{elf:ret-latency}']]
-CHECK_INPUTS = ['checks/returning-irq-owners.py', 'tools/sunstone-manifest.py', 'apps/os/grants.c', 'apps/os/os-services.h']
+CHECK_INPUTS = ['checks/returning-irq-owners.py', 'apps/os/image-tables.c', 'apps/os/grants.c', 'apps/os/os-services.h']
 
 A733_LIFETIME_RETURN = 3  # enum a733_lifetime, include/a733_board_application.h
 # Grant bits: OS_GRANT_ROWS in apps/os/os-services.h.
@@ -47,7 +47,7 @@ GRANTED = {
 # lifetime admits; the others start whenever the image links them. Each quiesces its controller in the registered return
 # (docs/designs/failure-return-audit.md), and the hardware-facts probe takes its lines itself. In a session that starts
 # no owner for such a line its controller stays in reset or with its interrupt disabled; this check does not cover that.
-UNGATED = {'os_thermal_irq', 'board_host_irq', 'os_npu_irq', 'os_sd_irq', 'os_g2d_irq', 'os_video_decode_irq',
+UNGATED = {'os_hio_irq', 'os_thermal_irq', 'board_host_irq', 'os_npu_irq', 'os_sd_irq', 'os_g2d_irq', 'os_video_decode_irq', 'os_video_encode_irq',
            'os_gpu_queue_irq', 'os_rtc_irq', 'os_typec_irq', 'os_hw_facts_irq'}
 UNGATED_PREFIXES = ('os_i2c_irq_', 'os_serial_irq_')
 SENTINEL = 0x7fff0000

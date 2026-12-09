@@ -2,8 +2,11 @@
  * an earlier run survives the return to the host), set a known calendar, read it back, arm an alarm three RTC seconds
  * ahead, receive it in the OS owner task, and read the calendar again. apps/rtc-alarm/host.py decodes the result and
  * states the measured RC rate; no 32.768 kHz accuracy is asserted. */
-#include "rtc_alarm-app.h"
+#include "sunstone_app.h"
 #include "sunstone_rtc.h"
+
+void rtc_alarm_main(const struct ss_grant *grant);
+void rtc_alarm_init(void);
 #define MAGIC UINT64_C(0x315f4d4c4152435f)
 #define SET_DAY 20770u            /* 2026-11-12 */
 #define SET_HMS ((4u<<16)|(0u<<8)|0u)
@@ -19,6 +22,11 @@ struct report {
 };
 static struct report report;
 #define STEP(call) do{int r_; report.step++; while((r_=(call))==0)ss_rtc_wait(2000); if(r_<0){report.failed=report.step;(void)ss_rtc_fault(&report.service_fault);ss_finish(&report,sizeof report);}}while(0)
+void rtc_alarm_init(void)
+{
+    ss_main_task(2, 8192, SS_CORE(2));
+    ss_progress_window(2000000);
+}
 void rtc_alarm_main(const struct ss_grant *grant)
 {
     (void)grant;

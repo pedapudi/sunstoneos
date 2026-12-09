@@ -48,7 +48,8 @@ enum {
     SS_EXTENT_DMA = 7,             /* adopted DMA0 RAM-copy service facts */
     SS_EXTENT_INPUTS = 16,          /* struct ss_input_fact per input, in run-description order */
     SS_EXTENT_OUTPUTS = 17,         /* struct ss_output_fact per output, in run-description order */
-    SS_EXTENT_RUN = 18              /* struct ss_run_fact: the run's deadlines and result size */
+    SS_EXTENT_RUN = 18,             /* struct ss_run_fact: the run's deadlines and result size */
+    SS_EXTENT_LARGE = 19            /* struct ss_large_region per large region, in index order (sunstone_large.h) */
 };
 /* Optional USB class NC-pool geometry and read-only application alias.
  * The evidence field preserves the wire layout for host records; the image
@@ -58,12 +59,12 @@ struct ss_usb_memory_extent {
     uint8_t evidence[32];
 };
 SS_STATIC_ASSERT(sizeof(struct ss_usb_memory_extent)==64,"USB memory extent layout");
-/* The run description (docs/designs/application-manifest-removal.md, "The harness separates from the application").
+/* The run description (tools/session.py builds it from the run description of the harness).
  * The host places each input and output in the application window (0x44000000 to 0x47000000) or in upper memory
  * (from 0x48000000, on a 2 MiB boundary), and admission refuses one outside those areas or overlapping another. An input
  * is the host's upload: the main task authenticates its bytes against sha256 before <name>_main, and upper memory maps
  * it read-only. Admission takes an output's memory and zeroes it; the host reads it back after the run. The grant's
- * region spans list the inputs, then the outputs, then the manifest's other regions. */
+ * region spans list the inputs, then the outputs. */
 struct ss_input_fact {
     uint64_t address, bytes;
     uint8_t sha256[32];
@@ -79,6 +80,8 @@ struct ss_run_fact {
 };
 /* The most input and output facts one session page can hold, each at least 16 bytes: the size of the grant's span table. */
 #define SS_SESSION_FACTS_MAX ((SS_SESSION_MAX_BYTES - SS_SESSION_PREFIX_BYTES - 64u) / 16u)
+/* The most large-region records one session page can hold, 320 bytes each: the size of the loader's tables. */
+#define SS_SESSION_LARGE_MAX ((SS_SESSION_MAX_BYTES - SS_SESSION_PREFIX_BYTES - 64u) / 320u)
 SS_STATIC_ASSERT(sizeof(struct ss_session_header) == 64 && offsetof(struct ss_session_header, devices) == 24 &&
     offsetof(struct ss_session_header, image_sha256) == 32, "ss_session_header layout");
 SS_STATIC_ASSERT(sizeof(struct ss_extent) == 8 && sizeof(struct ss_input_fact) == 48 && sizeof(struct ss_output_fact) == 16 &&

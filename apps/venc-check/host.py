@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""Host side of venc-check: decode the result, decode the JPEG with ffmpeg and judge the picture by PSNR against the source.
+
+The result is struct video_encode_check_result of apps/venc-check/main.c: the answer (struct ss_video_encode_done,
+include/sunstone_video_encode.h), struct venc_check_record (apps/venc-check/record.h) and the JPEG file.
+
+The picture. The board generates the 640 by 480 NV12 frame of apps/venc-check/frame.h; this script generates it again from
+the same integer formulas and checks the board's byte sum and xor. The JPEG must be a complete baseline file of that size
+with 4:2:0 sampling. ffmpeg decodes it to full-range planar YUV (yuvj420p), and the PSNR of each plane against the source
+planes is compared with the PSNR that the file's own quantiser predicts. The prediction is a float model of the
+standard JPEG pipeline on the source: 8-by-8 DCT of each block (level shifted by 128), division by the file's quantiser
+table and rounding, multiplication back, inverse DCT, rounding and clamping. It uses nothing from the device. The
+quantiser itself is checked against the standard Annex K tables scaled for quality 75 (scale 50 percent, rounded, as
+libjpeg does). The device's fixed-point DCT and ffmpeg's integer IDCT differ from the float model by rounding, so the
+two PSNR figures agree to within PSNR_TOLERANCE_DB; a larger gap is a defect of the device's arithmetic or tables.
+
+The run: the open and close as the cold-start design predicted them (PLL_VE1 0x41205600 at entry, 0xf9204d00 started,
+0x01204d00 closed; module 0x81000000 started, 0x01000000 closed; reset and bus gate 0x10001 started, 0 closed; 0x5e4 opened
+with the key value), the encoder identity, domain 3 answering ON, one INTID 80 interrupt taken while armed and none
+stray, master 3 without an IOMMU fault, every guard byte intact, and the executor's 159 writes. The timing is reported:
+trigger to interrupt, the owner's CPU time for the picture (busy_ticks) and the application's call time.
+"""
+import argparse
+import hashlib
+import json
+import math
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+W, H = 640, 480
+FRAME_BYTES = W * H * 3 // 2
+JPEG_MAX = 131072
+LOG = 192
+TICKS_PER_US = 24
+PSNR_TOLERANCE_DB = 0.75
+EXPECTED_WRITES = 2 + 2 + 24 + 128 + 1 + 1 + 1  # resets, enables, programming, quantiser, status clear, trigger, acknowledgment
+COLD = (('entry_gates', 'I', 3), ('gates', 'I', 3), ('mclk_written', 'I', 1), ('mclk_readback', 'I', 1),
+        ('entry_at', 'Q', 1), ('entered_at', 'Q', 1), ('on_at', 'Q', 1), ('hold_a_at', 'Q', 1),
+        ('locked_at', 'Q', 1), ('hold_b_at', 'Q', 1), ('close_at', 'Q', 1), ('closed_at', 'Q', 1),
+        ('lock_reads', 'I', 1), ('vcu', 'I', 2))
+TRANSITION = (('policy_before', 'I', 1), ('status_before', 'I', 1), ('policy_written', 'I', 1),
+              ('first_word', 'I', 1), ('pending_word', 'I', 1), ('reached_word', 'I', 1), ('all_and', 'I', 1),
+              ('all_or', 'I', 1), ('reads', 'I', 1), ('spin_reads', 'I', 1), ('commands', 'I', 1),
+              ('command_at', 'Q', 1), ('first_at', 'Q', 1), ('pending_at', 'Q', 1), ('reached_at', 'Q', 1))
+WORDS = ('pll_ref', 'rtc_osc', 'ahb', 'nsi', 'mbus', 'pll_ve1', 'pll_ve1_p0', 'pll_ve1_p1', 'pll_gates', 'pll_status',
+         'module', 'bgr', 'ahb_gates', 'mbus_gates', 'mclk_gates', 'rccu_pck', 'pck_policy', 'pck_status', 'gicd_enable',
+         'gicd_pending', 'gicd_active')
+ENCODE = (('state', 'I', 1), ('index', 'I', 1), ('status', 'I', 1), ('bits', 'I', 1), ('jpeg_bytes', 'I', 1),
+          ('writes', 'I', 1), ('width', 'I', 1), ('height', 'I', 1), ('input_bytes', 'I', 1), ('output_bytes', 'I', 1),
+          ('iova', 'I', 2), ('mapped', 'I', 2), ('irq_count', 'I', 1), ('stray', 'I', 1), ('seen', 'I', 1),
+          ('guard', 'I', 1), ('scan', 'I', 1), ('reserved', 'I', 1), ('iommu_fault', 'I', 10), ('gic', 'I', 3),
+          ('reserved2', 'I', 1), ('begin_ticks', 'Q', 1), ('armed_ticks', 'Q', 1), ('trigger_ticks', 'Q', 1),
+          ('irq_ticks', 'Q', 1), ('finish_ticks', 'Q', 1), ('done_ticks', 'Q', 1), ('maintenance_ticks', 'Q', 1),
+          ('program_ticks', 'Q', 1), ('output_sha256', 'B', 32),
+          ('log', 'I', 2 * LOG))
+RECORD = (('magic', 'I', 1), ('bytes', 'I', 1), ('entry', 'I', len(WORDS)), ('started', 'I', len(WORDS)),
+          ('closed', 'I', len(WORDS)), ('cold', COLD, 1), ('feature', 'I', 1), ('identity_high', 'I', 1),
+          ('identity_low', 'I', 1), ('version_high', 'I', 1), ('version_low', 'I', 1), ('cold_phase', 'I', 1),
+          ('failed', 'I', 1), ('row_state', 'I', 1), ('authority', 'I', 1), ('measured', 'I', 1),
+          ('fault_closed', 'I', 1), ('fault_step', 'I', 1), ('fault_value', 'I', 1), ('refused_address', 'I', 1),
+          ('refused_word', 'I', 1), ('row_request_us', 'Q', 1), ('row_seen_us', 'Q', 1), ('owner_started_us', 'Q', 1),
+          ('owner_verified_us', 'Q', 1), ('requested_ticks', 'Q', 1), ('started_ticks', 'Q', 1), ('closed_ticks', 'Q', 1),
+          ('transition', TRANSITION, 1), ('encode', ENCODE, 1))
+CAPS = (('formats', 'I', 1), ('width_min', 'I', 1), ('width_max', 'I', 1), ('height_min', 'I', 1),
+        ('height_max', 'I', 1), ('quality_min', 'I', 1), ('quality_max', 'I', 1), ('max_output_bytes', 'I', 1))
+DONE = (('magic', 'I', 1), ('bytes', 'I', 1), ('width', 'I', 1), ('height', 'I', 1), ('output_bytes', 'I', 1),
+        ('status', 'I', 1), ('sha256', 'B', 32), ('trigger_ticks', 'Q', 1), ('irq_ticks', 'Q', 1),
+        ('done_ticks', 'Q', 1), ('busy_ticks', 'Q', 1))
+RESULT = (('magic', 'I', 1), ('stage', 'I', 1), ('status', 'I', 1), ('open_result', 'I', 1), ('close_result', 'I', 1),
+          ('fault_step', 'I', 1), ('fault_value', 'I', 1), ('encode_result', 'I', 1), ('clock_ready', 'I', 1),
+          ('frame_sum', 'I', 1), ('frame_xor', 'I', 1), ('jpeg_bytes', 'I', 1), ('clock', 'Q', 2), ('clock_ticks', 'Q', 1),
+          ('generate_ticks', 'Q', 1), ('call_ticks', 'Q', 1), ('caps', CAPS, 1), ('done', DONE, 1),
+          ('info', RECORD, 1), ('jpeg', 'B', JPEG_MAX))
+CHECK_MAGIC = 0x4b434556
+INFO_MAGIC = 0x49434556
+DONE_MAGIC = 0x454e4556
+STATUS = {1: 'encoded-and-closed', 2: 'open-refused', 3: 'close-failed', 4: 'encode-failed', 5: 'no-region'}
+ROW = {0: 'idle', 1: 'pending', 2: 'on', 3: 'off', 4: 'refused', 5: 'failed'}
+VERSION = 0x0003331000021320
+INTID_80 = 1 << 16
+TOP_POINTS = (1794, 2002, 1274, 1000, 1050)
+# Standard JPEG Annex K tables, natural (row-major) order.
+STD_LUMA = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62,
+            18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101,
+            72, 92, 95, 98, 112, 100, 103, 99]
+STD_CHROMA = [17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99] + [99] * 32
+ZIGZAG = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+          35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+
+
+def layout(members):
+    offsets, at, align = {}, 0, 1
+    for name, kind, count in members:
+        if isinstance(kind, tuple):
+            inner, size, a = layout(kind)
+        else:
+            inner, size, a = None, struct.calcsize('<' + kind), struct.calcsize('<' + kind)
+        at = -(-at // a) * a
+        offsets[name] = (at, inner)
+        at += size * count
+        align = max(align, a)
+    return offsets, -(-at // align) * align, align
+
+
+def unpack(payload, base, members):
+    offsets = layout(members)[0]
+    out = {}
+    for name, kind, count in members:
+        at = offsets[name][0]
+        if isinstance(kind, tuple):
+            out[name] = unpack(payload, base + at, kind)
+        else:
+            v = struct.unpack_from(f'<{count}{kind}', payload, base + at)
+            out[name] = list(v) if count > 1 else v[0]
+    return out
+
+
+SIZE = layout(RESULT)[1]
+
+
+def source_planes():
+    """The frame of apps/venc-check/frame.h: (Y, Cb, Cr) as uint8 arrays, and the NV12 bytes."""
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.uint32)
+    y = (24 + (xx >> 3) + (yy >> 4) + 32 * (((xx >> 5) ^ (yy >> 5)) & 1) + (((xx * xx + yy * yy) >> 12) & 15)).astype(np.uint8)
+    cy, cx = np.mgrid[0:H // 2, 0:W // 2].astype(np.uint32)
+    cb = (64 + (cx >> 1)).astype(np.uint8)
+    cr = (96 + (cy >> 1) + 32 * (((cx >> 4) ^ (cy >> 4)) & 1)).astype(np.uint8)
+    uv = np.empty((H // 2, W), np.uint8)
+    uv[:, 0::2], uv[:, 1::2] = cb, cr
+    return y, cb, cr, y.tobytes() + uv.tobytes()
+
+
+def dct_matrix():
+    m = np.zeros((8, 8))
+    for k in range(8):
+        for n in range(8):
+            m[k, n] = math.sqrt(1 / 8 if k == 0 else 2 / 8) * math.cos((2 * n + 1) * k * math.pi / 16)
+    return m
+
+
+def blocks(plane):
+    h, w = plane.shape
+    return plane.reshape(h // 8, 8, w // 8, 8).transpose(0, 2, 1, 3)
+
+
+def predicted_psnr(plane, table):
+    """The PSNR of plane after the standard quantise and dequantise with table (8-by-8, natural order)."""
+    d = dct_matrix()
+    b = blocks(plane.astype(np.float64) - 128.0)
+    coef = d @ b @ d.T
+    q = np.round(coef / table) * table
+    out = np.clip(np.round(d.T @ q @ d + 128.0), 0, 255)
+    mse = np.mean((out - blocks(plane.astype(np.float64))) ** 2)
+    return 99.0 if mse == 0 else 10 * math.log10(255 * 255 / mse)
+
+
+def psnr(a, b):
+    mse = np.mean((a.astype(np.float64) - b.astype(np.float64)) ** 2)
+    return 99.0 if mse == 0 else 10 * math.log10(255 * 255 / mse)
+
+
+def quant_tables(jpeg):
+    """The DQT tables of a JPEG file, natural order, by table id; and the SOF0 sampling."""
+    tables, sof, at = {}, None, 2
+    while at < len(jpeg) - 1:
+        if jpeg[at] != 0xff:
+            raise ValueError(f'no marker at {at}')
+        marker, length = jpeg[at + 1], struct.unpack_from('>H', jpeg, at + 2)[0]
+        body = jpeg[at + 4:at + 2 + length]
+        if marker == 0xdb:
+            while body:
+                precision, ident = body[0] >> 4, body[0] & 15
+                assert precision == 0, 'a 16-bit quantiser table'
+                natural = [0] * 64
+                for i in range(64):
+                    natural[ZIGZAG[i]] = body[1 + i]
+                tables[ident] = natural
+                body = body[65:]
+        elif marker == 0xc0:
+            sof = {'precision': body[0], 'height': struct.unpack_from('>H', body, 1)[0],
+                   'width': struct.unpack_from('>H', body, 3)[0],
+                   'components': [(body[6 + 3 * i], body[7 + 3 * i] >> 4, body[7 + 3 * i] & 15, body[8 + 3 * i])
+                                  for i in range(body[5])]}
+        elif marker == 0xda:
+            break
+        at += 2 + length
+    return tables, sof
+
+
+def scaled(std, quality):
+    scale = 5000 // quality if quality < 50 else 200 - 2 * quality
+    return [min(255, max(1, (v * scale + 50) // 100)) for v in std]
+
+
+def decode_jpeg(jpeg):
+    """The planes ffmpeg decodes from the file, as full-range planar YUV 4:2:0."""
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / 'frame.jpg'
+        src.write_bytes(jpeg)
+        out = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(src), '-pix_fmt', 'yuvj420p', '-f', 'rawvideo', '-'],
+                             capture_output=True, check=True).stdout
+    if len(out) != FRAME_BYTES:
+        raise ValueError(f'ffmpeg decoded {len(out)} bytes, not {FRAME_BYTES}')
+    a = np.frombuffer(out, np.uint8)
+    return (a[:W * H].reshape(H, W), a[W * H:W * H + W * H // 4].reshape(H // 2, W // 2),
+            a[W * H + W * H // 4:].reshape(H // 2, W // 2))
+
+
+def decode(payload):
+    if len(payload) != SIZE:
+        raise ValueError(f'venc-check result is {len(payload)} bytes, not {SIZE}.')
+    r = unpack(payload, 0, RESULT)
+    if r['magic'] != CHECK_MAGIC:
+        raise ValueError('venc-check result has an unknown header.')
+    # The runner records the decoded fields as JSON, which cannot hold bytes: the file travels as hexadecimal text.
+    r['jpeg'] = bytes(r['jpeg'][:r['jpeg_bytes']]).hex() if r['jpeg_bytes'] <= JPEG_MAX else ''
+    return r
+
+
+def picture(r):
+    """The picture judgement: PSNR per plane against the source and against the quantiser's prediction."""
+    y, cb, cr, nv12 = source_planes()
+    out = {'frame_regenerated': r['frame_sum'] == sum(nv12) & 0xffffffff and
+           r['frame_xor'] == int(np.bitwise_xor.reduce(np.frombuffer(nv12, '<u4')))}
+    jpeg = bytes.fromhex(r['jpeg'])
+    tables, sof = quant_tables(jpeg)
+    out['file'] = {'bytes': len(jpeg), 'soi': jpeg[:2] == b'\xff\xd8', 'eoi': jpeg[-2:] == b'\xff\xd9',
+                   'sha256': hashlib.sha256(jpeg).hexdigest(), 'sof': sof,
+                   'sha_matches_answer': hashlib.sha256(jpeg).digest() == bytes(r['done']['sha256'])}
+    tq = [c[3] for c in sof['components']]
+    out['quantiser'] = {'luma_is_annex_k_q75': tables.get(tq[0]) == scaled(STD_LUMA, 75),
+                        'chroma_is_annex_k_q75': tables.get(tq[1]) == scaled(STD_CHROMA[:64], 75) and tq[1] == tq[2]}
+    decoded = decode_jpeg(jpeg)
+    luma, chroma = np.array(tables[tq[0]], float).reshape(8, 8), np.array(tables[tq[1]], float).reshape(8, 8)
+    names = ('y', 'cb', 'cr')
+    out['psnr_db'], out['predicted_db'] = {}, {}
+    for name, got, want, table in zip(names, decoded, (y, cb, cr), (luma, chroma, chroma)):
+        out['psnr_db'][name] = round(psnr(got, want), 3)
+        out['predicted_db'][name] = round(predicted_psnr(want, table), 3)
+    out['max_gap_db'] = round(max(abs(out['psnr_db'][n] - out['predicted_db'][n]) for n in names), 3)
+    # The other reading of the same input bytes: planar 4:2:0, Cb at Y plus 307,200 and Cr at Y plus 384,000 (the addresses
+    # the trace programs). When the part read the picture that way, these figures match the prediction and the NV12 ones do not.
+    uv = np.frombuffer(nv12, np.uint8)[W * H:]
+    planar = (uv[:W * H // 4].reshape(H // 2, W // 2), uv[W * H // 4:].reshape(H // 2, W // 2))
+    out['planar_reading_psnr_db'] = {n: round(psnr(g, w), 3) for n, g, w in zip(('cb', 'cr'), decoded[1:], planar)}
+    return out
+
+
+def judge(r, pic):
+    f = []
+    info, enc = r['info'], r['info']['encode']
+    if STATUS.get(r['status']) != 'encoded-and-closed':
+        f.append(f"status {STATUS.get(r['status'], r['status'])}, open {r['open_result']}, encode {r['encode_result']}, "
+                 f"close {r['close_result']}, fault step {r['fault_step']} value {r['fault_value']:#x}")
+    if info['magic'] != INFO_MAGIC:
+        f.append('no board record')
+        return f
+    if (r['open_result'], r['encode_result'], r['close_result']) != (1, 1, 1):
+        f.append(f"results open {r['open_result']} encode {r['encode_result']} close {r['close_result']}")
+    w = {name: (info['entry'][i], info['started'][i], info['closed'][i]) for i, name in enumerate(WORDS)}
+    exp = {'pll_ve1': (0x41205600, 0xf9204d00, 0x01204d00), 'module': (0, 0x81000000, 0x01000000),
+           'bgr': (0, 0x10001, 0)}
+    for name, (entry, started, closed) in exp.items():
+        if w[name] != (entry, started, closed):
+            f.append(f'{name} entry/started/closed {tuple(hex(v) for v in w[name])}, predicted {tuple(hex(v) for v in (entry, started, closed))}')
+    if info['cold']['mclk_readback'] != 0x40306:
+        f.append(f"0x5e4 read back {info['cold']['mclk_readback']:#x}, predicted 0x40306")
+    if (info['version_high'] << 32 | info['version_low']) != VERSION:
+        f.append(f"identity {info['version_high']:#x}{info['version_low']:08x}")
+    if ROW.get(info['row_state']) != 'on':
+        f.append(f"domain 3 row {ROW.get(info['row_state'], info['row_state'])}")
+    if info['fault_step']:
+        f.append(f"fault step {info['fault_step']} value {info['fault_value']:#x}")
+    if not 3 <= info['cold']['lock_reads'] <= 100:
+        f.append(f"PLL lock reads {info['cold']['lock_reads']}")
+    if enc['irq_count'] != 1 or enc['stray'] or not enc['seen'] or enc['guard'] or enc['scan'] != 1 or any(enc['iommu_fault']):
+        f.append(f"completion: irq {enc['irq_count']} stray {enc['stray']} seen {enc['seen']} guard {enc['guard']} "
+                 f"iommu scan {enc['scan']} fault words {enc['iommu_fault']}")
+    if enc['gic'][0] & INTID_80 or enc['gic'][1] & INTID_80 or enc['gic'][2] & INTID_80:
+        f.append(f"INTID 80 enabled, pending or active after the encode: {enc['gic']}")
+    if enc['writes'] != EXPECTED_WRITES:
+        f.append(f"{enc['writes']} encoder writes, predicted {EXPECTED_WRITES}")
+    if enc['writes'] and enc['log'][2 * (EXPECTED_WRITES - 2):2 * (EXPECTED_WRITES - 2) + 2] != [0xb18, 0x10008]:
+        f.append('the trigger is not write 158')
+    if enc['status'] & 15 != 1 or enc['jpeg_bytes'] != r['done']['output_bytes']:
+        f.append(f"status {enc['status']:#x}, bytes {enc['jpeg_bytes']} vs answer {r['done']['output_bytes']}")
+    if r['done']['magic'] != DONE_MAGIC:
+        f.append('no answer')
+    if not pic['frame_regenerated']:
+        f.append('the generated frame differs from the host formulas')
+    file = pic['file']
+    if not (file['soi'] and file['eoi'] and file['sha_matches_answer']):
+        f.append(f'the file is not a complete JPEG with the answer\'s hash: {file}')
+    sof = file['sof']
+    if not sof or (sof['width'], sof['height']) != (W, H) or [c[1:3] for c in sof['components']] != [(2, 2), (1, 1), (1, 1)]:
+        f.append(f'the file is not 640 by 480 with 4:2:0 sampling: {sof}')
+    if not all(pic['quantiser'].values()):
+        f.append(f"the quantiser tables are not the standard ones scaled for quality 75: {pic['quantiser']}")
+    if pic['max_gap_db'] > PSNR_TOLERANCE_DB:
+        f.append(f"PSNR {pic['psnr_db']} differs from the quantiser's prediction {pic['predicted_db']} by {pic['max_gap_db']} dB; "
+                 f"against the planar reading of the chroma bytes: {pic['planar_reading_psnr_db']}")
+    clock = r['clock']
+    cpu_l, cpu_b = clock[0] & 0xffff, clock[0] >> 16 & 0xffff
+    if not r['clock_ready'] or (cpu_l, cpu_b) != TOP_POINTS[:2]:
+        f.append(f"CPU points {cpu_l}/{cpu_b} MHz, ready {r['clock_ready']}")
+    return f
+
+
+def failures(decoded):
+    """The runner's hook (docs/board-runner.md): the departures from the prediction, as a list of strings."""
+    if not decoded['jpeg']:
+        return judge(decoded, {'frame_regenerated': False, 'file': {}, 'quantiser': {}, 'max_gap_db': 99,
+                               'planar_reading_psnr_db': {}})
+    pic = picture(decoded)
+    decoded['picture'] = {k: pic[k] for k in ('psnr_db', 'predicted_db', 'max_gap_db', 'planar_reading_psnr_db', 'quantiser')}
+    decoded['report'] = report(decoded, pic)
+    return judge(decoded, pic)
+
+
+def report(r, pic):
+    enc, done = r['info']['encode'], r['done']
+    us = lambda t: t / TICKS_PER_US
+    return {'jpeg_bytes': done['output_bytes'], 'psnr_db': pic['psnr_db'], 'predicted_db': pic['predicted_db'],
+            'max_gap_db': pic['max_gap_db'], 'planar_reading_psnr_db': pic['planar_reading_psnr_db'],
+            'trigger_to_irq_us': round(us(enc['irq_ticks'] - enc['trigger_ticks']), 2),
+            'irq_to_acknowledged_us': round(us(enc['finish_ticks'] - enc['irq_ticks']), 2),
+            'request_to_trigger_us': round(us(enc['trigger_ticks'] - enc['begin_ticks']), 1),
+            'trigger_to_written_us': round(us(done['done_ticks'] - done['trigger_ticks']), 1),
+            'owner_cpu_us': round(us(done['busy_ticks']), 1), 'call_us': round(us(r['call_ticks']), 1),
+            'generate_us': round(us(r['generate_ticks']), 1),
+            'pll_lock_reads': r['info']['cold']['lock_reads'],
+            'cpu_points_mhz': [r['clock'][0] & 0xffff, r['clock'][0] >> 16 & 0xffff]}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('result', type=Path, help='output.bin of the run')
+    ap.add_argument('--jpeg-out', type=Path, help='write the encoded file here')
+    args = ap.parse_args()
+    r = decode(args.result.read_bytes())
+    if args.jpeg_out:
+        args.jpeg_out.write_bytes(bytes.fromhex(r['jpeg']))
+    pic = picture(r) if r['jpeg'] else {'frame_regenerated': False, 'file': {}, 'quantiser': {}, 'max_gap_db': 99}
+    problems = judge(r, pic) if r['jpeg'] else ['no JPEG in the result']
+    print(json.dumps({'report': report(r, pic) if r['jpeg'] else None, 'failures': problems}, indent=1))
+    return 1 if problems else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -35,10 +35,6 @@ PORTS = ('3-1', '3-3')
 # Derived from probe.elf SHA-256 ef63663020cf827f89811ef9cb60733a4965f70e518fe96ccd8821c59babfb5f.
 # state.RAIL_HELPER_SHA256 binds this geometry to the reviewed binary.
 RAIL_HELPER_DRAM = (0x41000000, 0x48300)
-POST_RAIL_HELPER = CACHE/'evidence/sol-cpu-normal-return-1028/rails-800/probe.bin'
-POST_RAIL_HELPER_SHA256 = 'f48a6be72b336c8990a124fd608bba5fddb5c8617ec62eac5642b2d50fb27c75'
-# Linked __heap_end from ELF SHA-256 ae00ce1d4a1f82b77ab1e016dc1a08f795e56c9c6f4c92d166f6434d75590098.
-POST_RAIL_HELPER_DRAM = (0x41000000, 0x47300)
 DRAM_UNRESOLVED = 'DRAM ownership remains unresolved.'
 # One small file per port while a Wi-Fi credential may be in that board's DRAM: written before the upload, removed once the
 # runner has read the region back as zero. It holds the port, the region's address and size and the evidence path, never a
@@ -1140,9 +1136,10 @@ class Live:
                     (self.record.get('dram_restored') or self.record.get('dram_unsaved')) and
                     not self.record.get('dram_lost'),
                     'Post-ROM rail helper requires validated native retirement and restored DRAM.')
-        helper = POST_RAIL_HELPER if post else self.args.rail_helper
-        expected = POST_RAIL_HELPER_SHA256 if post else state.RAIL_HELPER_SHA256
-        reservation = POST_RAIL_HELPER_DRAM if post else RAIL_HELPER_DRAM
+        # One helper before launch and after a return: it lowers each CPU rail from any voltage between 800 mV and the
+        # bin's top point (board bundle 33), so a return that left DCDC3 raised is restored as well as one that left only
+        # DCDC5 raised.
+        helper, expected, reservation = self.args.rail_helper, state.RAIL_HELPER_SHA256, RAIL_HELPER_DRAM
         evidence = self.evidence/phase
         evidence.mkdir(parents=True, exist_ok=True)
         data = helper.read_bytes()
@@ -1153,7 +1150,7 @@ class Live:
         require(len(data) <= reservation[1], 'Rail helper exceeds its linked reservation.')
         regions = [reservation, (0x42000000, 16384)]
         # The pre-launch helper writes into the load region the image is about to
-        # use, so its bytes are restored in every mode. The post-ROM helper runs
+        # use, so its bytes are restored in every mode. After a return the helper runs
         # after the image is retired and nothing later reads that DRAM, so a
         # development run saves and restores nothing there.
         save = not post or images.preserving(self.args)
@@ -1738,17 +1735,13 @@ def run_image(args, backend=Live):
                 boot_slot = images.boot_once_slot(args)
                 result['boot_once_slot'] = boot_slot
             if info['entry_guard'] and getattr(args, 'restore_rails', None) is not False:
-                require(POST_RAIL_HELPER.is_file() and images.sha(POST_RAIL_HELPER) == POST_RAIL_HELPER_SHA256,
-                        'Approved post-ROM rail helper is absent or changed; refused before device access.')
+                require(Path(args.rail_helper).is_file() and images.sha(args.rail_helper) == state.RAIL_HELPER_SHA256,
+                        'Approved rail helper is absent or changed; refused before device access.')
             if credential is not None:
                 require(info.get('generic') and 'ss_wifi_credential' in images.symbols(frozen),
                         'The image does not receive a Wi-Fi credential (it does not link ss_wifi_credential); refused before device access.')
                 # Every OS image links the receiver; only a session that grants the radio device reads the credential and
-                # wipes it at the session end, so the application must declare that device.
-                records = images.load('wifi_records', ROOT/'apps/os/host.py')
-                declared = records.image_manifest(frozen)['manifest'] or {}
-                require((declared.get('devices_required', 0) | declared.get('devices_optional', 0)) & records.manifest_tool.DEVICES['radio'],
-                        'The application does not declare the radio device, so no session of it reads a Wi-Fi credential; refused before device access.')
+                # wipes it at the session end, which the preparation checks (tools/board_images.py credential_session).
             dma_binding = images.dma_admission(args, info)
             application_inputs(args, info, evidence)
             images.load('storage_bounds', ROOT/'tools/storage_bounds.py').verify_delivered(args)
@@ -1794,7 +1787,8 @@ def run_image(args, backend=Live):
                     outcome = timed('rearm-expiry', lambda: rearm_stage2_outcome(owner, owner.rearm_stage2()))
                     return rearm_result(result, owner, outcome, evidence, started, stage)
                 timed('reset', owner.reset)
-                if info.get('card_fel_recovery'):
+                # The rail helper is not inspected (info is None): it needs DRAM like any upload.
+                if info and info.get('card_fel_recovery'):
                     result['dram_mode'] = 'sram-only'
                 else:
                     timed('dram', owner.dram)
@@ -2163,10 +2157,10 @@ def application_inputs(args, info, evidence):
     """Freeze consumed inputs and check that a run description holds them before device access."""
     if not info.get('generic'):
         return
-    host = images.load('runner_application_manifest', ROOT/'apps/os/host.py')
-    manifest = host.image_manifest(args.image)['manifest']
-    if getattr(args, 'decode_application', False) and not args.decoder:
-        candidate = ROOT/'apps'/manifest['name']/'host.py'
+    host = images.load('runner_application_records', ROOT/'apps/os/host.py')
+    application = host.image_info(args.image)['application']
+    if getattr(args, 'decode_application', False) and not args.decoder and application:
+        candidate = ROOT/'apps'/application/'host.py'
         if candidate.is_file():
             args.decoder = candidate
     decoder = None
@@ -2184,10 +2178,10 @@ def application_inputs(args, info, evidence):
     values = [p.read_bytes() for p in args.input]
     if not values and getattr(args, 'decode_application', False) and decoder and hasattr(decoder, 'inputs'):
         values = decoder.inputs()
-    if not values and manifest['name'] == 'hello-compute':
+    if not values and application == 'hello-compute':
         values = [b'SunstoneOS board control\n']
     if values:
-        host.run_description(manifest, values)
+        host.run_description(values)
         args.input = [images.write(evidence/f'input-{i}.bin', value) for i, value in enumerate(values)]
 
 
@@ -2442,7 +2436,7 @@ class Queue:
             elif args.kind=='gpu-return':
                 shutil.copytree(template, directory/'template')
             else:
-                # Generic sessions need service facts and manifest inputs,
+                # Generic sessions need service facts and inputs,
                 # without the old application's assets or binaries.
                 destination = directory/'template'
                 destination.mkdir()

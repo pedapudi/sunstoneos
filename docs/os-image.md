@@ -7,13 +7,13 @@ zero or one statically linked application. A session grants the services that
 the image links ([services are granted at admission](#services-are-granted-at-admission)).
 
 The application kit consists of `include/sunstone_app.h`,
-`include/sunstone_session.h`, `tools/sunstone-manifest.py`, and the CMake
+`include/sunstone_session.h`, `tools/sunstone_abi.py`, and the CMake
 functions `add_sunstone_application()` and `add_sunstone_image()`.
 [The application interface](designs/app-abi.md) defines their records and
 calls. [hello-compute](../apps/hello-compute/) is the in-tree example: it
 returns the Adler-32 checksum of an input region.
 
-Mimus owns its recognizer, manifest, WAV adapter, result protocol, tensor
+Mimus owns its recognizer, WAV adapter, result protocol, tensor
 placement, GPU kernel, preparation tools and application checks under
 `sunstoneos/` in the mimus repository. Its `SUNSTONEOS_DIR` selects the kit.
 An OS build reads that application only when `MIMUS_DIR` is supplied.
@@ -57,9 +57,9 @@ was in REQUEST; the merged return path requires FOLLOW and stopped.
 `sunstone-a733-os-core` is an object library built from the board composition
 and OS sources. It does not copy the mimus board target. Application sources
 form a separate object target and inherit the OS compilation settings.
-Image composition binds the application manifest, source and library inputs,
-effective settings, generated tables and OS inputs into the build identity.
-The link check verifies the manifest, start and supervision tables, interrupt
+Image composition binds the application's source and library inputs,
+effective settings and OS inputs into the build identity.
+The link check verifies the start and supervision tables, interrupt
 routes, image identity and the application's external symbol references.
 
 ## Lifetimes
@@ -67,7 +67,7 @@ routes, image identity and the application's external symbol references.
 `add_sunstone_image()` selects `supervised` or `return`. A supervised image
 admits two lifetimes and selects one at run time from the contract magic
 ([the design](designs/one-os-image.md#lifetime-word-and-sealed-session)): the
-supervised lifetime uses the bounded board session, which the manifest sizes,
+supervised lifetime uses the bounded board session, which the run's deadlines size,
 and in the resident lifetime the watchdog owner renews the watchdog from
 service progress. The returning lifetime has its own contract magic and ends
 with the success-only return and its retirement requirements
@@ -75,8 +75,8 @@ with the success-only return and its retirement requirements
 Faults retain resources unless their owning path proves retirement.
 
 `tools/dev-run.py cpu-return` runs one CPU-return image on one board under
-the host-armed watchdog. It builds the typed session from the image's
-manifest, uploads the INPUT contents given with `--input`, and decodes the
+the host-armed watchdog. It builds the typed session for the image, uploads the
+inputs given with `--input`, and decodes the
 result with the application's decoder module: `apps/<name>/host.py` for an
 application in this tree, or the module given with `--decoder`. For
 hello-compute, a run passes when the returned checksum equals the Adler-32 of
@@ -90,7 +90,7 @@ The session lifetime is the time from the launcher arming the board to the
 diagnostic deadline. The session carries it in seconds, in the board prefix
 field `lifetime_seconds`, so one image runs sessions of different lifetimes. EL3
 admission requires the contract's diagnostic deadline to fall that many seconds
-after arming, the session decoder bounds the manifest's deadlines by it, and the
+after arming, the session decoder bounds the run's deadlines by it, and the
 thermal reading table takes ten rows per second of it from the memory ledger,
 below 4 GiB, at admission. After the return the runner copies the table's head from image RAM
 and then the rows at the address the head holds.
@@ -99,19 +99,19 @@ lifetime word zero, and the runner takes the lifetime from the session.
 
 `tools/session.py build` writes the lifetime given with `--lifetime-seconds`, or
 by default the one [session_lifetime.py](../tools/session_lifetime.py) derives
-from the manifest:
+from the run's deadlines:
 
     lifetime = max(60 s, ceil(1 s startup + 2 s setup + run_us + return_reserve_us))
 
 The 1 s is `A733_BOARD_STARTUP_SECONDS`. The 2 s is an allowance (with the 1 s startup bound, 2.5 times the worst time outside the application measured in the 2026-11-02 runs, 1.20 s; see `tools/session_setup_time.py`) for service
 start, application admission and input digests before `main`; an application
-that needs longer declares a longer `run_us`. The 60 s floor is the lifetime
+that needs longer sets a longer `--run-us`. The 60 s floor is the lifetime
 of an application that needs less, so its services and the runner's failure
 recovery keep their earlier timing. A given lifetime has no floor, but it must
 hold the startup and setup allowance, `run_us` and `return_reserve_us`. The OS
-session decoder refuses a manifest whose `run_us` ends later than the lifetime
-minus `return_reserve_us`; the derivation makes that impossible, and the image
-link check refuses a manifest that needs more than the longest session.
+session decoder refuses a run whose `run_us` ends later than the lifetime
+minus `return_reserve_us`; the derivation makes that impossible, and the session
+tool refuses a run that needs more than the longest session.
 
 The longest session is 3600 s (`MAX_SECONDS`). No hardware limit sits below it:
 the counter and the contract's deadline fields are 64 bits wide, the OS supervisor
@@ -123,17 +123,19 @@ breadcrumb timestamp wraps after 22,906 s of power-on time
 ([sunstone_crumb.h](../include/sunstone_crumb.h)). The 600 s limit in the
 [probe contract](board-probe-contract.md) applies to raw probe images only.
 
-A test that needs five minutes declares `run_us` of 300 s and gets a 308 s
+A test that needs five minutes sets `--run-us` to 300 s and gets a 308 s
 session. The storage-write test derives its write guard from the session's own
 deadline (six seconds before it, for the sync and close), not from a fixed time.
 
 ## Admission, startup and memory
 
-The linked `sunstone_manifest` section is the application's authority.
-The manifest declares CPU placement, input and working regions, device
-requirements, host operations and deadlines. Generated tables supply startup,
-supervision and interrupt routing. The OS authenticates INPUT contents before
-calling the application main function. No application creates no main task.
+The application's code and the session state what a run needs: the init hook
+places the main task and sets the supervision window, and the session gives the
+inputs, outputs, devices and deadlines. Tables compiled from the application's
+name and the services the image links (`apps/os/image-tables.c`) supply
+startup, supervision and interrupt routing. The OS authenticates input contents
+before calling the application main function. An image with no application
+creates no main task.
 
 A session contains the 592-byte board prefix, a 64-byte header binding the
 image's build ID, and aligned typed extents, among them the run description
@@ -173,8 +175,8 @@ A service whose code the image does not link cannot be granted. I2S capture, the
 radio station, the A76, CPU clock and performance code are in every image. The
 headset service, with the Bluetooth stack and mSBC, is a library linked into an
 image whose application declares the `audio-headset` device. The NPU service, its
-EL0 ring and its diagnostic observer are in every image too: the manifest's `npu`
-section grants the service, `in_flight` above one selects the ring, and `observe`
+EL0 ring and its diagnostic observer are in every image too: the session's NPU
+bounds grant the service, `in_flight` above one selects the ring, and `observe`
 admits the observer in a returning session. The contract magic selects the
 lifetime ([the design](designs/one-os-image.md)).
 
@@ -226,7 +228,7 @@ critical section.
 
 The application ABI numbers stay where applications read them: the device bits
 in `include/sunstone_app.h` and the extent types in `include/sunstone_session.h`.
-The manifest tool and `apps/os/host.py` parse them from there, and the rows name
+`tools/sunstone_abi.py` and `apps/os/host.py` parse them from there, and the rows name
 them.
 
 A new service is therefore:
@@ -288,7 +290,7 @@ contains the operating-point and protocol details.
 
 ## Supervised preparation and launch
 
-`apps/os/prepare.py` produces an offline manifest-bound input package and typed
+`apps/os/prepare.py` produces an offline input package and typed
 session. It marks that package as requiring launch admission. It grants no
 physical authority and launches no device. Application-specific preparation
 and capture, including mimus's full reviewed board admission, live with the

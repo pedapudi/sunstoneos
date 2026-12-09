@@ -51,7 +51,7 @@ A stopped scheduler tick therefore cannot extend the hardware lifetime.
 
 The round budget is 32,768 floating-point checks and 16 MiB each of payload
 writes and reads. Static payload storage occupies 5 KiB. Eight reserved worker
-stacks occupy 64 KiB; the main task uses its separate 8 KiB manifest stack.
+stacks occupy 64 KiB; the main task uses its separate 8 KiB stack, which its init hook requests (ss_main_task).
 There is no workload allocation or new shared lock. Runtime duration and
 throughput remain unmeasured on hardware.
 

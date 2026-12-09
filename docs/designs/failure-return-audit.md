@@ -1,7 +1,7 @@
 # Registered owners govern the return to the boot ROM
 
 Status: **implemented and host-tested**. Thirteen registered owner identities cover
-session grants, manifest device classes and card-backed storage declarations.
+session grants, device classes and card-backed storage declarations.
 Selected GPU, NPU and storage-read failures return to FEL without a watchdog
 reset; [the failure-return record](../evidence/failure-return.jsonl) defines their
 physical scope. USB and radio failure-injection stages await reviewed USB launch
@@ -34,9 +34,9 @@ request before touching hardware and waits for concurrent mailbox publishers.
 | Owner | Admission source and order | Return behavior | Verdict and remaining gap |
 | --- | --- | --- | --- |
 | NPU | NPU extent; application queues | Observes client retirement after the application's producer closes at a safe point when `ss_live()` becomes negative. Retained native callbacks park their task and publish FAULT. | DONE requires the stopped report and native retirement proof. Forced recognition failure with an open queue is board-qualified. An abandoned producer remains PENDING until the shared limit. |
-| GPU | Manifest GPU device; application queues | Closes queue admission, finishes accepted work on the worker, acknowledges completed outputs and executes CLOSE/PARK. | DONE requires a suspended worker and native stopped proof. The selected compute failure is board-qualified, including its abandoned output receipt. Reserved, locked or lost ownership remains FAULT. |
+| GPU | Granted GPU device; application queues | Closes queue admission, finishes accepted work on the worker, acknowledges completed outputs and executes CLOSE/PARK. | DONE requires a suspended worker and native stopped proof. The selected compute failure is board-qualified, including its abandoned output receipt. Reserved, locked or lost ownership remains FAULT. |
 | USB host | Host board workload and USB host class grants; device owners | Closes class admission, drains and halts xHCI, retires its interrupt, revokes stopped transport loans, restores the local platform and waits for Type-C source stop. | Host-tested DONE requires every stop proof. Active borrowed JPEG work or uncertain controller, interrupt or source state remains FAULT. An empty-port diagnostic stops before xHCI starts and cannot qualify controller drain. |
-| USB0 device | USB0 grant from manifest `usb-device`; device owners | Atomically seals startup before inspecting the original provider state. Stop guards and the provider failure hook record their reason and park during a return window. | Host-tested DONE requires no startup, token, PMIC request, provider fault or controller access. Any claimed startup or uncertain state remains FAULT with resources retained. Returning USB0 grants remain excluded; enabling them requires earlier registration and a proven native close path. |
+| USB0 device | USB0 grant (`usb-device`); device owners | Atomically seals startup before inspecting the original provider state. Stop guards and the provider failure hook record their reason and park during a return window. | Host-tested DONE requires no startup, token, PMIC request, provider fault or controller access. Any claimed startup or uncertain state remains FAULT with resources retained. Returning USB0 grants remain excluded; enabling them requires earlier registration and a proven native close path. |
 | Radio | Radio grant and board workload; device owners | Drains the accepted SDIO operation, stops partial startup or a scan through DOWN readbacks, and erases permitted credential copies. Shared Bluetooth must release the module before physical shutdown. | Host-tested DONE covers partial startup, scan-only shutdown and association shutdown with no outstanding transport, PMIC request or credential; association also requires the crypto engine (CE) drained, reset-held and gated, its token released and its page freed. A failed scan station closes before it reports. Its failure shutdown drives PM1 low, retires the SDC1 interrupt, gates the module and bus clocks with the reset asserted, and powers BLDO5 off and reaps the PMIC request, each read back. The return then completes with the fault in the radio record, after the association stage's CE retirement and the credential wipe. The SDIO host moves data through its CPU FIFO with DMA disabled, so a transport fault leaves no bus master to stop first. A shutdown step that does not read back keeps FAULT with the failure site, and so does a headset session, whose Bluetooth client never released the module before that shutdown. Full station and entropy-only ownership retain FAULT value `0x905`: their CE retirement is unproved. |
 | I2S audio | Audio grant; device owners | Returns borrowed periods, cancels, drains, reaps and closes capture; retires the DMA worker and interrupt; verifies the controller; then retires local and shared audio leases. | Host-tested DONE covers partial startup and complete capture. Uncertain drain or a conflicting shared clock consumer retains FAULT. Returning audio admission remains excluded pending qualification. |
 | Bluetooth headset | Headset grant; device owners | Closes capture and protocol channels, completes HCI Reset, waits for the module owner to assert and verify PM2 reset, then drains and closes UART. | Host-tested DONE requires every protocol, peer-stop and UART proof. Profile version 4 supplies explicit PM2 authority; legacy profiles retain FAULT. Returning headset admission remains excluded pending physical qualification, including the reset route and an attached headset. |
@@ -161,8 +161,8 @@ RTC replacement policy.
 ## Checks follow the session grants
 
 `tools/session.py` derives `quiesce_actors` from the service declarations in
-`apps/os/os-services.h`, the granted manifest device bits, workload and storage
-binding. The manifest class `usb-device` selects USB0; USB host classes select
+`apps/os/os-services.h`, the granted device bits, workload and storage
+binding. The device class `usb-device` selects USB0; USB host classes select
 the separate USB host owner. The builder still refuses compositions whose
 hardware facts are absent.
 Synthetic host cases exercise those declarations without granting physical

@@ -105,7 +105,7 @@ GICD = 0x03400000
 APPLICATION = defines['FAIL_APPLICATION']
 PMIC = defines['FAIL_PMIC']
 RETURN = 0x80000000
-GRANTS = {name: 1 << int(bit) for name, bit, _ in records.manifest_tool.os_service_rows('OS_GRANT_ROWS')}
+GRANTS = {name: 1 << int(bit) for name, bit, _ in records.abi.os_service_rows('OS_GRANT_ROWS')}
 
 
 class Failure(terminal.Model):
@@ -220,7 +220,7 @@ class Scenario:
         # Every returning session carries the CPU clock grant (apps/os/admission.c).
         names = ['clock_quiesce', 'thermal_quiesce', 'pmic_quiesce', 'terminal_quiesce']
         grants = GRANTS['CPU_CLOCK']
-        if 'ss_application_npu' in self.syms:
+        if records.abi.uses_npu(self.syms):
             names.insert(0, 'npu_quiesce')
             grants |= GRANTS['NPU']
         # A sealed admitted grant cache, supplied by the session boundary.
@@ -623,10 +623,10 @@ def main():
             assert outcome == 'rom' and s.model.u32(s.local('os_npu_published_report') + 12) == 1
             rows.append(dict(name='startup-npu-ran', outcome=outcome))
 
-            if records.image_manifest(args.elf)['manifest'] is None:
+            if records.image_info(args.elf)['application'] is None:
                 save(args.out / 'results.json', {'physical_access': False, 'cases': rows,
                      'image_sha256': hashlib.sha256(args.elf.read_bytes()).hexdigest(),
-                     'model_boundary': 'An image without an application manifest holds no result record; only its NPU stop report is checked.'})
+                     'model_boundary': 'An image without an application holds no result record; only its NPU stop report is checked.'})
                 print('PASS linked OS failure return (NPU report):', len(rows), 'cases')
                 return
 

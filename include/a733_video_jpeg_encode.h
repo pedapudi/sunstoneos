@@ -5,7 +5,8 @@
 #include <stdint.h>
 #define A733_JPEG_ENCODE_RAW_BYTES 460800u
 #define A733_JPEG_ENCODE_DMA_INPUT_BYTES 462848u
-#define A733_JPEG_ENCODE_CAPACITY 1048576u
+#define A733_JPEG_ENCODE_CAPACITY 1048576u /* the largest output capacity of a job */
+#define A733_JPEG_ENCODE_MIN_CAPACITY 16384u /* the smallest: the header and a bounded file; a part that stops at the capacity fails the job */
 #define A733_JPEG_ENCODE_HEADER_BYTES 623u
 struct a733_jpeg_encode_job {
     const uint8_t *input;
@@ -25,6 +26,10 @@ struct a733_jpeg_encode_ops {
      * before and after bounded chunks. Return1 only after final digest. This
      * authorizes publication alone, never DMA reclamation or another job. */
     int (*copied)(void *,uint64_t,size_t,uint64_t);
+    /* Optional: n offset and value pairs written in order under one hold of the register lock and one check of the
+     * leases, which is the cost of a write when each is made alone (about 7 us on the board). Same authority and deadline
+     * rules as write. NULL: the executor writes one pair per poll. */
+    int (*write_many)(void *,uint64_t,const uint32_t (*)[2],unsigned,uint64_t);
 };
 enum a733_jpeg_encode_state { A733_JPEG_ENCODE_NEW,A733_JPEG_ENCODE_ACQUIRE,
  A733_JPEG_ENCODE_PREPARE,A733_JPEG_ENCODE_RESET_READ,A733_JPEG_ENCODE_RESET_HIGH,
@@ -32,7 +37,7 @@ enum a733_jpeg_encode_state { A733_JPEG_ENCODE_NEW,A733_JPEG_ENCODE_ACQUIRE,
  A733_JPEG_ENCODE_ENABLE6,A733_JPEG_ENCODE_ENABLE_REREAD,A733_JPEG_ENCODE_ENABLE7,
  A733_JPEG_ENCODE_ENABLE_CHECK,A733_JPEG_ENCODE_PROGRAM,A733_JPEG_ENCODE_QUANT,
  A733_JPEG_ENCODE_STALE,A733_JPEG_ENCODE_CLEAR,A733_JPEG_ENCODE_CLEAN,
- A733_JPEG_ENCODE_TRIGGER,A733_JPEG_ENCODE_WAIT,A733_JPEG_ENCODE_COUNT,
+ A733_JPEG_ENCODE_TRIGGER,A733_JPEG_ENCODE_WAIT,A733_JPEG_ENCODE_ACK,A733_JPEG_ENCODE_ACKED,A733_JPEG_ENCODE_COUNT,
  A733_JPEG_ENCODE_COPY,A733_JPEG_ENCODE_COPIED,A733_JPEG_ENCODE_FAULT };
 struct a733_jpeg_encode_run {
     struct a733_jpeg_encode_job job;
@@ -46,6 +51,10 @@ struct a733_jpeg_encode_run {
 };
 extern const uint8_t a733_jpeg_encode_header[A733_JPEG_ENCODE_HEADER_BYTES];
 extern const uint32_t a733_jpeg_encode_quant[128];
+/* Completion: WAIT reads the status word until its low nibble is nonzero (an owner that waits for the encoder's
+ * interrupt, INTID 80, polls once after it). A finish value of 1 is acknowledged by writing it back to 0xb1c, which
+ * the executor already uses to clear stale status, and the next read must show the nibble clear; that drops the
+ * level-triggered interrupt line before the bit count is read. */
 /* One privileged serialized caller, fresh zeroed storage, VGA640x480 NV12,
  * stride640/quality75. No CPU entropy or numerical qualification oracle.
  * Terminal states never permit releasing hardware, mappings or memory. */

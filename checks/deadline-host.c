@@ -187,7 +187,8 @@ static int os_application_finished(void){return 0;}
 static int os_watchdog_reload(void *owner){(void)owner;return 1;}
 /* The NPU service is in every image; this session does not grant it, so its finished state is never asked. */
 static int os_npu_complete(void){return 0;}
-static const struct { const void *manifest; } ss_application={(void *)1};
+extern uint64_t os_application_window_us;     /* apps/os/os.h; services.c defines it */
+static const struct { void (*main)(void); } ss_application={(void (*)(void))1};
 #ifndef SERVICES_SOURCE
 #define SERVICES_SOURCE "../apps/os/services.c"
 #endif

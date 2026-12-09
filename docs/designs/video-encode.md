@@ -1,0 +1,241 @@
+# Design: the video encoder service and its cold start
+
+Status: the cold start, the OS service, the class interface and the venc-check application are implemented, host-modeled and
+linked into an image that passes the host admission; no board run has happened. Stage 1 of the encoder work ends with one JPEG encode on a board; this document fixes what stage 1 builds so that
+stages 2 (repeated frames) and 3 (H.264) need no new structure.
+
+## Purpose and shape
+
+Any application that holds raw pictures and needs compressed ones uses the encoder: a camera pipeline that sends
+frames over a network, a recorder, a thumbnail generator. The encoder is a device class like the decoder
+([video-decode-os.md](../video-decode-os.md)): a session grants `video-encode` (`tools/session.py build --device video-encode`), one OS owner task
+makes every register access, and the application calls a class interface. The interface names no application and no
+platform. It takes a picture format, dimensions, a codec and its parameters, and buffers that the application owns; the
+per-part facts (register values, supported sizes and formats) stay behind it in the encoder binding, and the board
+description supplies the clock and the interrupt. A second encoder part would add a binding and a description entry,
+not a change to the interface.
+
+Buffers belong to the application through the memory ledger. The owner never copies a frame: it maps the
+application's input region read-only and its output region write-only for the encoder's IOMMU master (master 3),
+checks the extents against the regions, and detaches them when the application releases them. Completion is the
+encoder's interrupt (INTID 80), delivered to the owner task, which wakes the caller. Nothing polls the device.
+
+## The cold start of the encoder
+
+The board leaves the encoder dark at FEL entry: PLL_VE1 is disabled at `0x41205600`, the module word `+0xa80` is 0, and
+the critical MBUS clock `0x5e4` bit 1 is closed (`0x5e4` reads `0x4`). The encoder's cold start is the decoder's
+([video-pll.md](video-pll.md)) on the encoder's own registers. Every register and bit comes from the pinned vendor
+sources: the clock tree `ccu-sun60iw2.c`, the device tree `sun60iw2p1.dtsi` (ve2 node), the VE driver `cedar_ve.c`,
+and the PCK600 domain driver `pck600_domains.c`.
+
+| Step | Decoder | Encoder | Source |
+| --- | --- | --- | --- |
+| Power domain | 2 | 3, VE_ENC; same delay row (`0x1f1f1f`, `0x1f1f`, `0x08080808`, `0x0808`, `8`) | `pck600_domains.c` 540-560; the power-domain check compares the rows |
+| Supply | DCDC2, 800 mV | DCDC2, 800 mV (VDD-VE) | [video-pll.md](video-pll.md), supply |
+| Critical gates | `0x5c0` bit 0, `0x5e0` bit 14, `0x5e4` bit 18 | `0x5c0` bit 1 (`ve-enc-ahb-gate`), `0x5e0` bit 12 (`ve-mbus-gate`), `0x5e4` bit 1 (`ve-mclk`) | `ccu-sun60iw2.c` 617-620, 668-671, 729-732 |
+| MBUS clock open | key value `0x40302` ORed into `0x5e4` | the same write: it sets bits 1, 8, 9 and 18 together | `ccu_gate.c` 213-240 |
+| Reset release, bus gate | `0xa8c` bits 18, 2 | `0xa8c` bits 16, 0 | `ccu-sun60iw2.c` 987-990, 2099 |
+| Module word | `0xa88`, mux 1 = PLL_VE0 | `0xa80`, mux 1 = PLL_VE1 | `ccu-sun60iw2.c` 965-981 |
+| PLL | `0x220`, N=78, P0=3 | `0x240`, N=78, P0=3: the same word `0x00204d00` | `ccu-sun60iw2.c` 291-333: identical fields and limits |
+| Pulse | `VE+0x804` bits 0 and 4 | `VE+0x804` in the encoder window | `cedar_ve.c` 388-405, 1836 (`ve_top_reg_offset` 0x800) |
+| Identity | window `+0xe0`, three versions | window `+0x8e0`, `0x0003331000021320` | existing descriptor |
+| Interrupt | INTID 81 (SPI 49) | INTID 80 (SPI 48) | `sun60iw2p1.dtsi` 847-893 |
+
+The order is the vendor's (`cedar_ve.c` 144-148): reset released, rate set with the module clock closed, MBUS gate, bus
+gate, module clock last. The PLL table is the manual's enable method 2 with the kernel's lock wait, as the decoder's. At
+the FEL word the LDO is already on, so the table writes `0x41204d00`, `0xc1204d00`, `0xe1204d00`, waits for three LOCK
+reads, then writes `0xe9204d00` and reads `0xf9204d00`. The close runs in the reverse order and leaves `0x01204d00`.
+
+One difference matters for ownership. Opening `0x5e4` bit 1 also sets bit 18, the decoder's gate, because the key value
+is one write. The encoder's open therefore leaves the decoder's MBUS clock open, as the decoder's open leaves the
+encoder's. Both are critical clocks in the vendor tree.
+
+What no source states, and the board must show: how the encoder's `VE+0x804` pulse bits read back (the decoder's read
+zero), and whether the encoder has an autonomous power word like the decoder's `0x1b10`. The cold start checks neither;
+the record keeps the words read.
+
+## What the host check covers
+
+`checks/video-encode-cold.py` runs the actual binding, the clock and PCK managers and the power-domain owner against a
+register model that starts from the FEL words. It asserts the 11 open writes and 7 close writes above in order, that the
+binding writes no PCK600 word and no master gate, that every read passes the native read allowlist and every CCU write
+the native write rule, and that the lock wait spaces its reads at least 4 microseconds apart. It also covers domain 3
+adopted ON, PLL_VE1 adopted or left enabled, refusals before any write, a PLL that never locks closed by the fault close,
+and 21 mutants.
+
+## The clock point: PLL_VE1 at 624 MHz
+
+| | |
+| --- | --- |
+| Rate | PLL_VE1 at 624 MHz: N=78, P0=3, a 1,872 MHz oscillator divided by 3; the encoder module at mux 1, divider 1 |
+| Rail | DCDC2 at 800 mV, which the decoder run already used at this rate on PLL_VE0 |
+| Source | `sun60iw2p1-cpu-vf.dtsi` 2142-2189 (VE table, 624 MHz at 800 mV, every bin); `cedar_ve.c` 351-366; the ve2 node gives the encoder PLL_VE1 as its parent |
+| Why it is new | PLL_VE1 has never been enabled on a board; the factors are the qualified PLL_VE0 ones on a PLL with an identical register layout |
+| Time budget | the reset takes 16.68 s; open about 1 ms of register work after the supply verification (at most 105 ms from provider start); PLL lock wait at most 420 us; one encode bounded at 100 ms; close under 1 ms; the run ends in about 22 s, as the decoder run did |
+| Failure handling | a PLL that does not lock fails the open with the PLL enabled and the output closed; the close then disables it. No module clock opens before LOCK and the output gate |
+
+## The service and the interface
+
+`include/sunstone_video_encode.h` is the class interface: `ss_video_encode_caps`, `open`, `close`, `ss_video_encode_jpeg`,
+`done`, `fault` and `wait`, with the decoder's conventions (each call returns 1, 0 or -1 and is repeated after
+`ss_video_encode_wait`). A job names the picture format, size and quality; the part reports what it accepts through
+`caps`, and a request outside it is refused with the step `ENCODE_PARAMS`. The first part accepts one geometry, NV12 at
+640 by 480 and quality 75, because the vendor trace that the executor programs from covers that picture only
+([jpeg-encode-native.md](../jpeg-encode-native.md)); a request for another size is refused, not approximated.
+
+`apps/os/video_encode.c` is the owner. It is a service library that an image links when its application lists
+`sunstone-a733-os-video-encode` in LIBRARIES. The shared video unit core is its own library, linked once for an image that
+carries the decoder, the encoder or both (cmake/sunstone-image.cmake); an image with both links and has 12 start entries. The owner task runs at priority 3 on core 5. The service differs from the
+decoder's in three places:
+
+- **Buffers.** The application owns the picture and the output file as large regions of its ledger. The owner stages the
+  picture in a guarded non-cacheable buffer below the IOMMU's physical limit, maps it read-only, and maps its own output
+  buffer for master 3, so the device never sees an application region. The copy costs the owner's CPU time, which
+  `busy_ticks` reports; mapping the application's regions directly would remove it and needs cache maintenance on
+  write-back memory, which stage 2 takes up.
+- **Completion.** The owner arms INTID 80, writes the trigger and blocks. The handler masks the line and notifies the owner,
+  which polls the status word once, acknowledges it by writing the nibble back (the level-triggered line drops), checks that it
+  reads clear, reads the bit count and runs the fault scan before it copies the file. The executor gained the acknowledgment
+  and read-back states for this.
+- **File.** The part writes entropy data after the 623-byte header that the owner places at the start of its output buffer;
+  the owner appends the end-of-image marker, copies the file into the application's region and hashes it.
+
+## Board stages
+
+Stage 1 is one run of the `venc-check` image (`-DSUNSTONE_APPLICATION=venc-check`) on a board with the session grant of the
+CPU clock points and `--device video-encode`. The application generates the picture of `apps/venc-check/frame.h`, opens, encodes,
+closes and returns the record and the file. `apps/venc-check/host.py` decodes the result, decodes the file with ffmpeg and
+reports PSNR per plane against the source and against the quiesced prediction of the file's own quantiser tables.
+
+**Expected quality.** The tables are the standard Annex K tables scaled for quality 75 (scale 50 percent). The host
+simulates the standard pipeline on the source with those tables (8-by-8 DCT, quantise, dequantise, inverse DCT) and predicts
+the PSNR per plane. The synthetic picture is smooth with a few steps, so the quantiser costs little: the prediction is
+48.5 dB for luma and 54.1 dB for each chroma plane. A measured value
+within 0.75 dB of the prediction passes. The same simulation against ffmpeg's own JPEG encoder differed from its round trip by
+0.1 to 0.3 dB, which is the rounding spread the tolerance covers.
+
+**Time budget.** Terms from [the runner's measurements](../board-runner.md#time-budget-in-the-hypothesis): reset 16.68 s worst,
+rails 15.9 s, DRAM 17.4 s, prepare 1.6 s, launch with a 1.2 MB OS image about 5 s and no input upload, restore of rails 13 s. The
+image's own work: the CPU clock wait at most 2 s, supply verification at most 105 ms, domain 3 at most 10 ms, PLL lock at most
+420 us, the picture generation and the encode (device bound 100 ms, expected a few milliseconds) and the close, all inside the
+5 s run deadline. The run finishes well inside the 60 s session lifetime; the decoder's stage-2 run took 25 s end to end.
+
+**Prediction.** The record's PLL_VE1 word reads `0x41205600` at entry, `0xf9204d00` when started and `0x01204d00` after the close; the
+module word `0x81000000` then `0x01000000`; reset and bus gate `0x10001` then 0; `0x5e4` reads back `0x40306`; the identity is
+`0x0003331000021320`; domain 3 answers ON; one INTID 80 interrupt is taken while armed and none stray; master 3 has no IOMMU fault;
+every guard byte is intact; the executor makes 159 writes with the trigger `0xb18 = 0x10008` the 158th; the file is a baseline
+640 by 480 JPEG with 4:2:0 sampling.
+
+## Board result of stage 1
+
+Run `1796819264526353770-c5a09965` (port 3-1) was refused at the domain-3 row with nothing written: the owner's native allowlist
+covered the PPU blocks of domains 1, 2, 4 and 5. Run `1796819447733440205-86e48741`, after block 3 joined the list, returned and
+matched the cold-start prediction: PLL_VE1 locked in 4 reads, domain 3 was adopted ON, 159 executor writes with the trigger at
+write 158, one INTID 80 interrupt, no stray, master 3 fault-free and every guard intact. One frame:
+
+| Term | Value |
+| --- | --- |
+| Trigger to completion interrupt | 1.12 ms (the encode time of a 640 by 480 frame) |
+| Interrupt to acknowledgment | 38 us |
+| Request to trigger (staging copy and programming) | 1.51 ms |
+| Owner CPU time for the picture | 4.16 ms (copy in 460,800 bytes, programming, completion, copy out and hash) |
+| Application call, request to answer | 5.29 ms |
+| File | 14,054 bytes, baseline, 4:2:0, Annex K tables at quality 75 |
+| PSNR, luma | 48.36 dB (quantiser prediction 48.46) |
+| PSNR, Cb and Cr | 53.27 and 53.30 dB (prediction 54.10 and 54.12) |
+
+The input is NV12: reading the same bytes as planar gives 14 dB. The chroma figures are 0.83 dB under the prediction, over the
+0.75 dB tolerance that this document set before the run; the cause is not yet known (the device's fixed-point transform or
+quantiser rounding for chroma are the candidates) and the record is `failed` for that reason alone. The owner's CPU time is
+dominated by the staging and file copies through non-cacheable memory, which the streaming stage removes.
+
+## CPU cost of a frame and the chroma gap
+
+**Where the 4.16 ms went.** Stamps in the record place it: 2.4 ms in the byte-wise scan of the poisoned guard pages (16 KiB of
+non-cacheable reads at about 150 ns), about 1 ms in the 460,800-byte copy into non-cacheable memory, and the rest in the 159
+register writes. The scan checked what the IOMMU already guarantees (a transfer past the extent faults), so it was removed. The
+owner now maps the application's regions in place, cleans the picture's lines by range (41 us for 7,200 lines) and cleans and
+invalidates the output's by range, so no copy remains. Programming cost 7 us a write because each write was its own register-lock hold with
+lease checks and clock reads; the 24 programming words and 128 quantiser words are now two batches. Result, same file bit for bit:
+
+| Run | Owner time per frame | Programming |
+| --- | --- | --- |
+| stage 1 (staging copies, byte scan, single writes) | 4.16 ms | about 1.1 ms |
+| in-place mapping, range maintenance | 1.41 ms | 1,132 us |
+| plus batched writes | 0.555 ms | 289 us |
+
+The encode itself takes 1.12 ms, so the owner still spends half that. What remains is 289 us of programming (14 polls with reads and the
+two batches), 209 us after the interrupt (acknowledgment, count, the IOMMU scan, a 14 KB range operation, the hash, the record's
+reads) and 57 us before it. Stage 2's streaming removes most of it: a stream programs the quantiser and the geometry once, writes only the
+addresses, trigger and acknowledgment per frame, and overlaps the owner's work on frame N with the encode of frame N+1.
+
+**The chroma gap.** The decoded chroma equals the prediction's in every AC level: all 75,600 AC levels of each chroma plane
+equal the prediction's, though most are zero. Only the DC level differs, and by a fixed rule: with the block's DC coefficient c (the sum of its
+level-shifted samples over 8) and the chroma divisor 9, the device rounds up from 7 of 9 where the standard rounds up from 4.5
+(a DC that reads 2 low in chroma, 0.25 of a pixel level; the bias in the decoded chroma is -0.27 to -0.28). Luma's DC threshold lies
+at 3.5 to 3.6 of 8 where the standard has 4. So the prediction and the setup are right (the file's tables are the standard ones, and the
+prediction matches ffmpeg's own encoder to 0.3 dB); the device quantises the DC coefficient with its own rounding. The frame is smooth, so
+few blocks have AC energy and the DC rule shows alone. The next run encodes a textured frame, which exercises every coefficient position,
+and the prediction then gets the measured DC rule as a stated, tested model of the part.
+
+## Stages
+
+1. One JPEG encode of a 640 by 480 frame generated on the board, decoded on the host and compared by PSNR with the
+   source (above). The JPEG programming is the pinned vendor trace's, which has never run on a board, so the first run tests it as
+   well as the clock; a bad picture will show in the output and the record.
+2. Repeated frames of any size, quality and format on one open (below).
+3. H.264, from the existing binding.
+
+## Stage 2 plan
+
+Two limits bind stage 2: no fixed picture size, and the decoder and encoder in one image.
+
+**Geometry, quality and format as functions.** Every register that the VGA trace fixes is a function of the job: width,
+height, strides, pixel format, quality and the buffer addresses. The hardware limits come from the part (the manual: 64
+megapixels in a snapshot; 4K at 15 frames per second), checked against the library's own size test (`jpegInitSize`), and the
+interface reports them through `ss_video_encode_caps`. The derivation, before any board run:
+
+1. Trace the pinned vendor library (`JpegEncEncode`) under the instruction emulator that produced the VGA trace, for a grid of
+   sizes (multiples and non-multiples of 16, odd and very wide shapes), every pixel format the library accepts and
+   qualities 1, 25, 50, 75 and 100. The emulator needs no device.
+2. Express each written word as a closed form of the job (the VGA values suggest `0xa00` and `0xa2c` carry the size in
+   8-pixel units and `0xa14` the 16-pixel column count; the planar offsets `0xa7c` and `0xa80` follow the plane sizes). A form is
+   accepted only when it reproduces every traced point and has a reason in the vendor sources; a table of points is not.
+3. Derive the file header from the job: the quantiser tables from the standard scaling of the Annex K tables, the frame header from
+   the size, the rest fixed; the 128 reciprocal words from the tables. The host test compares header and words with the traced
+   ones for the whole grid.
+4. Size every buffer from the job: the staging buffers from the picture and the output buffer from the worst-case file the
+   library's own bound gives for the picture, with the capacity register and the interrupt bound scaled to the size.
+
+The pixel format of the VGA trace is open: it supplies a chroma address at Y plus 307,200 bytes and a third at Y plus 384,000,
+which is also exactly where a planar 4:2:0 picture's Cr plane would start. The first board run therefore also judges
+the format: `venc-check/host.py` reports the chroma PSNR against both readings of the same bytes, NV12 (interleaved) and planar
+(Cb then Cr), so one run settles which one stage 1 programmed.
+
+**Streaming.** One open serves many frames: the binding takes a new job per picture on the same mappings and the same
+deadline policy (a job's deadline is its own), the owner keeps a ring of staging buffers sized at open from the largest
+picture declared there or per call, and the interface becomes a queue of jobs with one completion per picture. The owner overlaps
+the CPU copy of frame n+1 with the device encoding frame n; the interrupt wakes it for the acknowledgment and copy-out. The
+application's buffers can be mapped directly once cache maintenance on write-back memory is in the owner's path (clean the
+picture before the trigger, invalidate the output after the interrupt), which removes the staging copy. The stage reports frames
+per second at 640 by 480 and 1280 by 720, the 99th-percentile per-frame latency from request to written output, and the owner's CPU
+time per frame, from the same stamps as stage 1.
+
+**Decoder and encoder in one image.** The shared unit core is split out (done; see above). What else the two services touch in
+common, and why none of it needs a reference count:
+
+| Shared resource | Decoder | Encoder | Rule |
+| --- | --- | --- | --- |
+| PLL | PLL_VE0 (exclusive scope) | PLL_VE1 (exclusive scope) | different PLLs; each service programs and stops its own |
+| Power domain | 2 | 3 | different rows of the one owner |
+| `0x5e4` MBUS clock gates | bit 18 | bit 1 | one key write sets all four bits; a second opener finds the key set and writes nothing; neither closes it |
+| Reset and bus gates `0xa8c` | bits 18, 2 | bits 16, 0 | disjoint owned bits in the native write rule |
+| Register lock, IOMMU owner, GIC | shared | shared | already serialize by lock and by master |
+| PCK client, rail token | first free client, own owner id | second free client, own owner id | distinct leases |
+
+A reference count appears only when two consumers need one PLL: the encoder's module running on PLL_VE0, or the decoder's on
+PLL_VE1. Neither service does; the write rule refuses a retune of a PLL while another module runs on it, which is the guard that a
+count would replace. When a consumer must share a PLL, the clock registry's shared scope already counts holders.
+
+The image check of stage 2 links both services and opens both in one run: decode the stage-1 file back to YU12 and compare it with
+the source frame, which also exercises the 0x5e4 and IOMMU interplay.
