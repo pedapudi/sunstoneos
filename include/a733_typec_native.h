@@ -40,6 +40,7 @@ struct a733_typec_native {
      * low while VBUS was on, 3 the provider's progress or power deadline lapsed, 4 the provider revoked or another
      * stop input, 5 a pin access, 6 the command deadline. */
     unsigned stop_reason;
+    unsigned power_retry; /* The last power poll found a lease registry or the pin lock BUSY: poll again at once. */
 };
 /* One fixed TYPEC24 boot owner; zero private storage once before scheduling.
  * Physical qualification includes exact SY6280 population, source capacity,

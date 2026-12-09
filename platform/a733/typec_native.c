@@ -312,7 +312,12 @@ int a733_typec_native_power_poll(struct a733_typec_native *n)
     }
     /* Shutdown cannot depend on a live PMIC task: its shared I2C mutex may
      * already be retained. The permanent clock/rail/pin ownership remains. */
+    /* BUSY is momentary contention and admits no conclusion: with no stop input the source stays as it is and the task
+     * polls again after POWER_RETRY_US. The provider's progress and power deadlines still bound VBUS: a contention that
+     * outlasts them stops the source at the next poll. */
+    n->power_retry=0;
     int owned=ownership(n,1);
+    if(!owned&&!stop){n->power_retry=1;return 1;}
     if(owned!=1){
         why=1;(void)power_stop(n,t);
         if(owned<0)n->power_fault=1;
@@ -322,8 +327,9 @@ int a733_typec_native_power_poll(struct a733_typec_native *n)
         uint32_t level=0;
         enum a733_pins_result x=a733_pins_read_inputs_banked(n->config.pins,&n->pin,
             n->wiring->irq_bank,1u<<n->wiring->irq_pin,&level,d);
-        if(x!=A733_PINS_OK||!(level&(1u<<n->wiring->irq_pin))){why=x==A733_PINS_OK?2u:5u;stop=1;}
-        if(x!=A733_PINS_OK&&x!=A733_PINS_BUSY){(void)power_stop(n,t);n->power_fault=1;return -1;}
+        if(x==A733_PINS_BUSY)n->power_retry=1;
+        else if(x!=A733_PINS_OK){why=5;(void)power_stop(n,t);n->power_fault=1;return -1;}
+        else if(!(level&(1u<<n->wiring->irq_pin))){why=2;stop=1;}
     }
     if(stop&&!power_stop(n,t))return -1;
     if(stop&&d>n->power_shutdown_deadline)d=n->power_shutdown_deadline;
@@ -336,6 +342,7 @@ int a733_typec_native_power_poll(struct a733_typec_native *n)
         }
         enum a733_pins_result r=a733_pins_write_outputs(n->config.pins,&n->pin,n->wiring->vbus_bank,
             1u<<n->wiring->vbus_pin,desired==2?1u<<n->wiring->vbus_pin:0,d);
+        if(r==A733_PINS_BUSY&&!stop){n->power_retry=1;return 1;}
         if(r!=A733_PINS_OK){
             why=5;(void)power_stop(n,t);
             if(r!=A733_PINS_BUSY){n->power_fault=1;answer(n,command,2);}
@@ -355,6 +362,7 @@ uint64_t a733_typec_native_power_next(struct a733_typec_native *n,uint64_t t)
     /* A shutdown or command the last poll could not write: its pin lock was busy. */
     if((n->power_shutdown_deadline&&output!=1)||(command&&!atomic_load_explicit(&n->result,memory_order_acquire)))
         return t+POWER_RETRY_US;
+    if(n->power_retry)return t+POWER_RETRY_US;
     if(output!=2&&command!=2)return UINT64_MAX;
     uint64_t progress=atomic_load_explicit(&n->provider.progress_until,memory_order_acquire);
     uint64_t power=atomic_load_explicit(&n->provider.power_until,memory_order_acquire);

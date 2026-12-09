@@ -271,7 +271,19 @@ unsigned typec_native_check(void)
         assert(port.provider.state==A733_TYPEC_MONITOR&&typec_steady_reads);return 0;
     }
     if(typec_fault_case==6){
+        /* A busy registry admits no conclusion: the source stays on and the power task polls again soon. */
         atomic_store(&clocks.busy,1);current_task=3;
+        assert(a733_typec_native_power_poll(&port)==1&&!port.power_fault&&port.power_retry);
+        assert(!atomic_load(&port.provider.revoked)&&atomic_load(&port.output_state)==2);
+        assert(a733_typec_native_power_next(&port,typec_test_time)<=typec_test_time+50);
+        /* So does the pin lock held by another task while the power task reads INT_N (on the board the provider task
+         * arms the INT_N interrupt under it: entry 1796802871446315087-dfcf2c0a). */
+        atomic_store(&clocks.busy,0);queue_owner[A733_PLATFORM_REGISTER_LOCK]=(void *)4;
+        assert(a733_typec_native_power_poll(&port)==1&&!port.power_fault&&port.power_retry);
+        assert(!atomic_load(&port.provider.revoked)&&atomic_load(&port.output_state)==2);
+        queue_owner[A733_PLATFORM_REGISTER_LOCK]=0;atomic_store(&clocks.busy,1);
+        /* Contention that outlasts the provider's progress deadline stops the source. */
+        typec_test_time=atomic_load(&port.provider.progress_until);
         assert(a733_typec_native_power_poll(&port)==-1&&!port.power_fault);
         assert(atomic_load(&port.provider.revoked)&&atomic_load(&port.output_state)==2);
         atomic_store(&clocks.busy,0);typec_test_time+=25;
