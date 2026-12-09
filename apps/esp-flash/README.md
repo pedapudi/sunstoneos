@@ -1,8 +1,7 @@
 # Flash an Espressif microcontroller over USB serial
 
-Status: implemented and host-tested against a model of the ESP32-S3 loader. The image builds except for two USB serial
-calls that the USB class does not publish yet (listed under "What the USB serial class must provide"). No board run has
-used it.
+Status: implemented and host-tested against a model of the ESP32-S3 loader. On board 3-3 it has identified an
+ESP32-S3 over USB-Serial-JTAG; writing and the reset into the new firmware are being qualified.
 
 This directory holds two things:
 
@@ -41,7 +40,8 @@ SunstoneOS USB serial class. The OS contains no flashing code.
 since erasing one would erase part of another. Every region must end within the detected flash. It then writes each
 region and compares the chip's MD5 of the written range with the region's MD5.
 
-`espflash_run` resets the chip into its flash firmware and waits for it to enumerate again.
+`espflash_run` resets the chip into its flash firmware. A chip whose USB serial port is part of the chip may keep its USB
+connection through the reset (the ESP32-S3's USB-Serial-JTAG does) or enumerate again; either attachment will do.
 
 Each call returns an `enum espflash_status` (0 is success). Nothing prints. `struct espflash_report` records the chip,
 its revision, MAC, flash size, the USB identity, connection and reset times, and for each region its status, attempts,
@@ -50,7 +50,12 @@ write time and verify time. A failure records the esp-serial-flasher error code 
 ### Recovery
 
 - **Lost or corrupted packet.** esp-serial-flasher sends a block up to three times with the same sequence number.
-- **Device drops off the bus** (power loss or a reset). The port waits for the device to enumerate again, the
+- **Device stops taking data.** The host sets no deadline on a transfer, because a device may NAK while it is busy,
+  for example while the stub erases flash. The port's deadline is the operation's own timeout (below). When it passes,
+  the port cancels its pending write or line-control request and the loader resends the block with the same sequence
+  number on the same connection. A region whose blocks keep failing starts again from its begin command.
+- **Device drops off the bus** (a power loss or an unplug; the identity reads no device or a new attachment number).
+  The port waits for the device to enumerate again, the
   component re-synchronizes through ROM download mode, and the region is rewritten from its start. A region gets three
   attempts.
 - **Device does not return** within 5.15 s, the USB 2.0 bound for attach debounce, port reset and one request. The
@@ -172,19 +177,20 @@ region that failed and each unmet expectation.
 Build the image with `SUNSTONE_A733_OS=ON`, `SUNSTONE_A733_OS_USB_CLASSES=ON`, `SUNSTONE_BOARD_USB2_IRQ=ON` and
 `SUNSTONE_APPLICATION=esp-flash`; the target is `sunstone-a733-os-esp-flash`.
 
-## What the USB serial class must provide
+## What the USB serial class provides
 
-The component needs two calls that the USB serial class does not publish yet. `usb_serial_lines.h` declares them
-until the class does, and the image does not link without them:
+Besides data transfers, the component uses three USB serial calls that are general to serial devices:
 
 - `ss_usb_serial_control(sequence, lines)` sets DTR (bit 0) and RTS (bit 1) with a CDC-ACM SET_CONTROL_LINE_STATE
-  request. Its result arrives through `ss_usb_serial_config_result`. The reset sequences need each line state held
-  for 50 to 100 ms; the line coding call always sets both lines.
+  request; its result arrives through `ss_usb_serial_config_result`. The reset sequences hold each line state for
+  50 to 100 ms.
 - `ss_usb_serial_identity(&identity)` returns the attached device's vendor ID, product ID, serial-number string and an
-  attachment counter that changes on every new enumeration. The counter is how the port tells a re-enumerated device
-  from the one before the reset.
+  attachment counter that changes on every new enumeration. The counter is how the port tells a device that left the
+  bus from a request that was only lost.
+- `ss_usb_serial_write_cancel` and `ss_usb_serial_config_cancel` end the port's own request at its deadline; the result
+  call then returns 2.
 
-Both are general to USB serial devices; neither is specific to Espressif chips.
+`usb_serial_lines.h` declares the first two for a tree that predates them.
 
 ## Host check
 

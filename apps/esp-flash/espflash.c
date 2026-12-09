@@ -70,6 +70,7 @@ int espflash_serial_mac(const char *text, uint8_t mac[6])
 static int fail(struct espflash *flash, int status, esp_loader_error_t error)
 {
     flash->report->drops = flash->port ? flash->port->drops : 0;
+    flash->report->cancels = flash->port ? (uint16_t)flash->port->cancels : 0;
     flash->report->status = (uint32_t)status;
     flash->report->loader_error = (uint32_t)error;
     return status;
@@ -291,13 +292,16 @@ int espflash_write(struct espflash *flash, const struct espflash_region *regions
             /* A wrong MD5 from a device that stayed attached is a result, not a transfer error: report it. */
             if(region_status == ESPFLASH_MD5 && flash->port->drops == drops) break;
             if(region_status == ESPFLASH_SOURCE) break;
-            flash->connected = 0;
+            /* Re-synchronize only a device that left the bus; on the same attachment the region starts again from its
+             * begin command. */
+            if(flash->port->drops != drops || flash->port->gone) flash->connected = 0;
         }
         if(rr) rr->status = region_status;
         if(region_status != ESPFLASH_OK) return fail(flash, (int)region_status, e);
     }
     report->failed_region = 0;
     report->drops = flash->port->drops;
+    report->cancels = (uint16_t)flash->port->cancels;
     report->status = ESPFLASH_OK;
     return ESPFLASH_OK;
 }
@@ -314,6 +318,7 @@ int espflash_run(struct espflash *flash)
     int back = espflash_port_attached(flash->port, ESPFLASH_REENUMERATE_MS);
     flash->report->reset_us = espflash_now_us() - start;
     flash->report->drops = flash->port->drops;
+    flash->report->cancels = (uint16_t)flash->port->cancels;
     return back ? ESPFLASH_OK : fail(flash, ESPFLASH_RESET, 0);
 }
 

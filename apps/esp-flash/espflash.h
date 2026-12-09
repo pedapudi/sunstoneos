@@ -64,7 +64,8 @@ struct espflash_region_report {
 struct espflash_report {
     uint32_t status, loader_error, failed_region, resyncs;
     uint32_t chip_id, revision, flash_bytes, stub;
-    uint16_t vid, pid; uint8_t mac[6], reserved[2];
+    uint16_t vid, pid; uint8_t mac[6];
+    uint16_t cancels;            /* requests cancelled at their deadline (lost packets, not drops) */
     char part[16];
     uint64_t connect_us, reset_us;
     uint32_t regions, drops;     /* drops: times the device left the bus, resets included */
@@ -102,7 +103,8 @@ struct espflash {
 int espflash_connect(struct espflash *flash, struct espflash_port *port, const struct espflash_target *target,
                      struct espflash_report *report);
 /* Check every region against the others and the detected flash size, then write and MD5-check each in order. A block is
- * retried with its sequence number; a device that drops off the bus is re-synchronized and the region rewritten. */
+ * retried with its sequence number; a region whose blocks keep failing starts again from its begin command; a device
+ * that drops off the bus is re-synchronized and the region rewritten. */
 int espflash_write(struct espflash *flash, const struct espflash_region *regions, size_t count);
 /* Reset the chip into its flash firmware and wait for it to enumerate again. */
 int espflash_run(struct espflash *flash);

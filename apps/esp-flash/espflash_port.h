@@ -29,6 +29,7 @@ struct espflash_port {
     size_t rx_pos;
     int rx_held;
     uint32_t drops;             /* times the device left the bus */
+    uint32_t cancels;           /* requests the port cancelled at their deadline */
     int gone;                   /* it left and did not come back within ESPFLASH_REENUMERATE_MS */
     struct ss_usb_serial_identity device;
 };

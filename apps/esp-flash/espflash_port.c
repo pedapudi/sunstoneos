@@ -7,11 +7,15 @@
  * consumed in place and released. Every wait sleeps on the class (ss_usb_wait) or the counter (ss_wait_until); nothing
  * polls.
  *
- * A device that leaves the bus (a reset of the chip, an unplug) makes the class calls return -1. The port then waits for
- * the device to attach again, counts the drop and fails the operation in progress with ESP_LOADER_ERROR_TIMEOUT, which
- * the loader treats like a lost answer: SYNC retries, a block write retries with its sequence number, and espflash.c
- * re-synchronizes a region whose writes keep failing. A device that does not come back within ESPFLASH_REENUMERATE_MS
- * marks the port gone: every operation then fails at once, until espflash_port_attached finds a device again.
+ * The host sets no deadline on a transfer: a device may NAK for as long as it is busy (the stub erasing flash), so each
+ * operation's deadline is the loader's timer, which espflash.c derives from the operation (start_timer, floor_ms). When
+ * it passes, the port cancels its own pending write or control request (ss_usb_serial_write_cancel,
+ * ss_usb_serial_config_cancel) and collects the result. A cancelled or failed request on an unchanged attachment is a
+ * lost packet: the operation fails with ESP_LOADER_ERROR_TIMEOUT, and the loader resends the command, a data block with
+ * its own sequence number. Only a device that has left the bus (the identity reads no device, or a new attachment number)
+ * is re-synchronized: the port waits for an attachment, counts the drop, and espflash.c rewrites the region. A device
+ * that does not come back within ESPFLASH_REENUMERATE_MS marks the port gone: every operation then fails at once, until
+ * espflash_port_attached finds a device again.
  *
  * The reset sequences are esp-serial-flasher's for USB-Serial-JTAG (port/esp32_usb_cdc_acm_port.c,
  * usb_serial_jtag_enter_bootloader and usb_serial_jtag_reset_target), with its default hold times. */
@@ -23,6 +27,9 @@
 #define BOOT_HOLD_MS 50u        /* SERIAL_FLASHER_BOOT_HOLD_TIME_MS default */
 /* A control request completes within the 5 s the USB 2.0 specification allows a standard request (9.2.6.4). */
 #define CONTROL_MS 5000u
+/* After a cancel the host stops the transfer with an xHCI Stop Endpoint command, which Linux bounds by the same 5 s
+ * (XHCI_CMD_DEFAULT_TIMEOUT); a result that does not come within that is treated as a failed request. */
+#define CANCEL_MS 5000u
 
 static struct espflash_port *self(esp_loader_port_t *p) { return (struct espflash_port *)(void *)p; }
 
@@ -64,22 +71,36 @@ static void release_rx(struct espflash_port *port)
     port->rx_pos = 0;
 }
 
-/* The class keeps a submitted buffer until it reports the write's result, also across a disconnect, so the buffer is
- * reused only after the result. Returns 1 written, 0 deadline passed, -1 failed or disconnected. */
+/* The class keeps a submitted buffer until it reports the write's result, also across a disconnect and a cancel, so the
+ * buffer is reused only after the result. At the deadline the write is cancelled. Returns 1 written, 0 cancelled (the
+ * device took only part of it, or none), -1 failed. */
 static int finish_inflight(struct espflash_port *port, uint64_t deadline_us)
 {
+    int cancelled = 0;
     while(port->inflight) {
         size_t actual = 0;
         int r = ss_usb_serial_write_result(port->inflight, &actual);
         if(r == 1) { port->inflight = 0; return 1; }
+        if(r == 2) { port->inflight = 0; port->cancels++; return 0; }
         if(r < 0) { port->inflight = 0; return -1; }
-        if(!class_wait(deadline_us)) return 0;
+        if(class_wait(deadline_us)) continue;
+        if(cancelled) { port->inflight = 0; return -1; }   /* no result within CANCEL_MS of the cancel */
+        cancelled = 1;
+        if(ss_usb_serial_write_cancel(port->inflight) == 1)
+            deadline_us = espflash_now_us() + (uint64_t)CANCEL_MS * 1000u;
     }
     return 1;
 }
 
-/* The device left the bus: wait for its write result, drop what was buffered and received, and wait for an attachment
- * other than the one that left. */
+/* Whether the device has left since the port last saw it: no device, or another attachment. */
+static int device_left(struct espflash_port *port)
+{
+    struct ss_usb_serial_identity id;
+    return ss_usb_serial_identity(&id) != 1 || id.attachment != port->device.attachment;
+}
+
+/* The device left the bus: drop what was buffered and received, and wait for an attachment other than the one that
+ * left. */
 static void recover(struct espflash_port *port)
 {
     port->drops++;
@@ -97,19 +118,26 @@ static void recover(struct espflash_port *port)
     }
 }
 
+/* A class call failed: re-synchronize only when the device left; either way the operation's answer is lost. */
+static esp_loader_error_t lost(struct espflash_port *port)
+{
+    if(device_left(port)) recover(port);
+    return ESP_LOADER_ERROR_TIMEOUT;
+}
+
 static esp_loader_error_t submit(struct espflash_port *port)
 {
     if(port->gone) { port->fill = 0; return ESP_LOADER_ERROR_FAIL; }
     if(!port->fill) return ESP_LOADER_SUCCESS;
     int r = finish_inflight(port, port->timer_end_us);
-    if(r == 0) return ESP_LOADER_ERROR_TIMEOUT;
-    if(r < 0) { recover(port); return ESP_LOADER_ERROR_TIMEOUT; }
+    if(r == 0) { port->fill = 0; return ESP_LOADER_ERROR_TIMEOUT; }   /* the frame in flight was cut: drop the rest */
+    if(r < 0) { port->fill = 0; return lost(port); }
     uint64_t sequence = ++port->write_sequence;
     for(;;) {
         r = ss_usb_serial_write(sequence, port->tx[port->current], port->fill);
         if(r == 1) break;
-        if(r < 0) { recover(port); return ESP_LOADER_ERROR_TIMEOUT; }
-        if(!class_wait(port->timer_end_us)) return ESP_LOADER_ERROR_TIMEOUT;
+        if(r < 0) { port->fill = 0; return lost(port); }
+        if(!class_wait(port->timer_end_us)) { port->fill = 0; return ESP_LOADER_ERROR_TIMEOUT; }
     }
     port->inflight = sequence;
     port->current ^= 1u;
@@ -121,7 +149,7 @@ esp_loader_error_t espflash_port_flush(struct espflash_port *port)
 {
     RETURN_ON_ERROR(submit(port));
     int r = finish_inflight(port, port->timer_end_us);
-    if(r < 0) { recover(port); return ESP_LOADER_ERROR_TIMEOUT; }
+    if(r < 0) return lost(port);
     return r ? ESP_LOADER_SUCCESS : ESP_LOADER_ERROR_TIMEOUT;
 }
 
@@ -143,7 +171,7 @@ static esp_loader_error_t port_write(esp_loader_port_t *p, const uint8_t *data, 
     return espflash_port_write(self(p), data, size);
 }
 
-/* 1 a byte, 0 the deadline passed, -1 the device left (recovered). */
+/* 1 a byte, 0 the deadline passed, -1 the class refused (the device left: recovered). */
 static int read_byte(struct espflash_port *port, uint8_t *byte, uint64_t deadline_us)
 {
     if(port->gone) return -1;
@@ -153,7 +181,7 @@ static int read_byte(struct espflash_port *port, uint8_t *byte, uint64_t deadlin
             if(!port->rx.bytes) { (void)ss_usb_serial_release(port->rx.token); continue; }
             port->rx_held = 1; port->rx_pos = 0;
         } else if(r < 0) {
-            recover(port); return -1;
+            (void)lost(port); return -1;
         } else if(!class_wait(deadline_us)) {
             return 0;
         }
@@ -190,7 +218,7 @@ void espflash_port_discard(struct espflash_port *port)
     }
 }
 
-/* Set DTR and RTS; 0 when the request did not complete (the device may already be resetting). */
+/* Set DTR and RTS; 0 when the request did not complete within CONTROL_MS (cancelled) or failed. */
 static int lines(struct espflash_port *port, unsigned value)
 {
     if(port->gone) return 0;
@@ -201,10 +229,15 @@ static int lines(struct espflash_port *port, unsigned value)
         if(r == 1) break;
         if(r < 0 || !class_wait(deadline)) return 0;
     }
+    int cancelled = 0;
     for(;;) {
         int r = ss_usb_serial_config_result(sequence);
+        if(r == 2) { port->cancels++; return 0; }
         if(r) return r == 1;
-        if(!class_wait(deadline)) return 0;
+        if(class_wait(deadline)) continue;
+        if(cancelled || ss_usb_serial_config_cancel(sequence) != 1) return 0;
+        cancelled = 1;
+        deadline = espflash_now_us() + (uint64_t)CANCEL_MS * 1000u;
     }
 }
 

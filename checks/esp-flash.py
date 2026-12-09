@@ -16,6 +16,8 @@ Runs, each with its expected outcome:
 - stay: identify, then leave the chip in its loader (package flag): one reset, no reset into the firmware.
 - bad-checksum: one data packet arrives corrupted; the stub rejects it and the flasher resends it with the same sequence
   number, and the run completes.
+- stall: the stub takes no data for 10 s, longer than one block's timeout: the port cancels its write (result 2) and the
+  loader resends the block with its sequence number on the same attachment, with no re-sync, and the run completes.
 - drop: the device loses power after 300 kB of one region and comes back running its firmware. The flasher
   re-synchronizes, rewrites the region and completes.
 - interrupt, then a rerun: the package's interrupt_after stops the write 300 kB in and resets the chip into its partly
@@ -182,6 +184,17 @@ def main():
     flash_holds(flash, layout_a, 'bad-checksum')
     lines.append(f"bad-checksum: the rejected packet was resent with its sequence number ({seen['retries_same_seq']}x)")
 
+    decoded, _, seen, flash = execute('stall', 'stall', packages['layout-a'])
+    assert not host.failures(decoded), host.failures(decoded)
+    report = decoded['report']
+    # The cancelled write delivered nothing, so the stub sees the resent block once, in order (wrong_seq 0).
+    assert seen['cancels'] >= 1 and report['cancels'] >= 1 and seen['wrong_seq'] == 0, (report, seen)
+    assert report['drops'] == 0 and report['resyncs'] == 0, report
+    assert all(row['attempts'] == 1 for row in report['regions']), report
+    flash_holds(flash, layout_a, 'stall')
+    lines.append(f"stall: a write NAKed past its block timeout was cancelled ({report['cancels']}x) and the block resent "
+                 'with its sequence number; no re-sync')
+
     decoded, _, seen, flash = execute('drop', 'drop', packages['layout-a'])
     assert not host.failures(decoded), host.failures(decoded)
     assert decoded['report']['resyncs'] >= 1 and seen['download_resets'] >= 2, (decoded['report'], seen)
@@ -226,7 +239,7 @@ def main():
     lines.append(f'{len(refusals)} mutants refused as named; no run wrote an eFuse register')
     print('\n'.join(lines))
     print('PASS esp-flash against the ESP32-S3 model: 2 layouts, compressed and raw, identify-only, a resent packet, '
-          'a power loss, an interrupted write and an unplug with rerun complete; 10 mutants are refused')
+          'a stalled device, a power loss, an interrupted write and an unplug with rerun complete; 10 mutants are refused')
 
 
 if __name__ == '__main__':

@@ -18,6 +18,9 @@
  *   - Re-enumeration after a reset takes 300 ms of virtual time; flash erase 150 ms per 64 KiB and program 0.7 ms per
  *     256 B (typical SPI NOR datasheet values); USB moves 1 byte per microsecond. Only their order against the
  *     flasher's timeouts matters, and the timeouts are 3 s and more.
+ *   - Back-pressure: the device takes no USB data while it is still processing a command (busy_until): a write then
+ *     waits, as the host's transfer is NAKed, and its bytes reach the device only when the transfer completes. A write
+ *     cancelled before that delivers the bytes taken so far (ss_usb_serial_write_cancel, result 2).
  *   - Duplicate data packets: the stub applies a data packet only when its sequence number is the next one and
  *     answers an error otherwise. The real stub's handling of a repeated sequence number is not modelled. */
 #include "esp_flash-app.h"
@@ -54,13 +57,14 @@ static struct {
     struct { uint8_t data[CHUNK]; size_t bytes; uint64_t at; } rx[4096];
     unsigned rx_head, rx_tail;
     int rx_leased;
-    uint64_t tx_seq, tx_done_at, cfg_seq; int tx_busy, tx_failed, cfg_result;
+    uint64_t tx_seq, tx_done_at, tx_start, cfg_seq, busy_until; int tx_busy, tx_failed, tx_cancelled, cfg_result;
+    uint8_t tx_data[CHUNK]; size_t tx_bytes, tx_actual; long stall_block; uint64_t stall_us;
     /* flash operations */
     uint32_t op_offset, op_size, op_block, op_written, op_expected_seq; int op_kind; z_stream z; int z_open;
     long data_bytes_since_attach, data_packets;
     uint32_t regs[64]; uint32_t reg_addr[64]; unsigned reg_count;
     /* observations */
-    unsigned efuse_writes, resets, download_resets, flash_begins, retries_same_seq, stubs, attaches, wrong_seq;
+    unsigned efuse_writes, resets, download_resets, flash_begins, retries_same_seq, stubs, attaches, wrong_seq, cancels;
     uint32_t last_seq; int last_seq_valid;
     char console_line[256]; size_t console_len;
 } m;
@@ -126,7 +130,7 @@ static void boot(enum mode mode, uint64_t delay)
 {
     detach();
     m.mode = mode;
-    m.attach_at = m.now + delay;
+    m.attach_at = m.now + delay; m.busy_until = 0;
     m.data_bytes_since_attach = 0;
     m.console_len = 0;   /* a booting firmware starts with an empty console line */
 }
@@ -310,6 +314,10 @@ static void command(const uint8_t *p, size_t n)
     default: failed = 1; error = 0x05; break;
     }
     (void)size;
+    if(at > m.busy_until) m.busy_until = at;
+    /* The stall comes after the stall_block'th data packet of the region at 0xd0000 (random data: about 6 s per block). */
+    if(m.stall_block >= 0 && (cmd == 0x03 || cmd == 0x11) && !failed && m.op_offset == 0xd0000u &&
+       m.op_expected_seq == (uint32_t)m.stall_block + 1u) { m.busy_until = at + m.stall_us; m.stall_block = -1; }
     respond(cmd, value, data, data_n, failed, error, at);
 }
 
@@ -349,7 +357,7 @@ static void reset_in_place(enum mode to)
     m.in_len = 0; m.in_frame = 0; m.in_escape = 0; m.console_len = 0;
     if(m.z_open) { inflateEnd(&m.z); m.z_open = 0; }
     m.op_kind = 0; m.last_seq_valid = 0;
-    m.mode = RESETTING; m.reset_to = to; m.reset_at = m.now + BOOT_US;
+    m.mode = RESETTING; m.reset_to = to; m.reset_at = m.now + BOOT_US; m.busy_until = 0;
 }
 
 static void set_lines(unsigned lines)
@@ -379,12 +387,14 @@ static uint64_t next_event(void)
     return next;
 }
 
+static void service_tx(void);
 static void advance(uint64_t until)
 {
     uint64_t next = next_event();
     m.now = next < until ? next : until;
     if(m.now > 4000000000ull) { fprintf(stderr, "model: virtual time past 4000 s\n"); exit(4); }
     service_attach();
+    service_tx();
 }
 
 void ss_wait_until(uint64_t absolute_us) { if(absolute_us > m.now) advance(absolute_us); service_attach(); }
@@ -428,19 +438,47 @@ int ss_usb_serial_write(uint64_t sequence, const void *data, size_t bytes)
     service_attach();
     if(!m.attached || !bytes || bytes > CHUNK || sequence <= m.tx_seq) return -1;
     if(m.tx_busy) return 0;
-    m.tx_seq = sequence; m.tx_busy = 1; m.tx_failed = 0; m.tx_done_at = m.now + bytes;
-    device_input(data, bytes);
+    m.tx_seq = sequence; m.tx_busy = 1; m.tx_failed = 0; m.tx_cancelled = 0; m.tx_actual = 0;
+    memcpy(m.tx_data, data, bytes); m.tx_bytes = bytes;
+    m.tx_start = m.busy_until > m.now ? m.busy_until : m.now;
+    m.tx_done_at = m.tx_start + bytes;
     return 1;
+}
+
+/* The device takes a write's bytes when its transfer completes (service_tx, from every advance of time). */
+static void service_tx(void)
+{
+    if(m.tx_busy && !m.tx_failed && !m.tx_cancelled && m.tx_actual < m.tx_bytes && m.now >= m.tx_done_at) {
+        m.tx_actual = m.tx_bytes;
+        device_input(m.tx_data, m.tx_bytes);
+    }
 }
 
 int ss_usb_serial_write_result(uint64_t sequence, size_t *actual)
 {
     if(!m.tx_busy || sequence != m.tx_seq) return -1;
+    service_tx();
     if(m.tx_failed) { m.tx_busy = 0; return -1; }
-    if(m.now < m.tx_done_at) return 0;
-    m.tx_busy = 0; *actual = 0;
+    if(m.tx_cancelled) { m.tx_busy = 0; *actual = m.tx_actual; return 2; }
+    if(m.tx_actual < m.tx_bytes) return 0;
+    m.tx_busy = 0; *actual = m.tx_actual;
     return 1;
 }
+
+int ss_usb_serial_write_cancel(uint64_t sequence)
+{
+    if(!m.tx_busy || sequence != m.tx_seq) return -1;
+    service_tx();
+    if(m.tx_actual == m.tx_bytes || m.tx_failed || m.tx_cancelled) return 1;   /* finished first: its own result */
+    size_t taken = m.now > m.tx_start ? (size_t)(m.now - m.tx_start) : 0;
+    if(taken > m.tx_bytes) taken = m.tx_bytes;
+    taken &= ~(size_t)63;                       /* whole 64-byte full-speed packets */
+    m.tx_cancelled = 1; m.tx_actual = taken; m.cancels++;
+    if(taken) device_input(m.tx_data, taken);
+    return 1;
+}
+
+int ss_usb_serial_config_cancel(uint64_t sequence) { return sequence == m.cfg_seq ? 1 : -1; }
 
 int ss_usb_serial_control(uint64_t sequence, unsigned lines)
 {
@@ -492,9 +530,9 @@ static void observations(const char *path)
 {
     FILE *f = fopen(path, "w");
     fprintf(f, "{\"efuse_writes\": %u, \"resets\": %u, \"download_resets\": %u, \"flash_begins\": %u, "
-               "\"retries_same_seq\": %u, \"stubs\": %u, \"attaches\": %u, \"wrong_seq\": %u, \"now_us\": %llu}\n",
+               "\"retries_same_seq\": %u, \"stubs\": %u, \"attaches\": %u, \"wrong_seq\": %u, \"cancels\": %u, \"now_us\": %llu}\n",
             m.efuse_writes, m.resets, m.download_resets, m.flash_begins, m.retries_same_seq, m.stubs, m.attaches,
-            m.wrong_seq, (unsigned long long)m.now);
+            m.wrong_seq, m.cancels, (unsigned long long)m.now);
     fclose(f);
 }
 
@@ -514,7 +552,7 @@ int main(int argc, char **argv)
     srand(1);
     for(uint32_t i = 0; i < FLASH_BYTES; i++) m.flash[i] = (uint8_t)rand();
     memcpy(m.mac, (const uint8_t[]){0x02, 0x00, 0x00, 0x00, 0x00, 0x01}   /* a locally administered placeholder */, 6);
-    m.chip_id = 9; m.drop_after = -1; m.corrupt_block = -1; m.bad_checksum_block = -1;
+    m.chip_id = 9; m.drop_after = -1; m.corrupt_block = -1; m.bad_checksum_block = -1; m.stall_block = -1;
     if(!strcmp(m.mutant, "wrong-chip")) m.chip_id = 5;                       /* ESP32-C3 */
     if(!strcmp(m.mutant, "secure-boot")) m.secure_boot_word = 1u << 20;
     if(!strcmp(m.mutant, "encrypted")) m.crypt_word = 1u << 18;
@@ -522,6 +560,9 @@ int main(int argc, char **argv)
     if(!strcmp(m.mutant, "corrupt-block")) m.corrupt_block = 3;
     if(!strcmp(m.mutant, "bad-checksum")) m.bad_checksum_block = 5;
     if(!strcmp(m.mutant, "drop")) m.drop_after = 300000;
+    /* The stub stops taking data for 10 s after the third data packet of the 0xd0000 region: longer than one block's
+     * timeout there (about 6 s), shorter than three. */
+    if(!strcmp(m.mutant, "stall")) { m.stall_block = 2; m.stall_us = 10000000u; }
     if(!strcmp(m.mutant, "unplug")) { m.drop_after = 300000; m.drop_forever = 1; }
     /* The device is running its firmware and attached when the session starts. */
     m.mode = FIRMWARE; m.attach_at = 1; m.now = 0;

@@ -1,7 +1,7 @@
 {
   "name": "esp-flash",
   "devices": {"required": ["usb-serial"], "optional": []},
-  "cpu": {"clock_grants": true, "cluster": "a55", "workers": 0, "priority": 2, "stack_bytes": 16384},
+  "cpu": {"cluster": "a55", "workers": 0, "priority": 2, "stack_bytes": 16384},
   "regions": [
     {"name": "package", "kind": "input", "access": ["read"], "bytes": 16777216}
   ],

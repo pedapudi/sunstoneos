@@ -10,7 +10,7 @@ import struct
 
 MAGIC = 0x31485346505345
 HEADER = struct.Struct('<QIIIIIIII')
-REPORT = struct.Struct('<IIIIIIIIHH6s2x16s4xQQII')
+REPORT = struct.Struct('<IIIIIIIIHH6sH16s4xQQII')
 REGION = struct.Struct('<IIIIQQ')
 REGIONS = 16
 REPORT_BYTES = REPORT.size + REGIONS * REGION.size
@@ -33,7 +33,7 @@ def decode(payload):
     magic, version, stage, status, expected, met, console_bytes, console_lost, interrupted = HEADER.unpack_from(payload)
     if magic != MAGIC or version != 1:
         raise ValueError(f'not an esp-flash record (magic {magic:#x}, version {version})')
-    (r_status, loader_error, failed_region, resyncs, chip_id, revision, flash_bytes, stub, vid, pid, mac, part,
+    (r_status, loader_error, failed_region, resyncs, chip_id, revision, flash_bytes, stub, vid, pid, mac, cancels, part,
      connect_us, reset_us, regions, drops) = REPORT.unpack_from(payload, HEADER.size)
     rows = []
     for i in range(min(regions, REGIONS)):
@@ -51,7 +51,7 @@ def decode(payload):
                             resyncs=resyncs, chip=CHIPS[chip_id] if chip_id < len(CHIPS) else chip_id,
                             revision=revision, flash_bytes=flash_bytes, stub=bool(stub), usb=f'{vid:04x}:{pid:04x}',
                             mac=':'.join(f'{b:02x}' for b in mac), part=part.rstrip(b'\0').decode(),
-                            connect_us=connect_us, reset_us=reset_us, drops=drops, regions=rows))
+                            connect_us=connect_us, reset_us=reset_us, drops=drops, cancels=cancels, regions=rows))
 
 
 def failures(decoded):
@@ -74,7 +74,7 @@ def summary(decoded):
     r = decoded['report']
     lines = [f"{decoded['stage']} {decoded['status']}: {r['part'] or r['chip']} rev {r['revision']} mac {r['mac']} "
              f"flash {r['flash_bytes'] >> 20} MB usb {r['usb']} stub {r['stub']} connect {r['connect_us'] / 1e6:.2f} s "
-             f"drops {r['drops']} resyncs {r['resyncs']}"]
+             f"drops {r['drops']} resyncs {r['resyncs']} cancels {r['cancels']}"]
     for row in r['regions']:
         lines.append(f"  {row['offset']:#09x} {row['size']} B {row['status']} attempts {row['attempts']} "
                      f"write {row['write_us'] / 1e6:.2f} s verify {row['verify_us'] / 1e6:.2f} s")
