@@ -14,12 +14,12 @@ Mutants, each of which must fail the decoder with the named departure:
 - fifo16: a 16-byte FIFO, so the depth case sees 16 where 256 and 64 are predicted.
 - no-timeout: the receive timeout never fires, so the short burst is never reported.
 
-The generated tables the manifest tool writes for the application are also checked for the declarations, storage and interrupt routes.
+The generated tables the manifest tool writes for the application are also checked for the interrupt routes and the absence of
+serial storage.
 
 Usage: serial-loopback.py --output DIR"""
 import argparse
 import importlib.util
-import re
 import shutil
 import subprocess
 import sys
@@ -49,11 +49,12 @@ def main():
     run([sys.executable, 'tools/sunstone-manifest.py', 'emit', '--manifest', 'apps/serial-loopback/manifest.json',
          '--output', str(a.output / 'manifest')])
     tables = (a.output / 'manifest/sunstone-tables.c').read_text()
-    assert 'const unsigned ss_serial_declaration_count = 2u;' in tables
-    assert re.search(r'ss_serial_declarations\[2\] = \{\{2u,2u,1500000u,1024u,64u,ss_serial_rx_2,ss_serial_trace_2,ss_serial_scratch_2\},'
-                     r'\{7u,2u,1500000u,1024u,64u,ss_serial_rx_7,ss_serial_trace_7,ss_serial_scratch_7\}\}', tables)
-    assert '{36,0,0xd8,os_serial_irq_uart2},' in tables and '{233,0,0xd8,os_serial_irq_s_uart0},' in tables
-    assert 'static uint8_t ss_serial_scratch_2[512u];' in tables and 'static uint8_t ss_serial_scratch_7[128u];' in tables
+    # The image routes every serial port's line, and the tables carry no serial storage: the ring and the trace are taken
+    # at open (apps/os/serial.c).
+    for intid, name in ((36, 'uart2'), (37, 'uart3'), (38, 'uart4'), (39, 'uart5'), (40, 'uart6'), (233, 's_uart0'),
+                        (234, 's_uart1')):
+        assert '{%d,0,0xd8,os_serial_irq_%s},' % (intid, name) in tables, name
+    assert 'ss_serial_' not in tables
     compiler = shutil.which('clang-21') or shutil.which('clang')
     exe = a.output / 'serial-loopback-model'
     run([compiler, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g', '-Iinclude',

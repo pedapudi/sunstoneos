@@ -10,8 +10,12 @@ struct headset_fixture_result {
 };
 _Static_assert(sizeof(struct headset_fixture_result) <= 48, "headset-fixture result fits the manifest's output_limit");
 
+/* The headset's format, 16 kHz mono 16-bit, with room for ten seconds of samples. */
+static const struct ss_audio_format format = {16000, 1, 16, 1, 160000};
+
 void headset_fixture_main(const struct ss_grant *grant)
 {
+    if (ss_capture_open(&format) != 1) ss_fail(3);
     void *pcm;
     size_t bytes = 0;
     int r;

@@ -199,8 +199,10 @@ static int link_requested(struct npu_runtime *rt)
 static int open_queue(void *unused,unsigned depth)
 {
     (void)unused;
-    /* The ring was admitted at the declared depth; a deeper one is refused, never silently shortened. */
+    /* The ring was admitted at the session's depth and sequences; a deeper ring or more sequences are refused, never
+     * silently shortened. */
     if(depth>os_npu_in_flight())return QFAIL(0x701);
+    if(ring.sequences>os_npu_sequences())return QFAIL(0x70f);
     if(opened||os_npu_stopping()||!os_npu_queue_begin())return QFAIL(0x702);
     struct npu_runtime *rt=os_npu_queue_runtime();
     /* Slot i holds graph i of the image catalogue: load them now (the first open), then make the image's own links. */
@@ -265,7 +267,7 @@ static int register_sequence(void *unused,const ss_npu_handle *parts,size_t coun
 {
     (void)unused;
     struct npu_runtime *rt=direct.runtime;
-    if(!opened||closed||os_npu_stopping()||!rt||sequences_built>=rt->sequences||!count||count>rt->slots||
+    if(!opened||closed||os_npu_stopping()||!rt||sequences_built>=ring.sequences||!count||count>rt->slots||
        direct.queue.submitted)return 0;
     for(size_t i=0;i<count;++i){
         const ss_npu_handle h=parts[i];

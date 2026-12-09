@@ -30,14 +30,18 @@ struct a733_platform_locks { unsigned held; };
 enum a733_platform_lock { A733_PLATFORM_REGISTER_LOCK };
 static struct { struct { struct a733_counter_clock counter; struct a733_clock_leases clocks;
     struct a733_pins pins; struct a733_platform_locks locks; } shared; } providers;
-struct os_serial_declaration { unsigned port,flags,max_baud,rx_bytes,trace_events;
-    uint8_t *rx; struct ss_serial_event *trace; uint8_t *scratch; };
-static uint8_t rx[8],scratch[512];
 #ifndef SERIAL_SERVICE_RX_BYTES
 #define SERIAL_SERVICE_RX_BYTES 8
 #endif
-const struct os_serial_declaration ss_serial_declarations[]={{2,3,1500000,SERIAL_SERVICE_RX_BYTES,0,rx,NULL,scratch}};
-const unsigned ss_serial_declaration_count=1;
+/* The memory service (apps/os/memory.c), modeled: the ring and the trace of an open, held until its close. */
+static unsigned memory_acquires,memory_releases;
+static void *memory_held;
+static uint64_t memory_bytes_asked;
+static int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
+{assert(!memory_held&&access==SS_MEMORY_READ&&bytes);memory_bytes_asked=bytes;memory_held=calloc(1,bytes);assert(memory_held);
+ ++memory_acquires;*base=memory_held;return SS_MEMORY_OK;}
+static int os_memory_held_release(void *base)
+{assert(base&&base==memory_held);free(memory_held);memory_held=NULL;++memory_releases;return SS_MEMORY_OK;}
 void os_serial_task(void *);
 static uint32_t a733_mmio_read32_dsb_sy_both(uintptr_t);
 static void a733_mmio_write32_dsb_sy_both(uintptr_t,uint32_t);
@@ -107,39 +111,53 @@ enum a733_pins_result a733_pins_release_banked(struct a733_pins *p,struct a733_p
 int os_quiesce_register(struct os_quiesce *q){(void)q;return 1;}
 int os_quiesce_fault(struct os_quiesce *q,uint32_t s,uint32_t v,const void *c)
 {(void)s;(void)v;(void)c;atomic_store(&q->result,OS_QUIESCE_FAULT);return 1;}
-static void reset_case(void)
+static void reset_case(unsigned taken)
 {
  memset(ports,0,sizeof(ports));memset(registers,0,sizeof(registers));register_count=0;
  retained_clock=retained_pins=mask_failure=mode_failure=0;
- clock_acquires=clock_releases=pin_acquires=pin_releases=0;
- declared_mask=0;atomic_store(&quiesce_wanted,0);atomic_store(&quiesced,0);
+ clock_acquires=clock_releases=pin_acquires=pin_releases=memory_acquires=memory_releases=0;
+ offered_mask=pinned_mask=0;atomic_store(&quiesce_wanted,0);atomic_store(&quiesced,0);
+ /* The board's routes: UART2 on PB0 and PB1, the other six ports with no header pins. taken: PB0 already held by an earlier
+  * owner, as a granted device's owner would hold it. */
+ struct a733_pin_handoff pins={0};
+ if(taken)pins.authorized[A733_PIN_B]=1u;
+ assert(os_serial_pins(&pins)&&offered_mask==0x1fcu&&pinned_mask==(taken?0u:0x4u));
+ assert(pins.authorized[A733_PIN_B]==(taken?1u:3u));
  assert(os_serial_start());
 }
 int main(void)
 {
  if(SERIAL_SERVICE_RX_BYTES==3){
-  struct a733_pin_handoff pins={0};
-  assert(!declarations_valid()&&!os_serial_start()&&!os_serial_pins(&pins));
-  assert(!clock_acquires&&!pin_acquires&&!register_count);
-  puts("PASS real serial declaration refuses non-power-of-two ring before ownership or MMIO");return 0;
+  reset_case(0);
+  const struct ss_serial_format f={1500000,SS_SERIAL_LOOPBACK,8,0,2,3,0};
+  assert(ss_serial_open(2,&f)==-1&&atomic_load(&ports[2].command)==NO_COMMAND);
+  assert(!memory_acquires&&!clock_acquires&&!pin_acquires&&!register_count);
+  puts("PASS real serial open refuses a non-power-of-two ring before memory, ownership or MMIO");return 0;
  }
  for(unsigned mode=0;mode<2;++mode){
-  reset_case();struct port *p=&ports[2];p->format=(struct ss_serial_format){1500000,mode,8,0,2};
+  reset_case(0);struct port *p=&ports[2];p->format=(struct ss_serial_format){1500000,mode,8,0,2,SERIAL_SERVICE_RX_BYTES,4};
   assert(wire_format(p,&p->format,&p->wire));open_port(p,2);
-  assert(atomic_load(&p->phase)==OPEN&&retained_clock);
+  assert(atomic_load(&p->phase)==OPEN&&retained_clock&&memory_held&&p->stream.rx==memory_held);
+  assert(memory_bytes_asked==SERIAL_SERVICE_RX_BYTES+4*sizeof(struct ss_serial_event));
+  assert((uint8_t *)p->stream.trace==(uint8_t *)memory_held+SERIAL_SERVICE_RX_BYTES&&p->stream.trace_events==4);
   assert(retained_pins==(mode==SS_SERIAL_NORMAL));close_port(p);
-  assert(atomic_load(&p->phase)==CLOSED&&!retained_clock&&!retained_pins);
-  assert(clock_acquires==1&&clock_releases==1);
+  assert(atomic_load(&p->phase)==CLOSED&&!retained_clock&&!retained_pins&&!memory_held);
+  assert(clock_acquires==1&&clock_releases==1&&memory_acquires==1&&memory_releases==1);
   assert(pin_acquires==(mode==SS_SERIAL_NORMAL)&&pin_releases==pin_acquires);
  }
- reset_case();struct port *p=&ports[2];p->format=(struct ss_serial_format){1500000,SS_SERIAL_LOOPBACK,8,0,2};
+ /* A port whose header pins a granted device holds opens in loopback only. */
+ reset_case(1);
+ const struct ss_serial_format normal={1500000,SS_SERIAL_NORMAL,8,0,2,SERIAL_SERVICE_RX_BYTES,0};
+ assert(ss_serial_open(2,&normal)==-1&&!memory_acquires&&!register_count);
+ reset_case(0);struct port *p=&ports[2];p->format=(struct ss_serial_format){1500000,SS_SERIAL_LOOPBACK,8,0,2,SERIAL_SERVICE_RX_BYTES,0};
  assert(wire_format(p,&p->format,&p->wire));mode_failure=1;open_port(p,2);
- assert(atomic_load(&p->phase)==CLOSED&&p->open_failed&&!retained_clock);
+ assert(atomic_load(&p->phase)==CLOSED&&p->open_failed&&!retained_clock&&!memory_held&&memory_releases==1);
  assert(clock_releases==1&&!(*reg(p->data->bgr)&0x10001));
- reset_case();p=&ports[2];p->format=(struct ss_serial_format){1500000,SS_SERIAL_NORMAL,8,0,2};
+ reset_case(0);p=&ports[2];p->format=(struct ss_serial_format){1500000,SS_SERIAL_NORMAL,8,0,2,SERIAL_SERVICE_RX_BYTES,0};
  assert(wire_format(p,&p->format,&p->wire));open_port(p,2);mask_failure=1;close_port(p);
- assert(atomic_load(&p->phase)==FAULT&&retained_clock&&retained_pins);
+ assert(atomic_load(&p->phase)==FAULT&&retained_clock&&retained_pins&&memory_held&&!memory_releases);
  assert((*reg(p->data->bgr)&0x10001)==0x10001&&clock_releases==0&&pin_releases==0);
  assert(quiesce_step(&serial_quiesce)==OS_QUIESCE_FAULT);
- puts("PASS real serial service: loopback/header open-close, partial-open rollback, failed-close retention and quiesce fault");
+ puts("PASS real serial service: loopback/header open-close with ring memory, header pins held elsewhere, partial-open rollback, "
+      "failed-close retention and quiesce fault");
 }

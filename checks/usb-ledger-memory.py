@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check manifest-sized USB NC leases and pointer aliases using the native constructor."""
+"""Check build-sized USB NC leases and pointer aliases using the native constructor."""
 import argparse
 import importlib.util
 import json
@@ -12,7 +12,7 @@ from unicorn import UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_LR
 
 ROOT=Path(__file__).resolve().parents[1]
-CHECK_INPUTS=['cmake/sunstone-image.cmake','include/a733_usb_memory.h','include/a733_memory_uncached.h',
+CHECK_INPUTS=['cmake/usb-host-devices.cmake','include/a733_usb_memory.h','include/a733_memory_uncached.h',
               'apps/os/owner-memory.h']
 sys.path.insert(0,str(ROOT/'checks'))
 import harness
@@ -125,95 +125,60 @@ def native_cases(image,count):
     assert not m.call('a733_memory_uncached_init') and not m.trace
     m.el=4;assert m.call('a733_memory_uncached_init')
     cases.append('unprivileged-construction-refused')
-    m=Machine(image);m.put('ss_usb_devices',count%127+1)
-    assert not m.call('a733_memory_uncached_init') and not m.trace
-    cases.append('manifest-object-count-mismatch-refused')
-    m=Machine(image);m.put('ss_usb_devices',0)
-    assert m.call('a733_memory_uncached_init') and m.words()[0]==total
-    cases.append('no-host-control-uses-shared-count')
     return dict(devices=count,parent_bytes=parent,backing_bytes=total,cases=cases)
 
 
 def manifest_cases(out):
+    """The count is no longer the application's: a manifest that names usb.devices is refused, and the tables carry none."""
     spec=importlib.util.spec_from_file_location('usb_ledger_manifest',ROOT/'tools/sunstone-manifest.py')
     tool=importlib.util.module_from_spec(spec);spec.loader.exec_module(tool)
     original=json.loads((ROOT/'checks/qemu-os/hello-manifest.json').read_text())
     original['devices']['required']=['usb-storage']
-    path=out/'usb-manifest.json';path.write_text(json.dumps(original))
-    m=tool.assign(tool.load(path));assert m['usb_devices']==24
-    baseline=tool.pack(m);assert 'const unsigned ss_usb_devices = 24u;' in tool.c_tables(m)
-    accepted=[]
-    for n in (1,24,127):
-        raw=json.loads(json.dumps(original));raw['usb']={'devices':n};path.write_text(json.dumps(raw))
-        m=tool.assign(tool.load(path));assert m['usb_devices']==n and tool.pack(m)==baseline
-        assert 'const unsigned ss_usb_devices = %du;'%n in tool.c_tables(m);accepted.append(n)
-    for value in (0,128,-1,True,1.5,'wrong'):
+    path=out/'usb-manifest.json'
+    for value in (1,24,127):
         raw=json.loads(json.dumps(original));raw['usb']={'devices':value};path.write_text(json.dumps(raw))
-        harness.refused(lambda:tool.load(path),'usb devices',SystemExit)
-    raw=json.loads(json.dumps(original));raw['usb']={'devices':24,'unknown':1};path.write_text(json.dumps(raw))
-    harness.refused(lambda:tool.load(path),'unknown usb keys',SystemExit)
-    raw=json.loads(json.dumps(original));raw['devices']['required']=[];raw['usb']={'devices':24};path.write_text(json.dumps(raw))
-    harness.refused(lambda:tool.load(path),'needs a USB host device',SystemExit)
-    assert 'const unsigned ss_usb_devices = 0u;' in tool.c_tables(None)
-    return dict(default=24,accepted=accepted,refusals=8,packed_manifest_unchanged=True)
+        harness.refused(lambda:tool.load(path),'SUNSTONE_USB_HOST_DEVICES',SystemExit)
+    path.write_text(json.dumps(original))
+    m=tool.assign(tool.load(path))
+    assert 'usb_devices' not in m and 'ss_usb_devices' not in tool.c_tables(m)
+    return dict(refused=[1,24,127],tables_carry_no_count=True)
 
 
 def cmake_cases(out):
-    spec=importlib.util.spec_from_file_location('usb_cmake_manifest',ROOT/'tools/sunstone-manifest.py')
-    tool=importlib.util.module_from_spec(spec);spec.loader.exec_module(tool)
+    """cmake/usb-host-devices.cmake: the default, an accepted setting on all three targets, and the out-of-range settings."""
     source=out/'cmake-source';source.mkdir()
-    raw=json.loads((ROOT/'checks/qemu-os/hello-manifest.json').read_text())
-    directories={}
-    for name,count in (('control',0),('host127',127),('host24',24)):
-        value=json.loads(json.dumps(raw))
-        if count:value['devices']['required']=['usb-storage'];value['usb']={'devices':count}
-        directory=source/name;directory.mkdir();path=directory/'input.json';path.write_text(json.dumps(value))
-        normalized=tool.public(tool.assign(tool.load(path)))
-        (directory/'manifest.json').write_text(json.dumps([normalized]))
-        directories[name]=directory
-    none=source/'none';none.mkdir();(none/'manifest.json').write_text('[]\n')
     (source/'empty.c').write_text('void unused(void) {}\n')
     text='''cmake_minimum_required(VERSION 3.20)
-project(usb_manifest_count C)
-include("@ROOT@/cmake/sunstone-image.cmake")
+project(usb_host_devices C)
+include("@ROOT@/cmake/usb-host-devices.cmake")
 add_library(sunstone-a733-os-core OBJECT empty.c)
 add_library(a733-board-usb2-host OBJECT empty.c)
 add_library(sunstone-os-settings INTERFACE)
-set(SUNSTONE_A733_OS_USB_CLASSES ON)
-sunstone_bind_usb_devices("@CONTROL@")
-get_target_property(before sunstone-a733-os-core SUNSTONE_USB_DEVICE_COUNT)
-if(NOT before STREQUAL "before-NOTFOUND")
-  message(FATAL_ERROR "A control without a USB host locked the count")
-endif()
-sunstone_bind_usb_devices("@HOST127@")
-sunstone_bind_usb_devices("@CONTROL@")
-sunstone_bind_usb_devices("@NONE@")
+sunstone_usb_host_devices(sunstone-a733-os-core a733-board-usb2-host sunstone-os-settings)
 foreach(target sunstone-a733-os-core a733-board-usb2-host)
   get_target_property(value ${target} COMPILE_DEFINITIONS)
-  if(NOT value STREQUAL "SUNSTONE_USB_HOST_DEVICES=127u")
+  if(NOT value STREQUAL "SUNSTONE_USB_HOST_DEVICES=${EXPECTED}u")
     message(FATAL_ERROR "${target} has the wrong device count: ${value}")
   endif()
 endforeach()
 get_target_property(value sunstone-os-settings INTERFACE_COMPILE_DEFINITIONS)
-if(NOT value STREQUAL "SUNSTONE_USB_HOST_DEVICES=127u")
-  message(FATAL_ERROR "The application settings have the wrong device count")
+if(NOT value STREQUAL "SUNSTONE_USB_HOST_DEVICES=${EXPECTED}u")
+  message(FATAL_ERROR "The application settings have the wrong device count: ${value}")
 endif()
-if(FIXTURE_CONFLICT)
-  sunstone_bind_usb_devices("@HOST24@")
-endif()
-'''
-    for key,path in {'ROOT':ROOT,'CONTROL':directories['control'],'HOST127':directories['host127'],
-                     'HOST24':directories['host24'],'NONE':none}.items():text=text.replace('@'+key+'@',str(path))
+'''.replace('@ROOT@',str(ROOT))
     (source/'CMakeLists.txt').write_text(text)
-    for name,conflict in (('cmake-valid',False),('cmake-conflict',True)):
-        command=['cmake','-S',str(source),'-B',str(out/name),'-G','Unix Makefiles','-DCMAKE_MAKE_PROGRAM=/usr/bin/make',
-                 '-DCMAKE_C_COMPILER='+str(harness.CLANG),'-DFIXTURE_CONFLICT='+('ON' if conflict else 'OFF')]
+    cases=[]
+    for name,setting,expected in (('default',None,24),('one',1,1),('all',127,127),('zero',0,None),('above',128,None),
+                                  ('word','many',None)):
+        command=['cmake','-S',str(source),'-B',str(out/('cmake-'+name)),'-G','Unix Makefiles','-DCMAKE_MAKE_PROGRAM=/usr/bin/make',
+                 '-DCMAKE_C_COMPILER='+str(harness.CLANG),'-DEXPECTED='+str(expected)]
+        if setting is not None:command.append('-DSUNSTONE_USB_HOST_DEVICES='+str(setting))
         r=subprocess.run(command,capture_output=True,text=True)
-        (out/(name+'.log')).write_text(r.stdout+r.stderr)
-        if conflict:assert r.returncode and 'different usb.devices counts' in r.stderr,r.stderr
+        (out/('cmake-'+name+'.log')).write_text(r.stdout+r.stderr)
+        if expected is None:assert r.returncode and '1 to 127' in r.stderr,r.stderr
         else:r.check_returncode()
-    return ['control-before-host127','host127-before-control','no-application-does-not-lock','core-stack-settings-agree',
-            'conflicting-host-count-refused']
+        cases.append(name)
+    return cases
 
 
 def main():
@@ -224,7 +189,7 @@ def main():
     native=[native_cases(build(out/str(n),n),n) for n in (24,127)]
     harness.save(out/'result.json',dict(passed=True,physical_access=False,manifest=manifest,cmake=cmake,native=native,
         scope='Actual AArch64 OS NC-pool constructor, native binding predicate and lease allocator; owner allocation and alias publication are modeled. No controller DMA executes.'))
-    print('PASS USB ledger backing: manifest24/127, NC request, publication order, leases, aliases and refusal paths')
+    print('PASS USB ledger backing: build setting 24/127, NC request, publication order, leases, aliases and refusal paths')
 
 
 if __name__=='__main__':main()

@@ -48,6 +48,9 @@ static void counters_poll(void);
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdatomic.h>
+/* The ring's depth: the jobs kept in flight, the session's in_flight (apps/accel-overlap/npu.json). */
+#define ACCEL_OVERLAP_NPU_IN_FLIGHT 8u
+SS_APPLICATION_USES_NPU;
 #include <string.h>
 
 #ifdef ACCEL_OVERLAP_LARGE
@@ -146,6 +149,19 @@ static struct accel_overlap_result result;
 #else
 #define STREAM_AREAS STREAM_WORKERS
 #endif
+#define CHASE_BYTES (16u << 20)
+/* The streaming areas and the chase's memory, which the main task takes with ss_memory_acquire. The workers' tasks start with
+ * the scheduler, before it runs, and wait for the address. */
+static _Atomic(uint8_t *) stream_area;
+#ifdef ACCEL_OVERLAP_SWEEP
+static _Atomic(uint8_t *) chase_area;
+#endif
+static uint8_t *await_area(_Atomic(uint8_t *) *area)
+{
+    uint8_t *base;
+    while (!(base = atomic_load_explicit(area, memory_order_acquire))) vTaskDelay(1);
+    return base;
+}
 #ifndef ACCEL_OVERLAP_SWEEP
 static uint32_t gpu_histogram[2][HISTOGRAM];
 #endif
@@ -225,9 +241,8 @@ static void reset(struct accel_overlap_distribution *d, uint32_t *histogram)
 static void stream_worker(void *argument)
 {
     const unsigned w = (unsigned)(uintptr_t)argument;
-    const struct ss_grant *grant = ss_grant();
-    volatile uint64_t *words = (volatile uint64_t *)((uint8_t *)grant->regions[ACCEL_OVERLAP_REGION_STREAM].base +
-                                                     (size_t)w * STREAM_BYTES);
+    uint8_t *const area = await_area(&stream_area);
+    volatile uint64_t *words = (volatile uint64_t *)(area + (size_t)w * STREAM_BYTES);
     const size_t count = STREAM_BYTES / sizeof(uint64_t);
     uint64_t sweep = 0;
     for (size_t i = 0; i < count; ++i) words[i] = 0;
@@ -237,8 +252,7 @@ static void stream_worker(void *argument)
     volatile uint64_t *extra[2] = {0, 0};
     uint64_t extra_sweep = 0;
     if (w == 0 || w == 4) {
-        uint8_t *after = (uint8_t *)grant->regions[ACCEL_OVERLAP_REGION_STREAM].base +
-                         (size_t)(STREAM_WORKERS + (w == 4 ? 2u : 0u)) * STREAM_BYTES;
+        uint8_t *after = area + (size_t)(STREAM_WORKERS + (w == 4 ? 2u : 0u)) * STREAM_BYTES;
         for (unsigned k = 0; k < 2; ++k) {
             extra[k] = (volatile uint64_t *)(after + (size_t)k * STREAM_BYTES);
             for (size_t i = 0; i < count; ++i) extra[k][i] = 0;
@@ -310,9 +324,8 @@ static void stream_stop(void)
 static void chase_task_entry(void *unused)
 {
     (void)unused;
-    const struct ss_grant *grant = ss_grant();
-    uint8_t *base = grant->regions[ACCEL_OVERLAP_REGION_CHASE].base;
-    const size_t lines = grant->regions[ACCEL_OVERLAP_REGION_CHASE].bytes / CHASE_LINE;
+    uint8_t *base = await_area(&chase_area);
+    const size_t lines = CHASE_BYTES / CHASE_LINE;
     if (portGET_CORE_ID() != CHASE_CORE || lines < 2) fail(0x080, (uint32_t)lines);
     for (size_t i = 0; i < lines; ++i) *(uintptr_t *)(base + i * CHASE_LINE) = (uintptr_t)(base + i * CHASE_LINE);
     uint64_t x = now() | 1u;
@@ -475,7 +488,7 @@ static void npu_producer(void *unused)
     }
     const uint64_t began = now();
     int opened;
-    while ((opened = ss_npu_queue_open(ACCEL_OVERLAP_NPU_IN_FLIGHT, &queue)) != 1) {
+    while ((opened = ss_npu_queue_open(ACCEL_OVERLAP_NPU_IN_FLIGHT, 0, &queue)) != 1) {
         if (opened < 0 || now() - began > 192000000u) fail(0x031, (uint32_t)opened);
         vTaskDelay(1);
     }
@@ -884,7 +897,6 @@ void accel_overlap_init(void)
     if (!g || g->main_core != MAIN_CORE || g->npu_core != NPU_CORE || !(g->worker_cores >> NPU_CORE & 1u)) ss_fail(0x060);
     for (unsigned w = 0; w < STREAM_WORKERS; ++w)
         if (!(g->worker_cores >> stream_core[w] & 1u)) ss_fail(0x061);
-    if (g->regions[ACCEL_OVERLAP_REGION_STREAM].bytes < (size_t)STREAM_AREAS * STREAM_BYTES) ss_fail(0x062);
     npu_task = ss_task_create_static_affinity_set(npu_producer, "npu-producer", sizeof(npu_stack) / sizeof(npu_stack[0]),
         NULL, 3, npu_stack, &npu_tcb, 1ul << NPU_CORE);
     if (!npu_task) ss_fail(0x063);
@@ -894,7 +906,7 @@ void accel_overlap_init(void)
         if (!stream_task[w]) ss_fail(0x064);
     }
 #ifdef ACCEL_OVERLAP_SWEEP
-    if (!(g->worker_cores >> CHASE_CORE & 1u) || g->regions[ACCEL_OVERLAP_REGION_CHASE].bytes < (16u << 20)) ss_fail(0x065);
+    if (!(g->worker_cores >> CHASE_CORE & 1u)) ss_fail(0x065);
     chase_task = ss_task_create_static_affinity_set(chase_task_entry, "chase", sizeof(chase_stack) / sizeof(chase_stack[0]),
         NULL, 2, chase_stack, &chase_tcb, 1ul << CHASE_CORE);
     if (!chase_task) ss_fail(0x066);
@@ -904,11 +916,22 @@ void accel_overlap_init(void)
 void accel_overlap_main(const struct ss_grant *grant)
 {
     main_task = xTaskGetCurrentTaskHandle();
-    if (!(grant->devices & SS_DEVICE_GPU) || grant->region_count != 6 ||
-        grant->regions[ACCEL_OVERLAP_REGION_GPU_INPUT].bytes < GPU_INPUT_SYNC ||
-        grant->regions[ACCEL_OVERLAP_REGION_GPU_OUTPUT].bytes < GPU_QUEUE_DEPTH * GPU_SLOT_BYTES) fail(0x070, grant->region_count);
-    gpu_in = grant->regions[ACCEL_OVERLAP_REGION_GPU_INPUT].base;
-    gpu_out = grant->regions[ACCEL_OVERLAP_REGION_GPU_OUTPUT].base;
+    /* The CPU fills the GPU's input, which the GPU reads; the GPU writes its output, which the CPU only reads. The streams and
+     * the chase are the CPU's own. */
+    void *in, *out, *stream, *chase = 0;
+    if (!(grant->devices & SS_DEVICE_GPU) || grant->region_count != 2 ||
+        ss_memory_acquire(GPU_INPUT_SYNC, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &in) != SS_MEMORY_OK ||
+        ss_memory_acquire(GPU_QUEUE_DEPTH * GPU_SLOT_BYTES, SS_MEMORY_READ | SS_MEMORY_GPU_WRITE, &out) != SS_MEMORY_OK)
+        fail(0x070, grant->region_count);
+    if (ss_memory_acquire((size_t)STREAM_AREAS * STREAM_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &stream) != SS_MEMORY_OK) fail(0x062, 0);
+    atomic_store_explicit(&stream_area, stream, memory_order_release);
+#ifdef ACCEL_OVERLAP_SWEEP
+    if (ss_memory_acquire(CHASE_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &chase) != SS_MEMORY_OK) fail(0x065, 0);
+    atomic_store_explicit(&chase_area, chase, memory_order_release);
+#endif
+    (void)chase;
+    gpu_in = in;
+    gpu_out = out;
     uint64_t began = now();
     while (!ss_clock_ready() || ss_throttled()) {
         live();
@@ -919,7 +942,7 @@ void accel_overlap_main(const struct ss_grant *grant)
     if (!result.initial_top) fail(0x072, 0);
     clock_words();
     const struct gpu_queue_context_config config = {.job_us = 200000, .program = &gpu_queue_program, .lease_count = 2,
-        .lease = {{.region = ACCEL_OVERLAP_REGION_GPU_OUTPUT}, {.region = ACCEL_OVERLAP_REGION_GPU_INPUT}}};
+        .lease = {{.address = (uintptr_t)out}, {.address = (uintptr_t)in}}};
     struct gpu_queue_lease_info info[2];
     if (gpu_queue_context_create(&config, 4000, &context, info) != GPU_QUEUE_OK) fail(0x073, 0);
     if (info[0].address != (uintptr_t)gpu_out || info[1].address != (uintptr_t)gpu_in) fail(0x074, 0);

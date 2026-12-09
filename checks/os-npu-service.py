@@ -168,3 +168,12 @@ bad = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=True
                      env={**environment(), 'MUTATE_POOL_UNMAPPED': '1', **({'EXPECT_WIDE': '1'} if EXPECT_WIDE else {})}, timeout=3000)
 assert bad.returncode == 0 and 'PASS the open is refused' in bad.stdout, ('mutation not refused', bad.stdout[-400:], bad.stderr[-800:])
 print('PASS mutation: a pool outside the application\'s mappings fails the queue open with its own reason')
+# Mutation: the open asks for more joined sequences than the session states (one, as in the sequence run above). The open must be
+# refused with its own failure detail (0x70f).
+if not args.artifacts:
+    bad = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=True, timeout=3000,
+                         env={**environment(), 'REGISTER_LATER': '6', 'REGISTER_MODEL': str(relu), 'NPU_BOUNDS': '6,262144,262144',
+                              'NPU_SEQUENCES': '1', 'MUTATE_SEQUENCES': '1'})
+    assert bad.returncode == 0 and 'PASS an open asking for more sequences' in bad.stdout, (
+        'sequence mutation not refused', bad.stdout[-400:], bad.stderr[-800:])
+    print('PASS mutation: an open with more sequences than the session states is refused with its own reason')

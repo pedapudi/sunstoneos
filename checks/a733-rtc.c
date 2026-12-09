@@ -76,5 +76,18 @@ int main(void)
  assert(!a733_rtc_boot_bus(&boot,&bops,&b)&&boot.state==3&&b.writes==1);
  memset(&b,0,sizeof(b));boot=(struct a733_rtc_boot){0};assert(a733_rtc_boot_bus(&boot,&bops,&b));b.gic[0]=0x33;b.fail=3;
  assert(!a733_rtc_boot_route(&boot,0)&&boot.state==3&&b.bus==0x10001);
- puts("PASS: RTC TypeA read/alarm/retained failure and primary boot ownership");return 0;
+ /* An alarm left armed before a reset: every combination of enable, interrupt enable and pending is disarmed and
+  * read back quiet, the interrupt enable written first; an RTC already quiet is only read. The open then accepts it. */
+ for(unsigned found=0;found<8;++found){
+  m=base();struct a733_rtc scratch;unsigned seen=99;
+  m.regs[0x28/4]=0xa0|(found&1);m.regs[0x2c/4]=0x50|(found>>1&1);m.regs[0x30/4]=found>>2&1;
+  assert(a733_rtc_quiet_alarm(&scratch,&ops,&m,1000000,&seen)&&seen==found);
+  assert(m.writes==(unsigned)__builtin_popcount(found)&&!((m.regs[10]|m.regs[11]|m.regs[12])&1));
+  assert(m.regs[10]==0xa0&&m.regs[11]==0x50&&m.acks==(found>>2&1));
+  r=(struct a733_rtc){0};m.regs[10]=m.regs[11]=0;opened(&m,&r);
+ }
+ /* Operations without a write are refused before any access. */
+ {m=base();struct a733_rtc scratch;unsigned seen;m.regs[0x2c/4]=1;
+  struct a733_rtc_ops reads={now,rd,0};assert(!a733_rtc_quiet_alarm(&scratch,&reads,&m,1000000,&seen)&&!m.reads);}
+ puts("PASS: RTC TypeA read/alarm/retained failure, stale alarm disarm and primary boot ownership");return 0;
 }

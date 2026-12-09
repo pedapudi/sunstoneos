@@ -81,4 +81,10 @@ int a733_rtc_irq(struct a733_rtc *);
  * state is refused by open(). Restore saved disabled targets only after quiet
  * readback; clock, calendar, wake output and general-purpose words stay intact. */
 int a733_rtc_finish(struct a733_rtc *,int cancel);
+/* Disarm an alarm that no instance owns: clear the alarm enable and its interrupt enable and acknowledge a pending alarm,
+ * then read the three back. The RTC keeps these bits across resets, so an alarm armed before a reset fires later and holds
+ * the alarm line. r is a scratch instance this call initializes; it takes nothing else of the RTC. found receives bit 0
+ * the alarm enable, bit 1 the interrupt enable, bit 2 the pending alarm as found. 1 quiet, 0 a register refused or stayed
+ * set. */
+int a733_rtc_quiet_alarm(struct a733_rtc *r,const struct a733_rtc_ops *ops,void *context,uint64_t deadline,unsigned *found);
 #endif

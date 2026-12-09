@@ -69,9 +69,18 @@ int xTaskNotifyGive(TaskHandle_t t)
     return 1;
 }
 void vTaskDelay(TickType_t ticks) { struct timespec s = {0, (long)ticks * 1000000}; nanosleep(&s, 0); }
-static struct ss_span grant_spans[1];
-static struct ss_grant grant = {.regions = grant_spans};
+static struct ss_grant grant;
 const struct ss_grant *ss_grant(void) { return &grant; }
+/* The OS's memory, zeroed and 2 MiB aligned, on the host. */
+int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
+{
+    (void)access;
+    const uint64_t block = UINT64_C(2) << 20, rounded = (bytes + block - 1) & ~(block - 1);
+    *base = aligned_alloc(block, rounded);
+    if (!*base) return SS_MEMORY_NO_SPACE;
+    memset(*base, 0, rounded);
+    return SS_MEMORY_OK;
+}
 int ss_live(void) { return 1; }
 void ss_progress(void) {}
 int ss_clock_ready(void) { return 1; }
@@ -96,10 +105,6 @@ int main(void)
     srand(7);
     grant.main_core = 6;
     grant.worker_cores = 0xbf;
-    grant.region_count = 1;
-    grant_spans[0].base = aligned_alloc(64, DS_BUFFER_BYTES);
-    grant_spans[0].bytes = DS_BUFFER_BYTES;
-    memset(grant_spans[0].base, 0xa5, DS_BUFFER_BYTES);
     dram_scaling_init();
     dram_scaling_main(&grant);
     return 3;

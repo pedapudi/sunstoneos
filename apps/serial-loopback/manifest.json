@@ -1,11 +1,7 @@
 {
   "name": "serial-loopback",
   "devices": {"required": [], "optional": []},
-  "cpu": {"clock_grants": true, "cluster": "a55", "workers": 0, "priority": 2, "stack_bytes": 8192},
-  "serial": [
-    {"port": "uart2", "loopback": true, "max_baud": 1500000, "rx_bytes": 1024, "trace": 64},
-    {"port": "s_uart0", "loopback": true, "max_baud": 1500000, "rx_bytes": 1024, "trace": 64}
-  ],
+  "cpu": {"cluster": "a55", "workers": 0, "priority": 2, "stack_bytes": 8192},
   "deadlines": {"run_us": 10000000, "return_reserve_us": 5000000, "progress_window_us": 2000000},
   "output_limit": 8192
 }

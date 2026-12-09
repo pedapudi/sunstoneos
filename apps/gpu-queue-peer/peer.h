@@ -11,5 +11,5 @@ int gpu_queue_peer_wait(uint32_t wait_ticks);
 #define GPU_QUEUE_PEER_COMPOSITION(owner_manifest, shared_program) \
     const struct ss_gpu_share ss_gpu_share = { \
         &(owner_manifest), &gpu_queue_peer_manifest, gpu_queue_peer_main, \
-        &(shared_program), 3u, 0u }
+        &(shared_program), 0u }
 #endif

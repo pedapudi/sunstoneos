@@ -269,7 +269,7 @@ static int mount(uint64_t base, uint64_t sectors)
     return fwr_mount(&volume, &c);
 }
 
-static uint8_t *scratch;                          /* the flush WORK region, free in the read modes */
+static uint8_t *scratch;                          /* the flush buffer, free in the read modes */
 static size_t scratch_bytes;
 /* Compare the file with the stream from the start for `bytes`; counts mismatching bytes. Each fwr_read resolves the path, scans the directory and
  * walks the cluster chain from the start, so the read is made in large steps (half the work region, at most 4 MiB): at 64 KiB the first full read
@@ -494,8 +494,11 @@ static int write_extent(const uint8_t *candidate, uint64_t first, uint64_t count
 
 void storage_write_main(const struct ss_grant *grant)
 {
-    const struct ss_span *bounds = &grant->regions[STORAGE_WRITE_REGION_BOUNDS], *mode = &grant->regions[STORAGE_WRITE_REGION_MODE],
-                         *flush = &grant->regions[STORAGE_WRITE_REGION_FLUSH];
+    const struct ss_span *bounds = &grant->regions[STORAGE_WRITE_REGION_BOUNDS], *mode = &grant->regions[STORAGE_WRITE_REGION_MODE];
+    /* The flush buffer: 16 MiB that the storage owner writes from, taken while the application runs. */
+    struct ss_span flushed = {.bytes = 16u << 20};
+    if (ss_memory_acquire(flushed.bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &flushed.base) != SS_MEMORY_OK) ss_fail(0x5f1);
+    const struct ss_span *flush = &flushed;
     r.tag = TAG; r.counter_hz = 24000000u; r.file_bytes = FILE_BYTES;
     while (!ss_clock_ready()) { ss_progress(); }
     const uint8_t *m = mode->base;

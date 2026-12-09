@@ -507,8 +507,7 @@ dispatch, as host analysis of the program and the queue shows:
   (`platform/a733/gpu_queue.c`), so every load that misses the GPU's own cache and every write-through store goes to
   DRAM. The mapping is ordinary memory, not device memory.
 - **Clock.** Power-on programs PLL_GPU0 to 1008 MHz and the GPU clock to that source with divider 1, and checks both
-  by readback. The manifest declares no `cpu.perf`, so session admission refuses a performance grant and the GPU
-  performance service, the only path that changes the rate, does not start. The GPU supply read 960 mV, the
+  by readback. The session carried no performance grant (`--perf`), so the GPU performance service, the only path that changes the rate, does not start. The GPU supply read 960 mV, the
   1008 MHz point, at return. The run recorded no per-phase clock.
 
 If the waits bound the task, 535 ns equals four memory round trips divided by the resident tasks, so the round trip

@@ -145,9 +145,11 @@ static void run(uint32_t mask, unsigned fill, unsigned mode, unsigned stagger)
 }
 void dram_scaling_main(const struct ss_grant *g)
 {
+    (void)g;
     controller = xTaskGetCurrentTaskHandle();
-    buffer = g->regions[DRAM_SCALING_REGION_BUFFER].base;
-    if (g->regions[DRAM_SCALING_REGION_BUFFER].bytes < DS_BUFFER_BYTES) ss_fail(0xc703);
+    void *taken;
+    if (ss_memory_acquire(DS_BUFFER_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &taken) != SS_MEMORY_OK) ss_fail(0xc703);
+    buffer = taken;
     while (!ss_clock_ready() || ss_throttled()) {
         if (ss_live() < 0) ss_fail(0xc704);
         ss_progress();

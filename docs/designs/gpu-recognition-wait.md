@@ -31,7 +31,7 @@ These bounds assume the caller can be scheduled and bounded queue operations ret
 
 ## Supervised composition and admission
 
-The composition is recorded recognition with two inference workers and the GPU service. The A55 pair is cores 2 and 3, and admitted A76 is cores 6 and 7. The GPU worker runs at priority 4 on the recognition core, above the priority-3 recognizer, with INTID 95 routed to the same core. Eight-worker, NPU and performance-mode compositions are covered by their own designs ([gpu-eight-workers.md](gpu-eight-workers.md), [os-gpu-npu.md](os-gpu-npu.md), [gpu-performance.md](gpu-performance.md)). Supervised audio, radio and headset GPU combinations are unsupported.
+The composition is recorded recognition with two inference workers and the GPU service. The A55 pair is cores 2 and 3, and admitted A76 is cores 6 and 7. The GPU worker runs at priority 4 on core 0, the service core, with INTID 95 routed to the same core. Eight-worker, NPU and performance-mode compositions are covered by their own designs ([gpu-eight-workers.md](gpu-eight-workers.md), [os-gpu-npu.md](os-gpu-npu.md), [gpu-performance.md](gpu-performance.md)). Supervised audio, radio and headset GPU combinations are unsupported.
 
 - The linked image contains the exact-sum hook, the GPU worker and interrupt entry, firmware with the pinned digest and the placement table generated from the model assets. It keeps the writable arena at `0x46000000`–`0x46c00000` and the read-only CPU view at `0x46c00000`–`0x47000000`, and image, stack and heap extents stay disjoint.
 - GPU startup excludes the sealed OS thermal owner from its fixed firmware and session owner identities, alongside the board-owner exclusions, before constructing providers.

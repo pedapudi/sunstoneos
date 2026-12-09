@@ -8,7 +8,10 @@ stream-fixture boundary. The runner uses the flags of apps/os/audio.c from
 a configured build with CMAKE_EXPORT_COMPILE_COMMANDS=ON.
 
 The cases cover two capture generations at three lengths, exact PCM bytes,
-returned buffer identity and untouched 64-byte caller headroom; discontinuous
+returned buffer identity and untouched 64-byte caller headroom; the open's
+format validation, its buffer size, the session's capture length against the
+open's bounds, the 16-bit rule with I2S, a repeated open, and the stream's
+run-time configuration, refused after a run has started; discontinuous
 or stopped DMA; request refusals; resident progress and its absence in a
 supervised session; accepted formats and the vendor rate families; direct
 stream delivery and timestamps; and full-ring and start/stop handshakes. No
@@ -40,7 +43,7 @@ CASES = ['two-generations-pcm-headroom-and-stream-reuse', 'discontinuous-period-
          'failure-window-keeps-admission-open', 'return-retains-unproven-phase-until-deadline',
          'return-observes-deadline-between-mutex-attempts', 'return-verifies-final-interrupt-mask',
          'owner-blocks-on-idle-and-busy-reply', 'owner-preserves-device-publication-racing-reply',
-         'owner-retains-on-exact-operation-expiry']
+         'owner-retains-on-exact-operation-expiry', 'open-rules-and-run-time-configuration']
 LENGTHS = [16000, 20480, 80000]
 if not __debug__:
     raise RuntimeError('checks require assertions')

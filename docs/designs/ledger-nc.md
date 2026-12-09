@@ -59,13 +59,13 @@ write-back gigabyte retains its level-1 application mapping. These regions stay
 allocated until session end; the hook refuses conversion while such a mapping
 exists. Runtime splitting of an application level-1 block is not implemented.
 
-## USB backing follows the manifest
+## USB backing follows the build setting
 
-A host manifest declares `usb.devices` from 1 to 127, defaulting to 24.
-The limit is the address count of a USB bus; controller admission also checks
-its actual slot capability. Images sharing the OS and TinyUSB objects must
-declare the same positive count. A control without a host device supplies no
-count and does not constrain those shared objects.
+The OS build setting `SUNSTONE_USB_HOST_DEVICES` (`cmake/usb-host-devices.cmake`)
+sets 1 to 127 device records, defaulting to 24. The limit is the address count
+of a USB bus; controller admission also checks its actual slot capability. The
+OS core, the TinyUSB objects and the application settings take the same value
+from that one setting.
 
 The parent lease contains context pages, endpoint rings, copy buffers and the
 4 MiB payload window. Its geometry follows the device and endpoint counts in

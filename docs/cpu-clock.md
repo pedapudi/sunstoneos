@@ -102,8 +102,8 @@ CPU-B.
 carries a grant with a nonzero session, the cluster's bit, a maximum rate at
 or above the target, and an unused change. A grant of CPU-L also admits the
 DSU, which shares DCDC5, under the DSU rules below. Each admitted request consumes one
-change, whatever its outcome. A session carries a grant only when the board runner
-admits it for an application whose manifest declares `cpu.clock_grants`, and the
+change, whatever its outcome. A session carries a grant only when it is built with
+`tools/session.py build --clock-grant` and the board runner admits it, and the
 runner records the user's approval for that change in its evidence record
 (`--approved-by coordinator`); the session does not carry it.
 
@@ -132,9 +132,7 @@ board's. Each admitted cluster's maximum must be a row of that
 cluster's table, the other cluster's maximum must be zero, the change count
 must be 1 to 64, `perf` is at most 2 and needs both clusters, and the 28 bytes
 after it are zero. The epoch becomes the grant's session. A record that
-fails any rule leaves the configuration unchanged. The OS also refuses a grant
-that names clusters unless the application's manifest declares `cpu.clock_grants`,
-and one that carries `perf` unless it declares `cpu.perf`. Whatever a session holds,
+fails any rule leaves the configuration unchanged. Whatever a session holds,
 `a733_cpu_clock_write_allowed` refuses a PLL word whose N field exceeds the top row of
 its domain, and the PMIC driver repeats its voltage check on the byte that goes to the bus.
 

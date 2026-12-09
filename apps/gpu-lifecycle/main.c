@@ -68,15 +68,17 @@ static uint32_t checked_output(const volatile uint32_t *output, uint32_t sequenc
 
 void gpu_lifecycle_main(const struct ss_grant *grant)
 {
-    if (!(grant->devices & SS_DEVICE_GPU) || grant->region_count != 2 ||
-        grant->regions[GPU_LIFECYCLE_REGION_INPUT].bytes < ELEMENTS * 8u ||
-        grant->regions[GPU_LIFECYCLE_REGION_OUTPUT].bytes < ELEMENTS * 4u)
+    /* The CPU fills the input, which the GPU reads; the GPU writes the output, which the CPU only reads. */
+    void *in, *out;
+    if (!(grant->devices & SS_DEVICE_GPU) ||
+        ss_memory_acquire(ELEMENTS * 8u, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &in) != SS_MEMORY_OK ||
+        ss_memory_acquire(ELEMENTS * 4u, SS_MEMORY_READ | SS_MEMORY_GPU_WRITE, &out) != SS_MEMORY_OK)
         ss_fail(1);
-    uint32_t *input = grant->regions[GPU_LIFECYCLE_REGION_INPUT].base;
-    const volatile uint32_t *output = grant->regions[GPU_LIFECYCLE_REGION_OUTPUT].base;
+    uint32_t *input = in;
+    const volatile uint32_t *output = out;
     const struct gpu_queue_context_config config = {
         .job_us = 200000, .program = &gpu_queue_program, .lease_count = 2,
-        .lease = {{.region = GPU_LIFECYCLE_REGION_OUTPUT}, {.region = GPU_LIFECYCLE_REGION_INPUT}}
+        .lease = {{.address = (uintptr_t)out}, {.address = (uintptr_t)in}}
     };
     struct gpu_queue_context context;
     struct gpu_queue_lease_info info[2];

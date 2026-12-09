@@ -338,8 +338,6 @@ def main():
     model = AliasModel(image, seed)
     model.zero_alias()
     assert model.call('a733_usb_memory_parent_base') == 0
-    declared = model.read(image.address('ss_usb_devices'), 4)
-    assert declared in (0, image.devices)
     pool = model.call('a733_memory_uncached_init')
     assert pool and model.call('a733_usb_memory_pool_valid', pool) == 1
     assert model.owner_calls == [(image.backing_bytes, BLOCK, 1, 1 << 32)]

@@ -5,5 +5,4 @@
 void storage_write_main(const struct ss_grant *grant);
 #define STORAGE_WRITE_REGION_BOUNDS 0u
 #define STORAGE_WRITE_REGION_MODE 1u
-#define STORAGE_WRITE_REGION_FLUSH 2u
 #endif

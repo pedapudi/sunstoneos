@@ -50,8 +50,9 @@ struct os_audio_session {
     uint64_t dma_controller,dma_evidence;
     uint32_t dma_established;
     uint16_t dma_owned_channels,dma_service_channels;
-    /* capture_samples belongs to the capture client: admission passes it to
-     * os_audio_client_admit and the image composition to the client. */
+    /* capture_samples, the frames of each capture: admission requires it
+     * nonzero, having no format, and ss_capture_open checks it against the
+     * open's frame bounds. */
     uint32_t audio_cold,capture_samples;
     uint8_t inherited[3][3]; /* PB5 BCLK, PB6 LRCK, PB8 DIN: function, pull, drive */
     uint8_t reserved[7];
@@ -66,9 +67,6 @@ unsigned os_lifetime(void);
 _Static_assert(sizeof(struct os_audio_session)==OS_AUDIO_SESSION_BYTES&&
     offsetof(struct os_audio_session,dma)==56&&offsetof(struct os_audio_session,audio_cold)==160,
     "OS audio session geometry");
-/* The capture client's admission of its session parameter, bound by the
- * image composition (start.c). */
-int os_audio_client_admit(uint32_t capture_samples);
 #define OS_DMA_SESSION_MAGIC UINT64_C(0x41533733444d4131)
 #define OS_DMA_SESSION_BYTES 160u
 #define OS_DMA_SESSION_VERSION 1u
@@ -175,7 +173,6 @@ int os_dma_return_ready(void);
 #endif
 /* The header I2C class (include/sunstone_i2c.h, apps/os/i2c.c). The generated tables declare the controllers the
  * application's manifest names; with none, the service touches nothing. */
-struct os_i2c_declaration {uint32_t bus,max_rate_hz;};
 void os_i2c_task(void *);
 int os_i2c_task_privileged(void (*)(void *),void *);
 int os_i2c_pins(struct a733_pin_handoff *);
@@ -189,12 +186,6 @@ void os_i2c_irq_s_twi2(void);
  * manifest names, with their receive ring, interrupt-event trace and handler scratch storage; with none, the service touches
  * nothing. flags: bit 0 normal mode (header pins), bit 1 loopback. */
 #include "sunstone_serial.h"
-struct os_serial_declaration {
-    uint32_t port,flags,max_baud,rx_bytes,trace_events;
-    uint8_t *rx;
-    struct ss_serial_event *trace;
-    uint8_t *scratch;   /* two bytes for each byte of the port's FIFO: the driver's received byte and its status */
-};
 void os_serial_task(void *);
 int os_serial_task_privileged(void (*)(void *),void *);
 int os_serial_pins(struct a733_pin_handoff *);

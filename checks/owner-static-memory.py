@@ -3,8 +3,8 @@
 owners that take their memory from the unified ledger when the session's grant is made (apps/os/owner-memory.h,
 docs/designs/unified-memory.md, Device owners).
 
-The owners are the NPU runtime (apps/os/npu.c and apps/os/npu-queue.c), the capture buffer (apps/os/capture.c and the
-generated ss_capture_buffer), the I2S stream (apps/os/audio.c), the headset (apps/os/headset.c and apps/bluetooth/) and the USB
+The owners are the NPU runtime (apps/os/npu.c and apps/os/npu-queue.c), the capture buffer (apps/os/capture.c, which holds
+it from the memory service at ss_capture_open), the I2S stream (apps/os/audio.c), the headset (apps/os/headset.c and apps/bluetooth/) and the USB
 service and class drivers (apps/os/usb-service.c and drivers/usb/host/). The build's linker map (os-image/image.map) names the
 object of every input section, and the OS compiles with -fdata-sections, so each static object is its own section. Objects of
 4 KiB or less (control words, pointers, the headset profile that EL3 copies before any ledger exists) stay in the image.
@@ -23,8 +23,6 @@ GATE_RUNS = [['--build', '{build:sup}', '--output', '{output}'], ['--build', '{b
 BOUND = 4096
 OWNERS = ('apps/os/npu.c', 'apps/os/npu-queue.c', 'apps/os/capture.c', 'apps/os/audio.c', 'apps/os/headset.c',
           'apps/bluetooth/', 'apps/os/usb-service.c', 'drivers/usb/host/')
-# Generated per application (tools/sunstone-manifest.py); the buffer is taken from the ledger at admission.
-GENERATED = ('ss_capture_buffer',)
 # (object, section): reason. Each entry is still in the image.
 EXCEPTIONS = {
     ('apps/os/npu-queue.c', '.bss.direct'):
@@ -39,8 +37,7 @@ def owner_of(path, section):
     for owner in OWNERS:
         if owner in path:
             return owner if not owner.endswith('/') else path[path.index(owner):].removesuffix('.obj').removesuffix('.o')
-    name = section.split('.', 2)[-1]
-    return 'generated ' + name if name in GENERATED else None
+    return None
 
 
 def statics(lines):

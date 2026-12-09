@@ -5,8 +5,8 @@ The OS image links no graph: the application registers each compiled graph at ru
 region. This tool makes everything a board run of such an application needs from three inputs, so that a run is reproducible
 from the repository and these inputs:
 
-  --app DIR      the application's source directory: the manifest template (manifest.json, or --manifest), host.py (the result decoder) and its CMake
-                 application file. Its repository stays with its owner; the tool only reads it.
+  --app DIR      the application's source directory: the manifest template (manifest.json, or --manifest), the NPU bounds
+                 template (npu.json, or --npu), host.py (the result decoder) and its CMake application file. Its repository stays with its owner; the tool only reads it.
   --graphs DIR   artifacts.json (name -> {model, inputs, references} files) and list.json ({"npu_models": [names]}): the compiled
                  graphs in the order the application registers them. They come from the application's own graph pipeline.
   --data PATH    the application's second input region, as a file or a directory that holds vectors.region.
@@ -16,11 +16,12 @@ It writes, under --out:
   pack/models.region   the compiled graphs, led by an index page (tools/npu-external-pack.py): "NMDL", version, count, then the
                        offset and length of each graph
   pack/vectors.region  a copy of --data
-  manifest.json        the application's manifest with both regions' addresses, sizes and SHA-256 filled in and the NPU
-                       declaration derived from the graphs: slots and graphs are the count, graph_bytes the largest graph
-                       rounded up to whole pages, and tensor_bytes the largest region the OS layout gives a graph's reads
-                       (its inputs) or writes (its memory pool and outputs), from the OS's own decoder and layout
-                       (tools/npu_graph_layout.py). The same bound serves a graph sealed at admission and one registered later
+  manifest.json        the application's manifest with both regions' addresses, sizes and SHA-256 filled in
+  npu.json             the session's NPU bounds (tools/session.py --npu): the template's, with those derived from the graphs:
+                       slots and graphs are the count, graph_bytes the largest graph rounded up to whole pages, and
+                       tensor_bytes the largest region the OS layout gives a graph's reads (its inputs) or writes (its memory
+                       pool and outputs), from the OS's own decoder and layout (tools/npu_graph_layout.py). The same bound
+                       serves a graph sealed at admission and one registered later. in_flight defaults to --queue-depth
   image/               the OS image (cfg.sh and CMake, as the integration gate builds), unless --no-build
   session/             tools/session.py build for that image, unless --no-build
   decoder-frozen.py    with --freeze-decoder: the decoder bound to this image (see below); the session and the submit line use it
@@ -95,11 +96,12 @@ def write_manifest(args, out, models, vectors, count, bounds):
         r = region_entry(manifest, name)
         data = path.read_bytes()
         r.update(bytes=len(data), address=hex(address), sha256=hashlib.sha256(data).hexdigest())
-    npu = manifest.setdefault('npu', {})
+    (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+    npu = json.loads((args.app / args.npu).read_text())
     npu.update(slots=count, graphs=count, graph_bytes=bounds[0], tensor_bytes=bounds[1])
     npu.setdefault('in_flight', args.queue_depth)
     npu.setdefault('links', 0)
-    (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+    (out / 'npu.json').write_text(json.dumps(npu, indent=2) + '\n')
     return manifest
 
 
@@ -112,13 +114,14 @@ def main():
     p.add_argument('--models-address', type=lambda x: int(x, 0), default=0x44000000)
     p.add_argument('--vectors-address', type=lambda x: int(x, 0), default=0x45200000)
     p.add_argument('--manifest', default='manifest.json', help='the manifest template in --app')
+    p.add_argument('--npu', default='npu.json', help='the NPU bounds template in --app (tools/session.py --npu)')
     p.add_argument('--define', action='append', default=[], metavar='NAME=VALUE', help='an extra CMake cache entry for the image')
     p.add_argument('--freeze-decoder', metavar='ARGS', help="the arguments that bind the application's decoder to the image (host.py --freeze-image)")
     p.add_argument('--queue-depth', type=int, default=64)
     p.add_argument('--manifest-variable', default='SUNSTONE_NPU_ENCODER_MANIFEST',
                    help='the CMake cache variable through which the application takes its manifest')
     p.add_argument('--cfg', type=Path, default=CACHE / 'bin/cfg.sh', help='the host configuration script (cfg.sh SRC BUILD args...)')
-    p.add_argument('--no-build', action='store_true', help='write the regions and the manifest only')
+    p.add_argument('--no-build', action='store_true', help='write the regions, the manifest and the NPU bounds only')
     args = p.parse_args()
     args.app, args.graphs, args.out = args.app.resolve(), args.graphs.resolve(), args.out.resolve()
     if args.data.is_dir():
@@ -150,12 +153,12 @@ def main():
     freeze = [sys.executable, '-B', str(args.app / 'host.py'), '--freeze-image', str(elf), '--decoder-output', str(decoder),
               *shlex.split(args.freeze_decoder or '')]
     make_session = [sys.executable, '-B', str(ROOT / 'tools/session.py'), 'build', str(elf), '--out', str(session),
-                    '--manifest', str(args.out / 'manifest.json'), '--input', str(models), '--input', str(vectors),
+                    '--manifest', str(args.out / 'manifest.json'), '--npu', str(args.out / 'npu.json'),
+                    '--input', str(models), '--input', str(vectors),
                     '--decoder', str(decoder)]
-    if manifest.get('cpu', {}).get('clock_grants'):
-        # The session grants the CPU clock when the manifest declares it (the CPU-return admission takes a grant without
-        # the performance service: --perf is for other images).
-        make_session.append('--clock-grant')
+    # The returning admission refuses a session without the CPU clock grant (apps/os/admission.c); the grant needs no
+    # performance service (--perf is for other images).
+    make_session.append('--clock-grant')
     submit = [sys.executable, '-B', str(ROOT / 'tools/board.py'), 'submit', str(elf), '--kind', 'npu', '--port', 'PORT',
               '--template', str(session / 'template'), '--decoder', str(decoder if args.freeze_decoder else session / 'decoder.py'), '--restore-rails',
               '--input', str(models), '--input', str(vectors), '--hypothesis', 'TEXT', '--wait']

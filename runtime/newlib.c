@@ -13,10 +13,14 @@
 extern void platform_puts(const char *text) __attribute__((weak));
 
 extern char __heap_start[], __heap_end[];
-/* The heap's extent: the linked heap, or the region that runtime_heap_attach() names. */
+/* The heap's current extent: the linked heap, then memory that runtime_heap_grow() took. */
 static uintptr_t heap_low, heap_high, heap_break;
-static int heap_attached;
 static size_t heap_peak;
+/* Beyond the linked heap the heap grows from the OS's memory ledger (apps/os/memory.c defines this; other images link no
+ * definition). It takes bytes, zeroed, preferably at end so that the heap stays one extent; it returns 0 when it cannot.
+ * Memory at a higher address that is not contiguous is the C library allocator's "foreign sbrk" case, which it handles;
+ * memory below the current end it cannot use. */
+extern int runtime_heap_grow(uintptr_t end, size_t bytes, uintptr_t *base) __attribute__((weak));
 
 size_t runtime_heap_peak(void) { return heap_peak; }
 
@@ -38,21 +42,6 @@ void __malloc_unlock(struct _reent *context)
 }
 #endif
 
-/* Use a region from the application memory ledger as the heap (docs/designs/application-memory-layout.md,
- * large regions flagged SS_LARGE_HEAP). It succeeds only before the linked heap has handed out a byte, since
- * the allocator cannot move what it already holds. The attached heap is zeroed as sbrk hands it out, so memory
- * left by an earlier run never reaches the application. */
-int runtime_heap_attach(uintptr_t base, size_t bytes)
-{
-    if (heap_attached || (heap_break && heap_break != (uintptr_t)__heap_start) || !bytes || (base & 63) || (bytes & 63) ||
-        base + bytes < base) return 0;
-    heap_low = base;
-    heap_high = base + bytes;
-    heap_break = base;
-    heap_attached = 1;
-    return 1;
-}
-
 static void *adjust_heap(struct _reent *context, ptrdiff_t change)
 {
     if (!heap_low) {
@@ -60,14 +49,22 @@ static void *adjust_heap(struct _reent *context, ptrdiff_t change)
         heap_high = (uintptr_t)__heap_end;
     }
     if (!heap_break) heap_break = heap_low;
-    uintptr_t previous = heap_break;
     uintptr_t magnitude = change < 0 ? (uintptr_t)(-(change + 1)) + 1 : (uintptr_t)change;
+    if (change > 0 && magnitude > heap_high - heap_break && runtime_heap_grow) {
+        const size_t block = (size_t)2 << 20;     /* the ledger's unit */
+        const size_t bytes = (magnitude + block - 1) & ~(block - 1);
+        uintptr_t base = 0;
+        if (bytes >= magnitude && runtime_heap_grow(heap_high, bytes, &base) && base >= heap_high) {
+            if (base == heap_high) heap_high += bytes;
+            else { heap_low = heap_break = base; heap_high = base + bytes; }
+        }
+    }
+    uintptr_t previous = heap_break;
     if ((change >= 0 && magnitude > heap_high - heap_break) ||
         (change < 0 && magnitude > heap_break - heap_low)) {
         context->_errno = ENOMEM;
         return (void *)-1;
     }
-    if (change > 0 && heap_attached) memset((void *)previous, 0, magnitude);
     heap_break = change < 0 ? heap_break - magnitude : heap_break + magnitude;
     size_t used = heap_break - heap_low;
     if (used > heap_peak) heap_peak = used;

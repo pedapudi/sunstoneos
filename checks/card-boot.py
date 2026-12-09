@@ -85,7 +85,7 @@ def fixture(root, args, image=None, link_check=None, asset_values=None):
                      data[region['address']-load:] for load, data in assets
                      if load <= region['address'] < load + len(data))
         inputs.append(write(root/('input-%d.bin' % index), value))
-    session_tool.build(image, root/'session-build', inputs=inputs, clock_grant=bool(manifest['clock_use'] & 1))
+    session_tool.build(image, root/'session-build', inputs=inputs, clock_grant=True)
     info = card.host.image_manifest(image)
     if placed:
         facts = card.host.session_decode((root/'session-build/template/session.bin').read_bytes())['extents'][card.host.INPUTS]

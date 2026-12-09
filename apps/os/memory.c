@@ -23,8 +23,8 @@
 #define SERVICE_PRIORITY (tskIDLE_PRIORITY + 1)
 
 struct request {
-    uint64_t bytes, base;
-    unsigned access, release;
+    uint64_t bytes, base;      /* base: the address to release, or for an acquire the one it must start at (0 anywhere) */
+    unsigned access, release, held;   /* held: memory a device class takes and gives back (os_memory_held_acquire) */
     int status;
     TaskHandle_t waiter;
     struct request *next;
@@ -42,6 +42,7 @@ static int status_of(int umem)
     case UMEM_INVALID: return SS_MEMORY_INVALID;
     case UMEM_NO_SPACE: case UMEM_NO_META: return SS_MEMORY_NO_SPACE;
     case UMEM_NOT_OWNED: case UMEM_STALE: return SS_MEMORY_NOT_OWNED;
+    case UMEM_BUSY: return SS_MEMORY_BUSY;
     default: return SS_MEMORY_FAILED;
     }
 }
@@ -49,7 +50,9 @@ static int status_of(int umem)
 static void serve(struct request *r)
 {
     TaskHandle_t waiter = r->waiter;
-    r->status = status_of(r->release ? os_large_release(r->base) : os_large_acquire(r->bytes, r->access, &r->base));
+    r->status = status_of(r->release ? os_large_release(r->base, r->held) :
+                          r->held ? os_large_acquire_held(r->bytes, r->access, &r->base) :
+                          os_large_acquire(r->bytes, r->access, r->base, &r->base));
     atomic_store_explicit(&r->done, 1, memory_order_release);
     xTaskNotifyGiveIndexed(waiter, SS_NOTIFY_REQUEST_WAIT);
     if (waiter == os_application_main_task()) os_application_wake_task(waiter);
@@ -116,4 +119,34 @@ int ss_memory_release(void *base)
 {
     struct request r = {.base = (uintptr_t)base, .release = 1};
     return post(&r);
+}
+/* A device class's memory for the application (apps/os/application.h): a capture buffer, a serial ring, a USB input queue.
+ * The class holds it from its open to its close, so ss_memory_release refuses it. */
+int os_memory_held_acquire(uint64_t bytes, unsigned access, void **base)
+{
+    if (!base) return SS_MEMORY_INVALID;
+    struct request r = {.bytes = bytes, .access = access, .held = 1};
+    const int status = post(&r);
+    if (status == SS_MEMORY_OK) *base = (void *)(uintptr_t)r.base;
+    return status;
+}
+int os_memory_held_release(void *base)
+{
+    struct request r = {.base = (uintptr_t)base, .release = 1, .held = 1};
+    return post(&r);
+}
+/* The C library's heap beyond its linked part (runtime/newlib.c): read-write memory at end when it is free, so that the
+ * heap stays one extent, else anywhere above end. Memory below end is given back: the allocator cannot use it. A task
+ * calls it from sbrk, which the allocator's lock serializes; before the scheduler runs nothing can serve it. */
+int runtime_heap_grow(uintptr_t end, size_t bytes, uintptr_t *base)
+{
+    if (xTaskGetSchedulerState() != taskSCHEDULER_RUNNING || !base) return 0;
+    const unsigned access = SS_MEMORY_READ | SS_MEMORY_WRITE;
+    struct request at = {.bytes = bytes, .access = access, .base = end};
+    if (post(&at) == SS_MEMORY_OK) { *base = (uintptr_t)at.base; return 1; }
+    struct request any = {.bytes = bytes, .access = access};
+    if (post(&any) != SS_MEMORY_OK) return 0;
+    if (any.base < end) { struct request back = {.base = any.base, .release = 1}; (void)post(&back); return 0; }
+    *base = (uintptr_t)any.base;
+    return 1;
 }

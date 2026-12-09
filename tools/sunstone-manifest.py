@@ -153,9 +153,8 @@ DEFAULTS = {
     'devices': {'required': [], 'optional': []},
     # The main task runs on any Cortex-A55 core, as every task the application creates without an affinity does.
     # priority 2: below the interrupt-driven OS service tasks (3 to 5), level with the storage tasks, above 1.
-    # stack_bytes: configMINIMAL_STACK_SIZE, 512 eight-byte words. heap_bytes 0: the image's linked heap serves.
-    # clock_grants: the returning lifetime requires a CPU clock grant (os_session_valid, apps/os/admission.c).
-    'cpu': {'clock_grants': True, 'cluster': 'a55-any', 'workers': 0, 'priority': 2, 'stack_bytes': 4096, 'heap_bytes': 0},
+    # stack_bytes: configMINIMAL_STACK_SIZE, 512 eight-byte words.
+    'cpu': {'cluster': 'a55-any', 'workers': 0, 'priority': 2, 'stack_bytes': 4096},
     'regions': [],
     # run_us 0: the session lifetime bounds the run. return_reserve_us: OS_CPU_RETURN_RESERVE_US (apps/os/cpu-return.h).
     # progress_window_us: the window of every OS service in the supervision table (c_tables).
@@ -173,8 +172,18 @@ def default_manifest(name):
 def load(path, supervised=False):
     """manifest.json -> normalized dict with integer fields."""
     raw = json.loads(Path(path).read_text())
-    known = {'name', 'devices', 'cpu', 'regions', 'large_regions', 'audio', 'usb', 'deadlines', 'output_limit', 'host_ops', 'npu', 'gpu',
-             'i2c', 'serial', 'rtc', 'abi'}
+    known = {'name', 'devices', 'cpu', 'regions', 'large_regions', 'deadlines', 'output_limit', 'host_ops', 'abi'}
+    # Sections whose parameters an application now gives at open (docs/designs/application-manifest-removal.md, stage 6).
+    gone = {'i2c': 'ss_i2c_open takes the bus and its rate',
+            'serial': 'ss_serial_open takes the port, the mode, the ring size and the trace size',
+            'rtc': 'every image starts the RTC owner; ss_rtc_open needs no declaration',
+            'gpu': 'gpu_queue_context_create takes the job bound; the build sets the queue capacities',
+            'audio': 'ss_capture_open takes the capture format and frame bounds',
+            'usb': 'ss_input_open takes the input queue depth; SUNSTONE_USB_HOST_DEVICES sets the USB host device count',
+            'npu': 'the session states the NPU bounds (tools/session.py --npu), ss_npu_queue_open takes the depth and sequences '
+                   'within them, and the application marks its use with SS_APPLICATION_USES_NPU'}
+    for key, why in gone.items():
+        require(key not in raw, '%s: %s is gone: %s' % (path, key, why))
     require(set(raw) <= known, '%s: unknown keys %s' % (path, sorted(set(raw) - known)))
     name = raw['name']
     require(isinstance(name, str) and re.fullmatch(r'[a-z][a-z0-9-]{0,14}', name) is not None,
@@ -193,26 +202,28 @@ def load(path, supervised=False):
     require(not wanted or (listed == wanted and bin(wanted).count('1') == 1),
             name + ': a required capture device excludes the other')
     cpu = raw['cpu']
-    cpu_keys = {'cluster', 'workers', 'priority', 'stack_bytes', 'heap_bytes', 'clock_grants', 'perf'}
-    require(set(cpu) <= cpu_keys, name + ': unknown cpu keys %s' % sorted(set(cpu) - cpu_keys))
+    # The heap grows from the memory ledger at run time (runtime/newlib.c), so a manifest no longer sizes it.
+    require('heap_bytes' not in cpu, name + ': cpu.heap_bytes is gone: the heap grows from the memory ledger')
+    # The session grants the CPU clock and the performance-mode service (tools/session.py --clock-grant and --perf).
     for key in ('clock_grants', 'perf'):
-        require(isinstance(cpu.get(key, False), bool), name + ': cpu.%s is true or false' % key)
-    require(not cpu.get('perf', False) or cpu.get('clock_grants', False), name + ': cpu.perf needs cpu.clock_grants')
+        require(key not in cpu, name + ': cpu.%s is gone: tools/session.py --clock-grant and --perf grant the CPU clock' % key)
+    cpu_keys = {'cluster', 'workers', 'priority', 'stack_bytes'}
+    require(set(cpu) <= cpu_keys, name + ': unknown cpu keys %s' % sorted(set(cpu) - cpu_keys))
     require(cpu.get('cluster', 'a55') in CLUSTER, name + ': cluster is a55, a76 or a55-any')
-    # An a55-any main task has no fixed core, so no worker order starts from it and no NPU queue or GPU interrupt
-    # route can name its core (apps/os/application.c).
-    require(cpu.get('cluster') != 'a55-any' or not (cpu.get('workers', 0) or 'npu' in raw or 'gpu' in raw),
-            name + ': an a55-any main task takes no workers, NPU queue or GPU')
+    # An a55-any main task has no fixed core, so no worker order starts from it (apps/os/application.c, which also refuses
+    # it an NPU ring at admission).
+    require(cpu.get('cluster') != 'a55-any' or not cpu.get('workers', 0), name + ': an a55-any main task takes no workers')
     m = {'name': name, 'devices_required': required, 'devices_optional': optional,
          'cluster': CLUSTER[cpu.get('cluster', 'a55')],
-         'clock_use': (1 if cpu.get('clock_grants', False) else 0) | (2 if cpu.get('perf', False) else 0),
+         # clock_use: written zero until stage 7 removes the field; the session carries the CPU clock grant.
+         'clock_use': 0,
          # An A55 application's workers stay off the A76 cores: its main task and five workers fill cores 0 to 5
          # (apps/os/grants.c, os_worker_cores). An A76 application may use every core.
          'workers': integer(cpu.get('workers', 0), name + ' workers', 0, 7 if cpu.get('cluster', 'a55') == 'a76' else 5),
          'priority': integer(cpu['priority'], name + ' priority', 1, 30),
          'stack_bytes': integer(cpu['stack_bytes'], name + ' stack_bytes', 1024, 1 << 20),
-         'heap_bytes': integer(cpu.get('heap_bytes', 0), name + ' heap_bytes', 0, LARGE_GIB)}
-    require(m['stack_bytes'] % 16 == 0 and m['heap_bytes'] % 16 == 0, name + ': stack and heap are 16-byte multiples')
+         'heap_bytes': 0}
+    require(m['stack_bytes'] % 16 == 0, name + ': the stack is a 16-byte multiple')
     d = raw['deadlines']
     m['run_deadline_us'] = integer(d.get('run_us', 0), name + ' run_us')
     m['return_reserve_us'] = integer(d['return_reserve_us'], name + ' return_reserve_us')
@@ -234,67 +245,8 @@ def load(path, supervised=False):
     require(not count or first + count <= OS_REPORTS[0] or OS_REPORTS[1] <= first,
             name + ': host operations overlap the OS reports 0x05..0x08')
     require(count or not first, name + ': an empty host range starts at 0')
-    # What the application declares of the NPU (docs/designs/npu-resources.md). It is not part of the packed binary:
-    # the session record carries it (npu_word, apps/os/host.py), and the operating system admits it against capacity.
-    if 'npu' in raw:
-        n = raw['npu']
-        require(set(n) <= {'slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes', 'graph_region', 'observe',
-                           'sequences'},
-                name + ': unknown npu keys')
-        require({'slots', 'in_flight', 'graphs'} <= set(n), name + ': npu declares slots, in_flight and graphs')
-
-        def count(value, label, low):
-            return integer(len(value) if isinstance(value, list) else value, name + ' npu ' + label, low, (1 << 32) - 1)
-        m['npu'] = {'slots': count(n['slots'], 'slots', 1), 'in_flight': count(n['in_flight'], 'in_flight', 1),
-                    'graphs': count(n['graphs'], 'graphs', 1), 'links': count(n.get('links', 0), 'links', 0),
-                    'graph_bytes': count(n.get('graph_bytes', 0), 'graph_bytes', 0),
-                    'tensor_bytes': count(n.get('tensor_bytes', 0), 'tensor_bytes', 0), 'graph_region': 0,
-                    'sequences': count(n.get('sequences', 0), 'sequences', 0)}
-        # sequences: the joined command sequences the application registers on its ring (ss_npu_queue_register_sequence); each
-        # reserves one command allocation of one hardware fetch. Only the ring (more than one job in flight) runs them.
-        require(not m['npu']['sequences'] or m['npu']['in_flight'] > 1,
-                name + ': npu sequences run on the ring, which needs in_flight above 1')
-        # observe: the application samples its running jobs (ss_npu_observe), a diagnostic that the image build and the
-        # admission refuse outside the returning lifetime. It becomes the session's OS_NPU_OBSERVE flag.
-        require(n.get('observe', False) in (True, False), name + ': npu observe is true or false')
-        m['npu']['flags'] = 1 if n.get('observe', False) else 0
-        if 'graph_region' in n:
-            require(isinstance(n['graph_region'], str), name + ': npu graph_region is the name of an input region')
-            m['npu_graph_region_name'] = n['graph_region']
-    m['gpu'] = load_gpu(name, raw.get('gpu'), required)
-    m['i2c'] = load_i2c(name, raw.get('i2c', []))
-    m['serial'] = load_serial(name, raw.get('serial', []))
-    require(raw.get('rtc', False) in (True, False), name + ': rtc is true or false')
-    m['rtc'] = bool(raw.get('rtc', False))
-    audio = raw.get('audio')
-    if audio is not None or (required | optional) & CAPTURE:
-        require(audio is not None, name + ': a capture device needs an audio format')
-        m['audio'] = {'rate_hz': integer(audio['rate_hz'], name + ' rate_hz', 8000, 192000),
-                      'channels': integer(audio['channels'], name + ' channels', 1, 2),
-                      'bits': integer(audio['bits'], name + ' bits', 16, 32),
-                      'min_frames': integer(audio['min_frames'], name + ' min_frames', 1, 1 << 24),
-                      'max_frames': integer(audio['max_frames'], name + ' max_frames', 1, 1 << 24)}
-        require(m['audio']['bits'] in (16, 24, 32), name + ': bits is 16, 24 or 32')
-        require(m['audio']['min_frames'] <= m['audio']['max_frames'], name + ': min_frames exceeds max_frames')
-    else:
-        m['audio'] = {'rate_hz': 0, 'channels': 0, 'bits': 0, 'min_frames': 0, 'max_frames': 0}
-    # The depth of the USB input queue (apps/os/usb-service.c). It is not part of the packed binary: the generated tables carry
-    # it, and admission takes the queue from the ledger. The ring indexes it with free-running 32-bit counters, so the depth is
-    # a power of two of at most 2^31. The default, 1,024 events, is the depth the USB input image was built with; no
-    # application has measured its report rate.
-    usb = raw.get('usb', {})
-    require(isinstance(usb, dict) and set(usb) <= {'input_events', 'devices'}, name + ': unknown usb keys')
-    host = sum(DEVICES[n] for n in ('usb-storage', 'usb-keyboard', 'usb-mouse', 'usb-serial', 'usb-camera'))
-    require('devices' not in usb or (required | optional) & host, name + ': usb devices needs a USB host device')
-    # USB 2.0 section 4.1.1 assigns addresses 1 to 127. Existing images use 24 records.
-    m['usb_devices'] = integer(usb.get('devices', 24), name + ' usb devices', 1, 127) if (required | optional) & host else 0
-    if (required | optional) & (DEVICES['usb-keyboard'] | DEVICES['usb-mouse']):
-        events = integer(usb.get('input_events', 1024), name + ' usb input_events', 1, 1 << 31)
-        require(events & (events - 1) == 0, name + ': usb input_events is a power of two')
-    else:
-        require('input_events' not in usb, name + ': usb input_events needs the usb-keyboard or usb-mouse device')
-        events = 0
-    m['usb_input_events'] = events
+    # The capture format is ss_capture_open's; the record's words stay zero until stage 7 removes them.
+    m['audio'] = {'rate_hz': 0, 'channels': 0, 'bits': 0, 'min_frames': 0, 'max_frames': 0}
     regions, names = [], []
     # region_count is one byte of the manifest head, so a manifest declares at most 255 regions.
     require(len(raw.get('regions', [])) <= 255, name + ': at most 255 regions (the one-byte region_count)')
@@ -303,7 +255,9 @@ def load(path, supervised=False):
         require(re.fullmatch(r'[a-z][a-z0-9_]{0,23}', r.get('name', '')) is not None and r['name'] not in names,
                 where + ': distinct name [a-z0-9_] required')
         names.append(r['name'])
-        require(r.get('kind') in KIND, where + ': kind is input, work or output')
+        # Work memory is taken while the application runs (ss_memory_acquire in include/sunstone_app.h).
+        require(r.get('kind') != 'work', where + ': a work region is memory the application takes with ss_memory_acquire')
+        require(r.get('kind') in KIND, where + ': kind is input or output')
         kind = KIND[r['kind']]
         access = 0
         for a in r.get('access', []):
@@ -340,97 +294,23 @@ def load(path, supervised=False):
     if abi != VERSION:
         m['abi'] = abi      # recorded only for a version 1 record; absent means the current version
     m['region_names'] = names
-    # The input region that holds the application's compiled NPU graphs, behind an index (tools/npu-external-pack.py): the
-    # session record names it by its place in this list plus one, and admission copies the graphs out of it.
-    if 'npu_graph_region_name' in m:
-        wanted = m.pop('npu_graph_region_name')
-        require(wanted in names and regions[names.index(wanted)]['kind'] == KIND['input'],
-                name + ': npu graph_region names an input region of the manifest')
-        m['npu']['graph_region'] = names.index(wanted) + 1
-        require(m['npu']['graphs'] == m['npu']['slots'], name + ': graphs taken from graph_region fill one slot each')
     m['large_regions'], m['large_names'] = load_large(name, raw.get('large_regions', []))
-    add_heap_region(name, m)
     return m
 
 
 # The header I2C controllers (include/sunstone_i2c.h): bus names in the order of enum a733_i2c_bus_id and the interrupt that
-# each owns (SPI number plus 32). The section is not part of the packed binary: the generated tables carry it, and the OS
-# grants a declared controller when the board description routes it to the header.
+# each owns (SPI number plus 32). Every image links the I2C owner, so every image routes the five lines; the owner enables a
+# line at its bus's open (apps/os/i2c.c).
 I2C_BUSES = {'twi0': (0, 43, 'twi0'), 'twi1': (1, 44, 'twi1'), 'twi2': (2, 45, 'twi2'), 'twi3': (3, 46, 'twi3'),
              's_twi2': (4, 237, 's_twi2')}
 
 
-def load_i2c(name, items):
-    """The i2c section of manifest.json: a list of {bus, max_rate_hz}."""
-    require(isinstance(items, list), name + ': i2c is a list of {bus, max_rate_hz}')
-    result, seen = [], set()
-    for i, item in enumerate(items):
-        where = '%s i2c %d' % (name, i)
-        require(isinstance(item, dict) and set(item) == {'bus', 'max_rate_hz'}, where + ': keys are bus and max_rate_hz')
-        require(item['bus'] in I2C_BUSES, where + ': bus is one of %s' % ', '.join(sorted(I2C_BUSES)))
-        require(item['bus'] not in seen, where + ': bus declared twice')
-        seen.add(item['bus'])
-        rate = integer(item['max_rate_hz'], where + ' max_rate_hz', 1000, 400000)
-        index, intid, symbol = I2C_BUSES[item['bus']]
-        result.append({'bus': index, 'max_rate_hz': rate, 'intid': intid, 'symbol': symbol})
-    return result
+# The serial class (include/sunstone_serial.h): port names with the number in include/a733_uart_bus.h and the interrupt that
+# each owns (SPI number plus 32). Every image links the serial owner, so every image routes the seven lines; the owner enables
+# a line at its port's open (apps/os/serial.c). The console UART0 and the Bluetooth UART1 are not offered.
+SERIAL_PORTS = {'uart2': (2, 36), 'uart3': (3, 37), 'uart4': (4, 38), 'uart5': (5, 39), 'uart6': (6, 40), 's_uart0': (7, 233),
+                's_uart1': (8, 234)}
 
-
-# The serial class (include/sunstone_serial.h): port names with the number in include/a733_uart_bus.h, the interrupt that each owns
-# (SPI number plus 32) and the FIFO depth in bytes (manual 18.10; checks/a733-uart.py compares this table with the driver's).
-# The console UART0 and the Bluetooth UART1 are not offered. Like the i2c section it is not part of the packed binary.
-SERIAL_PORTS = {'uart2': (2, 36, 256), 'uart3': (3, 37, 256), 'uart4': (4, 38, 256), 'uart5': (5, 39, 256),
-                'uart6': (6, 40, 256), 's_uart0': (7, 233, 64), 's_uart1': (8, 234, 64)}
-SERIAL_KEYS = {'port', 'normal', 'loopback', 'max_baud', 'rx_bytes', 'trace'}
-
-
-def load_serial(name, items):
-    """The serial section of manifest.json: a list of {port, normal, loopback, max_baud, rx_bytes, trace}."""
-    require(isinstance(items, list), name + ': serial is a list of {port, normal, loopback, max_baud, rx_bytes, trace}')
-    result, seen = [], set()
-    for i, item in enumerate(items):
-        where = '%s serial %d' % (name, i)
-        require(isinstance(item, dict) and {'port', 'max_baud'} <= set(item) <= SERIAL_KEYS,
-                where + ': keys are port, max_baud and, optionally, normal, loopback, rx_bytes and trace')
-        require(item['port'] in SERIAL_PORTS, where + ': port is one of %s' % ', '.join(sorted(SERIAL_PORTS)))
-        require(item['port'] not in seen, where + ': port declared twice')
-        seen.add(item['port'])
-        for flag in ('normal', 'loopback'):
-            require(item.get(flag, False) in (True, False), where + ': %s is true or false' % flag)
-        require(item.get('normal', False) or item.get('loopback', False), where + ': declare normal, loopback or both')
-        rx_bytes = integer(item.get('rx_bytes', 1024), where + ' rx_bytes', 1, 1 << 24)
-        require(not (rx_bytes & (rx_bytes - 1)), where + ': rx_bytes is a power of two')
-        port, intid, fifo = SERIAL_PORTS[item['port']]
-        result.append({'port': port, 'name': item['port'], 'intid': intid, 'fifo': fifo, 'symbol': item['port'],
-                       'flags': (1 if item.get('normal', False) else 0) | (2 if item.get('loopback', False) else 0),
-                       'max_baud': integer(item['max_baud'], where + ' max_baud', 300, 4000000),
-                       'rx_bytes': rx_bytes,
-                       'trace': integer(item.get('trace', 0), where + ' trace', 0, 1 << 16)})
-    return result
-
-
-GPU_KEYS = ('job_us', 'clients', 'depth', 'leases', 'bindings', 'argument_bytes', 'program_bytes')
-# The queue's layout bounds (include/gpu_queue.h, include/pvr_compute_fast.h): the program is at most the
-# two 4 KiB program pages less one cache line, and the record fields for leases, bindings and arguments are 16 bits.
-GPU_PROGRAM_BYTES = 2 * 4096 - 64
-
-
-def load_gpu(name, gpu, required):
-    """The gpu section of manifest.json: what the application needs of the GPU compute queue.
-
-    job_us bounds each job from its kick to its timeline update and is the OS's reply window; the counts are checked
-    against the build's capacities (GPU_QUEUE_*) when the image links. It is not part of the packed binary."""
-    if gpu is None:
-        require(not required & DEVICES['gpu'], name + ': a required gpu device needs a gpu section declaring job_us')
-        return None
-    require(isinstance(gpu, dict) and set(gpu) <= set(GPU_KEYS), '%s: gpu keys are %s' % (name, ', '.join(GPU_KEYS)))
-    require('job_us' in gpu, name + ': gpu declares job_us')
-    g = {'job_us': integer(gpu['job_us'], name + ' gpu job_us', 1, (1 << 62) - 1)}
-    for key, high in (('clients', 255), ('depth', 255), ('leases', 0xffff), ('bindings', 0xffff), ('argument_bytes', 0xffff)):
-        g[key] = integer(gpu.get(key, 0), '%s gpu %s' % (name, key), 0, high)
-    g['program_bytes'] = integer(gpu.get('program_bytes', 0), name + ' gpu program_bytes', 0, GPU_PROGRAM_BYTES)
-    require(g['argument_bytes'] % 4 == 0, name + ': gpu argument_bytes is a multiple of 4')
-    return g
 
 LARGE = struct.Struct('<IIQQQ32s256s')
 assert LARGE.size == 320
@@ -480,24 +360,6 @@ def load_large(name, items):
     return records, names
 
 
-LARGE_HEAP = 13         # SS_LARGE_HEAP | SS_LARGE_UNFILLED | SS_LARGE_WRITE in include/sunstone_large.h
-
-
-def add_heap_region(name, m):
-    """A heap above the linked limit is a region of the ledger: the last large record, read-write, with no source.
-
-    The image links only the OS's share of the heap then (cmake/sunstone-image.cmake), so the region holds the
-    manifest's heap_bytes on top of that share, rounded up to 2 MiB."""
-    layout = memory_layout.record()
-    if m['heap_bytes'] <= layout['heap_link_max']:
-        return
-    size = -(-(m['heap_bytes'] + layout['heap_base']) // BLOCK) * BLOCK
-    m['large_regions'].append({'index': len(m['large_regions']), 'flags': LARGE_HEAP, 'bytes': size, 'source_bytes': 0,
-                               'first_sector': 0, 'sha256': '0' * 64, 'path': ''})
-    require(sum(r['bytes'] for r in m['large_regions']) <= LARGE_GIB,
-            name + ': large regions and heap together exceed the 11 GiB of upper memory')
-
-
 def pack_large(m):
     return b''.join(LARGE.pack(r['index'], r['flags'], r['bytes'], r['source_bytes'], r['first_sector'],
                                bytes.fromhex(r['sha256']), r['path'].encode()) for r in m['large_regions'])
@@ -508,10 +370,8 @@ def unpack_large(raw):
     out = []
     for base in range(0, len(raw), LARGE.size):
         index, flags, size, source, sector, digest, path = LARGE.unpack_from(raw, base)
-        heap = flags == LARGE_HEAP
-        require(index == base // LARGE.size and not flags & ~15 and size and size % BLOCK == 0 and
-                ((flags & 4 and not source and not any(digest)) or (not flags & 4 and 0 < source <= size)) and
-                (not flags & 8 or heap),
+        require(index == base // LARGE.size and not flags & ~7 and size and size % BLOCK == 0 and
+                ((flags & 4 and not source and not any(digest)) or (not flags & 4 and 0 < source <= size)),
                 'large record at %d is malformed' % base)
         text = path.rstrip(b'\0')
         require(b'\0' not in text and len(path) - len(text) >= 1, 'large record at %d: path has no terminator' % base)
@@ -692,29 +552,14 @@ def c_header(m):
     for i, n in enumerate(m['large_names']):
         lines.append('#define %s_LARGE_%s %du' % (c.upper(), n.upper(), i))
     lines.append('#define %s_LARGE_COUNT %du' % (c.upper(), len(m['large_names'])))
-    if m.get('npu'):
-        # The jobs the application keeps in flight: the depth of the ring it opens and of its own fence tables.
-        lines.append('#define %s_NPU_IN_FLIGHT %du' % (c.upper(), m['npu']['in_flight']))
-        # The joined sequences it may register (ss_npu_queue_register_sequence).
-        lines.append('#define %s_NPU_SEQUENCES %du' % (c.upper(), m['npu']['sequences']))
     lines += ['#ifdef __cplusplus', '}', '#endif', '#endif', '']
     return '\n'.join(lines)
 
 
-def capture_bytes(m):
-    """Bytes of the capture buffer: the 64-byte headroom and the declared frames, at least 8,192 bytes of them, in whole
-    pages; 0 when the manifest declares no frames."""
-    a = m['audio']
-    if not a['max_frames']:
-        return 0
-    return 64 + max(8192, -(-(a['max_frames'] * a['channels'] * (a['bits'] // 8)) // 4096) * 4096)
-
-
 def owner_extents(m):
-    """The device owners' extents that the application's tables map (apps/os/owner-memory.h): the capture buffer, the USB
-    input queue, and the headset's state when the manifest lists the headset."""
-    return ((1 if capture_bytes(m) else 0) + (1 if m.get('usb_input_events', 0) else 0) +
-            (1 if (m['devices_required'] | m['devices_optional']) & DEVICES['audio-headset'] else 0))
+    """The device owners' extents that the application's tables map (apps/os/owner-memory.h): the headset's state when the
+    manifest lists the headset."""
+    return 1 if (m['devices_required'] | m['devices_optional']) & DEVICES['audio-headset'] else 0
 
 
 def ledger_entries(m):
@@ -724,31 +569,12 @@ def ledger_entries(m):
     return len(m.get('large_regions', [])) + len(m.get('regions', [])) + 4 + owner_extents(m)
 
 
-def serial_tables(items):
-    """C lines for the serial declarations: one ring, trace and scratch array for each declared port."""
-    lines = []
-    for d in items:
-        n = d['port']
-        lines += ['static uint8_t ss_serial_rx_%d[%du];' % (n, d['rx_bytes']),
-                  'static uint8_t ss_serial_scratch_%d[%du];' % (n, 2 * d['fifo'])]
-        if d['trace']:
-            lines.append('static struct ss_serial_event ss_serial_trace_%d[%du];' % (n, d['trace']))
-    rows = ['{%du,%du,%du,%du,%du,ss_serial_rx_%d,%s,ss_serial_scratch_%d}' % (
-        d['port'], d['flags'], d['max_baud'], d['rx_bytes'], d['trace'], d['port'],
-        'ss_serial_trace_%d' % d['port'] if d['trace'] else '0', d['port']) for d in items]
-    lines += ['const struct os_serial_declaration ss_serial_declarations[%d] = {%s};' % (max(1, len(items)), ','.join(rows) or '{0}'),
-              'const unsigned ss_serial_declaration_count = %du;' % len(items)]
-    return lines
-
-
 def c_tables(m):
     noapp=m is None
     if noapp:
         m={'name':'os-core','stack_bytes':16,'output_limit':0,'progress_window_us':1,
-           'devices_required':0,'devices_optional':0,'audio':{'max_frames':0,'channels':0,'bits':0}}
+           'devices_required':0,'devices_optional':0}
     c = cname(m['name'])
-    gpu = m.get('gpu')
-    gpu_us = gpu['job_us'] if gpu else 0
     sd_guard = '#if 1' if any(not (r['flags'] & 8) for r in m.get('large_regions', [])) else '#ifdef SUNSTONE_A733_OS_SD_WRITE'
     declared = m['devices_required'] | m['devices_optional']
     lines = ['/* Fixed image composition from the application manifest. */',
@@ -784,20 +610,6 @@ def c_tables(m):
              '/* Bit i is set while slot i waits on CPU0\'s deadline timer (runtime/deadline.c). */',
              'atomic_uint_fast64_t sunstone_deadline_published[(OS_DEADLINE_OWNERS + 63u) / 64u];',
              'const unsigned sunstone_deadline_slot_count = OS_DEADLINE_OWNERS;', '#endif',
-             '/* The capture buffer: the 64-byte headroom and the declared frames. Admission takes it from the ledger (apps/os/capture.c). */',
-             'const size_t ss_capture_bytes = %du;' % capture_bytes(m),
-             'const size_t ss_capture_capacity = %du;' % (capture_bytes(m) - 64 if capture_bytes(m) else 0),
-             '/* The USB input queue\'s depth; admission takes the queue from the ledger (apps/os/usb-service.c). */',
-             'const unsigned ss_usb_input_events = %du;' % m.get('usb_input_events', 0),
-             '/* Controller records; their NC backing is taken from the ledger at boot. */',
-             'const unsigned ss_usb_devices = %du;' % m.get('usb_devices', 0),
-             '/* The header I2C controllers the manifest declares (apps/os/i2c.c). */',
-             'const struct os_i2c_declaration ss_i2c_declarations[%d] = {%s};' % (
-                 max(1, len(m.get('i2c', []))), ','.join('{%du,%du}' % (d['bus'], d['max_rate_hz']) for d in m.get('i2c', [])) or '{0,0}'),
-             'const unsigned ss_i2c_declaration_count = %du;' % len(m.get('i2c', [])),
-             '/* The serial class declarations, with their ring, trace and handler storage (apps/os/serial.c). */',
-             ] + serial_tables(m.get('serial', [])) + [
-             'const unsigned ss_rtc_declared = %du;' % (1 if m.get('rtc') else 0),
              '__attribute__((used,retain)) const struct os_application os_applications[] = {',
              '    OS_START_TABLE',
              '    {"%s",os_application_task_privileged,os_application_pins,os_application_start},' % m['name'],
@@ -824,79 +636,46 @@ def c_tables(m):
              sd_guard, '    {193,0,0xd8,os_sd_irq},', '#endif',
              '#if defined(SUNSTONE_A733_OS_HEADSET) && defined(SUNSTONE_A733_OS_HEADSET_IRQ)',
              '    {35,0,0xd8,os_headset_uart_irq},', '#endif',
-             ] + (
-             # The radio module's line, for an application that declares the radio: its owner runs only when the session
-             # grants the radio device. A line whose owner never runs has no one to clear it before the CPU return
-             # (checks/returning-irq-owners.py).
-             ['#ifdef SUNSTONE_A733_RADIO_IRQ', '    {194,0,0xd8,os_radio_irq},', '#endif'] if declared & DEVICES['radio'] else []) + [
-             # DMA0's one line: the I2S stream's, or in an image with the RAM-copy service the handler of whichever
-             # of the two the session granted. The I2S stream alone owns it only for an application that declares I2S
-             # capture. The hardware-facts probe takes the line itself.
+             # Every linked service's line is routed here, and each owner enables its line at start or at open
+             # (docs/designs/application-manifest-removal.md, stage 6). A line whose owner never starts stays quiet: its
+             # controller is unpowered or held in reset until the owner starts it, as for a declared device that a session
+             # does not grant. The radio module's line is routed in the radio station's build (SUNSTONE_A733_OS_RADIO_SCAN),
+             # the one image whose sessions start its owner.
+             '#if defined(SUNSTONE_A733_RADIO_IRQ) && defined(SUNSTONE_A733_OS_RADIO_SCAN)', '    {194,0,0xd8,os_radio_irq},',
+             '#endif',
+             # DMA0's one line: in an image with the RAM-copy service the handler of whichever of the two the session
+             # granted. The hardware-facts probe takes the line itself.
              '#ifndef SUNSTONE_A733_HW_FACTS', '#ifdef SUNSTONE_A733_OS_DMA', '    {143,0,0xd8,os_dma0_irq},',
-             ] + (['#else', '    {143,0,0xd8,os_audio_irq},'] if declared & DEVICES['audio-i2s'] else []) + [
-             '#endif', '#endif',
-             '#ifdef SUNSTONE_A733_OS_GPU', ('    {95,A733_SMP_APPLICATION_CORE,0xd8,os_gpu_queue_irq},' if m.get('cluster', 0) == CLUSTER['a76'] else '    {95,2,0xd8,os_gpu_queue_irq},'), '#endif',
-             ] + ['    {%d,0,0xd8,os_i2c_irq_%s},' % (d['intid'], d['symbol']) for d in m.get('i2c', [])] + ['    {%d,0,0xd8,os_serial_irq_%s},' % (d['intid'], d['symbol']) for d in m.get('serial', [])] + (['    {228,0,0xd8,os_rtc_irq},'] if m.get('rtc') else []) + (
-             # The G2D (GIC_SPI 51) and video decoder (ve@1c0e000, GIC_SPI 49) lines, for an application that declares
-             # the device; each service enables its INTID in its own start entry (docs/designs/one-os-image.md).
-             ['    {83,0,0xd8,os_g2d_irq},'] if declared & DEVICES['g2d'] else []) + (
-             ['    {81,0,0xd8,os_video_decode_irq},'] if declared & DEVICES['video-decode'] else []) + (
-             # The USB0 device controller (udc, GIC_SPI 156), for an application that declares the USB device: its owner
-             # (apps/os/usb0-wait.h) runs only when the session grants it, which the returning lifetime refuses. Without
-             # an owner the MUSB stays as the boot ROM's FEL service left it, its level line can stay asserted, and the
-             # CPU return refuses a routed line that it cannot clear (apps/os/cpu-return-spi.c, reason 32).
-             ['    {188,0,0xd8,os_usb0_irq},'] if declared & DEVICES['usb-device'] else []) + [
+             # Without that service, the I2S stream's line in resident images only: the returning lifetime refuses the audio
+             # grant (apps/os/grants.c), so a returning image has no owner to clear it before the CPU return.
+             '#elif defined(SUNSTONE_IMAGE_RESIDENT)', '    {143,0,0xd8,os_audio_irq},', '#endif', '#endif',
+             # The GPU (GIC_SPI 63) on the service core, where os_gpu_queue_start_entry runs its worker.
+             '#ifdef SUNSTONE_A733_OS_GPU', '    {95,A733_SMP_SERVICE_CORE,0xd8,os_gpu_queue_irq},', '#endif',
+             ] + ['    {%d,0,0xd8,os_i2c_irq_%s},' % (intid, symbol) for _, intid, symbol in I2C_BUSES.values()] + ['    {%d,0,0xd8,os_serial_irq_%s},' % (intid, name) for name, (_, intid) in SERIAL_PORTS.items()] + [
+             # The RTC alarm (GIC_SPI 196): every image starts its owner, which disarms an alarm left from before the boot.
+             '    {228,0,0xd8,os_rtc_irq},',
+             # The G2D (GIC_SPI 51) in every image, and the video decoder (ve@1c0e000, GIC_SPI 49) where it is linked; each
+             # service enables its INTID in its own start entry (docs/designs/one-os-image.md).
+             '    {83,0,0xd8,os_g2d_irq},',
+             '#ifdef SUNSTONE_A733_OS_VIDEO_DECODE', '    {81,0,0xd8,os_video_decode_irq},', '#endif',
+             # The USB0 device controller (udc, GIC_SPI 156) in resident images only: its owner (apps/os/usb0-wait.h) runs
+             # only when the session grants it, which the returning lifetime refuses (apps/os/grants.c). Without an owner
+             # the MUSB stays as the boot ROM's FEL service left it, its level line can stay asserted, and the CPU return
+             # refuses a routed line that it cannot clear (apps/os/cpu-return-spi.c, reason 32).
+             '#ifdef SUNSTONE_IMAGE_RESIDENT', '    {188,0,0xd8,os_usb0_irq},', '#endif',
+             ] + [
              '#ifdef SUNSTONE_A733_HW_FACTS', '    {97,0,0xd8,os_hw_facts_irq},{143,0,0xd8,os_hw_facts_irq},{95,0,0xd8,os_hw_facts_irq},', '#endif', '};',
              'const unsigned a733_irq_route_count=sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0]);',
              '#include "cpu-return-spi.h"',
              '/* The CPU return saves each routed interrupt\'s distributor state: one record for each route. */',
              'struct os_return_irq os_return_irq_saved[sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0])]',
              '    __attribute__((section(".bss.a733_smp_monitor"),aligned(128)));',
-             'const unsigned os_return_irq_capacity=sizeof(os_return_irq_saved)/sizeof(os_return_irq_saved[0]);',
-             '#ifdef SUNSTONE_A733_OS_GPU', '#include "gpu-runtime.h"',
-             '/* The declared job bound; an image without GPU use replies within the open window. */',
-             '__attribute__((used,retain)) const uint64_t os_gpu_job_us=UINT64_C(%d);' % gpu_us,
-             '__attribute__((used,retain)) const uint32_t os_gpu_configuration[8]={',
-             ('    1,(uint32_t)(2*UINT64_C(%d)),OS_GPU_OPEN_US,OS_GPU_WAIT_TICKS,OS_GPU_PRIORITY,' % gpu_us if gpu_us else
-              '    1,(uint32_t)(2*OS_GPU_OPEN_US),OS_GPU_OPEN_US,OS_GPU_WAIT_TICKS,OS_GPU_PRIORITY,'),
-             ('    A733_SMP_APPLICATION_CORE,' if m.get('cluster', 0) == CLUSTER['a76'] else '    2,'),
-             '    A733_GPU_CORE_HZ,A733_GPU_SUPPLY_UV};', '#endif', '']
-    if m.get('npu'):
-        # The application's NPU declaration, linked for the host tools that build its session: a session grants the NPU
-        # only to an application that declares it (tools/session.py, tools/board_images.py).
-        n = m['npu']
-        lines += ['__attribute__((used,retain)) const uint32_t ss_application_npu[9]={%du,%du,%du,%du,%du,%du,%du,%du,%du};' % tuple(
-            n[k] for k in ('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes', 'graph_region', 'flags',
-                           'sequences')), '']
-    # Placement is an OS setting; the GPU route uses the same admitted pair.
+             'const unsigned os_return_irq_capacity=sizeof(os_return_irq_saved)/sizeof(os_return_irq_saved[0]);', '']
     if noapp:
         lines=[line for line in lines if not any(key in line for key in ('os_core-app.h','os_core_init','app_stack','app_task','{\"os-core\",os_application'))]
         lines.insert(4,'const struct ss_application ss_application={0};')
     lines.insert(4, '#include "a733_smp_placement.h"')
-    if gpu:
-        # The application needs no more than the build provides; an omitted value asks for nothing beyond it.
-        for key, macro in (('clients', 'CLIENTS'), ('depth', 'DEPTH'), ('leases', 'LEASES'), ('bindings', 'BINDINGS'),
-                           ('argument_bytes', 'ARGUMENT_BYTES'), ('program_bytes', 'PROGRAM_BYTES')):
-            if gpu[key]:
-                lines.append('_Static_assert(%du <= GPU_QUEUE_%s, "%s declares gpu %s above the build capacity '
-                             '(SUNSTONE_GPU_QUEUE_%s)");' % (gpu[key], macro, m['name'], key, macro))
-        lines.append('_Static_assert(%du <= GPU_QUEUE_TABLE_PAGES, "%s maps GPU regions that need more translation-table pages '
-                     'than the build capacity (SUNSTONE_GPU_QUEUE_TABLE_PAGES)");' % (gpu_table_pages(m), m['name']))
     return '\n'.join(lines)
-
-
-GPU_TABLE_FIXED_PAGES = 7   # the root, a directory and a leaf table for each of the PDS, USC and general heaps
-
-
-def gpu_table_pages(m):
-    """Most GPU translation-table pages the queue's mappings can need (pvr_gpu_vm_require): one leaf table for each 2 MiB
-    of a GPU-accessible region and, for each, the 1 GiB directory pages it spans plus one for a boundary."""
-    pages = GPU_TABLE_FIXED_PAGES
-    for r in m.get('regions', []):
-        if r['access'] & (ACCESS['gpu-read'] | ACCESS['gpu-write']):
-            size = -(-r['bytes'] // BLOCK) * BLOCK
-            pages += size // BLOCK + (size >> 30) + 2
-    return pages
 
 
 def main():

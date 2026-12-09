@@ -22,29 +22,29 @@ Final application completion drains work and seals the context before the CPU re
 
 The fixed sharing composition is defined in [the application interface](app-abi.md). The second application ([`apps/gpu-queue-peer`](../../apps/gpu-queue-peer/README.md)) uses independent mutable ranges. Separate application address spaces and GPU programs are outside the shared-context implementation. The vendor power, voltage, operating point and firmware-start sequence are unchanged.
 
-## Capacities come from the application's declaration
+## Capacities come from the build
 
-The application declares what it needs in the `gpu` section of its
-`manifest.json`; `tools/sunstone-manifest.py` validates it and generates the
-image tables that carry it.
+The application gives its job bound when it creates the context
+(`gpu_queue_context_config.job_us`), and the queue refuses a request above a
+build capacity when it is made.
 
-| Quantity | Manifest key | Where it is bounded |
+| Quantity | Given by | Where it is bounded |
 | --- | --- | --- |
-| Job time | `job_us` (required) | The declaration itself. Context creation refuses a larger `job_us`; the hang bound, the reply window and the ring-staging bound derive from it |
-| Caller tasks | `clients` | Build capacity `GPU_QUEUE_CLIENTS` |
-| Jobs retained | `depth` | Build capacity `GPU_QUEUE_DEPTH`. The job slots are contiguous in as many payload pages as they need (`A733_GPU_QUEUE_JOB_PAGES`), at most 32: the job pages map at `0xda001e0000` in the PDS heap's first 2 MiB region, which the firmware's context-switch programs also use, and 32 pages reach the end of that region (depth 255 at the default slot size) |
-| Leases per context | `leases` | Build capacity `GPU_QUEUE_LEASES`, at most 65,535 (a 16-bit field of the binding record) |
-| Bindings per job | `bindings` | Build capacity `GPU_QUEUE_BINDINGS`, at most 65,535 (a 16-bit field of the job record) |
-| Argument bytes per job | `argument_bytes` | Build capacity `GPU_QUEUE_ARGUMENT_BYTES`; the slot grows to hold them |
-| Translation-table pages | (derived) | Build capacity `GPU_QUEUE_TABLE_PAGES`. The tool counts the root, a directory and a leaf table for each of the three heaps, then one leaf table per 2 MiB and the 1 GiB directory pages of each GPU-accessible region, and the generated tables fail the build when the count exceeds the capacity |
-| Program bytes | `program_bytes` | The two 4 KiB program pages of the payload less one cache line (`GPU_QUEUE_PROGRAM_BYTES`); this is the payload layout |
+| Job time | `job_us` of `gpu_queue_context_create` | At least 1 µs. The hang bound, the reply window and the ring-staging bound derive from it |
+| Caller tasks | `gpu_queue_open` | Build capacity `GPU_QUEUE_CLIENTS` |
+| Jobs retained | submissions in flight | Build capacity `GPU_QUEUE_DEPTH`. The job slots are contiguous in as many payload pages as they need (`A733_GPU_QUEUE_JOB_PAGES`), at most 32: the job pages map at `0xda001e0000` in the PDS heap's first 2 MiB region, which the firmware's context-switch programs also use, and 32 pages reach the end of that region (depth 255 at the default slot size) |
+| Leases per context | `lease_count` | Build capacity `GPU_QUEUE_LEASES`, at most 65,535 (a 16-bit field of the binding record) |
+| Bindings per job | the job's bindings | Build capacity `GPU_QUEUE_BINDINGS`, at most 65,535 (a 16-bit field of the job record) |
+| Argument bytes per job | the job's arguments | Build capacity `GPU_QUEUE_ARGUMENT_BYTES`; the slot grows to hold them |
+| Translation-table pages | the leases | Build capacity `GPU_QUEUE_TABLE_PAGES`. Context creation counts the root, a directory and a leaf table for each of the three heaps, then one leaf table per 2 MiB and the 1 GiB directory pages of each lease (`pvr_gpu_vm_require`), and refuses a count above the capacity |
+| Program bytes | the program descriptor | The two 4 KiB program pages of the payload less one cache line (`GPU_QUEUE_PROGRAM_BYTES`); this is the payload layout |
 
 The build capacities are CMake cache variables, `SUNSTONE_GPU_QUEUE_CLIENTS`,
 `_DEPTH`, `_LEASES`, `_BINDINGS`, `_ARGUMENT_BYTES` and `_TABLE_PAGES`, passed as compile
 definitions to the OS and every application. An empty value keeps the header
-default (2, 4, 4, 4, 64 and 32, the smallest values the in-tree applications
-declare). A declaration above the capacity fails the image build through a
-static assertion in the generated tables, naming the variable to raise. The job
+default (2, 4, 4, 4, 64 and 32, the smallest values that cover the in-tree
+applications). A request above a capacity is refused at the call that makes
+it; the variable to raise has the capacity's name. The job
 record is `32 + 16 * bindings + argument_bytes` bytes, 160 at the defaults.
 
 One context and one program remain: the firmware compute context, the memory
@@ -55,7 +55,7 @@ payload pages and is not a capacity change.
 The payload holds the job pages, the two program pages and 18 pages of fixed
 program images (the ten regions of `pvr_compute_program_bytes`, whose sizes the
 firmware programs fix; `a733_gpu_queue_prepare` checks the sum). Only the job
-pages depend on the declaration, so `A733_GPU_QUEUE_PAYLOAD_PAGES` is
+pages depend on a capacity, so `A733_GPU_QUEUE_PAYLOAD_PAGES` is
 `A733_GPU_QUEUE_JOB_PAGES + 2 + 18`, 21 at the defaults. The uncached variant
 keeps its job slots in the firmware extent, which grows by the same number of
 pages less one.
@@ -148,7 +148,7 @@ The queue never computes a job on the CPU. Results follow section 1.8 of [the pe
 
 ### Each context has a hang bound, and each job may have a kick deadline
 
-- **Job bound:** `job_us`, 1 µs up to the manifest's declared `job_us`, from the kick to the timeline update.
+- **Job bound:** `job_us`, at least 1 µs, from the kick to the timeline update.
 - **Kick deadline:** `not_after_us`, optional. A job still in the slot at that time, for example during a performance hold, gets a REFUSED record with `DEADLINE`. A recognizer with a fixed service window uses it to bound GPU work it would otherwise wait for.
 - **Creation and close:** each takes `wait_ticks`.
 
@@ -269,7 +269,7 @@ The mimus GPU glue lives in mimus (`apps/mimus/gpu_linear.c`, `gpu_linear_job.h`
 
 ### Setup at the start of recognition
 
-1. `mimus_gpu_context` fills the configuration: `job_us` = the manifest's declared `job_us`, the linear-layer program and the four leases above.
+1. `mimus_gpu_context` fills the configuration: `job_us`, the linear-layer program and the four leases above.
 2. `gpu_queue_context_create` opens the device and returns the lease addresses.
 3. Tensor admission over the placement table checks each weight extent against its model lease.
 

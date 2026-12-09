@@ -2,9 +2,10 @@
 """Check generic recorded and paced capture under sanitizers and AArch64 emulation.
 
 The production capture unit is compiled with I2S/headset features absent. Only
-the authenticated grant, clock and application liveness are modeled. Output
-bytes, frame counts, source preservation, container headroom, pacing, EOF and
-refusals execute the actual C implementation. No board or USB device is opened.
+the authenticated grant, clock, application liveness and the memory service
+that holds the open's buffer are modeled. The open's format and buffer, a
+repeated open, output bytes, frame counts, source preservation, container
+headroom, pacing, EOF and refusals execute the actual C implementation. No board or USB device is opened.
 """
 import argparse
 import hashlib
