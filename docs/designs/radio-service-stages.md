@@ -1120,6 +1120,16 @@ MHz, show 35 of 35, 8 of 8, 38 of 38, 26 of 26 and 67 of 76. So transmissions ar
 Neither coexistence time-slicing nor retries sets the chip's pace. The link ran at HE-SU MCS 9 to 11 at 80 MHz with no
 failed transmission, and the SD read fault at close did not recur.
 
+Run 1796837596694082664-8c8618f9 (commit 1c0fa4137 on work/wifi-instrument-1209) sent ME_CONFIG ps_on 1, as the vendor
+does whenever the firmware offers power save (it did), with bt_on back at 1 and no ME_SET_PS_MODE_REQ, so the station
+stayed awake. If ps_on let the firmware's power-save handling pace the chip, releases would come well under 7 ms apart
+and the download's round trip would fall. Releases came a median 10.2 ms apart, of a median 11 frames (10th percentile
+1.3 ms, 90th 34.2 ms). In the download the peer's round trip had a median of 38 ms and its window 35 segments; the
+owner's waits of more than 1 ms that ended with the card's interrupt had a median of 8.0 ms, against 9.7 ms in run
+c3e3f97a. Uploads ran at 10.49 and 9.78 Mbit/s, the download at 10.13 Mbit/s, and the stream delivered 81 frames. All
+are within the earlier runs' spread, so ps_on does not set the pace either. Every host field and step now matches the
+vendor's.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
