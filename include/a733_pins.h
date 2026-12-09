@@ -187,6 +187,9 @@ enum a733_pins_result a733_pins_write_outputs(struct a733_pins *,
 enum a733_pins_result a733_pins_irq_enable(struct a733_pins *,
     const struct a733_pin_lease_banked *, unsigned bank, uint32_t mask,
     unsigned enable, uint64_t deadline);
+/* The pull (0 none, 1 up, 2 down) of one leased pin in input or interrupt function, recorded by the manager. */
+enum a733_pins_result a733_pins_set_pull_banked(struct a733_pins *,const struct a733_pin_lease_banked *,
+    unsigned bank,unsigned pin,unsigned pull,uint64_t deadline);
 enum a733_pins_result a733_pins_irq_pending(struct a733_pins *,
     const struct a733_pin_lease_banked *, unsigned bank, uint32_t mask,
     uint32_t *pending, uint64_t deadline);

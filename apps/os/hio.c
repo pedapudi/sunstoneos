@@ -424,17 +424,11 @@ static int run_command(void)
         s->result_write=(uint32_t)a733_pins_write_outputs(&providers.shared.pins,&s->lease,s->pin->bank,UINT32_C(1)<<s->pin->pin,
             command.a?UINT32_C(1)<<s->pin->pin:0,lease_now()+50000);
         return s->result_write==A733_PINS_OK?1:-1;
-    case OP_PULL:{
+    case OP_PULL:
         if(phase!=GPIO_OPEN||s->config.mode==SS_GPIO_OUTPUT||command.a>2)return -1;
-        const uintptr_t reg=bank_base(s->pin->bank)+0x30u+4u*(s->pin->pin/16u);
-        const unsigned shift=2u*(s->pin->pin%16u);
-        const uint64_t limit=lease_now()+50000;
-        if(!lock(limit))return -1;
-        wr(reg,(rd(reg)&~(3u<<shift))|(command.a<<shift));
-        const int ok=((rd(reg)>>shift)&3u)==command.a;
-        unlock();
-        if(ok)s->config.pull=command.a;
-        return ok?1:-1;}
+        if(a733_pins_set_pull_banked(&providers.shared.pins,&s->lease,s->pin->bank,s->pin->pin,command.a,lease_now()+50000)!=A733_PINS_OK)return -1;
+        s->config.pull=command.a;
+        return 1;
     case OP_PWM_SET:{
         if(phase!=PWM_OPEN)return -1;
         uint32_t k,period,active;
