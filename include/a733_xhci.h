@@ -145,8 +145,11 @@ struct a733_xhci {
     uint32_t irq_fault;
     /* Which bound set the active poll's deadline, for the same report: 1 lifetime, 2 port reset, 3 command (TRB type in
      * 7:3), 4 a device's detach or port readiness, 5 an endpoint; device index 11:8, endpoint index 15:12, the
-     * endpoint's pending state 19:16, the device's detach state 23:20 and port readiness 27:24. */
+     * endpoint's pending state 19:16, the device's detach state 23:20 and port readiness 27:24. For a port reset (2):
+     * the reset state in 11:8 and the reset's allowance in milliseconds in 27:12. */
     uint32_t deadline_source;
+    uint32_t last_portsc; /* The root port's last PORTSC read, for the same report. */
+    uint64_t reset_started;
     unsigned irq_last_type,irq_service_events,irq_previous_events,irq_from_start;
     unsigned context_bytes,scratchpads,cap_slots,cap_ports,usb2_port,ext_cursor,ext_steps,speed;
     unsigned command_index,command_cycle,event_index,event_cycle,command_kind,command_device,default_device;

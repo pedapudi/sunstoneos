@@ -704,6 +704,7 @@ static int port(struct a733_xhci *x)
     struct a733_xhci_device *d=&x->devices[0];
     uint32_t v,offset=x->operational+0x400+(x->usb2_port-1)*16;
     if(!rd(x,offset,&v)||(v&BIT(3)))return 0;
+    x->last_portsc=v;
     if(x->detaching){x->connected=0;return 1;} /* A new connection waits for the old teardown. */
     if(!(v&1)){
         if(!x->announced){x->connected=0;return 1;}
@@ -895,7 +896,9 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
     if(x->stop_phase)return A733_XHCI_INVALID;
     if(x->phase==P_ACTIVE) {
         x->deadline=x->lifetime_deadline;uint32_t source=1;
-        if(!x->require_ss&&x->port_reset&&x->devices[0].port_ready<3&&x->reset_deadline<x->deadline){x->deadline=x->reset_deadline;source=2;}
+        if(!x->require_ss&&x->port_reset&&x->devices[0].port_ready<3&&x->reset_deadline<x->deadline){
+            x->deadline=x->reset_deadline;const uint64_t ms=(x->reset_deadline-x->reset_started)/1000u;
+            source=2|(x->port_reset&15u)<<8|(uint32_t)(ms<0xffffu?ms:0xffffu)<<12;}
         if(x->command_kind&&x->command_deadline<x->deadline){x->deadline=x->command_deadline;source=3|(x->command_kind&31u)<<3;}
         for(unsigned j=0;j<A733_XHCI_DEVICES;++j){
             struct a733_xhci_device *d=&x->devices[j];
@@ -1178,7 +1181,8 @@ int a733_xhci_reset_port(struct a733_xhci *x,uint64_t deadline)
     if(x&&x->require_ss)return owner(x)&&!x->failed&&!x->stop_phase&&x->connected&&x->speed==4&&settled(x,deadline)==1;
     if(!owner(x)||x->failed||x->stop_phase||x->phase!=P_ACTIVE||!x->connected||x->port_reset||d->slot||
        deadline>x->lifetime_deadline||settled(x,deadline)!=1)return 0;
-    x->port_reset=1;x->reset_deadline=deadline;return 1;
+    uint64_t now=0;(void)x->ops.now(x->context,&now);
+    x->port_reset=1;x->reset_deadline=deadline;x->reset_started=now;return 1;
 }
 int a733_xhci_port_connected(const struct a733_xhci *x)
 {return x&&x->self==x&&!x->failed&&x->connected;}
