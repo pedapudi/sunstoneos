@@ -273,8 +273,11 @@ int a733_typec_native_init(struct a733_typec_native *n,const struct a733_typec_n
     cfg.ops=(struct a733_typec_ops){outside,now,current,prepare,live,vbus,irq};cfg.context=n;cfg.bus=&n->bus;
     instance=n;return a733_typec_init(&n->provider,&cfg);
 }
-static int power_stop(struct a733_typec_native *n,uint64_t t)
+static int power_stop_for(struct a733_typec_native *n,uint64_t t,unsigned reason);
+#define power_stop(n,t) power_stop_for(n,t,why)
+static int power_stop_for(struct a733_typec_native *n,uint64_t t,unsigned reason)
 {
+    if(!n->stop_reason)n->stop_reason=reason;
     a733_typec_revoke(&n->provider);
     if(!n->power_shutdown_deadline){
         if(!a733_deadline_after(t,5000,&n->power_shutdown_deadline)){n->power_fault=1;return 0;}
@@ -301,17 +304,17 @@ int a733_typec_native_power_poll(struct a733_typec_native *n)
     unsigned command=atomic_load_explicit(&n->command,memory_order_acquire);
     unsigned output=atomic_load_explicit(&n->output_state,memory_order_acquire);
     if(stop_deadline&&command==2&&output!=2)return 0;
-    unsigned stop=atomic_load_explicit(&n->provider.revoked,memory_order_acquire)||n->power_fault;
+    unsigned stop=atomic_load_explicit(&n->provider.revoked,memory_order_acquire)||n->power_fault,why=stop?4u:0u;
     if(output==2||command==2){
         uint64_t progress=atomic_load_explicit(&n->provider.progress_until,memory_order_acquire);
         uint64_t power=atomic_load_explicit(&n->provider.power_until,memory_order_acquire);
-        if(!progress||!power||t>=progress||t>=power)stop=1;
+        if(!progress||!power||t>=progress||t>=power){if(!stop)why=3;stop=1;}
     }
     /* Shutdown cannot depend on a live PMIC task: its shared I2C mutex may
      * already be retained. The permanent clock/rail/pin ownership remains. */
     int owned=ownership(n,1);
     if(owned!=1){
-        (void)power_stop(n,t);
+        why=1;(void)power_stop(n,t);
         if(owned<0)n->power_fault=1;
         return -1;
     }
@@ -319,7 +322,7 @@ int a733_typec_native_power_poll(struct a733_typec_native *n)
         uint32_t level=0;
         enum a733_pins_result x=a733_pins_read_inputs_banked(n->config.pins,&n->pin,
             n->wiring->irq_bank,1u<<n->wiring->irq_pin,&level,d);
-        if(x!=A733_PINS_OK||!(level&(1u<<n->wiring->irq_pin)))stop=1;
+        if(x!=A733_PINS_OK||!(level&(1u<<n->wiring->irq_pin))){why=x==A733_PINS_OK?2u:5u;stop=1;}
         if(x!=A733_PINS_OK&&x!=A733_PINS_BUSY){(void)power_stop(n,t);n->power_fault=1;return -1;}
     }
     if(stop&&!power_stop(n,t))return -1;
@@ -329,12 +332,12 @@ int a733_typec_native_power_poll(struct a733_typec_native *n)
         answer(n,command,stop&&command==2?2u:1u);
     }else if(desired&&(!atomic_load_explicit(&n->result,memory_order_acquire)||(stop&&output!=1))){
         if(desired==2&&t>=atomic_load_explicit(&n->command_deadline,memory_order_acquire)){
-            if(!power_stop(n,t))return -1;desired=1;stop=1;
+            why=6;if(!power_stop(n,t))return -1;desired=1;stop=1;
         }
         enum a733_pins_result r=a733_pins_write_outputs(n->config.pins,&n->pin,n->wiring->vbus_bank,
             1u<<n->wiring->vbus_pin,desired==2?1u<<n->wiring->vbus_pin:0,d);
         if(r!=A733_PINS_OK){
-            (void)power_stop(n,t);
+            why=5;(void)power_stop(n,t);
             if(r!=A733_PINS_BUSY){n->power_fault=1;answer(n,command,2);}
             return -1;
         }
