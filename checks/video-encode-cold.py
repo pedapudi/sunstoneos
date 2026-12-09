@@ -37,7 +37,7 @@ CHECK_INPUTS = ['drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_vi
                 'drivers/power/a733_pmic_consumer.c', 'drivers/gpu/a733_gpu_power.c', 'drivers/power/a733_power_domains.c',
                 'checks/a733-video-encode-cold.c', 'checks/power-domains-model.h', 'checks/a733-pmic.c',
                 'include/a733_pll_lock.h', 'include/a733_video_jpeg_encode.h', 'include/a733_video_encode_platform.h', 'include/a733_video_unit.h',
-                'include/a733_power_domains.h', 'include/a733_power_domain_row.h']
+                'include/a733_power_domains.h', 'include/a733_power_domain_row.h', 'include/a733_power_domains_native.h']
 ENC = 'drivers/video/a733_video_encode_platform.c'
 UNIT = 'drivers/video/a733_video_unit.c'
 MUTANTS = [
@@ -71,6 +71,8 @@ MUTANTS = [
     (UNIT, 'static uintptr_t pll_address(const struct a733_video_unit *u)\n{return CCU+(ve0(u->desc,u->config.module)?0x220:0x240);}',
      'static uintptr_t pll_address(const struct a733_video_unit *u)\n{(void)u;return CCU+0x220;}', 'PLL_VE0 programmed for the encoder'),
     (UNIT, '    if(u->pll_state==PLL_ADOPTED){u->pll_done=1;return 1;}', '    if(u->pll_state==PLL_ADOPTED){u->pll_done=1;}', 'adopted PLL rewritten'),
+    ('include/a733_power_domains_native.h', 'block!=1 && block!=2 && block!=3 && block!=4', 'block!=1 && block!=2 && block!=4',
+     'domain 3 outside the owner\'s native allowlist'),
     ('drivers/video/a733_video_jpeg_encode.c', 'if(wr(s,0xb1c,s->status&15)!=1)return -1;s->state=A733_JPEG_ENCODE_ACKED;break;',
      'if(wr(s,0xb1c,0)!=1)return -1;s->state=A733_JPEG_ENCODE_ACKED;break;', 'acknowledgment writes zero'),
     ('drivers/video/a733_video_jpeg_encode.c', 'if((s->status&15)!=1)return fail(s);s->state=A733_JPEG_ENCODE_ACK;break;',
