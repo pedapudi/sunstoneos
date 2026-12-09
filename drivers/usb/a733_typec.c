@@ -86,6 +86,8 @@ static int setting(struct a733_typec *s,unsigned reg,unsigned value,unsigned mas
 }
 /* Both CC pull-ups stay present during unattached classification. VBUS measure
  * explicitly disables both CC measurement selectors as the data sheet requires. */
+static void drop(struct a733_typec *s,unsigned why)
+{if(s->dropped[why]<255)++s->dropped[why];s->state=A733_TYPEC_LOOK;s->step=0;}
 static void measure(struct a733_typec *s,unsigned sw,unsigned word,enum a733_typec_state next)
 {s->measure_switch=(uint8_t)sw;s->measure_word=(uint8_t)word;s->measuring=0;s->substep=0;s->after_measure=next;s->state=A733_TYPEC_MEASURE;}
 static int measured(struct a733_typec *s)
@@ -230,7 +232,7 @@ static int step(struct a733_typec *s)
         unsigned candidate=s->cc[0]==1&&s->cc[1]==0?1:s->cc[1]==1&&s->cc[0]==0?2:both?1:0;
         s->debug_accessory=both;
         s->candidate=candidate;s->step=0;
-        if(!candidate)s->state=A733_TYPEC_LOOK;
+        if(!candidate)drop(s,0);
         else measure(s,candidate==1?0xc4:0xc8,38,A733_TYPEC_DEBOUNCE);
         return 0;}
     case A733_TYPEC_DEBOUNCE:
@@ -243,14 +245,14 @@ static int step(struct a733_typec *s)
             /* I_COMP_CHNG latches a detach at any time in the window, so one check at its end finds it. */
             if(s->now-s->candidate_since<DEBOUNCE_US){s->wait_until=s->candidate_since+DEBOUNCE_US;return 0;}
             r=io(s,0x40,1,0);
-            if(r==1){if(s->value&COMP){s->state=A733_TYPEC_LOOK;s->step=0;}else s->step=2;}
+            if(r==1){if(s->value&COMP)drop(s,1);else s->step=2;}
             return r<0?-1:0;
         }
         if(s->step==2){
             r=io(s,0x42,1,0);
             if(r==1){
                 /* I_COMP_CHNG is latched even while the interrupt pin is masked. */
-                if(s->value&COMP){s->state=A733_TYPEC_LOOK;s->step=0;}
+                if(s->value&COMP)drop(s,2);
                 else if(s->now-s->candidate_since>=DEBOUNCE_US){
                     s->step=3;measure(s,s->candidate==1?0xc8:0xc4,38,A733_TYPEC_DEBOUNCE);
                 }else s->step=1;
@@ -259,7 +261,7 @@ static int step(struct a733_typec *s)
         if(s->step!=3)return -1;
         s->step=0;
         /* The other line must still read as classified: open for a sink, Rd for a debug accessory. */
-        if(!s->measure_result!=!!s->debug_accessory){s->state=A733_TYPEC_LOOK;return 0;}
+        if(!s->measure_result!=!!s->debug_accessory){drop(s,3);return 0;}
         s->polarity=s->candidate;measure(s,0xc0,0x40,A733_TYPEC_SAFE0);return 0;
     case A733_TYPEC_SAFE0:
         if(s->measure_result||(s->status&VBUSOK))return -1;
