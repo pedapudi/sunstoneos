@@ -552,7 +552,11 @@ static int control_response(const struct a733_xhci_notice *e)
         }
         return 1;
     }
-    if(desc->generic.ready&&((s[0]&0x60)||s[0]==0x81)){
+    /* After mount a generic device's class may also read a string descriptor (the serial class reads the serial number).
+     * The device returns at most wLength bytes and ends short at the descriptor's own length, so the completion may be
+     * short; the class reads the length from the descriptor. */
+    const int string=s[0]==0x80&&s[1]==6&&s[3]==3;
+    if(desc->generic.ready&&((s[0]&0x60)||s[0]==0x81||string)){
         if(e->endpoint!=128||e->bytes>bytes||bytes!=le16(s+6))return 0;
         /* The pinned HID host mounts with wLength rather than actual_len.
          * A short report descriptor would include stale enumeration bytes. */

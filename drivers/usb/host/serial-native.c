@@ -69,11 +69,12 @@ static void utf8_from_string(const uint8_t *d,size_t bytes,char *out,size_t size
   memcpy(out+o,u,k); o+=k; out[o]=0;
  }
 }
+static void publish(void);
 static void identified(unsigned n,bool read) {
  struct native_port *p=&ports[n];
  struct ss_usb_serial_identity id={.attachment=++attachments,.vid=p->vid,.pid=p->pid};
  if(read) utf8_from_string(p->string,sizeof(p->string),id.serial,sizeof(id.serial));
- p->identify=3; os_usb_service_serial_identity(&id); os_usb_service_connected(SS_DEVICE_USB_SERIAL);
+ p->identify=3; os_usb_service_serial_identity(&id); os_usb_service_connected(SS_DEVICE_USB_SERIAL); publish();
 }
 static void serial_read(tuh_xfer_t *x) {
  unsigned n=(unsigned)x->user_data;
@@ -98,7 +99,8 @@ static void publish(void) {
  if(stopping || loan.token) return;
  for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++) {
   struct ss_usb_serial_view v;
-  if(!ss_usb_serial_peek(n,&v)) continue;
+  /* Data that arrives before the port is identified waits in the class ring until it connects. */
+  if(ports[n].identify!=3 || !ss_usb_serial_peek(n,&v)) continue;
   if(sequence==UINT64_MAX) { ss_usb_serial_rx_release(n,v.token); return; }
   loan.port=n; loan.core_token=v.token; loan.token=++sequence; loan.data=v.data; loan.bytes=v.size; loan.deferred=false;
   struct ss_usb_serial_buffer b={loan.token,sequence,v.data,v.size};
