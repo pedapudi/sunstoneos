@@ -30,6 +30,8 @@ struct espflash_port {
     int rx_held;
     uint32_t drops;             /* times the device left the bus */
     uint32_t cancels;           /* requests the port cancelled at their deadline */
+    uint32_t control_failures;  /* DTR/RTS requests the class refused or reported failed (result -1) */
+    uint32_t receive_failures;  /* receive calls that failed (ss_usb_serial_acquire -1) */
     int gone;                   /* it left and did not come back within ESPFLASH_REENUMERATE_MS */
     struct ss_usb_serial_identity device;
 };

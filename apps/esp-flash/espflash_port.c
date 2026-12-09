@@ -181,6 +181,7 @@ static int read_byte(struct espflash_port *port, uint8_t *byte, uint64_t deadlin
             if(!port->rx.bytes) { (void)ss_usb_serial_release(port->rx.token); continue; }
             port->rx_held = 1; port->rx_pos = 0;
         } else if(r < 0) {
+            port->receive_failures++;
             (void)lost(port); return -1;
         } else if(!class_wait(deadline_us)) {
             return 0;
@@ -227,13 +228,15 @@ static int lines(struct espflash_port *port, unsigned value)
     for(;;) {
         int r = ss_usb_serial_control(sequence, value);
         if(r == 1) break;
-        if(r < 0 || !class_wait(deadline)) return 0;
+        if(r < 0) { port->control_failures++; return 0; }
+        if(!class_wait(deadline)) return 0;
     }
     int cancelled = 0;
     for(;;) {
         int r = ss_usb_serial_config_result(sequence);
         if(r == 2) { port->cancels++; return 0; }
-        if(r) return r == 1;
+        if(r == 1) return 1;
+        if(r) { port->control_failures++; return 0; }
         if(class_wait(deadline)) continue;
         if(cancelled || ss_usb_serial_config_cancel(sequence) != 1) return 0;
         cancelled = 1;

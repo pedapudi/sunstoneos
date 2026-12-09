@@ -184,6 +184,7 @@ def main():
         assert (link['identity'], link['usb'], link['serial_same'], link['attaches'], link['drops'], link['gone']) == \
             (1, '303a:1001', True, 0, 0, False), link
         assert link['sent'] == 1 and link['send_failed'] == 0 and 0 < link['first_byte_ms'] <= link['last_byte_ms'], link
+        assert link['control_failures'] == 0 and link['receive_failures'] == 0, link
         lines.append(f"{name}: {len(pairs)} regions written and MD5-checked in {seen['now_us'] / 1e6:.1f} s of model time")
 
     decoded, _, seen, _ = execute('identify', 'none', packages['identify'])

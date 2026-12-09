@@ -29,6 +29,8 @@ struct link {
     uint32_t sent, send_failed;   /* console lines written, and those the device did not take */
     uint32_t first_byte_ms, last_byte_ms;   /* after the reset; 0 when nothing arrived */
     uint32_t resets;              /* "! reset" lines carried out: the chip reset into its firmware again */
+    uint32_t control_failures;    /* DTR/RTS requests that failed during the console phase */
+    uint32_t receive_failures;    /* receive calls that failed during the console phase */
 };
 
 struct result {
@@ -113,6 +115,7 @@ static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, ui
     uint32_t expects = 0;
     struct ss_usb_serial_identity start = port.device;
     uint32_t drops = port.drops, cancels = port.cancels;
+    uint32_t control_failures = port.control_failures, receive_failures = port.receive_failures;
     console_reset_us = reset_us;
     for(uint32_t pos = 0; pos < bytes;) {
         uint32_t end = pos;
@@ -128,8 +131,11 @@ static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, ui
                    espflash_port_flush(&port) != ESP_LOADER_SUCCESS)
                     result.link.send_failed++;
             } else if(script[pos] == '!' && n == 5 && !memcmp(arg, "reset", 5)) {
+                /* Counted when its line requests completed and a device is attached afterwards. */
                 uint64_t first_reset_us = result.report.reset_us;
-                if(espflash_run(&flash) == ESPFLASH_OK) result.link.resets++;
+                uint32_t failed = port.control_failures, cancelled = port.cancels;
+                if(espflash_run(&flash) == ESPFLASH_OK && port.control_failures == failed && port.cancels == cancelled)
+                    result.link.resets++;
                 result.report.reset_us = first_reset_us;   /* the report keeps the reset after the write */
             } else if(script[pos] == '~') {
                 uint32_t ms = 0;
@@ -153,6 +159,8 @@ static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, ui
     result.link.drops = port.drops - drops;
     result.link.cancels = port.cancels - cancels;
     result.link.gone = (uint32_t)port.gone;
+    result.link.control_failures = port.control_failures - control_failures;
+    result.link.receive_failures = port.receive_failures - receive_failures;
     result.expected = expects;
     for(uint32_t i = 0; i < expects; i++)
         if(contains(result.console, result.console_bytes, (const char *)expect[i].text, expect[i].bytes)) result.met |= 1u << i;
