@@ -100,6 +100,7 @@ struct a733_usb2_native {
      * the device's generic class ready (6), its control stage (8:7), EP0 pending (11:9), the request's bRequest (19:12)
      * and wValue low byte (27:20). */
     uint32_t control_refused;
+    unsigned attach_notices; /* Root ATTACH notices since start, for an application failure's host snapshot. */
     struct a733_platform_locks *locks;
     void *owner_task,*admission_context;
     /* Optional serialized caller submission. The owner enables this before

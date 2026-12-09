@@ -587,3 +587,18 @@ stopped:
 #endif
     for(;;)vTaskSuspend(NULL);
 }
+#ifdef SUNSTONE_A733_OS_USB_CLASSES
+unsigned os_usb_serial_native_state(void);
+uint32_t os_usb_host_snapshot(void);
+/* The USB host's state for an application failure that leaves its aux bits clear (15 bits): root port announced (0),
+ * detaching (1), connected (2), the root device's port readiness (5:3), the host mounted (6), the serial class's port 0
+ * state (9:7, os_usb_serial_native_state), the last PORTSC's CCS (10) and PED (11), root ATTACH notices up to 7
+ * (14:12). */
+uint32_t os_usb_host_snapshot(void)
+{
+    const struct a733_xhci *x=&board.host.core;const unsigned ready=x->devices[0].port_ready;
+    return (x->announced?1u:0u)|(x->detaching?2u:0u)|(x->connected?4u:0u)|(ready<7?ready:7u)<<3|
+        (board.host.mounted?1u:0u)<<6|(os_usb_serial_native_state()&7u)<<7|(x->last_portsc&3u)<<10|
+        (board.host.attach_notices<7?board.host.attach_notices:7u)<<12;
+}
+#endif

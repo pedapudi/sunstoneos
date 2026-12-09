@@ -631,6 +631,11 @@ extern _Atomic unsigned board_fail_from_el0;
 __attribute__((noinline)) _Noreturn void ss_fail_value(uint32_t detail,uint32_t value)
 {
     OS_FAIL_FROM_EL0();
+#ifdef SUNSTONE_A733_OS_USB_CLASSES
+    /* A USB application's failure that names no aux carries the host's state there. */
+    uint32_t os_usb_host_snapshot(void);
+    if(!(detail&UINT32_C(0x7fff0000)))detail|=(os_usb_host_snapshot()&0x7fffu)<<16;
+#endif
     board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_APPLICATION<<12|
         (detail&UINT32_C(0x7fff0fff)),value,__builtin_return_address(0));
     for(;;)vTaskSuspend(NULL);

@@ -229,7 +229,7 @@ void usbserial_probe_main(const struct ss_grant *grant)
     receive_until(now_us() + 20000, 1); /* The chip may already be resetting. */
     result.flags = (uint16_t)((write_acks > 15 ? 15 : write_acks) << 4);
     struct ss_usb_serial_identity second;
-    step(24, 3000000);
+    step(24, 5000000);
     if (!identity(first.attachment, &second, 1)) ss_fail_value(0x118, result.flags);
     result.flags |= 2;
     result.second = (uint32_t)second.attachment;

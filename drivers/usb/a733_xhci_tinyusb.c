@@ -750,7 +750,7 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
     if(event->kind==A733_XHCI_ATTACH){
         /* The core announces a root attachment only with no slot bound, so no
          * device state from an earlier attachment can remain in use. */
-        forget(0);if(n->msc_seen)forget(n->address);if(n->hid_seen)forget(n->hid_address);
+        ++n->attach_notices;forget(0);if(n->msc_seen)forget(n->address);if(n->hid_seen)forget(n->hid_address);
         if(n->audio_seen)forget(n->audio.address);
         memset(n->hubs,0,sizeof(n->hubs));n->control_buffer=NULL;n->control_bytes=0;
         attaching();hcd_event_device_attach(0,false);

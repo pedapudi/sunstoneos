@@ -111,6 +111,7 @@ static void publish(void) {
  }
 }
 void ss_usb_serial_ready(unsigned n) { (void)n; publish(); }
+unsigned os_usb_serial_native_state(void) { return (ports[0].attached ? 1u : 0u) | (ports[0].identify & 3u) << 1; }
 void os_usb_serial_native_release(uint64_t token) {
  if(!loan.token || loan.token!=token) return;
  if(tx.busy && tx.borrowed) { loan.deferred=true; return; }

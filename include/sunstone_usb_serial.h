@@ -60,6 +60,8 @@ int os_usb_serial_native_configured(void);
 int os_usb_serial_native_control(unsigned lines);
 /* Host task, each pass: identify newly attached ports, then connect them (ss_usb_serial_identity). */
 void os_usb_serial_native_poll(void);
+/* Port 0's state for a failure report: attached (bit 0) and the identity step (2:1). */
+unsigned os_usb_serial_native_state(void);
 void os_usb_serial_native_quiesced(unsigned port);
 void os_usb_serial_native_quiesce(uint8_t address);
 /* Original owner after controller DMA stops; suppresses receive refill. */
