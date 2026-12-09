@@ -76,6 +76,14 @@ PICTURE = (('submit_ticks', 'Q', 1), ('trigger_ticks', 'Q', 1), ('irq_ticks', 'Q
            ('busy_ticks', 'Q', 1), ('bytes', 'I', 1), ('status', 'I', 1), ('sequence', 'I', 1), ('textured', 'I', 1),
            ('result', 'i', 1), ('sha', 'B', 8))
 STREAM = 64
+STREAM720 = 32
+GRID = 8
+FILES = 1048576
+ENTRY = (('width', 'I', 1), ('height', 'I', 1), ('stride', 'I', 1), ('format', 'I', 1), ('quality', 'I', 1), ('textured', 'I', 1),
+         ('result', 'i', 1), ('bytes', 'I', 1), ('file_offset', 'I', 1), ('status', 'I', 1), ('sequence', 'I', 1), ('reserved', 'I', 1),
+         ('submit_ticks', 'Q', 1), ('trigger_ticks', 'Q', 1), ('irq_ticks', 'Q', 1), ('done_ticks', 'Q', 1), ('busy_ticks', 'Q', 1),
+         ('sha', 'B', 8))
+GRID_TOLERANCE_DB = 2.0
 SMOOTH_MAX = 32768
 TEXTURED_MAX = 262144
 RESULT = (('magic', 'I', 1), ('stage', 'I', 1), ('status', 'I', 1), ('open_result', 'I', 1), ('close_result', 'I', 1),
@@ -84,7 +92,9 @@ RESULT = (('magic', 'I', 1), ('stage', 'I', 1), ('status', 'I', 1), ('open_resul
           ('generate_ticks', 'Q', 1), ('call_ticks', 'Q', 1), ('caps', CAPS, 1), ('done', DONE, 1),
           ('info', RECORD, 1), ('stream_submitted', 'I', 1), ('stream_reaped', 'I', 1), ('textured_bytes', 'I', 1),
           ('textured_sum', 'I', 1), ('stream_start_ticks', 'Q', 1), ('stream_end_ticks', 'Q', 1),
-          ('pictures', PICTURE, STREAM), ('jpeg', 'B', SMOOTH_MAX), ('textured', 'B', TEXTURED_MAX))
+          ('pictures', PICTURE, STREAM), ('grid_count', 'I', 1), ('stream720_reaped', 'I', 1), ('stream720_start_ticks', 'Q', 1),
+          ('stream720_end_ticks', 'Q', 1), ('grid', ENTRY, GRID), ('pictures720', PICTURE, STREAM720),
+          ('jpeg', 'B', SMOOTH_MAX), ('textured', 'B', TEXTURED_MAX), ('files', 'B', FILES))
 CHECK_MAGIC = 0x4b434556
 INFO_MAGIC = 0x49434556
 DONE_MAGIC = 0x454e4556
@@ -299,8 +309,13 @@ def decode(payload):
     # The runner records the decoded fields as JSON, which cannot hold bytes: the file travels as hexadecimal text.
     r['jpeg'] = bytes(r['jpeg'][:r['jpeg_bytes']]).hex() if r['jpeg_bytes'] <= SMOOTH_MAX else ''
     r['textured'] = (bytes(r['textured'][:r['textured_bytes']]).hex() if r['textured_bytes'] <= TEXTURED_MAX else '')
-    for p in r['pictures']:
+    for p in r['pictures'] + r['pictures720']:
         p['sha'] = bytes(p['sha']).hex()
+    files = bytes(r['files'])
+    for e in r['grid']:
+        e['sha'] = bytes(e['sha']).hex()
+        e['file'] = files[e['file_offset'] - 1:e['file_offset'] - 1 + e['bytes']].hex() if e['file_offset'] and e['result'] == 1 else ''
+    del r['files']
     return r
 
 
@@ -413,8 +428,75 @@ def textured_picture(r):
     return out
 
 
-def stream_report(r):
-    p = r['pictures']
+def grid_source(w, h, stride, fmt):
+    """apps/venc-check/main.c fill_picture: the planes of a picture, luma (rows h, columns to the stride, the last column repeated) and
+    the two chroma planes (cw = (w + 1) / 2 columns repeated to stride / 2)."""
+    y, x = np.mgrid[0:h, 0:stride].astype(np.int64)
+    xs = np.minimum(x, w - 1)
+    luma = ((24 + (xs >> 3) + (y >> 4) + 32 * (((xs >> 5) ^ (y >> 5)) & 1) + (((xs * xs + y * y) >> 12) & 15)) & 255).astype(np.uint8)
+    ch, pitch, cw = (h + 1) // 2, stride // 2, (w + 1) // 2
+    cy, cx = np.mgrid[0:ch, 0:pitch].astype(np.int64)
+    sx = np.minimum(cx, cw - 1)
+    cb = ((64 + (sx >> 1)) & 255).astype(np.uint8)
+    cr = ((96 + (cy >> 1) + 32 * (((sx >> 4) ^ (cy >> 4)) & 1)) & 255).astype(np.uint8)
+    return luma, cb, cr
+
+
+def grid_entry(e):
+    """One grid picture's judgement: the file's frame header and tables, and PSNR per plane over the blocks that lie wholly inside
+    the picture (the part reads what follows the last rows into a partial block, so those blocks are not predictable), against the
+    prediction for the same blocks."""
+    w, h, stride, q = e['width'], e['height'], e['stride'], e['quality']
+    jpeg = bytes.fromhex(e['file'])
+    tables, sof = quant_tables(jpeg)
+    out = {'picture': f"{w}x{h} stride {stride} format {e['format']} q{q}", 'bytes': len(jpeg),
+           'soi_eoi': jpeg[:2] == b'\xff\xd8' and jpeg[-2:] == b'\xff\xd9',
+           'size_ok': bool(sof) and (sof['width'], sof['height']) == (w, h) and [c[1:3] for c in sof['components']] == [(2, 2), (1, 1), (1, 1)]}
+    tq = [c[3] for c in sof['components']]
+    out['tables_ok'] = tables.get(tq[0]) == scaled(STD_LUMA, q) and tables.get(tq[1]) == scaled(STD_CHROMA[:64], q)
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / 'f.jpg'
+        src.write_bytes(jpeg)
+        raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(src), '-pix_fmt', 'yuvj420p', '-f', 'rawvideo', '-'],
+                             capture_output=True, check=True).stdout
+    cw, ch = (w + 1) // 2, (h + 1) // 2
+    a = np.frombuffer(raw, np.uint8)
+    assert len(a) == w * h + 2 * cw * ch, (len(a), w, h)
+    decoded = (a[:w * h].reshape(h, w), a[w * h:w * h + cw * ch].reshape(ch, cw), a[w * h + cw * ch:].reshape(ch, cw))
+    source = grid_source(w, h, stride, e['format'])
+    luma_t, chroma_t = (np.array(tables[t], float).reshape(8, 8) for t in (tq[0], tq[1]))
+    out['psnr_db'], out['predicted_db'], out['gap_db'] = {}, {}, {}
+    for name, got, want, t, vis_w in (('y', decoded[0], source[0], luma_t, w), ('cb', decoded[1], source[1], chroma_t, cw),
+                                       ('cr', decoded[2], source[2], chroma_t, cw)):
+        rows = got.shape[0] // 8 * 8
+        cols = want.shape[1] // 8 * 8
+        pred = predicted_pixels(want[:rows, :cols], t)[:, :vis_w]
+        mine = got[:rows, :vis_w]
+        out['psnr_db'][name] = round(psnr(mine, want[:rows, :vis_w]), 3)
+        out['predicted_db'][name] = round(psnr(pred, want[:rows, :vis_w]), 3)
+        out['gap_db'][name] = round(out['psnr_db'][name] - out['predicted_db'][name], 3)
+    return out
+
+
+def grid_failures(r):
+    f, entries = [], []
+    if r['grid_count'] != GRID:
+        f.append(f"grid {r['grid_count']} of {GRID} pictures")
+    for e in r['grid'][:r['grid_count']]:
+        if e['result'] != 1 or not e['file']:
+            f.append(f"grid picture {e['width']}x{e['height']} format {e['format']} q{e['quality']}: result {e['result']}")
+            continue
+        g = grid_entry(e)
+        entries.append(g)
+        if not (g['soi_eoi'] and g['size_ok'] and g['tables_ok']):
+            f.append(f"grid {g['picture']}: file {g['soi_eoi']} size {g['size_ok']} tables {g['tables_ok']}")
+        if min(g['gap_db'].values()) < -GRID_TOLERANCE_DB:
+            f.append(f"grid {g['picture']}: PSNR {g['psnr_db']} is more than {GRID_TOLERANCE_DB} dB under the prediction {g['predicted_db']}")
+    return f, entries
+
+
+def stream_report(r, key='pictures'):
+    p = r[key]
     done = [x['done_ticks'] for x in p]
     span = (done[-1] - done[0]) / (TICKS_PER_US * 1e6)
     latency = sorted((x['done_ticks'] - x['submit_ticks']) / TICKS_PER_US for x in p)
@@ -454,10 +536,12 @@ def failures(decoded):
                                'planar_reading_psnr_db': {}})
     pic = picture(decoded)
     decoded['stream'] = stream_report(decoded)
+    decoded['stream720'] = stream_report(decoded, 'pictures720') if decoded['stream720_reaped'] == STREAM720 else None
+    grid_f, decoded['grid_report'] = grid_failures(decoded)
     decoded['textured_picture'] = textured_picture(decoded) if decoded['textured'] else None
     decoded['picture'] = {k: pic[k] for k in ('psnr_db', 'predicted_db', 'max_gap_db', 'planar_reading_psnr_db', 'quantiser')}
     decoded['report'] = report(decoded, pic)
-    return judge(decoded, pic) + stream_failures(decoded)
+    return judge(decoded, pic) + stream_failures(decoded) + grid_f
 
 
 def report(r, pic):

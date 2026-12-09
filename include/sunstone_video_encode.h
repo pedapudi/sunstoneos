@@ -17,16 +17,20 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* Raw picture layouts. NV12: the width-by-height Y plane (stride = width), then one interleaved Cb,Cr plane at half
- * the height with the same stride. */
-enum { SS_VIDEO_FORMAT_NV12 = 1 };
-/* What the open encoder part accepts for one JPEG picture. A part that takes any size reports width_min = 1 and
- * width_max = height_max up to its own limit; the first part takes one geometry. */
+/* Raw picture layouts (4:2:0), luma first with the job's stride as its pitch and height rows, then the chroma at stride * height
+ * bytes beyond it. NV12: one plane of interleaved Cb,Cr (the same stride, half the rows); NV21: the same with Cr first; I420: the
+ * Cb plane (half the stride, half the rows) and then the Cr plane; YV12: Cr then Cb. The part reads whole 16 by 16 blocks, so a
+ * picture whose size is not a multiple of 16 is read past its last columns and rows (from the stride's padding and from what
+ * follows); the file's header crops them. */
+enum { SS_VIDEO_FORMAT_NV12 = 1, SS_VIDEO_FORMAT_NV21 = 2, SS_VIDEO_FORMAT_I420 = 3, SS_VIDEO_FORMAT_YV12 = 4 };
+/* What the open encoder part accepts for one JPEG picture: a side from the minimum to the maximum, at most max_pixels in all, the
+ * formats of the mask, a quality in range, and a stride from the width to max_stride. */
 struct ss_video_encode_caps {
     uint32_t formats;                 /* bit mask of SS_VIDEO_FORMAT_*, by value */
     uint32_t width_min, width_max, height_min, height_max;
-    uint32_t quality_min, quality_max; /* 1..100, the usual scale: 50 is the standard tables, 100 the finest */
+    uint32_t quality_min, quality_max; /* the usual scale: 50 is the standard tables; the part takes 10 to 99 */
     uint32_t max_output_bytes;        /* the largest compressed picture the part can write */
+    uint32_t max_stride, max_pixels;
 };
 int ss_video_encode_caps(struct ss_video_encode_caps *out);
 /* Open: power, cold start and identity. */
@@ -34,7 +38,9 @@ int ss_video_encode_open(void);
 /* Close: module gate, bus gate, reset, then the encoder's PLL disabled; the domain stays ON. */
 int ss_video_encode_close(void);
 /* One baseline JPEG picture (4:2:0) from input_bytes bytes at input_offset of the large region input_region, written as a
- * complete JFIF file at output_offset of the writable large region output_region, which must hold output_bytes. The two
+ * complete JFIF file at output_offset of the writable large region output_region, which must hold output_bytes (at least 16 KiB,
+ * in whole pages, and the file must fit it). input_bytes is at least the planes' extent, stride * height * 3 / 2 rounded up; both
+ * offsets are page aligned. The two
  * extents must not overlap. The owner stages the picture in memory the device reads, never lets the device see the
  * application's regions, and writes the output only after the completion interrupt, the drain and its fault scan. */
 struct ss_video_encode_jpeg {
@@ -42,6 +48,7 @@ struct ss_video_encode_jpeg {
     uint64_t input_offset, output_offset;
     uint32_t input_bytes, output_bytes;
     uint32_t format, width, height, quality;
+    uint32_t stride; /* the pitch of the planes in bytes, at least width */
 };
 /* The answer to an encode: the compressed size, the SHA-256 of the written file, the encoder's status word at
  * completion and the system counter (24 MHz) at the trigger, at the completion interrupt and when the output was

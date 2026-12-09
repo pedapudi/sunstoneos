@@ -58,10 +58,9 @@
 #define VE_JOB_US 100000u
 #define VE_GUARD 4096u /* an unmapped page on each side of every encoder buffer, in memory and in device addresses */
 #define VE_TOKEN VE_OWNER
-/* The one geometry of the first part: VGA NV12, quality 75 (a733_video_jpeg_encode.h). */
-#define VE_WIDTH 640u
-#define VE_HEIGHT 480u
-#define VE_QUALITY 75u
+/* The service's format numbers (include/sunstone_video_encode.h) against the executor's (a733_video_jpeg_encode.h). */
+static const uint32_t format_of[]={[SS_VIDEO_FORMAT_NV12]=A733_JPEG_FORMAT_NV12+1u,[SS_VIDEO_FORMAT_NV21]=A733_JPEG_FORMAT_NV21+1u,
+    [SS_VIDEO_FORMAT_I420]=A733_JPEG_FORMAT_I420+1u,[SS_VIDEO_FORMAT_YV12]=A733_JPEG_FORMAT_YV12+1u};
 enum op {OPEN_OP=1,CLOSE_OP};
 enum {POSTED=1,DONE=2};
 /* Fault steps (ss_video_encode_fault). Steps below VE_STEP_WRITES write nothing, so a refusal there leaves the encoder
@@ -90,6 +89,7 @@ struct ve_slot {
     unsigned prepared;              /* 0 not yet, 1 prepared, 2 refused */
     uint8_t *src,*dst;
     uint32_t in_pages,out_cap;
+    struct a733_jpeg_encode_job exec; /* the executor's view of the picture, set when it is prepared */
     uint64_t in_iova,out_iova,begin_ticks,prepare_ticks;
 };
 const struct large_slot *os_large_slot(unsigned index);
@@ -105,6 +105,7 @@ static struct {
     uint32_t region[2];
     atomic_uint submitted,finished,reaped,started;
     unsigned primed;
+    struct a733_jpeg_encode_job prev; /* the last picture started, once primed */
     int single;
     struct ss_video_encode_done last;
     struct gicv3_spi gic;
@@ -421,7 +422,7 @@ static void encode_record(void)
     struct venc_check_encode *i=&ve.info.encode;
     const struct a733_jpeg_encode_run *r=&ve.run;
     i->state=r->state;i->index=r->index;i->status=r->status;i->jpeg_bytes=(uint32_t)r->jpeg_bytes;i->writes=ve.writes;
-    i->width=VE_WIDTH;i->height=VE_HEIGHT;i->input_bytes=A733_JPEG_ENCODE_RAW_BYTES;
+    i->width=ve.prev.width;i->height=ve.prev.height;i->input_bytes=(uint32_t)ve.prev.input_bytes;
     for(unsigned k=0;k<2;++k){i->iova[k]=(uint32_t)ve.buffer[k].iova;i->mapped[k]=ve.buffer[k].mapped;}
     i->irq_count=atomic_load(&ve.irq_count);i->stray=atomic_load(&ve.stray);i->seen=atomic_load(&ve.irq_seen);
     i->irq_ticks=ve.irq_ticks;
@@ -458,7 +459,7 @@ static int advance_to(enum a733_jpeg_encode_state state)
  * only then does n's remaining work (the output lines, the end-of-image marker, the hash, the answer), which overlaps n+1's
  * encode. */
 static struct ve_slot *slot_of(unsigned n){return &ve.slot[n%VE_QUEUE];}
-static void fill_geometry(struct ve_slot *f){f->done.width=VE_WIDTH;f->done.height=VE_HEIGHT;}
+static void fill_geometry(struct ve_slot *f){f->done.width=f->job.width;f->done.height=f->job.height;}
 /* Judge and prepare the picture: its parameters against the part, its regions against the application's ledger and the
  * regions already mapped, then the CPU's header and the caches by range. 1 prepared, -1 refused (the slot says why; nothing
  * has touched the device). */
@@ -471,15 +472,17 @@ static int frame_prepare(struct ve_slot *f,unsigned seq)
     f->begin_ticks=from;
     RECORD(if(seq==0)ve.info.encode.begin_ticks=from;)
     int r;
-    /* The first part takes one geometry; a request outside it is refused, never approximated. */
-    if(j->format!=SS_VIDEO_FORMAT_NV12||j->width!=VE_WIDTH||j->height!=VE_HEIGHT||j->quality!=VE_QUALITY)
-        r=refuse(VE_STEP_ENCODE_PARAMS,j->format<<24|j->quality);
-    else if(j->input_bytes!=A733_JPEG_ENCODE_RAW_BYTES)r=refuse(VE_STEP_ENCODE_INPUT,2);
+    /* A picture outside the part's parameters is refused, never approximated. */
+    const uint32_t fmt=j->format<sizeof(format_of)/sizeof(*format_of)?format_of[j->format]:0;
+    const uint32_t planes=fmt?a733_jpeg_encode_input_bytes(j->width,j->height,j->stride,fmt-1u,j->quality):0;
+    if(!planes)r=refuse(VE_STEP_ENCODE_PARAMS,j->format<<24|j->quality);
+    else if(j->input_bytes<planes)r=refuse(VE_STEP_ENCODE_INPUT,2);
     else if((j->input_offset&4095)||(j->output_offset&4095)||(j->output_bytes&4095)||j->output_bytes<A733_JPEG_ENCODE_MIN_CAPACITY||
             j->input_region==j->output_region)r=refuse(VE_STEP_ENCODE_OUTPUT,3);
     else{
-        f->in_pages=(j->input_bytes+4095u)&~4095u;
+        f->in_pages=(planes+4095u)&~4095u;
         f->out_cap=j->output_bytes>A733_JPEG_ENCODE_CAPACITY?A733_JPEG_ENCODE_CAPACITY:j->output_bytes;
+        f->exec=(struct a733_jpeg_encode_job){NULL,planes,0,0,f->in_pages,f->out_cap,j->width,j->height,j->stride,fmt-1u,j->quality};
         const struct large_slot *in=region(j->input_region,j->input_offset,f->in_pages,0);
         const struct large_slot *out=region(j->output_region,j->output_offset,f->out_cap,1);
         if(!in)r=refuse(VE_STEP_ENCODE_INPUT,0);
@@ -501,10 +504,11 @@ static int frame_prepare(struct ve_slot *f,unsigned seq)
             f->src=(uint8_t *)(uintptr_t)(in->base+j->input_offset);
             f->dst=(uint8_t *)(uintptr_t)(out->base+j->output_offset);
             f->in_iova=ve.buffer[0].iova+j->input_offset;f->out_iova=ve.buffer[1].iova+j->output_offset;
+            f->exec.input=f->src;f->exec.input_iova=f->in_iova;f->exec.output_iova=f->out_iova;
             /* The CPU's file header, which the part's entropy data follows, then the caches by range: the picture cleaned to
              * memory for the device to read, and every line of the output cleaned and invalidated, so that no dirty line
              * of the application's earlier writes is written back over the file. */
-            memcpy(f->dst,a733_jpeg_encode_header,A733_JPEG_ENCODE_HEADER_BYTES);
+            a733_jpeg_encode_header_build(f->dst,j->width,j->height,j->quality);
             RECORD(const uint64_t m0=ss_counter_ticks();)
             if(!aarch64_device_cache(AARCH64_CACHE_CLEAN,(uintptr_t)f->src,f->in_pages)||
                !aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)f->dst,f->out_cap))
@@ -528,7 +532,7 @@ static int frame_start(struct ve_slot *f,unsigned seq)
     if((g[0]|g[1]|g[2])&VE_INTID_BIT||atomic_load(&ve.irq_count)>expect)
         return refuse(VE_STEP_ENCODE_IRQ,(g[0]&VE_INTID_BIT?4u:0)|(g[1]&VE_INTID_BIT?1u:0)|(g[2]&VE_INTID_BIT?2u:0)|
             atomic_load(&ve.irq_count)<<8);
-    const struct a733_jpeg_encode_job job={f->src,A733_JPEG_ENCODE_RAW_BYTES,f->in_iova,f->out_iova,f->in_pages,f->out_cap};
+    const struct a733_jpeg_encode_job job=f->exec;
     struct a733_jpeg_encode_run *r=&ve.run;
     if(!ve.primed){
         static struct a733_jpeg_encode_ops logged_ops;
@@ -553,11 +557,12 @@ static int frame_start(struct ve_slot *f,unsigned seq)
     if(!ve.primed){
         if(a733_jpeg_encode_poll(r)<0||r->state!=A733_JPEG_ENCODE_WAIT)return encode_fault(VE_STEP_ENCODE_RUN,at(r));
     }else{
-        uint32_t pairs[A733_JPEG_ENCODE_FRAME_PAIRS][2];
-        a733_jpeg_encode_frame_pairs(&job,pairs);
-        if(logged_many(&ve.platform,VE_TOKEN,pairs,A733_JPEG_ENCODE_FRAME_PAIRS,ve.limit)!=1)
+        uint32_t pairs[A733_JPEG_ENCODE_FRAME_PAIRS_MAX][2];
+        const unsigned np=a733_jpeg_encode_frame_pairs(&ve.prev,&job,pairs);
+        if(logged_many(&ve.platform,VE_TOKEN,pairs,np,ve.limit)!=1)
             return encode_fault(VE_STEP_ENCODE_RUN,0x300);
     }
+    ve.prev=job;
     f->done.trigger_ticks=trigger;
     atomic_fetch_add(&ve.started,1);
     f->prepare_ticks+=ss_counter_ticks()-from;
@@ -806,9 +811,10 @@ static int call(unsigned op)
 int ss_video_encode_caps(struct ss_video_encode_caps *out)
 {
     if(!granted()||!out)return -1;
-    *out=(struct ss_video_encode_caps){.formats=1u<<SS_VIDEO_FORMAT_NV12,.width_min=VE_WIDTH,.width_max=VE_WIDTH,
-        .height_min=VE_HEIGHT,.height_max=VE_HEIGHT,.quality_min=VE_QUALITY,.quality_max=VE_QUALITY,
-        .max_output_bytes=A733_JPEG_ENCODE_CAPACITY};
+    *out=(struct ss_video_encode_caps){.formats=1u<<SS_VIDEO_FORMAT_NV12|1u<<SS_VIDEO_FORMAT_NV21|1u<<SS_VIDEO_FORMAT_I420|
+        1u<<SS_VIDEO_FORMAT_YV12,.width_min=1,.width_max=A733_JPEG_ENCODE_MAX_SIDE,.height_min=1,.height_max=A733_JPEG_ENCODE_MAX_SIDE,
+        .quality_min=A733_JPEG_ENCODE_QUALITY_MIN,.quality_max=A733_JPEG_ENCODE_QUALITY_MAX,
+        .max_output_bytes=A733_JPEG_ENCODE_CAPACITY,.max_stride=A733_JPEG_ENCODE_MAX_SIDE,.max_pixels=A733_JPEG_ENCODE_MAX_PIXELS};
     return 1;
 }
 int ss_video_encode_open(void){return call(OPEN_OP);}
