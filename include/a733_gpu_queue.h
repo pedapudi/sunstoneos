@@ -44,11 +44,13 @@ struct a733_gpu_queue {
     uint64_t payload_pages[A733_GPU_QUEUE_PAYLOAD_PAGES];
     uint64_t firmware_pages[PVR_COMPUTE_QUEUE_OBJECTS];
     uint64_t table_pages[A733_GPU_QUEUE_TABLE_PAGES];
-    const struct ss_region *regions; /* the application's manifest table; it outlives the queue */
-    uint32_t region_count, owner, stage;
+    /* The application's GPU memory at an address: its bytes and SS_ACCESS_* bits, 0 when the address does not start
+     * such memory. The memory outlives the queue (os_large_gpu_lease in apps/os/large.c). */
+    int (*lease_of)(uint64_t address, uint64_t *bytes, unsigned *access);
+    uint32_t owner, stage;
 };
 struct pvr_compute_queue *a733_gpu_queue_prepare(struct a733_gpu_queue *, struct a733_gpu_reserved *,
-    struct pvr_gpu_service *, uint32_t owner, const struct ss_region *, uint32_t region_count);
+    struct pvr_gpu_service *, uint32_t owner, int (*lease_of)(uint64_t address, uint64_t *bytes, unsigned *access));
 int a733_gpu_queue_create(struct a733_gpu_queue *, const struct gpu_queue_context_config *);
 int a733_gpu_queue_reopen(struct a733_gpu_queue *);
 #endif

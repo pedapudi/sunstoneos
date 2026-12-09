@@ -25,8 +25,9 @@ size_t os_application_result_capacity(void);
 /* Admission (os_large_prepare): take the published record, before the application's tables are built. */
 int os_result_memory(void);
 /* Run-time memory at EL1 (apps/os/large.c), for the memory service (apps/os/memory.c): a umem status. */
-int os_large_acquire(uint64_t bytes, unsigned access, uint64_t *base);
+int os_large_acquire(uint64_t bytes, unsigned access, uint64_t at, uint64_t *base);
 int os_large_release(uint64_t base);
+int os_large_gpu_lease(uint64_t address, uint64_t *bytes, unsigned *access);
 /* The memory service's task: created by the large start entry, at EL1. */
 int os_memory_start(void);
 int os_memory_task_privileged(void (*entry)(void *));

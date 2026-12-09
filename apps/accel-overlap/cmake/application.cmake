@@ -25,7 +25,7 @@ option(SUNSTONE_ACCEL_OVERLAP_WIDTH "Build accel-overlap as the GPU-alone run of
 # The NSI counter periods (ACCEL_OVERLAP_COUNTERS): the GPU-width build on the inline-argument program (add4inline/) with
 # eight phases (idle, the GPU with arguments per lane and once per task, the NPU relu at widths 176, 128, 144 at a 320-byte output stride, and 256, the
 # core-2 stream), each counted on NSI ports 6 and 18 by the OS counter owner over five 100 ms periods. It needs
-# manifest-counters.json (four graphs and a 4 MiB GPU input region) and the OS built with SUNSTONE_ACCEL_NSI_COUNTERS.
+# manifest-counters.json (four graphs; the application takes its 4 MiB GPU input with ss_memory_acquire) and the OS built with SUNSTONE_ACCEL_NSI_COUNTERS.
 option(SUNSTONE_ACCEL_OVERLAP_COUNTERS "Build accel-overlap as the NSI port 6 and 18 counter calibration" OFF)
 if(SUNSTONE_ACCEL_OVERLAP_COUNTERS)
   if(NOT SUNSTONE_ACCEL_NSI_COUNTERS)

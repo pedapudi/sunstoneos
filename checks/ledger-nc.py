@@ -371,7 +371,7 @@ class Model:
             address = at + self.field('ss_manifest', 'regions') + index * region_size
             access = sum({'read': 1, 'write': 2, 'scratch': 16}[value] for value in region['access'])
             fields = {'address': (int(region['address'], 0), 8), 'bytes': (region['bytes'], 8),
-                      'kind': ({'input': 1, 'work': 2, 'output': 3}[region['kind']], 4), 'access': (access, 4)}
+                      'kind': ({'input': 1, 'output': 3}[region['kind']], 4), 'access': (access, 4)}
             for name, (value, width) in fields.items():
                 self.u.mem_write(address + self.field('ss_region', name), value.to_bytes(width, 'little'))
         self.write_words(application + self.field('ss_application', 'manifest'), [at])
@@ -502,22 +502,12 @@ def run_case(name, image):
     assert pointer, 'early device allocation is refused despite free memory'
     result = check_conversion(model, 1)
     tables = model.read(model.policy + model.field('umem_el1_map', 'split_pages'))
-    reserved = []
-    # The ledger takes the work regions from the manifest; inputs and outputs come from the session's run description
-    # (apps/os/large.c ledger_prepare), which this model does not seal.
-    for region in record['regions']:
-        if region['kind'] in ('input', 'output'):
-            continue
-        base, size = int(region['address'], 0), region['bytes']
-        extent = model.describe(base)
-        assert extent['owner'] == 1, 'early table/device allocation takes a manifest-pinned extent'
-        assert extent['base'] == base and extent['bytes'] == size, 'pinned extent geometry changes'
-        assert not (base < tables + model.split_bytes and tables < base + size), 'table pages overlap a pinned extent'
-        assert not (base < pointer + BLOCK and pointer < base + size), 'device chunk overlaps a pinned extent'
-        assert all(model.policy_byte(chunk) == 0 for chunk in range(base, base + size, BLOCK))
-        reserved.append(dict(base=hex(base), bytes=size, owner=1))
+    # The manifest pins only inputs and outputs, which the ledger takes from the session's run description
+    # (apps/os/large.c ledger_prepare) and this model does not seal; work memory is taken at run time, so no manifest
+    # extent is left for the early table and device allocations to avoid. What remains is that they leave the pinned
+    # data alone.
     assert all(bytes(model.u.mem_read(address, 64)) == value for address, value in samples), 'pinned data changes during owner setup'
-    return dict(**result, reserved=reserved, table_pages=hex(tables))
+    return dict(**result, table_pages=hex(tables))
 
 
 def structure_sizes(path, names):

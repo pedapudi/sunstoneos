@@ -219,11 +219,10 @@ The smallest manifest, [hello-compute's](../checks/qemu-os/hello-manifest.json),
   ([include/os_space.h](../include/os_space.h), `os_large_main_stack`). An
   overflow into the guard block faults; an overflow of a static stack corrupts
   whatever lies below it.
-- **`cpu.heap_bytes`** (sizing). Default 0; at most 11 GiB, a multiple of 16.
-  Bytes added to the image's C and C++ heap. Up to 4 MiB the image links the
-  heap (`cmake/sunstone-image.cmake`); above that the heap becomes a region of
-  upper memory from the ledger ([application memory layout](designs/application-memory-layout.md)).
-  Too small a value makes `malloc` and `new` fail.
+- The C and C++ heap has no manifest field. The image links 1 MiB, and the heap
+  grows from the memory ledger beyond it while the application runs
+  ([application memory layout](designs/application-memory-layout.md)), so
+  `malloc` and `new` fail only when the memory is used up.
 - **`cpu.clock_grants`, `cpu.perf`** (isolation). Default false. They are the
   upper bound of the CPU clock grant: a session may carry operating-point
   changes only if `clock_grants` is true, and the performance-mode service only
@@ -239,11 +238,13 @@ The smallest manifest, [hello-compute's](../checks/qemu-os/hello-manifest.json),
 - **`regions`** (harness, isolation and linking). Up to 255 entries, each with
   `name`, `kind`, `access`, `bytes` and an optional `address` and `sha256`.
   - **Kinds.** An `input` region is uploaded by the host before launch and is
-    read-only for the CPU. A `work` region is private working memory. An
-    `output` region is written by the application and read by the host after a
-    returning run. Work and output sizes are multiples of 4 KiB.
+    read-only for the CPU. An `output` region is written by the application and
+    read by the host after a returning run; its size is a multiple of 4 KiB.
+    Working memory is not declared: the application takes it with
+    `ss_memory_acquire` while it runs ([include/sunstone_app.h](../include/sunstone_app.h)),
+    with GPU access bits for memory a GPU queue leases.
   - **Access.** `read`, `write`, `gpu-read`, `gpu-write` and `scratch`.
-    `scratch` excludes a work or output region from the runner's DRAM backup.
+    `scratch` excludes an output region from the runner's DRAM backup.
     A GPU-accessible region is placed on a 2 MiB boundary.
   - **Placement.** The generator places an unpinned region at the lowest free
     2 MiB boundary in the application window 0x44000000 to 0x47000000, then in

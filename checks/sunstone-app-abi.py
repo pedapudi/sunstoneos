@@ -49,23 +49,23 @@ RICH = {
                 'optional': ['usb-keyboard', 'audio-i2s', 'audio-headset', 'gpu']},
     'gpu': {'job_us': 250000, 'clients': 2, 'depth': 4, 'leases': 4, 'bindings': 3, 'argument_bytes': 16},
     'cpu': {'cluster': 'a76', 'workers': 7, 'priority': 7,
-            'stack_bytes': 65536, 'heap_bytes': 1048576},
+            'stack_bytes': 65536},
     'regions': [
         {'name': 'pinned_content', 'kind': 'input', 'access': ['read', 'gpu-read'],
          'bytes': 17, 'sha256': hashlib.sha256(b'ABI fixture input').hexdigest()},
         {'name': 'fixed_input', 'kind': 'input', 'access': ['read'], 'address': '0x44800000',
          'bytes': 8192, 'sha256': hashlib.sha256(bytes(8192)).hexdigest()},
-        {'name': 'scratch', 'kind': 'work', 'access': ['read', 'write'], 'bytes': 4096},
+        {'name': 'scratch', 'kind': 'output', 'access': ['read', 'write'], 'bytes': 4096},
         {'name': 'result', 'kind': 'output', 'access': ['read', 'write', 'gpu-read', 'gpu-write'], 'bytes': 4096},
-        {'name': 'gpu_output', 'kind': 'work', 'access': ['read', 'gpu-write'],
+        {'name': 'gpu_output', 'kind': 'output', 'access': ['read', 'write', 'gpu-read'],
          'address': '0x46c00000', 'bytes': 4096},
-        {'name': 'gpu_input', 'kind': 'work', 'access': ['read', 'gpu-read'], 'bytes': 4096},
+        {'name': 'gpu_input', 'kind': 'input', 'access': ['read', 'gpu-read'], 'bytes': 4096},
         {'name': 'variable_input', 'kind': 'input', 'access': ['read'], 'bytes': 31},
-        {'name': 'fixed_scratch', 'kind': 'work', 'access': ['read', 'write'],
+        {'name': 'fixed_scratch', 'kind': 'output', 'access': ['read', 'write'],
          'address': '0x46e00000', 'bytes': 8192},
     ] + [
         # More regions than the version 1 table held (eight), to show that the table follows the declaration.
-        {'name': 'extra_%d' % i, 'kind': 'work', 'access': ['read', 'write'], 'bytes': 4096} for i in range(4)
+        {'name': 'extra_%d' % i, 'kind': 'output', 'access': ['read', 'write'], 'bytes': 4096} for i in range(4)
     ],
     'large_regions': [
         {'name': 'weights', 'bytes': 1 << 30, 'source_bytes': 536870912, 'access': ['read'],
@@ -107,7 +107,7 @@ for name, path in applications:
 hello = json.loads((generated['hello_compute'] / 'manifest.json').read_text())[0]
 rich = json.loads((generated['abi_fixture'] / 'manifest.json').read_text())[0]
 assert (rich['devices_required'], rich['devices_optional'], rich['cluster'], rich['workers'], rich['priority']) == (1, 30, 1, 7, 7)
-assert len(rich['regions']) == 12 and rich['regions'][3]['access'] == 15
+assert len(rich['regions']) == 12 and rich['regions'][5]['access'] == 15
 large = rich['large_regions']
 assert [r['index'] for r in large] == [0, 1] and large[0]['flags'] == 0 and large[1]['flags'] == 3
 assert large[0]['path'] == '/sunstone-test/sunstone-region-test.bin' and large[1]['first_sector'] == 1 << 33
@@ -115,7 +115,7 @@ assert (generated['hello_compute'] / 'large.bin').read_bytes() == b''
 assert '#define ABI_FIXTURE_LARGE_WEIGHTS 0u' in (generated['abi_fixture'] / 'abi_fixture-app.h').read_text()
 assert json.loads(run(*TOOL, 'decode-large', generated['abi_fixture'] / 'large.bin').stdout) == large
 assert rich['regions'][0]['address'] == 0x44000000 and rich['regions'][2]['address'] == 0x44200000
-assert rich['regions'][6]['sha256'] == '0' * 64
+assert rich['regions'][3]['sha256'] == '0' * 64
 assert rich['audio'] == RICH['audio']
 assert (rich['run_deadline_us'], rich['return_reserve_us'], rich['progress_window_us']) == (1234567, 7654321, 2345678)
 assert (rich['host_op_first'], rich['host_op_count'], rich['output_limit']) == (0x11, 3, 64512)
@@ -283,7 +283,11 @@ large_refused(lambda v: v[0].update(bytes=12 << 30), 'outside')
 
 capture = {'rate_hz': 16000, 'channels': 1, 'bits': 16, 'min_frames': 16000, 'max_frames': 80000}
 refused(lambda v: v['regions'][0].update(access=['read', 'write']), 'an input is read-only')
-refused(lambda v: v['regions'].append({'name': 'scratch', 'kind': 'work', 'access': ['read', 'write'],
+# Work memory and the heap are taken while the application runs (ss_memory_acquire, the C library's sbrk); the manifest sizes neither.
+refused(lambda v: v['regions'].append({'name': 'work', 'kind': 'work', 'access': ['read', 'write'], 'bytes': 4096}),
+        'a work region is memory the application takes with ss_memory_acquire')
+refused(lambda v: v['cpu'].update(heap_bytes=1 << 20), 'cpu.heap_bytes is gone')
+refused(lambda v: v['regions'].append({'name': 'scratch', 'kind': 'output', 'access': ['read', 'write'],
                                        'bytes': 4096, 'address': '0x44000000'}) or
         v['regions'][0].update(address='0x44000000'), 'overlaps region')
 refused(lambda v: v['regions'][0].update(address='0x43000000'), 'outside the application window')
@@ -320,16 +324,15 @@ try:
     raise AssertionError('a supervised window above 60 s was accepted')
 except SystemExit:
     pass
-refused(lambda v: v['regions'].append({'name': 'scratch', 'kind': 'work', 'access': ['read', 'write'], 'bytes': 100}),
+refused(lambda v: v['regions'].append({'name': 'scratch', 'kind': 'output', 'access': ['read', 'write'], 'bytes': 100}),
         'capacity is a multiple of 4 KiB')
 # GPU leases cover whole 2 MiB CPU blocks, including bytes beyond an input's
 # exact content length. Pinned neighbours cannot occupy that rounded tail.
 for access,kind,size in ((['read','gpu-read'],'input',17),
-                         (['read','gpu-write'],'work',4096),
-                         (['read','write','gpu-read'],'work',4096)):
+                         (['read','write','gpu-read'],'output',4096)):
     def gpu_tail(v,access=access,kind=kind,size=size):
         v['regions'][0].update(address='0x44000000',access=access,kind=kind,bytes=size)
-        v['regions'].append({'name':'neighbour','kind':'work','access':['read','write'],
+        v['regions'].append({'name':'neighbour','kind':'output','access':['read','write'],
                              'bytes':4096,'address':'0x44001000'})
     refused(gpu_tail,'overlaps region')
 refused(lambda v:v['regions'][0].update(address='0x44001000',access=['read','gpu-read']),
@@ -347,7 +350,7 @@ for name,gpu_address,neighbour_address,expected in (
     value=json.loads(HELLO.read_text())
     value['regions'][0].update(bytes=17,access=['read','gpu-read'])
     if gpu_address is not None:value['regions'][0]['address']=gpu_address
-    value['regions'].append({'name':'neighbour','kind':'work','access':['read','write'],
+    value['regions'].append({'name':'neighbour','kind':'output','access':['read','write'],
                              'bytes':4096,'address':neighbour_address})
     source=a.build/(name+'.json');source.write_text(json.dumps(value))
     manifest=tool.assign(tool.load(source))

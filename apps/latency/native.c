@@ -71,14 +71,13 @@ void latency_init(void)
     const struct ss_grant *grant = ss_grant();
     if (!grant || grant->main_core != 6 || grant->worker_cores != 0xbf) ss_fail(0xb02);
 #ifdef SUNSTONE_LATENCY_NPU
-    /* The NPU ring's producer, the NPU's owner tasks and its interrupt on CPU0 (cmake/a733-os.cmake), and the traffic,
-     * models and vectors regions of manifest-npu.json. */
-    if (grant->npu_core != LATENCY_NPU_CORE || grant->region_count != 3) ss_fail_value(LATENCY_NPU_FAIL_GRANT, grant->npu_core);
+    /* The NPU ring's producer, the NPU's owner tasks and its interrupt on CPU0 (cmake/a733-os.cmake), and the models and
+     * vectors regions of manifest-npu.json. */
+    if (grant->npu_core != LATENCY_NPU_CORE || grant->region_count != 2) ss_fail_value(LATENCY_NPU_FAIL_GRANT, grant->npu_core);
 #endif
     uint64_t frequency;
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(frequency));
     ss_latency_init(frequency);
-    latency_workload_bind(grant->regions[LATENCY_REGION_TRAFFIC].base);
     latency_workload_init();
 }
 static int at_top(void)
@@ -113,6 +112,11 @@ void latency_main(const struct ss_grant *grant)
     *(volatile uint32_t *)(uintptr_t)UINT32_C(0x7a000000) = 0x41424f52;
     ss_fail(0xb7e);
 #endif
+    /* The load workers' memory: taken after the checks above, as a task, and bound before the workload starts them. */
+    void *traffic;
+    if (ss_memory_acquire(LATENCY_CORES * LATENCY_BYTES_PER_CORE, SS_MEMORY_READ | SS_MEMORY_WRITE, &traffic) != SS_MEMORY_OK)
+        ss_fail(0xb06);
+    latency_workload_bind(traffic);
     ss_activity_begin();
 #ifdef SUNSTONE_SCHED_PMU
     ss_sched_pmu_arm();

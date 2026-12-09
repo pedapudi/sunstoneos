@@ -155,6 +155,13 @@ static size_t load(const char *name, uint8_t *to, size_t limit, size_t otherwise
     return n;
 }
 static uint8_t flush_buffer[16 << 20] __attribute__((aligned(64)));
+/* The OS's memory: the application takes its flush buffer, which this program backs with a static one. */
+int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
+{
+    if (bytes != sizeof flush_buffer || access != (SS_MEMORY_READ | SS_MEMORY_WRITE)) return SS_MEMORY_INVALID;
+    *base = flush_buffer;
+    return SS_MEMORY_OK;
+}
 
 int main(int argc, char **argv)
 {
@@ -189,7 +196,6 @@ int main(int argc, char **argv)
     static struct ss_span spans[] = {
         [STORAGE_WRITE_REGION_BOUNDS] = {bounds_blob, 0},
         [STORAGE_WRITE_REGION_MODE] = {mode_blob, 0},
-        [STORAGE_WRITE_REGION_FLUSH] = {flush_buffer, sizeof flush_buffer},
     };
     spans[STORAGE_WRITE_REGION_BOUNDS].bytes = bounds_bytes; spans[STORAGE_WRITE_REGION_MODE].bytes = mode_bytes;
     g.regions = spans;

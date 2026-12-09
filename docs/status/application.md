@@ -84,7 +84,7 @@ unqualified.
 Board results are records in `docs/evidence/application.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-application-20261101.md).
 
 <!-- evidence-table:begin -->
-19 records in `docs/evidence/application.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+22 records in `docs/evidence/application.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -107,4 +107,7 @@ Board results are records in `docs/evidence/application.jsonl`; add one with `to
 | `1796746444237575251-ff782790` | 2026-12-08 | 3-3 | `8a8c29269b69` | returned | passed | run_total 19.034 s, deadlines 10, late_max 8 us, elapsed 1.00001e+06 us, finish_margin 53.83 s, lifetime 60 s, thermal_rows 9, thermal_capacity 602 |
 | `1796746476759788062-88fd9d31` | 2026-12-08 | 3-3 | `8a8c29269b69` | returned | passed | run_total 18.733 s, deadlines 10, late_max 8 us, elapsed 1.00001e+06 us, finish_margin 90.83 s, lifetime 97 s, thermal_rows 9, thermal_capacity 972 |
 | `1796764520102396469-ade1feb4` | 2026-12-08 | 3-3 | `939bdc2dc1d1` | returned | passed | run_total 18.286 s, acquire_256m_a76 142.718 ms, acquire_1g_a76 198.235 ms, acquire_256m_a55 49.963 ms, acquire_1g_a55 200.153 ms, release_256m_a76 21.92 us, release_1g_a76 33.04 us, release_256m_a55 19.67 us, release_1g_a55 33.29 us |
+| `1796770395348150736-41848b50` | 2026-12-08 | 3-3 | `7b9db8ecbff8` | returned | passed | run_total 18.237 s, acquire_256m_a76 50.037 ms, acquire_1g_a76 199.723 ms, acquire_256m_a55 49.995 ms, acquire_1g_a55 200.194 ms, release_1g_a76 33.5 us |
+| `1796770423023818110-f825f920` | 2026-12-08 | 3-3 | `717eed651531` | returned | passed | run_total 18.008 s, checksum 8840, jobs 1 |
+| `1796770453175294006-59d81c0f` | 2026-12-08 | 3-3 | `77ce8a05e4ac` | returned | passed | run_total 47.443 s, compute 96.312 ms, load 93.924 ms, heap_reserved_peak 103680 B |
 <!-- evidence-table:end -->

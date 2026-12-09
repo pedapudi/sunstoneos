@@ -151,8 +151,9 @@ elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
   endif()
   add_sunstone_image(sunstone-a733-os-large-region-test LIFETIME ${os_lifetime} APPLICATION large-region)
 elseif(SUNSTONE_APPLICATION STREQUAL "heap-test")
-  # The heap is a region of upper memory (step 1 of docs/designs/application-memory-layout.md); the table builder
-  # maps upper memory only after the address-test decode check (cmake/a733-smp-cached.cmake).
+  # The heap beyond the linked 1 MiB grows from the memory ledger in upper memory (step 1 of
+  # docs/designs/application-memory-layout.md); the table builder maps upper memory only after the address-test decode
+  # check (cmake/a733-smp-cached.cmake).
   if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
     message(FATAL_ERROR "heap-test needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
   endif()
@@ -180,7 +181,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "slot1-test")
   endif()
   set(SUNSTONE_SLOT1_TEST_MODE "0" CACHE STRING "0: use the region; 1: use it, then read the byte after it; 2: overflow the main stack")
   set(SUNSTONE_SLOT1_TEST_MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/slot1-test/manifest.json" CACHE FILEPATH
-    "The manifest of slot1-test (apps/slot1-test/manifest-preserve.json: small regions, one of them scratch, for the preserving run)")
+    "The manifest of slot1-test (apps/slot1-test/manifest-preserve.json: one output region, for the preserving run)")
   add_sunstone_application(slot1-test
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/slot1-test/main.c"
     MANIFEST "${SUNSTONE_SLOT1_TEST_MANIFEST}")

@@ -2,7 +2,7 @@
  * docs/designs/application-memory-layout.md, open item 2). The main task runs on a Cortex-A76 core and a task it creates
  * without an affinity runs on a Cortex-A55 core. Each acquires 256 MiB and then 1 GiB, read-write, in turn: it times the
  * acquire (the OS zeroes, cleans and maps the memory before it returns) and the release, checks one word in every 4 KiB
- * reads zero, writes a pattern there and reads it back. The result is {tag, the two tasks' cores, then per acquire (A76
+ * reads zero, writes a pattern there and reads it back. It starts once ss_clock_ready() reports the top clocks. The result is {tag, the two tasks' cores, then per acquire (A76
  * 256 MiB, A76 1 GiB, A55 256 MiB, A55 1 GiB) its base, bytes, acquire and release time in counter ticks (24 MHz), the
  * nonzero words seen and the fold written XOR the fold read}. A status other than SS_MEMORY_OK ends the session with
  * ss_fail(0xa00 | index << 4 | -status). */
@@ -61,6 +61,9 @@ static void worker(void *unused)
 void memory_acquire_main(const struct ss_grant *grant)
 {
     (void)grant;
+    /* The rates are measured at the session's top clocks: the OS raises the clusters and the DSU after the session
+     * starts, and an acquire before that zeroes at the boot clocks. */
+    while (!ss_clock_ready()) { ss_progress(); vTaskDelay(1); }
     result.tag = TAG;
     result.main_core = portGET_CORE_ID();
     main_handle = xTaskGetCurrentTaskHandle();

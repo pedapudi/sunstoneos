@@ -4,9 +4,9 @@
 docs/designs/application-memory-layout.md, step 4. The runner backs up and restores memory over FEL, whose commands
 carry 32-bit addresses. This check shows that
 
-- a preservation plan with a WORK and an OUTPUT region above 0x80000000 is accepted and merged, as far as 4 GiB;
+- a preservation plan with two OUTPUT regions above 0x80000000 is accepted and merged, as far as 4 GiB;
 - an extent that reaches 4 GiB or lies above it is refused, and the message names the extent and the reach;
-- a manifest region marked scratch is packed into the image, left out of the backup list, and refused on an input;
+- an OUTPUT region marked scratch is packed into the image, left out of the backup list, and refused on an input;
 - the estimate is two passes (read, write) of the preserved bytes at the recorded FEL rate;
 - a plan whose estimate exceeds the budget the submission names is refused with the estimate and the budget, and a
   plan without a budget, or inside it, is not.
@@ -58,7 +58,7 @@ def main():
     record = layout.record()
     assert record['runner_dram'] == (0x40000000, 0x100000000)
 
-    # An 8 MiB OUTPUT and a 16 MiB WORK at 0x88000000 are preserved and merged with the image's extents.
+    # An 8 MiB and a 16 MiB OUTPUT extent at 0x88000000 are preserved and merged with the image's extents.
     plan = plan_with([(0x88000000, 16 * MIB), (0x89000000, 8 * MIB)])
     regions = images.preservation_regions(plan)
     assert (0x88000000, 24 * MIB) in regions, regions
@@ -87,8 +87,8 @@ def main():
             handle.flush()
             return tool.load(handle.name)
 
-    kept = {'name': 'kept', 'kind': 'work', 'access': ['read', 'write'], 'bytes': 8 * MIB}
-    scratch = {'name': 'scr', 'kind': 'work', 'access': ['read', 'write', 'scratch'], 'bytes': 16 * MIB}
+    kept = {'name': 'kept', 'kind': 'output', 'access': ['read', 'write'], 'bytes': 8 * MIB}
+    scratch = {'name': 'scr', 'kind': 'output', 'access': ['read', 'write', 'scratch'], 'bytes': 16 * MIB}
     placed = manifest([kept, scratch])
     tool.assign(placed)
     unpacked = tool.unpack(tool.pack(placed))[0]

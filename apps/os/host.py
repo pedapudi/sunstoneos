@@ -135,20 +135,11 @@ def run_description(manifest, inputs=(), outputs=(), run_us=None, return_reserve
     order, and a pinned digest must match; outputs are the declared regions. Otherwise the host places the inputs and
     outputs (output sizes in outputs) as the generator places regions (tools/sunstone-manifest.py assign): from the start
     of the application window, then the slot 1 area, then upper memory, clear of the manifest's other regions. The
-    deadlines and the result size default to the manifest's, which the generator fills for an application without one.
-
-    The grant lists the inputs, then the outputs, then the manifest's other regions, whose generated indexes
-    (<NAME>_REGION_<REGION>) count the declared inputs and outputs; a manifest with other regions therefore takes no
-    host-placed inputs or outputs."""
+    deadlines and the result size default to the manifest's, which the generator fills for an application without one."""
     m = manifest or {}
     values = [bytes(data) for data in inputs]
     declared = regions(m, (manifest_tool.KIND['input'],))
     declared_outputs = regions(m, (manifest_tool.KIND['output'],))
-    others = [r for r in m.get('regions', []) if r['kind'] not in (manifest_tool.KIND['input'], manifest_tool.KIND['output'])]
-    require(declared or not (values and others),
-            'The manifest declares regions whose grant indexes host-placed inputs would shift; it takes no inputs.')
-    require(declared_outputs or not (outputs and others),
-            'The manifest declares regions whose grant indexes host-placed outputs would shift; it takes no outputs.')
     if declared:
         require(len(values) == len(declared), 'Input count differs from manifest.')
         for region, data in zip(declared, values):
@@ -496,13 +487,13 @@ def usb_pool_geometry(elf):
 
 
 def backup_regions(image, uploads=(), scratch=False):
-    """Union uploaded spans with the manifest WORK and OUTPUT regions that the runner preserves.
+    """Union uploaded spans with the manifest OUTPUT regions that the runner preserves.
 
     A region the manifest marks scratch is left out; scratch=True keeps it, for the ranges that the CPU-return
     terminal cleans, which does not depend on what the runner saves."""
     info = image_manifest(image)
     spans = [(r['address'], r['address'] + r['bytes']) for r in
-             regions(info['manifest'], (manifest_tool.KIND['work'], manifest_tool.KIND['output']))
+             regions(info['manifest'], (manifest_tool.KIND['output'],))
              if scratch or not r['access'] & manifest_tool.ACCESS['scratch']]
     spans.extend((r['address'], r['address'] + r['bytes']) for r in uploads if r['bytes'])
     pool = usb_pool_geometry(info['elf'])

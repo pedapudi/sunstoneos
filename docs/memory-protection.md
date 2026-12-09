@@ -102,11 +102,11 @@ left on 2026-11-13, from the end of each image's device pool to its limit:
 | `sup`, `headset`, `resident-stop`, `card-profile`, `ret-gpu`, `ret-radio-scan`, `ret-walks-*` (gate) | `0x418e_1000` to `0x418f_6000` | `0x41c0_0000` | 3.0 to 3.1 MiB |
 | `os-usb-ledger` (gate, no uncached block) | `0x4193_e000` | `0x41f0_0000` | 5.8 MiB |
 
-The latency and recognition images are the close ones: a larger heap (the
-manifest's `heap_bytes` up to `heap_link_max`, 4 MiB), more worker stacks or a
-larger write-back pool reaches the assertion first there. Such a heap belongs in
-the application memory ledger instead
+The latency and recognition images are the close ones: more worker stacks or a
+larger write-back pool reaches the assertion first there. The heap links 1 MiB
+and grows from the application memory ledger beyond it
 ([application-memory-layout.md](designs/application-memory-layout.md)).
+The table's figures predate that change, which shrinks the mimus image's linked heap by 4 MiB.
 
 [checks/kernel-xn.py](../checks/kernel-xn.py) runs each OS image's own table
 builder under Unicorn and walks the EL1 tables with their hierarchical bits.

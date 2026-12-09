@@ -18,7 +18,7 @@ notification wakes during those waits; it does not measure core WFI residency.
 The application preserves the context, program,
 leases and rising job sequence across the nine explicit reopen calls. A fixed
 peer application shares the first cycle, uses separate ranges in the same
-manifest regions and completes before the owner closes the GPU.
+GPU allocations and completes before the owner closes the GPU.
 
 The recovery image withholds completion observations for the owner's first
 normal vector job until its ordinary 200,000-microsecond deadline expires. It
@@ -36,7 +36,8 @@ A parked owner submission waits up to 500 scheduler ticks, yielding one tick
 between attempts while the session remains live. The same bound applies after
 reopen and recovery. Other submission results stop the diagnostic.
 
-The primary application uses input bytes 0–519 and output bytes 0–259. The
+The primary application takes its input and output with `ss_memory_acquire`, uses input bytes 0–519 and output
+bytes 0–259. The
 peer uses ranges beginning at byte 1,024. The manifest grants one worker for
 the peer task, a 20-second application budget and five seconds for return.
 The image's existing supervised session and watchdog bound its whole lifetime.

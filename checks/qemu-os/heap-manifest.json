@@ -8,8 +8,7 @@
     "cluster": "a55",
     "workers": 1,
     "priority": 2,
-    "stack_bytes": 8192,
-    "heap_bytes": 6291456
+    "stack_bytes": 8192
   },
   "regions": [
     {

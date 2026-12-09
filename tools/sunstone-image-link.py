@@ -330,24 +330,12 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm, large_ex
                               struct.unpack_from('<IIQQQ32s256s', large, 320 * i))) for i in range(len(large) // 320)]
     for i, record in enumerate(large_records):
         flags = record['flags']
-        assert record['index'] == i and not flags & ~15 and record['bytes'] % 0x200000 == 0 and \
+        assert record['index'] == i and not flags & ~7 and record['bytes'] % 0x200000 == 0 and \
             ((flags & 4 and not record['source_bytes'] and not any(record['sha256'])) or
              (not flags & 4 and 0 < record['source_bytes'] <= record['bytes'])), 'large region record %d' % i
-        if flags & 8:
-            # The heap (SS_LARGE_HEAP): unfilled and read-write, and the last record.
-            assert flags == 13 and i == len(large_records) - 1, 'large region heap record %d' % i
+    # Memory is zeroed when the application takes it (ss_memory_acquire), so no record asks the OS to clear a region.
     initializers = admitted['sunstone_region_initializers']
-    assert len(initializers) % 16 == 0 and len(initializers) <= 8 * 16, 'region initializer extent'
-    # An empty OS image has no application manifest or initializer indices.
-    # Nonempty manifest sections still go through the complete decoder above.
-    regions = application_manifest(elf)['regions'] if manifests else []
-    seen = set()
-    for index, reserved, size in struct.iter_unpack('<IIQ', initializers):
-        assert not reserved and index < len(regions) and index not in seen, 'region initializer index'
-        region = regions[index]
-        assert region['kind'] == 2 and region['access'] & 1 and region['access'] & 8 and not region['access'] & 2, 'region initializer access'
-        assert size > 0 and size % 8 == 0 and size <= region['bytes'], 'region initializer prefix'
-        seen.add(index)
+    assert not initializers, 'region initializers are gone: ss_memory_acquire zeroes the memory it returns'
     return {'objects': len(objects), 'libraries': len(libraries), 'external_symbols': len(external),
             'gpu_program_bytes': len(admitted['sunstone_gpu_program']),
             'region_initializers': len(initializers) // 16, 'large_regions': len(large_records)}

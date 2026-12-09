@@ -53,16 +53,19 @@ static const struct gpu_queue_program program = {
     .abi=GPU_QUEUE_ABI_GRID,.code_bytes=sizeof(program_code),.temps=1,
     .coefficients=3,.local_size={32,1,1},.code=program_code
 };
-static struct ss_region regions[5] = {
-    {.address=FIXTURE_OUTPUT,.bytes=FIXTURE_OUTPUT_BYTES,.kind=SS_REGION_OUTPUT,
-     .access=SS_ACCESS_READ|SS_ACCESS_GPU_WRITE},
-    {.address=FIXTURE_WEIGHTS,.bytes=8u<<20,.kind=SS_REGION_INPUT,
-     .access=SS_ACCESS_READ|SS_ACCESS_GPU_READ},
-    {.address=FIXTURE_WEIGHTS+(8u<<20),.bytes=8u<<20,.kind=SS_REGION_INPUT,
-     .access=SS_ACCESS_READ|SS_ACCESS_GPU_READ},
-    {.address=FIXTURE_INPUT,.bytes=12u<<20,.kind=SS_REGION_WORK,
-     .access=SS_ACCESS_READ|SS_ACCESS_WRITE|SS_ACCESS_GPU_READ}
+/* The ledger's view of the application's GPU memory (os_large_gpu_lease): each allocation's address, the bytes it holds
+ * (whole 2 MiB blocks) and the SS_ACCESS_* bits it was taken with. */
+static struct { uint64_t address, bytes; unsigned access; } held[4] = {
+    {FIXTURE_OUTPUT, 2u<<20, SS_ACCESS_READ|SS_ACCESS_GPU_WRITE},
+    {FIXTURE_WEIGHTS, 8u<<20, SS_ACCESS_READ|SS_ACCESS_GPU_READ},
+    {FIXTURE_WEIGHTS+(8u<<20), 8u<<20, SS_ACCESS_READ|SS_ACCESS_GPU_READ},
+    {FIXTURE_INPUT, 12u<<20, SS_ACCESS_READ|SS_ACCESS_WRITE|SS_ACCESS_GPU_READ}
 };
+static int lease_of(uint64_t address,uint64_t *bytes,unsigned *access)
+{
+    for(unsigned i=0;i<4;++i)if(held[i].address==address){*bytes=held[i].bytes;*access=held[i].access;return 1;}
+    return 0;
+}
 static StaticTask_t queue_tasks[3];
 static StackType_t queue_stacks[3][4096];
 static atomic_uint peer_release,peer_submitted,peer_finished;
@@ -738,7 +741,10 @@ static void client(void *unused)
     if (c==55) creation.priority=GPU_QUEUE_PRIORITY_HIGH;
     if (c==56) creation.job_us=2000;
     if (c==62) creation.payload_cache=GPU_QUEUE_PAYLOAD_UNCACHED;
-    for(unsigned i=0;i<4;++i)creation.lease[i].region=i;
+    for(unsigned i=0;i<4;++i)creation.lease[i].address=held[i].address;
+    if(c==34)creation.lease[0].address+=4096;                 /* not the start of an allocation */
+    if(c==35)creation.lease[1].bytes=held[1].bytes+(2u<<20);   /* more than the allocation holds */
+    if(c==37)creation.lease[3].bytes=held[3].bytes;            /* exactly what it holds */
     struct gpu_queue_lease_info leases[GPU_QUEUE_LEASES];
     struct gpu_queue_program boundary;
     if(c==38)worker_program_bounds(&creation,&boundary);
@@ -749,7 +755,7 @@ static void client(void *unused)
             !enabled && !running && !kick_step_count && !session.table_lease.generation && !session.requirements.table_pages);
         configASSERT(session.payload_lease.generation && session.firmware_lease.generation);
         platform_puts("PASS GPU queue case ");platform_hex(c);
-        platform_puts("; rounded lease refuses an unleased manifest neighbour before GPU access\n");platform_exit(0);
+        platform_puts("; a lease that names no allocation, more than it holds or memory without GPU access is refused before GPU access\n");platform_exit(0);
     }
     if(c==24) {
         configASSERT(created==GPU_QUEUE_FAULT && !fail_reopen_post && service.phase==PVR_GPU_SERVICE_FAILED && atomic_load(&compute->lost));
@@ -832,7 +838,7 @@ static void client(void *unused)
     if(c==37){
         configASSERT(grid_job(0));
         platform_puts("PASS GPU queue case ");platform_hex(c);
-        platform_puts("; unleased neighbour at the rounded boundary remains disjoint\n");platform_exit(0);
+        platform_puts("; a lease of exactly the bytes an allocation holds is accepted\n");platform_exit(0);
     }
     if (c >= 21 && c <= 24) {
         configASSERT(grid_job(0));
@@ -1116,15 +1122,8 @@ void kernel_main(void)
     struct pvr_gpu_service_config *rc = a733_gpu_reserved_prepare(&firmware, 9, gpu_firmware,
         (size_t)(gpu_firmware_end - gpu_firmware), 400000000);
     configASSERT(rc);
-    unsigned region_count=4;
-    if(gpu_queue_case>=34 && gpu_queue_case<=37){
-        unsigned target=gpu_queue_case==35?1:gpu_queue_case==36?3:0;
-        regions[target].bytes=target==1?17:4096;
-        regions[4]=(struct ss_region){.address=regions[target].address+(gpu_queue_case==37?FIXTURE_OUTPUT_BYTES:4096),
-            .bytes=4096,.kind=SS_REGION_WORK,.access=SS_ACCESS_READ|SS_ACCESS_WRITE};
-        region_count=5;
-    }
-    compute = a733_gpu_queue_prepare(&session, &firmware, &service, 10, regions, region_count);
+    if(gpu_queue_case==36)held[3].access=SS_ACCESS_READ|SS_ACCESS_WRITE;   /* taken without a GPU bit */
+    compute = a733_gpu_queue_prepare(&session, &firmware, &service, 10, lease_of);
     configASSERT(compute && compute->phase == PVR_COMPUTE_QUEUE_BOUND && firmware.config.compute_queue == compute);
     configASSERT(pvr_compute_queue_client_bind(compute));
     config = firmware.config;

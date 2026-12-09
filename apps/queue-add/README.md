@@ -13,7 +13,7 @@ Every job rotates the input vectors by one element. The application verifies
 all 65 outputs against that job's rotated values, which rejects stale output
 from its predecessor. Every job has the same expected checksum, 8,840.
 
-The manifest grants separate input and output regions. The CPU fills the input;
+The application takes separate input and output memory with `ss_memory_acquire`. The CPU fills the input;
 the GPU writes the output. One context holds one program, two leases and at
 most one outstanding job.
 The shader admits indices below 65. Its two reads span the 520 initialized
