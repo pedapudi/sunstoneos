@@ -38,8 +38,11 @@ struct aic8800_data {
     size_t amsdu_next,amsdu_end;
     struct aic8800_data_result result;
     struct aic8800_data_frame frame;
-    uint8_t request[AIC8800_DATA_PACKET_BYTES], ethernet[AIC8800_DATA_ETHERNET_BYTES];
+    /* The CMD53 write of a data frame: whole 64-byte lines, which descriptor DMA reads. */
+    _Alignas(64) uint8_t request[AIC8800_DATA_PACKET_BYTES];
+    uint8_t ethernet[AIC8800_DATA_ETHERNET_BYTES];
 };
+_Static_assert(AIC8800_DATA_PACKET_BYTES%64u==0,"the data frame is whole cache lines");
 /* Pure initialization of fresh zero storage. Single privileged transport owner,
  * no reentry; all objects and copied packets survive FAULT until external
  * quiescence/disposal. These worker functions are transport-internal contracts.

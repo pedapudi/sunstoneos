@@ -1,6 +1,16 @@
 --- a/source/FreeRTOS_IP.c
 +++ b/source/FreeRTOS_IP.c
-@@ -982,11 +982,15 @@
+@@ -143,6 +143,9 @@
+  */
+ static void prvIPTask( void * pvParameters );
+ 
++/* The IP task's entry, so that the image can name it among the tasks that start at EL1 (apps/os/radio.c). */
++void ( * const sunstone_net_ip_task )( void * ) = prvIPTask;
++
+ /*
+  * Called when new data is available from the network interface.
+  */
+@@ -982,11 +985,15 @@
      #if ( configSUPPORT_STATIC_ALLOCATION == 1 )
      {
          static StaticQueue_t xNetworkEventStaticQueue;

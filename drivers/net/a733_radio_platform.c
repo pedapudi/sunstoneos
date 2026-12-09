@@ -296,6 +296,14 @@ static int host_barrier(void *cookie)
     if(!timely(p)||p->ops.barrier(p->cookie)!=1||!timely(p)){fail(p);return 0;}
     return 1;
 }
+/* The controller core's cache maintenance of a CMD53 buffer, under the same owner check as a register access. */
+static int host_dma_sync(void *cookie,uint8_t *buffer,size_t bytes,unsigned phase)
+{
+    struct a733_radio_platform *p=cookie;
+    if(p->fault||p->ops.current(p->cookie)!=1)return 0;
+    if(p->ops.dma_sync(p->cookie,buffer,bytes,phase)!=1){fail(p);return 0;}
+    return 1;
+}
 int a733_radio_platform_event_prepare(struct a733_radio_platform *p,uint64_t *until)
 {
     if(!p||!p->initialized||!until||!a733_ranges_disjoint(p,sizeof(*p),until,sizeof(*until))||
@@ -315,7 +323,7 @@ int a733_radio_platform_init(struct a733_radio_platform *p,const struct a733_rad
 {
     a733_clock_mask_t shared;
     if(!p||p->initialized||!c||!o||!o->now_us||!o->current||!o->admit||!o->enter||!o->leave||
-        !o->retain||!o->read||!o->write||!o->barrier||!clocks||!clocks->initialized||!pins||!pins->initialized||!rails||rails->self!=rails||rails->binding.clocks!=clocks||!pmic||
+        !o->retain||!o->read||!o->write||!o->barrier||!o->dma_sync!=!o->dma||!clocks||!clocks->initialized||!pins||!pins->initialized||!rails||rails->self!=rails||rails->binding.clocks!=clocks||!pmic||
         !a733_radio_platform_scopes(c,&shared)||!c->card.supported_ocr||
         (c->card.supported_ocr&~UINT32_C(0x00300000))||!c->card.command_timeout||!c->card.ready_poll_interval||
         !a733_ranges_disjoint(p,sizeof(*p),c,sizeof(*c))||!a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o))||
@@ -339,7 +347,8 @@ int a733_radio_platform_init(struct a733_radio_platform *p,const struct a733_rad
         if(p->rail_scopes&A733_RAIL_BIT(rail))p->rail_sequence[p->rail_count++]=(enum a733_rail)rail;
     p->shared=shared;p->deadline=c->deadline_us;
     for(unsigned i=0;i<3;++i)p->selected_mhz[i]=parent_mhz[i][(c->fabric[i]>>24)&7];
-    struct sunxi_sdio_config host={{host_read,host_write,host_barrier,host_time,host_module},p,800000};
+    struct sunxi_sdio_config host={{host_read,host_write,host_barrier,host_time,host_module,o->dma?host_dma_sync:NULL},
+        p,800000,o->dma};
     if(!sunxi_sdio_init(&p->host,&host)||!sdio_card_init(&p->card,&p->host,&c->card))return 0;
     atomic_init(&p->busy,0);p->initialized=1;return 1;
 }
