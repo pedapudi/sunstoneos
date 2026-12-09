@@ -981,12 +981,87 @@ reset loses, so the completion stop is the result the board keeps.
 
 ### Stage 4: autonomous power-on
 
-The runner cannot remove power, so the power-on boot is recorded when it
-happens. With a slot that sets the autonomous-boot flag, the next host power
-loss cold-boots the card, runs that slot's image and returns through the
-gate. The runner's first contact then reads the gate's cold record, the
-stage-2 progress words and the OS result from the RTC words. This record
-qualifies autonomous boot.
+Stage 4 shows that a power-up with no host action boots the card, runs the
+slot's image to completion and returns to FEL, and that the next contact
+reads the image's result. Software cannot start this path. The gate takes its
+cold path without a boot-once value only when the marker reads zero, and the
+marker clears only when VDD_RTC loses power: the keyed write of zero left it
+at `0x16aa16aa` (`1794507398722683063-15ee0c89`). So the run itself needs a
+power cycle.
+
+**What the owner does.** Once, after the coordinator says the card is ready:
+unplug the port 3-3 board's USB power, wait 10 seconds, plug it back in, and
+touch nothing for one minute. The board needs no card handling, no sudo and
+no other step. The 10 seconds is a guess that VDD_RTC drains in that time,
+not a measurement. The next contact shows whether it did: if the marker reads
+`0x16aa` and GP2 holds no warm record, the gate took the warm path and the
+card did not boot. The owner then repeats the unplug and waits longer.
+
+**Code changes, all host-checked before any card write.**
+
+1. *The autonomous-boot flag.* Bit 0 of the slot header's `flags`, which is
+   zero today, set by `tools/boot-slots.py plan --autonomous`. The planner
+   sets it only for an image that carries the stop-on-finish profile
+   (`os_resident_test_profile`), whose renewal ends when the application
+   finishes. That keeps failure mode F6 out: a flagged image stops after one
+   run, and the reset that follows takes the gate's warm path.
+2. *Stage 2 honours the flag.* Under rule 3, `a733-stage2` enters the OS when
+   the gate record carries ONCE or the selected slot's header sets the flag.
+   Otherwise it makes the RMR return (detail `0xb1`), as now. A header with any
+   other flag bit set is refused. `checks/stage2-session.py` adds three cases:
+   flag set without ONCE enters, flag clear without ONCE returns, and an
+   unknown bit is refused.
+3. *A TOC1 write.* Stage 2 is in the TOC1, so the change needs a capture, a
+   drafted TOC1 write and the coordinator's approval, as for `6e0fbb97`.
+
+**The sequence.**
+
+1. Write the new TOC1, then a flagged slot holding the stop-on-finish image
+   that keeps the result word, and confirm both with a capture.
+2. Run one boot-once card boot of that slot (stage 3's run). It shows the new
+   stage 2 and the flagged header on the board before the power cycle. It
+   should match stage 3 (GP2 `0x0c0240b1`, LAST `0x01115000`, FAULT 0) and
+   also give FAR equal to the Adler-32 of the input, ESR 16 and ELR
+   `0x52534c54`.
+3. The owner's power cycle.
+4. Any read-only run on port 3-3, such as a one-part capture, is the next
+   contact. Before it writes anything, the runner's first contact reads the
+   RTC words `0x100` to `0x11c`, GP2, the marker and WDT0. This record
+   qualifies autonomous boot if it holds:
+   - a warm record in GP2 with the cold-boot flag clear and mode `0xb1`
+     (`0x0c0240b1`), meaning the gate's arming expired after the stop;
+   - LAST `0x01115000` with the slot session's RTC tag and FAULT 0;
+   - FAR equal to the input's Adler-32, ESR 16 and ELR `0x52534c54`.
+   A stage-2 LAST (stage `0x0c03`) means stage 2 refused or did not enter.
+   LAST `0x0c030a01` would be the `card_stop()` refusal fixed on 2026-12-08.
+   That refusal is the likely cause of the 2026-12-08 power-up's stop at step
+   `0x0a`, but the record cannot confirm it.
+
+**What we can measure without the owner.**
+
+- Every code change above, on the host. This includes the stage 2 flag cases
+  on the linked code and the planner's refusal of a flag for an image without
+  the stop-on-finish profile.
+- The TOC1 and slot writes and their captures.
+- The boot-once card boot of the flagged slot (step 2). It runs every stage
+  that the power-up runs, except the gate's cold-path decision and boot0's
+  start from power-on reset.
+- The result word on the board, which the 2026-12-08 FEL run
+  `1796779122408269440-0c09e2bb` shows: FAR read `0x7d1c0955`, the first word
+  of the result record, with ESR 16 and ELR `0x52534c54`.
+
+Two things are measured only by the power cycle: whether the gate's cold path
+runs without a boot-once value, and whether stage 2's slot load succeeds after
+a power-on boot0. Two earlier power-ups give a partial record. Both entered
+the gate's cold path and returned (`1794643114289036712-ab8b9952`,
+`1796717516668170210-162af04e`), but neither reached the OS.
+
+**What could go wrong.** A flagged image that never finishes would restart
+WDT0 until power is removed, and every power-up would repeat the boot
+(failure mode F6). The flag is limited to stop-on-finish images, whose session bounds
+their lifetime (rule 3). In the worst case, the board returns to FEL within
+that bound plus 18.2 s. To remove the
+flag later, write a header without it, or select the other slot.
 
 ## Open work
 
