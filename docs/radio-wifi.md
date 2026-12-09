@@ -161,6 +161,13 @@ the feature word). The worker does the same and records the applied mode in
 tail padding, so the configuration remains 288 bytes and the 1,872-byte board
 radio profile keeps its layout; a zero byte keeps power save off.
 
+The board's radio profile (`tools/radio_scan_prepare.py`) selects
+`AIC8800_WIFI_POWER_ON`, the vendor's module defaults (`ps_on` 1, `dpsm` 0 in
+`rwnx_mod_params.c`). Since the vendor sends no `ME_SET_PS_MODE_REQ`, the
+station stays awake. Board runs with `ps_on` 0 and 1 showed the same
+throughput and the same pace of transmit-buffer releases
+([radio service stages](designs/radio-service-stages.md)).
+
 The pinned driver defines `ME_SET_PS_MODE_REQ` but never sends it, and its
 `set_power_mgmt` callback is empty. The native worker likewise has no runtime
 mode change; the mode stays fixed for the management lifetime. The firmware
