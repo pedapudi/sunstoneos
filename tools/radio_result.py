@@ -20,7 +20,7 @@ ADDRESS_BYTES = 64       # struct aic8800_address_record, present when head flag
 DATA_BYTES = 36          # struct a733_radio_data, present when head flags bit 15 is set
 TIMING_BYTES = 60        # struct a733_radio_timing, present when head flags bit 16 is set
 FLOW_BYTES = 80          # struct a733_radio_flow, present when head flags bit 17 is set
-STATION_BYTES = 40       # struct a733_radio_station, present when head flags bit 18 is set; the last section
+STATION_BYTES = 96       # struct a733_radio_station, present when head flags bit 18 is set; the last section
 # The radio owner runs on core 0, a Cortex-A55 at the approved CPU-L point (docs/cpu-start.md, docs/status/cpu-topology.md).
 OWNER_CORE_MHZ = 1794
 # Four data lines at 25 MHz (the radio's widened profile): the card's own rate, before any wait for the host.
@@ -241,14 +241,23 @@ def decode_rate_info(value):
 def decode_station(raw):
     """The station section (struct a733_radio_station): the firmware's MM_GET_STA_INFO answers in order, and which
     followed the first upload, the stall probe and the second upload."""
-    values = struct.unpack('<8I4B4b', raw)
+    values = struct.unpack('<8I4B4b8I8H2I', raw)
     rates, failed, (answers, first, stall, second), rssi = values[:4], values[4:8], values[8:12], values[12:16]
+    drops, ids, indications = values[16:24], values[24:32], values[32]
+    seen = min(indications, 8)
+    recent = [ids[(indications - seen + i) % 8] for i in range(seen)]
     count = min(answers, 4)
     kept = [{'number': answers - count + 1 + i, 'tx_rate': decode_rate_info(rates[i]), 'tx_failed': failed[i],
              'rx_rssi_dbm': rssi[i]} for i in range(count)]
     def pick(number): return next((k for k in kept if k['number'] == number), None)
     return {'answers': answers, 'after_first_upload': pick(first), 'stall_probe': pick(stall),
-            'after_second_upload': pick(second), 'all': kept}
+            'after_second_upload': pick(second), 'all': kept,
+            'rx_dropped_by': dict(zip(RX_DROPS, drops)), 'unclaimed_indications': indications,
+            'last_unclaimed_ids': ['%#06x' % i for i in recent]}
+
+
+# aic8800_data.c enum rx_drop.
+RX_DROPS = ['length', 'descriptor', 'header', 'subtype', 'ccmp-header', 'key-or-replay', 'port', 'payload']
 
 
 FLOW_HOLDS = ['none', 'reserve', 'frame-cap']

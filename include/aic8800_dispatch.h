@@ -34,6 +34,11 @@ struct aic8800_dispatch {
     /* unclaimed_scan_results: scan result records retired as diagnostics, for another
      * interface or after the scan's end event; none of them became an event. */
     uint64_t next_sequence,retired_records,discarded_diagnostics,unclaimed_scan_results;
+    /* The message IDs of the last AIC8800_DISPATCH_RECENT unclaimed records that carry a message (an indication no
+     * worker decodes, for one), the newest at (recent_count - 1) % AIC8800_DISPATCH_RECENT, and how many there were. */
+#define AIC8800_DISPATCH_RECENT 8u
+    uint16_t recent_ids[AIC8800_DISPATCH_RECENT];
+    uint32_t recent_count;
     unsigned event_head,event_count,record_head,record_count;
     uint8_t initialized,entered,faulted;
 };

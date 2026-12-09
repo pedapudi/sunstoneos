@@ -184,13 +184,19 @@ _Static_assert(sizeof(struct a733_radio_flow)==80,"flow section");
  * transmissions (hal_desc.h union rwnx_rate_ctrl_info), failed, its failed transmissions, and rssi, the RSSI of the
  * frames received from the access point (dBm). answers: how many came (at most 255 counted), the last four kept.
  * first, stall, second: which answer, as its number counting from 1 (0 none), followed the local exchange's first
- * upload (reference flow control), the stall probe, and the second upload (current flow control). */
+ * upload (reference flow control), the stall probe, and the second upload (current flow control).
+ * rx_drop: received data records for the station that the receive path refused, by reason (aic8800_data.c enum
+ * rx_drop). indication: the message IDs of the last eight unclaimed records carrying a message, oldest first, and
+ * indications how many there were (aic8800_dispatch.h recent_ids). */
 struct a733_radio_station {
     uint32_t rate[4], failed[4];
     uint8_t answers, first, stall, second;
     int8_t rssi[4];
+    uint32_t rx_drop[8];
+    uint16_t indication[8];
+    uint32_t indications, reserved;
 };
-_Static_assert(sizeof(struct a733_radio_station)==40,"station section");
+_Static_assert(sizeof(struct a733_radio_station)==96,"station section");
 #define A733_RADIO_DATA_COMPLETE 1u
 #define A733_RADIO_DATA_MALFORMED 2u
 #define A733_RADIO_DATA_STATUS 4u

@@ -704,6 +704,11 @@ static void flow_record(struct board_radio *r)
             const unsigned k=(w->answers-count+i)%AIC8800_WIFI_ANSWERS;
             s.rate[i]=w->answer[k].rate;s.failed[i]=w->answer[k].failed;s.rssi[i]=w->answer[k].rssi;
         }
+        for(unsigned i=0;i<8u;++i)s.rx_drop[i]=r->session.data.rx_drop[i];
+        const struct aic8800_dispatch *dp=&r->session.dispatcher;
+        s.indications=dp->recent_count;
+        for(unsigned i=0;i<8u;++i)s.indication[i]=dp->recent_ids[i];
+        /* indication[] is the dispatcher's ring as stored; the decoder orders it by indications. */
         a733_radio_report_station(&r->report,&s);
     }
 }
@@ -770,15 +775,16 @@ static void timing_window(struct board_radio *r,int done)
  * Wi-Fi worker; the answer goes to the client (station_done) and, after the first, the transport changes to its current
  * flow control with its stall probe ready to run again. A request refused while the worker is busy is tried at the next pass.
  *
- * From the first upload to the exchange's end the owner also asks every SAMPLE_US, about the time TCP's rate takes to
- * settle at a round trip of tens of milliseconds, so the samples follow the firmware's rate control as it changes. If no
+ * From the first upload to the exchange's end the owner also asks every SAMPLE_US: often enough to follow the
+ * firmware's rate control through an upload of seconds, and rare enough (run 75451661 asked every 250 ms and its upload
+ * delivered nothing) that the requests cannot plausibly hold up the data. If no
  * data frame goes to the chip for STALL_FAIL_MS while frames wait, the upload has stalled (runs 3d0af815 to b28da977
  * stopped for good within 2.4 s and never resumed; an upload moving at all sends a frame every few milliseconds). That
  * is before the held frame's own 2 s deadline (the profile's tx_timeout_us), after which the transport fails and this
  * pass no longer runs. The owner then fails the board with its last three samples, which
  * the breadcrumbs keep through the watchdog reset that loses the DRAM record. */
 #define LAN_UPLOADS 2u /* the local exchange's uploads: reference flow control, then current */
-#define SAMPLE_US 250000u
+#define SAMPLE_US 1000000u
 #define SAMPLE_BUSY_US 10000u
 #define STALL_FAIL_MS 1500u
 /* One answer in 24 bits: bits 3:0 the transmit MCS or legacy rate index, 6:4 the format (hal_desc.h FORMATMOD_*), 8:7

@@ -33,6 +33,11 @@ struct aic8800_data {
     /* The PHY rate of the last unicast data frame accepted for this station, from its receive vector, in Mbit/s rounded
      * down (255 at most), 0 before any or for an undefined rate code. */
     uint8_t rx_rate;
+    /* Received data records for this station that the receive path refused, by the check that refused them
+     * (aic8800_data.c, enum rx_drop): a record the host drops is otherwise retired as an unclaimed diagnostic and
+     * leaves no other count. */
+#define AIC8800_DATA_RX_DROPS 8u
+    uint32_t rx_drop[AIC8800_DATA_RX_DROPS];
     size_t request_bytes;
     const uint8_t *held_record;
     const uint8_t *amsdu; /* Held A-MSDU MPDU in the transport receive buffer. */

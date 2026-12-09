@@ -239,8 +239,42 @@ def frame_summary(got, end):
             'delivered_mbit_s': round(len(got) * FRAME_BYTES * 8 / (FRAMES / FRAME_RATE) / 1e6, 2), 'end': end}
 
 
+class Watched:
+    """The connection to the board, noting when bytes from it first and last arrived and how the connection ended
+    (the board's close, a reset or a timeout), in seconds from the connection."""
+
+    def __init__(self, connection):
+        self.connection, self.start, self.first, self.last, self.bytes, self.end = connection, now(), None, None, 0, None
+
+    def recv(self, n):
+        try:
+            data = self.connection.recv(n)
+        except socket.timeout:
+            self.end = self.end or ('timeout', round(now() - self.start, 3))
+            raise
+        except ConnectionResetError:
+            self.end = self.end or ('reset', round(now() - self.start, 3))
+            raise
+        if not data:
+            self.end = self.end or ('closed', round(now() - self.start, 3))
+        else:
+            at = now() - self.start
+            self.first = at if self.first is None else self.first
+            self.last, self.bytes = at, self.bytes + len(data)
+        return data
+
+    def summary(self):
+        return {'first_byte_s': None if self.first is None else round(self.first, 3),
+                'last_byte_s': None if self.last is None else round(self.last, 3), 'bytes': self.bytes,
+                'end': None if self.end is None else {'kind': self.end[0], 'at_s': self.end[1]}}
+
+    def __getattr__(self, name):
+        return getattr(self.connection, name)
+
+
 def serve(wait_s):
     connection, board, asks = discover(now() + wait_s)
+    connection = Watched(connection)
     connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     connection.settimeout(60)
     pinger = Pinger({'board': board, 'gateway': default_gateway()})
@@ -300,6 +334,7 @@ def serve(wait_s):
         pinger.stop.set()
         pinger.join()
         result['rtt_ms'] = pinger.summary(end + PING_LOST_S)
+        result['from_board'] = connection.summary()
     return result
 
 

@@ -73,6 +73,7 @@ static int diagnostic(struct aic8800_dispatch *d,const struct aic8800_sdio_respo
     enum aic8800_dispatch_record_kind kind)
 {
     if(r->record_bytes>AIC8800_TRANSPORT_RX_BYTES){fault(d);return 0;}
+    if(r->has_message&&d->recent_count<UINT32_MAX)d->recent_ids[d->recent_count++%AIC8800_DISPATCH_RECENT]=r->message_id;
     if(d->record_count==AIC8800_DISPATCH_RECORDS){increment(&d->discarded_diagnostics);return 1;}
     struct aic8800_dispatch_record *out=&d->records[(d->record_head+d->record_count)%AIC8800_DISPATCH_RECORDS];
     uint64_t serial;if(!sequence(d,&serial))return 0;
