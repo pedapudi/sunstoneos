@@ -20,13 +20,17 @@ uint32_t a733_jpeg_encode_format_code(uint32_t format)
     switch(format){case A733_JPEG_FORMAT_NV12:return 0x00;case A733_JPEG_FORMAT_NV21:return 0x20;
                    case A733_JPEG_FORMAT_I420:return 0xc0;case A733_JPEG_FORMAT_YV12:return 0xd0;default:return 0;}
 }
-uint32_t a733_jpeg_encode_input_bytes(uint32_t width,uint32_t height,uint32_t stride,uint32_t format,uint32_t quality)
+uint32_t a733_jpeg_encode_picture_bytes(uint32_t width,uint32_t height,uint32_t stride,uint32_t format)
 {
     if(!width||!height||width>A733_JPEG_ENCODE_MAX_SIDE||height>A733_JPEG_ENCODE_MAX_SIDE||stride<width||
-       stride>A733_JPEG_ENCODE_MAX_SIDE||(uint64_t)width*height>A733_JPEG_ENCODE_MAX_PIXELS||format>A733_JPEG_FORMAT_YV12||
-       quality<A733_JPEG_ENCODE_QUALITY_MIN||quality>A733_JPEG_ENCODE_QUALITY_MAX)return 0;
+       stride>A733_JPEG_ENCODE_MAX_SIDE||(uint64_t)width*height>A733_JPEG_ENCODE_MAX_PIXELS||format>A733_JPEG_FORMAT_YV12)return 0;
     const uint64_t luma=(uint64_t)stride*height,total=(luma*3+1)/2;
     return total>UINT32_MAX?0:(uint32_t)total;
+}
+uint32_t a733_jpeg_encode_input_bytes(uint32_t width,uint32_t height,uint32_t stride,uint32_t format,uint32_t quality)
+{
+    if(quality<A733_JPEG_ENCODE_QUALITY_MIN||quality>A733_JPEG_ENCODE_QUALITY_MAX)return 0;
+    return a733_jpeg_encode_picture_bytes(width,height,stride,format);
 }
 static int valid(const struct a733_jpeg_encode_job *j)
 {

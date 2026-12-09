@@ -34,6 +34,7 @@ int h264_encode_storage_init(struct h264_encode_storage *s,struct device_memory_
      * Those internal pages are mapped RW; outer guards remain unmapped. */
     spans[7]=(struct a733_iommu_span){iovas[7],(uintptr_t)s->buffers[7],28672,A733_IOMMU_READ|A733_IOMMU_WRITE};
     s->job.input[0]=s->buffers[0];s->job.input[1]=s->buffers[1];
+    s->job.width=640;s->job.height=480;s->job.stride=640;s->job.format=0;
     return a733_iommu_build(&s->tables,s->table,(uintptr_t)s->table,spans,8)==1;
 }
 int h264_encode_storage_guards(const struct h264_encode_storage *s)

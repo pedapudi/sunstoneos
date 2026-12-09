@@ -34,6 +34,8 @@ struct a733_jpeg_encode_job {
 /* input_bytes of a picture, or 0 when its parameters are outside the part's: sides 1 to A733_JPEG_ENCODE_MAX_SIDE and at most
  * A733_JPEG_ENCODE_MAX_PIXELS, a stride of at least the width, a format above, a quality in range (10 to 99). */
 uint32_t a733_jpeg_encode_input_bytes(uint32_t width,uint32_t height,uint32_t stride,uint32_t format,uint32_t quality);
+/* The extent of the planes of a picture (input_bytes without the quality), or 0 outside the same limits. */
+uint32_t a733_jpeg_encode_picture_bytes(uint32_t width,uint32_t height,uint32_t stride,uint32_t format);
 /* ENCPP+0x08's high byte for a format. */
 uint32_t a733_jpeg_encode_format_code(uint32_t format);
 /* The 623 bytes the CPU writes at the start of the file (SOI, JFIF, the two quantiser tables of the quality, the frame header

@@ -6,17 +6,26 @@
 /* One IDR picture followed by P pictures. The pinned library inserts its next
  * IDR after 30 pictures, so one sequence never exceeds that key interval. */
 #define A733_H264_ENCODE_GOP_FRAMES 30u
-#define A733_H264_ENCODE_INPUT_FRAME 460800u
-#define A733_H264_ENCODE_INPUT_PADDED 462848u
 #define A733_H264_ENCODE_RING_BYTES 4194304u
-#define A733_H264_ENCODE_RECON_BYTES 491520u
-#define A733_H264_ENCODE_RECON_Y 327680u
-#define A733_H264_ENCODE_AUX_BYTES 12288u
-#define A733_H264_ENCODE_LINE_BYTES 8192u
-#define A733_H264_ENCODE_MISC_BYTES 4096u
 #define A733_H264_ENCODE_OUTPUT_BYTES 1048576u
-/* Device reconstruction/auxiliary formats remain opaque. VGA geometry is
- * derived from H264InitVer2; these extents are not linear copied NV12 output. */
+/* The picture sizes the executor admits. The pinned library fails to initialise below 72 by 48 and its harness has only been
+ * compared from 96 by 48 up, so smaller pictures are refused; the largest is the 36,864 macroblocks of H.264 level 5.2
+ * (4096 by 2304). Odd sides are refused: the stream crops in units of two pixels. */
+#define A733_H264_ENCODE_MIN_WIDTH 96u
+#define A733_H264_ENCODE_MIN_HEIGHT 48u
+#define A733_H264_ENCODE_MAX_MACROBLOCKS 36864u
+/* Byte sizes of the device-side buffers of a picture size, from the library's allocation code (H264InitVer2 at 0x24b8c,
+ * 0x2516c, 0x2528c, 0x25344). recon holds the luma plane (recon_y) and then the chroma plane; both reconstruction buffers and
+ * both auxiliary and line buffers have these sizes. input is the extent of the planes of one source picture. */
+struct a733_h264_encode_sizes {uint32_t input,recon,recon_y,aux,line,misc;};
+/* Fills the sizes and returns 1, or returns 0 when the picture is outside the executor's parameters. */
+int a733_h264_encode_sizes(uint32_t width,uint32_t height,uint32_t stride,uint32_t format,struct a733_h264_encode_sizes *);
+/* The level_idc written to the stream: the smallest level from 3.1 up that holds the picture at 30 frames per second. */
+uint32_t a733_h264_encode_level(uint32_t width,uint32_t height);
+#define A733_H264_ENCODE_HEADERS_MAX 48u
+/* Writes the AnnexB sequence and picture parameter sets of a picture size and returns their length, or 0 if outside. */
+size_t a733_h264_encode_headers(uint32_t width,uint32_t height,uint8_t out[A733_H264_ENCODE_HEADERS_MAX]);
+/* Device reconstruction/auxiliary formats remain opaque: these extents are not linear copied NV12 output. */
 enum a733_h264_encode_buffer { A733_H264_ENCODE_INPUT0,A733_H264_ENCODE_INPUT1,
  A733_H264_ENCODE_RING,A733_H264_ENCODE_RECON0,A733_H264_ENCODE_RECON1,
  A733_H264_ENCODE_AUX0,A733_H264_ENCODE_AUX1,A733_H264_ENCODE_LINE0,
@@ -28,6 +37,7 @@ struct a733_h264_encode_job {
     const uint8_t *input[2];
     struct a733_h264_encode_span buffers[A733_H264_ENCODE_BUFFERS];
     unsigned frames;
+    uint32_t width,height,stride,format; /* format: the A733_JPEG_FORMAT_* codes, shared with the picture encoder */
 };
 /* Each picture starts after its predecessor's copied range. The ring is
  * reused only after that copy completes, and restarts at offset zero instead
@@ -61,10 +71,14 @@ struct a733_h264_encode_run {
     unsigned ordinal,index;
     enum a733_h264_encode_state state;
 };
-extern const uint8_t a733_h264_encode_sps_pps[22];
 /* Writes the AnnexB start code, NAL header and CPU-written slice header bits
  * of picture ordinal; returns 10 for the IDR, 9 for a P picture, 0 if invalid. */
 size_t a733_h264_encode_prefix(unsigned,uint8_t [10]);
+/* Word index of the A733_H264_ENCODE_PAIRS programming words of picture ordinal that starts at ring offset cursor, in the
+ * order the library writes them: its register offset and value. */
+#define A733_H264_ENCODE_PAIRS 68u
+void a733_h264_encode_pair(const struct a733_h264_encode_job *,unsigned ordinal,size_t cursor,unsigned index,
+    uint32_t *offset,uint32_t *value);
 /* Ring offset of the picture after one ending at end. */
 size_t a733_h264_encode_cursor(size_t);
 int a733_h264_encode_begin(struct a733_h264_encode_run *,const struct a733_h264_encode_ops *,

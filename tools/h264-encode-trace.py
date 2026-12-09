@@ -13,7 +13,7 @@ from elftools.elf.elffile import ELFFile
 from unicorn import Uc,UC_ARCH_ARM64,UC_MODE_ARM,UC_HOOK_CODE,UC_HOOK_MEM_WRITE,UC_HOOK_MEM_READ,UC_HOOK_MEM_INVALID
 from unicorn.arm64_const import *
 REGS=[UC_ARM64_REG_X0,UC_ARM64_REG_X1,UC_ARM64_REG_X2,UC_ARM64_REG_X3,UC_ARM64_REG_X4,UC_ARM64_REG_X5,UC_ARM64_REG_X6,UC_ARM64_REG_X7]
-RAM=0x10000000;OPS=RAM+0x2000;VECTX=RAM+0x3000;LEVEL=RAM+0x4000;CONFIG=RAM+0x5000;FRAME=RAM+0x6000;VALUE=RAM+0x7000;HEAP=RAM+0x100000;INPUT=0x12000000;STOP=0x130ff000;STACK=0x130fe000;STUB=0x13000000;MMIO=0x01c10000
+RAM=0x10000000;OPS=RAM+0x2000;VECTX=RAM+0x3000;LEVEL=RAM+0x4000;CONFIG=RAM+0x5000;FRAME=RAM+0x6000;VALUE=RAM+0x7000;HEAP=RAM+0x100000;INPUT=0x16000000;STOP=0x300ff000;STACK=0x300fe000;STUB=0x30000000;MMIO=0x01c10000
 PINS={'libvenc_base.so':'5282b1cd4f69014bb11b3dba9e13daa734de2407c39f4dec3566b7af534b599d','libvenc_codec.so':'b39fcc6e9c0b7deb58cfd4263c93825135c662fcc770b869d78caa5af91097cb','libVE.so':'3af49a5eb24f6832518a858274fb206d60e490985bff02f5d5be36d053f65be4'}
 def main():
  p=argparse.ArgumentParser(description=__doc__)
@@ -32,7 +32,7 @@ def main():
  p.add_argument('--entropy',type=int,default=512)
  p.add_argument('--case',choices=['finish','no-finish','stall','mb-timeout','hw-timeout','wait-error'],default='finish')
  a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False);model_identity=hashlib.sha256(Path(__file__).read_bytes()).hexdigest();external_identity={};resume_identity=None if a.resume is None else dict(path=str(a.resume.resolve()),sha256=hashlib.sha256(a.resume.read_bytes()).hexdigest());stride=a.stride or a.width
- mbs=((a.width+15)//16)*((a.height+15)//16);level=a.level or next(l for l,m in ((31,3600),(40,8192),(42,8704),(50,22080),(51,36864),(52,36864)) if mbs<=m)
+ mbs=((a.width+15)//16)*((a.height+15)//16);level=a.level or next(l for l,m in ((31,3600),(40,8192),(42,8704),(50,19660),(51,32768),(52,36864)) if mbs<=m)
  input_identity=dict(width=a.width,height=a.height,stride=stride,format=a.format,level=level,frames=a.frames)
  config=bytearray(80);struct.pack_into('<IIIIII',config,4,a.width,a.height,a.width,a.height,stride,a.format);struct.pack_into('<QQQ',config,32,0x10001000,0x10002000,0x10003000)
  # The stage 1 fixture's parameter block: Baseline 66, the level, fixed QP 26 throughout, 30 fps, one reference, a 2,000,000 bps rate.
@@ -40,11 +40,11 @@ def main():
  for off,v in {0x0:0x42,0x4:level,0xc:26,0x10:26,0x14:26,0x18:26,0x1c:26,0x24:30,0x28:30,0x2c:2000000,0x30:30,0x38:1,0x3c:1,0x58:4,0xd0:1,0xd4:26,0xd8:26}.items():struct.pack_into('<I',parameters,off,v)
  fixqp=struct.pack('<III',1,26,26);vbv=struct.pack('<I',0x400000)
  layout=dict(param_index=256,fixqp_index=262,vbv_index=15)
- plane=stride*a.height*3//2;slot=(plane+0xfffff)&~0xfffff;INPUTS=[0x12000000,0x12000000+slot]
+ plane=stride*a.height*3//2;slot=(plane+0xfffff)&~0xfffff;INPUTS=[INPUT,INPUT+slot]
  def frame_bytes(k):
   d=bytearray(376);y=INPUTS[k&1];struct.pack_into('<Iq',d,0,17+k,k*33333);struct.pack_into('<4Q',d,0x18,y,y+stride*a.height,y,y+stride*a.height);struct.pack_into('<III',d,0x38,a.width,a.height,16);return bytes(d)
  u=Uc(UC_ARCH_ARM64,UC_MODE_ARM)
- for start,n in [(0,0x100000),(0x1000000,0x100000),(0x2000000,0x100000),(RAM,0x3000000),(0x13000000,0x100000),(MMIO,0x1000)]:u.mem_map(start,n)
+ for start,n in [(0,0x100000),(0x1000000,0x100000),(0x2000000,0x100000),(RAM,0x6000000),(INPUT,0x4000000),(STUB,0x100000),(MMIO,0x1000)]:u.mem_map(start,n)
  u.reg_write(UC_ARM64_REG_CPACR_EL1,3<<20)
  images=[];symbols={};stubs={};stubnames={};allocations=[];events=[];trace=[];phase=['setup'];heap=[HEAP];ctx=[0];ring=[0];trigger=[False];waits=[0]
  def put(address,value,fmt='Q'):u.mem_write(address,struct.pack('<'+fmt,value))
@@ -76,7 +76,7 @@ def main():
  for n in model:
   if n in symbols:stubnames[symbols[n]]=n
  def alloc(n,kind):
-  assert 0<n<=0x800000;start=(heap[0]+4095)&~4095;heap[0]=start+((n+4095)&~4095);assert heap[0]<INPUT;u.mem_write(start,bytes(n));allocations.append(dict(address=start,bytes=n,kind=kind,phase=phase[0]));return start
+  assert 0<n<=0x2000000;start=(heap[0]+4095)&~4095;heap[0]=start+((n+4095)&~4095);assert heap[0]<INPUT;u.mem_write(start,bytes(n));allocations.append(dict(address=start,bytes=n,kind=kind,phase=phase[0]));return start
  def ret(value=0):u.reg_write(REGS[0],value&0xffffffffffffffff);u.reg_write(UC_ARM64_REG_PC,u.reg_read(UC_ARM64_REG_LR))
  def hook(m,pc,size,unused):
   if pc==STOP:m.emu_stop();return
@@ -124,7 +124,7 @@ def main():
   routes=[call('VeGetGroupRegAddr',VECTX,group,0) for group in [0,12,14,17]];assert routes==[MMIO+0x800,MMIO+0xa00,MMIO+0xb00,MMIO+0xc00]
   (a.output/'result.json').write_text(json.dumps(dict(passed=True,router_only=True,libraries=PINS,external_inputs=external_identity,inputs=input_identity,model_sha256=model_identity,decoder_flag=0,encoder_flag=1,map=3,routes=routes,physical_access=False,scope='Actual pinned group-router instructions only; context flags derived from VideoEncCreate and VeInitialize. No reset/power/codec execution.'),indent=2)+'\n');print('PASS encoder TOP/ENCPP/ENC routing');return
  def save(stage):
-  record=dict(stage=stage,model_sha256=model_identity,stub_map=stubnames,external_inputs=external_identity,inputs=input_identity,libraries=PINS,context=ctx[0],heap=heap[0],allocations=allocations,events=events,mmio=trace,memory=[(at,bytes(u.mem_read(at,n))) for at,n in [(0,0x100000),(0x1000000,0x100000),(0x2000000,0x100000),(RAM,0x3000000),(0x13000000,0x100000),(MMIO,0x1000)]])
+  record=dict(stage=stage,model_sha256=model_identity,stub_map=stubnames,external_inputs=external_identity,inputs=input_identity,libraries=PINS,context=ctx[0],heap=heap[0],allocations=allocations,events=events,mmio=trace,memory=[(at,bytes(u.mem_read(at,n))) for at,n in [(0,0x100000),(0x1000000,0x100000),(0x2000000,0x100000),(RAM,(heap[0]-RAM+0xfff)&~0xfff),(INPUT,2*slot),(STUB,0x100000),(MMIO,0x1000)]])
   (a.output/(stage+'.pkl.gz')).write_bytes(gzip.compress(pickle.dumps(record,protocol=4),compresslevel=1))
  stage=''
  if a.resume:

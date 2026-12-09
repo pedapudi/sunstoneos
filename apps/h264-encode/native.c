@@ -117,7 +117,7 @@ static int copied(void *v,uint64_t token,unsigned ordinal,size_t first,size_t en
  if(!h264_encode.copy_step[ordinal]){
   if(a733_iommu_scan(&h264_encode.iommu,d)!=1)return -1;
   h264_encode.copy_step[ordinal]=1;
-  if(!ordinal)memcpy(copy,a733_h264_encode_sps_pps,22);
+  if(!ordinal){uint8_t sets[A733_H264_ENCODE_HEADERS_MAX];if(a733_h264_encode_headers(640,480,sets)!=22)return -1;memcpy(copy,sets,22);}
  }
  int r=a733_iommu_poll(&h264_encode.iommu);if(r!=1)return r;
  if(h264_encode.iommu.fault.scanned_masters!=8||!finished(end)||!h264_encode_storage_guards(&h264_encode.storage))return -1;
