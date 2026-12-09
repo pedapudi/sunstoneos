@@ -24,6 +24,11 @@ STATION_BYTES = 128      # struct a733_radio_station, present when head flags bi
 STATION_BYTES_96 = 96    # the station section before it carried rx_seen
 PHASES_BYTES = 272       # struct a733_radio_phases, present when head flags bit 19 is set; after the station section
 HOST_TIMEOUT_BYTES = 80  # struct a733_radio_host_timeout, present when head flags bit 21 is set; the last section
+SCAN_SKIPS_BYTES = 24    # struct aic8800_wifi_scan_skips, present when head flags bit 20 is set; before the host timeout
+QUEUE_BYTES = 548        # struct a733_radio_queue, present when head flags bit 22 is set; before the scan skips
+QUEUE_SAMPLES = 64       # AIC8800_QUEUE_SAMPLES
+# enum aic8800_wifi_skip (include/aic8800_wifi.h).
+SKIP_REASONS = ('short', 'channel', 'elements', 'other')
 EXCHANGE_PHASES = ('up_reference', 'up_current', 'down', 'stream')
 WAIT_REASONS = ('nothing_queued', 'held_for_buffers', 'sd_request', 'queued_not_held')
 # The radio owner runs on core 0, a Cortex-A55 at the approved CPU-L point (docs/cpu-start.md, docs/status/cpu-topology.md).
@@ -38,7 +43,7 @@ STOP_REASONS = ['external', 'deadline', 'completion', 'clock', 'link', 'generati
 TRANSPORT_ERRORS = ['none', 'host', 'timeout', 'setup', 'rx-bounds', 'unsupported-irq', 'message', 'firmware',
                     'runtime', 'wifi', 'data']
 # Record versions this decoder reads (A733_RADIO_RESULT_VERSION). Admission refuses an image that writes another.
-VERSIONS = (2, 3, 4, 5, 6, 7)
+VERSIONS = (2, 3, 4, 5, 6, 7, 8)
 RSN_CHECKS = ['passed', 'no-element', 'too-long', 'malformed', 'group-not-ccmp', 'pairwise-no-ccmp', 'mfp-required',
               'no-psk', 'other']
 # Suite types under OUI 00-0F-AC (IEEE 802.11-2020 Table 9-149 and Table 9-151).
@@ -80,7 +85,23 @@ def decode(data):
         if total < HEAD_BYTES + HOST_TIMEOUT_BYTES:
             raise ValueError('radio result host timeout section is longer than the record')
         total -= HOST_TIMEOUT_BYTES
-        host_timeout = decode_host_timeout(data[total:total + HOST_TIMEOUT_BYTES])
+        section = data[total:total + HOST_TIMEOUT_BYTES]
+        host_timeout = {'profile': decode_profile(section)} if section[40:48] == PROFILE_MARK else \
+            decode_host_timeout(section)
+        data = data[:total]
+    scan_skips = None
+    if flags_of(data) & 1048576:
+        if total < HEAD_BYTES + SCAN_SKIPS_BYTES:
+            raise ValueError('radio result scan skips section is longer than the record')
+        total -= SCAN_SKIPS_BYTES
+        scan_skips = decode_scan_skips(data[total:total + SCAN_SKIPS_BYTES])
+        data = data[:total]
+    queue = None
+    if flags_of(data) & 4194304:
+        if total < HEAD_BYTES + QUEUE_BYTES:
+            raise ValueError('radio result queue section is longer than the record')
+        total -= QUEUE_BYTES
+        queue = decode_queue(data[total:total + QUEUE_BYTES])
         data = data[:total]
     ap_count = struct.unpack_from('<I', data, 216)[0]
     tail = (ASSOC_BYTES if flags_of(data) & 512 else 0) + (SCAN_COUNTS_BYTES if flags_of(data) & 1024 else 0) + \
@@ -128,9 +149,23 @@ def decode(data):
     result['rails'] = rails
     result['platform_stage'] = platform_stage
     rca, functions, cccr, sdio, sd, caps, wide, hz = struct.unpack_from('<8I', data, 104)
-    result['card'] = {'ocr': ocr, 'selected_ocr': selected, 'rca': rca, 'function_count': functions,
-                      'cccr_revision': cccr, 'sdio_revision': sdio, 'sd_revision': sd, 'capabilities': caps,
-                      'wide': bool(wide), 'card_hz': hz, 'functions': []}
+    result['card'] = {'ocr': ocr, 'selected_ocr': selected, 'rca': rca, 'function_count': functions & 255,
+                      'cccr_revision': cccr & 255, 'sdio_revision': sdio & 255, 'sd_revision': sd & 255,
+                      'capabilities': caps,
+                      'wide': bool(wide & 1), 'card_hz': hz, 's18a': bool(ocr & (1 << 24)),
+                      'cccr_bus_speed': (wide >> 8) & 255, 'cccr_uhs_support': (wide >> 16) & 255,
+                      'cccr_driver_strength': wide >> 24, 'functions': []}
+    # The bus decision, in the bits above the revision and count bytes (a733_radio_result.h).
+    mhz = [25, 50, 150, 200]
+    result['bus'] = {
+        'settled_mhz': mhz[(cccr >> 24) & 3] if hz else None, 'checks_work': bool(cccr & (1 << 26)),
+        'tried_mhz': [m for i, m in enumerate(mhz) if cccr & (1 << (16 + i))],
+        'passed_mhz': [m for i, m in enumerate(mhz) if cccr & (1 << (20 + i))],
+        'window_200': {'start': (functions >> 8) & 255, 'width': (functions >> 16) & 255},
+        'window_150': {'start': functions >> 24, 'width': (cccr >> 8) & 255},
+        'first_failed_check': None if not (sdio >> 8) & 15 else {
+            'point_mhz': mhz[(sdio >> 16) & 3], 'request': ((sdio >> 8) & 15) - 1,
+            'error': (sdio >> 12) & 15, 'interrupts': (sd >> 8) & 0xffff}}
     for i in range(8):
         man, dev, cls, present = struct.unpack_from('<2H2B', data, 136 + 8 * i)
         if present:
@@ -249,12 +284,58 @@ def decode(data):
     result['station'] = decode_station(data[total:total + station_bytes]) if station_bytes else None
     at = total + station_bytes
     result['phases'] = decode_phases(data[at:at + phases_bytes]) if phases_bytes else None
+    result['queue'] = queue
+    result['scan_skips'] = scan_skips
     result['host_timeout'] = host_timeout
     return result
 
 
+def decode_queue(raw):
+    """The transport's queue limit and its trajectory (struct a733_radio_queue in include/a733_radio_result.h): each
+    sample is an update of the limit, with the host clock in ms modulo 65536, the limit in bytes, the marked frame's
+    time in the chip in us, and whether a frame was held at the limit since the update before."""
+    markers, confirmed, lost, holds, limit_min, limit_max, limit, sojourn_max, stride, count = \
+        struct.unpack_from('<8I2H', raw)
+    if count > QUEUE_SAMPLES:
+        raise ValueError('radio result queue samples exceed the section')
+    samples = []
+    for i in range(count):
+        ms, lim, sojourn, flags, _ = struct.unpack_from('<3H2B', raw, 36 + 8 * i)
+        samples.append({'ms': ms, 'limit_bytes': lim * 64, 'sojourn_us': sojourn * 10, 'held': bool(flags & 1)})
+    return {'markers': markers, 'confirmed': confirmed, 'lost': lost, 'holds': holds, 'limit_min': limit_min,
+            'limit_max': limit_max, 'limit': limit, 'sojourn_max_us': sojourn_max, 'stride': stride,
+            'samples': samples}
+
+
+def decode_scan_skips(raw):
+    """The scan results the Wi-Fi worker skipped, by reason, and the last one's reason, frequency, band and length
+    (struct aic8800_wifi_scan_skips in include/aic8800_wifi.h)."""
+    *counts, frequency, length, band, reason = struct.unpack_from('<4I2H2B', raw)
+    return {'by_reason': dict(zip(SKIP_REASONS, counts)),
+            'last': {'reason': SKIP_REASONS[reason] if reason < len(SKIP_REASONS) else reason,
+                     'frequency_mhz': frequency or None, 'band': None if band == 0xff else band, 'bytes': length}}
+
+
 HOST_STATES = ['unprepared', 'preparing', 'ready', 'queued', 'active', 'done', 'fault', 'widening', 'quiescing',
                'quiesced']  # enum sunxi_sdio_state
+
+
+# The diagnostic profile build (include/a733_radio_profile.h) carries its upload-phase profile in the host timeout
+# section, marked by these bytes where a timeout keeps its lease time.
+PROFILE_MARK = b'SSPROFL1'
+PROFILE_REGIONS = ('entropy', 'service', 'tx_queue', 'requests', 'transport', 'observe', 'host_poll', 'host_done',
+                   'admit', 'submit', 'completed', 'cmd53_write', 'cmd52')
+
+
+def decode_profile(raw):
+    """Each region's total microseconds, count and microseconds per count; ticks of the 24 MHz counter, stored /16."""
+    out = {}
+    for i, name in enumerate(PROFILE_REGIONS):
+        at = i * 5 if i < 8 else 48 + (i - 8) * 5
+        v = int.from_bytes(raw[at:at + 5], 'little')
+        us, count = (v & 0x3fffff) * 16 / 24, v >> 22
+        out[name] = {'us': round(us, 1), 'count': count, 'us_each': round(us / count, 2) if count else None}
+    return out
 
 
 def decode_host_timeout(raw):

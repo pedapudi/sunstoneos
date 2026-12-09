@@ -302,6 +302,30 @@ def main():
         'status': 0x106, 'fifo_level': 0, 'idst': 2, 'imask': 0xbfce, 'card_bytes': 512, 'fifo_bytes': 512,
         'descriptor': 0x40000000}, h['host_timeout']
     assert f['host_timeout'] is None
+    # The scan skips (flags bit 20), before the host timeout: one result too short, two on an unconfigured channel and
+    # one of another frame type; the last on 2417 MHz, band 0, 54 bytes.
+    skipped = bytearray(timed_out)
+    struct.pack_into('<I', skipped, 12, struct.unpack_from('<I', timed_out, 12)[0] + 24)
+    struct.pack_into('<I', skipped, 36, struct.unpack_from('<I', timed_out, 36)[0] | 1048576)
+    skips = struct.pack('<4I2H2B2x', 1, 2, 0, 1, 2417, 54, 0, 1)
+    k = radio_result.decode(bytes(skipped) + entry + counts + tail + rsn + slow + section + body + timing + flow + skips + capture)
+    assert k['scan_skips'] == {'by_reason': {'short': 1, 'channel': 2, 'elements': 0, 'other': 1},
+                               'last': {'reason': 'channel', 'frequency_mhz': 2417, 'band': 0, 'bytes': 54}}, k['scan_skips']
+    assert k['host_timeout'] == h['host_timeout'] and k['flow'] == f['flow'] and h['scan_skips'] is None
+    # The queue limit (flags bit 22), before the scan skips: 40 marks, 38 confirmed, 1 lost, 12 holds, the limit from
+    # 12,288 to 49,152 bytes and 24,576 at the record, the longest sojourn 9 ms; two samples kept of every other update.
+    queued = bytearray(skipped)
+    struct.pack_into('<I', queued, 12, struct.unpack_from('<I', skipped, 12)[0] + 548)
+    struct.pack_into('<I', queued, 36, struct.unpack_from('<I', skipped, 36)[0] | 4194304)
+    queue = struct.pack('<8I2H', 40, 38, 1, 12, 12288, 49152, 24576, 9000, 2, 2) + \
+        struct.pack('<3H2B', 1000, 192, 350, 1, 0) + struct.pack('<3H2B', 1010, 384, 420, 0, 0) + bytes(62 * 8)
+    q = radio_result.decode(bytes(queued) + entry + counts + tail + rsn + slow + section + body + timing + flow + queue +
+                            skips + capture)
+    assert q['queue'] == {'markers': 40, 'confirmed': 38, 'lost': 1, 'holds': 12, 'limit_min': 12288,
+                          'limit_max': 49152, 'limit': 24576, 'sojourn_max_us': 9000, 'stride': 2,
+                          'samples': [{'ms': 1000, 'limit_bytes': 12288, 'sojourn_us': 3500, 'held': True},
+                                      {'ms': 1010, 'limit_bytes': 24576, 'sojourn_us': 4200, 'held': False}]}, q['queue']
+    assert q['scan_skips'] == k['scan_skips'] and q['host_timeout'] == h['host_timeout'] and k['queue'] is None
     assert radio_result.decode(bytes(full) + entry + struct.pack('<4I', 3, 12, 2, 4) + tail + rsn)['fault_site'] is None
     struct.pack_into('<I', full, 8, max(radio_result.VERSIONS) + 1)
     try:
@@ -323,7 +347,7 @@ def main():
         pass
     else:
         raise SystemExit('a truncated association tail was accepted')
-    print('PASS radio result decode: guard refusal with PG at 1.8 V and BLDO5 off, firmware progress, the association tail, the address section, the data section, its time split, the owner flow section and the host timeout')
+    print('PASS radio result decode: guard refusal with PG at 1.8 V and BLDO5 off, firmware progress, the association tail, the address section, the data section, its time split, the owner flow section, the queue limit, the scan skips and the host timeout')
 
 
 if __name__ == '__main__':
