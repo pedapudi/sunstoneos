@@ -1,0 +1,10 @@
+{
+  "name": "esp-flash",
+  "devices": {"required": ["usb-serial"], "optional": []},
+  "cpu": {"cluster": "a55", "workers": 0, "priority": 2, "stack_bytes": 16384},
+  "regions": [
+    {"name": "package", "kind": "input", "access": ["read"], "bytes": 16777216}
+  ],
+  "deadlines": {"run_us": 0, "return_reserve_us": 5000000, "progress_window_us": 2000000},
+  "output_limit": 65536
+}
