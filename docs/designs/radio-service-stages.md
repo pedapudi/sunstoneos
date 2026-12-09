@@ -843,6 +843,15 @@ Run 1796825581888299315-badaea9e was meant to test that bound, but it ran with
 there reaches the board only once the producer lands. Calibration again went
 unanswered for 499 ms, the same as in 5a4fa768.
 
+Run 1796825964185523485-a8ad3ec5 had the 6 s bound in the driver. Management
+start-up completed, so calibration answered within 6 s. The station
+associated, took an address and answered 301 idle pings with none lost (p50
+6.1 ms, p99 17.0 ms). The upload then stopped exactly as in be2bdf89: 27,740
+bytes in 0.23 s, and 2 of 6,048 pings answered under it. The board did not
+return; the application failed at its deadline (`0x757`) and the watchdog reset
+it, so no record holds calibration's reply time. The vendor's sequence and
+configuration therefore do not explain the stall.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
