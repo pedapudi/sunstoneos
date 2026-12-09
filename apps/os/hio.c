@@ -38,6 +38,7 @@
 #define OWNER_BASE UINT64_C(0x4849450000000000)   /* "HIO" in the high bytes; the slot is added */
 #define CALL_US 20000u
 #define WATCH_MAX_US 20000u
+#define CAPTURE_SEQ SS_PWM_CAPTURE_SEQ
 #define EVENTS_MAX 65536u
 #define TICKS_PER_US 24u
 /* PWM0 registers (manual 18.7.7) */
@@ -481,6 +482,18 @@ static int run_command(void)
         CLEAR_FLAGS();
         WAIT(CCR(ch),BIT(4),16u);
         o->period_lock=rd(CRLR(ch))&0xffffu;
+        /* free-running: no restart edge enabled, so the counter is not disturbed; each latch is read in the order the edges come, and
+         * the counter register is read with it */
+        wr(CIER,rd(CIER)&~all);CLEAR_FLAGS();
+        for(unsigned k=0;k<CAPTURE_SEQ;){
+            const uint64_t limit_=ss_counter_ticks()+(uint64_t)command.a;
+            uint32_t flags;
+            while(!((flags=rd(CCR(ch)))&(BIT(4)|BIT(3))))if(ss_counter_ticks()>limit_){o->status|=32u;goto capture_done;}
+            const uint32_t counter=rd(PWM0+0x108+0x40u*ch)&0xffffu;
+            if(flags&BIT(4)){o->seq[k]=(struct ss_pwm_latch){1u,rd(CRLR(ch))&0xffffu,counter};++k;}
+            if(k<CAPTURE_SEQ&&(flags&BIT(3))){o->seq[k]=(struct ss_pwm_latch){2u,rd(CFLR(ch))&0xffffu,counter};++k;}
+            wr(CCR(ch),rd(CCR(ch))|(flags&(BIT(4)|BIT(3))));
+        }
     capture_done:
         wr(CIER,rd(CIER)&~all);CLEAR_FLAGS();
         o->cer=rd(CER);o->cier=rd(CIER);
