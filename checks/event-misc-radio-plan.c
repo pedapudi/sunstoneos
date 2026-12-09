@@ -8,9 +8,15 @@
 enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN };
 static struct board_radio radio;
 static struct a733_native_usb shared;
-static unsigned ready,certificates;
+static unsigned ready,certificates,late;
 int os_radio_owner_blocked_until(uint64_t until) __attribute__((weak));
-int os_radio_owner_blocked_until(uint64_t until){assert(until>host_time_us());++certificates;return 1;}
+/* late: the owner's timer matures while it prepares the wait, and the OS certificate (board_service_blocked_until)
+ * refuses a deadline that is no longer in the future. */
+int os_radio_owner_blocked_until(uint64_t until)
+{
+    if(late){host_advance_us(until-host_time_us());return 0;}
+    assert(until>host_time_us());++certificates;return 1;
+}
 int a733_radio_events_begin(struct a733_radio_events *e){return e==&radio.events;}
 int a733_radio_events_prepare(struct a733_radio_events *e,uint64_t *until)
 {assert(e==&radio.events);(void)until;return 0;}
@@ -42,6 +48,9 @@ static void owner(void *unused)
     radio.session.supplicant.sae_accepted=0;radio.session.supplicant.sae_deadline=300;
     assert(!event_work(&radio)&&radio.event_until==300);
     radio.session.supplicant.sae=NULL;assert(!event_work(&radio)&&radio.event_until==4000000);
+    /* A matured timer is work, not a refusal: -1 here parked the owner silently (runs 3d0af815 to 49022362). */
+    radio.session.transport.deadline=host_time_us()+123;late=1;assert(event_work(&radio)==1);late=0;
+    radio.session.transport.deadline=4000000;
     radio.session.transport.initialized=0;radio.platform.host.state=SUNXI_SDIO_UNPREPARED;
     radio.platform.stage=RSTAGE_SUPPLY_WAIT;radio.platform.wait_since=0;
     assert(!event_work(&radio)&&radio.event_until==10001);

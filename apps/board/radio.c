@@ -155,6 +155,15 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
 extern int os_radio_owner_blocked_until(uint64_t) __attribute__((weak));
 extern int os_radio_client_blocked_until(uint64_t) __attribute__((weak));
 static uint64_t event_min(uint64_t a,uint64_t b){return b&&(!a||b<a)?b:a;}
+/* The supervision certificate for a wait until until: 0 granted (or no OS to grant it), 1 refused because until has
+ * passed since the caller computed it, -1 refused otherwise. The owner's timers can be short (a held frame re-reads
+ * the chip's buffers one bus frame time later, 123 us), so until can pass while the owner prepares its wait. That is a
+ * timer that matured, not a failure: treating it as a refusal parked the owner for good (runs 3d0af815 to 49022362). */
+static int certify(int (*blocked_until)(uint64_t),uint64_t until)
+{
+    if(!blocked_until||blocked_until(until))return 0;
+    return until<=sunstone_deadline_now_us()?1:-1;
+}
 static int event_bind(void *cookie,TaskHandle_t owner)
 {
     struct board_radio *r=cookie;
@@ -190,7 +199,7 @@ static int event_work(void *cookie)
     if(!atomic_load_explicit(&r->config.shared->pmic_ready,memory_order_acquire)||
        (atomic_load_explicit(&r->failed,memory_order_acquire)&&a733_radio_platform_clean(p))||r->stage==DOWN){
         r->event_until=until;
-        if(os_radio_owner_blocked_until&&!os_radio_owner_blocked_until(until))return -1;
+        {const int c=certify(os_radio_owner_blocked_until,until);if(c)return c>0&&!stopping?1:-1;}
         return 0;
     }
     if(!stopping){
@@ -215,7 +224,7 @@ static int event_work(void *cookie)
         if(now>UINT64_MAX-cadence)return -1;
         until=event_min(until,now+cadence);
         r->event_until=until;
-        if(os_radio_owner_blocked_until&&!os_radio_owner_blocked_until(until))return -1;
+        {const int c=certify(os_radio_owner_blocked_until,until);if(c)return c>0&&!stopping?1:-1;}
         return 0;
     }
     if(p->host.state==SUNXI_SDIO_READY&&p->stage!=RSTAGE_READY&&
@@ -223,7 +232,7 @@ static int event_work(void *cookie)
     int ready=a733_radio_events_prepare(&r->events,&until);
     if(ready)return ready;
     r->event_until=until;
-    if(os_radio_owner_blocked_until&&!os_radio_owner_blocked_until(until))return -1;
+    {const int c=certify(os_radio_owner_blocked_until,until);if(c)return c>0&&!stopping?1:-1;}
     return 0;
 }
 #endif
@@ -292,7 +301,8 @@ int board_radio_client_wait(struct board_radio *r)
            atomic_load_explicit(&r->network_started,memory_order_acquire))return 1;
     }
     if(sunstone_deadline_now_us()>=until)return -1;
-    if(os_radio_client_blocked_until&&!os_radio_client_blocked_until(until))return -1;
+    /* A wake time (lan_until) that passed meanwhile is work; the client's own bound passing ends it. */
+    {const int c=certify(os_radio_client_blocked_until,until);if(c)return c>0&&until==r->lan_until?1:-1;}
     if(sunstone_deadline_wait_until(until)==SUNSTONE_DEADLINE_ERROR)return -1;
     r->client_retry=0;return 1;
 #else

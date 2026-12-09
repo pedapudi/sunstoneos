@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import re
 from pathlib import Path
 import subprocess
 import host_rtos
@@ -69,10 +70,10 @@ def main():
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         board=(ROOT/'apps/board/radio.c').read_text()
         definitions=board[board.index('static uint64_t event_min'):]
-        (a.output/'radio-plan-events.inc').write_text(module.function(definitions,'event_min')+module.function(definitions,'event_work'))
+        (a.output/'radio-plan-events.inc').write_text(module.function(definitions,'event_min')+module.function(definitions,'certify')+module.function(definitions,'event_work'))
         transport=(ROOT/'drivers/net/aic8800_sdio_transport.c').read_text()
-        (a.output/'radio-protocol-deadline.inc').write_text(''.join(module.function(transport,n) for n in
-            ('earlier_future','earlier_timer','aic8800_transport_event_deadline')))
+        (a.output/'radio-protocol-deadline.inc').write_text(re.search(r'#define POWER_IDLE_MS .*\n',transport)[0]+''.join(module.function(transport,n) for n in
+            ('power_quiet','power_sleep_at','earlier_future','earlier_timer','aic8800_transport_event_deadline')))
         tcp=CACHE/'sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source'
         exe=host_rtos.build(a.output/'build',['checks/event-misc-radio-plan.c','runtime/deadline.c'],'plan',
             includes=[a.output,ROOT/'apps/board',ROOT/'network/include',tcp/'include',tcp/'portable/Compiler/GCC'],
@@ -86,7 +87,7 @@ def main():
         spec=importlib.util.spec_from_file_location('events',ROOT/'checks/event-misc-application.py')
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         board=(ROOT/'apps/board/radio.c').read_text();net=(ROOT/'drivers/net/sunstone_net.c').read_text()
-        production=module.function(board,'board_radio_client_wait')+'\n'+''.join(module.function(net,n) for n in
+        production=module.function(board,'certify')+module.function(board,'board_radio_client_wait')+'\n'+''.join(module.function(net,n) for n in
             ('sunstone_net_event','net_now_us','independent','client','client_ready','client_gate_enter','client_gate_leave',
              'publish_reply','sunstone_net_submit','sunstone_net_resume'))
         (a.output/'radio-client-events.inc').write_text(production)
@@ -154,7 +155,7 @@ def main():
         assert source.count(early)==1 and source.count(wait)==1
         mutant=a.output/'transport-late-ack.c'
         mutant.write_text(source.replace(early,'').replace(wait,'if(t->card->host->events){'
-            'if(!sunxi_sdio_ack_irq(t->card->host)){fail(t,AIC8800_TRANSPORT_HOST_ERROR);break;}'
+            'if(!sunxi_sdio_ack_irq(t->card->host)){fail(t,AIC8800_TRANSPORT_HOST_ERROR);return;}'
             't->irq_wait=!t->card->host->sdio_pending;}'))
         altered=[str(mutant) if n=='drivers/net/aic8800_sdio_transport.c' else n for n in units]
         exe=host_rtos.build(a.output/'mutant',altered,'transport-late-ack',shim=False,includes=[ROOT/'checks'])

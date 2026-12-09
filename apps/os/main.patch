@@ -204,7 +204,7 @@
 +        int waited=until?board_radio_owner_wait(&radio,until):-1;
 +        if(waited<0){
 +            atomic_store_explicit(&board.radio_result,3,memory_order_release);
-+            if(!os_radio_quiesce_fault(0x909u,SUNSTONE_CRUMB_HERE())){
++            if(!os_radio_quiesce_fault(0x909u,SUNSTONE_CRUMB_HERE())){ /* no return yet: fail the board with the trail, never park silently */ board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x909u,board_radio_trail(&radio),SUNSTONE_CRUMB_HERE());
 +                atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
 +                a733_typec_revoke(&board.typec.provider);
 +            }
@@ -249,7 +249,7 @@
 +        int waited=board_radio_client_wait(&radio);
 +        if(waited<0){
 +            atomic_store_explicit(&board.radio_result,3,memory_order_release);
-+            if(!os_radio_quiesce_fault(0x90au,SUNSTONE_CRUMB_HERE())){
++            if(!os_radio_quiesce_fault(0x90au,SUNSTONE_CRUMB_HERE())){ /* no return yet: fail the board with the trail, never park silently */ board_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90au,board_radio_trail(&radio),SUNSTONE_CRUMB_HERE());
 +                atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
 +                a733_typec_revoke(&board.typec.provider);
 +            }

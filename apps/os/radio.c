@@ -36,7 +36,6 @@ extern struct board_radio *os_board_radio(void);
 static void radio_quiesce_expired(struct os_quiesce *q)
 {(void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90bu,board_radio_trail(os_board_radio()),SUNSTONE_CRUMB_HERE());}
 /* The CPU0 supervisor's call (os_cpu_return_supervise): the radio's stall watch. */
-void os_radio_watch(void){board_radio_watch(os_board_radio(),a733_smp_counter()/24u);}
 int os_radio_quiesce_requested(void)
 {return os_quiesce_requested(&radio_quiesce);}
 int os_radio_quiesce_parked(void)
@@ -173,6 +172,8 @@ int os_radio_client_blocked_until(uint64_t until)
 #endif
 static struct board_radio_profile profile;
 static unsigned admitted;
+/* The CPU0 supervisor samples the upload (board_radio_watch); outside the owner and quiesce code the checks extract. */
+void os_radio_watch(void){board_radio_watch(os_board_radio(),a733_smp_counter()/24u);}
 /* The board's own radio tasks are privileged by main.c. The stack's IP task (patches/freertos-tcp-event-queue-ledger.patch
  * exports its entry) starts at EL1 too: it uses the stack's storage, which the ledger serves EL1-only
  * (network/include/FreeRTOSIPConfig.h), and its queue operations then need no supervisor call. */

@@ -11,12 +11,13 @@
 #define OS_SERVICE_RADIO 5u
 #define OS_SERVICE_NETWORK 6u
 #define SUNSTONE_CRUMB_HERE() ((const void *)1)
+#define SUNSTONE_CRUMB_FAIL_BOARD 0x1u
 enum board_radio_result {BOARD_RADIO_PENDING,BOARD_RADIO_RETAINED,BOARD_RADIO_INVALID};
 static struct {unsigned platform;} radio;
 static struct {TaskHandle_t handles[8];_Atomic unsigned radio_result,radio_bytes,watchdog_state;struct {unsigned provider;} typec;} board;
 static struct {struct {_Atomic unsigned pmic_ready;} shared;} providers;
 static jmp_buf pass_end;
-static unsigned mode,requested,terminal,headset=1,live=1,faults,revokes,waits,polls,progress,parks,module_polls,notices,registered[7],certificates[7];
+static unsigned mode,requested,terminal,headset=1,live=1,faults,revokes,waits,polls,progress,parks,board_fails,module_polls,notices,registered[7],certificates[7];
 static uint64_t module_until=4000000;
 static int os_radio_quiesce_parked(void){return terminal;}
 static int os_radio_quiesce_requested(void){return requested;}
@@ -37,6 +38,10 @@ static int board_radio_client_poll(void *r){assert(r==&radio);++polls;return 1;}
 static int board_radio_client_result(void *r,unsigned *verified){assert(r==&radio);*verified=0;return 0;}
 static int a733_radio_platform_clean(void *p){assert(p==&radio.platform);return 1;}
 static int os_radio_quiesce_fault(uint32_t value,const void *caller){assert(value==0x909||value==0x90a);(void)caller;++faults;return requested;}
+static uint32_t board_radio_trail(void *r){assert(r==&radio);return 0x5eedu;}
+/* A wait refused outside a return fails the board with the owner's trail; the owner never parks silently. */
+static void board_fail_at(uint32_t site,uint32_t value,const void *caller)
+{assert((site==(1u<<12|0x909u)||site==(1u<<12|0x90au))&&value==0x5eedu);(void)caller;++board_fails;}
 static void a733_typec_revoke(void *p){assert(p==&board.typec.provider);++revokes;}
 static void board_progress(unsigned service){assert(service==(mode==1||mode==3||mode==4?OS_SERVICE_NETWORK:OS_SERVICE_RADIO));++progress;}
 #define BOARD_PROGRESS(service) board_progress(service)
@@ -91,8 +96,8 @@ static void owner(void *unused)
     if(!setjmp(pass_end)){if(index==6)radio_client(NULL);else radio_owner(NULL);}
     if(mode<2)assert(waits==1&&polls==1&&!parks&&!faults&&!revokes&&progress==1);
     else if(mode==4)assert(parks==1&&!waits&&!polls&&!faults);
-    else if(mode==5)assert(parks==1&&!waits&&faults==1&&revokes==1);
-    else{assert(parks==1&&waits==1&&faults==1&&revokes==1);taskYIELD();assert(notices==1);}
+    else if(mode==5)assert(parks==1&&!waits&&faults==1&&revokes==1&&board_fails==1);
+    else{assert(parks==1&&waits==1&&faults==1&&revokes==1&&board_fails==1);taskYIELD();assert(notices==1);}
 }
 int main(int argc,char **argv)
 {
