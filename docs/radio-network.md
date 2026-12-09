@@ -69,6 +69,12 @@ at once, as RFC 1122 section 4.2.3.2 requires. The `window` case of
 `checks/radio-network.py` queues eight full segments to the IP task at once and
 sees four ACKs, the first for two segments; the released stack sends one ACK for
 all eight.
+A TCP SEND takes the bytes that fit in the socket's send stream and replies with their count. When the stream is
+full, the stack's `FreeRTOS_send` returns `-ENOSPC` rather than waiting, because the service's sends may not block
+(`FreeRTOS_Sockets.c`). The service keeps such a SEND pending, as it does on `EWOULDBLOCK`. The peer's
+acknowledgement frees the stream, the socket's wake callback runs the service again, and the SEND completes, or it
+ends at its own bound. Before this, any upload longer than the four-segment stream failed with an I/O result. The
+`upload` case of `checks/radio-network.py` sends sixteen full payloads and fails without the wait.
 A production image must link the same adapter, allocator, stack sources,
 configuration, and socket disposal hook with its qualified platform binding.
 

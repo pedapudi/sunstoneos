@@ -163,9 +163,10 @@ def main():
         print(json.dumps(dict(reason=a.site, **(stop_fields_identification(a.esr) if a.site == 3 else stop_fields_restart(a.esr) if a.site == 17 else stop_fields(a.esr))), indent=1)); return
     sectors = sorted({s for r in a.ranges for s in range(int(r.split(':')[0]), int(r.split(':')[0]) + int(r.split(':')[1]))})
     if a.cmd == 'input':
+        ph = [tuple(int(x) for x in p.replace(':quick', ':1').split(':')) + ((0,) if p.count(':') == 2 else ()) for p in a.phase]
+        raw = pack_input(sectors, a.uhs_mode, a.reads, a.blocks, ph)     # before the file exists, so a refusal leaves none
         with a.output.open('xb') as f:
-            ph = [tuple(int(x) for x in p.replace(':quick', ':1').split(':')) + ((0,) if p.count(':') == 2 else ()) for p in a.phase]
-            f.write(pack_input(sectors, a.uhs_mode, a.reads, a.blocks, ph))
+            f.write(raw)
         print(a.output, len(sectors), 'sectors')
     else:
         out, records = decode(a.report.read_bytes(), sectors)

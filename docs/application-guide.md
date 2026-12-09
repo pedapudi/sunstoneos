@@ -394,8 +394,10 @@ $board submit "$build/sunstone-a733-os-hello.elf" --kind cpu-return --port any -
   storage in 512-byte sectors (`ss_storage_read`), reach the microSD card
   through the SD owner in write-capable images, and receive card files as
   large regions. The POSIX-like file calls in
-  [include/sunstone_fs.h](../include/sunstone_fs.h) are append-only, allow eight
-  open files, and are host-tested only: no OS image links them.
+  [include/sunstone_fs.h](../include/sunstone_fs.h) are append-only and allow
+  eight open files. They are qualified on the board's scratch card
+  (`apps/storage-fs-test`); an open for writing of a nonempty file needs
+  `SS_O_APPEND` or `SS_O_TRUNC`, where POSIX would overwrite in place.
 - **No stable ABI version for the calls.** The session version covers the
   session records. The `ss_*` calls are not versioned: an application compiles
   with the OS image and must be rebuilt with each OS change.

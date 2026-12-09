@@ -1,6 +1,9 @@
-/* Check the grant and return. The launcher starts main only after the host task has reached ATTACH and the Type-C
- * provider LOOK; when main returns, it counts the host, Type-C and GPIO power owners' wakes for one second with the port
- * empty and fails with the counts (usb_empty_measure in apps/os/application.c). */
+/* Check the grant and return. The launcher starts main once the host task waits in ATTACH and the Type-C provider waits
+ * on its toggle interrupt (an empty port), or once the host has started its controller on an attachment. When main
+ * returns, an empty port gets the owners' wake count for one second, which the launcher fails with (usb_empty_measure in
+ * apps/os/application.c); an attached port gets the descriptors of the devices the host mounted, which the launcher
+ * finishes with (usb_port_report). Its session grants the USB keyboard (--device usb-keyboard), a 10 s run deadline
+ * (--run-us) and a 256-byte result (--result-bytes) for the port report. */
 #include "sunstone_app.h"
 
 void usb_empty_fail_main(const struct ss_grant *grant);

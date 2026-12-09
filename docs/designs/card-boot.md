@@ -1,7 +1,9 @@
 # Autonomous card boot that always returns the board to FEL
 
-**Status: design, with stage 0 of the qualification run on port 3-3 on
-2026-12-08 except its two runner measurements, and stage 1 prepared.** It
+**Status: autonomous card boot is board-qualified on port 3-3 (stage 4
+passed on 2026-12-09).** Stages 0 to 3 ran on port 3-3 on 2026-12-08. Port
+3-1 holds the same layout and passed stage 4's boot-once run; its power
+cycle has not been run. It
 builds on the first-stage gate that the port 3-3 card has held since
 2026-11-12 ([card-fel-recovery.md](card-fel-recovery.md)), the WDT0 chain
 analysis in [card-boot-chain.md](card-boot-chain.md), the slot layout in
@@ -339,44 +341,45 @@ back to the other.
 ### Port 3-1's card
 
 The port 3-1 card (CID `2750485344363447606832ea2f01a61d`, a Phison SD64G of
-122,138,624 sectors) does not hold this layout yet. A read-only capture of
-16,193 sectors in one run (`1796800199025383213-1a37d087`, 2026-12-08: sectors
-0..15999, 16384, 32768..32895 and 62656..62719) found:
+122,138,624 sectors) has held this layout since 2026-12-09. Before the
+set-up, a read-only capture of 16,193 sectors in one run
+(`1796800199025383213-1a37d087`, 2026-12-08) found an MBR with one FAT32
+partition at sector 32,768 of 122,105,856 sectors, whose reserved sectors
+covered the TOC1 location 32800, a zero boot area, and a root directory
+holding one directory, `SUNSTO~1`, from earlier storage tests. The owner
+treats both cards as scratch, so the coordinator listed the card in
+`scratch-cards.json` and wrote its record with `boot_area`.
 
-| Sectors | Contents |
+The set-up repeated port 3-3's order, one run each under the card's standing
+approval. Every write read back equal, with status 0:
+
+| Run | Write |
 | --- | --- |
-| 0 | MBR with no boot code and one FAT32 LBA partition at sector 32,768 of 122,105,856 sectors |
-| 1..15999, 16384 | Zero: no first stage, nothing at 256, 2064, 8192 or 16384 |
-| 32768.. | The FAT32 volume `64 GB DRIVE` (`mkfs.fat`, 64-sector clusters, reserved sectors 32768..32831, which include the TOC1 location 32800) |
-| 62656 | The root directory: the volume label and one directory, `SUNSTO~1`, left by earlier storage tests; the FSInfo sector counts 1,889,771 of about 1,907,400 clusters free, so about 580 MB is in use |
+| `1796804650055437382-c554f28b` | Sectors 16..497: the first stage `15bffc5a…` |
+| `1796804697702995575-720ad2e4` | Mode 9: a FAT32 volume at [139,264, 139,264 + 121,999,360) inside the old partition, ending at its end |
+| `1796804746087962650-f2f75bc2` | Sector 0: the MBR `93573192…`, the partition moved to 139,264 for 121,999,360 sectors |
+| `1796804782880067834-20ab396b` | Sectors 8192..24579 zeroed |
+| `1796805116242635502-febad7b3` | Sectors 32800..32895: the TOC1 `c08f3891…` of stage 4 |
+| `1796805189141608204-43648569`, `1796805228855775841-07526cb7` | Slot A generation 1, flagged; refused at entry, see below |
+| `1796805459694309022-50264a69`, `1796805493208005679-c9dec2e6` | Slot B generation 2, flagged, header `221c6aac…`, payload `0b187cd8…` |
 
-The capture also matches the card's restore point (`b2b408c6…`, 395 sectors)
-in sector 0 and the boot sector, and the FAT32 layer's writes since then
-account for the differing FSInfo, FAT and root-directory sectors. The backup
-of sector 0 and sectors 16..511 that the first boot-area write needs is
-`~/.cache/sunstoneos/build/card-boot-7-1208/cap31a/backup-3-1-boot-area.bin`,
-SHA-256 `0866cace…`.
+The volume comes before the MBR move because mode 10 mounts the partition
+that the new MBR names before it closes the card. The slot allocation is
+40960:49152 and 90112:49152, as on port 3-3, recorded against a model of
+this card.
 
-The set-up repeats port 3-3's, in this order, one mode 10 or mode 9 run
-each under the card's standing approval (`admit_boot_area`):
-
-1. The coordinator lists the card in `scratch-cards.json` on port 3-1 with
-   the partition [32,768, 122,105,856] and writes its record
-   `storage-card-2750485344363447606832ea2f01a61d.json` with `boot_area`
-   set. Listing it declares the `SUNSTO~1` test files of no value.
-2. Sector 0: the MBR moves the partition start to 139,264 and keeps its end,
-   sector 122,138,623, so the partition holds 121,999,360 sectors. The TOC1
-   location and the slot payloads then lie below the partition. The
-   coordinator updates the listed partition to match.
-3. Mode 9 creates a FAT32 volume across the new partition.
-4. Sectors 16..497: the first stage `15bffc5a…`, the one port 3-3 holds.
-5. Sectors 32800..: the TOC1 that port 3-3 holds.
-6. The slots: a header at 8192 and a payload from 40,960, as
-   [boot-slots.md](../boot-slots.md) describes.
-
-The first card boot on port 3-1 then repeats stage 2: one boot-once run to
-stage 2's stop. Port 3-1's `0xb1` arming lasts 18.16 s against port 3-3's
-16.97 s; the stage budgets already use the longer interval.
+The first card boot (`1796805360184835948-bb827a31`) returned through the
+gate but stage 2 refused the entry at step `0x0c` with detail 4
+(`boot/a733/stage2/loader.c`, SID evidence): slot A's cold session carried
+port 3-3's SID evidence. **A slot's cold session binds the board it was made
+for**, so each card needs its own session, made with that board's SID words
+(`0x03006200..0x0300620c`, recorded in every run's `session.json`). Slot B's
+session binds port 3-1's SID, and its card boot
+(`1796805531120892377-61460dfe`) passed as port 3-3's did: GP2 `0x0c0240b1`,
+LAST `0x01115000`, FAULT 0, FAR `0x7d1c0955`, ESR 16, ELR `0x52534c54`,
+25.297 s after the reset request. Port 3-1's `0xb1` arming lasts 18.16 s
+against port 3-3's 16.97 s; the stage budgets already use the longer
+interval.
 
 ### Writing and removing the first stage
 
@@ -1034,7 +1037,7 @@ at `0x16aa16aa` (`1794507398722683063-15ee0c89`). So the run itself needs a
 power cycle.
 
 **What the owner does.** Once, after the coordinator says the card is ready:
-unplug the port 3-3 board's USB power, wait 10 seconds, plug it back in, and
+unplug the board's USB power (port 3-3, or port 3-1, whose card is set up the same way), wait 10 seconds, plug it back in, and
 touch nothing for one minute. The board needs no card handling, no sudo and
 no other step. The 10 seconds is a guess that VDD_RTC drains in that time,
 not a measurement. The next contact shows whether it did: if the marker reads
@@ -1091,6 +1094,31 @@ host-checked.**
    LAST `0x0c030a01` would be the `card_stop()` refusal fixed on 2026-12-08.
    That refusal is the likely cause of the 2026-12-08 power-up's stop at step
    `0x0a`, but the record cannot confirm it.
+
+**Steps 1 and 2, done on 2026-12-09 on both boards.** On port 3-3 the TOC1
+`c08f3891…` (stage 2 `461e1640…` built at `164d29eda`, packed by
+`tools/toc_package.py`, which reproduces `6e0fbb97` from its monitor) and the
+flagged slot A generation 7 (header `0d560264…`, payload `c4528727…`)
+were written and confirmed by one capture (`1796805009531043393-c2005d79`).
+The boot-once card boot of that slot (`1796805064071067327-6df8e85f`) passed:
+GP2 `0x0c0240b1`, LAST `0x01115000`, FAULT 0, FAR `0x7d1c0955`, ESR 16, ELR
+`0x52534c54`, 25.325 s after the reset request. Port 3-1 holds the same
+TOC1 and a flagged slot B generation 2 and passed the same run
+([Port 3-1's card](#port-3-1s-card)). Both cards now boot their flagged slot
+on any power-up, and either board can take step 3.
+
+**Step 3 and 4, passed on 2026-12-09 on port 3-3.** The owner replugged
+port 3-3. The next contact was the first contact of an unrelated run
+(`1796806319758883979-5cd2eb7e`), which read, before writing anything, GP2
+`0x0c0240b1` (warm record, cold flag clear, mode `0xb1`), the marker
+`0x16aa16aa`, LAST `0x01115000` with a new session tag, FAULT 0, FAR
+`0x7d1c0955`, ESR 16 and ELR `0x52534c54`: the words of the boot-once run of
+step 2. No run had requested a boot-once since step 2, and the contact before
+the power cycle held other words, so the power-up booted the card. Only slot
+A generation 7 carries the flag, and stage 2 enters without ONCE only a
+flagged slot, so the boot took the autonomous path. The record is
+`card-boot-stage4-power-up-3-3` in `docs/evidence/card-fel-recovery.jsonl`.
+The return time after power-up was not measured.
 
 **What we can measure without the owner.**
 

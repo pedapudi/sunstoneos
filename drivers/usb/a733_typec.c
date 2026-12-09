@@ -21,12 +21,18 @@ static int same(const void *a,const void *b,size_t bytes)
 {const unsigned char *x=a,*y=b;for(size_t i=0;i<bytes;i++)if(x[i]!=y[i])return 0;return 1;}
 static int intact(struct a733_typec *s)
 {return s&&s->self==s&&same(&s->config,&s->sealed,sizeof(s->config));}
-void a733_typec_revoke(struct a733_typec *s)
-{if(s&&s->self==s)atomic_store_explicit(&s->revoked,1,memory_order_release);}
+__attribute__((noinline)) void a733_typec_revoke(struct a733_typec *s)
+{
+    if(!s||s->self!=s)return;
+    if(!s->revoked_by)s->revoked_by=(uintptr_t)__builtin_return_address(0);
+    atomic_store_explicit(&s->revoked,1,memory_order_release);
+}
 static int clock_read(struct a733_typec *s)
 {uint64_t n;if(s->config.ops.now(s->config.context,&n)!=1||n<s->now)return 0;s->now=n;return 1;}
 static void fault(struct a733_typec *s)
 {
+    if(!s->fault_record)s->fault_record=UINT32_C(1)<<31|((unsigned)s->state&31u)|(s->step&15u)<<5|(s->measure_result&1u)<<9|
+        (uint32_t)s->status<<10|(uint32_t)(s->measure_word&127u)<<18|(uint32_t)(s->measure_switch>>2&63u)<<25;
     a733_typec_revoke(s);
     s->wait_until=0;s->wait_irq=0;
     if(!s->shutdown_attempted){
@@ -86,6 +92,8 @@ static int setting(struct a733_typec *s,unsigned reg,unsigned value,unsigned mas
 }
 /* Both CC pull-ups stay present during unattached classification. VBUS measure
  * explicitly disables both CC measurement selectors as the data sheet requires. */
+static void drop(struct a733_typec *s,unsigned why)
+{if(s->dropped[why]<255)++s->dropped[why];s->state=A733_TYPEC_LOOK;s->step=0;}
 static void measure(struct a733_typec *s,unsigned sw,unsigned word,enum a733_typec_state next)
 {s->measure_switch=(uint8_t)sw;s->measure_word=(uint8_t)word;s->measuring=0;s->substep=0;s->after_measure=next;s->state=A733_TYPEC_MEASURE;}
 static int measured(struct a733_typec *s)
@@ -221,10 +229,16 @@ static int step(struct a733_typec *s)
         }
         if(s->cc[pin]&&!s->measure_result)s->cc[pin]=2; /* Ra. */
         if(pin==0){++s->classification_step;measure(s,0xc8,38,A733_TYPEC_CLASSIFY);return 0;}
-        unsigned candidate=s->cc[0]==1&&s->cc[1]==0?1:s->cc[1]==1&&s->cc[0]==0?2:0;
-        /* Ra/cables requiring VCONN, audio/debug accessories remain unsupported. */
+        /* One Rd with the other line open is a sink on that line. Rd on both lines is the Type-C debug accessory: a
+         * source supplies it VBUS at default current (DebugAccessory.SRC), and its USB 2.0 pair needs no orientation, so
+         * this provider takes CC1 and monitors the attachment there. A plug that wires both CC pins to Rd shows this:
+         * the ESP32-S3 on 3-3 classified CC1 Rd, CC2 Rd (entry 1796800993333150057-efa66e80). Ra, cables requiring
+         * VCONN and audio accessories remain unsupported. */
+        const unsigned both=s->cc[0]==1&&s->cc[1]==1;
+        unsigned candidate=s->cc[0]==1&&s->cc[1]==0?1:s->cc[1]==1&&s->cc[0]==0?2:both?1:0;
+        s->debug_accessory=both;
         s->candidate=candidate;s->step=0;
-        if(!candidate)s->state=A733_TYPEC_LOOK;
+        if(!candidate)drop(s,0);
         else measure(s,candidate==1?0xc4:0xc8,38,A733_TYPEC_DEBOUNCE);
         return 0;}
     case A733_TYPEC_DEBOUNCE:
@@ -237,14 +251,14 @@ static int step(struct a733_typec *s)
             /* I_COMP_CHNG latches a detach at any time in the window, so one check at its end finds it. */
             if(s->now-s->candidate_since<DEBOUNCE_US){s->wait_until=s->candidate_since+DEBOUNCE_US;return 0;}
             r=io(s,0x40,1,0);
-            if(r==1){if(s->value&COMP){s->state=A733_TYPEC_LOOK;s->step=0;}else s->step=2;}
+            if(r==1){if(s->value&COMP)drop(s,1);else s->step=2;}
             return r<0?-1:0;
         }
         if(s->step==2){
             r=io(s,0x42,1,0);
             if(r==1){
                 /* I_COMP_CHNG is latched even while the interrupt pin is masked. */
-                if(s->value&COMP){s->state=A733_TYPEC_LOOK;s->step=0;}
+                if(s->value&COMP)drop(s,2);
                 else if(s->now-s->candidate_since>=DEBOUNCE_US){
                     s->step=3;measure(s,s->candidate==1?0xc8:0xc4,38,A733_TYPEC_DEBOUNCE);
                 }else s->step=1;
@@ -252,13 +266,21 @@ static int step(struct a733_typec *s)
         }
         if(s->step!=3)return -1;
         s->step=0;
-        if(!s->measure_result){s->state=A733_TYPEC_LOOK;return 0;}
+        /* The other line must still read as classified: open for a sink, Rd for a debug accessory. */
+        if(!s->measure_result!=!!s->debug_accessory){drop(s,3);return 0;}
         s->polarity=s->candidate;measure(s,0xc0,0x40,A733_TYPEC_SAFE0);return 0;
     case A733_TYPEC_SAFE0:
-        if(s->measure_result||(s->status&VBUSOK))return -1;
-        /* Restore attached CC monitoring before enabling VBUS. */
-        if(!s->step){s->step=1;measure(s,s->polarity==1?0x44:0x88,38,A733_TYPEC_SAFE0);return 0;}
-        if(s->measure_result)return -1;
+        /* VBUS above vSafe0V before this port sources it is a fault: the partner or a short drives it. */
+        if(s->status&VBUSOK)return -1;
+        if(!s->step){
+            if(s->measure_result)return -1;
+            /* Restore attached CC monitoring before enabling VBUS: the attached line's pull-up alone for a sink; both
+             * for a debug accessory, as DebugAccessory.SRC keeps Rp on both lines. */
+            s->step=1;measure(s,s->debug_accessory?0xc4:s->polarity==1?0x44:0x88,38,A733_TYPEC_SAFE0);return 0;
+        }
+        /* The attached line reads open before VBUS is on: the sink left, or a dual-role partner presents Rp (Try.SRC).
+         * Nothing is powered, so the port is unattached again (Type-C AttachWait.SRC to Unattached.SRC), not failed. */
+        if(s->measure_result){drop(s,4);return 0;}
         s->step=0;s->state=A733_TYPEC_ENABLE;return 0;
     case A733_TYPEC_ENABLE:
         /* Publish the watchdog limit before the separate task can raise PL8. */
@@ -393,16 +415,27 @@ int a733_typec_stop_poll(struct a733_typec *s,uint64_t deadline)
     (void)a733_typec_poll(s);
     return s->state==A733_TYPEC_OFF_RETAINED?1:s->state==A733_TYPEC_UNCERTAIN?-1:0;
 }
+/* The OS diagnostic build supplies where the provider task was and the owners' scheduler states (bits 27:18). */
+__attribute__((weak)) uint32_t a733_typec_diagnostic(void){return 0;}
+static void observation_revoke(struct a733_typec *s,unsigned reason,uint64_t age,uint64_t idle)
+{
+    if(s->observation_revoke||atomic_load_explicit(&s->revoked,memory_order_acquire))return;
+    (void)age;idle/=1000;
+    const uint64_t wait=s->wait_until<s->now?0:(s->wait_until-s->now)/100;
+    (void)wait;
+    s->observation_revoke=0xc0000000u|reason<<28|(a733_typec_diagnostic()&0x0ffc7f00u)|!!s->transaction<<17|
+        (uint32_t)(idle>255?255:idle);
+}
 static int observation(struct a733_typec *s,struct a733_typec_token *out,uint64_t deadline)
 {
     if(!intact(s)||atomic_load_explicit(&s->revoked,memory_order_acquire))return -1;
     unsigned zero=0;if(!atomic_compare_exchange_strong_explicit(&s->publishing,&zero,1,memory_order_acquire,memory_order_relaxed))return 0;
     struct a733_typec_token t=s->published;
     atomic_store_explicit(&s->publishing,0,memory_order_release);
-    uint64_t now;if(s->config.ops.now(s->config.context,&now)!=1||now>=deadline){a733_typec_revoke(s);return -1;}
+    uint64_t now;if(s->config.ops.now(s->config.context,&now)!=1||now>=deadline){observation_revoke(s,1,0,0);a733_typec_revoke(s);return -1;}
     if(!t.provider)return 0;
     if(now<t.observed_us||now-t.observed_us>=A733_TYPEC_FRESH_US||atomic_load_explicit(&s->revoked,memory_order_acquire)){
-        a733_typec_revoke(s);return -1;
+        observation_revoke(s,now<t.observed_us?3:2,now-t.observed_us,now-s->now);a733_typec_revoke(s);return -1;
     }
     *out=t;return 1;
 }

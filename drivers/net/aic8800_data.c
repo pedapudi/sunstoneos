@@ -86,14 +86,30 @@ int aic8800_data_sent(struct aic8800_data *d,const void *owner)
     else {d->state=AIC8800_DATA_DONE;d->completion_deadline=d->deadline;}
     return 1;
 }
-/* The data rate from a received record's header (the reference's struct hw_rxhdr, aic8800_fdrv/rwnx_rx.h): its receive
- * vector 1 starts at byte 12 with the format in the low four bits (0 non-HT, 1 non-HT duplicate), and the legacy rate
- * code is the high four bits of byte 16. The codes map to rates as the reference's legrates_lut: 0 to 3 the DSSS and CCK
- * rates, 8 to 15 the OFDM rates. Returns 0.5 Mbit/s units, 0xff for an HT or later format, 0 for an unused code. */
+/* The PHY data rate of a received record in Mbit/s, rounded down, from its header (the reference's struct hw_rxhdr,
+ * aic8800_fdrv/rwnx_rx.h). Receive vector 1 starts at byte 12: the format in the low four bits (hal_desc.h FORMATMOD_*)
+ * and the bandwidth code in the next three; the legacy rate code is the high four bits of byte 16, mapped as the
+ * reference's legrates_lut (0 to 3 DSSS and CCK, 8 to 15 OFDM). The format's own vector follows at byte 18 (struct
+ * rx_ht_vect, rx_vht_vect, rx_he_vect). An HT, VHT or HE rate is data subcarriers x coded bits per subcarrier x streams
+ * / symbol time (IEEE 802.11-2020 tables 19-27, 21-30 and 27-64 onward). Returns 0 for a code the tables do not define. */
 static uint8_t rx_rate(const uint8_t *p)
 {
-    static const uint8_t half_mbit[16]={2,4,11,22,0,0,0,0,96,48,24,12,108,72,36,18};
-    return (p[12]&15)>1?0xffu:half_mbit[p[16]>>4];
+    static const uint8_t legacy[16]={1,2,5,11,0,0,0,0,48,24,12,6,54,36,18,9};
+    static const uint8_t bits12[12]={6,12,18,24,36,48,54,60,72,80,90,100}; /* coded bits per subcarrier x 12 */
+    static const uint16_t ht_carriers[4]={52,108,234,468},he_carriers[4]={234,468,980,1960};
+    static const uint16_t ru_carriers[7]={24,48,102,234,468,980,1960};
+    unsigned format=p[12]&15,bw=(p[12]>>4)&7,mcs,streams,carriers,symbol; /* symbol time in 0.1 us */
+    if(format<2)return legacy[p[16]>>4];
+    if(format<4){mcs=p[19]&0x7f;if(mcs>31||bw>3)return 0;streams=mcs/8+1;mcs%=8;carriers=ht_carriers[bw];symbol=(p[18]&4)?36:40;}
+    else if(format==4){mcs=p[21]&15;streams=((p[21]>>4)&7)+1;if(mcs>9||bw>3)return 0;carriers=ht_carriers[bw];symbol=(p[18]&4)?36:40;}
+    else if(format<=8) {
+        unsigned gi=(p[18]>>2)&3,ru=p[23]>>5;mcs=p[24]&15;streams=((p[24]>>4)&7)+1;
+        if(mcs>11||gi>2||(format==6||format==8?ru>6:bw>3))return 0;
+        carriers=format==6||format==8?ru_carriers[ru]:he_carriers[bw];symbol=128+(8u<<gi);
+        if(p[19]&4)carriers/=2; /* dual carrier modulation sends each bit twice */
+    }else return 0;
+    uint32_t rate=(uint32_t)carriers*bits12[mcs]*streams*10u/(12u*symbol);
+    return rate<255u?(uint8_t)rate:255u;
 }
 /* One A-MSDU subframe at MPDU offset at: DA, SA, big-endian MSDU length, then
  * an RFC 1042 SNAP MSDU with an ordinary EtherType. Every subframe except the

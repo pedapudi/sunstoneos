@@ -39,6 +39,34 @@ HEADERS = ["include/aic8800_wifi.h", "include/aic8800_security.h", "include/aic8
            "include/sdio_card.h", "checks/aic8800-runtime.c", "checks/aic8800-sdio-transport.c", "checks/sdio-controller.c"]
 
 
+# The ME_CONFIG fields after `struct me_config_req me={0};` in a reference program, power save aside.
+ME_CONFIG = r'''
+    /* rwnx_send_me_config_req after rwnx_handle_dynparams for the D80 (rwnx_mod_params.c): default module parameters
+     * (nss 1, LDPC, STBC, SGI, use_2040, amsdu_rx_max 2, bfmee, murx, mutx) plus the D80's use_80 and sgi80. The
+     * IEEE 802.11 field values are named as in Linux include/linux/ieee80211*.h. */
+    me.ht_cap.ht_capa_info=0x0001/*LDPC*/|0x0002/*SUP_WIDTH_20_40*/|0x0020/*SGI_20*/|0x0040/*SGI_40*/|
+        1<<8/*RX_STBC 1*/|0x0800/*MAX_AMSDU*/;
+    me.ht_cap.a_mpdu_param=3/*MAX_AMPDU_64K*/|7<<2/*MPDU_DENSITY_16*/;
+    me.ht_cap.mcs_rate[0]=0xff;me.ht_cap.mcs_rate[4]=1/*MCS32*/;me.ht_cap.mcs_rate[10]=150/*rx_highest*/;
+    me.ht_cap.mcs_rate[12]=1/*MCS_TX_DEFINED*/;
+    me.vht_cap.vht_capa_info=7u<<23/*MAX_A_MPDU_LENGTH_EXPONENT*/|0x20/*SHORT_GI_80*/|0x100/*RXSTBC_1*/|0x10/*RXLDPC*/|
+        0x1000/*SU_BEAMFORMEE*/|3u<<13/*BEAMFORMEE_STS*/|2/*amsdu_rx_max*/|0x00100000/*MU_BEAMFORMEE*/|0x00080000/*MU_BEAMFORMER*/;
+    me.vht_cap.rx_mcs_map=me.vht_cap.tx_mcs_map=0xfffe/*MCS 0-9 on one stream*/;
+    me.vht_cap.rx_highest=me.vht_cap.tx_highest=390/*mcs_map_to_rate[BW_80][0_9]*/;
+    me.he_cap.mac_cap_info[2]=0x02/*ALL_ACK*/;
+    const uint8_t phy[11]={0x02|0x04/*40 MHz in 2.4, 40/80 in 5*/,0x20|0x40|0x80/*LDPC, 0.8 us LTF+GI, midamble*/,
+        0x01|0x02|0x20|0x08/*midamble, NDP 4x LTF, Doppler, STBC RX*/,0x18|0x40/*DCM 16-QAM, partial BW SU*/,
+        0x01|0x0c/*SU beamformee, STS 4*/,0x40|0x80/*NG16*/,0x01|0x02|0x04|0x08|0x40|0x80/*codebook, triggered FB, PPE*/,
+        0x04/*4x LTF 0.8 us GI*/,0x02/*20 MHz in 40 MHz HE PPDU*/,0x10|0x20/*full BW SU using MU*/,0};
+    memcpy(me.he_cap.phy_cap_info,phy,11);
+    me.he_cap.mcs_supp.rx_mcs_80=me.he_cap.mcs_supp.tx_mcs_80=0xfffe/*MCS 0-11 on one stream*/;
+    me.he_cap.mcs_supp.rx_mcs_160=me.he_cap.mcs_supp.tx_mcs_160=0xffff;
+    me.he_cap.mcs_supp.rx_mcs_80p80=me.he_cap.mcs_supp.tx_mcs_80p80=0xffff;
+    const uint8_t ppe[4]={0x08|0x10|0x20,0x1c,0x07|0xc0,0x07};memcpy(me.he_cap.ppe_thres,ppe,4);
+    me.tx_lft=512;me.phy_bw_max=PHY_CHNL_BW_80;me.ht_supp=me.vht_supp=me.he_supp=1;
+'''
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -82,7 +110,7 @@ int main(void) {
     struct mm_get_mac_addr_req mac={.get=1};emit(MM_GET_MAC_ADDR_REQ,&mac,sizeof(mac));
     emit(MM_RESET_REQ,NULL,0);emit(MM_VERSION_REQ,NULL,0);
     uint8_t binding[16]={BINDING_REPLY};emit(0x0415,binding,16);
-    struct me_config_req me={0};me.ht_cap.ht_capa_info=1;me.tx_lft=512;me.phy_bw_max=PHY_CHNL_BW_20;
+    struct me_config_req me={0};ME_CAPABILITIES
     emit(ME_CONFIG_REQ,&me,sizeof(me));
     struct me_chan_config_req channels={0};channels.chan2G4_cnt=1;channels.chan5G_cnt=1;
     channels.chan2G4[0]=(struct mac_chan_def){.freq=2412,.band=0,.flags=CHAN_NO_IR,.tx_power=17};
@@ -95,7 +123,7 @@ int main(void) {
     memset(&scan.bssid,255,sizeof(scan.bssid));scan.vif_idx=1;scan.chan_cnt=2;
     emit(SCANU_START_REQ,&scan,sizeof(scan));return 0;
 }
-'''.replace("POWER_INITIALIZER", initial).replace("BINDING_REPLY", reply)
+'''.replace("ME_CAPABILITIES", ME_CONFIG).replace("POWER_INITIALIZER", initial).replace("BINDING_REPLY", reply)
     wrapper = out / "reference.c"; wrapper.write_text(source)
     executable = out / "reference"
     cmd = [a.cc, "-std=c11", "-O2", "-DCONFIG_RWNX_FULLMAC", "-I", str(out / "shim"),

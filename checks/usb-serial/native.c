@@ -24,18 +24,57 @@ bool sunstone_cdch_rx_start(uint8_t n) { (void)n; ++refills;return true; }
 void sunstone_cdch_control_quiesced(uint8_t n) { (void)n; }
 bool sunstone_cdch_flow(uint8_t n,bool enabled,tuh_xfer_cb_t cb,uintptr_t u) { (void)n;(void)enabled;(void)cb;(void)u; return false; }
 bool tuh_cdc_set_line_coding(uint8_t n,const cdc_line_coding_t *l,tuh_xfer_cb_t cb,uintptr_t u) { (void)n;(void)l;(void)cb;(void)u; return false; }
-bool tuh_cdc_set_control_line_state(uint8_t n,uint16_t l,tuh_xfer_cb_t cb,uintptr_t u) { (void)n;(void)l;(void)cb;(void)u; return false; }
+/* The ESP32-S3 USB-Serial/JTAG's device facts (entry 1796803878482733172-7472131e): 303a:1001, iSerialNumber 3. */
+static unsigned serial_index=3,control_busy,string_calls,identities;
+static uint16_t lines_sent=0xffff; static tuh_xfer_cb_t pending_cb; static uintptr_t pending_user; static uint8_t *string_buffer;
+static struct ss_usb_serial_identity published_identity;
+bool tuh_descriptor_get_device_local(uint8_t a,tusb_desc_device_t *d) {
+ assert(a==1); memset(d,0,sizeof(*d)); d->idVendor=0x303a; d->idProduct=0x1001; d->iSerialNumber=(uint8_t)serial_index; return true;
+}
+bool tuh_descriptor_get_string(uint8_t a,uint8_t index,uint16_t language,void *buffer,uint16_t len,tuh_xfer_cb_t cb,uintptr_t u) {
+ assert(a==1 && index==serial_index && language==0x0409 && len>=64); ++string_calls;
+ if(control_busy) return false;
+ string_buffer=buffer; pending_cb=cb; pending_user=u; return true;
+}
+bool tuh_cdc_set_control_line_state(uint8_t n,uint16_t l,tuh_xfer_cb_t cb,uintptr_t u) {
+ assert(n==0); if(control_busy) return false; lines_sent=l; pending_cb=cb; pending_user=u; return true;
+}
+static void complete(xfer_result_t result) {
+ tuh_xfer_t x={.result=result,.user_data=pending_user}; tuh_xfer_cb_t cb=pending_cb; pending_cb=NULL; cb(&x);
+}
+void os_usb_service_serial_identity(const struct ss_usb_serial_identity *v) {
+ ++identities; if(v) published_identity=*v; else memset(&published_identity,0,sizeof(published_identity));
+}
 void os_usb_service_connected(unsigned d) { assert(d==SS_DEVICE_USB_SERIAL); connected++; }
 void os_usb_service_disconnected(unsigned d) { assert(d==SS_DEVICE_USB_SERIAL); disconnected++; }
 int os_usb_service_serial(const struct ss_usb_serial_buffer *b) { published=*b; return 1; }
 void os_usb_service_write_complete(uint64_t seq,int result,size_t actual) {
  assert((seq==7 && result==1 && actual==62)||(seq==8 && result==-1 && actual==0)); writes++;
 }
+/* Identity, then control lines, on the first attachment: the port connects only after its serial number is read; a read
+ * refused for a busy control pipe is tried again; UTF-16 becomes UTF-8; SET_CONTROL_LINE_STATE carries the lines alone. */
+static void identity_and_lines(void) {
+ assert(connected==0 && identities==0);
+ control_busy=1; os_usb_serial_native_poll(); assert(string_calls==1 && connected==0 && !pending_cb);
+ control_busy=0; os_usb_serial_native_poll(); assert(string_calls==2 && connected==0 && pending_cb);
+ os_usb_serial_native_poll(); assert(string_calls==2); /* In flight: no second read. */
+ static const uint8_t s[]={22,TUSB_DESC_STRING,'F',0,'4',0,':',0,'1',0,'2',0,0xe9,0,0x3d,0xd8,0x00,0xde,'x',0,0x00,0xdc};
+ memcpy(string_buffer,s,sizeof(s)); complete(XFER_RESULT_SUCCESS);
+ assert(connected==1 && published_identity.attachment==1 && published_identity.vid==0x303a && published_identity.pid==0x1001);
+ /* U+00E9, U+1F600 from its surrogate pair, then an unpaired low surrogate as U+FFFD. */
+ assert(!strcmp(published_identity.serial,"F4:12\xc3\xa9\xf0\x9f\x98\x80x\xef\xbf\xbd"));
+ assert(os_usb_serial_native_control(4)==-1);
+ assert(os_usb_serial_native_control(SS_USB_SERIAL_RTS)==1 && lines_sent==2 && os_usb_serial_native_configured()==0);
+ assert(os_usb_serial_native_control(SS_USB_SERIAL_DTR)==-1); /* One request at a time. */
+ complete(XFER_RESULT_SUCCESS); assert(os_usb_serial_native_configured()==1);
+ assert(os_usb_serial_native_control(0)==1 && lines_sent==0); complete(XFER_RESULT_STALLED);
+ assert(os_usb_serial_native_configured()==-1);
+}
 int main(void) {
  const struct sunstone_usb_transport_ops ops={.acquire=acquire,.release=release,.submit=submit};
  struct sunstone_usb_transport t={.ops=&ops,.generation=1};
  assert(os_usb_serial_native_start(&t)==1); assert(sunstone_serial_prepare(0,1,0x81,2));
- assert(ss_usb_serial_attach(0,1,64,true)); assert(connected==1);
+ assert(ss_usb_serial_attach(0,1,64,true)); identity_and_lines();
  uint64_t cookie; size_t cap; uint8_t *p=ss_usb_serial_rx_buffer(0,&cookie,&cap); assert(p==pages[0]);
  memset(p,0xa5,64); assert(ss_usb_serial_rx_complete(0,cookie,64,true));
  assert(published.data==p+2 && published.bytes==62);
@@ -44,10 +83,13 @@ int main(void) {
  completion(completion_ctx,0,62); assert(writes==1 && releases==1);
  uint64_t old=published.token;
  p=ss_usb_serial_rx_buffer(0,&cookie,&cap); assert(p);
- ss_usb_serial_detach(0); assert(disconnected==1 && releases==1);
+ ss_usb_serial_detach(0); assert(disconnected==1 && releases==1 && !published_identity.attachment);
  assert(!sunstone_serial_prepare(0,1,0x81,2));
  os_usb_serial_native_quiesce(1); assert(releases==2);
  assert(sunstone_serial_prepare(0,1,0x81,2)); assert(ss_usb_serial_attach(0,2,64,false));
+ /* The reattached device has no serial number: it connects at once with a new attachment number. */
+ serial_index=0; os_usb_serial_native_poll();
+ assert(connected==2 && published_identity.attachment==2 && !published_identity.serial[0] && published_identity.pid==0x1001);
  p=ss_usb_serial_rx_buffer(0,&cookie,&cap); assert(p); assert(ss_usb_serial_rx_complete(0,cookie,4,true));
  assert(published.token>old); os_usb_serial_native_release(old); assert(releases==2);
  os_usb_serial_native_release(published.token); assert(releases==3);

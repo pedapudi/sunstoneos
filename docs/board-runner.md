@@ -431,13 +431,12 @@ reading it back or by an on-board digest (see
 helpers, rail normalization and the submitted image. The returned watchdog state
 and retained RTC breadcrumbs are classified before any DRAM result read.
 
-The post-ROM rail helper (`--restore-rails`, the default) is built to take DCDC5 from the 1000 mV an image left it at to
-800 mV, and refuses ("CPU supplies") a board whose rails are not at that entry point. An image that never raised the rails
-(the NPU loader tests) leaves them at 800 mV, which is the restore target. The runner treats that refusal as a verified no-op
-when the helper's own readbacks show it refused before any operation, DCDC5 and DCDC3 at 800 mV, and the three boot clock
-rows; the result records `rail_restore.outcome` as `already-at-target` (or `restored`). Any other refusal leaves the application's
-outcome as it was, records `rails_restored` false, `rails_unrestored` true and the helper's facts, and pauses the port until
-someone checks the rails.
+The post-ROM rail helper (`--restore-rails`, the default) is the pinned helper that also runs before every launch
+(`state.RAIL_HELPER`, board bundle 33). It lowers DCDC3 and then DCDC5 to 800 mV from any voltage between 800 mV and the
+bin's top point, and writes nothing to a rail already at 800 mV, so an image that never raised the rails and one whose
+raises expired with DCDC3 at 1,050 mV are both restored. The result records `rail_restore.outcome` as `restored`, with the
+entry voltages and the rails written. A refusal leaves the application's outcome as it was, records `rails_restored`
+false, `rails_unrestored` true and the helper's facts, and pauses the port until someone checks the rails.
 
 ## Verify uploads by digest
 
@@ -694,8 +693,8 @@ the instance and prevents the post-ROM rail helper. Malformed application output
 or optional telemetry fails the result after established cleanup. With
 `--restore-rails`, guarded CPU images run the pinned helper after restored DRAM
 and verified boot clocks, including when functional result validation fails.
-The post-ROM helper is separately pinned: it requires DCDC3 already at 800 mV
-and DCDC5 at 1000 mV, then lowers DCDC5 to 800 mV. Each helper preserves its
+The post-ROM helper is the pre-launch helper: it lowers either CPU rail from any
+approved operating point to 800 mV. Each helper preserves its
 full linked DRAM image, including BSS, stacks and heap, and its result buffer.
 It restores those bytes after its validated normal return. Finite native NPU diagnostics use the preparation and
 retirement rules described below. Neither format's serialization establishes

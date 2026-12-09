@@ -71,9 +71,24 @@ struct a733_typec {
     enum a733_typec_state state,after_measure;
     unsigned step,substep,transaction,measuring,candidate,polarity,cc[2],
         measure_result,classification_step,irq_level,
+        debug_accessory, /* The candidate shows Rd on both CC lines (see CLASSIFY in a733_typec.c). */
+        /* Toggle results abandoned at each check, saturating at 255: CLASSIFY found no candidate; at the end of
+         * DEBOUNCE the candidate line read open; I_COMP_CHNG latched during DEBOUNCE; the other line changed; in SAFE0
+         * the attached line read open before VBUS was applied. */
+        dropped[5],
         enabled,prepared,bus_failed,shutdown_attempted;
     uint8_t value,status,measure_switch,measure_word;
     uint8_t device_id; /* The Device ID register as read in the ID state; 0 before. */
+    uintptr_t revoked_by; /* The return address of the first a733_typec_revoke call: a diagnostic. */
+    /* Diagnostic: why a consumer's observation revoked first, and what the provider was waiting for. 0xc0000000 |
+     * reason (bits 29:28: 1 clock or deadline, 2 stale publication, 3 publication from the future) | where the
+     * provider task last was (27:24) and the milliseconds since (23:18), from the OS's a733_typec_diagnostic | an I2C transfer in flight (17) | the wait its last poll asked for, wait_until minus that
+     * poll's time, in 100 us units (16:8; 511 at or past 51 ms) | the time since that poll in milliseconds (7:0). */
+    uint32_t observation_revoke;
+    /* The provider at its first fault, a diagnostic: bit 31 set, state in bits 4:0, step 8:5, the last measurement's
+     * result in bit 9, STATUS0 as last read in 17:10, the measurement's MEASURE word in 24:18 and its switch's MEAS_CC
+     * and pull-up bits (Switches0 7:2) in 30:25. */
+    uint32_t fault_record;
     /* When the provider task next calls a733_typec_poll, set by each poll: 0 at once (the poll made progress, or an
      * I2C transfer is in flight), UINT64_MAX on an event only, otherwise an absolute time in microseconds. wait_irq
      * asks for the INT_N interrupt during the wait: the PL9 level then carries the event the provider waits for. */

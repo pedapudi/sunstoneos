@@ -13,7 +13,12 @@ struct os_usb_service_ops {
     void (*changed)(void *context);
     int (*enter)(void *context);
     void (*leave)(void *context);
+    int (*control)(void *context, unsigned lines); /* As configure, for ss_usb_serial_control; configured reports both. */
+    void (*cancel)(void *context, unsigned config); /* Cancel the pending write (0) or configure/control request (1). */
 };
+/* The host owner publishes the attached serial device's identity, or NULL once none is attached. */
+struct ss_usb_serial_identity;
+void os_usb_service_serial_identity(const struct ss_usb_serial_identity *identity);
 void os_usb_service_init(const struct os_usb_service_ops *ops, void *context);
 void os_usb_service_connected(unsigned devices);
 void os_usb_service_disconnected(unsigned devices);
@@ -25,6 +30,9 @@ void os_usb_service_retire(void);
  * so dispatch can release receive leases borrowed by a pending transmit. */
 void os_usb_service_stopped(void);
 int os_usb_service_idle(void);
+/* What keeps the service from idle, for the return's failure record: bits 1:0 the write state, 3:2 the control
+ * request state, 4 a serial lease held, 5 a camera lease held. */
+unsigned os_usb_service_busy(void);
 int os_usb_service_input(const struct ss_input_event *event);
 int os_usb_service_serial(const struct ss_usb_serial_buffer *buffer);
 int os_usb_service_camera_pin(uint64_t token,struct ss_usb_camera_frame *frame);

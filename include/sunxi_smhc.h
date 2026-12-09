@@ -3,6 +3,7 @@
 /* SMHC v5p3x registers shared by the SD/eMMC core, the SDIO core and the
  * native command filters. Source: A733 user manual revision 1.00, sections
  * 11.3.8 (SMHC0-2) and 11.3.9 (SMHC3). Offsets are relative to a slot base. */
+#include <stdint.h>
 #define SUNXI_SMHC_GCTRL 0x00u
 #define SUNXI_SMHC_CLKCR 0x04u
 #define SUNXI_SMHC_TMOUT 0x08u
@@ -100,4 +101,13 @@
 #define SUNXI_SMHC_DES_FD (1u << 3)
 #define SUNXI_SMHC_DES_CH (1u << 4)
 #define SUNXI_SMHC_DES_OWN (1u << 31)
+/* The DMAC bits the manual defines: 31, 7 (IDMAC on), 1 (fixed burst) and 0 (soft reset). Reserved bits 10:8 read
+ * 0x200 on the board (docs/designs/card-boot.md), so a readback compares these bits only. */
+#define SUNXI_SMHC_DMAC_DEFINED 0x80000083u
+/* Bytes one descriptor covers on v5p3x (SUNXI_DES_SIZE_SDMMC_V5P3X, 1 << 12, V:55). */
+#define SUNXI_SMHC_DMA_SEGMENT 4096u
+/* One IDMAC descriptor (board kernel sunxi-mmc.h:335-340): addresses are
+ * physical addresses shifted right by two (v5p3x, controller 0x50300 and
+ * later). The SD/eMMC core and the SDIO core share the format. */
+struct sunxi_mmc_dma_descriptor { uint32_t config, size, buffer, next; };
 #endif

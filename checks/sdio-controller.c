@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE /* MAP_32BIT */
+#endif
 #include "sdio_card.h"
 #include "aic8800_sdio_codec.h"
 #include "sunxi_smhc.h"
@@ -5,6 +8,15 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+/* The DMA case needs memory below 16 GiB, which a hosted run maps; images that reuse this model freestanding skip it. */
+#if __has_include(<sys/mman.h>)
+#include <sys/mman.h>
+#endif
+#ifdef MAP_32BIT
+#define SDIO_DMA_MODEL 1
+#else
+#define SDIO_DMA_MODEL 0
+#endif
 
 struct model {
     uint32_t regs[256], r1_status;
@@ -19,16 +31,43 @@ struct model {
      * bytes in so far. A full FIFO stops the card clock cleanly only between blocks with the read threshold at the
      * block size (THLD, manual 11.3.8.30); anywhere else the model fails the block's CRC (RINT bit 7). */
     int stream, crc; unsigned stream_words, arrived;
+    /* Descriptor DMA: the IDMAC walks the list from DLBA once DMAC is 0x82 with GCTRL's DMA enable set and its CPU
+     * FIFO bit clear, moving the whole transfer in one host tick, clearing each OWN bit, then raising data-over and, for
+     * a read, IDST's receive bit (late_receive: one tick after data-over). idst_error sets IDST bit 2 instead. Cache
+     * maintenance calls are logged: the phase, buffer and length of each, and where the transfer stood. */
+    int dma, late_receive, idst_error, received_late; unsigned fifo_accesses, descriptors_used;
+    unsigned syncs; struct { unsigned phase; uint8_t *buffer; size_t bytes; unsigned position; } sync[8];
 };
 static struct model m;
 static struct sunxi_sdio host;
 static struct sdio_card card;
+static volatile struct sunxi_mmc_dma_descriptor *dma_list;
+#if SDIO_DMA_MODEL
+/* The IDMAC reaches memory below 16 GiB through 32-bit words of address >> 2; the host model keeps its DMA memory
+ * below 4 GiB. */
+static void *low_alloc(size_t bytes)
+{
+    void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+    assert(p != MAP_FAILED && (uintptr_t)p < (UINT64_C(1) << 32) - bytes);
+    return p;
+}
+#endif
 
 static int now_cb(void *context, uint64_t *out)
 {
     struct model *x = context; ++x->accesses; *out = x->now; return 1;
 }
 static int barrier_cb(void *context) { ++((struct model *)context)->accesses; return 1; }
+#if SDIO_DMA_MODEL
+static int dma_sync_cb(void *context, uint8_t *buffer, size_t bytes, unsigned phase)
+{
+    struct model *x = context; ++x->accesses;
+    assert(x->dma && !((uintptr_t)buffer & 63u) && x->syncs < 8);
+    x->sync[x->syncs].phase = phase; x->sync[x->syncs].buffer = buffer; x->sync[x->syncs].bytes = bytes;
+    x->sync[x->syncs++].position = x->position;
+    return 1;
+}
+#endif
 static int module_cb(void *context, unsigned divisor)
 {
     struct model *x = context; ++x->accesses; ++x->module_calls;
@@ -41,6 +80,7 @@ static int read_cb(void *context, uint32_t offset, uint32_t *out)
     struct model *x = context; ++x->accesses; assert(offset < 0x400 && !(offset & 3));
     assert(a733_radio_platform_native_address(UINT32_C(0x04021000) + offset, 0));
     if (offset == 0 && !x->hold_reset) x->regs[0] &= ~7u;
+    if (offset == 0x80) { *out = x->regs[offset / 4] | 0x200u; return 1; } /* reserved bits 10:8 read 0x200 on the board */
     if (offset == 0x38 && x->irq_level) x->regs[offset / 4] |= 1u << 16;
     if (offset == 0x3c && x->stream) {
         ++x->status_reads;
@@ -58,6 +98,7 @@ static int read_cb(void *context, uint32_t offset, uint32_t *out)
         return 1;
     }
     if (offset == 0x200) {
+        ++x->fifo_accesses;
         if (x->fail_fifo && x->position == 4) return 0;
         assert(x->active && !x->write && !x->stall_fifo && x->position + 4 <= x->bytes);
         assert(!x->stream || x->position + 4 <= x->arrived);
@@ -80,7 +121,10 @@ static int write_cb(void *context, uint32_t offset, uint32_t value)
         if (x->late_completion && value != 0xffffu && (value & 4)) x->now += 1000;
         return 1;
     }
+    if (offset == 0x88) { x->regs[offset / 4] &= ~value; return 1; } /* IDST: write one to clear */
+    if (offset == 0x80) { x->regs[offset / 4] = value & ~1u; return 1; } /* the soft reset clears itself */
     if (offset == 0x200) {
+        ++x->fifo_accesses;
         assert(x->active && x->write && !x->stall_fifo && x->position + 4 <= x->bytes);
         for (unsigned i = 0; i < 4; ++i) x->transmitted[x->position + i] = (uint8_t)(value >> (8 * i));
         x->position += 4; ++x->words;
@@ -114,6 +158,14 @@ static int write_cb(void *context, uint32_t offset, uint32_t value)
             assert(((arg >> 28) & 7) == 1);
             x->bytes = x->regs[0x14 / 4]; x->position = 0; x->write = (arg >> 31) != 0;
             assert(!x->write || x->bytes <= sizeof(x->transmitted));
+            if (x->dma) {
+                /* The IDMAC is started before the command, on a cleaned buffer (the board kernel's set_dat before exe_cmd). */
+                assert(x->regs[0x80 / 4] == 0x82u && (x->regs[0] & (1u << 5)) && !(x->regs[0] & (1u << 31)));
+                assert(x->regs[0x84 / 4] == (uint32_t)((uintptr_t)dma_list >> 2) && x->regs[0x40 / 4] == 0x200700f8u);
+                assert(x->syncs && x->sync[x->syncs - 1].phase == SUNXI_SDIO_DMA_BEFORE &&
+                       x->sync[x->syncs - 1].bytes == x->bytes &&
+                       (uint32_t)((uintptr_t)x->sync[x->syncs - 1].buffer >> 2) == dma_list[0].buffer);
+            }
         }
         if (x->r5_error && (command == 52 || command == 53)) x->regs[0x20 / 4] |= 1u << 8;
     }
@@ -141,7 +193,9 @@ static void cis(unsigned function, unsigned identity)
     }
     *p = 0xff;
 }
-static void reset_model(void)
+static void reset_model_dma(int dma);
+static void reset_model(void) { reset_model_dma(0); }
+static void reset_model_dma(int dma)
 {
     /* Destroy the entire simulated device between independent cases. */
     memset(&host, 0, sizeof(host)); memset(&card, 0, sizeof(card));
@@ -152,6 +206,18 @@ static void reset_model(void)
     m.card[0][0] = 0x43; m.card[0][1] = 3; m.card[0][8] = 2;
     struct sunxi_sdio_config cfg = { .ops = {read_cb, write_cb, barrier_cb, now_cb, module_cb},
         .context = &m, .module_hz = 750000 };
+#if SDIO_DMA_MODEL
+    if (dma) {
+        if (!dma_list) dma_list = low_alloc(SUNXI_SDIO_DMA_DESCRIPTORS * sizeof(*dma_list));
+        cfg.dma = dma_list;
+        assert(!sunxi_sdio_init(&host, &cfg)); /* DMA needs the cache maintenance */
+        cfg.ops.dma_sync = dma_sync_cb; cfg.dma = dma_list + 1;
+        assert(!sunxi_sdio_init(&host, &cfg)); /* a list off the 64-byte line */
+        cfg.dma = dma_list; m.dma = 1;
+    }
+#else
+    assert(!dma);
+#endif
     assert(sunxi_sdio_init(&host, &cfg));
 }
 static void card_step(void)
@@ -167,8 +233,34 @@ static void card_step(void)
         m.arrived += 4;
     }
 }
+/* The IDMAC: the whole transfer in one tick once it is started and the command is out. */
+static void idmac_step(void)
+{
+    if (!m.dma || !m.active || m.position == m.bytes || m.regs[0x80 / 4] != 0x82u || m.no_cmd_done) return;
+    if (m.idst_error) { m.regs[0x88 / 4] |= 1u << 2; return; }
+    volatile struct sunxi_mmc_dma_descriptor *d = (volatile struct sunxi_mmc_dma_descriptor *)(uintptr_t)
+        ((uint64_t)m.regs[0x84 / 4] << 2);
+    for (unsigned i = 0;; ++i) {
+        assert(d->config & SUNXI_SMHC_DES_OWN && d->config & SUNXI_SMHC_DES_CH);
+        assert(!i == !!(d->config & SUNXI_SMHC_DES_FD));
+        uint8_t *b = (uint8_t *)(uintptr_t)((uint64_t)d->buffer << 2);
+        assert(d->size && d->size <= 4096 && m.position + d->size <= m.bytes);
+        for (unsigned k = 0; k < d->size; ++k, ++m.position)
+            if (m.write) m.transmitted[m.position] = b[k]; else b[k] = (uint8_t)m.position;
+        unsigned last = (d->config & SUNXI_SMHC_DES_LD) != 0;
+        assert(last == !(d->config & SUNXI_SMHC_DES_DIC));
+        d->config &= ~SUNXI_SMHC_DES_OWN; ++m.descriptors_used;
+        if (last) break;
+        d = (volatile struct sunxi_mmc_dma_descriptor *)(uintptr_t)((uint64_t)d->next << 2);
+    }
+    assert(m.position == m.bytes);
+    if (!m.hold_data_over) m.regs[0x38 / 4] |= 8;
+    if (!m.write) { if (m.late_receive) m.received_late = 1; else m.regs[0x88 / 4] |= 2; }
+}
 static void tick_host(void)
 {
+    if (m.received_late) { m.received_late = 0; m.regs[0x88 / 4] |= 2; }
+    idmac_step();
     card_step();
     ++m.now; unsigned before = m.words;
     sunxi_sdio_poll(&host);
@@ -425,6 +517,92 @@ static void quiesce(void)
     for (unsigned i = 0; i < 4; ++i) tick_host();
     assert(host.state == SUNXI_SDIO_QUIESCING && m.regs[0x04 / 4] == 1u << 16);
 }
+/* Descriptor DMA, as the board kernel moves all SMHC data: no FIFO word passes through the CPU. A block write and the
+ * largest radio receive aggregate (112 blocks, 14 descriptors) move through the chain; the buffer is cleaned before the
+ * IDMAC starts and a read's buffer is invalidated only after its data is in place. With events, a read that has seen
+ * data-over waits for the IDMAC's receive interrupt. Refusals, an IDMAC error and shutdown follow. */
+#if SDIO_DMA_MODEL
+static void wide_dma(void)
+{
+    reset_model_dma(1); prepare(); enumerate();
+    assert(sunxi_sdio_widen(&host, 8, m.now + 100));
+    for (unsigned i = 0; i < 20 && host.state == SUNXI_SDIO_WIDENING; ++i) tick_host();
+    assert(host.state == SUNXI_SDIO_READY);
+}
+static void dma(void)
+{
+    const size_t large = 112 * 512;
+    uint8_t *buffer = low_alloc(large + 64);
+    struct sunxi_sdio_request request;
+    wide_dma();
+    assert(m.regs[0x40 / 4] == 0x200700f8u);
+    for (unsigned i = 0; i < 1024; ++i) buffer[i] = (uint8_t)(i * 7u + 3u);
+    assert(sdio_card_cmd53(&card, 1, 0x10, 1, 0, 512, buffer, 1024, &request));
+    complete(&request);
+    for (unsigned i = 0; i < 1024; ++i) assert(m.transmitted[i] == (uint8_t)(i * 7u + 3u));
+    assert(m.syncs == 1 && m.sync[0].phase == SUNXI_SDIO_DMA_BEFORE && m.sync[0].buffer == buffer && m.sync[0].bytes == 1024);
+    assert(m.descriptors_used == 1 && !m.fifo_accesses && host.result.dma_status == 0);
+    memset(buffer, 0x5a, large + 64);
+    assert(sdio_card_cmd53(&card, 1, 0x0f, 0, 0, 512, buffer, large, &request));
+    unsigned words = (unsigned)host.counts.words;
+    complete(&request);
+    for (unsigned i = 0; i < large; ++i) assert(buffer[i] == (uint8_t)i);
+    assert(buffer[large] == 0x5a && m.descriptors_used == 1 + 14 && !m.fifo_accesses);
+    assert(m.syncs == 3 && m.sync[1].phase == SUNXI_SDIO_DMA_BEFORE && m.sync[1].bytes == large &&
+           m.sync[2].phase == SUNXI_SDIO_DMA_AFTER && m.sync[2].position == large && m.sync[2].bytes == large);
+    assert(host.counts.words - words == large / 4 && !(m.regs[0x88 / 4] & 2)); /* the receive bit acknowledged */
+    for (unsigned i = 0; i < 14; ++i) {
+        assert(dma_list[i].size == 4096 && dma_list[i].buffer == (uint32_t)(((uintptr_t)buffer + i * 4096u) >> 2));
+        assert(dma_list[i].next == (uint32_t)((uintptr_t)&dma_list[i + 1] >> 2));
+    }
+    assert(!dma_list[14].config && !dma_list[14].next);
+    /* A byte-mode read of 20 bytes is one descriptor of 20 bytes. */
+    assert(sdio_card_cmd53(&card, 1, 0x0f, 0, 0, 0, buffer, 20, &request));
+    complete(&request);
+    assert(dma_list[0].size == 20 && buffer[19] == 19 && buffer[20] == 20 % 256);
+    /* Refused without access: a buffer off its 64-byte line, and one over the descriptor list. */
+    unsigned accesses = m.accesses;
+    assert(sdio_card_cmd53(&card, 1, 0x0f, 0, 0, 0, buffer + 4, 20, &request));
+    assert(!sunxi_sdio_submit(&host, &request, m.now + 100));
+    request.data = (uint8_t *)dma_list; assert(!sunxi_sdio_submit(&host, &request, m.now + 100));
+    assert(m.accesses == accesses && host.state == SUNXI_SDIO_READY);
+
+    /* Events: data-over arrives with the receive bit a tick later. The owner sleeps on IDIE's receive interrupt. */
+    reset_model_dma(1); assert(sunxi_sdio_bind_events(&host)); prepare(); enumerate();
+    assert(sunxi_sdio_widen(&host, 8, m.now + 100));
+    uint64_t until;
+    for (unsigned i = 0; i < 20 && host.state == SUNXI_SDIO_WIDENING; ++i) tick_host();
+    assert(host.state == SUNXI_SDIO_READY);
+    m.late_receive = 1;
+    assert(sdio_card_cmd53(&card, 1, 0x0f, 0, 0, 512, buffer, 2048, &request));
+    assert(sunxi_sdio_submit(&host, &request, m.now + 100));
+    while (host.state == SUNXI_SDIO_QUEUED) tick_host();
+    assert(host.state == SUNXI_SDIO_ACTIVE && m.regs[0x8c / 4] == 2u);
+    assert(!(m.regs[0x30 / 4] & ((1u << 4) | (1u << 5)))); /* no FIFO request interrupts */
+    tick_host(); /* the IDMAC moves the data; the poll accounts the response and data-over, not yet the receive bit */
+    assert(host.state == SUNXI_SDIO_ACTIVE && (host.result.interrupts & 8) && !host.dma_received);
+    assert(sunxi_sdio_event_prepare(&host, &until) == 0 && until == host.deadline);
+    m.regs[0x88 / 4] |= 2; m.received_late = 0;
+    assert(sunxi_sdio_event_prepare(&host, &until) == 1);
+    complete_after(&request);
+    for (unsigned i = 0; i < 2048; ++i) assert(buffer[i] == (uint8_t)i);
+    assert(!m.regs[0x88 / 4]);
+
+    /* An IDMAC error ends the request with its status. */
+    wide_dma(); m.idst_error = 1;
+    assert(sdio_card_cmd53(&card, 1, 0x0f, 0, 0, 512, buffer, 1024, &request));
+    assert(sunxi_sdio_submit(&host, &request, m.now + 100));
+    for (unsigned i = 0; i < 10 && host.state != SUNXI_SDIO_FAULT; ++i) tick_host();
+    assert(host.result.error == SUNXI_SDIO_CONTROLLER_ERROR && (host.result.dma_status & 4) && !host.result.transferred);
+    retained();
+
+    /* Shutdown resets the IDMAC and turns DMA off, each read back (DMAC's reserved bits read 0x200). */
+    wide_dma();
+    assert(sunxi_sdio_quiesce(&host, m.now + 100));
+    for (unsigned i = 0; i < 6 && host.state == SUNXI_SDIO_QUIESCING; ++i) tick_host();
+    assert(host.state == SUNXI_SDIO_QUIESCED && !(m.regs[0x80 / 4] & SUNXI_SMHC_DMAC_DEFINED) && !(m.regs[0] & (1u << 5)));
+}
+#endif
 static void cis_shape(void)
 {
     const uint8_t payloads[][3] = {{0x22, 0, 0}, {0x22, 1, 1}, {0x22, 1, 4}};
@@ -472,12 +650,19 @@ int main(int argc, char **argv)
         quiesce(); puts("SDIO model: controller shutdown passed");
     } else if (argc == 2 && strcmp(argv[1], "widen") == 0) {
         widen(); puts("SDIO model: four-bit widening, level-sized bursts and module failure passed");
+#if SDIO_DMA_MODEL
+    } else if (argc == 2 && strcmp(argv[1], "dma") == 0) {
+        dma(); puts("SDIO model: descriptor DMA transfers, cache phases, receive-interrupt wait, refusals, IDMAC error and shutdown passed");
+#endif
     } else if (argc == 2 && strcmp(argv[1], "cis-shape") == 0) {
         cis_shape(); puts("SDIO model: malformed function-extension tuple shapes rejected");
     } else {
         assert(argc == 1);
         success(); faults(); select_and_io_fault(); cis_shape(); reinit_refusal(); widen(); fifo_threshold(); quiesce();
-        puts("SDIO model: enumeration, identity transfer, byte/block PIO, IRQ ownership, four-bit widening and retained faults passed");
+#if SDIO_DMA_MODEL
+        dma();
+#endif
+        puts("SDIO model: enumeration, identity transfer, byte/block PIO and DMA, IRQ ownership, four-bit widening and retained faults passed");
     }
     return 0;
 }

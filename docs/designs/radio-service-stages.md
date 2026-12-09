@@ -418,11 +418,14 @@ through the network service.
 The first board run had a four-segment receive window (5,840 bytes) and measured 1.01 Mbit/s. The window is now the
 path's bandwidth-delay product, and the stack acknowledges every second segment ([radio-network.md](../radio-network.md)):
 
-- **Link rate.** The radio's profile joins without HT (`drivers/net/aic8800_wifi.c`), so the fastest downlink rate is
-  54 Mbit/s OFDM. One 1,460-byte segment is a 1,554-byte MPDU with its LLC, QoS and CCMP headers. It takes 397.5 µs of
-  air time: DIFS 28 µs, a mean backoff of 7.5 slots (67.5 µs), 258 µs of frame with its signal extension, SIFS and the
-  ACK frame. The station's own TCP ACK, one per two segments, takes another 181.5 µs. That is 488 µs a segment, 23.9
-  Mbit/s of TCP payload.
+- **Link rate.** The radio claims the source's HT, VHT and HE capabilities ([radio-wifi.md](../radio-wifi.md)). On
+  board 3-1 the access point sent HE MCS 11 at 20 MHz with a 0.8 µs guard interval, 143.4 Mbit/s. One 1,460-byte
+  segment is a 1,554-byte MPDU with its LLC, QoS and CCMP headers; inside an A-MPDU, with its 4-byte delimiter and
+  padding, it takes 87 µs at that rate. An A-MPDU also spends about 190 µs once: DIFS 28 µs, a mean backoff of 7.5
+  slots (67.5 µs), the HE preamble, SIFS and the block acknowledgement. With 32 MPDUs an A-MPDU carries TCP payload
+  at about 125 Mbit/s before the station's own ACKs. That exceeds the SD bus, 100 Mbit/s (four lines at 25 MHz),
+  which therefore bounds the downlink. These overheads are estimates from the standard's timings; the A-MPDU length
+  is the access point's choice and is not recorded.
 - **Window.** The first window was 23.9 Mbit/s over the 19 ms round trip of the first run's connect, 40 segments. It is
   now sized for the 99th-percentile path rather than the one path measured: the slowest link's rate, the SD bus at
   100 Mbit/s (four lines at 25 MHz), times a 134 ms round trip, the 99th percentile of 9.03 billion RTTs measured from an
@@ -431,8 +434,9 @@ path's bandwidth-delay product, and the stack acknowledges every second segment 
 - **Body size.** 4 MiB takes about 1.4 s at 23.9 Mbit/s, so the sender's ramp to the full window, two or three round
   trips, is under 5% of the body time. At the first run's 1 Mbit/s it takes 34 s, inside the startup deadline.
 
-At lower downlink rates the same sum gives 22.5 Mbit/s at 48 Mbit/s, 19.2 at 36 and 14.9 at 24. The record holds the
-rate of the last unicast data frame, so a run's throughput can be compared with its own link.
+Without HT, one segment per frame at 54 Mbit/s OFDM takes 488 µs with its ACK and the station's TCP ACK: 23.9 Mbit/s
+of TCP payload, 22.5 at 48 Mbit/s, 19.2 at 36 and 14.9 at 24. The record holds the PHY rate of the last unicast data
+frame, so a run's throughput can be compared with its own link.
 
 ### The data section holds counts, codes and times only
 
@@ -442,15 +446,17 @@ Head flags bit 15 marks a 36-byte data section after the address section (`struc
 - **Step:** the last step begun (open, connect, send, receive, close, done).
 - **Failure:** the first failing reply's result and its stack result.
 - **Flags:** every body byte arrived and the socket closed; the first line was malformed; the status was not 200; more
-  bytes came than the body's size; the client's bound passed.
+  bytes came than the body's size; the client's bound passed; and, for the local peer (below), that the exchange ran
+  with it, that the stack took an ask and that a datagram came back.
 - **Counts:** the HTTP status, the header bytes through the blank line, the body bytes and the receives that carried
   bytes.
 - **Times,** in microseconds on the client task: the connect from its submit to its reply (the TCP handshake, one round
   trip, the latency measure); the first response bytes after the request's send (one round trip and the server's
   time); and the body, from the first response bytes to the last body byte. The decoder reports the throughput as the
   body's bits over the body time.
-- **Link:** the rate of the last unicast data frame the radio received, from the receive vector in the record's header
-  (a legacy rate in 0.5 Mbit/s units, or a mark for an HT or later format), and the received frames the network adapter
+- **Link:** the PHY rate of the last unicast data frame the radio received, in Mbit/s, from the receive vector in the
+  record's header (flags bit 8; records without it hold a legacy rate in 0.5 Mbit/s units or a mark for an HT or
+  later format), and the received frames the network adapter
   dropped because no network buffer or IP-task event was free. Both take the two bytes the first data section left as
   padding.
 
@@ -467,7 +473,9 @@ that the throughput's limit can be named from the board rather than inferred. Ti
   with one clock read at its start and one at its end. From the image's disassembly, those two reads cost about 500
   instructions a poll, about one word's cost. Each word costs about 460 instructions through the radio platform's
   register access, including five counter reads, each behind an ISB, and two DSB SY barriers. The timing therefore adds
-  under 1% to a poll that moves a full FIFO, and the decoder's bytes per poll show the share for any run.
+  under 1% to a poll that moves a full FIFO, and the decoder's bytes per poll show the share for any run. With
+  descriptor DMA ([SDIO](../sdio.md#cmd53-data-moves-by-descriptor-dma)) no word passes through the CPU: the part then
+  times the cache clean before each transfer and the invalidate after each read, and the words are those the DMA moved.
 - **Controller polls:** the polls that had data to move, and how each ended: at the per-poll word budget with data
   left, at an empty FIFO, or at the request's end. CMD53 reads and their blocks give the chip's aggregation.
 - **Waits:** each time the owner blocks, the radio's interrupt handler stamps the first interrupt. The owner's wait
@@ -496,6 +504,105 @@ dropped frames. Over the 4,237 ms window:
 The copy moved 1,585,792 words at 1,046 ns a word (1,876 cycles at 1,794 MHz), 3.8 MB/s, against the bus's 12.5 MB/s;
 the bus itself is never waited on. The prediction of 0.3 to 0.6 us a word missed: the platform's per-word access path
 costs about three times the instruction count it was predicted from. No part dominates; the copy is the largest.
+
+The cost was the access path, not the FIFO: each word passed the platform's whole register admission, and the SD card
+core, which admits once per burst, moves 21.9 MB/s through the same kind of FIFO. The board kernel moves all SMHC data
+by descriptor DMA, and so does the radio now ([SDIO](../sdio.md#cmd53-data-moves-by-descriptor-dma)). With it (entry
+1796805268294727684-663ac163) the same fetch took 3,952 ms, 8.49 Mbit/s, at the same 54 Mbit/s legacy rate with no
+dropped frames. Over the 4,017 ms window:
+
+| Part | Time | Share | Body rate without it |
+| --- | --- | --- | --- |
+| Idle, waiting for the radio | 2,105 ms | 52% | 17.8 Mbit/s |
+| Owner's other work or preempted | 1,499 ms | 37% | 13.5 Mbit/s |
+| Other waits | 213 ms | 5% | 9.0 Mbit/s |
+| Card, waiting for the bus | 160 ms | 4% | 8.8 Mbit/s |
+| Waiting to be scheduled after the interrupt | 32 ms | 0.8% | 8.6 Mbit/s |
+| Cache maintenance (was the FIFO copy) | 8 ms | 0.2% | 8.5 Mbit/s |
+
+The copy part fell from 1,659 ms to 8 ms (4.8 ns a word), inside the prediction of under 50 ms. The throughput
+prediction of 11 to 24 Mbit/s missed. The time the copy freed went to waiting for the radio's next frame, up from
+1,209 ms to 2,105 ms, and to the owner's other work, up from 1,082 ms to 1,499 ms over 14,929 wakes (4,693 of them on
+the interrupt). The card part is now visible because the owner waits for the DMA instead of copying behind the bus. The
+owner drains the chip sooner, so there are more reads (3,022 against 1,884) carrying fewer blocks (3.98 against 5.77).
+The host path no longer bounds the body: the radio sits idle half of the window, so frames arrive no faster than
+8.5 Mbit/s from the link or the internet path. A peer on the local network separates the two.
+
+### A measurement peer on the local network separates the link from the internet path
+
+A public host's path adds its own round trip and loss, so the data stage first asks the local network for a
+measurement peer (`tools/lan_peer.py`, run on a host on the same network). The client opens a UDP socket and sends
+`sunstone-lan-peer?` to port 41730 of the broadcast address, waiting 500 ms for the answer `sunstone-lan-peer!`, up to
+four times. Some access points do not pass broadcasts between stations, so a build may name the peer's address
+(`SUNSTONE_LAN_PEER` in `cmake/sunstone-os-core.cmake`) and every second ask then goes to it. Such an image holds a
+local address and is not kept. With no answer the HTTP exchange runs as before. With an answer the client connects to
+the peer's port 41730 and runs four phases, which the peer times on its own clock:
+
+1. **Idle.** The client waits for the peer's `G` while the peer measures the idle round trip for 3 s.
+2. **Upload.** The client sends 4 MiB as fast as the stack takes it.
+3. **Download.** The peer sends 4 MiB, and the client answers `D` after the last byte. The record's data section and
+   time split cover this phase, so they compare with the HTTP exchange's.
+4. **Frames.** The stream has 150 slots at 30 a second. Each frame is 100,000 bytes, which is 24 Mbit/s, a compressed
+   camera stream. When the stack has taken the previous frame, the client sends the newest frame whose slot has come.
+   A frame whose slot passed while another was sending is skipped, as a robot drops a stale image. Each frame begins
+   with a 16-byte header: `SSFR`, its slot, the microseconds from the stream's origin to its first send, and the frames
+   skipped so far.
+
+The peer pings the board and its own default gateway every 10 ms throughout, so the board's round trip can be read
+beside the host's own leg to the access point. A frame's latency runs from its slot to its last byte at the peer. The
+peer relates the two clocks by the smallest difference between a frame's first bytes arriving and the board's first
+send of it, so latencies read short by the network's shortest one-way delay. The data section's flags record that the
+peer answered (bit 5), that the stack took an ask (bit 6) and that a datagram came back (bit 7). The peer's output holds
+no address.
+
+The first run with a peer (entry 1796809291228646088-d33c4df8, rx rate 54 Mbit/s legacy, no dropped frames) measured:
+
+| Measure | Peer's clock | Bound and limit |
+| --- | --- | --- |
+| Upload | 1.65 Mbit/s | 2 segments per round trip: 2,920 B over the 13.5 ms p50 round trip is 1.73 Mbit/s |
+| Download | 12.7 Mbit/s (board: 12.9) | 23.9 Mbit/s air; the owner's work binds (below) |
+| Round trip, idle | p50 13.1 ms, p99 57 ms | The host's own leg to its gateway: p50 10.2 ms, p99 55 ms |
+| Round trip, upload | p50 13.5 ms, p99 214 ms | Host leg p50 9.9 ms, p99 94 ms |
+| Round trip, download | p50 107 ms, p99 191 ms | Host leg p50 11.3 ms: the queue is on the board's side |
+
+The host is on Wi-Fi with power save, so most of the idle round trip is its own leg; the medians differ by
+about 3 ms. The frame stream ran, but the peer then waited for a close that never came: closing a connected socket
+discards it without a FIN, so the stream's end showed only as silence and the peer kept no frames. The peer now ends
+the stream after 2 s of silence.
+
+- **Upload.** The send stream is four segments and the stack's send window is half of it
+  (`ipconfigTCP_TX_BUFFER_LENGTH`, `FreeRTOS_Sockets.c`), so the upload is two segments per round trip and falls as the
+  round trip grows. The prediction of 2.5 to 7 Mbit/s assumed a round trip of 3.3 to 9 ms. The measured round trip was
+  13.5 ms, and the two-segment rate over it matches within 5%. The earlier run of this image's predecessor (entry
+  1796809103107680923-6537b8bb) failed its first upload send: the network service took the stack's `-ENOSPC` for a
+  full send stream as a failure ([radio-network.md](../radio-network.md)).
+- **Download.** Over a 2,621 ms window the owner's other work took 1,590 ms (61%), idle 632 ms (24%), other waits
+  224 ms (9%), card 139 ms (5%), scheduling 28 ms and cache maintenance 9 ms. Without the owner's other work the body
+  would take 1,031 ms, 32.5 Mbit/s, above the air's 23.9. Idle fell from 52% on the internet path (run 663ac163) to 24%.
+  The owner's other work, about 1.5 s per 4 MiB in all three runs, is per frame: about 15,700 wakes, 4,236 of them on
+  the interrupt, about 100 us each.
+- **Round trip under download.** The 1.67 MB receive window lets the sender fill the access point's queue for the
+  board; the round trip rises by about 95 ms while the host's own leg does not.
+
+With the HT, VHT and HE capabilities (entry 1796810345882506817-37d58d46, strictly increasing CCMP replay check,
+no dropped frames) the access point sent HE MCS 11 at 20 MHz, 143 Mbit/s:
+
+| Measure | Peer's clock | Bound and limit |
+| --- | --- | --- |
+| Upload | 1.11 Mbit/s, 30.3 s | 2 segments per round trip: 2,920 B over the 21.3 ms p50 round trip is 1.10 Mbit/s |
+| Download | 12.4 Mbit/s | The owner idle 55% of its 2,721 ms window |
+| Round trip, idle | p50 11.5 ms, p99 65 ms | Host leg p50 8.7 ms, p99 66 ms |
+| Round trip, upload | p50 21.3 ms, p99 153 ms | Host leg p50 11.9 ms, p99 137 ms |
+| Round trip, download | p50 73 ms, p99 238 ms; 43 of 271 lost | Host leg p50 11.1 ms, none lost |
+| Frames | 3 of 150, 1.3 s late | The upload used the stage's time |
+
+- **Upload.** The two-segment send window still binds, at the longer round trip under upload. The upload took 30.3 s,
+  so the client's bound passed during the frame stream and the data section reports a timeout. The connect took
+  3.07 s: one SYN or its answer was lost and TCP's first retransmission timer is 3 s.
+- **Download.** The owner was idle for most of the window and the peer lost 16% of its pings to the board while
+  losing none to its gateway. Under block acknowledgement the access point retransmits a lost MPDU after later
+  MPDUs of its TID, and this image's strictly increasing replay check discarded each retransmission
+  ([radio-data.md](../radio-data.md) describes the window that accepts them).
 
 ### The exchange is bounded by the startup deadline
 
