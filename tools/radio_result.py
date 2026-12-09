@@ -27,6 +27,14 @@ HOST_TIMEOUT_BYTES = 80  # struct a733_radio_host_timeout, present when head fla
 SCAN_SKIPS_BYTES = 24    # struct aic8800_wifi_scan_skips, present when head flags bit 20 is set; before the host timeout
 QUEUE_BYTES = 548        # struct a733_radio_queue, present when head flags bit 22 is set; before the scan skips
 QUEUE_SAMPLES = 64       # AIC8800_QUEUE_SAMPLES
+# The event timeline (include/radio_timeline.h), present when head flags bit 23 is set; before the scan skips. Its
+# length is in its trailer, which ends it.
+TIMELINE_TRAILER = struct.Struct('<5I2H')
+TIMELINE_GAP_HEAD = struct.Struct('<2I2B3H')
+TIMELINE_EVENT = struct.Struct('<IBBH')
+# enum radio_timeline_kind.
+TIMELINE_KINDS = ('none', 'tx_start', 'tx_end', 'rx_status', 'rx_read', 'credit', 'sleep', 'wake', 'enqueue',
+                  'dequeue', 'phase')
 # enum aic8800_wifi_skip (include/aic8800_wifi.h).
 SKIP_REASONS = ('short', 'channel', 'elements', 'other')
 EXCHANGE_PHASES = ('up_reference', 'up_current', 'down', 'stream')
@@ -43,7 +51,7 @@ STOP_REASONS = ['external', 'deadline', 'completion', 'clock', 'link', 'generati
 TRANSPORT_ERRORS = ['none', 'host', 'timeout', 'setup', 'rx-bounds', 'unsupported-irq', 'message', 'firmware',
                     'runtime', 'wifi', 'data']
 # Record versions this decoder reads (A733_RADIO_RESULT_VERSION). Admission refuses an image that writes another.
-VERSIONS = (2, 3, 4, 5, 6, 7, 8)
+VERSIONS = (2, 3, 4, 5, 6, 7, 8, 9)
 RSN_CHECKS = ['passed', 'no-element', 'too-long', 'malformed', 'group-not-ccmp', 'pairwise-no-ccmp', 'mfp-required',
               'no-psk', 'other']
 # Suite types under OUI 00-0F-AC (IEEE 802.11-2020 Table 9-149 and Table 9-151).
@@ -95,6 +103,16 @@ def decode(data):
             raise ValueError('radio result scan skips section is longer than the record')
         total -= SCAN_SKIPS_BYTES
         scan_skips = decode_scan_skips(data[total:total + SCAN_SKIPS_BYTES])
+        data = data[:total]
+    timeline = None
+    if flags_of(data) & 8388608:
+        if total < HEAD_BYTES + TIMELINE_TRAILER.size:
+            raise ValueError('radio result timeline section is longer than the record')
+        size = TIMELINE_TRAILER.unpack_from(data, total - TIMELINE_TRAILER.size)[0]
+        if size < TIMELINE_TRAILER.size or total < HEAD_BYTES + size:
+            raise ValueError('radio result timeline section is longer than the record')
+        total -= size
+        timeline = decode_timeline(data[total:total + size])
         data = data[:total]
     queue = None
     if flags_of(data) & 4194304:
@@ -286,6 +304,7 @@ def decode(data):
     result['phases'] = decode_phases(data[at:at + phases_bytes]) if phases_bytes else None
     result['queue'] = queue
     result['scan_skips'] = scan_skips
+    result['timeline'] = timeline
     result['host_timeout'] = host_timeout
     return result
 
@@ -305,6 +324,41 @@ def decode_queue(raw):
     return {'markers': markers, 'confirmed': confirmed, 'lost': lost, 'holds': holds, 'limit_min': limit_min,
             'limit_max': limit_max, 'limit': limit, 'sojourn_max_us': sojourn_max, 'stride': stride,
             'samples': samples}
+
+
+def decode_timeline_events(raw, count):
+    """[microseconds since the timeline started, kind, a, b] per event (include/radio_timeline.h for a and b)."""
+    out = []
+    for i in range(count):
+        us, kind, a, b = TIMELINE_EVENT.unpack_from(raw, i * TIMELINE_EVENT.size)
+        out.append([us, TIMELINE_KINDS[kind] if kind < len(TIMELINE_KINDS) else kind, a, b])
+    return out
+
+
+def decode_timeline(raw):
+    """The event timeline section: the longest silences kept, each with the events around it, and the ring's last
+    events. stream_origin_us is the frame stream's origin on the timeline, which tools/lan_peer.py aligns with its
+    own clock (None before the stream)."""
+    size, logged, silences, origin, tail, gaps, silence_ms = TIMELINE_TRAILER.unpack_from(raw, len(raw) - TIMELINE_TRAILER.size)
+    at, kept = 0, []
+    for _ in range(gaps):
+        if at + TIMELINE_GAP_HEAD.size > len(raw):
+            raise ValueError('radio result timeline gaps exceed the section')
+        start, end, direction, phase, events, cut, _ = TIMELINE_GAP_HEAD.unpack_from(raw, at)
+        at += TIMELINE_GAP_HEAD.size
+        if at + events * TIMELINE_EVENT.size > len(raw):
+            raise ValueError('radio result timeline gap events exceed the section')
+        kept.append({'direction': ('receive', 'transmit')[direction] if direction < 2 else direction,
+                     'phase': EXCHANGE_PHASES[phase - 1] if 1 <= phase <= 4 else phase,
+                     'start_us': start, 'end_us': end, 'silence_ms': round((end - start) / 1000, 3),
+                     'cut': None if cut == 0xffff else cut,
+                     'events': decode_timeline_events(raw[at:], events)})
+        at += events * TIMELINE_EVENT.size
+    if at + tail * TIMELINE_EVENT.size + TIMELINE_TRAILER.size != len(raw):
+        raise ValueError('radio result timeline length does not match its contents')
+    return {'logged': logged, 'silences': silences, 'silence_threshold_ms': silence_ms,
+            'stream_origin_us': None if origin == 0xffffffff else origin,
+            'gaps': sorted(kept, key=lambda g: -g['silence_ms']), 'tail': decode_timeline_events(raw[at:], tail)}
 
 
 def decode_scan_skips(raw):
