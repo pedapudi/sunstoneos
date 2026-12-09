@@ -7,8 +7,8 @@ JSON. The board finds it by a UDP broadcast to PORT and connects to it over TCP.
 1. measures the idle round trip for IDLE_S with ICMP echoes, then sends 'G';
 2. times the board's UP_BYTES upload, first byte to last, with the board's reference flow control; reads the board's
    station report (REPORT: b'SSTA', the firmware's rate_info for the station's transmissions and its failed
-   transmissions, little-endian), sends 'G' again, and times a second UP_BYTES upload with the board's current flow
-   control, followed by its report;
+   transmissions, little-endian), then sends 'G' and times an UP_BYTES upload with the board's current flow control,
+   followed by its report, twice;
 3. sends DOWN_BYTES and times them to the board's 'D', which the board sends after the last byte;
 4. reads the board's frame stream to its end: FRAMES slots at FRAME_RATE a second, FRAME_BYTES each, every frame led by
    a 16-byte header (b'SSFR', its slot, the microseconds from the stream's origin to its first send, the frames the board
@@ -57,7 +57,9 @@ FRAMES = 150
 FRAME_RATE = 30
 HEAD = struct.Struct('<4sIII')
 REPORT = struct.Struct('<4sII')
-UPLOADS = ('up', 'up_current')  # reference flow control, then current (apps/board/radio.c LAN_UPLOADS)
+# Reference flow control, then current twice, so a busy air shows as a difference between the repeats
+# (apps/board/radio.h BOARD_RADIO_LAN_UPLOADS).
+UPLOADS = ('up', 'up_current', 'up_current_2')
 # hal_desc.h FORMATMOD_* for union rwnx_rate_ctrl_info formatModTx.
 TX_FORMATS = ['non-HT', 'non-HT-dup-OFDM', 'HT-MF', 'HT-GF', 'VHT', 'HE-SU', 'HE-MU', 'HE-ER']
 # The peer's own choices.

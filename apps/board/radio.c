@@ -936,7 +936,7 @@ static void timing_window(struct board_radio *r,int done)
  *
  * From the first upload to the exchange's end the owner asks for the station's statistics every STATION_US, kept in the
  * Wi-Fi worker's answers. */
-#define LAN_UPLOADS 2u /* the local exchange's uploads: reference flow control, then current */
+#define LAN_UPLOADS BOARD_RADIO_LAN_UPLOADS /* the local exchange's uploads: reference flow control, then current */
 #define STATION_US 1000000u
 /* Ask the firmware for the station's statistics through the Wi-Fi worker; 1 if sent. */
 static int station_ask(struct board_radio *r)
@@ -1803,7 +1803,7 @@ static void lan_submit(struct board_radio *r)
     case LAN_DOWN:q.operation=SUNSTONE_NET_RECEIVE;q.bytes=SUNSTONE_NET_BYTES;step=4;break;
     case LAN_ACK:q.operation=SUNSTONE_NET_SEND;q.bytes=1;q.payload[0]='D';break;
     case LAN_REPORT:{
-        const unsigned i=r->lan_round-1u<2u?r->lan_round-1u:1u;
+        const unsigned i=r->lan_round-1u<LAN_UPLOADS?r->lan_round-1u:LAN_UPLOADS-1u;
         const uint32_t words[3]={0x41545353u,r->station_rate[i],r->station_failed[i]}; /* "SSTA" */
         q.operation=SUNSTONE_NET_SEND;q.bytes=LAN_REPORT_BYTES;memcpy(q.payload,words,LAN_REPORT_BYTES);break;}
     case LAN_STREAM:{

@@ -143,6 +143,13 @@ affinity may run on any A55 core, core 0 included (`os_space_default_affinity` i
 task on that core; it does not keep OS services off that core. Core 0's
 services run there whatever the application pins.
 
+**Keep application tasks off core 0.** The network service (the radio owner and
+the IP task) runs on core 0, and an application task there competes with it for
+the core. A task that sends on a socket from core 0 can keep the IP task from
+running at all, so nothing is transmitted until the socket's send stream is
+full ([docs/radio-network.md](radio-network.md)). Give every task that uses the
+network an affinity of cores 1 to 7, such as `SS_CORES_A55 & ~SS_CORE(0)`.
+
 **Priorities.** FreeRTOS priorities in this OS run from 0 to 7
 (`configMAX_PRIORITIES` is 8 in [include/FreeRTOSConfig.h](../include/FreeRTOSConfig.h)).
 `ss_main_task` refuses a main-task priority of 0 or 8 or more. Most applications

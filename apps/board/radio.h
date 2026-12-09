@@ -158,8 +158,8 @@ struct board_radio {
      * next slot, the current frame's bytes taken, the frames skipped, the current frame's header and the time the client
  * waits until before the next slot. */
     unsigned lan_step,lan_attempts,lan_bytes,lan_frame,lan_frame_bytes,lan_skipped;
-    /* The local exchange uploads twice, first with the transport's reference flow control and then with its current
-     * one (aic8800_sdio_transport.h flow_reference); after each, the owner asks the firmware for the station's transmit
+    /* The local exchange uploads BOARD_RADIO_LAN_UPLOADS times, first with the transport's reference flow control and
+     * then with its current one (aic8800_sdio_transport.h flow_reference); after each, the owner asks the firmware for the station's transmit
      * statistics and the client sends them to the peer. lan_round: uploads done. station_wanted (client) and
      * station_done (owner): the round asked for and answered. station_rate, station_failed: each round's answer, written
      * by the owner before station_done. The owner's own: flow_set once it has chosen the reference flow control,
@@ -169,9 +169,12 @@ struct board_radio {
      * STATION_US (radio.c station_poll): sample_due, the next, on the deadline clock. The CPU0 supervisor's stall
      * watch (board_radio_watch) keeps its own state in watch. */
     unsigned lan_round;
+    /* The uploads: one with the reference flow control, then BOARD_RADIO_LAN_UPLOADS - 1 with the current one, so a
+     * busy air shows as a difference between repeats rather than confounding one measurement. */
+#define BOARD_RADIO_LAN_UPLOADS 3u
     atomic_uint station_wanted,station_done,sampling;
-    uint32_t station_rate[2],station_failed[2];
-    uint8_t flow_set,station_asking,station_index[2];
+    uint32_t station_rate[BOARD_RADIO_LAN_UPLOADS],station_failed[BOARD_RADIO_LAN_UPLOADS];
+    uint8_t flow_set,station_asking,station_index[BOARD_RADIO_LAN_UPLOADS];
     uint64_t sample_due;
     /* Written only by board_radio_watch: the next sample's time, the frames on the bus when sampling began and at
      * sent_at (when the count last changed), the last three samples (newest first) and done once it has failed. */

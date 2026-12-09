@@ -1,6 +1,6 @@
 --- main.c
 +++ main-os.c
-@@ -1,4 +1,14 @@
+@@ -1,4 +1,15 @@
 -#include "application.h"
 +/* Generated in the build directory, where "application.h" would name the
 + * generated application header. */
@@ -9,6 +9,7 @@
 +#include "supervisor-wait.h"
 +#include "cpu-return.h"
 +#include "radio-quiesce.h"
++#include "a733_smp_placement.h"
 +extern int os_usb_quiesce_start(void) __attribute__((weak));
 +#ifdef SUNSTONE_A733_USB_FAILURE_TEST
 +extern void os_usb_failure_checkpoint(unsigned);
@@ -359,7 +360,7 @@
      TaskFunction_t functions[]={pmic,board_usb0_task,typec,power,board_host_task,radio_owner,radio_client,supervise};
      const char *names[]={"board-pmic","board-usb0","board-typec","board-power","board-usb2","board-radio","board-net","board-watchdog"};
      for(unsigned i=0;i<8;++i){
-@@ -411,10 +585,14 @@
+@@ -411,10 +585,19 @@
          board.handles[i]=xTaskCreateStatic(functions[i],names[i],2048,NULL,!i?3:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);
          if(!board.handles[i])platform_panic("board tasks",5);
  #if configNUMBER_OF_CORES > 1
@@ -367,13 +368,18 @@
 -#endif
 +        /* Core 0 keeps the supervisor, which publishes the EL3 stop record of the returning and resident lifetimes and
 +         * closes the CPU return there (apps/os/cpu-return.c), the PMIC owner, the USB0, Type-C and power owners with their
-+         * core-0 interrupt routes, the radio owner and client, and USB2 without its interrupt. USB2 with its interrupt
-+         * runs on the service mask and is woken from core 0 (docs/designs/service-placement.md). */
++         * core-0 interrupt routes, the radio owner, and USB2 without its interrupt. USB2 with its interrupt runs on the
++         * service mask and is woken from core 0 (docs/designs/service-placement.md). The radio's client (board-net) is
++         * application code and runs on the A55 application cores: its socket sends cross to the IP task (priority 3) and
++         * the radio owner (4) on core 0, with backpressure at the socket. On core 0 the client and the owner traded its
++         * sends while the IP task did not run, and each upload began with 120 ms in which nothing was transmitted (run
++         * 1796853323608576526-acd25217). */
  #ifdef SUNSTONE_BOARD_USB2_IRQ
 -        if(i==4)vTaskCoreAffinitySet(board.handles[i],1);
 +        if(i!=4)
 +#endif
 +        vTaskCoreAffinitySet(board.handles[i],1);
++        if(i==6)vTaskCoreAffinitySet(board.handles[i],A733_SMP_A55_MASK&~A733_SMP_SERVICE_MASK);
  #endif
      }
      if(!a733_native_usb_bind(&providers.shared,board.handles[0],board.handles[1]))platform_panic("board bind",6);

@@ -364,7 +364,8 @@ static unsigned data_response_bytes,data_header_bytes;
  * 100 ms while the fourth frame is sent. */
 enum {LAN_COMPLETE,LAN_NONE,LAN_SKIP,LAN_BAD_GO,LAN_CASES};
 static const uint8_t lan_address[4]={0xc0,0xa8,0x2a,0x63};
-/* The peer's side (tools/lan_peer.py): 'G' before each of the two uploads, the board's station report after each. */
+/* The peer's side (tools/lan_peer.py): 'G' before each of the BOARD_RADIO_LAN_UPLOADS uploads, the board's station
+ * report after each. */
 static unsigned lan_variant,lan_asks,lan_closes,lan_go,lan_up,lan_down,lan_acks,lan_frames,lan_frame_at,lan_skipped,lan_jumped,
     lan_reports;
 static int lan_last_slot;
@@ -395,7 +396,7 @@ static int lan_receive(struct sunstone_net_reply *r)
             for(unsigned i=4;i<12;++i)assert(!q->payload[i]);
             ++lan_reports;r->stack_result=12;break;
         }
-        if(!lan_acks){assert(lan_reports==2&&lan_down==4194304u&&q->bytes==1&&q->payload[0]=='D');lan_acks=1;r->stack_result=1;break;}
+        if(!lan_acks){assert(lan_reports==BOARD_RADIO_LAN_UPLOADS&&lan_down==4194304u&&q->bytes==1&&q->payload[0]=='D');lan_acks=1;r->stack_result=1;break;}
         {
             assert(q->bytes==(100000u-lan_frame_at<SUNSTONE_NET_BYTES?100000u-lan_frame_at:SUNSTONE_NET_BYTES));
             const unsigned take=q->bytes>1000?1000u:q->bytes;
@@ -419,11 +420,11 @@ static int lan_receive(struct sunstone_net_reply *r)
             memcpy(r->address,lan_address,4);r->port=41730;memcpy(r->payload,"sunstone-lan-peer!",18);r->bytes=18;
             r->stack_result=18;break;
         }
-        if(lan_go<2&&lan_reports==lan_go){
+        if(lan_go<BOARD_RADIO_LAN_UPLOADS&&lan_reports==lan_go){
             assert(q->bytes==1&&lan_up==lan_go*4194304u);
             r->payload[0]=lan_variant==LAN_BAD_GO?'X':'G';r->bytes=1;r->stack_result=1;++lan_go;break;}
         {
-            assert(lan_up==2u*4194304u&&lan_reports==2&&q->bytes==SUNSTONE_NET_BYTES);
+            assert(lan_up==BOARD_RADIO_LAN_UPLOADS*4194304u&&lan_reports==BOARD_RADIO_LAN_UPLOADS&&q->bytes==SUNSTONE_NET_BYTES);
             const unsigned want=4194304u-lan_down<SUNSTONE_NET_BYTES?4194304u-lan_down:SUNSTONE_NET_BYTES;
             r->bytes=(uint16_t)want;r->stack_result=(int)want;lan_down+=want;
         }
@@ -1150,7 +1151,7 @@ int main(void)
                 switch(variant){
                 case LAN_COMPLETE:case LAN_SKIP:
                     /* Two asks, the discovery's close, the stream and the close; the record holds the download. */
-                    assert(lan_asks==2&&lan_closes==2&&lan_up==2u*4194304u&&lan_reports==2&&lan_down==4194304u&&lan_acks==1&&
+                    assert(lan_asks==2&&lan_closes==2&&lan_up==BOARD_RADIO_LAN_UPLOADS*4194304u&&lan_reports==BOARD_RADIO_LAN_UPLOADS&&lan_down==4194304u&&lan_acks==1&&
                         !lan_frame_at);
                     assert(d->flags==(A733_RADIO_DATA_COMPLETE|A733_RADIO_DATA_LOCAL|A733_RADIO_DATA_ASKED|A733_RADIO_DATA_HEARD)&&!d->result&&!d->status&&
                         !d->header_bytes&&d->body_bytes==4194304u&&d->receives==2850&&d->us_connect==10&&d->us_first&&d->us_body);

@@ -81,6 +81,21 @@ two-segment window, and it stalls when the adapter does not re-arm the waiting s
 A production image must link the same adapter, allocator, stack sources,
 configuration, and socket disposal hook with its qualified platform binding.
 
+## Network service tasks run on core 0; their clients do not
+
+The radio owner, which runs the network service and the transport, and the IP task run on core 0, the service core.
+The owner runs at priority 4, above the IP task at 3, so frames drain toward the chip as soon as the IP task produces
+them. A client of the service is application code and runs on the application cores, 1 to 5 for an A55 task
+(`A733_SMP_A55_MASK` less `A733_SMP_SERVICE_MASK`, [include/a733_smp_placement.h](../include/a733_smp_placement.h)).
+Its requests cross cores into the service, and a full send stream holds the request at the socket until an
+acknowledgement frees room.
+
+A client on core 0 at the owner's priority starves the IP task. Each send of up to 1,472 bytes is a request that wakes
+the owner, so the client and the owner trade the core while the IP task, below them, does not run until the send
+stream (3.35 MB) is full. In run 1796853323608576526-acd25217 each upload began with 120 ms in which nothing was
+transmitted, and echoes to the board waited as long. A client below the IP task on core 0 avoids the starvation but
+competes with the service for one core; run 1796853579476798956-0a3908e9 uploaded at 12 and 32 Mbit/s that way.
+
 ## Ownership and memory remain bounded
 
 The service has four registered client tasks and four sockets. Each client

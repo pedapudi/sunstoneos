@@ -85,7 +85,8 @@ client on another core pays one cross-core wake for each completion wake.
 - **The supervisor.** The CPU return's close sequence notifies the terminals of cores 1 to 7 and then its own core's
   terminal last, so the priority-7 terminal cannot preempt the other seven notifications (`cpu-return.c:322-327`).
   The sequence fails with `0x73f` on any other core.
-- **The tick pollers:** the PMIC owner, `board-typec`, `board-power` and the radio owner and client.
+- **The tick pollers:** the PMIC owner, `board-typec`, `board-power` and the radio owner. The radio's client is
+  application code and runs on the A55 application cores (docs/radio-network.md).
   Each wakes every tick to poll. On another core each would add one wake per millisecond to a core that is otherwise
   idle or running application work. Making them event-driven is open work outside this design. Until then, stage 2
   gives the three that use the default affinity an explicit core-0 affinity.
