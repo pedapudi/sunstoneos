@@ -183,8 +183,8 @@ and the prediction then gets the measured DC rule as a stated, tested model of t
 Interface: `ss_video_encode_submit` and `ss_video_encode_reap` queue pictures (four ahead) on one open; `ss_video_encode_jpeg` is one
 picture through the same queue. The application's two regions are mapped for the device whole, once, so a ring of pictures inside them
 costs no mapping; each picture's extents are page aligned, the output capacity is the job's, and the owner cleans the picture's lines and
-cleans-and-invalidates the output's by range. Picture 0 runs the executor's full sequence. Each later picture starts with one batch of 25
-stores (the 24 programming words and the trigger, plain stores to the Device mapping and one barrier) and finishes under one hold
+cleans-and-invalidates the output's by range. Picture 0 runs the executor's full sequence. Each later picture starts with one batch of 8
+stores (the 6 words that carry the job, the output bit position and the trigger, plain stores to the Device mapping and one barrier) and finishes under one hold
 (status, acknowledgment, bit count). While the device encodes picture n the owner prepares n+1; at the interrupt it finishes n, starts n+1
 and only then does n's remaining work.
 
@@ -197,6 +197,17 @@ Run `1796820439367476694-a5bd70ae` (port 3-1), 64 pictures of 640 by 480 at qual
 | Device idle between pictures | 25.9 us mean, 26.9 us worst |
 | Owner CPU time per picture | 230 us median, 779 us p99 (the first pictures of the ring) |
 | Smooth pictures, fast start against full sequence | all 64 bit for bit equal: the quantiser and the reset persist |
+
+**What a later picture writes, and the check.** The first stream run wrote the 24 programming words and the trigger. Writing only the 6 job words
+(the three picture addresses, the output start, end and capacity) and the trigger failed on the board: the pictures after the first grew by
+a picture each, because the part advances the output bit position (0xb88) through a picture. That word and the job words and the trigger are the 8
+stores; the 17 others hold their values, the quantiser, resets and enables among them, which the run showed with every smooth picture bit for bit equal
+to the full sequence's. `checks/video-encode-stream.py` guards this on the host: against a model of the registers it proves the
+register file after a stream start equals the full sequence's for the same job, that the words written are the ones that differ between two
+jobs' full sequences (derived by comparison) plus 0xb88 and the trigger, then the acknowledgment, in one batch hold and one finish hold; it reads the
+AArch64 assembly of the batch write for one DSB SY, the stores with none between, and one DSB SY after; and it refuses 12 mutants: each barrier
+dropped or moved, a stale address, an address or the capacity left out, the bit position left out, a constant word or the quantiser rewritten,
+the trigger first and the batch split into holds. A model of storage cannot show a register that the part advances; the board run did.
 
 **What the device's quantiser does.** The textured picture (hashed noise on every sample) gives every coefficient position energy. Its PSNR is
 31.22, 35.15 and 35.13 dB against the standard quantiser's prediction of 31.23, 35.17 and 35.15, within 0.05 dB. AC levels differ from the

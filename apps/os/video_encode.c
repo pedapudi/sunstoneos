@@ -452,7 +452,7 @@ static int advance_to(enum a733_jpeg_encode_state state)
 }
 /* The stream (include/sunstone_video_encode.h): pictures queue, and the owner works them in order. The first goes through
  * the executor's full sequence (identity, preparation, resets, enables, programming and quantiser); each later one starts with
- * a single batch of the 25 words that differ (the addresses and the trigger) and finishes under one hold (status,
+ * a single batch of the 7 words that differ (the addresses, the capacity and the trigger) and finishes under one hold (status,
  * acknowledgment, bit count), and the register stores are plain stores with one barrier before the trigger. While the device
  * encodes picture n the owner prepares n+1 (header, cache lines); at the interrupt it finishes n, starts n+1 at once and
  * only then does n's remaining work (the output lines, the end-of-image marker, the hash, the answer), which overlaps n+1's

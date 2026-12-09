@@ -29,8 +29,17 @@ static void programmed(const struct a733_jpeg_encode_run *s,unsigned i,uint32_t 
 {programmed_job(&s->job,i,o,v);}
 void a733_jpeg_encode_frame_pairs(const struct a733_jpeg_encode_job *j,uint32_t pairs[A733_JPEG_ENCODE_FRAME_PAIRS][2])
 {
-    for(unsigned i=0;i<24;++i)programmed_job(j,i,&pairs[i][0],&pairs[i][1]);
-    pairs[24][0]=0xb18;pairs[24][1]=0x10008;
+    /* The programming words that carry the job (checks/video-encode-stream.py derives this set from two jobs) and the output
+     * bit position, which the part advances through a picture and so must start each one afresh (board run
+     * 1796820439367476694-a5bd70ae's successor: with it left out, pictures 1 to 3 came out 27,480, 40,906 and 54,332 bytes). */
+    static const uint16_t job_words[]={0xa78,0xa7c,0xa80,0xb80,0xb84,0xb88,0xb8c};
+    unsigned n=0;
+    for(unsigned i=0;i<24;++i) {
+        uint32_t o,v;
+        programmed_job(j,i,&o,&v);
+        for(unsigned k=0;k<sizeof(job_words)/sizeof(*job_words);++k)if(o==job_words[k]){pairs[n][0]=o;pairs[n][1]=v;++n;}
+    }
+    pairs[n][0]=0xb18;pairs[n][1]=0x10008;
 }
 size_t a733_jpeg_encode_file_bytes(uint32_t bits,uint32_t capacity)
 {

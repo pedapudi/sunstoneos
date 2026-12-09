@@ -66,11 +66,13 @@ extern const uint32_t a733_jpeg_encode_quant[128];
 int a733_jpeg_encode_begin(struct a733_jpeg_encode_run *,const struct a733_jpeg_encode_ops *,
     void *,const struct a733_jpeg_encode_job *,uint64_t);
 int a733_jpeg_encode_poll(struct a733_jpeg_encode_run *);
-/* The batch that starts one more picture on an encoder that the first picture's full sequence (resets, enables, quantiser)
- * has already set up: the 24 programming words for the job's addresses and size, then the trigger last, 25 pairs in the
- * order of the full sequence. Quantiser, resets and stale-status clearing are not repeated; a board run has to show a
- * picture made this way equals one made the full way before a stream relies on it. */
-#define A733_JPEG_ENCODE_FRAME_PAIRS 25u
+/* The batch that starts one more picture on an encoder that the first picture's full sequence (resets, enables, quantiser,
+ * the programming words) has already set up: the words that depend on the job (the three picture addresses, the output start
+ * and end and its capacity), the output bit position that the part advances as it writes (0xb88: left alone it carries over
+ * from the previous picture and the file grows, which the first board stream showed), and then the trigger, 8 pairs. Nothing
+ * else is written: the register file afterwards is the one the full sequence makes for the same job
+ * (checks/video-encode-stream.py proves it against a model, and derives the set of job words by comparing two jobs). */
+#define A733_JPEG_ENCODE_FRAME_PAIRS 8u
 void a733_jpeg_encode_frame_pairs(const struct a733_jpeg_encode_job *,uint32_t pairs[A733_JPEG_ENCODE_FRAME_PAIRS][2]);
 /* The jpeg file size in bytes from the bit count read at completion (the header, the entropy data and the end-of-image
  * marker the part does not write), or 0 when the count is outside the part's rules for a job of this capacity. */

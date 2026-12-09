@@ -301,14 +301,14 @@ static void encode_case(void)
     {
         uint32_t pairs[A733_JPEG_ENCODE_FRAME_PAIRS][2];
         a733_jpeg_encode_frame_pairs(&job,pairs);
-        assert(pairs[24][0]==0xb18&&pairs[24][1]==0x10008&&pairs[0][0]==0xa00);
+        assert(pairs[A733_JPEG_ENCODE_FRAME_PAIRS-1][0]==0xb18&&pairs[A733_JPEG_ENCODE_FRAME_PAIRS-1][1]==0x10008&&pairs[0][0]==0xa78);
         c.trig=c.acked=c.status_polls=0;
         const unsigned before=c.jpeg_writes;
         const struct a733_jpeg_encode_ops *ops=a733_encode_platform_jpeg_ops();
-        assert(ops->write_many(&x.p,42,pairs,A733_JPEG_ENCODE_FRAME_PAIRS,2000000)==1&&c.trig&&c.jpeg_writes==before+25&&!c.lock);
+        assert(ops->write_many(&x.p,42,pairs,A733_JPEG_ENCODE_FRAME_PAIRS,2000000)==1&&c.trig&&c.jpeg_writes==before+A733_JPEG_ENCODE_FRAME_PAIRS&&!c.lock);
         uint32_t status=0,bits=0;int f;unsigned n2=0;
         while((f=ops->finish(&x.p,42,&status,&bits,2000000))==0&&++n2<10)assert(!c.acked&&(status&15)==0);
-        assert(f==1&&(status&15)==1&&c.acked&&bits==(623u+6000u)*8u&&c.jpeg_writes==before+26&&!c.lock);
+        assert(f==1&&(status&15)==1&&c.acked&&bits==(623u+6000u)*8u&&c.jpeg_writes==before+A733_JPEG_ENCODE_FRAME_PAIRS+1&&!c.lock);
         assert(a733_jpeg_encode_file_bytes(bits,A733_JPEG_ENCODE_CAPACITY)==623u+6000u+2u&&!a733_jpeg_encode_file_bytes(623*8,A733_JPEG_ENCODE_CAPACITY));
     }
     puts("encode: 159 writes, trigger, completion, acknowledgment before the bit count, copy callback");
