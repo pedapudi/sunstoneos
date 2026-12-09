@@ -159,6 +159,7 @@ void usb2_source_reference(u32 *out){out[0]=out[1]=0;struct dwc3 d={.ref_clk=out
     cases=['admission','read','busy-read','busy-stuck','busy-stuck-platform','busy-stuck-lock','mutex-loss','bad-config','short-descriptor','bad-status','short-data','cancel','detach','unplug','hid-hs-unplug','hub-unplug','unplug-stuck','hub-detach','hub-detach-enabled','ss-hub-detach']
     cases+=['latency-reset','latency-cnr','latency-run','latency-port']
     cases+=['hub-hold','hub-hold-zero','hub-hold-expiry']
+    cases+=['irq-read','irq-race','irq-moderation','irq-unplug','irq-hub-unplug','irq-hid-hs-unplug']
     cases += [f'return-phase-{phase}' for phase in range(14)]
     cases += ['serdes-cold', 'serdes-24m', 'serdes-shared']
     cases += [f'return-ss-{phase}' for phase in range(8)]
