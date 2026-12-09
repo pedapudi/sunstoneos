@@ -163,11 +163,11 @@ def profile_bytes(prefix, evidence, firmware, stage_limit=0):
                      int.from_bytes(evidence[24:32], 'little') | 1, 0, 1, len(plan))
     for i, (freq, band, flags, power) in enumerate(plan):
         struct.pack_into('<HBBbx', raw, w + 32 + 6 * i, freq, band, flags, power)
-    # Station power save AIC8800_WIFI_POWER_ON (1): ME_CONFIG ps_on 1 and dpsm 0, the vendor's module defaults
-    # (rwnx_mod_params.c), which the driver applies only when the firmware offers power save (MM_FEAT_PS_BIT). The
-    # vendor never sends ME_SET_PS_MODE_REQ, so the station stays awake. The field follows the 42 channel slots
-    # (include/aic8800_wifi.h AIC8800_WIFI_CHANNELS).
-    raw[w + 32 + 6 * 42] = 1
+    # Station power save AIC8800_WIFI_POWER_OFF (0): ME_CONFIG ps_on 0 and dpsm 0, so the station stays awake. Power
+    # save trades latency for power and is the application's choice (docs/radio-wifi.md); this board profile serves
+    # real-time use. With ps_on 1, the vendor's default, the firmware itself puts the station in power save. The field
+    # follows the 42 channel slots (include/aic8800_wifi.h AIC8800_WIFI_CHANNELS).
+    raw[w + 32 + 6 * 42] = 0
     for i, (address, _, data) in enumerate(firmware):
         struct.pack_into('<Q', raw, PROFILE['firmware_address'] + 8 * i, address)
         struct.pack_into('<Q', raw, PROFILE['firmware_bytes'] + 8 * i, len(data))

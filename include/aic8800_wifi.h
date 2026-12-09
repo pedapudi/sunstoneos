@@ -17,9 +17,13 @@ struct aic8800_wifi_config {
     uint64_t rf_profile_record, channel_policy_record, unused;
     unsigned profile, channel_count;
     struct aic8800_wifi_channel channels[AIC8800_WIFI_CHANNELS];
-    /* Station power save requested from management configuration, one of
-     * enum aic8800_wifi_power. It applies only when the firmware reports the
-     * power-save feature; reserved bytes must be zero.
+    /* Station power save, one of enum aic8800_wifi_power, chosen by whoever
+     * opens the station: it trades latency for power. OFF (0, the default of a
+     * zeroed configuration) keeps the station awake, for real-time use. ON and
+     * DYNAMIC make the firmware put the station in power save as soon as it is
+     * configured; docs/radio-wifi.md has the measurements. A mode other than
+     * OFF applies only when the firmware reports the power-save feature;
+     * reserved bytes must be zero.
      * he: 1 to associate with HE (802.11ax), 0 (the default) to associate with
      * VHT at most. With HE the station uploads and downloads more slowly than
      * with VHT on the same access point; docs/radio-wifi.md has the measurements.

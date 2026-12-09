@@ -493,6 +493,10 @@ static int admission(void *p,const struct a733_radio_platform_config *c,const st
 {(void)p;(void)c;(void)t;return 0;}
 int main(void)
 {
+    /* The application's statement chooses the station's power save; without one the profile's mode stands. */
+    assert(wifi_power(NULL,AIC8800_WIFI_POWER_OFF)==AIC8800_WIFI_POWER_OFF&&wifi_power(NULL,AIC8800_WIFI_POWER_ON)==AIC8800_WIFI_POWER_ON);
+    assert(wifi_power(&(struct ss_wifi){SS_WIFI_LOW_POWER},AIC8800_WIFI_POWER_OFF)==AIC8800_WIFI_POWER_ON);
+    assert(wifi_power(&(struct ss_wifi){SS_WIFI_LOW_LATENCY},AIC8800_WIFI_POWER_ON)==AIC8800_WIFI_POWER_OFF);
     struct board_radio_profile admitted={.magic=BOARD_RADIO_PROFILE_MAGIC,.version=3,.bytes=sizeof(admitted),
         .platform_authority=1,.ce_authority=2,.secure_ce_authority=3,.entropy_record=4,
         .characterization_record=5,.startup_test_record=6,.health_enable_epoch=7,

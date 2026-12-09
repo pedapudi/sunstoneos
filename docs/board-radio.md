@@ -40,7 +40,7 @@ response length at byte 1,336 and response data at byte 1,596.
 | 1,868 | `uint32_t lease_cap_ticks` | Maximum DHCP lease lifetime in FreeRTOS ticks. |
 
 The profile's Wi-Fi configuration also carries the station power-save mode in
-its `power_save` byte (see [station power save](radio-wifi.md#station-power-save-follows-the-source-management-configuration)).
+its `power_save` byte (see [station power save](radio-wifi.md#power-save-is-the-openers-choice-and-off-by-default)).
 Zero keeps power save off, and the three following reserved bytes must be zero.
 
 Fixed addressing requires both timing fields to be zero. DHCP requires both
