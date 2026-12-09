@@ -462,7 +462,8 @@ def build_session(plan, fact_file=FACTS, host=None, entropy=secrets.randbits):
         scan = load('session_tool_radio_scan', ROOT / RADIO_SCAN_SOURCES[0])
         prefix = bytearray(prefix)
         try:
-            _, plan['uploads'] = scan.apply(prefix, bytes.fromhex(selected['sources'][RADIO_SCAN_SOURCES[1]]), stage_limit=0)
+            _, plan['uploads'] = scan.apply(prefix, bytes.fromhex(selected['sources'][RADIO_SCAN_SOURCES[1]]), stage_limit=0,
+                                              image=Path(plan['image']).read_bytes())
         except (OSError, ValueError) as error:
             raise SessionError('radio-scan: %s' % error) from None
         prefix = bytes(prefix)

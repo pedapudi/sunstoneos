@@ -41,6 +41,20 @@ assert 'radio_stage_limit' in board.FROZEN_OPTIONS
 images_source = (root / 'tools/board_images.py').read_text()
 assert "stage_limit=getattr(args, 'radio_stage_limit', 0)" in images_source and 'scan.apply(' in images_source
 assert 'STAGE_LIMIT =' not in (root / 'tools/radio_scan_prepare.py').read_text()
+# The firmware set follows the Wi-Fi image hash that the OS image's catalogue carries; an image carrying none, or the hashes
+# of two sets, is refused. Without an image the set is this tree's.
+assert prep.firmware_set() == (prep.FIRMWARE_DIR, prep.FIRMWARE) == (prep.FIRMWARE_ROOT / prep.FIRMWARE_SETS[0][0], prep.FIRMWARE_SETS[0][1])
+wifi_hashes = [files[3][2].encode() for _, files in prep.FIRMWARE_SETS]
+assert len(set(wifi_hashes)) == len(wifi_hashes) > 1
+for (directory, files), carried in zip(prep.FIRMWARE_SETS, wifi_hashes):
+    assert prep.firmware_set(b'catalogue \0' + carried + b'\0') == (prep.FIRMWARE_ROOT / directory, files)
+for bad in (b'', b'no hash', wifi_hashes[0][:-1], wifi_hashes[0] + b' ' + wifi_hashes[1]):
+    try:
+        prep.firmware_set(bad)
+    except ValueError:
+        continue
+    raise SystemExit('a firmware set was chosen for ' + repr(bad))
+assert 'image=Path(args.image).read_bytes()' in images_source
 # The prepared profile has the limit, and refuses one it does not define.
 firmware = [(0x43010000 + 0x10000 * i, name, bytes(size)) for i, (name, size, _) in enumerate(prep.FIRMWARE)]
 prefix = bytearray(592)

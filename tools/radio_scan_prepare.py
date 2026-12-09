@@ -17,12 +17,27 @@ PROFILE_ADDRESS = 0x43000000
 PROFILE_BYTES = 1872
 FIRMWARE_ADDRESS = 0x43010000
 FIRMWARE_STRIDE = 0x10000
-FIRMWARE_DIR = Path.home() / '.cache/sunstoneos/sources/radio/firmware/aic8800d80'
-# The non-H U02 set the pinned overlay carries (docs/radio-firmware.md); sizes and hashes are the native catalogue's.
-FIRMWARE = [('fw_adid_8800d80_u02.bin', 1708, 'a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56'),
-            ('fw_patch_8800d80_u02.bin', 24744, '4ad4eede4d347c45ed61b23508e7843dc884f0e411bf957f95410001d0cfc4d0'),
-            ('fw_patch_table_8800d80_u02.bin', 23288, '5ff184105fdc4c4679e026418f4da293efec8df02a3a3ca22cee723c17df4a60'),
-            ('fmacfw_8800d80_u02.bin', 341212, '55b5a20865aca7cd2edaae1733a36da45d2b0b29060bc243d8e9ec212e139f6c')]
+FIRMWARE_ROOT = Path.home() / '.cache/sunstoneos/sources/radio'
+# The non-H U02 firmware sets (docs/radio-firmware.md): for each, its directory under FIRMWARE_ROOT and its four images
+# with the sizes and hashes of a native catalogue (drivers/net/aic8800_firmware.c). An image is given the set whose Wi-Fi
+# image hash its catalogue carries, so the runner can serve images built before and after a change of firmware. The
+# first set is the one this tree's catalogue pins.
+FIRMWARE_SETS = [
+    # Orange Pi's firmware repository at dc163b0e: the Wi-Fi image built on 2024-07-03.
+    ('firmware/aic8800d80',
+     [('fw_adid_8800d80_u02.bin', 1708, 'a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56'),
+      ('fw_patch_8800d80_u02.bin', 24744, '4ad4eede4d347c45ed61b23508e7843dc884f0e411bf957f95410001d0cfc4d0'),
+      ('fw_patch_table_8800d80_u02.bin', 23288, '5ff184105fdc4c4679e026418f4da293efec8df02a3a3ca22cee723c17df4a60'),
+      ('fmacfw_8800d80_u02.bin', 341212, '55b5a20865aca7cd2edaae1733a36da45d2b0b29060bc243d8e9ec212e139f6c')]),
+    # linux-firmware at 8d279b94, aic/aic8800d80: the Wi-Fi image built on 2025-12-12.
+    ('linux-firmware/aic/aic8800d80',
+     [('fw_adid_8800d80_u02.bin', 1708, 'a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56'),
+      ('fw_patch_8800d80_u02.bin', 28468, 'be3d13e5cf1adb18a57dc829da34f6bf9450ace5c92b8d9baa39f55ba310318f'),
+      ('fw_patch_table_8800d80_u02.bin', 23272, '6fb9284b3d1d6ba88e1495adce7c2da02c0cc8cd0df83a6ca23c2f8a5f0d8a45'),
+      ('fmacfw_8800d80_u02.bin', 332536, 'ea91583a4b0004d8e8e7fb304b49a85df9468ddca42fb52841e37c7bb825de42')]),
+]
+FIRMWARE_DIR = FIRMWARE_ROOT / FIRMWARE_SETS[0][0]
+FIRMWARE = FIRMWARE_SETS[0][1]
 SCAN_SUPERVISED_VERSION = 8
 # How far the session runs (BOARD_RADIO_STAGE_* in apps/board/radio.h): 0 a full run (the scan), 1 enumeration, 2
 # enumeration plus the chip-ID words, 3 through the firmware upload, 4 the CE entropy stage alone (the module stays
@@ -82,11 +97,22 @@ def channels():
     return plan
 
 
-def firmware_files(directory=None):
-    """The four verified firmware images: [(address, name, data)]."""
-    directory = Path(directory or FIRMWARE_DIR)
+def firmware_set(image=None):
+    """The firmware set for an OS image's bytes: (directory, images). The catalogue keeps each hash as hexadecimal text, so
+    the set is the one whose Wi-Fi image hash the image carries. Without an image it is this tree's set."""
+    if image is None:
+        return FIRMWARE_DIR, FIRMWARE
+    carried = [(FIRMWARE_ROOT / directory, files) for directory, files in FIRMWARE_SETS if files[3][2].encode() in image]
+    require(len(carried) == 1, 'The image carries the Wi-Fi firmware hash of %d known firmware sets; exactly one is required.' % len(carried))
+    return carried[0]
+
+
+def firmware_files(directory=None, image=None):
+    """The four verified firmware images: [(address, name, data)], of the set that the OS image's bytes select."""
+    selected, files = firmware_set(image)
+    directory = Path(directory or selected)
     result = []
-    for index, (name, size, digest) in enumerate(FIRMWARE):
+    for index, (name, size, digest) in enumerate(files):
         data = (directory / name).read_bytes()
         require(len(data) == size and hashlib.sha256(data).hexdigest() == digest, 'Firmware image differs from the pinned catalogue: ' + name)
         result.append((FIRMWARE_ADDRESS + FIRMWARE_STRIDE * index, name, data))
@@ -188,11 +214,11 @@ def address_profile(raw):
     struct.pack_into('<II', raw, PROFILE['queue_timeout_ticks'], 3000, 16000)
 
 
-def apply(prefix, evidence, firmware_dir=None, stage_limit=0):
+def apply(prefix, evidence, firmware_dir=None, stage_limit=0, image=None):
     """Patch a 592-byte board session prefix for the scanning radio image. Returns (profile, uploads) where uploads are
-    [(address, name, data)] for the profile and the four firmware images."""
+    [(address, name, data)] for the profile and the four firmware images of the set that the OS image's bytes select."""
     require(len(prefix) == 592, 'Board prefix size differs.')
-    firmware = firmware_files(firmware_dir)
+    firmware = firmware_files(firmware_dir, image)
     profile = profile_bytes(prefix, evidence, firmware, stage_limit)
     struct.pack_into('<I', prefix, SESSION['workload'], 3)
     struct.pack_into('<Q', prefix, SESSION['sid_authority'], int.from_bytes(evidence[:8], 'little') | 1)
