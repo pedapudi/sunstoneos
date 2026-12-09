@@ -52,7 +52,10 @@ sets M=4 for a 100 MHz module and 50 MHz card clock. The controller restarts in
 the new timing mode with data and command sample phase 1 and both outputs at
 180 degrees, the vendor's 52 MHz row (`sunxi-mmc-v5p3x.c`, `mmc_clk_52M`) and
 the microSD core's high-speed setting ([sd-card.md](sd-card.md)). A CCCR 0x13
-read at 50 MHz must report EHS before the platform becomes READY. The I/O
+read at 50 MHz must report EHS. The platform then reads CCCR 0x14 (UHS modes
+supported) and 0x15 (driver strengths) for the record, and becomes READY. The
+four-bit request also sets S18R in CMD5, as the vendor's core does from a UHS
+host; the record keeps the card's S18A answer (OCR bit 24). No CMD11 is sent. The I/O
 voltage does not change: the bus runs at 1.8 V from `VCCIO_1V8_WIFI` at every
 speed. Any failure retains the platform, including
 the changed module register. A low-speed card stays at one bit and 400 kHz.
@@ -121,7 +124,8 @@ binding reads all three supplies again before the 10 ms interval starts.
 
 Card operating-condition register (OCR) admission is limited to bits 20 and 21, the ranges bordering 3.3 V.
 The existing card worker intersects that mask with the card's response.
-The binding does not request signal-voltage switching.
+With the four-bit request, CMD5 also carries S18R (bit 24) to learn whether the
+card would switch; the binding sends no CMD11 and changes no I/O voltage.
 
 ## Wi-Fi enable preserves Bluetooth controls
 

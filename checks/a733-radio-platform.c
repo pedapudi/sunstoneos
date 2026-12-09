@@ -10,6 +10,7 @@ struct radio_model {
     struct a733_radio_platform radio;
     uint32_t sdc[256];
     uint8_t card[3][0x20000];
+    uint32_t cmd5_argument; /* the last CMD5's */
     unsigned commands,ready_queries,accesses,register_retained,admitted,fail_write,fail_command,fail_pm1;
     uint64_t pins_at,enabled_at,module_at,first_host_at;
     uint64_t pins_ticks,enabled_ticks;
@@ -124,7 +125,7 @@ static int radio_write(void *v,uintptr_t a,uint32_t value)
         ++m->commands;m->sdc[0x38/4]|=4;m->sdc[0x20/4]=0;
         if(command==m->fail_command){m->sdc[0x38/4]=(m->sdc[0x38/4]&~4u)|0x100;return 1;} /* No response. */
         if(command==5) {
-            m->sdc[0x20/4]=(2u<<28)|0x00ff8000;
+            m->sdc[0x20/4]=(2u<<28)|0x00ff8000;m->cmd5_argument=arg; /* S18A clear: the I/O is already at 1.8 V */
             if(arg && ++m->ready_queries>1)m->sdc[0x20/4]|=1u<<31;
         } else if(command==3)m->sdc[0x20/4]=0x12340000;
         else if(command==7)assert(arg==0x12340000);
@@ -177,6 +178,7 @@ static int radio_try_setup(enum a733_radio_rail supply)
     r.power.pmic_written=pmic_logged;r.power.observer=&r;
     for(unsigned i=0;i<3;++i)radio_cis(&r,i);
     r.card[0][0]=0x43;r.card[0][1]=3;r.card[0][8]=2;r.card[0][0x13]=1; /* SHS: the card supports high speed */
+    r.card[0][0x14]=7;r.card[0][0x15]=0x31; /* SDR50, SDR104, DDR50; driver types A, C and D, type A selected */
     /* The vendor wlan and bt power helpers enable BLDO5 (VCC-PG) and CLDO1
      * (VCC-PM) at 1.8V from VBAT's always-on DCDC1; DCDC8 is not in that path. */
     struct a733_radio_platform_config config={.owner=42,.handoff=200,
@@ -523,6 +525,11 @@ int main(void)
     assert((r.card[0][7]&3)==2 && r.card[0][0x13]==3 && r.sdc[0xc/4]==1 && r.sdc[0x4/4]==(1u<<16));
     assert(((r.sdc[0x140/4]>>16)&3)==3 && r.sdc[0x144/4]==(1u<<7) && r.sdc[0x5c/4]==0x81710110u);
     assert((*pmic_model_word(&r.power,0x02002d10)&0x87001f1f)==0x81000003 && !r.power.register_held);
+    /* CCCR 0x14 and 0x15 are read for the record, and the CMD5 that finished enumeration carried S18R. */
+    assert(r.radio.bus_speed==3 && r.radio.uhs_support==7 && r.radio.drive_strength==0x31 && r.radio.card.s18r &&
+           r.cmd5_argument==(0x00300000u|1u<<24) && !(r.radio.card.ocr&(1u<<24)));
+    {struct a733_radio_report report={0};a733_radio_report_platform(&report,&r.radio);
+     assert(report.head.wide==(1u|3u<<8|7u<<16|0x31u<<24));}
     assert(r.radio.shared&A733_CLOCK_PERI0);
     assert(a733_radio_platform_borrow(&r.radio,80,&token,&card) && card==&r.radio.card);
     /* Too late after the first poll; a missing 400 MHz branch stops before any

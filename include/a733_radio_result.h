@@ -53,6 +53,8 @@ struct a733_radio_result_head {
     struct a733_radio_result_rail rails[A733_RADIO_RESULT_RAILS];
     uint32_t rail_count, platform_stage, ocr, selected_ocr;
     uint32_t rca, function_count, cccr_revision, sdio_revision;
+    /* wide: bit 0 four-bit bus; bits 15:8 CCCR 0x13 (bus speed) as last read, 23:16 CCCR 0x14 (UHS support), 31:24
+     * CCCR 0x15 (driver strength). ocr bit 24 is the card's S18A when CMD5 carried S18R. */
     uint32_t sd_revision, capabilities, wide, card_hz;
     struct a733_radio_result_function functions[A733_RADIO_RESULT_FUNCTIONS];
     /* firmware_flags: bits 3:0 the engine state (enum aic8800_firmware_state), 7:4 its error, 15:8 its phase (0 adid,

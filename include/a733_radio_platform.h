@@ -32,7 +32,9 @@ struct a733_radio_platform_config {
 enum a733_radio_platform_stage {
     RSTAGE_ACQUIRE, RSTAGE_RESERVE_RAILS, RSTAGE_WAIT_RAILS, RSTAGE_ADMIT, RSTAGE_RAILS, RSTAGE_BASELINE, RSTAGE_GIC_WAIT, RSTAGE_GUARD, RSTAGE_PINS, RSTAGE_POWER_ON, RSTAGE_POWER_WAIT, RSTAGE_VERIFY_RAILS, RSTAGE_SUPPLY_WAIT, RSTAGE_ENABLE_MODULE, RSTAGE_MODULE_SETTLE, RSTAGE_BUS_GATE, RSTAGE_RESET_WAIT, RSTAGE_RESET_RELEASE, RSTAGE_PREPARE, RSTAGE_PREPARING, RSTAGE_ENUMERATE, RSTAGE_ENUMERATING, RSTAGE_WIDE_READ, RSTAGE_WIDE_WRITE, RSTAGE_WIDEN, RSTAGE_WIDENING, RSTAGE_WIDE_VERIFY,
     /* High speed when the card supports it (CCCR 0x13 SHS): read, set EHS, change the clock, read EHS at the new clock. */
-    RSTAGE_HS_READ, RSTAGE_HS_WRITE, RSTAGE_HS_CLOCK, RSTAGE_HS_CLOCKING, RSTAGE_HS_VERIFY, RSTAGE_READY,
+    RSTAGE_HS_READ, RSTAGE_HS_WRITE, RSTAGE_HS_CLOCK, RSTAGE_HS_CLOCKING, RSTAGE_HS_VERIFY,
+    /* Read CCCR 0x14 and 0x15 for the record. */
+    RSTAGE_UHS_READ, RSTAGE_DRIVE_READ, RSTAGE_READY,
     /* Shutdown, in order: PM1 low, controller quiesce, module and bus clocks off, BLDO5 off, DOWN. */
     RSTAGE_SHUTDOWN_PM1, RSTAGE_SHUTDOWN_CONTROLLER, RSTAGE_SHUTDOWN_CONTROLLER_WAIT, RSTAGE_SHUTDOWN_CLOCKS,
     RSTAGE_SHUTDOWN_POWER, RSTAGE_SHUTDOWN_POWER_WAIT, RSTAGE_DOWN,
@@ -138,7 +140,7 @@ struct a733_radio_platform {
     struct a733_radio_host_timeout host_timeout;
     uint32_t selected_mhz[3],initial_module,initial_bus,running_module;
     unsigned initialized,stage,fault,held,retained,core_call,rail_count,rail_index,rail_retained;
-    unsigned four_bit,card_pending,bus_interface,bus_speed,power_on,rail_verify,guard_done,first_run_guard;
+    unsigned four_bit,card_pending,bus_interface,bus_speed,uhs_support,drive_strength,power_on,rail_verify,guard_done,first_run_guard;
     /* already_on: the first-run guard found BLDO5 on at 1.8V with PG at 1.8V (a reset left it on), so the two
      * power-on writes are skipped. aborting/abort_done/abort_flags: the failure shutdown (bit0 ran, bit1 PM1 low,
      * bit2 clocks off, bit3 BLDO5 off; all of bits 1 to 3 that applied read back matched sets bit4). */

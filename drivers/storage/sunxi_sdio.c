@@ -132,7 +132,7 @@ static int valid_request(const struct sunxi_sdio_request *r)
         r->command != 52 && r->command != 53) return 0;
     if (r->command != 53) {
         if ((r->command == 3 && r->argument) ||
-            (r->command == 5 && (r->argument & 0xff000000u)) ||
+            (r->command == 5 && (r->argument & 0xfe000000u)) ||
             (r->command == 7 && (r->argument & 0xffffu)) ||
             (r->command == 52 && (r->argument & ((1u << 26) | (1u << 8))))) return 0;
         return r->data == NULL && r->bytes == 0 && r->block_bytes == 0;

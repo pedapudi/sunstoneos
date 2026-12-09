@@ -167,7 +167,7 @@ static int admit_next(struct sdio_card *c, uint64_t now)
     case PROBE: request.command = 5; break;
     case READY_POLL:
         if (now < c->retry_at) return 1;
-        request.command = 5; request.argument = c->selected_ocr; break;
+        request.command = 5; request.argument = c->selected_ocr | (c->s18r ? 1u << 24 : 0u); break;
     case RCA: request.command = 3; break;
     case SELECT: request.command = 7; request.argument = (uint32_t)c->rca << 16; break;
     case CCCR: {

@@ -75,7 +75,7 @@ void a733_radio_report_platform(struct a733_radio_report *r,const struct a733_ra
     if(c->state==SDIO_CARD_READY) {
         h->ocr=c->ocr;h->selected_ocr=c->selected_ocr;h->rca=c->rca;h->function_count=c->function_count;
         h->cccr_revision=c->cccr_revision;h->sdio_revision=c->sdio_revision;h->sd_revision=c->sd_revision;
-        h->capabilities=c->capabilities;h->wide=p->host.wide!=0;h->card_hz=p->host.card_hz;
+        h->capabilities=c->capabilities;h->wide=(p->host.wide!=0)|(p->bus_speed&255u)<<8|(p->uhs_support&255u)<<16|(p->drive_strength&255u)<<24;h->card_hz=p->host.card_hz;
         for(unsigned i=0;i<A733_RADIO_RESULT_FUNCTIONS&&i<SDIO_CARD_FUNCTIONS;++i) {
             const struct sdio_function_identity *f=&c->functions[i];
             h->functions[i]=(struct a733_radio_result_function){f->manufacturer,f->device,f->class_code,

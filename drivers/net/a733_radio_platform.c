@@ -373,7 +373,8 @@ int a733_radio_platform_init(struct a733_radio_platform *p,const struct a733_rad
 int a733_radio_platform_four_bit(struct a733_radio_platform *p)
 {
     if(!p||!p->initialized||p->stage!=RSTAGE_ACQUIRE||p->clock.id||p->fault||p->stop_requested||p->four_bit)return 0;
-    p->four_bit=1;p->shared|=A733_CLOCK_PERI0;return 1;
+    /* A four-bit host is the vendor's UHS host: its CMD5 carries S18R, and the card's S18A is recorded. */
+    p->four_bit=1;p->card.s18r=1;p->shared|=A733_CLOCK_PERI0;return 1;
 }
 int a733_radio_platform_first_run_guard(struct a733_radio_platform *p)
 {
@@ -614,9 +615,18 @@ static enum a733_radio_platform_result controller(struct a733_radio_platform *p)
         int r=cccr_access(p,0x13,p->stage==RSTAGE_HS_WRITE,(uint8_t)(p->bus_speed|2u),&value);
         if(r<0)return fail(p);
         if(r) {
-            if(p->stage==RSTAGE_HS_READ){p->bus_speed=value;p->stage=value&1u?RSTAGE_HS_WRITE:RSTAGE_READY;}
+            if(p->stage==RSTAGE_HS_READ){p->bus_speed=value;p->stage=value&1u?RSTAGE_HS_WRITE:RSTAGE_UHS_READ;}
             else if((value&3u)!=3u)return fail(p);
-            else p->stage=p->stage==RSTAGE_HS_WRITE?RSTAGE_HS_CLOCK:RSTAGE_READY;
+            else{p->bus_speed=value;p->stage=p->stage==RSTAGE_HS_WRITE?RSTAGE_HS_CLOCK:RSTAGE_UHS_READ;}
+        }
+    } else if(p->stage==RSTAGE_UHS_READ||p->stage==RSTAGE_DRIVE_READ) {
+        /* Observation only, for the record: CCCR 0x14 (UHS modes supported) and 0x15 (driver strengths). */
+        uint8_t value=0;
+        int r=cccr_access(p,p->stage==RSTAGE_UHS_READ?0x14u:0x15u,0,0,&value);
+        if(r<0)return fail(p);
+        if(r){
+            if(p->stage==RSTAGE_UHS_READ){p->uhs_support=value;p->stage=RSTAGE_DRIVE_READ;}
+            else{p->drive_strength=value;p->stage=RSTAGE_READY;}
         }
     } else if(p->stage==RSTAGE_HS_CLOCK) {
         if(!sunxi_sdio_high_speed(&p->host,HS_DIVISOR,p->deadline))return fail(p);

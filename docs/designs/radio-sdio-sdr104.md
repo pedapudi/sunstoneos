@@ -1,6 +1,7 @@
 # Radio SDIO at SDR104: design for approval
 
-**Status.** Design only; nothing here is implemented. The radio bus runs four
+**Status.** Approved. Step 1, the observation, is implemented; the other steps
+are not. The radio bus runs four
 lines at 25 MHz, or at 50 MHz high speed when the card reports it
 ([radio-platform.md](../radio-platform.md)). This document proposes the steps to
 SDR104, the vendor's operating point for the AIC8800D80 module, and the board

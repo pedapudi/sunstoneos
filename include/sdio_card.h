@@ -29,6 +29,10 @@ struct sdio_card {
     uint8_t function_count, cccr_revision, sdio_revision, sd_revision, capabilities;
     uint8_t phase, function, index, tuple_code, tuple_length, pending, entered, initialized;
     uint8_t tuple[254];
+    /* Set before sdio_card_start: the operating-condition commands carry S18R (bit 24), the request for 1.8 V
+     * signalling that the vendor's SDIO core sends from a UHS host. The card's answer, S18A, is bit 24 of ocr. No
+     * CMD11 follows; a card that answers S18A keeps signalling as before (docs/designs/radio-sdio-sdr104.md). */
+    uint8_t s18r;
 };
 
 /* Pure init/admission. Card storage must be zero-initialized before first use;
