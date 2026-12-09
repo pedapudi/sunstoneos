@@ -4,6 +4,7 @@
 #include "aic8800_fault_site.h"
 #include "aic8800_address_trace.h"
 #include "aic8800_wifi.h"
+#include "radio_timeline.h"
 /* The radio service's result: the stage it reached and the facts observed on
  * the way. The service keeps a report object; its scan list is allocated from
  * memory and grows with what the scan finds. A report encodes to a
@@ -19,9 +20,9 @@ enum a733_radio_stage {
 };
 #define A733_RADIO_RESULT_MAGIC UINT64_C(0x3152444152333337) /* bytes "733RADR1" */
 /* Version 3 adds the scan counts (head flags bit 10) and the RSN summary (bit 11); version 4 the address section (bit
- * 14); version 5 the data section (bit 15); version 6 the data stage's time split (bit 16); version 7 the radio owner's flow section (bit 17); version 8 the scan skips (bit 20). The image exports the version it writes as os_radio_result_version, and admission refuses an image whose version
+ * 14); version 5 the data section (bit 15); version 6 the data stage's time split (bit 16); version 7 the radio owner's flow section (bit 17); version 8 the scan skips (bit 20); version 9 the event timeline (bit 23, radio_timeline.h), before the scan skips. The image exports the version it writes as os_radio_result_version, and admission refuses an image whose version
  * the runner's decoder lacks. */
-#define A733_RADIO_RESULT_VERSION 8u
+#define A733_RADIO_RESULT_VERSION 9u
 /* Four supplies are observed (DCDC1, DCDC8, BLDO5, CLDO1); SDIO defines
  * function numbers 0 to 7. Both are protocol or topology counts, not caps. */
 #define A733_RADIO_RESULT_RAILS 4u
@@ -284,7 +285,8 @@ struct a733_radio_report {
     struct a733_radio_host_timeout host_timeout;
     struct aic8800_wifi_scan_skips skips;
     unsigned has_assoc,has_scan,has_rsn,has_fault,has_trace,has_address,has_data,has_timing,has_flow,has_station,has_phases;
-    unsigned has_host_timeout,has_skips;
+    unsigned has_host_timeout,has_skips,has_timeline;
+    const struct radio_timeline *timeline;
 };
 /* Zero storage. Returns 0 if the allocator is incomplete. */
 int a733_radio_report_init(struct a733_radio_report *,const struct a733_radio_allocator *);
@@ -337,6 +339,8 @@ void a733_radio_report_set_aside(struct a733_radio_report *,uint64_t set_aside);
  * 24 bytes before the host timeout section, or last without it. It holds the last skipped result's frequency, band
  * and length, nothing identifying. */
 void a733_radio_report_scan_skips(struct a733_radio_report *,const struct aic8800_wifi_scan_skips *);
+/* The radio's event timeline (radio_timeline.h), encoded when the record is: the report keeps the pointer. */
+void a733_radio_report_timeline(struct a733_radio_report *,const struct radio_timeline *);
 /* Length of the encoded record, and the encoding. encode returns the bytes
  * written, or 0 when capacity is smaller than the length. */
 size_t a733_radio_report_bytes(const struct a733_radio_report *);

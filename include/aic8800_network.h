@@ -66,6 +66,7 @@ struct aic8800_network {
     struct aic8800_address_trace address_trace; /* Owner task: DHCP and DNS frames as they pass (aic8800_address_trace.h). */
     atomic_uint ip_wakes,ip_empty_wakes,ip_cores; /* IP task: its wakes and the cores it woke on (aic8800_network_ip_event). */
     uint8_t initialized,owns_current,active,down_sent,stack_started;
+    struct radio_timeline *timeline; /* as the transport's (aic8800_sdio_transport.h) */
     uint8_t current_urgent; /* current came from the urgent queue: it goes ahead of the data frames packed unsent */
     atomic_uint room_wanted,room_ready;
     uint64_t room_posts; /* owner: wakes sent to the IP task for room */ /* TCP data waits for room; the IP task is to re-check (aic8800_network.c room) */

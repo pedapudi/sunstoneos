@@ -186,6 +186,9 @@ struct board_radio {
     uint64_t profile[4];
     struct a733_radio_phases phases;
     uint8_t has_phases;
+    /* The data path's event timeline (radio_timeline.h): started at the owner's first wait online, logged by the
+     * transport, the network and the owner, and carried in the record. */
+    struct radio_timeline timeline;
     uint8_t lan_peer[4],lan_head[16];
     uint64_t lan_handle,lan_at,lan_origin,lan_until;
     /* The data stage's time split (struct a733_radio_timing): the owner's running wait counts, in microseconds where

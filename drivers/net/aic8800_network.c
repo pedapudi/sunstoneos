@@ -247,7 +247,9 @@ static BaseType_t output(NetworkInterface_t *interface,NetworkBufferDescriptor_t
             memcpy(packet.ethernet,p,packet.bytes);
             /* Never waits: the IP task must stay free to receive. TCP data checks for room first and waits in its
              * stream (aic8800_network_tx_room); a frame that still finds the queue full is refused and counted. */
-            result=xQueueSend(urgent(p,packet.bytes)?n->urgent:n->tx,&packet,0);
+            const unsigned lane=!urgent(p,packet.bytes);QueueHandle_t q=lane?n->tx:n->urgent;
+            result=xQueueSend(q,&packet,0);
+            radio_timeline_log(n->timeline,RADIO_TL_ENQUEUE,lane|(result==pdPASS?0u:2u),(unsigned)uxQueueMessagesWaiting(q));
             if(result==pdPASS)owner_event();
             else ++n->tx_refused;
         }
@@ -446,9 +448,11 @@ void aic8800_network_poll(struct aic8800_network *n)
          * frame. A frame queued after the look is not missed: its sender wakes the owner after queueing it
          * (output, above), and the owner looks again. */
         if(!n->owns_current&&uxQueueMessagesWaitingFromISR(n->urgent)&&xQueueReceive(n->urgent,&n->current,0)==pdPASS){
-            n->owns_current=1;n->current_urgent=1;}
+            n->owns_current=1;n->current_urgent=1;
+            radio_timeline_log(n->timeline,RADIO_TL_DEQUEUE,0,(unsigned)uxQueueMessagesWaitingFromISR(n->urgent));}
         if(!n->owns_current&&uxQueueMessagesWaitingFromISR(n->tx)&&xQueueReceive(n->tx,&n->current,0)==pdPASS){
-            n->owns_current=1;n->current_urgent=0;room(n);}
+            n->owns_current=1;n->current_urgent=0;room(n);
+            radio_timeline_log(n->timeline,RADIO_TL_DEQUEUE,1,(unsigned)uxQueueMessagesWaitingFromISR(n->tx));}
         if(!n->owns_current){A733_PROFILE_END(A733_PROFILE_TX_QUEUE,queue);return;}
         if(n->current.generation!=n->generation){aic8800_network_fault(n);return;}
         if((TickType_t)(xTaskGetTickCount()-n->current.queued)>=n->config.queue_timeout){++n->tx_dropped;n->owns_current=0;owner_event();continue;}

@@ -2,6 +2,7 @@
 #define SUNSTONE_AIC8800_SDIO_TRANSPORT_H
 #include "sdio_card.h"
 #include "aic8800_sdio_codec.h"
+#include "radio_timeline.h"
 
 /* The largest function-1 block-mode receive report. Status values 1..112 count
  * 512-byte blocks; 113..127 select byte mode or the function-2 encoding. */
@@ -95,7 +96,9 @@ struct aic8800_sdio_transport {
      * as one. */
     uint64_t rx_read_at;
     struct { uint32_t reads, found; uint8_t blocks_max; } unlatched;
-    uint8_t unlatched_read;
+    uint8_t unlatched_read, rx_status_flags;
+    /* The radio's event timeline (radio_timeline.h), when the owner keeps one; NULL logs nothing. */
+    struct radio_timeline *timeline;
     uint8_t prior_enable, prior_irq, prior_function_irq, raw_rx_status, byte_length;
     /* Since the last command write, for the record's transport trace (include/aic8800_fault_site.h). tx_at: the host
      * clock when that write completed. rx_kind: command responses, data, data confirmations, prints and others. */

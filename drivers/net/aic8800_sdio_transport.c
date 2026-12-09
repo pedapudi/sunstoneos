@@ -594,6 +594,7 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
          * read then stays latched; acknowledging after an empty read would
          * clear one raised between the two, and the latch does not set again
          * while the card holds its interrupt. */
+        t->rx_status_flags=(uint8_t)((t->card->host->sdio_pending?1u:0u)|(t->unlatched_read?2u:0u));
         if(t->card->host->events&&!sunxi_sdio_ack_irq(t->card->host))return 0;
         ok = cmd52(t, 1, 4, 0, 0, &r); break;
     case RX_LENGTH: ok = cmd52(t, 1, 5, 0, 0, &r); break;
@@ -617,8 +618,11 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
             t->trace_status_reads=0;t->trace_tx_at=0;
         }
         ok = sdio_card_cmd53(t->card, 1, 0x10, 1, 0, 512, t->data_tx ? t->data->request : t->tx,
-                     t->tx_bytes, &r); break;
-    case RX: ok = sdio_card_cmd53(t->card, 1, 0x0f, 0, 0,
+                     t->tx_bytes, &r);
+        radio_timeline_log(t->timeline,RADIO_TL_TX_START,t->data_tx?t->data->lent:0u,
+            (unsigned)((t->data_tx?t->data->request_bytes:t->tx_bytes)/4u)); break;
+    case RX: radio_timeline_log(t->timeline,RADIO_TL_RX_READ,(unsigned)((t->rx_bytes+511u)/512u),(unsigned)(t->rx_bytes/4u));
+        ok = sdio_card_cmd53(t->card, 1, 0x0f, 0, 0,
                      t->rx_bytes > 512 ? 512 : 0, t->rx, t->rx_bytes, &r); break;
     default: return 0;
     }
@@ -727,6 +731,7 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         t->power.runtime_awake = value; t->power.starting = 0; t->power.asleep = 1; t->power.active_at = now;
         t->phase = RUNTIME_STEP; break;
     case CREDIT:
+        radio_timeline_log(t->timeline,RADIO_TL_CREDIT,value,t->data_tx);
         /* The chip's capacity: its first reading once the runtime starts, before any data or command has gone, when
          * every buffer is free. */
         if (t->state == AIC8800_TRANSPORT_RUNTIME && !t->credit_pool) t->credit_pool = value;
@@ -806,6 +811,7 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         break;
     case TX: {
         const unsigned data = t->data_tx;
+        radio_timeline_log(t->timeline,RADIO_TL_TX_END,data?t->data->lent:0u,0);
         if(!t->data_tx){t->trace_tx_flags=(uint8_t)((t->trace_tx_flags|2u)&~4u);t->trace_tx_at=now;}
         if(t->security_tx) {
             if(!aic8800_security_sent(t->security,t)) {fail(t,AIC8800_TRANSPORT_DATA_ERROR);break;}
@@ -839,6 +845,7 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         break;}
     case RX_STATUS:
         t->raw_rx_status = value; trace_count(&t->trace_status_reads); t->rx_read_at = now;
+        radio_timeline_log(t->timeline,RADIO_TL_RX_STATUS,value,t->rx_status_flags);
         if (t->unlatched_read) {
             t->unlatched_read = 0;
             if (t->unlatched.reads < UINT32_MAX) ++t->unlatched.reads;

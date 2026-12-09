@@ -27,6 +27,13 @@ smallest difference between a frame's first bytes arriving here and the board's 
 difference is the clock offset plus the network's shortest one-way delay, so latencies read short by that one-way delay,
 which is at most half the smallest idle round trip.
 
+The output's timeline lists this host's own events in seconds from the connection: each receive call's bytes, each
+send call's bytes in the download, the TCP state every TCP_SAMPLE_S (bytes the board acknowledged and bytes received),
+each echo's send time and round trip, and each phase's start. board_stream_origin_s places the frame stream's origin,
+which the board's event timeline also records (include/radio_timeline.h stream_origin_us), on the same clock, by the
+frame exchange above; it reads late by the network's shortest one-way delay. A receive call returns what arrived since
+the last, so its time bounds the segments it holds from above.
+
 The output holds counts, sizes, times and rates only: no address, port beyond PORT, name or MAC.
 """
 import argparse
@@ -121,6 +128,11 @@ class Pinger(threading.Thread):
                         if probe and probe[2] is None:
                             probe[2] = at - probe[0]
 
+    def timeline(self, origin):
+        """Each echo as [seconds sent from origin, round trip in ms or None, phase], per target."""
+        return {name: [[round(sent - origin, 6), None if rtt is None else round(rtt * 1000, 3), phase]
+                       for sent, phase, rtt in probes.values()] for name, probes in self.probes.items()}
+
     def retag(self, since, phase):
         """Move the probes sent at or after since to phase."""
         for probes in self.probes.values():
@@ -156,7 +168,7 @@ TCP_FIELDS = {'unacked': ('I', 24), 'rtt_us': ('I', 68), 'rttvar_us': ('I', 72),
 # Counters reported as their change over a phase; the rest as p50, p99 and maximum of the samples.
 TCP_COUNTERS = ('total_retrans', 'bytes_acked', 'bytes_received', 'data_segs_in', 'data_segs_out', 'busy_us',
                 'rwnd_limited_us', 'sndbuf_limited_us')
-TCP_SAMPLE_S = 0.1
+TCP_SAMPLE_S = 0.01
 
 
 def tcp_info(connection):
@@ -181,6 +193,7 @@ class TcpSampler(threading.Thread):
         self.connection, self.pinger = connection, pinger
         self.stop = threading.Event()
         self.samples = []
+        self.timeline = []
 
     def run(self):
         while not self.stop.is_set():
@@ -190,6 +203,7 @@ class TcpSampler(threading.Thread):
                 break
             if sample:
                 self.samples.append((self.pinger.phase, sample))
+                self.timeline.append([now(), sample['bytes_acked'], sample['bytes_received'], sample['unacked']])
             self.stop.wait(TCP_SAMPLE_S)
 
     def summary(self):
@@ -305,10 +319,15 @@ def frames(connection):
     return got, 'closed'
 
 
+def stream_origin(got):
+    """This host's clock at the board's stream origin, read late by the shortest one-way delay."""
+    return min(first - start_us / 1e6 for _, start_us, _, first, _ in got)
+
+
 def frame_summary(got, end):
     if not got:
         return {'received': 0, 'missed': FRAMES}
-    offset = min(first - start_us / 1e6 for _, start_us, _, first, _ in got)
+    offset = stream_origin(got)
     latency = [(last - offset - slot / FRAME_RATE) * 1000 for slot, _, _, _, last in got]
     send = [(last - offset - start_us / 1e6) * 1000 for _, start_us, _, _, last in got]
     slots = [g[0] for g in got]
@@ -325,6 +344,7 @@ class Watched:
 
     def __init__(self, connection):
         self.connection, self.start, self.first, self.last, self.bytes, self.end = connection, now(), None, None, 0, None
+        self.received = []  # [time, bytes] per receive call that returned bytes
 
     def recv(self, n):
         try:
@@ -339,6 +359,7 @@ class Watched:
             self.end = self.end or ('closed', round(now() - self.start, 3))
         else:
             at = now() - self.start
+            self.received.append([round(at, 6), len(data)])
             self.first = at if self.first is None else self.first
             self.last, self.bytes = at, self.bytes + len(data)
         return data
@@ -362,12 +383,17 @@ def serve(wait_s):
     sampler = TcpSampler(connection, pinger)
     sampler.start()
     result = {'asks_answered': asks}
+    phases, sent, got = [], [], []
+
+    def phase(name):
+        pinger.phase = name
+        phases.append([round(now() - connection.start, 6), name])
     progress = None  # the upload's first-byte time, bytes and last-byte time, kept if the upload does not finish
     name = UPLOADS[0]
     try:
         time.sleep(IDLE_S)
         for name in UPLOADS:
-            pinger.phase = name
+            phase(name)
             connection.sendall(b'G')
             data = connection.recv(1 << 20)
             first = now()
@@ -389,18 +415,22 @@ def serve(wait_s):
             result[name]['station'] = {'tx_format': TX_FORMATS[rate >> 11 & 7], 'tx_mcs': rate & 127,
                                        'tx_bandwidth_mhz': 20 << (rate >> 7 & 3), 'tx_gi_preamble': rate >> 9 & 3,
                                        'tx_retries': rate >> 29 & 7, 'tx_rate_raw': rate, 'tx_failed': failed}
-        pinger.phase = 'down'
+        phase('down')
         start = now()
-        connection.sendall(bytes(DOWN_BYTES))
+        payload = memoryview(bytes(DOWN_BYTES))
+        while payload:
+            n = connection.send(payload)
+            sent.append([round(now() - connection.start, 6), n])
+            payload = payload[n:]
         if receive_exact(connection, 1) != b'D':
             raise ValueError('the board did not acknowledge the download')
         end = now()
         result['down'] = {'bytes': DOWN_BYTES, 'seconds': round(end - start, 4),
                           'mbit_s': round(DOWN_BYTES * 8 / (end - start) / 1e6, 3)}
-        pinger.phase = 'frames'
+        phase('frames')
         got, end = frames(connection)
         result['frames'] = frame_summary(got, end)
-        pinger.phase = 'after'
+        phase('after')
         if got:
             pinger.retag(got[-1][4], 'after')
     except (OSError, EOFError, ValueError) as error:
@@ -420,6 +450,11 @@ def serve(wait_s):
         pinger.join()
         result['rtt_ms'] = pinger.summary(end + PING_LOST_S)
         result['from_board'] = connection.summary()
+        result['timeline'] = {
+            'board_stream_origin_s': round(stream_origin(got) - connection.start, 6) if got else None,
+            'phases': phases, 'received': connection.received, 'sent': sent,
+            'tcp': [[round(t - connection.start, 6), *rest] for t, *rest in sampler.timeline],
+            'pings': pinger.timeline(connection.start)}
     return result
 
 
