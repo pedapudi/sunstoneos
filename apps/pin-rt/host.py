@@ -10,7 +10,7 @@ HEADER = struct.Struct('<QIIII')
 STATS = struct.Struct('<8I40I')
 PWM_HEAD = struct.Struct('<14I')
 PWM_INFO = struct.Struct('<10I')
-PWM_CAP = struct.Struct('<6I')
+PWM_CAP = struct.Struct('<5I')
 PWM_TAIL = struct.Struct('<6I')
 EDGE = struct.Struct('<QII')
 KEPT = 16
@@ -22,16 +22,16 @@ TICKS_PER_US = 24
 PWM_HEAD_FIELDS = ('period_ns', 'duty_ns', 'flags', 'open_status', 'close_status', 'info_status', 'capture_status', 'watch_status',
                    'pad_before', 'pad_after', 'taken', 'rising', 'falling', 'reserved')
 INFO_FIELDS = ('channel', 'prescale', 'period_ticks', 'active_ticks', 'period_ns', 'duty_ns', 'per', 'pcr', 'ppr', 'pcgr')
-CAP_FIELDS = ('rise_lock', 'fall_lock', 'rise_flag', 'fall_flag', 'cer', 'cier')
+CAP_FIELDS = ('low_lock', 'high_lock', 'status', 'cer', 'cier')
 TAIL_FIELDS = ('period_min', 'period_mean', 'period_max', 'high_min', 'high_mean', 'high_max')
 STATS_FIELDS = ('samples', 'overflow', 'p50', 'p90', 'p99', 'p999', 'max', 'min')
 PWM_SIZE = PWM_HEAD.size + PWM_INFO.size + PWM_CAP.size + PWM_TAIL.size + KEPT * EDGE.size
 GPIO_SIZE = (GPIO.size + 7) // 8 * 8 + 8 * EDGE.size
 EDGE_SIZE = EDGE_RUN_HEAD.size + 2 * STATS.size
-INFO = struct.Struct('<18I')
-INFO_FIELDS = ('phase', 'fault', 'fault_detail', 'manager_failed', 'acquire', 'write', 'irq', 'release', 'interrupts', 'strays', 'events',
+GINFO = struct.Struct('<18I')
+GINFO_FIELDS = ('phase', 'fault', 'fault_detail', 'manager_failed', 'acquire', 'write', 'irq', 'release', 'interrupts', 'strays', 'events',
                'lost', 'mux', 'pull', 'dat', 'eint_cfg', 'eint_ctl', 'eint_sta')
-DIAG_SIZE = 7 * INFO.size + 8 * 3 * 4
+DIAG_SIZE = 7 * GINFO.size + 8 * 3 * 4
 SIZE = ((HEADER.size + 7) // 8 * 8 + PWM_CASES * PWM_SIZE + GPIO_SIZE + 2 * EDGE_SIZE + DIAG_SIZE + 64 + 7) // 8 * 8
 
 
@@ -85,8 +85,8 @@ def decode(payload):
         offset += EDGE_SIZE
     diag = {}
     for name in ('out_after', 'in_up', 'in_down', 'edge_open', 'edge_early', 'edge_end', 'pwm_open'):
-        diag[name] = dict(zip(INFO_FIELDS, INFO.unpack_from(payload, offset)))
-        offset += INFO.size
+        diag[name] = dict(zip(GINFO_FIELDS, GINFO.unpack_from(payload, offset)))
+        offset += GINFO.size
     diag['toggle_levels'] = [list(struct.unpack_from('<3I', payload, offset + 12 * i)) for i in range(8)]
     offset += 8 * 12
     offset = (offset + 7) // 8 * 8
@@ -117,7 +117,7 @@ def summary(decoded):
                      f"{c['period_min'] * 1000 / TICKS_PER_US:.0f} / {c['period_mean'] * 1000 / TICKS_PER_US:.0f} / "
                      f"{c['period_max'] * 1000 / TICKS_PER_US:.0f} ns (min/mean/max), high {c['high_min'] * 1000 / TICKS_PER_US:.0f} / "
                      f"{c['high_mean'] * 1000 / TICKS_PER_US:.0f} / {c['high_max'] * 1000 / TICKS_PER_US:.0f} ns")
-        lines.append(f"  capture: rise lock {cap['rise_lock']} fall lock {cap['fall_lock']} flags {cap['rise_flag']}/{cap['fall_flag']} "
+        lines.append(f"  capture: low {cap['low_lock']} high {cap['high_lock']} ticks of {i['prescale']}/24 us, status {cap['status']:#x}, "
                      f"CER {cap['cer']:#x} CIER {cap['cier']:#x}; PER {i['per']:#x} PCR {i['pcr']:#x} PPR {i['ppr']:#x} PCGR {i['pcgr']:#x}")
     g = decoded['gpio']
     lines.append(f"gpio output: wrote {g['write_levels']} read {g['read_levels']}; input pull-up {g['pull_up_level']}, pull-down "
@@ -147,15 +147,22 @@ def failures(decoded):
         i = c['info']
         if abs(i['period_ns'] - c['period_ns']) > c['period_ns'] // 100 + 42 or abs(i['duty_ns'] - c['duty_ns']) > c['period_ns'] // 100 + 42:
             out.append(f"{tag}: programmed {i['period_ns']}/{i['duty_ns']} ns")
-        if c['taken'] <= 1:
-            out.append(f"{tag}: the pad watch saw no edge through the data register")
+        cap = c['capture']
+        if c['capture_status'] != 1 or cap['status']:
+            out.append(f"{tag}: the capture input did not complete: call {c['capture_status']} status {cap['status']:#x}")
         else:
+            # The capture counter runs at the channel's clock; it reads a few ticks above the programmed time (3 in every run).
+            low, high = i['period_ticks'] - i['active_ticks'], i['active_ticks']
+            slack = 8 + (i['period_ticks'] // 200)
+            if abs(cap['low_lock'] - low) > slack or abs(cap['high_lock'] - high) > slack:
+                out.append(f"{tag}: capture low {cap['low_lock']} high {cap['high_lock']} ticks, programmed {low} and {high}")
+        if c['taken'] > 1:
             period = c['period_mean'] * 1000 / TICKS_PER_US
             high = c['high_mean'] * 1000 / TICKS_PER_US
             if abs(period - i['period_ns']) > i['period_ns'] * 0.02 + 1500:
-                out.append(f"{tag}: pad period {period:.0f} ns, programmed {i['period_ns']} ns")
+                out.append(f"{tag}: pad watch period {period:.0f} ns, programmed {i['period_ns']} ns")
             if abs(high - i['duty_ns']) > i['period_ns'] * 0.02 + 1500:
-                out.append(f"{tag}: pad high time {high:.0f} ns, programmed {i['duty_ns']} ns")
+                out.append(f"{tag}: pad watch high time {high:.0f} ns, programmed {i['duty_ns']} ns")
     g = decoded['gpio']
     if g['open_out'] != 1 or g['out_status'] or g['write_levels'] != g['read_levels'] or g['close_out'] != 1:
         out.append(f"gpio output: open {g['open_out']} status {g['out_status']:#x} wrote {g['write_levels']} read {g['read_levels']}")

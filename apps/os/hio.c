@@ -367,6 +367,7 @@ static void open_pwm(struct slot *s,unsigned index,const struct ss_pwm_config *c
     wr(PER,rd(PER)|BIT(ch));
     if(c->flags&SS_PWM_CAPTURE){
         wr(CCR(ch),BIT(4)|BIT(3)|BIT(2)|BIT(1));    /* clear both latch flags, trigger on both edges */
+        wr(CISR,3u<<(2u*ch));
         wr(CIER,rd(CIER)|(3u<<(2u*ch)));
         wr(CER,rd(CER)|BIT(ch));
     }
@@ -450,13 +451,26 @@ static int run_command(void)
         o->per=rd(PER);o->pcr=rd(PCR(ch));o->ppr=rd(PPR(ch));o->pcgr=rd(PCGR);
         return 1;}
     case OP_PWM_CAPTURE:{
+        /* Measure the low and the high time through the capture input. The counter restarts when a latch flag goes from clear to
+         * set (manual 18.7.5.4), so each step clears the flags first: the rising edge after a falling edge latches the low time,
+         * and the falling edge after that rising edge the high time. The owner waits in a bounded loop for at most
+         * command.a ticks (three periods and a margin); this is a diagnostic, like the pad watch. */
         if(phase!=PWM_OPEN||!(s->flags&SS_PWM_CAPTURE))return -1;
         const unsigned ch=s->pin->pwm_channel;
         struct ss_pwm_capture *o=command.out;
-        const uint32_t ccr=rd(CCR(ch));
-        o->rise_lock=rd(CRLR(ch))&0xffffu;o->fall_lock=rd(CFLR(ch))&0xffffu;
-        o->rise_flag=(ccr>>4)&1u;o->fall_flag=(ccr>>3)&1u;o->cer=rd(CER);o->cier=rd(CIER);
-        wr(CCR(ch),ccr|BIT(4)|BIT(3));
+        *o=(struct ss_pwm_capture){0};
+        const uint32_t rise_bit=BIT(2u*ch),fall_bit=BIT(2u*ch+1u);
+        const uint64_t limit=ss_counter_ticks()+(uint64_t)command.a;
+        #define CLEAR_FLAGS() do{wr(CISR,rise_bit|fall_bit);wr(CCR(ch),rd(CCR(ch))|BIT(4)|BIT(3));}while(0)
+        CLEAR_FLAGS();
+        while(!(rd(CISR)&fall_bit))if(ss_counter_ticks()>limit){o->status|=1;return 1;}     /* a falling edge: the counter restarts */
+        while(!(rd(CISR)&rise_bit))if(ss_counter_ticks()>limit){o->status|=2;return 1;}     /* the next rising edge: the low time */
+        o->low_lock=rd(CRLR(ch))&0xffffu;
+        CLEAR_FLAGS();                                                                        /* the rising edge restarted the counter */
+        while(!(rd(CISR)&fall_bit))if(ss_counter_ticks()>limit){o->status|=4;return 1;}     /* the falling edge after it: the high time */
+        o->high_lock=rd(CFLR(ch))&0xffffu;
+        o->cer=rd(CER);o->cier=rd(CIER);
+        #undef CLEAR_FLAGS
         return 1;}
     case OP_WATCH:{
         if(!open||command.b>WATCH_MAX_US)return -1;
@@ -657,11 +671,11 @@ int ss_pwm_info(unsigned header,struct ss_pwm_info *info)
     if(!info||!slot_of(header,&i))return -1;
     return call(OP_PWM_INFO,i,0,0,NULL,info,NULL);
 }
-int ss_pwm_capture(unsigned header,struct ss_pwm_capture *capture)
+int ss_pwm_capture(unsigned header,struct ss_pwm_capture *capture,uint32_t timeout_ticks)
 {
     unsigned i;
-    if(!capture||!slot_of(header,&i))return -1;
-    return call(OP_PWM_CAPTURE,i,0,0,NULL,capture,NULL);
+    if(!capture||!timeout_ticks||timeout_ticks>24u*WATCH_MAX_US||!slot_of(header,&i))return -1;
+    return call(OP_PWM_CAPTURE,i,timeout_ticks,0,NULL,capture,NULL);
 }
 int ss_pwm_close(unsigned header){return ss_gpio_close(header);}
 uint32_t ss_pin_events(void){return atomic_load_explicit(&event_seq,memory_order_acquire);}

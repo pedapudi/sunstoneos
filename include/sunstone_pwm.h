@@ -28,13 +28,15 @@ int ss_pwm_open(unsigned header, const struct ss_pwm_config *config);
 /* Change the period and active time of the open channel. */
 int ss_pwm_set(unsigned header, uint32_t period_ns, uint32_t duty_ns);
 int ss_pwm_info(unsigned header, struct ss_pwm_info *info);
-/* The capture input, SS_PWM_CAPTURE only: the counts the hardware latched at the last rising and falling edge of the pad, in the
- * channel's ticks, and the capture status flags. The counter restarts at each edge, so the fall lock is the high time and the
- * rise lock the low time of a steady waveform. */
+/* The capture input, SS_PWM_CAPTURE only: the channel's own capture counter, fed from the pad's input path (manual 18.7.5.4, Figure
+ * 18-17), measures the waveform in ticks of the channel's clock (24 MHz divided by the prescale). The owner task waits, at most
+ * timeout_ticks of the system counter (24 MHz), for a falling edge (which restarts the counter), the next rising edge (which
+ * latches the low time) and the falling edge after it (which latches the high time). status: bit 0 no falling edge, bit 1 no
+ * rising edge after it, bit 2 no falling edge after that. The call holds the owner task (core 0) for the wait: a diagnostic. */
 struct ss_pwm_capture {
-    uint32_t rise_lock, fall_lock, rise_flag, fall_flag, cer, cier;   /* the flags are CCR's CRLF and CFLF: an edge was latched */
+    uint32_t low_lock, high_lock, status, cer, cier;
 };
-int ss_pwm_capture(unsigned header, struct ss_pwm_capture *capture);
+int ss_pwm_capture(unsigned header, struct ss_pwm_capture *capture, uint32_t timeout_ticks);
 /* Stop the output, return the pad to its inherited state and release the controller. */
 int ss_pwm_close(unsigned header);
 
