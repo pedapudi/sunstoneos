@@ -231,37 +231,48 @@ int aic8800_wifi_sent(struct aic8800_wifi *w,const void *owner)
     if(!w||!w->initialized||w->owner!=owner||w->state!=AIC8800_WIFI_REQUEST)return 0;
     w->state=AIC8800_WIFI_WAITING;return 1;
 }
+/* A scan result is whatever a nearby station transmitted, relayed by the firmware, so a result this worker cannot use
+ * is skipped and counted by reason, as the reference passes it to cfg80211, which drops it; it never stops the worker.
+ * The last skipped result's frequency, band and message length are kept for the record; nothing identifying is. */
+static int skip_result(struct aic8800_wifi *w,enum aic8800_wifi_skip reason,const uint8_t *p,size_t n)
+{
+    struct aic8800_wifi_scan_skips *s=&w->summary.skips;
+    if(s->by_reason[reason]<UINT32_MAX)++s->by_reason[reason];
+    if(w->summary.skipped<UINT32_MAX)++w->summary.skipped;
+    s->last_reason=(uint8_t)reason;s->last_bytes=n>UINT16_MAX?UINT16_MAX:(uint16_t)n;
+    s->last_frequency=n>=6?le16(p+4):0;s->last_band=n>=7?p[6]:0xff;
+    return 0;
+}
 static int scan_result(struct aic8800_wifi *w,const struct aic8800_sdio_response *r)
 {
     const uint8_t *p=r->parameters;size_t n=r->parameter_bytes;
-    if(n<12)return -1;
+    if(n<12)return skip_result(w,AIC8800_WIFI_SKIP_SHORT,p,n);
     if(p[8]!=w->vif&&p[8]!=255)return 0;
     uint16_t length=le16(p),freq=le16(p+4);int found=0;
     for(unsigned i=0;i<w->config.channel_count;++i)
         if(w->config.channels[i].frequency==freq&&w->config.channels[i].band==p[6])found=1;
-    if(!found)return -1;
-    /* The frame is whatever a nearby station transmitted, so a frame this worker cannot hold or parse is skipped and
-     * counted, as the reference passes it to cfg80211, which drops it; it never stops the worker. */
-    if(length<36||length>AIC8800_WIFI_FRAME_BYTES||length>n-12)goto skip;
+    if(!found)return skip_result(w,AIC8800_WIFI_SKIP_CHANNEL,p,n);
+    if(length<36||length>n-12)return skip_result(w,AIC8800_WIFI_SKIP_SHORT,p,n);
     const uint8_t *frame=p+12;uint16_t fc=le16(frame);
-    if((fc&0x00fc)!=0x0080&&(fc&0x00fc)!=0x0050)goto skip;
+    if(length>AIC8800_WIFI_FRAME_BYTES||((fc&0x00fc)!=0x0080&&(fc&0x00fc)!=0x0050))
+        return skip_result(w,AIC8800_WIFI_SKIP_OTHER,p,n);
     struct aic8800_wifi_scan_result result={.frequency=freq,.frame_control=le16(p+2),.frame_bytes=length,
         .rssi_dbm=(int8_t)p[9],.band=p[6],.vif=p[8],.frame=w->frame};
     for(unsigned i=0;i<6;++i)result.bssid[i]=frame[16+i];
     size_t at=36;
     while(at<length) {
-        if(length-at<2||frame[at+1]>length-at-2)goto skip;
+        if(length-at<2||frame[at+1]>length-at-2)return skip_result(w,AIC8800_WIFI_SKIP_ELEMENTS,p,n);
         if(frame[at]==0) {
-            if(result.has_ssid||frame[at+1]>32)goto skip;
+            if(result.has_ssid||frame[at+1]>32)return skip_result(w,AIC8800_WIFI_SKIP_ELEMENTS,p,n);
             result.has_ssid=1;result.ssid_bytes=frame[at+1];
             for(unsigned i=0;i<result.ssid_bytes;++i)result.ssid[i]=frame[at+2+i];
         }
         at+=2+frame[at+1];
     }
+    /* Not the air's doing: a held result or a full count is this worker's own state, so it stays an error. */
     if(w->held||w->summary.received==UINT32_MAX)return -1;
     for(unsigned i=0;i<length;++i)w->frame[i]=frame[i];
     w->result=result;w->held=1;w->held_record=r->record;++w->summary.received;return 1;
-skip:if(w->summary.skipped<UINT32_MAX)++w->summary.skipped;return 0;
 }
 static void completed(struct aic8800_wifi *w)
 {

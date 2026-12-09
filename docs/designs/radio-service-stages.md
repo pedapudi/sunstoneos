@@ -48,8 +48,11 @@ version the runner's `tools/radio_result.py` does not read, naming both
   results available; the vendor driver does not read it).
 - **Merges:** sightings of a BSSID already listed, which replace its entry.
 - **Set aside:** scan result records that the dispatcher retired without an
-  event, because they were for another interface or arrived after the scan-end
-  event.
+  event, because they were for another interface, arrived after the scan-end
+  event, or could not be used. A scan result is what a nearby station sent, so
+  the Wi-Fi worker skips one it cannot use and counts it by reason: a message
+  too short, a channel not configured, a malformed element, or another frame
+  type (`enum aic8800_wifi_skip`). A skipped result never stops the worker.
 
 The listed count equals sightings minus merges minus dropped, and the decoder
 refuses a record where it does not. The head's `aps_reported` is the larger of

@@ -45,9 +45,23 @@ struct aic8800_wifi_scan_result {
     /* Owned by worker; valid only while held. Copy before consume. */
     const uint8_t *frame;
 };
-/* skipped: scan results whose frame was shorter than a beacon, longer than the frame buffer or the message, of another
- * frame type, or had a malformed element; their records stay with the transport like another interface's results. */
-struct aic8800_wifi_scan_summary { uint32_t received, skipped; uint8_t vif, status, reported_results, accepted; };
+/* Why a scan result was skipped. SHORT: the message is shorter than the result's header, or the frame shorter than a
+ * beacon's fixed part or longer than the message. CHANNEL: its frequency and band are not among the configured
+ * channels. ELEMENTS: an information element runs past the frame, or the SSID element repeats or exceeds 32 bytes.
+ * OTHER: neither a beacon nor a probe response, or longer than the frame buffer. */
+enum aic8800_wifi_skip { AIC8800_WIFI_SKIP_SHORT, AIC8800_WIFI_SKIP_CHANNEL, AIC8800_WIFI_SKIP_ELEMENTS,
+    AIC8800_WIFI_SKIP_OTHER, AIC8800_WIFI_SKIPS };
+/* by_reason: skipped results by enum aic8800_wifi_skip. The last skipped result's reason, frequency in MHz (0 when the
+ * message ends before it), band (0xff when the message ends before it) and parameter bytes. Nothing identifying. */
+struct aic8800_wifi_scan_skips {
+    uint32_t by_reason[AIC8800_WIFI_SKIPS];
+    uint16_t last_frequency, last_bytes;
+    uint8_t last_band, last_reason;
+};
+/* skipped: scan results skipped for any reason (skips holds them by reason); their records stay with the transport
+ * like another interface's results. */
+struct aic8800_wifi_scan_summary { uint32_t received, skipped; uint8_t vif, status, reported_results, accepted;
+    struct aic8800_wifi_scan_skips skips; };
 enum aic8800_wifi_security { AIC8800_WIFI_OPEN = 1, AIC8800_WIFI_WPA2_PSK_CCMP };
 enum aic8800_wifi_link { AIC8800_WIFI_LINK_DOWN, AIC8800_WIFI_CONNECTING,
     AIC8800_WIFI_ASSOCIATED_OPEN, AIC8800_WIFI_SECURITY_PENDING, AIC8800_WIFI_DISCONNECTING, AIC8800_WIFI_LINK_UNRESOLVED, AIC8800_WIFI_SECURED };

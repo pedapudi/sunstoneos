@@ -30,6 +30,9 @@ static unsigned result_record(uint8_t *p,int foreign)
     for(unsigned i=0;i<6;++i)params[28+i]=(uint8_t)(0x22+i);
     params[48]=0;params[49]=corrupt_result==1?31:4;memcpy(params+50,"test",4);
     if(corrupt_result==2){params[0]=0xf5;params[1]=3;} /* 1,013 bytes: past the buffer and the message */
+    if(corrupt_result==3)params[4]=0x71;                   /* 2417 MHz: not a configured channel */
+    if(corrupt_result==4)return message(p,0x1004,params,8); /* ends inside the result's header */
+    if(corrupt_result==5)params[12]=0x40;                  /* a probe request */
     return message(p,0x1004,params,sizeof(params));
 }
 static int wifi_write(void *ctx,uint32_t off,uint32_t value)
@@ -237,11 +240,21 @@ int main(int argc,char **argv)
     assert(aic8800_transport_take_scan(&transport,&summary));
     assert(summary.received==1&&summary.reported_results==1&&!summary.status&&wifi.state==AIC8800_WIFI_READY);
 
-    /* A frame from the air that cannot be parsed or held is skipped and counted; the scan completes. */
-    for(int corrupt=1;corrupt<=2;++corrupt) {
+    /* A result from the air this worker cannot use is skipped and counted by its reason; the scan completes. An
+     * unknown channel and a message too short for the header once stopped the worker. */
+    static const struct { enum aic8800_wifi_skip reason; uint16_t frequency, bytes; uint8_t band; } skips[]={
+        {AIC8800_WIFI_SKIP_ELEMENTS,2412,54,0},{AIC8800_WIFI_SKIP_SHORT,2412,54,0},{AIC8800_WIFI_SKIP_CHANNEL,2417,54,0},
+        {AIC8800_WIFI_SKIP_SHORT,2412,8,0},{AIC8800_WIFI_SKIP_OTHER,2412,54,0}};
+    for(int corrupt=1;corrupt<=5;++corrupt) {
+        /* A message too short to name its interface is counted whichever interface sent it: the scan sends two. */
+        const unsigned count=corrupt==4?2u:1u;
         restore_ready();corrupt_result=corrupt;assert(aic8800_transport_scan(&transport,m.now+2000));run_scan();
-        assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&!wifi.error&&!wifi.held&&wifi.summary.received==0&&wifi.summary.skipped==1);
-        idle();assert(aic8800_transport_take_scan(&transport,&summary)&&summary.skipped==1&&summary.reported_results==1);
+        assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&!wifi.error&&!wifi.held&&wifi.summary.received==0&&wifi.summary.skipped==count);
+        idle();assert(aic8800_transport_take_scan(&transport,&summary)&&summary.skipped==count&&summary.reported_results==1);
+        const struct aic8800_wifi_scan_skips *k=&summary.skips;
+        for(unsigned i=0;i<AIC8800_WIFI_SKIPS;++i)assert(k->by_reason[i]==(i==skips[corrupt-1].reason?count:0u));
+        assert(k->last_reason==skips[corrupt-1].reason&&k->last_frequency==skips[corrupt-1].frequency);
+        assert(k->last_bytes==skips[corrupt-1].bytes&&k->last_band==skips[corrupt-1].band);
     }
     restore_ready();final_status=7;assert(aic8800_transport_scan(&transport,m.now+2000));run_scan();
     assert(wifi.summary.status==7&&wifi.error==AIC8800_WIFI_STATUS_ERROR);wifi_fault();
