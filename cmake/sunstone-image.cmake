@@ -114,6 +114,11 @@ function(add_sunstone_image target)
   # Services with large dependencies (the headset with its Bluetooth stack and mSBC codec, the video decoder) are linked
   # because the application's registration lists them in LIBRARIES (add_sunstone_application); each carries the definition
   # that puts its start entry in the image's tables (apps/os/os-services.h).
+  # The video decoder and encoder services share one unit core (drivers/video/a733_video_unit.c), linked once for an image that
+  # carries either or both.
+  if(NOT SUNSTONE_A733_OS_USB_JPEG AND "${app_libraries}" MATCHES "sunstone-a733-os-video-(decode|encode)")
+    list(APPEND app_libraries sunstone-a733-os-video-core)
+  endif()
   target_link_libraries(${target} PRIVATE ${app_libraries}
     "${newlib_sysroot}/lib/libstdc++.a" "${newlib_sysroot}/lib/libsupc++.a"
     "${smp_libc}/lib/libm.a" "${smp_libc}/lib/libc.a"

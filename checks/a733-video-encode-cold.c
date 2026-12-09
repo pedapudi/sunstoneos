@@ -9,6 +9,7 @@
  * order (cedar_ve.c) and the PLL layout (ccu-sun60iw2.c), not from a run. */
 #include "a733_video_encode_platform.h"
 #include "power-domains-model.h"
+#include "a733_power_domains_native.h"
 #include <stdio.h>
 #include <string.h>
 #define CCU UINT32_C(0x02002000)
@@ -369,6 +370,13 @@ static void policy_cases(void)
         memset(c.ccu,0,sizeof(c.ccu));c.ccu[rows[i].module/4]=rows[i].word;
         assert(P(CCU+0x240,4,0x41204d00)==rows[i].allowed);
     }
+    /* The power-domain owner reaches domain 3 on the board: its policy, status and delay-row words, writes only to the
+     * policy and delay row. (The first board run was refused here: the allowlist covered blocks 1, 2, 4 and 5.) */
+    for(unsigned i=0;i<6;++i){
+        static const uint32_t off[]={0,8,0x170,0x174,0xc00,0xc10};
+        assert(a733_power_domains_native_address(PCK3+off[i],0)&&a733_power_domains_native_address(PCK3+off[i],1)==(off[i]!=8));
+    }
+    assert(!a733_power_domains_native_address(PCK3+4,0)&&!a733_power_domains_native_address(UINT32_C(0x07066000),0));
     puts("policy: PLL_VE1 consumers, module gate, reset and bus gate, key value");
 }
 int main(int argc,char **argv)

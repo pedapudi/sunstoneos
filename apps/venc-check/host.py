@@ -216,7 +216,8 @@ def decode(payload):
     r = unpack(payload, 0, RESULT)
     if r['magic'] != CHECK_MAGIC:
         raise ValueError('venc-check result has an unknown header.')
-    r['jpeg'] = bytes(r['jpeg'][:r['jpeg_bytes']]) if r['jpeg_bytes'] <= JPEG_MAX else b''
+    # The runner records the decoded fields as JSON, which cannot hold bytes: the file travels as hexadecimal text.
+    r['jpeg'] = bytes(r['jpeg'][:r['jpeg_bytes']]).hex() if r['jpeg_bytes'] <= JPEG_MAX else ''
     return r
 
 
@@ -225,7 +226,7 @@ def picture(r):
     y, cb, cr, nv12 = source_planes()
     out = {'frame_regenerated': r['frame_sum'] == sum(nv12) & 0xffffffff and
            r['frame_xor'] == int(np.bitwise_xor.reduce(np.frombuffer(nv12, '<u4')))}
-    jpeg = r['jpeg']
+    jpeg = bytes.fromhex(r['jpeg'])
     tables, sof = quant_tables(jpeg)
     out['file'] = {'bytes': len(jpeg), 'soi': jpeg[:2] == b'\xff\xd8', 'eoi': jpeg[-2:] == b'\xff\xd9',
                    'sha256': hashlib.sha256(jpeg).hexdigest(), 'sof': sof,
@@ -241,10 +242,15 @@ def picture(r):
         out['psnr_db'][name] = round(psnr(got, want), 3)
         out['predicted_db'][name] = round(predicted_psnr(want, table), 3)
     out['max_gap_db'] = round(max(abs(out['psnr_db'][n] - out['predicted_db'][n]) for n in names), 3)
+    # The other reading of the same input bytes: planar 4:2:0, Cb at Y plus 307,200 and Cr at Y plus 384,000 (the addresses
+    # the trace programs). When the part read the picture that way, these figures match the prediction and the NV12 ones do not.
+    uv = np.frombuffer(nv12, np.uint8)[W * H:]
+    planar = (uv[:W * H // 4].reshape(H // 2, W // 2), uv[W * H // 4:].reshape(H // 2, W // 2))
+    out['planar_reading_psnr_db'] = {n: round(psnr(g, w), 3) for n, g, w in zip(('cb', 'cr'), decoded[1:], planar)}
     return out
 
 
-def failures(r, pic):
+def judge(r, pic):
     f = []
     info, enc = r['info'], r['info']['encode']
     if STATUS.get(r['status']) != 'encoded-and-closed':
@@ -295,7 +301,8 @@ def failures(r, pic):
     if not all(pic['quantiser'].values()):
         f.append(f"the quantiser tables are not the standard ones scaled for quality 75: {pic['quantiser']}")
     if pic['max_gap_db'] > PSNR_TOLERANCE_DB:
-        f.append(f"PSNR {pic['psnr_db']} differs from the quantiser's prediction {pic['predicted_db']} by {pic['max_gap_db']} dB")
+        f.append(f"PSNR {pic['psnr_db']} differs from the quantiser's prediction {pic['predicted_db']} by {pic['max_gap_db']} dB; "
+                 f"against the planar reading of the chroma bytes: {pic['planar_reading_psnr_db']}")
     clock = r['clock']
     cpu_l, cpu_b = clock[0] & 0xffff, clock[0] >> 16 & 0xffff
     if not r['clock_ready'] or (cpu_l, cpu_b) != TOP_POINTS[:2]:
@@ -303,11 +310,22 @@ def failures(r, pic):
     return f
 
 
+def failures(decoded):
+    """The runner's hook (docs/board-runner.md): the departures from the prediction, as a list of strings."""
+    if not decoded['jpeg']:
+        return judge(decoded, {'frame_regenerated': False, 'file': {}, 'quantiser': {}, 'max_gap_db': 99,
+                               'planar_reading_psnr_db': {}})
+    pic = picture(decoded)
+    decoded['picture'] = {k: pic[k] for k in ('psnr_db', 'predicted_db', 'max_gap_db', 'planar_reading_psnr_db', 'quantiser')}
+    decoded['report'] = report(decoded, pic)
+    return judge(decoded, pic)
+
+
 def report(r, pic):
     enc, done = r['info']['encode'], r['done']
     us = lambda t: t / TICKS_PER_US
     return {'jpeg_bytes': done['output_bytes'], 'psnr_db': pic['psnr_db'], 'predicted_db': pic['predicted_db'],
-            'max_gap_db': pic['max_gap_db'],
+            'max_gap_db': pic['max_gap_db'], 'planar_reading_psnr_db': pic['planar_reading_psnr_db'],
             'trigger_to_irq_us': round(us(enc['irq_ticks'] - enc['trigger_ticks']), 2),
             'irq_to_acknowledged_us': round(us(enc['finish_ticks'] - enc['irq_ticks']), 2),
             'request_to_trigger_us': round(us(enc['trigger_ticks'] - enc['begin_ticks']), 1),
@@ -325,9 +343,9 @@ def main():
     args = ap.parse_args()
     r = decode(args.result.read_bytes())
     if args.jpeg_out:
-        args.jpeg_out.write_bytes(r['jpeg'])
+        args.jpeg_out.write_bytes(bytes.fromhex(r['jpeg']))
     pic = picture(r) if r['jpeg'] else {'frame_regenerated': False, 'file': {}, 'quantiser': {}, 'max_gap_db': 99}
-    problems = failures(r, pic) if r['jpeg'] else ['no JPEG in the result']
+    problems = judge(r, pic) if r['jpeg'] else ['no JPEG in the result']
     print(json.dumps({'report': report(r, pic) if r['jpeg'] else None, 'failures': problems}, indent=1))
     return 1 if problems else 0
 
