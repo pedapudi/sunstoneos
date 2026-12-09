@@ -20,7 +20,8 @@ Layout (little-endian; apps/esp-flash/espflash_package.c parses it and README.md
                      interrupt_after
   regions  48 bytes each: offset, size, stored bytes, data offset, encoding, block, inflate_max, MD5
   data     each region's stored bytes, 4-byte aligned
-  console  text lines: "> CMD" is sent with a trailing newline, "~ MS" waits, "? TEXT" must appear in the output
+  console  text lines: "> CMD" is sent with a trailing newline, "~ MS" waits, "! reset" resets the chip into its
+           firmware again, "? TEXT" must appear in the output
 
 size is the number of bytes written to flash: the image padded with 0xFF to a multiple of 4 bytes (the loader's word
 size; esptool pads the same way), and the MD5 is that of those size bytes. A region is stored raw (encoding 0) or as one
@@ -165,7 +166,8 @@ def main():
     parser.add_argument('--raw', action='store_true', help='store regions uncompressed')
     parser.add_argument('--console-ms', type=int, default=0, help='capture the console this long after the reset')
     parser.add_argument('--send', action='append', default=[],
-                        help='console command sent after the reset; "~MS" waits MS milliseconds instead')
+                        help='console command sent after the reset; "~MS" waits MS milliseconds instead, "!reset" '
+                             'resets the chip into its firmware again')
     parser.add_argument('--expect', action='append', default=[], help='text the captured console output must hold')
     parser.add_argument('--identify', action='store_true', help='a package without regions: identify the chip only')
     parser.add_argument('--interrupt-after', type=int, default=0, metavar='BYTES',
@@ -180,7 +182,7 @@ def main():
     mac = bytes.fromhex(args.mac) if args.mac else None
     if mac is not None and len(mac) != 6:
         raise SystemExit('package.py: --mac takes 12 hex digits')
-    console = ''.join([f'~ {c[1:]}\n' if c.startswith('~') else f'> {c}\n' for c in args.send] +
+    console = ''.join([f'{c[0]} {c[1:]}\n' if c[:1] in ('~', '!') else f'> {c}\n' for c in args.send] +
                       [f'? {e}\n' for e in args.expect]).encode()
     package = build(pairs, args.chip, mac, not args.raw, console, args.console_ms, args.unchecked, args.interrupt_after,
                     args.stay_in_loader)

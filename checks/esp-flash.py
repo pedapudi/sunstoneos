@@ -13,6 +13,8 @@ Runs, each with its expected outcome:
   compressed and raw. Every region passes its MD5 check and the model's flash holds each region's bytes.
 - layout-b: one merged image at 0x0 and a data region at 0x200000, a different layout. Same checks.
 - identify: no regions. The chip is identified and reset; nothing is written. Both resets keep the USB connection.
+- console reset: identify, then a console script that resets the chip into its firmware again ("! reset"): three
+  resets on one attachment and two boot logs.
 - stay: identify, then leave the chip in its loader (package flag): one reset, no reset into the firmware.
 - bad-checksum: one data packet arrives corrupted; the stub rejects it and the flasher resends it with the same sequence
   number, and the run completes.
@@ -142,6 +144,7 @@ def main():
         'layout-a': pack('layout-a', layout_a), 'layout-a-raw': pack('layout-a-raw', layout_a, compress=False),
         'layout-b': pack('layout-b', layout_b), 'identify': pack('identify', [], console=b''),
         'stay': pack('stay', [], console=b'', stay=True),
+        'console-reset': pack('console-reset', [], console=b'~ 500\n! reset\n'),
         'past-end': pack('past-end', [(0x7f0000, images / 'data.bin')], unchecked=True),
         'overlap': pack('overlap', [(0x10000, images / 'partitions.bin'), (0x10000 + 0x1000 * 0, images / 'data.bin')],
                         unchecked=True),
@@ -186,6 +189,10 @@ def main():
     decoded, _, seen, _ = execute('identify', 'none', packages['identify'])
     assert decoded['stage'] == 'done' and seen['flash_begins'] == 0 and decoded['report']['chip'] == 'esp32s3'
     assert seen['resets'] == 2 and seen['attaches'] == 1, seen   # download reset, run reset; one USB attachment
+    decoded, _, seen, _ = execute('console-reset', 'none', packages['console-reset'])
+    assert decoded['stage'] == 'done' and decoded['link']['resets'] == 1, decoded['link']
+    assert seen['resets'] == 3 and seen['attaches'] == 1, seen
+    assert decoded['console'].count('model firmware booted') == 2, decoded['console']
     decoded, _, seen, _ = execute('stay', 'none', packages['stay'])
     assert decoded['stage'] == 'done' and seen['resets'] == 1 and seen['stubs'] == 1, seen   # left in the stub
 

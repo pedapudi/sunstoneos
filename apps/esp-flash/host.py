@@ -45,10 +45,10 @@ def decode(payload):
         rows.append(dict(offset=offset, size=size, status=status_name(rstatus), attempts=attempts, write_us=write_us,
                          verify_us=verify_us))
     (identity, l_vid, l_pid, serial_same, attaches, l_drops, l_cancels, gone, sent, send_failed, first_ms, last_ms,
-     _) = LINK.unpack_from(payload, HEADER.size + REPORT_BYTES)
+     resets) = LINK.unpack_from(payload, HEADER.size + REPORT_BYTES)
     link = dict(identity=identity, usb=f'{l_vid:04x}:{l_pid:04x}', serial_same=bool(serial_same), attaches=attaches,
                 drops=l_drops, cancels=l_cancels, gone=bool(gone), sent=sent, send_failed=send_failed,
-                first_byte_ms=first_ms, last_byte_ms=last_ms)
+                first_byte_ms=first_ms, last_byte_ms=last_ms, resets=resets)
     text = payload[HEAD_BYTES:HEAD_BYTES + console_bytes]
     if len(text) != console_bytes:
         raise ValueError(f'console text is {len(text)} bytes, the record says {console_bytes}')
@@ -90,7 +90,8 @@ def summary(decoded):
     if k['sent'] or decoded['console']:
         lines.append(f"link after the console: identity {k['identity']} usb {k['usb']} same serial {k['serial_same']} "
                      f"attaches {k['attaches']} drops {k['drops']} cancels {k['cancels']} gone {k['gone']} "
-                     f"lines sent {k['sent']} not taken {k['send_failed']} bytes from {k['first_byte_ms']} "
+                     f"lines sent {k['sent']} not taken {k['send_failed']} resets {k['resets']} "
+                     f"bytes from {k['first_byte_ms']} "
                      f"to {k['last_byte_ms']} ms after the reset")
     if decoded['console']:
         lines.append(f"console ({decoded['met']:#x} of {decoded['expected']} expectations):")

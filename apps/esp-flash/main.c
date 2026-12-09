@@ -28,7 +28,7 @@ struct link {
     uint32_t drops, cancels, gone;   /* port counters during the console phase (struct espflash_port) */
     uint32_t sent, send_failed;   /* console lines written, and those the device did not take */
     uint32_t first_byte_ms, last_byte_ms;   /* after the reset; 0 when nothing arrived */
-    uint32_t reserved;
+    uint32_t resets;              /* "! reset" lines carried out: the chip reset into its firmware again */
 };
 
 struct result {
@@ -103,8 +103,10 @@ static int contains(const char *text, size_t bytes, const char *needle, size_t n
     return 0;
 }
 
-/* Run the console script: "> CMD" sends CMD and a newline, "~ MS" captures for MS milliseconds, "? TEXT" is an
- * expectation checked against everything captured. Capture continues until console_ms after the reset. */
+/* Run the console script: "> CMD" sends CMD and a newline, "~ MS" captures for MS milliseconds, "! reset" resets the
+ * chip into its firmware again (a firmware that went quiet then shows whether the USB link still carries a boot log),
+ * "? TEXT" is an expectation checked against everything captured. Capture continues until console_ms after the first
+ * reset. */
 static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, uint32_t console_ms)
 {
     struct { const uint8_t *text; uint32_t bytes; } expect[MAX_EXPECT];
@@ -125,6 +127,10 @@ static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, ui
                    espflash_port_write(&port, (const uint8_t *)"\n", 1) != ESP_LOADER_SUCCESS ||
                    espflash_port_flush(&port) != ESP_LOADER_SUCCESS)
                     result.link.send_failed++;
+            } else if(script[pos] == '!' && n == 5 && !memcmp(arg, "reset", 5)) {
+                uint64_t first_reset_us = result.report.reset_us;
+                if(espflash_run(&flash) == ESPFLASH_OK) result.link.resets++;
+                result.report.reset_us = first_reset_us;   /* the report keeps the reset after the write */
             } else if(script[pos] == '~') {
                 uint32_t ms = 0;
                 for(uint32_t i = 0; i < n && arg[i] >= '0' && arg[i] <= '9'; i++) ms = ms * 10u + (uint32_t)(arg[i] - '0');
