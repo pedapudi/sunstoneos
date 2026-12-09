@@ -47,7 +47,7 @@ GRANTED = {
 # lifetime admits; the others start whenever the image links them. Each quiesces its controller in the registered return
 # (docs/designs/failure-return-audit.md), and the hardware-facts probe takes its lines itself. In a session that starts
 # no owner for such a line its controller stays in reset or with its interrupt disabled; this check does not cover that.
-UNGATED = {'os_thermal_irq', 'board_host_irq', 'os_npu_irq', 'os_sd_irq', 'os_g2d_irq', 'os_video_decode_irq',
+UNGATED = {'os_hio_irq', 'os_thermal_irq', 'board_host_irq', 'os_npu_irq', 'os_sd_irq', 'os_g2d_irq', 'os_video_decode_irq',
            'os_gpu_queue_irq', 'os_rtc_irq', 'os_typec_irq', 'os_hw_facts_irq'}
 UNGATED_PREFIXES = ('os_i2c_irq_', 'os_serial_irq_')
 SENTINEL = 0x7fff0000

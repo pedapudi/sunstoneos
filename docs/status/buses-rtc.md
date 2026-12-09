@@ -19,6 +19,8 @@ records. These results do not qualify every exposed bus or reset scenario.
 | Serial class, internal loopback (UART2, S_UART0) | qualified on the board | byte-exact to 1 MiB; 99.8 to 100% of the line rate to 750 kbaud; divisor 1 takes 7.375 us a frame, not 6.667 us; interrupt-to-reader wake 8.1 to 8.6 us idle, 9.3 us maximum with load on every core | [Serial class](../designs/serial-class.md#rate-throughput-and-wake-latency) |
 | Serial class, header pins (UART2 on PB0 and PB1) and the other ports | host-tested; no peer wired | | [Serial class](../designs/serial-class.md) |
 | SPI0-4 and S_SPI FIFO paths; SPI3 DMA command-response | host-tested | 4096-byte response; 65.792 ms of clocks at 500 kHz | [SPI](../spi.md), [native SPI DMA](../designs/spi-native-dma.md) |
+| Header GPIO (PD0 to PD4, header 22, 32, 33, 36, 37): output, input, pull, edge interrupt | qualified on the board (nothing attached) | 1000 of 1000 pull-driven edges; handler stamp to application wake 7.6 us p50, 8.3 us max under load | [design](../designs/header-gpio-pwm.md) |
+| Header PWM0 channels 0 to 4 on the same pads: output | qualified at register level; the pad's period and duty not independently measured | exact ticks for 8 waveforms from 10 us to 2 ms; the capture latch reads the low time plus 3 ticks | [design](../designs/header-gpio-pwm.md) |
 | PWM (fan, LED) and GPADC0-3 | host-tested | LRADC electrically blocked | [PWM](../pwm.md), [ADC](../adc-application.md) |
 | RTC RC-mode progression | qualified on the board | 1 s in about 1.1 s | `buses-rtc-rtc-rc-progression` |
 | RTC calendar, crystal initialization, non-waking alarms | host-tested | | [RTC](../rtc-application.md) |
@@ -63,7 +65,7 @@ Native FIFO, IRQ and platform support covers nine controllers; UART2 has finite 
 ## PWM and ADC
 
 
-**Board-qualified scope:** None.
+**Board-qualified scope:** The header GPIO and PWM classes on PD0 to PD4 with nothing attached ([design](../designs/header-gpio-pwm.md)): output, input, pull, edge interrupt, and PWM0 channel registers at 8 waveforms. The fan and LED application and the ADC remain unqualified.
 
 Fan and LED PWM, and GPADC0-3 divider observations with threshold windows, are implemented. Physical waveform, fan-off current, LED output, ADC value and accuracy, and recovery are unqualified. LRADC is electrically blocked: V1.2 R23 pulls toward the nominal 1.8 V AVCC while the converter range is 0-1.35 V. See [PWM](../pwm.md), [ADC](../adc-application.md) and [LRADC sources](../../apps/adc/lradc-sources.json).
 
@@ -95,7 +97,7 @@ Audit fitted LEDs, buttons, infrared, Ethernet, debug and other blocks against [
 Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses-rtc.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-buses-rtc-20261101.md).
 
 <!-- evidence-table:begin -->
-18 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+25 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -117,4 +119,11 @@ Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses
 | `1796805950899471683-85fab299` | 2026-12-09 | 3-1 | `7ecc332e3311` | watchdog-reset | failed | run_total 30.504 s |
 | `1796806043729336990-adbbcb96` | 2026-12-09 | 3-1 | `269babb55850` | returned | passed | run_total 41.843 s, uart2_idle_trigger_wake_p50 8.08 us, uart2_load2_trigger_wake_max 9.38 us |
 | `1796806127183691550-b6749b07` | 2026-12-09 | 3-1 | `d629e4209ac7` | returned | passed | run_total 38.762 s, frame_time_divisor1 7.374 us, uart2_idle_trigger_wake_p50 8.08 us, uart2_idle_trigger_wake_p99 8.42 us, uart2_idle_trigger_wake_max 8.58 us, s_uart0_idle_trigger_wake_p50 8.21 us, s_uart0_idle_trigger_wake_max 8.58 us, uart2_load1_trigger_wake_p50 8.38 us, uart2_load1_trigger_wake_p99 8.79 us, uart2_load1_trigger_wake_max 8.92 us, uart2_load2_trigger_wake_p50 8.71 us, uart2_load2_trigger_wake_p99 9.17 us, uart2_load2_trigger_wake_max 9.29 us, uart2_idle_timeout_wake_max 8.46 us, uart2_load2_timeout_wake_max 8.71 us, uart2_idle_timeout_to_data_read_p50 88.33 us, s_uart0_idle_timeout_to_data_read_p50 32.42 us |
+| `1796806835119608642-2f609175` | 2026-12-09 | 3-1 | `a7aad61125e6` | watchdog-reset | failed | run_total 19.91 s |
+| `1796806947966957848-c9e88e07` | 2026-12-09 | 3-1 | `ff322d509e13` | watchdog-reset | failed | run_total 41.462 s |
+| `1796807077028900681-9c73ce19` | 2026-12-09 | 3-1 | `d6267887d0d3` | returned | failed | run_total 21.723 s, edge_wake_p50_idle 7.58 us, edge_wake_max_load 8.62 us, pull_to_stamp_p50 107.58 us |
+| `1796807216498342256-bdfc39fb` | 2026-12-09 | 3-1 | `205dbe989660` | returned | failed | run_total 26.336 s |
+| `1796807319441711745-6c236cd3` | 2026-12-09 | 3-1 | `d90e644e643b` | returned | failed | run_total 20.049 s |
+| `1796807411982707926-64c38393` | 2026-12-09 | 3-1 | `a33d59b1e009` | returned | failed | run_total 19.271 s |
+| `1796807477880961785-f10ea54f` | 2026-12-09 | 3-1 | `d1de15643874` | returned | passed | run_total 18.808 s, edge_wake_p50_idle 7.58 us, edge_wake_p99_idle 7.79 us, edge_wake_max_idle 71.79 us, edge_wake_p50_load 7.83 us, edge_wake_p99_load 8.17 us, edge_wake_max_load 8.33 us, pull_to_stamp_p50_idle 108.75 us, pull_to_stamp_p99_idle 109.83 us, pwm_capture_low_offset 3 ticks |
 <!-- evidence-table:end -->
