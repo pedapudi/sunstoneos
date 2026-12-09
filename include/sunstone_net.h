@@ -141,9 +141,6 @@ int sunstone_net_init_owned(struct sunstone_net *,const struct sunstone_net_conf
 int sunstone_net_poll_owned(struct sunstone_net *);
 /* Only an owner whose event provider bound successfully may block here. */
 int sunstone_net_wait_owned(struct sunstone_net *);
-/* The worker only, for the radio's progress trail: the bytes the first open TCP socket's send stream holds that its peer has
- * not acknowledged (FreeRTOS_outstanding), 0 without one. */
-unsigned sunstone_net_unacknowledged(struct sunstone_net *);
 int sunstone_net_activate(struct sunstone_net *);
 /* Owned polling only; every socket, pending request and unread reply must be
  * disposed before closing admission. Reopening also requires NetworkUp. */

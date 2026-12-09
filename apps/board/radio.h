@@ -140,6 +140,7 @@ struct board_radio {
      * the owner's at the end of each of its polls, with the class of that poll's session result. */
     atomic_uint trail_client,trail_owner;
     unsigned trail_result;
+    uint64_t trail_sent,trail_received; /* the network's counts at the owner's last trail */
     /* The exchange's time split window, which the client sets and the owner follows: 1 open, 2 closed. The HTTP
      * exchange opens it at its first request and closes it at its end; the local peer's, around its download. */
     atomic_uint data_window;
@@ -289,13 +290,15 @@ int board_radio_watchdog(struct board_radio *,uint64_t *progress,uint64_t *deadl
 /* The address and data stages' progress as the client and the owner last wrote it, for a failure record when the stage
  * fails or its owner has stopped (apps/os/radio_scan.c, apps/os/radio.c). Any task may read it. Bits:
  *   31:28 the local exchange's step (LAN_OPEN_UDP 1 to LAN_DONE 13 in apps/board/radio.c; 0 before it starts)
- *   27:20 bytes the stack has taken in that step's phase (upload, download or the current frame), 16 KiB units, at most 255
- *   19:16 frames the adapter holds for transmission (aic8800_network_tx_depth), at most 15
- *   15    clear: the association tail that the same failure value carries before this stage sets it
- *   14:8  bytes in the TCP send stream not yet acknowledged, 128-byte units, at most 127
- *   7:6   the owner's last session poll: 0 advanced or waited, 1 BUSY (a shared lock or clock held elsewhere), 2 link
+ *   27:22 bytes the stack has taken in that step's phase (upload, download or the current frame), 64 KiB units, at most 63
+ *   21:18 frames the adapter holds for transmission (aic8800_network_tx_depth), at most 15
+ *   17:16 the owner's last session poll: 0 advanced or waited, 1 BUSY (a shared lock or clock held elsewhere), 2 link
  *         lost, 3 any other result
- *   5:0   whole seconds from the owner's last poll to the stage's bound (startup deadline), at most 63; 0 at or after it */
+ *   15    clear: the association tail that the same failure value carries before this stage sets it
+ *   14:9  the chip's free transmit buffers at the last reading a data frame took, at most 63
+ *   8:5   data frames the owner's last poll put on the bus, at most 15
+ *   4:1   received frames that poll handled, delivered to the IP task or dropped, at most 15
+ *   0     set when that poll came at or after the stage's bound (the address and data stage's own, else the startup's) */
 uint32_t board_radio_trail(const struct board_radio *);
 /* Configured client task: one bounded TCP open/connect/send/checked receive/
  * close exchange. Returns0 pending,1 complete,-1 retained failure. */

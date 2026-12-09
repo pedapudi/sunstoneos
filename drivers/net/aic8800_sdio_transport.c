@@ -560,7 +560,7 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
     case FUNCTION_IRQ_WRITE: t->state = AIC8800_TRANSPORT_READY; break;
     case CREDIT:
         if (t->data_tx) {
-            t->credits = value > CREDIT_CAP ? (uint8_t)CREDIT_CAP : value;
+            t->credit_read = value; t->credits = value > CREDIT_CAP ? (uint8_t)CREDIT_CAP : value;
             if (t->credits > DATA_RESERVE) { t->phase = TX; break; }
             if (!a733_deadline_after(now, frame_ticks(t), &t->credit_until)) { fail(t, AIC8800_TRANSPORT_TIMEOUT); break; }
             t->data_tx = 0; t->irq_wait = 0; t->phase = RX_STATUS;

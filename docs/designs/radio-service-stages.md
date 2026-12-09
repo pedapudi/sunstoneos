@@ -666,10 +666,13 @@ cleanup to continue, but prevents per-core terminal release
 The address and data stages keep a progress trail as they go
 (`board_radio_trail` in `apps/board/radio.h`). The client writes the local
 exchange's step and the bytes the stack has taken in that step's phase at the
-end of each of its passes. The owner writes the adapter's transmit depth, the
-send stream's unacknowledged bytes, the class of its last session poll (BUSY
-when a shared lock or clock is held elsewhere) and the seconds left to the
-stage's bound at the end of each poll. Two failure records carry the trail,
+end of each of its passes. At the end of each poll the owner writes the
+adapter's transmit depth, the class of that poll's session result (BUSY when a
+shared lock or clock is held elsewhere), the chip's free transmit buffers at
+the last reading a data frame took, the data frames the poll put on the bus and
+the received frames it handled, and whether the stage's bound had passed. If
+the owner stops while transmitting, the last two counts and the reading say
+whether it was waiting on zero credits and whether receiving had stopped. Two failure records carry the trail,
 because a watchdog reset loses the DRAM record and only the first failure
 words survive it:
 
@@ -698,7 +701,8 @@ after the peer had 2,118,460 bytes at 14.7 Mbit/s; the board answered 74 of
 step 8 (the upload), 252 units of 16 KiB taken from the client, adapter depth 9
 (eight queued and one with the transport, so the queue was full), at least
 16,256 bytes unacknowledged, last poll advanced or waited, and 35 s, then
-counted to the startup bound rather than the stage's. The owner had stopped
+counted to the startup bound rather than the stage's. That layout has since
+changed (`apps/board/radio.h`). The owner had stopped
 publishing in the data path. The record does not say what stopped it. One
 defect is found by reading: the IP task can be waiting on the full queue when
 the adapter fails, and the owner then sent nothing and dropped nothing, so the

@@ -382,22 +382,27 @@ enum board_radio_result board_radio_external_failure(struct board_radio *r)
 static void trail_owner(struct board_radio *r)
 {
     uint64_t now=0;(void)a733_counter_clock_now(&r->config.shared->counter,&now);
-    /* Seconds to the bound of the stage the owner is in: the address and data stage's own, otherwise the startup's. */
+    /* The bound of the stage the owner is in: the address and data stage's own, otherwise the startup's. */
     const uint64_t bound=r->stage==ONLINE&&r->config.address?r->operation_deadline:r->config.startup_deadline_us;
-    const uint64_t left=bound>now?(bound-now)/1000000u:0u;
-    unsigned unacked=0,depth=0;
+    unsigned depth=0,tx=0,rx=0;
     if(r->session.sockets.initialized){
-        unacked=sunstone_net_unacknowledged(&r->session.sockets)/128u;
-        depth=aic8800_network_tx_depth(&r->session.sockets.network);
+        const struct aic8800_network *n=&r->session.sockets.network;
+        depth=aic8800_network_tx_depth(n);
+        /* Frames the pass put on the bus and received frames it handled (to the IP task or dropped). */
+        const uint64_t sent=n->tx_bus_completions,received=n->rx_packets+n->rx_dropped;
+        tx=sent-r->trail_sent<15u?(unsigned)(sent-r->trail_sent):15u;
+        rx=received-r->trail_received<15u?(unsigned)(received-r->trail_received):15u;
+        r->trail_sent=sent;r->trail_received=received;
     }
-    atomic_store_explicit(&r->trail_owner,(depth<15u?depth:15u)<<16|(unacked<127u?unacked:127u)<<8|
-        (r->trail_result&3u)<<6|(unsigned)(left<63u?left:63u),memory_order_relaxed);
+    const unsigned credit=r->session.transport.credit_read<63u?r->session.transport.credit_read:63u;
+    atomic_store_explicit(&r->trail_owner,(depth<15u?depth:15u)<<18|(r->trail_result&3u)<<16|credit<<9|tx<<5|rx<<1|
+        (now>=bound),memory_order_relaxed);
 }
 uint32_t board_radio_trail(const struct board_radio *r)
 {
     if(!r)return 0;
-    return atomic_load_explicit(&r->trail_client,memory_order_relaxed)<<20|
-        (atomic_load_explicit(&r->trail_owner,memory_order_relaxed)&0xfffffu);
+    return atomic_load_explicit(&r->trail_client,memory_order_relaxed)<<22|
+        (atomic_load_explicit(&r->trail_owner,memory_order_relaxed)&0x3fffffu);
 }
 static enum board_radio_result publish(struct board_radio *r,enum board_radio_result result)
 {
@@ -1510,7 +1515,7 @@ int board_radio_client_poll(struct board_radio *r)
         if(!r->config.address)return 0;
         const int result=address_client(r);
         const unsigned taken=r->lan_step==LAN_STREAM?r->lan_frame_bytes:r->lan_bytes;
-        atomic_store_explicit(&r->trail_client,(r->lan_step&15u)<<8|(taken/16384u<255u?taken/16384u:255u),memory_order_relaxed);
+        atomic_store_explicit(&r->trail_client,(r->lan_step&15u)<<6|(taken/65536u<63u?taken/65536u:63u),memory_order_relaxed);
         return result;
     }
     if(!r||r->self!=r||!r->constructed||!r->startup_profile||

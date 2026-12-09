@@ -90,7 +90,7 @@ struct aic8800_sdio_transport {
     /* Data frames the chip can still take, from its last flow-control reading less the frames sent since; and, after a
      * reading too low to send, the host clock at which to read again unless a received record comes first
      * (aic8800_sdio_transport.c, CREDIT). */
-    uint8_t credits;
+    uint8_t credits, credit_read; /* credit_read: the last reading a data frame took, as read */
     uint64_t credit_until;
     /* CMD53 buffers, whole 64-byte lines each: descriptor DMA reaches them and cache maintenance covers them. */
     _Alignas(64) uint8_t tx[AIC8800_TRANSPORT_TX_BYTES];
