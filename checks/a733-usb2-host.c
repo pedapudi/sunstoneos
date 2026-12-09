@@ -35,7 +35,8 @@ static const uint8_t hid_descriptor[]={5,1,9,6,0xa1,1,5,7,0x19,0xe0,0x29,0xe7,0x
  0x75,1,0x95,8,0x81,2,0x95,1,0x75,8,0x81,1,0x95,6,0x75,8,0x15,0,0x25,0x65,
  5,7,0x19,0,0x29,0x65,0x81,0,0xc0};
 static unsigned irq_model,irq_begins,irq_releases,irq_advances,irq_race;
-static uint64_t irq_last_erdp;
+static uint64_t irq_last_erdp,imod_at;
+static unsigned irq_moderation,irq_empty; /* The moderation case, and EHB releases with no event consumed. */
 static unsigned ss_hub,companion_mode,topology_fault;
 static unsigned hub_mode,hub_protocol=1,hub_ports=3,hub_port=2,hub_bitmap,hub_reset,hub_changes=1,hub_bad,wire_device,hub_after_fault,hub_fault_case,hub_changed_port,wrong_leaf_slot;
 static unsigned dual_mode,dual_reverse,dual_duplicate,dual_changes[8],dual_reset[8];
@@ -166,10 +167,15 @@ static void prepare(void)
 }
 static uint32_t get32(const void *v){const uint8_t *p=v;return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static void put32(void *v,uint32_t x){uint8_t *p=v;for(unsigned i=0;i<4;++i)p[i]=(uint8_t)(x>>(8*i));}
+/* xHCI 1.2 sections 4.17.2, 5.5.2.2 and 5.5.2.3.3: the controller asserts IP when interrupts are enabled, the
+ * moderation counter has reached zero, EHB is clear and the event ring is not empty by its own view. That view is the
+ * published ERDP against its enqueue index, not the driver's private dequeue: events the driver has consumed but not
+ * yet published still count. The counter reloads IMODI (reset value 4000, 250 ns units: 1 ms) when IP is cleared. */
 static void signal_irq(void)
 {
-    if(irq_model&&(registers[0x40/4]&4)&&(registers[0x1020/4]&2)&&!(registers[0x1038/4]&8)&&
-       (n.core.events[n.core.event_index].control&1)==n.core.event_cycle){
+    const uint64_t erdp=((uint64_t)registers[0x103c/4]<<32|registers[0x1038/4])&~UINT64_C(15);
+    if(irq_model&&(registers[0x40/4]&4)&&(registers[0x1020/4]&2)&&!(registers[0x1038/4]&8)&&m.now>=imod_at&&
+       erdp!=n.core.event_pa+16*events){
         registers[0x44/4]|=8;registers[0x1020/4]|=1;registers[0x1038/4]|=8;
     }
 }
@@ -516,6 +522,7 @@ static int ww(void *v,uint32_t off,uint32_t value)
     if(irq_model&&off==0x44){assert(value==8);registers[off/4]&=~value;return 1;}
     if(irq_model&&off==0x1020){
         if(value&1)assert(!(registers[0x44/4]&8));
+        if((value&1)&&(registers[off/4]&1))imod_at=m.now+1000;
         registers[off/4]=(registers[off/4]&~2u)|(value&2);
         if(value&1)registers[off/4]&=~1u;
         return 1;
@@ -547,14 +554,18 @@ static int w64(void *v,uint32_t off,uint64_t value){
     core_completion();assert(!reset_effect.pending&&!cnr_effect.pending);
     if(irq_model&&off==0x1038){
         if(n.core.irq_mode){
-            assert((value&~UINT64_C(15))!=irq_last_erdp);++irq_advances;
+            /* Each write advances the dequeue pointer, except one that only releases EHB after an assertion. */
+            assert((value&~UINT64_C(15))!=irq_last_erdp||(value&8));++irq_advances;
+            if((value&~UINT64_C(15))==irq_last_erdp)++irq_empty;
             if(value&8){assert((n.core.events[n.core.event_index].control&1)!=n.core.event_cycle);++irq_releases;}
         }
         irq_last_erdp=value&~UINT64_C(15);
         unsigned busy=registers[off/4]&8;
         registers[off/4]=(uint32_t)(value&~UINT64_C(8))|((value&8)?0:busy);
         registers[(off+4)/4]=(uint32_t)(value>>32);
-        if((value&8)&&irq_race){irq_race=0;event(34,UINT64_C(1)<<24,1,0,0,0);}
+        /* Events the controller posts just after EHB is released: one, or a burst that keeps the service open past
+         * the moderation interval. */
+        if((value&8)&&irq_race){for(unsigned k=0;k<irq_race;++k)event(34,UINT64_C(1)<<24,1,0,0,0);irq_race=0;}
         signal_irq();return 1;
     }
     return ww(v,off,(uint32_t)value)&&ww(v,off+4,(uint32_t)(value>>32));
@@ -595,7 +606,7 @@ static void start_core(void)
 }
 static int poll(void)
 {
-    m.now+=100;observe_role();wire();
+    m.now+=100;signal_irq();observe_role();wire();
     if(irq_model&&n.core.irq_mode&&!n.core.irq_service&&(registers[0x1020/4]&1)){
         assert(a733_xhci_interrupt_begin(&n.core)==1);++irq_begins;
     }
@@ -844,6 +855,7 @@ int main(int argc,char **argv)
     }
     unsigned burst=!strcmp(mode,"burst"),overflow=!strcmp(mode,"overflow"),gate=!strcmp(mode,"gate");
     if(!strcmp(mode,"race")){irq_race=1;mode="read";}
+    if(!strcmp(mode,"moderation")){irq_race=12;irq_moderation=1;mode="read";}
     if(!strcmp(mode,"busy-read")){busy_inject=1;mode="read";}
     if(burst||overflow||gate)mode="read";if(!strcmp(mode,"admission")){usb2_native_mapping_check();puts("PASS exact native NC mapping admission accepts shareability2/3 and rejects invalid spans");return 0;}setup();
     if(!strcmp(mode,"busy-stuck-platform")){
@@ -1206,6 +1218,9 @@ int main(int argc,char **argv)
     assert(n.read_complete&&!n.failed&&a733_usb2_read_result(&n,result)==1);
     for(unsigned j=0;j<512;++j)assert(result[j]==(uint8_t)(j*17+3));
     if(irq_model)assert(irq_begins&&irq_releases&&!(registers[0x1020/4]&1));
+    /* The burst kept a re-begun service open past the moderation interval: IP asserted for events it had consumed,
+     * and the service released EHB without an event to handle. */
+    if(irq_moderation)assert(irq_empty);
     if(!bot_case)assert(n.core.devices[hub_mode?1:0].endpoints[0].cycle==0); /* Enumeration crosses the control Link TRB. */
     if(busy_inject){
         assert(platform_busy>10&&live_busy>100);
