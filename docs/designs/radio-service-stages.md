@@ -789,6 +789,20 @@ suggests that some frame arrived during each hold; without the record this is
 unconfirmed. Both of the last two uploads ran near the 1 Mbit/s floor of the
 air estimate's rate, which suggests that the received rate stayed unknown.
 
+Run 1796821371343677307-c0eb811d replaced the air cap with the frame cap of
+16 buffers in use and added the stall probe, which then ran only for a frame
+held at the reserve. The upload reached the peer at 26,280 bytes, 18 full
+frames, in 0.24 s, and stopped; the board answered 2 of 6,047 pings during it.
+The return again ended with `0x757` and `0x90b` at the watchdog. The trail
+`0x8c9f4282` shows one frame held at the cap with 31 or more buffers free, so
+the chip held at least 16 frames, plus a receive status of 0 and no card
+interrupt latched or pending. Nothing was sent or received. The chip stopped
+sending with frames in hand and buffers free, which rules out buffer
+exhaustion. With frames sent back to back it stopped after 18 frames, where
+one at a time it had lasted about 160. The probe never ran, because the frame
+waited at the cap rather than at the reserve. The probe and the expiry failure
+now apply to a frame held at either limit.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.

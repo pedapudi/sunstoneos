@@ -40,11 +40,11 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
 /* The stall probe, after the vendor's host-awake handshake (aicwf_sdio.c aicwf_sdiov3_func_init and aicwf_sdio_wakeup,
  * with CONFIG_SDIO_PWRCTRL as its Makefile sets it). For the D80 the host writes 0x11 to function 1 register 2 to wake
  * the chip and reads register 2 until bit 0 clears, at most 50 reads 200 us apart; register 1 bit 4 then shows the
- * chip awake. This transport never wrote either. When a data frame has waited at the reserve for
- * AIC8800_PROBE_AFTER_MS with nothing received, the transport reads registers 1 to 4, makes the wake request, reads
+ * chip awake. This transport never wrote either. When a data frame has waited for buffers (at the reserve or the
+ * frame cap) for AIC8800_PROBE_AFTER_MS with nothing received, the transport reads registers 1 to 4, makes the wake request, reads
  * them again, and then asks the firmware for its version: an answer shows the firmware alive. It runs once. A frame
- * still held at the reserve when its deadline passes after the probe fails the transport, so that the failure
- * shutdown returns the record with the probe's readings. */
+ * still held when its deadline passes after the probe fails the transport, so that the failure shutdown returns the
+ * record with the probe's readings. */
 #define WAKE_READS 50u
 /* A full data frame's transfer: 1,536 bytes over the four data lines the host runs (sunxi_sdio.h). */
 static uint64_t frame_ticks(const struct aic8800_sdio_transport *t)
@@ -121,11 +121,11 @@ static int observe(struct aic8800_sdio_transport *t, uint64_t *now)
     if (t->data) {
         /* A data frame that waited past its deadline for the chip's buffers is dropped alone; the transport stays up. */
         if (!t->data_tx && aic8800_data_expire(t->data, t, *now)) {
-            /* A frame held at the reserve for its whole deadline while the chip delivered nothing: the chip holds all
-             * but its reserved buffers and gives none back, which no busy medium explains. The radio has failed, and
-             * its failure shutdown returns the record; a frame late behind traffic is dropped alone. */
-            const int wedged = t->flow.hold_since && t->credit_read <= DATA_RESERVE &&
-                (!t->flow.rx_since_hold || t->probe.stage == 4u);
+            /* A frame held for buffers for its whole deadline while the chip delivered nothing, or after the stall
+             * probe: the chip keeps the frames it holds and sends none, which no busy medium explains (a busy medium
+             * still delivers the peer's replies). The radio has failed, and its failure shutdown returns the record; a
+             * frame late behind traffic is dropped alone. */
+            const int wedged = t->flow.hold_since && (!t->flow.rx_since_hold || t->probe.stage == 4u);
             ++t->flow.expired; hold_end(t, *now);
             if (wedged) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); return 0; }
         }
@@ -607,7 +607,7 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             if (!a733_deadline_after(now, frame_ticks(t), &t->credit_until)) {
                 fail(t, AIC8800_TRANSPORT_TIMEOUT); break; }
             t->data_tx = 0; t->irq_wait = 0; t->phase = RX_STATUS;
-            if (!t->probe.stage && value <= DATA_RESERVE && !t->flow.rx_since_hold &&
+            if (!t->probe.stage && !t->flow.rx_since_hold &&
                 now - t->flow.hold_since >= (uint64_t)AIC8800_PROBE_AFTER_MS * t->config.ticks_per_ms) {
                 t->probe.stage = 1; t->probe.index = 0; t->probe.flags = 1; t->phase = PROBE_READ; }
         } else if (value && t->tx_bytes < (size_t)value * 1536) {
