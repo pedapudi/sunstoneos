@@ -15,8 +15,8 @@ Native JPEG, H.264, HEVC and DI301 paths have host, instruction or device-model 
 | JPEG, H.264, HEVC decode and DI301 deinterlacing | host-tested | none | [video-codecs.md](../video-codecs.md), [video-platform.md](../video-platform.md) |
 | Decoder cold start of PLL_VE0 at 624 MHz (N=78, P0=3) | host-tested | 5 writes and at most 109 reads, once per power lifetime | [design](../designs/video-pll.md), `video-pll-host` |
 | Encoder cold start (PLL_VE1 at 624 MHz, power domain 3) | board-qualified, one run | PLL lock in 4 reads; 11 open writes and 7 close writes, once per power lifetime | [design](../designs/video-encode.md#the-cold-start-of-the-encoder), `video-encode-cold` |
-| Numerical device output, baseline JPEG in the OS image | board-qualified, one fixture | trigger to INTID 81 13.5 us; decode request 8.06 ms | [video-decode-os.md](../video-decode-os.md#board-stages) |
-| JPEG encode service (`video-encode` class, venc-check application) | board-run, one 640 by 480 frame | trigger to INTID 80 1.12 ms; luma 48.36 dB, chroma 53.3 dB; chroma 0.83 dB under the quantiser's prediction | [design](../designs/video-encode.md#the-service-and-the-interface) |
+| Numerical device output, baseline JPEG in the OS image | board-qualified, one fixture | trigger to INTID 81 13.5 us; decode request 4.34 ms with the programming batched (8.06 ms with single writes) | [video-decode-os.md](../video-decode-os.md#board-stages) |
+| JPEG encode service (`video-encode` class, venc-check application) | board-run: any size to 1920 by 1080 tried, four 4:2:0 formats, qualities 10 to 99, streaming | 871 pictures per second at 640 by 480 and 296 at 1280 by 720, owner CPU 6 and 3.6 percent of the encode, p99 latency 2.30 and 6.76 ms; the smooth picture's PSNR is within 0.17 dB of a prediction that carries the device's measured DC rounding (luma q=8, 16, 32 and chroma q=9 measured; chroma at other qualities not yet) | [design](../designs/video-encode.md#the-service-and-the-interface) |
 | Numerical device output, H.264, HEVC and other JPEG inputs | open | none | open work 1 |
 
 ## Open work
@@ -34,7 +34,7 @@ Design: [video decoder PLL](../designs/video-pll.md) (`docs/evidence/video-pll.j
 Board results are records in `docs/evidence/video.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-video-20261101.md).
 
 <!-- evidence-table:begin -->
-9 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+22 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -47,4 +47,17 @@ Board results are records in `docs/evidence/video.jsonl`; add one with `tools/ev
 | `1796819756193140099-a852ff17` | 2026-12-09 | 3-1 | `336399d0a5de` | returned | failed | run_total 18.248 s |
 | `1796819813940715768-5a3698f8` | 2026-12-09 | 3-1 | `01e044fea3cf` | returned | passed | run_total 18.357 s |
 | `1796819897856236995-4ca9133a` | 2026-12-09 | 3-1 | `931e722cc605` | returned | passed | run_total 18.553 s |
+| `1796820439367476694-a5bd70ae` | 2026-12-09 | 3-1 | `e2e847241c9d` | returned | passed | run_total 18.97 s |
+| `1796820822249137963-ae482e6a` | 2026-12-09 | 3-1 | `c77e4eccdaa0` | host-error | failed | run_total 20.761 s |
+| `1796821147316476800-94b338c7` | 2026-12-09 | 3-1 | `57c9929cbb9c` | returned | passed | run_total 27.269 s |
+| `1796824310868305956-27320de3` | 2026-12-09 | 3-1 | `cc5b6663b217` | host-error | passed | run_total 21.99 s |
+| `1796824409619545820-6fd9fb67` | 2026-12-09 | 3-1 | `b68cfc7da746` | returned | passed | run_total 22.388 s |
+| `1796825653925532711-6a3ca539` | 2026-12-09 | 3-1 | `2b5e517f8735` | returned | passed | run_total 18.272 s |
+| `1796827255391715849-b5022301` | 2026-12-09 | 3-1 | `abae5a41cab6` | returned | failed | run_total 23.828 s, encode_time 1000 us, pictures 36 |
+| `1796827667786622794-539caec8` | 2026-12-09 | 3-1 | `526cca50900f` | returned | failed | run_total 23.91 s, encode_time 1000 us, pictures 36 |
+| `1796828064590632531-81b03e91` | 2026-12-09 | 3-1 | `f5fbf56e2128` | returned | passed | run_total 23.916 s, pictures_per_second 628, encode_time 1000 us, latency_p99 3179 us, owner_cpu_median 589 us, luma_psnr_min 45.67 dB |
+| `1796828405693091129-3f2a7810` | 2026-12-09 | 3-1 | `324f8499cce2` | returned | passed | run_total 24.359 s, pictures_per_second 277, encode_time 2966 us, latency_p99 6502 us, owner_cpu_median 634 us, luma_psnr_min 44.23 dB |
+| `1796829227791472139-ee95ad72` | 2026-12-09 | 3-1 | `29183c6c89a4` | returned | failed | run_total 23.888 s, pictures 36 |
+| `1796829333865379295-f33c688f` | 2026-12-09 | 3-1 | `1dd9e2f58945` | returned | passed | run_total 23.999 s, pictures_per_second 871, owner_cpu_median 104 us, device_idle_gap 147 us, latency_p99 3217 us |
+| `1796829691347889894-77fe8b17` | 2026-12-09 | 3-1 | `385eebdd4053` | returned | passed | run_total 24.259 s, pictures_per_second 316, owner_cpu_median 149 us, device_idle_gap 193 us, latency_p99 6563 us |
 <!-- evidence-table:end -->

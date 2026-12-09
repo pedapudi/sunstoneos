@@ -33,6 +33,8 @@ struct a733_encode_platform_ops {
     int (*write)(void *,uintptr_t,unsigned,uint32_t);
     /* Optional: a plain per-core clock for the PLL lock-wait gaps (struct a733_video_unit_ops); NULL uses now_us. */
     int (*spin_now_us)(void *,uint64_t *);
+    /* Optional: the batch write of a733_video_unit_ops (a733_encode_native_write_batch). */
+    int (*write_batch)(void *,uintptr_t,const uint32_t (*)[2],unsigned);
 };
 /* IOMMU master of the encoder (sun60iw2p1.dtsi ve2 node: iommus = <&mmu_aw 3 1>), as a master bit. */
 #define A733_VIDEO_ENC_MASTERS 0x0008u
@@ -87,6 +89,9 @@ int a733_encode_native_read(void *,uintptr_t,uint32_t *);
 /* The CCU write rule of the cold start and close (a733_video_platform_write_policy's counterpart). */
 int a733_encode_ccu_write_policy(uintptr_t,unsigned,uint32_t,int (*read)(void *,uintptr_t,uint32_t *),void *,uint32_t *owned);
 int a733_encode_native_write(void *,uintptr_t,unsigned,uint32_t);
+/* The JPEG window's batch write: every offset allowlisted (a733_encode_jpeg_write_allowed) and the pages checked once, plain
+ * stores to the Device mapping and one barrier after the last. */
+int a733_encode_native_write_batch(void *,uintptr_t base,const uint32_t (*)[2],unsigned);
 #endif
 
 /* H.264 binding of the same encoder sequencing and leases. Its job, prime
@@ -106,7 +111,7 @@ struct a733_h264_encode_platform_ops {
  int (*write)(void *,uintptr_t,unsigned,uint32_t);
 };
 struct a733_h264_encode_platform {
- struct a733_video_encoder encoder;
+ struct a733_video_encoder *encoder,own; /* own unless attached to the service's shared encoder */
  struct a733_h264_encode_platform_ops ops;
  struct a733_h264_encode_job job;
  void *cookie;
@@ -114,6 +119,10 @@ struct a733_h264_encode_platform {
 };
 int a733_h264_encode_platform_init(struct a733_h264_encode_platform *,
  const struct a733_encode_platform_config *,const struct a733_h264_encode_platform_ops *,void *);
+/* The binding on an encoder another binding started and owns (the OS service's, one cold start for both codecs): only prime and
+ * copied are needed; the shared encoder's own admission and memory callbacks judge the job. */
+int a733_h264_encode_platform_attach(struct a733_h264_encode_platform *,struct a733_video_encoder *,
+ const struct a733_h264_encode_platform_ops *,void *);
 const struct a733_h264_encode_ops *a733_encode_platform_h264_ops(void);
 int a733_encode_h264_native_write(void *,uintptr_t,unsigned,uint32_t);
 #endif

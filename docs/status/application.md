@@ -4,6 +4,10 @@
 
 SunstoneOS supplies the FreeRTOS application kit, an OS-only image, the hello-compute control and optional service profiles. Applications own their algorithms and assets in external repositories.
 
+Applications carry no manifest. The init hook places the main task (`ss_main_task`, `ss_progress_window`); the session
+states inputs, outputs, devices, run deadline and result size (`tools/session.py build`); and the tools take NPU use from
+the NPU entry points the image links ([application guide](../application-guide.md#each-need-is-stated-in-the-init-hook-the-session-or-the-linked-code)).
+
 The returning OS image uses one registered stop protocol for every granted
 owner. Its supervisor orders application queues, device owners, CPU clock
 lowering, thermal stop, PMIC stop and per-core terminals within three seconds.
@@ -51,6 +55,7 @@ locked through three GPU power cycles ([concurrent design](../designs/concurrent
 | Application without a manifest ([design](../designs/application-manifest-removal.md#stage-1-an-application-without-a-manifest-builds-and-runs)) | board-qualified on port 3-3 | `apps/no-manifest` returns its 48-byte result with the default grant (any Cortex-A55 core, no worker cores); ten deadlines 100 ms apart, latest wake 32 µs late | `1796718735627560831-5f6246db` below; `checks/sunstone-app-abi.py`, `checks/qemu-os-boot.py` (`no-manifest-default`) |
 | Session lifetime carried by the session ([design](../designs/application-manifest-removal.md#stage-2-the-session-carries-its-lifetime)) | board-qualified on port 3-3 at 60 s and 97 s | One OS image admits sessions of different lifetimes (`lifetime_seconds` of the board prefix); the thermal table takes its rows from the ledger and the runner copies them from the address in its head; the watchdog marker carries no lifetime. `sunstone-a733-os-no-manifest` returned from both sessions with a complete 9-row thermal window, tables of 602 and 972 rows, and finish margins of 53.83 s and 90.83 s | `checks/os-lifetime-admission.py`, `checks/board-lifetime-admission.py`, `checks/qemu-os-boot.py` (`no-manifest-session-lifetime`); [board records](../evidence/application.jsonl) (`1796746444237575251-ff782790`, `1796746476759788062-88fd9d31`) |
 | Harness facts carried by the session ([design](../designs/application-manifest-removal.md#stage-3-harness-facts-move-to-the-session)) | implemented and host-checked; board run pending on port 3-3 | The session header binds the image's build ID; the INPUTS, OUTPUTS and RUN extents carry input addresses, outputs, `run_us`, the return reserve and the result capacity, which admission checks without the manifest. Admission allocates the result record in the ledger below 4 GiB and the image's fixed 104-byte record names it. The A55 hello-compute image has no manifest and returns the Adler-32 of an input the host placed | `checks/os-session-host.py`, `checks/session-build.py`, `checks/admission-preflight.py`, `checks/qemu-os-boot.py` (`hello-without-manifest`) |
+| Manifest removed ([design](../designs/application-manifest-removal.md#stage-7-main-task-attributes-come-from-code-and-the-manifest-is-deleted)) | board-qualified on port 3-3 | No application has a manifest; hello-compute (Adler-32 of 1 MiB), queue-add (checksum 8840), the mimus recording (90 frames, reference text) and the joined NPU sequence (0 wrong bytes, joined job 10.5 µs) return their references | `1796824485477820728-1d10e1d7`, `1796824513149830006-41506b20`, `1796824541604912894-140eb597`, `1796824600270895971-a87f22a4` in [application.jsonl](../evidence/application.jsonl) |
 | Memory taken while the application runs ([design](../designs/application-memory-layout.md#memory-requests-while-the-application-runs)) | board-qualified on port 3-3 | `ss_memory_acquire` zeroes, cleans and maps whole 2 MiB blocks of the ledger in the application's tables; `ss_memory_release` gives back only memory that call returned. `apps/memory-acquire` took and gave back 256 MiB and 1 GiB from a Cortex-A76 and a Cortex-A55 task: every take read zero and read back its pattern, acquire ran at 5.4 GB/s (the first 256 MiB at 1.9 GB/s), release took 20 to 33 µs | `1796764520102396469-ade1feb4` below; `checks/app-region.py`, `checks/qemu-os-boot.py` (`memory-acquire-release`, `memory-released-faults`, `memory-read-only-write-faults`) |
 | Warm PCM-to-transcription time | open | target 0.05 times the audio duration | `application-recognition-time-target` (not run) |
 
@@ -84,7 +89,7 @@ unqualified.
 Board results are records in `docs/evidence/application.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-application-20261101.md).
 
 <!-- evidence-table:begin -->
-23 records in `docs/evidence/application.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+27 records in `docs/evidence/application.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -111,4 +116,8 @@ Board results are records in `docs/evidence/application.jsonl`; add one with `to
 | `1796770423023818110-f825f920` | 2026-12-08 | 3-3 | `717eed651531` | returned | passed | run_total 18.008 s, checksum 8840, jobs 1 |
 | `1796770453175294006-59d81c0f` | 2026-12-08 | 3-3 | `77ce8a05e4ac` | returned | passed | run_total 47.443 s, compute 96.312 ms, load 93.924 ms, heap_reserved_peak 103680 B |
 | `1796798371288670311-aaf33074` | 2026-12-09 | 3-3 | `dcec5f8e0f32` | returned | passed | run_total 18.66 s, us_per_job_k64 5.557 us, refusals_k128 32739, joined_job 10.575 us, pair 12.251 us, first_joined 13.042 us |
+| `1796824485477820728-1d10e1d7` | 2026-12-09 | 3-3 | `67cf0683b3bf` | returned | passed | run_total 19.614 s, input 1 MiB |
+| `1796824513149830006-41506b20` | 2026-12-09 | 3-3 | `5df8725f6c70` | returned | passed | run_total 18.673 s, checksum 8840, jobs 1 |
+| `1796824541604912894-140eb597` | 2026-12-09 | 3-3 | `326405a81043` | returned | passed | run_total 47.124 s, frames 90, compute 96.166 ms |
+| `1796824600270895971-a87f22a4` | 2026-12-09 | 3-3 | `9b4a8a4a4dc4` | returned | passed | run_total 19.342 s, us_per_job_k64 5.561 us, refusals_k128 32797, joined_job 10.549 us, pair 12.256 us |
 <!-- evidence-table:end -->

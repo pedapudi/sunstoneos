@@ -1,0 +1,271 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* The OS video encoder service (apps/os/video_encode.c) as shipped behaviour, on the host runtime (checks/host/host_rtos.h): the real
+ * service owner task, the real encode binding (drivers/video/a733_video_encode_platform.c) and both executors (JPEG and H.264) run
+ * against a model of the encoder's register window and its interrupt. The cold start and close of the binding are checked by
+ * checks/video-encode-cold.py and are modeled here as a call that records its arguments. The application side is the test task, which
+ * calls the class interface (include/sunstone_video_encode.h) as an application does.
+ *
+ * The device model sets the completion status and the bit count at the trigger, writes a marked entropy payload at the output position the
+ * registers name (the first byte of the picture's source plane, read through the IOMMU spans that the service attached, so that
+ * the order of the answers shows which picture each one is) and raises INTID 80 200 us later, unless the case withholds it.
+ * Cases (argv[1]):
+ *  open-close     open, caps, close; a second open after the close is refused; the close is answered once.
+ *  h264-stream    an H.264 stream of 9 pictures on one open, the queue kept full: answers in submission order with each picture's
+ *                 own marked payload, the first and the requested pictures IDR with the parameter sets, the 29-picture sequence
+ *                 limit; then the refusals (an odd side, a size below the minimum, another size, a quality, an output too small, the other codec).
+ *  jpeg-stream    the same for JPEG pictures of two sizes, then an H.264 picture is refused at submit.
+ *  hang           the completion interrupt of the second H.264 picture never comes: that picture and every one queued after it fail, the
+ *                 service is FAULT, a submit is refused, and the application's close runs the binding's close once, faulted, and answers -1.
+ *  quiesce        the supervisor's quiesce step of an open service with a stream behind it: PENDING until the owner has closed the
+ *                 binding, then DONE with the service CLOSED and the master detached; and of a FAULT service, which closes and reports FAULT
+ *                 with the first fault kept. */
+#include "host_rtos.h"
+#include "os.h"
+#include "../apps/board/application.h"
+#include "a733_video_h264_encode.h"
+#include "application.h"
+#include "a733_gpu_resources.h"
+#include "a733_platform_locks.h"
+#include "a733_power_domains.h"
+#include "a733_video_encode_platform.h"
+#include "device-fault.h"
+#include "dma_address_width.h"
+#include "aarch64_device_memory.h"
+#include "gicv3_spi.h"
+#include "iommu.h"
+#include "owner-memory.h"
+#include "app_large.h"
+#include "quiesce.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+
+/* --- what the service reaches ------------------------------------------------------------------------------------------------ */
+struct board_application board;
+struct board_provider providers;
+static struct os_session session;
+static int live=1,detached,model_closes,model_close_faulted,model_opens,iommu_scan_result=1;
+const struct os_session *os_session_admitted(void){return &session;}
+int os_granted(unsigned m){(void)m;return 0;}
+int board_live(void *p){(void)p;return live;}
+const struct ss_grant *ss_grant(void){static struct ss_grant g={.devices=SS_DEVICE_VIDEO_ENCODE};return &g;}
+uint64_t ss_counter_ticks(void){return host_counter();}
+int os_quiesce_register(struct os_quiesce *q){(void)q;return 1;}
+int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller){(void)q;(void)caller;printf("quiesce fault site %#x value %#x\n",site,value);return 0;}
+void os_application_wake_task(TaskHandle_t t){if(t)xTaskNotifyGive(t);}
+int os_application_wait_unless(uint64_t until,int (*unless)(void)){
+    while(!unless()){if(host_time_us()>=until)return 0;vTaskDelay(1);}return 0;}
+int a733_counter_clock_now(void *c,uint64_t *t){(void)c;*t=host_time_us()+1;return 1;}
+static int pmic_now(void *c,uint64_t *t){(void)c;*t=host_time_us()+1;return 1;}
+int a733_platform_lock_enter(struct a733_platform_locks *l,enum a733_platform_lock w,uint64_t d){(void)l;(void)w;(void)d;return 1;}
+void a733_platform_lock_leave(struct a733_platform_locks *l,enum a733_platform_lock w){(void)l;(void)w;}
+int aarch64_device_cache(enum aarch64_cache_op op,uintptr_t a,size_t n){(void)op;(void)a;(void)n;return 1;}
+enum a733_rail_result a733_rail_acquire(struct a733_rail_leases *r,uint64_t o,a733_rail_mask_t m,a733_rail_mask_t f,uint64_t d,struct a733_rail_token *t){(void)r;(void)o;(void)m;(void)f;(void)d;t->id=1;return A733_RAIL_READY;}
+enum a733_rail_result a733_rail_poll(struct a733_rail_leases *r,const struct a733_rail_token *t){(void)r;(void)t;return A733_RAIL_READY;}
+enum a733_clock_result a733_clock_acquire(struct a733_clock_leases *c,uint64_t o,a733_clock_mask_t s,a733_clock_mask_t x,uint64_t d,struct a733_clock_token *t){(void)c;(void)d;t->id=1;t->owner=o;t->shared=s;t->exclusive=x;return A733_CLOCK_OK;}
+enum a733_clock_result a733_clock_token_status(struct a733_clock_leases *c,const struct a733_clock_token *t){(void)c;(void)t;return A733_CLOCK_OK;}
+enum a733_gpu_resource_result a733_gpu_resources_status(struct a733_gpu_resource_manager *m,unsigned c,const struct a733_gpu_resource_lease *l){(void)m;(void)c;(void)l;return A733_GPU_RESOURCE_OK;}
+enum a733_gpu_resource_result a733_gpu_resources_acquire(struct a733_gpu_resource_manager *m,unsigned c,unsigned r,uint64_t d,uint64_t *t,struct a733_gpu_power_resources *p){(void)m;(void)c;(void)r;(void)d;(void)p;*t=1;return A733_GPU_RESOURCE_OK;}
+/* The binding's cold start and close, modeled: the encoder is opened with its identity read and closed once. */
+#define a733_video_encoder_open model_encoder_open
+#define a733_video_encoder_close model_encoder_close
+#define a733_video_encoder_cancel model_encoder_cancel
+int model_encoder_open(struct a733_video_encoder *p,uint64_t d){(void)d;++model_opens;p->checked=p->admitted=1;p->unit.token=0x5645450000000001ull;p->version=1;return 1;}
+int model_encoder_cancel(struct a733_video_encoder *p){(void)p;return A733_VIDEO_OPEN_REFUSED;}
+int model_encoder_close(struct a733_video_encoder *p,uint64_t d,unsigned faulted){(void)d;++model_closes;model_close_faulted=(int)faulted;p->quiesced=1;p->checked=p->prepared=0;return 1;}
+/* The interrupt controller: the line is armed by rearm and the handler masks it. */
+int gicv3_spi_mask(const struct gicv3_spi *g){(void)g;return 1;}
+int gicv3_spi_masked(const struct gicv3_spi *g){(void)g;return 1;}
+int gicv3_spi_rearm(const struct gicv3_spi *g){(void)g;return 1;}
+/* The IOMMU owner: device addresses are handed out in order; spans are kept so the device model can read the pictures. */
+static struct a733_iommu_span spans[16];static unsigned span_count;static uint64_t next_iova=0x10000000;
+int os_iommu_iova(uint64_t bytes,uint64_t align,uint64_t *iova){next_iova=(next_iova+align-1)&~(align-1);*iova=next_iova;next_iova+=bytes;return 1;}
+int os_iommu_attach(uint16_t m,const struct a733_iommu_span *s,unsigned n){assert(m==A733_VIDEO_ENC_MASTERS&&n<=16);memcpy(spans,s,n*sizeof *s);span_count=n;return 1;}
+int os_iommu_detach(uint16_t m){assert(m==A733_VIDEO_ENC_MASTERS);detached=1;span_count=0;return 1;}
+int os_iommu_scan(unsigned m,struct a733_iommu_owner_fault *f){assert(m==3);memset(f,0,sizeof *f);return iommu_scan_result;}
+static uint8_t *translate(uint64_t iova){for(unsigned i=0;i<span_count;++i)if(iova>=spans[i].iova&&iova<spans[i].iova+spans[i].bytes)return (uint8_t *)spans[i].physical+(iova-spans[i].iova);return NULL;}
+/* Memory below the device's physical reach: anonymous pages in the low 2 GiB. */
+void *os_owner_memory_below(uint64_t bytes,uint64_t align,unsigned attributes,uint64_t limit){(void)align;(void)attributes;(void)limit;
+    void *p=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);return p==MAP_FAILED?NULL:p;}
+static struct large_slot slots[2];
+const struct large_slot *os_large_slot(unsigned i){return i<2?&slots[i]:NULL;}
+#define SLOT_IN 0x200000u
+#define SLOT_OUT 0x100000u
+static void make_slot(unsigned i,uint64_t bytes){
+    void *p=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);assert(p!=MAP_FAILED);
+    slots[i]=(struct large_slot){.base=(uintptr_t)p,.bytes=bytes,.index=i,.flags=SS_LARGE_WRITE,.state=SS_LARGE_READY};}
+
+/* The model's functions take the place of the unit core's (the check's object comes first at link time, -Wl,--allow-multiple-definition).
+ * --- the encoder's register window, model ---------------------------------------------------------------------------------- */
+void os_video_encode_irq(void);
+static uint32_t veregs[0x400];
+static unsigned triggers,withhold_from=~0u;
+static void raise(void *unused){(void)unused;os_video_encode_irq();}
+static void put(uint32_t o,uint32_t v){
+    if(o==0xb1c){veregs[o/4]&=~(v&15u);return;}
+    veregs[o/4]=v;
+    const int jpeg=o==0xb18&&v==0x10008,h264=o==0xb18&&v==8;
+    if(!jpeg&&!h264)return;
+    ++triggers;
+    /* The source's marker: the first luma byte of the picture. */
+    uint8_t *src=translate(veregs[0xa78/4]),*ring=translate((uint64_t)veregs[0xb80/4]<<8);
+    assert(src&&ring);
+    const unsigned start=veregs[0xb88/4]/8u,count=jpeg?200u:src[0]>=200u?5000u:150u+src[0]; /* a marker of 200 or more makes a payload that a 4 KiB output cannot hold */
+    for(unsigned i=0;i<count;++i)ring[start+i]=(uint8_t)(i?0x55:src[0]);
+    veregs[0xb90/4]=(start+count)*8u;
+    veregs[0xb1c/4]=0x200u|1u;
+    if(triggers<withhold_from)host_irq_at(host_time_us()+200,raise,NULL);
+}
+int a733_video_unit_native_read(uintptr_t a,uint32_t *out){*out=a>=0x01c10000u&&a<0x01c11000u?veregs[(a-0x01c10000u)/4]:0;return 1;}
+int a733_video_unit_native_write(uintptr_t a,unsigned w,uint32_t owned,uint32_t v){(void)w;(void)owned;if(a>=0x01c10000u&&a<0x01c11000u)put((uint32_t)(a-0x01c10000u),v);return 1;}
+int a733_video_unit_native_write_batch(uintptr_t base,const uint32_t (*p)[2],unsigned n){for(unsigned i=0;i<n;++i)put((uint32_t)(base-0x01c10000u+p[i][0]),p[i][1]);return 1;}
+int a733_video_unit_native_map(void){return 1;}
+
+static TaskHandle_t create_static(TaskFunction_t entry,const char *name,uint32_t stack,void *argument,UBaseType_t priority,
+    StackType_t *memory,StaticTask_t *task,UBaseType_t affinity){(void)affinity;return xTaskCreateStatic(entry,name,stack,argument,priority,memory,task);}
+#define xTaskCreateStaticAffinitySet create_static
+#ifndef VENC_SERVICE_SOURCE
+#define VENC_SERVICE_SOURCE "../apps/os/video_encode.c"
+#endif
+#include VENC_SERVICE_SOURCE
+#undef a733_video_encoder_open
+#undef a733_video_encoder_close
+#undef a733_video_encoder_cancel
+
+/* --- the application's side -------------------------------------------------------------------------------------------------- */
+#define CHECK(c) do{if(!(c)){fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#c);abort();}}while(0)
+static int app_call(int (*f)(void)){for(unsigned i=0;i<2000;++i){const int r=f();if(r)return r;ss_video_encode_wait(10000);}CHECK(!"call did not finish");return 0;}
+static struct ss_video_encode_job job(unsigned k,unsigned w,unsigned h,unsigned codec,unsigned flags){
+    struct ss_video_encode_job j={.input_region=0,.output_region=1,.input_offset=(uint64_t)(k%4)*SLOT_IN,.output_offset=(uint64_t)(k%4)*SLOT_OUT,
+        .input_bytes=w*h*3/2,.output_bytes=SLOT_OUT,.format=SS_VIDEO_FORMAT_NV12,.width=w,.height=h,.quality=codec?0:75,.stride=w,.flags=flags,.codec=codec};
+    return j;}
+static void fill(unsigned k,unsigned w,unsigned h,uint8_t mark){memset((uint8_t *)(uintptr_t)slots[0].base+(uint64_t)(k%4)*SLOT_IN,mark,(size_t)w*h*3/2);}
+static const uint8_t *out_of(unsigned k){return (const uint8_t *)(uintptr_t)slots[1].base+(uint64_t)(k%4)*SLOT_OUT;}
+static void settle(void){for(unsigned i=0;i<50;++i)ss_video_encode_wait(10000);}
+/* Submit n pictures with markers 10+k, keeping the queue full, and reap them in order. Returns the answers. */
+static void (*verify)(unsigned k,const struct ss_video_encode_done *d,const uint8_t *au);
+static void stream(unsigned n,unsigned w,unsigned h,unsigned codec,unsigned key_at,struct ss_video_encode_done *answers,int *results){
+    unsigned sub=0,rea=0;
+    while(rea<n){
+        while(sub<n){
+            fill(sub,w,h,(uint8_t)(10+sub));
+            const struct ss_video_encode_job j=job(sub,w,h,codec,sub==key_at?SS_VIDEO_ENCODE_KEY:0);
+            const int r=ss_video_encode_submit(&j);if(r!=1){CHECK(r==0);break;}
+            ++sub;
+        }
+        const int r=ss_video_encode_reap(&answers[rea]);
+        if(r==0){ss_video_encode_wait(10000);continue;}
+        results[rea]=r;
+        if(r!=1){uint32_t st=0,v=0;(void)ss_video_encode_fault(&st,&v);fprintf(stderr,"picture %u answered %d, fault step %u value %#x\n",rea,r,st,v);}
+        if(r==1){CHECK(answers[rea].sequence==rea);if(verify)verify(rea,&answers[rea],out_of(rea));}
+        ++rea;
+    }
+}
+static unsigned find_marker(const uint8_t *au,unsigned n,uint8_t m){for(unsigned i=0;i<n;++i)if(au[i]==m&&i>8)return i;return ~0u;}
+static unsigned find_marker(const uint8_t *au,unsigned n,uint8_t m);
+static void verify_h264(unsigned k,const struct ss_video_encode_done *d,const uint8_t *au){
+    const int key=k==0||k==5;
+    CHECK(!!(d->flags&SS_VIDEO_ENCODE_DONE_KEY)==key);
+    uint8_t sets[A733_H264_ENCODE_HEADERS_MAX];
+    const unsigned hl=key?(unsigned)a733_h264_encode_headers(640,480,sets):0;
+    /* the access unit: the parameter sets of an IDR picture, then the slice header the CPU wrote and the device's payload with this picture's marker */
+    CHECK(d->output_bytes==hl+(key?10u:9u)+150u+(10u+k));
+    if(key){CHECK(!memcmp(au,sets,hl));CHECK(au[4]==0x67);}
+    CHECK(au[hl+4]==(key?0x65:0x41));
+    CHECK(find_marker(au,d->output_bytes,(uint8_t)(10+k))!=~0u);
+}
+static void verify_jpeg(unsigned k,const struct ss_video_encode_done *d,const uint8_t *au){
+    CHECK(d->width==320&&d->height==240&&au[0]==0xff&&au[1]==0xd8);
+    CHECK(find_marker(au,d->output_bytes,(uint8_t)(10+k))!=~0u);
+}
+static void open_service(void){
+    CHECK(os_video_encode_start()==1);
+    const int r=app_call(ss_video_encode_open);
+    if(r!=1){uint32_t st=0,v=0;(void)ss_video_encode_fault(&st,&v);fprintf(stderr,"open answered %d, fault step %u value %#x\n",r,st,v);}
+    CHECK(r==1);
+}
+static void test(void *arg){
+    const char *name=arg;
+    board.session.deadline_us=1000000000ull;session.board.generation=1;session.board.fabric[1]=session.board.fabric[2]=0x80000000u;
+    for(unsigned i=0;i<3;++i)session.board.fabric_hz[i]=24000000u;providers.domains.self=&providers.domains;
+    providers.shared.pmic.pmic_bus_ops.now=pmic_now;
+    make_slot(0,32u<<20);make_slot(1,4u<<20);
+    open_service();
+    CHECK(model_opens==1);
+    struct ss_video_encode_caps caps;CHECK(ss_video_encode_caps(&caps)==1);
+    CHECK(caps.codecs==3&&caps.h264_width_min==96&&caps.h264_height_min==48&&caps.h264_max_macroblocks==36864);
+    struct ss_video_encode_done a[16];int r[16];
+    if(!strcmp(name,"open-close")){
+        CHECK(app_call(ss_video_encode_close)==1);
+        CHECK(model_closes==1&&!model_close_faulted&&atomic_load(&ve.dev.phase)==OS_DEVICE_CLOSED);
+        CHECK(app_call(ss_video_encode_open)==-1); /* the encoder stays closed for the power lifetime */
+        CHECK(model_opens==1);
+    }else if(!strcmp(name,"h264-stream")){
+        verify=verify_h264;
+        stream(9,640,480,SS_VIDEO_CODEC_H264,5,a,r);
+        for(unsigned k=0;k<9;++k)CHECK(r[k]==1);
+        /* Refusals: each is one picture answered -1 with the step, and the stream goes on. */
+        static const struct {unsigned w,h,flags,quality;const char *why;} bad[]={{642-1,480,0,0,"odd width"},{640,47,0,0,"below the minimum height"},
+            {94,48,0,0,"below the minimum width"},{320,240,0,0,"another size"},{640,480,0,26,"a quality"}};
+        for(unsigned i=0;i<5;++i){
+            struct ss_video_encode_job j=job(9+i,bad[i].w,bad[i].h,SS_VIDEO_CODEC_H264,0);j.quality=bad[i].quality;
+            fill(9+i,640,480,1);CHECK(ss_video_encode_submit(&j)==1);
+            struct ss_video_encode_done d;int q;do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
+            CHECK(q==-1);uint32_t step,value;CHECK(ss_video_encode_fault(&step,&value)==1&&step==VE_STEP_ENCODE_PARAMS);
+        }
+        {struct ss_video_encode_job j=job(14,640,480,SS_VIDEO_CODEC_H264,0);j.output_bytes=4096;fill(14,640,480,250);CHECK(ss_video_encode_submit(&j)==1);
+         struct ss_video_encode_done d;int q;do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
+         CHECK(q==-1);uint32_t step,value;CHECK(ss_video_encode_fault(&step,&value)==1&&step==VE_STEP_ENCODE_SMALL);}
+        {struct ss_video_encode_job j=job(15,640,480,SS_VIDEO_CODEC_JPEG,0);CHECK(ss_video_encode_submit(&j)==-1);
+         uint32_t step,value;CHECK(ss_video_encode_fault(&step,&value)==1&&step==VE_STEP_ENCODE_PARAMS&&(value>>12)==0xc0dec000u>>12);}
+        /* A valid picture after the refusals is still encoded, as a predicted picture of the sequence. */
+        fill(16,640,480,77);{struct ss_video_encode_job j=job(16,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==1);
+         struct ss_video_encode_done d;int q;do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);CHECK(q==1&&!(d.flags&1));}
+        CHECK(app_call(ss_video_encode_close)==1&&model_closes==1&&detached);
+    }else if(!strcmp(name,"jpeg-stream")){
+        verify=verify_jpeg;
+        stream(6,320,240,SS_VIDEO_CODEC_JPEG,~0u,a,r);
+        for(unsigned k=0;k<6;++k)CHECK(r[k]==1);
+        struct ss_video_encode_job j=job(6,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==-1);
+        CHECK(app_call(ss_video_encode_close)==1&&model_closes==1);
+    }else if(!strcmp(name,"hang")){
+        withhold_from=2;
+        for(unsigned k=0;k<4;++k){fill(k,640,480,(uint8_t)(10+k));struct ss_video_encode_job j=job(k,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==1);}
+        int q[4];struct ss_video_encode_done d;
+        for(unsigned k=0;k<4;++k){do{q[k]=ss_video_encode_reap(&d);if(!q[k])ss_video_encode_wait(10000);}while(!q[k]);}
+        CHECK(q[0]==1&&q[1]==-1&&q[2]==-1&&q[3]==-1);
+        uint32_t step,value;CHECK(ss_video_encode_fault(&step,&value)==1&&step==VE_STEP_ENCODE_TIMEOUT);
+        CHECK(atomic_load(&ve.dev.phase)==OS_DEVICE_FAULT);
+        struct ss_video_encode_job j=job(4,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==-1);
+        CHECK(model_closes==0);
+        CHECK(app_call(ss_video_encode_close)==-1);
+        CHECK(model_closes==1&&model_close_faulted==1&&detached);
+        CHECK(ss_video_encode_fault(&step,&value)==1&&step==VE_STEP_ENCODE_TIMEOUT); /* the first fault is kept */
+    }else if(!strcmp(name,"quiesce")){
+        stream(3,640,480,SS_VIDEO_CODEC_H264,~0u,a,r);
+        struct os_quiesce q={0};unsigned passes=0;enum os_quiesce_result s;
+        while((s=quiesce_step(&q))==OS_QUIESCE_PENDING){CHECK(++passes<200);vTaskDelay(1);}
+        CHECK(s==OS_QUIESCE_DONE&&model_closes==1&&!model_close_faulted&&detached);
+        CHECK(atomic_load(&ve.dev.phase)==OS_DEVICE_CLOSED);
+    }else if(!strcmp(name,"quiesce-fault")){
+        withhold_from=2;
+        for(unsigned k=0;k<2;++k){fill(k,640,480,(uint8_t)(10+k));struct ss_video_encode_job j=job(k,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==1);}
+        struct ss_video_encode_done d;int q;for(unsigned k=0;k<2;++k){do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);}
+        CHECK(atomic_load(&ve.dev.phase)==OS_DEVICE_FAULT);
+        struct os_quiesce qq={0};unsigned passes=0;enum os_quiesce_result s;
+        while((s=quiesce_step(&qq))==OS_QUIESCE_PENDING){CHECK(++passes<200);vTaskDelay(1);}
+        CHECK(model_closes==1&&model_close_faulted==1);
+        CHECK(s==OS_QUIESCE_FAULT||s==OS_QUIESCE_DONE);
+        printf("faulted quiesce ends %s\n",s==OS_QUIESCE_FAULT?"FAULT":"DONE");
+    }
+    printf("PASS %s\n",name);
+    exit(0);
+}
+int main(int argc,char **argv){
+    if(argc<2)return 2;
+    host_timer_handler(sunstone_deadline_irq);
+    host_rtos_run(test,argv[1],1,10000000);
+    return 0;
+}
