@@ -29,6 +29,9 @@ struct cold {
     struct ev ev[64];
     struct a733_power_domain_row row;struct a733_rail_token token;
     unsigned pulses;
+    /* The encoder's completion: the trigger write, the status polls since, whether the acknowledgment came. */
+    unsigned trig,status_polls,acked,jpeg_writes,jpeg_log_n;
+    struct ev jpeg_log[256];
 };
 static struct cold *K;
 static unsigned domain_on(void){return (d.ppu[3][0]&15)==8&&(d.ppu[3][2]&15)==8;}
@@ -70,6 +73,8 @@ static int cread(void *v,uintptr_t a,uint32_t *out)
         /* The encoder window answers only with its reset released, its bus gate and its module gate open. */
         assert((c->ccu[0xa8c/4]&0x10001)==0x10001&&(c->ccu[0xa80/4]&0x80000000));
         if(a==VE+0x804){*out=c->ve[0x804/4]&~0x11u;return 1;} /* the pulse bits read zero, as the decoder's do */
+        if(a==VE+0xb1c){*out=c->trig&&!c->acked&&++c->status_polls>=3?1:0;return 1;}
+        if(a==VE+0xb90){assert(c->acked);*out=(623u+6000u)*8u;return 1;}
         *out=c->ve[(a-VE)/4];return 1;
     }
     assert(0);return -1;
@@ -98,11 +103,19 @@ static int cwrite(void *v,uintptr_t a,unsigned width,uint32_t value)
             if(!(value&0x20000000))c->waiting=0;
         }
         c->ccu[(a-CCU)/4]=value;
-    }else {
-        assert(a==VE+0x804);
+    }else if(a==VE+0x804&&c->pulses<2) {
         assert((value&0x11)==(c->pulses?0:0x11)&&(c->ccu[0xa80/4]&0x80000000));++c->pulses;
         c->ev[c->writes]=(struct ev){(uint32_t)a,value};
         c->ve[0x804/4]=value;
+    }else {
+        /* The executor's writes: each at an allowlisted offset, with the module gate open. */
+        assert(a>=VE&&a<VE+0x1000&&a733_encode_jpeg_write_allowed((uint32_t)(a-VE))&&(c->ccu[0xa80/4]&0x80000000));
+        if(c->jpeg_log_n<256)c->jpeg_log[c->jpeg_log_n++]=(struct ev){(uint32_t)(a-VE),value};
+        ++c->jpeg_writes;
+        if(a==VE+0xb18&&value==0x10008){assert(!c->trig);c->trig=1;}
+        else if(a==VE+0xb1c){if(c->trig&&(value&15)==1)c->acked=1;}
+        else c->ve[(a-VE)/4]=value;
+        return 1;
     }
     ++c->writes;
     return 1;
@@ -110,7 +123,8 @@ static int cwrite(void *v,uintptr_t a,unsigned width,uint32_t value)
 static int admit(void *v,const struct a733_encode_platform_config *cf,const struct a733_jpeg_encode_job *j,uint64_t dl,uint64_t *t)
 {struct cold *c=v;(void)cf;(void)j;(void)dl;assert(!c->lock);*t=42;return 1;}
 static int memory(void *v,uint64_t t,const struct a733_jpeg_encode_job *j,uint64_t dl){(void)v;(void)t;(void)j;(void)dl;return 1;}
-static int copied(void *v,uint64_t t,size_t n,uint64_t dl){(void)v;(void)t;(void)n;(void)dl;assert(0);return 0;}
+static unsigned copies;
+static int copied(void *v,uint64_t t,size_t n,uint64_t dl){(void)v;(void)dl;assert(t==42&&n==623u+6000u+2u);++copies;return 1;}
 static void row_wake(void *v){struct cold *c=v;++c->wakes;}
 /* The board's FEL words (port 3-3, board-session-20261025-24): the three gate words, PLL_VE1 disabled at 0x41205600
  * with the PLL gate controls 0x00030003 and status 0x00030000, module words zero. */
@@ -238,6 +252,37 @@ static void nominal_case(void)
     assert(a733_video_encoder_open(e,900000)==A733_VIDEO_OPEN_REFUSED&&a733_video_encoder_close(e,900000,0)==-1);
     puts("nominal: 11 open writes and 7 close writes in the vendor order");
 }
+/* One JPEG encode on the opened encoder with the executor, as the OS service runs it: the programming to the trigger,
+ * the trigger, a completion that the model raises after three status polls (the service instead blocks for INTID 80 and
+ * polls once), the acknowledgment, the bit count and the copy callback. */
+static void encode_case(void)
+{
+    struct ctx x;struct cold c;start(&x,&c,0,0,10,0);
+    assert(run_open(&x,900000)==1);
+    static uint8_t frame[A733_JPEG_ENCODE_DMA_INPUT_BYTES];
+    const struct a733_jpeg_encode_job job={frame,A733_JPEG_ENCODE_RAW_BYTES,0x10001000,0x10100000,
+        A733_JPEG_ENCODE_DMA_INPUT_BYTES,A733_JPEG_ENCODE_CAPACITY};
+    struct a733_jpeg_encode_run run={0};
+    assert(a733_jpeg_encode_begin(&run,a733_encode_platform_jpeg_ops(),&x.p,&job,2000000));
+    int r=0;unsigned n=0;
+    while(!r&&run.state!=A733_JPEG_ENCODE_TRIGGER&&++n<5000)r=a733_jpeg_encode_poll(&run);
+    assert(!r&&run.state==A733_JPEG_ENCODE_TRIGGER&&!c.trig&&!x.p.encoder.unit.failed);
+    const unsigned programmed=c.jpeg_writes;
+    /* resets 2, enables 2, programming 24, quantiser 128, status clear 1. */
+    assert(programmed==2+2+24+128+1);
+    assert(a733_jpeg_encode_poll(&run)==0&&run.state==A733_JPEG_ENCODE_WAIT&&c.trig);
+    n=0;while(!r&&run.state!=A733_JPEG_ENCODE_ACK&&++n<50)r=a733_jpeg_encode_poll(&run);
+    assert(!r&&run.state==A733_JPEG_ENCODE_ACK&&run.status==1);
+    assert(a733_jpeg_encode_poll(&run)==0&&run.state==A733_JPEG_ENCODE_ACKED&&c.acked);
+    assert(c.jpeg_log[c.jpeg_log_n-1].address==0xb1c&&c.jpeg_log[c.jpeg_log_n-1].value==1);
+    assert(a733_jpeg_encode_poll(&run)==0&&run.state==A733_JPEG_ENCODE_COUNT);
+    assert(a733_jpeg_encode_poll(&run)==0&&run.state==A733_JPEG_ENCODE_COPY&&run.jpeg_bytes==623+6000+2);
+    n=0;while(!r&&run.state!=A733_JPEG_ENCODE_COPIED&&++n<50)r=a733_jpeg_encode_poll(&run);
+    assert(r==1&&run.state==A733_JPEG_ENCODE_COPIED);
+    assert(c.jpeg_writes==programmed+2&&!c.lock);
+    assert(copies==1);
+    puts("encode: 159 writes, trigger, completion, acknowledgment before the bit count, copy callback");
+}
 static void adopted_cases(void)
 {
     /* Domain 3 already ON: the owner writes nothing at the PPU. */
@@ -331,7 +376,7 @@ int main(int argc,char **argv)
     assert(argc==2);FILE *f=fopen(argv[1],"rb");assert(f);
     assert(fread(rom_image,1,sizeof(rom_image),f)>0);fclose(f);
     /* The ROM file starts at 0x17000: the nonsecure ROM image the decoder's model reads. */
-    nominal_case();adopted_cases();refusal_cases();fault_cases();policy_cases();
+    nominal_case();encode_case();adopted_cases();refusal_cases();fault_cases();policy_cases();
     puts("PASS: encoder cold start on the actual power-domain owner: PLL_VE1 at 624 MHz (0xf9204d00), domain 3, vendor order");
     return 0;
 }

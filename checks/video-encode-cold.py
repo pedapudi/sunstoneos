@@ -25,16 +25,18 @@ GATE_RUNS = [['--output', '{output}']]
 ROOT = Path(__file__).resolve().parents[1]
 ROM = Path.home() / '.cache/sunstoneos/sources/brom/ns-brom.bin'
 ROM_SHA256 = '95be69c916846a8259578565f3193a6b9ab0625294d5374f3dc6c2f667fc6169'
-SOURCES = ['drivers/video/a733_video_encode_platform.c', 'drivers/video/a733_video_unit.c',
+SOURCES = ['drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_jpeg_encode_tables.c',
+           'drivers/video/a733_video_encode_platform.c', 'drivers/video/a733_video_unit.c',
            'drivers/gpu/a733_gpu_resources.c', 'drivers/clock/a733_clock_leases.c', 'drivers/power/a733_pmic.c',
            'drivers/power/a733_rail_leases.c', 'drivers/pinctrl/a733_pins.c', 'drivers/pinctrl/a733_pin_tables.c',
            'drivers/power/a733_pmic_consumer.c', 'drivers/gpu/a733_gpu_power.c', 'drivers/power/a733_power_domains.c']
-CHECK_INPUTS = ['drivers/video/a733_video_encode_platform.c', 'drivers/video/a733_video_unit.c',
+CHECK_INPUTS = ['drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_jpeg_encode_tables.c',
+                'drivers/video/a733_video_encode_platform.c', 'drivers/video/a733_video_unit.c',
                 'drivers/gpu/a733_gpu_resources.c', 'drivers/clock/a733_clock_leases.c', 'drivers/power/a733_pmic.c',
                 'drivers/power/a733_rail_leases.c', 'drivers/pinctrl/a733_pins.c', 'drivers/pinctrl/a733_pin_tables.c',
                 'drivers/power/a733_pmic_consumer.c', 'drivers/gpu/a733_gpu_power.c', 'drivers/power/a733_power_domains.c',
                 'checks/a733-video-encode-cold.c', 'checks/power-domains-model.h', 'checks/a733-pmic.c',
-                'include/a733_pll_lock.h', 'include/a733_video_encode_platform.h', 'include/a733_video_unit.h',
+                'include/a733_pll_lock.h', 'include/a733_video_jpeg_encode.h', 'include/a733_video_encode_platform.h', 'include/a733_video_unit.h',
                 'include/a733_power_domains.h', 'include/a733_power_domain_row.h']
 ENC = 'drivers/video/a733_video_encode_platform.c'
 UNIT = 'drivers/video/a733_video_unit.c'
@@ -69,6 +71,10 @@ MUTANTS = [
     (UNIT, 'static uintptr_t pll_address(const struct a733_video_unit *u)\n{return CCU+(ve0(u->desc,u->config.module)?0x220:0x240);}',
      'static uintptr_t pll_address(const struct a733_video_unit *u)\n{(void)u;return CCU+0x220;}', 'PLL_VE0 programmed for the encoder'),
     (UNIT, '    if(u->pll_state==PLL_ADOPTED){u->pll_done=1;return 1;}', '    if(u->pll_state==PLL_ADOPTED){u->pll_done=1;}', 'adopted PLL rewritten'),
+    ('drivers/video/a733_video_jpeg_encode.c', 'if(wr(s,0xb1c,s->status&15)!=1)return -1;s->state=A733_JPEG_ENCODE_ACKED;break;',
+     'if(wr(s,0xb1c,0)!=1)return -1;s->state=A733_JPEG_ENCODE_ACKED;break;', 'acknowledgment writes zero'),
+    ('drivers/video/a733_video_jpeg_encode.c', 'if((s->status&15)!=1)return fail(s);s->state=A733_JPEG_ENCODE_ACK;break;',
+     'if((s->status&15)!=1)return fail(s);s->state=A733_JPEG_ENCODE_COUNT;break;', 'no acknowledgment before the bit count'),
     ('drivers/power/a733_power_domains.c', '    {3,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN3_FAULT,0},\n',
      '    {3,BIT(1),BIT(12),A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN3_FAULT,0},\n', 'domain 3 requires gates the encoder opens'),
     (ENC, '    if(!u->initialized||u->failed||p->quiesced||p->config.start!=A733_VIDEO_COLD_NS_ROM||!d||(u->deadline&&u->deadline!=d))',

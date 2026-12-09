@@ -266,7 +266,7 @@ static int read_allowed(uint32_t o)
 {return o==0x800||o==0x804||o==0xb1c||o==0xb90;}
 
 /* JPEG binding. */
-static int write_allowed(uint32_t o)
+int a733_encode_jpeg_write_allowed(uint32_t o)
 {
     static const uint16_t offsets[]={0x800,0x804,0xa00,0xa04,0xa08,0xa14,0xa2c,0xa30,0xa34,0xa38,
       0xa70,0xa74,0xa78,0xa7c,0xa80,0xa84,0xa88,0xb04,0xb08,0xb14,0xb18,0xb1c,
@@ -281,7 +281,7 @@ int a733_encode_platform_init(struct a733_encode_platform *p,const struct a733_e
     const struct a733_encode_platform_ops *o,void *cookie)
 {
     if(!p||!o||!o->admit||!o->memory||!o->copied)return 0;
-    const struct a733_video_unit_ops unit={o->now_us,o->enter,o->leave,o->read,o->write,0};
+    const struct a733_video_unit_ops unit={o->now_us,o->enter,o->leave,o->read,o->write,o->spin_now_us};
     const struct a733_encode_platform_ops ops=*o;
     if(!encoder_init(&p->encoder,c,&unit,cookie,jpeg_admit,jpeg_memory,p))return 0;
     p->ops=ops;p->cookie=cookie;
@@ -313,7 +313,7 @@ static int jpeg_read(void *v,uint64_t t,uint32_t o,uint32_t *x,uint64_t d)
 static int jpeg_write(void *v,uint64_t t,uint32_t o,uint32_t x,uint64_t d)
 {
     struct a733_encode_platform *p=v;if(!p)return -1;struct a733_video_unit *u=&p->encoder.unit;
-    if(!p->encoder.prepared||t!=u->token||d!=u->deadline||!write_allowed(o))return fail(u);
+    if(!p->encoder.prepared||t!=u->token||d!=u->deadline||!a733_encode_jpeg_write_allowed(o))return fail(u);
     return access_write(&p->encoder,o,x);
 }
 static int jpeg_copied(void *v,uint64_t t,size_t n,uint64_t d)
@@ -398,7 +398,7 @@ int a733_encode_native_write(void *unused,uintptr_t a,unsigned width,uint32_t x)
     (void)unused;
     const int c=ccu_native_write(a,width,x);
     if(c!=-2)return c;
-    if(width!=4||a<VE||a>=VE+0x1000||!write_allowed((uint32_t)(a-VE)))return -1;
+    if(width!=4||a<VE||a>=VE+0x1000||!a733_encode_jpeg_write_allowed((uint32_t)(a-VE)))return -1;
     return a733_video_unit_native_write(a,4,0,x);
 }
 

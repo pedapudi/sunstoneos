@@ -31,7 +31,11 @@ struct a733_encode_platform_ops {
     int (*leave)(void *);
     int (*read)(void *,uintptr_t,uint32_t *);
     int (*write)(void *,uintptr_t,unsigned,uint32_t);
+    /* Optional: a plain per-core clock for the PLL lock-wait gaps (struct a733_video_unit_ops); NULL uses now_us. */
+    int (*spin_now_us)(void *,uint64_t *);
 };
+/* IOMMU master of the encoder (sun60iw2p1.dtsi ve2 node: iommus = <&mmu_aw 3 1>), as a master bit. */
+#define A733_VIDEO_ENC_MASTERS 0x0008u
 /* Codec-neutral encoder sequencing on the shared VE resource core: admission,
  * inherited powered baseline, identity and memory. Each codec binding binds
  * and compares its own typed job and passes it through admit and memory. */
@@ -77,6 +81,8 @@ const struct a733_jpeg_encode_ops *a733_encode_platform_jpeg_ops(void);
  * Writes accept width 4 only. */
 /* The native read allowlist as a pure rule, for the native read and the models: 1 readable. */
 int a733_encode_read_allowed(uintptr_t);
+/* The JPEG binding's write allowlist, a window offset, as a pure rule: 1 writable. */
+int a733_encode_jpeg_write_allowed(uint32_t);
 int a733_encode_native_read(void *,uintptr_t,uint32_t *);
 /* The CCU write rule of the cold start and close (a733_video_platform_write_policy's counterpart). */
 int a733_encode_ccu_write_policy(uintptr_t,unsigned,uint32_t,int (*read)(void *,uintptr_t,uint32_t *),void *,uint32_t *owned);
