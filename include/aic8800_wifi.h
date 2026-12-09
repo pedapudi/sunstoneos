@@ -19,8 +19,13 @@ struct aic8800_wifi_config {
     struct aic8800_wifi_channel channels[AIC8800_WIFI_CHANNELS];
     /* Station power save requested from management configuration, one of
      * enum aic8800_wifi_power. It applies only when the firmware reports the
-     * power-save feature; reserved bytes must be zero. */
-    uint8_t power_save, reserved[3];
+     * power-save feature; reserved bytes must be zero.
+     * he: 1 to associate with HE (802.11ax), 0 (the default) to associate with
+     * VHT at most. The firmware applies an HE access point's MU EDCA parameters
+     * although this driver does no triggered uplink, and transmission then
+     * stalls for tens of milliseconds at a time; docs/radio-wifi.md has the
+     * measurements. Keep it 0 until MU EDCA is handled. */
+    uint8_t power_save, he, reserved[2];
 };
 /* Source ME_CONFIG power-save settings: ON sets ps_on, DYNAMIC also sets dpsm. */
 enum aic8800_wifi_power { AIC8800_WIFI_POWER_OFF, AIC8800_WIFI_POWER_ON, AIC8800_WIFI_POWER_DYNAMIC };

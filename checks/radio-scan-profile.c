@@ -81,7 +81,7 @@ int main(int argc,char **argv)
     static struct aic8800_wifi wifi;static struct aic8800_runtime runtime;
     assert(aic8800_wifi_init(&wifi,&f.wifi));
     /* The vendor's ME_CONFIG power settings: ps_on 1, dpsm 0 (rwnx_mod_params.c). */
-    assert(f.wifi.power_save==AIC8800_WIFI_POWER_ON&&!f.wifi.reserved[0]&&!f.wifi.reserved[1]&&!f.wifi.reserved[2]);
+    assert(f.wifi.power_save==AIC8800_WIFI_POWER_ON&&!f.wifi.he&&!f.wifi.reserved[0]&&!f.wifi.reserved[1]); /* VHT: docs/radio-wifi.md */
     struct aic8800_runtime_config runtime_config={.binding_timeout=f.binding_timeout_us};
     assert(!aic8800_runtime_init(&runtime,&runtime_config)); /* The platform-id reader is the session's to supply. */
     runtime_config.read_platform_id=(int (*)(void *,uint8_t *))(uintptr_t)1;
