@@ -22,6 +22,7 @@ static unsigned peer_head,peer_count,udp_packets,tcp_packets,syn_packets;
 static unsigned ping_replies,ping_after; /* echo replies the peer has seen, and its TCP data segments before the first */
 static uint64_t peer_pn;
 static uint32_t tcp_next,peer_next=9001;
+static int case_offline;
 static int entropy_failure,case_entropy,case_late,case_alias,case_inbound,case_rekey,case_sae,case_window,case_upload,case_request,case_credit,case_buffers;
 /* The window case: the peer answers one request with WINDOW_SEGMENTS full segments at once and counts the stack's ACKs. */
 #define WINDOW_SEGMENTS 8u
@@ -599,6 +600,22 @@ static void application(void *context)
     IPStackEvent_t event={eNoEvent,NULL};unsigned queued=0;while(xSendEventStructToIPTask(&event,0)==pdPASS){assert(++queued<=ipconfigEVENT_QUEUE_LENGTH);}
     r=(struct sunstone_net_request){.operation=SUNSTONE_NET_OPEN_UDP,.timeout=10,.port=7300};struct sunstone_net_reply retained=call(&r);
     assert(retained.result==SUNSTONE_NET_TIMEOUT&&retained.handle);vTaskResume(ip_task);close_socket(retained.handle);
+    if(case_offline){
+        /* Taken offline while the transport reads a frame: the adapter queues nothing new, but it still finishes that
+         * accepted read, so the read does not wait out its deadline (run a983ea13). */
+        const uint64_t transfers=transport.completed_transfers;
+        uint8_t frame[60]={0};memcpy(frame,local_mac,6);memcpy(frame+6,peer_mac,6);frame[12]=0x08;frame[13]=0x00;
+        enqueue(frame,sizeof(frame));
+        vTaskSuspend(net.worker);
+        /* The worker's own steps, here, until the transport has submitted the frame's read. */
+        for(unsigned i=0;i<2000&&!(transport.pending&&host.request.command==53&&!(host.request.argument>>31));++i){aic8800_network_poll(&net.network);m.now+=1;}
+        assert(transport.pending&&host.request.command==53&&!(host.request.argument>>31)&&!net.network.active&&aic8800_network_offline(&net.network));
+        vTaskResume(net.worker);
+        for(unsigned i=0;i<500&&(transport.pending||transport.held);++i)vTaskDelay(1);
+        assert(transport.state!=AIC8800_TRANSPORT_FAULT&&!transport.pending&&!transport.held);
+        assert(transport.completed_transfers>transfers);
+        platform_puts("PASS network: offline finishes the transport's accepted read\n");platform_exit(0);
+    }
     {
         udp=open_socket(0,7400);++wifi.association_generation;
         r=(struct sunstone_net_request){.operation=SUNSTONE_NET_SEND,.handle=udp,.timeout=1000,.port=9000,.bytes=4};memcpy(r.address,peer_ip,4);
@@ -619,6 +636,7 @@ static void arguments(void)
     if(operation==0)for(unsigned i=0;i+7<sizeof(command);++i){
         if(!memcmp(command+i,"entropy",7))case_entropy=1;
         if(!memcmp(command+i,"late",4))case_late=1;
+        if(!memcmp(command+i,"offline",7))case_offline=1;
         if(i+6<=sizeof(command)&&!memcmp(command+i,"window",6))case_window=1;
         if(i+6<=sizeof(command)&&!memcmp(command+i,"upload",6))case_upload=1;
         if(i+14<=sizeof(command)&&!memcmp(command+i,"upload-request",14))case_request=1;

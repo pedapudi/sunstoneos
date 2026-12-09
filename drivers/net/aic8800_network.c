@@ -393,7 +393,21 @@ void aic8800_network_poll(struct aic8800_network *n)
      * if its output is waiting for a slot, and the stack's down or offline fence can then run without waiting out the
      * queue's bound. Output queues nothing new while the adapter is not ready. */
     if(atomic_load(&n->failed)){drop_queued(n);if(n->stack_started&&!n->down_sent){FreeRTOS_NetworkDown(&n->interface);n->down_sent=1;}return;}
-    if(atomic_load(&n->offline)){drop_queued(n);return;}
+    if(atomic_load(&n->offline)){
+        drop_queued(n);
+        /* Offline, the adapter queues and sends nothing new, but the transport's accepted bus operation and the frame
+         * it already took must finish: aic8800_network_offline_ready waits for that frame, and a bus request nobody
+         * polls reaches its own deadline although the controller has finished it (run 1796843029872964901-a983ea13:
+         * a 512-byte read with data-over and the IDMAC's receive set, polled by no one for its 100 ms). Received data
+         * frames are dropped. */
+        if(!t->pending&&!t->held&&!n->active)return;
+        aic8800_dispatch_poll(n->receive);
+        if(n->receive->faulted||t->state==AIC8800_TRANSPORT_FAULT||!collect(n,t)){aic8800_network_fault(n);return;}
+        struct aic8800_data_frame frame;
+        if(t->held&&aic8800_dispatch_peek_data(n->receive,&frame)){
+            ++n->rx_dropped;if(!aic8800_dispatch_consume_data(n->receive))aic8800_network_fault(n);}
+        return;
+    }
     aic8800_dispatch_poll(n->receive);
     if(n->receive->faulted||t->state==AIC8800_TRANSPORT_FAULT||!t->wifi||t->wifi->association_generation!=n->generation||
         t->wifi->link==AIC8800_WIFI_LINK_UNRESOLVED){aic8800_network_fault(n);return;}

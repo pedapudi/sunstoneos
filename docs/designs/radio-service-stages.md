@@ -642,6 +642,15 @@ STATUS, IDST, the interrupt mask, both transferred byte counts and the IDMAC's c
 moment. Data-over in the live RINT with a long unpolled time means the read finished and the owner came late; no
 data-over with bytes short of the request means the card or the IDMAC stopped.
 
+Run 1796843029872964901-a983ea13 failed the same way with the section in place. The read was accepted 100 ms before
+the check, its own timeout; the lease ended 13.4 s later and no stop had been requested. The controller had finished
+it: the live RINT had data-over, IDST the IDMAC's receive interrupt, and both byte counts were 512. The controller
+driver had last read the clock 15 us before, so the owner was running, but nothing polled the transport. The data
+stage's end takes the network offline and waits for the IP task's fence, and the offline adapter polled nothing, so
+a request in flight at that moment waited out its deadline whenever the fence took longer than 100 ms. The offline
+adapter now polls the dispatcher until the transport's request and its own frame finish
+([radio-network.md](../radio-network.md)). Neither deadline nesting nor the card was the cause.
+
 ## Entropy and credentials gate association only
 
 Enumeration, firmware loading and the scan need neither entropy qualification
