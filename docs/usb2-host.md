@@ -74,8 +74,14 @@ same retained rail lease. Programmed values must match immutable board-qualified
 inputs. The snapshots establish register settings; they do not measure voltage,
 settling or physical wiring. Cold rail programming remains separate work.
 
-The first profile adopts verified PCK7/PCK8 static-ON state, common SERDES at 100 MHz
-and the configured fabric clocks. It proves the selected PERI0 branches and
+The first profile adopts verified PCK7/PCK8 static-ON state and the configured
+fabric clocks. It brings up or adopts the common SERDES clock (CCU+0x13c0) at
+100 MHz, PERI0 600 MHz divided by 6, the value the vendor combo PHY sets for USB,
+with the SERDES reset (CCU+0x13c4 bit 16) released. At those values the host
+holds SERDES_COMMON shared and adopts them. Otherwise, as after a FEL boot, where
+both read 0, it takes SERDES_COMMON and COMB0 exclusive, releases the reset and
+sets the clock, then holds SERDES_COMMON shared again. The setting stays after
+the host stops. It proves the selected PERI0 branches and
 excludes automatic gating before local programming. SYS24M supplies reference,
 microframe and suspend clocks. PERI0 at 480 MHz divided by 4 supplies replacement
 PIPE. Cold shared-domain startup remains required for a broader boot profile.
@@ -362,9 +368,21 @@ full or lost-event errors, close admission and retain backing.
 
 Service consumes one event per core poll. Intermediate ERDP updates free space
 after sixteen events when more remain; the final advancement clears EHB only
-after observing an empty ring. This avoids consecutive unchanged ERDP writes.
-A post-release ring and IP check captures an event arriving during rearm;
-continued service acknowledges a newly asserted EINT/IP before further drain.
+after observing an empty ring. A post-release ring and IP check captures an
+event arriving during rearm; continued service acknowledges a newly asserted
+EINT/IP before further drain.
+
+An assertion can find nothing left to handle, and that is not a fault. The
+controller judges the ring by the published ERDP (xHCI 1.2 sections 4.17.2,
+5.5.2.2 and 5.5.2.3.3). A service re-begun after a release runs with EHB clear
+and publishes ERDP only when it ends. If the moderation interval (1 ms at reset)
+expires first, IP and EINT assert for events that service has already consumed.
+That was the "interrupt with no event to handle" which failed run
+1796805434855087347-d1c92c80; `irq-moderation` in `checks/a733-usb2-host.c`
+reproduces it. An event TRB that is not yet visible when its interrupt arrives
+gives the same signature. Each service therefore publishes ERDP with EHB
+released whenever it consumed events or saw an assertion. The controller then
+asserts again for any event still behind ERDP.
 The task rearms the GIC only after the empty check, inside a critical section
 that excludes a newly published notification. RWP, deactivation and rearm waits
 have a fixed retry limit. Every failure stops the binding with its GIC source

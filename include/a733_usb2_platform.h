@@ -52,10 +52,14 @@ struct a733_usb2_platform {
     atomic_uint busy;
     uint64_t deadline,last_now;
     unsigned phase,supply_index,held,failed,clock_retained,rail_retained;
+    unsigned serdes_step; /* The SERDES phase's step; see serdes() in a733_usb2_platform.c. */
     unsigned ss_phase,ss_failed;uint64_t ss_wait;
     unsigned stop_phase,ss_stop_phase,ss_published;
     uint32_t ss_rtc_before,ss_dwc_before;
     uint32_t revision; /* The DWC_usb31 VER_NUMBER as read in the GLOBAL phase; 0 before. */
+    /* The first fault: its source line in a733_usb2_platform.c, and whether the Type-C provider was already revoked. */
+    unsigned fault_line,fault_revoked;
+    uint32_t check_address,check_value; /* The first register check that read a value outside its mask: a diagnostic. */
     uint64_t stop_deadline,ss_stop_wait;
 };
 /* Zero private platform-lifetime storage before concurrency; dependencies use

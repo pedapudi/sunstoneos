@@ -64,8 +64,12 @@ MUTANTS = [
     ('else {t->pending_at=now;t->pending_word=v;}', 'else {t->pending_word=v;}', 'last pending read untimed'),
     ('(!d->measure_transitions && now-m->command_at>=A733_POWER_PCK_SPIN_US)', '(now-m->command_at>=A733_POWER_PCK_SPIN_US)',
      'measurement mode ignored'),
-    ('{return id==1 ? 0 : id==4 ? 1 : id==5 ? 2 : id==2 ? 3 : -1;}', '{return id==1 ? 0 : id==4 ? 1 : id==5 ? 2 : -1;}',
-     'domain 2 without a slot'),
+    ('{return id==1 ? 0 : id==4 ? 1 : id==5 ? 2 : id==2 ? 3 : id==3 ? 4 : -1;}',
+     '{return id==1 ? 0 : id==4 ? 1 : id==5 ? 2 : id==3 ? 4 : -1;}', 'domain 2 without a slot'),
+    ('    {3,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN3_FAULT,0},',
+     '    {3,BIT(1),BIT(12),A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN3_FAULT,0},', 'domain 3 requires the VE gates'),
+    ('    {3,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN3_FAULT,0},',
+     '    {3,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN2_FAULT,0},', 'domain 3 fault on bit 14'),
     ('if(!rail4)d->verified_at=now;', 'd->verified_at=now;', 'settled DCDC4 result rewrites verified_at'),
     ('if(!rail4)d->verified_at=now;', '', 'settled supply leaves verified_at unwritten'),
     ('if(!d->settled_supply && (d->supply_verified&A733_POWER_DCDC2_VERIFIED))d->verified_at=now;',
@@ -111,6 +115,10 @@ def vendor_row():
     text = VENDOR.read_text()
     row = re.search(r'\[SUN60IW2_PCK_VE_DEC\]\s*=\s*DOMAIN\(SUN60IW2_PCK_VE_DEC,([^)]*)\)', text)
     ctrl0, ctrl1, logic0, logic1, off2on, smask = (int(v, 16) for v in row[1].split(','))
+    # VE_ENC, domain 3, takes the same delay row, which the owner writes for it too.
+    assert re.search(r'#define SUN60IW2_PCK_VE_ENC\s+3\b', BINDING.read_text())
+    enc = re.search(r'\[SUN60IW2_PCK_VE_ENC\]\s*=\s*DOMAIN\(SUN60IW2_PCK_VE_ENC,([^)]*)\)', text)
+    assert [int(v, 16) for v in enc[1].split(',')] == [ctrl0, ctrl1, logic0, logic1, off2on, smask]
     pmu = re.search(r'sun60iw2_pck600_pmu = \{(.*?)\};', text, re.S)[1]
     offset = {k: int(v, 16) for k, v in re.findall(r'\.(\w+_offset) = (0x[0-9a-f]+)', pmu)}
     # sunxi_pd_init writes the five words in this order (pck600_domains.c lines 126-142).
@@ -127,6 +135,8 @@ build('power-domains-pck.c', binary)
 whole = run(binary)
 assert whole.returncode == 0, whole.stdout[-2000:] + whole.stderr[-2000:]
 assert whole.stdout.splitlines()[-1].startswith('PASS power-domain owner')
+domain3 = run(binary, '--domain3')
+assert domain3.returncode == 0 and 'PASS domain 3' in domain3.stdout, domain3.stdout[-2000:] + domain3.stderr[-2000:]
 domain2 = run(binary, '--domain2')
 assert domain2.returncode == 0, domain2.stdout[-2000:] + domain2.stderr[-2000:]
 lines = domain2.stdout.splitlines()
@@ -167,7 +177,7 @@ for i, (old, new, name) in enumerate(MUTANTS):
     (root / 'include/a733_power_domains.h').write_bytes((ROOT / 'include/a733_power_domains.h').read_bytes())
     mutant = root / 'pck'
     build('power-domains-pck.c', mutant, owner_root=root, strict=False)  # a mutant may leave a variable unused
-    failed = [mode for mode in ([], ['--domain2']) if run(mutant, *mode).returncode != 0]
+    failed = [mode for mode in ([], ['--domain2'], ['--domain3']) if run(mutant, *mode).returncode != 0]
     assert failed, ('mutant survived', name)
     refused.append(dict(mutant=name, failed=[' '.join(m) or 'whole model' for m in failed]))
 

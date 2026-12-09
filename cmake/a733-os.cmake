@@ -46,6 +46,14 @@ elseif(SUNSTONE_APPLICATION STREQUAL "vdec-check")
     MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/vdec-check/manifest.json")
   target_compile_definitions(sunstone-a733-os-video-decode PRIVATE SUNSTONE_VIDEO_DECODE_MEASURE=1)
   add_sunstone_image(sunstone-a733-os-vdec-check LIFETIME ${os_lifetime} APPLICATION vdec-check)
+elseif(SUNSTONE_APPLICATION STREQUAL "venc-check")
+  # Links the video encoder service, so the image routes INTID 80 and a session may grant the device (docs/designs/video-encode.md).
+  add_sunstone_application(venc-check
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/venc-check/main.c"
+    LIBRARIES sunstone-a733-os-video-encode
+    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/venc-check/manifest.json")
+  target_compile_definitions(sunstone-a733-os-video-encode PRIVATE SUNSTONE_VIDEO_ENCODE_MEASURE=1)
+  add_sunstone_image(sunstone-a733-os-venc-check LIFETIME ${os_lifetime} APPLICATION venc-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "g2d-check")
   # Declares the G2D device: the session grants it and the image routes INTID 83 (docs/g2d-os.md).
   add_sunstone_application(g2d-check
@@ -107,6 +115,11 @@ elseif(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-empty-fail/main.c"
     MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/usb-empty-fail/manifest.json")
   add_sunstone_image(sunstone-a733-os-usb-empty-fail LIFETIME return APPLICATION usb-empty-fail)
+elseif(SUNSTONE_APPLICATION STREQUAL "usbserial-probe")
+  add_sunstone_application(usbserial-probe
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usbserial-probe/main.c"
+    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/usbserial-probe/manifest.json")
+  add_sunstone_image(sunstone-a733-os-usbserial-probe LIFETIME return APPLICATION usbserial-probe)
 elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam")
   add_sunstone_application(usb-webcam
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/main.c"
@@ -222,6 +235,20 @@ elseif(SUNSTONE_APPLICATION STREQUAL "storage-write-test")
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
     MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/manifest.json")
   add_sunstone_image(sunstone-a733-os-storage-write-test LIFETIME ${os_lifetime} APPLICATION storage-write)
+elseif(SUNSTONE_APPLICATION STREQUAL "storage-fs-test")
+  # Qualifies the SDK file API (include/sunstone_fs.h) on the card; write-capable like storage-write-test, so the runner needs
+  # the coordinator's approval record for its bounds.
+  if(NOT SUNSTONE_A733_OS_SD_WRITE)
+    message(FATAL_ERROR "storage-fs-test needs -DSUNSTONE_A733_OS_SD_WRITE=ON")
+  endif()
+  add_sunstone_application(storage-fs
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test/main.c"
+            "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test/qualify.c"
+            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
+            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/sunstone_fs.c"
+    INCLUDE_DIRECTORIES "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test"
+    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test/manifest.json")
+  add_sunstone_image(sunstone-a733-os-storage-fs-test LIFETIME ${os_lifetime} APPLICATION storage-fs)
 elseif(SUNSTONE_APPLICATION STREQUAL "latency-cost")
   include("${SUNSTONE_SOURCE_ROOT}/apps/latency-cost/cmake/application.cmake")
   add_sunstone_image(sunstone-a733-os-latency-cost LIFETIME ${os_lifetime} APPLICATION latency-cost)

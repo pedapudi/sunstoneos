@@ -18,11 +18,12 @@ HEADERS = ["include/aic8800_wifi.h", "include/aic8800_sdio_codec.h"]
 REFERENCE = r'''
 #include <stdio.h>
 #include <assert.h>
+#include <string.h>
 #include "lmac_msg.h"
 int main(void) {
     /* ps_on and dpsm as rwnx_send_me_config_req sets them from ps_on/dpsm. */
     for(unsigned mode=0;mode<3;++mode){
-        struct me_config_req me={0};me.ht_cap.ht_capa_info=1;me.tx_lft=512;me.phy_bw_max=PHY_CHNL_BW_20;
+        struct me_config_req me={0};ME_CAPABILITIES
         me.ps_on=mode!=0;me.dpsm=mode==2;
         assert(sizeof(me)==112);assert(fwrite(&me,1,sizeof(me),stdout)==sizeof(me));
     }
@@ -45,7 +46,7 @@ def main():
     (shim / "types.h").write_text("#include <stdint.h>\n#include <stdbool.h>\ntypedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64; typedef int8_t s8; typedef int16_t s16; typedef int32_t s32;\n#define __packed __attribute__((packed))\n")
     (shim / "bits.h").write_text("#define BIT(n) (1U<<(n))\n")
     (shim / "ieee80211.h").write_text("")
-    wrapper = out / "reference.c"; wrapper.write_text(REFERENCE)
+    wrapper = out / "reference.c"; wrapper.write_text(REFERENCE.replace("ME_CAPABILITIES", wifi.ME_CONFIG))
     reference = out / "reference"
     ref_cmd = [a.cc, "-std=c11", "-O2", "-DCONFIG_RWNX_FULLMAC", "-I", str(out / "shim"),
                "-I", str(a.reference_dir), str(wrapper), "-o", str(reference)]

@@ -274,6 +274,10 @@
   "usb-camera": {
    "board_profile": "usb-host",
    "comment": "A UVC webcam grant: the usb-host board profile's prefix, as for usb-host. The facts and their sources are in profiles_comment['usb-host']."
+  },
+  "usb-serial": {
+   "board_profile": "usb-host",
+   "comment": "A USB serial (CDC-ACM or bridge) grant: the usb-host board profile's prefix, as for usb-host. The facts and their sources are in profiles_comment['usb-host']."
   }
  }
 }

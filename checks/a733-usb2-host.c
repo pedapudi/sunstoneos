@@ -35,7 +35,9 @@ static const uint8_t hid_descriptor[]={5,1,9,6,0xa1,1,5,7,0x19,0xe0,0x29,0xe7,0x
  0x75,1,0x95,8,0x81,2,0x95,1,0x75,8,0x81,1,0x95,6,0x75,8,0x15,0,0x25,0x65,
  5,7,0x19,0,0x29,0x65,0x81,0,0xc0};
 static unsigned irq_model,irq_begins,irq_releases,irq_advances,irq_race;
-static uint64_t irq_last_erdp;
+static uint8_t rung[256][32]; /* Doorbells rung since the model last consumed them, by slot and DCI. */
+static uint64_t irq_last_erdp,imod_at;
+static unsigned irq_moderation,irq_empty; /* The moderation case, and EHB releases with no event consumed. */
 static unsigned ss_hub,companion_mode,topology_fault;
 static unsigned hub_mode,hub_protocol=1,hub_ports=3,hub_port=2,hub_bitmap,hub_reset,hub_changes=1,hub_bad,wire_device,hub_after_fault,hub_fault_case,hub_changed_port,wrong_leaf_slot;
 static unsigned dual_mode,dual_reverse,dual_duplicate,dual_changes[8],dual_reset[8];
@@ -166,10 +168,15 @@ static void prepare(void)
 }
 static uint32_t get32(const void *v){const uint8_t *p=v;return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static void put32(void *v,uint32_t x){uint8_t *p=v;for(unsigned i=0;i<4;++i)p[i]=(uint8_t)(x>>(8*i));}
+/* xHCI 1.2 sections 4.17.2, 5.5.2.2 and 5.5.2.3.3: the controller asserts IP when interrupts are enabled, the
+ * moderation counter has reached zero, EHB is clear and the event ring is not empty by its own view. That view is the
+ * published ERDP against its enqueue index, not the driver's private dequeue: events the driver has consumed but not
+ * yet published still count. The counter reloads IMODI (reset value 4000, 250 ns units: 1 ms) when IP is cleared. */
 static void signal_irq(void)
 {
-    if(irq_model&&(registers[0x40/4]&4)&&(registers[0x1020/4]&2)&&!(registers[0x1038/4]&8)&&
-       (n.core.events[n.core.event_index].control&1)==n.core.event_cycle){
+    const uint64_t erdp=((uint64_t)registers[0x103c/4]<<32|registers[0x1038/4])&~UINT64_C(15);
+    if(irq_model&&(registers[0x40/4]&4)&&(registers[0x1020/4]&2)&&!(registers[0x1038/4]&8)&&m.now>=imod_at&&
+       erdp!=n.core.event_pa+16*events){
         registers[0x44/4]|=8;registers[0x1020/4]|=1;registers[0x1038/4]|=8;
     }
 }
@@ -285,7 +292,8 @@ static void teardown_command(unsigned j)
         if(kind==14){if(state!=2)code=19;else put32(c,(get32(c)&~7u)|3);}
         else if(state!=1)code=19;
         else{
-            unsigned busy=e->pending==2&&e->pending_trb;
+            /* A TD on the ring: an ordinary one (2) or one whose cancel issued this stop (11). */
+            unsigned busy=(e->pending==2||e->pending==11)&&e->pending_trb;
             uint64_t dequeue=busy?e->pending_trb:e->ring_pa+16*e->index;
             unsigned cycle=busy?e->ring[(e->pending_trb-e->ring_pa)/16].control&1:e->cycle;
             event(32,dequeue,busy?26:27,busy?e->length:0,dci,d->slot);
@@ -363,7 +371,15 @@ static void wire(void)
             event(33,stall_case==5&&x->command_kind==16?reset_command_pointer:x->command_pointer,
                 (stall_case==2&&x->command_kind==14)||(stall_case==3&&x->command_kind==16)?19:1,0,0,d->slot);return;
         }
+        if(d->recovering&&x->command_kind==15){teardown_command(j);return;} /* A cancel's Stop Endpoint. */
         last_command=x->command_pointer;++commands;
+        if(d->recovering&&x->command_kind==16){
+            /* A cancel's Set TR Dequeue Pointer: the Stopped endpoint takes the command's pointer and cycle state. */
+            const struct a733_xhci_trb *cmd=&x->commands[(x->command_pointer-x->command_pa)/16];
+            uint8_t *c=d->device+((cmd->control>>16)&31)*x->context_bytes;
+            assert((get32(c)&7)==3);put32(c+8,cmd->parameter_lo);put32(c+12,cmd->parameter_hi);
+            event(33,x->command_pointer,1,0,0,d->slot);return;
+        }
         if(x->command_kind==11){
             assert((get32(d->input+x->context_bytes)&(15u<<20))==(speed<<20));
             if(hub_mode&&j){
@@ -513,9 +529,12 @@ static int ww(void *v,uint32_t off,uint32_t value)
     (void)v;assert(off<0x8000&&!(off&3));accessed=busy_inject||busy_stuck;
     core_completion();
     if(off>=0x2000)assert(!reset_effect.pending&&!cnr_effect.pending&&!run_effect.pending&&!port_effect.pending);
+    /* xHCI 1.2 section 4.6.9: a doorbell write for a Stopped endpoint restarts it. */
+    if(off>0x2000&&off<0x2000+4*256&&value<32)rung[off/4-0x2000/4][value]=1;
     if(irq_model&&off==0x44){assert(value==8);registers[off/4]&=~value;return 1;}
     if(irq_model&&off==0x1020){
         if(value&1)assert(!(registers[0x44/4]&8));
+        if((value&1)&&(registers[off/4]&1))imod_at=m.now+1000;
         registers[off/4]=(registers[off/4]&~2u)|(value&2);
         if(value&1)registers[off/4]&=~1u;
         return 1;
@@ -529,6 +548,9 @@ static int ww(void *v,uint32_t off,uint32_t value)
         }else if(value&1){
             assert(!reset_effect.pending&&!cnr_effect.pending);
             if(registers[0x44/4]&1){reg_latency_schedule(&run_effect,m.now,250,1,0);run_effect.stuck=latency_stuck==3;}
+        }else if(!(registers[0x44/4]&1)&&!run_effect.pending){
+            /* Clearing Run/Stop halts the controller; HCHalted follows within 16 microframes (xHCI 1.2 section 5.4.1). */
+            reg_latency_schedule(&run_effect,m.now,250,1,1);
         }
     }
     if(off==0x440){
@@ -547,14 +569,18 @@ static int w64(void *v,uint32_t off,uint64_t value){
     core_completion();assert(!reset_effect.pending&&!cnr_effect.pending);
     if(irq_model&&off==0x1038){
         if(n.core.irq_mode){
-            assert((value&~UINT64_C(15))!=irq_last_erdp);++irq_advances;
+            /* Each write advances the dequeue pointer, except one that only releases EHB after an assertion. */
+            assert((value&~UINT64_C(15))!=irq_last_erdp||(value&8));++irq_advances;
+            if((value&~UINT64_C(15))==irq_last_erdp)++irq_empty;
             if(value&8){assert((n.core.events[n.core.event_index].control&1)!=n.core.event_cycle);++irq_releases;}
         }
         irq_last_erdp=value&~UINT64_C(15);
         unsigned busy=registers[off/4]&8;
         registers[off/4]=(uint32_t)(value&~UINT64_C(8))|((value&8)?0:busy);
         registers[(off+4)/4]=(uint32_t)(value>>32);
-        if((value&8)&&irq_race){irq_race=0;event(34,UINT64_C(1)<<24,1,0,0,0);}
+        /* Events the controller posts just after EHB is released: one, or a burst that keeps the service open past
+         * the moderation interval. */
+        if((value&8)&&irq_race){for(unsigned k=0;k<irq_race;++k)event(34,UINT64_C(1)<<24,1,0,0,0);irq_race=0;}
         signal_irq();return 1;
     }
     return ww(v,off,(uint32_t)value)&&ww(v,off+4,(uint32_t)(value>>32));
@@ -595,7 +621,7 @@ static void start_core(void)
 }
 static int poll(void)
 {
-    m.now+=100;observe_role();wire();
+    m.now+=100;signal_irq();observe_role();wire();
     if(irq_model&&n.core.irq_mode&&!n.core.irq_service&&(registers[0x1020/4]&1)){
         assert(a733_xhci_interrupt_begin(&n.core)==1);++irq_begins;
     }
@@ -684,12 +710,13 @@ static void mounted(void)
  * xHCI and Type-C completion have independent native fixtures. */
 static int stop_platform(const char *mode)
 {
-    unsigned target=12,ss_target=8;
+    /* Platform phases: ATTACH 6, SERDES 7, BASELINE 8, CLOCKS 9, SS_SETUP 11, READY 13. */
+    unsigned target=13,ss_target=8;
     if(!strcmp(mode,"return-pmic"))target=5;
     if(!strncmp(mode,"return-phase-",13))target=(unsigned)strtoul(mode+13,NULL,10);
     if(!strncmp(mode,"return-ss-",10)){
         ss_mode=1;
-        if(strcmp(mode+10,"ready")){ss_target=(unsigned)strtoul(mode+10,NULL,10);target=10;}
+        if(strcmp(mode+10,"ready")){ss_target=(unsigned)strtoul(mode+10,NULL,10);target=11;}
         if(ss_target==5||ss_target==6)ss_bad=5;
     }
     setup();
@@ -717,7 +744,7 @@ static int stop_platform(const char *mode)
     }
     if(held||bad){assert(result<0&&n.platform.failed);puts("PASS USB platform stop fault retains local resources");return 0;}
     assert(result==1&&!n.platform.failed&&!m.register_held&&!n.platform.request.id);
-    if(target<=8)assert(platform_writes==before_writes);
+    if(target<=9)assert(platform_writes==before_writes);
     else{
         const uintptr_t gates[]={0x02003348,0x02003350,0x02003354,0x02003364};
         for(unsigned i=0;i<4;++i)assert(!(*pmic_model_word(&m,gates[i])&(1u<<31)));
@@ -739,10 +766,44 @@ static int stop_platform(const char *mode)
     assert(platform_reads+platform_writes==accesses);
     printf("PASS %s restores owned local state, retains leases and stops MMIO\n",mode);return 0;
 }
+/* The common SERDES clock and reset at host start (serdes() in a733_usb2_platform.c). serdes-cold: both read 0, as after
+ * a FEL boot; the host configures them under an exclusive token, then holds SERDES_COMMON shared. serdes-24m: the clock
+ * runs from sys24M as DisplayPort leaves it; the host sets 100 MHz. serdes-shared: unconfigured while another owner
+ * holds SERDES_COMMON shared; the host cannot exclude it, writes nothing and fails at its startup deadline. */
+static int serdes_case(const char *mode)
+{
+    const unsigned dp=!strcmp(mode,"serdes-24m"),shared=!strcmp(mode,"serdes-shared");
+    setup();
+    *pmic_model_word(&m,0x020033c0)=dp?0x80000000u:0;*pmic_model_word(&m,0x020033c4)=dp?1u<<16:0;
+    struct a733_clock_token other={0};
+    if(shared)assert(a733_clock_acquire(&m.clocks,101,A733_CLOCK_SERDES_COMMON,0,3000000,&other)==A733_CLOCK_OK);
+    unsigned exclusive_seen=0;
+    for(unsigned polls=0;n.platform.phase<=8&&!n.platform.failed;++polls){
+        assert(polls<200000);observe_role();
+        (void)a733_usb2_platform_poll(&n.platform);
+        if(n.platform.clock.exclusive&A733_CLOCK_SERDES_COMMON){
+            exclusive_seen=1;assert(n.platform.clock.exclusive&A733_CLOCK_COMB0);
+            assert(n.platform.clock.shared&A733_CLOCK_PERI0&&n.platform.clock.shared&A733_CLOCK_FABRIC);
+        }
+        assert(pmic_model_step(&m)!=A733_PMIC_RETAINED);m.now+=20;
+    }
+    if(shared){
+        assert(n.platform.failed&&!exclusive_seen&&!*pmic_model_word(&m,0x020033c0)&&!*pmic_model_word(&m,0x020033c4));
+        puts("PASS an unconfigured SERDES clock that another owner shares is not changed; the host fails at its deadline");
+        return 0;
+    }
+    assert(!n.platform.failed&&exclusive_seen&&n.platform.phase>8);
+    assert(*pmic_model_word(&m,0x020033c0)==0x81000005u&&*pmic_model_word(&m,0x020033c4)==1u<<16);
+    assert(n.platform.clock.shared&A733_CLOCK_SERDES_COMMON&&!(n.platform.clock.exclusive&(A733_CLOCK_SERDES_COMMON|A733_CLOCK_COMB0)));
+    printf("PASS %s: the host sets the SERDES clock to 100 MHz and releases its reset under SERDES_COMMON and COMB0 "
+           "exclusive, then holds SERDES_COMMON shared\n",mode);
+    return 0;
+}
 int main(int argc,char **argv)
 {
     const char *mode=argc>1?argv[1]:"read";
     if(!strncmp(mode,"return-",7))return stop_platform(mode);
+    if(!strncmp(mode,"serdes-",7))return serdes_case(mode);
     if(!strncmp(mode,"hub-hold",8))hub_hold_case=strstr(mode,"zero")?2:strstr(mode,"expiry")?3:1;
     root_unplug=strstr(mode,"unplug")!=NULL;teardown_stuck=strstr(mode,"unplug-stuck")!=NULL;
     if(!strncmp(mode,"irq-",4)){irq_model=1;mode+=4;}
@@ -809,6 +870,7 @@ int main(int argc,char **argv)
     }
     unsigned burst=!strcmp(mode,"burst"),overflow=!strcmp(mode,"overflow"),gate=!strcmp(mode,"gate");
     if(!strcmp(mode,"race")){irq_race=1;mode="read";}
+    if(!strcmp(mode,"moderation")){irq_race=12;irq_moderation=1;mode="read";}
     if(!strcmp(mode,"busy-read")){busy_inject=1;mode="read";}
     if(burst||overflow||gate)mode="read";if(!strcmp(mode,"admission")){usb2_native_mapping_check();puts("PASS exact native NC mapping admission accepts shareability2/3 and rejects invalid spans");return 0;}setup();
     if(!strcmp(mode,"busy-stuck-platform")){
@@ -1139,8 +1201,18 @@ int main(int argc,char **argv)
     if(!strcmp(mode,"bad-status"))bad_status=1;
     if(!strcmp(mode,"short-data"))short_data=1;
     if(!strcmp(mode,"cancel")){
+        /* TinyUSB's abort of a bulk TD the device NAKs cancels that TD alone: Stop Endpoint, then Set TR Dequeue past
+         * it. TinyUSB has already ended the request, so no notice follows, and the host stays live. */
         hold_bulk=1;for(unsigned i=0;i<10;++i)assert(poll()>=0);
-        assert(a733_xhci_abort(&n.core,n.address,2));assert(n.core.failed);
+        struct a733_xhci_endpoint *e=NULL;
+        for(unsigned i=1;i<A733_XHCI_ENDPOINTS;++i)if(n.core.devices[0].endpoints[i].address==2)e=&n.core.devices[0].endpoints[i];
+        assert(e&&e->pending==2);const unsigned before=commands,trb=e->index;
+        assert(a733_xhci_abort(&n.core,n.address,2)&&!n.core.failed);
+        for(unsigned i=0;i<1000&&e->pending&&!n.core.failed;++i)(void)poll();
+        const uint8_t *c=n.core.devices[0].device+e->number*n.core.context_bytes;
+        assert(!n.core.failed&&!e->pending&&!e->pending_trb&&commands==before+2&&(get32(c)&7)==3&&
+               (get32(c+8)&~15u)==(uint32_t)(e->ring_pa+16*trb));
+        puts("PASS an aborted bulk TD is stopped and skipped; the host stays live");return 0;
     }else if(!strcmp(mode,"detach")){a733_typec_revoke(&role);assert(a733_usb2_host_poll(&n)<0);}
     else if(!strcmp(mode,"busy-stuck")){
         /* The stuck BUSY starts at the first observation after an access. */
@@ -1171,6 +1243,9 @@ int main(int argc,char **argv)
     assert(n.read_complete&&!n.failed&&a733_usb2_read_result(&n,result)==1);
     for(unsigned j=0;j<512;++j)assert(result[j]==(uint8_t)(j*17+3));
     if(irq_model)assert(irq_begins&&irq_releases&&!(registers[0x1020/4]&1));
+    /* The burst kept a re-begun service open past the moderation interval: IP asserted for events it had consumed,
+     * and the service released EHB without an event to handle. */
+    if(irq_moderation)assert(irq_empty);
     if(!bot_case)assert(n.core.devices[hub_mode?1:0].endpoints[0].cycle==0); /* Enumeration crosses the control Link TRB. */
     if(busy_inject){
         assert(platform_busy>10&&live_busy>100);

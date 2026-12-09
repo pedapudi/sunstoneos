@@ -39,6 +39,13 @@
 #else
 #define OS_WITH_VIDEO_DECODE(...)
 #endif
+/* The video encoder service likewise (SUNSTONE_A733_OS_VIDEO_ENCODE): an image links it when its application lists
+ * sunstone-a733-os-video-encode in LIBRARIES. */
+#ifdef SUNSTONE_A733_OS_VIDEO_ENCODE
+#define OS_WITH_VIDEO_ENCODE(...) __VA_ARGS__
+#else
+#define OS_WITH_VIDEO_ENCODE(...)
+#endif
 #ifdef SUNSTONE_A733_OS_GPU
 #define OS_WITH_GPU(...) __VA_ARGS__
 #else
@@ -104,6 +111,7 @@
     X("rtc", os_rtc, os_rtc_start, OS_ALWAYS, 1) \
     X("g2d", os_g2d, os_g2d_start, OS_ALWAYS, 1) \
     X("video-decode", os_video_decode, os_video_decode_start, OS_WITH_VIDEO_DECODE, 1) \
+    X("video-encode", os_video_encode, os_video_encode_start, OS_WITH_VIDEO_ENCODE, 1) \
     X("gpu-queue", os_gpu_queue, os_gpu_queue_start_entry, OS_WITH_GPU, 1) \
     X("sd", os_sd, os_sd_start, OS_WITH_SD_WRITE, 1)
 

@@ -66,6 +66,14 @@ int a733_radio_entropy_sequence(void *p,uint32_t a,uint16_t b,uint32_t c,uint16_
 int a733_radio_platform_native_init(struct a733_radio_platform_native *n,struct a733_platform_locks *l,
     void *owner,int (*admit)(void *,const struct a733_radio_platform_config *,const struct a733_clock_token *),void *p)
 {assert(n==&app.native&&l==&shared.locks&&owner==task&&admit);(void)p;return 1;}
+/* Descriptor DMA covers exactly the CMD53 buffers: the transport's receive and command buffers and the data frame. */
+int a733_radio_platform_native_dma(struct a733_radio_platform_native *n,const struct a733_radio_dma_region *r,unsigned count)
+{
+    assert(n==&app.native&&count==3&&r[0].base==app.session.transport.rx&&r[0].bytes==sizeof(app.session.transport.rx)&&
+        r[1].base==app.session.transport.tx&&r[1].bytes==sizeof(app.session.transport.tx)&&
+        r[2].base==app.session.data.request&&r[2].bytes==sizeof(app.session.data.request));
+    return 1;
+}
 int a733_radio_platform_init(struct a733_radio_platform *p,const struct a733_radio_platform_config *c,
     const struct a733_radio_platform_ops *o,void *cookie,struct a733_clock_leases *cl,
     struct a733_pins *pi,struct a733_rail_leases *ra,struct a733_pmic *pm)
@@ -315,10 +323,17 @@ void *pvPortMalloc(size_t bytes){return arena_allocate(&allocations,bytes);}
 void vPortFree(void *memory){arena_release(&allocations,memory);}
 int a733_radio_session_take_record(struct a733_radio_session *s,struct aic8800_dispatch_record *d)
 {assert(s==&app.session&&d==&app.diagnostic);return 1;}
+static unsigned lan_submitted;
 int sunstone_net_submit(struct sunstone_net *s,const struct sunstone_net_request *r,uint64_t *ticket)
 {
+ /* The local peer's exchange: each request bounded, the discovery's socket 9, the TCP socket 7. */
+ lan_submitted=app.lan_step!=0;
+ if(lan_submitted)
+    assert(s==&app.session.sockets&&r->timeout&&r->timeout<=portMAX_DELAY/2&&
+        (r->operation==SUNSTONE_NET_OPEN_UDP||r->operation==SUNSTONE_NET_OPEN_TCP?!r->handle&&!r->port:r->handle==9||r->handle==7)&&
+        (r->operation!=SUNSTONE_NET_CLOSE||r->timeout==1000));
  /* The data stage's requests after the resolve: each bounded, the request's bytes in order, a single socket. */
- if(app.config.data&&app.client_ticket)
+ else if(app.config.data&&app.client_ticket)
     assert(s==&app.session.sockets&&r->timeout&&r->timeout<=portMAX_DELAY/2&&
         (r->operation==SUNSTONE_NET_OPEN_TCP?!r->handle:r->handle==7)&&
         (r->operation!=SUNSTONE_NET_SEND||(r->bytes==app.config.data_request_bytes-app.data_sent&&
@@ -339,8 +354,72 @@ enum {DATA_COMPLETE,DATA_STATUS,DATA_EXCESS,DATA_TIMEOUT,DATA_DEADLINE,DATA_CASE
 static unsigned data_variant,data_held,data_sent_bytes,data_offset,data_chunk,data_closes;
 static uint8_t data_response[4096];
 static unsigned data_response_bytes,data_header_bytes;
+/* The local measurement peer: it answers the second ask (none in LAN_NONE), sends 'G' ('X' in LAN_BAD_GO), takes
+ * the upload 1,000 bytes at a time so that requests are taken in part, sends the download in full payloads, takes the
+ * ack and then the frames, also 1,000 bytes at a time, and reads each frame's header. In LAN_SKIP the clock jumps
+ * 100 ms while the fourth frame is sent. */
+enum {LAN_COMPLETE,LAN_NONE,LAN_SKIP,LAN_BAD_GO,LAN_CASES};
+static const uint8_t lan_address[4]={0xc0,0xa8,0x2a,0x63};
+static unsigned lan_variant,lan_asks,lan_closes,lan_go,lan_up,lan_down,lan_acks,lan_frames,lan_frame_at,lan_skipped,lan_jumped;
+static int lan_last_slot;
+static uint8_t lan_head[16];
+static int lan_receive(struct sunstone_net_reply *r)
+{
+    ++received;memset(r,0,sizeof(*r));r->ticket=copied_ticket;r->result=SUNSTONE_NET_OK;
+    const struct sunstone_net_request *q=&copied_request;
+    switch(q->operation){
+    case SUNSTONE_NET_OPEN_UDP:r->handle=9;break;
+    case SUNSTONE_NET_OPEN_TCP:r->handle=7;break;
+    case SUNSTONE_NET_CONNECT:assert(q->handle==7&&!memcmp(q->address,lan_address,4)&&q->port==41730);break;
+    case SUNSTONE_NET_CLOSE:++lan_closes;break;
+    case SUNSTONE_NET_SEND:
+        if(q->handle==9){
+            assert(q->port==41730&&!memcmp(q->address,(const uint8_t[4]){255,255,255,255},4)&&q->bytes==18&&
+                !memcmp(q->payload,"sunstone-lan-peer?",18));
+            ++lan_asks;r->stack_result=18;break;
+        }
+        if(lan_up<4194304u){
+            assert(lan_go&&q->bytes==(4194304u-lan_up<SUNSTONE_NET_BYTES?4194304u-lan_up:SUNSTONE_NET_BYTES));
+            r->stack_result=q->bytes>1000?1000:q->bytes;lan_up+=(unsigned)r->stack_result;break;
+        }
+        if(!lan_acks){assert(lan_down==4194304u&&q->bytes==1&&q->payload[0]=='D');lan_acks=1;r->stack_result=1;break;}
+        {
+            assert(q->bytes==(100000u-lan_frame_at<SUNSTONE_NET_BYTES?100000u-lan_frame_at:SUNSTONE_NET_BYTES));
+            const unsigned take=q->bytes>1000?1000u:q->bytes;
+            for(unsigned i=0;i<take;++i){
+                if(lan_frame_at+i<16)lan_head[lan_frame_at+i]=q->payload[i];else assert(!q->payload[i]);
+            }
+            if(lan_variant==LAN_SKIP&&lan_frames==3&&!lan_jumped){time_us+=100000;lan_jumped=1;}
+            lan_frame_at+=take;r->stack_result=(int)take;
+            if(lan_frame_at==100000u){
+                uint32_t head[4];memcpy(head,lan_head,16);
+                assert(head[0]==0x52465353u&&(int)head[1]>lan_last_slot&&head[3]>=lan_skipped&&
+                    head[3]-lan_skipped==head[1]-(uint32_t)(lan_last_slot+1));
+                lan_last_slot=(int)head[1];lan_skipped=head[3];lan_frame_at=0;++lan_frames;
+            }
+        }
+        break;
+    case SUNSTONE_NET_RECEIVE:
+        if(q->handle==9){
+            assert(q->timeout==500);
+            if(lan_variant==LAN_NONE||lan_asks<2){r->result=SUNSTONE_NET_TIMEOUT;r->stack_result=-11;break;}
+            memcpy(r->address,lan_address,4);r->port=41730;memcpy(r->payload,"sunstone-lan-peer!",18);r->bytes=18;
+            r->stack_result=18;break;
+        }
+        if(!lan_go){assert(q->bytes==1);r->payload[0]=lan_variant==LAN_BAD_GO?'X':'G';r->bytes=1;r->stack_result=1;lan_go=1;break;}
+        {
+            assert(lan_up==4194304u&&q->bytes==SUNSTONE_NET_BYTES);
+            const unsigned want=4194304u-lan_down<SUNSTONE_NET_BYTES?4194304u-lan_down:SUNSTONE_NET_BYTES;
+            r->bytes=(uint16_t)want;r->stack_result=(int)want;lan_down+=want;
+        }
+        break;
+    default:assert(!"local request");
+    }
+    return 1;
+}
 static int data_receive(struct sunstone_net_reply *r)
 {
+    if(lan_submitted)return lan_receive(r);
     if(data_held)return 0;
     ++received;memset(r,0,sizeof(*r));r->ticket=copied_ticket;r->result=SUNSTONE_NET_OK;r->handle=7;
     switch(copied_request.operation){
@@ -710,7 +789,7 @@ int main(void)
                 const size_t pads=offsetof(struct a733_radio_result_head,functions)+6;
                 for(unsigned i=0;i<A733_RADIO_RESULT_FUNCTIONS;++i)assert(!encoded[pads+8*i]&&!encoded[pads+8*i+1]);
                 struct a733_radio_report hosted=*failed;struct sunxi_sdio h={0};
-                h.state=SUNXI_SDIO_FAULT;h.result=(struct sunxi_sdio_result){SUNXI_SDIO_CONTROLLER_ERROR,0,0x400000a4u,0x0801ad09u,2048};
+                h.state=SUNXI_SDIO_FAULT;h.result=(struct sunxi_sdio_result){SUNXI_SDIO_CONTROLLER_ERROR,0,0x400000a4u,0x0801ad09u,2048,0};
                 h.request.command=53;h.request.bytes=6144;h.response_seen=1;h.peak_level=1024;h.largest_read_blocks=12;
                 a733_radio_report_sdio(&hosted,&h);
                 h.result.interrupts=0x800u;h.peak_level=7;h.largest_read_blocks=300;a733_radio_report_sdio(&hosted,&h);
@@ -924,7 +1003,10 @@ int main(void)
                 app.session.data.rx_rate=108;app.session.sockets.network.rx_dropped=300;
                 session_result=A733_SESSION_MANAGEMENT;
                 for(unsigned polls=0;app.stage!=SCANNED;++polls)assert(polls<4&&board_radio_poll(&app)!=BOARD_RADIO_RETAINED);
-                const struct a733_radio_report *done=board_radio_report(&app);const struct a733_radio_data *d=&done->data;
+                const struct a733_radio_report *done=board_radio_report(&app);struct a733_radio_data data_copy=done->data;
+                /* Every reported data section gives its rate in Mbit/s; the cases below compare the other flags. */
+                assert(!(data_copy.flags&A733_RADIO_DATA_RATE_MBIT)==!done->has_data);data_copy.flags&=(uint16_t)~A733_RADIO_DATA_RATE_MBIT;
+                const struct a733_radio_data *d=&data_copy;
                 assert(net_offline_calls==offline_calls+1&&done->has_address==1&&done->has_data==(variant!=DATA_CASES));
                 if(variant==DATA_CASES)continue;
                 /* Every exchange ends through the close of its one socket. */
@@ -966,10 +1048,86 @@ int main(void)
 #endif
                 assert(n==a733_radio_report_bytes(done)&&(encoded[37]&128u)&&(encoded[37]&64u)&&encoded[8]==6&&
                     !!(encoded[38]&1u)==!!t&&!memcmp(encoded+n-t,&done->timing,t)&&
-                    !memcmp(encoded+n-t-36,d,36)&&!memcmp(encoded+n-t-100,&done->address,64));
+                    !memcmp(encoded+n-t-36,&done->data,36)&&!memcmp(encoded+n-t-100,&done->address,64));
                 for(size_t i=0;i+4<=n;++i)assert(memcmp(encoded+i,answer,4));
                 for(size_t i=0;i+4<=sizeof(app);++i)assert(memcmp((const uint8_t *)&app+i,answer,4));
             }
+            /* The local peer: with config.lan the client first asks the local network for a measurement peer and runs the
+             * measured exchange with it; with no answer after four asks it runs the HTTP exchange. A lan without data
+             * is refused. */
+            struct board_radio_config local=data;local.lan=1;local.startup_deadline_us=20000000;
+            local.platform.lifetime_deadline_us=30000000;
+            bad=local;bad.data=0;assert(!board_radio_init(&app,&bad));memset(&app,0,sizeof(app));
+            for(unsigned variant=0;variant<LAN_CASES;++variant){
+                a733_radio_report_release(&app.report);
+                memset(&app,0,sizeof(app));report_used=0;scheduler=taskSCHEDULER_NOT_STARTED;atomic_store(&recovery_state,1);
+                platform_steps=0;entropy_is_ready=0;entropy_is_failed=0;scan_events_left=0;scan_finished=0;abort_model=0;
+                ce_bytes=0;ce_draws=0;network_admit=1;address_reply=-1;net_has_address=1;net_offline_ok=1;park_ok=1;
+                data_variant=DATA_COMPLETE;data_held=0;data_sent_bytes=0;data_offset=0;data_chunk=0;data_closes=0;
+                int head=snprintf((char *)data_response,sizeof(data_response),"HTTP/1.1 200 OK\r\nContent-Length: 3000\r\n\r\n");
+                data_header_bytes=(unsigned)head;data_response_bytes=data_header_bytes+3000u;
+                lan_variant=variant;lan_asks=lan_closes=lan_go=lan_up=lan_down=lan_acks=lan_frames=lan_frame_at=0;
+                lan_skipped=lan_jumped=0;lan_last_slot=-1;lan_submitted=0;
+                unsigned offline_calls=net_offline_calls;
+                assert(board_radio_init(&app,&local));scheduler=taskSCHEDULER_RUNNING;time_us=100;app.session.dispatcher.initialized=1;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);scan_events_left=3;
+                (void)board_radio_poll(&app);scan_finished=1;(void)board_radio_poll(&app);entropy_is_ready=1;
+                (void)board_radio_poll(&app);app.session.wifi.link=AIC8800_WIFI_SECURITY_PENDING;(void)board_radio_poll(&app);
+                app.session.wifi.link=AIC8800_WIFI_SECURED;app.session.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
+                time_us=500;ce_bytes=64;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&app.operation_deadline==20000000);
+                session_result=A733_SESSION_NETWORK;ce_bytes=8;
+                assert(board_radio_client_poll(&app)==0&&copied_request.operation==SUNSTONE_NET_RESOLVE);
+                address_reply=SUNSTONE_NET_OK;
+                assert(board_radio_client_poll(&app)==0&&copied_request.operation==SUNSTONE_NET_OPEN_UDP&&app.lan_step==1);
+                /* The client runs to its end, the owner polling beside it; a client waiting for a frame slot sleeps
+                 * until it. */
+                unsigned polls=0;
+                while(!atomic_load(&app.data_done)){
+                    assert(++polls<200000);time_us+=10;
+                    const unsigned before=submitted;
+                    assert(board_radio_client_poll(&app)==0);
+                    if(submitted==before&&!app.client_pending&&!atomic_load(&app.data_done)){assert(app.lan_until>time_us);time_us=app.lan_until;}
+                    if(!atomic_load(&app.data_done))
+                        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&net_offline_calls==offline_calls);
+                }
+                assert(!memcmp(app.lan_peer,(uint8_t[4]){0},4)&&!memcmp(app.data_peer,(uint8_t[4]){0},4));
+                session_result=A733_SESSION_MANAGEMENT;
+                for(unsigned n=0;app.stage!=SCANNED;++n)assert(n<4&&board_radio_poll(&app)!=BOARD_RADIO_RETAINED);
+                const struct a733_radio_report *done=board_radio_report(&app);struct a733_radio_data data_copy=done->data;
+                /* Every reported data section gives its rate in Mbit/s; the cases below compare the other flags. */
+                assert(!(data_copy.flags&A733_RADIO_DATA_RATE_MBIT)==!done->has_data);data_copy.flags&=(uint16_t)~A733_RADIO_DATA_RATE_MBIT;
+                const struct a733_radio_data *d=&data_copy;
+                assert(net_offline_calls==offline_calls+1&&done->has_data&&d->step==6);
+                switch(variant){
+                case LAN_COMPLETE:case LAN_SKIP:
+                    /* Two asks, the discovery's close, the stream and the close; the record holds the download. */
+                    assert(lan_asks==2&&lan_closes==2&&lan_up==4194304u&&lan_down==4194304u&&lan_acks==1&&!lan_frame_at);
+                    assert(d->flags==(A733_RADIO_DATA_COMPLETE|A733_RADIO_DATA_LOCAL|A733_RADIO_DATA_ASKED|A733_RADIO_DATA_HEARD)&&!d->result&&!d->status&&
+                        !d->header_bytes&&d->body_bytes==4194304u&&d->receives==2850&&d->us_connect==10&&d->us_first&&d->us_body);
+                    /* Every slot is sent or skipped; LAN_SKIP's 100 ms jump skips the slots it covered. */
+                    assert(lan_last_slot==149&&lan_frames+lan_skipped==150&&(variant==LAN_SKIP?lan_skipped==2:!lan_skipped));
+                    break;
+                case LAN_NONE:
+                    /* Four unanswered asks, the discovery's close, then the HTTP exchange in full. */
+                    assert(lan_asks==4&&lan_closes==1&&!lan_go&&data_closes==1);
+                    assert(d->flags==(A733_RADIO_DATA_COMPLETE|A733_RADIO_DATA_ASKED)&&d->status==200&&d->body_bytes==3000);
+                    break;
+                case LAN_BAD_GO:
+                    assert(lan_asks==2&&lan_closes==2&&!lan_up&&d->flags==(A733_RADIO_DATA_MALFORMED|A733_RADIO_DATA_LOCAL|A733_RADIO_DATA_ASKED|A733_RADIO_DATA_HEARD));
+                    break;
+                }
+#ifdef SUNSTONE_A733_RADIO_IRQ
+                /* The local exchange's window is its download: the owner saw it open after the upload. */
+                assert(done->has_timing&&(variant==LAN_BAD_GO||variant==LAN_NONE||
+                    (done->timing.us_window>=d->us_body&&done->timing.us_window<d->us_body+1000u)));
+#endif
+                uint8_t encoded[1024];size_t n=a733_radio_report_encode(done,encoded,sizeof(encoded));
+                assert(n==a733_radio_report_bytes(done));
+                for(size_t i=0;i+4<=n;++i)assert(memcmp(encoded+i,lan_address,4)&&memcmp(encoded+i,answer,4));
+                for(size_t i=0;i+4<=sizeof(app);++i)assert(memcmp((const uint8_t *)&app+i,lan_address,4));
+            }
+            lan_submitted=0;
             session_result=A733_SESSION_MANAGEMENT;ce_bytes=0;address_reply=-1;
         }
         scheduler=taskSCHEDULER_NOT_STARTED;

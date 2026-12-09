@@ -8,6 +8,8 @@ static struct {struct {uint64_t deadline_us;} session;
 static TaskHandle_t task;
 static unsigned waits;
 static void usb_fail(void){assert(0);}
+static uint32_t usb_return_state;
+static void usb_fail_value(uint32_t v){(void)v;assert(0);}
 int __real_sunstone_deadline_wait_until(uint64_t);
 int __wrap_sunstone_deadline_wait_until(uint64_t until)
 {++waits;return __real_sunstone_deadline_wait_until(until);}

@@ -1,0 +1,230 @@
+/* Host card model for the qualification steps of the SDK file API (apps/storage-fs-test/qualify.c). The card is a RAM copy of
+ * a mkfs.fat image behind the block-device interface of the FAT32 service. A model write persists its sectors in ascending order
+ * and refuses any sector outside the FAT copies, FSInfo and the data area. Commands (see checks/storage-fs-qualify.py):
+ *   functional IMAGE BASE SECTORS AU OUT   the functional pass and three scaled throughput steps; writes the final image to OUT
+ *   sweep IMAGE BASE SECTORS AU CAP SYNC STEP DUMPS...
+ *                                          the power-loss writer cut after every STEP-th sector write (CAP bytes, an fsync every SYNC bytes),
+ *                                          then a fresh mount that recovers, and the check; DUMPS are the cut sector counts whose
+ *                                          recovered image is written to <IMAGE>.<count> before the check removes its files */
+#define _FILE_OFFSET_BITS 64
+#include "qualify.h"
+#include "sunstone_fs.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint8_t *card, *snapshot;
+static uint64_t card_bytes, sector_writes, cut_at = UINT64_MAX, region_fat1, region_fsinfo, region_end, part_base;
+static int cut_hit;
+
+/* Write-behind: write_start only queues the run; the sectors reach the card, in ascending order, when write_status finishes it, from the
+ * buffer as it is then, so a service that moved or reused the buffer early writes wrong bytes, and any other device call while the
+ * run is queued is refused. A poll without wait reports it still running twice before it finishes. */
+static struct { int active; uint64_t sector; uint32_t count; const uint8_t *buffer; unsigned polls; } run;
+static unsigned runs_started, runs_polled_busy, device_reads;
+static void refuse_busy(const char *call) { if (run.active) { fprintf(stderr, "%s while a write-behind run is under way\n", call); exit(5); } }
+static int dev_write(void *c, uint64_t s, uint32_t n, const uint8_t *buf);
+static int write_start(void *c, uint64_t sector, uint32_t count, const uint8_t *buffer, uint32_t token)
+{
+    (void)c; (void)token;
+    if (run.active) { fprintf(stderr, "a second write-behind run\n"); exit(5); }
+    run.active = 1; run.sector = sector; run.count = count; run.buffer = buffer; run.polls = 0; ++runs_started;
+    return 1;
+}
+static int write_status(void *c, int wait)
+{
+    if (!run.active) return -1;
+    if (!wait && run.polls++ < 2) { ++runs_polled_busy; return 0; }
+    run.active = 0;
+    uint32_t done = 0;
+    while (done < run.count) {                       /* pieces of at most 256 sectors, as the owner writes them */
+        uint32_t n = 256 - (uint32_t)((run.sector + done) % 256);
+        if (n > run.count - done) n = run.count - done;
+        if (!dev_write(c, run.sector + done, n, run.buffer + (size_t)done * 512)) return -1;
+        done += n;
+    }
+    return 1;
+}
+
+static int dev_read(void *c, uint64_t s, uint32_t n, uint8_t *buf)
+{
+    (void)c;
+    refuse_busy("read");
+    ++device_reads;
+    if ((s + n) * 512 > card_bytes) { fprintf(stderr, "read outside the card\n"); exit(3); }
+    memcpy(buf, card + s * 512, (size_t)n * 512);
+    return 1;
+}
+static int dev_write(void *c, uint64_t s, uint32_t n, const uint8_t *buf)
+{
+    (void)c;
+    refuse_busy("write");
+    for (uint32_t i = 0; i < n; ++i) {
+        uint64_t at = s + i;
+        if (at * 512 >= card_bytes || !(at == region_fsinfo || (at >= region_fat1 && at < region_end))) { fprintf(stderr, "model refused write to sector %llu\n", (unsigned long long)at); exit(4); }
+        if (sector_writes >= cut_at) { cut_hit = 1; return 0; }
+        memcpy(card + at * 512, buf + (size_t)i * 512, 512);
+        ++sector_writes;
+    }
+    return 1;
+}
+
+#define POOL_FILES SS_FS_MAX_FILES
+#define BUFFER (256u << 10)           /* smaller than the board's 8 MiB: two allocation units of the model card, and the flush unit follows the buffer */
+static uint8_t cluster_buf[65536] __attribute__((aligned(64)));
+static uint8_t window[2 * FWR_FAT_WINDOW_SECTORS * 512] __attribute__((aligned(64)));
+static uint8_t bitmap[1 << 20];
+static uint8_t pool[POOL_FILES * BUFFER] __attribute__((aligned(64)));
+static uint8_t scratch[4u << 20] __attribute__((aligned(64)));
+static struct fwr_volume volume;
+static struct ss_fs fs;
+static uint32_t au_sectors;
+static uint64_t part_sectors;
+
+static int mount_volume(void)
+{
+    struct fwr_config c = {0};
+    c.device = (struct fwr_device){.read = dev_read, .write = dev_write, .write_start = write_start, .write_status = write_status, .sectors = card_bytes / 512, .au_sectors = au_sectors};
+    c.base = part_base; c.sectors = part_sectors;
+    c.cluster_buffer = cluster_buf; c.cluster_buffer_bytes = sizeof cluster_buf; c.fat_window = window;
+    c.recovery_bitmap = bitmap; c.recovery_bitmap_bytes = sizeof bitmap;
+    if (getenv("SFQ_MAP")) c.grow_bytes = 64u << 20;     /* the board application's step, on a volume large enough for it */
+    int rc = fwr_mount(&volume, &c);
+    return rc ? rc : ss_fs_init(&fs, &volume, pool, BUFFER);
+}
+static int remount(void *x) { (void)x; int rc = fwr_unmount(&volume); return rc ? rc : mount_volume(); }
+#include <time.h>
+#include <sys/mman.h>
+#include <fcntl.h>
+#include <unistd.h>
+static uint64_t model_ticks(void)
+{
+    static uint64_t t; static int real = -1;
+    if (real < 0) real = getenv("SFQ_REAL_TIME") != NULL;
+    if (!real) return t += 24;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ((uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec) * 24 / 1000;
+}
+static void progress(void) {}
+
+static void load(const char *path, uint64_t base, uint64_t sectors, uint32_t au)
+{
+    if (getenv("SFQ_MAP")) {                          /* a large sparse image, mapped privately: no snapshot, so no sweep */
+        int fd = open(path, O_RDONLY);
+        assert(fd >= 0);
+        card_bytes = (uint64_t)lseek(fd, 0, SEEK_END);
+        card = mmap(NULL, card_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_NORESERVE, fd, 0);
+        assert(card != MAP_FAILED);
+        snapshot = NULL;
+    } else {
+    FILE *f = fopen(path, "rb");
+    assert(f);
+    fseek(f, 0, SEEK_END); card_bytes = (uint64_t)ftell(f); fseek(f, 0, SEEK_SET);
+    card = malloc(card_bytes); snapshot = malloc(card_bytes);
+    assert(card && snapshot && fread(card, 1, card_bytes, f) == card_bytes);
+    fclose(f);
+    memcpy(snapshot, card, card_bytes);
+    }
+    part_base = base; part_sectors = sectors; au_sectors = au;
+    const uint8_t *b = card + base * 512;
+    uint32_t reserved = b[14] | b[15] << 8, total = b[32] | b[33] << 8 | b[34] << 16 | (uint32_t)b[35] << 24, info = b[48] | b[49] << 8;
+    region_fat1 = base + reserved; region_fsinfo = info ? base + info : UINT64_MAX; region_end = base + total;
+}
+static void dump(const char *path)
+{
+    FILE *f = fopen(path, "wb");
+    assert(f && fwrite(card, 1, card_bytes, f) == card_bytes);
+    fclose(f);
+}
+static struct sfq_env env(void)
+{
+    return (struct sfq_env){.fs = &fs, .ticks = model_ticks, .progress = progress, .remount = remount, .buffer = scratch, .buffer_bytes = sizeof scratch};
+}
+
+static int cmd_functional(const char *out)
+{
+    static struct sfq_result result;
+    struct sfq_result *r = &result;
+    struct sfq_env e = env();
+    assert(mount_volume() == 0);
+    sfq_functional(&e, r);
+    printf("functional step=%llu errno=%llu bytes=%llu remounts=%llu\n", (unsigned long long)r->func_step, (unsigned long long)r->func_errno,
+           (unsigned long long)r->func_bytes, (unsigned long long)r->func_remounts);
+    printf("hash "); for (unsigned i = 0; i < 32; ++i) printf("%02x", r->func_hash[i]);
+    printf("\nrepl "); for (unsigned i = 0; i < 32; ++i) printf("%02x", r->func_repl_hash[i]); puts("");
+    static const struct { uint64_t request, total; } plan[SFQ_RATES] = {{4096, 1u << 20}, {65536, 2u << 20}, {1u << 20, 4u << 20}};
+    for (unsigned i = 0; i < SFQ_RATES; ++i) {
+        sfq_rate(&e, r, i, plan[i].request, plan[i].total, 0);
+        printf("rate %u status=%llu mismatches=%llu requests=%llu p50us=%.1f p99us=%.1f maxus=%.1f\n", i, (unsigned long long)r->rate[i].status,
+               (unsigned long long)r->rate[i].mismatches, (unsigned long long)r->rate[i].requests, r->rate[i].p50 / 24.0, r->rate[i].p99 / 24.0, r->rate[i].max / 24.0);
+    }
+    for (unsigned i = 0; i < SFQ_RATES; ++i) {
+        sfq_paced(&e, r, i, plan[i].request, plan[i].total, 4000, 0);
+        printf("paced %u status=%llu mismatches=%llu requests=%llu p50us=%.1f p99us=%.1f maxus=%.1f\n", i, (unsigned long long)r->paced[i].status,
+               (unsigned long long)r->paced[i].mismatches, (unsigned long long)r->paced[i].requests, r->paced[i].p50 / 24.0, r->paced[i].p99 / 24.0, r->paced[i].max / 24.0);
+    }
+    assert(fwr_unmount(&volume) == 0);
+    printf("runs started=%u busy_polls=%u reads=%u data_start_mod_spc=%llu align_ok=%u\n", runs_started, runs_polled_busy, device_reads, (unsigned long long)(volume.data_start % volume.spc), volume.align_ok);
+    dump(out);
+    return 0;
+}
+
+static int cmd_sweep(const char *image, uint64_t cap, uint64_t sync, uint64_t step, int ndumps, char **dumps)
+{
+    static struct sfq_result result;
+    struct sfq_result *r = &result;
+    struct sfq_env e = env();
+    /* without a cut: the number of sector writes the writer makes in all */
+    assert(mount_volume() == 0);
+    assert(sfq_cut_writer(&e, cap, sync) == 0);                    /* its two files stay open, as on the board */
+    const uint64_t total = sector_writes;
+    unsigned trials = 0, evidenced = 0, early = 0, lost = 0, bad = 0, torn = 0, recovered = 0;
+    for (uint64_t k = 1; k < total; k += step) {
+        memcpy(card, snapshot, card_bytes);
+        sector_writes = 0; cut_at = UINT64_MAX; cut_hit = 0; run.active = 0;     /* a power cycle forgets the run */
+        assert(mount_volume() == 0);
+        cut_at = k;
+        int rc = sfq_cut_writer(&e, cap, sync);
+        assert(rc != 0 && cut_hit);                                   /* the writer must have been in the cut */
+        cut_at = UINT64_MAX; cut_hit = 0; run.active = 0;
+        /* the next power-on: a fresh mount recovers a dirty volume */
+        int mrc = mount_volume();
+        if (mrc) { printf("trial cut=%llu mount_failed=%d\n", (unsigned long long)k, mrc); ++bad; ++trials; continue; }
+        recovered += volume.wear.recoveries ? 1 : 0;
+        for (int i = 0; i < ndumps; ++i)
+            if ((uint64_t)strtoull(dumps[i], NULL, 10) == k) {
+                char path[512];
+                struct fwr_volume saved = volume;
+                (void)saved;
+                snprintf(path, sizeof path, "%s.%llu", image, (unsigned long long)k);
+                /* the recovered volume as the next mount leaves it: unmount, dump, mount again */
+                assert(fwr_unmount(&volume) == 0); dump(path); assert(mount_volume() == 0);
+            }
+        memset(r, 0, sizeof *r);
+        sfq_cut_check(&e, r);
+        ++trials;
+        if (r->status == 0 && r->cut_post_write) ++evidenced;
+        else if (r->status == 0x10 || r->status == 0x11) ++early;                   /* cut before the first marker: nothing was promised */
+        else if (r->status == 0x12) { ++lost; printf("trial cut=%llu LOST marker=%llu size=%llu\n", (unsigned long long)k, (unsigned long long)r->cut_marker, (unsigned long long)r->cut_size); }
+        else if (r->status == 0x13 || r->status == 0x14) { ++torn; printf("trial cut=%llu status=%llu\n", (unsigned long long)k, (unsigned long long)r->status); }
+        else { ++bad; printf("trial cut=%llu status=%llu\n", (unsigned long long)k, (unsigned long long)r->status); }
+        assert(fwr_unmount(&volume) == 0);
+    }
+    printf("sweep total_writes=%llu trials=%u evidenced=%u early=%u recovered=%u lost=%u torn=%u bad=%u\n", (unsigned long long)total, trials, evidenced, early, recovered, lost, torn, bad);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc >= 7 && !strcmp(argv[1], "functional")) {
+        load(argv[2], strtoull(argv[3], 0, 10), strtoull(argv[4], 0, 10), (uint32_t)strtoul(argv[5], 0, 10));
+        return cmd_functional(argv[6]);
+    }
+    if (argc >= 9 && !strcmp(argv[1], "sweep")) {
+        load(argv[2], strtoull(argv[3], 0, 10), strtoull(argv[4], 0, 10), (uint32_t)strtoul(argv[5], 0, 10));
+        return cmd_sweep(argv[2], strtoull(argv[6], 0, 10), strtoull(argv[7], 0, 10), strtoull(argv[8], 0, 10), argc - 9, argv + 9);
+    }
+    fprintf(stderr, "usage\n");
+    return 2;
+}

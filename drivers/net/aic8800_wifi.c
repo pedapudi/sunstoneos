@@ -101,12 +101,22 @@ void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
     }
     case CALIBRATE:put32(p,0x0f8f);put32(p+4,0x0f0f);put32(p+8,0x0c34c008);put32(p+16,0x264203);break;
     case MAC:put32(p,1);break;
-    case ME_CONFIG:
-        /* Explicit legacy profile: 20MHz, no HT/VHT/HE. Source sender always
-         * includes LDPC in the unused HT field. ps_on and dpsm follow the
-         * admitted power mode, which VERSION cleared without the PS feature. */
-        put16(p,1);put16(p+100,512);
+    case ME_CONFIG: {
+        /* The capabilities the source sends for the D80 (rwnx_send_me_config_req from the band capabilities that
+         * rwnx_handle_dynparams sets in rwnx_mod_params.c, with its default module parameters: one stream, LDPC, RX STBC,
+         * short GI, 20/40 MHz and, for the D80, 80 MHz and short GI 80, A-MSDU size 2, beamformee). The firmware builds
+         * the association request's HT, VHT and HE elements from these fields. Derivation in docs/radio-wifi.md. */
+        static const uint8_t ht[19]={0x63,0x09,0x1f, 0xff,0,0,0,0x01,0,0,0,0,0,150,0,0x01,0,0,0};
+        static const uint8_t he[55]={0,0,0x02,0,0,0, 0x06,0xe0,0x2b,0x58,0x0d,0xc0,0xcf,0x04,0x02,0x30,0,0,
+            0xfe,0xff,0xfe,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff, 0x38,0x1c,0xc7,0x07};
+        for(unsigned i=0;i<sizeof(ht);++i)p[i]=ht[i];
+        put32(p+32,0x03987132);put16(p+36,0xfffe);put16(p+38,390);put16(p+40,0xfffe);put16(p+42,390);
+        for(unsigned i=0;i<sizeof(he);++i)p[44+i]=he[i];
+        /* tx_lft, phy_bw_max 80 MHz, then HT, VHT and HE supported. ps_on and dpsm follow the admitted power mode,
+         * which VERSION cleared without the PS feature. */
+        put16(p+100,512);p[102]=2;p[103]=p[104]=p[105]=1;
         p[107]=w->power_mode!=AIC8800_WIFI_POWER_OFF;p[109]=w->power_mode==AIC8800_WIFI_POWER_DYNAMIC;break;
+    }
     case CHANNELS: {
         unsigned counts[2]={0};
         for(unsigned i=0;i<w->config.channel_count;++i) {
@@ -129,12 +139,14 @@ void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
         for(unsigned i=0;i<w->target.ssid_bytes;++i)p[1+i]=w->target.ssid[i];
         for(unsigned i=0;i<6;++i)p[34+i]=w->target.bssid[i];
         channel(p+40,&w->config.channels[w->target.channel_index]);p[61]=w->vif;
-        /* Explicit legacy profile: host-controlled port, no HT and no U-APSD queues.
-         * Source control-port ethertype is network-endian, unlike ABI integers. */
-        put32(p+48,7);p[52]=0x88;p[53]=0x8e;
+        /* Host-controlled port with unencrypted control-port frames, and no U-APSD queues. DISABLE_HT (bit 2) stays
+         * clear: the source sets it only for WEP or TKIP pairwise ciphers (rwnx_send_sm_connect_req), and with it the
+         * firmware associates without HT whatever ME_CONFIG claims. Source control-port ethertype is network-endian,
+         * unlike ABI integers. */
+        put32(p+48,3);p[52]=0x88;p[53]=0x8e;
         if(w->target.security==AIC8800_WIFI_WPA2_PSK_CCMP) {
             static const uint8_t rsn[]={48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
-            put32(p+48,15);put16(p+54,sizeof(rsn));
+            put32(p+48,11);put16(p+54,sizeof(rsn));
             for(unsigned i=0;i<sizeof(rsn);++i)p[64+i]=rsn[i];
         }
         break;
@@ -232,8 +244,7 @@ static enum aic8800_codec_result station_response(struct aic8800_wifi *w,
             const struct aic8800_wifi_channel *c=&w->config.channels[w->target.channel_index];
             for(unsigned i=0;i<6;++i)if(e.bssid[i]!=w->target.bssid[i])goto malformed;
             /* The reference uses the reported width as the channel definition without a check (rwnx_msg_rx.c
-             * rwnx_rx_sm_connect_ind); the firmware may report the access point's own width for a legacy
-             * association. Any defined width (20, 40, 80, 160 or 80+80 MHz) is kept in the event. */
+             * rwnx_rx_sm_connect_ind); the firmware may report the access point's own width. Any defined width (20, 40, 80, 160 or 80+80 MHz) is kept in the event. */
             if(e.frequency!=c->frequency||e.band!=c->band||e.width>4||e.ap_index>=w->max_stations)goto malformed;
             w->ap_index=e.ap_index;w->peer_qos=e.qos;
             station_link(w,w->target.security==AIC8800_WIFI_OPEN?AIC8800_WIFI_ASSOCIATED_OPEN:AIC8800_WIFI_SECURITY_PENDING);

@@ -656,6 +656,35 @@ static void lifetime_cases(void)
     puts("PASS inherited CPU-B at 2002 MHz: lowered to 1014 MHz with no PMIC write, DCDC3 kept at 1050 mV; above "
          "an 800 mV rail the point is not applied and the lowering still runs frequency first");
 }
+/* A raise that expires after its voltage write leaves the rail above the rate its cluster kept (port 3-3's run
+ * 1796799500515299089-6fc4aca4 returned with DCDC5 at 1000 mV for CPU-L at 494 MHz and DCDC3 at 1050 mV for CPU-B at
+ * 1014 MHz). a733_cpu_clock_settle lowers it to the present point's voltage: no clock write, no change consumed, allowed
+ * at THROTTLE, nothing written when the rail already matches; only LITTLE and BIG, and only granted clusters. */
+static void settle_cases(void)
+{
+    for(unsigned cluster=0;cluster<2;++cluster){
+        setup(0x00000100,1,30,30,30,&both);assert(heat(50000)==A733_THERMAL_NORMAL);
+        cm.lock_us=5000;
+        const uint8_t reg=cluster?REG_DCDC3:REG_DCDC5;
+        assert(a733_cpu_clock_request(&cpu,cluster,cluster?1508:1196,pm.now+3000)==A733_CPU_CLOCK_PENDING);
+        assert(run(400)==A733_CPU_CLOCK_EXPIRED && released() && !cm.writes && pm.pmic[reg]>30);
+        const uint32_t changes=cpu.changes,pll=*word(PLL(cluster)),sel=*word(SEL(cluster));
+        assert(heat(95000)==A733_THERMAL_THROTTLE);
+        assert(a733_cpu_clock_settle(&cpu,cluster,pm.now+100000)==A733_CPU_CLOCK_PENDING);
+        assert(run(400)==A733_CPU_CLOCK_COMPLETE && released() && pm.pmic[reg]==30 && !cm.writes);
+        assert(cpu.changes==changes && *word(PLL(cluster))==pll && *word(SEL(cluster))==sel);
+        assert(cpu.rail_uv[cluster]==800000 && cpu.applied_mhz[cluster]==(cluster?1014u:494u));
+        const unsigned writes=pmic_writes();
+        assert(a733_cpu_clock_settle(&cpu,cluster,pm.now+100000)==A733_CPU_CLOCK_PENDING);
+        assert(run(400)==A733_CPU_CLOCK_COMPLETE && released() && pmic_writes()==writes && cpu.changes==changes);
+    }
+    assert(a733_cpu_clock_settle(&cpu,A733_CPU_DSU,pm.now+100000)==A733_CPU_CLOCK_INVALID);
+    const struct a733_cpu_clock_grant little={77,1,{1404,0},8,0};
+    setup(0x00000100,1,30,40,30,&little);assert(heat(50000)==A733_THERMAL_NORMAL);
+    assert(a733_cpu_clock_settle(&cpu,A733_CPU_BIG,pm.now+100000)==A733_CPU_CLOCK_REFUSED && !pmic_writes());
+    puts("PASS settle: an expired raise's rail lowered to its rate's point on each cluster without a clock write or a change, "
+        "at THROTTLE; a matching rail unwritten; DSU and ungranted clusters refused");
+}
 int main(int argc,char **argv)
 {
     if(argc==2 && !strcmp(argv[1],"--late-policy-reproduce")){late_policy_cases(1);return 0;}
@@ -669,6 +698,7 @@ int main(int argc,char **argv)
     late_policy_cases(0);
     inherited_cases();
     if(argc==2 && !strcmp(argv[1],"--inherited-only"))return 0;
+    settle_cases();
     /* Read-only report of the recorded configuration: 26 MHz x 38 / 2. */
     setup(0x00000100,1,30,30,30,0);
     struct a733_cpu_clock_report report;
