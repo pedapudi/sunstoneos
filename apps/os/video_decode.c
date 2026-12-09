@@ -208,6 +208,18 @@ static int logged_write(void *v,uint64_t token,uint32_t off,unsigned width,uint3
     return r;
 }
 
+/* The executor's batch, logged: each pair as the single writes would have been (offset, width 4, value). */
+static int logged_many(void *v,uint64_t token,const uint32_t (*pairs)[2],unsigned n,uint64_t d)
+{
+    const int r=a733_video_platform_jpeg_write_many(v,token,pairs,n,d);
+    if(r==1)for(unsigned i=0;i<n;++i){
+        RECORD(if(vd.writes<VDEC_CHECK_LOG){vd.info.decode.log[vd.writes][0]=pairs[i][0]|4u<<24;
+            vd.info.decode.log[vd.writes][1]=pairs[i][1];})
+        ++vd.writes;
+    }
+    return r;
+}
+
 #ifdef SUNSTONE_VIDEO_DECODE_MEASURE
 static const uintptr_t words[VDEC_CHECK_WORDS]={
     [VDEC_CHECK_CCU_PLL_REF]=CCU,[VDEC_CHECK_RTC_OSC]=RTC+0x160,[VDEC_CHECK_CCU_AHB]=CCU+0x500,
@@ -288,7 +300,7 @@ static int tokens(void)
          * power-domain owner's: it answers the domain-2 row ON only with DCDC2 verified at 800 mV and this task's
          * rail token pinned. The masters reach only the decode's three buffers (memory). */
         static const struct a733_video_platform_ops platform_ops={op_now,admit,memory,drain,op_enter,op_leave,
-            a733_video_platform_native_read,a733_video_platform_native_write,op_spin_now};
+            a733_video_platform_native_read,a733_video_platform_native_write,op_spin_now,a733_video_platform_native_write_batch};
         /* The binding's init checks the pages once, outside every hold; a page that fails the check refuses the
          * service here, before any access. */
         if(!a733_video_unit_native_map())return refuse(VD_STEP_CONFIG,3);
@@ -516,7 +528,7 @@ static int do_decode(void)
         return refuse(VD_STEP_DECODE_IRQ,(g[0]&VD_INTID_BIT?4u:0)|(g[1]&VD_INTID_BIT?1u:0)|(g[2]&VD_INTID_BIT?2u:0)|
             atomic_load(&vd.irq_count)<<8);
     static struct a733_video_jpeg_ops logged_ops;
-    logged_ops=*a733_video_platform_jpeg_ops();logged_ops.write=logged_write;
+    logged_ops=*a733_video_platform_jpeg_ops();logged_ops.write=logged_write;logged_ops.write_many=logged_many;
     const struct a733_video_jpeg_job job={b[0].cpu,j->input_bytes,b[0].iova,b[0].mapped,b[1].iova,b[1].mapped,
         b[2].iova,b[2].mapped};
     memset(&vd.run,0,sizeof(vd.run));vd.writes=0;vd.drain_step=0;vd.drain_value=0;

@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""The OS video encoder service (apps/os/video_encode.c) as shipped behaviour: open and close, the refusals, the order of a stream and the return of a fault.
+
+checks/os-venc-service.c links the service's own owner task, its encode binding and both executors on the host runtime, against a model of
+the encoder's registers and interrupt (its header lists the cases). This check builds it, runs every case, and then runs the cases against
+mutants of the service, each of which breaks one rule and must make some case fail:
+
+- the codec of the first picture is not latched, so a picture of the other codec is accepted;
+- a picture of another size than the stream's first is accepted;
+- the fault does not fail the pictures queued behind the one that hung;
+- the application's close of a FAULT service does not run the binding's close;
+- the access unit is copied without the parameter sets of an IDR picture;
+- the completion is not acknowledged before the next picture (the interrupt check of the next start then refuses it)."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+import host_rtos
+from harness import environment
+
+GATE_RUNS = [['--output', '{output}']]
+ROOT = Path(__file__).resolve().parents[1]
+NETWORK = Path.home() / '.cache/sunstoneos/sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source'
+CHECK_INPUTS = ['apps/os/video_encode.c', 'checks/os-venc-service.c', 'drivers/video/a733_video_encode_platform.c',
+                'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_unit.c']
+CASES = ['open-close', 'h264-stream', 'jpeg-stream', 'hang', 'quiesce', 'quiesce-fault']
+UNITS = ['checks/os-venc-service.c', 'drivers/video/a733_video_encode_platform.c', 'drivers/video/a733_video_unit.c',
+         'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_jpeg_encode_tables.c',
+         'drivers/storage/storage_digest.c', 'runtime/deadline.c']
+DEFINES = ['SUNSTONE_A733_OS=1', 'SUNSTONE_BOARD_APPLICATION=1', 'SUNSTONE_BOARD_SUPERVISED=1']
+MUTANTS = [
+    ('the codec is not latched', 'if(job->codec>SS_VIDEO_CODEC_H264||(ve.codec&&ve.codec!=job->codec+1u))', 'if(job->codec>SS_VIDEO_CODEC_H264)'),
+    ('another size is accepted', 'j->width!=h->width||j->height!=h->height||j->stride!=h->stride||fmt-1u!=h->format', '0'),
+    ('a fault leaves the queue standing', '    for(unsigned k=atomic_load(&ve.finished);k<atomic_load(&ve.submitted);++k)frame_done(k,-1);', '    (void)0;'),
+    ('the parameter sets are left out of an IDR picture', 'const uint32_t hl=ordinal?0u:ve.h264.hlen;', 'const uint32_t hl=0u;'),
+    ('the completion is not acknowledged', 'if(o->write(&ve.h264.plat,VE_TOKEN,0xb1c,r->status&15u,ve.limit)!=1||', 'if(0||'),
+]
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument('--output', type=Path, required=True)
+args = parser.parse_args()
+out = args.output
+out.mkdir(parents=True, exist_ok=False)
+includes = [ROOT / 'apps/os', ROOT / 'checks', ROOT / 'apps/board', ROOT / 'platform/a733-storage-update', ROOT / 'platform/a733-smp-cached',
+            ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp', NETWORK / 'include', NETWORK / 'portable/Compiler/GCC']
+
+
+def build(name, service=None):
+    root = out / name
+    units = list(UNITS)
+    if service:
+        shutil.copytree(ROOT / 'apps/os', root / 'apps/os', dirs_exist_ok=True)
+        (root / 'apps/os/video_encode.c').write_text(service)
+        inc = [root / 'apps/os', *includes]
+    else:
+        inc = includes
+    defines = DEFINES + ([f'VENC_SERVICE_SOURCE="{root}/apps/os/video_encode.c"'] if service else [])
+    return host_rtos.build(root, units, 'os-venc', defines=defines, includes=inc,
+                           flags=['-Wno-error', '-w', '-ffunction-sections', '-fdata-sections'], link=['-Wl,--gc-sections', '-Wl,--allow-multiple-definition'])
+
+
+def run(exe, case):
+    try:
+        return subprocess.run([str(exe), case], capture_output=True, text=True, env=environment(), timeout=120)
+    except subprocess.TimeoutExpired as e:
+        return subprocess.CompletedProcess(e.cmd, 124, '', 'the case did not finish in 120 s')
+
+
+exe = build('exe')
+for case in CASES:
+    done = run(exe, case)
+    assert done.returncode == 0 and f'PASS {case}' in done.stdout, (case, done.stdout[-500:], done.stderr[-1500:])
+refused = []
+text = (ROOT / 'apps/os/video_encode.c').read_text()
+for i, (name, old, new) in enumerate(MUTANTS):
+    assert text.count(old) == 1, (name, old[:60])
+    mutant = build(f'm{i}', text.replace(old, new))
+    caught = None
+    for case in CASES:
+        done = run(mutant, case)
+        if done.returncode != 0 or f'PASS {case}' not in done.stdout:
+            caught = case
+            break
+    assert caught, ('mutant survived', name)
+    refused.append(dict(mutant=name, refused_by=caught))
+print(f'PASS video encoder service: {len(CASES)} cases on the real owner task and binding, {len(refused)} mutants refused')

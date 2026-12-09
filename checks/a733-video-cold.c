@@ -244,6 +244,14 @@ static int cold_codec_write(void*v,uintptr_t a,unsigned width,uint32_t value)
     struct cold_model*c=v;
     return c->m.memory&&!c->quiesced&&!(a>=CCU&&a<CCU+0x2000)?write_reg(v,a,width,value):cold_write(v,a,width,value);
 }
+/* The batch write: each pair through the same checks as a single write, as the native batch makes the same stores. */
+static unsigned batches;
+static int cold_batch(void *v,uintptr_t base,const uint32_t (*pairs)[2],unsigned n)
+{
+    ++batches;
+    for(unsigned i=0;i<n;++i)assert(cold_codec_write(v,base+pairs[i][0],4,pairs[i][1])==1);
+    return 1;
+}
 static void row_wake(void *v){struct cold_model *c=v;++c->wakes;}
 /* The native write allowlist: each PLL_VE0 consumer, the module gate, the
  * MBUS clock key, and the critical gates and PCK600 words it refuses. */
@@ -384,7 +392,7 @@ static struct outcome lifetime(struct cold_model *c,const struct lifetime *l,con
     /* Another PLL_VE0 consumer cannot share the PLL being programmed. */
     struct a733_clock_token conflict={0};
     if(vendor)assert(a733_clock_acquire(&clocks,101,A733_CLOCK_PLL_VE0,A733_CLOCK_NPU,100000,&conflict)==A733_CLOCK_BUSY);
-    struct a733_video_platform_ops ops={cold_now,admit,memory,drain,cold_enter,cold_leave,cold_read,cold_codec_write,cold_now};
+    struct a733_video_platform_ops ops={cold_now,admit,memory,drain,cold_enter,cold_leave,cold_read,cold_codec_write,cold_now,cold_batch};
     /* A cold start needs a domain-2 row. */
     {
         struct a733_video_platform_config bad=config;struct a733_video_platform q={0};
@@ -397,7 +405,10 @@ static struct outcome lifetime(struct cold_model *c,const struct lifetime *l,con
     struct a733_video_jpeg_job job=l->service?
         (struct a733_video_jpeg_job){jpeg_bytes,jpeg_n,0x10001000,4096,0x10004000,4096,0x10007000,4096}:
         (struct a733_video_jpeg_job){jpeg_bytes,jpeg_n,0x81000000,65536,0x82000000,2048,0x83000000,1024};
-    struct a733_video_jpeg_run run={0};assert(a733_video_jpeg_begin(&run,a733_video_platform_jpeg_ops(),&p,&job,100000));
+    /* The OS service runs the executor on the batch write; the other lifetimes keep the single writes. */
+    struct a733_video_jpeg_ops jpeg_ops=*a733_video_platform_jpeg_ops();
+    if(l->service)jpeg_ops.write_many=a733_video_platform_jpeg_write_many;
+    struct a733_video_jpeg_run run={0};assert(a733_video_jpeg_begin(&run,&jpeg_ops,&p,&job,100000));
     const unsigned ppu_writes=d.ppu_writes;
     int result=0;unsigned polls=0,on_poll=0,checked_poll=0;
     /* refuse_first: the first open runs to a deadline of its own, ahead of the run's; once its row request is pending
@@ -428,12 +439,15 @@ static struct outcome lifetime(struct cold_model *c,const struct lifetime *l,con
      * the executor programs and completes the picture: 659 programming writes, the disable and the acknowledgment. */
     if(l->service&&result==1) {
         assert(m->admissions==1&&!dec->unit.deadline);
+        const unsigned batches_before=batches;
         unsigned n=0;int r=0;
         while(!(run.state==A733_VIDEO_JPEG_PROGRAM&&!run.index)&&(r=a733_video_jpeg_poll(&run))==0&&++n<20000){}
         assert(r==0&&run.state==A733_VIDEO_JPEG_PROGRAM);
         const unsigned from=m->writes;
         while((r=a733_video_jpeg_poll(&run))==0&&++n<20000){}
         assert(r==1&&run.state==A733_VIDEO_JPEG_DONE&&m->writes-from==661&&m->admissions==1&&m->drain>=1);
+        /* The programming goes in 12 batches (word 0, then words 2 to 657 in chunks of 64), with the byte write and the trigger alone. */
+        assert(batches-batches_before==12);
         printf("service decode: writes%u drains%u\n",m->writes-from,m->drain);
         if(l->log) {
             printf("format_old %08x\n",run.format_old);

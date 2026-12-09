@@ -78,6 +78,8 @@ struct a733_video_platform_ops {
     int (*write)(void *,uintptr_t,unsigned,uint32_t);
     /* Optional plain per-core clock for the PLL lock-wait gaps (struct a733_video_unit_ops). */
     int (*spin_now_us)(void *,uint64_t *);
+    /* Optional: the batch write of a733_video_unit_ops (a733_video_platform_native_write_batch). */
+    int (*write_batch)(void *,uintptr_t,const uint32_t (*)[2],unsigned);
 };
 /* Codec-neutral decoder sequencing on the shared VE resource core: admission,
  * inherited or cold start, identity, memory and reset/default preparation.
@@ -146,6 +148,12 @@ int a733_video_platform_retained_copy(void *,uint64_t,uint64_t,
  */
 int a733_video_platform_native_read(void *,uintptr_t,uint32_t *);
 int a733_video_platform_native_write(void *,uintptr_t,unsigned,uint32_t);
+/* The JPEG executor's write_many (struct a733_video_jpeg_ops) on this binding: n 32-bit words of the programming under one hold of the
+ * register lock, every offset allowlisted before the first store, one barrier. Not in a733_video_platform_jpeg_ops(): a caller opts in. */
+int a733_video_platform_jpeg_write_many(void *,uint64_t token,const uint32_t (*)[2],unsigned n,uint64_t deadline);
+/* The decoder window's batch: every offset allowlisted for the JPEG programming at width 4 (a733_video_platform_jpeg_ops write_many), plain
+ * stores and one barrier after the last. */
+int a733_video_platform_native_write_batch(void *,uintptr_t base,const uint32_t (*)[2],unsigned);
 /* The native read allowlist as a pure rule, for native_read and models: 1 readable. */
 int a733_video_platform_native_readable(uintptr_t);
 /* The native write allowlist as a pure rule, for native_write and models:
