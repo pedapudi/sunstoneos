@@ -39,6 +39,10 @@ enum os_quiesce_owner {
 struct os_quiesce {
     struct os_quiesce *next;
     enum os_quiesce_result (*step)(struct os_quiesce *);
+    /* Optional. The supervisor calls it once, at the return's bound, while the owner's result is still PENDING: an owner
+     * that has stopped cannot report its own failure, so this records where it stood through os_quiesce_fault. It must
+     * not wait or touch hardware. */
+    void (*expired)(struct os_quiesce *);
     enum os_quiesce_owner owner;
     enum os_quiesce_order order;
     atomic_uint requested, result, fault_state;
@@ -55,6 +59,8 @@ void os_quiesce_complete(struct os_quiesce *);
 int os_quiesce_fault(struct os_quiesce *,uint32_t site,uint32_t value,const void *caller);
 int os_quiesce_drained_before(enum os_quiesce_order);
 void os_quiesce_note_faults(void (*note)(uint32_t,uint32_t,const void *));
+/* Supervisor only, at the return's bound, before the faults are noted: each owner still PENDING records its progress. */
+void os_quiesce_expire(void);
 /* One supervisor pass. Faults are reported once and other owners still run.
  * DONE means every owner completed; FAULT means all steps ran but at least
  * one owner could not establish safe retirement. */

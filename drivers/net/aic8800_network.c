@@ -305,6 +305,8 @@ static int lost_cleanly(const struct aic8800_network *n,const struct aic8800_sdi
         (!s||(s->state!=AIC8800_SUPPLICANT_FAULT&&!s->count&&!s->action_active&&!s->port_pending))&&
         atomic_load(&n->offline_request)!=UINT_MAX;
 }
+unsigned aic8800_network_tx_depth(const struct aic8800_network *n)
+{return n&&n->initialized&&n->tx?(unsigned)uxQueueMessagesWaiting(n->tx)+n->owns_current:0u;}
 int aic8800_network_lost(const struct aic8800_network *n)
 {return n&&n->initialized&&!atomic_load(&n->failed)&&atomic_load(&n->lost);}
 void aic8800_network_poll(struct aic8800_network *n)

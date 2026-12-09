@@ -663,6 +663,34 @@ A registered owner fault records its diagnostic and permits independent
 cleanup to continue, but prevents per-core terminal release
 ([owner audit](failure-return-audit.md)).
 
+The address and data stages keep a progress trail as they go
+(`board_radio_trail` in `apps/board/radio.h`). The client writes the local
+exchange's step and the bytes the stack has taken in that step's phase at the
+end of each of its passes. The owner writes the adapter's transmit depth, the
+send stream's unacknowledged bytes, the class of its last session poll (BUSY
+when a shared lock or clock is held elsewhere) and the seconds left to the
+stage's bound at the end of each poll. Two failure records carry the trail,
+because a watchdog reset loses the DRAM record and only the first failure
+words survive it:
+
+- A stage that fails after the address stage started notes the trail as its
+  failure value in place of the association tail. The trail keeps bit 15 clear;
+  the tail sets it.
+- An owner that no longer runs cannot report its own failure. When the
+  return's 3 s bound passes with the radio's quiesce still pending, the
+  supervisor's `os_quiesce_expire` records the trail as radio quiesce code
+  `0x90b`. After an application failure this note takes the one replacement
+  of the first failure words, before the return's own `0x742`.
+
+The address stage's bound is checked before the session poll. A poll returns
+BUSY while another owner holds a shared lock or clock; checked only after it,
+a BUSY that lasted would hold the stage past its bound, the application past
+its finish, and the return past its own bound. Run
+1796811228629943034-327b74a0 ended that way: its upload stopped answering
+pings about 20 s in, the application failed at its 55 s finish (`0x757`), and
+the return failed at its bound (`0x742`) with no radio record. Whether BUSY or
+a stopped owner caused that run's stall is not recorded.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.

@@ -41,6 +41,11 @@ struct board_radio {
     struct {unsigned fail_line,fail_stage,stop_requested;} session;
     atomic_uint failed;
 };
+/* The progress trail that the return's bound records for an owner that has stopped. */
+static uint32_t trail_word;
+static struct board_radio stalled_radio;
+static uint32_t board_radio_trail(const struct board_radio *r){assert(r==&stalled_radio);return trail_word;}
+struct board_radio *os_board_radio(void){return &stalled_radio;}
 /* The failure shutdown: each external-failure pass on the owner task advances it; it ends clean or not. */
 static unsigned clean,abort_passes,abort_left;
 static int a733_radio_platform_clean(const void *p){(void)p;return clean;}
@@ -152,7 +157,15 @@ int main(void)
     atomic_store(&r.failed,0);r.session.fail_line=0;r.session.fail_stage=0;headset=0;
     reset();r.config.entropy_only=0;failing=0;session_result=A733_SESSION_RETAINED;
     assert(os_radio_quiesce_poll(&r,0)==2&&os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT&&!fatal);
-    atomic_store(&radio_quiesce.requested,0);radio_quiesce_refuse(1);assert(fatal==1);
+    /* The return's bound with the owner stopped: the radio's quiesce is still PENDING, so the bound records the trail
+     * (code 0x90b). A quiesce that already reported a fault or completed keeps its own result. */
+    reset();trail_word=0x83a1c245u;os_quiesce_expire();
+    assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_FAULT&&radio_quiesce.value==trail_word&&
+        radio_quiesce.site==(SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90bu));
+    reset();radio_quiesce_refuse(0x904u);os_quiesce_expire();assert(radio_quiesce.value==0x904u);
+    reset();os_quiesce_complete(&radio_quiesce);os_quiesce_expire();
+    assert(os_quiesce_result(&radio_quiesce)==OS_QUIESCE_DONE&&atomic_load(&radio_quiesce.fault_state)==0);
+    reset();failing=0;atomic_store(&radio_quiesce.requested,0);radio_quiesce_refuse(1);assert(fatal==1);
     return 0;
 }
 '''
@@ -223,7 +236,8 @@ static _Atomic unsigned state,stage_seen;
 static unsigned requested,starts,steps,published,noted;
 struct a733_radio_assoc {unsigned stage,link,status,eapol_rx,eapol_tx;};
 struct board_radio {struct {unsigned entropy_only,associate;} config;struct {unsigned fail_line,fail_stage;} platform,session;
-    struct a733_radio_assoc assoc;};
+    struct a733_radio_assoc assoc;unsigned address_started;};
+static uint32_t board_radio_trail(const struct board_radio *r){(void)r;return 0;}
 struct a733_radio_report {struct {unsigned stage;} head;};
 static struct a733_radio_report report={.head.stage=7};
 static int os_radio_quiesce_requested(void){return requested;}

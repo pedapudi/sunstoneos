@@ -47,6 +47,12 @@ int os_quiesce_drained_before(enum os_quiesce_order order)
         if(p->order<order&&os_quiesce_result(p)!=OS_QUIESCE_DONE)return 0;
     return 1;
 }
+void os_quiesce_expire(void)
+{
+    if(!sealed)return;
+    for(struct os_quiesce *p=owners;p;p=p->next)
+        if(p->expired&&os_quiesce_result(p)==OS_QUIESCE_PENDING)p->expired(p);
+}
 void os_quiesce_note_faults(void (*note)(uint32_t,uint32_t,const void *))
 {
     /* The list is immutable after the supervisor seals registration. Report

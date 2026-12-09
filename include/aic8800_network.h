@@ -73,6 +73,9 @@ int aic8800_network_offline(struct aic8800_network *);
  * Any outstanding work, unresolved roaming or another generation still faults.
  * True from that point until resume; offline_ready and resume apply unchanged. */
 int aic8800_network_lost(const struct aic8800_network *);
+/* Frames the adapter holds for transmission: those queued for the radio owner and the one it has taken (0 to
+ * AIC8800_NETWORK_TX_SLOTS + 1). */
+unsigned aic8800_network_tx_depth(const struct aic8800_network *);
 int aic8800_network_offline_ready(struct aic8800_network *);
 int aic8800_network_resume(struct aic8800_network *);
 int aic8800_network_address(const struct aic8800_network *,uint8_t [4]);

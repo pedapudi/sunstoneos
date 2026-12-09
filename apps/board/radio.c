@@ -379,8 +379,27 @@ enum board_radio_result board_radio_external_failure(struct board_radio *r)
 #endif
     return retain(r);
 }
+static void trail_owner(struct board_radio *r)
+{
+    uint64_t now=0;(void)a733_counter_clock_now(&r->config.shared->counter,&now);
+    const uint64_t left=r->config.startup_deadline_us>now?(r->config.startup_deadline_us-now)/1000000u:0u;
+    unsigned unacked=0,depth=0;
+    if(r->session.sockets.initialized){
+        unacked=sunstone_net_unacknowledged(&r->session.sockets)/128u;
+        depth=aic8800_network_tx_depth(&r->session.sockets.network);
+    }
+    atomic_store_explicit(&r->trail_owner,(depth<15u?depth:15u)<<16|(unacked<127u?unacked:127u)<<8|
+        (r->trail_result&3u)<<6|(unsigned)(left<63u?left:63u),memory_order_relaxed);
+}
+uint32_t board_radio_trail(const struct board_radio *r)
+{
+    if(!r)return 0;
+    return atomic_load_explicit(&r->trail_client,memory_order_relaxed)<<20|
+        (atomic_load_explicit(&r->trail_owner,memory_order_relaxed)&0xfffffu);
+}
 static enum board_radio_result publish(struct board_radio *r,enum board_radio_result result)
 {
+    trail_owner(r);
 #ifdef SUNSTONE_A733_RADIO_IRQ
     if(r->stage!=r->event_before_stage)r->event_ready=1;
 #endif
@@ -726,6 +745,10 @@ enum board_radio_result board_radio_poll(struct board_radio *r)
         return publish(r,BOARD_RADIO_SCANNED);
     }
     if(r->stage!=ONLINE&&r->stage!=SCANNED&&now>=r->config.startup_deadline_us)return retain(r);
+    /* The address stage's bound comes before the session poll, which can return BUSY on every pass while a shared lock or
+     * clock is held elsewhere; checked only after it, the bound would never end the stage. */
+    if(r->stage==ONLINE&&r->config.address&&now>=r->operation_deadline){
+        address_record(r,AIC8800_ADDRESS_DEADLINE|(r->address_offline?AIC8800_ADDRESS_PUBLISHED:0u));return retain(r);}
     /* Repeat whole session polls, each with its own platform and deadline
      * checks, while a step advances. Yield on the first call that only waits:
      * an in-flight bus operation without FIFO progress, a poll interval, an
@@ -749,6 +772,8 @@ enum board_radio_result board_radio_poll(struct board_radio *r)
     if((r->session.transport.trace_tx_flags&2u)&&r->session.transport.trace_tx_at!=r->trace_tx_at){
         r->trace_tx_at=r->session.transport.trace_tx_at;r->trace_interrupts=r->events.interrupts;r->trace_wakes=r->events.wakes;}
 #endif
+    r->trail_result=result==A733_SESSION_BUSY?1u:result==A733_SESSION_LOST?2u:
+        result==A733_SESSION_PENDING||result==A733_SESSION_MANAGEMENT||result==A733_SESSION_NETWORK?0u:3u;
     if(result==A733_SESSION_RETAINED||result==A733_SESSION_INVALID)return retain(r);
     if(result==A733_SESSION_BUSY)return publish(r,BOARD_RADIO_PENDING);
     report_progress(r);
@@ -1479,7 +1504,13 @@ int board_radio_client_poll(struct board_radio *r)
 {
     /* A scan-only session has no network and no client exchange: the client task idles, except for the address stage's
      * one resolve. Reporting failure here would revoke the owner's recovery state before its first poll. */
-    if(r&&r->self==r&&r->constructed&&r->config.scan_only)return r->config.address?address_client(r):0;
+    if(r&&r->self==r&&r->constructed&&r->config.scan_only){
+        if(!r->config.address)return 0;
+        const int result=address_client(r);
+        const unsigned taken=r->lan_step==LAN_STREAM?r->lan_frame_bytes:r->lan_bytes;
+        atomic_store_explicit(&r->trail_client,(r->lan_step&15u)<<8|(taken/16384u<255u?taken/16384u:255u),memory_order_relaxed);
+        return result;
+    }
     if(!r||r->self!=r||!r->constructed||!r->startup_profile||
         xTaskGetCurrentTaskHandle()!=r->config.network.clients[0])return -1;
     if(atomic_load_explicit(&r->failed,memory_order_acquire)||

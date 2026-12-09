@@ -16,8 +16,9 @@
 #include "sunstone_wifi_credential.h"
 #include <string.h>
 static enum os_quiesce_result radio_quiesce_step(struct os_quiesce *);
+static void radio_quiesce_expired(struct os_quiesce *);
 static struct os_quiesce radio_quiesce={
-    .owner=OS_QUIESCE_RADIO,.order=OS_QUIESCE_DEVICES,.step=radio_quiesce_step
+    .owner=OS_QUIESCE_RADIO,.order=OS_QUIESCE_DEVICES,.step=radio_quiesce_step,.expired=radio_quiesce_expired
 };
 static unsigned shutdown_started,module_notified;
 extern int os_headset_module_release_ready(void) __attribute__((weak));
@@ -29,6 +30,11 @@ static enum os_quiesce_result radio_quiesce_step(struct os_quiesce *q)
     if(board.handles[6])xTaskNotifyGive(board.handles[6]);
     return os_quiesce_result(q);
 }
+/* The radio has not stopped by the return's bound: its owner task no longer reaches its own deadlines. The record names
+ * where the stage stood when the client and the owner last ran (board_radio_trail); code 0x90b. */
+extern struct board_radio *os_board_radio(void);
+static void radio_quiesce_expired(struct os_quiesce *q)
+{(void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_BOARD<<12|0x90bu,board_radio_trail(os_board_radio()),SUNSTONE_CRUMB_HERE());}
 int os_radio_quiesce_requested(void)
 {return os_quiesce_requested(&radio_quiesce);}
 int os_radio_quiesce_parked(void)
@@ -147,7 +153,6 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
     return 1;
 }
 #ifdef SUNSTONE_A733_RADIO_IRQ
-extern struct board_radio *os_board_radio(void);
 static unsigned radio_wait_registered[2];
 void os_radio_irq(void){board_radio_irq(os_board_radio());}
 static int radio_blocked_until(unsigned service,unsigned index,uint64_t until)

@@ -97,7 +97,8 @@ def source_problems(sources, required):
     step = re.search(r'if\s*\(\s*os_quiesce_step\(board_fail_note\)\s*!=\s*OS_QUIESCE_DONE\s*\)\s*return\s*;', supervisor)
     if not timeout or not step or timeout.start() > step.start():
         errors.append('supervisor must enforce the shared bound before the registry completion gate')
-    if not re.search(r'os_cpu_return_expired\([^;]*OS_FAILURE_RETURN_US\)\)\s*\{\s*'
+    # An owner still pending at the bound records its progress (os_quiesce_expire) before the faults are noted.
+    if not re.search(r'os_cpu_return_expired\([^;]*OS_FAILURE_RETURN_US\)\)\s*\{\s*os_quiesce_expire\(\);\s*'
                      r'os_quiesce_note_faults\(board_fail_note\);\s*fail\(0x742\);', supervisor):
         errors.append('supervisor must report pending fault records before timeout')
     clock = function(sources['apps/os/cpu.c'], 'os_cpu_clock_step')
@@ -296,6 +297,11 @@ def main():
     assert cpu.count(flush) == 1
     assert 'supervisor must report pending fault records before timeout' in source_problems(
         {**sources, 'apps/os/cpu-return.c': cpu.replace(flush, '')}, required)
+    mutants += 1
+    expire = 'os_quiesce_expire();'
+    assert cpu.count(expire) == 1
+    assert 'supervisor must report pending fault records before timeout' in source_problems(
+        {**sources, 'apps/os/cpu-return.c': cpu.replace(expire, '')}, required)
     mutants += 1
     unsafe_complete = '{atomic_store_explicit(&q->result,OS_QUIESCE_DONE,memory_order_release);}'
     a, b = function_span(registry, 'os_quiesce_complete')

@@ -176,6 +176,10 @@ int a733_radio_session_start_network(struct a733_radio_session *s,const struct s
  c->network.random32==a733_radio_entropy_random32&&c->network.sequence==a733_radio_entropy_sequence&&
  c->network.entropy_context==&app.entropy);++network_calls;return 1;}
 int aic8800_network_ready(const struct aic8800_network *n){assert(n==&app.session.sockets.network);return 1;}
+/* The progress trail's network counts (board_radio_trail). */
+static unsigned trail_unacked,trail_depth;
+unsigned sunstone_net_unacknowledged(struct sunstone_net *s){assert(s==&app.session.sockets);return trail_unacked;}
+unsigned aic8800_network_tx_depth(const struct aic8800_network *n){assert(n==&app.session.sockets.network);return trail_depth;}
 /* Staged-service model: scan results delivered as events, then a finished scan. */
 static unsigned staged,guard_calls,scan_calls,take_scan_calls,scan_events_left,scan_finished,scan_admit=1,allocations;
 int a733_radio_platform_first_run_guard(struct a733_radio_platform *p)
@@ -913,7 +917,15 @@ int main(void)
                 atomic_store(&ip->ip_wakes,70000);atomic_store(&ip->ip_empty_wakes,65536);atomic_store(&ip->ip_cores,4);
                 if(kind==DEADLINE){
                     time_us=2499;assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE);
+                    /* A session poll that returns BUSY on every pass (a shared lock or clock held elsewhere) does not hold the
+                     * stage past its bound. The trail names the BUSY poll, the adapter's queue and the send stream's
+                     * unacknowledged bytes in 128-byte units, with bit 15 clear. */
+                    session_result=A733_SESSION_BUSY;trail_depth=3;trail_unacked=1000;
+                    assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE);
+                    const uint64_t left=(app.config.startup_deadline_us-2499)/1000000u;
+                    assert(board_radio_trail(&app)==(3u<<16|7u<<8|1u<<6|(unsigned)(left<63?left:63)));
                     time_us=2500;assert(board_radio_poll(&app)==BOARD_RADIO_RETAINED);
+                    trail_depth=trail_unacked=0;
                     assert(app.report.has_address&&(app.report.address.flags&AIC8800_ADDRESS_DEADLINE)&&!app.report.address.result&&
                         !(app.report.address.flags&AIC8800_ADDRESS_PUBLISHED)&&net_offline_calls==offline_calls);
                     session_result=A733_SESSION_MANAGEMENT;continue;

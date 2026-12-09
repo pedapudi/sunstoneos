@@ -43,8 +43,11 @@ struct board_radio {
     struct {unsigned entropy_only,associate;} config;
     struct {uint32_t fail_line,fail_stage;} platform,session;
     struct a733_radio_assoc assoc;
+    unsigned address_started;
+    uint32_t trail;
 };
 static struct board_radio radio;
+static uint32_t board_radio_trail(const struct board_radio *r){return r->trail;}
 static struct a733_radio_report report;
 static unsigned entropy_done,entropy_failed,quiescing,publications,faults;
 static const struct a733_radio_report *board_radio_report(struct board_radio *r)
@@ -142,6 +145,11 @@ static void producer_cases(void)
     atomic_store(&state,RUNNING);radio.platform.fail_line=0;
     os_radio_scan_step(&radio,BOARD_RADIO_RETAINED);
     assert(faults==3&&fault_value==(17u<<16|0x8000u|1u<<12|15u<<8|1u<<4|5u)&&atomic_exchange(&main_wake_pending,0));
+    /* Once the address stage has started, the progress trail replaces the tail. */
+    radio.address_started=1;radio.trail=0x8a307f45u;atomic_store(&state,RUNNING);
+    os_radio_scan_step(&radio,BOARD_RADIO_RETAINED);
+    assert(faults==4&&fault_value==0x8a307f45u&&atomic_exchange(&main_wake_pending,0));
+    radio.address_started=0;radio.trail=0;
     radio.config.associate=0;radio.assoc=(struct a733_radio_assoc){0};
     radio.config.entropy_only=1;entropy_done=1;
     for(unsigned failed=0;failed<2;++failed){

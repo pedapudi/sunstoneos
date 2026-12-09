@@ -554,6 +554,16 @@ int sunstone_net_wait_owned(struct sunstone_net *s)
        !atomic_load(&s->activation)||xTaskGetCurrentTaskHandle()!=s->worker)return 0;
     return worker_wait(s);
 }
+unsigned sunstone_net_unacknowledged(struct sunstone_net *s)
+{
+    if(!s||!s->initialized||xTaskGetCurrentTaskHandle()!=s->worker)return 0;
+    for(unsigned i=0;i<SUNSTONE_NET_SOCKETS;++i)
+        if(s->sockets[i].socket&&s->sockets[i].tcp&&!s->sockets[i].closing&&!s->sockets[i].listening){
+            const BaseType_t held=FreeRTOS_outstanding(s->sockets[i].socket);
+            return held>0?(unsigned)held:0u;
+        }
+    return 0;
+}
 int sunstone_net_activate(struct sunstone_net *s)
 {
     if(!s||!s->initialized||xTaskGetCurrentTaskHandle()!=s->config.bootstrap||atomic_load(&s->activation))return 0;
