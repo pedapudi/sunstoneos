@@ -126,6 +126,29 @@ module word `0x81000000` then `0x01000000`; reset and bus gate `0x10001` then 0;
 every guard byte is intact; the executor makes 159 writes with the trigger `0xb18 = 0x10008` the 158th; the file is a baseline
 640 by 480 JPEG with 4:2:0 sampling.
 
+## Board result of stage 1
+
+Run `1796819264526353770-c5a09965` (port 3-1) was refused at the domain-3 row with nothing written: the owner's native allowlist
+covered the PPU blocks of domains 1, 2, 4 and 5. Run `1796819447733440205-86e48741`, after block 3 joined the list, returned and
+matched the cold-start prediction: PLL_VE1 locked in 4 reads, domain 3 was adopted ON, 159 executor writes with the trigger at
+write 158, one INTID 80 interrupt, no stray, master 3 fault-free and every guard intact. One frame:
+
+| Term | Value |
+| --- | --- |
+| Trigger to completion interrupt | 1.12 ms (the encode time of a 640 by 480 frame) |
+| Interrupt to acknowledgment | 38 us |
+| Request to trigger (staging copy and programming) | 1.51 ms |
+| Owner CPU time for the picture | 4.16 ms (copy in 460,800 bytes, programming, completion, copy out and hash) |
+| Application call, request to answer | 5.29 ms |
+| File | 14,054 bytes, baseline, 4:2:0, Annex K tables at quality 75 |
+| PSNR, luma | 48.36 dB (quantiser prediction 48.46) |
+| PSNR, Cb and Cr | 53.27 and 53.30 dB (prediction 54.10 and 54.12) |
+
+The input is NV12: reading the same bytes as planar gives 14 dB. The chroma figures are 0.83 dB under the prediction, over the
+0.75 dB tolerance that this document set before the run; the cause is not yet known (the device's fixed-point transform or
+quantiser rounding for chroma are the candidates) and the record is `failed` for that reason alone. The owner's CPU time is
+dominated by the staging and file copies through non-cacheable memory, which the streaming stage removes.
+
 ## Stages
 
 1. One JPEG encode of a 640 by 480 frame generated on the board, decoded on the host and compared by PSNR with the

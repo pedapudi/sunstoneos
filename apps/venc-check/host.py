@@ -216,7 +216,8 @@ def decode(payload):
     r = unpack(payload, 0, RESULT)
     if r['magic'] != CHECK_MAGIC:
         raise ValueError('venc-check result has an unknown header.')
-    r['jpeg'] = bytes(r['jpeg'][:r['jpeg_bytes']]) if r['jpeg_bytes'] <= JPEG_MAX else b''
+    # The runner records the decoded fields as JSON, which cannot hold bytes: the file travels as hexadecimal text.
+    r['jpeg'] = bytes(r['jpeg'][:r['jpeg_bytes']]).hex() if r['jpeg_bytes'] <= JPEG_MAX else ''
     return r
 
 
@@ -225,7 +226,7 @@ def picture(r):
     y, cb, cr, nv12 = source_planes()
     out = {'frame_regenerated': r['frame_sum'] == sum(nv12) & 0xffffffff and
            r['frame_xor'] == int(np.bitwise_xor.reduce(np.frombuffer(nv12, '<u4')))}
-    jpeg = r['jpeg']
+    jpeg = bytes.fromhex(r['jpeg'])
     tables, sof = quant_tables(jpeg)
     out['file'] = {'bytes': len(jpeg), 'soi': jpeg[:2] == b'\xff\xd8', 'eoi': jpeg[-2:] == b'\xff\xd9',
                    'sha256': hashlib.sha256(jpeg).hexdigest(), 'sof': sof,
@@ -342,7 +343,7 @@ def main():
     args = ap.parse_args()
     r = decode(args.result.read_bytes())
     if args.jpeg_out:
-        args.jpeg_out.write_bytes(r['jpeg'])
+        args.jpeg_out.write_bytes(bytes.fromhex(r['jpeg']))
     pic = picture(r) if r['jpeg'] else {'frame_regenerated': False, 'file': {}, 'quantiser': {}, 'max_gap_db': 99}
     problems = judge(r, pic) if r['jpeg'] else ['no JPEG in the result']
     print(json.dumps({'report': report(r, pic) if r['jpeg'] else None, 'failures': problems}, indent=1))

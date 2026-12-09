@@ -14,9 +14,9 @@ Native JPEG, H.264, HEVC and DI301 paths have host, instruction or device-model 
 | --- | --- | --- | --- |
 | JPEG, H.264, HEVC decode and DI301 deinterlacing | host-tested | none | [video-codecs.md](../video-codecs.md), [video-platform.md](../video-platform.md) |
 | Decoder cold start of PLL_VE0 at 624 MHz (N=78, P0=3) | host-tested | 5 writes and at most 109 reads, once per power lifetime | [design](../designs/video-pll.md), `video-pll-host` |
-| Encoder cold start (PLL_VE1 at 624 MHz, power domain 3) | host-tested | 11 open writes and 7 close writes, once per power lifetime; no board run | [design](../designs/video-encode.md#the-cold-start-of-the-encoder), `video-encode-cold` |
+| Encoder cold start (PLL_VE1 at 624 MHz, power domain 3) | board-qualified, one run | PLL lock in 4 reads; 11 open writes and 7 close writes, once per power lifetime | [design](../designs/video-encode.md#the-cold-start-of-the-encoder), `video-encode-cold` |
 | Numerical device output, baseline JPEG in the OS image | board-qualified, one fixture | trigger to INTID 81 13.5 us; decode request 8.06 ms | [video-decode-os.md](../video-decode-os.md#board-stages) |
-| JPEG encode service (`video-encode` class, venc-check application) | host-tested, linked and admitted; no board run | none | [design](../designs/video-encode.md#the-service-and-the-interface) |
+| JPEG encode service (`video-encode` class, venc-check application) | board-run, one 640 by 480 frame | trigger to INTID 80 1.12 ms; luma 48.36 dB, chroma 53.3 dB; chroma 0.83 dB under the quantiser's prediction | [design](../designs/video-encode.md#the-service-and-the-interface) |
 | Numerical device output, H.264, HEVC and other JPEG inputs | open | none | open work 1 |
 
 ## Open work
@@ -34,7 +34,7 @@ Design: [video decoder PLL](../designs/video-pll.md) (`docs/evidence/video-pll.j
 Board results are records in `docs/evidence/video.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-video-20261101.md).
 
 <!-- evidence-table:begin -->
-4 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+6 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -42,4 +42,6 @@ Board results are records in `docs/evidence/video.jsonl`; add one with `tools/ev
 | `1794712072331160946-bd447f26` | 2026-11-15 | 3-1 | `c1a4e4fcdd0b` | watchdog-reset | failed | run_total 23.471 s |
 | `1794714415147688285-6b3ec3f5` | 2026-11-15 | 3-1 | `7d63776e0424` | returned | passed | run_total 21.826 s, entry_hold 75 us, hold_a 59 us, lock_wait 12 us, hold_b 99 us, owner_row_wait 7858 us, close 248 us |
 | `1794742351867366265-ef057195` | 2026-11-15 | 3-1 | `ada5dab1fd38` | host-error | passed | cpu_l 1794 MHz, cpu_b 2002 MHz, dsu 1274 MHz, clock_wait 128955 us, writes 661 count, intid81_count 1 count, trigger_to_irq 13.5 us, irq_to_drained 42.1 us, to_trigger 4338.7 us, drained_to_written 3661.4 us, decode_request 8055.7 us, lock_reads 4 count |
+| `1796819264526353770-c5a09965` | 2026-12-09 | 3-1 | `b8bf0d491c4d` | host-error | failed | run_total 18.318 s |
+| `1796819447733440205-86e48741` | 2026-12-09 | 3-1 | `86fdea06bf95` | returned | failed | run_total 18.35 s |
 <!-- evidence-table:end -->
