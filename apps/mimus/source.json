@@ -1,9 +1,9 @@
 {
   "repository": "https://github.com/pedapudi/mimus.git",
-  "revision": "78c585103fbe5126d1d5b51ca2537d2db4775c6e",
+  "revision": "12dd63c5be9260eac2af7ee27ee5121179bfd637",
   "base_revision": "18c7c81968f56c8c985af0ec26448184cf6a17ec",
-  "local_worktree": "/home/sunil/git/mimus-worktrees/app-model-s5-1208",
-  "branch": "port/sunstoneos-memory-1208",
+  "local_worktree": "/home/sunil/git/mimus-worktrees/app-model-s6-1208",
+  "branch": "port/sunstoneos-devices-1208",
   "application_directory": "sunstoneos",
   "dashboard": {
     "title": "Local speech recognition",
