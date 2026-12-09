@@ -1298,9 +1298,27 @@ int a733_usb2_generic_enable(struct a733_usb2_native *n)
 }
 struct sunstone_usb_transport *a733_usb2_transport(struct a733_usb2_native *n)
 {return n&&n->self==n&&n->generic_host?&n->transport:NULL;}
+int a733_usb2_device_report(const struct a733_usb2_native *n,unsigned index,struct a733_usb2_device_report *out)
+{
+    if(!n||n->self!=n||!n->generic_host||index>=A733_XHCI_DEVICES||!out)return 0;
+    const struct a733_usb2_generic *g=&n->descriptors[index].generic;const struct a733_xhci_device *d=&n->core.devices[index];
+    tusb_desc_device_t device;
+    if(!g->ready||!g->mounted||d->detach||!tuh_descriptor_get_device_local(d->address,&device))return 0;
+    *out=(struct a733_usb2_device_report){.address=d->address,.speed=(uint8_t)d->speed,.interface_mask=g->interfaces};
+    memcpy(out->device,&device,sizeof(out->device));
+    for(unsigned i=0;i<32;++i)if(g->interfaces&(1u<<i)){++out->interfaces;if(i<8)out->classes[i]=g->classes[i];}
+    for(unsigned i=0;i<g->endpoints&&i<6;++i){
+        const struct a733_usb2_generic_endpoint *e=&g->endpoint[i];
+        out->endpoint[i].address=e->address;out->endpoint[i].type=e->type;out->endpoint[i].interface=e->interface;
+        out->endpoint[i].alternate=e->alternate;out->endpoint[i].packet=e->packet;++out->endpoints;
+    }
+    return 1;
+}
 #else
 int a733_usb2_generic_enable(struct a733_usb2_native *n){(void)n;return 0;}
 struct sunstone_usb_transport *a733_usb2_transport(struct a733_usb2_native *n){(void)n;return NULL;}
+int a733_usb2_device_report(const struct a733_usb2_native *n,unsigned index,struct a733_usb2_device_report *out)
+{(void)n;(void)index;(void)out;return 0;}
 #endif
 
 void tuh_mount_cb(uint8_t address)

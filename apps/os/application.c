@@ -237,13 +237,15 @@ static void application_wait_for(int (*done)(void),uint32_t failure)
 static int usb_empty_never(void){return 0;}
 static uint32_t usb_empty_saturate(uint64_t count,unsigned bits)
 {const uint64_t most=(UINT64_C(1)<<bits)-1;return (uint32_t)(count<most?count:most);}
-/* The empty-port diagnostic's measurement (apps/usb-empty-fail/main.c): one second with the port empty, after the host
- * task reached ATTACH and the Type-C provider LOOK. Fails with the owners' wakes in the window: Type-C in bits 7:0, GPIO
- * power in bits 15:8 and the host in bits 31:16, each saturating; the detail carries the FUSB302 Device ID the provider
- * read in bits 23:16. */
+static _Noreturn void usb_port_report(void);
+/* The empty-port diagnostic's measurement (apps/usb-empty-fail/main.c): one second after the host task reached ATTACH
+ * and the Type-C provider LOOK. Fails with the owners' wakes in the window: Type-C in bits 7:0, GPIO power in bits 15:8
+ * and the host in bits 31:16, each saturating; the detail carries the FUSB302 Device ID the provider read in bits 23:16
+ * and its last CC classification in bits 29:24 (os_usb_empty_observe). A host that started its controller during the
+ * window had an attachment, so the launcher reports the port instead. */
 static _Noreturn void usb_empty_measure(void)
 {
-    uint64_t before[4],after[4],limit=board.session.deadline_us-10000;
+    uint64_t before[5],after[5],limit=board.session.deadline_us-10000;
     const uint64_t finish=atomic_load_explicit(&finish_by,memory_order_acquire);
     if(finish&&finish<limit)limit=finish;
     os_usb_empty_observe(before);
@@ -255,8 +257,31 @@ static _Noreturn void usb_empty_measure(void)
         if(application_wait_until_unless(end,usb_empty_never)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x750);
     }
     os_usb_empty_observe(after);
-    ss_fail_value(0x790|(uint32_t)(after[3]&0xff)<<16,usb_empty_saturate(after[0]-before[0],8)|
+    if(os_usb_failure_state()&4u)usb_port_report();
+    ss_fail_value(0x790|(uint32_t)(after[3]&0xff)<<16|(uint32_t)(after[4]&0x3f)<<24,usb_empty_saturate(after[0]-before[0],8)|
         usb_empty_saturate(after[1]-before[1],8)<<8|usb_empty_saturate(after[2]-before[2],16)<<16);
+}
+/* The attached-port report: after the host started its controller on an attachment, wait for it to mount a device, then
+ * finish with the port report (os_usb_port_report in apps/os/client.c), which the normal return carries. With no mount
+ * within three seconds, fail with detail 0x792, the FUSB302 Device ID in bits 23:16, and the host's state
+ * (host_stop_value) as the value. */
+static int usb_port_mounted(void){return (os_usb_failure_state()&8u)!=0;}
+static _Noreturn void usb_port_report(void)
+{
+    uint64_t limit=board.session.deadline_us-10000;
+    const uint64_t finish=atomic_load_explicit(&finish_by,memory_order_acquire);
+    if(finish&&finish<limit)limit=finish;
+    const uint64_t now=a733_smp_counter()/24;
+    if(now+3000000<limit)limit=now+3000000;
+    while(!usb_port_mounted()){
+        if(ss_live()<0||a733_smp_counter()/24>=limit)
+            ss_fail_value(0x792|(uint32_t)board.typec.provider.device_id<<16,os_usb_host_state());
+        ss_progress();
+        if(application_wait_until_unless(limit,usb_port_mounted)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x792);
+    }
+    uint8_t report[256];const size_t bytes=os_usb_port_report(report,sizeof(report));
+    if(!bytes)ss_fail(0x793);
+    ss_finish(report,bytes);
 }
 #endif
 /* The OS wait with a condition test after registration (see application_wait_until_unless). */
@@ -464,6 +489,7 @@ static void main_entry(void *unused)
     application_wait_for(os_usb_failure_ready,0x750);
     /* The application checks its grant and returns; the launcher then counts the owners' wakes. */
     ss_application.main(&grant);
+    if(os_usb_failure_state()&4u)usb_port_report();
     usb_empty_measure();
 #else
     ss_application.main(&grant);ss_fail(0x755);

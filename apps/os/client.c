@@ -40,8 +40,11 @@ void os_usb_failure_checkpoint(unsigned bits)
     const unsigned previous=atomic_fetch_or_explicit(&usb_failure_checkpoints,bits,memory_order_release);
     if((previous|bits)!=previous)os_application_wake_main();
 }
+/* Bits: 1 the host waits in ATTACH, 2 the Type-C provider waits on its toggle interrupt (an empty port), 4 the host
+ * started its controller after an attachment, 8 the host mounted a device and took the port report. */
+unsigned os_usb_failure_state(void){return atomic_load_explicit(&usb_failure_checkpoints,memory_order_acquire);}
 int os_usb_failure_ready(void)
-{return atomic_load_explicit(&usb_failure_checkpoints,memory_order_acquire)==3u;}
+{const unsigned v=os_usb_failure_state();return (v&3u)==3u||(v&4u);}
 #endif
 static int usb_stop_fault(unsigned detail,unsigned value)
 {usb_fail_at(SUNSTONE_CRUMB_FAIL_BOARD<<12|detail,value,SUNSTONE_CRUMB_HERE());return -1;}
@@ -49,13 +52,34 @@ void os_application_usb_changed(void);
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
 #include "owner-wakes.h"
 struct os_usb_owner_wakes os_usb_owner_wakes;
-void os_usb_empty_observe(uint64_t out[4])
+void os_usb_empty_observe(uint64_t out[5])
 {
     out[0]=atomic_load_explicit(&os_usb_owner_wakes.typec,memory_order_relaxed);
     out[1]=atomic_load_explicit(&os_usb_owner_wakes.power,memory_order_relaxed);
     out[2]=atomic_load_explicit(&os_usb_owner_wakes.host,memory_order_relaxed);
     out[3]=board.typec.provider.device_id;
+    /* The provider task writes these in CLASSIFY and keeps them in LOOK; a diagnostic read of aligned words. */
+    const struct a733_typec *s=&board.typec.provider;
+    out[4]=(s->cc[0]&3u)|(s->cc[1]&3u)<<2|(s->candidate&3u)<<4;
 }
+/* The port report the host task takes when it first mounts a device: a version byte (1), the device count, the FUSB302
+ * Device ID, the attachment's CC polarity, the DWC_usb31 release read, then one a733_usb2_device_report per device. */
+static struct { uint8_t version,count,device_id,polarity; uint32_t revision;
+    struct a733_usb2_device_report device[3]; } port_report;
+static void port_snapshot(void)
+{
+    port_report.version=1;port_report.count=0;port_report.device_id=board.typec.provider.device_id;
+    port_report.polarity=(uint8_t)board.host.platform.attachment.polarity;port_report.revision=board.host.platform.revision;
+    for(unsigned i=0;i<A733_XHCI_DEVICES&&port_report.count<3;++i)
+        port_report.count+=(uint8_t)a733_usb2_device_report(&board.host,i,&port_report.device[port_report.count]);
+}
+size_t os_usb_port_report(void *out,size_t max)
+{
+    const size_t bytes=offsetof(__typeof__(port_report),device)+port_report.count*sizeof(port_report.device[0]);
+    if(!(os_usb_failure_state()&8u)||bytes>max)return 0;
+    memcpy(out,&port_report,bytes);return bytes;
+}
+uint32_t os_usb_host_state(void);
 #endif
 #ifdef SUNSTONE_A733_OS_USB_JPEG
 #include "sunstone_usb_service.h"
@@ -423,6 +447,9 @@ static uint32_t host_stop_value(unsigned why)
         ((unsigned)t->state&31u)<<12|!!t->bus_failed<<17|!!p->stop_phase<<18|(p->supply_index&7u)<<19|(uint32_t)(t->device_id?t->device_id:
         (board.typec.stage&15u)|!!board.typec.setup_fault<<4|!!board.typec.bus_fault<<5|!!board.typec.power_fault<<6)<<24;
 }
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
+uint32_t os_usb_host_state(void){return host_stop_value(0);}
+#endif
 void board_host_task(void *unused)
 {
     unsigned why=0;
@@ -456,6 +483,8 @@ void board_host_task(void *unused)
         /* ATTACH (6) follows the five supply observations and precedes all
          * local controller programming in a733_usb2_platform_poll. */
         if(board.host.platform.phase==6u&&!board.host.core_started)os_usb_failure_checkpoint(1);
+        if(board.host.core_started)os_usb_failure_checkpoint(4);
+        if(board.host.mounted&&!(os_usb_failure_state()&8u)){port_snapshot();os_usb_failure_checkpoint(8);}
 #endif
 #ifdef SUNSTONE_BOARD_USB2_IRQ
         if(board_host_irq_after()<0){why=5;break;}

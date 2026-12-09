@@ -202,6 +202,16 @@ const struct sunstone_uvc_frame *a733_usb2_camera_acquire(struct a733_usb2_nativ
 int a733_usb2_camera_release(struct a733_usb2_native *,const struct sunstone_uvc_frame *,uint64_t generation,uint64_t sequence);
 void a733_usb2_set_input(struct a733_usb2_native *,a733_usb2_input_emit,void *);
 int a733_usb2_generic_enable(struct a733_usb2_native *);
+/* What enumeration found on one mounted device: its address and speed (1 full, 2 low, 3 high, 4 SuperSpeed), the device
+ * descriptor TinyUSB kept, the class of interfaces 0-7 and the first six endpoints. */
+struct a733_usb2_device_report {
+    uint8_t address,speed,endpoints,interfaces;
+    uint32_t interface_mask;
+    uint8_t device[18],classes[8];
+    struct { uint8_t address,type,interface,alternate; uint16_t packet; } endpoint[6];
+};
+/* 1 with the report of the device in slot `index` when the generic host mounted it, else 0. Call from the host owner. */
+int a733_usb2_device_report(const struct a733_usb2_native *,unsigned index,struct a733_usb2_device_report *);
 struct sunstone_usb_transport *a733_usb2_transport(struct a733_usb2_native *);
 void a733_usb2_native_lost(struct a733_usb2_native *);
 /* Original owner only. Halt closes native admission and proves controller DMA
