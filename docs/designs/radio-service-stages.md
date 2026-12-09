@@ -963,6 +963,42 @@ frames, with p50 latency 2.38 s and 1.76 Mbit/s delivered; that phase is the
 next problem. The runner marked the run a failure only because its decoder
 predates the 128-byte station section; this branch's decoder reads the record.
 
+### The phase section splits each exchange phase on the radio owner
+
+Record head flags bit 19 adds a 256-byte phase section (`struct a733_radio_phases`). For each of the four exchange
+phases (reference upload, current upload, download, image stream) it holds the window, the owner's time split into
+running, waiting with nothing queued, waiting with a frame held for the chip's buffers, and waiting on an SD request,
+the frames sent and received, the flow-control holds, and the owner's passes, session polls and the time those polls
+spent proving the platform live and serving the network.
+
+Run 1796831613529111052-84898fc4 was the first with the section. The owner ran 70% of the reference upload
+(7.13 Mbit/s) and 86% of the current upload (10.85 Mbit/s), and the SD bus took 3 to 4%. Run
+1796831938405569233-68db7a18 counted session polls: 43 per frame sent in the current upload, 22.8 us each. Run
+1796832119124360781-4ca6244c split each poll: 13.9 us proving the platform live (the clock, rail, PMIC, pin and lock
+leases and two clock reads) and 9.0 us serving the network.
+
+A lease ends only at the session's deadline, which renewal moves 5 to 7 s ahead and proves again, or by a provider
+failure that its owner also reports. The session now lets a passing proof stand for the radio owner's 500 us pass
+budget, and always proves a renewal the platform has not yet accepted. Run 1796832356920987675-5b2cac21 (commit
+6c7055ab4) measured it:
+
+| Phase | Rate | Session poll | Owner running | Held for buffers | Nothing queued |
+| --- | --- | --- | --- | --- | --- |
+| Reference upload | 6.86 Mbit/s | 10.7 us | 47% (was 70%) | 25% | 22% |
+| Current upload | 10.91 Mbit/s | 10.9 us | 59% (was 86%) | 29% | 4% |
+| Download | 16.4 Mbit/s | 11.9 us | 23% | 5% | 56% |
+| Image stream | 10.56 Mbit/s delivered | 10.7 us | 61% | 30% | 1% |
+
+The proof fell from 13.9 us to 0.6 us a poll, and the owner's running time with it, but neither upload got faster.
+The owner's CPU time was not the uploads' limit. The chip's buffers were: in the current upload a frame was held at
+the 16-frame cap 12,779 times for 3,343 frames sent, and in the reference upload, which has no cap, the chip's 127
+buffers filled to 125 in use. The firmware reported HE-SU MCS 11 at 20 MHz with no failed transmissions, so the chip
+frees about 1,000 buffers a second while transmitting at a rate that could carry several times that. The vendor driver
+sends up to 64 frames in one CMD53 behind one buffer-count reading; this transport sends one frame per transfer, padded
+to 2,048 bytes. The image stream delivered 66 of 150 frames with p50 latency 1.14 s, at the same rate as the current
+upload, so it meets the same limit. This host's gateway round trip had p50 3.3 to 3.6 ms idle and 2.8 to 3.8 ms under
+load in all four runs, so the host's link was not the limit.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
