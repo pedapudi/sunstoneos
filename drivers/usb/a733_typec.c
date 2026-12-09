@@ -415,16 +415,22 @@ int a733_typec_stop_poll(struct a733_typec *s,uint64_t deadline)
     (void)a733_typec_poll(s);
     return s->state==A733_TYPEC_OFF_RETAINED?1:s->state==A733_TYPEC_UNCERTAIN?-1:0;
 }
+static void observation_revoke(struct a733_typec *s,unsigned reason,uint64_t age,uint64_t idle)
+{
+    if(s->observation_revoke||atomic_load_explicit(&s->revoked,memory_order_acquire))return;
+    age/=100;idle/=100;
+    s->observation_revoke=0xc0000000u|reason<<28|(uint32_t)(age>0x3fff?0x3fff:age)<<14|(uint32_t)(idle>0x3fff?0x3fff:idle);
+}
 static int observation(struct a733_typec *s,struct a733_typec_token *out,uint64_t deadline)
 {
     if(!intact(s)||atomic_load_explicit(&s->revoked,memory_order_acquire))return -1;
     unsigned zero=0;if(!atomic_compare_exchange_strong_explicit(&s->publishing,&zero,1,memory_order_acquire,memory_order_relaxed))return 0;
     struct a733_typec_token t=s->published;
     atomic_store_explicit(&s->publishing,0,memory_order_release);
-    uint64_t now;if(s->config.ops.now(s->config.context,&now)!=1||now>=deadline){a733_typec_revoke(s);return -1;}
+    uint64_t now;if(s->config.ops.now(s->config.context,&now)!=1||now>=deadline){observation_revoke(s,1,0,0);a733_typec_revoke(s);return -1;}
     if(!t.provider)return 0;
     if(now<t.observed_us||now-t.observed_us>=A733_TYPEC_FRESH_US||atomic_load_explicit(&s->revoked,memory_order_acquire)){
-        a733_typec_revoke(s);return -1;
+        observation_revoke(s,now<t.observed_us?3:2,now-t.observed_us,now-s->now);a733_typec_revoke(s);return -1;
     }
     *out=t;return 1;
 }

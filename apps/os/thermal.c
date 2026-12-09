@@ -336,6 +336,8 @@ static uint32_t lost_liveness(void)
     if(atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)&&a733_clock_failed_by){
         const struct a733_usb2_platform *p=&board.host.platform;const struct a733_typec *t=&board.typec.provider;
         /* Revoked first with neither a provider fault nor a power-task stop: the revoking call's return address. */
+        if(p->failed&&p->fault_revoked&&!t->fault_record&&!board.typec.stop_reason&&t->observation_revoke)
+            return t->observation_revoke;
         if(p->failed&&p->fault_revoked&&!t->fault_record&&!board.typec.stop_reason&&t->revoked_by)return (uint32_t)t->revoked_by;
         if(p->failed)return 0xb0000000u|(p->fault_line&0x1ffu)|!!p->fault_revoked<<9|(board.typec.stop_reason&7u)<<10|
             !!t->fault_record<<13|(t->fault_record&31u)<<14|((unsigned)t->state&31u)<<19;

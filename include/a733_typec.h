@@ -80,6 +80,10 @@ struct a733_typec {
     uint8_t value,status,measure_switch,measure_word;
     uint8_t device_id; /* The Device ID register as read in the ID state; 0 before. */
     uintptr_t revoked_by; /* The return address of the first a733_typec_revoke call: a diagnostic. */
+    /* Diagnostic: why a consumer's observation revoked first. 0xc0000000 | reason (bits 29:28: 1 clock or deadline,
+     * 2 stale publication, 3 publication from the future) | the publication's age in 100 us units (27:14) | the time
+     * since the provider's last poll in 100 us units (13:0). */
+    uint32_t observation_revoke;
     /* The provider at its first fault, a diagnostic: bit 31 set, state in bits 4:0, step 8:5, the last measurement's
      * result in bit 9, STATUS0 as last read in 17:10, the measurement's MEASURE word in 24:18 and its switch's MEAS_CC
      * and pull-up bits (Switches0 7:2) in 30:25. */
