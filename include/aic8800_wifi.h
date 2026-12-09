@@ -118,6 +118,10 @@ int aic8800_wifi_disconnect(struct aic8800_wifi *, const void *, uint16_t reason
 /* A liveness and transmit-statistics request on a station link: MM_GET_STA_INFO_REQ for the access point's station,
  * whose confirmation sets probe_answered, keeps the answer and returns the worker to READY with its link unchanged. Without one by the command timeout the worker faults, as for any command. */
 int aic8800_wifi_probe(struct aic8800_wifi *, const void *, uint64_t now, uint64_t deadline);
+/* The PHY rate in kbit/s this chip can expect from an access point, from its beacon or probe response's information
+ * elements, its band (0 for 2.4 GHz, 1 for 5 GHz) and the RSSI it was heard at (aic8800_wifi.c). width_mhz, if not
+ * NULL, receives the width in MHz the rate assumes. Used to choose among access points of one network. */
+uint32_t aic8800_wifi_expected_kbit(uint8_t band, int rssi_dbm, const uint8_t *ies, size_t bytes, unsigned *width_mhz);
 void aic8800_wifi_step(struct aic8800_wifi *, const void *owner, uint64_t now);
 void aic8800_wifi_observe(struct aic8800_wifi *, const void *owner, uint64_t now);
 int aic8800_wifi_sent(struct aic8800_wifi *, const void *owner);

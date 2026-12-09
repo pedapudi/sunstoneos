@@ -96,6 +96,8 @@ void aic8800_data_observe(struct aic8800_data *, const void *, uint64_t);
 /* Lends the first frames packed, at most allowed (at least 1), to one transfer: writes its end mark and sets
  * request_bytes. Returns the frames lent, 0 when nothing can be lent. */
 unsigned aic8800_data_lend(struct aic8800_data *, const void *, unsigned allowed);
+/* The packed frames ahead of the data (aic8800_data_send_ahead) at the front, which the frame cap does not hold. */
+unsigned aic8800_data_ahead(const struct aic8800_data *);
 /* The lent transfer completed: its frames leave, the rest move to the front. DONE when none is left. */
 int aic8800_data_sent(struct aic8800_data *, const void *);
 enum aic8800_codec_result aic8800_data_response(struct aic8800_data *, const void *,

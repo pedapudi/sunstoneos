@@ -713,11 +713,18 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             ++t->flow.reads; t->flow.used = used;
             if (value < t->flow.credit_min || t->flow.reads == 1u) t->flow.credit_min = value;
             if (used > t->flow.used_max) t->flow.used_max = used;
-            if (value > DATA_RESERVE && (used < AIC8800_FRAME_CAP || t->flow_reference)) {
-                /* As the vendor's aicwf_sdio_send: one transfer carries at most the free count less the reserve,
-                 * and with the frame cap no more than leaves fewer than AIC8800_FRAME_CAP in use. */
-                unsigned allowed = value - DATA_RESERVE;
-                if (!t->flow_reference && AIC8800_FRAME_CAP - used < allowed) allowed = AIC8800_FRAME_CAP - used;
+            /* As the vendor's aicwf_sdio_send: one transfer carries at most the free count less the reserve, and with
+             * the frame cap no more data frames than leave fewer than AIC8800_FRAME_CAP in use. The cap keeps a ping's
+             * reply or a TCP acknowledgement from waiting in the chip behind many data frames, so the frames packed
+             * ahead of the data (aic8800_data_send_ahead) are not held by it: the count it reads also includes frames
+             * the chip has received and the host not yet read, which run 02de1723's download held its
+             * acknowledgements behind 4,933 times. */
+            const unsigned room = value > DATA_RESERVE ? value - DATA_RESERVE : 0u;
+            unsigned allowed = t->flow_reference ? room : used < AIC8800_FRAME_CAP ? AIC8800_FRAME_CAP - used : 0u;
+            if (allowed > room) allowed = room;
+            const unsigned urgent = aic8800_data_ahead(t->data);
+            if (allowed < urgent) allowed = urgent < room ? urgent : room;
+            if (allowed) {
                 const unsigned lent = aic8800_data_lend(t->data, t, allowed);
                 t->tx_bytes = t->data->request_bytes;
                 if (!lent || !t->tx_bytes || t->tx_bytes > sizeof(t->data->request) || t->tx_bytes % 512) {

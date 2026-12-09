@@ -610,6 +610,7 @@ static void assoc_update(struct board_radio *r)
     struct a733_radio_assoc *a=&r->assoc;
     a->flags|=1u; /* the entropy is unqualified: bring-up only */
     if(r->session.wifi.band_5g)a->flags|=128u; /* the firmware's stack-start confirmation offers 5 GHz */
+    if(r->cand_found)a->flags=(a->flags&~(3u<<9))|(uint32_t)r->cand_width<<9;
     a->link=(uint32_t)r->session.wifi.link;a->status=r->session.wifi.station_event.status;
     a->supplicant=(uint32_t)r->session.supplicant.state;a->rsn=(uint32_t)r->session.supplicant.rsn_state;
     a->eapol_rx=r->session.supplicant.eapol_rx;a->eapol_tx=r->session.supplicant.eapol_tx;
@@ -684,7 +685,12 @@ static void assoc_candidate(struct board_radio *r,const struct aic8800_dispatch_
         memset(t->ap_rsn,0,sizeof(t->ap_rsn));memcpy(t->ap_rsn,element,n);t->ap_rsn_bytes=(uint16_t)n;
         if(aic8800_supplicant_config_valid(t)){
             passed=1;r->assoc.flags|=4u;
-            if(!r->cand_found||sc->rssi_dbm>r->cand_rssi){
+            /* The access point this chip can expect the highest rate from, by band, width and RSSI
+             * (aic8800_wifi_expected_kbit); the stronger one at an equal rate. */
+            unsigned width=20;
+            const uint32_t kbit=aic8800_wifi_expected_kbit(sc->band,sc->rssi_dbm,e->payload+36,e->bytes-36u,&width);
+            if(!r->cand_found||kbit>r->cand_kbit||(kbit==r->cand_kbit&&sc->rssi_dbm>r->cand_rssi)){
+                r->cand_kbit=kbit;r->cand_width=(uint8_t)(width==80?2u:width==40?1u:0u);
                 memcpy(r->cand_bssid,sc->bssid,6);memcpy(r->cand_rsn,t->ap_rsn,n);r->cand_rsn_bytes=(uint16_t)n;
                 r->cand_frequency=sc->frequency;r->cand_rssi=sc->rssi_dbm;r->cand_found=1;became=1;
                 r->assoc.stage=r->assoc.stage<1?1:r->assoc.stage;

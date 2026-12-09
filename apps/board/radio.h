@@ -117,6 +117,8 @@ struct board_radio {
     uint8_t cand_bssid[6],cand_rsn[256];
     uint16_t cand_frequency,cand_rsn_bytes;
     int8_t cand_rssi;
+    uint32_t cand_kbit; /* the chosen candidate's expected rate (aic8800_wifi_expected_kbit) */
+    uint8_t cand_width; /* the width that rate assumes: 0 20 MHz, 1 40 MHz, 2 80 MHz */
     /* The RSN summary in the record: whether one is set, and the RSSI of the result it came from. */
     uint8_t rsn_recorded;int8_t rsn_rssi;
     unsigned cand_found,entropy_begun,wiped; /* wiped: the credential-derived memory was zeroed; the session is not polled again */

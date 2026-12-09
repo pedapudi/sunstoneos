@@ -255,6 +255,17 @@ int main(int argc,char **argv)
     restore_ready();fail_scan_tx=1;assert(aic8800_transport_scan(&transport,m.now+2000));
     for(unsigned i=0;i<500&&wifi.state!=AIC8800_WIFI_FAULT;++i)step();
     assert(m.position==4&&host.request.data==transport.tx&&wifi.request[9]==0x10);wifi_fault();
-    puts("AIC Wi-Fi: source ABI/sequence, calibration, management, binding serialization, passive scan, retained failures and confirmation lengths passed");
+    /* Expected rates for choosing among one network's access points: HT, VHT and HE capability elements present, an
+     * HT operation element with a secondary channel above and any width allowed, and a VHT operation element of 80 MHz.
+     * A 2.4 GHz access point at -45 dBm runs MCS 11: 143.4 Mbit/s at 20 MHz, 286.8 at 40. A 5 GHz one at -60 dBm with
+     * 80 MHz runs MCS 5 there (-66 dBm plus 6 dB), 288.1 Mbit/s, and ranks above it; at -67 dBm it runs MCS 3, 144.1. */
+    {uint8_t ies[]={45,2,0,0, 191,2,0,0, 255,2,35,0, 61,3,6,0,0, 192,3,1,42,0};unsigned width=0;
+     ies[15]=0;assert(aic8800_wifi_expected_kbit(0,-45,ies,sizeof(ies)-5,&width)==143400&&width==20);
+     ies[15]=5;assert(aic8800_wifi_expected_kbit(0,-45,ies,sizeof(ies),&width)==286800&&width==40);
+     assert(aic8800_wifi_expected_kbit(1,-60,ies,sizeof(ies),&width)==288136&&width==80);
+     assert(aic8800_wifi_expected_kbit(1,-67,ies,sizeof(ies),&width)==144068&&width==80);
+     assert(aic8800_wifi_expected_kbit(1,-90,ies,sizeof(ies),&width)==1000);
+     ies[1]=200;assert(aic8800_wifi_expected_kbit(1,-40,ies,sizeof(ies),&width)==54000&&width==20);} /* malformed: no element read */
+    puts("AIC Wi-Fi: source ABI/sequence, calibration, management, binding serialization, passive scan, expected rates, retained failures and confirmation lengths passed");
     return 0;
 }

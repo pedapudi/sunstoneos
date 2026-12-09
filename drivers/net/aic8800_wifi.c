@@ -92,6 +92,41 @@ int aic8800_wifi_probe(struct aic8800_wifi *w,const void *owner,uint64_t now,uin
     w->last_now=now;w->deadline=deadline;w->command_deadline=0;w->probe_answered=0;w->probing=1;w->phase=PROBE;
     w->state=AIC8800_WIFI_PREPARING;return 1;
 }
+/* The width both sides support: the access point's operating width (HT operation, element 61: a secondary channel
+ * offset with any width allowed gives 40 MHz; VHT operation, element 192: channel width 1 or more gives 80 MHz or
+ * wider), limited to the widths ME_CONFIG offers, 40 MHz on 2.4 GHz and 80 MHz on 5 GHz. The highest MCS the access
+ * point's generation carries: HE capabilities (extension element 35) 11, VHT capabilities (191) 9, HT capabilities
+ * (45) 7. The MCS the RSSI supports is the highest whose minimum input sensitivity in IEEE 802.11-2020 (Table 27-51 for
+ * HE; the VHT and HT tables agree for the MCS they share) the RSSI meets: -82 dBm for MCS 0 to -52 dBm for MCS 11 at
+ * 20 MHz, 3 dB more for each doubling of the width. The rate is one spatial stream's HE rate with the 0.8 us guard
+ * interval at that MCS and width (Table 27-55 onwards), which overstates an HT or VHT access point's by about a tenth
+ * at the same MCS. A network heard below MCS 0 counts its legacy floor, 1 Mbit/s, so it still ranks by RSSI. */
+uint32_t aic8800_wifi_expected_kbit(uint8_t band,int rssi_dbm,const uint8_t *ies,size_t bytes,unsigned *width_mhz)
+{
+    static const int8_t sensitivity[12]={-82,-79,-77,-74,-70,-66,-65,-64,-59,-57,-54,-52};
+    static const uint32_t kbit20[12]={8600,17200,25800,34400,51600,68800,77400,86000,103200,114700,129000,143400};
+    unsigned width=20,ap_width=20,top=0;int ht40=0,vht80=0,has_ht=0,has_vht=0,has_he=0;
+    for(size_t at=0;ies&&at+2<=bytes&&ies[at+1]<=bytes-at-2;at+=2u+ies[at+1]){
+        const uint8_t id=ies[at],n=ies[at+1];const uint8_t *v=ies+at+2;
+        if(id==45)has_ht=1;
+        else if(id==191)has_vht=1;
+        else if(id==255&&n>=1&&v[0]==35)has_he=1;
+        else if(id==61&&n>=2&&(v[1]&3u)&&(v[1]&4u))ht40=1;
+        else if(id==192&&n>=1&&v[0]>=1)vht80=1;
+    }
+    if(ht40)ap_width=40;
+    if(vht80&&band)ap_width=80;
+    width=ap_width<(band?80u:40u)?ap_width:(band?80u:40u);
+    top=has_he?11u:has_vht?9u:has_ht?7u:0u;
+    const int step=width==80?6:width==40?3:0;
+    int mcs=-1;
+    for(int i=0;i<=(int)top;++i)if(rssi_dbm>=sensitivity[i]+step)mcs=i;
+    if(width_mhz)*width_mhz=width;
+    if(mcs<0||(!has_ht&&!has_he&&!has_vht))return mcs<0?1000u:54000u;
+    /* Data subcarriers: 234 at 20 MHz, 468 at 40 and 980 at 80. */
+    const uint32_t tones=width==80?980u:width==40?468u:234u;
+    return (uint32_t)((uint64_t)kbit20[mcs]*tones/234u);
+}
 static void channel(uint8_t *p,const struct aic8800_wifi_channel *c)
 {put16(p,c->frequency);p[2]=c->band;p[3]=c->flags;p[4]=(uint8_t)c->max_power_dbm;}
 void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)

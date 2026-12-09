@@ -64,10 +64,22 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+# The 20 MHz channels of the FCC plan that 2.4 GHz channels 1 to 11 already follow: 5 GHz U-NII-1 (36 to 48), U-NII-2A
+# (52 to 64) and U-NII-2C (100 to 144), where a device must detect radar before it transmits (DFS), and U-NII-3 (149
+# to 165). Every channel is NO_IR (the vendor's CHAN_NO_IR, lmac_mac.h): the scan only listens, and the station
+# transmits on a channel only after hearing an access point's beacon there. The DFS channels also carry CHAN_RADAR,
+# as the vendor maps the regulatory database's IEEE80211_CHAN_RADAR (rwnx_msg_tx.c get_chan_flags). The 5 GHz power stays at
+# the 10 dBm of the first plan, below every U-NII band's limit.
+DFS_5GHZ = tuple(range(52, 65, 4)) + tuple(range(100, 145, 4))
+CHANNELS_5GHZ = (36, 40, 44, 48) + DFS_5GHZ + (149, 153, 157, 161, 165)
+
+
 def channels():
-    """Passive-scan channels: 2.4 GHz channels 1 to 11 and 5 GHz channels 36 to 48. NO_IR on every one, no DFS channel."""
-    plan = [(2407 + 5 * n, 0, 17) for n in range(1, 12)] + [(5000 + 5 * n, 1, 10) for n in (36, 40, 44, 48)]
-    return [(freq, band, 1, power) for freq, band, power in plan]
+    """Passive-scan channels: 2.4 GHz channels 1 to 11 and every 5 GHz channel of CHANNELS_5GHZ. NO_IR on every one,
+    and CHAN_RADAR (bit 2) on the DFS channels."""
+    plan = [(2407 + 5 * n, 0, 1, 17) for n in range(1, 12)]
+    plan += [(5000 + 5 * n, 1, 5 if n in DFS_5GHZ else 1, 10) for n in CHANNELS_5GHZ]
+    return plan
 
 
 def firmware_files(directory=None):

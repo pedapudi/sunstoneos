@@ -201,6 +201,7 @@ def decode(data):
             'entropy_ready': bool(values['flags'] & 16), 'credential_present': bool(values['flags'] & 32),
             'entropy_failed': bool(values['flags'] & 64), 'firmware_offers_5ghz': bool(values['flags'] & 128),
             'ssid_heard_on_5ghz': bool(values['flags'] & 256),
+            'expected_width_mhz': (20, 40, 80, None)[(values['flags'] >> 9) & 3],
             'candidates': values['candidates'], 'frequency_mhz': values['frequency_rssi'] & 0xffff,
             'rssi_dbm': rssi - 65536 if rssi >= 32768 else rssi,
             'ms_connect_mod_65536': values['ms_connect'], 'ms_authorized_mod_65536': values['ms_authorized']}

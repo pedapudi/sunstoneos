@@ -134,6 +134,12 @@ int aic8800_data_send_ahead(struct aic8800_data *d,const void *owner,const uint8
     d->ahead[0]=(uint8_t)!!ahead;
     d->last_now=now;d->deadline=deadline;d->completion_deadline=0;d->state=AIC8800_DATA_REQUEST;return 1;
 }
+unsigned aic8800_data_ahead(const struct aic8800_data *d)
+{
+    unsigned n=0;
+    if(d&&d->state==AIC8800_DATA_REQUEST&&!d->result.eapol&&!d->lent)while(n<d->frames&&d->ahead[n])++n;
+    return n;
+}
 unsigned aic8800_data_lend(struct aic8800_data *d,const void *owner,unsigned allowed)
 {
     if(!d||!d->initialized||d->owner!=owner||d->state!=AIC8800_DATA_REQUEST||d->lent||!d->frames||!allowed)return 0;

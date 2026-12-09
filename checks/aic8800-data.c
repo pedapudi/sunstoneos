@@ -237,7 +237,21 @@ static void aggregate_cases(void)
     assert(sent_data==5&&transfer_frames(first)==1&&first[0]==0x81);
     for(unsigned i=0;i<1000&&data.state!=AIC8800_DATA_DONE;++i)step();
     assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
-    transport.flow_reference=0;chip.enabled=0;chip.queued=0;aggregate_case=0;
+    transport.flow_reference=0;chip.enabled=0;chip.queued=0;
+    /* The frame cap holds data frames, not the frames packed ahead of them. A chip of 40 buffers holds 30 frames it has
+     * received and the host has not yet read, so the count reads 24 in use with 10 free: the cap holds the data frame,
+     * but a TCP acknowledgement packed ahead goes alone, as during a download. */
+    checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
+    chip.enabled=1;chip.pool=40;chip.queued=chip.received=chip.wedged=chip.woke=chip.asleep=0;m.card[1][3]=40;
+    pack_frame(0x90,0,m.now+2000);bus_done();assert(transport.credit_pool==40&&aic8800_transport_take_data_result(&transport,&result));
+    idle();chip.queued=0;
+    {uint8_t burst[12];cfm(burst,0,0);memset(receive,0,sizeof(receive));memcpy(receive,burst,sizeof(burst));
+     m.card[1][4]=1;chip.received=30;}
+    const unsigned caps=transport.flow.holds_cap,before=sent_data;
+    pack_frame(0x91,0,m.now+2000);pack_frame(0x92,1,m.now+2000);
+    for(unsigned i=0;i<1000&&sent_data==before;++i)step();
+    assert(sent_data==before+1&&transfer_frames(first)==1&&first[0]==0x92&&transport.flow.used==30u&&transport.flow.holds_cap==caps);
+    chip.enabled=0;chip.queued=chip.received=0;aggregate_case=0;
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
 }
 int main(int argc,char **argv)
