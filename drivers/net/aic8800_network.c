@@ -61,6 +61,7 @@ static void room(struct aic8800_network *n)
 static void drop_queued(struct aic8800_network *n)
 {
     struct aic8800_network_packet packet;
+    taskENTER_CRITICAL();if(n->ack_full){n->ack_full=0;++n->tx_dropped;}taskEXIT_CRITICAL();
     while(xQueueReceive(n->urgent,&packet,0)==pdPASS||xQueueReceive(n->tx,&packet,0)==pdPASS)++n->tx_dropped;
     room(n);
 }
@@ -74,6 +75,38 @@ static int echo_sequence(const uint8_t *p,size_t bytes,unsigned type)
     const unsigned ihl=(p[14]&15u)*4u;
     if(ihl<20||14u+ihl+8u>bytes||p[14+ihl]!=type)return -1;
     return p[14+ihl+6]<<8|p[14+ihl+7];
+}
+/* The acknowledgement number of an IPv4 TCP segment with no payload and the ACK flag alone; 0 with *ack unset for any
+ * other frame. */
+static int pure_ack(const uint8_t *p,size_t bytes,uint32_t *ack)
+{
+    if(bytes<54||p[12]!=8||p[13]!=0||(p[14]>>4)!=4||p[23]!=6)return 0;
+    const unsigned ihl=(p[14]&15u)*4u,total=(unsigned)p[16]<<8|p[17];
+    if(ihl<20||14u+total>bytes||total<ihl+20u)return 0;
+    const uint8_t *tcp=p+14+ihl;
+    if(total!=ihl+(tcp[12]>>4)*4u||tcp[13]!=0x10u)return 0;
+    *ack=(uint32_t)tcp[8]<<24|(uint32_t)tcp[9]<<16|(uint32_t)tcp[10]<<8|tcp[11];
+    return 1;
+}
+/* Whether two frames are of one TCP connection: the same addresses and ports. */
+static int same_connection(const uint8_t *a,const uint8_t *b)
+{
+    const unsigned ihl=(a[14]&15u)*4u;
+    return (b[14]&15u)*4u==ihl&&!memcmp(a+26,b+26,8)&&!memcmp(a+14+ihl,b+14+ihl,4);
+}
+/* Puts a pure acknowledgement in the slot when the slot is empty, or when the slot holds one of the same connection
+ * that this one acknowledges beyond. IP task. */
+static int ack_slot(struct aic8800_network *n,const struct aic8800_network_packet *packet,uint32_t ack)
+{
+    int taken=0;
+    taskENTER_CRITICAL();
+    if(!n->ack_full||(same_connection(n->ack.ethernet,packet->ethernet)&&(int32_t)(ack-n->ack_number)>0)){
+        if(n->ack_full)++n->acks_replaced;
+        n->ack.generation=packet->generation;n->ack.queued=packet->queued;n->ack.bytes=packet->bytes;
+        memcpy(n->ack.ethernet,packet->ethernet,packet->bytes);n->ack_number=ack;n->ack_full=1;taken=1;
+    }
+    taskEXIT_CRITICAL();
+    return taken;
 }
 static int urgent(const uint8_t *p,size_t bytes)
 {
@@ -257,7 +290,8 @@ static BaseType_t output(NetworkInterface_t *interface,NetworkBufferDescriptor_t
             /* Never waits: the IP task must stay free to receive. TCP data checks for room first and waits in its
              * stream (aic8800_network_tx_room); a frame that still finds the queue full is refused and counted. */
             const unsigned lane=!urgent(p,packet.bytes);QueueHandle_t q=lane?n->tx:n->urgent;
-            result=xQueueSend(q,&packet,0);
+            uint32_t ack;
+            result=!lane&&pure_ack(p,packet.bytes,&ack)&&ack_slot(n,&packet,ack)?pdPASS:xQueueSend(q,&packet,0);
             radio_timeline_log(n->timeline,RADIO_TL_ENQUEUE,lane|(result==pdPASS?0u:2u),(unsigned)uxQueueMessagesWaiting(q));
             const int echo=n->timeline&&result==pdPASS?echo_sequence(p,packet.bytes,0):-1;
             if(echo>=0)radio_timeline_log(n->timeline,RADIO_TL_ECHO_REPLY,(unsigned)echo&255u,(unsigned)uxQueueMessagesWaiting(q));
@@ -398,7 +432,8 @@ unsigned aic8800_network_tx_depth(const struct aic8800_network *n)
 {
     if(!n||!n->initialized||!n->tx)return 0u;
     const struct aic8800_data *d=n->config.transport->data;
-    return (unsigned)(uxQueueMessagesWaiting(n->urgent)+uxQueueMessagesWaiting(n->tx))+n->owns_current+(n->active&&d?d->frames:0u);
+    return (unsigned)(uxQueueMessagesWaiting(n->urgent)+uxQueueMessagesWaiting(n->tx))+n->ack_full+n->owns_current+
+        (n->active&&d?d->frames:0u);
 }
 int aic8800_network_lost(const struct aic8800_network *n)
 {return n&&n->initialized&&!atomic_load(&n->failed)&&atomic_load(&n->lost);}
@@ -472,6 +507,14 @@ void aic8800_network_poll(struct aic8800_network *n)
             const int echo=n->timeline?echo_sequence(n->current.ethernet,n->current.bytes,0):-1;
             if(echo>=0)radio_timeline_log(n->timeline,RADIO_TL_ECHO_WRITE,(unsigned)echo&255u,
                 (unsigned)uxQueueMessagesWaitingFromISR(n->tx));}
+        if(!n->owns_current&&n->ack_full){
+            taskENTER_CRITICAL();
+            if(n->ack_full){
+                n->current.generation=n->ack.generation;n->current.queued=n->ack.queued;n->current.bytes=n->ack.bytes;
+                memcpy(n->current.ethernet,n->ack.ethernet,n->ack.bytes);n->ack_full=0;n->owns_current=1;n->current_urgent=1;
+            }
+            taskEXIT_CRITICAL();
+            if(n->owns_current)radio_timeline_log(n->timeline,RADIO_TL_DEQUEUE,2,0);}
         if(!n->owns_current&&uxQueueMessagesWaitingFromISR(n->tx)&&xQueueReceive(n->tx,&n->current,0)==pdPASS){
             n->owns_current=1;n->current_urgent=0;room(n);
             radio_timeline_log(n->timeline,RADIO_TL_DEQUEUE,1,(unsigned)uxQueueMessagesWaitingFromISR(n->tx));}

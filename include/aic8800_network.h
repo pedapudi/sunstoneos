@@ -19,8 +19,9 @@
 #define AIC8800_NETWORK_TX_SLOTS 8u
 /* The lane ahead of that queue for frames that carry no bulk data and that a peer is waiting on: ARP, ICMP and TCP
  * acknowledgements without payload (aic8800_network.c urgent). The owner takes from it first, so a ping or an ACK waits
- * for at most the frame on the bus, not for a queue of data frames. Acknowledgements are cumulative, so a later one
- * covers any the lane refuses; it is the same size as the data queue. */
+ * for at most the frame on the bus, not for a queue of data frames. It is the same size as the data queue. A pure
+ * acknowledgement goes instead to the acknowledgement slot below when the slot is empty or holds an earlier one of the
+ * same connection. */
 #define AIC8800_NETWORK_URGENT_SLOTS 8u
 struct aic8800_network_config {
     struct aic8800_sdio_transport *transport;
@@ -52,6 +53,18 @@ struct aic8800_network {
     QueueHandle_t urgent;
     StaticQueue_t urgent_queue;
     uint8_t urgent_storage[AIC8800_NETWORK_URGENT_SLOTS*sizeof(struct aic8800_network_packet)];
+    /* The acknowledgement slot: one pure TCP acknowledgement, replaced by a later one of the same connection that
+     * acknowledges more. Acknowledgements are cumulative, so the later one carries everything the replaced one did.
+     * With the IP task on its own core, one received burst makes it write an acknowledgement for every second segment
+     * faster than the owner takes them. The eight-slot urgent lane refused 193 frames in run
+     * 1796856392531798646-cd122e86's download, where the sender's acknowledged bytes stood still for up to 50 ms. A
+     * repeated acknowledgement number (a duplicate, which tells the sender of a loss) is never replaced: it goes to the
+     * urgent lane. Written by the IP task and taken by the owner inside the kernel's critical section, which excludes
+     * across cores. */
+    struct aic8800_network_packet ack;
+    uint32_t ack_number;
+    uint8_t ack_full;
+    uint64_t acks_replaced;
     struct aic8800_network_packet current;
     uint64_t generation,rx_packets,tx_bus_completions,rx_dropped,tx_dropped,tx_refused;
     uint64_t seen_sent,seen_expired; /* the data worker's frames_sent and frames_expired as last counted */

@@ -418,7 +418,8 @@ static void application(void *context)
         /* The whole burst waits in the IP task's queue, so the stack meets the segments back to back, as a radio
          * delivers an aggregate, and no delayed-ACK timer runs between them. */
         TaskHandle_t ip_task=FreeRTOS_GetIPTaskHandle();vTaskSuspend(ip_task);
-        uint64_t before=net.network.rx_packets;unsigned acks=window_acks;uint32_t start=peer_next;window_first=0;
+        uint64_t before=net.network.rx_packets,replaced=net.network.acks_replaced,refused=net.network.tx_refused;
+        unsigned acks=window_acks;uint32_t start=peer_next;window_first=0;
         vTaskSuspendAll();
         uint8_t segment[1460];
         for(unsigned i=0;i<WINDOW_SEGMENTS;++i){memset(segment,'a'+(int)i,sizeof(segment));
@@ -427,15 +428,19 @@ static void application(void *context)
         for(unsigned i=0;net.network.rx_packets-before<WINDOW_SEGMENTS;++i){assert(i<1000);vTaskDelay(1);}
         vTaskResume(ip_task);
         for(unsigned i=0;window_acked!=peer_next;++i){assert(i<1000);vTaskDelay(1);}
-        acks=window_acks-acks;
-        platform_puts("window ACKs/first-acked/largest/rate/dropped ");platform_hex(acks);platform_hex(window_first-start);
-        platform_hex(window_largest);platform_hex(data.rx_rate);platform_hex(net.network.rx_dropped);platform_puts("\n");
-        /* Each ACK covers two segments; one ACK for the whole burst is the stack's unpatched delayed ACK. */
+        acks=window_acks-acks;replaced=net.network.acks_replaced-replaced;
+        platform_puts("window ACKs/replaced/first-acked/largest/rate/dropped ");platform_hex(acks);platform_hex(replaced);
+        platform_hex(window_first-start);platform_hex(window_largest);platform_hex(data.rx_rate);platform_hex(net.network.rx_dropped);
+        platform_puts("\n");
+        /* The stack writes an ACK for every second segment; one ACK for the whole burst is its unpatched delayed ACK.
+         * The adapter's acknowledgement slot replaces each that the owner has not yet taken with the next, so the peer
+         * sees fewer, the first of them acknowledging the segments of every one replaced before it, and none is refused. */
         /* The window is half the stream, 1,676,080 bytes: the stack offers the smallest shift that fits it in 16 bits (5)
          * and advertises it scaled. */
         unsigned shift=0;while((ipconfigTCP_RX_BUFFER_LENGTH/2u)>>shift>0xffffu)++shift;
         assert(shift==5&&window_scale==shift+1u);
-        assert(acks==WINDOW_SEGMENTS/2&&window_first-start==2*1460u&&window_largest==(ipconfigTCP_RX_BUFFER_LENGTH/2u)>>shift);
+        assert(acks+replaced==WINDOW_SEGMENTS/2&&acks&&net.network.tx_refused==refused);
+        assert(window_first-start<=2*1460u*(1u+(unsigned)replaced)&&window_largest==(ipconfigTCP_RX_BUFFER_LENGTH/2u)>>shift);
         assert(data.rx_rate==54&&!net.network.rx_dropped);
         unsigned received=0;
         while(received<WINDOW_SEGMENTS*1460u){

@@ -145,6 +145,16 @@ not for a queue of data frames (`AIC8800_NETWORK_URGENT_SLOTS`). A SYN, FIN or
 RST stays in order behind the data before it. In the same case a ping sent
 while the data queue is full is answered after two data frames, against nine
 with one queue.
+An acknowledgement without payload whose only flag is ACK, and which
+acknowledges more of its connection than the one already waiting, takes that
+one's place in a single acknowledgement slot instead of a lane entry.
+Acknowledgements are cumulative, so the later one carries everything the replaced
+one did. With the IP task on its own core, a received burst made it write
+acknowledgements faster than the owner took them; the urgent lane refused 193
+frames in the download of run 1796856392531798646-cd122e86, and the bytes the
+sender saw acknowledged stood still for up to 50 ms at a time. A duplicate
+acknowledgement, which tells the sender of a loss, is never replaced; it goes to
+the urgent lane. The `window` case counts the replaced acknowledgements.
 Eight entries hold one burst of the stack's
 transmissions (`SEND_REPEATED_COUNT`), which keeps the bus busy between owner
 wakes; the reasoning is at `AIC8800_NETWORK_TX_SLOTS`.
