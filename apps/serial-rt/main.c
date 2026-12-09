@@ -20,6 +20,7 @@
 #define SAMPLES 16384u
 #define HIST 48u
 #define SWEEP_MAX 12u
+#define DUMP_EVENTS 48u
 #define SOAKS 2u
 #define BURSTS 3u
 
@@ -45,6 +46,7 @@ struct report {
     struct transfer sweep[SWEEP_MAX];
     struct soak_run soak[SOAKS];
     struct burst_run burst[BURSTS];
+    struct ss_serial_event dump[DUMP_EVENTS];   /* the first interrupt events of the UART2 1.5 Mbaud sweep transfer */
 };
 static struct report report;
 static uint8_t tx_buf[CHUNK];
@@ -180,7 +182,7 @@ static void collect(struct transfer *t,struct run *r,unsigned port,uint32_t byte
     if(t->status||t->mismatches||t->line_errors||t->rx_dropped||t->fault)report.failed=1;
 }
 
-static void sweep(struct transfer *t,unsigned port,uint32_t baud,uint32_t bytes)
+static void sweep(struct transfer *t,unsigned port,uint32_t baud,uint32_t bytes,int dump)
 {
     struct run r={port,0,0,0,0,0,0};
     struct ss_serial_tx_result tx={0};
@@ -192,6 +194,7 @@ static void sweep(struct transfer *t,unsigned port,uint32_t baud,uint32_t bytes)
     samples_reset();
     transfer(&r,bytes,limit,&tx,&armed);
     collect(t,&r,port,bytes,&tx,armed);
+    if(dump)for(uint32_t i=0;i<DUMP_EVENTS;++i)if(ss_serial_event(port,i,&report.dump[i])!=1)break;
     close_port(port,&t->close_status);
 }
 static void soak(struct soak_run *s,unsigned port,uint32_t baud,uint32_t bytes)
@@ -273,7 +276,7 @@ void serial_rt_main(const struct ss_grant *grant)
     (void)grant;
     static const struct {unsigned port;uint32_t baud;uint32_t bytes;} sweeps[]={
         {2,9600,256},{2,19200,512},{2,38400,1024},{2,57600,1536},{2,115200,3072},{2,500000,12800},{2,750000,19200},
-        {2,1500000,38400},{7,115200,3072},{7,1500000,38400}};
+        {2,1500000,38400},{7,115200,3072},{7,1500000,38400},{2,1500000,64},{2,1500000,256}};
     static const struct {unsigned port;uint32_t bytes;} soaks[SOAKS]={{2,4u*CHUNK},{7,CHUNK}};
     while(!ss_clock_ready()||ss_throttled()){
         if(ss_live()<0)ss_fail(0x1c21);
@@ -281,7 +284,7 @@ void serial_rt_main(const struct ss_grant *grant)
         ss_usb_wait(1000);
     }
     report.magic=MAGIC;report.version=VERSION;last_progress=ss_counter_ticks();
-    for(unsigned i=0;i<sizeof(sweeps)/sizeof(sweeps[0]);++i){sweep(&report.sweep[i],sweeps[i].port,sweeps[i].baud,sweeps[i].bytes);++report.sweeps;progress();}
+    for(unsigned i=0;i<sizeof(sweeps)/sizeof(sweeps[0]);++i){sweep(&report.sweep[i],sweeps[i].port,sweeps[i].baud,sweeps[i].bytes,i==7);++report.sweeps;progress();}
     for(unsigned i=0;i<SOAKS;++i){soak(&report.soak[i],soaks[i].port,1500000,soaks[i].bytes);++report.soaks;ss_progress();}
     bursts(&report.burst[0],2,1500000,3000,127);++report.bursts;ss_progress();
     bursts(&report.burst[1],2,115200,300,127);++report.bursts;ss_progress();

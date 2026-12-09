@@ -15,7 +15,10 @@ MAGIC = 0x31545254524553
 SWEEPS = 12
 SOAKS = 2
 BURSTS = 3
-SWEEP_COUNT = 10
+SWEEP_COUNT = 12
+DUMP = 48
+EVENT = struct.Struct('<QHHHHBB2x4x')
+EVENT_FIELDS = ('ticks', 'rx_level', 'tx_level', 'rx_moved', 'tx_moved', 'cause', 'errors')
 TICKS_PER_US = 24
 TRANSFER_FIELDS = ('port', 'baud_request', 'baud_actual', 'open_status', 'close_status', 'fault', 'fault_detail', 'status',
                    'bytes', 'received', 'mismatches', 'rx_dropped', 'line_errors', 'events', 'events_dropped', 'interrupts')
@@ -24,9 +27,11 @@ STATS_FIELDS = ('samples', 'coalesced', 'overflow', 'reserved', 'p50', 'p90', 'p
 BURST_FIELDS = ('port', 'baud_request', 'bursts', 'bytes_each', 'open_status', 'close_status', 'status', 'mismatches',
                 'interrupts', 'c2', 'c4', 'c12', 'other', 'fault', 'fault_detail')
 PORT_NAMES = {2: 'uart2', 7: 's_uart0'}
-SIZE = HEADER.size + SWEEPS * TRANSFER.size + SOAKS * (TRANSFER.size + 2 * STATS.size) + BURSTS * (BURST.size + STATS.size)
+DUMP_OFFSET = (HEADER.size + SWEEPS * TRANSFER.size + SOAKS * (TRANSFER.size + 2 * STATS.size) + BURSTS * (BURST.size + STATS.size)
+               + 7) // 8 * 8   # the event dump holds 64-bit counters, so it starts on 8 bytes
+SIZE = DUMP_OFFSET + DUMP * EVENT.size
 assert HEADER.size == 32
-RECORD_BYTES = (SIZE + 7) // 8 * 8   # the report's alignment is 8
+RECORD_BYTES = SIZE
 # The share of the 10-bit-a-byte line rate a transfer must reach between arming the write and the last received byte: the
 # deep FIFOs are refilled from the TX-empty interrupt, so the line should not idle. The short sweep transfers include the
 # arming and the receive-timeout wait, so they get a looser bound.
@@ -82,7 +87,8 @@ def decode(payload):
             b['port_name'] = PORT_NAMES.get(b['port'])
             burst.append(b)
         offset += BURST.size + STATS.size
-    decoded = {'sweep': sweep, 'soak': soak, 'burst': burst, 'failed': failed,
+    dump = [dict(zip(EVENT_FIELDS, EVENT.unpack_from(payload, DUMP_OFFSET + i * EVENT.size))) for i in range(DUMP)]
+    decoded = {'dump': [e for e in dump if e['ticks']], 'sweep': sweep, 'soak': soak, 'burst': burst, 'failed': failed,
                'counts': (sweeps, soaks, bursts)}
     decoded['summary'] = '\n'.join(summary(decoded))
     return decoded
@@ -146,6 +152,8 @@ if __name__ == '__main__':
     import sys
     data = decode(open(sys.argv[1], 'rb').read())
     print(data['summary'])
+    for e in data['dump']:
+        print(e)
     problems = failures(data)
     print('\n'.join(problems) if problems else 'PASS: the run matches the prediction')
     sys.exit(1 if problems else 0)
