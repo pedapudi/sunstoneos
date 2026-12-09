@@ -15,5 +15,6 @@ def main():
     spec=(sources/'usb-host/xhci-1.2.txt').read_text()
     for text in ('Interrupt Pending (IP) - RW1C','Event Handler Busy (EHB) - RW1C','Software that uses EINT shall clear it prior to clearing any IP flags','Software shall not write ERDP consecutively with the same value'):
         assert text in spec
+    a.output.parent.mkdir(parents=True,exist_ok=True) # The gate may run this before any sibling makes evidence/indexed.
     a.output.write_text(json.dumps(dict(passed=True,physical_access=False,inputs=inputs,scope='Pinned A733 DT route, Intel xHCI1.2 W1C/EINT-before-IP/ERDP advancement requirements and pinned Linux acknowledgement/drain ordering. Source comparison only; Linux xhci_irq is not linked or executed.'),indent=2)+'\n')
 if __name__=='__main__':main()

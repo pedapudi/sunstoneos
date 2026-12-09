@@ -26,5 +26,6 @@ def main():
         assert hub.read_text().split('#include')[0]==adapted.split('#include')[0]
         digest=hashlib.sha256(output.read_bytes()).hexdigest()
     inputs={str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in (bundle,sources/'usb-host-hub/usb_20.pdf',sources/'usb-host/xhci-1.2.pdf',hub,patch,tiny/'host/usbh.c',tiny/'common/tusb_types.h')}
+    a.output.parent.mkdir(parents=True,exist_ok=True) # The gate may run this before any sibling makes evidence/indexed.
     a.output.write_text(json.dumps(dict(passed=True,physical_access=False,inputs=inputs,adapted_hub_sha256=digest,scope='Official USB2 descriptor/power/port-status source and xHCI hub/TT context requirements; actual pinned TinyUSB hub source patch, complete speed-selected descriptor request, USB2 power-observation order and preserved license. Source comparison only.'),indent=2)+'\n')
 if __name__=='__main__':main()
