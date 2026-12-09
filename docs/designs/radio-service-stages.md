@@ -1231,6 +1231,14 @@ The board's ping round trip had a median of 27.3 ms during that upload and 21.6 
 held once. The vendor has no frame cap: its back-off waits for a chip out of buffers. A frame held at the cap waits for
 the air to send a few frames, about 0.2 ms each at that rate, and the back-off's 2 ms and 10 ms steps outlast that.
 
+Run 1796844354699636340-7df5e6bb (commit bf1b5c3e2) kept the back-off for the reserve and re-read a frame-cap hold one
+bus frame time later. It returned without a fault. The upload with the current flow control ran at 73.06 Mbit/s with
+the SD request share at 0.508, as in run 71e861da, and the download at 49.73 Mbit/s. The board's ping round trip had a
+median of 13.0 ms during that upload and 13.0 ms during the download, with a p99 of 123.7 and 30.2 ms. The stream
+delivered 120 of 150 frames, p99 1,812 ms: the chip sent and delivered nothing for about 1 s with 85 buffers in use.
+The stall probe read an empty receive status and an unchanged count, so no received record waited for the host and the
+frames waited in the chip.
+
 The MU EDCA word's layout was then derived from the firmware's MM_SET_MU_EDCA_REQ handler and the code that applies the
 access point's element; both treat it the same way. The word is an MU AC Parameter Record's three bytes, little-endian:
 AIFSN in bits 3:0, ECWmin in 11:8, ECWmax in 15:12 and the timer in 23:16. Bits 7:4 and 31:24 are ignored. The handler
