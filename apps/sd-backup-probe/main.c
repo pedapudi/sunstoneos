@@ -1,5 +1,5 @@
 /* Read-only microSD backup probe on the native probe ABI (apps/sd-backup-probe/README.md), forked from apps/sd-read-probe.
- * It adds the SD Status read (ACMD13) and captures up to 512 listed sectors into an image-RAM payload; the plan reads one
+ * It adds the SD Status read (ACMD13) and captures up to SDP_MAX_CAPTURE sectors of listed runs into an image-RAM payload; the plan reads one
  * block so the shared flow is unchanged. Everything below is the read probe's.
  *
  * It runs the production SD0 provider with the production clock, pin, rail and
@@ -34,10 +34,11 @@
 #include "region.h"
 #include "a733_storage_digest.h"
 #include <stdatomic.h>
+#include <stddef.h>
 #include <string.h>
 
 struct sdp_input sunstone_probe_input __attribute__((section(".data.sdp_probe_input")));
-struct sdp_report sunstone_probe_payload;       /* the report is large (512 captured sectors): it lives in image RAM, not at 0x42000100 */
+struct sdp_report sunstone_probe_payload;       /* the report is large (the captured sectors): it lives in image RAM, not at 0x42000100 */
 SUNSTONE_PROBE_IMAGE_FLAGS((uintptr_t)&sunstone_probe_payload, sizeof(struct sdp_report), (uintptr_t)&sunstone_probe_input,
     sizeof(sunstone_probe_input), 90, SUNSTONE_PROBE_RETURNABLE | SUNSTONE_PROBE_STORAGE_READ_ONLY);
 #define REPORT ((volatile struct sdp_report *)&sunstone_probe_payload)
@@ -93,9 +94,11 @@ static struct {
     struct sdp_input input;
     atomic_uint failed, pmic_stop, pmic_parked;
     uint64_t start, end, started, first_start, last_done, identified_us;
-    unsigned stage, done, captured, reason, card_valid, clock_off, closed;
+    unsigned stage, done, captured, run, run_done, reason, card_valid, clock_off, closed;
     uint32_t baseline[16];
 } s;
+/* The payload the runner reads back: the report up to the sectors this lifetime captured (platform_exit). */
+size_t sunstone_probe_payload_used(void) { return offsetof(struct sdp_report, sector) + (size_t)s.captured * 512u; }
 static uint32_t elapsed[SDP_MAX_READS], crcs[SDP_MAX_READS];
 static uint32_t plan_total, phase_first[SDP_PHASES + 1], cur_blocks, cur_phase, cur_index;
 static struct sdp_phase_stat pstat[SDP_PHASES];
@@ -117,7 +120,6 @@ static void locate(uint32_t n, uint32_t *phase, uint32_t *index)
     *phase = p; *index = n - phase_first[p];
 }
 static struct sdp_timing timing[SDP_TIMED];
-static uint8_t sectors[SDP_MAX_CAPTURE][512];
 static struct sdp_fat fat;
 static struct sdp_region region;
 static struct region_state region_state;
@@ -213,7 +215,13 @@ static int setup(void)
     const volatile struct sdp_input *in = &sunstone_probe_input;
     for (size_t i = 0; i < sizeof s.input; ++i) ((uint8_t *)&s.input)[i] = ((const volatile uint8_t *)in)[i];
     const struct sdp_input *c = &s.input;
-    if (c->magic != SDP_INPUT_MAGIC || c->capture_count > SDP_MAX_CAPTURE || c->phase_count > SDP_PHASES) return 0;
+    if (c->magic != SDP_INPUT_MAGIC || c->capture_count > SDP_MAX_RANGES || c->phase_count > SDP_PHASES) return 0;
+    uint64_t listed = 0, next = 0;          /* the runs ascend without overlap and fit the payload */
+    for (unsigned i = 0; i < c->capture_count; ++i) {
+        if (!c->capture[i].count || c->capture[i].first < next) return 0;
+        next = (uint64_t)c->capture[i].first + c->capture[i].count; listed += c->capture[i].count;
+    }
+    if (listed > SDP_MAX_CAPTURE) return 0;
     if (!c->phase_count) {
         if (!c->reads || c->reads > SDP_MAX_READS || !c->blocks || c->blocks > sizeof(buffer) / 512) return 0;
         s.input.phase_count = 1; s.input.phase[0] = (struct sdp_phase){c->first, c->blocks, c->reads, 0};
@@ -514,12 +522,14 @@ static int step(void)
                 s.result.clean_us, s.result.invalidate_us, s.result.polls};
         s.done++; s.stage = READ; return 2;
     case CAPTURE: {
-        /* One sector at a time, outside the timed plan; the card layout. */
-        if (s.captured == s.input.capture_count) { s.stage = FAT; return 2; }
+        /* The listed runs, up to SUNXI_MMC_MAX_DMA_BLOCKS sectors a request, outside the timed plan. */
+        if (s.run == s.input.capture_count) { s.stage = FAT; return 2; }
         uint64_t now = now_us();
-        uint32_t sector = s.input.capture[s.captured];
-        if (sector >= s.card.sectors) return stop(8);
-        r = a733_mmc_platform_read(&s.platform, sector, 1, buffer, 512, now + READ_US);
+        const struct sdp_run *run = &s.input.capture[s.run];
+        uint32_t sector = run->first + s.run_done, n = run->count - s.run_done;
+        if (n > SUNXI_MMC_MAX_DMA_BLOCKS) n = SUNXI_MMC_MAX_DMA_BLOCKS;
+        if ((uint64_t)sector + n > s.card.sectors) return stop(8);
+        r = a733_mmc_platform_read(&s.platform, sector, n, buffer, n * 512u, now + READ_US);
         if (r == A733_MMC_BUSY) return 0;
         if (r != A733_MMC_PENDING) return stop(8);
         for (;;) {
@@ -528,9 +538,11 @@ static int step(void)
             if (r != A733_MMC_PENDING && r != A733_MMC_BUSY) return stop(8);
         }
         do { r = a733_mmc_platform_take(&s.platform, &s.result, s.config.lifetime_deadline_us); } while (r == A733_MMC_BUSY);
-        if (r != A733_MMC_READY || s.result.error != SUNXI_MMC_OK || s.result.received != 512) return stop(8);
-        memcpy(sectors[s.captured], buffer, 512);
-        s.captured++; return 2;
+        if (r != A733_MMC_READY || s.result.error != SUNXI_MMC_OK || s.result.received != n * 512u) return stop(8);
+        memcpy((void *)REPORT->sector[s.captured], buffer, n * 512u);
+        s.captured += n; s.run_done += n;
+        if (s.run_done == run->count) { s.run++; s.run_done = 0; }
+        return 2;
     }
     case FAT:
         if (!s.input.fat_sectors) return 1;
@@ -567,7 +579,7 @@ static int close_card(void)
 static void report(int outcome)
 {
     volatile struct sdp_report *o = REPORT;
-    memset((void *)o, 0, sizeof *o);
+    memset((void *)o, 0, offsetof(struct sdp_report, sector));    /* the captured sectors follow; the image's startup cleared them */
     o->magic = SDP_REPORT_MAGIC; o->version = 2;
     o->stage = s.stage; o->reason = outcome ? s.reason : 0; o->done = s.done; o->planned = plan_total;
     o->identified_us = s.identified_us; o->elapsed_us = now_us() - s.start;
@@ -590,7 +602,6 @@ static void report(int outcome)
     for (unsigned i = 0; i < s.done && i < SDP_MAX_READS; ++i) { o->elapsed[i] = elapsed[i]; o->crc[i] = crcs[i]; }
     for (unsigned p = 0; p < SDP_PHASES; ++p) { o->stat[p] = pstat[p]; if (!pstat[p].n) o->stat[p].min_us = 0; }
     for (unsigned i = 0; i < SDP_TIMED; ++i) o->timing[i] = timing[i];
-    memcpy((void *)o->sector, sectors, sizeof sectors);
     memcpy((void *)&o->fat, &fat, sizeof fat);
     memcpy((void *)&o->region, &region, sizeof region);
     memcpy((void *)o->sd_status, status_copy, sizeof status_copy);

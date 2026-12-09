@@ -444,6 +444,8 @@ def system_register_access(word):
 CRUMB_SVC = 0xd40b81a1
 # SVC #0x5c0e: the EL1 first-failure record call (board_fail_at, board_fail_note).
 FAIL_SVC = 0xd40b81c1
+# SVC #0x5c0f: the EL1 result-word call at an application's finish (sunstone_crumb_result).
+RESULT_SVC = 0xd40b81e1
 
 
 SEALED_READY, SEALED_LIFETIME, LIFETIME_RETURN = 4096, 4100, 3     # apps/os/sealed-lifetime.h, include/a733_board_application.h
@@ -459,7 +461,7 @@ def seal_lifetime(uc, image, lifetime=LIFETIME_RETURN):
 
 
 def skip_crumbs(uc, image, crumbs=None, failures=None):
-    """Step over each breadcrumb and first-failure SVC in image as the EL1 vector would return from it.
+    """Step over each breadcrumb, first-failure and result-word SVC in image as the EL1 vector would return from it.
 
     Function-level models have no exception vectors, so an SVC would stop
     emulation. When crumbs is a list, (stage, value) is appended for each
@@ -470,11 +472,11 @@ def skip_crumbs(uc, image, crumbs=None, failures=None):
 
     def step(machine, address, size, unused):
         word = int.from_bytes(machine.mem_read(address, 4), "little")
-        log = crumbs if word == CRUMB_SVC else failures
+        log = crumbs if word == CRUMB_SVC else failures if word == FAIL_SVC else None
         if log is not None:
             log.append((machine.reg_read(UC_ARM64_REG_X0), machine.reg_read(UC_ARM64_REG_X1)))
         machine.reg_write(UC_ARM64_REG_PC, address + 4)
-    return hook_addresses(uc, instruction_sites(image.parts, lambda word: word in (CRUMB_SVC, FAIL_SVC)), step)
+    return hook_addresses(uc, instruction_sites(image.parts, lambda word: word in (CRUMB_SVC, FAIL_SVC, RESULT_SVC)), step)
 
 
 def hook_addresses(uc, addresses, callback):

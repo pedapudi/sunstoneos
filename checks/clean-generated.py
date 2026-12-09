@@ -10,6 +10,8 @@ It runs here with HOME set to a scratch directory that holds a miniature cache, 
               pinned builds (sunxi-a733, a733-ddr, qemu-virt);
   protected   evidence, sources, host, checkpoints, inputs, venv and bin are refused, as are queue databases and tokens;
   roots       a path outside the allowed roots, an allowed root itself, and a symbolic link out of the build directory are refused.
+  evidence    `evidence DAYS` deletes an old evidence directory that no committed file and no kept directory names, and keeps one that a
+              committed file names and one that only a kept directory's record names (a restore set names its captures);
   slim        a gate keeps the records of each passing step (subdirectories packed in records.tar.gz, records over 1 MiB gzip-compressed,
               the hashes of linked executables in retention.json) and removes its build products; a failing or skipped step keeps
               everything; a passing gate slims the earlier gates of its landing label whole; a second slim removes nothing.
@@ -124,6 +126,7 @@ def main():
     code, text = run(home, 'path', str(link), '--apply')
     assert elsewhere.exists() and 'not inside an allowed root' in text, text
     passed.append('a path outside the roots, a root itself and a link out of the build directory are refused')
+    evidence(home, store, passed)
     slim(home, build, passed)
     # a build directory that a check names as a default input is protected, derived from the checks' sources
     declared = {'npu-graph-variants': 'checks/os-npu-graphs.py'}
@@ -153,6 +156,24 @@ def main():
 def elf(kind):
     """The 64-byte header of a little-endian AArch64 ELF file of type kind (1 an object file, 2 an executable), padded."""
     return b'\x7fELF\x02\x01\x01' + bytes(9) + kind.to_bytes(2, 'little') + (183).to_bytes(2, 'little') + bytes(44) + bytes(4000)
+
+
+def evidence(home, store, passed):
+    root = store / 'evidence'
+    # 'clean-generated.py' stands for a directory that a committed file names: the tool's own file name occurs in the repository.
+    # The names are built here so that this file does not itself name them.
+    record, loose = 'capture' + '-from-record', 'capture' + '-loose'
+    for name in ('clean-generated.py', record, loose):
+        make(root / name)
+    (root / 'clean-generated.py/set.json').write_text(json.dumps({'captures': [str(root / record / 'p0')]}))
+    for name in ('clean-generated.py', record, loose):
+        os.utime(root / name / 'set.json' if name == 'clean-generated.py' else root / name, (OLD, OLD))
+    code, text = run(home, 'evidence', '7')
+    assert 'would delete' in text and loose in text and record not in text and (root / loose).exists(), text
+    code, text = run(home, 'evidence', '7', '--apply')
+    assert not (root / loose).exists(), text
+    assert (root / 'clean-generated.py').exists() and (root / record).exists(), text
+    passed.append('evidence mode deletes only old directories that nothing committed and no kept record names')
 
 
 def slim(home, build, passed):

@@ -61,6 +61,12 @@
  * core mask and FAR the completed static-OFF core mask. A real first fault
  * replaces all three diagnostic words before publishing FAULT. */
 #define SUNSTONE_CRUMB_PROBE_POLICY_MAGIC 0x50505531u
+/* With FAULT clear, a finished application's result (sunstone_crumb_result, SVC #0x5c0f from the OS's finish path):
+ * ELR carries this marker ('RSLT'), ESR the result's payload bytes and FAR its first 32-bit word, zero-extended when
+ * the payload is shorter (hello-compute: the Adler-32 of its input). It sits beside the stop reason in LAST, so a
+ * boot whose reset loses the DRAM result still reports it. A later fault replaces the three words. */
+#define SUNSTONE_CRUMB_RESULT_MAGIC 0x52534c54u
+#define SUNSTONE_CRUMB_RESULT_SVC 0x5c0f
 #define SUNSTONE_CRUMB_SVC 0x5c0d
 #define SUNSTONE_CRUMB_FAIL_SVC 0x5c0e
 #define SUNSTONE_CRUMB_FAIL_LEVEL 0xbu
@@ -322,6 +328,12 @@ static inline void sunstone_crumb_fail(uint32_t site, uint32_t value, const void
     __asm__ volatile("mov x0, %0\n mov x1, %1\n mov x2, %2\n svc #0x5c0e"
         :: "r"((uint64_t)site), "r"((uint64_t)value), "r"((uint64_t)(uintptr_t)caller) : "x0", "x1", "x2", "memory");
 }
+/* EL0 or EL1 only: a finished application's result word beside the stop reason (SUNSTONE_CRUMB_RESULT_MAGIC). */
+static inline void sunstone_crumb_result(uint32_t word, uint32_t bytes)
+{
+    __asm__ volatile("mov x0, %0\n mov x1, %1\n svc #0x5c0f"
+        :: "r"((uint64_t)word), "r"((uint64_t)bytes) : "x0", "x1", "memory");
+}
 /* EL3 only: a failure note from a path that cannot use the SVC. It fills FAULT, ESR, ELR and FAR as the first board failure does, with level 3 in FAULT, and only while FAULT is
  * still clear: the first fault or failure of a session keeps its record. */
 static inline void sunstone_crumb_el3_fail(uint32_t site, uint32_t value, const void *caller)
@@ -356,6 +368,7 @@ static inline void sunstone_crumb_el3(uint32_t stage, uint32_t value) { (void)st
 static inline void sunstone_crumb_el3_start(uint64_t epoch) { (void)epoch; }
 static inline void sunstone_watchdog_restart(void) {}
 static inline void sunstone_crumb_fail(uint32_t site, uint32_t value, const void *caller) { (void)site; (void)value; (void)caller; }
+static inline void sunstone_crumb_result(uint32_t word, uint32_t bytes) { (void)word; (void)bytes; }
 static inline void sunstone_crumb_el3_fail(uint32_t site, uint32_t value, const void *caller) { (void)site; (void)value; (void)caller; }
 #endif
 #endif
