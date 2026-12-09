@@ -483,7 +483,7 @@ struct ss_usb_serial_buffer {
 int ss_usb_serial_acquire(struct ss_usb_serial_buffer *buffer);
 int ss_usb_serial_release(uint64_t token);
 /* The caller keeps data immutable until write_result returns 1, 2 or -1: 1 written, 2 cancelled by
- * ss_usb_serial_write_cancel (actual is the bytes the device took), -1 failed. A pending write retains ownership even
+ * ss_usb_serial_write_cancel, with actual the bytes the device took, -1 failed. A pending write retains ownership even
  * after disconnect until OS drain. */
 int ss_usb_serial_write(uint64_t sequence, const void *data, size_t bytes);
 int ss_usb_serial_write_result(uint64_t sequence, size_t *actual);
