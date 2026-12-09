@@ -249,7 +249,7 @@ def picture(r):
     return out
 
 
-def failures(r, pic):
+def judge(r, pic):
     f = []
     info, enc = r['info'], r['info']['encode']
     if STATUS.get(r['status']) != 'encoded-and-closed':
@@ -309,6 +309,17 @@ def failures(r, pic):
     return f
 
 
+def failures(decoded):
+    """The runner's hook (docs/board-runner.md): the departures from the prediction, as a list of strings."""
+    if not decoded['jpeg']:
+        return judge(decoded, {'frame_regenerated': False, 'file': {}, 'quantiser': {}, 'max_gap_db': 99,
+                               'planar_reading_psnr_db': {}})
+    pic = picture(decoded)
+    decoded['picture'] = {k: pic[k] for k in ('psnr_db', 'predicted_db', 'max_gap_db', 'planar_reading_psnr_db', 'quantiser')}
+    decoded['report'] = report(decoded, pic)
+    return judge(decoded, pic)
+
+
 def report(r, pic):
     enc, done = r['info']['encode'], r['done']
     us = lambda t: t / TICKS_PER_US
@@ -333,7 +344,7 @@ def main():
     if args.jpeg_out:
         args.jpeg_out.write_bytes(r['jpeg'])
     pic = picture(r) if r['jpeg'] else {'frame_regenerated': False, 'file': {}, 'quantiser': {}, 'max_gap_db': 99}
-    problems = failures(r, pic) if r['jpeg'] else ['no JPEG in the result']
+    problems = judge(r, pic) if r['jpeg'] else ['no JPEG in the result']
     print(json.dumps({'report': report(r, pic) if r['jpeg'] else None, 'failures': problems}, indent=1))
     return 1 if problems else 0
 
