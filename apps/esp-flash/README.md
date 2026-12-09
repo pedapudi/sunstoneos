@@ -178,7 +178,7 @@ python3 apps/esp-flash/package.py out.espf --flash-args BUILD/flash_args --chip 
 device, against the flash size the chip reports.
 
 The result record holds the stage reached, the status, the espflash report, the USB link as the console phase left it
-and up to 7 KiB of console text. Expectations are matched against everything received, kept or not. The link part
+and up to 63 KiB of console text. Expectations are matched against everything received, kept or not. The link part
 tells a firmware that went quiet on the same connection from one that left the bus: the identity at the end (VID:PID, whether the serial number is unchanged), the attachments, drops and
 cancelled requests during the console phase, failed line-control and receive calls, the lines the device did not
 take, the class's record of endpoint halts it recovered (count, last completion code, endpoint and state), and when

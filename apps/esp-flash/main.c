@@ -13,7 +13,8 @@
 
 #define MAGIC UINT64_C(0x31485346505345)   /* "ESPFSH1", checked by host.py */
 #define VERSION 2u
-#define CONSOLE_KEEP 7168u   /* the result (720 bytes before the text) stays within manifest.json output_limit 8192 */
+#define CONSOLE_KEEP 64512u  /* 63 KiB: with the 720-byte head the result stays within manifest.json output_limit 65536.
+                                 * A boot log and a second of mimus STREAM audio (about 43 KB of base64) fit. */
 #define EXPECT_WINDOW 256u   /* longest expectation; each is matched against the stream, kept text or not */
 #define MAX_EXPECT 16u
 #define PROGRESS_WINDOW_US 2000000u   /* manifest.json deadlines.progress_window_us */
@@ -46,6 +47,7 @@ struct result {
     struct link link;
     char console[CONSOLE_KEEP];
 };
+_Static_assert(sizeof(struct result) <= 65536u, "the result must fit manifest.json output_limit");
 
 enum { STAGE_PACKAGE = 1, STAGE_CONNECT, STAGE_WRITE, STAGE_RUN, STAGE_CONSOLE, STAGE_DONE };
 
