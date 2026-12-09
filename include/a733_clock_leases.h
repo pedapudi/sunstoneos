@@ -298,6 +298,7 @@ enum a733_clock_result a733_clock_token_status(struct a733_clock_leases *,const 
  * BUSY means the caller must retry this metadata operation before relinquishing
  * its existing exclusive ownership. No physical action or implicit reset. */
 enum a733_clock_result a733_clock_retain(struct a733_clock_leases *, const struct a733_clock_token *);
+extern uintptr_t a733_clock_failed_by; /* The first retain caller's return address: a diagnostic. */
 /* Retain one token: its reservations stay held forever, and release, publication and status of this token report FAULT. The registry
  * is not faulted: other tokens, the registry's failed flag and the power authority are unaffected, and a later conflicting acquire sees
  * the held scopes as BUSY. For a device-local fault (one controller's clock, pins and rails); a fault of the provider itself, of a

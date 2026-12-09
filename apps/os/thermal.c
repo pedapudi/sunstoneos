@@ -328,6 +328,11 @@ static uint32_t critical_reading(void)
  * (board fatal, service window, session deadline). */
 static uint32_t lost_liveness(void)
 {
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
+    /* The diagnostic build names who retained a clock token instead: the retaining call's return address. */
+    if(atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)&&a733_clock_failed_by)
+        return (uint32_t)a733_clock_failed_by;
+#endif
     return 0x20000000u|(board_live(NULL)?0u:1u)|(os_application_deadline()?0u:2u)|
         (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?4u:0u)|
         (atomic_load_explicit(&thermal.failed,memory_order_acquire)?8u:0u)|(a733_smp_counter()/24<deadline()?0u:16u)|

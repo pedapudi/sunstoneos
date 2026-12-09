@@ -200,8 +200,11 @@ enum a733_clock_result a733_clock_publish_stable(struct a733_clock_leases *m,
     m->next_id=id+1;m->slots[slot]=(struct a733_clock_token){0};m->slots[home(id)]=next;
     *out=next;return leave(m,A733_CLOCK_OK);
 }
-enum a733_clock_result a733_clock_retain(struct a733_clock_leases *m,const struct a733_clock_token *token)
+/* The return address of the first a733_clock_retain call that failed a registry: a diagnostic. */
+uintptr_t a733_clock_failed_by;
+__attribute__((noinline)) enum a733_clock_result a733_clock_retain(struct a733_clock_leases *m,const struct a733_clock_token *token)
 {
+    if(!a733_clock_failed_by)a733_clock_failed_by=(uintptr_t)__builtin_return_address(0);
     if(!a733_ranges_disjoint(m,sizeof(*m),token,sizeof(*token)))return A733_CLOCK_INVALID;
     enum a733_clock_result r=enter(m);if(r!=A733_CLOCK_OK)return r;
     if(find(m,token)==A733_CLOCK_CLIENTS)return leave(m,A733_CLOCK_INVALID);
