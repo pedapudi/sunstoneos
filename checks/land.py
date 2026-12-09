@@ -6,7 +6,7 @@ in a row, the docs-only landing that
 runs the evidence and link checks and no gate, a landing after bringup moved during the gate, the unmerged-path,
 registry, failed-gate, protected-path, dirty-worktree, nothing-to-land and concurrent-lander refusals, the
 coordinator approval of a protected path, tools/full-gate.py, the union merge of the evidence logs, and the
-gate slots of tools/integration-gate.py.
+gate slots of tools/integration-gate.py, and tools/land-queue.py.
 """
 import argparse
 import fcntl
@@ -292,6 +292,73 @@ def run(root):
     reuse_gate(fx)
     stale_guard(fx)
     default_gate(root / 'defaultgate')
+    land_queue(root / 'queue')
+
+
+def land_queue(root):
+    """tools/land-queue.py: entries land in order, an entry already on bringup is skipped, a moved worktree is refused
+    while the next entry still lands, and an add while a runner is active joins that runner."""
+    fx = Fixture(root)
+    git(fx.bringup, 'push', '-q', 'origin', 'bringup:main')
+    (fx.root / 'slow.py').write_text('import subprocess, sys, time\nfrom pathlib import Path\n'
+                                     'while (Path(sys.argv[0]).parent / "cache" / "hold").exists():\n    time.sleep(0.1)\n'
+                                     'sys.exit(subprocess.run([sys.executable, str(Path(sys.argv[0]).parent / "gate.py"), *sys.argv[1:]]).returncode)\n')
+    stubs = {'gate': 'slow', 'evidence': 'evidence', 'links': 'links', 'registry': 'registry', 'affected': 'affected', 'full-gate': 'full'}
+    land_args = ['--cache', str(fx.cache), '--bringup-worktree', str(fx.bringup)]
+    for option, script in stubs.items():
+        land_args += ['--%s-command' % option, '%s %s' % (sys.executable, fx.root / (script + '.py'))]
+    env = {**ENV, 'SUNSTONE_CACHE': str(fx.cache), 'LAND_QUEUE_BRINGUP': str(fx.bringup), 'LAND_CHECK_CACHE': str(fx.cache),
+           'LAND_CHECK_BRINGUP': str(fx.bringup), 'LAND_QUEUE_LAND_ARGS': ' '.join(map(__import__('shlex').quote, land_args))}
+    tool = [sys.executable, str(ROOT / 'tools/land-queue.py')]
+
+    def add(worker, sha):
+        done = subprocess.run([*tool, 'add', str(worker), sha, '--reason', 'queue check'], capture_output=True, text=True, env=env)
+        assert done.returncode == 0, done.stderr
+
+    def states():
+        done = subprocess.run([*tool, 'status'], capture_output=True, text=True, env=env)
+        assert done.returncode == 0 and done.stdout.splitlines()[-1].startswith('log '), done.stdout + done.stderr
+        return [line.split()[1] for line in done.stdout.splitlines()[:-1]]
+
+    def wait_for(wanted):
+        for _ in range(600):
+            if states() == wanted:
+                return
+            time.sleep(0.2)
+        raise AssertionError((states(), wanted))
+
+    pid_file = fx.cache / 'land-queue/runner.lock'
+    workers = {}
+    for name in ('qa', 'qb'):
+        workers[name] = fx.worker(name)
+        commit(workers[name], name + '.txt', name + '\n', name)
+    (fx.cache / 'hold').write_text('')
+    add(workers['qa'], git(workers['qa'], 'rev-parse', 'HEAD'))
+    wait_for(['landing'])
+    runner = pid_file.read_text()
+    add(workers['qb'], git(workers['qb'], 'rev-parse', 'HEAD'))
+    assert pid_file.read_text() == runner and states() == ['landing', 'queued']
+    (fx.cache / 'hold').unlink()
+    wait_for(['landed', 'landed'])
+    assert [r['branch'] for r in fx.records()] == ['work/qa', 'work/qb']
+    assert git(fx.origin, 'rev-parse', 'main') == git(fx.bringup, 'rev-parse', 'bringup') == fx.origin_tip()
+    passed('queued entries land in order under one runner, which a second add joins')
+
+    runs = fx.gate_runs()
+    moved, after = fx.worker('qmoved'), fx.worker('qafter')
+    commit(moved, 'moved.txt', 'x\n', 'reviewed')
+    reviewed = git(moved, 'rev-parse', 'HEAD')
+    commit(moved, 'moved.txt', 'y\n', 'unreviewed edit')
+    commit(after, 'after.txt', 'x\n', 'after')
+    add(workers['qa'], git(workers['qa'], 'rev-parse', 'HEAD'))
+    add(moved, reviewed)
+    add(after, git(after, 'rev-parse', 'HEAD'))
+    wait_for(['landed', 'landed', 'landed', 'refused', 'landed'])
+    status = subprocess.run([*tool, 'status'], capture_output=True, text=True, env=env).stdout.splitlines()
+    assert 'already on bringup' in status[2] and 'not the reviewed' in status[3], status
+    assert not is_ancestor(fx.bringup, reviewed, 'bringup') and fx.gate_runs() == runs + 1
+    assert (fx.bringup / 'after.txt').exists() and not (fx.bringup / 'moved.txt').exists()
+    passed('an entry already on bringup is skipped and a moved worktree is refused while the next entry lands')
 
 
 def reuse_gate(fx):
