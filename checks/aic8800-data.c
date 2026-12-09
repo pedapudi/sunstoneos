@@ -403,6 +403,20 @@ int main(int argc,char **argv)
     assert(aic8800_transport_take_data_result(&transport,&result)&&result.expired&&!result.bus_transferred);idle();
     m.card[1][3]=3;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
     bus_done();assert(sent_data==11&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
+    /* Run a983ea13's holds: the card keeps its interrupt raised while a second record waits, so the controller's latch,
+     * acknowledged before the first record's status read, does not set again. A frame held after the first record must
+     * read the status rather than wait for an interrupt that will not come. */
+    host.events=1;m.irq_edge=1;m.irq_seen=0;m.card[1][3]=2;
+    cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));m.card[1][4]=1;rx_more=1;
+    assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    assert(event_owner(record_held,1000));
+    {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
+    {const unsigned wakes=event_owner(record_held,1000);
+     printf("raised interrupt: owner wakes to the second record %u, data state %d\n",wakes,(int)data.state);
+     assert(wakes&&wakes<20&&!rx_more&&data.state==AIC8800_DATA_REQUEST);}
+    {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
+    host.events=0;m.irq_edge=0;m.irq_level=0;m.card[1][3]=3;
+    bus_done();assert(sent_data==12&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
     /* The frame cap. A chip of 40 buffers, read as its capacity at the runtime's first reading, with the air busy (none
      * leave), and no received rate known: frames go back to back, one reading each, while fewer than AIC8800_FRAME_CAP
      * buffers are in use. The next frame waits at the cap with 24 buffers still free, well above the reserve, and is read

@@ -645,6 +645,7 @@ static void slow_confirmation(struct aic8800_sdio_transport *t, uint64_t now)
 /* A receive status (function 1 register 4): nothing waiting, or the blocks or byte length of the next read. */
 static void rx_status(struct aic8800_sdio_transport *t, uint64_t now, uint8_t value)
 {
+    t->rx_idle = !(value & 0x7fu);
     if (!(value & 0x7fu)) {
         /* The latch was acknowledged before this read; one seen since
          * keeps the declared protocol cadence instead of a wait. */
@@ -734,9 +735,11 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             if (!a733_deadline_after(now, us_ticks(t, back_off_us), &t->credit_until)) {
                 fail(t, AIC8800_TRANSPORT_TIMEOUT); break; }
             t->data_tx = 0; t->wait_until = 0;
-            /* With the card's interrupt delivered as an event, wait for it or the back-off; a polled host has only the
-             * status read to learn of received data. */
-            t->irq_wait = t->card->host->events ? !t->card->host->sdio_pending : 0;
+            /* With the card's interrupt delivered as an event, wait for it or the back-off, once a status read has found
+             * nothing waiting (rx_idle); after a record the card may hold its interrupt raised for the next, which no
+             * new interrupt announces, so the status is read first. Waiting there held frames for up to 116 ms in run
+             * 1796843029872964901-a983ea13. A polled host has only the status read to learn of received data. */
+            t->irq_wait = t->card->host->events && t->rx_idle ? !t->card->host->sdio_pending : 0;
             t->phase = t->irq_wait ? RUNTIME_STEP : RX_STATUS;
             if (!t->probe.stage &&
                 now - t->flow.hold_since >= (uint64_t)AIC8800_PROBE_AFTER_MS * t->config.ticks_per_ms) {

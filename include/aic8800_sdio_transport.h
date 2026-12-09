@@ -85,6 +85,10 @@ struct aic8800_sdio_transport {
     uint8_t data_tx, security_tx;
     uint16_t fail_site; /* AIC8800_SITE of the first fault, for the record */
     uint8_t initialized, entered, pending, phase, expected, have[2], held, setup_confirmed,irq_wait;
+    /* The last receive status read was empty, so the card's interrupt was down then and its next record will set the
+     * controller's latch. After a nonempty one the card may still hold its interrupt raised for a further record,
+     * and the latch, acknowledged before that read, does not set again: only another status read finds it. */
+    uint8_t rx_idle;
     uint8_t prior_enable, prior_irq, prior_function_irq, raw_rx_status, byte_length;
     /* Since the last command write, for the record's transport trace (include/aic8800_fault_site.h). tx_at: the host
      * clock when that write completed. rx_kind: command responses, data, data confirmations, prints and others. */
