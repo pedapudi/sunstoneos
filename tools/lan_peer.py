@@ -239,6 +239,7 @@ def serve(wait_s):
     pinger = Pinger({'board': board, 'gateway': default_gateway()})
     pinger.start()
     result = {'asks_answered': asks}
+    progress = None  # the upload's first-byte time, bytes and last-byte time, kept if the upload does not finish
     try:
         time.sleep(IDLE_S)
         pinger.phase = 'up'
@@ -246,11 +247,13 @@ def serve(wait_s):
         data = connection.recv(1 << 20)
         first = now()
         count = len(data)
+        progress = [first, count, first]
         while count < UP_BYTES:
             chunk = connection.recv(min(1 << 20, UP_BYTES - count))
             if not chunk:
                 raise EOFError('the board closed during the upload')
             count += len(chunk)
+            progress[1:] = [count, now()]
         last = now()
         result['up'] = {'bytes': count, 'seconds': round(last - first, 4),
                         'mbit_s': round(count * 8 / (last - first) / 1e6, 3)}
@@ -270,6 +273,10 @@ def serve(wait_s):
             pinger.retag(got[-1][4], 'after')
     except (OSError, EOFError, ValueError) as error:
         result['error'] = type(error).__name__ + ': ' + str(error).replace(board, 'board')
+        if progress and 'up' not in result:
+            first, count, last = progress
+            result['up'] = {'bytes': count, 'seconds': round(last - first, 4), 'finished': False,
+                            'mbit_s': round(count * 8 / (last - first) / 1e6, 3) if last > first else None}
     finally:
         connection.close()
         end = now()
