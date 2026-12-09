@@ -13,14 +13,20 @@
  *   - USB-Serial-JTAG reset: the model resets the chip when the lines enter DTR=0 RTS=1 and selects download mode when
  *     the state before had DTR=1. The USB connection stays up through that reset, as on the ESP32-S3 (board entry
  *     1796806484924109101-9476a4b9: the DTR/RTS reset kept attachment 1; only an RTC watchdog reset enumerated again);
- *     bytes not yet read are lost. A power loss or an unplug takes the connection down. That reproduces the two sequences esptool and esp-serial-flasher send (download:
- *     DTR, DTR+RTS, RTS, none; run: RTS, none); it is not a full description of the peripheral.
+ *     bytes not yet read are lost. A power loss or an unplug takes the connection down. That reproduces the two
+ *     sequences esptool and esp-serial-flasher send (download: DTR, DTR+RTS, RTS, none; run: RTS, none); it is not a
+ *     full description of the peripheral.
  *   - Re-enumeration after a reset takes 300 ms of virtual time; flash erase 150 ms per 64 KiB and program 0.7 ms per
  *     256 B (typical SPI NOR datasheet values); USB moves 1 byte per microsecond. Only their order against the
  *     flasher's timeouts matters, and the timeouts are 3 s and more.
  *   - Back-pressure: the device takes no USB data while it is still processing a command (busy_until): a write then
  *     waits, as the host's transfer is NAKed, and its bytes reach the device only when the transfer completes. A write
  *     cancelled before that delivers the bytes taken so far (ss_usb_serial_write_cancel, result 2).
+ *   - Flash state a firmware leaves behind (mutant "hpm-dc"): ESP-IDF's high-performance mode with changed dummy cycles
+ *     survives a chip reset, and the ROM then fails to load a DIO-mode bootloader ("Invalid image block, can't boot",
+ *     board entry 1796809720787368558-bf7a2b8c). The JEDEC software reset (0x66 then 0x99 through the SPI1 user
+ *     command) clears it, as the ESP-IDF bootloader option BOOTLOADER_FLASH_DC_AWARE describes. Which commands the ROM
+ *     reads with is not modelled; only that the flash must be reset before the firmware runs.
  *   - Duplicate data packets: the stub applies a data packet only when its sequence number is the next one and
  *     answers an error otherwise. The real stub's handling of a repeated sequence number is not modelled. */
 #include "esp_flash-app.h"
@@ -51,7 +57,10 @@ static struct {
     enum mode mode;
     int attached, disconnected, lines;
     uint64_t attachment, attach_at, reset_at;
-    uint64_t watchdog_at; int watchdog_armed;   /* mutant "watchdog": the firmware's RTC watchdog resets the chip */
+    uint64_t watchdog_at; int watchdog_armed;
+    /* mutant "hpm-dc": the running firmware left the flash in high-performance mode with changed dummy cycles, so the
+     * ROM reads a DIO bootloader wrongly until the flash takes a software reset (0x66 then 0x99). */
+    int flash_dc; uint8_t last_opcode;   /* mutant "watchdog": the firmware's RTC watchdog resets the chip */
     enum mode reset_to;
     uint8_t *flash;
     uint8_t in[0x8000]; size_t in_len; int in_escape, in_frame;
@@ -65,6 +74,7 @@ static struct {
     long data_bytes_since_attach, data_packets;
     uint32_t regs[64]; uint32_t reg_addr[64]; unsigned reg_count;
     /* observations */
+    unsigned flash_resets;
     unsigned efuse_writes, resets, download_resets, flash_begins, retries_same_seq, stubs, attaches, wrong_seq, cancels;
     uint32_t last_seq; int last_seq_valid;
     char console_line[256]; size_t console_len;
@@ -149,7 +159,9 @@ static void service_attach(void)
         if(m.mode == FIRMWARE && m.watchdog_armed) { m.watchdog_armed = 0; m.watchdog_at = m.now + 1000000u; }
         static const char rom[] = "ESP-ROM:esp32s3-20210327\nwaiting for download\n";
         static const char app[] = "ESP-ROM:esp32s3-20210327\nmodel firmware booted\n";
+        static const char invalid[] = "ESP-ROM:esp32s3-20210327\nInvalid image block, can't boot.\n";
         if(m.mode == ROM) emit_raw((const uint8_t *)rom, sizeof(rom) - 1, m.now);
+        else if(m.flash_dc) emit_raw((const uint8_t *)invalid, sizeof(invalid) - 1, m.now + 20000);
         else emit_raw((const uint8_t *)app, sizeof(app) - 1, m.now + 20000);
     }
     if(!m.attached && m.mode != ABSENT && m.attach_at && m.now >= m.attach_at) {
@@ -198,6 +210,11 @@ static uint32_t reg_read(uint32_t address)
 static void reg_write(uint32_t address, uint32_t value)
 {
     if(address >= 0x60007000u && address < 0x60008000u) m.efuse_writes++;
+    if(address == 0x60002000u && (value & (1u << 18))) {   /* SPI CMD: run the user command whose opcode is in USR2 */
+        uint8_t opcode = (uint8_t)reg_read(0x60002020u);
+        if(opcode == 0x99 && m.last_opcode == 0x66) { m.flash_resets++; m.flash_dc = 0; }
+        m.last_opcode = opcode;
+    }
     for(unsigned i = 0; i < m.reg_count; i++) if(m.reg_addr[i] == address) { m.regs[i] = value; return; }
     if(m.reg_count < 64) { m.reg_addr[m.reg_count] = address; m.regs[m.reg_count++] = value; }
 }
@@ -539,9 +556,10 @@ static void observations(const char *path)
 {
     FILE *f = fopen(path, "w");
     fprintf(f, "{\"efuse_writes\": %u, \"resets\": %u, \"download_resets\": %u, \"flash_begins\": %u, "
-               "\"retries_same_seq\": %u, \"stubs\": %u, \"attaches\": %u, \"wrong_seq\": %u, \"cancels\": %u, \"now_us\": %llu}\n",
-            m.efuse_writes, m.resets, m.download_resets, m.flash_begins, m.retries_same_seq, m.stubs, m.attaches,
-            m.wrong_seq, m.cancels, (unsigned long long)m.now);
+               "\"flash_resets\": %u, \"retries_same_seq\": %u, \"stubs\": %u, \"attaches\": %u, "
+               "\"wrong_seq\": %u, \"cancels\": %u, \"now_us\": %llu}\n",
+            m.efuse_writes, m.resets, m.download_resets, m.flash_begins, m.flash_resets, m.retries_same_seq, m.stubs,
+            m.attaches, m.wrong_seq, m.cancels, (unsigned long long)m.now);
     fclose(f);
 }
 
@@ -576,6 +594,7 @@ int main(int argc, char **argv)
     /* The new firmware hangs and its watchdog resets the chip 1 s after the reset into it (the bootloader's RTC
      * watchdog does this to a firmware that stops in its startup). */
     if(!strcmp(m.mutant, "watchdog")) m.watchdog_armed = 1;
+    if(!strcmp(m.mutant, "hpm-dc")) m.flash_dc = 1;
     /* The device is running its firmware and attached when the session starts. */
     m.mode = FIRMWARE; m.attach_at = 1; m.now = 0;
     service_attach(); advance(1);

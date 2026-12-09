@@ -34,6 +34,10 @@ SunstoneOS USB serial class. The OS contains no flashing code.
 6. Disables the RTC and super watchdogs, which otherwise reset the chip in download mode over USB-Serial-JTAG (the same
    register writes esptool makes), and loads the part's flasher stub.
 7. Reads the flash size from the SPI flash ID.
+8. Resets the flash chip with the JEDEC software reset (0x66, then 0x99), as esptool does when it attaches the flash. A
+   chip reset leaves the flash as the old firmware set it. ESP-IDF's high-performance mode with changed dummy cycles
+   (SPI_FLASH_HPM_DC, used by mimus) then makes the ROM misread a DIO-mode bootloader, and the new firmware does not
+   boot ("Invalid image block, can't boot").
 
 `espflash_write` then checks the regions as a set before it writes anything. Each region must be non-empty, start on a
 4 KiB sector and have a size that is a multiple of 4 bytes. Regions must not overlap once rounded out to whole sectors,
@@ -207,14 +211,17 @@ lists the references it follows and how sure it is of each.
 The check writes two layouts (an ESP-IDF layout with bootloader, partition table, application and data partition,
 compressed and raw; and a merged image with a data region at 2 MiB) and an identify-only package. It recovers from a
 packet corrupted in transit, from a power loss in the middle of a region, and from an unplug followed by a rerun on the
-half-written chip. Its console follows a firmware whose watchdog resets the chip and enumerates it again. It requires the expected refusal for a block written wrongly (MD5), a region past the end of flash,
-overlapping regions, an unaligned region, the wrong chip, the wrong MAC, secure boot, flash encryption and secure
+half-written chip. It resets flash left in high-performance mode, so the new firmware boots. Its console follows a
+firmware whose watchdog resets the chip and enumerates it again. It requires the expected refusal for a block written
+wrongly (MD5), a region past the end of flash, overlapping regions, an unaligned region, the wrong chip, the wrong MAC, secure boot, flash encryption and secure
 download mode. No run may write an eFuse register.
 
 ## Findings in esp-serial-flasher 2.1.0
 
 - `esp_loader_get_security_info` derives `flash_encryption_enabled` from the key-purpose bits. Flash encryption is
   enabled when SPI_BOOT_CRYPT_CNT has an odd number of bits set. The component reads that count from eFuse itself.
+- The library does not reset the flash chip after attaching it, as esptool does, and keeps its SPI flash command
+  function private. The component sends the reset through the same SPI1 user-command registers itself.
 - When flash-size detection fails, the library falls back to 2 MB without reporting it. The component detects the
   size first and stores it, so the region checks use the size the chip reports.
 - `esp_loader.c` shifts 1 into the sign bit of an `int` when it builds the SPI command register. C leaves that

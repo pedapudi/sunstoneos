@@ -4,6 +4,7 @@
 #include "espflash.h"
 #include "espflash_port.h"
 #include "esp_loader_protocol.h"
+#include "esp_targets.h"
 #include <string.h>
 
 /* esptool's attempts: WRITE_BLOCK_ATTEMPTS (3) per block, done inside esp-serial-flasher with the block's sequence
@@ -152,6 +153,43 @@ static int detect_flash(struct espflash *flash)
     return ESPFLASH_OK;
 }
 
+/* One SPI flash command with no address and no data, sent through the chip's SPI1 user-command registers (the
+ * target's register table in esp-serial-flasher). The same sequence as esp-serial-flasher's own spi_flash_command,
+ * which it keeps static. */
+static esp_loader_error_t flash_command(struct espflash *flash, uint8_t opcode)
+{
+    enum { USR_COMMAND = 1u << 31, CMD_USR = 1u << 18, COMMAND_BITS_SHIFT = 28, POLLS = 10 };
+    esp_loader_t *l = &flash->loader;
+    const target_registers_t *reg = l->_reg;
+    uint32_t usr, usr2, cmd = CMD_USR;
+    RETURN_ON_ERROR(esp_loader_read_register(l, reg->usr, &usr));
+    RETURN_ON_ERROR(esp_loader_read_register(l, reg->usr2, &usr2));
+    RETURN_ON_ERROR(esp_loader_write_register(l, reg->usr, USR_COMMAND));
+    RETURN_ON_ERROR(esp_loader_write_register(l, reg->usr2, (7u << COMMAND_BITS_SHIFT) | opcode));
+    RETURN_ON_ERROR(esp_loader_write_register(l, reg->w0, 0));
+    RETURN_ON_ERROR(esp_loader_write_register(l, reg->cmd, CMD_USR));
+    for(unsigned i = 0; i < POLLS && (cmd & CMD_USR); i++) RETURN_ON_ERROR(esp_loader_read_register(l, reg->cmd, &cmd));
+    if(cmd & CMD_USR) return ESP_LOADER_ERROR_TIMEOUT;
+    RETURN_ON_ERROR(esp_loader_write_register(l, reg->usr, usr));
+    return esp_loader_write_register(l, reg->usr2, usr2);
+}
+
+/* Return the flash chip to its power-on state with the JEDEC software reset (Reset Enable 0x66, then Reset 0x99).
+ * A firmware may leave volatile settings in the flash that the ROM's boot read does not expect: ESP-IDF's high-
+ * performance mode with changed dummy cycles (SPI_FLASH_HPM_DC, which mimus uses) makes the ROM read a DIO-mode
+ * bootloader wrongly, so a firmware written over it does not boot (board entry 1796809720787368558-bf7a2b8c,
+ * "Invalid image block, can't boot"). A chip reset does not reset the flash; esptool sends the same two commands
+ * when it attaches the flash (esptool/cmds.py). The flash needs at most tens of microseconds to reset (tRST in
+ * common NOR datasheets); waiting 1 ms, as esptool does, covers it. */
+static int reset_flash_chip(struct espflash *flash)
+{
+    esp_loader_error_t e = flash_command(flash, 0x66);
+    if(e == ESP_LOADER_SUCCESS) e = flash_command(flash, 0x99);
+    if(e != ESP_LOADER_SUCCESS) return fail(flash, ESPFLASH_UNSUPPORTED_CHIP, e);
+    flash->port->base.ops->delay_ms(&flash->port->base, 1);
+    return ESPFLASH_OK;
+}
+
 static int reconnect(struct espflash *flash)
 {
     if(flash->port->gone && !espflash_port_attached(flash->port, ESPFLASH_REENUMERATE_MS))
@@ -161,6 +199,7 @@ static int reconnect(struct espflash *flash)
         status = connect_once(flash);
     if(flash->port->gone) status = fail(flash, ESPFLASH_NO_DEVICE, 0);
     if(status == ESPFLASH_OK) status = detect_flash(flash);
+    if(status == ESPFLASH_OK) status = reset_flash_chip(flash);
     flash->connected = status == ESPFLASH_OK;
     return status;
 }

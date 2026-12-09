@@ -22,6 +22,9 @@ Runs, each with its expected outcome:
   re-synchronizes, rewrites the region and completes.
 - interrupt, then a rerun: the package's interrupt_after stops the write 300 kB in and resets the chip into its partly
   written flash, as the board run does; the rerun of a normal package completes.
+- hpm-dc: the firmware running before the write left the flash in a mode the ROM cannot boot a DIO bootloader from
+  (ESP-IDF's high-performance mode with changed dummy cycles). The flash software reset after connecting clears it, and
+  the new firmware boots.
 - watchdog: the new firmware's watchdog resets the chip 1 s after the reset into it, so the device leaves the bus and
   enumerates again during the console phase. The console follows the new attachment and records it (the link record:
   one attach, one drop, same VID:PID and serial number), and captures the second boot.
@@ -208,6 +211,11 @@ def main():
     flash_holds(flash, layout_a, 'drop')
     lines.append(f"drop: power lost mid-write, {decoded['report']['resyncs']} re-sync, all regions pass")
 
+    decoded, _, seen, _ = execute('hpm-dc', 'hpm-dc', packages['layout-a'])
+    assert not host.failures(decoded) and seen['flash_resets'] >= 1, (host.failures(decoded), seen)
+    assert "can't boot" not in decoded['console'], decoded['console']
+    lines.append(f"hpm-dc: the flash took {seen['flash_resets']} software reset(s) and the new firmware booted")
+
     decoded, _, seen, _ = execute('watchdog', 'watchdog', packages['layout-a'])
     assert not host.failures(decoded), host.failures(decoded)
     link = decoded['link']
@@ -255,7 +263,7 @@ def main():
     lines.append(f'{len(refusals)} mutants refused as named; no run wrote an eFuse register')
     print('\n'.join(lines))
     print('PASS esp-flash against the ESP32-S3 model: 2 layouts, compressed and raw, identify-only, a resent packet, '
-          'a stalled device, a watchdog reset during the console, a power loss, an interrupted write and an unplug with rerun complete; 10 mutants are refused')
+          'a stalled device, flash left in high-performance mode, a watchdog reset during the console, a power loss, an interrupted write and an unplug with rerun complete; 10 mutants are refused')
 
 
 if __name__ == '__main__':
