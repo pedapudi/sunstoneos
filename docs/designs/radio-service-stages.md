@@ -898,6 +898,25 @@ port check refuses a data frame when the port is closed, when the frame is
 unencrypted on a secured link, or when its EtherType is below 1536. The board's
 receive silence is therefore the host's own refusal, not the access point's.
 
+The code shows which condition fired: the port was closed, and the
+statistics request closed it. While MM_GET_STA_INFO_REQ was in flight the
+Wi-Fi worker was not ready. The security worker took that for a lost link and
+cleared its authorization, which only a port command sets again. Sampling began
+with the upload, so the port closed for the rest of the association, and the
+network adapter stopped sending too. That is why 75451661 and 22efd11d
+delivered nothing. The vendor host (`rwnx_rx.c`) checks no packet number, port
+or encryption, because the firmware enforces all three. The host now keeps
+authorization through a liveness request and checks only what the vendor host
+checks (docs/radio-data.md).
+
+Run 1796828520397763460-f3522ea6 tested that. The upload stopped as in
+3d0af815: 229,220 bytes in 2.40 s (0.76 Mbit/s), with 126 of 6,265 pings
+answered. The application failed at its deadline (`0x757`), the return's bound
+(`0x736`) followed, and the watchdog reset lost the record. The stall check
+did not fire, so no frame waited 1.5 s in the queue. Our refusals were
+therefore a second fault, caused by the diagnostic, and the earlier stall
+remains: the upload stops at about 225 KB.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
