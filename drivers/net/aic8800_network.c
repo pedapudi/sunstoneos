@@ -1,4 +1,5 @@
 #include "aic8800_network.h"
+#include "a733_radio_profile.h"
 #include <limits.h>
 #include "aic8800_data.h"
 #include "aic8800_security.h"
@@ -438,10 +439,11 @@ void aic8800_network_poll(struct aic8800_network *n)
     /* Pack queued frames into the data worker while it takes them (aic8800_data_send): frames queued while a transfer
      * or a buffer reading is in flight go together in the next transfer, as the vendor's aggregation sends them. A
      * packed frame is copied, so its queue slot is free at once. */
+    A733_PROFILE_BEGIN(queue);
     for(;;){
         if(!n->owns_current&&xQueueReceive(n->urgent,&n->current,0)==pdPASS){n->owns_current=1;n->current_urgent=1;}
         if(!n->owns_current&&xQueueReceive(n->tx,&n->current,0)==pdPASS){n->owns_current=1;n->current_urgent=0;room(n);}
-        if(!n->owns_current)return;
+        if(!n->owns_current){A733_PROFILE_END(A733_PROFILE_TX_QUEUE,queue);return;}
         if(n->current.generation!=n->generation){aic8800_network_fault(n);return;}
         if((TickType_t)(xTaskGetTickCount()-n->current.queued)>=n->config.queue_timeout){++n->tx_dropped;n->owns_current=0;owner_event();continue;}
         if(!aic8800_network_ready(n))return;
@@ -452,7 +454,8 @@ void aic8800_network_poll(struct aic8800_network *n)
         uint64_t deadline;
         if(!a733_deadline_after(now,n->config.tx_timeout,&deadline)){aic8800_network_fault(n);return;}
         if(deadline>t->deadline)deadline=t->deadline;
-        if(!aic8800_transport_send_data_ahead(t,n->current.ethernet,n->current.bytes,n->current_urgent,deadline))return;
+        if(!aic8800_transport_send_data_ahead(t,n->current.ethernet,n->current.bytes,n->current_urgent,deadline)){
+            A733_PROFILE_END(A733_PROFILE_TX_QUEUE,queue);return;}
         n->active=1;n->owns_current=0;aic8800_address_observe(&n->address_trace,1,n->current.ethernet,n->current.bytes,now);
     }
 }

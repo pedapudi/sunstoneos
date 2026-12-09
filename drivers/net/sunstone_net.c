@@ -16,6 +16,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE. */
 #include "sunstone_net.h"
+#include "a733_radio_profile.h"
 #include "sunstone_notify.h"
 #include "a733_range.h"
 #include "FreeRTOS_IP_Private.h"
@@ -467,8 +468,10 @@ static void operation(struct sunstone_net *s,struct sunstone_net_pending *p)
 }
 static void service_step(struct sunstone_net *s)
 {
+    A733_PROFILE_BEGIN(began);
     if(atomic_load(&s->failed))aic8800_network_fault(&s->network);
     aic8800_network_poll(&s->network);
+    A733_PROFILE_BEGIN(requests);
     /* Clean link loss closes new submissions until sunstone_net_resume. */
     if(aic8800_network_lost(&s->network))atomic_store(&s->offline,1);
     struct sunstone_net_message message;
@@ -480,6 +483,7 @@ static void service_step(struct sunstone_net *s)
         for(unsigned i=0;i<SUNSTONE_NET_CLIENTS;++i)client_ready(s,i);
     }
     for(unsigned i=0;i<SUNSTONE_NET_CLIENTS;++i)operation(s,&s->pending[i]);
+    A733_PROFILE_END(A733_PROFILE_REQUESTS,requests);A733_PROFILE_END(A733_PROFILE_SERVICE,began);
 }
 static int worker_wait(struct sunstone_net *s)
 {

@@ -2,6 +2,7 @@
  * in docs/radio-transport.md; no Linux driver code or allocation is used. */
 #define AIC8800_SITE_FILE 4u
 #include "aic8800_sdio_transport.h"
+#include "a733_radio_profile.h"
 #include "aic8800_firmware.h"
 #include "aic8800_runtime.h"
 #include "aic8800_wifi.h"
@@ -160,7 +161,15 @@ static void fail_at(struct aic8800_sdio_transport *t, enum aic8800_transport_err
     t->last_result = t->card->host->result;
 }
 #define fail(t, e) fail_at((t), (e), AIC8800_SITE)
+static int observe_work(struct aic8800_sdio_transport *t, uint64_t *now);
 static int observe(struct aic8800_sdio_transport *t, uint64_t *now)
+{
+    A733_PROFILE_BEGIN(began);
+    const int ok = observe_work(t, now);
+    A733_PROFILE_END(A733_PROFILE_OBSERVE, began);
+    return ok;
+}
+static int observe_work(struct aic8800_sdio_transport *t, uint64_t *now)
 {
     if (!sunxi_sdio_time(t->card->host, now)) { fail(t, AIC8800_TRANSPORT_HOST_ERROR); return 0; }
     if (*now >= t->deadline || (t->enable_deadline && *now >= t->enable_deadline)) {
@@ -608,7 +617,12 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
                      t->rx_bytes > 512 ? 512 : 0, t->rx, t->rx_bytes, &r); break;
     default: return 0;
     }
-    if (!ok || !sunxi_sdio_submit(t->card->host, &r, deadline)) return 0;
+    if (!ok) return 0;
+    A733_PROFILE_BEGIN(submit);
+    if (!sunxi_sdio_submit(t->card->host, &r, deadline)) return 0;
+    A733_PROFILE_END(A733_PROFILE_SUBMIT, submit);
+    if (r.command == 53 && (r.argument >> 31)) A733_PROFILE_ISSUED(A733_PROFILE_CMD53_WRITE);
+    else if (r.command == 52) A733_PROFILE_ISSUED(A733_PROFILE_CMD52);
     t->pending = 1; return 1;
 }
 static void advanced(struct aic8800_sdio_transport *t)
@@ -976,6 +990,7 @@ static void poll_receive(struct aic8800_sdio_transport *t,const void *owner)
         (t->state != AIC8800_TRANSPORT_SETUP && t->state != AIC8800_TRANSPORT_IDENTITY &&
          t->state != AIC8800_TRANSPORT_FIRMWARE && t->state != AIC8800_TRANSPORT_RUNTIME)) return;
     t->entered = 1;
+    A733_PROFILE_BEGIN(transport);
     enum aic8800_transport_state state = t->state;
     uint8_t phase = t->phase, pending = t->pending, held = t->held;
     size_t cursor = t->cursor;
@@ -987,13 +1002,19 @@ static void poll_receive(struct aic8800_sdio_transport *t,const void *owner)
     if(t->state==AIC8800_TRANSPORT_FAULT)goto out;
 #endif
     if (t->pending) {
+        A733_PROFILE_BEGIN(host_poll);
         sunxi_sdio_poll(t->card->host);
+        A733_PROFILE_END(A733_PROFILE_HOST_POLL, host_poll);
         if (t->card->host->state == SUNXI_SDIO_FAULT) { fail(t, AIC8800_TRANSPORT_HOST_ERROR); goto out; }
         if (t->card->host->state != SUNXI_SDIO_DONE) goto post;
+        A733_PROFILE_END(A733_PROFILE_HOST_DONE, host_poll);
+        A733_PROFILE_FINISHED();
         if (!sunxi_sdio_take_result(t->card->host, &t->last_result)) { fail(t, AIC8800_TRANSPORT_HOST_ERROR); goto out; }
         t->pending = 0;
         if (!observe(t, &now)) goto out;
+        A733_PROFILE_BEGIN(completion);
         completed(t, now);
+        A733_PROFILE_END(A733_PROFILE_COMPLETED, completion);
         if(t->state!=AIC8800_TRANSPORT_FAULT&&t->card->host->request.command==53&&
             t->last_result.error==SUNXI_SDIO_NO_ERROR&&t->last_result.transferred&&
             t->completed_transfers!=UINT64_MAX)++t->completed_transfers;
@@ -1003,13 +1024,18 @@ static void poll_receive(struct aic8800_sdio_transport *t,const void *owner)
     if (t->state == AIC8800_TRANSPORT_SETUP || t->state == AIC8800_TRANSPORT_IDENTITY ||
         t->state == AIC8800_TRANSPORT_FIRMWARE || t->state == AIC8800_TRANSPORT_RUNTIME) {
         if (t->phase == PARSE) parse(t, now);
-        else if (!admit(t, now)) fail(t, AIC8800_TRANSPORT_HOST_ERROR);
+        else {
+            A733_PROFILE_BEGIN(admission);
+            if (!admit(t, now)) fail(t, AIC8800_TRANSPORT_HOST_ERROR);
+            A733_PROFILE_END(A733_PROFILE_ADMIT, admission);
+        }
     }
 post:
     if (t->state != AIC8800_TRANSPORT_FAULT) (void)observe(t, &now);
 out:
     if (t->state != state || t->phase != phase || t->pending != pending || t->held != held ||
         t->cursor != cursor || t->card->host->progress != host_progress || timer_fired) advanced(t);
+    A733_PROFILE_END(A733_PROFILE_TRANSPORT, transport);
     t->entered = 0;
 }
 int aic8800_transport_peek(const struct aic8800_sdio_transport *t, struct aic8800_sdio_response *out)

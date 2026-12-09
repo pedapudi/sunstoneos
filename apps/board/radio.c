@@ -6,6 +6,7 @@
 #include "sunstone_wifi_credential.h"
 #include "sunstone_wifi.h"
 #include <string.h>
+#include "a733_radio_profile.h"
 /* Present in the OS image only (apps/os); the association stage fails cleanly without them. */
 extern void os_ce_entropy_begin(void) __attribute__((weak));
 extern void os_ce_entropy_step(void) __attribute__((weak));
@@ -18,6 +19,27 @@ extern int ss_wifi_credential(const uint8_t **,size_t *,const uint8_t **,const u
 enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN };
 #ifdef SUNSTONE_A733_RADIO_IRQ
 #include "sunstone_deadline.h"
+#ifdef SUNSTONE_RADIO_PROFILE
+struct a733_radio_profile a733_radio_profile;
+/* The profile of the upload phase, carried in the record's host timeout section in place of a timeout that did not
+ * occur: the bytes "SSPROFL1" at offset 40, where the timeout keeps its lease time, and each region as 5 bytes, its
+ * ticks divided by 16 in the low 22 bits and its count in the high 18 (both saturating), from offset 0 and then 48. */
+static void profile_report(struct a733_radio_report *report)
+{
+    if(report->has_host_timeout)return;
+    uint8_t *b=(uint8_t *)&report->host_timeout;
+    _Static_assert(sizeof(report->host_timeout)==80u&&A733_PROFILE_REGIONS<=14u,"profile layout");
+    for(unsigned i=0;i<80u;++i)b[i]=0;
+    for(unsigned i=0;i<8u;++i)b[40u+i]=(uint8_t)"SSPROFL1"[i];
+    for(unsigned i=0;i<A733_PROFILE_REGIONS;++i){
+        const uint64_t ticks=a733_radio_profile.ticks[i]/16u,count=a733_radio_profile.count[i];
+        const uint64_t v=(ticks<(1u<<22)?ticks:(1u<<22)-1u)|(count<(1u<<18)?count:(1u<<18)-1u)<<22;
+        uint8_t *at=b+(i<8u?i*5u:48u+(i-8u)*5u);
+        for(unsigned j=0;j<5u;++j)at[j]=(uint8_t)(v>>(8u*j));
+    }
+    report->has_host_timeout=1;
+}
+#endif
 static int event_bind(void *,TaskHandle_t);
 static uint64_t event_deadline(void *);
 static int event_work(void *);
@@ -269,6 +291,9 @@ static void phase_follow(struct board_radio *r,uint64_t now)
     if(phase==r->phase_seen)return;
     phase_close(r,now);
     r->phase_seen=phase;
+#ifdef SUNSTONE_RADIO_PROFILE
+    a733_radio_profile.on=phase==2u; /* the current upload */
+#endif
     if(phase-1u>=4u)return;
     r->has_phases=1;r->phase_at=now;phase_counts(r,r->phase_base);
     for(unsigned i=0;i<4u;++i)r->phase_wait[i]=0;
@@ -824,6 +849,9 @@ static void flow_record(struct board_radio *r)
         const uint64_t now_us=sunstone_deadline_now_us();
         phase_follow(r,now_us);phase_close(r,now_us);
         a733_radio_report_phases(&r->report,&r->phases);
+#ifdef SUNSTONE_RADIO_PROFILE
+        profile_report(&r->report);
+#endif
     }
 #endif
 }
@@ -997,6 +1025,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
     if(atomic_load_explicit(&r->failed,memory_order_acquire)||
         (atomic_load_explicit(r->config.recovery_state,memory_order_acquire)&4))return retain(r);
     enum a733_radio_entropy_result entropy=A733_RADIO_ENTROPY_PENDING;
+    A733_PROFILE_BEGIN(entropy_began);
     if(!r->config.scan_only){
         entropy=a733_radio_entropy_poll(&r->entropy);
         if(entropy==A733_RADIO_ENTROPY_RETAINED||entropy==A733_RADIO_ENTROPY_INVALID||
@@ -1014,6 +1043,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
         if(!r->entropy_begun){os_ce_entropy_begin();r->entropy_begun=1;}
         os_ce_entropy_step();
         if(os_ce_entropy_failed()){r->assoc.flags|=64u;return retain(r);}
+        A733_PROFILE_END(A733_PROFILE_ENTROPY,entropy_began);
     }
     uint64_t now;
     if(!a733_counter_clock_now(&r->config.shared->counter,&now))return retain(r);
