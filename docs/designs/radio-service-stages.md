@@ -1035,6 +1035,75 @@ the access point's frames. Uploads ran at 10.60 and 13.14 Mbit/s and the stream 
 1.05 s). The board joined a 2.4 GHz access point; the choice by expected rate assumed 20 MHz, and the firmware reported
 HE-SU MCS 11 at 20 MHz. No 5 GHz access point appeared in the scan.
 
+The runs below used instrumentation that is not part of the shipped image: the rate control's A-MPDU counts after
+each station probe, a trace of the chip's credit readings, a trace of every SD request, and per-stage counts of lost
+received frames with the received TCP sequence's holes. It is kept on branch work/wifi-instrument-1209 (commit
+3264388cd), whose tools/radio_result.py decodes these runs' records. The peer's TCP state sampling in
+tools/lan_peer.py ships.
+
+With the full 5 GHz plan, run 1796835195851471554-b6e488cf (commit 6776efea0) joined the network on 5 GHz at 80 MHz.
+The firmware reported HE-SU MCS 10 and 11, about 540 to 600 Mbit/s on air, with no failed transmissions. The firmware
+starts transmit block-ack sessions itself: the vendor's full-MAC driver sends no block-ack request, and the only host
+inputs are ME_CONFIG's HT capabilities and a QoS TID, both as the vendor sends them. The rate control's statistics
+(ME_RC_STATS_REQ, read after each station probe) show aggregation working. The upload with the current flow control
+sent 10.3 MPDUs per A-MPDU and the stream 10.2. The reference upload, one frame per transfer, sent 1.1. So air time no
+longer limits the board: ten 1,500-byte MPDUs at this rate take about 0.3 ms. The chip still freed about 1,400 frames a
+second, about 11 ms for each 16 frames the cap allows. Uploads ran at 11.86 and 15.77 Mbit/s, the download at 10.11
+Mbit/s with the owner idle 76% of it, and the stream delivered 92 of 150 frames (p50 1.08 s).
+
+Run 1796835829254657653-fae6a0fc traced the chip's credit readings over the upload with the current flow control and
+sampled the peer's TCP state. Over 2.95 s the board read the count 14,486 times, about every 200 us while a frame
+waited. The count rose in 148 bursts. A burst freed a median of 15 frames, nearly all the frames the cap lets the chip
+hold. Bursts came a median of 15.8 ms apart (10th percentile 5.9 ms, 90th 39.6 ms, longest 53 ms), with no
+alignment to the 102.4 ms beacon interval. The board found 207 of the 253 rises by polling, with no record received
+and no card interrupt since the reading before. So neither the read cadence nor a periodic timer sets the cycle: the
+firmware frees a batch of frames at once, after a delay that varies. Power save plays no part either: ME_CONFIG sends
+ps_on and dpsm 0 and the board sends no ME_SET_PS_MODE_REQ, so the station stays awake, where the vendor turns power
+save on. The rate control counted 2.0 MPDUs per A-MPDU in this upload, against 10.3 in run b6e488cf.
+
+In the download the peer was busy sending the whole time and never limited by the board's advertised window (1.68 MB)
+or by its own send buffer. It retransmitted 130 of 2,957 segments. Its congestion window had a median of 40 segments
+(15 to 96) and its round trip a median of 43 ms, against 7 ms idle. Forty segments per 43 ms is 10.8 Mbit/s, the
+download's 10.97 Mbit/s. The board's radio path dropped no received frame; the adapter's queue refused 75 of the
+board's frames, all acknowledgements. Uploads ran at 12.12 and 12.09 Mbit/s.
+
+Across the completed runs, the frames crossing the bus in both directions stayed near 1,500 to 1,800 a second once
+transfers carried several frames. That held on 2.4 GHz at 20 MHz and on 5 GHz at 80 MHz, at A-MPDU lengths of 1.1 and
+10, with and without the frame cap, uploading and downloading. Run 1796836330763059058-d06ba8c5 traced every SD
+request. In the first 1.68 s of the upload with the current flow control, the bus was busy 43% of the time. Data
+writes took 14%: 249 writes carried 2.56 MB at about 10.9 MB/s, near the four-line bus's 12.5 MB/s at 25 MHz. Credit
+and status reads (CMD52, about 29 us each) took 29%: 16,034 of them, 64 for each data write, because a held frame
+re-reads the count until the chip frees buffers. The owner's own work between requests took most of the rest; waits
+of 0.5 ms or more were 7%. In the download, the bus was busy 13% of 5.76 s, reads at the same 10.9 MB/s. The owner
+waited 2.86 s for the card's interrupt with nothing to read, and the chip went 30 ms without traffic 42 times, so the
+host let it sleep. The bus does not set the limit; the chip is slow to free transmit buffers and to deliver received
+frames.
+
+The same run counted received frames by stage: the data worker, the network buffers and the IP task's queue dropped
+none in the download. Of 2,961 TCP data segments the adapter saw, 128 started below the highest sequence end already
+received and 13 left a hole. So about 13 segments were lost before the board and the other retransmissions were
+spurious: the peer resent data that had arrived, as its round trip rose with the board's late acknowledgements. This
+run's download ran at 5.78 Mbit/s and its uploads at 10.60 and 12.80 Mbit/s.
+
+The 42 sleeps in that download are the host's SDIO power control, which the vendor's driver runs the same way
+(aicwf_sdio.c with CONFIG_SDIO_PWRCTRL, on by default): 30 ms after the last bus transfer with nothing queued
+(SDIOWIFI_PWR_CTRL_INTERVAL), the host writes 0x02 to function 1 register 2 to let the chip's host interface sleep,
+and before the next transfer it writes 0x11 and reads the register until bit 0 clears. The vendor restarts the timer
+on every transfer, as this driver does, and its D80 patch table and system configuration set no low-power option over
+SDIO (aic_bsp_8800d80.c; the clock-gating write is commented out, and ME_SET_LP_LEVEL_REQ is sent only with
+CONFIG_AICWF_LATENCY_MODE, off by default). Station power save is off (ME_CONFIG ps_on 0, no ME_SET_PS_MODE_REQ). In
+the trace, every sleep came exactly 30 ms after the board's last transfer, an acknowledgement, and the chip raised its
+interrupt for the next received frames a median 10.3 ms later; the owner read them within about 30 us, before waking
+the chip. So the sleeps follow gaps in the sender's data, 40 to 57 ms after the board's acknowledgement, rather than
+cause them. The round trip under load matches a queue at the download's bottleneck: the peer's median window of 40
+segments, about 58 KB, takes 43 ms at 10.8 Mbit/s.
+
+After the exchange, while the security worker closed the port, a 1,024-byte CMD53 read made no progress and the
+transport faulted with a host error at its deadline. The record's controller state for that read: the command's
+response seen, 0 bytes transferred, the FIFO empty (level 0, not full), raw interrupt status 0x40000024 with no error
+bit, controller status 0x0001a106. The controller itself reported no data timeout or CRC error. This is the first such
+fault in these runs.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.

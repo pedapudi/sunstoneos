@@ -14,6 +14,10 @@ JSON. The board finds it by a UDP broadcast to PORT and connects to it over TCP.
    a 16-byte header (b'SSFR', its slot, the microseconds from the stream's origin to its first send, the frames the board
    skipped so far).
 
+This host's TCP state for the connection (TCP_INFO) is sampled every TCP_SAMPLE_S through all phases and summarized
+per phase: windows, round trips and the congestion window as spreads, and the time limited by the board's receive
+window, by this host's send buffer and busy at all as changes over the phase.
+
 Echoes go to the board and to this host's default gateway every PING_S through all four phases, so each phase's round
 trip on the board's side can be read beside this host's own leg to the access point. Echoes use an unprivileged ICMP
 socket (net.ipv4.ping_group_range must include the user's group).
@@ -138,6 +142,82 @@ class Pinger(threading.Thread):
                     entry['rtt'].append(rtt * 1000)
             result[name] = {phase: dict(spread(entry['rtt']), sent=len(entry['rtt']) + entry['lost'], lost=entry['lost'])
                             for phase, entry in phases.items()}
+        return result
+
+
+# struct tcp_info (include/uapi/linux/tcp.h), read through tcpi_rcv_wnd (236 bytes; Linux 6.2 or later). Times in
+# microseconds; windows in bytes after scaling.
+TCP_INFO_BYTES = 236
+TCP_FIELDS = {'unacked': ('I', 24), 'rtt_us': ('I', 68), 'rttvar_us': ('I', 72), 'snd_cwnd': ('I', 80),
+              'rcv_rtt_us': ('I', 92), 'rcv_space': ('I', 96), 'total_retrans': ('I', 100), 'bytes_acked': ('Q', 120),
+              'bytes_received': ('Q', 128), 'data_segs_in': ('I', 152), 'data_segs_out': ('I', 156),
+              'busy_us': ('Q', 168), 'rwnd_limited_us': ('Q', 176), 'sndbuf_limited_us': ('Q', 184),
+              'snd_wnd': ('I', 228), 'rcv_wnd': ('I', 232)}
+# Counters reported as their change over a phase; the rest as p50, p99 and maximum of the samples.
+TCP_COUNTERS = ('total_retrans', 'bytes_acked', 'bytes_received', 'data_segs_in', 'data_segs_out', 'busy_us',
+                'rwnd_limited_us', 'sndbuf_limited_us')
+TCP_SAMPLE_S = 0.1
+
+
+def tcp_info(connection):
+    raw = connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, TCP_INFO_BYTES)
+    if len(raw) < TCP_INFO_BYTES:
+        return None
+    sample = {name: struct.unpack_from('<' + kind, raw, at)[0] for name, (kind, at) in TCP_FIELDS.items()}
+    # Byte 5 tcpi_options (1 timestamps, 2 SACK, 4 window scaling); byte 6 the send scale (low 4 bits), receive (high).
+    sample['options'], sample['snd_wscale'], sample['rcv_wscale'] = raw[5], raw[6] & 15, raw[6] >> 4
+    return sample
+
+
+class TcpSampler(threading.Thread):
+    """This host's TCP state for the board's connection every TCP_SAMPLE_S, tagged with the pinger's phase. In the
+    uploads this host receives: rcv_wnd is the window it advertises and rcv_rtt_us its receive-side estimate. In the
+    download it sends: snd_wnd is the board's advertised window, snd_cwnd (segments) its own congestion window, and
+    rwnd_limited_us, sndbuf_limited_us and busy_us the time it was limited by the board's window, by its own send
+    buffer, and sending at all."""
+
+    def __init__(self, connection, pinger):
+        super().__init__(daemon=True)
+        self.connection, self.pinger = connection, pinger
+        self.stop = threading.Event()
+        self.samples = []
+
+    def run(self):
+        while not self.stop.is_set():
+            try:
+                sample = tcp_info(self.connection)
+            except OSError:
+                break
+            if sample:
+                self.samples.append((self.pinger.phase, sample))
+            self.stop.wait(TCP_SAMPLE_S)
+
+    def summary(self):
+        result = {}
+        phases = {}
+        for phase, sample in self.samples:
+            phases.setdefault(phase, []).append(sample)
+        # A phase's counters change from the last sample before it, so the time between samples counts once.
+        before = {}
+        previous = None
+        for phase, sample in self.samples:
+            if phase not in before:
+                before[phase] = previous or sample
+            previous = sample
+        for phase, samples in phases.items():
+            first, last = before[phase], samples[-1]
+            entry = {'samples': len(samples)}
+            entry.update({name: last[name] - first[name] for name in TCP_COUNTERS})
+            for name in TCP_FIELDS:
+                if name not in TCP_COUNTERS:
+                    values = sorted(s[name] for s in samples)
+                    entry[name] = {'min': values[0], 'p50': values[(len(values) - 1) // 2], 'max': values[-1]}
+            result[phase] = entry
+        if self.samples:
+            last = self.samples[-1][1]
+            result['options'] = {'timestamps': bool(last['options'] & 1), 'sack': bool(last['options'] & 2),
+                                 'window_scaling': bool(last['options'] & 4), 'snd_wscale': last['snd_wscale'],
+                                 'rcv_wscale': last['rcv_wscale']}
         return result
 
 
@@ -279,6 +359,8 @@ def serve(wait_s):
     connection.settimeout(60)
     pinger = Pinger({'board': board, 'gateway': default_gateway()})
     pinger.start()
+    sampler = TcpSampler(connection, pinger)
+    sampler.start()
     result = {'asks_answered': asks}
     progress = None  # the upload's first-byte time, bytes and last-byte time, kept if the upload does not finish
     name = UPLOADS[0]
@@ -328,6 +410,9 @@ def serve(wait_s):
             result[name] = {'bytes': count, 'seconds': round(last - first, 4), 'finished': False,
                             'mbit_s': round(count * 8 / (last - first) / 1e6, 3) if last > first else None}
     finally:
+        sampler.stop.set()
+        sampler.join()
+        result['tcp'] = sampler.summary()
         connection.close()
         end = now()
         time.sleep(PING_LOST_S)
