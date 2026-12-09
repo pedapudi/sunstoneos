@@ -274,8 +274,9 @@ host-checked:
   and the resident EL3 stop (LAST `0x01115000`), and uses the deadline in
   stage 3 below.
 
-Still open: the slot header's autonomous-boot flag (stage 4) and the
-runner's refusal of redirect-writing images on a gated port (rule 5).
+The slot header's autonomous-boot flag is implemented for stage 4 (see
+[Stage 4](#stage-4-autonomous-power-on)). Still open: the runner's refusal of
+redirect-writing images on a gated port (rule 5).
 
 ### Failure modes
 
@@ -997,22 +998,33 @@ not a measurement. The next contact shows whether it did: if the marker reads
 `0x16aa` and GP2 holds no warm record, the gate took the warm path and the
 card did not boot. The owner then repeats the unplug and waits longer.
 
-**Code changes, all host-checked before any card write.**
+**Code changes, implemented on 2026-12-08 (`work/card-boot-6-1208`) and
+host-checked.**
 
-1. *The autonomous-boot flag.* Bit 0 of the slot header's `flags`, which is
-   zero today, set by `tools/boot-slots.py plan --autonomous`. The planner
-   sets it only for an image that carries the stop-on-finish profile
-   (`os_resident_test_profile`), whose renewal ends when the application
-   finishes. That keeps failure mode F6 out: a flagged image stops after one
-   run, and the reset that follows takes the gate's warm path.
+1. *The autonomous-boot flag.* Bit 0 of the slot header's `flags`
+   ([boot-slots.md](../boot-slots.md)), set by `tools/boot-slots.py plan
+   --autonomous`. The planner sets it only when the image holds the
+   stop-on-finish profile (`os_resident_test_profile`) exactly once. That
+   image ends renewal when the application finishes, which keeps failure mode
+   F6 out: a flagged image stops after one run, and the reset that follows
+   takes the gate's warm path. A plan that changes only the flag is a new
+   plan, not a resumed one. `checks/standalone-boot-slots.py` covers the
+   refusal for an image without the profile, the flagged plan and its apply.
 2. *Stage 2 honours the flag.* Under rule 3, `a733-stage2` enters the OS when
-   the gate record carries ONCE or the selected slot's header sets the flag.
-   Otherwise it makes the RMR return (detail `0xb1`), as now. A header with any
-   other flag bit set is refused. `checks/stage2-session.py` adds three cases:
-   flag set without ONCE enters, flag clear without ONCE returns, and an
-   unknown bit is refused.
+   the gate record carries ONCE or the selected slot's header sets the flag,
+   and in both cases only when the entry consumed the gate's cold state.
+   Otherwise it makes the RMR return (detail `0xb1`), as before. A header
+   with any other flag bit set fails the header check, so the other slot is
+   tried. `checks/stage2-session.py` runs the linked entry: a flagged slot
+   enters on a cold power-up record (`0x0c028000`) with one WDT0 restart, and
+   returns with detail `0xb1` when the gate's state was not consumed or the
+   entry came from FEL. `checks/standalone-boot-loader.py` runs the linked
+   loader on card images: a flagged slot B is selected, and slot B with bit 1
+   set falls back to slot A, as the host planner predicts.
 3. *A TOC1 write.* Stage 2 is in the TOC1, so the change needs a capture, a
    drafted TOC1 write and the coordinator's approval, as for `6e0fbb97`.
+   The stopping builds (`A733_STAGE2_STOP_ARMED`) admit the flag in the
+   header check but never enter the OS.
 
 **The sequence.**
 

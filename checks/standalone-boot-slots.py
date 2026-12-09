@@ -150,6 +150,22 @@ def main():
     assert data[:512] == backup.read_bytes()[:512]
     cases.append('install-slot-a-then-monitor-extents-only')
 
+    # The autonomous-boot flag goes only to an image that carries the stop-on-finish profile.
+    flagged = out / 'flagged.img'
+    shutil.copyfile(working, flagged)
+    refused(lambda: plan(flagged, 2, 'plan-flag-refused', '--autonomous'))
+    assert not (out / 'plan-flag-refused').exists()
+    (out / 'image3').write_bytes(payloads['image2'] + slots.STOP_ON_FINISH_PROFILE)
+    tool('plan', '--allocation', allocation, '--card-image', flagged, '--image', '%s@0x41000000' % (out / 'image3'),
+         '--entry', '0x41000100', '--asset', '%s@0x44000000' % (out / 'asset2'), '--autonomous', '--output', out / 'plan-flag')
+    plan_flag = json.loads((out / 'plan-flag/plan.json').read_text())
+    assert plan_flag['autonomous'] and plan_flag['slot'] == 'B'
+    header = (out / 'plan-flag/header.bin').read_bytes()
+    assert struct.unpack_from('<I', header, 36)[0] == slots.AUTONOMOUS
+    tool('apply', '--plan', out / 'plan-flag/plan.json', '--card-image', flagged)
+    assert verify(flagged)['selected'] == 'B'
+    cases.append('autonomous-flag-only-for-stop-on-finish-image')
+
     # An install that stopped after its header must be resumed: planning the
     # same contents again would overwrite the slot that holds the old image.
     partial = out / 'partial.img'
@@ -265,6 +281,9 @@ def main():
     good = slots.pack_header('A', 5, 0x41000000, extents)
     assert slots.check_header(good, 'A', CARD_SECTORS)[0] == 'valid'
     assert slots.check_header(good, 'B', CARD_SECTORS)[0] == 'fields'
+    # The autonomous-boot flag (bit 0) is the only admitted flag (docs/designs/card-boot.md, stage 4).
+    state, parsed = slots.check_header(slots.pack_header('A', 5, 0x41000000, extents, slots.AUTONOMOUS), 'A', CARD_SECTORS)
+    assert state == 'valid' and parsed['autonomous'] and not slots.check_header(good, 'A', CARD_SECTORS)[1]['autonomous']
     assert slots.check_header(bytes(512), 'A', CARD_SECTORS)[0] == 'absent'
 
     def resealed(offset, value):
@@ -281,7 +300,8 @@ def main():
                       ('boot-area', resealed(64, struct.pack('<Q', 40959))),
                       ('beyond-card', resealed(64, struct.pack('<Q', CARD_SECTORS - 7))),
                       ('below-window', resealed(64 + 16, struct.pack('<Q', 0x40fff000))),
-                      ('entry', resealed(40, struct.pack('<Q', 0x41001000)))):
+                      ('entry', resealed(40, struct.pack('<Q', 0x41001000))),
+                      ('unknown-flag', resealed(36, struct.pack('<I', 2)))):
         assert slots.check_header(raw, 'A', CARD_SECTORS)[0] == 'fields', name
     assert slots.check_header(good[:16] + b'\x04' + good[17:], 'A', CARD_SECTORS)[0] == 'digest'
     overlap = extents + [{'first_sector': 40968, 'bytes': 100, 'load': 0x41000800, 'kind': 2, 'sha256': '00' * 32}]

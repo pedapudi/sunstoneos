@@ -68,7 +68,7 @@ SHA-256 of bytes 0..479.
 | 0 | Magic `0x41533733534c4f54` (`AS73SLOT` read as big-endian bytes) |
 | 8, 12 | Version 1; slot index, 0 for A and 1 for B |
 | 16, 24 | Generation, nonzero; its bitwise complement |
-| 32, 36 | Extent count, 1..4; flags, zero |
+| 32, 36 | Extent count, 1..4; flags: bit 0 the autonomous-boot flag ([card boot, stage 4](designs/card-boot.md#stage-4-autonomous-power-on)), other bits zero |
 | 40 | Entry address, 4-byte aligned, inside the runtime image |
 | 48..63 | Reserved, zero |
 | 64 + 64*i | Extent i: first sector, byte length, load address, kind, reserved word, SHA-256 |
