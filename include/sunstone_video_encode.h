@@ -46,6 +46,13 @@ int ss_video_encode_close(void);
  * offsets are page aligned. The two
  * extents must not overlap. The owner stages the picture in memory the device reads, never lets the device see the
  * application's regions, and writes the output only after the completion interrupt, the drain and its fault scan. */
+/* An H.264 picture (codec SS_VIDEO_CODEC_H264) uses the same job. quality must be 0: the encoder codes with a fixed quantiser (26) and the
+ * 8x8 transform (High profile). width and height are even and within caps (h264_*); input_bytes is at least the planes' extent; the access unit
+ * (Annex B: the sequence and picture parameter sets first on an IDR picture, then the slice) is written at output_offset, and the
+ * job's output_bytes is the room for it. The first picture of a stream is an IDR picture, a picture with SS_VIDEO_ENCODE_KEY starts a new
+ * sequence and the owner starts one after 29 predicted pictures; ss_video_encode_done.flags tells which. The stream keeps the first
+ * picture's size for the open, and uses one codec: a picture of the other codec or another size is refused. Pictures are coded in order,
+ * each predicted from the one before. */
 enum { SS_VIDEO_CODEC_JPEG = 0, SS_VIDEO_CODEC_H264 = 1 };
 struct ss_video_encode_job {
     uint32_t input_region, output_region;

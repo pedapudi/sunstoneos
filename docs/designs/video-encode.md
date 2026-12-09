@@ -268,48 +268,105 @@ is nearly exact and the gap is not a judgement of the device). Streams:
 The device idles 25 us between pictures. The digest of the file is now optional (`SS_VIDEO_ENCODE_HASH`): software SHA-256 of a 53 KB file was
 0.4 ms of the 0.72 ms the owner first spent per 720p picture.
 
-## H.264 (stage 3): the vendor sequence, derived for any size
+## H.264 (stage 3)
+
+### The reference model and what it fixes
 
 `tools/h264-encode-trace.py` runs the pinned library's own H.264 instructions (`H264EncOpenVer2`, `H264SetParameterVer2`, `H264InitVer2`,
-`H264EncEncodeVer2`) in isolated Unicorn for a picture of any size, stride and format, with the stage 1 reference's parameters (Baseline 66, CAVLC, fixed QP 26,
-30 fps, one reference; the level the picture needs; a 4 MiB output ring, because a 1 MiB ring fails the library's own free-space guard). It is the
-stage 3 reference model of 2026-10-21 with its inputs generated; it writes every MMIO write and every allocation. A picture of 100 by 50 or
-larger encodes (an IDR and a P picture: 72 writes each); 64 by 64 and smaller fail in the library, whose smallest picture is therefore between 96 and
-100 wide; the grid below runs from 96 by 96 to 2560 by 1440 (3840 by 2160 fails in the harness's memory model, not in the library).
+`H264EncEncodeVer2`) in isolated Unicorn for a picture of any size, stride and format, with the parameters of the stage 1 reference: CAVLC, fixed
+QP 26, 30 frames a second, one reference picture, a 2,000,000 bits a second rate, the level that the picture needs, a 4 MiB output ring (a 1 MiB ring
+fails the library's own free-space guard) and, by default, profile 100. It is the stage 3 reference model of 2026-10-21 with its inputs generated. It
+records every register write, every allocation and, after each picture, the memory. A picture from 96 by 48 up to 4096 by 2304 encodes (an IDR and a P
+picture: 72 writes each). The library fails to initialise at 64 by 64, 96 by 32 and 2048 by 16 (it accepts 72 by 96 and 96 by 48); the executor starts at 96 by 48 as a limit of this stage, and the
+level table of the model ends at 36,864 macroblocks (level 5.2), so those are the executor's limits, refused rather than approximated. The sides must be
+even, because the stream crops in units of two pixels.
 
-What the 22 sizes and the formats show, against the fixed VGA sequence of `drivers/video/a733_video_h264_encode.c` (the same registers as the JPEG
-executor for the picture: the size words, the format code, the three plane addresses):
+The executor (`drivers/video/a733_video_h264_encode.c`) takes everything from the picture, and `checks/video-encode-h264.py` requires it to equal
+the library for 39 pictures (sizes that are and are not multiples of 16, strides beyond the width, the four formats; the buffer sizes, the 68
+programming words of the IDR and of the first P picture, the miscellaneous buffer's contents and the parameter sets) and refuses 11 pictures outside its
+limits; 28 mutants, each changing one rule, must make a picture of the grid differ.
 
-| Word | Closed form (every size of the grid) |
+| Word or buffer | Rule |
 | --- | --- |
-| ENCPP+0x00, +0x04, +0x08, +0x14, +0x2c, +0x7c, +0x80 | as the JPEG executor's: 8-pixel units, 16-pixel columns, the format code in bits 31:24, the planes by stride and height |
-| ENC+0x08, picture 0 and P | 0x1a in the low byte, with k = ceil(macroblock columns / 48) in bits 11:10 (the library's size class: 1 to 704 wide, 2 to 1280, 3 to 2048, 4 to 2560), and bit 8 set on P pictures of 256 by 144 or larger |
-| ENC+0x48 (P pictures of 256 wide or more; 0 below) | floor(3 w / 80) in bits 31:16 and floor(w / 160) in bits 15:0 |
-| ENC+0x4c (the same) | floor(w / 5) in bits 31:16 and floor(13 w / 80) in bits 15:0 |
+| ENCPP+0x00, +0x04, +0x08, +0x14, +0x2c, +0x7c, +0x80 | as the JPEG executor's: 8-pixel units, 16-pixel columns, the format code in bits 31:24 (an IDR sets bit 17 of +0x08, a P picture does not), the planes by stride and height |
+| ENC+0x08 | 0x1a, with k = ceil(macroblock columns / 48) in bits 11:10, and bit 8 on a P picture whose 16-aligned width is above 192 |
+| ENC+0x48, +0x4c (a P picture of aligned width above 192; 0 below) | with a the 16-aligned width: floor(3 a / 80) and floor(a / 160), floor(a / 5) and floor(13 a / 80), as 16-bit pairs |
+| ENC+0x88, 0x80, 0x84, 0x8c | the bit position after the CPU-written slice header (80 bits for an IDR, 72 for a P picture, from the ring offset of the picture), the ring's start and end addresses, and its size in bits |
+| ENC+0xba0, 0xba4 | the reference picture's luma and chroma, in 256-byte units; 0xbb0, 0xbb4 the picture being built; 0xbb8, 0xbbc the two auxiliary buffers (reference, current); 0xbc0, 0xbc4 the line buffers; 0xb9c the miscellaneous buffer. Picture k builds into pair k mod 2 and references the other; an IDR names pair 0 as both |
 
-The words 0x48 and 0x4c describe the P picture's search window by the width; all fifteen widths from 256 to 2560 follow the forms, which were found by
-comparing the traces and not yet by a host check against a driver. The output ring is the 4 MiB the parameter block asks for. The reconstruction buffers
-(two, luma and chroma together), the auxiliary buffers, the line buffers and the one miscellaneous buffer have these sizes, in bytes:
+Buffer sizes, from the allocation code (`H264InitVer2`, anchors in [h264-encode-native.md](../h264-encode-native.md)), with w16 and h16 the sides rounded up to 16,
+mw and mh in macroblocks, and pitch = w16 rounded up to 32:
 
-| Picture | Reconstruction | Auxiliary | Line | Miscellaneous |
-| --- | --- | --- | --- | --- |
-| 96 by 96 | 18,432 | 2,016 | 768 | 572 |
-| 128 by 128 | 32,768 | 2,400 | 1,024 | 596 |
-| 320 by 240 | 122,880 | 3,744 | 2,560 | 680 |
-| 640 by 480 | 491,520 | 11,040 | 5,120 | 860 |
-| 1280 by 720 | 1,474,560 | 25,344 | 10,240 | 1,040 |
-| 1920 by 1080 | 3,317,760 | 51,040 | 15,360 | 1,316 |
-| 2560 by 1440 | 5,734,400 | 84,672 | 20,480 | 1,580 |
+| Buffer | Bytes |
+| --- | --- |
+| Reconstruction (two) | luma: ((h16 + 71) & ~63) * pitch, then chroma: (((h16 + 127) & ~127) * pitch) / 2 (0x24b8c; the chroma plane starts at the luma plane's size) |
+| Auxiliary (two) | (2 * (mw rounded up to 32) + 32 * ceil(mw / 48)) * ((h16 + 72) / 8) (0x250c4) |
+| Line (two) | 8 * w16 (0x25278) |
+| Miscellaneous | 500 + 12 * mh (0x25324) |
 
-The line buffer is 8 bytes a column of the width; the reconstruction, auxiliary and miscellaneous sizes are not a single product of the aligned sides
-(960 by 540 is 860,160 bytes, against 921,600 for 960 by 640 by 1.5) and are to be derived from the allocation code (`H264InitVer2` at
-0x24b8c to 0x24c58, anchors in [h264-encode-native.md](../h264-encode-native.md)). The addresses of the reconstruction, auxiliary and line buffers that the picture
-programs (ENC+0xb9c, 0xba4, 0xbb0 to 0xbc4) are offsets inside those allocations, so they follow from the sizes.
+The library allocates the auxiliary buffers only when a field it sets at open (offset 0x268 of its state) exceeds 5,734, and the second line buffer only when that
+field exceeds 131,087 or the width reaches 2048. The harness leaves the field above both for every size of the grid, including 96 by 48. I did not identify what the field
+holds (it is not the pixel count); the executor is the configuration in which both are allocated.
 
-Remaining for stage 3, in order: (1) the allocation formulas and the buffer-address words, then a driver check against this tool for the whole grid, as
-checks/video-encode-grid.py does for JPEG; (2) the CPU-written stream headers for any size (the SPS with the picture's size and level, the PPS, the slice header);
-(3) the executor for any size and format, then the service: streaming on one open, the reference pair alternating, a frame ring of any depth; (4) a short stream
-on the board that the host decodes with ffmpeg and compares by PSNR with the source.
+### What the device writes into the miscellaneous buffer, and what it does not need
+
+The library writes the miscellaneous buffer before every picture (h264EncFrame, 0x2b2dc to 0x2b540): the first 512 bytes are the per-row weights it reads (zero
+here, so every row weighs 1) and then, for each macroblock row but the last, six 16-bit words, the running total of the weights scaled by 38, 26, 45, 19, 51
+and 13 over 32 and stored in the order 0, 2, 4, 1, 3, 5. `a733_h264_encode_misc` writes the same bytes; the check compares them with the library's for every
+size. On the board the output of the stream was byte for byte the same with and without them (runs 1796827255391715849-b5022301 and 1796827667786622794-539caec8), so at a fixed
+quantiser the rate unit does not use the table; the executor writes it because the library does and the part is documented by the library, not by its use.
+
+### The parameter sets: the device codes High profile
+
+The first two board streams were rejected by ffmpeg at the first macroblock (an intra 4x4 mode that needs a left neighbour; luma PSNR 16 dB). The
+register file was the library's, so the cause was in what describes the stream. Parsing the first macroblock by hand showed the extra bit that a High
+profile intra macroblock carries after its type: the device always codes `transform_size_8x8_flag` and the 8x8 tools. The registers that the library writes
+do not depend on the profile (the traces for profiles 66, 77 and 100 differ only in the CPU-written parameter sets), so a Baseline or Main header describes a
+stream the device does not write. The executor writes the sets the library writes for profile 100: level, 4:2:0 at 8 bits, one reference, `direct_8x8_inference_flag` 1, the crop
+of the padding in units of two pixels, and in the picture parameter set the 8x8 transform on (`a733_h264_encode_headers`; the check compares it with the library for every size). With these
+the same bytes decode, all 36 pictures, with no complaint from ffmpeg.
+
+The slice header's first bytes are written by the CPU into the ring (`a733_h264_encode_prefix`): for an IDR picture a start code, the NAL header and 40 bits (first
+macroblock 0, slice type 7, frame number 0, picture order count 0, no long-term marking, QP delta 0, the deblocking filter on); for a P picture a start code, the
+header and the frame number k and picture order count 2k of its place in the sequence. The sequence parameter set, picture parameter set and the IDR slice are one access unit; the
+service copies the parameter sets to the front of every IDR access unit.
+
+### The service
+
+One coded sequence is an IDR picture and up to 29 predicted ones (the 12-bit counters and the library's own key interval); `SS_VIDEO_ENCODE_KEY` starts a new sequence at
+any picture and the owner starts one after the 29th. The picture size is fixed for the open: the first picture's size sets the sizes of the owner's buffers,
+which the part's reconstruction memory requires. The owner takes the ring (4 MiB, cached memory with its lines maintained by range), the two reconstructions,
+the two auxiliary and line buffers and the miscellaneous buffer from the ledger once, each between two device pages that no master maps, and attaches master 3 with the application's input region (read
+only, mapped whole, as for JPEG) and those nine extents. Each picture is served alone, on the shared encoder's cold start and identity:
+
+1. prepare: the picture's parameters against the part, its regions against the ledger, the range clean of the input;
+2. start: the library's sequence on the shared encoder (the executor, `a733_h264_encode_platform_attach`: reset, enables, the 68 words, the status clear, the header handshake of a P picture), the CPU
+   writing the slice header and the miscellaneous table first, INTID 80 armed before the trigger;
+3. wait for INTID 80; the executor reads the status and the bit count, the owner acknowledges the completion;
+4. the fault scan of master 3, the ring's range dropped from the cache, the parameter sets (IDR) and the entropy data copied into the application's output region;
+5. the answer: size, status, stamps, and `SS_VIDEO_ENCODE_DONE_KEY` for an IDR picture.
+
+A picture that does not fit its output slot is refused (the stream goes on, and the application sees the sizes in the answer); a picture needing more than 2 MiB cannot be written (the ring is 4 MiB and
+the executor starts a picture at most 2 MiB into it).
+
+### Board results (640 by 480 and 1280 by 720, PLL_VE1 at 624 MHz, 36 pictures each, port 3-1)
+
+| | 640 by 480 (run 1796828064590632531-81b03e91) | 1280 by 720 (run 1796828405693091129-3f2a7810) |
+| --- | --- | --- |
+| Pictures per second | 628 | 277 |
+| Device time per picture | 1.00 ms | 2.97 ms |
+| Latency from submit to answer | median 1.59 ms, p99 3.18 ms | median 3.61 ms, p99 6.50 ms |
+| Owner CPU per picture | median 0.59 ms, first 2.24 ms | median 0.63 ms, first 3.77 ms |
+| IDR / predicted picture | 9.7 KB / 4.9 KB | 38.4 KB / 17.5 KB |
+| ffmpeg decode, PSNR against the source | none rejected; luma 45.7 to 47.1 dB, Cb 47.4 to 49.5, Cr 40.1 to 49.1 | none rejected; luma 44.2 to 45.6 dB, Cb at least 47.5, Cr at least 40.2 |
+
+The prediction before the first run said the QP 26 error would put the PSNR near 36.6 dB (the mean square of a uniform quantiser with step 13); the measured
+46 dB is 9 dB higher because the test picture is smooth and most blocks code no residual. The prediction for the 1280 by 720 IDR size (28 KB) was low; the device time followed
+the macroblock count (3,600 against 1,200: 3.0 ms against 1.0 ms).
+
+The device idles about 0.6 ms between pictures, 37 percent of the 1.6 ms period at 640 by 480: each picture runs the executor's whole sequence (each of the 85 register reads and writes of the
+picture under its own register-lock hold), while the JPEG stream writes only the words that change. The sequence is the library's, so which of its words a later picture may skip has to be shown by the
+same method as for JPEG (the register file of a later picture equals the full sequence's in the words it writes), then run; it is the next stage's work, not this one's.
 
 ## Stages
 
@@ -317,7 +374,7 @@ on the board that the host decodes with ffmpeg and compares by PSNR with the sou
    source (above). The JPEG programming is the pinned vendor trace's, which has never run on a board, so the first run tests it as
    well as the clock; a bad picture will show in the output and the record.
 2. Repeated frames of any size, quality and format on one open (below).
-3. H.264, from the existing binding.
+3. H.264: the executor for any size, the service stream and the board streams at 640 by 480 and 1280 by 720 (above).
 
 ## Stage 2 plan
 
