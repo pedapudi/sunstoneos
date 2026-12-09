@@ -24,16 +24,16 @@
 #else
 #define OS_WITH_DMA(...)
 #endif
-/* The headset is an object library that an image links when its application declares the headset device
- * (cmake/sunstone-image.cmake): SUNSTONE_A733_OS_HEADSET is defined for that library and for the image's own tables,
+/* The headset is an object library that an image links when its application lists it in LIBRARIES
+ * (add_sunstone_application): SUNSTONE_A733_OS_HEADSET is defined for that library and for the image's own tables,
  * never for the OS core, which reaches the library through weak references. */
 #ifdef SUNSTONE_A733_OS_HEADSET
 #define OS_WITH_HEADSET(...) __VA_ARGS__
 #else
 #define OS_WITH_HEADSET(...)
 #endif
-/* The video decoder service likewise (SUNSTONE_A733_OS_VIDEO_DECODE): an image links it when its application declares
- * the video-decode device. */
+/* The video decoder service likewise (SUNSTONE_A733_OS_VIDEO_DECODE): an image links it when its application lists
+ * sunstone-a733-os-video-decode in LIBRARIES. */
 #ifdef SUNSTONE_A733_OS_VIDEO_DECODE
 #define OS_WITH_VIDEO_DECODE(...) __VA_ARGS__
 #else

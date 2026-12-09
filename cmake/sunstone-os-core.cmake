@@ -467,7 +467,8 @@ foreach(service audio headset gpu npu radio video-decode)
     target_link_libraries(sunstone-a733-os-${service} PRIVATE sunstone-os-settings)
     list(APPEND os_external_inputs ${service_sources})
     if(service STREQUAL "video-decode")
-      # Linked per image, by the application's manifest, with the decoder binding unless the core already has it.
+      # Linked into an image whose application lists it in LIBRARIES, with the decoder binding unless the core already has
+      # it. The image's tables take its start entry from the definition.
       if(NOT SUNSTONE_A733_OS_USB_JPEG)
         set(video_decode_binding drivers/video/a733_video_platform.c drivers/video/a733_video_unit.c
           drivers/video/a733_video_jpeg.c drivers/video/a733_video_jpeg_run.c)
@@ -475,10 +476,13 @@ foreach(service audio headset gpu npu radio video-decode)
         target_sources(sunstone-a733-os-video-decode PRIVATE ${video_decode_binding})
         list(APPEND os_external_inputs ${video_decode_binding})
       endif()
-      target_compile_definitions(sunstone-a733-os-video-decode PRIVATE SUNSTONE_A733_OS_VIDEO_DECODE=1)
+      target_compile_definitions(sunstone-a733-os-video-decode PRIVATE SUNSTONE_A733_OS_VIDEO_DECODE=1
+        INTERFACE SUNSTONE_A733_OS_VIDEO_DECODE=1)
     elseif(service STREQUAL "headset")
-      # Linked per image, by the application's manifest (cmake/sunstone-image.cmake), not into every image.
-      target_compile_definitions(sunstone-a733-os-headset PRIVATE SUNSTONE_A733_OS_HEADSET=1
+      # Linked into an image whose application lists it in LIBRARIES, not into every image. The image's tables take its
+      # start entry from the definition.
+      target_compile_definitions(sunstone-a733-os-headset INTERFACE SUNSTONE_A733_OS_HEADSET=1
+        PRIVATE SUNSTONE_A733_OS_HEADSET=1
         SUNSTONE_BLUETOOTH_HEADSET=1 SUNSTONE_BLUETOOTH_CAPTURE_PROFILE=1 SUNSTONE_BLUETOOTH_MSBC=1)
       target_include_directories(sunstone-a733-os-headset BEFORE PRIVATE ${os_headset_include_dirs})
       set_source_files_properties(${os_sbc_sources} TARGET_DIRECTORY sunstone-a733-os-headset

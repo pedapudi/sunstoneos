@@ -675,31 +675,32 @@ def c_tables(m):
              sd_guard, '    {193,0,0xd8,os_sd_irq},', '#endif',
              '#if defined(SUNSTONE_A733_OS_HEADSET) && defined(SUNSTONE_A733_OS_HEADSET_IRQ)',
              '    {35,0,0xd8,os_headset_uart_irq},', '#endif',
-             ] + (
-             # The radio module's line, for an application that declares the radio: its owner runs only when the session
-             # grants the radio device. A line whose owner never runs has no one to clear it before the CPU return
-             # (checks/returning-irq-owners.py).
-             ['#ifdef SUNSTONE_A733_RADIO_IRQ', '    {194,0,0xd8,os_radio_irq},', '#endif'] if declared & DEVICES['radio'] else []) + [
+             # Every linked service's line is routed here, and each owner enables its line at start or at open
+             # (docs/designs/application-manifest-removal.md, stage 6). A line whose owner never starts stays quiet: its
+             # controller is unpowered or held in reset until the owner starts it, as for a declared device that a session
+             # does not grant. The radio module's line is routed in the radio station's build (SUNSTONE_A733_OS_RADIO_SCAN),
+             # the one image whose sessions start its owner.
+             '#if defined(SUNSTONE_A733_RADIO_IRQ) && defined(SUNSTONE_A733_OS_RADIO_SCAN)', '    {194,0,0xd8,os_radio_irq},',
+             '#endif',
              # DMA0's one line: the I2S stream's, or in an image with the RAM-copy service the handler of whichever
-             # of the two the session granted. The I2S stream alone owns it only for an application that declares I2S
-             # capture. The hardware-facts probe takes the line itself.
+             # of the two the session granted. The hardware-facts probe takes the line itself.
              '#ifndef SUNSTONE_A733_HW_FACTS', '#ifdef SUNSTONE_A733_OS_DMA', '    {143,0,0xd8,os_dma0_irq},',
-             ] + (['#else', '    {143,0,0xd8,os_audio_irq},'] if declared & DEVICES['audio-i2s'] else []) + [
-             '#endif', '#endif',
+             '#else', '    {143,0,0xd8,os_audio_irq},', '#endif', '#endif',
              # The GPU (GIC_SPI 63) on the service core, where os_gpu_queue_start_entry runs its worker.
              '#ifdef SUNSTONE_A733_OS_GPU', '    {95,A733_SMP_SERVICE_CORE,0xd8,os_gpu_queue_irq},', '#endif',
              ] + ['    {%d,0,0xd8,os_i2c_irq_%s},' % (intid, symbol) for _, intid, symbol in I2C_BUSES.values()] + ['    {%d,0,0xd8,os_serial_irq_%s},' % (intid, name) for name, (_, intid) in SERIAL_PORTS.items()] + [
              # The RTC alarm (GIC_SPI 196): every image starts its owner, which disarms an alarm left from before the boot.
-             '    {228,0,0xd8,os_rtc_irq},'] + (
-             # The G2D (GIC_SPI 51) and video decoder (ve@1c0e000, GIC_SPI 49) lines, for an application that declares
-             # the device; each service enables its INTID in its own start entry (docs/designs/one-os-image.md).
-             ['    {83,0,0xd8,os_g2d_irq},'] if declared & DEVICES['g2d'] else []) + (
-             ['    {81,0,0xd8,os_video_decode_irq},'] if declared & DEVICES['video-decode'] else []) + (
-             # The USB0 device controller (udc, GIC_SPI 156), for an application that declares the USB device: its owner
-             # (apps/os/usb0-wait.h) runs only when the session grants it, which the returning lifetime refuses. Without
-             # an owner the MUSB stays as the boot ROM's FEL service left it, its level line can stay asserted, and the
-             # CPU return refuses a routed line that it cannot clear (apps/os/cpu-return-spi.c, reason 32).
-             ['    {188,0,0xd8,os_usb0_irq},'] if declared & DEVICES['usb-device'] else []) + [
+             '    {228,0,0xd8,os_rtc_irq},',
+             # The G2D (GIC_SPI 51) in every image, and the video decoder (ve@1c0e000, GIC_SPI 49) where it is linked; each
+             # service enables its INTID in its own start entry (docs/designs/one-os-image.md).
+             '    {83,0,0xd8,os_g2d_irq},',
+             '#ifdef SUNSTONE_A733_OS_VIDEO_DECODE', '    {81,0,0xd8,os_video_decode_irq},', '#endif',
+             # The USB0 device controller (udc, GIC_SPI 156) in resident images only: its owner (apps/os/usb0-wait.h) runs
+             # only when the session grants it, which the returning lifetime refuses (apps/os/grants.c). Without an owner
+             # the MUSB stays as the boot ROM's FEL service left it, its level line can stay asserted, and the CPU return
+             # refuses a routed line that it cannot clear (apps/os/cpu-return-spi.c, reason 32).
+             '#ifdef SUNSTONE_IMAGE_RESIDENT', '    {188,0,0xd8,os_usb0_irq},', '#endif',
+             ] + [
              '#ifdef SUNSTONE_A733_HW_FACTS', '    {97,0,0xd8,os_hw_facts_irq},{143,0,0xd8,os_hw_facts_irq},{95,0,0xd8,os_hw_facts_irq},', '#endif', '};',
              'const unsigned a733_irq_route_count=sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0]);',
              '#include "cpu-return-spi.h"',

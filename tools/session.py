@@ -390,11 +390,8 @@ def describe(image, manifest_path=None, npu_declaration=None, host=None, clock_g
         if unknown:
             raise SessionError('devices: unknown class %s (tools/sunstone-manifest.py DEVICES)' % ', '.join(unknown))
         mask = sum(names[name] for name in set(devices))
-        # The build routes a device's interrupt only for a class the manifest declares, so admission grants no other.
-        undeclared = mask & ~(manifest['devices_required'] | manifest['devices_optional'])
-        if undeclared:
-            raise SessionError('devices: %s not declared by the manifest, so the image routes no interrupt for it' %
-                               ', '.join(name for name, bit in names.items() if bit & undeclared))
+        # The image routes every linked service's interrupt, so any class may be named; devices_for grants it when the
+        # image links its service and the facts allow it. A manifest's devices are only the default when none is named.
         declaration = {'devices_required': mask, 'devices_optional': 0}
     granted, left_out = devices_for(declaration, symbols, names, device_profile)
     plan = {'image': str(image), 'manifest': manifest, 'devices': granted, 'devices_left_out': left_out,
