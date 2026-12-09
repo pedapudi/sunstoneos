@@ -276,21 +276,23 @@ The smallest manifest, [hello-compute's](../checks/qemu-os/hello-manifest.json),
   `audio-headset`, `gpu`, `usb-mouse`, `usb-serial`, `usb-camera`, `radio`,
   `usb-device`, `g2d` and `video-decode`. A session must grant every required
   device and may grant any subset of the optional ones, with at most one capture
-  device. Admission refuses a session that grants an undeclared device
-  ([apps/os/session.c](../apps/os/session.c)). The build links the headset and
-  video-decoder services and routes the G2D and video-decoder interrupts only
-  when the manifest lists them. `tools/session.py` grants only devices whose
-  facts it holds and reports a required device it cannot grant as an error.
-- **`audio`** (sizing and harness). Rate, channels, sample bits and the minimum
-  and maximum frames of one capture. Required with a capture device; also used
-  by recorded-PCM replay. It sizes the capture buffer, and admission refuses a
-  capture length outside `min_frames` to `max_frames`.
-- **`npu`** (sizing and isolation). `slots`, `in_flight` and `graphs` are
-  required; `links`, `graph_bytes`, `tensor_bytes`, `graph_region` and `observe`
-  are optional. The session grants the NPU service only to an application that
-  declares it. The image links the declaration as `ss_application_npu` for the
-  host's session tool, and the header defines `<NAME>_NPU_IN_FLIGHT`, the depth of
-  the application's NPU ring ([NPU resources](designs/npu-resources.md)).
+  device. The devices the manifest lists are only the session's default grant:
+  `tools/session.py build --device NAME` grants any class whose service the image
+  links ([apps/os/session.c](../apps/os/session.c)). The application links the
+  headset and video-decoder services through `LIBRARIES` of
+  `add_sunstone_application`, and the image routes the interrupt of every linked
+  service at start. `tools/session.py` grants only devices whose facts it holds
+  and reports a required device it cannot grant as an error.
+- **Capture** (no manifest field). `ss_capture_open` takes the capture format
+  and the frame bounds and holds the capture buffer from the ledger; the
+  session's capture length must lie within the bounds.
+- **NPU** (no manifest field). An application that uses the NPU writes
+  `SS_APPLICATION_USES_NPU` once, and its session states the NPU bounds
+  (`tools/session.py build --npu BOUNDS.json`): `slots`, `in_flight` and
+  `graphs` are required; `links`, `graph_bytes`, `tensor_bytes`, `sequences`,
+  `observe` and `graph_input` are optional. The application opens its ring with
+  a depth and a number of joined sequences within those bounds
+  (`ss_npu_queue_open`; [NPU resources](designs/npu-resources.md)).
 
 ### Session and result
 
