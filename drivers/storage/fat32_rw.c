@@ -20,10 +20,14 @@ static void put32(uint8_t *p, uint32_t v) { put16(p, v); put16(p + 2, v >> 16); 
 static uint64_t cluster_sector(const struct fwr_volume *v, uint32_t c)
 { return v->data_start + (uint64_t)(c - 2) * v->spc; }
 
+static int settle(struct fwr_volume *v);
+
 static int dev_read(struct fwr_volume *v, uint64_t sector, uint32_t count, uint8_t *buffer)
 {
     const struct fwr_device *d = &v->cfg.device;
     if (!count || sector < v->cfg.base || sector + count > v->total_end) return FWR_REFUSED;
+    int settled = settle(v);                  /* the device takes one request at a time: a write-behind run finishes first */
+    if (settled) return settled;
     return d->read(d->context, sector, count, buffer) == 1 ? FWR_OK : FWR_IO;
 }
 
@@ -49,21 +53,39 @@ static unsigned bucket(uint32_t count)
     return b;
 }
 
+/* The size of the piece of a write that starts at `sector` with `count` sectors left. Pieces start and end on multiples of the
+ * card's write limit, so the card sees aligned pieces whatever the first sector is; with a limit of one unit or more they also end
+ * on allocation unit boundaries. */
+static uint32_t next_piece(const struct fwr_volume *v, uint64_t sector, uint32_t count)
+{
+    uint32_t n = v->max_write - (uint32_t)(sector % v->max_write);
+    if (n > count) n = count;
+    if (n < count && v->max_write >= v->au) {
+        uint64_t end = sector + n;
+        uint64_t cut = end - end % v->au;
+        if (cut > sector) n = (uint32_t)(cut - sector);
+    }
+    return n;
+}
+
+static void account(struct fwr_volume *v, uint64_t sector, uint32_t n, int is_data)
+{
+    struct fwr_wear *w = &v->wear;
+    w->writes++; w->bytes_written += (uint64_t)n * S;
+    if (is_data) w->data_bytes += (uint64_t)n * S; else w->metadata_bytes += (uint64_t)n * S;
+    w->size_histogram[bucket(n)]++;
+    uint32_t g = v->au < v->max_write ? v->au : v->max_write;
+    if (sector % g == 0 && (sector + n) % g == 0) w->au_aligned_writes++; else w->unaligned_writes++;
+}
+
 static int dev_write(struct fwr_volume *v, uint64_t sector, uint32_t count, const uint8_t *data, int is_data)
 {
     const struct fwr_device *d = &v->cfg.device;
     if (!guard(v, sector, count)) return FWR_REFUSED;
+    int settled = settle(v);
+    if (settled) return settled;
     while (count) {
-        /* Pieces start and end on multiples of the card's write limit, so the card sees aligned
-         * pieces whatever the first sector is; with a limit of one unit or more they also end on
-         * allocation unit boundaries. */
-        uint32_t n = v->max_write - (uint32_t)(sector % v->max_write);
-        if (n > count) n = count;
-        if (n < count && v->max_write >= v->au) {
-            uint64_t end = sector + n;
-            uint64_t cut = end - end % v->au;
-            if (cut > sector) n = (uint32_t)(cut - sector);
-        }
+        uint32_t n = next_piece(v, sector, count);
         if (d->yield) d->yield(d->context);
         unsigned phase = FWR_PHASE_DATA;
         if (!is_data) {
@@ -76,12 +98,7 @@ static int dev_write(struct fwr_volume *v, uint64_t sector, uint32_t count, cons
         int ok = d->write_classified ? d->write_classified(d->context, sector, n, data, phase, v->transaction_token)
                                     : d->write(d->context, sector, n, data);
         if (ok != 1) return FWR_IO;
-        struct fwr_wear *w = &v->wear;
-        w->writes++; w->bytes_written += (uint64_t)n * S;
-        if (is_data) w->data_bytes += (uint64_t)n * S; else w->metadata_bytes += (uint64_t)n * S;
-        w->size_histogram[bucket(n)]++;
-        uint32_t g = v->au < v->max_write ? v->au : v->max_write;
-        if (sector % g == 0 && (sector + n) % g == 0) w->au_aligned_writes++; else w->unaligned_writes++;
+        account(v, sector, n, is_data);
         sector += n; count -= n; data += (size_t)n * S;
     }
     return FWR_OK;
@@ -233,6 +250,10 @@ static int mount_transaction(struct fwr_volume *v, const struct fwr_config *cfg)
     v->spc = spc; v->csize = spc * S; v->reserved = reserved; v->fats = (uint8_t)fats; v->fat_sectors = fsz;
     v->root = root; v->clusters = clusters;
     v->fat1 = cfg->base + reserved; v->fat2 = v->fat1 + fsz; v->data_start = cfg->base + data;
+    { /* A run can start on an allocation unit boundary only when a cluster does: cluster sectors are data_start + k * spc. A volume formatted
+       * without that alignment has none, and a search for one would read the whole FAT to find that out, at every reservation. */
+      uint32_t a = v->spc, b = v->au; while (b) { uint32_t t = a % b; a = b; b = t; }
+      v->align_ok = v->data_start % a == 0; }
     uint32_t info = le16(b + 48);
     if (info && info != 0xffff && info < reserved) {
         uint8_t save[S];
@@ -580,7 +601,7 @@ static int find_free_run_once(struct fwr_volume *v, uint32_t want, int align, st
 
 static int find_free_run(struct fwr_volume *v, uint32_t want, int align, struct fwr_run *out)
 {
-    if (align && (uint64_t)want * v->csize >= (uint64_t)v->au * S) {
+    if (align && v->align_ok && (uint64_t)want * v->csize >= (uint64_t)v->au * S) {
         int r = find_free_run_once(v, want, 1, out);
         if (r == FWR_OK && out->length == want) return r;
         if (r != FWR_OK && r != FWR_FULL) return r;
@@ -991,6 +1012,30 @@ static uint32_t flush_unit(const struct fwr_file *f)
     return unit > half || !unit ? 1 : unit;
 }
 
+/* The next device write of a flush that has written the file up to offset o and ends at `end`: one contiguous run of the file's
+ * clusters. Returns 0 with its sector and count, 1 when nothing more may be written now (the run would end inside an allocation
+ * unit and the buffer is not full), or a negative status. *stop is set when the run ends the flush (cut at a unit boundary). */
+static int plan_run(struct fwr_file *f, uint64_t o, uint64_t end, int unaligned_ok, uint64_t *sector_out, uint64_t *sectors_out, int *stop)
+{
+    struct fwr_volume *v = f->volume;
+    uint32_t c, n;
+    int r = contig_from(f, o / v->csize, &c, &n);
+    if (r) return r;
+    uint64_t sector = cluster_sector(v, c) + (o % v->csize) / S;
+    uint64_t seg = (uint64_t)n * v->csize - o % v->csize;
+    if (seg > end - o) seg = end - o;
+    uint64_t sectors = seg / S;
+    *stop = 0;
+    if (o + seg == end && !unaligned_ok) {
+        uint32_t unit = flush_unit(f);
+        uint64_t e = sector + sectors, cut = e - e % unit;
+        if (cut <= sector) return 1;
+        if (cut < e) { sectors = cut - sector; *stop = 1; }
+    }
+    *sector_out = sector; *sectors_out = sectors;
+    return 0;
+}
+
 static int64_t flush_data(struct fwr_file *f, int final)
 {
     struct fwr_volume *v = f->volume;
@@ -1004,19 +1049,11 @@ static int64_t flush_data(struct fwr_file *f, int final)
     if (r) return r;
     uint64_t o = boff;
     while (o < end) {
-        uint32_t c, n;
-        if ((r = contig_from(f, o / v->csize, &c, &n))) return r;
-        uint64_t sector = cluster_sector(v, c) + (o % v->csize) / S;
-        uint64_t seg = (uint64_t)n * v->csize - o % v->csize;
-        if (seg > end - o) seg = end - o;
-        uint64_t sectors = seg / S;
-        int last = o + seg == end, stop = 0;
-        if (last && !unaligned_ok) {
-            uint32_t unit = flush_unit(f);
-            uint64_t e = sector + sectors, cut = e - e % unit;
-            if (cut <= sector) break;
-            if (cut < e) { sectors = cut - sector; stop = 1; }
-        }
+        uint64_t sector, sectors;
+        int stop;
+        r = plan_run(f, o, end, unaligned_ok, &sector, &sectors, &stop);
+        if (r < 0) return r;
+        if (r) break;
         while (sectors) {
             uint32_t piece = sectors > 0x7fffffffu ? 0x7fffffffu : (uint32_t)sectors;
             if ((r = dev_write(v, sector, piece, f->buffer + (o - boff), 1))) return r;
@@ -1032,16 +1069,99 @@ static int64_t flush_data(struct fwr_file *f, int final)
     return (int64_t)(o - boff);
 }
 
+/* Write-behind: hand the device the next run of the file's data and return without waiting for the card. Returns 1 when a run is
+ * under way (volume->flushing is the file), 0 when nothing was started (too little to write at an aligned end, or the device
+ * did not take it), or a negative status. The buffer then holds the run from its start to file offset flight_to; fwr_write goes
+ * on filling it behind the run, and finish_flight slides the rest forward once the card has the run. */
+static int start_flight(struct fwr_file *f)
+{
+    struct fwr_volume *v = f->volume;
+    const struct fwr_device *d = &v->cfg.device;
+    uint64_t boff = f->written_to & ~(uint64_t)(S - 1), end = f->size & ~(uint64_t)(S - 1);
+    int unaligned_ok = (f->size - boff) >= f->capacity;
+    if (end <= boff) return 0;
+    int r = ensure_reserved(f, (end + v->csize - 1) / v->csize);
+    if (r) return r;
+    uint64_t sector, sectors;
+    int stop;
+    r = plan_run(f, boff, end, unaligned_ok, &sector, &sectors, &stop);
+    if (r) return r < 0 ? r : 0;
+    /* One flush unit at most: the card writes in allocation units, and the caller that waits for a run waits no longer than one unit's write. */
+    uint64_t unit = flush_unit(f), unit_end = sector - sector % unit + unit;
+    if (sector + sectors > unit_end) sectors = unit_end - sector;
+    if (sectors > 0x7fffffffu || !guard(v, sector, (uint32_t)sectors)) return FWR_REFUSED;
+    if (d->yield) d->yield(d->context);
+    if (d->write_start(d->context, sector, (uint32_t)sectors, f->buffer, v->transaction_token) != 1) return 0;
+    f->flight_sector = sector; f->flight_sectors = (uint32_t)sectors; f->flight_to = boff + sectors * S;
+    v->flushing = f;
+    return 1;
+}
+
+/* The device's answer for the run under way. 0 while it is being written (and wait is zero); otherwise the bytes it wrote after
+ * the buffer has slid forward, or a negative status with the file latched. */
+static int64_t finish_flight(struct fwr_volume *v, int wait)
+{
+    struct fwr_file *f = v->flushing;
+    if (!f) return 0;
+    int st = v->cfg.device.write_status(v->cfg.device.context, wait);
+    if (!st) return 0;
+    v->flushing = NULL;
+    if (st < 0) return latch(f, FWR_IO);
+    uint64_t boff = f->written_to & ~(uint64_t)(S - 1), sector = f->flight_sector;
+    for (uint32_t left = f->flight_sectors; left;) {
+        uint32_t n = next_piece(v, sector, left);
+        account(v, sector, n, 1);
+        sector += n; left -= n;
+    }
+    v->wear.flushes++;
+    uint64_t to = f->flight_to;
+    memmove(f->buffer, f->buffer + (to - boff), (size_t)(f->size - to));
+    f->written_to = to;
+    return (int64_t)(to - boff);
+}
+
+/* Wait for the write-behind run of any file of the volume. Every other device call comes through here first. */
+static int settle(struct fwr_volume *v)
+{
+    if (!v->flushing) return FWR_OK;
+    int64_t r = finish_flight(v, 1);
+    return r < 0 ? (int)r : FWR_OK;
+}
+
+int fwr_wait(struct fwr_file *f)
+{
+    if (!f || !f->volume || f->closed) return FWR_INVALID;
+    if (f->failed) return FWR_FAILED;
+    int r = settle(f->volume);
+    return r ? r : f->failed ? FWR_FAILED : FWR_OK;
+}
+
 int64_t fwr_service(struct fwr_file *f, int force)
 {
     if (!f || f->closed) return FWR_INVALID;
     if (f->failed) return FWR_FAILED;
+    struct fwr_volume *v = f->volume;
+    int64_t done = 0;
+    if (v->cfg.device.write_start && !force) {
+        if (v->flushing) {
+            done = finish_flight(v, 0);
+            if (done < 0) return done;
+            if (v->flushing) return done;                 /* the card is still writing: the caller goes on */
+        }
+        uint64_t boff = f->written_to & ~(uint64_t)(S - 1);
+        uint64_t pending = f->size - boff, unit = (uint64_t)flush_unit(f) * S;
+        if (pending < (unit < f->capacity / 2 ? unit : f->capacity / 2)) return done;
+        int r = start_flight(f);
+        if (r < 0) return latch(f, r);
+        if (r) return done;
+        /* not taken: write it here, as a device without write-behind does */
+    } else if (settle(v)) return f->failed ? FWR_FAILED : FWR_IO;
     uint64_t boff = f->written_to & ~(uint64_t)(S - 1);
     uint64_t pending = f->size - boff, unit = (uint64_t)flush_unit(f) * S;
-    if (!force && pending < (unit < f->capacity / 2 ? unit : f->capacity / 2)) return 0;
+    if (!force && pending < (unit < f->capacity / 2 ? unit : f->capacity / 2)) return done;
     int64_t r = flush_data(f, 0);
     if (r < 0) latch(f, (int)r);
-    return r;
+    return r < 0 ? r : done + r;
 }
 
 /* Chain the clusters that now hold data: new entries first, then the link from the old tail. */
@@ -1130,6 +1250,7 @@ static int sync_transaction(struct fwr_file *f)
 int fwr_close(struct fwr_file *f)
 {
     if (!f || f->closed) return FWR_INVALID;
+    (void)settle(f->volume);                  /* the buffer is the application's again only when the device is done with it */
     int r = f->failed ? FWR_FAILED : fwr_sync(f);
     unlink_file(f);
     return r;
@@ -1490,6 +1611,8 @@ static int recover(struct fwr_volume *v)
 static int transaction_enter(struct fwr_volume *v, unsigned operation)
 {
     if (v->transaction_depth) { ++v->transaction_depth; return FWR_OK; }
+    int settled = settle(v);                  /* the owner's transaction begins only when no write-behind run is in its way */
+    if (settled) return settled;
     v->transaction_operation = operation; v->transaction_failed = 0;
     v->transaction_token = 0;
     if (v->cfg.device.transaction &&
@@ -1512,7 +1635,7 @@ static int transaction_leave(struct fwr_volume *v, int result)
 int fwr_mount(struct fwr_volume *v, const struct fwr_config *cfg)
 {
     if (!v || !cfg || !cfg->device.read || !cfg->device.write || !cfg->cluster_buffer || !cfg->fat_window ||
-        (!!cfg->device.transaction != !!cfg->device.write_classified)) return FWR_INVALID;
+        (!!cfg->device.transaction != !!cfg->device.write_classified) || (!!cfg->device.write_start != !!cfg->device.write_status)) return FWR_INVALID;
     struct fwr_config copy = *cfg;
     memset(v, 0, sizeof *v); v->cfg = copy;
     int r = transaction_enter(v, FWR_OP_MOUNT);

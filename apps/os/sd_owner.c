@@ -33,7 +33,7 @@
 #include "sunstone_notify.h"
 #define WAIT_INDEX SS_NOTIFY_REQUEST_WAIT   /* notification index a caller sleeps on; index 0 is the owner's */
 
-enum kind { K_READ, K_ASYNC_READ, K_WRITE, K_ENABLE, K_UNIT, K_REGION, K_CLOSE, K_TRANSACTION, K_CLASSIFIED_WRITE };
+enum kind { K_READ, K_ASYNC_READ, K_WRITE, K_ENABLE, K_UNIT, K_REGION, K_CLOSE, K_TRANSACTION, K_CLASSIFIED_WRITE, K_WRITE_RANGE };
 struct request {
     enum kind kind;
     uint64_t sector;
@@ -210,6 +210,23 @@ static void serve(struct request *r)
             ok = hw->write_piece(r->sector, r->count, r->source);
         retirement_written(ok);
         break;
+    case K_WRITE_RANGE: {
+        /* File data written behind the caller: the pieces of one run, each as the caller's own synchronous writes would be, from the first
+         * sector in the pieces' alignment (the multiples of OS_SD_WRITE_PIECE_SECTORS). A stop request between pieces ends the run. */
+        uint64_t sector = r->sector;
+        uint32_t left = r->count;
+        const uint8_t *data = r->source;
+        ok = 1;
+        while (left && ok) {
+            uint32_t n = OS_SD_WRITE_PIECE_SECTORS - (uint32_t)(sector % OS_SD_WRITE_PIECE_SECTORS);
+            if (n > left) n = left;
+            ok = retirement_write(FWR_PHASE_DATA, r->token) && hw->write_piece(sector, n, data);
+            retirement_written(ok);
+            if (ok && left > n && os_quiesce_requested(&storage_quiesce)) ok = 0;
+            sector += n; left -= n; data += (size_t)n * 512u;
+        }
+        break;
+    }
     case K_TRANSACTION: ok = retirement_event(r->event, r->operation, &r->token); break;
     case K_ENABLE:
         ok = !writes_enabled && transaction.session != UINT32_MAX && hw->enable_writes(r->source, r->bytes);
@@ -375,6 +392,7 @@ static uint64_t request_bound_us(const struct request *r)
         [K_ENABLE] = {OS_SD_BOUND_STEP_US, OS_SD_BOUND_BACKUP_SECTOR_US},
         [K_UNIT] = {OS_SD_BOUND_UNIT_US, 0},          [K_REGION] = {OS_SD_BOUND_STEP_US, 0},
         [K_TRANSACTION] = {OS_SD_BOUND_STEP_US, 0},   [K_CLOSE] = {OS_SD_BOUND_CLOSE_US, 0},
+        [K_WRITE_RANGE] = {OS_SD_BOUND_WRITE_US, OS_SD_BOUND_WRITE_SECTOR_US},   /* a piece's bound, and a piece's share for each sector of the run (count) */
     };
     uint64_t us = bound[r->kind].fixed_us + (uint64_t)r->count * bound[r->kind].per_unit_us;
     if (os_large_reads_card() && !atomic_load(&loader_done)) us += OS_SD_BOUND_READ_US;
@@ -386,6 +404,18 @@ static int main_request_done(void)
     struct request *r = atomic_load(&main_request);
     return r && atomic_load_explicit(&r->done, memory_order_acquire);
 }
+/* The caller's wait for request r, which is posted. The main task first waits in its OS wait, up to its request's bound. The owner holds the
+ * request until it finishes, so past the bound the main task waits on as any caller does, and the supervisor stops the watchdog's renewal one
+ * progress window later. */
+static void wait_request(struct request *r)
+{
+    if (xTaskGetCurrentTaskHandle() == os_application_main_task()) {
+        atomic_store(&main_request, r);
+        main_wait(bound_from_now(request_bound_us(r)), main_request_done);
+        atomic_store(&main_request, NULL);
+    }
+    while (!atomic_load_explicit(&r->done, memory_order_acquire)) ulTaskNotifyTakeIndexed(WAIT_INDEX, pdTRUE, portMAX_DELAY);
+}
 static int post(_Atomic(struct request *) *slot, struct request *r, int wait)
 {
     atomic_fetch_add(&posting,1);
@@ -394,22 +424,14 @@ static int post(_Atomic(struct request *) *slot, struct request *r, int wait)
     }
     atomic_fetch_or(&caller_core_mask, 1u << portGET_CORE_ID());
     atomic_init(&r->done, 0);
-    r->waiter = wait || r->kind == K_ASYNC_READ ? xTaskGetCurrentTaskHandle() : NULL;
+    r->waiter = wait || r->kind == K_ASYNC_READ || r->kind == K_WRITE_RANGE ? xTaskGetCurrentTaskHandle() : NULL;
     struct request *none = NULL;
     int posted=atomic_compare_exchange_strong(slot,&none,r);
     atomic_fetch_sub_explicit(&posting,1,memory_order_release);
     if(!posted)return 0;                    /* one request per mailbox */
     xTaskNotifyGive(owner);
     if (!wait) return 1;
-    /* The main task first waits in its OS wait, up to its request's bound. The owner holds the request on this stack until
-     * it finishes, so past the bound the main task waits on as any caller does, and the supervisor stops the watchdog's
-     * renewal one progress window later. */
-    if (xTaskGetCurrentTaskHandle() == os_application_main_task()) {
-        atomic_store(&main_request, r);
-        main_wait(bound_from_now(request_bound_us(r)), main_request_done);
-        atomic_store(&main_request, NULL);
-    }
-    while (!atomic_load_explicit(&r->done, memory_order_acquire)) ulTaskNotifyTakeIndexed(WAIT_INDEX, pdTRUE, portMAX_DELAY);
+    wait_request(r);
     return atomic_load(&r->done) == 1;
 }
 
@@ -511,6 +533,29 @@ static int writer_read(void *c, uint64_t sector, uint32_t count, uint8_t *out)
     }
     return 1;
 }
+/* Write-behind (struct fwr_device write_start and write_status): one run of file data at a time, posted without waiting. The request
+ * lives here until write_status sees it finished; the task that posted it is notified when it does. */
+static struct request flight;
+static int flight_posted;
+static int writer_write_start(void *c, uint64_t sector, uint32_t count, const uint8_t *data, uint32_t token)
+{
+    (void)c;
+    if (flight_posted || !count) return 0;
+    flight = (struct request){.kind = K_WRITE_RANGE, .sector = sector, .count = count, .source = data, .token = token};
+    if (!post(&writer_slot, &flight, 0)) return 0;
+    flight_posted = 1;
+    return 1;
+}
+static int writer_write_status(void *c, int wait)
+{
+    (void)c;
+    if (!flight_posted) return -1;
+    if (wait && !atomic_load_explicit(&flight.done, memory_order_acquire)) wait_request(&flight);
+    int done = atomic_load_explicit(&flight.done, memory_order_acquire);
+    if (!done) return 0;
+    flight_posted = 0;
+    return done == 1 ? 1 : -1;
+}
 static int writer_write(void *c, uint64_t sector, uint32_t count, const uint8_t *data)
 {
     (void)c;
@@ -564,7 +609,7 @@ static int write_region(uint8_t *base, size_t bytes)
 static int writer_device(struct fwr_device *d)
 {
     if (!hw || atomic_load(&ready) != 1) return 0;
-    *d = (struct fwr_device){.context = NULL, .read = writer_read, .write = writer_write, .yield = NULL, .sectors = hw->sectors,
+    *d = (struct fwr_device){.context = NULL, .read = writer_read, .write = writer_write, .yield = NULL, .write_start = writer_write_start, .write_status = writer_write_status, .sectors = hw->sectors,
                              .au_sectors = unit_sectors, .max_write_sectors = OS_SD_WRITE_PIECE_SECTORS,
                              .transaction=writer_transaction,.write_classified=writer_classified};
     return 1;

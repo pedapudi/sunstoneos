@@ -82,6 +82,9 @@ struct a733_storage_bounds;
  *   close                                       one step, the mask and the platform's close             0.371 s */
 #define OS_SD_BOUND_READ_US (OS_SD_STEP_US + OS_SD_READ_WORST_US)
 #define OS_SD_BOUND_WRITE_US (OS_SD_STEP_US + OS_SD_WRITE_WORST_US)
+/* A run of file data written behind its caller (K_WRITE_RANGE) is a series of write pieces, each with the bound of one write; its bound is one
+ * piece's plus each sector's share of a piece's, which reaches a piece's bound more per full piece of the run. */
+#define OS_SD_BOUND_WRITE_SECTOR_US ((OS_SD_BOUND_WRITE_US + OS_SD_WRITE_PIECE_SECTORS - 1u) / OS_SD_WRITE_PIECE_SECTORS)
 #define OS_SD_BOUND_UNIT_US (OS_SD_STEP_US + OS_SD_READ_US + OS_SD_PAUSE_US)
 #define OS_SD_BOUND_STEP_US OS_SD_STEP_US
 #define OS_SD_BOUND_BACKUP_SECTOR_US OS_SD_READ_WORST_US
