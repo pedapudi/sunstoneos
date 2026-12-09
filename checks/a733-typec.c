@@ -195,6 +195,7 @@ unsigned typec_native_check(void)
         if(port.provider.state==A733_TYPEC_LOOK&&!look_saved){
             look_saved=1;typec_checkpoint(1);
             if(typec_fault_case==1)typec_partner_cc=2;
+            if(typec_fault_case==10)typec_partner_cc=3; /* Rd on both CC lines: a debug accessory */
             if(typec_fault_case==9){
                 /* An empty port: toggling finds nothing, and both owners wait for an event alone. */
                 typec_partner_cc=0;paced(100000);

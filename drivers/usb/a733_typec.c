@@ -221,8 +221,14 @@ static int step(struct a733_typec *s)
         }
         if(s->cc[pin]&&!s->measure_result)s->cc[pin]=2; /* Ra. */
         if(pin==0){++s->classification_step;measure(s,0xc8,38,A733_TYPEC_CLASSIFY);return 0;}
-        unsigned candidate=s->cc[0]==1&&s->cc[1]==0?1:s->cc[1]==1&&s->cc[0]==0?2:0;
-        /* Ra/cables requiring VCONN, audio/debug accessories remain unsupported. */
+        /* One Rd with the other line open is a sink on that line. Rd on both lines is the Type-C debug accessory: a
+         * source supplies it VBUS at default current (DebugAccessory.SRC), and its USB 2.0 pair needs no orientation, so
+         * this provider takes CC1 and monitors the attachment there. A plug that wires both CC pins to Rd shows this:
+         * the ESP32-S3 on 3-3 classified CC1 Rd, CC2 Rd (entry 1796800993333150057-efa66e80). Ra, cables requiring
+         * VCONN and audio accessories remain unsupported. */
+        const unsigned both=s->cc[0]==1&&s->cc[1]==1;
+        unsigned candidate=s->cc[0]==1&&s->cc[1]==0?1:s->cc[1]==1&&s->cc[0]==0?2:both?1:0;
+        s->debug_accessory=both;
         s->candidate=candidate;s->step=0;
         if(!candidate)s->state=A733_TYPEC_LOOK;
         else measure(s,candidate==1?0xc4:0xc8,38,A733_TYPEC_DEBOUNCE);
@@ -252,7 +258,8 @@ static int step(struct a733_typec *s)
         }
         if(s->step!=3)return -1;
         s->step=0;
-        if(!s->measure_result){s->state=A733_TYPEC_LOOK;return 0;}
+        /* The other line must still read as classified: open for a sink, Rd for a debug accessory. */
+        if(!s->measure_result!=!!s->debug_accessory){s->state=A733_TYPEC_LOOK;return 0;}
         s->polarity=s->candidate;measure(s,0xc0,0x40,A733_TYPEC_SAFE0);return 0;
     case A733_TYPEC_SAFE0:
         if(s->measure_result||(s->status&VBUSOK))return -1;

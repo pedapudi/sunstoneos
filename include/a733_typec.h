@@ -71,6 +71,7 @@ struct a733_typec {
     enum a733_typec_state state,after_measure;
     unsigned step,substep,transaction,measuring,candidate,polarity,cc[2],
         measure_result,classification_step,irq_level,
+        debug_accessory, /* The candidate shows Rd on both CC lines (see CLASSIFY in a733_typec.c). */
         enabled,prepared,bus_failed,shutdown_attempted;
     uint8_t value,status,measure_switch,measure_word;
     uint8_t device_id; /* The Device ID register as read in the ID state; 0 before. */
