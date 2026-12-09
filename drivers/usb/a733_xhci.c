@@ -706,7 +706,11 @@ static int port(struct a733_xhci *x)
     if(!rd(x,offset,&v)||(v&BIT(3)))return 0;
     x->last_portsc=v;
     if(x->detaching){x->connected=0;return 1;} /* A new connection waits for the old teardown. */
-    if(!(v&1)){
+    /* A connect-status change on an announced port is a detach even when CCS is set again: a device that resets
+     * itself can leave and return before the port is read (xHCI 1.2 section 4.19.2; the ESP32-S3 after a watchdog
+     * reset, entry 1796805794526489918-e7737e15). The port is then disabled, so the old device's state is gone; the
+     * new connection is announced after the teardown. */
+    if(!(v&1)||(x->announced&&(v&BIT(17)))){
         if(!x->announced){x->connected=0;return 1;}
         /* Only a reported connect-status change starts an orderly detach; a
          * lost CCS without CSC is uncertain. Children are torn down first. */

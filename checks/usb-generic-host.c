@@ -270,6 +270,16 @@ int main(int argc,char **argv)
         got=0;for(unsigned k=0;k<10000&&got!=1&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();got=ss_usb_serial_acquire(&b);}
         struct ss_usb_serial_identity again;
         assert(ss_usb_serial_identity(&again)==1&&again.attachment==2&&!strcmp(again.serial,"0001"));
+        assert(ss_usb_serial_release(b.token)==1);os_usb_service_dispatch();
+        /* A device that resets itself and returns before the port is read: CCS stays set, CSC is set and the port is
+         * disabled. The host tears the old device down and enumerates the new connection. */
+        registers[0x440/4]=1|(1u<<9)|(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
+        for(unsigned k=0;k<10000&&(removals<2||disables<2)&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();}
+        assert(removals==2&&disables==2&&!n.failed);
+        for(unsigned k=0;k<18000&&!tuh_mounted(1)&&!n.failed;++k)poll();assert(tuh_mounted(1)&&!n.failed);
+        for(unsigned k=0;k<10000&&!tuh_cdc_mounted(0)&&!n.failed;++k)poll();assert(tuh_cdc_mounted(0)&&!n.failed);
+        bulk_sent=0;got=0;for(unsigned k=0;k<10000&&got!=1&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();got=ss_usb_serial_acquire(&b);}
+        assert(ss_usb_serial_identity(&again)==1&&again.attachment==3);
         assert(got==1&&b.bytes==64&&!n.failed);assert(ss_usb_serial_release(b.token)==1);os_usb_service_dispatch();
         puts("PASS generic TinyUSB CP2102 zero-copy app echo, held detach lease and reattachment");
     }else{
