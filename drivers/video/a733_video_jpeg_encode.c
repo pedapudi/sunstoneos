@@ -24,6 +24,19 @@ static int valid(const struct a733_jpeg_encode_job *j)
        j->input_iova>UINT32_MAX-j->input_capacity||j->output_iova>UINT32_MAX-j->output_capacity)return 0;
     return j->input_iova+j->input_capacity<=j->output_iova||j->output_iova+j->output_capacity<=j->input_iova;
 }
+static void programmed_job(const struct a733_jpeg_encode_job *,unsigned,uint32_t *,uint32_t *);
+static void programmed(const struct a733_jpeg_encode_run *s,unsigned i,uint32_t *o,uint32_t *v)
+{programmed_job(&s->job,i,o,v);}
+void a733_jpeg_encode_frame_pairs(const struct a733_jpeg_encode_job *j,uint32_t pairs[A733_JPEG_ENCODE_FRAME_PAIRS][2])
+{
+    for(unsigned i=0;i<24;++i)programmed_job(j,i,&pairs[i][0],&pairs[i][1]);
+    pairs[24][0]=0xb18;pairs[24][1]=0x10008;
+}
+size_t a733_jpeg_encode_file_bytes(uint32_t bits,uint32_t capacity)
+{
+    if(bits<=A733_JPEG_ENCODE_HEADER_BYTES*8||bits>(capacity-2)*8||bits%8)return 0;
+    return bits/8+2;
+}
 int a733_jpeg_encode_begin(struct a733_jpeg_encode_run *s,const struct a733_jpeg_encode_ops *o,
     void *v,const struct a733_jpeg_encode_job *j,uint64_t d)
 {
@@ -32,7 +45,7 @@ int a733_jpeg_encode_begin(struct a733_jpeg_encode_run *s,const struct a733_jpeg
     *s=(struct a733_jpeg_encode_run){.job=*j,.ops=*o,.context=v,.deadline=d,.state=A733_JPEG_ENCODE_ACQUIRE};
     return tick(s)==1;
 }
-static void programmed(const struct a733_jpeg_encode_run *s,unsigned i,uint32_t *o,uint32_t *v)
+static void programmed_job(const struct a733_jpeg_encode_job *job,unsigned i,uint32_t *o,uint32_t *v)
 {
     static const uint32_t pairs[][2]={
       {0xa00,0x0050003c},{0xa04,0x00280000},{0xa08,0x00020001},{0xa14,0x28},
@@ -42,12 +55,12 @@ static void programmed(const struct a733_jpeg_encode_run *s,unsigned i,uint32_t 
       {0xb80,0},{0xb84,0},{0xb8c,0},
       {0xb04,0xc0720080},{0xb08,0xc0000000},{0xbe0,0}};
     *o=pairs[i][0];*v=pairs[i][1];
-    if(*o==0xa78)*v=(uint32_t)s->job.input_iova;
-    if(*o==0xa7c)*v=(uint32_t)s->job.input_iova+307200;
-    if(*o==0xa80)*v=(uint32_t)s->job.input_iova+384000;
-    if(*o==0xb80)*v=(uint32_t)(s->job.output_iova>>8);
-    if(*o==0xb8c)*v=s->job.output_capacity*8;
-    if(*o==0xb84)*v=(uint32_t)((s->job.output_iova+s->job.output_capacity-1)>>8);
+    if(*o==0xa78)*v=(uint32_t)job->input_iova;
+    if(*o==0xa7c)*v=(uint32_t)job->input_iova+307200;
+    if(*o==0xa80)*v=(uint32_t)job->input_iova+384000;
+    if(*o==0xb80)*v=(uint32_t)(job->output_iova>>8);
+    if(*o==0xb8c)*v=job->output_capacity*8;
+    if(*o==0xb84)*v=(uint32_t)((job->output_iova+job->output_capacity-1)>>8);
 }
 int a733_jpeg_encode_poll(struct a733_jpeg_encode_run *s)
 {
@@ -117,8 +130,9 @@ int a733_jpeg_encode_poll(struct a733_jpeg_encode_run *s)
         if(rd(s,0xb1c,&v)!=1)return -1;if(v&15)return fail(s);s->state=A733_JPEG_ENCODE_COUNT;break;
     case A733_JPEG_ENCODE_COUNT:
         if(rd(s,0xb90,&v)!=1)return -1;
-        if(v<=A733_JPEG_ENCODE_HEADER_BYTES*8||v>(s->job.output_capacity-2)*8||v%8)return fail(s);
-        s->jpeg_bytes=v/8+2;s->state=A733_JPEG_ENCODE_COPY;break;
+        s->jpeg_bytes=a733_jpeg_encode_file_bytes(v,s->job.output_capacity);
+        if(!s->jpeg_bytes)return fail(s);
+        s->bits=v;s->state=A733_JPEG_ENCODE_COPY;break;
     case A733_JPEG_ENCODE_COPY:
         r=s->ops.copied(s->context,s->token,s->jpeg_bytes,s->deadline);
         if(tick(s)!=1||r<0||(r!=0&&r!=1))return fail(s);

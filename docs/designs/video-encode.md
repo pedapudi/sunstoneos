@@ -178,6 +178,34 @@ prediction matches ffmpeg's own encoder to 0.3 dB); the device quantises the DC 
 few blocks have AC energy and the DC rule shows alone. The next run encodes a textured frame, which exercises every coefficient position,
 and the prediction then gets the measured DC rule as a stated, tested model of the part.
 
+## Stage 2 so far: streaming on one open, board result
+
+Interface: `ss_video_encode_submit` and `ss_video_encode_reap` queue pictures (four ahead) on one open; `ss_video_encode_jpeg` is one
+picture through the same queue. The application's two regions are mapped for the device whole, once, so a ring of pictures inside them
+costs no mapping; each picture's extents are page aligned, the output capacity is the job's, and the owner cleans the picture's lines and
+cleans-and-invalidates the output's by range. Picture 0 runs the executor's full sequence. Each later picture starts with one batch of 25
+stores (the 24 programming words and the trigger, plain stores to the Device mapping and one barrier) and finishes under one hold
+(status, acknowledgment, bit count). While the device encodes picture n the owner prepares n+1; at the interrupt it finishes n, starts n+1
+and only then does n's remaining work.
+
+Run `1796820439367476694-a5bd70ae` (port 3-1), 64 pictures of 640 by 480 at quality 75, three smooth for every textured one:
+
+| Term | Value |
+| --- | --- |
+| Pictures per second | 864 (device bound: 1.123 ms encode plus 26 us between pictures) |
+| Latency, submit to answer, queue of 4 | median 2.30 ms, p99 2.83 ms |
+| Device idle between pictures | 25.9 us mean, 26.9 us worst |
+| Owner CPU time per picture | 230 us median, 779 us p99 (the first pictures of the ring) |
+| Smooth pictures, fast start against full sequence | all 64 bit for bit equal: the quantiser and the reset persist |
+
+**What the device's quantiser does.** The textured picture (hashed noise on every sample) gives every coefficient position energy. Its PSNR is
+31.22, 35.15 and 35.13 dB against the standard quantiser's prediction of 31.23, 35.17 and 35.15, within 0.05 dB. AC levels differ from the
+standard rounding in 4% (luma, low positions) and 1% (chroma) of coefficients, and by one level at most. The DC level follows a clean threshold: with c the DC
+coefficient and r the remainder of c divided by the divisor q, the device raises the level from r = 3.5625 for luma at q = 8 (standard 4) and
+from r = 6.5625 for chroma at q = 9 (standard 4.5), with no block on the wrong side of it in 4,800 and 1,200 blocks. That is the cause of the smooth
+picture's chroma gap: its energy is nearly all DC. Two divisors fix two points; the quality grid supplies more, from which the arithmetic
+can be derived rather than fitted.
+
 ## Stages
 
 1. One JPEG encode of a 640 by 480 frame generated on the board, decoded on the host and compared by PSNR with the

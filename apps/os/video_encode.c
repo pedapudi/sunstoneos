@@ -62,7 +62,7 @@
 #define VE_WIDTH 640u
 #define VE_HEIGHT 480u
 #define VE_QUALITY 75u
-enum op {OPEN_OP=1,CLOSE_OP,ENCODE_OP};
+enum op {OPEN_OP=1,CLOSE_OP};
 enum {POSTED=1,DONE=2};
 /* Fault steps (ss_video_encode_fault). Steps below VE_STEP_WRITES write nothing, so a refusal there leaves the encoder
  * as it was. */
@@ -81,6 +81,17 @@ enum {
 /* One mapped extent of an application region: its CPU address (the region's memory is identity-mapped, so also its
  * physical address), the device address reserved for it with an unmapped page on each side, and its whole pages. */
 struct ve_buffer {uint8_t *cpu;uint64_t iova;uint32_t mapped,used;};
+/* One submitted picture: its job, the answer and what the owner prepared for it. */
+#define VE_QUEUE 4u
+struct ve_slot {
+    struct ss_video_encode_jpeg job;
+    struct ss_video_encode_done done;
+    int result;                     /* 1 encoded, -1 refused or failed */
+    unsigned prepared;              /* 0 not yet, 1 prepared, 2 refused */
+    uint8_t *src,*dst;
+    uint32_t in_pages,out_cap;
+    uint64_t in_iova,out_iova,begin_ticks,prepare_ticks;
+};
 const struct large_slot *os_large_slot(unsigned index);
 static TaskHandle_t owner;
 static struct {
@@ -89,12 +100,16 @@ static struct {
     struct a733_encode_platform_config config;
     struct a733_encode_platform platform;
     struct a733_jpeg_encode_run run;
-    struct ss_video_encode_jpeg job;
-    struct ss_video_encode_done done;
-    struct ve_buffer buffer[2]; /* input, output */
+    struct ve_slot slot[VE_QUEUE];
+    struct ve_buffer buffer[2]; /* the application's input and output regions, mapped whole: cpu, device address, bytes */
+    uint32_t region[2];
+    atomic_uint submitted,finished,reaped,started;
+    unsigned primed;
+    int single;
+    struct ss_video_encode_done last;
     struct gicv3_spi gic;
     uint32_t writes,drain_step,drain_value;
-    unsigned encoded,attached;
+    unsigned attached;
     atomic_uint armed,irq_seen,irq_count,stray;
     uint64_t irq_ticks;
     uint64_t pck_token;
@@ -146,14 +161,14 @@ static int admit(void *cookie,const struct a733_encode_platform_config *c,const 
     *token=VE_TOKEN;
     return 1;
 }
-/* Master 3 attached with the two buffers, the picture read-only and the output read and write (the part writes the
- * entropy data into the buffer that holds the CPU's header). */
+/* Master 3 attached with the application's two regions, mapped whole once: the input read-only, the output read and write
+ * (the part writes the entropy data after the CPU's header). The job's extents lie inside them. */
 static int memory(void *cookie,uint64_t token,const struct a733_jpeg_encode_job *j,uint64_t d)
 {
     (void)cookie;(void)d;
     const struct ve_buffer *b=ve.buffer;
-    if(token!=VE_TOKEN||j->input_iova!=b[0].iova||j->output_iova!=b[1].iova||j->input_capacity!=b[0].mapped||
-       j->output_capacity!=b[1].mapped)return -1;
+    if(token!=VE_TOKEN||j->input_iova<b[0].iova||j->input_iova+j->input_capacity>b[0].iova+b[0].mapped||
+       j->output_iova<b[1].iova||j->output_iova+j->output_capacity>b[1].iova+b[1].mapped)return -1;
     if(ve.attached)return 1;
     const struct a733_iommu_span spans[2]={
         {b[0].iova,(uintptr_t)b[0].cpu,b[0].mapped,A733_IOMMU_READ},
@@ -284,7 +299,7 @@ static int tokens(void)
         A733_GPU_RESOURCE_STABLE};
     if(!ve.initialized){
         static const struct a733_encode_platform_ops platform_ops={op_now,admit,memory,copied,op_enter,op_leave,
-            a733_encode_native_read,a733_encode_native_write,op_spin_now};
+            a733_encode_native_read,a733_encode_native_write,op_spin_now,a733_encode_native_write_batch};
         if(!a733_video_unit_native_map())return refuse(VE_STEP_CONFIG,3);
         if(!a733_encode_platform_init(&ve.platform,c,&platform_ops,NULL))return refuse(VE_STEP_CONFIG,2);
         ve.initialized=1;
@@ -406,7 +421,7 @@ static void encode_record(void)
     struct venc_check_encode *i=&ve.info.encode;
     const struct a733_jpeg_encode_run *r=&ve.run;
     i->state=r->state;i->index=r->index;i->status=r->status;i->jpeg_bytes=(uint32_t)r->jpeg_bytes;i->writes=ve.writes;
-    i->width=VE_WIDTH;i->height=VE_HEIGHT;i->input_bytes=ve.job.input_bytes;
+    i->width=VE_WIDTH;i->height=VE_HEIGHT;i->input_bytes=A733_JPEG_ENCODE_RAW_BYTES;
     for(unsigned k=0;k<2;++k){i->iova[k]=(uint32_t)ve.buffer[k].iova;i->mapped[k]=ve.buffer[k].mapped;}
     i->irq_count=atomic_load(&ve.irq_count);i->stray=atomic_load(&ve.stray);i->seen=atomic_load(&ve.irq_seen);
     i->irq_ticks=ve.irq_ticks;
@@ -435,71 +450,97 @@ static int advance_to(enum a733_jpeg_encode_state state)
     }
     return 1;
 }
-/* One JPEG picture (include/sunstone_video_encode.h): the parameters checked against the part, the picture copied into
- * mapped in place for master 3 and cleaned by range, then the executor: identity, preparation (master 3 attached by
- * memory), the resets, enables, programming and the quantiser up to the trigger, INTID 80 enabled, the trigger, the
- * completion interrupt, the acknowledgment, the bit count and the fault scan. Then the output's lines dropped by range, the
- * end-of-image marker and the file's hash. */
-static int do_encode(void)
+/* The stream (include/sunstone_video_encode.h): pictures queue, and the owner works them in order. The first goes through
+ * the executor's full sequence (identity, preparation, resets, enables, programming and quantiser); each later one starts with
+ * a single batch of the 25 words that differ (the addresses and the trigger) and finishes under one hold (status,
+ * acknowledgment, bit count), and the register stores are plain stores with one barrier before the trigger. While the device
+ * encodes picture n the owner prepares n+1 (header, cache lines); at the interrupt it finishes n, starts n+1 at once and
+ * only then does n's remaining work (the output lines, the end-of-image marker, the hash, the answer), which overlaps n+1's
+ * encode. */
+static struct ve_slot *slot_of(unsigned n){return &ve.slot[n%VE_QUEUE];}
+static void fill_geometry(struct ve_slot *f){f->done.width=VE_WIDTH;f->done.height=VE_HEIGHT;}
+/* Judge and prepare the picture: its parameters against the part, its regions against the application's ledger and the
+ * regions already mapped, then the CPU's header and the caches by range. 1 prepared, -1 refused (the slot says why; nothing
+ * has touched the device). */
+static int frame_prepare(struct ve_slot *f,unsigned seq)
 {
-    struct ss_video_encode_done *o=&ve.done;
-    memset(o,0,sizeof(*o));
-    o->magic=SS_VIDEO_ENCODE_DONE_MAGIC;o->bytes=sizeof(*o);
-    os_device_clear_fault(&ve.dev);
-    ve.limit=lease_now()+VE_CALL_US;
-    if(ve.limit>session_deadline())ve.limit=session_deadline();
-    const uint64_t begin=ss_counter_ticks();
-    RECORD(ve.info.encode.begin_ticks=begin;)
-    const struct ss_video_encode_jpeg *j=&ve.job;
-    if(ve.encoded)return refuse(VE_STEP_ENCODE,1);
+    const struct ss_video_encode_jpeg *j=&f->job;
+    memset(&f->done,0,sizeof(f->done));
+    f->done.magic=SS_VIDEO_ENCODE_DONE_MAGIC;f->done.bytes=sizeof(f->done);
+    const uint64_t from=ss_counter_ticks();
+    f->begin_ticks=from;
+    RECORD(if(seq==0)ve.info.encode.begin_ticks=from;)
+    int r;
     /* The first part takes one geometry; a request outside it is refused, never approximated. */
     if(j->format!=SS_VIDEO_FORMAT_NV12||j->width!=VE_WIDTH||j->height!=VE_HEIGHT||j->quality!=VE_QUALITY)
-        return refuse(VE_STEP_ENCODE_PARAMS,j->format<<24|j->quality);
-    if(j->input_bytes!=A733_JPEG_ENCODE_RAW_BYTES)return refuse(VE_STEP_ENCODE_INPUT,2);
-    /* The device reads and writes the application's own pages: both extents start on a page and the output is whole pages,
-     * so that the device's mapping covers nothing else. */
-    if((j->input_offset&4095)||(j->output_offset&4095)||(j->output_bytes&4095)||j->output_bytes<A733_JPEG_ENCODE_MIN_CAPACITY)
-        return refuse(VE_STEP_ENCODE_OUTPUT,3);
-    const uint32_t in_pages=(j->input_bytes+4095u)&~4095u;
-    const uint32_t out_cap=j->output_bytes>A733_JPEG_ENCODE_CAPACITY?A733_JPEG_ENCODE_CAPACITY:j->output_bytes;
-    const struct large_slot *in=region(j->input_region,j->input_offset,in_pages,0);
-    const struct large_slot *out=region(j->output_region,j->output_offset,out_cap,1);
-    if(!in)return refuse(VE_STEP_ENCODE_INPUT,0);
-    if(!out)return refuse(VE_STEP_ENCODE_OUTPUT,0);
-    uint8_t *src=(uint8_t *)(uintptr_t)(in->base+j->input_offset);
-    uint8_t *dst=(uint8_t *)(uintptr_t)(out->base+j->output_offset);
-    if((uintptr_t)src<(uintptr_t)dst+out_cap&&(uintptr_t)dst<(uintptr_t)src+in_pages)
-        return refuse(VE_STEP_ENCODE_OUTPUT,1);
-    if((uint64_t)(uintptr_t)src+in_pages>A733_IOMMU_PHYSICAL_LIMIT||(uint64_t)(uintptr_t)dst+out_cap>A733_IOMMU_PHYSICAL_LIMIT)
-        return refuse(VE_STEP_ENCODE_MEMORY,2);
-    ve.encoded=1;
-    struct ve_buffer *b=ve.buffer;
-    if(!map_extent(&b[0],src,in_pages,j->input_bytes)||!map_extent(&b[1],dst,out_cap,out_cap))
-        return refuse(VE_STEP_ENCODE_MEMORY,0);
-    /* The CPU's file header, which the part's entropy data follows, then the caches by range: the picture cleaned to memory
-     * for the device to read, and every line of the output cleaned and invalidated, so that no dirty line of the
-     * application's earlier writes is written back over the file. */
-    memcpy(dst,a733_jpeg_encode_header,A733_JPEG_ENCODE_HEADER_BYTES);
-    RECORD(const uint64_t maintenance_from=ss_counter_ticks();)
-    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN,(uintptr_t)src,in_pages)||
-       !aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)dst,out_cap))return refuse(VE_STEP_ENCODE_MEMORY,1);
-    RECORD(ve.info.encode.maintenance_ticks=ss_counter_ticks()-maintenance_from;)
+        r=refuse(VE_STEP_ENCODE_PARAMS,j->format<<24|j->quality);
+    else if(j->input_bytes!=A733_JPEG_ENCODE_RAW_BYTES)r=refuse(VE_STEP_ENCODE_INPUT,2);
+    else if((j->input_offset&4095)||(j->output_offset&4095)||(j->output_bytes&4095)||j->output_bytes<A733_JPEG_ENCODE_MIN_CAPACITY||
+            j->input_region==j->output_region)r=refuse(VE_STEP_ENCODE_OUTPUT,3);
+    else{
+        f->in_pages=(j->input_bytes+4095u)&~4095u;
+        f->out_cap=j->output_bytes>A733_JPEG_ENCODE_CAPACITY?A733_JPEG_ENCODE_CAPACITY:j->output_bytes;
+        const struct large_slot *in=region(j->input_region,j->input_offset,f->in_pages,0);
+        const struct large_slot *out=region(j->output_region,j->output_offset,f->out_cap,1);
+        if(!in)r=refuse(VE_STEP_ENCODE_INPUT,0);
+        else if(!out)r=refuse(VE_STEP_ENCODE_OUTPUT,0);
+        else if((in->base|in->bytes|out->base|out->bytes)&4095u||in->base+in->bytes>A733_IOMMU_PHYSICAL_LIMIT||
+                out->base+out->bytes>A733_IOMMU_PHYSICAL_LIMIT)r=refuse(VE_STEP_ENCODE_MEMORY,2);
+        else if(ve.buffer[0].cpu&&(ve.region[0]!=j->input_region||ve.region[1]!=j->output_region))
+            r=refuse(VE_STEP_ENCODE_MEMORY,3); /* one pair of regions per open */
+        else{
+            /* The regions are mapped whole on the first picture: a ring of pictures inside them needs no further mapping. */
+            if(!ve.buffer[0].cpu){
+                ve.region[0]=j->input_region;ve.region[1]=j->output_region;
+                if(!map_extent(&ve.buffer[0],(uint8_t *)(uintptr_t)in->base,(uint32_t)in->bytes,(uint32_t)in->bytes)||
+                   !map_extent(&ve.buffer[1],(uint8_t *)(uintptr_t)out->base,(uint32_t)out->bytes,(uint32_t)out->bytes)){
+                    ve.buffer[0].cpu=NULL;
+                    r=refuse(VE_STEP_ENCODE_MEMORY,0);f->prepared=2;return r;
+                }
+            }
+            f->src=(uint8_t *)(uintptr_t)(in->base+j->input_offset);
+            f->dst=(uint8_t *)(uintptr_t)(out->base+j->output_offset);
+            f->in_iova=ve.buffer[0].iova+j->input_offset;f->out_iova=ve.buffer[1].iova+j->output_offset;
+            /* The CPU's file header, which the part's entropy data follows, then the caches by range: the picture cleaned to
+             * memory for the device to read, and every line of the output cleaned and invalidated, so that no dirty line
+             * of the application's earlier writes is written back over the file. */
+            memcpy(f->dst,a733_jpeg_encode_header,A733_JPEG_ENCODE_HEADER_BYTES);
+            RECORD(const uint64_t m0=ss_counter_ticks();)
+            if(!aarch64_device_cache(AARCH64_CACHE_CLEAN,(uintptr_t)f->src,f->in_pages)||
+               !aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)f->dst,f->out_cap))
+                r=refuse(VE_STEP_ENCODE_MEMORY,1);
+            else{
+                RECORD(if(seq==0)ve.info.encode.maintenance_ticks=ss_counter_ticks()-m0;)
+                f->prepared=1;f->prepare_ticks=ss_counter_ticks()-from;return 1;
+            }
+        }
+    }
+    f->prepared=2;return r;
+}
+/* Start the device on prepared picture f with INTID 80 armed: 1 started, -1 failed after a write (the service is in FAULT)
+ * or refused before one. */
+static int frame_start(struct ve_slot *f,unsigned seq)
+{
+    const uint64_t from=ss_counter_ticks();
     uint32_t g[3];
+    const unsigned expect=atomic_load(&ve.started);
     if(!gic_words(g))return refuse(VE_STEP_ENCODE_IRQ,0);
-    if((g[0]|g[1]|g[2])&VE_INTID_BIT||atomic_load(&ve.irq_count))
+    if((g[0]|g[1]|g[2])&VE_INTID_BIT||atomic_load(&ve.irq_count)>expect)
         return refuse(VE_STEP_ENCODE_IRQ,(g[0]&VE_INTID_BIT?4u:0)|(g[1]&VE_INTID_BIT?1u:0)|(g[2]&VE_INTID_BIT?2u:0)|
             atomic_load(&ve.irq_count)<<8);
-    static struct a733_jpeg_encode_ops logged_ops;
-    logged_ops=*a733_encode_platform_jpeg_ops();logged_ops.write=logged_write;logged_ops.write_many=logged_many;
-    const struct a733_jpeg_encode_job job={b[0].cpu,A733_JPEG_ENCODE_RAW_BYTES,b[0].iova,b[1].iova,in_pages,out_cap};
-    memset(&ve.run,0,sizeof(ve.run));ve.writes=0;ve.drain_step=0;ve.drain_value=0;
-    if(!a733_jpeg_encode_begin(&ve.run,&logged_ops,&ve.platform,&job,ve.limit))return refuse(VE_STEP_ENCODE,2);
+    const struct a733_jpeg_encode_job job={f->src,A733_JPEG_ENCODE_RAW_BYTES,f->in_iova,f->out_iova,f->in_pages,f->out_cap};
     struct a733_jpeg_encode_run *r=&ve.run;
-    /* Everything up to the trigger. */
-    RECORD(const uint64_t program_from=ss_counter_ticks();)
-    if(advance_to(A733_JPEG_ENCODE_TRIGGER)!=1)return encode_fault(VE_STEP_ENCODE_RUN,at(r));
-    RECORD(ve.info.encode.program_ticks=ss_counter_ticks()-program_from;)
-    /* INTID 80 enabled for the trigger only: the handler masks it again on its first interrupt. */
+    if(!ve.primed){
+        static struct a733_jpeg_encode_ops logged_ops;
+        logged_ops=*a733_encode_platform_jpeg_ops();logged_ops.write=logged_write;logged_ops.write_many=logged_many;
+        memset(r,0,sizeof(*r));ve.writes=0;ve.drain_step=0;ve.drain_value=0;
+        /* The stream's deadline: the session's, not one picture's, so later pictures share the first one's binding. */
+        ve.limit=session_deadline();
+        if(!a733_jpeg_encode_begin(r,&logged_ops,&ve.platform,&job,ve.limit))return refuse(VE_STEP_ENCODE,2);
+        RECORD(const uint64_t p0=ss_counter_ticks();)
+        if(advance_to(A733_JPEG_ENCODE_TRIGGER)!=1)return encode_fault(VE_STEP_ENCODE_RUN,at(r));
+        RECORD(ve.info.encode.program_ticks=ss_counter_ticks()-p0;)
+    }
     atomic_store(&ve.irq_seen,0);
     atomic_store_explicit(&ve.armed,1,memory_order_release);
     {
@@ -507,11 +548,25 @@ static int do_encode(void)
         for(unsigned i=0;i<100&&!e;++i){e=gicv3_spi_rearm(&ve.gic);if(!e)pause_us(10);}
         if(e!=1){atomic_store(&ve.armed,0);return encode_fault(VE_STEP_ENCODE_GIC,(uint32_t)e);}
     }
-    RECORD(ve.info.encode.armed_ticks=ss_counter_ticks();)
+    RECORD(if(seq==0)ve.info.encode.armed_ticks=ss_counter_ticks();)
     const uint64_t trigger=ss_counter_ticks();
-    if(a733_jpeg_encode_poll(r)<0||r->state!=A733_JPEG_ENCODE_WAIT)return encode_fault(VE_STEP_ENCODE_RUN,at(r));
-    o->trigger_ticks=trigger;RECORD(ve.info.encode.trigger_ticks=trigger;)
-    /* Nothing polls the encoder: the owner blocks until the handler's notification or the bound. */
+    if(!ve.primed){
+        if(a733_jpeg_encode_poll(r)<0||r->state!=A733_JPEG_ENCODE_WAIT)return encode_fault(VE_STEP_ENCODE_RUN,at(r));
+    }else{
+        uint32_t pairs[A733_JPEG_ENCODE_FRAME_PAIRS][2];
+        a733_jpeg_encode_frame_pairs(&job,pairs);
+        if(logged_many(&ve.platform,VE_TOKEN,pairs,A733_JPEG_ENCODE_FRAME_PAIRS,ve.limit)!=1)
+            return encode_fault(VE_STEP_ENCODE_RUN,0x300);
+    }
+    f->done.trigger_ticks=trigger;
+    atomic_fetch_add(&ve.started,1);
+    f->prepare_ticks+=ss_counter_ticks()-from;
+    RECORD(if(seq==0)ve.info.encode.trigger_ticks=trigger;)
+    return 1;
+}
+/* Block until INTID 80 (the handler's notification) or the bound; 1 seen. */
+static int frame_wait(struct ve_slot *f)
+{
     const uint64_t until=now_us()+VE_JOB_US;
     while(!atomic_load_explicit(&ve.irq_seen,memory_order_acquire)){
         if(now_us()>=until){
@@ -522,27 +577,102 @@ static int do_encode(void)
         }
         (void)sunstone_deadline_wait_until(until);
     }
-    o->irq_ticks=ve.irq_ticks;
-    /* The first status read after the interrupt shows completion: the executor then acknowledges and reads the count. */
-    if(a733_jpeg_encode_poll(r)<0||r->state!=A733_JPEG_ENCODE_ACK)return encode_fault(VE_STEP_ENCODE_STATUS,r->status);
-    if(advance_to(A733_JPEG_ENCODE_COPIED)!=1)
-        return encode_fault(ve.drain_step?ve.drain_step:VE_STEP_ENCODE_RUN,ve.drain_step?ve.drain_value:at(r));
-    RECORD(ve.info.encode.finish_ticks=ss_counter_ticks();
-        if(!gic_words(ve.info.encode.gic))return encode_fault(VE_STEP_ENCODE_GIC,0x100);)
-    /* The file, in the application's region: the lines the part's writes made stale are dropped by range, then the
-     * end-of-image marker that the part does not write. */
-    const size_t n=r->jpeg_bytes;
-    if(n>out_cap)return refuse(VE_STEP_ENCODE_SMALL,(uint32_t)n);
-    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)dst,(n+4095u)&~(size_t)4095u))
-        return encode_fault(VE_STEP_ENCODE_DRAIN,0x200);
-    dst[n-2]=0xff;dst[n-1]=0xd9;
-    storage_digest_bytes(dst,n,o->sha256);
-    o->width=VE_WIDTH;o->height=VE_HEIGHT;o->output_bytes=(uint32_t)n;o->status=r->status;o->done_ticks=ss_counter_ticks();
-    o->busy_ticks=(trigger-begin)+(o->done_ticks-o->irq_ticks);
-    encode_record();
-    RECORD(ve.info.encode.output_bytes=(uint32_t)n;ve.info.encode.done_ticks=o->done_ticks;
-        memcpy(ve.info.encode.output_sha256,o->sha256,32);)
+    f->done.irq_ticks=ve.irq_ticks;
     return 1;
+}
+/* After the interrupt: the status, its acknowledgment, the bit count and the fault scan. 1 finished; fills the slot's bytes
+ * and status. */
+static int frame_finish(struct ve_slot *f,unsigned seq,uint32_t *bytes)
+{
+    struct a733_jpeg_encode_run *r=&ve.run;
+    if(!ve.primed){
+        if(a733_jpeg_encode_poll(r)<0||r->state!=A733_JPEG_ENCODE_ACK)return encode_fault(VE_STEP_ENCODE_STATUS,r->status);
+        if(advance_to(A733_JPEG_ENCODE_COPIED)!=1)
+            return encode_fault(ve.drain_step?ve.drain_step:VE_STEP_ENCODE_RUN,ve.drain_step?ve.drain_value:at(r));
+        *bytes=(uint32_t)r->jpeg_bytes;f->done.status=r->status;
+        RECORD(ve.info.encode.finish_ticks=ss_counter_ticks();ve.info.encode.bits=r->bits;
+            if(!gic_words(ve.info.encode.gic))return encode_fault(VE_STEP_ENCODE_GIC,0x100);)
+        ve.primed=1;
+    }else{
+        uint32_t status=0,bits=0;
+        if(a733_encode_platform_jpeg_ops()->finish(&ve.platform,VE_TOKEN,&status,&bits,ve.limit)!=1)
+            return encode_fault(VE_STEP_ENCODE_STATUS,status);
+        if(copied(NULL,VE_TOKEN,0,ve.limit)!=1)
+            return encode_fault(ve.drain_step?ve.drain_step:VE_STEP_ENCODE_DRAIN,ve.drain_value);
+        const size_t n=a733_jpeg_encode_file_bytes(bits,f->out_cap);
+        if(!n)return encode_fault(VE_STEP_ENCODE_STATUS,bits);
+        *bytes=(uint32_t)n;f->done.status=status;
+    }
+    (void)seq;
+    return 1;
+}
+/* Picture f's remaining work, after the next one has started: the output's stale lines dropped by range, the end-of-image
+ * marker, the hash and the answer. */
+static void frame_publish(struct ve_slot *f,unsigned seq,uint32_t n,uint64_t finish_from)
+{
+    int ok=n<=f->out_cap&&aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)f->dst,((size_t)n+4095u)&~(size_t)4095u);
+    if(!ok){f->result=refuse(VE_STEP_ENCODE_SMALL,n);return;}
+    f->dst[n-2]=0xff;f->dst[n-1]=0xd9;
+    storage_digest_bytes(f->dst,n,f->done.sha256);
+    fill_geometry(f);f->done.output_bytes=n;f->done.done_ticks=ss_counter_ticks();
+    f->done.sequence=seq;f->done.submit_ticks=f->begin_ticks;
+    f->done.busy_ticks=f->prepare_ticks+(f->done.done_ticks-finish_from);
+    f->result=1;
+    RECORD(if(seq==0){ve.info.encode.output_bytes=n;ve.info.encode.done_ticks=f->done.done_ticks;
+        ve.info.encode.jpeg_bytes=n;memcpy(ve.info.encode.output_sha256,f->done.sha256,32);encode_record();})
+}
+static void frame_done(unsigned n,int result)
+{
+    struct ve_slot *f=slot_of(n);
+    f->result=result;
+    atomic_store_explicit(&ve.finished,n+1,memory_order_release);
+    os_application_wake_task(ve.waiter);
+}
+/* Everything not yet finished fails: the service faulted. */
+static void fail_rest(void)
+{
+    for(unsigned k=atomic_load(&ve.finished);k<atomic_load(&ve.submitted);++k)frame_done(k,-1);
+}
+/* Work the queue until it is empty or the service faults. */
+static void stream_run(void)
+{
+    unsigned n=0,inflight=0;
+    struct ve_slot *f=NULL;
+    while(atomic_load(&ve.dev.phase)==OS_DEVICE_OPEN&&!atomic_load(&ve.dev.quiesce_wanted)){
+        if(!inflight){
+            n=atomic_load_explicit(&ve.finished,memory_order_relaxed);
+            if(n>=atomic_load_explicit(&ve.submitted,memory_order_acquire))return;
+            f=slot_of(n);
+            os_device_clear_fault(&ve.dev);
+            if(!f->prepared)(void)frame_prepare(f,n);
+            if(f->prepared!=1){f->done.sequence=n;frame_done(n,-1);continue;}
+            if(frame_start(f,n)!=1){
+                if(atomic_load(&ve.dev.phase)==OS_DEVICE_OPEN){frame_done(n,-1);continue;}
+                fail_rest();return;
+            }
+            inflight=1;
+        }
+        /* The device encodes picture n: prepare the next while it does. */
+        struct ve_slot *g=NULL;
+        const unsigned m=n+1;
+        if(m<atomic_load_explicit(&ve.submitted,memory_order_acquire)){g=slot_of(m);if(!g->prepared)(void)frame_prepare(g,m);}
+        if(frame_wait(f)!=1){fail_rest();return;}
+        const uint64_t finish_from=ss_counter_ticks();
+        uint32_t bytes=0;
+        if(frame_finish(f,n,&bytes)!=1){fail_rest();return;}
+        unsigned chained=0;
+        if(g&&g->prepared==1){
+            if(frame_start(g,m)!=1){
+                frame_publish(f,n,bytes,finish_from);frame_done(n,f->result);
+                if(atomic_load(&ve.dev.phase)==OS_DEVICE_OPEN){g->done.sequence=m;frame_done(m,-1);inflight=0;continue;}
+                fail_rest();return;
+            }
+            chained=1;
+        }
+        frame_publish(f,n,bytes,finish_from);frame_done(n,f->result);
+        if(chained){n=m;f=g;}else inflight=0;
+    }
+    if(atomic_load(&ve.dev.phase)!=OS_DEVICE_OPEN&&inflight)fail_rest();
 }
 /* The close of an open service, and the one close of a FAULT service (docs/designs/failure-return-audit.md, "A faulted
  * device service closes before it reports"): INTID 80 masked and observed masked, then the binding's vendor order,
@@ -597,7 +727,6 @@ static void serve(void)
     int r=-1;
     if(ve.op==OPEN_OP)r=phase==OS_DEVICE_CLOSED&&!ve.closed?do_open():phase==OS_DEVICE_OPEN?1:-1;
     else if(ve.op==CLOSE_OP)r=closable()?do_close():phase==OS_DEVICE_CLOSED?1:-1;
-    else if(ve.op==ENCODE_OP)r=phase==OS_DEVICE_OPEN?do_encode():-1;
     ve.result=r;
     atomic_store_explicit(&ve.request,DONE,memory_order_release);
     os_application_wake_task(ve.waiter);
@@ -610,6 +739,7 @@ static void os_video_encode_task(void *unused)
     if(sunstone_deadline_register_index(SS_NOTIFY_DEADLINE)!=1)for(;;)vTaskSuspend(NULL);
     for(;;){
         serve();
+        stream_run();
         if(atomic_load(&ve.dev.quiesce_wanted)&&atomic_load(&ve.request)!=POSTED){
             if(closable())(void)do_close();
             if(atomic_load(&ve.dev.phase)==OS_DEVICE_CLOSED)atomic_store(&ve.dev.quiesced,1);
@@ -657,7 +787,7 @@ int os_video_encode_start(void)
 
 /* --- application calls ---------------------------------------------------------------------------------------------- */
 static int granted(void){const struct ss_grant *g=ss_grant();return g&&(g->devices&SS_DEVICE_VIDEO_ENCODE)&&owner;}
-static int call(unsigned op,const struct ss_video_encode_jpeg *job)
+static int call(unsigned op)
 {
     if(!granted()||atomic_load(&ve.dev.quiesce_wanted))return -1;
     const unsigned state=atomic_load_explicit(&ve.request,memory_order_acquire);
@@ -668,7 +798,6 @@ static int call(unsigned op,const struct ss_video_encode_jpeg *job)
         return r;
     }
     if(state==POSTED)return ve.op==op?0:-1;
-    if(job)ve.job=*job;
     ve.op=op;ve.waiter=xTaskGetCurrentTaskHandle();
     atomic_store_explicit(&ve.request,POSTED,memory_order_release);
     xTaskNotifyGive(owner);
@@ -682,14 +811,53 @@ int ss_video_encode_caps(struct ss_video_encode_caps *out)
         .max_output_bytes=A733_JPEG_ENCODE_CAPACITY};
     return 1;
 }
-int ss_video_encode_open(void){return call(OPEN_OP,NULL);}
-int ss_video_encode_close(void){return call(CLOSE_OP,NULL);}
-int ss_video_encode_jpeg(const struct ss_video_encode_jpeg *job){return job?call(ENCODE_OP,job):-1;}
+int ss_video_encode_open(void){return call(OPEN_OP);}
+int ss_video_encode_close(void){return call(CLOSE_OP);}
+/* One producer task submits and reaps; the owner is the only other party. A slot is the application's until submitted and the
+ * owner's until its answer is published (finished), so the two never write one slot at once. */
+int ss_video_encode_submit(const struct ss_video_encode_jpeg *job)
+{
+    if(!granted()||!job||atomic_load(&ve.dev.quiesce_wanted)||atomic_load(&ve.dev.phase)!=OS_DEVICE_OPEN)return -1;
+    const unsigned n=atomic_load_explicit(&ve.submitted,memory_order_relaxed);
+    if(n-atomic_load_explicit(&ve.reaped,memory_order_acquire)>=VE_QUEUE)return 0;
+    struct ve_slot *f=slot_of(n);
+    memset(f,0,sizeof(*f));
+    f->job=*job;f->begin_ticks=ss_counter_ticks();
+    ve.waiter=xTaskGetCurrentTaskHandle();
+    atomic_store_explicit(&ve.submitted,n+1,memory_order_release);
+    xTaskNotifyGive(owner);
+    return 1;
+}
+int ss_video_encode_reap(struct ss_video_encode_done *out)
+{
+    if(!granted()||!out)return -1;
+    const unsigned n=atomic_load_explicit(&ve.reaped,memory_order_relaxed);
+    if(n>=atomic_load_explicit(&ve.finished,memory_order_acquire))return 0;
+    const struct ve_slot *f=slot_of(n);
+    const int r=f->result;
+    *out=f->done;
+    atomic_store_explicit(&ve.reaped,n+1,memory_order_release);
+    return r;
+}
+int ss_video_encode_jpeg(const struct ss_video_encode_jpeg *job)
+{
+    if(!job)return -1;
+    if(!ve.single){
+        const int r=ss_video_encode_submit(job);
+        if(r==1){ve.single=1;return 0;}
+        return r;
+    }
+    struct ss_video_encode_done d;
+    const int r=ss_video_encode_reap(&d);
+    if(r==0)return 0;
+    ve.single=0;ve.last=d;
+    return r;
+}
 int ss_video_encode_done(struct ss_video_encode_done *out)
 {
     if(!granted()||!out)return -1;
-    if(atomic_load(&ve.request)==POSTED||ve.done.magic!=SS_VIDEO_ENCODE_DONE_MAGIC)return 0;
-    *out=ve.done;return 1;
+    if(ve.last.magic!=SS_VIDEO_ENCODE_DONE_MAGIC)return 0;
+    *out=ve.last;return 1;
 }
 #ifdef SUNSTONE_VIDEO_ENCODE_MEASURE
 int venc_check_record(struct venc_check_record *out)
@@ -707,7 +875,8 @@ int ss_video_encode_fault(uint32_t *step,uint32_t *value)
     return ve.dev.fault_step?1:0;
 }
 static int ready(void)
-{const unsigned r=atomic_load(&ve.request);return r==DONE||(r!=POSTED&&atomic_load(&ve.dev.phase)==OS_DEVICE_FAULT);}
+{const unsigned r=atomic_load(&ve.request);return r==DONE||(r!=POSTED&&atomic_load(&ve.dev.phase)==OS_DEVICE_FAULT)||
+    atomic_load(&ve.finished)>atomic_load(&ve.reaped);}
 void ss_video_encode_wait(uint32_t wait_us)
 {
     const uint64_t until=now_us()+(wait_us?wait_us:1);

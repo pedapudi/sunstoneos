@@ -34,7 +34,7 @@ Design: [video decoder PLL](../designs/video-pll.md) (`docs/evidence/video-pll.j
 Board results are records in `docs/evidence/video.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-video-20261101.md).
 
 <!-- evidence-table:begin -->
-9 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+10 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -47,4 +47,5 @@ Board results are records in `docs/evidence/video.jsonl`; add one with `tools/ev
 | `1796819756193140099-a852ff17` | 2026-12-09 | 3-1 | `336399d0a5de` | returned | failed | run_total 18.248 s |
 | `1796819813940715768-5a3698f8` | 2026-12-09 | 3-1 | `01e044fea3cf` | returned | passed | run_total 18.357 s |
 | `1796819897856236995-4ca9133a` | 2026-12-09 | 3-1 | `931e722cc605` | returned | passed | run_total 18.553 s |
+| `1796820439367476694-a5bd70ae` | 2026-12-09 | 3-1 | `e2e847241c9d` | returned | passed | run_total 18.97 s |
 <!-- evidence-table:end -->

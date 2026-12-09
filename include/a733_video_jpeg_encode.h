@@ -30,6 +30,10 @@ struct a733_jpeg_encode_ops {
      * leases, which is the cost of a write when each is made alone (about 7 us on the board). Same authority and deadline
      * rules as write. NULL: the executor writes one pair per poll. */
     int (*write_many)(void *,uint64_t,const uint32_t (*)[2],unsigned,uint64_t);
+    /* Optional, for frames after the first of a stream: under one hold, read the status word; when its nibble is 1,
+     * acknowledge it, read the nibble clear and read the bit count. Returns 1 with the status word and the bit count
+     * stored, 0 when the nibble is not 1 (the status stored, nothing written) and -1 on failure. */
+    int (*finish)(void *,uint64_t,uint32_t *status,uint32_t *bits,uint64_t);
 };
 enum a733_jpeg_encode_state { A733_JPEG_ENCODE_NEW,A733_JPEG_ENCODE_ACQUIRE,
  A733_JPEG_ENCODE_PREPARE,A733_JPEG_ENCODE_RESET_READ,A733_JPEG_ENCODE_RESET_HIGH,
@@ -46,6 +50,7 @@ struct a733_jpeg_encode_run {
     uint64_t token,deadline,last_now;
     uint32_t value,status;
     size_t jpeg_bytes;
+    uint32_t bits;
     unsigned index;
     enum a733_jpeg_encode_state state;
 };
@@ -61,4 +66,13 @@ extern const uint32_t a733_jpeg_encode_quant[128];
 int a733_jpeg_encode_begin(struct a733_jpeg_encode_run *,const struct a733_jpeg_encode_ops *,
     void *,const struct a733_jpeg_encode_job *,uint64_t);
 int a733_jpeg_encode_poll(struct a733_jpeg_encode_run *);
+/* The batch that starts one more picture on an encoder that the first picture's full sequence (resets, enables, quantiser)
+ * has already set up: the 24 programming words for the job's addresses and size, then the trigger last, 25 pairs in the
+ * order of the full sequence. Quantiser, resets and stale-status clearing are not repeated; a board run has to show a
+ * picture made this way equals one made the full way before a stream relies on it. */
+#define A733_JPEG_ENCODE_FRAME_PAIRS 25u
+void a733_jpeg_encode_frame_pairs(const struct a733_jpeg_encode_job *,uint32_t pairs[A733_JPEG_ENCODE_FRAME_PAIRS][2]);
+/* The jpeg file size in bytes from the bit count read at completion (the header, the entropy data and the end-of-image
+ * marker the part does not write), or 0 when the count is outside the part's rules for a job of this capacity. */
+size_t a733_jpeg_encode_file_bytes(uint32_t bits,uint32_t capacity);
 #endif

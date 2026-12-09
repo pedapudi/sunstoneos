@@ -52,8 +52,20 @@ struct ss_video_encode_done {
     uint32_t magic, bytes, width, height, output_bytes, status;
     uint8_t sha256[32];
     uint64_t trigger_ticks, irq_ticks, done_ticks, busy_ticks;
+    /* The system counter when the picture was submitted, and its position in the stream (0 first). */
+    uint64_t submit_ticks;
+    uint32_t sequence, reserved;
 };
 int ss_video_encode_jpeg(const struct ss_video_encode_jpeg *job);
+/* A stream of pictures on one open. submit queues a picture (up to SS_VIDEO_ENCODE_QUEUE ahead of the oldest not yet reaped):
+ * 1 queued, 0 queue full (reap, or wait, and repeat), -1 refused. The owner encodes them in order and overlaps its work on one
+ * with the device's encode of the next. reap copies the oldest finished picture's answer into out: 1 encoded, 0 none yet,
+ * -1 that picture was refused or failed (ss_video_encode_fault names why). One task submits and reaps. ss_video_encode_jpeg is
+ * one picture through the same queue. All of a stream's pictures use the same two large regions (picture and output), mapped
+ * for the device whole on the first. */
+#define SS_VIDEO_ENCODE_QUEUE 4u
+int ss_video_encode_submit(const struct ss_video_encode_jpeg *job);
+int ss_video_encode_reap(struct ss_video_encode_done *out);
 /* Copy the answer of the latest encode into out: 1 copied, 0 none yet, -1 not granted. */
 int ss_video_encode_done(struct ss_video_encode_done *out);
 /* 1 with the step and value of the check that refused or failed, 0 when none, -1 when the device is not granted. */
