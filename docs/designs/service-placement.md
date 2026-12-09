@@ -4,7 +4,9 @@ Status: **stages 1 and 2 implemented; stage 3 measured: spreading the services d
 stays.** An OS service task created without an explicit affinity runs on the cores of one build-time service mask. The
 default mask is core 0 alone, which is the placement of every image. Stage 2 made the movable services safe off core 0.
 Stage 3 compared the default mask with cores 0, 4 and 5 on the board and found no gain beyond what one run per
-configuration can resolve, so run-time reservation of cores by pinning is not built.
+configuration can resolve, so run-time reservation of cores by pinning is not built. That comparison ran without
+network load. Under an upload the IP task on core 0 waited ready for most of its time, so a build that starts the
+network gives the IP task a core of its own (rule 5).
 
 Terms used throughout:
 
@@ -18,7 +20,8 @@ Terms used throughout:
 ## The rule
 
 1. `os_space_default_affinity` ([os_space.h](../../include/os_space.h)) returns `A733_SMP_SERVICE_MASK` for a task of
-   the kernel's table and `A733_SMP_A55_MASK` for an application's task. Both constants are in
+   the kernel's table and `A733_SMP_APPLICATION_MASK`, the A55 cores other than core 0 and the network core, for an
+   application's task. Both constants are in
    [a733_smp_placement.h](../../include/a733_smp_placement.h).
 2. `A733_SMP_SERVICE_MASK` defaults to core 0 alone. A build sets another mask with the CMake variable
    `SUNSTONE_SERVICE_MASK`, which defines the constant for every source of the build. The preprocessor refuses a mask
@@ -28,6 +31,13 @@ Terms used throughout:
 4. A device interrupt's route is one of its owner's allowed cores. A movable owner's interrupt stays on core 0, which
    every service mask contains, and the handler wakes the owner across cores. A bound owner's interrupt is routed to
    the owner's core.
+5. A build whose OS image starts the network (CMake option `SUNSTONE_A733_OS_RADIO_SCAN`) defines
+   `A733_SMP_NETWORK_CORE` as 5 (`cmake/service-mask.cmake`). The IP task is set to that core alone once the stack has
+   created it (`aic8800_network.c`), and the core is outside `A733_SMP_APPLICATION_MASK`, so no task created without an
+   affinity shares it. The preprocessor refuses a network core in the service mask or outside the A55 cluster. The
+   radio owner and its INTID 194 stay on core 0. Run 1796855735520448700-2129a0dc measured why: in the current-flow
+   upload the owner held 92.8% of core 0 and the IP task 5.5%, and of the time an echo request waited in the IP task's
+   queue (up to 207 ms behind up to 442 events), the IP task was ready but not running for 94%.
 
 ## Every service task and where it may run
 
@@ -50,7 +60,7 @@ A local interrupt mask excludes a handler only on its own core.
 | `board-usb0` | core 0 (`main.patch`) | INTID 188 handler, notifications and deadlines (`apps/os/usb0-wait.h`) | 188 to core 0 | `checks/service-placement.py` | the owner rearms only after its handler returned on the same core; kernel critical section on both sides | core 0: bound to its handler's core |
 | `board-typec`, `board-power` | core 0 (`main.patch`) | INTID 230 handler (PL9, the FUSB302 INT_N), notifications and deadlines (`apps/os/typec-wait.h`) | 230 to core 0 | `checks/service-placement.py` | the provider rearms only after its handler returned on the same core; kernel critical section on both sides | core 0: bound to its handler's core |
 | `board-radio`, `board-net` (radio client) | core 0: explicit for the owner in IRQ images (`main.patch:299`), default for the client | poll every tick (`apps/board/main.c:166-211`); INTID 194 handler in IRQ images | 194 to core 0 | `a733_radio_events_begin` requires `portGET_CORE_ID()==0` (`a733_radio_events.c:35`); `checks/event-misc-radio-wiring.py:46-47` pins the text | kernel critical section on both sides | core 0: tick pollers |
-| the TCP/IP task | default | network events | none | none | none | movable |
+| the TCP/IP task | core 5 (`A733_SMP_NETWORK_CORE`) in builds that start the network (rule 5); default otherwise | network events, sent from the radio owner and clients across cores | none | none | none | bound to the network core |
 | `board-usb2` (USB2 and xHCI host) | core 0, explicit in IRQ images (`apps/board/main.c:413`) | INTID 187 handler | 187 to core 0 | none | kernel critical section on both sides | movable |
 | `board-watchdog` (the supervisor) | core 0, explicit (`main.patch:296`) | precise deadline | none | `cpu-return.c:324` fails with `0x73f` off core 0 | none | core 0 |
 | `os-thermal` | default | INTID 71 handler; precise deadline | 71 to core 0 | `checks/qemu-os-boot.py:872-877,1313-1314` require `thermal_cores=='1'` | kernel critical section on both sides | movable |

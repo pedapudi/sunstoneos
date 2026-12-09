@@ -150,8 +150,11 @@ the IP task) runs on core 0, and an application task there competes with it for
 the core. A task that sends on a socket from core 0 can keep the IP task from
 running at all, so nothing is transmitted until the socket's send stream is
 full ([docs/radio-network.md](radio-network.md)). The defaults above keep an
-application's tasks on cores 1 to 5; an affinity the application gives may
-include core 0, and should not for a task that uses the network.
+application's tasks on cores 1 to 5, and on cores 1 to 4 in an image that starts
+the network, where the IP task has core 5 to itself
+([docs/designs/service-placement.md](designs/service-placement.md), rule 5). An
+affinity the application gives may include those cores, and should not for a
+task that uses the network.
 
 **Priorities.** FreeRTOS priorities in this OS run from 0 to 7
 (`configMAX_PRIORITIES` is 8 in [include/FreeRTOSConfig.h](../include/FreeRTOSConfig.h)).

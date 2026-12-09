@@ -331,7 +331,12 @@ int aic8800_network_activate(struct aic8800_network *n,const struct aic8800_netw
         aic8800_network_fault(n);return 0;
     }
     stack_owner=n;atomic_store(&n->ready,1);
-    if(FreeRTOS_IPInit_Multi()!=pdPASS){aic8800_network_fault(n);return 0;}n->stack_started=1;return 1;
+    if(FreeRTOS_IPInit_Multi()!=pdPASS){aic8800_network_fault(n);return 0;}
+#ifdef A733_SMP_NETWORK_CORE
+    /* The IP task runs alone on the network core (include/a733_smp_placement.h), away from the radio owner on core 0. */
+    vTaskCoreAffinitySet(FreeRTOS_GetIPTaskHandle(),A733_SMP_NETWORK_MASK);
+#endif
+    n->stack_started=1;return 1;
 }
 static void close_link(struct aic8800_network *n)
 {
