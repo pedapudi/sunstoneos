@@ -268,6 +268,49 @@ is nearly exact and the gap is not a judgement of the device). Streams:
 The device idles 25 us between pictures. The digest of the file is now optional (`SS_VIDEO_ENCODE_HASH`): software SHA-256 of a 53 KB file was
 0.4 ms of the 0.72 ms the owner first spent per 720p picture.
 
+## H.264 (stage 3): the vendor sequence, derived for any size
+
+`tools/h264-encode-trace.py` runs the pinned library's own H.264 instructions (`H264EncOpenVer2`, `H264SetParameterVer2`, `H264InitVer2`,
+`H264EncEncodeVer2`) in isolated Unicorn for a picture of any size, stride and format, with the stage 1 reference's parameters (Baseline 66, CAVLC, fixed QP 26,
+30 fps, one reference; the level the picture needs; a 4 MiB output ring, because a 1 MiB ring fails the library's own free-space guard). It is the
+stage 3 reference model of 2026-10-21 with its inputs generated; it writes every MMIO write and every allocation. A picture of 100 by 50 or
+larger encodes (an IDR and a P picture: 72 writes each); 64 by 64 and smaller fail in the library, whose smallest picture is therefore between 96 and
+100 wide; the grid below runs from 96 by 96 to 2560 by 1440 (3840 by 2160 fails in the harness's memory model, not in the library).
+
+What the 22 sizes and the formats show, against the fixed VGA sequence of `drivers/video/a733_video_h264_encode.c` (the same registers as the JPEG
+executor for the picture: the size words, the format code, the three plane addresses):
+
+| Word | Closed form (every size of the grid) |
+| --- | --- |
+| ENCPP+0x00, +0x04, +0x08, +0x14, +0x2c, +0x7c, +0x80 | as the JPEG executor's: 8-pixel units, 16-pixel columns, the format code in bits 31:24, the planes by stride and height |
+| ENC+0x08, picture 0 and P | 0x1a in the low byte, with k = ceil(macroblock columns / 48) in bits 11:10 (the library's size class: 1 to 704 wide, 2 to 1280, 3 to 2048, 4 to 2560), and bit 8 set on P pictures of 256 by 144 or larger |
+| ENC+0x48 (P pictures of 256 wide or more; 0 below) | floor(3 w / 80) in bits 31:16 and floor(w / 160) in bits 15:0 |
+| ENC+0x4c (the same) | floor(w / 5) in bits 31:16 and floor(13 w / 80) in bits 15:0 |
+
+The words 0x48 and 0x4c describe the P picture's search window by the width; all fifteen widths from 256 to 2560 follow the forms, which were found by
+comparing the traces and not yet by a host check against a driver. The output ring is the 4 MiB the parameter block asks for. The reconstruction buffers
+(two, luma and chroma together), the auxiliary buffers, the line buffers and the one miscellaneous buffer have these sizes, in bytes:
+
+| Picture | Reconstruction | Auxiliary | Line | Miscellaneous |
+| --- | --- | --- | --- | --- |
+| 96 by 96 | 18,432 | 2,016 | 768 | 572 |
+| 128 by 128 | 32,768 | 2,400 | 1,024 | 596 |
+| 320 by 240 | 122,880 | 3,744 | 2,560 | 680 |
+| 640 by 480 | 491,520 | 11,040 | 5,120 | 860 |
+| 1280 by 720 | 1,474,560 | 25,344 | 10,240 | 1,040 |
+| 1920 by 1080 | 3,317,760 | 51,040 | 15,360 | 1,316 |
+| 2560 by 1440 | 5,734,400 | 84,672 | 20,480 | 1,580 |
+
+The line buffer is 8 bytes a column of the width; the reconstruction, auxiliary and miscellaneous sizes are not a single product of the aligned sides
+(960 by 540 is 860,160 bytes, against 921,600 for 960 by 640 by 1.5) and are to be derived from the allocation code (`H264InitVer2` at
+0x24b8c to 0x24c58, anchors in [h264-encode-native.md](../h264-encode-native.md)). The addresses of the reconstruction, auxiliary and line buffers that the picture
+programs (ENC+0xb9c, 0xba4, 0xbb0 to 0xbc4) are offsets inside those allocations, so they follow from the sizes.
+
+Remaining for stage 3, in order: (1) the allocation formulas and the buffer-address words, then a driver check against this tool for the whole grid, as
+checks/video-encode-grid.py does for JPEG; (2) the CPU-written stream headers for any size (the SPS with the picture's size and level, the PPS, the slice header);
+(3) the executor for any size and format, then the service: streaming on one open, the reference pair alternating, a frame ring of any depth; (4) a short stream
+on the board that the host decodes with ffmpeg and compares by PSNR with the source.
+
 ## Stages
 
 1. One JPEG encode of a 640 by 480 frame generated on the board, decoded on the host and compared by PSNR with the
