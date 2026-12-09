@@ -85,7 +85,7 @@ def main():
     source("drivers/net/aic8800_firmware.c", r"if\(bytes>1024\)bytes=1024")
     source("drivers/net/aic8800_firmware.c", r"word_write\(f,address,value\)")
     module_hz = int(source("drivers/net/a733_radio_platform.c",
-                           r"host_time,host_module\}\s*,\s*p\s*,\s*(\d+)\}").group(1))
+                           r"host_time,host_module,[^}]*\}\s*,\s*p\s*,\s*(\d+)\s*,").group(1))
     lines = 1
     if args.four_bit:
         source("drivers/storage/sunxi_sdio.c", r"h->card_hz = 400000000u / \(2u \* divisor\)")

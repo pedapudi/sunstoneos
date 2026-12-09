@@ -240,7 +240,7 @@ static int resets_done(struct sunxi_sdio *h, uint32_t *value)
  * sunxi_mmc_init_idma_des does; clean the buffer; then point the IDMAC at the list and start it
  * (sunxi_mmc_start_dma). Only a read's last descriptor raises the receive interrupt, which IDIE enables when the
  * owner waits on events: the board kernel enables it for reads and waits for it besides data-over. */
-static int dma_start(struct sunxi_sdio *h)
+static int sdio_dma_start(struct sunxi_sdio *h)
 {
     volatile struct sunxi_mmc_dma_descriptor *d = h->config.dma;
     uintptr_t buffer = (uintptr_t)h->request.data;
@@ -271,7 +271,7 @@ static int dma_start(struct sunxi_sdio *h)
 }
 /* A DMA transfer's data is in place: data-over, and for a read the receive interrupt, have been seen and every used
  * descriptor is closed. A read's buffer is then invalidated. Returns 1 once the data is complete. */
-static int dma_step(struct sunxi_sdio *h)
+static int sdio_dma_step(struct sunxi_sdio *h)
 {
     uint32_t idst;
     int write = (h->request.argument & START) != 0;
@@ -327,7 +327,7 @@ static void issue_step(struct sunxi_sdio *h)
         if (!(h->request.argument & START) && blocks > h->largest_read_blocks)
             h->largest_read_blocks = (uint16_t)(blocks > 65535u ? 65535u : blocks);
         if (!(h->request.argument & START)) { ++h->counts.reads; h->counts.read_blocks += blocks; }
-        if (h->config.dma && !dma_start(h)) return;
+        if (h->config.dma && !sdio_dma_start(h)) return;
     }
     /* Preserve persistent SDIO/card interrupt bits; never request auto-CMD12. */
     uint32_t mask=(h->sdio_pending?0:SDIO_IRQ)|ERRORS|CMD_DONE;
@@ -511,7 +511,7 @@ static void transfer_step(struct sunxi_sdio *h)
     /* A request record retains these bits. Leaving an accounted CMD_DONE
      * asserted would wake the owner repeatedly while its FIFO is empty. */
     if(h->events&&!wr(h,RINT,raw&0xffffu))return;
-    if (h->result.transferred < h->request.bytes && !(h->config.dma ? dma_step(h) : fifo_step(h))) return;
+    if (h->result.transferred < h->request.bytes && !(h->config.dma ? sdio_dma_step(h) : fifo_step(h))) return;
     if (!h->response_seen || (h->request.bytes &&
         (!(h->result.interrupts & DATA_OVER) || h->result.transferred != h->request.bytes))) return;
     if (!rd(h, STATUS, &status)) return;

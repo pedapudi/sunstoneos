@@ -87,7 +87,7 @@ static int barrier(void *cookie)
     a733_mmio_dsb_sy();return 1;
 }
 /* Clean before a transfer, invalidate after a read: whole lines of a buffer inside one admitted region. */
-static int dma_sync(void *cookie,uint8_t *buffer,size_t bytes,unsigned phase)
+static int radio_dma_sync(void *cookie,uint8_t *buffer,size_t bytes,unsigned phase)
 {
     struct a733_radio_platform_native *n=cookie;
     uintptr_t a=(uintptr_t)buffer;
@@ -121,7 +121,7 @@ int a733_radio_platform_native_dma(struct a733_radio_platform_native *n,
     for(unsigned i=0;i<count;++i)n->dma_regions[i]=regions[i];
     n->dma_region_count=count;
     n->operations.dma=(volatile struct sunxi_mmc_dma_descriptor *)extent.cpu;
-    n->operations.dma_sync=dma_sync;
+    n->operations.dma_sync=radio_dma_sync;
     return 1;
 }
 int a733_radio_platform_native_init(struct a733_radio_platform_native *n,
