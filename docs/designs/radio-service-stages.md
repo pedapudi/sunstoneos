@@ -999,6 +999,30 @@ to 2,048 bytes. The image stream delivered 66 of 150 frames with p50 latency 1.1
 upload, so it meets the same limit. This host's gateway round trip had p50 3.3 to 3.6 ms idle and 2.8 to 3.8 ms under
 load in all four runs, so the host's link was not the limit.
 
+The transport now packs the frames queued meanwhile into one CMD53, as the vendor does
+([radio data](../radio-data.md)), and the phase section counts the transfers. Run
+1796833567444044720-02de1723 (commit 33ad8acff) measured it:
+
+| Phase | Rate | Was (5b2cac21) | Frames per transfer | Held for buffers |
+| --- | --- | --- | --- | --- |
+| Reference upload | 10.19 Mbit/s | 6.86 Mbit/s | 1.83 | 18% |
+| Current upload | 12.98 Mbit/s | 10.91 Mbit/s | 6.02 | 29% |
+| Download | 12.44 Mbit/s | 16.4 Mbit/s | 3.18 | 13% |
+| Image stream | 16.48 Mbit/s delivered, 103 of 150 frames, p50 0.84 s | 10.56 Mbit/s, 66 frames, p50 1.14 s | 6.07 | 28% |
+
+The prediction that both uploads would pass 20 Mbit/s missed. Transfers fell to a sixth, but the chip freed buffers at
+1,220 frames a second in the current upload and 1,530 in the stream, against about 1,000 with one frame per transfer.
+The per-transfer cost is a small part of the chip's release; most of it is per frame. The current upload still held at
+the 16-frame cap 3.7 times per frame sent. The download held its acknowledgements at the cap 4,933 times: the cap
+counts the chip's buffers in use, and received frames the host has not yet read take buffers too.
+
+The board associated on 2.4 GHz, and the firmware reported HE-SU MCS 11 at 20 MHz throughout. The firmware's
+stack-start confirmation offers 5 GHz, and the capabilities sent (ME_CONFIG) offer 40 MHz on 2.4 GHz and 80 MHz on
+5 GHz. No scan result with the credential's SSID was on 5 GHz, and no 5 GHz access point at all appeared in the last
+five runs' scans, against 8 to 20 on 2.4 GHz. The scan covers 5 GHz channels 36 to 48 only
+(`tools/radio_scan_prepare.py`). This host's own link, on 6 GHz at 160 MHz, had gateway round trips with p50 3.9 ms
+idle and 2.9 to 9.9 ms during the phases.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
