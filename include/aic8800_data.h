@@ -2,6 +2,7 @@
 #define SUNSTONE_AIC8800_DATA_H
 #include "aic8800_wifi.h"
 struct aic8800_security;
+struct aic8800_ceiling;
 #define AIC8800_DATA_ETHERNET_BYTES 1514u
 #define AIC8800_DATA_PACKET_BYTES 1536u
 /* Ordinary frames packed into one CMD53, as the vendor's aicwf_sdio_aggr does (aic8800_fdrv/aicwf_sdio.c): each frame
@@ -27,6 +28,8 @@ struct aic8800_data_frame {
     const uint8_t *ethernet; /* Borrowed until generic transport consume. */
     uint16_t bytes;
     uint8_t eapol, vif, ap_index, encrypted;
+    uint16_t sequence; /* the 802.11 sequence control: sequence number << 4 | fragment number */
+    uint8_t tid, amsdu; /* the QoS TID, 0xff for a non-QoS frame; a subframe of an A-MSDU */
 };
 struct aic8800_data {
     const void *owner;
@@ -65,6 +68,7 @@ struct aic8800_data {
     size_t amsdu_next,amsdu_end;
     struct aic8800_data_result result;
     struct aic8800_data_frame frame;
+    struct aic8800_ceiling *ceiling; /* the driver-level measurement (aic8800_ceiling.h), or NULL */
     /* The CMD53 write of the packed frames: whole 64-byte lines, which descriptor DMA reads. */
     _Alignas(64) uint8_t request[AIC8800_DATA_REQUEST_BYTES];
     uint8_t ethernet[AIC8800_DATA_ETHERNET_BYTES];
@@ -92,6 +96,10 @@ int aic8800_data_send(struct aic8800_data *, const void *, const uint8_t *, size
 /* As aic8800_data_send; an ordinary frame with ahead set goes in front of the frames packed (a ping's reply or a TCP
  * acknowledgement from the adapter's urgent queue). */
 int aic8800_data_send_ahead(struct aic8800_data *, const void *, const uint8_t *, size_t, uint64_t, uint64_t, int ahead);
+/* As aic8800_data_send_ahead, in access category ac (lmac_mac.h enum mac_ac: 1 BE, 3 VO), with the category's TID
+ * (0 for BE, 6 for VO) when the peer has QoS. */
+int aic8800_data_send_class(struct aic8800_data *, const void *, const uint8_t *, size_t, uint64_t, uint64_t, int ahead,
+    unsigned ac);
 void aic8800_data_observe(struct aic8800_data *, const void *, uint64_t);
 /* Lends the first frames packed, at most allowed (at least 1), to one transfer: writes its end mark and sets
  * request_bytes. Returns the frames lent, 0 when nothing can be lent. */
