@@ -1130,6 +1130,24 @@ c3e3f97a. Uploads ran at 10.49 and 9.78 Mbit/s, the download at 10.13 Mbit/s, an
 are within the earlier runs' spread, so ps_on does not set the pace either. Every host field and step now matches the
 vendor's.
 
+The releases are bimodal. Grouped as above, runs d06ba8c5 to 66daf614 show gaps of 1 to 12 ms (median 4 to 5 ms)
+broken, after a median of one or two such gaps, by freezes of 12 to 59 ms (median 22 to 33 ms). The freezes hold 74
+to 83% of the upload's traced time.
+
+Run 1796840373795764359-925278d1 (commit 5323b62bd on work/wifi-instrument-1209) set MM_SET_STACK_START_REQ's
+fwtrace_redir, so the firmware sends its trace text to the host as SDIO_TYPE_CFG_PRINT (0x13) records; type 0x12 is the
+transmit confirmation. The bus trace kept each record at its arrival, on the credit readings' clock. The firmware
+printed one line per phase, "set mu edca", and nothing at the freezes. Its HE TB rate statistics stayed empty, so the
+station sent no trigger-based frames. DBG_GET_SYS_STAT_REQ, sent after each statistics probe, was answered with CPU
+sleep, doze and total times all 0: this firmware keeps no system statistics. Uploads ran at 9.34 and 13.26 Mbit/s, the
+download at 10.56 Mbit/s.
+
+Run 1796840516938996712-66daf614 (commit 6497bd047) sent every channel's flags 0 in ME_CHAN_CONFIG and the
+operating channel's flags 0 in SM_CONNECT, as the vendor does with CONFIG_RADAR_OR_IR_DETECT off, and kept NO_IR in the
+scan request. Releases came a median 5.1 ms apart between freezes of a median 30.0 ms (longest 57.1 ms), which held 76%
+of the time. Uploads ran at 10.06 and 12.58 Mbit/s, the download at 6.69 Mbit/s, all within the earlier spread. So the
+NO_IR flag does not cause the freezes.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
