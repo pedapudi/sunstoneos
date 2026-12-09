@@ -659,6 +659,7 @@ enum board_radio_result board_radio_stop_result(struct board_radio *r,enum a733_
     if(result==A733_SESSION_DOWN){r->stage=DOWN;return BOARD_RADIO_DOWN;}
     atomic_store_explicit(&r->failed,1,memory_order_release);return BOARD_RADIO_RETAINED;
 }
+static uint32_t bytes32(const uint8_t b[4]){return (uint32_t)b[0]|(uint32_t)b[1]<<8|(uint32_t)b[2]<<16|(uint32_t)b[3]<<24;}
 /* The flow section (a733_radio_flow): the transport's flow-control counts, the adapter's queues and the owner's passes,
  * on every return that reached the network. */
 static void flow_record(struct board_radio *r)
@@ -677,10 +678,12 @@ static void flow_record(struct board_radio *r)
         .passes=f->passes,.passes_tx=f->passes_tx,.passes_rx=f->passes_rx,.reads=t->flow.reads,
         .holds_reserve=t->flow.holds_reserve,.holds_cap=t->flow.holds_cap,.expired=t->flow.expired,
         .tx_refused=us32(n->tx_refused),.room_posts=us32(n->room_posts),
-        .used=t->flow.used,.used_max=t->flow.used_max,
-        .hold_max_us=us32(t->flow.hold_max*1000u/tpm),.cap=AIC8800_FRAME_CAP,
+        .in_use=(uint32_t)t->flow.used|(uint32_t)t->flow.used_max<<8|AIC8800_FRAME_CAP<<16,
+        .probe_before=bytes32(t->probe.before),.probe_after=bytes32(t->probe.after),
+        .hold_max_us=us32(t->flow.hold_max*1000u/tpm),
         .wait_max_us=us32(f->wait_max),.stall_max_us=us32(stall*1000u/tpm),.rx_gap_max_us=us32(gap*1000u/tpm),
         .credit_last=t->credit_read,.credit_min=t->flow.credit_min,.credit_pool=t->credit_pool,
+        .probe=(uint8_t)(t->probe.flags|(t->wifi&&t->wifi->probe_answered?4u:0u)|(t->probe.wake_reads<31u?t->probe.wake_reads:31u)<<3),
         .reason=t->flow.reason,.wait_reason=f->wait_reason,.stall_reason=f->stall_reason,.stall_credit=f->stall_credit,
         .stall_depth=f->stall_depth,.depth=u8(depth),.last_wait_reason=f->last_wait_reason,
         .last_tx=f->last_tx,.last_rx=f->last_rx,.max_tx=f->max_tx,.max_rx=f->max_rx,

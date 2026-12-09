@@ -231,8 +231,8 @@ OWNER_WAITS = ['nothing-queued', 'frame-held-for-buffers', 'sd-request', 'frame-
 def decode_flow(raw):
     """The radio owner's flow section (struct a733_radio_flow in include/a733_radio_result.h): the transport's
     flow-control counts, the adapter's queues and the owner's passes. Counts and times only."""
-    (passes, passes_tx, passes_rx, reads, holds_reserve, holds_cap, expired, tx_refused, room_posts, used, used_max,
-     hold_max, cap, wait_max, stall_max, rx_gap_max, credit_last, credit_min, credit_pool, _zero, reason, wait_reason,
+    (passes, passes_tx, passes_rx, reads, holds_reserve, holds_cap, expired, tx_refused, room_posts, in_use, before,
+     hold_max, after, wait_max, stall_max, rx_gap_max, credit_last, credit_min, credit_pool, probe, reason, wait_reason,
      stall_reason, stall_credit, stall_depth, depth, last_wait, last_tx, last_rx, max_tx, max_rx,
      flags) = struct.unpack('<16I16B', raw)
     def name(names, value): return names[value] if value < len(names) else value
@@ -240,7 +240,11 @@ def decode_flow(raw):
                        'last_rx': last_rx, 'max_tx': max_tx, 'max_rx': max_rx},
             'credit': {'reads': reads, 'last': credit_last, 'lowest': credit_min, 'pool': credit_pool,
                        'holds_reserve': holds_reserve, 'holds_cap': holds_cap, 'last_hold': name(FLOW_HOLDS, reason),
-                       'in_use': used, 'in_use_max': used_max, 'cap': cap, 'longest_hold_us': hold_max},
+                       'in_use': in_use & 255, 'in_use_max': in_use >> 8 & 255, 'cap': in_use >> 16 & 255,
+                       'longest_hold_us': hold_max},
+            'probe': None if not probe & 1 else {
+                'before': [before >> 8 * i & 255 for i in range(4)], 'after': [after >> 8 * i & 255 for i in range(4)],
+                'woke': bool(probe & 2), 'answered': bool(probe & 4), 'wake_reads': probe >> 3},
             'queues': {'depth': depth, 'refused': tx_refused, 'expired': expired,
                        'room_posts': room_posts, 'tcp_waits_for_room': bool(flags & 1)},
             'owner': {'longest_wait_us': wait_max, 'longest_wait_with': name(OWNER_WAITS, wait_reason),

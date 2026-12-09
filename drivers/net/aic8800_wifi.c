@@ -2,9 +2,9 @@
  * references and explicit RF/channel admission are in docs/radio-wifi.md. */
 #include "aic8800_wifi.h"
 #include "a733_range.h"
-enum { POWER, CALIBRATE, MAC, RESET, VERSION, ME_CONFIG, CHANNELS, START, ADD_IF, SCAN, CONNECT, DISCONNECT };
-static const uint16_t ids[]={0x77,0x69,0x73,0,4,0x1400,0x1402,2,6,0x1000,0x1800,0x1803};
-static const uint16_t sizes[]={69,24,4,0,0,112,254,72,10,376,320,4};
+enum { POWER, CALIBRATE, MAC, RESET, VERSION, ME_CONFIG, CHANNELS, START, ADD_IF, SCAN, CONNECT, DISCONNECT, PROBE };
+static const uint16_t ids[]={0x77,0x69,0x73,0,4,0x1400,0x1402,2,6,0x1000,0x1800,0x1803,4};
+static const uint16_t sizes[]={69,24,4,0,0,112,254,72,10,376,320,4,0};
 static uint16_t le16(const uint8_t *p){return (uint16_t)(p[0]|(uint16_t)p[1]<<8);}
 static uint32_t le32(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static void put16(uint8_t *p,uint16_t v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
@@ -77,13 +77,20 @@ int aic8800_wifi_disconnect(struct aic8800_wifi *w,const void *owner,uint16_t re
     w->station_accepted=w->station_indicated=0;w->phase=DISCONNECT;w->link=AIC8800_WIFI_DISCONNECTING;
     w->state=AIC8800_WIFI_PREPARING;return 1;
 }
+int aic8800_wifi_probe(struct aic8800_wifi *w,const void *owner,uint64_t now,uint64_t deadline)
+{
+    if(!w||!w->initialized||w->owner!=owner||w->state!=AIC8800_WIFI_READY||w->held||w->station_held||
+        (w->link!=AIC8800_WIFI_ASSOCIATED_OPEN&&w->link!=AIC8800_WIFI_SECURED)||now<w->last_now||deadline<=now)return 0;
+    w->last_now=now;w->deadline=deadline;w->command_deadline=0;w->probe_answered=0;w->probing=1;w->phase=PROBE;
+    w->state=AIC8800_WIFI_PREPARING;return 1;
+}
 static void channel(uint8_t *p,const struct aic8800_wifi_channel *c)
 {put16(p,c->frequency);p[2]=c->band;p[3]=c->flags;p[4]=(uint8_t)c->max_power_dbm;}
 void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
 {
     if(!w||!w->initialized||w->owner!=owner)return;
     aic8800_wifi_observe(w,owner,now);if(w->state!=AIC8800_WIFI_PREPARING)return;
-    if(w->phase>DISCONNECT||w->config.command_timeout>UINT64_MAX-now){aic8800_wifi_stop(w,owner,AIC8800_WIFI_TIME_ERROR);return;}
+    if(w->phase>PROBE||w->config.command_timeout>UINT64_MAX-now){aic8800_wifi_stop(w,owner,AIC8800_WIFI_TIME_ERROR);return;}
     for(unsigned i=0;i<512;++i)w->request[i]=0;
     uint16_t id=ids[w->phase],size=sizes[w->phase];uint8_t *p=w->request+16;
     aic8800_sdio_command_header(w->request,id,size);
@@ -339,6 +346,8 @@ enum aic8800_codec_result aic8800_wifi_response(struct aic8800_wifi *w,const voi
         w->state=AIC8800_WIFI_READY;w->command_deadline=0;return AIC8800_CODEC_OK;
     } else if(w->phase==SCAN) {
         w->summary.accepted=1;w->command_deadline=0;finish_scan(w);return AIC8800_CODEC_OK;
+    } else if(w->phase==PROBE) {
+        w->probe_answered=1;w->probing=0;w->state=AIC8800_WIFI_READY;w->command_deadline=0;return AIC8800_CODEC_OK;
     }
     ++w->phase;w->command_deadline=0;w->state=AIC8800_WIFI_PREPARING;return AIC8800_CODEC_OK;
 }

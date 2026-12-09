@@ -15,7 +15,7 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
     BLOCK_LO_VERIFY, BLOCK_HI_VERIFY, ENABLE_READ, ENABLE_WRITE, ENABLE_READY,
     PAD_F2, PAD_F1, SETTLE, BYTE_MODE, IRQ_READ, IRQ_WRITE,
     FUNCTION_IRQ_READ, FUNCTION_IRQ_WRITE, CREDIT, TX, RX_STATUS, RX_LENGTH,
-    RX, PARSE, RESTORE_PAD, RESTORE_SETTLE, FIRMWARE_STEP, RUNTIME_STEP };
+    RX, PARSE, RESTORE_PAD, RESTORE_SETTLE, FIRMWARE_STEP, RUNTIME_STEP, PROBE_READ, PROBE_WAKE, PROBE_AWAKE };
 #define SETUP_OPERATION 2u
 /* Data flow control, after the vendor's aicwf_sdio_tx_process (aic8800_fdrv/aicwf_sdio.c). Function 1 register 3 counts
  * the chip's free buffers. A data frame needs more than DATA_RESERVE free, which leaves buffers for commands (the
@@ -37,6 +37,15 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
  * acknowledgement, say) follows frames the chip has sent, or else one bus frame time after this reading, the time one
  * frame takes to cross the bus, which no frame in the chip can drain faster than. */
 #define DATA_RESERVE 2u
+/* The stall probe, after the vendor's host-awake handshake (aicwf_sdio.c aicwf_sdiov3_func_init and aicwf_sdio_wakeup,
+ * with CONFIG_SDIO_PWRCTRL as its Makefile sets it). For the D80 the host writes 0x11 to function 1 register 2 to wake
+ * the chip and reads register 2 until bit 0 clears, at most 50 reads 200 us apart; register 1 bit 4 then shows the
+ * chip awake. This transport never wrote either. When a data frame has waited at the reserve for
+ * AIC8800_PROBE_AFTER_MS with nothing received, the transport reads registers 1 to 4, makes the wake request, reads
+ * them again, and then asks the firmware for its version: an answer shows the firmware alive. It runs once. A frame
+ * still held at the reserve when its deadline passes after the probe fails the transport, so that the failure
+ * shutdown returns the record with the probe's readings. */
+#define WAKE_READS 50u
 /* A full data frame's transfer: 1,536 bytes over the four data lines the host runs (sunxi_sdio.h). */
 static uint64_t frame_ticks(const struct aic8800_sdio_transport *t)
 {
@@ -115,7 +124,8 @@ static int observe(struct aic8800_sdio_transport *t, uint64_t *now)
             /* A frame held at the reserve for its whole deadline while the chip delivered nothing: the chip holds all
              * but its reserved buffers and gives none back, which no busy medium explains. The radio has failed, and
              * its failure shutdown returns the record; a frame late behind traffic is dropped alone. */
-            const int wedged = t->flow.hold_since && !t->flow.rx_since_hold && t->credit_read <= DATA_RESERVE;
+            const int wedged = t->flow.hold_since && t->credit_read <= DATA_RESERVE &&
+                (!t->flow.rx_since_hold || t->probe.stage == 4u);
             ++t->flow.expired; hold_end(t, *now);
             if (wedged) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); return 0; }
         }
@@ -507,6 +517,9 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
         if(t->card->host->events&&!sunxi_sdio_ack_irq(t->card->host))return 0;
         ok = cmd52(t, 1, 4, 0, 0, &r); break;
     case RX_LENGTH: ok = cmd52(t, 1, 5, 0, 0, &r); break;
+    case PROBE_READ: ok = cmd52(t, 1, 1u + t->probe.index, 0, 0, &r); break;
+    case PROBE_WAKE: ok = cmd52(t, 1, 2, 1, 0x11, &r); break;
+    case PROBE_AWAKE: ok = cmd52(t, 1, 2, 0, 0, &r); break;
     case TX:
         if(t->data_tx)t->trace_tx_flags|=4u;
         else {
@@ -594,6 +607,9 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             if (!a733_deadline_after(now, frame_ticks(t), &t->credit_until)) {
                 fail(t, AIC8800_TRANSPORT_TIMEOUT); break; }
             t->data_tx = 0; t->irq_wait = 0; t->phase = RX_STATUS;
+            if (!t->probe.stage && value <= DATA_RESERVE && !t->flow.rx_since_hold &&
+                now - t->flow.hold_since >= (uint64_t)AIC8800_PROBE_AFTER_MS * t->config.ticks_per_ms) {
+                t->probe.stage = 1; t->probe.index = 0; t->probe.flags = 1; t->phase = PROBE_READ; }
         } else if (value && t->tx_bytes < (size_t)value * 1536) {
             t->phase = TX; t->trace_credit = value;
         } else delay(t, now, t->config.poll_interval);
@@ -631,6 +647,25 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         else rx_size(t, (value & 0x7fu) * 512u);
         break;
     case RX_LENGTH: t->byte_length = value; rx_size(t, (size_t)value * 4); break;
+    case PROBE_READ:
+        (t->probe.stage == 1 ? t->probe.before : t->probe.after)[t->probe.index] = value;
+        if (++t->probe.index < 4u) break;
+        t->probe.index = 0;
+        if (t->probe.stage == 1) { t->probe.stage = 2; t->probe.wake_reads = 0; t->phase = PROBE_WAKE; break; }
+        t->probe.stage = 4; t->irq_wait = 0; t->phase = RX_STATUS;
+        if (t->wifi && t->wifi->state == AIC8800_WIFI_READY) {
+            uint64_t until;
+            if (!a733_deadline_after(now, t->wifi->config.command_timeout, &until) || until > t->deadline) until = t->deadline;
+            (void)aic8800_wifi_probe(t->wifi, t, now, until);
+        }
+        break;
+    case PROBE_WAKE: t->phase = PROBE_AWAKE; break;
+    case PROBE_AWAKE:
+        ++t->probe.wake_reads;
+        if (!(value & 1u)) t->probe.flags |= 2u;
+        if (!(value & 1u) || t->probe.wake_reads >= WAKE_READS) { t->probe.stage = 3; t->phase = PROBE_READ; break; }
+        delay(t, now, (t->config.ticks_per_ms + 4u) / 5u);
+        break;
     case RX: trace_count(&t->trace_rx_aggregates); t->credit_until = 0; t->flow.rx_since_hold = 1; t->phase = PARSE; break;
     default: ++t->phase; break;
     }

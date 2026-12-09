@@ -157,21 +157,24 @@ _Static_assert(sizeof(struct a733_radio_timing)==60,"timing section");
  * reads: flow-control readings taken for data frames; holds_reserve, holds_cap: readings that held the frame at the
  * buffer reserve or at the frame cap; expired: frames dropped at their deadline; tx_refused: frames the adapter's queues
  * refused; room_posts: wakes the owner sent the IP task for TCP data waiting for room.
- * used: the chip's buffers in use (the pool less the reading) at the last reading; used_max the most; hold_max_us the
- * longest one frame waited for buffers; cap: the most buffers in use at which a frame may go (AIC8800_FRAME_CAP).
+ * in_use: bits 7:0 the chip's buffers in use (the pool less the reading) at the last reading, 15:8 the most, 23:16 the
+ * most at which a frame may go (AIC8800_FRAME_CAP). probe_before, probe_after: the stall probe's readings of function 1
+ * registers 1 to 4, one byte each from bit 0, before and after its wake request (aic8800_sdio_transport.c); zero when
+ * it did not run. hold_max_us the longest one frame waited for buffers.
  * wait_max_us: the owner's longest blocked wait, and wait_reason what it waited with (0 nothing queued, 1 a data frame
  * held for buffers, 2 an SD request in flight, 3 a frame queued and not held). stall_max_us: the longest time frames
  * stayed queued with none put on the bus, with the reading, the hold reason (0 none, 1 reserve, 2 cap) and the queue
  * depth when it was longest; it includes a stall still open at the record. rx_gap_max_us: the longest time between
  * received frames, the open one included.
- * The last reading, the lowest, the pool (the largest), a zero byte (a rate before the frame cap), the last hold
+ * The last reading, the lowest, the pool (the largest), the probe's flags (bit 0 ran, 1 the chip cleared the wake
+ * request, 2 the firmware answered the liveness request after it; bits 7:3 the wake reads, at most 31), the last hold
  * reason, the queue depth now (both lanes and the frame with the transport), what the owner's last wait held (as
  * wait_reason), the last pass's frames sent and received, and the most in one pass (each at most 255). flags bit 0:
  * TCP data waits for room. */
 struct a733_radio_flow {
     uint32_t passes, passes_tx, passes_rx, reads, holds_reserve, holds_cap, expired, tx_refused, room_posts;
-    uint32_t used, used_max, hold_max_us, cap, wait_max_us, stall_max_us, rx_gap_max_us;
-    uint8_t credit_last, credit_min, credit_pool, zero, reason, wait_reason, stall_reason, stall_credit;
+    uint32_t in_use, probe_before, hold_max_us, probe_after, wait_max_us, stall_max_us, rx_gap_max_us;
+    uint8_t credit_last, credit_min, credit_pool, probe, reason, wait_reason, stall_reason, stall_credit;
     uint8_t stall_depth, depth, last_wait_reason, last_tx, last_rx, max_tx, max_rx, flags;
 };
 _Static_assert(sizeof(struct a733_radio_flow)==80,"flow section");

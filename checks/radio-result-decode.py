@@ -268,14 +268,15 @@ def main():
     struct.pack_into('<I', flowed, 36, head_flags | 1024 | 512 | 2048 | 8192 | 16384 | 32768 | 65536 | 131072)
     timing = struct.pack('<15I', 8000000, 400000, 262144, 4096, 1024, 3000, 700, 2100, 1000000, 3000000, 1600000,
                          600000, 6000, 2000, 5)
-    flow = struct.pack('<16I16B', 900, 400, 500, 3000, 20, 7, 1, 0, 12, 16, 20, 2500000, 16, 2600000,
-                       2500000, 30000, 100, 2, 127, 0, 2, 1, 2, 90, 9, 9, 0, 1, 3, 8, 15, 1)
+    flow = struct.pack('<16I16B', 900, 400, 500, 3000, 20, 7, 1, 0, 12, 16 | 20 << 8 | 16 << 16, 0x00020200, 2500000,
+                       0x00050210, 2600000, 2500000, 30000, 100, 2, 127, 1 | 2 | 4 | 3 << 3, 2, 1, 2, 90, 9, 9, 0, 1, 3, 8, 15, 1)
     f = radio_result.decode(bytes(flowed) + entry + counts + tail + rsn + slow + section + body + timing + flow)
     assert f['timing'] == split['timing'] and f['data'] == split['data'], f['timing']
     assert f['flow'] == {
         'passes': {'all': 900, 'with_tx': 400, 'with_rx': 500, 'last_tx': 1, 'last_rx': 3, 'max_tx': 8, 'max_rx': 15},
         'credit': {'reads': 3000, 'last': 100, 'lowest': 2, 'pool': 127, 'holds_reserve': 20, 'holds_cap': 7,
                    'last_hold': 'frame-cap', 'in_use': 16, 'in_use_max': 20, 'cap': 16, 'longest_hold_us': 2500000},
+        'probe': {'before': [0, 2, 2, 0], 'after': [0x10, 2, 5, 0], 'woke': True, 'answered': True, 'wake_reads': 3},
         'queues': {'depth': 9, 'refused': 0, 'expired': 1, 'room_posts': 12, 'tcp_waits_for_room': True},
         'owner': {'longest_wait_us': 2600000, 'longest_wait_with': 'frame-held-for-buffers',
                   'last_wait_with': 'nothing-queued', 'longest_stall_us': 2500000,

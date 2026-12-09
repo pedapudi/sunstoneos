@@ -17,17 +17,24 @@ static unsigned flow_reads;static uint64_t flow_read_at; /* CMD52 reads of the f
 /* A chip that keeps its own buffer count: pool buffers, shared by data frames waiting for the air (none leave here:
  * the air is busy) and frames it has received that the host has not read yet. The flow-control register reads the
  * free count. A data frame written with no buffer free wedges it: the register then reads 0 and it delivers nothing. */
-static struct {unsigned enabled,pool,queued,received,wedged;} chip;
-static unsigned chip_free(void){return chip.wedged?0:chip.pool-chip.queued-chip.received;}
+/* An asleep chip (one never sent the host-awake request) keeps all but its reserve and sends nothing; the request 0x11
+ * to function 1 register 2 wakes it: it clears bit 0 of that register, sets bit 4 of register 1 and frees its buffers. */
+static struct {unsigned enabled,pool,queued,received,wedged,asleep,woke;} chip;
+static unsigned wifi_commands;
+static unsigned chip_free(void){return chip.wedged?0:chip.asleep?2u:chip.pool-chip.queued-chip.received;}
 static int data_write(void *ctx,uint32_t off,uint32_t value)
 {
     if(chip.enabled&&chip.received&&!m.card[1][4])chip.received=0; /* the host has read them */
     if(off==0x18&&!(value&(1u<<21))&&(value&63)==52){const uint32_t arg=m.regs[0x1c/4];
         if(!(arg>>31)&&((arg>>28)&7)==1&&((arg>>9)&0x1ffff)==3){++flow_reads;flow_read_at=m.now;
-            if(chip.enabled)m.card[1][3]=(uint8_t)chip_free();}}
+            if(chip.enabled)m.card[1][3]=(uint8_t)chip_free();}
+        if(chip.enabled&&((arg>>28)&7)==1&&((arg>>9)&0x1ffff)==2){
+            if((arg>>31)&&(arg&0xff)==0x11){chip.asleep=0;chip.woke=1;}
+            else if(!(arg>>31)&&chip.woke){m.card[1][2]&=(uint8_t)~1u;m.card[1][1]|=0x10;}}}
     if(uncertain_write&&off==0x200&&m.write&&m.position==4){++m.accesses;return 0;}
     int ok=write_cb(ctx,off,value);
-    if(off==0x200&&m.write&&m.position==m.bytes) {
+    if(off==0x200&&m.write&&m.position==m.bytes&&wifi.state==AIC8800_WIFI_REQUEST)++wifi_commands;
+    else if(off==0x200&&m.write&&m.position==m.bytes) {
         ++sent_data;assert(m.bytes==data.request_bytes&&!memcmp(m.transmitted,data.request,m.bytes));
         if(chip.enabled){if(!chip_free())chip.wedged=1;else ++chip.queued;}
         assert(host.request.data==data.request); /* CMD53 borrows the worker's packet. */
@@ -312,6 +319,27 @@ int main(int argc,char **argv)
         transport.credit_read==40u-AIC8800_FRAME_CAP&&sent_data==before&&data.state==AIC8800_DATA_REQUEST);
     chip.queued-=4;bus_done();
     assert(sent_data==before+1&&transport.flow.used==AIC8800_FRAME_CAP-4u&&aic8800_transport_take_data_result(&transport,&result));
+    idle();chip.enabled=0;chip.queued=0;m.now+=2000;
+    /* The stall probe. An asleep chip holds a frame at the reserve and delivers nothing. After AIC8800_PROBE_AFTER_MS
+     * the transport reads function 1 registers 1 to 4, writes the wake request 0x11 to register 2, reads it until bit 0
+     * clears, reads 1 to 4 again and asks the firmware for its version. Here the chip wakes on the request and frees its
+     * buffers, the firmware answers, the link stays up and the frame goes. The probe starts at the first reading after
+     * the wait, at most one bus frame time (82 ticks here) later, and its own reads take a few ticks more. */
+    chip.enabled=1;chip.pool=40;chip.queued=chip.received=chip.wedged=chip.woke=0;chip.asleep=1;
+    m.card[1][1]=m.card[1][2]=m.card[1][4]=0;
+    const unsigned probe_sent=sent_data,probe_commands=wifi_commands;const uint64_t probe_start=m.now;
+    assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+3000));
+    for(unsigned i=0;i<20000&&transport.probe.stage!=4u;++i)step();
+    assert(transport.probe.stage==4u&&transport.probe.flags==3u&&transport.probe.wake_reads==1u&&sent_data==probe_sent&&
+        m.now-probe_start>=AIC8800_PROBE_AFTER_MS*10u&&m.now-probe_start<AIC8800_PROBE_AFTER_MS*10u+200u);
+    assert(!transport.probe.before[0]&&!transport.probe.before[1]&&transport.probe.before[2]==2&&
+        transport.probe.after[0]==0x10&&transport.probe.after[1]==0x10&&transport.probe.after[2]==40);
+    for(unsigned i=0;i<1000&&wifi.state!=AIC8800_WIFI_WAITING;++i)step();
+    assert(wifi.state==AIC8800_WIFI_WAITING&&wifi_commands==probe_commands+1&&!wifi.probe_answered&&sent_data==probe_sent);
+    {uint8_t version[48]={0},parameters[28]={0};message(version,5,parameters,28);rx(version,sizeof(version));}
+    for(unsigned i=0;i<1000&&wifi.state!=AIC8800_WIFI_READY;++i)step();
+    assert(wifi.probe_answered&&wifi.state==AIC8800_WIFI_READY&&wifi.link==AIC8800_WIFI_ASSOCIATED_OPEN);
+    bus_done();assert(sent_data==probe_sent+1&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);
     idle();chip.enabled=0;chip.queued=0;m.now+=2000;
     /* A frame held at the reserve for its whole deadline while the chip delivers nothing: the chip has wedged, and
      * the transport fails so that the radio's failure shutdown runs and its record returns. */

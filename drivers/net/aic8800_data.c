@@ -13,7 +13,8 @@ static int equal(const uint8_t *a,const uint8_t *b,unsigned n)
 static int linked(const struct aic8800_data *d)
 {
     const struct aic8800_wifi *w=d->wifi;
-    return w&&w->state==AIC8800_WIFI_READY&&w->association_generation&&
+    /* A liveness request in flight (aic8800_wifi_probe) leaves the link as it was. */
+    return w&&(w->state==AIC8800_WIFI_READY||(w->probing&&w->state!=AIC8800_WIFI_FAULT))&&w->association_generation&&
         (w->link==AIC8800_WIFI_ASSOCIATED_OPEN||w->link==AIC8800_WIFI_SECURITY_PENDING||w->link==AIC8800_WIFI_SECURED);
 }
 static int active(const struct aic8800_data *d)

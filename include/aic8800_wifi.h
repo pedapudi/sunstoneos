@@ -85,6 +85,9 @@ struct aic8800_wifi {
     uint16_t max_stations;
     /* Configured power save once the version reports the feature, else OFF. */
     uint8_t power_mode;
+    /* A liveness request (aic8800_wifi_probe) in flight, which leaves the link up for data; and set when the firmware
+     * confirms one. */
+    uint8_t probing, probe_answered;
     uint8_t initialized, phase, mac[6], max_vifs, vif, scan_done, held;
     uint8_t request[512], last_cfm[1024], frame[AIC8800_WIFI_FRAME_BYTES];
 };
@@ -98,6 +101,9 @@ int aic8800_wifi_scan(struct aic8800_wifi *, const void *owner, uint64_t now, ui
  * never means network readiness; WPA2 remains SECURITY_PENDING. */
 int aic8800_wifi_connect(struct aic8800_wifi *, const void *, const struct aic8800_wifi_target *, uint64_t, uint64_t);
 int aic8800_wifi_disconnect(struct aic8800_wifi *, const void *, uint16_t reason, uint64_t, uint64_t);
+/* A liveness request on a station link: MM_VERSION_REQ, whose confirmation sets probe_answered and returns the worker
+ * to READY with its link unchanged. Without one by the command timeout the worker faults, as for any command. */
+int aic8800_wifi_probe(struct aic8800_wifi *, const void *, uint64_t now, uint64_t deadline);
 void aic8800_wifi_step(struct aic8800_wifi *, const void *owner, uint64_t now);
 void aic8800_wifi_observe(struct aic8800_wifi *, const void *owner, uint64_t now);
 int aic8800_wifi_sent(struct aic8800_wifi *, const void *owner);
