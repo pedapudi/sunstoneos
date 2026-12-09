@@ -101,7 +101,7 @@ IMAGES = {
     'HDMI': ('apps/hdmi/main.c', 'xTaskCreateStatic(functions[i],names[i],2048,NULL,i?4:3,',
              None, 'if(!i)vTaskCoreAffinitySet(app.handles[i],1);'),
     'DisplayPort and G2D': ('apps/board/main.c',
-                            'xTaskCreateStatic(functions[i],names[i],2048,NULL,!i?3:i==2||i==3?5:i==6?2:4,',
+                            'xTaskCreateStatic(functions[i],names[i],2048,NULL,!i?3:i==2||i==3?5:4,',
                             None, 'if(!i)vTaskCoreAffinitySet(board.handles[i],1);'),
 }
 # A domain-4 row registration: a733_power_domain_row_init(row, owner, 4, ...).

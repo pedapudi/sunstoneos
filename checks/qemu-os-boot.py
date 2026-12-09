@@ -637,7 +637,7 @@ def a55_board(work):
     affinity ran before the service core became the default (include/os_space.h). Its vTaskCoreAffinitySet to core 0
     before the start is then a change, which the unguarded scheduler above turns into a yield."""
     source = (ROOT / 'apps/board/main.c').read_text()
-    create = '        board.handles[i]=xTaskCreateStatic(functions[i],names[i],2048,NULL,!i?3:i==2||i==3?5:i==6?2:4,board.stacks[i],&board.tasks[i]);\n'
+    create = '        board.handles[i]=xTaskCreateStatic(functions[i],names[i],2048,NULL,!i?3:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);\n'
     assert source.count(create) == 1, 'apps/board/main.c no longer creates its tasks without an affinity'
     source = source.replace(create, create.replace('xTaskCreateStatic(', 'xTaskCreateStaticAffinitySet(').replace(
         '&board.tasks[i]);', '&board.tasks[i],A733_SMP_A55_MASK);'))
