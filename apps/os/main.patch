@@ -379,7 +379,7 @@
 +        if(i!=4)
 +#endif
 +        vTaskCoreAffinitySet(board.handles[i],1);
-+        if(i==6)vTaskCoreAffinitySet(board.handles[i],A733_SMP_A55_MASK&~A733_SMP_SERVICE_MASK);
++        if(i==6)vTaskCoreAffinitySet(board.handles[i],A733_SMP_APPLICATION_MASK);
  #endif
      }
      if(!a733_native_usb_bind(&providers.shared,board.handles[0],board.handles[1]))platform_panic("board bind",6);
