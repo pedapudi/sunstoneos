@@ -5,7 +5,9 @@
 #include "tusb.h"
 #include <limits.h>
 #include <string.h>
-struct native_port { uint8_t address,in,out; bool attached; };
+/* identify: 0 none, 1 the serial-number read is due, 2 it is in flight, 3 the identity is published. */
+struct native_port { uint8_t address,in,out; bool attached; unsigned identify; uint16_t vid,pid; uint8_t string[128]; };
+static uint64_t attachments;
 static struct native_port ports[SS_USB_SERIAL_PORTS];
 static struct sunstone_usb_transport *transport;
 static struct { unsigned port; uint64_t token, core_token; const uint8_t *data; size_t bytes; bool deferred; } loan;
@@ -14,6 +16,7 @@ static bool stopping;
 static struct { bool busy; unsigned port; uint64_t sequence; uint64_t token; bool borrowed; } tx;
 struct config { bool busy, flow; unsigned step; int result; cdc_line_coding_t line; };
 static struct config configs[SS_USB_SERIAL_PORTS];
+static unsigned config_port=SS_USB_SERIAL_PORTS;
 extern bool sunstone_cdch_rx_start(uint8_t);
 static int acquire(void *ctx,unsigned n,uint8_t **p,size_t *size,uint64_t *token) {
  (void)ctx;
@@ -32,21 +35,72 @@ bool sunstone_serial_prepare(unsigned n,uint8_t address,uint8_t in,uint8_t out) 
  if(stopping || !transport || n>=SS_USB_SERIAL_PORTS || (tx.busy && tx.port==n) || configs[n].busy || !transport->ops->acquire || !transport->ops->release) return false;
  /* Retired callbacks retain the old address until quiescence and release. */
  if(!ss_usb_serial_backend(n,&buffer_ops,NULL)) return false;
- ports[n]=(struct native_port){address,in,out,false}; return true;
+ ports[n]=(struct native_port){.address=address,.in=in,.out=out}; return true;
 }
+/* An attached port is connected for the application once its identity is published: the host task reads the serial
+ * number first (os_usb_serial_native_poll), so the application's first control request never meets that read on the
+ * device's control pipe. */
 void ss_usb_serial_changed(unsigned n,bool attached) {
  ports[n].attached=attached;
- if(attached) os_usb_service_connected(SS_DEVICE_USB_SERIAL);
- else {
-  bool any=false; for(unsigned i=0;i<SS_USB_SERIAL_PORTS;i++) any|=ports[i].attached;
-  if(!any) os_usb_service_disconnected(SS_DEVICE_USB_SERIAL);
+ if(attached) { ports[n].identify=1; return; }
+ bool any=false; for(unsigned i=0;i<SS_USB_SERIAL_PORTS;i++) any|=ports[i].attached;
+ if(ports[n].identify==3 || !any) os_usb_service_serial_identity(NULL);
+ ports[n].identify=0;
+ if(!any) os_usb_service_disconnected(SS_DEVICE_USB_SERIAL);
+}
+/* A USB string descriptor (UTF-16LE after its two-byte header) as UTF-8 in out[size], cut on a character boundary.
+ * Surrogate pairs combine; an unpaired surrogate becomes U+FFFD. */
+static void utf8_from_string(const uint8_t *d,size_t bytes,char *out,size_t size) {
+ size_t o=0; out[0]=0;
+ if(bytes<2 || d[1]!=TUSB_DESC_STRING) return;
+ size_t length=d[0]<bytes?d[0]:bytes;
+ for(size_t i=2;i+1<length;i+=2) {
+  uint32_t c=(uint32_t)d[i]|(uint32_t)d[i+1]<<8;
+  if(c>=0xd800 && c<0xdc00 && i+3<length) {
+   uint32_t low=(uint32_t)d[i+2]|(uint32_t)d[i+3]<<8;
+   if(low>=0xdc00 && low<0xe000) { c=0x10000+((c-0xd800)<<10)+(low-0xdc00); i+=2; } else c=0xfffd;
+  } else if(c>=0xd800 && c<0xe000) c=0xfffd;
+  uint8_t u[4]; size_t k;
+  if(c<0x80) { u[0]=(uint8_t)c; k=1; }
+  else if(c<0x800) { u[0]=(uint8_t)(0xc0|c>>6); u[1]=(uint8_t)(0x80|(c&63)); k=2; }
+  else if(c<0x10000) { u[0]=(uint8_t)(0xe0|c>>12); u[1]=(uint8_t)(0x80|(c>>6&63)); u[2]=(uint8_t)(0x80|(c&63)); k=3; }
+  else { u[0]=(uint8_t)(0xf0|c>>18); u[1]=(uint8_t)(0x80|(c>>12&63)); u[2]=(uint8_t)(0x80|(c>>6&63)); u[3]=(uint8_t)(0x80|(c&63)); k=4; }
+  if(o+k>=size) break;
+  memcpy(out+o,u,k); o+=k; out[o]=0;
+ }
+}
+static void publish(void);
+static void identified(unsigned n,bool read) {
+ struct native_port *p=&ports[n];
+ struct ss_usb_serial_identity id={.attachment=++attachments,.vid=p->vid,.pid=p->pid};
+ if(read) utf8_from_string(p->string,sizeof(p->string),id.serial,sizeof(id.serial));
+ p->identify=3; os_usb_service_serial_identity(&id); os_usb_service_connected(SS_DEVICE_USB_SERIAL); publish();
+}
+static void serial_read(tuh_xfer_t *x) {
+ unsigned n=(unsigned)x->user_data;
+ if(n>=SS_USB_SERIAL_PORTS || !ports[n].attached || ports[n].identify!=2) return;
+ /* A device that refuses the read in language 0x0409 keeps an empty serial number. */
+ identified(n,x->result==XFER_RESULT_SUCCESS);
+}
+/* Host task, each pass: read a newly attached port's IDs and serial number. A read refused because the device's
+ * control pipe is busy is tried again on a later pass, which that transfer's completion brings. */
+void os_usb_serial_native_poll(void) {
+ if(stopping) return;
+ for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++) {
+  struct native_port *p=&ports[n]; tusb_desc_device_t d;
+  if(!p->attached || p->identify!=1 || !tuh_descriptor_get_device_local(p->address,&d)) continue;
+  p->vid=d.idVendor; p->pid=d.idProduct;
+  if(!d.iSerialNumber) { identified(n,false); continue; }
+  memset(p->string,0,sizeof(p->string)); p->identify=2;
+  if(!tuh_descriptor_get_string(p->address,d.iSerialNumber,0x0409,p->string,sizeof(p->string),serial_read,n)) p->identify=1;
  }
 }
 static void publish(void) {
  if(stopping || loan.token) return;
  for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++) {
   struct ss_usb_serial_view v;
-  if(!ss_usb_serial_peek(n,&v)) continue;
+  /* Data that arrives before the port is identified waits in the class ring until it connects. */
+  if(ports[n].identify!=3 || !ss_usb_serial_peek(n,&v)) continue;
   if(sequence==UINT64_MAX) { ss_usb_serial_rx_release(n,v.token); return; }
   loan.port=n; loan.core_token=v.token; loan.token=++sequence; loan.data=v.data; loan.bytes=v.size; loan.deferred=false;
   struct ss_usb_serial_buffer b={loan.token,sequence,v.data,v.size};
@@ -57,6 +111,7 @@ static void publish(void) {
  }
 }
 void ss_usb_serial_ready(unsigned n) { (void)n; publish(); }
+unsigned os_usb_serial_native_state(void) { return (ports[0].attached ? 1u : 0u) | (ports[0].identify & 3u) << 1; }
 void os_usb_serial_native_release(uint64_t token) {
  if(!loan.token || loan.token!=token) return;
  if(tx.busy && tx.borrowed) { loan.deferred=true; return; }
@@ -120,12 +175,22 @@ int os_usb_serial_native_config(unsigned n,uint32_t baud,unsigned bits,unsigned 
  if(!tuh_cdc_set_line_coding((uint8_t)n,&c->line,configured,n)) { c->busy=false; c->result=-1; return -1; }
  return 1;
 }
+/* SET_CONTROL_LINE_STATE alone: the configured() chain then completes after this one transfer. */
+int os_usb_serial_native_control(unsigned lines) {
+ if(stopping || lines>3) return -1;
+ for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++) if(ports[n].attached && ports[n].identify==3) {
+  struct config *c=&configs[n]; if(c->busy) return -1;
+  config_port=n; *c=(struct config){.busy=true,.step=3};
+  if(!tuh_cdc_set_control_line_state((uint8_t)n,(uint16_t)lines,configured,n)) { c->busy=false; c->result=-1; return -1; }
+  return 1;
+ }
+ return -1;
+}
 int os_usb_serial_native_config_result(unsigned n) {
  if(n>=SS_USB_SERIAL_PORTS) return -1;
  return configs[n].busy?0:configs[n].result;
 }
 
-static unsigned config_port=SS_USB_SERIAL_PORTS;
 int os_usb_serial_native_configure(const struct ss_usb_serial_line *line) {
  if(!line) return -1;
  for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++) if(ports[n].attached) {

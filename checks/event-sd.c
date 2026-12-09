@@ -198,6 +198,7 @@ static uint64_t expected_bound(enum kind kind,uint32_t units,int loader_term)
     case K_READ: case K_ASYNC_READ: us=OS_SD_STEP_US+OS_SD_READ_WORST_US;break;
     case K_WRITE: case K_CLASSIFIED_WRITE: us=OS_SD_STEP_US+OS_SD_WRITE_WORST_US;break;
     case K_ENABLE: us=OS_SD_STEP_US+(uint64_t)units*OS_SD_READ_WORST_US;break;
+    case K_WRITE_RANGE: us=OS_SD_STEP_US+OS_SD_WRITE_WORST_US+(uint64_t)units*((OS_SD_STEP_US+OS_SD_WRITE_WORST_US+OS_SD_WRITE_PIECE_SECTORS-1u)/OS_SD_WRITE_PIECE_SECTORS);break;
     case K_UNIT: us=OS_SD_STEP_US+OS_SD_READ_US+OS_SD_PAUSE_US;break;
     case K_REGION: case K_TRANSACTION: us=OS_SD_STEP_US;break;
     case K_CLOSE: us=OS_SD_STEP_US+OS_SD_GIC_TRIES*OS_SD_PAUSE_US+OS_SD_CLOSE_WORST_US;break;

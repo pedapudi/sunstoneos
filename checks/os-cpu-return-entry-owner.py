@@ -75,16 +75,29 @@ class ReturnModel(Model):
   self.hooks[layout.address('os_cpu_return_requested')]=lambda:self.closing
   self.hooks[layout.address('a733_cpu_clock_burst')]=self.burst
   self.hooks[layout.address('a733_cpu_clock_inspect')]=self.inspect
+  # The return settles each granted cluster whose rail the owner read (a733_cpu_clock_settle, after any lowering):
+  # recorded here, completed by the next burst, which writes the rail the cluster's kept rate needs.
+  self.settles=[];self.settling=None;self.read_rails=tuple(self.u32(self.c+self.cf['rail_uv']+4*d) for d in (0,1))
+  self.hooks[layout.address('a733_cpu_clock_settle')]=self.settle
   self.hooks[layout.address('os_cpu_return_entry_guard')]=self.guard
   assert self.call(0,'os_quiesce_step',(0,))==0
  def apply(self,d,point):
   mhz,pll,mux=point;self.put32(self.c+self.cf['applied_mhz']+4*d,mhz)
   self.put32(0x08871000+4096*d,pll);self.put32(0x0887101c+4096*d,mux)
   if d<2 and mhz==TOP[d][0]:self.put32(self.c+self.cf['rail_uv']+4*d,(1000000,1050000)[d])
+ def settle(self):
+  d=self.uc.reg_read(prior.fault.REGS[1]);self.settles.append(d);self.settling=d;return PENDING
  def burst(self):
   self.bursts+=1
-  r=self.script.pop(0) if self.script else 0
-  if r==COMPLETE and self.flight is not None:
+  r=self.script.pop(0) if self.script else COMPLETE if self.settling is not None else 0
+  if r==COMPLETE and self.settling is not None:
+   # The rail the kept rate needs: CPU-B at its top point 1050 mV, else 800 mV; DCDC5 also carries the DSU, so CPU-L
+   # keeps 1000 mV while either is at its top point. A settle never raises.
+   d=self.settling;self.settling=None;mhz=[self.u32(self.c+self.cf['applied_mhz']+4*i) for i in range(3)]
+   need=(1000000 if mhz[0]==TOP[0][0] or mhz[2]==TOP[2][0] else 800000) if d==0 else (1050000 if mhz[1]==TOP[1][0] else 800000)
+   rail=self.c+self.cf['rail_uv']+4*d
+   self.put32(rail,min(self.u32(rail),need))
+  elif r==COMPLETE and self.flight is not None:
    self.apply(*self.flight);self.flight=None
    if self.lower_voltage:self.put32(self.c+self.cf['rail_uv']+4,800000);self.lower_voltage=False
   return r
@@ -99,6 +112,10 @@ class ReturnModel(Model):
   return PENDING
  def result(self):return self.u32(self.quiesce+self.layout.layouts['os_quiesce']['result'])
  def done(self):
+  # Each settle the scripted steps started takes one more owner step to complete; the return then finishes.
+  for _ in range(3):
+   if not self.settles:break
+   if self.step()!=1:break
   self.call(0,'os_quiesce_step',(0,));return self.result()==1
  def failed(self):return self.result()==2
  def words(self):return tuple((self.u32(0x08871000+4096*d),self.u32(0x0887101c+4096*d)) for d in range(3))
@@ -138,10 +155,19 @@ def returns(image,layout,members):
     rail=m.u32(m.c+m.cf['rail_uv']+4)//1000
     assert published['published'] and (published['cpu_b_mhz'],published['cpu_b_mv'])==(1014,rail),(name,published)
     assert published['transitions']==1,(name,published)
+   elif m.settles:
+    # The settles change no clock: the record republishes the kept rates with the settled rails' readbacks and counts
+    # no transition.
+    rails=tuple(m.u32(m.c+m.cf['rail_uv']+4*d)//1000 for d in (0,1))
+    assert published['published'] and (published['cpu_l_mv'],published['cpu_b_mv'])==rails,(name,published)
+    assert published['transitions']==0,(name,published)
    else:
     # These cases enter the owner in a later phase without its publication and change nothing at close: the record
     # reads as never published.
     assert published=={'published':False,'source':'CPU clock owner publication at return'},(name,published)
+   # Every granted cluster whose rail the owner read is settled, CPU-L then CPU-B; a return before the owner's first
+   # pass (START) has read none.
+   assert m.settles==[d for d in (0,1) if m.read_rails[d] and m.initial_owner_phase],(name,m.settles)
   trace=[value for stage,value in m.crumb_trace if stage==0x0204]
   assert trace and trace[0]>>12==1,(name,'missing drain breadcrumb',trace)
   assert all((value>>10&3)==m.initial_owner_phase for value in trace),(name,trace)
@@ -182,14 +208,14 @@ def returns(image,layout,members):
  run('return-lowering-expired',ReturnModel(image,layout,members,3,3,raised=(0,1,2)),
      [((0,),1),((EXPIRED,),F)],[(1,1014)],3)
  # A raise can confirm 1050 mV, then expire before changing CPU-B's PLL.
- # The applied point stays at 1014 MHz; the external helper restores the rail.
+ # The applied point stays at 1014 MHz; the return's settle lowers DCDC3 to that point's 800 mV.
  m=ReturnModel(image,layout,members,2,1)
  m.put32(m.c+m.cf['rail_uv']+4,1050000);m.put32(m.c+m.cf['changes'],3)
- run('return-reports-expired-raise-voltage',m,[((EXPIRED,),1)],[],3,(800000,1050000))
- # A thermal lowering in flight returns at 1014 MHz and keeps its voltage.
+ run('return-reports-expired-raise-voltage',m,[((EXPIRED,),1)],[],3,(800000,800000))
+ # A thermal lowering in flight returns at 1014 MHz; the return's settle lowers DCDC3 to that point's 800 mV.
  m=ReturnModel(image,layout,members,3,3,raised=(0,1,2),flight=(1,(1014,*BOOT[1])))
  m.put32(m.c+m.cf['changes'],0)
- run('return-reports-thermal-lowering-voltage',m,[((PENDING,),1),((COMPLETE,),1)],[],0,(1000000,1050000))
+ run('return-reports-thermal-lowering-voltage',m,[((PENDING,),1),((COMPLETE,),1)],[],0,(1000000,800000))
  return rows
 
 def retained_diagnostics(image,layout,members):

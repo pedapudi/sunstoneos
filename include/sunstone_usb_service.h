@@ -13,7 +13,11 @@ struct os_usb_service_ops {
     void (*changed)(void *context);
     int (*enter)(void *context);
     void (*leave)(void *context);
+    int (*control)(void *context, unsigned lines); /* As configure, for ss_usb_serial_control; configured reports both. */
 };
+/* The host owner publishes the attached serial device's identity, or NULL once none is attached. */
+struct ss_usb_serial_identity;
+void os_usb_service_serial_identity(const struct ss_usb_serial_identity *identity);
 void os_usb_service_init(const struct os_usb_service_ops *ops, void *context);
 void os_usb_service_connected(unsigned devices);
 void os_usb_service_disconnected(unsigned devices);
