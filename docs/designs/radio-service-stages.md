@@ -711,6 +711,20 @@ own bound. The owner now drops a failed or paused adapter's queued frames at
 once. Whether that was this run's whole cause is not known; if the shutdown
 now completes, the next such fault returns with the radio's own record.
 
+Run 1796814819499218551-92c1c521 (with that fix and the per-poll trail)
+finished the 4 MiB upload in 1.73 s, 19.4 Mbit/s, but the board's round trip
+under it was p50 280 ms, p99 540 ms, against 11.8 ms idle: the IP task blocks
+in output while received frames, pings among them, wait in its event queue
+behind acknowledgements that each release up to eight more segments. The
+owner then stopped at the start of the download (step 9), answering none of
+6,006 pings, and the return again ended with `0x757` and `0x90b`. The trail
+`0x90040400` shows the owner's last poll: the queue held only the frame with
+the transport, the last credit reading was 2 (the reserve, so no data frame
+could go), and the poll sent and received nothing. That pass was a normal one.
+A poll that fails does not write the trail, so whether a fault followed is not
+recorded. The failing poll now writes it once, with its session result's
+class.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.

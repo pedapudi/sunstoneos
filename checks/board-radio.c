@@ -927,6 +927,8 @@ int main(void)
                     assert(board_radio_trail(&app)==(3u<<18|1u<<16|63u<<9|15u<<5|3u<<1));
                     assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&board_radio_trail(&app)==(3u<<18|1u<<16|63u<<9));
                     time_us=2500;assert(board_radio_poll(&app)==BOARD_RADIO_RETAINED);
+                    /* The failing poll writes the trail once more: the bound has passed. */
+                    assert(board_radio_trail(&app)==(3u<<18|1u<<16|63u<<9|1u));
                     trail_depth=0;app.session.transport.credit_read=0;
                     assert(app.report.has_address&&(app.report.address.flags&AIC8800_ADDRESS_DEADLINE)&&!app.report.address.result&&
                         !(app.report.address.flags&AIC8800_ADDRESS_PUBLISHED)&&net_offline_calls==offline_calls);

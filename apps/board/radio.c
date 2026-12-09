@@ -318,11 +318,14 @@ static void capture_trace(struct board_radio *r,struct aic8800_transport_trace *
     aic8800_transport_trace_capture(trace,&r->session.transport,
         r->session.dispatcher.initialized?&r->session.dispatcher:0,masked,interrupts,wakes,controller,raw,mask);
 }
+static void trail_owner(struct board_radio *);
 static enum board_radio_result retain(struct board_radio *r)
 {
     uint64_t now=0;
     int have=a733_counter_clock_now(&r->config.shared->counter,&now);
     if(!r->failing){
+        /* The failing poll's trail, once: its session result's class (3 for a fault) and what it sent and received. */
+        trail_owner(r);
         r->failing=1;r->failing_since=now;
         a733_radio_report_sdio(&r->report,&r->platform.host); /* before the failure shutdown uses the controller */
         /* A failure once the security stage attached names its site, before the failure shutdown changes anything. */
