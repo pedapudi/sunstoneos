@@ -468,7 +468,7 @@ the application's `LIBRARIES`; `usb.devices` as an OS build option.
 
 #### Plan
 
-**Status: planned; nothing below is implemented.** Every removed field is
+**Status: implemented except the NPU; the board run is pending.** Every removed field is
 refused by the manifest loader (`load` in `tools/sunstone-manifest.py`), and its
 words in `struct ss_manifest` are written as zero until stage 7 deletes the
 struct. Each class lands in its own commit with the applications that use it.
@@ -527,7 +527,7 @@ few tens of MiB. A buffer that only EL1 reads is kernel pages.
 - Leaves: `rtc`, `ss_rtc_declared`.
 - Checks: `checks/rtc-*-cases.py`, `checks/os-rtc-fault-return.py`.
 
-**NPU.** The reservation, its layout, the NPU's page tables and the queue's
+**NPU (not implemented; open for decision).** The reservation, its layout, the NPU's page tables and the queue's
 tables move to the first open. The present before-scheduler order exists for
 two facts. Nothing else may touch the runtime while it is built, and the NPU
 must never fetch through tables that later change, since nothing invalidates
@@ -608,33 +608,38 @@ holds as follows:
   assert its line. A routed line with no running owner already occurs today for
   a declared device that a session does not grant. The mimus image routes the
   I2S line 143 and has returned from the board without the audio grant.
-- The I2S row (143) is written in every image without the RAM-copy DMA service.
-  The radio row (194) follows `SUNSTONE_A733_OS_RADIO_SCAN`. The headset row
+- Two rows follow the resident lifetime (`SUNSTONE_IMAGE_RESIDENT`, set for a
+  `supervised` image): the I2S stream's row (143), in images without the
+  RAM-copy DMA service, and the USB device row (188). The returning lifetime
+  refuses both grants (`apps/os/grants.c`), so a returning image would have no
+  owner to clear the line before the CPU return. The boot ROM also leaves the
+  USB device controller running. `checks/returning-irq-owners.py` keeps
+  refusing both rows in returning images.
+- The radio row (194) follows `SUNSTONE_A733_OS_RADIO_SCAN`. The headset row
   (35) follows the headset library.
-- The USB device row (188) is written in no image, because the boot ROM leaves
-  that controller running. Admission refuses the usb-device grant.
-  `checks/returning-irq-owners.py` keeps refusing the row in returning images.
 - The CPU return saves the rows the image has, as now.
 
-An image then has about 23 rows where it has about 8, and dispatch scans them
-on every interrupt. The
-generator therefore also writes a byte per SPI that names its row, and
-`a733_irq_table_dispatch` reads it, so the added rows cost no time per
-interrupt. This is a separate commit. Checks:
+An image then has about 23 rows where it had about 8, and dispatch scanned
+them on every interrupt. `a733_irq_table_route` therefore also writes a byte
+per SPI of the board (`SUNSTONE_BOARD_GIC_LINES`) that names its row, before it
+routes any line, and `a733_irq_table_dispatch` reads that byte, so the added
+rows cost no time per interrupt. Checks:
 `checks/cpu-return-spi-table.py`, `checks/returning-irq-owners.py`,
 `checks/irq-general-regs.py`, `checks/deadline-owners.py`,
 `checks/a733-irq-table.c`.
 
 **Linking through `LIBRARIES`.** headset-fixture lists
 `sunstone-a733-os-headset` and vdec-check lists `sunstone-a733-os-video-decode`;
-`cmake/sunstone-image.cmake` stops reading `devices`.
+`cmake/sunstone-image.cmake` stops reading `devices`. Each library carries the
+definition that puts its start entry and interrupt row in the image's tables.
 
-**Granted devices.** `devices` leaves the manifest. Admission bounds a grant
-by what the image links. It tests the GPU, the headset and the USB classes
-now; it adds the video decoder and the radio scan option, and refuses
-usb-device. `tools/session.py`
-grants only `--device` classes, and `tools/board.py` takes the radio test from
-the session's grant. Checks: `checks/session-build.py`,
+**Granted devices.** Admission no longer bounds a grant by the manifest's
+`devices`: it bounds it by what the image links. It tests the GPU, the headset
+and the USB classes, and now the video decoder and the radio scan option; the
+returning lifetime still refuses the USB device and I2S grants. `tools/session.py`
+grants any `--device` class whose service the image links. A manifest's
+`devices` stays as the session tool's default grant when no `--device` is
+given, as stage 3 left the other harness defaults, and goes in stage 7. Checks: `checks/session-build.py`,
 `checks/os-session-host.py`.
 
 **`clock_grants` and `perf`.** These keys leave. `tools/session.py` keeps
