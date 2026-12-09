@@ -672,7 +672,14 @@ shared lock or clock is held elsewhere), the chip's free transmit buffers at
 the last reading a data frame took, the data frames the poll put on the bus and
 the received frames it handled, and whether the stage's bound had passed. If
 the owner stops while transmitting, the last two counts and the reading say
-whether it was waiting on zero credits and whether receiving had stopped. Two failure records carry the trail,
+whether it was waiting on zero credits and whether receiving had stopped. Since
+run 3d0af815 the owner's part also carries the receive path's state: whether a
+data frame is held for buffers, the chip's receive status at the transport's
+last read of it, the controller's card-interrupt bit in its raw status and in
+its mask, whether the host driver holds an unacknowledged card interrupt, and
+whether the transport waits for one. A receive status above 0 with no card
+interrupt latched, enabled or pending names a lost interrupt; the bit layout is
+at `board_radio_trail`, and runs before it used the earlier layout. Two failure records carry the trail,
 because a watchdog reset loses the DRAM record and only the first failure
 words survive it:
 

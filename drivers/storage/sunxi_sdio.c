@@ -573,6 +573,11 @@ int sunxi_sdio_ack_irq(struct sunxi_sdio *h)
     if (ok) h->sdio_pending = (raw & SDIO_IRQ) != 0;
     h->entered = 0; return ok;
 }
+int sunxi_sdio_irq_view(struct sunxi_sdio *h,uint32_t *mask,uint32_t *raw)
+{
+    if(!h||!h->initialized||h->entered||!mask||!raw||h->state==SUNXI_SDIO_UNPREPARED||h->state==SUNXI_SDIO_QUIESCED)return 0;
+    h->entered=1;const int ok=rd(h,IMASK,mask)&&rd(h,RINT,raw);h->entered=0;return ok;
+}
 int sunxi_sdio_event_prepare(struct sunxi_sdio *h,uint64_t *until)
 {
     if(!h||!a733_span_excl(until,sizeof(*until))||

@@ -98,10 +98,10 @@ struct aic8800_sdio_transport {
     /* Data flow control as it went, for the record (a733_radio_flow): readings taken for data frames, readings that held
      * a frame at the reserve or at the air cap, frames dropped at their deadline, the lowest reading, the last decision
      * (0 sent, 1 reserve, 2 cap), the rate the estimate used, the last and largest held air, and the longest one frame
-     * waited (host ticks). */
+     * waited (host ticks), and whether a record arrived while the current frame was held. */
     struct {
         uint32_t reads, holds_reserve, holds_cap, expired;
-        uint8_t credit_min, reason, rate;
+        uint8_t credit_min, reason, rate, rx_since_hold;
         uint64_t held, held_max, hold_since, hold_max;
     } flow;
     /* CMD53 buffers, whole 64-byte lines each: descriptor DMA reaches them and cache maintenance covers them. */

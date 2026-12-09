@@ -297,15 +297,24 @@ int board_radio_watchdog(struct board_radio *,uint64_t *progress,uint64_t *deadl
 /* The address and data stages' progress as the client and the owner last wrote it, for a failure record when the stage
  * fails or its owner has stopped (apps/os/radio_scan.c, apps/os/radio.c). Any task may read it. Bits:
  *   31:28 the local exchange's step (LAN_OPEN_UDP 1 to LAN_DONE 13 in apps/board/radio.c; 0 before it starts)
- *   27:22 bytes the stack has taken in that step's phase (upload, download or the current frame), 64 KiB units, at most 63
- *   21:18 frames the adapter holds for transmission (aic8800_network_tx_depth), at most 15
- *   17:16 the owner's last session poll: 0 advanced or waited, 1 BUSY (a shared lock or clock held elsewhere), 2 link
+ *   27:23 bytes the stack has taken in that step's phase (upload, download or the current frame), 128 KiB units, at
+ *         most 31
+ *   22:21 the owner's last session poll: 0 advanced or waited, 1 BUSY (a shared lock or clock held elsewhere), 2 link
  *         lost, 3 any other result
+ *   20:16 the chip's free buffers at the last reading a data frame took, at most 31
  *   15    clear: the association tail that the same failure value carries before this stage sets it
- *   14:9  the chip's free transmit buffers at the last reading a data frame took, at most 63
- *   8:5   data frames the owner's last poll put on the bus, at most 15
- *   4:1   received frames that poll handled, delivered to the IP task or dropped, at most 15
- *   0     set when that poll came at or after the stage's bound (the address and data stage's own, else the startup's) */
+ *   14    a data frame is held for buffers (it waits for a timer or a received record to read the count again)
+ *   13:11 the chip's receive status (function 1 register 4) at the transport's last read of it, at most 7: nonzero
+ *         means frames wait in the chip for the host
+ *   10    the controller's SDIO card-interrupt bit is set in its raw status (RINT), read at the trail
+ *   9     the card interrupt is enabled in the controller's mask (IMASK), read at the trail
+ *   8     the host driver holds a card interrupt it has seen and not acknowledged (sdio_pending), which masks it
+ *   7     the transport waits for the card interrupt (irq_wait) rather than reading the status on a timer
+ *   6:5   data frames the owner's last poll put on the bus, at most 3
+ *   4:3   received frames that poll handled, delivered to the IP task or dropped, at most 3
+ *   2:1   frames the adapter holds for transmission (aic8800_network_tx_depth), at most 3
+ *   0     set when that poll came at or after the stage's bound (the address and data stage's own, else the startup's)
+ * A receive status above 0 with no card interrupt latched, enabled or pending names a lost interrupt. */
 uint32_t board_radio_trail(const struct board_radio *);
 /* Configured client task: one bounded TCP open/connect/send/checked receive/
  * close exchange. Returns0 pending,1 complete,-1 retained failure. */

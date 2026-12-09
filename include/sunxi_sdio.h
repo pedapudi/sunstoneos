@@ -136,6 +136,9 @@ int sunxi_sdio_take_result(struct sunxi_sdio *, struct sunxi_sdio_result *);
  * cause raised after that read stays latched; a bit set again by the readback
  * remains pending. This is not a GIC interrupt binding. */
 int sunxi_sdio_ack_irq(struct sunxi_sdio *);
+/* The controller's interrupt mask (IMASK) and raw status (RINT), read without changing either: a record of the card
+ * interrupt's state. Returns 0, and reads nothing, while a step runs or before preparation. */
+int sunxi_sdio_irq_view(struct sunxi_sdio *, uint32_t *mask, uint32_t *raw);
 /* Shared monotonic observation for the card worker; no backend calls in FAULT. */
 int sunxi_sdio_time(struct sunxi_sdio *, uint64_t *);
 /* Stop admission without further hardware access. Retain the active request,

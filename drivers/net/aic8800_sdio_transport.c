@@ -134,7 +134,14 @@ static int observe(struct aic8800_sdio_transport *t, uint64_t *now)
     }
     if (t->data) {
         /* A data frame that waited past its deadline for the chip's buffers is dropped alone; the transport stays up. */
-        if (!t->data_tx && aic8800_data_expire(t->data, t, *now)) { ++t->flow.expired; hold_end(t, *now); }
+        if (!t->data_tx && aic8800_data_expire(t->data, t, *now)) {
+            /* A frame held at the reserve for its whole deadline while the chip delivered nothing: the chip holds all
+             * but its reserved buffers and gives none back, which no busy medium explains. The radio has failed, and
+             * its failure shutdown returns the record; a frame late behind traffic is dropped alone. */
+            const int wedged = t->flow.hold_since && !t->flow.rx_since_hold && t->credit_read <= DATA_RESERVE;
+            ++t->flow.expired; hold_end(t, *now);
+            if (wedged) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); return 0; }
+        }
         aic8800_data_observe(t->data, t, *now);
         if (t->data->state == AIC8800_DATA_FAULT) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); return 0; }
     }
@@ -607,7 +614,7 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
                 t->flow.reason = 0; t->phase = TX; break; }
             t->flow.reason = value > DATA_RESERVE ? 2u : 1u;
             ++*(value > DATA_RESERVE ? &t->flow.holds_cap : &t->flow.holds_reserve);
-            if (!t->flow.hold_since) t->flow.hold_since = now;
+            if (!t->flow.hold_since) { t->flow.hold_since = now; t->flow.rx_since_hold = 0; }
             if (!a733_deadline_after(now, held / 2u > frame_ticks(t) ? held / 2u : frame_ticks(t), &t->credit_until)) {
                 fail(t, AIC8800_TRANSPORT_TIMEOUT); break; }
             t->data_tx = 0; t->irq_wait = 0; t->phase = RX_STATUS;
@@ -649,7 +656,7 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         else rx_size(t, (value & 0x7fu) * 512u);
         break;
     case RX_LENGTH: t->byte_length = value; rx_size(t, (size_t)value * 4); break;
-    case RX: trace_count(&t->trace_rx_aggregates); t->credit_until = 0; t->phase = PARSE; break;
+    case RX: trace_count(&t->trace_rx_aggregates); t->credit_until = 0; t->flow.rx_since_hold = 1; t->phase = PARSE; break;
     default: ++t->phase; break;
     }
 }

@@ -287,9 +287,11 @@ int main(int argc,char **argv)
         wakes,sent_data,(int)data.state,transport.phase,transport.irq_wait);
     assert(wakes&&wakes<20&&sent_data==9&&data.state==AIC8800_DATA_REQUEST);
     raw();host.events=0;m.card[1][3]=3;bus_done();assert(sent_data==10&&aic8800_transport_take_data_result(&transport,&result));idle();
-    /* A frame that waits past its deadline for buffers is dropped alone: the worker finishes it unsent and the next
-     * frame goes. */
-    m.card[1][3]=2;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+300));
+    /* A frame that waits past its deadline for buffers while the chip still delivers frames (a busy medium) is dropped
+     * alone: the worker finishes it unsent and the next frame goes. */
+    m.card[1][3]=2;flow_reads=0;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+300));
+    for(unsigned i=0;i<1000&&!(transport.credit_until>m.now);++i)step();
+    cfm(notice,0,0);rx(notice,sizeof(notice));raw();
     for(unsigned i=0;i<1000&&data.state==AIC8800_DATA_REQUEST;++i)step();
     assert(data.state==AIC8800_DATA_DONE&&transport.state==AIC8800_TRANSPORT_RUNTIME&&sent_data==10);
     assert(aic8800_transport_take_data_result(&transport,&result)&&result.expired&&!result.bus_transferred);idle();
@@ -324,6 +326,11 @@ int main(int argc,char **argv)
     assert(transport.flow.holds_cap==caps+1&&air>=100&&flow_reads==2&&flow_read_at-held>=air/2&&flow_read_at-held<=air/2+8);
     bus_done();assert(sent_data==16&&aic8800_transport_take_data_result(&transport,&result));idle();
     host.card_hz=375000;data.rx_rate=0;m.now+=2000;
+    /* A frame held at the reserve for its whole deadline while the chip delivers nothing: the chip has wedged, and
+     * the transport fails so that the radio's failure shutdown runs and its record returns. */
+    m.card[1][3]=2;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+300));
+    for(unsigned i=0;i<1000&&transport.state==AIC8800_TRANSPORT_RUNTIME;++i)step();
+    assert(transport.state==AIC8800_TRANSPORT_FAULT&&transport.error==AIC8800_TRANSPORT_DATA_ERROR&&sent_data==16);
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));late_bus=1;
     bus_done();assert(data.state==AIC8800_DATA_FAULT&&data.result.bus_transferred);retained_fault();

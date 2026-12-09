@@ -421,19 +421,26 @@ static void trail_owner(struct board_radio *r)
         depth=aic8800_network_tx_depth(n);
         /* Frames the pass put on the bus and received frames it handled (to the IP task or dropped). */
         const uint64_t sent=n->tx_bus_completions,received=n->rx_packets+n->rx_dropped;
-        tx=sent-r->trail_sent<15u?(unsigned)(sent-r->trail_sent):15u;
-        rx=received-r->trail_received<15u?(unsigned)(received-r->trail_received):15u;
+        tx=sent-r->trail_sent<3u?(unsigned)(sent-r->trail_sent):3u;
+        rx=received-r->trail_received<3u?(unsigned)(received-r->trail_received):3u;
         r->trail_sent=sent;r->trail_received=received;
     }
-    const unsigned credit=r->session.transport.credit_read<63u?r->session.transport.credit_read:63u;
-    atomic_store_explicit(&r->trail_owner,(depth<15u?depth:15u)<<18|(r->trail_result&3u)<<16|credit<<9|tx<<5|rx<<1|
+    const struct aic8800_sdio_transport *t=&r->session.transport;
+    const unsigned credit=t->credit_read<31u?t->credit_read:31u,status=t->raw_rx_status<7u?t->raw_rx_status:7u;
+    const unsigned held=t->initialized&&t->data&&t->data->state==AIC8800_DATA_REQUEST&&t->credit_until>r->platform.host.last_now;
+    /* The controller's card-interrupt state as it stands, read without changing it. */
+    uint32_t mask=0,raw=0;
+    const unsigned seen=sunxi_sdio_irq_view(&r->platform.host,&mask,&raw);
+    const unsigned latched=seen&&(raw&SUNXI_SMHC_INT_SDIO),enabled=seen&&(mask&SUNXI_SMHC_INT_SDIO);
+    atomic_store_explicit(&r->trail_owner,(r->trail_result&3u)<<21|credit<<16|held<<14|status<<11|latched<<10|
+        enabled<<9|(r->platform.host.sdio_pending?1u:0u)<<8|(t->irq_wait?1u:0u)<<7|tx<<5|rx<<3|(depth<3u?depth:3u)<<1|
         (now>=bound),memory_order_relaxed);
 }
 uint32_t board_radio_trail(const struct board_radio *r)
 {
     if(!r)return 0;
-    return atomic_load_explicit(&r->trail_client,memory_order_relaxed)<<22|
-        (atomic_load_explicit(&r->trail_owner,memory_order_relaxed)&0x3fffffu);
+    return atomic_load_explicit(&r->trail_client,memory_order_relaxed)<<23|
+        (atomic_load_explicit(&r->trail_owner,memory_order_relaxed)&0x7fffffu);
 }
 static enum board_radio_result publish(struct board_radio *r,enum board_radio_result result)
 {
@@ -1577,7 +1584,7 @@ int board_radio_client_poll(struct board_radio *r)
         if(!r->config.address)return 0;
         const int result=address_client(r);
         const unsigned taken=r->lan_step==LAN_STREAM?r->lan_frame_bytes:r->lan_bytes;
-        atomic_store_explicit(&r->trail_client,(r->lan_step&15u)<<6|(taken/65536u<63u?taken/65536u:63u),memory_order_relaxed);
+        atomic_store_explicit(&r->trail_client,(r->lan_step&15u)<<5|(taken/131072u<31u?taken/131072u:31u),memory_order_relaxed);
         return result;
     }
     if(!r||r->self!=r||!r->constructed||!r->startup_profile||
