@@ -181,9 +181,9 @@ static void table_bursts(void)
     }
     printf("AIC firmware: table commands %u per word, %u with bursts; all commands %u and %u\n",
            table[0], table[1], commands[0], commands[1]);
-    assert(commands[0] == 3256 && table[0] == 2880 && blocks[0] == 361);
-    /* The 2,766-word TRAP run becomes ten 256-word and one 206-word block write. */
-    assert(table[1] == 125 && commands[1] == 3256 - 2766 + 11 && blocks[1] == 361 + 11);
+    assert(commands[0] == 3261 && table[0] == 2878 && blocks[0] == 364);
+    /* The 2,763-word TRAP run becomes ten 256-word and one 203-word block write. */
+    assert(table[1] == 126 && commands[1] == 3261 - 2763 + 11 && blocks[1] == 364 + 11);
     assert(!memcmp(ram[0], ram[1], sizeof(ram[0])) && !memcmp(written[0], written[1], sizeof(written[0])));
     assert(other_count[0] == other_count[1] && !memcmp(other[0], other[1], sizeof(other[0])));
     memory_model = 0;
@@ -202,7 +202,7 @@ int main(int argc, char **argv)
         table_bursts();
         for (unsigned i = 0; i < 5; ++i) free(artifact[i]);
         free(transcript);
-        puts("AIC firmware: table block writes leave the same radio memory and register order with 125 table commands");
+        puts("AIC firmware: table block writes leave the same radio memory and register order with 126 table commands");
         return 0;
     }
     struct aic8800_firmware_config c = config();
@@ -257,10 +257,10 @@ int main(int argc, char **argv)
     }
     run_firmware();
     assert(transport.state == AIC8800_TRANSPORT_START_CONFIRMED && firmware.state == AIC8800_FW_START_CONFIRMED);
-    assert(transcript_at == transcript_size && firmware_commands == 3256 && fw_block_commands == 361);
+    assert(transcript_at == transcript_size && firmware_commands == 3261 && fw_block_commands == 364);
     assert(firmware.bt_patch_applied && firmware.binding_required && held_events == 2);
-    /* Progress for the record: about 2,500 table pair writes of the 3,256 commands, and a nonzero confirmation time. */
-    assert(firmware.pairs_done > 2000 && firmware.pairs_done <= 2888 && firmware.last_confirm);
+    /* Progress for the record: about 2,500 table pair writes of the 3,261 commands, and a nonzero confirmation time. */
+    assert(firmware.pairs_done > 2000 && firmware.pairs_done <= 2886 && firmware.last_confirm);
     assert(firmware.binding_challenge[0] == 0xa0 && firmware.binding_challenge[15] == 0xaf);
     assert(firmware.bootstatus == 0xa501 && firmware.first_nonzero_block_status == 0x80000003);
 

@@ -5,14 +5,21 @@
 
 enum { LOAD_ADID, LOAD_BT_PATCH, APPLY_BT_TABLE, LOAD_WIFI, READ_POINTERS,
     APPLY_WIFI_PATCH, START_WIFI };
-static const size_t sizes[] = { 1708, 24744, 23288, 341212, 341260 };
+/* The adid, Bluetooth patch, Bluetooth table and non-H Wi-Fi image are linux-firmware's (aic/aic8800d80 at 8d279b94).
+ * linux-firmware has no H image; the fifth entry is Orange Pi's, as before. docs/radio-firmware.md has the sources. */
+static const size_t sizes[] = { 1708, 28468, 23272, 332536, 341260 };
 static const char *const hashes[] = {
     "a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56",
-    "4ad4eede4d347c45ed61b23508e7843dc884f0e411bf957f95410001d0cfc4d0",
-    "5ff184105fdc4c4679e026418f4da293efec8df02a3a3ca22cee723c17df4a60",
-    "55b5a20865aca7cd2edaae1733a36da45d2b0b29060bc243d8e9ec212e139f6c",
+    "be3d13e5cf1adb18a57dc829da34f6bf9450ace5c92b8d9baa39f55ba310318f",
+    "6fb9284b3d1d6ba88e1495adce7c2da02c0cc8cd0df83a6ca23c2f8a5f0d8a45",
+    "ea91583a4b0004d8e8e7fb304b49a85df9468ddca42fb52841e37c7bb825de42",
     "ae8d548df96c132c445f888b91eab5ef03c19991b8bdef4fc12ebfcbf9f953e7"
 };
+/* The Wi-Fi patch pairs: offsets in the firmware's configuration structure and the words written there. They are the
+ * vendor's SDIO table of its release 2026_0123 with 5 GHz and AMSDU receive (aic8800d80_compat.c patch_tbl_8800d80): the
+ * word at 0xb4 as that table sets it with 5 GHz, the AMSDU receive word, and the default user flags. */
+static const uint32_t patch_pairs[][2] = { {0x00b4,0xf3010001}, {0x0170,0x0100000a}, {0x0188,0x00000001} };
+#define PATCH_PAIRS ((unsigned)(sizeof(patch_pairs)/sizeof(patch_pairs[0])))
 static uint32_t le32(const uint8_t *p)
 { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static void put32(uint8_t *p, uint32_t v)
@@ -155,10 +162,15 @@ static void prepare_step(struct aic8800_firmware *f)
         case 0:address=base;value=0x48435450;break;
         case 1:address=base+8;value=0x50544348;break;
         case 2:address=base+4;value=pairs;break;
-        case 3:address=base+12;value=1;break;
-        case 4:address=pairs;value=f->pointers[0]+0x170;break;
-        case 5:address=pairs+4;value=0x0100000a;break;
-        default:address=base+48+(f->patch_index-6)*4;break;
+        case 3:address=base+12;value=PATCH_PAIRS;break;
+        default:
+            /* Each pair is a configuration word's address and its value; then the four block sizes, zero. */
+            if(f->patch_index<4u+2u*PATCH_PAIRS){
+                const unsigned i=(f->patch_index-4u)/2u;
+                if(f->patch_index&1u)value=patch_pairs[i][1];else value=f->pointers[0]+patch_pairs[i][0];
+                address=pairs+4u*(f->patch_index-4u);
+            }else address=base+48+(f->patch_index-4u-2u*PATCH_PAIRS)*4;
+            break;
         }word_write(f,address,value);break;}
     case START_WIFI:packet(f,0x040d,8);put32(f->request+16,0x120000);put32(f->request+20,1);break;
     default:aic8800_firmware_stop(f,f->owner,AIC8800_FW_FORMAT_ERROR);break;
@@ -209,7 +221,7 @@ static void advance(struct aic8800_firmware *f,uint64_t now,const struct aic8800
             aic8800_firmware_stop(f,f->owner,AIC8800_FW_READBACK_ERROR);return;}
         f->pointers[f->patch_index]=value;
         if(++f->patch_index==4){f->patch_index=0;f->phase=APPLY_WIFI_PATCH;}
-    }else if(f->phase==APPLY_WIFI_PATCH){if(++f->patch_index==10)f->phase=START_WIFI;}
+    }else if(f->phase==APPLY_WIFI_PATCH){if(++f->patch_index==8u+2u*PATCH_PAIRS)f->phase=START_WIFI;}
     else if(f->phase==START_WIFI){f->bootstatus=le32(r->parameters);f->state=AIC8800_FW_START_CONFIRMED;}
 }
 enum aic8800_codec_result aic8800_firmware_response(struct aic8800_firmware *f,const void *owner,

@@ -23,18 +23,18 @@ FIRMWARE_ROOT = Path.home() / '.cache/sunstoneos/sources/radio'
 # image hash its catalogue carries, so the runner can serve images built before and after a change of firmware. The
 # first set is the one this tree's catalogue pins.
 FIRMWARE_SETS = [
-    # Orange Pi's firmware repository at dc163b0e: the Wi-Fi image built on 2024-07-03.
-    ('firmware/aic8800d80',
-     [('fw_adid_8800d80_u02.bin', 1708, 'a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56'),
-      ('fw_patch_8800d80_u02.bin', 24744, '4ad4eede4d347c45ed61b23508e7843dc884f0e411bf957f95410001d0cfc4d0'),
-      ('fw_patch_table_8800d80_u02.bin', 23288, '5ff184105fdc4c4679e026418f4da293efec8df02a3a3ca22cee723c17df4a60'),
-      ('fmacfw_8800d80_u02.bin', 341212, '55b5a20865aca7cd2edaae1733a36da45d2b0b29060bc243d8e9ec212e139f6c')]),
     # linux-firmware at 8d279b94, aic/aic8800d80: the Wi-Fi image built on 2025-12-12.
     ('linux-firmware/aic/aic8800d80',
      [('fw_adid_8800d80_u02.bin', 1708, 'a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56'),
       ('fw_patch_8800d80_u02.bin', 28468, 'be3d13e5cf1adb18a57dc829da34f6bf9450ace5c92b8d9baa39f55ba310318f'),
       ('fw_patch_table_8800d80_u02.bin', 23272, '6fb9284b3d1d6ba88e1495adce7c2da02c0cc8cd0df83a6ca23c2f8a5f0d8a45'),
       ('fmacfw_8800d80_u02.bin', 332536, 'ea91583a4b0004d8e8e7fb304b49a85df9468ddca42fb52841e37c7bb825de42')]),
+    # Orange Pi's firmware repository at dc163b0e: the Wi-Fi image built on 2024-07-03.
+    ('firmware/aic8800d80',
+     [('fw_adid_8800d80_u02.bin', 1708, 'a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56'),
+      ('fw_patch_8800d80_u02.bin', 24744, '4ad4eede4d347c45ed61b23508e7843dc884f0e411bf957f95410001d0cfc4d0'),
+      ('fw_patch_table_8800d80_u02.bin', 23288, '5ff184105fdc4c4679e026418f4da293efec8df02a3a3ca22cee723c17df4a60'),
+      ('fmacfw_8800d80_u02.bin', 341212, '55b5a20865aca7cd2edaae1733a36da45d2b0b29060bc243d8e9ec212e139f6c')]),
 ]
 FIRMWARE_DIR = FIRMWARE_ROOT / FIRMWARE_SETS[0][0]
 FIRMWARE = FIRMWARE_SETS[0][1]

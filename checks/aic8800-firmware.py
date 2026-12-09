@@ -10,14 +10,16 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [
-    ['--artifacts', '{cache}/sources/radio/firmware/aic8800d80', '--reference-dir', '{cache}/sources/radio/kernel/drivers/net/wireless/aic8800/aic8800_bsp', '--evidence', '{output}'],
+    ['--artifacts', '{cache}/sources/radio', '--reference-dir', '{cache}/sources/radio/kernel/drivers/net/wireless/aic8800/aic8800_bsp', '--evidence', '{output}'],
 ]
+# Paths under --artifacts, the radio source cache: linux-firmware's set, and the H image, which only Orange Pi's
+# firmware repository carries (docs/radio-firmware.md).
 ARTIFACTS = {
-    "fw_adid_8800d80_u02.bin": "a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56",
-    "fw_patch_8800d80_u02.bin": "4ad4eede4d347c45ed61b23508e7843dc884f0e411bf957f95410001d0cfc4d0",
-    "fw_patch_table_8800d80_u02.bin": "5ff184105fdc4c4679e026418f4da293efec8df02a3a3ca22cee723c17df4a60",
-    "fmacfw_8800d80_h_u02.bin": "ae8d548df96c132c445f888b91eab5ef03c19991b8bdef4fc12ebfcbf9f953e7",
-    "fmacfw_8800d80_u02.bin": "55b5a20865aca7cd2edaae1733a36da45d2b0b29060bc243d8e9ec212e139f6c",
+    "linux-firmware/aic/aic8800d80/fw_adid_8800d80_u02.bin": "a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56",
+    "linux-firmware/aic/aic8800d80/fw_patch_8800d80_u02.bin": "be3d13e5cf1adb18a57dc829da34f6bf9450ace5c92b8d9baa39f55ba310318f",
+    "linux-firmware/aic/aic8800d80/fw_patch_table_8800d80_u02.bin": "6fb9284b3d1d6ba88e1495adce7c2da02c0cc8cd0df83a6ca23c2f8a5f0d8a45",
+    "firmware/aic8800d80/fmacfw_8800d80_h_u02.bin": "ae8d548df96c132c445f888b91eab5ef03c19991b8bdef4fc12ebfcbf9f953e7",
+    "linux-firmware/aic/aic8800d80/fmacfw_8800d80_u02.bin": "ea91583a4b0004d8e8e7fb304b49a85df9468ddca42fb52841e37c7bb825de42",
 }
 REFERENCES = {
     "aic_bsp_driver.c": "43439d69cd1c3f537ee90f50d4bc52d2a54379f41092f625ded080daacf7de6e",
@@ -100,13 +102,17 @@ def transcript(blobs, header):
         command("DBG_MEM_READ", struct.pack("<I", 0x120000 + offset), struct.pack("<2I", 0x120000 + offset, value))
     config, patch, version, pairs = pointers
     assert version > 0x06090100
-    for address, value in [(patch, 0x48435450), (patch + 8, 0x50544348), (patch + 4, pairs),
-                           (patch + 12, 1), (pairs, config + 0x170), (pairs + 4, 0x0100000a)]:
+    # The vendor's SDIO pairs of release 2026_0123 with 5 GHz and AMSDU receive (aic8800d80_compat.c patch_tbl_8800d80).
+    table_pairs = [(0x00b4, 0xf3010001), (0x0170, 0x0100000a), (0x0188, 0x00000001)]
+    for address, value in [(patch, 0x48435450), (patch + 8, 0x50544348), (patch + 4, pairs), (patch + 12, len(table_pairs))]:
         word(address, value)
+    for index, (offset, value) in enumerate(table_pairs):
+        word(pairs + 8 * index, config + offset)
+        word(pairs + 8 * index + 4, value)
     for i in range(4):
         word(patch + 48 + 4 * i, 0)
     command("DBG_START_APP", struct.pack("<2I", 0x120000, 1), struct.pack("<I", 0xa501))
-    assert len(records) == 3256
+    assert len(records) == 3261
     return b"".join(records)
 
 
@@ -129,7 +135,7 @@ def main():
             raise SystemExit(f"source hash mismatch: {name}")
     out.mkdir(parents=True, exist_ok=True)
     expected = out / "source-transcript.bin"
-    expected.write_bytes(transcript({n: (a.artifacts / n).read_bytes() for n in ARTIFACTS},
+    expected.write_bytes(transcript({Path(n).name: (a.artifacts / n).read_bytes() for n in ARTIFACTS},
                                     (a.reference_dir / "aic_bsp_driver.h").read_text()))
     exe = out / "aic8800-firmware-check"
     command = [a.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
