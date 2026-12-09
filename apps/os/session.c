@@ -96,6 +96,7 @@ static int usb_memory_extent_valid(const void *raw)
 #define REFUSE(sub) do{if(why)*why=(sub);return 0;}while(0)
 /* The headset library's start entry: absent (null) in an image that does not link it. */
 extern int os_headset_start(void) __attribute__((weak));
+extern int os_video_decode_start(void) __attribute__((weak));
 int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,unsigned *why)
 {
     if(why)*why=0;
@@ -111,12 +112,11 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
         if(manifest_bytes<SS_MANIFEST_HEAD_BYTES||m!=(const void *)__start_sunstone_manifest||m->magic!=SS_MANIFEST_MAGIC||
            manifest_bytes!=m->bytes||!ss_manifest_size_valid(m))REFUSE(A733_DECODE_MANIFEST);
     }else if(manifest_bytes)REFUSE(A733_DECODE_MANIFEST);
-    /* The session is made for this build of the image. The run description decides the grant among the devices the
-     * manifest declares: the build routes a device's interrupt only for a declared device (tools/sunstone-manifest.py),
-     * since a line is routed only where its owner runs (checks/returning-irq-owners.py), so a grant of another device
-     * would start an owner whose interrupt never arrives. */
+    /* The session is made for this build of the image. The run description decides the grant; the image routes the
+     * interrupt of every service it links (tools/sunstone-manifest.py), so a grant is bounded by what the image links:
+     * the checks below refuse a device whose service is absent. The USB0 device controller is routed only in resident
+     * images, and the returning lifetime refuses its grant (apps/os/grants.c). */
     if(memcmp(h->image_sha256,a733_smp_build_id,32))REFUSE(A733_DECODE_MANIFEST);
-    if(h->devices&~(m->devices_required|m->devices_optional))REFUSE(A733_DECODE_DEVICES);
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
     if(!usb_memory_extent_valid(raw))REFUSE(A733_DECODE_EXTENT);
 #else
@@ -131,8 +131,13 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     if(!(h->devices&SS_DEVICE_USB_STORAGE)){
         if(capture||!(h->flags&SS_SESSION_BIND_SID))REFUSE(A733_DECODE_DEVICES);
     }
-    /* The headset is linked only into an image whose application declares it, and the GPU service only into a GPU image. */
+    /* The headset and the video decoder are linked only into an image whose application lists them in LIBRARIES, the GPU
+     * service only into a GPU image and the radio station only into its own build. */
     if((h->devices&SS_DEVICE_AUDIO_HEADSET)&&!os_headset_start)REFUSE(A733_DECODE_DEVICES);
+    if((h->devices&SS_DEVICE_VIDEO_DECODE)&&!os_video_decode_start)REFUSE(A733_DECODE_DEVICES);
+#ifndef SUNSTONE_A733_OS_RADIO_SCAN
+    if(h->devices&SS_DEVICE_RADIO)REFUSE(A733_DECODE_DEVICES);
+#endif
 #ifndef SUNSTONE_A733_OS_GPU
     if(h->devices&SS_DEVICE_GPU)REFUSE(A733_DECODE_DEVICES);
 #endif
@@ -181,9 +186,9 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
             }
         }
     }
-    if(out->granted&OS_GRANT_AUDIO){
-        if(out->audio.capture_samples<m->audio.min_frames||out->audio.capture_samples>m->audio.max_frames)REFUSE(A733_DECODE_AUDIO_FRAMES);
-    }
+    /* The capture length is checked against the format's frame bounds at the open (ss_capture_open); here it must name
+     * some frames. */
+    if((out->granted&OS_GRANT_AUDIO)&&!out->audio.capture_samples)REFUSE(A733_DECODE_AUDIO_FRAMES);
     /* A grant names this boot's epoch. A grant on a card is written before the loader stamps the board epoch, so its
      * epoch is zero, which means "this boot": only that form takes the board epoch. Any other value must be the board's,
      * or the grant is refused (a733_cpu_clock_grant_load compares it). */

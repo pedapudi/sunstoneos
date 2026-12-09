@@ -5,7 +5,6 @@
     "optional": []
   },
   "cpu": {
-    "clock_grants": true,
     "cluster": "a76",
     "workers": 1,
     "priority": 2,

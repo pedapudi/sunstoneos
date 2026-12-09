@@ -14,15 +14,15 @@
  * Evidence hashes bind external facts, never manufacture those facts. */
 struct os_npu_session {
     uint64_t magic,version,bytes,owner,command_admission,supervisor;
-    /* sequences: the joined command sequences the application may register on its ring (manifest npu.sequences,
-     * ss_npu_queue_register_sequence); each reserves one command allocation. Only a queued session declares any. The word was
+    /* sequences: the most joined command sequences the application may ask for at ss_npu_queue_open and register on its ring
+     * (ss_npu_queue_register_sequence); each reserves one command allocation. Only a queued session declares any. The word was
      * reserved (zero, read by nothing), so the version stays 4: a session without sequences is the same bytes. The session
      * sets no job count: an application runs the jobs it submits, and its receipt checks their count
      * (docs/designs/npu-resources.md). */
-    /* graph_region: the place plus one, in the application's manifest, of the input region that holds its compiled graphs behind
+    /* graph_region: the place plus one, among the run's inputs (graph_input of tools/session.py --npu), of the input that holds its compiled graphs behind
      * an index (apps/os/npu-graph-index.h), or zero when the application registers its graphs at run time. Admission copies the
      * graphs out of that region and sizes the pool from them. */
-    /* flags: OS_NPU_OBSERVE, the manifest's npu.observe (tools/sunstone-manifest.py); no other bit is admitted. */
+    /* flags: OS_NPU_OBSERVE, observe of the session's NPU bounds (tools/session.py --npu); no other bit is admitted. */
     uint32_t pck_client,flags,sequences,graph_region;
     /* A placement request for the NPU's reservation: its base and size, both zero when the allocator chooses (the normal case).
      * Any image accepts a request; the ledger reserves exactly that extent and refuses it unless it is free DRAM above the image

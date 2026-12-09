@@ -160,8 +160,8 @@ image and a mask, `granted`, of the services that this session carries:
 - **Radio station:** the board prefix's workload 1 (and, in a build that has the
   radio, only with USB storage).
 - **CPU clock grant and the performance service:** the grant record
-  ([cpu-clock.md](cpu-clock.md)), for an application whose manifest declares
-  `cpu.clock_grants` (and `cpu.perf` for the performance service). Every image
+  ([cpu-clock.md](cpu-clock.md)), for a session built with `--clock-grant`
+  (and `--perf` for the performance service). Every image
   has this code; a session without the record reads nothing of the CPU clock tree.
   A cluster on the A76 cores and a grant both need CPU-B on its boot PLL point,
   which the thermal start checks once.

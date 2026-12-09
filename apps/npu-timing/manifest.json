@@ -8,8 +8,7 @@
     "cluster": "a55",
     "workers": 0,
     "priority": 2,
-    "stack_bytes": 16384,
-    "clock_grants": true
+    "stack_bytes": 16384
   },
   "regions": [
     {
@@ -37,15 +36,6 @@
     "run_us": 20000000,
     "return_reserve_us": 5000000,
     "progress_window_us": 1000000
-  },
-  "npu": {
-    "slots": 5,
-    "in_flight": 64,
-    "graphs": 5,
-    "links": 0,
-    "graph_bytes": 393216,
-    "tensor_bytes": 262144,
-    "graph_region": "models"
   },
   "output_limit": 27072
 }

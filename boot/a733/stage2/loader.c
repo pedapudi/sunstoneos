@@ -24,6 +24,10 @@
 #define SLOT_MAGIC UINT64_C(0x41533733534c4f54)
 #define REPORT_MAGIC UINT64_C(0x4153373353544732)
 #define SLOT_VERSION 1u
+/* Header flag: stage 2 enters this slot's image on any cold boot of the gate,
+ * not only a boot-once boot (rule 3 of docs/designs/card-boot.md, stage 4).
+ * tools/boot-slots.py sets it only for a stop-on-finish image. */
+#define SLOT_FLAG_AUTONOMOUS 1u
 #define SLOT_EXTENTS 4u
 #define EXTENT_IMAGE 1u
 #define EXTENT_ASSET 2u
@@ -401,7 +405,7 @@ static unsigned header_check(const struct slot_header *h, unsigned slot)
     if (memcmp(digest, h->sha256, sizeof(digest))) return HEADER_DIGEST;
     if (h->version != SLOT_VERSION || h->slot != slot || !h->generation ||
         h->inverse_generation != ~h->generation || !h->count || h->count > SLOT_EXTENTS ||
-        h->flags || h->reserved0[0] || h->reserved0[1] || !zero(h->reserved1, sizeof(h->reserved1)))
+        (h->flags & ~SLOT_FLAG_AUTONOMOUS) || h->reserved0[0] || h->reserved0[1] || !zero(h->reserved1, sizeof(h->reserved1)))
         return HEADER_FIELDS;
     for (unsigned i = 0; i < SLOT_EXTENTS; ++i)
         if (i < h->count ? !extent_valid(h, i) : !zero(&h->extent[i], sizeof(h->extent[i])))
@@ -622,10 +626,12 @@ static _Noreturn void enter(const struct slot_header *h)
     mark(0x0f00);
     finish(WATCHDOG, 0x1b1);
 #else
-    /* Rule 3: only a boot-once boot of the gate (ONCE in its record) enters
-     * the OS. Any other cold boot, such as a power-up, returns to FEL through
-     * ROM 0x20 (detail 0xb1), as in the stopping build. */
-    if (!gated || !(a733_stage2_report.reserved1[22] & 0x1000u)) finish(WATCHDOG, 0xb1);
+    /* Rule 3: a boot-once boot of the gate (ONCE in its record) enters the
+     * OS, and so does any other cold boot of the gate, such as a power-up,
+     * when the slot sets the autonomous-boot flag. Otherwise the boot returns
+     * to FEL through ROM 0x20 (detail 0xb1), as in the stopping build. */
+    if (!gated || !((a733_stage2_report.reserved1[22] & 0x1000u) || (h->flags & SLOT_FLAG_AUTONOMOUS)))
+        finish(WATCHDOG, 0xb1);
     if (!(armed = keep())) finish(WATCHDOG, 0);
     mark(0x0f00);
 #endif

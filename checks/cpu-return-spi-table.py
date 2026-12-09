@@ -38,10 +38,10 @@ def compile_image(args, profile, mutant=None):
     end = tables.index('\n', tables.index('const unsigned os_return_irq_capacity=', begin))
     declaration = tables[begin:end]
     if mutant == 'usb0-route-always':
-        # The route table before the USB0 route followed the declaration: line 188 in every image.
-        thermal = '    {71,0,0xd8,os_thermal_irq},\n'
-        assert declaration.count(thermal) == 1 and '{188,' not in declaration
-        declaration = declaration.replace(thermal, thermal+'    {188,0,0xd8,os_usb0_irq},\n')
+        # The route table before the USB0 route followed the lifetime: line 188 in every image, returning ones included.
+        resident = '#ifdef SUNSTONE_IMAGE_RESIDENT\n    {188,0,0xd8,os_usb0_irq},\n#endif\n'
+        assert declaration.count(resident) == 1
+        declaration = declaration.replace(resident, '    {188,0,0xd8,os_usb0_irq},\n')
     memory = (args.tree/'platform/a733-smp-cached/memory.c').read_text()
     start = memory.index('    for (unsigned i = 0; i < 512; ++i) {\n        uintptr_t a = 0x42000000')
     end_mapping = memory.index(';', memory.index('    a733_cached_el1_l2[16] = 0;', start))+1

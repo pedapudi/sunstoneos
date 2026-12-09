@@ -185,7 +185,7 @@ The smallest manifest, [hello-compute's](../checks/qemu-os/hello-manifest.json),
 {
   "name": "hello-compute",
   "devices": {"required": [], "optional": []},
-  "cpu": {"clock_grants": true, "cluster": "a55", "workers": 0, "priority": 2, "stack_bytes": 4096},
+  "cpu": {"cluster": "a55", "workers": 0, "priority": 2, "stack_bytes": 4096},
   "regions": [
     {"name": "input", "kind": "input", "access": ["read"], "bytes": 1048576}
   ],
@@ -223,15 +223,13 @@ The smallest manifest, [hello-compute's](../checks/qemu-os/hello-manifest.json),
   grows from the memory ledger beyond it while the application runs
   ([application memory layout](designs/application-memory-layout.md)), so
   `malloc` and `new` fail only when the memory is used up.
-- **`cpu.clock_grants`, `cpu.perf`** (isolation). Default false. They are the
-  upper bound of the CPU clock grant: a session may carry operating-point
-  changes only if `clock_grants` is true, and the performance-mode service only
-  if `perf` is also true (`os_session_decode_why` in
-  [apps/os/session.c](../apps/os/session.c)). A returning session must carry a
-  CPU clock grant (`os_session_valid` in [apps/os/admission.c](../apps/os/admission.c)),
-  so an application run by the board runner declares `clock_grants` and its
-  session is built with `--clock-grant`. Without the grant, admission refuses
-  the session and stops the board with code `0x169`.
+- **CPU clock grant.** The session, not the manifest, carries it:
+  `tools/session.py build --clock-grant` grants operating-point changes, and
+  `--perf high|low` adds the performance-mode service. A returning session must
+  carry the grant (`os_session_valid` in
+  [apps/os/admission.c](../apps/os/admission.c)); without it, admission refuses
+  the session and stops the board with code `0x169`. A manifest that names
+  `cpu.clock_grants` or `cpu.perf` is refused.
 
 ### Regions
 
@@ -278,38 +276,23 @@ The smallest manifest, [hello-compute's](../checks/qemu-os/hello-manifest.json),
   `audio-headset`, `gpu`, `usb-mouse`, `usb-serial`, `usb-camera`, `radio`,
   `usb-device`, `g2d` and `video-decode`. A session must grant every required
   device and may grant any subset of the optional ones, with at most one capture
-  device. Admission refuses a session that grants an undeclared device
-  ([apps/os/session.c](../apps/os/session.c)). The build links the headset and
-  video-decoder services and routes the G2D and video-decoder interrupts only
-  when the manifest lists them. `tools/session.py` grants only devices whose
-  facts it holds and reports a required device it cannot grant as an error.
-- **`audio`** (sizing and harness). Rate, channels, sample bits and the minimum
-  and maximum frames of one capture. Required with a capture device; also used
-  by recorded-PCM replay. It sizes the capture buffer, and admission refuses a
-  capture length outside `min_frames` to `max_frames`.
-- **`usb.input_events`** (sizing). Depth of the USB input event queue, a power of
-  two; default 1,024. Only with `usb-keyboard` or `usb-mouse`.
-- **`usb.devices`** (sizing). Number of USB device records, 1 to 127; default 24.
-  Only with a USB host device.
-- **`gpu`** (sizing). `job_us`, the longest GPU job, is required when the GPU is
-  required. `clients`, `depth`, `leases`, `bindings`, `argument_bytes` and
-  `program_bytes` are compared with the build's GPU queue capacities at compile
-  time ([capacities](designs/gpu-compute-queue.md#capacities-come-from-the-applications-declaration)).
-- **`npu`** (sizing and isolation). `slots`, `in_flight` and `graphs` are
-  required; `links`, `graph_bytes`, `tensor_bytes`, `graph_region` and `observe`
-  are optional. The session grants the NPU service only to an application that
-  declares it. The image links the declaration as `ss_application_npu` for the
-  host's session tool, and the header defines `<NAME>_NPU_IN_FLIGHT`, the depth of
-  the application's NPU ring ([NPU resources](designs/npu-resources.md)).
-- **`i2c`** (isolation, sizing and linking). A list of `{bus, max_rate_hz}` for
-  the header buses `twi0` to `twi3` and `s_twi2`, at 1 kHz to 400 kHz. The image
-  routes and grants only declared buses.
-- **`serial`** (isolation, sizing and linking). A list of UARTs (`uart2` to
-  `uart6`, `s_uart0`, `s_uart1`) with `max_baud`, `normal` and/or `loopback`, and
-  optional `rx_bytes` (default 1,024) and `trace`. The image reserves each
-  port's receive ring and routes its interrupt ([serial class](designs/serial-class.md)).
-- **`rtc`** (isolation and linking). `true` routes the RTC alarm interrupt and
-  allows `ss_rtc_open`.
+  device. The devices the manifest lists are only the session's default grant:
+  `tools/session.py build --device NAME` grants any class whose service the image
+  links ([apps/os/session.c](../apps/os/session.c)). The application links the
+  headset and video-decoder services through `LIBRARIES` of
+  `add_sunstone_application`, and the image routes the interrupt of every linked
+  service at start. `tools/session.py` grants only devices whose facts it holds
+  and reports a required device it cannot grant as an error.
+- **Capture** (no manifest field). `ss_capture_open` takes the capture format
+  and the frame bounds and holds the capture buffer from the ledger; the
+  session's capture length must lie within the bounds.
+- **NPU** (no manifest field). An application that uses the NPU writes
+  `SS_APPLICATION_USES_NPU` once, and its session states the NPU bounds
+  (`tools/session.py build --npu BOUNDS.json`): `slots`, `in_flight` and
+  `graphs` are required; `links`, `graph_bytes`, `tensor_bytes`, `sequences`,
+  `observe` and `graph_input` are optional. The application opens its ring with
+  a depth and a number of joined sequences within those bounds
+  (`ss_npu_queue_open`; [NPU resources](designs/npu-resources.md)).
 
 ### Session and result
 
@@ -352,7 +335,7 @@ grouped by device class; the header comments define each one.
 | Thermal | `ss_throttled`, `ss_thermal_status`, `ss_activity_begin`, `ss_activity_end` | [sunstone_app.h](../include/sunstone_app.h) |
 | Memory | `ss_large_base`, `ss_large_status`, `ss_large_wait`, `ss_large_attach` | [sunstone_app.h](../include/sunstone_app.h), [sunstone_large.h](../include/sunstone_large.h) |
 | Host channel (USB0, `usb-device`) | `ss_host_recv`, `ss_host_send` | [sunstone_app.h](../include/sunstone_app.h) |
-| USB host classes | `ss_storage_read`, `ss_key_report`, `ss_input_event`, `ss_usb_wait`, `ss_usb_serial_*`, `ss_usb_camera_*` | [sunstone_app.h](../include/sunstone_app.h) |
+| USB host classes | `ss_storage_read`, `ss_key_report`, `ss_input_open`, `ss_input_event`, `ss_usb_wait`, `ss_usb_serial_*`, `ss_usb_camera_*` | [sunstone_app.h](../include/sunstone_app.h) |
 | Audio capture | `ss_capture`, `ss_capture_replay_open` | [sunstone_app.h](../include/sunstone_app.h) |
 | NPU | `ss_npu_model_*`, `ss_npu_run`, `ss_npu_close`, `ss_npu_register_graph`; the queue `ss_npu_queue_*` | [sunstone_app.h](../include/sunstone_app.h), [sunstone_npu_queue.h](../include/sunstone_npu_queue.h) |
 | GPU compute | `gpu_queue_open`, `gpu_queue_context_create`, `gpu_queue_context_join`, `gpu_queue_submit*`, `gpu_queue_wait*`, `gpu_queue_close` | [gpu_queue.h](../include/gpu_queue.h) |

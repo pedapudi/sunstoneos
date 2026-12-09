@@ -122,12 +122,27 @@ def main():
     assert host.session_decode(placed_wire, default, identity)['run']['outputs'] == [(0x44600000, 4096)]
     headset = copy.deepcopy(manifest)
     headset['devices_optional'] = 1 | 8
-    headset['audio'] = {'rate_hz': 16000, 'channels': 1, 'bits': 16,
-                        'min_frames': 16000, 'max_frames': 80000}
     headset_prefix = bytearray(prefix)
     struct.pack_into('<I', headset_prefix, 400, 0)
     headset_wire = host.session_bytes(headset_prefix, services, run_desc, 1 | 8, manifest=headset)
     assert host.AUDIO not in host.session_decode(headset_wire, headset, identity)['extents']
+    # An I2S session's capture length must name some frames; ss_capture_open checks it against the format's bounds, which
+    # the manifest no longer carries.
+    i2s = copy.deepcopy(manifest)
+    i2s['devices_optional'] = 1 | 4
+    i2s_thermal = bytearray(services[host.THERMAL])
+    struct.pack_into('<Q', i2s_thermal, 16, host.PREFIX_BYTES + len(i2s_thermal) + host.SERVICE_BYTES[host.AUDIO])
+
+    def i2s_session(samples):
+        audio = bytearray(host.SERVICE_BYTES[host.AUDIO])
+        struct.pack_into('<3Q', audio, 0, host.SERVICE_MAGIC[host.AUDIO], host.SERVICE_VERSION[host.AUDIO], len(audio))
+        struct.pack_into('<I', audio, 164, samples)
+        return host.session_bytes(headset_prefix, {host.THERMAL: bytes(i2s_thermal), host.AUDIO: bytes(audio)}, run_desc,
+                                  1 | 4, manifest=i2s)
+    for samples in (1, 16000, 1 << 24):
+        assert struct.unpack_from('<I', host.session_decode(i2s_session(samples), i2s, identity)['extents'][host.AUDIO],
+                                  164)[0] == samples
+    refused(lambda: i2s_session(0), 'Capture length is zero')
     bundle = out / 'bundle'
     frozen = prepare.prepare(image, prefix, services, [data], bundle, devices=0, flags=host.BIND_SID)
     assert frozen['uploads'][0]['address'] == manifest['regions'][0]['address']
@@ -147,7 +162,7 @@ def main():
     cases = ['compiled-manifest', 'C-result-producer', 'result-symbol-fixed-record', 'run-fact-from-manifest',
              'host-placed-inputs-and-outputs',
              'framed-result', 'framed-result-not-ready', 'truncated-result-frame', 'typed-session-producer',
-             'manifest-upload', 'headset-without-I2S-extent', 'actual-bundle-producer',
+             'manifest-upload', 'headset-without-I2S-extent', 'I2S-capture-length-nonzero', 'actual-bundle-producer',
              'actual-empty-input-bundle-and-result', 'changed-frozen-input',
              'actual-slot-generation-binder', 'assigned-slot-refused',
              'slot-binder-CPU-generation', 'slot-binder-no-cluster-preserved']
@@ -231,12 +246,13 @@ def main():
     altered = bytearray(wire)
     altered[624] ^= 1
     bad('image-identity', altered, 'image identity')
-    # The manifest still bounds the grant from above, because the build routes only a declared device's interrupt: USB
-    # storage, which the manifest does not declare, is refused even with its workload.
+    # The manifest no longer bounds the grant: the image routes every linked service's interrupt, so USB storage, which the
+    # manifest does not declare, is accepted with its workload.
     altered = bytearray(wire)
     struct.pack_into('<I', altered, 616, 1)
     struct.pack_into('<I', altered, 400, 0)
-    bad('grant-outside-manifest', altered, 'does not declare')
+    assert host.session_decode(bytes(altered), manifest, identity)['devices'] == 1
+    cases.append('grant-outside-manifest-accepted')
     altered = bytearray(wire)
     struct.pack_into('<I', altered, 620, 0)
     bad('unbound-storage-free', altered, 'SID binding')

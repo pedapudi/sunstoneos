@@ -50,10 +50,15 @@ void platform_hex(uint64_t value)
     platform_puts(buffer);
 }
 
+#ifdef SUNSTONE_BOARD_PROBE
+/* The whole payload, unless a probe whose payload ends with a variable part names the bytes it used; the runner reads back
+ * only those. */
+__attribute__((weak)) size_t sunstone_probe_payload_used(void) { return sunstone_probe_marker.payload_bytes; }
+#endif
 _Noreturn void platform_exit(unsigned status)
 {
 #ifdef SUNSTONE_BOARD_PROBE
-    sunstone_probe_complete(status,sunstone_probe_marker.payload_bytes);
+    sunstone_probe_complete(status,sunstone_probe_payload_used());
 #endif
 
     register uint64_t operation __asm__("x0") = 0x733;

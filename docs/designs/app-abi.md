@@ -45,7 +45,7 @@ unsupported.
   runs the image. Its default image is hello-compute built with the CPU-return
   lifetime.
 
-An application that uses the queue declares `job_us` and its other needs in the `gpu` section of `manifest.json` ([capacities](gpu-compute-queue.md#capacities-come-from-the-applications-declaration)). The section is image-table data, not part of the packed manifest, so `ss_manifest` and its version are unchanged.
+An application that uses the queue gives its job bound when it creates the context, and the queue refuses a request above the build's capacities ([capacities](gpu-compute-queue.md#capacities-come-from-the-build)).
 
 ## The manifest declares what an application needs
 
@@ -70,18 +70,15 @@ authority for a linked image.
 | `progress_window_us` | Longest permitted gap between `ss_progress` calls of the main task; calls from other tasks do not count. A supervised harness session ends within 60 s (board admission refuses a longer one), so `emit --supervised` bounds the window by 60 s. Every OS image links both lifetimes and the contract selects one at run time, so without the flag the generator bounds the window only by the 64-bit supervision table field; a resident image has no session deadline. |
 | `output_limit` | Maximum bytes of the `ss_finish` result. `tools/session.py` writes it into the session's run fact as the result capacity, from which admission sizes the result record in the ledger. |
 | `host_op_first`, `host_op_count` | The application's host-channel operation numbers, inside `0x00`-`0x7f` and outside `0x05`-`0x08`. The OS owns `0x05`-`0x08` and `0x80`-`0xff`. |
-| JSON only | `cpu.clock_grants` and `cpu.perf` set `clock_use`. `large_regions`, `usb`, `npu`, `gpu`, `i2c`, `serial` and `rtc` produce generated tables and no field of the head. [The application guide](../application-guide.md#the-manifest-states-the-applications-needs-at-build-time) describes each. |
+| JSON only | `clock_use` is written zero; the session carries the CPU clock grant. `large_regions`, `usb`, `npu` and `gpu` produce generated tables and no field of the head. [The application guide](../application-guide.md#the-manifest-states-the-applications-needs-at-build-time) describes each. |
 
 The session carries its lifetime; by default the session tool derives it from
 `run_deadline_us` and `return_reserve_us`
 ([os-image.md](../os-image.md#the-session-carries-its-lifetime)). The OS refuses a
 session whose lifetime does not hold the manifest's deadlines.
 
-One field of `manifest.json` is not packed: `usb.input_events`, the depth of
-the USB input event queue, a power of two of at most 2^31. Only an
-application that lists the USB keyboard or mouse may declare it; one that
-omits it gets 1,024 events, the depth the USB input image was built with. The
-generated tables carry the depth (`ss_usb_input_events`), and admission takes
+The USB input event queue's depth is not in the manifest: the application
+gives it to `ss_input_open`, a power of two of at most 2^31, and the open takes
 the queue from the unified ledger.
 
 **Version.** `SS_MANIFEST_VERSION` is 2. Version 1 held a fixed table of eight

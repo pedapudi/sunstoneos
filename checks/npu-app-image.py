@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""tools/npu-app-image.py packs graphs and writes the manifest of an NPU application: the index page, the digests, the bounds.
+"""tools/npu-app-image.py packs graphs and writes the manifest and NPU bounds of an NPU application: the index page, the digests, the bounds.
 
 The tool is run with --no-build on a synthetic application with compiled graphs: graph-add and graph-relu of the test graphs
 and shufflenet-v2-published, the graph the CPU/NPU diagnostic registers. The check reads the models region back through its
-index, compares every graph with its source, and requires the manifest to carry the regions' own digests and the declaration
-the graphs imply: the count, the largest graph in whole pages, and tensor_bytes the largest read or write region of the OS
+index, compares every graph with its source, and requires the manifest to carry the regions' own digests and the NPU bounds
+(npu.json) to be those the graphs imply: the count, the largest graph in whole pages, and tensor_bytes the largest read or write region of the OS
 layout. For shufflenet that is its write region, the 1,093,632-byte memory pool and the 4,096-byte output (1,097,728 bytes),
-which is also what apps/cpu-npu-concurrency/manifest-npu.json declares; graph-add and graph-relu alone give 16,384 (graph-add's
+which is also what apps/cpu-npu-concurrency/npu.json states; graph-add and graph-relu alone give 16,384 (graph-add's
 two inputs). A changed graph or data file must change its region's digest.
 """
 import argparse
@@ -19,7 +19,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ('tools/npu-app-image.py', 'tools/npu-external-pack.py', 'tools/npu_graph_layout.py', 'tools/npu_graph_layout.c',
-                'drivers/npu/nbg_model.c', 'drivers/npu/nbg_assembly.c', 'apps/cpu-npu-concurrency/manifest-npu.json')
+                'drivers/npu/nbg_model.c', 'drivers/npu/nbg_assembly.c', 'apps/cpu-npu-concurrency/npu.json')
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}', '--catalogue', '{cache}/build/npu-board/session-artifacts.json']]
 PAGE = 4096
 CACHE = Path.home() / '.cache/sunstoneos'
@@ -45,8 +45,8 @@ graphs.mkdir()
 (app / 'manifest.json').write_text(json.dumps({
     'name': 'synthetic', 'regions': [
         {'name': 'models', 'kind': 'input', 'access': ['read'], 'bytes': 0, 'address': '0x0', 'sha256': '0' * 64},
-        {'name': 'vectors', 'kind': 'input', 'access': ['read'], 'bytes': 0, 'address': '0x0', 'sha256': '0' * 64}],
-    'npu': {'slots': 1, 'in_flight': 8, 'graphs': 1, 'links': 0}}))
+        {'name': 'vectors', 'kind': 'input', 'access': ['read'], 'bytes': 0, 'address': '0x0', 'sha256': '0' * 64}]}))
+(app / 'npu.json').write_text(json.dumps({'slots': 1, 'in_flight': 8, 'graphs': 1, 'links': 0}))
 tests = json.loads((a.graphs / 'artifacts.json').read_text())
 sources = [tests['graph-add'], tests['graph-relu'], json.loads(a.catalogue.read_text())['shufflenet-v2-published']]
 artifacts, names = {}, []
@@ -75,15 +75,15 @@ regions = {r['name']: r for r in manifest['regions']}
 assert regions['models']['sha256'] == hashlib.sha256(models).hexdigest() and regions['models']['bytes'] == len(models)
 assert regions['vectors']['sha256'] == hashlib.sha256(data.read_bytes()).hexdigest()
 assert regions['models']['address'] == '0x44000000' and regions['vectors']['address'] == '0x45200000'
-npu = manifest['npu']
+npu = json.loads((out / 'npu.json').read_text())
 assert (npu['slots'], npu['graphs'], npu['in_flight'], npu['links']) == (3, 3, 8, 0), npu
 assert sizes[2] == 964224 and npu['graph_bytes'] == 966656 and npu['tensor_bytes'] == 1097728, npu
-diagnostic = json.loads((ROOT / 'apps/cpu-npu-concurrency/manifest-npu.json').read_text())['npu']
+diagnostic = json.loads((ROOT / 'apps/cpu-npu-concurrency/npu.json').read_text())
 assert diagnostic['tensor_bytes'] == npu['tensor_bytes'] and diagnostic['graph_bytes'] >= npu['graph_bytes'], diagnostic
 # Without shufflenet the largest region is graph-add's two inputs, 16,384 bytes in whole pages.
 (graphs / 'list.json').write_text(json.dumps({'npu_models': names[:2]}))
 tool(app, graphs, data, a.output / 'small')
-small = json.loads((a.output / 'small/manifest.json').read_text())['npu']
+small = json.loads((a.output / 'small/npu.json').read_text())
 assert (small['graphs'], small['tensor_bytes']) == (2, 16384), small
 (graphs / 'list.json').write_text(json.dumps({'npu_models': names}))
 assert (out / 'recipe.txt').read_text().count('\n') == 4

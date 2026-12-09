@@ -4,7 +4,6 @@
 #include "owner-memory.h"
 #include "usb-memory.h"
 
-const unsigned ss_usb_devices=SUNSTONE_USB_HOST_DEVICES;
 unsigned fixture_mode,fixture_scheduler,fixture_clean;
 uint64_t fixture_base=UINT64_C(0x50000000),fixture_trace[10];
 int xTaskGetSchedulerState(void) { return (int)fixture_scheduler; }

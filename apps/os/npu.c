@@ -680,6 +680,12 @@ unsigned os_npu_links(void)
     const struct os_session *s=os_session();
     return s?s->npu.links:0;
 }
+/* The joined sequences the session states: the most the application may ask for at open (ss_npu_queue_open). */
+unsigned os_npu_sequences(void)
+{
+    const struct os_session *s=os_session();
+    return s?s->npu.sequences:0;
+}
 int os_npu_observed(void)
 {
     const struct os_session *s=os_session();

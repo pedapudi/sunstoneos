@@ -190,7 +190,7 @@ the helper refuses it afterwards. The OS installs `convert_chunk` and supports
 Lazy initialization reserves manifest-pinned regions before table or device
 allocations, and subsequent admission reuses the same ledger.
 
-USB declares `usb.devices` from 1 to 127, default 24. Its controller and retained
+The OS build setting `SUNSTONE_USB_HOST_DEVICES` sizes USB from 1 to 127 devices, default 24. Its controller and retained
 JPEG backing occupies an 8 MiB NC extent at 24 devices or 14 MiB at 127, below
 4 GiB. Only the payload has a read-only EL0 alias. CPU-only HID parser state
 comes from cached ledger memory. OS images reserve no fixed USB link arena;

@@ -24,7 +24,7 @@
 
 struct request {
     uint64_t bytes, base;      /* base: the address to release, or for an acquire the one it must start at (0 anywhere) */
-    unsigned access, release;
+    unsigned access, release, held;   /* held: memory a device class takes and gives back (os_memory_held_acquire) */
     int status;
     TaskHandle_t waiter;
     struct request *next;
@@ -50,7 +50,9 @@ static int status_of(int umem)
 static void serve(struct request *r)
 {
     TaskHandle_t waiter = r->waiter;
-    r->status = status_of(r->release ? os_large_release(r->base) : os_large_acquire(r->bytes, r->access, r->base, &r->base));
+    r->status = status_of(r->release ? os_large_release(r->base, r->held) :
+                          r->held ? os_large_acquire_held(r->bytes, r->access, &r->base) :
+                          os_large_acquire(r->bytes, r->access, r->base, &r->base));
     atomic_store_explicit(&r->done, 1, memory_order_release);
     xTaskNotifyGiveIndexed(waiter, SS_NOTIFY_REQUEST_WAIT);
     if (waiter == os_application_main_task()) os_application_wake_task(waiter);
@@ -116,6 +118,21 @@ int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
 int ss_memory_release(void *base)
 {
     struct request r = {.base = (uintptr_t)base, .release = 1};
+    return post(&r);
+}
+/* A device class's memory for the application (apps/os/application.h): a capture buffer, a serial ring, a USB input queue.
+ * The class holds it from its open to its close, so ss_memory_release refuses it. */
+int os_memory_held_acquire(uint64_t bytes, unsigned access, void **base)
+{
+    if (!base) return SS_MEMORY_INVALID;
+    struct request r = {.bytes = bytes, .access = access, .held = 1};
+    const int status = post(&r);
+    if (status == SS_MEMORY_OK) *base = (void *)(uintptr_t)r.base;
+    return status;
+}
+int os_memory_held_release(void *base)
+{
+    struct request r = {.base = (uintptr_t)base, .release = 1, .held = 1};
     return post(&r);
 }
 /* The C library's heap beyond its linked part (runtime/newlib.c): read-write memory at end when it is free, so that the

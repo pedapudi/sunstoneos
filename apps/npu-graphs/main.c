@@ -9,10 +9,10 @@
 #endif
 #ifdef NPU_GRAPHS_QUEUE
 #include "sunstone_npu_queue.h"
-#include "npu_graphs-app.h"
-/* The ring's depth: the jobs the manifest declares in flight. */
-#define QUEUE_DEPTH NPU_GRAPHS_NPU_IN_FLIGHT
+/* The ring's depth: the jobs kept in flight, within the session's in_flight (npu-queue.json, npu-joined.json). */
+#define QUEUE_DEPTH 64u
 #endif
+SS_APPLICATION_USES_NPU;
 #include <string.h>
 #include <stdlib.h>
 
@@ -139,7 +139,12 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
 #else
     const size_t links = 1;
 #endif
-    while ((opened = ss_npu_queue_open_linked(QUEUE_DEPTH, &link, links, &q)) != 1) {
+#ifdef NPU_GRAPHS_JOINED
+    const unsigned sequences = 1;   /* the linked pair, registered below as one joined sequence */
+#else
+    const unsigned sequences = 0;
+#endif
+    while ((opened = ss_npu_queue_open_linked(QUEUE_DEPTH, sequences, &link, links, &q)) != 1) {
         if (opened < 0 || (ss_counter_ticks() - begin) / 24 > 3000000) queue_fault(1, (uint32_t)opened);
         ss_progress(); vTaskDelay(1);
     }
@@ -478,7 +483,7 @@ static _Noreturn void npu_graphs_sequence_main(void)
     struct ss_npu_queue *q = NULL;
     uint64_t begin = ss_counter_ticks();
     int opened;
-    while ((opened = ss_npu_queue_open(QUEUE_DEPTH, &q)) != 1) {
+    while ((opened = ss_npu_queue_open(QUEUE_DEPTH, 0, &q)) != 1) {
         if (opened < 0 || (ss_counter_ticks() - begin) / 24 > 6000000) queue_fault(1, (uint32_t)opened);
         ss_progress(); vTaskDelay(1);
     }
@@ -606,7 +611,7 @@ static _Noreturn void npu_graphs_chain_main(const struct ss_grant *grant)
     struct ss_npu_queue *q = NULL;
     uint64_t begin = ss_counter_ticks();
     int opened;
-    while ((opened = ss_npu_queue_open(QUEUE_DEPTH, &q)) != 1) {
+    while ((opened = ss_npu_queue_open(QUEUE_DEPTH, 0, &q)) != 1) {
         if (opened < 0 || (ss_counter_ticks() - begin) / 24 > 8000000) queue_fault(1, (uint32_t)opened);
         ss_progress(); vTaskDelay(1);
     }

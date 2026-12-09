@@ -15,6 +15,10 @@
 #define CONFIGS 4u
 #define KEPT_EVENTS 6u
 #define MAX_FIFO 256u
+/* The receive ring holds four of the deepest FIFOs, so an overrun case fills the FIFO, not the ring; the trace keeps the
+ * events of the longest case. */
+#define RX_BYTES 1024u
+#define TRACE_EVENTS 64u
 
 /* A case: bytes written, what the interrupts did, what came back. status bit 0 the write did not finish in time, bit 1 the
  * bytes did not all arrive in time, bit 2 a class call failed. */
@@ -112,7 +116,7 @@ static void run_case(struct case_record *c,unsigned port,uint32_t count,uint32_t
 
 static void run_config(struct config_record *r,unsigned port,uint32_t baud)
 {
-    const struct ss_serial_format format={baud,SS_SERIAL_LOOPBACK,8,0,2};
+    const struct ss_serial_format format={baud,SS_SERIAL_LOOPBACK,8,0,2,RX_BYTES,TRACE_EVENTS};
     int status;
     const uint64_t t0=ss_counter_ticks();
     while((status=ss_serial_open(port,&format))==0)ss_serial_wait(ss_serial_events(),2000);

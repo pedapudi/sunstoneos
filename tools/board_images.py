@@ -54,8 +54,8 @@ def require(ok, message):
         raise ValueError(message)
 
 
-# Every OS image links the NPU service; a session grants it only to an application whose manifest declares the NPU, which
-# the image records in ss_application_npu (tools/sunstone-manifest.py).
+# Every OS image links the NPU service; a session grants it only to an application that uses the NPU, which marks the image
+# with ss_application_npu (SS_APPLICATION_USES_NPU, include/sunstone_app.h).
 NPU_DECLARED = 'ss_application_npu'
 
 
@@ -313,7 +313,15 @@ def embedded_source_revision(image):
     return {'revision': data[4:44].decode(), 'known': data[44:45] == b'1', 'dirty': data[45:46] == b'1'}
 
 
-def inspect(image, kind, descriptor=None, host_tree=None, manifest=None):
+def enters_image(args):
+    """Whether the run enters the image. Every run does except a boot-once run that stops in the card's stage 2
+    (--boot-once-measure): the runner then checks only what that run uses, the image's identity against the slot
+    manifest, and skips the checks that serve entering it: the result record (inspect), the upload plan and the host
+    pre-flight of its session (board.py check_image and preflight_record)."""
+    return not getattr(args, 'boot_once_measure', None)
+
+
+def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=True):
     tree = host_tree or ROOT
     host = load('board_records', tree / 'apps/os/host.py')
     names = symbols(image) if Path(image).read_bytes()[:4] == b'\x7fELF' else {}
@@ -369,18 +377,18 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None):
         require(generic or 'os_cpu_return_output' in names, 'No returning application result in image.')
         base = load('inspect_image_parts', ROOT/'tools/check-a733-smp.py')
         base.image_parts(Path(image))
-        if generic:
+        if generic and enters:
             host.result_geometry(image)
             returning = load('inspect_return_geometry', tree/'apps/os/cpu-return-host.py')
             geometry = returning.geometry(Path(image))
             if kind == 'gpu-return':
                 require('gpu_receipt' in geometry, 'GPU kind requires the linked GPU return receipt.')
-        else:
+        elif not generic and enters:
             legacy = load('inspect_legacy', (host_tree or GPU_TREE)/'apps/os/cpu-return-host.py')
             geometry = legacy.geometry(Path(image))
         if kind=='npu':
             require(NPU_DECLARED in names, 'NPU kind requires an application that declares the NPU.')
-        if generic and NPU_DECLARED in names:
+        if generic and enters and NPU_DECLARED in names:
             require('npu_stop' in geometry, 'NPU image requires its mandatory stop receipt.')
     else:
         require(descriptor.get('purpose')=='watchdog-reset-diagnostic','Raw probes admit only the intentional watchdog-reset diagnostic; use the native ELF contract.')

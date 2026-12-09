@@ -91,9 +91,11 @@ struct ss_region {
 };
 
 
-/* Capture format; rate_hz zero means no capture. Samples are little-endian
- * signed integers, channels interleaved. Admission requires the session's
- * capture length to lie within min_frames..max_frames. */
+/* Capture format, given to ss_capture_open. Samples are little-endian signed
+ * integers, channels interleaved. min_frames..max_frames bounds the frames of
+ * one capture: the session's capture length with I2S, the headset's segment
+ * bound, or the replay window. The manifest's copy (ss_manifest.audio) is
+ * written as zero and read by nothing. */
 struct ss_audio_format {
     uint32_t rate_hz;
     uint16_t channels, bits;
@@ -288,18 +290,32 @@ void ss_activity_end(int success);
 int ss_clock_info(char *line,size_t bytes);
 /* High-water byte count of the image C/C++ heap. */
 size_t ss_heap_peak(void);
+/* Open capture in a format, once per session. rate_hz 8000 to 192000, channels
+ * 1 or 2, bits 16, 24 or 32, 1 <= min_frames <= max_frames <= 2^24. The OS
+ * takes a buffer of SS_CAPTURE_HEADROOM bytes plus max_frames frames (at
+ * least 8,192 bytes, in whole pages) from the memory ledger, readable and
+ * writable by the application's tasks and held until the session ends;
+ * ss_memory_release refuses it. With the I2S device, bits must be 16 (the
+ * DMA descriptors fix the sample width before the scheduler starts, and only
+ * 16-bit capture has board evidence), the rate must divide the 24.576 MHz
+ * module clock, and the session's capture length must lie within
+ * min_frames..max_frames. With the headset, the format must be 16 kHz mono
+ * 16-bit and max_frames at least grant->capture_frames; it takes no buffer.
+ * The call waits for the memory service. 1: opened, or the same format
+ * opened before; -1: refused, a different format opened before, or no memory. */
+int ss_capture_open(const struct ss_audio_format *format);
 /* Capture grant->capture_frames frames (up to that bound for a headset
  * segment, which may end early) for sequence number `sequence` in the
- * manifest's format from the granted capture device; a later sequence
- * releases earlier buffers. 1: *pcm and *bytes describe the samples, and the
+ * open's format from the granted capture device; a later sequence releases
+ * earlier buffers. 1: *pcm and *bytes describe the samples, and the
  * SS_CAPTURE_HEADROOM bytes before *pcm are the caller's to overwrite (for
- * a container header); 0: in progress; -1: refused or ended. */
+ * a container header); 0: in progress; -1: refused, ended or not opened. */
 #define SS_CAPTURE_HEADROOM 64u
 int ss_capture(uint32_t sequence, void **pcm, size_t *bytes);
 /* Select recorded raw PCM from an authenticated INPUT region, starting at its
  * byte offset (for example, after a WAV header). No capture device may be
- * granted. The manifest supplies the format and reserves output storage.
- * frames is the window size within min_frames..max_frames. A shorter final
+ * granted. ss_capture_open must have succeeded first: it gives the format and
+ * the output buffer. frames is the window size within min_frames..max_frames. A shorter final
  * window is delivered only if it still meets min_frames. paced is 0 or 1.
  * One application task opens replay once, then calls ss_capture with consecutive
  * sequences starting at 1. Results are copied into capture storage with writable
@@ -376,6 +392,12 @@ int ss_npu_model_find(const char *name,unsigned *index);
  * A failed service permanently retains the request and buffers until session
  * teardown. Request publication wakes the owner through an EL0-safe RTOS
  * notification; completion is acquired through the mailbox atomics. */
+/* An application that uses the NPU (ss_npu_run or the ring of sunstone_npu_queue.h) writes SS_APPLICATION_USES_NPU once, at
+ * file scope. The session then must state the NPU's bounds (tools/session.py --npu), and the runner and the CPU return read the
+ * image's NPU records. The marker carries nothing else: the bounds are the session's
+ * (docs/designs/application-manifest-removal.md, stage 6). */
+#define SS_APPLICATION_USES_NPU extern const uint32_t ss_application_npu[1]; \
+    __attribute__((used,retain)) const uint32_t ss_application_npu[1]={1}
 /* Upper bound of one request: the NPU address space of 32 bits less the 0x10000000 base where a slot's regions start
  * (drivers/npu/a733_npu_runtime.c, place). The session's declared tensor_bytes bounds each graph more tightly at admission. */
 #define SS_NPU_MAX_TENSOR_BYTES 0xf0000000u
@@ -391,11 +413,11 @@ int ss_npu_last_fault(struct ss_npu_fault_info *);
  * rebuilt. Call repeatedly with identical arguments until it completes: 0 pending, 1 registered (*index is the model index
  * for ss_npu_run), -2 refused (not admissible, beyond the declared graph bounds or the declared graph count), -1
  * unavailable or retained failure. The OS copies the graph into memory of its own before it admits it and reads only that
- * copy afterwards: once this returns 1 the application may reuse or free its buffer. The session must declare graph_bytes
- * and tensor_bytes (npu section of the manifest). */
+ * copy afterwards: once this returns 1 the application may reuse or free its buffer. The session must state graph_bytes
+ * and tensor_bytes (its NPU bounds, tools/session.py --npu). */
 int ss_npu_register_graph(const void *graph,size_t bytes,unsigned *index);
 /* Why the last ss_npu_register_graph was refused (-2); zero when it was not. A session that names its graph region
- * (npu.graph_region in the manifest) has its pool sized exactly from those graphs at admission and has no room for another:
+ * (graph_input of its NPU bounds) has its pool sized exactly from those graphs at admission and has no room for another:
  * its registration is refused with SS_NPU_REGISTER_SEALED, never by shrinking or sharing what the others hold. */
 enum ss_npu_register_refusal {
     SS_NPU_REGISTER_NONE, SS_NPU_REGISTER_NOT_ADMISSIBLE, SS_NPU_REGISTER_TOO_LARGE, SS_NPU_REGISTER_FULL,
@@ -432,6 +454,16 @@ struct ss_input_event {
     int32_t value, x, y, wheel;
     uint32_t buttons, modifiers;
 };
+/* Open the input queue with room for `events` events, a power of two of at most
+ * 2^31: the report rate times the longest the application can be away from
+ * ss_input_event. The queue's memory comes from the memory ledger and stays
+ * until the session ends. 1: open, also when it already is with the same depth;
+ * -1: refused (another depth, no keyboard or mouse grant, or no memory). The
+ * queue holds events from the open on; earlier events are dropped. */
+int ss_input_open(uint32_t events);
+/* Take the oldest event: 1 with *event, 0 when none is queued, -1 before
+ * ss_input_open, without the grant, or after the device disconnected. A full
+ * queue fails the session. */
 int ss_input_event(struct ss_input_event *event);
 /* Main application task: sleep until a class completion or wait_us expires.
  * Call the class operation again after waking; notifications may coalesce. */

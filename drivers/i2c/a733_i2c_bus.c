@@ -5,16 +5,20 @@
  * control word, and writing INT_FLAG (bit 3) releases the clock stretch. */
 #include "a733_i2c_bus.h"
 
+/* The fastest rate an application may ask for at open: fast mode, 400 kHz, the rate the vendor's fast-mode duty setting is
+ * made for (a733_i2c_clock_word) and the rate the board's device tree requests. The empty-bus
+ * scan ran every controller at 385 to 400 kHz (docs/status/buses-rtc.md); no faster rate has been tried. */
+#define FAST_MODE_HZ 400000u
 static const struct a733_i2c_bus_data buses[A733_I2C_BUS_COUNT] = {
     /* Main controllers: SPI 11 to 14, so INTIDs 43 to 46; gate 0 and reset 16 of
      * CCU+0xe80 to 0xe8c; source APB1 (CCU+0x518). */
-    [A733_I2C_TWI0] = {"TWI0", 0x02510000, 0x02002e80, 1u, 1u << 16, 0x02002518, A733_I2C_PARENT_APB1, 43},
-    [A733_I2C_TWI1] = {"TWI1", 0x02511000, 0x02002e84, 1u, 1u << 16, 0x02002518, A733_I2C_PARENT_APB1, 44},
-    [A733_I2C_TWI2] = {"TWI2", 0x02512000, 0x02002e88, 1u, 1u << 16, 0x02002518, A733_I2C_PARENT_APB1, 45},
-    [A733_I2C_TWI3] = {"TWI3", 0x02513000, 0x02002e8c, 1u, 1u << 16, 0x02002518, A733_I2C_PARENT_APB1, 46},
+    [A733_I2C_TWI0] = {"TWI0", 0x02510000, 0x02002e80, 1u, 1u << 16, 0x02002518, A733_I2C_PARENT_APB1, 43, FAST_MODE_HZ},
+    [A733_I2C_TWI1] = {"TWI1", 0x02511000, 0x02002e84, 1u, 1u << 16, 0x02002518, A733_I2C_PARENT_APB1, 44, FAST_MODE_HZ},
+    [A733_I2C_TWI2] = {"TWI2", 0x02512000, 0x02002e88, 1u, 1u << 16, 0x02002518, A733_I2C_PARENT_APB1, 45, FAST_MODE_HZ},
+    [A733_I2C_TWI3] = {"TWI3", 0x02513000, 0x02002e8c, 1u, 1u << 16, 0x02002518, A733_I2C_PARENT_APB1, 46, FAST_MODE_HZ},
     /* S_TWI2: SPI 205, so INTID 237; R_CCU+0x19c gate 2 and reset 18; source APBS1
      * (R_CCU+0x10). The word is shared with S_TWI0 and S_TWI1. */
-    [A733_I2C_S_TWI2] = {"S_TWI2", 0x07085000, 0x0701019c, 1u << 2, 1u << 18, 0x07010010, A733_I2C_PARENT_APBS1, 237},
+    [A733_I2C_S_TWI2] = {"S_TWI2", 0x07085000, 0x0701019c, 1u << 2, 1u << 18, 0x07010010, A733_I2C_PARENT_APBS1, 237, FAST_MODE_HZ},
 };
 const struct a733_i2c_bus_data *a733_i2c_bus_data(unsigned bus)
 { return bus < A733_I2C_BUS_COUNT ? &buses[bus] : NULL; }

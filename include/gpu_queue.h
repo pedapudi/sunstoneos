@@ -28,11 +28,10 @@ extern "C" {
 
 /* Capacities of the build. Each is a build parameter (CMake cache variable
  * SUNSTONE_GPU_QUEUE_<NAME>, passed as a compile definition to the OS and the
- * application alike). The application declares the capacity it needs in the
- * "gpu" section of its manifest and the image build refuses a declaration
- * above the build's capacity (tools/sunstone-manifest.py,
- * docs/designs/gpu-compute-queue.md). The defaults below are the smallest
- * values that the in-tree applications declare, not a limit of the design.
+ * application alike). gpu_queue_open and gpu_queue_context_create refuse a
+ * request above them (docs/designs/gpu-compute-queue.md). The defaults below
+ * are the smallest values that cover the in-tree applications, not a limit of
+ * the design.
  * A context and a program are one each: the firmware compute context and the
  * program pages are single objects of the queue. */
 #ifndef GPU_QUEUE_CLIENTS
@@ -42,7 +41,7 @@ extern "C" {
 #define GPU_QUEUE_DEPTH 4u        /* jobs retained across all clients */
 #endif
 #ifndef GPU_QUEUE_LEASES
-#define GPU_QUEUE_LEASES 4u       /* leases of manifest regions per context */
+#define GPU_QUEUE_LEASES 4u       /* leases of granted regions per context */
 #endif
 #ifndef GPU_QUEUE_BINDINGS
 #define GPU_QUEUE_BINDINGS 4u     /* bound ranges per job */
@@ -53,9 +52,8 @@ extern "C" {
 /* Pages the context's GPU translation tables may use: the root, the directory
  * pages and one leaf table for each 2 MiB the session maps (pvr_gpu_vm_require,
  * drivers/gpu/pvr_gpu_vm.c). The leases dominate: the build needs about one
- * page for each 2 MiB of leased GPU region plus the 1 GiB directory pages, and
- * tools/sunstone-manifest.py reports that need in the generated tables, which
- * fail the build when it exceeds this capacity. */
+ * page for each 2 MiB of leased GPU region plus the 1 GiB directory pages.
+ * Context creation refuses a map that needs more (platform/a733/gpu_queue.c). */
 #ifndef GPU_QUEUE_TABLE_PAGES
 #define GPU_QUEUE_TABLE_PAGES 32u
 #endif
@@ -170,7 +168,7 @@ struct gpu_queue_lease_info {
  * afterwards. job_us bounds each job from its kick to its timeline update;
  * a job that exceeds it faults the service. */
 struct gpu_queue_context_config {
-    uint64_t job_us;           /* 1 .. the "gpu" job_us the manifest declares */
+    uint64_t job_us;           /* at least 1 */
     const struct gpu_queue_program *program;
     uint32_t lease_count, reserved;
     struct gpu_queue_lease_request lease[GPU_QUEUE_LEASES];

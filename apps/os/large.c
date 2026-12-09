@@ -17,8 +17,6 @@
 #include "umem_cpu.h"
 #include "os_memory_tables.h"
 #include "owner-memory.h"
-#include "capture.h"
-#include "sunstone_usb_service.h"
 #include "aarch64_device_memory.h"
 #include "a733_cpu_coherence.h"
 #include "device-ranges.h"
@@ -282,9 +280,8 @@ int os_large_prepare(void)
      * (os_npu_start refuses); it does not stop the application. */
     if (!os_npu_pool_prepare(&ledger, owner_asid)) return large_failed(9);
     /* The device owners whose memory the application's tasks reach take it now, before the tables are built
-     * (owner-memory.h): the capture buffer, the USB input queue, the thermal reading table, and the headset's state in a
-     * session that grants the headset. */
-    if (!os_capture_memory() || !os_usb_service_memory() || !os_thermal_memory() ||
+     * (owner-memory.h): the thermal reading table and the headset's state in a session that grants the headset. */
+    if (!os_thermal_memory() ||
         (os_headset_memory && !os_headset_memory())) return large_failed(10);
     /* The published result record (apps/os/application.c), which the main task writes in ss_finish. */
     if (!os_result_memory()) return large_failed(11);
@@ -396,16 +393,23 @@ static int space_unmap(void *s, uint64_t address, uint64_t bytes)
 static const struct umem_space_ops space_ops = {UMEM_SPACE_CPU, space_map, space_unmap, space_flush, 0};
 /* At EL1, in one task at a time (the memory service). The extent is whole 2 MiB blocks on a block boundary, zeroed and
  * cleaned 2 MiB at a time outside the ledger's lock, then mapped; at, when not 0, is the address it must start at. */
-int os_large_acquire(uint64_t bytes, unsigned access, uint64_t at, uint64_t *base)
+/* The extent's access record marks memory a device class holds (os_memory_held_acquire): the bit is above the SS_ACCESS_*
+ * bits and no space builder maps it, which read only the CPU bits. */
+#define HELD 0x80u
+_Static_assert(!(HELD & (SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE | SS_ACCESS_SCRATCH)),
+               "the held mark is outside the access bits");
+static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t at, uint64_t *base)
 {
     const unsigned cpu = access & (APP_REGION_READ | APP_REGION_WRITE);
     /* The CPU reads all memory; GPU output is not CPU-writable, as a GPU queue lease requires (include/gpu_queue.h). */
     if (!admitted || !bytes || bytes > APP_REGION_LIMIT - APP_REGION_FLOOR || !base || !(cpu & APP_REGION_READ) ||
         (access & ~(unsigned)(cpu | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE)) ||
-        ((access & SS_ACCESS_GPU_WRITE) && (cpu & APP_REGION_WRITE)) || (at & (APP_REGION_BLOCK - 1))) return UMEM_INVALID;
+        ((access & SS_ACCESS_GPU_WRITE) && (cpu & APP_REGION_WRITE)) || (at & (APP_REGION_BLOCK - 1)) ||
+        (held && (access & (SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE)))) return UMEM_INVALID;
     struct umem_buf b;
     struct umem_request r = {.bytes = (bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1), .align = APP_REGION_BLOCK,
-                             .owner = owner_asid, .access = (uint8_t)access, .base = at, .flags = at ? UMEM_AT : 0};
+                             .owner = owner_asid, .access = (uint8_t)(access | (held ? HELD : 0)), .base = at,
+                             .flags = at ? UMEM_AT : 0};
     int s = umem_alloc(&ledger, &r, &b);
     if (s) return s;
     while ((s = umem_prepare_step(&ledger, &b, APP_REGION_BLOCK)) == 0) {}
@@ -417,14 +421,20 @@ int os_large_acquire(uint64_t bytes, unsigned access, uint64_t at, uint64_t *bas
     *base = address;
     return UMEM_OK;
 }
+int os_large_acquire(uint64_t bytes, unsigned access, uint64_t at, uint64_t *base)
+{ return acquire(bytes, access, 0, at, base); }
+int os_large_acquire_held(uint64_t bytes, unsigned access, uint64_t *base)
+{ return acquire(bytes, access, 1, 0, base); }
 /* Only an extent that os_large_acquire mapped has the space's mapping record, so the stack, the regions and the NPU pool,
- * which admission placed, are refused. Memory with GPU access stays: the GPU queue's map may hold it. */
-int os_large_release(uint64_t base)
+ * which admission placed, are refused. Memory with GPU access stays: the GPU queue's map may hold it. Memory a device class
+ * holds is given back only by that class (held 1), and the class's memory only so. */
+int os_large_release(uint64_t base, unsigned held)
 {
     struct umem_buf b;
     struct umem_extent e;
     if (!admitted || umem_lookup(&ledger, base, &b) || umem_describe(&ledger, &b, &e, 0) || e.owner != owner_asid)
         return UMEM_NOT_OWNED;
+    if (!(e.access & HELD) != !held) return held ? UMEM_NOT_OWNED : UMEM_BUSY;
     if (e.access & (SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE)) return UMEM_BUSY;
     const int s = umem_unmap(&ledger, &b, &space_ops, &space, base);
     return s ? s : umem_free(&ledger, &b);
@@ -450,7 +460,7 @@ int os_large_gpu_lease(uint64_t address, uint64_t *bytes, unsigned *access)
     if (!admitted || umem_lookup(&ledger, address, &b) || umem_describe(&ledger, &b, &e, 0) ||
         e.owner != owner_asid || !(e.access & (SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE))) return 0;
     *bytes = e.bytes;
-    *access = e.access;
+    *access = e.access & ~HELD;
     return 1;
 }
 

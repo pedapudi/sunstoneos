@@ -13,14 +13,10 @@
  * every serial port can be leased at once, and the camera holds its frame ring
  * plus the frame being assembled. A frame has at most SUNSTONE_UVC_SLICES
  * pages, one per shared data page. The input queue is a depth, not a format
- * limit: the manifest declares it (usb.input_events, a power of two, for the
- * report rate and the longest the application can be away from
- * ss_input_event; tools/sunstone-manifest.py), and it is 0 for an application
- * that declares neither keyboard nor mouse. */
+ * limit: the application gives it at ss_input_open, from its report rate and
+ * the longest it can be away from ss_input_event. */
 #define serial_SLOTS (SS_USB_SERIAL_PORTS*SS_USB_SERIAL_SLOTS)
 #define camera_SLOTS (SUNSTONE_UVC_FRAMES+1u)
-extern const unsigned ss_usb_input_events;
-#define EVENTS ss_usb_input_events
 struct lease { atomic_uint state; uint64_t token; }; /* free, ready, held, release */
 static struct { struct lease lease; struct ss_usb_serial_buffer value; } serial[serial_SLOTS];
 static struct { struct lease lease; struct ss_usb_camera_frame value;
@@ -28,8 +24,9 @@ static struct { struct lease lease; struct ss_usb_camera_frame value;
     struct ss_usb_frame_slice slices[SUNSTONE_UVC_SLICES];
 #endif
 } camera[camera_SLOTS];
-/* The queue's events and their epochs come from the ledger at admission (os_usb_service_memory). */
-static struct { atomic_uint write,read; struct ss_input_event *value; } input;
+/* The queue's events and their epochs, which ss_input_open takes from the ledger. value is published last: the USB task
+ * reads mask and epoch only after it sees value. mask is the depth less one. */
+static struct { atomic_uint write,read,opening; unsigned mask; _Atomic(struct ss_input_event *) value; } input;
 static struct { atomic_uint state; uint64_t sequence; const void *data; size_t bytes,actual; int status; } tx;
 /* One outstanding configuration: a line coding (control 0) or a control-line state (control 1, lines). */
 static struct {atomic_uint state;uint64_t sequence;struct ss_usb_serial_line line;unsigned control,lines;int result;} config;
@@ -43,18 +40,25 @@ static unsigned *event_epoch;
 static uint64_t serial_token,camera_token,last_tx;
 static struct os_usb_service_ops ops;
 static void *context;
-/* Admission (os_large_prepare): the input queue's storage, readable and writable by the application's tasks, which run
- * ss_input_event. 1 when taken or none is declared, 0 when the ledger refuses it. */
-int os_usb_service_memory(void)
-{
-    if(!EVENTS||input.value)return 1;
-    size_t values=(size_t)EVENTS*sizeof(*input.value);
-    uint8_t *m=os_owner_memory(values+(size_t)EVENTS*sizeof(*event_epoch),0,OS_MEMORY_EL0_WRITE);
-    if(!m)return 0;
-    input.value=(struct ss_input_event *)(void *)m;event_epoch=(unsigned *)(void *)(m+values);return 1;
-}
 static int allowed(unsigned device)
 { const struct ss_grant *g=ss_grant(); return g&&(g->devices&device)&&!atomic_load_explicit(&retiring,memory_order_acquire)&&ss_live()>=0; }
+/* The application's tasks read the queue at EL0 (ss_input_event) and the USB task writes it, so it is EL0-readable held
+ * memory. The free-running 32-bit counters bound the depth to 2^31. The memory stays until the session ends. */
+int ss_input_open(uint32_t events)
+{
+    if(!events||(events&(events-1))||events>UINT32_C(1)<<31||!allowed(SS_DEVICE_USB_KEYBOARD|SS_DEVICE_USB_MOUSE))
+        return -1;
+    unsigned idle=0;
+    if(!atomic_compare_exchange_strong_explicit(&input.opening,&idle,1,memory_order_acq_rel,memory_order_acquire))
+        return atomic_load_explicit(&input.value,memory_order_acquire)&&input.mask==events-1?1:-1;
+    const uint64_t values=(uint64_t)events*sizeof(struct ss_input_event);
+    void *m;
+    if(os_memory_held_acquire(values+(uint64_t)events*sizeof(*event_epoch),SS_MEMORY_READ,&m)!=SS_MEMORY_OK){
+        atomic_store_explicit(&input.opening,0,memory_order_release);return -1;
+    }
+    input.mask=events-1;event_epoch=(unsigned *)(void *)((uint8_t *)m+values);
+    atomic_store_explicit(&input.value,(struct ss_input_event *)m,memory_order_release);return 1;
+}
 static void wake(void){if(ops.wake)ops.wake(context);}
 static void changed(void){if(ops.changed)ops.changed(context);}
 void os_usb_service_init(const struct os_usb_service_ops *o,void *c)
@@ -77,21 +81,23 @@ int os_usb_service_input(const struct ss_input_event *e)
 {
     if(!e||(e->kind!=SS_INPUT_KEY&&e->kind!=SS_INPUT_POINTER))return -1;
     if(atomic_load_explicit(&retiring,memory_order_acquire))return 1;
-    if(!input.value)return 0;   /* no queue: the application declares no input class */
+    struct ss_input_event *value=atomic_load_explicit(&input.value,memory_order_acquire);
+    if(!value)return 1;   /* no reader before ss_input_open: the event is dropped */
     unsigned w=atomic_load_explicit(&input.write,memory_order_relaxed);
     unsigned r=atomic_load_explicit(&input.read,memory_order_acquire);
-    if(w-r==EVENTS)return 0;
-    event_epoch[w%EVENTS]=atomic_load_explicit(&input_epoch[e->kind==SS_INPUT_POINTER],memory_order_acquire);
-    input.value[w%EVENTS]=*e;atomic_store_explicit(&input.write,w+1,memory_order_release);changed();return 1;
+    if(w-r>input.mask)return 0;
+    event_epoch[w&input.mask]=atomic_load_explicit(&input_epoch[e->kind==SS_INPUT_POINTER],memory_order_acquire);
+    value[w&input.mask]=*e;atomic_store_explicit(&input.write,w+1,memory_order_release);changed();return 1;
 }
 int ss_input_event(struct ss_input_event *e)
 {
-    if(!e||!allowed(SS_DEVICE_USB_KEYBOARD|SS_DEVICE_USB_MOUSE))return -1;
+    struct ss_input_event *value=atomic_load_explicit(&input.value,memory_order_acquire);
+    if(!e||!value||!allowed(SS_DEVICE_USB_KEYBOARD|SS_DEVICE_USB_MOUSE))return -1;
     unsigned r=atomic_load_explicit(&input.read,memory_order_relaxed);
     unsigned w=atomic_load_explicit(&input.write,memory_order_acquire);
     while(r!=w){
-        struct ss_input_event v=input.value[r%EVENTS];
-        unsigned epoch=event_epoch[r%EVENTS];
+        struct ss_input_event v=value[r&input.mask];
+        unsigned epoch=event_epoch[r&input.mask];
         atomic_store_explicit(&input.read,++r,memory_order_release);
         if(epoch==atomic_load_explicit(&input_epoch[v.kind==SS_INPUT_POINTER],memory_order_acquire)&&allowed(v.kind==SS_INPUT_KEY?SS_DEVICE_USB_KEYBOARD:SS_DEVICE_USB_MOUSE)){*e=v;return 1;}
     }

@@ -3,8 +3,9 @@
 
 Generated-file modes delete only under the build cache, trash and session scratch
 directories. Worktree mode uses Git to remove clean, merged, unused checkouts
-under ~/git/sunstoneos-worktrees and preserves every branch. Refuses evidence,
-sources, host toolchains, checkpoints, inputs,
+under ~/git/sunstoneos-worktrees and preserves every branch. Evidence directories go only
+through the evidence mode, which keeps every directory that a committed file or a kept evidence
+directory names. Refuses sources, host toolchains, checkpoints, inputs,
 queue databases and tokens, and any build directory that an evidence record or
 board-queue entry names, because runners verify those files by hash.
 
@@ -13,6 +14,7 @@ board-queue entry names, because runners verify those files by hash.
   clean-generated.py stale-builds DAYS         # unreferenced builds untouched for DAYS
   clean-generated.py path PATH [PATH...]       # files or directories under an allowed root
   clean-generated.py slim-gates                # build products of the passing steps of gate directories (slim_gate)
+  clean-generated.py evidence DAYS             # uncited evidence directories untouched for DAYS (cited_evidence)
   clean-generated.py worktrees [NAME...]       # merged, clean, unused checkouts; branches are kept
 Refuses anything changed within the last 6 hours; --recent overrides this only
 for generated-file modes. Worktree cleanup always protects recent work.
@@ -251,6 +253,35 @@ def referenced_builds():
         finally:
             connection.close()
     return names
+
+
+TOKEN = re.compile(r"[A-Za-z0-9._-]{6,}")
+TEXT_SUFFIXES = {".json", ".jsonl", ".txt", ".md", ".log", ".py", ".sh"}
+
+
+def cited_evidence(repository=ROOT, evidence=EVIDENCE):
+    """Names of the evidence directories that must be kept: those a committed file names, and, transitively, those that a kept
+    directory's text records name (a restore set lists the captures it was built from, and no committed file names those).
+
+    A committed check may build a name from parts (f'board-session-20261025-{n}'), so the names inside the kept records are
+    what keep such a capture; deleting by committed names alone removed five cited sessions on 2026-12-08."""
+    names = {p.name for p in evidence.iterdir() if p.is_dir()}
+    tracked = subprocess.run(["git", "-C", str(repository), "ls-files", "-z", "--", "docs", "checks", "tools", "apps", "cmake"],
+                             capture_output=True, text=True, check=True).stdout.split("\0")
+    tokens = set()
+    for name in tracked:
+        path = Path(repository) / name
+        if name and path.is_file():
+            tokens.update(TOKEN.findall(path.read_text(errors="ignore")))
+    kept = names & tokens
+    pending = list(kept)
+    while pending:
+        for path in (evidence / pending.pop()).rglob("*"):
+            if path.suffix in TEXT_SUFFIXES and path.is_file() and not path.is_symlink():
+                for name in names & set(TOKEN.findall(path.read_text(errors="ignore"))) - kept:
+                    kept.add(name)
+                    pending.append(name)
+    return kept
 
 
 def check(path, references):
@@ -504,7 +535,7 @@ def slim_after_gate(output, label, verdicts, passed):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", choices=("trash", "build", "stale-builds", "path", "slim-gates", "worktrees"))
+    parser.add_argument("mode", choices=("trash", "build", "stale-builds", "path", "slim-gates", "evidence", "worktrees"))
     parser.add_argument("items", nargs="*")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--recent", action="store_true", help="allow paths changed within the last 6 hours")
@@ -523,6 +554,19 @@ def main():
         total = sum(slim_gate(g, references, args.apply) for g in gates)
         print(f"{'Freed' if args.apply else 'Would free'} {total / 2**30:.1f} GiB in the passing steps of {len(gates)} gate directories"
               f"{'' if args.apply else ' (dry run; add --apply)'}")
+        return
+    if args.mode == "evidence":
+        days = float(args.items[0]) if args.items else 7
+        kept = cited_evidence()
+        targets = [p for p in sorted(EVIDENCE.iterdir()) if p.is_dir() and not p.is_symlink() and p.name not in kept
+                   and newest(p) < time.time() - days * 86400]
+        total = sum(size(p) for p in targets)
+        for target in targets:
+            print(f"{'delete' if args.apply else 'would delete'} {target}")
+            if args.apply:
+                remove(target)
+        print(f"{'Deleted' if args.apply else 'Would delete'} {len(targets)} uncited evidence directories, {total / 2**30:.1f} GiB"
+              f"{'' if args.apply else ' (dry run; add --apply)'}; {len(kept)} cited directories kept")
         return
     if args.mode == "trash":
         targets = list(TRASH.iterdir()) if TRASH.exists() else []

@@ -6,8 +6,8 @@ endif()
 set(cpu_npu_sources "${CMAKE_CURRENT_LIST_DIR}/../main.c" "${CMAKE_CURRENT_LIST_DIR}/../platform-puts.c")
 # Neither the OS image nor the application links the graph or the input: the runner uploads them as the manifest's two input
 # regions (tools/npu-app-image.py packs them) and the application registers the graph from the first at run time. The artifacts
-# give the application its reference output. With them the application declares the NPU in its manifest, and its session
-# grants the NPU service; without them it is the CPU control.
+# give the application its reference output. With them the application uses the NPU (SS_APPLICATION_USES_NPU), and its
+# session states the NPU bounds of npu.json and grants the NPU service; without them it is the CPU control.
 set(SUNSTONE_CPU_NPU_ARTIFACTS "" CACHE FILEPATH "Artifacts map of the reviewed shufflenet-v2-published graph and vectors (empty: the CPU control)")
 set(cpu_npu_manifest "${CMAKE_CURRENT_LIST_DIR}/../manifest.json")
 set(SUNSTONE_CPU_NPU_MANIFEST "${CMAKE_CURRENT_LIST_DIR}/../manifest-npu.json" CACHE FILEPATH "Manifest of the combined profile (tools/npu-app-image.py passes the one with the regions' digests)")

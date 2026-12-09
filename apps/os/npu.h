@@ -91,6 +91,8 @@ struct npu_declaration os_npu_declaration_of(const struct os_npu_session *);
 /* The in-flight depth the session declares: the deepest queue the application may open. */
 unsigned os_npu_in_flight(void);
 unsigned os_npu_links(void);
+/* The joined sequences the session states: the most the application may open its ring with. */
+unsigned os_npu_sequences(void);
 int os_npu_never_ran(void);
 void os_npu_report_unstarted(uint64_t epoch,uint64_t generation);
 /* The session grants the NPU and its declaration selects the EL0 ring (os_npu_session_queued). */

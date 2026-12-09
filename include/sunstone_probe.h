@@ -57,6 +57,9 @@ uint64_t sunstone_probe_acquire_secondaries(void);
 uint64_t sunstone_probe_release_secondaries(void);
 void sunstone_probe_begin(void); /* EL3, before any whole-cache maintenance. */
 _Noreturn void sunstone_probe_complete(unsigned status,size_t bytes); /* EL1 or EL3 */
+/* The payload bytes this lifetime used, at most the marker's capacity; platform_exit returns that many. The platform's weak
+ * default is the whole capacity; a probe overrides it. */
+size_t sunstone_probe_payload_used(void);
 _Noreturn void sunstone_probe_fault(uint64_t site,uint64_t esr,uint64_t elr,uint64_t far); /* EL3 */
 _Noreturn void sunstone_probe_return(unsigned status); /* EL3, after owned IRQ restoration */
 _Noreturn void sunstone_probe_timeout(void);

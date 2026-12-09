@@ -1,13 +1,16 @@
 #include "sunstone_usb_service.h"
 #include "../apps/os/owner-memory.h"
 #include <assert.h>
-/* The manifest's input queue depth, and the ledger that admission takes the queue from: readable and writable at EL0. */
+/* The depth the application opens the input queue with, and the held memory the open takes: readable at EL0. */
 enum { EVENTS=4 };
-const unsigned ss_usb_input_events=EVENTS;
 static _Alignas(16) unsigned char queue[EVENTS*(sizeof(struct ss_input_event)+sizeof(unsigned))];
-static unsigned taken;
-void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes)
-{assert(bytes==sizeof(queue)&&!align&&attributes==OS_MEMORY_EL0_WRITE);++taken;return queue;}
+static unsigned taken,refuse_memory;
+int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
+{
+    assert(bytes==sizeof(queue)&&access==SS_MEMORY_READ&&base);++taken;
+    if(refuse_memory)return SS_MEMORY_NO_SPACE;
+    *base=queue;return SS_MEMORY_OK;
+}
 static struct ss_grant grant;
 static int live=1,writes,wakes,configured,configurations,changes;
 static unsigned serial_releases,camera_releases;
@@ -33,10 +36,16 @@ int main(void)
     const struct os_usb_service_ops ops={.wake=wake,.release=release,.write=write,
         .configure=configure,.configured=config_result,.changed=changed,.control=control};
     os_usb_service_init(&ops,0);
-    /* Before admission there is no queue, and an event finds it full. */
-    struct ss_input_event early={.kind=SS_INPUT_KEY,.usage=4};
-    assert(os_usb_service_input(&early)==0);
-    assert(os_usb_service_memory()==1&&taken==1&&os_usb_service_memory()==1&&taken==1);
+    /* Before the open the queue has no reader: an event is dropped, and the application's read is refused. */
+    struct ss_input_event early={.kind=SS_INPUT_KEY,.usage=4},read;
+    assert(os_usb_service_input(&early)==1);
+    /* The open needs the grant and a power of two, and gives the depth back only to an open with the same depth. */
+    assert(ss_input_open(EVENTS)==-1&&!taken);
+    grant.devices=SS_DEVICE_USB_KEYBOARD;assert(ss_input_event(&read)==-1);
+    assert(ss_input_open(0)==-1&&ss_input_open(3)==-1&&ss_input_open(UINT32_C(1)<<31|1)==-1&&!taken);
+    refuse_memory=1;assert(ss_input_open(EVENTS)==-1&&taken==1);refuse_memory=0;
+    assert(ss_input_open(EVENTS)==1&&taken==2&&ss_input_open(EVENTS)==1&&ss_input_open(2*EVENTS)==-1&&taken==2);
+    assert(ss_input_event(&read)==0);grant.devices=0;
     char bytes[]="abc";struct ss_usb_serial_buffer value={7,1,(void *)bytes,3},out;
     assert(ss_usb_serial_acquire(&out)==-1);
     grant.devices=SS_DEVICE_USB_SERIAL;assert(ss_usb_serial_acquire(&out)==0);
@@ -89,7 +98,7 @@ int main(void)
     assert(ss_input_event(&event)==0);assert(os_usb_service_input(&input)==1);
     assert(ss_input_event(&event)==1&&event.usage==4);
     os_usb_service_disconnected(SS_DEVICE_USB_MOUSE);assert(ss_input_event(&event)==0);
-    /* The queue holds the declared depth and refuses the next event until the application reads one. */
+    /* The queue holds the opened depth and refuses the next event until the application reads one. */
     for(unsigned i=0;i<EVENTS;++i)assert(os_usb_service_input(&input)==1);
     assert(os_usb_service_input(&input)==0);assert(ss_input_event(&event)==1);assert(os_usb_service_input(&input)==1);
     while(ss_input_event(&event)==1){}

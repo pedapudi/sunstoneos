@@ -174,8 +174,8 @@ def geometry(image):
     if ranges:
         result['device_ranges_head'] = ranges
     # What a run publishes about where its device memory went and how long the terminal's walk of it took (apps/os/device-ranges.h).
-    # Every image links the NPU service, but only a session of an application that declares the NPU (ss_application_npu,
-    # tools/sunstone-manifest.py) grants it, so only such an image's NPU records are read.
+    # Every image links the NPU service, but only a session of an application that uses the NPU (ss_application_npu,
+    # SS_APPLICATION_USES_NPU in include/sunstone_app.h) grants it, so only such an image's NPU records are read.
     npu = 'ss_application_npu' in symbols
     for symbol, key, bytes_ in (('os_cpu_return_walk', 'return_walk', 128), ('os_npu_guard_record', 'npu_guard', 64),
                               ('os_npu_register_record', 'npu_register', (64, 208)),

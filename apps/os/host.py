@@ -85,20 +85,6 @@ def regions(manifest, kinds):
     return [dict(r) for r in (manifest or {}).get('regions', []) if r['kind'] in kinds]
 
 
-def npu_graph_region(manifest_path):
-    """The place plus one of the input region that holds the application's NPU graphs, or 0 when the application registers them."""
-    m = manifest_tool.load(manifest_path)
-    return m.get('npu', {}).get('graph_region', 0)
-
-
-def npu_declaration(manifest_path):
-    """The declaration of the manifest's npu section (tools/sunstone-manifest.py): slots, in_flight, graphs, links."""
-    m = manifest_tool.load(manifest_path)
-    require('npu' in m, 'The manifest declares no NPU resources.')
-    n = m['npu']
-    return (n['slots'], n['in_flight'], n['graphs'], n['links'], n.get('graph_bytes', 0), n.get('tensor_bytes', 0))
-
-
 NPU_POOL_REQUEST_OFFSET = 64  # pool_base, pool_bytes: two u64 after the owner words and the four u32 (apps/os/npu-session.h)
 
 
@@ -226,8 +212,8 @@ def run_placed(run, manifest=None):
 
 def session_decode(raw, manifest=None, identity=None):
     """Decode a typed session. With identity (the image's build ID, hex) the session must name that build; with identity or
-    a manifest the admission rules of apps/os/session.c apply (the manifest only supplies its audio bounds and the
-    regions the run must not overlap)."""
+    a manifest the admission rules of apps/os/session.c apply (the manifest only supplies the regions the run must not
+    overlap)."""
     raw = bytes(raw)
     require(PREFIX_BYTES + HEADER.size <= len(raw) <= MAX_BYTES, 'Invalid typed session size.')
     magic, version, size, count, devices, flags, digest = HEADER.unpack_from(raw, PREFIX_BYTES)
@@ -261,8 +247,6 @@ def session_decode(raw, manifest=None, identity=None):
         require(declaration[0] and declaration[1] and declaration[2],
                 'The NPU record declares no slots, in-flight depth or graphs.')
     if USB_MEMORY in extents:
-        require(not (manifest is not None and 'usb_devices' in manifest),
-                'Ledger USB memory cannot carry a linked-reservation extent.')
         value=extents[USB_MEMORY]
         require(len(value)==64 and struct.unpack_from('<4Q',value)==(1,0x42200000,0x800000,0x7a000000),
                 'Invalid USB memory profile geometry.')
@@ -276,9 +260,7 @@ def session_decode(raw, manifest=None, identity=None):
     run = None
     if manifest is not None or identity is not None:
         m = manifest or {}
-        # The build routes a device's interrupt only for a declared device (apps/os/session.c).
-        require(manifest is None or not devices & ~(m.get('devices_required', 0) | m.get('devices_optional', 0)),
-                'Session grants a device the manifest does not declare, whose interrupt the image does not route.')
+        # The image routes every linked service's interrupt; the EL3 admission bounds the grant by the services it links.
         capture = devices & 12
         require(capture in (0, 4, 8), 'Multiple capture devices granted.')
 
@@ -295,9 +277,8 @@ def session_decode(raw, manifest=None, identity=None):
         run_placed(run, m)
         if capture == manifest_tool.DEVICES['audio-i2s']:
             require(AUDIO in extents, 'Capture grant requires audio service extent.')
-            samples = struct.unpack_from('<I', extents[AUDIO], 164)[0]
-            require(m['audio']['min_frames'] <= samples <= m['audio']['max_frames'],
-                    'Capture length differs from manifest.')
+            # The open checks the length against its format's frame bounds (ss_capture_open); admission has no format.
+            require(struct.unpack_from('<I', extents[AUDIO], 164)[0], 'Capture length is zero.')
     return {'devices': devices, 'flags': flags, 'identity': digest.hex(), 'run': run,
             'extents': extents, 'offsets': offsets}
 

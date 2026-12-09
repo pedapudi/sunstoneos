@@ -1,6 +1,7 @@
 #ifndef SUNSTONE_A733_IRQ_TABLE_H
 #define SUNSTONE_A733_IRQ_TABLE_H
 #include <stdint.h>
+#include "sunstone_board.h"
 /* One fixed table of shared peripheral interrupts for an image that combines
  * several device owners. Each entry names the interrupt ID (INTID), the one
  * core that handles it, its GIC priority byte and the owner's handler. The
@@ -19,6 +20,8 @@ struct a733_irq_route {
 #endif
 extern A733_IRQ_TABLE_CONST struct a733_irq_route a733_irq_routes[];
 extern A733_IRQ_TABLE_CONST unsigned a733_irq_route_count;
+/* The board's SPIs; a733_irq_table_route indexes the table by SPI (irq_table.c). */
+#define A733_IRQ_SPIS (SUNSTONE_BOARD_GIC_LINES-32u)
 /* Handlers call FreeRTOS FromISR functions, so their stored (Secure-view)
  * GIC priority must not be numerically below the stored value of the port's
  * API mask. The port writes the mask 11 << 4 = 0xb0 at Non-secure EL1, which
@@ -28,10 +31,10 @@ extern A733_IRQ_TABLE_CONST unsigned a733_irq_route_count;
 #ifdef portMAX_API_PRIORITY_MASK
 _Static_assert(A733_IRQ_TABLE_MIN_PRIORITY>=A733_GIC_STORED_API_FLOOR(portMAX_API_PRIORITY_MASK),"IRQ table API ceiling");
 #endif
-/* Every INTID is a distinct SPI (32..1019), every core is below eight, every
+/* Every INTID is a distinct SPI of the board, every core is below eight, every
  * handler is set and every priority meets A733_IRQ_TABLE_MIN_PRIORITY. */
 int a733_irq_table_valid(void);
-/* IRQ context: run the handler routed to this INTID and core; 0 otherwise. */
+/* IRQ context: run the handler routed to this INTID and core; 0 otherwise, and 0 before a733_irq_table_route. */
 int a733_irq_table_dispatch(unsigned intid, unsigned core);
 /* Primary EL3 boot only, after common boot has disabled every SPI and before
  * the distributor groups are re-enabled. Programs each entry as a level-

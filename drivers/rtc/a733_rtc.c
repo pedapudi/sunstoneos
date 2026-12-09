@@ -206,6 +206,22 @@ int a733_rtc_finish(struct a733_rtc *r,int cancel)
     r->state=seen?A733_RTC_FIRED:A733_RTC_CANCELLED;return 1;
 }
 
+int a733_rtc_quiet_alarm(struct a733_rtc *r,const struct a733_rtc_ops *ops,void *context,uint64_t deadline,unsigned *found)
+{
+    if(!r||!ops||!ops->now_us||!ops->read||!ops->write||!found)return 0;
+    *r=(struct a733_rtc){0};
+    r->ops=*ops;r->context=context;r->deadline=deadline;
+    uint32_t en,irq,pending;
+    if(!read_reg(r,ENABLE,&en)||!read_reg(r,IRQEN,&irq)||!read_reg(r,STATUS,&pending))return 0;
+    *found=(en&1)|(irq&1)<<1|(pending&1)<<2;
+    if(!*found)return 1;
+    /* The interrupt enable first, so that the acknowledgment cannot be followed by a new assertion. */
+    if(((irq&1)&&!write_reg(r,IRQEN,irq&~UINT32_C(1)))||((en&1)&&!write_reg(r,ENABLE,en&~UINT32_C(1)))||
+       ((pending&1)&&!write_reg(r,STATUS,1)))return 0;
+    if(!read_reg(r,ENABLE,&en)||!read_reg(r,IRQEN,&irq)||!read_reg(r,STATUS,&pending))return 0;
+    return !((en|irq|pending)&1);
+}
+
 /* --- external crystal selection for an RC-mode instance ------------------------------------------------------------ */
 static int control_word(struct a733_rtc *r,uint32_t mask,uint32_t value,struct a733_rtc_switch *o)
 {

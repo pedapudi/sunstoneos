@@ -38,14 +38,15 @@ def main():
     r=subprocess.run([str(exe),'0'],capture_output=True,text=True,env=environment(),timeout=30)
     (a.output/'mutant.log').write_text(r.stdout+r.stderr);assert r.returncode
     (a.output/'radio-loops.inc').write_text(production)
-    # The radio line is routed only for an application that declares the radio, whose session can grant its owner.
-    for name,declares in (('radio-scan',True),('event-waits',False)):
+    # The radio line is routed only in the radio station's build (SUNSTONE_A733_OS_RADIO_SCAN), whose session can grant its
+    # owner, whatever the manifest declares.
+    for name in ('radio-scan','event-waits'):
         generated_app=a.output/('generated-'+name)
         r=subprocess.run([sys.executable,'-B',str(ROOT/'tools/sunstone-manifest.py'),'emit','--manifest',str(ROOT/'apps'/name/'manifest.json'),'--output',str(generated_app)],capture_output=True,text=True)
         (a.output/('manifest-'+name+'.log')).write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
         app=(generated_app/'sunstone-tables.c').read_text()
         assert '#ifdef SUNSTONE_A733_RADIO_IRQ\nextern void os_radio_irq(void);\n#endif' in app
-        assert ('#ifdef SUNSTONE_A733_RADIO_IRQ\n    {194,0,0xd8,os_radio_irq},\n#endif' in app)==declares,name
+        assert '#if defined(SUNSTONE_A733_RADIO_IRQ) && defined(SUNSTONE_A733_OS_RADIO_SCAN)\n    {194,0,0xd8,os_radio_irq},\n#endif' in app,name
     # Every board task but USB2 with its interrupt, the radio owner (index 5) among them, runs on core 0, which
     # a733_radio_events_begin requires.
     assert '#ifdef SUNSTONE_BOARD_USB2_IRQ\n        if(i!=4)\n#endif\n        vTaskCoreAffinitySet(board.handles[i],1);' in source

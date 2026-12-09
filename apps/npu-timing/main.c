@@ -9,7 +9,9 @@
 #include <string.h>
 
 #define TIMEOUT_US 1000000u
-#define DEPTH NPU_TIMING_NPU_IN_FLIGHT
+/* The ring's depth, within the session's in_flight (npu.json). */
+#define DEPTH 64u
+SS_APPLICATION_USES_NPU;
 static struct npu_timing_result result;
 static uint32_t ticks[NPU_TIMING_JOBS];
 static struct ss_npu_queue *queue;
@@ -170,7 +172,7 @@ void npu_timing_main(const struct ss_grant *grant)
     }
     begin = ss_counter_ticks();
     int opened;
-    while ((opened = ss_npu_queue_open(DEPTH, &queue)) != 1) {
+    while ((opened = ss_npu_queue_open(DEPTH, 0, &queue)) != 1) {
         if (opened < 0 || (ss_counter_ticks() - begin) / 24 > 8000000) fault(0x05, (uint32_t)opened);
         ss_progress(); vTaskDelay(1);
     }

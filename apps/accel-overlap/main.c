@@ -48,6 +48,9 @@ static void counters_poll(void);
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdatomic.h>
+/* The ring's depth: the jobs kept in flight, the session's in_flight (apps/accel-overlap/npu.json). */
+#define ACCEL_OVERLAP_NPU_IN_FLIGHT 8u
+SS_APPLICATION_USES_NPU;
 #include <string.h>
 
 #ifdef ACCEL_OVERLAP_LARGE
@@ -485,7 +488,7 @@ static void npu_producer(void *unused)
     }
     const uint64_t began = now();
     int opened;
-    while ((opened = ss_npu_queue_open(ACCEL_OVERLAP_NPU_IN_FLIGHT, &queue)) != 1) {
+    while ((opened = ss_npu_queue_open(ACCEL_OVERLAP_NPU_IN_FLIGHT, 0, &queue)) != 1) {
         if (opened < 0 || now() - began > 192000000u) fail(0x031, (uint32_t)opened);
         vTaskDelay(1);
     }

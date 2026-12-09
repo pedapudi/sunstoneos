@@ -48,7 +48,7 @@ import harness
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--model', '{build:latency-npu-model}', '--image', '{elf:ret-latency-npu}', '--image-build', '{build:ret-latency-npu}',
               '--default-image', '{elf:ret-latency-bar}', '--graphs', '{fixture:npu-graphs}', '--output', '{output}']]
-CHECK_INPUTS = ('apps/latency/host.py', 'apps/latency/npu-judge.py', 'apps/latency/manifest-npu.json', 'apps/latency/npu.h',
+CHECK_INPUTS = ('apps/latency/host.py', 'apps/latency/npu-judge.py', 'apps/latency/manifest-npu.json', 'apps/latency/npu.json', 'apps/latency/npu.h',
                 'apps/accel-overlap/pack.py', 'tools/npu-app-image.py', 'tools/npu-external-pack.py', 'tools/npu_graph_layout.py')
 TARGET = 'latency-partitioned-pmu-model'
 NPU_INTID = 97
@@ -79,10 +79,10 @@ def check_manifest(graphs, out):
                     '--manifest', 'manifest-npu.json', '--graphs', str(work), '--data', str(vectors), '--out', str(out / 'pin'),
                     '--queue-depth', '8', '--manifest-variable', 'SUNSTONE_LATENCY_NPU_MANIFEST', '--no-build'],
                    check=True, capture_output=True)
-    rebuilt = json.loads((out / 'pin/manifest.json').read_text())
-    pinned = json.loads((ROOT / 'apps/latency/manifest-npu.json').read_text())
-    assert rebuilt == pinned, ('apps/latency/manifest-npu.json differs from the regions the npu-graphs fixture packs to', out / 'pin')
-    print('PASS manifest: the pinned NPU declaration and region digests are those of the repacked graph-relu regions')
+    for rebuilt, pinned in (('manifest.json', 'manifest-npu.json'), ('npu.json', 'npu.json')):
+        assert json.loads((out / 'pin' / rebuilt).read_text()) == json.loads((ROOT / 'apps/latency' / pinned).read_text()), (
+            'apps/latency/%s differs from what the npu-graphs fixture packs to' % pinned, out / 'pin')
+    print('PASS manifest: the pinned NPU bounds and region digests are those of the repacked graph-relu regions')
 
 
 def routes(elf_path):

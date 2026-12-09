@@ -38,10 +38,11 @@ elseif(SUNSTONE_APPLICATION STREQUAL "hello-compute")
     target_link_options(sunstone-a733-os-hello PRIVATE -Wl,--wrap=hello_compute_main)
   endif()
 elseif(SUNSTONE_APPLICATION STREQUAL "vdec-check")
-  # Declares the video decoder device: the session grants it and the image routes INTID 81 (docs/video-decode-os.md).
+  # Links the video decoder service, so the image routes INTID 81 and a session may grant the device (docs/video-decode-os.md).
   # Stage 1 measures PCK600 transitions back to back (docs/power-domains.md).
   add_sunstone_application(vdec-check
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/vdec-check/main.c"
+    LIBRARIES sunstone-a733-os-video-decode
     MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/vdec-check/manifest.json")
   target_compile_definitions(sunstone-a733-os-video-decode PRIVATE SUNSTONE_VIDEO_DECODE_MEASURE=1)
   add_sunstone_image(sunstone-a733-os-vdec-check LIFETIME ${os_lifetime} APPLICATION vdec-check)
@@ -110,9 +111,13 @@ elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam")
     MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/manifest.json")
   add_sunstone_image(sunstone-a733-os-usb-webcam LIFETIME return APPLICATION usb-webcam)
 elseif(SUNSTONE_APPLICATION STREQUAL "headset-fixture")
-  # Declares the headset device, so the image links the headset library with the Bluetooth stack and mSBC.
+  # Links the headset library with the Bluetooth stack and mSBC.
+  if(NOT TARGET sunstone-a733-os-headset)
+    message(FATAL_ERROR "headset-fixture links the headset, which needs SUNSTONE_BT_SECURITY_DIR and SUNSTONE_BT_SBC_DIR")
+  endif()
   add_sunstone_application(headset-fixture
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/headset-fixture/main.c"
+    LIBRARIES sunstone-a733-os-headset
     MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/headset-fixture/manifest.json")
   add_sunstone_image(sunstone-a733-os LIFETIME ${os_lifetime} APPLICATION headset-fixture)
 elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")

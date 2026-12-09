@@ -47,7 +47,6 @@ RICH = {
     'name': 'abi-fixture',
     'devices': {'required': ['usb-storage'],
                 'optional': ['usb-keyboard', 'audio-i2s', 'audio-headset', 'gpu']},
-    'gpu': {'job_us': 250000, 'clients': 2, 'depth': 4, 'leases': 4, 'bindings': 3, 'argument_bytes': 16},
     'cpu': {'cluster': 'a76', 'workers': 7, 'priority': 7,
             'stack_bytes': 65536},
     'regions': [
@@ -74,7 +73,6 @@ RICH = {
         {'name': 'cache', 'bytes': 4 << 20, 'source_bytes': 4 << 20, 'access': ['read', 'write'],
          'first_sector': 1 << 33, 'sha256': hashlib.sha256(b'extent').hexdigest()},
     ],
-    'audio': {'rate_hz': 32000, 'channels': 2, 'bits': 32, 'min_frames': 32, 'max_frames': 1024},
     'deadlines': {'run_us': 1234567, 'return_reserve_us': 7654321, 'progress_window_us': 2345678},
     'output_limit': 64512,
     'host_ops': {'first': 0x11, 'count': 3},
@@ -116,7 +114,7 @@ assert '#define ABI_FIXTURE_LARGE_WEIGHTS 0u' in (generated['abi_fixture'] / 'ab
 assert json.loads(run(*TOOL, 'decode-large', generated['abi_fixture'] / 'large.bin').stdout) == large
 assert rich['regions'][0]['address'] == 0x44000000 and rich['regions'][2]['address'] == 0x44200000
 assert rich['regions'][3]['sha256'] == '0' * 64
-assert rich['audio'] == RICH['audio']
+assert rich['audio'] == {'rate_hz': 0, 'channels': 0, 'bits': 0, 'min_frames': 0, 'max_frames': 0}
 assert (rich['run_deadline_us'], rich['return_reserve_us'], rich['progress_window_us']) == (1234567, 7654321, 2345678)
 assert (rich['host_op_first'], rich['host_op_count'], rich['output_limit']) == (0x11, 3, 64512)
 assert hello['regions'][0]['address'] == 0x44000000, hex(hello['regions'][0]['address'])
@@ -124,9 +122,9 @@ default = json.loads((generated['abi_default'] / 'manifest.json').read_text())[0
 assert (default['name'], default['devices_required'], default['devices_optional'], default['regions']) == ('abi-default', 0, 0, [])
 assert (default['cluster'], default['workers'], default['priority'], default['stack_bytes'], default['heap_bytes']) == (2, 0, 2, 4096, 0)
 assert (default['run_deadline_us'], default['return_reserve_us'], default['progress_window_us']) == (0, 5000000, 1000000)
-assert (default['output_limit'], default['clock_use'], default['host_op_count']) == (tool.FAILURE_RECORD_BYTES, 1, 0) == (48, 1, 0)
+assert (default['output_limit'], default['clock_use'], default['host_op_count']) == (tool.FAILURE_RECORD_BYTES, 0, 0) == (48, 0, 0)
 tables = (generated['abi_default'] / 'sunstone-tables.c').read_text()
-assert '{"abi-default",UINT64_C(1000000)}' in tables and '{95,2,0xd8,os_gpu_queue_irq}' in tables
+assert '{"abi-default",UINT64_C(1000000)}' in tables and '{95,A733_SMP_SERVICE_CORE,0xd8,os_gpu_queue_irq}' in tables
 
 # 2. Compile for both targets and compare the section bytes. The generated
 # header must carry the prototypes: -Wmissing-prototypes refuses
@@ -159,13 +157,6 @@ for target, compiler, flags in [('host', a.cc, []),
         described = json.loads((gen / 'manifest.json').read_text())
         for entry in described:
             entry.pop('large_regions')      # the manifest section does not carry them; decode-large does
-            entry.pop('gpu')                # the gpu declaration goes to the image tables, not the packed manifest
-            entry.pop('usb_input_events')   # the USB input depth goes to the image tables, not the packed manifest
-            entry.pop('usb_devices')        # the USB controller count goes to the image tables
-            entry.pop('i2c')                # the header I2C declarations go to the image tables
-            entry.pop('rtc')                # the RTC declaration goes to the image tables
-            entry.pop('serial')             # the serial declarations go to the image tables
-            entry.pop('npu', None)          # the NPU declaration goes to the session record and the image tables
         assert decoded == described, name + ' decoder differs'
     include = ['-I', ROOT / 'include', '-I', generated['hello_compute']]
     main = out / 'main.o'
@@ -281,7 +272,6 @@ large_refused(lambda v: v.extend([dict(v[0], name='c%d' % i, bytes=4 << 30, sour
 large_refused(lambda v: v[0].update(unknown=1), 'unknown keys')
 large_refused(lambda v: v[0].update(bytes=12 << 30), 'outside')
 
-capture = {'rate_hz': 16000, 'channels': 1, 'bits': 16, 'min_frames': 16000, 'max_frames': 80000}
 refused(lambda v: v['regions'][0].update(access=['read', 'write']), 'an input is read-only')
 # Work memory and the heap are taken while the application runs (ss_memory_acquire, the C library's sbrk); the manifest sizes neither.
 refused(lambda v: v['regions'].append({'name': 'work', 'kind': 'work', 'access': ['read', 'write'], 'bytes': 4096}),
@@ -293,11 +283,11 @@ refused(lambda v: v['regions'].append({'name': 'scratch', 'kind': 'output', 'acc
 refused(lambda v: v['regions'][0].update(address='0x43000000'), 'outside the application window')
 refused(lambda v: v.update(host_ops={'first': 4, 'count': 2}), 'overlap the OS reports 0x05..0x08')
 refused(lambda v: v.update(host_ops={'first': 0x7f, 'count': 2}), 'reach the OS range')
-refused(lambda v: v.update(devices={'required': ['audio-i2s'], 'optional': ['audio-headset']}, audio=capture),
+refused(lambda v: v.update(devices={'required': ['audio-i2s'], 'optional': ['audio-headset']}),
         'a required capture device excludes the other')
-refused(lambda v: v.update(devices={'required': ['audio-i2s']}), 'a capture device needs an audio format')
-refused(lambda v: v.update(devices={'required': ['audio-i2s']}, audio=dict(capture, min_frames=90000)),
-        'min_frames exceeds max_frames')
+# The capture format is a parameter of ss_capture_open.
+refused(lambda v: v.update(audio={'rate_hz': 16000, 'channels': 1, 'bits': 16, 'min_frames': 1, 'max_frames': 16000}),
+        'audio is gone')
 refused(lambda v: v.update(devices={'required': ['lidar']}), "unknown device 'lidar'")
 # The radio station is a device (SS_DEVICE_RADIO, bit 8).
 radio = json.loads(HELLO.read_text())
@@ -306,11 +296,12 @@ radio['devices'] = {'required': ['radio'], 'optional': []}
 run(*TOOL, 'emit', '--manifest', a.build / 'radio.json', '--output', a.build / 'radio')
 assert json.loads((a.build / 'radio' / 'manifest.json').read_text())[0]['devices_required'] == 1 << 8
 refused(lambda v: v['cpu'].update(privilege='el1'), 'unknown cpu keys')
-# An a55-any main task has no fixed core to start a worker order, an NPU queue or a GPU route from.
+# An a55-any main task has no fixed core to start a worker order from (admission refuses it an NPU ring).
 refused(lambda v: v['cpu'].update(cluster='a55-any', workers=1), 'an a55-any main task takes no workers')
-refused(lambda v: v['cpu'].update(cluster='a55-any') or v.update(npu={'slots': 1, 'in_flight': 1, 'graphs': 1}),
-        'an a55-any main task takes no workers')
-refused(lambda v: v['cpu'].update(cluster='a55-any') or v.update(gpu={'job_us': 1000}), 'an a55-any main task takes no workers')
+# The npu section is gone: the session states the NPU bounds.
+refused(lambda v: v.update(npu={'slots': 1, 'in_flight': 1, 'graphs': 1}), 'npu is gone')
+# The gpu section is gone: gpu_queue_context_create takes the job bound.
+refused(lambda v: v.update(gpu={'job_us': 1000}), 'gpu is gone')
 refused(lambda v: v.update(output_limit=tool.OUTPUT_LIMIT + 1), 'output_limit')
 assert tool.OUTPUT_LIMIT + tool.RESULT_HEADER_BYTES == 0xf00000
 # A supervised harness session ends within 60 s and the flag bounds the window there; without it
