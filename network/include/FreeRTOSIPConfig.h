@@ -63,10 +63,15 @@ void sunstone_net_ip_event(unsigned,void *);
  * received byte. */
 #define SUNSTONE_NET_WINDOW_SEGMENTS 1148
 #define ipconfigTCP_RX_BUFFER_LENGTH (2 * SUNSTONE_NET_WINDOW_SEGMENTS * 1460)
-#define ipconfigTCP_TX_BUFFER_LENGTH (4 * 1460)
+/* The send window is the same product: an upload crosses the same SD bus first, and the round trip is the same path's.
+ * The stack's send window is half of a socket's send stream (uxTxWinSize in FreeRTOS_Sockets.c, set when the socket
+ * is created), and the other half takes the application's next data while the window is in flight, so the stream is
+ * also twice the window, allocated at the first byte sent. */
+#define ipconfigTCP_TX_BUFFER_LENGTH (2 * SUNSTONE_NET_WINDOW_SEGMENTS * 1460)
 /* Segment descriptors: one for each segment of a connection's receive window that can arrive out of order, and one
- * for each of its send window (half the send stream: 2). */
-#define ipconfigTCP_WIN_SEG_COUNT (SUNSTONE_NET_WINDOW_SEGMENTS + 2)
+ * for each segment its send stream can hold, since the stack cuts all written data into segments at once
+ * (lTCPWindowTxAdd in FreeRTOS_TCP_WIN.c; data past the last descriptor waits in the stream). */
+#define ipconfigTCP_WIN_SEG_COUNT (3 * SUNSTONE_NET_WINDOW_SEGMENTS)
 #define ipconfigTCP_MSS 1460
 #define ipconfigUDP_MAX_RX_PACKETS 4
 #define ipconfigUDP_MAX_SEND_BLOCK_TIME_TICKS 0

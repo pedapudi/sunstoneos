@@ -24,6 +24,7 @@ static uint32_t tcp_next,peer_next=9001;
 static int entropy_failure,case_entropy,case_late,case_alias,case_inbound,case_rekey,case_sae,case_window,case_upload;
 /* The window case: the peer answers one request with WINDOW_SEGMENTS full segments at once and counts the stack's ACKs. */
 #define WINDOW_SEGMENTS 8u
+static uint32_t upload_first,upload_total,upload_repeats,upload_opened;
 static unsigned window_acks,window_largest,window_scale; /* window_scale: the stack's offered shift + 1, 0 none */static uint32_t window_acked,window_first;
 int sae_native_case(void);
 static unsigned dns_queries;
@@ -120,8 +121,21 @@ static void peer(const uint8_t *p,unsigned n)
             inbound_packet(9000,peer_next,tcp_next,0x18,payload+header,data_bytes);peer_next+=data_bytes;}
         return;
     }
-    /* The window case's peer offers window scaling (RFC 7323) in its SYN-ACK, so the stack's own offer takes effect. */
-    if(case_window&&(flags&2)){
+    /* The upload case's peer acknowledges nothing until the whole upload has arrived: everything the stack sends before
+     * that is in its send window. */
+    /* A SYN's window is never scaled: the peer opens its scaled window with an acknowledgement of the handshake. */
+    if(case_upload&&!(flags&2)&&!data_bytes&&!upload_opened){upload_opened=1;inbound_packet(9000,peer_next,tcp_next,0x10,NULL,0);return;}
+    if(case_upload&&!(flags&2)&&data_bytes){
+        /* A retransmission (the stack's timer may fire while the peer stays silent) is already counted. */
+        if((int32_t)(be32(payload+4)+data_bytes-tcp_next)<=0){++upload_repeats;return;}
+        if(be32(payload+4)!=tcp_next){platform_puts("upload gap ");platform_hex(be32(payload+4)-tcp_next);platform_hex(tcp_packets);platform_puts("\n");}
+        assert(be32(payload+4)==tcp_next);++tcp_packets;tcp_next+=data_bytes;
+        if(tcp_next-upload_first==upload_total)inbound_packet(9000,peer_next,tcp_next,0x10,NULL,0);
+        return;
+    }
+    /* The window and upload cases' peer offers window scaling (RFC 7323) in its SYN-ACK, so the stack's own offer takes
+     * effect; its own window is 8,192 << 7 bytes, 1 MiB. */
+    if((case_window||case_upload)&&(flags&2)){
         for(unsigned at=20;at<header;){
             const uint8_t kind=payload[at];
             if(kind==0)break;
@@ -413,13 +427,16 @@ static void application(void *context)
         platform_exit(0);
     }
     if(case_upload){
-        /* An upload of sixteen full payloads, four times the send stream (ipconfigTCP_TX_BUFFER_LENGTH): each SEND
-         * reply carries the bytes the stack took, and a SEND that finds the stream full waits for the peer's
-         * acknowledgements rather than failing. The peer acknowledges (and echoes) each segment. */
+        /* An upload of 32 full payloads (47,104 bytes, 33 segments) to a peer that acknowledges nothing until all of it has
+         * arrived: the send window (half of ipconfigTCP_TX_BUFFER_LENGTH) holds the whole upload in flight, and the
+         * stack's bursts outrun the modelled bus (375 kHz, about 35 ms a frame), so the adapter's queue fills and its
+         * backpressure must lose nothing: the peer asserts every segment arrives in order. The two-segment window
+         * this replaces stops after two segments; a queue that drops leaves a gap after its eighth frame. */
         uint64_t tcp=open_socket(1,7400);
         struct sunstone_net_request r={.operation=SUNSTONE_NET_CONNECT,.handle=tcp,.timeout=5000,.port=9000};
         memcpy(r.address,peer_ip,4);assert(call(&r).result==SUNSTONE_NET_OK);
-        const unsigned total=16u*SUNSTONE_NET_BYTES;const uint32_t first=tcp_next;unsigned sent=0,sends=0;
+        const unsigned total=32u*SUNSTONE_NET_BYTES;unsigned sent=0,sends=0;
+        upload_first=tcp_next;upload_total=total;
         while(sent<total){
             r=(struct sunstone_net_request){.operation=SUNSTONE_NET_SEND,.handle=tcp,.port=9000,.timeout=5000,
                 .bytes=(uint16_t)(total-sent<SUNSTONE_NET_BYTES?total-sent:SUNSTONE_NET_BYTES)};
@@ -428,10 +445,14 @@ static void application(void *context)
             assert(reply.result==SUNSTONE_NET_OK&&reply.stack_result>0&&(unsigned)reply.stack_result<=r.bytes);
             sent+=(unsigned)reply.stack_result;++sends;
         }
-        for(unsigned i=0;tcp_next-first!=total;++i){assert(i<1000);vTaskDelay(1);}
-        platform_puts("upload sends ");platform_hex(sends);platform_puts("\n");
-        assert(sends>16);
-        platform_puts("PASS network: an upload larger than the send stream waits for acknowledgements\n");
+        for(unsigned i=0;tcp_next-upload_first!=total;++i){
+            if(i==3000){platform_puts("upload stalled ");platform_hex(tcp_next-upload_first);platform_hex(tcp_packets);
+                platform_hex(upload_repeats);platform_hex(aic8800_network_tx_depth(&net.network));
+                platform_hex(aic8800_network_tx_refused(&net.network));platform_hex(net.network.tx_bus_completions);platform_puts("\n");}
+            assert(i<3000);vTaskDelay(1);}
+        platform_puts("upload sends ");platform_hex(sends);platform_hex(tcp_packets);platform_hex(upload_repeats);platform_puts("\n");
+        assert(sends==32&&tcp_packets>=33&&window_scale&&!aic8800_network_tx_refused(&net.network));
+        platform_puts("PASS network: the send window holds a 33-segment upload in flight, and the full adapter queue holds back the stack without a loss\n");
         platform_exit(0);
     }
     uint64_t udp=open_socket(0,7000);

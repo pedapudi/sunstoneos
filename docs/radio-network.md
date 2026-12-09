@@ -22,9 +22,10 @@ The source authenticator compares the complete source directory, license, and
 release history with that archive before building.
 
 The private configuration enables software IP, UDP, and TCP checksums.
-It sets a 1500-byte MTU, a 1460-byte TCP MSS, a send stream of four MSS units and a
-receive stream of 2,296. The stack advertises half of the receive stream as the window,
-1,148 segments or 1,676,080 bytes, with window scaling. That is the bandwidth-delay product
+It sets a 1500-byte MTU, a 1460-byte TCP MSS, and send and receive streams of 2,296 MSS
+units each. The stack advertises half of the receive stream as its receive window and keeps
+half of the send stream in flight as its send window: 1,148 segments or 1,676,080 bytes each
+way, with window scaling. That is the bandwidth-delay product
 of the path's slowest link and its 99th-percentile round trip. The slowest link is the SD
 bus to the radio, four lines at 25 MHz, 100 Mbit/s; the radio's own top rate on 2.4 GHz is
 286.8 Mbit/s. The round trip is 134 ms, the 99th percentile of 9.03 billion RTTs measured
@@ -32,7 +33,8 @@ from an ISP's core to the internet (Sundberg et al., ACM IMC 2024). A slower las
 longer path gets the same window and runs at window over round trip.
 Each received frame holds a network buffer until the IP task has copied it, so there are
 1,160 buffers (1.8 MB): one window, eight ARP holds and the DHCP socket's four queued
-datagrams. The out-of-order segment descriptors cover one window.
+datagrams. There is a segment descriptor for each segment of a receive window that can
+arrive out of order and for each segment a send stream holds: 3,444.
 IPv6 and service discovery remain required follow-on work.
 The application API supports UDP open, TCP open, connect, send, receive, close,
 address status, DNS resolution, listen, accept, and cancellation.
@@ -73,8 +75,9 @@ A TCP SEND takes the bytes that fit in the socket's send stream and replies with
 full, the stack's `FreeRTOS_send` returns `-ENOSPC` rather than waiting, because the service's sends may not block
 (`FreeRTOS_Sockets.c`). The service keeps such a SEND pending, as it does on `EWOULDBLOCK`. The peer's
 acknowledgement frees the stream, the socket's wake callback runs the service again, and the SEND completes, or it
-ends at its own bound. Before this, any upload longer than the four-segment stream failed with an I/O result. The
-`upload` case of `checks/radio-network.py` sends sixteen full payloads and fails without the wait.
+ends at its own bound. The `upload` case of `checks/radio-network.py` sends 33 segments to a peer that acknowledges
+nothing until the last one arrives, so the whole upload must fit in the send window; it fails with the earlier
+two-segment window, and it fails when the adapter's full queue drops a frame instead of holding the IP task back.
 A production image must link the same adapter, allocator, stack sources,
 configuration, and socket disposal hook with its qualified platform binding.
 
