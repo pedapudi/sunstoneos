@@ -84,7 +84,7 @@ unqualified.
 Board results are records in `docs/evidence/application.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-application-20261101.md).
 
 <!-- evidence-table:begin -->
-22 records in `docs/evidence/application.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+23 records in `docs/evidence/application.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -110,4 +110,5 @@ Board results are records in `docs/evidence/application.jsonl`; add one with `to
 | `1796770395348150736-41848b50` | 2026-12-08 | 3-3 | `7b9db8ecbff8` | returned | passed | run_total 18.237 s, acquire_256m_a76 50.037 ms, acquire_1g_a76 199.723 ms, acquire_256m_a55 49.995 ms, acquire_1g_a55 200.194 ms, release_1g_a76 33.5 us |
 | `1796770423023818110-f825f920` | 2026-12-08 | 3-3 | `717eed651531` | returned | passed | run_total 18.008 s, checksum 8840, jobs 1 |
 | `1796770453175294006-59d81c0f` | 2026-12-08 | 3-3 | `77ce8a05e4ac` | returned | passed | run_total 47.443 s, compute 96.312 ms, load 93.924 ms, heap_reserved_peak 103680 B |
+| `1796798371288670311-aaf33074` | 2026-12-09 | 3-3 | `dcec5f8e0f32` | returned | passed | run_total 18.66 s, us_per_job_k64 5.557 us, refusals_k128 32739, joined_job 10.575 us, pair 12.251 us, first_joined 13.042 us |
 <!-- evidence-table:end -->

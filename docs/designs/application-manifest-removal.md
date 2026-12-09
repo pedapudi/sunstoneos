@@ -459,7 +459,10 @@ the application's `LIBRARIES`; `usb.devices` as an OS build option.
 
 #### Plan
 
-**Status: implemented; the board run is pending.** Every removed field is
+**Status: done.** On port 3-3, run `1796798371288670311-aaf33074` repeats the
+joined-sequence result of run `1796748664211591031-22b42392` with the sequence
+asked for at the open and the bounds stated by the session: the joined job
+matches with no wrong byte, at 10.575 µs against 12.251 µs for a pair. Every removed field is
 refused by the manifest loader (`load` in `tools/sunstone-manifest.py`), and its
 words in `struct ss_manifest` are written as zero until stage 7 deletes the
 struct. Each class lands in its own commit with the applications that use it.
@@ -599,7 +602,10 @@ the application's `LIBRARIES`; `usb.devices` as an OS build option.
 
 #### Plan
 
-**Status: implemented; the board run is pending.** Every removed field is
+**Status: done.** On port 3-3, run `1796798371288670311-aaf33074` repeats the
+joined-sequence result of run `1796748664211591031-22b42392` with the sequence
+asked for at the open and the bounds stated by the session: the joined job
+matches with no wrong byte, at 10.575 µs against 12.251 µs for a pair. Every removed field is
 refused by the manifest loader (`load` in `tools/sunstone-manifest.py`), and its
 words in `struct ss_manifest` are written as zero until stage 7 deletes the
 struct. Each class lands in its own commit with the applications that use it.
