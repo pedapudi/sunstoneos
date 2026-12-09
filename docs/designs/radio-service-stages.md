@@ -881,6 +881,23 @@ queued nothing once its window was full. Unlike b28da977 (223,380 bytes), this
 upload delivered nothing, so sampling from its first frame may itself have
 contributed.
 
+Run 1796827706692588533-22efd11d read the statistics once a second. It also
+counted received records that the host refused, by the check that refused
+them, and logged unclaimed indications. It returned with its record. The
+upload again delivered nothing: the peer received no byte from the board and
+its receive timed out after 63 s, with no reset. The firmware again reported
+HE MCS 11 with no failed transmissions. The pairwise cipher is CCMP-128. The
+firmware encrypts and numbers our frames, since the host sends Ethernet frames
+with a descriptor, as the vendor's driver does after MM_KEY_ADD. Of 18
+unclaimed records, none was a disconnection, MIC failure or port change. The
+last were MM_CHANNEL_SURVEY_IND (`0x004f`), a scan result and
+MM_CHANNEL_SWITCH_IND (`0x0044`), and the link stayed secured and
+authorized. The chip did deliver frames during the silence, and the host
+refused them: 3,368 at the port check and 100 at the receive descriptor. The
+port check refuses a data frame when the port is closed, when the frame is
+unencrypted on a secured link, or when its EtherType is below 1536. The board's
+receive silence is therefore the host's own refusal, not the access point's.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
