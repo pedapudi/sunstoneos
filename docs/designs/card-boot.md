@@ -363,7 +363,8 @@ each under the card's standing approval (`admit_boot_area`):
 1. The coordinator lists the card in `scratch-cards.json` on port 3-1 with
    the partition [32,768, 122,105,856] and writes its record
    `storage-card-2750485344363447606832ea2f01a61d.json` with `boot_area`
-   set. Listing it declares the `SUNSTO~1` test files of no value.
+   set. The owner treats both cards as scratch (2026-12-08), so the
+   `SUNSTO~1` test files may go.
 2. Sector 0: the MBR moves the partition start to 139,264 and keeps its end,
    sector 122,138,623, so the partition holds 121,999,360 sectors. The TOC1
    location and the slot payloads then lie below the partition. The
