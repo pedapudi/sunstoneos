@@ -177,6 +177,8 @@ void a733_radio_report_flow(struct a733_radio_report *r,const struct a733_radio_
 {r->flow=*f;r->has_flow=1;}
 void a733_radio_report_station(struct a733_radio_report *r,const struct a733_radio_station *s)
 {r->station=*s;r->has_station=1;}
+void a733_radio_report_phases(struct a733_radio_report *r,const struct a733_radio_phases *p)
+{r->phases=*p;r->has_phases=1;}
 static unsigned suite(const uint8_t *p,uint8_t *flags)
 {
     if(p[0]==0x00&&p[1]==0x0f&&p[2]==0xac)return p[3];
@@ -222,7 +224,7 @@ size_t a733_radio_report_bytes(const struct a733_radio_report *r)
 {return sizeof(r->head)+r->ap_count*sizeof(struct a733_radio_result_ap)+(r->has_scan?sizeof(r->scan):0)+
     (r->has_assoc?sizeof(r->assoc):0)+(r->has_rsn?sizeof(r->rsn):0)+(r->has_fault?sizeof(r->fault):0)+(r->has_trace?sizeof(r->trace):0)+
     (r->has_address?sizeof(r->address):0)+(r->has_data?sizeof(r->data):0)+(r->has_timing?sizeof(r->timing):0)+
-    (r->has_flow?sizeof(r->flow):0)+(r->has_station?sizeof(r->station):0);}
+    (r->has_flow?sizeof(r->flow):0)+(r->has_station?sizeof(r->station):0)+(r->has_phases?sizeof(r->phases):0);}
 size_t a733_radio_report_encode(const struct a733_radio_report *r,void *out,size_t capacity)
 {
     size_t bytes=a733_radio_report_bytes(r);
@@ -239,6 +241,7 @@ size_t a733_radio_report_encode(const struct a733_radio_report *r,void *out,size
     if(r->has_timing)head.flags|=65536u;
     if(r->has_flow)head.flags|=131072u;
     if(r->has_station)head.flags|=262144u;
+    if(r->has_phases)head.flags|=524288u;
     uint8_t *at=out;
     const uint8_t *sdio=(const uint8_t *)&r->sdio;
     for(unsigned i=0;i<A733_RADIO_RESULT_FUNCTIONS;++i)memcpy(head.functions[i].pad,sdio+2*i,2);
@@ -253,6 +256,7 @@ size_t a733_radio_report_encode(const struct a733_radio_report *r,void *out,size
     if(r->has_data){memcpy(at,&r->data,sizeof(r->data));at+=sizeof(r->data);}
     if(r->has_timing){memcpy(at,&r->timing,sizeof(r->timing));at+=sizeof(r->timing);}
     if(r->has_flow){memcpy(at,&r->flow,sizeof(r->flow));at+=sizeof(r->flow);}
-    if(r->has_station)memcpy(at,&r->station,sizeof(r->station));
+    if(r->has_station){memcpy(at,&r->station,sizeof(r->station));at+=sizeof(r->station);}
+    if(r->has_phases)memcpy(at,&r->phases,sizeof(r->phases));
     return bytes;
 }

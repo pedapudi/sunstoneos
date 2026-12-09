@@ -200,6 +200,18 @@ struct a733_radio_station {
     uint32_t rx_seen[8];
 };
 _Static_assert(sizeof(struct a733_radio_station)==128,"station section");
+/* The local exchange's phases (head flags bit 19; after the station section, the last), in order: the upload with the
+ * reference flow control, the upload with the current one, the download and the frame stream (apps/board/radio.c
+ * phase_follow). An upload runs from the peer's go to the next phase's start, so it includes the bytes still in the
+ * stack when the board's last send returned; the download from its first byte; the stream from its start to the close.
+ * us_window: the phase's length. us_wait: the radio owner's blocked time, by what it waited with (0 nothing queued, 1 a
+ * data frame held for the chip's buffers, 2 an SD request in flight, 3 a frame queued and not held); the rest of the
+ * window the owner ran. sent, received: frames put on the bus and received; refused: frames the adapter's queues
+ * refused; holds_reserve, holds_cap: flow-control readings that held a frame at the buffer reserve or at the frame cap.
+ * A phase not reached is zero. */
+struct a733_radio_phase { uint32_t us_window,us_wait[4],sent,received,refused,holds_reserve,holds_cap; };
+struct a733_radio_phases { struct a733_radio_phase phase[4]; };
+_Static_assert(sizeof(struct a733_radio_phases)==160,"phases section");
 #define A733_RADIO_DATA_COMPLETE 1u
 #define A733_RADIO_DATA_MALFORMED 2u
 #define A733_RADIO_DATA_STATUS 4u
@@ -243,7 +255,8 @@ struct a733_radio_report {
     struct a733_radio_timing timing;
     struct a733_radio_flow flow;
     struct a733_radio_station station;
-    unsigned has_assoc,has_scan,has_rsn,has_fault,has_trace,has_address,has_data,has_timing,has_flow,has_station;
+    struct a733_radio_phases phases;
+    unsigned has_assoc,has_scan,has_rsn,has_fault,has_trace,has_address,has_data,has_timing,has_flow,has_station,has_phases;
 };
 /* Zero storage. Returns 0 if the allocator is incomplete. */
 int a733_radio_report_init(struct a733_radio_report *,const struct a733_radio_allocator *);
@@ -276,6 +289,7 @@ void a733_radio_report_timing(struct a733_radio_report *,const struct a733_radio
 /* Set the owner's flow section (head flags bit 17), the record's last section; a later call replaces it. */
 void a733_radio_report_flow(struct a733_radio_report *,const struct a733_radio_flow *);
 void a733_radio_report_station(struct a733_radio_report *,const struct a733_radio_station *);
+void a733_radio_report_phases(struct a733_radio_report *,const struct a733_radio_phases *);
 /* Set the association tail (and head flags bit 9). */
 void a733_radio_report_association(struct a733_radio_report *,const struct a733_radio_assoc *);
 void a733_radio_report_firmware(struct a733_radio_report *);

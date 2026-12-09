@@ -174,6 +174,14 @@ struct board_radio {
     /* Written only by board_radio_watch: the next sample's time, the frames on the bus when sampling began and at
      * sent_at (when the count last changed), the last three samples (newest first) and done once it has failed. */
     struct board_radio_watch {uint64_t due,origin,sent,sent_at;uint32_t samples[3];uint8_t done;} watch;
+    /* The local exchange's phases (struct a733_radio_phases): lan_phase, set by the client, is the phase under way
+     * (1 to 4, 5 after the last, 0 before the first). The owner follows it (radio.c phase_follow): phase_seen the
+     * phase it is timing, phase_at its start, phase_base the counts then, phase_wait its blocked time by reason. */
+    atomic_uint lan_phase;
+    unsigned phase_seen;
+    uint64_t phase_at,phase_base[5],phase_wait[4];
+    struct a733_radio_phases phases;
+    uint8_t has_phases;
     uint8_t lan_peer[4],lan_head[16];
     uint64_t lan_handle,lan_at,lan_origin,lan_until;
     /* The data stage's time split (struct a733_radio_timing): the owner's running wait counts, in microseconds where

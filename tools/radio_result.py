@@ -22,6 +22,9 @@ TIMING_BYTES = 60        # struct a733_radio_timing, present when head flags bit
 FLOW_BYTES = 80          # struct a733_radio_flow, present when head flags bit 17 is set
 STATION_BYTES = 128      # struct a733_radio_station, present when head flags bit 18 is set; the last section
 STATION_BYTES_96 = 96    # the station section before it carried rx_seen
+PHASES_BYTES = 160       # struct a733_radio_phases, present when head flags bit 19 is set; after the station section
+PHASES = ('up_reference', 'up_current', 'down', 'stream')
+WAIT_REASONS = ('nothing_queued', 'held_for_buffers', 'sd_request', 'queued_not_held')
 # The radio owner runs on core 0, a Cortex-A55 at the approved CPU-L point (docs/cpu-start.md, docs/status/cpu-topology.md).
 OWNER_CORE_MHZ = 1794
 # Four data lines at 25 MHz (the radio's widened profile): the card's own rate, before any wait for the host.
@@ -75,7 +78,8 @@ def decode(data):
         (RSN_BYTES if flags_of(data) & 2048 else 0) + (FAULT_BYTES if flags_of(data) & 4096 else 0) + \
         (TRACE_BYTES if flags_of(data) & 8192 else 0) + (ADDRESS_BYTES if flags_of(data) & 16384 else 0) + \
         (DATA_BYTES if flags_of(data) & 32768 else 0) + (TIMING_BYTES if flags_of(data) & 65536 else 0) + \
-        (FLOW_BYTES if flags_of(data) & 131072 else 0) + (STATION_BYTES if flags_of(data) & 262144 else 0)
+        (FLOW_BYTES if flags_of(data) & 131072 else 0) + (STATION_BYTES if flags_of(data) & 262144 else 0) + \
+        (PHASES_BYTES if flags_of(data) & 524288 else 0)
     station_bytes = STATION_BYTES
     if flags_of(data) & 262144 and total == HEAD_BYTES + ap_count * AP_BYTES + tail - STATION_BYTES + STATION_BYTES_96:
         station_bytes = STATION_BYTES_96
@@ -207,8 +211,10 @@ def decode(data):
     timing_bytes = TIMING_BYTES if flags & 65536 else 0
     flow_bytes = FLOW_BYTES if flags & 131072 else 0
     station_bytes = station_bytes if flags & 262144 else 0
-    # The sections after the association tail are read back from the end of the record; the station answers are last.
-    total -= station_bytes
+    phases_bytes = PHASES_BYTES if flags & 524288 else 0
+    # The sections after the association tail are read back from the end of the record; the station answers and the
+    # exchange's phases are last.
+    total -= station_bytes + phases_bytes
     sections_end = total - flow_bytes - timing_bytes - data_bytes - address_bytes
     if flags & 2048:
         check, group, rsn_flags, parse, version, capabilities, pairwise, akm = struct.unpack_from(
@@ -230,7 +236,30 @@ def decode(data):
     result['timing'] = decode_timing(data[data_end:data_end + timing_bytes], result['data']) if timing_bytes else None
     result['flow'] = decode_flow(data[total - flow_bytes:total]) if flow_bytes else None
     result['station'] = decode_station(data[total:total + station_bytes]) if station_bytes else None
+    at = total + station_bytes
+    result['phases'] = decode_phases(data[at:at + phases_bytes]) if phases_bytes else None
     return result
+
+
+def decode_phases(raw):
+    """The local exchange's phases (struct a733_radio_phases): each phase's time split on the radio owner and its counts.
+    owner_running is the window less the owner's blocked time; mbit_s counts the frames put on the bus at 1,460 bytes of
+    TCP payload each, so it is an upper bound on the phase's goodput."""
+    phases = {}
+    for i, name in enumerate(PHASES):
+        window, *rest = struct.unpack_from('<10I', raw, i * 40)
+        waits, (sent, received, refused, holds_reserve, holds_cap) = rest[:4], rest[4:]
+        if not window:
+            phases[name] = None
+            continue
+        split = dict(zip(WAIT_REASONS, (round(w / 1000, 3) for w in waits)))
+        split['owner_running'] = round((window - sum(waits)) / 1000, 3)
+        phases[name] = {'window_ms': round(window / 1000, 3), 'ms': split,
+                        'share': {k: round(v * 1000 / window, 3) for k, v in split.items()},
+                        'sent': sent, 'received': received, 'refused': refused,
+                        'holds_reserve': holds_reserve, 'holds_cap': holds_cap,
+                        'sent_mbit_s': round(sent * 1460 * 8 / window, 2)}
+    return phases
 
 
 # hal_desc.h union rwnx_rate_ctrl_info formatModTx (hal_desc.h FORMATMOD_*).

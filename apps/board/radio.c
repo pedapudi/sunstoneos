@@ -236,6 +236,37 @@ static int event_work(void *cookie)
     return 0;
 }
 #endif
+#ifdef SUNSTONE_A733_RADIO_IRQ
+/* The local exchange's phases (struct a733_radio_phases), timed by the owner from the client's lan_phase. */
+static void phase_counts(const struct board_radio *r,uint64_t c[5])
+{
+    const struct aic8800_network *n=&r->session.sockets.network;const struct aic8800_sdio_transport *t=&r->session.transport;
+    c[0]=n->tx_bus_completions;c[1]=n->rx_packets;c[2]=n->tx_refused;c[3]=t->flow.holds_reserve;c[4]=t->flow.holds_cap;
+}
+/* Writes the phase being timed as it stands at now. */
+static void phase_close(struct board_radio *r,uint64_t now)
+{
+    if(r->phase_seen-1u>=4u)return;
+#define u32(v) ((v)>UINT32_MAX?UINT32_MAX:(uint32_t)(v))
+    uint64_t c[5];phase_counts(r,c);
+    struct a733_radio_phase *p=&r->phases.phase[r->phase_seen-1u];
+    p->us_window=u32(now-r->phase_at);
+    for(unsigned i=0;i<4u;++i)p->us_wait[i]=u32(r->phase_wait[i]);
+    p->sent=u32(c[0]-r->phase_base[0]);p->received=u32(c[1]-r->phase_base[1]);p->refused=u32(c[2]-r->phase_base[2]);
+    p->holds_reserve=u32(c[3]-r->phase_base[3]);p->holds_cap=u32(c[4]-r->phase_base[4]);
+#undef u32
+}
+static void phase_follow(struct board_radio *r,uint64_t now)
+{
+    const unsigned phase=atomic_load_explicit(&r->lan_phase,memory_order_acquire);
+    if(phase==r->phase_seen)return;
+    phase_close(r,now);
+    r->phase_seen=phase;
+    if(phase-1u>=4u)return;
+    r->has_phases=1;r->phase_at=now;phase_counts(r,r->phase_base);
+    for(unsigned i=0;i<4u;++i)r->phase_wait[i]=0;
+}
+#endif
 int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
 {
 #ifdef SUNSTONE_A733_RADIO_IRQ
@@ -253,8 +284,10 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
         const unsigned reason=request?2u:t->data&&t->data->state==AIC8800_DATA_REQUEST&&t->credit_until>t->card->host->last_now?1u:
             aic8800_network_tx_depth(&r->session.sockets.network)?3u:0u;
         const uint64_t blocked=sunstone_deadline_now_us();
+        phase_follow(r,blocked);
         const int woke=sunstone_net_wait_owned(&r->session.sockets);
         const uint64_t running=sunstone_deadline_now_us(),irq=atomic_exchange_explicit(&r->events.irq_us,0,memory_order_relaxed);
+        if(r->phase_seen-1u<4u)r->phase_wait[reason]+=running-blocked;
         r->flow.last_wait_reason=(uint8_t)reason;
         if(running-blocked>r->flow.wait_max){r->flow.wait_max=running-blocked;r->flow.wait_reason=(uint8_t)reason;}
         if(irq&&irq>=blocked&&irq<=running){
@@ -770,6 +803,13 @@ static void flow_record(struct board_radio *r)
         /* indication[] is the dispatcher's ring as stored; the decoder orders it by indications. */
         a733_radio_report_station(&r->report,&s);
     }
+#ifdef SUNSTONE_A733_RADIO_IRQ
+    if(r->has_phases){
+        const uint64_t now_us=sunstone_deadline_now_us();
+        phase_follow(r,now_us);phase_close(r,now_us);
+        a733_radio_report_phases(&r->report,&r->phases);
+    }
+#endif
 }
 /* The address section of the record (aic8800_address_trace.h): the network's DHCP and DNS observation, the resolve's
  * outcome and the owner's own facts. Counts, codes and times only. */
@@ -1586,7 +1626,8 @@ static void lan_reply(struct board_radio *r,const struct sunstone_net_reply *rep
     case LAN_CONNECT:d->us_connect=elapsed_us(r->lan_at,now);r->lan_step=LAN_GO;break;
     case LAN_GO:
         if(reply->bytes!=1u||reply->payload[0]!='G'){d->flags|=A733_RADIO_DATA_MALFORMED;r->lan_step=LAN_CLOSE;break;}
-        r->lan_bytes=0;r->lan_step=LAN_UP;atomic_store_explicit(&r->sampling,1,memory_order_release);break;
+        r->lan_bytes=0;r->lan_step=LAN_UP;atomic_store_explicit(&r->sampling,1,memory_order_release);
+        atomic_store_explicit(&r->lan_phase,r->lan_round<2u?r->lan_round+1u:2u,memory_order_release);break;
     case LAN_UP:
         r->lan_bytes+=lan_taken(reply,LAN_UP_BYTES-r->lan_bytes);
         if(r->lan_bytes==LAN_UP_BYTES){
@@ -1599,15 +1640,17 @@ static void lan_reply(struct board_radio *r,const struct sunstone_net_reply *rep
     case LAN_DOWN:{
         const unsigned n=reply->bytes<=SUNSTONE_NET_BYTES?reply->bytes:SUNSTONE_NET_BYTES;
         if(n>LAN_DOWN_BYTES-r->lan_bytes){d->flags|=A733_RADIO_DATA_EXCESS;r->lan_step=LAN_CLOSE;break;}
-        if(n&&!d->receives++){d->us_first=elapsed_us(r->data_at,now);r->data_first=now;}
+        if(n&&!d->receives++){d->us_first=elapsed_us(r->data_at,now);r->data_first=now;
+            atomic_store_explicit(&r->lan_phase,3,memory_order_release);}
         r->lan_bytes+=n;d->body_bytes=r->lan_bytes;
         if(r->lan_bytes==LAN_DOWN_BYTES){
             d->us_body=elapsed_us(r->data_first,now);r->lan_step=LAN_ACK;
             atomic_store_explicit(&r->data_window,2,memory_order_release);}
         break;}
-    case LAN_ACK:r->lan_origin=now;r->lan_frame=0;r->lan_frame_bytes=LAN_FRAME_BYTES;r->lan_skipped=0;r->lan_step=LAN_STREAM;break;
+    case LAN_ACK:atomic_store_explicit(&r->lan_phase,4,memory_order_release);r->lan_origin=now;r->lan_frame=0;r->lan_frame_bytes=LAN_FRAME_BYTES;r->lan_skipped=0;r->lan_step=LAN_STREAM;break;
     case LAN_STREAM:r->lan_frame_bytes+=lan_taken(reply,LAN_FRAME_BYTES-r->lan_frame_bytes);break;
     default: /* the close */
+        atomic_store_explicit(&r->lan_phase,5,memory_order_release);
         r->lan_handle=0;r->lan_step=LAN_DONE;
         if(!d->result&&!(d->flags&(uint16_t)~(A733_RADIO_DATA_LOCAL|A733_RADIO_DATA_ASKED|A733_RADIO_DATA_HEARD)))
             d->flags|=A733_RADIO_DATA_COMPLETE;
