@@ -74,7 +74,6 @@ RICH = {
         {'name': 'cache', 'bytes': 4 << 20, 'source_bytes': 4 << 20, 'access': ['read', 'write'],
          'first_sector': 1 << 33, 'sha256': hashlib.sha256(b'extent').hexdigest()},
     ],
-    'audio': {'rate_hz': 32000, 'channels': 2, 'bits': 32, 'min_frames': 32, 'max_frames': 1024},
     'deadlines': {'run_us': 1234567, 'return_reserve_us': 7654321, 'progress_window_us': 2345678},
     'output_limit': 64512,
     'host_ops': {'first': 0x11, 'count': 3},
@@ -116,7 +115,7 @@ assert '#define ABI_FIXTURE_LARGE_WEIGHTS 0u' in (generated['abi_fixture'] / 'ab
 assert json.loads(run(*TOOL, 'decode-large', generated['abi_fixture'] / 'large.bin').stdout) == large
 assert rich['regions'][0]['address'] == 0x44000000 and rich['regions'][2]['address'] == 0x44200000
 assert rich['regions'][3]['sha256'] == '0' * 64
-assert rich['audio'] == RICH['audio']
+assert rich['audio'] == {'rate_hz': 0, 'channels': 0, 'bits': 0, 'min_frames': 0, 'max_frames': 0}
 assert (rich['run_deadline_us'], rich['return_reserve_us'], rich['progress_window_us']) == (1234567, 7654321, 2345678)
 assert (rich['host_op_first'], rich['host_op_count'], rich['output_limit']) == (0x11, 3, 64512)
 assert hello['regions'][0]['address'] == 0x44000000, hex(hello['regions'][0]['address'])
@@ -275,7 +274,6 @@ large_refused(lambda v: v.extend([dict(v[0], name='c%d' % i, bytes=4 << 30, sour
 large_refused(lambda v: v[0].update(unknown=1), 'unknown keys')
 large_refused(lambda v: v[0].update(bytes=12 << 30), 'outside')
 
-capture = {'rate_hz': 16000, 'channels': 1, 'bits': 16, 'min_frames': 16000, 'max_frames': 80000}
 refused(lambda v: v['regions'][0].update(access=['read', 'write']), 'an input is read-only')
 # Work memory and the heap are taken while the application runs (ss_memory_acquire, the C library's sbrk); the manifest sizes neither.
 refused(lambda v: v['regions'].append({'name': 'work', 'kind': 'work', 'access': ['read', 'write'], 'bytes': 4096}),
@@ -287,11 +285,11 @@ refused(lambda v: v['regions'].append({'name': 'scratch', 'kind': 'output', 'acc
 refused(lambda v: v['regions'][0].update(address='0x43000000'), 'outside the application window')
 refused(lambda v: v.update(host_ops={'first': 4, 'count': 2}), 'overlap the OS reports 0x05..0x08')
 refused(lambda v: v.update(host_ops={'first': 0x7f, 'count': 2}), 'reach the OS range')
-refused(lambda v: v.update(devices={'required': ['audio-i2s'], 'optional': ['audio-headset']}, audio=capture),
+refused(lambda v: v.update(devices={'required': ['audio-i2s'], 'optional': ['audio-headset']}),
         'a required capture device excludes the other')
-refused(lambda v: v.update(devices={'required': ['audio-i2s']}), 'a capture device needs an audio format')
-refused(lambda v: v.update(devices={'required': ['audio-i2s']}, audio=dict(capture, min_frames=90000)),
-        'min_frames exceeds max_frames')
+# The capture format is a parameter of ss_capture_open.
+refused(lambda v: v.update(audio={'rate_hz': 16000, 'channels': 1, 'bits': 16, 'min_frames': 1, 'max_frames': 16000}),
+        'audio is gone')
 refused(lambda v: v.update(devices={'required': ['lidar']}), "unknown device 'lidar'")
 # The radio station is a device (SS_DEVICE_RADIO, bit 8).
 radio = json.loads(HELLO.read_text())

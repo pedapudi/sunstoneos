@@ -226,8 +226,8 @@ def run_placed(run, manifest=None):
 
 def session_decode(raw, manifest=None, identity=None):
     """Decode a typed session. With identity (the image's build ID, hex) the session must name that build; with identity or
-    a manifest the admission rules of apps/os/session.c apply (the manifest only supplies its audio bounds and the
-    regions the run must not overlap)."""
+    a manifest the admission rules of apps/os/session.c apply (the manifest only supplies the regions the run must not
+    overlap)."""
     raw = bytes(raw)
     require(PREFIX_BYTES + HEADER.size <= len(raw) <= MAX_BYTES, 'Invalid typed session size.')
     magic, version, size, count, devices, flags, digest = HEADER.unpack_from(raw, PREFIX_BYTES)
@@ -293,9 +293,8 @@ def session_decode(raw, manifest=None, identity=None):
         run_placed(run, m)
         if capture == manifest_tool.DEVICES['audio-i2s']:
             require(AUDIO in extents, 'Capture grant requires audio service extent.')
-            samples = struct.unpack_from('<I', extents[AUDIO], 164)[0]
-            require(m['audio']['min_frames'] <= samples <= m['audio']['max_frames'],
-                    'Capture length differs from manifest.')
+            # The open checks the length against its format's frame bounds (ss_capture_open); admission has no format.
+            require(struct.unpack_from('<I', extents[AUDIO], 164)[0], 'Capture length is zero.')
     return {'devices': devices, 'flags': flags, 'identity': digest.hex(), 'run': run,
             'extents': extents, 'offsets': offsets}
 

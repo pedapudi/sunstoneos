@@ -91,9 +91,11 @@ struct ss_region {
 };
 
 
-/* Capture format; rate_hz zero means no capture. Samples are little-endian
- * signed integers, channels interleaved. Admission requires the session's
- * capture length to lie within min_frames..max_frames. */
+/* Capture format, given to ss_capture_open. Samples are little-endian signed
+ * integers, channels interleaved. min_frames..max_frames bounds the frames of
+ * one capture: the session's capture length with I2S, the headset's segment
+ * bound, or the replay window. The manifest's copy (ss_manifest.audio) is
+ * written as zero and read by nothing. */
 struct ss_audio_format {
     uint32_t rate_hz;
     uint16_t channels, bits;
@@ -288,18 +290,32 @@ void ss_activity_end(int success);
 int ss_clock_info(char *line,size_t bytes);
 /* High-water byte count of the image C/C++ heap. */
 size_t ss_heap_peak(void);
+/* Open capture in a format, once per session. rate_hz 8000 to 192000, channels
+ * 1 or 2, bits 16, 24 or 32, 1 <= min_frames <= max_frames <= 2^24. The OS
+ * takes a buffer of SS_CAPTURE_HEADROOM bytes plus max_frames frames (at
+ * least 8,192 bytes, in whole pages) from the memory ledger, readable and
+ * writable by the application's tasks and held until the session ends;
+ * ss_memory_release refuses it. With the I2S device, bits must be 16 (the
+ * DMA descriptors fix the sample width before the scheduler starts, and only
+ * 16-bit capture has board evidence), the rate must divide the 24.576 MHz
+ * module clock, and the session's capture length must lie within
+ * min_frames..max_frames. With the headset, the format must be 16 kHz mono
+ * 16-bit and max_frames at least grant->capture_frames; it takes no buffer.
+ * The call waits for the memory service. 1: opened, or the same format
+ * opened before; -1: refused, a different format opened before, or no memory. */
+int ss_capture_open(const struct ss_audio_format *format);
 /* Capture grant->capture_frames frames (up to that bound for a headset
  * segment, which may end early) for sequence number `sequence` in the
- * manifest's format from the granted capture device; a later sequence
- * releases earlier buffers. 1: *pcm and *bytes describe the samples, and the
+ * open's format from the granted capture device; a later sequence releases
+ * earlier buffers. 1: *pcm and *bytes describe the samples, and the
  * SS_CAPTURE_HEADROOM bytes before *pcm are the caller's to overwrite (for
- * a container header); 0: in progress; -1: refused or ended. */
+ * a container header); 0: in progress; -1: refused, ended or not opened. */
 #define SS_CAPTURE_HEADROOM 64u
 int ss_capture(uint32_t sequence, void **pcm, size_t *bytes);
 /* Select recorded raw PCM from an authenticated INPUT region, starting at its
  * byte offset (for example, after a WAV header). No capture device may be
- * granted. The manifest supplies the format and reserves output storage.
- * frames is the window size within min_frames..max_frames. A shorter final
+ * granted. ss_capture_open must have succeeded first: it gives the format and
+ * the output buffer. frames is the window size within min_frames..max_frames. A shorter final
  * window is delivered only if it still meets min_frames. paced is 0 or 1.
  * One application task opens replay once, then calls ss_capture with consecutive
  * sequences starting at 1. Results are copied into capture storage with writable

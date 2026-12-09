@@ -181,9 +181,9 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
             }
         }
     }
-    if(out->granted&OS_GRANT_AUDIO){
-        if(out->audio.capture_samples<m->audio.min_frames||out->audio.capture_samples>m->audio.max_frames)REFUSE(A733_DECODE_AUDIO_FRAMES);
-    }
+    /* The capture length is checked against the format's frame bounds at the open (ss_capture_open); here it must name
+     * some frames. */
+    if((out->granted&OS_GRANT_AUDIO)&&!out->audio.capture_samples)REFUSE(A733_DECODE_AUDIO_FRAMES);
     /* A grant names this boot's epoch. A grant on a card is written before the loader stamps the board epoch, so its
      * epoch is zero, which means "this boot": only that form takes the board epoch. Any other value must be the board's,
      * or the grant is refused (a733_cpu_clock_grant_load compares it). */

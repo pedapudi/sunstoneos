@@ -17,7 +17,6 @@
 #include "umem_cpu.h"
 #include "os_memory_tables.h"
 #include "owner-memory.h"
-#include "capture.h"
 #include "aarch64_device_memory.h"
 #include "a733_cpu_coherence.h"
 #include "device-ranges.h"
@@ -281,9 +280,8 @@ int os_large_prepare(void)
      * (os_npu_start refuses); it does not stop the application. */
     if (!os_npu_pool_prepare(&ledger, owner_asid)) return large_failed(9);
     /* The device owners whose memory the application's tasks reach take it now, before the tables are built
-     * (owner-memory.h): the capture buffer, the thermal reading table, and the headset's state in a session that grants
-     * the headset. */
-    if (!os_capture_memory() || !os_thermal_memory() ||
+     * (owner-memory.h): the thermal reading table and the headset's state in a session that grants the headset. */
+    if (!os_thermal_memory() ||
         (os_headset_memory && !os_headset_memory())) return large_failed(10);
     /* The published result record (apps/os/application.c), which the main task writes in ss_finish. */
     if (!os_result_memory()) return large_failed(11);

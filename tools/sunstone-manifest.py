@@ -172,12 +172,13 @@ def default_manifest(name):
 def load(path, supervised=False):
     """manifest.json -> normalized dict with integer fields."""
     raw = json.loads(Path(path).read_text())
-    known = {'name', 'devices', 'cpu', 'regions', 'large_regions', 'audio', 'deadlines', 'output_limit', 'host_ops', 'npu', 'abi'}
+    known = {'name', 'devices', 'cpu', 'regions', 'large_regions', 'deadlines', 'output_limit', 'host_ops', 'npu', 'abi'}
     # Sections whose parameters an application now gives at open (docs/designs/application-manifest-removal.md, stage 6).
     gone = {'i2c': 'ss_i2c_open takes the bus and its rate',
             'serial': 'ss_serial_open takes the port, the mode, the ring size and the trace size',
             'rtc': 'every image starts the RTC owner; ss_rtc_open needs no declaration',
             'gpu': 'gpu_queue_context_create takes the job bound; the build sets the queue capacities',
+            'audio': 'ss_capture_open takes the capture format and frame bounds',
             'usb': 'ss_input_open takes the input queue depth; SUNSTONE_USB_HOST_DEVICES sets the USB host device count'}
     for key, why in gone.items():
         require(key not in raw, '%s: %s is gone: %s' % (path, key, why))
@@ -270,18 +271,8 @@ def load(path, supervised=False):
         if 'graph_region' in n:
             require(isinstance(n['graph_region'], str), name + ': npu graph_region is the name of an input region')
             m['npu_graph_region_name'] = n['graph_region']
-    audio = raw.get('audio')
-    if audio is not None or (required | optional) & CAPTURE:
-        require(audio is not None, name + ': a capture device needs an audio format')
-        m['audio'] = {'rate_hz': integer(audio['rate_hz'], name + ' rate_hz', 8000, 192000),
-                      'channels': integer(audio['channels'], name + ' channels', 1, 2),
-                      'bits': integer(audio['bits'], name + ' bits', 16, 32),
-                      'min_frames': integer(audio['min_frames'], name + ' min_frames', 1, 1 << 24),
-                      'max_frames': integer(audio['max_frames'], name + ' max_frames', 1, 1 << 24)}
-        require(m['audio']['bits'] in (16, 24, 32), name + ': bits is 16, 24 or 32')
-        require(m['audio']['min_frames'] <= m['audio']['max_frames'], name + ': min_frames exceeds max_frames')
-    else:
-        m['audio'] = {'rate_hz': 0, 'channels': 0, 'bits': 0, 'min_frames': 0, 'max_frames': 0}
+    # The capture format is ss_capture_open's; the record's words stay zero until stage 7 removes them.
+    m['audio'] = {'rate_hz': 0, 'channels': 0, 'bits': 0, 'min_frames': 0, 'max_frames': 0}
     regions, names = [], []
     # region_count is one byte of the manifest head, so a manifest declares at most 255 regions.
     require(len(raw.get('regions', [])) <= 255, name + ': at most 255 regions (the one-byte region_count)')
@@ -604,20 +595,10 @@ def c_header(m):
     return '\n'.join(lines)
 
 
-def capture_bytes(m):
-    """Bytes of the capture buffer: the 64-byte headroom and the declared frames, at least 8,192 bytes of them, in whole
-    pages; 0 when the manifest declares no frames."""
-    a = m['audio']
-    if not a['max_frames']:
-        return 0
-    return 64 + max(8192, -(-(a['max_frames'] * a['channels'] * (a['bits'] // 8)) // 4096) * 4096)
-
-
 def owner_extents(m):
-    """The device owners' extents that the application's tables map (apps/os/owner-memory.h): the capture buffer and the
-    headset's state when the manifest lists the headset."""
-    return ((1 if capture_bytes(m) else 0) +
-            (1 if (m['devices_required'] | m['devices_optional']) & DEVICES['audio-headset'] else 0))
+    """The device owners' extents that the application's tables map (apps/os/owner-memory.h): the headset's state when the
+    manifest lists the headset."""
+    return 1 if (m['devices_required'] | m['devices_optional']) & DEVICES['audio-headset'] else 0
 
 
 def ledger_entries(m):
@@ -631,7 +612,7 @@ def c_tables(m):
     noapp=m is None
     if noapp:
         m={'name':'os-core','stack_bytes':16,'output_limit':0,'progress_window_us':1,
-           'devices_required':0,'devices_optional':0,'audio':{'max_frames':0,'channels':0,'bits':0}}
+           'devices_required':0,'devices_optional':0}
     c = cname(m['name'])
     sd_guard = '#if 1' if any(not (r['flags'] & 8) for r in m.get('large_regions', [])) else '#ifdef SUNSTONE_A733_OS_SD_WRITE'
     declared = m['devices_required'] | m['devices_optional']
@@ -668,9 +649,6 @@ def c_tables(m):
              '/* Bit i is set while slot i waits on CPU0\'s deadline timer (runtime/deadline.c). */',
              'atomic_uint_fast64_t sunstone_deadline_published[(OS_DEADLINE_OWNERS + 63u) / 64u];',
              'const unsigned sunstone_deadline_slot_count = OS_DEADLINE_OWNERS;', '#endif',
-             '/* The capture buffer: the 64-byte headroom and the declared frames. Admission takes it from the ledger (apps/os/capture.c). */',
-             'const size_t ss_capture_bytes = %du;' % capture_bytes(m),
-             'const size_t ss_capture_capacity = %du;' % (capture_bytes(m) - 64 if capture_bytes(m) else 0),
              '__attribute__((used,retain)) const struct os_application os_applications[] = {',
              '    OS_START_TABLE',
              '    {"%s",os_application_task_privileged,os_application_pins,os_application_start},' % m['name'],

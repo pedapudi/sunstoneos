@@ -50,8 +50,9 @@ struct os_audio_session {
     uint64_t dma_controller,dma_evidence;
     uint32_t dma_established;
     uint16_t dma_owned_channels,dma_service_channels;
-    /* capture_samples belongs to the capture client: admission passes it to
-     * os_audio_client_admit and the image composition to the client. */
+    /* capture_samples, the frames of each capture: admission requires it
+     * nonzero, having no format, and ss_capture_open checks it against the
+     * open's frame bounds. */
     uint32_t audio_cold,capture_samples;
     uint8_t inherited[3][3]; /* PB5 BCLK, PB6 LRCK, PB8 DIN: function, pull, drive */
     uint8_t reserved[7];
@@ -66,9 +67,6 @@ unsigned os_lifetime(void);
 _Static_assert(sizeof(struct os_audio_session)==OS_AUDIO_SESSION_BYTES&&
     offsetof(struct os_audio_session,dma)==56&&offsetof(struct os_audio_session,audio_cold)==160,
     "OS audio session geometry");
-/* The capture client's admission of its session parameter, bound by the
- * image composition (start.c). */
-int os_audio_client_admit(uint32_t capture_samples);
 #define OS_DMA_SESSION_MAGIC UINT64_C(0x41533733444d4131)
 #define OS_DMA_SESSION_BYTES 160u
 #define OS_DMA_SESSION_VERSION 1u
