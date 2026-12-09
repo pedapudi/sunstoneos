@@ -57,7 +57,7 @@
 
 enum phase { CLOSED, OPENING, GPIO_OPEN, PWM_OPEN, FAULT };
 enum op { OP_NONE, OP_OPEN_GPIO, OP_OPEN_PWM, OP_CLOSE, OP_READ, OP_WRITE, OP_PULL, OP_PWM_SET, OP_PWM_INFO, OP_PWM_CAPTURE,
-          OP_WATCH, OP_LOST };
+          OP_WATCH, OP_LOST, OP_INFO };
 enum cmd_state { CMD_FREE, CMD_SUBMITTED, CMD_DONE };
 enum fault_step { F_NONE, F_MEMORY=1, F_PINS, F_CLOCK, F_GATE, F_CONTROLLER, F_PWM, F_GIC, F_CLOSE_PINS, F_CLOSE_CLOCK, F_CLOSE_GATE,
                   F_CLOSE_PWM, F_IRQ, F_PULL };
@@ -67,6 +67,7 @@ struct slot {
     atomic_uint phase;
     struct a733_pin_lease_banked lease;
     struct a733_pin_request_banked request;
+    uint32_t result_acquire,result_write,result_irq,result_release;   /* the last pin-manager results: 255 not called */
     struct ss_gpio_config config;
     uint32_t fault,fault_detail;
     TaskHandle_t waiter;
@@ -90,7 +91,7 @@ static struct slot slots[SLOTS];
 static unsigned slot_count;
 static struct command command;
 static atomic_uint command_state,quiesce_wanted,quiesced,event_seq,edge_mask,irq_users,pwm_users;
-static atomic_uint strays;
+static atomic_uint strays,irq_entries;
 static struct a733_clock_token pwm_clock;
 static uint32_t pwm_initial_bgr;
 static TaskHandle_t owner;
@@ -141,6 +142,7 @@ int os_hio_pins(struct a733_pin_handoff *pins)
         pins->authorized[h->bank]|=mask;
         pins->irq_banks|=UINT32_C(1)<<h->bank;   /* the edge interrupt (EINT) of the bank, through the pin manager */
         slots[i].pin=h;
+        slots[i].result_acquire=slots[i].result_write=slots[i].result_irq=slots[i].result_release=255u;
     }
     slot_count=(unsigned)board->header_pin_count;
     return 1;
@@ -165,6 +167,7 @@ static void notify(struct slot *s)
 void os_hio_irq(void)
 {
     const uint64_t ticks=ss_counter_ticks();
+    atomic_fetch_add_explicit(&irq_entries,1,memory_order_relaxed);
     const uintptr_t base=bank_base(A733_PIN_D);
     const uint32_t status=rd(base+0x54),mine=status&atomic_load_explicit(&edge_mask,memory_order_acquire);
     if(status&~mine){atomic_fetch_add_explicit(&strays,1,memory_order_relaxed);wr(base+0x54,status&~mine);}
@@ -212,6 +215,7 @@ static int acquire_pin(struct slot *s,unsigned index,unsigned function,unsigned 
         r=a733_pins_acquire_banked(&providers.shared.pins,OWNER_BASE+index+1,&s->request,1,&s->lease,limit);
         if(r==A733_PINS_BUSY)delay_us(50);
     }
+    s->result_acquire=(uint32_t)r;
     if(r!=A733_PINS_OK){
         /* RECOVERY means a write may have happened: the pin manager retains the lease, and so does this slot. */
         if(r==A733_PINS_RECOVERY)fail(s,F_PINS,(uint32_t)r);else note(s,F_PINS,(uint32_t)r);
@@ -222,6 +226,7 @@ static int acquire_pin(struct slot *s,unsigned index,unsigned function,unsigned 
 static int release_pin(struct slot *s)
 {
     const enum a733_pins_result r=a733_pins_release_banked(&providers.shared.pins,&s->lease,1,lease_now()+50000);
+    s->result_release=(uint32_t)r;
     if(r!=A733_PINS_OK){fail(s,F_CLOSE_PINS,(uint32_t)r);return 0;}
     return 1;
 }
@@ -238,7 +243,7 @@ static void gic_line(int on)
 static void open_gpio(struct slot *s,unsigned index,const struct ss_gpio_config *c)
 {
     atomic_store_explicit(&s->phase,OPENING,memory_order_release);
-    s->config=*c;s->events=NULL;s->event_capacity=0;
+    s->config=*c;s->events=NULL;s->event_capacity=0;s->result_write=s->result_irq=s->result_release=255u;
     atomic_store_explicit(&s->event_count,0,memory_order_relaxed);atomic_store_explicit(&s->event_lost,0,memory_order_relaxed);
     if(c->mode==SS_GPIO_EDGE){
         if(os_memory_held_acquire((uint64_t)c->events*sizeof(struct ss_gpio_event),SS_MEMORY_READ|SS_MEMORY_WRITE,&s->memory)!=SS_MEMORY_OK)
@@ -257,9 +262,8 @@ static void open_gpio(struct slot *s,unsigned index,const struct ss_gpio_config 
         if(atomic_fetch_add_explicit(&irq_users,1,memory_order_acq_rel)==0)gic_line(1);
         const uint64_t limit=lease_now()+50000;
         (void)a733_pins_irq_ack(&providers.shared.pins,&s->lease,s->pin->bank,UINT32_C(1)<<s->pin->pin,limit);
-        if(a733_pins_irq_enable(&providers.shared.pins,&s->lease,s->pin->bank,UINT32_C(1)<<s->pin->pin,1,limit)!=A733_PINS_OK){
-            fail(s,F_IRQ,0);return;
-        }
+        s->result_irq=(uint32_t)a733_pins_irq_enable(&providers.shared.pins,&s->lease,s->pin->bank,UINT32_C(1)<<s->pin->pin,1,limit);
+        if(s->result_irq!=A733_PINS_OK){fail(s,F_IRQ,s->result_irq);return;}
     }
     atomic_store_explicit(&s->phase,GPIO_OPEN,memory_order_release);
 }
@@ -417,8 +421,9 @@ static int run_command(void)
         return 1;
     case OP_WRITE:
         if(phase!=GPIO_OPEN||s->config.mode!=SS_GPIO_OUTPUT)return -1;
-        return a733_pins_write_outputs(&providers.shared.pins,&s->lease,s->pin->bank,UINT32_C(1)<<s->pin->pin,
-            command.a?UINT32_C(1)<<s->pin->pin:0,lease_now()+50000)==A733_PINS_OK?1:-1;
+        s->result_write=(uint32_t)a733_pins_write_outputs(&providers.shared.pins,&s->lease,s->pin->bank,UINT32_C(1)<<s->pin->pin,
+            command.a?UINT32_C(1)<<s->pin->pin:0,lease_now()+50000);
+        return s->result_write==A733_PINS_OK?1:-1;
     case OP_PULL:{
         if(phase!=GPIO_OPEN||s->config.mode==SS_GPIO_OUTPUT||command.a>2)return -1;
         const uintptr_t reg=bank_base(s->pin->bank)+0x30u+4u*(s->pin->pin/16u);
@@ -475,6 +480,17 @@ static int run_command(void)
             if(t>=end)break;
         }
         command.d=n;
+        return 1;}
+    case OP_INFO:{
+        struct ss_gpio_info *o=command.out;
+        const uintptr_t base=bank_base(s->pin->bank);
+        const unsigned pin=s->pin->pin;
+        *o=(struct ss_gpio_info){.phase=phase,.fault=s->fault,.fault_detail=s->fault_detail,.manager_failed=providers.shared.pins.failed,
+            .acquire=s->result_acquire,.write=s->result_write,.irq=s->result_irq,.release=s->result_release,
+            .interrupts=atomic_load_explicit(&irq_entries,memory_order_relaxed),.strays=atomic_load_explicit(&strays,memory_order_relaxed),
+            .events=atomic_load_explicit(&s->event_count,memory_order_relaxed),.lost=atomic_load_explicit(&s->event_lost,memory_order_relaxed),
+            .mux=rd(base+4u*(pin/8u)),.pull=rd(base+0x30u+4u*(pin/16u)),.dat=rd(base+0x10),.eint_cfg=rd(base+0x40u+4u*(pin/8u)),
+            .eint_ctl=rd(base+0x50),.eint_sta=rd(base+0x54)};
         return 1;}
     case OP_LOST:
         if(phase!=GPIO_OPEN)return -1;
@@ -614,6 +630,12 @@ int ss_gpio_watch(unsigned header,struct ss_gpio_edge *edges,uint32_t count,uint
     unsigned i;
     if(!edges||!taken||count<2||!window_us||window_us>WATCH_MAX_US||!slot_of(header,&i))return -1;
     return call(OP_WATCH,i,count,window_us,NULL,edges,taken);
+}
+int ss_gpio_info(unsigned header,struct ss_gpio_info *info)
+{
+    unsigned i;
+    if(!info||!slot_of(header,&i))return -1;
+    return call(OP_INFO,i,0,0,NULL,info,NULL);
 }
 int ss_gpio_close(unsigned header)
 {

@@ -56,11 +56,16 @@ struct edge_run {
     struct stats trigger;   /* the application's pull write to the handler's stamp: the owner's work, the pad's rise and the interrupt entry */
     struct stats wake;      /* the handler's stamp to the application's return from ss_pin_wait */
 };
+struct diag {
+    struct ss_gpio_info out_after, in_up, in_down, edge_open, edge_early, edge_end, pwm_open;
+    uint32_t toggle_levels[8][3];   /* the pad right after the pull write, 100 us later, and after the wait for the event */
+};
 struct report {
     uint64_t magic; uint32_t version, pwm_cases, edge_runs, failed;
     struct pwm_case pwm[PWM_CASES];
     struct gpio_case gpio;
     struct edge_run edge[2];
+    struct diag diag;
     uint64_t load_passes[8];
 };
 static struct report report;
@@ -165,6 +170,7 @@ static void pwm_case(struct pwm_case *c,uint32_t period_ns,uint32_t duty_ns,uint
     c->open_status=(uint32_t)CALL(ss_pwm_open(PWM_PIN,&cfg));
     if(c->open_status!=1){report.failed=1;return;}
     c->info_status=(uint32_t)CALL(ss_pwm_info(PWM_PIN,&c->info));
+    if(period_ns==100000&&duty_ns==50000)(void)CALL(ss_gpio_info(PWM_PIN,&report.diag.pwm_open));
     /* Let the output settle for a few periods (not less than 2 ms), then watch the pad. */
     uint64_t until=ss_counter_ticks()+(uint64_t)(period_ns/1000u*4u+2000u)*24u;
     while(ss_counter_ticks()<until)ss_pin_wait(ss_pin_events(),500);
@@ -195,6 +201,7 @@ static void gpio_case(struct gpio_case *g)
             if(CALL(ss_gpio_read(OUT_PIN,&level))!=1)g->out_status|=0x10u<<i;
             g->read_levels[i]=level;
         }
+        (void)CALL(ss_gpio_info(OUT_PIN,&report.diag.out_after));
         g->close_out=(uint32_t)CALL(ss_gpio_close(OUT_PIN));
     }
     struct ss_gpio_config in={SS_GPIO_INPUT,SS_GPIO_PULL_UP,1,0,0,0};
@@ -204,6 +211,7 @@ static void gpio_case(struct gpio_case *g)
         /* a few microseconds for the pad to follow the pull */
         uint64_t t=ss_counter_ticks()+24u*1000u;while(ss_counter_ticks()<t)ss_pin_wait(ss_pin_events(),200);
         if(CALL(ss_gpio_read(IN_PIN,&level))==1)g->pull_up_level=level;else g->in_status|=1;
+        (void)CALL(ss_gpio_info(IN_PIN,&report.diag.in_up));
         if(CALL(ss_gpio_pull(IN_PIN,SS_GPIO_PULL_DOWN))!=1)g->in_status|=2;
         uint32_t taken=0;
         g->watch_status=(uint32_t)CALL(ss_gpio_watch(IN_PIN,watch_edges,8,200,&taken));
@@ -212,6 +220,7 @@ static void gpio_case(struct gpio_case *g)
         t=ss_counter_ticks()+24u*1000u;while(ss_counter_ticks()<t)ss_pin_wait(ss_pin_events(),200);
         level=2;
         if(CALL(ss_gpio_read(IN_PIN,&level))==1)g->pull_down_level=level;else g->in_status|=4;
+        (void)CALL(ss_gpio_info(IN_PIN,&report.diag.in_down));
         g->close_in=(uint32_t)CALL(ss_gpio_close(IN_PIN));
     }
 }
@@ -222,6 +231,7 @@ static void edge_run(struct edge_run *r,unsigned load)
     struct ss_gpio_config cfg={SS_GPIO_EDGE,SS_GPIO_PULL_DOWN,1,0,SS_GPIO_BOTH,2*TOGGLES+16u};
     r->open_status=(uint32_t)CALL(ss_gpio_open(IN_PIN,&cfg));
     if(r->open_status!=1){report.failed=1;return;}
+    if(!load)(void)CALL(ss_gpio_info(IN_PIN,&report.diag.edge_open));
     load_set(load);
     uint32_t na=0,nb=0,over=0,next=0;
     uint32_t pull=SS_GPIO_PULL_DOWN;
@@ -238,6 +248,13 @@ static void edge_run(struct edge_run *r,unsigned load)
         while((s=ss_gpio_pull(IN_PIN,pull))==0)ss_pin_wait(ss_pin_events(),2000);
         if(s!=1){r->status|=1;break;}
         (void)seen;
+        if(!load&&k<8){
+            unsigned l0=2,l1=2;
+            (void)CALL(ss_gpio_read(IN_PIN,&l0));
+            const uint64_t t=ss_counter_ticks()+24u*100u;while(ss_counter_ticks()<t)ss_pin_wait(ss_pin_events(),50);
+            (void)CALL(ss_gpio_read(IN_PIN,&l1));
+            report.diag.toggle_levels[k][0]=l0;report.diag.toggle_levels[k][1]=l1;
+        }
         /* wait for the edge of this toggle: an event after the previous ones, or 5 ms */
         const uint64_t end=ss_counter_ticks()+24u*5000u;
         struct ss_gpio_event e;
@@ -249,7 +266,13 @@ static void edge_run(struct edge_run *r,unsigned load)
             ss_pin_wait(sq,1000);
         }
         const uint64_t w=ss_counter_ticks();
-        if(!got){r->status|=2;continue;}
+        if(!got){
+            r->status|=2;
+            ss_progress();
+            if(!load&&k==19)(void)CALL(ss_gpio_info(IN_PIN,&report.diag.edge_early));
+            if(next==0&&k>=19){r->status|=4;break;}
+            continue;
+        }
         ++next;
         if(e.level!=want)++r->wrong_level;
         if(e.ticks>=t_cmd&&na<SAMPLES)samples_a[na++]=(uint32_t)(e.ticks-t_cmd);else ++over;
@@ -258,9 +281,10 @@ static void edge_run(struct edge_run *r,unsigned load)
         /* space the toggles: the pad and the application settle for 300 us */
         const uint64_t gap=ss_counter_ticks()+24u*300u;
         while(ss_counter_ticks()<gap)ss_pin_wait(ss_pin_events(),100);
-        if(!(k&63u))ss_progress();
+        if(!(k&15u))ss_progress();
     }
     (void)last_ack;
+    if(!load)(void)CALL(ss_gpio_info(IN_PIN,&report.diag.edge_end));
     load_set(0);
     uint32_t lost=0;
     (void)ss_gpio_lost(IN_PIN,&lost);

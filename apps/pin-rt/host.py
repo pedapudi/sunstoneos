@@ -28,7 +28,11 @@ STATS_FIELDS = ('samples', 'overflow', 'p50', 'p90', 'p99', 'p999', 'max', 'min'
 PWM_SIZE = PWM_HEAD.size + PWM_INFO.size + PWM_CAP.size + PWM_TAIL.size + KEPT * EDGE.size
 GPIO_SIZE = (GPIO.size + 7) // 8 * 8 + 8 * EDGE.size
 EDGE_SIZE = EDGE_RUN_HEAD.size + 2 * STATS.size
-SIZE = ((HEADER.size + 7) // 8 * 8 + PWM_CASES * PWM_SIZE + GPIO_SIZE + 2 * EDGE_SIZE + 64 + 7) // 8 * 8
+INFO = struct.Struct('<18I')
+INFO_FIELDS = ('phase', 'fault', 'fault_detail', 'manager_failed', 'acquire', 'write', 'irq', 'release', 'interrupts', 'strays', 'events',
+               'lost', 'mux', 'pull', 'dat', 'eint_cfg', 'eint_ctl', 'eint_sta')
+DIAG_SIZE = 7 * INFO.size + 8 * 3 * 4
+SIZE = ((HEADER.size + 7) // 8 * 8 + PWM_CASES * PWM_SIZE + GPIO_SIZE + 2 * EDGE_SIZE + DIAG_SIZE + 64 + 7) // 8 * 8
 
 
 def _stats(payload, offset):
@@ -79,8 +83,15 @@ def decode(payload):
         if i < edge_runs:
             edge.append(r)
         offset += EDGE_SIZE
+    diag = {}
+    for name in ('out_after', 'in_up', 'in_down', 'edge_open', 'edge_early', 'edge_end', 'pwm_open'):
+        diag[name] = dict(zip(INFO_FIELDS, INFO.unpack_from(payload, offset)))
+        offset += INFO.size
+    diag['toggle_levels'] = [list(struct.unpack_from('<3I', payload, offset + 12 * i)) for i in range(8)]
+    offset += 8 * 12
+    offset = (offset + 7) // 8 * 8
     load_passes = list(struct.unpack_from('<8Q', payload, offset))
-    decoded = {'pwm': pwm, 'gpio': gpio, 'edge': edge, 'load_passes': load_passes, 'failed': failed}
+    decoded = {'diag': diag, 'pwm': pwm, 'gpio': gpio, 'edge': edge, 'load_passes': load_passes, 'failed': failed}
     decoded['summary'] = '\n'.join(summary(decoded))
     return decoded
 
@@ -115,6 +126,11 @@ def summary(decoded):
         lines.append(f"edge [load {r['load']}]: {r['events']} events for {r['toggles']} pull toggles, {r['wrong_level']} wrong level, {r['lost']} lost")
         lines.append(f"  pull write to handler stamp: {_stat(r['trigger'])}")
         lines.append(f"  handler stamp to application wake: {_stat(r['wake'])}")
+    for name, d in decoded['diag'].items():
+        if name == 'toggle_levels':
+            lines.append(f"pad right after the pull write, 100 us later: {d}")
+        else:
+            lines.append(f"diag {name}: " + ' '.join(f"{k}={v:#x}" if k in ('mux', 'pull', 'dat', 'eint_cfg', 'eint_ctl', 'eint_sta') else f"{k}={v}" for k, v in d.items()))
     lines.append(f"load passes by core 0 to 7: {decoded['load_passes']}")
     return lines
 
