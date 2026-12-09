@@ -192,6 +192,16 @@ set(os_generated "${os_build}/boot.c" "${os_build}/continue-sealed.S" "${os_buil
 list(APPEND os_added apps/os/radio.c apps/os/wifi_credential.c drivers/net/a733_radio_events.c)
 if(SUNSTONE_A733_OS_RADIO_SCAN)
   list(APPEND os_added apps/os/radio_scan.c apps/os/ce_probe.c)
+  # The data stage's measurement peer (tools/lan_peer.py) is found by a UDP broadcast. Some access points drop
+  # broadcasts between stations; a build for such a network names the peer's IPv4 address here, and each second ask
+  # goes to it. Leave it empty in any build whose image is kept or shared: the address is the local network's.
+  set(SUNSTONE_LAN_PEER "" CACHE STRING "IPv4 address of the data stage's measurement peer, or empty")
+  if(SUNSTONE_LAN_PEER)
+    if(NOT SUNSTONE_LAN_PEER MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
+      message(FATAL_ERROR "SUNSTONE_LAN_PEER must be a dotted IPv4 address")
+    endif()
+    set(os_lan_peer "SUNSTONE_LAN_PEER=${CMAKE_MATCH_1},${CMAKE_MATCH_2},${CMAKE_MATCH_3},${CMAKE_MATCH_4}")
+  endif()
 endif()
 # The resident progress reports and the returning lifetime's hooks (failure return, PMIC stop, supervisor).
 apply_build_patch("${os_build}/main.c" "${os_root}/apps/board/main.c" "${os_root}/apps/os/main.patch")
@@ -551,7 +561,8 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICAT
   "$<$<BOOL:${SUNSTONE_NPU_WAKE_TIMING}>:SUNSTONE_NPU_WAKE_TIMING=1>"
   "$<$<BOOL:${SUNSTONE_ACCEL_PLL_WATCH}>:SUNSTONE_ACCEL_PLL_WATCH=1>"
   "$<$<BOOL:${SUNSTONE_ACCEL_NSI_COUNTERS}>:SUNSTONE_ACCEL_NSI_COUNTERS=1>"
-  "$<$<BOOL:${SUNSTONE_A733_OS_RADIO_SCAN}>:SUNSTONE_A733_OS_RADIO_SCAN=1>")
+  "$<$<BOOL:${SUNSTONE_A733_OS_RADIO_SCAN}>:SUNSTONE_A733_OS_RADIO_SCAN=1>"
+  ${os_lan_peer})
 # The EL0 ring is linked too; the application's declaration selects it (apps/os/npu-session.h, os_npu_session_queued).
 target_sources(sunstone-a733-os-core PRIVATE "${os_root}/runtime/npu_app_queue.c" "${os_root}/apps/os/npu-queue.c")
 # The memory routines of the relaxed units (cmake/codegen-align.cmake); runtime/memory.c and memmove.c stay for the rest.

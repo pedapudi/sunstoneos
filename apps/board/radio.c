@@ -95,6 +95,7 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
      * that leaves the close and the fence their bounds. */
     if(c->data&&(!c->address||!c->data_request||!c->data_request_bytes||c->data_request_bytes>SUNSTONE_NET_BYTES||
         !c->data_body_bytes||c->startup_deadline_us<=DATA_CLOSE_BOUND_US+ADDRESS_FENCE_BOUND_US))return 0;
+    if(c->lan&&!c->data)return 0;
     if(staged&&(!c->report_memory.release||!c->scan_timeout_us))return 0;
     if(!c->shared||!c->shared->used||!c->admit||!c->chip_id||!c->chip_id->secure_read_record||
         !c->recovery_state||!a733_ranges_disjoint(r,sizeof(*r),c->recovery_state,sizeof(*c->recovery_state))||
@@ -262,11 +263,15 @@ int board_radio_client_wait(struct board_radio *r)
     uint64_t until=r->platform.config.lifetime_deadline_us;
     if(r->config.scan_only&&r->config.address&&
        (!atomic_load_explicit(&r->address_result,memory_order_acquire)||
-        (r->data_step&&!atomic_load_explicit(&r->data_done,memory_order_acquire)))&&
+        ((r->lan_step||r->data_step)&&!atomic_load_explicit(&r->data_done,memory_order_acquire)))&&
        !atomic_load_explicit(&r->failed,memory_order_acquire)&&atomic_load_explicit(&r->network_started,memory_order_acquire)){
         /* A reply is queued, or the resolve or the data exchange's next request is still to be submitted. */
         if(r->client_pending&&uxQueueMessagesWaiting(r->session.sockets.clients[0].reply_queue))return 1;
-        if(!r->client_pending&&!r->client_retry&&(!r->client_ticket||r->data_step))return 1;
+        if(!r->client_pending&&!r->client_retry&&(!r->client_ticket||r->lan_step||r->data_step)){
+            /* The frame stream waits for its next slot; every other step submits at once. */
+            if(!r->lan_until||sunstone_deadline_now_us()>=r->lan_until)return 1;
+            until=r->lan_until;
+        }
     }
     if(!r->config.scan_only){
         if(!r->startup_profile)return -1;
@@ -620,8 +625,9 @@ static void address_record(struct board_radio *r,uint32_t flags)
         if(r->timing_state==2)a733_radio_report_timing(&r->report,&r->timing);
     }
 }
-/* The data stage's time split opens when the owner first sees the resolved address and closes when it sees the
- * exchange's end. Only the event build waits through board_radio_owner_wait, so only it measures. */
+/* The data stage's time split opens when the owner first sees the client open its window (the HTTP exchange's start, or
+ * the local exchange's download) and closes when it sees the window closed or the exchange ended. Only the event build
+ * waits through board_radio_owner_wait, so only it measures. */
 static void timing_window(struct board_radio *r,int done)
 {
 #ifdef SUNSTONE_A733_RADIO_IRQ
@@ -662,7 +668,8 @@ static enum board_radio_result address_poll(struct board_radio *r,enum a733_radi
     /* The data stage: a resolved address is followed by the client's exchange, and the fence waits for its end. */
     if(r->config.data&&atomic_load_explicit(&r->address_resolved,memory_order_acquire)){
         const int done=atomic_load_explicit(&r->data_done,memory_order_acquire);
-        timing_window(r,done);
+        const unsigned window=atomic_load_explicit(&r->data_window,memory_order_acquire);
+        if(window||done)timing_window(r,window>=2||done);
         if(!done)return publish(r,BOARD_RADIO_PENDING);
     }
     if(!r->address_offline){
@@ -1035,6 +1042,7 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
             .resolve_name=address_name,.resolve_bytes=sizeof(address_name)-1u,
             .data=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_DATA,
             .data_request=data_request,.data_request_bytes=sizeof(data_request)-1u,.data_body_bytes=DATA_BODY_BYTES,
+            .lan=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_DATA,
             .resolve_timeout=(TickType_t)f->client_timeout_ticks,
             .enumeration_only=board_radio_profile_stage_limit(f)!=BOARD_RADIO_STAGE_SCAN&&
                 !board_radio_stage_associates(board_radio_profile_stage_limit(f)),
@@ -1184,8 +1192,9 @@ static uint32_t elapsed_us(uint64_t from,uint64_t to){return to<=from?0u:to-from
 /* The data stage's exchange has ended: the peer's address is erased and the owner is woken. */
 static void data_finish(struct board_radio *r)
 {
-    volatile uint8_t *peer=r->data_peer;for(unsigned i=0;i<4;++i)peer[i]=0;
-    r->data.step=6;atomic_store_explicit(&r->data_done,1,memory_order_release);
+    volatile uint8_t *peer=r->data_peer,*local=r->lan_peer;for(unsigned i=0;i<4;++i)peer[i]=local[i]=0;
+    r->data.step=6;atomic_store_explicit(&r->data_window,2,memory_order_release);
+    atomic_store_explicit(&r->data_done,1,memory_order_release);
     sunstone_net_event(); /* wakes the owner */
 }
 /* Response bytes: the header through its blank line, whose first line must be "HTTP/1.x 200", then the body, counted. */
@@ -1228,7 +1237,8 @@ static void data_reply(struct board_radio *r,const struct sunstone_net_reply *re
     case 4:data_received(r,reply->payload,reply->bytes<=SUNSTONE_NET_BYTES?reply->bytes:SUNSTONE_NET_BYTES,now);break;
     default:
         r->data_handle=0;r->data_step=6;
-        if(!d->result&&!d->flags&&r->data_match==4&&d->body_bytes==r->config.data_body_bytes)d->flags|=A733_RADIO_DATA_COMPLETE;
+        if(!d->result&&!(d->flags&(uint16_t)~(A733_RADIO_DATA_ASKED|A733_RADIO_DATA_HEARD))&&r->data_match==4&&
+           d->body_bytes==r->config.data_body_bytes)d->flags|=A733_RADIO_DATA_COMPLETE;
         break;
     }
 }
@@ -1260,6 +1270,166 @@ static void data_submit(struct board_radio *r)
     r->client_ticket=ticket;r->client_pending=1;r->data.step=(uint8_t)r->data_step;
     if(r->data_step==2||(r->data_step==3&&!r->data_sent))r->data_at=now;
 }
+/* The data stage's measurement peer on the local network (tools/lan_peer.py keeps the same constants). The client asks
+ * with a UDP broadcast to LAN_PORT and takes the source of the first exact answer as the peer; the address is erased when
+ * the exchange ends and never recorded. With no answer after LAN_ATTEMPTS asks it runs the HTTP exchange instead. With an
+ * answer it connects to the peer's LAN_PORT over TCP and runs four phases, which the peer times on its own clock:
+ * 1. Idle: the client waits for the peer's 'G' while the peer measures the idle round trip.
+ * 2. Upload: LAN_UP_BYTES, sent as fast as the stack takes them.
+ * 3. Download: the peer sends LAN_DOWN_BYTES; the client answers 'D' after the last. The record's data section and time
+ *    split cover this phase, so they compare with the HTTP exchange's.
+ * 4. Frames: LAN_FRAMES slots at LAN_FRAME_RATE a second from the stream's origin, a camera's frames. Whenever the stack
+ *    has taken the previous frame, the client sends the newest frame whose slot has come; a frame whose slot passed while
+ *    another was sending is skipped, as a robot drops a stale image. Each frame is LAN_FRAME_BYTES long and begins with a
+ *    16-byte header: "SSFR", its slot, the microseconds from the origin to its first send, and the frames skipped so far.
+ * The client then closes the socket, and the peer reads the stream's end. */
+#define LAN_PORT 41730u
+/* Each ask waits this long for the answer. A peer in power save hears a broadcast only after its access point's next
+ * DTIM beacon, 102.4 ms times the DTIM period (commonly 1 to 3), and answers at once. */
+#define LAN_ANSWER_US 500000u
+#define LAN_ATTEMPTS 4u
+/* 4 MiB each way: at the 23.9 Mbit/s a 54 Mbit/s legacy link carries, 1.4 s; at 4 Mbit/s, 8.4 s. */
+#define LAN_UP_BYTES 4194304u
+#define LAN_DOWN_BYTES 4194304u
+/* 100 kB frames at 30 per second are 24 Mbit/s, a compressed camera stream; 150 slots are 5 s. */
+#define LAN_FRAME_BYTES 100000u
+#define LAN_FRAMES 150u
+#define LAN_FRAME_RATE 30u
+static const char lan_ask[]="sunstone-lan-peer?",lan_answer[]="sunstone-lan-peer!";
+/* A build may name the peer (SUNSTONE_LAN_PEER in cmake/sunstone-os-core.cmake) for an access point that drops
+ * broadcasts between stations; every second ask then goes to that address. */
+#ifdef SUNSTONE_LAN_PEER
+static const uint8_t lan_named[4]={SUNSTONE_LAN_PEER};
+#endif
+enum {LAN_OPEN_UDP=1,LAN_ASK,LAN_ANSWER,LAN_CLOSE_UDP,LAN_OPEN,LAN_CONNECT,LAN_GO,LAN_UP,LAN_DOWN,LAN_ACK,LAN_STREAM,LAN_CLOSE,
+    LAN_DONE};
+/* Discovery has ended without a peer: the HTTP exchange runs with the resolved address. */
+static void lan_fallback(struct board_radio *r)
+{
+    r->lan_step=0;r->data_step=1;atomic_store_explicit(&r->data_window,1,memory_order_release);
+}
+static unsigned lan_taken(const struct sunstone_net_reply *reply,unsigned left)
+{return reply->stack_result>0&&(unsigned)reply->stack_result<left?(unsigned)reply->stack_result:left;}
+/* One reply of the local exchange. During discovery a failure falls back to the HTTP exchange; after it, a failure ends
+ * the exchange through the close when a socket is open. */
+static void lan_reply(struct board_radio *r,const struct sunstone_net_reply *reply,uint64_t now)
+{
+    struct a733_radio_data *d=&r->data;const unsigned step=r->lan_step;
+    const int ok=reply->ticket==r->client_ticket&&reply->result==SUNSTONE_NET_OK;
+    if(step<=LAN_CLOSE_UDP){
+        const int found=r->lan_peer[0]|r->lan_peer[1]|r->lan_peer[2]|r->lan_peer[3];
+        if(step==LAN_CLOSE_UDP){r->lan_handle=0;if(ok&&found){d->flags|=A733_RADIO_DATA_LOCAL;r->lan_step=LAN_OPEN;}
+            else lan_fallback(r);return;}
+        if(ok&&step==LAN_OPEN_UDP){r->lan_handle=reply->handle;r->lan_step=LAN_ASK;return;}
+        if(ok&&step==LAN_ASK){++r->lan_attempts;d->flags|=A733_RADIO_DATA_ASKED;r->lan_step=LAN_ANSWER;return;}
+        if(ok&&step==LAN_ANSWER)d->flags|=A733_RADIO_DATA_HEARD;
+        if(ok&&step==LAN_ANSWER&&reply->bytes==sizeof(lan_answer)-1u&&!memcmp(reply->payload,lan_answer,reply->bytes)&&
+           (reply->address[0]|reply->address[1]|reply->address[2]|reply->address[3])){
+            memcpy(r->lan_peer,reply->address,4);r->lan_step=LAN_CLOSE_UDP;return;}
+        /* No answer in time, or a datagram that is not the answer: ask again while asks remain. */
+        if(step==LAN_ANSWER&&reply->ticket==r->client_ticket&&
+           (reply->result==SUNSTONE_NET_TIMEOUT||reply->result==SUNSTONE_NET_OK)&&r->lan_attempts<LAN_ATTEMPTS){
+            r->lan_step=LAN_ASK;return;}
+        if(r->lan_handle)r->lan_step=LAN_CLOSE_UDP;else lan_fallback(r);
+        return;
+    }
+    if(!ok){
+        if(!d->result){d->result=reply->ticket!=r->client_ticket?0xffu:(uint8_t)(reply->result+1u);d->stack_result=reply->stack_result;}
+        if(step==LAN_CLOSE)r->lan_handle=0; /* a failed close ends the exchange */
+        r->lan_step=r->lan_handle?LAN_CLOSE:LAN_DONE;return;
+    }
+    switch(step){
+    case LAN_OPEN:r->lan_handle=reply->handle;r->lan_step=LAN_CONNECT;break;
+    case LAN_CONNECT:d->us_connect=elapsed_us(r->lan_at,now);r->lan_step=LAN_GO;break;
+    case LAN_GO:
+        if(reply->bytes!=1u||reply->payload[0]!='G'){d->flags|=A733_RADIO_DATA_MALFORMED;r->lan_step=LAN_CLOSE;break;}
+        r->lan_bytes=0;r->lan_step=LAN_UP;break;
+    case LAN_UP:
+        r->lan_bytes+=lan_taken(reply,LAN_UP_BYTES-r->lan_bytes);
+        if(r->lan_bytes==LAN_UP_BYTES){
+            r->lan_bytes=0;r->data_at=now;r->lan_step=LAN_DOWN;atomic_store_explicit(&r->data_window,1,memory_order_release);}
+        break;
+    case LAN_DOWN:{
+        const unsigned n=reply->bytes<=SUNSTONE_NET_BYTES?reply->bytes:SUNSTONE_NET_BYTES;
+        if(n>LAN_DOWN_BYTES-r->lan_bytes){d->flags|=A733_RADIO_DATA_EXCESS;r->lan_step=LAN_CLOSE;break;}
+        if(n&&!d->receives++){d->us_first=elapsed_us(r->data_at,now);r->data_first=now;}
+        r->lan_bytes+=n;d->body_bytes=r->lan_bytes;
+        if(r->lan_bytes==LAN_DOWN_BYTES){
+            d->us_body=elapsed_us(r->data_first,now);r->lan_step=LAN_ACK;
+            atomic_store_explicit(&r->data_window,2,memory_order_release);}
+        break;}
+    case LAN_ACK:r->lan_origin=now;r->lan_frame=0;r->lan_frame_bytes=LAN_FRAME_BYTES;r->lan_skipped=0;r->lan_step=LAN_STREAM;break;
+    case LAN_STREAM:r->lan_frame_bytes+=lan_taken(reply,LAN_FRAME_BYTES-r->lan_frame_bytes);break;
+    default: /* the close */
+        r->lan_handle=0;r->lan_step=LAN_DONE;
+        if(!d->result&&!(d->flags&(uint16_t)~(A733_RADIO_DATA_LOCAL|A733_RADIO_DATA_ASKED|A733_RADIO_DATA_HEARD)))
+            d->flags|=A733_RADIO_DATA_COMPLETE;
+        break;
+    }
+}
+/* The frame stream's next frame, when the stack has taken the last one: the newest frame whose slot has come, after
+ * counting those skipped, or a wait for the next slot. Returns 0 while waiting. */
+static int lan_frame(struct board_radio *r,uint64_t now)
+{
+    if(r->lan_frame_bytes<LAN_FRAME_BYTES)return 1;
+    const uint64_t slot=(now-r->lan_origin)*LAN_FRAME_RATE/1000000u;
+    if(slot>=LAN_FRAMES){r->lan_skipped+=LAN_FRAMES-r->lan_frame;r->lan_frame=LAN_FRAMES;r->lan_until=0;r->lan_step=LAN_CLOSE;return 1;}
+    if(slot<r->lan_frame){r->lan_until=r->lan_origin+((uint64_t)r->lan_frame*1000000u+LAN_FRAME_RATE-1u)/LAN_FRAME_RATE;return 0;}
+    r->lan_skipped+=(unsigned)slot-r->lan_frame;r->lan_frame=(unsigned)slot+1u;r->lan_frame_bytes=0;r->lan_until=0;
+    const uint32_t head[4]={0x52465353u,(uint32_t)slot,elapsed_us(r->lan_origin,now),r->lan_skipped}; /* "SSFR" */
+    memcpy(r->lan_head,head,sizeof(r->lan_head));
+    return 1;
+}
+/* The next request of the local exchange, bounded as the HTTP exchange's are. */
+static void lan_submit(struct board_radio *r)
+{
+    uint64_t end=r->config.startup_deadline_us-DATA_CLOSE_BOUND_US-ADDRESS_FENCE_BOUND_US,now;
+    if(!a733_counter_clock_now(&r->config.shared->counter,&now))now=end;
+    if(now>=end&&r->lan_step!=LAN_CLOSE_UDP&&r->lan_step<LAN_CLOSE){
+        if(r->lan_step<LAN_CLOSE_UDP){if(r->lan_handle)r->lan_step=LAN_CLOSE_UDP;else{lan_fallback(r);data_submit(r);return;}}
+        else{r->data.flags|=A733_RADIO_DATA_DEADLINE;r->lan_until=0;r->lan_step=r->lan_handle?LAN_CLOSE:LAN_DONE;}
+    }
+    if(r->lan_step==LAN_STREAM&&!lan_frame(r,now))return;
+    if(r->lan_step==LAN_DONE){data_finish(r);return;}
+    const uint64_t tick_us=1000000u/configTICK_RATE_HZ,left=(end-now)/tick_us?(end-now)/tick_us:1u;
+    const unsigned closing=r->lan_step==LAN_CLOSE_UDP||r->lan_step==LAN_CLOSE;
+    struct sunstone_net_request q={.handle=r->lan_handle,.port=LAN_PORT,
+        .timeout=(TickType_t)(closing?DATA_CLOSE_BOUND_US/tick_us:left)};
+    uint8_t step=3; /* the record's step: 1 open, 2 connect, 3 send, 4 receive, 5 close */
+    switch(r->lan_step){
+    case LAN_OPEN_UDP:q.operation=SUNSTONE_NET_OPEN_UDP;q.port=0;step=1;break;
+    case LAN_ASK:q.operation=SUNSTONE_NET_SEND;memset(q.address,0xff,4);q.bytes=sizeof(lan_ask)-1u;
+#ifdef SUNSTONE_LAN_PEER
+        if(r->lan_attempts&1u)memcpy(q.address,lan_named,4);
+#endif
+        memcpy(q.payload,lan_ask,q.bytes);break;
+    case LAN_ANSWER:q.operation=SUNSTONE_NET_RECEIVE;q.bytes=SUNSTONE_NET_BYTES;step=4;
+        if(left>LAN_ANSWER_US/tick_us)q.timeout=(TickType_t)(LAN_ANSWER_US/tick_us);
+        break;
+    case LAN_OPEN:q.operation=SUNSTONE_NET_OPEN_TCP;q.port=0;step=1;break;
+    case LAN_CONNECT:q.operation=SUNSTONE_NET_CONNECT;memcpy(q.address,r->lan_peer,4);step=2;break;
+    case LAN_GO:q.operation=SUNSTONE_NET_RECEIVE;q.bytes=1;step=4;break;
+    case LAN_UP:q.operation=SUNSTONE_NET_SEND;
+        q.bytes=(uint16_t)(LAN_UP_BYTES-r->lan_bytes<SUNSTONE_NET_BYTES?LAN_UP_BYTES-r->lan_bytes:SUNSTONE_NET_BYTES);break;
+    case LAN_DOWN:q.operation=SUNSTONE_NET_RECEIVE;q.bytes=SUNSTONE_NET_BYTES;step=4;break;
+    case LAN_ACK:q.operation=SUNSTONE_NET_SEND;q.bytes=1;q.payload[0]='D';break;
+    case LAN_STREAM:{
+        const unsigned at=r->lan_frame_bytes,left_bytes=LAN_FRAME_BYTES-at;
+        q.operation=SUNSTONE_NET_SEND;q.bytes=(uint16_t)(left_bytes<SUNSTONE_NET_BYTES?left_bytes:SUNSTONE_NET_BYTES);
+        /* The header's bytes not yet taken lead the payload; the frame's other bytes are zero. */
+        if(at<sizeof(r->lan_head))memcpy(q.payload,r->lan_head+at,sizeof(r->lan_head)-at<q.bytes?sizeof(r->lan_head)-at:q.bytes);
+        break;}
+    default:q.operation=SUNSTONE_NET_CLOSE;step=5;break;
+    }
+    uint64_t ticket;int submitted=board_radio_submit(r,&q,&ticket);
+    volatile uint8_t *copy=q.address;for(unsigned i=0;i<4;++i)copy[i]=0;
+#ifdef SUNSTONE_A733_RADIO_IRQ
+    r->client_retry=!submitted;
+#endif
+    if(!submitted)return;
+    r->client_ticket=ticket;r->client_pending=1;r->data.step=step;
+    if(r->lan_step==LAN_CONNECT)r->lan_at=now;
+}
 /* The address stage's client: one RESOLVE, submitted when the network starts; it waits in the network service for the
  * lease, then for the DNS answer. The outcome goes to the owner, which ends the stage; the client never reports a
  * failure itself, so a missed lease or lookup still ends with the record. The answer's address is kept only for the data
@@ -1273,13 +1443,16 @@ static int address_client(struct board_radio *r)
         struct sunstone_net_reply reply;
         if(!board_radio_receive(r,&reply,0))return 0;
         r->client_pending=0;
-        if(r->data_step){
+        if(r->lan_step||r->data_step){
             uint64_t now;if(!a733_counter_clock_now(&r->config.shared->counter,&now))now=0;
-            data_reply(r,&reply,now);
+            if(r->lan_step)lan_reply(r,&reply,now);else data_reply(r,&reply,now);
         }else{
             unsigned resolved=reply.ticket==r->client_ticket&&reply.result==SUNSTONE_NET_OK&&
                 (reply.address[0]|reply.address[1]|reply.address[2]|reply.address[3]);
-            if(resolved&&r->config.data){memcpy(r->data_peer,reply.address,4);r->data_step=1;}
+            if(resolved&&r->config.data){
+                memcpy(r->data_peer,reply.address,4);
+                if(r->config.lan)r->lan_step=LAN_OPEN_UDP;else lan_fallback(r);
+            }
             atomic_store_explicit(&r->address_resolved,resolved,memory_order_release);
             atomic_store_explicit(&r->address_result,reply.ticket==r->client_ticket?(unsigned)reply.result+1u:0xffu,
                 memory_order_release);
@@ -1297,7 +1470,9 @@ static int address_client(struct board_radio *r)
         r->client_retry=!submitted;
 #endif
         if(submitted){r->client_ticket=ticket;r->client_pending=1;}
-    }else if(r->data_step&&!atomic_load_explicit(&r->data_done,memory_order_relaxed))data_submit(r);
+    }else if((r->lan_step||r->data_step)&&!atomic_load_explicit(&r->data_done,memory_order_relaxed)){
+        if(r->lan_step)lan_submit(r);else data_submit(r);
+    }
     return 0;
 }
 int board_radio_client_poll(struct board_radio *r)

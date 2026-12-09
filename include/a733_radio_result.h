@@ -111,7 +111,12 @@ _Static_assert(sizeof(struct a733_radio_rsn)==16,"RSN summary tail");
  * step: the last step begun: 1 open, 2 connect, 3 send, 4 receive, 5 close, 6 done.
  * result: the first failing reply's enum sunstone_net_result plus 1, or 0; stack_result is that reply's stack result.
  * flags: bit 0 every body byte arrived and the socket closed, bit 1 the response did not begin "HTTP/1.", bit 2 its
- * status was not 200, bit 3 more bytes came than the header and the body's size, bit 4 the client's bound passed.
+ * status was not 200, bit 3 more bytes came than the header and the body's size, bit 4 the client's bound passed, bit 5
+ * the exchange ran with a measurement peer on the local network (apps/board/radio.c, tools/lan_peer.py) in place of the
+ * HTTP request, bit 6 the stack took at least one of the client's asks for a local peer, bit 7 a datagram arrived on
+ * the asks' socket. With bit 5 the fields mean: the body is the peer's download, us_first runs from the upload's last send reply
+ * to the download's first bytes, header_bytes and status stay zero, bit 0 means every phase ended and the socket
+ * closed, and bit 1 that the peer sent a byte the exchange did not expect.
  * header_bytes counts the response through its blank line, body_bytes after it; receives counts the replies with bytes.
  * Times in microseconds, each between the client task's own submits and replies: us_connect from the connect's submit
  * to its reply (the TCP handshake, one round trip); us_first from the request's first send to the first response bytes
@@ -150,6 +155,9 @@ _Static_assert(sizeof(struct a733_radio_timing)==60,"timing section");
 #define A733_RADIO_DATA_STATUS 4u
 #define A733_RADIO_DATA_EXCESS 8u
 #define A733_RADIO_DATA_DEADLINE 16u
+#define A733_RADIO_DATA_LOCAL 32u
+#define A733_RADIO_DATA_ASKED 64u
+#define A733_RADIO_DATA_HEARD 128u
 #define A733_RADIO_RSN_SUITE_OTHER 0xffu
 #define A733_RADIO_RSN_SUITE_ABSENT 0xfeu
 /* The candidate test's checks in the order aic8800_supplicant_config_valid applies them. */

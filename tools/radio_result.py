@@ -229,7 +229,8 @@ DATA_STEPS = ['none', 'open', 'connect', 'send', 'receive', 'close', 'done']
 
 
 def decode_data(raw):
-    """The data section (struct a733_radio_data in include/a733_radio_result.h): one HTTP GET over TCP. Counts, codes and
+    """The data section (struct a733_radio_data in include/a733_radio_result.h): one HTTP GET over TCP, or with local_peer
+    the exchange with a measurement peer on the local network, whose body is the peer's download. Counts, codes and
     times only. Throughput is the body's bits over the time from the first response bytes to the last body byte. The
     last two bytes, padding in images before they were filled, are the last unicast data frame's rate in 0.5 Mbit/s units
     (0xff an HT or later format) and the received frames the network adapter dropped; zero reads as not recorded."""
@@ -238,6 +239,7 @@ def decode_data(raw):
     return {'step': DATA_STEPS[step] if step < len(DATA_STEPS) else step,
             'complete': bool(flags & 1), 'malformed': bool(flags & 2), 'status_not_200': bool(flags & 4),
             'excess': bool(flags & 8), 'deadline_passed': bool(flags & 16),
+            'local_peer': bool(flags & 32), 'asked_local': bool(flags & 64), 'heard_local': bool(flags & 128),
             'failure': ((NET_RESULTS[reply - 1] if reply - 1 < len(NET_RESULTS) else reply - 1) if reply else None),
             'stack_result': stack_result if reply else None,
             'http_status': status or None, 'header_bytes': header, 'body_bytes': body, 'receives': receives,

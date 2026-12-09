@@ -21,7 +21,7 @@ static struct {uint8_t bytes[1514];unsigned length;} peer_rx[8];
 static unsigned peer_head,peer_count,udp_packets,tcp_packets,syn_packets;
 static uint64_t peer_pn;
 static uint32_t tcp_next,peer_next=9001;
-static int entropy_failure,case_entropy,case_late,case_alias,case_inbound,case_rekey,case_sae,case_window;
+static int entropy_failure,case_entropy,case_late,case_alias,case_inbound,case_rekey,case_sae,case_window,case_upload;
 /* The window case: the peer answers one request with WINDOW_SEGMENTS full segments at once and counts the stack's ACKs. */
 #define WINDOW_SEGMENTS 8u
 static unsigned window_acks,window_largest,window_scale; /* window_scale: the stack's offered shift + 1, 0 none */static uint32_t window_acked,window_first;
@@ -412,6 +412,28 @@ static void application(void *context)
         platform_puts("PASS network: a burst into the window is acknowledged every second segment; 54 Mbit/s rate kept\n");
         platform_exit(0);
     }
+    if(case_upload){
+        /* An upload of sixteen full payloads, four times the send stream (ipconfigTCP_TX_BUFFER_LENGTH): each SEND
+         * reply carries the bytes the stack took, and a SEND that finds the stream full waits for the peer's
+         * acknowledgements rather than failing. The peer acknowledges (and echoes) each segment. */
+        uint64_t tcp=open_socket(1,7400);
+        struct sunstone_net_request r={.operation=SUNSTONE_NET_CONNECT,.handle=tcp,.timeout=5000,.port=9000};
+        memcpy(r.address,peer_ip,4);assert(call(&r).result==SUNSTONE_NET_OK);
+        const unsigned total=16u*SUNSTONE_NET_BYTES;const uint32_t first=tcp_next;unsigned sent=0,sends=0;
+        while(sent<total){
+            r=(struct sunstone_net_request){.operation=SUNSTONE_NET_SEND,.handle=tcp,.port=9000,.timeout=5000,
+                .bytes=(uint16_t)(total-sent<SUNSTONE_NET_BYTES?total-sent:SUNSTONE_NET_BYTES)};
+            memcpy(r.address,peer_ip,4);for(unsigned i=0;i<r.bytes;++i)r.payload[i]=(uint8_t)(sent+i);
+            struct sunstone_net_reply reply=call(&r);
+            assert(reply.result==SUNSTONE_NET_OK&&reply.stack_result>0&&(unsigned)reply.stack_result<=r.bytes);
+            sent+=(unsigned)reply.stack_result;++sends;
+        }
+        for(unsigned i=0;tcp_next-first!=total;++i){assert(i<1000);vTaskDelay(1);}
+        platform_puts("upload sends ");platform_hex(sends);platform_puts("\n");
+        assert(sends>16);
+        platform_puts("PASS network: an upload larger than the send stream waits for acknowledgements\n");
+        platform_exit(0);
+    }
     uint64_t udp=open_socket(0,7000);
     /* UDP output holds a datagram whose next hop has no ARP entry, asks for the address and sends the datagram when the
      * reply arrives (patches/freertos-tcp-udp-arp-hold.patch): the first datagram to the peer arrives and is echoed. */
@@ -476,6 +498,7 @@ static void arguments(void)
         if(!memcmp(command+i,"entropy",7))case_entropy=1;
         if(!memcmp(command+i,"late",4))case_late=1;
         if(i+6<=sizeof(command)&&!memcmp(command+i,"window",6))case_window=1;
+        if(i+6<=sizeof(command)&&!memcmp(command+i,"upload",6))case_upload=1;
         if(!memcmp(command+i,"alias",5))case_alias=1;
         if(i+3<=sizeof(command)&&!memcmp(command+i,"sae",3))case_sae=1;
         if(!memcmp(command+i,"inbound",7))case_inbound=1;

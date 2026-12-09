@@ -442,7 +442,8 @@ Head flags bit 15 marks a 36-byte data section after the address section (`struc
 - **Step:** the last step begun (open, connect, send, receive, close, done).
 - **Failure:** the first failing reply's result and its stack result.
 - **Flags:** every body byte arrived and the socket closed; the first line was malformed; the status was not 200; more
-  bytes came than the body's size; the client's bound passed.
+  bytes came than the body's size; the client's bound passed; and, for the local peer (below), that the exchange ran
+  with it, that the stack took an ask and that a datagram came back.
 - **Counts:** the HTTP status, the header bytes through the blank line, the body bytes and the receives that carried
   bytes.
 - **Times,** in microseconds on the client task: the connect from its submit to its reply (the TCP handshake, one round
@@ -521,6 +522,62 @@ the interrupt). The card part is now visible because the owner waits for the DMA
 owner drains the chip sooner, so there are more reads (3,022 against 1,884) carrying fewer blocks (3.98 against 5.77).
 The host path no longer bounds the body: the radio sits idle half of the window, so frames arrive no faster than
 8.5 Mbit/s from the link or the internet path. A peer on the local network separates the two.
+
+### A measurement peer on the local network separates the link from the internet path
+
+A public host's path adds its own round trip and loss, so the data stage first asks the local network for a
+measurement peer (`tools/lan_peer.py`, run on a host on the same network). The client opens a UDP socket and sends
+`sunstone-lan-peer?` to port 41730 of the broadcast address, waiting 500 ms for the answer `sunstone-lan-peer!`, up to
+four times. Some access points do not pass broadcasts between stations, so a build may name the peer's address
+(`SUNSTONE_LAN_PEER` in `cmake/sunstone-os-core.cmake`) and every second ask then goes to it. Such an image holds a
+local address and is not kept. With no answer the HTTP exchange runs as before. With an answer the client connects to
+the peer's port 41730 and runs four phases, which the peer times on its own clock:
+
+1. **Idle.** The client waits for the peer's `G` while the peer measures the idle round trip for 3 s.
+2. **Upload.** The client sends 4 MiB as fast as the stack takes it.
+3. **Download.** The peer sends 4 MiB, and the client answers `D` after the last byte. The record's data section and
+   time split cover this phase, so they compare with the HTTP exchange's.
+4. **Frames.** The stream has 150 slots at 30 a second. Each frame is 100,000 bytes, which is 24 Mbit/s, a compressed
+   camera stream. When the stack has taken the previous frame, the client sends the newest frame whose slot has come.
+   A frame whose slot passed while another was sending is skipped, as a robot drops a stale image. Each frame begins
+   with a 16-byte header: `SSFR`, its slot, the microseconds from the stream's origin to its first send, and the frames
+   skipped so far.
+
+The peer pings the board and its own default gateway every 10 ms throughout, so the board's round trip can be read
+beside the host's own leg to the access point. A frame's latency runs from its slot to its last byte at the peer. The
+peer relates the two clocks by the smallest difference between a frame's first bytes arriving and the board's first
+send of it, so latencies read short by the network's shortest one-way delay. The data section's flags record that the
+peer answered (bit 5), that the stack took an ask (bit 6) and that a datagram came back (bit 7). The peer's output holds
+no address.
+
+The first run with a peer (entry 1796809291228646088-d33c4df8, rx rate 54 Mbit/s legacy, no dropped frames) measured:
+
+| Measure | Peer's clock | Bound and limit |
+| --- | --- | --- |
+| Upload | 1.65 Mbit/s | 2 segments per round trip: 2,920 B over the 13.5 ms p50 round trip is 1.73 Mbit/s |
+| Download | 12.7 Mbit/s (board: 12.9) | 23.9 Mbit/s air; the owner's work binds (below) |
+| Round trip, idle | p50 13.1 ms, p99 57 ms | The host's own leg to its gateway: p50 10.2 ms, p99 55 ms |
+| Round trip, upload | p50 13.5 ms, p99 214 ms | Host leg p50 9.9 ms, p99 94 ms |
+| Round trip, download | p50 107 ms, p99 191 ms | Host leg p50 11.3 ms: the queue is on the board's side |
+
+The host is on Wi-Fi with power save, so most of the idle round trip is its own leg; the medians differ by
+about 3 ms. The frame stream ran, but the peer then waited for a close that never came: closing a connected socket
+discards it without a FIN, so the stream's end showed only as silence and the peer kept no frames. The peer now ends
+the stream after 2 s of silence.
+
+- **Upload.** The send stream is four segments and the stack's send window is half of it
+  (`ipconfigTCP_TX_BUFFER_LENGTH`, `FreeRTOS_Sockets.c`), so the upload is two segments per round trip and falls as the
+  round trip grows. The prediction of 2.5 to 7 Mbit/s assumed a round trip of 3.3 to 9 ms. The measured round trip was
+  13.5 ms, and the two-segment rate over it matches within 5%. The earlier run of this image's predecessor (entry
+  1796809103107680923-6537b8bb) failed its first upload send: the network service took the stack's `-ENOSPC` for a
+  full send stream as a failure ([radio-network.md](../radio-network.md)).
+- **Download.** Over a 2,621 ms window the owner's other work took 1,590 ms (61%), idle 632 ms (24%), other waits
+  224 ms (9%), card 139 ms (5%), scheduling 28 ms and cache maintenance 9 ms. Without the owner's other work the body
+  would take 1,031 ms, 32.5 Mbit/s, above the air's 23.9. Idle fell from 52% on the internet path (run 663ac163) to 24%.
+  The owner's other work, about 1.5 s per 4 MiB in all three runs, is per frame: about 15,700 wakes, 4,236 of them on
+  the interrupt, about 100 us each.
+- **Round trip under download.** The 1.67 MB receive window lets the sender fill the access point's queue for the
+  board; the round trip rises by about 95 ms while the host's own leg does not.
 
 ### The exchange is bounded by the startup deadline
 

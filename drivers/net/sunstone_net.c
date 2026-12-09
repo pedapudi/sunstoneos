@@ -439,7 +439,10 @@ static void operation(struct sunstone_net *s,struct sunstone_net_pending *p)
         reply(s,p,result>0?SUNSTONE_NET_OK:SUNSTONE_NET_IO,result,NULL,0,NULL);return;
     case SUNSTONE_NET_SEND:
         result=record->tcp?FreeRTOS_send(record->socket,r->payload,r->bytes,0):FreeRTOS_sendto(record->socket,r->payload,r->bytes,0,&peer,sizeof(peer));
-        if(!result||result==-pdFREERTOS_ERRNO_EWOULDBLOCK)return;
+        /* A connected TCP socket whose send stream is full returns -ENOSPC without a send wait (FreeRTOS_send,
+         * FreeRTOS_Sockets.c); the request waits, as for EWOULDBLOCK, until an acknowledgement frees the stream and the
+         * socket's wake callback runs the service again, or until its bound. */
+        if(!result||result==-pdFREERTOS_ERRNO_EWOULDBLOCK||(record->tcp&&result==-pdFREERTOS_ERRNO_ENOSPC))return;
         reply(s,p,result>0?SUNSTONE_NET_OK:SUNSTONE_NET_IO,result,NULL,0,NULL);return;
     case SUNSTONE_NET_RECEIVE:{
         uint8_t bytes[SUNSTONE_NET_BYTES];socklen_t peer_bytes=sizeof(peer);
