@@ -41,7 +41,7 @@ enum {VE_CHECK_REGION_FRAME = 0, VE_CHECK_REGION_JPEG = 1};
 /* One streamed picture: the stamps of its answer, and the first eight bytes of the file's SHA-256. */
 struct venc_check_picture {
     uint64_t submit_ticks, trigger_ticks, irq_ticks, done_ticks, busy_ticks;
-    uint32_t bytes, status, sequence, textured;
+    uint32_t bytes, status, sequence, textured, same; /* same: 1 when the file equals the stream's first picture of its kind */
     int32_t result;
     uint8_t sha[8];
 };
@@ -204,7 +204,7 @@ void venc_check_main(const struct ss_grant *grant)
             /* 1. The smooth picture alone: the executor's full sequence. */
             job = (struct ss_video_encode_jpeg){VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG, 0, 0,
                 VENC_CHECK_FRAME_BYTES, VE_CHECK_SMOOTH_OUT, SS_VIDEO_FORMAT_NV12, VENC_CHECK_WIDTH, VENC_CHECK_HEIGHT, 75,
-                VENC_CHECK_WIDTH};
+                VENC_CHECK_WIDTH, SS_VIDEO_ENCODE_HASH};
             const uint64_t c = ss_counter_ticks();
             result.encode_result = (uint32_t)finish_call(encode);
             result.call_ticks = ss_counter_ticks() - c;
@@ -227,7 +227,7 @@ void venc_check_main(const struct ss_grant *grant)
                         struct ss_video_encode_jpeg j = {VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG,
                             textured ? VE_CHECK_SLOT_IN : 0, (uint64_t)(submitted % 8u) * VE_CHECK_SLOT_OUT,
                             VENC_CHECK_FRAME_BYTES, textured ? VE_CHECK_SLOT_OUT : VE_CHECK_SMOOTH_OUT, SS_VIDEO_FORMAT_NV12,
-                            VENC_CHECK_WIDTH, VENC_CHECK_HEIGHT, 75, VENC_CHECK_WIDTH};
+                            VENC_CHECK_WIDTH, VENC_CHECK_HEIGHT, 75, VENC_CHECK_WIDTH, 0};
                         const int r = ss_video_encode_submit(&j);
                         if (r != 1) { if (r < 0) reaped = VE_CHECK_STREAM; break; }
                         ++submitted;
@@ -239,10 +239,16 @@ void venc_check_main(const struct ss_grant *grant)
                         if (r == 0) break;
                         const unsigned textured = reaped % 4u == 3u;
                         record_picture(&result, reaped, textured, r, &d);
+                        const uint8_t *file = jpeg + (uint64_t)(reaped % 8u) * VE_CHECK_SLOT_OUT;
                         if (r == 1 && textured && !result.textured_bytes && d.output_bytes <= VE_CHECK_TEXTURED_MAX) {
                             result.textured_bytes = d.output_bytes;
-                            memcpy(result.textured, jpeg + (uint64_t)(reaped % 8u) * VE_CHECK_SLOT_OUT, d.output_bytes);
+                            memcpy(result.textured, file, d.output_bytes);
                         }
+                        /* Every smooth file must be the full sequence's (the single picture above), every textured one the first. */
+                        if (r == 1)
+                            result.pictures[reaped].same = textured ? (d.output_bytes == result.textured_bytes &&
+                                !memcmp(result.textured, file, d.output_bytes))
+                                : (d.output_bytes == result.jpeg_bytes && !memcmp(result.jpeg, file, d.output_bytes));
                         ++reaped;
                         moved = 1;
                         if (r < 0) { reaped = VE_CHECK_STREAM; break; }
@@ -267,7 +273,7 @@ void venc_check_main(const struct ss_grant *grant)
                 const uint32_t planes = (uint32_t)(((uint64_t)cfg->stride * cfg->height * 3u + 1u) / 2u);
                 fill_picture(frame, cfg->width, cfg->height, cfg->stride, cfg->format);
                 job = (struct ss_video_encode_jpeg){VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG, 0, 0, planes, 1048576u,
-                    cfg->format, cfg->width, cfg->height, cfg->quality, cfg->stride};
+                    cfg->format, cfg->width, cfg->height, cfg->quality, cfg->stride, 0};
                 const int r = finish_call(encode);
                 struct ss_video_encode_done d;
                 memset(&d, 0, sizeof(d));
@@ -289,6 +295,8 @@ void venc_check_main(const struct ss_grant *grant)
             if (result.grid_count == VE_CHECK_GRID) {
                 for (unsigned k = 0; k < 4u; ++k)
                     fill_picture(frame + (size_t)k * VE_CHECK_720_IN, 1280, 720, 1280, SS_VIDEO_FORMAT_NV12);
+                static uint8_t first720[131072];
+                uint32_t first720_bytes = 0;
                 unsigned submitted = 0, reaped = 0;
                 result.stream720_start_ticks = ss_counter_ticks();
                 while (reaped < VE_CHECK_STREAM720) {
@@ -298,7 +306,7 @@ void venc_check_main(const struct ss_grant *grant)
                     while (submitted < VE_CHECK_STREAM720) {
                         struct ss_video_encode_jpeg j = {VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG,
                             (uint64_t)(submitted % 4u) * VE_CHECK_720_IN, VE_CHECK_720_OUT0 + (uint64_t)(submitted % 4u) * VE_CHECK_SLOT_OUT,
-                            1382400u, VE_CHECK_SLOT_OUT, SS_VIDEO_FORMAT_NV12, 1280, 720, 75, 1280};
+                            1382400u, VE_CHECK_SLOT_OUT, SS_VIDEO_FORMAT_NV12, 1280, 720, 75, 1280, 0};
                         const int r = ss_video_encode_submit(&j);
                         if (r != 1) { if (r < 0) reaped = VE_CHECK_STREAM720; break; }
                         ++submitted;
@@ -313,6 +321,14 @@ void venc_check_main(const struct ss_grant *grant)
                         p->irq_ticks = d.irq_ticks; p->done_ticks = d.done_ticks; p->busy_ticks = d.busy_ticks;
                         p->bytes = d.output_bytes; p->status = d.status; p->sequence = d.sequence;
                         memcpy(p->sha, d.sha256, sizeof(p->sha));
+                        {
+                            const uint8_t *file = jpeg + VE_CHECK_720_OUT0 + (uint64_t)(reaped % 4u) * VE_CHECK_SLOT_OUT;
+                            if (r == 1 && reaped == 0 && d.output_bytes <= sizeof(first720)) {
+                                first720_bytes = d.output_bytes;
+                                memcpy(first720, file, d.output_bytes);
+                            }
+                            if (r == 1) p->same = d.output_bytes == first720_bytes && !memcmp(first720, file, d.output_bytes);
+                        }
                         ++reaped; moved = 1;
                         if (r < 0) { reaped = VE_CHECK_STREAM720; break; }
                     }

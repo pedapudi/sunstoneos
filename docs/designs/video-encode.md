@@ -217,6 +217,48 @@ from r = 6.5625 for chroma at q = 9 (standard 4.5), with no block on the wrong s
 picture's chroma gap: its energy is nearly all DC. Two divisors fix two points; the quality grid supplies more, from which the arithmetic
 can be derived rather than fitted.
 
+## The grid: any size, quality and format
+
+The part takes any picture whose sides are 1 to 8,192 (at most 64 megapixels), a stride of at least the width, one of the four 4:2:0 formats
+(NV12, NV21, I420, YV12) and a quality from 10 to 99; `ss_video_encode_caps` reports it, and a job outside it is refused with the step
+`ENCODE_PARAMS`. The library raises a quality below 10 to 10 and lowers 100 to 99, so the driver refuses what it would approximate.
+
+**Derivation.** `tools/jpeg-encode-trace.py` runs the pinned library's own instructions (the stage 1 trace, generalised in size, stride, format
+and quality) and records every register write and the file header. Each register is a closed form of the picture; the forms hold for every
+picture of the grid (checks/video-encode-grid.py compares the executor with the library for 30 pictures, refuses 7 and refuses 16 mutants):
+
+| Register | Value |
+| --- | --- |
+| ENCPP+0x00, +0x2c | the size in 8-pixel units: ceil(width / 8) and ceil(height / 8), packed high to low in +0x00 and swapped in +0x2c |
+| ENCPP+0x04, +0x14 | ceil(width / 16), the 16-pixel columns, in bits 31:16 and alone |
+| ENCPP+0x08 | 0x00020001 with the format code in bits 31:24: NV12 0x00, NV21 0x20, I420 0xc0, YV12 0xd0 |
+| ENCPP+0x78, +0x7c, +0x80 | luma at the picture's address; the chroma at stride * height beyond it; the third plane a quarter of that beyond the second |
+| ENC+0x04 | 0xc0000000 and the DC reciprocals: 1024 / q rounded for the chroma DC divisor (bits 25:16) and the luma one (bits 15:0) |
+| ENC+0xbe4 | the 128 quantiser words, luma then chroma in natural order: (q >> 1) << 16, then 65536 / q + 1 limited to 0xffff |
+| the file | the 623-byte header, with the two tables of the quality (the standard tables scaled by 5000 / q below 50, 200 - 2 q from there, rounded and limited to 1 to 255), the frame header's height and width, and the standard Huffman tables |
+
+The chroma at stride * height and the third plane at a quarter beyond it describe NV12 and NV21 as well (the library programs the same
+addresses for every format); the board runs confirmed the four layouts. The part reads whole 16 by 16 blocks: the right-hand columns of a
+partial block come from the stride's padding and the bottom rows from whatever follows the picture, and the header's size crops them. A picture whose
+height is not a multiple of 8 therefore has a last block row that the host cannot predict; the host judges the blocks that lie inside.
+
+**Stream starts.** A picture after the first writes the job words, then the size and format words only when they differ from the previous picture's,
+then the DC reciprocals and the 128 quantiser words only when its quality differs (checks/video-encode-stream.py proves the register file equals the
+full sequence's over such chains).
+
+**Board result** (run `1796824409619545820-6fd9fb67`, port 3-1). The eight grid pictures: 1280 by 720 NV12 q75, 1920 by 1080 I420 q90 (264,760
+bytes), 320 by 240 NV21 q50, 176 by 144 YV12 q25, 100 by 50 NV12 q75 on a stride of 112, 64 by 64 I420 q99, 640 by 480 NV21 q10, and 1024 by 16 YV12 q75
+all produced files with the right frame header and tables, whose whole-block PSNR is within 2 dB of the prediction (or above 45 dB, where the standard pipeline
+is nearly exact and the gap is not a judgement of the device). Streams:
+
+| Picture size | Pictures per second | Encode | p99 latency (queue of 4) | Owner CPU per picture |
+| --- | --- | --- | --- | --- |
+| 640 by 480 | 871 | 1.123 ms | 2.30 ms | 69 us, 6 percent of the encode |
+| 1280 by 720 | 296 | 3.353 ms | 6.76 ms | 120 us, 3.6 percent |
+
+The device idles 25 us between pictures. The digest of the file is now optional (`SS_VIDEO_ENCODE_HASH`): software SHA-256 of a 53 KB file was
+0.4 ms of the 0.72 ms the owner first spent per 720p picture.
+
 ## Stages
 
 1. One JPEG encode of a 640 by 480 frame generated on the board, decoded on the host and compared by PSNR with the

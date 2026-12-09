@@ -49,8 +49,12 @@ struct ss_video_encode_jpeg {
     uint32_t input_bytes, output_bytes;
     uint32_t format, width, height, quality;
     uint32_t stride; /* the pitch of the planes in bytes, at least width */
+    uint32_t flags;  /* SS_VIDEO_ENCODE_HASH */
 };
-/* The answer to an encode: the compressed size, the SHA-256 of the written file, the encoder's status word at
+/* Ask for the SHA-256 of the written file in the answer. It costs the owner a pass over the file (about 8 us a kilobyte), which an
+ * application that does not need the digest should not pay. */
+#define SS_VIDEO_ENCODE_HASH 1u
+/* The answer to an encode: the compressed size, the SHA-256 of the written file (zero unless the job asked for it), the encoder's status word at
  * completion and the system counter (24 MHz) at the trigger, at the completion interrupt and when the output was
  * written; busy_ticks is the owner's CPU time for the picture (staging, programming, completion and copy-out), which
  * excludes the wait for the device. */

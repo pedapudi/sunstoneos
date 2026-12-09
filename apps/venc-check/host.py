@@ -67,13 +67,14 @@ RECORD = (('magic', 'I', 1), ('bytes', 'I', 1), ('entry', 'I', len(WORDS)), ('st
           ('owner_verified_us', 'Q', 1), ('requested_ticks', 'Q', 1), ('started_ticks', 'Q', 1), ('closed_ticks', 'Q', 1),
           ('transition', TRANSITION, 1), ('encode', ENCODE, 1))
 CAPS = (('formats', 'I', 1), ('width_min', 'I', 1), ('width_max', 'I', 1), ('height_min', 'I', 1),
-        ('height_max', 'I', 1), ('quality_min', 'I', 1), ('quality_max', 'I', 1), ('max_output_bytes', 'I', 1))
+        ('height_max', 'I', 1), ('quality_min', 'I', 1), ('quality_max', 'I', 1), ('max_output_bytes', 'I', 1),
+        ('max_stride', 'I', 1), ('max_pixels', 'I', 1))
 DONE = (('magic', 'I', 1), ('bytes', 'I', 1), ('width', 'I', 1), ('height', 'I', 1), ('output_bytes', 'I', 1),
         ('status', 'I', 1), ('sha256', 'B', 32), ('trigger_ticks', 'Q', 1), ('irq_ticks', 'Q', 1),
         ('done_ticks', 'Q', 1), ('busy_ticks', 'Q', 1), ('submit_ticks', 'Q', 1), ('sequence', 'I', 1),
         ('reserved', 'I', 1))
 PICTURE = (('submit_ticks', 'Q', 1), ('trigger_ticks', 'Q', 1), ('irq_ticks', 'Q', 1), ('done_ticks', 'Q', 1),
-           ('busy_ticks', 'Q', 1), ('bytes', 'I', 1), ('status', 'I', 1), ('sequence', 'I', 1), ('textured', 'I', 1),
+           ('busy_ticks', 'Q', 1), ('bytes', 'I', 1), ('status', 'I', 1), ('sequence', 'I', 1), ('textured', 'I', 1), ('same', 'I', 1),
            ('result', 'i', 1), ('sha', 'B', 8))
 STREAM = 64
 STREAM720 = 32
@@ -84,6 +85,8 @@ ENTRY = (('width', 'I', 1), ('height', 'I', 1), ('stride', 'I', 1), ('format', '
          ('submit_ticks', 'Q', 1), ('trigger_ticks', 'Q', 1), ('irq_ticks', 'Q', 1), ('done_ticks', 'Q', 1), ('busy_ticks', 'Q', 1),
          ('sha', 'B', 8))
 GRID_TOLERANCE_DB = 2.0
+VISUALLY_LOSSLESS_DB = 45.0  # above it a plane's gap to an exactly rounded one is no judgement of the device (a plane the standard
+# pipeline reproduces exactly has an infinite prediction)
 SMOOTH_MAX = 32768
 TEXTURED_MAX = 262144
 RESULT = (('magic', 'I', 1), ('stage', 'I', 1), ('status', 'I', 1), ('open_result', 'I', 1), ('close_result', 'I', 1),
@@ -490,8 +493,10 @@ def grid_failures(r):
         entries.append(g)
         if not (g['soi_eoi'] and g['size_ok'] and g['tables_ok']):
             f.append(f"grid {g['picture']}: file {g['soi_eoi']} size {g['size_ok']} tables {g['tables_ok']}")
-        if min(g['gap_db'].values()) < -GRID_TOLERANCE_DB:
-            f.append(f"grid {g['picture']}: PSNR {g['psnr_db']} is more than {GRID_TOLERANCE_DB} dB under the prediction {g['predicted_db']}")
+        low = [n for n in g['psnr_db'] if g['psnr_db'][n] < min(g['predicted_db'][n] - GRID_TOLERANCE_DB, VISUALLY_LOSSLESS_DB)]
+        if low:
+            f.append(f"grid {g['picture']}: PSNR {g['psnr_db']} of {low} is more than {GRID_TOLERANCE_DB} dB under the prediction "
+                     f"{g['predicted_db']} and under {VISUALLY_LOSSLESS_DB} dB")
     return f, entries
 
 
@@ -519,13 +524,9 @@ def stream_failures(r):
     bad = [i for i, x in enumerate(p) if x['result'] != 1]
     if bad:
         f.append(f'pictures refused or failed: {bad[:8]}')
-    smooth = [x['sha'] for x in p if not x['textured'] and x['result'] == 1]
-    textured = {x['sha'] for x in p if x['textured'] and x['result'] == 1}
-    first = hashlib.sha256(bytes.fromhex(r['jpeg'])).digest()[:8].hex() if r['jpeg'] else ''
-    if set(smooth) != {first}:
-        f.append(f'smooth pictures differ from the first picture (full sequence): {len(set(smooth))} distinct, first {first}')
-    if len(textured) != 1:
-        f.append(f'textured pictures differ from one another: {len(textured)} distinct')
+    different = [i for i, x in enumerate(p) if x['result'] == 1 and not x['same']]
+    if different:
+        f.append(f'pictures that differ from the first of their kind (the full sequence\'s, for the smooth ones): {different[:8]}')
     return f
 
 
@@ -568,10 +569,12 @@ def main():
     if args.jpeg_out:
         args.jpeg_out.write_bytes(bytes.fromhex(r['jpeg']))
     pic = picture(r) if r['jpeg'] else {'frame_regenerated': False, 'file': {}, 'quantiser': {}, 'max_gap_db': 99}
-    problems = (judge(r, pic) + stream_failures(r)) if r['jpeg'] else ['no JPEG in the result']
+    grid_f, grid = grid_failures(r) if r['jpeg'] else ([], [])
+    problems = (judge(r, pic) + stream_failures(r) + grid_f) if r['jpeg'] else ['no JPEG in the result']
     print(json.dumps({'report': report(r, pic) if r['jpeg'] else None,
                       'stream': stream_report(r) if r['stream_reaped'] == STREAM else None,
-                      'textured': textured_picture(r) if r['textured'] else None, 'failures': problems}, indent=1))
+                      'stream720': stream_report(r, 'pictures720') if r['stream720_reaped'] == STREAM720 else None,
+                      'grid': grid, 'textured': textured_picture(r) if r['textured'] else None, 'failures': problems}, indent=1))
     return 1 if problems else 0
 
 

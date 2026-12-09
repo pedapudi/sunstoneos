@@ -618,7 +618,7 @@ static void frame_publish(struct ve_slot *f,unsigned seq,uint32_t n,uint64_t fin
     int ok=n<=f->out_cap&&aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)f->dst,((size_t)n+4095u)&~(size_t)4095u);
     if(!ok){f->result=refuse(VE_STEP_ENCODE_SMALL,n);return;}
     f->dst[n-2]=0xff;f->dst[n-1]=0xd9;
-    storage_digest_bytes(f->dst,n,f->done.sha256);
+    if(f->job.flags&SS_VIDEO_ENCODE_HASH)storage_digest_bytes(f->dst,n,f->done.sha256);
     fill_geometry(f);f->done.output_bytes=n;f->done.done_ticks=ss_counter_ticks();
     f->done.sequence=seq;f->done.submit_ticks=f->begin_ticks;
     f->done.busy_ticks=f->prepare_ticks+(f->done.done_ticks-finish_from);
