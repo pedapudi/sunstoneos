@@ -828,6 +828,15 @@ start, firmware version, channel access and coexistence. The power-control
 writes are also suspect: 4 to register 2 before binding, where the vendor writes
 it after, and the sleep after 30 ms idle.
 
+Run 1796825284539023371-5a4fa768 moved the runtime's power sequence after
+binding, as the vendor orders it, and recorded the fault site for management
+failures. Stack start, the firmware version and the power table were confirmed;
+calibration (`0x0069`) then went unanswered for 499 ms, with no receive record and
+no interrupt, and the worker's 500 ms bound failed the session. Calibration had
+answered within that bound when it came first. The vendor waits 6 s for every
+confirmation (`RWNX_80211_CMD_TIMEOUT_MS`), so the Wi-Fi command bound is now
+6 s.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
