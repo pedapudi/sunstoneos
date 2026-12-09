@@ -1,8 +1,9 @@
 # Autonomous card boot that always returns the board to FEL
 
-**Status: stages 0 to 3 run on port 3-3 on 2026-12-08; stage 4's card
-writes and boot-once run passed on ports 3-3 and 3-1 on 2026-12-09, and its
-power cycle waits for the owner.** It
+**Status: autonomous card boot is board-qualified on port 3-3 (stage 4
+passed on 2026-12-09).** Stages 0 to 3 ran on port 3-3 on 2026-12-08. Port
+3-1 holds the same layout and passed stage 4's boot-once run; its power
+cycle has not been run. It
 builds on the first-stage gate that the port 3-3 card has held since
 2026-11-12 ([card-fel-recovery.md](card-fel-recovery.md)), the WDT0 chain
 analysis in [card-boot-chain.md](card-boot-chain.md), the slot layout in
@@ -1105,6 +1106,19 @@ GP2 `0x0c0240b1`, LAST `0x01115000`, FAULT 0, FAR `0x7d1c0955`, ESR 16, ELR
 TOC1 and a flagged slot B generation 2 and passed the same run
 ([Port 3-1's card](#port-3-1s-card)). Both cards now boot their flagged slot
 on any power-up, and either board can take step 3.
+
+**Step 3 and 4, passed on 2026-12-09 on port 3-3.** The owner replugged
+port 3-3. The next contact was the first contact of an unrelated run
+(`1796806319758883979-5cd2eb7e`), which read, before writing anything, GP2
+`0x0c0240b1` (warm record, cold flag clear, mode `0xb1`), the marker
+`0x16aa16aa`, LAST `0x01115000` with a new session tag, FAULT 0, FAR
+`0x7d1c0955`, ESR 16 and ELR `0x52534c54`: the words of the boot-once run of
+step 2. No run had requested a boot-once since step 2, and the contact before
+the power cycle held other words, so the power-up booted the card. Only slot
+A generation 7 carries the flag, and stage 2 enters without ONCE only a
+flagged slot, so the boot took the autonomous path. The record is
+`card-boot-stage4-power-up-3-3` in `docs/evidence/card-fel-recovery.jsonl`.
+The return time after power-up was not measured.
 
 **What we can measure without the owner.**
 
