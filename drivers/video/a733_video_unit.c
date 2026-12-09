@@ -179,6 +179,17 @@ int a733_video_unit_write(struct a733_video_unit *u,uintptr_t a,unsigned width,u
     if(u->ops.write(u->cookie,a,width,v)!=1){u->uncertain=1;u->last_address=a;return a733_video_unit_fail(u);}
     return 1;
 }
+int a733_video_unit_write_batch(struct a733_video_unit *u,uintptr_t base,const uint32_t (*pairs)[2],unsigned n)
+{
+    if(u->failed||!u->locked||!pairs||!n)return a733_video_unit_fail(u);
+    if(!u->ops.write_batch) {
+        for(unsigned i=0;i<n;++i)if(a733_video_unit_write(u,base+pairs[i][0],4,pairs[i][1])!=1)return -1;
+        return 1;
+    }
+    u->last_address=base+pairs[n-1][0];
+    if(u->ops.write_batch(u->cookie,base,pairs,n)!=1){u->uncertain=1;return a733_video_unit_fail(u);}
+    return 1;
+}
 int a733_video_unit_check(struct a733_video_unit *u,uintptr_t a,uint32_t mask,uint32_t expected)
 {uint32_t v;return a733_video_unit_read(u,a,&v)==1&&(v&mask)==expected;}
 int a733_video_unit_update(struct a733_video_unit *u,uintptr_t a,uint32_t mask,uint32_t value)
@@ -428,6 +439,18 @@ int a733_video_unit_native_read(uintptr_t a,uint32_t *out)
     *out=a733_mmio_read32_dsb_sy_both(a);return 1;
 #else
     (void)a;(void)out;return -1;
+#endif
+}
+int a733_video_unit_native_write_batch(uintptr_t base,const uint32_t (*pairs)[2],unsigned n)
+{
+#ifdef __aarch64__
+    if((base&0xfff)||!n||!device(base))return -1;
+    for(unsigned i=0;i<n;++i)if(pairs[i][0]>=0x1000||(pairs[i][0]&3))return -1;
+    a733_mmio_dsb_sy();
+    for(unsigned i=0;i<n;++i)a733_mmio_write32(base+pairs[i][0],pairs[i][1]);
+    a733_mmio_dsb_sy();return 1;
+#else
+    (void)base;(void)pairs;(void)n;return -1;
 #endif
 }
 int a733_video_unit_native_write(uintptr_t a,unsigned width,uint32_t owned,uint32_t value)

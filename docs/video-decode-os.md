@@ -58,6 +58,16 @@ The record names the word a refused comparison judged and why the unit failed ([
 
 The image of that run fails the first two cases.
 
+## The programming as batches
+
+The executor's 659 programming writes took about 6.5 us each when written one to a poll (a register-lock hold, lease checks and clock reads each), 4.3 ms of the
+decode's 8 ms. The service runs the executor with `write_many` (`a733_video_platform_jpeg_write_many`, opt-in: the platform's table leaves it NULL, so
+the other bindings and models keep single writes): word 0, then words 2 to 657 in chunks of 64, each chunk one hold with every offset allowlisted before its first
+store, plain stores to the Device mapping and one barrier after the last (the encoder's batch, `a733_video_unit_write_batch`); the byte write at 0x11b and the
+trigger at 0x118 stay single. The 661 writes and their values are unchanged: `checks/video-cold.py` holds the digest of the model's log (the single-write path's) and
+refuses a batch that changes a value, a chunk size, or the register lock. Board run `1796825653925532711-6a3ca539` (port 3-1, the same fixture and top points): the
+request to the trigger fell from 4,338.7 to 618.8 us and the decode request from 8,055.7 to 4,341 us; the output equals the reference and the interrupt and drain times are unchanged (14.0 and 42.3 us).
+
 ## The board record
 
 The class interface carries no register dump. An image built with `SUNSTONE_VIDEO_DECODE_MEASURE` (the vdec-check image) also keeps the board record, `struct vdec_check_record` in apps/vdec-check/record.h, which the application copies with `vdec_check_record` after each call (6,120 bytes). Its first 560 bytes are the open and close record:
