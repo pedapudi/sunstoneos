@@ -4,8 +4,8 @@
  * the binding's a733_video_encoder_open: it requests PCK600 domain 3 through the shared power-domain owner, and its cold
  * start opens the encoder's MBUS clock gate, releases reset, opens the bus gate, programs PLL_VE1 to 624 MHz and opens
  * the module gate; it then reads the encoder identity. An encode runs one JPEG picture through the executor: the
- * application's picture staged in the owner's guarded buffer mapped for master 3, completion on INTID 80, then the copy
- * of the file into the application's region. Close masks INTID 80, detaches the master and runs the binding's
+ * application's own regions mapped for master 3 with their cache lines maintained by range (no copy of the picture or
+ * the file), completion on INTID 80, then the end-of-image marker and the file's hash. Close masks INTID 80, detaches the master and runs the binding's
  * a733_video_encoder_close: module gate, bus gate, reset, then PLL_VE1 disabled; domain 3 stays ON. The service is the
  * decoder's (apps/os/video_decode.c) with the encoder's registers and one picture geometry; the two share no state. */
 #include "os.h"
@@ -17,6 +17,7 @@
 #include "a733_video_encode_platform.h"
 #include "device-fault.h"
 #include "dma_address_width.h"
+#include "aarch64_device_memory.h"
 #include "gicv3_spi.h"
 #include "iommu.h"
 #include "owner-memory.h"
@@ -56,7 +57,6 @@
 /* The bound on the completion interrupt after the trigger, inside the encode's own VE_CALL_US. */
 #define VE_JOB_US 100000u
 #define VE_GUARD 4096u /* an unmapped page on each side of every encoder buffer, in memory and in device addresses */
-#define VE_POISON 0xa5u
 #define VE_TOKEN VE_OWNER
 /* The one geometry of the first part: VGA NV12, quality 75 (a733_video_jpeg_encode.h). */
 #define VE_WIDTH 640u
@@ -78,8 +78,8 @@ enum {
     VE_STEP_ENCODE_IOMMU_FAULT, VE_STEP_ENCODE_GUARD,
     VE_STEP_CLOSE=40, VE_STEP_CLOSED_WORDS, VE_STEP_CLOSE_GIC, VE_STEP_CLOSE_DETACH
 };
-/* One encoder buffer: guard page, the mapped pages, guard page; its device addresses are likewise reserved with an
- * unmapped page on each side. */
+/* One mapped extent of an application region: its CPU address (the region's memory is identity-mapped, so also its
+ * physical address), the device address reserved for it with an unmapped page on each side, and its whole pages. */
 struct ve_buffer {uint8_t *cpu;uint64_t iova;uint32_t mapped,used;};
 const struct large_slot *os_large_slot(unsigned index);
 static TaskHandle_t owner;
@@ -152,7 +152,8 @@ static int memory(void *cookie,uint64_t token,const struct a733_jpeg_encode_job 
 {
     (void)cookie;(void)d;
     const struct ve_buffer *b=ve.buffer;
-    if(token!=VE_TOKEN||j->input_iova!=b[0].iova||j->output_iova!=b[1].iova)return -1;
+    if(token!=VE_TOKEN||j->input_iova!=b[0].iova||j->output_iova!=b[1].iova||j->input_capacity!=b[0].mapped||
+       j->output_capacity!=b[1].mapped)return -1;
     if(ve.attached)return 1;
     const struct a733_iommu_span spans[2]={
         {b[0].iova,(uintptr_t)b[0].cpu,b[0].mapped,A733_IOMMU_READ},
@@ -181,6 +182,15 @@ static int copied(void *cookie,uint64_t token,size_t bytes,uint64_t d)
     }
     __asm__ volatile("dsb sy":::"memory");
     return 1;
+}
+static int logged_many(void *v,uint64_t token,const uint32_t (*pairs)[2],unsigned n,uint64_t d)
+{
+    const int r=a733_encode_platform_jpeg_ops()->write_many(v,token,pairs,n,d);
+    if(r==1)for(unsigned i=0;i<n;++i){
+        RECORD(if(ve.writes<VENC_CHECK_LOG){ve.info.encode.log[ve.writes][0]=pairs[i][0];ve.info.encode.log[ve.writes][1]=pairs[i][1];})
+        ++ve.writes;
+    }
+    return r;
 }
 /* The executor's write, logged: every encoder write of the picture, in order. */
 static int logged_write(void *v,uint64_t token,uint32_t off,uint32_t value,uint64_t d)
@@ -367,28 +377,14 @@ static const struct large_slot *region(uint32_t index,uint64_t offset,uint32_t b
         return NULL;
     return offset<=l->bytes&&bytes<=l->bytes-offset?l:NULL;
 }
-/* A buffer of used bytes in whole pages between two poisoned guard pages that no master maps. */
-static int buffer(struct ve_buffer *b,uint32_t used)
+/* The device addresses of an extent: its pages mapped between two device pages that nothing maps, so that a transfer past
+ * either end faults in the IOMMU instead of reaching the next memory (os_iommu_scan after the encode). */
+static int map_extent(struct ve_buffer *b,uint8_t *cpu,uint32_t mapped,uint32_t used)
 {
-    const uint32_t mapped=(used+4095u)&~4095u;
-    const uint64_t bytes=(uint64_t)mapped+2u*VE_GUARD;
-    uint8_t *a=os_owner_memory_below(bytes,4096,OS_MEMORY_DEVICE,A733_IOMMU_PHYSICAL_LIMIT);
     uint64_t iova=0;
-    if(!a||os_iommu_iova(bytes,4096,&iova)!=1)return 0;
-    memset(a,VE_POISON,VE_GUARD);memset(a+VE_GUARD+mapped,VE_POISON,VE_GUARD);
-    *b=(struct ve_buffer){a+VE_GUARD,iova+VE_GUARD,mapped,used};
+    if(os_iommu_iova((uint64_t)mapped+2u*VE_GUARD,4096,&iova)!=1)return 0;
+    *b=(struct ve_buffer){cpu,iova+VE_GUARD,mapped,used};
     return 1;
-}
-/* 0 when every guard byte, and the picture buffer's bytes past the picture, still hold the poison; otherwise the
- * buffer (1 picture, 2 output) of the first change, with 0x10 for the picture buffer's tail. */
-static uint32_t guards(void)
-{
-    for(unsigned i=0;i<2;++i){
-        const struct ve_buffer *b=&ve.buffer[i];
-        const volatile uint8_t *g=b->cpu-VE_GUARD;
-        for(uint32_t k=0;k<VE_GUARD;++k)if(g[k]!=VE_POISON||g[VE_GUARD+b->mapped+k]!=VE_POISON)return 1u+i;
-    }
-    return 0;
 }
 static int gic_words(uint32_t w[3])
 {
@@ -440,9 +436,10 @@ static int advance_to(enum a733_jpeg_encode_state state)
     return 1;
 }
 /* One JPEG picture (include/sunstone_video_encode.h): the parameters checked against the part, the picture copied into
- * the owner's guarded buffer, then the executor: identity, preparation (master 3 attached by memory), the resets,
- * enables, programming and the quantiser up to the trigger, INTID 80 enabled, the trigger, the completion interrupt, the
- * acknowledgment, the bit count and the fault scan. Then the guards, the copy of the file and its hash. */
+ * mapped in place for master 3 and cleaned by range, then the executor: identity, preparation (master 3 attached by
+ * memory), the resets, enables, programming and the quantiser up to the trigger, INTID 80 enabled, the trigger, the
+ * completion interrupt, the acknowledgment, the bit count and the fault scan. Then the output's lines dropped by range, the
+ * end-of-image marker and the file's hash. */
 static int do_encode(void)
 {
     struct ss_video_encode_done *o=&ve.done;
@@ -459,37 +456,49 @@ static int do_encode(void)
     if(j->format!=SS_VIDEO_FORMAT_NV12||j->width!=VE_WIDTH||j->height!=VE_HEIGHT||j->quality!=VE_QUALITY)
         return refuse(VE_STEP_ENCODE_PARAMS,j->format<<24|j->quality);
     if(j->input_bytes!=A733_JPEG_ENCODE_RAW_BYTES)return refuse(VE_STEP_ENCODE_INPUT,2);
-    const struct large_slot *in=region(j->input_region,j->input_offset,j->input_bytes,0);
-    const struct large_slot *out=region(j->output_region,j->output_offset,j->output_bytes,1);
+    /* The device reads and writes the application's own pages: both extents start on a page and the output is whole pages,
+     * so that the device's mapping covers nothing else. */
+    if((j->input_offset&4095)||(j->output_offset&4095)||(j->output_bytes&4095)||j->output_bytes<A733_JPEG_ENCODE_MIN_CAPACITY)
+        return refuse(VE_STEP_ENCODE_OUTPUT,3);
+    const uint32_t in_pages=(j->input_bytes+4095u)&~4095u;
+    const uint32_t out_cap=j->output_bytes>A733_JPEG_ENCODE_CAPACITY?A733_JPEG_ENCODE_CAPACITY:j->output_bytes;
+    const struct large_slot *in=region(j->input_region,j->input_offset,in_pages,0);
+    const struct large_slot *out=region(j->output_region,j->output_offset,out_cap,1);
     if(!in)return refuse(VE_STEP_ENCODE_INPUT,0);
     if(!out)return refuse(VE_STEP_ENCODE_OUTPUT,0);
-    const uint8_t *src=(const uint8_t *)(uintptr_t)(in->base+j->input_offset);
+    uint8_t *src=(uint8_t *)(uintptr_t)(in->base+j->input_offset);
     uint8_t *dst=(uint8_t *)(uintptr_t)(out->base+j->output_offset);
-    if((uintptr_t)src<(uintptr_t)dst+j->output_bytes&&(uintptr_t)dst<(uintptr_t)src+j->input_bytes)
+    if((uintptr_t)src<(uintptr_t)dst+out_cap&&(uintptr_t)dst<(uintptr_t)src+in_pages)
         return refuse(VE_STEP_ENCODE_OUTPUT,1);
+    if((uint64_t)(uintptr_t)src+in_pages>A733_IOMMU_PHYSICAL_LIMIT||(uint64_t)(uintptr_t)dst+out_cap>A733_IOMMU_PHYSICAL_LIMIT)
+        return refuse(VE_STEP_ENCODE_MEMORY,2);
     ve.encoded=1;
     struct ve_buffer *b=ve.buffer;
-    if(!buffer(&b[0],A733_JPEG_ENCODE_DMA_INPUT_BYTES)||!buffer(&b[1],A733_JPEG_ENCODE_CAPACITY))
+    if(!map_extent(&b[0],src,in_pages,j->input_bytes)||!map_extent(&b[1],dst,out_cap,out_cap))
         return refuse(VE_STEP_ENCODE_MEMORY,0);
-    /* The picture, then the poison beyond it that the guard scan keeps watching, and the CPU's file header, which the
-     * part's entropy data follows. */
-    memcpy(b[0].cpu,src,A733_JPEG_ENCODE_RAW_BYTES);
-    memset(b[0].cpu+A733_JPEG_ENCODE_RAW_BYTES,VE_POISON,A733_JPEG_ENCODE_DMA_INPUT_BYTES-A733_JPEG_ENCODE_RAW_BYTES);
-    memcpy(b[1].cpu,a733_jpeg_encode_header,A733_JPEG_ENCODE_HEADER_BYTES);
+    /* The CPU's file header, which the part's entropy data follows, then the caches by range: the picture cleaned to memory
+     * for the device to read, and every line of the output cleaned and invalidated, so that no dirty line of the
+     * application's earlier writes is written back over the file. */
+    memcpy(dst,a733_jpeg_encode_header,A733_JPEG_ENCODE_HEADER_BYTES);
+    RECORD(const uint64_t maintenance_from=ss_counter_ticks();)
+    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN,(uintptr_t)src,in_pages)||
+       !aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)dst,out_cap))return refuse(VE_STEP_ENCODE_MEMORY,1);
+    RECORD(ve.info.encode.maintenance_ticks=ss_counter_ticks()-maintenance_from;)
     uint32_t g[3];
     if(!gic_words(g))return refuse(VE_STEP_ENCODE_IRQ,0);
     if((g[0]|g[1]|g[2])&VE_INTID_BIT||atomic_load(&ve.irq_count))
         return refuse(VE_STEP_ENCODE_IRQ,(g[0]&VE_INTID_BIT?4u:0)|(g[1]&VE_INTID_BIT?1u:0)|(g[2]&VE_INTID_BIT?2u:0)|
             atomic_load(&ve.irq_count)<<8);
     static struct a733_jpeg_encode_ops logged_ops;
-    logged_ops=*a733_encode_platform_jpeg_ops();logged_ops.write=logged_write;
-    const struct a733_jpeg_encode_job job={b[0].cpu,A733_JPEG_ENCODE_RAW_BYTES,b[0].iova,b[1].iova,
-        A733_JPEG_ENCODE_DMA_INPUT_BYTES,A733_JPEG_ENCODE_CAPACITY};
+    logged_ops=*a733_encode_platform_jpeg_ops();logged_ops.write=logged_write;logged_ops.write_many=logged_many;
+    const struct a733_jpeg_encode_job job={b[0].cpu,A733_JPEG_ENCODE_RAW_BYTES,b[0].iova,b[1].iova,in_pages,out_cap};
     memset(&ve.run,0,sizeof(ve.run));ve.writes=0;ve.drain_step=0;ve.drain_value=0;
     if(!a733_jpeg_encode_begin(&ve.run,&logged_ops,&ve.platform,&job,ve.limit))return refuse(VE_STEP_ENCODE,2);
     struct a733_jpeg_encode_run *r=&ve.run;
     /* Everything up to the trigger. */
+    RECORD(const uint64_t program_from=ss_counter_ticks();)
     if(advance_to(A733_JPEG_ENCODE_TRIGGER)!=1)return encode_fault(VE_STEP_ENCODE_RUN,at(r));
+    RECORD(ve.info.encode.program_ticks=ss_counter_ticks()-program_from;)
     /* INTID 80 enabled for the trigger only: the handler masks it again on its first interrupt. */
     atomic_store(&ve.irq_seen,0);
     atomic_store_explicit(&ve.armed,1,memory_order_release);
@@ -520,13 +529,12 @@ static int do_encode(void)
         return encode_fault(ve.drain_step?ve.drain_step:VE_STEP_ENCODE_RUN,ve.drain_step?ve.drain_value:at(r));
     RECORD(ve.info.encode.finish_ticks=ss_counter_ticks();
         if(!gic_words(ve.info.encode.gic))return encode_fault(VE_STEP_ENCODE_GIC,0x100);)
-    const uint32_t guard=guards();
-    RECORD(ve.info.encode.guard=guard;)
-    if(guard)return encode_fault(VE_STEP_ENCODE_GUARD,guard);
-    /* The file: the header and entropy data, then the end-of-image marker that the part does not write. */
+    /* The file, in the application's region: the lines the part's writes made stale are dropped by range, then the
+     * end-of-image marker that the part does not write. */
     const size_t n=r->jpeg_bytes;
-    if(n>j->output_bytes)return refuse(VE_STEP_ENCODE_SMALL,(uint32_t)n);
-    memcpy(dst,b[1].cpu,n-2);
+    if(n>out_cap)return refuse(VE_STEP_ENCODE_SMALL,(uint32_t)n);
+    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)dst,(n+4095u)&~(size_t)4095u))
+        return encode_fault(VE_STEP_ENCODE_DRAIN,0x200);
     dst[n-2]=0xff;dst[n-1]=0xd9;
     storage_digest_bytes(dst,n,o->sha256);
     o->width=VE_WIDTH;o->height=VE_HEIGHT;o->output_bytes=(uint32_t)n;o->status=r->status;o->done_ticks=ss_counter_ticks();

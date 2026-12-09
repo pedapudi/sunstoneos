@@ -316,17 +316,28 @@ static int jpeg_write(void *v,uint64_t t,uint32_t o,uint32_t x,uint64_t d)
     if(!p->encoder.prepared||t!=u->token||d!=u->deadline||!a733_encode_jpeg_write_allowed(o))return fail(u);
     return access_write(&p->encoder,o,x);
 }
+/* n writes under one hold: every offset allowlisted before the first write, the leases and the deadline checked at the
+ * hold's start and end by the core's lock and unlock. */
+static int jpeg_write_many(void *v,uint64_t t,const uint32_t (*pairs)[2],unsigned n,uint64_t d)
+{
+    struct a733_encode_platform *p=v;if(!p)return -1;struct a733_video_unit *u=&p->encoder.unit;
+    if(!pairs||!n||!p->encoder.prepared||t!=u->token||d!=u->deadline)return fail(u);
+    for(unsigned i=0;i<n;++i)if(!a733_encode_jpeg_write_allowed(pairs[i][0]))return fail(u);
+    if(lock(u)!=1)return fail(u);
+    for(unsigned i=0;i<n;++i)if(wr(u,VE+pairs[i][0],4,pairs[i][1])!=1)return -1;
+    return unlock(u);
+}
 static int jpeg_copied(void *v,uint64_t t,size_t n,uint64_t d)
 {
     struct a733_encode_platform *p=v;if(!p)return -1;struct a733_video_unit *u=&p->encoder.unit;
-    if(!p->encoder.prepared||t!=u->token||d!=u->deadline||n<625||n>A733_JPEG_ENCODE_CAPACITY||
+    if(!p->encoder.prepared||t!=u->token||d!=u->deadline||n<625||n>p->job.output_capacity||
        !timely(u)||held(u)!=1)return fail(u);
     int r=p->ops.copied(p->cookie,t,n,d);
     if(!timely(u)||held(u)!=1||r<0||r>1)return fail(u);
     return r;
 }
 const struct a733_jpeg_encode_ops *a733_encode_platform_jpeg_ops(void)
-{static const struct a733_jpeg_encode_ops ops={jpeg_now,jpeg_acquire,jpeg_prepare,jpeg_read,jpeg_write,jpeg_copied};return &ops;}
+{static const struct a733_jpeg_encode_ops ops={jpeg_now,jpeg_acquire,jpeg_prepare,jpeg_read,jpeg_write,jpeg_copied,jpeg_write_many};return &ops;}
 int a733_encode_read_allowed(uintptr_t a)
 {
     static const uint32_t fixed[]={R_CCU+0x1ac,PCK,PCK+8,0x07090160,

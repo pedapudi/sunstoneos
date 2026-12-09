@@ -52,6 +52,9 @@ struct venc_check_encode {
     /* System counter ticks (24 MHz): the request, the line enabled, the trigger write, the interrupt, the
      * acknowledgment and bit count read, the output written. */
     uint64_t begin_ticks, armed_ticks, trigger_ticks, irq_ticks, finish_ticks, done_ticks;
+    /* Where the time before the trigger goes: ticks of the range cache operations, and the executor's programming (the
+     * resets, enables, 24 words and 128 quantiser words up to the trigger state). */
+    uint64_t maintenance_ticks, program_ticks;
     uint8_t output_sha256[32];
     /* Each encoder write: offset, then the value. */
     uint32_t log[VENC_CHECK_LOG][2];

@@ -102,7 +102,7 @@ void venc_check_main(const struct ss_grant *grant)
             }
             memset(jpeg, VE_CHECK_UNWRITTEN, 1048576);
             job = (struct ss_video_encode_jpeg){VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG, 0, 0,
-                VENC_CHECK_FRAME_BYTES, 1048576, SS_VIDEO_FORMAT_NV12, VENC_CHECK_WIDTH, VENC_CHECK_HEIGHT, 75};
+                VENC_CHECK_FRAME_BYTES, VE_CHECK_JPEG_MAX, SS_VIDEO_FORMAT_NV12, VENC_CHECK_WIDTH, VENC_CHECK_HEIGHT, 75};
             const uint64_t c = ss_counter_ticks();
             result.encode_result = (uint32_t)finish_call(encode);
             result.call_ticks = ss_counter_ticks() - c;
