@@ -70,6 +70,24 @@ static void rx(const uint8_t *p,unsigned n)
 {
     idle();memset(receive,0,sizeof(receive));memcpy(receive,p,n);m.card[1][4]=1;
 }
+/* The board's event-driven owner (apps/board/radio.c event_work): it polls only when the transport reports work, a
+ * card interrupt is latched, or the transport's next deadline comes; otherwise it sleeps. The card raises its
+ * interrupt while a receive record waits. Returns the owner wakes until done(), or 0 when the owner would sleep with
+ * no wake left before limit ticks. */
+static unsigned event_owner(int (*done)(void),uint64_t limit)
+{
+    const uint64_t end=m.now+limit;
+    for(unsigned wakes=1;m.now<end;++wakes){
+        if(done())return wakes;
+        m.irq_level=m.card[1][4]!=0;if(m.irq_level)sunxi_sdio_poll(&host);
+        if(transport.pending||aic8800_transport_event_work(&transport,m.now)){step();continue;}
+        const uint64_t due=aic8800_transport_event_deadline(&transport,m.now);
+        if(!due||due<=m.now||due>=end)return 0;
+        m.now=due-1;step();
+    }
+    return 0;
+}
+static int record_held(void){return transport.held;}
 static void cfm(uint8_t *p,uint32_t status,uint32_t index)
 {memset(p,0,12);p[0]=8;p[2]=0x12;put32(p+4,status);put32(p+8,index);}
 static void raw(void)
@@ -235,6 +253,19 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<1000&&flow_reads<4;++i)step();
     assert(flow_reads==4&&flow_read_at-again<82&&sent_data==4);
     m.card[1][3]=3;bus_done();assert(sent_data==5&&aic8800_transport_take_data_result(&transport,&result));idle();
+    /* Run 92c1c521's stall under the event-driven owner: the chip's free buffers stay at 2, the reserve, with one data
+     * frame waiting for them, and a record waits to be received with the card's interrupt raised. The record must be
+     * received within a few owner wakes, well before the frame's 2,000-tick deadline, and the frame must not go. */
+    host.events=1;m.allow_irq_ack=1;m.card[1][3]=2;
+    assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    for(unsigned i=0;i<100&&!(transport.credit_until>m.now);++i)step();
+    assert(data.state==AIC8800_DATA_REQUEST&&transport.credit_until>m.now&&transport.credit_read==2);
+    cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));m.card[1][4]=1;
+    const unsigned wakes=event_owner(record_held,1000);
+    printf("credit stall: owner wakes to the held record %u, sent %u, data state %d, phase %u, irq_wait %u\n",
+        wakes,sent_data,(int)data.state,transport.phase,transport.irq_wait);
+    assert(wakes&&wakes<20&&sent_data==5&&data.state==AIC8800_DATA_REQUEST);
+    raw();host.events=0;m.card[1][3]=3;bus_done();assert(sent_data==6&&aic8800_transport_take_data_result(&transport,&result));idle();
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));late_bus=1;
     bus_done();assert(data.state==AIC8800_DATA_FAULT&&data.result.bus_transferred);retained_fault();

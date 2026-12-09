@@ -21,7 +21,7 @@ static struct {uint8_t bytes[1514];unsigned length;} peer_rx[8];
 static unsigned peer_head,peer_count,udp_packets,tcp_packets,syn_packets;
 static uint64_t peer_pn;
 static uint32_t tcp_next,peer_next=9001;
-static int entropy_failure,case_entropy,case_late,case_alias,case_inbound,case_rekey,case_sae,case_window,case_upload,case_fault;
+static int entropy_failure,case_entropy,case_late,case_alias,case_inbound,case_rekey,case_sae,case_window,case_upload,case_fault,case_credit;
 /* The window case: the peer answers one request with WINDOW_SEGMENTS full segments at once and counts the stack's ACKs. */
 #define WINDOW_SEGMENTS 8u
 static uint32_t upload_first,upload_total,upload_repeats,upload_opened;
@@ -104,6 +104,7 @@ static void peer(const uint8_t *p,unsigned n)
     if(ip[9]==17){
         assert(length>=8&&be16(payload+4)==length&&!protocol_checksum(ip,payload,length,17));
         if(case_rekey&&be16(payload+2)==53){++dns_queries;return;} /* No DNS server answers. */
+        assert(case_credit!=2); /* the credit-stall case's frame must not reach the air */
         ++udp_packets;
         uint8_t reply[1514]={0};ip_header(reply,length,17);memcpy(reply+34,payload,length);
         store16(reply+34,be16(payload+2));store16(reply+36,be16(payload));store16(reply+40,0);
@@ -426,6 +427,31 @@ static void application(void *context)
         platform_puts("PASS network: a burst into the window is acknowledged every second segment; 54 Mbit/s rate kept\n");
         platform_exit(0);
     }
+    if(case_credit){
+        /* Run 92c1c521's stall: the chip's free transmit buffers stay at 2, the reserve, so the frame the owner holds
+         * cannot go; a datagram from the peer is waiting to be received. Receiving must not depend on transmitting:
+         * the datagram reaches the socket while the frame still waits. */
+        uint64_t udp=open_socket(0,7300);
+        struct sunstone_net_request r={.operation=SUNSTONE_NET_SEND,.handle=udp,.port=9000,.timeout=1000,.bytes=1};
+        memcpy(r.address,peer_ip,4);r.payload[0]='a';assert(call(&r).result==SUNSTONE_NET_OK);
+        r=(struct sunstone_net_request){.operation=SUNSTONE_NET_RECEIVE,.handle=udp,.timeout=1000,.bytes=32};
+        assert(call(&r).result==SUNSTONE_NET_OK); /* the echo: the address is resolved and the path works */
+        m.card[1][3]=2;const uint64_t sent=net.network.tx_bus_completions;
+        r=(struct sunstone_net_request){.operation=SUNSTONE_NET_SEND,.handle=udp,.port=9000,.timeout=1000,.bytes=1};
+        memcpy(r.address,peer_ip,4);r.payload[0]='b';case_credit=2; /* the peer stops echoing */
+        assert(call(&r).result==SUNSTONE_NET_OK);
+        for(unsigned i=0;aic8800_network_tx_depth(&net.network)!=1u;++i){assert(i<100);vTaskDelay(1);}
+        uint8_t frame[64]={0};ip_header(frame,8+3,17);uint8_t *u=frame+34;store16(u,9000);store16(u+2,7300);store16(u+4,8+3);
+        memcpy(u+8,"rx!",3);store16(u+6,protocol_checksum(frame+14,u,8+3,17));enqueue(frame,34+8+3);
+        r=(struct sunstone_net_request){.operation=SUNSTONE_NET_RECEIVE,.handle=udp,.timeout=1000,.bytes=32};
+        const struct sunstone_net_reply got=call(&r);
+        platform_puts("credit stall receive/depth/sent ");platform_hex(got.result);platform_hex(aic8800_network_tx_depth(&net.network));
+        platform_hex(net.network.tx_bus_completions-sent);platform_puts("\n");
+        assert(got.result==SUNSTONE_NET_OK&&got.bytes==3&&!memcmp(got.payload,"rx!",3));
+        assert(net.network.tx_bus_completions==sent&&aic8800_network_tx_depth(&net.network)==1u);
+        platform_puts("PASS network: with the chip's buffers held at the reserve, a received datagram still arrives\n");
+        platform_exit(0);
+    }
     if(case_upload){
         /* An upload of 32 full payloads (47,104 bytes, 33 segments) to a peer that acknowledges nothing until all of it has
          * arrived: the send window (half of ipconfigTCP_TX_BUFFER_LENGTH) holds the whole upload in flight, and the
@@ -531,6 +557,7 @@ static void arguments(void)
         if(i+6<=sizeof(command)&&!memcmp(command+i,"window",6))case_window=1;
         if(i+6<=sizeof(command)&&!memcmp(command+i,"upload",6))case_upload=1;
         if(i+5<=sizeof(command)&&!memcmp(command+i,"fault",5))case_fault=1;
+        if(i+12<=sizeof(command)&&!memcmp(command+i,"credit-stall",12))case_credit=1;
         if(!memcmp(command+i,"alias",5))case_alias=1;
         if(i+3<=sizeof(command)&&!memcmp(command+i,"sae",3))case_sae=1;
         if(!memcmp(command+i,"inbound",7))case_inbound=1;
