@@ -143,6 +143,10 @@ struct a733_xhci {
      * bit of the TRB there (10), the last consumed event's type (16:11), the previous service's event count (22:17),
      * whether this service began from interrupt_start (23), ERDP's dequeue index (28:24) and EHB (29). */
     uint32_t irq_fault;
+    /* Which bound set the active poll's deadline, for the same report: 1 lifetime, 2 port reset, 3 command (TRB type in
+     * 7:3), 4 a device's detach or port readiness, 5 an endpoint; device index 11:8, endpoint index 15:12, the
+     * endpoint's pending state 19:16, the device's detach state 23:20 and port readiness 27:24. */
+    uint32_t deadline_source;
     unsigned irq_last_type,irq_service_events,irq_previous_events,irq_from_start;
     unsigned context_bytes,scratchpads,cap_slots,cap_ports,usb2_port,ext_cursor,ext_steps,speed;
     unsigned command_index,command_cycle,event_index,event_cycle,command_kind,command_device,default_device;

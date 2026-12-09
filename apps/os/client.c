@@ -572,6 +572,11 @@ stopped:
     /* An interrupt with no owned event is reported as the service's state (a733_xhci irq_fault), the xHCI line in aux. */
     else if(board.host.core.irq_fault)
         usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(board.host.core.fault_line&0x7fffu)<<16,board.host.core.irq_fault,SUNSTONE_CRUMB_HERE());
+    /* A guard that refused on its deadline is reported as the deadline's source (a733_xhci deadline_source) with the
+     * refusal in bits 30:28, the xHCI line in aux. */
+    else if(board.host.core.guard_fault)
+        usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(board.host.core.fault_line&0x7fffu)<<16,
+            board.host.core.deadline_source|(uint32_t)(board.host.core.guard_fault&7u)<<28,SUNSTONE_CRUMB_HERE());
     else if(board.host.control_refused)
         usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(board.host.lost_line&0x7fffu)<<16,board.host.control_refused,SUNSTONE_CRUMB_HERE());
     /* aux: the xHCI guard's first refusal (a733_xhci guard_fault) in bits 2:0, then the state word's bits 11:0. */

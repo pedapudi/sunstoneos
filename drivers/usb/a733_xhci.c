@@ -894,18 +894,22 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
     if(!owner(x))return A733_XHCI_INVALID;if(x->failed)return A733_XHCI_RETAINED;
     if(x->stop_phase)return A733_XHCI_INVALID;
     if(x->phase==P_ACTIVE) {
-        x->deadline=x->lifetime_deadline;
-        if(!x->require_ss&&x->port_reset&&x->devices[0].port_ready<3&&x->reset_deadline<x->deadline)x->deadline=x->reset_deadline;
-        if(x->command_kind&&x->command_deadline<x->deadline)x->deadline=x->command_deadline;
+        x->deadline=x->lifetime_deadline;uint32_t source=1;
+        if(!x->require_ss&&x->port_reset&&x->devices[0].port_ready<3&&x->reset_deadline<x->deadline){x->deadline=x->reset_deadline;source=2;}
+        if(x->command_kind&&x->command_deadline<x->deadline){x->deadline=x->command_deadline;source=3|(x->command_kind&31u)<<3;}
         for(unsigned j=0;j<A733_XHCI_DEVICES;++j){
             struct a733_xhci_device *d=&x->devices[j];
-            if(((d->detach&&d->detach!=3)||(d->port_ready&&d->port_ready!=3))&&d->deadline&&d->deadline<x->deadline)x->deadline=d->deadline;
+            const uint32_t device=(j&15u)<<8|(d->detach&15u)<<20|(d->port_ready&15u)<<24;
+            if(((d->detach&&d->detach!=3)||(d->port_ready&&d->port_ready!=3))&&d->deadline&&d->deadline<x->deadline){
+                x->deadline=d->deadline;source=4|device;}
             if(d->detach)continue;
             /* The isochronous bound is checked against the event ring below. */
             for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i)if(((d->endpoints[i].pending&&d->endpoints[i].pending!=6)||
                 (i&&d->endpoints[i].opened&&!d->endpoints[i].configured))&&
-                d->endpoints[i].deadline<x->deadline)x->deadline=d->endpoints[i].deadline;
+                d->endpoints[i].deadline<x->deadline){x->deadline=d->endpoints[i].deadline;
+                source=5|device|(i&15u)<<12|(d->endpoints[i].pending&15u)<<16;}
         }
+        x->deadline_source=source;
     }
     int live=guard(x,x->deadline);if(!live)return A733_XHCI_BUSY;if(live<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     uint32_t v;
