@@ -1023,6 +1023,18 @@ five runs' scans, against 8 to 20 on 2.4 GHz. The scan covers 5 GHz channels 36 
 (`tools/radio_scan_prepare.py`). This host's own link, on 6 GHz at 160 MHz, had gateway round trips with p50 3.9 ms
 idle and 2.9 to 9.9 ms during the phases.
 
+Frames packed ahead of the data (TCP acknowledgements, ping replies) now go whatever the cap's count, within the
+reserve. Run 1796834026039407994-1d37bc76 (commit 8a10e9d52) measured it with the runner's channel plan, which still
+scans 5 GHz channels 36 to 48 only: the full plan in this tree reaches the board once the runner's copy of
+`tools/radio_scan_prepare.py` has it. The download's cap holds fell from 4,933 to none, but the download stayed at
+12.13 Mbit/s, and the owner waited with nothing queued for 76% of it, so the cap was not its limit. What changed from
+the earlier downloads at 15 to 18 Mbit/s is the acknowledgements sent: 1,631 against 839 and 896 in runs 4ca6244c and
+5b2cac21, where the adapter's full queue refused 851 and 762 of them. Every frame the board sends costs the medium about
+0.7 ms (the chip freed 1,220 to 1,530 frames a second in the uploads), so twice the acknowledgements take time from
+the access point's frames. Uploads ran at 10.60 and 13.14 Mbit/s and the stream delivered 92 of 150 frames (p50
+1.05 s). The board joined a 2.4 GHz access point; the choice by expected rate assumed 20 MHz, and the firmware reported
+HE-SU MCS 11 at 20 MHz. No 5 GHz access point appeared in the scan.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
