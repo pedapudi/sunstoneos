@@ -1123,6 +1123,106 @@ response seen, 0 bytes transferred, the FIFO empty (level 0, not full), raw inte
 bit, controller status 0x0001a106. The controller itself reported no data timeout or CRC error. This is the first such
 fault in these runs.
 
+Run 1796837294894022464-c3e3f97a (commit a4d923efd, decoded by that commit's tools/radio_result.py) told the firmware that
+Bluetooth was off: MM_SET_COEX_REQ with bt_on 0, where the vendor sends 1 and no Bluetooth host attaches. If the
+firmware gave Wi-Fi only a time slot in each coexistence cycle, the chip's buffer releases would come 1 to 2 ms apart
+and the uploads would rise several-fold. They did not. Grouping the credit count's rises that come within 1 ms of each
+other, the first 1.65 s of the upload with the current flow control had 100 releases of a median 11 frames, a median
+7.3 ms apart (10th percentile 1.2 ms, 90th 40.4 ms). The same grouping of run d06ba8c5's trace gives 114 releases of
+11 frames, 9.3 ms apart (1.3 and 33.4 ms). Uploads ran at 12.27 and 9.15 Mbit/s, the download at 6.55 Mbit/s with 54
+retransmissions, and the stream delivered 81 frames (p50 1.29 s), all within the spread of the earlier runs.
+
+The same run recorded the rate control's per-rate attempts and successes (struct rc_rate_stats in
+ME_RC_STATS_CFM) at each station probe. Attempts nearly equal successes: 152 and 152 in the upload with the current
+flow control, 212 and 200 in the download, 204 and 195 in the stream. The answers' rates at HE-SU MCS 10 and 11, 80
+MHz, show 35 of 35, 8 of 8, 38 of 38, 26 of 26 and 67 of 76. So transmissions are not retried out of sight either.
+Neither coexistence time-slicing nor retries sets the chip's pace. The link ran at HE-SU MCS 9 to 11 at 80 MHz with no
+failed transmission, and the SD read fault at close did not recur.
+
+Run 1796837596694082664-8c8618f9 (commit 1c0fa4137 on work/wifi-instrument-1209) sent ME_CONFIG ps_on 1, as the vendor
+does whenever the firmware offers power save (it did), with bt_on back at 1 and no ME_SET_PS_MODE_REQ, so the station
+stayed awake. If ps_on let the firmware's power-save handling pace the chip, releases would come well under 7 ms apart
+and the download's round trip would fall. Releases came a median 10.2 ms apart, of a median 11 frames (10th percentile
+1.3 ms, 90th 34.2 ms). In the download the peer's round trip had a median of 38 ms and its window 35 segments; the
+owner's waits of more than 1 ms that ended with the card's interrupt had a median of 8.0 ms, against 9.7 ms in run
+c3e3f97a. Uploads ran at 10.49 and 9.78 Mbit/s, the download at 10.13 Mbit/s, and the stream delivered 81 frames. All
+are within the earlier runs' spread, so ps_on does not set the pace either. Every host field and step now matches the
+vendor's.
+
+The releases are bimodal. Grouped as above, runs d06ba8c5 to 66daf614 show gaps of 1 to 12 ms (median 4 to 5 ms)
+broken, after a median of one or two such gaps, by freezes of 12 to 59 ms (median 22 to 33 ms). The freezes hold 74
+to 83% of the upload's traced time.
+
+Run 1796840373795764359-925278d1 (commit 5323b62bd on work/wifi-instrument-1209) set MM_SET_STACK_START_REQ's
+fwtrace_redir, so the firmware sends its trace text to the host as SDIO_TYPE_CFG_PRINT (0x13) records; type 0x12 is the
+transmit confirmation. The bus trace kept each record at its arrival, on the credit readings' clock. The firmware
+printed one line per phase, "set mu edca", and nothing at the freezes. Its HE TB rate statistics stayed empty, so the
+station sent no trigger-based frames. DBG_GET_SYS_STAT_REQ, sent after each statistics probe, was answered with CPU
+sleep, doze and total times all 0: this firmware keeps no system statistics. Uploads ran at 9.34 and 13.26 Mbit/s, the
+download at 10.56 Mbit/s.
+
+Run 1796840516938996712-66daf614 (commit 6497bd047) sent every channel's flags 0 in ME_CHAN_CONFIG and the
+operating channel's flags 0 in SM_CONNECT, as the vendor does with CONFIG_RADAR_OR_IR_DETECT off, and kept NO_IR in the
+scan request. Releases came a median 5.1 ms apart between freezes of a median 30.0 ms (longest 57.1 ms), which held 76%
+of the time. Uploads ran at 10.06 and 12.58 Mbit/s, the download at 6.69 Mbit/s, all within the earlier spread. So the
+NO_IR flag does not cause the freezes.
+
+The firmware's one trace line names a mechanism. In 802.11ax, a station that has switched to the access point's MU
+EDCA parameters uses them until its MU EDCA timer, counted in units of 8 TU (8.192 ms), runs out. The firmware image
+names the steps (txl_he_mu_edca_start, txl_he_edca_queue_halted). The vendor's host driver sends no MU EDCA message
+(MM_SET_MU_EDCA_REQ is defined in lmac_msg.h and never sent), so the firmware applies the access point's parameters
+itself. The freezes of runs d06ba8c5 to 66daf614 (215 of 12 ms or longer) do not cluster at multiples of 8.192 ms. The
+station sent no trigger-based frames, and no statistic counts received trigger frames.
+
+Run 1796840730000803579-704352fb (commit 0489a9613 on work/wifi-instrument-1209) sent ME_CONFIG he_supp 0, so the
+station joined with VHT at 80 MHz (VHT MCS 9, no failed transmissions). The record kept the access point's MU EDCA
+Parameter Set element from its scan result: best effort AIFSN 3, ECWmin 4, ECWmax 10, timer 6 x 8 TU (49.2 ms);
+background AIFSN 7, timer 8.2 ms; video AIFSN 2, timer 8.2 ms; voice AIFSN 2, timer 41.0 ms. The firmware printed nothing during the traced
+upload and download, and one 32-byte line, not kept, in the reference upload. The upload with the current flow control ran at 59.15 Mbit/s, against 9.8 to 13.3
+in the HE runs. The download ran at 40.17 Mbit/s, with the peer's round trip at a median of 17 ms and 3
+retransmissions. The stream delivered all 150 frames, p50 20 ms. The reference upload, one frame per transfer, ran at
+16.12 Mbit/s. So the HE association's MU EDCA handling causes the freezes. The vendor's HE capabilities are the ones
+this driver sends: aic8800-wifi compares the ME_CONFIG bytes with the vendor's compiled structure. The vendor's driver
+would therefore meet the same freezes with this access point.
+
+Three runs then tested two fixes that keep HE, all from work/wifi-instrument-1209:
+
+- Run 1796841129007405709-4b3f1db3 (commit add948588) sent MM_SET_MU_EDCA_REQ (0x6b) before the first upload. Its words
+  came from SM_CONNECT_IND's ac_param, which this firmware reports as all zero, so it asked for AIFSN 0 on every AC. The
+  freezes and throughput stayed as in the other HE runs (upload 12.68 Mbit/s). In this run the access point's MU EDCA
+  timers had become 255 x 8 TU (2.09 s) on every AC, with its QoS Info count moved from 11 to 12. At close, the SD read
+  fault of run d06ba8c5 recurred: the transport stopped with a host error and an SD timeout.
+- Run 1796841368366079578-acc58508 (commit 159df3561) built the words from the access point's WMM Parameter element:
+  AIFSN, ECWmin and ECWmax in MM_SET_EDCA_REQ's layout, with the MU EDCA timer in bits 19:12. The upload then sent
+  nothing until the board's stall watch failed it (site 0x90c) and the watchdog reset the board. The firmware acts on
+  the request, and the guessed layout of its word is wrong.
+- Run 1796841482360939690-83e636e3 (commit 8829b607f) sent ME_CONFIG he_ul_on 1 and no MU EDCA request. The firmware
+  accepted it, but the rate control counted no HE TB attempts, the firmware printed "set mu edca" 5 times, and the
+  freezes stayed (median 29.1 ms, 76% of the traced upload). Uploads ran at 9.30 and 13.75 Mbit/s, the download at
+  9.49 Mbit/s. The board's ping round trip during the upload with the current flow control was p50 51 ms, p99 137 ms,
+  max 157 ms, against 26, 132 and 132 ms in the VHT run.
+
+Run 1796841722083009554-71e861da (commit b92140f03 on work/wifi-throughput-1209, no instrumentation) ran the shipped
+image, which associates with VHT by default (docs/radio-wifi.md). The station joined with VHT MCS 9 at 80 MHz with no
+failed transmissions, and the run returned without a fault. The upload with the current flow control ran at 74.43
+Mbit/s and the reference upload at 16.67 Mbit/s. The download ran at 56.18 Mbit/s. The stream delivered all 150 frames,
+p50 14.6 ms, p99 28.7 ms, max 31.0 ms. The board's ping round trip had a median of 15.3 ms during the upload and 15.9 ms
+during the download, with a p99 of 128.7 and 28.8 ms.
+
+The MU EDCA word's layout was then derived from the firmware's MM_SET_MU_EDCA_REQ handler and the code that applies the
+access point's element; both treat it the same way. The word is an MU AC Parameter Record's three bytes, little-endian:
+AIFSN in bits 3:0, ECWmin in 11:8, ECWmax in 15:12 and the timer in 23:16. Bits 7:4 and 31:24 are ignored. The handler
+keeps the regular EDCA word's TXOP limit and prints "set mu edca". The firmware sends itself the same message, built
+from the element, whenever the element's parameter-set count changes.
+
+Run 1796841849435194884-2338a580 (commit 6cacddc12 on work/wifi-instrument-1209) associated with HE and sent the
+request with each AC's regular WMM AIFSN and ECW and the access point's timer. It sent the request again after each
+firmware reapplication: 4 requests, all confirmed, and 8 "set mu edca" lines. The access point's MU EDCA records
+equalled its WMM ones (best effort AIFSN 3, ECWmin 4, ECWmax 10), with timers of 255 x 8 TU. The freezes stayed: a
+median of 29.0 ms, 76% of the traced upload. Uploads ran at 11.35 and 13.39 Mbit/s, the download at 9.50 Mbit/s. So
+the freezes do not come from the MU EDCA parameter values. They come from the firmware's MU EDCA mode itself, which the
+access point's element starts.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.

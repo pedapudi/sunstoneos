@@ -36,7 +36,7 @@ int aic8800_wifi_init(struct aic8800_wifi *w,const struct aic8800_wifi_config *c
         a733_extents_overlap_prechecked((uintptr_t)w,sizeof(*w),(uintptr_t)c,sizeof(*c))||w->initialized||
         c->profile!=1||!c->rf_profile_record||!c->channel_policy_record||
         !c->channel_count||c->channel_count>AIC8800_WIFI_CHANNELS||c->power_save>AIC8800_WIFI_POWER_DYNAMIC||
-        c->reserved[0]||c->reserved[1]||c->reserved[2])return 0;
+        c->he>1u||c->reserved[0]||c->reserved[1])return 0;
     unsigned bands[2]={0};
     for(unsigned i=0;i<c->channel_count;++i) {
         const struct aic8800_wifi_channel *v=&c->channels[i];
@@ -169,7 +169,8 @@ void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
         /* The vendor's 1,000 ms frame lifetime (RWNX_TX_LIFETIME_MS), phy_bw_max 80 MHz, then HT, VHT and HE
          * supported. ps_on and dpsm follow the admitted power mode, which VERSION cleared without the PS feature;
          * antenna diversity is on when the firmware offers it (MM_FEAT_ANT_DIV_BIT, 18), as the vendor's default. */
-        put16(p+100,1000);p[102]=2;p[103]=p[104]=p[105]=1;
+        /* he_supp follows the configuration (include/aic8800_wifi.h he); the vendor sends 1. */
+        put16(p+100,1000);p[102]=2;p[103]=p[104]=1;p[105]=w->config.he;
         p[107]=w->power_mode!=AIC8800_WIFI_POWER_OFF;p[108]=(uint8_t)(w->version[5]>>18&1u);
         p[109]=w->power_mode==AIC8800_WIFI_POWER_DYNAMIC;break;
     }

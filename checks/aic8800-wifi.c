@@ -102,7 +102,7 @@ static void run_scan(void)
  * handlers read only their fields): each message is accepted at the bytes this driver reads and refused one byte
  * shorter. Longer messages keep the bytes read; the station payload and the security copy stay within their storage. */
 static struct aic8800_wifi_config length_config={.rf_profile_record=1,.channel_policy_record=2,
-    .profile=1,.channel_count=1,.channels={{2412,0,1,17}}};
+    .profile=1,.channel_count=1,.channels={{2412,0,1,17}},.he=1};
 static enum aic8800_codec_result length_case(struct aic8800_wifi *w,unsigned phase,uint16_t id,const uint8_t *p,unsigned n)
 {
     memset(w,0,sizeof(*w));assert(aic8800_wifi_init(w,&length_config));assert(aic8800_wifi_claim(w,&transport,1,100000,1));
@@ -218,7 +218,7 @@ int main(int argc,char **argv)
     base_transport=transport;base_host=host;base_card=card;base_model=m;
     fresh(0);host.config.ops.write32=wifi_write;
     struct aic8800_wifi_config c={.rf_profile_record=1,.channel_policy_record=2,
-        .profile=1,.channel_count=2,.channels={{2412,0,1,17},{5180,1,5,10}}};
+        .profile=1,.channel_count=2,.channels={{2412,0,1,17},{5180,1,5,10}},.he=1}; /* HE as the vendor, for the transcript */
     c.channels[0].flags=0;assert(!aic8800_wifi_init(&wifi,&c));c.channels[0].flags=1;
     assert(aic8800_wifi_init(&wifi,&c));assert(!aic8800_wifi_init(&wifi,&c));
     {unsigned tries=0;while(tries<200&&!aic8800_transport_start_wifi(&transport,&wifi,m.now+8000)){step();++tries;}assert(tries<200);} /* after the runtime's 5 ms wake */

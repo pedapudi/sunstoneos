@@ -161,6 +161,13 @@ the feature word). The worker does the same and records the applied mode in
 tail padding, so the configuration remains 288 bytes and the 1,872-byte board
 radio profile keeps its layout; a zero byte keeps power save off.
 
+The board's radio profile (`tools/radio_scan_prepare.py`) selects
+`AIC8800_WIFI_POWER_ON`, the vendor's module defaults (`ps_on` 1, `dpsm` 0 in
+`rwnx_mod_params.c`). Since the vendor sends no `ME_SET_PS_MODE_REQ`, the
+station stays awake. Board runs with `ps_on` 0 and 1 showed the same
+throughput and the same pace of transmit-buffer releases
+([radio service stages](designs/radio-service-stages.md)).
+
 The pinned driver defines `ME_SET_PS_MODE_REQ` but never sends it, and its
 `set_power_mgmt` callback is empty. The native worker likewise has no runtime
 mode change; the mode stays fixed for the management lifetime. The firmware
@@ -173,6 +180,48 @@ worker through management startup matched the request bytes for every mode. With
 reported `power_mode` 0, and an out-of-range mode and a nonzero reserved byte
 were refused. That run has no retained check of its own. Physical doze behavior
 and its effect on latency remain unqualified.
+
+## The station associates with VHT, not HE, by default
+
+The configuration's `he` byte chooses whether the management configuration
+request offers HE (802.11ax). It is 0 by default, and the board's radio profile
+leaves it 0. The station then associates with VHT at up to 80 MHz. The vendor
+sends `he_supp` 1; this is a deliberate departure from the vendor.
+
+With HE, the firmware applies the access point's MU EDCA Parameter Set itself.
+The vendor's host driver never sends `MM_SET_MU_EDCA_REQ`. Once applied, the
+firmware stops transmitting for tens of milliseconds at a time, although this
+driver does no triggered uplink (`he_ul_on` 0, the vendor default). Under
+802.11ax rules, a station that is not answering trigger frames contends with
+the regular EDCA parameters. The board runs recorded in the
+[radio service stages](designs/radio-service-stages.md) show it:
+
+- In seven HE runs at 80 MHz, the chip freed transmit buffers in short runs
+  about 5 ms apart, broken by freezes of 12 to 118 ms (median 22 to 33 ms).
+  The freezes held 74 to 83% of the traced upload time. Uploads ran at 9.2 to
+  13.8 Mbit/s and downloads at 5.8 to 10.6 Mbit/s. The firmware's only trace
+  line was "set mu edca", once per phase.
+- The access point's MU EDCA element gave best effort AIFSN 3, ECWmin 4,
+  ECWmax 10 and a timer of 6 x 8 TU (49.2 ms) in one run. In a later run every
+  AC's timer was 255 x 8 TU (2.09 s).
+- With the same access point and channel, the VHT run had no freezes. It
+  uploaded at 59.15 Mbit/s and downloaded at 40.17 Mbit/s, and the video-like
+  stream delivered 150 of 150 frames with a median latency of 20 ms.
+- With HE and `he_ul_on` 1, the firmware sent no trigger-based frames and the
+  freezes stayed.
+- An `MM_SET_MU_EDCA_REQ` whose word followed `MM_SET_EDCA_REQ`'s layout
+  stopped transmission altogether.
+- The firmware reads each `MM_SET_MU_EDCA_REQ` word as an MU AC Parameter
+  Record's three bytes, little-endian. AIFSN is in bits 3:0, ECWmin in 11:8,
+  ECWmax in 15:12 and the MU EDCA timer in 23:16. This layout comes from its
+  handler and from the code that applies the access point's element. With
+  words built that way from the regular WMM parameters, the requests were
+  confirmed. The freezes stayed at 76% of the upload. The access point's MU
+  EDCA values already equalled its regular ones. So the stall comes from the
+  firmware's MU EDCA mode itself, not from its parameter values.
+
+HE stays available through `he`. Keep it off until a way is found to keep the
+firmware out of MU EDCA mode, or to make that mode transmit.
 
 ## Binding and Wi-Fi share one outstanding command
 

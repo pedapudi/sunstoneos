@@ -7,10 +7,11 @@
 static uint8_t expected[3][112];
 static const int owner;
 static void put32(uint8_t *p,uint32_t v){for(unsigned i=0;i<4;++i)p[i]=(uint8_t)(v>>(8*i));}
+static uint8_t he; /* the configuration's HE choice; the reference structure sends he_supp 1 */
 static struct aic8800_wifi_config config(unsigned mode)
 {
     return (struct aic8800_wifi_config){.rf_profile_record=1,.channel_policy_record=2,
-        .profile=1,.channel_count=1,.channels={{2412,0,1,17}},.power_save=(uint8_t)mode};
+        .profile=1,.channel_count=1,.channels={{2412,0,1,17}},.power_save=(uint8_t)mode,.he=he};
 }
 /* Returns the configured power mode after interface creation. */
 static unsigned start(unsigned mode,uint32_t features)
@@ -24,7 +25,8 @@ static unsigned start(unsigned mode,uint32_t features)
         uint16_t id=(uint16_t)(w.request[8]|w.request[9]<<8);
         if(id==0x1400){
             unsigned want=(features&4u)?mode:0;
-            assert(!memcmp(w.request+16,expected[want],112));configured=1;
+            uint8_t e[112];memcpy(e,expected[want],112);e[105]=he; /* he_supp follows the configuration */
+            assert(!memcmp(w.request+16,e,112));configured=1;
         }
         assert(aic8800_wifi_sent(&w,&owner)&&w.state==AIC8800_WIFI_WAITING);
         uint8_t p[28]={0};uint16_t n=0;
@@ -47,12 +49,14 @@ int main(int argc,char **argv)
     assert(start(AIC8800_WIFI_POWER_OFF,0x104)==AIC8800_WIFI_POWER_OFF);
     assert(start(AIC8800_WIFI_POWER_ON,0x104)==AIC8800_WIFI_POWER_ON);
     assert(start(AIC8800_WIFI_POWER_DYNAMIC,0x104)==AIC8800_WIFI_POWER_DYNAMIC);
+    he=1;assert(start(AIC8800_WIFI_POWER_ON,0x104)==AIC8800_WIFI_POWER_ON);he=0;
     /* Without the feature the source clears ps_on; the request is not claimed. */
     assert(start(AIC8800_WIFI_POWER_ON,0x100)==AIC8800_WIFI_POWER_OFF);
     assert(start(AIC8800_WIFI_POWER_DYNAMIC,0x100)==AIC8800_WIFI_POWER_OFF);
     static struct aic8800_wifi w;
     struct aic8800_wifi_config c=config(3);assert(!aic8800_wifi_init(&w,&c));
-    c=config(1);c.reserved[2]=1;assert(!aic8800_wifi_init(&w,&c)&&!w.initialized);
+    c=config(1);c.reserved[1]=1;assert(!aic8800_wifi_init(&w,&c)&&!w.initialized);
+    c=config(1);c.he=2;assert(!aic8800_wifi_init(&w,&c)&&!w.initialized);
     puts("AIC Wi-Fi power save: source ME_CONFIG ps_on/dpsm for each mode, feature gating and refused profiles passed");
     return 0;
 }
