@@ -8,6 +8,7 @@
 #include "a733_range.h"
 #include "FreeRTOS_IP_Private.h"
 #include "FreeRTOS_DHCP.h"
+#include "FreeRTOS_TCP_IP.h"
 #include "NetworkBufferManagement.h"
 #include "task.h"
 #include <string.h>
@@ -210,8 +211,14 @@ static BaseType_t output(NetworkInterface_t *interface,NetworkBufferDescriptor_t
         if(!(p[12]==0x88&&p[13]==0x8e)&&(aic8800_network_address(n,NULL)||
             (n->config.dhcp&&!atomic_load(&n->address_failed)&&address_expired(n)==0&&dhcp_packet(p,descriptor->xDataLength)))) {
             struct aic8800_network_packet packet={.generation=n->generation,.queued=xTaskGetTickCount(),.bytes=(uint16_t)descriptor->xDataLength};
-            memcpy(packet.ethernet,p,packet.bytes);result=xQueueSend(n->tx,&packet,0);
+            memcpy(packet.ethernet,p,packet.bytes);
+            /* Backpressure: a full queue blocks the IP task until the owner takes the next frame for the bus, which the
+             * queue itself signals; nothing is dropped. The wait's bound is the queue's own staleness bound, which the
+             * owner applies to a queued frame, so only a stalled radio ends it. Any other caller (none in this stack)
+             * does not wait: the owner task drains this queue and must never block on it. */
+            result=xQueueSend(n->tx,&packet,xIsCallingFromIPTask()?n->config.queue_timeout:0);
             if(result==pdPASS)owner_event();
+            else ++n->tx_refused;
         }
     }
     if(descriptor&&release!=pdFALSE)vReleaseNetworkBufferAndDescriptor(descriptor);
@@ -305,6 +312,8 @@ static int lost_cleanly(const struct aic8800_network *n,const struct aic8800_sdi
         (!s||(s->state!=AIC8800_SUPPLICANT_FAULT&&!s->count&&!s->action_active&&!s->port_pending))&&
         atomic_load(&n->offline_request)!=UINT_MAX;
 }
+_Static_assert(AIC8800_NETWORK_TX_SLOTS==SEND_REPEATED_COUNT,"the queue holds one burst of the stack's transmissions");
+uint64_t aic8800_network_tx_refused(const struct aic8800_network *n){return n?n->tx_refused:0;}
 unsigned aic8800_network_tx_depth(const struct aic8800_network *n)
 {return n&&n->initialized&&n->tx?(unsigned)uxQueueMessagesWaiting(n->tx)+n->owns_current:0u;}
 int aic8800_network_lost(const struct aic8800_network *n)

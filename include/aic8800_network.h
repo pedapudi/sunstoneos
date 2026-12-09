@@ -8,6 +8,14 @@
 #include "aic8800_dispatch.h"
 #include "aic8800_address_trace.h"
 #include <stdatomic.h>
+/* The frames queued between the IP task and the radio owner. The owner takes one for the bus once the previous frame's
+ * transfer completes, which frees a slot; an IP task whose output found the queue full waits for that slot
+ * (aic8800_network.c output), so no frame is dropped here. The queue holds one burst of the stack's transmissions
+ * (SEND_REPEATED_COUNT segments per socket check, FreeRTOS_TCP_IP.h), so the IP task writes a burst in one wake and the
+ * owner finds the next frame ready after every transfer: a frame's transfer (1,536 bytes at the SD bus's 100 Mbit/s,
+ * 123 us) is longer than an owner wake (about 92 us in run 1796810345882506817-37d58d46). The chip's own transmit
+ * buffers (its credits) are a second queue ahead of the air; repeating them here would only lengthen the standing
+ * queue, at 123 us per frame. */
 #define AIC8800_NETWORK_TX_SLOTS 8u
 struct aic8800_network_config {
     struct aic8800_sdio_transport *transport;
@@ -37,7 +45,7 @@ struct aic8800_network {
     StaticQueue_t tx_queue;
     uint8_t tx_storage[AIC8800_NETWORK_TX_SLOTS*sizeof(struct aic8800_network_packet)];
     struct aic8800_network_packet current;
-    uint64_t generation,rx_packets,tx_bus_completions,rx_dropped,tx_dropped;
+    uint64_t generation,rx_packets,tx_bus_completions,rx_dropped,tx_dropped,tx_refused;
     atomic_uint ready,failed,address_ready,address_failed,address_sequence;
     atomic_uint offline_request,offline_ack,offline,resume_request;
     atomic_uint lost; /* Offline after a clean unsolicited link loss, until resume. */
@@ -76,6 +84,8 @@ int aic8800_network_lost(const struct aic8800_network *);
 /* Frames the adapter holds for transmission: those queued for the radio owner and the one it has taken (0 to
  * AIC8800_NETWORK_TX_SLOTS + 1). */
 unsigned aic8800_network_tx_depth(const struct aic8800_network *);
+/* Frames the IP task's output gave up on after waiting the queue's whole bound for a slot (a stalled radio). */
+uint64_t aic8800_network_tx_refused(const struct aic8800_network *);
 int aic8800_network_offline_ready(struct aic8800_network *);
 int aic8800_network_resume(struct aic8800_network *);
 int aic8800_network_address(const struct aic8800_network *,uint8_t [4]);
