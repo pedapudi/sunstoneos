@@ -126,7 +126,7 @@ def summary(decoded):
     lines = [f"load passes by core 0 to 7: {decoded['load_sweeps']}"]
     if decoded['frame_us']:
         lines.append(f"frame time at 1.5 Mbaud (divisor 1): {decoded['frame_us']:.3f} us, programmed 6.667 us "
-                     f"({100 * (decoded['frame_us'] / 6.6667 - 1):+.1f}%): the line runs at {1e7 / decoded['frame_us']:.0f} baud")
+                     f"({100 * (decoded['frame_us'] / 6.6667 - 1):+.1f}%)")
     for t in decoded['sweep']:
         lines.append(f"sweep {t['port_name']}@{t['baud_actual']}: {t['received']}/{t['bytes']} bytes, {t['mismatches']} wrong, "
                      f"{t['rate_bps']:.0f} B/s of {t['line_bps']:.0f} ({100 * t['efficiency']:.1f}%), {t['interrupts']} interrupts")

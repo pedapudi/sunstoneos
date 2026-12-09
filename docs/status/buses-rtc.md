@@ -16,7 +16,7 @@ records. These results do not qualify every exposed bus or reset scenario.
 | Exposed I2C controllers (TWI0-3, S_TWI2) | qualified on the board (empty bus) | 128 of 128 address NACKs on each of ten scans; 107 us per probe at 100 kHz | [design](../designs/header-i2c.md), [class interface](../../include/sunstone_i2c.h) |
 | GPIO, mux, pull, drive, interrupt, debounce | host-tested | bank-qualified ownership | [pins](../pins.md) |
 | UART (nine controllers; UART2 IRQ and DMA applications) | host-tested | | [UART](../uart.md) |
-| Serial class, internal loopback (UART2, S_UART0) | qualified on the board | byte-exact to 1 MiB; 99.8 to 100% of the line rate to 750 kbaud; the 1.5 Mbaud setting runs at 1.356 Mbaud; wake latency 30 to 100 us at p99 on an idle system | [Serial class](../designs/serial-class.md#rate-throughput-and-wake-latency) |
+| Serial class, internal loopback (UART2, S_UART0) | qualified on the board | byte-exact to 1 MiB; 99.8 to 100% of the line rate to 750 kbaud; divisor 1 takes 7.375 us a frame, not 6.667 us; interrupt-to-reader wake 8.1 to 8.6 us idle, 9.3 us maximum with load on every core | [Serial class](../designs/serial-class.md#rate-throughput-and-wake-latency) |
 | Serial class, header pins (UART2 on PB0 and PB1) and the other ports | host-tested; no peer wired | | [Serial class](../designs/serial-class.md) |
 | SPI0-4 and S_SPI FIFO paths; SPI3 DMA command-response | host-tested | 4096-byte response; 65.792 ms of clocks at 500 kHz | [SPI](../spi.md), [native SPI DMA](../designs/spi-native-dma.md) |
 | PWM (fan, LED) and GPADC0-3 | host-tested | LRADC electrically blocked | [PWM](../pwm.md), [ADC](../adc-application.md) |
@@ -95,7 +95,7 @@ Audit fitted LEDs, buttons, infrared, Ethernet, debug and other blocks against [
 Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses-rtc.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-buses-rtc-20261101.md).
 
 <!-- evidence-table:begin -->
-15 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+18 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -113,5 +113,8 @@ Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses
 | `1796804968466678591-418cf6d4` | 2026-12-09 | 3-1 | `dee6eb3f5004` | returned | failed | run_total 34.435 s, uart2_soak_rate 135125 B/s, uart2_rx_wake_p50 92.58 us, uart2_rx_wake_max 100.17 us |
 | `1796805081994131372-29560633` | 2026-12-09 | 3-1 | `81eac5a3a239` | returned | passed | run_total 34.643 s |
 | `1796805258901720360-eba5d582` | 2026-12-09 | 3-1 | `6df802d0a47b` | returned | failed | run_total 37.451 s, s_uart0_soak_rate 135593 B/s, s_uart0_rx_wake_p50 32.83 us, s_uart0_rx_wake_max 37 us |
-| `1796805378551468256-85f00d09` | 2026-12-09 | 3-3 | `7f749885c7f3` | returned | passed | run_total 37.466 s, frame_time_divisor1 7.374 us, uart2_soak_rate 135125 B/s, uart2_rx_wake_p50 92.58 us, uart2_rx_wake_p99 99.29 us, uart2_rx_wake_max 99.75 us, uart2_tx_wake_p50 168.17 us, uart2_tx_wake_max 169.21 us, uart2_tx_wake_min 8.71 us, s_uart0_soak_rate 135593 B/s, s_uart0_rx_wake_p50 32.83 us, s_uart0_rx_wake_p99 36.38 us, s_uart0_rx_wake_max 36.96 us, s_uart0_tx_wake_max 46.38 us, uart2_1500000_timeout_wake_p50 85.46 us, uart2_1500000_timeout_wake_max 85.75 us, uart2_115200_timeout_wake_p50 85.5 us, uart2_115200_timeout_wake_max 85.71 us, s_uart0_1500000_timeout_wake_p50 30.25 us, s_uart0_1500000_timeout_wake_max 30.67 us |
+| `1796805378551468256-85f00d09` | 2026-12-09 | 3-3 | `7f749885c7f3` | returned | passed | run_total 37.466 s, frame_time_divisor1 7.374 us, uart2_soak_rate 135125 B/s, uart2_rx_wake_p50 92.58 us, uart2_rx_wake_p99 99.29 us, uart2_rx_wake_max 99.75 us, uart2_tx_wake_min 8.71 us, s_uart0_soak_rate 135593 B/s, s_uart0_rx_wake_p50 32.83 us, uart2_1500000_timeout_wake_p50 85.46 us |
+| `1796805950899471683-85fab299` | 2026-12-09 | 3-1 | `7ecc332e3311` | watchdog-reset | failed | run_total 30.504 s |
+| `1796806043729336990-adbbcb96` | 2026-12-09 | 3-1 | `269babb55850` | returned | passed | run_total 41.843 s, uart2_idle_trigger_wake_p50 8.08 us, uart2_load2_trigger_wake_max 9.38 us |
+| `1796806127183691550-b6749b07` | 2026-12-09 | 3-1 | `d629e4209ac7` | returned | passed | run_total 38.762 s, frame_time_divisor1 7.374 us, uart2_idle_trigger_wake_p50 8.08 us, uart2_idle_trigger_wake_p99 8.42 us, uart2_idle_trigger_wake_max 8.58 us, s_uart0_idle_trigger_wake_p50 8.21 us, s_uart0_idle_trigger_wake_max 8.58 us, uart2_load1_trigger_wake_p50 8.38 us, uart2_load1_trigger_wake_p99 8.79 us, uart2_load1_trigger_wake_max 8.92 us, uart2_load2_trigger_wake_p50 8.71 us, uart2_load2_trigger_wake_p99 9.17 us, uart2_load2_trigger_wake_max 9.29 us, uart2_idle_timeout_wake_max 8.46 us, uart2_load2_timeout_wake_max 8.71 us, uart2_idle_timeout_to_data_read_p50 88.33 us, s_uart0_idle_timeout_to_data_read_p50 32.42 us |
 <!-- evidence-table:end -->
