@@ -778,7 +778,15 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
                    event->address!=n->hid_address||event->result||event->bytes>n->hid.requested){lost();return;}
                 n->hid.event_seen=1;n->hid.event_bytes=event->bytes;
             }else if(!generic_at(event->address)&&(!n->msc_seen||event->address!=n->address||!bot_complete(event))){lost();return;}
-        }else if(!control_response(event)){lost();return;}
+        }else if(!control_response(event)){
+            if(!n->control_refused&&n->control_device<A733_XHCI_DEVICES){
+                const struct a733_xhci_device *d=&n->core.devices[n->control_device];
+                n->control_refused=UINT32_C(0x80000000)|(event->result&3u)|(event->endpoint&15u)<<2|
+                    !!n->descriptors[n->control_device].generic.ready<<6|(d->control_stage&3u)<<7|(d->endpoints[0].pending&7u)<<9|
+                    (uint32_t)n->control_setup[1]<<12|(uint32_t)n->control_setup[2]<<20;
+            }else if(!n->control_refused)n->control_refused=UINT32_C(0xc0000000)|(event->result&3u)|(event->endpoint&15u)<<2;
+            lost();return;
+        }
         hcd_event_xfer_complete((uint8_t)event->address,(uint8_t)event->endpoint,event->bytes,
             event->result==0?XFER_RESULT_SUCCESS:event->result==1?XFER_RESULT_STALLED:XFER_RESULT_FAILED,false);
     }else lost();

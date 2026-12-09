@@ -96,6 +96,10 @@ struct a733_usb2_audio {
 struct a733_usb2_native {
     struct a733_usb2_native *self;
     unsigned lost_line; /* The a733_xhci_tinyusb.c line of the first host-stack loss, for the owner's failure report. */
+    /* An endpoint-0 completion the stack could not take, for the same report: bit 31 set, result (1:0), endpoint (5:2),
+     * the device's generic class ready (6), its control stage (8:7), EP0 pending (11:9), the request's bRequest (19:12)
+     * and wValue low byte (27:20). */
+    uint32_t control_refused;
     struct a733_platform_locks *locks;
     void *owner_task,*admission_context;
     /* Optional serialized caller submission. The owner enables this before

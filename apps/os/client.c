@@ -568,7 +568,10 @@ stopped:
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
     host_failure_report(stop_value);
 #else
-    if(located)usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(stop_value&0x7fffu)<<16,lines,SUNSTONE_CRUMB_HERE());
+    /* A refused endpoint-0 completion is reported as itself (a733_usb2_native control_refused), the loss line in aux. */
+    if(board.host.control_refused)
+        usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(board.host.lost_line&0x7fffu)<<16,board.host.control_refused,SUNSTONE_CRUMB_HERE());
+    else if(located)usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(stop_value&0x7fffu)<<16,lines,SUNSTONE_CRUMB_HERE());
     else usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),stop_value,SUNSTONE_CRUMB_HERE());
 #endif
     for(;;)vTaskSuspend(NULL);
