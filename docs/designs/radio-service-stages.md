@@ -165,9 +165,12 @@ each condition, and `checks/radio-rsn-summary.py` checks the classifier against
 the pinned parser and the supplicant's cipher conditions
 (`include/aic8800_supplicant_rsn.h`).
 
-The fault site (`include/aic8800_fault_site.h`) is written when the
-association stage fails after the security stage attached, before the failure
-shutdown changes any state. It holds codes, states and counts only:
+The fault site (`include/aic8800_fault_site.h`) is written when the radio
+fails once the runtime runs, before the failure shutdown changes any state. Before
+the security stage attaches, its confirmation field names the one the Wi-Fi
+worker waits for, so a management command left unanswered is identified; the
+transport trace after it names the last command written. It holds codes,
+states and counts only:
 
 - the source site (file code and line) and error of the transport's first
   fault, and the site of the supplicant's first stop;

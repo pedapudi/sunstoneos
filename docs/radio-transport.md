@@ -145,11 +145,14 @@ The transport follows the source's power control for the D80
 (`aicsdio.c` `aicwf_sdio_wakeup`): it writes `0x11` to function 1 register 2
 and reads register 1 until bit 4 (awake) is set, at most 10 reads 200 µs apart
 per write and 20 writes 100 µs apart, about 42 ms in all, and then carries on
-either way. When the runtime starts, the transport writes 4 to register 2, as
-the loader does once the firmware runs (`aic_bsp_8800d80.c`), and then repeats
-the Wi-Fi driver's probe (`aicwf_sdiov3_func_init`): 1 to register 7, `0x11` to
-register 2, a 5 ms wait, and a read of register 1. The record's flow section
-keeps whether the chip reported itself awake at each point.
+either way. Once the runtime receives and any binding the firmware asked for
+during its start is confirmed, the transport writes 4 to register 2, as the
+loader does after its binding check (`aic_bsp_8800d80.c` `aicwifi_init`), and
+then repeats the Wi-Fi driver's probe (`aicwf_sdiov3_func_init`): 1 to register
+7, `0x11` to register 2, a 5 ms wait, and a read of register 1. The Wi-Fi worker
+cannot start before that sequence ends, as the vendor's Wi-Fi driver runs only
+after its loader. The record's flow section keeps whether the chip reported
+itself awake at each point.
 
 Once the runtime runs (`aicwf_sdio_pwr_stctl`, `aicwf_sdio_wakeup` and
 `aicwf_sdio_sleep_allow` in the Wi-Fi driver), the chip counts as allowed to

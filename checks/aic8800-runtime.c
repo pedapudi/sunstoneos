@@ -66,19 +66,23 @@ static void fresh_begin(int early)
     assert(aic8800_runtime_init(&runtime,&c));assert(!aic8800_runtime_init(&runtime,&c));
     assert(aic8800_transport_start_runtime(&transport,&runtime,m.now+10000));
     assert(!aic8800_transport_start_runtime(&transport,&runtime,m.now+10000));
-    assert(transport.power.starting&&transport.power.asleep);
+    assert(transport.power.starting&&!transport.power.asleep);m.card[1][2]=0;m.card[1][7]=0;
 }
-/* The runtime's start sequence: 4 then 0x11 to function 1 register 2, register 7 = 1, 5 ms, then register 1 read. The
- * step that ends it may also run the runtime's first step. */
+/* The runtime's start sequence, once no binding is outstanding (the vendor verifies binding before it): 4 then 0x11 to
+ * function 1 register 2, register 7 = 1, 5 ms, then register 1 read. The step that ends it may also run the runtime's
+ * next step. */
 static void start_steps(void)
 {
     for(unsigned i=0;i<200&&transport.power.starting&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();
 }
-static void fresh(int early)
+static void started(void)
 {
-    fresh_begin(early);start_steps();
-    assert(!transport.power.starting&&m.card[1][2]==0x11&&m.card[1][7]==1&&transport.power.runtime_awake==0x10);
+    start_steps();
+    assert(!transport.power.starting&&transport.power.asleep&&m.card[1][2]==0x11&&m.card[1][7]==1&&
+        transport.power.runtime_awake==0x10);
 }
+/* An early challenge leaves the start sequence until binding is confirmed (until_confirmed). */
+static void fresh(int early){fresh_begin(early);if(!early)started();}
 static void until_held(void)
 {
     for(unsigned i=0;i<1000&&!transport.held&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();
@@ -87,6 +91,8 @@ static void until_held(void)
 static void until_confirmed(void)
 {
     for(unsigned i=0;i<1000&&!runtime.binding_confirmed&&transport.state!=AIC8800_TRANSPORT_FAULT;++i) {
+        /* Nothing of the start sequence before binding is confirmed when the challenge came early. */
+        if(runtime.binding_seen&&transport.power.starting)assert(!m.card[1][2]&&!m.card[1][7]);
         step();
         if(transport.held) {
             struct aic8800_sdio_response e;assert(aic8800_transport_peek(&transport,&e));
@@ -166,15 +172,15 @@ int AIC8800_RUNTIME_FIXTURE_MAIN(int argc,char **argv)
     assert(platform_calls==1&&binding_transmissions==1);
     m.now=transport.deadline;step();assert(aic8800_transport_peek(&transport,&e));retained_fault();
 
-    fresh(1);until_confirmed();idle();
+    fresh(1);until_confirmed();idle();started();
     /* Renewal observes the current clock, refusing a stale idle lease. */
     m.now=transport.deadline;assert(!aic8800_transport_renew_runtime(&transport,m.now+1000));retained_fault();
 
-    fresh_begin(1);platform_failure=1;start_steps();
-    if(transport.state!=AIC8800_TRANSPORT_FAULT){step();}
+    fresh(1);platform_failure=1;
+    step();
     assert(runtime.error==AIC8800_RUNTIME_PLATFORM_ERROR&&!binding_transmissions);retained_fault();
-    fresh_begin(1);callback_late=1;start_steps();
-    if(transport.state!=AIC8800_TRANSPORT_FAULT){step();}
+    fresh(1);callback_late=1;
+    step();
     assert(runtime.error==AIC8800_RUNTIME_TIME_ERROR&&!binding_transmissions);retained_fault();
     fresh(1);runtime.challenge[0]^=1;
     for(unsigned i=0;i<10&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();

@@ -65,18 +65,26 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
 /* Before the first message to the chip, as the vendor's firmware loader wakes it (aicsdio.c aicwf_sdio_wakeup): write
  * 0x11 to function 1 register 2, then read register 1 until bit 4 (awake) is set, at most SETUP_READS reads
  * WAKE_GAP_US apart; write again after REWRITE_GAP_US, at most SETUP_WRITES times, about 42 ms in all, then carry on
- * either way. When the runtime starts, as the loader ends and the Wi-Fi driver's probe begins (aic_bsp_8800d80.c,
- * aicwf_sdiov3_func_init): write 4 to register 2, 1 to register 7 (no byte mode), 0x11 to register 2, wait
- * HOST_SETTLE_MS, and read register 1. The chip then counts as asleep until the first transfer wakes it. */
+ * either way. Once the runtime runs and any binding the firmware asked for is confirmed, as the loader ends
+ * (aic_bsp_8800d80.c aicwifi_init: binding verify, then register 2 = 4) and the Wi-Fi driver's probe begins
+ * (aicwf_sdio.c aicwf_sdiov3_func_init): write 4 to register 2, 1 to register 7 (no byte mode), 0x11 to register 2,
+ * wait HOST_SETTLE_MS, and read register 1. Only then may the Wi-Fi worker start, and the chip counts as asleep until
+ * the first transfer wakes it (aicwf_sdio.c, state SDIO_SLEEP_ST after the probe). */
 #define SETUP_READS 10u
 #define SETUP_WRITES 20u
 #define REWRITE_GAP_US 100u
 #define HOST_SETTLE_MS 5u
 static uint64_t us_ticks(const struct aic8800_sdio_transport *t, unsigned us)
 { return ((uint64_t)us * t->config.ticks_per_ms + 999u) / 1000u; }
+/* The runtime's start sequence is due: the runtime receives with no binding outstanding. */
+static int host_ready_due(const struct aic8800_sdio_transport *t)
+{
+    return t->power.starting && t->runtime && t->runtime->state == AIC8800_RUNTIME_RECEIVING &&
+        (!t->runtime->binding_seen || t->runtime->binding_confirmed);
+}
 static int power_quiet(const struct aic8800_sdio_transport *t)
 {
-    return t->state == AIC8800_TRANSPORT_RUNTIME && t->runtime && t->runtime->state == AIC8800_RUNTIME_RECEIVING &&
+    return t->state == AIC8800_TRANSPORT_RUNTIME && !t->power.starting && t->runtime && t->runtime->state == AIC8800_RUNTIME_RECEIVING &&
         !t->held && !t->pending && t->cursor == t->rx_bytes &&
         !(t->data && (t->data->state == AIC8800_DATA_REQUEST || t->data->state == AIC8800_DATA_WAITING)) &&
         !(t->wifi && (t->wifi->state == AIC8800_WIFI_PREPARING || t->wifi->state == AIC8800_WIFI_REQUEST ||
@@ -280,8 +288,8 @@ int aic8800_transport_start_runtime(struct aic8800_sdio_transport *t,
     if (!aic8800_runtime_claim(r, t, t->card->host->last_now,
             t->firmware->binding_required ? t->firmware->binding_challenge : NULL)) return 0;
     t->runtime = r; t->deadline = deadline; t->wait_until = 0;
-    t->power.starting = 1; t->power.asleep = 1; t->power.active_at = t->card->host->last_now;
-    t->phase = HOST_READY; t->state = AIC8800_TRANSPORT_RUNTIME; return 1;
+    t->power.starting = 1; t->power.asleep = 0; t->power.active_at = t->card->host->last_now;
+    t->phase = RUNTIME_STEP; t->state = AIC8800_TRANSPORT_RUNTIME; return 1;
 }
 static int data_busy(const struct aic8800_sdio_transport *t)
 { return t->data && (t->data->state == AIC8800_DATA_REQUEST || t->data->state == AIC8800_DATA_WAITING); }
@@ -301,7 +309,7 @@ int aic8800_transport_renew_runtime(struct aic8800_sdio_transport *t, uint64_t d
 static int runtime_idle(const struct aic8800_sdio_transport *t)
 {
     return t && t->initialized && !t->entered && t->state == AIC8800_TRANSPORT_RUNTIME &&
-        t->runtime && t->runtime->state == AIC8800_RUNTIME_RECEIVING && !t->held && !t->pending &&
+        t->runtime && t->runtime->state == AIC8800_RUNTIME_RECEIVING && !t->power.starting && !t->held && !t->pending &&
         t->cursor == t->rx_bytes && t->card->host->state == SUNXI_SDIO_READY &&
         (t->phase == RUNTIME_STEP || t->phase == RX_STATUS);
 }
@@ -518,6 +526,7 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
         }
         return 1;
     case RUNTIME_STEP:
+        if (host_ready_due(t)) { t->phase = HOST_READY; return 1; }
         if (t->power.asleep && t->power.received) {
             t->power.received = 0; t->power.resume = RUNTIME_STEP; t->power.reads = 0; t->phase = POWER_WAKE; return 1; }
         /* Do not transmit binding while a Wi-Fi command awaits confirmation. */
@@ -681,7 +690,8 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
     case HOST_BYTE_MODE: t->phase = HOST_WAKE; break;
     case HOST_WAKE: t->phase = HOST_AWAKE; delay(t, now, (uint64_t)HOST_SETTLE_MS * t->config.ticks_per_ms); break;
     case HOST_AWAKE:
-        t->power.runtime_awake = value; t->power.starting = 0; t->power.active_at = now; t->phase = RUNTIME_STEP; break;
+        t->power.runtime_awake = value; t->power.starting = 0; t->power.asleep = 1; t->power.active_at = now;
+        t->phase = RUNTIME_STEP; break;
     case CREDIT:
         /* The chip's capacity: its first reading once the runtime starts, before any data or command has gone, when
          * every buffer is free. */
@@ -772,7 +782,7 @@ int aic8800_transport_event_work(const struct aic8800_sdio_transport *t,uint64_t
 #endif
     if(!t->irq_wait||t->card->host->sdio_pending)return 1;
     if(t->phase!=RX_STATUS&&t->phase!=RUNTIME_STEP)return 1;
-    if(power_sleep_due(t,now))return 1;
+    if(power_sleep_due(t,now)||(t->phase==RUNTIME_STEP&&host_ready_due(t)))return 1;
     return t->phase==RUNTIME_STEP&&((t->runtime&&
         (t->runtime->state==AIC8800_RUNTIME_REQUEST||t->runtime->state==AIC8800_RUNTIME_VERIFYING))||
         (t->wifi&&(t->wifi->state==AIC8800_WIFI_REQUEST||t->wifi->state==AIC8800_WIFI_PREPARING))||

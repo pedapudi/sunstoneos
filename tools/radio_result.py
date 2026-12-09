@@ -405,7 +405,9 @@ def decode_fault_site(raw):
 PHASES = ['block-lo-read', 'block-hi-read', 'block-lo-write', 'block-hi-write', 'block-lo-verify', 'block-hi-verify',
           'enable-read', 'enable-write', 'enable-ready', 'pad-f2', 'pad-f1', 'settle', 'byte-mode', 'irq-read',
           'irq-write', 'function-irq-read', 'function-irq-write', 'credit', 'tx', 'rx-status', 'rx-length', 'rx',
-          'parse', 'restore-pad', 'restore-settle', 'firmware-step', 'runtime-step']
+          'parse', 'restore-pad', 'restore-settle', 'firmware-step', 'runtime-step', 'probe-read', 'probe-wake',
+          'probe-awake', 'power-sleep', 'power-wake', 'power-awake', 'soft-read', 'soft-clear', 'setup-wake',
+          'setup-awake', 'host-ready', 'host-byte-mode', 'host-wake', 'host-awake']
 RECORD_KINDS = ['unclaimed', 'print', 'unsupported-data', 'malformed-unclaimed']
 
 

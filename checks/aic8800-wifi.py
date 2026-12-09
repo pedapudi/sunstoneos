@@ -38,7 +38,7 @@ MUTANTS = [
 ]
 HEADERS = ["include/aic8800_wifi.h", "include/aic8800_security.h", "include/aic8800_data.h", "include/aic8800_runtime.h", "include/aic8800_firmware.h",
            "include/aic8800_sdio_transport.h", "include/aic8800_sdio_codec.h", "include/sunxi_sdio.h",
-           "include/sdio_card.h", "checks/aic8800-runtime.c", "checks/aic8800-sdio-transport.c", "checks/sdio-controller.c"]
+           "include/sdio_card.h", "include/aic8800_fault_site.h", "checks/aic8800-runtime.c", "checks/aic8800-sdio-transport.c", "checks/sdio-controller.c"]
 
 
 # The ME_CONFIG fields after `struct me_config_req me={0};` in a reference program, power save aside.

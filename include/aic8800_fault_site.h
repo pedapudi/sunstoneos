@@ -1,7 +1,8 @@
 #ifndef SUNSTONE_AIC8800_FAULT_SITE_H
 #define SUNSTONE_AIC8800_FAULT_SITE_H
 #include <stdint.h>
-/* Where the security stage of an association failed, for the radio record (head flags bit 12). Codes, states and
+/* Where the runtime failed, in management or in the security stage of an association, for the radio record (head flags
+ * bit 12). Codes, states and
  * counts only: no address, SSID, frequency, RSSI, key or request byte.
  * transport_site, stop_site: the first transport fault and the first supplicant stop, each as AIC8800_SITE (file code
  * << 12 | source line; include/aic8800_security.h names the files). transport_error: enum aic8800_transport_error.
@@ -11,7 +12,8 @@
  * first stopped (enum aic8800_security_stop_reason: 0 another worker's fault, 1 its command deadline, 2 a completed
  * operation left unconsumed, 3 the clock ran backwards, 4 the link left security-pending or the Wi-Fi worker left
  * ready while a command was outstanding, 5 a new association, 6 the matched confirmation was refused). expected_cfm: the confirmation it waits
- * for or last waited for (37 MM_KEY_ADD_CFM, 39 MM_KEY_DEL_CFM, 5125 ME_SET_CONTROL_PORT_CFM). cfm_bytes and
+ * for or last waited for (37 MM_KEY_ADD_CFM, 39 MM_KEY_DEL_CFM, 5125 ME_SET_CONTROL_PORT_CFM); before the security
+ * stage attaches, the confirmation the Wi-Fi worker waits for or last waited for (its request's message id plus 1). cfm_bytes and
  * cfm_status: the parameter length and first byte of the confirmation that matched the outstanding request, before
  * it was judged (zero until one matched). supplicant: bits 3:0 enum aic8800_supplicant_state, 7:4 queued actions.
  * actions: bit 0 the head action installs a key (clear: it sends EAPOL), 1 the head action is in flight, 2 the port
@@ -71,7 +73,7 @@ static inline void aic8800_fault_site_capture(struct aic8800_fault_site *f,const
         f->security=(uint8_t)((state&15u)|(c->stopped?16u:0)|((unsigned)c->operation&7u)<<5);
         f->slot=(uint8_t)((c->slot&7u)|(c->stopped?((unsigned)c->stop_reason&15u)<<4:0));f->expected_cfm=c->expected_cfm;
         f->cfm_bytes=(uint8_t)(c->seen_cfm_bytes>255u?255u:c->seen_cfm_bytes);f->cfm_status=c->seen_cfm_status;
-    }
+    } else if(t->wifi)f->expected_cfm=t->wifi->expected_cfm;
     if(s&&s->initialized){
         unsigned count=s->count>15u?15u:s->count;
         f->supplicant=(uint8_t)(((unsigned)s->state&15u)|count<<4);

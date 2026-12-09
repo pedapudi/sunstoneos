@@ -3,6 +3,8 @@
 #undef AIC8800_RUNTIME_FIXTURE_MAIN
 #include "aic8800_wifi.h"
 #include "aic8800_security.h"
+#define SUNSTONE_AIC8800_FAULT_SITE_CAPTURE
+#include "aic8800_fault_site.h"
 static struct aic8800_wifi wifi, ready_wifi;
 static struct aic8800_sdio_transport ready_transport;
 static struct aic8800_runtime ready_runtime;
@@ -243,7 +245,11 @@ int main(int argc,char **argv)
     assert(wifi.summary.status==7&&wifi.error==AIC8800_WIFI_STATUS_ERROR);wifi_fault();
     restore_ready();drop_scan=1;assert(aic8800_transport_scan(&transport,m.now+2000));
     for(unsigned i=0;i<500&&wifi.state!=AIC8800_WIFI_WAITING;++i)step();
-    assert(scan_count==1);m.now=wifi.command_deadline;step();assert(wifi.error==AIC8800_WIFI_TIME_ERROR);wifi_fault();
+    assert(scan_count==1);m.now=wifi.command_deadline;step();assert(wifi.error==AIC8800_WIFI_TIME_ERROR);
+    {   /* Before the security stage, the record's fault site names the confirmation the Wi-Fi worker waited for. */
+        struct aic8800_fault_site site;aic8800_fault_site_capture(&site,&transport,NULL,0);
+        assert(site.expected_cfm==0x1009&&site.transport_error==AIC8800_TRANSPORT_WIFI_ERROR&&!site.security);}
+    wifi_fault();
     restore_ready();fail_scan_tx=1;assert(aic8800_transport_scan(&transport,m.now+2000));
     for(unsigned i=0;i<500&&wifi.state!=AIC8800_WIFI_FAULT;++i)step();
     assert(m.position==4&&host.request.data==transport.tx&&wifi.request[9]==0x10);wifi_fault();

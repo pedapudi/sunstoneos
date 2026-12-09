@@ -334,8 +334,9 @@ static enum board_radio_result retain(struct board_radio *r)
         trail_owner(r);
         r->failing=1;r->failing_since=now;
         a733_radio_report_sdio(&r->report,&r->platform.host); /* before the failure shutdown uses the controller */
-        /* A failure once the security stage attached names its site, before the failure shutdown changes anything. */
-        if(r->config.associate&&r->config.report_memory.allocate&&r->session.transport.security){
+        /* A failure once the runtime runs names its site, before the failure shutdown changes anything: in management
+         * the confirmation the Wi-Fi worker waits for, in the security stage the security worker's. */
+        if(r->config.report_memory.allocate&&(r->session.transport.runtime||r->session.transport.security)){
             struct aic8800_fault_site site;struct aic8800_transport_trace trace;
             aic8800_fault_site_capture(&site,&r->session.transport,&r->session.supplicant,(unsigned)(now/1000u)&0xffffu);
             capture_trace(r,&trace);a733_radio_report_fault_site(&r->report,&site,&trace);
