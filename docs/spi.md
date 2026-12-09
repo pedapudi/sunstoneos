@@ -7,6 +7,10 @@ command-response transactions. Half-duplex transfers can move their data phase
 on two (dual) or four (quad) data lines, and any transfer can use DMA0 instead
 of CPU FIFO access. Host checks and native compilation pass. Physical SPI
 operation, including every dual, quad and DMA transfer, remains unqualified.
+The controllers have no internal loopback: the manual's SPI_GCR (soft reset, transmit pause, sample timing mode, master mode, enable) and
+SPI_TCR have no bit that connects MOSI to MISO, and the two FIFO test bits (SPI_FCR bits 30 and 14) only let the AHB bus read and write a
+FIFO's memory, which does not exercise the shift register, the clock or a pad. A byte-exact, throughput or DMA qualification of a transfer
+therefore needs the pad of MOSI wired to MISO (or a peer); the board has no such wiring and the owner cannot add it.
 
 ## Controller resources and board routes
 

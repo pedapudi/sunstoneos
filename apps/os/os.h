@@ -197,6 +197,14 @@ void os_serial_irq_uart5(void);
 void os_serial_irq_uart6(void);
 void os_serial_irq_s_uart0(void);
 void os_serial_irq_s_uart1(void);
+/* The header GPIO and PWM classes (include/sunstone_gpio.h, include/sunstone_pwm.h, apps/os/hio.c). */
+#include "sunstone_gpio.h"
+#include "sunstone_pwm.h"
+void os_hio_task(void *);
+int os_hio_task_privileged(void (*)(void *),void *);
+int os_hio_pins(struct a733_pin_handoff *);
+int os_hio_start(void);
+void os_hio_irq(void);
 /* The RTC class (include/sunstone_rtc.h, apps/os/rtc.c). */
 void os_rtc_task(void *);
 int os_rtc_task_privileged(void (*)(void *),void *);

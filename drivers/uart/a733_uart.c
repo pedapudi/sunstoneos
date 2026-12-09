@@ -188,6 +188,7 @@ static int service(struct a733_uart *u, struct a733_uart_byte *rx, size_t rn,
             r->modem = v & 255u;
         }
         timed = 1; /* The IIR/MSR read just checked the deadline. */
+        if (dorx && u->cause_hook) u->cause_hook(u->hook_context, r->cause);
     }
     if (dorx && rn) {
         if (!timed && !clock_ok(u)) return u->state;
