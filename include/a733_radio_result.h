@@ -18,9 +18,9 @@ enum a733_radio_stage {
 };
 #define A733_RADIO_RESULT_MAGIC UINT64_C(0x3152444152333337) /* bytes "733RADR1" */
 /* Version 3 adds the scan counts (head flags bit 10) and the RSN summary (bit 11); version 4 the address section (bit
- * 14); version 5 the data section (bit 15); version 6 the data stage's time split (bit 16). The image exports the version it writes as os_radio_result_version, and admission refuses an image whose version
+ * 14); version 5 the data section (bit 15); version 6 the data stage's time split (bit 16); version 7 the radio owner's flow section (bit 17). The image exports the version it writes as os_radio_result_version, and admission refuses an image whose version
  * the runner's decoder lacks. */
-#define A733_RADIO_RESULT_VERSION 6u
+#define A733_RADIO_RESULT_VERSION 7u
 /* Four supplies are observed (DCDC1, DCDC8, BLDO5, CLDO1); SDIO defines
  * function numbers 0 to 7. Both are protocol or topology counts, not caps. */
 #define A733_RADIO_RESULT_RAILS 4u
@@ -151,6 +151,30 @@ struct a733_radio_timing {
     uint32_t us_card, us_idle, us_sched, us_other, irq_wakes, other_wakes, budget_ends;
 };
 _Static_assert(sizeof(struct a733_radio_timing)==60,"timing section");
+/* The radio owner's transmit flow and its passes, written on every return that reached the network, normal or not
+ * (apps/board/radio.c flow_record). Counts since the network started; times in microseconds.
+ * passes: owner passes; passes_tx, passes_rx: those that put a frame on the bus or handled a received frame.
+ * reads: flow-control readings taken for data frames; holds_reserve, holds_cap: readings that held the frame at the
+ * buffer reserve or at the air cap; expired: frames dropped at their deadline; tx_refused: frames the adapter's queues
+ * refused; room_posts: wakes the owner sent the IP task for TCP data waiting for room.
+ * held_us: the host's air still in the chip at the last reading; held_max_us its largest; hold_max_us the longest one
+ * frame waited for buffers; cap_us the air cap.
+ * wait_max_us: the owner's longest blocked wait, and wait_reason what it waited with (0 nothing queued, 1 a data frame
+ * held for buffers, 2 an SD request in flight, 3 a frame queued and not held). stall_max_us: the longest time frames
+ * stayed queued with none put on the bus, with the reading, the hold reason (0 none, 1 reserve, 2 cap) and the queue
+ * depth when it was longest; it includes a stall still open at the record. rx_gap_max_us: the longest time between
+ * received frames, the open one included.
+ * The last reading, the lowest, the pool (the largest), the rate the air estimate used (Mbit/s), the last hold
+ * reason, the queue depth now (both lanes and the frame with the transport), what the owner's last wait held (as
+ * wait_reason), the last pass's frames sent and received, and the most in one pass (each at most 255). flags bit 0:
+ * TCP data waits for room. */
+struct a733_radio_flow {
+    uint32_t passes, passes_tx, passes_rx, reads, holds_reserve, holds_cap, expired, tx_refused, room_posts;
+    uint32_t held_us, held_max_us, hold_max_us, cap_us, wait_max_us, stall_max_us, rx_gap_max_us;
+    uint8_t credit_last, credit_min, credit_pool, rate_mbit, reason, wait_reason, stall_reason, stall_credit;
+    uint8_t stall_depth, depth, last_wait_reason, last_tx, last_rx, max_tx, max_rx, flags;
+};
+_Static_assert(sizeof(struct a733_radio_flow)==80,"flow section");
 #define A733_RADIO_DATA_COMPLETE 1u
 #define A733_RADIO_DATA_MALFORMED 2u
 #define A733_RADIO_DATA_STATUS 4u
@@ -192,7 +216,8 @@ struct a733_radio_report {
     struct a733_radio_data data;
     struct a733_radio_sdio sdio;
     struct a733_radio_timing timing;
-    unsigned has_assoc,has_scan,has_rsn,has_fault,has_trace,has_address,has_data,has_timing;
+    struct a733_radio_flow flow;
+    unsigned has_assoc,has_scan,has_rsn,has_fault,has_trace,has_address,has_data,has_timing,has_flow;
 };
 /* Zero storage. Returns 0 if the allocator is incomplete. */
 int a733_radio_report_init(struct a733_radio_report *,const struct a733_radio_allocator *);
@@ -222,6 +247,8 @@ void a733_radio_report_address(struct a733_radio_report *,const struct aic8800_a
 void a733_radio_report_data(struct a733_radio_report *,const struct a733_radio_data *);
 /* Set the data stage's time split (head flags bit 16), after the data section; a later call replaces it. */
 void a733_radio_report_timing(struct a733_radio_report *,const struct a733_radio_timing *);
+/* Set the owner's flow section (head flags bit 17), the record's last section; a later call replaces it. */
+void a733_radio_report_flow(struct a733_radio_report *,const struct a733_radio_flow *);
 /* Set the association tail (and head flags bit 9). */
 void a733_radio_report_association(struct a733_radio_report *,const struct a733_radio_assoc *);
 void a733_radio_report_firmware(struct a733_radio_report *);

@@ -18,7 +18,8 @@ FAULT_BYTES = 16         # struct aic8800_fault_site, present when head flags bi
 TRACE_BYTES = 28         # struct aic8800_transport_trace, present when head flags bit 13 is set
 ADDRESS_BYTES = 64       # struct aic8800_address_record, present when head flags bit 14 is set
 DATA_BYTES = 36          # struct a733_radio_data, present when head flags bit 15 is set
-TIMING_BYTES = 60        # struct a733_radio_timing, present when head flags bit 16 is set; the last section
+TIMING_BYTES = 60        # struct a733_radio_timing, present when head flags bit 16 is set
+FLOW_BYTES = 80          # struct a733_radio_flow, present when head flags bit 17 is set; the last section
 # The radio owner runs on core 0, a Cortex-A55 at the approved CPU-L point (docs/cpu-start.md, docs/status/cpu-topology.md).
 OWNER_CORE_MHZ = 1794
 # Four data lines at 25 MHz (the radio's widened profile): the card's own rate, before any wait for the host.
@@ -31,7 +32,7 @@ STOP_REASONS = ['external', 'deadline', 'completion', 'clock', 'link', 'generati
 TRANSPORT_ERRORS = ['none', 'host', 'timeout', 'setup', 'rx-bounds', 'unsupported-irq', 'message', 'firmware',
                     'runtime', 'wifi', 'data']
 # Record versions this decoder reads (A733_RADIO_RESULT_VERSION). Admission refuses an image that writes another.
-VERSIONS = (2, 3, 4, 5, 6)
+VERSIONS = (2, 3, 4, 5, 6, 7)
 RSN_CHECKS = ['passed', 'no-element', 'too-long', 'malformed', 'group-not-ccmp', 'pairwise-no-ccmp', 'mfp-required',
               'no-psk', 'other']
 # Suite types under OUI 00-0F-AC (IEEE 802.11-2020 Table 9-149 and Table 9-151).
@@ -71,7 +72,8 @@ def decode(data):
     tail = (ASSOC_BYTES if flags_of(data) & 512 else 0) + (SCAN_COUNTS_BYTES if flags_of(data) & 1024 else 0) + \
         (RSN_BYTES if flags_of(data) & 2048 else 0) + (FAULT_BYTES if flags_of(data) & 4096 else 0) + \
         (TRACE_BYTES if flags_of(data) & 8192 else 0) + (ADDRESS_BYTES if flags_of(data) & 16384 else 0) + \
-        (DATA_BYTES if flags_of(data) & 32768 else 0) + (TIMING_BYTES if flags_of(data) & 65536 else 0)
+        (DATA_BYTES if flags_of(data) & 32768 else 0) + (TIMING_BYTES if flags_of(data) & 65536 else 0) + \
+        (FLOW_BYTES if flags_of(data) & 131072 else 0)
     if total != HEAD_BYTES + ap_count * AP_BYTES + tail:
         raise ValueError('radio result length does not match its access point count')
     stage, failed, failure_stage, flags = struct.unpack_from('<4I', data, 24)
@@ -197,8 +199,9 @@ def decode(data):
     address_bytes = ADDRESS_BYTES if flags & 16384 else 0
     data_bytes = DATA_BYTES if flags & 32768 else 0
     timing_bytes = TIMING_BYTES if flags & 65536 else 0
-    # The sections after the association tail are read back from the end of the record; the time split is last.
-    sections_end = total - timing_bytes - data_bytes - address_bytes
+    flow_bytes = FLOW_BYTES if flags & 131072 else 0
+    # The sections after the association tail are read back from the end of the record; the owner's flow is last.
+    sections_end = total - flow_bytes - timing_bytes - data_bytes - address_bytes
     if flags & 2048:
         check, group, rsn_flags, parse, version, capabilities, pairwise, akm = struct.unpack_from(
             '<3BbHH2I', data, sections_end - trace_bytes - fault_bytes - RSN_BYTES)
@@ -214,10 +217,38 @@ def decode(data):
     result['fault_site'] = decode_fault_site(data[end - FAULT_BYTES:end]) if fault_bytes else None
     result['transport_trace'] = decode_transport_trace(data[end:sections_end]) if trace_bytes else None
     result['address'] = decode_address(data[sections_end:sections_end + address_bytes]) if address_bytes else None
-    data_end = total - timing_bytes
+    data_end = total - flow_bytes - timing_bytes
     result['data'] = decode_data(data[data_end - data_bytes:data_end]) if data_bytes else None
-    result['timing'] = decode_timing(data[data_end:total], result['data']) if timing_bytes else None
+    result['timing'] = decode_timing(data[data_end:data_end + timing_bytes], result['data']) if timing_bytes else None
+    result['flow'] = decode_flow(data[total - flow_bytes:total]) if flow_bytes else None
     return result
+
+
+FLOW_HOLDS = ['none', 'reserve', 'air-cap']
+OWNER_WAITS = ['nothing-queued', 'frame-held-for-buffers', 'sd-request', 'frame-queued']
+
+
+def decode_flow(raw):
+    """The radio owner's flow section (struct a733_radio_flow in include/a733_radio_result.h): the transport's
+    flow-control counts, the adapter's queues and the owner's passes. Counts and times only."""
+    (passes, passes_tx, passes_rx, reads, holds_reserve, holds_cap, expired, tx_refused, room_posts, held, held_max,
+     hold_max, cap, wait_max, stall_max, rx_gap_max, credit_last, credit_min, credit_pool, rate, reason, wait_reason,
+     stall_reason, stall_credit, stall_depth, depth, last_wait, last_tx, last_rx, max_tx, max_rx,
+     flags) = struct.unpack('<16I16B', raw)
+    def name(names, value): return names[value] if value < len(names) else value
+    return {'passes': {'all': passes, 'with_tx': passes_tx, 'with_rx': passes_rx, 'last_tx': last_tx,
+                       'last_rx': last_rx, 'max_tx': max_tx, 'max_rx': max_rx},
+            'credit': {'reads': reads, 'last': credit_last, 'lowest': credit_min, 'pool': credit_pool,
+                       'holds_reserve': holds_reserve, 'holds_cap': holds_cap, 'last_hold': name(FLOW_HOLDS, reason)},
+            'air': {'rate_mbit_s': rate, 'held_us': held, 'held_max_us': held_max, 'cap_us': cap,
+                    'longest_hold_us': hold_max},
+            'queues': {'depth': depth, 'refused': tx_refused, 'expired': expired,
+                       'room_posts': room_posts, 'tcp_waits_for_room': bool(flags & 1)},
+            'owner': {'longest_wait_us': wait_max, 'longest_wait_with': name(OWNER_WAITS, wait_reason),
+                      'last_wait_with': name(OWNER_WAITS, last_wait),
+                      'longest_stall_us': stall_max, 'stall_credit': stall_credit,
+                      'stall_hold': name(FLOW_HOLDS, stall_reason), 'stall_depth': stall_depth,
+                      'longest_rx_gap_us': rx_gap_max}}
 
 
 # enum sunstone_net_result (include/sunstone_net.h); the record stores it plus 1, and 0 for no reply.

@@ -53,7 +53,7 @@ static int authority_for(const struct aic8800_sdio_transport *t,uint64_t generat
 static void room(struct aic8800_network *n)
 {
     if(uxQueueSpacesAvailable(n->tx)>=AIC8800_NETWORK_TX_SLOTS/2u&&atomic_exchange(&n->room_wanted,0)){
-        atomic_store(&n->room_ready,1);(void)xSendEventToIPTask(eTCPTimerEvent);}
+        atomic_store(&n->room_ready,1);++n->room_posts;(void)xSendEventToIPTask(eTCPTimerEvent);}
 }
 static void drop_queued(struct aic8800_network *n)
 {

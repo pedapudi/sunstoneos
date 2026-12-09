@@ -685,6 +685,20 @@ words survive it:
   `0x90b`. After an application failure this note takes the one replacement
   of the first failure words, before the return's own `0x742`.
 
+The trail fits one word for the records a watchdog reset leaves. Every return
+that reached the network, normal or not, also carries the owner's flow section
+in the DRAM record (`struct a733_radio_flow`, record version 7, decoded as
+`flow` by `tools/radio_result.py`). It holds the transport's flow-control
+counts: readings taken for data frames, holds at the reserve and at the air
+cap, frames dropped late, and the last, lowest and largest readings. It holds
+the air estimate's rate, the last and largest held air, the cap and the longest
+hold. It holds the adapter's queue depth, refusals and room wakes. It holds
+the owner's passes: those with frames sent or received, the last pass's and the
+most per pass. Finally it holds the owner's longest wait and what that wait
+held, the longest stall with frames queued and none sent (with the reading,
+hold reason and depth then), and the longest gap between received frames. A
+missed prediction needs these as much as a fault does.
+
 The address stage's bound is checked before the session poll. A poll returns
 BUSY while another owner holds a shared lock or clock; checked only after it,
 a BUSY that lasted would hold the stage past its bound, the application past

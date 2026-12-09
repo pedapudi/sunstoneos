@@ -237,9 +237,15 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
         const enum sunxi_sdio_state state=r->platform.host.state;
         const int request=state==SUNXI_SDIO_QUEUED||state==SUNXI_SDIO_ACTIVE;
         atomic_store_explicit(&r->events.irq_us,0,memory_order_relaxed);
+        /* What the wait holds: 0 nothing queued, 1 a data frame held for buffers, 2 an SD request, 3 a frame queued. */
+        const struct aic8800_sdio_transport *t=&r->session.transport;
+        const unsigned reason=request?2u:t->data&&t->data->state==AIC8800_DATA_REQUEST&&t->credit_until>t->card->host->last_now?1u:
+            aic8800_network_tx_depth(&r->session.sockets.network)?3u:0u;
         const uint64_t blocked=sunstone_deadline_now_us();
         const int woke=sunstone_net_wait_owned(&r->session.sockets);
         const uint64_t running=sunstone_deadline_now_us(),irq=atomic_exchange_explicit(&r->events.irq_us,0,memory_order_relaxed);
+        r->flow.last_wait_reason=(uint8_t)reason;
+        if(running-blocked>r->flow.wait_max){r->flow.wait_max=running-blocked;r->flow.wait_reason=(uint8_t)reason;}
         if(irq&&irq>=blocked&&irq<=running){
             *(request?&r->waits.card:&r->waits.idle)+=irq-blocked;r->waits.sched+=running-irq;++r->waits.irq_wakes;
         }else{r->waits.other+=running-blocked;++r->waits.other_wakes;}
@@ -382,8 +388,30 @@ enum board_radio_result board_radio_external_failure(struct board_radio *r)
 #endif
     return retain(r);
 }
+/* One owner pass for the flow section: its frames sent and received, and the longest stall (frames queued, none put on
+ * the bus) and receive gap. */
+static void flow_pass(struct board_radio *r)
+{
+    if(!r->session.sockets.initialized)return;
+    const struct aic8800_network *n=&r->session.sockets.network;struct board_radio_flow *f=&r->flow;
+    const uint64_t now=r->platform.host.last_now,sent=n->tx_bus_completions,received=n->rx_packets+n->rx_dropped;
+    const uint64_t tx=sent-f->sent,rx=received-f->received;f->sent=sent;f->received=received;
+    if(!f->passes){f->last_tx_us=f->last_rx_us=now;}
+    ++f->passes;if(tx)++f->passes_tx;if(rx)++f->passes_rx;
+    f->last_tx=(uint8_t)(tx<255u?tx:255u);f->last_rx=(uint8_t)(rx<255u?rx:255u);
+    if(f->last_tx>f->max_tx)f->max_tx=f->last_tx;
+    if(f->last_rx>f->max_rx)f->max_rx=f->last_rx;
+    const unsigned depth=aic8800_network_tx_depth(n);
+    if(tx||!depth)f->last_tx_us=now;
+    else if(now-f->last_tx_us>f->stall_max){
+        f->stall_max=now-f->last_tx_us;f->stall_credit=r->session.transport.credit_read;
+        f->stall_reason=r->session.transport.flow.reason;f->stall_depth=(uint8_t)(depth<255u?depth:255u);
+    }
+    if(rx){if(now-f->last_rx_us>f->rx_gap_max)f->rx_gap_max=now-f->last_rx_us;f->last_rx_us=now;}
+}
 static void trail_owner(struct board_radio *r)
 {
+    flow_pass(r);
     uint64_t now=0;(void)a733_counter_clock_now(&r->config.shared->counter,&now);
     /* The bound of the stage the owner is in: the address and data stage's own, otherwise the startup's. */
     const uint64_t bound=r->stage==ONLINE&&r->config.address?r->operation_deadline:r->config.startup_deadline_us;
@@ -623,6 +651,36 @@ enum board_radio_result board_radio_stop_result(struct board_radio *r,enum a733_
     if(result==A733_SESSION_DOWN){r->stage=DOWN;return BOARD_RADIO_DOWN;}
     atomic_store_explicit(&r->failed,1,memory_order_release);return BOARD_RADIO_RETAINED;
 }
+/* The flow section (a733_radio_flow): the transport's flow-control counts, the adapter's queues and the owner's passes,
+ * on every return that reached the network. */
+static void flow_record(struct board_radio *r)
+{
+    if(!r->session.sockets.initialized)return;
+    const struct aic8800_sdio_transport *t=&r->session.transport;
+    const struct aic8800_network *n=&r->session.sockets.network;const struct board_radio_flow *f=&r->flow;
+    const uint64_t tpm=t->config.ticks_per_ms?t->config.ticks_per_ms:1u,now=r->platform.host.last_now;
+#define us32(v) ((v)>UINT32_MAX?UINT32_MAX:(uint32_t)(v))
+#define u8(v) ((uint8_t)((v)<255u?(v):255u))
+    const unsigned depth=aic8800_network_tx_depth(n);
+    uint64_t stall=f->stall_max,gap=f->rx_gap_max;
+    if(depth&&f->passes&&now-f->last_tx_us>stall)stall=now-f->last_tx_us;
+    if(f->passes&&now-f->last_rx_us>gap)gap=now-f->last_rx_us;
+    const struct a733_radio_flow flow={
+        .passes=f->passes,.passes_tx=f->passes_tx,.passes_rx=f->passes_rx,.reads=t->flow.reads,
+        .holds_reserve=t->flow.holds_reserve,.holds_cap=t->flow.holds_cap,.expired=t->flow.expired,
+        .tx_refused=us32(n->tx_refused),.room_posts=us32(n->room_posts),
+        .held_us=us32(t->flow.held*1000u/tpm),.held_max_us=us32(t->flow.held_max*1000u/tpm),
+        .hold_max_us=us32(t->flow.hold_max*1000u/tpm),.cap_us=AIC8800_AIR_CAP_MS*1000u,
+        .wait_max_us=us32(f->wait_max),.stall_max_us=us32(stall*1000u/tpm),.rx_gap_max_us=us32(gap*1000u/tpm),
+        .credit_last=t->credit_read,.credit_min=t->flow.credit_min,.credit_pool=t->credit_pool,.rate_mbit=t->flow.rate,
+        .reason=t->flow.reason,.wait_reason=f->wait_reason,.stall_reason=f->stall_reason,.stall_credit=f->stall_credit,
+        .stall_depth=f->stall_depth,.depth=u8(depth),.last_wait_reason=f->last_wait_reason,
+        .last_tx=f->last_tx,.last_rx=f->last_rx,.max_tx=f->max_tx,.max_rx=f->max_rx,
+        .flags=(uint8_t)(atomic_load_explicit(&n->room_wanted,memory_order_relaxed)?1u:0u)};
+#undef us32
+#undef u8
+    a733_radio_report_flow(&r->report,&flow);
+}
 /* The address section of the record (aic8800_address_trace.h): the network's DHCP and DNS observation, the resolve's
  * outcome and the owner's own facts. Counts, codes and times only. */
 static void address_record(struct board_radio *r,uint32_t flags)
@@ -646,6 +704,7 @@ static void address_record(struct board_radio *r,uint32_t flags)
     if(atomic_load_explicit(&r->address_resolved,memory_order_acquire))a.flags|=AIC8800_ADDRESS_RESOLVED;
     if(atomic_load_explicit(&r->net_random_short,memory_order_relaxed))a.flags|=AIC8800_ADDRESS_ENTROPY_SHORT;
     a733_radio_report_address(&r->report,&a);
+    flow_record(r);
     /* The data section once the client has ended its exchange; the client stops before the stage's bound. */
     if(r->config.data&&atomic_load_explicit(&r->data_done,memory_order_acquire)){
         const uint64_t dropped=r->session.sockets.network.rx_dropped;

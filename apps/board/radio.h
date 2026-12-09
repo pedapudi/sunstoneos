@@ -141,6 +141,13 @@ struct board_radio {
     atomic_uint trail_client,trail_owner;
     unsigned trail_result;
     uint64_t trail_sent,trail_received; /* the network's counts at the owner's last trail */
+    /* The owner's passes and waits for the record's flow section (a733_radio_flow; radio.c flow_pass, flow_record): times
+     * in host ticks (last_now), wait_max in microseconds. */
+    struct board_radio_flow {
+        uint32_t passes,passes_tx,passes_rx;
+        uint64_t sent,received,last_tx_us,last_rx_us,stall_max,rx_gap_max,wait_max;
+        uint8_t last_tx,last_rx,max_tx,max_rx,wait_reason,last_wait_reason,stall_reason,stall_credit,stall_depth;
+    } flow;
     /* The exchange's time split window, which the client sets and the owner follows: 1 open, 2 closed. The HTTP
      * exchange opens it at its first request and closes it at its end; the local peer's, around its download. */
     atomic_uint data_window;

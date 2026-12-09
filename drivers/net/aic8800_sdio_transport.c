@@ -26,9 +26,9 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
  * count kept across transfers can overstate the chip's room and overrun it.
  *
  * Frames in the chip wait for the air ahead of any later frame, a ping's reply or a TCP acknowledgement included, so a
- * data frame is sent only while the host's own frames still in the chip take less than AIR_CAP_MS of air. Only frames
- * the host sent can be in the chip's transmit queue: the transport keeps the host clock at which they will all have
- * left (chip_clear), adding each frame's air time at the PHY rate of the last unicast frame received (aic8800_data
+ * data frame is sent only while the host's own frames still in the chip take less than AIC8800_AIR_CAP_MS of air. Only
+ * frames the host sent can be in the chip's transmit queue: the transport keeps the host clock at which they will all
+ * have left (chip_clear), adding each frame's air time at the PHY rate of the last unicast frame received (aic8800_data
  * rx_rate, the only rate the host learns), or at 1 Mbit/s, the lowest 802.11 rate, before any is known. A rate set too
  * low only slows the drain the estimate assumes; the estimate empties with time, so it can delay a frame but never
  * hold one for good. The buffer count bounds it too: the largest reading seen is the chip's pool, and the pool less a
@@ -40,7 +40,6 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
  * acknowledgement, say) follows frames the chip has sent, or else half the held air time after this reading; never
  * sooner than one bus frame time, the time one frame takes to cross the bus. */
 #define DATA_RESERVE 2u
-#define AIR_CAP_MS 10u
 #define FLOOR_RATE_MBIT 1u
 /* A full data frame's transfer: 1,536 bytes over the four data lines the host runs (sunxi_sdio.h). */
 static uint64_t frame_ticks(const struct aic8800_sdio_transport *t)
@@ -604,7 +603,7 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             ++t->flow.reads; t->flow.held = held; t->flow.rate = (uint8_t)air_rate(t);
             if (value < t->flow.credit_min || t->flow.reads == 1u) t->flow.credit_min = value;
             if (held > t->flow.held_max) t->flow.held_max = held;
-            if (value > DATA_RESERVE && held < (uint64_t)AIR_CAP_MS * t->config.ticks_per_ms) {
+            if (value > DATA_RESERVE && held < (uint64_t)AIC8800_AIR_CAP_MS * t->config.ticks_per_ms) {
                 t->flow.reason = 0; t->phase = TX; break; }
             t->flow.reason = value > DATA_RESERVE ? 2u : 1u;
             ++*(value > DATA_RESERVE ? &t->flow.holds_cap : &t->flow.holds_reserve);

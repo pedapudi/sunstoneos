@@ -51,6 +51,8 @@ struct aic8800_identity_admission {
     uint32_t address, value;
     uint8_t awake, no_outstanding_debug_operations;
 };
+/* The most air the host's data frames may hold in the chip (aic8800_sdio_transport.c, data flow control). */
+#define AIC8800_AIR_CAP_MS 10u
 struct aic8800_sdio_transport {
     struct sdio_card *card;
     struct aic8800_firmware *firmware;

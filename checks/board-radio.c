@@ -959,8 +959,11 @@ int main(void)
                     a->flags==(AIC8800_ADDRESS_PRIVATE|AIC8800_ADDRESS_OFFER_MATCH|AIC8800_ADDRESS_PUBLISHED|AIC8800_ADDRESS_FENCED|
                         AIC8800_ADDRESS_RESOLVED|AIC8800_ADDRESS_ENTROPY_SHORT));
                 uint8_t encoded[1024];size_t n=a733_radio_report_encode(done,encoded,sizeof(encoded));
-                assert(n==a733_radio_report_bytes(done)&&(encoded[37]&64u)&&(encoded[37]&32u)&&!memcmp(encoded+n-64,a,64)&&
-                    !memcmp(encoded+n-92,&done->trace,28));
+                /* The owner's flow section follows the address section on every return that reached the network. */
+                assert(done->has_flow&&(encoded[38]&2u)&&!memcmp(encoded+n-80,&done->flow,80)&&done->flow.passes&&
+                    done->flow.cap_us==AIC8800_AIR_CAP_MS*1000u);
+                assert(n==a733_radio_report_bytes(done)&&(encoded[37]&64u)&&(encoded[37]&32u)&&!memcmp(encoded+n-80-64,a,64)&&
+                    !memcmp(encoded+n-80-92,&done->trace,28));
                 /* The answer's address is in neither the record nor the board object. */
                 for(size_t i=0;i+4<=n;++i)assert(memcmp(encoded+i,answer,4));
                 for(size_t i=0;i+4<=sizeof(app);++i)assert(memcmp((const uint8_t *)&app+i,answer,4));
@@ -1062,9 +1065,10 @@ int main(void)
 #else
                 assert(!t);
 #endif
-                assert(n==a733_radio_report_bytes(done)&&(encoded[37]&128u)&&(encoded[37]&64u)&&encoded[8]==6&&
-                    !!(encoded[38]&1u)==!!t&&!memcmp(encoded+n-t,&done->timing,t)&&
-                    !memcmp(encoded+n-t-36,&done->data,36)&&!memcmp(encoded+n-t-100,&done->address,64));
+                assert(done->has_flow&&(encoded[38]&2u)&&!memcmp(encoded+n-80,&done->flow,80));
+                assert(n==a733_radio_report_bytes(done)&&(encoded[37]&128u)&&(encoded[37]&64u)&&
+                    encoded[8]==A733_RADIO_RESULT_VERSION&&!!(encoded[38]&1u)==!!t&&!memcmp(encoded+n-80-t,&done->timing,t)&&
+                    !memcmp(encoded+n-80-t-36,&done->data,36)&&!memcmp(encoded+n-80-t-100,&done->address,64));
                 for(size_t i=0;i+4<=n;++i)assert(memcmp(encoded+i,answer,4));
                 for(size_t i=0;i+4<=sizeof(app);++i)assert(memcmp((const uint8_t *)&app+i,answer,4));
             }
