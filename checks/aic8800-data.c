@@ -294,6 +294,25 @@ int main(int argc,char **argv)
     assert(aic8800_transport_take_data_result(&transport,&result)&&result.expired&&!result.bus_transferred);idle();
     m.card[1][3]=3;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
     bus_done();assert(sent_data==11&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
+    /* Air held in the chip. At 6 Mbit/s a full frame takes 2.05 ms of air (20.5 ticks here). With a pool of 20, a
+     * reading of 16 (4 frames held, 8.2 ms) lets a frame go, and 15 (5 frames, 10.2 ms) holds it back though above the
+     * reserve; the next reading follows one bus frame time (82 ticks), longer than half the held air. A reading of 5
+     * (15 frames, 30.7 ms) reads again after half that air, 154 ticks. */
+    data.rx_rate=6;
+    m.card[1][3]=20;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    bus_done();assert(aic8800_transport_take_data_result(&transport,&result));idle();
+    m.card[1][3]=16;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    bus_done();assert(sent_data==13&&aic8800_transport_take_data_result(&transport,&result));idle();
+    m.card[1][3]=15;flow_reads=0;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    for(unsigned i=0;i<1000&&flow_reads<1;++i)step();
+    const uint64_t held=flow_read_at;m.card[1][3]=5;
+    for(unsigned i=0;i<1000&&flow_reads<2;++i)step();
+    assert(flow_reads==2&&flow_read_at-held>=82&&flow_read_at-held<=82+8&&sent_data==13);
+    const uint64_t full=flow_read_at;
+    for(unsigned i=0;i<1000&&flow_reads<3;++i)step();
+    assert(flow_reads==3&&flow_read_at-full>=154&&flow_read_at-full<=154+8&&sent_data==13);
+    m.card[1][3]=20;bus_done();assert(sent_data==14&&aic8800_transport_take_data_result(&transport,&result));idle();
+    data.rx_rate=0;
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));late_bus=1;
     bus_done();assert(data.state==AIC8800_DATA_FAULT&&data.result.bus_transferred);retained_fault();

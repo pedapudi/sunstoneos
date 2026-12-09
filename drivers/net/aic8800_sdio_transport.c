@@ -25,17 +25,31 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
  * between readings without the host's knowledge: an aggregate from the access point can take many at once, so a
  * count kept across transfers can overstate the chip's room and overrun it.
  *
+ * Frames in the chip wait for the air ahead of any later frame, a ping's reply or a TCP acknowledgement included. The
+ * largest reading seen is the chip's buffer pool; the pool less a reading is the frames it holds. At the PHY rate of
+ * the last unicast frame received (aic8800_data rx_rate, the only rate the host learns), a data frame is sent only
+ * while the frames held take less than AIR_CAP_MS of air, which bounds that wait. Held receive buffers count as
+ * held frames, so the estimate errs towards waiting.
+ *
  * The chip frees a buffer when it has sent the frame over the air, and raises no interrupt for it: the vendor
- * re-reads the register in a delay loop. Here a reading too low to send ends the frame's turn instead, and the
- * receive path runs. The next reading follows the first received record, because a peer's reply (a TCP
- * acknowledgement, say) follows frames the chip has sent, or else one bus frame time after this reading: a buffer
- * freed meanwhile then leaves the bus idle no longer than one frame takes to cross it. */
+ * re-reads the register in a delay loop. Here a reading that does not let the frame go ends its turn instead, and
+ * the receive path runs. The next reading follows the first received record, because a peer's reply (a TCP
+ * acknowledgement, say) follows frames the chip has sent, or else half the held frames' air time after this
+ * reading, when half the pool has room again; never sooner than one bus frame time, the time one frame takes to
+ * cross the bus. Before any rate is known, the cap does not apply and the next reading follows one bus frame time. */
 #define DATA_RESERVE 2u
+#define AIR_CAP_MS 10u
 /* A full data frame's transfer: 1,536 bytes over the four data lines the host runs (sunxi_sdio.h). */
 static uint64_t frame_ticks(const struct aic8800_sdio_transport *t)
 {
     const uint64_t hz=t->card->host->card_hz?t->card->host->card_hz:1u;
     return (UINT64_C(1536)*8u*1000u*t->config.ticks_per_ms+4u*hz-1u)/(4u*hz);
+}
+/* The air time of frames full data frames at the last received unicast rate, or 0 while none is known. */
+static uint64_t air_ticks(const struct aic8800_sdio_transport *t,unsigned frames)
+{
+    const unsigned rate=t->data?t->data->rx_rate:0u; /* Mbit/s: bits per microsecond */
+    return rate?(UINT64_C(1536)*8u*frames*t->config.ticks_per_ms+1000u*rate-1u)/(1000u*rate):0u;
 }
 /* The configured command timeout covers this many receive bytes; a larger
  * aggregate read gets one timeout per started unit. */
@@ -563,8 +577,11 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
     case CREDIT:
         if (t->data_tx) {
             t->credit_read = value;
-            if (value > DATA_RESERVE) { t->phase = TX; break; }
-            if (!a733_deadline_after(now, frame_ticks(t), &t->credit_until)) { fail(t, AIC8800_TRANSPORT_TIMEOUT); break; }
+            if (value > t->credit_pool) t->credit_pool = value;
+            const uint64_t held = air_ticks(t, t->credit_pool - value);
+            if (value > DATA_RESERVE && held < (uint64_t)AIR_CAP_MS * t->config.ticks_per_ms) { t->phase = TX; break; }
+            if (!a733_deadline_after(now, held / 2u > frame_ticks(t) ? held / 2u : frame_ticks(t), &t->credit_until)) {
+                fail(t, AIC8800_TRANSPORT_TIMEOUT); break; }
             t->data_tx = 0; t->irq_wait = 0; t->phase = RX_STATUS;
         } else if (value && t->tx_bytes < (size_t)value * 1536) {
             t->phase = TX; t->trace_credit = value;
