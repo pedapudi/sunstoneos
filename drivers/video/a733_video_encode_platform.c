@@ -370,11 +370,12 @@ int a733_encode_native_read(void *unused,uintptr_t a,uint32_t *x)
     (void)unused;if(!x||!a733_encode_read_allowed(a))return -1;
     return a733_video_unit_native_read(a,x);
 }
+static int h264_write_allowed(uint32_t);
 int a733_encode_native_write_batch(void *unused,uintptr_t base,const uint32_t (*pairs)[2],unsigned n)
 {
     (void)unused;
     if(base!=VE||!pairs||!n)return -1;
-    for(unsigned i=0;i<n;++i)if(!a733_encode_jpeg_write_allowed(pairs[i][0]))return -1;
+    for(unsigned i=0;i<n;++i)if(!(a733_encode_jpeg_write_allowed(pairs[i][0])||h264_write_allowed(pairs[i][0])))return -1;
     return a733_video_unit_native_write_batch(base,pairs,n);
 }
 /* The CCU writes of the cold start and close, as a pure rule for the native write and the models: 1 allowed with the
@@ -425,7 +426,6 @@ static int ccu_native_write(uintptr_t a,unsigned width,uint32_t x)
     if(a733_encode_ccu_write_policy(a,width,x,ccu_policy_read,NULL,&mask)!=1)return -1;
     return a733_video_unit_native_write(a,width,mask,x);
 }
-static int h264_write_allowed(uint32_t);
 /* The last line of the window's writes, for both codecs on the shared encoder: each binding applies its own, narrower, list first. */
 int a733_encode_native_write(void *unused,uintptr_t a,unsigned width,uint32_t x)
 {
@@ -525,5 +525,14 @@ static int h264_copied(void *v,uint64_t t,unsigned ordinal,size_t first,size_t e
  int r=p->ops.copied(p->cookie,t,ordinal,first,end,d);
  if(!h264_authorized(p,t,d)||r<0||r>1)return fail(&p->encoder->unit);return r;
 }
+static int h264_write_many(void *v,uint64_t t,const uint32_t (*pairs)[2],unsigned n,uint64_t d)
+{
+ struct a733_h264_encode_platform *p=v;if(!pairs||!n||!h264_authorized(p,t,d))return p?fail(&p->encoder->unit):-1;
+ struct a733_video_unit *u=&p->encoder->unit;
+ for(unsigned i=0;i<n;++i)if(!h264_write_allowed(pairs[i][0]))return fail(u);
+ if(lock(u)!=1)return fail(u);
+ if(a733_video_unit_write_batch(u,VE,pairs,n)!=1)return -1;
+ return unlock(u);
+}
 const struct a733_h264_encode_ops *a733_encode_platform_h264_ops(void)
-{static const struct a733_h264_encode_ops ops={h264_now,h264_acquire,h264_prepare,h264_prime,h264_read,h264_write,h264_copied};return &ops;}
+{static const struct a733_h264_encode_ops ops={h264_now,h264_acquire,h264_prepare,h264_prime,h264_read,h264_write,h264_copied,h264_write_many};return &ops;}

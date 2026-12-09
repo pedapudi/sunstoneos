@@ -56,6 +56,8 @@ struct a733_h264_encode_ops {
     int (*read)(void *,uint64_t,uint32_t,uint32_t *,uint64_t);
     int (*write)(void *,uint64_t,uint32_t,uint32_t,uint64_t);
     int (*copied)(void *,uint64_t,unsigned,size_t,size_t,uint64_t);
+    /* Optional: n words under one register-lock hold. A predicted picture that follows a predicted picture starts with it. */
+    int (*write_many)(void *,uint64_t,const uint32_t (*)[2],unsigned,uint64_t);
 };
 enum a733_h264_encode_state { A733_H264_ENCODE_NEW,A733_H264_ENCODE_ACQUIRE,
  A733_H264_ENCODE_PREPARE,A733_H264_ENCODE_PRIME,A733_H264_ENCODE_RESET_READ,
@@ -65,7 +67,7 @@ enum a733_h264_encode_state { A733_H264_ENCODE_NEW,A733_H264_ENCODE_ACQUIRE,
  A733_H264_ENCODE_STALE,A733_H264_ENCODE_CLEAR,A733_H264_ENCODE_CLEAN,
  A733_H264_ENCODE_HEADER_READY,A733_H264_ENCODE_HEADER_DATA,A733_H264_ENCODE_HEADER_COMMAND,
  A733_H264_ENCODE_TRIGGER,A733_H264_ENCODE_WAIT,A733_H264_ENCODE_COUNT,
- A733_H264_ENCODE_COPY,A733_H264_ENCODE_COPIED,A733_H264_ENCODE_FAULT };
+ A733_H264_ENCODE_COPY,A733_H264_ENCODE_COPIED,A733_H264_ENCODE_FAST,A733_H264_ENCODE_FAULT };
 struct a733_h264_encode_run {
     struct a733_h264_encode_ops ops;
     struct a733_h264_encode_job job;
@@ -73,7 +75,7 @@ struct a733_h264_encode_run {
     uint64_t token,deadline,last_now;
     size_t cursor,end;
     uint32_t value,status;
-    unsigned ordinal,index,headers; /* headers: bytes of the sequence and picture parameter sets, ahead of the first picture */
+    unsigned ordinal,index,headers,fast; /* headers: bytes of the sequence and picture parameter sets, ahead of the first picture */
     enum a733_h264_encode_state state;
 };
 /* Writes the AnnexB start code, NAL header and CPU-written slice header bits
@@ -84,6 +86,10 @@ size_t a733_h264_encode_prefix(unsigned,uint8_t [10]);
 #define A733_H264_ENCODE_PAIRS 68u
 void a733_h264_encode_pair(const struct a733_h264_encode_job *,unsigned ordinal,size_t cursor,unsigned index,
     uint32_t *offset,uint32_t *value);
+/* The words that differ between two consecutive predicted pictures (the source planes, the reference and reconstruction pair,
+ * the two auxiliary buffers and the bitstream writer's four words, which the device advances while it writes and so every picture restarts), in the order of the full sequence: A733_H264_ENCODE_FAST_PAIRS of them. */
+#define A733_H264_ENCODE_FAST_PAIRS 13u
+void a733_h264_encode_fast_pairs(const struct a733_h264_encode_job *,unsigned ordinal,size_t cursor,uint32_t pairs[A733_H264_ENCODE_FAST_PAIRS][2]);
 /* Ring offset of the picture after one ending at end. */
 size_t a733_h264_encode_cursor(size_t);
 int a733_h264_encode_begin(struct a733_h264_encode_run *,const struct a733_h264_encode_ops *,

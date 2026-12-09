@@ -34,7 +34,7 @@ Design: [video decoder PLL](../designs/video-pll.md) (`docs/evidence/video-pll.j
 Board results are records in `docs/evidence/video.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-video-20261101.md).
 
 <!-- evidence-table:begin -->
-19 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+22 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -57,4 +57,7 @@ Board results are records in `docs/evidence/video.jsonl`; add one with `tools/ev
 | `1796827667786622794-539caec8` | 2026-12-09 | 3-1 | `526cca50900f` | returned | failed | run_total 23.91 s, encode_time 1000 us, pictures 36 |
 | `1796828064590632531-81b03e91` | 2026-12-09 | 3-1 | `f5fbf56e2128` | returned | passed | run_total 23.916 s, pictures_per_second 628, encode_time 1000 us, latency_p99 3179 us, owner_cpu_median 589 us, luma_psnr_min 45.67 dB |
 | `1796828405693091129-3f2a7810` | 2026-12-09 | 3-1 | `324f8499cce2` | returned | passed | run_total 24.359 s, pictures_per_second 277, encode_time 2966 us, latency_p99 6502 us, owner_cpu_median 634 us, luma_psnr_min 44.23 dB |
+| `1796829227791472139-ee95ad72` | 2026-12-09 | 3-1 | `29183c6c89a4` | returned | failed | run_total 23.888 s, pictures 36 |
+| `1796829333865379295-f33c688f` | 2026-12-09 | 3-1 | `1dd9e2f58945` | returned | passed | run_total 23.999 s, pictures_per_second 871, owner_cpu_median 104 us, device_idle_gap 147 us, latency_p99 3217 us |
+| `1796829691347889894-77fe8b17` | 2026-12-09 | 3-1 | `385eebdd4053` | returned | passed | run_total 24.259 s, pictures_per_second 316, owner_cpu_median 149 us, device_idle_gap 193 us, latency_p99 6563 us |
 <!-- evidence-table:end -->

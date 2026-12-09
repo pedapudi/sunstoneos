@@ -59,6 +59,11 @@
 #define VE_JOB_US 100000u
 #define VE_GUARD 4096u /* an unmapped page on each side of every encoder buffer, in memory and in device addresses */
 #define VE_TOKEN VE_OWNER
+#ifdef __aarch64__
+#define VE_DSB() __asm__ volatile("dsb sy":::"memory")
+#else
+#define VE_DSB() __atomic_thread_fence(__ATOMIC_SEQ_CST) /* the host check (checks/os-venc-service.c) has no Device memory */
+#endif
 /* The service's format numbers (include/sunstone_video_encode.h) against the executor's (a733_video_jpeg_encode.h). */
 static const uint32_t format_of[]={[SS_VIDEO_FORMAT_NV12]=A733_JPEG_FORMAT_NV12+1u,[SS_VIDEO_FORMAT_NV21]=A733_JPEG_FORMAT_NV21+1u,
     [SS_VIDEO_FORMAT_I420]=A733_JPEG_FORMAT_I420+1u,[SS_VIDEO_FORMAT_YV12]=A733_JPEG_FORMAT_YV12+1u};
@@ -215,7 +220,7 @@ static int copied(void *cookie,uint64_t token,size_t bytes,uint64_t d)
         ve.drain_value=f.micro_status&0xffffffu;
         return -1;
     }
-    __asm__ volatile("dsb sy":::"memory");
+    VE_DSB();
     return 1;
 }
 static int logged_many(void *v,uint64_t token,const uint32_t (*pairs)[2],unsigned n,uint64_t d)
@@ -719,7 +724,7 @@ static int h264_prime(void *cookie,uint64_t token,unsigned ordinal,size_t cursor
     if(token!=VE_TOKEN||!n||cursor+n>A733_H264_ENCODE_RING_BYTES)return -1;
     /* The device's rate table, as the library writes it before every picture. */
     a733_h264_encode_misc(ve.h264.height,ve.h264.scratch[7].cpu,ve.h264.z.misc);
-    __asm__ volatile("dsb sy":::"memory");
+    VE_DSB();
     uint8_t *ring=ve.h264.scratch[0].cpu;
     memcpy(ring+cursor,prefix,n);
     return aarch64_device_cache(AARCH64_CACHE_CLEAN,((uintptr_t)(ring+cursor))&~(uintptr_t)4095,4096)?1:-1;

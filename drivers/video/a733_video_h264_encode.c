@@ -240,13 +240,27 @@ void a733_h264_encode_pair(const struct a733_h264_encode_job *job,unsigned ordin
  default:break;
  }
 }
+void a733_h264_encode_fast_pairs(const struct a733_h264_encode_job *job,unsigned ordinal,size_t cursor,uint32_t pairs[A733_H264_ENCODE_FAST_PAIRS][2])
+{
+ /* Between two predicted pictures the library's registers differ in the first ten words only (checks/video-encode-h264-fast.py); the
+  * ring's start, end and size words (0xb80, 0xb84, 0xb8c) are written again with them because the device advances the writer's registers
+  * as it encodes, as the JPEG executor's per-picture words do (the first fast start, without them, left the slice data unplaced). */
+ static const uint16_t words[A733_H264_ENCODE_FAST_PAIRS]={0xa78,0xa7c,0xa80,0xb88,0xba0,0xba4,0xbb0,0xbb4,0xbb8,0xbbc,0xb80,0xb84,0xb8c};
+ unsigned n=0;
+ for(unsigned i=0;i<A733_H264_ENCODE_PAIRS&&n<A733_H264_ENCODE_FAST_PAIRS;++i){
+  uint32_t o,v;a733_h264_encode_pair(job,ordinal,cursor,i,&o,&v);
+  for(unsigned k=0;k<A733_H264_ENCODE_FAST_PAIRS;++k)if(o==words[k]){pairs[n][0]=o;pairs[n][1]=v;++n;break;}
+ }
+}
 int a733_h264_encode_next(struct a733_h264_encode_run *s,uint64_t input_iova)
 {
  if(!s||s->state!=A733_H264_ENCODE_COPIED||s->ordinal+1>=s->job.frames)return 0;
  if(tick(s)!=1)return 0;
  /* The finished picture's range is already copied; its ring bytes may be reused. */
  s->cursor=a733_h264_encode_cursor(s->end);++s->ordinal;s->index=0;
- s->job.buffers[A733_H264_ENCODE_INPUT0+(s->ordinal&1u)].iova=input_iova;s->state=A733_H264_ENCODE_PRIME;return 1;
+ s->job.buffers[A733_H264_ENCODE_INPUT0+(s->ordinal&1u)].iova=input_iova;
+ /* A predicted picture after a predicted picture needs only the words that moved; the reset, enables and the unchanged words stand. */
+ s->fast=s->ops.write_many&&s->ordinal>=2;s->state=A733_H264_ENCODE_PRIME;return 1;
 }
 int a733_h264_encode_poll(struct a733_h264_encode_run *s)
 {
@@ -264,7 +278,14 @@ int a733_h264_encode_poll(struct a733_h264_encode_run *s)
   if(r==1)s->state=A733_H264_ENCODE_PRIME;break;
  case A733_H264_ENCODE_PRIME:
   r=s->ops.prime(s->context,s->token,s->ordinal,s->cursor,s->deadline);if(tick(s)!=1||r<0||r>1)return fail(s);
-  if(r==1)s->state=A733_H264_ENCODE_RESET_READ;break;
+  if(r==1)s->state=s->fast?A733_H264_ENCODE_FAST:A733_H264_ENCODE_RESET_READ;break;
+ case A733_H264_ENCODE_FAST: {
+  uint32_t pairs[A733_H264_ENCODE_FAST_PAIRS][2];
+  a733_h264_encode_fast_pairs(&s->job,s->ordinal,s->cursor,pairs);
+  r=s->ops.write_many(s->context,s->token,pairs,A733_H264_ENCODE_FAST_PAIRS,s->deadline);
+  if(r!=1||tick(s)!=1)return fail(s);
+  s->state=A733_H264_ENCODE_HEADER_READY;break;
+ }
  case A733_H264_ENCODE_RESET_READ:
   if(rd(s,0x804,&s->value)!=1)return -1;s->state=A733_H264_ENCODE_RESET_HIGH;break;
  case A733_H264_ENCODE_RESET_HIGH:

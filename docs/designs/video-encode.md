@@ -364,9 +364,43 @@ The prediction before the first run said the QP 26 error would put the PSNR near
 46 dB is 9 dB higher because the test picture is smooth and most blocks code no residual. The prediction for the 1280 by 720 IDR size (28 KB) was low; the device time followed
 the macroblock count (3,600 against 1,200: 3.0 ms against 1.0 ms).
 
-The device idles about 0.6 ms between pictures, 37 percent of the 1.6 ms period at 640 by 480: each picture runs the executor's whole sequence (each of the 85 register reads and writes of the
-picture under its own register-lock hold), while the JPEG stream writes only the words that change. The sequence is the library's, so which of its words a later picture may skip has to be shown by the
-same method as for JPEG (the register file of a later picture equals the full sequence's in the words it writes), then run; it is the next stage's work, not this one's.
+### The fast start of a predicted picture
+
+The device idled about 0.6 ms between pictures, 37 percent of the 1.6 ms period at 640 by 480: each picture ran the executor's whole sequence, 85 register accesses each under its own
+register-lock hold. In the library's run, two consecutive predicted pictures differ in ten registers only: the three source plane addresses (ENCPP+0x78, 0x7c, 0x80), the
+reference and reconstruction pair (ENC+0xba0, 0xba4, 0xbb0, 0xbb4), the two auxiliary buffers (0xbb8, 0xbbc) and the bit position (0xb88); the reset, the enables, the
+other 58 words and the status clear repeat. A predicted picture after a predicted picture (the third of a sequence and later) therefore starts with one batch of those words
+under one register-lock hold, then the header handshake (0xb20 = 0xf, 0xb18 = 0x601) and the trigger (`a733_h264_encode_fast_pairs`; the executor's FAST state).
+The batch also writes the ring's start, end and size words (0xb80, 0xb84, 0xb8c): the first board run with the ten words alone returned units
+without their slice headers from the third picture, because the device advances the writer's registers as it encodes, which a register model such as the trace
+cannot show; the JPEG executor restarts all four writer words for each picture for the same reason (the second run, with 13 words, is byte for byte the full sequence).
+
+`checks/video-encode-h264-fast.py` shows the same on the host: the register file after an IDR picture and three predicted ones is equal in the full
+and the fast run for seven sizes; the fast words equal the library's final values; the last picture's writes are exactly the 13 words, the handshake, the trigger and the
+acknowledgment of the status; the picture after an IDR is not started fast; 8 mutants (a word left out, a fast start after the IDR or for every picture, the batch not written) are refused.
+
+| | full sequence | fast start |
+| --- | --- | --- |
+| 640 by 480: pictures per second | 628 | 871 |
+| 640 by 480: owner CPU per picture, median | 589 us | 104 us |
+| 640 by 480: device idle between pictures | 591 us | 147 us |
+| 1280 by 720: pictures per second | 277 | 316 |
+| 1280 by 720: owner CPU per picture, median | 634 us | 149 us |
+| 1280 by 720: device idle between pictures | 638 us | 193 us |
+
+Runs 1796829333865379295-f33c688f and 1796829691347889894-77fe8b17: the access units are byte for byte those of the full sequence (186,204 and 672,860 bytes), so the device needs no
+reset or enable between predicted pictures. The prediction of 250 us for the owner and 800 pictures per second at 640 by 480 was exceeded; what remains is the copy of the access unit, the
+acknowledgment and the interrupt arming, and the unit's first pictures (an IDR picture and the first predicted one use the full sequence: 2.3 ms of owner time at 640 by 480).
+
+### The service's host check
+
+`checks/video-encode-service.py` (with `checks/os-venc-service.c`) runs the service's own owner task, its encode binding and both executors on the host runtime against a model of the
+encoder's registers and interrupt. The cold start and close of the binding are checked by `checks/video-encode-cold.py` and are one recorded call here. Six cases: open and close (the
+second open after a close is refused); an H.264 stream of nine pictures with the queue kept full, answered in submission order, each unit holding its own picture's marker, the first and the requested pictures
+IDR with the parameter sets in front, then the refusals (an odd side, a height or width below the minimum, another size, a quality, an output too small for the unit, the other codec) each answering -1 with its step and the stream
+going on; a JPEG stream and the refusal of an H.264 picture after it; a completion interrupt that never comes (the picture and every one queued behind it fail, the service is FAULT, a submit is refused, the application's close runs the binding's close once, faulted, and
+answers -1, the first fault is kept); and the supervisor's quiesce step of an open and of a faulted service. Five mutants (the codec not latched, another size accepted, the queue left standing by a fault,
+the parameter sets left out, the completion not acknowledged) must each fail a case.
 
 ## Stages
 
