@@ -215,6 +215,20 @@ elseif(SUNSTONE_APPLICATION STREQUAL "storage-write-test")
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
     MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/manifest.json")
   add_sunstone_image(sunstone-a733-os-storage-write-test LIFETIME ${os_lifetime} APPLICATION storage-write)
+elseif(SUNSTONE_APPLICATION STREQUAL "storage-fs-test")
+  # Qualifies the SDK file API (include/sunstone_fs.h) on the card; write-capable like storage-write-test, so the runner needs
+  # the coordinator's approval record for its bounds.
+  if(NOT SUNSTONE_A733_OS_SD_WRITE)
+    message(FATAL_ERROR "storage-fs-test needs -DSUNSTONE_A733_OS_SD_WRITE=ON")
+  endif()
+  add_sunstone_application(storage-fs
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test/main.c"
+            "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test/qualify.c"
+            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
+            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/sunstone_fs.c"
+    INCLUDE_DIRECTORIES "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test"
+    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/storage-fs-test/manifest.json")
+  add_sunstone_image(sunstone-a733-os-storage-fs-test LIFETIME ${os_lifetime} APPLICATION storage-fs)
 elseif(SUNSTONE_APPLICATION STREQUAL "latency-cost")
   include("${SUNSTONE_SOURCE_ROOT}/apps/latency-cost/cmake/application.cmake")
   add_sunstone_image(sunstone-a733-os-latency-cost LIFETIME ${os_lifetime} APPLICATION latency-cost)
