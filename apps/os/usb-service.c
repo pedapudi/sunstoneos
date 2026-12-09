@@ -28,6 +28,8 @@ static struct { struct lease lease; struct ss_usb_camera_frame value;
  * reads mask and epoch only after it sees value. mask is the depth less one. */
 static struct { atomic_uint write,read,opening; unsigned mask; _Atomic(struct ss_input_event *) value; } input;
 static struct { atomic_uint state; uint64_t sequence; const void *data; size_t bytes,actual; int status; } tx;
+/* Cancels requested by the application for the host task: bit 0 the write, bit 1 the configure/control request. */
+static atomic_uint cancels;
 /* One outstanding configuration: a line coding (control 0) or a control-line state (control 1, lines). */
 static struct {atomic_uint state;uint64_t sequence;struct ss_usb_serial_line line;unsigned control,lines;int result;} config;
 /* The attached serial device's identity under a sequence count: odd while the host owner writes it. */
@@ -201,6 +203,31 @@ int ss_usb_serial_write_result(uint64_t sequence,size_t *actual)
     *actual=tx.actual;int result=tx.status;
     atomic_store_explicit(&tx.state,0,memory_order_release);return result;
 }
+int ss_usb_serial_write_cancel(uint64_t sequence)
+{
+    const struct ss_grant *g=ss_grant();
+    if(!g||!(g->devices&SS_DEVICE_USB_SERIAL)||!sequence||tx.sequence!=sequence)return -1;
+    unsigned queued=1;
+    if(atomic_compare_exchange_strong_explicit(&tx.state,&queued,3,memory_order_acq_rel,memory_order_acquire)){
+        /* Not yet handed to the host: nothing reached the controller. */
+        tx.status=2;tx.actual=0;changed();return 1;
+    }
+    if(queued==3)return 1;
+    if(queued!=2)return -1;
+    atomic_fetch_or_explicit(&cancels,1u,memory_order_release);wake();return 1;
+}
+int ss_usb_serial_config_cancel(uint64_t sequence)
+{
+    const struct ss_grant *g=ss_grant();
+    if(!g||!(g->devices&SS_DEVICE_USB_SERIAL)||!sequence||config.sequence!=sequence)return -1;
+    unsigned queued=1;
+    if(atomic_compare_exchange_strong_explicit(&config.state,&queued,3,memory_order_acq_rel,memory_order_acquire)){
+        config.result=2;changed();return 1;
+    }
+    if(queued==3)return 1;
+    if(queued!=2)return -1;
+    atomic_fetch_or_explicit(&cancels,2u,memory_order_release);wake();return 1;
+}
 int ss_usb_serial_configure(uint64_t sequence,const struct ss_usb_serial_line *line)
 {
     if(!allowed(SS_DEVICE_USB_SERIAL)||!line||!sequence||sequence<=last_config||!line->baud||
@@ -250,7 +277,7 @@ int ss_usb_serial_config_result(uint64_t sequence)
 void os_usb_service_write_complete(uint64_t sequence,int status,size_t actual)
 {
     if(atomic_load_explicit(&tx.state,memory_order_acquire)!=2||tx.sequence!=sequence||actual>tx.bytes)return;
-    tx.status=status==1?1:-1;tx.actual=actual;atomic_store_explicit(&tx.state,3,memory_order_release);changed();
+    tx.status=status==1||status==2?status:-1;tx.actual=actual;atomic_store_explicit(&tx.state,3,memory_order_release);changed();
 }
 void os_usb_service_retire(void)
 {atomic_store_explicit(&retiring,1,memory_order_release);wake();}
@@ -305,21 +332,26 @@ void os_usb_service_dispatch(void)
             if(ops.release)ops.release(context,SS_DEVICE_USB_CAMERA,camera[i].lease.token);
             atomic_store_explicit(&camera[i].lease.state,0,memory_order_release);}
     }
-    unsigned cfg=atomic_load_explicit(&config.state,memory_order_acquire);
-    if(cfg==1){
+    /* A queued request is claimed (1 to 2) before it reaches the host, so an application cancel that races the claim
+     * either completes it unsent or finds it with the host. */
+    unsigned cancel=atomic_exchange_explicit(&cancels,0,memory_order_acq_rel),cfg=1;
+    if(atomic_compare_exchange_strong_explicit(&config.state,&cfg,2,memory_order_acq_rel,memory_order_acquire)){
         int r=config.control?(ops.control?ops.control(context,config.lines):-1):
             ops.configure?ops.configure(context,&config.line):-1;
-        if(r==1){atomic_store_explicit(&config.state,2,memory_order_release);cfg=2;}
-        else{config.result=-1;atomic_store_explicit(&config.state,3,memory_order_release);changed();}
+        if(r==1)cfg=2;
+        else{config.result=-1;atomic_store_explicit(&config.state,3,memory_order_release);changed();cfg=3;}
     }
-    if(cfg==2){int r=ops.configured?ops.configured(context):-1;
-        if(r){config.result=r==1?1:-1;atomic_store_explicit(&config.state,3,memory_order_release);changed();}}
-    if(atomic_load_explicit(&tx.state,memory_order_acquire)==1){
-        atomic_store_explicit(&tx.state,2,memory_order_release);
+    if(cfg==2){
+        if((cancel&2u)&&ops.cancel)ops.cancel(context,1);
+        int r=ops.configured?ops.configured(context):-1;
+        if(r){config.result=r==1||r==2?r:-1;atomic_store_explicit(&config.state,3,memory_order_release);changed();}
+    }
+    unsigned w=1;
+    if(atomic_compare_exchange_strong_explicit(&tx.state,&w,2,memory_order_acq_rel,memory_order_acquire)){
         if(!(atomic_load_explicit(&connected,memory_order_acquire)&SS_DEVICE_USB_SERIAL)||!ops.write||
            ops.write(context,tx.sequence,tx.data,tx.bytes)!=1)
             os_usb_service_write_complete(tx.sequence,-1,0);
-    }
+    }else if(w==2&&(cancel&1u)&&ops.cancel)ops.cancel(context,0);
     /* Lease release completes before the application observes retirement. */
     if(os_usb_service_idle()&&!atomic_exchange_explicit(&retirement_published,1,memory_order_acq_rel))changed();
 }

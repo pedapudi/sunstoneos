@@ -285,7 +285,8 @@ static void teardown_command(unsigned j)
         if(kind==14){if(state!=2)code=19;else put32(c,(get32(c)&~7u)|3);}
         else if(state!=1)code=19;
         else{
-            unsigned busy=e->pending==2&&e->pending_trb;
+            /* A TD on the ring: an ordinary one (2) or one whose cancel issued this stop (11). */
+            unsigned busy=(e->pending==2||e->pending==11)&&e->pending_trb;
             uint64_t dequeue=busy?e->pending_trb:e->ring_pa+16*e->index;
             unsigned cycle=busy?e->ring[(e->pending_trb-e->ring_pa)/16].control&1:e->cycle;
             event(32,dequeue,busy?26:27,busy?e->length:0,dci,d->slot);
@@ -363,7 +364,15 @@ static void wire(void)
             event(33,stall_case==5&&x->command_kind==16?reset_command_pointer:x->command_pointer,
                 (stall_case==2&&x->command_kind==14)||(stall_case==3&&x->command_kind==16)?19:1,0,0,d->slot);return;
         }
+        if(d->recovering&&x->command_kind==15){teardown_command(j);return;} /* A cancel's Stop Endpoint. */
         last_command=x->command_pointer;++commands;
+        if(d->recovering&&x->command_kind==16){
+            /* A cancel's Set TR Dequeue Pointer: the Stopped endpoint takes the command's pointer and cycle state. */
+            const struct a733_xhci_trb *cmd=&x->commands[(x->command_pointer-x->command_pa)/16];
+            uint8_t *c=d->device+((cmd->control>>16)&31)*x->context_bytes;
+            assert((get32(c)&7)==3);put32(c+8,cmd->parameter_lo);put32(c+12,cmd->parameter_hi);
+            event(33,x->command_pointer,1,0,0,d->slot);return;
+        }
         if(x->command_kind==11){
             assert((get32(d->input+x->context_bytes)&(15u<<20))==(speed<<20));
             if(hub_mode&&j){
@@ -1174,8 +1183,18 @@ int main(int argc,char **argv)
     if(!strcmp(mode,"bad-status"))bad_status=1;
     if(!strcmp(mode,"short-data"))short_data=1;
     if(!strcmp(mode,"cancel")){
+        /* TinyUSB's abort of a bulk TD the device NAKs cancels that TD alone: Stop Endpoint, then Set TR Dequeue past
+         * it. TinyUSB has already ended the request, so no notice follows, and the host stays live. */
         hold_bulk=1;for(unsigned i=0;i<10;++i)assert(poll()>=0);
-        assert(a733_xhci_abort(&n.core,n.address,2));assert(n.core.failed);
+        struct a733_xhci_endpoint *e=NULL;
+        for(unsigned i=1;i<A733_XHCI_ENDPOINTS;++i)if(n.core.devices[0].endpoints[i].address==2)e=&n.core.devices[0].endpoints[i];
+        assert(e&&e->pending==2);const unsigned before=commands,trb=e->index;
+        assert(a733_xhci_abort(&n.core,n.address,2)&&!n.core.failed);
+        for(unsigned i=0;i<1000&&e->pending&&!n.core.failed;++i)(void)poll();
+        const uint8_t *c=n.core.devices[0].device+e->number*n.core.context_bytes;
+        assert(!n.core.failed&&!e->pending&&!e->pending_trb&&commands==before+2&&(get32(c)&7)==3&&
+               (get32(c+8)&~15u)==(uint32_t)(e->ring_pa+16*trb));
+        puts("PASS an aborted bulk TD is stopped and skipped; the host stays live");return 0;
     }else if(!strcmp(mode,"detach")){a733_typec_revoke(&role);assert(a733_usb2_host_poll(&n)<0);}
     else if(!strcmp(mode,"busy-stuck")){
         /* The stuck BUSY starts at the first observation after an access. */

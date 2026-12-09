@@ -58,6 +58,9 @@ int os_usb_serial_native_configure(const struct ss_usb_serial_line *);
 int os_usb_serial_native_configured(void);
 /* SET_CONTROL_LINE_STATE on the attached port: 1 sent, -1 refused. os_usb_serial_native_configured reports it. */
 int os_usb_serial_native_control(unsigned lines);
+/* Cancel the pending write (0) or configure/control request (1) for the application's timeout; its completion then
+ * reports 2 (cancelled) or its own result if it finished first. */
+void os_usb_serial_native_cancel(unsigned config);
 /* Host task, each pass: identify newly attached ports, then connect them (ss_usb_serial_identity). */
 void os_usb_serial_native_poll(void);
 /* Port 0's state for a failure report: attached (bit 0) and the identity step (2:1). */

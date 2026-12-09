@@ -82,7 +82,11 @@ struct a733_xhci_endpoint {
     uint64_t ring_pa,bounce_pa,pending_trb,deadline;
     unsigned number,address,packet,index,cycle,opened,configured,pending;
     unsigned dma_active,dma_offset,dma_shared;
-    unsigned kind,direction,length,aborted,transfer_type,interval,burst; /* pending:0 idle,1 queued,2 on ring,3 reset recovery,4 dequeue recovery,5 halted by transaction error,6 isochronous TDs on ring,7 awaiting bulk clear,8 stop idle bulk,9 configure idle bulk. */
+    unsigned kind,direction,length,aborted,transfer_type,interval,burst; /* pending:0 idle,1 queued,2 on ring,3 reset recovery,4 dequeue recovery,5 halted by transaction error, awaiting recovery,6 isochronous TDs on ring,7 awaiting bulk clear,8 stop idle bulk,9 configure idle bulk,10 cancel: Stop Endpoint due,11 cancel: Stop Endpoint issued. */
+    /* A recovery's caller result: cancel set by a733_xhci_cancel (result 3, with cancel_bytes sent for OUT), error the
+     * result of a TD that ended by a transaction error (2) or a STALL during a cancel (1). */
+    unsigned cancel,error,cancel_bytes;
+    unsigned quiet; /* The cancel came from TinyUSB's abort, which already completed the request: no notice follows. */
 };
 /* One root device and its hub descendants retain own EP0, contexts and
  * data rings; command/event rings remain controller-owned. A child of a
@@ -285,6 +289,7 @@ int a733_xhci_clear_bulk(struct a733_xhci *,unsigned address,unsigned endpoint,u
  * Private storage never returns to the pool, even on success.
  */
 int a733_xhci_abort(struct a733_xhci *,unsigned address,unsigned endpoint);
+int a733_xhci_cancel(struct a733_xhci *,unsigned address,unsigned endpoint);
 /* Orderly removal of one hub child and, for a hub, every device below it,
  * for example after its hub port reports a disconnect. Children are torn
  * down before their hub. Revokes caller destinations at once; later polls stop each

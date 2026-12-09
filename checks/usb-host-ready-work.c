@@ -151,7 +151,8 @@ static void test(void *unused)
     assert(!a733_xhci_work_pending(&x));owner_wait();
     uint8_t data[512];unsigned base=notice_count;
     assert(a733_xhci_transfer(&x,1,0x81,data,sizeof(data),now+1000000));
-    assert(a733_xhci_next_deadline(&x)==now+1000000);
+    /* A transfer carries no host deadline: the owner may sleep until its next event however long the device NAKs. */
+    assert(a733_xhci_next_deadline(&x)==x.lifetime_deadline);
     assert(a733_xhci_work_pending(&x));owner_wait();
     assert(a733_xhci_poll(&x)==A733_XHCI_READY);
     assert(x.devices[0].endpoints[1].pending==2&&!a733_xhci_work_pending(&x));
@@ -177,7 +178,9 @@ static void test(void *unused)
     busy=1;irq.burst=0;unsigned before=waits;
     for(unsigned i=0;i<32;++i){assert(a733_xhci_poll(&x)==A733_XHCI_BUSY);board_host_irq_wait();}
     assert(waits==before+(baseline?32:1));
-    elapse(100000);assert(a733_xhci_poll(&x)==A733_XHCI_RETAINED&&memory()==DEVICE_MEMORY_RETAINED);
+    /* The transfer sets no bound; the host's own next deadline does. */
+    assert(a733_xhci_next_deadline(&x)>now+100000);
+    elapse(a733_xhci_next_deadline(&x)-now);assert(a733_xhci_poll(&x)==A733_XHCI_RETAINED&&memory()==DEVICE_MEMORY_RETAINED);
     assert(!a733_xhci_work_pending(&x));
     puts("PASS delayed reset/run/command/TD, idle enqueue, bounded BUSY and deadline retention");
 }

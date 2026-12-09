@@ -33,6 +33,8 @@ static struct {
 static void camera_poll(void);
 static void transport_retire(void);
 static int transport_notice(const struct a733_xhci_notice *);
+static int transport_pending(void);
+static void transport_cancels_run(void);
 static void transport_completions(void);
 static void camera_disconnect(uint8_t address);
 
@@ -162,6 +164,7 @@ int a733_usb2_host_work_pending(struct a733_usb2_native *n)
     if(a733_xhci_work_pending(&n->core)||tuh_task_event_ready())return 1;
 #if SUNSTONE_USB_HOST_GENERIC
     if(n->generic_host&&camera.active&&camera.negotiation.alt.type==1&&n->core.isoch.done)return 1;
+    if(n->generic_host&&transport_pending())return 1;
 #endif
     return 0;
 }
@@ -301,7 +304,7 @@ int a733_usb2_host_poll(struct a733_usb2_native *n)
     }
     if(!host->failed&&r!=A733_XHCI_BUSY){tuh_task_ext(0,false);if(!host->failed)bot_recovery_poll();}
 #if SUNSTONE_USB_HOST_GENERIC
-    if(!host->failed&&host->generic_host){transport_completions();transport_retire();camera_poll();}
+    if(!host->failed&&host->generic_host){transport_cancels_run();transport_completions();transport_retire();camera_poll();}
 #endif
 #if CFG_TUH_AUDIO
     /* Hand completed isochronous packets to the pending class request. Each
@@ -792,7 +795,8 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
             lost();return;
         }
         hcd_event_xfer_complete((uint8_t)event->address,(uint8_t)event->endpoint,event->bytes,
-            event->result==0?XFER_RESULT_SUCCESS:event->result==1?XFER_RESULT_STALLED:XFER_RESULT_FAILED,false);
+            event->result==0?XFER_RESULT_SUCCESS:event->result==1?XFER_RESULT_STALLED:
+            event->result==3?XFER_RESULT_TIMEOUT:XFER_RESULT_FAILED,false);
     }else lost();
 }
 bool hcd_init(uint8_t port,const tusb_rhport_init_t *i)
@@ -980,7 +984,12 @@ bool hcd_edpt_xfer(uint8_t port,uint8_t address,uint8_t ep,uint8_t *buffer,uint1
     return ok;
 }
 bool hcd_edpt_abort_xfer(uint8_t port,uint8_t address,uint8_t ep)
-{return owner()&&!port&&a733_xhci_abort(&host->core,address,ep);}
+{
+    if(!owner()||port)return false;
+    /* TinyUSB completes the aborted control request itself; a data stage's destination is revoked by the core. */
+    if(!(ep&15)&&address==host->control_address){host->control_buffer=NULL;host->control_bytes=0;}
+    return a733_xhci_abort(&host->core,address,ep);
+}
 /* Generic class clear-halt has no asynchronous completion contract here. The
  * bounded BOT owner calls the core only after each control request completes. */
 bool hcd_edpt_clear_stall(uint8_t port,uint8_t address,uint8_t ep)
@@ -1239,6 +1248,35 @@ static void transport_retire(void)
     }
 }
 
+/* Cancels wait for the host step, after TinyUSB has drained its events, so a control request is never between
+ * stages when the core sees it. One transfer per endpoint is outstanding, so one cancel per endpoint bounds the list. */
+#define TRANSPORT_CANCELS (A733_XHCI_DEVICES*A733_XHCI_ENDPOINTS)
+static struct { unsigned used,address,endpoint; } transport_cancels[TRANSPORT_CANCELS];
+static int transport_cancel(struct sunstone_usb_transport *t,uint8_t address,uint8_t ep)
+{
+    if(!owner()||t!=&host->transport||!host->generic_host)return 0;
+    for(unsigned i=0;i<TRANSPORT_CANCELS;++i)if(transport_cancels[i].used&&transport_cancels[i].address==address&&transport_cancels[i].endpoint==ep)return 1;
+    for(unsigned i=0;i<TRANSPORT_CANCELS;++i)if(!transport_cancels[i].used){
+        transport_cancels[i].used=1;transport_cancels[i].address=address;transport_cancels[i].endpoint=ep;return 1;}
+    return 0;
+}
+/* Owner work the host step must run: queued cancels, an abort to deliver, or direct completions. */
+static int transport_pending(void)
+{
+    for(unsigned i=0;i<TRANSPORT_CANCELS;++i)if(transport_cancels[i].used)return 1;
+    for(unsigned i=0;i<32;++i)if(transport_requests[i].used&&transport_requests[i].direct&&transport_requests[i].done)return 1;
+    return 0;
+}
+static void transport_cancels_run(void)
+{
+    for(unsigned i=0;i<TRANSPORT_CANCELS&&!host->failed;++i)if(transport_cancels[i].used){
+        transport_cancels[i].used=0;const uint8_t address=(uint8_t)transport_cancels[i].address;
+        /* TinyUSB owns a control request's stages: its abort completes the request (ABORTED) and cancels the stage on
+         * the ring quietly. A data transfer completes through the core's notice with result 3. */
+        if(!transport_cancels[i].endpoint)(void)tuh_edpt_abort_xfer(address,0);
+        else (void)a733_xhci_cancel(&host->core,address,transport_cancels[i].endpoint);
+    }
+}
 static void transport_done(tuh_xfer_t *xfer)
 {
     struct transport_request *r=NULL;
@@ -1253,7 +1291,8 @@ static void transport_done(tuh_xfer_t *xfer)
         actual=0;
     }
     sunstone_usb_complete complete=r->complete;void *context=r->context;r->used=0;
-    if(complete)complete(context,xfer->result==XFER_RESULT_SUCCESS?0:xfer->result==XFER_RESULT_STALLED?1:2,actual);
+    if(complete)complete(context,xfer->result==XFER_RESULT_SUCCESS?0:xfer->result==XFER_RESULT_STALLED?1:
+        xfer->result==XFER_RESULT_TIMEOUT||xfer->result==XFER_RESULT_ABORTED?3:2,actual);
 }
 static struct transport_request *transport_request(struct sunstone_usb_transport *t,sunstone_usb_complete complete,void *context)
 {
@@ -1302,7 +1341,7 @@ static int transport_submit_direct(struct sunstone_usb_transport *t,uint8_t addr
     if(!d||!a733_xhci_transfer_now(&host->core,address,ep,buffer,(unsigned)bytes,d)){r->used=0;return 0;}
     return 1;
 }
-static const struct sunstone_usb_transport_ops transport_ops={transport_control,transport_open,transport_submit,transport_acquire,transport_release,transport_submit_direct};
+static const struct sunstone_usb_transport_ops transport_ops={transport_control,transport_open,transport_submit,transport_acquire,transport_release,transport_submit_direct,transport_cancel};
 void a733_usb2_set_input(struct a733_usb2_native *n,sunstone_hid_emit emit,void *context)
 {if(n&&n->self==n){input_emit=emit;input_context=context;}}
 int a733_usb2_generic_enable(struct a733_usb2_native *n)

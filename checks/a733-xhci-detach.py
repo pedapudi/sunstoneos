@@ -8,8 +8,8 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = ['direct', 'hub', 'address-detach', 'address-error', 'stop-race', 'transaction-error', 'error-expiry',
-         'hub-error-expiry', 'tier-order', 'no-csc', 'generation', 'stop-timeout', 'disable-fail', 'stale-event', 'power-off']
+CASES = ['direct', 'hub', 'address-detach', 'address-error', 'stop-race', 'transaction-error', 'error-cancel',
+         'hub-error-held', 'tier-order', 'no-csc', 'generation', 'stop-timeout', 'disable-fail', 'stale-event', 'power-off']
 
 
 def main():

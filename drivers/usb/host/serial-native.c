@@ -124,7 +124,7 @@ static void write_done(void *ctx,unsigned status,size_t bytes) {
  if(!tx.busy) return;
  if(!tx.borrowed) (void)transport->ops->release(transport,ports[tx.port].address,ports[tx.port].out,tx.token);
  uint64_t seq=tx.sequence; tx.busy=false;
- os_usb_service_write_complete(seq,status==0?1:-1,bytes);
+ os_usb_service_write_complete(seq,status==0?1:status==3?2:-1,bytes);
  if(loan.deferred) os_usb_serial_native_release(loan.token);
 }
 int os_usb_serial_native_write(uint64_t seq,const void *data,size_t bytes) {
@@ -160,7 +160,12 @@ extern bool sunstone_cdch_flow(uint8_t,bool,tuh_xfer_cb_t,uintptr_t);
 static void configured(tuh_xfer_t *x) {
  unsigned n=(unsigned)x->user_data; if(n>=SS_USB_SERIAL_PORTS || !configs[n].busy) return;
  struct config *c=&configs[n];
- if(x->result!=XFER_RESULT_SUCCESS || !ports[n].attached) { c->busy=false; c->result=-1; return; }
+ if(x->result!=XFER_RESULT_SUCCESS || !ports[n].attached) {
+  /* A request cancelled for the application's timeout ends through TinyUSB's abort, one that passed TinyUSB's own
+   * control timeout as TIMEOUT: both are cancels, not failures of the port. */
+  c->busy=false; c->result=(x->result==XFER_RESULT_ABORTED||x->result==XFER_RESULT_TIMEOUT) && ports[n].attached ? 2 : -1;
+  return;
+ }
  bool ok;
  if(c->step++==0) ok=tuh_cdc_set_control_line_state((uint8_t)n,3,configured,n);
  else if(c->step==2) {
@@ -185,6 +190,12 @@ int os_usb_serial_native_control(unsigned lines) {
   return 1;
  }
  return -1;
+}
+void os_usb_serial_native_cancel(unsigned config) {
+ if(stopping || !transport || !transport->ops->cancel) return;
+ if(!config && tx.busy) (void)transport->ops->cancel(transport,ports[tx.port].address,ports[tx.port].out);
+ if(config && config_port<SS_USB_SERIAL_PORTS && configs[config_port].busy)
+  (void)transport->ops->cancel(transport,ports[config_port].address,0);
 }
 int os_usb_serial_native_config_result(unsigned n) {
  if(n>=SS_USB_SERIAL_PORTS) return -1;

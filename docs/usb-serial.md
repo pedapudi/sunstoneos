@@ -72,6 +72,36 @@ Other caller buffers use one bounded copy into an acquired noncacheable OUT
 page. The caller still retains its buffer until the asynchronous write result.
 The fallback is limited to 4096 bytes and refuses concurrent writes.
 
+## A request ends by its caller's cancel or the device's disconnect
+
+A USB device may NAK a transfer for as long as it likes. A bulk IN on an idle
+port stays on the ring until data arrives, and an ESP32 ROM NAKs bulk OUT
+while it erases flash. The host therefore sets no deadline on transfers. Only
+host faults fail the host: HCE or HSE in USBSTS, a command that does not
+complete within 5 s, or a lost controller.
+
+An application bounds its own requests. When its timeout passes it calls
+`ss_usb_serial_write_cancel` or `ss_usb_serial_config_cancel` with the request's
+sequence. The host stops that endpoint (Stop Endpoint), moves its dequeue
+pointer past the transfer (Set TR Dequeue Pointer) and then reports the result:
+2 for a cancelled request, with the bytes the device took for a write, or the
+request's own result if it finished first. Other endpoints of the device are
+untouched. TinyUSB bounds control requests that have no caller timeout, such as
+enumeration, at 5 s (`CFG_TUH_CONTROL_TIMEOUT_MS`, after Linux's
+`USB_CTRL_SET_TIMEOUT`). On expiry it cancels that request in the same way.
+
+A transaction error halts the endpoint without a completion. If the device has
+left, the disconnect that follows tears the device down and fails its pending
+requests with -1. If the device is still attached, the caller's cancel resets
+the endpoint and reports the error.
+
+`checks/usb-generic-host.py` covers four cases against a modeled CP2102:
+
+- a bulk IN NAKed for 6 s;
+- a bulk OUT NAKed for 5 s that then completes;
+- cancelled bulk OUT and control requests, after which the port keeps working;
+- a control request whose status stage is NAKed when the device leaves.
+
 ## Host checks exercise upstream code and ownership
 
 Run `checks/usb-serial.py --output OUT` in an integrated checkout. During

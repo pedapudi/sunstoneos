@@ -34,7 +34,7 @@ static unsigned direct_write,gate_held,gate_busy;
 static uint64_t tx_ready_at,completed_tx;
 static unsigned completed_dci,completed_slot;
 static uint64_t received_pa;
-static unsigned frame_sent,bulk_sent,hold_data;
+static unsigned frame_sent,bulk_sent,hold_data,hold_control;
 static uint64_t seen_iso[A733_XHCI_ISOCH_TDS];
 static uint8_t configuration[4096],probe[48];
 static unsigned configuration_bytes;
@@ -120,7 +120,16 @@ static void generic_wire(void)
     if(x->command_kind&&x->command_pointer!=last_command){
         unsigned j=x->command_device-1;assert(j<A733_XHCI_DEVICES);struct a733_xhci_device *d=&x->devices[j];
         if(d->detach&&(x->command_kind==10||x->command_kind==14||x->command_kind==15)){teardown_command(j);return;}
+        /* A cancel's Stop Endpoint and a recovery's Reset Endpoint on a live device behave as under teardown. */
+        if(x->command_kind==14||x->command_kind==15){teardown_command(j);return;}
         last_command=x->command_pointer;++commands;
+        if(x->command_kind==16){
+            /* Set TR Dequeue Pointer: the Stopped endpoint takes the command's dequeue pointer and cycle state. */
+            const struct a733_xhci_trb *cmd=&x->commands[(x->command_pointer-x->command_pa)/16];
+            uint8_t *c=d->device+((cmd->control>>16)&31)*x->context_bytes;
+            assert((get32(c)&7)==3);put32(c+8,cmd->parameter_lo);put32(c+12,cmd->parameter_hi);
+            event(33,x->command_pointer,1,0,0,j+1);return;
+        }
         if(x->command_kind==11){
             memcpy(d->device,d->input+x->context_bytes,2*x->context_bytes);running(d->device+x->context_bytes);
             put32(d->device+12,((d->pending_address?2u:1u)<<27)|(d->pending_address?7u:0));
@@ -148,7 +157,12 @@ static void generic_wire(void)
     }
     for(unsigned j=0;j<A733_XHCI_DEVICES;++j)for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i){
         struct a733_xhci_device *d=&x->devices[j];struct a733_xhci_endpoint *e=&d->endpoints[i];
-        if(e->pending!=2||!e->pending_trb||e->pending_trb==last_transfer[j][i])continue;
+        if((e->pending!=2&&e->pending!=10&&e->pending!=11)||!e->pending_trb||e->pending_trb==last_transfer[j][i])continue;
+        /* A new TD's doorbell restarts an endpoint a cancel left Stopped. */
+        if(e->pending==2){uint8_t *c=d->device+e->number*x->context_bytes;if((get32(c)&7)==3)put32(c,(get32(c)&~7u)|1);}
+        /* The device NAKs a held request's status stage. */
+        if(!i&&hold_control&&e->kind==4)continue;
+        if(e->pending==11)continue; /* Stopping: the stop ends this TD. */
         if(i&&(hold_data||(fixture_class==1&&hid_reports)||(fixture_class==2&&bulk_sent&&e->direction)||(fixture_class==4&&frame_sent)))continue;
         last_transfer[j][i]=e->pending_trb;++transfers;unsigned actual=e->length;
         if(!i){
@@ -184,6 +198,93 @@ static int client_enter(void *context)
 {(void)context;assert(!gate_held);if(gate_busy)return 0;gate_held=1;return 1;}
 static void client_leave(void *context)
 {(void)context;assert(gate_held);gate_held=0;}
+static int serial_control(void *context,unsigned lines){(void)context;return os_usb_serial_native_control(lines);}
+static int serial_configured(void *context){(void)context;return os_usb_serial_native_configured();}
+static void serial_cancel(void *context,unsigned config){(void)context;os_usb_serial_native_cancel(config);}
+/* The host's owner loop for model time span_us, in 10 ms steps: the device answers nothing it holds meanwhile. */
+static void serial_idle(uint64_t span_us)
+{
+    const uint64_t until=m.now+span_us;
+    while(m.now<until&&!n.failed){m.now+=9900;poll();os_usb_serial_native_poll();os_usb_service_dispatch();}
+}
+static void serial_step(void){poll();os_usb_serial_native_poll();os_usb_service_dispatch();}
+/* The serial device's bulk IN TD on the ring, or 0. */
+static uint64_t serial_in_trb(void)
+{
+    for(unsigned i=1;i<A733_XHCI_ENDPOINTS;++i){const struct a733_xhci_endpoint *e=&n.core.devices[0].endpoints[i];
+        if(e->direction&&e->transfer_type==2&&e->pending==2)return e->pending_trb;}
+    return 0;
+}
+/* Transfers carry no host deadline: a device may NAK for as long as it likes, a caller's cancel ends its own
+ * transfer only, and a device that leaves mid-request fails that request, not the host. */
+static int serial_deadlines(const char *name,const struct ss_usb_serial_buffer *b)
+{
+    size_t actual=0;int r=0;
+    if(!strcmp(name,"serial-nak-in")){
+        /* The bulk IN stays on the ring, unanswered, for six seconds: the host neither fails nor re-arms it. */
+        for(unsigned k=0;k<10000&&!serial_in_trb()&&!n.failed;++k)serial_step();
+        const uint64_t in=serial_in_trb();assert(in&&!n.failed);
+        serial_idle(6000000);assert(!n.failed&&serial_in_trb()==in);
+        assert(ss_usb_serial_write(1,b->data,b->bytes)==1);
+        for(unsigned k=0;k<10000&&!r&&!n.failed;++k){serial_step();r=ss_usb_serial_write_result(1,&actual);}
+        assert(r==1&&actual==64&&serial_echoes==1&&!n.failed&&serial_in_trb()==in);
+        puts("PASS bulk IN NAKs for 6 s without a host deadline; the port still writes");return 0;
+    }
+    if(!strcmp(name,"serial-nak-out")){
+        /* The device NAKs the OUT for 5 s, as the ESP32 ROM does while it erases flash, then takes it. */
+        const uint64_t start=m.now;tx_ready_at=start+5000000;
+        assert(ss_usb_serial_write(1,b->data,b->bytes)==1);
+        while(!r&&!n.failed&&m.now<tx_ready_at+100000){m.now+=9900;serial_step();r=ss_usb_serial_write_result(1,&actual);}
+        assert(r==1&&actual==64&&serial_echoes==1&&!n.failed&&m.now>=start+5000000);
+        puts("PASS bulk OUT NAKed for 5 s completes without a host deadline");return 0;
+    }
+    if(!strcmp(name,"serial-cancel")){
+        /* A write the device never takes ends by its caller's cancel: result 2 with nothing sent, the bulk IN
+         * untouched, and the next write goes through. */
+        tx_ready_at=UINT64_MAX;
+        assert(ss_usb_serial_write(1,b->data,b->bytes)==1);serial_idle(1500000);
+        const uint64_t in=serial_in_trb();
+        assert(!n.failed&&in&&ss_usb_serial_write_result(1,&actual)==0);
+        assert(ss_usb_serial_write_cancel(1)==1);
+        for(unsigned k=0;k<10000&&!r&&!n.failed;++k){serial_step();r=ss_usb_serial_write_result(1,&actual);}
+        assert(r==2&&actual==0&&!serial_echoes&&!n.failed&&serial_in_trb()==in);
+        tx_ready_at=0;r=0;assert(ss_usb_serial_write(2,b->data,b->bytes)==1);
+        for(unsigned k=0;k<10000&&!r&&!n.failed;++k){serial_step();r=ss_usb_serial_write_result(2,&actual);}
+        assert(r==1&&actual==64&&serial_echoes==1&&!n.failed);
+        /* The same for a control request whose status stage the device NAKs. */
+        hold_control=1;r=0;assert(ss_usb_serial_control(1,3)==1);serial_idle(1500000);
+        assert(!n.failed&&ss_usb_serial_config_result(1)==0);
+        assert(ss_usb_serial_config_cancel(1)==1);
+        for(unsigned k=0;k<10000&&!r&&!n.failed;++k){serial_step();r=ss_usb_serial_config_result(1);}
+        /* TinyUSB completes the request at its abort; the controller's stop and dequeue follow. */
+        assert(r==2&&!n.failed);
+        for(unsigned k=0;k<1000&&n.core.devices[0].endpoints[0].pending&&!n.failed;++k)serial_step();
+        assert(!n.failed&&!n.core.devices[0].endpoints[0].pending&&!n.core.devices[0].control_stage);
+        hold_control=0;r=0;assert(ss_usb_serial_control(2,1)==1);
+        for(unsigned k=0;k<10000&&!r&&!n.failed;++k){serial_step();r=ss_usb_serial_config_result(2);}
+        assert(r==1&&!n.failed);
+        puts("PASS cancelled bulk OUT and control requests end for their callers only; the port keeps working");return 0;
+    }
+    if(!strcmp(name,"serial-lost-control")){
+        /* The device leaves while its control request's status stage is NAKed, as the ESP32 does when DTR/RTS reset
+         * it: the request fails when the port reports the disconnect, and the host enumerates the device again. */
+        hold_control=1;assert(ss_usb_serial_control(1,3)==1);serial_idle(1500000);
+        assert(!n.failed&&ss_usb_serial_config_result(1)==0);
+        hold_data=1;registers[0x440/4]=(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
+        for(unsigned k=0;k<10000&&!r&&!n.failed;++k){serial_step();r=ss_usb_serial_config_result(1);}
+        assert(r==-1&&!n.failed);
+        assert(ss_usb_serial_release(b->token)==1);os_usb_service_dispatch();
+        for(unsigned k=0;k<10000&&(n.core.devices[0].slot||n.core.announced||n.core.detaching)&&!n.failed;++k)serial_step();
+        assert(!n.failed&&removals==1&&disables==1);
+        hold_control=0;hold_data=0;bulk_sent=0;registers[0x440/4]=1|(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
+        for(unsigned k=0;k<18000&&!tuh_mounted(1)&&!n.failed;++k)poll();assert(tuh_mounted(1)&&!n.failed);
+        struct ss_usb_serial_buffer again;int got=0;
+        for(unsigned k=0;k<10000&&got!=1&&!n.failed;++k){serial_step();got=ss_usb_serial_acquire(&again);}
+        assert(got==1&&!n.failed);
+        puts("PASS a control request to a device lost mid-request fails at the disconnect; the host re-enumerates");return 0;
+    }
+    return -1;
+}
 int main(int argc,char **argv)
 {
 #if SUNSTONE_USB_APP_ALIAS
@@ -200,7 +301,8 @@ int main(int argc,char **argv)
     direct_write=!strcmp(argv[1],"serial-direct")||!strcmp(argv[1],"serial-stale");
     application_grant.devices=SS_DEVICE_USB_KEYBOARD|SS_DEVICE_USB_MOUSE|SS_DEVICE_USB_SERIAL|SS_DEVICE_USB_CAMERA;
     const struct os_usb_service_ops ops={.release=released,.write=write_serial,
-        .enter=direct_write?client_enter:NULL,.leave=direct_write?client_leave:NULL};os_usb_service_init(&ops,NULL);
+        .enter=direct_write?client_enter:NULL,.leave=direct_write?client_leave:NULL,
+        .control=serial_control,.configured=serial_configured,.cancel=serial_cancel};os_usb_service_init(&ops,NULL);
     make_configuration();device_speed=fixture_class==2?1:3;irq_model=1;setup();prepare();assert(a733_usb2_generic_enable(&n));
     a733_usb2_set_input(&n,input,NULL);start_core();assert(os_usb_serial_native_start(a733_usb2_transport(&n))==1);
     unsigned deferred_timers=0,ready_batches=0;
@@ -237,6 +339,7 @@ int main(int argc,char **argv)
         assert(b.data>=dma&&b.data<dma+sizeof(dma));
 #endif
         for(unsigned k=0;k<64;++k)assert(b.data[k]==(uint8_t)(k*17+3));
+        {int deadlines=serial_deadlines(argv[1],&b);if(deadlines>=0)return deadlines;}
         if(direct_write){gate_busy=1;assert(ss_usb_serial_write(1,b.data,b.bytes)==0);gate_busy=0;tx_ready_at=m.now+3500;}
         assert(ss_usb_serial_write(1,b.data,b.bytes)==1);
         if(direct_write){
