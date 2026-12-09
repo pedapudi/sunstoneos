@@ -6,7 +6,7 @@
 #include <limits.h>
 #include <string.h>
 /* identify: 0 none, 1 the serial-number read is due, 2 it is in flight, 3 the identity is published. */
-struct native_port { uint8_t address,in,out; bool attached; unsigned identify; uint16_t vid,pid; uint8_t string[128]; };
+struct native_port { uint8_t address,in,out; bool attached; unsigned identify; uint16_t vid,pid; uint8_t string[128]; struct ss_usb_serial_identity id; };
 static uint64_t attachments;
 static struct native_port ports[SS_USB_SERIAL_PORTS];
 static struct sunstone_usb_transport *transport;
@@ -74,7 +74,7 @@ static void identified(unsigned n,bool read) {
  struct native_port *p=&ports[n];
  struct ss_usb_serial_identity id={.attachment=++attachments,.vid=p->vid,.pid=p->pid};
  if(read) utf8_from_string(p->string,sizeof(p->string),id.serial,sizeof(id.serial));
- p->identify=3; os_usb_service_serial_identity(&id); os_usb_service_connected(SS_DEVICE_USB_SERIAL); publish();
+ p->identify=3; p->id=id; os_usb_service_serial_identity(&id); os_usb_service_connected(SS_DEVICE_USB_SERIAL); publish();
 }
 static void serial_read(tuh_xfer_t *x) {
  unsigned n=(unsigned)x->user_data;
@@ -87,7 +87,13 @@ static void serial_read(tuh_xfer_t *x) {
 void os_usb_serial_native_poll(void) {
  if(stopping) return;
  for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++) {
-  struct native_port *p=&ports[n]; tusb_desc_device_t d;
+  struct native_port *p=&ports[n]; tusb_desc_device_t d; uint32_t h[5];
+  /* An identified port's halt record follows the host's: republish the identity when it changes. */
+  if(p->attached && p->identify==3 && transport && transport->ops->halts && transport->ops->halts(transport,p->address,h)==1 &&
+     (h[0]!=p->id.halts || h[4]!=p->id.clears)) {
+   p->id.halts=h[0]; p->id.halt_code=h[1]; p->id.halt_endpoint=h[2]; p->id.halt_state=h[3]; p->id.clears=h[4];
+   os_usb_service_serial_identity(&p->id);
+  }
   if(!p->attached || p->identify!=1 || !tuh_descriptor_get_device_local(p->address,&d)) continue;
   p->vid=d.idVendor; p->pid=d.idProduct;
   if(!d.iSerialNumber) { identified(n,false); continue; }

@@ -30,6 +30,7 @@ static void usb_fail_at(uint32_t site,uint32_t value,const void *caller)
     board_fail_at(site,value,caller);
 }
 #define usb_fail() usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0,SUNSTONE_CRUMB_HERE())
+#define usb_fail_value(v) usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),(v),SUNSTONE_CRUMB_HERE())
 /* The failure claimant closes admission before the supervisor publishes D. */
 static int usb_return_unpublished(void)
 {return os_returning()&&os_cpu_return_requested()&&!os_cpu_return_deadline_us();}
@@ -368,6 +369,18 @@ static void host_wait(void)
 #endif
 /* Only the original host task advances controller, broker and platform state.
  * The Type-C tasks publish their own terminal results after local restoration. */
+/* What the return's USB shutdown last waited for, the failure value if it outlasts the return deadline: bits 3:0
+ * the step (1 the interrupt mask, 2 the controller stop, 3 the interrupt retirement, 4 the class service, 5 the
+ * platform stop, 6 the Type-C stop), bits 31:4 that step's state. */
+static uint32_t usb_return_state;
+static int usb_return_waits(unsigned step,uint32_t state){usb_return_state=step|state<<4;return 0;}
+/* The controller stop's phase, the command it waits on, and the first device's teardown and endpoint states. */
+static uint32_t usb_stop_state(void)
+{
+    const struct a733_xhci *x=&board.host.core;const struct a733_xhci_device *d=&x->devices[0];
+    return (x->stop_phase&15u)|(x->command_kind&31u)<<4|(d->detach&3u)<<9|
+        (d->endpoints[0].pending&15u)<<12|(d->endpoints[1].pending&15u)<<16|(d->endpoints[2].pending&15u)<<20;
+}
 static int usb_return_poll(uint64_t deadline)
 {
     if(!deadline)return 0; /* Closing can precede supervisor publication. */
@@ -379,7 +392,7 @@ static int usb_return_poll(uint64_t deadline)
     if(board.host.core_started&&a733_xhci_stop_draining(&board.host.core)){
         int irq=board_host_irq_before();
         if(irq<0)return usb_stop_fault(0x802,1);
-        if(!irq)return 0;
+        if(!irq)return usb_return_waits(1,0);
     }
 #endif
     int result=a733_usb2_native_halt(&board.host,deadline);
@@ -388,11 +401,11 @@ static int usb_return_poll(uint64_t deadline)
     if(board.host.core_started&&a733_xhci_stop_draining(&board.host.core)&&board_host_irq_after()<0)
         return usb_stop_fault(0x802,2);
 #endif
-    if(!result)return 0;
+    if(!result)return usb_return_waits(2,usb_stop_state());
 #ifdef SUNSTONE_BOARD_USB2_IRQ
     result=board_host_irq_retire(deadline);
     if(result<0)return usb_stop_fault(0x802,3);
-    if(!result)return 0;
+    if(!result)return usb_return_waits(3,0);
 #endif
 #ifdef SUNSTONE_A733_OS_USB_JPEG
     if(atomic_load_explicit(&decode.state,memory_order_acquire)==2)
@@ -402,17 +415,17 @@ static int usb_return_poll(uint64_t deadline)
     /* All slots and the controller have stopped. Aborted broker operations
      * can now release their borrowed pages without a device writer. */
     os_usb_serial_native_stopped();os_usb_service_stopped();os_usb_service_dispatch();
-    if(!os_usb_service_idle())return 0;
+    if(!os_usb_service_idle())return usb_return_waits(4,os_usb_service_busy());
 #endif
     result=a733_usb2_native_stop(&board.host,deadline);
     if(result<0)return usb_stop_fault(0x803,board.host.platform.stop_phase);
-    if(!result)return 0;
+    if(!result)return usb_return_waits(5,board.host.platform.stop_phase);
     if(a733_typec_native_stop_request(&board.typec,deadline)!=1)return usb_stop_fault(0x804,1);
     if(board.handles[2])xTaskNotifyGive(board.handles[2]);
     if(board.handles[3])xTaskNotifyGive(board.handles[3]);
     result=a733_typec_native_stop_result(&board.typec);
     if(result<0)return usb_stop_fault(0x804,2);
-    if(!result)return 0;
+    if(!result)return usb_return_waits(6,0);
     os_quiesce_complete(&usb_quiesce);return 1;
 }
 static void usb_return_wait(uint64_t deadline)
@@ -426,7 +439,7 @@ static void usb_return_wait(uint64_t deadline)
         if(deadline<until)until=deadline;
     }
     if(sunstone_deadline_now_us()>=until||sunstone_deadline_wait_until(until)==SUNSTONE_DEADLINE_ERROR){
-        usb_fail();for(;;)vTaskSuspend(NULL);
+        usb_fail_value(usb_return_state);for(;;)vTaskSuspend(NULL);
     }
 }
 #ifndef SUNSTONE_BOARD_USB2_IRQ

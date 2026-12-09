@@ -548,6 +548,9 @@ static int ww(void *v,uint32_t off,uint32_t value)
         }else if(value&1){
             assert(!reset_effect.pending&&!cnr_effect.pending);
             if(registers[0x44/4]&1){reg_latency_schedule(&run_effect,m.now,250,1,0);run_effect.stuck=latency_stuck==3;}
+        }else if(!(registers[0x44/4]&1)&&!run_effect.pending){
+            /* Clearing Run/Stop halts the controller; HCHalted follows within 16 microframes (xHCI 1.2 section 5.4.1). */
+            reg_latency_schedule(&run_effect,m.now,250,1,1);
         }
     }
     if(off==0x440){

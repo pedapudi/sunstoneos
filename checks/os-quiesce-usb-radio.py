@@ -53,6 +53,9 @@ static uint64_t a733_smp_counter(void) {return usb_now*24;}
 static void os_usb_service_retire(void) {}
 static void os_usb_service_dispatch(void) {assert(halt_result==1&&irq_result==1);}
 static int os_usb_service_idle(void) {return broker_idle;}
+static unsigned os_usb_service_busy(void) {return 0;}
+static uint32_t usb_stop_state(void) {return 0;}
+static int usb_return_waits(unsigned step,uint32_t state) {(void)step;(void)state;return 0;}
 static void os_usb_service_stopped(void) {assert(halt_result==1&&irq_result==1);++broker_stops;}
 static void os_usb_serial_native_stopped(void) {assert(halt_result==1&&irq_result==1);}
 static int a733_xhci_stop_draining(const void *core) {(void)core;return halt_result==0;}

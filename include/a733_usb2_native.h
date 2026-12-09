@@ -51,6 +51,7 @@ struct a733_usb2_generic {
     uint8_t classes[32];
     uint16_t reports[32];
     struct a733_usb2_generic_endpoint endpoint[A733_USB2_GENERIC_ENDPOINTS];
+    unsigned halt_clears; /* CLEAR_FEATURE(ENDPOINT_HALT) requests the device accepted. */
 };
 struct a733_usb2_descriptor {
     struct a733_usb2_ss ss;

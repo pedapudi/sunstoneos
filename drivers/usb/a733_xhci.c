@@ -505,10 +505,32 @@ static int detached_event(struct a733_xhci_device *d,unsigned number,unsigned co
         unsigned stopped=code>=26&&code<=28;
         if(stopped&&d->stopping!=i+1&&e->pending!=11)return 0;
         if((e->pending==2||e->pending==10||e->pending==11)&&pointer==e->pending_trb&&
-           (stopped||code==1||code==4||code==6||code==13||code==36)){e->pending=0;e->pending_trb=0;return 1;}
+           (stopped||code==1||code==3||code==4||code==6||code==13||code==36)){e->pending=0;e->pending_trb=0;return 1;}
         return stopped&&pointer>=e->ring_pa&&pointer<e->ring_pa+16*A733_XHCI_RING_TRBS;
     }
     return 0;
+}
+/* A TD ended by a transaction error (code 4), babble (3), a split transaction error (36) or, on a bulk or interrupt
+ * endpoint of a generic device, a STALL (6) leaves its endpoint Halted (xHCI 1.2 section 4.10.2.3). The endpoint is
+ * recovered at once, as pinned Linux xhci_handle_halted_endpoint does after its retries: Reset Endpoint, then Set TR
+ * Dequeue past the TD (section 4.6.8), one endpoint per device at a time. The caller then gets the error with the
+ * bytes the device moved before it. Clearing the device's side of the halt belongs to the class layer, which knows
+ * when the device can take a request. Nothing here waits on the device, so a device that left mid-transfer is
+ * recovered the same way before its port change tears it down. */
+static int halted(struct a733_xhci *x,struct a733_xhci_device *d,struct a733_xhci_endpoint *e,unsigned code,unsigned residual)
+{
+    const unsigned requested=e->kind==T_SETUP?8:e->length,index=(unsigned)(e-d->endpoints)+1;
+    if(residual>requested||!barrier(x))return 0;
+    const unsigned state=get32(d->device+e->number*x->context_bytes)&7,bytes=e->number==1?0:requested-residual;
+    ++d->halts;d->halt_code=code;d->halt_endpoint=e->address;d->halt_state=state;
+    if(state!=2)return 0;
+    if(e->caller&&e->direction&&bytes){
+        if(!outside(x,e->caller,e->length)||!checked(x))return 0;
+        memcpy(e->caller,e->bounce,bytes);
+    }
+    e->caller=NULL;e->error=code==6?1:2;e->cancel_bytes=bytes;
+    if(d->recovering){e->pending=5;return 1;} /* Queued behind the device's current recovery. */
+    d->recovering=index;e->pending=3;return 1;
 }
 static int transfer_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
 {
@@ -539,7 +561,7 @@ static int transfer_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
         if(code==26&&residual>requested)return 0;
         e->cancel_bytes=code==26&&!e->direction?requested-residual:0;return 1;
     }
-    if(cancelling==10&&(code==4||code==6||code==36)){
+    if(cancelling==10&&(code==3||code==4||code==6||code==36)){
         /* The TD ended by an error before the cancel's stop was issued: the halted endpoint is recovered without a
          * stop, and its caller gets the error. */
         e->caller=NULL;e->error=code==6?1:2;e->pending=5;
@@ -547,7 +569,7 @@ static int transfer_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
         if(e->number==1)d->control_stage=CONTROL_IDLE;
         return 1;
     }
-    if(cancelling==11&&(code==4||code==6||code==36)){
+    if(cancelling==11&&(code==3||code==4||code==6||code==36)){
         /* The stop then completes on a Halted endpoint (Context State Error), which recovers it. */
         e->caller=NULL;e->error=code==6?1:2;return 1;
     }
@@ -566,22 +588,18 @@ static int transfer_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
                (e->kind!=T_SETUP&&e->kind!=T_DATA&&e->kind!=T_STATUS))return 0;
             /* Another endpoint's cancel holds the device's recovery: this one follows it and reports the STALL. */
             if(d->recovering){e->caller=NULL;e->error=1;e->cancel=1;e->pending=5;return 1;}
+        }else if(!d->read_recovery){
+            if(!SUNSTONE_USB_HOST_GENERIC||(e->transfer_type!=2&&e->transfer_type!=3)||e->kind!=T_NORMAL)return 0;
+            return halted(x,d,e,code,residual);
         }else {
-            if(e->transfer_type!=2||e->kind!=T_NORMAL||!d->read_recovery)return 0;
+            if(e->transfer_type!=2||e->kind!=T_NORMAL)return 0;
             d->read_recovery=0;
         }
         e->caller=NULL;
         if(!barrier(x)||(get32(d->device+number*x->context_bytes)&7)!=2)return 0;
         d->recovering=(unsigned)(e-d->endpoints)+1;e->pending=3;return 1;
     }
-    if(code==4||code==36){
-        /* A transaction error retires the TD and halts its endpoint, as a device that leaves mid-transfer causes
-         * before its port change is seen. The endpoint is held without a class completion: the port's disconnect
-         * tears the device down and fails its callers, and a caller's cancel recovers the endpoint (Reset Endpoint,
-         * Set TR Dequeue) and reports the error to that caller only. Neither fails the host. */
-        e->caller=NULL;e->pending=5;e->error=2;
-        return 1;
-    }
+    if(code==3||code==4||code==36)return halted(x,d,e,code,residual);
     if(code!=1&&code!=13)return 0;
     unsigned requested=e->kind==T_SETUP?8:e->length;
     if(residual>requested||(code==1&&residual)||(code==13&&(!e->direction||e->kind==T_SETUP||e->kind==T_STATUS)))return 0;
@@ -703,12 +721,13 @@ static int command_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
         uint64_t dequeue=(uint64_t)get32(context+8)|((uint64_t)get32(context+12)<<32);
         if(e->pending!=4||dequeue!=((e->ring_pa+16*e->index)|e->cycle))return 0;
         unsigned ep=e->address;
-        const unsigned result=e->error?e->error:e->cancel?3:e->number==1?1:0,bytes=e->cancel?e->cancel_bytes:0;
+        const unsigned result=e->error?e->error:e->cancel?3:e->number==1?1:0,bytes=e->cancel||e->error?e->cancel_bytes:0;
         if((e->cancel||e->error)&&e->dma_active){
-            /* The TD's page returns to its owner as after a completion. */
+            /* The TD's page returns to its owner as after a completion. An IN page the device wrote nothing to stays
+             * reserved for the same transfer, which the class layer arms again once it has cleared the halt. */
             unsigned i=e->dma_active-1;
             if(e->dma_shared){if(!x->isoch.references[i])return 0;--x->isoch.references[i];}
-            else x->isoch.held[i]=DMA_COMPLETE;
+            else x->isoch.held[i]=e->error&&e->direction&&!bytes?DMA_RESERVED:DMA_COMPLETE;
             e->dma_active=e->dma_shared=e->dma_offset=0;
         }
         e->caller=NULL;e->pending=0;e->pending_trb=0;d->recovering=0;e->cancel=e->error=e->cancel_bytes=0;
@@ -933,7 +952,7 @@ int a733_xhci_work_pending(const struct a733_xhci *x)
             if(d->recovering){unsigned p=d->endpoints[d->recovering-1].pending;
                 if(p==3||p==4||p==8||p==9||p==10)return 1;}
             else for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i)
-                if(d->endpoints[i].pending==10||(d->endpoints[i].pending==5&&d->endpoints[i].cancel))return 1;
+                if(d->endpoints[i].pending==10||(d->endpoints[i].pending==5&&(d->endpoints[i].cancel||d->endpoints[i].error)))return 1;
             if(d->evaluate_pending)return 1;
             for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i){
                 const struct a733_xhci_endpoint *e=&d->endpoints[i];
@@ -1056,10 +1075,10 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
             if(d->port_ready==2){address_context(x,d);if(!command(x,d,C_ADDRESS,(d->slot<<24)|BIT(9))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}d->port_ready=4;goto done;}
             if(d->port_ready!=3||d->detach)continue;
             if(!d->recovering)for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i){
-                /* Cancels, one endpoint at a time per device: a TD on the ring is stopped first; one held after an
-                 * error needs only the reset. */
+                /* Cancels and halts, one endpoint at a time per device: a TD on the ring is stopped first; a halted
+                 * endpoint needs only the reset. */
                 struct a733_xhci_endpoint *c=&d->endpoints[i];
-                if(c->pending==10||(c->pending==5&&c->cancel)){d->recovering=i+1;if(c->pending==5)c->pending=3;break;}
+                if(c->pending==10||(c->pending==5&&(c->cancel||c->error))){d->recovering=i+1;if(c->pending==5)c->pending=3;break;}
             }
             if(d->recovering){
                 struct a733_xhci_endpoint *e=&d->endpoints[d->recovering-1];
