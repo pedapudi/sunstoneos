@@ -26,6 +26,16 @@ static struct {
 _Static_assert(sizeof(result) == 64, "result fills the output limit");
 
 static uint64_t now_us(void) { return ss_counter_ticks() / 24; }
+/* Each step has its own limit, so a device that stops answering fails with the step's code instead of the run's deadline.
+ * The failure value is the bytes received (bits 23:0) and the SYNC replies (31:24). */
+static uint64_t step_until;
+static unsigned step_code;
+static void step(unsigned code, uint64_t us) { step_code = code; step_until = now_us() + us; }
+static void pace(void)
+{
+    ss_progress();
+    if (now_us() >= step_until) ss_fail_value(0x100 | step_code, (result.received & 0xffffff) | (uint32_t)result.replies << 24);
+}
 static void sleep_us(uint64_t us)
 {
     const uint64_t until = now_us() + us;
@@ -38,7 +48,7 @@ static void identity(uint64_t after, struct ss_usb_serial_identity *id, unsigned
         const int r = ss_usb_serial_identity(id);
         if (r < 0) ss_fail(code);
         if (r == 1 && id->attachment > after) return;
-        ss_progress();
+        pace();
         ss_usb_wait(WAIT_US);
     }
 }
@@ -48,7 +58,7 @@ static int request_result(uint64_t sequence)
     for (;;) {
         const int r = ss_usb_serial_config_result(sequence);
         if (r) return r;
-        ss_progress();
+        pace();
         ss_usb_wait(WAIT_US);
     }
 }
@@ -59,7 +69,7 @@ static int lines(unsigned value)
         const int r = ss_usb_serial_control(config_sequence + 1, value);
         if (r < 0) return -1;
         if (r == 1) break;
-        ss_progress();
+        pace();
         ss_usb_wait(WAIT_US);
     }
     return request_result(++config_sequence);
@@ -71,7 +81,7 @@ static void configure(unsigned code)
         const int r = ss_usb_serial_configure(config_sequence + 1, &line);
         if (r < 0) ss_fail(code);
         if (r == 1) break;
-        ss_progress();
+        pace();
         ss_usb_wait(WAIT_US);
     }
     if (request_result(++config_sequence) != 1) ss_fail(code + 1);
@@ -83,7 +93,7 @@ static void write_all(const uint8_t *data, size_t bytes, unsigned code)
         const int r = ss_usb_serial_write(write_sequence, data, bytes);
         if (r < 0) ss_fail(code);
         if (r == 1) break;
-        ss_progress();
+        pace();
         ss_usb_wait(WAIT_US);
     }
     size_t actual = 0;
@@ -91,7 +101,7 @@ static void write_all(const uint8_t *data, size_t bytes, unsigned code)
         const int r = ss_usb_serial_write_result(write_sequence, &actual);
         if (r < 0 || (r == 1 && actual != bytes)) ss_fail(code + 1);
         if (r == 1) return;
-        ss_progress();
+        pace();
         ss_usb_wait(WAIT_US);
     }
 }
@@ -135,12 +145,15 @@ void usbserial_probe_main(const struct ss_grant *grant)
 {
     if (grant->devices != SS_DEVICE_USB_SERIAL || grant->region_count) ss_fail(1);
     struct ss_usb_serial_identity first, second;
+    step(2, 3000000);
     identity(0, &first, 2);
     result.vid = first.vid; result.pid = first.pid; result.first = (uint32_t)first.attachment;
     memcpy(result.serial, first.serial, sizeof(result.serial) - 1);
+    step(3, 1000000);
     configure(3);
     /* esptool's USB-Serial/JTAG reset: idle, DTR (GPIO0 low), then RTS through (1,1) to (RTS, no DTR), which resets the
      * chip into download mode. The device leaves the bus then, so the last step may find it gone. */
+    step(5, 2000000);
     if (lines(0) != 1) ss_fail(5);
     sleep_us(RESET_STEP_US);
     if (lines(SS_USB_SERIAL_DTR) != 1) ss_fail(6);
@@ -149,13 +162,16 @@ void usbserial_probe_main(const struct ss_grant *grant)
     (void)lines(SS_USB_SERIAL_RTS);
     sleep_us(RESET_STEP_US);
     (void)lines(0);
+    step(8, 3000000);
     identity(first.attachment, &second, 8);
     result.second = (uint32_t)second.attachment; result.pid_after = second.pid;
+    step(9, 1000000);
     configure(9);
     /* SYNC: direction 0, command 0x08, 36 data bytes 07 07 12 20 and 32 x 0x55, checksum 0; none needs escaping. */
     uint8_t sync[46] = {0xc0, 0x00, 0x08, 36, 0, 0, 0, 0, 0, 0x07, 0x07, 0x12, 0x20};
     memset(sync + 13, 0x55, 32);
     sync[45] = 0xc0;
+    step(20, 2000000);
     for (unsigned i = 0; i < SYNC_TRIES && !result.replies; ++i) {
         write_all(sync, sizeof(sync), 20);
         receive_until(now_us() + SYNC_WAIT_US);
