@@ -623,6 +623,25 @@ time ends returns a timeout and the client closes the socket.
 bound and a resolve without an address, and it checks that neither the record nor the board object keeps the
 resolved address. A build in which the owner fences before the exchange ends, or one that accepts excess bytes, fails it.
 
+### A bus read at the end of two runs timed out
+
+Runs 1796836330763059058-d06ba8c5 and 1796841129007405709-4b3f1db3 completed every exchange phase and then failed
+on the radio's SD controller: a 1,024-byte and a 512-byte read reached their deadline in the platform's clock check
+(`host_time`). The last command was the control-port request and its confirmation had been read; the six runs
+around them with the same last command returned normally. The return followed the failure by 89 ms, so the failure
+started the return rather than the return causing it. The request deadline is the transport's 100 ms command timeout,
+cut to the runtime lease; the return and lifetime bounds were more than 10 s away. The recorded RINT showed command
+done and the receive request without data-over, but the record took it from the last poll, and the status and FIFO
+level from before the command.
+
+The clock check runs before the controller's registers are read, so a read that finished while the controller went
+unpolled for longer than its timeout also reports a timeout. Head flags bit 21 now adds the first such request
+(`struct a733_radio_host_timeout`, 80 bytes, the last section): when it was accepted, its deadline, when the check
+found it passed, when the controller driver last polled before that, the stop state, the transport's lease, and RINT,
+STATUS, IDST, the interrupt mask, both transferred byte counts and the IDMAC's current descriptor read at that
+moment. Data-over in the live RINT with a long unpolled time means the read finished and the owner came late; no
+data-over with bytes short of the request means the card or the IDMAC stopped.
+
 ## Entropy and credentials gate association only
 
 Enumeration, firmware loading and the scan need neither entropy qualification

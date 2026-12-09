@@ -284,6 +284,24 @@ def main():
                   'last_wait_with': 'nothing-queued', 'longest_stall_us': 2500000,
                   'stall_credit': 90, 'stall_hold': 'frame-cap', 'stall_depth': 9, 'longest_rx_gap_us': 30000}}, f['flow']
     assert split['flow'] is None
+    # The host timeout section (flags bit 21), the last: a 512-byte read accepted at 1,000,000 us with 100 ms allowed,
+    # found 150 ms past its deadline by a check whose previous reading was 240 ms earlier; the controller had finished it
+    # (data-over in RINT) and no stop had been requested.
+    timed_out = bytearray(flowed)
+    struct.pack_into('<I', timed_out, 12, struct.unpack_from('<I', flowed, 12)[0] + 80)
+    struct.pack_into('<I', timed_out, 36, struct.unpack_from('<I', flowed, 36)[0] | 2097152)
+    capture = struct.pack('<6Q8I', 1000000, 1100000, 1250000, 1010000, 0, 20000000, 0x4000002c, 0x106, 0x2, 0xbfce,
+                          512, 512, 0x40000000, 4 | 4096 | 16384 | 27 << 16)
+    h = radio_result.decode(bytes(timed_out) + entry + counts + tail + rsn + slow + section + body + timing + flow + capture)
+    assert h['flow'] == f['flow'] and h['phases'] is None
+    assert h['host_timeout'] == {
+        'submitted_us': 1000000, 'deadline_us': 1100000, 'at_us': 1250000, 'seen_us': 1010000, 'allowed_us': 100000,
+        'late_us': 150000, 'unseen_us': 240000, 'stop_deadline_us': None, 'lease_us': 20000000, 'host_state': 'active',
+        'stop_requested': False, 'stop_phase': 0, 'response_seen': True, 'dma_received': False, 'registers_read': True,
+        'platform_stage': 27, 'rint': 0x4000002c, 'command_done': True, 'data_over': True, 'rint_errors': [],
+        'status': 0x106, 'fifo_level': 0, 'idst': 2, 'imask': 0xbfce, 'card_bytes': 512, 'fifo_bytes': 512,
+        'descriptor': 0x40000000}, h['host_timeout']
+    assert f['host_timeout'] is None
     assert radio_result.decode(bytes(full) + entry + struct.pack('<4I', 3, 12, 2, 4) + tail + rsn)['fault_site'] is None
     struct.pack_into('<I', full, 8, max(radio_result.VERSIONS) + 1)
     try:
@@ -305,7 +323,7 @@ def main():
         pass
     else:
         raise SystemExit('a truncated association tail was accepted')
-    print('PASS radio result decode: guard refusal with PG at 1.8 V and BLDO5 off, firmware progress, the association tail, the address section, the data section, its time split and the owner flow section')
+    print('PASS radio result decode: guard refusal with PG at 1.8 V and BLDO5 off, firmware progress, the association tail, the address section, the data section, its time split, the owner flow section and the host timeout')
 
 
 if __name__ == '__main__':

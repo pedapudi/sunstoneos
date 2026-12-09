@@ -23,6 +23,7 @@ FLOW_BYTES = 80          # struct a733_radio_flow, present when head flags bit 1
 STATION_BYTES = 128      # struct a733_radio_station, present when head flags bit 18 is set; the last section
 STATION_BYTES_96 = 96    # the station section before it carried rx_seen
 PHASES_BYTES = 272       # struct a733_radio_phases, present when head flags bit 19 is set; after the station section
+HOST_TIMEOUT_BYTES = 80  # struct a733_radio_host_timeout, present when head flags bit 21 is set; the last section
 EXCHANGE_PHASES = ('up_reference', 'up_current', 'down', 'stream')
 WAIT_REASONS = ('nothing_queued', 'held_for_buffers', 'sd_request', 'queued_not_held')
 # The radio owner runs on core 0, a Cortex-A55 at the approved CPU-L point (docs/cpu-start.md, docs/status/cpu-topology.md).
@@ -73,6 +74,14 @@ def decode(data):
     if len(data) < total:
         raise ValueError('radio result record is shorter than its header says')
     data = data[:total]
+    host_timeout = None
+    if flags_of(data) & 2097152:
+        # The host timeout is the record's last section.
+        if total < HEAD_BYTES + HOST_TIMEOUT_BYTES:
+            raise ValueError('radio result host timeout section is longer than the record')
+        total -= HOST_TIMEOUT_BYTES
+        host_timeout = decode_host_timeout(data[total:total + HOST_TIMEOUT_BYTES])
+        data = data[:total]
     ap_count = struct.unpack_from('<I', data, 216)[0]
     tail = (ASSOC_BYTES if flags_of(data) & 512 else 0) + (SCAN_COUNTS_BYTES if flags_of(data) & 1024 else 0) + \
         (RSN_BYTES if flags_of(data) & 2048 else 0) + (FAULT_BYTES if flags_of(data) & 4096 else 0) + \
@@ -240,7 +249,35 @@ def decode(data):
     result['station'] = decode_station(data[total:total + station_bytes]) if station_bytes else None
     at = total + station_bytes
     result['phases'] = decode_phases(data[at:at + phases_bytes]) if phases_bytes else None
+    result['host_timeout'] = host_timeout
     return result
+
+
+HOST_STATES = ['unprepared', 'preparing', 'ready', 'queued', 'active', 'done', 'fault', 'widening', 'quiescing',
+               'quiesced']  # enum sunxi_sdio_state
+
+
+def decode_host_timeout(raw):
+    """The first bus request that reached its own deadline (struct a733_radio_host_timeout in
+    include/a733_radio_platform.h): its times in microseconds and the controller's registers read at that moment.
+    data_over says whether the transfer had in fact finished, so the timeout was found late rather than the card
+    stalling; unseen_us is how long the controller driver had not polled before the check."""
+    (submitted, deadline, at, seen, stop_deadline, lease, rint, status, idst, imask, tbc0, tbc1, chda,
+     state) = struct.unpack('<6Q8I', raw)
+    host = state & 255
+    return {'submitted_us': submitted, 'deadline_us': deadline, 'at_us': at, 'seen_us': seen,
+            'allowed_us': deadline - submitted if deadline >= submitted else None,
+            'late_us': at - deadline if at >= deadline else None,
+            'unseen_us': at - seen if at >= seen else None,
+            'stop_deadline_us': stop_deadline or None, 'lease_us': lease or None,
+            'host_state': HOST_STATES[host] if host < len(HOST_STATES) else host,
+            'stop_requested': bool(state & 256), 'stop_phase': state >> 9 & 7,
+            'response_seen': bool(state & 4096), 'dma_received': bool(state & 8192),
+            'registers_read': bool(state & 16384), 'platform_stage': state >> 16,
+            'rint': rint, 'command_done': bool(rint & 4), 'data_over': bool(rint & 8),
+            'rint_errors': [name for bit, name in RINT_ERRORS.items() if rint >> bit & 1],
+            'status': status, 'fifo_level': (status >> 17) & 0x7ff, 'idst': idst, 'imask': imask,
+            'card_bytes': tbc0, 'fifo_bytes': tbc1, 'descriptor': chda}
 
 
 def decode_phases(raw):

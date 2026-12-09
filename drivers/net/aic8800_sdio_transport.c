@@ -38,10 +38,12 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
  * no transmit rate from the chip, and an air estimate at an assumed rate held one frame at a time at a low one.
  *
  * The chip frees a buffer when it has sent the frame over the air, and raises no interrupt for it: the vendor
- * re-reads the register in a delay loop. Here a reading that does not let the frame go ends its turn instead, and
- * the receive path runs. The next reading follows the first received record, because a peer's reply (a TCP
- * acknowledgement, say) follows frames the chip has sent, or else one bus frame time after this reading, the time one
- * frame takes to cross the bus, which no frame in the chip can drain faster than. */
+ * re-reads the register in a delay loop (aicwf_sdio_flow_ctrl), 200 us apart for the first 29 readings, then 2 ms
+ * apart up to the 39th, then 10 ms apart. Here a reading that does not let the frame go ends its turn instead, and the
+ * transport waits for the card's interrupt or the same back-off, whichever comes first. It reads the receive status
+ * (register 4) only when the interrupt has come, as the vendor's interrupt handler does, not on every hold: re-reading
+ * both one bus frame time apart took 29% of the bus time during the uploads. A received record also ends the
+ * wait, because a peer's reply (a TCP acknowledgement, say) follows frames the chip has sent. */
 #define DATA_RESERVE 2u
 /* The stall probe, after the vendor's host-awake handshake (aicwf_sdio.c aicwf_sdiov3_func_init and aicwf_sdio_wakeup,
  * with CONFIG_SDIO_PWRCTRL as its Makefile sets it). For the D80 the host writes 0x11 to function 1 register 2 to wake
@@ -101,17 +103,11 @@ static uint64_t power_sleep_at(const struct aic8800_sdio_transport *t)
 }
 static int power_sleep_due(const struct aic8800_sdio_transport *t, uint64_t now)
 { const uint64_t at = power_sleep_at(t); return at && now >= at && power_quiet(t); }
-/* A full data frame's transfer: 1,536 bytes over the four data lines the host runs (sunxi_sdio.h). */
-static uint64_t frame_ticks(const struct aic8800_sdio_transport *t)
-{
-    const uint64_t hz=t->card->host->card_hz?t->card->host->card_hz:1u;
-    return (UINT64_C(1536)*8u*1000u*t->config.ticks_per_ms+4u*hz-1u)/(4u*hz);
-}
 /* A held data frame has gone to the bus or been dropped: the longest hold so far. */
 static void hold_end(struct aic8800_sdio_transport *t,uint64_t now)
 {
     if(t->flow.hold_since&&now-t->flow.hold_since>t->flow.hold_max)t->flow.hold_max=now-t->flow.hold_since;
-    t->flow.hold_since=0;
+    t->flow.hold_since=0;t->flow.hold_polls=0;
 }
 /* The configured command timeout covers this many bytes; a larger aggregate,
  * a read or a packed write of data frames, gets one timeout per started unit. */
@@ -732,10 +728,16 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
                 t->flow.reason = 0; t->phase = TX; break; }
             t->flow.reason = value > DATA_RESERVE ? 2u : 1u;
             ++*(value > DATA_RESERVE ? &t->flow.holds_cap : &t->flow.holds_reserve);
-            if (!t->flow.hold_since) { t->flow.hold_since = now; t->flow.rx_since_hold = 0; }
-            if (!a733_deadline_after(now, frame_ticks(t), &t->credit_until)) {
+            if (!t->flow.hold_since) { t->flow.hold_since = now; t->flow.rx_since_hold = 0; t->flow.hold_polls = 0; }
+            if (t->flow.hold_polls < UINT16_MAX) ++t->flow.hold_polls;
+            const unsigned back_off_us = t->flow.hold_polls < 30u ? 200u : t->flow.hold_polls < 40u ? 2000u : 10000u;
+            if (!a733_deadline_after(now, us_ticks(t, back_off_us), &t->credit_until)) {
                 fail(t, AIC8800_TRANSPORT_TIMEOUT); break; }
-            t->data_tx = 0; t->irq_wait = 0; t->phase = RX_STATUS;
+            t->data_tx = 0; t->wait_until = 0;
+            /* With the card's interrupt delivered as an event, wait for it or the back-off; a polled host has only the
+             * status read to learn of received data. */
+            t->irq_wait = t->card->host->events ? !t->card->host->sdio_pending : 0;
+            t->phase = t->irq_wait ? RUNTIME_STEP : RX_STATUS;
             if (!t->probe.stage &&
                 now - t->flow.hold_since >= (uint64_t)AIC8800_PROBE_AFTER_MS * t->config.ticks_per_ms) {
                 t->probe.stage = 1; t->probe.index = 0; t->probe.flags = 1; t->phase = PROBE_READ; }

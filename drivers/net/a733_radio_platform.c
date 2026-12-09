@@ -235,15 +235,32 @@ static int supply_poll(struct a733_radio_platform *p)
     p->pmic_request=(struct a733_pmic_request){0};++p->rail_index;
     return p->rail_index==p->rail_count?1:0;
 }
+/* The first request to reach its deadline, with the controller's live state (struct a733_radio_host_timeout). */
+static void host_timeout_capture(struct a733_radio_platform *p,uint64_t seen)
+{
+    struct a733_radio_host_timeout *c=&p->host_timeout;
+    if(c->at_us)return;
+    c->submitted_us=p->host.submitted;c->deadline_us=p->host.deadline;c->at_us=p->last_now;c->seen_us=seen;
+    c->stop_deadline_us=p->stop_requested?p->stop_deadline:0;
+    c->state=(uint32_t)p->host.state|(p->stop_requested?256u:0)|(uint32_t)(p->stop_phase&7u)<<9|
+        (p->host.response_seen?4096u:0)|(p->host.dma_received?8192u:0)|(uint32_t)(p->stage&0xffffu)<<16;
+    if(p->stage!=RSTAGE_READY)return;
+    const uint32_t off[7]={SUNXI_SMHC_RINT,SUNXI_SMHC_STATUS,SUNXI_SMHC_IDST,SUNXI_SMHC_IMASK,0x48u,0x4cu,0x90u};
+    uint32_t *to[7]={&c->rint,&c->status,&c->idst,&c->imask,&c->tbc0,&c->tbc1,&c->chda};
+    for(unsigned i=0;i<7u;++i)if(p->ops.read(p->cookie,SDC+off[i],to[i])!=1)return;
+    c->state|=16384u;
+}
 static int host_time(void *cookie,uint64_t *out)
 {
     struct a733_radio_platform *p=cookie;
     if(p->fault||p->ops.current(p->cookie)!=1)return 0;
+    const uint64_t seen=p->host.last_now; /* sunxi_sdio_time records this reading only after it returns */
     if(!timely(p)){fail(p);return 0;}
     if((p->host.state==SUNXI_SDIO_PREPARING||p->host.state==SUNXI_SDIO_QUEUED||
         p->host.state==SUNXI_SDIO_ACTIVE||p->host.state==SUNXI_SDIO_DONE||p->host.state==SUNXI_SDIO_WIDENING||
         p->host.state==SUNXI_SDIO_QUIESCING)&&
         p->last_now>=p->host.deadline) {
+        host_timeout_capture(p,seen);
         sunxi_sdio_stop(&p->host,SUNXI_SDIO_TIMEOUT);fail(p);return 0;
     }
     *out=p->last_now;return 1;

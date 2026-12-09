@@ -355,20 +355,25 @@ int main(int argc,char **argv)
             step();if(transport.held)raw();}
         assert(!chip.wedged&&data.result.bus_transferred&&aic8800_transport_take_data_result(&transport,&result));idle();}
     assert(sent_data==4&&chip.queued==4&&flow_reads>=5);chip.enabled=0;
-    /* A reading at the reserve ends the frame's turn, and the next reading comes one bus frame time later (1,536 bytes
-     * over four lines at 375 kHz, 8.2 ms: 82 ticks here) or after a received record, not on a poll interval (5 here). */
+    /* A reading at the reserve ends the frame's turn. The next reading comes after the vendor's back-off
+     * (aicwf_sdio_flow_ctrl: 200 us for the first 29 readings, then 2 ms up to the 39th, then 10 ms; 2, 20 and 100
+     * ticks here) or after a received record, and the receive status is not read without the card's interrupt. */
     m.card[1][3]=6;flow_reads=0;
     for(unsigned i=0;i<4;++i){assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
         bus_done();assert(aic8800_transport_take_data_result(&transport,&result));idle();}
     assert(flow_reads==4&&sent_data==8);
     m.card[1][3]=2;flow_reads=0;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
     for(unsigned i=0;i<1000&&flow_reads<1;++i)step();
-    assert(flow_reads==1);const uint64_t low=flow_read_at;
-    for(unsigned i=0;i<1000&&flow_reads<2;++i)step();
-    assert(flow_reads==2&&flow_read_at-low>=82&&flow_read_at-low<=82+8&&sent_data==8);
+    assert(flow_reads==1);
+    {uint64_t last=flow_read_at;
+     for(unsigned k=2;k<=41;++k){
+        for(unsigned i=0;i<4000&&flow_reads<k;++i)step();
+        const uint64_t gap=flow_read_at-last,want=k<=30?2u:k<=40?20u:100u;last=flow_read_at;
+        assert(flow_reads==k&&gap>=want&&gap<=want+8);}
+     assert(sent_data==8);}
     const uint64_t again=flow_read_at;uint8_t notice[12];cfm(notice,0,0);rx(notice,sizeof(notice));raw();
-    for(unsigned i=0;i<1000&&flow_reads<3;++i)step();
-    assert(flow_reads==3&&flow_read_at-again<82&&sent_data==8);
+    for(unsigned i=0;i<1000&&flow_reads<42;++i)step();
+    assert(flow_reads==42&&flow_read_at-again<100&&sent_data==8);
     m.card[1][3]=3;bus_done();assert(sent_data==9&&aic8800_transport_take_data_result(&transport,&result));idle();
     /* Run 92c1c521's stall under the event-driven owner: the chip's free buffers stay at 2, the reserve, with one data
      * frame waiting for them, and a record waits to be received with the card's interrupt raised. The record must be
@@ -377,6 +382,11 @@ int main(int argc,char **argv)
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
     for(unsigned i=0;i<100&&!(transport.credit_until>m.now);++i)step();
     assert(data.state==AIC8800_DATA_REQUEST&&transport.credit_until>m.now&&transport.credit_read==2);
+    /* Held, with the card's interrupt delivered as an event: the credit is re-read after each back-off, and the receive
+     * status is not read until the interrupt comes. */
+    {const unsigned status=transport.trace_status_reads,reads=flow_reads;
+     for(unsigned i=0;i<400&&flow_reads<reads+3u;++i)step();
+     assert(flow_reads>=reads+3u&&transport.trace_status_reads==status&&sent_data==9);}
     cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));m.card[1][4]=1;
     const unsigned wakes=event_owner(record_held,1000);
     printf("credit stall: owner wakes to the held record %u, sent %u, data state %d, phase %u, irq_wait %u\n",
