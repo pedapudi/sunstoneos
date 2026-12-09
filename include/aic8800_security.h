@@ -10,6 +10,12 @@
 #define AIC8800_SITE ((unsigned)(AIC8800_SITE_FILE)<<12|((unsigned)__LINE__&0xfffu))
 #define AIC8800_SECURITY_KEYS 5u
 #define AIC8800_SECURITY_TIDS 17u
+/* Individually addressed MPDUs under a block-ack agreement may arrive out of order: the firmware hands the host
+ * the reordering (the hw_rxhdr need_reord flag), and the host delivers in arrival order. A retransmission can trail
+ * at most the agreement's buffer, 64 MPDUs (the HT maximum, and the window of the reference's host reorder,
+ * AICWF_REORDER_WINSIZE), behind the newest of its TID, so the pairwise key keeps that many accepted packet numbers
+ * per TID. A larger agreement (HE allows 256) only turns a later retransmission into a replay drop. */
+#define AIC8800_SECURITY_WINDOW 64u
 struct aic8800_supplicant;
 enum aic8800_security_state { AIC8800_SECURITY_IDLE, AIC8800_SECURITY_REQUEST,
     AIC8800_SECURITY_WAITING, AIC8800_SECURITY_DONE, AIC8800_SECURITY_FAULT };
@@ -27,6 +33,11 @@ struct aic8800_security {
     struct aic8800_wifi *wifi;
     struct aic8800_supplicant *supplicant;
     struct aic8800_security_key keys[AIC8800_SECURITY_KEYS], pending_key;
+    /* The pairwise key's receive window per TID: the largest accepted packet numbers, at most the window's count, and
+     * the floor, the largest number that left the window (the key's starting counter until one has). Every accepted
+     * number above the floor is in the window. */
+    uint64_t window[AIC8800_SECURITY_TIDS][AIC8800_SECURITY_WINDOW], window_floor[AIC8800_SECURITY_TIDS];
+    uint8_t window_count[AIC8800_SECURITY_TIDS];
     enum aic8800_security_state state;
     enum aic8800_security_operation operation;
     uint64_t generation, last_now, deadline, completion_deadline;
@@ -56,8 +67,10 @@ enum aic8800_codec_result aic8800_security_response(struct aic8800_security *,co
     const struct aic8800_sdio_response *,uint64_t);
 void aic8800_security_stop(struct aic8800_security *,const void *);
 int aic8800_security_open(const struct aic8800_security *);
-/* Verify source-defined decrypted CCMP header and strictly increasing PN.
- * Caller commits PN only after the complete Ethernet frame is retained. */
+/* Verify the source-defined decrypted CCMP header and that the packet number was not accepted before: a group key
+ * requires it to increase strictly per TID; the pairwise key also takes a number below the highest that is above its
+ * window's floor and not in the window. The caller commits the number only after the complete Ethernet frame is
+ * retained. */
 int aic8800_security_rx_key(struct aic8800_security *,unsigned group,unsigned key_id,
     unsigned tid,uint64_t pn,unsigned *slot);
 void aic8800_security_rx_commit(struct aic8800_security *,unsigned slot,unsigned tid,uint64_t pn);

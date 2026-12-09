@@ -166,8 +166,12 @@ int os_radio_client_blocked_until(uint64_t until)
 #endif
 static struct board_radio_profile profile;
 static unsigned admitted;
-/* The board's own radio tasks are privileged by main.c. */
-int os_radio_task_privileged(void (*entry)(void *),void *context){(void)entry;(void)context;return 0;}
+/* The board's own radio tasks are privileged by main.c. The stack's IP task (patches/freertos-tcp-event-queue-ledger.patch
+ * exports its entry) starts at EL1 too: it uses the stack's storage, which the ledger serves EL1-only
+ * (network/include/FreeRTOSIPConfig.h), and its queue operations then need no supervisor call. */
+extern void (*const sunstone_net_ip_task)(void *) __attribute__((weak)); /* absent where the stack is not linked */
+int os_radio_task_privileged(void (*entry)(void *),void *context)
+{return !context&&&sunstone_net_ip_task&&entry==sunstone_net_ip_task;}
 int os_radio_pins(struct a733_pin_handoff *pins)
 {
     const struct os_session *s=os_session_admitted();

@@ -41,11 +41,12 @@ enum a733_radio_platform_stage {
 enum a733_radio_platform_result { A733_RADIO_PENDING, A733_RADIO_BUSY,
     A733_RADIO_READY, A733_RADIO_RETAINED, A733_RADIO_INVALID, A733_RADIO_DOWN };
 /* Bounded, non-reentrant callbacks. Physical admission authenticates the exact
- * handoff, board topology and scope token; excludes console/storage/card/DMA,
+ * handoff, board topology and scope token; excludes console/storage/card and other DMA,
  * remote firmware, GIC handlers and all independent module reset/power writers.
  * It proves source-supported quiescence, Device mappings, retained pin-latch
  * authority, stable inherited PM2/LPO behavior and independent recovery.
- * Supervised RAM-only PIO operation may use confirmed whole-board power removal
+ * Supervised RAM-only operation (programmed I/O, or SDC1's own descriptor DMA
+ * into retained buffers) may use confirmed whole-board power removal
  * as terminal recovery while retaining card, pins, clocks, buffers and all
  * borrowers. No retry/reuse or live drain follows uncertainty. This does not
  * relax any attached CE DMA/entropy or other powered-accessory requirement.
@@ -60,6 +61,10 @@ struct a733_radio_platform_ops {
     int (*read)(void *,uintptr_t,uint32_t *);
     int (*write)(void *,uintptr_t,uint32_t);
     int (*barrier)(void *);
+    /* Optional, both or neither: SDC1 moves CMD53 data by descriptor DMA through this list (the contract of
+     * sunxi_sdio_config.dma) and this cache maintenance (sunxi_sdio_ops.dma_sync). NULL keeps programmed I/O. */
+    int (*dma_sync)(void *,uint8_t *,size_t,unsigned);
+    volatile struct sunxi_mmc_dma_descriptor *dma;
 };
 /* Optional single-owner Bluetooth wake pins. The existing physical admission
  * callback must authenticate this exact immutable extension too. PM2 remains

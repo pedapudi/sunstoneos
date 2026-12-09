@@ -29,8 +29,8 @@ struct aic8800_data {
     uint64_t last_now, deadline, completion_deadline, open_authority, open_generation;
     uint32_t next_sequence;
     uint8_t initialized, held;
-    /* The rate of the last unicast data frame accepted for this station, from its receive vector: a legacy rate in 0.5 Mbit/s
-     * units, 0xff for an HT or later format, 0 before any. */
+    /* The PHY rate of the last unicast data frame accepted for this station, from its receive vector, in Mbit/s rounded
+     * down (255 at most), 0 before any or for an undefined rate code. */
     uint8_t rx_rate;
     size_t request_bytes;
     const uint8_t *held_record;
@@ -38,8 +38,11 @@ struct aic8800_data {
     size_t amsdu_next,amsdu_end;
     struct aic8800_data_result result;
     struct aic8800_data_frame frame;
-    uint8_t request[AIC8800_DATA_PACKET_BYTES], ethernet[AIC8800_DATA_ETHERNET_BYTES];
+    /* The CMD53 write of a data frame: whole 64-byte lines, which descriptor DMA reads. */
+    _Alignas(64) uint8_t request[AIC8800_DATA_PACKET_BYTES];
+    uint8_t ethernet[AIC8800_DATA_ETHERNET_BYTES];
 };
+_Static_assert(AIC8800_DATA_PACKET_BYTES%64u==0,"the data frame is whole cache lines");
 /* Pure initialization of fresh zero storage. Single privileged transport owner,
  * no reentry; all objects and copied packets survive FAULT until external
  * quiescence/disposal. These worker functions are transport-internal contracts.

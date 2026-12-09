@@ -2,20 +2,17 @@
 #define SUNSTONE_SUNXI_MMC_H
 #include <stddef.h>
 #include <stdint.h>
+#include "sunxi_smhc.h" /* struct sunxi_mmc_dma_descriptor */
 
 #define SUNXI_MMC_BLOCK_BYTES 512u
 #define SUNXI_MMC_MAX_BLOCKS 8u
 /* Reads through the controller's internal DMA (IDMAC): up to 128 KiB in 4 KiB
  * descriptors, plus the spare slot the last descriptor points at. */
 #define SUNXI_MMC_MAX_DMA_BLOCKS 256u
-#define SUNXI_MMC_DMA_SEGMENT 4096u
+#define SUNXI_MMC_DMA_SEGMENT SUNXI_SMHC_DMA_SEGMENT
 #define SUNXI_MMC_DMA_DESCRIPTORS 33u
 #define SUNXI_MMC_DMA_BEFORE 0u /* dma_sync: clean the buffer before the transfer. */
 #define SUNXI_MMC_DMA_AFTER 1u  /* dma_sync: invalidate it after the transfer. */
-/* One IDMAC descriptor (board kernel sunxi-mmc.h:335-340): addresses are
- * physical addresses shifted right by two (v5p3x, controller 0x50300 and
- * later). */
-struct sunxi_mmc_dma_descriptor { uint32_t config, size, buffer, next; };
 /* FIFO words moved by one bounded poll: one 512-byte block. */
 #define SUNXI_MMC_FIFO_WORDS 128u
 /* Explicit physical slot selection; SDC1 belongs to the radio driver. */

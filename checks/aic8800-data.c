@@ -107,6 +107,33 @@ static void amsdu_cases(void)
     assert(aic8800_transport_consume(&transport)&&!data.held);idle();
     for(unsigned damage=1;damage<=3;++damage){rx(record,amsdu(record,damage));raw();}
 }
+/* The PHY rate kept from a unicast record's receive vector, in Mbit/s rounded down: IEEE 802.11-2020 rate tables. */
+static void rate_cases(void)
+{
+    static const struct {uint8_t v12,v16,v18,v19,v21,v23,v24,mbit;} cases[]={
+        {0x00,0x20,0,0,0,0,0,5},      /* DSSS/CCK code 2: 5.5 Mbit/s */
+        {0x00,0xc0,0,0,0,0,0,54},     /* OFDM code 12 */
+        {0x02,0,0x04,7,0,0,0,72},     /* HT-MF MCS 7, 20 MHz, short GI: 72.2 */
+        {0x12,0,0,7,0,0,0,135},       /* HT-MF MCS 7, 40 MHz, long GI */
+        {0x02,0,0,15,0,0,0,130},      /* HT-MF MCS 15: two streams of MCS 7 */
+        {0x24,0,0x04,0,0x09,0,0,255}, /* VHT MCS 9, 80 MHz, short GI: 433.3 saturates */
+        {0x04,0,0,0,0x08,0,0,78},     /* VHT MCS 8, 20 MHz, long GI */
+        {0x05,0,0,0,0,0,0x0b,143},    /* HE-SU MCS 11, 20 MHz, 0.8 us GI: 143.4 */
+        {0x05,0,0x04,0,0,0,0x07,81},  /* HE-SU MCS 7, 1.6 us GI: 81.2 */
+        {0x05,0,0x08,0,0,0,0x07,73},  /* HE-SU MCS 7, 3.2 us GI: 73.1 */
+        {0x05,0,0,0x04,0,0,0x03,17},  /* HE-SU MCS 3 with DCM: 34.4 halved */
+        {0x06,0,0,0,0,0x40,0x07,37},  /* HE-MU MCS 7 on a 106-tone RU: 37.5 */
+        {0x05,0,0x0c,0,0,0,0x07,0},   /* HE GI code 3 is undefined */
+        {0x02,0,0,32,0,0,0,0},        /* HT MCS 32 is outside the table */
+    };
+    uint8_t record[256];
+    for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);++i) {
+        unsigned n=amsdu(record,0);record[12]=cases[i].v12;record[16]=cases[i].v16;record[18]=cases[i].v18;
+        record[19]=cases[i].v19;record[21]=cases[i].v21;record[23]=cases[i].v23;record[24]=cases[i].v24;
+        data.rx_rate=0xee;rx(record,n);until_held();assert(data.rx_rate==cases[i].mbit);
+        assert(aic8800_transport_consume(&transport)&&aic8800_transport_consume(&transport)&&!data.held);idle();
+    }
+}
 int main(int argc,char **argv)
 {
     assert(argc==3||(argc==4&&(!strcmp(argv[3],"--retained-disconnect")||!strcmp(argv[3],"--high-bit-cfm"))));FILE *f=fopen(argv[1],"rb");assert(f);assert(fread(expected,1536,2,f)==2&&fgetc(f)==EOF);assert(!fclose(f));
@@ -178,7 +205,7 @@ int main(int argc,char **argv)
     uint8_t ip[128];memcpy(ip,rx_packet,128);ip[90]=8;ip[91]=0;
     rx(ip,128);until_held();assert(aic8800_transport_peek_data(&transport,&view)&&!view.eapol&&view.generation==2);
     assert(aic8800_transport_consume(&transport));idle();
-    amsdu_cases();
+    amsdu_cases();rate_cases();
     wifi.link=AIC8800_WIFI_LINK_UNRESOLVED;step();assert(!data.open_authority&&data.state==AIC8800_DATA_IDLE);
 
     checkpoint(1);frame(1);assert(aic8800_transport_send_data(&transport,ethernet,18,m.now+2000));

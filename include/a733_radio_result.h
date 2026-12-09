@@ -111,12 +111,18 @@ _Static_assert(sizeof(struct a733_radio_rsn)==16,"RSN summary tail");
  * step: the last step begun: 1 open, 2 connect, 3 send, 4 receive, 5 close, 6 done.
  * result: the first failing reply's enum sunstone_net_result plus 1, or 0; stack_result is that reply's stack result.
  * flags: bit 0 every body byte arrived and the socket closed, bit 1 the response did not begin "HTTP/1.", bit 2 its
- * status was not 200, bit 3 more bytes came than the header and the body's size, bit 4 the client's bound passed.
+ * status was not 200, bit 3 more bytes came than the header and the body's size, bit 4 the client's bound passed, bit 5
+ * the exchange ran with a measurement peer on the local network (apps/board/radio.c, tools/lan_peer.py) in place of the
+ * HTTP request, bit 6 the stack took at least one of the client's asks for a local peer, bit 7 a datagram arrived on
+ * the asks' socket, bit 8 rx_rate is in Mbit/s (below). With bit 5 the fields mean: the body is the peer's download, us_first runs from the upload's last send reply
+ * to the download's first bytes, header_bytes and status stay zero, bit 0 means every phase ended and the socket
+ * closed, and bit 1 that the peer sent a byte the exchange did not expect.
  * header_bytes counts the response through its blank line, body_bytes after it; receives counts the replies with bytes.
  * Times in microseconds, each between the client task's own submits and replies: us_connect from the connect's submit
  * to its reply (the TCP handshake, one round trip); us_first from the request's first send to the first response bytes
  * (one round trip and the server's time); us_body from the first response bytes to the last body byte. rx_rate is the
- * rate of the last unicast data frame the radio received, in 0.5 Mbit/s units (0xff an HT or later format, 0 none), and
+ * PHY rate of the last unicast data frame the radio received, in Mbit/s rounded down (255 at most, 0 none) with flags
+ * bit 8, or without it in 0.5 Mbit/s units (0xff an HT or later format), as records before bit 8 wrote it; and
  * rx_dropped the received frames the network adapter dropped because no buffer or IP-task event was free (255 at most).
  * Both take bytes version 5 left as padding, so a version 5 decoder reads them as zero padding. */
 struct a733_radio_data {
@@ -150,6 +156,10 @@ _Static_assert(sizeof(struct a733_radio_timing)==60,"timing section");
 #define A733_RADIO_DATA_STATUS 4u
 #define A733_RADIO_DATA_EXCESS 8u
 #define A733_RADIO_DATA_DEADLINE 16u
+#define A733_RADIO_DATA_LOCAL 32u
+#define A733_RADIO_DATA_ASKED 64u
+#define A733_RADIO_DATA_HEARD 128u
+#define A733_RADIO_DATA_RATE_MBIT 256u
 #define A733_RADIO_RSN_SUITE_OTHER 0xffu
 #define A733_RADIO_RSN_SUITE_ABSENT 0xfeu
 /* The candidate test's checks in the order aic8800_supplicant_config_valid applies them. */
