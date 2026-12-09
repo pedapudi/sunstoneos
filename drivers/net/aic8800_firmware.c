@@ -13,6 +13,18 @@ static const char *const hashes[] = {
     "55b5a20865aca7cd2edaae1733a36da45d2b0b29060bc243d8e9ec212e139f6c",
     "ae8d548df96c132c445f888b91eab5ef03c19991b8bdef4fc12ebfcbf9f953e7"
 };
+/* Checked patches of the non-H Wi-Fi image: the radio address, the image's word there and the word that replaces it.
+ * After the upload the loader reads each address back and refuses to start the radio unless the word is the original,
+ * so no other build is patched. The new words go to the firmware as patch pairs, which its start-up code writes
+ * (docs/radio-firmware.md describes the mechanism and each patch). */
+static const struct { uint32_t address, original, patched; } patches[] = {
+    {0x0013badc, 0xd41907da, 0xe01907da}, /* the HE trigger responder answers every Basic Trigger with a QoS Null */
+};
+#define PATCHES ((unsigned)(sizeof(patches)/sizeof(patches[0])))
+static unsigned patch_count(const struct aic8800_firmware *f) { return f->h_variant ? 0u : PATCHES; }
+static const uint32_t pointer_offsets[] = {0x198,0x1a0,0x1c,0x1a4};
+static uint32_t read_address(const struct aic8800_firmware *f)
+{ return f->patch_index<4 ? 0x120000+pointer_offsets[f->patch_index] : patches[f->patch_index-4].address; }
 static uint32_t le32(const uint8_t *p)
 { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static void put32(uint8_t *p, uint32_t v)
@@ -129,7 +141,6 @@ static void prepare_step(struct aic8800_firmware *f)
 {
     const uint8_t *table=f->config.blobs[AIC8800_BT_TABLE].data;
     static const uint32_t mode[]={1,0xffffffff,0,5,2,1500000,1,1,0x6f2f};
-    static const uint32_t offsets[]={0x198,0x1a0,0x1c,0x1a4};
     switch(f->phase){
     case LOAD_ADID:image_step(f,AIC8800_BT_ADID,0x201940);break;
     case LOAD_BT_PATCH:image_step(f,AIC8800_BT_PATCH,0x1e0000);break;
@@ -148,17 +159,23 @@ static void prepare_step(struct aic8800_firmware *f)
             le32(table+f->table_offset+28+f->pair_index*8));break;
     case LOAD_WIFI:image_step(f,AIC8800_WIFI_IMAGE,0x120000);break;
     case READ_POINTERS:
-        f->expected_address=0x120000+offsets[f->patch_index];packet(f,0x0400,4);put32(f->request+16,f->expected_address);break;
+        f->expected_address=read_address(f);packet(f,0x0400,4);put32(f->request+16,f->expected_address);break;
     case APPLY_WIFI_PATCH:{
-        uint32_t address,value=0,base=f->pointers[1],pairs=f->pointers[3];
+        uint32_t address,value=0,base=f->pointers[1],pairs=f->pointers[3];const unsigned n=patch_count(f);
         switch(f->patch_index){
         case 0:address=base;value=0x48435450;break;
         case 1:address=base+8;value=0x50544348;break;
         case 2:address=base+4;value=pairs;break;
-        case 3:address=base+12;value=1;break;
+        case 3:address=base+12;value=1+n;break;
         case 4:address=pairs;value=f->pointers[0]+0x170;break;
         case 5:address=pairs+4;value=0x0100000a;break;
-        default:address=base+48+(f->patch_index-6)*4;break;
+        default:
+            /* Each checked patch is one more pair, after the configuration pair; then the four block sizes, zero. */
+            if(f->patch_index<6u+2u*n){
+                const unsigned i=(f->patch_index-6u)/2u,second=f->patch_index&1u;
+                address=pairs+8u+8u*i+4u*second;value=second?patches[i].patched:patches[i].address;
+            }else address=base+48+(f->patch_index-6u-2u*n)*4;
+            break;
         }word_write(f,address,value);break;}
     case START_WIFI:packet(f,0x040d,8);put32(f->request+16,0x120000);put32(f->request+20,1);break;
     default:aic8800_firmware_stop(f,f->owner,AIC8800_FW_FORMAT_ERROR);break;
@@ -203,13 +220,13 @@ static void advance(struct aic8800_firmware *f,uint64_t now,const struct aic8800
             }
         }
     }else if(f->phase==READ_POINTERS){
-        static const uint32_t offsets[]={0x198,0x1a0,0x1c,0x1a4};
         uint32_t value=le32(r->parameters+4);
-        if(value!=le32(f->config.blobs[AIC8800_WIFI_IMAGE].data+offsets[f->patch_index])){
+        if(value!=le32(f->config.blobs[AIC8800_WIFI_IMAGE].data+(read_address(f)-0x120000))||
+            (f->patch_index>=4&&value!=patches[f->patch_index-4].original)){
             aic8800_firmware_stop(f,f->owner,AIC8800_FW_READBACK_ERROR);return;}
-        f->pointers[f->patch_index]=value;
-        if(++f->patch_index==4){f->patch_index=0;f->phase=APPLY_WIFI_PATCH;}
-    }else if(f->phase==APPLY_WIFI_PATCH){if(++f->patch_index==10)f->phase=START_WIFI;}
+        if(f->patch_index<4)f->pointers[f->patch_index]=value;
+        if(++f->patch_index==4+patch_count(f)){f->patch_index=0;f->phase=APPLY_WIFI_PATCH;}
+    }else if(f->phase==APPLY_WIFI_PATCH){if(++f->patch_index==10+2*patch_count(f))f->phase=START_WIFI;}
     else if(f->phase==START_WIFI){f->bootstatus=le32(r->parameters);f->state=AIC8800_FW_START_CONFIRMED;}
 }
 enum aic8800_codec_result aic8800_firmware_response(struct aic8800_firmware *f,const void *owner,
