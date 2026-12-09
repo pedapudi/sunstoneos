@@ -97,12 +97,15 @@ static int fault_at(struct a733_xhci *x,unsigned line)
 static int guard(struct a733_xhci *x,uint64_t deadline)
 {
     uint64_t now;struct device_memory_extent e;enum device_memory_state s;
+#define GUARD_REFUSE(why) do{if(!x->guard_fault)x->guard_fault=(why);return -1;}while(0)
     if(x->failed||!device_memory_describe(x->pool,x->memory,&e,&s)||s!=DEVICE_MEMORY_DEVICE||
-       e.cpu!=x->extent.cpu||e.physical!=x->extent.physical||e.bytes!=x->extent.bytes||
-       x->ops.now(x->context,&now)!=1||now>=x->lifetime_deadline||!a733_deadline_admit(now,&x->last_now,deadline))return -1;
+       e.cpu!=x->extent.cpu||e.physical!=x->extent.physical||e.bytes!=x->extent.bytes)GUARD_REFUSE(1);
+    if(x->ops.now(x->context,&now)!=1||now>=x->lifetime_deadline)GUARD_REFUSE(2);
+    if(!a733_deadline_admit(now,&x->last_now,deadline))GUARD_REFUSE(3);
     int live=x->ops.live(x->context,x->generation,deadline);
-    if(live!=0&&live!=1)return -1;
-    if(x->ops.now(x->context,&now)!=1||now>=x->lifetime_deadline||!a733_deadline_admit(now,&x->last_now,deadline))return -1;
+    if(live!=0&&live!=1)GUARD_REFUSE(4);
+    if(x->ops.now(x->context,&now)!=1||now>=x->lifetime_deadline||!a733_deadline_admit(now,&x->last_now,deadline))GUARD_REFUSE(5);
+#undef GUARD_REFUSE
     return live;
 }
 /* Repeat a BUSY observation without MMIO for at most BUSY_US of counter time

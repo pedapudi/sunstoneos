@@ -134,6 +134,10 @@ struct a733_xhci {
     uint64_t generation,deadline,lifetime_deadline,last_now,command_deadline,command_pointer;
     unsigned phase,failed,announced,removed,detaching,operational,runtime,doorbell;
     unsigned fault_line; /* The a733_xhci.c line of the first failure, for the owner's failure report. */
+    /* Why guard() first refused, for the same report: 1 failed or device memory moved, 2 the counter or lifetime before
+     * the liveness call, 3 the deadline before it, 4 the provider's liveness was neither 0 nor 1, 5 the counter, lifetime
+     * or deadline after it. */
+    unsigned guard_fault;
     unsigned context_bytes,scratchpads,cap_slots,cap_ports,usb2_port,ext_cursor,ext_steps,speed;
     unsigned command_index,command_cycle,event_index,event_cycle,command_kind,command_device,default_device;
     unsigned port_reset,connected,extra_endpoint_owner,require_ss,usb3_port,usb3_slot_type,usb3_seen;

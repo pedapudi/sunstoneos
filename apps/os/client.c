@@ -454,7 +454,7 @@ static uint32_t host_stop_value(unsigned why)
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
 uint32_t os_usb_host_state(void){return host_stop_value(0);}
 #endif
-#ifdef SUNSTONE_A733_USB_FAILURE_TEST
+/* Also the ordinary build's report when the Type-C attachment was revoked before the platform failed. */
 /* The diagnostic build's host failure record. The host task claims it as soon as the platform fails, before the
  * teardown below: a failed platform retains its clock token, which fails the clock registry, and the thermal owner
  * would otherwise claim the first failure for that while the teardown runs. */
@@ -476,7 +476,6 @@ static void host_failure_report(uint32_t stop_value)
         board.typec.stop_reason?UINT32_C(0xa5000000)|board.typec.stop_reason:
         tp->revoked_by?(uint32_t)tp->revoked_by:stop_value,SUNSTONE_CRUMB_HERE());
 }
-#endif
 void board_host_task(void *unused)
 {
     unsigned why=0;
@@ -569,9 +568,12 @@ stopped:
     host_failure_report(stop_value);
 #else
     /* A refused endpoint-0 completion is reported as itself (a733_usb2_native control_refused), the loss line in aux. */
-    if(board.host.control_refused)
+    if(board.host.platform.fault_revoked&&!board.host.control_refused)host_failure_report(stop_value);
+    else if(board.host.control_refused)
         usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(board.host.lost_line&0x7fffu)<<16,board.host.control_refused,SUNSTONE_CRUMB_HERE());
-    else if(located)usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(stop_value&0x7fffu)<<16,lines,SUNSTONE_CRUMB_HERE());
+    /* aux: the xHCI guard's first refusal (a733_xhci guard_fault) in bits 2:0, then the state word's bits 11:0. */
+    else if(located)usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|((board.host.core.guard_fault&7u)|(stop_value&0xfffu)<<3)<<16,lines,
+        SUNSTONE_CRUMB_HERE());
     else usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),stop_value,SUNSTONE_CRUMB_HERE());
 #endif
     for(;;)vTaskSuspend(NULL);
