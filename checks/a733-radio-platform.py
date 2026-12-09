@@ -91,6 +91,12 @@ assert len(many['scan']['aps']) == 302 and many['stage'] == 'scanned'
 for name in ('ready', 'ready-scanned', 'ready-many'): # The decoder reads the length from the head.
     raw = [bytes.fromhex(l.split()[2]) for l in ''.join(outputs).splitlines() if l.startswith('RESULT ' + name + ' ')][0]
     assert radio_result.record_length(raw[:radio_result.HEAD_BYTES]) == len(raw)
+# The bus decision: 200 MHz SDR104 after the 25 MHz reference, the window 20..45 swept, both checks passed.
+bus = records['sdr104']['bus']
+assert bus == {'settled_mhz': 200, 'checks_work': True, 'tried_mhz': [25, 200], 'passed_mhz': [25, 200],
+               'window_200': {'start': 20, 'width': 26}, 'window_150': {'start': 0, 'width': 0},
+               'first_failed_check': None}, bus
+assert records['sdr104']['card']['cccr_bus_speed'] == 7 and records['sdr104']['card']['card_hz'] == 200000000
 guard = records['guard-ready']
 assert guard['guard']['asked'] and guard['pad_power']['pg'] == 'invalid' and guard['pad_power']['pm'] == '1.8V'
 assert [r['rail'] for r in guard['rails']] == ['dcdc1', 'dcdc8', 'bldo5', 'cldo1'] and guard['rails'][1]['selector'] == 100

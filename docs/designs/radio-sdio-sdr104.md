@@ -1,11 +1,14 @@
 # Radio SDIO at SDR104: design for approval
 
-**Status.** Approved. Step 1, the observation, is implemented; the other steps
-are not. The radio bus runs four
-lines at 25 MHz, or at 50 MHz high speed when the card reports it
-([radio-platform.md](../radio-platform.md)). This document proposes the steps to
-SDR104, the vendor's operating point for the AIC8800D80 module, and the board
-steps that would qualify it.
+**Status.** Approved and implemented as one decision the platform makes on the
+board ([radio-platform.md](../radio-platform.md)): the observation, SDR104 at
+200 MHz with tuning and the bus check, and the fallback to 150 MHz, high speed
+and 25 MHz. Not yet qualified on a board. Two details differ from the steps
+below: the 200 MHz point takes the PERI0 400 MHz branch the radio already
+leases, which gives the same rate as PERI1 400 MHz, and the bus check reads
+and writes the card's common registers, because no firmware is loaded when the
+platform runs. This document records the steps to SDR104, the vendor's
+operating point for the AIC8800D80 module.
 
 At 25 MHz the bus carries at most 100 Mbit/s before command overhead, and the
 uploads measured on the board reach about 74 Mbit/s

@@ -11,6 +11,14 @@ struct radio_model {
     uint32_t sdc[256];
     uint8_t card[3][0x20000];
     uint32_t cmd5_argument; /* the last CMD5's */
+    /* The data path through the FIFO: words the card sent and not yet read; a CMD53 write's bytes as they arrive.
+     * At a bus point (index: 0 25 MHz, 1 50 MHz, 2 150 MHz, 3 200 MHz) the card's tuning block reads correctly at sample
+     * delays window[point][0..1]; at tune_hang delays CMD19 never completes; bad_read, bad_write and lost_read make the
+     * CMD53 data at that point arrive changed, be refused by the card's CRC check, or never arrive. no_f0 makes the card
+     * refuse CMD53 to function 0; s18a makes it answer S18A. */
+    uint32_t fifo[1024];unsigned fifo_head,fifo_count;uint64_t tune_hang;
+    uint8_t written[512];unsigned write_fn,write_address,write_bytes,write_seen;
+    unsigned window[4][2],bad_read,bad_write,lost_read,no_f0,s18a,tune_commands;
     unsigned commands,ready_queries,accesses,register_retained,admitted,fail_write,fail_command,fail_pm1;
     uint64_t pins_at,enabled_at,module_at,first_host_at;
     uint64_t pins_ticks,enabled_ticks;
@@ -91,13 +99,26 @@ static void host_accessible(struct radio_model *m)
 {
     /* Only widening holds the register lock, for its module-clock change. */
     assert(m->admitted && m->radio.pin_lease.id);
-    assert(!m->power.register_held || m->radio.host.state==SUNXI_SDIO_WIDENING);
+    assert(!m->power.register_held || m->radio.host.state==SUNXI_SDIO_WIDENING || m->radio.host.state==SUNXI_SDIO_RETIMING);
     assert(a733_rail_status(&m->power.rails,&m->radio.rail)==A733_RAIL_READY);
     assert(m->enabled_at && m->power.now-m->enabled_at>=50000);
     assert((*pmic_model_word(&m->power,0x02002d1c)&0x10001)==0x10001);
     uint32_t module=*pmic_model_word(&m->power,0x02002d10)&0x87001f1f;
-    assert(module==0x8000001d || (m->radio.four_bit && (module==0x81000007 || (module==0x81000003 && m->radio.stage>=RSTAGE_HS_CLOCKING))));
+    assert(module==0x8000001d || (m->radio.four_bit && (module==0x81000007 || module==0x81000003 || module==0x81000000 || module==0x82000000)));
     if(!m->first_host_at)m->first_host_at=m->power.now;
+}
+/* The bus point the module clock gives. */
+static unsigned model_point(struct radio_model *m)
+{
+    uint32_t module=*pmic_model_word(&m->power,0x02002d10)&0x07001f1f;
+    return module==0x01000000?3:module==0x02000000?2:module==0x01000003?1:0;
+}
+static void fifo_push(struct radio_model *m,const uint8_t *bytes,unsigned n)
+{
+    for(unsigned i=0;i<n;i+=4){
+        assert(m->fifo_count<1024);
+        m->fifo[(m->fifo_head+m->fifo_count++)%1024]=bytes[i]|bytes[i+1]<<8|bytes[i+2]<<16|(uint32_t)bytes[i+3]<<24;
+    }
 }
 static int radio_read(void *v,uintptr_t a,uint32_t *out)
 {
@@ -105,7 +126,12 @@ static int radio_read(void *v,uintptr_t a,uint32_t *out)
     assert(a733_radio_platform_native_address(a,0));
     if(a>=0x04021000 && a<=0x04021300) {
         host_accessible(m);unsigned off=a-0x04021000;
-        if(!off)m->sdc[0]&=~7u;
+        if(!off){if(m->sdc[0]&7u)m->fifo_count=0;m->sdc[0]&=~7u;}
+        if(off==0x3c){*out=m->fifo_count<<17|(m->fifo_count?0:4u);return 1;}
+        if(off==0x200){
+            if(!m->fifo_count){*out=0xdeadbeef;return 1;}
+            *out=m->fifo[m->fifo_head];m->fifo_head=(m->fifo_head+1)%1024;--m->fifo_count;return 1;
+        }
         *out=m->sdc[off/4];return 1;
     }
     assert(m->power.register_held);*out=*pmic_model_word(&m->power,a);return 1;
@@ -117,15 +143,57 @@ static int radio_write(void *v,uintptr_t a,uint32_t value)
     if(a>=0x04021000 && a<=0x04021300) {
         host_accessible(m);unsigned off=a-0x04021000;
         if(off==0x38){assert(!(value&(1u<<16)));m->sdc[off/4]&=~value;return 1;}
+        if(off==0x200){
+            assert(m->write_seen<m->write_bytes);
+            for(unsigned b=0;b<4;++b)m->written[m->write_seen++]=(uint8_t)(value>>(8*b));
+            if(m->write_seen<m->write_bytes)return 1;
+            if(m->bad_write&(1u<<model_point(m))){m->sdc[0x38/4]|=1u<<7;return 1;} /* The card's CRC status is negative. */
+            for(unsigned i=0;i<m->write_bytes;++i)m->card[m->write_fn][m->write_address+i]=m->written[i];
+            m->sdc[0x38/4]|=8;return 1;
+        }
+        if(!off&&(value&2))m->fifo_count=0;
         m->sdc[off/4]=value;if(off!=0x18)return 1;
         if(value&(1u<<21)){m->sdc[off/4]&=~(1u<<31);return 1;}
         m->sdc[off/4]&=~(1u<<31); /* The controller has loaded the command. */
         unsigned command=value&63;uint32_t arg=m->sdc[0x1c/4];
-        assert(command==3 || command==5 || command==7 || command==52);
-        ++m->commands;m->sdc[0x38/4]|=4;m->sdc[0x20/4]=0;
+        assert(command==3 || command==5 || command==7 || command==19 || command==52 || command==53);
+        m->commands+=command!=19;m->sdc[0x38/4]|=4;m->sdc[0x20/4]=0; /* commands: all but a sweep's CMD19s, counted apart */
         if(command==m->fail_command){m->sdc[0x38/4]=(m->sdc[0x38/4]&~4u)|0x100;return 1;} /* No response. */
+        /* The card's bus speed select covers the clock of every command: SDR104 at 150 and 200 MHz, high speed or
+         * faster at 50 MHz. */
+        {unsigned point=model_point(m),select=(m->card[0][0x13]>>1)&7;assert(point<2||select==3);assert(point!=1||select>=1);}
+        if(command==19) {
+            /* Four-bit tuning block; outside the window an even delay fails its CRC and an odd one reads changed. */
+            static const uint8_t pattern[64]={0xff,0x0f,0xff,0x00,0xff,0xcc,0xc3,0xcc,0xc3,0x3c,0xcc,0xff,0xfe,0xff,0xfe,0xef,
+                0xff,0xdf,0xff,0xdd,0xff,0xfb,0xff,0xfb,0xbf,0xff,0x7f,0xff,0x77,0xf7,0xbd,0xef,0xff,0xf0,0xff,0xf0,0x0f,0xfc,0xcc,0x3c,
+                0xcc,0x33,0xcc,0xcf,0xff,0xef,0xff,0xee,0xff,0xfd,0xff,0xfd,0xdf,0xff,0xbf,0xff,0xbb,0xff,0xf7,0xff,0xf7,0x7f,0x7b,0xde};
+            unsigned point=model_point(m),delay=m->sdc[0x144/4]&63;++m->tune_commands;
+            assert((m->sdc[0x144/4]&0x80)&&!(m->sdc[0x5c/4]&0x80000000u)&&m->sdc[0x10/4]==64&&m->sdc[0x14/4]==64&&!arg);
+            if(m->tune_hang&(UINT64_C(1)<<delay)){m->sdc[0x38/4]&=~4u;return 1;}
+            uint8_t block[64];memcpy(block,pattern,64);
+            if(delay<m->window[point][0]||delay>m->window[point][1]){
+                if(!(delay&1)){m->sdc[0x38/4]|=1u<<7;return 1;}
+                block[delay]^=0x10;
+            }
+            fifo_push(m,block,64);m->sdc[0x38/4]|=8;return 1;
+        }
+        if(command==53) {
+            unsigned fn=(arg>>28)&7,address=(arg>>9)&0x1ffff,count=arg&511,point=model_point(m);
+            assert(arg&(1u<<26)&&!(arg&(1u<<27))&&m->sdc[0x14/4]==(count?count:512));
+            /* At an SDR104 point reads sample in the old timing mode at the tuned delay; writes in the new mode with
+             * phases 0 and delay 0. */
+            if(point>=2)assert((arg>>31)?(m->sdc[0x5c/4]&0x80000331u)==0x80000000u&&m->sdc[0x144/4]==0x80:
+                !(m->sdc[0x5c/4]&0x80000331u)&&m->sdc[0x144/4]==(0x80u|m->radio.host.sample_delay));
+            if(!fn&&m->no_f0){m->sdc[0x20/4]=0x200;return 1;} /* FUNCTION_NUMBER: the card refuses */
+            m->sdc[0x20/4]=0x1000;
+            if(arg>>31){m->write_fn=fn;m->write_address=address;m->write_bytes=count?count:512;m->write_seen=0;return 1;}
+            if(m->lost_read&(1u<<point))return 1;
+            uint8_t data[512];memcpy(data,m->card[fn]+address,count?count:512);
+            if(m->bad_read&(1u<<point))data[3]^=1;
+            fifo_push(m,data,count?count:512);m->sdc[0x38/4]|=8;return 1;
+        }
         if(command==5) {
-            m->sdc[0x20/4]=(2u<<28)|0x00ff8000;m->cmd5_argument=arg; /* S18A clear: the I/O is already at 1.8 V */
+            m->sdc[0x20/4]=(2u<<28)|0x00ff8000|(m->s18a?1u<<24:0);m->cmd5_argument=arg; /* S18A clear: the I/O is already at 1.8 V */
             if(arg && ++m->ready_queries>1)m->sdc[0x20/4]|=1u<<31;
         } else if(command==3)m->sdc[0x20/4]=0x12340000;
         else if(command==7)assert(arg==0x12340000);
@@ -179,10 +247,12 @@ static int radio_try_setup(enum a733_radio_rail supply)
     for(unsigned i=0;i<3;++i)radio_cis(&r,i);
     r.card[0][0]=0x43;r.card[0][1]=3;r.card[0][8]=2;r.card[0][0x13]=1; /* SHS: the card supports high speed */
     r.card[0][0x14]=7;r.card[0][0x15]=0x31; /* SDR50, SDR104, DDR50; driver types A, C and D, type A selected */
+    r.card[0][0x10]=0x40;r.card[0][0x12]=1; /* function 0 block size 64; SMPC */
+    r.window[2][0]=10;r.window[2][1]=50;r.window[3][0]=20;r.window[3][1]=45;
     /* The vendor wlan and bt power helpers enable BLDO5 (VCC-PG) and CLDO1
      * (VCC-PM) at 1.8V from VBAT's always-on DCDC1; DCDC8 is not in that path. */
     struct a733_radio_platform_config config={.owner=42,.handoff=200,
-        .deadline_us=500000,.lifetime_deadline_us=10000000,
+        .deadline_us=3000000,.lifetime_deadline_us=10000000,
         .topology={201,A733_RADIO_DCDC1,supply,A733_RADIO_CLDO1,supply},
         .fabric={0,1u<<31,1u<<31},.fabric_hz={24000000,24000000,24000000},
         .card={.supported_ocr=0x00300000,.command_timeout=20000,.ready_poll_interval=100}};
@@ -208,13 +278,19 @@ static enum a733_radio_platform_result radio_step(void)
     assert(!(*pmic_model_word(&r.power,0x07025040)&4)); /* PM2 level preserved. */
     return result;
 }
-/* PERI0 at 2400 MHz with its 400 MHz branch (divider 6) enabled and gated on. */
+/* PERI0 at 2400 MHz with its 400 MHz branch (divider 6) enabled and gated on; gated 2 also its 300 MHz branch. */
 static void radio_peri0(unsigned gated)
 {
     *pmic_model_word(&r.power,0x020020a0)=0xff000000u|(1u<<20)|(99u<<8);
-    uint32_t branch=(1u<<11)|(1u<<2)|(1u<<1);
+    uint32_t branch=(1u<<11)|(1u<<2)|(1u<<1)|(gated==2?(1u<<9)|(1u<<5)|(1u<<4):0u);
     *pmic_model_word(&r.power,0x02003908)=gated?branch|(branch<<16):0;
     *pmic_model_word(&r.power,0x02003988)=branch<<16;
+}
+static void four_bit_ready(void)
+{
+    enum a733_radio_platform_result status=A733_RADIO_PENDING;
+    for(unsigned i=0;i<40000 && status!=A733_RADIO_READY;++i){status=radio_step();assert(status!=A733_RADIO_RETAINED);}
+    assert(status==A733_RADIO_READY && r.radio.host.wide && r.radio.host.state==SUNXI_SDIO_READY);
 }
 static void retained_without_io(void)
 {
@@ -504,32 +580,74 @@ int main(void)
     assert(status==A733_RADIO_RETAINED && r.register_retained && r.radio.pin_lease.id && !r.first_host_at);
     retained_without_io();
     /* Four-bit request: CCCR width with read-after-write, module switch under the
-     * register lock, controller verification and a CCCR reread at 25 MHz. A card without
-     * high speed (CCCR 0x13 SHS clear) stays there. */
-    radio_setup();radio_peri0(1);r.card[0][0x13]=0;
+     * register lock, controller verification and a CCCR reread at 25 MHz, then the bus
+     * check there as the reference. A card with neither high speed (CCCR 0x13 SHS) nor
+     * SDR104 stays at 25 MHz. */
+    radio_setup();radio_peri0(1);r.card[0][0x13]=0;r.card[0][0x14]=0;
     assert(a733_radio_platform_four_bit(&r.radio) && !a733_radio_platform_four_bit(&r.radio));
-    status=A733_RADIO_PENDING;
-    for(unsigned i=0;i<4000 && status!=A733_RADIO_READY;++i){status=radio_step();assert(status!=A733_RADIO_RETAINED);}
-    assert(status==A733_RADIO_READY && r.radio.host.wide && r.radio.host.card_hz==25000000 && !r.radio.host.high_speed);
+    four_bit_ready();
+    assert(r.radio.host.wide && r.radio.host.card_hz==25000000 && r.radio.settled_hz==25000000 && !r.tune_commands);
     assert((r.card[0][7]&3)==2 && r.card[0][0x13]==0 && r.sdc[0xc/4]==1 && r.sdc[0x4/4]==(1u<<16));
     assert(((r.sdc[0x140/4]>>16)&3)==3 && r.sdc[0x144/4]==(1u<<7) && !(r.sdc[0x5c/4]&0x80000000u));
     assert((*pmic_model_word(&r.power,0x02002d10)&0x87001f1f)==0x81000007 && !r.power.register_held);
-    /* With SHS set, EHS is written with read-after-write, the module goes to PERI0 / 4 under the register lock, the
-     * controller to the new timing mode with sample phase 1 (the other NTSR bits kept), and EHS is read again at
-     * 50 MHz. */
-    radio_setup();radio_peri0(1);
-    assert(a733_radio_platform_four_bit(&r.radio));
-    status=A733_RADIO_PENDING;
-    for(unsigned i=0;i<4000 && status!=A733_RADIO_READY;++i){status=radio_step();assert(status!=A733_RADIO_RETAINED);}
-    assert(status==A733_RADIO_READY && r.radio.host.wide && r.radio.host.high_speed && r.radio.host.card_hz==50000000);
-    assert((r.card[0][7]&3)==2 && r.card[0][0x13]==3 && r.sdc[0xc/4]==1 && r.sdc[0x4/4]==(1u<<16));
-    assert(((r.sdc[0x140/4]>>16)&3)==3 && r.sdc[0x144/4]==(1u<<7) && r.sdc[0x5c/4]==0x81710110u);
+    assert(r.radio.checks && r.radio.tried==1 && r.radio.passed==1 && !r.radio.fail_step && !r.radio.host.trial);
+    /* High speed without SDR104: the select (BSS 1) is written before the clock, PERI0 / 4, the new timing mode with
+     * sample phase 1 (the other NTSR bits kept), and the bus check at 50 MHz, which writes CCCR 0x10..0x13 back. */
+    radio_setup();radio_peri0(1);r.card[0][0x14]=0;
+    assert(a733_radio_platform_four_bit(&r.radio));four_bit_ready();
+    assert(r.radio.host.card_hz==50000000 && r.radio.settled_hz==50000000 && r.radio.host.timing==SUNXI_SDIO_HIGH_SPEED);
+    assert(r.card[0][0x13]==3 && r.sdc[0x144/4]==(1u<<7) && r.sdc[0x5c/4]==0x81710110u && r.sdc[0x8/4]==UINT32_MAX);
     assert((*pmic_model_word(&r.power,0x02002d10)&0x87001f1f)==0x81000003 && !r.power.register_held);
-    /* CCCR 0x14 and 0x15 are read for the record, and the CMD5 that finished enumeration carried S18R. */
-    assert(r.radio.bus_speed==3 && r.radio.uhs_support==7 && r.radio.drive_strength==0x31 && r.radio.card.s18r &&
+    assert(r.radio.tried==3 && r.radio.passed==3 && r.card[0][0x10]==0x40 && r.card[0][0x12]==1);
+    /* SDR104: S18A clear and CCCR 0x14 bit 1. BSS 3 at 25 MHz, PERI0 400 MHz / 1, the sweep (two delays whose CMD19
+     * never completes fail on the attempt bound), the middle of the window 20..45, then the bus check at 200 MHz, whose
+     * write runs in the new timing mode and returns to the tuned delay. */
+    radio_setup();radio_peri0(1);r.tune_hang=3;
+    assert(a733_radio_platform_four_bit(&r.radio));four_bit_ready();
+    assert(r.radio.host.card_hz==200000000 && r.radio.settled_hz==200000000 && r.radio.host.timing==SUNXI_SDIO_TUNED);
+    assert(r.radio.host.tune_start==20 && r.radio.host.tune_width==26 && r.radio.host.sample_delay==33);
+    assert(r.radio.host.tune_map==((UINT64_C(1)<<46)-(UINT64_C(1)<<20)));
+    assert(r.card[0][0x13]==7 && r.sdc[0x144/4]==(0x80u|33) && r.sdc[0x5c/4]==0x01710000u && r.sdc[0x8/4]==UINT32_MAX);
+    assert((*pmic_model_word(&r.power,0x02002d10)&0x87001f1f)==0x81000000 && !r.power.register_held);
+    assert(r.radio.tried==9 && r.radio.passed==9 && r.radio.tune_start[1]==20 && r.radio.tune_width[1]==26 && !r.radio.tune_width[0]);
+    assert(r.tune_commands>=26*SUNXI_SDIO_TUNE_REPEATS);
+    /* CCCR 0x14 and 0x15 are read for the record, the CMD5 that finished enumeration carried S18R, and the report
+     * carries the decision. */
+    assert(r.radio.bus_speed==7 && r.radio.uhs_support==7 && r.radio.drive_strength==0x31 && r.radio.card.s18r &&
            r.cmd5_argument==(0x00300000u|1u<<24) && !(r.radio.card.ocr&(1u<<24)));
     {struct a733_radio_report report={0};a733_radio_report_platform(&report,&r.radio);
-     assert(report.head.wide==(1u|3u<<8|7u<<16|0x31u<<24));}
+     assert(report.head.wide==(1u|7u<<8|7u<<16|0x31u<<24) && report.head.card_hz==200000000);
+     assert(report.head.function_count==(2u|20u<<8|26u<<16) && report.head.cccr_revision==(r.radio.card.cccr_revision|9u<<16|9u<<20|3u<<24|1u<<26));
+     assert(report.head.sdio_revision==r.radio.card.sdio_revision && report.head.sd_revision==r.radio.card.sd_revision);}
+    emit_result("sdr104",&r.radio,0);
+    /* A narrow window at 200 MHz (6 delays) gives way to 150 MHz on PERI0 300 MHz / 1, swept again. */
+    radio_setup();radio_peri0(2);r.window[3][0]=30;r.window[3][1]=35;
+    assert(a733_radio_platform_four_bit(&r.radio));four_bit_ready();
+    assert(r.radio.settled_hz==150000000 && r.radio.host.sample_delay==30 && r.card[0][0x13]==7);
+    assert((*pmic_model_word(&r.power,0x02002d10)&0x87001f1f)==0x82000000);
+    assert(r.radio.tried==13 && r.radio.passed==5 && r.radio.tune_width[1]==6 && r.radio.tune_start[0]==10 && r.radio.tune_width[0]==41);
+    /* Without the 300 MHz branch, a 200 MHz check whose read never completes ends on the trial bound; high speed
+     * follows: the clock first, then BSS 1. */
+    radio_setup();radio_peri0(1);r.lost_read=8;
+    assert(a733_radio_platform_four_bit(&r.radio));four_bit_ready();
+    assert(r.radio.settled_hz==50000000 && r.card[0][0x13]==3 && r.sdc[0x5c/4]==0x81710110u);
+    assert(r.radio.tried==11 && r.radio.passed==3 && r.radio.fail_point==3 && r.radio.fail_step==1 &&
+           r.radio.fail_error==SUNXI_SDIO_TIMEOUT);
+    /* A write the card refuses at 200 MHz and data changed at 150 MHz: high speed, the first failure recorded. */
+    radio_setup();radio_peri0(2);r.bad_write=8;r.bad_read=4;
+    assert(a733_radio_platform_four_bit(&r.radio));four_bit_ready();
+    assert(r.radio.settled_hz==50000000 && r.radio.tried==15 && r.radio.passed==3);
+    assert(r.radio.fail_point==3 && r.radio.fail_step==3 && r.radio.fail_error==SUNXI_SDIO_CONTROLLER_ERROR &&
+           (r.radio.fail_interrupts&(1u<<7)));
+    /* A card that refuses CMD53 to function 0: no checks, the sweep alone decides. */
+    radio_setup();radio_peri0(1);r.no_f0=1;
+    assert(a733_radio_platform_four_bit(&r.radio));four_bit_ready();
+    assert(r.radio.settled_hz==200000000 && !r.radio.checks && r.radio.passed==0 && r.radio.fail_point==0 &&
+           r.radio.fail_step==1 && r.radio.fail_error==SUNXI_SDIO_RESPONSE_ERROR);
+    /* S18A set: no CMD11, high speed. */
+    radio_setup();radio_peri0(1);r.s18a=1;
+    assert(a733_radio_platform_four_bit(&r.radio));four_bit_ready();
+    assert(r.radio.settled_hz==50000000 && (r.radio.card.ocr&(1u<<24)) && !r.tune_commands && r.radio.tried==3);
     assert(r.radio.shared&A733_CLOCK_PERI0);
     assert(a733_radio_platform_borrow(&r.radio,80,&token,&card) && card==&r.radio.card);
     /* Too late after the first poll; a missing 400 MHz branch stops before any
@@ -547,6 +665,6 @@ int main(void)
     assert(!a733_radio_platform_native_address(0x04020000,1));
     assert(!a733_radio_platform_native_address(0x020025c0,1));
     assert(!a733_radio_platform_native_address(0x07025040,1));
-    puts("PASS actual radio/PMIC/rail/pin/clock/card composition, power settling, exclusive lifetime, bounded borrowing, four-bit widening, high speed and retained faults");
+    puts("PASS actual radio/PMIC/rail/pin/clock/card composition, power settling, exclusive lifetime, bounded borrowing, four-bit widening, the bus speed decision and retained faults");
     return 0;
 }

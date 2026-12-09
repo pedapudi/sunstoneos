@@ -73,9 +73,14 @@ void a733_radio_report_platform(struct a733_radio_report *r,const struct a733_ra
     }
     const struct sdio_card *c=&p->card;
     if(c->state==SDIO_CARD_READY) {
-        h->ocr=c->ocr;h->selected_ocr=c->selected_ocr;h->rca=c->rca;h->function_count=c->function_count;
-        h->cccr_revision=c->cccr_revision;h->sdio_revision=c->sdio_revision;h->sd_revision=c->sd_revision;
-        h->capabilities=c->capabilities;h->wide=(p->host.wide!=0)|(p->bus_speed&255u)<<8|(p->uhs_support&255u)<<16|(p->drive_strength&255u)<<24;h->card_hz=p->host.card_hz;
+        h->ocr=c->ocr;h->selected_ocr=c->selected_ocr;h->rca=c->rca;
+        h->function_count=c->function_count|(uint32_t)p->tune_start[1]<<8|(uint32_t)p->tune_width[1]<<16|(uint32_t)p->tune_start[0]<<24;
+        h->cccr_revision=c->cccr_revision|(uint32_t)p->tune_width[0]<<8|(uint32_t)(p->tried&15u)<<16|(uint32_t)(p->passed&15u)<<20|
+            (uint32_t)(p->stage>=RSTAGE_READY?p->point&3u:0u)<<24|(uint32_t)(p->checks!=0)<<26;
+        h->sdio_revision=c->sdio_revision|(uint32_t)p->fail_step<<8|(uint32_t)(p->fail_error&15u)<<12|(uint32_t)(p->fail_point&3u)<<16;
+        h->sd_revision=c->sd_revision|(uint32_t)p->fail_interrupts<<8;
+        h->capabilities=c->capabilities;h->wide=(p->host.wide!=0)|(p->bus_speed&255u)<<8|(p->uhs_support&255u)<<16|(p->drive_strength&255u)<<24;
+        h->card_hz=p->settled_hz;
         for(unsigned i=0;i<A733_RADIO_RESULT_FUNCTIONS&&i<SDIO_CARD_FUNCTIONS;++i) {
             const struct sdio_function_identity *f=&c->functions[i];
             h->functions[i]=(struct a733_radio_result_function){f->manufacturer,f->device,f->class_code,

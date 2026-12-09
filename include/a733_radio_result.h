@@ -54,7 +54,14 @@ struct a733_radio_result_head {
     uint32_t rail_count, platform_stage, ocr, selected_ocr;
     uint32_t rca, function_count, cccr_revision, sdio_revision;
     /* wide: bit 0 four-bit bus; bits 15:8 CCCR 0x13 (bus speed) as last read, 23:16 CCCR 0x14 (UHS support), 31:24
-     * CCCR 0x15 (driver strength). ocr bit 24 is the card's S18A when CMD5 carried S18R. */
+     * CCCR 0x15 (driver strength). ocr bit 24 is the card's S18A when CMD5 carried S18R. card_hz: the card clock the
+     * platform settled on at READY, 0 before. The bus decision (a733_radio_platform.h) fills the bits above each
+     * revision and count byte, which are 8 bits: function_count bits 15:8 and 23:16 the sweep's window start and
+     * width at 200 MHz, 31:24 the start at 150 MHz; cccr_revision bits 15:8 the width at 150 MHz, 19:16 the points
+     * tried and 23:20 those whose bus check passed (bit 0 25 MHz, 1 50 MHz, 2 150 MHz, 3 200 MHz), 25:24 the point
+     * settled on, bit 26 the bus check worked at 25 MHz; sdio_revision bits 11:8 the first failed check's request plus
+     * one (0 none), 15:12 its enum sunxi_sdio_error (0 the data differed), 17:16 its point; sd_revision bits 23:8 its
+     * raw interrupt bits 15:0. */
     uint32_t sd_revision, capabilities, wide, card_hz;
     struct a733_radio_result_function functions[A733_RADIO_RESULT_FUNCTIONS];
     /* firmware_flags: bits 3:0 the engine state (enum aic8800_firmware_state), 7:4 its error, 15:8 its phase (0 adid,

@@ -33,19 +33,26 @@ host-side references; Linux does not execute in SunstoneOS.
 
 The existing [platform](radio-platform.md) enumerates at one bit and 400 kHz.
 Its four-bit request sets the card width, switches to PERI0 divided by eight,
-and verifies a 25 MHz card clock. When the card reports high speed it then sets
-EHS and switches to PERI0 divided by four, a 50 MHz card clock. Firmware owners
-require the four-bit mode.
+and verifies a 25 MHz card clock. It then chooses the bus speed on the board:
+SDR104 at 200 or 150 MHz with a CMD19 sweep, high speed at 50 MHz, or 25 MHz,
+each point kept only when its bus check passes. Firmware owners require the
+four-bit mode.
 
-The following reference steps remain missing from the native path:
+The native path implements these reference steps, host-tested and not yet
+qualified on a board:
+
+| Reference step | Native implementation |
+| --- | --- |
+| Read common-card high-speed, UHS and drive-strength capabilities | CCCR 0x13, 0x14 and 0x15 are read at 25 MHz and recorded. |
+| Negotiate 1.8 V signaling through CMD5 and CMD11 | CMD5 carries S18R and the card's S18A is recorded. No CMD11 state exists: a card that answers S18A set runs at high speed. |
+| Set four-bit width, drive strength and bus-speed selection | Width and bus-speed selection are written with read-after-write. The driver strength is left at its default, as the vendor's core leaves it for a host without driver-type capabilities. |
+| Program the selected v5p3x timing and clock parent | `sunxi_sdio_retime` resets the controller and sets the timing; the platform selects PERI0 400 MHz / 1 for 200 MHz or PERI0 300 MHz / 1 for 150 MHz under its existing PERI0 lease. |
+| Tune SDR50 or SDR104 using CMD19 | `sunxi_sdio_tune` runs the vendor's 64-delay sweep; the bus check compares CMD53 reads and a write with the 25 MHz reference before normal traffic. |
+
+The following reference step remains unqualified:
 
 | Reference step | Native gap and required evidence |
 | --- | --- |
-| Read common-card high-speed, UHS and drive-strength capabilities | Enumeration currently reads common control addresses 0, 1 and 8. Add the capability observations before selecting a higher mode. |
-| Negotiate 1.8 V signaling through CMD5 and CMD11 | Native CMD5 never sets its 1.8 V request bit (S18R) and has no CMD11 state. Bind the protocol transition to the verified fixed I/O supply. |
-| Set four-bit width, drive strength and bus-speed selection | Width exists; drive-strength and speed selection do not. Preserve unrelated register bits and verify selection before changing host timing. |
-| Program the selected v5p3x timing and clock parent | Native old timing and PERI0 at 25 MHz do not implement the PERI1 UHS profile. Obtain shared-provider ownership and verify the resulting rate. |
-| Tune SDR50 or SDR104 using CMD19 | Native submission accepts only CMD3, CMD5, CMD7, CMD52 and CMD53. Add bounded tuning and independent data comparison before admitting normal traffic. |
 | Deliver SDIO completion and function interrupts | Deferred INTID 194 service for command, FIFO and function events is implemented and host-tested at the existing 25 MHz mode. Physical delivery, FIFO service margin, cancellation and reusable shutdown remain unqualified. See [the event binding](designs/network-owner-events.md). |
 
 The board node sets `sunxi-dis-signal-vol-sw`. The selected voltage callback

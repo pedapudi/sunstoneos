@@ -47,6 +47,8 @@ int sunxi_sdio_bind_events(struct sunxi_sdio *h)
     if(!h||!h->initialized||h->entered||h->events||h->state!=SUNXI_SDIO_UNPREPARED)return 0;
     h->events=1;return 1;
 }
+/* The current request's data moves by descriptor DMA. */
+static int dma_request(const struct sunxi_sdio *h){return h->config.dma&&!h->request.pio;}
 static uint32_t event_mask(const struct sunxi_sdio *h)
 {
     uint32_t mask=h->sdio_pending?0:SDIO_IRQ;
@@ -55,7 +57,7 @@ static uint32_t event_mask(const struct sunxi_sdio *h)
         if(!h->response_seen)mask|=CMD_DONE;
         if(h->request.bytes){
             if(!(h->result.interrupts&DATA_OVER))mask|=DATA_OVER;
-            if(!h->config.dma&&h->result.transferred<h->request.bytes)
+            if(!dma_request(h)&&h->result.transferred<h->request.bytes)
                 mask|=h->request.argument&START?TX_REQUEST:RX_REQUEST;
         }
     }
@@ -98,6 +100,12 @@ int sunxi_sdio_time(struct sunxi_sdio *h, uint64_t *out)
     if (!a733_monotonic_advance(now, &h->last_now)) { sunxi_sdio_stop(h, SUNXI_SDIO_CLOCK_ERROR); return 0; }
     *out = now; return 1;
 }
+/* In a trial, a request's own failure ends it in DONE with the error kept and the controller marked for a reset. */
+static int trial_end(struct sunxi_sdio *h, enum sunxi_sdio_error e)
+{
+    if (!h->trial || (h->state != SUNXI_SDIO_QUEUED && h->state != SUNXI_SDIO_ACTIVE)) return 0;
+    h->result.error = e; h->dirty = 1; h->state = SUNXI_SDIO_DONE; return 1;
+}
 static int time_limit(struct sunxi_sdio *h)
 {
     uint64_t now;
@@ -138,7 +146,7 @@ static int valid_request(const struct sunxi_sdio_request *r)
         return r->data == NULL && r->bytes == 0 && r->block_bytes == 0;
     }
     uint32_t fn = (r->argument >> 28) & 7u, count = r->argument & 511u;
-    if (!fn || !a733_span_excl(r->data, r->bytes) || !r->bytes || r->bytes > SUNXI_SDIO_MAX_BYTES ||
+    if ((!fn && !r->pio) || !a733_span_excl(r->data, r->bytes) || !r->bytes || r->bytes > SUNXI_SDIO_MAX_BYTES ||
         (r->bytes & 3u)) return 0;
     size_t expected;
     if (r->argument & (1u << 27)) {
@@ -154,13 +162,14 @@ static int valid_request(const struct sunxi_sdio_request *r)
 }
 int sunxi_sdio_submit(struct sunxi_sdio *h, const struct sunxi_sdio_request *r, uint64_t deadline)
 {
-    if (!h || h->entered || h->state != SUNXI_SDIO_READY || deadline <= h->last_now ||
+    if (!h || h->entered || h->state != SUNXI_SDIO_READY || h->dirty || deadline <= h->last_now ||
         !a733_span_excl(r, sizeof(*r)) ||
         a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), (uintptr_t)r, sizeof(*r)) ||
         !valid_request(r)) return 0;
     /* With DMA the buffer is the lines the cache maintenance covers, and the descriptors reach it below 16 GiB. */
-    size_t span = h->config.dma ? (r->bytes + LINE - 1u) & ~(size_t)(LINE - 1u) : r->bytes;
-    if (r->bytes && h->config.dma &&
+    const int dma = h->config.dma && !r->pio;
+    size_t span = dma ? (r->bytes + LINE - 1u) & ~(size_t)(LINE - 1u) : r->bytes;
+    if (r->bytes && dma &&
         (((uintptr_t)r->data & (LINE - 1u)) || (uint64_t)(uintptr_t)r->data > (UINT64_C(1) << 34) - span ||
          a733_extents_overlap_prechecked((uintptr_t)h->config.dma, SUNXI_SDIO_DMA_DESCRIPTORS * sizeof(*h->config.dma),
                                          (uintptr_t)r->data, span))) return 0;
@@ -169,6 +178,17 @@ int sunxi_sdio_submit(struct sunxi_sdio *h, const struct sunxi_sdio_request *r, 
          a733_extents_overlap_prechecked((uintptr_t)r, sizeof(*r), (uintptr_t)r->data, span))) return 0;
     h->request = *r; h->result = (struct sunxi_sdio_result){0}; h->deadline = deadline; h->submitted = h->last_now;
     h->step = 0; h->response_seen = 0; h->state = SUNXI_SDIO_QUEUED; return 1;
+}
+/* Programmed I/O with events, manual 11.3.8.17: receive above 15 words, transmit at or below 240 words; packet tails
+ * request service below the watermark. DMA: the board kernel's v5p3x value, 8-word bursts, receive watermark 7,
+ * transmit watermark 248 (SUNXI_SMHC_FTRGL_VALUE). Written and read back. */
+static int fifo_levels(struct sunxi_sdio *h)
+{
+    uint32_t value, want = h->config.dma ? SUNXI_SMHC_FTRGL_VALUE : 0x000f00f0u;
+    if (!h->events && !h->config.dma) return 1;
+    if (!wr(h, SUNXI_SMHC_FTRGL, want) || !rd(h, SUNXI_SMHC_FTRGL, &value)) return 0;
+    if (value != want) { sunxi_sdio_stop(h, SUNXI_SDIO_SETUP_ERROR); return 0; }
+    return 1;
 }
 static void prepare_step(struct sunxi_sdio *h)
 {
@@ -185,14 +205,7 @@ static void prepare_step(struct sunxi_sdio *h)
         if(h->events)h->event_live=1; /* A failed following write may take effect. */
         if (!wr(h, CLKCR, 0) || !wr(h, IMASK, 0) || !wr(h, IDIE, 0) ||
             !wr(h, DMAC, 0) || !wr(h, GCTRL, AHB|(h->events?GLOBAL_IRQ:0))) return;
-        /* Programmed I/O with events, manual 11.3.8.17: receive above 15 words, transmit at or below 240 words;
-         * packet tails request service below the watermark. DMA: the board kernel's v5p3x value, 8-word bursts,
-         * receive watermark 7, transmit watermark 248 (SUNXI_SMHC_FTRGL_VALUE). */
-        if(h->events||h->config.dma){
-            uint32_t want=h->config.dma?SUNXI_SMHC_FTRGL_VALUE:0x000f00f0u;
-            if(!wr(h,SUNXI_SMHC_FTRGL,want)||!rd(h,SUNXI_SMHC_FTRGL,&value))return;
-            if(value!=want){sunxi_sdio_stop(h,SUNXI_SDIO_SETUP_ERROR);return;}
-        }
+        if (!fifo_levels(h)) return;
         h->step = 2; return;
     case 2:
         if (!rd(h, NTSR, &value) || !wr(h, NTSR, value & ~START)) return;
@@ -233,8 +246,8 @@ static int read_threshold(struct sunxi_sdio *h, uint32_t block)
  * the IDMAC. */
 static int resets_done(struct sunxi_sdio *h, uint32_t *value)
 {
-    if (!rd(h, GCTRL, value) || (*value & (h->config.dma ? FIFO_RESET | DMA_RESET : FIFO_RESET))) return 0;
-    return !h->config.dma || (rd(h, DMAC, value) && !(*value & SUNXI_SMHC_DMAC_RESET));
+    if (!rd(h, GCTRL, value) || (*value & (dma_request(h) ? FIFO_RESET | DMA_RESET : FIFO_RESET))) return 0;
+    return !dma_request(h) || (rd(h, DMAC, value) && !(*value & SUNXI_SMHC_DMAC_RESET));
 }
 /* Chain the request's buffer in 4 KiB descriptors, the last pointing at a zeroed slot, as the board kernel's
  * sunxi_mmc_init_idma_des does; clean the buffer; then point the IDMAC at the list and start it
@@ -295,6 +308,16 @@ static int sdio_dma_step(struct sunxi_sdio *h)
     h->result.transferred = h->request.bytes; h->counts.words += h->request.bytes / 4u;
     return 1;
 }
+#define TIMING_FIELDS (START | 0x331u) /* NTSR: new mode (bit 31), data (9:8) and command (5:4) sample phase, bit 0. */
+#define HIGH_SPEED_NTSR (START | 0x110u)
+/* A TUNED CMD53 write runs in the new timing mode with phases 0 and SAMP_DL 0x80 (writing 1); its end restores the
+ * old mode and the tuned delay (writing 0). */
+static int tuned_write(struct sunxi_sdio *h, unsigned writing)
+{
+    uint32_t value;
+    return rd(h, NTSR, &value) && wr(h, NTSR, (value & ~TIMING_FIELDS) | (writing ? START : 0u)) &&
+        wr(h, SAMPLE, writing ? 0x80u : 0x80u | h->sample_delay);
+}
 static void issue_step(struct sunxi_sdio *h)
 {
     uint32_t value;
@@ -303,7 +326,7 @@ static void issue_step(struct sunxi_sdio *h)
     if (value & ((1u << 9) | (1u << 10))) return;
     if (h->request.bytes && h->step == 0) {
         if (!rd(h, GCTRL, &value)) return;
-        if (h->config.dma) {
+        if (dma_request(h)) {
             /* The board kernel's start of every data transfer (sunxi-mmc.c sunxi_mmc_start_dma): reset the FIFO, the
              * DMA interface and the IDMAC, with the FIFO routed to the DMA. */
             if (!wr(h, GCTRL, (value | FIFO_RESET | DMA_RESET) & ~(AHB | DMA_ENABLE)) ||
@@ -327,11 +350,12 @@ static void issue_step(struct sunxi_sdio *h)
         if (!(h->request.argument & START) && blocks > h->largest_read_blocks)
             h->largest_read_blocks = (uint16_t)(blocks > 65535u ? 65535u : blocks);
         if (!(h->request.argument & START)) { ++h->counts.reads; h->counts.read_blocks += blocks; }
-        if (h->config.dma && !sdio_dma_start(h)) return;
+        if (dma_request(h) && !sdio_dma_start(h)) return;
+        if ((h->request.argument & START) && h->timing == SUNXI_SDIO_TUNED && !tuned_write(h, 1)) return;
     }
     /* Preserve persistent SDIO/card interrupt bits; never request auto-CMD12. */
     uint32_t mask=(h->sdio_pending?0:SDIO_IRQ)|ERRORS|CMD_DONE;
-    if(h->request.bytes)mask|=DATA_OVER|(h->config.dma?0u:h->request.argument&START?TX_REQUEST:RX_REQUEST);
+    if(h->request.bytes)mask|=DATA_OVER|(dma_request(h)?0u:h->request.argument&START?TX_REQUEST:RX_REQUEST);
     if (!wr(h, RINT, 0xffffu) || (h->events&&!wr(h,IMASK,mask)) || !wr(h, ARG, h->request.argument) ||
         !barrier(h) || !wr(h, CMD, command)) return;
     h->state = SUNXI_SDIO_ACTIVE;
@@ -349,7 +373,7 @@ static void controller_fault(struct sunxi_sdio *h, uint32_t raw)
     h->result.interrupts |= raw;
     if (!rd(h, STATUS, &status)) return;
     h->result.status = status;
-    sunxi_sdio_stop(h, SUNXI_SDIO_CONTROLLER_ERROR);
+    if (!trial_end(h, SUNXI_SDIO_CONTROLLER_ERROR)) sunxi_sdio_stop(h, SUNXI_SDIO_CONTROLLER_ERROR);
 }
 static int controller_errors(struct sunxi_sdio *h)
 {
@@ -359,23 +383,139 @@ static int controller_errors(struct sunxi_sdio *h)
     if (raw & ERRORS) { controller_fault(h, raw); return 0; }
     return 1;
 }
+/* CLKCR bit 31: a clock update ignores DAT0, which a card may hold low (sunxi_mmc_oclk_onoff, ignore_dat0). */
+#define MASK_DAT0 (1u << 31)
+/* TMOUT during the sweep, the microSD core's: 262,144 card clocks of data timeout (1.3 ms at 200 MHz) and 255 of
+ * response timeout, so a CMD19 at a failing delay ends quickly. */
+#define TUNE_TIMEOUT 0x040000ffu
+/* SD physical layer 9.10 section 4.2.4.5 and the board kernel's tuning_blk_4b: the four-bit tuning block. */
+static const uint8_t tuning_pattern[64] = {
+    0xff, 0x0f, 0xff, 0x00, 0xff, 0xcc, 0xc3, 0xcc, 0xc3, 0x3c, 0xcc, 0xff, 0xfe, 0xff, 0xfe, 0xef,
+    0xff, 0xdf, 0xff, 0xdd, 0xff, 0xfb, 0xff, 0xfb, 0xbf, 0xff, 0x7f, 0xff, 0x77, 0xf7, 0xbd, 0xef,
+    0xff, 0xf0, 0xff, 0xf0, 0x0f, 0xfc, 0xcc, 0x3c, 0xcc, 0x33, 0xcc, 0xcf, 0xff, 0xef, 0xff, 0xee,
+    0xff, 0xfd, 0xff, 0xfd, 0xdf, 0xff, 0xbf, 0xff, 0xbb, 0xff, 0xf7, 0xff, 0xf7, 0x7f, 0x7b, 0xde };
+static uint32_t timing_ntsr(unsigned timing) { return timing == SUNXI_SDIO_HIGH_SPEED ? HIGH_SPEED_NTSR : 0u; }
+static void retime_start(struct sunxi_sdio *h, uint64_t deadline)
+{
+    h->deadline = deadline; h->step = 0;
+    h->request = (struct sunxi_sdio_request){0}; h->result = (struct sunxi_sdio_result){0};
+    h->state = SUNXI_SDIO_RETIMING;
+}
+int sunxi_sdio_retime(struct sunxi_sdio *h, unsigned timing, unsigned divisor, uint32_t module_hz, uint64_t deadline)
+{
+    uint32_t limit = timing == SUNXI_SDIO_DEFAULT_SPEED ? 50000000u : timing == SUNXI_SDIO_HIGH_SPEED ? 100000000u :
+                     timing == SUNXI_SDIO_TUNED ? 416000000u : 0u;
+    if (!h || h->entered || h->state != SUNXI_SDIO_READY || !h->wide || !module_hz || module_hz > limit ||
+        divisor > 32 || (divisor ? !h->config.ops.module : module_hz != 2u * h->card_hz) || deadline <= h->last_now) return 0;
+    h->divisor = (uint8_t)divisor; h->module_change = divisor != 0; h->next_timing = (uint8_t)timing;
+    h->next_module_hz = module_hz; h->tuning = 0; h->sample_delay = 0;
+    retime_start(h, deadline); return 1;
+}
+int sunxi_sdio_tune(struct sunxi_sdio *h, uint64_t deadline)
+{
+    if (!h || h->entered || h->state != SUNXI_SDIO_READY || h->dirty || h->timing != SUNXI_SDIO_TUNED ||
+        deadline <= h->last_now) return 0;
+    h->module_change = 0; h->next_timing = SUNXI_SDIO_TUNED; h->next_module_hz = 2u * h->card_hz;
+    h->tuning = 1; h->tune_delay = 0; h->tune_repeat = 0; h->tune_map = 0; h->tune_start = 0; h->tune_width = 0;
+    h->sample_delay = 0;
+    retime_start(h, deadline); return 1;
+}
+int sunxi_sdio_trial(struct sunxi_sdio *h, unsigned on)
+{
+    if (!h || h->entered || h->state != SUNXI_SDIO_READY || on > 1 || (!on && h->dirty)) return 0;
+    h->trial = (uint8_t)on; return 1;
+}
+/* After a delay is judged: the next delay, or once all 64 are, the window and its middle. Either way the retime
+ * steps run again from the reset. */
+static void tune_next(struct sunxi_sdio *h, unsigned passed)
+{
+    if (passed) h->tune_map |= UINT64_C(1) << h->tune_delay;
+    h->tune_repeat = 0; h->step = 0;
+    if (++h->tune_delay < 64u) { h->sample_delay = h->tune_delay; return; }
+    unsigned best = 0, start = 0, run = 0;
+    for (unsigned d = 0; d < 64u; ++d) {
+        if ((h->tune_map >> d) & 1u) { if (++run > best) { best = run; start = d + 1u - run; } } else run = 0;
+    }
+    h->tune_start = (uint8_t)start; h->tune_width = (uint8_t)best; h->tuning = 0;
+    h->sample_delay = (uint8_t)(best >= SUNXI_SDIO_TUNE_WINDOW ? start + best / 2u : 0u);
+}
+static void retime_step(struct sunxi_sdio *h)
+{
+    uint32_t value;
+    switch (h->step) {
+    case 0:
+        if (!rd(h, GCTRL, &value) || !wr(h, GCTRL, value | 7u)) return;
+        h->step = 1; return;
+    case 1:
+        if (!rd(h, GCTRL, &value) || (value & 7u)) return;
+        /* The set prepare made; then the card clock stops. */
+        if (!wr(h, RINT, 0xffffu) || !wr(h, IMASK, 0) || !wr(h, IDIE, 0) || !wr(h, DMAC, 0) ||
+            !wr(h, GCTRL, AHB | (h->events ? GLOBAL_IRQ : 0u)) || !fifo_levels(h) ||
+            !wr(h, CLKCR, MASK_DAT0) || !barrier(h) || !wr(h, CMD, UPDATE)) return;
+        h->dirty = 0; h->step = 2; return;
+    case 2:
+        if (!rd(h, CMD, &value) || (value & START)) return;
+        if (h->module_change) {
+            /* Fresh deadline observations surround the platform's module change. */
+            if (!time_limit(h)) return;
+            if (h->config.ops.module(h->config.context, h->divisor) != 1) { sunxi_sdio_stop(h, SUNXI_SDIO_IO_ERROR); return; }
+            if (!time_limit(h)) return;
+            h->module_change = 0;
+        }
+        if (!rd(h, NTSR, &value) || !wr(h, NTSR, (value & ~TIMING_FIELDS) | timing_ntsr(h->next_timing)) ||
+            !rd(h, DRIVE, &value) || !wr(h, DRIVE, value | DRIVE_PH180) || !wr(h, SAMPLE, 0x80u | h->sample_delay) ||
+            !wr(h, TMOUT, h->tuning ? TUNE_TIMEOUT : UINT32_MAX) || !wr(h, WIDTH, 1) ||
+            !wr(h, CLKCR, (1u << 16) | MASK_DAT0) || !barrier(h) || !wr(h, CMD, UPDATE)) return;
+        h->step = 3; return;
+    case 3: {
+        if (!rd(h, CMD, &value) || (value & START)) return;
+        uint32_t clock, width, drive, sample, timing, timeout;
+        if (!wr(h, CLKCR, 1u << 16) || !rd(h, CLKCR, &clock) || !rd(h, WIDTH, &width) || !rd(h, DRIVE, &drive) ||
+            !rd(h, SAMPLE, &sample) || !rd(h, NTSR, &timing) || !rd(h, TMOUT, &timeout)) return;
+        if (clock != (1u << 16) || width != 1 || (drive & DRIVE_PH180) != DRIVE_PH180 ||
+            (sample & SAMPLE_DELAY) != (0x80u | h->sample_delay) || (timing & TIMING_FIELDS) != timing_ntsr(h->next_timing) ||
+            timeout != (h->tuning ? TUNE_TIMEOUT : UINT32_MAX)) {
+            sunxi_sdio_stop(h, SUNXI_SDIO_SETUP_ERROR); return;
+        }
+        h->timing = h->next_timing; h->card_hz = h->next_module_hz / 2u;
+        if (h->tuning) { h->step = 4; return; }
+        h->state = SUNXI_SDIO_READY; return;
+    }
+    case 4: /* CMD19 moves its block through the FIFO by the CPU. */
+        if (!rd(h, GCTRL, &value) || !wr(h, GCTRL, (value | FIFO_RESET) & ~DMA_ENABLE)) return;
+        h->step = 5; return;
+    case 5:
+        if (!rd(h, GCTRL, &value) || (value & FIFO_RESET)) return;
+        if (!read_threshold(h, 64) || !wr(h, BLKSZ, 64) || !wr(h, BCNT, 64) || !wr(h, RINT, 0xffffu) ||
+            !wr(h, ARG, 0) || !barrier(h) ||
+            !wr(h, CMD, START | SUNXI_SMHC_CMD_RESP | SUNXI_SMHC_CMD_CRC | SUNXI_SMHC_CMD_DATA | SUNXI_SMHC_CMD_WAIT | 19u))
+            return;
+        h->attempt_at = h->last_now; h->step = 6; return;
+    default: {
+        /* The R1 status is not judged, as the board kernel's loop does not: it looks at the command and data errors
+         * and compares the block. */
+        uint32_t raw, word;
+        if (!rd(h, RINT, &raw)) return;
+        h->sdio_pending |= (raw & SDIO_IRQ) != 0;
+        if ((raw & ERRORS) || h->last_now - h->attempt_at >= SUNXI_SDIO_TUNE_ATTEMPT_US) { tune_next(h, 0); return; }
+        if ((raw & (CMD_DONE | DATA_OVER)) != (CMD_DONE | DATA_OVER)) return;
+        unsigned same = 1;
+        for (unsigned i = 0; i < 16u; ++i) {
+            if (!rd(h, FIFO, &word)) return;
+            const uint8_t *b = tuning_pattern + 4u * i;
+            same &= word == ((uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24);
+        }
+        if (!same) { tune_next(h, 0); return; }
+        if (++h->tune_repeat < SUNXI_SDIO_TUNE_REPEATS) { h->step = 4; return; }
+        tune_next(h, 1); return;
+    }
+    }
+}
 int sunxi_sdio_widen(struct sunxi_sdio *h, unsigned divisor, uint64_t deadline)
 {
     if (!h || h->entered || h->state != SUNXI_SDIO_READY || h->wide || !h->config.ops.module ||
         divisor < 8 || divisor > 32 || deadline <= h->last_now) return 0;
     h->deadline = deadline; h->step = 0; h->divisor = (uint8_t)divisor;
-    h->request = (struct sunxi_sdio_request){0}; h->result = (struct sunxi_sdio_result){0};
-    h->state = SUNXI_SDIO_WIDENING; return 1;
-}
-/* High speed in the new timing mode (bit 31), data and command sample phase 1 (bits 9:8 and 5:4); bit 0 clear, as
- * the microSD core writes it (sunxi_mmc.c). The other NTSR bits are kept. */
-#define HIGH_SPEED_FIELDS (START | 0x331u)
-#define HIGH_SPEED_NTSR (START | 0x110u)
-int sunxi_sdio_high_speed(struct sunxi_sdio *h, unsigned divisor, uint64_t deadline)
-{
-    if (!h || h->entered || h->state != SUNXI_SDIO_READY || !h->wide || h->high_speed || !h->config.ops.module ||
-        divisor < 4 || divisor > 7 || deadline <= h->last_now) return 0;
-    h->deadline = deadline; h->step = 0; h->divisor = (uint8_t)divisor; h->high_speed = 1;
     h->request = (struct sunxi_sdio_request){0}; h->result = (struct sunxi_sdio_result){0};
     h->state = SUNXI_SDIO_WIDENING; return 1;
 }
@@ -401,7 +541,6 @@ static void widen_step(struct sunxi_sdio *h)
         if (!time_limit(h)) return;
         h->step = 2; return;
     case 2:
-        if (h->high_speed && (!rd(h, NTSR, &value) || !wr(h, NTSR, (value & ~HIGH_SPEED_FIELDS) | HIGH_SPEED_NTSR))) return;
         if (!wr(h, WIDTH, 1) || !wr(h, CLKCR, 1u << 16) || !barrier(h) || !wr(h, CMD, UPDATE)) return;
         h->step = 3; return;
     default:
@@ -411,7 +550,7 @@ static void widen_step(struct sunxi_sdio *h)
         if (!rd(h, CLKCR, &clock) || !rd(h, WIDTH, &width) || !rd(h, DRIVE, &drive) ||
             !rd(h, SAMPLE, &sample) || !rd(h, NTSR, &timing)) return;
         if (clock != (1u << 16) || width != 1 || (drive & DRIVE_PH180) != DRIVE_PH180 ||
-            (sample & SAMPLE_DELAY) != (1u << 7) || (h->high_speed ? (timing & HIGH_SPEED_FIELDS) != HIGH_SPEED_NTSR : (timing & START) != 0)) {
+            (sample & SAMPLE_DELAY) != (1u << 7) || (timing & START) != 0) {
             sunxi_sdio_stop(h, SUNXI_SDIO_SETUP_ERROR); return;
         }
         h->card_hz = 400000000u / (2u * divisor); h->wide = 1; h->state = SUNXI_SDIO_READY; return;
@@ -519,12 +658,12 @@ static void transfer_step(struct sunxi_sdio *h)
          * Current-state, ready, ECC-disabled and other status bits are not errors. */
         uint32_t errors = (h->request.command == 52 || h->request.command == 53) ? 0xcb00u :
                           h->request.command == 3 ? 0xe000u : h->request.command == 7 ? 0xfdff0000u : 0;
-        if (h->result.response & errors) { sunxi_sdio_stop(h, SUNXI_SDIO_RESPONSE_ERROR); return; }
+        if (h->result.response & errors) { if (!trial_end(h, SUNXI_SDIO_RESPONSE_ERROR)) sunxi_sdio_stop(h, SUNXI_SDIO_RESPONSE_ERROR); return; }
     }
     /* A request record retains these bits. Leaving an accounted CMD_DONE
      * asserted would wake the owner repeatedly while its FIFO is empty. */
     if(h->events&&!wr(h,RINT,raw&0xffffu))return;
-    if (h->result.transferred < h->request.bytes && !(h->config.dma ? sdio_dma_step(h) : fifo_step(h))) return;
+    if (h->result.transferred < h->request.bytes && !(dma_request(h) ? sdio_dma_step(h) : fifo_step(h))) return;
     if (!h->response_seen || (h->request.bytes &&
         (!(h->result.interrupts & DATA_OVER) || h->result.transferred != h->request.bytes))) return;
     if (!rd(h, STATUS, &status)) return;
@@ -535,6 +674,7 @@ static void transfer_step(struct sunxi_sdio *h)
     h->result.interrupts |= raw; h->sdio_pending |= (raw & SDIO_IRQ) != 0;
     if (raw & ERRORS) { controller_fault(h, raw); return; }
     if (!wr(h, RINT, h->result.interrupts & 0xffffu)) return;
+    if ((h->request.argument & START) && h->request.bytes && h->timing == SUNXI_SDIO_TUNED && !tuned_write(h, 0)) return;
     h->state = SUNXI_SDIO_DONE;
 }
 void sunxi_sdio_poll(struct sunxi_sdio *h)
@@ -546,9 +686,12 @@ void sunxi_sdio_poll(struct sunxi_sdio *h)
     uint8_t step = h->step, seen = h->response_seen;
     size_t moved = h->result.transferred;
     if (!time_limit(h)) goto out;
+    if ((h->state == SUNXI_SDIO_QUEUED || h->state == SUNXI_SDIO_ACTIVE) && h->trial &&
+        h->last_now - h->submitted >= SUNXI_SDIO_TRIAL_US) { (void)trial_end(h, SUNXI_SDIO_TIMEOUT); goto out; }
     switch (h->state) {
     case SUNXI_SDIO_PREPARING: prepare_step(h); break;
     case SUNXI_SDIO_WIDENING: widen_step(h); break;
+    case SUNXI_SDIO_RETIMING: retime_step(h); break;
     case SUNXI_SDIO_QUIESCING: quiesce_step(h); break;
     case SUNXI_SDIO_QUEUED: issue_step(h); break;
     case SUNXI_SDIO_ACTIVE: transfer_step(h); break;
@@ -592,6 +735,8 @@ int sunxi_sdio_event_prepare(struct sunxi_sdio *h,uint64_t *until)
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)until,sizeof(*until))||
        !h->events||h->entered||h->state==SUNXI_SDIO_FAULT)return -1;
     *until=h->deadline;
+    if((h->state==SUNXI_SDIO_QUEUED||h->state==SUNXI_SDIO_ACTIVE)&&h->trial&&
+       (!*until||h->submitted+SUNXI_SDIO_TRIAL_US<*until))*until=h->submitted+SUNXI_SDIO_TRIAL_US;
     if(h->state==SUNXI_SDIO_UNPREPARED||h->state==SUNXI_SDIO_QUIESCED)return 0;
     if(h->state==SUNXI_SDIO_DONE)return 1;
     uint64_t now;
@@ -605,7 +750,7 @@ int sunxi_sdio_event_prepare(struct sunxi_sdio *h,uint64_t *until)
         if(raw&mask)return 1;
         if(function)return 1;
         if(h->state==SUNXI_SDIO_READY)return 0;
-        if(h->config.dma&&h->result.transferred<h->request.bytes){
+        if(dma_request(h)&&h->result.transferred<h->request.bytes){
             /* A DMA read ends on the IDMAC's receive interrupt (IDIE), after data-over. Closed descriptors and a
              * write's DAT0 release trail the completion bits and raise nothing: those are observed. */
             uint32_t idst;

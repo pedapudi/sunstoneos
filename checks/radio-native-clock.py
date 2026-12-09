@@ -95,9 +95,9 @@ def main():
         case(name,value,expected,old)
         if expected:
             old=value
-    for value in (0x1d,0x8000001d,0x01000007,0x81000007):
+    for value in (0x1d,0x8000001d,0x01000007,0x81000007,0x81000003,0x81000000,0x82000000):
         case('exact-'+hex(value),value,int(not a.baseline or (value&0x7fffffff)==0x1d))
-    for value in (0,0x8000001c,0x81000008,0x82000007,0x81000107,0x89000007):
+    for value in (0,0x8000001c,0x81000008,0x82000007,0x81000107,0x89000007,0x81000001,0x82000003,0x83000000):
         case('unsupported-'+hex(value),value,0)
     case('unowned-bit-changed',0x8010001d,0)
     case('bus-gate-reset',0x10001,1,old=0,address=MODULE+12)

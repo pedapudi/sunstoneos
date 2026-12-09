@@ -10,7 +10,17 @@
 #define MODULE_24M (BIT(31)|29) /* SYS24M, N=1, M=30: 800 kHz module clock. */
 #define RADIO_IO_CODE 13u /* BLDO5 selector for 1.8 V, as the vendor wlan_power_vol = 1800000. */
 #define WIDE_DIVISOR 8u /* PERI0 400 MHz / 8: 50 MHz module, 25 MHz card clock, default speed. */
-#define HS_DIVISOR 4u /* PERI0 400 MHz / 4: 100 MHz module, 50 MHz card clock, the SDIO high-speed limit. */
+/* The bus points, slowest first, and how each is set: the controller timing, the card's CCCR 0x13 bus speed select
+ * (bits 3:1: 0 default speed, 1 high speed, 3 SDR104), the SMHC1 parent (1 PERI0 400 MHz, 2 PERI0 300 MHz) and
+ * divisor, and the module rate; the card clock is half of it. 200 MHz is the vendor's point for this module
+ * (sunxi-mmc-v5p3x.c asks for twice 208 MHz and gets the 400 MHz parent undivided); 150 MHz is the point the microSD
+ * runs SDR104 at on PERI0 300 MHz. Both parents are branches of the PERI0 PLL the radio already leases. */
+enum { POINT_25, POINT_50, POINT_150, POINT_200 };
+static const struct bus_point { uint8_t timing, select, source, divisor; uint32_t module_hz; } points[4] = {
+    {SUNXI_SDIO_DEFAULT_SPEED, 0, 1, WIDE_DIVISOR, 50000000u},
+    {SUNXI_SDIO_HIGH_SPEED, 1, 1, 4, 100000000u},
+    {SUNXI_SDIO_TUNED, 3, 2, 1, 300000000u},
+    {SUNXI_SDIO_TUNED, 3, 1, 1, 400000000u}};
 static const uint32_t fabric_off[]={0x500,0x580,0x588};
 static const uint32_t fabric_mask[]={0x0300001f,0x8700001f,0x8700001f};
 static const uint32_t parent_mhz[3][8]={
@@ -259,6 +269,7 @@ static int host_time(void *cookie,uint64_t *out)
     if(!timely(p)){fail(p);return 0;}
     if((p->host.state==SUNXI_SDIO_PREPARING||p->host.state==SUNXI_SDIO_QUEUED||
         p->host.state==SUNXI_SDIO_ACTIVE||p->host.state==SUNXI_SDIO_DONE||p->host.state==SUNXI_SDIO_WIDENING||
+        p->host.state==SUNXI_SDIO_RETIMING||
         p->host.state==SUNXI_SDIO_QUIESCING)&&
         p->last_now>=p->host.deadline) {
         host_timeout_capture(p,seen);
@@ -293,15 +304,27 @@ int a733_radio_platform_sdio_irq_view(struct a733_radio_platform *p,uint32_t *ra
     return ok;
 }
 static int host_write(void *p,uint32_t off,uint32_t v){return host_access(p,off,&v,1);}
-/* Runs only from the widening or high-speed controller poll, with the platform register
+/* PERI0_300M is PERI0_2X/4 (ccu-sun60iw2.c pll_peri0_600m and 300m); its auto gates are 0x1908 bits 11, 9, 5 and 4,
+ * as the microSD platform checks them (a733_mmc_platform.c peri300). 1 running, 0 absent, -1 failure. */
+static int peri300(struct a733_radio_platform *p)
+{
+    uint32_t pll,gate,status,required=BIT(11)|BIT(9)|BIT(5)|BIT(4);
+    if(!rd(p,CCU+0xa0,&pll)||!rd(p,CCU+0x1908,&gate)||!rd(p,CCU+0x1988,&status))return -1;
+    unsigned n=((pll>>8)&255)+1,div=(((pll>>20)&7)+1)*4;
+    return (pll&0xfe000002u)==0xfe000000u&&(gate&(required|(required<<16)))==(required|(required<<16))&&
+        (status&(required<<16))==(required<<16)&&24u*n==300u*div;
+}
+/* Runs only from the widening or retiming controller poll, with the platform register
  * lock held. Card output is stopped; the shared PERI0 parent is never written.
  * Each readback becomes live state, so a failed later step retains it. */
 static int host_module(void *cookie,unsigned divisor)
 {
     struct a733_radio_platform *p=cookie;
+    const unsigned source=p->stage==RSTAGE_WIDENING?1u:points[p->point].source;
     if(p->fault||p->ops.current(p->cookie)!=1||!p->core_call||!p->held||!p->four_bit||
-        !((p->stage==RSTAGE_WIDENING&&divisor==WIDE_DIVISOR)||(p->stage==RSTAGE_HS_CLOCKING&&divisor==HS_DIVISOR))||p->pins->failed||!timely(p)||!profile(p)){fail(p);return 0;}
-    uint32_t old=p->running_module,next=UINT32_C(0x81000000)|(divisor-1);
+        !((p->stage==RSTAGE_WIDENING&&divisor==WIDE_DIVISOR)||(p->stage==RSTAGE_RETIMING&&divisor==points[p->point].divisor))||
+        p->pins->failed||!timely(p)||!profile(p)||(source==2&&peri300(p)!=1)){fail(p);return 0;}
+    uint32_t old=p->running_module,next=BIT(31)|source<<24|(divisor-1);
     if(!update(p,CCU+0xd10,0x87001f1f,old,old&~BIT(31))||
         !update(p,CCU+0xd10,0x87001f1f,old&~BIT(31),next&~BIT(31))||
         !update(p,CCU+0xd10,0x87001f1f,next&~BIT(31),next)||!profile(p)||p->pins->failed||!timely(p)){fail(p);return 0;}
@@ -573,8 +596,74 @@ static int cccr_access(struct a733_radio_platform *p,unsigned address,int write,
     if(p->host.state==SUNXI_SDIO_FAULT)return -1;
     if(p->host.state!=SUNXI_SDIO_DONE)return 0;
     struct sunxi_sdio_result result;
-    if(!sunxi_sdio_take_result(&p->host,&result))return -1;
+    if(!sunxi_sdio_take_result(&p->host,&result)||result.error)return -1;
     p->card_pending=0;*out=(uint8_t)result.response;return 1;
+}
+/* The bus check at the host point, one CMD53 per step through the FIFO, in the trial: 0 reads 512 bytes of the
+ * common CIS from the CIS pointer, 1 reads CCCR 0x10..0x13 (function 0 block size, power control, bus speed), 2
+ * writes those four bytes back as last known, 3 reads them again. At 25 MHz steps 0 and 1 keep what they read; every
+ * other read must equal what is kept. A write whose CRC the card rejects changes nothing. Returns 1 when all four
+ * passed, 2 when one failed (recorded), 0 while pending, -1 on a platform failure. */
+static int probe(struct a733_radio_platform *p)
+{
+    const unsigned step=p->probe_step,keep=p->point==POINT_25&&!p->reads_done;
+    uint8_t *data=step?p->cccr_probe:p->probe_data;
+    if(!p->card_pending) {
+        const uint32_t address=step?0x10u:p->card.functions[0].cis_address;
+        const struct sunxi_sdio_request r={.argument=(step==2?BIT(31):0u)|BIT(26)|address<<9|(step?4u:0u),.command=53,
+            .pio=1,.data=step==2?p->cccr_reference:data,.bytes=step?4u:512u};
+        if(address>0x1ffffu||!sunxi_sdio_submit(&p->host,&r,p->deadline))return -1;
+        p->card_pending=1;return 0;
+    }
+    p->core_call=1;sunxi_sdio_poll(&p->host);p->core_call=0;
+    if(p->host.state==SUNXI_SDIO_FAULT)return -1;
+    if(p->host.state!=SUNXI_SDIO_DONE)return 0;
+    struct sunxi_sdio_result result;
+    if(!sunxi_sdio_take_result(&p->host,&result))return -1;
+    p->card_pending=0;
+    const uint8_t *kept=step?p->cccr_reference:p->reference;
+    const unsigned bytes=step?4u:512u,compare=step!=2&&!(keep&&step<2);
+    uint8_t *store=step?p->cccr_reference:p->reference;
+    unsigned differs=0;
+    for(unsigned i=0;i<bytes&&!result.error;++i){if(compare)differs|=data[i]!=kept[i];else if(keep&&step<2)store[i]=data[i];}
+    if(result.error||differs) {
+        if(!p->fail_step){p->fail_point=(uint8_t)p->point;p->fail_step=(uint8_t)(step+1);
+            p->fail_error=(uint8_t)result.error;p->fail_interrupts=(uint16_t)result.interrupts;}
+        return 2;
+    }
+    if(++p->probe_step<4)return 0;
+    return 1;
+}
+/* The next step toward the point being tried: the card's bus speed select is raised before the clock and lowered
+ * after it; a controller left mid-transfer by a failed check is reset at its point; an SDR104 point is swept; then
+ * the bus check, and once CCCR 0x13 to 0x15 are read and the point checked, READY. */
+static int advance(struct a733_radio_platform *p)
+{
+    const struct bus_point *b=&points[p->point];
+    if(b->select>p->card_select){p->stage=RSTAGE_SPEED_WRITE;return 1;}
+    if(p->host_point!=p->point||p->host.dirty) {
+        const unsigned change=p->host_point!=p->point;
+        if(!sunxi_sdio_retime(&p->host,b->timing,change?b->divisor:0u,b->module_hz,p->deadline))return 0;
+        p->host_point=p->point;p->tuned=0;p->probed=0;p->stage=RSTAGE_RETIMING;return 1;
+    }
+    if(b->select<p->card_select){p->stage=RSTAGE_SPEED_WRITE;return 1;}
+    if(b->timing==SUNXI_SDIO_TUNED&&!p->tuned) {
+        if(!sunxi_sdio_tune(&p->host,p->deadline))return 0;
+        p->stage=RSTAGE_TUNING;return 1;
+    }
+    if(p->checks&&!p->probed){p->probe_step=0;p->stage=RSTAGE_PROBE;return 1;}
+    if(!p->reads_done){p->stage=RSTAGE_SPEED_READ;return 1;}
+    if(!sunxi_sdio_trial(&p->host,0))return 0;
+    p->settled_hz=p->host.card_hz;p->stage=RSTAGE_READY;return 1;
+}
+/* The point being tried failed: the next slower one the card and the clocks offer. 0 when none is left. */
+static int lower(struct a733_radio_platform *p)
+{
+    if(p->point==POINT_25)return 0;
+    unsigned next=p->point-1;
+    if(next==POINT_150&&!p->fast300)next=POINT_50;
+    if(next==POINT_50&&!(p->bus_speed&1u))next=POINT_25;
+    p->point=next;p->tried|=(uint8_t)(1u<<next);return 1;
 }
 static enum a733_radio_platform_result controller(struct a733_radio_platform *p)
 {
@@ -583,8 +672,8 @@ static enum a733_radio_platform_result controller(struct a733_radio_platform *p)
     if(locked<0)return fail(p);
     if(!locked)return A733_RADIO_BUSY;
     if(p->pins->failed||!timely(p))return fail(p);
-    /* Only the module-clock changes inside widening and high speed write shared CCU state. */
-    if(p->stage!=RSTAGE_WIDENING&&p->stage!=RSTAGE_HS_CLOCKING){p->ops.leave(p->cookie);p->held=0;}
+    /* Only the module-clock changes inside widening and retiming write shared CCU state. */
+    if(p->stage!=RSTAGE_WIDENING&&p->stage!=RSTAGE_RETIMING){p->ops.leave(p->cookie);p->held=0;}
     if(p->stage==RSTAGE_PREPARE) {
         if(!sunxi_sdio_prepare(&p->host,p->deadline))return fail(p);
         p->stage=RSTAGE_PREPARING;
@@ -607,41 +696,68 @@ static enum a733_radio_platform_result controller(struct a733_radio_platform *p)
         if(r) {
             if(p->stage==RSTAGE_WIDE_READ){p->bus_interface=value;p->stage=RSTAGE_WIDE_WRITE;}
             else if((value&3u)!=2u)return fail(p);
-            else p->stage=p->stage==RSTAGE_WIDE_WRITE?RSTAGE_WIDEN:RSTAGE_HS_READ;
+            else if(p->stage==RSTAGE_WIDE_WRITE)p->stage=RSTAGE_WIDEN;
+            else {
+                /* Four bits at 25 MHz: the bus check there becomes the reference, in the trial. */
+                if(!sunxi_sdio_trial(&p->host,1))return fail(p);
+                p->point=p->host_point=POINT_25;p->checks=1;p->tried=1;
+                if(!advance(p))return fail(p);
+            }
         }
-    } else if(p->stage==RSTAGE_HS_READ||p->stage==RSTAGE_HS_WRITE||p->stage==RSTAGE_HS_VERIFY) {
-        /* CCCR 0x13: bit 0 SHS, the card supports high speed; bit 1 EHS selects it. The write reads back. */
+    } else if(p->stage==RSTAGE_SPEED_READ||p->stage==RSTAGE_UHS_READ||p->stage==RSTAGE_DRIVE_READ||p->stage==RSTAGE_SPEED_WRITE) {
+        /* CCCR 0x13 (bit 0 SHS, bits 3:1 bus speed select), 0x14 (bit 1 SDR104) and 0x15 (driver strengths). The
+         * select is written read-after-write; a card that does not take it is tried one point slower. */
+        const unsigned address=p->stage==RSTAGE_UHS_READ?0x14u:p->stage==RSTAGE_DRIVE_READ?0x15u:0x13u,
+            write=p->stage==RSTAGE_SPEED_WRITE,select=points[p->point].select;
         uint8_t value=0;
-        int r=cccr_access(p,0x13,p->stage==RSTAGE_HS_WRITE,(uint8_t)(p->bus_speed|2u),&value);
+        int r=cccr_access(p,address,write,(uint8_t)((p->bus_speed&~0x0eu)|select<<1),&value);
         if(r<0)return fail(p);
         if(r) {
-            if(p->stage==RSTAGE_HS_READ){p->bus_speed=value;p->stage=value&1u?RSTAGE_HS_WRITE:RSTAGE_UHS_READ;}
-            else if((value&3u)!=3u)return fail(p);
-            else{p->bus_speed=value;p->stage=p->stage==RSTAGE_HS_WRITE?RSTAGE_HS_CLOCK:RSTAGE_UHS_READ;}
+            if(address==0x14u){p->uhs_support=value;p->stage=RSTAGE_DRIVE_READ;}
+            else if(address==0x15u) {
+                p->drive_strength=value;p->reads_done=1;
+                /* SDR104 needs the card's I/O at 1.8 V already (S18A clear: no CMD11) and the card's support. */
+                p->point=!(p->card.ocr&BIT(24))&&(p->uhs_support&2u)?POINT_200:p->bus_speed&1u?POINT_50:POINT_25;
+                p->tried|=(uint8_t)(1u<<p->point);
+                if(!advance(p))return fail(p);
+            } else {
+                p->bus_speed=value;p->card_select=(value>>1)&7u;p->cccr_reference[3]=value;
+                if(!write)p->stage=RSTAGE_UHS_READ;
+                else if((p->card_select!=select&&!lower(p))||!advance(p))return fail(p);
+            }
         }
-    } else if(p->stage==RSTAGE_UHS_READ||p->stage==RSTAGE_DRIVE_READ) {
-        /* Observation only, for the record: CCCR 0x14 (UHS modes supported) and 0x15 (driver strengths). */
-        uint8_t value=0;
-        int r=cccr_access(p,p->stage==RSTAGE_UHS_READ?0x14u:0x15u,0,0,&value);
+    } else if(p->stage==RSTAGE_PROBE) {
+        int r=probe(p);
         if(r<0)return fail(p);
-        if(r){
-            if(p->stage==RSTAGE_UHS_READ){p->uhs_support=value;p->stage=RSTAGE_DRIVE_READ;}
-            else{p->drive_strength=value;p->stage=RSTAGE_READY;}
+        if(r==1){p->probed=1;p->passed|=(uint8_t)(1u<<p->point);if(!advance(p))return fail(p);}
+        else if(r==2) {
+            if(p->point==POINT_25&&!p->reads_done)p->checks=0;
+            else if(!lower(p))return fail(p);
+            p->probed=1;if(!advance(p))return fail(p);
         }
-    } else if(p->stage==RSTAGE_HS_CLOCK) {
-        if(!sunxi_sdio_high_speed(&p->host,HS_DIVISOR,p->deadline))return fail(p);
-        p->stage=RSTAGE_HS_CLOCKING;
-    } else if(p->stage==RSTAGE_HS_CLOCKING) {
+    } else if(p->stage==RSTAGE_RETIMING||p->stage==RSTAGE_TUNING) {
         p->core_call=1;sunxi_sdio_poll(&p->host);p->core_call=0;
         if(p->host.state==SUNXI_SDIO_FAULT)return fail(p);
-        if(p->host.state==SUNXI_SDIO_READY)p->stage=RSTAGE_HS_VERIFY;
+        if(p->host.state==SUNXI_SDIO_READY) {
+            if(p->stage==RSTAGE_TUNING) {
+                const unsigned i=p->point==POINT_200;
+                p->tune_start[i]=p->host.tune_start;p->tune_width[i]=p->host.tune_width;p->tuned=1;
+                if(p->host.tune_width<SUNXI_SDIO_TUNE_WINDOW&&!lower(p))return fail(p);
+            }
+            if(!advance(p))return fail(p);
+        }
     } else if(p->stage==RSTAGE_WIDEN) {
         if(!sunxi_sdio_widen(&p->host,WIDE_DIVISOR,p->deadline))return fail(p);
         p->stage=RSTAGE_WIDENING;
     } else if(p->stage==RSTAGE_WIDENING) {
         p->core_call=1;sunxi_sdio_poll(&p->host);p->core_call=0;
         if(p->host.state==SUNXI_SDIO_FAULT)return fail(p);
-        if(p->host.state==SUNXI_SDIO_READY)p->stage=RSTAGE_WIDE_VERIFY;
+        if(p->host.state==SUNXI_SDIO_READY) {
+            /* Whether the 150 MHz point's parent runs, read while the register lock is held. */
+            int fast=peri300(p);
+            if(fast<0)return fail(p);
+            p->fast300=(unsigned)fast;p->stage=RSTAGE_WIDE_VERIFY;
+        }
     } else return fail(p);
     if(!timely(p)||p->fault)return fail(p);
     return p->stage==RSTAGE_READY?A733_RADIO_READY:A733_RADIO_PENDING;
@@ -705,7 +821,7 @@ static enum a733_radio_platform_result stop_poll(struct a733_radio_platform *p)
             int live=clock_live(p);if(live<0)return fail(p);if(!live)return A733_RADIO_BUSY;
             int locked=lock(p);if(locked<0)return fail(p);if(!locked)return A733_RADIO_BUSY;
             if(p->pins->failed)return fail(p);
-            if(p->host.state!=SUNXI_SDIO_WIDENING){p->ops.leave(p->cookie);p->held=0;}
+            if(p->host.state!=SUNXI_SDIO_WIDENING&&p->host.state!=SUNXI_SDIO_RETIMING){p->ops.leave(p->cookie);p->held=0;}
             p->core_call=1;sunxi_sdio_poll(&p->host);p->core_call=0;
             if(p->host.state==SUNXI_SDIO_FAULT||!timely(p))return fail(p);
             if(p->host.state==SUNXI_SDIO_DONE){

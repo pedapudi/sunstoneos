@@ -31,10 +31,12 @@ struct a733_radio_platform_config {
 /* Platform startup stages, in order; READY is the last. Public so a result record can name the stage reached. */
 enum a733_radio_platform_stage {
     RSTAGE_ACQUIRE, RSTAGE_RESERVE_RAILS, RSTAGE_WAIT_RAILS, RSTAGE_ADMIT, RSTAGE_RAILS, RSTAGE_BASELINE, RSTAGE_GIC_WAIT, RSTAGE_GUARD, RSTAGE_PINS, RSTAGE_POWER_ON, RSTAGE_POWER_WAIT, RSTAGE_VERIFY_RAILS, RSTAGE_SUPPLY_WAIT, RSTAGE_ENABLE_MODULE, RSTAGE_MODULE_SETTLE, RSTAGE_BUS_GATE, RSTAGE_RESET_WAIT, RSTAGE_RESET_RELEASE, RSTAGE_PREPARE, RSTAGE_PREPARING, RSTAGE_ENUMERATE, RSTAGE_ENUMERATING, RSTAGE_WIDE_READ, RSTAGE_WIDE_WRITE, RSTAGE_WIDEN, RSTAGE_WIDENING, RSTAGE_WIDE_VERIFY,
-    /* High speed when the card supports it (CCCR 0x13 SHS): read, set EHS, change the clock, read EHS at the new clock. */
-    RSTAGE_HS_READ, RSTAGE_HS_WRITE, RSTAGE_HS_CLOCK, RSTAGE_HS_CLOCKING, RSTAGE_HS_VERIFY,
-    /* Read CCCR 0x14 and 0x15 for the record. */
-    RSTAGE_UHS_READ, RSTAGE_DRIVE_READ, RSTAGE_READY,
+    /* The bus speed, decided on the board (docs/radio-platform.md): the bus check at 25 MHz, CCCR 0x13, 0x14 and 0x15,
+     * then toward the fastest point the card offers, with the card's bus speed select written before a faster clock
+     * and after a slower one, a sweep at an SDR104 point and the bus check at each point; a point that fails gives
+     * way to the next slower one. */
+    RSTAGE_PROBE, RSTAGE_SPEED_READ, RSTAGE_UHS_READ, RSTAGE_DRIVE_READ, RSTAGE_SPEED_WRITE, RSTAGE_RETIMING,
+    RSTAGE_TUNING, RSTAGE_READY,
     /* Shutdown, in order: PM1 low, controller quiesce, module and bus clocks off, BLDO5 off, DOWN. */
     RSTAGE_SHUTDOWN_PM1, RSTAGE_SHUTDOWN_CONTROLLER, RSTAGE_SHUTDOWN_CONTROLLER_WAIT, RSTAGE_SHUTDOWN_CLOCKS,
     RSTAGE_SHUTDOWN_POWER, RSTAGE_SHUTDOWN_POWER_WAIT, RSTAGE_DOWN,
@@ -141,6 +143,20 @@ struct a733_radio_platform {
     uint32_t selected_mhz[3],initial_module,initial_bus,running_module;
     unsigned initialized,stage,fault,held,retained,core_call,rail_count,rail_index,rail_retained;
     unsigned four_bit,card_pending,bus_interface,bus_speed,uhs_support,drive_strength,power_on,rail_verify,guard_done,first_run_guard;
+    /* The bus point: point, the one being tried (enum in a733_radio_platform.c: 0 25 MHz, 1 50 MHz high speed, 2
+     * 150 MHz SDR104, 3 200 MHz SDR104); host_point, the controller's; card_select, the card's CCCR 0x13 bus speed
+     * select; tuned and probed, the host point's sweep and bus check are done; checks, the bus check at 25 MHz
+     * worked, so every other point is checked against it; reads_done, CCCR 0x13 to 0x15 have been read; probe_step,
+     * the bus check's request in flight; fast300, PERI0 300 MHz ran when widening finished. */
+    unsigned point,host_point,card_select,tuned,probed,checks,reads_done,probe_step,fast300;
+    /* The record of the decision (a733_radio_result.h): the sweeps at 150 and 200 MHz (index 0 and 1), the points
+     * tried and those whose check passed (bit per point), the card clock settled on, and the first failed check:
+     * point, request, enum sunxi_sdio_error (0 when the data differed) and the raw interrupt bits. */
+    uint8_t tune_start[2],tune_width[2],tried,passed,fail_point,fail_step,fail_error;
+    uint16_t fail_interrupts;
+    uint32_t settled_hz;
+    /* The bus check's data: the common CIS and CCCR 0x10..0x13 as read at 25 MHz, and the reads at a later point. */
+    uint8_t reference[512],probe_data[512],cccr_reference[4],cccr_probe[4];
     /* already_on: the first-run guard found BLDO5 on at 1.8V with PG at 1.8V (a reset left it on), so the two
      * power-on writes are skipped. aborting/abort_done/abort_flags: the failure shutdown (bit0 ran, bit1 PM1 low,
      * bit2 clocks off, bit3 BLDO5 off; all of bits 1 to 3 that applied read back matched sets bit4). */
@@ -188,13 +204,14 @@ int a733_radio_platform_bluetooth_stop(struct a733_radio_platform *,const struct
 int a733_radio_platform_stop(struct a733_radio_platform *,const struct a733_radio_borrow *,uint64_t deadline);
 int a733_radio_platform_stop_release(struct a733_radio_platform *,const struct a733_radio_borrow *);
 enum a733_radio_platform_result a733_radio_platform_stop_held(struct a733_radio_platform *,const struct a733_radio_borrow *);
-/* Request four-bit default speed before the first poll. Adds the shared PERI0
+/* Request four-bit operation before the first poll. Adds the shared PERI0
  * lease scope and its 400 MHz branch to every clock observation. After
  * enumeration of a full-speed card, the platform sets CCCR bus width to four
  * bits (read-after-write), switches SMHC1 to PERI0 400 MHz / 8 under the register
- * lock, verifies the controller, and rereads CCCR: a 25 MHz card clock. A card with
- * high speed (CCCR 0x13 SHS) then gets EHS, PERI0 400 MHz / 4 and the high-speed
- * timing (sunxi_sdio_high_speed), and a CCCR 0x13 reread at 50 MHz before READY.
+ * lock, verifies the controller, and rereads CCCR: a 25 MHz card clock. It then
+ * decides the bus speed on the board (the RSTAGE_PROBE stages): SDR104 at 200 MHz,
+ * then 150 MHz, when the card answers S18A clear and offers SDR104, otherwise high
+ * speed at 50 MHz when it offers that, each point kept only if its checks pass.
  * A low-speed card stays at one bit. */
 int a733_radio_platform_four_bit(struct a733_radio_platform *);
 /* Request the first-run guard before the first poll (kept out of the wire

@@ -21,7 +21,15 @@
 enum sunxi_sdio_state { SUNXI_SDIO_UNPREPARED, SUNXI_SDIO_PREPARING,
     SUNXI_SDIO_READY, SUNXI_SDIO_QUEUED, SUNXI_SDIO_ACTIVE,
     SUNXI_SDIO_DONE, SUNXI_SDIO_FAULT, SUNXI_SDIO_WIDENING,
-    SUNXI_SDIO_QUIESCING, SUNXI_SDIO_QUIESCED };
+    SUNXI_SDIO_QUIESCING, SUNXI_SDIO_QUIESCED, SUNXI_SDIO_RETIMING };
+/* The bus timing after widening (sunxi_sdio_retime). DEFAULT_SPEED: the old timing mode (NTSR bit 31 clear) with the
+ * delays from prepare, as widening leaves it. HIGH_SPEED: the new timing mode with data and command sample phase 1
+ * (NTSR 0x80000110), the vendor's 52 MHz row (sunxi-mmc-v5p3x.c mmc_clk_52M), as the microSD core runs high speed.
+ * TUNED: SDR104, as the microSD core runs it (docs/sd-card.md section 4): reads and commands in the old timing mode
+ * with phases 0 and the sample delay that tuning chose (SAMP_DL 0x80 | delay); each CMD53 write in the new timing
+ * mode with phases 0 and SAMP_DL 0x80, restored when the write ends, because the old mode does not see the card's CRC
+ * status token at 100 and 150 MHz on the microSD. Every timing keeps both outputs at 180 degrees. */
+enum sunxi_sdio_timing { SUNXI_SDIO_DEFAULT_SPEED, SUNXI_SDIO_HIGH_SPEED, SUNXI_SDIO_TUNED };
 enum sunxi_sdio_error { SUNXI_SDIO_NO_ERROR, SUNXI_SDIO_IO_ERROR,
     SUNXI_SDIO_TIMEOUT, SUNXI_SDIO_CLOCK_ERROR, SUNXI_SDIO_VARIANT_ERROR,
     SUNXI_SDIO_SETUP_ERROR, SUNXI_SDIO_CONTROLLER_ERROR,
@@ -59,6 +67,9 @@ struct sunxi_sdio_config {
 struct sunxi_sdio_request {
     uint32_t argument;
     uint8_t command; /* Only CMD3, CMD5, CMD7, CMD52, CMD53. */
+    /* Move this CMD53's data through the FIFO by the CPU even when the controller is configured for DMA. Only such a
+     * request may address function 0, whose common area the platform's bus checks read and write. */
+    uint8_t pio;
     uint16_t block_bytes; /* CMD53 block mode only; 4..512, multiple of 4. */
     /* CMD53: borrowed exclusively through completion/fault. With DMA it is 64-byte aligned and below 16 GiB, and the
      * caller owns its length rounded up to 64 bytes, which the cache maintenance covers. */
@@ -81,7 +92,22 @@ struct sunxi_sdio {
     uint64_t progress; /* Owner-only count of polls that changed state or moved FIFO words. */
     uint32_t version, card_hz;
     uint8_t step, response_seen, sdio_pending, entered, initialized, wide, divisor;
-    uint8_t high_speed; /* sunxi_sdio_high_speed has run: new timing mode at the high-speed card clock */
+    /* sunxi_sdio_trial: while set, a request that ends in a controller or response error, or is still open
+     * SUNXI_SDIO_TRIAL_US after it was accepted, ends in DONE with the error in its result instead of a fault, and
+     * dirty is set: the controller may be mid-transfer, and only sunxi_sdio_retime, which begins with a controller
+     * reset, is accepted until it has run. */
+    uint8_t trial, dirty;
+    /* The timing in effect (enum sunxi_sdio_timing), and for TUNED the sample delay tuning chose. */
+    uint8_t timing, sample_delay;
+    /* The last tuning sweep: tune_map bit d set when all SUNXI_SDIO_TUNE_REPEATS tuning blocks read at sample delay d
+     * matched; tune_start and tune_width, the first longest run of passing delays. */
+    uint64_t tune_map;
+    uint8_t tune_start, tune_width;
+    /* Progress of a retime or sweep: the module change it still owes, whether it is sweeping, the delay and repeat
+     * under test, the time the current CMD19 was issued, and the pending timing, module divisor and module rate. */
+    uint8_t module_change, tuning, tune_delay, tune_repeat, next_timing;
+    uint32_t next_module_hz;
+    uint64_t attempt_at;
     uint8_t dma_received; /* The current DMA read's last descriptor has closed (IDST receive interrupt seen). */
     uint8_t events,event_live;
     /* The card-read threshold register (THLD) as found, restored by quiesce once a read has set it. */
@@ -128,12 +154,28 @@ int sunxi_sdio_submit(struct sunxi_sdio *, const struct sunxi_sdio_request *, ui
  * width, delays and timing mode. Failure is terminal like any request;
  * the card keeps its four-bit setting and no automatic one-bit fallback exists. */
 int sunxi_sdio_widen(struct sunxi_sdio *, unsigned divisor, uint64_t deadline);
-/* READY, four-bit, once, after the owner has set the card's CCCR high-speed enable (EHS, address 0x13 bit 1). Poll
- * stops the card clock as widening does, has ops.module select PERI0 400 MHz divided by 4..7, and restarts the clock
- * in the new timing mode with data and command sample phase 1 (NTSR bits 31, 9:8 and 5:4 as 0x80000110) and both outputs at 180 degrees:
- * the vendor's 52 MHz row (sunxi-mmc-v5p3x.c mmc_clk_52M), as the microSD core runs high speed (docs/sd-card.md).
- * The card clock is 400 MHz / (2 x divisor), at most 50 MHz, the SDIO high-speed limit. READY follows readback. */
-int sunxi_sdio_high_speed(struct sunxi_sdio *, unsigned divisor, uint64_t deadline);
+/* READY or dirty, four-bit. Change the bus timing, as the board kernel's tuning recovers its controller
+ * (sunxi_mmc_clk_gating_reset, then sunxi_mmc_oclk_en): poll resets the controller (GCTRL soft, FIFO and DMA reset)
+ * without waiting for a command or the card, restores the controller set prepare made, stops the card clock, has
+ * ops.module change the module clock when divisor is nonzero (the platform chooses the parent; module_hz is the
+ * rate it gives), writes the timing registers, and restarts the clock in four-bit mode, every clock update with DAT0
+ * masked. The card clock is module_hz / 2: at most 25 MHz for DEFAULT_SPEED, 50 MHz for HIGH_SPEED and 208 MHz for
+ * TUNED. TUNED starts at sample delay 0 until sunxi_sdio_tune. READY follows readback; dirty is cleared. The owner
+ * sets the card's CCCR bus speed itself: before a faster timing, after a slower one. */
+int sunxi_sdio_retime(struct sunxi_sdio *, unsigned timing, unsigned divisor, uint32_t module_hz, uint64_t deadline);
+/* READY in TUNED. The board kernel's sweep (sunxi_mmc_execute_tuning): for each sample delay 0..63, the retime
+ * reset and restore at that delay, then CMD19 until SUNXI_SDIO_TUNE_REPEATS tuning blocks (the SD specification's
+ * 64-byte four-bit pattern) read back equal, through the FIFO; a controller error, a mismatch or a CMD19 open for
+ * SUNXI_SDIO_TUNE_ATTEMPT_US fails the delay. Then the first longest run of passing delays gives tune_start and
+ * tune_width; with a run of at least SUNXI_SDIO_TUNE_WINDOW delays the sample delay becomes its middle, otherwise 0.
+ * A last reset and restore at that delay ends in READY. The owner judges tune_width. */
+#define SUNXI_SDIO_TUNE_REPEATS 20u  /* MMC_TUNING_RETRY_TIMES */
+#define SUNXI_SDIO_TUNE_WINDOW 12u   /* sample_win_th */
+#define SUNXI_SDIO_TUNE_ATTEMPT_US 10000u
+int sunxi_sdio_tune(struct sunxi_sdio *, uint64_t deadline);
+/* READY only: start (1) or end (0) the trial described at sunxi_sdio.trial. Ending requires a clean controller. */
+#define SUNXI_SDIO_TRIAL_US 10000u
+int sunxi_sdio_trial(struct sunxi_sdio *, unsigned on);
 /* One bounded step. Pending controller conditions return immediately. */
 void sunxi_sdio_poll(struct sunxi_sdio *);
 /* DONE becomes READY. FAULT is copied but remains terminal with request retained.

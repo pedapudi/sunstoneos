@@ -45,19 +45,62 @@ module callback stops the SDC1 module gate, selects source 1 (PERI0 400 MHz) wit
 M=8, and restarts the gate; it verifies each write by readback and rechecks the
 clock profile and pin health. The resulting module clock is 50 MHz and the card
 clock is 25 MHz. A final CCCR read at the new clock must still report four bits.
-When the card supports high speed (CCCR address 0x13 bit 0, SHS), the platform
-then writes EHS (bit 1) with read-after-write, as the vendor's SDIO core does
-for a card and host that both support it. Under the register lock again, it
-sets M=4 for a 100 MHz module and 50 MHz card clock. The controller restarts in
-the new timing mode with data and command sample phase 1 and both outputs at
-180 degrees, the vendor's 52 MHz row (`sunxi-mmc-v5p3x.c`, `mmc_clk_52M`) and
-the microSD core's high-speed setting ([sd-card.md](sd-card.md)). A CCCR 0x13
-read at 50 MHz must report EHS. The platform then reads CCCR 0x14 (UHS modes
-supported) and 0x15 (driver strengths) for the record, and becomes READY. The
-four-bit request also sets S18R in CMD5, as the vendor's core does from a UHS
-host; the record keeps the card's S18A answer (OCR bit 24). No CMD11 is sent. The I/O
-voltage does not change: the bus runs at 1.8 V from `VCCIO_1V8_WIFI` at every
-speed. Any failure retains the platform, including
+
+The platform then chooses the bus speed on the board
+(`a733_radio_platform.c`, `points`, `advance`, `lower`). The bus points are:
+
+| Point | CCCR 0x13 bus speed select | SMHC1 module clock | Controller timing |
+| --- | --- | --- | --- |
+| 25 MHz default speed | 0 | PERI0 400 MHz / 8 | old timing mode, phases 0 |
+| 50 MHz high speed | 1 | PERI0 400 MHz / 4 | new timing mode, sample phase 1 (`mmc_clk_52M`) |
+| 150 MHz SDR104 | 3 | PERI0 300 MHz / 1 | old timing mode, tuned sample delay |
+| 200 MHz SDR104 | 3 | PERI0 400 MHz / 1 | old timing mode, tuned sample delay |
+
+The card clock is half the module clock. 200 MHz is the vendor's point for this
+module: its v5p3x driver asks for twice 208 MHz and gets a 400 MHz parent
+undivided. The vendor names PERI1 400 MHz as that parent; the platform uses the
+PERI0 400 MHz branch, which gives the same rate and which the radio already
+leases. 150 MHz on PERI0 300 MHz is the point the microSD runs SDR104 at
+([sd-card.md](sd-card.md) section 4); the platform offers it only when that
+branch runs at the end of widening. Both SDR104 points use the microSD core's
+timing: reads in the old timing mode at the tuned sample delay, and each CMD53
+write in the new timing mode with phases 0 and delay 0, restored when the write
+ends (`sunxi_sdio.c`, `tuned_write`).
+
+The steps are:
+
+1. **Reference.** At 25 MHz the platform runs the bus check: through the FIFO, a
+   CMD53 read of 512 bytes of the common CIS, a CMD53 read of CCCR 0x10..0x13, a
+   CMD53 write of those four bytes back, and a CMD53 read of them again. It
+   keeps the first two reads. If the card refuses CMD53 to function 0, the
+   platform records that the check does not work and decides on the sweep
+   alone.
+2. **Card registers.** It reads CCCR 0x13 (bit 0 SHS), 0x14 (bit 1 SDR104) and
+   0x15 (driver strengths). The four-bit request sets S18R in CMD5, as the
+   vendor's core does from a UHS host; the card's answer, S18A, is OCR bit 24.
+3. **Target.** With S18A clear and SDR104 offered, the target is 200 MHz. With
+   S18A set, the card would need CMD11, which the platform does not send, so the
+   target is high speed when SHS is set. Otherwise the bus stays at 25 MHz.
+4. **Each point.** The platform writes the bus speed select with
+   read-after-write before raising the clock, and after lowering it. It changes
+   the module clock under the register lock (`sunxi_sdio_retime`). At an
+   SDR104 point it runs the board kernel's CMD19 sweep (`sunxi_sdio_tune`): 64
+   sample delays, 20 matching tuning blocks per delay, the middle of the first
+   longest passing run. A run shorter than 12 delays, the vendor's threshold,
+   fails the point. It then runs the bus check, comparing each read with the
+   reference.
+5. **Fallback.** A failed point gives way to the next slower one: 200 MHz to
+   150 MHz, to 50 MHz, to 25 MHz. Every bus check request runs in the
+   controller's trial mode: an error, or a request open for 10 ms, ends the
+   request with its error instead of a fault, and the controller is reset
+   before the next one. A failure at the 25 MHz point after the reference
+   retains the platform.
+
+The record keeps the decision: the card clock settled on, the points tried and
+passed, the sweep windows at 150 and 200 MHz, and the first failed check
+([a733_radio_result.h](../include/a733_radio_result.h)). No CMD11 is sent, and
+the I/O voltage does not change: the bus runs at 1.8 V from `VCCIO_1V8_WIFI` at
+every point. Any failure retains the platform, including
 the changed module register. A low-speed card stays at one bit and 400 kHz.
 
 The normal board-radio and Bluetooth firmware owners request this mode before
