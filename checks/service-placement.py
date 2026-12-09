@@ -28,7 +28,7 @@ from elftools.elf.elffile import ELFFile
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
-GATE_RUNS = [['--output', '{output}', '--image', '{elf:ret-g2d}', '--image', '{elf:ret-vdec}', '--image', '{elf:ret-rtc}',
+GATE_RUNS = [['--output', '{output}', '--image', '{elf:ret-g2d}', '--image', '{elf:ret-vdec}', '--image', '{elf:ret-venc}', '--image', '{elf:ret-rtc}',
               '--image', '{elf:ret-serial}', '--image', '{elf:os-usb-ledger}', '--image', '{elf:ret-gpu}',
               '--image', '{elf:ret-npu-load}', '--image', '{elf:os-deadline-owners}', '--image', '{elf:ret-radio-scan}',
               '--image', '{elf:ret-rtc-spread}', '--image', '{elf:ret-serial-spread}']]
@@ -42,6 +42,7 @@ MOVABLE = {
     'os_headset_uart_irq': 'kernel critical section on both sides',
     'os_g2d_irq': 'kernel critical section around the handler and the owner\'s timeout disarm',
     'os_video_decode_irq': 'atomics and a distributor mask; the owner already runs on core 4',
+    'os_video_encode_irq': 'atomics and a distributor mask; the owner already runs on core 5',
     'os_dma0_irq': 'atomics, and the kernel critical section for a returning service',
     'os_audio_irq': 'atomics, and the kernel critical section for a returning service',
 }

@@ -8,7 +8,7 @@ and the [clock audit](../clock-audit.md) found that the decoder and encoder
 bindings otherwise admit only a PLL already running at the session's rate. The
 decoder's cold start therefore programs PLL_VE0 to the vendor's 624 MHz. The
 decoder serves the H.264, HEVC and JPEG decode applications. The encoder, which
-also serves JPEG encoding, keeps its inherited start (see
+also serves JPEG encoding, has its own cold start (see
 [Encoder](#encoder)).
 
 ## Reference: the vendor runs both units at 624 MHz from their own PLL
@@ -149,12 +149,8 @@ previous read. The helper is a header, so no build list references it.
 
 ## Encoder
 
-The encoder binding starts only from an inherited state: power domain 3 on, its
-reset released and its module gate open at the session's rate. On a board
-nothing establishes that state, so the encoder cannot start at any rate until
-it has a cold start like the decoder's. That start would program PLL_VE1, the
-encoder's vendor parent, with the same lock wait; it needs PLL_VE1 (`+0x240`)
-and the `+0xa80` selector and divider in the encoder's write allowlist.
+The encoder's cold start programs PLL_VE1 to the same word and follows the same order on the encoder's registers; it is
+designed in [video-encode.md](video-encode.md) and host-modeled, with no board run.
 
 ## Qualified figures
 

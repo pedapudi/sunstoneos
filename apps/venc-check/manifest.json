@@ -1,0 +1,9 @@
+{
+  "name": "venc-check",
+  "devices": {"required": ["video-encode"], "optional": []},
+  "cpu": {"cluster": "a55", "workers": 0, "priority": 2, "stack_bytes": 8192},
+  "large_regions": [{"name": "frame", "bytes": 2097152, "access": ["read", "write"]},
+                    {"name": "jpeg", "bytes": 2097152, "access": ["read", "write"]}],
+  "deadlines": {"run_us": 5000000, "return_reserve_us": 5000000, "progress_window_us": 1000000},
+  "output_limit": 262144
+}
