@@ -297,11 +297,12 @@ radio['devices'] = {'required': ['radio'], 'optional': []}
 run(*TOOL, 'emit', '--manifest', a.build / 'radio.json', '--output', a.build / 'radio')
 assert json.loads((a.build / 'radio' / 'manifest.json').read_text())[0]['devices_required'] == 1 << 8
 refused(lambda v: v['cpu'].update(privilege='el1'), 'unknown cpu keys')
-# An a55-any main task has no fixed core to start a worker order, an NPU queue or a GPU route from.
+# An a55-any main task has no fixed core to start a worker order or an NPU queue from.
 refused(lambda v: v['cpu'].update(cluster='a55-any', workers=1), 'an a55-any main task takes no workers')
 refused(lambda v: v['cpu'].update(cluster='a55-any') or v.update(npu={'slots': 1, 'in_flight': 1, 'graphs': 1}),
         'an a55-any main task takes no workers')
-refused(lambda v: v['cpu'].update(cluster='a55-any') or v.update(gpu={'job_us': 1000}), 'an a55-any main task takes no workers')
+# The gpu section is gone: gpu_queue_context_create takes the job bound.
+refused(lambda v: v.update(gpu={'job_us': 1000}), 'gpu is gone')
 refused(lambda v: v.update(output_limit=tool.OUTPUT_LIMIT + 1), 'output_limit')
 assert tool.OUTPUT_LIMIT + tool.RESULT_HEADER_BYTES == 0xf00000
 # A supervised harness session ends within 60 s and the flag bounds the window there; without it
