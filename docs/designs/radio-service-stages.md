@@ -917,6 +917,25 @@ did not fire, so no frame waited 1.5 s in the queue. Our refusals were
 therefore a second fault, caused by the diagnostic, and the earlier stall
 remains: the upload stops at about 225 KB.
 
+The stalled uploads stopped after 153 to 159 full segments, which suggested a
+pool running out. The stack's pool holds 1,160 network buffers, and neither the
+adapter's output nor its receive path keeps one: output copies the frame and
+releases the buffer when the stack lets it go, and a received frame's buffer
+goes to the IP task or is released. In the host model (radio-network, case
+`upload-buffers`), an upload of 2,000 segments, each acknowledged, ended with
+all 1,160 buffers free; the lowest count was 1,159.
+
+Run 1796829724595025984-49022362 sampled the free buffers every 250 ms from
+the first upload. It was meant to fail the board at site `0x90c` once no frame
+had gone on the bus for 1.5 s, with the samples in the breadcrumbs. The upload
+stopped at 223,380 bytes in 2.30 s, the same count as b28da977, and the board
+answered 124 of 6,257 pings. The stall failure did not fire: the
+application failed at its deadline (`0x757`), and the return's bound (`0x736`)
+and the watchdog followed, so no sample survived. In 22efd11d, where the
+port was closed, the owner sampled throughout the silence. Here either the
+owner stopped running its periodic work, or frames kept reaching the bus at
+intervals under 1.5 s.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.

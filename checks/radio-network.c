@@ -509,7 +509,8 @@ static void application(void *context)
             platform_exit(0);
         }
         if(case_buffers){
-            /* Stalled uploads on the board stopped after 153 to 159 full segments (223,380 to 232,140 bytes). If the
+            /* Run on demand (--case upload-buffers), not in the gate: about 5 minutes under QEMU.
+             * Stalled uploads on the board stopped after 153 to 159 full segments (223,380 to 232,140 bytes). If the
              * transmit or receive path kept a network buffer per frame, an upload of 2,000 segments would drain the
              * pool; every buffer must be free again once the peer has acknowledged it all. */
             const unsigned total=2000u*1460u;unsigned sent=0;
