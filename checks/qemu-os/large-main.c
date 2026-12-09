@@ -6,7 +6,8 @@
  *   mode 2: measure the task switch: two tasks on one core hand a notification to each other, first with both in the
  *           application's space (no TTBR0 write) and then with the second in no space (two writes per round trip).
  * The region's file is 4 MiB. Before it reads the region the main task opens capture, which holds a buffer from the memory
- * service mapped readable and writable in the application's space (apps/os/capture.c), replays the input region into it,
+ * service mapped readable and writable in the application's space (apps/os/capture.c), replays the 4,096-byte input region
+ * into it,
  * and writes and reads back both ends of the buffer: the 64-byte headroom before the samples and the last byte of the
  * 8,192 bytes of frames that a 4,096-frame mono 16-bit open takes. */
 #include "large_test-app.h"
@@ -19,6 +20,7 @@
 #define TAG_MISMATCH UINT64_C(0x4c4152474d4d)   /* "LARGMM" */
 #define CAPTURE_FRAMES 4096u
 #define CAPTURE_BYTES (2u * CAPTURE_FRAMES)
+#define REPLAY_FRAMES 2048u                     /* the whole 4,096-byte input region */
 
 static StaticTask_t intruder_state;
 static StackType_t intruder_stack[512];
@@ -63,8 +65,8 @@ void large_test_main(const struct ss_grant *grant)
     void *pcm;
     size_t pcm_bytes;
     if (ss_capture_open(&format) != 1) ss_fail(0xe03);
-    if (!ss_capture_replay_open(LARGE_TEST_REGION_INPUT, 0, CAPTURE_FRAMES, 0)) ss_fail(0xe05);
-    if (ss_capture(1, &pcm, &pcm_bytes) != 1 || pcm_bytes != CAPTURE_BYTES ||
+    if (!ss_capture_replay_open(LARGE_TEST_REGION_INPUT, 0, REPLAY_FRAMES, 0)) ss_fail(0xe05);
+    if (ss_capture(1, &pcm, &pcm_bytes) != 1 || pcm_bytes != 2u * REPLAY_FRAMES ||
         ((const uint64_t *)pcm)[0] != mode || ((const uint64_t *)pcm)[1] != expected) ss_fail(0xe06);
     volatile uint8_t *capture = (uint8_t *)pcm - SS_CAPTURE_HEADROOM;
     capture[0] = 0x5a; capture[SS_CAPTURE_HEADROOM + CAPTURE_BYTES - 1] = 0xa5;

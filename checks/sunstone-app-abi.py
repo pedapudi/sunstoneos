@@ -124,7 +124,7 @@ assert (default['cluster'], default['workers'], default['priority'], default['st
 assert (default['run_deadline_us'], default['return_reserve_us'], default['progress_window_us']) == (0, 5000000, 1000000)
 assert (default['output_limit'], default['clock_use'], default['host_op_count']) == (tool.FAILURE_RECORD_BYTES, 0, 0) == (48, 0, 0)
 tables = (generated['abi_default'] / 'sunstone-tables.c').read_text()
-assert '{"abi-default",UINT64_C(1000000)}' in tables and '{95,2,0xd8,os_gpu_queue_irq}' in tables
+assert '{"abi-default",UINT64_C(1000000)}' in tables and '{95,A733_SMP_SERVICE_CORE,0xd8,os_gpu_queue_irq}' in tables
 
 # 2. Compile for both targets and compare the section bytes. The generated
 # header must carry the prototypes: -Wmissing-prototypes refuses
