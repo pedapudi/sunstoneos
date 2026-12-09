@@ -77,6 +77,7 @@ struct sunxi_sdio {
     struct sunxi_sdio_result result;
     enum sunxi_sdio_state state;
     uint64_t last_now, deadline;
+    uint64_t submitted; /* The clock's last reading when the current request was accepted (sunxi_sdio_submit). */
     uint64_t progress; /* Owner-only count of polls that changed state or moved FIFO words. */
     uint32_t version, card_hz;
     uint8_t step, response_seen, sdio_pending, entered, initialized, wide, divisor;

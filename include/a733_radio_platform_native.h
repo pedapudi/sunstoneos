@@ -32,6 +32,9 @@ static inline int a733_radio_platform_native_address(uintptr_t a,unsigned writin
         case 0x30:case 0x38:case 0x40:case 0x5c:case 0x80:case 0x84:case 0x88:case 0x8c:case 0x100:case 0x104:
         case 0x140:case 0x144:case 0x200:return 1;
         case 0x20:case 0x24:case 0x28:case 0x2c:case 0x3c:case 0x300:return !writing;
+        /* Transferred byte counts (card to FIFO, FIFO to memory) and the IDMAC's current descriptor, read for a
+         * request's timeout record (a733_radio_platform.c host_timeout_capture). */
+        case 0x48:case 0x4c:case 0x90:return !writing;
         default:return 0;
         }
     }

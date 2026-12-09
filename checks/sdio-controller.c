@@ -26,6 +26,9 @@ struct model {
     unsigned accesses, words, ready_requests, command_count;
     unsigned bytes, position, status_reads, module_divisor, module_calls;
     int write, active, irq_level, allow_irq_ack, stall_fifo, hold_data_over;
+    /* irq_edge: the latch (RINT bit 16) sets only when the card raises its interrupt, not while it holds it raised,
+     * as the board's controller does (aic8800_sdio_transport.c RX_STATUS); irq_seen is the level at the last access. */
+    int irq_edge, irq_seen;
     int no_cmd_done, hold_reset, r5_error, late_completion, fail_fifo, report_level, fail_module;
     /* Streaming read: the card pushes stream_words words into the 1,024-word FIFO per host tick; arrived counts the
      * bytes in so far. A full FIFO stops the card clock cleanly only between blocks with the read threshold at the
@@ -75,13 +78,19 @@ static int module_cb(void *context, unsigned divisor)
     x->module_divisor = divisor; return !x->fail_module;
 }
 /* The radio's register filter admits every offset the controller core uses (SDC1 at 0x04021000). */
+/* The card's interrupt reaches RINT bit 16 before any access that follows it, an acknowledgement included. */
+static void irq_latch(struct model *x)
+{
+    if (x->irq_level && !(x->irq_edge && x->irq_seen)) x->regs[0x38 / 4] |= 1u << 16;
+    x->irq_seen = x->irq_level;
+}
 static int read_cb(void *context, uint32_t offset, uint32_t *out)
 {
     struct model *x = context; ++x->accesses; assert(offset < 0x400 && !(offset & 3));
     assert(a733_radio_platform_native_address(UINT32_C(0x04021000) + offset, 0));
     if (offset == 0 && !x->hold_reset) x->regs[0] &= ~7u;
     if (offset == 0x80) { *out = x->regs[offset / 4] | 0x200u; return 1; } /* reserved bits 10:8 read 0x200 on the board */
-    if (offset == 0x38 && x->irq_level) x->regs[offset / 4] |= 1u << 16;
+    if (offset == 0x38) irq_latch(x);
     if (offset == 0x3c && x->stream) {
         ++x->status_reads;
         unsigned level = (x->arrived - x->position) / 4;
@@ -116,6 +125,7 @@ static int write_cb(void *context, uint32_t offset, uint32_t value)
     assert(a733_radio_platform_native_address(UINT32_C(0x04021000) + offset, 1));
     assert(offset != 0x78); /* eMMC reset must not be toggled for this radio. */
     if (offset == 0x38) {
+        irq_latch(x);
         if (value & (1u << 16)) assert(x->allow_irq_ack);
         x->regs[offset / 4] &= ~value;
         if (x->late_completion && value != 0xffffu && (value & 4)) x->now += 1000;

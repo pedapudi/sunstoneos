@@ -741,6 +741,7 @@ static void report_progress(struct board_radio *r)
 {
     if(!r->config.report_memory.allocate)return;
     a733_radio_report_platform(&r->report,&r->platform);
+    if(r->report.has_host_timeout&&!r->report.host_timeout.lease_us)r->report.host_timeout.lease_us=r->session.transport.deadline;
     if(r->session.transport.have[0]&&r->session.transport.have[1])
         a733_radio_report_identity(&r->report,r->session.transport.identity.chip_word,
             r->session.transport.identity.subrevision_word);

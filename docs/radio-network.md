@@ -311,6 +311,16 @@ path; it does not create DHCP sockets from the radio task. Only the new ACK
 reopens client admission. Offline suppresses lease publication, and no failed
 address or provider lifetime is reset.
 
+Offline, the adapter queues and sends nothing new and drops what it had
+queued. It still polls the dispatcher while the transport has a bus request
+in flight, a received record held, or a frame of the adapter's on the bus,
+so the request finishes and the frame's completion arrives; it drops the
+received data frames. The fence waits for that frame. Before, the offline
+adapter polled nothing, and in run 1796843029872964901-a983ea13 a 512-byte
+read the controller had finished went unpolled until its 100 ms deadline
+failed the radio. The `offline` case of `checks/radio-network.py` takes the
+adapter offline with a read in flight.
+
 This follows pinned FreeRTOS+TCP
 [`prvProcessNetworkDownEvent`](https://github.com/FreeRTOS/FreeRTOS-Plus-TCP/blob/b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source/FreeRTOS_IP_Utils.c#L819-L955)
 and [`vDHCPStop` and initialization](https://github.com/FreeRTOS/FreeRTOS-Plus-TCP/blob/b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source/FreeRTOS_DHCP.c#L319-L325).

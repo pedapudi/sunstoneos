@@ -178,7 +178,8 @@ static int reconnect_poll(struct a733_radio_session *s)
     struct aic8800_sdio_transport *t=&s->transport;uint64_t current;
     if(!now(s,&current)||current>=s->reconnect_deadline)return 0;
     /* Sockets survive a loss: keep servicing their requests and timeouts. The
-     * offline adapter does not poll the dispatcher, so this cannot race below. */
+     * offline adapter polls the dispatcher only to finish an accepted bus
+     * operation or frame, in this task before the phases below, never beside them. */
     if(s->reconnect_lost&&s->reconnect_phase<7&&!sunstone_net_poll_owned(&s->sockets))return 0;
     if(s->reconnect_phase==0){
         if(!aic8800_network_offline_ready(&s->sockets.network))return 1;

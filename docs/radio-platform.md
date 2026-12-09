@@ -165,6 +165,13 @@ or the module's electrical response. The schematic does not draw the source of `
 read-only observation of the detected PG voltage that confirms the reading.
 No PM2 level follows from these sources.
 
+Holding PM2 low while Bluetooth is unused, as the vendor device tree's reset
+default does, is deferred. With R1130 fitted, PM2 is also the module's LPO
+input, so driving it low could stop the low-power clock the Wi-Fi firmware
+uses, and a write needs pin authority and a declared change of the borrowed
+radio lifetime. A read-only observation of PM2's configuration and level during
+a Wi-Fi run comes first.
+
 The normal PM ownership contract avoids an unrelated requirement to recover
 dormant latch history. Its effect on each neighboring pin is explicit:
 
