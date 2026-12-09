@@ -270,10 +270,17 @@ static int step(struct a733_typec *s)
         if(!s->measure_result!=!!s->debug_accessory){drop(s,3);return 0;}
         s->polarity=s->candidate;measure(s,0xc0,0x40,A733_TYPEC_SAFE0);return 0;
     case A733_TYPEC_SAFE0:
-        if(s->measure_result||(s->status&VBUSOK))return -1;
-        /* Restore attached CC monitoring before enabling VBUS. */
-        if(!s->step){s->step=1;measure(s,s->polarity==1?0x44:0x88,38,A733_TYPEC_SAFE0);return 0;}
-        if(s->measure_result)return -1;
+        /* VBUS above vSafe0V before this port sources it is a fault: the partner or a short drives it. */
+        if(s->status&VBUSOK)return -1;
+        if(!s->step){
+            if(s->measure_result)return -1;
+            /* Restore attached CC monitoring before enabling VBUS: the attached line's pull-up alone for a sink; both
+             * for a debug accessory, as DebugAccessory.SRC keeps Rp on both lines. */
+            s->step=1;measure(s,s->debug_accessory?0xc4:s->polarity==1?0x44:0x88,38,A733_TYPEC_SAFE0);return 0;
+        }
+        /* The attached line reads open before VBUS is on: the sink left, or a dual-role partner presents Rp (Try.SRC).
+         * Nothing is powered, so the port is unattached again (Type-C AttachWait.SRC to Unattached.SRC), not failed. */
+        if(s->measure_result){drop(s,4);return 0;}
         s->step=0;s->state=A733_TYPEC_ENABLE;return 0;
     case A733_TYPEC_ENABLE:
         /* Publish the watchdog limit before the separate task can raise PL8. */

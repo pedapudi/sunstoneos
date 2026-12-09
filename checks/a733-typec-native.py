@@ -20,7 +20,7 @@ parser.add_argument('--steady-max-reads',type=int,default=21,help='STATUS0 reads
 # Attached monitoring refreshes status every A733_TYPEC_REFRESH_US (5 ms): 20 timed wakes of each owner in 100 ms,
 # one more for the phase of the first. An empty port waits for the toggle interrupt alone: no timed wake.
 parser.add_argument('--steady-max-wakes',type=int,default=21,help='timed wakes of each owner allowed in 100 ms of attached monitoring')
-parser.add_argument('--fault-cases',type=int,nargs='+',choices=range(1,11),default=list(range(1,11)),
+parser.add_argument('--fault-cases',type=int,nargs='+',choices=range(1,12),default=list(range(1,12)),
                     help='Fault continuations after nominal checkpoint setup; select failed or unexecuted cases')
 args=parser.parse_args();repo=args.repository.resolve();out=args.output.resolve()
 if args.resume:args.mode='execute'
@@ -298,9 +298,9 @@ def execute(name,start):
  global panic,instruction_allowance
  panic=[];error=None;u.reg_write(UC_ARM64_REG_PC,start)
  for chunk in range(35):
-  # Legacy attachment and shutdown continuations share one finite budget.
-  if instruction_allowance>=1200000000 or time.monotonic()-start_wall>=600:break
-  try:u.emu_start(u.reg_read(UC_ARM64_REG_PC),0x407fe000,timeout=max(1,int(min(10,600-(time.monotonic()-start_wall))*1000000)),count=10000000)
+  # Each case is bounded by its own 35 chunks of 10 million instructions and 10 s; a shared budget would fail the
+  # last cases whenever a case is added.
+  try:u.emu_start(u.reg_read(UC_ARM64_REG_PC),0x407fe000,timeout=10000000,count=10000000)
   except Exception as exc:error=str(exc)
   instruction_allowance+=10000000
   print(json.dumps({'case':name,'chunk':chunk,'pc':hex(u.reg_read(UC_ARM64_REG_PC)),'modeled_us':test_time(),'mmio':state['mmio']}),flush=True)
@@ -337,7 +337,8 @@ assert all(which in checkpoints for which in (1,2,3,4))
 legacy_cases=[] if args.stop_only else [(1,1,'attach-cc2-detach'),(2,2,'external-vbus-refusal'),(3,3,'retained-i2c-independent-power-off'),
  (4,3,'provider-stall-power-off'),(5,3,'invalid-host-token'),(6,3,'registry-busy-pending-shutdown'),(7,4,'pre-pin-authority-loss'),
  (8,3,'steady-monitor-100ms'),(8,3,'steady-monitor-100ms-poll-mutant'),
- (9,1,'empty-port-idle-100ms'),(9,1,'empty-port-idle-100ms-poll-mutant'),(10,1,'attach-debug-accessory-rd-rd-detach')]
+ (9,1,'empty-port-idle-100ms'),(9,1,'empty-port-idle-100ms-poll-mutant'),(10,1,'attach-debug-accessory-rd-rd-detach'),
+ (11,2,'sink-leaves-before-vbus-then-returns')]
 for fault,point,name in legacy_cases:
  if name in completed_cases:continue
  if fault not in args.fault_cases:continue

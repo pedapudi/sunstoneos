@@ -259,12 +259,12 @@ static _Noreturn void usb_empty_measure(void)
     os_usb_empty_observe(after);
     if(os_usb_failure_state()&4u)usb_port_report();
     /* A partner that toggling finds but the provider never attaches: fail with detail 0x794, the Device ID and CC
-     * classification as for 0x790, and the provider's abandoned toggle results per check (a733_typec dropped[]) as
-     * the value, one saturating byte each. */
+     * classification as for 0x790 and CLASSIFY's abandoned results (a733_typec dropped[0], at most 3) in bits 31:30, and
+     * the results abandoned at the later checks (dropped[1] to [4]) as the value, one saturating byte each. */
     const unsigned *dropped=board.typec.provider.dropped;
-    if(dropped[0]|dropped[1]|dropped[2]|dropped[3])
-        ss_fail_value(0x794|(uint32_t)(after[3]&0xff)<<16|(uint32_t)(after[4]&0x3f)<<24,
-            dropped[0]|(uint32_t)dropped[1]<<8|(uint32_t)dropped[2]<<16|(uint32_t)dropped[3]<<24);
+    if(dropped[0]|dropped[1]|dropped[2]|dropped[3]|dropped[4])
+        ss_fail_value(0x794|(uint32_t)(after[3]&0xff)<<16|(uint32_t)(after[4]&0x3f)<<24|(dropped[0]<3?dropped[0]:3u)<<30,
+            dropped[1]|(uint32_t)dropped[2]<<8|(uint32_t)dropped[3]<<16|(uint32_t)dropped[4]<<24);
     ss_fail_value(0x790|(uint32_t)(after[3]&0xff)<<16|(uint32_t)(after[4]&0x3f)<<24,usb_empty_saturate(after[0]-before[0],8)|
         usb_empty_saturate(after[1]-before[1],8)<<8|usb_empty_saturate(after[2]-before[2],16)<<16);
 }

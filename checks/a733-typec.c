@@ -178,6 +178,10 @@ unsigned typec_native_check(void)
     for(unsigned i=0;i<40000&&!token.provider;i++){
         typec_checkpoint(10+port.stage);
         if(typec_stop_case)return stop_check();
+        if(typec_fault_case==11&&port.provider.dropped[4]&&!typec_partner_cc){
+            assert(port.provider.state==A733_TYPEC_LOOK&&!port.provider.revoked&&atomic_load(&port.output_state)==1);
+            typec_partner_cc=1;
+        }
         if(port.provider.state==A733_TYPEC_ENABLE&&atomic_load(&port.command)==2&&atomic_load(&port.output_state)!=2){
             typec_checkpoint(20);if(typec_stop_case)return stop_check();
         }
@@ -207,6 +211,8 @@ unsigned typec_native_check(void)
         if(port.provider.state==A733_TYPEC_SAFE0&&!safe_saved){
             safe_saved=1;typec_checkpoint(2);
             if(typec_fault_case==2)typec_external_vbus=1;
+            /* The sink leaves after debounce, before VBUS: the port is unattached again, not failed. It returns below. */
+            if(typec_fault_case==11)typec_partner_cc=0;
         }
         if(port.provider.state==A733_TYPEC_MONITOR&&port.provider.step==0&&!port.provider.transaction){
             typec_monitor_request=typec_test_time+25;typec_delay_stop=1;
@@ -221,6 +227,7 @@ unsigned typec_native_check(void)
         if(r==1){assert(a733_typec_snapshot(&port.provider,&token,typec_test_time+1000)==1);}
     }
     assert(token.provider==(uintptr_t)&port.provider&&token.polarity==(typec_fault_case==1?2u:1u));
+    assert(port.provider.dropped[4]==(typec_fault_case==11)&&!port.provider.fault_record);
     assert(token.observed_us==typec_monitor_request&&typec_test_time-token.observed_us>=250);
     assert(a733_typec_validate(&port.provider,&token,typec_test_time+1000)==1);
     assert(typec_translation_count>=8&&port.supplies[0].programmed_uv==3300000&&port.supplies[1].programmed_uv==3300000);

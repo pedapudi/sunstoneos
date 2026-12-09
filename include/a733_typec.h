@@ -73,8 +73,9 @@ struct a733_typec {
         measure_result,classification_step,irq_level,
         debug_accessory, /* The candidate shows Rd on both CC lines (see CLASSIFY in a733_typec.c). */
         /* Toggle results abandoned at each check, saturating at 255: CLASSIFY found no candidate; at the end of
-         * DEBOUNCE the candidate line read open; I_COMP_CHNG latched during DEBOUNCE; the other line changed. */
-        dropped[4],
+         * DEBOUNCE the candidate line read open; I_COMP_CHNG latched during DEBOUNCE; the other line changed; in SAFE0
+         * the attached line read open before VBUS was applied. */
+        dropped[5],
         enabled,prepared,bus_failed,shutdown_attempted;
     uint8_t value,status,measure_switch,measure_word;
     uint8_t device_id; /* The Device ID register as read in the ID state; 0 before. */
