@@ -725,6 +725,20 @@ A poll that fails does not write the trail, so whether a fault followed is not
 recorded. The failing poll now writes it once, with its session result's
 class.
 
+Run 1796817592998032460-2ce0ccea took the transmit path as the vendor driver
+does: every data frame reads the free-buffer count immediately before its
+transfer; a frame late for buffers is dropped alone; output never blocks and
+TCP data waits in its stream; ARP, ICMP and bare acknowledgements go in a lane
+ahead of data; and the chip holds at most 10 ms of air at the received rate.
+The board returned normally with no fault and two frames dropped. The upload
+took 1.45 s, 23.1 Mbit/s, and the pings answered during it had p50 6.6 ms.
+But the board answered none of 300 pings while idle, the upload began about
+30 s after the peer asked for it, and 69 % of pings in that phase and 95 %
+during the download went unanswered. The download stopped at 4,023,760 of
+4,194,304 bytes at the board's timeout. The network worked in bursts with long
+silences in both directions. The record does not show which wait held the
+owner; a normal return writes no trail.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
