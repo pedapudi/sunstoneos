@@ -95,6 +95,7 @@ struct a733_usb2_audio {
 };
 struct a733_usb2_native {
     struct a733_usb2_native *self;
+    unsigned lost_line; /* The a733_xhci_tinyusb.c line of the first host-stack loss, for the owner's failure report. */
     struct a733_platform_locks *locks;
     void *owner_task,*admission_context;
     /* Optional serialized caller submission. The owner enables this before

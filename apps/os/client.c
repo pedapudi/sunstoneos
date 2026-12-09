@@ -548,8 +548,14 @@ stopped:
         }
         for(;;)vTaskSuspend(NULL);
     }
-    /* Read before the stop below changes the owners' states. */
+    /* Read before the stop below changes the owners' states. A failed host reports where it failed instead: bit 31 set,
+     * the a733_xhci.c line of the core's first failure in bits 10:0, the a733_xhci_tinyusb.c line of the stack's first
+     * loss in bits 21:11, the a733_usb2_platform.c fault line in bits 30:22 (each 0 when none); the state word's bits
+     * 14:0 then go in the failure site's aux. */
     const uint32_t stop_value=host_stop_value(why);
+    const uint32_t lines=UINT32_C(0x80000000)|(board.host.core.fault_line&0x7ffu)|(board.host.lost_line&0x7ffu)<<11|
+        (board.host.platform.fault_line&0x1ffu)<<22;
+    const int located=board.host.failed||board.host.platform.failed;
 #ifdef SUNSTONE_BOARD_USB2_IRQ
     board_host_irq_stop();
 #endif
@@ -562,7 +568,8 @@ stopped:
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
     host_failure_report(stop_value);
 #else
-    usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),stop_value,SUNSTONE_CRUMB_HERE());
+    if(located)usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(stop_value&0x7fffu)<<16,lines,SUNSTONE_CRUMB_HERE());
+    else usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),stop_value,SUNSTONE_CRUMB_HERE());
 #endif
     for(;;)vTaskSuspend(NULL);
 }

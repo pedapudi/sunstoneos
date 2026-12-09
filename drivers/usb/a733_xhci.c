@@ -79,15 +79,17 @@ static void notify(struct a733_xhci *x,enum a733_xhci_event event,unsigned addre
     const struct a733_xhci_notice n={event,x->generation,address,ep,bytes,result};
     x->notifying=1;x->ops.notice(x->context,&n);x->notifying=0;
 }
-static int fault(struct a733_xhci *x)
+static int fault_at(struct a733_xhci *x,unsigned line)
 {
     if(x->failed)return 0;
+    if(!x->fault_line)x->fault_line=line;
     x->failed=1;x->connected=0;
     for(unsigned j=0;j<A733_XHCI_DEVICES;++j)for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i){x->devices[j].endpoints[i].caller=NULL;x->devices[j].endpoints[i].aborted=1;}
     (void)device_memory_retain(x->pool,x->memory);
     if(x->announced&&!x->removed){x->removed=1;notify(x,A733_XHCI_REMOVE,x->devices[0].address,0,0,2);}
     return 0;
 }
+#define fault(x) fault_at(x,__LINE__)
 /* BUSY is metadata contention: before a bounded operation begins, the poll
  * returns it. Inside the operation, checked() repeats the observation without
  * MMIO until the deadline. A refused or expired guard after an I/O or
@@ -901,43 +903,43 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
                 d->endpoints[i].deadline<x->deadline)x->deadline=d->endpoints[i].deadline;
         }
     }
-    int live=guard(x,x->deadline);if(!live)return A733_XHCI_BUSY;if(live<0)goto failed;
+    int live=guard(x,x->deadline);if(!live)return A733_XHCI_BUSY;if(live<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     uint32_t v;
     switch(x->phase) {
-    case P_CAP:if(!capabilities(x))goto failed;x->phase=P_EXT;break;
-    case P_EXT:if(!extension(x))goto failed;break;
+    case P_CAP:if(!capabilities(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_EXT;break;
+    case P_EXT:if(!extension(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}break;
     case P_HALTED:
-        if(!rd(x,x->operational,&v)||(v&3)||!rd(x,x->operational+4,&v)||!(v&1)||(v&(BIT(2)|BIT(12))))goto failed;
+        if(!rd(x,x->operational,&v)||(v&3)||!rd(x,x->operational+4,&v)||!(v&1)||(v&(BIT(2)|BIT(12)))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if(v&BIT(11))break;
-        if(!rd(x,x->operational+8,&v)||!(v&1))goto failed;x->phase=P_RESET;break;
-    case P_RESET:if(!wr(x,x->operational,2))goto failed;x->phase=P_RESET_WAIT;break;
+        if(!rd(x,x->operational+8,&v)||!(v&1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_RESET;break;
+    case P_RESET:if(!wr(x,x->operational,2)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_RESET_WAIT;break;
     case P_RESET_WAIT:
-        if(!rd(x,x->operational,&v))goto failed;if(v&2)break;
-        if(!rd(x,x->operational+4,&v)||!(v&1)||(v&(BIT(2)|BIT(12))))goto failed;if(v&BIT(11))break;
+        if(!rd(x,x->operational,&v)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(v&2)break;
+        if(!rd(x,x->operational+4,&v)||!(v&1)||(v&(BIT(2)|BIT(12)))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(v&BIT(11))break;
         x->phase=P_MEMORY;break;
-    case P_MEMORY:if(!layout(x))goto failed;x->phase=P_DCBAA;break;
-    case P_DCBAA:if(!wr64(x,x->operational+0x30,x->dcbaa_pa))goto failed;x->publication=1;x->phase=P_COMMAND;break;
-    case P_COMMAND:if(!wr64(x,x->operational+0x18,x->command_pa|1))goto failed;x->phase=P_ERST_SIZE;break;
-    case P_ERST_SIZE:if(!wr(x,x->runtime+0x28,1))goto failed;x->phase=P_ERST_BASE;break;
-    case P_ERST_BASE:if(!wr64(x,x->runtime+0x30,x->erst_pa))goto failed;x->phase=P_ERDP;break;
-    case P_ERDP:if(!wr64(x,x->runtime+0x38,x->event_pa))goto failed;x->phase=P_IMAN;break;
-    case P_IMAN:if(!wr(x,x->runtime+0x20,1))goto failed;x->phase=P_CONFIG;break;
-    case P_CONFIG:if(!wr(x,x->operational+0x38,x->cap_slots<A733_XHCI_DEVICES?x->cap_slots:A733_XHCI_DEVICES))goto failed;x->phase=P_RUN;break;
-    case P_RUN:if(!wr(x,x->operational,1))goto failed;x->phase=P_RUNNING;break;
+    case P_MEMORY:if(!layout(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_DCBAA;break;
+    case P_DCBAA:if(!wr64(x,x->operational+0x30,x->dcbaa_pa)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->publication=1;x->phase=P_COMMAND;break;
+    case P_COMMAND:if(!wr64(x,x->operational+0x18,x->command_pa|1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_ERST_SIZE;break;
+    case P_ERST_SIZE:if(!wr(x,x->runtime+0x28,1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_ERST_BASE;break;
+    case P_ERST_BASE:if(!wr64(x,x->runtime+0x30,x->erst_pa)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_ERDP;break;
+    case P_ERDP:if(!wr64(x,x->runtime+0x38,x->event_pa)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_IMAN;break;
+    case P_IMAN:if(!wr(x,x->runtime+0x20,1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_CONFIG;break;
+    case P_CONFIG:if(!wr(x,x->operational+0x38,x->cap_slots<A733_XHCI_DEVICES?x->cap_slots:A733_XHCI_DEVICES)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_RUN;break;
+    case P_RUN:if(!wr(x,x->operational,1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_RUNNING;break;
     case P_RUNNING:
-        if(!rd(x,x->operational+4,&v)||(v&(BIT(2)|BIT(12))))goto failed;if(v&1)break;x->phase=P_POWER;break;
+        if(!rd(x,x->operational+4,&v)||(v&(BIT(2)|BIT(12)))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(v&1)break;x->phase=P_POWER;break;
     case P_POWER:
-        if(!rd(x,x->operational+0x400+(x->usb2_port-1)*16,&v)||(v&BIT(3)))goto failed;
+        if(!rd(x,x->operational+0x400+(x->usb2_port-1)*16,&v)||(v&BIT(3))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if(!(v&BIT(9))) {
             uint32_t preserve=v&(UINT32_C(0xe000000)|UINT32_C(0xc000)|UINT32_C(0x1e0));
-            if(!x->port_power_control||!wr(x,x->operational+0x400+(x->usb2_port-1)*16,preserve|BIT(9)))goto failed;
+            if(!x->port_power_control||!wr(x,x->operational+0x400+(x->usb2_port-1)*16,preserve|BIT(9))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         }
         x->phase=P_ACTIVE;break;
     case P_ACTIVE:
-        if(!rd(x,x->operational+4,&v)||(v&(1|BIT(2)|BIT(11)|BIT(12)))||!port(x))goto failed;
-        if(x->failed)goto failed;
-        if(!x->irq_mode||x->irq_service){int e=event_step(x);if(e<0)goto failed;if(e>0)break;}
-        if(isoch_expired(x))goto failed;
+        if(!rd(x,x->operational+4,&v)||(v&(1|BIT(2)|BIT(11)|BIT(12)))||!port(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+        if(x->failed){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+        if(!x->irq_mode||x->irq_service){int e=event_step(x);if(e<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(e>0)break;}
+        if(isoch_expired(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if(x->command_kind)break;
         {
             /* Children before their hub; a detaching hub with a bound child
@@ -946,23 +948,23 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
             for(unsigned j=A733_XHCI_DEVICES;j-->0;)if(x->devices[j].detach){
                 if(x->devices[j].detach==3&&borrowed(x,j)){borrowers=1;continue;}
                 if(!childless(x,j)){waiting=1;continue;}
-                if(!teardown(x,j))goto failed;goto done;
+                if(!teardown(x,j)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}goto done;
             }
-            if(waiting&&!borrowers)goto failed;
+            if(waiting&&!borrowers){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         }
         if(x->isoch.requested&&x->isoch.count<A733_XHCI_ISOCH_TDS){
             struct a733_xhci_device *d=&x->devices[x->isoch.device-1];struct a733_xhci_endpoint *e=&d->endpoints[1];
-            if(!d->detach&&d->port_ready==3&&e->configured&&!e->aborted){unsigned before=x->isoch.count;if(!isoch_refill(x,d,e))goto failed;if(x->isoch.count>before)goto done;}
+            if(!d->detach&&d->port_ready==3&&e->configured&&!e->aborted){unsigned before=x->isoch.count;if(!isoch_refill(x,d,e)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(x->isoch.count>before)goto done;}
         }
         if(x->detaching){unsigned held=0;for(unsigned j=0;j<A733_XHCI_DEVICES;++j)held|=x->devices[j].detach;if(held)goto done;x->detaching=x->announced=x->removed=x->port_reset=x->speed=0;goto done;}
         for(unsigned j=0;j<A733_XHCI_DEVICES;++j){
             struct a733_xhci_device *d=&x->devices[j];
-            if(d->port_ready==1){if(!command(x,d,C_ENABLE,x->slot_type<<16))goto failed;d->port_ready=4;goto done;}
-            if(d->port_ready==2){address_context(x,d);if(!command(x,d,C_ADDRESS,(d->slot<<24)|BIT(9)))goto failed;d->port_ready=4;goto done;}
+            if(d->port_ready==1){if(!command(x,d,C_ENABLE,x->slot_type<<16)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}d->port_ready=4;goto done;}
+            if(d->port_ready==2){address_context(x,d);if(!command(x,d,C_ADDRESS,(d->slot<<24)|BIT(9))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}d->port_ready=4;goto done;}
             if(d->port_ready!=3)continue;
             if(d->recovering){
                 struct a733_xhci_endpoint *e=&d->endpoints[d->recovering-1];
-                if((e->ring[e->index].control&1)==e->cycle)goto failed;
+                if((e->ring[e->index].control&1)==e->cycle){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
                 unsigned kind=e->pending==3?C_RESET_ENDPOINT:e->pending==4?C_SET_DEQUEUE:
                     e->pending==8?C_STOP:e->pending==9?C_CONFIGURE:0;
                 if(kind){
@@ -972,31 +974,31 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
                         put32(d->input,BIT(e->number));put32(d->input+4,BIT(e->number)|1);
                         ep_context(x,d,e);
                     }
-                    if(!command(x,d,kind,(d->slot<<24)|(kind==C_CONFIGURE?0:e->number<<16)))goto failed;
+                    if(!command(x,d,kind,(d->slot<<24)|(kind==C_CONFIGURE?0:e->number<<16))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
                     goto done;
                 }
-                if(e->pending!=7)goto failed;
+                if(e->pending!=7){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
                 /* EP0 continues the device reset/clear sequence while bulk
                  * rings remain blocked awaiting the successful device clear. */
             }
             if(d->endpoints[0].pending==1&&d->pending_address&&!d->address_status){
-                address_context(x,d);if(!command(x,d,C_ADDRESS,d->slot<<24))goto failed;d->endpoints[0].pending=2;goto done;
+                address_context(x,d);if(!command(x,d,C_ADDRESS,d->slot<<24)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}d->endpoints[0].pending=2;goto done;
             }
             if(d->evaluate_pending){
                 memset(d->input,0,33*x->context_bytes);put32(d->input+4,BIT(1));ep_context(x,d,&d->endpoints[0]);
-                if(!command(x,d,C_EVALUATE,d->slot<<24))goto failed;goto done;
+                if(!command(x,d,C_EVALUATE,d->slot<<24)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}goto done;
             }
             if(!d->hub||d->hub_ports){
                 for(unsigned i=1;i<A733_XHCI_ENDPOINTS;++i)if(d->endpoints[i].opened&&!d->endpoints[i].configured){
-                    if(!d->address||!configure(x,d))goto failed;goto done;
+                    if(!d->address||!configure(x,d)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}goto done;
                 }
             }
             for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i)if(d->endpoints[i].pending==1&&d->endpoints[i].configured){
-                if(!submit_endpoint(x,d,&d->endpoints[i]))goto failed;goto done;
+                if(!submit_endpoint(x,d,&d->endpoints[i])){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}goto done;
             }
         }
         break;
-    default:goto failed;
+    default:{if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     }
 done:return x->phase==P_ACTIVE&&x->devices[0].port_ready==3&&!x->devices[0].detach?A733_XHCI_READY:A733_XHCI_PENDING;
 failed:fault(x);return A733_XHCI_RETAINED;
@@ -1013,12 +1015,12 @@ int a733_xhci_stop(struct a733_xhci *x,uint64_t absolute_deadline)
 {
     if(!owner(x)||x->failed)return -1;
     if(x->stop_phase==S_DONE)return 1;
-    if(!absolute_deadline)goto failed;
+    if(!absolute_deadline){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     if(!x->stop_phase){
         x->stop_deadline=absolute_deadline<x->lifetime_deadline?absolute_deadline:x->lifetime_deadline;
         /* Startup phase records which writes this session has issued. No
          * unknown phase or inconsistent publication can claim an untouched HC. */
-        if(x->phase>P_ACTIVE||x->publication!=(unsigned)(x->phase>=P_COMMAND))goto failed;
+        if(x->phase>P_ACTIVE||x->publication!=(unsigned)(x->phase>=P_COMMAND)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         x->stop_phase=x->phase>=P_RUNNING?S_DRAIN:
             x->phase==P_RESET_WAIT?S_RESET_WAIT:S_CHECK_HALTED;
         x->connected=0;x->isoch.requested=0;
@@ -1033,41 +1035,41 @@ int a733_xhci_stop(struct a733_xhci *x,uint64_t absolute_deadline)
             if((d->port_ready||d->slot||x->command_device==j+1)&&!d->detach)detach(x,d);
         }
         if(x->phase==P_CAP){
-            if(x->operational||x->publication||x->command_kind)goto failed;
+            if(x->operational||x->publication||x->command_kind){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
             /* init owns memory, but has performed no controller access. */
             uint64_t now;
-            if(x->ops.now(x->context,&now)!=1||!a733_deadline_admit(now,&x->last_now,x->stop_deadline))goto failed;
+            if(x->ops.now(x->context,&now)!=1||!a733_deadline_admit(now,&x->last_now,x->stop_deadline)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
             x->stop_phase=S_DONE;return 1;
         }
     }else if(absolute_deadline<x->stop_deadline)x->stop_deadline=absolute_deadline;
     x->deadline=a733_xhci_next_deadline(x);
-    int live=guard(x,x->deadline);if(!live)return 0;if(live<0)goto failed;
+    int live=guard(x,x->deadline);if(!live)return 0;if(live<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     uint32_t v,status;unsigned reset_pending=0;
     switch(x->stop_phase){
     case S_RESET_WAIT:
-        if(!rd(x,x->operational,&v)||(v&1))goto failed;
+        if(!rd(x,x->operational,&v)||(v&1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if(v&2)return 0;
-        if(!rd(x,x->operational+4,&status)||(status&(BIT(2)|BIT(12)))||!(status&1))goto failed;
+        if(!rd(x,x->operational+4,&status)||(status&(BIT(2)|BIT(12)))||!(status&1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if(status&BIT(11))return 0;
         x->stop_phase=S_CHECK_HALTED;return 0;
     case S_CHECK_HALTED:
         /* No Run/Stop write has occurred in these recorded startup phases. */
         if(!rd(x,x->operational,&v)||(v&3)||
-           !rd(x,x->operational+4,&status)||(status&STATUS_FAULT)||!(status&1))goto failed;
+           !rd(x,x->operational+4,&status)||(status&STATUS_FAULT)||!(status&1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         x->stop_phase=S_DONE;return 1;
     case S_DRAIN:
         if(!rd(x,x->operational+4,&status)||(status&STATUS_FAULT)||
-           (x->phase==P_ACTIVE&&(status&1)))goto failed;
+           (x->phase==P_ACTIVE&&(status&1))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         {
             unsigned usb2=x->require_ss?x->usb2_companion_port:x->usb2_port;
-            if(!usb2||!rd(x,x->operational+0x400+(usb2-1)*16,&v)||(v&BIT(3)))goto failed;
-            if(v&BIT(4)){if(x->port_reset!=2)goto failed;reset_pending=1;}
+            if(!usb2||!rd(x,x->operational+0x400+(usb2-1)*16,&v)||(v&BIT(3))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+            if(v&BIT(4)){if(x->port_reset!=2){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}reset_pending=1;}
             else if(x->port_reset==2)x->port_reset=3;
         }
-        if(!barrier(x))goto failed;
+        if(!barrier(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if((x->events[x->event_index].control&1)==x->event_cycle){
             if(x->irq_mode&&!x->irq_service)return 0;
-            if(event_step(x)<0)goto failed;
+            if(event_step(x)<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
             return 0;
         }
         if(x->command_kind)return 0;
@@ -1077,10 +1079,10 @@ int a733_xhci_stop(struct a733_xhci *x,uint64_t absolute_deadline)
                 struct a733_xhci_device *d=&x->devices[j];
                 if(!d->detach||d->detach==3)continue;
                 if(!childless(x,j)){waiting=1;continue;}
-                if(!teardown(x,j))goto failed;
+                if(!teardown(x,j)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
                 return 0;
             }
-            if(waiting)goto failed;
+            if(waiting){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         }
         if(reset_pending)return 0;
         /* From this transition onward the caller must not finish/rearm IRQs.
@@ -1091,22 +1093,22 @@ int a733_xhci_stop(struct a733_xhci *x,uint64_t absolute_deadline)
            !rd(x,x->operational,&v)||!(v&1)||(v&2)||
            !wr(x,x->runtime+0x20,0)||!rd(x,x->runtime+0x20,&status)||(status&2)||
            !wr(x,x->operational,v&~(BIT(2)|BIT(3)))||
-           !rd(x,x->operational,&status)||status!=(v&~(BIT(2)|BIT(3))))goto failed;
-        if(x->irq_events&&!wr64(x,x->runtime+0x38,(x->event_pa+16*x->event_index)|8))goto failed;
+           !rd(x,x->operational,&status)||status!=(v&~(BIT(2)|BIT(3)))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+        if(x->irq_events&&!wr64(x,x->runtime+0x38,(x->event_pa+16*x->event_index)|8)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         x->irq_events=x->irq_service=x->irq_asserted=0;
         x->stop_phase=S_HALT;return 0;
     case S_HALT:
         if(!rd(x,x->operational+4,&status)||(status&STATUS_FAULT)||
            !rd(x,x->operational,&v)||!(v&1)||(v&(2|BIT(2)|BIT(3)))||
-           !wr(x,x->operational,v&~1u))goto failed;
+           !wr(x,x->operational,v&~1u)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         x->halt_deadline=x->stop_deadline-x->last_now>HALT_US?x->last_now+HALT_US:x->stop_deadline;
-        if(!rd(x,x->operational,&status)||status!=(v&~1u))goto failed;
+        if(!rd(x,x->operational,&status)||status!=(v&~1u)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         x->stop_phase=S_HALT_WAIT;return 0;
     case S_HALT_WAIT:
-        if(!rd(x,x->operational+4,&status)||(status&STATUS_FAULT))goto failed;
+        if(!rd(x,x->operational+4,&status)||(status&STATUS_FAULT)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if(!(status&1))return 0;
         x->stop_phase=S_DONE;return 1;
-    default:goto failed;
+    default:{if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     }
 failed:fault(x);return -1;
 }
@@ -1487,7 +1489,7 @@ int a733_xhci_interrupt_begin(struct a733_xhci *x)
     if(!rd(x,x->operational+4,&status)||(status&(1|BIT(2)|BIT(11)|BIT(12)))||
        !rd(x,x->runtime+0x20,&iman)||!(iman&2)||
        !wr(x,x->operational+4,BIT(3))||!wr(x,x->runtime+0x20,iman|1)||
-       !rd(x,x->runtime+0x20,&iman)||!(iman&2))goto failed;
+       !rd(x,x->runtime+0x20,&iman)||!(iman&2)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     x->irq_service=1;x->irq_events=0;x->irq_asserted=!!(status&BIT(3));return 1;
 failed:fault(x);return -1;
 }
@@ -1505,7 +1507,7 @@ int a733_xhci_interrupt_start(struct a733_xhci *x)
        !wr(x,x->operational+4,BIT(3))||!wr(x,x->runtime+0x20,iman|3)||
        !rd(x,x->runtime+0x20,&iman)||!(iman&2)||
        !wr(x,x->operational,command|BIT(2))||
-       !rd(x,x->operational,&command)||command!=5)goto failed;
+       !rd(x,x->operational,&command)||command!=5){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     /* Own the startup backlog even when no CPU interrupt was delivered. */
     x->irq_mode=1;x->irq_service=1;x->irq_events=0;x->irq_asserted=!!(iman&1);return 1;
 failed:fault(x);return -1;
@@ -1514,22 +1516,22 @@ int a733_xhci_interrupt_finish(struct a733_xhci *x)
 {
     uint32_t iman,status;
     if(!a733_xhci_stop_draining(x)||!x->irq_service)return -1;
-    if(!rd(x,x->operational+4,&status)||(status&(1|BIT(2)|BIT(11)|BIT(12)))||!barrier(x))goto failed;
+    if(!rd(x,x->operational+4,&status)||(status&(1|BIT(2)|BIT(11)|BIT(12)))||!barrier(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     int ready=(x->events[x->event_index].control&1)==x->event_cycle;
     if(ready){
         /* Publish progress before the fixed32-entry ring can fill. The final
          * advancement is combined with EHB release, never duplicated. */
         if(x->irq_events>=A733_XHCI_EVENT_TRBS/2){
-            if(!wr64(x,x->runtime+0x38,x->event_pa+16*x->event_index))goto failed;
+            if(!wr64(x,x->runtime+0x38,x->event_pa+16*x->event_index)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
             x->irq_events=0;
         }
         return 0;
     }
     if(x->irq_events){
-        if(!wr64(x,x->runtime+0x38,(x->event_pa+16*x->event_index)|8))goto failed;
+        if(!wr64(x,x->runtime+0x38,(x->event_pa+16*x->event_index)|8)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         x->irq_events=0;
-    }else if(x->irq_asserted)goto failed; /* IP without an owned event is uncertain. */
-    if(!barrier(x)||!rd(x,x->runtime+0x20,&iman)||!(iman&2))goto failed;
+    }else if(x->irq_asserted){if(!x->fault_line)x->fault_line=__LINE__;goto failed;} /* IP without an owned event is uncertain. */
+    if(!barrier(x)||!rd(x,x->runtime+0x20,&iman)||!(iman&2)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     ready=(x->events[x->event_index].control&1)==x->event_cycle;
     x->irq_service=0;x->irq_asserted=0;
     if(ready||(iman&1))return a733_xhci_interrupt_begin(x)==1?0:-1;

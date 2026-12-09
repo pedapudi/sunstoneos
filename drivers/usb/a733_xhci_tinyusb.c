@@ -136,13 +136,15 @@ static uint64_t deadline(void)
     if(d>host->platform.config.lifetime_deadline)d=host->platform.config.lifetime_deadline;
     return d;
 }
-static void lost(void)
+static void lost_at(unsigned line)
 {
     if(!host)return;
+    if(!host->lost_line)host->lost_line=line;
     /* Direct core retention also serves the host fixture without native MMIO. */
     a733_xhci_lost(&host->core);host->failed=1;host->read_failed=1;host->mounted=0;
     a733_usb2_platform_lost(&host->platform);
 }
+#define lost() lost_at(__LINE__)
 /* A reported removal waits for the next attachment until the lifetime ends.
  * That attachment must mount within the startup budget measured from it. */
 static void attaching(void)
