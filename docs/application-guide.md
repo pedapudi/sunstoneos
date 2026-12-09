@@ -150,7 +150,8 @@ use 2; the GPU owner runs at 4 (`OS_GPU_PRIORITY`).
 
 ## Each need is stated in the init hook, the session or the linked code
 
-An application has no description file. Where each need is stated:
+An application carries no manifest or other description file: no `manifest.json`, no generated header and no build
+option names its needs ([the removal design](designs/application-manifest-removal.md)). Where each need is stated:
 
 - **Placement and supervision window:** the init hook (`ss_main_task`,
   `ss_progress_window`), described above.
