@@ -13,7 +13,9 @@ This document describes a network stack for that purpose. It assumes the reader 
 interrupts, and the basics of TCP/IP. Terms beyond that are explained where they first appear. Paths are relative to
 the repository root unless they begin with `vendor:`, which stands for the chip vendor's Linux driver at
 `~/.cache/sunstoneos/sources/radio/kernel/drivers/net/wireless/aic8800/aic8800_fdrv/`, or `lwip:`, which stands for the
-`src/` directory of the lwIP source at `~/.cache/sunstoneos/sources/lwip/lwip/` (commit af676ca).
+`src/` directory of the lwIP source at `~/.cache/sunstoneos/sources/lwip/lwip/` (commit af676ca), or `linux:`, which
+stands for the Linux source at `~/.cache/sunstoneos/sources/linux-net/linux/` (commit e844957). Linux is under the GPL,
+so this design takes behaviour from it and copies no code.
 
 ## 1. The hardware sets the costs that matter
 
@@ -148,20 +150,29 @@ frame is valid.
 ### 3.3 The task works in batches
 
 Each bus transfer has a fixed cost (interrupts, a wake, register reads, setting up the DMA), which is shared among the
-frames it carries. Linux's network drivers face the same trade-off. Its *NAPI* interface turns off a device's interrupt
-after the first one, polls up to a budget of 64 frames, and turns the interrupt back on when the device is empty, so a
-busy device costs one interrupt per batch. This stack uses the same idea with a time bound.
+frames it carries. Linux batches in two ways.
+
+- **Receiving.** Linux's *NAPI* interface turns off a device's interrupt after the first one, polls up to a budget of
+  64 frames, and turns the interrupt back on when the device is empty, so a busy device costs one interrupt per batch.
+  A delay before the interrupt is turned back on (`gro_flush_timeout`, `linux:net/core/dev.c:7052`) is a setting per
+  device.
+- **Sending.** Linux's *autocorking* (`linux:net/ipv4/tcp.c:734-770`) holds a small write while the socket's earlier
+  data is still in the device's queue, and sends the accumulated data when the device reports that data done. Its
+  source describes the result as batching with "no need for a timer, and with no latency trade off".
+
+This stack does the same.
 
 - The first event after the link has been idle is served at once.
-- Work that arrives during a transfer is served by the next transfer, with no wait.
-- **The hold.** When a pass carried fewer than `batch_min` frames and began less than `hold` after the previous pass,
-  the task sleeps until `hold` after the start of that pass before the next transfer. Meanwhile received frames
-  collect in the chip and sent bytes collect in the TX rings, and nothing wakes.
-- `batch_min` is the fixed cost of a pass divided by the cost of one frame, about 4 with the estimates of section 7,
-  because below that size most of the CPU time goes to the fixed cost. `hold` starts at 200 µs, which bounds the task
-  to 5,000 passes a second and adds less delay than the air time of one aggregate of 64 frames. Both values are
-  recomputed from the costs that stage 1 measures.
-- A socket marked for low delay ends the hold when it sends.
+- Work that arrives while a transfer is in flight is served by the next transfer, which starts when the controller
+  reports the current one done. A busy link therefore batches by itself: the longer a transfer, the more work it
+  collects for the next.
+- **The hold,** a setting per device like Linux's `gro_flush_timeout`. When a pass carried
+  fewer than `batch_min` frames and began less than `hold` after the previous pass, the task sleeps until `hold` after
+  the start of that pass before the next transfer. `batch_min` is the fixed cost of a pass divided by the cost of one
+  frame, about 4 with the estimates of section 7. A `hold` of 200 µs bounds the task to 5,000 passes a second. The hold
+  trades latency for CPU time. Section 7 shows that it decides core 0's load when frames arrive one or two per pass;
+  stage 1 measures how many arrive per pass, and the hold is used on a device only when that measurement makes core 0
+  the limit. A socket marked for low delay ends the hold when it sends.
 
 ### 3.4 Receiving
 
@@ -183,7 +194,12 @@ busy device costs one interrupt per batch. This stack uses the same idea with a 
    its addresses and ports. Everything else goes to lwIP's `ip4_input`.
 5. TCP verifies the checksum and copies the payload into the RX ring at the position its sequence number gives. Data
    that arrives out of order is written at its place, so TCP needs no list of held segments.
-6. At the end of the pass the task sends one acknowledgement per connection and wakes each reader that sleeps.
+6. At the end of the pass the task sends one acknowledgement per connection and wakes each reader that sleeps. Linux
+   reaches the same count by a different route. It acknowledges once more than one full-size segment has arrived
+   (`linux:net/ipv4/tcp_input.c:6221-6226`), but its *GRO* layer first merges the consecutive segments of one batch
+   into a single large segment, so a batch earns one acknowledgement. When data arrives out of order, Linux also
+   compresses up to 44 duplicate acknowledgements into one, sent within 1 ms (`tcp_input.c:6254-6290`,
+   `linux:net/ipv4/tcp_ipv4.c:3520-3522`).
 
 ### 3.5 Sending
 
@@ -206,6 +222,12 @@ busy device costs one interrupt per batch. This stack uses the same idea with a 
 5. The task learns that buffers have freed from the count it reads on every pass. If the chip's transmit
    confirmations work at full rate (section 9), the last frame of each transfer can request one, and the confirmation
    arrives as a received record. Otherwise a one-shot timer at the measured drain rate rereads the count.
+
+Linux bounds the same queue in two places. *Byte queue limits* bound the bytes in a device's queue. *TCP small
+queues* (`linux:net/ipv4/tcp_output.c:2923-2966`) bound each socket's bytes below TCP to what its pacing rate sends in
+about a millisecond, at most 4 MiB (`tcp_ipv4.c:3500`). When a device reports a frame done, the socket is put on a
+per-core work list and sends more from there (`tcp_output.c:1327-1500`), so a throttled sender's output is clocked by
+the device. Here the pull order and `Q` do both jobs: no socket's data leaves its ring until the task chooses it.
 
 Data that cannot be sent yet stays in the socket's TX ring. Because the host holds no queue of finished frames, a
 newly chosen frame waits at most for `Q` frames already in the chip.
@@ -265,7 +287,8 @@ requirement above becomes the natural form of a TCP that indexes its rings by se
 
 - the window is the free space in the socket's RX ring;
 - acknowledgements and output happen once per pass;
-- timers are one-shot deadlines, with the retransmission timeout computed by RFC 6298 and floored above the chip's
+- timers are one-shot deadlines, with the retransmission timeout computed by RFC 6298 and floored, as Linux floors it
+  at 200 ms (`linux:include/net/tcp.h:162`), above the chip's
   measured release gaps;
 - loss recovery uses SACK (RFC 6675) and RACK-TLP (RFC 8985), which also detects loss of the last segment of a burst
   without waiting for a full timeout;
@@ -278,11 +301,22 @@ central task is the structure this design removes.
 
 ## 5. Protocol work runs in the network task
 
-In Linux, `send` runs TCP in the calling thread, and the thread itself transmits a segment when the window is open at
-that moment. A sender that keeps the link busy, however, sends most of its segments when acknowledgements arrive.
-Those run in a *softirq*, Linux's deferred interrupt work, on the core that took the interrupt or on the reader's core
-when *receive flow steering* is enabled. In both cases they run at no thread's priority. The caller never drives the
-bus: the vendor's driver queues the frame and wakes its own bus thread (`vendor:aicwf_sdio.c:1027,1049`).
+The Linux source settles where its protocol work runs.
+
+- **Sending.** `send` runs TCP in the calling thread: `tcp_sendmsg_locked` copies the data and calls `tcp_push`, which
+  transmits whatever the window allows (`linux:net/ipv4/tcp.c:1122,1417-1430`; `tcp_output.c:3301`).
+- **Acknowledgements.** A received segment is processed in a *softirq*, Linux's deferred interrupt work, on the core
+  that took the interrupt, or on the reader's core when *receive flow steering* is enabled. Processing an
+  acknowledgement calls `tcp_data_snd_check`, which sends the data the acknowledgement allows
+  (`linux:net/ipv4/tcp_input.c:6206-6210`). So a sender that keeps the link busy sends most of its segments from
+  softirq, at no thread's priority.
+- **Device completions.** When a throttled socket's frame is freed, the per-core work list of TCP small queues sends
+  more, again in softirq (`tcp_output.c:1327-1500`).
+- **Contention.** Softirq takes the socket's lock. If the application holds the socket at that moment, the segment
+  goes to a *backlog* that the application's thread processes when it releases the socket
+  (`linux:net/ipv4/tcp_ipv4.c:2257-2263`; `tcp_output.c` `tcp_release_cb`).
+- **The bus.** The caller never drives the SDIO bus: the vendor's driver queues the frame and wakes its own bus thread
+  (`vendor:aicwf_sdio.c:1027,1049`).
 
 | | Protocol work in the network task (chosen) | Send path in the calling thread, as in Linux |
 | --- | --- | --- |
@@ -313,7 +347,7 @@ it.
 - On an awake, idle link it is about 30 µs: a 5.9 µs wake, about 3 µs of protocol work, and two bus commands.
 - On a link whose bus interface is asleep it is up to `bus_wake`, at most 10 ms, unless the application keeps the
   interface awake.
-- Under load it is at most `hold` plus one transfer on the bus (1 ms for 64 frames).
+- Under load it is at most one transfer on the bus (1 ms for 64 frames), plus `hold` where the hold is used.
 
 After the CMD53 the frame waits behind at most `Q` frames in the chip, plus the chip's gaps between buffer releases,
 plus the air and the access point's own queue. The host cannot shorten those. The ping round trip under upload has a
@@ -343,10 +377,10 @@ setup. A transmit pass costs 11 µs, or 16 µs when a sender's notification woke
 
 | Traffic | Frames per pass | Core 0 | Application core |
 | --- | --- | --- | --- |
-| Busy, 25,000 frames/s, arriving evenly | 5 (the hold's floor) | 19% | 1% (copy) |
+| Busy, 25,000 frames/s, arriving evenly | 1.2 without the hold; 5 with it | 44% without the hold; 19% with it | 1% (copy) |
 | Busy, 25,000 frames/s, 16 frames per receive transfer | 16 | 13% | 1% |
 | Busy at today's 7,000 frames/s | 1.4 | 11% (55 to 93% today) | 0.3% |
-| One 1,472-byte datagram every 50 µs | 4 | 16%; 40% without the hold | 0.8% to copy, 0.25% for 5,000 notifications/s |
+| One 1,472-byte datagram every 50 µs | 1.3 without the hold; 4 with it | 40% without the hold; 16% with it | 0.8% to copy, 0.25% for 5,000 notifications/s |
 | Camera stream: 30 images/s of 100,000 bytes | about 8 | 1.2% | 0.08%; none with ring calls |
 
 The return direction of a TCP flow (its acknowledgements) adds an estimated 2 to 5%. Wakes per frame on core 0 are 2
@@ -363,7 +397,7 @@ Each stage lands separately and is confirmed by a board measurement.
 | --- | --- | --- |
 | 0 | Driver-level chip test, with no IP stack: prebuilt frames sent as fast as the chip accepts them, a received flood counted and discarded, transmit confirmations requested, and a second access category | The parameters of section 9. If the ceilings are near today's rates, stages 1 and 2 reduce core 0 load and latency only, and stage 3 is justified by TCP quality and the application interface |
 | 1 | SDIO host driven by interrupts; CMD52 waited for in place; the handler only notifies; read before write; receive status after every transfer | Two interrupts and two wakes per receive pass; every read starts within `hold` plus one transfer of its card interrupt; measured `c_pass` |
-| 2 | Still on FreeRTOS+TCP: frames queued by pointer (six transmit copies become four); socket requests batched; the hold; `Q` in place of the 16-frame cap and the back-off | Wakes per frame fall from about 1.4 to 2 divided by the frames per pass; core 0 time per frame against section 7; the host's share of latency from the timeline |
+| 2 | Still on FreeRTOS+TCP: frames queued by pointer (six transmit copies become four); socket requests batched; the next transfer started at the end of the current one; `Q` in place of the 16-frame cap and the back-off | Wakes per frame fall from about 1.4 to 2 divided by the frames per pass; core 0 time per frame against section 7; the host's share of latency from the timeline |
 | 3 | Host test harness for the new TCP and UDP; then the device interface, lwIP below the transport, kernel ring sockets and per-TID reordering; FreeRTOS+TCP removed | Throughput at least 90% of stage 0's ceilings in each direction; core 0 per frame within twice the model at the measured frames per pass; the camera stream's 99th-percentile latency with a forced loss of the last segment; almost no duplicate acknowledgements per frame resent on the air |
 | 4 | Application sockets over shared rings, with the POSIX and ring calls; the mimus application ported | Copies per frame on the application core from the CPU's performance counters; the worst wake latency on cores 1 to 7 at full network load within 1 µs of an idle network |
 | 5 | A second device, a USB network adapter | The adapter's line rate with no change above the device interface; core 0 load against section 3.6 |
