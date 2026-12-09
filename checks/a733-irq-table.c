@@ -48,11 +48,8 @@ int main(void)
 {
     table(3);
     assert(a733_irq_table_valid());
-    /* Dispatch runs only the routed handler on its core. */
-    assert(a733_irq_table_dispatch(187,0) && calls[0]==1);
-    assert(!a733_irq_table_dispatch(187,1) && calls[0]==1);
-    assert(a733_irq_table_dispatch(105,6) && calls[2]==1);
-    assert(!a733_irq_table_dispatch(90,0));
+    /* Nothing dispatches before the routes are written. */
+    assert(!a733_irq_table_dispatch(187,0) && calls[0]==0);
     /* Routing writes group, level mode, priority and Aff1 core. */
     reset_gic();
     assert(a733_irq_table_route(1000,counter)==A733_IRQ_TABLE_ROUTED);
@@ -62,6 +59,11 @@ int main(void)
     assert(gicd_read64(0x6000+8*82)==UINT64_C(0x100));
     assert(gicd_read64(0x6000+8*105)==UINT64_C(0x600));
     assert(!(gicd_read(0xc00+4*(82/16))&(3u<<(2*(82%16)))));
+    /* Then dispatch runs only the routed handler on its core. */
+    assert(a733_irq_table_dispatch(187,0) && calls[0]==1);
+    assert(!a733_irq_table_dispatch(187,1) && calls[0]==1);
+    assert(a733_irq_table_dispatch(105,6) && calls[2]==1);
+    assert(!a733_irq_table_dispatch(90,0));
     /* A distributor write still in progress is waited for, not refused. */
     reset_gic();gicd_write(0,0x30|(1u<<31));rwp_reads=5;
     assert(a733_irq_table_route(1000,counter)==A733_IRQ_TABLE_ROUTED && !rwp_reads);
