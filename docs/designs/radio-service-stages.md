@@ -1190,6 +1190,20 @@ Mbit/s and the reference upload at 16.67 Mbit/s. The download ran at 56.18 Mbit/
 p50 14.6 ms, p99 28.7 ms, max 31.0 ms. The board's ping round trip had a median of 15.3 ms during the upload and 15.9 ms
 during the download, with a p99 of 128.7 and 28.8 ms.
 
+The MU EDCA word's layout was then derived from the firmware's MM_SET_MU_EDCA_REQ handler and the code that applies the
+access point's element; both treat it the same way. The word is an MU AC Parameter Record's three bytes, little-endian:
+AIFSN in bits 3:0, ECWmin in 11:8, ECWmax in 15:12 and the timer in 23:16. Bits 7:4 and 31:24 are ignored. The handler
+keeps the regular EDCA word's TXOP limit and prints "set mu edca". The firmware sends itself the same message, built
+from the element, whenever the element's parameter-set count changes.
+
+Run 1796841849435194884-2338a580 (commit 6cacddc12 on work/wifi-instrument-1209) associated with HE and sent the
+request with each AC's regular WMM AIFSN and ECW and the access point's timer. It sent the request again after each
+firmware reapplication: 4 requests, all confirmed, and 8 "set mu edca" lines. The access point's MU EDCA records
+equalled its WMM ones (best effort AIFSN 3, ECWmin 4, ECWmax 10), with timers of 255 x 8 TU. The freezes stayed: a
+median of 29.0 ms, 76% of the traced upload. Uploads ran at 11.35 and 13.39 Mbit/s, the download at 9.50 Mbit/s. So
+the freezes do not come from the MU EDCA parameter values. They come from the firmware's MU EDCA mode itself, which the
+access point's element starts.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
