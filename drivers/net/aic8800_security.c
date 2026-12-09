@@ -106,6 +106,7 @@ enum aic8800_codec_result aic8800_security_response(struct aic8800_security *s,c
         if(r->parameters[0])goto fail;
         for(unsigned i=0;i<AIC8800_SECURITY_KEYS;++i)if(i!=s->slot&&s->keys[i].valid&&s->keys[i].hardware_index==r->parameters[1])goto fail;
         s->pending_key.hardware_index=r->parameters[1];s->pending_key.valid=1;s->keys[s->slot]=s->pending_key;
+        if(!s->slot)for(unsigned i=0;i<AIC8800_SECURITY_TIDS;++i){s->window_count[i]=0;s->window_floor[i]=s->keys[0].pn[i];}
         aic8800_security_zero(&s->pending_key,sizeof(s->pending_key));
     } else if(s->operation==AIC8800_SECURITY_DELETE) aic8800_security_zero(&s->keys[s->slot],sizeof(s->keys[0]));
     else {
@@ -122,8 +123,22 @@ int aic8800_security_rx_key(struct aic8800_security *s,unsigned group,unsigned k
 {
     if(!s||s->state==AIC8800_SECURITY_FAULT||!same_link(s)||group>1||key_id>3||tid>=AIC8800_SECURITY_TIDS||!pn||!slot||(!group&&key_id))return 0;
     unsigned at=group?1+key_id:0;const struct aic8800_security_key *k=&s->keys[at];
-    if(!k->valid||k->generation!=s->generation||pn<=k->pn[tid])return 0;
+    if(!k->valid||k->generation!=s->generation)return 0;
+    if(pn<=k->pn[tid]) {
+        if(at||pn<=s->window_floor[tid])return 0;
+        for(unsigned i=0;i<s->window_count[tid];++i)if(s->window[tid][i]==pn)return 0;
+    }
     *slot=at;return 1;
 }
 void aic8800_security_rx_commit(struct aic8800_security *s,unsigned slot,unsigned tid,uint64_t pn)
-{if(s&&slot<AIC8800_SECURITY_KEYS&&tid<AIC8800_SECURITY_TIDS&&pn>s->keys[slot].pn[tid])s->keys[slot].pn[tid]=pn;}
+{
+    if(!s||slot>=AIC8800_SECURITY_KEYS||tid>=AIC8800_SECURITY_TIDS)return;
+    if(pn>s->keys[slot].pn[tid])s->keys[slot].pn[tid]=pn;
+    if(slot)return;
+    /* Keep the window's largest numbers: a full window drops its smallest, which becomes the floor. */
+    uint64_t *w=s->window[tid];unsigned n=s->window_count[tid];
+    if(n<AIC8800_SECURITY_WINDOW){w[n]=pn;s->window_count[tid]=(uint8_t)(n+1);return;}
+    unsigned low=0;for(unsigned i=1;i<n;++i)if(w[i]<w[low])low=i;
+    if(pn<w[low]){s->window_floor[tid]=pn;return;}
+    s->window_floor[tid]=w[low];w[low]=pn;
+}

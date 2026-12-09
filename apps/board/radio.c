@@ -620,7 +620,7 @@ static void address_record(struct board_radio *r,uint32_t flags)
     /* The data section once the client has ended its exchange; the client stops before the stage's bound. */
     if(r->config.data&&atomic_load_explicit(&r->data_done,memory_order_acquire)){
         const uint64_t dropped=r->session.sockets.network.rx_dropped;
-        r->data.rx_rate=r->session.data.rx_rate;r->data.rx_dropped=(uint8_t)(dropped<255u?dropped:255u);
+        r->data.rx_rate=r->session.data.rx_rate;r->data.flags|=A733_RADIO_DATA_RATE_MBIT;r->data.rx_dropped=(uint8_t)(dropped<255u?dropped:255u);
         a733_radio_report_data(&r->report,&r->data);
         if(r->timing_state==2)a733_radio_report_timing(&r->report,&r->timing);
     }

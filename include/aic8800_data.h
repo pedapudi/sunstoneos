@@ -29,8 +29,8 @@ struct aic8800_data {
     uint64_t last_now, deadline, completion_deadline, open_authority, open_generation;
     uint32_t next_sequence;
     uint8_t initialized, held;
-    /* The rate of the last unicast data frame accepted for this station, from its receive vector: a legacy rate in 0.5 Mbit/s
-     * units, 0xff for an HT or later format, 0 before any. */
+    /* The PHY rate of the last unicast data frame accepted for this station, from its receive vector, in Mbit/s rounded
+     * down (255 at most), 0 before any or for an undefined rate code. */
     uint8_t rx_rate;
     size_t request_bytes;
     const uint8_t *held_record;

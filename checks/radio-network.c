@@ -400,7 +400,7 @@ static void application(void *context)
         unsigned shift=0;while((ipconfigTCP_RX_BUFFER_LENGTH/2u)>>shift>0xffffu)++shift;
         assert(shift==5&&window_scale==shift+1u);
         assert(acks==WINDOW_SEGMENTS/2&&window_first-start==2*1460u&&window_largest==(ipconfigTCP_RX_BUFFER_LENGTH/2u)>>shift);
-        assert(data.rx_rate==108&&!net.network.rx_dropped);
+        assert(data.rx_rate==54&&!net.network.rx_dropped);
         unsigned received=0;
         while(received<WINDOW_SEGMENTS*1460u){
             r=(struct sunstone_net_request){.operation=SUNSTONE_NET_RECEIVE,.handle=tcp,.timeout=5000,.bytes=1472};

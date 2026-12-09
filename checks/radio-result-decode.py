@@ -223,7 +223,11 @@ def main():
     local = radio_result.decode(prior + struct.pack('<6IiHHBBBB', 4194304, 0, 2850, 49000, 13000, 2600000, 0, 0,
                                                     1 | 32 | 64 | 128, 6, 0, 108, 0))['data']
     assert local['local_peer'] and local['asked_local'] and local['heard_local'] and local['complete'] and \
-        local['http_status'] is None and local['throughput_kbit_s'] == 12905.6, local
+        local['http_status'] is None and local['throughput_kbit_s'] == 12905.6 and local['rx_rate_mbit_s'] == 54.0, local
+    # Flags bit 8: the rate byte is in Mbit/s, so an HE or HT rate past 127.5 Mbit/s reads as its value.
+    rated = radio_result.decode(prior + struct.pack('<6IiHHBBBB', 4194304, 0, 2850, 49000, 13000, 2600000, 0, 0,
+                                                    1 | 32 | 256, 6, 0, 143, 0))['data']
+    assert rated['rx_rate_mbit_s'] == 143, rated
     # Version 5 images left the rate and drop bytes as zero padding: no rate is recorded.
     assert cut['rx_rate_mbit_s'] is None and cut['rx_dropped'] == 0, cut
     assert all(v is None or isinstance(v, (bool, int, float)) or v in radio_result.NET_RESULTS + radio_result.DATA_STEPS

@@ -1003,7 +1003,10 @@ int main(void)
                 app.session.data.rx_rate=108;app.session.sockets.network.rx_dropped=300;
                 session_result=A733_SESSION_MANAGEMENT;
                 for(unsigned polls=0;app.stage!=SCANNED;++polls)assert(polls<4&&board_radio_poll(&app)!=BOARD_RADIO_RETAINED);
-                const struct a733_radio_report *done=board_radio_report(&app);const struct a733_radio_data *d=&done->data;
+                const struct a733_radio_report *done=board_radio_report(&app);struct a733_radio_data data_copy=done->data;
+                /* Every reported data section gives its rate in Mbit/s; the cases below compare the other flags. */
+                assert(!(data_copy.flags&A733_RADIO_DATA_RATE_MBIT)==!done->has_data);data_copy.flags&=(uint16_t)~A733_RADIO_DATA_RATE_MBIT;
+                const struct a733_radio_data *d=&data_copy;
                 assert(net_offline_calls==offline_calls+1&&done->has_address==1&&done->has_data==(variant!=DATA_CASES));
                 if(variant==DATA_CASES)continue;
                 /* Every exchange ends through the close of its one socket. */
@@ -1045,7 +1048,7 @@ int main(void)
 #endif
                 assert(n==a733_radio_report_bytes(done)&&(encoded[37]&128u)&&(encoded[37]&64u)&&encoded[8]==6&&
                     !!(encoded[38]&1u)==!!t&&!memcmp(encoded+n-t,&done->timing,t)&&
-                    !memcmp(encoded+n-t-36,d,36)&&!memcmp(encoded+n-t-100,&done->address,64));
+                    !memcmp(encoded+n-t-36,&done->data,36)&&!memcmp(encoded+n-t-100,&done->address,64));
                 for(size_t i=0;i+4<=n;++i)assert(memcmp(encoded+i,answer,4));
                 for(size_t i=0;i+4<=sizeof(app);++i)assert(memcmp((const uint8_t *)&app+i,answer,4));
             }
@@ -1091,7 +1094,10 @@ int main(void)
                 assert(!memcmp(app.lan_peer,(uint8_t[4]){0},4)&&!memcmp(app.data_peer,(uint8_t[4]){0},4));
                 session_result=A733_SESSION_MANAGEMENT;
                 for(unsigned n=0;app.stage!=SCANNED;++n)assert(n<4&&board_radio_poll(&app)!=BOARD_RADIO_RETAINED);
-                const struct a733_radio_report *done=board_radio_report(&app);const struct a733_radio_data *d=&done->data;
+                const struct a733_radio_report *done=board_radio_report(&app);struct a733_radio_data data_copy=done->data;
+                /* Every reported data section gives its rate in Mbit/s; the cases below compare the other flags. */
+                assert(!(data_copy.flags&A733_RADIO_DATA_RATE_MBIT)==!done->has_data);data_copy.flags&=(uint16_t)~A733_RADIO_DATA_RATE_MBIT;
+                const struct a733_radio_data *d=&data_copy;
                 assert(net_offline_calls==offline_calls+1&&done->has_data&&d->step==6);
                 switch(variant){
                 case LAN_COMPLETE:case LAN_SKIP:

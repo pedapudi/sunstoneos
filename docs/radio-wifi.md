@@ -58,7 +58,7 @@ The [D80 RF entry point][rf], [normal initialization caller][main], and
 | MAC read | `0x0073` / `0x0074` | Request the firmware MAC address; require six bytes and a nonzero unicast address |
 | Management reset | `0x0000` / `0x0001` | Perform the required initial management reset once |
 | Version | `0x0004` / `0x0005` | Preserve firmware, MAC/PHY versions, feature bits, station limit, and interface limit |
-| Management configuration | `0x1400` / `0x1401` | Configure a legacy management profile with the admitted station power-save mode |
+| Management configuration | `0x1400` / `0x1401` | Claim the source's HT, VHT and HE capabilities with the admitted station power-save mode |
 | Channels | `0x1402` / `0x1403` | Publish the admitted channel list with its power limits and `NO_IR` flags |
 | Management start | `0x0002` / `0x0003` | Send source PHY/start parameters |
 | Station interface | `0x0006` / `0x0007` | Use the read MAC, require success, and retain the returned interface index |
@@ -73,9 +73,33 @@ substituting fabricated calibration results.
 The source's PHY-configuration call is disabled in this branch, leaving its
 64-byte configuration buffer zero. Management start therefore uses that zero
 buffer, the source's UAPSD timeout of 300, and its clock-accuracy value of 20 ppm.
-The admitted management profile uses 20 MHz, no HT/VHT/HE capability claims
-and packet lifetime 512. Future networking must configure and qualify the full
-capability set.
+The management configuration carries the capabilities the source sends for the
+D80. The firmware builds the association request's HT, VHT and HE elements from
+these fields; the host passes no capability element of its own. The source fills
+them in `rwnx_send_me_config_req` from the band capabilities that
+`rwnx_handle_dynparams` sets (`rwnx_mod_params.c`). With its default module
+parameters and the D80's additions, that means:
+
+- **Streams and coding:** one spatial stream, LDPC, receive STBC on one stream,
+  short guard interval at 20, 40 and 80 MHz.
+- **HT:** 20/40 MHz, MCS 0 to 7 and MCS 32, A-MPDU up to 64 KiB with 16 µs
+  spacing, 7,935-byte A-MSDUs, highest rate 150 Mbit/s.
+- **VHT:** MCS 0 to 9, 11,454-byte MPDUs, single- and multi-user beamformee,
+  highest rate 390 Mbit/s.
+- **HE:** MCS 0 to 11, 40 MHz in 2.4 GHz and 40/80 MHz in 5 GHz, beamformee,
+  the source's PPE thresholds; no uplink OFDMA.
+- **Maximum bandwidth:** 80 MHz.
+
+The source's firmware-feature check that would narrow these is compiled out
+(`#if 0` in `rwnx_handle_dynparams`), so they do not depend on the version
+confirmation. The packet lifetime stays 512 where the source sends 1,000.
+[`checks/aic8800-wifi.py`](../checks/aic8800-wifi.py) writes the same fields
+with their IEEE 802.11 names into a program compiled against the source
+structure, and the worker's request must match it byte for byte.
+
+On board 3-1 (entry 1796810345882506817-37d58d46) the access point then sent
+HE frames at MCS 11, 20 MHz, 0.8 µs guard interval: 143 Mbit/s, where the
+legacy profile had received 54 Mbit/s OFDM.
 
 Version admission requires the source-defined full-MAC feature and a nonzero
 interface limit. Interface creation requires status zero and an index below

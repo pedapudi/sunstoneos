@@ -418,11 +418,14 @@ through the network service.
 The first board run had a four-segment receive window (5,840 bytes) and measured 1.01 Mbit/s. The window is now the
 path's bandwidth-delay product, and the stack acknowledges every second segment ([radio-network.md](../radio-network.md)):
 
-- **Link rate.** The radio's profile joins without HT (`drivers/net/aic8800_wifi.c`), so the fastest downlink rate is
-  54 Mbit/s OFDM. One 1,460-byte segment is a 1,554-byte MPDU with its LLC, QoS and CCMP headers. It takes 397.5 µs of
-  air time: DIFS 28 µs, a mean backoff of 7.5 slots (67.5 µs), 258 µs of frame with its signal extension, SIFS and the
-  ACK frame. The station's own TCP ACK, one per two segments, takes another 181.5 µs. That is 488 µs a segment, 23.9
-  Mbit/s of TCP payload.
+- **Link rate.** The radio claims the source's HT, VHT and HE capabilities ([radio-wifi.md](../radio-wifi.md)). On
+  board 3-1 the access point sent HE MCS 11 at 20 MHz with a 0.8 µs guard interval, 143.4 Mbit/s. One 1,460-byte
+  segment is a 1,554-byte MPDU with its LLC, QoS and CCMP headers; inside an A-MPDU, with its 4-byte delimiter and
+  padding, it takes 87 µs at that rate. An A-MPDU also spends about 190 µs once: DIFS 28 µs, a mean backoff of 7.5
+  slots (67.5 µs), the HE preamble, SIFS and the block acknowledgement. With 32 MPDUs an A-MPDU carries TCP payload
+  at about 125 Mbit/s before the station's own ACKs. That exceeds the SD bus, 100 Mbit/s (four lines at 25 MHz),
+  which therefore bounds the downlink. These overheads are estimates from the standard's timings; the A-MPDU length
+  is the access point's choice and is not recorded.
 - **Window.** The first window was 23.9 Mbit/s over the 19 ms round trip of the first run's connect, 40 segments. It is
   now sized for the 99th-percentile path rather than the one path measured: the slowest link's rate, the SD bus at
   100 Mbit/s (four lines at 25 MHz), times a 134 ms round trip, the 99th percentile of 9.03 billion RTTs measured from an
@@ -431,8 +434,9 @@ path's bandwidth-delay product, and the stack acknowledges every second segment 
 - **Body size.** 4 MiB takes about 1.4 s at 23.9 Mbit/s, so the sender's ramp to the full window, two or three round
   trips, is under 5% of the body time. At the first run's 1 Mbit/s it takes 34 s, inside the startup deadline.
 
-At lower downlink rates the same sum gives 22.5 Mbit/s at 48 Mbit/s, 19.2 at 36 and 14.9 at 24. The record holds the
-rate of the last unicast data frame, so a run's throughput can be compared with its own link.
+Without HT, one segment per frame at 54 Mbit/s OFDM takes 488 µs with its ACK and the station's TCP ACK: 23.9 Mbit/s
+of TCP payload, 22.5 at 48 Mbit/s, 19.2 at 36 and 14.9 at 24. The record holds the PHY rate of the last unicast data
+frame, so a run's throughput can be compared with its own link.
 
 ### The data section holds counts, codes and times only
 
@@ -450,8 +454,9 @@ Head flags bit 15 marks a 36-byte data section after the address section (`struc
   trip, the latency measure); the first response bytes after the request's send (one round trip and the server's
   time); and the body, from the first response bytes to the last body byte. The decoder reports the throughput as the
   body's bits over the body time.
-- **Link:** the rate of the last unicast data frame the radio received, from the receive vector in the record's header
-  (a legacy rate in 0.5 Mbit/s units, or a mark for an HT or later format), and the received frames the network adapter
+- **Link:** the PHY rate of the last unicast data frame the radio received, in Mbit/s, from the receive vector in the
+  record's header (flags bit 8; records without it hold a legacy rate in 0.5 Mbit/s units or a mark for an HT or
+  later format), and the received frames the network adapter
   dropped because no network buffer or IP-task event was free. Both take the two bytes the first data section left as
   padding.
 
@@ -578,6 +583,26 @@ the stream after 2 s of silence.
   the interrupt, about 100 us each.
 - **Round trip under download.** The 1.67 MB receive window lets the sender fill the access point's queue for the
   board; the round trip rises by about 95 ms while the host's own leg does not.
+
+With the HT, VHT and HE capabilities (entry 1796810345882506817-37d58d46, strictly increasing CCMP replay check,
+no dropped frames) the access point sent HE MCS 11 at 20 MHz, 143 Mbit/s:
+
+| Measure | Peer's clock | Bound and limit |
+| --- | --- | --- |
+| Upload | 1.11 Mbit/s, 30.3 s | 2 segments per round trip: 2,920 B over the 21.3 ms p50 round trip is 1.10 Mbit/s |
+| Download | 12.4 Mbit/s | The owner idle 55% of its 2,721 ms window |
+| Round trip, idle | p50 11.5 ms, p99 65 ms | Host leg p50 8.7 ms, p99 66 ms |
+| Round trip, upload | p50 21.3 ms, p99 153 ms | Host leg p50 11.9 ms, p99 137 ms |
+| Round trip, download | p50 73 ms, p99 238 ms; 43 of 271 lost | Host leg p50 11.1 ms, none lost |
+| Frames | 3 of 150, 1.3 s late | The upload used the stage's time |
+
+- **Upload.** The two-segment send window still binds, at the longer round trip under upload. The upload took 30.3 s,
+  so the client's bound passed during the frame stream and the data section reports a timeout. The connect took
+  3.07 s: one SYN or its answer was lost and TCP's first retransmission timer is 3 s.
+- **Download.** The owner was idle for most of the window and the peer lost 16% of its pings to the board while
+  losing none to its gateway. Under block acknowledgement the access point retransmits a lost MPDU after later
+  MPDUs of its TID, and this image's strictly increasing replay check discarded each retransmission
+  ([radio-data.md](../radio-data.md) describes the window that accepts them).
 
 ### The exchange is bounded by the startup deadline
 
