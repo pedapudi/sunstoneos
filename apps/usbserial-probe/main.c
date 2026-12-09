@@ -7,7 +7,8 @@
  * USB-Serial/JTAG reset and SYNC (esptool reset.py USBJTAGSerialReset, loader.py sync); apps/esp-flash drives the
  * same loader through esp-serial-flasher.
  *
- * The result (64 bytes): the VID and PID before the reset, the attachment numbers before and after, the PID after,
+ * The result (64 bytes): the VID and PID before the reset, the attachment numbers before and after, whether the device
+ * left the bus and came back (flags),
  * the number of SYNC replies, the bytes received, the first reply's first 16 decoded bytes and the serial number's
  * first 27 bytes. */
 #include "usbserial_probe-app.h"
@@ -18,7 +19,7 @@ static uint64_t config_sequence, write_sequence;
 static struct {
     uint16_t vid, pid;
     uint32_t first, second;
-    uint16_t pid_after, replies;
+    uint16_t flags, replies; /* flags: 1 the device left the bus after the reset, 2 it came back with a new attachment */
     uint32_t received;
     uint8_t reply[16];
     char serial[28];
@@ -41,13 +42,16 @@ static void sleep_us(uint64_t us)
     const uint64_t until = now_us() + us;
     while (now_us() < until) { ss_progress(); ss_wait_until(until); }
 }
-/* Wait for an identified device whose attachment number is above `after`. */
-static void identity(uint64_t after, struct ss_usb_serial_identity *id, unsigned code)
+/* Wait for an identified device whose attachment number is above `after`; 1 when one came, 0 when the step's limit
+ * passed first and `optional` is set. Notes in result.flags whether the device was ever absent meanwhile. */
+static int identity(uint64_t after, struct ss_usb_serial_identity *id, int optional)
 {
     for (;;) {
         const int r = ss_usb_serial_identity(id);
-        if (r < 0) ss_fail(code);
-        if (r == 1 && id->attachment > after) return;
+        if (r < 0) ss_fail(step_code);
+        if (r == 0) result.flags |= 1;
+        if (r == 1 && id->attachment > after) return 1;
+        if (optional && now_us() >= step_until) return 0;
         pace();
         ss_usb_wait(WAIT_US);
     }
@@ -146,7 +150,7 @@ void usbserial_probe_main(const struct ss_grant *grant)
     if (grant->devices != SS_DEVICE_USB_SERIAL || grant->region_count) ss_fail(1);
     struct ss_usb_serial_identity first, second;
     step(2, 3000000);
-    identity(0, &first, 2);
+    (void)identity(0, &first, 0);
     result.vid = first.vid; result.pid = first.pid; result.first = (uint32_t)first.attachment;
     memcpy(result.serial, first.serial, sizeof(result.serial) - 1);
     step(3, 1000000);
@@ -163,8 +167,10 @@ void usbserial_probe_main(const struct ss_grant *grant)
     sleep_us(RESET_STEP_US);
     (void)lines(0);
     step(8, 3000000);
-    identity(first.attachment, &second, 8);
-    result.second = (uint32_t)second.attachment; result.pid_after = second.pid;
+    /* A chip that keeps its USB connection through the reset answers on the same attachment. */
+    if (identity(first.attachment, &second, 1)) result.flags |= 2;
+    else if (ss_usb_serial_identity(&second) != 1) ss_fail_value(0x108, result.flags);
+    result.second = (uint32_t)second.attachment;
     step(9, 1000000);
     configure(9);
     /* SYNC: direction 0, command 0x08, 36 data bytes 07 07 12 20 and 32 x 0x55, checksum 0; none needs escaping. */
