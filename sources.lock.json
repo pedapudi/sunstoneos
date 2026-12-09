@@ -2910,5 +2910,37 @@
     "sha256": "4c468a3e045a31f0a82ac1c790d9bd044c1cd8b5763241d82e0c6259349394e6",
     "license": "GPL-2.0-or-later",
     "role": "host reference only"
+  },
+  "esp-serial-flasher": {
+    "revision": "24997fe693ff17e6598d7eb1d37af312752100aa",
+    "version": "v2.1.0",
+    "url": "https://codeload.github.com/espressif/esp-serial-flasher/tar.gz/24997fe693ff17e6598d7eb1d37af312752100aa",
+    "archive": "esp-serial-flasher-24997fe693ff17e6598d7eb1d37af312752100aa.tar.gz",
+    "directory": "esp-serial-flasher-24997fe693ff17e6598d7eb1d37af312752100aa",
+    "sha256": "4e798bd2de98e595addda3064eeaf190b09843a45ed83ffb968279bfd4b05242",
+    "license": "Apache-2.0 (src/stubs: Apache-2.0 OR MIT, built from esp-flasher-stub v1.3.0)",
+    "files": {
+      "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "src/esp_loader.c": "0b41d782f79d6704e4e96ead28a0e64990254615be3cb5243e0dc21652e2abd9",
+      "src/esp_targets.c": "05809dce2e9d511c43a0f42446e2761dcb794ed2b46bb172b81ea5bc13b4fa18",
+      "src/md5_hash.c": "9e577ae555dab8931c4900322864cc810fd43c759511b2014881861b295f19cc",
+      "src/protocol_serial.c": "93bd54d4092b9a421edcfbb524638820850b611519d11fd2df6369ea4af0fcca",
+      "src/protocol_uart.c": "4641deb76c6ae801a73acbdd50f686d030f87b82ae3a5bfbe849c6b3b4398012",
+      "src/slip.c": "1370b32f412b548d46da4121f145b4f3a64cdaa80bd9a05b82c269275c6ee50b",
+      "src/stubs/esp_stub_esp32s3.c": "6a348f1972ab321fbd7ba35f2ad529ed4c1a499b55b2e81e1d4ca7f7424ec227",
+      "include/esp_loader.h": "4d8e579a6bb7d241ab665bcff7796e348fa3ee6714045228ebb4c2cd36cc6cd9",
+      "include/esp_loader_error.h": "259980e31dcd58f2f0f81b25b157bfe84fb6776c9f200101f1e23bdc0020d9bb",
+      "include/esp_loader_io.h": "a8ca7bab6aadb693806287e23c17679ce0f7140671c7d1f0b130306e342b4621",
+      "include/esp_loader_stubs.h": "c6c3f078809626a25f36d20e0ee13f66bb804b0b2d9ad5d2883bc4cd8809005d",
+      "include/md5_ctx.h": "00c1698703c22ee1156cbd865d6f83e7fed042976ba39ddf688319d84f28d4da",
+      "include/serial_io.h": "a8c8de42853afbedda4937bd978a4307f35e7c9af2efd5ca6ff70baea547d4b0",
+      "private_include/esp_loader_protocol.h": "e45114cd3f0c053afe2e44a6ad7c058bb8fab16e83de5a186aaddafc2e143b68",
+      "private_include/esp_targets.h": "0ab71a7b763e8e7d47193ce3f86b391c670c6571b930d7e49308d73eda1ac795",
+      "private_include/loader_log.h": "a24db368a595f4673440976bceca1b5afcf2fd56034a98a5ce9b185909a6985a",
+      "private_include/md5_hash.h": "f04a6d81b7e43f6a5c07d83dfdf817769805621e6883e43c3352e44f9324b191",
+      "private_include/protocol.h": "2639e604f670593c058213b9c5a9497dbeb275d4ce6563911bb3ae414173eb13",
+      "private_include/protocol_prv.h": "267544454d7a807093494254fa9219cfab80169d17b58ead42db2599111896d1",
+      "private_include/slip.h": "ca5b7d2f90a23c3908eefb0399eca5a7abfd5beaa3fbfc61e29ccbc969e4a5c5"
+    }
   }
 }
