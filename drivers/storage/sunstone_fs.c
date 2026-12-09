@@ -19,14 +19,16 @@ int ss_errno(int s)
 }
 #define FAIL(s) (-ss_errno(s))
 
-int ss_fs_init(struct ss_fs *fs, struct fwr_volume *v, uint8_t *pool, size_t buffer_bytes)
+int ss_fs_init_files(struct ss_fs *fs, struct fwr_volume *v, uint8_t *pool, size_t buffer_bytes, unsigned files)
 {
-    if (!fs || !v || !pool || buffer_bytes < FWR_SECTOR || buffer_bytes % FWR_SECTOR) return -EINVAL;
+    if (!fs || !v || !pool || buffer_bytes < FWR_SECTOR || buffer_bytes % FWR_SECTOR || !files || files > SS_FS_MAX_FILES) return -EINVAL;
     memset(fs, 0, sizeof *fs);
-    fs->volume = v; fs->pool = pool; fs->buffer_bytes = buffer_bytes;
+    fs->volume = v; fs->pool = pool; fs->buffer_bytes = buffer_bytes; fs->file_limit = files;
     for (unsigned i = 0; i < SS_FS_MAX_FILES; ++i) fs->files[i].buffer = pool + (size_t)i * buffer_bytes;
     return 0;
 }
+int ss_fs_init(struct ss_fs *fs, struct fwr_volume *v, uint8_t *pool, size_t buffer_bytes)
+{ return ss_fs_init_files(fs, v, pool, buffer_bytes, SS_FS_MAX_FILES); }
 
 #define FD_BASE 3
 static struct ss_fs_file *get(struct ss_fs *fs, int fd)
@@ -40,8 +42,8 @@ int ss_open(struct ss_fs *fs, const char *path, int flags)
 {
     if (!fs || !path || strlen(path) >= SS_FS_PATH_MAX) return -EINVAL;
     unsigned i = 0;
-    while (i < SS_FS_MAX_FILES && fs->files[i].used) ++i;
-    if (i == SS_FS_MAX_FILES) return -EMFILE;
+    while (i < fs->file_limit && fs->files[i].used) ++i;
+    if (i == fs->file_limit) return -EMFILE;
     struct ss_fs_file *f = &fs->files[i];
     int access = flags & 3;
     uint64_t size = 0;

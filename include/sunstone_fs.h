@@ -42,6 +42,7 @@ struct ss_fs {
     struct ss_fs_file files[SS_FS_MAX_FILES];
     uint8_t *pool;               /* SS_FS_MAX_FILES buffers of buffer_bytes each */
     size_t buffer_bytes;
+    unsigned file_limit;         /* descriptors that can be open at once: SS_FS_MAX_FILES, or fewer to need fewer buffers */
     uint64_t prealloc_default;   /* clusters reserved when a file is created, in bytes; 0: none */
 };
 
@@ -49,6 +50,11 @@ struct ss_stat { uint64_t size; int is_directory; };
 
 /* pool holds SS_FS_MAX_FILES buffers of buffer_bytes (a multiple of 512, two allocation units advised). */
 int ss_fs_init(struct ss_fs *, struct fwr_volume *, uint8_t *pool, size_t buffer_bytes);
+/* The same for a pool of `files` buffers (1 to SS_FS_MAX_FILES): at most that many descriptors are open at once, and a descriptor opened
+ * only for reading takes one too. Size buffer_bytes so that the caller never fills it while the card writes the run before it: a
+ * flush run is one allocation unit, the card takes 0.35 to 0.75 s for a 4 MiB unit (measured, docs/sd-card.md section 11), so
+ * buffer_bytes >= unit + producer_rate * 0.75 s; 16 MiB holds an 8 MB/s producer through the slowest run measured. */
+int ss_fs_init_files(struct ss_fs *, struct fwr_volume *, uint8_t *pool, size_t buffer_bytes, unsigned files);
 
 int ss_open(struct ss_fs *, const char *path, int flags);
 /* Blocking write for a task that may wait for the card: accepts all n bytes, flushing as the buffer fills. */

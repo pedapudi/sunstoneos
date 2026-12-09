@@ -18,7 +18,8 @@
 #define MIB (UINT64_C(1) << 20)
 #define COUNTER_HZ UINT64_C(24000000)
 #define TAG UINT64_C(0x5346515445535421)                  /* "SFQTEST!" */
-#define BUFFER_BYTES (8 * MIB)                            /* one file's flush buffer: two allocation units of a 4 MiB card */
+#define BUFFER_BYTES (16 * MIB)                           /* one file's flush buffer: a 4 MiB unit in flight and 12 MiB behind it, 1.5 s of an 8 MB/s producer */
+#define FILES 4u                                          /* open at once: the cut writer's two, a reader, one spare */
 #define SCRATCH_BYTES (4 * MIB)                           /* the source and read-back halves of qualify.c */
 #ifndef CLOSE_RESERVE_US
 #define CLOSE_RESERVE_US UINT64_C(6000000)                /* the steps stop starting this long before the session's deadline */
@@ -75,7 +76,7 @@ static int mount_volume(void)
     c.recovery_bitmap = recovery_bitmap; c.recovery_bitmap_bytes = sizeof recovery_bitmap;
     c.grow_bytes = 64 * MIB;
     int rc = fwr_mount(&volume, &c);
-    return rc ? rc : ss_fs_init(&fs, &volume, pool, BUFFER_BYTES);
+    return rc ? rc : ss_fs_init_files(&fs, &volume, pool, BUFFER_BYTES, FILES);
 }
 static int remount(void *context)
 {
@@ -150,7 +151,7 @@ void storage_fs_main(const struct ss_grant *grant)
     const uint8_t *m = mode->base;
     const uint32_t mode_id = m[0] | m[1] << 8 | m[2] << 16 | (uint32_t)m[3] << 24;
     void *scratch;
-    if (ss_memory_acquire(SS_FS_MAX_FILES * BUFFER_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, (void **)&pool) != SS_MEMORY_OK) ss_fail(0x5f1);
+    if (ss_memory_acquire(FILES * BUFFER_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, (void **)&pool) != SS_MEMORY_OK) ss_fail(0x5f1);
     if (ss_memory_acquire(SCRATCH_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &scratch) != SS_MEMORY_OK) ss_fail(0x5f2);
     r.tag = TAG; r.mode = mode_id; r.counter_hz = COUNTER_HZ; r.buffer_bytes = BUFFER_BYTES; r.app_core = grant->main_core;
     while (!ss_clock_ready()) ss_progress();
@@ -160,7 +161,7 @@ void storage_fs_main(const struct ss_grant *grant)
     ss_activity_begin(); activity = 1;
     card_open = 1;                                          /* enabling opens the card in the owner task, even if it then refuses */
     if (!ss_storage_enable(bounds->base, bounds->bytes)) { r.status = E_BOUNDS; (void)ss_storage_diagnostic(r.diag); finish_report(); }
-    if (!ss_storage_region(pool, SS_FS_MAX_FILES * BUFFER_BYTES)) { r.status = E_REGION; (void)ss_storage_diagnostic(r.diag); finish_report(); }
+    if (!ss_storage_region(pool, FILES * BUFFER_BYTES)) { r.status = E_REGION; (void)ss_storage_diagnostic(r.diag); finish_report(); }
     if (!ss_storage_device(&device)) { r.status = E_DEVICE; (void)ss_storage_diagnostic(r.diag); finish_report(); }
     r.au_sectors = device.au_sectors;
     if (!mbr_partition(&part_base, &part_sectors)) { r.status = E_MBR; finish_report(); }
