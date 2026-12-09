@@ -16,6 +16,7 @@ Native JPEG, H.264, HEVC and DI301 paths have host, instruction or device-model 
 | Decoder cold start of PLL_VE0 at 624 MHz (N=78, P0=3) | host-tested | 5 writes and at most 109 reads, once per power lifetime | [design](../designs/video-pll.md), `video-pll-host` |
 | Encoder cold start (PLL_VE1 at 624 MHz, power domain 3) | host-tested | 11 open writes and 7 close writes, once per power lifetime; no board run | [design](../designs/video-encode.md#the-cold-start-of-the-encoder), `video-encode-cold` |
 | Numerical device output, baseline JPEG in the OS image | board-qualified, one fixture | trigger to INTID 81 13.5 us; decode request 8.06 ms | [video-decode-os.md](../video-decode-os.md#board-stages) |
+| JPEG encode service (`video-encode` class, venc-check application) | host-tested, linked and admitted; no board run | none | [design](../designs/video-encode.md#the-service-and-the-interface) |
 | Numerical device output, H.264, HEVC and other JPEG inputs | open | none | open work 1 |
 
 ## Open work

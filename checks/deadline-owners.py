@@ -58,7 +58,7 @@ import harness
 from elftools.elf.elffile import ELFFile
 
 ROOT = Path(__file__).resolve().parents[1]
-GATE_RUNS = [['--elf', '{elf:sup}', '--elf', '{elf:headset}', '--elf', '{elf:ret-gpu}', '--elf', '{elf:ret-vdec}',
+GATE_RUNS = [['--elf', '{elf:sup}', '--elf', '{elf:headset}', '--elf', '{elf:ret-gpu}', '--elf', '{elf:ret-vdec}', '--elf', '{elf:ret-venc}',
               '--elf', '{elf:ret-g2d}', '--elf', '{elf:os-deadline-owners}', '--elf', '{elf:ret-latency-bar-precise}',
               '--mutant-build', '{build:sup}',
               '--output', '{output}']]
