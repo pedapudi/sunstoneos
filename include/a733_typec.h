@@ -78,6 +78,7 @@ struct a733_typec {
         enabled,prepared,bus_failed,shutdown_attempted;
     uint8_t value,status,measure_switch,measure_word;
     uint8_t device_id; /* The Device ID register as read in the ID state; 0 before. */
+    uintptr_t revoked_by; /* The return address of the first a733_typec_revoke call: a diagnostic. */
     /* When the provider task next calls a733_typec_poll, set by each poll: 0 at once (the poll made progress, or an
      * I2C transfer is in flight), UINT64_MAX on an event only, otherwise an absolute time in microseconds. wait_irq
      * asks for the INT_N interrupt during the wait: the PL9 level then carries the event the provider waits for. */

@@ -21,8 +21,12 @@ static int same(const void *a,const void *b,size_t bytes)
 {const unsigned char *x=a,*y=b;for(size_t i=0;i<bytes;i++)if(x[i]!=y[i])return 0;return 1;}
 static int intact(struct a733_typec *s)
 {return s&&s->self==s&&same(&s->config,&s->sealed,sizeof(s->config));}
-void a733_typec_revoke(struct a733_typec *s)
-{if(s&&s->self==s)atomic_store_explicit(&s->revoked,1,memory_order_release);}
+__attribute__((noinline)) void a733_typec_revoke(struct a733_typec *s)
+{
+    if(!s||s->self!=s)return;
+    if(!s->revoked_by)s->revoked_by=(uintptr_t)__builtin_return_address(0);
+    atomic_store_explicit(&s->revoked,1,memory_order_release);
+}
 static int clock_read(struct a733_typec *s)
 {uint64_t n;if(s->config.ops.now(s->config.context,&n)!=1||n<s->now)return 0;s->now=n;return 1;}
 static void fault(struct a733_typec *s)

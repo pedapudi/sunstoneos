@@ -531,7 +531,9 @@ stopped:
     const struct a733_usb2_platform *fp=&board.host.platform;
     const uint32_t aux=(fp->fault_line&0x1ffu)|!!fp->fault_revoked<<9|!!board.typec.setup_fault<<10|
         !!board.typec.bus_fault<<11|!!board.typec.power_fault<<12;
-    usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|aux<<16,stop_value,SUNSTONE_CRUMB_HERE());
+    /* When the provider was revoked first, the value is the revoking call's return address instead of the state. */
+    usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|aux<<16,fp->fault_revoked&&board.typec.provider.revoked_by?
+        (uint32_t)board.typec.provider.revoked_by:stop_value,SUNSTONE_CRUMB_HERE());
 #else
     usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),stop_value,SUNSTONE_CRUMB_HERE());
 #endif
