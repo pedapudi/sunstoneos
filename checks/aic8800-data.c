@@ -21,6 +21,8 @@ static unsigned flow_reads;static uint64_t flow_read_at; /* CMD52 reads of the f
  * to function 1 register 2 wakes it: it clears bit 0 of that register, sets bit 4 of register 1 and sends them. */
 static struct {unsigned enabled,pool,queued,received,wedged,asleep,woke;} chip;
 static unsigned wifi_commands;
+/* Function 1 register 2 writes (the host-awake handshake), in order. */
+static uint8_t awake_writes[16];static unsigned awake_count;
 static unsigned chip_free(void){return chip.wedged?0:chip.pool-chip.queued-chip.received;}
 static int data_write(void *ctx,uint32_t off,uint32_t value)
 {
@@ -28,6 +30,7 @@ static int data_write(void *ctx,uint32_t off,uint32_t value)
     if(off==0x18&&!(value&(1u<<21))&&(value&63)==52){const uint32_t arg=m.regs[0x1c/4];
         if(!(arg>>31)&&((arg>>28)&7)==1&&((arg>>9)&0x1ffff)==3){++flow_reads;flow_read_at=m.now;
             if(chip.enabled)m.card[1][3]=(uint8_t)chip_free();}
+        if((arg>>31)&&((arg>>28)&7)==1&&((arg>>9)&0x1ffff)==2&&awake_count<16u)awake_writes[awake_count++]=(uint8_t)arg;
         if(chip.enabled&&((arg>>28)&7)==1&&((arg>>9)&0x1ffff)==2){
             if((arg>>31)&&(arg&0xff)==0x11){if(chip.asleep)chip.queued=0;chip.asleep=0;chip.woke=1;}
             else if(!(arg>>31)&&chip.woke){m.card[1][2]&=(uint8_t)~1u;m.card[1][1]|=0x10;}}}
@@ -61,7 +64,7 @@ static void checkpoint(int secure)
     assert(aic8800_runtime_init(&runtime,&rc));assert(aic8800_transport_start_runtime(&transport,&runtime,m.now+10000));
     struct aic8800_wifi_config wc={.rf_profile_record=1,.channel_policy_record=2,.command_timeout=1000,
         .profile=1,.channel_count=1,.channels={{2412,0,1,17}}};
-    assert(aic8800_wifi_init(&wifi,&wc));assert(aic8800_transport_start_wifi(&transport,&wifi,m.now+8000));
+    assert(aic8800_wifi_init(&wifi,&wc));{unsigned tries=0;while(tries<200&&!aic8800_transport_start_wifi(&transport,&wifi,m.now+8000)){step();++tries;}assert(tries<200);} /* after the runtime's 5 ms wake */
     wifi.state=AIC8800_WIFI_READY;wifi.vif=1;wifi.max_stations=8;wifi.max_vifs=4;wifi.ap_index=3;
     wifi.link=secure?AIC8800_WIFI_SECURITY_PENDING:AIC8800_WIFI_ASSOCIATED_OPEN;wifi.association_generation=1;
     const uint8_t mac[]={2,1,2,3,4,5},ap[]={2,0x11,0x22,0x33,0x44,0x55};
@@ -330,6 +333,36 @@ int main(int argc,char **argv)
     m.card[1][3]=40;flow_reads=0;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
     bus_done();assert(flow_reads==1&&transport.credit_pool==40&&aic8800_transport_take_data_result(&transport,&result));idle();
     chip.enabled=0;chip.queued=0;m.now+=2000;
+    /* Power control as the vendor runs it. The runtime starts with the chip allowed to sleep, so the first frame is
+     * preceded by the wake request 0x11 to function 1 register 2 and reads of it until bit 0 clears. 30 ms after the
+     * last bus transfer, with nothing to send and nothing waiting, the owner's timer lets the chip sleep (0x02); the
+     * next frame wakes it again, and so does a received record, after it is handled. */
+    checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
+    chip.enabled=1;chip.pool=40;chip.queued=chip.received=chip.wedged=chip.asleep=0;chip.woke=1;m.card[1][3]=40;
+    awake_count=0;assert(transport.power.asleep);
+    assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));bus_done();
+    assert(aic8800_transport_take_data_result(&transport,&result));idle();
+    assert(awake_count==1&&awake_writes[0]==0x11&&!transport.power.asleep&&transport.power.wakes==1&&!transport.power.missed);
+    const uint64_t last=transport.power.active_at;
+    {   /* The owner sleeps until the idle timer, then lets the chip sleep; this polled host does so at its first poll
+         * after the timer (5 ticks apart), and the write takes a few ticks. */
+        for(unsigned i=0;i<1000&&!transport.power.asleep;++i){
+            if(transport.pending||aic8800_transport_event_work(&transport,m.now)){step();continue;}
+            const uint64_t due=aic8800_transport_event_deadline(&transport,m.now);
+            assert(due&&due>m.now);m.now=due;step();}
+        assert(transport.power.asleep&&transport.power.sleeps==1&&awake_count==2&&awake_writes[1]==0x02&&
+            m.now>=last+300u&&m.now<=last+310u);
+    }
+    idle();
+    assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));bus_done();
+    assert(aic8800_transport_take_data_result(&transport,&result));idle();
+    assert(awake_count==3&&awake_writes[2]==0x11&&!transport.power.asleep&&transport.power.wakes==2);
+    m.now+=400;for(unsigned i=0;i<100&&!transport.power.asleep;++i)step();
+    assert(transport.power.asleep&&awake_count==4&&awake_writes[3]==0x02);idle();
+    {uint8_t notice[12];cfm(notice,0,0);rx(notice,sizeof(notice));}raw();
+    for(unsigned i=0;i<100&&transport.power.asleep;++i)step();
+    assert(!transport.power.asleep&&awake_count==5&&awake_writes[4]==0x11&&transport.power.wakes==3);
+    chip.enabled=0;chip.woke=0;m.now+=2000;
     /* The stall probe, as on the board in run c0eb811d: an asleep chip holds the 16 frames the cap allows, with 24
      * buffers free, sends none and delivers nothing. After AIC8800_PROBE_AFTER_MS of the next frame's hold the transport
      * reads function 1 registers 1 to 4, writes the wake request 0x11 to register 2, reads it until bit 0 clears, reads

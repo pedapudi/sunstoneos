@@ -247,6 +247,8 @@ def decode_flow(raw):
                 'woke': bool(probe & 2), 'answered': bool(probe & 4), 'wake_reads': probe >> 3},
             'queues': {'depth': depth, 'refused': tx_refused, 'expired': expired,
                        'room_posts': room_posts, 'tcp_waits_for_room': bool(flags & 1)},
+            'power': {'awake_at_setup': bool(flags & 2), 'awake_at_runtime_start': bool(flags & 4),
+                      'wake_missed': bool(flags & 8), 'sleeps': in_use >> 24},
             'owner': {'longest_wait_us': wait_max, 'longest_wait_with': name(OWNER_WAITS, wait_reason),
                       'last_wait_with': name(OWNER_WAITS, last_wait),
                       'longest_stall_us': stall_max, 'stall_credit': stall_credit,

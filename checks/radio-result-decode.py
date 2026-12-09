@@ -261,15 +261,16 @@ def main():
                           'sched_us_per_irq_wake': 266.7}, t['wakes']
     assert radio_result.decode(prior + body)['timing'] is None
     # The owner's flow section (flags bit 17, version 7), after the time split and last: a stall of 2.5 s with frames
-    # queued and the frame held at the frame cap, and the transport's counts.
+    # queued and the frame held at the frame cap, the transport's counts, and its power control: awake at setup, not at
+    # the runtime's start, one wake missed, six sleeps.
     flowed = bytearray(timed)
     struct.pack_into('<I', flowed, 8, 7)
     struct.pack_into('<I', flowed, 12, len(RECORD) + len(entry) + 16 + 48 + 16 + 28 + 64 + 36 + 60 + 80)
     struct.pack_into('<I', flowed, 36, head_flags | 1024 | 512 | 2048 | 8192 | 16384 | 32768 | 65536 | 131072)
     timing = struct.pack('<15I', 8000000, 400000, 262144, 4096, 1024, 3000, 700, 2100, 1000000, 3000000, 1600000,
                          600000, 6000, 2000, 5)
-    flow = struct.pack('<16I16B', 900, 400, 500, 3000, 20, 7, 1, 0, 12, 16 | 20 << 8 | 16 << 16, 0x00020200, 2500000,
-                       0x00050210, 2600000, 2500000, 30000, 100, 2, 127, 1 | 2 | 4 | 3 << 3, 2, 1, 2, 90, 9, 9, 0, 1, 3, 8, 15, 1)
+    flow = struct.pack('<16I16B', 900, 400, 500, 3000, 20, 7, 1, 0, 12, 16 | 20 << 8 | 16 << 16 | 6 << 24, 0x00020200, 2500000,
+                       0x00050210, 2600000, 2500000, 30000, 100, 2, 127, 1 | 2 | 4 | 3 << 3, 2, 1, 2, 90, 9, 9, 0, 1, 3, 8, 15, 1 | 2 | 8)
     f = radio_result.decode(bytes(flowed) + entry + counts + tail + rsn + slow + section + body + timing + flow)
     assert f['timing'] == split['timing'] and f['data'] == split['data'], f['timing']
     assert f['flow'] == {
@@ -278,6 +279,7 @@ def main():
                    'last_hold': 'frame-cap', 'in_use': 16, 'in_use_max': 20, 'cap': 16, 'longest_hold_us': 2500000},
         'probe': {'before': [0, 2, 2, 0], 'after': [0x10, 2, 5, 0], 'woke': True, 'answered': True, 'wake_reads': 3},
         'queues': {'depth': 9, 'refused': 0, 'expired': 1, 'room_posts': 12, 'tcp_waits_for_room': True},
+        'power': {'awake_at_setup': True, 'awake_at_runtime_start': False, 'wake_missed': True, 'sleeps': 6},
         'owner': {'longest_wait_us': 2600000, 'longest_wait_with': 'frame-held-for-buffers',
                   'last_wait_with': 'nothing-queued', 'longest_stall_us': 2500000,
                   'stall_credit': 90, 'stall_hold': 'frame-cap', 'stall_depth': 9, 'longest_rx_gap_us': 30000}}, f['flow']

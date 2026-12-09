@@ -114,6 +114,16 @@ struct aic8800_sdio_transport {
      * cleared the wake request, 4 the firmware answered the liveness request that follows. stage: 0 not run, 1 reading
      * before, 2 waking, 3 reading after, 4 done. */
     struct { uint8_t stage, index, before[4], after[4], wake_reads, flags; } probe;
+    /* The host-awake handshake (aic8800_sdio_transport.c, power control): whether the runtime's start sequence is still
+     * running, whether the host has let the chip sleep, a
+     * received record since, the wake's reads and writes so far and the phase it resumes; function 1 register 1 as
+     * last read by the setup wake and by the runtime's start; the host clock of the last bus transfer; and counts of
+     * sleeps, wakes and wakes whose request the chip did not clear. */
+    struct { uint8_t starting, asleep, received, reads, writes, resume, setup_awake, runtime_awake;
+        uint64_t active_at; uint32_t sleeps, wakes, missed; } power;
+    /* Function 1 register 1 as read after a receive status with bit 7 (the chip's soft interrupt), less bit 0, to
+     * write back (aicwf_sdio.c aicwf_sdio_hal_irqhandler). */
+    uint8_t soft_pending;
     /* CMD53 buffers, whole 64-byte lines each: descriptor DMA reaches them and cache maintenance covers them. */
     _Alignas(64) uint8_t tx[AIC8800_TRANSPORT_TX_BYTES];
     _Alignas(64) uint8_t rx[AIC8800_TRANSPORT_RX_BYTES];

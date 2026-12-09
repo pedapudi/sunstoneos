@@ -19,7 +19,7 @@ static unsigned start(unsigned mode,uint32_t features)
     struct aic8800_wifi_config c=config(mode);
     assert(aic8800_wifi_init(&w,&c)&&aic8800_wifi_claim(&w,&owner,1,100000));
     uint64_t now=1;unsigned configured=0;
-    for(unsigned i=0;i<16&&w.state!=AIC8800_WIFI_READY;++i){
+    for(unsigned i=0;i<20&&w.state!=AIC8800_WIFI_READY;++i){
         aic8800_wifi_step(&w,&owner,++now);assert(w.state==AIC8800_WIFI_REQUEST);
         uint16_t id=(uint16_t)(w.request[8]|w.request[9]<<8);
         if(id==0x1400){
@@ -28,7 +28,8 @@ static unsigned start(unsigned mode,uint32_t features)
         }
         assert(aic8800_wifi_sent(&w,&owner)&&w.state==AIC8800_WIFI_WAITING);
         uint8_t p[28]={0};uint16_t n=0;
-        if(id==0x69)n=16;
+        if(id==0x7b){n=2;p[0]=1;} /* MM_SET_STACK_START_CFM: is_5g_support, vendor_info. */
+        else if(id==0x69)n=16;
         else if(id==0x73){n=6;p[0]=2;p[5]=5;}
         else if(id==4){n=28;put32(p+20,features);p[24]=8;p[26]=4;}
         else if(id==6){n=2;p[1]=1;}

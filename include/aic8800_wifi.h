@@ -83,6 +83,8 @@ struct aic8800_wifi {
     const uint8_t *held_record;
     uint16_t last_cfm_id, last_cfm_bytes, expected_cfm;
     uint16_t max_stations;
+    /* is_5g_support from MM_SET_STACK_START_CFM. */
+    uint8_t band_5g;
     /* Configured power save once the version reports the feature, else OFF. */
     uint8_t power_mode;
     /* A liveness request (aic8800_wifi_probe) in flight, which leaves the link up for data; and set when the firmware

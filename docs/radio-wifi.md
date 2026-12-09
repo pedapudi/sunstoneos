@@ -53,15 +53,38 @@ The [D80 RF entry point][rf], [normal initialization caller][main], and
 
 | Step | Request / confirmation | Implemented behavior |
 | --- | --- | --- |
-| Power table | `0x0077` / `0x0078` | Send the source's 69-byte default version-3 table |
+| Stack start | `0x007b` / `0x007c` | Send `is_stack_start` 1 and `set_vendor_info` bit 5, as the D80 branch of `rwnx_cfg80211_init` does; keep `is_5g_support` from the confirmation in `band_5g` |
+| Firmware version | `0x0080` / `0x0081` | Send the source's one zero byte; the version string is not used |
+| Power table | `0x0077` / `0x0078` | Send the 69-byte version-3 table the source sends: its D80 user configuration over the built-in defaults, up to 18 dBm |
 | Calibration | `0x0069` / `0x006a` | Send the source's 24-byte D80 calibration request and preserve four returned radio addresses |
 | MAC read | `0x0073` / `0x0074` | Request the firmware MAC address; require six bytes and a nonzero unicast address |
 | Management reset | `0x0000` / `0x0001` | Perform the required initial management reset once |
 | Version | `0x0004` / `0x0005` | Preserve firmware, MAC/PHY versions, feature bits, station limit, and interface limit |
 | Management configuration | `0x1400` / `0x1401` | Claim the source's HT, VHT and HE capabilities with the admitted station power-save mode |
 | Channels | `0x1402` / `0x1403` | Publish the admitted channel list with its power limits and `NO_IR` flags |
+| Channel access | `0x007e` / `0x007f` | Send the source's `aic_ipc_setting` request (below) |
 | Management start | `0x0002` / `0x0003` | Send source PHY/start parameters |
+| Coexistence | `0x0065` / `0x0066` | Bluetooth on and null-CTS protection, as `ndo_open` sends for a station |
 | Station interface | `0x0006` / `0x0007` | Use the read MAC, require success, and retain the returned interface index |
+
+The order is the source's: `rwnx_cfg80211_init` sends stack start, the firmware
+version, the RF setup, MAC, reset, version, management configuration, channels
+and the channel-access setting; `ndo_open` then sends start, coexistence and
+the interface. Every request waits for its confirmation.
+
+The power levels come from `aic_userconfig_8800d80.txt`, which the source
+requires to load. `rwnx_plat_userconfig_parsing` writes each line into the
+first table entry whose key it starts with, so the 2.4 GHz levels land in the
+version-2 table and the 5 GHz levels in the version-3 table, and then copies
+the version-2 table over the start of the version-3 table that is sent. The
+result is 18 dBm at the lowest rates, falling to 13 dBm at HE MCS 10 and 11 in
+2.4 GHz and 12 dBm in 5 GHz; the built-in defaults reached 20 dBm.
+
+The channel-access setting is `CHANNEL_ACCESS_REQ` (`hwconfig_id` 1) from
+`aic_ipc_setting`, which the Allwinner build enables (`CONFIG_FOR_IPCAM`): the
+best-effort EDCA word `0x138542`, 30 retries, RTS off, rate-control retries 2,
+2 and 7, and 1 and 2 Mbit/s removed. Its interface index is 0 because the
+source sends it before the interface exists.
 
 The calibration fields are `0x0f8f` for 2.4 GHz, `0x0f0f` for 5 GHz,
 `0x0c34c008` for alpha, Bluetooth calibration disabled, Bluetooth parameter
@@ -72,7 +95,9 @@ substituting fabricated calibration results.
 
 The source's PHY-configuration call is disabled in this branch, leaving its
 64-byte configuration buffer zero. Management start therefore uses that zero
-buffer, the source's UAPSD timeout of 300, and its clock-accuracy value of 20 ppm.
+buffer, the source's U-APSD timeout of 300 ms, and its clock-accuracy value of
+20 ppm. As in `rwnx_handle_dynparams`, the timeout is 0 when the version
+confirmation lacks the U-APSD feature (`MM_FEAT_UAPSD_BIT`, bit 3).
 The management configuration carries the capabilities the source sends for the
 D80. The firmware builds the association request's HT, VHT and HE elements from
 these fields; the host passes no capability element of its own. The source fills
@@ -89,13 +114,21 @@ parameters and the D80's additions, that means:
 - **HE:** MCS 0 to 11, 40 MHz in 2.4 GHz and 40/80 MHz in 5 GHz, beamformee,
   the source's PPE thresholds; no uplink OFDMA.
 - **Maximum bandwidth:** 80 MHz.
+- **Antenna diversity:** on when the version confirmation offers it
+  (`MM_FEAT_ANT_DIV_BIT`, bit 18), the source's default.
 
 The source's firmware-feature check that would narrow these is compiled out
 (`#if 0` in `rwnx_handle_dynparams`), so they do not depend on the version
-confirmation. The packet lifetime stays 512 where the source sends 1,000.
+confirmation. The packet lifetime is the source's 1,000 ms
+(`RWNX_TX_LIFETIME_MS`). The connect request asks for U-APSD on the voice queue
+only, the source's `uapsd_queues` default.
 [`checks/aic8800-wifi.py`](../checks/aic8800-wifi.py) writes the same fields
 with their IEEE 802.11 names into a program compiled against the source
-structure, and the worker's request must match it byte for byte.
+structure, and the worker's request must match it byte for byte. The same
+program builds stack start, the firmware version, the power table (from the
+pinned user configuration, parsed as the source parses it), channel access,
+start and coexistence from the source structures, and checks the connect
+request's U-APSD offset.
 
 On board 3-1 (entry 1796810345882506817-37d58d46) the access point then sent
 HE frames at MCS 11, 20 MHz, 0.8 µs guard interval: 143 Mbit/s, where the

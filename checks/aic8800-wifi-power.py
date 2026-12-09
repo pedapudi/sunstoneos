@@ -20,6 +20,8 @@ REFERENCE = r'''
 #include <assert.h>
 #include <string.h>
 #include "lmac_msg.h"
+/* The check's version confirmations carry the full-MAC bit and at most the PS bit; neither offers antenna diversity. */
+#define FEATURES 0x100
 int main(void) {
     /* ps_on and dpsm as rwnx_send_me_config_req sets them from ps_on/dpsm. */
     for(unsigned mode=0;mode<3;++mode){

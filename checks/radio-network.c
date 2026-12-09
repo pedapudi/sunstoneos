@@ -176,8 +176,9 @@ static void pump_rx(void)
     const uint8_t snap[]={0xaa,0xaa,3,0,0,0};memcpy(receive+92,snap,6);memcpy(receive+98,p+12,n-12);
     m.card[1][4]=(uint8_t)((60+bytes+511)/512);peer_head=(peer_head+1)%8;--peer_count;
 }
+static uint64_t clock_base=100;
 static int network_clock(void *context,uint64_t *now)
-{m.now=100+xTaskGetTickCount();pump_rx();return now_cb(context,now);}
+{m.now=clock_base+xTaskGetTickCount();pump_rx();return now_cb(context,now);}
 static int network_write(void *context,uint32_t offset,uint32_t value)
 {
     int ok=write_cb(context,offset,value);
@@ -207,6 +208,11 @@ static void checkpoint(void)
     transport.firmware=&firmware;transport.state=AIC8800_TRANSPORT_START_CONFIRMED;
     struct aic8800_runtime_config rc={.read_platform_id=platform_id,.context=&m,.binding_timeout=3000};
     assert(aic8800_runtime_init(&runtime,&rc));assert(aic8800_transport_start_runtime(&transport,&runtime,m.now+60000));
+    /* The runtime's start sequence (4, then 0x11 to function 1 register 2, 5 ms, register 1) on the model clock, which
+     * the scheduler's tick then continues. */
+    host.config.ops.now=now_cb;
+    for(unsigned i=0;i<200&&transport.power.starting;++i)step();
+    assert(!transport.power.starting);clock_base=m.now-xTaskGetTickCount();host.config.ops.now=network_clock;
     struct aic8800_wifi_config wc={.rf_profile_record=1,.channel_policy_record=2,.command_timeout=1000,.profile=1,.channel_count=1,.channels={{2412,0,1,17}}};
     assert(aic8800_wifi_init(&wifi,&wc));assert(aic8800_transport_start_wifi(&transport,&wifi,m.now+50000));
     wifi.state=AIC8800_WIFI_READY;wifi.vif=1;wifi.max_stations=8;wifi.max_vifs=4;wifi.ap_index=3;wifi.link=AIC8800_WIFI_SECURED;wifi.association_generation=1;

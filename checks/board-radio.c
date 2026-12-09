@@ -973,7 +973,7 @@ int main(void)
                 uint8_t encoded[1024];size_t n=a733_radio_report_encode(done,encoded,sizeof(encoded));
                 /* The owner's flow section follows the address section on every return that reached the network. */
                 assert(done->has_flow&&(encoded[38]&2u)&&!memcmp(encoded+n-80,&done->flow,80)&&done->flow.passes&&
-                    (done->flow.in_use>>16)==AIC8800_FRAME_CAP&&!done->flow.probe);
+                    (done->flow.in_use>>16&255u)==AIC8800_FRAME_CAP&&!done->flow.probe);
                 assert(n==a733_radio_report_bytes(done)&&(encoded[37]&64u)&&(encoded[37]&32u)&&!memcmp(encoded+n-80-64,a,64)&&
                     !memcmp(encoded+n-80-92,&done->trace,28));
                 /* The answer's address is in neither the record nor the board object. */

@@ -15,7 +15,9 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
     BLOCK_LO_VERIFY, BLOCK_HI_VERIFY, ENABLE_READ, ENABLE_WRITE, ENABLE_READY,
     PAD_F2, PAD_F1, SETTLE, BYTE_MODE, IRQ_READ, IRQ_WRITE,
     FUNCTION_IRQ_READ, FUNCTION_IRQ_WRITE, CREDIT, TX, RX_STATUS, RX_LENGTH,
-    RX, PARSE, RESTORE_PAD, RESTORE_SETTLE, FIRMWARE_STEP, RUNTIME_STEP, PROBE_READ, PROBE_WAKE, PROBE_AWAKE };
+    RX, PARSE, RESTORE_PAD, RESTORE_SETTLE, FIRMWARE_STEP, RUNTIME_STEP, PROBE_READ, PROBE_WAKE, PROBE_AWAKE,
+    POWER_SLEEP, POWER_WAKE, POWER_AWAKE, SOFT_READ, SOFT_CLEAR,
+    SETUP_WAKE, SETUP_AWAKE, HOST_READY, HOST_BYTE_MODE, HOST_WAKE, HOST_AWAKE };
 #define SETUP_OPERATION 2u
 /* Data flow control, after the vendor's aicwf_sdio_tx_process (aic8800_fdrv/aicwf_sdio.c). Function 1 register 3 counts
  * the chip's free buffers. A data frame needs more than DATA_RESERVE free, which leaves buffers for commands (the
@@ -50,6 +52,46 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
  * still held when its deadline passes after the probe fails the transport, so that the failure shutdown returns the
  * record with the probe's readings. */
 #define WAKE_READS 50u
+/* Power control, as the vendor's Wi-Fi driver runs it for the D80 once its firmware runs (aicwf_sdio.c
+ * aicwf_sdio_pwr_stctl, aicwf_sdio_wakeup and aicwf_sdio_sleep_allow, CONFIG_SDIO_PWRCTRL). The host starts with the
+ * chip allowed to sleep. Before a transfer to the chip, and after handling received frames, a host that let the chip
+ * sleep writes 0x11 to function 1 register 2 and reads register 2 until bit 0 clears, at most WAKE_READS reads
+ * WAKE_GAP_US apart; it counts as awake after that either way, as the vendor's does. Every bus transfer restarts a
+ * POWER_IDLE_MS timer; when it runs out with nothing to send, no command or EAPOL frame awaiting its confirmation and
+ * no received record unread, the host writes 0x02 to register 2 and lets the chip sleep. Each is an owner timer or a
+ * bounded wait between register reads, never a spin. */
+#define POWER_IDLE_MS 30u
+#define WAKE_GAP_US 200u
+/* Before the first message to the chip, as the vendor's firmware loader wakes it (aicsdio.c aicwf_sdio_wakeup): write
+ * 0x11 to function 1 register 2, then read register 1 until bit 4 (awake) is set, at most SETUP_READS reads
+ * WAKE_GAP_US apart; write again after REWRITE_GAP_US, at most SETUP_WRITES times, about 42 ms in all, then carry on
+ * either way. When the runtime starts, as the loader ends and the Wi-Fi driver's probe begins (aic_bsp_8800d80.c,
+ * aicwf_sdiov3_func_init): write 4 to register 2, 1 to register 7 (no byte mode), 0x11 to register 2, wait
+ * HOST_SETTLE_MS, and read register 1. The chip then counts as asleep until the first transfer wakes it. */
+#define SETUP_READS 10u
+#define SETUP_WRITES 20u
+#define REWRITE_GAP_US 100u
+#define HOST_SETTLE_MS 5u
+static uint64_t us_ticks(const struct aic8800_sdio_transport *t, unsigned us)
+{ return ((uint64_t)us * t->config.ticks_per_ms + 999u) / 1000u; }
+static int power_quiet(const struct aic8800_sdio_transport *t)
+{
+    return t->state == AIC8800_TRANSPORT_RUNTIME && t->runtime && t->runtime->state == AIC8800_RUNTIME_RECEIVING &&
+        !t->held && !t->pending && t->cursor == t->rx_bytes &&
+        !(t->data && (t->data->state == AIC8800_DATA_REQUEST || t->data->state == AIC8800_DATA_WAITING)) &&
+        !(t->wifi && (t->wifi->state == AIC8800_WIFI_PREPARING || t->wifi->state == AIC8800_WIFI_REQUEST ||
+                      t->wifi->state == AIC8800_WIFI_WAITING)) &&
+        !(t->security && (t->security->state == AIC8800_SECURITY_REQUEST || t->security->state == AIC8800_SECURITY_WAITING));
+}
+/* When the awake host lets the chip sleep, or 0 while it sleeps or before the runtime. */
+static uint64_t power_sleep_at(const struct aic8800_sdio_transport *t)
+{
+    if (t->state != AIC8800_TRANSPORT_RUNTIME || t->power.asleep) return 0;
+    const uint64_t idle = (uint64_t)POWER_IDLE_MS * t->config.ticks_per_ms;
+    return t->power.active_at > UINT64_MAX - idle ? UINT64_MAX : t->power.active_at + idle;
+}
+static int power_sleep_due(const struct aic8800_sdio_transport *t, uint64_t now)
+{ const uint64_t at = power_sleep_at(t); return at && now >= at && power_quiet(t); }
 /* A full data frame's transfer: 1,536 bytes over the four data lines the host runs (sunxi_sdio.h). */
 static uint64_t frame_ticks(const struct aic8800_sdio_transport *t)
 {
@@ -238,7 +280,8 @@ int aic8800_transport_start_runtime(struct aic8800_sdio_transport *t,
     if (!aic8800_runtime_claim(r, t, t->card->host->last_now,
             t->firmware->binding_required ? t->firmware->binding_challenge : NULL)) return 0;
     t->runtime = r; t->deadline = deadline; t->wait_until = 0;
-    t->phase = RUNTIME_STEP; t->state = AIC8800_TRANSPORT_RUNTIME; return 1;
+    t->power.starting = 1; t->power.asleep = 1; t->power.active_at = t->card->host->last_now;
+    t->phase = HOST_READY; t->state = AIC8800_TRANSPORT_RUNTIME; return 1;
 }
 static int data_busy(const struct aic8800_sdio_transport *t)
 { return t->data && (t->data->state == AIC8800_DATA_REQUEST || t->data->state == AIC8800_DATA_WAITING); }
@@ -435,6 +478,7 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
 #ifdef SUNSTONE_AIC8800_RSN
     if(t->card->host->events&&t->runtime&&t->phase==RX_STATUS&&event_actions(t))t->phase=RUNTIME_STEP;
 #endif
+    if ((t->phase == RX_STATUS || t->phase == RUNTIME_STEP) && power_sleep_due(t, now)) t->phase = POWER_SLEEP;
     uint64_t timeout = t->config.command_timeout;
     if (t->phase == RX) {
         uint64_t units = (t->rx_bytes + RX_TIMEOUT_BYTES - 1) / RX_TIMEOUT_BYTES;
@@ -474,6 +518,8 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
         }
         return 1;
     case RUNTIME_STEP:
+        if (t->power.asleep && t->power.received) {
+            t->power.received = 0; t->power.resume = RUNTIME_STEP; t->power.reads = 0; t->phase = POWER_WAKE; return 1; }
         /* Do not transmit binding while a Wi-Fi command awaits confirmation. */
         if (t->wifi && t->wifi->state == AIC8800_WIFI_WAITING) { t->phase = RX_STATUS; return 1; }
 #ifdef SUNSTONE_AIC8800_RSN
@@ -508,6 +554,7 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
                 t->data_tx=1;t->phase=CREDIT;
             } else if(!t->irq_wait)t->phase = RX_STATUS;
         } else if (t->runtime->state != AIC8800_RUNTIME_VERIFYING&&!t->irq_wait) t->phase = RX_STATUS;
+        if (t->phase == CREDIT && t->power.asleep) { t->power.resume = CREDIT; t->power.reads = 0; t->phase = POWER_WAKE; }
         return 1;
     case CREDIT: ok = cmd52(t, 1, 3, 0, 0, &r); break;
     case RX_STATUS:
@@ -524,6 +571,15 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
     case PROBE_READ: ok = cmd52(t, 1, 1u + t->probe.index, 0, 0, &r); break;
     case PROBE_WAKE: ok = cmd52(t, 1, 2, 1, 0x11, &r); break;
     case PROBE_AWAKE: ok = cmd52(t, 1, 2, 0, 0, &r); break;
+    case POWER_SLEEP: ok = cmd52(t, 1, 2, 1, 0x02, &r); break;
+    case POWER_WAKE: ok = cmd52(t, 1, 2, 1, 0x11, &r); break;
+    case POWER_AWAKE: ok = cmd52(t, 1, 2, 0, 0, &r); break;
+    case SOFT_READ: ok = cmd52(t, 1, 1, 0, 0, &r); break;
+    case SOFT_CLEAR: ok = cmd52(t, 1, 1, 1, t->soft_pending, &r); break;
+    case SETUP_WAKE: case HOST_WAKE: ok = cmd52(t, 1, 2, 1, 0x11, &r); break;
+    case SETUP_AWAKE: case HOST_AWAKE: ok = cmd52(t, 1, 1, 0, 0, &r); break;
+    case HOST_READY: ok = cmd52(t, 1, 2, 1, 4, &r); break;
+    case HOST_BYTE_MODE: ok = cmd52(t, 1, 7, 1, 1, &r); break;
     case TX:
         if(t->data_tx)t->trace_tx_flags|=4u;
         else {
@@ -570,6 +626,24 @@ static void trace_record(struct aic8800_sdio_transport *t, uint8_t type, int has
     trace_count(&t->trace_rx_kind[type==0x11?0:!(type&0x10)?1:type==0x12?2:3]);
     if(type==0x11&&has_message)t->trace_rx_last_id=id;
 }
+/* A receive status (function 1 register 4): nothing waiting, or the blocks or byte length of the next read. */
+static void rx_status(struct aic8800_sdio_transport *t, uint64_t now, uint8_t value)
+{
+    if (!(value & 0x7fu)) {
+        /* The latch was acknowledged before this read; one seen since
+         * keeps the declared protocol cadence instead of a wait. */
+        if(t->card->host->events)t->irq_wait=!t->card->host->sdio_pending;
+        if(!t->irq_wait)delay(t, now, t->config.poll_interval);
+        else t->wait_until=0;
+        t->phase = t->runtime ? RUNTIME_STEP : RX_STATUS;
+        return;
+    }
+    if ((value | 8u) > 120u) {
+        if ((value | 8u) == 127u) t->phase = RX_LENGTH;
+        else rx_size(t, (value & 7u) * 512u);
+    } else if (value == 120) t->phase = RX_LENGTH;
+    else rx_size(t, (value & 0x7fu) * 512u);
+}
 static void completed(struct aic8800_sdio_transport *t, uint64_t now)
 {
     uint8_t value = (uint8_t)t->last_result.response;
@@ -595,7 +669,19 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
     case RESTORE_PAD: t->phase = RESTORE_SETTLE; settle(t, now); break;
     case IRQ_READ: t->prior_irq = value; ++t->phase; break;
     case FUNCTION_IRQ_READ: t->prior_function_irq = value; ++t->phase; break;
-    case FUNCTION_IRQ_WRITE: t->state = AIC8800_TRANSPORT_READY; break;
+    case FUNCTION_IRQ_WRITE: t->power.writes = 0; t->phase = SETUP_WAKE; break;
+    case SETUP_WAKE: ++t->power.writes; t->power.reads = 0; t->phase = SETUP_AWAKE; break;
+    case SETUP_AWAKE:
+        t->power.setup_awake = value; ++t->power.reads;
+        if (value & 0x10u) { t->state = AIC8800_TRANSPORT_READY; break; }
+        if (t->power.reads < SETUP_READS) { delay(t, now, us_ticks(t, WAKE_GAP_US)); break; }
+        if (t->power.writes < SETUP_WRITES) { t->phase = SETUP_WAKE; delay(t, now, us_ticks(t, REWRITE_GAP_US)); break; }
+        t->state = AIC8800_TRANSPORT_READY; break;
+    case HOST_READY: t->phase = HOST_BYTE_MODE; break;
+    case HOST_BYTE_MODE: t->phase = HOST_WAKE; break;
+    case HOST_WAKE: t->phase = HOST_AWAKE; delay(t, now, (uint64_t)HOST_SETTLE_MS * t->config.ticks_per_ms); break;
+    case HOST_AWAKE:
+        t->power.runtime_awake = value; t->power.starting = 0; t->power.active_at = now; t->phase = RUNTIME_STEP; break;
     case CREDIT:
         /* The chip's capacity: its first reading once the runtime starts, before any data or command has gone, when
          * every buffer is free. */
@@ -633,25 +719,23 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         } else if (t->runtime) {
             if (!aic8800_runtime_sent(t->runtime, t)) { fail(t, AIC8800_TRANSPORT_RUNTIME_ERROR); break; }
         } else if (t->firmware && !aic8800_firmware_sent(t->firmware, t)) { fail(t, AIC8800_TRANSPORT_FIRMWARE_ERROR); break; }
-        t->irq_wait=0;t->phase = RX_STATUS; break;
+        t->power.active_at=now;t->irq_wait=0;t->phase = RX_STATUS; break;
     case RX_STATUS:
         t->raw_rx_status = value; trace_count(&t->trace_status_reads);
-        if (value & 0x80) { fail(t, AIC8800_TRANSPORT_UNSUPPORTED_IRQ); break; }
-        if (!value) {
-            /* The latch was acknowledged before this read; one seen since
-             * keeps the declared protocol cadence instead of a wait. */
-            if(t->card->host->events)t->irq_wait=!t->card->host->sdio_pending;
-            if(!t->irq_wait)delay(t, now, t->config.poll_interval);
-            else t->wait_until=0;
-            if (t->runtime) t->phase = RUNTIME_STEP;
-            break;
-        }
-        if ((value | 8u) > 120u) {
-            if ((value | 8u) == 127u) t->phase = RX_LENGTH;
-            else rx_size(t, (value & 7u) * 512u);
-        } else if (value == 120) t->phase = RX_LENGTH;
-        else rx_size(t, (value & 0x7fu) * 512u);
-        break;
+        /* The chip's soft interrupt: read register 1 and write it back less bit 0, then take the status as the
+         * vendor does (aicwf_sdio_hal_irqhandler for the D80). */
+        if (value & 0x80) { t->phase = SOFT_READ; break; }
+        rx_status(t, now, value); break;
+    case SOFT_READ: t->soft_pending = (uint8_t)(value & ~1u); t->phase = SOFT_CLEAR; break;
+    case SOFT_CLEAR: rx_status(t, now, t->raw_rx_status); break;
+    case POWER_SLEEP: t->power.asleep = 1; ++t->power.sleeps; t->irq_wait = 0; t->phase = RX_STATUS; break;
+    case POWER_WAKE: t->phase = POWER_AWAKE; break;
+    case POWER_AWAKE:
+        ++t->power.reads;
+        if ((value & 1u) && t->power.reads < WAKE_READS) {
+            delay(t, now, us_ticks(t, WAKE_GAP_US)); break; }
+        if (value & 1u) ++t->power.missed;
+        ++t->power.wakes; t->power.asleep = 0; t->power.active_at = now; t->phase = t->power.resume; break;
     case RX_LENGTH: t->byte_length = value; rx_size(t, (size_t)value * 4); break;
     case PROBE_READ:
         (t->probe.stage == 1 ? t->probe.before : t->probe.after)[t->probe.index] = value;
@@ -672,7 +756,8 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         if (!(value & 1u) || t->probe.wake_reads >= WAKE_READS) { t->probe.stage = 3; t->phase = PROBE_READ; break; }
         delay(t, now, (t->config.ticks_per_ms + 4u) / 5u);
         break;
-    case RX: trace_count(&t->trace_rx_aggregates); t->credit_until = 0; t->flow.rx_since_hold = 1; t->phase = PARSE; break;
+    case RX: trace_count(&t->trace_rx_aggregates); t->credit_until = 0; t->flow.rx_since_hold = 1;
+        t->power.active_at = now; t->power.received = t->power.asleep; t->phase = PARSE; break;
     default: ++t->phase; break;
     }
 }
@@ -687,6 +772,7 @@ int aic8800_transport_event_work(const struct aic8800_sdio_transport *t,uint64_t
 #endif
     if(!t->irq_wait||t->card->host->sdio_pending)return 1;
     if(t->phase!=RX_STATUS&&t->phase!=RUNTIME_STEP)return 1;
+    if(power_sleep_due(t,now))return 1;
     return t->phase==RUNTIME_STEP&&((t->runtime&&
         (t->runtime->state==AIC8800_RUNTIME_REQUEST||t->runtime->state==AIC8800_RUNTIME_VERIFYING))||
         (t->wifi&&(t->wifi->state==AIC8800_WIFI_REQUEST||t->wifi->state==AIC8800_WIFI_PREPARING))||
@@ -709,6 +795,7 @@ uint64_t aic8800_transport_event_deadline(const struct aic8800_sdio_transport *t
         until=earlier_timer(until,t->wifi->deadline);until=earlier_timer(until,t->wifi->command_deadline);}
     if(t->data&&(t->data->state==AIC8800_DATA_REQUEST||t->data->state==AIC8800_DATA_WAITING))until=earlier_timer(until,t->data->deadline);
     if(t->data&&t->data->state==AIC8800_DATA_REQUEST)until=earlier_future(until,t->credit_until,now);
+    if(power_quiet(t))until=earlier_future(until,power_sleep_at(t),now);
     if(t->security&&(t->security->state==AIC8800_SECURITY_REQUEST||t->security->state==AIC8800_SECURITY_WAITING))
         until=earlier_timer(until,t->security->deadline);
 #ifdef SUNSTONE_AIC8800_RSN

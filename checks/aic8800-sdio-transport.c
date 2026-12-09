@@ -127,6 +127,7 @@ static void begin_ticks(enum aic8800_transport_pad pad,uint64_t ticks_per_ms)
     struct aic8800_transport_config tc = { .variant = AIC8800_TRANSPORT_D80_BOOTSTRAP,
         .pad = pad, .ticks_per_ms = ticks_per_ms, .command_timeout = 100, .poll_interval = 5 };
     m.card[0][2] = 4; m.card[0][3] = 4; m.card[0][4] = 0x80; m.card[1][0] = 0x40;
+    m.card[1][1] = 0x10; /* The chip reports itself awake (function 1 register 1 bit 4). */
     m.card[0][0x110] = 64;
     /* The vendor matches c8a1:0182 on function 2 and runs I/O on function 1: an identity only on function 1, or none
      * on function 2, is refused; the board's shape (function 1 c8a1:0082, function 2 c8a1:0182) is admitted. */
@@ -165,6 +166,8 @@ static void setup(void)
     assert(transport.prior_enable == 4 && m.card[0][2] == 6 && m.card[0][4] == 0x87);
     assert(m.card[1][0] == 0x47 && transport.prior_block_bytes == 64);
     assert(byte_mode_time - pad_time >= 10 && m.card[1][7] == 1);
+    /* The vendor loader's wake before the first message: 0x11 to register 2, answered at once here. */
+    assert(m.card[1][2] == 0x11 && transport.power.writes == 1 && transport.power.reads == 1);
     assert(m.regs[0x30 / 4] == 0); /* Controller delivery remains disabled. */
 }
 static void identity(uint64_t duration)
@@ -212,20 +215,34 @@ static void errors(void)
     while (transport.state == AIC8800_TRANSPORT_IDENTITY) step();
     assert(transport.error == AIC8800_TRANSPORT_TIMEOUT && transmissions == 0); stopped();
 
+    /* A chip that never reports itself awake: the setup wake writes 0x11 twenty times, reading register 1 ten times
+     * 200 us apart after each and waiting 100 us before the next write, then carries on as the vendor's loader does.
+     * At 10 ticks per ms that is 20 x (9 x 2 + 1) ticks of waits plus the transfers. */
+    begin(AIC8800_PAD_KEEP); m.card[1][1] = 0;
+    {   uint64_t start = m.now; uint64_t woke = 0;
+        for (unsigned i = 0; i < 3000 && transport.state == AIC8800_TRANSPORT_SETUP; ++i) {
+            step(); if (!woke && transport.power.writes) woke = m.now; }
+        assert(transport.state == AIC8800_TRANSPORT_READY && transport.power.writes == 20 && transport.power.reads == 10);
+        assert(m.now - woke >= 20u * 19u - 1u && m.now - start < 2000u); }
+
     begin(AIC8800_PAD_KEEP); fail_setup = 1;
     while (transport.state == AIC8800_TRANSPORT_SETUP) step();
     assert(transport.error == AIC8800_TRANSPORT_HOST_ERROR && m.card[0][0x111] == 2);
     assert(transport.pending && host.request.command == 52); stopped();
 
-    /* Byte mode over 512 bytes stays out of bounds. */
+    /* Byte mode over 512 bytes stays out of bounds. A status of 0x80 is the chip's soft interrupt with nothing to read:
+     * the transport writes function 1 register 1 back less bit 0, as the vendor does, and keeps waiting, here until
+     * the identity read's bound. */
     const int statuses[] = { 120, 0x80, 120 };
     for (unsigned i = 0; i < 3; ++i) {
         begin(AIC8800_PAD_KEEP); setup(); response_status = statuses[i]; identity(2000);
         if (i == 0) byte_words = 129;
+        if (i == 1) m.card[1][1] = 0x13;
         if (i == 2) malformed = 1;
         while (transport.state == AIC8800_TRANSPORT_IDENTITY) step();
         assert(transport.error == (i == 0 ? AIC8800_TRANSPORT_RX_BOUNDS :
-            i == 1 ? AIC8800_TRANSPORT_UNSUPPORTED_IRQ : AIC8800_TRANSPORT_MESSAGE_ERROR));
+            i == 1 ? AIC8800_TRANSPORT_TIMEOUT : AIC8800_TRANSPORT_MESSAGE_ERROR));
+        assert(i != 1 || m.card[1][1] == 0x12);
         assert(transport.raw_rx_status == statuses[i]);
         assert(receive_commands == (i == 2 ? 1u : 0u)); stopped();
     }

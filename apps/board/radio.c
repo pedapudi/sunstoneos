@@ -678,7 +678,7 @@ static void flow_record(struct board_radio *r)
         .passes=f->passes,.passes_tx=f->passes_tx,.passes_rx=f->passes_rx,.reads=t->flow.reads,
         .holds_reserve=t->flow.holds_reserve,.holds_cap=t->flow.holds_cap,.expired=t->flow.expired,
         .tx_refused=us32(n->tx_refused),.room_posts=us32(n->room_posts),
-        .in_use=(uint32_t)t->flow.used|(uint32_t)t->flow.used_max<<8|AIC8800_FRAME_CAP<<16,
+        .in_use=(uint32_t)t->flow.used|(uint32_t)t->flow.used_max<<8|AIC8800_FRAME_CAP<<16|(uint32_t)u8(t->power.sleeps)<<24,
         .probe_before=bytes32(t->probe.before),.probe_after=bytes32(t->probe.after),
         .hold_max_us=us32(t->flow.hold_max*1000u/tpm),
         .wait_max_us=us32(f->wait_max),.stall_max_us=us32(stall*1000u/tpm),.rx_gap_max_us=us32(gap*1000u/tpm),
@@ -687,7 +687,8 @@ static void flow_record(struct board_radio *r)
         .reason=t->flow.reason,.wait_reason=f->wait_reason,.stall_reason=f->stall_reason,.stall_credit=f->stall_credit,
         .stall_depth=f->stall_depth,.depth=u8(depth),.last_wait_reason=f->last_wait_reason,
         .last_tx=f->last_tx,.last_rx=f->last_rx,.max_tx=f->max_tx,.max_rx=f->max_rx,
-        .flags=(uint8_t)(atomic_load_explicit(&n->room_wanted,memory_order_relaxed)?1u:0u)};
+        .flags=(uint8_t)((atomic_load_explicit(&n->room_wanted,memory_order_relaxed)?1u:0u)|(t->power.setup_awake&0x10u?2u:0u)|
+            (t->power.runtime_awake&0x10u?4u:0u)|(t->power.missed?8u:0u))};
 #undef us32
 #undef u8
     a733_radio_report_flow(&r->report,&flow);

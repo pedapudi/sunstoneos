@@ -49,7 +49,7 @@ static int runtime_write(void *ctx,uint32_t off,uint32_t value)
     }
     return result;
 }
-static void fresh(int early)
+static void fresh_begin(int early)
 {
     /* Restore a simulated completed bootstrap boundary. Firmware execution is
      * supplied as a checkpoint assumption; the previous upload model is reused. */
@@ -66,6 +66,18 @@ static void fresh(int early)
     assert(aic8800_runtime_init(&runtime,&c));assert(!aic8800_runtime_init(&runtime,&c));
     assert(aic8800_transport_start_runtime(&transport,&runtime,m.now+10000));
     assert(!aic8800_transport_start_runtime(&transport,&runtime,m.now+10000));
+    assert(transport.power.starting&&transport.power.asleep);
+}
+/* The runtime's start sequence: 4 then 0x11 to function 1 register 2, register 7 = 1, 5 ms, then register 1 read. The
+ * step that ends it may also run the runtime's first step. */
+static void start_steps(void)
+{
+    for(unsigned i=0;i<200&&transport.power.starting&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();
+}
+static void fresh(int early)
+{
+    fresh_begin(early);start_steps();
+    assert(!transport.power.starting&&m.card[1][2]==0x11&&m.card[1][7]==1&&transport.power.runtime_awake==0x10);
 }
 static void until_held(void)
 {
@@ -158,10 +170,12 @@ int AIC8800_RUNTIME_FIXTURE_MAIN(int argc,char **argv)
     /* Renewal observes the current clock, refusing a stale idle lease. */
     m.now=transport.deadline;assert(!aic8800_transport_renew_runtime(&transport,m.now+1000));retained_fault();
 
-    fresh(1);platform_failure=1;
-    step();assert(runtime.error==AIC8800_RUNTIME_PLATFORM_ERROR&&!binding_transmissions);retained_fault();
-    fresh(1);callback_late=1;
-    step();assert(runtime.error==AIC8800_RUNTIME_TIME_ERROR&&!binding_transmissions);retained_fault();
+    fresh_begin(1);platform_failure=1;start_steps();
+    if(transport.state!=AIC8800_TRANSPORT_FAULT){step();}
+    assert(runtime.error==AIC8800_RUNTIME_PLATFORM_ERROR&&!binding_transmissions);retained_fault();
+    fresh_begin(1);callback_late=1;start_steps();
+    if(transport.state!=AIC8800_TRANSPORT_FAULT){step();}
+    assert(runtime.error==AIC8800_RUNTIME_TIME_ERROR&&!binding_transmissions);retained_fault();
     fresh(1);runtime.challenge[0]^=1;
     for(unsigned i=0;i<10&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();
     assert(runtime.error==AIC8800_RUNTIME_CHALLENGE_ERROR&&!binding_transmissions);retained_fault();

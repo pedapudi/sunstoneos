@@ -2,9 +2,13 @@
  * references and explicit RF/channel admission are in docs/radio-wifi.md. */
 #include "aic8800_wifi.h"
 #include "a733_range.h"
-enum { POWER, CALIBRATE, MAC, RESET, VERSION, ME_CONFIG, CHANNELS, START, ADD_IF, SCAN, CONNECT, DISCONNECT, PROBE };
-static const uint16_t ids[]={0x77,0x69,0x73,0,4,0x1400,0x1402,2,6,0x1000,0x1800,0x1803,4};
-static const uint16_t sizes[]={69,24,4,0,0,112,254,72,10,376,320,4,0};
+/* Startup runs in the vendor's order for the D80 (rwnx_cfg80211_init, then ndo_open, in rwnx_main.c): stack start and
+ * firmware version, the RF setup, MAC, reset, version, ME configuration, channels, the vendor channel-access setting
+ * (aic_ipc_setting), start, coexistence (station), then the interface. docs/radio-wifi.md lists each message. */
+enum { STACK_START, FW_VERSION, POWER, CALIBRATE, MAC, RESET, VERSION, ME_CONFIG, CHANNELS, CHANNEL_ACCESS, START,
+    COEX, ADD_IF, SCAN, CONNECT, DISCONNECT, PROBE };
+static const uint16_t ids[]={0x7b,0x80,0x77,0x69,0x73,0,4,0x1400,0x1402,0x7e,2,0x65,6,0x1000,0x1800,0x1803,4};
+static const uint16_t sizes[]={4,1,69,24,4,0,0,112,254,32,72,16,10,376,320,4,0};
 static uint16_t le16(const uint8_t *p){return (uint16_t)(p[0]|(uint16_t)p[1]<<8);}
 static uint32_t le32(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static void put16(uint8_t *p,uint16_t v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
@@ -95,14 +99,18 @@ void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
     uint16_t id=ids[w->phase],size=sizes[w->phase];uint8_t *p=w->request+16;
     aic8800_sdio_command_header(w->request,id,size);
     switch(w->phase) {
+    /* is_stack_start, then set_vendor_info bit 5, as rwnx_cfg80211_init sends it for the D80; no firmware log. */
+    case STACK_START:p[0]=1;p[2]=1u<<5;break;
     case POWER: {
+        /* The levels the vendor sends: its D80 user configuration (aic_userconfig_8800d80.txt) parsed over the built-in
+         * defaults, then the 2.4 GHz part copied into the sent table (rwnx_plat_userconfig_parsing). Up to 18 dBm. */
         static const uint8_t power[69]={1,
-            20,20,20,20,20,20,20,20,18,18,16,16,
-            20,20,20,20,18,18,16,16,16,16,
-            20,20,20,20,18,18,16,16,16,16,15,15,
-            128,128,128,128,20,20,20,20,18,18,16,16,
-            20,20,20,20,18,18,16,16,16,15,
-            20,20,20,20,18,18,16,16,16,15,14,14};
+            18,18,18,18,18,18,18,18,16,16,15,15,
+            18,18,18,18,16,16,15,15,14,14,
+            18,18,18,18,16,16,15,15,14,14,13,13,
+            128,128,128,128,18,18,18,18,16,16,15,15,
+            18,18,18,18,16,16,15,15,14,14,
+            18,18,18,18,16,16,14,14,13,13,12,12};
         for(unsigned i=0;i<69;++i)p[i]=power[i];
         break;
     }
@@ -119,10 +127,12 @@ void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
         for(unsigned i=0;i<sizeof(ht);++i)p[i]=ht[i];
         put32(p+32,0x03987132);put16(p+36,0xfffe);put16(p+38,390);put16(p+40,0xfffe);put16(p+42,390);
         for(unsigned i=0;i<sizeof(he);++i)p[44+i]=he[i];
-        /* tx_lft, phy_bw_max 80 MHz, then HT, VHT and HE supported. ps_on and dpsm follow the admitted power mode,
-         * which VERSION cleared without the PS feature. */
-        put16(p+100,512);p[102]=2;p[103]=p[104]=p[105]=1;
-        p[107]=w->power_mode!=AIC8800_WIFI_POWER_OFF;p[109]=w->power_mode==AIC8800_WIFI_POWER_DYNAMIC;break;
+        /* The vendor's 1,000 ms frame lifetime (RWNX_TX_LIFETIME_MS), phy_bw_max 80 MHz, then HT, VHT and HE
+         * supported. ps_on and dpsm follow the admitted power mode, which VERSION cleared without the PS feature;
+         * antenna diversity is on when the firmware offers it (MM_FEAT_ANT_DIV_BIT, 18), as the vendor's default. */
+        put16(p+100,1000);p[102]=2;p[103]=p[104]=p[105]=1;
+        p[107]=w->power_mode!=AIC8800_WIFI_POWER_OFF;p[108]=(uint8_t)(w->version[5]>>18&1u);
+        p[109]=w->power_mode==AIC8800_WIFI_POWER_DYNAMIC;break;
     }
     case CHANNELS: {
         unsigned counts[2]={0};
@@ -132,7 +142,15 @@ void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
         }
         p[252]=(uint8_t)counts[0];p[253]=(uint8_t)counts[1];break;
     }
-    case START:put32(p+64,300);put16(p+68,20);break;
+    case CHANNEL_ACCESS:
+        /* The vendor's channel-access setting (aic_ipc_setting, CONFIG_FOR_IPCAM): CHANNEL_ACCESS_REQ with the
+         * best-effort EDCA word 0x138542, 30 retries, rate-control retries 2, 2 and 7, and 1 and 2 Mbit/s removed. The
+         * interface index is still 0 when the vendor sends it, before ADD_IF. */
+        put32(p,1);put32(p+8,0x138542);p[21]=30;p[25]=2;p[26]=2;p[27]=7;p[29]=1;break;
+    /* U-APSD timeout 300 ms only when the firmware offers U-APSD (MM_FEAT_UAPSD_BIT, 3), as rwnx_handle_dynparams. */
+    case START:put32(p+64,(w->version[5]>>3&1u)?300u:0u);put16(p+68,20);break;
+    /* Bluetooth on and null-CTS protection, as ndo_open sends it for a station (rwnx_send_coex_req(hw,0,1)). */
+    case COEX:p[0]=1;p[2]=1;break;
     case ADD_IF:for(unsigned i=0;i<6;++i)p[2+i]=w->mac[i];break;
     case SCAN:
         for(unsigned i=0;i<w->config.channel_count;++i)channel(p+i*6,&w->config.channels[i]);
@@ -146,11 +164,12 @@ void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
         for(unsigned i=0;i<w->target.ssid_bytes;++i)p[1+i]=w->target.ssid[i];
         for(unsigned i=0;i<6;++i)p[34+i]=w->target.bssid[i];
         channel(p+40,&w->config.channels[w->target.channel_index]);p[61]=w->vif;
-        /* Host-controlled port with unencrypted control-port frames, and no U-APSD queues. DISABLE_HT (bit 2) stays
+        /* Host-controlled port with unencrypted control-port frames, and U-APSD for voice only, the vendor's
+         * uapsd_queues default (rwnx_mod_params.c). DISABLE_HT (bit 2) stays
          * clear: the source sets it only for WEP or TKIP pairwise ciphers (rwnx_send_sm_connect_req), and with it the
          * firmware associates without HT whatever ME_CONFIG claims. Source control-port ethertype is network-endian,
          * unlike ABI integers. */
-        put32(p+48,3);p[52]=0x88;p[53]=0x8e;
+        put32(p+48,3);p[52]=0x88;p[53]=0x8e;p[60]=1;
         if(w->target.security==AIC8800_WIFI_WPA2_PSK_CCMP) {
             static const uint8_t rsn[]={48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
             put32(p+48,11);put16(p+54,sizeof(rsn));
@@ -322,7 +341,7 @@ enum aic8800_codec_result aic8800_wifi_response(struct aic8800_wifi *w,const voi
     /* The bytes read below: a confirmation is longer only by fields or padding this driver does not use
      * (rwnx_cmds.c copies param_len as sent). MM_VERSION_CFM is read through max_vif_nb, byte 26. */
     unsigned required=0;
-    if(w->phase==CALIBRATE)required=16;else if(w->phase==MAC)required=6;
+    if(w->phase==STACK_START)required=1;else if(w->phase==CALIBRATE)required=16;else if(w->phase==MAC)required=6;
     else if(w->phase==VERSION)required=27;else if(w->phase==ADD_IF)required=2;
     if(r->parameter_bytes<required||r->parameter_bytes>sizeof(w->last_cfm)) {
         aic8800_wifi_stop(w,owner,AIC8800_WIFI_MESSAGE_ERROR);return AIC8800_CODEC_MALFORMED;
@@ -330,7 +349,8 @@ enum aic8800_codec_result aic8800_wifi_response(struct aic8800_wifi *w,const voi
     completed(w);w->last_cfm_id=r->message_id;w->last_cfm_bytes=r->parameter_bytes;
     for(unsigned i=0;i<r->parameter_bytes;++i)w->last_cfm[i]=r->parameters[i];
     const uint8_t *p=r->parameters;
-    if(w->phase==CALIBRATE)for(unsigned i=0;i<4;++i)w->calibration_addresses[i]=le32(p+4*i);
+    if(w->phase==STACK_START)w->band_5g=p[0];
+    else if(w->phase==CALIBRATE)for(unsigned i=0;i<4;++i)w->calibration_addresses[i]=le32(p+4*i);
     else if(w->phase==MAC) {
         unsigned any=0;for(unsigned i=0;i<6;++i){w->mac[i]=p[i];any|=p[i];}
         if(!any||(p[0]&1)){aic8800_wifi_stop(w,owner,AIC8800_WIFI_MAC_ERROR);return AIC8800_CODEC_OK;}

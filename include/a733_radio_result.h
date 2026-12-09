@@ -158,7 +158,7 @@ _Static_assert(sizeof(struct a733_radio_timing)==60,"timing section");
  * buffer reserve or at the frame cap; expired: frames dropped at their deadline; tx_refused: frames the adapter's queues
  * refused; room_posts: wakes the owner sent the IP task for TCP data waiting for room.
  * in_use: bits 7:0 the chip's buffers in use (the pool less the reading) at the last reading, 15:8 the most, 23:16 the
- * most at which a frame may go (AIC8800_FRAME_CAP). probe_before, probe_after: the stall probe's readings of function 1
+ * most at which a frame may go (AIC8800_FRAME_CAP), 31:24 the times the host let the chip sleep (at most 255). probe_before, probe_after: the stall probe's readings of function 1
  * registers 1 to 4, one byte each from bit 0, before and after its wake request (aic8800_sdio_transport.c); zero when
  * it did not run. hold_max_us the longest one frame waited for buffers.
  * wait_max_us: the owner's longest blocked wait, and wait_reason what it waited with (0 nothing queued, 1 a data frame
@@ -170,7 +170,8 @@ _Static_assert(sizeof(struct a733_radio_timing)==60,"timing section");
  * request, 2 the firmware answered the liveness request after it; bits 7:3 the wake reads, at most 31), the last hold
  * reason, the queue depth now (both lanes and the frame with the transport), what the owner's last wait held (as
  * wait_reason), the last pass's frames sent and received, and the most in one pass (each at most 255). flags bit 0:
- * TCP data waits for room. */
+ * TCP data waits for room; bit 1 the chip reported itself awake to the setup wake, bit 2 to the runtime's start (function
+ * 1 register 1 bit 4); bit 3 a wake the chip did not clear. */
 struct a733_radio_flow {
     uint32_t passes, passes_tx, passes_rx, reads, holds_reserve, holds_cap, expired, tx_refused, room_posts;
     uint32_t in_use, probe_before, hold_max_us, probe_after, wait_max_us, stall_max_us, rx_gap_max_us;

@@ -124,10 +124,11 @@ lease deadline still bounds every transfer. The controller itself moves at most
 16 FIFO words per poll at one bit, or one 512-byte block at four bits, and
 requires its completion events in addition to FIFO progress.
 
-The source's miscellaneous interrupt bit `0x80` enters a separate soft-interrupt
-path that clears a pending bit. The native transport does not claim that path is
-implemented. It retains the raw status and enters a terminal unsupported-interrupt
-fault without clearing a device or controller interrupt. A byte-mode length
+Bit `0x80` of the receive status is the chip's soft interrupt. As the source's
+D80 interrupt handler does (`aicwf_sdio_hal_irqhandler`), the transport reads
+function 1 register 1, writes it back with bit 0 cleared, and then takes the
+same status as a receive status: `0x80` alone has nothing to read, and `0x80`
+with low bits set reads that many blocks. A byte-mode length
 over 512 bytes and any length beyond the receive buffer similarly fail before a
 FIFO read. These limits are explicit qualification boundaries.
 
@@ -136,6 +137,33 @@ delivery remains disabled. The transport polls status and never acknowledges the
 controller's persistent SDIO interrupt latch. A later interrupt binding must
 coordinate acknowledgement after servicing device causes; this component does
 not install an ISR or acquire interrupt ownership from another worker.
+
+## The host wakes the chip and lets it sleep after 30 ms idle
+
+The transport follows the source's power control for the D80
+(`CONFIG_SDIO_PWRCTRL`). Setup ends as the firmware loader's first wake does
+(`aicsdio.c` `aicwf_sdio_wakeup`): it writes `0x11` to function 1 register 2
+and reads register 1 until bit 4 (awake) is set, at most 10 reads 200 µs apart
+per write and 20 writes 100 µs apart, about 42 ms in all, and then carries on
+either way. When the runtime starts, the transport writes 4 to register 2, as
+the loader does once the firmware runs (`aic_bsp_8800d80.c`), and then repeats
+the Wi-Fi driver's probe (`aicwf_sdiov3_func_init`): 1 to register 7, `0x11` to
+register 2, a 5 ms wait, and a read of register 1. The record's flow section
+keeps whether the chip reported itself awake at each point.
+
+Once the runtime runs (`aicwf_sdio_pwr_stctl`, `aicwf_sdio_wakeup` and
+`aicwf_sdio_sleep_allow` in the Wi-Fi driver), the chip counts as allowed to
+sleep.
+Before a transfer to the chip, and after a received record is handled, a host
+that let the chip sleep writes `0x11` to function 1 register 2 and reads
+register 2 until bit 0 clears: at most 50 reads 200 µs apart, 10 ms. Like the
+source, it counts as awake afterwards either way, and counts the wakes the
+chip did not clear in `power.missed`. Each bus transfer restarts a 30 ms
+timer. When it runs out with nothing to send, no command or EAPOL frame
+awaiting confirmation and no received record unread, the transport writes
+`0x02` to register 2. The timer is an owner deadline, so an idle owner sleeps
+until it rather than polling. Under steady traffic the timer never runs out
+and register 2 is not touched.
 
 ## Owners repeat calls only while they advance
 

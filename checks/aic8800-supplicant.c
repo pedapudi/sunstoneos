@@ -148,7 +148,7 @@ static void checkpoint(void)
     assert(aic8800_runtime_init(&runtime,&rc));assert(aic8800_transport_start_runtime(&transport,&runtime,m.now+100000));
     struct aic8800_wifi_config wc={.rf_profile_record=1,.channel_policy_record=2,.command_timeout=1000,
         .profile=1,.channel_count=1,.channels={{2412,0,1,17}}};
-    assert(aic8800_wifi_init(&wifi,&wc));assert(aic8800_transport_start_wifi(&transport,&wifi,m.now+80000));
+    assert(aic8800_wifi_init(&wifi,&wc));{unsigned tries=0;while(tries<200&&!aic8800_transport_start_wifi(&transport,&wifi,m.now+80000)){step();++tries;}assert(tries<200);} /* after the runtime's 5 ms wake */
     wifi.state=AIC8800_WIFI_READY;wifi.vif=1;wifi.max_stations=8;wifi.max_vifs=4;wifi.ap_index=3;
     wifi.link=AIC8800_WIFI_SECURITY_PENDING;wifi.association_generation=1;
     const uint8_t mac[]={2,1,2,3,4,5},ap[]={2,0x11,0x22,0x33,0x44,0x55};
