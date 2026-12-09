@@ -450,6 +450,29 @@ static uint32_t host_stop_value(unsigned why)
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
 uint32_t os_usb_host_state(void){return host_stop_value(0);}
 #endif
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
+/* The diagnostic build's host failure record. The host task claims it as soon as the platform fails, before the
+ * teardown below: a failed platform retains its clock token, which fails the clock registry, and the thermal owner
+ * would otherwise claim the first failure for that while the teardown runs. */
+static void host_failure_report(uint32_t stop_value)
+{
+    /* Aux (site bits 30:16): the platform's first fault line in bits 8:0, whether the Type-C provider was revoked before
+     * it in bit 9, and the Type-C adapter's setup, bus and power faults in bits 12:10. */
+    const struct a733_usb2_platform *fp=&board.host.platform;
+    const uint32_t aux=(fp->fault_line&0x1ffu)|!!fp->fault_revoked<<9|!!board.typec.setup_fault<<10|
+        !!board.typec.bus_fault<<11|!!board.typec.power_fault<<12;
+    /* When the provider was revoked first, the value is its fault record (a733_typec fault_record) if it faulted itself,
+     * else 0xa5000000 with the power task's stop reason (a733_typec_native stop_reason) if it stopped the source, else
+     * the revoking call's return address, instead of the state. */
+    const struct a733_typec *tp=&board.typec.provider;
+    /* A register check that failed: aux is the register address's bits 14:0, the value what it read. */
+    if(fp->check_address)
+        usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(fp->check_address&0x7fffu)<<16,fp->check_value,SUNSTONE_CRUMB_HERE());
+    else usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|aux<<16,!fp->fault_revoked?stop_value:tp->fault_record?tp->fault_record:
+        board.typec.stop_reason?UINT32_C(0xa5000000)|board.typec.stop_reason:
+        tp->revoked_by?(uint32_t)tp->revoked_by:stop_value,SUNSTONE_CRUMB_HERE());
+}
+#endif
 void board_host_task(void *unused)
 {
     unsigned why=0;
@@ -478,7 +501,13 @@ void board_host_task(void *unused)
         if(!ready){host_wait();continue;}
 #endif
         enum a733_usb2_result r=a733_usb2_native_poll(&board.host);
-        if(r==A733_USB2_RETAINED||r==A733_USB2_INVALID){why=r==A733_USB2_INVALID?3:4;break;}
+        if(r==A733_USB2_RETAINED||r==A733_USB2_INVALID){
+            why=r==A733_USB2_INVALID?3:4;
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
+            host_failure_report(host_stop_value(why));
+#endif
+            break;
+        }
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
         /* ATTACH (6) follows the five supply observations and precedes all
          * local controller programming in a733_usb2_platform_poll. */
@@ -526,21 +555,7 @@ stopped:
     a733_usb2_native_lost(&board.host);a733_typec_revoke(&board.typec.provider);
     atomic_store_explicit(&board.result,2,memory_order_release);
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
-    /* Aux (site bits 30:16): the platform's first fault line in bits 8:0, whether the Type-C provider was revoked before
-     * it in bit 9, and the Type-C adapter's setup, bus and power faults in bits 12:10. */
-    const struct a733_usb2_platform *fp=&board.host.platform;
-    const uint32_t aux=(fp->fault_line&0x1ffu)|!!fp->fault_revoked<<9|!!board.typec.setup_fault<<10|
-        !!board.typec.bus_fault<<11|!!board.typec.power_fault<<12;
-    /* When the provider was revoked first, the value is its fault record (a733_typec fault_record) if it faulted itself,
-     * else 0xa5000000 with the power task's stop reason (a733_typec_native stop_reason) if it stopped the source, else
-     * the revoking call's return address, instead of the state. */
-    const struct a733_typec *tp=&board.typec.provider;
-    /* A register check that failed: aux is the register address's bits 14:0, the value what it read. */
-    if(fp->check_address)
-        usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(fp->check_address&0x7fffu)<<16,fp->check_value,SUNSTONE_CRUMB_HERE());
-    else usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|aux<<16,!fp->fault_revoked?stop_value:tp->fault_record?tp->fault_record:
-        board.typec.stop_reason?UINT32_C(0xa5000000)|board.typec.stop_reason:
-        tp->revoked_by?(uint32_t)tp->revoked_by:stop_value,SUNSTONE_CRUMB_HERE());
+    host_failure_report(stop_value);
 #else
     usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),stop_value,SUNSTONE_CRUMB_HERE());
 #endif
