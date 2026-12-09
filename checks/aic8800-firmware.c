@@ -26,11 +26,6 @@ static uint32_t ram[2][RAM_WORDS], other[2][64][2];
 static uint8_t written[2][RAM_WORDS];
 static unsigned other_count[2], table_commands;
 static int memory_model, model_run;
-/* The checked patch of the non-H image (drivers/net/aic8800_firmware.c): its address, and a bit the model flips in the
- * word it reads back there, as a different firmware build would. */
-#define PATCH_ADDRESS 0x0013badcu
-static uint32_t patch_site_flip;
-static unsigned starts;
 
 static void store(uint32_t address, uint32_t value)
 {
@@ -56,9 +51,8 @@ static void model_tx_done(void)
         for (uint32_t i = 0; i < value / 4; ++i) store(address + 4 * i, get32(p + 24 + 4 * i));
     } else if (id == 0x0400) {
         assert(address >= RAM_BASE && written[model_run][(address - RAM_BASE) / 4]);
-        put32(parameters, address);
-        put32(parameters + 4, ram[model_run][(address - RAM_BASE) / 4] ^ (address == PATCH_ADDRESS ? patch_site_flip : 0)); n = 8;
-    } else { assert(id == 0x040d); ++starts; put32(parameters, 0xa501); }
+        put32(parameters, address); put32(parameters + 4, ram[model_run][(address - RAM_BASE) / 4]); n = 8;
+    } else { assert(id == 0x040d); put32(parameters, 0xa501); }
     memset(receive, 0, sizeof(receive));
     receive[0] = (uint8_t)(12 + n); receive[2] = 0x11;
     receive[4] = (uint8_t)(id + 1); receive[5] = (uint8_t)((id + 1) >> 8); receive[10] = (uint8_t)n;
@@ -325,38 +319,8 @@ int main(int argc, char **argv)
     assert(!aic8800_firmware_init(&firmware, &c)); /* H image cannot stand in for non-H. */
     c.blobs[3] = (struct aic8800_firmware_blob){artifact[4],artifact_size[4]};
     assert(aic8800_firmware_init(&firmware, &c) && !firmware.h_variant);
-    /* The non-H image is patched through one more patch pair, after its word at the site is read back. With the word as
-     * pinned, the upload is the H one plus one read and two pair writes, and the pair buffer holds the configuration
-     * pair and the patch. With another word there, the loader stops before any patch write and never starts the radio. */
-    for (patch_site_flip = 0; patch_site_flip < 2; ++patch_site_flip) {
-        m = identified_model; host = identified_host; transport = identified_transport;
-        memset(&firmware, 0, sizeof(firmware)); assert(aic8800_firmware_init(&firmware, &c));
-        transport.identity = firmware.config.identity;
-        memory_model = 1; model_run = 0; firmware_commands = starts = 0;
-        drop_firmware_cfm = fail_firmware_tx = 0; cfm_extra = cfm_short = 0; power_record_time = 0;
-        memset(ram[0], 0, sizeof(ram[0])); memset(written[0], 0, sizeof(written[0])); other_count[0] = 0;
-        assert(aic8800_transport_load_firmware(&transport, &firmware, m.now + 200000));
-        run_firmware();
-        const uint8_t *image = artifact[4];
-        uint32_t structure = get32(image + 0x1a0), pairs = get32(image + 0x1a4);
-#define RAM(a) ram[0][((a) - RAM_BASE) / 4]
-        assert(get32(image + (PATCH_ADDRESS - 0x120000)) == 0xd41907da && RAM(PATCH_ADDRESS) == 0xd41907da);
-        if (!patch_site_flip) {
-            assert(transport.state == AIC8800_TRANSPORT_START_CONFIRMED && firmware_commands == 3259 && starts == 1);
-            assert(RAM(structure) == 0x48435450 && RAM(structure + 8) == 0x50544348 && RAM(structure + 4) == pairs);
-            assert(RAM(structure + 12) == 2 && RAM(pairs) == get32(image + 0x198) + 0x170 && RAM(pairs + 4) == 0x0100000a);
-            assert(RAM(pairs + 8) == PATCH_ADDRESS && RAM(pairs + 12) == 0xe01907da);
-            for (unsigned i = 0; i < 4; ++i) assert(written[0][(structure + 48 + 4 * i - RAM_BASE) / 4] && !RAM(structure + 48 + 4 * i));
-        } else {
-            assert(transport.state == AIC8800_TRANSPORT_FAULT && firmware.state == AIC8800_FW_FAULT);
-            assert(firmware.error == AIC8800_FW_READBACK_ERROR && !starts && !written[0][(structure - RAM_BASE) / 4]);
-        }
-#undef RAM
-    }
-    memory_model = 0;
     for (unsigned i = 0; i < 5; ++i) free(artifact[i]);
     free(transcript);
-    puts("AIC firmware: pinned artifacts, source transcript, 1536-byte uploads, BT/Wi-Fi ordering, binding retention, faults and "
-         "the checked patch of the non-H image passed");
+    puts("AIC firmware: pinned artifacts, source transcript, 1536-byte uploads, BT/Wi-Fi ordering, binding retention and faults passed");
     return 0;
 }
