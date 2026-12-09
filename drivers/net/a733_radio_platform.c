@@ -278,17 +278,21 @@ static int host_time(void *cookie,uint64_t *out)
     }
     p->host_checked=1;*out=p->last_now;return 1;
 }
+/* Inside one controller call (sunxi_sdio_poll, sunxi_sdio_ack_irq, sunxi_sdio_event_prepare), whose entry read the
+ * time through host_time and so checked the owner task and the deadline, SDC1's own registers are accessed plainly, as
+ * the board kernel's readl and writel do: those checks and a DSB SY pair on every access made each about 0.75 us, and
+ * the controller's polls 9.3 us each, a third of the owner's time per frame in run 1796847385247123140-45917259.
+ * Device-nGnRnE accesses to one peripheral reach it in program order; the controller's explicit barriers stay where the
+ * CPU's memory must reach the IDMAC first (before DLBA and CMD), without the checks around them. */
+static int owned_call(const struct a733_radio_platform *p)
+{
+    return p->ops.read_owned&&p->host.entered&&p->host_checked&&!p->core_call&&p->stage==RSTAGE_READY&&
+        !p->stop_requested&&p->borrower.generation;
+}
 static int host_access(struct a733_radio_platform *p,uint32_t off,uint32_t *v,unsigned writing)
 {
     if(p->fault||off>0x300||(off&3))return 0;
-    /* Inside one controller call (sunxi_sdio_poll, sunxi_sdio_ack_irq), whose entry read the time through host_time
-     * and so checked the owner task and the deadline, SDC1's own registers are accessed plainly, as the board kernel's
-     * readl and writel do: those checks and a DSB SY pair on every access made each about 0.75 us, and the
-     * controller's polls 9.3 us each, a third of the owner's time per frame in run 1796847385247123140-45917259.
-     * Device-nGnRnE accesses to one peripheral reach it in program order; the controller's explicit barriers stay
-     * where the CPU's memory must reach the IDMAC first (before DLBA and CMD). */
-    if(p->ops.read_owned&&p->host.entered&&p->host_checked&&!p->core_call&&p->stage==RSTAGE_READY&&!p->stop_requested&&
-        p->borrower.generation){
+    if(owned_call(p)){
         unsigned expected=0;
         if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return 0;
         const int ok=(writing?p->ops.write_owned(p->cookie,SDC+off,*v):p->ops.read_owned(p->cookie,SDC+off,v))==1;
@@ -350,7 +354,9 @@ static int host_module(void *cookie,unsigned divisor)
 static int host_barrier(void *cookie)
 {
     struct a733_radio_platform *p=cookie;
-    if(p->fault||p->ops.current(p->cookie)!=1)return 0;
+    if(p->fault)return 0;
+    if(owned_call(p)){if(p->ops.barrier(p->cookie)!=1){fail(p);return 0;}return 1;}
+    if(p->ops.current(p->cookie)!=1)return 0;
     if(!timely(p)||p->ops.barrier(p->cookie)!=1||!timely(p)){fail(p);return 0;}
     return 1;
 }
@@ -366,6 +372,13 @@ int a733_radio_platform_event_prepare(struct a733_radio_platform *p,uint64_t *un
 {
     if(!p||!p->initialized||!until||!a733_ranges_disjoint(p,sizeof(*p),until,sizeof(*until))||
        p->ops.current(p->cookie)!=1)return -1;
+    /* Between a borrower's operations the preparation is one controller call, as a poll is: its time read checks the
+     * owner and the deadline (host_time), and SDC1's registers are then accessed plainly (host_access). */
+    if(p->ops.read_owned&&p->stage==RSTAGE_READY&&p->borrower.generation&&!p->stop_requested&&!p->fault){
+        const int ready=sunxi_sdio_event_prepare(&p->host,until);
+        if(ready<0)(void)fail(p);
+        return ready;
+    }
     unsigned expected=0;
     if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return -1;
     int result=-1;

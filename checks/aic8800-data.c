@@ -422,10 +422,9 @@ int main(int argc,char **argv)
     {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
     host.events=0;m.irq_edge=0;m.irq_level=0;m.card[1][3]=3;
     bus_done();assert(sent_data==12&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
-    /* After a data write the vendor reads no receive status (aicwf_sdio_tx_process). With the card's interrupt delivered
-     * as an event and the last status read empty, packed frames go back to back with one credit reading each and no
-     * status read while the last read is under RX_READ_AGE_US old (1 ms; 100 ticks while this case runs at 100 ticks per
-     * ms); the last write of the burst is followed by one, and a record that arrives after it raises the latch and is
+    /* After a data write the vendor reads no receive status (aicwf_sdio_tx_process). Here every write is followed by
+     * one, since the controller's latch can miss a card interrupt raised during the write: packed frames go with one
+     * credit reading and one status read each, and a record that arrives after the burst raises the latch and is
      * still received. */
     host.events=1;m.allow_irq_ack=1;m.card[1][3]=3;
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
@@ -436,7 +435,7 @@ int main(int argc,char **argv)
      for(unsigned i=0;i<1000&&data.state!=AIC8800_DATA_DONE;++i)step();
      assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
      transport.config.ticks_per_ms=10;
-     assert(sent_data==16&&flow_reads==3&&transport.trace_status_reads==status+1u&&transport.irq_wait);
+     assert(sent_data==16&&flow_reads==3&&transport.trace_status_reads==status+3u&&transport.irq_wait);
      cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));m.card[1][4]=1;
      assert(event_owner(record_held,1000)&&transport.trace_status_reads>status+1u);}
     {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
@@ -459,8 +458,8 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<100&&data.state!=AIC8800_DATA_DONE;++i)step();
     assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);
     m.irq_level=0;idle();
-    /* The same during an upload, where packed frames keep coming: the record waits behind the writes no longer than
-     * RX_READ_AGE_US (100 ticks here at 100 ticks per ms), not until the last of 40 frames is written. */
+    /* The same during an upload, where packed frames keep coming: the record waits behind one write, not until the
+     * last of 40 frames is written. */
     {const unsigned sent=sent_data;transport.config.ticks_per_ms=100;
      assert(event_owner(waiting_for_interrupt,1000));
      cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));arrive_on_write=2;

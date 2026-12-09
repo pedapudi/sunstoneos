@@ -133,9 +133,12 @@ int main(void)
         }
         printf("PASS partial startup stage=%u initial_off=%u\n",stage,off);
     }
-    /* Stop between host admission, issue and completion; never admit another card command. */
+    /* Stop between host admission, issue and completion; never admit another card command. At a clock fast enough
+     * that a request without data is waited for in place (sunxi_sdio.c fast_clock: 351 card clocks within a 3.97 us
+     * wake), the poll that issues the CMD52 also ends it, and no stop can fall between the two. */
     for(unsigned phase=SUNXI_SDIO_QUEUED;phase<=SUNXI_SDIO_DONE;++phase){
         startup(RSTAGE_READY,1);
+        if(phase==SUNXI_SDIO_ACTIVE&&(uint64_t)r.radio.host.card_hz*3970u>=351ull*1000000000u)continue;
         struct a733_radio_borrow token={0};struct sdio_card *card;
         assert(a733_radio_platform_borrow(&r.radio,80,&token,&card));
         struct sunxi_sdio_request submitted;

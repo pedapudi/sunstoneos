@@ -90,11 +90,9 @@ struct aic8800_sdio_transport {
      * controller's latch. After a nonempty one the card may still hold its interrupt raised for a further record,
      * and the latch, acknowledged before that read, does not set again: only another status read finds it. */
     uint8_t rx_idle;
-    /* Receive status reads the card's interrupt did not prompt (aic8800_sdio_transport.c, after a data write): rx_read_at
-     * is the host clock of the last status read; unlatched counts the reads made after a data write with no interrupt
-     * latched, those that found records waiting, and the most blocks one found. unlatched_read marks the read in flight
-     * as one. */
-    uint64_t rx_read_at;
+    /* Receive status reads the card's interrupt did not prompt (aic8800_sdio_transport.c, after a data write): unlatched
+     * counts the reads made after a data write with no interrupt latched, those that found records waiting, and the most
+     * blocks one found. unlatched_read marks the read in flight as one. */
     struct { uint32_t reads, found; uint8_t blocks_max; } unlatched;
     uint8_t unlatched_read, rx_status_flags;
     /* The radio's event timeline (radio_timeline.h), when the owner keeps one; NULL logs nothing. */
