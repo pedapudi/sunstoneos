@@ -803,6 +803,18 @@ one at a time it had lasted about 160. The probe never ran, because the frame
 waited at the cap rather than at the reserve. The probe and the expiry failure
 now apply to a frame held at either limit.
 
+Run 1796822215115540056-be2bdf89 took the capacity from the chip's count at
+runtime start, so the buffers in use could not come from a count kept on the
+host. It stopped the same way: 27,740 bytes, 19 frames, in 0.24 s; 2 of 6,048
+pings answered; the same trail `0x8c9f4282`, with the frame held at the cap and
+31 or more buffers free; and the watchdog return. The chip's own count held 16
+or more buffers in use while the peer received nothing more, so the chip kept
+frames it did not send. Neither the probe nor the expiry failure ran in the
+tens of seconds before the return. Both then required a hold with nothing
+received, which suggests that frames still arrived while transmission had
+stopped; the trail's last pass shows none, so this is unconfirmed. The probe
+now runs after 100 ms of any hold.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.

@@ -54,8 +54,8 @@ struct aic8800_identity_admission {
 /* The most chip buffers in use at which a data frame may still go (aic8800_sdio_transport.c, data flow control): about
  * the frames one aggregate carries, so the chip can fill an aggregate while a reply waits behind at most that many. */
 #define AIC8800_FRAME_CAP 16u
-/* How long a data frame held for buffers, with nothing received, waits before the stall probe runs: well beyond any
- * round trip measured on the board (idle ping p50 6 ms, max 26 ms), within which an upload's acknowledgements arrive. */
+/* How long a data frame held for buffers waits before the stall probe runs: well beyond any round trip measured on the
+ * board (idle ping p50 6 ms, max 40 ms), within which a chip that is sending frees buffers as the peer acknowledges. */
 #define AIC8800_PROBE_AFTER_MS 100u
 struct aic8800_sdio_transport {
     struct sdio_card *card;
@@ -109,7 +109,7 @@ struct aic8800_sdio_transport {
         uint64_t hold_since, hold_max;
     } flow;
     /* The stall probe (aic8800_sdio_transport.c, CREDIT): once per transport, when a data frame has been held for
-     * buffers (at the reserve or the frame cap) for AIC8800_PROBE_AFTER_MS with nothing received. Function 1
+     * buffers (at the reserve or the frame cap) for AIC8800_PROBE_AFTER_MS. Function 1
      * registers 1 to 4 before and after the wake request, the reads the wake took, and flags: 1 ran, 2 the chip
      * cleared the wake request, 4 the firmware answered the liveness request that follows. stage: 0 not run, 1 reading
      * before, 2 waking, 3 reading after, 4 done. */

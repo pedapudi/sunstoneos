@@ -44,7 +44,8 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
  * with CONFIG_SDIO_PWRCTRL as its Makefile sets it). For the D80 the host writes 0x11 to function 1 register 2 to wake
  * the chip and reads register 2 until bit 0 clears, at most 50 reads 200 us apart; register 1 bit 4 then shows the
  * chip awake. This transport never wrote either. When a data frame has waited for buffers (at the reserve or the
- * frame cap) for AIC8800_PROBE_AFTER_MS with nothing received, the transport reads registers 1 to 4, makes the wake request, reads
+ * frame cap) for AIC8800_PROBE_AFTER_MS, whether or not frames arrive meanwhile (runs c0eb811d and be2bdf89 held
+ * frames at the cap for tens of seconds without the probe, which then also required silence), the transport reads registers 1 to 4, makes the wake request, reads
  * them again, and then asks the firmware for its version: an answer shows the firmware alive. It runs once. A frame
  * still held when its deadline passes after the probe fails the transport, so that the failure shutdown returns the
  * record with the probe's readings. */
@@ -612,7 +613,7 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             if (!a733_deadline_after(now, frame_ticks(t), &t->credit_until)) {
                 fail(t, AIC8800_TRANSPORT_TIMEOUT); break; }
             t->data_tx = 0; t->irq_wait = 0; t->phase = RX_STATUS;
-            if (!t->probe.stage && !t->flow.rx_since_hold &&
+            if (!t->probe.stage &&
                 now - t->flow.hold_since >= (uint64_t)AIC8800_PROBE_AFTER_MS * t->config.ticks_per_ms) {
                 t->probe.stage = 1; t->probe.index = 0; t->probe.flags = 1; t->phase = PROBE_READ; }
         } else if (value && t->tx_bytes < (size_t)value * 1536) {
