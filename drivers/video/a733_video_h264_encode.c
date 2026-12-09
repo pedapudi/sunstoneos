@@ -32,6 +32,19 @@ uint32_t a733_h264_encode_level(uint32_t width,uint32_t height)
  for(unsigned i=0;i<sizeof(levels)/sizeof(levels[0]);++i)if(mbs<=levels[i].macroblocks)return levels[i].level;
  return 0;
 }
+void a733_h264_encode_misc(uint32_t height,uint8_t *misc,uint32_t bytes)
+{
+ /* With every row weight equal the running total after row i is i+1. The library scales it by 38, 26, 45, 19, 51 and 13 over 32
+  * (0x2b3a8) and stores the six words in the order 0, 2, 4, 1, 3, 5 (the byte stores from 0x2b494). */
+ static const uint8_t scale[6]={38,26,45,19,51,13},order[6]={0,2,4,1,3,5};
+ const uint32_t rows=ceil_div(up(height,16),16);
+ for(uint32_t i=0;i<512&&i<bytes;++i)misc[i]=0;
+ for(uint32_t r=0;r+1<rows&&512u+12u*(r+1)<=bytes;++r)
+  for(unsigned k=0;k<6;++k){
+   const uint32_t t=((r+1u)*scale[order[k]])>>5;
+   misc[512u+12u*r+2u*k]=(uint8_t)t;misc[512u+12u*r+2u*k+1u]=(uint8_t)(t>>8);
+  }
+}
 struct bits {uint8_t *out;size_t at;};
 static void put_bit(struct bits *b,unsigned v){if(!(b->at&7u))b->out[b->at>>3]=0;if(v)b->out[b->at>>3]|=(uint8_t)(0x80u>>(b->at&7u));++b->at;}
 static void put_ue(struct bits *b,uint32_t v)
@@ -44,23 +57,27 @@ size_t a733_h264_encode_headers(uint32_t width,uint32_t height,uint8_t out[A733_
 {
  struct a733_h264_encode_sizes z;
  if(!out||!a733_h264_encode_sizes(width,height,width,0,&z))return 0;
- /* Baseline profile, no constraint flags, the level; then the sequence parameters: id 0, 12-bit frame number and picture order
-  * count (type 0), one reference, no gaps, the size in macroblocks, frame coding, 4x4 direct inference off, the crop of the
-  * padding to whole macroblocks in units of two pixels, no VUI, and the stop bit. */
- static const uint8_t head[]={0,0,0,1,0x67,0x42,0};
+ /* High profile, no constraint flags, the level; then the sequence parameters: id 0, 4:2:0 at 8 bits with no bypass or scaling lists
+  * (the High profile's extra fields), 12-bit frame number and picture order count (type 0), one reference, no gaps, the size in
+  * macroblocks, frame coding, direct 8x8 inference on, the crop of the padding to whole macroblocks in units of two pixels,
+  * no VUI, and the stop bit. The device always codes the 8x8 transform (the stream a Baseline header declares does not
+  * decode: its macroblocks carry transform_size_8x8_flag), so the sets declare what it writes. */
+ static const uint8_t head[]={0,0,0,1,0x67,0x64,0};
  for(unsigned i=0;i<sizeof(head);++i)out[i]=head[i];
  out[7]=(uint8_t)a733_h264_encode_level(width,height);
  struct bits b={out+8,0};
  const uint32_t mw=ceil_div(width,16),mh=ceil_div(height,16),right=(mw*16-width)/2,bottom=(mh*16-height)/2;
- put_ue(&b,0);put_ue(&b,8);put_ue(&b,0);put_ue(&b,8);put_ue(&b,1);put_bit(&b,0);put_ue(&b,mw-1);put_ue(&b,mh-1);
- put_bit(&b,1);put_bit(&b,0);
+ put_ue(&b,0);put_ue(&b,1);put_ue(&b,0);put_ue(&b,0);put_bit(&b,0);put_bit(&b,0);
+ put_ue(&b,8);put_ue(&b,0);put_ue(&b,8);put_ue(&b,1);put_bit(&b,0);put_ue(&b,mw-1);put_ue(&b,mh-1);
+ put_bit(&b,1);put_bit(&b,1);
  if(right||bottom){put_bit(&b,1);put_ue(&b,0);put_ue(&b,right);put_ue(&b,0);put_ue(&b,bottom);}else put_bit(&b,0);
  put_bit(&b,0);put_bit(&b,1);while(b.at&7u)put_bit(&b,0);
  size_t n=8+(b.at>>3);
  /* The picture parameter set is the same for every size: set 0 of sequence set 0, CAVLC, no field order, one slice group, one
   * reference in each list, no weighted prediction, QP and QS 26 (the encoder's fixed quantiser), no chroma offset, deblocking
-  * control present, no constrained intra prediction and no redundant pictures. */
- static const uint8_t pps[]={0,0,0,1,0x68,0xce,0x3c,0x80};
+  * control present, no constrained intra prediction, no redundant pictures, the 8x8 transform on, no scaling lists and no offset
+  * for the second chroma plane. */
+ static const uint8_t pps[]={0,0,0,1,0x68,0xce,0x3c,0xb0};
  for(unsigned i=0;i<sizeof(pps);++i)out[n+i]=pps[i];
  return n+sizeof(pps);
 }
@@ -81,7 +98,7 @@ size_t a733_h264_encode_cursor(size_t end)
  /* Keep the source 2MiB minimum-free guard as contiguous space before the
   * ring end, so a bounded 1MiB output never reaches the device wrap. */
  size_t cursor=(end+63u)&~(size_t)63u;
- return cursor>A733_H264_ENCODE_RING_BYTES-2097152u?0:cursor;
+ return cursor>A733_H264_ENCODE_RING_BYTES-A733_H264_ENCODE_OUTPUT_BYTES?0:cursor;
 }
 static int fail(struct a733_h264_encode_run *s){s->state=A733_H264_ENCODE_FAULT;return -1;}
 static int tick(struct a733_h264_encode_run *s)
@@ -93,7 +110,7 @@ static int wr(struct a733_h264_encode_run *s,uint32_t o,uint32_t v)
 static int valid(const struct a733_h264_encode_job *j)
 {
  struct a733_h264_encode_sizes z;
- if(!j||!j->input[0]||!j->input[1]||j->input[0]==j->input[1]||!j->frames||
+ if(!j||!j->input[0]||!j->input[1]||!j->frames||
     j->frames>A733_H264_ENCODE_GOP_FRAMES||!a733_h264_encode_sizes(j->width,j->height,j->stride,j->format,&z))return 0;
  /* Each buffer holds at least what the library allocates; the page-aligned spans are disjoint and below 4 GiB. */
  const uint64_t need[A733_H264_ENCODE_BUFFERS]={z.input,z.input,A733_H264_ENCODE_RING_BYTES,z.recon,z.recon,z.aux,z.aux,
@@ -101,7 +118,9 @@ static int valid(const struct a733_h264_encode_job *j)
  for(unsigned i=0;i<A733_H264_ENCODE_BUFFERS;++i){
   uint64_t a=j->buffers[i].iova,n=j->buffers[i].bytes;
   if(!a||(a&4095)||n<need[i]||(i==A733_H264_ENCODE_RING&&n!=need[i])||a>UINT32_MAX-n)return 0;
-  for(unsigned k=0;k<i;++k)if(a<j->buffers[k].iova+j->buffers[k].bytes&&j->buffers[k].iova<a+n)return 0;
+  /* The two source pictures lie inside the caller's input and may be one place; every other buffer is the executor's alone. */
+  for(unsigned k=0;k<i;++k)if(!(i<=A733_H264_ENCODE_INPUT1&&k<=A733_H264_ENCODE_INPUT1)&&
+      a<j->buffers[k].iova+j->buffers[k].bytes&&j->buffers[k].iova<a+n)return 0;
  }
  return 1;
 }
@@ -110,7 +129,9 @@ int a733_h264_encode_begin(struct a733_h264_encode_run *s,const struct a733_h264
 {
  if(!s||s->state!=A733_H264_ENCODE_NEW||!o||!o->now_us||!o->acquire||!o->prepare||!o->prime||
   !o->read||!o->write||!o->copied||!d||!valid(j))return 0;
- *s=(struct a733_h264_encode_run){.ops=*o,.job=*j,.context=v,.deadline=d,.state=A733_H264_ENCODE_ACQUIRE};return tick(s)==1;
+ uint8_t sets[A733_H264_ENCODE_HEADERS_MAX];
+ *s=(struct a733_h264_encode_run){.ops=*o,.job=*j,.context=v,.deadline=d,.state=A733_H264_ENCODE_ACQUIRE,
+  .headers=(unsigned)a733_h264_encode_headers(j->width,j->height,sets)};return tick(s)==1;
 }
 void a733_h264_encode_pair(const struct a733_h264_encode_job *job,unsigned ordinal,size_t cursor,unsigned index,uint32_t *off,uint32_t *value)
 {
@@ -219,12 +240,13 @@ void a733_h264_encode_pair(const struct a733_h264_encode_job *job,unsigned ordin
  default:break;
  }
 }
-int a733_h264_encode_next(struct a733_h264_encode_run *s)
+int a733_h264_encode_next(struct a733_h264_encode_run *s,uint64_t input_iova)
 {
  if(!s||s->state!=A733_H264_ENCODE_COPIED||s->ordinal+1>=s->job.frames)return 0;
  if(tick(s)!=1)return 0;
  /* The finished picture's range is already copied; its ring bytes may be reused. */
- s->cursor=a733_h264_encode_cursor(s->end);++s->ordinal;s->index=0;s->state=A733_H264_ENCODE_PRIME;return 1;
+ s->cursor=a733_h264_encode_cursor(s->end);++s->ordinal;s->index=0;
+ s->job.buffers[A733_H264_ENCODE_INPUT0+(s->ordinal&1u)].iova=input_iova;s->state=A733_H264_ENCODE_PRIME;return 1;
 }
 int a733_h264_encode_poll(struct a733_h264_encode_run *s)
 {
@@ -286,7 +308,7 @@ int a733_h264_encode_poll(struct a733_h264_encode_run *s)
  case A733_H264_ENCODE_COUNT:
   if(rd(s,0xb90,&v)!=1)return -1;
   if(v<=(s->cursor+(s->ordinal?9:10))*8+(s->ordinal?6:0)||v%8||v/8>4194304||
-     v/8-s->cursor>1048576-(s->ordinal?0:22))return fail(s);
+     v/8-s->cursor>A733_H264_ENCODE_OUTPUT_BYTES-(s->ordinal?0:s->headers))return fail(s);
   s->end=v/8;s->state=A733_H264_ENCODE_COPY;break;
  case A733_H264_ENCODE_COPY:
   r=s->ops.copied(s->context,s->token,s->ordinal,s->cursor,s->end,s->deadline);

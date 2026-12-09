@@ -111,7 +111,7 @@ struct a733_h264_encode_platform_ops {
  int (*write)(void *,uintptr_t,unsigned,uint32_t);
 };
 struct a733_h264_encode_platform {
- struct a733_video_encoder encoder;
+ struct a733_video_encoder *encoder,own; /* own unless attached to the service's shared encoder */
  struct a733_h264_encode_platform_ops ops;
  struct a733_h264_encode_job job;
  void *cookie;
@@ -119,6 +119,10 @@ struct a733_h264_encode_platform {
 };
 int a733_h264_encode_platform_init(struct a733_h264_encode_platform *,
  const struct a733_encode_platform_config *,const struct a733_h264_encode_platform_ops *,void *);
+/* The binding on an encoder another binding started and owns (the OS service's, one cold start for both codecs): only prime and
+ * copied are needed; the shared encoder's own admission and memory callbacks judge the job. */
+int a733_h264_encode_platform_attach(struct a733_h264_encode_platform *,struct a733_video_encoder *,
+ const struct a733_h264_encode_platform_ops *,void *);
 const struct a733_h264_encode_ops *a733_encode_platform_h264_ops(void);
 int a733_encode_h264_native_write(void *,uintptr_t,unsigned,uint32_t);
 #endif

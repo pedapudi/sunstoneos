@@ -106,18 +106,20 @@ static int prime(void *v,uint64_t token,unsigned ordinal,size_t cursor,uint64_t 
 static int copied(void *v,uint64_t token,unsigned ordinal,size_t first,size_t end,uint64_t d)
 {
  if(v!=&h264_encode||token!=h264_encode.session.authority||d!=h264_encode_deadline()||
-   ordinal>=h264_encode.storage.job.frames||first>=end||end>4194304||end-first>1048576-(ordinal?0:22)||
+   ordinal>=h264_encode.storage.job.frames||first>=end||end>4194304||end-first>1048576-(ordinal?0:A733_H264_ENCODE_HEADERS_MAX)||
    !board_live(NULL))return -1;
  /* Picture k overwrites the copy of picture k-2, acknowledged before k-1 started. */
  if(ordinal>1&&!atomic_load_explicit(&h264_encode.acked[ordinal-2],memory_order_acquire))return -1;
  uint8_t *copy=h264_encode.storage.copies[ordinal&1];
- size_t prefix=ordinal?0:22,n=end-first+prefix;
+ uint8_t sets[A733_H264_ENCODE_HEADERS_MAX];
+ size_t prefix=ordinal?0:a733_h264_encode_headers(640,480,sets),n=end-first+prefix;
+ if(!ordinal&&!prefix)return -1;
  if(h264_encode.output_bytes[ordinal]&&h264_encode.output_bytes[ordinal]!=n)return -1;
  h264_encode.output_bytes[ordinal]=n;
  if(!h264_encode.copy_step[ordinal]){
   if(a733_iommu_scan(&h264_encode.iommu,d)!=1)return -1;
   h264_encode.copy_step[ordinal]=1;
-  if(!ordinal){uint8_t sets[A733_H264_ENCODE_HEADERS_MAX];if(a733_h264_encode_headers(640,480,sets)!=22)return -1;memcpy(copy,sets,22);}
+  if(!ordinal)memcpy(copy,sets,prefix);
  }
  int r=a733_iommu_poll(&h264_encode.iommu);if(r!=1)return r;
  if(h264_encode.iommu.fault.scanned_masters!=8||!finished(end)||!h264_encode_storage_guards(&h264_encode.storage))return -1;
@@ -200,7 +202,7 @@ void h264_encode_task(void *unused)
    if(!h264_encode.stage){r=setup();if(r==1)h264_encode.stage=1;}
    else if(h264_encode.stage==2){
     if(atomic_load_explicit(&h264_encode.acked[h264_encode.run.ordinal],memory_order_acquire)){
-     r=a733_h264_encode_next(&h264_encode.run);if(r==1)h264_encode.stage=3;else r=-1;
+     r=a733_h264_encode_next(&h264_encode.run,h264_encode.run.job.buffers[A733_H264_ENCODE_INPUT0+((h264_encode.run.ordinal+1)&1)].iova);if(r==1)h264_encode.stage=3;else r=-1;
     }
    }else if(h264_encode.stage==1||h264_encode.stage==3){
     r=advance();

@@ -7,7 +7,7 @@
  * IDR after 30 pictures, so one sequence never exceeds that key interval. */
 #define A733_H264_ENCODE_GOP_FRAMES 30u
 #define A733_H264_ENCODE_RING_BYTES 4194304u
-#define A733_H264_ENCODE_OUTPUT_BYTES 1048576u
+#define A733_H264_ENCODE_OUTPUT_BYTES 2097152u /* the most one picture may occupy: a picture starts at most 2 MiB into the 4 MiB ring */
 /* The picture sizes the executor admits. The pinned library fails to initialise below 72 by 48 and its harness has only been
  * compared from 96 by 48 up, so smaller pictures are refused; the largest is the 36,864 macroblocks of H.264 level 5.2
  * (4096 by 2304). Odd sides are refused: the stream crops in units of two pixels. */
@@ -22,6 +22,11 @@ struct a733_h264_encode_sizes {uint32_t input,recon,recon_y,aux,line,misc;};
 int a733_h264_encode_sizes(uint32_t width,uint32_t height,uint32_t stride,uint32_t format,struct a733_h264_encode_sizes *);
 /* The level_idc written to the stream: the smallest level from 3.1 up that holds the picture at 30 frames per second. */
 uint32_t a733_h264_encode_level(uint32_t width,uint32_t height);
+/* The miscellaneous buffer's contents before each picture (h264EncFrame at 0x2b2dc, the table the device's rate unit reads for each
+ * macroblock row): 512 bytes that the library takes as per-row weights, zero for the uniform case this encoder always runs, then
+ * for each row but the last the running total of the weights scaled by six factors, six 16-bit words in the order the library
+ * writes them. bytes is sizes.misc; the buffer is the device's memory, written by the CPU and then made visible to the device. */
+void a733_h264_encode_misc(uint32_t height,uint8_t *misc,uint32_t bytes);
 #define A733_H264_ENCODE_HEADERS_MAX 48u
 /* Writes the AnnexB sequence and picture parameter sets of a picture size and returns their length, or 0 if outside. */
 size_t a733_h264_encode_headers(uint32_t width,uint32_t height,uint8_t out[A733_H264_ENCODE_HEADERS_MAX]);
@@ -68,7 +73,7 @@ struct a733_h264_encode_run {
     uint64_t token,deadline,last_now;
     size_t cursor,end;
     uint32_t value,status;
-    unsigned ordinal,index;
+    unsigned ordinal,index,headers; /* headers: bytes of the sequence and picture parameter sets, ahead of the first picture */
     enum a733_h264_encode_state state;
 };
 /* Writes the AnnexB start code, NAL header and CPU-written slice header bits
@@ -84,7 +89,8 @@ size_t a733_h264_encode_cursor(size_t);
 int a733_h264_encode_begin(struct a733_h264_encode_run *,const struct a733_h264_encode_ops *,
     void *,const struct a733_h264_encode_job *,uint64_t);
 int a733_h264_encode_poll(struct a733_h264_encode_run *);
-/* Only a copied picture permits submission of the next one; the caller
+/* The next picture reads the source at device address input_iova (anywhere inside the input the caller mapped; both pictures of the
+ * pair may be the same place). Only a copied picture permits submission of the next one; the caller
  * separately owns copied-output ACK/backpressure. No retry or reset-on-fault. */
-int a733_h264_encode_next(struct a733_h264_encode_run *);
+int a733_h264_encode_next(struct a733_h264_encode_run *,uint64_t input_iova);
 #endif

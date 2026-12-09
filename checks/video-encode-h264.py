@@ -9,6 +9,7 @@ allocations. For every picture of the grid this check requires that
 - the four buffer sizes the library allocates (reconstruction, auxiliary, line, miscellaneous) equal the executor's;
 - each of the 68 words the executor programs for the IDR and for the first P picture ends with the value the library writes (the
   trigger word 0xb18 excepted: the library ends on the trigger);
+- the miscellaneous buffer's contents (the rate table the library writes into it before the first picture) equal the executor's;
 - the stream headers (sequence and picture parameter sets) equal the 22 to 38 bytes the library writes, including the crop of a size
   that is not a whole number of macroblocks, and the level is the one the trace was run with;
 - a size outside the executor's parameters is refused.
@@ -53,6 +54,10 @@ MUTANTS = [
     ('the line buffer of the width, not its 16-aligned', '.line=8u*w16', '.line=8u*width'),
     ('the miscellaneous buffer without its rows', '500u+12u*mh', '500u+12u*8u'),
     ('the level rate limit ignored', '{50,19660},{51,32768}', '{50,22080},{51,36864}'),
+    ('the rate table scaled by the wrong factor', '{38,26,45,19,51,13}', '{38,26,45,19,51,14}'),
+    ('the rate table in natural word order', '{0,2,4,1,3,5}', '{0,1,2,3,4,5}'),
+    ('the Baseline profile declared', 'static const uint8_t head[]={0,0,0,1,0x67,0x64,0};', 'static const uint8_t head[]={0,0,0,1,0x67,0x42,0};'),
+    ('the picture parameter set without the 8x8 transform', '0xce,0x3c,0xb0};', '0xce,0x3c,0x80};'),
     ('the crop not written', 'if(right||bottom){', 'if(0){'),
     ('the crop of the width only', 'put_ue(&b,0);put_ue(&b,bottom);}', 'put_ue(&b,0);put_ue(&b,0);}'),
     ('the height in macroblocks rounded down', 'put_ue(&b,mh-1)', 'put_ue(&b,height/16u-1u)'),
@@ -122,13 +127,17 @@ def trace(picture):
                 j = data.find(bytes([0, 0, 0, 1, 0x68]), i)
                 header = data[i:j + 8]
         palloc = [a['address'] for a in r['allocations'] if a['kind'] == '__EncAdapterMemPalloc']
+        misc = b''
+        for at, data in snapshot['memory']:
+            if at <= palloc[7] < at + len(data):
+                misc = data[palloc[7] - at:palloc[7] - at + [a['bytes'] for a in r['allocations'] if a['kind'] == '__EncAdapterMemPalloc'][7]]
         sizes = [a['bytes'] for a in r['allocations'] if a['kind'] == '__EncAdapterMemPalloc']
-        traces[picture] = (r, groups, header, palloc, sizes, r['inputs']['level'])
+        traces[picture] = (r, groups, header, palloc, sizes, r['inputs']['level'], misc)
     return traces[picture]
 
 
 def executor(binary, picture):
-    r, groups, header, palloc, sizes, level = trace(picture) if picture not in REFUSED else (None,) * 6
+    r, groups, header, palloc, sizes, level, _ = trace(picture) if picture not in REFUSED else (None,) * 7
     w, h, s, f = picture
     if r is None:
         args_ = [w, h, s, f] + [0x1000] * 12
@@ -145,7 +154,7 @@ def difference(binary, picture):
     e = executor(binary, picture)
     if e['refused']:
         return 'refused'
-    r, groups, header, palloc, sizes, level = trace(picture)
+    r, groups, header, palloc, sizes, level, misc = trace(picture)
     # recon0, aux0, line0 and misc: the library's own sizes.
     lib = [sizes[1], sizes[3], sizes[5], sizes[7]]
     mine = [e['sizes'][1], e['sizes'][3], e['sizes'][4], e['sizes'][5]]
@@ -153,6 +162,8 @@ def difference(binary, picture):
         return f'sizes: executor {mine}, library {lib}'
     if e['level'] != level:
         return f'level: executor {e["level"]}, library {level}'
+    if bytes.fromhex(e['misc']) != misc:
+        return 'the miscellaneous buffer differs'
     if bytes.fromhex(e['headers']) != header:
         return f'headers: executor {e["headers"]}, library {header.hex()}'
     for k in range(2):

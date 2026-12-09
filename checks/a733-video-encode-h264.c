@@ -28,7 +28,10 @@ int main(int argc,char **argv)
         }
         printf("]");
     }
+    static uint8_t misc[1<<16];
+    a733_h264_encode_misc(j.height,misc,z.misc);
     uint8_t h[A733_H264_ENCODE_HEADERS_MAX];size_t n=a733_h264_encode_headers(j.width,j.height,h);
-    printf("],\"headers\":\"");for(size_t i=0;i<n;++i)printf("%02x",h[i]);puts("\"}");
+    printf("],\"misc\":\"");for(uint32_t i=0;i<z.misc;++i)printf("%02x",misc[i]);
+    printf("\",\"headers\":\"");for(size_t i=0;i<n;++i)printf("%02x",h[i]);puts("\"}");
     return 0;
 }

@@ -76,8 +76,8 @@ struct video_encode_check_result {
 };
 _Static_assert(sizeof(struct video_encode_check_result) <= 2097152, "the result fits the manifest's output_limit");
 
-static struct ss_video_encode_jpeg job;
-static int encode(void) { return ss_video_encode_jpeg(&job); }
+static struct ss_video_encode_job job;
+static int encode(void) { return ss_video_encode_picture(&job); }
 static int finish_call(int (*call)(void))
 {
     for (;;) {
@@ -202,9 +202,9 @@ void venc_check_main(const struct ss_grant *grant)
             }
             memset(jpeg, VE_CHECK_UNWRITTEN, 8u * VE_CHECK_SLOT_OUT);
             /* 1. The smooth picture alone: the executor's full sequence. */
-            job = (struct ss_video_encode_jpeg){VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG, 0, 0,
+            job = (struct ss_video_encode_job){VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG, 0, 0,
                 VENC_CHECK_FRAME_BYTES, VE_CHECK_SMOOTH_OUT, SS_VIDEO_FORMAT_NV12, VENC_CHECK_WIDTH, VENC_CHECK_HEIGHT, 75,
-                VENC_CHECK_WIDTH, SS_VIDEO_ENCODE_HASH};
+                VENC_CHECK_WIDTH, SS_VIDEO_ENCODE_HASH, SS_VIDEO_CODEC_JPEG};
             const uint64_t c = ss_counter_ticks();
             result.encode_result = (uint32_t)finish_call(encode);
             result.call_ticks = ss_counter_ticks() - c;
@@ -224,10 +224,10 @@ void venc_check_main(const struct ss_grant *grant)
                     int moved = 0;
                     while (submitted < VE_CHECK_STREAM) {
                         const unsigned textured = submitted % 4u == 3u;
-                        struct ss_video_encode_jpeg j = {VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG,
+                        struct ss_video_encode_job j = {VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG,
                             textured ? VE_CHECK_SLOT_IN : 0, (uint64_t)(submitted % 8u) * VE_CHECK_SLOT_OUT,
                             VENC_CHECK_FRAME_BYTES, textured ? VE_CHECK_SLOT_OUT : VE_CHECK_SMOOTH_OUT, SS_VIDEO_FORMAT_NV12,
-                            VENC_CHECK_WIDTH, VENC_CHECK_HEIGHT, 75, VENC_CHECK_WIDTH, 0};
+                            VENC_CHECK_WIDTH, VENC_CHECK_HEIGHT, 75, VENC_CHECK_WIDTH, 0, SS_VIDEO_CODEC_JPEG};
                         const int r = ss_video_encode_submit(&j);
                         if (r != 1) { if (r < 0) reaped = VE_CHECK_STREAM; break; }
                         ++submitted;
@@ -272,8 +272,8 @@ void venc_check_main(const struct ss_grant *grant)
                 e->format = cfg->format; e->quality = cfg->quality;
                 const uint32_t planes = (uint32_t)(((uint64_t)cfg->stride * cfg->height * 3u + 1u) / 2u);
                 fill_picture(frame, cfg->width, cfg->height, cfg->stride, cfg->format);
-                job = (struct ss_video_encode_jpeg){VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG, 0, 0, planes, 1048576u,
-                    cfg->format, cfg->width, cfg->height, cfg->quality, cfg->stride, 0};
+                job = (struct ss_video_encode_job){VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG, 0, 0, planes, 1048576u,
+                    cfg->format, cfg->width, cfg->height, cfg->quality, cfg->stride, 0, SS_VIDEO_CODEC_JPEG};
                 const int r = finish_call(encode);
                 struct ss_video_encode_done d;
                 memset(&d, 0, sizeof(d));
@@ -304,9 +304,9 @@ void venc_check_main(const struct ss_grant *grant)
                     ss_progress();
                     int moved = 0;
                     while (submitted < VE_CHECK_STREAM720) {
-                        struct ss_video_encode_jpeg j = {VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG,
+                        struct ss_video_encode_job j = {VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG,
                             (uint64_t)(submitted % 4u) * VE_CHECK_720_IN, VE_CHECK_720_OUT0 + (uint64_t)(submitted % 4u) * VE_CHECK_SLOT_OUT,
-                            1382400u, VE_CHECK_SLOT_OUT, SS_VIDEO_FORMAT_NV12, 1280, 720, 75, 1280, 0};
+                            1382400u, VE_CHECK_SLOT_OUT, SS_VIDEO_FORMAT_NV12, 1280, 720, 75, 1280, 0, SS_VIDEO_CODEC_JPEG};
                         const int r = ss_video_encode_submit(&j);
                         if (r != 1) { if (r < 0) reaped = VE_CHECK_STREAM720; break; }
                         ++submitted;

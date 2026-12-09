@@ -68,7 +68,8 @@ RECORD = (('magic', 'I', 1), ('bytes', 'I', 1), ('entry', 'I', len(WORDS)), ('st
           ('transition', TRANSITION, 1), ('encode', ENCODE, 1))
 CAPS = (('formats', 'I', 1), ('width_min', 'I', 1), ('width_max', 'I', 1), ('height_min', 'I', 1),
         ('height_max', 'I', 1), ('quality_min', 'I', 1), ('quality_max', 'I', 1), ('max_output_bytes', 'I', 1),
-        ('max_stride', 'I', 1), ('max_pixels', 'I', 1))
+        ('max_stride', 'I', 1), ('max_pixels', 'I', 1), ('codecs', 'I', 1), ('h264_width_min', 'I', 1),
+        ('h264_height_min', 'I', 1), ('h264_max_macroblocks', 'I', 1))
 DONE = (('magic', 'I', 1), ('bytes', 'I', 1), ('width', 'I', 1), ('height', 'I', 1), ('output_bytes', 'I', 1),
         ('status', 'I', 1), ('sha256', 'B', 32), ('trigger_ticks', 'Q', 1), ('irq_ticks', 'Q', 1),
         ('done_ticks', 'Q', 1), ('busy_ticks', 'Q', 1), ('submit_ticks', 'Q', 1), ('sequence', 'I', 1),

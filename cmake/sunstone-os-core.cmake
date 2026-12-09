@@ -505,7 +505,7 @@ foreach(service audio headset gpu npu radio video-core video-decode video-encode
     elseif(service STREQUAL "video-encode")
       # Linked into an image whose application lists it in LIBRARIES, with the encoder binding and its JPEG executor.
       set(video_encode_binding drivers/video/a733_video_encode_platform.c drivers/video/a733_video_jpeg_encode.c
-        drivers/video/a733_video_jpeg_encode_tables.c)
+        drivers/video/a733_video_jpeg_encode_tables.c drivers/video/a733_video_h264_encode.c)
       list(TRANSFORM video_encode_binding PREPEND "${os_root}/")
       target_sources(sunstone-a733-os-video-encode PRIVATE ${video_encode_binding})
       list(APPEND os_external_inputs ${video_encode_binding})

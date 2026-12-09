@@ -425,12 +425,14 @@ static int ccu_native_write(uintptr_t a,unsigned width,uint32_t x)
     if(a733_encode_ccu_write_policy(a,width,x,ccu_policy_read,NULL,&mask)!=1)return -1;
     return a733_video_unit_native_write(a,width,mask,x);
 }
+static int h264_write_allowed(uint32_t);
+/* The last line of the window's writes, for both codecs on the shared encoder: each binding applies its own, narrower, list first. */
 int a733_encode_native_write(void *unused,uintptr_t a,unsigned width,uint32_t x)
 {
     (void)unused;
     const int c=ccu_native_write(a,width,x);
     if(c!=-2)return c;
-    if(width!=4||a<VE||a>=VE+0x1000||!a733_encode_jpeg_write_allowed((uint32_t)(a-VE)))return -1;
+    if(width!=4||a<VE||a>=VE+0x1000||!(a733_encode_jpeg_write_allowed((uint32_t)(a-VE))||h264_write_allowed((uint32_t)(a-VE))))return -1;
     return a733_video_unit_native_write(a,4,0,x);
 }
 
@@ -464,56 +466,64 @@ int a733_h264_encode_platform_init(struct a733_h264_encode_platform *p,const str
  if(!p||!o||!o->admit||!o->memory||!o->prime||!o->copied)return 0;
  const struct a733_video_unit_ops unit={o->now_us,o->enter,o->leave,o->read,o->write,0,0};
  const struct a733_h264_encode_platform_ops ops=*o;
- if(!encoder_init(&p->encoder,c,&unit,cookie,h264_admit,h264_memory,p))return 0;
- p->ops=ops;p->cookie=cookie;return 1;
+ if(!encoder_init(&p->own,c,&unit,cookie,h264_admit,h264_memory,p))return 0;
+ p->encoder=&p->own;p->ops=ops;p->cookie=cookie;return 1;
+}
+int a733_h264_encode_platform_attach(struct a733_h264_encode_platform *p,struct a733_video_encoder *shared,
+ const struct a733_h264_encode_platform_ops *o,void *cookie)
+{
+ if(!p||!shared||!shared->unit.initialized||!o||!o->prime||!o->copied)return 0;
+ p->encoder=shared;p->ops=*o;p->cookie=cookie;return 1;
 }
 static int h264_job_same(const struct a733_h264_encode_job *a,const struct a733_h264_encode_job *b)
 {
  if(a->frames!=b->frames)return 0;
- for(unsigned i=0;i<2;++i)if(a->input[i]!=b->input[i])return 0;
- for(unsigned i=0;i<A733_H264_ENCODE_BUFFERS;++i)if(a->buffers[i].iova!=b->buffers[i].iova||a->buffers[i].bytes!=b->buffers[i].bytes)return 0;
+ if(a->width!=b->width||a->height!=b->height||a->stride!=b->stride||a->format!=b->format)return 0;
+ /* The two source pictures are the caller's, at any place inside the input it mapped (the memory callback judges them). */
+ for(unsigned i=A733_H264_ENCODE_RING;i<A733_H264_ENCODE_BUFFERS;++i)
+  if(a->buffers[i].iova!=b->buffers[i].iova||a->buffers[i].bytes!=b->buffers[i].bytes)return 0;
  return 1;
 }
 static int h264_now(void *v,uint64_t *out)
-{struct a733_h264_encode_platform *p=v;return p?a733_video_unit_now(&p->encoder.unit,out):-1;}
+{struct a733_h264_encode_platform *p=v;return p?a733_video_unit_now(&p->encoder->unit,out):-1;}
 static int h264_acquire(void *v,const struct a733_h264_encode_job *j,uint64_t d,uint64_t *t)
 {
  struct a733_h264_encode_platform *p=v;if(!p||!j)return -1;
- if(!p->encoder.bound)p->job=*j;
- return acquire(&p->encoder,j,h264_job_same(j,&p->job),d,t);
+ if(!p->bound){p->job=*j;p->bound=1;}
+ return acquire(p->encoder,j,h264_job_same(j,&p->job),d,t);
 }
 static int h264_prepare(void *v,uint64_t t,const struct a733_h264_encode_job *j,uint64_t d)
 {
  struct a733_h264_encode_platform *p=v;if(!p||!j)return -1;
- return prepare(&p->encoder,t,j,h264_job_same(j,&p->job),d);
+ return prepare(p->encoder,t,j,h264_job_same(j,&p->job),d);
 }
 static int h264_authorized(struct a733_h264_encode_platform *p,uint64_t t,uint64_t d)
 {
- if(!p)return 0;struct a733_video_unit *u=&p->encoder.unit;
- return p->encoder.prepared&&!u->failed&&t==u->token&&d==u->deadline&&timely(u)&&held(u)==1;
+ if(!p)return 0;struct a733_video_unit *u=&p->encoder->unit;
+ return p->encoder->prepared&&!u->failed&&t==u->token&&d==u->deadline&&timely(u)&&held(u)==1;
 }
 static int h264_prime(void *v,uint64_t t,unsigned ordinal,size_t cursor,uint64_t d)
 {
- struct a733_h264_encode_platform *p=v;if(!h264_authorized(p,t,d)||ordinal>=A733_H264_ENCODE_GOP_FRAMES||cursor>2097152)return p?fail(&p->encoder.unit):-1;
+ struct a733_h264_encode_platform *p=v;if(!h264_authorized(p,t,d)||ordinal>=A733_H264_ENCODE_GOP_FRAMES||cursor>A733_H264_ENCODE_RING_BYTES-A733_H264_ENCODE_OUTPUT_BYTES)return p?fail(&p->encoder->unit):-1;
  int r=p->ops.prime(p->cookie,t,ordinal,cursor,d);
- if(!h264_authorized(p,t,d)||r<0||r>1)return fail(&p->encoder.unit);return r;
+ if(!h264_authorized(p,t,d)||r<0||r>1)return fail(&p->encoder->unit);return r;
 }
 static int h264_read(void *v,uint64_t t,uint32_t off,uint32_t *x,uint64_t d)
 {
- struct a733_h264_encode_platform *p=v;if(!x||!h264_authorized(p,t,d)||!read_allowed(off))return p?fail(&p->encoder.unit):-1;
- return access_read(&p->encoder,off,x);
+ struct a733_h264_encode_platform *p=v;if(!x||!h264_authorized(p,t,d)||!read_allowed(off))return p?fail(&p->encoder->unit):-1;
+ return access_read(p->encoder,off,x);
 }
 static int h264_write(void *v,uint64_t t,uint32_t off,uint32_t x,uint64_t d)
 {
- struct a733_h264_encode_platform *p=v;if(!h264_authorized(p,t,d)||!h264_write_allowed(off))return p?fail(&p->encoder.unit):-1;
- return access_write(&p->encoder,off,x);
+ struct a733_h264_encode_platform *p=v;if(!h264_authorized(p,t,d)||!h264_write_allowed(off))return p?fail(&p->encoder->unit):-1;
+ return access_write(p->encoder,off,x);
 }
 static int h264_copied(void *v,uint64_t t,unsigned ordinal,size_t first,size_t end,uint64_t d)
 {
  struct a733_h264_encode_platform *p=v;
- if(!h264_authorized(p,t,d)||ordinal>=A733_H264_ENCODE_GOP_FRAMES||first>=end||end>4194304||end-first>1048576)return p?fail(&p->encoder.unit):-1;
+ if(!h264_authorized(p,t,d)||ordinal>=A733_H264_ENCODE_GOP_FRAMES||first>=end||end>A733_H264_ENCODE_RING_BYTES||end-first>A733_H264_ENCODE_OUTPUT_BYTES)return p?fail(&p->encoder->unit):-1;
  int r=p->ops.copied(p->cookie,t,ordinal,first,end,d);
- if(!h264_authorized(p,t,d)||r<0||r>1)return fail(&p->encoder.unit);return r;
+ if(!h264_authorized(p,t,d)||r<0||r>1)return fail(&p->encoder->unit);return r;
 }
 const struct a733_h264_encode_ops *a733_encode_platform_h264_ops(void)
 {static const struct a733_h264_encode_ops ops={h264_now,h264_acquire,h264_prepare,h264_prime,h264_read,h264_write,h264_copied};return &ops;}

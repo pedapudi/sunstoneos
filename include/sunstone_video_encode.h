@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_VIDEO_ENCODE_H
 #define SUNSTONE_VIDEO_ENCODE_H
-/* Video encoder class: compress raw pictures into JPEG (and, in a later stage, H.264). Any application that holds raw
+/* Video encoder class: compress raw pictures into JPEG pictures or an H.264 stream. Any application that holds raw
  * pictures can use it: a camera pipeline, a recorder, a thumbnailer or a network sender. An application declares the
  * video-encode device in its manifest.json ("devices": {"required": ["video-encode"]}); the session grants it with
  * SS_DEVICE_VIDEO_ENCODE. One OS owner task does every register access (apps/os/video_encode.c,
@@ -31,6 +31,9 @@ struct ss_video_encode_caps {
     uint32_t quality_min, quality_max; /* the usual scale: 50 is the standard tables; the part takes 10 to 99 */
     uint32_t max_output_bytes;        /* the largest compressed picture the part can write */
     uint32_t max_stride, max_pixels;
+    /* H.264: codecs is a bit mask of SS_VIDEO_CODEC_*, by value; a stream's width and height are even, from the minimum, and its
+     * macroblocks (16 by 16 blocks) at most h264_max_macroblocks. A size outside is refused, never approximated. */
+    uint32_t codecs, h264_width_min, h264_height_min, h264_max_macroblocks;
 };
 int ss_video_encode_caps(struct ss_video_encode_caps *out);
 /* Open: power, cold start and identity. */
@@ -43,17 +46,23 @@ int ss_video_encode_close(void);
  * offsets are page aligned. The two
  * extents must not overlap. The owner stages the picture in memory the device reads, never lets the device see the
  * application's regions, and writes the output only after the completion interrupt, the drain and its fault scan. */
-struct ss_video_encode_jpeg {
+enum { SS_VIDEO_CODEC_JPEG = 0, SS_VIDEO_CODEC_H264 = 1 };
+struct ss_video_encode_job {
     uint32_t input_region, output_region;
     uint64_t input_offset, output_offset;
     uint32_t input_bytes, output_bytes;
     uint32_t format, width, height, quality;
     uint32_t stride; /* the pitch of the planes in bytes, at least width */
-    uint32_t flags;  /* SS_VIDEO_ENCODE_HASH */
+    uint32_t flags;  /* SS_VIDEO_ENCODE_HASH, SS_VIDEO_ENCODE_KEY */
+    uint32_t codec;  /* SS_VIDEO_CODEC_JPEG (0), or SS_VIDEO_CODEC_H264: see below */
 };
 /* Ask for the SHA-256 of the written file in the answer. It costs the owner a pass over the file (about 8 us a kilobyte), which an
  * application that does not need the digest should not pay. */
 #define SS_VIDEO_ENCODE_HASH 1u
+/* H.264: the picture starts a new coded sequence (an IDR picture, with the sequence and picture parameter sets ahead of it). The
+ * first picture of a stream always does, and the owner starts one itself after every 29 predicted pictures, which the answer
+ * reports. Every other picture is predicted from the one before. */
+#define SS_VIDEO_ENCODE_KEY 2u
 /* The answer to an encode: the compressed size, the SHA-256 of the written file (zero unless the job asked for it), the encoder's status word at
  * completion and the system counter (24 MHz) at the trigger, at the completion interrupt and when the output was
  * written; busy_ticks is the owner's CPU time for the picture (staging, programming, completion and copy-out), which
@@ -65,9 +74,10 @@ struct ss_video_encode_done {
     uint64_t trigger_ticks, irq_ticks, done_ticks, busy_ticks;
     /* The system counter when the picture was submitted, and its position in the stream (0 first). */
     uint64_t submit_ticks;
-    uint32_t sequence, reserved;
+    uint32_t sequence, flags; /* flags: SS_VIDEO_ENCODE_DONE_KEY */
 };
-int ss_video_encode_jpeg(const struct ss_video_encode_jpeg *job);
+#define SS_VIDEO_ENCODE_DONE_KEY 1u /* the picture is an IDR picture, written with the parameter sets */
+int ss_video_encode_picture(const struct ss_video_encode_job *job);
 /* A stream of pictures on one open. submit queues a picture (up to SS_VIDEO_ENCODE_QUEUE ahead of the oldest not yet reaped):
  * 1 queued, 0 queue full (reap, or wait, and repeat), -1 refused. The owner encodes them in order and overlaps its work on one
  * with the device's encode of the next. reap copies the oldest finished picture's answer into out: 1 encoded, 0 none yet,
@@ -75,7 +85,7 @@ int ss_video_encode_jpeg(const struct ss_video_encode_jpeg *job);
  * one picture through the same queue. All of a stream's pictures use the same two large regions (picture and output), mapped
  * for the device whole on the first. */
 #define SS_VIDEO_ENCODE_QUEUE 4u
-int ss_video_encode_submit(const struct ss_video_encode_jpeg *job);
+int ss_video_encode_submit(const struct ss_video_encode_job *job);
 int ss_video_encode_reap(struct ss_video_encode_done *out);
 /* Copy the answer of the latest encode into out: 1 copied, 0 none yet, -1 not granted. */
 int ss_video_encode_done(struct ss_video_encode_done *out);

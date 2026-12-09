@@ -3,7 +3,7 @@
 
 The instruction-reference harness of the stage 3 reference model (git history: checks/h264-encode-reference.py, 2026-10-21), with its
 inputs generated instead of read from fixtures: the library's VencBaseConfig and VencInputBuffer for the requested picture (LP64 layout,
-checked against vencoder.h), the stage 1 fixture's parameter block (Baseline 66, CAVLC, fixed QP 26, 30 fps) with the level the picture
+checked against vencoder.h), the stage 1 fixture's parameter block (High 100 unless --profile says otherwise, CAVLC, fixed QP 26, 30 fps) with the level the picture
 needs, and the fixed-QP and VBV settings. It runs H264EncOpenVer2, H264SetParameterVer2 (three blocks), H264InitVer2 and
 H264EncEncodeVer2 for the requested number of pictures and writes result.json with every MMIO write in order (offset, width, value, phase)
 and every allocation. Memory, waits and MMIO are host models and no device is touched; the modeled entropy bytes prove framing only."""
@@ -21,6 +21,7 @@ def main():
  p.add_argument('--width',type=int,default=640);p.add_argument('--height',type=int,default=480);p.add_argument('--stride',type=int,default=0)
  p.add_argument('--format',type=int,default=0,help='VENC_PIXEL_FMT value: 0 NV12, 1 NV21, 2 I420, 3 YV12')
  p.add_argument('--level',type=int,default=0,help='H.264 level_idc (0: the smallest that holds the picture at 30 fps)')
+ p.add_argument('--profile',type=int,default=100,choices=[66,77,100],help='H.264 profile_idc of the parameter block')
  p.add_argument('--router-only',action='store_true')
  p.add_argument('--resume',type=Path)
  
@@ -35,9 +36,9 @@ def main():
  mbs=((a.width+15)//16)*((a.height+15)//16);level=a.level or next(l for l,m in ((31,3600),(40,8192),(42,8704),(50,19660),(51,32768),(52,36864)) if mbs<=m)
  input_identity=dict(width=a.width,height=a.height,stride=stride,format=a.format,level=level,frames=a.frames)
  config=bytearray(80);struct.pack_into('<IIIIII',config,4,a.width,a.height,a.width,a.height,stride,a.format);struct.pack_into('<QQQ',config,32,0x10001000,0x10002000,0x10003000)
- # The stage 1 fixture's parameter block: Baseline 66, the level, fixed QP 26 throughout, 30 fps, one reference, a 2,000,000 bps rate.
+ # The stage 1 fixture's parameter block with the profile of --profile (High by default: the device codes the 8x8 transform), the level, fixed QP 26 throughout, 30 fps, one reference, a 2,000,000 bps rate.
  parameters=bytearray(408)
- for off,v in {0x0:0x42,0x4:level,0xc:26,0x10:26,0x14:26,0x18:26,0x1c:26,0x24:30,0x28:30,0x2c:2000000,0x30:30,0x38:1,0x3c:1,0x58:4,0xd0:1,0xd4:26,0xd8:26}.items():struct.pack_into('<I',parameters,off,v)
+ for off,v in {0x0:a.profile,0x4:level,0xc:26,0x10:26,0x14:26,0x18:26,0x1c:26,0x24:30,0x28:30,0x2c:2000000,0x30:30,0x38:1,0x3c:1,0x58:4,0xd0:1,0xd4:26,0xd8:26}.items():struct.pack_into('<I',parameters,off,v)
  fixqp=struct.pack('<III',1,26,26);vbv=struct.pack('<I',0x400000)
  layout=dict(param_index=256,fixqp_index=262,vbv_index=15)
  plane=stride*a.height*3//2;slot=(plane+0xfffff)&~0xfffff;INPUTS=[INPUT,INPUT+slot]
