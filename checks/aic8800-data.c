@@ -14,14 +14,22 @@ static int data_clock(void *ctx,uint64_t *out)
     return now_cb(ctx,out);
 }
 static unsigned flow_reads;static uint64_t flow_read_at; /* CMD52 reads of the flow-control register (function 1, 3) */
+/* A chip that keeps its own buffer count: pool buffers, shared by data frames waiting for the air (none leave here:
+ * the air is busy) and frames it has received that the host has not read yet. The flow-control register reads the
+ * free count. A data frame written with no buffer free wedges it: the register then reads 0 and it delivers nothing. */
+static struct {unsigned enabled,pool,queued,received,wedged;} chip;
+static unsigned chip_free(void){return chip.wedged?0:chip.pool-chip.queued-chip.received;}
 static int data_write(void *ctx,uint32_t off,uint32_t value)
 {
+    if(chip.enabled&&chip.received&&!m.card[1][4])chip.received=0; /* the host has read them */
     if(off==0x18&&!(value&(1u<<21))&&(value&63)==52){const uint32_t arg=m.regs[0x1c/4];
-        if(!(arg>>31)&&((arg>>28)&7)==1&&((arg>>9)&0x1ffff)==3){++flow_reads;flow_read_at=m.now;}}
+        if(!(arg>>31)&&((arg>>28)&7)==1&&((arg>>9)&0x1ffff)==3){++flow_reads;flow_read_at=m.now;
+            if(chip.enabled)m.card[1][3]=(uint8_t)chip_free();}}
     if(uncertain_write&&off==0x200&&m.write&&m.position==4){++m.accesses;return 0;}
     int ok=write_cb(ctx,off,value);
     if(off==0x200&&m.write&&m.position==m.bytes) {
         ++sent_data;assert(m.bytes==data.request_bytes&&!memcmp(m.transmitted,data.request,m.bytes));
+        if(chip.enabled){if(!chip_free())chip.wedged=1;else ++chip.queued;}
         assert(host.request.data==data.request); /* CMD53 borrows the worker's packet. */
         assert(!memcmp(m.transmitted,expected[data.result.eapol?0:1],m.bytes));
     }
@@ -236,23 +244,35 @@ int main(int argc,char **argv)
     assert(data.state==AIC8800_DATA_FAULT&&!data.result.bus_transferred&&data.request[2]==1);retained_fault();
     checkpoint(1);frame(1);assert(aic8800_transport_send_data(&transport,ethernet,18,m.now+2000));
     bus_done();m.now=data.deadline;step();assert(data.error==AIC8800_DATA_TIME_ERROR);retained_fault();
-    /* Flow control. One reading of six free buffers sends four frames, down to the two kept for commands, with no
-     * reading of its own; a reading at the reserve ends the frame's turn, and the next reading comes one bus frame time
-     * later (1,536 bytes over four lines at 375 kHz, 8.2 ms: 82 ticks here) or after a received record, not on a poll
-     * interval (5 ticks here). */
-    checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));m.card[1][3]=6;flow_reads=0;
+    /* Flow control. Each data frame reads the chip's free buffers immediately before its transfer. Against a chip that
+     * keeps its own count (eight buffers, the air busy), an aggregate of six received frames arriving after the second
+     * transfer takes the buffers a reading before it showed free: the third frame must wait for the host to read them
+     * rather than overrun the chip. A count kept from one reading across transfers sends it and wedges the chip. */
+    checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
+    chip.enabled=1;chip.pool=8;chip.queued=chip.received=chip.wedged=0;flow_reads=0;
+    for(unsigned i=0;i<4;++i){
+        if(i==2){uint8_t burst[12];cfm(burst,0,0);memset(receive,0,sizeof(receive));memcpy(receive,burst,sizeof(burst));
+            m.card[1][4]=1;chip.received=6;}
+        assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+        for(unsigned j=0;j<1000&&!data.result.bus_transferred&&!chip.wedged&&transport.state!=AIC8800_TRANSPORT_FAULT;++j){
+            step();if(transport.held)raw();}
+        assert(!chip.wedged&&data.result.bus_transferred&&aic8800_transport_take_data_result(&transport,&result));idle();}
+    assert(sent_data==4&&chip.queued==4&&flow_reads>=5);chip.enabled=0;
+    /* A reading at the reserve ends the frame's turn, and the next reading comes one bus frame time later (1,536 bytes
+     * over four lines at 375 kHz, 8.2 ms: 82 ticks here) or after a received record, not on a poll interval (5 here). */
+    m.card[1][3]=6;flow_reads=0;
     for(unsigned i=0;i<4;++i){assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
         bus_done();assert(aic8800_transport_take_data_result(&transport,&result));idle();}
-    assert(flow_reads==1&&sent_data==4);
-    m.card[1][3]=2;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    assert(flow_reads==4&&sent_data==8);
+    m.card[1][3]=2;flow_reads=0;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    for(unsigned i=0;i<1000&&flow_reads<1;++i)step();
+    assert(flow_reads==1);const uint64_t low=flow_read_at;
     for(unsigned i=0;i<1000&&flow_reads<2;++i)step();
-    assert(flow_reads==2);const uint64_t low=flow_read_at;
-    for(unsigned i=0;i<1000&&flow_reads<3;++i)step();
-    assert(flow_reads==3&&flow_read_at-low>=82&&flow_read_at-low<=82+8&&sent_data==4);
+    assert(flow_reads==2&&flow_read_at-low>=82&&flow_read_at-low<=82+8&&sent_data==8);
     const uint64_t again=flow_read_at;uint8_t notice[12];cfm(notice,0,0);rx(notice,sizeof(notice));raw();
-    for(unsigned i=0;i<1000&&flow_reads<4;++i)step();
-    assert(flow_reads==4&&flow_read_at-again<82&&sent_data==4);
-    m.card[1][3]=3;bus_done();assert(sent_data==5&&aic8800_transport_take_data_result(&transport,&result));idle();
+    for(unsigned i=0;i<1000&&flow_reads<3;++i)step();
+    assert(flow_reads==3&&flow_read_at-again<82&&sent_data==8);
+    m.card[1][3]=3;bus_done();assert(sent_data==9&&aic8800_transport_take_data_result(&transport,&result));idle();
     /* Run 92c1c521's stall under the event-driven owner: the chip's free buffers stay at 2, the reserve, with one data
      * frame waiting for them, and a record waits to be received with the card's interrupt raised. The record must be
      * received within a few owner wakes, well before the frame's 2,000-tick deadline, and the frame must not go. */
@@ -264,8 +284,8 @@ int main(int argc,char **argv)
     const unsigned wakes=event_owner(record_held,1000);
     printf("credit stall: owner wakes to the held record %u, sent %u, data state %d, phase %u, irq_wait %u\n",
         wakes,sent_data,(int)data.state,transport.phase,transport.irq_wait);
-    assert(wakes&&wakes<20&&sent_data==5&&data.state==AIC8800_DATA_REQUEST);
-    raw();host.events=0;m.card[1][3]=3;bus_done();assert(sent_data==6&&aic8800_transport_take_data_result(&transport,&result));idle();
+    assert(wakes&&wakes<20&&sent_data==9&&data.state==AIC8800_DATA_REQUEST);
+    raw();host.events=0;m.card[1][3]=3;bus_done();assert(sent_data==10&&aic8800_transport_take_data_result(&transport,&result));idle();
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));late_bus=1;
     bus_done();assert(data.state==AIC8800_DATA_FAULT&&data.result.bus_transferred);retained_fault();

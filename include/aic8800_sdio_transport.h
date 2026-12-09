@@ -87,10 +87,9 @@ struct aic8800_sdio_transport {
     /* The slowest security confirmation accepted so far: its request's message id and ms from that write. */
     uint16_t trace_slow_id, trace_slow_ms;
     uint8_t trace_tx_flags, trace_credit, trace_rx_kind[4], trace_rx_aggregates, trace_status_reads;
-    /* Data frames the chip can still take, from its last flow-control reading less the frames sent since; and, after a
-     * reading too low to send, the host clock at which to read again unless a received record comes first
-     * (aic8800_sdio_transport.c, CREDIT). */
-    uint8_t credits, credit_read; /* credit_read: the last reading a data frame took, as read */
+    /* The last flow-control reading a data frame took, as read; and, after a reading too low to send, the host clock at
+     * which to read again unless a received record comes first (aic8800_sdio_transport.c, CREDIT). */
+    uint8_t credit_read;
     uint64_t credit_until;
     /* CMD53 buffers, whole 64-byte lines each: descriptor DMA reaches them and cache maintenance covers them. */
     _Alignas(64) uint8_t tx[AIC8800_TRANSPORT_TX_BYTES];
