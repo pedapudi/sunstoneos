@@ -17,6 +17,11 @@
  * buffers (its credits) are a second queue ahead of the air; repeating them here would only lengthen the standing
  * queue, at 123 us per frame. */
 #define AIC8800_NETWORK_TX_SLOTS 8u
+/* The lane ahead of that queue for frames that carry no bulk data and that a peer is waiting on: ARP, ICMP and TCP
+ * acknowledgements without payload (aic8800_network.c urgent). The owner takes from it first, so a ping or an ACK waits
+ * for at most the frame on the bus, not for a queue of data frames. Acknowledgements are cumulative, so a later one
+ * covers any the lane refuses; it is the same size as the data queue. */
+#define AIC8800_NETWORK_URGENT_SLOTS 8u
 struct aic8800_network_config {
     struct aic8800_sdio_transport *transport;
     struct aic8800_dispatch *dispatcher; /* Optional already-claimed bootstrap dispatcher. */
@@ -44,6 +49,9 @@ struct aic8800_network {
     QueueHandle_t tx;
     StaticQueue_t tx_queue;
     uint8_t tx_storage[AIC8800_NETWORK_TX_SLOTS*sizeof(struct aic8800_network_packet)];
+    QueueHandle_t urgent;
+    StaticQueue_t urgent_queue;
+    uint8_t urgent_storage[AIC8800_NETWORK_URGENT_SLOTS*sizeof(struct aic8800_network_packet)];
     struct aic8800_network_packet current;
     uint64_t generation,rx_packets,tx_bus_completions,rx_dropped,tx_dropped,tx_refused;
     atomic_uint ready,failed,address_ready,address_failed,address_sequence;

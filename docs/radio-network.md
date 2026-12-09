@@ -123,6 +123,13 @@ other frame that finds the queue full is refused and counted
 `checks/radio-network.py` opens a socket while the queue is full of upload
 segments and needs the reply within 5 ticks; an IP task waiting in output for a
 slot took 247. A failed or paused adapter drops its queued frames at once.
+Frames that carry no bulk data and that a peer waits on, ARP, ICMP and TCP
+acknowledgements without payload, go into a second eight-entry lane that the
+owner takes from first, so a ping or an ACK waits for the frame on the bus and
+not for a queue of data frames (`AIC8800_NETWORK_URGENT_SLOTS`). A SYN, FIN or
+RST stays in order behind the data before it. In the same case a ping sent
+while the data queue is full is answered after two data frames, against nine
+with one queue.
 Eight entries hold one burst of the stack's
 transmissions (`SEND_REPEATED_COUNT`), which keeps the bus busy between owner
 wakes; the reasoning is at `AIC8800_NETWORK_TX_SLOTS`.

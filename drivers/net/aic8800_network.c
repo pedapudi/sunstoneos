@@ -56,7 +56,25 @@ static void room(struct aic8800_network *n)
         atomic_store(&n->room_ready,1);(void)xSendEventToIPTask(eTCPTimerEvent);}
 }
 static void drop_queued(struct aic8800_network *n)
-{struct aic8800_network_packet packet;while(xQueueReceive(n->tx,&packet,0)==pdPASS)++n->tx_dropped;room(n);}
+{
+    struct aic8800_network_packet packet;
+    while(xQueueReceive(n->urgent,&packet,0)==pdPASS||xQueueReceive(n->tx,&packet,0)==pdPASS)++n->tx_dropped;
+    room(n);
+}
+/* A frame for the urgent lane (AIC8800_NETWORK_URGENT_SLOTS): ARP, ICMP, or a TCP segment with no payload whose only
+ * flags are ACK and PSH. A SYN, FIN or RST stays in order behind the data before it. */
+static int urgent(const uint8_t *p,size_t bytes)
+{
+    const unsigned type=(unsigned)p[12]<<8|p[13];
+    if(type==0x0806)return 1;
+    if(type!=0x0800||bytes<34||(p[14]>>4)!=4)return 0;
+    const unsigned ihl=(p[14]&15u)*4u,total=(unsigned)p[16]<<8|p[17];
+    if(ihl<20||total<ihl||14u+total>bytes)return 0;
+    if(p[23]==1)return 1;
+    if(p[23]!=6||total<ihl+20u)return 0;
+    const uint8_t *tcp=p+14+ihl;const unsigned header=(tcp[12]>>4)*4u;
+    return header>=20&&total==ihl+header&&!(tcp[13]&~0x18u)&&(tcp[13]&0x10u);
+}
 int aic8800_network_ready(const struct aic8800_network *n)
 {return n&&n->initialized&&!atomic_load(&n->offline)&&!atomic_load(&n->failed)&&atomic_load(&n->ready);}
 static int address_expired(const struct aic8800_network *n)
@@ -226,7 +244,7 @@ static BaseType_t output(NetworkInterface_t *interface,NetworkBufferDescriptor_t
             memcpy(packet.ethernet,p,packet.bytes);
             /* Never waits: the IP task must stay free to receive. TCP data checks for room first and waits in its
              * stream (aic8800_network_tx_room); a frame that still finds the queue full is refused and counted. */
-            result=xQueueSend(n->tx,&packet,0);
+            result=xQueueSend(urgent(p,packet.bytes)?n->urgent:n->tx,&packet,0);
             if(result==pdPASS)owner_event();
             else ++n->tx_refused;
         }
@@ -286,7 +304,8 @@ int aic8800_network_activate(struct aic8800_network *n,const struct aic8800_netw
         n->receive=&n->local_dispatcher;
     }
     n->tx=xQueueCreateStatic(AIC8800_NETWORK_TX_SLOTS,sizeof(struct aic8800_network_packet),n->tx_storage,&n->tx_queue);
-    if(!n->tx){aic8800_network_fault(n);return 0;}
+    n->urgent=xQueueCreateStatic(AIC8800_NETWORK_URGENT_SLOTS,sizeof(struct aic8800_network_packet),n->urgent_storage,&n->urgent_queue);
+    if(!n->tx||!n->urgent){aic8800_network_fault(n);return 0;}
     n->interface=(NetworkInterface_t){.pcName="wifi",.pvArgument=n,.pfInitialise=link_status,.pfOutput=output,.pfGetPhyLinkStatus=link_status};
     FreeRTOS_AddNetworkInterface(&n->interface);
     FreeRTOS_FillEndPoint(&n->interface,&n->endpoint,c->address,c->netmask,c->gateway,c->dns,c->transport->wifi->mac);
@@ -343,7 +362,7 @@ static void wake_senders(void)
 }
 uint64_t aic8800_network_tx_refused(const struct aic8800_network *n){return n?n->tx_refused:0;}
 unsigned aic8800_network_tx_depth(const struct aic8800_network *n)
-{return n&&n->initialized&&n->tx?(unsigned)uxQueueMessagesWaiting(n->tx)+n->owns_current:0u;}
+{return n&&n->initialized&&n->tx?(unsigned)(uxQueueMessagesWaiting(n->urgent)+uxQueueMessagesWaiting(n->tx))+n->owns_current:0u;}
 int aic8800_network_lost(const struct aic8800_network *n)
 {return n&&n->initialized&&!atomic_load(&n->failed)&&atomic_load(&n->lost);}
 void aic8800_network_poll(struct aic8800_network *n)
@@ -384,6 +403,7 @@ void aic8800_network_poll(struct aic8800_network *n)
         else owner_event(); /* Another queued TX or buffered RX may now proceed. */
         return;
     }
+    if(!n->owns_current&&xQueueReceive(n->urgent,&n->current,0)==pdPASS)n->owns_current=1;
     if(!n->owns_current&&xQueueReceive(n->tx,&n->current,0)==pdPASS){n->owns_current=1;room(n);}
     if(n->owns_current&&!n->active){
         if(n->current.generation!=n->generation){aic8800_network_fault(n);return;}

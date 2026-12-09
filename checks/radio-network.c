@@ -19,6 +19,7 @@ static uint8_t local_mac[]={2,1,2,3,4,5},peer_mac[]={2,17,34,51,68,85};
 static uint8_t local_ip[]={10,0,0,2},peer_ip[]={10,0,0,1};
 static struct {uint8_t bytes[1514];unsigned length;} peer_rx[8];
 static unsigned peer_head,peer_count,udp_packets,tcp_packets,syn_packets;
+static unsigned ping_replies,ping_after; /* echo replies the peer has seen, and its TCP data segments before the first */
 static uint64_t peer_pn;
 static uint32_t tcp_next,peer_next=9001;
 static int entropy_failure,case_entropy,case_late,case_alias,case_inbound,case_rekey,case_sae,case_window,case_upload,case_request,case_credit;
@@ -101,6 +102,7 @@ static void peer(const uint8_t *p,unsigned n)
     assert(ihl>=20&&ihl<=bytes&&bytes<=n-14&&!checksum(sum(ip,ihl,0)));
     if(memcmp(ip+16,peer_ip,4))return;
     const uint8_t *payload=ip+ihl;unsigned length=bytes-ihl;
+    if(ip[9]==1){assert(length>=8&&payload[0]==0&&checksum(sum(payload,length,0))==0);if(!ping_replies++)ping_after=tcp_packets;return;}
     if(ip[9]==17){
         assert(length>=8&&be16(payload+4)==length&&!protocol_checksum(ip,payload,length,17));
         if(case_rekey&&be16(payload+2)==53){++dns_queries;return;} /* No DNS server answers. */
@@ -480,7 +482,16 @@ static void application(void *context)
             const TickType_t took=xTaskGetTickCount()-start;
             platform_puts("upload request ticks/depth ");platform_hex(took);platform_hex(aic8800_network_tx_depth(&net.network));platform_puts("\n");
             assert(udp&&took<5);
-            platform_puts("PASS network: the IP task serves a request while the adapter queue is full of upload segments\n");
+            /* A ping's reply goes ahead of the queued data: the peer sees at most the data frame on the bus and the one
+             * the owner took before the request arrived, not the queue of eight. */
+            for(unsigned i=0;aic8800_network_tx_depth(&net.network)!=AIC8800_NETWORK_TX_SLOTS+1u;++i){assert(i<1000);vTaskDelay(1);}
+            uint8_t echo[14+20+16]={0};ip_header(echo,16,1);uint8_t *icmp=echo+34;icmp[0]=8;store16(icmp+4,0x5353);store16(icmp+6,1);
+            memcpy(icmp+8,"ping-ahead",10);store16(icmp+2,checksum(sum(icmp,16,0)));
+            const unsigned before=tcp_packets;enqueue(echo,sizeof(echo));
+            for(unsigned i=0;!ping_replies;++i){assert(i<1000);vTaskDelay(1);}
+            platform_puts("upload ping data frames ahead ");platform_hex(ping_after-before);platform_puts("\n");
+            assert(ping_after-before<=2);
+            platform_puts("PASS network: the IP task serves a request, and a ping's reply goes ahead of the data, while the adapter queue is full of upload segments\n");
             platform_exit(0);
         }
         for(unsigned i=0;tcp_next-upload_first!=total;++i){
