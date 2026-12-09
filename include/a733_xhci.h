@@ -82,7 +82,11 @@ struct a733_xhci_endpoint {
     uint64_t ring_pa,bounce_pa,pending_trb,deadline;
     unsigned number,address,packet,index,cycle,opened,configured,pending;
     unsigned dma_active,dma_offset,dma_shared;
-    unsigned kind,direction,length,aborted,transfer_type,interval,burst; /* pending:0 idle,1 queued,2 on ring,3 reset recovery,4 dequeue recovery,5 halted by transaction error,6 isochronous TDs on ring,7 awaiting bulk clear,8 stop idle bulk,9 configure idle bulk. */
+    unsigned kind,direction,length,aborted,transfer_type,interval,burst; /* pending:0 idle,1 queued,2 on ring,3 reset recovery,4 dequeue recovery,5 halted by transaction error, awaiting recovery,6 isochronous TDs on ring,7 awaiting bulk clear,8 stop idle bulk,9 configure idle bulk,10 cancel: Stop Endpoint due,11 cancel: Stop Endpoint issued. */
+    /* A recovery's caller result: cancel set by a733_xhci_cancel (result 3, with cancel_bytes sent for OUT), error the
+     * result of a TD that ended by a transaction error (2) or a STALL during a cancel (1). */
+    unsigned cancel,error,cancel_bytes;
+    unsigned quiet; /* The cancel came from TinyUSB's abort, which already completed the request: no notice follows. */
 };
 /* One root device and its hub descendants retain own EP0, contexts and
  * data rings; command/event rings remain controller-owned. A child of a
@@ -133,6 +137,24 @@ struct a733_xhci {
     uint64_t command_pa,event_pa,dcbaa_pa,erst_pa;
     uint64_t generation,deadline,lifetime_deadline,last_now,command_deadline,command_pointer;
     unsigned phase,failed,announced,removed,detaching,operational,runtime,doorbell;
+    unsigned fault_line; /* The a733_xhci.c line of the first failure, for the owner's failure report. */
+    /* Why guard() first refused, for the same report: 1 failed or device memory moved, 2 the counter or lifetime before
+     * the liveness call, 3 the deadline before it, 4 the provider's liveness was neither 0 nor 1, 5 the counter, lifetime
+     * or deadline after it. */
+    unsigned guard_fault;
+    /* The interrupt service's state when it found the interrupt asserted with no owned event (bit 31 set), for the same
+     * report: IMAN IP and IE (1:0), USBSTS EINT and PCD at finish (3:2), the event index (8:4) and cycle (9), the cycle
+     * bit of the TRB there (10), the last consumed event's type (16:11), the previous service's event count (22:17),
+     * whether this service began from interrupt_start (23), ERDP's dequeue index (28:24) and EHB (29). */
+    uint32_t irq_fault;
+    /* Which bound set the active poll's deadline, for the same report: 1 lifetime, 2 port reset, 3 command (TRB type in
+     * 7:3), 4 a device's detach or port readiness, 5 an endpoint; device index 11:8, endpoint index 15:12, the
+     * endpoint's pending state 19:16, the device's detach state 23:20 and port readiness 27:24. For a port reset (2):
+     * the reset state in 11:8 and the reset's allowance in milliseconds in 27:12. */
+    uint32_t deadline_source;
+    uint32_t last_portsc; /* The root port's last PORTSC read, for the same report. */
+    uint64_t reset_started;
+    unsigned irq_last_type,irq_service_events,irq_previous_events,irq_from_start;
     unsigned context_bytes,scratchpads,cap_slots,cap_ports,usb2_port,ext_cursor,ext_steps,speed;
     unsigned command_index,command_cycle,event_index,event_cycle,command_kind,command_device,default_device;
     unsigned port_reset,connected,extra_endpoint_owner,require_ss,usb3_port,usb3_slot_type,usb3_seen;
@@ -267,6 +289,7 @@ int a733_xhci_clear_bulk(struct a733_xhci *,unsigned address,unsigned endpoint,u
  * Private storage never returns to the pool, even on success.
  */
 int a733_xhci_abort(struct a733_xhci *,unsigned address,unsigned endpoint);
+int a733_xhci_cancel(struct a733_xhci *,unsigned address,unsigned endpoint);
 /* Orderly removal of one hub child and, for a hub, every device below it,
  * for example after its hub port reports a disconnect. Children are torn
  * down before their hub. Revokes caller destinations at once; later polls stop each

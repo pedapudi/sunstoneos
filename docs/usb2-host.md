@@ -74,8 +74,14 @@ same retained rail lease. Programmed values must match immutable board-qualified
 inputs. The snapshots establish register settings; they do not measure voltage,
 settling or physical wiring. Cold rail programming remains separate work.
 
-The first profile adopts verified PCK7/PCK8 static-ON state, common SERDES at 100 MHz
-and the configured fabric clocks. It proves the selected PERI0 branches and
+The first profile adopts verified PCK7/PCK8 static-ON state and the configured
+fabric clocks. It brings up or adopts the common SERDES clock (CCU+0x13c0) at
+100 MHz, PERI0 600 MHz divided by 6, the value the vendor combo PHY sets for USB,
+with the SERDES reset (CCU+0x13c4 bit 16) released. At those values the host
+holds SERDES_COMMON shared and adopts them. Otherwise, as after a FEL boot, where
+both read 0, it takes SERDES_COMMON and COMB0 exclusive, releases the reset and
+sets the clock, then holds SERDES_COMMON shared again. The setting stays after
+the host stops. It proves the selected PERI0 branches and
 excludes automatic gating before local programming. SYS24M supplies reference,
 microframe and suspend clocks. PERI0 at 480 MHz divided by 4 supplies replacement
 PIPE. Cold shared-domain startup remains required for a broader boot profile.

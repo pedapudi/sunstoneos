@@ -482,16 +482,46 @@ struct ss_usb_serial_buffer {
 };
 int ss_usb_serial_acquire(struct ss_usb_serial_buffer *buffer);
 int ss_usb_serial_release(uint64_t token);
-/* The caller keeps data immutable until write_result returns 1 or -1.
- * A pending write retains ownership even after disconnect until OS drain. */
+/* The caller keeps data immutable until write_result returns 1, 2 or -1: 1 written, 2 cancelled by
+ * ss_usb_serial_write_cancel (actual is the bytes the device took), -1 failed. A pending write retains ownership even
+ * after disconnect until OS drain. */
 int ss_usb_serial_write(uint64_t sequence, const void *data, size_t bytes);
 int ss_usb_serial_write_result(uint64_t sequence, size_t *actual);
+/* End a pending write, or a pending configure or control request, when the caller's own timeout passes. A USB device
+ * may NAK for as long as it likes and the host sets no deadline of its own, so only this call or the device's
+ * disconnect ends a request the device does not answer. The host stops the transfer and takes its buffer back from the
+ * controller; the result call then returns 2, or the request's own result if it finished first. Other requests, and the
+ * device's other endpoints, are untouched. 1 accepted (repeat the result call after ss_usb_wait), -1 when no request
+ * with this sequence is pending. */
+#define SS_USB_SERIAL_CANCEL 1
+int ss_usb_serial_write_cancel(uint64_t sequence);
+int ss_usb_serial_config_cancel(uint64_t sequence);
 struct ss_usb_serial_line {
     uint32_t baud;
     uint8_t bits, parity, stop, rtscts; /* CDC parity/stop encodings */
 };
 int ss_usb_serial_configure(uint64_t sequence, const struct ss_usb_serial_line *line);
 int ss_usb_serial_config_result(uint64_t sequence);
+/* Set the modem control lines of the attached device: CDC SET_CONTROL_LINE_STATE with wValue `lines` (bit 0 DTR, bit 1
+ * RTS); vendor serial bridges take their own equivalent request. Returns as ss_usb_serial_configure: 1 queued, 0 repeat
+ * after ss_usb_wait, -1 refused or disconnected. The result comes from ss_usb_serial_config_result(sequence): 1 done,
+ * 2 cancelled by ss_usb_serial_config_cancel, -1 failed. Control and configure share one sequence space and one
+ * outstanding request. Configure asserts both lines after it sets the
+ * line coding, as a terminal does on open; a later control call sets them as the application needs. */
+#define SS_USB_SERIAL_LINES 1
+enum { SS_USB_SERIAL_DTR = 1u, SS_USB_SERIAL_RTS = 2u };
+int ss_usb_serial_control(uint64_t sequence, unsigned lines);
+/* The attached serial device's identity: its vendor and product IDs, its serial-number string (UTF-8, NUL-terminated,
+ * empty when the device has none or refuses it in US English, language 0x0409, and cut at 63 bytes on a character
+ * boundary) and an attachment number. The number increases on every attach, so a device that resets and enumerates
+ * again reads a new one. 1 when a device is attached and identified, 0 while none is (or its identity is still being
+ * read), -1 when the session does not grant usb-serial. */
+struct ss_usb_serial_identity {
+    uint64_t attachment;
+    uint16_t vid, pid;
+    char serial[64];
+};
+int ss_usb_serial_identity(struct ss_usb_serial_identity *identity);
 struct ss_usb_frame_slice { const uint8_t *data; size_t bytes; };
 enum { SS_USB_FRAME_MJPEG = 1, SS_USB_FRAME_YUYV = 2 };
 struct ss_usb_camera_frame {

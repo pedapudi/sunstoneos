@@ -66,10 +66,11 @@ set(os_return_only OFF)
 set(os_usb_failure_test OFF)
 set(os_usb_return OFF)
 # The USB host diagnostics run in the returning lifetime with the registered host and Type-C retirement: the
-# empty-port diagnostic, which fails after measuring its owners, and the webcam frame, which finishes normally. The
-# esp-flash application (apps/esp-flash), a USB serial client that finishes normally, runs in the same lifetime.
+# empty-port diagnostic, which fails after measuring its owners, and the webcam frame and the serial probe, which finish
+# normally. The esp-flash application (apps/esp-flash), a USB serial client that finishes normally, runs in the same
+# lifetime.
 if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail" OR SUNSTONE_APPLICATION STREQUAL "usb-webcam" OR
-   SUNSTONE_APPLICATION STREQUAL "esp-flash")
+   SUNSTONE_APPLICATION STREQUAL "usbserial-probe" OR SUNSTONE_APPLICATION STREQUAL "esp-flash")
   if(NOT SUNSTONE_A733_OS_USB_CLASSES OR SUNSTONE_A733_OS_USB_JPEG OR SUNSTONE_A733_OS_SD_WRITE OR
      SUNSTONE_A733_OS_RADIO_SCAN OR SUNSTONE_A733_OS_GPU OR SUNSTONE_A733_OS_DMA)
     message(FATAL_ERROR "${SUNSTONE_APPLICATION} requires USB classes without JPEG, SD writes, radio, GPU or DMA")

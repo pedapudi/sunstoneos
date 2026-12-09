@@ -4,8 +4,11 @@
 #include <stddef.h>
 #include <stdint.h>
 /* Operations return 1 when accepted and 0 on refusal. Completion result is
- * 0 for success, 1 for endpoint stall, and 2 for failure; actual is the
- * completed byte count. A refused submission never produces a completion.
+ * 0 for success, 1 for endpoint stall, 2 for failure and 3 for a transfer
+ * ended by cancel; actual is the completed byte count (for a cancelled OUT,
+ * the bytes the device took). A transfer has no deadline of its own: a device
+ * may NAK for as long as it likes, and only its caller's cancel or the
+ * device's disconnect ends it. A refused submission never produces a completion.
  * acquire returns an identity-mapped, coherent Normal NC controller buffer,
  * with capacity and an immutable token bound to that buffer and attachment.
  * A buffer stays acquired through completion and application use; release
@@ -35,6 +38,10 @@ struct sunstone_usb_transport_ops {
      * Completion is deferred to the owner after the matched hardware event. */
     int (*submit_direct)(struct sunstone_usb_transport *,uint8_t address,uint8_t endpoint,
         uint8_t *buffer,size_t bytes,sunstone_usb_complete,void *);
+    /* End the transfer pending on endpoint (0 for the control request) for its caller's timeout. The controller
+     * stops it and gives the buffer back before the completion, which reports 3 or the transfer's own result if it
+     * finished first. Other endpoints and devices are untouched. 1 accepted, 0 nothing pending. */
+    int (*cancel)(struct sunstone_usb_transport *,uint8_t address,uint8_t endpoint);
 };
 struct sunstone_usb_transport {
     const struct sunstone_usb_transport_ops *ops;

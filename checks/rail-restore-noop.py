@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Check that restoring rails that are already at the target is a verified no-op, and that a real refusal is still caught.
+"""Check the rail restore after a return: the pinned both-rail helper restores from any approved operating point.
 
-The post-ROM rail helper takes DCDC5 from the 1000 mV an image left it at to 800 mV, and refuses ("CPU supplies") a board whose rails
-are not at that entry point. NPU loader images never raise the CPU rails, so on their runs the helper found 800 mV and refused: the
-runner turned a valid application result into host-error at stage restore-rails (entries 1793658232392271857-b57f9e54,
-1793658132997079733-4f56db5e and 1793658100400649402-10e2ca3c, among seven since 2026-11-01), while 111 npu runs that did raise the
-rails restored normally. checks/data/rail-restore-logs.json holds the three refused logs and one restored log from the queue's
-evidence. Cases:
-  logs      each refused log is an already-at-target no-op (the helper's own readbacks: refused before any VOLT operation, DCDC5 and DCDC3
-            at 800 mV, the three boot clock rows) and the restored log is a restore;
-  mutations a log whose supplies are not 800/800, one with an operation, one with another refusal reason, one with a wrong clock row,
-            one that also says COMPLETE and one with the wrong magic are refused (RailRestoreRefused), not accepted as a no-op;
-  stage     the runner's restore stage with a refused log at 800 mV completes, records the helper outcome and restores the DRAM it
-            saved; with supplies at 1050/1000 mV it raises RailRestoreRefused after restoring the DRAM;
-  port      the queue keeps the application's outcome and pauses the port only when the result says the rails were not restored.
+The restore after a return used a separate DCDC5-only helper, which refused any board whose DCDC3 was not already at
+800 mV. A clock grant whose raises expired after their voltage writes left DCDC3 at 1050 mV on 3-3 (entry
+1796799500515299089-6fc4aca4); that helper refused and the runner paused the port. The restore now runs the helper
+the runner already runs before every launch (state.RAIL_HELPER, board bundle 33), which lowers either rail from any
+voltage between 800 mV and the bin's top point and writes nothing to a rail already at 800 mV.
+checks/data/rail-restore-logs.json holds three logs that helper printed on the boards: DCDC3 1050 mV with DCDC5
+1000 mV, DCDC5 1000 mV alone, and both at 800 mV. Cases:
+  logs      each log restores both rails to 800 mV, with the entry voltages it read and a write for each raised rail;
+  mutations a refusal, a missing or extra VOLT line, a VOLT readback off 800 mV, a wrong clock row, a missing COMPLETE
+            and the wrong magic are refused (RailRestoreRefused);
+  stage     the runner's restore stage with the 1050/1000 mV log completes and restores the DRAM it saved; with a refused
+            log it raises RailRestoreRefused after restoring that DRAM;
+  port      the queue keeps the application's outcome and pauses the port only when the result says the rails were not
+            restored.
 Usage: rail-restore-noop.py --output DIR
 """
 import argparse
@@ -34,7 +35,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import board
 import board_images as images
 
-CHECK_INPUTS = ['tools/board.py', 'tools/board_images.py', 'apps/os/cpu-return-followup.py', 'checks/data/rail-restore-logs.json']
+CHECK_INPUTS = ['tools/board.py', 'tools/board_images.py', 'tools/board_state.py', 'checks/data/rail-restore-logs.json']
 LOGS = json.loads((ROOT / 'checks/data/rail-restore-logs.json').read_text())
 
 
@@ -46,22 +47,25 @@ def runner_check():
 
 
 def logs_cases():
-    for name, entry in LOGS['refused'].items():
+    expected = {'dcdc3-1050-dcdc5-1000': (1050000, 1000000, ['dcdc3', 'dcdc5']),
+                'dcdc5-1000': (800000, 1000000, ['dcdc5']), 'both-800': (800000, 800000, [])}
+    for name, entry in LOGS['logs'].items():
         outcome = images.post_rail_outcome(entry['values'], entry['log'])
-        assert outcome['outcome'] == 'already-at-target' and outcome['dcdc5_uv'] == 800000 and not outcome['written'], (name, outcome)
-    restored = images.post_rail_outcome(LOGS['restored']['values'], LOGS['restored']['log'])
-    assert restored['outcome'] == 'restored', restored
-    entry = next(iter(LOGS['refused'].values()))
+        dcdc3, dcdc5, written = expected[name]
+        assert outcome['outcome'] == 'restored' and outcome['dcdc3_uv'] == outcome['dcdc5_uv'] == 800000, (name, outcome)
+        assert outcome['entry_dcdc3_uv'] == dcdc3 and outcome['entry_dcdc5_uv'] == dcdc5 and outcome['written'] == written, (name, outcome)
+    entry = LOGS['logs']['dcdc3-1050-dcdc5-1000']
     log, values = entry['log'], entry['values']
+    complete = [x for x in log.splitlines() if x.startswith('COMPLETE ')][0]
     mutations = {
-        'dcdc5 above target': log.replace('dcdc5_uv=800000', 'dcdc5_uv=1050000'),
-        'dcdc3 above target': log.replace('dcdc3_uv=800000', 'dcdc3_uv=1000000'),
-        'an operation was made': log + 'VOLT dcdc5_selector=0x9e dcdc5_uv=800000\n',
-        'another refusal': log.replace('CPU supplies', 'boot clock words'),
-        'wrong clock row': log.replace('CPU-B before pll=0xf8802700 mux=0x3000000 mhz=1014', 'CPU-B before pll=0xf8802700 mux=0x3000000 mhz=1500'),
-        'also complete': log + LOGS['restored']['log'].splitlines()[-1] + '\n',
-        'no supply line': log.replace('SUPPLY', 'SUPPLX'),
+        'refused': log.replace(complete, 'REFUSED board bundle 33: CPU supplies'),
+        'no dcdc3 write': '\n'.join(x for x in log.splitlines() if not x.startswith('VOLT dcdc3')) + '\n',
+        'extra write': log.replace(complete, 'VOLT dcdc5_selector=0x9e dcdc5_uv=800000\n' + complete),
+        'readback off 800 mV': log.replace('dcdc3_selector=0x9e dcdc3_uv=800000', 'dcdc3_selector=0xa3 dcdc3_uv=850000'),
+        'wrong clock row': log.replace('CPU-B before pll=0xf8802700 mux=0x3000000 mhz=1014', 'CPU-B before pll=0xf8802700 mux=0x3000000 mhz=1508'),
+        'no complete': log.replace(complete, ''),
     }
+    assert all(text != log for text in mutations.values()), [k for k, v in mutations.items() if v == log]
     for name, text in mutations.items():
         try:
             outcome = images.post_rail_outcome(values, text)
@@ -70,20 +74,21 @@ def logs_cases():
         else:
             raise AssertionError(f'{name}: accepted as {outcome["outcome"]}')
     try:
-        images.post_rail_outcome([0, 5, 1], log)
+        images.post_rail_outcome([0, 5, 0], log)
     except images.RailRestoreRefused:
         pass
     else:
         raise AssertionError('wrong magic accepted')
-    return len(LOGS['refused']), len(mutations) + 1
+    return len(LOGS['logs']), len(mutations) + 1
 
 
 def stage_case(runner, out, name, log, values):
     root = out / name
     root.mkdir()
     args = runner.arguments(root)
-    helper = root / 'post-helper.bin'
-    helper.write_bytes(b'MODEL POST HELPER')
+    helper = root / 'rail-helper.bin'
+    helper.write_bytes(b'MODEL PINNED HELPER')
+    args.rail_helper = helper
     raw = bytearray(16384)
     encoded = log.encode()
     struct.pack_into('<4Q', raw, 0, values[0], values[1], values[2], len(encoded))
@@ -103,7 +108,7 @@ def stage_case(runner, out, name, log, values):
     owner = board.Live(args, root, record, access=model, process=model.process, now=model.now, sleep=model.sleep,
                        elapsed_now=lambda: model.clock, wall_now=lambda: model.clock, instance_created=lambda node: model.clock)
     error = None
-    with patch.object(board, 'POST_RAIL_HELPER', helper), patch.object(board, 'POST_RAIL_HELPER_SHA256', images.sha(helper)), \
+    with patch.object(board.state, 'RAIL_HELPER_SHA256', images.sha(helper)), \
             patch.object(board.os, 'access', return_value=True), owner.locked():
         try:
             owner.rails('restore-rails')
@@ -141,16 +146,17 @@ def main():
     board.CACHE = out.resolve() / 'board-cache'; board.CACHE.mkdir(exist_ok=True)
     replayed, mutated = logs_cases()
     runner = runner_check()
-    entry = next(iter(LOGS['refused'].values()))
-    owner, error = stage_case(runner, out, 'stage-noop', entry['log'], entry['values'])
-    assert error is None and owner.record['rails']['outcome'] == 'already-at-target' and not owner.armed, (error, owner.record.get('rails'))
-    assert owner.record['rail_runs']['restore-rails']['rails']['outcome'] == 'already-at-target'
-    wrong = entry['log'].replace('dcdc5_uv=800000', 'dcdc5_uv=1050000')
-    owner, error = stage_case(runner, out, 'stage-wrong', wrong, entry['values'])
+    entry = LOGS['logs']['dcdc3-1050-dcdc5-1000']
+    owner, error = stage_case(runner, out, 'stage-both-raised', entry['log'], entry['values'])
+    assert error is None and owner.record['rails']['outcome'] == 'restored' and not owner.armed, (error, owner.record.get('rails'))
+    assert owner.record['rail_runs']['restore-rails']['rails']['written'] == ['dcdc3', 'dcdc5']
+    refused = entry['log'].replace('COMPLETE board bundle 33: DCDC3 and DCDC5 restored to 800 mV at boot clock words',
+                                   'REFUSED board bundle 33: CPU supplies')
+    owner, error = stage_case(runner, out, 'stage-refused', refused, [entry['values'][0], 5, 1])
     assert error is not None and owner.record['rails']['outcome'] == 'refused' and not owner.armed
     assert port_case(out, False) is False, 'a verified no-op paused the port'
     assert port_case(out, True) is True, 'unrestored rails did not pause the port'
-    print(f'PASS rail restore no-op: {replayed} refused logs from the queue are verified no-ops and the restored log restores; '
+    print(f'PASS rail restore: {replayed} both-rail helper logs from the boards restore both rails, DCDC3 1050 mV included; '
           f'{mutated} mutated logs are refused; the stage records the helper outcome; the port pauses only for unrestored rails')
 
 

@@ -285,7 +285,8 @@ static void teardown_command(unsigned j)
         if(kind==14){if(state!=2)code=19;else put32(c,(get32(c)&~7u)|3);}
         else if(state!=1)code=19;
         else{
-            unsigned busy=e->pending==2&&e->pending_trb;
+            /* A TD on the ring: an ordinary one (2) or one whose cancel issued this stop (11). */
+            unsigned busy=(e->pending==2||e->pending==11)&&e->pending_trb;
             uint64_t dequeue=busy?e->pending_trb:e->ring_pa+16*e->index;
             unsigned cycle=busy?e->ring[(e->pending_trb-e->ring_pa)/16].control&1:e->cycle;
             event(32,dequeue,busy?26:27,busy?e->length:0,dci,d->slot);
@@ -363,7 +364,15 @@ static void wire(void)
             event(33,stall_case==5&&x->command_kind==16?reset_command_pointer:x->command_pointer,
                 (stall_case==2&&x->command_kind==14)||(stall_case==3&&x->command_kind==16)?19:1,0,0,d->slot);return;
         }
+        if(d->recovering&&x->command_kind==15){teardown_command(j);return;} /* A cancel's Stop Endpoint. */
         last_command=x->command_pointer;++commands;
+        if(d->recovering&&x->command_kind==16){
+            /* A cancel's Set TR Dequeue Pointer: the Stopped endpoint takes the command's pointer and cycle state. */
+            const struct a733_xhci_trb *cmd=&x->commands[(x->command_pointer-x->command_pa)/16];
+            uint8_t *c=d->device+((cmd->control>>16)&31)*x->context_bytes;
+            assert((get32(c)&7)==3);put32(c+8,cmd->parameter_lo);put32(c+12,cmd->parameter_hi);
+            event(33,x->command_pointer,1,0,0,d->slot);return;
+        }
         if(x->command_kind==11){
             assert((get32(d->input+x->context_bytes)&(15u<<20))==(speed<<20));
             if(hub_mode&&j){
@@ -684,12 +693,13 @@ static void mounted(void)
  * xHCI and Type-C completion have independent native fixtures. */
 static int stop_platform(const char *mode)
 {
-    unsigned target=12,ss_target=8;
+    /* Platform phases: ATTACH 6, SERDES 7, BASELINE 8, CLOCKS 9, SS_SETUP 11, READY 13. */
+    unsigned target=13,ss_target=8;
     if(!strcmp(mode,"return-pmic"))target=5;
     if(!strncmp(mode,"return-phase-",13))target=(unsigned)strtoul(mode+13,NULL,10);
     if(!strncmp(mode,"return-ss-",10)){
         ss_mode=1;
-        if(strcmp(mode+10,"ready")){ss_target=(unsigned)strtoul(mode+10,NULL,10);target=10;}
+        if(strcmp(mode+10,"ready")){ss_target=(unsigned)strtoul(mode+10,NULL,10);target=11;}
         if(ss_target==5||ss_target==6)ss_bad=5;
     }
     setup();
@@ -717,7 +727,7 @@ static int stop_platform(const char *mode)
     }
     if(held||bad){assert(result<0&&n.platform.failed);puts("PASS USB platform stop fault retains local resources");return 0;}
     assert(result==1&&!n.platform.failed&&!m.register_held&&!n.platform.request.id);
-    if(target<=8)assert(platform_writes==before_writes);
+    if(target<=9)assert(platform_writes==before_writes);
     else{
         const uintptr_t gates[]={0x02003348,0x02003350,0x02003354,0x02003364};
         for(unsigned i=0;i<4;++i)assert(!(*pmic_model_word(&m,gates[i])&(1u<<31)));
@@ -739,10 +749,44 @@ static int stop_platform(const char *mode)
     assert(platform_reads+platform_writes==accesses);
     printf("PASS %s restores owned local state, retains leases and stops MMIO\n",mode);return 0;
 }
+/* The common SERDES clock and reset at host start (serdes() in a733_usb2_platform.c). serdes-cold: both read 0, as after
+ * a FEL boot; the host configures them under an exclusive token, then holds SERDES_COMMON shared. serdes-24m: the clock
+ * runs from sys24M as DisplayPort leaves it; the host sets 100 MHz. serdes-shared: unconfigured while another owner
+ * holds SERDES_COMMON shared; the host cannot exclude it, writes nothing and fails at its startup deadline. */
+static int serdes_case(const char *mode)
+{
+    const unsigned dp=!strcmp(mode,"serdes-24m"),shared=!strcmp(mode,"serdes-shared");
+    setup();
+    *pmic_model_word(&m,0x020033c0)=dp?0x80000000u:0;*pmic_model_word(&m,0x020033c4)=dp?1u<<16:0;
+    struct a733_clock_token other={0};
+    if(shared)assert(a733_clock_acquire(&m.clocks,101,A733_CLOCK_SERDES_COMMON,0,3000000,&other)==A733_CLOCK_OK);
+    unsigned exclusive_seen=0;
+    for(unsigned polls=0;n.platform.phase<=8&&!n.platform.failed;++polls){
+        assert(polls<200000);observe_role();
+        (void)a733_usb2_platform_poll(&n.platform);
+        if(n.platform.clock.exclusive&A733_CLOCK_SERDES_COMMON){
+            exclusive_seen=1;assert(n.platform.clock.exclusive&A733_CLOCK_COMB0);
+            assert(n.platform.clock.shared&A733_CLOCK_PERI0&&n.platform.clock.shared&A733_CLOCK_FABRIC);
+        }
+        assert(pmic_model_step(&m)!=A733_PMIC_RETAINED);m.now+=20;
+    }
+    if(shared){
+        assert(n.platform.failed&&!exclusive_seen&&!*pmic_model_word(&m,0x020033c0)&&!*pmic_model_word(&m,0x020033c4));
+        puts("PASS an unconfigured SERDES clock that another owner shares is not changed; the host fails at its deadline");
+        return 0;
+    }
+    assert(!n.platform.failed&&exclusive_seen&&n.platform.phase>8);
+    assert(*pmic_model_word(&m,0x020033c0)==0x81000005u&&*pmic_model_word(&m,0x020033c4)==1u<<16);
+    assert(n.platform.clock.shared&A733_CLOCK_SERDES_COMMON&&!(n.platform.clock.exclusive&(A733_CLOCK_SERDES_COMMON|A733_CLOCK_COMB0)));
+    printf("PASS %s: the host sets the SERDES clock to 100 MHz and releases its reset under SERDES_COMMON and COMB0 "
+           "exclusive, then holds SERDES_COMMON shared\n",mode);
+    return 0;
+}
 int main(int argc,char **argv)
 {
     const char *mode=argc>1?argv[1]:"read";
     if(!strncmp(mode,"return-",7))return stop_platform(mode);
+    if(!strncmp(mode,"serdes-",7))return serdes_case(mode);
     if(!strncmp(mode,"hub-hold",8))hub_hold_case=strstr(mode,"zero")?2:strstr(mode,"expiry")?3:1;
     root_unplug=strstr(mode,"unplug")!=NULL;teardown_stuck=strstr(mode,"unplug-stuck")!=NULL;
     if(!strncmp(mode,"irq-",4)){irq_model=1;mode+=4;}
@@ -1139,8 +1183,18 @@ int main(int argc,char **argv)
     if(!strcmp(mode,"bad-status"))bad_status=1;
     if(!strcmp(mode,"short-data"))short_data=1;
     if(!strcmp(mode,"cancel")){
+        /* TinyUSB's abort of a bulk TD the device NAKs cancels that TD alone: Stop Endpoint, then Set TR Dequeue past
+         * it. TinyUSB has already ended the request, so no notice follows, and the host stays live. */
         hold_bulk=1;for(unsigned i=0;i<10;++i)assert(poll()>=0);
-        assert(a733_xhci_abort(&n.core,n.address,2));assert(n.core.failed);
+        struct a733_xhci_endpoint *e=NULL;
+        for(unsigned i=1;i<A733_XHCI_ENDPOINTS;++i)if(n.core.devices[0].endpoints[i].address==2)e=&n.core.devices[0].endpoints[i];
+        assert(e&&e->pending==2);const unsigned before=commands,trb=e->index;
+        assert(a733_xhci_abort(&n.core,n.address,2)&&!n.core.failed);
+        for(unsigned i=0;i<1000&&e->pending&&!n.core.failed;++i)(void)poll();
+        const uint8_t *c=n.core.devices[0].device+e->number*n.core.context_bytes;
+        assert(!n.core.failed&&!e->pending&&!e->pending_trb&&commands==before+2&&(get32(c)&7)==3&&
+               (get32(c+8)&~15u)==(uint32_t)(e->ring_pa+16*trb));
+        puts("PASS an aborted bulk TD is stopped and skipped; the host stays live");return 0;
     }else if(!strcmp(mode,"detach")){a733_typec_revoke(&role);assert(a733_usb2_host_poll(&n)<0);}
     else if(!strcmp(mode,"busy-stuck")){
         /* The stuck BUSY starts at the first observation after an access. */

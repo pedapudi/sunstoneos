@@ -132,6 +132,7 @@ struct a733_cpu_clock {
     unsigned inherited;       /* Inspected cluster bits; thermal changes keep voltage and require grants. */
     unsigned inspect_only;    /* The active transition only reads (a733_cpu_clock_inspect). */
     unsigned spend;           /* The active transition consumes a change at its first clock write. */
+    unsigned settling;        /* The active transition is a733_cpu_clock_settle: voltage only. */
     uint32_t rail_uv[2];      /* Last read or confirmed voltage of DCDC5 and DCDC3; 0 unread. */
     uint32_t words[A733_CPU_DOMAINS][3]; /* Last pattern 0, pattern 1 and LFM words read per domain. */
     uint64_t park_at, parked_max_us; /* Park write time; longest park write to select readback, us. */
@@ -204,6 +205,18 @@ enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *);
  * PMIC register and consumes no change. PENDING starts it; poll completes it
  * with COMPLETE, or REFUSED for a disabled or undecodable rail. */
 enum a733_cpu_clock_status a733_cpu_clock_inspect(struct a733_cpu_clock *,enum a733_cpu_domain,uint64_t deadline);
+/* Owner task. Lowers the rail of LITTLE or BIG to the voltage its present
+ * rate needs: that of the lowest operating point at or above it (for LITTLE
+ * also the DSU's share), never below the rail's boot floor. It writes no clock register. A raise that expired
+ * after its voltage write leaves the rail above the rate it kept; a return
+ * settles both clusters so that no rail stays raised for a clock that did
+ * not change. Needs the cluster in the session grant; consumes no change and
+ * is permitted at every thermal level, because it only lowers a voltage at
+ * an unchanged rate. Some operating point must cover the present rate, and
+ * the rail must already be at or above its voltage. PENDING starts it; poll completes it with
+ * COMPLETE (no write when the rail already matches), REFUSED before any
+ * write, or EXPIRED. */
+enum a733_cpu_clock_status a733_cpu_clock_settle(struct a733_cpu_clock *,enum a733_cpu_domain,uint64_t deadline);
 /* 1 while a frequency change holds the cluster on the oscillator: from the
  * park write to the select readback. Each mux write is followed by a 20 us
  * settle spin on the time source before the next register write. */

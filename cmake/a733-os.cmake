@@ -106,6 +106,11 @@ elseif(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-empty-fail/main.c"
     MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/usb-empty-fail/manifest.json")
   add_sunstone_image(sunstone-a733-os-usb-empty-fail LIFETIME return APPLICATION usb-empty-fail)
+elseif(SUNSTONE_APPLICATION STREQUAL "usbserial-probe")
+  add_sunstone_application(usbserial-probe
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usbserial-probe/main.c"
+    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/usbserial-probe/manifest.json")
+  add_sunstone_image(sunstone-a733-os-usbserial-probe LIFETIME return APPLICATION usbserial-probe)
 elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam")
   add_sunstone_application(usb-webcam
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/main.c"
