@@ -1794,7 +1794,8 @@ def run_image(args, backend=Live):
                     outcome = timed('rearm-expiry', lambda: rearm_stage2_outcome(owner, owner.rearm_stage2()))
                     return rearm_result(result, owner, outcome, evidence, started, stage)
                 timed('reset', owner.reset)
-                if info.get('card_fel_recovery'):
+                # The rail helper is not inspected (info is None): it needs DRAM like any upload.
+                if info and info.get('card_fel_recovery'):
                     result['dram_mode'] = 'sram-only'
                 else:
                     timed('dram', owner.dram)
