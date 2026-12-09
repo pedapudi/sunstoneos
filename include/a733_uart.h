@@ -72,6 +72,10 @@ struct a733_uart {
     enum a733_uart_state state;
     uint32_t ier, errors;
     unsigned dma_owned, dma_requests, dma_released, mode;
+    /* Optional: called from an interrupt-mode service call as soon as the IIR read has named a receive cause (4, 6 or 12),
+     * before any FIFO byte is read, so the owner can wake its reader while the drain runs. */
+    void (*cause_hook)(void *context, unsigned cause);
+    void *hook_context;
 };
 /* Errors retain LSR bits 1..4 (overrun, parity, framing, break) and bit 7
  * (an error remains in RX FIFO). Per-byte status accompanies received data.

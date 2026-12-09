@@ -27,7 +27,15 @@ struct a733_uart_stream {
     atomic_uint tx_state;
     struct ss_serial_tx_result tx_result;
     uint32_t interrupts, spurious, rx_dropped, cause[16];
+    /* Set by the owner after init. early runs from the interrupt as soon as a receive-data or character-timeout cause is
+     * known, before the FIFO drain: the owner wakes its reader there. The trace entry exists from then on with its ticks and
+     * cause; the levels and byte counts are filled when the drain ends, and the owner is woken again. */
+    void (*early)(void *context);
+    void *early_context;
+    uint64_t entry_ticks;
+    uint32_t early_index;               /* trace index of the entry the early call made, or EARLY_NONE */
 };
+#define A733_UART_STREAM_EARLY_NONE UINT32_MAX
 /* The handler bound in microseconds: a whole 256-byte FIFO drained or filled stays far inside it. */
 #define A733_UART_STREAM_ISR_US 5000u
 /* Power-of-two rings preserve the physical index when the byte counts wrap. */

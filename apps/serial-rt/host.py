@@ -10,12 +10,13 @@ import struct
 HEADER = struct.Struct('<QIIIIII')
 TRANSFER = struct.Struct('<16I16I4Q')
 STATS = struct.Struct('<10I48I')
-BURST = struct.Struct('<15I')
+BURST = struct.Struct('<17I')
 MAGIC = 0x31545254524553
 SWEEPS = 12
-SOAKS = 2
-BURSTS = 3
+SOAKS = 4
+BURSTS = 5
 SWEEP_COUNT = 12
+LOADS = ('idle', 'load on cores 0-1,3-7', 'load on every core')
 DUMP = 48
 EVENT = struct.Struct('<QHHHHBB2x4x')
 EVENT_FIELDS = ('ticks', 'rx_level', 'tx_level', 'rx_moved', 'tx_moved', 'cause', 'errors')
@@ -25,9 +26,9 @@ TRANSFER_FIELDS = ('port', 'baud_request', 'baud_actual', 'open_status', 'close_
 TRANSFER_TICKS = ('armed_ticks', 'first_ticks', 'last_write_empty_ticks', 'last_rx_ticks')
 STATS_FIELDS = ('samples', 'coalesced', 'overflow', 'reserved', 'p50', 'p90', 'p99', 'p999', 'max', 'min')
 BURST_FIELDS = ('port', 'baud_request', 'bursts', 'bytes_each', 'open_status', 'close_status', 'status', 'mismatches',
-                'interrupts', 'c2', 'c4', 'c12', 'other', 'fault', 'fault_detail')
+                'interrupts', 'c2', 'c4', 'c12', 'other', 'fault', 'fault_detail', 'load', 'reserved')
 PORT_NAMES = {2: 'uart2', 7: 's_uart0'}
-DUMP_OFFSET = (HEADER.size + SWEEPS * TRANSFER.size + SOAKS * (TRANSFER.size + 2 * STATS.size) + BURSTS * (BURST.size + STATS.size)
+DUMP_OFFSET = (HEADER.size + SWEEPS * TRANSFER.size + SOAKS * (TRANSFER.size + 2 * STATS.size + 8) + BURSTS * (BURST.size + 2 * STATS.size)
                + 7) // 8 * 8   # the event dump holds 64-bit counters, so it starts on 8 bytes
 SIZE = DUMP_OFFSET + DUMP * EVENT.size
 assert HEADER.size == 32
@@ -80,16 +81,18 @@ def decode(payload):
             t = _transfer(payload, offset)
             t['rx_wake'] = _stats(payload, offset + TRANSFER.size)
             t['tx_wake'] = _stats(payload, offset + TRANSFER.size + STATS.size)
+            t['load'] = struct.unpack_from('<I', payload, offset + TRANSFER.size + 2 * STATS.size)[0]
             soak.append(t)
-        offset += TRANSFER.size + 2 * STATS.size
+        offset += TRANSFER.size + 2 * STATS.size + 8
     burst = []
     for i in range(BURSTS):
         if i < bursts:
             b = dict(zip(BURST_FIELDS, BURST.unpack_from(payload, offset)))
             b['wake'] = _stats(payload, offset + BURST.size)
+            b['done'] = _stats(payload, offset + BURST.size + STATS.size)
             b['port_name'] = PORT_NAMES.get(b['port'])
             burst.append(b)
-        offset += BURST.size + STATS.size
+        offset += BURST.size + 2 * STATS.size
     dump = [dict(zip(EVENT_FIELDS, EVENT.unpack_from(payload, DUMP_OFFSET + i * EVENT.size))) for i in range(DUMP)]
     frame_us = None
     if len(sweep) >= 12 and sweep[10]['bytes'] == 64 and sweep[11]['bytes'] == 256:
@@ -126,14 +129,15 @@ def summary(decoded):
         lines.append(f"sweep {t['port_name']}@{t['baud_actual']}: {t['received']}/{t['bytes']} bytes, {t['mismatches']} wrong, "
                      f"{t['rate_bps']:.0f} B/s of {t['line_bps']:.0f} ({100 * t['efficiency']:.1f}%), {t['interrupts']} interrupts")
     for t in decoded['soak']:
-        lines.append(f"soak {t['port_name']}@{t['baud_actual']}: {t['received']}/{t['bytes']} bytes, {t['mismatches']} wrong, "
+        lines.append(f"soak {t['port_name']}@{t['baud_actual']} [{LOADS[t['load']]}]: {t['received']}/{t['bytes']} bytes, {t['mismatches']} wrong, "
                      f"{t['rate_bps']:.0f} B/s of {t['line_bps']:.0f} ({100 * t['efficiency']:.1f}%), "
                      f"{t['interrupts']} interrupts, ring dropped {t['rx_dropped']}")
         lines.append(f"  receive-trigger wake: {_wake(t['rx_wake'])}")
         lines.append(f"  TX-empty wake: {_wake(t['tx_wake'])}")
     for b in decoded['burst']:
-        lines.append(f"timeout bursts {b['port_name']}@{b['baud_request']} ({b['bursts']} x {b['bytes_each']} B, "
+        lines.append(f"timeout bursts {b['port_name']}@{b['baud_request']} [{LOADS[b['load']]}] ({b['bursts']} x {b['bytes_each']} B, "
                      f"{b['c12']} timeout / {b['c4']} data / {b['c2']} TX-empty interrupts): {_wake(b['wake'])}")
+        lines.append(f"  timeout interrupt to every byte read: {_wake(b['done'])}")
     return lines
 
 
@@ -160,7 +164,7 @@ def failures(decoded):
                 out.append(f"{tag}: {t['rate_bps']:.0f} B/s is {100 * t['rate_bps'] / line:.1f}% of the line rate {line:.0f} B/s "
                            f"(floor {100 * floor:.0f}%)")
     for b in decoded['burst']:
-        tag = f"bursts {b['port_name']}@{b['baud_request']}"
+        tag = f"bursts {b['port_name']}@{b['baud_request']} load {b['load']}"
         if b['open_status'] != 1 or b['close_status'] != 1 or b['status'] or b['mismatches']:
             out.append(f"{tag}: open {b['open_status']} close {b['close_status']} status {b['status']:#x} wrong {b['mismatches']} "
                        f"fault {b['fault']}/{b['fault_detail']:#x}")

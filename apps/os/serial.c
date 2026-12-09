@@ -65,6 +65,7 @@ enum fault_step { F_NONE, F_PARENT=1, F_CLOCK, F_GATE, F_PINS, F_RESET, F_BEGIN,
     F_CLOSE_GATE, F_CLOSE_PINS, F_CLOSE_CLOCK, F_ISR, F_TX, F_CONTROL, F_MEMORY };
 
 struct port {
+    unsigned yield;   /* the early wake readied a task on this core: yield when the handler ends */
     const struct a733_uart_port_data *data;
     const struct sunstone_serial_route *route;
     struct gicv3_spi gic;
@@ -202,6 +203,16 @@ static void isr_fault(struct port *p,int state)
     os_application_wake_task_from_isr(p->waiter,(long *)&woken);
     portYIELD_FROM_ISR(woken);
 }
+/* A receive cause is known, the FIFO not yet drained: wake the reader now, so that its processing overlaps the drain (the
+ * bytes reach the ring one at a time). The wake after the drain follows in irq(). */
+static void early_wake(void *context)
+{
+    struct port *p=context;
+    atomic_fetch_add_explicit(&event_seq,1,memory_order_release);
+    BaseType_t woken=pdFALSE;
+    os_application_wake_task_from_isr(p->waiter,(long *)&woken);
+    if(woken)p->yield=1;
+}
 static void irq(unsigned n)
 {
     struct port *p=&ports[n];
@@ -213,12 +224,13 @@ static void irq(unsigned n)
         return;
     }
     const int served=a733_uart_stream_irq(&p->stream,ticks);
-    if(served<0){isr_fault(p,p->uart.state);return;}
-    if(!served)return;
+    if(served<0){p->yield=0;isr_fault(p,p->uart.state);return;}
+    if(!served){p->yield=0;return;}
     atomic_fetch_add_explicit(&event_seq,1,memory_order_release);
     BaseType_t woken=pdFALSE;
     _Static_assert(sizeof(woken)==sizeof(long),"BaseType_t is long");
     os_application_wake_task_from_isr(p->waiter,(long *)&woken);
+    if(p->yield){p->yield=0;woken=!pdFALSE;}
     portYIELD_FROM_ISR(woken);
 }
 void os_serial_irq_uart2(void){irq(2);}
@@ -439,6 +451,7 @@ static void open_port(struct port *p,unsigned n)
     /* The interrupt: live first, then the line (which the teardown masks from here on). */
     a733_uart_stream_init(&p->stream,&p->uart,p->memory,p->format.rx_bytes,p->scratch,
         p->format.trace?(struct ss_serial_event *)(p->memory+p->format.rx_bytes):NULL,p->format.trace);
+    p->stream.early=early_wake;p->stream.early_context=p;p->yield=0;
     atomic_store_explicit(&p->live,1,memory_order_release);
     stage=S_IRQ;
     r=0;
