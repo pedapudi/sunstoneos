@@ -178,13 +178,237 @@ prediction matches ffmpeg's own encoder to 0.3 dB); the device quantises the DC 
 few blocks have AC energy and the DC rule shows alone. The next run encodes a textured frame, which exercises every coefficient position,
 and the prediction then gets the measured DC rule as a stated, tested model of the part.
 
+## Stage 2 so far: streaming on one open, board result
+
+Interface: `ss_video_encode_submit` and `ss_video_encode_reap` queue pictures (four ahead) on one open; `ss_video_encode_jpeg` is one
+picture through the same queue. The application's two regions are mapped for the device whole, once, so a ring of pictures inside them
+costs no mapping; each picture's extents are page aligned, the output capacity is the job's, and the owner cleans the picture's lines and
+cleans-and-invalidates the output's by range. Picture 0 runs the executor's full sequence. Each later picture starts with one batch of 8
+stores (the 6 words that carry the job, the output bit position and the trigger, plain stores to the Device mapping and one barrier) and finishes under one hold
+(status, acknowledgment, bit count). While the device encodes picture n the owner prepares n+1; at the interrupt it finishes n, starts n+1
+and only then does n's remaining work.
+
+Run `1796820439367476694-a5bd70ae` (port 3-1), 64 pictures of 640 by 480 at quality 75, three smooth for every textured one:
+
+| Term | Value |
+| --- | --- |
+| Pictures per second | 864 (device bound: 1.123 ms encode plus 26 us between pictures) |
+| Latency, submit to answer, queue of 4 | median 2.30 ms, p99 2.83 ms |
+| Device idle between pictures | 25.9 us mean, 26.9 us worst |
+| Owner CPU time per picture | 230 us median, 779 us p99 (the first pictures of the ring) |
+| Smooth pictures, fast start against full sequence | all 64 bit for bit equal: the quantiser and the reset persist |
+
+**What a later picture writes, and the check.** The first stream run wrote the 24 programming words and the trigger. Writing only the 6 job words
+(the three picture addresses, the output start, end and capacity) and the trigger failed on the board: the pictures after the first grew by
+a picture each, because the part advances the output bit position (0xb88) through a picture. That word and the job words and the trigger are the 8
+stores; the 17 others hold their values, the quantiser, resets and enables among them, which the run showed with every smooth picture bit for bit equal
+to the full sequence's. `checks/video-encode-stream.py` guards this on the host: against a model of the registers it proves the
+register file after a stream start equals the full sequence's for the same job, that the words written are the ones that differ between two
+jobs' full sequences (derived by comparison) plus 0xb88 and the trigger, then the acknowledgment, in one batch hold and one finish hold; it reads the
+AArch64 assembly of the batch write for one DSB SY, the stores with none between, and one DSB SY after; and it refuses 12 mutants: each barrier
+dropped or moved, a stale address, an address or the capacity left out, the bit position left out, a constant word or the quantiser rewritten,
+the trigger first and the batch split into holds. A model of storage cannot show a register that the part advances; the board run did.
+
+**What the device's quantiser does.** The textured picture (hashed noise on every sample) gives every coefficient position energy. Its PSNR is
+31.22, 35.15 and 35.13 dB against the standard quantiser's prediction of 31.23, 35.17 and 35.15, within 0.05 dB. AC levels differ from the
+standard rounding in 4% (luma, low positions) and 1% (chroma) of coefficients, and by one level at most. The DC level follows a clean threshold: with c the DC
+coefficient and r the remainder of c divided by the divisor q, the device raises the level from r = 3.5625 for luma at q = 8 (standard 4) and
+from r = 6.5625 for chroma at q = 9 (standard 4.5), with no block on the wrong side of it in 4,800 and 1,200 blocks. That is the cause of the smooth
+picture's chroma gap: its energy is nearly all DC. Two divisors fix two points; the grid's pictures at other qualities supply two more for luma, below.
+
+**The rule in the prediction.** The host's prediction now carries the measured rule (`DC_THRESHOLD` in apps/venc-check/host.py), keyed by the plane's
+kind and the DC divisor, each entry cited to the run that measured it: luma q=8 from 3.5625 and chroma q=9 from 6.5625 (the textured picture, 4,800 and
+1,200 blocks with none on the wrong side); luma q=16 from 7.5625 and q=32 from 15.625 (the 320 by 240 and 176 by 144 grid pictures, intervals of 0.125 and
+0.25). Luma's shift from the standard threshold is -0.44 at q=8 and 16 and -0.38 at q=32, near a constant; chroma's is +2.06 at q=9 and the grid's
+chroma intervals at q=17 and q=34 lie well below the standard threshold (4 to 5 of 8.5, and 12 to 14 of 17), so chroma is not a constant shift and its
+rule is not yet known beyond q=9; where nothing is measured the model is the standard rounding, which says what has not been measured. Recomputed from run
+`1796819447733440205-86e48741` and the later runs' output with no new run: the smooth 640 by 480 picture's chroma PSNR is 53.27 and 53.30 dB against a
+prediction of 53.10 and 53.15 (0.17 dB, the device slightly above), luma 48.36 against 48.45, and the textured picture's 31.22, 35.15 and 35.13 against 31.23, 35.15
+and 35.13 (0.01 dB). The earlier 0.83 dB chroma miss was the standard rounding's, not the device's.
+
+## The grid: any size, quality and format
+
+The part takes any picture whose sides are 1 to 8,192 (at most 64 megapixels), a stride of at least the width, one of the four 4:2:0 formats
+(NV12, NV21, I420, YV12) and a quality from 10 to 99; `ss_video_encode_caps` reports it, and a job outside it is refused with the step
+`ENCODE_PARAMS`. The library raises a quality below 10 to 10 and lowers 100 to 99, so the driver refuses what it would approximate.
+
+**Derivation.** `tools/jpeg-encode-trace.py` runs the pinned library's own instructions (the stage 1 trace, generalised in size, stride, format
+and quality) and records every register write and the file header. Each register is a closed form of the picture; the forms hold for every
+picture of the grid (checks/video-encode-grid.py compares the executor with the library for 30 pictures, refuses 7 and refuses 16 mutants):
+
+| Register | Value |
+| --- | --- |
+| ENCPP+0x00, +0x2c | the size in 8-pixel units: ceil(width / 8) and ceil(height / 8), packed high to low in +0x00 and swapped in +0x2c |
+| ENCPP+0x04, +0x14 | ceil(width / 16), the 16-pixel columns, in bits 31:16 and alone |
+| ENCPP+0x08 | 0x00020001 with the format code in bits 31:24: NV12 0x00, NV21 0x20, I420 0xc0, YV12 0xd0 |
+| ENCPP+0x78, +0x7c, +0x80 | luma at the picture's address; the chroma at stride * height beyond it; the third plane a quarter of that beyond the second |
+| ENC+0x04 | 0xc0000000 and the DC reciprocals: 1024 / q rounded for the chroma DC divisor (bits 25:16) and the luma one (bits 15:0) |
+| ENC+0xbe4 | the 128 quantiser words, luma then chroma in natural order: (q >> 1) << 16, then 65536 / q + 1 limited to 0xffff |
+| the file | the 623-byte header, with the two tables of the quality (the standard tables scaled by 5000 / q below 50, 200 - 2 q from there, rounded and limited to 1 to 255), the frame header's height and width, and the standard Huffman tables |
+
+The chroma at stride * height and the third plane at a quarter beyond it describe NV12 and NV21 as well (the library programs the same
+addresses for every format); the board runs confirmed the four layouts. The part reads whole 16 by 16 blocks: the right-hand columns of a
+partial block come from the stride's padding and the bottom rows from whatever follows the picture, and the header's size crops them. A picture whose
+height is not a multiple of 8 therefore has a last block row that the host cannot predict; the host judges the blocks that lie inside.
+
+**Stream starts.** A picture after the first writes the job words, then the size and format words only when they differ from the previous picture's,
+then the DC reciprocals and the 128 quantiser words only when its quality differs (checks/video-encode-stream.py proves the register file equals the
+full sequence's over such chains).
+
+**Board result** (run `1796824409619545820-6fd9fb67`, port 3-1). The eight grid pictures: 1280 by 720 NV12 q75, 1920 by 1080 I420 q90 (264,760
+bytes), 320 by 240 NV21 q50, 176 by 144 YV12 q25, 100 by 50 NV12 q75 on a stride of 112, 64 by 64 I420 q99, 640 by 480 NV21 q10, and 1024 by 16 YV12 q75
+all produced files with the right frame header and tables, whose whole-block PSNR is within 2 dB of the prediction (or above 45 dB, where the standard pipeline
+is nearly exact and the gap is not a judgement of the device). Streams:
+
+| Picture size | Pictures per second | Encode | p99 latency (queue of 4) | Owner CPU per picture |
+| --- | --- | --- | --- | --- |
+| 640 by 480 | 871 | 1.123 ms | 2.30 ms | 69 us, 6 percent of the encode |
+| 1280 by 720 | 296 | 3.353 ms | 6.76 ms | 120 us, 3.6 percent |
+
+The device idles 25 us between pictures. The digest of the file is now optional (`SS_VIDEO_ENCODE_HASH`): software SHA-256 of a 53 KB file was
+0.4 ms of the 0.72 ms the owner first spent per 720p picture.
+
+## H.264 (stage 3)
+
+### The reference model and what it fixes
+
+`tools/h264-encode-trace.py` runs the pinned library's own H.264 instructions (`H264EncOpenVer2`, `H264SetParameterVer2`, `H264InitVer2`,
+`H264EncEncodeVer2`) in isolated Unicorn for a picture of any size, stride and format, with the parameters of the stage 1 reference: CAVLC, fixed
+QP 26, 30 frames a second, one reference picture, a 2,000,000 bits a second rate, the level that the picture needs, a 4 MiB output ring (a 1 MiB ring
+fails the library's own free-space guard) and, by default, profile 100. It is the stage 3 reference model of 2026-10-21 with its inputs generated. It
+records every register write, every allocation and, after each picture, the memory. A picture from 96 by 48 up to 4096 by 2304 encodes (an IDR and a P
+picture: 72 writes each). The library fails to initialise at 64 by 64, 96 by 32 and 2048 by 16 (it accepts 72 by 96 and 96 by 48); the executor starts at 96 by 48 as a limit of this stage, and the
+level table of the model ends at 36,864 macroblocks (level 5.2), so those are the executor's limits, refused rather than approximated. The sides must be
+even, because the stream crops in units of two pixels.
+
+The executor (`drivers/video/a733_video_h264_encode.c`) takes everything from the picture, and `checks/video-encode-h264.py` requires it to equal
+the library for 39 pictures (sizes that are and are not multiples of 16, strides beyond the width, the four formats; the buffer sizes, the 68
+programming words of the IDR and of the first P picture, the miscellaneous buffer's contents and the parameter sets) and refuses 11 pictures outside its
+limits; 28 mutants, each changing one rule, must make a picture of the grid differ.
+
+| Word or buffer | Rule |
+| --- | --- |
+| ENCPP+0x00, +0x04, +0x08, +0x14, +0x2c, +0x7c, +0x80 | as the JPEG executor's: 8-pixel units, 16-pixel columns, the format code in bits 31:24 (an IDR sets bit 17 of +0x08, a P picture does not), the planes by stride and height |
+| ENC+0x08 | 0x1a, with k = ceil(macroblock columns / 48) in bits 11:10, and bit 8 on a P picture whose 16-aligned width is above 192 |
+| ENC+0x48, +0x4c (a P picture of aligned width above 192; 0 below) | with a the 16-aligned width: floor(3 a / 80) and floor(a / 160), floor(a / 5) and floor(13 a / 80), as 16-bit pairs |
+| ENC+0x88, 0x80, 0x84, 0x8c | the bit position after the CPU-written slice header (80 bits for an IDR, 72 for a P picture, from the ring offset of the picture), the ring's start and end addresses, and its size in bits |
+| ENC+0xba0, 0xba4 | the reference picture's luma and chroma, in 256-byte units; 0xbb0, 0xbb4 the picture being built; 0xbb8, 0xbbc the two auxiliary buffers (reference, current); 0xbc0, 0xbc4 the line buffers; 0xb9c the miscellaneous buffer. Picture k builds into pair k mod 2 and references the other; an IDR names pair 0 as both |
+
+Buffer sizes, from the allocation code (`H264InitVer2`, anchors in [h264-encode-native.md](../h264-encode-native.md)), with w16 and h16 the sides rounded up to 16,
+mw and mh in macroblocks, and pitch = w16 rounded up to 32:
+
+| Buffer | Bytes |
+| --- | --- |
+| Reconstruction (two) | luma: ((h16 + 71) & ~63) * pitch, then chroma: (((h16 + 127) & ~127) * pitch) / 2 (0x24b8c; the chroma plane starts at the luma plane's size) |
+| Auxiliary (two) | (2 * (mw rounded up to 32) + 32 * ceil(mw / 48)) * ((h16 + 72) / 8) (0x250c4) |
+| Line (two) | 8 * w16 (0x25278) |
+| Miscellaneous | 500 + 12 * mh (0x25324) |
+
+The library allocates the auxiliary buffers only when a field it sets at open (offset 0x268 of its state) exceeds 5,734, and the second line buffer only when that
+field exceeds 131,087 or the width reaches 2048. The harness leaves the field above both for every size of the grid, including 96 by 48. I did not identify what the field
+holds (it is not the pixel count); the executor is the configuration in which both are allocated.
+
+### What the device writes into the miscellaneous buffer, and what it does not need
+
+The library writes the miscellaneous buffer before every picture (h264EncFrame, 0x2b2dc to 0x2b540): the first 512 bytes are the per-row weights it reads (zero
+here, so every row weighs 1) and then, for each macroblock row but the last, six 16-bit words, the running total of the weights scaled by 38, 26, 45, 19, 51
+and 13 over 32 and stored in the order 0, 2, 4, 1, 3, 5. `a733_h264_encode_misc` writes the same bytes; the check compares them with the library's for every
+size. On the board the output of the stream was byte for byte the same with and without them (runs 1796827255391715849-b5022301 and 1796827667786622794-539caec8), so at a fixed
+quantiser the rate unit does not use the table; the executor writes it because the library does and the part is documented by the library, not by its use.
+
+### The parameter sets: the device codes High profile
+
+The first two board streams were rejected by ffmpeg at the first macroblock (an intra 4x4 mode that needs a left neighbour; luma PSNR 16 dB). The
+register file was the library's, so the cause was in what describes the stream. Parsing the first macroblock by hand showed the extra bit that a High
+profile intra macroblock carries after its type: the device always codes `transform_size_8x8_flag` and the 8x8 tools. The registers that the library writes
+do not depend on the profile (the traces for profiles 66, 77 and 100 differ only in the CPU-written parameter sets), so a Baseline or Main header describes a
+stream the device does not write. The executor writes the sets the library writes for profile 100: level, 4:2:0 at 8 bits, one reference, `direct_8x8_inference_flag` 1, the crop
+of the padding in units of two pixels, and in the picture parameter set the 8x8 transform on (`a733_h264_encode_headers`; the check compares it with the library for every size). With these
+the same bytes decode, all 36 pictures, with no complaint from ffmpeg.
+
+The slice header's first bytes are written by the CPU into the ring (`a733_h264_encode_prefix`): for an IDR picture a start code, the NAL header and 40 bits (first
+macroblock 0, slice type 7, frame number 0, picture order count 0, no long-term marking, QP delta 0, the deblocking filter on); for a P picture a start code, the
+header and the frame number k and picture order count 2k of its place in the sequence. The sequence parameter set, picture parameter set and the IDR slice are one access unit; the
+service copies the parameter sets to the front of every IDR access unit.
+
+### The service
+
+One coded sequence is an IDR picture and up to 29 predicted ones (the 12-bit counters and the library's own key interval); `SS_VIDEO_ENCODE_KEY` starts a new sequence at
+any picture and the owner starts one after the 29th. The picture size is fixed for the open: the first picture's size sets the sizes of the owner's buffers,
+which the part's reconstruction memory requires. The owner takes the ring (4 MiB, cached memory with its lines maintained by range), the two reconstructions,
+the two auxiliary and line buffers and the miscellaneous buffer from the ledger once, each between two device pages that no master maps, and attaches master 3 with the application's input region (read
+only, mapped whole, as for JPEG) and those nine extents. Each picture is served alone, on the shared encoder's cold start and identity:
+
+1. prepare: the picture's parameters against the part, its regions against the ledger, the range clean of the input;
+2. start: the library's sequence on the shared encoder (the executor, `a733_h264_encode_platform_attach`: reset, enables, the 68 words, the status clear, the header handshake of a P picture), the CPU
+   writing the slice header and the miscellaneous table first, INTID 80 armed before the trigger;
+3. wait for INTID 80; the executor reads the status and the bit count, the owner acknowledges the completion;
+4. the fault scan of master 3, the ring's range dropped from the cache, the parameter sets (IDR) and the entropy data copied into the application's output region;
+5. the answer: size, status, stamps, and `SS_VIDEO_ENCODE_DONE_KEY` for an IDR picture.
+
+A picture that does not fit its output slot is refused (the stream goes on, and the application sees the sizes in the answer); a picture needing more than 2 MiB cannot be written (the ring is 4 MiB and
+the executor starts a picture at most 2 MiB into it).
+
+### Board results (640 by 480 and 1280 by 720, PLL_VE1 at 624 MHz, 36 pictures each, port 3-1)
+
+| | 640 by 480 (run 1796828064590632531-81b03e91) | 1280 by 720 (run 1796828405693091129-3f2a7810) |
+| --- | --- | --- |
+| Pictures per second | 628 | 277 |
+| Device time per picture | 1.00 ms | 2.97 ms |
+| Latency from submit to answer | median 1.59 ms, p99 3.18 ms | median 3.61 ms, p99 6.50 ms |
+| Owner CPU per picture | median 0.59 ms, first 2.24 ms | median 0.63 ms, first 3.77 ms |
+| IDR / predicted picture | 9.7 KB / 4.9 KB | 38.4 KB / 17.5 KB |
+| ffmpeg decode, PSNR against the source | none rejected; luma 45.7 to 47.1 dB, Cb 47.4 to 49.5, Cr 40.1 to 49.1 | none rejected; luma 44.2 to 45.6 dB, Cb at least 47.5, Cr at least 40.2 |
+
+The prediction before the first run said the QP 26 error would put the PSNR near 36.6 dB (the mean square of a uniform quantiser with step 13); the measured
+46 dB is 9 dB higher because the test picture is smooth and most blocks code no residual. The prediction for the 1280 by 720 IDR size (28 KB) was low; the device time followed
+the macroblock count (3,600 against 1,200: 3.0 ms against 1.0 ms).
+
+### The fast start of a predicted picture
+
+The device idled about 0.6 ms between pictures, 37 percent of the 1.6 ms period at 640 by 480: each picture ran the executor's whole sequence, 85 register accesses each under its own
+register-lock hold. In the library's run, two consecutive predicted pictures differ in ten registers only: the three source plane addresses (ENCPP+0x78, 0x7c, 0x80), the
+reference and reconstruction pair (ENC+0xba0, 0xba4, 0xbb0, 0xbb4), the two auxiliary buffers (0xbb8, 0xbbc) and the bit position (0xb88); the reset, the enables, the
+other 58 words and the status clear repeat. A predicted picture after a predicted picture (the third of a sequence and later) therefore starts with one batch of those words
+under one register-lock hold, then the header handshake (0xb20 = 0xf, 0xb18 = 0x601) and the trigger (`a733_h264_encode_fast_pairs`; the executor's FAST state).
+The batch also writes the ring's start, end and size words (0xb80, 0xb84, 0xb8c): the first board run with the ten words alone returned units
+without their slice headers from the third picture, because the device advances the writer's registers as it encodes, which a register model such as the trace
+cannot show; the JPEG executor restarts all four writer words for each picture for the same reason (the second run, with 13 words, is byte for byte the full sequence).
+
+`checks/video-encode-h264-fast.py` shows the same on the host: the register file after an IDR picture and three predicted ones is equal in the full
+and the fast run for seven sizes; the fast words equal the library's final values; the last picture's writes are exactly the 13 words, the handshake, the trigger and the
+acknowledgment of the status; the picture after an IDR is not started fast; 8 mutants (a word left out, a fast start after the IDR or for every picture, the batch not written) are refused.
+
+| | full sequence | fast start |
+| --- | --- | --- |
+| 640 by 480: pictures per second | 628 | 871 |
+| 640 by 480: owner CPU per picture, median | 589 us | 104 us |
+| 640 by 480: device idle between pictures | 591 us | 147 us |
+| 1280 by 720: pictures per second | 277 | 316 |
+| 1280 by 720: owner CPU per picture, median | 634 us | 149 us |
+| 1280 by 720: device idle between pictures | 638 us | 193 us |
+
+Runs 1796829333865379295-f33c688f and 1796829691347889894-77fe8b17: the access units are byte for byte those of the full sequence (186,204 and 672,860 bytes), so the device needs no
+reset or enable between predicted pictures. The prediction of 250 us for the owner and 800 pictures per second at 640 by 480 was exceeded; what remains is the copy of the access unit, the
+acknowledgment and the interrupt arming, and the unit's first pictures (an IDR picture and the first predicted one use the full sequence: 2.3 ms of owner time at 640 by 480).
+
+### The service's host check
+
+`checks/video-encode-service.py` (with `checks/os-venc-service.c`) runs the service's own owner task, its encode binding and both executors on the host runtime against a model of the
+encoder's registers and interrupt. The cold start and close of the binding are checked by `checks/video-encode-cold.py` and are one recorded call here. Six cases: open and close (the
+second open after a close is refused); an H.264 stream of nine pictures with the queue kept full, answered in submission order, each unit holding its own picture's marker, the first and the requested pictures
+IDR with the parameter sets in front, then the refusals (an odd side, a height or width below the minimum, another size, a quality, an output too small for the unit, the other codec) each answering -1 with its step and the stream
+going on; a JPEG stream and the refusal of an H.264 picture after it; a completion interrupt that never comes (the picture and every one queued behind it fail, the service is FAULT, a submit is refused, the application's close runs the binding's close once, faulted, and
+answers -1, the first fault is kept); and the supervisor's quiesce step of an open and of a faulted service. Five mutants (the codec not latched, another size accepted, the queue left standing by a fault,
+the parameter sets left out, the completion not acknowledged) must each fail a case.
+
 ## Stages
 
 1. One JPEG encode of a 640 by 480 frame generated on the board, decoded on the host and compared by PSNR with the
    source (above). The JPEG programming is the pinned vendor trace's, which has never run on a board, so the first run tests it as
    well as the clock; a bad picture will show in the output and the record.
 2. Repeated frames of any size, quality and format on one open (below).
-3. H.264, from the existing binding.
+3. H.264: the executor for any size, the service stream and the board streams at 640 by 480 and 1280 by 720 (above).
 
 ## Stage 2 plan
 

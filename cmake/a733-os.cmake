@@ -49,6 +49,21 @@ elseif(SUNSTONE_APPLICATION STREQUAL "venc-check")
     LIBRARIES sunstone-a733-os-video-encode)
   target_compile_definitions(sunstone-a733-os-video-encode PRIVATE SUNSTONE_VIDEO_ENCODE_MEASURE=1)
   add_sunstone_image(sunstone-a733-os-venc-check LIFETIME ${os_lifetime} APPLICATION venc-check)
+elseif(SUNSTONE_APPLICATION STREQUAL "venc-h264")
+  # The encoder's H.264 board check: one stream of one picture size per open (docs/designs/video-encode.md, "The H.264 service").
+  # Configure -DSUNSTONE_VENC_H264_WIDTH and -DSUNSTONE_VENC_H264_HEIGHT for a size other than 640 by 480.
+  if(NOT SUNSTONE_VENC_H264_WIDTH)
+    set(SUNSTONE_VENC_H264_WIDTH 640)
+  endif()
+  if(NOT SUNSTONE_VENC_H264_HEIGHT)
+    set(SUNSTONE_VENC_H264_HEIGHT 480)
+  endif()
+  add_sunstone_application(venc-h264
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/venc-check/h264.c"
+    LIBRARIES sunstone-a733-os-video-encode)
+  target_compile_definitions(venc-h264 PRIVATE VENC_H264_WIDTH=${SUNSTONE_VENC_H264_WIDTH}u VENC_H264_HEIGHT=${SUNSTONE_VENC_H264_HEIGHT}u)
+  target_compile_definitions(sunstone-a733-os-video-encode PRIVATE SUNSTONE_VIDEO_ENCODE_MEASURE=1)
+  add_sunstone_image(sunstone-a733-os-venc-h264 LIFETIME ${os_lifetime} APPLICATION venc-h264)
 elseif(SUNSTONE_APPLICATION STREQUAL "g2d-check")
   # Declares the G2D device: the session grants it and the image routes INTID 83 (docs/g2d-os.md).
   add_sunstone_application(g2d-check

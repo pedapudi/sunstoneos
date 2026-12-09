@@ -69,7 +69,7 @@ int main(int argc,char**argv)
     FILE*f=fopen(argv[1],"rb");assert(f);
     uint8_t *data=calloc(1,65536);assert(data);
     size_t size=fread(data,1,65536,f);assert(!ferror(f) && size && size<65536);fclose(f);
-    struct a733_video_jpeg_ops ops={now,acquire,prepare,read_reg,write_reg,finish};
+    struct a733_video_jpeg_ops ops={now,acquire,prepare,read_reg,write_reg,finish,0};
     struct a733_video_jpeg_job job={data,(uint32_t)size,0x81000000,65536,0x82000000,2048,0x83000000,1024};
     for(unsigned fail=0;fail<=8;++fail) {
         struct model m={.fault=fail};struct a733_video_jpeg_run r={0};

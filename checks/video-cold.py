@@ -45,6 +45,7 @@ CHECK_INPUTS = ['drivers/video/a733_video_platform.c', 'drivers/video/a733_video
                 'checks/a733-pmic.c', 'include/a733_pll_lock.h', 'include/a733_video_platform.h', 'include/a733_video_unit.h',
                 'include/a733_power_domains.h', 'include/a733_power_domain_row.h', 'apps/jpeg/fixture.py',
                 'apps/jpeg/fixtures.json']
+LOG_SHA256 = '58ebb5de9912c5c19c82363f51375300ea653df9cf3381721612971ccf233707'
 MUTANTS = [
     ('drivers/video/a733_video_unit.c', 'if(u->ops.read(u->cookie,a,v)!=1){u->uncertain=1;return -1;}',
      'if(u->ops.read(u->cookie,a,v)!=1)return -1;', 'unlocked read failure not uncertain'),
@@ -141,6 +142,12 @@ MUTANTS = [
      '    for(unsigned i=0;i<15;++i)\n'
      '        if(!check(u,a733_video_rom_identity[i].address,UINT32_MAX,a733_video_rom_identity[i].word))return 0;\n'
      '    for(unsigned i=0;i<3;++i)if(rd(u,CCU+gate[i],&p->cold.entry_gates[i])!=1)return 0;\n', 'ROM identity read under the lock'),
+    # The programming's batches (drivers/video/a733_video_jpeg_run.c, a733_video_platform.c).
+    ('drivers/video/a733_video_jpeg_run.c', '#define BATCH_WORDS 64u', '#define BATCH_WORDS 32u', 'chunks of 32 words'),
+    ('drivers/video/a733_video_jpeg_run.c', 'pairs[n][0]=off;pairs[n][1]=value;++n;', 'pairs[n][0]=off;pairs[n][1]=value+1u;++n;',
+     'a batch value changed'),
+    ('drivers/video/a733_video_platform.c', '    if(lock(u)!=1)return fail(u);\n    if(a733_video_unit_write_batch(u,VE,pairs,n)!=1)return -1;\n    return unlock(u);',
+     '    if(a733_video_unit_write_batch(u,VE,pairs,n)!=1)return -1;\n    return 1;', 'a batch outside the register lock'),
 ]
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -195,6 +202,10 @@ assert len(format_old) == 1
 packed = b''.join(struct.pack('<2I', int(w[2], 16) | int(w[3]) << 24, int(w[4], 16)) for w in log)
 write_log = dict(format_old=format_old[0], sha256=hashlib.sha256(packed).hexdigest(),
                  writes=[[int(w[2], 16), int(w[3]), int(w[4], 16)] for w in log])
+# The batched programming writes the board-qualified decode's 661 writes in the same order with the same values: the digest of the log as the
+# single-write path made it (which the board's run 1794742351867366265-ef057195 matched write for write, apart from the two words that
+# host.py recomputes from the board's readings).
+assert write_log['sha256'] == LOG_SHA256, write_log['sha256']
 (out / 'write-log.json').write_text(json.dumps(write_log) + '\n')
 assert sum(line.startswith('fault') and ' closed' in line for line in runs['cold']) == 4
 holds = [line for line in runs['cold'] if line.startswith('holds ')]
@@ -209,7 +220,16 @@ for i, (path, old, new, name) in enumerate(MUTANTS):
     build(root, binary, root / 'build.log')
     result = model(binary)
     (root / 'run.log').write_text(result.stdout + result.stderr)
-    assert result.returncode != 0, ('mutant survived', name)
+    # A mutant that changes the programming's values passes the model's own assertions; the digest of its decode's log shows it.
+    if result.returncode == 0:
+        again = model(binary, '--reset')
+        lines = [line.split() for line in again.stdout.splitlines() if line.startswith('write ')]
+        digest = hashlib.sha256(b''.join(struct.pack('<2I', int(w[2], 16) | int(w[3]) << 24, int(w[4], 16)) for w in lines)).hexdigest()
+        if again.returncode == 0 and digest == LOG_SHA256:
+            assert False, ('mutant survived', name)
+        (root / 'run-reset.log').write_text(again.stdout[-2000:] + again.stderr[-2000:])
+    else:
+        assert result.returncode != 0
     refused.append(dict(source=path, mutant=name))
 record = dict(rom_sha256=ROM_SHA256, fixture_sha256=hashlib.sha256(jpeg.read_bytes()).hexdigest(), runs=runs, holds=holds,
               write_log_sha256=write_log['sha256'],
