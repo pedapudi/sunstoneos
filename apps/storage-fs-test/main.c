@@ -4,7 +4,7 @@
  * only below SFQ_DIR inside the scratch card's FAT32 partition. The second input selects a mode (a little-endian u32):
  *   1  the functional pass (create, append, fsync, close, reopen, SHA-256 read-back, rename, replace, unlink, across unmount and
  *      mount), then sequential writes at three request sizes with their latencies; every file is read back and deleted;
- *   2  the power-loss writer, lifetime 1: wait until CUT_WINDOW_US before the session's own deadline, then stream into SFQ_CUT_LOG
+ *   2  the power-loss writer, lifetime 1 (the u32 at byte 8 of the mode input, when nonzero, is the bytes between fsyncs): wait until CUT_WINDOW_US before the session's own deadline, then stream into SFQ_CUT_LOG
  *      with an fsync every SYNC_EVERY bytes and a marker after each. The OS ends the session at its deadline, in the middle of a
  *      flush. No result is returned;
  *   3  the power-loss check, lifetime 2: mount (the volume is dirty, so recovery runs), read the markers and the data file back,
@@ -208,7 +208,8 @@ void storage_fs_main(const struct ss_grant *grant)
     const uint64_t cut_at = finish_by - CUT_WINDOW_US;
     if (!finish_by || finish_by < CUT_WINDOW_US || ss_counter_ticks() * 1000000u / COUNTER_HZ >= cut_at) { r.status = E_CUT; finish_report(); }
     while (ss_counter_ticks() * 1000000u / COUNTER_HZ < cut_at) { ss_progress(); ss_usb_wait(2000); }
-    rc = sfq_cut_writer(&env, 512 * MIB, SYNC_EVERY);
+    const uint64_t sync_every = m[8] | m[9] << 8 | m[10] << 16 | (uint64_t)m[11] << 24;      /* the mode input's second word: bytes between fsyncs (0: SYNC_EVERY) */
+    rc = sfq_cut_writer(&env, 512 * MIB, sync_every ? sync_every : SYNC_EVERY);
     if (rc) { r.status = E_FS; r.detail = (uint64_t)-rc; finish_report(); }       /* an error before the cut: report it */
     for (;;) { ss_progress(); ss_usb_wait(2000); }                                 /* the cap came first: wait for the deadline */
 }

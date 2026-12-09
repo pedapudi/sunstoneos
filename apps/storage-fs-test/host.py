@@ -28,8 +28,9 @@ CUT = ('cut_marker cut_size cut_records cut_bad_records cut_mismatches cut_first
 TAIL = 'cpu_hz app_core'.split()
 
 
-def mode_input(mode):
-    return struct.pack('<I', mode).ljust(4096, b'\0')
+def mode_input(mode, param=0):
+    """The mode input: the mode (u32), a zero word and, for mode 2, the bytes between fsyncs (u32 at byte 8; 0 selects 1 MiB)."""
+    return struct.pack('<III', mode, 0, param).ljust(4096, b'\0')
 
 
 def _mix(x):
