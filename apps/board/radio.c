@@ -238,22 +238,25 @@ static int event_work(void *cookie)
 #endif
 #ifdef SUNSTONE_A733_RADIO_IRQ
 /* The local exchange's phases (struct a733_radio_phases), timed by the owner from the client's lan_phase. */
-static void phase_counts(const struct board_radio *r,uint64_t c[5])
+static void phase_counts(const struct board_radio *r,uint64_t c[9])
 {
     const struct aic8800_network *n=&r->session.sockets.network;const struct aic8800_sdio_transport *t=&r->session.transport;
     c[0]=n->tx_bus_completions;c[1]=n->rx_packets;c[2]=n->tx_refused;c[3]=t->flow.holds_reserve;c[4]=t->flow.holds_cap;
+    for(unsigned i=0;i<4u;++i)c[5+i]=r->profile[i];
 }
 /* Writes the phase being timed as it stands at now. */
 static void phase_close(struct board_radio *r,uint64_t now)
 {
     if(r->phase_seen-1u>=4u)return;
 #define u32(v) ((v)>UINT32_MAX?UINT32_MAX:(uint32_t)(v))
-    uint64_t c[5];phase_counts(r,c);
+    uint64_t c[9];phase_counts(r,c);
     struct a733_radio_phase *p=&r->phases.phase[r->phase_seen-1u];
     p->us_window=u32(now-r->phase_at);
     for(unsigned i=0;i<4u;++i)p->us_wait[i]=u32(r->phase_wait[i]);
     p->sent=u32(c[0]-r->phase_base[0]);p->received=u32(c[1]-r->phase_base[1]);p->refused=u32(c[2]-r->phase_base[2]);
     p->holds_reserve=u32(c[3]-r->phase_base[3]);p->holds_cap=u32(c[4]-r->phase_base[4]);
+    p->passes=u32(c[5]-r->phase_base[5]);p->session_polls=u32(c[6]-r->phase_base[6]);
+    p->us_poll=u32(c[7]-r->phase_base[7]);p->us_session=u32(c[8]-r->phase_base[8]);
 #undef u32
 }
 static void phase_follow(struct board_radio *r,uint64_t now)
@@ -957,7 +960,20 @@ static enum board_radio_result address_poll(struct board_radio *r,enum a733_radi
     address_record(r,AIC8800_ADDRESS_PUBLISHED|AIC8800_ADDRESS_FENCED);
     r->stage=SCANNED;report_progress(r);return publish(r,BOARD_RADIO_SCANNED);
 }
+static enum board_radio_result poll_once(struct board_radio *r);
+/* One owner pass; the event build also counts the pass and its time (struct a733_radio_phase). */
 enum board_radio_result board_radio_poll(struct board_radio *r)
+{
+#ifdef SUNSTONE_A733_RADIO_IRQ
+    const uint64_t began=sunstone_deadline_now_us();
+    const enum board_radio_result result=poll_once(r);
+    if(r&&r->self==r){++r->profile[0];r->profile[2]+=sunstone_deadline_now_us()-began;}
+    return result;
+#else
+    return poll_once(r);
+#endif
+}
+static enum board_radio_result poll_once(struct board_radio *r)
 {
     if(!r||r->self!=r||!r->constructed||
         xTaskGetCurrentTaskHandle()!=r->config.session.owner_task)return BOARD_RADIO_INVALID;
@@ -1011,7 +1027,13 @@ enum board_radio_result board_radio_poll(struct board_radio *r)
     enum a733_radio_session_result result;
     for(uint64_t start=now;;){
         struct progress before=progress(r);
+#ifdef SUNSTONE_A733_RADIO_IRQ
+        const uint64_t session_began=sunstone_deadline_now_us();
         result=a733_radio_session_poll(&r->session);
+        ++r->profile[1];r->profile[3]+=sunstone_deadline_now_us()-session_began;
+#else
+        result=a733_radio_session_poll(&r->session);
+#endif
         if((result!=A733_SESSION_PENDING&&result!=A733_SESSION_MANAGEMENT&&result!=A733_SESSION_NETWORK)||
             !advanced(r,&before))break;
         if(!a733_counter_clock_now(&r->config.shared->counter,&now))return retain(r);

@@ -208,10 +208,15 @@ _Static_assert(sizeof(struct a733_radio_station)==128,"station section");
  * data frame held for the chip's buffers, 2 an SD request in flight, 3 a frame queued and not held); the rest of the
  * window the owner ran. sent, received: frames put on the bus and received; refused: frames the adapter's queues
  * refused; holds_reserve, holds_cap: flow-control readings that held a frame at the buffer reserve or at the frame cap.
+ * passes: the owner's calls of board_radio_poll, and us_poll the time spent in them; session_polls: the radio session
+ * polls those passes made, and us_session the time spent in them (the transport, the SDIO host and the network service).
  * A phase not reached is zero. */
-struct a733_radio_phase { uint32_t us_window,us_wait[4],sent,received,refused,holds_reserve,holds_cap; };
+struct a733_radio_phase {
+    uint32_t us_window,us_wait[4],sent,received,refused,holds_reserve,holds_cap;
+    uint32_t passes,session_polls,us_poll,us_session;
+};
 struct a733_radio_phases { struct a733_radio_phase phase[4]; };
-_Static_assert(sizeof(struct a733_radio_phases)==160,"phases section");
+_Static_assert(sizeof(struct a733_radio_phases)==224,"phases section");
 #define A733_RADIO_DATA_COMPLETE 1u
 #define A733_RADIO_DATA_MALFORMED 2u
 #define A733_RADIO_DATA_STATUS 4u
