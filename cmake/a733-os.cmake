@@ -95,6 +95,12 @@ elseif(SUNSTONE_APPLICATION STREQUAL "memcpy-bench")
   add_sunstone_image(sunstone-a733-os-memcpy-bench LIFETIME ${os_lifetime} APPLICATION memcpy-bench)
 elseif(SUNSTONE_APPLICATION STREQUAL "dma-events")
   include("${SUNSTONE_SOURCE_ROOT}/apps/dma-events/cmake/application.cmake")
+elseif(SUNSTONE_APPLICATION STREQUAL "esp-flash")
+  if(NOT SUNSTONE_A733_OS_USB_CLASSES)
+    message(FATAL_ERROR "esp-flash needs SUNSTONE_A733_OS_USB_CLASSES=ON")
+  endif()
+  include("${SUNSTONE_SOURCE_ROOT}/apps/esp-flash/cmake/application.cmake")
+  add_sunstone_image(sunstone-a733-os-esp-flash LIFETIME return APPLICATION esp-flash)
 elseif(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
   add_sunstone_application(usb-empty-fail
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-empty-fail/main.c"

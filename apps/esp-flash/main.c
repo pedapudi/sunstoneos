@@ -1,0 +1,153 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* esp-flash: write the package in the session input `package` (apps/esp-flash/package.py) to the Espressif chip on USB
+ * serial, check every region's MD5 on the chip, reset it into the new firmware and run the package's console check.
+ *
+ * The result (struct result, decoded by host.py) holds the espflash report, which of the console expectations were met
+ * and the console text captured after the reset. The application finishes with that record whatever the outcome; it
+ * fails the session only when the input is unusable. */
+#include "esp_flash-app.h"
+#include "espflash.h"
+#include "espflash_package.h"
+#include "espflash_port.h"
+#include <string.h>
+
+#define MAGIC UINT64_C(0x31485346505345)   /* "ESPFSH1", checked by host.py */
+#define VERSION 1u
+#define CONSOLE_KEEP 4096u
+#define MAX_EXPECT 16u
+#define PROGRESS_WINDOW_US 2000000u   /* manifest.json deadlines.progress_window_us */
+
+struct result {
+    uint64_t magic;
+    uint32_t version, stage, status, expected, met, console_bytes, console_lost;
+    uint32_t interrupted;   /* 1: the package's interrupt_after stopped the write on purpose */
+    struct espflash_report report;
+    char console[CONSOLE_KEEP];
+};
+
+enum { STAGE_PACKAGE = 1, STAGE_CONNECT, STAGE_WRITE, STAGE_RUN, STAGE_CONSOLE, STAGE_DONE };
+
+static struct result result;
+static struct espflash_port port;
+static struct espflash flash;
+static struct espflash_package package;
+static struct espflash_memory input;
+
+/* Fault injection (package interrupt_after): each region's source passes reads through until the package's stored bytes
+ * read so far reach interrupt_after, then fails, which stops espflash_write in the middle of a region with sectors erased
+ * and partly written. */
+static struct interrupting { struct espflash_source inner; } interrupting[ESPFLASH_PACKAGE_REGIONS];
+static uint64_t read_so_far;
+
+static int interrupting_read(void *context, uint32_t pos, void *buffer, uint32_t bytes)
+{
+    const struct interrupting *s = context;
+    if(read_so_far + bytes > package.interrupt_after) return -1;
+    read_so_far += bytes;
+    return s->inner.read(s->inner.context, pos, buffer, bytes);
+}
+
+static void finish(uint32_t stage, int status)
+{
+    result.stage = stage;
+    result.status = (uint32_t)status;
+    ss_finish(&result, offsetof(struct result, console) + result.console_bytes);
+}
+
+static void keep(const uint8_t *data, size_t n)
+{
+    size_t room = CONSOLE_KEEP - result.console_bytes;
+    size_t take = n < room ? n : room;
+    memcpy(result.console + result.console_bytes, data, take);
+    result.console_bytes += (uint32_t)take;
+    result.console_lost += (uint32_t)(n - take);
+}
+
+static void capture_until(uint64_t deadline_us)
+{
+    uint8_t chunk[256];
+    for(;;) {
+        size_t n = espflash_port_read_until(&port, chunk, sizeof(chunk), deadline_us);
+        keep(chunk, n);
+        if(n < sizeof(chunk) && espflash_now_us() >= deadline_us) return;
+    }
+}
+
+static int contains(const char *text, size_t bytes, const char *needle, size_t n)
+{
+    for(size_t i = 0; n && i + n <= bytes; i++) if(!memcmp(text + i, needle, n)) return 1;
+    return 0;
+}
+
+/* Run the console script: "> CMD" sends CMD and a newline, "~ MS" captures for MS milliseconds, "? TEXT" is an
+ * expectation checked against everything captured. Capture continues until console_ms after the reset. */
+static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, uint32_t console_ms)
+{
+    struct { const uint8_t *text; uint32_t bytes; } expect[MAX_EXPECT];
+    uint32_t expects = 0;
+    for(uint32_t pos = 0; pos < bytes;) {
+        uint32_t end = pos;
+        while(end < bytes && script[end] != '\n') end++;
+        if(end - pos >= 2 && script[pos + 1] == ' ') {
+            const uint8_t *arg = script + pos + 2;
+            uint32_t n = end - pos - 2;
+            if(script[pos] == '>') {
+                (void)espflash_port_write(&port, arg, n);
+                (void)espflash_port_write(&port, (const uint8_t *)"\n", 1);
+                port.timer_end_us = espflash_now_us() + (uint64_t)ESPFLASH_MIN_TIMEOUT_MS * 1000u;
+                (void)espflash_port_flush(&port);
+            } else if(script[pos] == '~') {
+                uint32_t ms = 0;
+                for(uint32_t i = 0; i < n && arg[i] >= '0' && arg[i] <= '9'; i++) ms = ms * 10u + (uint32_t)(arg[i] - '0');
+                capture_until(espflash_now_us() + (uint64_t)ms * 1000u);
+            } else if(script[pos] == '?' && expects < MAX_EXPECT) {
+                expect[expects].text = arg; expect[expects].bytes = n; expects++;
+            }
+        }
+        pos = end + 1;
+    }
+    capture_until(reset_us + (uint64_t)console_ms * 1000u);
+    result.expected = expects;
+    for(uint32_t i = 0; i < expects; i++)
+        if(contains(result.console, result.console_bytes, (const char *)expect[i].text, expect[i].bytes)) result.met |= 1u << i;
+}
+
+void esp_flash_main(const struct ss_grant *grant)
+{
+    memset(&result, 0, sizeof(result));
+    read_so_far = 0;
+    result.magic = MAGIC;
+    result.version = VERSION;
+    if(!(grant->devices & SS_DEVICE_USB_SERIAL) || grant->region_count <= ESP_FLASH_REGION_PACKAGE) ss_fail(1);
+    const struct ss_span *span = &grant->regions[ESP_FLASH_REGION_PACKAGE];
+    input = (struct espflash_memory){span->base, span->bytes};
+    int status = espflash_package_parse(&package, espflash_memory_source(&input), (uint32_t)span->bytes);
+    if(status != ESPFLASH_OK) finish(STAGE_PACKAGE, status);
+
+    espflash_port_init(&port);
+    espflash_port_progress(PROGRESS_WINDOW_US / 2u);
+    status = espflash_connect(&flash, &port, &package.target, &result.report);
+    if(status != ESPFLASH_OK) finish(STAGE_CONNECT, status);
+    if(package.interrupt_after)
+        for(uint32_t i = 0; i < package.region_count; i++) {
+            interrupting[i].inner = package.region[i].source;
+            package.region[i].source = (struct espflash_source){interrupting_read, &interrupting[i]};
+        }
+    status = espflash_write(&flash, package.region, package.region_count);
+    if(status != ESPFLASH_OK && package.interrupt_after) {
+        /* Reset into whatever the cut-off write left in flash, as a power loss at this point would, and record what that
+         * firmware prints: the console script shows whether it still runs. */
+        result.interrupted = 1;
+        uint64_t cut_at = espflash_now_us();
+        if(espflash_run(&flash) == ESPFLASH_OK && (package.console_ms || package.console_bytes))
+            console((const uint8_t *)input.base + package.console_offset, package.console_bytes, cut_at, package.console_ms);
+    }
+    if(status != ESPFLASH_OK) finish(STAGE_WRITE, status);
+    if(package.stay) finish(STAGE_DONE, ESPFLASH_OK);   /* the chip stays in its loader */
+    uint64_t reset_at = espflash_now_us();
+    status = espflash_run(&flash);
+    if(status != ESPFLASH_OK) finish(STAGE_RUN, status);
+    if(package.console_ms || package.console_bytes)
+        console((const uint8_t *)input.base + package.console_offset, package.console_bytes, reset_at, package.console_ms);
+    finish(STAGE_DONE, ESPFLASH_OK);
+}
