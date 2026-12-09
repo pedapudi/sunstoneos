@@ -693,6 +693,13 @@ static void flow_record(struct board_radio *r)
 #undef us32
 #undef u8
     a733_radio_report_flow(&r->report,&flow);
+    const struct aic8800_wifi *w=&r->session.wifi;
+    if(w->answers){
+        struct a733_radio_station s={.answers=w->answers,.first=r->station_index[0],.stall=t->probe.answer,
+            .second=r->station_index[1]};
+        for(unsigned i=0;i<4u&&i<w->answers;++i){s.rate[i]=w->answer[i].rate;s.failed[i]=w->answer[i].failed;}
+        a733_radio_report_station(&r->report,&s);
+    }
 }
 /* The address section of the record (aic8800_address_trace.h): the network's DHCP and DNS observation, the resolve's
  * outcome and the owner's own facts. Counts, codes and times only. */
@@ -752,6 +759,39 @@ static void timing_window(struct board_radio *r,int done)
     (void)r;(void)done;
 #endif
 }
+/* The local exchange's two uploads (config.lan): the first runs with the transport's reference flow control, the second
+ * with its current one. After each, the client asks (station_wanted) and the owner sends MM_GET_STA_INFO_REQ through the
+ * Wi-Fi worker; the answer goes to the client (station_done) and, after the first, the transport changes to its current
+ * flow control with the stall probe unused. A request refused while the worker is busy is tried at the next pass. */
+#define LAN_UPLOADS 2u /* the local exchange's uploads: reference flow control, then current */
+static void station_poll(struct board_radio *r)
+{
+    struct aic8800_sdio_transport *t=&r->session.transport;struct aic8800_wifi *w=&r->session.wifi;
+    if(!r->flow_set){r->flow_set=1;t->flow_reference=r->config.lan?1u:0u;}
+    const unsigned wanted=atomic_load_explicit(&r->station_wanted,memory_order_acquire);
+    if(!wanted||wanted>LAN_UPLOADS||atomic_load_explicit(&r->station_done,memory_order_relaxed)>=wanted)return;
+    const unsigned i=wanted-1u;
+    if(r->station_asking){
+        if(w->state!=AIC8800_WIFI_READY||w->probing)return;
+        r->station_asking=0;
+        const unsigned k=r->station_index[i];
+        if(k&&k<=AIC8800_WIFI_ANSWERS&&w->answers>=k){r->station_rate[i]=w->answer[k-1u].rate;r->station_failed[i]=w->answer[k-1u].failed;}
+        if(wanted==1u){t->flow_reference=0;t->probe.stage=0;t->flow.hold_since=0;}
+        atomic_store_explicit(&r->station_done,wanted,memory_order_release);return;
+    }
+    /* The transport's clock, which the worker's deadlines use. */
+    const uint64_t now=t->card?t->card->host->last_now:0u;uint64_t until=0;
+    if(t->wifi==w&&now&&a733_deadline_after(now,w->confirm_ticks,&until)){
+        if(until>t->deadline)until=t->deadline;
+        const unsigned next=w->answers+1u;
+        if(aic8800_wifi_probe(w,t,now,until)){r->station_asking=1;r->station_index[i]=(uint8_t)(next<255u?next:255u);return;}
+    }
+    /* Busy with another command or a held record: the next pass asks again. Otherwise (no station link, say) there is
+     * nothing to ask, and the exchange goes on with an empty report. */
+    if(w->initialized&&w->owner==t&&(w->state!=AIC8800_WIFI_READY||w->held||w->station_held))return;
+    if(wanted==1u){t->flow_reference=0;t->probe.stage=0;t->flow.hold_since=0;}
+    atomic_store_explicit(&r->station_done,wanted,memory_order_release);
+}
 /* The address stage once the network has started. The client's resolve waits in the network service for the lease and
  * then queries the leased DNS server. When it has replied, a lease still held is taken offline through the IP task's
  * fence: the IP task runs its down processing (DHCP's timer stops and its socket closes; no DHCPRELEASE is sent, so the
@@ -768,6 +808,7 @@ static enum board_radio_result address_poll(struct board_radio *r,enum a733_radi
     if(!atomic_load_explicit(&r->address_result,memory_order_acquire))return publish(r,BOARD_RADIO_PENDING);
     /* The data stage: a resolved address is followed by the client's exchange, and the fence waits for its end. */
     if(r->config.data&&atomic_load_explicit(&r->address_resolved,memory_order_acquire)){
+        station_poll(r);
         const int done=atomic_load_explicit(&r->data_done,memory_order_acquire);
         const unsigned window=atomic_load_explicit(&r->data_window,memory_order_acquire);
         if(window||done)timing_window(r,window>=2||done);
@@ -1409,7 +1450,10 @@ static const char lan_ask[]="sunstone-lan-peer?",lan_answer[]="sunstone-lan-peer
 static const uint8_t lan_named[4]={SUNSTONE_LAN_PEER};
 #endif
 enum {LAN_OPEN_UDP=1,LAN_ASK,LAN_ANSWER,LAN_CLOSE_UDP,LAN_OPEN,LAN_CONNECT,LAN_GO,LAN_UP,LAN_DOWN,LAN_ACK,LAN_STREAM,LAN_CLOSE,
-    LAN_DONE};
+    LAN_DONE,LAN_STATION,LAN_REPORT};
+/* After each upload: wait for the owner's station statistics (LAN_STATION), then send them to the peer as LAN_REPORT_BYTES:
+ * "SSTA", the rate_info and the failed transmissions, little-endian (tools/lan_peer.py). */
+#define LAN_REPORT_BYTES 12u
 /* Discovery has ended without a peer: the HTTP exchange runs with the resolved address. */
 static void lan_fallback(struct board_radio *r)
 {
@@ -1454,8 +1498,12 @@ static void lan_reply(struct board_radio *r,const struct sunstone_net_reply *rep
     case LAN_UP:
         r->lan_bytes+=lan_taken(reply,LAN_UP_BYTES-r->lan_bytes);
         if(r->lan_bytes==LAN_UP_BYTES){
-            r->lan_bytes=0;r->data_at=now;r->lan_step=LAN_DOWN;atomic_store_explicit(&r->data_window,1,memory_order_release);}
+            r->lan_bytes=0;++r->lan_round;r->lan_step=LAN_STATION;
+            atomic_store_explicit(&r->station_wanted,r->lan_round,memory_order_release);sunstone_net_event();}
         break;
+    case LAN_REPORT:
+        if(r->lan_round<LAN_UPLOADS){r->lan_step=LAN_GO;break;}
+        r->data_at=now;r->lan_step=LAN_DOWN;atomic_store_explicit(&r->data_window,1,memory_order_release);break;
     case LAN_DOWN:{
         const unsigned n=reply->bytes<=SUNSTONE_NET_BYTES?reply->bytes:SUNSTONE_NET_BYTES;
         if(n>LAN_DOWN_BYTES-r->lan_bytes){d->flags|=A733_RADIO_DATA_EXCESS;r->lan_step=LAN_CLOSE;break;}
@@ -1492,12 +1540,17 @@ static void lan_submit(struct board_radio *r)
 {
     uint64_t end=r->config.startup_deadline_us-DATA_CLOSE_BOUND_US-ADDRESS_FENCE_BOUND_US,now;
     if(!a733_counter_clock_now(&r->config.shared->counter,&now))now=end;
-    if(now>=end&&r->lan_step!=LAN_CLOSE_UDP&&r->lan_step<LAN_CLOSE){
+    if(now>=end&&r->lan_step!=LAN_CLOSE_UDP&&(r->lan_step<LAN_CLOSE||r->lan_step>LAN_DONE)){
         if(r->lan_step<LAN_CLOSE_UDP){if(r->lan_handle)r->lan_step=LAN_CLOSE_UDP;else{lan_fallback(r);data_submit(r);return;}}
         else{r->data.flags|=A733_RADIO_DATA_DEADLINE;r->lan_until=0;r->lan_step=r->lan_handle?LAN_CLOSE:LAN_DONE;}
     }
     if(r->lan_step==LAN_STREAM&&!lan_frame(r,now))return;
     if(r->lan_step==LAN_DONE){data_finish(r);return;}
+    if(r->lan_step==LAN_STATION){
+        /* The owner answers within the Wi-Fi worker's confirmation bound; look again each millisecond. */
+        if(atomic_load_explicit(&r->station_done,memory_order_acquire)<r->lan_round){r->lan_until=now+1000u;return;}
+        r->lan_until=0;r->lan_step=LAN_REPORT;
+    }
     const uint64_t tick_us=1000000u/configTICK_RATE_HZ,left=(end-now)/tick_us?(end-now)/tick_us:1u;
     const unsigned closing=r->lan_step==LAN_CLOSE_UDP||r->lan_step==LAN_CLOSE;
     struct sunstone_net_request q={.handle=r->lan_handle,.port=LAN_PORT,
@@ -1520,6 +1573,10 @@ static void lan_submit(struct board_radio *r)
         q.bytes=(uint16_t)(LAN_UP_BYTES-r->lan_bytes<SUNSTONE_NET_BYTES?LAN_UP_BYTES-r->lan_bytes:SUNSTONE_NET_BYTES);break;
     case LAN_DOWN:q.operation=SUNSTONE_NET_RECEIVE;q.bytes=SUNSTONE_NET_BYTES;step=4;break;
     case LAN_ACK:q.operation=SUNSTONE_NET_SEND;q.bytes=1;q.payload[0]='D';break;
+    case LAN_REPORT:{
+        const unsigned i=r->lan_round-1u<2u?r->lan_round-1u:1u;
+        const uint32_t words[3]={0x41545353u,r->station_rate[i],r->station_failed[i]}; /* "SSTA" */
+        q.operation=SUNSTONE_NET_SEND;q.bytes=LAN_REPORT_BYTES;memcpy(q.payload,words,LAN_REPORT_BYTES);break;}
     case LAN_STREAM:{
         const unsigned at=r->lan_frame_bytes,left_bytes=LAN_FRAME_BYTES-at;
         q.operation=SUNSTONE_NET_SEND;q.bytes=(uint16_t)(left_bytes<SUNSTONE_NET_BYTES?left_bytes:SUNSTONE_NET_BYTES);

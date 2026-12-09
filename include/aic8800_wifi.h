@@ -92,6 +92,12 @@ struct aic8800_wifi {
     /* A liveness request (aic8800_wifi_probe) in flight, which leaves the link up for data; and set when the firmware
      * confirms one. */
     uint8_t probing, probe_answered;
+    /* Each answer to a probe in turn (the first AIC8800_WIFI_ANSWERS kept), and how many came: the firmware's
+     * rate_info for the station's transmissions (hal_desc.h union rwnx_rate_ctrl_info: MCS bits 6:0, bandwidth 8:7,
+     * guard interval and preamble 10:9, format 13:11, retries 31:29) and its count of failed transmissions. */
+#define AIC8800_WIFI_ANSWERS 4u
+    struct { uint32_t rate, failed; } answer[AIC8800_WIFI_ANSWERS];
+    uint8_t answers;
     uint8_t initialized, phase, mac[6], max_vifs, vif, scan_done, held;
     uint8_t request[512], last_cfm[1024], frame[AIC8800_WIFI_FRAME_BYTES];
 };
@@ -108,8 +114,8 @@ int aic8800_wifi_scan(struct aic8800_wifi *, const void *owner, uint64_t now, ui
  * never means network readiness; WPA2 remains SECURITY_PENDING. */
 int aic8800_wifi_connect(struct aic8800_wifi *, const void *, const struct aic8800_wifi_target *, uint64_t, uint64_t);
 int aic8800_wifi_disconnect(struct aic8800_wifi *, const void *, uint16_t reason, uint64_t, uint64_t);
-/* A liveness request on a station link: MM_VERSION_REQ, whose confirmation sets probe_answered and returns the worker
- * to READY with its link unchanged. Without one by the command timeout the worker faults, as for any command. */
+/* A liveness and transmit-statistics request on a station link: MM_GET_STA_INFO_REQ for the access point's station,
+ * whose confirmation sets probe_answered, keeps the answer and returns the worker to READY with its link unchanged. Without one by the command timeout the worker faults, as for any command. */
 int aic8800_wifi_probe(struct aic8800_wifi *, const void *, uint64_t now, uint64_t deadline);
 void aic8800_wifi_step(struct aic8800_wifi *, const void *owner, uint64_t now);
 void aic8800_wifi_observe(struct aic8800_wifi *, const void *owner, uint64_t now);

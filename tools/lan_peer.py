@@ -5,7 +5,10 @@ Run it on a host on the board's network before a stage 7 run; it serves one exch
 JSON. The board finds it by a UDP broadcast to PORT and connects to it over TCP. The peer then:
 
 1. measures the idle round trip for IDLE_S with ICMP echoes, then sends 'G';
-2. times the board's UP_BYTES upload, first byte to last;
+2. times the board's UP_BYTES upload, first byte to last, with the board's reference flow control; reads the board's
+   station report (REPORT: b'SSTA', the firmware's rate_info for the station's transmissions and its failed
+   transmissions, little-endian), sends 'G' again, and times a second UP_BYTES upload with the board's current flow
+   control, followed by its report;
 3. sends DOWN_BYTES and times them to the board's 'D', which the board sends after the last byte;
 4. reads the board's frame stream to its end: FRAMES slots at FRAME_RATE a second, FRAME_BYTES each, every frame led by
    a 16-byte header (b'SSFR', its slot, the microseconds from the stream's origin to its first send, the frames the board
@@ -42,6 +45,10 @@ FRAME_BYTES = 100000
 FRAMES = 150
 FRAME_RATE = 30
 HEAD = struct.Struct('<4sIII')
+REPORT = struct.Struct('<4sII')
+UPLOADS = ('up', 'up_current')  # reference flow control, then current (apps/board/radio.c LAN_UPLOADS)
+# hal_desc.h FORMATMOD_* for union rwnx_rate_ctrl_info formatModTx.
+TX_FORMATS = ['non-HT', 'non-HT-dup-OFDM', 'HT-MF', 'HT-GF', 'VHT', 'HE-SU', 'HE-MU', 'HE-ER']
 # The peer's own choices.
 IDLE_S = 3.0
 PING_S = 0.01
@@ -240,23 +247,32 @@ def serve(wait_s):
     pinger.start()
     result = {'asks_answered': asks}
     progress = None  # the upload's first-byte time, bytes and last-byte time, kept if the upload does not finish
+    name = UPLOADS[0]
     try:
         time.sleep(IDLE_S)
-        pinger.phase = 'up'
-        connection.sendall(b'G')
-        data = connection.recv(1 << 20)
-        first = now()
-        count = len(data)
-        progress = [first, count, first]
-        while count < UP_BYTES:
-            chunk = connection.recv(min(1 << 20, UP_BYTES - count))
-            if not chunk:
-                raise EOFError('the board closed during the upload')
-            count += len(chunk)
-            progress[1:] = [count, now()]
-        last = now()
-        result['up'] = {'bytes': count, 'seconds': round(last - first, 4),
-                        'mbit_s': round(count * 8 / (last - first) / 1e6, 3)}
+        for name in UPLOADS:
+            pinger.phase = name
+            connection.sendall(b'G')
+            data = connection.recv(1 << 20)
+            first = now()
+            count = len(data)
+            progress = [first, count, first]
+            while count < UP_BYTES:
+                chunk = connection.recv(min(1 << 20, UP_BYTES - count))
+                if not chunk:
+                    raise EOFError('the board closed during the upload')
+                count += len(chunk)
+                progress[1:] = [count, now()]
+            last = now()
+            result[name] = {'bytes': count, 'seconds': round(last - first, 4),
+                            'mbit_s': round(count * 8 / (last - first) / 1e6, 3)}
+            progress = None
+            magic, rate, failed = REPORT.unpack(receive_exact(connection, REPORT.size))
+            if magic != b'SSTA':
+                raise ValueError('station report header')
+            result[name]['station'] = {'tx_format': TX_FORMATS[rate >> 11 & 7], 'tx_mcs': rate & 127,
+                                       'tx_bandwidth_mhz': 20 << (rate >> 7 & 3), 'tx_gi_preamble': rate >> 9 & 3,
+                                       'tx_retries': rate >> 29 & 7, 'tx_rate_raw': rate, 'tx_failed': failed}
         pinger.phase = 'down'
         start = now()
         connection.sendall(bytes(DOWN_BYTES))
@@ -273,9 +289,9 @@ def serve(wait_s):
             pinger.retag(got[-1][4], 'after')
     except (OSError, EOFError, ValueError) as error:
         result['error'] = type(error).__name__ + ': ' + str(error).replace(board, 'board')
-        if progress and 'up' not in result:
+        if progress and name not in result:
             first, count, last = progress
-            result['up'] = {'bytes': count, 'seconds': round(last - first, 4), 'finished': False,
+            result[name] = {'bytes': count, 'seconds': round(last - first, 4), 'finished': False,
                             'mbit_s': round(count * 8 / (last - first) / 1e6, 3) if last > first else None}
     finally:
         connection.close()

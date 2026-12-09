@@ -156,6 +156,16 @@ struct board_radio {
      * next slot, the current frame's bytes taken, the frames skipped, the current frame's header and the time the client
  * waits until before the next slot. */
     unsigned lan_step,lan_attempts,lan_bytes,lan_frame,lan_frame_bytes,lan_skipped;
+    /* The local exchange uploads twice, first with the transport's reference flow control and then with its current
+     * one (aic8800_sdio_transport.h flow_reference); after each, the owner asks the firmware for the station's transmit
+     * statistics and the client sends them to the peer. lan_round: uploads done. station_wanted (client) and
+     * station_done (owner): the round asked for and answered. station_rate, station_failed: each round's answer, written
+     * by the owner before station_done. The owner's own: flow_set once it has chosen the reference flow control,
+     * station_asking while its request is in flight, station_index each round's answer index plus one. */
+    unsigned lan_round;
+    atomic_uint station_wanted,station_done;
+    uint32_t station_rate[2],station_failed[2];
+    uint8_t flow_set,station_asking,station_index[2];
     uint8_t lan_peer[4],lan_head[16];
     uint64_t lan_handle,lan_at,lan_origin,lan_until;
     /* The data stage's time split (struct a733_radio_timing): the owner's running wait counts, in microseconds where

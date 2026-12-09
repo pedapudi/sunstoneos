@@ -364,7 +364,9 @@ static unsigned data_response_bytes,data_header_bytes;
  * 100 ms while the fourth frame is sent. */
 enum {LAN_COMPLETE,LAN_NONE,LAN_SKIP,LAN_BAD_GO,LAN_CASES};
 static const uint8_t lan_address[4]={0xc0,0xa8,0x2a,0x63};
-static unsigned lan_variant,lan_asks,lan_closes,lan_go,lan_up,lan_down,lan_acks,lan_frames,lan_frame_at,lan_skipped,lan_jumped;
+/* The peer's side (tools/lan_peer.py): 'G' before each of the two uploads, the board's station report after each. */
+static unsigned lan_variant,lan_asks,lan_closes,lan_go,lan_up,lan_down,lan_acks,lan_frames,lan_frame_at,lan_skipped,lan_jumped,
+    lan_reports;
 static int lan_last_slot;
 static uint8_t lan_head[16];
 static int lan_receive(struct sunstone_net_reply *r)
@@ -382,11 +384,18 @@ static int lan_receive(struct sunstone_net_reply *r)
                 !memcmp(q->payload,"sunstone-lan-peer?",18));
             ++lan_asks;r->stack_result=18;break;
         }
-        if(lan_up<4194304u){
-            assert(lan_go&&q->bytes==(4194304u-lan_up<SUNSTONE_NET_BYTES?4194304u-lan_up:SUNSTONE_NET_BYTES));
+        if(lan_up<lan_go*4194304u){
+            const unsigned left=lan_go*4194304u-lan_up;
+            assert(q->bytes==(left<SUNSTONE_NET_BYTES?left:SUNSTONE_NET_BYTES));
             r->stack_result=q->bytes>1000?1000:q->bytes;lan_up+=(unsigned)r->stack_result;break;
         }
-        if(!lan_acks){assert(lan_down==4194304u&&q->bytes==1&&q->payload[0]=='D');lan_acks=1;r->stack_result=1;break;}
+        if(lan_reports<lan_go){
+            /* No Wi-Fi worker answers in this model: the report is empty. */
+            assert(lan_up==lan_go*4194304u&&q->bytes==12&&!memcmp(q->payload,"SSTA",4));
+            for(unsigned i=4;i<12;++i)assert(!q->payload[i]);
+            ++lan_reports;r->stack_result=12;break;
+        }
+        if(!lan_acks){assert(lan_reports==2&&lan_down==4194304u&&q->bytes==1&&q->payload[0]=='D');lan_acks=1;r->stack_result=1;break;}
         {
             assert(q->bytes==(100000u-lan_frame_at<SUNSTONE_NET_BYTES?100000u-lan_frame_at:SUNSTONE_NET_BYTES));
             const unsigned take=q->bytes>1000?1000u:q->bytes;
@@ -410,9 +419,11 @@ static int lan_receive(struct sunstone_net_reply *r)
             memcpy(r->address,lan_address,4);r->port=41730;memcpy(r->payload,"sunstone-lan-peer!",18);r->bytes=18;
             r->stack_result=18;break;
         }
-        if(!lan_go){assert(q->bytes==1);r->payload[0]=lan_variant==LAN_BAD_GO?'X':'G';r->bytes=1;r->stack_result=1;lan_go=1;break;}
+        if(lan_go<2&&lan_reports==lan_go){
+            assert(q->bytes==1&&lan_up==lan_go*4194304u);
+            r->payload[0]=lan_variant==LAN_BAD_GO?'X':'G';r->bytes=1;r->stack_result=1;++lan_go;break;}
         {
-            assert(lan_up==4194304u&&q->bytes==SUNSTONE_NET_BYTES);
+            assert(lan_up==2u*4194304u&&lan_reports==2&&q->bytes==SUNSTONE_NET_BYTES);
             const unsigned want=4194304u-lan_down<SUNSTONE_NET_BYTES?4194304u-lan_down:SUNSTONE_NET_BYTES;
             r->bytes=(uint16_t)want;r->stack_result=(int)want;lan_down+=want;
         }
@@ -1098,7 +1109,7 @@ int main(void)
                 data_variant=DATA_COMPLETE;data_held=0;data_sent_bytes=0;data_offset=0;data_chunk=0;data_closes=0;
                 int head=snprintf((char *)data_response,sizeof(data_response),"HTTP/1.1 200 OK\r\nContent-Length: 3000\r\n\r\n");
                 data_header_bytes=(unsigned)head;data_response_bytes=data_header_bytes+3000u;
-                lan_variant=variant;lan_asks=lan_closes=lan_go=lan_up=lan_down=lan_acks=lan_frames=lan_frame_at=0;
+                lan_variant=variant;lan_asks=lan_closes=lan_go=lan_up=lan_down=lan_acks=lan_frames=lan_frame_at=lan_reports=0;
                 lan_skipped=lan_jumped=0;lan_last_slot=-1;lan_submitted=0;
                 unsigned offline_calls=net_offline_calls;
                 assert(board_radio_init(&app,&local));scheduler=taskSCHEDULER_RUNNING;time_us=100;app.session.dispatcher.initialized=1;
@@ -1106,6 +1117,7 @@ int main(void)
                 (void)board_radio_poll(&app);scan_finished=1;(void)board_radio_poll(&app);entropy_is_ready=1;
                 (void)board_radio_poll(&app);app.session.wifi.link=AIC8800_WIFI_SECURITY_PENDING;(void)board_radio_poll(&app);
                 app.session.wifi.link=AIC8800_WIFI_SECURED;app.session.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
+                app.session.wifi.state=AIC8800_WIFI_READY; /* the connect confirmed, as on the board */
                 time_us=500;ce_bytes=64;
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&app.operation_deadline==20000000);
                 session_result=A733_SESSION_NETWORK;ce_bytes=8;
@@ -1134,7 +1146,8 @@ int main(void)
                 switch(variant){
                 case LAN_COMPLETE:case LAN_SKIP:
                     /* Two asks, the discovery's close, the stream and the close; the record holds the download. */
-                    assert(lan_asks==2&&lan_closes==2&&lan_up==4194304u&&lan_down==4194304u&&lan_acks==1&&!lan_frame_at);
+                    assert(lan_asks==2&&lan_closes==2&&lan_up==2u*4194304u&&lan_reports==2&&lan_down==4194304u&&lan_acks==1&&
+                        !lan_frame_at);
                     assert(d->flags==(A733_RADIO_DATA_COMPLETE|A733_RADIO_DATA_LOCAL|A733_RADIO_DATA_ASKED|A733_RADIO_DATA_HEARD)&&!d->result&&!d->status&&
                         !d->header_bytes&&d->body_bytes==4194304u&&d->receives==2850&&d->us_connect==10&&d->us_first&&d->us_body);
                     /* Every slot is sent or skipped; LAN_SKIP's 100 ms jump skips the slots it covered. */

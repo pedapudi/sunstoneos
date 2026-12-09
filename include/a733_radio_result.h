@@ -179,6 +179,18 @@ struct a733_radio_flow {
     uint8_t stall_depth, depth, last_wait_reason, last_tx, last_rx, max_tx, max_rx, flags;
 };
 _Static_assert(sizeof(struct a733_radio_flow)==80,"flow section");
+/* The station section (head flags bit 18; after the flow section, the last): the firmware's answers to
+ * MM_GET_STA_INFO_REQ for the access point's station, in the order they came (aic8800_wifi.h answer): rate, the
+ * rate_info of its transmissions (hal_desc.h union rwnx_rate_ctrl_info), and failed, its failed transmissions. answers:
+ * how many came (the first four are kept). first, stall, second: which answer, as its index plus one (0 none), followed
+ * the local exchange's first upload (reference flow control), the stall probe, and the second upload (current flow
+ * control). */
+struct a733_radio_station {
+    uint32_t rate[4], failed[4];
+    uint8_t answers, first, stall, second;
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct a733_radio_station)==40,"station section");
 #define A733_RADIO_DATA_COMPLETE 1u
 #define A733_RADIO_DATA_MALFORMED 2u
 #define A733_RADIO_DATA_STATUS 4u
@@ -221,7 +233,8 @@ struct a733_radio_report {
     struct a733_radio_sdio sdio;
     struct a733_radio_timing timing;
     struct a733_radio_flow flow;
-    unsigned has_assoc,has_scan,has_rsn,has_fault,has_trace,has_address,has_data,has_timing,has_flow;
+    struct a733_radio_station station;
+    unsigned has_assoc,has_scan,has_rsn,has_fault,has_trace,has_address,has_data,has_timing,has_flow,has_station;
 };
 /* Zero storage. Returns 0 if the allocator is incomplete. */
 int a733_radio_report_init(struct a733_radio_report *,const struct a733_radio_allocator *);
@@ -253,6 +266,7 @@ void a733_radio_report_data(struct a733_radio_report *,const struct a733_radio_d
 void a733_radio_report_timing(struct a733_radio_report *,const struct a733_radio_timing *);
 /* Set the owner's flow section (head flags bit 17), the record's last section; a later call replaces it. */
 void a733_radio_report_flow(struct a733_radio_report *,const struct a733_radio_flow *);
+void a733_radio_report_station(struct a733_radio_report *,const struct a733_radio_station *);
 /* Set the association tail (and head flags bit 9). */
 void a733_radio_report_association(struct a733_radio_report *,const struct a733_radio_assoc *);
 void a733_radio_report_firmware(struct a733_radio_report *);

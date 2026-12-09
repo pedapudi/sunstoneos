@@ -7,8 +7,10 @@
  * (aic_ipc_setting), start, coexistence (station), then the interface. docs/radio-wifi.md lists each message. */
 enum { STACK_START, FW_VERSION, POWER, CALIBRATE, MAC, RESET, VERSION, ME_CONFIG, CHANNELS, CHANNEL_ACCESS, START,
     COEX, ADD_IF, SCAN, CONNECT, DISCONNECT, PROBE };
-static const uint16_t ids[]={0x7b,0x80,0x77,0x69,0x73,0,4,0x1400,0x1402,0x7e,2,0x65,6,0x1000,0x1800,0x1803,4};
-static const uint16_t sizes[]={4,1,69,24,4,0,0,112,254,32,72,16,10,376,320,4,0};
+/* PROBE is MM_GET_STA_INFO_REQ (0x75, sta_idx; rwnx_msg_tx.c rwnx_send_get_sta_info_req): an answer shows the firmware
+ * alive and carries the station's transmit rate and failed transmissions (lmac_msg.h struct mm_get_sta_info_cfm). */
+static const uint16_t ids[]={0x7b,0x80,0x77,0x69,0x73,0,4,0x1400,0x1402,0x7e,2,0x65,6,0x1000,0x1800,0x1803,0x75};
+static const uint16_t sizes[]={4,1,69,24,4,0,0,112,254,32,72,16,10,376,320,4,1};
 static uint16_t le16(const uint8_t *p){return (uint16_t)(p[0]|(uint16_t)p[1]<<8);}
 static uint32_t le32(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static void put16(uint8_t *p,uint16_t v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
@@ -180,6 +182,7 @@ void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
         break;
     }
     case DISCONNECT:put16(p,w->disconnect_reason);p[2]=w->vif;break;
+    case PROBE:p[0]=w->ap_index;break;
     default:break;
     }
     w->expected_cfm=w->phase==SCAN?0x1009:(uint16_t)(id+1);
@@ -344,7 +347,7 @@ enum aic8800_codec_result aic8800_wifi_response(struct aic8800_wifi *w,const voi
      * (rwnx_cmds.c copies param_len as sent). MM_VERSION_CFM is read through max_vif_nb, byte 26. */
     unsigned required=0;
     if(w->phase==STACK_START)required=1;else if(w->phase==CALIBRATE)required=16;else if(w->phase==MAC)required=6;
-    else if(w->phase==VERSION)required=27;else if(w->phase==ADD_IF)required=2;
+    else if(w->phase==VERSION)required=27;else if(w->phase==ADD_IF)required=2;else if(w->phase==PROBE)required=8;
     if(r->parameter_bytes<required||r->parameter_bytes>sizeof(w->last_cfm)) {
         aic8800_wifi_stop(w,owner,AIC8800_WIFI_MESSAGE_ERROR);return AIC8800_CODEC_MALFORMED;
     }
@@ -369,6 +372,8 @@ enum aic8800_codec_result aic8800_wifi_response(struct aic8800_wifi *w,const voi
     } else if(w->phase==SCAN) {
         w->summary.accepted=1;w->command_deadline=0;finish_scan(w);return AIC8800_CODEC_OK;
     } else if(w->phase==PROBE) {
+        if(w->answers<AIC8800_WIFI_ANSWERS){w->answer[w->answers].rate=le32(p);w->answer[w->answers].failed=le32(p+4);}
+        if(w->answers<255u)++w->answers;
         w->probe_answered=1;w->probing=0;w->state=AIC8800_WIFI_READY;w->command_deadline=0;return AIC8800_CODEC_OK;
     }
     ++w->phase;w->command_deadline=0;w->state=AIC8800_WIFI_PREPARING;return AIC8800_CODEC_OK;

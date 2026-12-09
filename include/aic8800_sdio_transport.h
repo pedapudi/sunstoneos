@@ -113,7 +113,12 @@ struct aic8800_sdio_transport {
      * registers 1 to 4 before and after the wake request, the reads the wake took, and flags: 1 ran, 2 the chip
      * cleared the wake request, 4 the firmware answered the liveness request that follows. stage: 0 not run, 1 reading
      * before, 2 waking, 3 reading after, 4 done. */
-    struct { uint8_t stage, index, before[4], after[4], wake_reads, flags; } probe;
+    struct { uint8_t stage, index, before[4], after[4], wake_reads, flags, answer; } probe;
+    /* Set by the owner: data flow control as it was at run 2ce0ccea (the last upload of 4 MiB that completed), for a
+     * comparison with the current one in one image. A data frame goes whenever the chip's free count is above the
+     * reserve; no frame cap, no stall probe, and a frame late for buffers is only dropped. probe.answer: the stall
+     * probe's answer, as its index in the Wi-Fi worker's answers plus one (0 none asked). */
+    uint8_t flow_reference;
     /* The host-awake handshake (aic8800_sdio_transport.c, power control): whether the runtime's start sequence is still
      * running, whether the host has let the chip sleep, a
      * received record since, the wake's reads and writes so far and the phase it resumes; function 1 register 1 as

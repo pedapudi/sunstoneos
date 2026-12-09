@@ -179,7 +179,7 @@ static int observe(struct aic8800_sdio_transport *t, uint64_t *now)
              * probe: the chip keeps the frames it holds and sends none, which no busy medium explains (a busy medium
              * still delivers the peer's replies). The radio has failed, and its failure shutdown returns the record; a
              * frame late behind traffic is dropped alone. */
-            const int wedged = t->flow.hold_since && (!t->flow.rx_since_hold || t->probe.stage == 4u);
+            const int wedged = !t->flow_reference && t->flow.hold_since && (!t->flow.rx_since_hold || t->probe.stage == 4u);
             ++t->flow.expired; hold_end(t, *now);
             if (wedged) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); return 0; }
         }
@@ -710,14 +710,15 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             ++t->flow.reads; t->flow.used = used;
             if (value < t->flow.credit_min || t->flow.reads == 1u) t->flow.credit_min = value;
             if (used > t->flow.used_max) t->flow.used_max = used;
-            if (value > DATA_RESERVE && used < AIC8800_FRAME_CAP) { t->flow.reason = 0; t->phase = TX; break; }
+            if (value > DATA_RESERVE && (used < AIC8800_FRAME_CAP || t->flow_reference)) {
+                t->flow.reason = 0; t->phase = TX; break; }
             t->flow.reason = value > DATA_RESERVE ? 2u : 1u;
             ++*(value > DATA_RESERVE ? &t->flow.holds_cap : &t->flow.holds_reserve);
             if (!t->flow.hold_since) { t->flow.hold_since = now; t->flow.rx_since_hold = 0; }
             if (!a733_deadline_after(now, frame_ticks(t), &t->credit_until)) {
                 fail(t, AIC8800_TRANSPORT_TIMEOUT); break; }
             t->data_tx = 0; t->irq_wait = 0; t->phase = RX_STATUS;
-            if (!t->probe.stage &&
+            if (!t->probe.stage && !t->flow_reference &&
                 now - t->flow.hold_since >= (uint64_t)AIC8800_PROBE_AFTER_MS * t->config.ticks_per_ms) {
                 t->probe.stage = 1; t->probe.index = 0; t->probe.flags = 1; t->phase = PROBE_READ; }
         } else if (value && t->tx_bytes < (size_t)value * 1536) {
@@ -764,7 +765,7 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         if (t->wifi && t->wifi->state == AIC8800_WIFI_READY) {
             uint64_t until;
             if (!a733_deadline_after(now, t->wifi->confirm_ticks, &until) || until > t->deadline) until = t->deadline;
-            (void)aic8800_wifi_probe(t->wifi, t, now, until);
+            if (aic8800_wifi_probe(t->wifi, t, now, until)) t->probe.answer = (uint8_t)(t->wifi->answers + 1u);
         }
         break;
     case PROBE_WAKE: t->phase = PROBE_AWAKE; break;

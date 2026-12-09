@@ -363,11 +363,20 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<100&&transport.power.asleep;++i)step();
     assert(!transport.power.asleep&&awake_count==5&&awake_writes[4]==0x11&&transport.power.wakes==3);
     chip.enabled=0;chip.woke=0;m.now+=2000;
+    /* The reference flow control (flow_reference, as at run 2ce0ccea): with the same 16 frames in the chip and 24
+     * buffers free, the frame goes, since only the reserve holds a frame; the stall probe does not run. */
+    chip.enabled=1;chip.pool=40;chip.queued=AIC8800_FRAME_CAP;chip.received=chip.wedged=chip.woke=chip.asleep=0;
+    transport.flow_reference=1;
+    {const unsigned before=sent_data;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+3000));
+     bus_done();assert(sent_data==before+1&&!transport.probe.stage&&aic8800_transport_take_data_result(&transport,&result)&&
+        !result.expired);}
+    transport.flow_reference=0;idle();chip.enabled=0;chip.queued=0;m.now+=2000;
     /* The stall probe, as on the board in run c0eb811d: an asleep chip holds the 16 frames the cap allows, with 24
      * buffers free, sends none and delivers nothing. After AIC8800_PROBE_AFTER_MS of the next frame's hold the transport
      * reads function 1 registers 1 to 4, writes the wake request 0x11 to register 2, reads it until bit 0 clears, reads
-     * 1 to 4 again and asks the firmware for its version. Here the chip wakes on the request and sends its frames, the
-     * firmware answers, the link stays up and the frame goes. The probe starts at the first reading after the wait, at
+     * 1 to 4 again and asks the firmware for the access point's station statistics (MM_GET_STA_INFO_REQ with its station
+     * index). Here the chip wakes on the request and sends its frames, the firmware answers with a transmit rate and
+     * failure count, which the worker keeps, the link stays up and the frame goes. The probe starts at the first reading after the wait, at
      * most one bus frame time (82 ticks here) later, and its own reads take a few ticks more. */
     chip.enabled=1;chip.pool=40;chip.queued=AIC8800_FRAME_CAP;chip.received=chip.wedged=chip.woke=0;chip.asleep=1;
     m.card[1][1]=m.card[1][2]=m.card[1][4]=0;
@@ -380,9 +389,12 @@ int main(int argc,char **argv)
         transport.probe.after[0]==0x10&&transport.probe.after[1]==0x10&&transport.probe.after[2]==40);
     for(unsigned i=0;i<1000&&wifi.state!=AIC8800_WIFI_WAITING;++i)step();
     assert(wifi.state==AIC8800_WIFI_WAITING&&wifi_commands==probe_commands+1&&!wifi.probe_answered&&sent_data==probe_sent);
-    {uint8_t version[48]={0},parameters[28]={0};message(version,5,parameters,28);rx(version,sizeof(version));}
+    assert(wifi.expected_cfm==0x76&&wifi.request[16]==wifi.ap_index&&transport.probe.answer==1u);
+    {uint8_t answer[32]={0},parameters[12]={0};put32(parameters,0x2c0b);put32(parameters+4,77);
+     message(answer,0x76,parameters,12);rx(answer,sizeof(answer));}
     for(unsigned i=0;i<1000&&wifi.state!=AIC8800_WIFI_READY;++i)step();
     assert(wifi.probe_answered&&wifi.state==AIC8800_WIFI_READY&&wifi.link==AIC8800_WIFI_ASSOCIATED_OPEN);
+    assert(wifi.answers==1u&&wifi.answer[0].rate==0x2c0bu&&wifi.answer[0].failed==77u);
     bus_done();assert(sent_data==probe_sent+1&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);
     idle();chip.enabled=0;chip.queued=0;m.now+=2000;
     /* A frame held at the reserve for its whole deadline while the chip delivers nothing: the chip has wedged, and
