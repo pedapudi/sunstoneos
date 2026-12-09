@@ -38,7 +38,6 @@
 #define OWNER_BASE UINT64_C(0x4849450000000000)   /* "HIO" in the high bytes; the slot is added */
 #define CALL_US 20000u
 #define WATCH_MAX_US 20000u
-#define CAPTURE_SEQ SS_PWM_CAPTURE_SEQ
 #define EVENTS_MAX 65536u
 #define TICKS_PER_US 24u
 /* PWM0 registers (manual 18.7.7) */
@@ -451,54 +450,27 @@ static int run_command(void)
         o->per=rd(PER);o->pcr=rd(PCR(ch));o->ppr=rd(PPR(ch));o->pcgr=rd(PCGR);
         return 1;}
     case OP_PWM_CAPTURE:{
-        /* Three bounded measurements through the capture input. The counter restarts when an enabled latch flag goes from clear to
-         * set (manual 18.7.5.4), and each latch holds the counter at its edge whatever the enables, so one restart edge is
-         * enabled at a time and the flags are cleared before each wait: with only the falling edge enabled, the rising edge
-         * after it latches the low time; with only the rising edge enabled, the falling edge after it latches the high time and
-         * the next rising edge the period. The owner waits at most command.a system-counter ticks for each edge; this is a
-         * diagnostic, like the pad watch. */
+        /* The low time through the capture input: with only the falling edge enabled to restart the counter and the flags cleared,
+         * the rising edge after a falling edge latches the time between them (manual 18.7.5.4). The owner waits at most
+         * command.a system-counter ticks for each edge; this is a diagnostic, like the pad watch. The high-time and period latches
+         * did not give consistent values on the board (docs/designs/header-gpio-pwm.md), so they are not offered. */
         if(phase!=PWM_OPEN||!(s->flags&SS_PWM_CAPTURE))return -1;
         const unsigned ch=s->pin->pwm_channel;
         struct ss_pwm_capture *o=command.out;
         *o=(struct ss_pwm_capture){0};
-        const uint32_t rise_bit=BIT(2u*ch),fall_bit=BIT(2u*ch+1u),all=3u<<(2u*ch);
-        #define CLEAR_FLAGS() do{wr(CISR,all);wr(CCR(ch),rd(CCR(ch))|BIT(4)|BIT(3));}while(0)
-        #define WAIT(reg,bit,fail) do{const uint64_t limit_=ss_counter_ticks()+(uint64_t)command.a;\
-            while(!(rd(reg)&(bit)))if(ss_counter_ticks()>limit_){o->status|=(fail);goto capture_done;}}while(0)
+        const uint32_t fall_bit=BIT(2u*ch+1u),all=3u<<(2u*ch);
         wr(CER,rd(CER)|BIT(ch));
-        /* low time: restart on the falling edge, latch on the rising edge */
-        wr(CIER,(rd(CIER)&~all)|fall_bit);CLEAR_FLAGS();
-        WAIT(CISR,fall_bit,1u);
-        CLEAR_FLAGS();
-        WAIT(CCR(ch),BIT(4),2u);
+        wr(CIER,(rd(CIER)&~all)|fall_bit);
+        wr(CISR,all);wr(CCR(ch),rd(CCR(ch))|BIT(4)|BIT(3));
+        uint64_t limit=ss_counter_ticks()+(uint64_t)command.a;
+        while(!(rd(CISR)&fall_bit))if(ss_counter_ticks()>limit){o->status|=1u;goto capture_done;}
+        wr(CISR,all);wr(CCR(ch),rd(CCR(ch))|BIT(4)|BIT(3));
+        limit=ss_counter_ticks()+(uint64_t)command.a;
+        while(!(rd(CCR(ch))&BIT(4)))if(ss_counter_ticks()>limit){o->status|=2u;goto capture_done;}
         o->low_lock=rd(CRLR(ch))&0xffffu;
-        /* high time: restart on the rising edge, latch on the falling edge */
-        wr(CIER,(rd(CIER)&~all)|rise_bit);CLEAR_FLAGS();
-        WAIT(CISR,rise_bit,4u);
-        CLEAR_FLAGS();
-        WAIT(CCR(ch),BIT(3),8u);
-        o->high_lock=rd(CFLR(ch))&0xffffu;
-        /* period: the next rising edge latches the time since the rising edge that restarted the counter */
-        CLEAR_FLAGS();
-        WAIT(CCR(ch),BIT(4),16u);
-        o->period_lock=rd(CRLR(ch))&0xffffu;
-        /* free-running: no restart edge enabled, so the counter is not disturbed; each latch is read in the order the edges come, and
-         * the counter register is read with it */
-        wr(CIER,rd(CIER)&~all);CLEAR_FLAGS();
-        for(unsigned k=0;k<CAPTURE_SEQ;){
-            const uint64_t limit_=ss_counter_ticks()+(uint64_t)command.a;
-            uint32_t flags;
-            while(!((flags=rd(CCR(ch)))&(BIT(4)|BIT(3))))if(ss_counter_ticks()>limit_){o->status|=32u;goto capture_done;}
-            const uint32_t counter=rd(PWM0+0x108+0x40u*ch)&0xffffu;
-            if(flags&BIT(4)){o->seq[k]=(struct ss_pwm_latch){1u,rd(CRLR(ch))&0xffffu,counter};++k;}
-            if(k<CAPTURE_SEQ&&(flags&BIT(3))){o->seq[k]=(struct ss_pwm_latch){2u,rd(CFLR(ch))&0xffffu,counter};++k;}
-            wr(CCR(ch),rd(CCR(ch))|(flags&(BIT(4)|BIT(3))));
-        }
     capture_done:
-        wr(CIER,rd(CIER)&~all);CLEAR_FLAGS();
+        wr(CIER,rd(CIER)&~all);wr(CISR,all);wr(CCR(ch),rd(CCR(ch))|BIT(4)|BIT(3));
         o->cer=rd(CER);o->cier=rd(CIER);
-        #undef WAIT
-        #undef CLEAR_FLAGS
         return 1;}
     case OP_WATCH:{
         if(!open||command.b>WATCH_MAX_US)return -1;
