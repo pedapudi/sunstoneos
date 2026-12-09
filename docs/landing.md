@@ -130,6 +130,34 @@ The tool never deletes files, never uses `git stash`, `git reset --hard` or
 `git clean`, never forces a push and never pipes the output of `git merge`. It
 exits with status 1 and prints `REFUSED:` and the cause for every refusal.
 
+## The landing queue
+
+`tools/land-queue.py` replaces the per-batch shell scripts. It exists so that the coordinator names each reviewed
+branch once and does not write a wait-and-land script for it.
+
+```
+tools/land-queue.py add WORKTREE SHA --reason TEXT [--restores PATH ...]
+tools/land-queue.py status
+```
+
+`add` appends an entry to `~/.cache/sunstoneos/land-queue/queue.json` and starts a detached runner if none is active.
+The runner holds an `fcntl` lock on `runner.lock` for as long as it runs, so an `add` that finds the lock held joins that
+runner, and no `pgrep` is involved. The runner lands entries strictly one at a time, in order, until none is queued.
+Before it drops the lock for the last time it looks at the queue once more, so an entry added in that moment is not lost.
+
+For each entry the runner refuses if bringup has uncommitted tracked changes. It marks the entry landed without running
+`land.py` if `SHA` is already on bringup. It refuses unless the worktree's `HEAD` is `SHA`, or `SHA` plus only
+`land.py`'s own `Merge branch 'bringup'` commits, each of whose second parent is on bringup and whose tree is the
+clean automatic merge. Otherwise it runs `land.py --approved-by coordinator --reason TEXT` with the given `--restores`.
+After a landing it pushes `bringup:main` to origin when `origin/main` is an ancestor of `bringup`.
+
+A refused entry records the last eight lines of `land.py`'s output, and the runner goes on to the next entry, because
+the entries are independent. `status` prints one line per entry (id, state, worktree, SHA, note) and the path of
+`runner.log`, which holds the full `land.py` output. The state is `queued`, `landing`, `landed` or `refused`. A
+refused entry is queued again with a new `add`. The check's cases are in `checks/land.py`. The tool reads
+`SUNSTONE_CACHE`, `LAND_QUEUE_BRINGUP` and `LAND_QUEUE_LAND_ARGS` only so that the check can point it at a scratch
+repository.
+
 ## Evidence logs
 
 `.gitattributes` marks `docs/evidence/*.jsonl` with `merge=union`. Each log is
