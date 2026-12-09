@@ -303,11 +303,13 @@ int main(int argc,char **argv)
     assert(aic8800_transport_take_data_result(&transport,&result)&&result.expired&&!result.bus_transferred);idle();
     m.card[1][3]=3;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
     bus_done();assert(sent_data==11&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
-    /* The frame cap. A chip of 40 buffers with the air busy (none leave), and no received rate known: frames go back to
-     * back, one reading each, while fewer than AIC8800_FRAME_CAP buffers are in use. The next frame waits at the cap with
-     * 24 buffers still free, well above the reserve, and is read again one bus frame time later, still held. When the air
-     * frees four buffers it goes. An air-time cap at an assumed 1 Mbit/s held every frame after the first here. */
-    data.rx_rate=0;chip.enabled=1;chip.pool=40;chip.queued=chip.received=chip.wedged=0;
+    /* The frame cap. A chip of 40 buffers, read as its capacity at the runtime's first reading, with the air busy (none
+     * leave), and no received rate known: frames go back to back, one reading each, while fewer than AIC8800_FRAME_CAP
+     * buffers are in use. The next frame waits at the cap with 24 buffers still free, well above the reserve, and is read
+     * again one bus frame time later, still held. When the air frees four buffers, with no record or confirmation to say
+     * so, it goes. An air-time cap at an assumed 1 Mbit/s held every frame after the first here. */
+    checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
+    data.rx_rate=0;chip.enabled=1;chip.pool=40;chip.queued=chip.received=chip.wedged=0;m.card[1][3]=40;
     for(unsigned i=0;i<AIC8800_FRAME_CAP;++i){
         flow_reads=0;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
         bus_done();assert(flow_reads==1&&aic8800_transport_take_data_result(&transport,&result));idle();}
@@ -319,7 +321,15 @@ int main(int argc,char **argv)
         transport.credit_read==40u-AIC8800_FRAME_CAP&&sent_data==before&&data.state==AIC8800_DATA_REQUEST);
     chip.queued-=4;bus_done();
     assert(sent_data==before+1&&transport.flow.used==AIC8800_FRAME_CAP-4u&&aic8800_transport_take_data_result(&transport,&result));
-    idle();chip.enabled=0;chip.queued=0;m.now+=2000;
+    idle();
+    /* A count above the capacity counts as none in use. Once the chip has read 60 and its frames have gone, it reads
+     * 40 again with the air idle: the next frame goes. The largest count ever seen, kept as the capacity, would count
+     * 20 in use for good and hold every later frame at the cap. */
+    chip.enabled=0;m.card[1][3]=60;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    bus_done();assert(transport.flow.used==0&&aic8800_transport_take_data_result(&transport,&result));idle();
+    m.card[1][3]=40;flow_reads=0;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    bus_done();assert(flow_reads==1&&transport.credit_pool==40&&aic8800_transport_take_data_result(&transport,&result));idle();
+    chip.enabled=0;chip.queued=0;m.now+=2000;
     /* The stall probe, as on the board in run c0eb811d: an asleep chip holds the 16 frames the cap allows, with 24
      * buffers free, sends none and delivers nothing. After AIC8800_PROBE_AFTER_MS of the next frame's hold the transport
      * reads function 1 registers 1 to 4, writes the wake request 0x11 to register 2, reads it until bit 0 clears, reads

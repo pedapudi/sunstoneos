@@ -26,9 +26,12 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
  * count kept across transfers can overstate the chip's room and overrun it.
  *
  * Frames in the chip wait for the air ahead of any later frame, a ping's reply or a TCP acknowledgement included, so a
- * data frame is also sent only while fewer than AIC8800_FRAME_CAP buffers are in use. The largest reading seen is the
- * chip's pool, and the pool less a reading is the buffers in use: at most the host's frames still in the chip, since
- * received frames and the chip's own work take buffers too. The cap is a count of frames, not air time: the host learns
+ * data frame is also sent only while fewer than AIC8800_FRAME_CAP buffers are in use. The buffers in use come from the
+ * chip itself, re-read before each frame: its capacity, the count it reads when the runtime starts and every buffer is
+ * free, less the current count. Data frames get no confirmation, so no host-side count could fall as the chip sends
+ * them. The difference is at most the host's frames still in the chip, since received frames and the chip's own work
+ * take buffers too. A count above the capacity counts as none in use: the largest count ever seen, used as the
+ * capacity before run c0eb811d, would stay raised for good by one such reading and hold every later frame. The cap is a count of frames, not air time: the host learns
  * no transmit rate from the chip, and an air estimate at an assumed rate held one frame at a time at a low one.
  *
  * The chip frees a buffer when it has sent the frame over the air, and raises no interrupt for it: the vendor
@@ -593,10 +596,12 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
     case FUNCTION_IRQ_READ: t->prior_function_irq = value; ++t->phase; break;
     case FUNCTION_IRQ_WRITE: t->state = AIC8800_TRANSPORT_READY; break;
     case CREDIT:
+        /* The chip's capacity: its first reading once the runtime starts, before any data or command has gone, when
+         * every buffer is free. */
+        if (t->state == AIC8800_TRANSPORT_RUNTIME && !t->credit_pool) t->credit_pool = value;
         if (t->data_tx) {
             t->credit_read = value;
-            if (value > t->credit_pool) t->credit_pool = value;
-            const uint8_t used = (uint8_t)(t->credit_pool - value);
+            const uint8_t used = (uint8_t)(value < t->credit_pool ? (unsigned)t->credit_pool - value : 0u);
             ++t->flow.reads; t->flow.used = used;
             if (value < t->flow.credit_min || t->flow.reads == 1u) t->flow.credit_min = value;
             if (used > t->flow.used_max) t->flow.used_max = used;
