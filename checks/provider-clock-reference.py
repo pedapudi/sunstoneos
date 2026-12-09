@@ -45,6 +45,9 @@ static void initial(unsigned osc,unsigned n,unsigned m){memset(registers,0,sizeo
             actual=block((ROOT/'drivers/i2c/a733_twi.c').read_text(),'a733_twi_divider')+'\n'+block(text,'settled')+'\n'+actual
         if name=='radio':
             actual=block(text,'profile_line')+'\n'+actual
+        if name=='usb2':
+            # parents() names a refused register through the platform's own recorder.
+            actual=block(text,'bad')+'\n'+actual
         if name in ('i2s','pwm'):
             typ,header=('a733_audio_parent','a733_i2s_platform.h') if name=='i2s' else ('a733_pwm','a733_pwm.h')
             extra='uint64_t deadline,' if name=='i2s' else ''
@@ -89,7 +92,7 @@ static int test(void){p.config.apb1_hz=(p.config.apb1>>24==3?600000000u:24000000
         if name!='twi':tail=f'static int test(void){{return {fn}(&p);}}\n'
         main='''int main(void){unsigned osc[]={0,3,2,1},nn[]={96,96,96,100},mm[]={96,96,104,80};
 for(unsigned i=0;i<4;i++){initial(osc[i],nn[i],mm[i]);prepare();assert(test());}
-for(unsigned bad=0;bad<5;bad++){initial(2,96,104);prepare();switch(bad){case 0:*word(CCU)=0xf8000000|(95<<8)|(95<<16);break;case 1:*word(0x07090160)&=~BIT(28);break;case 2:*word(0x07090160)&=~BIT(1);break;case 3:*word(CCU)&=~BIT(28);break;case 4:*word(CCU)=0xf8000000|(78<<8)|(78<<16);break;}assert(!test());assert(!writes);}
+for(unsigned fault=0;fault<5;fault++){initial(2,96,104);prepare();switch(fault){case 0:*word(CCU)=0xf8000000|(95<<8)|(95<<16);break;case 1:*word(0x07090160)&=~BIT(28);break;case 2:*word(0x07090160)&=~BIT(1);break;case 3:*word(CCU)&=~BIT(28);break;case 4:*word(CCU)=0xf8000000|(78<<8)|(78<<16);break;}assert(!test());assert(!writes);}
 '''
         if name=='ce':main+='initial(2,96,104);prepare();*word(0x07090160)&=~1u;assert(!test());p.config.profile=A733_CE_SHA256_ONLY;assert(test());\n'
         if name=='pwm':

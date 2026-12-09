@@ -56,34 +56,6 @@ static int decoder_init(struct a733_video_decoder *p,const struct a733_video_pla
     (void)a733_video_unit_native_map();
     return 1;
 }
-/* NS_BROM at0x17000, published sun60iw2p1 revision. These instruction
- * observations bind the literal to the FEL identity constructor. Never execute
- * ROM code or accept caller-provided bytes as native identity evidence. */
-static const struct {uint32_t address,word;} rom_identity[]={
-    {0x19a88,0xe3a02008},{0x19a8c,0xe28f1c02},
-    {0x19a90,0xe28d0004},{0x19a94,0xebfff6ca},
-    {0x19a98,0xe59f0200},{0x19a9c,0xe58d000c},
-    {0x19aa0,0xe3a00001},{0x19aa4,0xe58d0010},
-    {0x19aa8,0xe1cd01b4},{0x19abc,0xe59f01e0},
-    {0x19ac0,0xe58d0018},{0x19c94,0x53555741},
-    {0x19c98,0x58454642},{0x19ca0,0x00190300},
-    {0x19ca4,0x000ee800}
-};
-/* The ROM identity, before the entry hold and outside the register lock:
- * the boot ROM is immutable, so its fifteen words need no mutex. The
- * deadline is checked once, before the reads. A word that differs refuses
- * the start; a read the native allowlist or mapping refuses is uncertain,
- * as in a hold. */
-static int rom_matches(struct a733_video_decoder *p)
-{
-    struct a733_video_unit *u=&p->unit;
-    if(!a733_video_unit_timely(u))return 0;
-    for(unsigned i=0;i<sizeof(rom_identity)/sizeof(rom_identity[0]);++i) {
-        uint32_t w;
-        if(a733_video_unit_read_unlocked(u,rom_identity[i].address,&w)!=1||w!=rom_identity[i].word)return 0;
-    }
-    return 1;
-}
 /* Entry, under one register-lock hold, before the domain-2 row request:
  * the fabric and parent clocks, reset asserted, bus and
  * module gates closed, IRQ81 quiet, and CM_VE_DEC_CFG (0x1b10) with its
@@ -187,7 +159,7 @@ static int cold(struct a733_video_decoder *p)
         int r=1;
         switch(p->cold_step) {
         case COLD_ENTRY:
-            if(!p->rom_checked){if(!rom_matches(p))return fail(u);p->rom_checked=1;}
+            if(!p->rom_checked){if(!a733_video_unit_rom_matches(u))return fail(u);p->rom_checked=1;}
             r=held_phase(p,cold_entry,&p->cold.entered_at);break;
         case COLD_POWER: {
             if(!p->requested) {
@@ -614,8 +586,8 @@ const struct a733_hevc_ops *a733_video_platform_hevc_ops(void)
 }
 int a733_video_platform_native_readable(uintptr_t a)
 {
-    for(unsigned i=0;i<sizeof(rom_identity)/sizeof(rom_identity[0]);++i)
-        if(a==rom_identity[i].address)return 1;
+    for(unsigned i=0;i<sizeof(a733_video_rom_identity)/sizeof(a733_video_rom_identity[0]);++i)
+        if(a==a733_video_rom_identity[i].address)return 1;
     if(a==0x07090160||a==R_CCU+0x1ac||a==PCK||a==PCK+8)return 1;
     if(a>=CCU&&a<CCU+0x2000) switch(a-CCU) {
     case 0:case 0xa0:case 0xa8:case 0xac:case 0x220:case 0x228:case 0x22c:

@@ -8,6 +8,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "app_large.h"
+#include "app_region.h"
 #include "../board/application.h"
 #include "a733_mmc_platform_native.h"
 #include "a733_mapping_check.h"
@@ -972,7 +973,10 @@ static int hw_enable_writes(const uint8_t *blob, size_t bytes)
 static int hw_set_write_region(uint8_t *base, size_t bytes)
 {
     uintptr_t a = (uintptr_t)base, e = a + bytes;
-    if (write_region || !base || (a & 63u) || bytes < 4096 || (bytes & 511u) || e < a || a < 0x42200000u || e > 0x48000000u) return 0;
+    /* The region is application memory from the ledger (ss_memory_acquire), which lies from APP_REGION_FLOOR to the end of the installed memory, or a
+     * manifest region in the window below it; memory_ok below requires the owner's own table to map every page of it writable and cacheable. The
+     * controller's DMA address is 34 bits, which covers all installed memory. */
+    if (write_region || !base || (a & 63u) || bytes < 4096 || (bytes & 511u) || e < a || a < UINT64_C(0x42200000) || e > APP_REGION_LIMIT) return 0;
     uintptr_t own[3][2] = {{(uintptr_t)buffers, sizeof buffers}, {(uintptr_t)write_buffer, sizeof write_buffer},
                            {(uintptr_t)descriptors, SUNXI_MMC_DMA_DESCRIPTORS * sizeof *descriptors}};
     for (unsigned i = 0; i < 3; ++i) if (a < own[i][0] + own[i][1] && own[i][0] < e) return 0;

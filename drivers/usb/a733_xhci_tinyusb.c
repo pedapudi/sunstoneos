@@ -136,13 +136,15 @@ static uint64_t deadline(void)
     if(d>host->platform.config.lifetime_deadline)d=host->platform.config.lifetime_deadline;
     return d;
 }
-static void lost(void)
+static void lost_at(unsigned line)
 {
     if(!host)return;
+    if(!host->lost_line)host->lost_line=line;
     /* Direct core retention also serves the host fixture without native MMIO. */
     a733_xhci_lost(&host->core);host->failed=1;host->read_failed=1;host->mounted=0;
     a733_usb2_platform_lost(&host->platform);
 }
+#define lost() lost_at(__LINE__)
 /* A reported removal waits for the next attachment until the lifetime ends.
  * That attachment must mount within the startup budget measured from it. */
 static void attaching(void)
@@ -550,7 +552,11 @@ static int control_response(const struct a733_xhci_notice *e)
         }
         return 1;
     }
-    if(desc->generic.ready&&((s[0]&0x60)||s[0]==0x81)){
+    /* After mount a generic device's class may also read a string descriptor (the serial class reads the serial number).
+     * The device returns at most wLength bytes and ends short at the descriptor's own length, so the completion may be
+     * short; the class reads the length from the descriptor. */
+    const int string=s[0]==0x80&&s[1]==6&&s[3]==3;
+    if(desc->generic.ready&&((s[0]&0x60)||s[0]==0x81||string)){
         if(e->endpoint!=128||e->bytes>bytes||bytes!=le16(s+6))return 0;
         /* The pinned HID host mounts with wLength rather than actual_len.
          * A short report descriptor would include stale enumeration bytes. */
@@ -744,7 +750,7 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
     if(event->kind==A733_XHCI_ATTACH){
         /* The core announces a root attachment only with no slot bound, so no
          * device state from an earlier attachment can remain in use. */
-        forget(0);if(n->msc_seen)forget(n->address);if(n->hid_seen)forget(n->hid_address);
+        ++n->attach_notices;forget(0);if(n->msc_seen)forget(n->address);if(n->hid_seen)forget(n->hid_address);
         if(n->audio_seen)forget(n->audio.address);
         memset(n->hubs,0,sizeof(n->hubs));n->control_buffer=NULL;n->control_bytes=0;
         attaching();hcd_event_device_attach(0,false);
@@ -776,7 +782,15 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
                    event->address!=n->hid_address||event->result||event->bytes>n->hid.requested){lost();return;}
                 n->hid.event_seen=1;n->hid.event_bytes=event->bytes;
             }else if(!generic_at(event->address)&&(!n->msc_seen||event->address!=n->address||!bot_complete(event))){lost();return;}
-        }else if(!control_response(event)){lost();return;}
+        }else if(!control_response(event)){
+            if(!n->control_refused&&n->control_device<A733_XHCI_DEVICES){
+                const struct a733_xhci_device *d=&n->core.devices[n->control_device];
+                n->control_refused=UINT32_C(0x80000000)|(event->result&3u)|(event->endpoint&15u)<<2|
+                    !!n->descriptors[n->control_device].generic.ready<<6|(d->control_stage&3u)<<7|(d->endpoints[0].pending&7u)<<9|
+                    (uint32_t)n->control_setup[1]<<12|(uint32_t)n->control_setup[2]<<20;
+            }else if(!n->control_refused)n->control_refused=UINT32_C(0xc0000000)|(event->result&3u)|(event->endpoint&15u)<<2;
+            lost();return;
+        }
         hcd_event_xfer_complete((uint8_t)event->address,(uint8_t)event->endpoint,event->bytes,
             event->result==0?XFER_RESULT_SUCCESS:event->result==1?XFER_RESULT_STALLED:XFER_RESULT_FAILED,false);
     }else lost();
@@ -1298,9 +1312,27 @@ int a733_usb2_generic_enable(struct a733_usb2_native *n)
 }
 struct sunstone_usb_transport *a733_usb2_transport(struct a733_usb2_native *n)
 {return n&&n->self==n&&n->generic_host?&n->transport:NULL;}
+int a733_usb2_device_report(const struct a733_usb2_native *n,unsigned index,struct a733_usb2_device_report *out)
+{
+    if(!n||n->self!=n||!n->generic_host||index>=A733_XHCI_DEVICES||!out)return 0;
+    const struct a733_usb2_generic *g=&n->descriptors[index].generic;const struct a733_xhci_device *d=&n->core.devices[index];
+    tusb_desc_device_t device;
+    if(!g->ready||!g->mounted||d->detach||!tuh_descriptor_get_device_local(d->address,&device))return 0;
+    *out=(struct a733_usb2_device_report){.address=d->address,.speed=(uint8_t)d->speed,.interface_mask=g->interfaces};
+    memcpy(out->device,&device,sizeof(out->device));
+    for(unsigned i=0;i<32;++i)if(g->interfaces&(1u<<i)){++out->interfaces;if(i<8)out->classes[i]=g->classes[i];}
+    for(unsigned i=0;i<g->endpoints&&i<6;++i){
+        const struct a733_usb2_generic_endpoint *e=&g->endpoint[i];
+        out->endpoint[i].address=e->address;out->endpoint[i].type=e->type;out->endpoint[i].interface=e->interface;
+        out->endpoint[i].alternate=e->alternate;out->endpoint[i].packet=e->packet;++out->endpoints;
+    }
+    return 1;
+}
 #else
 int a733_usb2_generic_enable(struct a733_usb2_native *n){(void)n;return 0;}
 struct sunstone_usb_transport *a733_usb2_transport(struct a733_usb2_native *n){(void)n;return NULL;}
+int a733_usb2_device_report(const struct a733_usb2_native *n,unsigned index,struct a733_usb2_device_report *out)
+{(void)n;(void)index;(void)out;return 0;}
 #endif
 
 void tuh_mount_cb(uint8_t address)

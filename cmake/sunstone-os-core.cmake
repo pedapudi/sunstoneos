@@ -66,8 +66,10 @@ set(os_return_only OFF)
 set(os_usb_failure_test OFF)
 set(os_usb_return OFF)
 # The USB host diagnostics run in the returning lifetime with the registered host and Type-C retirement: the
-# empty-port diagnostic, which fails after measuring its owners, and the webcam frame, which finishes normally.
-if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail" OR SUNSTONE_APPLICATION STREQUAL "usb-webcam")
+# empty-port diagnostic, which fails after measuring its owners, and the webcam frame and the serial probe, which finish
+# normally.
+if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail" OR SUNSTONE_APPLICATION STREQUAL "usb-webcam" OR
+   SUNSTONE_APPLICATION STREQUAL "usbserial-probe")
   if(NOT SUNSTONE_A733_OS_USB_CLASSES OR SUNSTONE_A733_OS_USB_JPEG OR SUNSTONE_A733_OS_SD_WRITE OR
      SUNSTONE_A733_OS_RADIO_SCAN OR SUNSTONE_A733_OS_GPU OR SUNSTONE_A733_OS_DMA)
     message(FATAL_ERROR "${SUNSTONE_APPLICATION} requires USB classes without JPEG, SD writes, radio, GPU or DMA")
@@ -170,7 +172,7 @@ set(os_added apps/os/admission.c apps/os/lifetime.c apps/os/sealed.c apps/os/ide
   apps/os/usb-service.c apps/os/large.c apps/os/large_load.c apps/os/memory.c drivers/storage/sunxi_mmc.c drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c drivers/storage/fat32_ro.c drivers/storage/storage_digest.c drivers/storage/storage_digest_extensions.c drivers/storage/storage_digest_ce.S kernel/appmem/app_region.c kernel/appmem/large_admit.c kernel/umem/umem.c apps/os/application.c apps/os/session.c apps/os/grants.c apps/os/usb0.c apps/os/client.c apps/os/capture.c
   runtime/deadline.c runtime/deadline-a733.c
   runtime/newlib.c runtime/newlib_smp.c runtime/newlib_syscalls_smp.c runtime/new_delete.cc runtime/cxx_terminate.cc
-  apps/os/thermal.c apps/os/i2c.c drivers/i2c/a733_i2c_bus.c apps/os/serial.c drivers/uart/a733_uart.c drivers/uart/a733_uart_bus.c drivers/uart/a733_uart_stream.c apps/os/rtc.c drivers/rtc/a733_rtc.c apps/os/g2d.c drivers/g2d/a733_g2d.c drivers/g2d/a733_g2d_rotate.c drivers/g2d/a733_g2d_convert.c apps/os/iommu.c drivers/iommu/a733_iommu_owner.c apps/os/video_decode.c apps/os/watchdog.c platform/a733-smp-cached/irq_table.c drivers/thermal/a733_thermal.c
+  apps/os/thermal.c apps/os/i2c.c drivers/i2c/a733_i2c_bus.c apps/os/serial.c drivers/uart/a733_uart.c drivers/uart/a733_uart_bus.c drivers/uart/a733_uart_stream.c apps/os/rtc.c drivers/rtc/a733_rtc.c apps/os/g2d.c drivers/g2d/a733_g2d.c drivers/g2d/a733_g2d_rotate.c drivers/g2d/a733_g2d_convert.c apps/os/iommu.c drivers/iommu/a733_iommu_owner.c apps/os/video_decode.c apps/os/video_encode.c apps/os/watchdog.c platform/a733-smp-cached/irq_table.c drivers/thermal/a733_thermal.c
   drivers/thermal/a733_thermal_native.c drivers/gpu/gicv3_spi.c platform/a733/fault.S platform/a733/fault.c)
 if(SUNSTONE_A733_OS_SD_WRITE)
   # One SD0 owner task serves the loader's reads and the FAT32 write service (apps/os/sd_owner.c); the SD core is built with its write path.
@@ -440,7 +442,7 @@ list(REMOVE_DUPLICATES os_sources)
 # Device implementations are separate object libraries. Each selected owner
 # receives the same OS configuration; the core itself holds shared services.
 set(os_service_targets)
-foreach(service audio headset gpu npu radio video-decode)
+foreach(service audio headset gpu npu radio video-decode video-encode)
   set(service_sources)
   foreach(source IN LISTS os_sources)
     set(selected FALSE)
@@ -455,6 +457,8 @@ foreach(service audio headset gpu npu radio video-decode)
     elseif(service STREQUAL "radio" AND source MATCHES "/apps/os/radio[^/]*\\.c$")
       set(selected TRUE)
     elseif(service STREQUAL "video-decode" AND source MATCHES "/apps/os/video_decode\\.c$")
+      set(selected TRUE)
+    elseif(service STREQUAL "video-encode" AND source MATCHES "/apps/os/video_encode\\.c$")
       set(selected TRUE)
     endif()
     if(selected)
@@ -478,6 +482,16 @@ foreach(service audio headset gpu npu radio video-decode)
       endif()
       target_compile_definitions(sunstone-a733-os-video-decode PRIVATE SUNSTONE_A733_OS_VIDEO_DECODE=1
         INTERFACE SUNSTONE_A733_OS_VIDEO_DECODE=1)
+    elseif(service STREQUAL "video-encode")
+      # Linked into an image whose application lists it in LIBRARIES, with the encoder binding and its JPEG executor.
+      # The shared video unit core is part of each service library, so one image links one of the two services.
+      set(video_encode_binding drivers/video/a733_video_encode_platform.c drivers/video/a733_video_jpeg_encode.c
+        drivers/video/a733_video_jpeg_encode_tables.c drivers/video/a733_video_unit.c)
+      list(TRANSFORM video_encode_binding PREPEND "${os_root}/")
+      target_sources(sunstone-a733-os-video-encode PRIVATE ${video_encode_binding})
+      list(APPEND os_external_inputs ${video_encode_binding})
+      target_compile_definitions(sunstone-a733-os-video-encode PRIVATE SUNSTONE_A733_OS_VIDEO_ENCODE=1
+        INTERFACE SUNSTONE_A733_OS_VIDEO_ENCODE=1)
     elseif(service STREQUAL "headset")
       # Linked into an image whose application lists it in LIBRARIES, not into every image. The image's tables take its
       # start entry from the definition.

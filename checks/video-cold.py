@@ -138,8 +138,8 @@ MUTANTS = [
     ('drivers/video/a733_video_platform.c', '    if(u->late&&!u->uncertain){u->failed=0;u->late=0;}\n', '',
      'refusal at the deadline leaves the unit failed'),
     ('drivers/video/a733_video_platform.c', '    for(unsigned i=0;i<3;++i)if(rd(u,CCU+gate[i],&p->cold.entry_gates[i])!=1)return 0;\n',
-     '    for(unsigned i=0;i<sizeof(rom_identity)/sizeof(rom_identity[0]);++i)\n'
-     '        if(!check(u,rom_identity[i].address,UINT32_MAX,rom_identity[i].word))return 0;\n'
+     '    for(unsigned i=0;i<15;++i)\n'
+     '        if(!check(u,a733_video_rom_identity[i].address,UINT32_MAX,a733_video_rom_identity[i].word))return 0;\n'
      '    for(unsigned i=0;i<3;++i)if(rd(u,CCU+gate[i],&p->cold.entry_gates[i])!=1)return 0;\n', 'ROM identity read under the lock'),
 ]
 

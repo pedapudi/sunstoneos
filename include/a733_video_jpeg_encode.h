@@ -32,7 +32,7 @@ enum a733_jpeg_encode_state { A733_JPEG_ENCODE_NEW,A733_JPEG_ENCODE_ACQUIRE,
  A733_JPEG_ENCODE_ENABLE6,A733_JPEG_ENCODE_ENABLE_REREAD,A733_JPEG_ENCODE_ENABLE7,
  A733_JPEG_ENCODE_ENABLE_CHECK,A733_JPEG_ENCODE_PROGRAM,A733_JPEG_ENCODE_QUANT,
  A733_JPEG_ENCODE_STALE,A733_JPEG_ENCODE_CLEAR,A733_JPEG_ENCODE_CLEAN,
- A733_JPEG_ENCODE_TRIGGER,A733_JPEG_ENCODE_WAIT,A733_JPEG_ENCODE_COUNT,
+ A733_JPEG_ENCODE_TRIGGER,A733_JPEG_ENCODE_WAIT,A733_JPEG_ENCODE_ACK,A733_JPEG_ENCODE_ACKED,A733_JPEG_ENCODE_COUNT,
  A733_JPEG_ENCODE_COPY,A733_JPEG_ENCODE_COPIED,A733_JPEG_ENCODE_FAULT };
 struct a733_jpeg_encode_run {
     struct a733_jpeg_encode_job job;
@@ -46,6 +46,10 @@ struct a733_jpeg_encode_run {
 };
 extern const uint8_t a733_jpeg_encode_header[A733_JPEG_ENCODE_HEADER_BYTES];
 extern const uint32_t a733_jpeg_encode_quant[128];
+/* Completion: WAIT reads the status word until its low nibble is nonzero (an owner that waits for the encoder's
+ * interrupt, INTID 80, polls once after it). A finish value of 1 is acknowledged by writing it back to 0xb1c, which
+ * the executor already uses to clear stale status, and the next read must show the nibble clear; that drops the
+ * level-triggered interrupt line before the bit count is read. */
 /* One privileged serialized caller, fresh zeroed storage, VGA640x480 NV12,
  * stride640/quality75. No CPU entropy or numerical qualification oracle.
  * Terminal states never permit releasing hardware, mappings or memory. */

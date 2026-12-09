@@ -94,7 +94,11 @@ int a733_jpeg_encode_poll(struct a733_jpeg_encode_run *s)
         if(wr(s,0xb18,0x10008)!=1)return -1;s->state=A733_JPEG_ENCODE_WAIT;break;
     case A733_JPEG_ENCODE_WAIT:
         if(rd(s,0xb1c,&s->status)!=1)return -1;if(!(s->status&15))break;
-        if((s->status&15)!=1)return fail(s);s->state=A733_JPEG_ENCODE_COUNT;break;
+        if((s->status&15)!=1)return fail(s);s->state=A733_JPEG_ENCODE_ACK;break;
+    case A733_JPEG_ENCODE_ACK:
+        if(wr(s,0xb1c,s->status&15)!=1)return -1;s->state=A733_JPEG_ENCODE_ACKED;break;
+    case A733_JPEG_ENCODE_ACKED:
+        if(rd(s,0xb1c,&v)!=1)return -1;if(v&15)return fail(s);s->state=A733_JPEG_ENCODE_COUNT;break;
     case A733_JPEG_ENCODE_COUNT:
         if(rd(s,0xb90,&v)!=1)return -1;
         if(v<=A733_JPEG_ENCODE_HEADER_BYTES*8||v>(A733_JPEG_ENCODE_CAPACITY-2)*8||v%8)return fail(s);
