@@ -8,12 +8,40 @@
 #define A733_JPEG_ENCODE_CAPACITY 1048576u /* the largest output capacity of a job */
 #define A733_JPEG_ENCODE_MIN_CAPACITY 16384u /* the smallest: the header and a bounded file; a part that stops at the capacity fails the job */
 #define A733_JPEG_ENCODE_HEADER_BYTES 623u
+/* Picture formats the part takes as 4:2:0 input (the library's VENC_PIXEL_FMT values; the code that ENCPP+0x08 carries is
+ * a733_jpeg_encode_format_code). */
+enum { A733_JPEG_FORMAT_NV12 = 0, A733_JPEG_FORMAT_NV21 = 1, A733_JPEG_FORMAT_I420 = 2, A733_JPEG_FORMAT_YV12 = 3 };
+/* Quality as the library takes it: 10 to 99. It raises a lower value to 10 and lowers 100 to 99 (its traces for qualities 1 and 10 are
+ * the same, and so are those for 99 and 100), so this driver refuses what it would only approximate. */
+#define A733_JPEG_ENCODE_QUALITY_MIN 10u
+#define A733_JPEG_ENCODE_QUALITY_MAX 99u
+/* The largest side: the 16-bit fields of the size words (ENCPP+0x00, +0x2c, in 8-pixel units) allow far more; the manual's
+ * 64-megapixel snapshot is what the part is rated for (docs/video-codecs.md). */
+#define A733_JPEG_ENCODE_MAX_SIDE 8192u
+#define A733_JPEG_ENCODE_MAX_PIXELS (64u<<20)
+/* One picture. width and height are the picture's, which the file header carries; stride is the pitch of the planes in bytes,
+ * at least width. The planes follow the library's layout, which the part reads by these addresses: luma at input_iova, then the
+ * chroma at input_iova + stride * height (NV12 and NV21: interleaved; I420 and YV12: the first plane, then the second at a
+ * quarter of the luma plane's size beyond it). The part works in 16 by 16 blocks and reads the rows that finish a partial block
+ * from whatever follows; the file's header crops them. input_bytes is stride * height * 3 / 2 rounded up, the extent of the planes. */
 struct a733_jpeg_encode_job {
     const uint8_t *input;
     size_t input_bytes;
     uint64_t input_iova,output_iova;
     uint32_t input_capacity,output_capacity;
+    uint32_t width,height,stride,format,quality;
 };
+/* input_bytes of a picture, or 0 when its parameters are outside the part's: sides 1 to A733_JPEG_ENCODE_MAX_SIDE and at most
+ * A733_JPEG_ENCODE_MAX_PIXELS, a stride of at least the width, a format above, a quality in range (10 to 99). */
+uint32_t a733_jpeg_encode_input_bytes(uint32_t width,uint32_t height,uint32_t stride,uint32_t format,uint32_t quality);
+/* ENCPP+0x08's high byte for a format. */
+uint32_t a733_jpeg_encode_format_code(uint32_t format);
+/* The 623 bytes the CPU writes at the start of the file (SOI, JFIF, the two quantiser tables of the quality, the frame header
+ * with the picture's size, the four standard Huffman tables, the scan header), and the 128 words of the quantiser SRAM (luma
+ * then chroma, natural order). Both derive from the standard tables and the quality; the host check compares them with the
+ * library's for a grid of sizes and qualities. */
+void a733_jpeg_encode_header_build(uint8_t out[A733_JPEG_ENCODE_HEADER_BYTES],uint32_t width,uint32_t height,uint32_t quality);
+void a733_jpeg_encode_quant_build(uint32_t out[128],uint32_t quality);
 struct a733_jpeg_encode_ops {
     int (*now_us)(void *,uint64_t *);
     /* Authenticate the exact immutable job and inherited isolation first.
@@ -66,14 +94,17 @@ extern const uint32_t a733_jpeg_encode_quant[128];
 int a733_jpeg_encode_begin(struct a733_jpeg_encode_run *,const struct a733_jpeg_encode_ops *,
     void *,const struct a733_jpeg_encode_job *,uint64_t);
 int a733_jpeg_encode_poll(struct a733_jpeg_encode_run *);
-/* The batch that starts one more picture on an encoder that the first picture's full sequence (resets, enables, quantiser,
- * the programming words) has already set up: the words that depend on the job (the three picture addresses, the output start
- * and end and its capacity), the output bit position that the part advances as it writes (0xb88: left alone it carries over
- * from the previous picture and the file grows, which the first board stream showed), and then the trigger, 8 pairs. Nothing
- * else is written: the register file afterwards is the one the full sequence makes for the same job
- * (checks/video-encode-stream.py proves it against a model, and derives the set of job words by comparing two jobs). */
-#define A733_JPEG_ENCODE_FRAME_PAIRS 8u
-void a733_jpeg_encode_frame_pairs(const struct a733_jpeg_encode_job *,uint32_t pairs[A733_JPEG_ENCODE_FRAME_PAIRS][2]);
+/* The batch that starts one more picture on an encoder that an earlier picture's full sequence (resets, enables, quantiser, the
+ * programming words) has already set up, in the order of that sequence and ending with the trigger: always the words that carry
+ * the job (the three picture addresses, the output start, end and capacity) and the output bit position that the part advances as
+ * it writes (0xb88: left alone it carries over from the previous picture and the file grows, which the first board stream
+ * showed); the size and format words when they differ from prev's; and the DC reciprocals and the 128 quantiser words when
+ * the quality does. prev NULL writes all of them. Nothing else is written: the register file afterwards is the one the full
+ * sequence makes for the same job (checks/video-encode-stream.py proves it against a model, and derives the set of words by
+ * comparing two jobs). Returns the number of pairs, at most A733_JPEG_ENCODE_FRAME_PAIRS_MAX. */
+#define A733_JPEG_ENCODE_FRAME_PAIRS_MAX 144u
+unsigned a733_jpeg_encode_frame_pairs(const struct a733_jpeg_encode_job *prev,const struct a733_jpeg_encode_job *,
+    uint32_t pairs[A733_JPEG_ENCODE_FRAME_PAIRS_MAX][2]);
 /* The jpeg file size in bytes from the bit count read at completion (the header, the entropy data and the end-of-image
  * marker the part does not write), or 0 when the count is outside the part's rules for a job of this capacity. */
 size_t a733_jpeg_encode_file_bytes(uint32_t bits,uint32_t capacity);

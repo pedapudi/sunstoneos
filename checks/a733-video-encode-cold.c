@@ -32,7 +32,7 @@ struct cold {
     unsigned pulses;
     /* The encoder's completion: the trigger write, the status polls since, whether the acknowledgment came. */
     unsigned trig,status_polls,acked,jpeg_writes,jpeg_log_n;
-    struct ev jpeg_log[256];
+    struct ev jpeg_log[1024];
 };
 static struct cold *K;
 static unsigned domain_on(void){return (d.ppu[3][0]&15)==8&&(d.ppu[3][2]&15)==8;}
@@ -111,7 +111,7 @@ static int cwrite(void *v,uintptr_t a,unsigned width,uint32_t value)
     }else {
         /* The executor's writes: each at an allowlisted offset, with the module gate open. */
         assert(a>=VE&&a<VE+0x1000&&a733_encode_jpeg_write_allowed((uint32_t)(a-VE))&&(c->ccu[0xa80/4]&0x80000000));
-        if(c->jpeg_log_n<256)c->jpeg_log[c->jpeg_log_n++]=(struct ev){(uint32_t)(a-VE),value};
+        if(c->jpeg_log_n<1024)c->jpeg_log[c->jpeg_log_n++]=(struct ev){(uint32_t)(a-VE),value};
         ++c->jpeg_writes;
         if(a==VE+0xb18&&value==0x10008){assert(!c->trig);c->trig=1;}
         else if(a==VE+0xb1c){if(c->trig&&(value&15)==1)c->acked=1;}
@@ -269,7 +269,7 @@ static void encode_case(void)
     assert(run_open(&x,900000)==1);
     static uint8_t frame[A733_JPEG_ENCODE_DMA_INPUT_BYTES];
     const struct a733_jpeg_encode_job job={frame,A733_JPEG_ENCODE_RAW_BYTES,0x10001000,0x10100000,
-        A733_JPEG_ENCODE_DMA_INPUT_BYTES,A733_JPEG_ENCODE_CAPACITY};
+        A733_JPEG_ENCODE_DMA_INPUT_BYTES,A733_JPEG_ENCODE_CAPACITY,640,480,640,A733_JPEG_FORMAT_NV12,75};
     struct a733_jpeg_encode_run run={0};
     assert(a733_jpeg_encode_begin(&run,a733_encode_platform_jpeg_ops(),&x.p,&job,2000000));
     int r=0;unsigned n=0;
@@ -297,18 +297,18 @@ static void encode_case(void)
     assert(r==1&&run.state==A733_JPEG_ENCODE_COPIED);
     assert(c.jpeg_writes==programmed+2&&!c.lock);
     assert(copies==1&&batches==2);
-    /* A second picture the stream way: one batch of 25 pairs ending in the trigger, then the finish under one hold. */
+    /* A second picture the stream way: one batch ending in the trigger, then the finish under one hold. */
     {
-        uint32_t pairs[A733_JPEG_ENCODE_FRAME_PAIRS][2];
-        a733_jpeg_encode_frame_pairs(&job,pairs);
-        assert(pairs[A733_JPEG_ENCODE_FRAME_PAIRS-1][0]==0xb18&&pairs[A733_JPEG_ENCODE_FRAME_PAIRS-1][1]==0x10008&&pairs[0][0]==0xa78);
+        uint32_t pairs[A733_JPEG_ENCODE_FRAME_PAIRS_MAX][2];
+        const unsigned np=a733_jpeg_encode_frame_pairs(&job,&job,pairs);
+        assert(np==8&&pairs[np-1][0]==0xb18&&pairs[np-1][1]==0x10008&&pairs[0][0]==0xa78);
         c.trig=c.acked=c.status_polls=0;
         const unsigned before=c.jpeg_writes;
         const struct a733_jpeg_encode_ops *ops=a733_encode_platform_jpeg_ops();
-        assert(ops->write_many(&x.p,42,pairs,A733_JPEG_ENCODE_FRAME_PAIRS,2000000)==1&&c.trig&&c.jpeg_writes==before+A733_JPEG_ENCODE_FRAME_PAIRS&&!c.lock);
+        assert(ops->write_many(&x.p,42,pairs,np,2000000)==1&&c.trig&&c.jpeg_writes==before+np&&!c.lock);
         uint32_t status=0,bits=0;int f;unsigned n2=0;
         while((f=ops->finish(&x.p,42,&status,&bits,2000000))==0&&++n2<10)assert(!c.acked&&(status&15)==0);
-        assert(f==1&&(status&15)==1&&c.acked&&bits==(623u+6000u)*8u&&c.jpeg_writes==before+A733_JPEG_ENCODE_FRAME_PAIRS+1&&!c.lock);
+        assert(f==1&&(status&15)==1&&c.acked&&bits==(623u+6000u)*8u&&c.jpeg_writes==before+np+1&&!c.lock);
         assert(a733_jpeg_encode_file_bytes(bits,A733_JPEG_ENCODE_CAPACITY)==623u+6000u+2u&&!a733_jpeg_encode_file_bytes(623*8,A733_JPEG_ENCODE_CAPACITY));
     }
     puts("encode: 159 writes, trigger, completion, acknowledgment before the bit count, copy callback");
