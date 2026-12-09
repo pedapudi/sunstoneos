@@ -16,7 +16,8 @@ records. These results do not qualify every exposed bus or reset scenario.
 | Exposed I2C controllers (TWI0-3, S_TWI2) | qualified on the board (empty bus) | 128 of 128 address NACKs on each of ten scans; 107 us per probe at 100 kHz | [design](../designs/header-i2c.md), [class interface](../../include/sunstone_i2c.h) |
 | GPIO, mux, pull, drive, interrupt, debounce | host-tested | bank-qualified ownership | [pins](../pins.md) |
 | UART (nine controllers; UART2 IRQ and DMA applications) | host-tested | | [UART](../uart.md) |
-| Serial class (UART2 to UART6, S_UART0 to S_UART1; loopback and header pins) | host-tested; physical loopback pending | | [Serial class](../designs/serial-class.md) |
+| Serial class, internal loopback (UART2, S_UART0) | qualified on the board | byte-exact to 1 MiB; 99.8 to 100% of the line rate to 750 kbaud; the 1.5 Mbaud setting runs at 1.356 Mbaud; wake latency 30 to 100 us at p99 on an idle system | [Serial class](../designs/serial-class.md#rate-throughput-and-wake-latency) |
+| Serial class, header pins (UART2 on PB0 and PB1) and the other ports | host-tested; no peer wired | | [Serial class](../designs/serial-class.md) |
 | SPI0-4 and S_SPI FIFO paths; SPI3 DMA command-response | host-tested | 4096-byte response; 65.792 ms of clocks at 500 kHz | [SPI](../spi.md), [native SPI DMA](../designs/spi-native-dma.md) |
 | PWM (fan, LED) and GPADC0-3 | host-tested | LRADC electrically blocked | [PWM](../pwm.md), [ADC](../adc-application.md) |
 | RTC RC-mode progression | qualified on the board | 1 s in about 1.1 s | `buses-rtc-rtc-rc-progression` |
@@ -55,9 +56,9 @@ Header TWI0-3 and S_TWI2 are bound by `apps/os/i2c.c` and `drivers/i2c/a733_i2c_
 ## UART
 
 
-**Board-qualified scope:** None.
+**Board-qualified scope:** The public serial service on UART2 and S_UART0 in the controller's internal loop: open and close, the rates the 24 MHz reference reaches, byte-exact transfers to 1 MiB, interrupt-driven refill and receive, and the interrupt-to-application wake latency. The pad, header wiring, flow control and DMA are not covered.
 
-Native FIFO, IRQ and platform support covers nine controllers; UART2 has finite IRQ and DMA applications. Serial wiring, electrical timing, IRQs and DMA visibility are unqualified. UART1 conflicts with Bluetooth. See [UART](../uart.md).
+Native FIFO, IRQ and platform support covers nine controllers; UART2 has finite IRQ and DMA applications. Serial wiring, electrical timing and DMA visibility are unqualified. UART1 conflicts with Bluetooth. See [UART](../uart.md).
 
 ## PWM and ADC
 
@@ -94,7 +95,7 @@ Audit fitted LEDs, buttons, infrared, Ethernet, debug and other blocks against [
 Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses-rtc.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-buses-rtc-20261101.md).
 
 <!-- evidence-table:begin -->
-11 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+15 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -109,4 +110,8 @@ Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses
 | `1794482776569788451-05dabdc7` | 2026-11-12 | 3-3 | `427f6502a73c` | returned | failed | run_total 27.822 s, alarm_wait 4.68 s, calendar_advance 59 s, rtc_second_estimate 1.19 s, alarm_latency 0.22 ms |
 | `1794482905793724594-35d381b3` | 2026-11-12 | 3-3 | `f5a808858a42` | returned | passed | run_total 26.909 s, alarm_wait 3.67 s, alarm_latency 0.226 ms |
 | `1794487178456460888-f92f1914` | 2026-11-12 | 3-3 | `9dff890459aa` | returned | failed | run_total 44.792 s, rc_second 1.1875 s, crystal_second 0.999928 s, crystal_error -72.4 ppm, switch_calendar_jump 0 s |
+| `1796804968466678591-418cf6d4` | 2026-12-09 | 3-1 | `dee6eb3f5004` | returned | failed | run_total 34.435 s, uart2_soak_rate 135125 B/s, uart2_rx_wake_p50 92.58 us, uart2_rx_wake_max 100.17 us |
+| `1796805081994131372-29560633` | 2026-12-09 | 3-1 | `81eac5a3a239` | returned | passed | run_total 34.643 s |
+| `1796805258901720360-eba5d582` | 2026-12-09 | 3-1 | `6df802d0a47b` | returned | failed | run_total 37.451 s, s_uart0_soak_rate 135593 B/s, s_uart0_rx_wake_p50 32.83 us, s_uart0_rx_wake_max 37 us |
+| `1796805378551468256-85f00d09` | 2026-12-09 | 3-3 | `7f749885c7f3` | returned | passed | run_total 37.466 s, frame_time_divisor1 7.374 us, uart2_soak_rate 135125 B/s, uart2_rx_wake_p50 92.58 us, uart2_rx_wake_p99 99.29 us, uart2_rx_wake_max 99.75 us, uart2_tx_wake_p50 168.17 us, uart2_tx_wake_max 169.21 us, uart2_tx_wake_min 8.71 us, s_uart0_soak_rate 135593 B/s, s_uart0_rx_wake_p50 32.83 us, s_uart0_rx_wake_p99 36.38 us, s_uart0_rx_wake_max 36.96 us, s_uart0_tx_wake_max 46.38 us, uart2_1500000_timeout_wake_p50 85.46 us, uart2_1500000_timeout_wake_max 85.75 us, uart2_115200_timeout_wake_p50 85.5 us, uart2_115200_timeout_wake_max 85.71 us, s_uart0_1500000_timeout_wake_p50 30.25 us, s_uart0_1500000_timeout_wake_max 30.67 us |
 <!-- evidence-table:end -->

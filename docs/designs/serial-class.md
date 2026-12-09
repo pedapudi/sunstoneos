@@ -1,6 +1,6 @@
 # Serial class
 
-The serial class gives applications interrupt-driven access to UART2 through UART6 and S_UART0 through S_UART1 through `include/sunstone_serial.h`. UART0 belongs to the console and UART1 to Bluetooth. The class is implemented and host-tested. Internal loopback and header-pin operation remain physically unqualified.
+The serial class gives applications interrupt-driven access to UART2 through UART6 and S_UART0 through S_UART1 through `include/sunstone_serial.h`. UART0 belongs to the console and UART1 to Bluetooth. The class is implemented and host-tested, and internal loopback on UART2 and S_UART0 is qualified on the board ([rate, throughput and wake latency](#rate-throughput-and-wake-latency)). Header-pin operation remains physically unqualified.
 
 ## Interface
 
@@ -40,18 +40,33 @@ Every OS image builds its C sources with `-mgeneral-regs-only`. `checks/serial-i
 | TX-empty interrupt after 8 and after 40 bytes | the two spans differ by 32 frames: 66560 ticks at 115200, 5120 at 1.5 M, within 300 and 240 ticks |
 | Other causes | no spurious or stray interrupt, no busy or modem cause, line errors limited to the overrun bit |
 
+`apps/serial-loopback` has not run on the board, and its 1.5 Mbaud predictions use the programmed frame time of 160 ticks; the measured frame at divisor 1 is 177 ticks ([rates](#rate-throughput-and-wake-latency)), which moves each of those 1.5 Mbaud figures by 10.6 percent.
+
 The record keeps the measured receive-timeout time and the TX-empty times as values (`measured` in the decoded record), because later drivers size their deadlines from them.
 
 Not measured: DMA request 16, pad electrical behavior, automatic flow control, and the 64-byte FIFO at 9600 baud or below.
 
 ## Rate, throughput and wake latency
 
-`apps/serial-rt` runs the public calls in the controller's internal loop (no pin lease, no pin mux) and judges three things that any application using a serial peripheral (a sensor, a display, an audio codec, another microcontroller) depends on. `apps/serial-rt/host.py` decodes the record.
+`apps/serial-rt` runs the public calls in the controller's internal loop (no pin lease, no pin mux) on UART2 and S_UART0 and judges what any application using a serial peripheral (a sensor, a display, an audio codec, another microcontroller) depends on. `apps/serial-rt/host.py` decodes the record. Records: `1796805378551468256-85f00d09` (the full run) and `1796805258901720360-eba5d582` in [buses-rtc.jsonl](../evidence/buses-rtc.jsonl).
 
-- **Rates.** The controller divides the 24 MHz reference by 16 times an integer, so the open accepts a rate within 5000 ppm of 1.5 Mbaud over a divisor: 9600, 19200, 38400, 57600, 115200, 500000, 750000 and 1.5 Mbaud (115200 gives 115385, +0.16 percent). 230400, 460800 and 921600 are not reachable from this reference (7 percent, 8.5 percent and 19 percent off), and the manual's faster rates need an APB_UART parent faster than 24 MHz (60 MHz gives 3.75 Mbaud, 160 MHz gives 10 Mbaud, UART2 to UART6 only). The OS does not change that clock, so 1.5 Mbaud is the maximum the service reaches.
-- **Byte-exact transfer.** Each transfer sends a pseudo-random sequence (a 32-bit linear congruential generator) and the application recomputes the sequence while it reads the ring: every byte is compared, and the ring may drop nothing and the line status may show no error. The sweep sends about 0.27 s of line time at each rate on UART2, and at 115200 and 1.5 Mbaud on S_UART0 (64-byte FIFO). The soaks send 1 MiB on UART2 and 256 KiB on S_UART0 at 1.5 Mbaud.
-- **Throughput** is the payload over the time from arming the write to the controller interrupt that moved the last received byte, against the line rate of one byte per ten bit times (8N1). The prediction is at least 93 percent for the short sweep transfers (they include arming and, below the trigger length, the character-timeout wait) and 98 percent for the soaks, because the TX FIFO is refilled from the TX-empty interrupt and the line should not idle.
-- **Wake latency** is the time from the system counter read in the controller interrupt handler to the system counter read in the application task as `ss_serial_wait` returns, for the first interrupt event the task had not seen yet. It covers the handler's wake, the scheduler and the return from the wait; it does not cover the interrupt's entry (GIC to handler), which has no observable timestamp. The soaks give one sample for each receive-trigger interrupt (every 128 bytes on UART2, 32 on S_UART0, so 8192 and 8192 samples) and a sample for each TX-empty interrupt. The bursts send FIFO-half-less-one bytes, so only the character-timeout interrupt ends each one: 3000 bursts at 1.5 Mbaud and 300 at 115200 on UART2, and 1500 on S_UART0. The application runs on core 2 and the controller interrupt on core 0, the service core, so the figure includes the cross-core wake. Only p50, p90, p99, p99.9 and the maximum are reported; no pass bound is set before the first measurement, and the maximum is the figure to judge.
+- **Rates.** The controller divides the 24 MHz reference by 16 times an integer, so the open accepts a rate within 5000 ppm: 9600, 19200, 38400, 57600, 115200 (115385 baud, +0.16 percent), 500000, 750000 and 1.5 Mbaud. 230400, 460800 and 921600 are not reachable (7, 8.5 and 19 percent off). The manual's faster rates (3.75 Mbaud at 60 MHz, 10 Mbaud at 160 MHz, UART2 to UART6) need an APB_UART parent faster than 24 MHz, which the OS does not set, so the setting 1.5 Mbaud is the highest.
+- **The 1.5 Mbaud setting runs slow.** At divisor 1 the line takes 7.374 us a frame (single FIFO fills of 64 and 256 bytes), not the programmed 6.667 us: the line runs at about 1.356 Mbaud, 9.6 percent below the setting. Divisors 2 and above keep the programmed rate within 0.2 percent. The measurement uses the system counter; the pad has not been observed, so the deviation of the pad itself is unconfirmed. An external peer at 1.5 Mbaud would see the slower line; 750 kbaud is the highest setting that is exact.
+- **Byte-exact transfer.** Each transfer sends a pseudo-random sequence and the application recomputes it while reading the ring. The sweep (about 0.27 s of line time at each rate), 1 MiB on UART2 and 256 KiB on S_UART0 at 1.5 Mbaud all arrived complete and unchanged, with no ring drop and no line error.
+- **Throughput** is the payload over the time from arming the write to the interrupt that moved the last byte, against one byte per ten bit times. It is 99.8 to 100 percent of the line rate at 750 kbaud and below. The line does not idle between TX FIFO refills: at divisor 1 the transfers reach 90 percent of the programmed rate, which is the slower frame time above, and the TX-empty interrupts are 256 frames apart on UART2.
+- **Wake latency** is the time from the system counter in the controller interrupt handler to the counter read in the application task as `ss_serial_wait` returns, for the first interrupt event the task had not seen. It covers the handler's work, the wake and the scheduler; the interrupt's entry (GIC to handler) has no observable timestamp. The application runs on core 2 and the interrupt on core 0, so the cross-core wake is included. On an idle system:
+
+| Interrupt | Samples | p50 | p99 | Maximum |
+| --- | --- | --- | --- | --- |
+| UART2 receive trigger (128 bytes), 1.5 Mbaud | 7512 | 92.6 us | 99.3 us | 99.8 us |
+| UART2 character timeout (127-byte bursts), 1.5 Mbaud | 3000 | 85.5 us | 85.6 us | 85.8 us |
+| UART2 character timeout, 115200 | 300 | 85.5 us | 85.7 us | 85.7 us |
+| S_UART0 receive trigger (32 bytes), 1.5 Mbaud | 7373 | 32.8 us | 36.4 us | 37.0 us |
+| S_UART0 character timeout (31 bytes) | 1500 | 30.3 us | 30.4 us | 30.7 us |
+| UART2 TX empty (256-byte refill) | 4100 | 168.2 us | 168.5 us | 169.2 us |
+| TX empty with no byte to move (wake path alone) | | 8.7 us | | |
+
+  The latency is the handler's drain of the FIFO, about 0.65 us a byte (two register reads for each received byte, two for each transmitted), plus a wake path of 8.7 us; it does not depend on the baud rate, and its spread is under 1 us at p99.9 apart from the receive-trigger case, where an event can follow a TX refill. A receive trigger of half a 256-byte FIFO therefore gives about 90 us, and a 64-byte FIFO about 30 us. Reading the receive level once and the line status once for a clean batch would cut the drain to about half; it is not implemented. Latency under load on the other cores is not measured.
 
 ## Time budget
 
