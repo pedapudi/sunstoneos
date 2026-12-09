@@ -7,6 +7,9 @@ static struct aic8800_wifi wifi;
 static struct aic8800_data data;
 static uint8_t expected[2][1536], rx_packet[128], ethernet[1514];
 static unsigned sent_data,last_frames,aggregate_case;
+/* arrive_on_write: a received record reaches the card as that many data writes from now ends, its interrupt raised while
+ * the write held the data lines, so the controller's latch does not set (m.irq_seen). */
+static int arrive_on_write;
 static int uncertain_write, late_bus;
 static int data_clock(void *ctx,uint64_t *out)
 {
@@ -39,6 +42,7 @@ static int data_write(void *ctx,uint32_t off,uint32_t value)
     if(off==0x200&&m.write&&m.position==m.bytes&&wifi.state==AIC8800_WIFI_REQUEST)++wifi_commands;
     else if(off==0x200&&m.write&&m.position==m.bytes) {
         ++sent_data;assert(m.bytes==data.request_bytes&&!memcmp(m.transmitted,data.request,m.bytes));
+        if(arrive_on_write&&!--arrive_on_write){m.card[1][4]=1;m.irq_edge=1;m.irq_level=1;m.irq_seen=1;}
         last_frames=data.lent; /* each frame takes one of the chip's buffers */
         if(chip.enabled){if(chip_free()<last_frames)chip.wedged=1;else chip.queued+=last_frames;}
         assert(host.request.data==data.request); /* CMD53 borrows the worker's packet. */
@@ -107,6 +111,7 @@ static unsigned event_owner(int (*done)(void),uint64_t limit)
     return 0;
 }
 static int record_held(void){return transport.held;}
+static int waiting_for_interrupt(void){return transport.irq_wait&&transport.rx_idle&&!host.sdio_pending;}
 static void cfm(uint8_t *p,uint32_t status,uint32_t index)
 {memset(p,0,12);p[0]=8;p[2]=0x12;put32(p+4,status);put32(p+8,index);}
 static void raw(void)
@@ -418,20 +423,58 @@ int main(int argc,char **argv)
     host.events=0;m.irq_edge=0;m.irq_level=0;m.card[1][3]=3;
     bus_done();assert(sent_data==12&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
     /* After a data write the vendor reads no receive status (aicwf_sdio_tx_process). With the card's interrupt delivered
-     * as an event and the last status read empty, frames go back to back with one credit reading each and no status
-     * read; a record that arrives after them raises the latch and is still received. */
+     * as an event and the last status read empty, packed frames go back to back with one credit reading each and no
+     * status read while the last read is under RX_READ_AGE_US old (1 ms; 100 ticks while this case runs at 100 ticks per
+     * ms); the last write of the burst is followed by one, and a record that arrives after it raises the latch and is
+     * still received. */
     host.events=1;m.allow_irq_ack=1;m.card[1][3]=3;
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
     bus_done();assert(sent_data==13&&aic8800_transport_take_data_result(&transport,&result));idle();
     assert(transport.rx_idle);
-    {const unsigned status=transport.trace_status_reads;flow_reads=0;
-     for(unsigned i=0;i<3;++i){assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
-         bus_done();assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();}
-     assert(sent_data==16&&flow_reads==3&&transport.trace_status_reads==status&&transport.irq_wait);
+    {const unsigned status=transport.trace_status_reads;flow_reads=0;transport.config.ticks_per_ms=100;
+     for(unsigned i=0;i<3;++i)assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+     for(unsigned i=0;i<1000&&data.state!=AIC8800_DATA_DONE;++i)step();
+     assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
+     transport.config.ticks_per_ms=10;
+     assert(sent_data==16&&flow_reads==3&&transport.trace_status_reads==status+1u&&transport.irq_wait);
      cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));m.card[1][4]=1;
-     assert(event_owner(record_held,1000)&&transport.trace_status_reads>status);}
+     assert(event_owner(record_held,1000)&&transport.trace_status_reads>status+1u);}
     {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
     m.irq_level=0;idle();
+    /* A record whose interrupt the latch missed: the card raised it while a write held the data lines and holds it
+     * raised, so the latch does not set. The status read after the write finds the record, where without it the
+     * record waited for the chip's sleep timer (run 8da576ba went 230 ms without receiving during an upload). */
+    {const uint32_t found=transport.unlatched.found;const unsigned sent=sent_data;
+     assert(event_owner(waiting_for_interrupt,1000));
+     cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));arrive_on_write=1;
+     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+     const uint64_t from=m.now;
+     for(unsigned i=0;i<100&&!transport.held;++i)step();
+     printf("missed latch: record received %llu ticks after the frame was handed over, %u unprompted reads\n",
+         (unsigned long long)(m.now-from),(unsigned)transport.unlatched.reads);
+     assert(transport.held&&sent_data==sent+1u&&m.now-from<60u&&transport.unlatched.found==found+1u&&
+         transport.unlatched.blocks_max>=1u);
+     m.irq_edge=0;}
+    {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
+    for(unsigned i=0;i<100&&data.state!=AIC8800_DATA_DONE;++i)step();
+    assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);
+    m.irq_level=0;idle();
+    /* The same during an upload, where packed frames keep coming: the record waits behind the writes no longer than
+     * RX_READ_AGE_US (100 ticks here at 100 ticks per ms), not until the last of 40 frames is written. */
+    {const unsigned sent=sent_data;transport.config.ticks_per_ms=100;
+     assert(event_owner(waiting_for_interrupt,1000));
+     cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));arrive_on_write=2;
+     for(unsigned i=0;i<40;++i)assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+4000));
+     uint64_t arrived=0;
+     for(unsigned i=0;i<2000&&!transport.held;++i){step();if(!arrived&&sent_data==sent+2u)arrived=m.now;}
+     printf("missed latch during an upload: record received %llu ticks after it arrived, %u of 40 frames written\n",
+         (unsigned long long)(m.now-arrived),sent_data-sent);
+     assert(arrived&&transport.held&&m.now-arrived<=130u&&sent_data-sent<40u);
+     m.irq_edge=0;}
+    {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
+    for(unsigned i=0;i<4000&&data.state!=AIC8800_DATA_DONE;++i)step();
+    assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);
+    transport.config.ticks_per_ms=10;m.irq_level=0;idle();
     /* As run a983ea13: the card holds its interrupt raised for a second record, so the latch, acknowledged before the
      * first record's status read, does not set again. A frame held for buffers until the first record arrives, then
      * written, must be followed by a status read, since no interrupt will announce the second record. */
@@ -444,7 +487,7 @@ int main(int argc,char **argv)
     {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
     {const uint64_t from=m.now;const unsigned wakes=event_owner(record_held,1000);
      /* Read straight after the write (24 ticks here), not when the idle chip's sleep timer next reads it (325). */
-     assert(wakes&&!rx_more&&sent_data==17&&m.now-from<100u);}
+     assert(wakes&&!rx_more&&sent_data==58&&m.now-from<100u);}
     {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
     for(unsigned i=0;i<100&&data.state!=AIC8800_DATA_DONE;++i)step();
     assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();

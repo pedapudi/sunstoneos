@@ -202,14 +202,17 @@ _Static_assert(sizeof(struct a733_radio_flow)==80,"flow section");
  * rx_drop). indication: the message IDs of the last eight unclaimed records carrying a message, oldest first, and
  * indications how many there were (aic8800_dispatch.h recent_ids). rx_seen: accepted data records by each condition
  * the receive path refused on before it matched the reference host (aic8800_data.c enum rx_seen). Records from
- * before rx_seen hold 96 bytes, with rx_drop in the earlier reasons (tools/radio_result.py RX_DROPS_96). */
+ * before rx_seen hold 96 bytes, with rx_drop in the earlier reasons (tools/radio_result.py RX_DROPS_96).
+ * rx_unlatched: the status reads after a data write that no latched card interrupt prompted (aic8800_sdio_transport.h
+ * unlatched): bits 15:0 those that found records waiting, 23:16 the most blocks one found, 31:24 all of them in units
+ * of 1,024, each saturating. Zero in records before it, where these bits were reserved. */
 struct a733_radio_station {
     uint32_t rate[4], failed[4];
     uint8_t answers, first, stall, second;
     int8_t rssi[4];
     uint32_t rx_drop[8];
     uint16_t indication[8];
-    uint32_t indications, reserved;
+    uint32_t indications, rx_unlatched;
     uint32_t rx_seen[8];
 };
 _Static_assert(sizeof(struct a733_radio_station)==128,"station section");

@@ -841,6 +841,8 @@ static void flow_record(struct board_radio *r)
         for(unsigned i=0;i<8u;++i)s.rx_seen[i]=r->session.data.rx_seen[i];
         const struct aic8800_dispatch *dp=&r->session.dispatcher;
         s.indications=dp->recent_count;
+        s.rx_unlatched=(t->unlatched.found<0xffffu?t->unlatched.found:0xffffu)|(uint32_t)t->unlatched.blocks_max<<16|
+            (uint32_t)(t->unlatched.reads>>10<255u?t->unlatched.reads>>10:255u)<<24;
         for(unsigned i=0;i<8u;++i)s.indication[i]=dp->recent_ids[i];
         /* indication[] is the dispatcher's ring as stored; the decoder orders it by indications. */
         a733_radio_report_station(&r->report,&s);

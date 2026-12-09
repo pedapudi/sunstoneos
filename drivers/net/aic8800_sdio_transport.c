@@ -47,6 +47,10 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
  * both one bus frame time apart took 29% of the bus time during the uploads. A received record also ends the
  * wait, because a peer's reply (a TCP acknowledgement, say) follows frames the chip has sent. */
 #define DATA_RESERVE 2u
+/* The longest a received record waits behind a stream of data writes for a status read the card's interrupt did not
+ * prompt (TX, after a data write): 1 ms, a tenth of the board's idle round trip (ping p50 4 to 6 ms) and far below a
+ * ping's target under load, for about one register read per millisecond while data flows. */
+#define RX_READ_AGE_US 1000u
 /* The stall probe, after the vendor's host-awake handshake (aicwf_sdio.c aicwf_sdiov3_func_init and aicwf_sdio_wakeup,
  * with CONFIG_SDIO_PWRCTRL as its Makefile sets it). For the D80 the host writes 0x11 to function 1 register 2 to wake
  * the chip and reads register 2 until bit 0 clears, at most 50 reads 200 us apart; register 1 bit 4 then shows the
@@ -816,17 +820,31 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         } else if (t->firmware && !aic8800_firmware_sent(t->firmware, t)) { fail(t, AIC8800_TRANSPORT_FIRMWARE_ERROR); break; }
         t->power.active_at=now;
         /* After a data write the vendor reads no receive status (aicwf_sdio_tx_process); its interrupt handler reads
-         * it. With the card's interrupt delivered as an event, once a status read has found nothing waiting (rx_idle)
-         * and no interrupt has been latched since, a record arriving now raises the latch, so the next frame goes
-         * without the read, as in the hold after a reading. Data frames get no confirmation to wait for. A command
-         * still reads the status for its confirmation. The read after every frame was one of the 2.1 register
-         * accesses per frame of run 1796847385247123140-45917259, each about 31 us of the owner's time. */
-        if(data&&t->card->host->events&&t->rx_idle&&!t->card->host->sdio_pending){
+         * it, on its own path beside the transmit thread. Here one owner does both, and the controller's latch may
+         * miss a card interrupt raised while a write holds the data lines: the card then keeps its interrupt raised,
+         * and the latch does not set again while it does. With nothing else to read the status, received records
+         * (a peer's TCP acknowledgements, a ping) would wait until the transmit queue empties and a timer runs. So
+         * after a data write the status is read unless the card's interrupt is delivered as an event, the last read
+         * found nothing waiting (rx_idle), no interrupt has been latched since, more data frames are packed, and the
+         * last read is less than RX_READ_AGE_US old: received records wait at most that long behind a stream of
+         * writes, and the last write of a burst is always followed by a read. Without the read after a write, ping
+         * p99 under upload rose from 124 ms (run 7df5e6bb) to 205 and 440 ms, and run 8da576ba went 230 ms without
+         * receiving. A command still reads the status for its confirmation. */
+        if(data&&t->card->host->events&&t->rx_idle&&!t->card->host->sdio_pending&&
+            t->data->state==AIC8800_DATA_REQUEST&&now-t->rx_read_at<us_ticks(t,RX_READ_AGE_US)){
             t->irq_wait=1;t->wait_until=0;t->phase=RUNTIME_STEP;}
-        else{t->irq_wait=0;t->phase = RX_STATUS;}
+        else{
+            t->unlatched_read=(uint8_t)(data&&t->rx_idle&&!t->card->host->sdio_pending);
+            t->irq_wait=0;t->phase = RX_STATUS;}
         break;}
     case RX_STATUS:
-        t->raw_rx_status = value; trace_count(&t->trace_status_reads);
+        t->raw_rx_status = value; trace_count(&t->trace_status_reads); t->rx_read_at = now;
+        if (t->unlatched_read) {
+            t->unlatched_read = 0;
+            if (t->unlatched.reads < UINT32_MAX) ++t->unlatched.reads;
+            if ((value & 0x7fu) && t->unlatched.found < UINT32_MAX) ++t->unlatched.found;
+            if ((value & 0x7fu) > t->unlatched.blocks_max) t->unlatched.blocks_max = (uint8_t)(value & 0x7fu);
+        }
         /* The chip's soft interrupt: read register 1 and write it back less bit 0, then take the status as the
          * vendor does (aicwf_sdio_hal_irqhandler for the D80). */
         if (value & 0x80) { t->phase = SOFT_READ; break; }

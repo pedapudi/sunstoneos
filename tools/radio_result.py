@@ -404,7 +404,7 @@ def decode_station(raw):
     followed the first upload, the stall probe and the second upload."""
     values = struct.unpack('<8I4B4b8I8H2I' + ('8I' if len(raw) == STATION_BYTES else ''), raw)
     rates, failed, (answers, first, stall, second), rssi = values[:4], values[4:8], values[8:12], values[12:16]
-    drops, ids, indications = values[16:24], values[24:32], values[32]
+    drops, ids, indications, unlatched = values[16:24], values[24:32], values[32], values[33]
     seen = min(indications, 8)
     recent = [ids[(indications - seen + i) % 8] for i in range(seen)]
     count = min(answers, 4)
@@ -415,7 +415,9 @@ def decode_station(raw):
             'after_second_upload': pick(second), 'all': kept,
             'rx_dropped_by': dict(zip(RX_DROPS if len(raw) == STATION_BYTES else RX_DROPS_96, drops)),
             'rx_accepted_with': dict(zip(RX_SEEN, values[34:42])) if len(raw) == STATION_BYTES else None,
-            'unclaimed_indications': indications, 'last_unclaimed_ids': ['%#06x' % i for i in recent]}
+            'unclaimed_indications': indications, 'last_unclaimed_ids': ['%#06x' % i for i in recent],
+            'rx_unlatched': {'found': unlatched & 0xffff, 'blocks_max': (unlatched >> 16) & 0xff,
+                             'reads_k': unlatched >> 24}}
 
 
 # aic8800_data.c enum rx_drop and enum rx_seen; RX_DROPS_96 the reasons of 96-byte station sections.
