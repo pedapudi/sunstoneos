@@ -45,6 +45,8 @@ static int authority_for(const struct aic8800_sdio_transport *t,uint64_t generat
     return t->wifi->link==AIC8800_WIFI_SECURED&&t->supplicant&&
         t->supplicant->state==AIC8800_SUPPLICANT_AUTHORIZED&&aic8800_security_open(t->security);
 }
+static void drop_queued(struct aic8800_network *n)
+{struct aic8800_network_packet packet;while(xQueueReceive(n->tx,&packet,0)==pdPASS)++n->tx_dropped;}
 int aic8800_network_ready(const struct aic8800_network *n)
 {return n&&n->initialized&&!atomic_load(&n->offline)&&!atomic_load(&n->failed)&&atomic_load(&n->ready);}
 static int address_expired(const struct aic8800_network *n)
@@ -324,8 +326,11 @@ void aic8800_network_poll(struct aic8800_network *n)
     n->address_trace.record.owner_cores|=(uint8_t)(1u<<portGET_CORE_ID());
     struct aic8800_sdio_transport *t=n->config.transport;
     if(address_expired(n)==1)address_revoke(n);
-    if(atomic_load(&n->failed)){if(n->stack_started&&!n->down_sent){FreeRTOS_NetworkDown(&n->interface);n->down_sent=1;}return;}
-    if(atomic_load(&n->offline))return;
+    /* A stopped or paused adapter sends nothing it has queued, so it drops those frames at once: that frees the IP task
+     * if its output is waiting for a slot, and the stack's down or offline fence can then run without waiting out the
+     * queue's bound. Output queues nothing new while the adapter is not ready. */
+    if(atomic_load(&n->failed)){drop_queued(n);if(n->stack_started&&!n->down_sent){FreeRTOS_NetworkDown(&n->interface);n->down_sent=1;}return;}
+    if(atomic_load(&n->offline)){drop_queued(n);return;}
     aic8800_dispatch_poll(n->receive);
     if(n->receive->faulted||t->state==AIC8800_TRANSPORT_FAULT||!t->wifi||t->wifi->association_generation!=n->generation||
         t->wifi->link==AIC8800_WIFI_LINK_UNRESOLVED){aic8800_network_fault(n);return;}
@@ -431,9 +436,7 @@ int aic8800_network_offline_ready(struct aic8800_network *n)
        atomic_load_explicit(&n->offline_ack,memory_order_acquire)!=atomic_load(&n->offline_request))return 0;
     if(n->active)return 0;
     if(n->owns_current){n->owns_current=0;++n->tx_dropped;}
-    struct aic8800_network_packet packet;
-    while(xQueueReceive(n->tx,&packet,0)==pdPASS)++n->tx_dropped;
-    return 1;
+    drop_queued(n);return 1;
 }
 int aic8800_network_resume(struct aic8800_network *n)
 {

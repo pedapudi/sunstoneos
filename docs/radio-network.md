@@ -113,7 +113,9 @@ when requested. When the queue is full the IP task waits for the radio owner to
 take the next frame for the bus, so a burst is held back rather than dropped and
 turned into TCP loss. The wait ends early only at the queue's staleness bound,
 which only a stalled radio reaches; the frame is then refused and counted
-(`aic8800_network_tx_refused`). Eight entries hold one burst of the stack's
+(`aic8800_network_tx_refused`). A failed or paused adapter drops its queued frames
+at once, which frees a waiting IP task, so the stack's down or offline fence does
+not wait for that bound. Eight entries hold one burst of the stack's
 transmissions (`SEND_REPEATED_COUNT`), which keeps the bus busy between owner
 wakes; the reasoning is at `AIC8800_NETWORK_TX_SLOTS`.
 The worker owns one additional current frame until its SDIO result is known.
