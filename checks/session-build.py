@@ -178,7 +178,7 @@ def main():
     bad.write_text(json.dumps({'slots': 1, 'in_flight': 1, 'graphs': 1, 'sequences': 1}))
     refusal(lambda: session.build(npu[0], out / 'r2s', npu=bad, inputs=npu[2]), 'npu bounds', 'in_flight above 1')
     (out / 'extra-input.bin').write_bytes(b'x')
-    refusal(lambda: session.build(npu[0], out / 'r5', inputs=npu[2] + [out / 'extra-input.bin']), 'inputs')   # one more file than the manifest has input regions
+    refusal(lambda: session.build(npu[0], out / 'r5', npu=NPU_BOUNDS, inputs=npu[2] + [out / 'extra-input.bin']), 'inputs')   # one more file than the manifest has input regions
     refusal(lambda: session.pack('thermal', {'magic': 1}), 'thermal field')
     passed.append('a field no source gives, or bounds the image or their rules contradict, is an error naming it (thermal apb1, npu, inputs)')
     # Devices come from the manifest and the image, with no flag.
