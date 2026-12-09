@@ -101,6 +101,11 @@ after a P-state-0-only training. The capture writes no storage; it needs one
 lifetime of the board.
 
 The restore set (`restore-set-v5.json`) lists which registers a record holds.
+`~/.cache/sunstoneos/evidence/dram-restore-v6-1208/restore-set-v6.json` keeps v5's register
+profile unchanged and lists only the ten captures whose directories still exist; the cleanup of
+2026-12-08 deleted the p0 captures of sessions 27, 31, 33, 34 and 35. The records built from
+sessions 27 (port 3-3) and 35 (port 3-1) survive as bytes in `records/` beside it, with their hashes
+in `records.json`. The loader pins the profile (`PROFILE_SHA256`), so either set is accepted.
 It was derived from twenty captures of the two current boards
 ([design](../designs/dram-training-restore.md#the-restore-set-comes-from-three-kinds-of-capture)),
 and the record builder accepts only those two SIDs. A third board needs its
