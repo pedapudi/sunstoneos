@@ -97,7 +97,7 @@ Audit fitted LEDs, buttons, infrared, Ethernet, debug and other blocks against [
 Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses-rtc.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-buses-rtc-20261101.md).
 
 <!-- evidence-table:begin -->
-25 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+26 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -126,4 +126,5 @@ Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses
 | `1796807319441711745-6c236cd3` | 2026-12-09 | 3-1 | `d90e644e643b` | returned | failed | run_total 20.049 s |
 | `1796807411982707926-64c38393` | 2026-12-09 | 3-1 | `a33d59b1e009` | returned | failed | run_total 19.271 s |
 | `1796807477880961785-f10ea54f` | 2026-12-09 | 3-1 | `d1de15643874` | returned | passed | run_total 18.808 s, edge_wake_p50_idle 7.58 us, edge_wake_p99_idle 7.79 us, edge_wake_max_idle 71.79 us, edge_wake_p50_load 7.83 us, edge_wake_p99_load 8.17 us, edge_wake_max_load 8.33 us, pull_to_stamp_p50_idle 108.75 us, pull_to_stamp_p99_idle 109.83 us, pwm_capture_low_offset 3 ticks |
+| `1796807823782480705-ab818f58` | 2026-12-09 | 3-1 | `fe39ae50f535` | returned | passed | run_total 28.379 s, edge_wake_p50_idle_excluding_diagnostic 7.58 us, edge_wake_max_idle_excluding_diagnostic 7.79 us, timed_wait_lateness_20us_sleep 3.67 us, timed_wait_lateness_30ms_sleep 4.08 us |
 <!-- evidence-table:end -->

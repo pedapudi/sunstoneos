@@ -257,13 +257,6 @@ static void edge_run(struct edge_run *r,unsigned load)
         while((s=ss_gpio_pull(IN_PIN,pull))==0)ss_pin_wait(ss_pin_events(),2000);
         if(s!=1){r->status|=1;break;}
         (void)seen;
-        if(!load&&k<8){
-            unsigned l0=2,l1=2;
-            (void)CALL(ss_gpio_read(IN_PIN,&l0));
-            const uint64_t t=ss_counter_ticks()+24u*100u;while(ss_counter_ticks()<t)ss_pin_wait(ss_pin_events(),50);
-            (void)CALL(ss_gpio_read(IN_PIN,&l1));
-            report.diag.toggle_levels[k][0]=l0;report.diag.toggle_levels[k][1]=l1;
-        }
         /* wait for the edge of this toggle: an event after the previous ones, or 5 ms */
         const uint64_t end=ss_counter_ticks()+24u*5000u;
         struct ss_gpio_event e;
@@ -295,6 +288,15 @@ static void edge_run(struct edge_run *r,unsigned load)
         }
         prev_stamp=e.ticks;
         last_ack=w;
+        /* the pad's level right after a pull write and 100 us later, for the first toggles: read after the sample is taken, so that
+         * these calls cannot delay the wake that the sample measures */
+        if(!load&&k<8){
+            unsigned l0=2,l1=2;
+            (void)CALL(ss_gpio_read(IN_PIN,&l0));
+            const uint64_t t=ss_counter_ticks()+24u*100u;while(ss_counter_ticks()<t)ss_pin_wait(ss_pin_events(),50);
+            (void)CALL(ss_gpio_read(IN_PIN,&l1));
+            report.diag.toggle_levels[k][0]=l0;report.diag.toggle_levels[k][1]=l1;
+        }
         /* space the toggles: the pad and the application settle for 300 us */
         const uint64_t gap=ss_counter_ticks()+24u*300u;
         while(ss_counter_ticks()<gap)ss_pin_wait(ss_pin_events(),100);
