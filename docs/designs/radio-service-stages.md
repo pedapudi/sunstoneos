@@ -837,6 +837,12 @@ answered within that bound when it came first. The vendor waits 6 s for every
 confirmation (`RWNX_80211_CMD_TIMEOUT_MS`), so the Wi-Fi command bound is now
 6 s.
 
+Run 1796825581888299315-badaea9e was meant to test that bound, but it ran with
+500 ms. The runner builds the radio profile with its own copy of
+`tools/radio_scan_prepare.py`, not the session template's, so a bound set
+there reaches the board only once the producer lands. Calibration again went
+unanswered for 499 ms, the same as in 5a4fa768.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
