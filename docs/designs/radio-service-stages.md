@@ -852,6 +852,21 @@ return; the application failed at its deadline (`0x757`) and the watchdog reset
 it, so no record holds calibration's reply time. The vendor's sequence and
 configuration therefore do not explain the stall.
 
+The uploads with HE association completed through run 2ce0ccea (37d58d46 at
+1.11 Mbit/s, 92c1c521 at 19.4, 2ce0ccea at 23.1, link HE MCS 11) and have
+stalled since 3d0af815, whose image changed only the data flow control. Run
+1796826843744139435-b28da977 uploaded twice in one image, first with the flow
+control as at 2ce0ccea (a frame goes while the chip's free count is above 2),
+then with the current one, reading MM_GET_STA_INFO after each. The first
+upload stalled: 223,380 bytes in 2.35 s (0.76 Mbit/s), with 123 of 6,256
+pings answered, as in 3d0af815 (224,840 bytes, 0.76 Mbit/s). It never
+finished, so no statistics were read, and the board did not return
+(`0x757`, then the return's bound `0x736`). The flow control is therefore not
+the separating parameter. Every stalled upload ran at 0.76 to 0.96 Mbit/s
+before stopping, close to the 1 Mbit/s DSSS rate, and the completed ones ran at
+19 to 23 Mbit/s. That points to the chip's own transmit rate, which no record
+has yet shown.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
