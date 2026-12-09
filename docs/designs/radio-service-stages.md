@@ -1166,6 +1166,23 @@ retransmissions. The stream delivered all 150 frames, p50 20 ms. The reference u
 this driver sends: aic8800-wifi compares the ME_CONFIG bytes with the vendor's compiled structure. The vendor's driver
 would therefore meet the same freezes with this access point.
 
+Three runs then tested two fixes that keep HE, all from work/wifi-instrument-1209:
+
+- Run 1796841129007405709-4b3f1db3 (commit add948588) sent MM_SET_MU_EDCA_REQ (0x6b) before the first upload. Its words
+  came from SM_CONNECT_IND's ac_param, which this firmware reports as all zero, so it asked for AIFSN 0 on every AC. The
+  freezes and throughput stayed as in the other HE runs (upload 12.68 Mbit/s). In this run the access point's MU EDCA
+  timers had become 255 x 8 TU (2.09 s) on every AC, with its QoS Info count moved from 11 to 12. At close, the SD read
+  fault of run d06ba8c5 recurred: the transport stopped with a host error and an SD timeout.
+- Run 1796841368366079578-acc58508 (commit 159df3561) built the words from the access point's WMM Parameter element:
+  AIFSN, ECWmin and ECWmax in MM_SET_EDCA_REQ's layout, with the MU EDCA timer in bits 19:12. The upload then sent
+  nothing until the board's stall watch failed it (site 0x90c) and the watchdog reset the board. The firmware acts on
+  the request, and the guessed layout of its word is wrong.
+- Run 1796841482360939690-83e636e3 (commit 8829b607f) sent ME_CONFIG he_ul_on 1 and no MU EDCA request. The firmware
+  accepted it, but the rate control counted no HE TB attempts, the firmware printed "set mu edca" 5 times, and the
+  freezes stayed (median 29.1 ms, 76% of the traced upload). Uploads ran at 9.30 and 13.75 Mbit/s, the download at
+  9.49 Mbit/s. The board's ping round trip during the upload with the current flow control was p50 51 ms, p99 137 ms,
+  max 157 ms, against 26, 132 and 132 ms in the VHT run.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
