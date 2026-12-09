@@ -772,6 +772,22 @@ Each data frame read the count immediately before its transfer, so a count
 kept across transfers did not cause this stall: the chip held all but two of
 its buffers while the host received nothing from it.
 
+Run 1796820209985768390-779dabbd tested whether a lost SDIO card interrupt
+left receive unserviced. The run before it, fbf945ea, failed at controller
+preparation because the trail read controller registers outside a step; that
+was fixed before this run. The upload reached the peer at 232,140 bytes in
+2.38 s (0.78 Mbit/s) and stopped, and the board answered 123 of 6,262 pings
+during it. The return again ended with `0x757` and `0x90b` at the watchdog.
+The trail `0x8d024282` shows the upload step with 3.25 MiB taken by the stack,
+one frame queued and held, and a last reading of 2. At the hold's last status
+read the chip offered nothing to receive (status 0). No card interrupt was
+latched or pending, the interrupt was enabled in the mask, and the transport
+was waiting for it. The host was servicing receive, so a lost interrupt is
+refuted. A frame dropped at its deadline did not fail the transport, which
+suggests that some frame arrived during each hold; without the record this is
+unconfirmed. Both of the last two uploads ran near the 1 Mbit/s floor of the
+air estimate's rate, which suggests that the received rate stayed unknown.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
