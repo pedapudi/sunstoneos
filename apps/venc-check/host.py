@@ -34,7 +34,7 @@ import numpy as np
 
 W, H = 640, 480
 FRAME_BYTES = W * H * 3 // 2
-JPEG_MAX = 131072
+JPEG_MAX = 32768
 LOG = 192
 TICKS_PER_US = 24
 PSNR_TOLERANCE_DB = 0.75
@@ -67,15 +67,37 @@ RECORD = (('magic', 'I', 1), ('bytes', 'I', 1), ('entry', 'I', len(WORDS)), ('st
           ('owner_verified_us', 'Q', 1), ('requested_ticks', 'Q', 1), ('started_ticks', 'Q', 1), ('closed_ticks', 'Q', 1),
           ('transition', TRANSITION, 1), ('encode', ENCODE, 1))
 CAPS = (('formats', 'I', 1), ('width_min', 'I', 1), ('width_max', 'I', 1), ('height_min', 'I', 1),
-        ('height_max', 'I', 1), ('quality_min', 'I', 1), ('quality_max', 'I', 1), ('max_output_bytes', 'I', 1))
+        ('height_max', 'I', 1), ('quality_min', 'I', 1), ('quality_max', 'I', 1), ('max_output_bytes', 'I', 1),
+        ('max_stride', 'I', 1), ('max_pixels', 'I', 1))
 DONE = (('magic', 'I', 1), ('bytes', 'I', 1), ('width', 'I', 1), ('height', 'I', 1), ('output_bytes', 'I', 1),
         ('status', 'I', 1), ('sha256', 'B', 32), ('trigger_ticks', 'Q', 1), ('irq_ticks', 'Q', 1),
-        ('done_ticks', 'Q', 1), ('busy_ticks', 'Q', 1))
+        ('done_ticks', 'Q', 1), ('busy_ticks', 'Q', 1), ('submit_ticks', 'Q', 1), ('sequence', 'I', 1),
+        ('reserved', 'I', 1))
+PICTURE = (('submit_ticks', 'Q', 1), ('trigger_ticks', 'Q', 1), ('irq_ticks', 'Q', 1), ('done_ticks', 'Q', 1),
+           ('busy_ticks', 'Q', 1), ('bytes', 'I', 1), ('status', 'I', 1), ('sequence', 'I', 1), ('textured', 'I', 1), ('same', 'I', 1),
+           ('result', 'i', 1), ('sha', 'B', 8))
+STREAM = 64
+STREAM720 = 32
+GRID = 8
+FILES = 1048576
+ENTRY = (('width', 'I', 1), ('height', 'I', 1), ('stride', 'I', 1), ('format', 'I', 1), ('quality', 'I', 1), ('textured', 'I', 1),
+         ('result', 'i', 1), ('bytes', 'I', 1), ('file_offset', 'I', 1), ('status', 'I', 1), ('sequence', 'I', 1), ('reserved', 'I', 1),
+         ('submit_ticks', 'Q', 1), ('trigger_ticks', 'Q', 1), ('irq_ticks', 'Q', 1), ('done_ticks', 'Q', 1), ('busy_ticks', 'Q', 1),
+         ('sha', 'B', 8))
+GRID_TOLERANCE_DB = 2.0
+VISUALLY_LOSSLESS_DB = 45.0  # above it a plane's gap to an exactly rounded one is no judgement of the device (a plane the standard
+# pipeline reproduces exactly has an infinite prediction)
+SMOOTH_MAX = 32768
+TEXTURED_MAX = 262144
 RESULT = (('magic', 'I', 1), ('stage', 'I', 1), ('status', 'I', 1), ('open_result', 'I', 1), ('close_result', 'I', 1),
           ('fault_step', 'I', 1), ('fault_value', 'I', 1), ('encode_result', 'I', 1), ('clock_ready', 'I', 1),
           ('frame_sum', 'I', 1), ('frame_xor', 'I', 1), ('jpeg_bytes', 'I', 1), ('clock', 'Q', 2), ('clock_ticks', 'Q', 1),
           ('generate_ticks', 'Q', 1), ('call_ticks', 'Q', 1), ('caps', CAPS, 1), ('done', DONE, 1),
-          ('info', RECORD, 1), ('jpeg', 'B', JPEG_MAX))
+          ('info', RECORD, 1), ('stream_submitted', 'I', 1), ('stream_reaped', 'I', 1), ('textured_bytes', 'I', 1),
+          ('textured_sum', 'I', 1), ('stream_start_ticks', 'Q', 1), ('stream_end_ticks', 'Q', 1),
+          ('pictures', PICTURE, STREAM), ('grid_count', 'I', 1), ('stream720_reaped', 'I', 1), ('stream720_start_ticks', 'Q', 1),
+          ('stream720_end_ticks', 'Q', 1), ('grid', ENTRY, GRID), ('pictures720', PICTURE, STREAM720),
+          ('jpeg', 'B', SMOOTH_MAX), ('textured', 'B', TEXTURED_MAX), ('files', 'B', FILES))
 CHECK_MAGIC = 0x4b434556
 INFO_MAGIC = 0x49434556
 DONE_MAGIC = 0x454e4556
@@ -113,7 +135,11 @@ def unpack(payload, base, members):
     for name, kind, count in members:
         at = offsets[name][0]
         if isinstance(kind, tuple):
-            out[name] = unpack(payload, base + at, kind)
+            if count > 1:
+                size = layout(kind)[1]
+                out[name] = [unpack(payload, base + at + i * size, kind) for i in range(count)]
+            else:
+                out[name] = unpack(payload, base + at, kind)
         else:
             v = struct.unpack_from(f'<{count}{kind}', payload, base + at)
             out[name] = list(v) if count > 1 else v[0]
@@ -135,6 +161,63 @@ def source_planes():
     return y, cb, cr, y.tobytes() + uv.tobytes()
 
 
+def textured_planes():
+    """The textured frame of apps/venc-check/frame.h: the smooth picture plus hashed noise, in uint32 arithmetic."""
+    y, cb, cr, _ = source_planes()
+
+    def h(x, yy):
+        x = x.astype(np.uint32)
+        yy = yy.astype(np.uint32)
+        v = (x * np.uint32(2654435761)) ^ (yy * np.uint32(2246822519))
+        v ^= v >> np.uint32(13)
+        v = v * np.uint32(3266489917)
+        v ^= v >> np.uint32(16)
+        return v
+    gy, gx = np.mgrid[0:H, 0:W]
+    ty = (y.astype(np.int64) + (h(gx, gy) & 31).astype(np.int64) - 16).astype(np.uint8)
+    cy, cx = np.mgrid[0:H // 2, 0:W // 2]
+    hc = h(cx + 1000, cy + 1000)
+    tcb = (cb.astype(np.int64) + (hc & 15).astype(np.int64) - 8).astype(np.uint8)
+    tcr = (cr.astype(np.int64) + ((hc >> 8) & 15).astype(np.int64) - 8).astype(np.uint8)
+    return ty, tcb, tcr
+
+
+def dc_threshold(source, decoded, table):
+    """The device's rounding of the DC level: with c the DC coefficient (the sum of the level-shifted samples over 8), k the
+    standard's floor(c / q) and r = c - q k, the largest r that the device left at level k and the smallest that it raised
+    to k + 1. The standard raises from q / 2. Equal and adjacent bounds give a clean threshold (a rule); overlapping ones
+    mean the rounding depends on more than r."""
+    q = float(table[0, 0])
+    c = (blocks(source.astype(np.int64)).sum(axis=(2, 3)) - 128 * 64) / 8.0
+    d = dct_matrix()
+    level = np.round((d @ blocks(decoded.astype(np.float64) - 128.0) @ d.T)[:, :, 0, 0] / q)
+    k0 = np.floor(c / q)
+    r = c - q * k0
+    up, down = level >= k0 + 1, level <= k0
+    return {'q': q, 'standard_threshold': q / 2, 'down_max': float(r[down].max()), 'up_min': float(r[up].min()),
+            'overlap': int(((r < r[down].max()) & up).sum())}
+
+
+def level_report(source, decoded, table):
+    """How the device's quantiser differs from the standard one, from one plane: the level index of each coefficient from the
+    source by the standard rule (round to nearest) against the level index recovered from the decoded plane, by class."""
+    d = dct_matrix()
+    ideal = np.round((d @ blocks(source.astype(np.float64) - 128.0) @ d.T) / table)
+    got = np.round((d @ blocks(decoded.astype(np.float64) - 128.0) @ d.T) / table)
+    diff = got - ideal
+    zig = np.zeros(64, int)
+    for i, z in enumerate(ZIGZAG):
+        zig[z] = i
+    order = zig.reshape(8, 8)
+    mism = (diff != 0)
+    return {'dc_mismatch': round(float(mism[:, :, 0, 0].mean()), 4), 'dc_mean_level_error': round(float(diff[:, :, 0, 0].mean()), 4),
+            'ac_low_mismatch': round(float(mism[:, :, (order > 0) & (order < 10)].mean()), 4),
+            'ac_mid_mismatch': round(float(mism[:, :, (order >= 10) & (order < 30)].mean()), 4),
+            'ac_high_mismatch': round(float(mism[:, :, order >= 30].mean()), 4),
+            'ac_mean_level_error': round(float(diff[:, :, order > 0].mean()), 5),
+            'levels_off_by_more_than_one': int((np.abs(diff) > 1).sum())}
+
+
 def dct_matrix():
     m = np.zeros((8, 8))
     for k in range(8):
@@ -146,6 +229,15 @@ def dct_matrix():
 def blocks(plane):
     h, w = plane.shape
     return plane.reshape(h // 8, 8, w // 8, 8).transpose(0, 2, 1, 3)
+
+
+def predicted_pixels(plane, table):
+    """The plane the standard pipeline decodes, as an image."""
+    d = dct_matrix()
+    q = np.round((d @ blocks(plane.astype(np.float64) - 128.0) @ d.T) / table) * table
+    out = np.clip(np.round(d.T @ q @ d + 128.0), 0, 255)
+    bh, bw = out.shape[:2]
+    return out.transpose(0, 2, 1, 3).reshape(bh * 8, bw * 8).astype(np.uint8)
 
 
 def predicted_psnr(plane, table):
@@ -218,7 +310,15 @@ def decode(payload):
     if r['magic'] != CHECK_MAGIC:
         raise ValueError('venc-check result has an unknown header.')
     # The runner records the decoded fields as JSON, which cannot hold bytes: the file travels as hexadecimal text.
-    r['jpeg'] = bytes(r['jpeg'][:r['jpeg_bytes']]).hex() if r['jpeg_bytes'] <= JPEG_MAX else ''
+    r['jpeg'] = bytes(r['jpeg'][:r['jpeg_bytes']]).hex() if r['jpeg_bytes'] <= SMOOTH_MAX else ''
+    r['textured'] = (bytes(r['textured'][:r['textured_bytes']]).hex() if r['textured_bytes'] <= TEXTURED_MAX else '')
+    for p in r['pictures'] + r['pictures720']:
+        p['sha'] = bytes(p['sha']).hex()
+    files = bytes(r['files'])
+    for e in r['grid']:
+        e['sha'] = bytes(e['sha']).hex()
+        e['file'] = files[e['file_offset'] - 1:e['file_offset'] - 1 + e['bytes']].hex() if e['file_offset'] and e['result'] == 1 else ''
+    del r['files']
     return r
 
 
@@ -311,15 +411,138 @@ def judge(r, pic):
     return f
 
 
+def textured_picture(r):
+    """The textured picture's PSNR against its source and against the standard quantiser's prediction, and the level report."""
+    jpeg = bytes.fromhex(r['textured'])
+    tables, sof = quant_tables(jpeg)
+    tq = [c[3] for c in sof['components']]
+    planes = textured_planes()
+    decoded = decode_jpeg(jpeg)
+    out = {'bytes': len(jpeg), 'psnr_db': {}, 'predicted_db': {}, 'levels': {}}
+    for name, got, want, t in zip(('y', 'cb', 'cr'), decoded, planes, tq):
+        table = np.array(tables[t], float).reshape(8, 8)
+        out['psnr_db'][name] = round(psnr(got, want), 3)
+        out['predicted_db'][name] = round(predicted_psnr(want, table), 3)
+        out['levels'][name] = level_report(want, got, table)
+        out.setdefault('dc_rounding', {})[name] = dc_threshold(want, got, table)
+        # The control: the same recovery applied to the standard pipeline's own output, which has the pixel rounding
+        # that the recovery cannot undo but no device rule. A device rule shows as the excess over it.
+        out.setdefault('control', {})[name] = level_report(want, predicted_pixels(want, table), table)
+    return out
+
+
+def grid_source(w, h, stride, fmt):
+    """apps/venc-check/main.c fill_picture: the planes of a picture, luma (rows h, columns to the stride, the last column repeated) and
+    the two chroma planes (cw = (w + 1) / 2 columns repeated to stride / 2)."""
+    y, x = np.mgrid[0:h, 0:stride].astype(np.int64)
+    xs = np.minimum(x, w - 1)
+    luma = ((24 + (xs >> 3) + (y >> 4) + 32 * (((xs >> 5) ^ (y >> 5)) & 1) + (((xs * xs + y * y) >> 12) & 15)) & 255).astype(np.uint8)
+    ch, pitch, cw = (h + 1) // 2, stride // 2, (w + 1) // 2
+    cy, cx = np.mgrid[0:ch, 0:pitch].astype(np.int64)
+    sx = np.minimum(cx, cw - 1)
+    cb = ((64 + (sx >> 1)) & 255).astype(np.uint8)
+    cr = ((96 + (cy >> 1) + 32 * (((sx >> 4) ^ (cy >> 4)) & 1)) & 255).astype(np.uint8)
+    return luma, cb, cr
+
+
+def grid_entry(e):
+    """One grid picture's judgement: the file's frame header and tables, and PSNR per plane over the blocks that lie wholly inside
+    the picture (the part reads what follows the last rows into a partial block, so those blocks are not predictable), against the
+    prediction for the same blocks."""
+    w, h, stride, q = e['width'], e['height'], e['stride'], e['quality']
+    jpeg = bytes.fromhex(e['file'])
+    tables, sof = quant_tables(jpeg)
+    out = {'picture': f"{w}x{h} stride {stride} format {e['format']} q{q}", 'bytes': len(jpeg),
+           'soi_eoi': jpeg[:2] == b'\xff\xd8' and jpeg[-2:] == b'\xff\xd9',
+           'size_ok': bool(sof) and (sof['width'], sof['height']) == (w, h) and [c[1:3] for c in sof['components']] == [(2, 2), (1, 1), (1, 1)]}
+    tq = [c[3] for c in sof['components']]
+    out['tables_ok'] = tables.get(tq[0]) == scaled(STD_LUMA, q) and tables.get(tq[1]) == scaled(STD_CHROMA[:64], q)
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / 'f.jpg'
+        src.write_bytes(jpeg)
+        raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(src), '-pix_fmt', 'yuvj420p', '-f', 'rawvideo', '-'],
+                             capture_output=True, check=True).stdout
+    cw, ch = (w + 1) // 2, (h + 1) // 2
+    a = np.frombuffer(raw, np.uint8)
+    assert len(a) == w * h + 2 * cw * ch, (len(a), w, h)
+    decoded = (a[:w * h].reshape(h, w), a[w * h:w * h + cw * ch].reshape(ch, cw), a[w * h + cw * ch:].reshape(ch, cw))
+    source = grid_source(w, h, stride, e['format'])
+    luma_t, chroma_t = (np.array(tables[t], float).reshape(8, 8) for t in (tq[0], tq[1]))
+    out['psnr_db'], out['predicted_db'], out['gap_db'] = {}, {}, {}
+    for name, got, want, t, vis_w in (('y', decoded[0], source[0], luma_t, w), ('cb', decoded[1], source[1], chroma_t, cw),
+                                       ('cr', decoded[2], source[2], chroma_t, cw)):
+        rows = got.shape[0] // 8 * 8
+        cols = want.shape[1] // 8 * 8
+        pred = predicted_pixels(want[:rows, :cols], t)[:, :vis_w]
+        mine = got[:rows, :vis_w]
+        out['psnr_db'][name] = round(psnr(mine, want[:rows, :vis_w]), 3)
+        out['predicted_db'][name] = round(psnr(pred, want[:rows, :vis_w]), 3)
+        out['gap_db'][name] = round(out['psnr_db'][name] - out['predicted_db'][name], 3)
+    return out
+
+
+def grid_failures(r):
+    f, entries = [], []
+    if r['grid_count'] != GRID:
+        f.append(f"grid {r['grid_count']} of {GRID} pictures")
+    for e in r['grid'][:r['grid_count']]:
+        if e['result'] != 1 or not e['file']:
+            f.append(f"grid picture {e['width']}x{e['height']} format {e['format']} q{e['quality']}: result {e['result']}")
+            continue
+        g = grid_entry(e)
+        entries.append(g)
+        if not (g['soi_eoi'] and g['size_ok'] and g['tables_ok']):
+            f.append(f"grid {g['picture']}: file {g['soi_eoi']} size {g['size_ok']} tables {g['tables_ok']}")
+        low = [n for n in g['psnr_db'] if g['psnr_db'][n] < min(g['predicted_db'][n] - GRID_TOLERANCE_DB, VISUALLY_LOSSLESS_DB)]
+        if low:
+            f.append(f"grid {g['picture']}: PSNR {g['psnr_db']} of {low} is more than {GRID_TOLERANCE_DB} dB under the prediction "
+                     f"{g['predicted_db']} and under {VISUALLY_LOSSLESS_DB} dB")
+    return f, entries
+
+
+def stream_report(r, key='pictures'):
+    p = r[key]
+    done = [x['done_ticks'] for x in p]
+    span = (done[-1] - done[0]) / (TICKS_PER_US * 1e6)
+    latency = sorted((x['done_ticks'] - x['submit_ticks']) / TICKS_PER_US for x in p)
+    encode = [(x['irq_ticks'] - x['trigger_ticks']) / TICKS_PER_US for x in p]
+    busy = sorted(x['busy_ticks'] / TICKS_PER_US for x in p)
+    gaps = [(p[i + 1]['trigger_ticks'] - p[i]['irq_ticks']) / TICKS_PER_US for i in range(len(p) - 1)]
+    pct = lambda v, q: round(v[min(len(v) - 1, int(math.ceil(q * len(v))) - 1)], 1)
+    return {'pictures': len(p), 'frames_per_second': round((len(p) - 1) / span, 1) if span else 0,
+            'latency_us': {'median': pct(latency, .5), 'p99': pct(latency, .99), 'max': round(latency[-1], 1)},
+            'encode_us_mean': round(sum(encode) / len(encode), 1),
+            'owner_cpu_us': {'median': pct(busy, .5), 'p99': pct(busy, .99), 'first': round(p[0]['busy_ticks'] / TICKS_PER_US, 1)},
+            'device_idle_gap_us_mean': round(sum(gaps) / len(gaps), 1), 'device_idle_gap_us_max': round(max(gaps), 1)}
+
+
+def stream_failures(r):
+    f, p = [], r['pictures']
+    if r['stream_submitted'] != STREAM or r['stream_reaped'] != STREAM:
+        f.append(f"stream submitted {r['stream_submitted']} reaped {r['stream_reaped']} of {STREAM}")
+        return f
+    bad = [i for i, x in enumerate(p) if x['result'] != 1]
+    if bad:
+        f.append(f'pictures refused or failed: {bad[:8]}')
+    different = [i for i, x in enumerate(p) if x['result'] == 1 and not x['same']]
+    if different:
+        f.append(f'pictures that differ from the first of their kind (the full sequence\'s, for the smooth ones): {different[:8]}')
+    return f
+
+
 def failures(decoded):
     """The runner's hook (docs/board-runner.md): the departures from the prediction, as a list of strings."""
     if not decoded['jpeg']:
         return judge(decoded, {'frame_regenerated': False, 'file': {}, 'quantiser': {}, 'max_gap_db': 99,
                                'planar_reading_psnr_db': {}})
     pic = picture(decoded)
+    decoded['stream'] = stream_report(decoded)
+    decoded['stream720'] = stream_report(decoded, 'pictures720') if decoded['stream720_reaped'] == STREAM720 else None
+    grid_f, decoded['grid_report'] = grid_failures(decoded)
+    decoded['textured_picture'] = textured_picture(decoded) if decoded['textured'] else None
     decoded['picture'] = {k: pic[k] for k in ('psnr_db', 'predicted_db', 'max_gap_db', 'planar_reading_psnr_db', 'quantiser')}
     decoded['report'] = report(decoded, pic)
-    return judge(decoded, pic)
+    return judge(decoded, pic) + stream_failures(decoded) + grid_f
 
 
 def report(r, pic):
@@ -346,8 +569,12 @@ def main():
     if args.jpeg_out:
         args.jpeg_out.write_bytes(bytes.fromhex(r['jpeg']))
     pic = picture(r) if r['jpeg'] else {'frame_regenerated': False, 'file': {}, 'quantiser': {}, 'max_gap_db': 99}
-    problems = judge(r, pic) if r['jpeg'] else ['no JPEG in the result']
-    print(json.dumps({'report': report(r, pic) if r['jpeg'] else None, 'failures': problems}, indent=1))
+    grid_f, grid = grid_failures(r) if r['jpeg'] else ([], [])
+    problems = (judge(r, pic) + stream_failures(r) + grid_f) if r['jpeg'] else ['no JPEG in the result']
+    print(json.dumps({'report': report(r, pic) if r['jpeg'] else None,
+                      'stream': stream_report(r) if r['stream_reaped'] == STREAM else None,
+                      'stream720': stream_report(r, 'pictures720') if r['stream720_reaped'] == STREAM720 else None,
+                      'grid': grid, 'textured': textured_picture(r) if r['textured'] else None, 'failures': problems}, indent=1))
     return 1 if problems else 0
 
 

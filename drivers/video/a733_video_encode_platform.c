@@ -281,7 +281,7 @@ int a733_encode_platform_init(struct a733_encode_platform *p,const struct a733_e
     const struct a733_encode_platform_ops *o,void *cookie)
 {
     if(!p||!o||!o->admit||!o->memory||!o->copied)return 0;
-    const struct a733_video_unit_ops unit={o->now_us,o->enter,o->leave,o->read,o->write,o->spin_now_us};
+    const struct a733_video_unit_ops unit={o->now_us,o->enter,o->leave,o->read,o->write,o->spin_now_us,o->write_batch};
     const struct a733_encode_platform_ops ops=*o;
     if(!encoder_init(&p->encoder,c,&unit,cookie,jpeg_admit,jpeg_memory,p))return 0;
     p->ops=ops;p->cookie=cookie;
@@ -324,8 +324,22 @@ static int jpeg_write_many(void *v,uint64_t t,const uint32_t (*pairs)[2],unsigne
     if(!pairs||!n||!p->encoder.prepared||t!=u->token||d!=u->deadline)return fail(u);
     for(unsigned i=0;i<n;++i)if(!a733_encode_jpeg_write_allowed(pairs[i][0]))return fail(u);
     if(lock(u)!=1)return fail(u);
-    for(unsigned i=0;i<n;++i)if(wr(u,VE+pairs[i][0],4,pairs[i][1])!=1)return -1;
+    if(a733_video_unit_write_batch(u,VE,pairs,n)!=1)return -1;
     return unlock(u);
+}
+static int jpeg_finish(void *v,uint64_t t,uint32_t *status,uint32_t *bits,uint64_t d)
+{
+    struct a733_encode_platform *p=v;if(!p)return -1;struct a733_video_unit *u=&p->encoder.unit;
+    if(!status||!bits||!p->encoder.prepared||t!=u->token||d!=u->deadline)return fail(u);
+    if(lock(u)!=1)return fail(u);
+    uint32_t s,after,count;
+    if(rd(u,VE+0xb1c,&s)!=1)return -1;
+    *status=s;
+    if((s&15)!=1)return unlock(u)==1?0:-1;
+    if(wr(u,VE+0xb1c,4,s&15)!=1||rd(u,VE+0xb1c,&after)!=1||(after&15)||rd(u,VE+0xb90,&count)!=1)
+        return a733_video_unit_refuse_held(u);
+    *bits=count;
+    return unlock(u)==1?1:-1;
 }
 static int jpeg_copied(void *v,uint64_t t,size_t n,uint64_t d)
 {
@@ -337,7 +351,7 @@ static int jpeg_copied(void *v,uint64_t t,size_t n,uint64_t d)
     return r;
 }
 const struct a733_jpeg_encode_ops *a733_encode_platform_jpeg_ops(void)
-{static const struct a733_jpeg_encode_ops ops={jpeg_now,jpeg_acquire,jpeg_prepare,jpeg_read,jpeg_write,jpeg_copied,jpeg_write_many};return &ops;}
+{static const struct a733_jpeg_encode_ops ops={jpeg_now,jpeg_acquire,jpeg_prepare,jpeg_read,jpeg_write,jpeg_copied,jpeg_write_many,jpeg_finish};return &ops;}
 int a733_encode_read_allowed(uintptr_t a)
 {
     static const uint32_t fixed[]={R_CCU+0x1ac,PCK,PCK+8,0x07090160,
@@ -355,6 +369,13 @@ int a733_encode_native_read(void *unused,uintptr_t a,uint32_t *x)
 {
     (void)unused;if(!x||!a733_encode_read_allowed(a))return -1;
     return a733_video_unit_native_read(a,x);
+}
+int a733_encode_native_write_batch(void *unused,uintptr_t base,const uint32_t (*pairs)[2],unsigned n)
+{
+    (void)unused;
+    if(base!=VE||!pairs||!n)return -1;
+    for(unsigned i=0;i<n;++i)if(!a733_encode_jpeg_write_allowed(pairs[i][0]))return -1;
+    return a733_video_unit_native_write_batch(base,pairs,n);
 }
 /* The CCU writes of the cold start and close, as a pure rule for the native write and the models: 1 allowed with the
  * owned mask for a733_video_unit_native_write, 0 refused, -1 when read fails. Only the encoder's own bits move: the
@@ -441,7 +462,7 @@ int a733_h264_encode_platform_init(struct a733_h264_encode_platform *p,const str
  const struct a733_h264_encode_platform_ops *o,void *cookie)
 {
  if(!p||!o||!o->admit||!o->memory||!o->prime||!o->copied)return 0;
- const struct a733_video_unit_ops unit={o->now_us,o->enter,o->leave,o->read,o->write,0};
+ const struct a733_video_unit_ops unit={o->now_us,o->enter,o->leave,o->read,o->write,0,0};
  const struct a733_h264_encode_platform_ops ops=*o;
  if(!encoder_init(&p->encoder,c,&unit,cookie,h264_admit,h264_memory,p))return 0;
  p->ops=ops;p->cookie=cookie;return 1;
