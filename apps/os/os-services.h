@@ -100,6 +100,7 @@
     X("headset", os_headset, os_headset_start, OS_WITH_HEADSET, 2) \
     X("i2c", os_i2c, os_i2c_start, OS_ALWAYS, 1) \
     X("serial", os_serial, os_serial_start, OS_ALWAYS, 1) \
+    X("hio", os_hio, os_hio_start, OS_ALWAYS, 1) \
     X("rtc", os_rtc, os_rtc_start, OS_ALWAYS, 1) \
     X("g2d", os_g2d, os_g2d_start, OS_ALWAYS, 1) \
     X("video-decode", os_video_decode, os_video_decode_start, OS_WITH_VIDEO_DECODE, 1) \

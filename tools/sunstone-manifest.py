@@ -651,6 +651,8 @@ def c_tables(m):
              '#elif defined(SUNSTONE_IMAGE_RESIDENT)', '    {143,0,0xd8,os_audio_irq},', '#endif', '#endif',
              # The GPU (GIC_SPI 63) on the service core, where os_gpu_queue_start_entry runs its worker.
              '#ifdef SUNSTONE_A733_OS_GPU', '    {95,A733_SMP_SERVICE_CORE,0xd8,os_gpu_queue_irq},', '#endif',
+             # The header GPIO class's one bank (GPIOD, non-secure, INTID 105): its owner enables the line at the first edge pin's open.
+             '    {105,0,0xd8,os_hio_irq},',
              ] + ['    {%d,0,0xd8,os_i2c_irq_%s},' % (intid, symbol) for _, intid, symbol in I2C_BUSES.values()] + ['    {%d,0,0xd8,os_serial_irq_%s},' % (intid, name) for name, (_, intid) in SERIAL_PORTS.items()] + [
              # The RTC alarm (GIC_SPI 196): every image starts its owner, which disarms an alarm left from before the boot.
              '    {228,0,0xd8,os_rtc_irq},',

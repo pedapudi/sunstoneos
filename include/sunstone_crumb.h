@@ -114,6 +114,7 @@
 #define SUNSTONE_CRUMB_QUIESCE_G2D 0xfu
 #define SUNSTONE_CRUMB_QUIESCE_VIDEO_DECODE 0x10u
 #define SUNSTONE_CRUMB_QUIESCE_SERIAL 0x11u
+#define SUNSTONE_CRUMB_QUIESCE_HIO 0x12u
 #define SUNSTONE_CRUMB_FAIL_USB0 0xbu       /* USB0 guard; layout in sunstone_usb0_stop.h */
 /* CE clock bring-up failure (apps/os/ce_probe.c, drivers/crypto/a733_ce_clock.c). The site's line field is the failing
  * line of a733_ce_clock.c and its aux is a733_ce_clock_fail_aux(): bits 3:0 the last CE_BGR read (bits 0, 1, 16, 17),

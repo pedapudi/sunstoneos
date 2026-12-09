@@ -1,0 +1,659 @@
+/* Header GPIO and PWM service (include/sunstone_gpio.h, include/sunstone_pwm.h, docs/designs/header-gpio-pwm.md): the OS owner
+ * of the 40-pin header pins that the board description offers, in every image.
+ *
+ * One owner task, on core 0 where the shared interrupts are routed, does every register operation: it takes the pin lease and
+ * the pin's configuration, the PWM0 clock lease and channel registers, and gives them back at close. The application calls
+ * return at once (1 done, 0 repeat after ss_pin_wait, -1 refused): a call posts its command to the one mailbox, the owner runs
+ * it and wakes the application. The edge interrupt does no more than a handler must: it acknowledges the pending bits of the
+ * leased pins, stamps each edge with the system counter, stores the event and wakes the application.
+ *
+ * A pin is held by this service from open until close, and never touched otherwise. The pad is restored to the state it
+ * inherited at close (the pin manager's release). PWM0 is held as a whole while any channel is open (the clock lease reserves
+ * the controller), and returned to the gate and reset state it had when the last channel closes. */
+#include "os.h"
+#include "application.h"
+#include "../board/application.h"
+#include "a733_pins.h"
+#include "a733_clock_leases.h"
+#include "a733_clock_reference.h"
+#include "a733_platform_locks.h"
+#include "a733_mmio.h"
+#include "gicv3_spi.h"
+#include "quiesce.h"
+#include "owner-memory.h"
+#include "sunstone_board.h"
+#include "sunstone_deadline.h"
+#include "sunstone_gpio.h"
+#include "sunstone_pwm.h"
+#include "sunstone_crumb.h"
+#include <stdatomic.h>
+#include <string.h>
+
+#define SLOTS 8u
+#define PIO UINT32_C(0x02000000)
+#define PWM0 UINT32_C(0x02527000)
+#define BGR UINT32_C(0x02002784)
+#define GICD UINT32_C(0x03400000)
+#define PIO_INTID 105u         /* GPIOD, non-secure (manual 3.4: 105); the board's only offered bank is D */
+#define OWNER_BASE UINT64_C(0x4849450000000000)   /* "HIO" in the high bytes; the slot is added */
+#define CALL_US 20000u
+#define WATCH_MAX_US 20000u
+#define EVENTS_MAX 65536u
+#define TICKS_PER_US 24u
+/* PWM0 registers (manual 18.7.7) */
+#define PIER (PWM0+0x00)
+#define CIER (PWM0+0x10)
+#define CISR (PWM0+0x14)
+#define PCGR (PWM0+0x40)
+#define PER (PWM0+0x80)
+#define CER (PWM0+0xc0)
+#define PCCR(n) (PWM0+0x20+4u*((n)/2u))
+#define PCR(n) (PWM0+0x100+0x40u*(n))
+#define PPR(n) (PWM0+0x104+0x40u*(n))
+#define CCR(n) (PWM0+0x110+0x40u*(n))
+#define CRLR(n) (PWM0+0x114+0x40u*(n))
+#define CFLR(n) (PWM0+0x118+0x40u*(n))
+#define BIT(n) (UINT32_C(1)<<(n))
+
+enum phase { CLOSED, OPENING, GPIO_OPEN, PWM_OPEN, FAULT };
+enum op { OP_NONE, OP_OPEN_GPIO, OP_OPEN_PWM, OP_CLOSE, OP_READ, OP_WRITE, OP_PULL, OP_PWM_SET, OP_PWM_INFO, OP_PWM_CAPTURE,
+          OP_WATCH, OP_LOST };
+enum cmd_state { CMD_FREE, CMD_SUBMITTED, CMD_DONE };
+enum fault_step { F_NONE, F_MEMORY=1, F_PINS, F_CLOCK, F_GATE, F_CONTROLLER, F_PWM, F_GIC, F_CLOSE_PINS, F_CLOSE_CLOCK, F_CLOSE_GATE,
+                  F_CLOSE_PWM, F_IRQ, F_PULL };
+
+struct slot {
+    const struct sunstone_header_pin *pin;
+    atomic_uint phase;
+    struct a733_pin_lease_banked lease;
+    struct a733_pin_request_banked request;
+    struct ss_gpio_config config;
+    uint32_t fault,fault_detail;
+    TaskHandle_t waiter;
+    /* edge pins */
+    struct ss_gpio_event *events;      /* ledger memory, read-write for the application */
+    uint32_t event_capacity;
+    atomic_uint event_count,event_lost;
+    /* PWM */
+    uint32_t prescale,period_ticks,active_ticks,flags;
+    void *memory;
+};
+struct command {
+    unsigned op,slot;
+    uint32_t a,b,c,d;
+    const void *in;
+    void *out;
+    TaskHandle_t waiter;
+    int result;
+};
+static struct slot slots[SLOTS];
+static unsigned slot_count;
+static struct command command;
+static atomic_uint command_state,quiesce_wanted,quiesced,event_seq,edge_mask,irq_users,pwm_users;
+static atomic_uint strays;
+static struct a733_clock_token pwm_clock;
+static uint32_t pwm_initial_bgr;
+static TaskHandle_t owner;
+static StaticTask_t owner_tcb;
+static StackType_t owner_stack[2048];
+
+static uint64_t now_us(void){return sunstone_deadline_now_us();}
+static uint64_t lease_now(void)
+{
+    uint64_t t=0;
+    return a733_counter_clock_now(&providers.shared.counter,&t)==1?t:0;
+}
+static uint32_t rd(uintptr_t a){return a733_mmio_read32_dsb_sy_both(a);}
+static void wr(uintptr_t a,uint32_t v){a733_mmio_write32_dsb_sy_both(a,v);}
+static int lock(uint64_t deadline)
+{return a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,deadline)==1;}
+static void unlock(void){a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);}
+static int sleep_until(uint64_t until)
+{
+    if(now_us()>=until)return 1;
+    (void)sunstone_deadline_wait_until(until);
+    return now_us()>=until;
+}
+static void delay_us(uint64_t d){uint64_t t=now_us()+d;while(!sleep_until(t));}
+static uintptr_t bank_base(unsigned bank){return PIO+0x80u+0x80u*bank;}
+
+/* --- the board's pins ----------------------------------------------------------------------------------------------- */
+static const struct sunstone_header_pin *pin_of(unsigned header,unsigned *index)
+{
+    const struct sunstone_board_description *board=sunstone_board_orangepi_zero3w();
+    for(size_t i=0;i<board->header_pin_count&&i<SLOTS;++i)
+        if(board->header_pins[i].header==header){*index=(unsigned)i;return &board->header_pins[i];}
+    return NULL;
+}
+int os_hio_task_privileged(void (*entry)(void *),void *context)
+{return !context&&entry==os_hio_task;}
+/* The pins of the board description, before the pin manager exists: pins another owner took are left out (the slot stays
+ * closed, as the serial class does for a route whose pins a granted device holds). */
+int os_hio_pins(struct a733_pin_handoff *pins)
+{
+    if(!pins)return 0;
+    const struct sunstone_board_description *board=sunstone_board_orangepi_zero3w();
+    if(board->header_pin_count>SLOTS)return 0;
+    for(size_t i=0;i<board->header_pin_count;++i){
+        const struct sunstone_header_pin *h=&board->header_pins[i];
+        const uint32_t mask=UINT32_C(1)<<h->pin;
+        if(h->bank!=A733_PIN_D||pins->authorized[h->bank]&mask)continue;   /* the class routes the one bank's interrupt */
+        pins->authorized[h->bank]|=mask;
+        pins->irq_banks|=UINT32_C(1)<<h->bank;   /* the edge interrupt (EINT) of the bank, through the pin manager */
+        slots[i].pin=h;
+    }
+    slot_count=(unsigned)board->header_pin_count;
+    return 1;
+}
+
+/* --- failure -------------------------------------------------------------------------------------------------------- */
+static void fail(struct slot *s,unsigned step,uint32_t detail)
+{
+    if(!s->fault){s->fault=step;s->fault_detail=detail;}
+    atomic_store_explicit(&s->phase,FAULT,memory_order_release);
+}
+/* Record the first failure without retaining the slot: a step that wrote nothing leaves the pin closed. */
+static void note(struct slot *s,unsigned step,uint32_t detail){if(!s->fault){s->fault=step;s->fault_detail=detail;}}
+static void notify(struct slot *s)
+{
+    atomic_fetch_add_explicit(&event_seq,1,memory_order_release);
+    if(s&&s->waiter)os_application_wake_task(s->waiter);
+    else if(command.waiter)os_application_wake_task(command.waiter);
+}
+
+/* --- the edge interrupt --------------------------------------------------------------------------------------------- */
+void os_hio_irq(void)
+{
+    const uint64_t ticks=ss_counter_ticks();
+    const uintptr_t base=bank_base(A733_PIN_D);
+    const uint32_t status=rd(base+0x54),mine=status&atomic_load_explicit(&edge_mask,memory_order_acquire);
+    if(status&~mine){atomic_fetch_add_explicit(&strays,1,memory_order_relaxed);wr(base+0x54,status&~mine);}
+    if(!mine)return;
+    wr(base+0x54,mine);                      /* write one to clear */
+    const uint32_t level=rd(base+0x10);
+    BaseType_t woken=pdFALSE;
+    for(unsigned i=0;i<slot_count;++i){
+        struct slot *s=&slots[i];
+        if(!s->pin||!(mine&(UINT32_C(1)<<s->pin->pin))||atomic_load_explicit(&s->phase,memory_order_acquire)!=GPIO_OPEN||!s->events)continue;
+        const uint32_t n=atomic_load_explicit(&s->event_count,memory_order_relaxed);
+        if(n<s->event_capacity){
+            s->events[n]=(struct ss_gpio_event){ticks,(level>>s->pin->pin)&1u,n};
+            atomic_store_explicit(&s->event_count,n+1,memory_order_release);
+        }else atomic_fetch_add_explicit(&s->event_lost,1,memory_order_relaxed);
+        _Static_assert(sizeof(woken)==sizeof(long),"BaseType_t is long");
+        os_application_wake_task_from_isr(s->waiter,(long *)&woken);
+    }
+    atomic_fetch_add_explicit(&event_seq,1,memory_order_release);
+    portYIELD_FROM_ISR(woken);
+}
+
+/* --- owner: pins ---------------------------------------------------------------------------------------------------- */
+static struct a733_pin_config inherited_pin(unsigned bank,unsigned pin,int *ok)
+{
+    struct a733_pin_fields f;
+    struct a733_pin_config c={0};
+    if(!a733_pin_fields_banked(bank,pin,&f)){*ok=0;return c;}
+    c.function=(rd(f.mux_address)>>f.mux_shift)&15;
+    c.drive=(rd(f.drive_address)>>f.drive_shift)&15;
+    c.pull=(rd(f.pull_address)>>f.pull_shift)&3;
+    return c;
+}
+static int acquire_pin(struct slot *s,unsigned index,unsigned function,unsigned pull,unsigned drive,unsigned level,unsigned irq_mode)
+{
+    int valid=1;
+    const struct sunstone_header_pin *h=s->pin;
+    const struct a733_pin_config was=inherited_pin(h->bank,h->pin,&valid);
+    if(!valid){note(s,F_PINS,0xffff);return 0;}
+    s->request=(struct a733_pin_request_banked){.bank=h->bank,.pin=h->pin,.expected=was,
+        .desired={.function=(uint8_t)function,.pull=(uint8_t)pull,.drive=(uint8_t)drive},.output_value=(uint8_t)level,.irq_mode=(uint8_t)irq_mode};
+    const uint64_t limit=lease_now()+50000;
+    enum a733_pins_result r=A733_PINS_BUSY;
+    while(r==A733_PINS_BUSY&&lease_now()<limit){
+        r=a733_pins_acquire_banked(&providers.shared.pins,OWNER_BASE+index+1,&s->request,1,&s->lease,limit);
+        if(r==A733_PINS_BUSY)delay_us(50);
+    }
+    if(r!=A733_PINS_OK){
+        /* RECOVERY means a write may have happened: the pin manager retains the lease, and so does this slot. */
+        if(r==A733_PINS_RECOVERY)fail(s,F_PINS,(uint32_t)r);else note(s,F_PINS,(uint32_t)r);
+        return 0;
+    }
+    return 1;
+}
+static int release_pin(struct slot *s)
+{
+    const enum a733_pins_result r=a733_pins_release_banked(&providers.shared.pins,&s->lease,1,lease_now()+50000);
+    if(r!=A733_PINS_OK){fail(s,F_CLOSE_PINS,(uint32_t)r);return 0;}
+    return 1;
+}
+static void gic_line(int on)
+{
+    struct gicv3_spi g={GICD,PIO_INTID};
+    if(on){
+        int r=0;
+        for(unsigned t=0;t<100&&!r;++t){r=gicv3_spi_rearm(&g);if(r<0)break;if(!r)delay_us(10);}
+    }else{
+        (void)gicv3_spi_mask(&g);
+    }
+}
+static void open_gpio(struct slot *s,unsigned index,const struct ss_gpio_config *c)
+{
+    atomic_store_explicit(&s->phase,OPENING,memory_order_release);
+    s->config=*c;s->events=NULL;s->event_capacity=0;
+    atomic_store_explicit(&s->event_count,0,memory_order_relaxed);atomic_store_explicit(&s->event_lost,0,memory_order_relaxed);
+    if(c->mode==SS_GPIO_EDGE){
+        if(os_memory_held_acquire((uint64_t)c->events*sizeof(struct ss_gpio_event),SS_MEMORY_READ|SS_MEMORY_WRITE,&s->memory)!=SS_MEMORY_OK)
+            {note(s,F_MEMORY,0);atomic_store_explicit(&s->phase,CLOSED,memory_order_release);return;}
+        s->events=s->memory;s->event_capacity=c->events;
+    }
+    const unsigned function=c->mode==SS_GPIO_INPUT?0:c->mode==SS_GPIO_OUTPUT?1:14;
+    if(!acquire_pin(s,index,function,c->pull,c->drive,c->level&1u,c->edge)){
+        if(s->memory){(void)os_memory_held_release(s->memory);s->memory=NULL;}
+        if(atomic_load_explicit(&s->phase,memory_order_acquire)!=FAULT)atomic_store_explicit(&s->phase,CLOSED,memory_order_release);
+        return;
+    }
+    s->waiter=command.waiter;
+    if(c->mode==SS_GPIO_EDGE){
+        atomic_fetch_or_explicit(&edge_mask,UINT32_C(1)<<s->pin->pin,memory_order_acq_rel);
+        if(atomic_fetch_add_explicit(&irq_users,1,memory_order_acq_rel)==0)gic_line(1);
+        const uint64_t limit=lease_now()+50000;
+        (void)a733_pins_irq_ack(&providers.shared.pins,&s->lease,s->pin->bank,UINT32_C(1)<<s->pin->pin,limit);
+        if(a733_pins_irq_enable(&providers.shared.pins,&s->lease,s->pin->bank,UINT32_C(1)<<s->pin->pin,1,limit)!=A733_PINS_OK){
+            fail(s,F_IRQ,0);return;
+        }
+    }
+    atomic_store_explicit(&s->phase,GPIO_OPEN,memory_order_release);
+}
+static void close_edge(struct slot *s)
+{
+    atomic_fetch_and_explicit(&edge_mask,~(UINT32_C(1)<<s->pin->pin),memory_order_acq_rel);
+    (void)a733_pins_irq_enable(&providers.shared.pins,&s->lease,s->pin->bank,UINT32_C(1)<<s->pin->pin,0,lease_now()+50000);
+    if(atomic_fetch_sub_explicit(&irq_users,1,memory_order_acq_rel)==1)gic_line(0);
+}
+static void close_gpio(struct slot *s)
+{
+    if(s->config.mode==SS_GPIO_EDGE)close_edge(s);
+    if(!release_pin(s))return;
+    if(s->memory){(void)os_memory_held_release(s->memory);s->memory=NULL;s->events=NULL;}
+    atomic_store_explicit(&s->phase,CLOSED,memory_order_release);
+}
+
+/* --- owner: PWM ----------------------------------------------------------------------------------------------------- */
+/* Round to the 24 MHz tick: a prescale K+1 of 1 to 256 and a period of 1 to 65536 ticks of it; the active time rounds to the
+ * same tick. 0 if the request cannot be made. */
+static int plan(uint32_t period_ns,uint32_t duty_ns,uint32_t *prescale,uint32_t *period,uint32_t *active)
+{
+    if(!period_ns||duty_ns>period_ns)return 0;
+    const uint64_t total=((uint64_t)period_ns*TICKS_PER_US+500u)/1000u;
+    if(!total||total>65536u*256u)return 0;
+    const uint32_t k=(uint32_t)((total+65535u)/65536u);
+    const uint32_t ticks=(uint32_t)((total+k/2u)/k);
+    const uint32_t act=(uint32_t)((((uint64_t)duty_ns*TICKS_PER_US+500u)/1000u+k/2u)/k);
+    if(!ticks||ticks>65536u||act>ticks)return 0;
+    *prescale=k;*period=ticks;*active=act;
+    return 1;
+}
+static int period_ready(unsigned n)
+{
+    for(unsigned t=0;t<100;++t){if(!(rd(PCR(n))&BIT(11)))return 1;delay_us(5);}
+    return 0;
+}
+static int pwm_controller_open(struct slot *s)
+{
+    if(atomic_load_explicit(&pwm_users,memory_order_acquire))return 1;
+    const uint64_t limit=lease_now()+50000;
+    enum a733_clock_result c=A733_CLOCK_BUSY;
+    while(c==A733_CLOCK_BUSY&&lease_now()<limit){
+        c=a733_clock_acquire(&providers.shared.clocks,OWNER_BASE,A733_CLOCK_FABRIC|A733_CLOCK_REF|A733_CLOCK_OSC,A733_CLOCK_PWM0,limit,&pwm_clock);
+        if(c==A733_CLOCK_BUSY)delay_us(50);
+    }
+    if(c!=A733_CLOCK_OK){note(s,F_CLOCK,(uint32_t)c);atomic_store_explicit(&s->phase,CLOSED,memory_order_release);return 0;}
+    /* The controller must be unused: gate and reset closed, and every control register at its reset value. */
+    if(!lock(limit)){note(s,F_GATE,1);goto release;}
+    pwm_initial_bgr=rd(BGR);
+    int ok=!(pwm_initial_bgr&UINT32_C(0x10001));
+    if(ok){wr(BGR,pwm_initial_bgr|1u);delay_us(10);wr(BGR,pwm_initial_bgr|UINT32_C(0x10001));ok=(rd(BGR)&UINT32_C(0x10001))==UINT32_C(0x10001);}
+    unlock();
+    if(!ok){note(s,F_GATE,pwm_initial_bgr);goto release;}
+    delay_us(10);
+    if(rd(PER)||rd(PCGR)||rd(CER)||rd(PIER)||rd(CIER)||rd(PCCR(0))||rd(PCCR(2))||rd(PCCR(4))){
+        note(s,F_CONTROLLER,rd(PER)|rd(PCGR)<<8);
+        if(lock(limit)){wr(BGR,pwm_initial_bgr);unlock();}
+        goto release;
+    }
+    return 1;
+release:
+    (void)a733_clock_release(&providers.shared.clocks,&pwm_clock,limit);
+    pwm_clock=(struct a733_clock_token){0};
+    atomic_store_explicit(&s->phase,CLOSED,memory_order_release);
+    return 0;
+}
+static void pwm_controller_close(struct slot *s)
+{
+    if(atomic_load_explicit(&pwm_users,memory_order_acquire))return;
+    const uint64_t limit=lease_now()+50000;
+    if(!lock(limit)){fail(s,F_CLOSE_GATE,1);return;}
+    wr(BGR,pwm_initial_bgr);
+    const int ok=(rd(BGR)&UINT32_C(0x10001))==(pwm_initial_bgr&UINT32_C(0x10001));
+    unlock();
+    if(!ok){fail(s,F_CLOSE_GATE,2);return;}
+    if(a733_clock_release(&providers.shared.clocks,&pwm_clock,limit)!=A733_CLOCK_OK){fail(s,F_CLOSE_CLOCK,0);return;}
+    pwm_clock=(struct a733_clock_token){0};
+}
+static int pwm_program(struct slot *s,unsigned ch,int running)
+{
+    uint32_t pcr=(s->flags&SS_PWM_ACTIVE_HIGH?BIT(8):0)|(s->prescale-1u);
+    if(!period_ready(ch))return 0;
+    wr(PCR(ch),pcr);
+    if(!running)wr(PCGR,rd(PCGR)|BIT(ch));      /* the period registers are written once the channel's clock gate is open */
+    if(!period_ready(ch))return 0;
+    wr(PPR(ch),((s->period_ticks-1u)<<16)|s->active_ticks);
+    return (rd(PCR(ch))&~BIT(11))==pcr&&rd(PPR(ch))==(((s->period_ticks-1u)<<16)|s->active_ticks);
+}
+static void open_pwm(struct slot *s,unsigned index,const struct ss_pwm_config *c)
+{
+    atomic_store_explicit(&s->phase,OPENING,memory_order_release);
+    const unsigned ch=s->pin->pwm_channel;
+    s->flags=c->flags;
+    if(!plan(c->period_ns,c->duty_ns,&s->prescale,&s->period_ticks,&s->active_ticks)){atomic_store_explicit(&s->phase,CLOSED,memory_order_release);return;}
+    if(!pwm_controller_open(s))return;
+    if(!pwm_program(s,ch,0)){note(s,F_PWM,1);goto unwind;}
+    /* The pad takes the PWM function with the channel still disabled, then the channel starts. */
+    if(!acquire_pin(s,index,s->pin->pwm_function,0,1,0,0))goto unwind;
+    atomic_fetch_add_explicit(&pwm_users,1,memory_order_acq_rel);
+    wr(PER,rd(PER)|BIT(ch));
+    if(c->flags&SS_PWM_CAPTURE){
+        wr(CCR(ch),BIT(4)|BIT(3)|BIT(2)|BIT(1));    /* clear both latch flags, trigger on both edges */
+        wr(CIER,rd(CIER)|(3u<<(2u*ch)));
+        wr(CER,rd(CER)|BIT(ch));
+    }
+    s->memory=NULL;
+    atomic_store_explicit(&s->phase,PWM_OPEN,memory_order_release);
+    return;
+unwind:
+    wr(PCGR,rd(PCGR)&~BIT(ch));
+    pwm_controller_close(s);
+    if(atomic_load_explicit(&s->phase,memory_order_acquire)!=FAULT)atomic_store_explicit(&s->phase,CLOSED,memory_order_release);
+}
+static void close_pwm(struct slot *s)
+{
+    const unsigned ch=s->pin->pwm_channel;
+    if(s->flags&SS_PWM_CAPTURE){wr(CER,rd(CER)&~BIT(ch));wr(CIER,rd(CIER)&~(3u<<(2u*ch)));wr(CCR(ch),BIT(4)|BIT(3));}
+    if(!release_pin(s))return;                     /* the pad returns to its inherited function first */
+    wr(PER,rd(PER)&~BIT(ch));
+    wr(PCGR,rd(PCGR)&~BIT(ch));
+    if(rd(PER)&BIT(ch)){fail(s,F_CLOSE_PWM,1);return;}
+    atomic_fetch_sub_explicit(&pwm_users,1,memory_order_acq_rel);
+    pwm_controller_close(s);
+    if(atomic_load_explicit(&s->phase,memory_order_acquire)!=FAULT)atomic_store_explicit(&s->phase,CLOSED,memory_order_release);
+}
+
+/* --- owner: commands ------------------------------------------------------------------------------------------------ */
+static int pad_level(const struct slot *s){return (int)((rd(bank_base(s->pin->bank)+0x10)>>s->pin->pin)&1u);}
+static int run_command(void)
+{
+    struct slot *s=&slots[command.slot];
+    const unsigned phase=atomic_load_explicit(&s->phase,memory_order_acquire);
+    const unsigned open=phase==GPIO_OPEN||phase==PWM_OPEN;
+    switch(command.op){
+    case OP_OPEN_GPIO:
+        if(phase==GPIO_OPEN)return 1;
+        if(phase!=CLOSED)return -1;
+        open_gpio(s,command.slot,command.in);
+        return atomic_load_explicit(&s->phase,memory_order_acquire)==GPIO_OPEN?1:-1;
+    case OP_OPEN_PWM:
+        if(phase==PWM_OPEN)return 1;
+        if(phase!=CLOSED)return -1;
+        s->waiter=command.waiter;
+        open_pwm(s,command.slot,command.in);
+        return atomic_load_explicit(&s->phase,memory_order_acquire)==PWM_OPEN?1:-1;
+    case OP_CLOSE:
+        if(phase==CLOSED)return 1;
+        if(!open)return -1;
+        if(phase==GPIO_OPEN)close_gpio(s);else close_pwm(s);
+        return atomic_load_explicit(&s->phase,memory_order_acquire)==CLOSED?1:-1;
+    case OP_READ:
+        if(!open)return -1;
+        *(uint32_t *)command.out=(uint32_t)pad_level(s);
+        return 1;
+    case OP_WRITE:
+        if(phase!=GPIO_OPEN||s->config.mode!=SS_GPIO_OUTPUT)return -1;
+        return a733_pins_write_outputs(&providers.shared.pins,&s->lease,s->pin->bank,UINT32_C(1)<<s->pin->pin,
+            command.a?UINT32_C(1)<<s->pin->pin:0,lease_now()+50000)==A733_PINS_OK?1:-1;
+    case OP_PULL:{
+        if(phase!=GPIO_OPEN||s->config.mode==SS_GPIO_OUTPUT||command.a>2)return -1;
+        const uintptr_t reg=bank_base(s->pin->bank)+0x30u+4u*(s->pin->pin/16u);
+        const unsigned shift=2u*(s->pin->pin%16u);
+        const uint64_t limit=lease_now()+50000;
+        if(!lock(limit))return -1;
+        wr(reg,(rd(reg)&~(3u<<shift))|(command.a<<shift));
+        const int ok=((rd(reg)>>shift)&3u)==command.a;
+        unlock();
+        if(ok)s->config.pull=command.a;
+        return ok?1:-1;}
+    case OP_PWM_SET:{
+        if(phase!=PWM_OPEN)return -1;
+        uint32_t k,period,active;
+        if(!plan(command.a,command.b,&k,&period,&active))return -1;
+        const unsigned ch=s->pin->pwm_channel;
+        if(k==s->prescale){s->period_ticks=period;s->active_ticks=active;return pwm_program(s,ch,1)?1:-1;}
+        wr(PER,rd(PER)&~BIT(ch));
+        s->prescale=k;s->period_ticks=period;s->active_ticks=active;
+        const int ok=pwm_program(s,ch,1);
+        wr(PER,rd(PER)|BIT(ch));
+        return ok?1:-1;}
+    case OP_PWM_INFO:{
+        if(phase!=PWM_OPEN)return -1;
+        const unsigned ch=s->pin->pwm_channel;
+        struct ss_pwm_info *o=command.out;
+        o->channel=ch;o->prescale=s->prescale;o->period_ticks=s->period_ticks;o->active_ticks=s->active_ticks;
+        o->period_ns=(uint32_t)(((uint64_t)s->period_ticks*s->prescale*1000u+12u)/TICKS_PER_US);
+        o->duty_ns=(uint32_t)(((uint64_t)s->active_ticks*s->prescale*1000u+12u)/TICKS_PER_US);
+        o->per=rd(PER);o->pcr=rd(PCR(ch));o->ppr=rd(PPR(ch));o->pcgr=rd(PCGR);
+        return 1;}
+    case OP_PWM_CAPTURE:{
+        if(phase!=PWM_OPEN||!(s->flags&SS_PWM_CAPTURE))return -1;
+        const unsigned ch=s->pin->pwm_channel;
+        struct ss_pwm_capture *o=command.out;
+        const uint32_t ccr=rd(CCR(ch));
+        o->rise_lock=rd(CRLR(ch))&0xffffu;o->fall_lock=rd(CFLR(ch))&0xffffu;
+        o->rise_flag=(ccr>>4)&1u;o->fall_flag=(ccr>>3)&1u;o->cer=rd(CER);o->cier=rd(CIER);
+        wr(CCR(ch),ccr|BIT(4)|BIT(3));
+        return 1;}
+    case OP_WATCH:{
+        if(!open||command.b>WATCH_MAX_US)return -1;
+        struct ss_gpio_edge *edges=(struct ss_gpio_edge *)command.out;
+        uint32_t n=0;
+        const uintptr_t dat=bank_base(s->pin->bank)+0x10u;
+        const unsigned pin=s->pin->pin;
+        const uint64_t end=ss_counter_ticks()+(uint64_t)command.b*TICKS_PER_US;
+        uint32_t last=(rd(dat)>>pin)&1u;
+        edges[n++]=(struct ss_gpio_edge){ss_counter_ticks(),last,0};
+        for(;;){
+            const uint32_t v=(rd(dat)>>pin)&1u;
+            const uint64_t t=ss_counter_ticks();
+            if(v!=last){edges[n++]=(struct ss_gpio_edge){t,v,0};last=v;if(n>=command.a)break;}
+            if(t>=end)break;
+        }
+        command.d=n;
+        return 1;}
+    case OP_LOST:
+        if(phase!=GPIO_OPEN)return -1;
+        *(uint32_t *)command.out=atomic_load_explicit(&s->event_lost,memory_order_relaxed);
+        return 1;
+    default:return -1;
+    }
+}
+static void owner_body(void)
+{
+    for(;;){
+        const int quit=atomic_load_explicit(&quiesce_wanted,memory_order_acquire);
+        if(atomic_load_explicit(&command_state,memory_order_acquire)==CMD_SUBMITTED){
+            command.result=run_command();
+            atomic_store_explicit(&command_state,CMD_DONE,memory_order_release);
+            notify(command.slot<SLOTS?&slots[command.slot]:NULL);
+        }
+        if(quit){
+            int all=1;
+            for(unsigned i=0;i<slot_count;++i){
+                struct slot *s=&slots[i];
+                const unsigned phase=atomic_load_explicit(&s->phase,memory_order_acquire);
+                if(phase==GPIO_OPEN)close_gpio(s);else if(phase==PWM_OPEN)close_pwm(s);
+                if(atomic_load_explicit(&s->phase,memory_order_acquire)!=CLOSED)all=0;
+            }
+            if(all)atomic_store_explicit(&quiesced,1,memory_order_release);
+        }
+        if(atomic_load_explicit(&command_state,memory_order_acquire)!=CMD_SUBMITTED)(void)sunstone_deadline_wait_until(now_us()+10000000);
+    }
+}
+void os_hio_task(void *unused)
+{
+    (void)unused;
+    if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
+    owner_body();
+}
+
+/* --- quiesce and start ---------------------------------------------------------------------------------------------- */
+static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
+{
+    for(unsigned i=0;i<slot_count;++i)
+        if(atomic_load_explicit(&slots[i].phase,memory_order_acquire)==FAULT){
+            (void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x952,
+                i|slots[i].fault<<8|slots[i].fault_detail<<16,SUNSTONE_CRUMB_HERE());
+            return OS_QUIESCE_FAULT;
+        }
+    if(atomic_load_explicit(&quiesced,memory_order_acquire))return OS_QUIESCE_DONE;
+    atomic_store_explicit(&quiesce_wanted,1,memory_order_release);
+    if(owner)xTaskNotifyGive(owner);
+    return OS_QUIESCE_PENDING;
+}
+static struct os_quiesce hio_quiesce={.owner=OS_QUIESCE_HIO,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
+/* Every image starts the owner: it touches no pin until an open, and sleeps on its notification until then. */
+int os_hio_start(void)
+{
+    if(!os_session_admitted()||!os_quiesce_register(&hio_quiesce))return 0;
+    owner=xTaskCreateStaticAffinitySet(os_hio_task,"os-hio",sizeof(owner_stack)/sizeof(owner_stack[0]),NULL,4,owner_stack,&owner_tcb,1);
+    return owner!=NULL;
+}
+
+/* --- application calls ---------------------------------------------------------------------------------------------- */
+static int granted(void){return ss_grant()&&!atomic_load_explicit(&quiesce_wanted,memory_order_acquire);}
+/* Post the command, or collect its result when the identical command is done: 1 or -1 from the owner, 0 not yet. */
+static int call(unsigned op,unsigned slot,uint32_t a,uint32_t b,const void *in,void *out,uint32_t *d)
+{
+    if(!granted()||slot>=SLOTS||slot>=slot_count)return -1;
+    const unsigned st=atomic_load_explicit(&command_state,memory_order_acquire);
+    if(st==CMD_DONE&&command.op==op&&command.slot==slot){
+        const int r=command.result;
+        if(d)*d=command.d;
+        atomic_store_explicit(&command_state,CMD_FREE,memory_order_release);
+        return r;
+    }
+    if(st!=CMD_FREE)return 0;
+    command=(struct command){.op=op,.slot=slot,.a=a,.b=b,.in=in,.out=out,.waiter=xTaskGetCurrentTaskHandle()};
+    atomic_store_explicit(&command_state,CMD_SUBMITTED,memory_order_release);
+    xTaskNotifyGive(owner);
+    return 0;
+}
+static int slot_of(unsigned header,unsigned *slot)
+{
+    unsigned i;
+    const struct sunstone_header_pin *p=pin_of(header,&i);
+    if(!p||!slots[i].pin)return 0;
+    *slot=i;
+    return 1;
+}
+int ss_gpio_open(unsigned header,const struct ss_gpio_config *c)
+{
+    unsigned i;
+    if(!c||!slot_of(header,&i)||c->mode>SS_GPIO_EDGE||c->pull>2||c->drive>3||c->level>1||
+       (c->mode==SS_GPIO_EDGE&&((c->edge!=SS_GPIO_RISING&&c->edge!=SS_GPIO_FALLING&&c->edge!=SS_GPIO_BOTH)||!c->events||c->events>EVENTS_MAX)))return -1;
+    return call(OP_OPEN_GPIO,i,0,0,c,NULL,NULL);
+}
+int ss_gpio_read(unsigned header,unsigned *level)
+{
+    unsigned i;
+    static uint32_t value;
+    if(!level||!slot_of(header,&i))return -1;
+    const int r=call(OP_READ,i,0,0,NULL,&value,NULL);
+    if(r==1)*level=value;
+    return r;
+}
+int ss_gpio_write(unsigned header,unsigned level)
+{
+    unsigned i;
+    if(!slot_of(header,&i)||level>1)return -1;
+    return call(OP_WRITE,i,level,0,NULL,NULL,NULL);
+}
+int ss_gpio_pull(unsigned header,unsigned pull)
+{
+    unsigned i;
+    if(!slot_of(header,&i)||pull>2)return -1;
+    return call(OP_PULL,i,pull,0,NULL,NULL,NULL);
+}
+int ss_gpio_event(unsigned header,uint32_t index,struct ss_gpio_event *event)
+{
+    unsigned i;
+    if(!event||!slot_of(header,&i))return -1;
+    struct slot *s=&slots[i];
+    if(atomic_load_explicit(&s->phase,memory_order_acquire)!=GPIO_OPEN||!s->events)return -1;
+    if(index>=atomic_load_explicit(&s->event_count,memory_order_acquire))return 0;
+    *event=s->events[index];
+    return 1;
+}
+int ss_gpio_lost(unsigned header,uint32_t *lost)
+{
+    unsigned i;
+    if(!lost||!slot_of(header,&i))return -1;
+    struct slot *s=&slots[i];
+    if(atomic_load_explicit(&s->phase,memory_order_acquire)!=GPIO_OPEN||!s->events)return -1;
+    *lost=atomic_load_explicit(&s->event_lost,memory_order_relaxed);
+    return 1;
+}
+int ss_gpio_watch(unsigned header,struct ss_gpio_edge *edges,uint32_t count,uint32_t window_us,uint32_t *taken)
+{
+    unsigned i;
+    if(!edges||!taken||count<2||!window_us||window_us>WATCH_MAX_US||!slot_of(header,&i))return -1;
+    return call(OP_WATCH,i,count,window_us,NULL,edges,taken);
+}
+int ss_gpio_close(unsigned header)
+{
+    unsigned i;
+    if(!slot_of(header,&i))return -1;
+    return call(OP_CLOSE,i,0,0,NULL,NULL,NULL);
+}
+int ss_pwm_open(unsigned header,const struct ss_pwm_config *c)
+{
+    unsigned i;
+    if(!c||!slot_of(header,&i)||slots[i].pin->pwm_channel==UINT8_MAX||(c->flags&~(SS_PWM_ACTIVE_HIGH|SS_PWM_CAPTURE)))return -1;
+    uint32_t k,p,a;
+    if(!plan(c->period_ns,c->duty_ns,&k,&p,&a))return -1;
+    return call(OP_OPEN_PWM,i,0,0,c,NULL,NULL);
+}
+int ss_pwm_set(unsigned header,uint32_t period_ns,uint32_t duty_ns)
+{
+    unsigned i;
+    if(!slot_of(header,&i))return -1;
+    return call(OP_PWM_SET,i,period_ns,duty_ns,NULL,NULL,NULL);
+}
+int ss_pwm_info(unsigned header,struct ss_pwm_info *info)
+{
+    unsigned i;
+    if(!info||!slot_of(header,&i))return -1;
+    return call(OP_PWM_INFO,i,0,0,NULL,info,NULL);
+}
+int ss_pwm_capture(unsigned header,struct ss_pwm_capture *capture)
+{
+    unsigned i;
+    if(!capture||!slot_of(header,&i))return -1;
+    return call(OP_PWM_CAPTURE,i,0,0,NULL,capture,NULL);
+}
+int ss_pwm_close(unsigned header){return ss_gpio_close(header);}
+uint32_t ss_pin_events(void){return atomic_load_explicit(&event_seq,memory_order_acquire);}
+static atomic_uint wait_seen;
+static int changed(void){return atomic_load_explicit(&event_seq,memory_order_acquire)!=atomic_load_explicit(&wait_seen,memory_order_relaxed);}
+void ss_pin_wait(uint32_t seen,uint32_t wait_us)
+{
+    const uint64_t until=now_us()+(wait_us?wait_us:1);
+    atomic_store_explicit(&wait_seen,seen,memory_order_relaxed);
+    if(os_application_wait_unless(until,changed)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x759);
+}
