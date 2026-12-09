@@ -9,6 +9,7 @@
 #include <string.h>
 #ifdef CPU_NPU_WITH_NPU
 #include "vectors.h"
+SS_APPLICATION_USES_NPU;
 #endif
 static struct cpu_npu_matrix matrix[8];
 static struct cpu_npu_receipt receipt;

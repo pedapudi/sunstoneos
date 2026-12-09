@@ -85,20 +85,6 @@ def regions(manifest, kinds):
     return [dict(r) for r in (manifest or {}).get('regions', []) if r['kind'] in kinds]
 
 
-def npu_graph_region(manifest_path):
-    """The place plus one of the input region that holds the application's NPU graphs, or 0 when the application registers them."""
-    m = manifest_tool.load(manifest_path)
-    return m.get('npu', {}).get('graph_region', 0)
-
-
-def npu_declaration(manifest_path):
-    """The declaration of the manifest's npu section (tools/sunstone-manifest.py): slots, in_flight, graphs, links."""
-    m = manifest_tool.load(manifest_path)
-    require('npu' in m, 'The manifest declares no NPU resources.')
-    n = m['npu']
-    return (n['slots'], n['in_flight'], n['graphs'], n['links'], n.get('graph_bytes', 0), n.get('tensor_bytes', 0))
-
-
 NPU_POOL_REQUEST_OFFSET = 64  # pool_base, pool_bytes: two u64 after the owner words and the four u32 (apps/os/npu-session.h)
 
 
@@ -135,20 +121,11 @@ def run_description(manifest, inputs=(), outputs=(), run_us=None, return_reserve
     order, and a pinned digest must match; outputs are the declared regions. Otherwise the host places the inputs and
     outputs (output sizes in outputs) as the generator places regions (tools/sunstone-manifest.py assign): from the start
     of the application window, then the slot 1 area, then upper memory, clear of the manifest's other regions. The
-    deadlines and the result size default to the manifest's, which the generator fills for an application without one.
-
-    The grant lists the inputs, then the outputs, then the manifest's other regions, whose generated indexes
-    (<NAME>_REGION_<REGION>) count the declared inputs and outputs; a manifest with other regions therefore takes no
-    host-placed inputs or outputs."""
+    deadlines and the result size default to the manifest's, which the generator fills for an application without one."""
     m = manifest or {}
     values = [bytes(data) for data in inputs]
     declared = regions(m, (manifest_tool.KIND['input'],))
     declared_outputs = regions(m, (manifest_tool.KIND['output'],))
-    others = [r for r in m.get('regions', []) if r['kind'] not in (manifest_tool.KIND['input'], manifest_tool.KIND['output'])]
-    require(declared or not (values and others),
-            'The manifest declares regions whose grant indexes host-placed inputs would shift; it takes no inputs.')
-    require(declared_outputs or not (outputs and others),
-            'The manifest declares regions whose grant indexes host-placed outputs would shift; it takes no outputs.')
     if declared:
         require(len(values) == len(declared), 'Input count differs from manifest.')
         for region, data in zip(declared, values):
@@ -235,8 +212,8 @@ def run_placed(run, manifest=None):
 
 def session_decode(raw, manifest=None, identity=None):
     """Decode a typed session. With identity (the image's build ID, hex) the session must name that build; with identity or
-    a manifest the admission rules of apps/os/session.c apply (the manifest only supplies its audio bounds and the
-    regions the run must not overlap)."""
+    a manifest the admission rules of apps/os/session.c apply (the manifest only supplies the regions the run must not
+    overlap)."""
     raw = bytes(raw)
     require(PREFIX_BYTES + HEADER.size <= len(raw) <= MAX_BYTES, 'Invalid typed session size.')
     magic, version, size, count, devices, flags, digest = HEADER.unpack_from(raw, PREFIX_BYTES)
@@ -270,8 +247,6 @@ def session_decode(raw, manifest=None, identity=None):
         require(declaration[0] and declaration[1] and declaration[2],
                 'The NPU record declares no slots, in-flight depth or graphs.')
     if USB_MEMORY in extents:
-        require(not (manifest is not None and 'usb_devices' in manifest),
-                'Ledger USB memory cannot carry a linked-reservation extent.')
         value=extents[USB_MEMORY]
         require(len(value)==64 and struct.unpack_from('<4Q',value)==(1,0x42200000,0x800000,0x7a000000),
                 'Invalid USB memory profile geometry.')
@@ -285,9 +260,7 @@ def session_decode(raw, manifest=None, identity=None):
     run = None
     if manifest is not None or identity is not None:
         m = manifest or {}
-        # The build routes a device's interrupt only for a declared device (apps/os/session.c).
-        require(manifest is None or not devices & ~(m.get('devices_required', 0) | m.get('devices_optional', 0)),
-                'Session grants a device the manifest does not declare, whose interrupt the image does not route.')
+        # The image routes every linked service's interrupt; the EL3 admission bounds the grant by the services it links.
         capture = devices & 12
         require(capture in (0, 4, 8), 'Multiple capture devices granted.')
 
@@ -304,9 +277,8 @@ def session_decode(raw, manifest=None, identity=None):
         run_placed(run, m)
         if capture == manifest_tool.DEVICES['audio-i2s']:
             require(AUDIO in extents, 'Capture grant requires audio service extent.')
-            samples = struct.unpack_from('<I', extents[AUDIO], 164)[0]
-            require(m['audio']['min_frames'] <= samples <= m['audio']['max_frames'],
-                    'Capture length differs from manifest.')
+            # The open checks the length against its format's frame bounds (ss_capture_open); admission has no format.
+            require(struct.unpack_from('<I', extents[AUDIO], 164)[0], 'Capture length is zero.')
     return {'devices': devices, 'flags': flags, 'identity': digest.hex(), 'run': run,
             'extents': extents, 'offsets': offsets}
 
@@ -496,13 +468,13 @@ def usb_pool_geometry(elf):
 
 
 def backup_regions(image, uploads=(), scratch=False):
-    """Union uploaded spans with the manifest WORK and OUTPUT regions that the runner preserves.
+    """Union uploaded spans with the manifest OUTPUT regions that the runner preserves.
 
     A region the manifest marks scratch is left out; scratch=True keeps it, for the ranges that the CPU-return
     terminal cleans, which does not depend on what the runner saves."""
     info = image_manifest(image)
     spans = [(r['address'], r['address'] + r['bytes']) for r in
-             regions(info['manifest'], (manifest_tool.KIND['work'], manifest_tool.KIND['output']))
+             regions(info['manifest'], (manifest_tool.KIND['output'],))
              if scratch or not r['access'] & manifest_tool.ACCESS['scratch']]
     spans.extend((r['address'], r['address'] + r['bytes']) for r in uploads if r['bytes'])
     pool = usb_pool_geometry(info['elf'])

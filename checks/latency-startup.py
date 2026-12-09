@@ -13,7 +13,7 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
 from harness import machine as harness_machine
-from unicorn.arm64_const import (UC_ARM64_REG_X0, UC_ARM64_REG_X1,
+from unicorn.arm64_const import (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2,
                                 UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_LR)
 
 CHECK_INPUTS = ['apps/latency/native.c', 'apps/latency/workload.c', 'include/sunstone_app.h']
@@ -76,7 +76,7 @@ class Machine:
             self.cpu.mem_write(address, data)
         names = ('ss_live', 'ss_clock_ready', 'ss_throttled', 'ss_progress', 'ss_fail',
                  'ss_clock_info', 'ss_activity_begin', 'ss_activity_end', 'ss_finish',
-                 'vTaskDelay', 'latency_workload_run')
+                 'vTaskDelay', 'latency_workload_run', 'ss_memory_acquire')
         # Hooks cover only function entry instructions; application logic executes.
         self.hooks = {image.address(name): name for name in names}
         for address in (*self.hooks, RETURN):
@@ -112,6 +112,10 @@ class Machine:
             assert arg1 > len(CLOCK)
             cpu.mem_write(arg0, CLOCK + b'\0')
             self.returned(len(CLOCK))
+        elif name == 'ss_memory_acquire':
+            # The load workers' memory (latency_main): a base in scratch, which the measured workload never touches here.
+            cpu.mem_write(cpu.reg_read(UC_ARM64_REG_X2), (SCRATCH + 0x8000).to_bytes(8, 'little'))
+            self.returned(0)                                                                    # SS_MEMORY_OK
         elif name == 'ss_activity_begin':
             self.activity.append('begin')
             self.returned()

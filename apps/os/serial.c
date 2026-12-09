@@ -1,5 +1,6 @@
 /* Serial class service (include/sunstone_serial.h, docs/designs/serial-class.md): the OS owner of the UART controllers
- * UART2 to UART6 and S_UART0 to S_UART1 for an application that declares them in its manifest.
+ * UART2 to UART6 and S_UART0 to S_UART1, in every image. The application gives the format, the receive ring's size and the
+ * trace's at open; the board description says which ports exist and which reach the header.
  *
  * One owner task, on core 0 where the shared interrupts are routed, does every register operation that is not a byte
  * transfer: it takes the clock lease (and, in normal mode, the pin lease), brings the controller out of reset, configures
@@ -31,11 +32,10 @@
 #include <stdatomic.h>
 #include <string.h>
 
-/* The generated declarations (tools/sunstone-manifest.py). */
-extern const struct os_serial_declaration ss_serial_declarations[];
-extern const unsigned ss_serial_declaration_count;
-
 _Static_assert(sizeof(struct a733_uart_byte)==2,"scratch layout");
+/* The deepest FIFO of the class's controllers (fifo_bytes in drivers/uart/a733_uart_bus.c: 256 bytes for UART2 to UART6,
+ * 64 for S_UART0 and S_UART1): the interrupt's scratch holds one FIFO's bytes and their line status. */
+#define FIFO_MAX 256u
 #define CCU UINT32_C(0x02002000)
 #define GICD UINT32_C(0x03400000)
 #define OSC UINT32_C(0x07090160)
@@ -62,12 +62,11 @@ enum command { NO_COMMAND, OPEN_COMMAND, CLOSE_COMMAND };
 enum control_state { CTL_FREE, CTL_SUBMITTED, CTL_DONE };
 /* First failure of a port, for the evidence record: the step in the low byte, a detail above. */
 enum fault_step { F_NONE, F_PARENT=1, F_CLOCK, F_GATE, F_PINS, F_RESET, F_BEGIN, F_MODE, F_GIC, F_CLOSE_GIC, F_CLOSE_LINE,
-    F_CLOSE_GATE, F_CLOSE_PINS, F_CLOSE_CLOCK, F_ISR, F_TX, F_CONTROL };
+    F_CLOSE_GATE, F_CLOSE_PINS, F_CLOSE_CLOCK, F_ISR, F_TX, F_CONTROL, F_MEMORY };
 
 struct port {
     const struct a733_uart_port_data *data;
     const struct sunstone_serial_route *route;
-    const struct os_serial_declaration *declaration;
     struct gicv3_spi gic;
     a733_clock_mask_t scope,shared;
     struct a733_uart uart;
@@ -87,13 +86,17 @@ struct port {
     struct ss_serial_state control_state_out;
     atomic_uint strays;
     TaskHandle_t waiter;
+    /* The receive ring and the trace, which the application reads: memory the OS takes at open, held until close. */
+    uint8_t *memory;
+    struct a733_uart_byte scratch[FIFO_MAX];   /* the interrupt's copy of one FIFO, which only EL1 touches */
 };
 static struct port ports[A733_UART_PORT_COUNT];
 static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
 static StackType_t owner_stack[2048];
 static atomic_uint quiesce_wanted,quiesced,event_seq;
-static unsigned declared_mask;
+/* The ports the board description lists, and those of them whose header pins the OS took at boot (os_serial_pins). */
+static unsigned offered_mask,pinned_mask;
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 static uint64_t lease_now(void)
@@ -110,7 +113,7 @@ static int uart_now(void *c,uint64_t *t){(void)c;*t=ss_counter_ticks()/24u;retur
 static const struct a733_uart_ops uart_ops={uart_read,uart_write,uart_now};
 static uint64_t counter_us(void){return ss_counter_ticks()/24u;}
 
-/* --- the declaration ------------------------------------------------------------------------------------------------ */
+/* --- the routes ---------------------------------------------------------------------------------------------------- */
 static const struct sunstone_serial_route *route_of(unsigned port)
 {
     const struct sunstone_board_description *board=sunstone_board_orangepi_zero3w();
@@ -137,37 +140,32 @@ static int wire_format(const struct port *p,const struct ss_serial_format *f,str
     *out=(struct a733_uart_format){p->data->port,f->data_bits,f->stop_half_bits,f->parity,0,CLOCK_HZ,f->baud,BAUD_PPM};
     return a733_uart_plan(out,&plan)==1;
 }
-/* Validate the declarations once: a board route exists for each port, none repeats, the rings and the scratch fit. */
-static int declarations_valid(void)
-{
-    unsigned seen=0;
-    for(unsigned i=0;i<ss_serial_declaration_count;++i){
-        const struct os_serial_declaration *d=&ss_serial_declarations[i];
-        const struct a733_uart_port_data *data=a733_uart_port_data(d->port);
-        const struct sunstone_serial_route *r=route_of(d->port);
-        if(!data||!r||d->port<2||(seen&(1u<<d->port))||!scope_of(d->port)||!(d->flags&3u)||!d->max_baud||!a733_uart_stream_rx_valid(d->rx_bytes)||
-           !d->rx||!d->scratch||(d->trace_events&&!d->trace))return 0;
-        if((d->flags&1u)&&!r->function)return 0;
-        seen|=1u<<d->port;
-    }
-    return 1;
-}
 int os_serial_task_privileged(void (*entry)(void *),void *context)
 {return !context&&entry==os_serial_task;}
-/* The pins every normal-mode declaration needs, before the pin manager exists. Loopback takes none. */
+/* The ports of the board description, and the header pins of each one routed there, before the pin manager exists. The
+ * service touches a port's pins only between a normal-mode open and its close; loopback takes none. A route whose pins an
+ * earlier owner took for a device the session grants is left out: that port opens in loopback only. */
 int os_serial_pins(struct a733_pin_handoff *pins)
 {
-    if(!pins||!declarations_valid())return 0;
-    for(unsigned i=0;i<ss_serial_declaration_count;++i){
-        const struct os_serial_declaration *d=&ss_serial_declarations[i];
-        if(!(d->flags&1u))continue;
-        const struct sunstone_serial_route *r=route_of(d->port);
+    if(!pins)return 0;
+    const struct sunstone_board_description *board=sunstone_board_orangepi_zero3w();
+    for(size_t i=0;i<board->serial_route_count;++i){
+        const struct sunstone_serial_route *r=&board->serial_routes[i];
+        const struct a733_uart_port_data *data=a733_uart_port_data(r->port);
+        if(r->port<2||r->port>=A733_UART_PORT_COUNT||(offered_mask&(1u<<r->port))||!data||!scope_of(r->port)||
+           data->fifo_bytes>FIFO_MAX)return 0;
+        offered_mask|=1u<<r->port;
+        if(!r->function)continue;
         const uint32_t mask=(UINT32_C(1)<<r->tx_pin)|(UINT32_C(1)<<r->rx_pin);
-        if(pins->authorized[r->bank]&mask)return 0;
+        if(pins->authorized[r->bank]&mask)continue;
         pins->authorized[r->bank]|=mask;
+        pinned_mask|=1u<<r->port;
     }
     return 1;
 }
+/* The memory of an open: the receive ring, then the trace. */
+static uint64_t memory_bytes(const struct ss_serial_format *f)
+{return (uint64_t)f->rx_bytes+(uint64_t)f->trace*sizeof(struct ss_serial_event);}
 
 /* --- failure and waiting -------------------------------------------------------------------------------------------- */
 static void fail(struct port *p,unsigned step,uint32_t detail)
@@ -340,6 +338,8 @@ static int teardown(struct port *p,enum stage stage,uint64_t limit,uint64_t wall
     atomic_store_explicit(&p->live,0,memory_order_release);
     atomic_store_explicit(&p->stream.tx_state,TX_FREE,memory_order_release);
     atomic_store_explicit(&p->control_state,CTL_FREE,memory_order_release);
+    /* No interrupt can reach the ring any more: the line is masked and the controller is in reset. */
+    if(p->memory){(void)os_memory_held_release(p->memory);p->memory=NULL;}
     atomic_store_explicit(&p->phase,CLOSED,memory_order_release);
     return 1;
 }
@@ -358,6 +358,10 @@ static void open_port(struct port *p,unsigned n)
     enum stage stage=S_NONE;
     const uint64_t owner_id=OWNER_BASE+n+1,limit=lease_now()+50000,wall=now_us()+50000;
     const int normal=p->format.mode==SS_SERIAL_NORMAL;
+    /* The ring and the trace first: the application reads them, so they come from the ledger mapped for it. */
+    void *memory=NULL;
+    if(os_memory_held_acquire(memory_bytes(&p->format),SS_MEMORY_READ,&memory)!=SS_MEMORY_OK)ABANDON(F_MEMORY,0);
+    p->memory=memory;
     if(!parent_valid(p))ABANDON(F_PARENT,rd(p->data->parent_register));
     enum a733_clock_result c=A733_CLOCK_BUSY;
     while(c==A733_CLOCK_BUSY&&lease_now()<limit){
@@ -429,8 +433,8 @@ static void open_port(struct port *p,unsigned n)
         if(s!=A733_UART_READY||p->uart.mode!=A733_UART_MODE_LOOPBACK)ABANDON(F_MODE,(uint32_t)s&0xff);
     }
     /* The interrupt: live first, then the line (which the teardown masks from here on). */
-    a733_uart_stream_init(&p->stream,&p->uart,p->declaration->rx,p->declaration->rx_bytes,
-        (struct a733_uart_byte *)p->declaration->scratch,p->declaration->trace,p->declaration->trace_events);
+    a733_uart_stream_init(&p->stream,&p->uart,p->memory,p->format.rx_bytes,p->scratch,
+        p->format.trace?(struct ss_serial_event *)(p->memory+p->format.rx_bytes):NULL,p->format.trace);
     atomic_store_explicit(&p->live,1,memory_order_release);
     stage=S_IRQ;
     r=0;
@@ -520,7 +524,7 @@ static void owner_task_body(void)
         const int quit=atomic_load_explicit(&quiesce_wanted,memory_order_acquire);
         for(unsigned n=0;n<A733_UART_PORT_COUNT;++n){
             struct port *p=&ports[n];
-            if(!(declared_mask&(1u<<n)))continue;
+            if(!(offered_mask&(1u<<n)))continue;
             unsigned phase=atomic_load_explicit(&p->phase,memory_order_acquire);
             unsigned command=atomic_exchange_explicit(&p->command,NO_COMMAND,memory_order_acq_rel);
             if(phase==CLOSED&&command==OPEN_COMMAND&&!quit){
@@ -554,7 +558,7 @@ void os_serial_task(void *unused)
 static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
 {
     for(unsigned n=0;n<A733_UART_PORT_COUNT;++n)
-        if((declared_mask&(1u<<n))&&atomic_load_explicit(&ports[n].phase,memory_order_acquire)==FAULT){
+        if((offered_mask&(1u<<n))&&atomic_load_explicit(&ports[n].phase,memory_order_acquire)==FAULT){
             (void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|0x951,
                 n|ports[n].fault<<8|ports[n].fault_detail<<16,SUNSTONE_CRUMB_HERE());
             return OS_QUIESCE_FAULT;
@@ -565,17 +569,16 @@ static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
     return OS_QUIESCE_PENDING;
 }
 static struct os_quiesce serial_quiesce={.owner=OS_QUIESCE_SERIAL,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
+/* Every image starts the owner: it touches no controller until an open, and sleeps on its notification until then. */
 int os_serial_start(void)
 {
-    if(!ss_serial_declaration_count)return 1;   /* touches nothing */
-    if(!os_session_admitted()||!declarations_valid()||!os_quiesce_register(&serial_quiesce))return 0;
-    for(unsigned i=0;i<ss_serial_declaration_count;++i){
-        const struct os_serial_declaration *d=&ss_serial_declarations[i];
-        struct port *p=&ports[d->port];
-        p->data=a733_uart_port_data(d->port);p->route=route_of(d->port);p->declaration=d;p->scope=scope_of(d->port);
+    if(!os_session_admitted()||!os_quiesce_register(&serial_quiesce))return 0;
+    for(unsigned n=0;n<A733_UART_PORT_COUNT;++n){
+        if(!(offered_mask&(1u<<n)))continue;
+        struct port *p=&ports[n];
+        p->data=a733_uart_port_data(n);p->route=route_of(n);p->scope=scope_of(n);
         p->shared=p->data->parent==A733_UART_PARENT_APB_UART?A733_CLOCK_APB_UART:A733_CLOCK_APBS1;
         p->gic=(struct gicv3_spi){GICD,p->data->intid};
-        declared_mask|=1u<<d->port;
     }
     owner=xTaskCreateStaticAffinitySet(os_serial_task,"os-serial",sizeof(owner_stack)/sizeof(owner_stack[0]),NULL,4,
         owner_stack,&owner_tcb,1);
@@ -585,7 +588,7 @@ int os_serial_start(void)
 /* --- application calls ---------------------------------------------------------------------------------------------- */
 static struct port *granted(unsigned n)
 {
-    if(n>=A733_UART_PORT_COUNT||!(declared_mask&(1u<<n))||!ss_grant()||atomic_load_explicit(&quiesce_wanted,memory_order_acquire))return NULL;
+    if(n>=A733_UART_PORT_COUNT||!(offered_mask&(1u<<n))||!ss_grant()||atomic_load_explicit(&quiesce_wanted,memory_order_acquire))return NULL;
     return &ports[n];
 }
 static void kick(void){if(owner)xTaskNotifyGive(owner);}
@@ -600,9 +603,9 @@ int ss_serial_open(unsigned n,const struct ss_serial_format *f)
     default:break;
     }
     if(p->open_failed&&atomic_load_explicit(&p->command,memory_order_acquire)==NO_COMMAND){p->open_failed=0;return -1;}
-    const struct os_serial_declaration *d=p->declaration;
     struct a733_uart_format wire;
-    if(f->mode>SS_SERIAL_LOOPBACK||!(d->flags&(f->mode==SS_SERIAL_NORMAL?1u:2u))||!f->baud||f->baud>d->max_baud||
+    if(f->mode>SS_SERIAL_LOOPBACK||(f->mode==SS_SERIAL_NORMAL&&!(pinned_mask&(1u<<n)))||!f->baud||
+       !a733_uart_stream_rx_valid(f->rx_bytes)||f->trace>(UINT64_MAX-f->rx_bytes)/sizeof(struct ss_serial_event)||
        !wire_format(p,f,&wire))return -1;
     unsigned none=NO_COMMAND;
     p->format=*f;p->wire=wire;p->waiter=xTaskGetCurrentTaskHandle();
@@ -658,7 +661,7 @@ void ss_serial_wait(uint32_t seen,uint32_t wait_us)
 }
 int ss_serial_info(unsigned n,struct ss_serial_info *info)
 {
-    struct port *p=n<A733_UART_PORT_COUNT&&(declared_mask&(1u<<n))?&ports[n]:NULL;
+    struct port *p=n<A733_UART_PORT_COUNT&&(offered_mask&(1u<<n))?&ports[n]:NULL;
     if(!p||!info||!ss_grant())return -1;
     *info=(struct ss_serial_info){.port=n,.mode=p->format.mode,.baud_request=p->format.baud,.baud_actual=p->uart.plan.actual_baud,
         .divisor=p->uart.plan.divisor,.fifo_bytes=p->data->fifo_bytes,.gic_intid=p->data->intid,.plan_fcr=p->uart.plan.fcr,
@@ -691,7 +694,7 @@ int ss_serial_control(unsigned n,unsigned op,uint32_t arg,struct ss_serial_state
 }
 int ss_serial_close(unsigned n)
 {
-    struct port *p=n<A733_UART_PORT_COUNT&&(declared_mask&(1u<<n))?&ports[n]:NULL;
+    struct port *p=n<A733_UART_PORT_COUNT&&(offered_mask&(1u<<n))?&ports[n]:NULL;
     if(!p||!ss_grant())return -1;
     switch(atomic_load_explicit(&p->phase,memory_order_acquire)){
     case CLOSED:return 1;

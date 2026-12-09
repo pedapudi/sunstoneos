@@ -2,18 +2,20 @@
 """Check that tools/session.py builds a session that the image's own EL3 admission admits, and refuses what it cannot determine.
 
 The check uses three images that the gate builds from the tree under test (checks/gate-inputs.json): a CPU-return image whose application
-declares no NPU and no device, one whose application declares the NPU (ss_application_npu), and the GPU image, whose manifest requires the GPU. It reads no queue entry and no other worktree's build. For each image it requires:
+uses no NPU and no device, one whose application uses the NPU (ss_application_npu) with the bounds of
+apps/cpu-npu-concurrency/npu.json, and the GPU image, whose manifest requires the GPU. It reads no queue entry and no other worktree's build. For each image it requires:
   decode      tools/session.py check decodes the built session with apps/os/host.py and finds no disagreement with the image;
   devices     the session grants the device bits the manifest declares and the image can serve: the GPU session grants the GPU (0x10), the
               NPU session grants no device (the NPU is a service), and a manifest that declares none grants none;
   admission   the image's own EL3 admission (tools/host_admission.py, compiled from the image's source tree) admits the session and its
               launch contract (admitted: true);
 and, across them:
-  mutation    an NPU session with another catalogue digest than the image's is reported by `check --image` and refused by the EL3 admission
-              (session_decode); a session with another manifest digest is refused by decode and by the EL3 admission;
+  mutation    an NPU session with an undefined flag is refused by the EL3 admission; a session with another image identity is
+              refused by decode and by the EL3 admission;
   refusals    a field that no source determines, or a source that contradicts the image, is an error that names it: a facts file
-              without a thermal field, an NPU declaration that differs from the image's or is given for an application that declares
-              no NPU, a required device the facts do not pin, an input count that differs from the manifest;
+              without a thermal field, NPU bounds missing for an application that uses the NPU or given for one that does not,
+              bounds that break their own rules, a required device the facts do not pin, an input count that differs from the
+              manifest;
   source      the host admission refuses a source tree other than the one the image's build directory was configured from, a tree that no
               longer exists, and an image that does not carry the build ID its build directory recorded.
 Usage: session-build.py --control-elf ELF --npu-elf ELF --gpu-elf ELF --output DIR
@@ -35,7 +37,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['tools/session.py', 'tools/session-facts.json', 'apps/os/host.py', 'apps/os/prepare.py', 'tools/host_admission.py']
+CHECK_INPUTS = ['tools/session.py', 'tools/session-facts.json', 'apps/os/host.py', 'apps/os/prepare.py', 'tools/host_admission.py',
+                'apps/cpu-npu-concurrency/npu.json']
+NPU_BOUNDS = ROOT / 'apps/cpu-npu-concurrency/npu.json'
 
 
 def load(name, path):
@@ -84,10 +88,9 @@ def main():
     for name, image in (('control', args.control_elf), ('npu', args.npu_elf), ('gpu', args.gpu_elf)):
         directory = out / name
         directory.mkdir(exist_ok=True)
-        # The NPU declaration is the image's own (ss_application_npu); the builder takes it from there.
+        # The NPU image's session states the bounds of its application (the gate image ret-npu-load is apps/cpu-npu-concurrency).
         inputs = placeholders(host, image, directory)
-        declares_grant = bool(host.image_manifest(image)['manifest']['clock_use'] & 1)
-        record = session.build(image, directory, inputs=inputs, clock_grant=declares_grant)
+        record = session.build(image, directory, inputs=inputs, clock_grant=True, npu=NPU_BOUNDS if name == 'npu' else None)
         raw = (directory / 'template/session.bin').read_bytes()
         assert record['profile'] == ('control' if name == 'gpu' else name), record['profile']
         assert record['devices'] == expected_devices[name], (name, record['devices'])
@@ -103,14 +106,10 @@ def main():
     image, raw, inputs = built['npu']
     flags = bytes(raw).find(struct.pack('<Q', host.SERVICE_MAGIC[host.NPU])) + 52              # os_npu_session.flags
     mutated = bytearray(raw)
-    mutated[flags] ^= 1                                                                             # OS_NPU_OBSERVE
-    assert any('npu flags' in p for p in session.inspect(bytes(mutated), image, host)['problems'])
-    mutated = bytearray(raw)
     mutated[flags] ^= 2                                                                             # no such flag
-    assert any('npu flags' in p for p in session.inspect(bytes(mutated), image, host)['problems'])
     verdict = session.admit(image, bytes(mutated))
     assert verdict['admitted'] is False, verdict
-    passed.append('NPU flags other than the application declares are reported by check --image, and an undefined flag is refused by the EL3 admission (%s)' % verdict['refusal'].split(': ')[-1])
+    passed.append('an undefined NPU flag is refused by the EL3 admission (%s)' % verdict['refusal'].split(': ')[-1])
     image, raw, _ = built['control']
     wrong = bytearray(raw)
     wrong[592 + 32 + 7] ^= 1                  # a byte of the session header's image identity (the build ID)
@@ -173,14 +172,15 @@ def main():
     del variant['profiles']['control']['thermal']['apb1']
     (out / 'facts-no-apb1.json').write_text(json.dumps(variant))
     refusal(lambda: session.build(control[0], out / 'r1', inputs=control[2], fact_file=out / 'facts-no-apb1.json'), 'thermal', 'apb1')
-    other = out / 'npu-declaration-other.json'
-    other.write_text(json.dumps({'slots': 2, 'in_flight': 1, 'graphs': 1, 'links': 0, 'graph_bytes': 1 << 20, 'tensor_bytes': 1 << 18}))
-    refusal(lambda: session.build(npu[0], out / 'r2', npu_declaration=other, inputs=npu[2]), 'npu declaration', 'declares')
-    refusal(lambda: session.build(control[0], out / 'r2c', npu_declaration=other, inputs=control[2]), 'npu declaration', 'declares no NPU')
+    refusal(lambda: session.build(npu[0], out / 'r2', inputs=npu[2]), 'npu', 'states no NPU bounds')
+    refusal(lambda: session.build(control[0], out / 'r2c', npu=NPU_BOUNDS, inputs=control[2]), 'npu', 'does not use the NPU')
+    bad = out / 'npu-bounds-sequences.json'
+    bad.write_text(json.dumps({'slots': 1, 'in_flight': 1, 'graphs': 1, 'sequences': 1}))
+    refusal(lambda: session.build(npu[0], out / 'r2s', npu=bad, inputs=npu[2]), 'npu bounds', 'in_flight above 1')
     (out / 'extra-input.bin').write_bytes(b'x')
-    refusal(lambda: session.build(control[0], out / 'r5', inputs=control[2] + [out / 'extra-input.bin']), 'inputs')   # one more file than the manifest has regions
+    refusal(lambda: session.build(npu[0], out / 'r5', npu=NPU_BOUNDS, inputs=npu[2] + [out / 'extra-input.bin']), 'inputs')   # one more file than the manifest has input regions
     refusal(lambda: session.pack('thermal', {'magic': 1}), 'thermal field')
-    passed.append('a field no source gives, or a declaration the image contradicts, is an error naming it (thermal apb1, npu declaration, inputs)')
+    passed.append('a field no source gives, or bounds the image or their rules contradict, is an error naming it (thermal apb1, npu, inputs)')
     # Devices come from the manifest and the image, with no flag.
     names = load('session_build_names', ROOT / 'tools/sunstone-manifest.py').DEVICES
     declared = lambda required=0, optional=0: {'devices_required': required, 'devices_optional': optional}

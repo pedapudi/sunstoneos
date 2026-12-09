@@ -217,12 +217,9 @@ class Scenario:
         """
         if self.registry or 'os_quiesce_register' not in self.syms:
             return
-        manifest = records.image_manifest(self.elf)['manifest']
-        names = ['thermal_quiesce', 'pmic_quiesce', 'terminal_quiesce']
-        grants = 0
-        if manifest and manifest.get('clock_use', 0) & 1:
-            names.insert(0, 'clock_quiesce')
-            grants |= GRANTS['CPU_CLOCK']
+        # Every returning session carries the CPU clock grant (apps/os/admission.c).
+        names = ['clock_quiesce', 'thermal_quiesce', 'pmic_quiesce', 'terminal_quiesce']
+        grants = GRANTS['CPU_CLOCK']
         if 'ss_application_npu' in self.syms:
             names.insert(0, 'npu_quiesce')
             grants |= GRANTS['NPU']

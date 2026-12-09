@@ -11,8 +11,8 @@ entry, and each entry's handler is classed by its owner:
   radio), or has no measured reason to move (RTC). Its interrupt must be routed to core 0, and the affinity its start
   function passes to xTaskCreateStaticAffinitySet must be core 0 alone. The images built with the service mask spread
   over cores 0 to 5 make an owner that takes the service mask visible as 0x3f.
-- An owner bound to a device core (the NPU and GPU services) is checked where its binding is made: os_npu_irq_bind and
-  checks/latency-npu.py for the NPU, os_gpu_queue_start_entry for the GPU.
+- An owner bound to a device core (the NPU service) is checked where its binding is made: os_npu_irq_bind and
+  checks/latency-npu.py.
 
 A handler in none of these classes is refused, so a new interrupt owner must be classed here with its reason. Three
 refusal cases run on the facts read from the images: a movable owner's route moved to core 3, a core-0 owner created on
@@ -54,10 +54,11 @@ CORE0 = {
     'os_usb0_irq': (None, 'the owner rearms only after its handler returned on the same core; apps/os/main.patch pins it there'),
     'os_typec_irq': (None, 'the Type-C provider rearms only after its handler returned on the same core; apps/os/main.patch pins it '
                      'and the power task there'),
+    'os_gpu_queue_irq': (None, 'os_gpu_queue_start_entry starts the GPU worker on the service core, which keeps the GPU\'s '
+                         'interrupt work off the application\'s cores'),
 }
 DEVICE = {
     'os_npu_irq': 'bound to the grant core: os_npu_irq_bind and checks/latency-npu.py compare route and owner',
-    'os_gpu_queue_irq': 'bound to the route core: os_gpu_queue_start_entry compares route and owner',
     'os_hw_facts_irq': 'the hardware-facts probe takes the line itself; no service owns it',
 }
 

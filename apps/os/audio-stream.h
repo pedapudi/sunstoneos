@@ -3,11 +3,12 @@
 /* I2S0 microphone capture stream of the integrated OS image (apps/os/audio.c).
  *
  * One client opens the stream once, before the scheduler starts, with a
- * format, a period size and a ring of periods in a buffer that it supplies.
- * The DMA service copies its stream profile and catalogue when it starts, so
- * the format and period size stay fixed for the image lifetime. At run time
- * the client starts and stops runs and reads and releases periods. Each run
- * restarts the frame count at zero.
+ * format, a period size and, optionally, a ring of periods in a buffer that it
+ * supplies. The DMA descriptors fix the sample container (bits) and the period
+ * size for the image lifetime. A client that opened the stream without a ring
+ * gives it the rate, channels and ring once, at run time before the first run
+ * (os_audio_stream_configure). The client then starts and stops runs and reads
+ * and releases periods. Each run restarts the frame count at zero.
  *
  * The DMA0 interrupt wakes the DMA worker at each period's queue end. The
  * receive DMA writes each period into its own DMA page. Finite mode copies
@@ -50,7 +51,7 @@ struct os_audio_stream_config {
      * OS_AUDIO_PERIOD_CAPACITY bytes and at least OS_AUDIO_MIN_PERIOD_US. */
     uint32_t period_bytes;
     /* Ring slots, 2 to OS_AUDIO_RING_CAPACITY. Slot i starts at
-     * buffer + i * period_bytes. */
+     * buffer + i * period_bytes. 0 with a null buffer: no ring yet. */
     uint32_t periods;
     /* periods * period_bytes bytes, 4-byte aligned, owned by the client and
      * never moved; only the stream task writes it while a run is active. */
@@ -74,9 +75,14 @@ struct os_audio_period {
 /* Start entry, EL1 before the scheduler: validate the configuration and bind
  * the clock, pins, DMA service and interrupt for it. 1 opened, 0 refused. */
 int os_audio_stream_open(const struct os_audio_stream_config *);
+/* The client task, once, before the first run of a stream opened without a
+ * ring: the rate, channels and ring. bits, period_bytes and cyclic must equal
+ * the open's. 1 configured; 0 refused, also once a ring is set or a run has
+ * started. */
+int os_audio_stream_configure(const struct os_audio_stream_config *);
 /* Start a run once the previous run has stopped. Unreleased periods of the
  * previous run are released. 1 started or already running, 0 the previous
- * run is still stopping, -1 failed. */
+ * run is still stopping, -1 failed or no ring. */
 int os_audio_stream_start(void);
 /* The next period of the current run, in order: 1 delivered, 0 none yet,
  * -1 failed. */

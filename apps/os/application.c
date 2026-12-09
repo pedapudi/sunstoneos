@@ -118,8 +118,7 @@ void os_application_failed(const struct ss_failure *failure,uint64_t epoch,uint6
  * application task. */
 unsigned sunstone_deadline_notify_index(void)
 {
-    /* The trusted GPU peer is created by the OS without an application
-     * address-space tag, but its fence and runtime waits still own index 2. */
+    /* The trusted GPU peer runs in the application's space; its fence and runtime waits own index 2. */
 #ifdef SUNSTONE_A733_OS_GPU
     if(peer_task && xTaskGetCurrentTaskHandle()==peer_task)return SS_NOTIFY_DEADLINE;
 #endif
@@ -380,18 +379,7 @@ int os_application_pins(struct a733_pin_handoff *pins)
         if(in[i].bytes&&!a733_mapping_check_pages(aarch64_device_translate,in[i].address,in[i].address,in[i].bytes,&read))return 0;
     for(unsigned i=0;i<outputs;++i)
         if(!a733_mapping_check_pages(aarch64_device_translate,out[i].address,out[i].address,out[i].bytes,&write))return 0;
-    for(unsigned i=0;i<m->region_count;++i){
-        const struct ss_region *r=&m->regions[i];
-        if(r->kind==SS_REGION_INPUT||r->kind==SS_REGION_OUTPUT)continue;
-        if(!a733_mapping_check_pages(aarch64_device_translate,r->address,r->address,r->bytes,
-                                     r->access&SS_ACCESS_WRITE?&write:&read))return 0;
-        if((r->access&SS_ACCESS_GPU_WRITE)&&!(r->access&SS_ACCESS_WRITE)){
-            /* The GPU output must also refuse privileged writes, which is
-             * stronger than the EL0 read-only contract. */
-            for(uint64_t off=0;off<r->bytes;off+=4096){struct aarch64_translation t;
-                if(aarch64_device_translate(r->address+off,1,&t))return 0;}
-        }
-    }
+    /* Memory the application takes while it runs is checked when it is mapped (app_space_set_access). */
     return 1;
 }
 #ifdef SUNSTONE_A733_OS_GPU
@@ -567,6 +555,9 @@ int os_application_prepare(void)
         any_core?(UBaseType_t)A733_SMP_A55_MASK:(UBaseType_t)1<<grant.main_core);
     if(!main_task)return 0;
     ss_large_attach(main_task);     /* the main task runs in the application's address space when it has regions */
+#ifdef SUNSTONE_A733_OS_GPU
+    ss_large_attach(peer_task);     /* the GPU peer reaches the owner's GPU memory (ss_gpu_share) */
+#endif
 #ifdef SUNSTONE_SMP_NEWLIB
     void runtime_smp_init(void);runtime_smp_init();
 #endif

@@ -5,7 +5,6 @@
     "optional": []
   },
   "cpu": {
-    "clock_grants": true,
     "cluster": "a55",
     "workers": 0,
     "priority": 2,
@@ -16,14 +15,6 @@
     "run_us": 20000000,
     "return_reserve_us": 5000000,
     "progress_window_us": 1000000
-  },
-  "npu": {
-    "slots": 31,
-    "in_flight": 64,
-    "graphs": 31,
-    "links": 1,
-    "graph_bytes": 262144,
-    "tensor_bytes": 262144
   },
   "output_limit": 1728
 }

@@ -32,6 +32,7 @@ struct a733_i2c_bus_data {
     uintptr_t parent_register;      /* APB1 (CCU+0x518) or APBS1 (R_CCU+0x10) */
     enum a733_i2c_parent parent;
     uint16_t intid;                 /* GIC interrupt ID (SPI number + 32) */
+    uint32_t max_rate_hz;           /* the fastest rate the controller is specified for */
 };
 const struct a733_i2c_bus_data *a733_i2c_bus_data(unsigned bus);
 

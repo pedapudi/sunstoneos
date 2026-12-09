@@ -64,7 +64,7 @@ A local interrupt mask excludes a handler only on its own core.
 | `os-audio`, `dma-boot`, `dma-service` | default, and the service mask through the DMA owner's configuration (`dma.c:129`, `audio.c:485`) | notifications; INTID 143 handler | 143 to core 0 | `dma_service.c:579` requires a nonempty mask | kernel critical section on both sides | movable |
 | `os-headset`, `bluetooth` | default | INTID 35 handler | 35 to core 0 | `configASSERT` of the binding (`headset.c:129`) | kernel critical section on both sides | movable |
 | `os-npu-boot`, `os-npu-app`, `npu-service`, `npu-power` | `1 << OS_NPU_CORE` (core 1) | INTID 97 handler; the direct queue's producer | 97 to `OS_NPU_CORE` | `os_npu_irq_bind` (`npu_irq.c:145`), the callbacks' core test (`npu_irq.c:48-53`), `npu_service.c:1313`, `npu_runtime_queue.c:290`, `checks/latency-npu.py:180-189` | **same core only:** the queue lock is `msr daifset` (`npu_runtime_queue.c:36-42`), and the queue sets `SCTLR_EL1.UCI` on that core | bound to the application's grant core |
-| `gpu-service` | `1 << grant->main_core` | INTID 95 handler | 95 to the grant's main core | `gpu.c:693-695` refuses a route core that differs from the grant's main core | the queue send and notification are cross-core safe | bound to a fixed route core (see below) |
+| `gpu-service` | core 0 (`os_gpu_queue_start(A733_SMP_SERVICE_CORE)`) | INTID 95 handler | 95 to core 0 | `os_gpu_queue_start_entry` refuses a route to another core | the queue send and notification are cross-core safe | core 0 |
 | `os-cpu-return` terminals | `1 << c` for each core | the supervisor's notifications | none | `cpu-return.c:104` fails with `0x737` off its core | per-core by purpose | bound to each core |
 
 `configUSE_TIMERS` is 0, so the kernel has no timer-service task, and each core's idle task is pinned to that core.
@@ -72,9 +72,8 @@ The tick (PPI 30) and the precise-deadline compare (PPI 27) are handled only on 
 
 The NPU owners stay on the core of the application's grant, even when the application pins a task there. The direct
 queue needs this: its producer, its lock and its `SCTLR_EL1.UCI` setting share one core with the NPU interrupt. The
-design that removes the application manifest changes the GPU service from the grant's main core to one fixed route
-core, the same in every image. The service and interrupt 95 are then bound to that core, and the route check of
-stage 2 compares the two.
+GPU service and interrupt 95 are on core 0 in every image, so the GPU's interrupt work stays off cores 1 to 7. A
+client on another core pays one cross-core wake for each completion wake.
 
 ## What stays on core 0, and why
 
@@ -149,7 +148,7 @@ The sum is about 1,500 to 2,000 cycles, 0.8 to 1.1 µs at 1794 MHz, before the W
   core 0 (RTC, I2C, serial, the radio) must have its interrupt routed to core 0. Its start function must also create it
   with affinity core 0 alone. The check reads that affinity from the RTC and serial images built with the mask spread
   over cores 0 to 5 (`ret-rtc-spread`, `ret-serial-spread`), where an owner created on the service mask reads 0x3f.
-  The NPU and GPU owners are checked where their bindings are made. A handler in no class is refused. A moved route, a
+  The GPU owner is in the core-0 class; the NPU owner is checked where its binding is made. A handler in no class is refused. A moved route, a
   core-0 owner on the service mask and an unclassed handler must each be refused, and an RTC owner rebuilt on the
   service mask is refused by the spread image.
 - **QEMU runs.** `checks/qemu-os-boot.py` builds the storage-write image with the mask spread over cores 0 to 5. In

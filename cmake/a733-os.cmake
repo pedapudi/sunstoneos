@@ -38,10 +38,11 @@ elseif(SUNSTONE_APPLICATION STREQUAL "hello-compute")
     target_link_options(sunstone-a733-os-hello PRIVATE -Wl,--wrap=hello_compute_main)
   endif()
 elseif(SUNSTONE_APPLICATION STREQUAL "vdec-check")
-  # Declares the video decoder device: the session grants it and the image routes INTID 81 (docs/video-decode-os.md).
+  # Links the video decoder service, so the image routes INTID 81 and a session may grant the device (docs/video-decode-os.md).
   # Stage 1 measures PCK600 transitions back to back (docs/power-domains.md).
   add_sunstone_application(vdec-check
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/vdec-check/main.c"
+    LIBRARIES sunstone-a733-os-video-decode
     MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/vdec-check/manifest.json")
   target_compile_definitions(sunstone-a733-os-video-decode PRIVATE SUNSTONE_VIDEO_DECODE_MEASURE=1)
   add_sunstone_image(sunstone-a733-os-vdec-check LIFETIME ${os_lifetime} APPLICATION vdec-check)
@@ -105,9 +106,13 @@ elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam")
     MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/manifest.json")
   add_sunstone_image(sunstone-a733-os-usb-webcam LIFETIME return APPLICATION usb-webcam)
 elseif(SUNSTONE_APPLICATION STREQUAL "headset-fixture")
-  # Declares the headset device, so the image links the headset library with the Bluetooth stack and mSBC.
+  # Links the headset library with the Bluetooth stack and mSBC.
+  if(NOT TARGET sunstone-a733-os-headset)
+    message(FATAL_ERROR "headset-fixture links the headset, which needs SUNSTONE_BT_SECURITY_DIR and SUNSTONE_BT_SBC_DIR")
+  endif()
   add_sunstone_application(headset-fixture
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/headset-fixture/main.c"
+    LIBRARIES sunstone-a733-os-headset
     MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/headset-fixture/manifest.json")
   add_sunstone_image(sunstone-a733-os LIFETIME ${os_lifetime} APPLICATION headset-fixture)
 elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
@@ -151,8 +156,9 @@ elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
   endif()
   add_sunstone_image(sunstone-a733-os-large-region-test LIFETIME ${os_lifetime} APPLICATION large-region)
 elseif(SUNSTONE_APPLICATION STREQUAL "heap-test")
-  # The heap is a region of upper memory (step 1 of docs/designs/application-memory-layout.md); the table builder
-  # maps upper memory only after the address-test decode check (cmake/a733-smp-cached.cmake).
+  # The heap beyond the linked 1 MiB grows from the memory ledger in upper memory (step 1 of
+  # docs/designs/application-memory-layout.md); the table builder maps upper memory only after the address-test decode
+  # check (cmake/a733-smp-cached.cmake).
   if(NOT SUNSTONE_A733_DRAM_DECODE_PROBE)
     message(FATAL_ERROR "heap-test needs -DSUNSTONE_A733_DRAM_DECODE_PROBE=ON")
   endif()
@@ -180,7 +186,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "slot1-test")
   endif()
   set(SUNSTONE_SLOT1_TEST_MODE "0" CACHE STRING "0: use the region; 1: use it, then read the byte after it; 2: overflow the main stack")
   set(SUNSTONE_SLOT1_TEST_MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/slot1-test/manifest.json" CACHE FILEPATH
-    "The manifest of slot1-test (apps/slot1-test/manifest-preserve.json: small regions, one of them scratch, for the preserving run)")
+    "The manifest of slot1-test (apps/slot1-test/manifest-preserve.json: one output region, for the preserving run)")
   add_sunstone_application(slot1-test
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/slot1-test/main.c"
     MANIFEST "${SUNSTONE_SLOT1_TEST_MANIFEST}")

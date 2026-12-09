@@ -40,12 +40,20 @@ void gpu_queue_peer_main(const struct ss_grant *g) {(void)g;}
 void gpu_queue_peer_release(void) {assert(submits==1 && !releases);++releases;}
 int gpu_queue_peer_accepted(uint32_t ticks) {assert(ticks==50 && submits==1 && releases==1);accepted=mode!=14;return accepted;}
 int gpu_queue_peer_wait(uint32_t ticks) {assert(ticks==4000 && releases==1);++peers;return mode!=11;}
+static unsigned acquires;
+int ss_memory_acquire(uint64_t bytes,unsigned access,void **base)
+{
+ /* The input, which the CPU fills and the GPU reads, then the output, which the GPU writes and the CPU only reads. */
+ if(!acquires++){assert(bytes==520 && access==(SS_MEMORY_READ|SS_MEMORY_WRITE|SS_MEMORY_GPU_READ));*base=input;}
+ else{assert(bytes==260 && access==(SS_MEMORY_READ|SS_MEMORY_GPU_WRITE));*base=output;}
+ return SS_MEMORY_OK;
+}
 int gpu_queue_context_create(const struct gpu_queue_context_config *c,uint32_t ticks,
  struct gpu_queue_context *ctx,struct gpu_queue_lease_info *info)
 {
  ++creates;assert(ticks==4000 && c->job_us==200000 && c->lease_count==2);
  assert(c->program->abi==GPU_QUEUE_ABI_GRID_INLINE&&c->program->local_size[0]==32);
- assert(c->lease[0].region==GPU_LIFECYCLE_REGION_OUTPUT && c->lease[1].region==GPU_LIFECYCLE_REGION_INPUT);
+ assert(c->lease[0].address==(uintptr_t)output && c->lease[1].address==(uintptr_t)input);
  if(mode==2)return GPU_QUEUE_REFUSED;
  *ctx=(struct gpu_queue_context){.generation=19};
  info[0]=(struct gpu_queue_lease_info){.address=(uintptr_t)output};
@@ -106,9 +114,7 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
 int main(int argc,char **argv)
 {
  assert(argc==3);mode=strtoul(argv[1],0,10);fail_at=strtoul(argv[2],0,10);
- struct ss_span regions[2]={[GPU_LIFECYCLE_REGION_INPUT]={input,sizeof(input)},
-  [GPU_LIFECYCLE_REGION_OUTPUT]={output,260}};
- struct ss_grant g={.devices=SS_DEVICE_GPU,.region_count=2,.regions=regions};
+ struct ss_grant g={.devices=SS_DEVICE_GPU};
  output[65]=0x12345678;output[66]=0x87654321;if(mode==1)g.devices=0;
  if(mode==17)ticks=UINT64_MAX-100;
  if(mode==20)counter_ticks=UINT64_MAX-100;

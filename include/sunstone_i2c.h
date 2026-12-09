@@ -1,15 +1,15 @@
 #ifndef SUNSTONE_I2C_H
 #define SUNSTONE_I2C_H
-/* Header I2C class (docs/status/buses-rtc.md). An application declares the
- * controllers it uses in the "i2c" section of its manifest.json:
+/* Header I2C class (docs/status/buses-rtc.md). An application opens a
+ * controller by its number and the rate it wants (ss_i2c_open); it declares
+ * nothing beforehand.
  *
- *   "i2c": [{"bus": "twi0", "max_rate_hz": 400000}, {"bus": "twi1", "max_rate_hz": 100000}]
- *
- * The OS grants a declared controller when the board description routes it to
- * the header and no other owner holds it (TWI0 to TWI3 and S_TWI2; the camera
- * buses TWI9 and TWI11, the Type-C bus S_TWI1 and the PMIC bus S_TWI0 are not
- * header buses). Controllers the manifest does not declare are never touched.
- * Bus numbers are enum a733_i2c_bus_id in include/a733_i2c_bus.h:
+ * The OS offers a controller when the board description routes it to the
+ * header and no device the session grants holds its pins (TWI0 to TWI3 and
+ * S_TWI2; the camera buses TWI9 and TWI11, the Type-C bus S_TWI1 and the PMIC
+ * bus S_TWI0 are not header buses; a session that grants I2S capture holds
+ * PB8, so TWI1 is refused there). A controller is touched only between its
+ * open and its close. Bus numbers are enum a733_i2c_bus_id in include/a733_i2c_bus.h:
  * 0 TWI0, 1 TWI1, 2 TWI2, 3 TWI3, 4 S_TWI2.
  *
  * Every call returns at once: 1 done, 0 not yet (repeat the identical call
@@ -72,11 +72,11 @@ struct ss_i2c_info {
     uint32_t fault, fault_detail; /* the first failure of the bus, 0 for none */
 };
 
-/* Enable the controller at up to rate_hz (not above the manifest's max_rate_hz).
- * The OS takes the clock lease and the pin lease, releases the controller from
- * reset, programs the rate and unmasks the interrupt. -1 if the bus is not
- * granted, the rate is above the declaration, or the controller or its pins
- * are not in the state the OS expects. Repeating it on an open bus returns 1
+/* Enable the controller at up to rate_hz, at most 400 kHz (fast mode). The OS
+ * takes the clock lease and the pin lease, releases the controller from reset,
+ * programs the rate and unmasks the interrupt. -1 if the bus is not offered,
+ * the rate is above 400 kHz, or the controller or its pins are not in the
+ * state the OS expects. Repeating it on an open bus returns 1
  * and does nothing. */
 int ss_i2c_open(unsigned bus, uint32_t rate_hz);
 /* Start a transfer: 1 started, 0 the bus is not open yet or still has a transfer

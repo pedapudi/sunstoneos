@@ -32,6 +32,10 @@ struct sunstone_serial_route {
     const char *name;
     uint8_t port, bank, function, tx_pin, rx_pin, header_tx, header_rx;
 };
+/* The GIC's interrupt IDs: 32 * (GICD_TYPER.ITLinesNumber + 1). ITLinesNumber reads 8 on the board
+ * (docs/hardware/a733-facts.json, gic.dist.gicd_typer.itlinesnumber), so INTIDs run 0 to 287 and the SPIs 32 to 287.
+ * Tables indexed by SPI take their size from it. */
+#define SUNSTONE_BOARD_GIC_LINES 288u
 struct sunstone_board_description {
     const char *name;
     const struct ss_cpu_policy *cpu_policy;

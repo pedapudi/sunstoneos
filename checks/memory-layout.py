@@ -6,8 +6,7 @@ tools/memory_layout.py holds the layout of the images built today
 
 - the record equals the numbers recorded here for the images that exist, so a
   change to the record is a deliberate change of this check;
-- the linker scripts, the table builder and the application identity check hold
-  the same numbers as the record;
+- the linker scripts and the table builder hold the same numbers as the record;
 - the host tools that import the record use its values;
 - the ranges of the record are ordered, aligned and disjoint where they must be;
 - optional --image arguments: a linked image places its sections and symbols
@@ -126,10 +125,6 @@ def check_sources(record):
     block = record['image']['uncached_block']
     require('0x%x : .' % block[0] in re.sub(r'\s+', ' ', cached), 'linker script uncached block address differs')
     require('__uncached_pool_end == 0x%x' % block[1] in cached, 'linker script uncached block end differs')
-    identity = (ROOT / 'apps/os/identity.c').read_text()
-    low, high = record['window']
-    require('UINT64_C(0x%x)' % low in identity and 'UINT64_C(0x%x)' % high in identity,
-            'apps/os/identity.c window differs from the record')
     platform = (ROOT / 'platform/a733/platform.c').read_text()
     el0 = record['el0']
     require('UINT64_C(0x%x)' % el0[1] in platform, 'platform.c upper memory start differs from the EL0 end')
@@ -277,7 +272,7 @@ def check_placement(record):
         return [r['address'] for r in m['regions']]
 
     window, area = record['window'], record['slot1_area']
-    work = lambda name, mib, **extra: dict(name=name, kind='work', access=['read', 'write'], bytes=mib << 20, **extra)
+    work = lambda name, mib, **extra: dict(name=name, kind='output', access=['read', 'write'], bytes=mib << 20, **extra)
     require(placed([work('a', 1)]) == [window[0]], 'a small region is not at the window start')
     require(placed([work('a', 40), work('b', 20)]) == [window[0], area[0]],
             'a region that does not fit the rest of the window is not at the slot 1 area start')

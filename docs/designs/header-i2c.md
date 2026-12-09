@@ -32,7 +32,7 @@ The function numbers are the manual's multiplexing tables for ports B, E and L. 
 
 ## The class interface
 
-`include/sunstone_i2c.h` is the application interface. An application declares the controllers in an `i2c` section of its `manifest.json`, each with the highest rate it needs. The OS grants a declared controller when the board description routes it to the header; a controller that the manifest does not declare is never touched, and the OS image routes the interrupt of a declared controller only.
+`include/sunstone_i2c.h` is the application interface. An application opens a controller by its number with the rate it needs, up to 400 kHz (`ss_i2c_open`); it declares nothing beforehand. Every image starts the owner task and routes the five header controllers' interrupts. At boot the OS takes the pins of every header route the board description lists, except pins that a device the session grants already holds: a session that grants I2S capture holds PB8, so TWI1 is refused in it. A controller is touched only between its open and its close, and its interrupt is enabled only then.
 
 Calls return at once. The application opens a bus at a rate, submits a transfer (a list of messages ending with one STOP), and collects the result. The caller keeps the messages and their buffers valid until the result is collected. One transfer per bus is in flight.
 

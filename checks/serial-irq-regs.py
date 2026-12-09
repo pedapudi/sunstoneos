@@ -41,6 +41,11 @@ INDIRECT_KERNEL = ('ss_control_', 'ss_notification_apply', 'ss_owner_', 'ss_dead
 KERNEL_HOOKS = ('ssKernelControlPrepare', 'ssKernelControlPause', 'ssKernelApply', 'ssKernelControlDeferred', 'ssKernelDetach',
                 'ssKernelAdopt', 'ssKernelDrained', 'ssKernelRetired', 'ssKernelDispatch', 'ssKernelSGI', 'ssKernelPublishSGI',
                 'ssKernelRetirement', 'ssKernelNotificationWake', 'ssKernelExpired', 'ssKernelInspect')
+# The C library's heap grows from the memory service (runtime_heap_grow, which waits for the service) only when sbrk is asked
+# for more (runtime/newlib.c adjust_heap: a positive change). The kernel hooks reach sbrk through free's trim
+# (_malloc_trim_r: sbrk(0) and a negative change), which never grows, so the walk follows runtime_heap_grow only when it
+# reaches a caller that asks for more: the allocator's _malloc_r.
+GROWTH, GROWERS = 'runtime_heap_grow', ('_malloc_r',)
 FP_REGISTER = re.compile(r'(?<![A-Za-z0-9_#.])[vqdsbh](?:[0-9]|[12][0-9]|3[01])(?![A-Za-z0-9_])')
 FP_MNEMONIC = re.compile(r'^(f[a-z0-9]+|ld[1-4]r?|st[1-4]|ins|dup|umov|smov|movi|mvni|cnt|addv|uaddlv|bsl|bit|bif|zip[12]|uzp[12]|trn[12]|ext|tbl|tbx|shl|ushr|sshr|xtn2?|aes[a-z0-9]*|sha[0-9a-z]+|pmull2?)$')
 FP_SYSREG = re.compile(r'\b(fpcr|fpsr|fpexc32_el2|cpacr_el1|cptr_el2|cptr_el3)\b')
@@ -97,7 +102,7 @@ def main():
     missing = [h for h in CALLBACKS + KERNEL_HOOKS if h not in names_present]
     assert not missing, f'hook targets are not in the image (renamed or not linked): {missing}'
     todo = list(roots) + [address for address, (name, _) in code.items() if name in CALLBACKS + KERNEL_HOOKS]
-    reached, problems, indirect = set(), [], []
+    reached, problems, indirect, growth = set(), [], [], []
     while todo:
         start = todo.pop()
         if start in reached or start not in code:
@@ -110,11 +115,13 @@ def main():
             if direct:
                 target = owner(int(direct.group(2), 16))
                 if target is not None and target != start:
-                    todo.append(target)
+                    (growth if code.get(target, ('',))[0] == GROWTH else todo).append(target)
             elif mnemonic == 'blr':
                 indirect.append((name, text))
             if uses_fp(mnemonic, operands):
                 problems.append(f'{name}: {text}')
+        if not todo and growth and any(code[r][0] in GROWERS for r in reached):
+            todo, growth = growth, []
     names = sorted({code[start][0] for start in reached})
     hooks = [(f, t) for f, t in indirect if f.startswith(INDIRECT_KERNEL)]
     for function, text in indirect:

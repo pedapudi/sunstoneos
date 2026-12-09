@@ -266,6 +266,8 @@ int ss_serial_open(unsigned n, const struct ss_serial_format *f)
 {
     typeof(port[0]) *p = &port[n];
     if (p->open) return 1;
+    /* The model's ring and trace are the sizes the application asks for at open. */
+    assert(f->rx_bytes == sizeof(p->rx) && f->trace == sizeof(p->trace) / sizeof(p->trace[0]));
     current = n;
     memset(&hw, 0, sizeof(hw));
     hw.fifo = fifo_for(n);

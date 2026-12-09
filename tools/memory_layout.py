@@ -73,11 +73,9 @@ def record():
         'fel_bytes_per_second': 550000,
         # The extent of a boot slot's runtime and asset segments.
         'boot_slot_load': (0x41000000, 0x47000000),
-        # The C library's heap. The image links heap_base bytes for the OS and the manifest's heap_bytes when they
-        # are at most heap_link_max (the largest heap any image links today); a larger heap is a region of the
-        # application memory ledger instead (docs/designs/application-memory-layout.md, step 1).
+        # The C library's heap: the image links heap_base bytes, and the heap grows from the memory ledger beyond them
+        # (runtime/newlib.c, docs/designs/application-manifest-removal.md, stage 5).
         'heap_base': MIB,
-        'heap_link_max': 4 * MIB,
     }
 
 

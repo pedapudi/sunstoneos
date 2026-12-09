@@ -166,9 +166,12 @@ static unsigned group_of(unsigned slot)
         if (ring.edge[e].consumer == slot || ring.edge[e].producer == slot) return ring.edge[e].producer < ring.edge[e].consumer ? ring.edge[e].producer : ring.edge[e].consumer;
     return slot;
 }
-int ss_npu_queue_open_linked(unsigned depth, const struct ss_npu_queue_edge *links, size_t count, struct ss_npu_queue **out)
+static unsigned opened_sequences;   /* the joined sequences the open asked for, within the session's */
+int ss_npu_queue_open_linked(unsigned depth, unsigned sequences, const struct ss_npu_queue_edge *links, size_t count,
+                             struct ss_npu_queue **out)
 {
-    if (!out || ring_open || NPU_GRAPHS_DECL_IN_FLIGHT <= 1) return -1;
+    if (!out || ring_open || NPU_GRAPHS_DECL_IN_FLIGHT <= 1 || sequences > NPU_GRAPHS_DECL_SEQUENCES) return -1;
+    opened_sequences = sequences;
     if (!depth || depth > NPU_GRAPHS_DECL_IN_FLIGHT || count > NPU_GRAPHS_DECL_LINKS || count > 8 || (count && !links)) return -1;
     if (!open_asked) { open_asked = 1; memcpy(ring.edge, links, count * sizeof(*links)); ring.links = (unsigned)count; return 0; }
     if (registered < NPU_GRAPHS_DECL_SLOTS) return -1;   /* the open loads slot i with graph i for every declared slot */
@@ -190,14 +193,16 @@ int ss_npu_queue_open_linked(unsigned depth, const struct ss_npu_queue_edge *lin
     ring_open = 1; *out = &ring;
     return 1;
 }
-int ss_npu_queue_open(unsigned depth, struct ss_npu_queue **out) { return ss_npu_queue_open_linked(depth, NULL, 0, out); }
+int ss_npu_queue_open(unsigned depth, unsigned sequences, struct ss_npu_queue **out)
+{ return ss_npu_queue_open_linked(depth, sequences, NULL, 0, out); }
 int ss_npu_queue_register(struct ss_npu_queue *q, unsigned entry, ss_npu_handle *out)
 { if (q != &ring || !ring_open || !out || entry >= ring.slots) return 0; *out = entry + 1; return 1; }
 int ss_npu_queue_register_sequence(struct ss_npu_queue *q, const ss_npu_handle *parts, size_t count, ss_npu_handle *out)
 {
-    /* Before the first job, up to the declared sequences, distinct resident handles; pending once, as the owner joins them. */
+    /* Before the first job, up to the sequences the open asked for, distinct resident handles; pending once, as the owner
+     * joins them. */
     if (q != &ring || !ring_open || !out || !parts || !count || count > ring.slots || ring.job_count || sequence_parts ||
-        NPU_GRAPHS_DECL_SEQUENCES < 1) return -1;
+        opened_sequences < 1) return -1;
     for (size_t i = 0; i < count; ++i) {
         if (!parts[i] || parts[i] > ring.slots) return -1;
         for (size_t k = 0; k < i; ++k) if (parts[k] == parts[i]) return -1;

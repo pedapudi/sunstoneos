@@ -12,12 +12,18 @@ static inline void gicd_write64(uint64_t offset,uint64_t value)
 static inline void gicd_barrier(void){__asm__ volatile("dsb sy":::"memory");}
 #endif
 
+/* For each SPI of the board, the place plus one of its row in a733_irq_routes, 0 for an SPI the table does not route.
+ * a733_irq_table_route fills it on the primary core before it routes any line, so no handled interrupt precedes it; the
+ * CPU return and the routes that boot already wrote keep it. Dispatch reads the row from here, so its time does not grow
+ * with the table. */
+static uint8_t route_index[A733_IRQ_SPIS];
 int a733_irq_table_valid(void)
 {
-    if(!a733_irq_route_count || a733_irq_route_count>64)return 0;
+    if(!a733_irq_route_count || a733_irq_route_count>UINT8_MAX)return 0;
     for(unsigned i=0;i<a733_irq_route_count;++i) {
         const struct a733_irq_route *r=&a733_irq_routes[i];
-        if(r->intid<32 || r->intid>=1020 || r->core>=8 || !r->handler || r->priority<A733_IRQ_TABLE_MIN_PRIORITY)
+        if(r->intid<32 || r->intid>=SUNSTONE_BOARD_GIC_LINES || r->core>=8 || !r->handler ||
+           r->priority<A733_IRQ_TABLE_MIN_PRIORITY)
             return 0;
         for(unsigned j=0;j<i;++j)if(a733_irq_routes[j].intid==r->intid)return 0;
     }
@@ -25,14 +31,13 @@ int a733_irq_table_valid(void)
 }
 int a733_irq_table_dispatch(unsigned intid,unsigned core)
 {
-    for(unsigned i=0;i<a733_irq_route_count;++i) {
-        const struct a733_irq_route *r=&a733_irq_routes[i];
-        if(r->intid!=intid)continue;
-        if(r->core!=core)return 0;
-        r->handler();
-        return 1;
-    }
-    return 0;
+    if(intid<32 || intid>=SUNSTONE_BOARD_GIC_LINES)return 0;
+    const unsigned row=route_index[intid-32];
+    if(!row)return 0;
+    const struct a733_irq_route *r=&a733_irq_routes[row-1];
+    if(r->core!=core)return 0;
+    r->handler();
+    return 1;
 }
 /* A733 numbers cores in MPIDR affinity level 1, so core c routes to Aff1=c. */
 static uint64_t affinity(unsigned core){return (uint64_t)core<<8;}
@@ -63,6 +68,7 @@ int a733_irq_table_route(uint64_t deadline,uint64_t (*counter)(void))
         if(id>=lines || ((gicd_read(0x100+word)|gicd_read(0x200+word)|gicd_read(0x300+word))&bit))
             return A733_IRQ_TABLE_REFUSED;
     }
+    for(unsigned i=0;i<a733_irq_route_count;++i)route_index[a733_irq_routes[i].intid-32]=(uint8_t)(i+1u);
     for(unsigned i=0;i<a733_irq_route_count;++i) {
         const struct a733_irq_route *r=&a733_irq_routes[i];
         unsigned id=r->intid,shift=8u*(id%4u);

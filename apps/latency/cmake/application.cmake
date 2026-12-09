@@ -2,8 +2,8 @@ if(SUNSTONE_APPLICATION STREQUAL "latency-dma")
   set(latency_name latency-dma)
   set(latency_manifest "${CMAKE_CURRENT_LIST_DIR}/../manifest-dma.json")
 elseif(SUNSTONE_LATENCY_NPU)
-  # The stage 3b NPU load: the latency manifest with the NPU declaration and the two input regions of the relu graph,
-  # pinned by tools/npu-app-image.py (checks/latency-npu.py rebuilds it).
+  # The stage 3b NPU load: the latency manifest with the two input regions of the relu graph, and the session's NPU bounds
+  # (npu.json), pinned by tools/npu-app-image.py (checks/latency-npu.py rebuilds both).
   set(latency_name latency)
   set(SUNSTONE_LATENCY_NPU_MANIFEST "${CMAKE_CURRENT_LIST_DIR}/../manifest-npu.json" CACHE FILEPATH "Manifest of the latency NPU load")
   set(latency_manifest "${SUNSTONE_LATENCY_NPU_MANIFEST}")

@@ -1,4 +1,4 @@
-/* RTC class service (include/sunstone_rtc.h): absolute time and one alarm for an application that declares "rtc".
+/* RTC class service (include/sunstone_rtc.h): absolute time and one alarm, in every image.
  * One owner task on core 0 performs every RTC operation, as the driver (drivers/rtc/a733_rtc.c) requires. The alarm
  * interrupt (INTID 228, level) is routed to core 0: its handler only masks the line, stamps the counter and wakes the
  * owner; the owner acknowledges the RTC, clears the pending state, restores the alarm registers and wakes the
@@ -18,7 +18,6 @@
 #include <stdatomic.h>
 #include <string.h>
 
-extern const unsigned ss_rtc_declared;
 _Static_assert(sizeof(struct ss_rtc_switch)==sizeof(struct a733_rtc_switch),"switch record layouts");
 _Static_assert(sizeof(struct ss_rtc_time)==sizeof(struct a733_rtc_time),"time layouts");
 #define RTC UINT32_C(0x07090000)
@@ -284,6 +283,12 @@ void os_rtc_task(void *unused)
 {
     (void)unused;
     if(sunstone_deadline_register()!=1)for(;;)vTaskSuspend(NULL);
+    /* Every image routes the alarm line, and the RTC keeps an alarm armed before a reset: one that fires later holds the
+     * level line, which the CPU return could not clear (apps/os/cpu-return-spi.c). The owner disarms it before anything
+     * else; the session's own alarms start from a quiet RTC, as the open requires. */
+    struct a733_rtc scratch;unsigned found=0;
+    const struct a733_rtc_ops ops={ops_now,ops_read,ops_write};
+    if(!a733_rtc_quiet_alarm(&scratch,&ops,NULL,lease_now()+20000,&found))fail(8);
     for(;;){
         uint64_t next=now_us()+10000000;
         serve();
@@ -309,7 +314,6 @@ static enum os_quiesce_result quiesce_step(struct os_quiesce *q){return os_devic
 static struct os_quiesce rtc_quiesce={.owner=OS_QUIESCE_RTC,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
 int os_rtc_start(void)
 {
-    if(!ss_rtc_declared)return 1;
     if(!os_session_admitted()||!os_quiesce_register(&rtc_quiesce))return 0;
     rtc.gic=(struct gicv3_spi){GICD,228};
     owner=xTaskCreateStaticAffinitySet(os_rtc_task,"os-rtc",sizeof(owner_stack)/sizeof(owner_stack[0]),NULL,4,owner_stack,&owner_tcb,1);
@@ -319,7 +323,7 @@ int os_rtc_start(void)
 /* --- application calls ---------------------------------------------------------------------------------------------- */
 static int call(unsigned op,uint32_t a,uint32_t b)
 {
-    if(!ss_rtc_declared||!ss_grant()||atomic_load(&rtc.dev.quiesce_wanted))return -1;
+    if(!ss_grant()||atomic_load(&rtc.dev.quiesce_wanted))return -1;
     const unsigned state=atomic_load_explicit(&rtc.request,memory_order_acquire);
     if(state==DONE){
         if(rtc.op!=op)return -1;
@@ -347,7 +351,7 @@ int ss_rtc_read(struct ss_rtc_time *t,uint64_t *ticks)
 int ss_rtc_arm(unsigned seconds){return seconds<1||seconds>10?-1:call(ARM_OP,seconds,0);}
 int ss_rtc_alarm(struct ss_rtc_alarm *a)
 {
-    if(!ss_rtc_declared||!ss_grant()||!a)return -1;
+    if(!ss_grant()||!a)return -1;
     const unsigned s=atomic_load_explicit(&rtc.alarm_state,memory_order_acquire);
     if(s==DONE){*a=rtc.alarm;return 1;}
     return atomic_load(&rtc.dev.phase)==OS_DEVICE_FAULT?-1:0;
@@ -362,7 +366,7 @@ void ss_rtc_wait(uint32_t wait_us)
 int ss_rtc_close(void){return call(CLOSE_OP,0,0);}
 int ss_rtc_fault(uint32_t *step)
 {
-    if(!ss_rtc_declared||!ss_grant())return -1;
+    if(!ss_grant())return -1;
     if(step)*step=rtc.dev.fault_step;
     return rtc.dev.fault_step?1:0;
 }

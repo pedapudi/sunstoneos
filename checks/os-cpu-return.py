@@ -2,7 +2,7 @@
 """Execute the linked OS success terminal with modeled service completion and GIC.
 
 The source owners' completion acknowledgments are fixture inputs. The terminal
-validates the mapping of every 2 MiB block of image RAM, of the WORK and OUTPUT
+validates the mapping of every 2 MiB block of image RAM, of the OUTPUT
 regions of the image's application manifest and of the published device ranges,
 and both ends of each range; an image without such regions skips the region alias
 case. The caches are cleaned by set/way as each core goes down: the model supplies
@@ -40,10 +40,9 @@ GRANTS = {name: 1 << int(bit, 0) for name, bit, _ in records.manifest_tool.os_se
 
 
 def service_grants(image):
-    """Declared service records used by the linked CPU/NPU return fixtures."""
-    manifest = records.image_manifest(image.path)['manifest'] or {}
-    return ((GRANTS['NPU'] if 'ss_application_npu' in image.symbols else 0) |
-            (GRANTS['CPU_CLOCK'] if manifest.get('clock_use', 0) & 1 else 0))
+    """Service records of the linked CPU/NPU return fixtures: the CPU clock grant, which every returning session carries
+    (apps/os/admission.c), and the NPU when the image links its declaration."""
+    return (GRANTS['NPU'] if 'ss_application_npu' in image.symbols else 0) | GRANTS['CPU_CLOCK']
 
 
 def npu_device(model, symbols, layout, npu):

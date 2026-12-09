@@ -132,17 +132,13 @@ static void unfilled(unsigned index)
     os_large_finish(index, SS_LARGE_READY, 0);
 }
 
-/* The task exists when a region is not the heap (os_large_start). A region with no source needs no card: when every region
+/* The task exists when the image has a large region (os_large_start). A region with no source needs no card: when every region
  * is like that the device is never opened. */
 int os_large_reads_card(void)
 {
-    int task = 0, card = 0;
-    for (unsigned i = 0; i < os_large_count(); ++i) {
-        const unsigned flags = os_large_record(i)->flags;
-        task |= !(flags & SS_LARGE_HEAP);
-        card |= !(flags & SS_LARGE_UNFILLED);
-    }
-    return task && card;
+    int card = 0;
+    for (unsigned i = 0; i < os_large_count(); ++i) card |= !(os_large_record(i)->flags & SS_LARGE_UNFILLED);
+    return card;
 }
 
 static void loader(void *unused)
@@ -163,7 +159,6 @@ static void loader(void *unused)
         }
     }
     for (unsigned i = 0; i < os_large_count(); ++i) {
-        if (os_large_record(i)->flags & SS_LARGE_HEAP) continue;          /* ready at admission */
         if (os_large_record(i)->flags & SS_LARGE_UNFILLED) { unfilled(i); continue; }
         if (!d) { os_large_finish(i, SS_LARGE_FAILED, (uint32_t)FAT32_IO); continue; }
         load(i, d, mounted);
@@ -185,9 +180,7 @@ int os_large_start(void)
     if(os_sd_quiesce_register&&!os_sd_quiesce_register())return 0;
     /* The service of the application's run-time memory requests (apps/os/memory.c). */
     if(!os_memory_start())return 0;
-    unsigned loadable = 0;
-    for (unsigned i = 0; i < os_large_count(); ++i) loadable += !(os_large_record(i)->flags & SS_LARGE_HEAP);
-    if (!loadable) return 1;                                              /* a heap alone needs no card */
+    if (!os_large_count()) return 1;
     return xTaskCreateStaticAffinitySet(loader, "large-load", sizeof task_stack / sizeof task_stack[0], NULL, PRIORITY,
                                         task_stack, &task_state, A733_SMP_SERVICE_MASK) != NULL;
 }

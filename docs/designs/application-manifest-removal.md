@@ -158,12 +158,19 @@ of which already run once per object.
   translation which faults is never cached therefore does not apply. Each
   allocation and each release ends with one `TLBI ASIDE1IS` (stage 4). Cost:
   per allocation and per release, never per access.
-- GPU leases and NPU buffers name allocations instead of manifest regions. The
-  fixed GPU dispatch addresses in `apps/os/dispatch.h`, which the mimus GPU path
-  requires, go away. Zeroing at allocation replaces the region initializer
-  section.
-- `os_application_pins` is replaced by a check at allocation that the mapping
-  matches the requested access.
+- GPU leases name allocations instead of manifest regions: memory taken with a
+  GPU access bit, named by its address (`gpu_queue_lease_request` in
+  [include/gpu_queue.h](../../include/gpu_queue.h)). An input region marked
+  gpu-read stays leasable by its address until inputs leave the manifest. The GPU's map never
+  changes after the queue is created, so such memory is never released. GPU
+  output is mapped read-only at EL0 and EL1 in the application's space, which
+  replaces the boot tables' read-only alias of a GPU-written region. The fixed
+  GPU dispatch addresses of the mimus GPU path (`apps/os/dispatch.h`, now in
+  the mimus port) give way to the addresses of its allocations. The NPU's buffers
+  already come from its pool at admission and are sized in stage 6. Zeroing at
+  allocation replaces the region initializer section.
+- `os_application_pins` is replaced by the check at allocation that the
+  mapping matches the requested access (`app_space_set_access`).
 
 **Devices.**
 
@@ -180,19 +187,10 @@ of which already run once per object.
   - I2C bus and rate: `ss_i2c_open`.
   - Serial baud, receive ring and trace depth: `ss_serial_open`.
   - Capture format and frame bounds: a new `ss_capture_open`.
-  - NPU ring depth, slots and graph sizes: `ss_npu_queue_open` and
-    `ss_npu_queue_register`.
-  - The number of joined NPU sequences (`npu.sequences`): a parameter of
-    `ss_npu_queue_open`, which sizes the sequences' command allocations with
-    the rest of the NPU's memory. A command allocation cannot be taken when
-    `ss_npu_queue_register_sequence` joins the sequence. The NPU's page tables
-    are fixed from admission until the NPU closes (`a733_npu_memory_publish`
-    compares them with their canonical form before every job). Also, nothing
-    in the OS invalidates the NPU's translation cache ([npu-mmu.md](../npu-mmu.md)).
-    Mapping NPU memory while it runs will be needed for the one allocator across
-    the CPU, GPU and NPU ([unified memory](unified-memory.md)). That work belongs
-    in its own stream, with a board run that proves the NPU's translation-cache
-    flush.
+  - NPU ring depth and joined sequences: `ss_npu_queue_open`, within the
+    bounds the session states (slots, depth, graph sizes and sequences). The
+    session states them because the NPU's memory is reserved and its page
+    tables fixed at admission; see the stage 6 plan, "NPU".
   - GPU job bound: `gpu_queue_open`.
   - USB input queue depth: a new `ss_input_open`.
 - Interrupt routes for every linked service are written at start, and each
@@ -409,14 +407,32 @@ a region or the NPU pool is refused. Existing applications do not change.
 
 ### Stage 5: memory comes from the ledger at run time
 
-A growing heap, GPU leases and
-NPU buffers of allocations, and allocation zeroing. WORK regions,
-`heap_bytes` and the region initializers stop being read.
+**Status: done.** Board runs 1796770453175294006-59d81c0f (the mimus CPU
+recording, mimus `78c585103`: reference text and checksums) and
+1796770423023818110-f825f920 (`queue-add`: checksum 8840) passed on allocated
+memory. The mimus run's heap peak stayed inside the linked 1 MiB, so heap
+growth has QEMU evidence only (`checks/qemu-os-boot.py`). A growing
+heap, GPU leases of allocations, and allocation zeroing. WORK regions,
+`heap_bytes` and the region initializers stop being read: the manifest tool
+refuses them.
 
-- **Applications:** the 21 manifests with WORK regions; in mimus, the arena and
-  packed weights at literal addresses (`recorded.cc`, `paced.cc`), the GPU
-  path's fixed addresses (`gpu_linear.c`, `recognition-ss.cc`, and
-  `apps/os/dispatch.h` in SunstoneOS) and the fixed addresses in its checks.
+- **Heap.** The image links 1 MiB; `sbrk` grows the heap from the ledger
+  beyond it (`runtime_heap_grow`), first at the heap's end, else above it, as
+  [the application memory layout](application-memory-layout.md) describes. The
+  heap's large record, `runtime_heap_attach` and `heap_link_max` are gone.
+- **GPU.** `a733_gpu_queue_prepare` takes the ledger's lease lookup
+  (`os_large_gpu_lease`) in place of the manifest's region table. The trusted
+  GPU peer runs in the owner's address space, so it reaches the owner's leases;
+  its descriptor no longer lists the GPU regions it shares.
+- **Host.** The runner preserves outputs and uploads only.
+
+- **Applications:** the 21 manifests with WORK regions or a heap size; in
+  mimus, the OS application's arena and packed weights, which `recorded.cc`
+  and `paced.cc` placed at literal addresses, and the GPU path's arena and
+  output at the fixed dispatch addresses (`gpu_linear.c`, `gpu_hook.cc`,
+  `apps/os/dispatch.h` in the mimus port), which become allocations. The mimus
+  targets that own all memory (bare board images, QEMU models) keep their
+  literal addresses.
 - **Done when:** the mimus CPU recording and a GPU queue application reproduce
   their reference results on the board with allocated memory.
 - **Checks:** `checks/ledger-nc.py`, `checks/memory-layout.py`,
@@ -440,6 +456,347 @@ the application's `LIBRARIES`; `usb.devices` as an OS build option.
   `checks/os-npu-service.py`, `checks/gpu-queue.c`,
   `checks/cpu-return-spi-table.py`, `checks/irq-general-regs.py` and
   `checks/deadline-owners.py`.
+
+#### Plan
+
+**Status: done.** On port 3-3, run `1796798371288670311-aaf33074` repeats the
+joined-sequence result of run `1796748664211591031-22b42392` with the sequence
+asked for at the open and the bounds stated by the session: the joined job
+matches with no wrong byte, at 10.575 µs against 12.251 µs for a pair. Every removed field is
+refused by the manifest loader (`load` in `tools/sunstone-manifest.py`), and its
+words in `struct ss_manifest` are written as zero until stage 7 deletes the
+struct. Each class lands in its own commit with the applications that use it.
+
+**Memory at open.** A buffer that the application's tasks read comes from the
+ledger through the memory service (`apps/os/memory.c`), which maps it into the
+application's space with one `TLBI ASIDE1IS`, as it does for
+`ss_memory_acquire`. The class holds it: `ss_memory_release` refuses it, and
+the class's close returns it. The application's tables map 2 MiB blocks, so each open takes
+whole blocks; a serial port with a 1 KiB ring holds 2 MiB. One extent per open
+is the fewest parts, and the largest case, every class open at once, holds a
+few tens of MiB. A buffer that only EL1 reads is kernel pages.
+
+**Capture.**
+- Open: `ss_capture_open(const struct ss_audio_format *)`, the existing format
+  record (rate, channels, bits, `min_frames`, `max_frames`). The I2S DMA pool and
+  stream binding stay at start, because `platform/a733/dma_pool_session.c` and
+  `dma_startup.c` run only before the scheduler; the open gives the stream its
+  format and buffer before the first `ss_capture`. Replay and the headset take
+  the format from the open.
+- Memory: 64 bytes of headroom plus `max_frames` frames (at least 8,192 bytes),
+  from the ledger at open.
+- Leaves: `audio`, `ss_capture_bytes`, `ss_capture_capacity`.
+- Session and admission: the capture length (the audio record's
+  `capture_samples`, or the headset's frames) is checked against the open's
+  bounds; `apps/os/session.c` and `apps/os/host.py` stop reading `audio`.
+- Checks: `checks/os-audio-replay.py`, `checks/os-image-audio.py`,
+  `checks/os-session-host.py`.
+
+**I2C.**
+- Open: `ss_i2c_open(bus, rate_hz)` as now. The rate bound becomes 400 kHz,
+  the I2C fast mode, in the per-bus data (`a733_i2c_bus_data`): the manual
+  programs no higher rate, and no device on the header is measured.
+- Memory: none. The owner task starts in every image.
+- Pins: authority over each header route in the board description is handed
+  over at boot, except pins that a granted device claims. The I2S grant takes
+  PB5, PB6 and PB8, which excludes TWI1 (PB7, PB8); opening TWI1 is then refused.
+- Leaves: `i2c`, `ss_i2c_declarations`.
+- Checks: `checks/i2c-bus.py`, `checks/a733-i2c-bus.c`.
+
+**Serial.**
+- Open: `ss_serial_open(port, format)`; `struct ss_serial_format` gains
+  `rx_bytes` (a power of two) and `trace` (events kept). `max_baud` goes: the open
+  already refuses a rate that the 24 MHz reference cannot make within 5,000 ppm.
+  The mode field replaces `normal` and `loopback`. Pins as for I2C.
+- Memory: the ring and the trace, EL0-readable, from the ledger at open; the
+  FIFO scratch is kernel pages.
+- Leaves: `serial`, `ss_serial_declarations` and the generated rings.
+- Checks: `checks/serial-loopback.py`, `checks/serial-ring-wrap.py`,
+  `checks/serial-service.py`.
+
+**RTC.**
+- Open: `ss_rtc_open` as now. The owner starts in every image. Its start clears
+  a stale alarm and its interrupt enable, because the RTC domain keeps both
+  across resets and a level left asserted would stop the CPU return.
+- Leaves: `rtc`, `ss_rtc_declared`.
+- Checks: `checks/rtc-*-cases.py`, `checks/os-rtc-fault-return.py`.
+
+**NPU.** The session states the NPU's bounds, and `ss_npu_queue_open` asks
+for a depth and a number of joined sequences within them.
+- Bounds: `tools/session.py build --npu BOUNDS` takes a JSON object with
+  `slots`, `in_flight`, `graphs`, `links`, `graph_bytes`, `tensor_bytes`,
+  `sequences`, `observe` and `graph_input`, and writes them into the
+  session's NPU record. `graph_input` is the number of the run-description
+  input that holds the compiled graphs (0 is the first `--input`). The
+  record's `graph_region` is that number plus one, because the grant lists
+  the run's inputs first. Each NPU application keeps its bounds next to its
+  manifest (`npu.json`, or one file per variant, such as
+  `apps/npu-graphs/npu-queue.json`). `tools/npu-app-image.py` writes them
+  with the bounds it derives from the graphs.
+- Admission is unchanged. It reserves the NPU's memory for the bounds and
+  builds the NPU's page tables before the scheduler starts, as before.
+- Open: `ss_npu_queue_open(depth, sequences, &queue)` and
+  `ss_npu_queue_open_linked(depth, sequences, edges, count, &queue)`. The
+  open refuses a depth above the session's `in_flight` (fault 0x701) or more
+  sequences than the session's `sequences` (fault 0x70f).
+  `ss_npu_queue_register_sequence` registers at most as many sequences as
+  the open asked for.
+- Marker: an application that uses the NPU writes `SS_APPLICATION_USES_NPU`
+  once (`include/sunstone_app.h`). The macro links `ss_application_npu`, a
+  single word. The runner (`tools/board_images.py`), the CPU return's
+  geometry (`apps/os/cpu-return-host.py`) and `tools/session.py` read an
+  image's NPU records only when the marker is present, and `--npu` is
+  required exactly then. The marker goes when those tools read the session's
+  NPU record instead.
+- Leaves: the `npu` section, the generated `<NAME>_NPU_IN_FLIGHT` and
+  `<NAME>_NPU_SEQUENCES`, and the image's copy of the bounds. Each
+  application now defines its ring depth in its own code.
+- Stated twice: the depth and the sequences are stated in the session's
+  bounds and again at the open. The bounds exist because the NPU's memory is
+  reserved and mapped at admission. The NPU's page tables are fixed from
+  admission until the NPU closes, and nothing in the OS invalidates its
+  translation cache ([npu-mmu.md](../npu-mmu.md)). Once NPU memory can be
+  mapped while the NPU runs, the open alone sizes the ring and the
+  sequences, and the session's bounds go. That work belongs to the unified
+  memory stream ([unified memory](unified-memory.md)).
+- Checks: `checks/npu-graphs-app.py`, `checks/npu-app-queue.py`,
+  `checks/os-npu-service.py`, `checks/session-build.py`,
+  `checks/npu-app-image.py`, `checks/latency-npu.py`.
+
+**GPU.** `a733_gpu_queue_prepare` takes the ledger's lease lookup
+  (`os_large_gpu_lease`) in place of the manifest's region table. The trusted
+  GPU peer runs in the owner's address space, so it reaches the owner's leases;
+  its descriptor no longer lists the GPU regions it shares.
+- **Host.** The runner preserves outputs and uploads only.
+
+- **Applications:** the 21 manifests with WORK regions or a heap size; in
+  mimus, the OS application's arena and packed weights, which `recorded.cc`
+  and `paced.cc` placed at literal addresses, and the GPU path's arena and
+  output at the fixed dispatch addresses (`gpu_linear.c`, `gpu_hook.cc`,
+  `apps/os/dispatch.h` in the mimus port), which become allocations. The mimus
+  targets that own all memory (bare board images, QEMU models) keep their
+  literal addresses.
+- **Done when:** the mimus CPU recording and a GPU queue application reproduce
+  their reference results on the board with allocated memory.
+- **Checks:** `checks/ledger-nc.py`, `checks/memory-layout.py`,
+  `checks/gpu-queue.c`, `checks/gpu-clients.c`, `checks/event-sd.py`, the
+  large-region checks and `checks/qemu-os-boot.py`.
+
+### Stage 6: devices take their parameters at open
+
+Open-time parameters for capture, I2C, serial, RTC, NPU, GPU and USB input;
+interrupt routes for linked services at start; the GPU interrupt on a fixed
+core; heavy services linked through
+the application's `LIBRARIES`; `usb.devices` as an OS build option.
+
+- **Applications:** i2c-scan, serial-loopback, rtc-alarm, rtc-crystal,
+  headset-fixture, vdec-check, the three G2D applications, the NPU and GPU
+  applications, and mimus (capture, NPU encoder, GPU).
+- **Done when:** each of those applications builds without a manifest, and one
+  device application per class that has board evidence today repeats its result.
+- **Checks:** `checks/os-audio-replay.py`, `checks/serial-loopback.py`,
+  `checks/serial-ring-wrap.py`, `checks/usb-ledger-memory.py`,
+  `checks/os-npu-service.py`, `checks/gpu-queue.c`,
+  `checks/cpu-return-spi-table.py`, `checks/irq-general-regs.py` and
+  `checks/deadline-owners.py`.
+
+#### Plan
+
+**Status: done.** On port 3-3, run `1796798371288670311-aaf33074` repeats the
+joined-sequence result of run `1796748664211591031-22b42392` with the sequence
+asked for at the open and the bounds stated by the session: the joined job
+matches with no wrong byte, at 10.575 µs against 12.251 µs for a pair. Every removed field is
+refused by the manifest loader (`load` in `tools/sunstone-manifest.py`), and its
+words in `struct ss_manifest` are written as zero until stage 7 deletes the
+struct. Each class lands in its own commit with the applications that use it.
+
+**Memory at open.** A buffer that the application's tasks read comes from the
+ledger through the memory service (`apps/os/memory.c`), which maps it into the
+application's space with one `TLBI ASIDE1IS`, as it does for
+`ss_memory_acquire`. The class holds it: `ss_memory_release` refuses it, and
+the class's close returns it. The application's tables map 2 MiB blocks, so each open takes
+whole blocks; a serial port with a 1 KiB ring holds 2 MiB. One extent per open
+is the fewest parts, and the largest case, every class open at once, holds a
+few tens of MiB. A buffer that only EL1 reads is kernel pages.
+
+**Capture.**
+- Open: `ss_capture_open(const struct ss_audio_format *)`, the existing format
+  record (rate, channels, bits, `min_frames`, `max_frames`). The I2S DMA pool and
+  stream binding stay at start, because `platform/a733/dma_pool_session.c` and
+  `dma_startup.c` run only before the scheduler; the open gives the stream its
+  format and buffer before the first `ss_capture`. Replay and the headset take
+  the format from the open.
+- Memory: 64 bytes of headroom plus `max_frames` frames (at least 8,192 bytes),
+  from the ledger at open.
+- Leaves: `audio`, `ss_capture_bytes`, `ss_capture_capacity`.
+- Session and admission: the capture length (the audio record's
+  `capture_samples`, or the headset's frames) is checked against the open's
+  bounds; `apps/os/session.c` and `apps/os/host.py` stop reading `audio`.
+- Checks: `checks/os-audio-replay.py`, `checks/os-image-audio.py`,
+  `checks/os-session-host.py`.
+
+**I2C.**
+- Open: `ss_i2c_open(bus, rate_hz)` as now. The rate bound becomes 400 kHz,
+  the I2C fast mode, in the per-bus data (`a733_i2c_bus_data`): the manual
+  programs no higher rate, and no device on the header is measured.
+- Memory: none. The owner task starts in every image.
+- Pins: authority over each header route in the board description is handed
+  over at boot, except pins that a granted device claims. The I2S grant takes
+  PB5, PB6 and PB8, which excludes TWI1 (PB7, PB8); opening TWI1 is then refused.
+- Leaves: `i2c`, `ss_i2c_declarations`.
+- Checks: `checks/i2c-bus.py`, `checks/a733-i2c-bus.c`.
+
+**Serial.**
+- Open: `ss_serial_open(port, format)`; `struct ss_serial_format` gains
+  `rx_bytes` (a power of two) and `trace` (events kept). `max_baud` goes: the open
+  already refuses a rate that the 24 MHz reference cannot make within 5,000 ppm.
+  The mode field replaces `normal` and `loopback`. Pins as for I2C.
+- Memory: the ring and the trace, EL0-readable, from the ledger at open; the
+  FIFO scratch is kernel pages.
+- Leaves: `serial`, `ss_serial_declarations` and the generated rings.
+- Checks: `checks/serial-loopback.py`, `checks/serial-ring-wrap.py`,
+  `checks/serial-service.py`.
+
+**RTC.**
+- Open: `ss_rtc_open` as now. The owner starts in every image. Its start clears
+  a stale alarm and its interrupt enable, because the RTC domain keeps both
+  across resets and a level left asserted would stop the CPU return.
+- Leaves: `rtc`, `ss_rtc_declared`.
+- Checks: `checks/rtc-*-cases.py`, `checks/os-rtc-fault-return.py`.
+
+**NPU (not implemented; open for decision).** The reservation, its layout, the NPU's page tables and the queue's
+tables move to the first open. The present before-scheduler order exists for
+two facts. Nothing else may touch the runtime while it is built, and the NPU
+must never fetch through tables that later change, since nothing invalidates
+its translation cache. Both still hold at open. The NPU client task on core 1
+is the runtime's only user, the service worker does not exist yet, and the NPU
+is unpowered until its bootstrap powers it after the build. The scheduler-state
+tests in `npu_runtime_prepare`, `npu_runtime_bind`, `npu_service_init_deferred`
+and the service and interrupt binds (`drivers/npu/npu_service.c`,
+`platform/a733/npu_irq.c`) become tests of those conditions. The tables are then
+fixed until close, and `a733_npu_memory_publish` checks them before every job.
+- Open (ring): `ss_npu_queue_open_with(const struct ss_npu_queue_config *,
+  struct ss_npu_queue **)`. The record names the depth, the resident graphs
+  (pointer and length each; handle i + 1 is graph i), the run-time tensor
+  links and the number of joined sequences. The OS copies each graph and sizes
+  each slot from its own graph, as the graph-region path does now. A pointer
+  repeated from an earlier entry shares that graph's copy and coefficients, as
+  an index copy entry does. `ss_npu_queue_open` and `ss_npu_queue_open_linked`
+  go.
+- Open (one job at a time): `ss_npu_open(graphs, graph_bytes, tensor_bytes)`
+  sizes the reloaded slot; `ss_npu_register_graph` then admits graphs within
+  those bounds.
+- Memory: the largest NPU-addressable extent in one 4 GiB window, which the
+  layout then trims, as now; it is taken at open and mapped into the
+  application's space then. Each sequence holds one command allocation of one
+  hardware fetch (524,288 bytes).
+- Stays at admission and start: the session's NPU service record (owner, PCK
+  client, the evidence digests and the pool placement request), the device
+  state of about 100 KiB, and the bootstrap and client tasks.
+- Cost: the first open adds the NPU's start-up, 4.0 ms on the board
+  ([npu-startup.md](../npu-startup.md)), and the layout; per job nothing
+  changes. An application that never opens the NPU never powers it.
+- Leaves: the `npu` section, `ss_application_npu`, `<NAME>_NPU_IN_FLIGHT`,
+  `<NAME>_NPU_SEQUENCES`, and the graph region with its index copy at admission.
+  `observe` becomes a lifetime test in `ss_npu_observe`.
+- Session and admission: `tools/session.py` writes the NPU record when given
+  `--npu`, in place of the linked declaration; the record's declaration words
+  must be zero, and the version stays 4. Admission no longer runs
+  `os_npu_declaration_admitted`; the open does. When the NPU is granted, an A55
+  main task with a fixed core is placed on the NPU core, since placement can no
+  longer read the depth.
+- Checks: `checks/os-npu-service.py`, `checks/os-npu-graphs.py`,
+  `checks/npu-graphs-app.py`, `checks/npu-app-queue.py`, `checks/session-build.py`,
+  `checks/board-npu-on-admission.py`, `checks/latency-npu.py`.
+
+**GPU.**
+- Interrupt 95 goes to core 0 in every GPU image, and the service worker runs
+  there. `os_gpu_queue_start_entry` drops the comparison with the main core.
+  Core 0 is the service core, so the GPU's interrupt work stays off cores 1 to 7.
+  The cost is one cross-core wake for each completion wake of a client on
+  another core: 1.94 µs more on average where it was measured
+  ([service-placement.md](service-placement.md)). The handler also waits for
+  core 0's masked sections and other handlers, a delay no measurement covers.
+  The loader's rule that an A55-any main task takes no GPU goes with the
+  comparison.
+- Open: the job bound is already `job_us` of `gpu_queue_context_create`; the
+  manifest's cap (`job_us_limit`) and the build-capacity asserts go.
+- Leaves: `gpu`, `os_gpu_job_us`, `os_gpu_configuration`.
+- Checks: `checks/gpu-queue.py`, `checks/gpu-clients.py`,
+  `checks/service-placement.py`.
+
+**USB input.**
+- Open: `ss_input_open(events)`, a power of two; the queue indexes with a mask.
+- Memory: events and epochs, EL0-readable, from the ledger at open.
+- Leaves: `usb.input_events`, `ss_usb_input_events`.
+- Checks: `checks/app-usb-service.py`, `checks/usb-keyboard-client.py`.
+
+**`usb.devices`.** The CMake option `SUNSTONE_USB_HOST_DEVICES` (default 24, 1 to
+127) replaces it, since the count is compiled into the shared OS core.
+`sunstone_bind_usb_devices` and `ss_usb_devices` go. Checks:
+`checks/usb-ledger-memory.py`, `checks/usb-ledger-alias.py`.
+
+**Interrupt routes.** The generator writes a row for every service that the
+image links. I2C, serial, RTC and G2D are linked in every image, and the video
+decoder where it is linked. Each owner enables its line at open, or at start for
+G2D and the video decoder as now. The rule "route only where the owner can run"
+holds as follows:
+- An owner whose controller stays unpowered or in reset until it starts cannot
+  assert its line. A routed line with no running owner already occurs today for
+  a declared device that a session does not grant. The mimus image routes the
+  I2S line 143 and has returned from the board without the audio grant.
+- Two rows follow the resident lifetime (`SUNSTONE_IMAGE_RESIDENT`, set for a
+  `supervised` image): the I2S stream's row (143), in images without the
+  RAM-copy DMA service, and the USB device row (188). The returning lifetime
+  refuses both grants (`apps/os/grants.c`), so a returning image would have no
+  owner to clear the line before the CPU return. The boot ROM also leaves the
+  USB device controller running. `checks/returning-irq-owners.py` keeps
+  refusing both rows in returning images.
+- The radio row (194) follows `SUNSTONE_A733_OS_RADIO_SCAN`. The headset row
+  (35) follows the headset library.
+- The CPU return saves the rows the image has, as now.
+
+An image then has about 23 rows where it had about 8, and dispatch scanned
+them on every interrupt. `a733_irq_table_route` therefore also writes a byte
+per SPI of the board (`SUNSTONE_BOARD_GIC_LINES`) that names its row, before it
+routes any line, and `a733_irq_table_dispatch` reads that byte, so the added
+rows cost no time per interrupt. Checks:
+`checks/cpu-return-spi-table.py`, `checks/returning-irq-owners.py`,
+`checks/irq-general-regs.py`, `checks/deadline-owners.py`,
+`checks/a733-irq-table.c`.
+
+**Linking through `LIBRARIES`.** headset-fixture lists
+`sunstone-a733-os-headset` and vdec-check lists `sunstone-a733-os-video-decode`;
+`cmake/sunstone-image.cmake` stops reading `devices`. Each library carries the
+definition that puts its start entry and interrupt row in the image's tables.
+
+**Granted devices.** Admission no longer bounds a grant by the manifest's
+`devices`: it bounds it by what the image links. It tests the GPU, the headset
+and the USB classes, and now the video decoder and the radio scan option; the
+returning lifetime still refuses the USB device and I2S grants. `tools/session.py`
+grants any `--device` class whose service the image links. A manifest's
+`devices` stays as the session tool's default grant when no `--device` is
+given, as stage 3 left the other harness defaults, and goes in stage 7. Checks: `checks/session-build.py`,
+`checks/os-session-host.py`.
+
+**`clock_grants` and `perf`.** These keys leave. `tools/session.py` keeps
+`--clock-grant` and `--perf` as the only source, and the checks that read
+`clock_use` pass the flag themselves. Checks: `checks/sunstone-app-abi.py`,
+`checks/card-boot.py`, `checks/os-cpu-return.py`, `checks/os-failure-return.py`.
+
+**Applications.** The listed applications, the other manifests that hold a
+removed key (accel-overlap, latency's NPU manifest, radio-scan, usb-empty-fail,
+usb-webcam, the QEMU fixtures), and in mimus the capture, the NPU encoder and
+the GPU path. After the stage no manifest holds a device field. A manifest
+then remains only where an application needs a stage 7 field that differs
+from the stage 1 defaults, or `large_regions`:
+- headset-fixture and queue-add fit the defaults and lose their manifests;
+  their run deadlines and result sizes become session options (stage 3).
+- The other listed applications keep `cpu` (a fixed cluster, an 8 KiB or
+  larger stack, workers) or `progress_window_us` (2 s for the I2C, serial and
+  RTC applications). The G2D and video-decoder applications also keep their
+  card-loaded `large_regions`. mimus keeps its A76 placement and its 3 s window.
+  These go in stage 7 with `ss_main_task` and `ss_progress_window`.
 
 ### Stage 7: main-task attributes come from code, and the manifest is deleted
 

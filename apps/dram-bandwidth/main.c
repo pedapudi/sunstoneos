@@ -120,9 +120,11 @@ static uint64_t pass_digest(uint32_t mask)
 }
 void dram_bandwidth_main(const struct ss_grant *g)
 {
+    (void)g;
     controller = xTaskGetCurrentTaskHandle();
-    buffer = g->regions[DRAM_BANDWIDTH_REGION_BUFFER].base;
-    if (g->regions[DRAM_BANDWIDTH_REGION_BUFFER].bytes < BW_BUFFER_BYTES) ss_fail(0xb703);
+    void *taken;
+    if (ss_memory_acquire(BW_BUFFER_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &taken) != SS_MEMORY_OK) ss_fail(0xb703);
+    buffer = taken;
     while (!ss_clock_ready() || ss_throttled()) {
         if (ss_live() < 0) ss_fail(0xb704);
         ss_progress();

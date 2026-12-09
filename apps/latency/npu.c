@@ -15,6 +15,7 @@
 #else
 #include "latency-app.h"
 #include "sunstone_npu_queue.h"
+SS_APPLICATION_USES_NPU;
 #endif
 
 /* The producer's commands. A command runs once, when its sequence moves: a completion may leave a notification behind. */
@@ -112,7 +113,7 @@ static void device_open(void)
     reference = base + v->reference_offset;
     const uint64_t began = ss_latency_now();
     int opened;
-    while ((opened = ss_npu_queue_open(LATENCY_NPU_IN_FLIGHT, &queue)) != 1) {
+    while ((opened = ss_npu_queue_open(LATENCY_NPU_IN_FLIGHT, 0, &queue)) != 1) {
         if (opened < 0 || ss_latency_now() - began > ticks_of_us(LATENCY_NPU_OPEN_US)) fail(LATENCY_NPU_FAIL_OPEN, (uint32_t)opened);
         vTaskDelay(1);
     }

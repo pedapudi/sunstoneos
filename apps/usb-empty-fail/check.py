@@ -16,7 +16,7 @@ args.build.mkdir(parents=True, exist_ok=True)
 app = ROOT / 'apps/usb-empty-fail'
 manifest = json.loads((app / 'manifest.json').read_text())
 assert manifest['devices'] == {'required': ['usb-keyboard'], 'optional': []}
-assert manifest['regions'] == [] and manifest['cpu']['clock_grants']
+assert manifest['regions'] == []
 generated = args.build / 'generated'
 subprocess.run([sys.executable, '-B', str(ROOT / 'tools/sunstone-manifest.py'), 'emit',
                 '--manifest', str(app / 'manifest.json'), '--output', str(generated)], check=True)

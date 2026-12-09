@@ -143,7 +143,7 @@ Four commands take a source tree to a board result. None needs a script of its o
 python3 tools/configure.py SRC BUILD -DSUNSTONE_A733_OS=ON ...        # every pinned dependency path
 PATH=~/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH cmake --build BUILD --target sunstone-a733-os -j8
 python3 tools/session.py build BUILD/sunstone-a733-os.elf --out DIR --input IN0 --input IN1 \
-    [--npu-declaration MANIFEST.json] [--decoder FILE]
+    [--npu BOUNDS.json] [--decoder FILE]
 python3 tools/board.py submit BUILD/sunstone-a733-os.elf --kind cpu-return --port any --worker NAME \
     --template DIR/template --hypothesis TEXT --reference PATH#ANCHOR --wait
 ```
@@ -154,20 +154,22 @@ missing. `tools/session.py build` writes the typed session of the image: the
 image's build identity, the run description (the inputs with the addresses the
 host chose or the manifest declares, the outputs, the run deadline, the return
 reserve and the result capacity), the service records the image links (thermal,
-CPU clock grant, NPU), the NPU catalogue digest, client model and pool from the
-image's symbols, and the board and evidence facts of `tools/session-facts.json`.
+CPU clock grant, NPU), the NPU bounds of `--npu`, and the board and evidence facts of `tools/session-facts.json`.
 It uses the encoder of `apps/os/host.py`, which the runner and the host admission
 also use, and it reads no earlier queue entry. A field that no source determines
 is an error that names it; an image with a DMA service is refused because the facts file pins nothing for it.
 The session grants the device classes that the manifest declares and the image can serve, with no option to set bits: the GPU
 (required or optional) when the image links the GPU service, which has no session record and needs only the device bit and the
-control profile's workload 2. The NPU is a service, not a device bit; the manifest's `npu` section selects it. Every other class
+control profile's workload 2. The NPU is a service, not a device bit; `--npu` selects it. Every other class
 (USB storage and keyboard, I2S and headset capture, the USB class devices, the radio) needs facts the file does not pin: a required
 one is an error that names what is missing, an optional one is left out and listed as `devices_left_out` in `session.json`.
 `tools/session.py check DIR [--admit]` decodes the session, compares it with the
-image and, with `--admit`, runs the image's own EL3 admission on it. An NPU image
-needs `--npu-declaration` (a manifest with an `npu` section, or a JSON object of
-`slots`, `in_flight`, `graphs` and `links`), because the image does not carry it.
+image and, with `--admit`, runs the image's own EL3 admission on it. An image
+whose application uses the NPU (it links `ss_application_npu`, written by
+`SS_APPLICATION_USES_NPU`) needs `--npu`, a JSON object of the session's NPU
+bounds (`slots`, `in_flight`, `graphs`, `links`, `graph_bytes`, `tensor_bytes`,
+`sequences`, `observe` and `graph_input`), because the image does not carry
+them; any other image refuses it.
 `--decoder` copies the application's decoder, which the application's own tool writes (for the graph study,
 `apps/npu-graphs/host.py`).
 `watch ENTRY_ID` waits for that entry; `watch` prints status when it changes.

@@ -36,9 +36,8 @@ Every OS image has the service, and the session grants it
 ([the one OS image design](designs/one-os-image-cpu.md)). The session's CPU
 clock grant names both clusters at the bin's high points, and its `perf` word
 gives the boot mode: 1 for high, 2 for low. A grant without `perf` does not
-start the service. The application's manifest must declare `cpu.clock_grants`
-and `cpu.perf`; admission refuses a grant that asks for more. The session
-builder writes such a grant:
+start the service. The session alone carries the grant; the session builder
+writes one:
 
 ```sh
 tools/session.py build ... --clock-grant --perf high
