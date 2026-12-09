@@ -65,10 +65,10 @@ void os_space_refuse_create(void);
  * A task of the kernel's table is an OS service and runs on the build's service mask (A733_SMP_SERVICE_MASK in
  * include/a733_smp_placement.h), core 0 alone by default, so no service lands on a core that an application's real-time
  * work uses. A task of an application's space may run on any A55
- * core. The space is the one traceTASK_CREATE gives the task (os_space_inherit): the creation call's explicit space when it
+ * core but the service core (A733_SMP_APPLICATION_MASK). The space is the one traceTASK_CREATE gives the task (os_space_inherit): the creation call's explicit space when it
  * names one, otherwise the creating task's tag. */
 #define os_space_default_affinity(creator) \
     ((os_space_explicit[portGET_CORE_ID()] ? os_space_explicit_space[portGET_CORE_ID()] != 0 \
                                            : ((creator) != 0 && (creator)->pxTaskTag != 0)) \
-         ? A733_SMP_A55_MASK : A733_SMP_SERVICE_MASK)
+         ? A733_SMP_APPLICATION_MASK : A733_SMP_SERVICE_MASK)
 #endif

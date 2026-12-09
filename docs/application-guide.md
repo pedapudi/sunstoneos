@@ -119,7 +119,9 @@ covers letting OS services run on other cores.
 **The init hook places the main task.** `ss_main_task(priority, stack_bytes,
 affinity)` takes a core mask from `SS_CORE(n)`, `SS_CORES_A55` or `SS_CORES_A76`
 ([include/sunstone_app.h](../include/sunstone_app.h)). Without a call the main
-task has priority 2, a 4096-byte stack and the affinity `SS_CORES_A55`.
+task has priority 2, a 4096-byte stack and the A55 cores other than core 0
+(`SS_CORES_A55 & ~SS_CORE(0)`, `A733_SMP_APPLICATION_MASK` in
+[include/a733_smp_placement.h](../include/a733_smp_placement.h)).
 
 - **One core in the affinity** fixes the main core. The grant's `main_core` is
   that core and `worker_cores` is the mask of every other core the application
@@ -138,17 +140,18 @@ A value the OS refuses in the hook returns -1 and refuses the application's star
 **Affinity.** `ss_task_create_static_affinity_set` takes a FreeRTOS core mask and
 passes it through unchecked: the granted worker cores guide the application,
 and the OS does not enforce them. An application task created without an
-affinity may run on any A55 core, core 0 included (`os_space_default_affinity` in
+affinity runs on the A55 cores other than core 0 (`os_space_default_affinity` in
 [include/os_space.h](../include/os_space.h)). Pinning a task to a core keeps the
 task on that core; it does not keep OS services off that core. Core 0's
 services run there whatever the application pins.
 
-**Keep application tasks off core 0.** The network service (the radio owner and
+**Application tasks stay off core 0.** The network service (the radio owner and
 the IP task) runs on core 0, and an application task there competes with it for
 the core. A task that sends on a socket from core 0 can keep the IP task from
 running at all, so nothing is transmitted until the socket's send stream is
-full ([docs/radio-network.md](radio-network.md)). Give every task that uses the
-network an affinity of cores 1 to 7, such as `SS_CORES_A55 & ~SS_CORE(0)`.
+full ([docs/radio-network.md](radio-network.md)). The defaults above keep an
+application's tasks on cores 1 to 5; an affinity the application gives may
+include core 0, and should not for a task that uses the network.
 
 **Priorities.** FreeRTOS priorities in this OS run from 0 to 7
 (`configMAX_PRIORITIES` is 8 in [include/FreeRTOSConfig.h](../include/FreeRTOSConfig.h)).
@@ -300,8 +303,8 @@ The worked example is [apps/hello-compute](../apps/hello-compute/), which
 returns the Adler-32 checksum of its one input, which it reads from
 `ss_grant()->regions[0]`, and reports progress while it works
 ([apps/hello-compute/main.c](../apps/hello-compute/main.c)). It makes no
-placement call, so its main task runs at priority 2 with a 4 KiB stack on any
-Cortex-A55 core. An in-tree application is
+placement call, so its main task runs at priority 2 with a 4 KiB stack on the
+Cortex-A55 cores other than core 0. An in-tree application is
 registered in [cmake/a733-os.cmake](../cmake/a733-os.cmake):
 
 ```cmake

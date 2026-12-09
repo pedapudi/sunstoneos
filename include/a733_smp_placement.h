@@ -11,11 +11,16 @@
  * is the service core: shared peripheral interrupts and the PMIC task run
  * there, and every OS service task created without an affinity runs on the
  * service mask below (include/os_space.h, os_space_default_affinity). An application's task
- * created without an affinity may run on any A55 core. */
+ * created without an affinity may run on any A55 core but the service core (A733_SMP_APPLICATION_MASK). */
 #define A733_SMP_A55_MASK 0x3Fu
 #define A733_SMP_SERVICE_CORE 0u
 #define A733_SMP_APPLICATION_CORE 6u
 #define A733_SMP_APPLICATION_WORKER_CORE 7u
+/* The cores on which an application's task created without an affinity runs, and its main task without a placement call:
+ * the A55 cores other than the service core. A task that uses the network there runs beside the network service on core
+ * 0 instead of competing with it (docs/radio-network.md). A76 cores need the boot point check, so only a placement names
+ * them. */
+#define A733_SMP_APPLICATION_MASK (A733_SMP_A55_MASK & ~(1u << A733_SMP_SERVICE_CORE))
 /* The cores on which an OS service task created without an affinity may run (docs/designs/service-placement.md).
  * The default is the service core alone; a build sets another mask with the CMake variable SUNSTONE_SERVICE_MASK
  * (cmake/service-mask.cmake). The mask always holds the service core, which takes the tick, the supervisor and the

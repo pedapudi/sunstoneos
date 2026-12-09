@@ -1,7 +1,7 @@
 /* Host case for the task-creation hook of include/os_space.h: the space of a new task comes from its creator's tag or from the
  * explicit creation call, never from a global tag. A direct creation in the init hook, where nothing creates, is refused. A task
- * created without an affinity runs on the service core when it is an OS task and on the A55 cluster when it is an
- * application's (os_space_default_affinity). checks/os-space-create.py builds it with the default service mask and with a
+ * created without an affinity runs on the service core when it is an OS task and on the A55 cores but the service core when
+ * it is an application's (os_space_default_affinity). checks/os-space-create.py builds it with the default service mask and with a
  * wider one, and EXPECTED_SERVICE_MASK names the mask each build must give an OS task. */
 #include <assert.h>
 #include <stdint.h>
@@ -57,15 +57,15 @@ int main(void)
     os_space_explicit[1] = 0;
     /* The default affinity follows the same space: an OS task (no creator, an untagged creator, or a call that names the
      * kernel's table) runs on the build's service mask; an application's task (a tagged creator, or a call that names the
-     * application's space) on the A55 cluster. */
+     * application's space) on the A55 cores but the service core. */
     assert(os_space_default_affinity((struct tcb *)0) == EXPECTED_SERVICE_MASK);
     assert(os_space_default_affinity(&kernel_creator) == EXPECTED_SERVICE_MASK);
-    assert(os_space_default_affinity(&creator) == A733_SMP_A55_MASK);
+    assert(os_space_default_affinity(&creator) == A733_SMP_APPLICATION_MASK);
     os_space_explicit[core] = 1; os_space_explicit_space[core] = 0;
     assert(os_space_default_affinity(&creator) == EXPECTED_SERVICE_MASK);
     os_space_explicit_space[core] = &app_ttbr;
-    assert(os_space_default_affinity(&kernel_creator) == A733_SMP_A55_MASK);
-    assert(os_space_default_affinity((struct tcb *)0) == A733_SMP_A55_MASK);
+    assert(os_space_default_affinity(&kernel_creator) == A733_SMP_APPLICATION_MASK);
+    assert(os_space_default_affinity((struct tcb *)0) == A733_SMP_APPLICATION_MASK);
     os_space_explicit[core] = 0; os_space_explicit_space[core] = 0;
     assert(A733_SMP_SERVICE_CORE == 0u);
     /* The switch hook reads the tag as an address, with no mark bit. */

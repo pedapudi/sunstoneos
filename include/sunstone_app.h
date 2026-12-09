@@ -461,7 +461,8 @@ void *ss_task_create_static_affinity_set(void (*entry)(void *), const char *name
 #define SS_CORES_A55 0x3fu
 #define SS_CORES_A76 0xc0u
 /* The main task's placement, from the init hook only. Without the call the main task has priority 2, below the OS's
- * interrupt-driven service tasks, a 4096-byte stack and the affinity SS_CORES_A55, as every task the application creates
+ * interrupt-driven service tasks, a 4096-byte stack and the A55 cores but the service core 0 (SS_CORES_A55 less SS_CORE(0)),
+ * as every task the application creates
  * without an affinity. affinity is a mask of cores 0 to 7. One core places the main task there, and ss_grant()->worker_cores
  * then names every other core the application may use (the other Cortex-A55 cores, and on an A76 core every other core);
  * the application's own task creations choose their affinity. Several cores let the main task run on any of them, with

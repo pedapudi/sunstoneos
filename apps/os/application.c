@@ -508,8 +508,9 @@ int os_large_prepare(void);
 const uint64_t *os_large_tag(void);
 /* The main task's placement (ss_main_task), with the defaults of an application that makes no placement call: priority 2,
  * below the interrupt-driven OS service tasks (3 to 5) and level with the storage tasks; configMINIMAL_STACK_SIZE, 512
- * eight-byte words; any Cortex-A55 core, the affinity of every task the application creates without one. */
-static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={2,4096,SS_CORES_A55};
+ * eight-byte words; any Cortex-A55 core but the service core, the affinity of every task the application creates without
+ * one (A733_SMP_APPLICATION_MASK). */
+static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={2,4096,A733_SMP_APPLICATION_MASK};
 static uint32_t main_affinity;
 static StackType_t static_stack[4096/sizeof(StackType_t)];
 static StaticTask_t main_task_state;
