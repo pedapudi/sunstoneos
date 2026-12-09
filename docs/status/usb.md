@@ -53,7 +53,7 @@ Designs: [USB0 takeover](../designs/usb-session-takeover.md) (`docs/evidence/usb
 Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-usb-20261101.md).
 
 <!-- evidence-table:begin -->
-19 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+34 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -76,4 +76,19 @@ Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evid
 | `1796803878482733172-7472131e` | 2026-12-09 | 3-3 | `2ca54af24131` | returned | passed | run_total 36.239 s, vid 12346 x0, pid 4097 x0, speed 1 xhci-psi, interfaces 3 count |
 | `1796804001753804215-36087b44` | 2026-12-09 | 3-3 | `fcd3b041efac` | returned | passed | run_total 36.997 s, vid 12346 x0, pid 4097 x0 |
 | `1796804003696319865-35077b75` | 2026-12-09 | 3-3 | `fcd3b041efac` | returned | passed | run_total 36.727 s, vid 12346 x0, pid 4097 x0 |
+| `1796804604894379458-f5891ea3` | 2026-12-09 | 3-3 | `ec7760e123a0` | watchdog-reset | failed | run_total 17.468 s |
+| `1796804728830958956-265955d8` | 2026-12-09 | 3-3 | `3ce1ff51708e` | watchdog-reset | passed | run_total 17.928 s |
+| `1796804818953652501-f8b3176c` | 2026-12-09 | 3-3 | `7499b665d617` | watchdog-reset | passed | run_total 17.389 s |
+| `1796805006283525360-39757487` | 2026-12-09 | 3-3 | `559624ff5d4a` | watchdog-reset | failed | run_total 27.26 s |
+| `1796805070954657081-1e17a652` | 2026-12-09 | 3-3 | `a15eca15d738` | failure-return | passed | run_total 21.805 s |
+| `1796805162197867005-5d3068f0` | 2026-12-09 | 3-3 | `1453d95d9be9` | returned | passed | run_total 22.164 s |
+| `1796805323669927115-54709717` | 2026-12-09 | 3-3 | `c601cb930be2` | watchdog-reset | failed | run_total 18.03 s |
+| `1796805434855087347-d1c92c80` | 2026-12-09 | 3-3 | `4545687ac804` | watchdog-reset | failed | run_total 16.868 s |
+| `1796805589943755980-4bde1236` | 2026-12-09 | 3-3 | `83dea891febd` | watchdog-reset | failed | run_total 17.963 s |
+| `1796805689169398578-29db6283` | 2026-12-09 | 3-3 | `8809126b0033` | watchdog-reset | failed | run_total 19.68 s |
+| `1796805794526489918-e7737e15` | 2026-12-09 | 3-3 | `01a57ccedaef` | watchdog-reset | passed | run_total 18.695 s |
+| `1796806003991980965-ac979bdd` | 2026-12-09 | 3-3 | `03c2849def44` | watchdog-reset | failed | run_total 18.236 s |
+| `1796806118006142822-8333e467` | 2026-12-09 | 3-3 | `eb3e538550c6` | failure-return | failed | run_total 22.663 s |
+| `1796806319758883979-5cd2eb7e` | 2026-12-09 | 3-3 | `79a723fc84b8` | failure-return | passed | run_total 29.799 s |
+| `1796806484924109101-9476a4b9` | 2026-12-09 | 3-3 | `78381ab8e0b0` | returned | passed | run_total 23.774 s |
 <!-- evidence-table:end -->
