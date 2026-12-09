@@ -53,7 +53,7 @@ Designs: [USB0 takeover](../designs/usb-session-takeover.md) (`docs/evidence/usb
 Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-usb-20261101.md).
 
 <!-- evidence-table:begin -->
-12 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+15 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -69,4 +69,7 @@ Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evid
 | `1796755470812831084-aaa770a3` | 2026-12-08 | 3-1 | `31968e447a04` | failure-return | passed | run_total 23.021 s, typec_wakes 1, power_wakes 0, host_wakes 0, return_rom_after_power_on 13.0634 s |
 | `1796799498546775649-6eb4f39c` | 2026-12-08 | 3-1 | `36a73e050ce3` | failure-return | passed | run_total 23.647 s, typec_wakes 1, power_wakes 0, host_wakes 0 |
 | `1796799500515299089-6fc4aca4` | 2026-12-08 | 3-3 | `36a73e050ce3` | failure-return | inconclusive | run_total 18.924 s, typec_wakes 255, power_wakes 24, host_wakes 0, dcdc3_at_return 1050 mV |
+| `1796800993333150057-efa66e80` | 2026-12-09 | 3-3 | `a43cc9e5db73` | failure-return | passed | run_total 19.026 s, cc_class 0 x5 |
+| `1796801777994423255-69b460d9` | 2026-12-09 | 3-3 | `69377692e721` | watchdog-reset | passed | run_total 17.56 s, fault_record 0 xa2988e2a |
+| `1796802196116683483-f6180002` | 2026-12-09 | 3-3 | `a9fe680f27f1` | watchdog-reset | failed | run_total 16.395 s, serdes_13c0 0 x0 |
 <!-- evidence-table:end -->
