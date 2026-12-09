@@ -329,9 +329,16 @@ static uint32_t critical_reading(void)
 static uint32_t lost_liveness(void)
 {
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
-    /* The diagnostic build names who retained a clock token instead: the retaining call's return address. */
-    if(atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)&&a733_clock_failed_by)
+    /* The diagnostic build reports the USB2 host platform's first fault instead when it failed the clock registry:
+     * 0xb0000000, its fault line (a733_usb2_platform.c) in bits 8:0, the Type-C provider revoked before it in bit 9,
+     * the Type-C power task's stop reason in bits 12:10, the provider's own fault in bit 13 with its state in bits
+     * 18:14, and the provider's present state in bits 23:19. Otherwise the retaining call's return address. */
+    if(atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)&&a733_clock_failed_by){
+        const struct a733_usb2_platform *p=&board.host.platform;const struct a733_typec *t=&board.typec.provider;
+        if(p->failed)return 0xb0000000u|(p->fault_line&0x1ffu)|!!p->fault_revoked<<9|(board.typec.stop_reason&7u)<<10|
+            !!t->fault_record<<13|(t->fault_record&31u)<<14|((unsigned)t->state&31u)<<19;
         return (uint32_t)a733_clock_failed_by;
+    }
 #endif
     return 0x20000000u|(board_live(NULL)?0u:1u)|(os_application_deadline()?0u:2u)|
         (atomic_load_explicit(&providers.shared.clocks.failed,memory_order_acquire)?4u:0u)|
