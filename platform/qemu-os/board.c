@@ -113,6 +113,17 @@ void qemu_os_crumb_fail(uint64_t site, uint64_t value, uint64_t caller)
     atomic_store(&failed_at, now_us() + 1);
 }
 int qemu_os_failed(void) { return atomic_load(&failed); }
+/* The result word the EL1 vector stores beside the stop reason (SUNSTONE_CRUMB_RESULT_MAGIC); on the A733 only while
+ * FAULT is clear, here only while no failure is recorded. */
+void qemu_os_crumb_result(uint64_t word, uint64_t bytes)
+{
+    if (atomic_load(&failed)) return;
+    struct line l = {.used = 0};
+    put(&l, "RESULT-CRUMB word="); put_hex(&l, word & 0xffffffffu);
+    put(&l, " bytes="); put_dec(&l, bytes & 0xffffffffu);
+    put(&l, " core="); put_dec(&l, core_id());
+    flush(&l);
+}
 /* The returning lifetime is not linked here, so no claim follows. The vector under test is
  * apps/os/cpu-return-el0.S: this function records what the OS image's function records
  * (apps/os/cpu-return.c) and suspends the task, which runs on the stack the vector gave it. */

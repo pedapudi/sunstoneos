@@ -542,6 +542,9 @@ def decode(words, epoch, elf=None):
         result['fault'] = {'core': (fault >> 20) & 15, 'level': level, 'vector_slot': (fault >> 8) & 255,
                            'x0': fault & 255, 'esr' if level == 3 or fault & 255 == 4 else 'detail': hex(words['esr']),
                            'elr': hex(words['elr']), 'far': hex(words['far'])}
+    if fault >> 24 != defines['FAULT_MAGIC'] and words['elr'] == defines['RESULT_MAGIC']:
+        # A finished application's result beside the stop reason (sunstone_crumb_result).
+        result['result'] = {'payload_bytes': words['esr'], 'first_word': hex(words['far'])}
     if fault >> 24 != defines['FAULT_MAGIC'] and words['elr'] == defines['PROBE_POLICY_MAGIC']:
         inherited, normalized = words['esr'], words['far']
         if not (inherited | normalized) & ~0xfe:
@@ -557,6 +560,8 @@ def decode(words, epoch, elf=None):
             parts.append('gate '+r['gate_progress'])
     else:
         parts.append('tagged at EL3 entry; no later stage')
+    if 'result' in result:
+        parts.append('result %s (%d bytes)' % (result['result']['first_word'], result['result']['payload_bytes']))
     if result.get('last', {}).get('admission_refusal'):
         parts.append('EL3 admission refused the session: ' + result['last']['admission_refusal']['meaning'])
     if result.get('last', {}).get('clock_return'):
