@@ -72,10 +72,11 @@ static int known_version(uint64_t v)
            v == UINT64_C(0x0003052000012011);
 }
 
-static int program(struct a733_video_jpeg_run *r)
+/* The word the executor writes at program index i: its offset, value and width. 0 for an index past the last. */
+static int program_word(const struct a733_video_jpeg_run *r, unsigned i, uint32_t *offset, uint32_t *value_out, unsigned *width_out)
 {
     uint32_t off, value, cb = r->stride * r->rows / 4u;
-    unsigned width = 4, i = r->index;
+    unsigned width = 4;
     if (i == 0) { off=0x1c0; value=r->tables.restart; }
     else if (i == 1) { off=0x11b; value=3; width=1; }
     else if (i < 130) { off=0x180; value=r->tables.quant[i-2]; }
@@ -100,9 +101,31 @@ static int program(struct a733_video_jpeg_run *r)
         off=0x128; value=((uint32_t)r->job.input_iova & 0x0ffffff0u) |
                         ((uint32_t)r->job.input_iova >> 28) | 0x70000000u; break;
     case 658: off=0x118; value=0x0e; width=1; break;
-    default: return -1;
+    default: return 0;
     }
+    *offset=off;*value_out=value;*width_out=width;
+    return 1;
+}
+static int program(struct a733_video_jpeg_run *r)
+{
+    uint32_t off, value;
+    unsigned width;
+    if (!program_word(r,r->index,&off,&value,&width)) return -1;
     return r->ops.write(r->context,r->token,off,width,value,r->deadline);
+}
+/* The 32-bit words from the current index, in one batch of at most 64 (a chunk keeps the stack small and the hold short), up to the
+ * last word before the trigger; 0 when the next word is a byte write or the trigger, which go alone. */
+#define BATCH_WORDS 64u
+static unsigned program_batch(const struct a733_video_jpeg_run *r, uint32_t pairs[BATCH_WORDS][2])
+{
+    unsigned n = 0;
+    while (n < BATCH_WORDS && r->index + n < 658u) {
+        uint32_t off, value;
+        unsigned width;
+        if (!program_word(r,r->index + n,&off,&value,&width) || width != 4u) break;
+        pairs[n][0]=off;pairs[n][1]=value;++n;
+    }
+    return n;
 }
 int a733_video_jpeg_poll(struct a733_video_jpeg_run *r)
 {
@@ -167,6 +190,16 @@ int a733_video_jpeg_poll(struct a733_video_jpeg_run *r)
         break;
     }
     case A733_VIDEO_JPEG_PROGRAM:
+        if (r->ops.write_many) {
+            uint32_t pairs[BATCH_WORDS][2];
+            const unsigned n = program_batch(r,pairs);
+            if (n) {
+                result=r->ops.write_many(r->context,r->token,pairs,n,r->deadline);
+                if (result != 1) return fault(r);
+                r->index += n;
+                break;
+            }
+        }
         result=program(r);
         if (result != 1) return fault(r);
         if (++r->index == 659) r->state=A733_VIDEO_JPEG_WAIT;

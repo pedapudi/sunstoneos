@@ -17,8 +17,9 @@ sunstone_board_application(h264-encode BUILD_DIR "${h264_encode_build}"
  SOURCES platform/a733/device_memory_layout.c apps/h264-encode/main.c apps/h264-encode/input.c
   apps/h264-encode/storage.c apps/h264-encode/native.c apps/h264-encode/usb0.c
   apps/h264-encode/admission.c apps/h264-encode/snapshot.c drivers/video/a733_video_h264_encode.c
+  drivers/video/a733_video_jpeg_encode.c drivers/video/a733_video_jpeg_encode_tables.c
   drivers/video/a733_video_encode_platform.c drivers/video/a733_video_unit.c
   drivers/iommu/a733_iommu.c
  INPUTS apps/h264-encode/extended-boot.patch apps/h264-encode/extended-link.patch
   platform/a733-smp-cached/link-devices.ld apps/h264-encode/a733_h264_encode_application.h
-  include/a733_video_h264_encode.h include/a733_video_encode_platform.h include/a733_video_unit.h)
+  include/a733_video_h264_encode.h include/a733_video_jpeg_encode.h include/a733_video_encode_platform.h include/a733_video_unit.h)

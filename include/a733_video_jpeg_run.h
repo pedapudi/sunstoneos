@@ -55,7 +55,10 @@ struct a733_video_jpeg_ops {
      * (apps/os/video_decode.c, docs/video-decode-os.md) is the native provider.
      */
     int (*finish)(void *, uint64_t token, uint64_t deadline);
-
+    /* Optional: n offset and 32-bit value pairs written in order under one hold of the register lock and one barrier (the
+     * programming words, about 6.5 us each when written alone). Same authority and deadline rules as write; every offset is
+     * checked before the first store. NULL: the executor writes one word per poll. */
+    int (*write_many)(void *, uint64_t token, const uint32_t (*)[2], unsigned count, uint64_t deadline);
 };
 enum a733_video_jpeg_state {
     A733_VIDEO_JPEG_NEW, A733_VIDEO_JPEG_ACQUIRE, A733_VIDEO_JPEG_PARSE,

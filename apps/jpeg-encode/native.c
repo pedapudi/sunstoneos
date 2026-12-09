@@ -179,9 +179,9 @@ static int setup(void)
       A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,jpeg_encode_deadline(),&jpeg_encode.power_token,&jpeg_encode.power_ready);
       if(r==A733_GPU_RESOURCE_BUSY)return 0;if(r!=A733_GPU_RESOURCE_OK)return -1;}
     c->pck=(struct a733_gpu_resource_lease){jpeg_encode.power_token,A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,A733_GPU_RESOURCE_STABLE};
-    struct a733_encode_platform_ops ops={jpeg_encode_now,authority,memory,copied,jpeg_encode_enter,jpeg_encode_leave,a733_encode_native_read,a733_encode_native_write};
+    struct a733_encode_platform_ops ops={jpeg_encode_now,authority,memory,copied,jpeg_encode_enter,jpeg_encode_leave,a733_encode_native_read,a733_encode_native_write,0,0};
     if(!jpeg_encode_allocate()||!a733_encode_platform_init(&jpeg_encode.platform,c,&ops,&jpeg_encode))return -1;
-    struct a733_jpeg_encode_job j={jpeg_encode.input,460800,0x10000000,0x10100000,462848,1048576};
+    struct a733_jpeg_encode_job j={jpeg_encode.input,460800,0x10000000,0x10100000,462848,1048576,640,480,640,A733_JPEG_FORMAT_NV12,75};
     return a733_jpeg_encode_begin(&jpeg_encode.run,a733_encode_platform_jpeg_ops(),&jpeg_encode.platform,&j,jpeg_encode_deadline())?1:-1;
 }
 /* The controller performs at most one register operation per poll. Repeat
