@@ -303,6 +303,13 @@ int os_usb_service_idle(void)
     for(unsigned i=0;i<camera_SLOTS;++i)if(atomic_load_explicit(&camera[i].lease.state,memory_order_acquire))return 0;
     return 1;
 }
+unsigned os_usb_service_busy(void)
+{
+    unsigned v=(atomic_load_explicit(&tx.state,memory_order_acquire)&3u)|(atomic_load_explicit(&config.state,memory_order_acquire)&3u)<<2;
+    for(unsigned i=0;i<serial_SLOTS;++i)if(atomic_load_explicit(&serial[i].lease.state,memory_order_acquire))v|=16u;
+    for(unsigned i=0;i<camera_SLOTS;++i)if(atomic_load_explicit(&camera[i].lease.state,memory_order_acquire))v|=32u;
+    return v;
+}
 void os_usb_service_dispatch(void)
 {
     if(atomic_load_explicit(&retiring,memory_order_acquire)){

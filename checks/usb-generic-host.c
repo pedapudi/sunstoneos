@@ -35,6 +35,9 @@ static uint64_t tx_ready_at,completed_tx;
 static unsigned completed_dci,completed_slot;
 static uint64_t received_pa;
 static unsigned frame_sent,bulk_sent,hold_data,hold_control;
+/* Transaction errors the device causes: bulk IN TDs, and CLEAR_FEATURE(ENDPOINT_HALT) setups, it leaves unanswered
+ * through all three of the controller's retries (xHCI 1.2 section 4.10.2.3: code 4, the endpoint Halted). */
+static unsigned in_errors,clear_errors,clear_halts,clear_endpoint;
 static uint64_t seen_iso[A733_XHCI_ISOCH_TDS];
 static uint8_t configuration[4096],probe[48];
 static unsigned configuration_bytes;
@@ -168,6 +171,19 @@ static void generic_wire(void)
         if(!i&&hold_control&&e->kind==4)continue;
         if(e->pending==11)continue; /* Stopping: the stop ends this TD. */
         if(i&&(hold_data||(fixture_class==1&&hid_reports)||(fixture_class==2&&bulk_sent&&e->direction)||(fixture_class==4&&frame_sent)))continue;
+        if((i&&e->direction&&e->transfer_type==2&&in_errors)||
+           (!i&&e->kind==2&&clear_errors&&d->setup[0]==2&&d->setup[1]==1)){
+            if(i)--in_errors;else --clear_errors;
+            uint8_t *c=d->device+e->number*x->context_bytes;put32(c,(get32(c)&~7u)|2);
+            last_transfer[j][i]=e->pending_trb;event(32,e->pending_trb,4,i?e->length:8,e->number,d->slot);return;
+        }
+        if(!i&&e->kind==2&&d->setup[0]==2&&d->setup[1]==1){
+            /* CLEAR_FEATURE(ENDPOINT_HALT) reaches the device only once the host has reset its endpoint. */
+            assert(!d->setup[2]&&!d->setup[3]&&!d->setup[5]&&!d->setup[6]&&!d->setup[7]);
+            clear_endpoint=d->setup[4];++clear_halts;
+            for(unsigned k=1;k<A733_XHCI_ENDPOINTS;++k)if(d->endpoints[k].address==clear_endpoint)
+                assert((get32(d->device+d->endpoints[k].number*x->context_bytes)&7)==3);
+        }
         last_transfer[j][i]=e->pending_trb;++transfers;unsigned actual=e->length;
         if(!i){
             if(e->kind==2){memcpy(request,d->setup,8);++control_count;}
@@ -219,6 +235,30 @@ static uint64_t serial_in_trb(void)
         if(e->direction&&e->transfer_type==2&&e->pending==2)return e->pending_trb;}
     return 0;
 }
+/* The OS return's USB shutdown, as usb_return_poll in apps/os/client.c runs it: retire the service, stop the
+ * controller with the interrupt service around it while it drains, then let the service finish. 1 when it ends
+ * within 2 s of model time. */
+static int serial_return(void)
+{
+    os_usb_service_retire();int done=0;
+    const uint64_t deadline=m.now+2000000;
+    int h=0;
+    for(unsigned k=0;k<100000&&!done&&!n.failed&&m.now<deadline;++k){
+        /* As usb_return_poll: the interrupt service brackets the stop while it drains. */
+        m.now+=100;signal_irq();observe_role();wire();
+        const int draining=a733_xhci_stop_draining(&n.core);
+        if(draining&&n.core.irq_mode&&!n.core.irq_service&&(registers[0x1020/4]&1))assert(a733_xhci_interrupt_begin(&n.core)==1);
+        h=a733_xhci_stop(&n.core,deadline);
+        if(h<0)fprintf(stderr,"stop failed: fault line %u guard %u phase %u\n",n.core.fault_line,n.core.guard_fault,n.core.stop_phase);
+        assert(h>=0);
+        if(draining&&a733_xhci_stop_draining(&n.core)&&n.core.irq_service)assert(a733_xhci_interrupt_finish(&n.core)>=0);
+        if(!h)continue;
+        os_usb_serial_native_stopped();os_usb_service_stopped();os_usb_service_dispatch();
+        done=os_usb_service_idle();
+    }
+    if(!done)fprintf(stderr,"return waits: stop%d core_stop%u fault%u failed%u\n",h,n.core.stop_phase,n.core.fault_line,n.failed);
+    return done&&!n.failed;
+}
 /* Transfers carry no host deadline: a device may NAK for as long as it likes, a caller's cancel ends its own
  * transfer only, and a device that leaves mid-request fails that request, not the host. */
 static int serial_deadlines(const char *name,const struct ss_usb_serial_buffer *b)
@@ -268,6 +308,44 @@ static int serial_deadlines(const char *name,const struct ss_usb_serial_buffer *
         for(unsigned k=0;k<10000&&!r&&!n.failed;++k){serial_step();r=ss_usb_serial_config_result(2);}
         assert(r==1&&!n.failed);
         puts("PASS cancelled bulk OUT and control requests end for their callers only; the port keeps working");return 0;
+    }
+    if(!strcmp(name,"serial-in-error")||!strcmp(name,"serial-in-error-return")){
+        /* The device leaves a bulk IN unanswered through the controller's retries, as the ESP32 does while it tunes
+         * PSRAM with its caches off: the TD ends with a transaction error and the endpoint halts. The host resets the
+         * endpoint, moves its dequeue pointer past the TD, clears the device's halt and re-arms the IN, which then
+         * receives (entries 1796810022730254936-a52ad5c7 and 1796810266533320890-dc3698b6: IN stayed dead). The device
+         * still ignores the first CLEAR_FEATURE and TinyUSB's three resends of it; the host asks again a millisecond
+         * later. */
+        assert(ss_usb_serial_release(b->token)==1);os_usb_service_dispatch();
+        for(unsigned k=0;k<10000&&!serial_in_trb()&&!n.failed;++k)serial_step();
+        assert(serial_in_trb()&&!n.failed);
+        in_errors=1;clear_errors=!strcmp(name,"serial-in-error")?4:0;bulk_sent=0;const uint64_t halted_at=m.now;
+        if(!strcmp(name,"serial-in-error-return")){
+            /* The return after such an error (entry 1796810436316088341-ab725f6e failed in usb_return_wait). */
+            for(unsigned k=0;k<100&&in_errors&&!n.failed;++k)serial_step();
+            assert(!in_errors&&!n.failed);
+            assert(serial_return());
+            puts("PASS the return after a bulk IN transaction error completes");return 0;
+        }
+        struct ss_usb_serial_buffer again;int got=0;
+        for(unsigned k=0;k<20000&&got!=1&&!n.failed;++k){m.now+=100;serial_step();got=ss_usb_serial_acquire(&again);}
+        assert(got==1&&again.bytes==64&&!n.failed&&!in_errors&&!clear_errors&&clear_halts==1&&clear_endpoint==0x81);
+        assert(m.now>=halted_at+1000);
+        /* The halt record reaches the application: five halts (the IN, then the CLEAR_FEATURE four times), each a
+         * transaction error on a Halted endpoint, the last on EP0, and one clear accepted. */
+        struct ss_usb_serial_identity id={0};
+        for(unsigned k=0;k<100&&id.clears!=1;++k){serial_step();assert(ss_usb_serial_identity(&id)==1);}
+        assert(id.halts==5&&id.halt_code==4&&id.halt_endpoint==0&&id.halt_state==2&&id.clears==1);
+        for(unsigned k=0;k<64;++k)assert(again.data[k]==(uint8_t)(k*17+3));
+        puts("PASS a bulk IN halted by a transaction error is reset, cleared on the device and re-armed");return 0;
+    }
+    if(!strcmp(name,"serial-return-held")){
+        /* The return while a write and a control request wait on a device that NAKs both. */
+        tx_ready_at=UINT64_MAX;hold_control=1;
+        assert(ss_usb_serial_write(1,b->data,b->bytes)==1&&ss_usb_serial_control(1,3)==1);serial_idle(100000);
+        assert(!n.failed&&ss_usb_serial_write_result(1,&actual)==0&&ss_usb_serial_config_result(1)==0);
+        assert(serial_return());
+        puts("PASS the return ends a write and a control request the device holds");return 0;
     }
     if(!strcmp(name,"serial-lost-control")){
         /* The device leaves while its control request's status stage is NAKed, as the ESP32 does when DTR/RTS reset

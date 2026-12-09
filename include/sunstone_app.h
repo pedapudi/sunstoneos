@@ -515,11 +515,16 @@ int ss_usb_serial_control(uint64_t sequence, unsigned lines);
  * empty when the device has none or refuses it in US English, language 0x0409, and cut at 63 bytes on a character
  * boundary) and an attachment number. The number increases on every attach, so a device that resets and enumerates
  * again reads a new one. 1 when a device is attached and identified, 0 while none is (or its identity is still being
- * read), -1 when the session does not grant usb-serial. */
+ * read), -1 when the session does not grant usb-serial. The halt record counts the device's endpoint halts during this
+ * attachment, a transaction error, babble or STALL that the host recovered (Reset Endpoint, Set TR Dequeue,
+ * CLEAR_FEATURE(ENDPOINT_HALT), the transfer submitted again): the last halt's xHCI completion code (3 babble, 4
+ * transaction error, 6 STALL), endpoint address and endpoint context state when it was reported (2 Halted), and the
+ * clears the device accepted. */
 struct ss_usb_serial_identity {
     uint64_t attachment;
     uint16_t vid, pid;
     char serial[64];
+    uint32_t halts, halt_code, halt_endpoint, halt_state, clears;
 };
 int ss_usb_serial_identity(struct ss_usb_serial_identity *identity);
 struct ss_usb_frame_slice { const uint8_t *data; size_t bytes; };

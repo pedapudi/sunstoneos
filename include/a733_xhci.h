@@ -82,9 +82,10 @@ struct a733_xhci_endpoint {
     uint64_t ring_pa,bounce_pa,pending_trb,deadline;
     unsigned number,address,packet,index,cycle,opened,configured,pending;
     unsigned dma_active,dma_offset,dma_shared;
-    unsigned kind,direction,length,aborted,transfer_type,interval,burst; /* pending:0 idle,1 queued,2 on ring,3 reset recovery,4 dequeue recovery,5 halted by transaction error, awaiting recovery,6 isochronous TDs on ring,7 awaiting bulk clear,8 stop idle bulk,9 configure idle bulk,10 cancel: Stop Endpoint due,11 cancel: Stop Endpoint issued. */
+    unsigned kind,direction,length,aborted,transfer_type,interval,burst; /* pending:0 idle,1 queued,2 on ring,3 reset recovery,4 dequeue recovery,5 halted, recovery queued behind another endpoint's,6 isochronous TDs on ring,7 awaiting bulk clear,8 stop idle bulk,9 configure idle bulk,10 cancel: Stop Endpoint due,11 cancel: Stop Endpoint issued. */
     /* A recovery's caller result: cancel set by a733_xhci_cancel (result 3, with cancel_bytes sent for OUT), error the
-     * result of a TD that ended by a transaction error (2) or a STALL during a cancel (1). */
+     * result of a TD that halted its endpoint (2 transaction error or babble, 1 STALL), with cancel_bytes the bytes the
+     * device moved before it. */
     unsigned cancel,error,cancel_bytes;
     unsigned quiet; /* The cancel came from TinyUSB's abort, which already completed the request: no notice follows. */
 };
@@ -101,6 +102,9 @@ struct a733_xhci_device {
     unsigned hub,hub_ports,hub_ttt,hub_mtt,hub_configured;
     unsigned read_recovery; /* One bulk STALL admitted by a mounted READ10 owner. */
     unsigned recovering; /* Endpoint index+1 while reset/clear/dequeue is serialized. */
+    /* Halted endpoints this attachment: the count, and the last one's completion code, endpoint address and endpoint
+     * context state when its event arrived. */
+    unsigned halts,halt_code,halt_endpoint,halt_state;
     unsigned detach,stopping; /* detach:1 stopping endpoints,2 disabling slot; stopping:endpoint index+1. */
     uint8_t setup[8];
     struct a733_xhci_endpoint endpoints[A733_XHCI_ENDPOINTS];
