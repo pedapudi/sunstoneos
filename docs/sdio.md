@@ -285,6 +285,22 @@ issue until the owner saw it end, against about 131 us of wire, so the card
 rarely holds DAT0 at data-over, and then only briefly. Before, a held DAT0 cost
 a 50 us observation and another owner pass.
 
+Run `1796859945196202895-83abccf1` measured this against run `cd122e86`, with the
+same image flags and client. In the first current-flow upload a CMD52 took
+5.3 us from issue to the transport seeing it end, against 14.9 us. A transmit
+cycle (count reading, write, status read) took one wake, and the owner's time
+per transfer fell from 501 us to 135 us. Frames per transfer fell from 8.55 to
+1.0 in every phase, though. The frames had been packed while the owner waited
+on these wakes. Without that wait the transport sends each frame as soon as it
+is queued. The chip then sends single-frame PPDUs and holds no queue to
+aggregate, as in the reference upload of
+[radio service stages](designs/radio-service-stages.md), which sent 1.1 MPDUs
+per A-MPDU at one frame per transfer. The uploads fell to 36 and 77 Mbit/s
+(from 78 and 88), and the download to 12 Mbit/s (from 66), with 81 TCP
+retransmissions. The owner's time per frame rose from 59 us to 135 us. A
+transfer needs a batching rule of its own before this can replace the slower
+path.
+
 ## SDIO interrupt acknowledgement belongs to the function owner
 
 The raw SDIO interrupt bit is separate from command completion. Polls retain
