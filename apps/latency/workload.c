@@ -80,8 +80,10 @@ static struct load_slot load[LATENCY_CORES];
 static _Alignas(64) volatile uint64_t memory[LATENCY_CORES][LATENCY_BYTES_PER_CORE / 8];
 #else
 static volatile uint64_t (*memory)[LATENCY_BYTES_PER_CORE / 8];
+/* The traffic memory is taken while the application runs (latency_main), after the load workers exist: they wait for it. */
+static atomic_uint memory_bound;
 void latency_workload_bind(void *buffer)
-{ memory = buffer; }
+{ memory = buffer; atomic_store_explicit(&memory_bound, 1, memory_order_release); }
 #endif
 static StaticTask_t wake_state[LATENCY_CORES], load_state[LATENCY_CORES];
 static StackType_t wake_stack[LATENCY_CORES][1024], load_stack[LATENCY_CORES][1024];
@@ -495,6 +497,7 @@ static void load_worker(void *argument)
 {
     unsigned c = (unsigned)(uintptr_t)argument;
 #ifndef SUNSTONE_LATENCY_MODEL
+    while (!atomic_load_explicit(&memory_bound, memory_order_acquire)) vTaskDelay(1);
     for (unsigned i = 0; i < LATENCY_BYTES_PER_CORE / 8; ++i) memory[c][i] = 0;
 #endif
     atomic_store_explicit(&load[c].ready, 1, memory_order_release);

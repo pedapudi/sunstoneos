@@ -766,7 +766,7 @@ def main():
         return image.build(application, wraps=['board_service_blocked_until'])
 
     def build_heap(name, manifest):
-        """An application whose heap is above the linked limit, so that the ledger serves it (step 1 of
+        """An application whose heap grows beyond the linked 4096 bytes, so that the ledger serves it (step 1 of
         docs/designs/application-memory-layout.md). The C library's sbrk is linked in; its allocator is not."""
         image = Image(out / name, extra_defines=['-DQEMU_OS_UPPER=1'], extra_sources=['runtime/newlib.c'])
         application = image.application('heap-test', ['checks/qemu-os/heap-main.c'], manifest)
@@ -778,13 +778,6 @@ def main():
         application = image.application('heap-test', ['checks/qemu-os/heap-ctor-main.c'], manifest)
         return image.build(application)
 
-    def build_heap_early(name, manifest):
-        """The same application, with a call of sbrk before the admission, as a static constructor would make."""
-        image = Image(out / name, extra_defines=['-DQEMU_OS_UPPER=1'],
-                      extra_sources=['runtime/newlib.c', 'checks/qemu-os/heap-early.c'])
-        application = image.application('heap-test', ['checks/qemu-os/heap-main.c'], manifest)
-        return image.build(application, wraps=['os_large_prepare'])
-
     def build_usb_race():
         """An application that is started while the transport becomes ready between its liveness test and its wait."""
         image = Image(out / 'build-usb-race', extra_sources=['checks/qemu-os/usb-race.c'])
@@ -793,7 +786,7 @@ def main():
         return image.build(application, wraps=['board_service_blocked_until'])
 
     def build_slot1():
-        """An application with a manifest region in level-1 slot 1 above the EL0 window."""
+        """An application with memory in level-1 slot 1 above the EL0 window."""
         image = Image(out / 'build-slot1', extra_defines=['-DQEMU_OS_UPPER=1'])
         application = image.application('slot1-test', ['checks/qemu-os/slot1-main.c'], ROOT / 'checks/qemu-os/slot1-manifest.json')
         return image.build(application)
@@ -811,9 +804,9 @@ def main():
         return image.build(application)
 
     def build_upper():
-        """The same application with its region in level-1 slot 2, above the unmapped hole (step 6b)."""
-        image = Image(out / 'build-upper', extra_defines=['-DQEMU_OS_UPPER=1'])
-        application = image.application('slot1-test', ['checks/qemu-os/slot1-main.c'], ROOT / 'checks/qemu-os/upper-manifest.json')
+        """The same application taking 1 GiB, which lies in level-1 slot 2, above the unmapped hole (step 6b)."""
+        image = Image(out / 'build-upper', extra_defines=['-DQEMU_OS_UPPER=1', '-DSLOT1_BYTES=0x40000000'])
+        application = image.application('slot1-test', ['checks/qemu-os/slot1-main.c'], ROOT / 'checks/qemu-os/slot1-manifest.json')
         return image.build(application)
 
     def build_facts():
@@ -845,12 +838,10 @@ def main():
         large_6g_elf = pool.submit(build_6g, 'build-large-6g', out / 'large-6g-manifest.json')
         storage_write_elf = pool.submit(build_storage_write)
         heap_elf = pool.submit(build_heap, 'build-heap', ROOT / 'checks/qemu-os/heap-manifest.json')
-        heap_big_elf = pool.submit(build_heap, 'build-heap-too-big', ROOT / 'checks/qemu-os/heap-too-big-manifest.json')
-        heap_early = pool.submit(build_heap_early, 'build-heap-early', ROOT / 'checks/qemu-os/heap-manifest.json')
         heap_ctor = pool.submit(build_heap_ctor, 'build-heap-ctor', ROOT / 'checks/qemu-os/heap-manifest.json')
         slot1_elf = pool.submit(build_slot1).result()
         slot1_direct_elf = pool.submit(build_slot1_direct).result()
-        heap_elf, heap_big_elf, heap_early_elf = heap_elf.result(), heap_big_elf.result(), heap_early.result()
+        heap_elf = heap_elf.result()
         notify_elf = pool.submit(build_notify).result()
         no_manifest_elf = pool.submit(build_no_manifest).result()
         hello_no_manifest_elf = pool.submit(build_hello_no_manifest).result()
@@ -1184,33 +1175,32 @@ def main():
     c.require(c.main is None and not lines(c.output, 'LARGE-ADMITTED'), 'the application started although the ledger refused its regions')
     c.require(c.failure is not None, 'the refusal left no failure record')
 
-    # A heap above the linked limit is a ledger region (step 1 of docs/designs/application-memory-layout.md). The
-    # memory behind it holds a pattern before the boot; the heap must reach the application zeroed.
+    # The heap beyond the linked 4096 bytes grows from the ledger (step 1 of docs/designs/application-memory-layout.md). The
+    # memory the ledger hands out may hold a pattern from an earlier owner; the heap must reach the application zeroed.
     stale = bytes([0xa5]) * (8 << 20)
+    stale_at = [(0x50000000, stale), (0x50800000, stale), (0x51000000, stale)]
     heap_input = lambda mode: struct.pack('<Q', mode) + bytes(4088)
-    c = run_case('heap-from-ledger', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G', [(0x50000000, stale)])
+    c = run_case('heap-from-ledger', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G', stale_at)
     c.clean()
-    admitted = lines(c.output, 'LARGE-ADMITTED')
-    c.require(len(admitted) == 1 and (int(admitted[0]['base'], 16), int(admitted[0]['bytes'], 16)) == (0x50000000, 8 << 20)
-              and admitted[0]['state'] == '2' and admitted[0]['asid'] == '1',
-              'heap admission differs: %s' % [a['line'] for a in admitted])
     c.require(c.finished is not None and c.finished['status'] == '1', 'the heap application did not finish')
-    tag, base, size, peak, error = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
-    c.require(tag == 0x48454150204f4b and base == 0x50000000 and size == 8 << 20 and peak == 8 << 20 and error == 12,
-              'heap result tag %#x base %#x bytes %#x peak %#x errno %d' % (tag, base, size, peak, error))
+    tag, base, peak, error, linked = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
+    # The first block is 2 MiB aligned and above the linked heap; the break reached 3 MiB: the first block's 1 MiB, then
+    # 2 MiB more that cross into a second block at its end. The request for more memory than the machine has failed with ENOMEM.
+    c.require(tag == 0x48454150204f4b and base and not base & 0x1fffff and peak == 3 << 20 and error == 12,
+              'heap result tag %#x base %#x peak %#x errno %d' % (tag, base, peak, error))
+    heap_base = base
     # A task that is in no application space creates a task: the child stays out, and its read of the heap is a
     # permission fault at the first byte.
-    c = run_case('heap-other-space-faults', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(1), '4G', [(0x50000000, stale)])
+    c = run_case('heap-other-space-faults', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(1), '4G', stale_at)
     c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == 0x50000000 and int(c.failure['site'], 16) == 0x800e4e24,
-              'heap fault address %s, site %s' % (c.failure['value'], c.failure['site']))
-    # The application's writable space ends at the heap: a write to the next byte, a kernel block or memory the OS maps
+    c.require(int(c.failure['value'], 16) == heap_base, 'heap fault address %s, the heap starts at %#x' % (c.failure['value'], heap_base))
+    # The application's writable space ends at the heap's block: a write to the next byte, memory the OS holds or maps
     # read-only (the thermal reading table), is a permission fault.
-    c = run_case('heap-end-faults', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(2), '4G', [(0x50000000, stale)])
+    c = run_case('heap-end-faults', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(2), '4G', stale_at)
     c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == 0x50800000, 'the byte after the heap faults at %s' % c.failure['value'])
+    c.require(int(c.failure['value'], 16) == heap_base + (2 << 20), 'the byte after the heap block faults at %s, expected %#x' % (c.failure['value'], heap_base + (2 << 20)))
     # A worker attached to the application's space writes the heap and the main task reads it.
-    c = run_case('heap-worker-shares', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(3), '4G', [(0x50000000, stale)])
+    c = run_case('heap-worker-shares', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(3), '4G', stale_at)
     c.clean()
     tag, base, size, peak, fold = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
     expected_fold = 0
@@ -1218,47 +1208,44 @@ def main():
         expected_fold ^= (0x9e3779b97f4a7c15 * (i + 1)) & (2 ** 64 - 1)
     c.require(tag == 0x48454150204f4b and fold == expected_fold and peak == 1, 'worker result %#x fold %#x, expected %#x; writer shares the main task tag: %d' % (tag, fold, expected_fold, peak))
     # A task of a task of the application creates a task that writes the heap: no call puts any of them in the space.
-    c = run_case('heap-grandchild-shares', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(4), '4G', [(0x50000000, stale)])
+    c = run_case('heap-grandchild-shares', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(4), '4G', stale_at)
     c.clean()
     tag, base, size, peak, fold = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
     c.require(tag == 0x48454150204f4b and fold == expected_fold and peak == 1, 'grandchild result %#x fold %#x, expected %#x; writer shares the main task tag: %d' % (tag, fold, expected_fold, peak))
-    # The linked heap has handed out a byte before the admission, as a static constructor that calls malloc would
-    # make it: the heap of the ledger cannot replace it, so the application does not start.
-    c = run_case('heap-after-early-sbrk', heap_early_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G', [(0x50000000, stale)])
-    c.require(c.main is None and c.failure is not None, 'the application started although the linked heap was already in use')
-    # A static constructor that takes memory from sbrk runs after the admission attached the region as the heap: its block is
-    # the first 4096 bytes of the region, zero although the memory held a pattern, and the main task's block follows it.
-    c = run_case('heap-constructor-allocates', heap_ctor.result(), scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G', [(0x50000000, stale)])
+    # A static constructor that takes memory from sbrk runs before the scheduler, where the ledger cannot serve: its block is
+    # the start of the linked heap, zero, and the main task's block follows it in the same heap.
+    c = run_case('heap-constructor-allocates', heap_ctor.result(), scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G', stale_at)
     c.clean()
-    tag, block, dirty, own, peak = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
-    c.require(tag == 0x4354524f48454150 and block == 0x50000000 and dirty == 0 and own == 0x50001000 and peak == 8192,
-              'constructor result tag %#x block %#x dirty %d main block %#x peak %d' % (tag, block, dirty, own, peak))
-    # A manifest region above the 48 MiB window lies in level-1 slot 1 and is mapped for its application alone.
-    c = run_case('region-in-slot-1', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G')
+    tag, block, dirty, own, peak, linked = struct.unpack('<6Q', bytes.fromhex(c.finished['result']))
+    c.require(tag == 0x4354524f48454150 and block == linked and dirty == 0 and own == linked + 1024 and peak == 2048,
+              'constructor result tag %#x block %#x dirty %d main block %#x peak %d linked heap %#x' % (tag, block, dirty, own, peak, linked))
+    # Memory that ss_memory_acquire takes above the 48 MiB window lies in level-1 slot 1 and is mapped for its application alone.
+    c = run_case('memory-in-slot-1', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G')
     c.clean()
     admitted = lines(c.output, 'LARGE-ADMITTED')
     tag, address, size, fold = struct.unpack('<4Q', bytes.fromhex(c.finished['result']))
     expected_fold = 0xffffffffffffffff
     for i in range(0, (64 << 20) // 8, 512):
         expected_fold ^= (0x9e3779b97f4a7c15 * (i + 1)) & (2 ** 64 - 1)
-    c.require(tag == 0x534c4f5431 and address == 0x51000000 and size == 64 << 20 and fold == expected_fold,
-              'slot 1 region result %#x at %#x, %#x bytes, fold %#x' % (tag, address, size, fold))
-    c = run_case('region-in-slot-1-end-faults', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(1), '4G')
+    c.require(tag == 0x534c4f5431 and 0x48000000 <= address and address + size <= 0x79000000 and not address & 0x1fffff
+              and size == 64 << 20 and fold == expected_fold,
+              'slot 1 memory result %#x at %#x, %#x bytes, fold %#x' % (tag, address, size, fold))
+    c = run_case('memory-in-slot-1-end-faults', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(1), '4G')
     c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == 0x55000000, 'the byte after the slot 1 region faults at %s' % c.failure['value'])
+    c.require(int(c.failure['value'], 16) == address + size, 'the byte after the slot 1 memory faults at %s, expected %#x' % (c.failure['value'], address + size))
 
-    # A manifest region from 0x80000000: level-1 slot 2, mapped for its application alone; the byte after it is a kernel block.
-    c = run_case('region-in-upper', upper_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G')
+    # 1 GiB: level-1 slot 2, mapped for its application alone; the byte after it is a kernel block.
+    c = run_case('memory-in-upper', upper_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(0), '4G')
     c.clean()
     tag, address, size, fold = struct.unpack('<4Q', bytes.fromhex(c.finished['result']))
     expected_fold = 0xffffffffffffffff
-    for i in range(0, (64 << 20) // 8, 512):
+    for i in range(0, (1 << 30) // 8, 512):
         expected_fold ^= (0x9e3779b97f4a7c15 * (i + 1)) & (2 ** 64 - 1)
-    c.require(tag == 0x534c4f5431 and address == 0x88000000 and size == 64 << 20 and fold == expected_fold,
-              'upper region result %#x at %#x, %#x bytes, fold %#x' % (tag, address, size, fold))
-    c = run_case('region-in-upper-end-faults', upper_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(1), '4G')
+    c.require(tag == 0x534c4f5431 and address >= 0x80000000 and not address & 0x3fffffff and size == 1 << 30 and fold == expected_fold,
+              'upper memory result %#x at %#x, %#x bytes, fold %#x' % (tag, address, size, fold))
+    c = run_case('memory-in-upper-end-faults', upper_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(1), '4G')
     c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == 0x8c000000, 'the byte after the upper region faults at %s' % c.failure['value'])
+    c.require(int(c.failure['value'], 16) == address + size, 'the byte after the upper memory faults at %s, expected %#x' % (c.failure['value'], address + size))
 
     # The main stack comes from upper memory with an unmapped guard block below it: an overflow is an EL0 fault in the guard.
     # Admission takes the thermal reading table's block (0x50000000) first, then the result record's (0x50200000,

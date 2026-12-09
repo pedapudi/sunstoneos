@@ -57,6 +57,9 @@ earlier = subprocess.check_output(['git', '-C', str(here), 'show', 'd4cd997d:app
 earlier = earlier.replace('#include "result.h"', '#include "result.h"\n#include "portable.h"', 1)
 earlier = re.sub(r'static uint64_t counter\(void\)\n\{.*?\n\}\n', '#define counter bw_counter\n', earlier, count=1, flags=re.S)
 earlier = earlier.replace('__asm__ volatile("yield")', 'bw_relax()').replace('__asm__ volatile("dsb ish" ::: "memory");', 'bw_publish();')
+# The earlier source took its buffer from a manifest region; the machinery under test is the task protocol, so it takes it as the current one does.
+earlier = earlier.replace('    buffer = g->regions[DRAM_BANDWIDTH_REGION_BUFFER].base;\n    if (g->regions[DRAM_BANDWIDTH_REGION_BUFFER].bytes < BW_BUFFER_BYTES) ss_fail(0xb703);\n',
+                          '    void *taken;\n    if (ss_memory_acquire(BW_BUFFER_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &taken) != SS_MEMORY_OK) ss_fail(0xb703);\n    buffer = taken;\n    (void)g;\n')
 earlier = earlier.replace('__asm__ volatile("mrs %0,cntfrq_el0" : "=r"(result.counter_hz));', 'result.counter_hz = bw_counter_hz();')
 (a.build / 'main-earlier.c').write_text(earlier)
 legacy = build(a.build / 'main-earlier.c', 'bandwidth-protocol-earlier')

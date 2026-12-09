@@ -39,8 +39,8 @@ def main():
     result = check(elf)
     assert result['region_initializers'] == 0
     cases = ['empty-os-without-application-manifest', 'public-header-lifetime-reference']
-    # With no application, an initializer has no valid region index even when
-    # the object inventory and immutable section bounds agree with its bytes.
+    # An initializer record is refused even when the object inventory and
+    # immutable section bounds agree with its bytes: allocation zeroes memory.
     initializer = args.output / 'initializer.c'
     initializer.write_text('__attribute__((used,section("sunstone_region_initializers"),aligned(8)))\n'
                            'const struct {unsigned index,reserved;unsigned long size;} init={0,0,8};\n')
@@ -55,8 +55,8 @@ def main():
     changed.data += struct.pack('<IIQ', 0, 0, 8)
     stop = next(s for s in changed.symbols if s['name'] == '__stop_sunstone_region_initializers')
     stop['value'] = section[3] + 16
-    refused(lambda: check(changed, initializer_obj), 'region initializer index', kind=AssertionError)
-    cases.append('initializer-without-manifest-refused')
+    refused(lambda: check(changed, initializer_obj), 'region initializers are gone', kind=AssertionError)
+    cases.append('initializer-refused')
     sealed = next(s['value'] for s in elf.symbols if s['name'] == 'os_sealed')
     for name, field, value in (
             ('session-word', 'value', sealed),

@@ -29,45 +29,6 @@
         "read"
       ],
       "bytes": 4096
-    },
-    {
-      "name": "gpu_input",
-      "kind": "work",
-      "access": [
-        "read",
-        "write",
-        "gpu-read"
-      ],
-      "bytes": 2097152
-    },
-    {
-      "name": "gpu_output",
-      "kind": "work",
-      "access": [
-        "read",
-        "gpu-write"
-      ],
-      "bytes": 4194304
-    },
-    {
-      "name": "stream",
-      "kind": "work",
-      "access": [
-        "read",
-        "write",
-        "scratch"
-      ],
-      "bytes": 37748736
-    },
-    {
-      "name": "chase",
-      "kind": "work",
-      "access": [
-        "read",
-        "write",
-        "scratch"
-      ],
-      "bytes": 16777216
     }
   ],
   "gpu": {

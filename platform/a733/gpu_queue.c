@@ -58,9 +58,9 @@ static int admit_programs(void *ctx, const struct pvr_compute_program_config *p)
 }
 
 struct pvr_compute_queue *a733_gpu_queue_prepare(struct a733_gpu_queue *s, struct a733_gpu_reserved *g,
-    struct pvr_gpu_service *service, uint32_t owner, const struct ss_region *regions, uint32_t count)
+    struct pvr_gpu_service *service, uint32_t owner, int (*lease_of)(uint64_t, uint64_t *, unsigned *))
 {
-    if (!s || !g || !service || !owner || s->stage || !regions || !count ||
+    if (!s || !g || !service || !owner || s->stage || !lease_of ||
         (uintptr_t)s % _Alignof(struct a733_gpu_queue) ||
         xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED ||
         !private_image((uintptr_t)s, sizeof(*s)) || !private_image((uintptr_t)service, sizeof(*service)) ||
@@ -76,8 +76,8 @@ struct pvr_compute_queue *a733_gpu_queue_prepare(struct a733_gpu_queue *s, struc
     s->stage = ACQUIRED;
     if (!acquire(g->nc_pool, owner, (PVR_COMPUTE_QUEUE_OBJECTS + A733_GPU_QUEUE_JOB_PAGES - 1u) * PAGE, &s->firmware_lease, &s->firmware_extent))
         return failed(s, g);
-    s->firmware = g; s->owner = owner; s->region_count = count;
-    s->regions = regions;
+    s->firmware = g; s->owner = owner;
+    s->lease_of = lease_of;
     struct pvr_compute_queue *q = &s->component;
     q->owner = s;
     q->job_cpu = (unsigned char *)s->payload_extent.cpu;
@@ -125,38 +125,26 @@ int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_conte
     unsigned count = 0;
     for (unsigned i = 0; i < c->lease_count; ++i) {
         const struct gpu_queue_lease_request *r = &c->lease[i];
-        if (r->region >= s->region_count || r->reserved) return 0;
-        const struct ss_region *region = &s->regions[r->region];
-        uint64_t bytes = (region->bytes + BLOCK - 1) & ~(BLOCK - 1);
-        if (r->bytes) { if (r->bytes > bytes || (r->bytes & (BLOCK - 1))) return 0; bytes = r->bytes; }
-        unsigned a = region->access;
-        if (!bytes || !region->bytes || region->bytes > (UINT64_C(1) << 36) || (region->address & (BLOCK - 1)) ||
-            region->address >= (UINT64_C(1) << 36) || bytes > (UINT64_C(1) << 36) - region->address ||
+        /* The memory is the application's, taken with a GPU bit (os_large_gpu_lease): the ledger keeps it apart from
+         * every other extent, the image and the pools, and never gives it back while the session runs. */
+        uint64_t held; unsigned a;
+        if (!s->lease_of(r->address, &held, &a)) return 0;
+        uint64_t bytes = held;
+        if (r->bytes) { if (r->bytes > held || (r->bytes & (BLOCK - 1))) return 0; bytes = r->bytes; }
+        const uint64_t address = r->address;
+        if (!bytes || (address & (BLOCK - 1)) || (bytes & (BLOCK - 1)) ||
+            address >= (UINT64_C(1) << 36) || bytes > (UINT64_C(1) << 36) - address ||
             !(a & SS_ACCESS_READ) || !(a & (SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE)) ||
             ((a & SS_ACCESS_WRITE) && (a & SS_ACCESS_GPU_WRITE)) ||
             (a & ~(SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE))) return 0;
-        /* GPU pages and the CPU read-only view cover the rounded lease.
-         * An unleased manifest region still owns every byte it declares. */
-        for (unsigned j = 0; j < s->region_count; ++j) {
-            const struct ss_region *other = &s->regions[j];
-            if (j != r->region && !a733_extents_disjoint_checked(region->address, bytes,
-                    other->address, other->bytes)) return 0;
-        }
         for (unsigned j = 0; j < i; ++j)
-            if (!a733_extents_disjoint_checked(region->address, bytes, q->lease[j].address, q->lease[j].bytes)) return 0;
-        if (!a733_extents_disjoint_checked(region->address,bytes,UINT64_C(0x41000000),
-                (uintptr_t)__device_pool_end-UINT64_C(0x41000000)) ||
-            !a733_extents_disjoint_checked(region->address,bytes,(uintptr_t)__uncached_pool_start,
-                (uintptr_t)__uncached_pool_end-(uintptr_t)__uncached_pool_start) ||
-            !a733_gpu_identity_mapped(region->address, bytes, 0xff, !!(a & SS_ACCESS_WRITE))) return 0;
-        /* GPU output must have no CPU write translation, including at EL1. */
-        if (a & SS_ACCESS_GPU_WRITE) for (uint64_t off=0;off<bytes;off+=PAGE) {
-            struct aarch64_translation writable;
-            if (aarch64_device_translate((uintptr_t)(region->address+off),1,&writable)) return 0;
-        }
-        q->lease[i] = (struct gpu_queue_lease_info){region->address, bytes, a, 0};
+            if (!a733_extents_disjoint_checked(address, bytes, q->lease[j].address, q->lease[j].bytes)) return 0;
+        /* GPU output has no CPU write translation in the application's space, at EL0 or EL1: the memory was mapped
+         * read-only there (app_space_set_access). The kernel's own view writes it only to zero it, before the clean. */
+        if (!a733_gpu_identity_mapped(address, bytes, 0xff, !!(a & SS_ACCESS_WRITE))) return 0;
+        q->lease[i] = (struct gpu_queue_lease_info){address, bytes, a, 0};
         /* BRN 71317 forbids data pages larger than 256 KiB on this BVNC. */
-        s->maps[count++] = (struct pvr_gpu_mapping){region->address, region->address, bytes, 18,
+        s->maps[count++] = (struct pvr_gpu_mapping){address, address, bytes, 18,
             ((a & SS_ACCESS_GPU_WRITE) ? 0 : PVR_GPU_VM_READ_ONLY) |
             ((a & (SS_ACCESS_WRITE | SS_ACCESS_GPU_WRITE)) ? PVR_GPU_VM_SLC_BYPASS : 0)};
     }

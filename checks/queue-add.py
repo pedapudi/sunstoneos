@@ -32,6 +32,14 @@ static jmp_buf done;
 #endif
 static unsigned mode, fail_at, creates, submits, waits, closes, terminal, progress, attempts, delays;
 static uint32_t input[130], output[67];
+static unsigned acquires;
+int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
+{
+    /* The input, which the CPU fills and the GPU reads, then the output, which the GPU writes and the CPU only reads. */
+    if(!acquires++) { assert(bytes == 520 && access == (SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ)); *base = input; }
+    else { assert(bytes == 260 && access == (SS_MEMORY_READ | SS_MEMORY_GPU_WRITE)); *base = output; }
+    return SS_MEMORY_OK;
+}
 int gpu_queue_context_create(const struct gpu_queue_context_config *c, uint32_t ticks,
                             struct gpu_queue_context *ctx, struct gpu_queue_lease_info *info)
 {
@@ -39,8 +47,8 @@ int gpu_queue_context_create(const struct gpu_queue_context_config *c, uint32_t 
     assert(ticks && c->lease_count == 2 && c->job_us == 200000);
     assert(c->program->abi == GPU_QUEUE_ABI_GRID_INLINE && c->program->coefficients == 3);
     assert(c->program->local_size[0] == 32 && c->program->code_bytes > 0);
-    assert(c->lease[0].region == QUEUE_ADD_REGION_OUTPUT && c->lease[1].region == QUEUE_ADD_REGION_INPUT);
-    assert(!c->lease[0].bytes && !c->lease[1].bytes);
+    assert(c->lease[0].address == (uintptr_t)output && c->lease[1].address == (uintptr_t)input);
+    assert(!c->lease[0].bytes && !c->lease[1].bytes);   /* the whole allocation */
     if(mode == 2) return GPU_QUEUE_REFUSED;
     *ctx = (struct gpu_queue_context){.generation=19, .client=0};
     info[0] = (struct gpu_queue_lease_info){.address=(uintptr_t)output, .bytes=2097152};
@@ -113,10 +121,7 @@ static void scenario(void *arg)
 {
     char **argv = arg;mode=(unsigned)strtoul(argv[1],0,10);fail_at=(unsigned)strtoul(argv[2],0,10);
     assert(fail_at >= 1 && fail_at <= QUEUE_ADD_JOBS);
-    struct ss_span spans[2];
-    struct ss_grant g={.devices=SS_DEVICE_GPU,.region_count=2,.regions=spans};
-    spans[QUEUE_ADD_REGION_INPUT]=(struct ss_span){input,sizeof(input)};
-    spans[QUEUE_ADD_REGION_OUTPUT]=(struct ss_span){output,260};
+    struct ss_grant g={.devices=SS_DEVICE_GPU};
     output[65]=0x12345678;output[66]=0x87654321;
     if(mode == 1) g.devices=0;
     if(!setjmp(done)) queue_add_main(&g);
