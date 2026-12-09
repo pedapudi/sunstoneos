@@ -11,8 +11,10 @@ struct aic8800_wifi_config {
      * policy. They do not create regulatory authority or authorize board testing.
      * Profile 1 uses the pinned D80 default power table and real calibration
      * request, no file/xtal/offset overrides. Channels are copied, then immutable.
-     * Every channel must carry NO_IR=1; optional RADAR=4 is preserved. */
-    uint64_t rf_profile_record, channel_policy_record, command_timeout;
+     * Every channel must carry NO_IR=1; optional RADAR=4 is preserved.
+     * unused: not read. It held a per-run confirmation bound, which is now the vendor's (AIC8800_WIFI_CONFIRM_MS); the
+     * field keeps the radio profile's layout, so a producer's value there changes nothing. */
+    uint64_t rf_profile_record, channel_policy_record, unused;
     unsigned profile, channel_count;
     struct aic8800_wifi_channel channels[AIC8800_WIFI_CHANNELS];
     /* Station power save requested from management configuration, one of
@@ -76,7 +78,7 @@ struct aic8800_wifi {
     const void *owner;
     enum aic8800_wifi_state state;
     enum aic8800_wifi_error error;
-    uint64_t last_now, deadline, command_deadline, completion_deadline;
+    uint64_t last_now, deadline, command_deadline, completion_deadline, confirm_ticks;
     uint32_t calibration_addresses[4], version[6];
     struct aic8800_wifi_scan_result result;
     struct aic8800_wifi_scan_summary summary;
@@ -97,7 +99,10 @@ struct aic8800_wifi {
  * retained after fault. READY means management initialized, not association.
  * Serialized privileged owner; no reentry. No arbitrary command or RF writes. */
 int aic8800_wifi_init(struct aic8800_wifi *, const struct aic8800_wifi_config *);
-int aic8800_wifi_claim(struct aic8800_wifi *, const void *owner, uint64_t now, uint64_t deadline);
+/* Every management command waits for its confirmation up to AIC8800_WIFI_CONFIRM_MS, the vendor's bound for SDIO
+ * (rwnx_cmds.h RWNX_80211_CMD_TIMEOUT_MS), and never past the worker's deadline. ticks_per_ms: the owner's clock rate. */
+#define AIC8800_WIFI_CONFIRM_MS 6000u
+int aic8800_wifi_claim(struct aic8800_wifi *, const void *owner, uint64_t now, uint64_t deadline, uint64_t ticks_per_ms);
 int aic8800_wifi_scan(struct aic8800_wifi *, const void *owner, uint64_t now, uint64_t deadline);
 /* Only the serialized transport owner admits these operations. Association
  * never means network readiness; WPA2 remains SECURITY_PENDING. */

@@ -101,11 +101,11 @@ static void run_scan(void)
 /* Confirmation lengths, as the reference's command manager reads them (rwnx_cmds.c copies param_len as sent and the
  * handlers read only their fields): each message is accepted at the bytes this driver reads and refused one byte
  * shorter. Longer messages keep the bytes read; the station payload and the security copy stay within their storage. */
-static struct aic8800_wifi_config length_config={.rf_profile_record=1,.channel_policy_record=2,.command_timeout=100,
+static struct aic8800_wifi_config length_config={.rf_profile_record=1,.channel_policy_record=2,
     .profile=1,.channel_count=1,.channels={{2412,0,1,17}}};
 static enum aic8800_codec_result length_case(struct aic8800_wifi *w,unsigned phase,uint16_t id,const uint8_t *p,unsigned n)
 {
-    memset(w,0,sizeof(*w));assert(aic8800_wifi_init(w,&length_config));assert(aic8800_wifi_claim(w,&transport,1,100000));
+    memset(w,0,sizeof(*w));assert(aic8800_wifi_init(w,&length_config));assert(aic8800_wifi_claim(w,&transport,1,100000,1));
     w->state=AIC8800_WIFI_WAITING;w->phase=phase;w->expected_cfm=phase==13?0x1009:(phase==14?0x1801:id);
     w->vif=1;w->max_vifs=4;w->max_stations=8;w->command_deadline=100000;w->link=AIC8800_WIFI_CONNECTING;
     struct aic8800_sdio_response r={.has_message=1,.message_id=id,.parameter_bytes=n,.parameters=p};
@@ -166,7 +166,7 @@ static void confirmation_lengths(void)
     static struct aic8800_security s;static const uint8_t key[16]={1},rsc[6]={0};static uint8_t supplicant_stub;
     for(unsigned n=1;n<=70;++n) {
         if(n>2&&n!=4&&n!=70)continue;
-        memset(&w,0,sizeof(w));assert(aic8800_wifi_init(&w,&length_config));assert(aic8800_wifi_claim(&w,&transport,1,100000));
+        memset(&w,0,sizeof(w));assert(aic8800_wifi_init(&w,&length_config));assert(aic8800_wifi_claim(&w,&transport,1,100000,1));
         w.state=AIC8800_WIFI_READY;w.link=AIC8800_WIFI_SECURITY_PENDING;w.target.security=AIC8800_WIFI_WPA2_PSK_CCMP;
         w.association_generation=1;w.vif=1;w.ap_index=0;
         memset(&s,0,sizeof(s));assert(aic8800_security_init(&s));
@@ -192,9 +192,9 @@ int main(int argc,char **argv)
     if(argc==4) {
         /* The transport observes after parsing; isolate that closing boundary
          * without repeating initialization or scan traffic already checked. */
-        struct aic8800_wifi_config c={.rf_profile_record=1,.channel_policy_record=2,.command_timeout=100,
+        struct aic8800_wifi_config c={.rf_profile_record=1,.channel_policy_record=2,
             .profile=1,.channel_count=1,.channels={{2412,0,1,17}}};
-        assert(aic8800_wifi_init(&wifi,&c));assert(aic8800_wifi_claim(&wifi,&transport,1,100));
+        assert(aic8800_wifi_init(&wifi,&c));assert(aic8800_wifi_claim(&wifi,&transport,1,100,1));
         wifi.state=AIC8800_WIFI_WAITING;wifi.phase=13;wifi.vif=1;wifi.summary.accepted=1;
         uint8_t bytes[3]={1,0,0};struct aic8800_sdio_response r={.has_message=1,.message_id=0x1001,
             .parameter_bytes=3,.parameters=bytes};
@@ -203,7 +203,7 @@ int main(int argc,char **argv)
         uint64_t now;assert(late_completion_clock(&m,&now));aic8800_wifi_observe(&wifi,&transport,now);
         assert(wifi.state==AIC8800_WIFI_FAULT&&wifi.error==AIC8800_WIFI_TIME_ERROR&&wifi.scan_done);
         /* Also preserve a shorter command bound when advancing to preparation. */
-        memset(&wifi,0,sizeof(wifi));assert(aic8800_wifi_init(&wifi,&c));assert(aic8800_wifi_claim(&wifi,&transport,1,100));
+        memset(&wifi,0,sizeof(wifi));assert(aic8800_wifi_init(&wifi,&c));assert(aic8800_wifi_claim(&wifi,&transport,1,100,1));
         wifi.state=AIC8800_WIFI_WAITING;wifi.phase=5;wifi.expected_cfm=1;wifi.command_deadline=50;
         r.message_id=1;r.parameter_bytes=0;r.parameters=NULL;
         assert(aic8800_wifi_response(&wifi,&transport,&r,49)==AIC8800_CODEC_OK);
@@ -217,7 +217,7 @@ int main(int argc,char **argv)
     while(transport.state==AIC8800_TRANSPORT_IDENTITY)step();
     base_transport=transport;base_host=host;base_card=card;base_model=m;
     fresh(0);host.config.ops.write32=wifi_write;
-    struct aic8800_wifi_config c={.rf_profile_record=1,.channel_policy_record=2,.command_timeout=500,
+    struct aic8800_wifi_config c={.rf_profile_record=1,.channel_policy_record=2,
         .profile=1,.channel_count=2,.channels={{2412,0,1,17},{5180,1,5,10}}};
     c.channels[0].flags=0;assert(!aic8800_wifi_init(&wifi,&c));c.channels[0].flags=1;
     assert(aic8800_wifi_init(&wifi,&c));assert(!aic8800_wifi_init(&wifi,&c));

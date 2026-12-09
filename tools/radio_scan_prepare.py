@@ -119,11 +119,10 @@ def profile_bytes(prefix, evidence, firmware, stage_limit=0):
     struct.pack_into('<QIIBB', raw, PROFILE['bootstrap'], int.from_bytes(evidence[8:16], 'little') | 1, 0x40500058, 0x40, 1, 1)
     w = PROFILE['wifi']
     plan = channels()
-    # Each management command waits up to 6 s for its confirmation, the vendor's bound (rwnx_cmds.h
-    # RWNX_80211_CMD_TIMEOUT_MS for SDIO); after the vendor's stack start, calibration took longer than 500 ms
-    # (run 5a4fa768).
+    # The third field is unused: the driver bounds each management confirmation at the vendor's 6 s
+    # (include/aic8800_wifi.h AIC8800_WIFI_CONFIRM_MS).
     struct.pack_into('<QQQII', raw, w, int.from_bytes(evidence[16:24], 'little') | 1,
-                     int.from_bytes(evidence[24:32], 'little') | 1, 6000000, 1, len(plan))
+                     int.from_bytes(evidence[24:32], 'little') | 1, 0, 1, len(plan))
     for i, (freq, band, flags, power) in enumerate(plan):
         struct.pack_into('<HBBbx', raw, w + 32 + 6 * i, freq, band, flags, power)
     for i, (address, _, data) in enumerate(firmware):

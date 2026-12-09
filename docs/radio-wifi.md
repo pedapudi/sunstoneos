@@ -242,8 +242,11 @@ worker does not assume that an eight-bit firmware count cannot wrap.
 
 ## Deadlines include completion and retained consumer work
 
-Each initialization operation has a bounded command deadline within the admitted
-overall deadline. A scan's immediate confirmation ends its command timeout while
+Each command waits up to 6 s for its confirmation, the vendor's bound for SDIO
+(`RWNX_80211_CMD_TIMEOUT_MS` in `rwnx_cmds.h`), and never past the admitted
+overall deadline. The bound belongs to the chip and its firmware, so it is fixed
+in the driver (`AIC8800_WIFI_CONFIRM_MS`) rather than taken from the run's
+profile; the profile field that once held it is unused. A scan's immediate confirmation ends its command timeout while
 the overall timeout continues through results and final completion. All work
 must fit within the runtime receive lease.
 

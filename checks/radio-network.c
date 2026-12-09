@@ -213,7 +213,7 @@ static void checkpoint(void)
     host.config.ops.now=now_cb;
     for(unsigned i=0;i<200&&transport.power.starting;++i)step();
     assert(!transport.power.starting);clock_base=m.now-xTaskGetTickCount();host.config.ops.now=network_clock;
-    struct aic8800_wifi_config wc={.rf_profile_record=1,.channel_policy_record=2,.command_timeout=1000,.profile=1,.channel_count=1,.channels={{2412,0,1,17}}};
+    struct aic8800_wifi_config wc={.rf_profile_record=1,.channel_policy_record=2,.profile=1,.channel_count=1,.channels={{2412,0,1,17}}};
     assert(aic8800_wifi_init(&wifi,&wc));assert(aic8800_transport_start_wifi(&transport,&wifi,m.now+50000));
     wifi.state=AIC8800_WIFI_READY;wifi.vif=1;wifi.max_stations=8;wifi.max_vifs=4;wifi.ap_index=3;wifi.link=AIC8800_WIFI_SECURED;wifi.association_generation=1;
     memcpy(wifi.mac,local_mac,6);memcpy(wifi.target.bssid,peer_mac,6);wifi.target.security=AIC8800_WIFI_WPA2_PSK_CCMP;

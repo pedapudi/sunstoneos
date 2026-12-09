@@ -9,7 +9,7 @@ static const int owner;
 static void put32(uint8_t *p,uint32_t v){for(unsigned i=0;i<4;++i)p[i]=(uint8_t)(v>>(8*i));}
 static struct aic8800_wifi_config config(unsigned mode)
 {
-    return (struct aic8800_wifi_config){.rf_profile_record=1,.channel_policy_record=2,.command_timeout=100,
+    return (struct aic8800_wifi_config){.rf_profile_record=1,.channel_policy_record=2,
         .profile=1,.channel_count=1,.channels={{2412,0,1,17}},.power_save=(uint8_t)mode};
 }
 /* Returns the configured power mode after interface creation. */
@@ -17,7 +17,7 @@ static unsigned start(unsigned mode,uint32_t features)
 {
     static struct aic8800_wifi w;memset(&w,0,sizeof(w));
     struct aic8800_wifi_config c=config(mode);
-    assert(aic8800_wifi_init(&w,&c)&&aic8800_wifi_claim(&w,&owner,1,100000));
+    assert(aic8800_wifi_init(&w,&c)&&aic8800_wifi_claim(&w,&owner,1,100000,1));
     uint64_t now=1;unsigned configured=0;
     for(unsigned i=0;i<20&&w.state!=AIC8800_WIFI_READY;++i){
         aic8800_wifi_step(&w,&owner,++now);assert(w.state==AIC8800_WIFI_REQUEST);

@@ -236,9 +236,9 @@ static void scan_receive_start(struct a733_radio_session *s)
     scan_card.host=&scan_host;
     struct aic8800_sdio_transport *t=&s->transport;
     t->initialized=1;t->state=AIC8800_TRANSPORT_RUNTIME;t->card=&scan_card;t->wifi=&s->wifi;
-    struct aic8800_wifi_config c={.rf_profile_record=1,.channel_policy_record=1,.command_timeout=1000000,.profile=1,.channel_count=2,
+    struct aic8800_wifi_config c={.rf_profile_record=1,.channel_policy_record=1,.profile=1,.channel_count=2,
         .channels={{.frequency=2437,.band=0,.flags=1},{.frequency=5180,.band=1,.flags=1}}};
-    assert(aic8800_wifi_init(&s->wifi,&c)&&aic8800_wifi_claim(&s->wifi,t,scan_now,UINT64_MAX/2));
+    assert(aic8800_wifi_init(&s->wifi,&c)&&aic8800_wifi_claim(&s->wifi,t,scan_now,UINT64_MAX/2,1000));
     s->wifi.state=AIC8800_WIFI_READY;s->wifi.vif=0;s->wifi.max_vifs=1; /* interface added */
     assert(aic8800_wifi_scan(&s->wifi,t,++scan_now,UINT64_MAX/2));
     aic8800_wifi_step(&s->wifi,t,++scan_now);assert(s->wifi.state==AIC8800_WIFI_REQUEST);

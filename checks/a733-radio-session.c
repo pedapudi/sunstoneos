@@ -245,7 +245,7 @@ static void model_setup(void)
         .firmware={.identity={.chip_word=0x00c30000,.subrevision_word=0x70},.profile=1,
             .blobs={{session_blob0,1708},{session_blob1,24744},{session_blob2,23288},{session_blob3,341260}}},
         .runtime={model_id,&m,1000000},
-        .wifi={.rf_profile_record=1,.channel_policy_record=2,.command_timeout=1000000,.profile=1,.channel_count=1,.channels={{2412,0,1,17}}}};
+        .wifi={.rf_profile_record=1,.channel_policy_record=2,.profile=1,.channel_count=1,.channels={{2412,0,1,17}}}};
     const uint8_t *blob=c.firmware.blobs[0].data;
     c.firmware.blobs[0].data=(const uint8_t *)&r.power.now;
     assert(!a733_radio_session_init(&session,&r.radio,&c)&&!session.self);

@@ -323,7 +323,7 @@ int aic8800_transport_start_wifi(struct aic8800_sdio_transport *t, struct aic880
     if (!runtime_idle(t) || t->wifi || !independent(t, w, sizeof(*w)) || !w->initialized ||
         w->state != AIC8800_WIFI_NEW || deadline > t->deadline || deadline <= t->card->host->last_now) return 0;
     uint64_t now; t->entered = 1; int ok = observe(t, &now);
-    if (ok) ok = aic8800_wifi_claim(w, t, now, deadline);
+    if (ok) ok = aic8800_wifi_claim(w, t, now, deadline, t->config.ticks_per_ms);
     if (ok) { t->wifi = w; t->phase = RUNTIME_STEP; t->wait_until = 0; }
     t->entered = 0; return ok;
 }
@@ -763,7 +763,7 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         t->probe.stage = 4; t->irq_wait = 0; t->phase = RX_STATUS;
         if (t->wifi && t->wifi->state == AIC8800_WIFI_READY) {
             uint64_t until;
-            if (!a733_deadline_after(now, t->wifi->config.command_timeout, &until) || until > t->deadline) until = t->deadline;
+            if (!a733_deadline_after(now, t->wifi->confirm_ticks, &until) || until > t->deadline) until = t->deadline;
             (void)aic8800_wifi_probe(t->wifi, t, now, until);
         }
         break;

@@ -32,7 +32,7 @@ int aic8800_wifi_init(struct aic8800_wifi *w,const struct aic8800_wifi_config *c
 {
     if(!a733_span_excl(w,sizeof(*w))||!a733_span_excl(c,sizeof(*c))||
         a733_extents_overlap_prechecked((uintptr_t)w,sizeof(*w),(uintptr_t)c,sizeof(*c))||w->initialized||
-        c->profile!=1||!c->rf_profile_record||!c->channel_policy_record||!c->command_timeout||
+        c->profile!=1||!c->rf_profile_record||!c->channel_policy_record||
         !c->channel_count||c->channel_count>AIC8800_WIFI_CHANNELS||c->power_save>AIC8800_WIFI_POWER_DYNAMIC||
         c->reserved[0]||c->reserved[1]||c->reserved[2])return 0;
     unsigned bands[2]={0};
@@ -46,10 +46,12 @@ int aic8800_wifi_init(struct aic8800_wifi *w,const struct aic8800_wifi_config *c
     }
     struct aic8800_wifi initial={0};initial.config=*c;initial.initialized=1;*w=initial;return 1;
 }
-int aic8800_wifi_claim(struct aic8800_wifi *w,const void *owner,uint64_t now,uint64_t deadline)
+int aic8800_wifi_claim(struct aic8800_wifi *w,const void *owner,uint64_t now,uint64_t deadline,uint64_t ticks_per_ms)
 {
-    if(!w||!w->initialized||w->owner||!owner||w->state!=AIC8800_WIFI_NEW||deadline<=now)return 0;
-    w->owner=owner;w->last_now=now;w->deadline=deadline;w->state=AIC8800_WIFI_PREPARING;return 1;
+    if(!w||!w->initialized||w->owner||!owner||w->state!=AIC8800_WIFI_NEW||deadline<=now||!ticks_per_ms||
+        ticks_per_ms>UINT64_MAX/AIC8800_WIFI_CONFIRM_MS)return 0;
+    w->owner=owner;w->last_now=now;w->deadline=deadline;w->confirm_ticks=AIC8800_WIFI_CONFIRM_MS*ticks_per_ms;
+    w->state=AIC8800_WIFI_PREPARING;return 1;
 }
 int aic8800_wifi_scan(struct aic8800_wifi *w,const void *owner,uint64_t now,uint64_t deadline)
 {
@@ -94,7 +96,7 @@ void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
 {
     if(!w||!w->initialized||w->owner!=owner)return;
     aic8800_wifi_observe(w,owner,now);if(w->state!=AIC8800_WIFI_PREPARING)return;
-    if(w->phase>PROBE||w->config.command_timeout>UINT64_MAX-now){aic8800_wifi_stop(w,owner,AIC8800_WIFI_TIME_ERROR);return;}
+    if(w->phase>PROBE||w->confirm_ticks>UINT64_MAX-now){aic8800_wifi_stop(w,owner,AIC8800_WIFI_TIME_ERROR);return;}
     for(unsigned i=0;i<512;++i)w->request[i]=0;
     uint16_t id=ids[w->phase],size=sizes[w->phase];uint8_t *p=w->request+16;
     aic8800_sdio_command_header(w->request,id,size);
@@ -181,7 +183,7 @@ void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
     default:break;
     }
     w->expected_cfm=w->phase==SCAN?0x1009:(uint16_t)(id+1);
-    w->command_deadline=now+w->config.command_timeout;
+    w->command_deadline=now+w->confirm_ticks;
     if(w->command_deadline>w->deadline)w->command_deadline=w->deadline;
     w->state=AIC8800_WIFI_REQUEST;
 }
