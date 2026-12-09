@@ -336,6 +336,48 @@ boot0's reset stub `0x47b00`; boot0 then loads the TOC1 at sector 32800 (or
 24576), and stage 2 loads the slot with the newest valid generation and falls
 back to the other.
 
+### Port 3-1's card
+
+The port 3-1 card (CID `2750485344363447606832ea2f01a61d`, a Phison SD64G of
+122,138,624 sectors) does not hold this layout yet. A read-only capture of
+16,193 sectors in one run (`1796800199025383213-1a37d087`, 2026-12-08: sectors
+0..15999, 16384, 32768..32895 and 62656..62719) found:
+
+| Sectors | Contents |
+| --- | --- |
+| 0 | MBR with no boot code and one FAT32 LBA partition at sector 32,768 of 122,105,856 sectors |
+| 1..15999, 16384 | Zero: no first stage, nothing at 256, 2064, 8192 or 16384 |
+| 32768.. | The FAT32 volume `64 GB DRIVE` (`mkfs.fat`, 64-sector clusters, reserved sectors 32768..32831, which include the TOC1 location 32800) |
+| 62656 | The root directory: the volume label and one directory, `SUNSTO~1`, left by earlier storage tests; the FSInfo sector counts 1,889,771 of about 1,907,400 clusters free, so about 580 MB is in use |
+
+The capture also matches the card's restore point (`b2b408c6…`, 395 sectors)
+in sector 0 and the boot sector, and the FAT32 layer's writes since then
+account for the differing FSInfo, FAT and root-directory sectors. The backup
+of sector 0 and sectors 16..511 that the first boot-area write needs is
+`~/.cache/sunstoneos/build/card-boot-7-1208/cap31a/backup-3-1-boot-area.bin`,
+SHA-256 `0866cace…`.
+
+The set-up repeats port 3-3's, in this order, one mode 10 or mode 9 run
+each under the card's standing approval (`admit_boot_area`):
+
+1. The coordinator lists the card in `scratch-cards.json` on port 3-1 with
+   the partition [32,768, 122,105,856] and writes its record
+   `storage-card-2750485344363447606832ea2f01a61d.json` with `boot_area`
+   set. Listing it declares the `SUNSTO~1` test files of no value.
+2. Sector 0: the MBR moves the partition start to 139,264 and keeps its end,
+   sector 122,138,623, so the partition holds 121,999,360 sectors. The TOC1
+   location and the slot payloads then lie below the partition. The
+   coordinator updates the listed partition to match.
+3. Mode 9 creates a FAT32 volume across the new partition.
+4. Sectors 16..497: the first stage `15bffc5a…`, the one port 3-3 holds.
+5. Sectors 32800..: the TOC1 that port 3-3 holds.
+6. The slots: a header at 8192 and a payload from 40,960, as
+   [boot-slots.md](../boot-slots.md) describes.
+
+The first card boot on port 3-1 then repeats stage 2: one boot-once run to
+stage 2's stop. Port 3-1's `0xb1` arming lasts 18.16 s against port 3-3's
+16.97 s; the stage budgets already use the longer interval.
+
 ### Writing and removing the first stage
 
 The ROM may not verify the body (step 6), so every write order keeps either
@@ -375,9 +417,10 @@ stage.
   rebuilds, and slot fallback protects the slot being replaced.
 - **Slot fallback.** A new image goes into the slot that is not current, with
   a higher generation, so the other slot remains the fallback.
-- **Port 3-1 stays without card boot.** Its card has no first stage and its
-  board is the control for every FEL-only measurement. One board therefore
-  always enters FEL without depending on card code.
+- **Both ports take card boots.** Port 3-1's card is set up like port 3-3's
+  ([Port 3-1's card](#port-3-1s-card)), so the two boards can run card
+  experiments in parallel. Neither board loses FEL: the gate returns every
+  warm reset to FEL, and one write, sector 16 as zeros, removes card boot.
 
 ## Qualification stages
 
