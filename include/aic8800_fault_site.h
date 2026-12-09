@@ -42,8 +42,8 @@ _Static_assert(sizeof(struct aic8800_fault_site)==16,"fault site section");
  * of the last data confirmation's status (bit 0 sent, 1 retry required, 2 software retry required, 3 acknowledged).
  * irq: bit 0 the host saw the controller's SDIO interrupt latch set and has not acknowledged it, 1 the controller
  * was read at capture, 2 its SDIO interrupt latch (RINT bit 16) was then set, 3 that interrupt was unmasked (IMASK
- * bit 16), 4 the radio's GIC interrupt is masked. slow_id and slow_ms: the slowest security confirmation accepted
- * in the stage, as its request's message id (0 none) and the ms from that request's write to the confirmation. The
+ * bit 16), 4 the radio's GIC interrupt is masked. slow_id and slow_ms: the slowest management or security confirmation accepted
+ * since the runtime started, as its request's message id (0 none) and the ms from that request's write to the confirmation. The
  * trace is also written when the stage ends authorized, without a fault site. */
 struct aic8800_transport_trace {
     uint16_t tx_id;

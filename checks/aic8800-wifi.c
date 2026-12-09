@@ -224,6 +224,8 @@ int main(int argc,char **argv)
     {unsigned tries=0;while(tries<200&&!aic8800_transport_start_wifi(&transport,&wifi,m.now+8000)){step();++tries;}assert(tries<200);} /* after the runtime's 5 ms wake */
     for(unsigned i=0;i<3000&&wifi.state!=AIC8800_WIFI_READY;++i)step();
     assert(wifi.state==AIC8800_WIFI_READY&&command_at==14&&runtime.binding_confirmed);
+    /* Management confirmations count toward the trace's slowest confirmation (here all answer at once). */
+    assert(transport.trace_slow_id&&transport.trace_slow_ms<10u);
     assert(wifi.calibration_addresses[3]==0x203000&&wifi.mac[0]==2&&wifi.mac[5]==5);
     assert(wifi.version[0]==0x06090101&&wifi.max_stations==8&&wifi.max_vifs==4&&wifi.vif==1);
     idle();save_ready();

@@ -635,6 +635,14 @@ static void trace_record(struct aic8800_sdio_transport *t, uint8_t type, int has
     trace_count(&t->trace_rx_kind[type==0x11?0:!(type&0x10)?1:type==0x12?2:3]);
     if(type==0x11&&has_message)t->trace_rx_last_id=id;
 }
+/* The time from the last command write's completion to its confirmation, kept when it is the slowest so far: management
+ * (calibration among them) and security commands alike. */
+static void slow_confirmation(struct aic8800_sdio_transport *t, uint64_t now)
+{
+    if (!(t->trace_tx_flags & 2u) || now < t->trace_tx_at || !t->config.ticks_per_ms) return;
+    uint64_t ms = (now - t->trace_tx_at) / t->config.ticks_per_ms; if (ms > 65535u) ms = 65535u;
+    if (!t->trace_slow_id || ms > t->trace_slow_ms) { t->trace_slow_id = t->trace_tx_id; t->trace_slow_ms = (uint16_t)ms; }
+}
 /* A receive status (function 1 register 4): nothing waiting, or the blocks or byte length of the next read. */
 static void rx_status(struct aic8800_sdio_transport *t, uint64_t now, uint8_t value)
 {
@@ -865,16 +873,15 @@ static void parse(struct aic8800_sdio_transport *t, uint64_t now)
     if (t->runtime) {
         if (t->runtime->state == AIC8800_RUNTIME_FAULT) { fail(t, AIC8800_TRANSPORT_RUNTIME_ERROR); return; }
         if (t->wifi && t->codec_result == AIC8800_CODEC_UNRELATED) {
+            const int awaited = t->wifi->state == AIC8800_WIFI_WAITING && r.has_message &&
+                r.message_id == t->wifi->expected_cfm;
             t->codec_result = aic8800_wifi_response(t->wifi, t, &r, now);
             if (t->wifi->state == AIC8800_WIFI_FAULT) { fail(t, AIC8800_TRANSPORT_WIFI_ERROR); return; }
+            if (awaited && t->codec_result == AIC8800_CODEC_OK) slow_confirmation(t, now);
         }
         if(t->security && t->codec_result == AIC8800_CODEC_UNRELATED) {
             t->codec_result=aic8800_security_response(t->security,t,&r,now);
-            if(t->codec_result==AIC8800_CODEC_OK&&t->security->state==AIC8800_SECURITY_DONE&&(t->trace_tx_flags&2u)&&
-                now>=t->trace_tx_at&&t->config.ticks_per_ms){
-                uint64_t ms=(now-t->trace_tx_at)/t->config.ticks_per_ms;if(ms>65535u)ms=65535u;
-                if(!t->trace_slow_id||ms>t->trace_slow_ms){t->trace_slow_id=t->trace_tx_id;t->trace_slow_ms=(uint16_t)ms;}
-            }
+            if(t->codec_result==AIC8800_CODEC_OK&&t->security->state==AIC8800_SECURITY_DONE)slow_confirmation(t,now);
             if(t->security->state==AIC8800_SECURITY_FAULT) {
                 t->unrelated=r;t->held=1;fail(t,AIC8800_TRANSPORT_DATA_ERROR);return;
             }
