@@ -430,7 +430,11 @@ int main(int argc,char **argv)
     assert(chip.queued==AIC8800_FRAME_CAP&&transport.credit_pool==40);
     const uint32_t caps=transport.flow.holds_cap,before=sent_data;
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    for(unsigned i=0;i<1000&&transport.flow.holds_cap<caps+1u;++i)step();
+    const uint64_t cap_read=flow_read_at;
     for(unsigned i=0;i<1000&&transport.flow.holds_cap<caps+2u;++i)step();
+    /* One bus frame time apart (82 ticks), not the reserve's 200 us back-off: the chip has room. */
+    assert(flow_read_at-cap_read>=82u&&flow_read_at-cap_read<=90u);
     assert(transport.flow.holds_cap==caps+2u&&transport.flow.reason==2u&&transport.flow.used==AIC8800_FRAME_CAP&&
         transport.credit_read==40u-AIC8800_FRAME_CAP&&sent_data==before&&data.state==AIC8800_DATA_REQUEST);
     chip.queued-=4;bus_done();

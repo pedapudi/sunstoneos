@@ -40,7 +40,8 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
  * The chip frees a buffer when it has sent the frame over the air, and raises no interrupt for it: the vendor
  * re-reads the register in a delay loop (aicwf_sdio_flow_ctrl), 200 us apart for the first 29 readings, then 2 ms
  * apart up to the 39th, then 10 ms apart. Here a reading that does not let the frame go ends its turn instead, and the
- * transport waits for the card's interrupt or the same back-off, whichever comes first. It reads the receive status
+ * transport waits for the card's interrupt or the same back-off, whichever comes first; a frame held at the frame cap
+ * waits one bus frame time instead, since the chip has room and the vendor has no such cap. It reads the receive status
  * (register 4) only when the interrupt has come, as the vendor's interrupt handler does, not on every hold: re-reading
  * both one bus frame time apart took 29% of the bus time during the uploads. A received record also ends the
  * wait, because a peer's reply (a TCP acknowledgement, say) follows frames the chip has sent. */
@@ -103,6 +104,12 @@ static uint64_t power_sleep_at(const struct aic8800_sdio_transport *t)
 }
 static int power_sleep_due(const struct aic8800_sdio_transport *t, uint64_t now)
 { const uint64_t at = power_sleep_at(t); return at && now >= at && power_quiet(t); }
+/* A full data frame's transfer: 1,536 bytes over the four data lines the host runs (sunxi_sdio.h). */
+static uint64_t frame_ticks(const struct aic8800_sdio_transport *t)
+{
+    const uint64_t hz=t->card->host->card_hz?t->card->host->card_hz:1u;
+    return (UINT64_C(1536)*8u*1000u*t->config.ticks_per_ms+4u*hz-1u)/(4u*hz);
+}
 /* A held data frame has gone to the bus or been dropped: the longest hold so far. */
 static void hold_end(struct aic8800_sdio_transport *t,uint64_t now)
 {
@@ -730,9 +737,17 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             t->flow.reason = value > DATA_RESERVE ? 2u : 1u;
             ++*(value > DATA_RESERVE ? &t->flow.holds_cap : &t->flow.holds_reserve);
             if (!t->flow.hold_since) { t->flow.hold_since = now; t->flow.rx_since_hold = 0; t->flow.hold_polls = 0; }
-            if (t->flow.hold_polls < UINT16_MAX) ++t->flow.hold_polls;
-            const unsigned back_off_us = t->flow.hold_polls < 30u ? 200u : t->flow.hold_polls < 40u ? 2000u : 10000u;
-            if (!a733_deadline_after(now, us_ticks(t, back_off_us), &t->credit_until)) {
+            /* At the reserve the chip is out of buffers, the only hold the vendor has, and it waits by the vendor's
+             * back-off. At the frame cap the chip has room and holds the host's own frames, which leave at the air's
+             * pace, so the count is read again one bus frame time later, the time one frame takes to cross the bus.
+             * The back-off's 2 ms and 10 ms steps there held the upload of run 1796844115141530184-d9d584c3 at the cap
+             * for 168 ms of its 862 ms and cost a third of its throughput. */
+            uint64_t back_off = frame_ticks(t);
+            if (value <= DATA_RESERVE) {
+                if (t->flow.hold_polls < UINT16_MAX) ++t->flow.hold_polls;
+                back_off = us_ticks(t, t->flow.hold_polls < 30u ? 200u : t->flow.hold_polls < 40u ? 2000u : 10000u);
+            }
+            if (!a733_deadline_after(now, back_off, &t->credit_until)) {
                 fail(t, AIC8800_TRANSPORT_TIMEOUT); break; }
             t->data_tx = 0; t->wait_until = 0;
             /* With the card's interrupt delivered as an event, wait for it or the back-off, once a status read has found

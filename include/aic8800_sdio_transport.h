@@ -110,7 +110,7 @@ struct aic8800_sdio_transport {
     struct {
         uint32_t reads, holds_reserve, holds_cap, expired;
         uint8_t credit_min, reason, used, used_max, rx_since_hold;
-        uint16_t hold_polls; /* readings since the held frame was first held, for the back-off */
+        uint16_t hold_polls; /* readings at the reserve since the held frame was first held, for the back-off */
         uint64_t hold_since, hold_max;
     } flow;
     /* The stall probe (aic8800_sdio_transport.c, CREDIT): once per transport, when a data frame has been held for
