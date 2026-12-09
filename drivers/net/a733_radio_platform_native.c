@@ -82,6 +82,21 @@ static int write32(void *cookie,uintptr_t a,uint32_t v)
     }
     a733_mmio_write32_dsb_sy_both(a,v);return 1;
 }
+/* SDC1's registers, plainly: the platform calls these only inside a controller call whose entry checked the owner
+ * and the deadline (a733_radio_platform.c host_access). The address stays checked against SDC1's block. */
+static int sdc1(uintptr_t a){return a>=UINT32_C(0x04021000)&&a<=UINT32_C(0x04021300)&&!(a&3u);}
+static int read_owned(void *cookie,uintptr_t a,uint32_t *v)
+{
+    (void)cookie;
+    if(!v||!sdc1(a))return 0;
+    *v=a733_mmio_read32(a);return 1;
+}
+static int write_owned(void *cookie,uintptr_t a,uint32_t v)
+{
+    (void)cookie;
+    if(!sdc1(a))return 0;
+    a733_mmio_write32(a,v);return 1;
+}
 static int barrier(void *cookie)
 {
     struct a733_radio_platform_native *n=cookie;
@@ -132,7 +147,8 @@ int a733_radio_platform_native_init(struct a733_radio_platform_native *n,
 {
     if(!n||n->initialized||!locks||!locks->initialized||!task||!admission)return 0;
     n->locks=locks;n->owner_task=task;n->admit=admission;n->admission_cookie=cookie;
-    n->operations=(struct a733_radio_platform_ops){now,current,admit,enter,leave,retain,read32,write32,barrier,NULL,NULL};
+    n->operations=(struct a733_radio_platform_ops){now,current,admit,enter,leave,retain,read32,write32,barrier,NULL,NULL,
+        read_owned,write_owned};
     n->initialized=1;return 1;
 }
 int a733_radio_platform_native_extend(struct a733_radio_platform_native *n,

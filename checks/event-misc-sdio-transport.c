@@ -67,8 +67,7 @@ int main(void)
     assert(aic8800_transport_event_deadline(&transport,m.now)==due);
     assert(!aic8800_transport_event_work(&transport,due-1)&&aic8800_transport_event_work(&transport,due));
     commands=m.command_count;while(m.now+1<due)step();assert(m.command_count==commands);
-    step();assert(m.now==due&&m.command_count==commands); /* admission, no premature command */
-    step();assert(m.command_count==commands+1);
+    step();assert(m.now==due&&m.command_count==commands+1); /* admitted at the due time and issued in the same call */
     interrupt_after_empty_read();
     puts("PASS AIC empty receive waits for function IRQ; credit retries keep exact declared cadence; a card interrupt after an empty read stays latched");
 }

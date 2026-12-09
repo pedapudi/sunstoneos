@@ -71,6 +71,11 @@ struct a733_radio_platform_ops {
      * sunxi_sdio_config.dma) and this cache maintenance (sunxi_sdio_ops.dma_sync). NULL keeps programmed I/O. */
     int (*dma_sync)(void *,uint8_t *,size_t,unsigned);
     volatile struct sunxi_mmc_dma_descriptor *dma;
+    /* Optional, both or neither: SDC1's own registers, read and written plainly inside one controller call whose
+     * entry (its time read) has checked the owner and the deadline (a733_radio_platform.c host_access). NULL checks
+     * every access in full. */
+    int (*read_owned)(void *,uintptr_t,uint32_t *);
+    int (*write_owned)(void *,uintptr_t,uint32_t);
 };
 /* Optional single-owner Bluetooth wake pins. The existing physical admission
  * callback must authenticate this exact immutable extension too. PM2 remains
@@ -142,6 +147,8 @@ struct a733_radio_platform {
     struct a733_radio_host_timeout host_timeout;
     uint32_t selected_mhz[3],initial_module,initial_bus,running_module;
     unsigned initialized,stage,fault,held,retained,core_call,rail_count,rail_index,rail_retained;
+    /* The controller's last time read passed the owner and deadline checks (host_time). */
+    unsigned host_checked;
     unsigned four_bit,card_pending,bus_interface,bus_speed,uhs_support,drive_strength,power_on,rail_verify,guard_done,first_run_guard;
     /* The bus point: point, the one being tried (enum in a733_radio_platform.c: 0 25 MHz, 1 50 MHz high speed, 2
      * 150 MHz SDR104, 3 200 MHz SDR104); host_point, the controller's; card_select, the card's CCCR 0x13 bus speed

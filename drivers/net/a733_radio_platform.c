@@ -266,6 +266,7 @@ static int host_time(void *cookie,uint64_t *out)
     struct a733_radio_platform *p=cookie;
     if(p->fault||p->ops.current(p->cookie)!=1)return 0;
     const uint64_t seen=p->host.last_now; /* sunxi_sdio_time records this reading only after it returns */
+    p->host_checked=0;
     if(!timely(p)){fail(p);return 0;}
     if((p->host.state==SUNXI_SDIO_PREPARING||p->host.state==SUNXI_SDIO_QUEUED||
         p->host.state==SUNXI_SDIO_ACTIVE||p->host.state==SUNXI_SDIO_DONE||p->host.state==SUNXI_SDIO_WIDENING||
@@ -275,11 +276,27 @@ static int host_time(void *cookie,uint64_t *out)
         host_timeout_capture(p,seen);
         sunxi_sdio_stop(&p->host,SUNXI_SDIO_TIMEOUT);fail(p);return 0;
     }
-    *out=p->last_now;return 1;
+    p->host_checked=1;*out=p->last_now;return 1;
 }
 static int host_access(struct a733_radio_platform *p,uint32_t off,uint32_t *v,unsigned writing)
 {
-    if(p->fault||p->ops.current(p->cookie)!=1||off>0x300||(off&3))return 0;
+    if(p->fault||off>0x300||(off&3))return 0;
+    /* Inside one controller call (sunxi_sdio_poll, sunxi_sdio_ack_irq), whose entry read the time through host_time
+     * and so checked the owner task and the deadline, SDC1's own registers are accessed plainly, as the board kernel's
+     * readl and writel do: those checks and a DSB SY pair on every access made each about 0.75 us, and the
+     * controller's polls 9.3 us each, a third of the owner's time per frame in run 1796847385247123140-45917259.
+     * Device-nGnRnE accesses to one peripheral reach it in program order; the controller's explicit barriers stay
+     * where the CPU's memory must reach the IDMAC first (before DLBA and CMD). */
+    if(p->ops.read_owned&&p->host.entered&&p->host_checked&&!p->core_call&&p->stage==RSTAGE_READY&&!p->stop_requested&&
+        p->borrower.generation){
+        unsigned expected=0;
+        if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return 0;
+        const int ok=(writing?p->ops.write_owned(p->cookie,SDC+off,*v):p->ops.read_owned(p->cookie,SDC+off,v))==1;
+        if(!ok)fail(p);
+        atomic_store_explicit(&p->busy,0,memory_order_release);
+        return ok;
+    }
+    if(p->ops.current(p->cookie)!=1)return 0;
     unsigned entered=0;
     if(!p->core_call) {
         unsigned expected=0;
@@ -364,7 +381,7 @@ int a733_radio_platform_init(struct a733_radio_platform *p,const struct a733_rad
 {
     a733_clock_mask_t shared;
     if(!p||p->initialized||!c||!o||!o->now_us||!o->current||!o->admit||!o->enter||!o->leave||
-        !o->retain||!o->read||!o->write||!o->barrier||!o->dma_sync!=!o->dma||!clocks||!clocks->initialized||!pins||!pins->initialized||!rails||rails->self!=rails||rails->binding.clocks!=clocks||!pmic||
+        !o->retain||!o->read||!o->write||!o->barrier||!o->dma_sync!=!o->dma||!o->read_owned!=!o->write_owned||!clocks||!clocks->initialized||!pins||!pins->initialized||!rails||rails->self!=rails||rails->binding.clocks!=clocks||!pmic||
         !a733_radio_platform_scopes(c,&shared)||!c->card.supported_ocr||
         (c->card.supported_ocr&~UINT32_C(0x00300000))||!c->card.command_timeout||!c->card.ready_poll_interval||
         !a733_ranges_disjoint(p,sizeof(*p),c,sizeof(*c))||!a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o))||

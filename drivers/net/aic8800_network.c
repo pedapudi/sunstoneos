@@ -441,8 +441,14 @@ void aic8800_network_poll(struct aic8800_network *n)
      * packed frame is copied, so its queue slot is free at once. */
     A733_PROFILE_BEGIN(queue);
     for(;;){
-        if(!n->owns_current&&xQueueReceive(n->urgent,&n->current,0)==pdPASS){n->owns_current=1;n->current_urgent=1;}
-        if(!n->owns_current&&xQueueReceive(n->tx,&n->current,0)==pdPASS){n->owns_current=1;n->current_urgent=0;room(n);}
+        /* An empty queue is seen from its count alone: a receive takes the scheduler's cross-core lock, which cost
+         * about 0.8 us a call (run 1796847385247123140-45917259) on every one of the owner's 16 service steps per
+         * frame. A frame queued after the look is not missed: its sender wakes the owner after queueing it
+         * (output, above), and the owner looks again. */
+        if(!n->owns_current&&uxQueueMessagesWaitingFromISR(n->urgent)&&xQueueReceive(n->urgent,&n->current,0)==pdPASS){
+            n->owns_current=1;n->current_urgent=1;}
+        if(!n->owns_current&&uxQueueMessagesWaitingFromISR(n->tx)&&xQueueReceive(n->tx,&n->current,0)==pdPASS){
+            n->owns_current=1;n->current_urgent=0;room(n);}
         if(!n->owns_current){A733_PROFILE_END(A733_PROFILE_TX_QUEUE,queue);return;}
         if(n->current.generation!=n->generation){aic8800_network_fault(n);return;}
         if((TickType_t)(xTaskGetTickCount()-n->current.queued)>=n->config.queue_timeout){++n->tx_dropped;n->owns_current=0;owner_event();continue;}

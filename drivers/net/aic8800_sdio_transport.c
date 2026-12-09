@@ -777,7 +777,8 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             t->phase = TX; t->trace_credit = value;
         } else delay(t, now, t->config.poll_interval);
         break;
-    case TX:
+    case TX: {
+        const unsigned data = t->data_tx;
         if(!t->data_tx){t->trace_tx_flags=(uint8_t)((t->trace_tx_flags|2u)&~4u);t->trace_tx_at=now;}
         if(t->security_tx) {
             if(!aic8800_security_sent(t->security,t)) {fail(t,AIC8800_TRANSPORT_DATA_ERROR);break;}
@@ -790,7 +791,17 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         } else if (t->runtime) {
             if (!aic8800_runtime_sent(t->runtime, t)) { fail(t, AIC8800_TRANSPORT_RUNTIME_ERROR); break; }
         } else if (t->firmware && !aic8800_firmware_sent(t->firmware, t)) { fail(t, AIC8800_TRANSPORT_FIRMWARE_ERROR); break; }
-        t->power.active_at=now;t->irq_wait=0;t->phase = RX_STATUS; break;
+        t->power.active_at=now;
+        /* After a data write the vendor reads no receive status (aicwf_sdio_tx_process); its interrupt handler reads
+         * it. With the card's interrupt delivered as an event, once a status read has found nothing waiting (rx_idle)
+         * and no interrupt has been latched since, a record arriving now raises the latch, so the next frame goes
+         * without the read, as in the hold after a reading. Data frames get no confirmation to wait for. A command
+         * still reads the status for its confirmation. The read after every frame was one of the 2.1 register
+         * accesses per frame of run 1796847385247123140-45917259, each about 31 us of the owner's time. */
+        if(data&&t->card->host->events&&t->rx_idle&&!t->card->host->sdio_pending){
+            t->irq_wait=1;t->wait_until=0;t->phase=RUNTIME_STEP;}
+        else{t->irq_wait=0;t->phase = RX_STATUS;}
+        break;}
     case RX_STATUS:
         t->raw_rx_status = value; trace_count(&t->trace_status_reads);
         /* The chip's soft interrupt: read register 1 and write it back less bit 0, then take the status as the
@@ -1028,6 +1039,14 @@ static void poll_receive(struct aic8800_sdio_transport *t,const void *owner)
             A733_PROFILE_BEGIN(admission);
             if (!admit(t, now)) fail(t, AIC8800_TRANSPORT_HOST_ERROR);
             A733_PROFILE_END(A733_PROFILE_ADMIT, admission);
+            /* Issue the request now rather than on the next call: each call costs the owner a whole service step
+             * (about 12 us in run 1796847385247123140-45917259), and a CMD53 write took four of them. */
+            if (t->pending && t->state != AIC8800_TRANSPORT_FAULT) {
+                A733_PROFILE_BEGIN(issue);
+                sunxi_sdio_poll(t->card->host);
+                A733_PROFILE_END(A733_PROFILE_HOST_POLL, issue);
+                if (t->card->host->state == SUNXI_SDIO_FAULT) { fail(t, AIC8800_TRANSPORT_HOST_ERROR); goto out; }
+            }
         }
     }
 post:

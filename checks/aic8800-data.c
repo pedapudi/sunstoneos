@@ -417,6 +417,38 @@ int main(int argc,char **argv)
     {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
     host.events=0;m.irq_edge=0;m.irq_level=0;m.card[1][3]=3;
     bus_done();assert(sent_data==12&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
+    /* After a data write the vendor reads no receive status (aicwf_sdio_tx_process). With the card's interrupt delivered
+     * as an event and the last status read empty, frames go back to back with one credit reading each and no status
+     * read; a record that arrives after them raises the latch and is still received. */
+    host.events=1;m.allow_irq_ack=1;m.card[1][3]=3;
+    assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    bus_done();assert(sent_data==13&&aic8800_transport_take_data_result(&transport,&result));idle();
+    assert(transport.rx_idle);
+    {const unsigned status=transport.trace_status_reads;flow_reads=0;
+     for(unsigned i=0;i<3;++i){assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+         bus_done();assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();}
+     assert(sent_data==16&&flow_reads==3&&transport.trace_status_reads==status&&transport.irq_wait);
+     cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));m.card[1][4]=1;
+     assert(event_owner(record_held,1000)&&transport.trace_status_reads>status);}
+    {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
+    m.irq_level=0;idle();
+    /* As run a983ea13: the card holds its interrupt raised for a second record, so the latch, acknowledged before the
+     * first record's status read, does not set again. A frame held for buffers until the first record arrives, then
+     * written, must be followed by a status read, since no interrupt will announce the second record. */
+    m.irq_edge=1;m.irq_seen=0;m.card[1][3]=2;
+    assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    for(unsigned i=0;i<100&&!(transport.credit_until>m.now);++i)step();
+    cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));m.card[1][4]=1;rx_more=1;
+    assert(event_owner(record_held,1000));
+    m.card[1][3]=3;
+    {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
+    {const uint64_t from=m.now;const unsigned wakes=event_owner(record_held,1000);
+     /* Read straight after the write (24 ticks here), not when the idle chip's sleep timer next reads it (325). */
+     assert(wakes&&!rx_more&&sent_data==17&&m.now-from<100u);}
+    {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
+    for(unsigned i=0;i<100&&data.state!=AIC8800_DATA_DONE;++i)step();
+    assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
+    host.events=0;m.irq_edge=0;m.irq_level=0;
     /* The frame cap. A chip of 40 buffers, read as its capacity at the runtime's first reading, with the air busy (none
      * leave), and no received rate known: frames go back to back, one reading each, while fewer than AIC8800_FRAME_CAP
      * buffers are in use. The next frame waits at the cap with 24 buffers still free, well above the reserve, and is read

@@ -332,7 +332,9 @@ static void issue_step(struct sunxi_sdio *h)
             if (!wr(h, GCTRL, (value | FIFO_RESET | DMA_RESET) & ~(AHB | DMA_ENABLE)) ||
                 !wr(h, DMAC, SUNXI_SMHC_DMAC_RESET)) return;
         } else if (!wr(h, GCTRL, (value | AHB | FIFO_RESET) & ~DMA_ENABLE)) return;
-        h->step = 1; return;
+        /* The resets usually finish within the next register read: go on in this poll when they have, as the board
+         * kernel programs the transfer straight after them (sunxi_mmc_start_dma). */
+        h->step = 1;
     }
     if (h->request.bytes && !resets_done(h, &value)) return;
     uint32_t command = START | SUNXI_SMHC_CMD_RESP | h->request.command;

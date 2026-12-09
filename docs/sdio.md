@@ -128,6 +128,31 @@ state or reinitializing it. A write that reports failure may already have taken
 effect. The `transferred` count records confirmed software progress; it does not
 prove that an unsuccessful operation had no device effects.
 
+## Register accesses inside a controller call are plain
+
+**Why.** With data off the CPU, the register accesses themselves became the
+radio owner's largest cost. Run `1796847385247123140-45917259` (SDR104,
+200 MHz, a profile build) timed the owner's steps during an upload: a
+controller poll took 9.3 µs, about 0.75 µs for each register access through
+the whole admission listed in the next section, and the polls took a third of
+the owner's 262 µs per frame. The board kernel reads and writes the SMHC with
+`readl` and `writel`.
+
+**How.** Each controller call (`sunxi_sdio_poll`, `sunxi_sdio_ack_irq`) starts
+with a time read, which passes through `host_time` and checks the owner task,
+the stage and the deadline. Inside that call the platform reaches SDC1's own
+registers through `read_owned` and `write_owned`: an address check against
+SDC1's block and a plain load or store. Device-nGnRnE accesses to one
+peripheral reach it in program order. The controller's explicit barriers stay
+where the CPU's memory must reach the IDMAC first: before DLBA and before CMD.
+Accesses outside a controller call, and every access while the platform is
+widening, retiming, stopping or failed, keep the whole admission.
+
+The transport issues a request in the call that admits it, and the controller
+goes on past the DMA resets in the same poll when they have cleared, as
+`sunxi_mmc_start_dma` does. Before, a CMD53 write took four owner service
+steps of about 12 µs each before its command was written.
+
 ## CMD53 data moves by descriptor DMA
 
 **Why.** In stage 7 run `15d927b7` the CPU FIFO copy took 1,046 ns per

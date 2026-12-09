@@ -136,6 +136,22 @@ static int radio_read(void *v,uintptr_t a,uint32_t *out)
     }
     assert(m->power.register_held);*out=*pmic_model_word(&m->power,a);return 1;
 }
+/* The plain accessors: only SDC1, only inside a controller call whose entry passed host_time. */
+static int radio_read(void *,uintptr_t,uint32_t *);
+static int radio_write(void *,uintptr_t,uint32_t);
+static unsigned owned_accesses;
+static int radio_read_owned(void *v,uintptr_t a,uint32_t *out)
+{
+    struct radio_model *m=v;
+    assert(a>=0x04021000&&a<=0x04021300&&m->radio.host.entered&&m->radio.host_checked);++owned_accesses;
+    return radio_read(v,a,out);
+}
+static int radio_write_owned(void *v,uintptr_t a,uint32_t value)
+{
+    struct radio_model *m=v;
+    assert(a>=0x04021000&&a<=0x04021300&&m->radio.host.entered&&m->radio.host_checked);++owned_accesses;
+    return radio_write(v,a,value);
+}
 static int radio_write(void *v,uintptr_t a,uint32_t value)
 {
     struct radio_model *m=v;++m->accesses;
@@ -258,7 +274,7 @@ static int radio_try_setup(enum a733_radio_rail supply)
         .card={.supported_ocr=0x00300000,.command_timeout=20000,.ready_poll_interval=100}};
     for(unsigned i=0;i<8;++i)config.desired[i].function=i<6?2:i==6?0:1;
     const struct a733_radio_platform_ops ops={radio_now,radio_current,radio_admit,radio_enter,
-        radio_leave,radio_retain,radio_read,radio_write,radio_barrier,NULL,NULL};
+        radio_leave,radio_retain,radio_read,radio_write,radio_barrier,NULL,NULL,radio_read_owned,radio_write_owned};
     int ok=a733_radio_platform_init(&r.radio,&config,&ops,&r,&r.power.clocks,
         &r.power.pins,&r.power.rails,&r.power.provider);
     if(ok&&guard_config)assert(a733_radio_platform_first_run_guard(&r.radio)&&!a733_radio_platform_first_run_guard(&r.radio));
@@ -665,6 +681,7 @@ int main(void)
     assert(!a733_radio_platform_native_address(0x04020000,1));
     assert(!a733_radio_platform_native_address(0x020025c0,1));
     assert(!a733_radio_platform_native_address(0x07025040,1));
+    assert(owned_accesses); /* the borrowed controller's polls used the plain accessors */
     puts("PASS actual radio/PMIC/rail/pin/clock/card composition, power settling, exclusive lifetime, bounded borrowing, four-bit widening, the bus speed decision and retained faults");
     return 0;
 }

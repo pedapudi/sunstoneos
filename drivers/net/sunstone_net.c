@@ -475,7 +475,9 @@ static void service_step(struct sunstone_net *s)
     /* Clean link loss closes new submissions until sunstone_net_resume. */
     if(aic8800_network_lost(&s->network))atomic_store(&s->offline,1);
     struct sunstone_net_message message;
-    if(xQueueReceive(s->requests,&message,0)==pdPASS){
+    /* An empty queue is seen from its count alone, without the receive's cross-core lock; a client wakes the
+     * service after queueing (sunstone_net_submit), and the wait looks again (worker_wait). */
+    if(uxQueueMessagesWaitingFromISR(s->requests)&&xQueueReceive(s->requests,&message,0)==pdPASS){
         struct sunstone_net_pending *p=&s->pending[message.client];configASSERT(!p->active);
         *p=(struct sunstone_net_pending){.message=message,.active=1,.slot=SUNSTONE_NET_SOCKETS};
         /* Capacity is a publication too. The registered client handle exists
