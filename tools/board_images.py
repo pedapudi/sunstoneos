@@ -695,7 +695,8 @@ def prepare(args, info, live, out, *, dma_binding=None):
         scan = load('radio_scan_prepare', ROOT/'tools/radio_scan_prepare.py')
         reference = (ROOT/'docs/designs/radio-vendor-power-sequence.md').read_bytes()
         radio_profile = scan.apply(prefix, hashlib.sha256(reference).digest(),
-                                   stage_limit=getattr(args, 'radio_stage_limit', 0))
+                                   stage_limit=getattr(args, 'radio_stage_limit', 0),
+                                   image=Path(args.image).read_bytes())
     if records.JPEG in services:
         # The JPEG service embeds the same board prefix. Rebind its session
         # identity together with the outer prefix, preserving its evidence.

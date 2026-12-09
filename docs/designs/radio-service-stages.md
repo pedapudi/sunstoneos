@@ -1250,8 +1250,28 @@ request with each AC's regular WMM AIFSN and ECW and the access point's timer. I
 firmware reapplication: 4 requests, all confirmed, and 8 "set mu edca" lines. The access point's MU EDCA records
 equalled its WMM ones (best effort AIFSN 3, ECWmin 4, ECWmax 10), with timers of 255 x 8 TU. The freezes stayed: a
 median of 29.0 ms, 76% of the traced upload. Uploads ran at 11.35 and 13.39 Mbit/s, the download at 9.50 Mbit/s. So
-the freezes do not come from the MU EDCA parameter values. They come from the firmware's MU EDCA mode itself, which the
-access point's element starts.
+the freezes do not come from the MU EDCA parameter values.
+
+The firmware image was then read for what its MU EDCA code does (docs/radio-firmware.md). The handler that prints "set
+mu edca" only stores the parameters. They reach the hardware when an access category's MU EDCA timer starts, and the
+timer starts in two places, both at the end of a trigger-based frame that carried that category's data. The code that
+answers a Basic Trigger frame takes that data from a queue without reading he_ul_on. That reading predicted that the
+station was answering triggers with data. Two runs from work/wifi-fw-muedca-instr-1209, HE on and no MU EDCA request,
+tested it by reading firmware memory with DBG_MEM_READ_REQ after each one-second statistics probe.
+
+- Run 1796843365666464058-cb42422e (commit 0a9c85d50) read the last trigger frame's record, the trigger-based flags and
+  the four MU EDCA timer callbacks. All were zero in all 18 probes, and the word at 0x0013badc read as the image's. The
+  station answered no trigger with data and was never in MU EDCA mode. Freezes of 12 ms or more had a median of 28.0 ms
+  and held 78% of the traced upload. Uploads ran at 8.99 and 10.63 Mbit/s, the download at 9.70 Mbit/s.
+- Run 1796843576390470815-7346280a (commit b4d46b4d5) patched the firmware so that every Basic Trigger is answered with a
+  QoS Null frame, and also read the word that the trigger handler fills from every trigger frame it is given. The site
+  read as the patched word in all 17 probes, so the patch was in place. The handler's word and the other readings were
+  zero: no trigger frame reached the handler. Freezes had a median of 25.6 ms and held 83% of the traced upload. Uploads
+  ran at 11.01 and 11.82 Mbit/s, the download at 10.28 Mbit/s, the stream 82 of 150 frames.
+
+So neither MU EDCA mode nor triggered uplink causes the freezes, and the patch is not applied. The cause is an effect of
+the HE association that these runs do not identify. In both runs the firmware's rate control gave its HE rates at 80
+MHz success probabilities from 57 to 100%, at a received signal of about -30 dBm.
 
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.

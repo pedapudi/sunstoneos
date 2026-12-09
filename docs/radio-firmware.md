@@ -134,6 +134,54 @@ with value `0x0100000a`, as the source's normal SDIO configuration does. Access
 points send A-MSDUs only to HT stations, and the Wi-Fi profile claims HT. System and masked RF configuration tables are empty
 for the selected SDIO profile. The engine does not copy USB-only operations.
 
+## A studied patch of the HE trigger responder is not applied
+
+The non-H Wi-Fi image is Thumb-2 code for a Cortex-M processor. It loads and
+runs at `0x00120000`, with its vector table first. The vendor's patch structure
+at `0x00174000` lets the host change words of that image without changing the
+file. The host writes two magic words, a count and a list of pairs, each an
+address and a value. The firmware's start-up code writes every value to its
+address before the Wi-Fi stack runs, and then copies up to four blocks, which
+the source leaves empty. The source uses one pair, for the AMSDU configuration
+word. A second pair can therefore replace any word of the image.
+
+One such patch was built and run on the board, and then withdrawn:
+
+- **Purpose.** Under HE the station's transmission freezes
+  ([Wi-Fi](radio-wifi.md#the-station-associates-with-vht-not-he-by-default)).
+  The image's code answers a Basic Trigger frame with data from an access
+  category's queue, and starts that category's MU EDCA timer when the answer
+  completes. `ME_CONFIG`'s `he_ul_on` is stored and never read. The patch was
+  meant to keep the station out of that path.
+- **Site.** The word at `0x0013badc` is `0xd41907da`. Its upper half is a
+  conditional branch to the code that answers a trigger with a QoS Null frame,
+  taken only while an earlier answer is in progress. The word `0xe01907da`
+  makes the branch unconditional.
+- **Safety.** Only the trigger responder runs this code. The QoS Null answer is
+  the firmware's own, and it starts no MU EDCA timer.
+- **Loader.** The loader held the patch as an address, the image's word and the
+  new word. After the upload it read the address back and stopped with a
+  readback error, without starting the radio, unless the word was the image's.
+  It then published the new word as a second pair. Commit `44edc462e` has this
+  loader and its host check; the next commit reverts it.
+- **Result.** In the board run with the patch, the firmware started and
+  associated with HE, and the site read back as the new word in every one of
+  17 memory reads. The pair mechanism therefore changes the image's code. The
+  freezes and the throughput did not change, because the access point sent the
+  station no trigger frame. The firmware's trigger handler recorded none in
+  that run, and its record of the last trigger addressed to the station was
+  also empty in the run without the patch.
+
+The runs read these words of the non-H image's memory with `DBG_MEM_READ_REQ`
+while the stack ran. The HE transmit state is at `0x001882f8`:
+
+| Offset | Content |
+| --- | --- |
+| `0x18`, `0x34`, `0x50`, `0x6c` | Each access category's MU EDCA timer callback; nonzero while the MU EDCA parameters are in use |
+| `0xb4` | Six bytes that the trigger handler fills from every trigger frame it is given |
+| `0xbc` | The last trigger addressed to the station: uplink length in bits 11:0, the access category chosen for the answer in 23:16, the trigger type in 31:24 |
+| `0xd0` | Flags of a trigger-based answer in progress |
+
 ## Confirmations, backpressure, and uncertain effects retain ownership
 
 The transport accepts firmware requests only from its claimed engine after
