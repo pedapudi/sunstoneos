@@ -418,8 +418,10 @@ int a733_typec_stop_poll(struct a733_typec *s,uint64_t deadline)
 static void observation_revoke(struct a733_typec *s,unsigned reason,uint64_t age,uint64_t idle)
 {
     if(s->observation_revoke||atomic_load_explicit(&s->revoked,memory_order_acquire))return;
-    age/=100;idle/=100;
-    s->observation_revoke=0xc0000000u|reason<<28|(uint32_t)(age>0x3fff?0x3fff:age)<<14|(uint32_t)(idle>0x3fff?0x3fff:idle);
+    (void)age;idle/=1000;
+    const uint64_t wait=s->wait_until<s->now?0:(s->wait_until-s->now)/100;
+    s->observation_revoke=0xc0000000u|reason<<28|((unsigned)s->state&31u)<<23|(s->step&15u)<<19|!!s->transaction<<18|
+        !!s->wait_irq<<17|(uint32_t)(wait>511?511:wait)<<8|(uint32_t)(idle>255?255:idle);
 }
 static int observation(struct a733_typec *s,struct a733_typec_token *out,uint64_t deadline)
 {
