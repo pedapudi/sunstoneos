@@ -19,7 +19,9 @@ static uint64_t config_sequence, write_sequence;
 static struct {
     uint16_t vid, pid;
     uint32_t first, second;
-    uint16_t flags, replies; /* flags: 1 the device left the bus after the reset, 2 it came back with a new attachment */
+    /* flags: 1 the device left the bus after the watchdog reset, 2 it came back with a new attachment, 7:4 the
+     * WRITE_REG answers */
+    uint16_t flags, replies;
     uint32_t received;
     uint8_t reply[16];
     char serial[28];
@@ -110,7 +112,8 @@ static void write_all(const uint8_t *data, size_t bytes, unsigned code)
     }
 }
 /* SLIP decoding across receive buffers: frames lie between 0xc0 bytes; bytes outside a frame (the ROM's boot text)
- * are skipped. A frame that starts 0x01 0x08 is a SYNC response. */
+ * are skipped. A frame that starts 0x01 0x08 is a SYNC response, 0x01 0x09 a WRITE_REG response. */
+static unsigned write_acks;
 static struct { unsigned in_frame, escaped, length; uint8_t frame[64]; } slip;
 static void receive_byte(uint8_t b)
 {
@@ -119,6 +122,7 @@ static void receive_byte(uint8_t b)
             if (!result.replies) memcpy(result.reply, slip.frame, slip.length < 16 ? slip.length : 16);
             ++result.replies;
         }
+        if (slip.in_frame && slip.length >= 2 && slip.frame[0] == 0x01 && slip.frame[1] == 0x09) ++write_acks;
         slip.in_frame = !slip.in_frame || slip.length == 0; /* An empty frame is a start marker after an end. */
         slip.length = slip.escaped = 0;
         return;
@@ -156,23 +160,17 @@ void usbserial_probe_main(const struct ss_grant *grant)
     step(3, 1000000);
     configure(3);
     /* esptool's USB-Serial/JTAG reset: idle, DTR (GPIO0 low), then RTS through (1,1) to (RTS, no DTR), which resets the
-     * chip into download mode. The device leaves the bus then, so the last step may find it gone. */
+     * chip into download mode. The ESP32-S3 keeps its USB-Serial/JTAG connection through this reset (entry
+     * 1796805162197867005-5d3068f0), so the loader answers on the same attachment. */
     step(5, 2000000);
     if (lines(0) != 1) ss_fail(5);
     sleep_us(RESET_STEP_US);
     if (lines(SS_USB_SERIAL_DTR) != 1) ss_fail(6);
     sleep_us(RESET_STEP_US);
     if (lines(SS_USB_SERIAL_DTR | SS_USB_SERIAL_RTS) != 1) ss_fail(7);
-    (void)lines(SS_USB_SERIAL_RTS);
+    if (lines(SS_USB_SERIAL_RTS) != 1) ss_fail(8);
     sleep_us(RESET_STEP_US);
-    (void)lines(0);
-    step(8, 3000000);
-    /* A chip that keeps its USB connection through the reset answers on the same attachment. */
-    if (identity(first.attachment, &second, 1)) result.flags |= 2;
-    else if (ss_usb_serial_identity(&second) != 1) ss_fail_value(0x108, result.flags);
-    result.second = (uint32_t)second.attachment;
-    step(9, 1000000);
-    configure(9);
+    if (lines(0) != 1) ss_fail(9);
     /* SYNC: direction 0, command 0x08, 36 data bytes 07 07 12 20 and 32 x 0x55, checksum 0; none needs escaping. */
     uint8_t sync[46] = {0xc0, 0x00, 0x08, 36, 0, 0, 0, 0, 0, 0x07, 0x07, 0x12, 0x20};
     memset(sync + 13, 0x55, 32);
@@ -184,5 +182,38 @@ void usbserial_probe_main(const struct ss_grant *grant)
     }
     if (!result.replies) ss_fail_value(30, result.received);
     receive_until(now_us() + SYNC_WAIT_US); /* The loader answers each SYNC up to eight times. */
+    /* Reconnect: arm the RTC watchdog through the loader's WRITE_REG (command 0x09: address, value, mask, delay) so it
+     * resets the whole chip, which takes the USB-Serial/JTAG connection down; the device then enumerates again.
+     * Registers from ESP-IDF soc/esp32s3 rtc_cntl_reg.h and hal rwdt_ll.h: WDTWPROTECT 0x600080b0 takes the write key
+     * 0x50d83aa1; WDTCONFIG1 0x6000809c is the stage 0 timeout in RTC slow clock cycles (5000, about 37 ms at 136 kHz);
+     * WDTCONFIG0 0x60008098: enable (31), stage 0 action 4 = RTC reset (30:28), CPU and system reset lengths 1 (18:16,
+     * 15:13), flash boot mode (12), whole-chip reset (8), chip reset width 20 (7:0). */
+    static const uint32_t writes[4][2] = {{0x600080b0u, 0x50d83aa1u}, {0x6000809cu, 5000u},
+                                          {0x60008098u, 0xc0013114u}, {0x600080b0u, 0u}};
+    step(21, 2000000);
+    for (unsigned i = 0; i < 4; ++i) {
+        uint8_t packet[24] = {0x00, 0x09, 16, 0};
+        for (unsigned k = 0; k < 4; ++k) {
+            packet[8 + k] = (uint8_t)(writes[i][0] >> 8 * k);
+            packet[12 + k] = (uint8_t)(writes[i][1] >> 8 * k);
+            packet[16 + k] = 0xff;
+        }
+        /* SLIP: 0xc0 becomes 0xdb 0xdc and 0xdb becomes 0xdb 0xdd (the configuration word holds a 0xc0 byte). */
+        uint8_t frame[2 + 2 * sizeof(packet)];
+        size_t n = 0;
+        frame[n++] = 0xc0;
+        for (size_t k = 0; k < sizeof(packet); ++k) {
+            if (packet[k] == 0xc0 || packet[k] == 0xdb) { frame[n++] = 0xdb; frame[n++] = packet[k] == 0xc0 ? 0xdc : 0xdd; }
+            else frame[n++] = packet[k];
+        }
+        frame[n++] = 0xc0;
+        write_all(frame, n, 22);
+        receive_until(now_us() + 20000);
+    }
+    result.flags = (uint16_t)((write_acks > 15 ? 15 : write_acks) << 4);
+    step(24, 3000000);
+    if (!identity(first.attachment, &second, 1)) ss_fail_value(0x118, result.flags);
+    result.flags |= 2;
+    result.second = (uint32_t)second.attachment;
     ss_finish(&result, sizeof(result));
 }
