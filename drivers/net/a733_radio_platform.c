@@ -9,7 +9,8 @@
 
 #define MODULE_24M (BIT(31)|29) /* SYS24M, N=1, M=30: 800 kHz module clock. */
 #define RADIO_IO_CODE 13u /* BLDO5 selector for 1.8 V, as the vendor wlan_power_vol = 1800000. */
-#define WIDE_DIVISOR 8u /* PERI0 400 MHz / 8: 50 MHz module, 25 MHz card clock. */
+#define WIDE_DIVISOR 8u /* PERI0 400 MHz / 8: 50 MHz module, 25 MHz card clock, default speed. */
+#define HS_DIVISOR 4u /* PERI0 400 MHz / 4: 100 MHz module, 50 MHz card clock, the SDIO high-speed limit. */
 static const uint32_t fabric_off[]={0x500,0x580,0x588};
 static const uint32_t fabric_mask[]={0x0300001f,0x8700001f,0x8700001f};
 static const uint32_t parent_mhz[3][8]={
@@ -292,14 +293,14 @@ int a733_radio_platform_sdio_irq_view(struct a733_radio_platform *p,uint32_t *ra
     return ok;
 }
 static int host_write(void *p,uint32_t off,uint32_t v){return host_access(p,off,&v,1);}
-/* Runs only from the widening controller poll, with the platform register
+/* Runs only from the widening or high-speed controller poll, with the platform register
  * lock held. Card output is stopped; the shared PERI0 parent is never written.
  * Each readback becomes live state, so a failed later step retains it. */
 static int host_module(void *cookie,unsigned divisor)
 {
     struct a733_radio_platform *p=cookie;
     if(p->fault||p->ops.current(p->cookie)!=1||!p->core_call||!p->held||!p->four_bit||
-        p->stage!=RSTAGE_WIDENING||divisor!=WIDE_DIVISOR||p->pins->failed||!timely(p)||!profile(p)){fail(p);return 0;}
+        !((p->stage==RSTAGE_WIDENING&&divisor==WIDE_DIVISOR)||(p->stage==RSTAGE_HS_CLOCKING&&divisor==HS_DIVISOR))||p->pins->failed||!timely(p)||!profile(p)){fail(p);return 0;}
     uint32_t old=p->running_module,next=UINT32_C(0x81000000)|(divisor-1);
     if(!update(p,CCU+0xd10,0x87001f1f,old,old&~BIT(31))||
         !update(p,CCU+0xd10,0x87001f1f,old&~BIT(31),next&~BIT(31))||
@@ -560,11 +561,11 @@ static enum a733_radio_platform_result registers(struct a733_radio_platform *p)
     return ok&&timely(p)?A733_RADIO_PENDING:fail(p);
 }
 /* One CCCR bus-interface CMD52 per call sequence: admit, then poll to result. */
-static int cccr_width(struct a733_radio_platform *p,int write,uint8_t value,uint8_t *out)
+static int cccr_access(struct a733_radio_platform *p,unsigned address,int write,uint8_t value,uint8_t *out)
 {
     if(!p->card_pending) {
         struct sunxi_sdio_request r;
-        if(!sdio_card_cmd52(&p->card,0,7,write,write,value,&r)||!sunxi_sdio_submit(&p->host,&r,p->deadline))return -1;
+        if(!sdio_card_cmd52(&p->card,0,address,write,write,value,&r)||!sunxi_sdio_submit(&p->host,&r,p->deadline))return -1;
         p->card_pending=1;return 0;
     }
     p->core_call=1;sunxi_sdio_poll(&p->host);p->core_call=0;
@@ -581,8 +582,8 @@ static enum a733_radio_platform_result controller(struct a733_radio_platform *p)
     if(locked<0)return fail(p);
     if(!locked)return A733_RADIO_BUSY;
     if(p->pins->failed||!timely(p))return fail(p);
-    /* Only the module-clock change inside widening writes shared CCU state. */
-    if(p->stage!=RSTAGE_WIDENING){p->ops.leave(p->cookie);p->held=0;}
+    /* Only the module-clock changes inside widening and high speed write shared CCU state. */
+    if(p->stage!=RSTAGE_WIDENING&&p->stage!=RSTAGE_HS_CLOCKING){p->ops.leave(p->cookie);p->held=0;}
     if(p->stage==RSTAGE_PREPARE) {
         if(!sunxi_sdio_prepare(&p->host,p->deadline))return fail(p);
         p->stage=RSTAGE_PREPARING;
@@ -600,13 +601,30 @@ static enum a733_radio_platform_result controller(struct a733_radio_platform *p)
         if(p->card.state==SDIO_CARD_READY)p->stage=p->four_bit&&!(p->card.capabilities&0x40)?RSTAGE_WIDE_READ:RSTAGE_READY;
     } else if(p->stage==RSTAGE_WIDE_READ||p->stage==RSTAGE_WIDE_WRITE||p->stage==RSTAGE_WIDE_VERIFY) {
         uint8_t value=0;
-        int r=cccr_width(p,p->stage==RSTAGE_WIDE_WRITE,(uint8_t)((p->bus_interface&~3u)|2u),&value);
+        int r=cccr_access(p,7,p->stage==RSTAGE_WIDE_WRITE,(uint8_t)((p->bus_interface&~3u)|2u),&value);
         if(r<0)return fail(p);
         if(r) {
             if(p->stage==RSTAGE_WIDE_READ){p->bus_interface=value;p->stage=RSTAGE_WIDE_WRITE;}
             else if((value&3u)!=2u)return fail(p);
-            else p->stage=p->stage==RSTAGE_WIDE_WRITE?RSTAGE_WIDEN:RSTAGE_READY;
+            else p->stage=p->stage==RSTAGE_WIDE_WRITE?RSTAGE_WIDEN:RSTAGE_HS_READ;
         }
+    } else if(p->stage==RSTAGE_HS_READ||p->stage==RSTAGE_HS_WRITE||p->stage==RSTAGE_HS_VERIFY) {
+        /* CCCR 0x13: bit 0 SHS, the card supports high speed; bit 1 EHS selects it. The write reads back. */
+        uint8_t value=0;
+        int r=cccr_access(p,0x13,p->stage==RSTAGE_HS_WRITE,(uint8_t)(p->bus_speed|2u),&value);
+        if(r<0)return fail(p);
+        if(r) {
+            if(p->stage==RSTAGE_HS_READ){p->bus_speed=value;p->stage=value&1u?RSTAGE_HS_WRITE:RSTAGE_READY;}
+            else if((value&3u)!=3u)return fail(p);
+            else p->stage=p->stage==RSTAGE_HS_WRITE?RSTAGE_HS_CLOCK:RSTAGE_READY;
+        }
+    } else if(p->stage==RSTAGE_HS_CLOCK) {
+        if(!sunxi_sdio_high_speed(&p->host,HS_DIVISOR,p->deadline))return fail(p);
+        p->stage=RSTAGE_HS_CLOCKING;
+    } else if(p->stage==RSTAGE_HS_CLOCKING) {
+        p->core_call=1;sunxi_sdio_poll(&p->host);p->core_call=0;
+        if(p->host.state==SUNXI_SDIO_FAULT)return fail(p);
+        if(p->host.state==SUNXI_SDIO_READY)p->stage=RSTAGE_HS_VERIFY;
     } else if(p->stage==RSTAGE_WIDEN) {
         if(!sunxi_sdio_widen(&p->host,WIDE_DIVISOR,p->deadline))return fail(p);
         p->stage=RSTAGE_WIDENING;

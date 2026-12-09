@@ -30,7 +30,9 @@ struct a733_radio_platform_config {
 };
 /* Platform startup stages, in order; READY is the last. Public so a result record can name the stage reached. */
 enum a733_radio_platform_stage {
-    RSTAGE_ACQUIRE, RSTAGE_RESERVE_RAILS, RSTAGE_WAIT_RAILS, RSTAGE_ADMIT, RSTAGE_RAILS, RSTAGE_BASELINE, RSTAGE_GIC_WAIT, RSTAGE_GUARD, RSTAGE_PINS, RSTAGE_POWER_ON, RSTAGE_POWER_WAIT, RSTAGE_VERIFY_RAILS, RSTAGE_SUPPLY_WAIT, RSTAGE_ENABLE_MODULE, RSTAGE_MODULE_SETTLE, RSTAGE_BUS_GATE, RSTAGE_RESET_WAIT, RSTAGE_RESET_RELEASE, RSTAGE_PREPARE, RSTAGE_PREPARING, RSTAGE_ENUMERATE, RSTAGE_ENUMERATING, RSTAGE_WIDE_READ, RSTAGE_WIDE_WRITE, RSTAGE_WIDEN, RSTAGE_WIDENING, RSTAGE_WIDE_VERIFY, RSTAGE_READY,
+    RSTAGE_ACQUIRE, RSTAGE_RESERVE_RAILS, RSTAGE_WAIT_RAILS, RSTAGE_ADMIT, RSTAGE_RAILS, RSTAGE_BASELINE, RSTAGE_GIC_WAIT, RSTAGE_GUARD, RSTAGE_PINS, RSTAGE_POWER_ON, RSTAGE_POWER_WAIT, RSTAGE_VERIFY_RAILS, RSTAGE_SUPPLY_WAIT, RSTAGE_ENABLE_MODULE, RSTAGE_MODULE_SETTLE, RSTAGE_BUS_GATE, RSTAGE_RESET_WAIT, RSTAGE_RESET_RELEASE, RSTAGE_PREPARE, RSTAGE_PREPARING, RSTAGE_ENUMERATE, RSTAGE_ENUMERATING, RSTAGE_WIDE_READ, RSTAGE_WIDE_WRITE, RSTAGE_WIDEN, RSTAGE_WIDENING, RSTAGE_WIDE_VERIFY,
+    /* High speed when the card supports it (CCCR 0x13 SHS): read, set EHS, change the clock, read EHS at the new clock. */
+    RSTAGE_HS_READ, RSTAGE_HS_WRITE, RSTAGE_HS_CLOCK, RSTAGE_HS_CLOCKING, RSTAGE_HS_VERIFY, RSTAGE_READY,
     /* Shutdown, in order: PM1 low, controller quiesce, module and bus clocks off, BLDO5 off, DOWN. */
     RSTAGE_SHUTDOWN_PM1, RSTAGE_SHUTDOWN_CONTROLLER, RSTAGE_SHUTDOWN_CONTROLLER_WAIT, RSTAGE_SHUTDOWN_CLOCKS,
     RSTAGE_SHUTDOWN_POWER, RSTAGE_SHUTDOWN_POWER_WAIT, RSTAGE_DOWN,
@@ -136,7 +138,7 @@ struct a733_radio_platform {
     struct a733_radio_host_timeout host_timeout;
     uint32_t selected_mhz[3],initial_module,initial_bus,running_module;
     unsigned initialized,stage,fault,held,retained,core_call,rail_count,rail_index,rail_retained;
-    unsigned four_bit,card_pending,bus_interface,power_on,rail_verify,guard_done,first_run_guard;
+    unsigned four_bit,card_pending,bus_interface,bus_speed,power_on,rail_verify,guard_done,first_run_guard;
     /* already_on: the first-run guard found BLDO5 on at 1.8V with PG at 1.8V (a reset left it on), so the two
      * power-on writes are skipped. aborting/abort_done/abort_flags: the failure shutdown (bit0 ran, bit1 PM1 low,
      * bit2 clocks off, bit3 BLDO5 off; all of bits 1 to 3 that applied read back matched sets bit4). */
@@ -188,8 +190,10 @@ enum a733_radio_platform_result a733_radio_platform_stop_held(struct a733_radio_
  * lease scope and its 400 MHz branch to every clock observation. After
  * enumeration of a full-speed card, the platform sets CCCR bus width to four
  * bits (read-after-write), switches SMHC1 to PERI0 400 MHz / 8 under the register
- * lock, verifies the controller, and rereads CCCR before READY: a 25 MHz card
- * clock. A low-speed card stays at one bit. Physically unqualified. */
+ * lock, verifies the controller, and rereads CCCR: a 25 MHz card clock. A card with
+ * high speed (CCCR 0x13 SHS) then gets EHS, PERI0 400 MHz / 4 and the high-speed
+ * timing (sunxi_sdio_high_speed), and a CCCR 0x13 reread at 50 MHz before READY.
+ * A low-speed card stays at one bit. */
 int a733_radio_platform_four_bit(struct a733_radio_platform *);
 /* Request the first-run guard before the first poll (kept out of the wire
  * profile's configuration). Before any PMIC write the platform also observes

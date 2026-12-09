@@ -33,7 +33,9 @@ host-side references; Linux does not execute in SunstoneOS.
 
 The existing [platform](radio-platform.md) enumerates at one bit and 400 kHz.
 Its four-bit request sets the card width, switches to PERI0 divided by eight,
-and verifies a 25 MHz card clock. Firmware owners require that implemented mode.
+and verifies a 25 MHz card clock. When the card reports high speed it then sets
+EHS and switches to PERI0 divided by four, a 50 MHz card clock. Firmware owners
+require the four-bit mode.
 
 The following reference steps remain missing from the native path:
 

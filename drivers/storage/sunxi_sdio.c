@@ -367,6 +367,18 @@ int sunxi_sdio_widen(struct sunxi_sdio *h, unsigned divisor, uint64_t deadline)
     h->request = (struct sunxi_sdio_request){0}; h->result = (struct sunxi_sdio_result){0};
     h->state = SUNXI_SDIO_WIDENING; return 1;
 }
+/* High speed in the new timing mode (bit 31), data and command sample phase 1 (bits 9:8 and 5:4); bit 0 clear, as
+ * the microSD core writes it (sunxi_mmc.c). The other NTSR bits are kept. */
+#define HIGH_SPEED_FIELDS (START | 0x331u)
+#define HIGH_SPEED_NTSR (START | 0x110u)
+int sunxi_sdio_high_speed(struct sunxi_sdio *h, unsigned divisor, uint64_t deadline)
+{
+    if (!h || h->entered || h->state != SUNXI_SDIO_READY || !h->wide || h->high_speed || !h->config.ops.module ||
+        divisor < 4 || divisor > 7 || deadline <= h->last_now) return 0;
+    h->deadline = deadline; h->step = 0; h->divisor = (uint8_t)divisor; h->high_speed = 1;
+    h->request = (struct sunxi_sdio_request){0}; h->result = (struct sunxi_sdio_result){0};
+    h->state = SUNXI_SDIO_WIDENING; return 1;
+}
 static void widen_step(struct sunxi_sdio *h)
 {
     uint32_t value;
@@ -389,6 +401,7 @@ static void widen_step(struct sunxi_sdio *h)
         if (!time_limit(h)) return;
         h->step = 2; return;
     case 2:
+        if (h->high_speed && (!rd(h, NTSR, &value) || !wr(h, NTSR, (value & ~HIGH_SPEED_FIELDS) | HIGH_SPEED_NTSR))) return;
         if (!wr(h, WIDTH, 1) || !wr(h, CLKCR, 1u << 16) || !barrier(h) || !wr(h, CMD, UPDATE)) return;
         h->step = 3; return;
     default:
@@ -398,7 +411,7 @@ static void widen_step(struct sunxi_sdio *h)
         if (!rd(h, CLKCR, &clock) || !rd(h, WIDTH, &width) || !rd(h, DRIVE, &drive) ||
             !rd(h, SAMPLE, &sample) || !rd(h, NTSR, &timing)) return;
         if (clock != (1u << 16) || width != 1 || (drive & DRIVE_PH180) != DRIVE_PH180 ||
-            (sample & SAMPLE_DELAY) != (1u << 7) || (timing & START)) {
+            (sample & SAMPLE_DELAY) != (1u << 7) || (h->high_speed ? (timing & HIGH_SPEED_FIELDS) != HIGH_SPEED_NTSR : (timing & START) != 0)) {
             sunxi_sdio_stop(h, SUNXI_SDIO_SETUP_ERROR); return;
         }
         h->card_hz = 400000000u / (2u * divisor); h->wide = 1; h->state = SUNXI_SDIO_READY; return;

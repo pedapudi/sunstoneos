@@ -95,7 +95,7 @@ static void host_accessible(struct radio_model *m)
     assert(m->enabled_at && m->power.now-m->enabled_at>=50000);
     assert((*pmic_model_word(&m->power,0x02002d1c)&0x10001)==0x10001);
     uint32_t module=*pmic_model_word(&m->power,0x02002d10)&0x87001f1f;
-    assert(module==0x8000001d || (m->radio.four_bit && module==0x81000007));
+    assert(module==0x8000001d || (m->radio.four_bit && (module==0x81000007 || (module==0x81000003 && m->radio.stage>=RSTAGE_HS_CLOCKING))));
     if(!m->first_host_at)m->first_host_at=m->power.now;
 }
 static int radio_read(void *v,uintptr_t a,uint32_t *out)
@@ -176,7 +176,7 @@ static int radio_try_setup(enum a733_radio_rail supply)
     pmic_log_count=0;
     r.power.pmic_written=pmic_logged;r.power.observer=&r;
     for(unsigned i=0;i<3;++i)radio_cis(&r,i);
-    r.card[0][0]=0x43;r.card[0][1]=3;r.card[0][8]=2;
+    r.card[0][0]=0x43;r.card[0][1]=3;r.card[0][8]=2;r.card[0][0x13]=1; /* SHS: the card supports high speed */
     /* The vendor wlan and bt power helpers enable BLDO5 (VCC-PG) and CLDO1
      * (VCC-PM) at 1.8V from VBAT's always-on DCDC1; DCDC8 is not in that path. */
     struct a733_radio_platform_config config={.owner=42,.handoff=200,
@@ -502,15 +502,27 @@ int main(void)
     assert(status==A733_RADIO_RETAINED && r.register_retained && r.radio.pin_lease.id && !r.first_host_at);
     retained_without_io();
     /* Four-bit request: CCCR width with read-after-write, module switch under the
-     * register lock, controller verification and a CCCR reread at 25 MHz. */
-    radio_setup();radio_peri0(1);
+     * register lock, controller verification and a CCCR reread at 25 MHz. A card without
+     * high speed (CCCR 0x13 SHS clear) stays there. */
+    radio_setup();radio_peri0(1);r.card[0][0x13]=0;
     assert(a733_radio_platform_four_bit(&r.radio) && !a733_radio_platform_four_bit(&r.radio));
     status=A733_RADIO_PENDING;
     for(unsigned i=0;i<4000 && status!=A733_RADIO_READY;++i){status=radio_step();assert(status!=A733_RADIO_RETAINED);}
-    assert(status==A733_RADIO_READY && r.radio.host.wide && r.radio.host.card_hz==25000000);
-    assert((r.card[0][7]&3)==2 && r.sdc[0xc/4]==1 && r.sdc[0x4/4]==(1u<<16));
+    assert(status==A733_RADIO_READY && r.radio.host.wide && r.radio.host.card_hz==25000000 && !r.radio.host.high_speed);
+    assert((r.card[0][7]&3)==2 && r.card[0][0x13]==0 && r.sdc[0xc/4]==1 && r.sdc[0x4/4]==(1u<<16));
     assert(((r.sdc[0x140/4]>>16)&3)==3 && r.sdc[0x144/4]==(1u<<7) && !(r.sdc[0x5c/4]&0x80000000u));
     assert((*pmic_model_word(&r.power,0x02002d10)&0x87001f1f)==0x81000007 && !r.power.register_held);
+    /* With SHS set, EHS is written with read-after-write, the module goes to PERI0 / 4 under the register lock, the
+     * controller to the new timing mode with sample phase 1 (the other NTSR bits kept), and EHS is read again at
+     * 50 MHz. */
+    radio_setup();radio_peri0(1);
+    assert(a733_radio_platform_four_bit(&r.radio));
+    status=A733_RADIO_PENDING;
+    for(unsigned i=0;i<4000 && status!=A733_RADIO_READY;++i){status=radio_step();assert(status!=A733_RADIO_RETAINED);}
+    assert(status==A733_RADIO_READY && r.radio.host.wide && r.radio.host.high_speed && r.radio.host.card_hz==50000000);
+    assert((r.card[0][7]&3)==2 && r.card[0][0x13]==3 && r.sdc[0xc/4]==1 && r.sdc[0x4/4]==(1u<<16));
+    assert(((r.sdc[0x140/4]>>16)&3)==3 && r.sdc[0x144/4]==(1u<<7) && r.sdc[0x5c/4]==0x81710110u);
+    assert((*pmic_model_word(&r.power,0x02002d10)&0x87001f1f)==0x81000003 && !r.power.register_held);
     assert(r.radio.shared&A733_CLOCK_PERI0);
     assert(a733_radio_platform_borrow(&r.radio,80,&token,&card) && card==&r.radio.card);
     /* Too late after the first poll; a missing 400 MHz branch stops before any
@@ -528,6 +540,6 @@ int main(void)
     assert(!a733_radio_platform_native_address(0x04020000,1));
     assert(!a733_radio_platform_native_address(0x020025c0,1));
     assert(!a733_radio_platform_native_address(0x07025040,1));
-    puts("PASS actual radio/PMIC/rail/pin/clock/card composition, power settling, exclusive lifetime, bounded borrowing, four-bit widening and retained faults");
+    puts("PASS actual radio/PMIC/rail/pin/clock/card composition, power settling, exclusive lifetime, bounded borrowing, four-bit widening, high speed and retained faults");
     return 0;
 }

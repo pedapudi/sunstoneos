@@ -44,8 +44,17 @@ controller. During that poll only, it holds the platform register lock. Its
 module callback stops the SDC1 module gate, selects source 1 (PERI0 400 MHz) with
 M=8, and restarts the gate; it verifies each write by readback and rechecks the
 clock profile and pin health. The resulting module clock is 50 MHz and the card
-clock is 25 MHz. A final CCCR read at the new clock must still report four bits
-before the platform becomes READY. Any failure retains the platform, including
+clock is 25 MHz. A final CCCR read at the new clock must still report four bits.
+When the card supports high speed (CCCR address 0x13 bit 0, SHS), the platform
+then writes EHS (bit 1) with read-after-write, as the vendor's SDIO core does
+for a card and host that both support it. Under the register lock again, it
+sets M=4 for a 100 MHz module and 50 MHz card clock. The controller restarts in
+the new timing mode with data and command sample phase 1 and both outputs at
+180 degrees, the vendor's 52 MHz row (`sunxi-mmc-v5p3x.c`, `mmc_clk_52M`) and
+the microSD core's high-speed setting ([sd-card.md](sd-card.md)). A CCCR 0x13
+read at 50 MHz must report EHS before the platform becomes READY. The I/O
+voltage does not change: the bus runs at 1.8 V from `VCCIO_1V8_WIFI` at every
+speed. Any failure retains the platform, including
 the changed module register. A low-speed card stays at one bit and 400 kHz.
 
 The normal board-radio and Bluetooth firmware owners request this mode before

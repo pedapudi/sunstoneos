@@ -81,6 +81,7 @@ struct sunxi_sdio {
     uint64_t progress; /* Owner-only count of polls that changed state or moved FIFO words. */
     uint32_t version, card_hz;
     uint8_t step, response_seen, sdio_pending, entered, initialized, wide, divisor;
+    uint8_t high_speed; /* sunxi_sdio_high_speed has run: new timing mode at the high-speed card clock */
     uint8_t dma_received; /* The current DMA read's last descriptor has closed (IDST receive interrupt seen). */
     uint8_t events,event_live;
     /* The card-read threshold register (THLD) as found, restored by quiesce once a read has set it. */
@@ -127,6 +128,12 @@ int sunxi_sdio_submit(struct sunxi_sdio *, const struct sunxi_sdio_request *, ui
  * width, delays and timing mode. Failure is terminal like any request;
  * the card keeps its four-bit setting and no automatic one-bit fallback exists. */
 int sunxi_sdio_widen(struct sunxi_sdio *, unsigned divisor, uint64_t deadline);
+/* READY, four-bit, once, after the owner has set the card's CCCR high-speed enable (EHS, address 0x13 bit 1). Poll
+ * stops the card clock as widening does, has ops.module select PERI0 400 MHz divided by 4..7, and restarts the clock
+ * in the new timing mode with data and command sample phase 1 (NTSR bits 31, 9:8 and 5:4 as 0x80000110) and both outputs at 180 degrees:
+ * the vendor's 52 MHz row (sunxi-mmc-v5p3x.c mmc_clk_52M), as the microSD core runs high speed (docs/sd-card.md).
+ * The card clock is 400 MHz / (2 x divisor), at most 50 MHz, the SDIO high-speed limit. READY follows readback. */
+int sunxi_sdio_high_speed(struct sunxi_sdio *, unsigned divisor, uint64_t deadline);
 /* One bounded step. Pending controller conditions return immediately. */
 void sunxi_sdio_poll(struct sunxi_sdio *);
 /* DONE becomes READY. FAULT is copied but remains terminal with request retained.
