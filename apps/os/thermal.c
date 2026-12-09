@@ -355,7 +355,9 @@ static int fault_from(uint32_t site,const void *here)
 /* Owner task only. 1 after a completed bounded step, -1 once failed. */
 static int step(void)
 {
-    if(!owner()&&!thermal.retaining){thermal.critical_word=lost_liveness();cancel();thermal.retaining=1;}
+    /* A driver fault retained the clock token, which is what owner() then sees; the driver's own fault site names the
+     * cause, and lost_liveness() would hide it behind the registry's flag. */
+    if(!owner()&&!thermal.retaining){thermal.critical_word=thermal.driver.fault?0:lost_liveness();cancel();thermal.retaining=1;}
     if(thermal.retaining){
         (void)mask();
         if(thermal.retaining==1&&a733_clock_retain(&providers.shared.clocks,&thermal.token)!=A733_CLOCK_BUSY)thermal.retaining=2;
@@ -382,7 +384,11 @@ static int step(void)
         if(!a733_counter_clock_now(&providers.shared.counter,&t))return fault();
         level=a733_thermal_policy_update(&thermal.policy,t,thermal.driver.fault?A733_THERMAL_INVALID:r,&sample);
         record_reading(t,level);
-        if(level==A733_THERMAL_CRITICAL){thermal.critical_word=critical_reading();return fault();}
+        /* A read that faulted the driver has already retained the clock token, and the next pass would find only the lost
+         * owner. Stop now, with the driver's fault site as the failure value: it names the cause, which the reading behind
+         * a CRITICAL level (from the invalid read) does not. */
+        if(level==A733_THERMAL_CRITICAL||thermal.driver.fault){
+            thermal.critical_word=thermal.driver.fault?0:critical_reading();return fault();}
         /* The final missing channel may arrive without changing policy level,
          * so the transition callback alone cannot release startup throttling. */
         publish_load(level);

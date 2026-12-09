@@ -260,6 +260,28 @@ def main():
     assert t['wakes'] == {'irq': 6000, 'other': 2000, 'budget_ends': 5, 'bytes_per_wake': 131.1,
                           'sched_us_per_irq_wake': 266.7}, t['wakes']
     assert radio_result.decode(prior + body)['timing'] is None
+    # The owner's flow section (flags bit 17, version 7), after the time split and last: a stall of 2.5 s with frames
+    # queued and the frame held at the air cap, and the transport's counts.
+    flowed = bytearray(timed)
+    struct.pack_into('<I', flowed, 8, 7)
+    struct.pack_into('<I', flowed, 12, len(RECORD) + len(entry) + 16 + 48 + 16 + 28 + 64 + 36 + 60 + 80)
+    struct.pack_into('<I', flowed, 36, head_flags | 1024 | 512 | 2048 | 8192 | 16384 | 32768 | 65536 | 131072)
+    timing = struct.pack('<15I', 8000000, 400000, 262144, 4096, 1024, 3000, 700, 2100, 1000000, 3000000, 1600000,
+                         600000, 6000, 2000, 5)
+    flow = struct.pack('<16I16B', 900, 400, 500, 3000, 20, 7, 1, 0, 12, 9000, 11000, 2500000, 10000, 2600000,
+                       2500000, 30000, 100, 2, 127, 6, 2, 1, 2, 90, 9, 9, 0, 1, 3, 8, 15, 1)
+    f = radio_result.decode(bytes(flowed) + entry + counts + tail + rsn + slow + section + body + timing + flow)
+    assert f['timing'] == split['timing'] and f['data'] == split['data'], f['timing']
+    assert f['flow'] == {
+        'passes': {'all': 900, 'with_tx': 400, 'with_rx': 500, 'last_tx': 1, 'last_rx': 3, 'max_tx': 8, 'max_rx': 15},
+        'credit': {'reads': 3000, 'last': 100, 'lowest': 2, 'pool': 127, 'holds_reserve': 20, 'holds_cap': 7,
+                   'last_hold': 'air-cap'},
+        'air': {'rate_mbit_s': 6, 'held_us': 9000, 'held_max_us': 11000, 'cap_us': 10000, 'longest_hold_us': 2500000},
+        'queues': {'depth': 9, 'refused': 0, 'expired': 1, 'room_posts': 12, 'tcp_waits_for_room': True},
+        'owner': {'longest_wait_us': 2600000, 'longest_wait_with': 'frame-held-for-buffers',
+                  'last_wait_with': 'nothing-queued', 'longest_stall_us': 2500000,
+                  'stall_credit': 90, 'stall_hold': 'air-cap', 'stall_depth': 9, 'longest_rx_gap_us': 30000}}, f['flow']
+    assert split['flow'] is None
     assert radio_result.decode(bytes(full) + entry + struct.pack('<4I', 3, 12, 2, 4) + tail + rsn)['fault_site'] is None
     struct.pack_into('<I', full, 8, max(radio_result.VERSIONS) + 1)
     try:
@@ -281,7 +303,7 @@ def main():
         pass
     else:
         raise SystemExit('a truncated association tail was accepted')
-    print('PASS radio result decode: guard refusal with PG at 1.8 V and BLDO5 off, firmware progress, the association tail, the address section, the data section and its time split')
+    print('PASS radio result decode: guard refusal with PG at 1.8 V and BLDO5 off, firmware progress, the association tail, the address section, the data section, its time split and the owner flow section')
 
 
 if __name__ == '__main__':
