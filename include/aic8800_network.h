@@ -94,6 +94,9 @@ int aic8800_network_lost(const struct aic8800_network *);
 /* Frames the adapter holds for transmission: those queued for the radio owner and the one it has taken (0 to
  * AIC8800_NETWORK_TX_SLOTS + 1). */
 unsigned aic8800_network_tx_depth(const struct aic8800_network *);
+/* The stack's shared pools, for the record: network buffers free now and at their lowest since start, and the IP task's
+ * free event-queue entries (a received frame needs one of each). Zero before the stack starts. Any task. */
+void aic8800_network_pools(unsigned *free,unsigned *lowest,unsigned *events);
 /* Frames the IP task's output gave up on after waiting the queue's whole bound for a slot (a stalled radio). */
 /* Nonzero while the queue has room for another frame; IP task only (sunstone_net_tx_room). */
 int aic8800_network_tx_room(void);

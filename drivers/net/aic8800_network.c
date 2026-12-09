@@ -363,6 +363,12 @@ static void wake_senders(void)
     vIPSetTCPTimerExpiredState(pdTRUE);
 }
 uint64_t aic8800_network_tx_refused(const struct aic8800_network *n){return n?n->tx_refused:0;}
+void aic8800_network_pools(unsigned *free,unsigned *lowest,unsigned *events)
+{
+    const int started=stack_owner&&stack_owner->stack_started;
+    *free=started?(unsigned)uxGetNumberOfFreeNetworkBuffers():0u;*lowest=started?(unsigned)uxGetMinimumFreeNetworkBuffers():0u;
+    *events=started&&xNetworkEventQueue?(unsigned)uxQueueSpacesAvailable(xNetworkEventQueue):0u;
+}
 unsigned aic8800_network_tx_depth(const struct aic8800_network *n)
 {return n&&n->initialized&&n->tx?(unsigned)(uxQueueMessagesWaiting(n->urgent)+uxQueueMessagesWaiting(n->tx))+n->owns_current:0u;}
 int aic8800_network_lost(const struct aic8800_network *n)

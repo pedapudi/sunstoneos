@@ -22,7 +22,7 @@ static unsigned peer_head,peer_count,udp_packets,tcp_packets,syn_packets;
 static unsigned ping_replies,ping_after; /* echo replies the peer has seen, and its TCP data segments before the first */
 static uint64_t peer_pn;
 static uint32_t tcp_next,peer_next=9001;
-static int entropy_failure,case_entropy,case_late,case_alias,case_inbound,case_rekey,case_sae,case_window,case_upload,case_request,case_credit;
+static int entropy_failure,case_entropy,case_late,case_alias,case_inbound,case_rekey,case_sae,case_window,case_upload,case_request,case_credit,case_buffers;
 /* The window case: the peer answers one request with WINDOW_SEGMENTS full segments at once and counts the stack's ACKs. */
 #define WINDOW_SEGMENTS 8u
 static uint32_t upload_first,upload_total,upload_repeats,upload_opened;
@@ -128,6 +128,12 @@ static void peer(const uint8_t *p,unsigned n)
      * that is in its send window. */
     /* A SYN's window is never scaled: the peer opens its scaled window with an acknowledgement of the handshake. */
     if(case_upload&&!(flags&2)&&!data_bytes&&!upload_opened){upload_opened=1;inbound_packet(9000,peer_next,tcp_next,0x10,NULL,0);return;}
+    /* The buffers case's peer acknowledges every data segment at once, as a host on the LAN does. */
+    if(case_buffers&&!(flags&2)&&data_bytes){
+        if((int32_t)(be32(payload+4)+data_bytes-tcp_next)<=0){++upload_repeats;inbound_packet(9000,peer_next,tcp_next,0x10,NULL,0);return;}
+        assert(be32(payload+4)==tcp_next);++tcp_packets;tcp_next+=data_bytes;inbound_packet(9000,peer_next,tcp_next,0x10,NULL,0);return;
+    }
+    if(case_buffers&&!(flags&2))return;
     if(case_upload&&!(flags&2)&&data_bytes){
         /* A retransmission (the stack's timer may fire while the peer stays silent) is already counted. */
         if((int32_t)(be32(payload+4)+data_bytes-tcp_next)<=0){++upload_repeats;return;}
@@ -207,14 +213,15 @@ static void checkpoint(void)
     firmware.initialized=1;firmware.owner=&transport;firmware.state=AIC8800_FW_START_CONFIRMED;
     transport.firmware=&firmware;transport.state=AIC8800_TRANSPORT_START_CONFIRMED;
     struct aic8800_runtime_config rc={.read_platform_id=platform_id,.context=&m,.binding_timeout=3000};
-    assert(aic8800_runtime_init(&runtime,&rc));assert(aic8800_transport_start_runtime(&transport,&runtime,m.now+60000));
+    assert(aic8800_runtime_init(&runtime,&rc));/* The buffers case's 2,000 frames take about 85 s of model time (about 42 ticks a frame). */
+    assert(aic8800_transport_start_runtime(&transport,&runtime,m.now+(case_buffers?200000:60000)));
     /* The runtime's start sequence (4, then 0x11 to function 1 register 2, 5 ms, register 1) on the model clock, which
      * the scheduler's tick then continues. */
     host.config.ops.now=now_cb;
     for(unsigned i=0;i<200&&transport.power.starting;++i)step();
     assert(!transport.power.starting);clock_base=m.now-xTaskGetTickCount();host.config.ops.now=network_clock;
     struct aic8800_wifi_config wc={.rf_profile_record=1,.channel_policy_record=2,.profile=1,.channel_count=1,.channels={{2412,0,1,17}}};
-    assert(aic8800_wifi_init(&wifi,&wc));assert(aic8800_transport_start_wifi(&transport,&wifi,m.now+50000));
+    assert(aic8800_wifi_init(&wifi,&wc));assert(aic8800_transport_start_wifi(&transport,&wifi,m.now+(case_buffers?190000:50000)));
     wifi.state=AIC8800_WIFI_READY;wifi.vif=1;wifi.max_stations=8;wifi.max_vifs=4;wifi.ap_index=3;wifi.link=AIC8800_WIFI_SECURED;wifi.association_generation=1;
     memcpy(wifi.mac,local_mac,6);memcpy(wifi.target.bssid,peer_mac,6);wifi.target.security=AIC8800_WIFI_WPA2_PSK_CCMP;
     assert(aic8800_data_init(&data));assert(aic8800_transport_start_data(&transport,&data));
@@ -469,9 +476,10 @@ static void application(void *context)
         uint64_t tcp=open_socket(1,7400);
         struct sunstone_net_request r={.operation=SUNSTONE_NET_CONNECT,.handle=tcp,.timeout=5000,.port=9000};
         memcpy(r.address,peer_ip,4);assert(call(&r).result==SUNSTONE_NET_OK);
-        const unsigned total=32u*SUNSTONE_NET_BYTES;unsigned sent=0,sends=0;
+        const UBaseType_t free_before=uxGetNumberOfFreeNetworkBuffers();
+        const unsigned total=case_buffers?2000u*1460u:32u*SUNSTONE_NET_BYTES;unsigned sent=0,sends=0;
         upload_first=tcp_next;upload_total=total;
-        while(sent<total){
+        while(!case_buffers&&sent<total){
             r=(struct sunstone_net_request){.operation=SUNSTONE_NET_SEND,.handle=tcp,.port=9000,.timeout=5000,
                 .bytes=(uint16_t)(total-sent<SUNSTONE_NET_BYTES?total-sent:SUNSTONE_NET_BYTES)};
             memcpy(r.address,peer_ip,4);for(unsigned i=0;i<r.bytes;++i)r.payload[i]=(uint8_t)(sent+i);
@@ -498,6 +506,38 @@ static void application(void *context)
             platform_puts("upload ping data frames ahead ");platform_hex(ping_after-before);platform_puts("\n");
             assert(ping_after-before<=2);
             platform_puts("PASS network: the IP task serves a request, and a ping's reply goes ahead of the data, while the adapter queue is full of upload segments\n");
+            platform_exit(0);
+        }
+        if(case_buffers){
+            /* Stalled uploads on the board stopped after 153 to 159 full segments (223,380 to 232,140 bytes). If the
+             * transmit or receive path kept a network buffer per frame, an upload of 2,000 segments would drain the
+             * pool; every buffer must be free again once the peer has acknowledged it all. */
+            const unsigned total=2000u*1460u;unsigned sent=0;
+            while(sent<total){
+                r=(struct sunstone_net_request){.operation=SUNSTONE_NET_SEND,.handle=tcp,.port=9000,.timeout=5000,
+                    .bytes=(uint16_t)(total-sent<SUNSTONE_NET_BYTES?total-sent:SUNSTONE_NET_BYTES)};
+                memcpy(r.address,peer_ip,4);for(unsigned i=0;i<r.bytes;++i)r.payload[i]=(uint8_t)(sent+i);
+                struct sunstone_net_reply reply=call(&r);
+                assert(reply.result==SUNSTONE_NET_OK&&reply.stack_result>0);sent+=(unsigned)reply.stack_result;
+            }
+            for(unsigned i=0;tcp_next-upload_first!=total;++i){
+                if((i%20000)==1000||i==200000){platform_puts("buffers progress segments/free/lowest/depth/repeats/completions ");
+                    platform_hex(tcp_packets);platform_hex(uxGetNumberOfFreeNetworkBuffers());platform_hex(uxGetMinimumFreeNetworkBuffers());
+                    platform_hex(aic8800_network_tx_depth(&net.network));platform_hex(upload_repeats);
+                    platform_hex(net.network.tx_bus_completions);platform_puts("\n transport state/phase/held/pending/credit/irq_wait data state peer queued card rx ");
+                    platform_hex(transport.state);platform_hex(transport.phase);platform_hex(transport.held);platform_hex(transport.pending);
+                    platform_hex(transport.credit_read);platform_hex(transport.irq_wait);platform_hex(data.state);platform_hex(peer_count);
+                    platform_hex(m.card[1][4]);platform_hex(transport.flow.reason);platform_hex(net.network.owns_current);platform_hex(net.network.active);
+                    platform_hex(aic8800_network_tx_refused(&net.network));platform_hex(net.network.rx_packets);platform_hex(net.network.rx_dropped);
+                    platform_puts(" errors transport/data/ticks/data deadline/transport deadline ");platform_hex(transport.error);platform_hex(data.error);
+                    platform_hex(xTaskGetTickCount());platform_hex(data.deadline);platform_hex(transport.deadline);platform_puts("\n");}
+                assert(i<200000);vTaskDelay(1);}
+            for(unsigned i=0;uxGetNumberOfFreeNetworkBuffers()!=free_before&&i<1000;++i)vTaskDelay(1);
+            platform_puts("buffers before/after/lowest/segments/repeats ");platform_hex(free_before);
+            platform_hex(uxGetNumberOfFreeNetworkBuffers());platform_hex(uxGetMinimumFreeNetworkBuffers());
+            platform_hex(tcp_packets);platform_hex(upload_repeats);platform_puts("\n");
+            assert(uxGetNumberOfFreeNetworkBuffers()==free_before&&tcp_packets>=2000);
+            platform_puts("PASS network: a 2,000-segment upload, every segment acknowledged, returns every network buffer\n");
             platform_exit(0);
         }
         for(unsigned i=0;tcp_next-upload_first!=total;++i){
@@ -576,6 +616,7 @@ static void arguments(void)
         if(i+6<=sizeof(command)&&!memcmp(command+i,"window",6))case_window=1;
         if(i+6<=sizeof(command)&&!memcmp(command+i,"upload",6))case_upload=1;
         if(i+14<=sizeof(command)&&!memcmp(command+i,"upload-request",14))case_request=1;
+        if(i+14<=sizeof(command)&&!memcmp(command+i,"upload-buffers",14))case_buffers=1;
         if(i+12<=sizeof(command)&&!memcmp(command+i,"credit-stall",12))case_credit=1;
         if(!memcmp(command+i,"alias",5))case_alias=1;
         if(i+3<=sizeof(command)&&!memcmp(command+i,"sae",3))case_sae=1;

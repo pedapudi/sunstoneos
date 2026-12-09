@@ -483,17 +483,16 @@ def decode_transport_trace(raw):
 
 
 def decode_stall_crumbs(esr, elr, far):
-    """The stalled upload's board failure (apps/board/radio.c stall_fail, site 0x90c): the owner's last three
-    MM_GET_STA_INFO answers, newest first, from the breadcrumbs' ESR, ELR and FAR words."""
+    """The stalled upload's board failure (apps/board/radio.c stall_fail, site 0x90c): the owner's last three samples of
+    the stack's pools, newest first (250 ms apart), and the lowest free network buffer count, from the breadcrumbs' ESR,
+    ELR and FAR words. Images through run f3522ea6 held MM_GET_STA_INFO answers here instead."""
     if esr & 0xfff != 0x90c or esr >> 12 & 15 != 1:
         raise ValueError('not the stalled upload failure')
     bits = far | elr << 32 | (esr >> 16 & 0xff) << 64
     def sample(word):
-        rssi = word >> 16 & 0xff
-        return {'tx_format': TX_FORMATS[word >> 4 & 7], 'tx_mcs': word & 15, 'tx_bandwidth_mhz': 20 << (word >> 7 & 3),
-                'tx_failed_since_previous': word >> 9 & 127, 'rx_rssi_dbm': rssi - 256 if rssi & 128 else rssi}
-    count = esr >> 24 & 127
-    return {'answers': count, 'newest_first': [sample(bits >> 24 * i & 0xffffff) for i in range(min(count, 3))]}
+        return {'free_network_buffers': word & 0x7ff, 'frames_sent_since_upload': (word >> 11) * 8}
+    return {'lowest_free_network_buffers_at_least': (esr >> 24 & 127) * 16,
+            'newest_first': [sample(bits >> 24 * i & 0xffffff) for i in range(3)]}
 
 
 if __name__ == '__main__':

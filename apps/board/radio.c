@@ -776,36 +776,36 @@ static void timing_window(struct board_radio *r,int done)
  * Wi-Fi worker; the answer goes to the client (station_done) and, after the first, the transport changes to its current
  * flow control with its stall probe ready to run again. A request refused while the worker is busy is tried at the next pass.
  *
- * From the first upload to the exchange's end the owner also asks every SAMPLE_US: often enough to follow the
- * firmware's rate control through an upload of seconds, and rare enough (run 75451661 asked every 250 ms and its upload
- * delivered nothing) that the requests cannot plausibly hold up the data. If no
- * data frame goes to the chip for STALL_FAIL_MS while frames wait, the upload has stalled (runs 3d0af815 to b28da977
- * stopped for good within 2.4 s and never resumed; an upload moving at all sends a frame every few milliseconds). That
- * is before the held frame's own 2 s deadline (the profile's tx_timeout_us), after which the transport fails and this
- * pass no longer runs. The owner then fails the board with its last three samples, which
- * the breadcrumbs keep through the watchdog reset that loses the DRAM record. */
+ * From the first upload to the exchange's end the owner samples the stack's pools every SAMPLE_US: the free network
+ * buffers, with the frames put on the bus since sampling began (aic8800_network_pools). Every SAMPLE_STATION-th sample
+ * it also asks the firmware for the station's statistics, kept in the Wi-Fi worker's answers. The stalled uploads
+ * stopped after 153 to 159 full segments; a pool that a sent frame never returns would run out at a fixed count, and
+ * the samples show whether the free buffers fall in step with the frames sent. If no frame goes on the bus for
+ * STALL_FAIL_MS, the upload has stalled (runs 3d0af815 to f3522ea6 stopped for good within 2.4 s and never resumed; an
+ * upload moving at all sends a frame every few milliseconds, and the board answers the peer's pings while idle). The
+ * owner then fails the board with its last three samples and the pool's lowest free count, which the breadcrumbs keep
+ * through the watchdog reset that loses the DRAM record. */
 #define LAN_UPLOADS 2u /* the local exchange's uploads: reference flow control, then current */
-#define SAMPLE_US 1000000u
-#define SAMPLE_BUSY_US 10000u
+#define SAMPLE_US 250000u
+#define SAMPLE_STATION 4u
 #define STALL_FAIL_MS 1500u
-/* One answer in 24 bits: bits 3:0 the transmit MCS or legacy rate index, 6:4 the format (hal_desc.h FORMATMOD_*), 8:7
- * the bandwidth (20 MHz << n), 15:9 the failed transmissions since the previous answer (at most 127), 23:16 the RSSI
- * of received frames (dBm, two's complement). */
-static uint32_t sample_word(const struct board_radio *r,uint32_t rate,uint32_t failed,int8_t rssi)
+/* One pool sample in 24 bits: bits 10:0 the free network buffers (at most 1,160), 23:11 the frames put on the bus since
+ * sampling began, divided by 8 (saturating at 8,191). */
+#ifdef SUNSTONE_A733_RADIO_IRQ
+static uint32_t sample_word(unsigned free,uint64_t sent)
 {
-    const uint32_t more=failed>=r->sample_failed?failed-r->sample_failed:127u;
-    return (rate&15u)|(rate>>11&7u)<<4|(rate>>7&3u)<<7|(more<127u?more:127u)<<9|(uint32_t)(uint8_t)rssi<<16;
+    const uint64_t eighths=sent/8u;
+    return (free<2047u?free:2047u)|(uint32_t)(eighths<8191u?eighths:8191u)<<11;
 }
 /* The stalled upload's failure: site 0x90c in the board group. The three samples, newest first, fill 72 bits: bits
- * 31:0 in the value (FAR), 63:32 in the caller (ELR), 71:64 in ESR bits 23:16; ESR bits 30:24 hold the answers packed
- * (at most 127). tools/radio_result.py decode_stall_crumbs reads them back. */
-#ifdef SUNSTONE_A733_RADIO_IRQ
+ * 31:0 in the value (FAR), 63:32 in the caller (ELR), 71:64 in ESR bits 23:16; ESR bits 30:24 hold the lowest free
+ * count since the stack started, divided by 16 (at most 127). tools/radio_result.py decode_stall_crumbs reads them. */
 extern void board_fail_at(uint32_t site,uint32_t value,const void *caller) __attribute__((weak));
-static void stall_fail(struct board_radio *r)
+static void stall_fail(struct board_radio *r,unsigned lowest)
 {
     if(!board_fail_at)return; /* a composition without the board's failure record (the host model) */
     const uint64_t low=(uint64_t)r->samples[0]|(uint64_t)r->samples[1]<<24|(uint64_t)(r->samples[2]&0xffffu)<<48;
-    const uint32_t aux=(r->samples[2]>>16&0xffu)|(uint32_t)(r->sample_count&127u)<<8;
+    const uint32_t aux=(r->samples[2]>>16&0xffu)|(uint32_t)((lowest/16u)<127u?lowest/16u:127u)<<8;
     board_fail_at(1u<<12|0x90cu|aux<<16, /* SUNSTONE_CRUMB_FAIL_BOARD */
         (uint32_t)low,(const void *)(uintptr_t)(uint32_t)(low>>32));
     atomic_store_explicit(&r->sampling,0,memory_order_release);r->sample_due=0; /* once */
@@ -825,13 +825,6 @@ static void station_poll(struct board_radio *r)
 {
     struct aic8800_sdio_transport *t=&r->session.transport;struct aic8800_wifi *w=&r->session.wifi;
     if(!r->flow_set){r->flow_set=1;t->flow_reference=r->config.lan?1u:0u;}
-    if(w->answers!=r->sample_seen&&w->answers){
-        const unsigned k=(w->answers-1u)%AIC8800_WIFI_ANSWERS;
-        const uint32_t word=sample_word(r,w->answer[k].rate,w->answer[k].failed,w->answer[k].rssi);
-        r->sample_seen=w->answers;r->sample_failed=w->answer[k].failed;
-        r->samples[2]=r->samples[1];r->samples[1]=r->samples[0];r->samples[0]=word;
-        if(r->sample_count<127u)++r->sample_count;
-    }
     const int idle=w->state==AIC8800_WIFI_READY&&!w->probing;
     if(r->station_asking&&idle)r->station_asking=0;
     const unsigned wanted=atomic_load_explicit(&r->station_wanted,memory_order_acquire);
@@ -857,13 +850,16 @@ static void station_poll(struct board_radio *r)
     if(!atomic_load_explicit(&r->sampling,memory_order_acquire)||atomic_load_explicit(&r->data_done,memory_order_acquire)){
         r->sample_due=0;return;}
     const uint64_t us=sunstone_deadline_now_us();
-    if(!r->sample_due)r->sample_due=us;
+    const uint64_t sent=r->session.sockets.initialized?r->session.sockets.network.tx_bus_completions:0u;
+    if(!r->sample_due){r->sample_due=us;r->sample_origin=sent;r->sample_sent=sent;r->sample_sent_at=us;}
+    if(sent!=r->sample_sent){r->sample_sent=sent;r->sample_sent_at=us;}
     if(us>=r->sample_due){
-        if(!r->station_asking&&station_ask(r)){r->station_asking=2;r->sample_due=us+SAMPLE_US;}
-        else r->sample_due=us+SAMPLE_BUSY_US;
+        unsigned free=0,lowest=0,events=0;aic8800_network_pools(&free,&lowest,&events);(void)events;
+        r->samples[2]=r->samples[1];r->samples[1]=r->samples[0];r->samples[0]=sample_word(free,sent-r->sample_origin);
+        if(!(r->sample_count++%SAMPLE_STATION)&&!r->station_asking&&station_ask(r))r->station_asking=2;
+        r->sample_due=us+SAMPLE_US;
+        if(us-r->sample_sent_at>=(uint64_t)STALL_FAIL_MS*1000u)stall_fail(r,lowest);
     }
-    const uint64_t tpm=t->config.ticks_per_ms?t->config.ticks_per_ms:1u;
-    if(r->flow.passes&&r->platform.host.last_now-r->flow.last_tx_us>=(uint64_t)STALL_FAIL_MS*tpm)stall_fail(r);
 #endif
 }
 /* The address stage once the network has started. The client's resolve waits in the network service for the lease and
