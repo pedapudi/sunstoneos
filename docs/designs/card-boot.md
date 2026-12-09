@@ -970,6 +970,15 @@ uses slot A generation 5 (runtime `0112671c` of the stop-on-finish image
 `b57df615`, cold session `ec8194fe`, input `369b1ccb`), drafted from the
 17-part capture `s12cap`. The payload's previous contents are `3dac29ca`.
 
+**Result with the fix, 2026-12-08 (`1796778626624819975-bec3976e`).** The
+slot A generation 5 writes (`03338b10`, `3caadbe9`) were confirmed by a
+17-part capture. Stage 2 entered the OS from slot A, thermal started from
+boot0's APB1, hello-compute finished, and the supervisor stopped renewal
+with LAST `0x01115000` (completion) and FAULT 0. The gate's `0xb1` expiry
+returned the board 25.316 s after the reset request (GP2 `0x0c0240b1`). This
+qualifies stage 3. The application's result record is in DRAM, which the
+reset loses, so the completion stop is the result the board keeps.
+
 ### Stage 4: autonomous power-on
 
 The runner cannot remove power, so the power-on boot is recorded when it
