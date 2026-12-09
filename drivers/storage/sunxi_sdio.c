@@ -18,6 +18,8 @@
 #define STATUS SUNXI_SMHC_STATUS
 #define NTSR SUNXI_SMHC_NTSR
 #define DMAC SUNXI_SMHC_DMAC
+#define DLBA SUNXI_SMHC_DLBA
+#define IDST SUNXI_SMHC_IDST
 #define IDIE SUNXI_SMHC_IDIE
 #define EDSD SUNXI_SMHC_EDSD
 #define DRIVE SUNXI_SMHC_DRIVE
@@ -34,6 +36,11 @@
 #define TX_REQUEST (1u << 4)
 #define RX_REQUEST (1u << 5)
 #define GLOBAL_IRQ SUNXI_SMHC_GCTRL_INT_ENABLE
+#define FIFO_RESET SUNXI_SMHC_GCTRL_FIFO_RESET
+#define DMA_RESET SUNXI_SMHC_GCTRL_DMA_RESET
+#define DMA_ENABLE SUNXI_SMHC_GCTRL_DMA_ENABLE
+#define SEGMENT SUNXI_SMHC_DMA_SEGMENT
+#define LINE 64u /* Cache maintenance covers whole 64-byte lines (include/aarch64_device_memory.h). */
 
 int sunxi_sdio_bind_events(struct sunxi_sdio *h)
 {
@@ -48,7 +55,7 @@ static uint32_t event_mask(const struct sunxi_sdio *h)
         if(!h->response_seen)mask|=CMD_DONE;
         if(h->request.bytes){
             if(!(h->result.interrupts&DATA_OVER))mask|=DATA_OVER;
-            if(h->result.transferred<h->request.bytes)
+            if(!h->config.dma&&h->result.transferred<h->request.bytes)
                 mask|=h->request.argument&START?TX_REQUEST:RX_REQUEST;
         }
     }
@@ -104,6 +111,11 @@ int sunxi_sdio_init(struct sunxi_sdio *h, const struct sunxi_sdio_config *c)
         a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), (uintptr_t)c, sizeof(*c)) ||
         !c->ops.read32 || !c->ops.write32 || !c->ops.barrier || !c->ops.now ||
         !c->module_hz || c->module_hz > 800000 || h->initialized) return 0;
+    /* DLBA and the descriptors' next field hold the address shifted right by two: the list ends below 16 GiB. */
+    if (c->dma && (!c->ops.dma_sync || ((uintptr_t)c->dma & (LINE - 1u)) ||
+        (uint64_t)(uintptr_t)c->dma > (UINT64_C(1) << 34) - SUNXI_SDIO_DMA_DESCRIPTORS * sizeof(*c->dma) ||
+        a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), (uintptr_t)c->dma,
+                                        SUNXI_SDIO_DMA_DESCRIPTORS * sizeof(*c->dma)))) return 0;
     struct sunxi_sdio initial = {0};
     initial.initialized = 1; initial.config = *c; initial.card_hz = c->module_hz / 2;
     if (!initial.card_hz) return 0;
@@ -146,9 +158,15 @@ int sunxi_sdio_submit(struct sunxi_sdio *h, const struct sunxi_sdio_request *r, 
         !a733_span_excl(r, sizeof(*r)) ||
         a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), (uintptr_t)r, sizeof(*r)) ||
         !valid_request(r)) return 0;
+    /* With DMA the buffer is the lines the cache maintenance covers, and the descriptors reach it below 16 GiB. */
+    size_t span = h->config.dma ? (r->bytes + LINE - 1u) & ~(size_t)(LINE - 1u) : r->bytes;
+    if (r->bytes && h->config.dma &&
+        (((uintptr_t)r->data & (LINE - 1u)) || (uint64_t)(uintptr_t)r->data > (UINT64_C(1) << 34) - span ||
+         a733_extents_overlap_prechecked((uintptr_t)h->config.dma, SUNXI_SDIO_DMA_DESCRIPTORS * sizeof(*h->config.dma),
+                                         (uintptr_t)r->data, span))) return 0;
     if (r->bytes &&
-        (a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), (uintptr_t)r->data, r->bytes) ||
-         a733_extents_overlap_prechecked((uintptr_t)r, sizeof(*r), (uintptr_t)r->data, r->bytes))) return 0;
+        (a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), (uintptr_t)r->data, span) ||
+         a733_extents_overlap_prechecked((uintptr_t)r, sizeof(*r), (uintptr_t)r->data, span))) return 0;
     h->request = *r; h->result = (struct sunxi_sdio_result){0}; h->deadline = deadline;
     h->step = 0; h->response_seen = 0; h->state = SUNXI_SDIO_QUEUED; return 1;
 }
@@ -167,11 +185,13 @@ static void prepare_step(struct sunxi_sdio *h)
         if(h->events)h->event_live=1; /* A failed following write may take effect. */
         if (!wr(h, CLKCR, 0) || !wr(h, IMASK, 0) || !wr(h, IDIE, 0) ||
             !wr(h, DMAC, 0) || !wr(h, GCTRL, AHB|(h->events?GLOBAL_IRQ:0))) return;
-        /* Manual 11.3.8.17: receive above 15 words, transmit at or below
-         * 240 words; packet tails request service below the watermark. */
-        if(h->events){
-            if(!wr(h,SUNXI_SMHC_FTRGL,0x000f00f0u)||!rd(h,SUNXI_SMHC_FTRGL,&value))return;
-            if(value!=0x000f00f0u){sunxi_sdio_stop(h,SUNXI_SDIO_SETUP_ERROR);return;}
+        /* Programmed I/O with events, manual 11.3.8.17: receive above 15 words, transmit at or below 240 words;
+         * packet tails request service below the watermark. DMA: the board kernel's v5p3x value, 8-word bursts,
+         * receive watermark 7, transmit watermark 248 (SUNXI_SMHC_FTRGL_VALUE). */
+        if(h->events||h->config.dma){
+            uint32_t want=h->config.dma?SUNXI_SMHC_FTRGL_VALUE:0x000f00f0u;
+            if(!wr(h,SUNXI_SMHC_FTRGL,want)||!rd(h,SUNXI_SMHC_FTRGL,&value))return;
+            if(value!=want){sunxi_sdio_stop(h,SUNXI_SDIO_SETUP_ERROR);return;}
         }
         h->step = 2; return;
     case 2:
@@ -209,6 +229,72 @@ static int read_threshold(struct sunxi_sdio *h, uint32_t block)
     if (value != want) { sunxi_sdio_stop(h, SUNXI_SDIO_SETUP_ERROR); return 0; }
     return 1;
 }
+/* The resets issue_step started for a data transfer have completed: the FIFO, and with DMA the DMA interface and
+ * the IDMAC. */
+static int resets_done(struct sunxi_sdio *h, uint32_t *value)
+{
+    if (!rd(h, GCTRL, value) || (*value & (h->config.dma ? FIFO_RESET | DMA_RESET : FIFO_RESET))) return 0;
+    return !h->config.dma || (rd(h, DMAC, value) && !(*value & SUNXI_SMHC_DMAC_RESET));
+}
+/* Chain the request's buffer in 4 KiB descriptors, the last pointing at a zeroed slot, as the board kernel's
+ * sunxi_mmc_init_idma_des does; clean the buffer; then point the IDMAC at the list and start it
+ * (sunxi_mmc_start_dma). Only a read's last descriptor raises the receive interrupt, which IDIE enables when the
+ * owner waits on events: the board kernel enables it for reads and waits for it besides data-over. */
+static int dma_start(struct sunxi_sdio *h)
+{
+    volatile struct sunxi_mmc_dma_descriptor *d = h->config.dma;
+    uintptr_t buffer = (uintptr_t)h->request.data;
+    size_t bytes = h->request.bytes;
+    unsigned n = (unsigned)((bytes + SEGMENT - 1u) / SEGMENT);
+    uint64_t began, ended;
+    uint32_t value;
+    for (unsigned i = 0; i < n; ++i) {
+        size_t left = bytes - (size_t)i * SEGMENT;
+        uint32_t config = SUNXI_SMHC_DES_OWN | SUNXI_SMHC_DES_CH | SUNXI_SMHC_DES_DIC;
+        if (!i) config |= SUNXI_SMHC_DES_FD;
+        if (i == n - 1u) config = (config | SUNXI_SMHC_DES_LD) & ~SUNXI_SMHC_DES_DIC;
+        d[i].size = (uint32_t)(left < SEGMENT ? left : SEGMENT);
+        d[i].buffer = (uint32_t)((buffer + (uintptr_t)i * SEGMENT) >> 2);
+        d[i].next = (uint32_t)((uintptr_t)&d[i + 1u] >> 2);
+        d[i].config = config;
+    }
+    d[n].config = 0; d[n].size = 0; d[n].buffer = 0; d[n].next = 0;
+    if (!sunxi_sdio_time(h, &began)) return 0;
+    if (h->config.ops.dma_sync(h->config.context, h->request.data, bytes, SUNXI_SDIO_DMA_BEFORE) != 1) {
+        sunxi_sdio_stop(h, SUNXI_SDIO_IO_ERROR); return 0;
+    }
+    if (!sunxi_sdio_time(h, &ended)) return 0;
+    h->counts.copy += ended - began; h->dma_received = 0;
+    return barrier(h) && wr(h, DLBA, (uint32_t)((uintptr_t)d >> 2)) && wr(h, IDST, SUNXI_SMHC_IDST_CLEAR) &&
+        wr(h, IDIE, h->events && !(h->request.argument & START) ? SUNXI_SMHC_IDST_RECEIVE : 0) &&
+        rd(h, GCTRL, &value) && wr(h, GCTRL, value | DMA_ENABLE) && wr(h, DMAC, SUNXI_SMHC_DMAC_ON);
+}
+/* A DMA transfer's data is in place: data-over, and for a read the receive interrupt, have been seen and every used
+ * descriptor is closed. A read's buffer is then invalidated. Returns 1 once the data is complete. */
+static int dma_step(struct sunxi_sdio *h)
+{
+    uint32_t idst;
+    int write = (h->request.argument & START) != 0;
+    if (!rd(h, IDST, &idst)) return 0;
+    h->result.dma_status = idst;
+    if (idst & SUNXI_SMHC_IDST_ERRORS) { sunxi_sdio_stop(h, SUNXI_SDIO_CONTROLLER_ERROR); return 0; }
+    if (idst & SUNXI_SMHC_IDST_RECEIVE) h->dma_received = 1;
+    if ((idst & SUNXI_SMHC_IDST_CLEAR) && !wr(h, IDST, idst & SUNXI_SMHC_IDST_CLEAR)) return 0;
+    if (!h->response_seen || !(h->result.interrupts & DATA_OVER) || (!write && !h->dma_received)) return 0;
+    unsigned n = (unsigned)((h->request.bytes + SEGMENT - 1u) / SEGMENT);
+    for (unsigned i = 0; i < n; ++i) if (h->config.dma[i].config & SUNXI_SMHC_DES_OWN) return 0;
+    if (!write) {
+        uint64_t began, ended;
+        if (!sunxi_sdio_time(h, &began)) return 0;
+        if (h->config.ops.dma_sync(h->config.context, h->request.data, h->request.bytes, SUNXI_SDIO_DMA_AFTER) != 1) {
+            sunxi_sdio_stop(h, SUNXI_SDIO_IO_ERROR); return 0;
+        }
+        if (!sunxi_sdio_time(h, &ended)) return 0;
+        h->counts.copy += ended - began;
+    }
+    h->result.transferred = h->request.bytes; h->counts.words += h->request.bytes / 4u;
+    return 1;
+}
 static void issue_step(struct sunxi_sdio *h)
 {
     uint32_t value;
@@ -216,10 +302,16 @@ static void issue_step(struct sunxi_sdio *h)
     h->result.status = value;
     if (value & ((1u << 9) | (1u << 10))) return;
     if (h->request.bytes && h->step == 0) {
-        if (!rd(h, GCTRL, &value) || !wr(h, GCTRL, (value | AHB | 2u) & ~(1u << 5))) return;
+        if (!rd(h, GCTRL, &value)) return;
+        if (h->config.dma) {
+            /* The board kernel's start of every data transfer (sunxi-mmc.c sunxi_mmc_start_dma): reset the FIFO, the
+             * DMA interface and the IDMAC, with the FIFO routed to the DMA. */
+            if (!wr(h, GCTRL, (value | FIFO_RESET | DMA_RESET) & ~(AHB | DMA_ENABLE)) ||
+                !wr(h, DMAC, SUNXI_SMHC_DMAC_RESET)) return;
+        } else if (!wr(h, GCTRL, (value | AHB | FIFO_RESET) & ~DMA_ENABLE)) return;
         h->step = 1; return;
     }
-    if (h->request.bytes && (!rd(h, GCTRL, &value) || (value & 2))) return;
+    if (h->request.bytes && !resets_done(h, &value)) return;
     uint32_t command = START | SUNXI_SMHC_CMD_RESP | h->request.command;
     if (h->request.command != 5) command |= SUNXI_SMHC_CMD_CRC; /* R4 has no CRC. */
     if (h->request.bytes) {
@@ -235,10 +327,11 @@ static void issue_step(struct sunxi_sdio *h)
         if (!(h->request.argument & START) && blocks > h->largest_read_blocks)
             h->largest_read_blocks = (uint16_t)(blocks > 65535u ? 65535u : blocks);
         if (!(h->request.argument & START)) { ++h->counts.reads; h->counts.read_blocks += blocks; }
+        if (h->config.dma && !dma_start(h)) return;
     }
     /* Preserve persistent SDIO/card interrupt bits; never request auto-CMD12. */
     uint32_t mask=(h->sdio_pending?0:SDIO_IRQ)|ERRORS|CMD_DONE;
-    if(h->request.bytes)mask|=DATA_OVER|(h->request.argument&START?TX_REQUEST:RX_REQUEST);
+    if(h->request.bytes)mask|=DATA_OVER|(h->config.dma?0u:h->request.argument&START?TX_REQUEST:RX_REQUEST);
     if (!wr(h, RINT, 0xffffu) || (h->events&&!wr(h,IMASK,mask)) || !wr(h, ARG, h->request.argument) ||
         !barrier(h) || !wr(h, CMD, command)) return;
     h->state = SUNXI_SDIO_ACTIVE;
@@ -332,8 +425,11 @@ static void quiesce_step(struct sunxi_sdio *h)
         if (!rd(h, CMD, &value) || (value & START)) return;
         if (!rd(h, CLKCR, &value)) return;
         if (value) { sunxi_sdio_stop(h, SUNXI_SDIO_SETUP_ERROR); return; }
+        /* With DMA, the IDMAC is reset, which also turns it off, and the FIFO goes back to the DMA-off state. */
         if (!wr(h, IMASK, 0) || !wr(h, IDIE, 0) ||
-            (h->events&&(!rd(h,GCTRL,&value)||!wr(h,GCTRL,value&~GLOBAL_IRQ)))) return;
+            (h->config.dma && !wr(h, DMAC, SUNXI_SMHC_DMAC_RESET)) ||
+            ((h->events || h->config.dma) && (!rd(h, GCTRL, &value) ||
+                !wr(h, GCTRL, value & ~(GLOBAL_IRQ | (h->config.dma ? DMA_ENABLE : 0u)))))) return;
         if (h->thld_set) {
             if (!wr(h, SUNXI_SMHC_THLD, h->thld_found) || !rd(h, SUNXI_SMHC_THLD, &value)) return;
             if (value != h->thld_found) { sunxi_sdio_stop(h, SUNXI_SDIO_SETUP_ERROR); return; }
@@ -342,17 +438,63 @@ static void quiesce_step(struct sunxi_sdio *h)
         if (!barrier(h)) return;
         h->step = 2; return;
     default: {
-        uint32_t clock, mask, dma, control=0;
+        uint32_t clock, mask, dma, control=0, idmac=0;
         if (!rd(h, CLKCR, &clock) || !rd(h, IMASK, &mask) || !rd(h, IDIE, &dma) ||
-            (h->events&&!rd(h,GCTRL,&control))) return;
-        if (clock || mask || dma || (control&GLOBAL_IRQ)) { sunxi_sdio_stop(h, SUNXI_SDIO_SETUP_ERROR); return; }
+            ((h->events || h->config.dma) && !rd(h, GCTRL, &control)) || (h->config.dma && !rd(h, DMAC, &idmac))) return;
+        if (idmac & SUNXI_SMHC_DMAC_RESET) return; /* The reset clears itself; the deadline bounds the wait. */
+        if (clock || mask || dma || (control & (GLOBAL_IRQ | DMA_ENABLE)) || (idmac & SUNXI_SMHC_DMAC_DEFINED)) {
+            sunxi_sdio_stop(h, SUNXI_SDIO_SETUP_ERROR); return;
+        }
         h->card_hz = 0; h->deadline = 0; h->state = SUNXI_SDIO_QUIESCED; return;
     }
     }
 }
+/* One-bit operation samples STATUS before every word. Four-bit operation
+ * sizes each burst from one FIFO-level sample: the fill level for reads, or
+ * one word when the level reads zero but FIFO-empty is clear, and the free
+ * space for writes. Raw underrun/overflow remains a terminal error. Returns 0
+ * only when a register access failed. */
+static int fifo_step(struct sunxi_sdio *h)
+{
+    uint32_t status, word;
+    int write = (h->request.argument & START) != 0;
+    unsigned budget = h->wide ? SUNXI_SDIO_FIFO_BUDGET_WIDE : SUNXI_SDIO_FIFO_BUDGET, moved = 0, empty = 0;
+    uint64_t began, ended;
+    if (!sunxi_sdio_time(h, &began)) return 0;
+    while (moved < budget && h->result.transferred < h->request.bytes) {
+        if (!rd(h, STATUS, &status)) return 0;
+        h->result.status = status;
+        unsigned level = SUNXI_SMHC_STATUS_FIFO_LEVEL(status), n;
+        if (level > h->peak_level) h->peak_level = (uint16_t)level;
+        if (write) n = (status & SUNXI_SMHC_STATUS_FIFO_FULL) || level >= SUNXI_SMHC_FIFO_DEPTH ? 0 : SUNXI_SMHC_FIFO_DEPTH - level;
+        else n = (status & SUNXI_SMHC_STATUS_FIFO_EMPTY) ? 0 : level ? level : 1;
+        size_t left = (h->request.bytes - h->result.transferred) / 4;
+        if (n > left) n = (unsigned)left;
+        if (n > budget - moved) n = budget - moved;
+        if (n && !h->wide) n = 1;
+        if (!n) { empty = 1; break; }
+        for (unsigned i = 0; i < n; ++i) {
+            uint8_t *p = h->request.data + h->result.transferred;
+            if (write) {
+                word = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+                if (!wr(h, FIFO, word)) return 0;
+            } else {
+                if (!rd(h, FIFO, &word)) return 0;
+                for (unsigned b = 0; b < 4; ++b) p[b] = (uint8_t)(word >> (8 * b));
+            }
+            h->result.transferred += 4;
+        }
+        moved += n;
+    }
+    if (!sunxi_sdio_time(h, &ended)) return 0;
+    h->counts.copy += ended - began; h->counts.words += moved; ++h->counts.polls;
+    if (empty) ++h->counts.empty_ends;
+    else if (moved == budget && h->result.transferred < h->request.bytes) ++h->counts.cap_ends;
+    return 1;
+}
 static void transfer_step(struct sunxi_sdio *h)
 {
-    uint32_t raw, status, word;
+    uint32_t raw, status;
     if (!rd(h, RINT, &raw)) return;
     h->sdio_pending |= (raw & SDIO_IRQ) != 0;
     h->result.interrupts |= raw;
@@ -369,46 +511,7 @@ static void transfer_step(struct sunxi_sdio *h)
     /* A request record retains these bits. Leaving an accounted CMD_DONE
      * asserted would wake the owner repeatedly while its FIFO is empty. */
     if(h->events&&!wr(h,RINT,raw&0xffffu))return;
-    /* One-bit operation samples STATUS before every word. Four-bit operation
-     * sizes each burst from one FIFO-level sample: the fill level for reads, or
-     * one word when the level reads zero but FIFO-empty is clear, and the free
-     * space for writes. Raw underrun/overflow remains a terminal error. */
-    int write = (h->request.argument & START) != 0;
-    unsigned budget = h->wide ? SUNXI_SDIO_FIFO_BUDGET_WIDE : SUNXI_SDIO_FIFO_BUDGET, moved = 0, empty = 0;
-    uint64_t began = 0, ended;
-    const int data = h->result.transferred < h->request.bytes;
-    if (data && !sunxi_sdio_time(h, &began)) return;
-    while (moved < budget && h->result.transferred < h->request.bytes) {
-        if (!rd(h, STATUS, &status)) return;
-        h->result.status = status;
-        unsigned level = SUNXI_SMHC_STATUS_FIFO_LEVEL(status), n;
-        if (level > h->peak_level) h->peak_level = (uint16_t)level;
-        if (write) n = (status & SUNXI_SMHC_STATUS_FIFO_FULL) || level >= SUNXI_SMHC_FIFO_DEPTH ? 0 : SUNXI_SMHC_FIFO_DEPTH - level;
-        else n = (status & SUNXI_SMHC_STATUS_FIFO_EMPTY) ? 0 : level ? level : 1;
-        size_t left = (h->request.bytes - h->result.transferred) / 4;
-        if (n > left) n = (unsigned)left;
-        if (n > budget - moved) n = budget - moved;
-        if (n && !h->wide) n = 1;
-        if (!n) { empty = 1; break; }
-        for (unsigned i = 0; i < n; ++i) {
-            uint8_t *p = h->request.data + h->result.transferred;
-            if (write) {
-                word = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-                if (!wr(h, FIFO, word)) return;
-            } else {
-                if (!rd(h, FIFO, &word)) return;
-                for (unsigned b = 0; b < 4; ++b) p[b] = (uint8_t)(word >> (8 * b));
-            }
-            h->result.transferred += 4;
-        }
-        moved += n;
-    }
-    if (data) {
-        if (!sunxi_sdio_time(h, &ended)) return;
-        h->counts.copy += ended - began; h->counts.words += moved; ++h->counts.polls;
-        if (empty) ++h->counts.empty_ends;
-        else if (moved == budget && h->result.transferred < h->request.bytes) ++h->counts.cap_ends;
-    }
+    if (h->result.transferred < h->request.bytes && !(h->config.dma ? dma_step(h) : fifo_step(h))) return;
     if (!h->response_seen || (h->request.bytes &&
         (!(h->result.interrupts & DATA_OVER) || h->result.transferred != h->request.bytes))) return;
     if (!rd(h, STATUS, &status)) return;
@@ -489,7 +592,15 @@ int sunxi_sdio_event_prepare(struct sunxi_sdio *h,uint64_t *until)
         if(raw&mask)return 1;
         if(function)return 1;
         if(h->state==SUNXI_SDIO_READY)return 0;
-        if(!h->response_seen||h->result.transferred<h->request.bytes||
+        if(h->config.dma&&h->result.transferred<h->request.bytes){
+            /* A DMA read ends on the IDMAC's receive interrupt (IDIE), after data-over. Closed descriptors and a
+             * write's DAT0 release trail the completion bits and raise nothing: those are observed. */
+            uint32_t idst;
+            if(!rd(h,IDST,&idst))return -1;
+            if(idst&(SUNXI_SMHC_IDST_RECEIVE|SUNXI_SMHC_IDST_ERRORS))return 1;
+            if(!h->response_seen||!(h->result.interrupts&DATA_OVER)||
+                (!(h->request.argument&START)&&!h->dma_received))return 0;
+        }else if(!h->response_seen||h->result.transferred<h->request.bytes||
             (h->request.bytes&&!(h->result.interrupts&DATA_OVER)))return 0;
         /* Completion can precede DAT0 release. No new CMD_DONE is promised. */
     }else if(h->state==SUNXI_SDIO_QUEUED){
@@ -497,8 +608,8 @@ int sunxi_sdio_event_prepare(struct sunxi_sdio *h,uint64_t *until)
         if(!rd(h,STATUS,&status))return -1;
         if(!(status&((1u<<9)|(1u<<10)))){
             if(!h->request.bytes||!h->step)return 1;
-            if(!rd(h,GCTRL,&control))return -1;
-            if(!(control&2))return 1;
+            if(resets_done(h,&control))return 1;
+            if(h->state==SUNXI_SDIO_FAULT)return -1;
         }
     }else{
         uint32_t value;

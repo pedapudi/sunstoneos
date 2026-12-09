@@ -3,6 +3,9 @@
 #include "task.h"
 #include "a733_mmio.h"
 #include "a733_task_context.h"
+#include "a733_mapping_check.h"
+#include "a733_memory_uncached.h"
+#include "sunxi_sdio.h"
 #if INCLUDE_xTaskGetSchedulerState != 1 || INCLUDE_xTaskGetCurrentTaskHandle != 1 || INCLUDE_xSemaphoreGetMutexHolder != 1
 #error "Radio native binding requires scheduler-state, task and mutex-owner APIs"
 #endif
@@ -83,13 +86,51 @@ static int barrier(void *cookie)
     if(!current(n)||!a733_platform_lock_live(n->locks))return 0;
     a733_mmio_dsb_sy();return 1;
 }
+/* Clean before a transfer, invalidate after a read: whole lines of a buffer inside one admitted region. */
+static int dma_sync(void *cookie,uint8_t *buffer,size_t bytes,unsigned phase)
+{
+    struct a733_radio_platform_native *n=cookie;
+    uintptr_t a=(uintptr_t)buffer;
+    size_t span=(bytes+63u)&~(size_t)63u;
+    if(!current(n)||!bytes||span<bytes||(a&63u)||(phase!=SUNXI_SDIO_DMA_BEFORE&&phase!=SUNXI_SDIO_DMA_AFTER))return 0;
+    for(unsigned i=0;i<n->dma_region_count;++i) {
+        uintptr_t base=(uintptr_t)n->dma_regions[i].base;
+        size_t size=n->dma_regions[i].bytes;
+        if(a>=base&&span<=size&&a-base<=size-span)
+            return aarch64_device_cache(phase==SUNXI_SDIO_DMA_BEFORE?AARCH64_CACHE_CLEAN:AARCH64_CACHE_INVALIDATE,a,span)==1;
+    }
+    return 0;
+}
+int a733_radio_platform_native_dma(struct a733_radio_platform_native *n,
+    const struct a733_radio_dma_region *regions,unsigned count)
+{
+    static const struct a733_mapping_rule wb={A733_MAPPING_WRITE,1,{{A733_MAIR_NORMAL_WB,A733_SH_INNER}},0,1};
+    const size_t list=SUNXI_SDIO_DMA_DESCRIPTORS*sizeof(struct sunxi_mmc_dma_descriptor);
+    if(!n||!n->initialized||n->operations.dma||!regions||!count||count>A733_RADIO_DMA_REGIONS||
+        xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;
+    for(unsigned i=0;i<count;++i) {
+        uintptr_t a=(uintptr_t)regions[i].base;
+        size_t b=regions[i].bytes;
+        if(!a||!b||((a|b)&63u)||b>UINTPTR_MAX-a||(uint64_t)a+b>(UINT64_C(1)<<34)||
+            !a733_mapping_check_pages(aarch64_device_translate,a,a,b,&wb))return 0;
+    }
+    struct device_memory_pool *pool=a733_memory_uncached_init();
+    struct device_memory_extent extent;
+    if(!pool||device_memory_acquire(pool,UINT64_C(0x53443144),list,&n->dma_lease,&extent)!=1)return 0;
+    if(extent.cpu!=extent.physical||extent.bytes<list||(extent.cpu&63u)||(uint64_t)extent.cpu+list>(UINT64_C(1)<<34))return 0;
+    for(unsigned i=0;i<count;++i)n->dma_regions[i]=regions[i];
+    n->dma_region_count=count;
+    n->operations.dma=(volatile struct sunxi_mmc_dma_descriptor *)extent.cpu;
+    n->operations.dma_sync=dma_sync;
+    return 1;
+}
 int a733_radio_platform_native_init(struct a733_radio_platform_native *n,
     struct a733_platform_locks *locks,void *task,
     int (*admission)(void *,const struct a733_radio_platform_config *,const struct a733_clock_token *),void *cookie)
 {
     if(!n||n->initialized||!locks||!locks->initialized||!task||!admission)return 0;
     n->locks=locks;n->owner_task=task;n->admit=admission;n->admission_cookie=cookie;
-    n->operations=(struct a733_radio_platform_ops){now,current,admit,enter,leave,retain,read32,write32,barrier};
+    n->operations=(struct a733_radio_platform_ops){now,current,admit,enter,leave,retain,read32,write32,barrier,NULL,NULL};
     n->initialized=1;return 1;
 }
 int a733_radio_platform_native_extend(struct a733_radio_platform_native *n,

@@ -87,8 +87,11 @@ struct aic8800_sdio_transport {
     /* The slowest security confirmation accepted so far: its request's message id and ms from that write. */
     uint16_t trace_slow_id, trace_slow_ms;
     uint8_t trace_tx_flags, trace_credit, trace_rx_kind[4], trace_rx_aggregates, trace_status_reads;
-    uint8_t tx[AIC8800_TRANSPORT_TX_BYTES], rx[AIC8800_TRANSPORT_RX_BYTES];
+    /* CMD53 buffers, whole 64-byte lines each: descriptor DMA reaches them and cache maintenance covers them. */
+    _Alignas(64) uint8_t tx[AIC8800_TRANSPORT_TX_BYTES];
+    _Alignas(64) uint8_t rx[AIC8800_TRANSPORT_RX_BYTES];
 };
+_Static_assert(AIC8800_TRANSPORT_TX_BYTES%64u==0&&AIC8800_TRANSPORT_RX_BYTES%64u==0,"CMD53 buffers are whole cache lines");
 
 /* Single serialized owner, no reentry/concurrent ISR. Storage must be zero
  * before first use; later init is refused. Config/card/host/transport must not

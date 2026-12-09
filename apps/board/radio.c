@@ -128,9 +128,15 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
     p->network.network.transport=&r->session.transport;
     p->network.network.dispatcher=&r->session.dispatcher;
     if(staged&&!a733_radio_report_init(&r->report,&p->report_memory))return 0;
+    /* The buffers of every CMD53: the transport's receive and command buffers and the data path's frame. SDC1 moves
+     * them by descriptor DMA, as the board kernel moves all SMHC data. */
+    const struct a733_radio_dma_region dma_regions[]={
+        {r->session.transport.rx,sizeof(r->session.transport.rx)},{r->session.transport.tx,sizeof(r->session.transport.tx)},
+        {r->session.data.request,sizeof(r->session.data.request)}};
     if((!p->scan_only&&!a733_radio_entropy_init(&r->entropy,&p->entropy))||
         !a733_radio_platform_native_init(&r->native,&p->shared->locks,p->session.owner_task,
             p->admit,p->admission_context)||
+        !a733_radio_platform_native_dma(&r->native,dma_regions,sizeof(dma_regions)/sizeof(dma_regions[0]))||
         !a733_radio_platform_init(&r->platform,&p->platform,&r->native.operations,&r->native,
             &p->shared->clocks,&p->shared->pins,&p->shared->rails,&p->shared->pmic)||
         ((!p->enumeration_only||p->four_bit)&&!a733_radio_platform_four_bit(&r->platform))||
