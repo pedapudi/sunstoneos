@@ -37,6 +37,7 @@ with loader close, but excludes interrupted writes and transport recovery
 | Scratch-card admission (`SSBW0004`) and mode 9 reformat | qualified on the board | format of 15,286,272 bytes | [SD card reference](../sd-card.md) |
 | SD owner created at OS start; one open's result for several waiting tasks | qualified on the board | mode 6 read-only open from a cold card, SDR104 at 150 MHz, warm-gate return, no watchdog reset | [SD card reference](../sd-card.md#11-measured-performance-and-limits); `1796717516668170210-162af04e` |
 | A bound per SD request kind on the main task's wait | open, ACMD13, region and close qualified on the board; read, write and enable bounds host-tested | the OS session, 1.42 s, bounds the open against its 47.4 s bound | [request bounds](../sd-card.md#2-layers-and-ownership); `1796717516668170210-162af04e` |
+| SDK file API (`sunstone_fs.h`) on the card, port 3-3 | qualified on the board | create, append, fsync, close, reopen, SHA-256 read-back, rename, replace and unlink across two mount cycles; 224 MiB read back, 0 mismatches; 12.2 to 12.3 MB/s at 64 KiB and 1 MiB requests with the closing fsync; p99 call latency 5 us at 64 KiB and 987 ms at 1 MiB (one flush) | [file API qualification](../sd-card.md#12-how-to-test-a-change); `1796805694700392104-10a0eb03` |
 | DDR50, GPT, multiple volumes | open | | |
 | Resident card bundle and update plans | host-tested | Four authenticated extents; physical qualification remains false | [Card design](../designs/autonomous-card-os.md); `card-boot-typed-bundle-host` |
 | Autonomous OS boot from the card | open | No identified full backup or production slot reservation | [Card design](../designs/autonomous-card-os.md) |
@@ -62,7 +63,7 @@ with loader close, but excludes interrupted writes and transport recovery
 Board results are records in [`docs/evidence/storage.jsonl`](../evidence/storage.jsonl); add one with `tools/evidence.py add`. Design records are in [sd-uhs](../evidence/sd-uhs.jsonl), [sd-uhs-recovery](../evidence/sd-uhs-recovery.jsonl), [sd-dma](../evidence/sd-dma.jsonl), [storage-write](../evidence/storage-write.jsonl), [mmc-multiblock-write](../evidence/mmc-multiblock-write.jsonl), [region-test-file-write](../evidence/region-test-file-write.jsonl) and [spi-native-dma](../evidence/spi-native-dma.jsonl). Earlier prose evidence is in [the historical log](../history/status-storage-20261101.md).
 
 <!-- evidence-table:begin -->
-69 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+71 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -135,4 +136,6 @@ Board results are records in [`docs/evidence/storage.jsonl`](../evidence/storage
 | `1793692393910115727-f58db0e9` | 2026-11-03 | 3-3 | `cb9bb22b5303` | returned | passed | run_total 62.497 s, written_bytes 5.36871e+08 B, flush_rate 13.2 MB/s, busy_timeouts 15, restarts 0 |
 | `1794607200843702122-d2ed7876` | 2026-11-13 | 3-3 | `c3a38890ede9` | returned | passed | run_total 27.205 s, run_total 27.205 s, launch 10.676 s, card_hz 1.5e+08 Hz |
 | `1796717516668170210-162af04e` | 2026-12-08 | 3-3 | `43ace0d9c283` | returned | failed | run_total 20.73 s, card_hz 1.5e+08 Hz, session_upper_bound 1.42 s, launch 5.536 s |
+| `1796805334770769704-432bac88` | 2026-12-09 | 3-3 | `a9ec7d244fd7` | failure-return | failed | run_total 19.529 s |
+| `1796805694700392104-10a0eb03` | 2026-12-09 | 3-3 | `9d33f68dad37` | returned | passed | run_total 51.596 s, write_rate_4k 15.25 MB/s, write_rate_64k 12.295 MB/s, write_rate_1m 12.183 MB/s, p99_4k 0.002 ms, p99_64k 0.005 ms, p999_64k 986.419 ms, p99_1m 987.45 ms, max_1m 1019.7 ms, fsync_1m 1002 ms, card_hz 1.5e+08 Hz, busy_timeouts 8, mismatches 0 |
 <!-- evidence-table:end -->

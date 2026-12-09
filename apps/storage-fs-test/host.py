@@ -64,8 +64,8 @@ def decode(payload):
     out['func_repl_hash'] = payload[at:at + 32].hex(); at += 32
     out['rate'] = []
     for _ in range(3):
-        take(RATE)
-        out['rate'].append({k: out.pop(k) for k in RATE})
+        out['rate'].append(dict(zip(RATE, struct.unpack_from('<%dQ' % len(RATE), payload, at))))
+        at += 8 * len(RATE)
     take(CUT)
     out['sdmode'] = list(struct.unpack_from('<5Q', payload, at)); at += 40
     out['diag'] = list(struct.unpack_from('<4Q', payload, at)); at += 32

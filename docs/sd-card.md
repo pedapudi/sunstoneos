@@ -259,6 +259,8 @@ A write-capable image cannot write until `ss_storage_enable` receives a **bounds
 
 **Building an image.** Configure with the cross toolchain and the dependency directories (see `checks/image_dependencies.py`, which prints them), then `-DSUNSTONE_A733_OS=ON -DSUNSTONE_A733_OS_SD_WRITE=ON -DSUNSTONE_APPLICATION=storage-write-test` and the scheduler options of `docs/os-image-history.md`, and build the target `sunstone-a733-os-storage-write-test`. The image is `sunstone-a733-os-storage-write-test.elf`.
 
+**The file API on the board.** `apps/storage-fs-test` runs `apps/storage-fs-test/qualify.c`, which calls only `include/sunstone_fs.h`, on the card; `checks/storage-fs-qualify.py` runs the same code on a host card model, cuts the power-loss writer after every 13th sector write and requires a mountable volume with every fsynced byte intact. Build it with `-DSUNSTONE_A733_OS_SD_WRITE=ON -DSUNSTONE_APPLICATION=storage-fs-test`; the bounds blob and descriptor are those of the worked example below. Mode 1 is the functional pass and the throughput steps, mode 2 the power-loss writer and mode 3 its check (`apps/storage-fs-test/host.py` decodes the 1,024-byte result). The flush region the application registers comes from `ss_memory_acquire`; the owner accepts any region of ledger memory that its own mapping check passes (`large_sd.c:hw_set_write_region`).
+
 **A board test on the scratch card (port 3-3), worked.** The example reformats the card and writes the 512 MiB test file.
 
 1. *Prediction first.* Write what the run should show, with the record's `reference` and hypothesis: for the format, `status 0`, `written_bytes 15,286,272`, SDR104 at 150 MHz, no restart and no fault.
