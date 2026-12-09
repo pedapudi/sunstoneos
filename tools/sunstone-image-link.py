@@ -227,7 +227,7 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
                      ('sunstone_app.h', 'gpu_queue.h', 'sunstone_latency.h', 'sunstone_dma.h', 'sunstone_storage.h',
                       'sunstone_npu_queue.h', 'sunstone_i2c.h', 'sunstone_rtc.h', 'sunstone_serial.h'))
     # The G2D and video decoder class headers arrive with their services; each one is read once it exists.
-    header += ''.join((kit / name).read_text() for name in ('sunstone_g2d.h', 'sunstone_video_decode.h')
+    header += ''.join((kit / name).read_text() for name in ('sunstone_g2d.h', 'sunstone_video_decode.h', 'sunstone_video_encode.h')
                       if (kit / name).exists())
     public_calls = set(re.findall(r'\b((?:ss_|gpu_queue_)[a-z0-9_]+)\s*\([^;{}]*\)\s*;', header))
     # A measurement call, not part of the application kit: an image built with SUNSTONE_TLBI_ISSUER links the issuer's
@@ -236,6 +236,8 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     # Likewise an image built with SUNSTONE_VIDEO_DECODE_MEASURE links the video decoder's stage-1 record copy
     # (apps/vdec-check/record.h), which the vdec-check application reads.
     public_calls.add('vdec_check_record')
+    # And the video encoder's (apps/venc-check/record.h), which the venc-check application reads.
+    public_calls.add('venc_check_record')
     # Object inventories include references in discarded sections. A public
     # call remains valid when no live caller keeps its implementation linked.
     allowed |= public_calls

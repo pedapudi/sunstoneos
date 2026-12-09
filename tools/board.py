@@ -1732,7 +1732,7 @@ def run_image(args, backend=Live):
             args.rail_helper = frozen
             info = None
         else:
-            info = images.inspect(frozen, args.kind, descriptor,args.host_tree)
+            info = images.inspect(frozen, args.kind, descriptor,args.host_tree, enters=images.enters_image(args))
             images.policy(info, args)
             if getattr(args, 'boot_once_slot', None):
                 boot_slot = images.boot_once_slot(args)
@@ -2050,11 +2050,18 @@ def check_image(args):
         manifest = json.loads(images.finite_npu_files(args)[0].read_bytes())
     info = images.inspect(args.image, args.kind,
                           json.loads(descriptor.read_text()) if descriptor.exists() else None,
-                          args.host_tree, manifest=manifest)
+                          args.host_tree, manifest=manifest, enters=images.enters_image(args))
     images.policy(info, args)
     evidence = evidence_directory(args.evidence)
     application_inputs(args, info, evidence)
     images.load('storage_bounds', ROOT/'tools/storage_bounds.py').verify_delivered(args)
+    if not images.enters_image(args):
+        # The card's stage 2 stops before the image: no upload, no session, no result to check.
+        report = {'admitted': True, 'physical_access': False, 'image_sha256': images.sha(args.image), 'watchdog': info['watchdog'],
+                  'uploads': [], 'preflight': {'admitted': None, 'preflight': 'not applicable', 'reason': 'the run does not enter the image'}}
+        save(evidence/'admission.json', report)
+        print(json.dumps(report, indent=2))
+        return 0
     live = json.loads(args.state.read_text()) if args.state else {}
     dma_binding = images.dma_admission(args, info, live if live.get('identity') is not None else None)
     require(info.get('native_probe') or info.get('card_fel_recovery') or live.get('words'),
@@ -2120,13 +2127,15 @@ def preflight_record(args, source, directory):
     descriptor = args.descriptor or Path(str(source)+'.board.json')
     try:
         info = images.inspect(source, args.kind, json.loads(descriptor.read_text()) if descriptor.exists() else None,
-                              args.host_tree)
+                              args.host_tree, enters=images.enters_image(args))
     except (ValueError, OSError, KeyError) as error:
         if args.kind in NOT_TYPED_KINDS:
             return {'admitted': None, 'preflight': 'not applicable', 'reason': 'image not inspectable: %s' % error}
         return {'admitted': None, 'unavailable': 'image not inspectable: %s' % error}
     if not info.get('generic') or info.get('finite_npu') or info.get('native_probe'):
         return {'admitted': None, 'preflight': 'not applicable', 'reason': 'not a typed-session OS image'}
+    if not images.enters_image(args):
+        return {'admitted': None, 'preflight': 'not applicable', 'reason': 'the run does not enter the image'}
     words = images.offline_words()
     if words is None:
         return {'admitted': None, 'unavailable': 'no recorded board words on this machine (board_images.offline_words)'}
@@ -2388,7 +2397,7 @@ class Queue:
                 manifest = json.loads(images.finite_npu_files(args)[0].read_bytes())
             info = images.inspect(source, args.kind,
                                   json.loads(descriptor.read_text()) if descriptor.exists() else None,
-                                  args.host_tree, manifest=manifest)
+                                  args.host_tree, manifest=manifest, enters=images.enters_image(args))
             application_inputs(args, info, directory)
         # Freeze all caller-controlled launch inputs before queue visibility.
         options = {'reference': 'none' if reference.get('none') else f"{reference['path']}#{reference['anchor']}"}

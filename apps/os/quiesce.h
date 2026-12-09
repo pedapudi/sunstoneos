@@ -28,6 +28,7 @@ enum os_quiesce_owner {
     OS_QUIESCE_G2D=SUNSTONE_CRUMB_QUIESCE_G2D,
     OS_QUIESCE_VIDEO_DECODE=SUNSTONE_CRUMB_QUIESCE_VIDEO_DECODE,
     OS_QUIESCE_SERIAL=SUNSTONE_CRUMB_QUIESCE_SERIAL,
+    OS_QUIESCE_VIDEO_ENCODE=SUNSTONE_CRUMB_QUIESCE_VIDEO_ENCODE,
 };
 /* Each service owns one descriptor for the session. Registration precedes
  * task creation or device access. The supervisor alone invokes step, which

@@ -43,7 +43,8 @@ enum {
     SS_DEVICE_USB_DEVICE = 1u << 9,    /* USB0 vendor device service */
     SS_DEVICE_G2D = 1u << 10,          /* G2D 2D engine, memory to memory */
     SS_DEVICE_VIDEO_DECODE = 1u << 11, /* Video decoder */
-    SS_DEVICE_ALL = (1u << 12) - 1
+    SS_DEVICE_VIDEO_ENCODE = 1u << 12, /* Video encoder */
+    SS_DEVICE_ALL = (1u << 13) - 1
 };
 enum {
     SS_ACCESS_READ = 1u << 0,      /* CPU read at the application's level */

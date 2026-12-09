@@ -6,15 +6,20 @@
 #define SDP_INPUT_MAGIC UINT64_C(0x3144524450445353)   /* "SSPDRD1" in little-endian bytes */
 #define SDP_REPORT_MAGIC UINT64_C(0x3154505250445353)
 #define SDP_MAX_READS 512u
-#define SDP_MAX_CAPTURE 512u
+/* Captured sectors: one boot slot's payload (8,217 sectors on 2026-12-08) with its header, the other header, the TOC1 and
+ * sector 0, with room for a payload twice that size. The payload lies in .bss, which the image clears, so it costs no upload;
+ * the runner reads back only what the probe used (sunstone_probe_payload_used) at about 0.56 MB/s over FEL, 15 s for a full
+ * 8 MiB capture. The card reads take under a second at 50 MHz, so the run's time is the readback. */
+#define SDP_MAX_CAPTURE 16384u
+#define SDP_MAX_RANGES 256u      /* listed (first sector, count) runs, read up to SUNXI_MMC_MAX_DMA_BLOCKS sectors a request */
 #define SDP_TIMED 32u            /* reads whose per-phase times are reported */
 
 /* Sequential plan: read i covers blocks sectors from first + i * blocks. The probe also
- * stores up to SDP_MAX_CAPTURE single sectors, the card layout, outside any timed read. */
+ * stores up to SDP_MAX_CAPTURE sectors from up to SDP_MAX_RANGES ascending, disjoint runs, outside any timed read. */
 struct sdp_input {
     uint64_t magic;
-    uint32_t reads, blocks, first, capture_count;
-    uint32_t capture[SDP_MAX_CAPTURE];
+    uint32_t reads, blocks, first, capture_count;     /* capture_count: the runs listed in capture */
+    struct sdp_run { uint32_t first, count; } capture[SDP_MAX_RANGES];
     uint64_t fat_first, fat_sectors;   /* a FAT32 partition to inspect read-only; fat_sectors zero: none */
     uint64_t region_bytes;             /* a region to take from upper memory; zero: none */
     uint32_t region_flags;             /* SDP_REGION_LOAD: load the named file into it */
@@ -94,7 +99,6 @@ struct sdp_report {
     uint64_t clock_off, pmic_parked, capture_done;
     uint32_t elapsed[SDP_MAX_READS], crc[SDP_MAX_READS];
     struct sdp_timing timing[SDP_TIMED];
-    uint8_t sector[SDP_MAX_CAPTURE][512];
     struct sdp_fat fat;
     struct sdp_region region;
     /* ACMD13 (the SD Status register) and the allocation unit decoded from it, both ways. */
@@ -112,6 +116,8 @@ struct sdp_report {
     /* Per phase: the sum, least and greatest request time in microseconds and the window from the first submission to the last completion in ticks of
      * the 24 MHz counter, the requests, those over 5 ms and those over 10 ms. */
     struct sdp_phase_stat { uint64_t sum_us, min_us, max_us, window_ticks; uint32_t n, over5, over10, reserved; } stat[8];
+    /* Last, so that the payload the runner reads back ends after the sectors captured (sunstone_probe_payload_used). */
+    uint8_t sector[SDP_MAX_CAPTURE][512];
 };
 _Static_assert(sizeof(struct sdp_input) == 2320, "input wire size");
 

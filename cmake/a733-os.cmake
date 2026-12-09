@@ -42,6 +42,13 @@ elseif(SUNSTONE_APPLICATION STREQUAL "vdec-check")
     LIBRARIES sunstone-a733-os-video-decode)
   target_compile_definitions(sunstone-a733-os-video-decode PRIVATE SUNSTONE_VIDEO_DECODE_MEASURE=1)
   add_sunstone_image(sunstone-a733-os-vdec-check LIFETIME ${os_lifetime} APPLICATION vdec-check)
+elseif(SUNSTONE_APPLICATION STREQUAL "venc-check")
+  # Links the video encoder service, so the image routes INTID 80 and a session may grant the device (docs/designs/video-encode.md).
+  add_sunstone_application(venc-check
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/venc-check/main.c"
+    LIBRARIES sunstone-a733-os-video-encode)
+  target_compile_definitions(sunstone-a733-os-video-encode PRIVATE SUNSTONE_VIDEO_ENCODE_MEASURE=1)
+  add_sunstone_image(sunstone-a733-os-venc-check LIFETIME ${os_lifetime} APPLICATION venc-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "g2d-check")
   # Declares the G2D device: the session grants it and the image routes INTID 83 (docs/g2d-os.md).
   add_sunstone_application(g2d-check

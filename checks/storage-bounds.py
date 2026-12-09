@@ -281,9 +281,17 @@ def main():
 
 
 def boot_area_cases(out, named, submit, no, approvals, registry, cid):
-    """The boot-area class: the first-stage extent below the partition, backed up with sectors 0 and 16..511."""
+    """The boot-area class on a listed scratch card under its standing record (storage-card-<cid>.json, boot_area): a first
+    stage in sectors 16..511, an MBR that moves the partition start, and extents from sector 512 below the partition."""
     card = '2750485344333247120000029d014c47'
     stranger = 'fedcba9876543210fedcba9876543210'
+    listing = out / 'scratch-cards.json'                              # submit() points the runner's listing here
+
+    def listed(port='3-3'):
+        listing.write_text(json.dumps({card: {'port': port, 'partition': [2048, 61065216]}}))
+
+    def standing(**changes):
+        bounds.card_approval_path(card, approvals).write_text(json.dumps({'card_cid': card, 'port': '3-3', 'boot_area': True, **changes}))
 
     def mbr(start):
         sector = bytearray(512)
@@ -292,135 +300,46 @@ def boot_area_cases(out, named, submit, no, approvals, registry, cid):
         sector[510:512] = b'\x55\xaa'
         return bytes(sector)
 
-    def backup_file(name, start=2048, extent=None, extra=()):
+    def backup_file(name, start=2048, extra=()):
         content = {0: mbr(start)}
         content.update({s: bytes([s & 0xff]) * 512 for s in range(16, 512)})
-        content.update(extent or {})
         content.update({s: bytes(512) for s in extra})
         path = out / name
         path.write_bytes(b''.join(struct.pack('<Q', s) + content[s] for s in sorted(content)))
         return path, hashlib.sha256(path.read_bytes()).hexdigest()
 
-    backup, backup_sha = backup_file('boot-area-backup.bin')
-    candidate = _write(out / 'first-stage.fex', bytes((i * 7) & 0xff for i in range(481 * 512)))
-    candidate_sha = hashlib.sha256(candidate.read_bytes()).hexdigest()
-
-    def manifest(name, sectors=481, sha=candidate_sha):
-        path = _write(out / name, json.dumps({'schema': 'sunstone-card-fel-image-v1', 'first_stage': {
-            'bytes': 512 * sectors, 'sha256': sha, 'first_sector': 16, 'sectors': sectors}}).encode())
-        return path, hashlib.sha256(path.read_bytes()).hexdigest()
-
-    stage, stage_sha = manifest('first-stage.json')
-    def extent(data, first=16):
-        return _write(out / f'extent-{hashlib.sha256(data).hexdigest()[:12]}-{first}.bin', bounds.write_extent_input(first, data))
-    for name, path, sha in (('3-3', backup, backup_sha),):
-        bounds.register_restore_point(card, name, path, sha, registry)
+    old, old_sha = backup_file('boot-area-old.bin')
+    new, new_sha = backup_file('boot-area-new.bin', start=139264)
+    bounds.register_restore_point(card, '3-3', old, old_sha, registry)
+    listed()
+    standing()
     serial = [0]
 
-    def case(rs=((16, 481),), bk=bounds.BOOT_AREA_BACKUP, h=backup_sha, cand=candidate_sha, card_id=card, port='3-3',
-             backup_path=backup, manifest_path=stage, manifest_sha=stage_sha, direction='install', original=None,
-             record_port=None, record_card=None, record=True, extra_keys=None):
-        rs = [list(r) for r in rs]
-        blob = bounds.encode_input([tuple(r) for r in rs], [tuple(r) for r in bk], h, card_id)
-        if record:
-            entry = {'ranges': rs, 'backup_ranges': bk, 'backup_sha256': h, 'candidate_sha256': cand,
-                     'card_cid': record_card or card_id, 'port': record_port or port, 'image': bounds.ANY_IMAGE,
-                     'backup': str(backup_path), 'first_stage_manifest': str(manifest_path),
-                     'first_stage_manifest_sha256': manifest_sha, 'direction': direction}
-            if original:
-                entry.update(original_backup=str(original[0]), original_backup_sha256=original[1])
-            bounds.approval_path(blob, approvals).write_text(json.dumps(entry))
+    def case(first, count, data=None, h=new_sha, backup_path=new, bk=bounds.BOOT_AREA_BACKUP, card_id=card, cand=None):
+        data = bytes((first + n) & 0xff for n in range(count * 512)) if data is None else data
+        blob = bounds.encode_input([(first, count)], [tuple(r) for r in bk], h, card_id)
         serial[0] += 1
         blob_path = _write(out / f'boot-area-{serial[0]}.bin', blob)
-        descriptor = {'storage_boot_area': {'ranges': rs, 'backup_ranges': bk, 'backup_sha256': h, 'card_cid': card_id,
-                                            'candidate_sha256': cand}}
-        descriptor.update(extra_keys or {})
-        return descriptor, blob_path
+        extent = _write(out / f'boot-area-{serial[0]}-extent.bin', bounds.write_extent_input(first, data))
+        descriptor = {'storage_boot_area': {'ranges': [[first, count]], 'backup_ranges': bk, 'backup_sha256': h, 'backup': str(backup_path),
+                                            'card_cid': card_id, 'candidate_sha256': cand or hashlib.sha256(data).hexdigest()}}
+        return descriptor, blob_path, extent
 
-    def run(descriptor, blob_path, inputs=None, port='3-3'):
-        return submit(named, descriptor, port=port, inputs=inputs or (blob_path, extent(candidate.read_bytes())))
+    def run(d, i, e, port='3-3'):
+        return submit(named, d, port=port, inputs=(i, e))
 
-    d, i = case()
-    args = run(d, i)                                                   # the install is admitted
-    assert args.storage_candidate == candidate_sha
+    # Admitted: a first stage before the MBR move, the move, then the TOC1, a slot header, a slot and the records.
+    d, i, e = case(16, 481, h=old_sha, backup_path=old)
+    args = run(d, i, e)
+    assert args.storage_candidate == d['storage_boot_area']['candidate_sha256']
     bounds.verify_delivered(args)
-    args.input = [i, extent(bytes(481 * 512))]
+    args.input = [i, case(16, 481, data=bytes(481 * 512))[2]]
     no(lambda: bounds.verify_delivered(args), 'delivered candidate differs')
-    # The restore direction: the candidate is the extent's bytes in an earlier backup.
-    original_extent = {s: bytes([0xa5]) * 512 for s in range(16, 497)}
-    original = backup_file('boot-area-original.bin', extent=original_extent)
-    restore = _write(out / 'restore.bin', b''.join(original_extent[s] for s in range(16, 497)))
-    restore_sha = hashlib.sha256(restore.read_bytes()).hexdigest()
-    d, i = case(cand=restore_sha, direction='restore', original=original)
-    run(d, i, inputs=(i, extent(restore.read_bytes())))
-    d, i = case(cand=restore_sha, direction='restore', original=(backup, backup_sha))
-    no(lambda: run(d, i, inputs=(i, extent(restore.read_bytes()))), 'not the extent\'s bytes in the original backup')
-    d, i = case(cand=restore_sha, direction='install')
-    no(lambda: run(d, i, inputs=(i, extent(restore.read_bytes()))), 'not the manifest\'s first stage')
-    d, i = case(cand=restore_sha, direction=None)
-    no(lambda: run(d, i, inputs=(i, extent(restore.read_bytes()))), 'names no direction')
-    # The extent: past the backed-up sectors and sector 2048, over the partition, or another extent than the manifest's.
-    d, i = case(rs=((16, 2040),))
-    no(lambda: run(d, i), 'outside the backed-up sectors')
-    d, i = case(rs=((1, 481),))
-    no(lambda: run(d, i), 'outside the backed-up sectors')
-    low, low_sha = backup_file('boot-area-low-partition.bin', start=400)
-    d, i = case(h=low_sha, backup_path=low)
-    no(lambda: run(d, i), 'overlaps the FAT32 partition')
-    big = _write(out / 'first-stage-482.fex', bytes(482 * 512))
-    d, i = case(rs=((16, 482),), cand=hashlib.sha256(big.read_bytes()).hexdigest())
-    no(lambda: run(d, i, inputs=(i, extent(big.read_bytes()))), 'differs from the first-stage extent')
-    d, i = case(rs=((16, 2),), manifest_sha='0' * 64)
-    no(lambda: run(d, i, inputs=(i, extent(bytes(1024)))), 'candidate differs')
-    d, i = case(manifest_sha='0' * 64)
-    no(lambda: run(d, i), 'manifest differs from the approved hash')
-    # The backup: exactly sector 0 and sectors 16..511, in the file and in the ranges.
-    d, i = case(bk=[[16, 496]])
-    no(lambda: run(d, i), 'exactly sector 0 and sectors 16..511')
-    d, i = case(bk=[[0, 1], [16, 496], [2048, 1]])
-    no(lambda: run(d, i), 'exactly sector 0 and sectors 16..511')
-    wide, wide_sha = backup_file('boot-area-wide.bin', extra=(2048,))
-    d, i = case(h=wide_sha, backup_path=wide)
-    no(lambda: run(d, i), 'exactly the listed backup sectors')
-    # The candidate, the mode word and the inputs.
-    d, i = case(cand='1' * 64)
-    no(lambda: run(d, i), 'candidate differs from storage_boot_area')
-    no(lambda: run(*case(), inputs=(case()[1], extent(candidate.read_bytes(), first=17))), 'raw-extent mode for the extent')
-    no(lambda: run(*case(), inputs=(case()[1], _write(out / 'short-extent.bin', bounds.write_extent_input(16, candidate.read_bytes()[:-512])))), 'not the extent\'s length')
-    no(lambda: run(*case(), inputs=(case()[1],)), 'takes the bounds blob and the raw-extent mode input')
-    # The record: another port, another card, absent; the card's restore point; one class per descriptor.
-    d, i = case(record_port='3-1')
-    no(lambda: run(d, i), 'another port')
-    d, i = case(record_card=stranger)
-    no(lambda: run(d, i), 'another card')
-    d, i = case(record=False, h='2' * 64)
-    no(lambda: run(d, i), 'No coordinator approval record')
-    d, i = case(card_id=stranger)
-    no(lambda: run(d, i), 'No restore point')
-    d, i = case()
-    no(lambda: run(d, i, port='3-1'), 'another port')
-    for other in ({'storage_bounds': {}}, {'storage_scratch': {}}):
-        d, i = case(extra_keys=other)
-        no(lambda: run(d, i), 'one of storage_bounds, storage_scratch and storage_boot_area')
-    d, i = case()
-    d['storage_boot_area']['extra'] = 1
-    no(lambda: run(d, i), 'storage_boot_area needs')
-    layout_cases(out, no, case, run, extent, backup_file, mbr, card)
-    print('storage-bounds: boot-area install, restore, mbr and layout admitted; extent, backup, candidate, record and class refusals hold')
-
-
-def layout_cases(out, no, case, run, extent, backup_file, mbr, card):
-    """The mbr and layout directions on a listed scratch card: sector 0 moving the partition start, then extents below it."""
-    listing = out / 'scratch-cards.json'                              # submit() points the runner's listing here
-    listing.write_text(json.dumps({card: {'port': '3-3', 'partition': [2048, 61065216]}}))
-    old, old_sha = backup_file('layout-old.bin')
     moved = bytearray(mbr(2048)); struct.pack_into('<II', moved, 446 + 8, 139264, 61065216 + 2048 - 139264); moved = bytes(moved)
-    moved_sha = hashlib.sha256(moved).hexdigest()
-    def mbr_case(candidate, **kw):
-        d, i = case(rs=((0, 1),), h=old_sha, backup_path=old, cand=hashlib.sha256(candidate).hexdigest(), direction='mbr', **kw)
-        return d, i, extent(candidate, first=0)
-    d, i, e = mbr_case(moved)
-    assert run(d, i, inputs=(i, e)).storage_candidate == moved_sha                           # the move is admitted
+    assert run(*case(0, 1, data=moved, h=old_sha, backup_path=old)).storage_candidate == hashlib.sha256(moved).hexdigest()
+    for first, count in ((8192, 1), (32800, 96), (40960, 40960), (122880, 16384)):
+        run(*case(first, count))
+    # The MBR: only a later start with the same end, the same boot code, type, other entries and signature.
     for name, change, reason in (
             ('end', lambda m: struct.pack_into('<I', m, 446 + 12, 61065216 - 139264), 'keep its end'),
             ('earlier', lambda m: struct.pack_into('<II', m, 446 + 8, 1024, 61065216 + 1024), 'move the partition start later'),
@@ -430,36 +349,52 @@ def layout_cases(out, no, case, run, extent, backup_file, mbr, card):
             ('second-entry', lambda m: m.__setitem__(462 + 4, 0x0c), 'changes more than'),
             ('signature', lambda m: m.__setitem__(511, 0), 'boot signature')):
         bad = bytearray(moved); change(bad)
-        d, i, e = mbr_case(bytes(bad))
-        no(lambda: run(d, i, inputs=(i, e)), reason)
-    # Sector 0 together with sector 1 is not an mbr write.
-    d, i = case(rs=((0, 2),), h=old_sha, backup_path=old, cand=hashlib.sha256(moved + bytes(512)).hexdigest(), direction='mbr')
-    no(lambda: run(d, i, inputs=(i, extent(moved + bytes(512), first=0))), 'neither sector 0 alone')
-    # Layout extents need the new MBR in the backup: below its start, from sector 512.
-    new, new_sha = backup_file('layout-new.bin', start=139264)
-    def layout(first, count, **kw):
-        data = bytes((first + n) & 0xff for n in range(count * 512))
-        d, i = case(rs=((first, count),), h=kw.pop('h', new_sha), backup_path=kw.pop('backup_path', new),
-                    cand=hashlib.sha256(data).hexdigest(), direction='layout', **kw)
-        return d, i, extent(data, first=first)
-    for first, count in ((8192, 1), (32800, 96), (40960, 40960), (122880, 16384)):
-        d, i, e = layout(first, count)
-        run(d, i, inputs=(i, e))                                                               # TOC1, slot A, records
-    for first, count, kw, reason in (
-            (139263, 2, {}, 'up to the FAT32 partition start'),
-            (100, 8, {}, 'from sector 512'),
-            (32800, 96, {'h': old_sha, 'backup_path': old}, 'up to the FAT32 partition start')):  # before the MBR move
-        d, i, e = layout(first, count, **kw)
-        no(lambda: run(d, i, inputs=(i, e)), reason)
-    # Neither direction is admitted on a card that is not listed as a scratch card on this port.
-    listing.write_text(json.dumps({card: {'port': '3-1', 'partition': [2048, 61065216]}}))
-    d, i, e = layout(32800, 96)
-    no(lambda: run(d, i, inputs=(i, e)), 'scratch card on this port')
-    d, i, e = mbr_case(moved)
-    no(lambda: run(d, i, inputs=(i, e)), 'scratch card on this port')
+        no(lambda: run(*case(0, 1, data=bytes(bad), h=old_sha, backup_path=old)), reason)
+    # The extent: outside the backed-up sectors, sector 0 with more, or over the partition.
+    no(lambda: run(*case(16, 2040, h=old_sha, backup_path=old)), 'outside the backed-up sectors')
+    no(lambda: run(*case(1, 481, h=old_sha, backup_path=old)), 'outside the backed-up sectors')
+    no(lambda: run(*case(0, 2, h=old_sha, backup_path=old)), 'neither sector 0 alone')
+    no(lambda: run(*case(139263, 2)), 'below the FAT32 partition start')
+    no(lambda: run(*case(32800, 96, h=old_sha, backup_path=old)), 'below the FAT32 partition start')   # before the MBR move
+    low, low_sha = backup_file('boot-area-low-partition.bin', start=400)
+    no(lambda: run(*case(16, 481, h=low_sha, backup_path=low)), 'overlaps the FAT32 partition')
+    # The backup: exactly sector 0 and sectors 16..511, in the ranges and in the named file, which must match its hash.
+    no(lambda: run(*case(8192, 1, bk=[[16, 496]])), 'exactly sector 0 and sectors 16..511')
+    no(lambda: run(*case(8192, 1, bk=[[0, 1], [16, 496], [2048, 1]])), 'exactly sector 0 and sectors 16..511')
+    wide, wide_sha = backup_file('boot-area-wide.bin', extra=(2048,))
+    no(lambda: run(*case(8192, 1, h=wide_sha, backup_path=wide)), 'exactly the listed backup sectors')
+    no(lambda: run(*case(8192, 1, h=old_sha)), 'differs')
+    # The candidate, the mode word and the inputs.
+    no(lambda: run(*case(8192, 1, cand='1' * 64)), 'candidate differs from storage_boot_area')
+    d, i, e = case(8192, 1)
+    no(lambda: run(d, i, case(8193, 1)[2]), 'raw-extent mode for the extent')
+    no(lambda: run(d, i, _write(out / 'short-extent.bin', bounds.write_extent_input(8192, b''))), 'whole number of sectors')
+    no(lambda: submit(named, d, port='3-3', inputs=(i,)), 'takes the bounds blob and the raw-extent mode input')
+    for other in ({'storage_bounds': {}}, {'storage_scratch': {}}):
+        no(lambda: submit(named, dict(d, **other), port='3-3', inputs=(i, e)), 'one of storage_bounds, storage_scratch and storage_boot_area')
+    extra = json.loads(json.dumps(d)); extra['storage_boot_area']['extra'] = 1
+    no(lambda: run(extra, i, e), 'storage_boot_area needs')
+    # The standing approval: the card's record must cover the boot area, on this port; the card must be a scratch card on
+    # this port and have its restore point here.
+    standing(boot_area=False)
+    no(lambda: run(d, i, e), 'does not cover the boot area')
+    standing(port='3-1')
+    no(lambda: run(d, i, e), 'another card or port')
+    bounds.card_approval_path(card, approvals).unlink()
+    no(lambda: run(d, i, e), 'No coordinator approval record for the card')
+    standing()
+    no(lambda: run(d, i, e, port='3-1'), 'scratch card on this port')
+    listed('3-1')
+    no(lambda: run(d, i, e), 'scratch card on this port')
     listing.write_text('{}')
-    d, i, e = layout(32800, 96)
-    no(lambda: run(d, i, inputs=(i, e)), 'scratch card on this port')
+    no(lambda: run(d, i, e), 'scratch card on this port')
+    listing.write_text(json.dumps({stranger: {'port': '3-3', 'partition': [2048, 61065216]}}))
+    bounds.card_approval_path(stranger, approvals).write_text(json.dumps({'card_cid': stranger, 'port': '3-3', 'boot_area': True}))
+    no(lambda: run(*case(8192, 1, card_id=stranger)), 'No restore point')
+    listed()
+    run(d, i, e)
+    print('storage-bounds: boot-area first stage, mbr and layout admitted under the card\'s standing record; extent, backup, '
+          'candidate, record and class refusals hold')
 
 
 def _write(path, data):

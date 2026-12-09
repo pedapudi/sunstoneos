@@ -18,7 +18,6 @@
  * The authority callback must validate the board rail and operating point at
  * module_hz: a caller-supplied number does not establish electrical validity.
  */
-enum a733_video_start { A733_VIDEO_INHERITED = 0, A733_VIDEO_COLD_NS_ROM = 1 };
 /* A cold start (COLD_NS_ROM) needs row: the consumer's registered domain-2
  * row (a733_power_domain_row_init in a733_power_domains.h), whose rail token
  * holds DCDC2. The binding requests ON once after its read-only entry and
@@ -84,19 +83,6 @@ struct a733_video_platform_ops {
  * inherited or cold start, identity, memory and reset/default preparation.
  * Each codec binding passes its own typed job through admit and memory; the
  * job pointer is the binding's object, never another codec's structure. */
-/* What a cold start saw, for the caller's record: the three critical gates
- * at entry and at A1, the 0x5e4 word written and read back when bit 18 was
- * opened (zero when no write was needed), the times (binding clock, us) at
- * the start and end of the entry hold, the row's ON answer, the end of hold
- * A, the end of the PLL lock wait after its settle, the end of hold B, and
- * the start and end of the close's hold, and the lock wait's PLL reads. */
-struct a733_video_cold_record {
-    uint32_t entry_gates[3], gates[3], mclk_written, mclk_readback;
-    uint64_t entry_at, entered_at, on_at, hold_a_at, locked_at, hold_b_at;
-    uint64_t close_at, closed_at; /* after the close's lock, or its start in a kept hold; after its unlock */
-    unsigned lock_reads;
-    uint32_t vcu[2]; /* VE+0x804 read before the pulse's set and before its clear write */
-};
 struct a733_video_decoder {
     struct a733_video_unit unit;
     struct a733_video_platform_config config;
@@ -121,7 +107,6 @@ struct a733_video_platform {
  * A733_VIDEO_OPEN_REFUSED: refused with no register written and the register lock free, so the decoder is as it was
  * and needs no close; A733_VIDEO_OPEN_FAULT: failed after the first write, or keeping the register lock after a
  * late access (in any hold, the entry hold included), so a733_video_decoder_close(..., 1) must close it. */
-enum { A733_VIDEO_OPEN_REFUSED = -1, A733_VIDEO_OPEN_FAULT = -2 };
 int a733_video_decoder_open(struct a733_video_decoder *,uint64_t d);
 /* A refused open drops its deadline, so a later open may pass a new one; one refused only at its deadline is not left
  * failed and resumes where it stopped (an outstanding row request stays). cancel ends a pending open that the caller

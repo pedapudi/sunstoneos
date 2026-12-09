@@ -49,6 +49,8 @@ def inspect(image, usb_pool=None):
         if symbol['st_shndx']!='SHN_UNDEF':defined.add(symbol.name)
         if symbol.name.startswith('sunstone_probe_') and symbol['st_shndx']!='SHN_UNDEF':
             require(symbol.name not in symbols,'Ambiguous probe symbol.');symbols[symbol.name]=symbol
+        if symbol.name in ('__bss_start','__bss_end') and symbol['st_shndx']!='SHN_UNDEF':
+            require(symbol.name not in symbols,'Ambiguous probe symbol.');symbols[symbol.name]=symbol
     marker=symbols.get('sunstone_probe_marker')
     require(marker is not None and marker['st_size']==112 and type(marker['st_shndx']) is int,'Missing immutable native probe marker.')
     section=elf.get_section(marker['st_shndx']);offset=marker['st_value']-section['sh_addr']
@@ -97,16 +99,22 @@ def inspect(image, usb_pool=None):
                 'Probe object is outside allocated writable storage.')
     p,n=m['payload_address'],m['payload_bytes']
     require(0<n<=16*1024*1024,'Invalid probe payload capacity.')
+    zeroed=False
     if not (0x42000100<=p<p+n<=0x42004000):
         require(0x41000000<=p<p+n<=0x41f00000,'Probe payload is outside admitted RAM.')
         object_at('sunstone_probe_payload',p,n)
+        # A payload in .bss needs no zero upload: the image's startup clears __bss_start..__bss_end before kernel_main
+        # (arch/aarch64/start.S), and the runner reads back only the bytes the receipt names.
+        low,high=symbols.get('__bss_start'),symbols.get('__bss_end')
+        zeroed=(elf.get_section(symbols['sunstone_probe_payload']['st_shndx'])['sh_type']=='SHT_NOBITS' and low is not None and
+                high is not None and low['st_value']<=p and p+n<=high['st_value'])
     if m['input_bytes']:
         require(m['input_bytes']<=1024*1024,'Probe input too large.')
         object_at('sunstone_probe_input',m['input_address'],m['input_bytes'])
         require(not (p<m['input_address']+m['input_bytes'] and m['input_address']<p+n),'Probe input overlaps output.')
     else:require(m['input_address']==0,'Empty probe input must have address zero.')
     return {'marker':m,'uploads':uploads,'watchdog':{'mode':m['watchdog_mode'],'session_seconds':m['seconds']},
-            'storage_read_only':bool(m['flags']&STORAGE_READ_ONLY)}
+            'storage_read_only':bool(m['flags']&STORAGE_READ_ONLY),'payload_zeroed_by_image':zeroed}
 
 
 def prepare(image,info,inputs,out):
@@ -124,9 +132,9 @@ def prepare(image,info,inputs,out):
             path=out/f'segment-{i}.bin';path.write_bytes(p['data']);uploads.append((p['address'],path))
     if value:
         path=out/'input.bin';path.write_bytes(value);uploads.append((m['input_address'],path))
-    for name,address,data in [('payload-zero',m['payload_address'],bytes(m['payload_bytes'])),
-                              ('receipt-zero',RECEIPT,bytes(128)),('mailbox-zero',SESSION+128,bytes(24)),
-                              ('session',SESSION,raw)]:
+    zero=[] if info.get('payload_zeroed_by_image') else [('payload-zero',m['payload_address'],bytes(m['payload_bytes']))]
+    for name,address,data in zero+[('receipt-zero',RECEIPT,bytes(128)),('mailbox-zero',SESSION+128,bytes(24)),
+                                   ('session',SESSION,raw)]:
         path=out/(name+'.bin');path.write_bytes(data);uploads.append((address,path))
     return {'epoch':epoch,'generation':generation,'lease':lease,'format':'native-probe','marker':m,
             'watchdog':info['watchdog'],'launch':['reset64','0x41000000'],'uploads':uploads}

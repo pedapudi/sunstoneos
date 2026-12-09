@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack the input of the read-only microSD backup probe, or decode its report into a backup file; no device access.
 
-The probe reads the SD Status register (ACMD13) and the listed sectors, one sector at a time, and returns them. `decode`
+The probe reads the SD Status register (ACMD13) and the listed sectors as runs of consecutive sectors, and returns them. `decode`
 writes the sectors as a backup file (records of a u64 little-endian sector and its 512 bytes, in increasing sector order:
 the format tools/storage_bounds.py hashes) and prints a JSON summary with the file's SHA-256 and the allocation unit."""
 import argparse
@@ -12,20 +12,36 @@ import struct
 
 INPUT_MAGIC = 0x3144524450445353
 REPORT_MAGIC = 0x3154505250445353
-MAX_CAPTURE = 512
+MAX_CAPTURE = 16384     # SDP_MAX_CAPTURE: sectors
+MAX_RANGES = 256        # SDP_MAX_RANGES: runs of consecutive sectors
 INPUT_BYTES = 2320
 # Byte offsets in struct sdp_report (apps/sd-backup-probe/probe.h); checks/sd-backup-probe.py compares them with the compiler's.
 OFFSET = dict(magic=0, stage=16, reason=24, done=32, planned=40, identified_us=48, elapsed_us=56, cid=80, csd=112, ocr=144,
               rca=152, sectors=160, scr=168, mode=184, card_hz=192, baseline_start=200, baseline_end=328, clock_off=456,
-              pmic_parked=464, capture_done=472, elapsed=480, crc=2528, sector=5344, sd_status=274896, status_result=274960, au_sectors=274968,
-              au_sectors_uhs=274976, status_us=274984, switch_status=274992, uhs=275056, stat=275184)
-REPORT_BYTES = 275568
+              pmic_parked=464, capture_done=472, elapsed=480, crc=2528, sd_status=12752, status_result=12816, au_sectors=12824,
+              au_sectors_uhs=12832, status_us=12840, switch_status=12848, uhs=12912, stat=13040, sector=13424)
+REPORT_BYTES = 8402032  # the capacity; the probe returns the report up to its last captured sector
+
+
+def runs(sectors):
+    """The (first, count) runs of consecutive sectors in an ascending list."""
+    out = []
+    for s in sectors:
+        if out and out[-1][0] + out[-1][1] == s:
+            out[-1][1] += 1
+        else:
+            out.append([s, 1])
+    return out
 
 
 def pack_input(sectors, uhs_mode=0, reads=1, blocks=8, phases=()):
     if not 1 <= len(sectors) <= MAX_CAPTURE or sectors != sorted(set(sectors)):
-        raise SystemExit('give 1 to 512 distinct sectors')
-    raw = struct.pack('<Q4I', INPUT_MAGIC, reads, blocks, 0, len(sectors)) + struct.pack(f'<{MAX_CAPTURE}I', *(sectors + [0] * (MAX_CAPTURE - len(sectors))))
+        raise SystemExit(f'give 1 to {MAX_CAPTURE} distinct sectors')
+    listed = runs(sectors)
+    if len(listed) > MAX_RANGES:
+        raise SystemExit(f'the sectors form {len(listed)} runs; at most {MAX_RANGES}')
+    raw = struct.pack('<Q4I', INPUT_MAGIC, reads, blocks, 0, len(listed)) + b''.join(struct.pack('<2I', *r) for r in listed)
+    raw += bytes(8 * (MAX_RANGES - len(listed)))
     raw += struct.pack('<2Q', 0, 0) + struct.pack('<QII48s32s', 0, 0, uhs_mode, b'', bytes(32))
     phases = list(phases)[:8]
     raw += struct.pack('<2I', len(phases), 0) + b''.join(struct.pack('<4I', *p) for p in phases) + bytes(16 * (8 - len(phases)))
@@ -83,7 +99,7 @@ def capabilities(ocr, cid_hex, switch):
 
 
 def decode(raw, requested):
-    if len(raw) < REPORT_BYTES:
+    if len(raw) < OFFSET['sector']:
         raise SystemExit('report too short')
     q = lambda name, n=1: struct.unpack_from(f'<{n}Q', raw, OFFSET[name])
     if q('magic')[0] != REPORT_MAGIC:
@@ -119,7 +135,7 @@ def decode(raw, requested):
     out['sustained'] = dict(bytes=nbytes, seconds=round(win / 24e6, 4), MBps=round(nbytes / (win / 24e6) / 1e6, 2) if win else 0)
     out['reads'] = dict(done=n, crc=[hex(c) for c in crc[:32]], per_request_us=dict(first=el[0], median=sorted(el)[n // 2], min=min(el), max=max(el)) if n else None,
                         per_request_MBps_median=round(131072 / sorted(el)[n // 2], 2) if n else 0)
-    if captured != len(requested):
+    if captured != len(requested) or len(raw) < OFFSET['sector'] + 512 * captured:
         raise SystemExit(f'captured {captured} of {len(requested)} sectors; stage {out["stage"]} reason {out["reason"]}')
     records = b''.join(struct.pack('<Q', s) + raw[OFFSET['sector'] + 512 * i:OFFSET['sector'] + 512 * (i + 1)] for i, s in enumerate(requested))
     return out, records

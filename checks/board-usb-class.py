@@ -35,7 +35,7 @@ def passed(name):
 
 
 def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class_service=False,
-            extra=None, pool_input=False):
+            extra=None, pool_input=False, result_bytes=104, bss_payload=False):
     source = out/'fixture.S'
     functions = ['_start', *('sunstone_probe_'+n for n in
                  ('begin', 'complete', 'return', 'fault', 'quiesce', 'restore_interrupts', 'rom'))]
@@ -50,8 +50,12 @@ def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class
     text += '.section .rodata,"a"\n.global sunstone_probe_marker\n.type sunstone_probe_marker,%object\n'
     text += 'sunstone_probe_marker:\n.quad ' + ','.join(str(v) for v in
         (probe.MAGIC, 1, 112, 0xb1, 20, probe.SESSION, 128, probe.RECEIPT, 128,
-         0x42000100, 256, pool[0] if pool_input else 0, 16 if pool_input else 0,
-         flags)) + '\n.size sunstone_probe_marker,112\n'
+         'sunstone_probe_payload' if bss_payload else 0x42000100, 4096 if bss_payload else 256,
+         pool[0] if pool_input else 0, 16 if pool_input else 0, flags)) + '\n.size sunstone_probe_marker,112\n'
+    if bss_payload:
+        # A payload in the startup-cleared .bss, as apps/sd-backup-probe links it.
+        text += '.section .bss,"aw",%nobits\n.global sunstone_probe_payload,__bss_start,__bss_end\n__bss_start:\n'
+        text += '.type sunstone_probe_payload,%object\nsunstone_probe_payload: .zero 4096\n.size sunstone_probe_payload,4096\n__bss_end:\n'
     if generic:
         text += '.global a733_smp_build_id\n.type a733_smp_build_id,%object\na733_smp_build_id: .zero 32\n.size a733_smp_build_id,32\n'
         # The application record (apps/os/application.h): the registered name, no init hook and no main.
@@ -65,7 +69,7 @@ def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class
         text += '.global os_contract_profile\n.type os_contract_profile,%object\n'
         text += 'os_contract_profile: .quad 0x415337334f534331,0x415337334f524331,0x415337334f544331\n.size os_contract_profile,24\n'
         text += '.section .bss,"aw",%nobits\n.global ss_result_record,__bss_start,__bss_end,__heap_end\n'
-        text += '__bss_start:\n.type ss_result_record,%object\nss_result_record: .zero 104\n.size ss_result_record,104\n'
+        text += '__bss_start:\n.type ss_result_record,%%object\nss_result_record: .zero %d\n.size ss_result_record,%d\n' % (result_bytes, result_bytes)
         text += '__bss_end:\n.set __heap_end,0x41300000\n'
         text += '.section .monitor,"aw",%nobits\n.global __monitor_bss_start,__monitor_bss_end,__a733_smp_boot_stack_top\n'
         text += '.global a733_qualification_report,a733_qualification_stacks\n__monitor_bss_start:\n'
@@ -85,8 +89,9 @@ def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class
     script = out/'fixture.ld'
     script.write_text('ENTRY(_start)\nPHDRS { text PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); monitor PT_LOAD FLAGS(6); pool PT_LOAD FLAGS(6); extra PT_LOAD FLAGS(6); }\nSECTIONS { '
                       '. = 0x41000000; .text : { *(.text) } :text '
-                      '.rodata : { *(.rodata) } :text ' +
-                      ('.bss 0x41200000 (NOLOAD) : { *(.bss) } :data .monitor 0x42005000 (NOLOAD) : { *(.monitor) } :monitor ' if generic else '') +
+                       '.rodata : { *(.rodata) } :text ' +
+                       ('.bss 0x41200000 (NOLOAD) : { *(.bss) } :data .monitor 0x42005000 (NOLOAD) : { *(.monitor) } :monitor ' if generic else
+                        '.bss 0x41200000 (NOLOAD) : { *(.bss) } :data ' if bss_payload else '') +
                       (f'.uncached_pool {pool[0]} (NOLOAD) : {{ *(.uncached_pool) }} :pool ' if pool else '') +
                       (f'.extra {extra} (NOLOAD) : {{ *(.extra) }} :extra ' if extra else '') + '}\n')
     subprocess.run([str(CLANG), '--target=aarch64-none-elf', '-c', source,
@@ -259,6 +264,16 @@ def wrappers(out):
     report = json.loads((out/'development/admission.json').read_text())
     assert report['admitted'] and not report['physical_access']
     passed('development-wrapper-offline-native-probe')
+    # The runner zeroes a payload only when the image does not: one in the startup-cleared .bss gets no zero upload, so a large
+    # capture payload costs no upload time.
+    for bss, folder in ((False, image_dir), (True, out/'fixture-bss')):
+        if bss:
+            folder.mkdir()
+        info = probe.inspect(fixture(folder, bss_payload=True) if bss else image)
+        plan = probe.prepare(image, info, [], folder/'prepared-zero')
+        assert info['payload_zeroed_by_image'] == bss
+        assert any(path.name == 'payload-zero.bin' for _, path in plan['uploads']) != bss
+    passed('payload-zeroed-by-image-has-no-zero-upload')
     for name, selected in [('CPU-control', False), ('generic-class', True)]:
         folder = out/name
         folder.mkdir()
@@ -272,6 +287,26 @@ def wrappers(out):
         else:
             assert not selected
         passed('generic-kind-'+name)
+    # The result-record checks serve decoding the image's result, so they apply to every run that enters the image. A
+    # boot-once run that stops in the card's stage 2 never enters its slot image: one built before a change to the record
+    # (120 bytes, before the run's harness facts moved into the session) is admitted for that run and refused otherwise.
+    folder = out/'stale-result-record'
+    folder.mkdir()
+    stale = fixture(folder, generic=True, result_bytes=120)
+    enters, stops = argparse.Namespace(boot_once_measure=None), argparse.Namespace(boot_once_measure='stage2')
+    assert images.enters_image(enters) and not images.enters_image(stops)
+    try:
+        images.inspect(stale, 'cpu-return', enters=images.enters_image(enters))
+    except ValueError as error:
+        assert 'Result symbol differs' in str(error), error
+    else:
+        raise AssertionError('A run that enters the image admitted a stale result record.')
+    info = images.inspect(stale, 'cpu-return', enters=images.enters_image(stops))
+    assert info['generic'] and info['report_geometry'] is None and info['watchdog'], info
+    # Nor does such a run take the host pre-flight of a session the image never receives.
+    record = board.preflight_record(argparse.Namespace(descriptor=None, kind='cpu-return', host_tree=None, boot_once_measure='stage2'), stale, None)
+    assert record == {'admitted': None, 'preflight': 'not applicable', 'reason': 'the run does not enter the image'}, record
+    passed('stale-result-record-admitted-only-for-a-run-that-does-not-enter-the-image')
 
 
 def arena_admission(out):

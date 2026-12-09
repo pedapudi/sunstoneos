@@ -20,6 +20,10 @@ IMAGES = {
     'ret-vdec': {'configure': [
         '-DSUNSTONE_APPLICATION=vdec-check',
     ], 'target': 'sunstone-a733-os-vdec-check', 'elf': 'sunstone-a733-os-vdec-check.elf'},
+    # the returning video encoder check image (apps/venc-check, docs/designs/video-encode.md)
+    'ret-venc': {'configure': [
+        '-DSUNSTONE_APPLICATION=venc-check',
+    ], 'target': 'sunstone-a733-os-venc-check', 'elf': 'sunstone-a733-os-venc-check.elf'},
     'os-usb-ledger': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=hello-compute',

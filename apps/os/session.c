@@ -92,6 +92,7 @@ static int usb_memory_extent_valid(const void *raw)
 /* The headset library's start entry: absent (null) in an image that does not link it. */
 extern int os_headset_start(void) __attribute__((weak));
 extern int os_video_decode_start(void) __attribute__((weak));
+extern int os_video_encode_start(void) __attribute__((weak));
 int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,unsigned *why)
 {
     if(why)*why=0;
@@ -122,6 +123,7 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
      * service only into a GPU image and the radio station only into its own build. */
     if((h->devices&SS_DEVICE_AUDIO_HEADSET)&&!os_headset_start)REFUSE(A733_DECODE_DEVICES);
     if((h->devices&SS_DEVICE_VIDEO_DECODE)&&!os_video_decode_start)REFUSE(A733_DECODE_DEVICES);
+    if((h->devices&SS_DEVICE_VIDEO_ENCODE)&&!os_video_encode_start)REFUSE(A733_DECODE_DEVICES);
 #ifndef SUNSTONE_A733_OS_RADIO_SCAN
     if(h->devices&SS_DEVICE_RADIO)REFUSE(A733_DECODE_DEVICES);
 #endif

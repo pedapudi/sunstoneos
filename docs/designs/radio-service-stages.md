@@ -480,6 +480,23 @@ The rest of the window is the owner running its other work, or preempted while r
 series on one task, the decoder also reports, for each part, the throughput the body would reach if that part took no
 time.
 
+The first run with the split (entry 1796802360202934117-15d927b7, the 1,148-segment window, a full FIFO drain on
+each poll) fetched the 4,194,304-byte body in 4,128 ms, 8.13 Mbit/s, at a recorded 54 Mbit/s legacy rate with no
+dropped frames. Over the 4,237 ms window:
+
+| Part | Time | Share | Body rate without it |
+| --- | --- | --- | --- |
+| FIFO copy | 1,659 ms | 39% | 13.4 Mbit/s |
+| Idle, waiting for the radio | 1,209 ms | 29% | 11.4 Mbit/s |
+| Owner's other work or preempted | 1,082 ms | 26% | 10.9 Mbit/s |
+| Other waits | 281 ms | 7% | 8.7 Mbit/s |
+| Card, waiting for the bus | 3 ms | 0.1% | 8.1 Mbit/s |
+| Waiting to be scheduled after the interrupt | 2 ms | 0.1% | 8.1 Mbit/s |
+
+The copy moved 1,585,792 words at 1,046 ns a word (1,876 cycles at 1,794 MHz), 3.8 MB/s, against the bus's 12.5 MB/s;
+the bus itself is never waited on. The prediction of 0.3 to 0.6 us a word missed: the platform's per-word access path
+costs about three times the instruction count it was predicted from. No part dominates; the copy is the largest.
+
 ### The exchange is bounded by the startup deadline
 
 The data stage's bound is the 50 s startup deadline rather than the address stage's 17 s. The runtime lease (20 s,

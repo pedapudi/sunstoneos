@@ -2,7 +2,9 @@
 
 A fork of `apps/sd-read-probe`. It identifies the card in profile 2 (four-bit high speed, 50 MHz, 3.3 V), reads the SD Status
 register (ACMD13) and decodes the allocation unit both ways (`AU_SIZE` and `UHS_AU_SIZE`), reads one block as the shared plan,
-and captures up to 512 listed sectors, one read each, into an image-RAM payload of 272,944 bytes. The SD core is built with
+and captures up to 16,384 listed sectors (8 MiB), in up to 256 runs of consecutive sectors read up to 256 sectors a request, into
+an image-RAM payload. The probe returns the report up to its last captured sector, and the runner reads back only that: a slot
+capture of 8,316 sectors returns about 4.3 MB, about 8 s at the FEL loader's 0.56 MB/s. The SD core is built with
 `SUNXI_MMC_READ_ONLY`; the image carries the marker and passes `tools/sd_read_only_scan.py`, so the runner admits it with no
 approval record. The image never writes to the card.
 

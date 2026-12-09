@@ -37,20 +37,33 @@ def main():
     sectors = [0] + list(range(32768, 32770)) + list(range(62656, 62720))
     raw = probe_input.pack_input(sectors)
     magic, reads, blocks, first, count = struct.unpack_from('<Q4I', raw, 0)
-    assert (magic, reads, blocks, first, count) == (probe_input.INPUT_MAGIC, 1, 8, 0, len(sectors))
-    assert list(struct.unpack_from(f'<{count}I', raw, 24)) == sectors
-    report = bytearray(probe_input.REPORT_BYTES)
+    assert (magic, reads, blocks, first) == (probe_input.INPUT_MAGIC, 1, 8, 0)
+    assert count == 3 and list(struct.unpack_from('<6I', raw, 24)) == [0, 1, 32768, 2, 62656, 64]
+    count = len(sectors)
+    # A slot capture: 8,217 payload sectors with both headers, the TOC1 and sector 0, in one input.
+    slot = [0, 8192, 16384] + list(range(32800, 32896)) + list(range(90112, 98329))
+    assert struct.unpack_from('<Q4I', probe_input.pack_input(slot), 0)[4] == 5
+    for bad in (list(range(probe_input.MAX_CAPTURE + 1)), list(range(0, 2 * probe_input.MAX_RANGES + 2, 2))):
+        try:
+            probe_input.pack_input(bad)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError('an input past the capture limits was packed')
+    # The probe returns the report up to its last captured sector.
+    report = bytearray(probe_input.OFFSET['sector'] + 512 * count)
     o = probe_input.OFFSET
     struct.pack_into('<Q', report, o['magic'], probe_input.REPORT_MAGIC)
     struct.pack_into('<Q', report, o['capture_done'], count)
     struct.pack_into('<3Q', report, o['status_result'], 1, 8192, 8192)
     for i, s in enumerate(sectors):
         report[o['sector'] + 512 * i:o['sector'] + 512 * (i + 1)] = bytes((s + j) & 0xff for j in range(512))
+    assert probe_input.REPORT_BYTES == probe_input.OFFSET['sector'] + 512 * probe_input.MAX_CAPTURE
     out, records = probe_input.decode(bytes(report), sectors)
     assert out['au_sectors'] == 8192 and out['captured'] == count and len(records) == 520 * count
     assert records[:8] == struct.pack('<Q', 0) and records[520:528] == struct.pack('<Q', 32768)
     try:
-        probe_input.decode(bytes(report), sectors + [70000])
+        probe_input.decode(bytes(report[:-512]), sectors)
     except SystemExit:
         pass
     else:

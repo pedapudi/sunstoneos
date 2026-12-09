@@ -3,6 +3,7 @@
 #define SUNSTONE_A733_VIDEO_UNIT_H
 #include "a733_clock_leases.h"
 #include "a733_gpu_resources.h"
+#include "a733_power_domain_row.h"
 
 /* Resource core shared by the VE decoder and encoder bindings. One immutable
  * descriptor names the unit's fixed registers; the core supplies lease
@@ -86,6 +87,32 @@ struct a733_video_unit {
     unsigned pll_state,pll_started,pll_locked,pll_done,pll_reads;
 };
 extern const struct a733_video_unit_desc a733_video_decoder_unit,a733_video_encoder_unit;
+
+/* How a unit starts: from the state an earlier owner left (INHERITED), or from the boot ROM's FEL state (COLD_NS_ROM),
+ * which powers the domain through the owner's row and programs the unit's PLL_VE. */
+enum a733_video_start { A733_VIDEO_INHERITED = 0, A733_VIDEO_COLD_NS_ROM = 1 };
+/* What a cold start saw, for the caller's record: the three critical gates
+ * at entry and at A1, the 0x5e4 word written and read back when bit 18 was
+ * opened (zero when no write was needed), the times (binding clock, us) at
+ * the start and end of the entry hold, the row's ON answer, the end of hold
+ * A, the end of the PLL lock wait after its settle, the end of hold B, and
+ * the start and end of the close's hold, and the lock wait's PLL reads. */
+struct a733_video_cold_record {
+    uint32_t entry_gates[3], gates[3], mclk_written, mclk_readback;
+    uint64_t entry_at, entered_at, on_at, hold_a_at, locked_at, hold_b_at;
+    uint64_t close_at, closed_at; /* after the close's lock, or its start in a kept hold; after its unlock */
+    unsigned lock_reads;
+    uint32_t vcu[2]; /* VE+0x804 read before the pulse's set and before its clear write */
+};
+/* The fifteen words of the published nonsecure boot ROM that bind the cold start to the silicon it was derived on. The
+ * ROM is immutable, so a read needs no register lock; the deadline is checked once, before the reads. 1 when every word
+ * equals the table, 0 on a difference, a refused read (uncertain) or the deadline. */
+/* The results of an open that ends neither done nor pending (a733_video_decoder_open, a733_video_encoder_open). */
+enum { A733_VIDEO_OPEN_REFUSED = -1, A733_VIDEO_OPEN_FAULT = -2 };
+struct a733_video_rom_word {uint32_t address,word;};
+extern const struct a733_video_rom_word a733_video_rom_identity[15];
+int a733_video_unit_rom_matches(struct a733_video_unit *);
+
 
 /* Pure scope derivation: fabric sources/rates, the selected VE PLL and PERI0.
  * A programmed PLL is left out of the shared scopes. */

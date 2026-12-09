@@ -79,7 +79,7 @@
      // Use this core's reserved Secure Device stack regardless of the fault's SP.
      adrp x3, a733_cpu_entry_stacks
      add x3, x3, :lo12:a733_cpu_entry_stacks
-@@ -514,14 +574,131 @@
+@@ -514,14 +574,159 @@
      stp x0, x1, [sp, #-16]!
      mrs x0, esr_el1
      and x0, x0, #0xffff
@@ -92,6 +92,9 @@
 +    mov x1, #0x5c0e
 +    cmp x0, x1
 +    b.eq .Lfail_record
++    mov x1, #0x5c0f
++    cmp x0, x1
++    b.eq .Lresult_record
      cmp x0, #119
      b.eq .Lexit
      ldp x0, x1, [sp], #16
@@ -180,6 +183,31 @@
 +    str w4, [x3, #0x110]
 +    dsb sy
 +    b 1b
++.Lresult_record:
++    // sunstone_crumb_result(word, bytes) (include/sunstone_crumb.h): a finished application's result beside the stop
++    // reason, only while FAULT is clear (a fault keeps its record): ESR the payload bytes, FAR its first word, then ELR
++    // the marker. Stored under the returning and resident lifetimes (the sealed copy).
++    stp x2, x3, [sp, #-16]!
++    adrp x3, os_sealed+OS_SEALED_LIFETIME_OFFSET
++    ldr w3, [x3, :lo12:os_sealed+OS_SEALED_LIFETIME_OFFSET]
++    cmp w3, #OS_LIFETIME_RETURN_WORD
++    b.eq 3f
++    cmp w3, #OS_LIFETIME_RESIDENT_WORD
++    b.ne 4f
++3:  ldp x0, x1, [sp, #16]
++    mov x3, #0x07090000
++    ldr w2, [x3, #0x110]
++    cbnz w2, 4f
++    str w1, [x3, #0x114]
++    str w0, [x3, #0x11c]
++    movz w2, #0x4c54
++    movk w2, #0x5253, lsl #16 // SUNSTONE_CRUMB_RESULT_MAGIC
++    dsb sy
++    str w2, [x3, #0x118]
++    dsb sy
++4:  ldp x2, x3, [sp], #16
++    ldp x0, x1, [sp], #16
++    eret
 +.Lqualification:
 +    // The returning lifetime's terminal. In any other lifetime the call is
 +    // not one of these and goes on to the kernel's handler.

@@ -274,8 +274,9 @@ host-checked:
   and the resident EL3 stop (LAST `0x01115000`), and uses the deadline in
   stage 3 below.
 
-Still open: the slot header's autonomous-boot flag (stage 4) and the
-runner's refusal of redirect-writing images on a gated port (rule 5).
+The slot header's autonomous-boot flag is implemented for stage 4 (see
+[Stage 4](#stage-4-autonomous-power-on)). Still open: the runner's refusal of
+redirect-writing images on a gated port (rule 5).
 
 ### Failure modes
 
@@ -335,6 +336,48 @@ boot0's reset stub `0x47b00`; boot0 then loads the TOC1 at sector 32800 (or
 24576), and stage 2 loads the slot with the newest valid generation and falls
 back to the other.
 
+### Port 3-1's card
+
+The port 3-1 card (CID `2750485344363447606832ea2f01a61d`, a Phison SD64G of
+122,138,624 sectors) does not hold this layout yet. A read-only capture of
+16,193 sectors in one run (`1796800199025383213-1a37d087`, 2026-12-08: sectors
+0..15999, 16384, 32768..32895 and 62656..62719) found:
+
+| Sectors | Contents |
+| --- | --- |
+| 0 | MBR with no boot code and one FAT32 LBA partition at sector 32,768 of 122,105,856 sectors |
+| 1..15999, 16384 | Zero: no first stage, nothing at 256, 2064, 8192 or 16384 |
+| 32768.. | The FAT32 volume `64 GB DRIVE` (`mkfs.fat`, 64-sector clusters, reserved sectors 32768..32831, which include the TOC1 location 32800) |
+| 62656 | The root directory: the volume label and one directory, `SUNSTO~1`, left by earlier storage tests; the FSInfo sector counts 1,889,771 of about 1,907,400 clusters free, so about 580 MB is in use |
+
+The capture also matches the card's restore point (`b2b408c6…`, 395 sectors)
+in sector 0 and the boot sector, and the FAT32 layer's writes since then
+account for the differing FSInfo, FAT and root-directory sectors. The backup
+of sector 0 and sectors 16..511 that the first boot-area write needs is
+`~/.cache/sunstoneos/build/card-boot-7-1208/cap31a/backup-3-1-boot-area.bin`,
+SHA-256 `0866cace…`.
+
+The set-up repeats port 3-3's, in this order, one mode 10 or mode 9 run
+each under the card's standing approval (`admit_boot_area`):
+
+1. The coordinator lists the card in `scratch-cards.json` on port 3-1 with
+   the partition [32,768, 122,105,856] and writes its record
+   `storage-card-2750485344363447606832ea2f01a61d.json` with `boot_area`
+   set. Listing it declares the `SUNSTO~1` test files of no value.
+2. Sector 0: the MBR moves the partition start to 139,264 and keeps its end,
+   sector 122,138,623, so the partition holds 121,999,360 sectors. The TOC1
+   location and the slot payloads then lie below the partition. The
+   coordinator updates the listed partition to match.
+3. Mode 9 creates a FAT32 volume across the new partition.
+4. Sectors 16..497: the first stage `15bffc5a…`, the one port 3-3 holds.
+5. Sectors 32800..: the TOC1 that port 3-3 holds.
+6. The slots: a header at 8192 and a payload from 40,960, as
+   [boot-slots.md](../boot-slots.md) describes.
+
+The first card boot on port 3-1 then repeats stage 2: one boot-once run to
+stage 2's stop. Port 3-1's `0xb1` arming lasts 18.16 s against port 3-3's
+16.97 s; the stage budgets already use the longer interval.
+
 ### Writing and removing the first stage
 
 The ROM may not verify the body (step 6), so every write order keeps either
@@ -374,9 +417,10 @@ stage.
   rebuilds, and slot fallback protects the slot being replaced.
 - **Slot fallback.** A new image goes into the slot that is not current, with
   a higher generation, so the other slot remains the fallback.
-- **Port 3-1 stays without card boot.** Its card has no first stage and its
-  board is the control for every FEL-only measurement. One board therefore
-  always enters FEL without depending on card code.
+- **Both ports take card boots.** Port 3-1's card is set up like port 3-3's
+  ([Port 3-1's card](#port-3-1s-card)), so the two boards can run card
+  experiments in parallel. Neither board loses FEL: the gate returns every
+  warm reset to FEL, and one write, sector 16 as zeros, removes card boot.
 
 ## Qualification stages
 
@@ -981,12 +1025,102 @@ reset loses, so the completion stop is the result the board keeps.
 
 ### Stage 4: autonomous power-on
 
-The runner cannot remove power, so the power-on boot is recorded when it
-happens. With a slot that sets the autonomous-boot flag, the next host power
-loss cold-boots the card, runs that slot's image and returns through the
-gate. The runner's first contact then reads the gate's cold record, the
-stage-2 progress words and the OS result from the RTC words. This record
-qualifies autonomous boot.
+Stage 4 shows that a power-up with no host action boots the card, runs the
+slot's image to completion and returns to FEL, and that the next contact
+reads the image's result. Software cannot start this path. The gate takes its
+cold path without a boot-once value only when the marker reads zero, and the
+marker clears only when VDD_RTC loses power: the keyed write of zero left it
+at `0x16aa16aa` (`1794507398722683063-15ee0c89`). So the run itself needs a
+power cycle.
+
+**What the owner does.** Once, after the coordinator says the card is ready:
+unplug the port 3-3 board's USB power, wait 10 seconds, plug it back in, and
+touch nothing for one minute. The board needs no card handling, no sudo and
+no other step. The 10 seconds is a guess that VDD_RTC drains in that time,
+not a measurement. The next contact shows whether it did: if the marker reads
+`0x16aa` and GP2 holds no warm record, the gate took the warm path and the
+card did not boot. The owner then repeats the unplug and waits longer.
+
+**Code changes, implemented on 2026-12-08 (`work/card-boot-6-1208`) and
+host-checked.**
+
+1. *The autonomous-boot flag.* Bit 0 of the slot header's `flags`
+   ([boot-slots.md](../boot-slots.md)), set by `tools/boot-slots.py plan
+   --autonomous`. The planner sets it only when the image holds the
+   stop-on-finish profile (`os_resident_test_profile`) exactly once. That
+   image ends renewal when the application finishes, which keeps failure mode
+   F6 out: a flagged image stops after one run, and the reset that follows
+   takes the gate's warm path. A plan that changes only the flag is a new
+   plan, not a resumed one. `checks/standalone-boot-slots.py` covers the
+   refusal for an image without the profile, the flagged plan and its apply.
+2. *Stage 2 honours the flag.* Under rule 3, `a733-stage2` enters the OS when
+   the gate record carries ONCE or the selected slot's header sets the flag,
+   and in both cases only when the entry consumed the gate's cold state.
+   Otherwise it makes the RMR return (detail `0xb1`), as before. A header
+   with any other flag bit set fails the header check, so the other slot is
+   tried. `checks/stage2-session.py` runs the linked entry: a flagged slot
+   enters on a cold power-up record (`0x0c028000`) with one WDT0 restart, and
+   returns with detail `0xb1` when the gate's state was not consumed or the
+   entry came from FEL. `checks/standalone-boot-loader.py` runs the linked
+   loader on card images: a flagged slot B is selected, and slot B with bit 1
+   set falls back to slot A, as the host planner predicts.
+3. *A TOC1 write.* Stage 2 is in the TOC1, so the change needs a capture, a
+   drafted TOC1 write and the coordinator's approval, as for `6e0fbb97`.
+   The stopping builds (`A733_STAGE2_STOP_ARMED`) admit the flag in the
+   header check but never enter the OS.
+
+**The sequence.**
+
+1. Write the new TOC1, then a flagged slot holding the stop-on-finish image
+   that keeps the result word, and confirm both with a capture.
+2. Run one boot-once card boot of that slot (stage 3's run). It shows the new
+   stage 2 and the flagged header on the board before the power cycle. It
+   should match stage 3 (GP2 `0x0c0240b1`, LAST `0x01115000`, FAULT 0) and
+   also give FAR equal to the Adler-32 of the input, ESR 16 and ELR
+   `0x52534c54`.
+3. The owner's power cycle.
+4. Any read-only run on port 3-3, such as a one-part capture, is the next
+   contact. Before it writes anything, the runner's first contact reads the
+   RTC words `0x100` to `0x11c`, GP2, the marker and WDT0. This record
+   qualifies autonomous boot if it holds:
+   - a warm record in GP2 with the cold-boot flag clear and mode `0xb1`
+     (`0x0c0240b1`), meaning the gate's arming expired after the stop;
+   - LAST `0x01115000` with the slot session's RTC tag and FAULT 0;
+   - FAR equal to the input's Adler-32, ESR 16 and ELR `0x52534c54`.
+   A stage-2 LAST (stage `0x0c03`) means stage 2 refused or did not enter.
+   LAST `0x0c030a01` would be the `card_stop()` refusal fixed on 2026-12-08.
+   That refusal is the likely cause of the 2026-12-08 power-up's stop at step
+   `0x0a`, but the record cannot confirm it.
+
+**What we can measure without the owner.**
+
+- Every code change above, on the host. This includes the stage 2 flag cases
+  on the linked code and the planner's refusal of a flag for an image without
+  the stop-on-finish profile.
+- The TOC1 and slot writes and their captures.
+- The boot-once card boot of the flagged slot (step 2). It runs every stage
+  that the power-up runs, except the gate's cold-path decision and boot0's
+  start from power-on reset.
+- The result word on the board. The 2026-12-08 FEL run
+  `1796779122408269440-0c09e2bb` read FAR `0x7d1c0955`, the first word of the
+  result record, with ESR 16 and ELR `0x52534c54`. The boot-once card boot
+  `1796796651445943844-e92c094d` of slot B generation 6 (header `185b8b12`,
+  payload `ec360a4e`) read the same three words after the reset that loses
+  DRAM, with LAST `0x01115000`, FAULT 0 and GP2 `0x0c0240b1`, 25.335 s after
+  the reset request.
+
+Two things are measured only by the power cycle: whether the gate's cold path
+runs without a boot-once value, and whether stage 2's slot load succeeds after
+a power-on boot0. Two earlier power-ups give a partial record. Both entered
+the gate's cold path and returned (`1794643114289036712-ab8b9952`,
+`1796717516668170210-162af04e`), but neither reached the OS.
+
+**What could go wrong.** A flagged image that never finishes would restart
+WDT0 until power is removed, and every power-up would repeat the boot
+(failure mode F6). The flag is limited to stop-on-finish images, whose session bounds
+their lifetime (rule 3). In the worst case, the board returns to FEL within
+that bound plus 18.2 s. To remove the
+flag later, write a header without it, or select the other slot.
 
 ## Open work
 
