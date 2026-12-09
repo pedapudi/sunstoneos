@@ -26,6 +26,33 @@ const struct a733_video_unit_desc a733_video_encoder_unit={
     .exclusive=A733_CLOCK_VE_ENC,.identity=0x800,.feature={0,0},
     .versions=encoder_versions,.version_count=1
 };
+/* NS_BROM at0x17000, published sun60iw2p1 revision. These instruction
+ * observations bind the literal to the FEL identity constructor. Never execute
+ * ROM code or accept caller-provided bytes as native identity evidence. */
+const struct a733_video_rom_word a733_video_rom_identity[15]={
+    {0x19a88,0xe3a02008},{0x19a8c,0xe28f1c02},
+    {0x19a90,0xe28d0004},{0x19a94,0xebfff6ca},
+    {0x19a98,0xe59f0200},{0x19a9c,0xe58d000c},
+    {0x19aa0,0xe3a00001},{0x19aa4,0xe58d0010},
+    {0x19aa8,0xe1cd01b4},{0x19abc,0xe59f01e0},
+    {0x19ac0,0xe58d0018},{0x19c94,0x53555741},
+    {0x19c98,0x58454642},{0x19ca0,0x00190300},
+    {0x19ca4,0x000ee800}
+};
+/* The ROM identity, before the entry hold and outside the register lock:
+ * the boot ROM is immutable, so its fifteen words need no mutex. The
+ * deadline is checked once, before the reads. A word that differs refuses
+ * the start; a read the native allowlist or mapping refuses is uncertain,
+ * as in a hold. */
+int a733_video_unit_rom_matches(struct a733_video_unit *u)
+{
+    if(!a733_video_unit_timely(u))return 0;
+    for(unsigned i=0;i<15;++i) {
+        uint32_t w;
+        if(a733_video_unit_read_unlocked(u,a733_video_rom_identity[i].address,&w)!=1||w!=a733_video_rom_identity[i].word)return 0;
+    }
+    return 1;
+}
 static const uint32_t fabric_off[]={0x500,0x580,0x588};
 static const uint32_t fabric_mask[]={0x0300001f,0x8700001f,0x8700001f};
 static const uint32_t mhz[3][8]={
@@ -41,8 +68,7 @@ int a733_video_unit_scopes(const struct a733_video_unit_desc *d,const struct a73
     if(!d||!c||!out||!c->clocks||!c->power||!c->owner||!c->handoff||!c->module_hz||
        c->module_hz>720000000u||(c->module&~0x8700001fu)||!(c->module&BIT(31))||
        ((c->module>>24)&7)>1||c->program_pll>1||
-       (c->program_pll&&((c->module&0x0700001fu)!=A733_VIDEO_VENDOR_MODULE||c->module_hz!=A733_VIDEO_VENDOR_HZ||
-        !ve0(d,c->module))))return 0;
+       (c->program_pll&&((c->module&0x0700001fu)!=A733_VIDEO_VENDOR_MODULE||c->module_hz!=A733_VIDEO_VENDOR_HZ)))return 0;
     a733_clock_mask_t shared=A733_CLOCK_FABRIC|A733_CLOCK_REF|A733_CLOCK_OSC|
         (c->program_pll?0:selected_pll(d,c->module));
     for(unsigned i=0;i<3;++i) {
@@ -169,12 +195,11 @@ int a733_video_unit_rmw(struct a733_video_unit *u,uintptr_t a,uint32_t mask,uint
     if(before)*before=old;
     return a733_video_unit_write(u,a,4,(old&~mask)|(value&mask))==1;
 }
-/* PLL_VE0 at CCU+0x220, A733 User Manual V1.00 4.1.6.36: enable 31, LDO 30,
+/* PLL_VE0 at CCU+0x220 and PLL_VE1 at CCU+0x240 share one layout (ccu-sun60iw2.c lines 291-333), A733 User Manual V1.00 4.1.6.36: enable 31, LDO 30,
  * lock enable 29, LOCK 28 (read-only status), output gate 27, P0 22:20,
  * N 15:8, lock levels 7:5, M1 1. The board reads reserved bit 24 set
  * (0x41305a00); like the board kernel's read-modify-writes, every write keeps
- * it. Only the decoder programs a PLL, and its vendor parent is PLL_VE0. */
-#define PLL (CCU+UINT32_C(0x220))
+ * it. The unit programs its own vendor parent: PLL_VE0 for the decoder, PLL_VE1 for the encoder. */
 #define PLL_LOCK A733_PLL_LOCK_BIT
 #define PLL_INHERITED BIT(24)
 #define PLL_FIELDS UINT32_C(0xf870ff02) /* Enable, LDO, lock enable, LOCK, output, P0, N, M1. */
@@ -257,6 +282,7 @@ int a733_video_unit_clocks_entry(struct a733_video_unit *u) {return clocks(u,1);
  * ignores LOCK and becomes the next write's base. */
 static int pll_write(struct a733_video_unit *u,uint32_t *word,uint32_t mask,uint32_t value)
 {
+    const uintptr_t PLL=pll_address(u);
     value=(*word&~(mask|PLL_LOCK))|(value&mask);
     if((*word&~PLL_LOCK)==value)return 1;
     return a733_video_unit_write(u,PLL,4,value)==1&&
@@ -273,6 +299,7 @@ static int pll_write(struct a733_video_unit *u,uint32_t *word,uint32_t mask,uint
  * the module clock opens. */
 int a733_video_unit_pll_start(struct a733_video_unit *u)
 {
+    const uintptr_t PLL=pll_address(u);
     if(!u->config.program_pll)return 1;
     if(!u->pll_state||u->pll_started||
        !a733_video_unit_update(u,CCU+u->desc->module,0x0700001fu,A733_VIDEO_VENDOR_MODULE))return 0;
@@ -298,7 +325,7 @@ static int unlocked_read(void *v,uint32_t *out)
 {
     struct a733_video_unit *u=v;
     ++u->pll_reads;
-    return a733_video_unit_read_unlocked(u,PLL,out)==1&&a733_video_unit_timely(u);
+    return a733_video_unit_read_unlocked(u,pll_address(u),out)==1&&a733_video_unit_timely(u);
 }
 /* The gap and settle clock: the plain per-core clock when given, which the lock wait reads in a spin. */
 static int unit_now(void *v,uint64_t *out)
@@ -318,6 +345,7 @@ int a733_video_unit_pll_open(struct a733_video_unit *u)
 {
     if(!u->config.program_pll||u->pll_done)return 1;
     uint32_t word;
+    const uintptr_t PLL=pll_address(u);
     if(!u->pll_locked||a733_video_unit_read(u,PLL,&word)!=1||word!=(PLL_ENABLED|PLL_LOCK|u->pll_inherited)||
        !pll_write(u,&word,BIT(27),BIT(27))||word!=(PLL_OPEN|PLL_LOCK|u->pll_inherited))return 0;
     u->pll_done=1;return 1;
@@ -327,6 +355,7 @@ int a733_video_unit_pll_stop(struct a733_video_unit *u)
     if(!u->config.program_pll||!u->pll_started)return 1;
     static const uint32_t disable[4]={BIT(27),BIT(29),BIT(31),BIT(30)};
     uint32_t word;
+    const uintptr_t PLL=pll_address(u);
     if(a733_video_unit_read(u,PLL,&word)!=1||(word&PLL_INHERITED)!=u->pll_inherited)return 0;
     for(unsigned i=0;i<4;++i)if(!pll_write(u,&word,disable[i],0))return 0;
     return (word&~PLL_LOCK)==(A733_VIDEO_PLL_FACTORS|u->pll_inherited);

@@ -80,6 +80,18 @@ def symbol_bytes(elf, name):
     return section.data()[offset:offset + int(found[0]['st_size'])]
 
 
+# The start entries that apps/os/session.c tests as weak references: a session may grant a device only when the image links its
+# service. The harness defines each one that the image defines, so that the decode judges the grant as the image would.
+LINKED_STARTS = ('os_headset_start', 'os_video_decode_start', 'os_video_encode_start')
+
+
+def linked_starts(image):
+    with Path(image).open('rb') as stream:
+        table = ELFFile(stream).get_section_by_name('.symtab')
+        names = {s.name for s in table.iter_symbols() if s['st_shndx'] != 'SHN_UNDEF'} if table else set()
+    return [name for name in LINKED_STARTS if name in names]
+
+
 def returning_magic(profile):
     """The contract magic of the returning lifetime in an image's os_contract_profile (apps/os/admission.c).
 
@@ -217,7 +229,7 @@ def build_harness(image, build=None, cache=None):
         if not path.is_file():
             raise Unavailable('missing admission source %s' % path)
     facts = image_facts(image)
-    key = harness_key(image, [p for p, _ in units] + [ROOT / 'tools/host_admission_io.c'])
+    key = harness_key(image, [p for p, _ in units] + [ROOT / 'tools/host_admission_io.c', Path(__file__)])
     out = cache / (digest[:24] + '-' + key[:8])
     binary = out / 'host_admission'
     if binary.is_file():
@@ -246,6 +258,11 @@ def build_harness(image, build=None, cache=None):
     if done.returncode:
         raise Unavailable('cannot compile the manifest section: %s' % done.stderr.strip()[:400])
     objects.append(out / 'manifest.o')
+    (out / 'starts.c').write_text(''.join('int %s(void) { return 1; }\n' % name for name in linked_starts(image)) or 'typedef int none;\n')
+    done = run([*cc, '-c', out / 'starts.c', '-o', out / 'starts.o'])
+    if done.returncode:
+        raise Unavailable('cannot compile the linked start entries: %s' % done.stderr.strip()[:400])
+    objects.append(out / 'starts.o')
     done = run([*cc, '-c', ROOT / 'tools/host_admission_io.c', '-o', out / 'io.o'])
     if done.returncode:
         raise Unavailable('cannot compile host_admission_io.c: ' + done.stderr.strip()[:400])

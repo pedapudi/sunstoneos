@@ -7,7 +7,14 @@
 #include <stdint.h>
 struct os_usb_owner_wakes { atomic_uint_fast64_t typec, power, host; };
 extern struct os_usb_owner_wakes os_usb_owner_wakes;
-/* The typec, power and host counts, then the FUSB302 Device ID the provider read (0 before its ID state). The
- * application reads these; it writes nothing. */
-void os_usb_empty_observe(uint64_t out[4]);
+/* The typec, power and host counts, the FUSB302 Device ID the provider read (0 before its ID state), then the
+ * provider's last CC classification: CC1 in bits 1:0 and CC2 in bits 3:2 (0 open, 1 Rd, 2 Ra), the candidate polarity
+ * in bits 5:4 (0 none). The launcher reads these; it writes nothing. */
+void os_usb_empty_observe(uint64_t out[5]);
+/* The diagnostic's checkpoints (os_usb_failure_state in apps/os/client.c), the host's state as its stop value would
+ * report it, and the port report of an attached device: bytes copied, 0 before the host mounted a device. */
+#include <stddef.h>
+unsigned os_usb_failure_state(void);
+uint32_t os_usb_host_state(void);
+size_t os_usb_port_report(void *out,size_t max);
 #endif

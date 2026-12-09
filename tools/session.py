@@ -3,7 +3,7 @@
 
     session.py build IMAGE --out DIR [--manifest M] [--npu BOUNDS] [--input FILE ...] [--output BYTES ...]
                              [--run-us N] [--return-reserve-us N] [--result-bytes N] [--device NAME ...] [--clock-grant]
-                             [--decoder FILE] [--device-profile usb-host|usb-camera|radio-scan] [--lifetime-seconds N]
+                             [--decoder FILE] [--device-profile usb-host|usb-camera|usb-serial|radio-scan] [--lifetime-seconds N]
     session.py check DIR_OR_SESSION [--image IMAGE] [--admit [--lifetime returning|resident]] [--json]
 
 build writes the complete session of IMAGE to DIR/template/session.bin, the input files to DIR/template/input-N.bin, and DIR/session.json, which
@@ -24,7 +24,7 @@ read from the command line, the image or tools/session-facts.json:
                                     optional), each granted when the session can grant it: the GPU, when the
                                     image links the GPU service. It has no session record, so the bit and the image's service are the whole
                                     grant. --device-profile radio-scan selects the passive scan producer and its pinned sources.
-                                    --device-profile usb-host (a keyboard) or usb-camera grants the USB host class with the usb-host
+                                    --device-profile usb-host (a keyboard), usb-camera or usb-serial grants the USB host class with the usb-host
                                     board profile, whose facts and sources tools/session-facts.json records. Other classes need facts
                                     this file does not pin (see DEVICE_FACTS); an optional one is left out
                                     and named in session.json, a required one is an error that names what is missing
@@ -130,10 +130,11 @@ REVIEWED = ROOT / 'tools/cpu-reviewed-points.json'
 # workload word of the board prefix (2 for a session without USB storage, which the control profile carries) and, in the image, that
 # the service is linked.
 GRANTABLE = {'gpu': 'os_gpu_queue_start_entry', 'usb-device': 'board_usb0_task', 'g2d': 'os_g2d_start',
-             'video-decode': 'os_video_decode_start'}
+             'video-decode': 'os_video_decode_start', 'video-encode': 'os_video_encode_start'}
 DEVICE_PROFILES = {
     'usb-host': ('usb-keyboard', ('os_usb_service_init', 'os_usb_quiesce_start')),
     'usb-camera': ('usb-camera', ('os_usb_service_init', 'os_usb_quiesce_start', 'ss_usb_camera_acquire')),
+    'usb-serial': ('usb-serial', ('os_usb_service_init', 'os_usb_quiesce_start', 'ss_usb_serial_identity')),
     'radio-scan': ('radio', ('os_radio_start', 'os_radio_result_descriptor')),
 }
 RADIO_SCAN_SOURCES = ('tools/radio_scan_prepare.py', 'docs/designs/radio-vendor-power-sequence.md')
@@ -143,7 +144,7 @@ DEVICE_FACTS = {'usb-storage': 'the USB storage workload (workload 0 with the st
                 'audio-i2s': 'the audio extent and the DMA0 authority',
                 'audio-headset': 'the Bluetooth profile digest and the headset extent',
                 'usb-mouse': 'the USB class services, which the returning lifetime excludes',
-                'usb-serial': 'the USB class services, which the returning lifetime excludes',
+                'usb-serial': 'a host workload unless the session selects --device-profile usb-serial',
                 'usb-camera': 'a host workload unless the session selects --device-profile usb-camera',
                 'radio': 'an explicit scan-only profile or association admission'}
 

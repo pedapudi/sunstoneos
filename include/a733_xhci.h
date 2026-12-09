@@ -133,6 +133,24 @@ struct a733_xhci {
     uint64_t command_pa,event_pa,dcbaa_pa,erst_pa;
     uint64_t generation,deadline,lifetime_deadline,last_now,command_deadline,command_pointer;
     unsigned phase,failed,announced,removed,detaching,operational,runtime,doorbell;
+    unsigned fault_line; /* The a733_xhci.c line of the first failure, for the owner's failure report. */
+    /* Why guard() first refused, for the same report: 1 failed or device memory moved, 2 the counter or lifetime before
+     * the liveness call, 3 the deadline before it, 4 the provider's liveness was neither 0 nor 1, 5 the counter, lifetime
+     * or deadline after it. */
+    unsigned guard_fault;
+    /* The interrupt service's state when it found the interrupt asserted with no owned event (bit 31 set), for the same
+     * report: IMAN IP and IE (1:0), USBSTS EINT and PCD at finish (3:2), the event index (8:4) and cycle (9), the cycle
+     * bit of the TRB there (10), the last consumed event's type (16:11), the previous service's event count (22:17),
+     * whether this service began from interrupt_start (23), ERDP's dequeue index (28:24) and EHB (29). */
+    uint32_t irq_fault;
+    /* Which bound set the active poll's deadline, for the same report: 1 lifetime, 2 port reset, 3 command (TRB type in
+     * 7:3), 4 a device's detach or port readiness, 5 an endpoint; device index 11:8, endpoint index 15:12, the
+     * endpoint's pending state 19:16, the device's detach state 23:20 and port readiness 27:24. For a port reset (2):
+     * the reset state in 11:8 and the reset's allowance in milliseconds in 27:12. */
+    uint32_t deadline_source;
+    uint32_t last_portsc; /* The root port's last PORTSC read, for the same report. */
+    uint64_t reset_started;
+    unsigned irq_last_type,irq_service_events,irq_previous_events,irq_from_start;
     unsigned context_bytes,scratchpads,cap_slots,cap_ports,usb2_port,ext_cursor,ext_steps,speed;
     unsigned command_index,command_cycle,event_index,event_cycle,command_kind,command_device,default_device;
     unsigned port_reset,connected,extra_endpoint_owner,require_ss,usb3_port,usb3_slot_type,usb3_seen;

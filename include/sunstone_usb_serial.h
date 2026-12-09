@@ -56,6 +56,12 @@ void os_usb_serial_native_release(uint64_t token);
 int os_usb_serial_native_write(uint64_t sequence,const void *data,size_t bytes);
 int os_usb_serial_native_configure(const struct ss_usb_serial_line *);
 int os_usb_serial_native_configured(void);
+/* SET_CONTROL_LINE_STATE on the attached port: 1 sent, -1 refused. os_usb_serial_native_configured reports it. */
+int os_usb_serial_native_control(unsigned lines);
+/* Host task, each pass: identify newly attached ports, then connect them (ss_usb_serial_identity). */
+void os_usb_serial_native_poll(void);
+/* Port 0's state for a failure report: attached (bit 0) and the identity step (2:1). */
+unsigned os_usb_serial_native_state(void);
 void os_usb_serial_native_quiesced(unsigned port);
 void os_usb_serial_native_quiesce(uint8_t address);
 /* Original owner after controller DMA stops; suppresses receive refill. */

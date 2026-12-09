@@ -364,7 +364,7 @@ static enum a733_cpu_clock_status start(struct a733_cpu_clock *c,unsigned cluste
 {
     c->cluster=cluster;c->target_mhz=mhz;c->deadline=deadline;c->thermal=thermal;
     c->clock=(struct a733_clock_token){0};c->rail=(struct a733_rail_token){0};
-    c->request=(struct a733_pmic_request){0};c->after=S_IDLE;c->state=S_CLOCK;c->inspect_only=0;c->spend=0;
+    c->request=(struct a733_pmic_request){0};c->after=S_IDLE;c->state=S_CLOCK;c->inspect_only=0;c->spend=0;c->settling=0;
     return A733_CPU_CLOCK_PENDING;
 }
 enum a733_cpu_clock_status a733_cpu_clock_request(struct a733_cpu_clock *c,
@@ -381,6 +381,17 @@ enum a733_cpu_clock_status a733_cpu_clock_request(struct a733_cpu_clock *c,
     --c->changes;c->throttled&=~BIT(cluster);c->throttle_failed&=~BIT(cluster);
     return start(c,cluster,mhz,deadline,USER);
 }
+enum a733_cpu_clock_status a733_cpu_clock_settle(struct a733_cpu_clock *c,enum a733_cpu_domain cluster,uint64_t deadline)
+{
+    if(!c || c->self!=c || (cluster!=A733_CPU_LITTLE && cluster!=A733_CPU_BIG))return A733_CPU_CLOCK_INVALID;
+    if(c->failed)return A733_CPU_CLOCK_RETAINED;
+    if(c->state!=S_IDLE)return A733_CPU_CLOCK_BUSY;
+    if(!c->config.grant.session || !(c->config.grant.clusters&BIT(cluster)))return A733_CPU_CLOCK_REFUSED;
+    if(!time_now(c))return fault(c);
+    if(c->last_now>=deadline)return A733_CPU_CLOCK_EXPIRED;
+    enum a733_cpu_clock_status r=start(c,cluster,0,deadline,USER);
+    c->settling=1;return r;
+}
 enum a733_cpu_clock_status a733_cpu_clock_inspect(struct a733_cpu_clock *c,enum a733_cpu_domain cluster,
     uint64_t deadline)
 {
@@ -392,6 +403,27 @@ enum a733_cpu_clock_status a733_cpu_clock_inspect(struct a733_cpu_clock *c,enum 
     enum a733_cpu_clock_status r=start(c,cluster,0,deadline,USER);
     c->inspect_only=1;return r;
 }
+/* The voltage a cluster's present rate needs: that of the lowest operating point at or above it, as for the DSU, and
+ * for CPU-L also the DSU's share of DCDC5. 0 when no point covers it. */
+static uint32_t cover_mv(const struct a733_cpu_clock_report *r,unsigned cluster)
+{
+    unsigned count;const struct a733_cpu_opp *t=a733_cpu_clock_opps(cluster,&count);
+    const uint64_t hz=r->domain[cluster].hz;
+    uint32_t mv=0;
+    for(unsigned i=0;t && i<count && !mv;++i){
+        const uint32_t v=a733_cpu_clock_opp_mv(&t[i],r->bin);
+        if(v && (uint64_t)t[i].mhz*1000000u>=hz)mv=v;
+    }
+    if(mv && cluster==A733_CPU_LITTLE){
+        const struct a733_cpu_clock_domain *ds=&r->domain[A733_CPU_DSU];
+        const uint32_t shared=ds->decoded ? dsu_mv(ds->hz,r->bin) : 0;
+        if(!shared)return 0;
+        if(shared>mv)mv=shared;
+    }
+    return mv;
+}
+static enum a733_cpu_clock_status settle_inspect(struct a733_cpu_clock *c,const struct a733_cpu_clock_domain *d,
+    uint32_t pat0,uint32_t pat1,uint32_t lfm);
 /* Inherited state and the target point, checked before any write. */
 static enum a733_cpu_clock_status inspect(struct a733_cpu_clock *c)
 {
@@ -408,6 +440,7 @@ static enum a733_cpu_clock_status inspect(struct a733_cpu_clock *c)
         c->state=S_READ;return A733_CPU_CLOCK_PENDING;
     }
     const struct a733_cpu_clock_domain *d=&r->domain[c->cluster];
+    if(c->settling)return settle_inspect(c,d,pat0,pat1,lfm);
     const struct a733_cpu_opp *o=row(c->cluster,c->target_mhz);
     const unsigned nmax=c->cluster==A733_CPU_LITTLE ? 84u : 86u; /* 26 MHz VCO range. */
     uint32_t mv=a733_cpu_clock_opp_mv(o,r->bin);
@@ -446,6 +479,24 @@ static enum a733_cpu_clock_status inspect(struct a733_cpu_clock *c)
         return finish(c,A733_CPU_CLOCK_REFUSED);
     c->to_uv=mv*1000u;c->raise=d->hz<(uint64_t)c->target_mhz*1000000u;c->select=d->select;
     if(d->hz==(uint64_t)c->target_mhz*1000000u){c->applied_mhz[c->cluster]=c->target_mhz;return finish(c,A733_CPU_CLOCK_COMPLETE);}
+    enum a733_pmic_status s=a733_pmic_submit(c->pmic,c->config.owner,&c->rail,rail_of(c->cluster),c->deadline,&c->request);
+    if(s==A733_PMIC_BUSY)return A733_CPU_CLOCK_PENDING;
+    if(s==A733_PMIC_EXPIRED)return finish(c,A733_CPU_CLOCK_EXPIRED);
+    if(s!=A733_PMIC_PENDING || !c->request.id)return fault_status(c,s);
+    c->state=S_READ;return A733_CPU_CLOCK_PENDING;
+}
+/* A settle's checks: the present rate is a locked PLL rate without pattern or modulation, on the raw 26 MHz DCXO, in
+ * a known bin, and some operating point covers it. Its target is that rate; its voltage the covering point's. */
+static enum a733_cpu_clock_status settle_inspect(struct a733_cpu_clock *c,const struct a733_cpu_clock_domain *d,
+    uint32_t pat0,uint32_t pat1,uint32_t lfm)
+{
+    const struct a733_cpu_clock_report *r=&c->report;
+    const uint32_t mv=cover_mv(r,c->cluster);
+    if((pat0&PAT0_TYPE) || (pat1&PAT1_LFM) || (lfm&LFM_ON) ||
+       (r->oscillator&UINT32_C(0x10000002))!=UINT32_C(0x10000002) || r->dcxo_hz!=26000000u || !r->binned ||
+       !d->decoded || (d->pll&(PLL_ON|UPDATE))!=PLL_ON || d->source!=MUX_PLL || d->hz%1000000u || !mv)
+        return finish(c,A733_CPU_CLOCK_REFUSED);
+    c->target_mhz=(uint32_t)(d->hz/1000000u);c->to_uv=mv*1000u;c->raise=0;c->select=d->select;
     enum a733_pmic_status s=a733_pmic_submit(c->pmic,c->config.owner,&c->rail,rail_of(c->cluster),c->deadline,&c->request);
     if(s==A733_PMIC_BUSY)return A733_CPU_CLOCK_PENDING;
     if(s==A733_PMIC_EXPIRED)return finish(c,A733_CPU_CLOCK_EXPIRED);
@@ -630,6 +681,12 @@ enum a733_cpu_clock_status a733_cpu_clock_poll(struct a733_cpu_clock *c)
             if(!mv || c->from_uv<mv*1000u || c->from_uv<c->to_uv)
                 return finish(c,A733_CPU_CLOCK_REFUSED);
             c->to_uv=c->from_uv;
+        }
+        /* A settle writes only a lower voltage; a rail below its rate's point is not this driver's to fix. */
+        if(c->settling){
+            if(c->to_uv>c->from_uv)return finish(c,A733_CPU_CLOCK_REFUSED);
+            if(c->to_uv==c->from_uv){c->applied_mhz[c->cluster]=c->target_mhz;return finish(c,A733_CPU_CLOCK_COMPLETE);}
+            c->state=S_VOLTAGE;c->after=S_RELEASE;return A733_CPU_CLOCK_PENDING;
         }
         /* Raise: voltage first. Lower: frequency first, then voltage unless
          * the thermal path keeps it. Enough voltage needs no write. */

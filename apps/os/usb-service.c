@@ -28,7 +28,10 @@ static struct { struct lease lease; struct ss_usb_camera_frame value;
  * reads mask and epoch only after it sees value. mask is the depth less one. */
 static struct { atomic_uint write,read,opening; unsigned mask; _Atomic(struct ss_input_event *) value; } input;
 static struct { atomic_uint state; uint64_t sequence; const void *data; size_t bytes,actual; int status; } tx;
-static struct {atomic_uint state;uint64_t sequence;struct ss_usb_serial_line line;int result;} config;
+/* One outstanding configuration: a line coding (control 0) or a control-line state (control 1, lines). */
+static struct {atomic_uint state;uint64_t sequence;struct ss_usb_serial_line line;unsigned control,lines;int result;} config;
+/* The attached serial device's identity under a sequence count: odd while the host owner writes it. */
+static struct {atomic_uint count;struct ss_usb_serial_identity value;} identity;
 static uint64_t last_config;
 static atomic_uint connected,disconnected,retiring;
 static atomic_uint retirement_published;
@@ -205,8 +208,37 @@ int ss_usb_serial_configure(uint64_t sequence,const struct ss_usb_serial_line *l
     if(!(atomic_load_explicit(&connected,memory_order_acquire)&SS_DEVICE_USB_SERIAL))
         return atomic_load_explicit(&disconnected,memory_order_acquire)&SS_DEVICE_USB_SERIAL?-1:0;
     if(atomic_load_explicit(&config.state,memory_order_acquire))return 0;
-    config.sequence=sequence;config.line=*line;last_config=sequence;
+    config.sequence=sequence;config.line=*line;config.control=0;last_config=sequence;
     atomic_store_explicit(&config.state,1,memory_order_release);wake();return 1;
+}
+int ss_usb_serial_control(uint64_t sequence,unsigned lines)
+{
+    if(!allowed(SS_DEVICE_USB_SERIAL)||!sequence||sequence<=last_config||lines>(SS_USB_SERIAL_DTR|SS_USB_SERIAL_RTS))return -1;
+    if(!(atomic_load_explicit(&connected,memory_order_acquire)&SS_DEVICE_USB_SERIAL))
+        return atomic_load_explicit(&disconnected,memory_order_acquire)&SS_DEVICE_USB_SERIAL?-1:0;
+    if(atomic_load_explicit(&config.state,memory_order_acquire))return 0;
+    config.sequence=sequence;config.control=1;config.lines=lines;last_config=sequence;
+    atomic_store_explicit(&config.state,1,memory_order_release);wake();return 1;
+}
+void os_usb_service_serial_identity(const struct ss_usb_serial_identity *v)
+{
+    atomic_fetch_add_explicit(&identity.count,1,memory_order_acq_rel);
+    atomic_thread_fence(memory_order_release);
+    if(v)identity.value=*v;else memset(&identity.value,0,sizeof(identity.value));
+    atomic_fetch_add_explicit(&identity.count,1,memory_order_release);
+}
+int ss_usb_serial_identity(struct ss_usb_serial_identity *out)
+{
+    const struct ss_grant *g=ss_grant();
+    if(!g||!(g->devices&SS_DEVICE_USB_SERIAL)||!out)return -1;
+    if(!(atomic_load_explicit(&connected,memory_order_acquire)&SS_DEVICE_USB_SERIAL))return 0;
+    /* No spin: a read that overlaps the host owner's write returns 0, and the caller asks again after ss_usb_wait. */
+    const unsigned before=atomic_load_explicit(&identity.count,memory_order_acquire);
+    if(before&1u)return 0;
+    struct ss_usb_serial_identity v=identity.value;
+    atomic_thread_fence(memory_order_acquire);
+    if(atomic_load_explicit(&identity.count,memory_order_relaxed)!=before||!v.attachment)return 0;
+    v.serial[sizeof(v.serial)-1]=0;*out=v;return 1;
 }
 int ss_usb_serial_config_result(uint64_t sequence)
 {
@@ -275,7 +307,8 @@ void os_usb_service_dispatch(void)
     }
     unsigned cfg=atomic_load_explicit(&config.state,memory_order_acquire);
     if(cfg==1){
-        int r=ops.configure?ops.configure(context,&config.line):-1;
+        int r=config.control?(ops.control?ops.control(context,config.lines):-1):
+            ops.configure?ops.configure(context,&config.line):-1;
         if(r==1){atomic_store_explicit(&config.state,2,memory_order_release);cfg=2;}
         else{config.result=-1;atomic_store_explicit(&config.state,3,memory_order_release);changed();}
     }
