@@ -66,6 +66,7 @@ static void tx_done(void)
         large_aggregate && write_setup ? 10 : response_status ? (uint8_t)response_status : 1;
     m.card[1][5] = (uint8_t)byte_words;
 }
+static unsigned rx_more; /* records the card still holds after the one being read: the same record again */
 static int transport_read(void *context, uint32_t offset, uint32_t *out)
 {
     if (offset != 0x200) return read_cb(context, offset, out);
@@ -73,7 +74,7 @@ static int transport_read(void *context, uint32_t offset, uint32_t *out)
     if (m.fail_fifo && m.position == 4) return 0;
     assert(m.active && !m.write && !m.stall_fifo && m.position + 4 <= m.bytes);
     *out = get32(receive + m.position); m.position += 4; ++m.words;
-    if (m.position == m.bytes) { m.regs[0x38 / 4] |= 8; m.card[1][4] = 0; }
+    if (m.position == m.bytes) { m.regs[0x38 / 4] |= 8; m.card[1][4] = rx_more ? 1 : 0; if (rx_more) --rx_more; }
     return 1;
 }
 static int transport_write(void *context, uint32_t offset, uint32_t value)

@@ -222,6 +222,8 @@ struct a733_radio_phase {
 };
 struct a733_radio_phases { struct a733_radio_phase phase[4]; };
 _Static_assert(sizeof(struct a733_radio_phases)==272,"phases section");
+/* The host timeout section (head flags bit 21; after the phases section, the last): struct a733_radio_host_timeout. */
+_Static_assert(sizeof(struct a733_radio_host_timeout)==80,"host timeout section");
 #define A733_RADIO_DATA_COMPLETE 1u
 #define A733_RADIO_DATA_MALFORMED 2u
 #define A733_RADIO_DATA_STATUS 4u
@@ -266,7 +268,9 @@ struct a733_radio_report {
     struct a733_radio_flow flow;
     struct a733_radio_station station;
     struct a733_radio_phases phases;
+    struct a733_radio_host_timeout host_timeout;
     unsigned has_assoc,has_scan,has_rsn,has_fault,has_trace,has_address,has_data,has_timing,has_flow,has_station,has_phases;
+    unsigned has_host_timeout;
 };
 /* Zero storage. Returns 0 if the allocator is incomplete. */
 int a733_radio_report_init(struct a733_radio_report *,const struct a733_radio_allocator *);

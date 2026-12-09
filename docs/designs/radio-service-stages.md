@@ -623,6 +623,34 @@ time ends returns a timeout and the client closes the socket.
 bound and a resolve without an address, and it checks that neither the record nor the board object keeps the
 resolved address. A build in which the owner fences before the exchange ends, or one that accepts excess bytes, fails it.
 
+### A bus read at the end of two runs timed out
+
+Runs 1796836330763059058-d06ba8c5 and 1796841129007405709-4b3f1db3 completed every exchange phase and then failed
+on the radio's SD controller: a 1,024-byte and a 512-byte read reached their deadline in the platform's clock check
+(`host_time`). The last command was the control-port request and its confirmation had been read; the six runs
+around them with the same last command returned normally. The return followed the failure by 89 ms, so the failure
+started the return rather than the return causing it. The request deadline is the transport's 100 ms command timeout,
+cut to the runtime lease; the return and lifetime bounds were more than 10 s away. The recorded RINT showed command
+done and the receive request without data-over, but the record took it from the last poll, and the status and FIFO
+level from before the command.
+
+The clock check runs before the controller's registers are read, so a read that finished while the controller went
+unpolled for longer than its timeout also reports a timeout. Head flags bit 21 now adds the first such request
+(`struct a733_radio_host_timeout`, 80 bytes, the last section): when it was accepted, its deadline, when the check
+found it passed, when the controller driver last polled before that, the stop state, the transport's lease, and RINT,
+STATUS, IDST, the interrupt mask, both transferred byte counts and the IDMAC's current descriptor read at that
+moment. Data-over in the live RINT with a long unpolled time means the read finished and the owner came late; no
+data-over with bytes short of the request means the card or the IDMAC stopped.
+
+Run 1796843029872964901-a983ea13 failed the same way with the section in place. The read was accepted 100 ms before
+the check, its own timeout; the lease ended 13.4 s later and no stop had been requested. The controller had finished
+it: the live RINT had data-over, IDST the IDMAC's receive interrupt, and both byte counts were 512. The controller
+driver had last read the clock 15 us before, so the owner was running, but nothing polled the transport. The data
+stage's end takes the network offline and waits for the IP task's fence, and the offline adapter polled nothing, so
+a request in flight at that moment waited out its deadline whenever the fence took longer than 100 ms. The offline
+adapter now polls the dispatcher until the transport's request and its own frame finish
+([radio-network.md](../radio-network.md)). Neither deadline nesting nor the card was the cause.
+
 ## Entropy and credentials gate association only
 
 Enumeration, firmware loading and the scan need neither entropy qualification
@@ -1189,6 +1217,27 @@ failed transmissions, and the run returned without a fault. The upload with the 
 Mbit/s and the reference upload at 16.67 Mbit/s. The download ran at 56.18 Mbit/s. The stream delivered all 150 frames,
 p50 14.6 ms, p99 28.7 ms, max 31.0 ms. The board's ping round trip had a median of 15.3 ms during the upload and 15.9 ms
 during the download, with a p99 of 128.7 and 28.8 ms.
+
+Two runs from work/wifi-vendor-bus-1209 then tested the vendor's flow control on a held frame: the vendor back-off
+(200 us, 2 ms, then 10 ms between readings) and the receive status read only on the card's interrupt
+([radio-data.md](../radio-data.md)). In run 1796843029872964901-a983ea13 a frame held right after a received record
+waited for an interrupt the controller does not latch again, for up to 116 ms. The upload with the current flow
+control ran at 26.37 Mbit/s and the download at 22.39 Mbit/s; 143 of 150 stream frames arrived, p99 575 ms. Run
+1796844115141530184-d9d584c3 (commit cd02cce15) read the status after a record and returned without a fault. Its
+longest hold was 18 ms, against 29 ms in run 71e861da. The upload with the current flow control ran at 46.45 Mbit/s and
+the download at 33.09 Mbit/s, against 74.43 and 56.18. The stream delivered all 150 frames, p50 14.6 ms, p99 49.5 ms.
+The board's ping round trip had a median of 27.3 ms during that upload and 21.6 ms during the download, with a p99 of
+128.9 and 44.4 ms. That upload held frames at the frame cap 1,120 times for 168 ms of its 862 ms, where run 71e861da
+held once. The vendor has no frame cap: its back-off waits for a chip out of buffers. A frame held at the cap waits for
+the air to send a few frames, about 0.2 ms each at that rate, and the back-off's 2 ms and 10 ms steps outlast that.
+
+Run 1796844354699636340-7df5e6bb (commit bf1b5c3e2) kept the back-off for the reserve and re-read a frame-cap hold one
+bus frame time later. It returned without a fault. The upload with the current flow control ran at 73.06 Mbit/s with
+the SD request share at 0.508, as in run 71e861da, and the download at 49.73 Mbit/s. The board's ping round trip had a
+median of 13.0 ms during that upload and 13.0 ms during the download, with a p99 of 123.7 and 30.2 ms. The stream
+delivered 120 of 150 frames, p99 1,812 ms: the chip sent and delivered nothing for about 1 s with 85 buffers in use.
+The stall probe read an empty receive status and an unchanged count, so no received record waited for the host and the
+frames waited in the chip.
 
 The MU EDCA word's layout was then derived from the firmware's MM_SET_MU_EDCA_REQ handler and the code that applies the
 access point's element; both treat it the same way. The word is an MU AC Parameter Record's three bytes, little-endian:

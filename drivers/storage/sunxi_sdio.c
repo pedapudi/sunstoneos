@@ -167,7 +167,7 @@ int sunxi_sdio_submit(struct sunxi_sdio *h, const struct sunxi_sdio_request *r, 
     if (r->bytes &&
         (a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), (uintptr_t)r->data, span) ||
          a733_extents_overlap_prechecked((uintptr_t)r, sizeof(*r), (uintptr_t)r->data, span))) return 0;
-    h->request = *r; h->result = (struct sunxi_sdio_result){0}; h->deadline = deadline;
+    h->request = *r; h->result = (struct sunxi_sdio_result){0}; h->deadline = deadline; h->submitted = h->last_now;
     h->step = 0; h->response_seen = 0; h->state = SUNXI_SDIO_QUEUED; return 1;
 }
 static void prepare_step(struct sunxi_sdio *h)

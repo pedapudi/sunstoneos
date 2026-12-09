@@ -88,6 +88,20 @@ _Static_assert(sizeof(struct a733_radio_bluetooth_stop)==56,"Bluetooth stop cont
  * A reset, power change, expiry or owner loss cannot mint a fresh generation.
  * Existing transport workers keep their complete object/buffer graph alive. */
 struct a733_radio_borrow { uint64_t generation,owner; };
+/* A bus request that reached its own deadline (a733_radio_platform.c host_time), captured once, before the host is
+ * stopped. The deadline is checked before the controller's state is read, so a request that finished while no one
+ * polled it reads as a timeout; the live registers tell the two apart. submitted_us: the host clock's last reading when
+ * the request was accepted; deadline_us: its deadline (its own timeout, cut to the transport's lease); at_us: the
+ * reading that found it passed; seen_us: the controller driver's reading before that one, so at_us - seen_us is the
+ * time the controller went unpolled; stop_deadline_us: the stop's bound if a stop had been requested, else 0; lease_us: the transport's
+ * deadline (filled by the owner's record). rint, status, idst, imask: the SMHC's raw interrupts, status, IDMAC status
+ * and interrupt mask, read live; tbc0, tbc1: bytes moved between card and FIFO, and FIFO and memory; chda: the
+ * IDMAC's current descriptor. state: bits 7:0 the host state, 8 a stop requested, 11:9 the stop phase, 12 the response
+ * seen, 13 the DMA read's last descriptor closed, 14 registers read, 31:16 the platform stage. */
+struct a733_radio_host_timeout {
+    uint64_t submitted_us,deadline_us,at_us,seen_us,stop_deadline_us,lease_us;
+    uint32_t rint,status,idst,imask,tbc0,tbc1,chda,state;
+};
 struct a733_radio_platform {
     struct a733_radio_platform_config config;
     struct a733_radio_bluetooth_pins bluetooth;
@@ -118,6 +132,8 @@ struct a733_radio_platform {
     a733_clock_mask_t shared;
     a733_rail_mask_t rail_scopes;
     uint64_t deadline,last_now,wait_since;
+    /* The first request that reached its own deadline, as the clock check found it (host_time). */
+    struct a733_radio_host_timeout host_timeout;
     uint32_t selected_mhz[3],initial_module,initial_bus,running_module;
     unsigned initialized,stage,fault,held,retained,core_call,rail_count,rail_index,rail_retained;
     unsigned four_bit,card_pending,bus_interface,power_on,rail_verify,guard_done,first_run_guard;

@@ -277,7 +277,18 @@ int main(void)
     *pmic_model_word(&r.power,0x07025040)|=1;unsigned level=9;
     assert(a733_radio_platform_wake(&r.radio,&token,deadline,&level)==A733_RADIO_READY && level==1);
     assert(a733_radio_platform_wake(&r.radio,&token,deadline,(void *)&r.power.rails)==A733_RADIO_INVALID);
-    assert(sunxi_sdio_submit(&r.radio.host,&request,deadline));r.power.now=deadline;
+    /* A request whose own deadline passes before the controller driver polls again is stopped by the clock check, and
+     * captured once with the controller's live registers (struct a733_radio_host_timeout). */
+    assert(!r.radio.host_timeout.at_us);
+    const uint64_t accepted=r.radio.host.last_now;
+    assert(sunxi_sdio_submit(&r.radio.host,&request,deadline-500));r.power.now=deadline-250;
+    r.sdc[0x48/4]=0x1234;r.sdc[0x90/4]=0x5678;const uint32_t raw=r.sdc[0x38/4];
+    sunxi_sdio_poll(&r.radio.host);
+    assert(r.radio.host.state==SUNXI_SDIO_FAULT&&r.radio.host.result.error==SUNXI_SDIO_TIMEOUT&&r.radio.fault);
+    {const struct a733_radio_host_timeout *c=&r.radio.host_timeout;
+     assert(c->submitted_us==accepted&&c->deadline_us==deadline-500&&c->at_us==deadline-250&&c->seen_us==accepted);
+     assert(!c->stop_deadline_us&&c->rint==raw&&c->tbc0==0x1234&&c->chda==0x5678);
+     assert((c->state&255u)==SUNXI_SDIO_QUEUED&&(c->state&16384u)&&!(c->state&256u)&&c->state>>16==RSTAGE_READY);}
     assert(a733_radio_platform_live(&r.radio,&token,deadline+1000)==A733_RADIO_RETAINED);
     retained_without_io();
     /* DCDC8 is not in the vendor radio power path: it never becomes a radio supply. */
@@ -513,7 +524,7 @@ int main(void)
     assert(!a733_radio_platform_native_address(0x04021078,1));
     /* The IDMAC registers are the radio owner's: it moves CMD53 data by descriptor DMA. */
     assert(a733_radio_platform_native_address(0x04021084,1)&&a733_radio_platform_native_address(0x04021088,1));
-    assert(!a733_radio_platform_native_address(0x04021090,1));
+    assert(!a733_radio_platform_native_address(0x04021090,1)&&a733_radio_platform_native_address(0x04021090,0));
     assert(!a733_radio_platform_native_address(0x04020000,1));
     assert(!a733_radio_platform_native_address(0x020025c0,1));
     assert(!a733_radio_platform_native_address(0x07025040,1));
