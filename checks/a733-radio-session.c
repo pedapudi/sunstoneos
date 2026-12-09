@@ -239,7 +239,7 @@ static void model_setup(void)
     struct a733_radio_platform_ops ops={session_now,session_current,radio_admit,radio_enter,radio_leave,radio_retain,session_read,session_write,radio_barrier};
     assert(a733_radio_platform_init(&r.radio,&p,&ops,&r,&r.power.clocks,&r.power.pins,&r.power.rails,&r.power.provider));
     struct a733_radio_session_config c={.owner_task=session_task,.owner=80,.bootstrap_deadline=60000000,
-        .runtime_lease_us=10000000,.renew_margin_us=3000000,
+        .runtime_lease_us=10000000,.renew_margin_us=3000000,.proof_us=500, /* the radio owner's pass budget */
         .transport={.variant=AIC8800_TRANSPORT_D80_BOOTSTRAP,.pad=AIC8800_PAD_KEEP,.ticks_per_ms=1000,.command_timeout=100000,.poll_interval=1000},
         .bootstrap={1,0x40500058,0x40,1,1},
         .firmware={.identity={.chip_word=0x00c30000,.subrevision_word=0x70},.profile=1,

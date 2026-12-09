@@ -269,8 +269,20 @@ enum a733_radio_session_result a733_radio_session_poll(struct a733_radio_session
         enum a733_radio_session_result held=live(s);
         return leave(s,held==A733_SESSION_PENDING?A733_SESSION_ENUMERATED:held);
     }
-    enum a733_radio_session_result health=live(s);
-    if(health!=A733_SESSION_PENDING)return leave(s,health);
+    /* The platform proof (live) checks the clock, supply, pin and lock leases against the session's deadline. A lease
+     * ends only at that deadline, which renew() moves a renewal margin ahead and proves again, or by a provider failure
+     * that its own owner also reports. A passing proof therefore stands for config.proof_us, which the radio owner
+     * sets to its pass budget (500 us; the radio profiles renew 5 to 7 s ahead), so a provider failure goes unseen here for at most that
+     * long. Proving on every poll cost 14 of each poll's 24 us (run 4ca6244c), about 40 polls per data frame. */
+    uint64_t current=0;
+    /* A renewed bound that the platform has not yet accepted (renew_pending) is always proved. */
+    const int proven=s->config.proof_us&&s->proven_at&&!s->renew_pending&&now(s,&current)&&current-s->proven_at<s->config.proof_us;
+    enum a733_radio_session_result health=A733_SESSION_PENDING;
+    if(!proven){
+        health=live(s);
+        if(health!=A733_SESSION_PENDING){s->proven_at=0;return leave(s,health);}
+        if(s->config.proof_us&&now(s,&current))s->proven_at=current;
+    }
     if(s->stage>=DISPATCH){health=renew(s);if(health!=A733_SESSION_PENDING)return leave(s,health);}
     struct aic8800_sdio_transport *t=&s->transport;
     switch(s->stage){

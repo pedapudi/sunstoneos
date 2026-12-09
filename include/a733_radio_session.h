@@ -8,6 +8,8 @@
 struct a733_radio_session_config {
     TaskHandle_t owner_task;
     uint64_t owner,bootstrap_deadline,runtime_lease_us,renew_margin_us;
+    /* How long a passing platform proof stands (a733_radio_session_poll): zero proves on every poll. */
+    uint64_t proof_us;
     struct aic8800_transport_config transport;
     struct aic8800_identity_admission bootstrap;
     struct aic8800_firmware_config firmware;
@@ -47,6 +49,7 @@ struct a733_radio_session {
     /* Time spent proving the platform live (live) and in the network service (sunstone_net_poll_owned), on the
      * platform's microsecond clock, with the calls of each; the owner's profile reads them. */
     uint64_t live_calls,live_us,net_calls,net_us;
+    uint64_t proven_at; /* when the platform proof last passed, while config.proof_us is set; 0 none */
     unsigned stage,fault,renew_pending;
     unsigned stop_requested;
     /* Where the first failure was decided: the source line of the fail call and the stage then. Zero while healthy;
