@@ -17,6 +17,26 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
     FUNCTION_IRQ_READ, FUNCTION_IRQ_WRITE, CREDIT, TX, RX_STATUS, RX_LENGTH,
     RX, PARSE, RESTORE_PAD, RESTORE_SETTLE, FIRMWARE_STEP, RUNTIME_STEP };
 #define SETUP_OPERATION 2u
+/* Data flow control, after the vendor's aicwf_sdio_tx_process (aic8800_fdrv/aicwf_sdio.c). Function 1 register 3 counts
+ * the chip's free transmit buffers, one per data frame. A data frame needs more than DATA_RESERVE free, which leaves
+ * buffers for commands (the vendor's DATA_FLOW_CTRL_THRESH). One reading admits frames until the count, less the
+ * frames sent since, reaches the reserve, so a frame costs no register read of its own; a reading counts at most
+ * CREDIT_CAP, the most the vendor's aicwf_sdio_flow_ctrl reports (tx_aggr_counter), so no more frames go out on one
+ * reading than the reference sends.
+ *
+ * The chip frees a buffer when it has sent the frame over the air, and raises no interrupt for it: the vendor
+ * re-reads the register in a delay loop. Here a reading too low to send ends the frame's turn instead, and the
+ * receive path runs. The next reading follows the first received record, because a peer's reply (a TCP
+ * acknowledgement, say) follows frames the chip has sent, or else one bus frame time after this reading: a buffer
+ * freed meanwhile then leaves the bus idle no longer than one frame takes to cross it. */
+#define DATA_RESERVE 2u
+#define CREDIT_CAP 64u
+/* A full data frame's transfer: 1,536 bytes over the four data lines the host runs (sunxi_sdio.h). */
+static uint64_t frame_ticks(const struct aic8800_sdio_transport *t)
+{
+    const uint64_t hz=t->card->host->card_hz?t->card->host->card_hz:1u;
+    return (UINT64_C(1536)*8u*1000u*t->config.ticks_per_ms+4u*hz-1u)/(4u*hz);
+}
 /* The configured command timeout covers this many receive bytes; a larger
  * aggregate read gets one timeout per started unit. */
 #define RX_TIMEOUT_BYTES 4096u
@@ -445,12 +465,12 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
                 t->tx_bytes=sizeof(t->security->request);
                 memcpy(t->tx,t->security->request,t->tx_bytes);
                 t->security_tx=1;t->phase=CREDIT;
-            } else if(t->data && t->data->state == AIC8800_DATA_REQUEST) {
+            } else if(t->data && t->data->state == AIC8800_DATA_REQUEST && !(t->credit_until>now)) {
                 /* The data worker's request stays unchanged until aic8800_data_sent,
                  * so CMD53 borrows it directly instead of copying it into tx. */
                 t->tx_bytes=t->data->request_bytes;
                 if(!t->tx_bytes||t->tx_bytes>sizeof(t->data->request)||t->tx_bytes%512)return 0;
-                t->data_tx=1;t->phase=CREDIT;
+                t->data_tx=1;t->phase=t->credits>DATA_RESERVE?TX:CREDIT;
             } else if(!t->irq_wait)t->phase = RX_STATUS;
         } else if (t->runtime->state != AIC8800_RUNTIME_VERIFYING&&!t->irq_wait) t->phase = RX_STATUS;
         return 1;
@@ -539,18 +559,24 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
     case FUNCTION_IRQ_READ: t->prior_function_irq = value; ++t->phase; break;
     case FUNCTION_IRQ_WRITE: t->state = AIC8800_TRANSPORT_READY; break;
     case CREDIT:
-        if (t->data_tx ? value >= 3 : (value && t->tx_bytes < (size_t)value * 1536)) {
-            t->phase = TX; if (!t->data_tx) t->trace_credit = value;
+        if (t->data_tx) {
+            t->credits = value > CREDIT_CAP ? (uint8_t)CREDIT_CAP : value;
+            if (t->credits > DATA_RESERVE) { t->phase = TX; break; }
+            if (!a733_deadline_after(now, frame_ticks(t), &t->credit_until)) { fail(t, AIC8800_TRANSPORT_TIMEOUT); break; }
+            t->data_tx = 0; t->irq_wait = 0; t->phase = RX_STATUS;
+        } else if (value && t->tx_bytes < (size_t)value * 1536) {
+            t->phase = TX; t->trace_credit = value;
         } else delay(t, now, t->config.poll_interval);
         break;
     case TX:
-        if(!t->data_tx){t->trace_tx_flags=(uint8_t)((t->trace_tx_flags|2u)&~4u);t->trace_tx_at=now;}
+        /* A command or security frame can take several buffers: the next data frame reads the count again. */
+        if(!t->data_tx){t->trace_tx_flags=(uint8_t)((t->trace_tx_flags|2u)&~4u);t->trace_tx_at=now;t->credits=0;}
         if(t->security_tx) {
             if(!aic8800_security_sent(t->security,t)) {fail(t,AIC8800_TRANSPORT_DATA_ERROR);break;}
             t->security_tx=0;aic8800_security_zero(t->tx,sizeof(t->tx));
         } else if(t->data_tx) {
             if(!aic8800_data_sent(t->data,t)) {fail(t,AIC8800_TRANSPORT_DATA_ERROR);break;}
-            t->data_tx=0;
+            t->data_tx=0;--t->credits;
         } else if (t->wifi && t->wifi->state == AIC8800_WIFI_REQUEST) {
             if (!aic8800_wifi_sent(t->wifi, t)) { fail(t, AIC8800_TRANSPORT_WIFI_ERROR); break; }
         } else if (t->runtime) {
@@ -576,7 +602,7 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         else rx_size(t, (value & 0x7fu) * 512u);
         break;
     case RX_LENGTH: t->byte_length = value; rx_size(t, (size_t)value * 4); break;
-    case RX: trace_count(&t->trace_rx_aggregates); t->phase = PARSE; break;
+    case RX: trace_count(&t->trace_rx_aggregates); t->credit_until = 0; t->phase = PARSE; break;
     default: ++t->phase; break;
     }
 }
@@ -594,7 +620,7 @@ int aic8800_transport_event_work(const struct aic8800_sdio_transport *t,uint64_t
     return t->phase==RUNTIME_STEP&&((t->runtime&&
         (t->runtime->state==AIC8800_RUNTIME_REQUEST||t->runtime->state==AIC8800_RUNTIME_VERIFYING))||
         (t->wifi&&(t->wifi->state==AIC8800_WIFI_REQUEST||t->wifi->state==AIC8800_WIFI_PREPARING))||
-        (t->data&&t->data->state==AIC8800_DATA_REQUEST)||
+        (t->data&&t->data->state==AIC8800_DATA_REQUEST&&!(t->credit_until>now))||
         (t->security&&t->security->state==AIC8800_SECURITY_REQUEST));
 }
 static uint64_t earlier_future(uint64_t a,uint64_t b,uint64_t now)
@@ -612,6 +638,7 @@ uint64_t aic8800_transport_event_deadline(const struct aic8800_sdio_transport *t
     if(t->wifi&&(t->wifi->state==AIC8800_WIFI_PREPARING||t->wifi->state==AIC8800_WIFI_REQUEST||t->wifi->state==AIC8800_WIFI_WAITING)){
         until=earlier_timer(until,t->wifi->deadline);until=earlier_timer(until,t->wifi->command_deadline);}
     if(t->data&&(t->data->state==AIC8800_DATA_REQUEST||t->data->state==AIC8800_DATA_WAITING))until=earlier_timer(until,t->data->deadline);
+    if(t->data&&t->data->state==AIC8800_DATA_REQUEST)until=earlier_future(until,t->credit_until,now);
     if(t->security&&(t->security->state==AIC8800_SECURITY_REQUEST||t->security->state==AIC8800_SECURITY_WAITING))
         until=earlier_timer(until,t->security->deadline);
 #ifdef SUNSTONE_AIC8800_RSN

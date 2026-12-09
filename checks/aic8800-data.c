@@ -13,8 +13,11 @@ static int data_clock(void *ctx,uint64_t *out)
     if(late_bus&&data.state==AIC8800_DATA_DONE)m.now=data.deadline;
     return now_cb(ctx,out);
 }
+static unsigned flow_reads;static uint64_t flow_read_at; /* CMD52 reads of the flow-control register (function 1, 3) */
 static int data_write(void *ctx,uint32_t off,uint32_t value)
 {
+    if(off==0x18&&!(value&(1u<<21))&&(value&63)==52){const uint32_t arg=m.regs[0x1c/4];
+        if(!(arg>>31)&&((arg>>28)&7)==1&&((arg>>9)&0x1ffff)==3){++flow_reads;flow_read_at=m.now;}}
     if(uncertain_write&&off==0x200&&m.write&&m.position==4){++m.accesses;return 0;}
     int ok=write_cb(ctx,off,value);
     if(off==0x200&&m.write&&m.position==m.bytes) {
@@ -215,6 +218,23 @@ int main(int argc,char **argv)
     assert(data.state==AIC8800_DATA_FAULT&&!data.result.bus_transferred&&data.request[2]==1);retained_fault();
     checkpoint(1);frame(1);assert(aic8800_transport_send_data(&transport,ethernet,18,m.now+2000));
     bus_done();m.now=data.deadline;step();assert(data.error==AIC8800_DATA_TIME_ERROR);retained_fault();
+    /* Flow control. One reading of six free buffers sends four frames, down to the two kept for commands, with no
+     * reading of its own; a reading at the reserve ends the frame's turn, and the next reading comes one bus frame time
+     * later (1,536 bytes over four lines at 375 kHz, 8.2 ms: 82 ticks here) or after a received record, not on a poll
+     * interval (5 ticks here). */
+    checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));m.card[1][3]=6;flow_reads=0;
+    for(unsigned i=0;i<4;++i){assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+        bus_done();assert(aic8800_transport_take_data_result(&transport,&result));idle();}
+    assert(flow_reads==1&&sent_data==4);
+    m.card[1][3]=2;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    for(unsigned i=0;i<1000&&flow_reads<2;++i)step();
+    assert(flow_reads==2);const uint64_t low=flow_read_at;
+    for(unsigned i=0;i<1000&&flow_reads<3;++i)step();
+    assert(flow_reads==3&&flow_read_at-low>=82&&flow_read_at-low<=82+8&&sent_data==4);
+    const uint64_t again=flow_read_at;uint8_t notice[12];cfm(notice,0,0);rx(notice,sizeof(notice));raw();
+    for(unsigned i=0;i<1000&&flow_reads<4;++i)step();
+    assert(flow_reads==4&&flow_read_at-again<82&&sent_data==4);
+    m.card[1][3]=3;bus_done();assert(sent_data==5&&aic8800_transport_take_data_result(&transport,&result));idle();
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));late_bus=1;
     bus_done();assert(data.state==AIC8800_DATA_FAULT&&data.result.bus_transferred);retained_fault();

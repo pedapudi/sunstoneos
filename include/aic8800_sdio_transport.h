@@ -87,6 +87,11 @@ struct aic8800_sdio_transport {
     /* The slowest security confirmation accepted so far: its request's message id and ms from that write. */
     uint16_t trace_slow_id, trace_slow_ms;
     uint8_t trace_tx_flags, trace_credit, trace_rx_kind[4], trace_rx_aggregates, trace_status_reads;
+    /* Data frames the chip can still take, from its last flow-control reading less the frames sent since; and, after a
+     * reading too low to send, the host clock at which to read again unless a received record comes first
+     * (aic8800_sdio_transport.c, CREDIT). */
+    uint8_t credits;
+    uint64_t credit_until;
     /* CMD53 buffers, whole 64-byte lines each: descriptor DMA reaches them and cache maintenance covers them. */
     _Alignas(64) uint8_t tx[AIC8800_TRANSPORT_TX_BYTES];
     _Alignas(64) uint8_t rx[AIC8800_TRANSPORT_RX_BYTES];
@@ -194,9 +199,10 @@ int aic8800_transport_finish_security(struct aic8800_sdio_transport *);
  * it advances and must yield when it does not.
  */
 void aic8800_transport_poll(struct aic8800_sdio_transport *);
-/* Sole-owner event planning. Deadlines retain the declared credit/IOREADY
- * cadence and settling intervals; an empty receive status waits for function
- * interrupt 16 when the host has an admitted event binding. */
+/* Sole-owner event planning. Deadlines retain the declared command-credit and
+ * IOREADY cadence and settling intervals; a data frame refused for credit waits
+ * for a received record or one bus frame time; an empty receive status waits for
+ * function interrupt 16 when the host has an admitted event binding. */
 int aic8800_transport_event_work(const struct aic8800_sdio_transport *,uint64_t now);
 uint64_t aic8800_transport_event_deadline(const struct aic8800_sdio_transport *,uint64_t now);
 /* Borrowed view valid until consume or external disposal. Copy before retaining
