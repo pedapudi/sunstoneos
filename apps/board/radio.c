@@ -382,7 +382,9 @@ enum board_radio_result board_radio_external_failure(struct board_radio *r)
 static void trail_owner(struct board_radio *r)
 {
     uint64_t now=0;(void)a733_counter_clock_now(&r->config.shared->counter,&now);
-    const uint64_t left=r->config.startup_deadline_us>now?(r->config.startup_deadline_us-now)/1000000u:0u;
+    /* Seconds to the bound of the stage the owner is in: the address and data stage's own, otherwise the startup's. */
+    const uint64_t bound=r->stage==ONLINE&&r->config.address?r->operation_deadline:r->config.startup_deadline_us;
+    const uint64_t left=bound>now?(bound-now)/1000000u:0u;
     unsigned unacked=0,depth=0;
     if(r->session.sockets.initialized){
         unacked=sunstone_net_unacknowledged(&r->session.sockets)/128u;

@@ -921,9 +921,12 @@ int main(void)
                      * stage past its bound. The trail names the BUSY poll, the adapter's queue and the send stream's
                      * unacknowledged bytes in 128-byte units, with bit 15 clear. */
                     session_result=A733_SESSION_BUSY;trail_depth=3;trail_unacked=1000;
-                    assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE);
-                    const uint64_t left=(app.config.startup_deadline_us-2499)/1000000u;
-                    assert(board_radio_trail(&app)==(3u<<16|7u<<8|1u<<6|(unsigned)(left<63?left:63)));
+                    /* The trail counts seconds to the stage's own bound, 1 us away (0), not to the startup bound, here
+                     * moved 5 s away for this poll. */
+                    const uint64_t startup=app.config.startup_deadline_us;app.config.startup_deadline_us=2499+5000000u;
+                    assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&app.operation_deadline==2500);
+                    app.config.startup_deadline_us=startup;
+                    assert(board_radio_trail(&app)==(3u<<16|7u<<8|1u<<6));
                     time_us=2500;assert(board_radio_poll(&app)==BOARD_RADIO_RETAINED);
                     trail_depth=trail_unacked=0;
                     assert(app.report.has_address&&(app.report.address.flags&AIC8800_ADDRESS_DEADLINE)&&!app.report.address.result&&
