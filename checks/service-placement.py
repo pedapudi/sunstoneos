@@ -51,6 +51,7 @@ CORE0 = {
     'os_rtc_irq': ('os_rtc_start', 'alarms are rare; moving it changes nothing measurable'),
     'os_i2c_irq_': ('os_i2c_start', 'the owner\'s critical section excludes its handler only on the same core'),
     'os_serial_irq_': ('os_serial_start', 'the owner\'s critical section excludes its handler only on the same core'),
+    'os_hio_irq': ('os_hio_start', 'the owner\'s pin-manager calls and the handler share only atomics and the status register, which the handler alone acknowledges'),
     'os_radio_irq': (None, 'a733_radio_events_begin requires core 0; apps/os/main.patch pins the radio owner there'),
     'os_usb0_irq': (None, 'the owner rearms only after its handler returned on the same core; apps/os/main.patch pins it there'),
     'os_typec_irq': (None, 'the Type-C provider rearms only after its handler returned on the same core; apps/os/main.patch pins it '

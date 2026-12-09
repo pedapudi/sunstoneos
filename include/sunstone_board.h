@@ -32,6 +32,13 @@ struct sunstone_serial_route {
     const char *name;
     uint8_t port, bank, function, tx_pin, rx_pin, header_tx, header_rx;
 };
+/* A pin of the 40-pin header that the GPIO and PWM classes offer (include/sunstone_gpio.h, include/sunstone_pwm.h): its physical
+ * position in the board manual V1.0 section 3.16.4 and the V1.2 schematic sheet 17, its pad, and the PWM0 channel and pin function
+ * that reach it (UINT8_MAX: none). The pad's only other functions are display data lines the board does not use. */
+struct sunstone_header_pin {
+    const char *name;
+    uint8_t header, bank, pin, pwm_channel, pwm_function;
+};
 /* The GIC's interrupt IDs: 32 * (GICD_TYPER.ITLinesNumber + 1). ITLinesNumber reads 8 on the board
  * (docs/hardware/a733-facts.json, gic.dist.gicd_typer.itlinesnumber), so INTIDs run 0 to 287 and the SPIs 32 to 287.
  * Tables indexed by SPI take their size from it. */
@@ -51,6 +58,8 @@ struct sunstone_board_description {
     size_t i2c_route_count;
     const struct sunstone_serial_route *serial_routes;
     size_t serial_route_count;
+    const struct sunstone_header_pin *header_pins;
+    size_t header_pin_count;
 };
 extern const struct ss_cpu_policy sunstone_orangepi_zero3w_cpu_policy;
 const struct sunstone_board_description *sunstone_board_orangepi_zero3w(void);

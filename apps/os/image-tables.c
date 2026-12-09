@@ -105,6 +105,8 @@ const struct a733_irq_route a733_irq_routes[] = {
 #ifdef SUNSTONE_A733_OS_GPU
     {95,A733_SMP_SERVICE_CORE,0xd8,os_gpu_queue_irq},
 #endif
+    /* The header GPIO class's one bank (GPIOD, non-secure, INTID 105): its owner enables the line at the first edge pin's open. */
+    {105,0,0xd8,os_hio_irq},
     /* The I2C buses (include/sunstone_i2c.h) and serial ports (include/sunstone_serial.h, the console UART0 and the
      * Bluetooth UART1 excepted): every image links both owners, and each enables a line at its open. */
     {43,0,0xd8,os_i2c_irq_twi0},
