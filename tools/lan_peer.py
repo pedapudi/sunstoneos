@@ -77,22 +77,24 @@ QUIET_S = 2.0
 # The ceiling measurement (include/aic8800_ceiling.h).
 CEILING_IDLE_S = 0.5
 CEILING_AFTER_X_S = 0.3
-CEILING_BLAST_S = 2.0
+CEILING_BLAST_S = 1.0
 CEILING_RX_BYTES = 1472  # a 1,500-byte IPv4 datagram
 CEILING_MAGIC_TX = 0x45435353
 CEILING_MAGIC_RX = 0x58525353
-CEILING_SEGMENTS = 6
-CEILING_HEAD = struct.Struct('<%dI' % (21 + CEILING_SEGMENTS))
+CEILING_SEGMENTS = 4
+CEILING_HEAD = struct.Struct('<%dI' % (24 + CEILING_SEGMENTS))
 CEILING_HEAD_FIELDS = ('magic', 'bytes', 'version', 'credits', 'transfers', 'confirms', 'reads', 'rx', 'vo',
-                       'tx_start_us', *('segment_%d_us' % i for i in range(CEILING_SEGMENTS)), 'tx_end_us',
+                       'stations', 'indications', 'tx_start_us', *('segment_%d_us' % i for i in range(CEILING_SEGMENTS)), 'tx_end_us',
                        'rx_start_us', 'rx_end_us', 'be_packed', 'vo_packed',
-                       'hostids', 'rx_other', 'rx_amsdu', 'credit_pool', 'reserve', 'rx_dropped')
+                       'hostids', 'rx_other', 'rx_amsdu', 'credit_pool', 'reserve', 'rx_dropped', 'network_us')
 CEILING_ARRAYS = (('credits', 32768, struct.Struct('<IBBBx'), ('us', 'value', 'lent', 'reserve')),
                   ('transfers', 16384, struct.Struct('<IIIIBBxx'), ('us', 'first', 'last', 'hostid', 'frames', 'vo')),
                   ('confirms', 16384, struct.Struct('<III'), ('us', 'index', 'status')),
                   ('reads', 32768, struct.Struct('<II'), ('us', 'bytes')),
                   ('rx', 131072, struct.Struct('<HHB3xI'), ('sequence', 'read', 'tid', 'peer')),
-                  ('vo', 512, struct.Struct('<III'), ('id', 'packed_us', 'cmd53_us')))
+                  ('vo', 512, struct.Struct('<III'), ('id', 'packed_us', 'cmd53_us')),
+                  ('stations', 256, struct.Struct('<III'), ('us', 'rate', 'failed')),
+                  ('indications', 32, struct.Struct('<IBBbx'), ('us', 'station', 'tid', 'credits')))
 
 
 def now():

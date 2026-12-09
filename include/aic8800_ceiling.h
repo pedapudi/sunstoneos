@@ -15,7 +15,7 @@
  *    asks the firmware for a confirmation (host identifier bit 31, as the vendor does for EAPOL).
  * 2. RX: the peer sends UDP to the board as fast as it can; the network adapter counts each datagram and discards it.
  *
- * Every event is timed in microseconds on now_us from the ceiling's origin. Each datagram the board sends carries its id
+ * Every event is timed in microseconds on now_us from the ceiling's origin, the end of the 4-way handshake. Each datagram the board sends carries its id
  * and the time it was packed, so the peer can place the board's clock on its own. Each array keeps its first entries
  * when it fills; its count keeps counting.
  *
@@ -24,14 +24,21 @@
 #define CEILING_MAGIC_TX 0x45435353u   /* "SSCE": a datagram the board sends */
 #define CEILING_MAGIC_RX 0x58525353u   /* "SSRX": a datagram the peer sends */
 /* The TX segments: length, the cap on the chip's buffers in use (0: none, the vendor's flow control alone; 16: the
- * transport's AIC8800_FRAME_CAP; 64: one full aggregate), VO frames, confirmations. Run 1796858714874382612-42528839
- * sent 530 frames a second with no cap while 125 of the chip's 127 buffers were in use. In run
- * 1796859109526203886-0eb940be every segment with VO frames sent about 410 BE frames a second whatever the cap, and the
- * last segment, at the cap of 16 with confirmations and no VO frame, 16,900; these segments separate the two. */
-#define CEILING_SEGMENTS 6u
+ * transport's AIC8800_FRAME_CAP; 64: one full aggregate), VO frames, confirmations. Every run sent about 420 frames a
+ * second until about 5 s after the 4-way handshake; in the runs at the cap of 16 then, the firmware's block-ack
+ * agreement for TID 0 came with that change. The first segment, at that cap with no VO frame, outlasts the slow phase;
+ * the others measure VO against BE at full rate. */
+#define CEILING_SEGMENTS 4u
 static const struct { uint32_t us; uint8_t cap, vo, confirm; } ceiling_segments[CEILING_SEGMENTS] = {
-    {1000000u, 16u, 0u, 0u}, {1000000u, 16u, 1u, 0u}, {1000000u, 16u, 0u, 0u}, {1000000u, 16u, 0u, 1u},
-    {1000000u, 0u, 0u, 0u}, {1000000u, 64u, 0u, 0u}};
+    {5500000u, 16u, 0u, 0u}, {1000000u, 0u, 1u, 0u}, {1000000u, 64u, 1u, 0u}, {1000000u, 16u, 1u, 0u}};
+/* Free-buffer readings and transfers are kept from this segment on; the arrays hold about 3 s of single-frame
+ * transfers, and the image has no room for more. */
+#define CEILING_RECORD_FROM 1u
+/* The network starts this long after the 4-way handshake ends (radio.c). Run 1796859995127923111-215ec3fd held it
+ * 3 s, which showed the slow phase timed from the handshake rather than from the first data frame. */
+#define CEILING_HOLD_US 0u
+/* The firmware's station statistics (MM_GET_STA_INFO_REQ) are asked for this often from the address's resolve on. */
+#define CEILING_STATION_US 200000u
 #define CEILING_VO_US 10000u
 #define CEILING_BE_IP_BYTES 1500u
 #define CEILING_VO_IP_BYTES 100u
@@ -42,6 +49,8 @@ static const struct { uint32_t us; uint8_t cap, vo, confirm; } ceiling_segments[
 #define CEILING_READS 32768u
 #define CEILING_RX_FRAMES 131072u
 #define CEILING_VO 512u
+#define CEILING_STATIONS 256u
+#define CEILING_INDICATIONS 32u
 enum aic8800_ceiling_mode { CEILING_OFF, CEILING_TX, CEILING_TX_DONE, CEILING_RX, CEILING_STOP, CEILING_STOPPED };
 /* A free-buffer reading made for data: the count read, the frames the transfer after it carried (0: held), and the
  * hold's reason (1 at the reserve). */
@@ -56,15 +65,22 @@ struct aic8800_ceiling_read { uint32_t us, bytes; };
  * non-QoS frame), the read that carried it (its index, low 16 bits) and the peer's own sequence number. */
 struct aic8800_ceiling_rx { uint16_t sequence, read; uint8_t tid, pad[3]; uint32_t peer; };
 struct aic8800_ceiling_vo { uint32_t id, packed_us, cmd53_us; };
+/* A station statistics answer: when it was seen, the firmware's rate_info word and its failed-transmission count
+ * (lmac_msg.h struct mm_get_sta_info_cfm). */
+struct aic8800_ceiling_station { uint32_t us, rate, failed; };
+/* An ME_TX_CREDITS_UPDATE_IND (0x140b, lmac_msg.h struct me_tx_credits_update_ind): the station, the TID and the
+ * signed offset to that TID queue's credits. */
+struct aic8800_ceiling_indication { uint32_t us; uint8_t station, tid; int8_t credits; uint8_t pad; };
 /* What the board sends the peer first: then each array's entries in this order, as many as it holds. */
 struct aic8800_ceiling_head {
     uint32_t magic, bytes, version;
-    uint32_t credits, transfers, confirms, reads, rx, vo;          /* counted */
+    uint32_t credits, transfers, confirms, reads, rx, vo, stations, indications; /* counted */
     uint32_t tx_start_us, segment_us[CEILING_SEGMENTS], tx_end_us, rx_start_us, rx_end_us;
     uint32_t be_packed, vo_packed, hostids, rx_other, rx_amsdu, credit_pool, reserve, rx_dropped;
+    uint32_t network_us; /* when the network started; the origin is the 4-way handshake's end */
 };
 #define CEILING_HEAD_MAGIC 0x4c435353u /* "SSCL" */
-#define CEILING_VERSION 1u
+#define CEILING_VERSION 2u
 struct aic8800_ceiling {
     uint64_t (*now_us)(void);
     uint64_t origin_us;
@@ -81,6 +97,8 @@ struct aic8800_ceiling {
     struct aic8800_ceiling_read read[CEILING_READS];
     struct aic8800_ceiling_rx rx[CEILING_RX_FRAMES];
     struct aic8800_ceiling_vo vo[CEILING_VO];
+    struct aic8800_ceiling_station station[CEILING_STATIONS];
+    struct aic8800_ceiling_indication indication[CEILING_INDICATIONS];
 };
 static inline uint32_t aic8800_ceiling_us(const struct aic8800_ceiling *c){return (uint32_t)(c->now_us()-c->origin_us);}
 static inline void aic8800_ceiling_start(struct aic8800_ceiling *c,uint64_t (*now_us)(void))
@@ -92,10 +110,24 @@ static inline int aic8800_ceiling_active(const struct aic8800_ceiling *c,unsigne
 {return c&&atomic_load_explicit(&c->mode,memory_order_acquire)==mode;}
 static inline void aic8800_ceiling_credit_read(struct aic8800_ceiling *c,unsigned value,unsigned lent,int reserve)
 {
-    if(!c||!aic8800_ceiling_active(c,CEILING_TX))return;
+    if(!c||!aic8800_ceiling_active(c,CEILING_TX)||c->segment<CEILING_RECORD_FROM)return;
     const uint32_t i=c->head.credits++;
     if(i<CEILING_CREDITS)c->credit[i]=(struct aic8800_ceiling_credit){aic8800_ceiling_us(c),(uint8_t)value,
         (uint8_t)(lent<255u?lent:255u),(uint8_t)!!reserve,0};
+}
+/* A station statistics answer, or a credit update indication, at any time after the origin. */
+static inline void aic8800_ceiling_station(struct aic8800_ceiling *c,uint32_t rate,uint32_t failed)
+{
+    if(!c||!c->origin_us)return;
+    const uint32_t i=c->head.stations++;
+    if(i<CEILING_STATIONS)c->station[i]=(struct aic8800_ceiling_station){aic8800_ceiling_us(c),rate,failed};
+}
+static inline void aic8800_ceiling_indication(struct aic8800_ceiling *c,const uint8_t *parameters,unsigned bytes)
+{
+    if(!c||!c->origin_us||bytes<3u)return;
+    const uint32_t i=c->head.indications++;
+    if(i<CEILING_INDICATIONS)c->indication[i]=(struct aic8800_ceiling_indication){aic8800_ceiling_us(c),parameters[0],
+        parameters[1],(int8_t)parameters[2],0};
 }
 static inline uint32_t aic8800_ceiling_word(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 /* The ceiling datagram's id and kind in a packed frame's record (aic8800_data.c pack: its 4-byte SDIO header and
@@ -109,7 +141,7 @@ static inline int aic8800_ceiling_frame(const uint8_t *record,uint32_t *id,uint8
 /* A data transfer has ended: request holds its lent frames, ends[i] the end of the i-th frame's record. */
 static inline void aic8800_ceiling_sent(struct aic8800_ceiling *c,const uint8_t *request,const uint32_t *ends,unsigned lent)
 {
-    if(!c||!aic8800_ceiling_active(c,CEILING_TX)||!lent)return;
+    if(!c||!aic8800_ceiling_active(c,CEILING_TX)||!lent||c->segment<CEILING_RECORD_FROM)return;
     const uint32_t us=aic8800_ceiling_us(c);
     struct aic8800_ceiling_transfer x={us,UINT32_MAX,UINT32_MAX,0,(uint8_t)lent,0,{0,0}};
     for(unsigned i=0;i<lent;++i){
@@ -165,7 +197,9 @@ static inline uint32_t aic8800_ceiling_report_bytes(struct aic8800_ceiling *c)
         aic8800_ceiling_kept(h->transfers,CEILING_TRANSFERS)*sizeof(c->transfer[0])+
         aic8800_ceiling_kept(h->confirms,CEILING_CONFIRMS)*sizeof(c->confirmation[0])+
         aic8800_ceiling_kept(h->reads,CEILING_READS)*sizeof(c->read[0])+
-        aic8800_ceiling_kept(h->rx,CEILING_RX_FRAMES)*sizeof(c->rx[0])+aic8800_ceiling_kept(h->vo,CEILING_VO)*sizeof(c->vo[0]));
+        aic8800_ceiling_kept(h->rx,CEILING_RX_FRAMES)*sizeof(c->rx[0])+aic8800_ceiling_kept(h->vo,CEILING_VO)*sizeof(c->vo[0])+
+        aic8800_ceiling_kept(h->stations,CEILING_STATIONS)*sizeof(c->station[0])+
+        aic8800_ceiling_kept(h->indications,CEILING_INDICATIONS)*sizeof(c->indication[0]));
     return c->head.bytes;
 }
 static inline unsigned aic8800_ceiling_report(const struct aic8800_ceiling *c,uint32_t at,uint8_t *out,unsigned n)
@@ -177,7 +211,9 @@ static inline unsigned aic8800_ceiling_report(const struct aic8800_ceiling *c,ui
         {c->confirmation,aic8800_ceiling_kept(h->confirms,CEILING_CONFIRMS)*(uint32_t)sizeof(c->confirmation[0])},
         {c->read,aic8800_ceiling_kept(h->reads,CEILING_READS)*(uint32_t)sizeof(c->read[0])},
         {c->rx,aic8800_ceiling_kept(h->rx,CEILING_RX_FRAMES)*(uint32_t)sizeof(c->rx[0])},
-        {c->vo,aic8800_ceiling_kept(h->vo,CEILING_VO)*(uint32_t)sizeof(c->vo[0])}};
+        {c->vo,aic8800_ceiling_kept(h->vo,CEILING_VO)*(uint32_t)sizeof(c->vo[0])},
+        {c->station,aic8800_ceiling_kept(h->stations,CEILING_STATIONS)*(uint32_t)sizeof(c->station[0])},
+        {c->indication,aic8800_ceiling_kept(h->indications,CEILING_INDICATIONS)*(uint32_t)sizeof(c->indication[0])}};
     unsigned done=0;
     for(unsigned k=0;k<sizeof(part)/sizeof(part[0])&&done<n;++k){
         if(at>=part[k].bytes){at-=part[k].bytes;continue;}

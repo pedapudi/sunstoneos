@@ -90,9 +90,10 @@ static void ceiling_send(struct aic8800_network *n,struct aic8800_sdio_transport
     const uint32_t us=aic8800_ceiling_us(c);
     if(!c->started){
         c->started=1;c->head.tx_start_us=c->head.segment_us[0]=us;c->vo_next_us=us;c->head.credit_pool=t->credit_pool;}
-    /* The segment now running: each starts when the one before has run its length. */
+    /* The segment now running: each starts when the one before has run its length, and its VO frames, if any, from its
+     * start rather than in a burst making up for the segments before. */
     while(c->segment<CEILING_SEGMENTS&&us-c->head.segment_us[c->segment]>=ceiling_segments[c->segment].us)
-        if(++c->segment<CEILING_SEGMENTS)c->head.segment_us[c->segment]=us;
+        if(++c->segment<CEILING_SEGMENTS){c->head.segment_us[c->segment]=us;c->vo_next_us=us;}
     if(!c->have_template||c->segment>=CEILING_SEGMENTS){
         c->confirm=0;c->head.tx_end_us=us;atomic_store_explicit(&c->mode,CEILING_TX_DONE,memory_order_release);
         owner_event();return;
