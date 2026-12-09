@@ -4,9 +4,9 @@
 #include <string.h>
 /* The radio data path's event timeline, kept permanently so a long gap can be read from the events around it rather
  * than inferred from totals. Each event is 8 bytes: the microseconds since the timeline started, a kind and two
- * arguments. A ring holds the last RADIO_TIMELINE_EVENTS; at the upload's rate of about 14,000 events a second (a
- * write's start and end, a credit reading and a status read per frame, run 1796851691213210858-9fd386df) that is about
- * 300 ms, so it still holds the start of a silence of 100 ms or more when the silence ends.
+ * arguments. A ring holds the last RADIO_TIMELINE_EVENTS; at the 40,000 events a second of run
+ * 1796852898883174941-90244930, where the owner woke every 50 us without work, that is about 400 ms, so it still holds
+ * the start of a silence of 100 ms or more when the silence ends.
  *
  * A silence is RADIO_TIMELINE_SILENCE_US or more without a receive read (direction 0) or without a write ending
  * (direction 1), inside one of the local exchange's phases (radio.c phase_follow). When one ends, by activity or by
@@ -14,7 +14,7 @@
  * RADIO_TIMELINE_AFTER events after it. When the span is too long, its first and last parts are kept and `cut` marks
  * the join. The longest RADIO_TIMELINE_GAPS silences are kept.
  *
- * Any task may log; the slot is claimed atomically. The IP task's events (socket enqueue) take no part in finding
+ * Any task may log; the slot is claimed atomically. The IP task's and the client's events take no part in finding
  * silences, so the copying runs on the radio owner alone. A copy may catch an IP-task event half written; the
  * timeline is diagnostic and accepts that.
  *
@@ -29,14 +29,20 @@ enum radio_timeline_kind {
     RADIO_TL_CREDIT,   /* a: function 1 register 3 (free buffers), b: 1 when read for data frames */
     RADIO_TL_SLEEP,    /* a: what the wait holds (radio.c board_radio_owner_wait: 0 nothing queued, 1 a frame held for
                         * buffers, 2 an SD request, 3 a frame queued), b: frames queued */
-    RADIO_TL_WAKE,     /* a: 1 when the radio's interrupt came during the wait, b: 0 */
+    RADIO_TL_WAKE,     /* a: bit 0 the radio's interrupt came during the wait, bits 3:1 why the network service's wait
+                        * returned (sunstone_net.h wake_cause), b: why the owner's work check last answered (radio.c
+                        * event_work, enum board_radio_wake) */
     RADIO_TL_ENQUEUE,  /* a: lane (0 urgent, 1 bulk) plus 2 when the queue refused it, b: frames then in that lane */
     RADIO_TL_DEQUEUE,  /* a: lane, b: frames left in that lane */
     RADIO_TL_PHASE,    /* a: the local exchange's phase (1 to 4; any other value ends the phases) */
+    RADIO_TL_NET_SUBMIT, /* a client's request to the network service: a operation (sunstone_net.h), b bytes / 4 */
+    RADIO_TL_NET_TAKE,   /* the service takes a request from its queue: a operation, b bytes / 4 */
+    RADIO_TL_NET_SEND,   /* the service's FreeRTOS_send for a request: a 0 bytes taken, 1 none (retried), 2 stream
+                          * full (retried), 3 an error; b bytes taken / 4 */
     RADIO_TL_KINDS
 };
 struct radio_timeline_event { uint32_t us; uint8_t kind, a; uint16_t b; };
-#define RADIO_TIMELINE_EVENTS 4096u
+#define RADIO_TIMELINE_EVENTS 16384u
 #define RADIO_TIMELINE_SILENCE_US 100000u
 #define RADIO_TIMELINE_GAPS 4u
 #define RADIO_TIMELINE_GAP_EVENTS 1024u
@@ -130,7 +136,7 @@ static inline void radio_timeline_log(struct radio_timeline *t,unsigned kind,uns
     const uint32_t us=radio_timeline_us(t),seq=__atomic_fetch_add(&t->head,1u,__ATOMIC_RELAXED);
     struct radio_timeline_event *e=&t->ring[seq%RADIO_TIMELINE_EVENTS];
     e->us=us;e->kind=(uint8_t)kind;e->a=(uint8_t)(a<255u?a:255u);e->b=(uint16_t)(b<65535u?b:65535u);
-    if(kind==RADIO_TL_ENQUEUE)return; /* the IP task's */
+    if(kind==RADIO_TL_ENQUEUE||kind==RADIO_TL_NET_SUBMIT)return; /* the IP task's and the client's */
     radio_timeline_settle(t,seq,0);
     if(kind==RADIO_TL_RX_READ||kind==RADIO_TL_TX_END){
         const unsigned d=kind==RADIO_TL_TX_END;

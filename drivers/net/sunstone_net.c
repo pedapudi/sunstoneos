@@ -440,6 +440,8 @@ static void operation(struct sunstone_net *s,struct sunstone_net_pending *p)
         reply(s,p,result>0?SUNSTONE_NET_OK:SUNSTONE_NET_IO,result,NULL,0,NULL);return;
     case SUNSTONE_NET_SEND:
         result=record->tcp?FreeRTOS_send(record->socket,r->payload,r->bytes,0):FreeRTOS_sendto(record->socket,r->payload,r->bytes,0,&peer,sizeof(peer));
+        radio_timeline_log(s->network.timeline,RADIO_TL_NET_SEND,result>0?0u:!result||result==-pdFREERTOS_ERRNO_EWOULDBLOCK?1u:
+            record->tcp&&result==-pdFREERTOS_ERRNO_ENOSPC?2u:3u,result>0?(unsigned)result/4u:0u);
         /* A connected TCP socket whose send stream is full returns -ENOSPC without a send wait (FreeRTOS_send,
          * FreeRTOS_Sockets.c); the request waits, as for EWOULDBLOCK, until an acknowledgement frees the stream and the
          * socket's wake callback runs the service again, or until its bound. */
@@ -478,6 +480,7 @@ static void service_step(struct sunstone_net *s)
     /* An empty queue is seen from its count alone, without the receive's cross-core lock; a client wakes the
      * service after queueing (sunstone_net_submit), and the wait looks again (worker_wait). */
     if(uxQueueMessagesWaitingFromISR(s->requests)&&xQueueReceive(s->requests,&message,0)==pdPASS){
+        radio_timeline_log(s->network.timeline,RADIO_TL_NET_TAKE,message.request.operation,message.request.bytes/4u);
         struct sunstone_net_pending *p=&s->pending[message.client];configASSERT(!p->active);
         *p=(struct sunstone_net_pending){.message=message,.active=1,.slot=SUNSTONE_NET_SOCKETS};
         /* Capacity is a publication too. The registered client handle exists
@@ -491,14 +494,15 @@ static int worker_wait(struct sunstone_net *s)
 {
     const int ready=s->config.events.work_pending(s->config.events.context);
     if(ready<0)return 0;
-    if(uxQueueMessagesWaiting(s->requests)||ready)return 1;
+    if(ready){s->wake_cause=1;return 1;}
+    if(uxQueueMessagesWaiting(s->requests)){s->wake_cause=2;return 1;}
     uint64_t until=s->config.events.deadline_us(s->config.events.context);
     const uint64_t now=net_now_us(s);
     /* A valid timer can mature between service_step and this snapshot. Give
      * that deadline one service pass; unchanged expiry cannot busy-loop. */
     if(until&&until<=now){
         if(s->transport_due_us==until)return 0;
-        s->transport_due_us=until;return 1;
+        s->transport_due_us=until;s->wake_cause=3;return 1;
     }
     s->transport_due_us=0;
     for(unsigned i=0;i<SUNSTONE_NET_CLIENTS;++i){
@@ -507,11 +511,13 @@ static int worker_wait(struct sunstone_net *s)
         const uint64_t end=p->message.deadline_us;
         /* An expired ACCEPT may still await the IP task's disposal fence.
          * Classify expiry once, then wait for that fence's publication. */
-        if(now>=end){p->deadline_seen=1;return 1;}
+        if(now>=end){p->deadline_seen=1;s->wake_cause=4;return 1;}
         if(!until||end<until)until=end;
     }
-    if(!until){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);return 1;}
-    return sunstone_deadline_wait_until(until)!=SUNSTONE_DEADLINE_ERROR;
+    if(!until){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);s->wake_cause=5;return 1;}
+    const int waited=sunstone_deadline_wait_until(until);
+    s->wake_cause=waited==SUNSTONE_DEADLINE_EXPIRED?7:6;
+    return waited!=SUNSTONE_DEADLINE_ERROR;
 }
 static void worker(void *context)
 {
@@ -599,6 +605,7 @@ int sunstone_net_submit(struct sunstone_net *s,const struct sunstone_net_request
     if(!span||now>UINT64_MAX-span){client_gate_leave(s);return 0;}
     struct sunstone_net_message m={.request=*r,.client=(unsigned)i,.ticket=++c->next_ticket,
         .submitted=xTaskGetTickCount(),.deadline_us=now+span};
+    radio_timeline_log(s->network.timeline,RADIO_TL_NET_SUBMIT,r->operation,r->bytes/4u);
     if(xQueueSend(s->requests,&m,0)!=pdPASS){client_gate_leave(s);return 0;}
     c->pending=m.ticket;*ticket=m.ticket;client_gate_leave(s);sunstone_net_event();return 1;
 }

@@ -34,7 +34,7 @@ TIMELINE_GAP_HEAD = struct.Struct('<2I2B3H')
 TIMELINE_EVENT = struct.Struct('<IBBH')
 # enum radio_timeline_kind.
 TIMELINE_KINDS = ('none', 'tx_start', 'tx_end', 'rx_status', 'rx_read', 'credit', 'sleep', 'wake', 'enqueue',
-                  'dequeue', 'phase')
+                  'dequeue', 'phase', 'net_submit', 'net_take', 'net_send')
 # enum aic8800_wifi_skip (include/aic8800_wifi.h).
 SKIP_REASONS = ('short', 'channel', 'elements', 'other')
 EXCHANGE_PHASES = ('up_reference', 'up_current', 'down', 'stream')

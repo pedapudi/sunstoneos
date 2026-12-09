@@ -26,8 +26,8 @@ def main():
                         'network-events',includes=includes,link=['-Wl,--wrap=sunstone_deadline_wait_until'])
     result=subprocess.run([str(exe)],capture_output=True,text=True,env=environment(),timeout=30)
     (args.output/'run.log').write_text(result.stdout+result.stderr);assert result.returncode==0,result.stderr
-    mutation=production.replace('if(!until){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);return 1;}',
-                                'if(!until){vTaskDelay(1);return 1;}')
+    mutation=production.replace('if(!until){(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);s->wake_cause=5;return 1;}',
+                                'if(!until){vTaskDelay(1);s->wake_cause=5;return 1;}')
     assert mutation!=production
     (args.output/'network-events.inc').write_text(mutation)
     exe=host_rtos.build(args.output/'mutant',['checks/event-misc-network.c','runtime/deadline.c'],

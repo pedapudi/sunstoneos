@@ -198,16 +198,17 @@ static int event_work(void *cookie)
 {
     struct board_radio *r=cookie;
     if(!r||!r->constructed||!a733_radio_events_begin(&r->events))return -1;
+    r->wake_cause=0;
     uint64_t now=sunstone_deadline_now_us(),until=r->platform.config.lifetime_deadline_us;
     struct a733_radio_platform *p=&r->platform;
     if(now>=until)return -1;
     unsigned stopping=p->stop_requested||p->aborting||r->stage==SHUTTING_DOWN||
         atomic_load_explicit(&r->failed,memory_order_acquire);
     unsigned software=r->event_ready;r->event_ready=0;
-    if(software&&!stopping)return 1;
+    if(software&&!stopping){r->wake_cause=1;return 1;}
     if(r->event_caller_limit&&r->event_caller_limit<=now){
         if(r->event_caller_due==r->event_caller_limit)return -1;
-        r->event_caller_due=r->event_caller_limit;return 1;
+        r->event_caller_due=r->event_caller_limit;r->wake_cause=2;return 1;
     }
     r->event_caller_due=0;until=event_min(until,r->event_caller_limit);
     if(p->stop_requested)until=event_min(until,p->stop_deadline);
@@ -215,14 +216,14 @@ static int event_work(void *cookie)
     /* The address stage's bound wakes the owner itself; no DHCP retransmission has to come first. */
     if(!stopping&&r->stage==ONLINE&&r->config.address)until=event_min(until,r->operation_deadline);
     /* The data stage's station sample (station_poll). */
-    if(!stopping&&r->sample_due){if(r->sample_due<=now)return 1;until=event_min(until,r->sample_due);}
+    if(!stopping&&r->sample_due){if(r->sample_due<=now){r->wake_cause=3;return 1;}until=event_min(until,r->sample_due);}
     if(stopping&&r->stage!=DOWN&&!a733_radio_platform_clean(p))until=event_min(until,p->deadline);
     /* The publisher always knows this immutable owner handle. Registering
      * before this acquire check preserves readiness published before sleep. */
     if(!atomic_load_explicit(&r->config.shared->pmic_ready,memory_order_acquire)||
        (atomic_load_explicit(&r->failed,memory_order_acquire)&&a733_radio_platform_clean(p))||r->stage==DOWN){
         r->event_until=until;
-        {const int c=certify(os_radio_owner_blocked_until,until);if(c)return c>0&&!stopping?1:-1;}
+        {const int c=certify(os_radio_owner_blocked_until,until);if(c){r->wake_cause=4;return c>0&&!stopping?1:-1;}}
         return 0;
     }
     if(!stopping){
@@ -231,13 +232,13 @@ static int event_work(void *cookie)
            r->session.deadline-r->session.config.renew_margin_us>now)
             until=event_min(until,r->session.deadline-r->session.config.renew_margin_us);
         if(r->session.transport.initialized){
-            if(aic8800_transport_event_work(&r->session.transport,now))return 1;
+            if(aic8800_transport_event_work(&r->session.transport,now)){r->wake_cause=5;return 1;}
             until=event_min(until,aic8800_transport_event_deadline(&r->session.transport,now));
         }
         if(p->card.state==SDIO_CARD_ENUMERATING&&p->card.retry_at>now)
             until=event_min(until,p->card.retry_at);
     }
-    if(until<=now)return stopping?-1:1; /* A live timer may mature after the last pass. */
+    if(until<=now){r->wake_cause=6;return stopping?-1:1;} /* A live timer may mature after the last pass. */
     if(p->host.state==SUNXI_SDIO_UNPREPARED||p->host.state==SUNXI_SDIO_QUIESCED||p->aborting||
        (stopping&&p->host.state==SUNXI_SDIO_READY&&p->stage!=RSTAGE_READY)){
         uint64_t cadence=50; /* Existing non-IRQ metadata/PMIC result observation. */
@@ -247,15 +248,15 @@ static int event_work(void *cookie)
         if(now>UINT64_MAX-cadence)return -1;
         until=event_min(until,now+cadence);
         r->event_until=until;
-        {const int c=certify(os_radio_owner_blocked_until,until);if(c)return c>0&&!stopping?1:-1;}
+        {const int c=certify(os_radio_owner_blocked_until,until);if(c){r->wake_cause=7;return c>0&&!stopping?1:-1;}}
         return 0;
     }
     if(p->host.state==SUNXI_SDIO_READY&&p->stage!=RSTAGE_READY&&
-       !(p->card.state==SDIO_CARD_ENUMERATING&&p->card.retry_at>now))return 1;
+       !(p->card.state==SDIO_CARD_ENUMERATING&&p->card.retry_at>now)){r->wake_cause=8;return 1;}
     int ready=a733_radio_events_prepare(&r->events,&until);
-    if(ready)return ready;
+    if(ready){r->wake_cause=9;return ready;}
     r->event_until=until;
-    {const int c=certify(os_radio_owner_blocked_until,until);if(c)return c>0&&!stopping?1:-1;}
+    {const int c=certify(os_radio_owner_blocked_until,until);if(c){r->wake_cause=10;return c>0&&!stopping?1:-1;}}
     return 0;
 }
 #endif
@@ -325,7 +326,8 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
         radio_timeline_log(&r->timeline,RADIO_TL_SLEEP,reason,aic8800_network_tx_depth(&r->session.sockets.network));
         const int woke=sunstone_net_wait_owned(&r->session.sockets);
         const uint64_t running=sunstone_deadline_now_us(),irq=atomic_exchange_explicit(&r->events.irq_us,0,memory_order_relaxed);
-        radio_timeline_log(&r->timeline,RADIO_TL_WAKE,irq&&irq>=blocked&&irq<=running,0);
+        radio_timeline_log(&r->timeline,RADIO_TL_WAKE,(irq&&irq>=blocked&&irq<=running)|(r->session.sockets.wake_cause&7u)<<1,
+            r->wake_cause);
         if(r->phase_seen-1u<4u)r->phase_wait[reason]+=running-blocked;
         r->flow.last_wait_reason=(uint8_t)reason;
         if(running-blocked>r->flow.wait_max){r->flow.wait_max=running-blocked;r->flow.wait_reason=(uint8_t)reason;}

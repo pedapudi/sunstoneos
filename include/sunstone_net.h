@@ -108,6 +108,10 @@ struct sunstone_net {
     StaticTask_t task;StackType_t stack[SUNSTONE_NET_STACK_WORDS];TaskHandle_t worker;
     uint64_t next_handle;
     uint64_t transport_due_us; /* The matured provider deadline awaiting one service pass. */
+    /* Why the owned wait (sunstone_net_wait_owned) last returned: 1 the provider reported work, 2 a client request
+     * queued, 3 a matured provider deadline, 4 a request's bound passed, 5 notified with no deadline, 6 notified before
+     * the deadline, 7 the deadline. For the radio's event timeline (radio_timeline.h). */
+    uint8_t wake_cause;
     atomic_uint activation,failed,client_gate,offline;
     atomic_uint ip_waiters; /* Client bits armed before a possibly full IP queue. */
     atomic_uint client_gate_waiters; /* Client bits; bit CLIENTS names the owned worker. */

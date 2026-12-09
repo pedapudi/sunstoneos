@@ -189,6 +189,11 @@ struct board_radio {
     /* The data path's event timeline (radio_timeline.h): started at the owner's first wait online, logged by the
      * transport, the network and the owner, and carried in the record. */
     struct radio_timeline timeline;
+    /* Why event_work last answered work or a matured deadline, for the timeline's wake events: 0 it did not, 1 a
+     * software event, 2 the caller's limit, 3 the station sample due, 4 the certificate refused with the deadline
+     * passed (platform waits), 5 the transport has work, 6 a deadline passed, 7 the certificate at the observation
+     * cadence, 8 the card not yet ready, 9 the controller's events, 10 the certificate at the final wait. */
+    uint8_t wake_cause;
     uint8_t lan_peer[4],lan_head[16];
     uint64_t lan_handle,lan_at,lan_origin,lan_until;
     /* The data stage's time split (struct a733_radio_timing): the owner's running wait counts, in microseconds where
