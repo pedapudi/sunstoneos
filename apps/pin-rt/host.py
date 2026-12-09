@@ -10,7 +10,7 @@ HEADER = struct.Struct('<QIIII')
 STATS = struct.Struct('<8I40I')
 PWM_HEAD = struct.Struct('<14I')
 PWM_INFO = struct.Struct('<10I')
-PWM_CAP = struct.Struct('<5I')
+PWM_CAP = struct.Struct('<6I')
 PWM_TAIL = struct.Struct('<6I')
 EDGE = struct.Struct('<QII')
 KEPT = 16
@@ -22,10 +22,11 @@ TICKS_PER_US = 24
 PWM_HEAD_FIELDS = ('period_ns', 'duty_ns', 'flags', 'open_status', 'close_status', 'info_status', 'capture_status', 'watch_status',
                    'pad_before', 'pad_after', 'taken', 'rising', 'falling', 'reserved')
 INFO_FIELDS = ('channel', 'prescale', 'period_ticks', 'active_ticks', 'period_ns', 'duty_ns', 'per', 'pcr', 'ppr', 'pcgr')
-CAP_FIELDS = ('low_lock', 'high_lock', 'status', 'cer', 'cier')
+CAP_FIELDS = ('low_lock', 'high_lock', 'period_lock', 'status', 'cer', 'cier')
 TAIL_FIELDS = ('period_min', 'period_mean', 'period_max', 'high_min', 'high_mean', 'high_max')
 STATS_FIELDS = ('samples', 'overflow', 'p50', 'p90', 'p99', 'p999', 'max', 'min')
-PWM_SIZE = PWM_HEAD.size + PWM_INFO.size + PWM_CAP.size + PWM_TAIL.size + KEPT * EDGE.size
+EDGES_AT = (PWM_HEAD.size + PWM_INFO.size + PWM_CAP.size + PWM_TAIL.size + 7) // 8 * 8   # the edges hold 64-bit counters
+PWM_SIZE = EDGES_AT + KEPT * EDGE.size
 GPIO_SIZE = (GPIO.size + 7) // 8 * 8 + 8 * EDGE.size
 EDGE_SIZE = EDGE_RUN_HEAD.size + 2 * STATS.size
 GINFO = struct.Struct('<18I')
@@ -63,8 +64,7 @@ def decode(payload):
         c['capture'] = dict(zip(CAP_FIELDS, PWM_CAP.unpack_from(payload, o)))
         o += PWM_CAP.size
         c.update(zip(TAIL_FIELDS, PWM_TAIL.unpack_from(payload, o)))
-        o += PWM_TAIL.size
-        c['edges'] = _edges(payload, o, KEPT)
+        c['edges'] = _edges(payload, offset + EDGES_AT, KEPT)
         if i < pwm_cases:
             pwm.append(c)
         offset += PWM_SIZE
@@ -117,7 +117,7 @@ def summary(decoded):
                      f"{c['period_min'] * 1000 / TICKS_PER_US:.0f} / {c['period_mean'] * 1000 / TICKS_PER_US:.0f} / "
                      f"{c['period_max'] * 1000 / TICKS_PER_US:.0f} ns (min/mean/max), high {c['high_min'] * 1000 / TICKS_PER_US:.0f} / "
                      f"{c['high_mean'] * 1000 / TICKS_PER_US:.0f} / {c['high_max'] * 1000 / TICKS_PER_US:.0f} ns")
-        lines.append(f"  capture: low {cap['low_lock']} high {cap['high_lock']} ticks of {i['prescale']}/24 us, status {cap['status']:#x}, "
+        lines.append(f"  capture: low {cap['low_lock']} high {cap['high_lock']} period {cap['period_lock']} ticks of {i['prescale']}/24 us, status {cap['status']:#x}, "
                      f"CER {cap['cer']:#x} CIER {cap['cier']:#x}; PER {i['per']:#x} PCR {i['pcr']:#x} PPR {i['ppr']:#x} PCGR {i['pcgr']:#x}")
     g = decoded['gpio']
     lines.append(f"gpio output: wrote {g['write_levels']} read {g['read_levels']}; input pull-up {g['pull_up_level']}, pull-down "
@@ -154,8 +154,10 @@ def failures(decoded):
             # The capture counter runs at the channel's clock; it reads a few ticks above the programmed time (3 in every run).
             low, high = i['period_ticks'] - i['active_ticks'], i['active_ticks']
             slack = 8 + (i['period_ticks'] // 200)
-            if abs(cap['low_lock'] - low) > slack or abs(cap['high_lock'] - high) > slack:
-                out.append(f"{tag}: capture low {cap['low_lock']} high {cap['high_lock']} ticks, programmed {low} and {high}")
+            if (abs(cap['low_lock'] - low) > slack or abs(cap['high_lock'] - high) > slack or
+                    abs(cap['period_lock'] - i['period_ticks']) > slack):
+                out.append(f"{tag}: capture low {cap['low_lock']} high {cap['high_lock']} period {cap['period_lock']} ticks, "
+                           f"programmed {low}, {high} and {i['period_ticks']}")
         if c['taken'] > 1:
             period = c['period_mean'] * 1000 / TICKS_PER_US
             high = c['high_mean'] * 1000 / TICKS_PER_US

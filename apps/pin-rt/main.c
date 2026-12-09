@@ -178,7 +178,7 @@ static void pwm_case(struct pwm_case *c,uint32_t period_ns,uint32_t duty_ns,uint
     c->watch_status=(uint32_t)CALL(ss_gpio_watch(PWM_PIN,watch_edges,EDGES,window_us,&taken));
     c->taken=taken;
     struct ss_pwm_capture cap;
-    c->capture_status=(uint32_t)CALL(ss_pwm_capture(PWM_PIN,&cap,(period_ns/1000u*3u+100u)*24u));
+    c->capture_status=(uint32_t)CALL(ss_pwm_capture(PWM_PIN,&cap,(period_ns/1000u*2u+100u)*24u));
     c->capture=cap;
     if(c->watch_status==1)analyze(c);
     c->close_status=(uint32_t)CALL(ss_pwm_close(PWM_PIN));

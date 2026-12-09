@@ -368,7 +368,6 @@ static void open_pwm(struct slot *s,unsigned index,const struct ss_pwm_config *c
     if(c->flags&SS_PWM_CAPTURE){
         wr(CCR(ch),BIT(4)|BIT(3)|BIT(2)|BIT(1));    /* clear both latch flags, trigger on both edges */
         wr(CISR,3u<<(2u*ch));
-        wr(CIER,rd(CIER)|(3u<<(2u*ch)));
         wr(CER,rd(CER)|BIT(ch));
     }
     s->memory=NULL;
@@ -451,25 +450,41 @@ static int run_command(void)
         o->per=rd(PER);o->pcr=rd(PCR(ch));o->ppr=rd(PPR(ch));o->pcgr=rd(PCGR);
         return 1;}
     case OP_PWM_CAPTURE:{
-        /* Measure the low and the high time through the capture input. The counter restarts when a latch flag goes from clear to
-         * set (manual 18.7.5.4), so each step clears the flags first: the rising edge after a falling edge latches the low time,
-         * and the falling edge after that rising edge the high time. The owner waits in a bounded loop for at most
-         * command.a ticks (three periods and a margin); this is a diagnostic, like the pad watch. */
+        /* Three bounded measurements through the capture input. The counter restarts when an enabled latch flag goes from clear to
+         * set (manual 18.7.5.4), and each latch holds the counter at its edge whatever the enables, so one restart edge is
+         * enabled at a time and the flags are cleared before each wait: with only the falling edge enabled, the rising edge
+         * after it latches the low time; with only the rising edge enabled, the falling edge after it latches the high time and
+         * the next rising edge the period. The owner waits at most command.a system-counter ticks for each edge; this is a
+         * diagnostic, like the pad watch. */
         if(phase!=PWM_OPEN||!(s->flags&SS_PWM_CAPTURE))return -1;
         const unsigned ch=s->pin->pwm_channel;
         struct ss_pwm_capture *o=command.out;
         *o=(struct ss_pwm_capture){0};
-        const uint32_t rise_bit=BIT(2u*ch),fall_bit=BIT(2u*ch+1u);
-        const uint64_t limit=ss_counter_ticks()+(uint64_t)command.a;
-        #define CLEAR_FLAGS() do{wr(CISR,rise_bit|fall_bit);wr(CCR(ch),rd(CCR(ch))|BIT(4)|BIT(3));}while(0)
+        const uint32_t rise_bit=BIT(2u*ch),fall_bit=BIT(2u*ch+1u),all=3u<<(2u*ch);
+        #define CLEAR_FLAGS() do{wr(CISR,all);wr(CCR(ch),rd(CCR(ch))|BIT(4)|BIT(3));}while(0)
+        #define WAIT(reg,bit,fail) do{const uint64_t limit_=ss_counter_ticks()+(uint64_t)command.a;\
+            while(!(rd(reg)&(bit)))if(ss_counter_ticks()>limit_){o->status|=(fail);goto capture_done;}}while(0)
+        wr(CER,rd(CER)|BIT(ch));
+        /* low time: restart on the falling edge, latch on the rising edge */
+        wr(CIER,(rd(CIER)&~all)|fall_bit);CLEAR_FLAGS();
+        WAIT(CISR,fall_bit,1u);
         CLEAR_FLAGS();
-        while(!(rd(CISR)&fall_bit))if(ss_counter_ticks()>limit){o->status|=1;return 1;}     /* a falling edge: the counter restarts */
-        while(!(rd(CISR)&rise_bit))if(ss_counter_ticks()>limit){o->status|=2;return 1;}     /* the next rising edge: the low time */
+        WAIT(CCR(ch),BIT(4),2u);
         o->low_lock=rd(CRLR(ch))&0xffffu;
-        CLEAR_FLAGS();                                                                        /* the rising edge restarted the counter */
-        while(!(rd(CISR)&fall_bit))if(ss_counter_ticks()>limit){o->status|=4;return 1;}     /* the falling edge after it: the high time */
+        /* high time: restart on the rising edge, latch on the falling edge */
+        wr(CIER,(rd(CIER)&~all)|rise_bit);CLEAR_FLAGS();
+        WAIT(CISR,rise_bit,4u);
+        CLEAR_FLAGS();
+        WAIT(CCR(ch),BIT(3),8u);
         o->high_lock=rd(CFLR(ch))&0xffffu;
+        /* period: the next rising edge latches the time since the rising edge that restarted the counter */
+        CLEAR_FLAGS();
+        WAIT(CCR(ch),BIT(4),16u);
+        o->period_lock=rd(CRLR(ch))&0xffffu;
+    capture_done:
+        wr(CIER,rd(CIER)&~all);CLEAR_FLAGS();
         o->cer=rd(CER);o->cier=rd(CIER);
+        #undef WAIT
         #undef CLEAR_FLAGS
         return 1;}
     case OP_WATCH:{
