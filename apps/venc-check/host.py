@@ -231,23 +231,46 @@ def blocks(plane):
     return plane.reshape(h // 8, 8, w // 8, 8).transpose(0, 2, 1, 3)
 
 
-def predicted_pixels(plane, table):
-    """The plane the standard pipeline decodes, as an image."""
+# The device's rounding of the DC level, as measured on the board (docs/designs/video-encode.md, "What the device's quantiser does"):
+# with c the DC coefficient (the sum of the level-shifted samples over 8), q its divisor and r = c - q * floor(c / q), the part raises the
+# level from floor(c / q) when r reaches the threshold below, where the standard raises it at q / 2. Each entry is the middle of the interval
+# that the board left between the largest r it left down and the smallest it raised, over pictures whose blocks leave no ambiguity:
+#   luma q=8 and chroma q=9: the textured 640 by 480 picture of run 1796820439367476694-a5bd70ae (4,800 and 1,200 blocks, no block on
+#   the wrong side), intervals (3.5, 3.625] and (6.5, 6.625];
+#   luma q=16 and q=32: the 320 by 240 and 176 by 144 grid pictures of run 1796824409619545820-6fd9fb67, (7.5, 7.625] and (15.5, 15.75].
+# Where no measurement exists (other divisors, chroma at any other q) the model is the standard rounding, which is a statement of what has not
+# been measured, not of what the part does.
+DC_THRESHOLD = {('luma', 8): 3.5625, ('chroma', 9): 6.5625, ('luma', 16): 7.5625, ('luma', 32): 15.625}
+
+
+def device_levels(coef, table, kind):
+    """Quantised levels as the device makes them: round to nearest, except the DC level where DC_THRESHOLD has a measurement."""
+    level = np.round(coef / table)
+    t = DC_THRESHOLD.get((kind, int(table[0, 0])))
+    if t is not None:
+        c = coef[:, :, 0, 0]
+        q = float(table[0, 0])
+        k0 = np.floor(c / q)
+        level[:, :, 0, 0] = k0 + ((c - q * k0) >= t)
+    return level
+
+
+def predicted_pixels(plane, table, kind=None):
+    """The plane the pipeline decodes, as an image: the standard one, or with the device's measured DC rounding when kind
+    ('luma' or 'chroma') is given."""
     d = dct_matrix()
-    q = np.round((d @ blocks(plane.astype(np.float64) - 128.0) @ d.T) / table) * table
+    coef = d @ blocks(plane.astype(np.float64) - 128.0) @ d.T
+    q = (np.round(coef / table) if kind is None else device_levels(coef, table, kind)) * table
     out = np.clip(np.round(d.T @ q @ d + 128.0), 0, 255)
     bh, bw = out.shape[:2]
     return out.transpose(0, 2, 1, 3).reshape(bh * 8, bw * 8).astype(np.uint8)
 
 
-def predicted_psnr(plane, table):
-    """The PSNR of plane after the standard quantise and dequantise with table (8-by-8, natural order)."""
-    d = dct_matrix()
-    b = blocks(plane.astype(np.float64) - 128.0)
-    coef = d @ b @ d.T
-    q = np.round(coef / table) * table
-    out = np.clip(np.round(d.T @ q @ d + 128.0), 0, 255)
-    mse = np.mean((out - blocks(plane.astype(np.float64))) ** 2)
+def predicted_psnr(plane, table, kind=None):
+    """The PSNR of plane after quantising and dequantising with table (8-by-8, natural order), by the standard rounding or, with kind,
+    the device's measured DC rounding."""
+    out = predicted_pixels(plane, table, kind)
+    mse = np.mean((out.astype(np.float64) - plane.astype(np.float64)) ** 2)
     return 99.0 if mse == 0 else 10 * math.log10(255 * 255 / mse)
 
 
@@ -341,7 +364,7 @@ def picture(r):
     out['psnr_db'], out['predicted_db'] = {}, {}
     for name, got, want, table in zip(names, decoded, (y, cb, cr), (luma, chroma, chroma)):
         out['psnr_db'][name] = round(psnr(got, want), 3)
-        out['predicted_db'][name] = round(predicted_psnr(want, table), 3)
+        out['predicted_db'][name] = round(predicted_psnr(want, table, 'luma' if name == 'y' else 'chroma'), 3)
     out['max_gap_db'] = round(max(abs(out['psnr_db'][n] - out['predicted_db'][n]) for n in names), 3)
     # The other reading of the same input bytes: planar 4:2:0, Cb at Y plus 307,200 and Cr at Y plus 384,000 (the addresses
     # the trace programs). When the part read the picture that way, these figures match the prediction and the NV12 ones do not.
@@ -422,7 +445,7 @@ def textured_picture(r):
     for name, got, want, t in zip(('y', 'cb', 'cr'), decoded, planes, tq):
         table = np.array(tables[t], float).reshape(8, 8)
         out['psnr_db'][name] = round(psnr(got, want), 3)
-        out['predicted_db'][name] = round(predicted_psnr(want, table), 3)
+        out['predicted_db'][name] = round(predicted_psnr(want, table, 'luma' if name == 'y' else 'chroma'), 3)
         out['levels'][name] = level_report(want, got, table)
         out.setdefault('dc_rounding', {})[name] = dc_threshold(want, got, table)
         # The control: the same recovery applied to the standard pipeline's own output, which has the pixel rounding
@@ -473,7 +496,7 @@ def grid_entry(e):
                                        ('cr', decoded[2], source[2], chroma_t, cw)):
         rows = got.shape[0] // 8 * 8
         cols = want.shape[1] // 8 * 8
-        pred = predicted_pixels(want[:rows, :cols], t)[:, :vis_w]
+        pred = predicted_pixels(want[:rows, :cols], t, 'luma' if name == 'y' else 'chroma')[:, :vis_w]
         mine = got[:rows, :vis_w]
         out['psnr_db'][name] = round(psnr(mine, want[:rows, :vis_w]), 3)
         out['predicted_db'][name] = round(psnr(pred, want[:rows, :vis_w]), 3)

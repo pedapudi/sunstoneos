@@ -214,8 +214,17 @@ the trigger first and the batch split into holds. A model of storage cannot show
 standard rounding in 4% (luma, low positions) and 1% (chroma) of coefficients, and by one level at most. The DC level follows a clean threshold: with c the DC
 coefficient and r the remainder of c divided by the divisor q, the device raises the level from r = 3.5625 for luma at q = 8 (standard 4) and
 from r = 6.5625 for chroma at q = 9 (standard 4.5), with no block on the wrong side of it in 4,800 and 1,200 blocks. That is the cause of the smooth
-picture's chroma gap: its energy is nearly all DC. Two divisors fix two points; the quality grid supplies more, from which the arithmetic
-can be derived rather than fitted.
+picture's chroma gap: its energy is nearly all DC. Two divisors fix two points; the grid's pictures at other qualities supply two more for luma, below.
+
+**The rule in the prediction.** The host's prediction now carries the measured rule (`DC_THRESHOLD` in apps/venc-check/host.py), keyed by the plane's
+kind and the DC divisor, each entry cited to the run that measured it: luma q=8 from 3.5625 and chroma q=9 from 6.5625 (the textured picture, 4,800 and
+1,200 blocks with none on the wrong side); luma q=16 from 7.5625 and q=32 from 15.625 (the 320 by 240 and 176 by 144 grid pictures, intervals of 0.125 and
+0.25). Luma's shift from the standard threshold is -0.44 at q=8 and 16 and -0.38 at q=32, near a constant; chroma's is +2.06 at q=9 and the grid's
+chroma intervals at q=17 and q=34 lie well below the standard threshold (4 to 5 of 8.5, and 12 to 14 of 17), so chroma is not a constant shift and its
+rule is not yet known beyond q=9; where nothing is measured the model is the standard rounding, which says what has not been measured. Recomputed from run
+`1796819447733440205-86e48741` and the later runs' output with no new run: the smooth 640 by 480 picture's chroma PSNR is 53.27 and 53.30 dB against a
+prediction of 53.10 and 53.15 (0.17 dB, the device slightly above), luma 48.36 against 48.45, and the textured picture's 31.22, 35.15 and 35.13 against 31.23, 35.15
+and 35.13 (0.01 dB). The earlier 0.83 dB chroma miss was the standard rounding's, not the device's.
 
 ## The grid: any size, quality and format
 
