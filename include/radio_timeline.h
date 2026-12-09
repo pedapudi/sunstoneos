@@ -53,6 +53,19 @@ enum radio_timeline_kind {
     RADIO_TL_ECHO_REPLY, /* the IP task queues the reply: b frames then in the urgent lane */
     RADIO_TL_ECHO_WRITE, /* the owner takes the reply from the urgent lane: b frames then in the bulk lane */
     RADIO_TL_ECHO_SENT,  /* the write carrying the reply ended: b data frames in that write */
+    RADIO_TL_ECHO_IP,    /* in the list after ECHO_TAKE when core 0's load is kept (include/core_load.h): a the
+                          * sequence, b the request's time from hand-off to take in units of 10 us, and us not a time
+                          * but the IP task's microseconds running in it */
+    RADIO_TL_ECHO_IP_READY, /* as ECHO_IP: us the IP task's time ready but not running; b its time blocked, 10 us units */
+    /* Core 0's load over the phase that has just ended (include/core_load.h), kept in the list only. In these events us
+     * is not a time but the value named. Phase 0 is the time before the first phase or after the last. */
+    RADIO_TL_LOAD_SPAN,  /* a the phase, us its length in microseconds */
+    RADIO_TL_LOAD_NAME,  /* a task's name, once: a its index plus 128 for the second half, us its first 4 bytes, b
+                          * the next 2 */
+    RADIO_TL_LOAD_TASK,  /* a the task's index, b the phase, us its microseconds on core 0 less interrupts */
+    RADIO_TL_LOAD_IRQ,   /* a the phase, b the interrupt number (65535 the rest), us microseconds in it */
+    RADIO_TL_LOAD_IRQS,  /* a the phase, b the interrupt number, us how many were taken */
+    RADIO_TL_LOAD_IP,    /* a the phase, b 0 ready but not running, 1 blocked; us the IP task's microseconds so */
     RADIO_TL_KINDS
 };
 struct radio_timeline_event { uint32_t us; uint8_t kind, a; uint16_t b; };
@@ -90,7 +103,7 @@ struct radio_timeline_echo_window {
     struct radio_timeline_gap_head head; struct radio_timeline_event event[RADIO_TIMELINE_ECHO_WINDOW_EVENTS]; };
 /* An echo request the owner has handed to the IP task: state 1 at the IP task, 2 its reply taken for the radio, 3 the
  * reply in a write that has started; 0 a free entry. */
-struct radio_timeline_echo { uint32_t rx_us, rx_seq; uint8_t sequence, state, followed; };
+struct radio_timeline_echo { uint32_t rx_us, rx_seq, ip_us[3]; uint8_t sequence, state, followed; };
 /* The record section's trailer (a733_radio_result.h, flag bit 23): it ends the section, after the gaps (each its head
  * and events: the silences, the echo windows and the echo list) and the tail events. */
 struct radio_timeline_trailer {
@@ -99,6 +112,8 @@ struct radio_timeline_trailer {
 };
 struct radio_timeline {
     uint64_t (*now_us)(void);
+    /* The IP task's time running, ready and blocked on core 0 (core_load_ip), when the image keeps core 0's load. */
+    void (*ip_times)(uint32_t us[3]);
     uint64_t origin_us;
     /* The frame stream's origin (radio.c lan_origin) on this timeline, UINT32_MAX before it: the peer's clock exchange
      * names the same instant (tools/lan_peer.py). */
@@ -119,9 +134,9 @@ struct radio_timeline {
     struct radio_timeline_event echo[RADIO_TIMELINE_ECHO_EVENTS];
     struct radio_timeline_event ring[RADIO_TIMELINE_EVENTS];
 };
-static inline void radio_timeline_start(struct radio_timeline *t,uint64_t (*now_us)(void))
+static inline void radio_timeline_start(struct radio_timeline *t,uint64_t (*now_us)(void),void (*ip_times)(uint32_t us[3]))
 {
-    memset(t,0,sizeof(*t));t->now_us=now_us;t->origin_us=now_us();t->stream_origin_us=UINT32_MAX;t->started=1;
+    memset(t,0,sizeof(*t));t->now_us=now_us;t->ip_times=ip_times;t->origin_us=now_us();t->stream_origin_us=UINT32_MAX;t->started=1;
 }
 static inline uint32_t radio_timeline_us(const struct radio_timeline *t){return (uint32_t)(t->now_us()-t->origin_us);}
 /* The oldest event the ring still holds whole. */
@@ -209,6 +224,7 @@ static inline void radio_timeline_echo(struct radio_timeline *t,unsigned kind,un
         }
         o[k]=(struct radio_timeline_echo){.rx_us=us,.rx_seq=seq,.sequence=(uint8_t)a,.state=1,
             .followed=t->phase==RADIO_TIMELINE_ECHO_PHASE};
+        if(t->ip_times)t->ip_times(o[k].ip_us);
     }else if(kind==RADIO_TL_ECHO_WRITE){
         int k=-1;
         for(unsigned i=0;i<RADIO_TIMELINE_ECHOES_OPEN;++i)
@@ -234,12 +250,30 @@ static inline void radio_timeline_echo(struct radio_timeline *t,unsigned kind,un
         }
     }
 }
+/* The IP task takes an echo request: its time running, ready and blocked since the owner handed the request on. The
+ * owner's entry is read from the IP task; the hand-off through the IP task's queue orders the entry's writing first. */
+static inline void radio_timeline_echo_take(struct radio_timeline *t,unsigned a,uint32_t us)
+{
+    const struct radio_timeline_echo *o=NULL;
+    for(unsigned i=0;i<RADIO_TIMELINE_ECHOES_OPEN;++i){
+        const struct radio_timeline_echo *e=&t->open[i];
+        if(e->state==1&&e->sequence==(uint8_t)a&&(!o||o->rx_us-e->rx_us<(uint32_t)INT32_MAX))o=e;
+    }
+    if(!o)return;
+    uint32_t now[3];t->ip_times(now);
+    const uint32_t run=now[0]-o->ip_us[0],ready=now[1]-o->ip_us[1],blocked=now[2]-o->ip_us[2];
+    if(t->phase==RADIO_TIMELINE_ECHO_PHASE){ /* the list alone: us is not a time */
+        radio_timeline_list(t,RADIO_TL_ECHO_IP,a,(us-o->rx_us)/10u,run);
+        radio_timeline_list(t,RADIO_TL_ECHO_IP_READY,a,blocked/10u,ready);
+    }
+}
 static inline void radio_timeline_log(struct radio_timeline *t,unsigned kind,unsigned a,unsigned b)
 {
     if(!t||!t->started)return;
     const uint32_t us=radio_timeline_us(t),seq=radio_timeline_put(t,kind,a,b,us);
     const int echo=kind>=RADIO_TL_ECHO_RX&&kind<=RADIO_TL_ECHO_SENT;
     if(echo&&t->phase==RADIO_TIMELINE_ECHO_PHASE)radio_timeline_list(t,kind,a,b,us);
+    if(kind==RADIO_TL_ECHO_TAKE&&t->ip_times)radio_timeline_echo_take(t,a,us);
     /* the IP task's and the client's */
     if(kind==RADIO_TL_ENQUEUE||kind==RADIO_TL_NET_SUBMIT||kind==RADIO_TL_IP_EVENT||kind==RADIO_TL_ECHO_TAKE||
        kind==RADIO_TL_ECHO_REPLY)return;

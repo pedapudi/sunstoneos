@@ -53,8 +53,8 @@ def main():
         echoes = sorted(g['silence_ms'] for g in decoded['gaps'] if g['direction'] == 'echo')
         assert echoes == [30, 40, 50] and all(g['phase'] == 'up_current' for g in decoded['gaps'] if g['direction'] == 'echo'), echoes
         listed = [g for g in decoded['gaps'] if g['direction'] == 'echo_list']
-        assert len(listed) == 1 and [e[1] for e in listed[0]['events'][:5]] == [
-            'echo_rx', 'echo_take', 'echo_reply', 'echo_write', 'echo_sent'], listed
+        assert len(listed) == 1 and [e[1] for e in listed[0]['events'][:7]] == [
+            'echo_rx', 'echo_take', 'echo_ip', 'echo_ip_ready', 'echo_reply', 'echo_write', 'echo_sent'], listed
         assert decoded['tail'] and decoded['tail'][-1][1] == 'phase'
     result = {"result": "passed" if run.returncode == 0 else "failed", "command": command,
               "exit_code": run.returncode,

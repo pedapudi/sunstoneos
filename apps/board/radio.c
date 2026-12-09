@@ -19,6 +19,7 @@ extern int ss_wifi_credential(const uint8_t **,size_t *,const uint8_t **,const u
 enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN };
 #ifdef SUNSTONE_A733_RADIO_IRQ
 #include "sunstone_deadline.h"
+#include "core_load.h"
 #ifdef SUNSTONE_RADIO_PROFILE
 struct a733_radio_profile a733_radio_profile;
 /* The profile of the upload phase, carried in the record's host timeout section in place of a timeout that did not
@@ -286,10 +287,38 @@ static void phase_close(struct board_radio *r,uint64_t now)
     p->transfers=u32(c[11]-r->phase_base[11]);
 #undef u32
 }
+/* Core 0's load over the phase that ends, into the timeline's list (include/core_load.h), when the image keeps it: the
+ * weak references are null in an image without apps/os/core_load.c. */
+extern void core_load_take(struct core_load_report *) __attribute__((weak));
+extern void core_load_ip(uint32_t us[3]) __attribute__((weak));
+static void load_follow(struct board_radio *r,unsigned ended)
+{
+    if(!core_load_take||!r->timeline.started)return;
+    static struct core_load_report load;
+    core_load_take(&load);
+    struct radio_timeline *t=&r->timeline;
+    radio_timeline_list(t,RADIO_TL_LOAD_SPAN,ended,0,load.span_us);
+    for(unsigned i=0;i<load.tasks;++i){
+        const unsigned index=load.task[i].index;
+        if(load.task[i].first)for(unsigned h=0;h<2u;++h){
+            const char *n=load.task[i].name+6u*h;uint32_t word;memcpy(&word,n,4);
+            radio_timeline_list(t,RADIO_TL_LOAD_NAME,index|h<<7,(unsigned)(uint8_t)n[4]|(unsigned)(uint8_t)n[5]<<8,word);
+        }
+        radio_timeline_list(t,RADIO_TL_LOAD_TASK,index,ended,load.task[i].us);
+    }
+    for(unsigned i=0;i<load.irqs;++i){
+        const unsigned id=load.irq[i].id<65535u?load.irq[i].id:65535u;
+        radio_timeline_list(t,RADIO_TL_LOAD_IRQ,ended,id,load.irq[i].us);
+        radio_timeline_list(t,RADIO_TL_LOAD_IRQS,ended,id,load.irq[i].count);
+    }
+    radio_timeline_list(t,RADIO_TL_LOAD_IP,ended,0,load.ip_ready_us);
+    radio_timeline_list(t,RADIO_TL_LOAD_IP,ended,1,load.ip_blocked_us);
+}
 static void phase_follow(struct board_radio *r,uint64_t now)
 {
     const unsigned phase=atomic_load_explicit(&r->lan_phase,memory_order_acquire);
     if(phase==r->phase_seen)return;
+    load_follow(r,r->phase_seen-1u<4u?r->phase_seen:0u);
     radio_timeline_log(&r->timeline,RADIO_TL_PHASE,phase,0);
     phase_close(r,now);
     r->phase_seen=phase;
@@ -319,7 +348,8 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
             aic8800_network_tx_depth(&r->session.sockets.network)?3u:0u;
         const uint64_t blocked=sunstone_deadline_now_us();
         if(!r->timeline.started){
-            radio_timeline_start(&r->timeline,sunstone_deadline_now_us);
+            radio_timeline_start(&r->timeline,sunstone_deadline_now_us,core_load_ip?core_load_ip:NULL);
+            load_follow(r,0); /* the load from here is the first phase's */
             r->session.transport.timeline=&r->timeline;r->session.sockets.network.timeline=&r->timeline;
         }
         phase_follow(r,blocked);

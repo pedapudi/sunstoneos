@@ -490,8 +490,11 @@ void aic8800_network_poll(struct aic8800_network *n)
 /* Invoked by the existing IP-task trace before its current event is processed.
  * The marker is appended after down processing, so its receipt fences earlier
  * RX/output events too. Future timer/output callbacks see offline until resume. */
+/* Core 0's load (include/core_load.h), in an image that keeps it: the IP task's event wait has returned. */
+extern void core_load_ip_event(void) __attribute__((weak));
 void aic8800_network_ip_event(unsigned event,void *data)
 {
+    if(core_load_ip_event)core_load_ip_event();
     struct aic8800_network *n=stack_owner;if(!n)return;
     /* Every return from the IP task's event wait passes here once: its wake count and the cores it woke on. */
     atomic_fetch_add_explicit(&n->ip_wakes,1,memory_order_relaxed);
