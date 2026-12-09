@@ -241,10 +241,12 @@ def decode_rate_info(value):
 def decode_station(raw):
     """The station section (struct a733_radio_station): the firmware's MM_GET_STA_INFO answers in order, and which
     followed the first upload, the stall probe and the second upload."""
-    values = struct.unpack('<8I4BI', raw)
-    rates, failed, (answers, first, stall, second) = values[:4], values[4:8], values[8:12]
-    kept = [{'tx_rate': decode_rate_info(rates[i]), 'tx_failed': failed[i]} for i in range(min(answers, 4))]
-    def pick(index): return kept[index - 1] if 0 < index <= len(kept) else None
+    values = struct.unpack('<8I4B4b', raw)
+    rates, failed, (answers, first, stall, second), rssi = values[:4], values[4:8], values[8:12], values[12:16]
+    count = min(answers, 4)
+    kept = [{'number': answers - count + 1 + i, 'tx_rate': decode_rate_info(rates[i]), 'tx_failed': failed[i],
+             'rx_rssi_dbm': rssi[i]} for i in range(count)]
+    def pick(number): return next((k for k in kept if k['number'] == number), None)
     return {'answers': answers, 'after_first_upload': pick(first), 'stall_probe': pick(stall),
             'after_second_upload': pick(second), 'all': kept}
 
@@ -460,6 +462,20 @@ def decode_transport_trace(raw):
         'controller_sdio_latch': bool(irq & 4) if irq & 2 else None,
         'controller_sdio_unmasked': bool(irq & 8) if irq & 2 else None, 'gic_masked': bool(irq & 16),
         'slowest_confirmed_id': slow_id or None, 'slowest_confirmation_ms': slow_ms if slow_id else None}
+
+
+def decode_stall_crumbs(esr, elr, far):
+    """The stalled upload's board failure (apps/board/radio.c stall_fail, site 0x90c): the owner's last three
+    MM_GET_STA_INFO answers, newest first, from the breadcrumbs' ESR, ELR and FAR words."""
+    if esr & 0xfff != 0x90c or esr >> 12 & 15 != 1:
+        raise ValueError('not the stalled upload failure')
+    bits = far | elr << 32 | (esr >> 16 & 0xff) << 64
+    def sample(word):
+        rssi = word >> 16 & 0xff
+        return {'tx_format': TX_FORMATS[word >> 4 & 7], 'tx_mcs': word & 15, 'tx_bandwidth_mhz': 20 << (word >> 7 & 3),
+                'tx_failed_since_previous': word >> 9 & 127, 'rx_rssi_dbm': rssi - 256 if rssi & 128 else rssi}
+    count = esr >> 24 & 127
+    return {'answers': count, 'newest_first': [sample(bits >> 24 * i & 0xffffff) for i in range(min(count, 3))]}
 
 
 if __name__ == '__main__':

@@ -179,16 +179,16 @@ struct a733_radio_flow {
     uint8_t stall_depth, depth, last_wait_reason, last_tx, last_rx, max_tx, max_rx, flags;
 };
 _Static_assert(sizeof(struct a733_radio_flow)==80,"flow section");
-/* The station section (head flags bit 18; after the flow section, the last): the firmware's answers to
- * MM_GET_STA_INFO_REQ for the access point's station, in the order they came (aic8800_wifi.h answer): rate, the
- * rate_info of its transmissions (hal_desc.h union rwnx_rate_ctrl_info), and failed, its failed transmissions. answers:
- * how many came (the first four are kept). first, stall, second: which answer, as its index plus one (0 none), followed
- * the local exchange's first upload (reference flow control), the stall probe, and the second upload (current flow
- * control). */
+/* The station section (head flags bit 18; after the flow section, the last): the firmware's last answers to
+ * MM_GET_STA_INFO_REQ for the access point's station, oldest first (aic8800_wifi.h answer): rate, the rate_info of its
+ * transmissions (hal_desc.h union rwnx_rate_ctrl_info), failed, its failed transmissions, and rssi, the RSSI of the
+ * frames received from the access point (dBm). answers: how many came (at most 255 counted), the last four kept.
+ * first, stall, second: which answer, as its number counting from 1 (0 none), followed the local exchange's first
+ * upload (reference flow control), the stall probe, and the second upload (current flow control). */
 struct a733_radio_station {
     uint32_t rate[4], failed[4];
     uint8_t answers, first, stall, second;
-    uint32_t reserved;
+    int8_t rssi[4];
 };
 _Static_assert(sizeof(struct a733_radio_station)==40,"station section");
 #define A733_RADIO_DATA_COMPLETE 1u

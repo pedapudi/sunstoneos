@@ -182,6 +182,8 @@ static int event_work(void *cookie)
     else if(!stopping&&r->stage!=ONLINE&&r->stage!=SCANNED&&r->stage!=DOWN)until=event_min(until,r->config.startup_deadline_us);
     /* The address stage's bound wakes the owner itself; no DHCP retransmission has to come first. */
     if(!stopping&&r->stage==ONLINE&&r->config.address)until=event_min(until,r->operation_deadline);
+    /* The data stage's station sample (station_poll). */
+    if(!stopping&&r->sample_due){if(r->sample_due<=now)return 1;until=event_min(until,r->sample_due);}
     if(stopping&&r->stage!=DOWN&&!a733_radio_platform_clean(p))until=event_min(until,p->deadline);
     /* The publisher always knows this immutable owner handle. Registering
      * before this acquire check preserves readiness published before sleep. */
@@ -695,9 +697,13 @@ static void flow_record(struct board_radio *r)
     a733_radio_report_flow(&r->report,&flow);
     const struct aic8800_wifi *w=&r->session.wifi;
     if(w->answers){
-        struct a733_radio_station s={.answers=w->answers,.first=r->station_index[0],.stall=t->probe.answer,
-            .second=r->station_index[1]};
-        for(unsigned i=0;i<4u&&i<w->answers;++i){s.rate[i]=w->answer[i].rate;s.failed[i]=w->answer[i].failed;}
+        struct a733_radio_station s={.answers=(uint8_t)(w->answers<255u?w->answers:255u),.first=r->station_index[0],
+            .stall=t->probe.answer,.second=r->station_index[1]};
+        const unsigned count=w->answers<AIC8800_WIFI_ANSWERS?w->answers:AIC8800_WIFI_ANSWERS;
+        for(unsigned i=0;i<count;++i){
+            const unsigned k=(w->answers-count+i)%AIC8800_WIFI_ANSWERS;
+            s.rate[i]=w->answer[k].rate;s.failed[i]=w->answer[k].failed;s.rssi[i]=w->answer[k].rssi;
+        }
         a733_radio_report_station(&r->report,&s);
     }
 }
@@ -762,35 +768,96 @@ static void timing_window(struct board_radio *r,int done)
 /* The local exchange's two uploads (config.lan): the first runs with the transport's reference flow control, the second
  * with its current one. After each, the client asks (station_wanted) and the owner sends MM_GET_STA_INFO_REQ through the
  * Wi-Fi worker; the answer goes to the client (station_done) and, after the first, the transport changes to its current
- * flow control with the stall probe unused. A request refused while the worker is busy is tried at the next pass. */
+ * flow control with its stall probe ready to run again. A request refused while the worker is busy is tried at the next pass.
+ *
+ * From the first upload to the exchange's end the owner also asks every SAMPLE_US, about the time TCP's rate takes to
+ * settle at a round trip of tens of milliseconds, so the samples follow the firmware's rate control as it changes. If no
+ * data frame goes to the chip for STALL_FAIL_MS while frames wait, the upload has stalled (runs 3d0af815 to b28da977
+ * stopped for good within 2.4 s and never resumed; an upload moving at all sends a frame every few milliseconds). That
+ * is before the held frame's own 2 s deadline (the profile's tx_timeout_us), after which the transport fails and this
+ * pass no longer runs. The owner then fails the board with its last three samples, which
+ * the breadcrumbs keep through the watchdog reset that loses the DRAM record. */
 #define LAN_UPLOADS 2u /* the local exchange's uploads: reference flow control, then current */
+#define SAMPLE_US 250000u
+#define SAMPLE_BUSY_US 10000u
+#define STALL_FAIL_MS 1500u
+/* One answer in 24 bits: bits 3:0 the transmit MCS or legacy rate index, 6:4 the format (hal_desc.h FORMATMOD_*), 8:7
+ * the bandwidth (20 MHz << n), 15:9 the failed transmissions since the previous answer (at most 127), 23:16 the RSSI
+ * of received frames (dBm, two's complement). */
+static uint32_t sample_word(const struct board_radio *r,uint32_t rate,uint32_t failed,int8_t rssi)
+{
+    const uint32_t more=failed>=r->sample_failed?failed-r->sample_failed:127u;
+    return (rate&15u)|(rate>>11&7u)<<4|(rate>>7&3u)<<7|(more<127u?more:127u)<<9|(uint32_t)(uint8_t)rssi<<16;
+}
+/* The stalled upload's failure: site 0x90c in the board group. The three samples, newest first, fill 72 bits: bits
+ * 31:0 in the value (FAR), 63:32 in the caller (ELR), 71:64 in ESR bits 23:16; ESR bits 30:24 hold the answers packed
+ * (at most 127). tools/radio_result.py decode_stall_crumbs reads them back. */
+#ifdef SUNSTONE_A733_RADIO_IRQ
+extern void board_fail_at(uint32_t site,uint32_t value,const void *caller) __attribute__((weak));
+static void stall_fail(struct board_radio *r)
+{
+    if(!board_fail_at)return; /* a composition without the board's failure record (the host model) */
+    const uint64_t low=(uint64_t)r->samples[0]|(uint64_t)r->samples[1]<<24|(uint64_t)(r->samples[2]&0xffffu)<<48;
+    const uint32_t aux=(r->samples[2]>>16&0xffu)|(uint32_t)(r->sample_count&127u)<<8;
+    board_fail_at(1u<<12|0x90cu|aux<<16, /* SUNSTONE_CRUMB_FAIL_BOARD */
+        (uint32_t)low,(const void *)(uintptr_t)(uint32_t)(low>>32));
+    atomic_store_explicit(&r->sampling,0,memory_order_release);r->sample_due=0; /* once */
+}
+#endif
+/* Ask the firmware for the station's statistics through the Wi-Fi worker; 1 if sent. */
+static int station_ask(struct board_radio *r)
+{
+    struct aic8800_sdio_transport *t=&r->session.transport;struct aic8800_wifi *w=&r->session.wifi;
+    /* The transport's clock, which the worker's deadlines use. */
+    const uint64_t now=t->card?t->card->host->last_now:0u;uint64_t until=0;
+    if(t->wifi!=w||!now||!a733_deadline_after(now,w->confirm_ticks,&until))return 0;
+    if(until>t->deadline)until=t->deadline;
+    return aic8800_wifi_probe(w,t,now,until);
+}
 static void station_poll(struct board_radio *r)
 {
     struct aic8800_sdio_transport *t=&r->session.transport;struct aic8800_wifi *w=&r->session.wifi;
     if(!r->flow_set){r->flow_set=1;t->flow_reference=r->config.lan?1u:0u;}
+    if(w->answers!=r->sample_seen&&w->answers){
+        const unsigned k=(w->answers-1u)%AIC8800_WIFI_ANSWERS;
+        const uint32_t word=sample_word(r,w->answer[k].rate,w->answer[k].failed,w->answer[k].rssi);
+        r->sample_seen=w->answers;r->sample_failed=w->answer[k].failed;
+        r->samples[2]=r->samples[1];r->samples[1]=r->samples[0];r->samples[0]=word;
+        if(r->sample_count<127u)++r->sample_count;
+    }
+    const int idle=w->state==AIC8800_WIFI_READY&&!w->probing;
+    if(r->station_asking&&idle)r->station_asking=0;
     const unsigned wanted=atomic_load_explicit(&r->station_wanted,memory_order_acquire);
-    if(!wanted||wanted>LAN_UPLOADS||atomic_load_explicit(&r->station_done,memory_order_relaxed)>=wanted)return;
-    const unsigned i=wanted-1u;
-    if(r->station_asking){
-        if(w->state!=AIC8800_WIFI_READY||w->probing)return;
-        r->station_asking=0;
-        const unsigned k=r->station_index[i];
-        if(k&&k<=AIC8800_WIFI_ANSWERS&&w->answers>=k){r->station_rate[i]=w->answer[k-1u].rate;r->station_failed[i]=w->answer[k-1u].failed;}
-        if(wanted==1u){t->flow_reference=0;t->probe.stage=0;t->flow.hold_since=0;}
-        atomic_store_explicit(&r->station_done,wanted,memory_order_release);return;
+    if(wanted&&wanted<=LAN_UPLOADS&&atomic_load_explicit(&r->station_done,memory_order_relaxed)<wanted){
+        const unsigned i=wanted-1u,k=r->station_index[i];
+        if(k&&!r->station_asking){
+            if(w->answers>=k&&w->answers-k<AIC8800_WIFI_ANSWERS){
+                const unsigned at=(k-1u)%AIC8800_WIFI_ANSWERS;r->station_rate[i]=w->answer[at].rate;r->station_failed[i]=w->answer[at].failed;}
+            if(wanted==1u){t->flow_reference=0;t->probe.stage=0;t->flow.hold_since=0;}
+            atomic_store_explicit(&r->station_done,wanted,memory_order_release);
+        }else if(!k&&!r->station_asking){
+            const uint32_t next=w->answers+1u;
+            if(station_ask(r)){r->station_asking=1;r->station_index[i]=(uint8_t)(next<255u?next:255u);}
+            /* Busy with another command or a held record: the next pass asks again. Otherwise (no station link, say)
+             * there is nothing to ask, and the exchange goes on with an empty report. */
+            else if(!(w->initialized&&w->owner==t&&(w->state!=AIC8800_WIFI_READY||w->held||w->station_held))){
+                if(wanted==1u){t->flow_reference=0;t->probe.stage=0;t->flow.hold_since=0;}
+                atomic_store_explicit(&r->station_done,wanted,memory_order_release);
+            }
+        }
     }
-    /* The transport's clock, which the worker's deadlines use. */
-    const uint64_t now=t->card?t->card->host->last_now:0u;uint64_t until=0;
-    if(t->wifi==w&&now&&a733_deadline_after(now,w->confirm_ticks,&until)){
-        if(until>t->deadline)until=t->deadline;
-        const unsigned next=w->answers+1u;
-        if(aic8800_wifi_probe(w,t,now,until)){r->station_asking=1;r->station_index[i]=(uint8_t)(next<255u?next:255u);return;}
+#ifdef SUNSTONE_A733_RADIO_IRQ
+    if(!atomic_load_explicit(&r->sampling,memory_order_acquire)||atomic_load_explicit(&r->data_done,memory_order_acquire)){
+        r->sample_due=0;return;}
+    const uint64_t us=sunstone_deadline_now_us();
+    if(!r->sample_due)r->sample_due=us;
+    if(us>=r->sample_due){
+        if(!r->station_asking&&station_ask(r)){r->station_asking=2;r->sample_due=us+SAMPLE_US;}
+        else r->sample_due=us+SAMPLE_BUSY_US;
     }
-    /* Busy with another command or a held record: the next pass asks again. Otherwise (no station link, say) there is
-     * nothing to ask, and the exchange goes on with an empty report. */
-    if(w->initialized&&w->owner==t&&(w->state!=AIC8800_WIFI_READY||w->held||w->station_held))return;
-    if(wanted==1u){t->flow_reference=0;t->probe.stage=0;t->flow.hold_since=0;}
-    atomic_store_explicit(&r->station_done,wanted,memory_order_release);
+    const uint64_t tpm=t->config.ticks_per_ms?t->config.ticks_per_ms:1u;
+    if(r->flow.passes&&r->platform.host.last_now-r->flow.last_tx_us>=(uint64_t)STALL_FAIL_MS*tpm)stall_fail(r);
+#endif
 }
 /* The address stage once the network has started. The client's resolve waits in the network service for the lease and
  * then queries the leased DNS server. When it has replied, a lease still held is taken offline through the IP task's
@@ -1494,7 +1561,7 @@ static void lan_reply(struct board_radio *r,const struct sunstone_net_reply *rep
     case LAN_CONNECT:d->us_connect=elapsed_us(r->lan_at,now);r->lan_step=LAN_GO;break;
     case LAN_GO:
         if(reply->bytes!=1u||reply->payload[0]!='G'){d->flags|=A733_RADIO_DATA_MALFORMED;r->lan_step=LAN_CLOSE;break;}
-        r->lan_bytes=0;r->lan_step=LAN_UP;break;
+        r->lan_bytes=0;r->lan_step=LAN_UP;atomic_store_explicit(&r->sampling,1,memory_order_release);break;
     case LAN_UP:
         r->lan_bytes+=lan_taken(reply,LAN_UP_BYTES-r->lan_bytes);
         if(r->lan_bytes==LAN_UP_BYTES){

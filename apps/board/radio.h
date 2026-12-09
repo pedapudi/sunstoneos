@@ -161,11 +161,19 @@ struct board_radio {
      * statistics and the client sends them to the peer. lan_round: uploads done. station_wanted (client) and
      * station_done (owner): the round asked for and answered. station_rate, station_failed: each round's answer, written
      * by the owner before station_done. The owner's own: flow_set once it has chosen the reference flow control,
-     * station_asking while its request is in flight, station_index each round's answer index plus one. */
+     * station_asking what its request in flight is for (0 none, 1 a round, 2 a sample), station_index each round's
+     * answer number (counting from 1).
+     * From the first upload to the exchange's end (sampling, set by the client) the owner also asks every
+     * SAMPLE_US (radio.c station_poll): sample_due, the next, on the deadline clock. Every answer goes into samples,
+     * newest first, packed as radio.c sample_word does, with sample_seen the answers taken, sample_failed the last
+     * failure count and sample_count the answers packed. A stall fails the board with the samples (radio.c stall_fail),
+     * so that they survive the watchdog in the breadcrumbs. */
     unsigned lan_round;
-    atomic_uint station_wanted,station_done;
+    atomic_uint station_wanted,station_done,sampling;
     uint32_t station_rate[2],station_failed[2];
-    uint8_t flow_set,station_asking,station_index[2];
+    uint8_t flow_set,station_asking,station_index[2],sample_count;
+    uint64_t sample_due;
+    uint32_t sample_seen,sample_failed,samples[3];
     uint8_t lan_peer[4],lan_head[16];
     uint64_t lan_handle,lan_at,lan_origin,lan_until;
     /* The data stage's time split (struct a733_radio_timing): the owner's running wait counts, in microseconds where

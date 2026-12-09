@@ -364,7 +364,7 @@ int main(int argc,char **argv)
     assert(!transport.power.asleep&&awake_count==5&&awake_writes[4]==0x11&&transport.power.wakes==3);
     chip.enabled=0;chip.woke=0;m.now+=2000;
     /* The reference flow control (flow_reference, as at run 2ce0ccea): with the same 16 frames in the chip and 24
-     * buffers free, the frame goes, since only the reserve holds a frame; the stall probe does not run. */
+     * buffers free, the frame goes, since only the reserve holds a frame, and with no hold no stall probe runs. */
     chip.enabled=1;chip.pool=40;chip.queued=AIC8800_FRAME_CAP;chip.received=chip.wedged=chip.woke=chip.asleep=0;
     transport.flow_reference=1;
     {const unsigned before=sent_data;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+3000));
@@ -394,7 +394,7 @@ int main(int argc,char **argv)
      message(answer,0x76,parameters,12);rx(answer,sizeof(answer));}
     for(unsigned i=0;i<1000&&wifi.state!=AIC8800_WIFI_READY;++i)step();
     assert(wifi.probe_answered&&wifi.state==AIC8800_WIFI_READY&&wifi.link==AIC8800_WIFI_ASSOCIATED_OPEN);
-    assert(wifi.answers==1u&&wifi.answer[0].rate==0x2c0bu&&wifi.answer[0].failed==77u);
+    assert(wifi.answers==1u&&wifi.answer[0].rate==0x2c0bu&&wifi.answer[0].failed==77u&&!wifi.answer[0].rssi);
     bus_done();assert(sent_data==probe_sent+1&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);
     idle();chip.enabled=0;chip.queued=0;m.now+=2000;
     /* A frame held at the reserve for its whole deadline while the chip delivers nothing: the chip has wedged, and

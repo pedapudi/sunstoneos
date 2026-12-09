@@ -92,12 +92,13 @@ struct aic8800_wifi {
     /* A liveness request (aic8800_wifi_probe) in flight, which leaves the link up for data; and set when the firmware
      * confirms one. */
     uint8_t probing, probe_answered;
-    /* Each answer to a probe in turn (the first AIC8800_WIFI_ANSWERS kept), and how many came: the firmware's
-     * rate_info for the station's transmissions (hal_desc.h union rwnx_rate_ctrl_info: MCS bits 6:0, bandwidth 8:7,
-     * guard interval and preamble 10:9, format 13:11, retries 31:29) and its count of failed transmissions. */
+    /* The answers to probes, the last AIC8800_WIFI_ANSWERS kept (answer n, counting from 0, at n % AIC8800_WIFI_ANSWERS),
+     * and how many came: the firmware's rate_info for the station's transmissions (hal_desc.h union
+     * rwnx_rate_ctrl_info: MCS bits 6:0, bandwidth 8:7, guard interval and preamble 10:9, format 13:11, retries
+     * 31:29), its count of failed transmissions, and the RSSI of the frames it received from the access point (dBm). */
 #define AIC8800_WIFI_ANSWERS 4u
-    struct { uint32_t rate, failed; } answer[AIC8800_WIFI_ANSWERS];
-    uint8_t answers;
+    struct { uint32_t rate, failed; int8_t rssi; } answer[AIC8800_WIFI_ANSWERS];
+    uint32_t answers;
     uint8_t initialized, phase, mac[6], max_vifs, vif, scan_done, held;
     uint8_t request[512], last_cfm[1024], frame[AIC8800_WIFI_FRAME_BYTES];
 };

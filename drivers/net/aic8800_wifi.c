@@ -372,8 +372,11 @@ enum aic8800_codec_result aic8800_wifi_response(struct aic8800_wifi *w,const voi
     } else if(w->phase==SCAN) {
         w->summary.accepted=1;w->command_deadline=0;finish_scan(w);return AIC8800_CODEC_OK;
     } else if(w->phase==PROBE) {
-        if(w->answers<AIC8800_WIFI_ANSWERS){w->answer[w->answers].rate=le32(p);w->answer[w->answers].failed=le32(p+4);}
-        if(w->answers<255u)++w->answers;
+        if(w->answers<UINT32_MAX){
+            const unsigned k=w->answers%AIC8800_WIFI_ANSWERS;
+            w->answer[k].rate=le32(p);w->answer[k].failed=le32(p+4);w->answer[k].rssi=r->parameter_bytes>8?(int8_t)p[8]:0;
+            ++w->answers;
+        }
         w->probe_answered=1;w->probing=0;w->state=AIC8800_WIFI_READY;w->command_deadline=0;return AIC8800_CODEC_OK;
     }
     ++w->phase;w->command_deadline=0;w->state=AIC8800_WIFI_PREPARING;return AIC8800_CODEC_OK;

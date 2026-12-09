@@ -116,7 +116,7 @@ struct aic8800_sdio_transport {
     struct { uint8_t stage, index, before[4], after[4], wake_reads, flags, answer; } probe;
     /* Set by the owner: data flow control as it was at run 2ce0ccea (the last upload of 4 MiB that completed), for a
      * comparison with the current one in one image. A data frame goes whenever the chip's free count is above the
-     * reserve; no frame cap, no stall probe, and a frame late for buffers is only dropped. probe.answer: the stall
+     * reserve; no frame cap. probe.answer: the stall
      * probe's answer, as its index in the Wi-Fi worker's answers plus one (0 none asked). */
     uint8_t flow_reference;
     /* The host-awake handshake (aic8800_sdio_transport.c, power control): whether the runtime's start sequence is still
