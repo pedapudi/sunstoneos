@@ -682,7 +682,8 @@ static int event_step(struct a733_xhci *x)
     unsigned type=(control>>10)&63;
     /* Release the consumed event before callbacks. No callback may reenter. */
     if(++x->event_index==A733_XHCI_EVENT_TRBS){x->event_index=0;x->event_cycle^=1;}
-    if(x->irq_mode)++x->irq_events;
+    x->irq_last_type=type;
+    if(x->irq_mode){++x->irq_events;++x->irq_service_events;}
     else if(!wr64(x,x->runtime+0x38,x->event_pa+16*x->event_index+8))return -1;
     if(type==32)return transfer_event(x,&event)?1:-1;
     if(type==33)return command_event(x,&event)?1:-1;
@@ -1493,7 +1494,8 @@ int a733_xhci_interrupt_begin(struct a733_xhci *x)
        !rd(x,x->runtime+0x20,&iman)||!(iman&2)||
        !wr(x,x->operational+4,BIT(3))||!wr(x,x->runtime+0x20,iman|1)||
        !rd(x,x->runtime+0x20,&iman)||!(iman&2)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
-    x->irq_service=1;x->irq_events=0;x->irq_asserted=!!(status&BIT(3));return 1;
+    x->irq_service=1;x->irq_events=0;x->irq_asserted=!!(status&BIT(3));
+    x->irq_previous_events=x->irq_service_events;x->irq_service_events=0;x->irq_from_start=0;return 1;
 failed:fault(x);return -1;
 }
 int a733_xhci_interrupt_start(struct a733_xhci *x)
@@ -1512,7 +1514,8 @@ int a733_xhci_interrupt_start(struct a733_xhci *x)
        !wr(x,x->operational,command|BIT(2))||
        !rd(x,x->operational,&command)||command!=5){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     /* Own the startup backlog even when no CPU interrupt was delivered. */
-    x->irq_mode=1;x->irq_service=1;x->irq_events=0;x->irq_asserted=!!(iman&1);return 1;
+    x->irq_mode=1;x->irq_service=1;x->irq_events=0;x->irq_asserted=!!(iman&1);
+    x->irq_previous_events=x->irq_service_events;x->irq_service_events=0;x->irq_from_start=1;return 1;
 failed:fault(x);return -1;
 }
 int a733_xhci_interrupt_finish(struct a733_xhci *x)
@@ -1533,7 +1536,14 @@ int a733_xhci_interrupt_finish(struct a733_xhci *x)
     if(x->irq_events){
         if(!wr64(x,x->runtime+0x38,(x->event_pa+16*x->event_index)|8)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         x->irq_events=0;
-    }else if(x->irq_asserted){if(!x->fault_line)x->fault_line=__LINE__;goto failed;} /* IP without an owned event is uncertain. */
+    }else if(x->irq_asserted){ /* IP without an owned event is uncertain. */
+        uint32_t im=0,erdp=0;(void)rd(x,x->runtime+0x20,&im);(void)rd(x,x->runtime+0x38,&erdp);
+        const unsigned previous=x->irq_previous_events<63?x->irq_previous_events:63;
+        x->irq_fault=UINT32_C(0x80000000)|(im&3u)|((status>>3)&1u)<<2|((status>>4)&1u)<<3|(x->event_index&31u)<<4|
+            (x->event_cycle&1u)<<9|(x->events[x->event_index].control&1u)<<10|(x->irq_last_type&63u)<<11|previous<<17|
+            (x->irq_from_start&1u)<<23|(((erdp-(uint32_t)x->event_pa)>>4)&31u)<<24|((erdp>>3)&1u)<<29;
+        if(!x->fault_line)x->fault_line=__LINE__;goto failed;
+    }
     if(!barrier(x)||!rd(x,x->runtime+0x20,&iman)||!(iman&2)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     ready=(x->events[x->event_index].control&1)==x->event_cycle;
     x->irq_service=0;x->irq_asserted=0;

@@ -569,6 +569,9 @@ stopped:
 #else
     /* A refused endpoint-0 completion is reported as itself (a733_usb2_native control_refused), the loss line in aux. */
     if(board.host.platform.fault_revoked&&!board.host.control_refused)host_failure_report(stop_value);
+    /* An interrupt with no owned event is reported as the service's state (a733_xhci irq_fault), the xHCI line in aux. */
+    else if(board.host.core.irq_fault)
+        usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(board.host.core.fault_line&0x7fffu)<<16,board.host.core.irq_fault,SUNSTONE_CRUMB_HERE());
     else if(board.host.control_refused)
         usb_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD)|(board.host.lost_line&0x7fffu)<<16,board.host.control_refused,SUNSTONE_CRUMB_HERE());
     /* aux: the xHCI guard's first refusal (a733_xhci guard_fault) in bits 2:0, then the state word's bits 11:0. */

@@ -138,6 +138,12 @@ struct a733_xhci {
      * the liveness call, 3 the deadline before it, 4 the provider's liveness was neither 0 nor 1, 5 the counter, lifetime
      * or deadline after it. */
     unsigned guard_fault;
+    /* The interrupt service's state when it found the interrupt asserted with no owned event (bit 31 set), for the same
+     * report: IMAN IP and IE (1:0), USBSTS EINT and PCD at finish (3:2), the event index (8:4) and cycle (9), the cycle
+     * bit of the TRB there (10), the last consumed event's type (16:11), the previous service's event count (22:17),
+     * whether this service began from interrupt_start (23), ERDP's dequeue index (28:24) and EHB (29). */
+    uint32_t irq_fault;
+    unsigned irq_last_type,irq_service_events,irq_previous_events,irq_from_start;
     unsigned context_bytes,scratchpads,cap_slots,cap_ports,usb2_port,ext_cursor,ext_steps,speed;
     unsigned command_index,command_cycle,event_index,event_cycle,command_kind,command_device,default_device;
     unsigned port_reset,connected,extra_endpoint_owner,require_ss,usb3_port,usb3_slot_type,usb3_seen;
