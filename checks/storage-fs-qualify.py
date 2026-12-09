@@ -29,10 +29,10 @@ BASE, PART_SECTORS, AU = 32768, 131072, 128
 MIB = 1 << 20
 
 
-def build(out, qualify_source, name):
+def build(out, qualify_source, name, fat=ROOT / 'drivers/storage/fat32_rw.c'):
     binary = out / name
     subprocess.run([str(harness.CLANG), '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *harness.SANITIZE, '-I', str(ROOT / 'include'), '-I', str(APP),
-                    str(ROOT / 'checks/storage-fs-qualify.c'), str(qualify_source), str(ROOT / 'drivers/storage/fat32_rw.c'),
+                    str(ROOT / 'checks/storage-fs-qualify.c'), str(qualify_source), str(fat),
                     str(ROOT / 'drivers/storage/sunstone_fs.c'), '-o', str(binary)], check=True)
     return binary
 
@@ -65,7 +65,9 @@ def main():
     assert 'functional step=0 errno=0' in text and 'remounts=2' in text, text
     want = host.expected_functional()
     assert f"hash {want['func_hash']}" in text and f"repl {want['func_repl_hash']}" in text, text
-    for line in re.findall(r'^rate .*', text, re.M):
+    started, busy = map(int, re.search(r'runs started=(\d+) busy_polls=(\d+)', text).groups())
+    assert started > 50 and busy > 0, 'the write-behind path did not run: ' + text    # the model asserts that no other device call overlaps a run
+    for line in re.findall(r'^(?:rate|paced) .*', text, re.M):
         assert 'status=0 mismatches=0' in line, line
     print(text.strip())
 
@@ -107,6 +109,17 @@ def main():
     m = re.search(r'lost=(\d+)', text)
     assert m and int(m.group(1)) > 0, 'the sweep did not catch a marker written before its data was durable: ' + text.splitlines()[-1]
     print('mutant caught:', text.strip().splitlines()[-1])
+    # the mutant that lets the next device call overlap a write-behind run: the model refuses it
+    fat = (ROOT / 'drivers/storage/fat32_rw.c').read_text()
+    old = 'int settled = settle(v);\n    if (settled) return settled;\n    while (count) {'
+    assert fat.count(old) == 1
+    enter = 'int settled = settle(v);                  /* the owner\'s transaction begins only when no write-behind run is in its way */\n    if (settled) return settled;\n'
+    assert fat.count(enter) == 1
+    (out / 'fat32_rw_mutant.c').write_text(fat.replace(old, 'while (count) {').replace(enter, ''))
+    obinary = build(out, APP / 'qualify.c', 'qualify-overlap', out / 'fat32_rw_mutant.c')
+    r = subprocess.run([str(obinary), 'functional', str(base), str(BASE), str(PART_SECTORS), str(AU), str(out / 'overlap.img')], capture_output=True, text=True, env=harness.environment())
+    assert r.returncode == 5 and 'while a write-behind run is under way' in r.stderr, 'the overlap was not caught: %s %s' % (r.returncode, r.stderr[-300:])
+    print('overlap mutant caught')
     print('the file API passes the functional steps; every cut leaves a mountable volume with the fsynced bytes intact')
 
 

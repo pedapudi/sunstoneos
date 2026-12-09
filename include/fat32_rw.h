@@ -62,6 +62,13 @@ struct fwr_device {
     int (*transaction)(void *, unsigned event, unsigned operation, uint32_t *token);
     int (*write_classified)(void *, uint64_t sector, uint32_t count,
                             const uint8_t *buffer, unsigned phase, uint32_t token);
+    /* Optional write-behind for file data. write_start hands the device one run of sectors to write from `buffer`, which the
+     * caller leaves untouched until write_status returns nonzero, and returns 1 when the run is under way, 0 when the device
+     * cannot take it now (the service then writes it synchronously). write_status returns 0 while the run is being written,
+     * 1 when it is written, -1 when it failed; with wait nonzero it first blocks until the run has finished. One run is under
+     * way at a time, and no other device call is made until it has finished. Supply both hooks or neither. */
+    int (*write_start)(void *, uint64_t sector, uint32_t count, const uint8_t *buffer, uint32_t token);
+    int (*write_status)(void *, int wait);
 };
 #define FWR_DEFAULT_AU_SECTORS 128u
 
@@ -109,6 +116,7 @@ struct fwr_volume {
     uint64_t dir_cached;
     uint8_t dir_sector[FWR_SECTOR];
     struct fwr_file *files;
+    struct fwr_file *flushing;             /* the file whose data the device is writing behind the caller (write_start) */
     struct fwr_wear wear;
     uint32_t volume_flag_fat1;             /* last FAT[1] value written */
     uint64_t dir_generation;               /* counts directory sector writes; a read cursor older than this re-resolves */
@@ -140,6 +148,10 @@ struct fwr_file {
     struct fwr_run runs[FWR_MAX_RUNS];           /* reserved, not yet chained, in file order */
     uint32_t run_count;
     uint8_t replace_pending;                     /* FWR_O_REPLACE not yet published */
+    /* A write-behind run (volume->flushing == this file): the buffer holds its bytes from the start up to file offset flight_to,
+     * and nothing moves until the device has finished; then the rest slides to the start. */
+    uint64_t flight_to, flight_sector;
+    uint32_t flight_sectors;
 };
 
 /* Mount. A volume whose FAT[1] dirty flag is set is recovered first (needs recovery_bitmap). */
@@ -167,9 +179,14 @@ int fwr_open(struct fwr_volume *, struct fwr_file *, const char *path, unsigned 
 /* Buffers up to n bytes without touching the card and returns the number accepted (the
  * buffer may be full). */
 size_t fwr_write(struct fwr_file *, const void *data, size_t n);
-/* Writer-task call: flushes aligned data when at least one allocation unit is buffered, or
- * everything when force is set. Returns bytes flushed or a negative status. */
+/* Writer-task call. With force it writes everything buffered and returns when the card has it. Otherwise it flushes aligned
+ * data once at least one flush unit is buffered; on a device with write-behind (write_start) it only starts the run, never waits
+ * for the card, and finishes an earlier run that the device has completed, so the caller goes on filling the buffer while the
+ * card writes. Returns the bytes whose write finished in this call or a negative status. */
 int64_t fwr_service(struct fwr_file *, int force);
+/* Blocks until the volume's write-behind run, if any, has finished and the buffer space it held is free again. Returns 0 or a
+ * negative status (the failed run's file is latched). A caller whose fwr_write took nothing calls this, then fwr_service. */
+int fwr_wait(struct fwr_file *);
 /* Makes everything written so far durable (data, FAT, directory entry). */
 int fwr_sync(struct fwr_file *);
 /* Syncs, commits a replace, releases unused reservations. The file object is closed even on error. */

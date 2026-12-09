@@ -9,7 +9,7 @@ import struct
 
 TAG = 0x5346515445535421
 COUNTER_HZ = 24_000_000
-RESULT_BYTES = 1024
+RESULT_BYTES = 1536
 SEED_FUNC, SEED_REPL, SEED_CUT = 0x46, 0x52, 0x43
 FIRST_PIECES = (1, 511, 512, 513, 4096, 65536, 100003, 1048576, 1048583)
 SECOND_PIECES = (777, 3, 262144, 1000003)
@@ -20,7 +20,8 @@ CUT_STATUS = {0x10: 'no data file', 0x11: 'no marker records', 0x12: 'data file 
 STATUS = {1: 'bounds refused', 2: 'flush region refused', 3: 'no block device', 4: 'no single FAT32 partition in the MBR', 5: 'mount failed',
           7: 'unmount failed', 8: 'file error before the cut', 9: 'unknown mode', 10: 'no room for the cut window', 0x20: 'functional step failed',
           0x21: 'throughput step failed', **CUT_STATUS}
-RATE = 'request_bytes total_bytes requests write_ticks fsync_ticks close_ticks p50 p99 p999 max mismatches status'.split()
+RATE = 'request_bytes total_bytes requests write_ticks fsync_ticks close_ticks p50 p99 p999 max mismatches status period_ticks overruns'.split()
+RAW = 'raw_start_sector raw_run_bytes raw_run_ticks raw_run_max_ticks raw_run_status raw_piece_bytes raw_piece_ticks raw_piece_status'.split()
 HEAD = 'tag mode status detail counter_hz au_sectors buffer_bytes partition_base func_step func_errno func_bytes func_repl_bytes func_remounts'.split()
 CUT = ('cut_marker cut_size cut_records cut_bad_records cut_mismatches cut_first_mismatch cut_post_write cut_recoveries cut_recovered_clusters '
        'wear_bytes wear_data_bytes wear_metadata_bytes wear_syncs wear_flushes').split()
@@ -62,10 +63,12 @@ def decode(payload):
     take(HEAD)
     out['func_hash'] = payload[at:at + 32].hex(); at += 32
     out['func_repl_hash'] = payload[at:at + 32].hex(); at += 32
-    out['rate'] = []
-    for _ in range(3):
-        out['rate'].append(dict(zip(RATE, struct.unpack_from('<%dQ' % len(RATE), payload, at))))
-        at += 8 * len(RATE)
+    for group in ('rate', 'paced'):
+        out[group] = []
+        for _ in range(3):
+            out[group].append(dict(zip(RATE, struct.unpack_from('<%dQ' % len(RATE), payload, at))))
+            at += 8 * len(RATE)
+    take(RAW)
     take(CUT)
     out['sdmode'] = list(struct.unpack_from('<5Q', payload, at)); at += 40
     out['diag'] = list(struct.unpack_from('<4Q', payload, at)); at += 32
@@ -73,7 +76,7 @@ def decode(payload):
     if out['tag'] != TAG:
         raise ValueError('storage-fs result has the wrong tag.')
     sec = lambda t: t / COUNTER_HZ
-    for rate in out['rate']:
+    for rate in out['rate'] + out['paced']:
         if rate['write_ticks']:
             rate['write_mb_s'] = rate['total_bytes'] / sec(rate['write_ticks']) / 1e6
             rate['with_fsync_close_mb_s'] = rate['total_bytes'] / sec(rate['write_ticks'] + rate['fsync_ticks'] + rate['close_ticks']) / 1e6
@@ -81,6 +84,10 @@ def decode(payload):
                 rate[k + '_ms'] = sec(rate[k]) * 1e3
             rate['fsync_ms'] = sec(rate['fsync_ticks']) * 1e3
             rate['close_ms'] = sec(rate['close_ticks']) * 1e3
+    if out['raw_run_ticks']:
+        out['raw_run_mb_s'] = out['raw_run_bytes'] / sec(out['raw_run_ticks']) / 1e6
+    if out['raw_piece_ticks']:
+        out['raw_piece_mb_s'] = out['raw_piece_bytes'] / sec(out['raw_piece_ticks']) / 1e6
     out['cpu_mhz'] = out['cpu_hz'] / 1e6
     return out
 
@@ -103,7 +110,7 @@ def failures(d):
     if d['mode'] == 1:
         bad = [] if d['status'] in (0, 0x20, 0x21) else [f"status {d['status']} ({STATUS.get(d['status'])}) detail {d['detail']}"]
         bad += functional_failures(d)
-        for i, r in enumerate(d['rate']):
+        for i, r in enumerate(d['rate'] + d['paced']):
             if r['status'] or r['mismatches'] or r['requests'] * r['request_bytes'] != r['total_bytes']:
                 bad.append(f"rate step {i}: status {r['status']} mismatches {r['mismatches']} requests {r['requests']}")
         return bad

@@ -29,6 +29,7 @@
 #ifndef SYNC_EVERY
 #define SYNC_EVERY MIB
 #endif
+#define PACED_BYTES_PER_SECOND UINT64_C(8000000)
 enum { OK = 0, E_BOUNDS = 1, E_REGION = 2, E_DEVICE = 3, E_MBR = 4, E_MOUNT = 5, E_UNMOUNT = 7, E_FS = 8, E_MODE = 9, E_CUT = 10, E_FUNCTIONAL = 0x20, E_RATE = 0x21 };
 
 static union { struct sfq_result r; uint8_t raw[SFQ_RESULT_BYTES]; } out;
@@ -102,6 +103,47 @@ static void collect(void)
     (void)ss_storage_mode(r.sdmode);
 }
 
+
+/* The card with no file system, for the baseline of the write path: the last 2 x RAW_BYTES of the volume's data area, which the test files never
+ * reach (the card holds a few hundred MiB at most), written from the registered region first in runs of 4 MiB through write_start, the
+ * path of the write-behind flush, and then in 128 KiB pieces, one device call each. Both end at the volume's end rounded down to the card's
+ * allocation unit. The volume is unmounted; mounting it again, as the caller does, certifies the raw writes. */
+#define RAW_BYTES (32 * MIB)
+static void raw_rates(uint64_t deadline)
+{
+    const uint64_t au = device.au_sectors ? device.au_sectors : 8192, sectors = RAW_BYTES / 512;
+    uint64_t end = volume.data_start + (uint64_t)volume.clusters * volume.spc;
+    end -= end % au;
+    const uint64_t first = end - 2 * sectors;
+    if (volume.free_clusters == UINT32_MAX || (uint64_t)volume.free_clusters * volume.csize < 8 * RAW_BYTES || first < volume.data_start) { r.raw_run_status = r.raw_piece_status = 1; return; }
+    r.raw_start_sector = first;
+    for (size_t i = 0; i < 4 * MIB; i += 8) *(uint64_t *)(pool + i) = i * 0x9e3779b97f4a7c15ull;     /* the data is irrelevant; the region is the application's */
+    if (!device.write_start || (deadline && ss_counter_ticks() >= deadline)) { r.raw_run_status = 2; return; }
+    const uint32_t run = (uint32_t)(4 * MIB / 512);
+    uint64_t t_all = 0;
+    for (uint64_t at = first; at < first + sectors; at += run) {
+        uint64_t t0 = ss_counter_ticks();
+        if (device.write_start(device.context, at, run, pool, 0) != 1 || device.write_status(device.context, 1) != 1) { r.raw_run_status = 3; break; }
+        uint64_t dt = ss_counter_ticks() - t0;
+        t_all += dt; r.raw_run_bytes += 4 * MIB;
+        if (dt > r.raw_run_max_ticks) r.raw_run_max_ticks = dt;
+        ss_progress();
+    }
+    r.raw_run_ticks = t_all;
+    if (r.raw_run_status || (deadline && ss_counter_ticks() >= deadline)) { r.raw_piece_status = 2; return; }
+    t_all = 0;
+    for (uint64_t at = first + sectors; at < first + 2 * sectors; at += 256) {
+        uint64_t t0 = ss_counter_ticks();
+        if (device.write(device.context, at, 256, pool) != 1) { r.raw_piece_status = 3; break; }
+        t_all += ss_counter_ticks() - t0; r.raw_piece_bytes += 256 * 512;
+        ss_progress();
+    }
+    r.raw_piece_ticks = t_all;
+    int rc = mount_volume();                                   /* a validated filesystem point, before the card closes */
+    if (!rc) rc = fwr_unmount(&volume);
+    if (rc && !r.status) { r.status = E_UNMOUNT; r.detail = (uint64_t)-rc; }
+}
+
 void storage_fs_main(const struct ss_grant *grant)
 {
     const struct ss_span *bounds = &grant->regions[STORAGE_FS_REGION_BOUNDS], *mode = &grant->regions[STORAGE_FS_REGION_MODE];
@@ -134,16 +176,24 @@ void storage_fs_main(const struct ss_grant *grant)
         sfq_functional(&env, &r);
         if (r.func_step) { r.status = E_FUNCTIONAL; r.detail = r.func_step; }
         else {
-            static const struct { uint64_t request, total; } plan[SFQ_RATES] = {{4096, 32 * MIB}, {65536, 64 * MIB}, {MIB, 128 * MIB}};
+            /* The card writes at about 12 MB/s, so a producer of PACED_BYTES_PER_SECOND is the slower side: its calls show what the file
+             * API costs a caller that the card keeps up with. The unpaced steps show the card as the slower side. */
+            static const struct { uint64_t request, total, paced_total; } plan[SFQ_RATES] = {{4096, 16 * MIB, 24 * MIB}, {65536, 32 * MIB, 24 * MIB}, {MIB, 64 * MIB, 24 * MIB}};
             for (unsigned i = 0; i < SFQ_RATES; ++i) {
                 sfq_rate(&env, &r, i, plan[i].request, plan[i].total, deadline);
                 if ((r.rate[i].status || r.rate[i].mismatches) && !r.status) { r.status = E_RATE; r.detail = i; }
+                ss_progress();
+            }
+            for (unsigned i = 0; i < SFQ_RATES; ++i) {
+                sfq_paced(&env, &r, i, plan[i].request, plan[i].paced_total, plan[i].request * COUNTER_HZ / PACED_BYTES_PER_SECOND, deadline);
+                if ((r.paced[i].status || r.paced[i].mismatches) && !r.status) { r.status = E_RATE; r.detail = 3 + i; }
                 ss_progress();
             }
         }
         collect();
         rc = fwr_unmount(&volume);
         if (rc && !r.status) { r.status = E_UNMOUNT; r.detail = (uint64_t)-rc; }
+        if (!r.status && !rc) raw_rates(deadline);
         finish_report();
     }
     if (mode_id == 3) {

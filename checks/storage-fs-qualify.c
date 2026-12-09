@@ -18,9 +18,39 @@ static uint8_t *card, *snapshot;
 static uint64_t card_bytes, sector_writes, cut_at = UINT64_MAX, region_fat1, region_fsinfo, region_end, part_base;
 static int cut_hit;
 
+/* Write-behind: write_start only queues the run; the sectors reach the card, in ascending order, when write_status finishes it, from the
+ * buffer as it is then, so a service that moved or reused the buffer early writes wrong bytes, and any other device call while the
+ * run is queued is refused. A poll without wait reports it still running twice before it finishes. */
+static struct { int active; uint64_t sector; uint32_t count; const uint8_t *buffer; unsigned polls; } run;
+static unsigned runs_started, runs_polled_busy;
+static void refuse_busy(const char *call) { if (run.active) { fprintf(stderr, "%s while a write-behind run is under way\n", call); exit(5); } }
+static int dev_write(void *c, uint64_t s, uint32_t n, const uint8_t *buf);
+static int write_start(void *c, uint64_t sector, uint32_t count, const uint8_t *buffer, uint32_t token)
+{
+    (void)c; (void)token;
+    if (run.active) { fprintf(stderr, "a second write-behind run\n"); exit(5); }
+    run.active = 1; run.sector = sector; run.count = count; run.buffer = buffer; run.polls = 0; ++runs_started;
+    return 1;
+}
+static int write_status(void *c, int wait)
+{
+    if (!run.active) return -1;
+    if (!wait && run.polls++ < 2) { ++runs_polled_busy; return 0; }
+    run.active = 0;
+    uint32_t done = 0;
+    while (done < run.count) {                       /* pieces of at most 256 sectors, as the owner writes them */
+        uint32_t n = 256 - (uint32_t)((run.sector + done) % 256);
+        if (n > run.count - done) n = run.count - done;
+        if (!dev_write(c, run.sector + done, n, run.buffer + (size_t)done * 512)) return -1;
+        done += n;
+    }
+    return 1;
+}
+
 static int dev_read(void *c, uint64_t s, uint32_t n, uint8_t *buf)
 {
     (void)c;
+    refuse_busy("read");
     if ((s + n) * 512 > card_bytes) { fprintf(stderr, "read outside the card\n"); exit(3); }
     memcpy(buf, card + s * 512, (size_t)n * 512);
     return 1;
@@ -28,6 +58,7 @@ static int dev_read(void *c, uint64_t s, uint32_t n, uint8_t *buf)
 static int dev_write(void *c, uint64_t s, uint32_t n, const uint8_t *buf)
 {
     (void)c;
+    refuse_busy("write");
     for (uint32_t i = 0; i < n; ++i) {
         uint64_t at = s + i;
         if (at * 512 >= card_bytes || !(at == region_fsinfo || (at >= region_fat1 && at < region_end))) { fprintf(stderr, "model refused write to sector %llu\n", (unsigned long long)at); exit(4); }
@@ -53,7 +84,7 @@ static uint64_t part_sectors;
 static int mount_volume(void)
 {
     struct fwr_config c = {0};
-    c.device = (struct fwr_device){.read = dev_read, .write = dev_write, .sectors = card_bytes / 512, .au_sectors = au_sectors};
+    c.device = (struct fwr_device){.read = dev_read, .write = dev_write, .write_start = write_start, .write_status = write_status, .sectors = card_bytes / 512, .au_sectors = au_sectors};
     c.base = part_base; c.sectors = part_sectors;
     c.cluster_buffer = cluster_buf; c.cluster_buffer_bytes = sizeof cluster_buf; c.fat_window = window;
     c.recovery_bitmap = bitmap; c.recovery_bitmap_bytes = sizeof bitmap;
@@ -106,7 +137,13 @@ static int cmd_functional(const char *out)
         printf("rate %u status=%llu mismatches=%llu requests=%llu\n", i, (unsigned long long)r->rate[i].status, (unsigned long long)r->rate[i].mismatches,
                (unsigned long long)r->rate[i].requests);
     }
+    for (unsigned i = 0; i < SFQ_RATES; ++i) {
+        sfq_paced(&e, r, i, plan[i].request, plan[i].total, 4000, 0);
+        printf("paced %u status=%llu mismatches=%llu requests=%llu\n", i, (unsigned long long)r->paced[i].status, (unsigned long long)r->paced[i].mismatches,
+               (unsigned long long)r->paced[i].requests);
+    }
     assert(fwr_unmount(&volume) == 0);
+    printf("runs started=%u busy_polls=%u\n", runs_started, runs_polled_busy);
     dump(out);
     return 0;
 }
@@ -123,12 +160,12 @@ static int cmd_sweep(const char *image, uint64_t cap, uint64_t sync, uint64_t st
     unsigned trials = 0, evidenced = 0, early = 0, lost = 0, bad = 0, torn = 0, recovered = 0;
     for (uint64_t k = 1; k < total; k += step) {
         memcpy(card, snapshot, card_bytes);
-        sector_writes = 0; cut_at = UINT64_MAX; cut_hit = 0;
+        sector_writes = 0; cut_at = UINT64_MAX; cut_hit = 0; run.active = 0;     /* a power cycle forgets the run */
         assert(mount_volume() == 0);
         cut_at = k;
         int rc = sfq_cut_writer(&e, cap, sync);
         assert(rc != 0 && cut_hit);                                   /* the writer must have been in the cut */
-        cut_at = UINT64_MAX; cut_hit = 0;
+        cut_at = UINT64_MAX; cut_hit = 0; run.active = 0;
         /* the next power-on: a fresh mount recovers a dirty volume */
         int mrc = mount_volume();
         if (mrc) { printf("trial cut=%llu mount_failed=%d\n", (unsigned long long)k, mrc); ++bad; ++trials; continue; }

@@ -14,7 +14,7 @@
 #define SFQ_MAX_REQUESTS 8192u          /* the largest request count of one rate step: latency samples are kept for each */
 #define SFQ_CUT_CHUNK 65536u
 #define SFQ_MARK_MAGIC UINT64_C(0x534651494d41524b)     /* "SFQIMARK" */
-#define SFQ_RESULT_BYTES 1024u
+#define SFQ_RESULT_BYTES 1536u
 
 /* One sequential-write step: `total` bytes written through ss_write in requests of `request` bytes into a new file,
  * then one fsync and one close, then the file read back and compared with the stream. Latencies are the ticks one
@@ -23,6 +23,7 @@ struct sfq_rate {
     uint64_t request_bytes, total_bytes, requests, write_ticks, fsync_ticks, close_ticks;
     uint64_t p50, p99, p999, max;               /* ticks per ss_write call */
     uint64_t mismatches, status;
+    uint64_t period_ticks, overruns;            /* paced step: the spacing of requests, and the calls that ended after the next one was due */
 };
 
 struct sfq_result {
@@ -31,7 +32,9 @@ struct sfq_result {
     /* the functional pass: the step that failed (0: none), the errno value it returned, the size and SHA-256 */
     uint64_t func_step, func_errno, func_bytes, func_repl_bytes, func_remounts;
     uint8_t func_hash[32], func_repl_hash[32];
-    struct sfq_rate rate[SFQ_RATES];
+    struct sfq_rate rate[SFQ_RATES], paced[SFQ_RATES];
+    /* the card with no file system: runs of 4 MiB through write_start (the path the write-behind flush uses), and 128 KiB pieces one call each */
+    uint64_t raw_start_sector, raw_run_bytes, raw_run_ticks, raw_run_max_ticks, raw_run_status, raw_piece_bytes, raw_piece_ticks, raw_piece_status;
     /* the power-loss check: the last size a completed fsync had published before the cut (the marker), the size
      * and content of the data file after recovery, and whether a write after recovery worked */
     uint64_t cut_marker, cut_size, cut_records, cut_bad_records, cut_mismatches, cut_first_mismatch, cut_post_write;
@@ -60,6 +63,9 @@ void sfq_functional(struct sfq_env *, struct sfq_result *);
 /* One throughput step of `request` byte requests for `total` bytes, into slot `index` of the result. deadline is the counter tick at
  * which the step must not start any more (0: none). */
 void sfq_rate(struct sfq_env *, struct sfq_result *, unsigned index, uint64_t request, uint64_t total, uint64_t deadline);
+/* The same with a producer that issues one request every period_ticks of the counter (slot `index` of result->paced): the producer's
+ * calls then show what the card's speed costs a caller that is slower than the card. */
+void sfq_paced(struct sfq_env *, struct sfq_result *, unsigned index, uint64_t request, uint64_t total, uint64_t period_ticks, uint64_t deadline);
 /* The writer of the power-loss test: stream into SFQ_CUT_LOG, an fsync every `sync_every` bytes and after it a marker record of the
  * size just made durable, appended to SFQ_CUT_MARK and fsynced. Returns when `cap` bytes are written, or at the first error. */
 int sfq_cut_writer(struct sfq_env *, uint64_t cap, uint64_t sync_every);

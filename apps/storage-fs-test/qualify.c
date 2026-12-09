@@ -231,12 +231,11 @@ static void sort_ticks(uint32_t *v, unsigned n)
         for (unsigned i = gap; i < n; ++i) { uint32_t t = v[i]; unsigned j = i; for (; j >= gap && v[j - gap] > t; j -= gap) v[j] = v[j - gap]; v[j] = t; }
 }
 
-void sfq_rate(struct sfq_env *e, struct sfq_result *r, unsigned index, uint64_t request, uint64_t total, uint64_t deadline)
+static void rate_step(struct sfq_env *e, struct sfq_rate *s, unsigned index, uint64_t request, uint64_t total, uint64_t period, uint64_t deadline)
 {
-    struct sfq_rate *s = &r->rate[index];
     char path[] = SFQ_DIR "/rate-0.bin";
-    path[sizeof path - 6] = (char)('0' + index);
-    s->request_bytes = request; s->total_bytes = total;
+    path[sizeof path - 6] = (char)('0' + index + (period ? 3 : 0));
+    s->request_bytes = request; s->total_bytes = total; s->period_ticks = period;
     if (!request || request > half(e) || total % request || total / request > SFQ_MAX_REQUESTS) { s->status = (uint64_t)EINVAL; return; }
     if (deadline && e->ticks() >= deadline) { s->status = (uint64_t)ETIMEDOUT; return; }
     int rc = ss_mkdir(e->fs, SFQ_DIR);
@@ -245,15 +244,19 @@ void sfq_rate(struct sfq_env *e, struct sfq_result *r, unsigned index, uint64_t 
     if (rc && rc != -ENOENT) { s->status = (uint64_t)-rc; return; }
     int fd = ss_open(e->fs, path, SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL);
     if (fd < 0) { s->status = (uint64_t)-fd; return; }
-    const uint64_t n = total / request, seed = SEED_RATE + index;
+    const uint64_t n = total / request, seed = SEED_RATE + index + (period ? 3 : 0);
+    uint64_t due = e->ticks();                                          /* when the next request is due, for a paced producer */
     for (uint64_t i = 0; i < n; ++i) {
         sfq_fill(src(e), seed, i * request, (size_t)request);                  /* not timed: the caller's data exists before the call */
+        while (period && e->ticks() < due) tick(e);
         uint64_t t0 = e->ticks();
         ssize_t w = ss_write(e->fs, fd, src(e), (size_t)request);
-        uint64_t dt = e->ticks() - t0;
+        uint64_t t1 = e->ticks(), dt = t1 - t0;
         if (w != (ssize_t)request) { s->status = (uint64_t)(w < 0 ? -w : EIO); (void)ss_close(e->fs, fd); return; }
         latency[i] = dt > UINT32_MAX ? UINT32_MAX : (uint32_t)dt;
         s->write_ticks += dt; ++s->requests;
+        due += period;
+        if (period && t1 > due) ++s->overruns;
         tick(e);
     }
     uint64_t t0 = e->ticks();
@@ -275,6 +278,10 @@ void sfq_rate(struct sfq_env *e, struct sfq_result *r, unsigned index, uint64_t 
     rc = ss_unlink(e->fs, path);
     if (rc) s->status = (uint64_t)-rc;
 }
+void sfq_rate(struct sfq_env *e, struct sfq_result *r, unsigned index, uint64_t request, uint64_t total, uint64_t deadline)
+{ rate_step(e, &r->rate[index], index, request, total, 0, deadline); }
+void sfq_paced(struct sfq_env *e, struct sfq_result *r, unsigned index, uint64_t request, uint64_t total, uint64_t period, uint64_t deadline)
+{ rate_step(e, &r->paced[index], index, request, total, period, deadline); }
 
 /* --- power loss -------------------------------------------------------------------------------------------------------------- */
 struct mark { uint64_t size, check; };

@@ -93,9 +93,19 @@ ssize_t ss_write(struct ss_fs *fs, int fd, const void *data, size_t n)
         size_t k = fwr_write(&f->file, p + done, n - done);
         done += k;
         if (f->file.failed) return -EIO;
-        if (done < n || k == 0) {
-            int64_t r = fwr_service(&f->file, 0);
+        /* On a card with write-behind this starts the write of a full unit and returns at once; the caller blocks only when the
+         * buffer is full and the card is still writing the unit before it, which means the card is the slower side. */
+        int64_t r = fwr_service(&f->file, 0);
+        if (r < 0) return FAIL((int)r);
+        if (!k) {
+            int w = fwr_wait(&f->file);
+            if (w) return FAIL(w);
+            r = fwr_service(&f->file, 0);
             if (r < 0) return FAIL((int)r);
+            if (r == 0 && f->file.size - (f->file.written_to & ~(uint64_t)(FWR_SECTOR - 1)) >= f->file.capacity) {
+                r = fwr_service(&f->file, 1);                  /* nothing flushable at an aligned end: write what is buffered */
+                if (r < 0) return FAIL((int)r);
+            }
         }
     }
     f->position = f->file.size;
