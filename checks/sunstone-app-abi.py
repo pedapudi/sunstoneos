@@ -47,7 +47,6 @@ RICH = {
     'name': 'abi-fixture',
     'devices': {'required': ['usb-storage'],
                 'optional': ['usb-keyboard', 'audio-i2s', 'audio-headset', 'gpu']},
-    'gpu': {'job_us': 250000, 'clients': 2, 'depth': 4, 'leases': 4, 'bindings': 3, 'argument_bytes': 16},
     'cpu': {'cluster': 'a76', 'workers': 7, 'priority': 7,
             'stack_bytes': 65536},
     'regions': [

@@ -62,9 +62,10 @@ void large_test_main(const struct ss_grant *grant)
     static const struct ss_audio_format format = {16000, 1, 16, 1, CAPTURE_FRAMES};
     void *pcm;
     size_t pcm_bytes;
-    if (ss_capture_open(&format) != 1 || !ss_capture_replay_open(LARGE_TEST_REGION_INPUT, 0, CAPTURE_FRAMES, 0) ||
-        ss_capture(1, &pcm, &pcm_bytes) != 1 || pcm_bytes != CAPTURE_BYTES ||
-        ((const uint64_t *)pcm)[0] != mode || ((const uint64_t *)pcm)[1] != expected) ss_fail(0xe03);
+    if (ss_capture_open(&format) != 1) ss_fail(0xe03);
+    if (!ss_capture_replay_open(LARGE_TEST_REGION_INPUT, 0, CAPTURE_FRAMES, 0)) ss_fail(0xe05);
+    if (ss_capture(1, &pcm, &pcm_bytes) != 1 || pcm_bytes != CAPTURE_BYTES ||
+        ((const uint64_t *)pcm)[0] != mode || ((const uint64_t *)pcm)[1] != expected) ss_fail(0xe06);
     volatile uint8_t *capture = (uint8_t *)pcm - SS_CAPTURE_HEADROOM;
     capture[0] = 0x5a; capture[SS_CAPTURE_HEADROOM + CAPTURE_BYTES - 1] = 0xa5;
     if (capture[0] != 0x5a || capture[SS_CAPTURE_HEADROOM + CAPTURE_BYTES - 1] != 0xa5) ss_fail(0xe04);
