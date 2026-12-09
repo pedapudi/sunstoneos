@@ -28,8 +28,9 @@ STATS_FIELDS = ('samples', 'coalesced', 'overflow', 'reserved', 'p50', 'p90', 'p
 BURST_FIELDS = ('port', 'baud_request', 'bursts', 'bytes_each', 'open_status', 'close_status', 'status', 'mismatches',
                 'interrupts', 'c2', 'c4', 'c12', 'other', 'fault', 'fault_detail', 'load', 'reserved')
 PORT_NAMES = {2: 'uart2', 7: 's_uart0'}
-DUMP_OFFSET = (HEADER.size + SWEEPS * TRANSFER.size + SOAKS * (TRANSFER.size + 2 * STATS.size + 8) + BURSTS * (BURST.size + 2 * STATS.size)
-               + 7) // 8 * 8   # the event dump holds 64-bit counters, so it starts on 8 bytes
+LOAD_OFFSET = (HEADER.size + SWEEPS * TRANSFER.size + SOAKS * (TRANSFER.size + 2 * STATS.size + 8) + BURSTS * (BURST.size + 2 * STATS.size)
+               + 7) // 8 * 8   # the load counters and the event dump hold 64-bit values, so they start on 8 bytes
+DUMP_OFFSET = LOAD_OFFSET + 64
 SIZE = DUMP_OFFSET + DUMP * EVENT.size
 assert HEADER.size == 32
 RECORD_BYTES = SIZE
@@ -98,7 +99,8 @@ def decode(payload):
     if len(sweep) >= 12 and sweep[10]['bytes'] == 64 and sweep[11]['bytes'] == 256:
         span = [(t['last_write_empty_ticks'] - t['armed_ticks']) / TICKS_PER_US for t in sweep[10:12]]
         frame_us = (span[1] - span[0]) / (256 - 64)
-    decoded = {'frame_us': frame_us, 'dump': [e for e in dump if e['ticks']], 'sweep': sweep, 'soak': soak, 'burst': burst, 'failed': failed,
+    load_sweeps = list(struct.unpack_from('<8Q', payload, LOAD_OFFSET))
+    decoded = {'load_sweeps': load_sweeps, 'frame_us': frame_us, 'dump': [e for e in dump if e['ticks']], 'sweep': sweep, 'soak': soak, 'burst': burst, 'failed': failed,
                'counts': (sweeps, soaks, bursts)}
     decoded['summary'] = '\n'.join(summary(decoded))
     return decoded
@@ -121,7 +123,7 @@ def _wake(s):
 
 
 def summary(decoded):
-    lines = []
+    lines = [f"load passes by core 0 to 7: {decoded['load_sweeps']}"]
     if decoded['frame_us']:
         lines.append(f"frame time at 1.5 Mbaud (divisor 1): {decoded['frame_us']:.3f} us, programmed 6.667 us "
                      f"({100 * (decoded['frame_us'] / 6.6667 - 1):+.1f}%): the line runs at {1e7 / decoded['frame_us']:.0f} baud")

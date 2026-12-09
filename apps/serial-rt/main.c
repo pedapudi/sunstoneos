@@ -56,6 +56,7 @@ struct report {
     struct transfer sweep[SWEEP_MAX];
     struct soak_run soak[SOAKS];
     struct burst_run burst[BURSTS];
+    uint64_t load_sweeps[8];   /* passes each load task completed over the run: nonzero shows the load ran on that core */
     struct ss_serial_event dump[DUMP_EVENTS];   /* the first interrupt events of the UART2 1.5 Mbaud sweep transfer */
 };
 static struct report report;
@@ -64,6 +65,7 @@ static struct report report;
  * task runs while the load level covers its core, and sleeps on its notification otherwise. */
 static uint64_t load_mem[8][LOAD_WORDS];
 static atomic_uint load_level;
+static volatile uint64_t load_pass[8];
 static StaticTask_t load_tcb[8];
 static StackType_t load_stack[8][256];
 static TaskHandle_t load_task[8];
@@ -73,7 +75,10 @@ static void load_worker(void *argument)
     for(;;){
         while(atomic_load_explicit(&load_level,memory_order_acquire)<need)(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
         while(atomic_load_explicit(&load_level,memory_order_acquire)>=need)
+        {
             for(unsigned i=0;i<LOAD_WORDS;++i)load_mem[c][i]+=i^c;
+            ++load_pass[c];
+        }
     }
 }
 void serial_rt_init(void)
@@ -339,5 +344,6 @@ void serial_rt_main(const struct ss_grant *grant)
     for(unsigned i=0;i<sizeof(sweeps)/sizeof(sweeps[0]);++i){sweep(&report.sweep[i],sweeps[i].port,sweeps[i].baud,sweeps[i].bytes,i==7);++report.sweeps;progress();}
     for(unsigned i=0;i<SOAKS;++i){soak(&report.soak[i],soaks[i].port,1500000,soaks[i].bytes,soaks[i].load);++report.soaks;ss_progress();}
     for(unsigned i=0;i<BURSTS;++i){bursts(&report.burst[i],burst_list[i].port,burst_list[i].baud,burst_list[i].count,burst_list[i].each,burst_list[i].load);++report.bursts;ss_progress();}
+    for(unsigned c=0;c<8;++c)report.load_sweeps[c]=load_pass[c];
     ss_finish(&report,sizeof(report));
 }
