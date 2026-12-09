@@ -691,6 +691,22 @@ pings about 20 s in, the application failed at its 55 s finish (`0x757`), and
 the return failed at its bound (`0x742`) with no radio record. Whether BUSY or
 a stopped owner caused that run's stall is not recorded.
 
+Run 1796813834774569666-7b0c5d88 (send window, adapter backpressure and cached
+credits, before the fix below) stalled the same way 1.2 s into its upload,
+after the peer had 2,118,460 bytes at 14.7 Mbit/s; the board answered 74 of
+6,138 pings in the upload. This time `0x90b` carried the trail `0x8fc97f23`:
+step 8 (the upload), 252 units of 16 KiB taken from the client, adapter depth 9
+(eight queued and one with the transport, so the queue was full), at least
+16,256 bytes unacknowledged, last poll advanced or waited, and 35 s, then
+counted to the startup bound rather than the stage's. The owner had stopped
+publishing in the data path. The record does not say what stopped it. One
+defect is found by reading: the IP task can be waiting on the full queue when
+the adapter fails, and the owner then sent nothing and dropped nothing, so the
+IP task waited out the queue's 3 s bound, as long as the failure shutdown's
+own bound. The owner now drops a failed or paused adapter's queued frames at
+once. Whether that was this run's whole cause is not known; if the shutdown
+now completes, the next such fault returns with the radio's own record.
+
 The service copies each scan result into its allocated report and publishes the
 encoded record through a fixed descriptor containing its address and length.
 The runner reads that descriptor and then the complete variable-length record.
