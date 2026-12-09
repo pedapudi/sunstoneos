@@ -60,6 +60,12 @@ struct diag {
     struct ss_gpio_info out_after, in_up, in_down, edge_open, edge_early, edge_end, pwm_open;
     uint32_t toggle_levels[8][3];   /* the pad right after the pull write, 100 us later, and after the wait for the event */
 };
+/* One edge of the idle run: the handler stamp to the application's wake, how long the application had slept in its last wait
+ * before the stamp, the time since the previous edge's stamp, and whether a FreeRTOS tick count changed between the pull call and
+ * the wake (a 1 ms tick fell inside that window). All ticks of the 24 MHz system counter. */
+struct sample {uint32_t wake, slept, gap, tick_changed;};
+struct idle_curve {uint32_t sleep_us; struct stats lateness;};   /* the lateness of a timed wait that nothing ends early */
+#define CURVE_POINTS 9u
 struct report {
     uint64_t magic; uint32_t version, pwm_cases, edge_runs, failed;
     struct pwm_case pwm[PWM_CASES];
@@ -67,6 +73,8 @@ struct report {
     struct edge_run edge[2];
     struct diag diag;
     uint64_t load_passes[8];
+    struct idle_curve curve[CURVE_POINTS];
+    struct sample idle_samples[TOGGLES];
 };
 static struct report report;
 static uint32_t samples_a[SAMPLES], samples_b[SAMPLES];
@@ -235,7 +243,7 @@ static void edge_run(struct edge_run *r,unsigned load)
     load_set(load);
     uint32_t na=0,nb=0,over=0,next=0;
     uint32_t pull=SS_GPIO_PULL_DOWN;
-    uint64_t last_ack=0;
+    uint64_t last_ack=0,prev_stamp=0;
     /* let the pad settle low and drop any edge the open's own pull set raised */
     { uint64_t t=ss_counter_ticks()+24u*2000u;while(ss_counter_ticks()<t)ss_pin_wait(ss_pin_events(),500); }
     { struct ss_gpio_event e;while(ss_gpio_event(IN_PIN,next,&e)==1)++next; }
@@ -244,6 +252,7 @@ static void edge_run(struct edge_run *r,unsigned load)
         const uint32_t want=pull==SS_GPIO_PULL_UP?1u:0u;
         const uint32_t seen=ss_pin_events();
         const uint64_t t_cmd=ss_counter_ticks();
+        const uint32_t tick_cmd=(uint32_t)xTaskGetTickCount();
         int s;
         while((s=ss_gpio_pull(IN_PIN,pull))==0)ss_pin_wait(ss_pin_events(),2000);
         if(s!=1){r->status|=1;break;}
@@ -259,13 +268,16 @@ static void edge_run(struct edge_run *r,unsigned load)
         const uint64_t end=ss_counter_ticks()+24u*5000u;
         struct ss_gpio_event e;
         int got=0;
+        uint64_t t_wait=ss_counter_ticks();
         for(;;){
             const uint32_t sq=ss_pin_events();
             if(ss_gpio_event(IN_PIN,next,&e)==1){got=1;break;}
             if(ss_counter_ticks()>=end)break;
+            t_wait=ss_counter_ticks();
             ss_pin_wait(sq,1000);
         }
         const uint64_t w=ss_counter_ticks();
+        const uint32_t tick_now=(uint32_t)xTaskGetTickCount();
         if(!got){
             r->status|=2;
             ss_progress();
@@ -277,6 +289,11 @@ static void edge_run(struct edge_run *r,unsigned load)
         if(e.level!=want)++r->wrong_level;
         if(e.ticks>=t_cmd&&na<SAMPLES)samples_a[na++]=(uint32_t)(e.ticks-t_cmd);else ++over;
         if(w>=e.ticks&&nb<SAMPLES)samples_b[nb++]=(uint32_t)(w-e.ticks);else ++over;
+        if(!load&&k<TOGGLES){
+            report.idle_samples[k]=(struct sample){(uint32_t)(w-e.ticks),e.ticks>t_wait?(uint32_t)(e.ticks-t_wait):0u,
+                prev_stamp&&e.ticks>prev_stamp?(uint32_t)(e.ticks-prev_stamp):0u,tick_now!=tick_cmd};
+        }
+        prev_stamp=e.ticks;
         last_ack=w;
         /* space the toggles: the pad and the application settle for 300 us */
         const uint64_t gap=ss_counter_ticks()+24u*300u;
@@ -295,6 +312,26 @@ static void edge_run(struct edge_run *r,unsigned load)
     if(r->status||r->close_status!=1||r->wrong_level||lost)report.failed=1;
 }
 
+/* How late a timed wait ends after an idle of each length, with no event to end it: the exit latency of whatever state the core
+ * took, against how long it slept. */
+static void idle_curve(struct idle_curve *c)
+{
+    static const uint32_t points[CURVE_POINTS]={20,50,100,200,400,1000,3000,10000,30000};
+    for(unsigned i=0;i<CURVE_POINTS;++i){
+        uint32_t n=0;
+        c[i].sleep_us=points[i];
+        const unsigned count=points[i]>=10000?30:points[i]>=3000?60:100;
+        for(unsigned k=0;k<count;++k){
+            const uint64_t t0=ss_counter_ticks();
+            const uint64_t due=t0+(uint64_t)points[i]*24u;
+            ss_pin_wait(ss_pin_events(),points[i]);
+            const uint64_t t1=ss_counter_ticks();
+            if(n<SAMPLES)samples_a[n++]=t1>due?(uint32_t)(t1-due):0u;
+            if(!(k&7u))ss_progress();
+        }
+        summarize(&c[i].lateness,samples_a,n,0);
+    }
+}
 void pin_rt_main(const struct ss_grant *grant)
 {
     (void)grant;
@@ -312,6 +349,7 @@ void pin_rt_main(const struct ss_grant *grant)
     gpio_case(&report.gpio);ss_progress();
     edge_run(&report.edge[0],0);++report.edge_runs;ss_progress();
     edge_run(&report.edge[1],2);++report.edge_runs;ss_progress();
+    idle_curve(report.curve);
     for(unsigned c=0;c<8;++c)report.load_passes[c]=load_pass[c];
     ss_finish(&report,sizeof(report));
 }

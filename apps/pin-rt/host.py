@@ -33,7 +33,12 @@ GINFO = struct.Struct('<18I')
 GINFO_FIELDS = ('phase', 'fault', 'fault_detail', 'manager_failed', 'acquire', 'write', 'irq', 'release', 'interrupts', 'strays', 'events',
                'lost', 'mux', 'pull', 'dat', 'eint_cfg', 'eint_ctl', 'eint_sta')
 DIAG_SIZE = 7 * GINFO.size + 8 * 3 * 4
-SIZE = ((HEADER.size + 7) // 8 * 8 + PWM_CASES * PWM_SIZE + GPIO_SIZE + 2 * EDGE_SIZE + DIAG_SIZE + 64 + 7) // 8 * 8
+CURVE_POINTS = 9
+TOGGLES = 1000
+CURVE = struct.Struct('<I')
+SAMPLE = struct.Struct('<4I')
+SIZE = ((HEADER.size + 7) // 8 * 8 + PWM_CASES * PWM_SIZE + GPIO_SIZE + 2 * EDGE_SIZE + DIAG_SIZE + 64
+        + CURVE_POINTS * (CURVE.size + STATS.size) + TOGGLES * SAMPLE.size + 7) // 8 * 8
 
 
 def _stats(payload, offset):
@@ -91,7 +96,14 @@ def decode(payload):
     offset += 8 * 12
     offset = (offset + 7) // 8 * 8
     load_passes = list(struct.unpack_from('<8Q', payload, offset))
-    decoded = {'diag': diag, 'pwm': pwm, 'gpio': gpio, 'edge': edge, 'load_passes': load_passes, 'failed': failed}
+    offset += 64
+    curve = []
+    for i in range(CURVE_POINTS):
+        curve.append({'sleep_us': CURVE.unpack_from(payload, offset)[0], 'lateness': _stats(payload, offset + CURVE.size)})
+        offset += CURVE.size + STATS.size
+    samples = [dict(zip(('wake', 'slept', 'gap', 'tick_changed'), SAMPLE.unpack_from(payload, offset + i * SAMPLE.size)))
+               for i in range(TOGGLES)]
+    decoded = {'curve': curve, 'idle_samples': samples, 'diag': diag, 'pwm': pwm, 'gpio': gpio, 'edge': edge, 'load_passes': load_passes, 'failed': failed}
     decoded['summary'] = '\n'.join(summary(decoded))
     return decoded
 
@@ -131,6 +143,12 @@ def summary(decoded):
             lines.append(f"pad right after the pull write, 100 us later: {d}")
         else:
             lines.append(f"diag {name}: " + ' '.join(f"{k}={v:#x}" if k in ('mux', 'pull', 'dat', 'eint_cfg', 'eint_ctl', 'eint_sta') else f"{k}={v}" for k, v in d.items()))
+    slow = [(i, x) for i, x in enumerate(decoded['idle_samples']) if x['wake'] > 20 * TICKS_PER_US]
+    lines.append(f"idle run: {len(slow)} of {len(decoded['idle_samples'])} wakes over 20 us; each: index, wake us, slept us, gap us, tick changed")
+    for i, x in slow:
+        lines.append(f"  {i}: {_us(x['wake']):.1f} {_us(x['slept']):.1f} {_us(x['gap']):.1f} {x['tick_changed']}")
+    for c in decoded['curve']:
+        lines.append(f"idle {c['sleep_us']} us: timed wait lateness {_stat(c['lateness'])}")
     lines.append(f"load passes by core 0 to 7: {decoded['load_passes']}")
     return lines
 
