@@ -238,18 +238,19 @@ static int event_work(void *cookie)
 #endif
 #ifdef SUNSTONE_A733_RADIO_IRQ
 /* The local exchange's phases (struct a733_radio_phases), timed by the owner from the client's lan_phase. */
-static void phase_counts(const struct board_radio *r,uint64_t c[9])
+static void phase_counts(const struct board_radio *r,uint64_t c[11])
 {
     const struct aic8800_network *n=&r->session.sockets.network;const struct aic8800_sdio_transport *t=&r->session.transport;
     c[0]=n->tx_bus_completions;c[1]=n->rx_packets;c[2]=n->tx_refused;c[3]=t->flow.holds_reserve;c[4]=t->flow.holds_cap;
     for(unsigned i=0;i<4u;++i)c[5+i]=r->profile[i];
+    c[9]=r->session.live_us;c[10]=r->session.net_us;
 }
 /* Writes the phase being timed as it stands at now. */
 static void phase_close(struct board_radio *r,uint64_t now)
 {
     if(r->phase_seen-1u>=4u)return;
 #define u32(v) ((v)>UINT32_MAX?UINT32_MAX:(uint32_t)(v))
-    uint64_t c[9];phase_counts(r,c);
+    uint64_t c[11];phase_counts(r,c);
     struct a733_radio_phase *p=&r->phases.phase[r->phase_seen-1u];
     p->us_window=u32(now-r->phase_at);
     for(unsigned i=0;i<4u;++i)p->us_wait[i]=u32(r->phase_wait[i]);
@@ -257,6 +258,7 @@ static void phase_close(struct board_radio *r,uint64_t now)
     p->holds_reserve=u32(c[3]-r->phase_base[3]);p->holds_cap=u32(c[4]-r->phase_base[4]);
     p->passes=u32(c[5]-r->phase_base[5]);p->session_polls=u32(c[6]-r->phase_base[6]);
     p->us_poll=u32(c[7]-r->phase_base[7]);p->us_session=u32(c[8]-r->phase_base[8]);
+    p->us_live=u32(c[9]-r->phase_base[9]);p->us_net=u32(c[10]-r->phase_base[10]);
 #undef u32
 }
 static void phase_follow(struct board_radio *r,uint64_t now)

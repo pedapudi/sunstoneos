@@ -44,6 +44,9 @@ struct a733_radio_session {
     struct sunstone_net sockets;
     atomic_uint busy;
     uint64_t deadline,last_now;
+    /* Time spent proving the platform live (live) and in the network service (sunstone_net_poll_owned), on the
+     * platform's microsecond clock, with the calls of each; the owner's profile reads them. */
+    uint64_t live_calls,live_us,net_calls,net_us;
     unsigned stage,fault,renew_pending;
     unsigned stop_requested;
     /* Where the first failure was decided: the source line of the fail call and the stage then. Zero while healthy;

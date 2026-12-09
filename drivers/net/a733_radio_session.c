@@ -58,9 +58,13 @@ enum a733_radio_session_result a733_radio_session_retain(struct a733_radio_sessi
     if(!enter(s))return A733_SESSION_INVALID;
     return leave(s,fail_at(s,0)); /* An outside retain is not a session failure site. */
 }
+static uint64_t profile_now(const struct a733_radio_session *s)
+{uint64_t t=0;if(s->platform->ops.now_us)(void)s->platform->ops.now_us(s->platform->cookie,&t);return t;}
 static enum a733_radio_session_result live(struct a733_radio_session *s)
 {
+    const uint64_t began=profile_now(s);
     enum a733_radio_platform_result r=a733_radio_platform_live(s->platform,&s->borrow,s->deadline);
+    ++s->live_calls;s->live_us+=profile_now(s)-began;
     if(r==A733_RADIO_BUSY)return A733_SESSION_BUSY;
     return r==A733_RADIO_READY?A733_SESSION_PENDING:fail(s);
 }
@@ -319,9 +323,12 @@ enum a733_radio_session_result a733_radio_session_poll(struct a733_radio_session
         if(discard_data(s)<0)return leave(s,fail(s));
         break;
     case RECONNECT:if(!reconnect_poll(s))return leave(s,fail(s));break;
-    case NETWORK:
-        if(!sunstone_net_poll_owned(&s->sockets))return leave(s,fail(s));
-        break;
+    case NETWORK:{
+        const uint64_t began=profile_now(s);
+        const int polled=sunstone_net_poll_owned(&s->sockets);
+        ++s->net_calls;s->net_us+=profile_now(s)-began;
+        if(!polled)return leave(s,fail(s));
+        break;}
     default:return leave(s,fail(s));
     }
     if(t->state==AIC8800_TRANSPORT_FAULT||s->dispatcher.faulted||
