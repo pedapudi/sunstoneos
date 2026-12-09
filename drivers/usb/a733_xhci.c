@@ -852,7 +852,11 @@ int a733_xhci_work_pending(const struct a733_xhci *x)
             if(!d->detach&&d->port_ready==3&&d->endpoints[1].configured&&!d->endpoints[1].aborted)
                 for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i)if(!x->isoch.held[i])return 1;
         }
-        if(x->detaching)return 0;
+        /* Once every device record is reclaimed the teardown's last step, and then the announcement of a connection
+         * the port already shows, need no hardware event: without these the owner slept until its lifetime
+         * deadline with the port torn down (entry 1796806319758883979-5cd2eb7e). */
+        if(x->detaching){for(unsigned j=0;j<A733_XHCI_DEVICES;++j)if(x->devices[j].detach)return 0;return 1;}
+        if(!x->announced&&(x->last_portsc&1))return 1;
         for(unsigned j=0;j<A733_XHCI_DEVICES;++j){
             const struct a733_xhci_device *d=&x->devices[j];
             if(d->detach)continue;

@@ -277,8 +277,15 @@ int main(int argc,char **argv)
         {const uint64_t idle=n.core.reset_deadline+1000;while(m.now<idle&&!n.failed){poll();os_usb_serial_native_poll();os_usb_service_dispatch();}}
         assert(!n.failed);
         registers[0x440/4]=1|(1u<<9)|(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
-        for(unsigned k=0;k<10000&&(removals<2||disables<2)&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();}
-        assert(removals==2&&disables==2&&!n.failed);
+        /* The host task sleeps when the host reports no work and no event waits (board_host_irq_wait), so from the
+         * removal until the new connection is announced every step must be one or the other. */
+        for(unsigned k=0;k<10000&&(removals<2||n.core.detaching||!n.core.announced)&&!n.failed;++k){
+            const struct a733_xhci *x=&n.core;
+            if(removals==2)assert(a733_usb2_host_work_pending(&n)||x->command_kind||
+                (x->events[x->event_index].control&1)==x->event_cycle);
+            poll();os_usb_serial_native_poll();os_usb_service_dispatch();
+        }
+        assert(removals==2&&disables==2&&!n.core.detaching&&n.core.announced&&!n.failed);
         for(unsigned k=0;k<18000&&!tuh_mounted(1)&&!n.failed;++k)poll();assert(tuh_mounted(1)&&!n.failed);
         for(unsigned k=0;k<10000&&!tuh_cdc_mounted(0)&&!n.failed;++k)poll();assert(tuh_cdc_mounted(0)&&!n.failed);
         bulk_sent=0;got=0;for(unsigned k=0;k<10000&&got!=1&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();got=ss_usb_serial_acquire(&b);}
