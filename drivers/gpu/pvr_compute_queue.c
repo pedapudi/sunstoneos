@@ -157,8 +157,7 @@ int pvr_compute_queue_bind(struct pvr_compute_queue *q,struct pvr_gpu_service *g
 int pvr_compute_queue_create(struct pvr_compute_queue *q,const struct gpu_queue_context_config *c)
 {
     if (!q || !c || q->phase!=PVR_COMPUTE_QUEUE_BOUND || q->service->phase!=PVR_GPU_SERVICE_COLD ||
-        !c->program || !c->job_us ||
-        (q->service->config.job_us_limit && c->job_us>q->service->config.job_us_limit)) return 0;
+        !c->program || !c->job_us) return 0;
 #ifdef SUNSTONE_A733_OS_GPU_RECOVERY_TEST
     if (c->job_us!=200000) return 0;
 #endif

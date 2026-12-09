@@ -98,7 +98,6 @@ static int service_init(unsigned core)
 {
     /* The returning lifetime parks the firmware before the ROM return. */
     if(os_returning())gpu.firmware.config.park=return_park;
-    gpu.firmware.config.job_us_limit=&os_gpu_job_us?os_gpu_job_us:0;
     if(!pvr_gpu_service_init(&gpu.service,&gpu.firmware.config,OS_GPU_PRIORITY,(UBaseType_t)1<<core))return 0;
     /* Admission precedes the scheduler, so no provider callback can race
      * this one-time consumer binding. Row replies publish before notifying. */
@@ -690,9 +689,11 @@ int os_gpu_queue_start_entry(void)
     if(!grant||!(grant->devices&SS_DEVICE_GPU))return 1;
     if(!ss_application.manifest||!ss_application.task)return 0;
     os_gpu_client_task=(TaskHandle_t)ss_application.task;
+    /* The service core takes the GPU's interrupt and its worker, so their work stays off the application's cores
+     * (docs/designs/service-placement.md). A client on another core pays one cross-core wake per completion. */
     for(unsigned i=0;i<a733_irq_route_count;++i)
         if(a733_irq_routes[i].intid==A733_GPU_INTID)
-            return a733_irq_routes[i].core==grant->main_core&&os_gpu_queue_start(grant->main_core)==1;
+            return a733_irq_routes[i].core==A733_SMP_SERVICE_CORE&&os_gpu_queue_start(A733_SMP_SERVICE_CORE)==1;
     return 0;
 }
 int pvr_compute_queue_runtime_sync(void)

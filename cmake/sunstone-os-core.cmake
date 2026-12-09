@@ -555,8 +555,8 @@ target_sources(sunstone-a733-os-core PRIVATE "${os_root}/runtime/memory_unaligne
 if(SUNSTONE_A733_OS_GPU)
   target_compile_definitions(sunstone-a733-os-core PRIVATE INCLUDE_eTaskGetState=1)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_GPU_LINEAR=1)
-  # Capacities of the GPU compute queue (include/gpu_queue.h). Empty keeps the header default; an
-  # application's manifest declaration above the capacity fails the image build.
+  # Capacities of the GPU compute queue (include/gpu_queue.h). Empty keeps the header default; the queue
+  # refuses an open or a context that asks for more.
   foreach(name CLIENTS DEPTH LEASES BINDINGS ARGUMENT_BYTES TABLE_PAGES)
     set(SUNSTONE_GPU_QUEUE_${name} "" CACHE STRING "GPU compute queue capacity: ${name}")
     if(NOT SUNSTONE_GPU_QUEUE_${name} STREQUAL "")

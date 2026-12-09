@@ -172,12 +172,12 @@ def default_manifest(name):
 def load(path, supervised=False):
     """manifest.json -> normalized dict with integer fields."""
     raw = json.loads(Path(path).read_text())
-    known = {'name', 'devices', 'cpu', 'regions', 'large_regions', 'audio', 'usb', 'deadlines', 'output_limit', 'host_ops', 'npu', 'gpu',
-             'abi'}
+    known = {'name', 'devices', 'cpu', 'regions', 'large_regions', 'audio', 'usb', 'deadlines', 'output_limit', 'host_ops', 'npu', 'abi'}
     # Sections whose parameters an application now gives at open (docs/designs/application-manifest-removal.md, stage 6).
     gone = {'i2c': 'ss_i2c_open takes the bus and its rate',
             'serial': 'ss_serial_open takes the port, the mode, the ring size and the trace size',
-            'rtc': 'every image starts the RTC owner; ss_rtc_open needs no declaration'}
+            'rtc': 'every image starts the RTC owner; ss_rtc_open needs no declaration',
+            'gpu': 'gpu_queue_context_create takes the job bound; the build sets the queue capacities'}
     for key, why in gone.items():
         require(key not in raw, '%s: %s is gone: %s' % (path, key, why))
     require(set(raw) <= known, '%s: unknown keys %s' % (path, sorted(set(raw) - known)))
@@ -206,10 +206,10 @@ def load(path, supervised=False):
     cpu_keys = {'cluster', 'workers', 'priority', 'stack_bytes'}
     require(set(cpu) <= cpu_keys, name + ': unknown cpu keys %s' % sorted(set(cpu) - cpu_keys))
     require(cpu.get('cluster', 'a55') in CLUSTER, name + ': cluster is a55, a76 or a55-any')
-    # An a55-any main task has no fixed core, so no worker order starts from it and no NPU queue or GPU interrupt
-    # route can name its core (apps/os/application.c).
-    require(cpu.get('cluster') != 'a55-any' or not (cpu.get('workers', 0) or 'npu' in raw or 'gpu' in raw),
-            name + ': an a55-any main task takes no workers, NPU queue or GPU')
+    # An a55-any main task has no fixed core, so no worker order starts from it and no NPU queue can name its core
+    # (apps/os/application.c).
+    require(cpu.get('cluster') != 'a55-any' or not (cpu.get('workers', 0) or 'npu' in raw),
+            name + ': an a55-any main task takes no workers or NPU queue')
     m = {'name': name, 'devices_required': required, 'devices_optional': optional,
          'cluster': CLUSTER[cpu.get('cluster', 'a55')],
          # clock_use: written zero until stage 7 removes the field; the session carries the CPU clock grant.
@@ -269,7 +269,6 @@ def load(path, supervised=False):
         if 'graph_region' in n:
             require(isinstance(n['graph_region'], str), name + ': npu graph_region is the name of an input region')
             m['npu_graph_region_name'] = n['graph_region']
-    m['gpu'] = load_gpu(name, raw.get('gpu'), required)
     audio = raw.get('audio')
     if audio is not None or (required | optional) & CAPTURE:
         require(audio is not None, name + ': a capture device needs an audio format')
@@ -370,29 +369,6 @@ I2C_BUSES = {'twi0': (0, 43, 'twi0'), 'twi1': (1, 44, 'twi1'), 'twi2': (2, 45, '
 SERIAL_PORTS = {'uart2': (2, 36), 'uart3': (3, 37), 'uart4': (4, 38), 'uart5': (5, 39), 'uart6': (6, 40), 's_uart0': (7, 233),
                 's_uart1': (8, 234)}
 
-
-GPU_KEYS = ('job_us', 'clients', 'depth', 'leases', 'bindings', 'argument_bytes', 'program_bytes')
-# The queue's layout bounds (include/gpu_queue.h, include/pvr_compute_fast.h): the program is at most the
-# two 4 KiB program pages less one cache line, and the record fields for leases, bindings and arguments are 16 bits.
-GPU_PROGRAM_BYTES = 2 * 4096 - 64
-
-
-def load_gpu(name, gpu, required):
-    """The gpu section of manifest.json: what the application needs of the GPU compute queue.
-
-    job_us bounds each job from its kick to its timeline update and is the OS's reply window; the counts are checked
-    against the build's capacities (GPU_QUEUE_*) when the image links. It is not part of the packed binary."""
-    if gpu is None:
-        require(not required & DEVICES['gpu'], name + ': a required gpu device needs a gpu section declaring job_us')
-        return None
-    require(isinstance(gpu, dict) and set(gpu) <= set(GPU_KEYS), '%s: gpu keys are %s' % (name, ', '.join(GPU_KEYS)))
-    require('job_us' in gpu, name + ': gpu declares job_us')
-    g = {'job_us': integer(gpu['job_us'], name + ' gpu job_us', 1, (1 << 62) - 1)}
-    for key, high in (('clients', 255), ('depth', 255), ('leases', 0xffff), ('bindings', 0xffff), ('argument_bytes', 0xffff)):
-        g[key] = integer(gpu.get(key, 0), '%s gpu %s' % (name, key), 0, high)
-    g['program_bytes'] = integer(gpu.get('program_bytes', 0), name + ' gpu program_bytes', 0, GPU_PROGRAM_BYTES)
-    require(g['argument_bytes'] % 4 == 0, name + ': gpu argument_bytes is a multiple of 4')
-    return g
 
 LARGE = struct.Struct('<IIQQQ32s256s')
 assert LARGE.size == 320
@@ -672,8 +648,6 @@ def c_tables(m):
         m={'name':'os-core','stack_bytes':16,'output_limit':0,'progress_window_us':1,
            'devices_required':0,'devices_optional':0,'audio':{'max_frames':0,'channels':0,'bits':0}}
     c = cname(m['name'])
-    gpu = m.get('gpu')
-    gpu_us = gpu['job_us'] if gpu else 0
     sd_guard = '#if 1' if any(not (r['flags'] & 8) for r in m.get('large_regions', [])) else '#ifdef SUNSTONE_A733_OS_SD_WRITE'
     declared = m['devices_required'] | m['devices_optional']
     lines = ['/* Fixed image composition from the application manifest. */',
@@ -751,7 +725,8 @@ def c_tables(m):
              '#ifndef SUNSTONE_A733_HW_FACTS', '#ifdef SUNSTONE_A733_OS_DMA', '    {143,0,0xd8,os_dma0_irq},',
              ] + (['#else', '    {143,0,0xd8,os_audio_irq},'] if declared & DEVICES['audio-i2s'] else []) + [
              '#endif', '#endif',
-             '#ifdef SUNSTONE_A733_OS_GPU', ('    {95,A733_SMP_APPLICATION_CORE,0xd8,os_gpu_queue_irq},' if m.get('cluster', 0) == CLUSTER['a76'] else '    {95,2,0xd8,os_gpu_queue_irq},'), '#endif',
+             # The GPU (GIC_SPI 63) on the service core, where os_gpu_queue_start_entry runs its worker.
+             '#ifdef SUNSTONE_A733_OS_GPU', '    {95,A733_SMP_SERVICE_CORE,0xd8,os_gpu_queue_irq},', '#endif',
              ] + ['    {%d,0,0xd8,os_i2c_irq_%s},' % (intid, symbol) for _, intid, symbol in I2C_BUSES.values()] + ['    {%d,0,0xd8,os_serial_irq_%s},' % (intid, name) for name, (_, intid) in SERIAL_PORTS.items()] + [
              # The RTC alarm (GIC_SPI 196): every image starts its owner, which disarms an alarm left from before the boot.
              '    {228,0,0xd8,os_rtc_irq},'] + (
@@ -770,15 +745,7 @@ def c_tables(m):
              '/* The CPU return saves each routed interrupt\'s distributor state: one record for each route. */',
              'struct os_return_irq os_return_irq_saved[sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0])]',
              '    __attribute__((section(".bss.a733_smp_monitor"),aligned(128)));',
-             'const unsigned os_return_irq_capacity=sizeof(os_return_irq_saved)/sizeof(os_return_irq_saved[0]);',
-             '#ifdef SUNSTONE_A733_OS_GPU', '#include "gpu-runtime.h"',
-             '/* The declared job bound; an image without GPU use replies within the open window. */',
-             '__attribute__((used,retain)) const uint64_t os_gpu_job_us=UINT64_C(%d);' % gpu_us,
-             '__attribute__((used,retain)) const uint32_t os_gpu_configuration[8]={',
-             ('    1,(uint32_t)(2*UINT64_C(%d)),OS_GPU_OPEN_US,OS_GPU_WAIT_TICKS,OS_GPU_PRIORITY,' % gpu_us if gpu_us else
-              '    1,(uint32_t)(2*OS_GPU_OPEN_US),OS_GPU_OPEN_US,OS_GPU_WAIT_TICKS,OS_GPU_PRIORITY,'),
-             ('    A733_SMP_APPLICATION_CORE,' if m.get('cluster', 0) == CLUSTER['a76'] else '    2,'),
-             '    A733_GPU_CORE_HZ,A733_GPU_SUPPLY_UV};', '#endif', '']
+             'const unsigned os_return_irq_capacity=sizeof(os_return_irq_saved)/sizeof(os_return_irq_saved[0]);', '']
     if m.get('npu'):
         # The application's NPU declaration, linked for the host tools that build its session: a session grants the NPU
         # only to an application that declares it (tools/session.py, tools/board_images.py).
@@ -786,18 +753,10 @@ def c_tables(m):
         lines += ['__attribute__((used,retain)) const uint32_t ss_application_npu[9]={%du,%du,%du,%du,%du,%du,%du,%du,%du};' % tuple(
             n[k] for k in ('slots', 'in_flight', 'graphs', 'links', 'graph_bytes', 'tensor_bytes', 'graph_region', 'flags',
                            'sequences')), '']
-    # Placement is an OS setting; the GPU route uses the same admitted pair.
     if noapp:
         lines=[line for line in lines if not any(key in line for key in ('os_core-app.h','os_core_init','app_stack','app_task','{\"os-core\",os_application'))]
         lines.insert(4,'const struct ss_application ss_application={0};')
     lines.insert(4, '#include "a733_smp_placement.h"')
-    if gpu:
-        # The application needs no more than the build provides; an omitted value asks for nothing beyond it.
-        for key, macro in (('clients', 'CLIENTS'), ('depth', 'DEPTH'), ('leases', 'LEASES'), ('bindings', 'BINDINGS'),
-                           ('argument_bytes', 'ARGUMENT_BYTES'), ('program_bytes', 'PROGRAM_BYTES')):
-            if gpu[key]:
-                lines.append('_Static_assert(%du <= GPU_QUEUE_%s, "%s declares gpu %s above the build capacity '
-                             '(SUNSTONE_GPU_QUEUE_%s)");' % (gpu[key], macro, m['name'], key, macro))
     return '\n'.join(lines)
 
 

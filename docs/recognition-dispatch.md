@@ -41,7 +41,7 @@ See [eight-worker GPU ownership](designs/gpu-eight-workers.md),
 | Recognizer change | [recognition-dispatch.patch](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/apps/os/recognition-dispatch.patch) | OPEN after the model hashes, failure path, recognition core, 12 MiB arena assertion |
 | GPU runtime | [gpu.c](../apps/os/gpu.c), [gpu_hook.cc](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/apps/os/gpu_hook.cc) | Start, OPEN, jobs and INTID 95 ([gpu-mimus-service.md](gpu-mimus-service.md)); the engine's exact-sum hook |
 | Mapping check | [application.patch](https://github.com/pedapudi/mimus/blob/764e48339f6c0d7f23b0d98540d2ea0f0f18bd39/sunstoneos/apps/os/application.patch) | The 4 MiB above the arena, which holds the GPU output region, read-only at EL0 |
-| Start entry and interrupt | [start.c](../apps/os/start.c), [irq.c](../apps/os/irq.c) | `gpu-linear` and INTID 95 on the recognition core |
+| Start entry and interrupt | [start.c](../apps/os/start.c), [irq.c](../apps/os/irq.c) | `gpu-linear`, and INTID 95 on core 0 |
 | Build gate | [a733-os.cmake](../cmake/a733-os.cmake) | `SUNSTONE_A733_OS_GPU_LINEAR` and its prerequisites |
 | Host checks | [os-image-dispatch.py](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/checks/os-image-dispatch.py), [os-image-dispatch.c](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/checks/os-image-dispatch.c), [os-image-link.py](https://github.com/pedapudi/mimus/blob/port/sunstoneos-split/sunstoneos/checks/os-image-link.py) | Table, dispatcher, supervision, link layout |
 
@@ -217,11 +217,10 @@ comparison of `checks/device-memory-capacity.py` fails if any of these
 entries becomes a page table.
 
 The interrupt table gains INTID 95, the GPU's SPI 63, at priority `0xd8` on
-the recognition core. The recognizer task is created with affinity to the
-same core, and the GPU runtime creates its worker there, so a completion
-needs no inter-processor interrupt. The image records the core in
-`os_recognition_core`; the link check refuses an image whose INTID 95 route
-names another core. The start list gains `gpu-linear`, which grants the GPU
+core 0, the service core, and the GPU runtime creates its worker there, which
+keeps the GPU's interrupt work off the recognizer's cores. A completion wakes
+the recognizer on its own core with one cross-core wake. The GPU start entry
+refuses an image whose INTID 95 route names another core. The start list gains `gpu-linear`, which grants the GPU
 worker EL1 and creates it before the scheduler starts.
 
 ## Build gate
