@@ -98,6 +98,8 @@ static int observe(struct aic8800_sdio_transport *t, uint64_t *now)
         if (t->wifi->state == AIC8800_WIFI_FAULT) { fail(t, AIC8800_TRANSPORT_WIFI_ERROR); return 0; }
     }
     if (t->data) {
+        /* A data frame that waited past its deadline for the chip's buffers is dropped alone; the transport stays up. */
+        if (!t->data_tx) (void)aic8800_data_expire(t->data, t, *now);
         aic8800_data_observe(t->data, t, *now);
         if (t->data->state == AIC8800_DATA_FAULT) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); return 0; }
     }

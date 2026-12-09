@@ -13,6 +13,7 @@ struct aic8800_data_result {
     uint32_t sequence, raw_status, raw_index;
     uint8_t eapol, bus_transferred, firmware_status_valid;
     uint8_t tx_done, retry_required, software_retry_required, acknowledged;
+    uint8_t expired; /* an ordinary frame dropped unsent at its deadline (aic8800_data_expire) */
 };
 struct aic8800_data_frame {
     uint64_t generation;
@@ -67,4 +68,7 @@ enum aic8800_codec_result aic8800_data_response(struct aic8800_data *, const voi
 /* Releases the record, or replaces the view with the next A-MSDU subframe. */
 void aic8800_data_consumed(struct aic8800_data *, const void *, const uint8_t *);
 void aic8800_data_stop(struct aic8800_data *, const void *, enum aic8800_data_error);
+/* An ordinary (not EAPOL) frame still waiting to be sent at its deadline is dropped: the worker finishes it as DONE
+ * with result.expired set and stays usable. The owner calls it only while no transfer has borrowed the request. */
+int aic8800_data_expire(struct aic8800_data *, const void *, uint64_t now);
 #endif

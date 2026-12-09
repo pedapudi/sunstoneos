@@ -300,6 +300,7 @@ static int collect(struct aic8800_network *n,struct aic8800_sdio_transport *t)
 {
     struct aic8800_data_result result;
     if(!n->active||t->data->state!=AIC8800_DATA_DONE||!aic8800_transport_take_data_result(t,&result))return 1;
+    if(result.expired){n->active=0;n->owns_current=0;++n->tx_dropped;owner_event();return 1;} /* dropped at its deadline */
     if(result.eapol||!result.bus_transferred)return 0;
     n->active=0;n->owns_current=0;++n->tx_bus_completions;owner_event();return 1;
 }

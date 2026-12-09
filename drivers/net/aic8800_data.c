@@ -38,7 +38,10 @@ void aic8800_data_stop(struct aic8800_data *d,const void *owner,enum aic8800_dat
 void aic8800_data_observe(struct aic8800_data *d,const void *owner,uint64_t now)
 {
     if(!d||!d->initialized||d->owner!=owner||d->state==AIC8800_DATA_FAULT)return;
-    if(now<d->last_now||(active(d)&&now>=d->deadline)||
+    /* An ordinary frame not yet sent is the owner's to drop at its deadline (aic8800_data_expire); a late one sent while
+     * a transfer had borrowed it is no fault either. */
+    const int droppable=d->state==AIC8800_DATA_REQUEST&&!d->result.eapol;
+    if(now<d->last_now||(active(d)&&!droppable&&now>=d->deadline)||
         (d->completion_deadline&&now>=d->completion_deadline)) {
         aic8800_data_stop(d,owner,AIC8800_DATA_TIME_ERROR);return;
     }
@@ -46,6 +49,11 @@ void aic8800_data_observe(struct aic8800_data *d,const void *owner,uint64_t now)
     if(!linked(d)||d->open_generation!=d->wifi->association_generation)d->open_authority=0;
     if(active(d)&&(!linked(d)||d->result.generation!=d->wifi->association_generation))
         aic8800_data_stop(d,owner,AIC8800_DATA_LINK_ERROR);
+}
+int aic8800_data_expire(struct aic8800_data *d,const void *owner,uint64_t now)
+{
+    if(!d||!d->initialized||d->owner!=owner||d->state!=AIC8800_DATA_REQUEST||d->result.eapol||now<d->deadline)return 0;
+    d->result.expired=1;d->result.bus_transferred=0;d->state=AIC8800_DATA_DONE;return 1;
 }
 int aic8800_data_authorize_open(struct aic8800_data *d,const void *owner,uint64_t record)
 {

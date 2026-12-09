@@ -286,6 +286,14 @@ int main(int argc,char **argv)
         wakes,sent_data,(int)data.state,transport.phase,transport.irq_wait);
     assert(wakes&&wakes<20&&sent_data==9&&data.state==AIC8800_DATA_REQUEST);
     raw();host.events=0;m.card[1][3]=3;bus_done();assert(sent_data==10&&aic8800_transport_take_data_result(&transport,&result));idle();
+    /* A frame that waits past its deadline for buffers is dropped alone: the worker finishes it unsent and the next
+     * frame goes. */
+    m.card[1][3]=2;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+300));
+    for(unsigned i=0;i<1000&&data.state==AIC8800_DATA_REQUEST;++i)step();
+    assert(data.state==AIC8800_DATA_DONE&&transport.state==AIC8800_TRANSPORT_RUNTIME&&sent_data==10);
+    assert(aic8800_transport_take_data_result(&transport,&result)&&result.expired&&!result.bus_transferred);idle();
+    m.card[1][3]=3;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    bus_done();assert(sent_data==11&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));late_bus=1;
     bus_done();assert(data.state==AIC8800_DATA_FAULT&&data.result.bus_transferred);retained_fault();
