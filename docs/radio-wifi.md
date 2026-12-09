@@ -210,11 +210,18 @@ the regular EDCA parameters. The board runs recorded in the
 - With HE and `he_ul_on` 1, the firmware sent no trigger-based frames and the
   freezes stayed.
 - An `MM_SET_MU_EDCA_REQ` whose word followed `MM_SET_EDCA_REQ`'s layout
-  stopped transmission altogether, so that layout is wrong for this message.
+  stopped transmission altogether.
+- The firmware reads each `MM_SET_MU_EDCA_REQ` word as an MU AC Parameter
+  Record's three bytes, little-endian. AIFSN is in bits 3:0, ECWmin in 11:8,
+  ECWmax in 15:12 and the MU EDCA timer in 23:16. This layout comes from its
+  handler and from the code that applies the access point's element. With
+  words built that way from the regular WMM parameters, the requests were
+  confirmed. The freezes stayed at 76% of the upload. The access point's MU
+  EDCA values already equalled its regular ones. So the stall comes from the
+  firmware's MU EDCA mode itself, not from its parameter values.
 
-HE stays available through `he`. Keep it off until the driver sets the
-firmware's MU EDCA parameters to the regular EDCA ones, using a word layout
-derived from the firmware.
+HE stays available through `he`. Keep it off until a way is found to keep the
+firmware out of MU EDCA mode, or to make that mode transmit.
 
 ## Binding and Wi-Fi share one outstanding command
 
