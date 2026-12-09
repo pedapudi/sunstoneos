@@ -78,6 +78,11 @@ elseif(SUNSTONE_APPLICATION STREQUAL "serial-loopback")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/serial-loopback/main.c"
     MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/serial-loopback/manifest.json")
   add_sunstone_image(sunstone-a733-os-serial-loopback LIFETIME ${os_lifetime} APPLICATION serial-loopback)
+elseif(SUNSTONE_APPLICATION STREQUAL "serial-rt")
+  add_sunstone_application(serial-rt
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/serial-rt/main.c"
+    MANIFEST "${SUNSTONE_SOURCE_ROOT}/apps/serial-rt/manifest.json")
+  add_sunstone_image(sunstone-a733-os-serial-rt LIFETIME ${os_lifetime} APPLICATION serial-rt)
 elseif(SUNSTONE_APPLICATION STREQUAL "rtc-alarm")
   add_sunstone_application(rtc-alarm
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/rtc-alarm/main.c"
