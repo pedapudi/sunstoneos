@@ -230,15 +230,19 @@ void os_serial_irq_s_uart0(void){irq(7);}
 void os_serial_irq_s_uart1(void){irq(8);}
 
 /* --- owner: open ---------------------------------------------------------------------------------------------------- */
-/* The parent clock must be what the driver's divisor assumes: source 0 and divider 0 of APB_UART (the normalized 24 MHz
- * reference) or of APBS1 (the raw 24 MHz oscillator). The register is read before the lease and compared after it. */
+/* The parent clock must be what the driver's divisor assumes: 24 MHz with no divider. APB_UART takes source 0 and divider 0
+ * (the normalized 24 MHz reference). APBS1 takes source 0 (the raw 24 MHz oscillator) or source 4 (SYS_CLK24M, the normalized
+ * reference, which the boot code leaves selected: the same two sources apps/os/i2c.c accepts for S_TWI2). The register is
+ * read before the lease and compared after it. */
 static int parent_valid(struct port *p)
 {
     const uint32_t v=rd(p->data->parent_register),osc=rd(OSC);
     p->inherited_parent=v;
-    if(v&UINT32_C(0x0700001f))return 0;
-    if(p->data->parent==A733_UART_PARENT_APB_UART)return a733_clock_ref24_valid(osc,rd(CCU));
-    return (osc&(UINT32_C(1)<<28|UINT32_C(2)))==(UINT32_C(1)<<28|UINT32_C(2))&&a733_clock_dcxo_hz(osc)==CLOCK_HZ;
+    if(v&UINT32_C(0x0300001f))return 0;
+    const uint32_t source=v>>24;
+    if(p->data->parent==A733_UART_PARENT_APB_UART)return source==0&&a733_clock_ref24_valid(osc,rd(CCU));
+    if(source==4)return a733_clock_ref24_valid(osc,rd(CCU));
+    return source==0&&(osc&(UINT32_C(1)<<28|UINT32_C(2)))==(UINT32_C(1)<<28|UINT32_C(2))&&a733_clock_dcxo_hz(osc)==CLOCK_HZ;
 }
 static struct a733_pin_config inherited_pin(unsigned bank,unsigned pin,int *ok)
 {

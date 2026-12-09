@@ -26,6 +26,7 @@ BURST_FIELDS = ('port', 'baud_request', 'bursts', 'bytes_each', 'open_status', '
 PORT_NAMES = {2: 'uart2', 7: 's_uart0'}
 SIZE = HEADER.size + SWEEPS * TRANSFER.size + SOAKS * (TRANSFER.size + 2 * STATS.size) + BURSTS * (BURST.size + STATS.size)
 assert HEADER.size == 32
+RECORD_BYTES = (SIZE + 7) // 8 * 8   # the report's alignment is 8
 # The share of the 10-bit-a-byte line rate a transfer must reach between arming the write and the last received byte: the
 # deep FIFOs are refilled from the TX-empty interrupt, so the line should not idle. The short sweep transfers include the
 # arming and the receive-timeout wait, so they get a looser bound.
@@ -54,8 +55,8 @@ def _transfer(payload, offset):
 
 
 def decode(payload):
-    if len(payload) != SIZE:
-        raise ValueError(f'serial-rt result is {len(payload)} bytes, not {SIZE}.')
+    if len(payload) != RECORD_BYTES:
+        raise ValueError(f'serial-rt result is {len(payload)} bytes, not {RECORD_BYTES}.')
     magic, version, sweeps, soaks, bursts, failed, reserved = HEADER.unpack_from(payload)
     if magic != MAGIC or version != 1 or reserved:
         raise ValueError('serial-rt result has an unknown header.')

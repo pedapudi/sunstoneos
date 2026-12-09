@@ -158,6 +158,18 @@ int main(void)
  assert(atomic_load(&p->phase)==FAULT&&retained_clock&&retained_pins&&memory_held&&!memory_releases);
  assert((*reg(p->data->bgr)&0x10001)==0x10001&&clock_releases==0&&pin_releases==0);
  assert(quiesce_step(&serial_quiesce)==OS_QUIESCE_FAULT);
+ /* The parent of S_UART0 and S_UART1 is APBS1 (R_CCU+0x10): the raw oscillator (source 0) or SYS_CLK24M (source 4, which the boot
+  * code leaves selected), each undivided; the RC oscillator, a divided clock or another source is refused. UART2's APB_UART takes
+  * source 0 only. */
+ reset_case(0);
+ static const struct {uintptr_t reg;unsigned port;uint32_t value;int valid;} parents[]={
+  {0x07010010,7,0x00000000,1},{0x07010010,7,0x04000000,1},{0x07010010,7,0x02000000,0},{0x07010010,7,0x04000001,0},
+  {0x07010010,7,0x03000000,0},{0x02002538,2,0x00000000,1},{0x02002538,2,0x04000000,0}};
+ for(unsigned i=0;i<sizeof(parents)/sizeof(parents[0]);++i){
+  *reg(parents[i].reg)=parents[i].value;
+  assert(ports[parents[i].port].data->parent_register==parents[i].reg);
+  assert(parent_valid(&ports[parents[i].port])==parents[i].valid);
+ }
  puts("PASS real serial service: loopback/header open-close with ring memory, header pins held elsewhere, partial-open rollback, "
       "failed-close retention and quiesce fault");
 }
