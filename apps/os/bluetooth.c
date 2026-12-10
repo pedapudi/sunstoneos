@@ -971,7 +971,7 @@ void os_bluetooth_poll(void)
         atomic_store_explicit(&bt.closed,bt.phase==CLOSED?1u:2u,memory_order_release);
     }
 #ifdef SUNSTONE_SYSINFO_NET
-    os_observe_bt(atomic_load_explicit(&bt.state,memory_order_acquire),ble.open_links,bt.status.fault,now_us());
+    os_observe_bt(bt.phase,bt.phase==CLOSED?0:ble.open_links,bt.status.fault,now_us());
 #endif
 }
 uint64_t os_bluetooth_next_deadline(uint64_t until)
