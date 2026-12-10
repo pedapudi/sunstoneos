@@ -53,30 +53,43 @@ reader would stall the other links, and the service's own commands would time
 out. The service therefore reads every record at once and applies the mechanism
 the specification gives each kind of event.
 
-- **ACL data** (notifications, indications, read and discovery results): HCI
-  controller-to-host flow control (Vol 4 Part E 4.2; Host Buffer Size,
-  Set Controller To Host Flow Control and Host Number Of Completed Packets,
-  7.3.38 to 7.3.40). The controller's supported-commands record from stage 1
-  lists all three (octet 10, bits 5 to 7). The service declares host packets
-  of the controller's LE ACL length H and a share of packets per link that holds
-  one PDU of the largest size the link accepts: ATT_MTU, or 65 bytes for the
-  Security Manager if that is larger, plus the 4-byte L2CAP header. It copies
-  each packet out of the HCI record and returns the packet with Host Number Of
-  Completed Packets only once the events of its PDU are queued. A link whose
-  reader falls behind keeps its share; the controller then holds the link's
-  further data, and its link layer holds the peer by not acknowledging
-  (Vol 6 Part B 4.5.9.1).
-- **Sharing among links.** The controller counts host packets for all links
-  together, so a link can receive more than its share while another link has
-  packets free. Above its share a link drops notifications and ATT commands,
-  which the protocol lets arrive without limit, and counts the drops. It keeps
-  the PDUs that the protocol limits to one outstanding at a time: the response
-  to this host's ATT request, an indication, the peer's ATT request, the
-  confirmation of this host's indication, a Security Manager PDU and an LE
-  signalling PDU (Vol 3 Part F 3.3.2, Part H 3.2, Part A 4). The link's receive
-  store has room for its share and for one of each of these six.
+- **ACL data** (notifications, indications, read and discovery results)
+  waits in each link's receive store until the reader has room for its
+  events. The specification's mechanism for holding the controller is HCI
+  controller-to-host flow control (Vol 4 Part E 4.2; Host Buffer Size, Set
+  Controller To Host Flow Control and Host Number Of Completed Packets,
+  7.3.38 to 7.3.40). The controller lists all three in its supported commands
+  (octet 10, bits 5 to 7) but refuses Host Buffer Size with status 0x11
+  (Unsupported Feature or Parameter Value) for every value tried, so the
+  service does not use it. No vendor source for this controller sends the
+  command (the vendor's `aic8800_btlpm` handles sleep only, and Linux's host
+  does not use controller-to-host flow control), so the refusal has likely
+  never met a vendor host. Run `1796918557860911347-7d253014` sent three sets
+  in one session, each answered by its own Command Complete, each refused with
+  0x11:
+  - 251, 255, 1, 4: the synchronous fields as the controller's own SCO
+    buffers; refutes that a zero synchronous buffer is what it refuses;
+  - 251, 0, 2, 0: two ACL packets; refutes that a total of one is what it
+    refuses;
+  - 69, 0, 10, 0: Zephyr v4.2.1's values for a host-only build with SMP and one
+    connection (`subsys/bluetooth/host/hci_core.c`, `set_flow_control`).
+- **Without flow control** the controller sends each packet as it has it, and
+  the service copies it into the link's store at once. The store keeps room for
+  one PDU of each kind that the protocol limits to one outstanding at a time:
+  the response to this host's ATT request, an indication, the peer's ATT
+  request, the confirmation of this host's indication, a Security Manager PDU
+  and an LE signalling PDU (Vol 3 Part F 3.3.2, Part H 3.2, Part A 4). These
+  are never lost. Notifications and ATT commands, which the protocol lets the
+  peer send without limit, enter only beside that room. When it is full they
+  are dropped with all their packets, counted in the session's status, and the
+  link's next `NOTIFICATION` event carries the number dropped. The store holds
+  seven PDUs of the largest size the link accepts: ATT_MTU, or 65 bytes for
+  the Security Manager if that is larger, plus the 4-byte L2CAP header. A
+  reader that needs every notification declares enough data entries for the
+  peer's bursts, or uses indications, which the peer sends one at a time.
 - **Advertising reports** are lossy by nature: one that finds no free entry is
-  dropped, and the next queued event carries the number dropped.
+  dropped, and the next `SCAN_REPORT` or `SCAN_DONE` event carries the number
+  dropped.
 - **Link events** (connected, disconnected, parameters updated, parameter
   request) are never dropped. The ring holds four entries per declared link,
   one per kind, outside the entries for data, and one more for the end of a

@@ -15,12 +15,13 @@
  *
  * The worker sends Reset and five identification reads; the service then sets the event mask and publishes the result
  * through ss_bluetooth_status. For an application that declares Bluetooth LE use (include/sunstone_ble.h,
- * docs/designs/bluetooth-le-api.md) it then sets up the LE buffers and controller-to-host flow control
- * (drivers/bluetooth/bt_le.c) and serves the application's requests on the same owner: scans, connections in the
+ * docs/designs/bluetooth-le-api.md) it then reads the LE buffers and sets the LE event mask (drivers/bluetooth/bt_le.c)
+ * and serves the application's requests on the same owner: scans, connections in the
  * central role, and each link's GATT client (drivers/bluetooth/bt_gatt.c). Results go to the application as events in
  * one ring, sized by the declaration. Every HCI record is taken at once, so a slow reader never stops the UART:
- * advertising reports without a free entry are dropped and counted, received data stays in the link's store and then,
- * under flow control, in the controller, and link events have entries reserved for them. The service answers the
+ * advertising reports without a free entry are dropped and counted; received data waits in the link's store, where
+ * notifications and ATT commands that find it full are dropped and counted; and link events have entries reserved for
+ * them. The service answers the
  * peer's ATT requests (it has no attributes yet), its LE signalling and its pairing requests. On return the service
  * closes before the radio shuts the module down (os_bluetooth_closed, which
  * apps/os/radio.c waits for): the links disconnected, the line masked, the FIFOs drained, UART1 in reset and gated,
@@ -128,6 +129,7 @@ struct link {
     uint8_t op_data[SS_BLE_DATA_MAX];
     /* Owner only. */
     unsigned started, connected_queued, ended, request_reported, att_failed;
+    uint32_t overflow_reported;   /* le.overflow when the link's last NOTIFICATION was queued */
     uint64_t att_by;
     struct bt_gatt gatt;
     /* Last: the LE link's receive store and frames follow it in the declared storage. */
@@ -454,7 +456,7 @@ static void push(void)
     struct ss_ble_event *e=&ble.ring[head%ble.capacity];
     const unsigned used=head-atomic_load_explicit(&ble.tail,memory_order_acquire);
     if(used>=ble.capacity){note(F_QUEUE,e->type);return;}
-    e->dropped=ble.dropped;ble.dropped=0;
+    if(e->type==SS_BLE_EVENT_SCAN_REPORT||e->type==SS_BLE_EVENT_SCAN_DONE){e->dropped=ble.dropped;ble.dropped=0;}
     if(data_kind(e->type))++ble.data_pushed;
     atomic_store_explicit(&ble.head,head+1,memory_order_release);
     if(used+1>bt.status.events_max)bt.status.events_max=used+1;
@@ -676,6 +678,7 @@ static int att_in(unsigned i,const uint8_t *p,size_t n)
         }
         struct ss_ble_event *e=slot(op==0x1b?SS_BLE_EVENT_NOTIFICATION:SS_BLE_EVENT_INDICATION,i);
         e->handle=(uint16_t)le16(p+1);e->length=(uint16_t)(n-3);memcpy(e->data,p+3,n-3);
+        if(op==0x1b){e->dropped=k->le.overflow-k->overflow_reported;k->overflow_reported=k->le.overflow;}
         push();
         if(op==0x1b)++bt.status.notifications;else ++bt.status.indications;
         return 1;
@@ -730,7 +733,7 @@ static void link_service(unsigned i,uint64_t now)
             if(l->state==BT_LE_FREE)link_totals(&before,&ble.totals);
         }
         if(l->state==BT_LE_FREE){
-            k->started=k->connected_queued=k->ended=k->request_reported=k->att_failed=0;
+            k->started=k->connected_queued=k->ended=k->request_reported=k->att_failed=k->overflow_reported=0;
             const int r=bt_le_connect(&ble.le,i,k->connect_type,k->connect_address,&k->connect_params,
                                       now+(uint64_t)k->connect_ms*1000u);
             if(r)atomic_fetch_and_explicit(&k->wanted,~W_CONNECT,memory_order_acq_rel);
@@ -807,9 +810,9 @@ static void publish_counts(void)
     s->frames_in=t->frames_in;s->frames_out=t->frames_out;s->frames_dropped=t->frames_dropped;
     s->frames_overflow=t->frames_overflow;s->signal_replies=t->signal_replies;s->smp_replies=t->smp_replies;
     for(unsigned i=0;i<ble.le.count;++i)link_totals(&link_at(i)->le,s);
-    s->le_acl_length=ble.le.acl_length;s->le_acl_packets=(uint16_t)ble.le.acl_capacity;s->host_length=ble.le.host_length;
-    s->host_share=(uint16_t)ble.le.share;s->host_packets=(uint16_t)(ble.le.share*ble.le.count);
-    s->packets_returned=ble.le.returned;s->returns_sent=ble.le.returns;s->packets_held_max=ble.le.held_max;
+    /* The host flow control fields (host_length to packets_held_max) stay 0: this controller refuses Host Buffer Size
+     * (include/bt_le.h), so the service runs without it. */
+    s->le_acl_length=ble.le.acl_length;s->le_acl_packets=(uint16_t)ble.le.acl_capacity;
 }
 
 /* --- service ------------------------------------------------------------------------------------------------------- */
@@ -831,11 +834,11 @@ static uint64_t progress(void)
     uint64_t h=t->next_serial;
     const uint64_t words[]={t->tx_offset,t->tx_length,t->staged,t->stage_offset,t->assembling,bt.hci.state,bt.hci.command,
         bt.hci.stage,bt.hci.command_tag,bt.phase,bt.mask_step,scan.step,scan.awaiting,le->state,le->setup,le->awaiting,
-        le->sending,le->acl_credits,le->returns,atomic_load_explicit(&ble.head,memory_order_relaxed)};
+        le->sending,le->acl_credits,atomic_load_explicit(&ble.head,memory_order_relaxed)};
     for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);++i)h=h*0x100000001b3u^words[i];
     if(ble.declared)for(unsigned i=0;i<le->count;++i){
         const struct link *k=link_at(i);
-        const uint64_t w[]={k->le.state,k->le.want,k->le.tx_head,k->le.tx_tail,k->le.rx_used,k->le.to_return,k->gatt.state,
+        const uint64_t w[]={k->le.state,k->le.want,k->le.tx_head,k->le.tx_tail,k->le.rx_used,k->le.rx_open,k->gatt.state,
             atomic_load_explicit(&k->wanted,memory_order_relaxed)};
         for(unsigned j=0;j<sizeof(w)/sizeof(w[0]);++j)h=h*0x100000001b3u^w[j];
     }
@@ -857,8 +860,8 @@ static void capture_identity(void)
 }
 static int active(void){return bt.phase==IDENTIFYING||bt.phase==CONFIGURING||bt.phase==OPEN||bt.phase==CLOSING;}
 /* Step the worker until a step changes nothing. Every record is taken at once: the scan drops reports without a free
- * entry, and the links keep received data in their stores under flow control, so the UART never waits for the
- * application. When something waits for the reader, the reader's next take wakes the owner; the last look comes after
+ * entry, and the links keep received data in their stores or drop what the store has no room for, so the UART never
+ * waits for the application. When something waits for the reader, the reader's next take wakes the owner; the last look comes after
  * that request, so a take between the two is not missed. */
 static void serve(void)
 {

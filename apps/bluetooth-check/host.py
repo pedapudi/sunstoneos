@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Host side of bluetooth-check: the 408-byte result that ss_finish returns (apps/bluetooth-check/main.c).
+"""Host side of bluetooth-check: the 416-byte result that ss_finish returns (apps/bluetooth-check/main.c).
 
 The result is the radio station's status, struct ss_bluetooth_status (include/sunstone_app.h), a summary of the scan
 for the run's peer (tools/bluetooth_peer.py) and a summary of the LE link to it. It holds the controller's versions,
 features, supported commands and buffer sizes, the host buffers declared for flow control, the session's counts of
 advertising reports, L2CAP frames, ATT traffic and returned packets; for the scan, the reports taken and SCAN_DONE's
 status; and for the link the connection parameters and ATT_MTU, each GATT operation's status and time, whether the
-read value matched, and the notifications' count, order and content. It holds no address, name or value."""
+read value matched (both reads), the notifications' count, order and content, the dropped notifications counted by
+the OS and reported in the events, and the second read's status. It holds no address, name or value."""
 import struct
 
 RADIO = struct.Struct('<4I')
 BLUETOOTH = struct.Struct('<4I4B6H8s64s4B4x3Q6H6I7I4I4I')
 SCAN = struct.Struct('<4I')
-LINK = struct.Struct('<20I4H7Q')
+LINK = struct.Struct('<22I4H7Q')
 INPUT_BYTES = 96
 STATES = ('starting', 'ready', 'failed')
 # enum fault of apps/os/bluetooth.c, in order.
@@ -30,7 +31,8 @@ def status(code):
 def link(values):
     (connect_status, connected, mtu, disconnect_reason, service_found, characteristics, descriptors, discover_status,
      read_status, read_length, read_match, write_status, subscribe_status, notifications, in_order, content_ok,
-     hold_events, held_reached, params_updated, param_requests, interval, latency, supervision, reserved,
+     hold_events, overflow, params_updated, param_requests, dropped_reported, reread_status, interval, latency,
+     supervision, reserved,
      connect_us, discover_us, read_us, write_us, subscribe_us, notify_us, close_us) = values
     if reserved or connected > 1 or read_match > 1 or service_found > 1:
         raise ValueError('bluetooth-check link summary has an invalid field.')
@@ -42,7 +44,8 @@ def link(values):
             'discover': status(discover_status), 'read': status(read_status), 'read_length': read_length,
             'read_match': bool(read_match), 'write': status(write_status), 'subscribe': status(subscribe_status),
             'notifications': notifications, 'in_order': in_order, 'content_ok': content_ok,
-            'hold_events': hold_events, 'held_packets': held_reached,
+            'hold_events': hold_events, 'overflow': overflow, 'dropped_reported': dropped_reported,
+            'reread': status(reread_status),
             'us': {'connect': connect_us, 'discover': discover_us, 'read': read_us, 'write': write_us,
                    'subscribe': subscribe_us, 'notify': notify_us, 'close': close_us}}
 
@@ -84,16 +87,15 @@ def decode(payload):
                           'le_supported': bool(features[4] & 0x40),
                           'pm2': {'function': pm2_function, 'pull': pm2_pull, 'level': pm2_level},
                           'firmware_us': firmware_us, 'open_us': open_us, 'ready_us': ready_us},
-            'buffers': {'le_acl_length': le_acl_length, 'le_acl_packets': le_acl_packets, 'host_length': host_length,
-                        'host_share': host_share, 'host_packets': host_packets},
+            # host_length to packets_held_max stay 0: the controller refuses Host Buffer Size (include/bt_le.h).
+            'buffers': {'le_acl_length': le_acl_length, 'le_acl_packets': le_acl_packets},
             'reports': {'received': received, 'filtered': filtered, 'repeated': repeated, 'dropped': dropped,
                         'unfiltered': unfiltered, 'queued': queued},
             'frames': {'connections': connections, 'in': frames_in, 'out': frames_out, 'dropped': frames_dropped,
                        'overflow': frames_overflow, 'signal_replies': signal_replies, 'smp_replies': smp_replies,
                        'att_served': att_served, 'att_unexpected': att_unexpected, 'notifications': notifications,
                        'indications': indications},
-            'flow': {'packets_returned': packets_returned, 'returns_sent': returns_sent, 'held_max': held_max,
-                     'events_max': events_max},
+            'events_max': events_max,
             'scan': {'reports': reports, 'found': bool(found), 'address_type': ADDRESS_TYPES[address_type] if found
                      else None, 'done': status(done_status)},
             'link': link(LINK.unpack_from(payload, offset + SCAN.size))}
@@ -101,6 +103,5 @@ def decode(payload):
 
 def expected(values):
     return {'bluetooth': {'state': 'ready'}, 'scan': {'found': True, 'done': 'ok'},
-            'frames': {'overflow': 0},
             'link': {'connect': 'ok', 'connected': True, 'discover': 'ok', 'read': 'ok', 'read_match': True,
-                     'write': 'ok', 'subscribe': 'ok'}}
+                     'write': 'ok', 'subscribe': 'ok', 'reread': 'ok'}}

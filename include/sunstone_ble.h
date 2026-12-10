@@ -16,9 +16,11 @@
  * scan_unique: advertisers a scan with unique reports tells apart. att_mtu: the ATT_MTU offered in Exchange MTU, 23 to
  * 517.
  *
- * A full queue never stops the service. Received data waits in the service and then in the controller, which holds
- * the peer (HCI controller-to-host flow control, Core 5.4 Vol 4 Part E 4.2): a slow reader delays its own data and
- * loses none of it. Advertising reports that find no free entry are dropped and counted in the next queued event.
+ * A full queue never stops the service. Received data waits in the service for a free entry. Responses, indications
+ * and the peer's requests, which the protocol limits to one outstanding at a time, always have room and are never
+ * lost. Notifications, which a peer may send without limit, are dropped when the service has no room left, and the
+ * next NOTIFICATION event of that link carries the number dropped. Advertising reports that find no free entry are
+ * dropped and counted in the next SCAN_REPORT or SCAN_DONE event.
  * Addresses are little-endian, as the controller reports them. */
 #include <stddef.h>
 #include <stdint.h>
@@ -61,7 +63,9 @@ struct ss_ble_event {
     uint8_t properties;           /* a characteristic's properties (Vol 3 Part G 3.3.1.1) */
     uint8_t address[6];
     uint16_t status, handle, end_handle, value_handle, mtu, length;
-    uint32_t dropped;             /* advertising reports dropped since the previous queued event */
+    uint32_t dropped;             /* SCAN_REPORT, SCAN_DONE: advertising reports dropped since the previous one;
+                                   * NOTIFICATION: the link's notifications and ATT commands dropped since the
+                                   * previous NOTIFICATION */
     struct ss_ble_params params;
     uint8_t uuid[16];             /* little-endian, as ATT carries it */
     uint8_t data[SS_BLE_DATA_MAX];
@@ -128,14 +132,13 @@ int ss_ble_event(struct ss_ble_event *event);
 
 /* --- declaration ------------------------------------------------------------------------------------------------- */
 /* Per-link storage: the service's link state (SS_BLE_LINK_STATE bytes), the receive store and the transmit frames.
- * The store holds the link's share of host packets, at most P + 4 + 251 bytes for P the larger of att_mtu and 65 (the
- * Security Manager's longest PDU), a PDU being reassembled, and with more than one link one PDU of each of six kinds
- * that the protocol limits to one outstanding; the frames are two of att_mtu + 4 bytes and two of 32. */
+ * The store holds one PDU of each of six kinds that the protocol limits to one outstanding and one more, each at most
+ * P + 4 bytes for P the larger of att_mtu and 65 (the Security Manager's longest PDU); the frames are two of att_mtu + 4
+ * bytes and two of 32. The size does not depend on the number of links. */
 #define SS_BLE_LINK_STATE 3072u
 #define SS_BLE_PDU(att_mtu) ((att_mtu) > 65u ? (att_mtu) : 65u)
 #define SS_BLE_LINK_BYTES(links, att_mtu)                                                                        \
-    ((SS_BLE_LINK_STATE + (SS_BLE_PDU(att_mtu) + 4u) * (2u + ((links) > 1u ? 6u : 0u)) + 251u +               \
-      2u * ((att_mtu) + 4u) + 64u + 15u) & ~15u)
+    ((SS_BLE_LINK_STATE + (SS_BLE_PDU(att_mtu) + 4u) * 7u + 2u * ((att_mtu) + 4u) + 64u + 15u) & ~15u)
 struct ss_ble {
     uint32_t roles, links, events, scan_unique, att_mtu, link_bytes;
     void *link_storage;                   /* links x link_bytes, 16-byte aligned */
