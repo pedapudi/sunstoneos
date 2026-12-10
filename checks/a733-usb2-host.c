@@ -63,8 +63,14 @@ static void core_completion(void)
 static int gpu_read(void *v,uintptr_t a,uint32_t *out){*out=*pmic_model_word(v,a);return 1;}
 static int gpu_update(void *v,uintptr_t a,uint32_t required,uint32_t set,uint64_t d)
 {struct pmic_model *p=v;assert(a==0x070101ac&&set==1&&p->now<d);uint32_t *w=pmic_model_word(p,a);assert((*w&required)==required);*w|=set;return 1;}
+enum { USB_PCK_CLIENT=33 };
 static int usb_gpu_init(struct a733_gpu_resource_manager *g,const struct a733_gpu_resource_ops *unused,void *v)
-{(void)unused;const struct a733_gpu_resource_ops o={pmic_model_now,gpu_read,gpu_update,pmic_model_gpu_rail};return a733_gpu_resources_init(g,&o,v);}
+{
+    (void)unused;
+    static struct a733_gpu_resource_client client={.id=USB_PCK_CLIENT};
+    const struct a733_gpu_resource_ops o={pmic_model_now,gpu_read,gpu_update,pmic_model_gpu_rail};
+    return a733_gpu_resources_init_clients(g,&o,v,&client,1);
+}
 static int current(void *v){(void)v;return !m.worker;}
 static int admit(void *v,const struct a733_usb2_platform_config *c){assert(v==&m&&c->identity==88&&c->topology==12);return 1;}
 static int lock(void *v,uint64_t d)
@@ -149,7 +155,7 @@ static void setup(void)
         .source_min_mv=5000,.source_max_mv=5100,.source_ma=ss_mode&&ss_bad!=6?ss_source:500,.zero_threshold_max_mv=800,.device_id=0x80};
     assert(a733_typec_init(&role,&tc));observe_role();
     struct a733_usb2_platform_config c={.owner=99,.identity=88,.topology=12,.deadline=2000000,.lifetime_deadline=10000000,
-        .superspeed=ss_mode,.companion_root=companion_mode,.topology_mode=ss_mode?(topology_fault==6?1u:topology_fault==7?2u:hub_mode?2u:1u):0,.pck_client=2,.fabric={0,0x83000002,0x84000001},.fabric_hz={24000000,200000000,200000000},
+        .superspeed=ss_mode,.companion_root=companion_mode,.topology_mode=ss_mode?(topology_fault==6?1u:topology_fault==7?2u:hub_mode?2u:1u):0,.pck_client=USB_PCK_CLIENT,.fabric={0,0x83000002,0x84000001},.fabric_hz={24000000,200000000,200000000},
         .supply_uv={3300000,3300000,800000,800000,1800000},.revision=0x3139302a};
     const struct a733_usb2_platform_ops o={platform_now,current,admit,lock,unlock,retain,read_reg,write_reg,pmic_model_outside,read_half,write_half};
     n.self=&n;n.initialized=1;
