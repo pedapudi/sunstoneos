@@ -60,6 +60,14 @@ extern void os_sd_irq(void);
 #ifdef SUNSTONE_A733_RADIO_IRQ
 extern void os_radio_irq(void);
 #endif
+#ifdef SUNSTONE_A733_OS_RADIO_SCAN
+extern void os_bluetooth_irq(void);
+#if defined(SUNSTONE_A733_OS_HEADSET) && defined(SUNSTONE_A733_OS_HEADSET_IRQ)
+/* UART1 has one owner per session: the session admission grants the bluetooth device or the headset, never both
+ * (apps/os/session.c). The line goes to whichever the session granted. */
+static void os_uart1_irq(void){if(os_granted(OS_GRANT_HEADSET))os_headset_uart_irq();else os_bluetooth_irq();}
+#endif
+#endif
 extern void os_g2d_irq(void);
 extern void os_video_decode_irq(void);
 extern void os_video_encode_irq(void);
@@ -80,8 +88,16 @@ const struct a733_irq_route a733_irq_routes[] = {
 #if defined(SUNSTONE_A733_OS_SD_WRITE) || defined(SUNSTONE_A733_OS_LARGE_SD)
     {193,0,0xd8,os_sd_irq},
 #endif
-#if defined(SUNSTONE_A733_OS_HEADSET) && defined(SUNSTONE_A733_OS_HEADSET_IRQ)
+    /* UART1: the headset's port, or the Bluetooth controller service's H4 port (apps/os/bluetooth.c). The service runs
+     * on the radio owner, so in the radio station's build the line goes to the radio owner's core
+     * (A733_SMP_NETWORK_CORE), and the handler's notification wakes its owner on the same core. The headset owner, when
+     * the session grants it instead, excludes its handler with the kernel critical section on any core. */
+#if defined(SUNSTONE_A733_OS_HEADSET) && defined(SUNSTONE_A733_OS_HEADSET_IRQ) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+    {35,A733_SMP_NETWORK_CORE,0xd8,os_uart1_irq},
+#elif defined(SUNSTONE_A733_OS_HEADSET) && defined(SUNSTONE_A733_OS_HEADSET_IRQ)
     {35,0,0xd8,os_headset_uart_irq},
+#elif defined(SUNSTONE_A733_OS_RADIO_SCAN)
+    {35,A733_SMP_NETWORK_CORE,0xd8,os_bluetooth_irq},
 #endif
     /* Every linked service's line is routed here, and each owner enables its line at start or at open. A line whose owner
      * never starts stays quiet: its controller is unpowered or held in reset until the owner starts it, as for a device that

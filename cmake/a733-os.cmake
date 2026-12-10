@@ -154,6 +154,14 @@ elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
   target_sources(sunstone-a733-os-radio-scan PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
   target_link_options(sunstone-a733-os-radio-scan PRIVATE
     -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vApplicationIRQHandler)
+elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
+  # The Bluetooth controller service runs on the radio station's owner (apps/os/bluetooth.c).
+  if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
+    message(FATAL_ERROR "bluetooth-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
+  endif()
+  add_sunstone_application(bluetooth-check
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check/main.c")
+  add_sunstone_image(sunstone-a733-os-bluetooth-check LIFETIME ${os_lifetime} APPLICATION bluetooth-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
   # The SSH server's board stages (docs/designs/ssh.md 11): the radio station's serve stage keeps the Wi-Fi network up
   # while the SSH service serves; built like radio-scan, with the SSH service linked.
@@ -356,6 +364,13 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-fast")
   add_sunstone_application(gpu-fast
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-fast/main.c")
   add_sunstone_image(sunstone-a733-os-gpu-fast LIFETIME ${os_lifetime} APPLICATION gpu-fast)
+elseif(SUNSTONE_APPLICATION STREQUAL "vulkan-replay")
+  if(NOT SUNSTONE_GPU_RENDER)
+    message(FATAL_ERROR "The Vulkan replay requires SUNSTONE_GPU_RENDER=ON")
+  endif()
+  add_sunstone_application(vulkan-replay
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/vulkan-replay/main.c")
+  add_sunstone_image(sunstone-a733-os-vulkan-replay LIFETIME ${os_lifetime} APPLICATION vulkan-replay)
 elseif(SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
   if(NOT SUNSTONE_A733_OS_GPU)
     message(FATAL_ERROR "GPU lifecycle requires SUNSTONE_A733_OS_GPU=ON")

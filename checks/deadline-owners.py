@@ -35,7 +35,8 @@ The check requires, in each image: the registering tasks equal to the image's sl
 or below its column, and the board's at or below OS_BOARD_DEADLINE_OWNERS. Over all the images, every start entry, and
 the audio and dma entries together, must be linked in some image, so that every column takes part in some equality. The
 images (GATE_RUNS) are the gate's OS variants and recipes that together link every start entry: no image links all of
-them, since the headset and the video decoder are linked per application. The bound of an image that links every
+them, since the headset and the video decoder are linked per application and the Bluetooth controller service only in
+the radio station's images, of which ret-ssh-shell is analysed. The bound of an image that links every
 service is the sum of the same columns and terms.
 
 Two mutants are run before the result, both relinked from the compile and link commands of the sup build: the RTC start

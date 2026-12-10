@@ -9,7 +9,7 @@ normally with seven secondary CPUs off and complete reference parity: 90 frames,
 transcript `There was silence.`, compute 135.673 ms against the 179.5 ms limit.
 A paced replay of the same input passes six fresh native sessions with full
 segmented parity, complete version 2 thermal reports and rail cleanup; median
-compute is 92.670 ms. A 20.46 s recording (512 encoder frames) on the eight A76 cores returns normally with the host engine's transcript and checksums: compute 599.4 ms on the CPU engine, 422.8 ms with the encoder's 16 layers on the NPU, 308.6 ms with the subsampling on the NPU as well, no conversion between NPU graphs that clips codes, and the entry and convolution jobs on alternating graph copies (317.7 ms without the copies; two earlier runs of the subsampling missed their timing predictions; [NPU status](npu.md)), 271.5 ms with the subsampling's mask applied inside its first convolution instead of by a shader multiplication, 255.3 ms with the attention's position biases and scale folded into its query projection, and 251.3 ms with the front end's frames on all eight workers and the CTC head run on each tile of the last layer while the NPU finishes. These runs do not qualify corpus latency, retained-state
+compute is 92.670 ms. A 20.46 s recording (512 encoder frames) on the eight A76 cores returns normally with the host engine's transcript and checksums: compute 595.9 ms on the CPU engine with the front end's frames split between the eight workers by each worker's measured log-mel frame time (599.4 ms with the frames on two workers), 422.8 ms with the encoder's 16 layers on the NPU, 308.6 ms with the subsampling on the NPU as well, no conversion between NPU graphs that clips codes, and the entry and convolution jobs on alternating graph copies (317.7 ms without the copies; two earlier runs of the subsampling missed their timing predictions; [NPU status](npu.md)), 271.5 ms with the subsampling's mask applied inside its first convolution instead of by a shader multiplication, 255.3 ms with the attention's position biases and scale folded into its query projection, and 251.3 ms with the front end's frames on all eight workers and the CTC head run on each tile of the last layer while the NPU finishes. These runs do not qualify corpus latency, retained-state
 replay, sustained multi-utterance capture or thermal and fault recovery.
 
 Mimus runs through the SunstoneOS application kit from its own repository ([apps/mimus/source.json](../../apps/mimus/source.json)).
@@ -36,7 +36,7 @@ Mimus runs through the SunstoneOS application kit from its own repository ([apps
 Board results with a queue entry are records in [mimus.jsonl](../evidence/mimus.jsonl), added with `tools/evidence.py add`; the revisions and queue entries of the acceptance runs are in the record `mimus-acceptance-summary`. Results cited by path, and earlier prose evidence, are in [the historical log](../history/status-mimus-20261101.md).
 
 <!-- evidence-table:begin -->
-9 records in `docs/evidence/mimus.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+11 records in `docs/evidence/mimus.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -49,4 +49,6 @@ Board results with a queue entry are records in [mimus.jsonl](../evidence/mimus.
 | `1793560555177262469-0e251bd4` | 2026-11-01 | 3-1 | `d789333c6090` | returned | passed | run_total 71.501 s, compute 92719 µs, pacing_lateness_max 910 µs, thermal_slot_lateness_max 885 µs |
 | `1793560636888545789-06c0bafb` | 2026-11-01 | 3-1 | `d789333c6090` | returned | passed | run_total 71.773 s, compute 92610 µs, pacing_lateness_max 901 µs, thermal_slot_lateness_max 901 µs |
 | `1794107014170351336-e7854a09` | 2026-11-08 | 3-1 | `6d666ea47bfd` | returned | passed | run_total 78.613 s, frames 512 frames, compute_time 599368 µs, load_time 93800 µs, front_end_time 9257 µs, subsampling_time 161016 µs, attention_time 240826 µs, convolution_module_time 74647 µs, feed_forward_time 96971 µs, layer_norm_time 3205 µs, residual_time 13797 µs, head_time 9368 µs, punctuation_time 1476 µs, arena_peak 4.05778e+06 bytes |
+| `1796900382122344860-b31aa1b4` | 2026-12-10 | 3-3 | `ecabefbb633d` | returned | passed | run_total 49.231 s, a76_us_per_frame 6.72, a55_us_per_frame 29.4, integer_split_a55_range 4831 µs, integer_split_a76_range 3588 µs, log_mel_split_longest 4095 µs, log_mel_split_shortest 4059 µs, front_end_frames 4149 µs, compute_time 594757 µs |
+| `1796900479423934850-1cde1487` | 2026-12-10 | 3-1 | `9f2c3a353580` | returned | passed | run_total 49.016 s, front_end_frames 4120 µs, front_end_time 5550 µs, compute_time 595937 µs |
 <!-- evidence-table:end -->

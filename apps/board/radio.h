@@ -341,8 +341,8 @@ static inline int board_radio_profile_network_valid(const struct board_radio_pro
     /* Only scan profiles (7, and 8 as the supervised upload) are admitted; versions 3 to 6 are refused. */
     if(p->version!=BOARD_RADIO_PROFILE_SCAN_VERSION&&p->version!=BOARD_RADIO_PROFILE_SCAN_SUPERVISED_VERSION)return 0;
     /* Byte 0 is the stage limit. */
-    if(p->network_reserved[0]>BOARD_RADIO_STAGE_DATA)return 0;
-    /* A profile asks for an address on the address and data stages only, and then always through DHCP. */
+    if(p->network_reserved[0]>BOARD_RADIO_STAGE_SERVE)return 0;
+    /* A profile asks for an address on the address, data and serve stages only, and then always through DHCP. */
     if(p->network_dhcp!=(board_radio_stage_addresses(p->network_reserved[0])?1u:0u))return 0;
     /* The scanning station runs no TCP exchange of its own: the peer fields stay unused. */
     if(p->tcp_mode)return 0;

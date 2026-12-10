@@ -27,7 +27,8 @@ on the admitted ring). General GPU coverage remains unqualified.
 | Operating-point change (600 and 1008 MHz) | host-tested | Three firmware commands per transition | [gpu-performance.md](../designs/gpu-performance.md) |
 | GPU-master traffic counters | host-tested | No board result | [gpu-nsi-traffic.md](../designs/gpu-nsi-traffic.md) |
 | CPU and GPU split of each linear call | open | Predicted saving 3.0 percent (2.0 percent with dispatch cost) against a 5 percent threshold; CPU-only stays selected | `gpu-overlap-prediction` |
-| Sustained concurrent workloads, stuck-device recovery, thermal throttling, critical-temperature protection, graphics | open | None | None |
+| Replay of one recorded Vulkan frame (render path) | one triangle qualified on the board | 64 x 64 triangle: every pixel inside the exact model and identical to llvmpipe; 15.4 ms per replay call | [gpu-graphics.jsonl](../evidence/gpu-graphics.jsonl); [gpu-graphics.md](../designs/gpu-graphics.md#the-board-stage-needs-a-render-path-in-the-os-image) |
+| Sustained concurrent workloads, stuck-device recovery, thermal throttling, critical-temperature protection, general graphics | open | None | None |
 
 ## Compute roofline
 
@@ -57,7 +58,7 @@ The 104 µs interval is a serial cost per job. Four jobs in flight still complet
 4. Revisit the CPU and GPU split only if a shader reaches about 0.3 times the CPU rate per multiply-accumulate or the dispatch interval falls below 20 us.
 5. Select the fastest qualified shader; the shared byte-split screen is rejected (`gpu-shader-byte-split-screen`).
 6. Explain the 104 us dispatch interval and the 118 us notification tail before changing timing budgets.
-7. Qualify sustained concurrent workloads, arbitrary stuck-device recovery, thermal throttling, critical-temperature protection and graphics.
+7. Qualify sustained concurrent workloads, arbitrary stuck-device recovery, thermal throttling, critical-temperature protection and graphics beyond the replayed triangle.
 8. Qualify sustained notification-driven lifecycle, no-work idle rates and WFI residency. Preserve the registered GPU stop and returning failure proofs.
 9. Make `-DSUNSTONE_GPU_SINGLE_CORE_APPLICATION=ON` configure on its own, or state what it needs: alone it stops with `Single-core GPU mode requires supervised compute or copied draw` (cmake/a733-gpu-application.cmake).
 
@@ -66,7 +67,7 @@ The 104 µs interval is a serial cost per job. Four jobs in flight still complet
 Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence and the built images with their README paths are in [the historical log](../history/status-gpu-20261101.md#built-images-approvals-and-shared-files). Design records for the GPU designs are in `gpu-recognition.jsonl`, `gpu-recognition-wait.jsonl`, `gpu-compound-followup.jsonl`, `gpu-cpu-clock.jsonl`, `gpu-eight-workers.jsonl`, `gpu-exact-sum-caller.jsonl`, `gpu-nsi-traffic.jsonl`, `gpu-performance.jsonl`, `resident-gpu.jsonl`, `os-gpu-npu.jsonl` and `recognition-dispatch.jsonl` under `docs/evidence/`.
 
 <!-- evidence-table:begin -->
-40 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+44 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -110,4 +111,8 @@ Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `t
 | `1793567368102223375-02dbc4e4` | 2026-11-01 | 3-3 | `9cb215e5134a` | returned | passed | run_total 66.926 s, rtt_p50 103.792 µs, rtt_p99 115.833 µs, rtt_maximum 247.958 µs, submit_wall_p50 3.833 µs, submit_wall_p99 11.25 µs, submit_wall_maximum 51.875 µs, pipeline 9539.78 jobs/s, irq_to_notification_return_p50 2.292 µs, irq_to_notification_return_p99 8.167 µs, irq_to_notification_return_maximum 118 µs, irq_to_wait_return_p50 3.417 µs, irq_to_wait_return_p99 11.333 µs, irq_to_wait_return_maximum 119.208 µs, irq_samples 10000 samples |
 | `1793567400575391633-770ecbf2` | 2026-11-01 | 3-1 | `8cc4af2ddbc0` | returned | passed | run_total 70.548 s, compute 501.761 ms, device 384.985 ms |
 | `1793567482542195083-8703e806` | 2026-11-01 | 3-3 | `93bd14285f91` | result-mismatch | failed | run_total 64.689 s |
+| `1796895965976080167-c713f619` | 2026-12-10 | 3-1 | `53745476cd90` | returned | passed | run_total 21.355 s, rtt_p50 103.5 us, irq_to_notification_return_p50 4.792 us, irq_to_notification_return_p99 6 us, irq_to_notification_return_maximum 152.083 us, pipeline 9575.18 jobs/s |
+| `1796895985250656318-68eed584` | 2026-12-10 | 3-1 | `55474b5811c7` | returned | passed | run_total 49.952 s, compute 1235.03 ms |
+| `1796896122150278060-bab6fece` | 2026-12-10 | 3-1 | `4398816f4573` | returned | passed | run_total 20.911 s, irq_to_notification_return_p50 4.625 us, irq_to_notification_return_p99 14.042 us, rtt_p50 103.458 us |
+| `1796896618589387531-fc82b0f4` | 2026-12-10 | 3-1 | `78f1c728eed2` | returned | passed | run_total 22.642 s, recoveries 1, peer_jobs 1, checksum 8840 |
 <!-- evidence-table:end -->

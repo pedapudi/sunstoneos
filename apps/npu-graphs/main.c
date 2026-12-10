@@ -66,6 +66,15 @@ void npu_graphs_init(void)
 #define JOINED_GATED_GAP_US 20000u
 #endif
 static void queue_fault(unsigned stage, uint32_t value) { ss_fail_value((0xb0u << 8) | stage, value); }
+/* Sleep until the counter reaches until_us. ss_wait_until may return early on a wake hint (include/sunstone_app.h); the OS
+ * keeps a wake of the main task that arrives while it is not waiting and ends its next wait with it at once
+ * (apps/os/application.c, main_wake_pending). A gap that must be idle for its full length therefore waits again. */
+#if defined(NPU_GRAPHS_IDLE) || defined(NPU_GRAPHS_JOINED)
+static void sleep_until(uint64_t until_us)
+{
+    while (ss_counter_ticks() / 24 < until_us) ss_wait_until(until_us);
+}
+#endif
 /* Graph i of the model list: the OS image links none, so every graph is one the application carries and registers. */
 static unsigned graphs_listed(void) { return npu_graph_count + npu_graph_runtime_count; }
 static const struct npu_graph_vector *vector_of(unsigned i)
@@ -202,7 +211,7 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
      * power owner gated during its gap. With the gap before the first joined job they show where gating holds. */
     uint32_t gap_words[4] = {0, GAPS_MARKER, 0, 0};
     (void)timed_job(q, h, 0);
-    ss_wait_until(ss_counter_ticks() / 24 + JOINED_GATED_GAP_US);
+    sleep_until(ss_counter_ticks() / 24 + JOINED_GATED_GAP_US);
     gap_words[2] = timed_job(q, h, 1);
 #endif
     clock_words(&receipt.reserved[0], &receipt.reserved[1], &receipt.reserved[2]);   /* before the sweep */
@@ -247,7 +256,7 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
         (void)timed_job(q, h, 0);   /* the clocks are on and the caches warm before the first group */
         for (unsigned g = 0; g < IDLE_GROUPS; ++g)
             for (unsigned n = 0; n < IDLE_JOBS; ++n) {
-                if (gaps_us[g]) ss_wait_until(ss_counter_ticks() / 24 + gaps_us[g]);
+                if (gaps_us[g]) sleep_until(ss_counter_ticks() / 24 + gaps_us[g]);
                 ss_progress();
                 ticks[g * IDLE_JOBS + n] = timed_job(q, h, g * IDLE_JOBS + n);
             }
@@ -261,7 +270,7 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
         for (unsigned p = 0; p < 4; ++p) {
             for (const uint64_t end = at + IDLE_PHASE_US; at < end;) {
                 at += IDLE_PERIOD_US;
-                ss_wait_until(at);
+                sleep_until(at);
                 ss_progress();
                 if (ss_live() < 0) queue_fault(36, p);
                 if (clocks_on[p]) { (void)timed_job(q, h, jobs[p]); ++jobs[p]; }
@@ -337,7 +346,7 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
     const unsigned sweeps = records;
     clock_words(&receipt.reserved[3], &receipt.reserved[4], &receipt.reserved[5]);   /* after the sweep */
 #ifdef NPU_GRAPHS_JOINED
-    ss_wait_until(ss_counter_ticks() / 24 + JOINED_GATED_GAP_US);
+    sleep_until(ss_counter_ticks() / 24 + JOINED_GATED_GAP_US);
     gap_words[3] = timed_job(q, h, 2);
     memcpy(receipt.padding, gap_words, sizeof(gap_words));
 #endif
@@ -401,7 +410,7 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
         if (!ss_npu_queue_dirty(q, h2, SS_NPU_INPUT, 0, 0, middle.bytes) || !ss_npu_queue_dirty(q, h2, SS_NPU_OUTPUT, 0, 0, last.bytes))
             queue_fault(25, 0);
         uint64_t pair_ticks = 0, joined_ticks = 0;
-        ss_wait_until(ss_counter_ticks() / 24 + JOINED_GATED_GAP_US);
+        sleep_until(ss_counter_ticks() / 24 + JOINED_GATED_GAP_US);
         for (unsigned round = 0; round <= 2 * JOINED_ROUNDS; ++round) {
             /* Round 0: the discriminating joined job. Then JOINED_ROUNDS control pairs and JOINED_ROUNDS joined jobs. */
             const int pair = round >= 1 && round <= JOINED_ROUNDS;
