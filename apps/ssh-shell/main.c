@@ -17,7 +17,6 @@
 #include "sunstone_app.h"
 #include "sunstone_ssh.h"
 #ifdef SUNSTONE_SYSINFO
-#include "sunstone_log.h"
 #include "sunstone_obs.h"
 #endif
 #ifdef SSH_SHELL_FILES
@@ -67,9 +66,6 @@ static StaticTask_t relay_tcb;
 static uint8_t buffer[16u << 10];
 
 #ifdef SUNSTONE_SYSINFO
-/* Keep this run's login and disconnect messages, including concurrent file and VM channels.
- * A 4 KiB ring holds forty typical 96-byte records on the SSH owner's core. */
-SS_LOG_STORAGE(4096);
 static struct ss_obs_writer fixture;
 
 static void publish_fixture(void)

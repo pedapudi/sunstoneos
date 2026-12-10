@@ -85,6 +85,31 @@ static void interleaving(void)
     expect(&b, 0, SS_LOG_SSH, 2, "third");
     end(&b);
 }
+static void ssh_minute(void)
+{
+    static uint64_t rows[SS_LOG_CORES][SS_LOG_STRIDE_WORDS(SUNSTONE_LOG_BYTES_PER_CORE)];
+    struct ss_log_storage live = {rows[0], SUNSTONE_LOG_BYTES_PER_CORE / sizeof(uint64_t),
+                                  sizeof(rows[0]) / sizeof(uint64_t)};
+    const char *radio[] = {OS_LOG_SCANNED, OS_LOG_FAILED, OS_LOG_DOWN};
+    const char *login = "authenticated with an ssh-ed25519 key after 0 failures";
+    const char *closed = "peer closed the connection";
+    os_log_storage_init(&live, NULL, 0);
+    os_log_boot_seal();
+    for (unsigned i = 0; i < 3; ++i) os_log_radio(SS_LOG_INFO, radio[i]);
+    /* Each distinct SSH process in tools/ssh_sysinfo.py authenticates and closes once. */
+    for (unsigned i = 0; i < 22; ++i) {
+        os_log_ssh(NULL, login);
+        os_log_ssh(NULL, closed);
+    }
+    struct ss_log_cursor c = begin();
+    for (unsigned i = 0; i < 3; ++i) expect(&c, 0, SS_LOG_RADIO, i, radio[i]);
+    for (unsigned i = 0; i < 22; ++i) {
+        expect(&c, 0, SS_LOG_SSH, 3 + 2 * i, login);
+        expect(&c, 0, SS_LOG_SSH, 4 + 2 * i, closed);
+    }
+    end(&c);
+}
+
 static void retention(void)
 {
     os_log_boot_start();
@@ -206,8 +231,9 @@ static void concurrent(void)
 int main(void)
 {
     interleaving();
+    ssh_minute();
     retention();
     host_rtos_run(followers, NULL, 1, 10000);
     concurrent();
-    puts("system log: boot retention, per-reader gaps, timestamp merge, concurrent wrap and follow wake passed");
+    puts("system log: boot and SSH minute retention, per-reader gaps, timestamp merge, concurrent wrap and follow wake passed");
 }

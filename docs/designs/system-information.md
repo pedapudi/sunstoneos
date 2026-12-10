@@ -169,10 +169,17 @@ Each online core has a byte ring whose capacity comes from the image declaration
 monotonic counter tick, per-ring sequence, level, subsystem and a variable-length payload. Boot initializes
 image-reserved RAM after BSS setup, before the first instrumented OS start and before secondary writers run.
 Start records use a linear prefix sized from the image's declared boot events and their encoded sizes. Seal it at
-the end of startup and retain it for this boot. Runtime records wrap in the declared remainder. `dmesg` starts with
+the end of startup and retain it for this boot. Runtime records wrap in the per-core rings. `dmesg` starts with
 the sealed prefix and the oldest retained runtime record even on the first login hours later. Overflow or an
 oversized record produces a counted gap. Earlier ROM output is outside this capture. RTC breadcrumbs continue to
 carry reset-surviving progress and fault state. [Board start](../../apps/board/main.c) · [RTC breadcrumbs](../../include/sunstone_crumb.h)
+
+An image with SSH reserves 4,096 live log bytes per core by default. The one-minute system-information workload
+opens 22 SSH connections. Each first-attempt login uses 88 bytes. A peer disconnect uses 56 bytes and a TCP EOF uses
+64 bytes. With the longer close on every connection and three 48-byte radio records, the minute needs 3,488 bytes
+on the service core. Without SSH, the default holds the radio owner's scan completion, failure and shutdown in
+144 bytes. These are state transitions during one radio run. Images can set `SUNSTONE_LOG_BYTES_PER_CORE` or supply
+their own `SS_LOG_STORAGE` declaration. [SSH workload](../../tools/ssh_sysinfo.py) · [Live records](../../include/sunstone_log_owner.h)
 
 Readers have independent cursors. Serialize task writers on a ring with a nonblocking try-claim for one append.
 A writer that cannot claim the ring increments an atomic drop counter and returns. Each cursor reports the change

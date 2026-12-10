@@ -14,6 +14,12 @@ void os_log_boot_start(void);
 void os_log_boot_ready(void);
 void os_log_radio(unsigned level, const char *event);
 
+/* The 60-second SSH workload opens 22 connections. Their successful logins
+ * and TCP EOFs need 3,344 bytes, plus 144 bytes for the radio lifecycle. */
+#if defined(SUNSTONE_A733_OS_SSH) && !defined(SUNSTONE_LOG_BYTES_PER_CORE)
+#define SUNSTONE_LOG_BYTES_PER_CORE 4096u
+#endif
+
 #define OS_LOG_START "OS services starting"
 #define OS_LOG_READY "OS services ready"
 #define OS_LOG_SCANNED "scan completed"

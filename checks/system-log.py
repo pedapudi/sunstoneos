@@ -13,7 +13,7 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
     binary = build(args.output, ['runtime/obs-log.c', 'apps/os/obs-log.c', 'checks/system-log.c'],
-                   'system-log', link=['-pthread'])
+                   'system-log', defines=['SUNSTONE_A733_OS_SSH'], link=['-pthread'])
     result = run(binary)
     print(result.stdout, end='')
     if result.returncode:
