@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
+#define _POSIX_C_SOURCE 200809L
 #include "cube.h"
 #include "sunstone_app.h"
+#include <stdlib.h>
 #include <vulkan/vk_icd.h>
 #include <string.h>
 
@@ -47,6 +49,7 @@ void vulkan_cube_main(const struct ss_grant *grant)
         s[4].bytes != CUBE_FRAMES * CUBE_PIXELS / 8) ss_fail(1);
     for (unsigned i = 0; i < 2; ++i)
         if (s[i].bytes < 20 || (s[i].bytes & 3) || ((uintptr_t)s[i].base & 3)) ss_fail(2);
+    if (setenv("PVR_I_WANT_A_BROKEN_VULKAN_DRIVER", "1", 1)) ss_fail(4);
     while (!ss_clock_ready() || ss_throttled()) {
         if (ss_live() < 0 || cube_now_us() >= grant->finish_by_us) ss_fail(3);
         ss_progress();

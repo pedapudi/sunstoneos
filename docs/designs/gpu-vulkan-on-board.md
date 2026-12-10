@@ -21,8 +21,8 @@ The SunstoneOS winsys replaces `winsys/powervr/` and runs in the application at 
 | `render_target_dataset_create`, `_destroy` (`CREATE_HWRT_DATASET`) | `pvr_replay_hwrt` takes the same arguments | The service creates and retires objects by ID. |
 | `render_ctx_create`, `render_ctx_destroy` (`CREATE_CONTEXT` render) | `pvr_render_context_build` and two client rings (`pvr_cccb_init`); CLEANUP of both contexts | The service creates and retires objects by ID. |
 | `render_submit` (geometry, partial render, fragment) | `pvr_job_stream_decode`, `pvr_job_kick_render_pair` and `pvr_job_kick_fragment` | Live submissions use the same command encoders as replay. |
-| `compute_ctx_create`, `compute_submit` | `pvr_compute_context_build` and `pvr_job_kick_stream` | Connect the application's context and queue |
-| `transfer_ctx_create`, `transfer_submit` | `pvr_job_kick_stream` on an admitted transfer-fragment ring | Create the transfer context and expose its queue |
+| `compute_ctx_create`, `compute_submit` | `pvr_compute_context_build` and `pvr_job_kick_stream` | Each Mesa compute context owns a CDM ring and its context-switch state. |
+| `transfer_ctx_create`, `transfer_submit` | `pvr_job_kick_stream` on a private TQ3D fragment ring | The worker validates the whole batch before accepting it and places the wait on its first command and the signal on its last. |
 | `null_job_submit` | Service-side asynchronous join of waits and a signal | The winsys provides `vk_sync_type` over binary and 64-bit timeline payloads. |
 | `buffer_create_from_fd`, `buffer_get_fd` (dma-buf) | not offered: one application per image | none |
 
@@ -53,23 +53,32 @@ On the A733, ordinary FENCE (212) waits for equality. A word advanced to 2 leave
 The SDK builds the native generators separately from the AArch64 driver. It
 uses Mesa's release build with the SunstoneOS winsys, a static ICD, no window
 system and no disk shader cache. The shared Mesa shader compiler and register
-stream producer come from the pinned source. The static link resolves Mesa's
-weak dispatch references before discarding unused sections. The OS application
-link adds the runtime shim and the cube fixture. [Build and link commands](../../sdk/mesa/README.md)
+stream producer come from the pinned source. The static link resolves available
+Mesa dispatch entries before discarding unused sections. The driver and fixture
+link into the application image area. The runtime shim links with newlib in the
+core, and the scheduler allocates a separate ELF TLS block for each task.
+[Build and link commands](../../sdk/mesa/README.md)
 
-The driver link retains 2,880,252 bytes of text, 7,885,005 bytes of read-only
+The driver link retains 2,881,472 bytes of text, 7,885,005 bytes of read-only
 data, 9,036 bytes of initialized writable data and 9,121 bytes of zeroed data.
-The SDK manifest records these section totals. The maintained app image needs
-the application image area because the current 2 MiB code and read-only blocks
-cannot hold it. [Application memory layout](application-memory-layout.md)
+The SDK manifest records these section totals. The ELF program headers give
+the loader separate executable, read-only and writable application segments.
+[Application memory layout](application-memory-layout.md)
 
 The winsys exposes one session-granted BXM-4-64 GPU. It creates a GPU
 address space per logical device, populates the heaps and submits the
 geometry, partial and final fragment stages with retained binary fences.
 Parameter-manager list entries live in private kernel-backed buffers. The
 application supplies GPU virtual addresses and cannot change those entries
-through a CPU map. Compute and transfer still require their live context
-and queues.
+through a CPU map. The winsys also creates distinct compute and transfer contexts
+and submits Mesa's control streams through the same worker. The host Vulkan
+fixture captures both engine streams and waits for both fences. The firmware
+model checks their command ordering, completion and cleanup.
+[Compute and transfer fixture](../../apps/vulkan-compute-transfer/README.md)
+
+The pinned driver treats this BVNC as experimental. The fixtures set Mesa's
+`PVR_I_WANT_A_BROKEN_VULKAN_DRIVER` option before opening the instance
+(`imagination/vulkan/pvr_physical_device.c:1252-1261`).
 
 The first board run waits for the A76 clock grant and times
 `vkCreateGraphicsPipelines` with an empty pipeline cache. It submits 60
