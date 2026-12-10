@@ -1,10 +1,9 @@
 # Bluetooth bring-up on the AIC8800D80
 
-Status: **stages 1 and 2 board-qualified** (reset and identification, run
+Status: **stages 1 to 3 board-qualified** (reset and identification, run
 `1796889884602105660-0be27cca`; inquiry and passive LE scan, run
-`1796890370817918806-f8e67c4c`). Stage 3 (one LE connection to this host's
-adapter and one GATT read) is implemented and host-checked; its board run
-follows.
+`1796890370817918806-f8e67c4c`; one LE connection to this host's adapter and
+one GATT read, run `1796904924722117037-595a496e`).
 
 This document is for driver developers and the board coordinator. It states how
 the Orange Pi Zero 3W reaches the Bluetooth controller of its AIC8800D80 module,
@@ -284,3 +283,20 @@ Linux's `HCI_LE_CONN_TIMEOUT` of 20 s and each ATT transaction 30 s, both inside
 the application's grant, so a stall fails the run cleanly at the grant's end.
 Budget: ready about 16.8 s into the session, the scan to about 27.1 s, the link
 done by about 29 s, a launch phase of about 16 s against stage 2's 25.48 s.
+
+Result (run `1796904924722117037-595a496e`): the launch phase took 15.77 s. The
+scan heard the peer 10 times. The link connected 67 ms after the request, at a
+50 ms interval with latency 0. Find By Type Value took 120 ms and Read By Type
+100 ms, about two intervals each, and the value matched. Disconnection Complete
+came 49 ms after the request with reason 0x16, and no frame was dropped. Two
+predictions missed. The link ended with a 3000 ms supervision timeout instead
+of the 420 ms requested: no L2CAP signalling arrived, so a link-layer parameter
+update changed it, and the summary does not record which side asked. The peer
+tool's count record is missing: its process ended before writing it, and both
+of its exit paths wrote the record when tested afterwards.
+
+The scan also settles the repeated reports of stage 2. It heard 108 reports
+from 20 advertisers (92 ADV_IND and 16 ADV_NONCONN_IND), and no advertiser was
+reported under two event types. A filter keyed on the event type would not
+repeat an advertiser that keeps one type, so the controller's duplicate filter
+forgets addresses: its table holds fewer than the 20 advertisers heard.
