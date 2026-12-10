@@ -44,16 +44,15 @@ struct a733_gpu_graphics_memory {
     uint64_t render_pages[3];
     struct pvr_render_service submission;
     struct pvr_free_list_config lists[2]; /* local, global */
-    struct pvr_free_list_page local_pages[PVR_RENDER_LOCAL_PAGES];
-    struct pvr_free_list_page global_pages[PVR_FREE_LIST_MAX_PAGES];
+    struct pvr_free_list_state list_states[2];
+    struct pvr_free_list_request list_requests[2];
     uint32_t acquired[2], cursor, fixed_clear, draw;
     enum a733_gpu_graphics_phase phase;
 };
 /* Native identity-image constructor, before scheduler/backend binding. Require
  * the actual reserved firmware and bound fixed compute owner sharing one
  * uninitialized service. Authenticated WB/NC pools admit complete parent RAM;
- * capacity refusal never reduces the requested profile. Maximum global backing
- * is currently 64 MiB, a manager limit, not the final graphics capacity target.
+ * capacity refusal never reduces the requested profile. Free-list page metadata follows the PM pages in the WB lease.
  * On success attach concrete free-list ops and the typed graphics owner to the
  * same service config, build protected table mappings and firmware HWRT bytes.
  * No power/MMIO/publication. The caller subsequently binds the real backend.

@@ -77,7 +77,7 @@ struct view {const void *p;size_t n;};
 static int metadata(struct pvr_compute_service *s,struct pvr_gpu_service *g,
     struct pvr_gpu_service_config *gc,const struct pvr_compute_service_config *c)
 {
-    enum { VIEW_CAPACITY=10+OWNED+3+PVR_FW_RESOURCE_COUNT+1+PVR_FREE_LISTS };
+    enum { VIEW_CAPACITY=10+OWNED+3+PVR_FW_RESOURCE_COUNT };
     _Static_assert(VIEW_CAPACITY<=128,"bounded metadata admission");
     struct view views[VIEW_CAPACITY];unsigned count=0;
 #define ADD(p,n) do{views[count++]=(struct view){(p),(n)};}while(0)
@@ -88,19 +88,18 @@ static int metadata(struct pvr_compute_service *s,struct pvr_gpu_service *g,
     if(c->job->package)ADD(c->job->package,sizeof(*c->job->package));
     for(unsigned i=0;i<OWNED;++i){const struct pvr_mips_buffer *b=owned(c,i);ADD(b->pages,b->page_count*8);}
     for(unsigned i=0;i<3+PVR_FW_RESOURCE_COUNT;++i){const struct pvr_mips_buffer *b=system_buffer(gc,i);ADD(b->pages,b->page_count*8);}
-    if(gc->free_lists.count) {
-        if(gc->free_lists.count>PVR_FREE_LISTS||
-            !a733_span_excl_nonempty(gc->free_lists.lists,gc->free_lists.count*sizeof(*gc->free_lists.lists)))return 0;
-        ADD(gc->free_lists.lists,gc->free_lists.count*sizeof(*gc->free_lists.lists));
-        for(unsigned i=0;i<gc->free_lists.count;++i) {
-            const struct pvr_free_list_config *f=&gc->free_lists.lists[i];
-            if(!f->maximum_pages||f->maximum_pages>PVR_FREE_LIST_MAX_PAGES)return 0;
-            ADD(f->pages,(size_t)f->maximum_pages*sizeof(*f->pages));
-        }
-    }
 #undef ADD
-    for(unsigned i=0;i<count;++i) {
-        const struct view *v=&views[i];
+    const struct pvr_gpu_service_free_list_config *f=&gc->free_lists;
+    if (f->count && (uintptr_t)f->lists % _Alignof(struct pvr_free_list_config)) return 0;
+    size_t spans=f->count ? (size_t)f->count+3 : 0;
+    for(size_t i=0;i<count+spans;++i) {
+        struct view extra;
+        const struct view *v;
+        if(i<count) v=&views[i];
+        else {
+            struct pvr_free_list_span item=pvr_free_list_metadata(f->lists,f->count,f->storage,i-count);
+            extra=(struct view){item.cpu,item.bytes}; v=&extra;
+        }
         if(!a733_ranges_disjoint_nonempty(v->p,v->n,s,sizeof(*s))||!a733_ranges_disjoint_nonempty(v->p,v->n,g,sizeof(*g))||
            !a733_ranges_disjoint_nonempty(v->p,v->n,c->vm,sizeof(*c->vm))||
            !a733_ranges_disjoint_nonempty(v->p,v->n,c->vm->tables.cpu,c->vm->tables.bytes))return 0;

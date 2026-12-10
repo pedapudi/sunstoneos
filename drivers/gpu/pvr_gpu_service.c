@@ -144,20 +144,23 @@ static int free_list_allocations(struct pvr_gpu_service *s, const struct pvr_gpu
 {
     const struct pvr_gpu_service_free_list_config *f = &c->free_lists;
     if (!f->count) return 1;
-    if (f->count > PVR_FREE_LISTS || !f->minimum_pages ||
+    if (!f->minimum_pages ||
         !f->operation_timeout_us || f->operation_timeout_us > INT64_MAX ||
         !f->ops.allocate || !f->ops.publish_page || !f->ops.read || !f->ops.write ||
         !f->ops.publish || !f->ops.recover_targets ||
+        (uintptr_t)f->lists % _Alignof(struct pvr_free_list_config) ||
         !a733_span_excl_nonempty(f->lists, f->count * sizeof(*f->lists))) return 0;
-    for (unsigned i = 0; i <= f->count; ++i) {
-        const void *ptr = i == f->count ? (const void *)f->lists : f->lists[i].pages;
-        size_t bytes = i == f->count ? f->count * sizeof(*f->lists) : (size_t)f->lists[i].maximum_pages * 8;
-        if ((i < f->count && f->lists[i].maximum_pages > PVR_FREE_LIST_MAX_PAGES) ||
+    for (size_t i = 0; i < (size_t)f->count + 3; ++i) {
+        struct pvr_free_list_span v = pvr_free_list_metadata(f->lists, f->count, f->storage, i);
+        const void *ptr = v.cpu;
+        size_t bytes = v.bytes;
+        if ((i >= 3 && f->lists[i-3].maximum_pages > PVR_PM_MAX_FREELIST_PAGES) ||
             !a733_span_excl_nonempty(ptr, bytes) || !disjoint(ptr, bytes, s, sizeof(*s)) ||
             !disjoint(ptr, bytes, c, sizeof(*c)) || !disjoint(ptr, bytes, c->firmware, c->firmware_bytes)) return 0;
-        if (i < f->count && !disjoint(ptr, bytes, f->lists, f->count * sizeof(*f->lists))) return 0;
-        for (unsigned j = 0; j < i && j < f->count; ++j)
-            if (!disjoint(ptr, bytes, f->lists[j].pages, (size_t)f->lists[j].maximum_pages * 8)) return 0;
+        for (size_t j = 0; j < i; ++j) {
+            struct pvr_free_list_span prev = pvr_free_list_metadata(f->lists, f->count, f->storage, j);
+            if (!disjoint(ptr, bytes, prev.cpu, prev.bytes)) return 0;
+        }
         for (unsigned j = 0; j < 3 + PVR_FW_RESOURCE_COUNT; ++j) {
             const struct pvr_mips_buffer *b = buffer(c, j);
             if (!disjoint(ptr, bytes, b->storage.cpu, b->storage.bytes) ||
@@ -601,16 +604,15 @@ static int prepare(struct pvr_gpu_service *s)
     if (c->free_lists.count) {
         if (!opening_clock(s)) return 0;
         const struct pvr_gpu_service_free_list_config *f = &c->free_lists;
-        struct pvr_gpu_event_resource resources[PVR_FREE_LISTS];
-        for (unsigned i = 0; i < f->count; ++i) resources[i] = f->lists[i].resource;
         const struct pvr_gpu_event_handlers handlers = {
             .grow = pvr_free_lists_event, .reconstruct = pvr_free_lists_event};
-        if (!pvr_free_lists_init(&s->free_lists, f->lists, f->count, f->minimum_pages,
+        if (!pvr_free_lists_init(&s->free_lists, f->lists, f->count, f->storage, f->minimum_pages,
                 &f->ops, c->context, &s->queue, s->last_now, f->operation_timeout_us) ||
-            !pvr_gpu_events_init(&s->free_list_events, s->epoch, resources, f->count,
+            !pvr_gpu_events_init(&s->free_list_events, s->epoch, NULL, 0,
                 &handlers, &s->free_lists)) {
             fail(s, PVR_GPU_SERVICE_FREE_LISTS); return 0;
         }
+        s->free_list_events.lookup_free_list = pvr_free_list_lookup;
         s->phase = PVR_GPU_SERVICE_BUILDING; return 1;
     }
     return publish_resources(s);
@@ -854,6 +856,10 @@ static void advance_locked(struct pvr_gpu_service *s)
                     &ops, s->config.context, s->deadline) ||
                 (s->config.executed && !pvr_gpu_control_count_executed(&s->control, s->config.executed))) {
                 fail(s, PVR_GPU_SERVICE_CONTROL); return;
+            }
+            if (s->config.free_lists.count) {
+                s->control.event_pending = &s->free_lists.request_count;
+                s->control.event_capacity = s->free_lists.count;
             }
             s->flush = (struct pvr_gpu_flush){0};
             s->phase = PVR_GPU_SERVICE_CHECKING;

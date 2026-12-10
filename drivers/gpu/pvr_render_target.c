@@ -21,6 +21,7 @@
  * SOFTWARE.
  */
 #include "pvr_render_target.h"
+#include "pvr_free_list.h"
 #include "pvr_internal.h"
 #include <string.h>
 static uint32_t align(uint32_t n, uint32_t a) { return (n + a - 1) & ~(a - 1); }
@@ -31,7 +32,7 @@ int pvr_render_target_require(const struct pvr_render_profile *p, struct pvr_ren
     if (!a733_span_excl_nonempty(p, sizeof(*p)) || !a733_span_excl_nonempty(out, sizeof(*out)) ||
         !a733_extents_disjoint_prechecked((uintptr_t)p, sizeof(*p), (uintptr_t)out, sizeof(*out)) ||
         !p->width || !p->height || p->width > 8192 || p->height > 8192 ||
-        p->global_maximum_pages < 28 || p->global_maximum_pages > 16384 || (p->global_maximum_pages & 3)) return 0;
+        p->global_maximum_pages < 28 || p->global_maximum_pages > PVR_PM_MAX_FREELIST_PAGES || (p->global_maximum_pages & 3)) return 0;
     struct pvr_render_requirements r = {0};
     uint32_t x = (p->width + 15) / 16, y = (p->height + 15) / 16;
     r.macro_x = ((x + 7) / 8) * 2; r.macro_y = ((y + 7) / 8) * 2;

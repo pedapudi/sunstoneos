@@ -2,9 +2,8 @@
 #define SUNSTONE_PVR_FREE_LIST_H
 #include "pvr_gpu_events.h"
 
-#define PVR_FREE_LISTS 8u
-#define PVR_FREE_LIST_REQUESTS 8u
-#define PVR_FREE_LIST_MAX_PAGES 16384u
+/* Published DRM device parameter, pvr_drv.c:409 and pvr_rogue_fwif_client.h:43. */
+#define PVR_PM_MAX_FREELIST_PAGES ((UINT32_C(1) << 31) / 4096u)
 #define PVR_FREE_LIST_CHUNK 64u
 /* One admitted allocation lease. Metadata belongs to the manager. A successful
  * allocation grants a private writable 4 KiB CPU mapping and a distinct 36-bit
@@ -48,6 +47,23 @@ struct pvr_free_list_request {
     uint64_t deadline;
     unsigned count, lists[PVR_GPU_EVENTS_RECONSTRUCT];
 };
+/* Each declared list supplies a state and one deferred event slot. The control
+ * worker leaves subsequent FWCCB commands in the ring while all slots are held. */
+struct pvr_free_list_storage {
+    struct pvr_free_list_state *lists;
+    struct pvr_free_list_request *requests;
+};
+struct pvr_free_list_span { const void *cpu; size_t bytes; };
+static inline struct pvr_free_list_span pvr_free_list_metadata(
+    const struct pvr_free_list_config *configs, unsigned count,
+    struct pvr_free_list_storage storage, size_t index)
+{
+    if (!index) return (struct pvr_free_list_span){configs, count * sizeof(*configs)};
+    if (index == 1) return (struct pvr_free_list_span){storage.lists, count * sizeof(*storage.lists)};
+    if (index == 2) return (struct pvr_free_list_span){storage.requests, count * sizeof(*storage.requests)};
+    const struct pvr_free_list_config *list = &configs[index - 3];
+    return (struct pvr_free_list_span){list->pages, list->maximum_pages * sizeof(*list->pages)};
+}
 enum pvr_free_list_phase { PVR_FREE_LIST_NEW, PVR_FREE_LIST_BUILDING,
     PVR_FREE_LIST_IDLE, PVR_FREE_LIST_WORKING, PVR_FREE_LIST_FAILED };
 enum pvr_free_list_error { PVR_FREE_LIST_NO_ERROR, PVR_FREE_LIST_INVALID,
@@ -63,13 +79,13 @@ struct pvr_free_lists {
     unsigned phase, error, busy, count, stage, list, cursor, goal, old_active;
     unsigned request_head, request_count, request_index, recovery_step;
     uint32_t firmware_current;
-    struct pvr_free_list_state lists[PVR_FREE_LISTS];
-    struct pvr_free_list_request requests[PVR_FREE_LIST_REQUESTS];
+    struct pvr_free_list_state *lists;
+    struct pvr_free_list_request *requests;
     struct pvr_ccb_token response_token;
     unsigned char response[PVR_CCB_COMMAND_BYTES];
 };
-/* Zero state once. Init performs no callbacks/writes to supplied metadata and
- * preserves state on refusal. The platform owns protected GPU mappings for each
+/* Zero state once. Init copies each config to its caller-supplied state and
+ * initializes its counters. Refusal preserves all manager and caller storage. The platform owns protected GPU mappings for each
  * maximum-sized table and 64-byte firmware record; no GPU may use them until
  * initial polling returns OK. Page metadata must be private, disjoint and zero.
  * Resource IDs/tokens, mappings, metadata and ops stay pinned for this epoch.
@@ -77,8 +93,9 @@ struct pvr_free_lists {
  * minimum_pages comes from verified device features and must be nonzero.
  */
 int pvr_free_lists_init(struct pvr_free_lists *, const struct pvr_free_list_config *, unsigned count,
-    unsigned minimum_pages, const struct pvr_free_list_ops *, void *, struct pvr_ccb *,
+    struct pvr_free_list_storage, unsigned minimum_pages, const struct pvr_free_list_ops *, void *, struct pvr_ccb *,
     uint64_t now, uint64_t timeout_us);
+const struct pvr_gpu_event_resource *pvr_free_list_lookup(void *, uint32_t id);
 /* Event callback for GROW/RECONSTRUCT only. Retains a complete copied action;
  * invokes no allocator, memory, recovery, or CCB callback. Full queue, unsupported
  * event, or mismatched ownership returns 0; the control worker must latch failure.

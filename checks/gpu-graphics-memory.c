@@ -138,8 +138,18 @@ void kernel_main(void)
     configASSERT(!a733_gpu_graphics_memory_prepare(&graphics, &firmware, &compute, &service, 11, &profile));
     configASSERT(!graphics.self && !graphics.backing_lease.generation);
     compute.programs.admit = saved_admit;
-    if (gpu_graphics_memory_case == 1)
-        configASSERT(device_memory_acquire(wb, 99, 46 * 4096, &pressure, &extent));
+    if (gpu_graphics_memory_case == 1) {
+        /* Leave exactly the PM parent (including its ownership records) and
+         * the render payload. The VM table acquisition must then refuse. */
+        struct pvr_render_requirements r;
+        configASSERT(pvr_render_target_require(&profile.render,&r));
+        size_t pages=(size_t)profile.render.global_maximum_pages+PVR_RENDER_LOCAL_PAGES;
+        size_t records=(pages*sizeof(struct pvr_free_list_page)+4095)&~(size_t)4095;
+        size_t remaining=wb->backing.bytes-(size_t)wb->clean_end*4096;
+        size_t keep=pages*4096+records+r.payload_bytes;
+        configASSERT(wb->memory_class==DEVICE_MEMORY_CLASS_NONE && remaining>keep);
+        configASSERT(device_memory_acquire(wb,99,remaining-keep,&pressure,&extent));
+    }
     int result = a733_gpu_graphics_memory_prepare(&graphics, &firmware, &compute, &service, 11, &profile);
     if (gpu_graphics_memory_case == 1) {
         configASSERT(!result && graphics.phase == A733_GPU_GRAPHICS_FAILED && !graphics.table_lease.generation);

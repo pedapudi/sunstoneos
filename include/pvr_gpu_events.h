@@ -75,6 +75,8 @@ struct pvr_gpu_events {
     uint64_t epoch;
     struct pvr_gpu_event_handlers handlers;
     void *context;
+    /* Optional live free-list directory, owned by the serialized control worker. */
+    const struct pvr_gpu_event_resource *(*lookup_free_list)(void *, uint32_t);
     unsigned count, phase, error, decode_error;
     struct pvr_gpu_event_resource resources[PVR_GPU_EVENTS_RESOURCES];
     struct pvr_gpu_event last_event;
