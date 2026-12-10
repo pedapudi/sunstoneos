@@ -7,10 +7,10 @@
 #include "stop_note.h"
 #include "fail_record.h"
 #include "sunstone_wifi_credential.h"
+#include "sunstone_task_stack.h"
 #include "../os/cpu-return-el0.h"
 #ifdef SUNSTONE_A733_OS
 #include "../os/cpu-return.h"
-#include "sunstone_task_stack.h"
 extern int os_task_at_el1(void);
 #endif
 #include "cached.h"
@@ -398,7 +398,12 @@ void a733_smp_diagnostic_start(void)
     if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
 #endif
     if(!a733_native_usb_init(&providers.shared,&b,board_live,board_fail,NULL))platform_panic("board shared providers",4);
-    TaskFunction_t functions[]={pmic,board_usb0_task,typec,power,board_host_task,radio_owner,radio_client,supervise};
+    static const struct os_task_stack_bound functions[] OS_TASK_STACK_SECTION = {
+        OS_TASK_STACK_BOUND(pmic, 2048), OS_TASK_STACK_BOUND(board_usb0_task, 2048),
+        OS_TASK_STACK_BOUND(typec, 2048), OS_TASK_STACK_BOUND(power, 2048),
+        OS_TASK_STACK_BOUND(board_host_task, 2048), OS_TASK_STACK_BOUND(radio_owner, 2048),
+        OS_TASK_STACK_BOUND(radio_client, 2048), OS_TASK_STACK_BOUND(supervise, 2048),
+    };
     const char *names[]={"board-pmic","board-usb0","board-typec","board-power","board-usb2","board-radio","board-net","board-watchdog"};
     for(unsigned i=0;i<8;++i){
         if(i==1&&!board_usb0_enabled())continue;
@@ -410,10 +415,13 @@ void a733_smp_diagnostic_start(void)
            )continue;
         /* The power service runs below USB0, on A55 core 0. */
 #ifdef SUNSTONE_A733_OS
-        board.stacks[i]=os_guarded_task_stack(2048);
+        const uint32_t stack_words = os_task_stack_bound_words(&functions[i]);
+        board.stacks[i]=os_guarded_task_stack(stack_words);
         if(!board.stacks[i])platform_panic("board stacks",5);
+#else
+        const uint32_t stack_words = functions[i].declared_words;
 #endif
-        board.handles[i]=xTaskCreateStatic(functions[i],names[i],2048,NULL,!i?3:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);
+        board.handles[i]=xTaskCreateStatic(functions[i].entry,names[i],stack_words,NULL,!i?3:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);
         if(!board.handles[i])platform_panic("board tasks",5);
 #if configNUMBER_OF_CORES > 1
         if(!i)vTaskCoreAffinitySet(board.handles[i],1);

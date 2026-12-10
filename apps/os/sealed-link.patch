@@ -1,6 +1,6 @@
 --- input
 +++ output
-@@ -2,21 +2,45 @@
+@@ -2,21 +2,46 @@
  PROVIDE(_freertos_vector_table = a733_cached_el1_vectors);
  MEMORY {
      CODE (rx) : ORIGIN = 0x41000000, LENGTH = 2M
@@ -32,6 +32,7 @@
 +     * that EL1 and EL0 map read-only and execute-never. EL3 writes the
 +     * header and the authenticated session bytes. The one-byte gap keeps
 +     * the sealed range apart from empty sections at a page boundary. */
++    sunstone_os_task_stacks : { *(sunstone_os_task_stacks) } > RODATA
 +    .sealed_gap (NOLOAD) : { . += 1; } > RODATA
 +    .sealed (NOLOAD) : ALIGN(4096) {
 +        __os_sealed_start = .;

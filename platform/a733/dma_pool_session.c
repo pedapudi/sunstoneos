@@ -403,13 +403,15 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
         }
     }
 #ifdef SUNSTONE_A733_OS
-    StackType_t *bootstrap_stack=os_guarded_task_stack(A733_DMA_POOL_BOOT_STACK);
+    const uint32_t bootstrap_words = OS_TASK_STACK_WORDS(bootstrap, A733_DMA_POOL_BOOT_STACK);
+    StackType_t *bootstrap_stack=os_guarded_task_stack(bootstrap_words);
     if(!bootstrap_stack)goto failed;
 #else
+    const uint32_t bootstrap_words = A733_DMA_POOL_BOOT_STACK;
     StackType_t *bootstrap_stack=s->bootstrap_stack;
 #endif
     creating_bootstrap=1;
-    s->bootstrap=xTaskCreateStaticAffinitySet(bootstrap,"dma-boot",A733_DMA_POOL_BOOT_STACK,s,
+    s->bootstrap=xTaskCreateStaticAffinitySet(bootstrap,"dma-boot",bootstrap_words,s,
         c->priority,bootstrap_stack,&s->bootstrap_state,c->affinity);
     creating_bootstrap=0;
     if(!s->bootstrap || !a733_dma_startup_bind_task(&s->startup,s->bootstrap)) goto failed;

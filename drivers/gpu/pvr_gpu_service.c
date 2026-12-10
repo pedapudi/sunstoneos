@@ -1663,17 +1663,19 @@ int pvr_gpu_service_init(struct pvr_gpu_service *s, const struct pvr_gpu_service
         configASSERT(client->replies);
     }
 #ifdef SUNSTONE_A733_OS
-    StackType_t *worker_stack = os_guarded_task_stack(PVR_GPU_SERVICE_STACK_WORDS);
+    const uint32_t worker_words = OS_TASK_STACK_WORDS(worker, PVR_GPU_SERVICE_STACK_WORDS);
+    StackType_t *worker_stack = os_guarded_task_stack(worker_words);
     if (!worker_stack) return 0;
 #else
+    const uint32_t worker_words = PVR_GPU_SERVICE_STACK_WORDS;
     StackType_t *worker_stack = s->worker_stack;
 #endif
     instance = s; s->initialized = 1; creating_worker = 1;
 #if configNUMBER_OF_CORES > 1
-    s->worker = xTaskCreateStaticAffinitySet(worker, "gpu-service", PVR_GPU_SERVICE_STACK_WORDS,
+    s->worker = xTaskCreateStaticAffinitySet(worker, "gpu-service", worker_words,
         s, priority, worker_stack, &s->worker_state, affinity);
 #else
-    s->worker = xTaskCreateStatic(worker, "gpu-service", PVR_GPU_SERVICE_STACK_WORDS,
+    s->worker = xTaskCreateStatic(worker, "gpu-service", worker_words,
         s, priority, worker_stack, &s->worker_state);
 #endif
     creating_worker = 0; configASSERT(s->worker); return 1;

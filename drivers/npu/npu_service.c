@@ -1110,17 +1110,19 @@ static int initialize(struct npu_service *s, const struct a733_npu_ops *ops, voi
     atomic_init(&s->signals->irq_pending,0);atomic_init(&s->signals->irq_stopped,0);atomic_init(&s->irq_completions,0);
     atomic_init(&s->signals->runtime_parked,0);
 #ifdef SUNSTONE_A733_OS
-    StackType_t *worker_stack = os_guarded_task_stack(NPU_SERVICE_STACK_WORDS);
+    const uint32_t worker_words = OS_TASK_STACK_WORDS(worker, NPU_SERVICE_STACK_WORDS);
+    StackType_t *worker_stack = os_guarded_task_stack(worker_words);
     if (!worker_stack) return 0;
 #else
+    const uint32_t worker_words = NPU_SERVICE_STACK_WORDS;
     StackType_t *worker_stack = s->worker_stack;
 #endif
     s->initialized = 1; s->affinity = affinity; instance = s; creating_worker = 1;
 #if configNUMBER_OF_CORES > 1
-    s->worker = xTaskCreateStaticAffinitySet(worker, "npu-service", NPU_SERVICE_STACK_WORDS,
+    s->worker = xTaskCreateStaticAffinitySet(worker, "npu-service", worker_words,
         s, priority, worker_stack, &s->worker_state, affinity);
 #else
-    s->worker = xTaskCreateStatic(worker, "npu-service", NPU_SERVICE_STACK_WORDS,
+    s->worker = xTaskCreateStatic(worker, "npu-service", worker_words,
         s, priority, worker_stack, &s->worker_state);
 #endif
     creating_worker = 0;

@@ -194,7 +194,8 @@ function(add_sunstone_image target)
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND "${SUNSTONE_STACK_PYTHON}" -B "${stack_size_tool}"
       "$<TARGET_FILE:${target}>" --report "${output}/passive-idle-stack.json"
-    BYPRODUCTS "${output}/passive-idle-stack.json"
+      --task-report "${output}/task-stacks.json"
+    BYPRODUCTS "${output}/passive-idle-stack.json" "${output}/task-stacks.json"
     VERBATIM)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${inputs})
   set(symbol_arguments)

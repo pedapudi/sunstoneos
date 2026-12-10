@@ -643,17 +643,19 @@ static int initialize(struct dma_service *s,const struct a733_dma_operations *op
     atomic_init(&s->quiesce_requested,0);
     atomic_init(&s->quiesce_fault,DMA_QUIESCE_NO_FAULT);
 #ifdef SUNSTONE_A733_OS
-    StackType_t *worker_stack = os_guarded_task_stack(DMA_SERVICE_STACK_WORDS);
+    const uint32_t worker_words = OS_TASK_STACK_WORDS(worker, DMA_SERVICE_STACK_WORDS);
+    StackType_t *worker_stack = os_guarded_task_stack(worker_words);
     if (!worker_stack) return 0;
 #else
+    const uint32_t worker_words = DMA_SERVICE_STACK_WORDS;
     StackType_t *worker_stack = s->worker_stack;
 #endif
     s->initialized=1; instance=s; creating_worker=1;
 #if configNUMBER_OF_CORES > 1
-    s->worker=xTaskCreateStaticAffinitySet(worker,"dma-service",DMA_SERVICE_STACK_WORDS,s,priority,
+    s->worker=xTaskCreateStaticAffinitySet(worker,"dma-service",worker_words,s,priority,
         worker_stack,&s->worker_state,affinity);
 #else
-    s->worker=xTaskCreateStatic(worker,"dma-service",DMA_SERVICE_STACK_WORDS,s,priority,worker_stack,&s->worker_state);
+    s->worker=xTaskCreateStatic(worker,"dma-service",worker_words,s,priority,worker_stack,&s->worker_state);
 #endif
     creating_worker=0; configASSERT(s->worker); return 1;
 }

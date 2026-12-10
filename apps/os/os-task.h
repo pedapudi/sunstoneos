@@ -10,17 +10,22 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t
 TaskHandle_t os_task_create_static(const void *space,TaskFunction_t entry,const char *name,uint32_t stack_words,
     void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *tcb);
 
-static inline TaskHandle_t os_guarded_task_create(TaskFunction_t entry, const char *name, uint32_t words,
+static inline TaskHandle_t os_guarded_task_create_words(TaskFunction_t entry, const char *name, uint32_t words,
     void *arg, UBaseType_t priority, StaticTask_t *tcb)
 {
     StackType_t *stack = os_guarded_task_stack(words);
     return stack ? os_task_create_static(NULL, entry, name, words, arg, priority, stack, tcb) : NULL;
 }
 
-static inline TaskHandle_t os_guarded_task_create_affinity(TaskFunction_t entry, const char *name, uint32_t words,
+static inline TaskHandle_t os_guarded_task_create_affinity_words(TaskFunction_t entry, const char *name, uint32_t words,
     void *arg, UBaseType_t priority, StaticTask_t *tcb, UBaseType_t affinity)
 {
     StackType_t *stack = os_guarded_task_stack(words);
     return stack ? os_task_create_static_affinity_set(NULL, entry, name, words, arg, priority, stack, tcb, affinity) : NULL;
 }
+
+#define os_guarded_task_create(entry, name, words, arg, priority, tcb) \
+    os_guarded_task_create_words(entry, name, OS_TASK_STACK_WORDS(entry, words), arg, priority, tcb)
+#define os_guarded_task_create_affinity(entry, name, words, arg, priority, tcb, affinity) \
+    os_guarded_task_create_affinity_words(entry, name, OS_TASK_STACK_WORDS(entry, words), arg, priority, tcb, affinity)
 #endif

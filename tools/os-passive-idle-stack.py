@@ -13,6 +13,7 @@ from elftools.elf.elffile import ELFFile
 
 ANALYZER = runpy.run_path(str(Path(__file__).with_name('task-stack-depth.py')))
 IDLE = 'prvPassiveIdleTask'
+TASK_RECORD = struct.Struct('<QII')
 
 
 def stack_context_bytes(image):
@@ -52,18 +53,32 @@ def image_symbol(symbols, name):
     return found[0]
 
 
-def run(path, verify):
+def guarded_tasks(elf, image):
+    section = elf.get_section_by_name('sunstone_os_task_stacks')
+    if section is None:
+        return []
+    if section['sh_flags'] & 7 != 2:
+        raise ValueError('task stack records must be read-only allocated data')
+    return [(f'{image.label(entry)} at record {index}', entry, declared, recorded,
+             section['sh_offset'] + index * TASK_RECORD.size + 12)
+            for index, (entry, declared, recorded) in enumerate(TASK_RECORD.iter_unpack(section.data()))]
+
+
+def run(path, verify, task_report=None):
     image = ANALYZER['Image'](path)
     address = image.target(IDLE)
     if address not in image.frames:
         raise ValueError(f'no compiler stack frame for {IDLE}')
-    results = ANALYZER['depths'](image, {'roots': {IDLE: IDLE}})[IDLE]
-    if results['status'] != 'proven':
-        raise ValueError('\n  '.join(['incomplete passive idle call path', *results['errors']]))
     context = stack_context_bytes(image)
 
     with path.open('rb' if verify else 'r+b') as source:
         elf = ELFFile(source)
+        tasks = guarded_tasks(elf, image)
+        roots = {IDLE: IDLE, **{name: entry for name, entry, *_ in tasks}}
+        graph = ANALYZER['depths'](image, {'roots': roots})
+        results = graph.pop(IDLE)
+        if results['status'] != 'proven':
+            raise ValueError('\n  '.join(['incomplete passive idle call path', *results['errors']]))
         symbols = elf.get_section_by_name('.symtab')
         values = {name: image_symbol(symbols, name)['st_value'] for name in
                   ('__tdata_start', '__tbss_end', '__tls_align', 'os_task_stack_alignment', 'os_task_stack_check_bytes')}
@@ -79,24 +94,40 @@ def run(path, verify):
         # to tls_alignment - alignment bytes after rounding the template.
         tls_reservation = (2 * tls_alignment - alignment +
                            (tls + alignment - 1) // alignment * alignment) if tls else 0
-        total = results['bytes'] + context + alignment + tls_reservation + stack_check
-        size = (total + alignment - 1) // alignment * alignment
+        reserved = context + alignment + tls_reservation + stack_check
+
+        def stack_bytes(call_bytes):
+            return (call_bytes + reserved + alignment - 1) // alignment * alignment
+
+        size = stack_bytes(results['bytes'])
 
         symbol = image_symbol(symbols, 'os_passive_idle_stack_bytes')
         section = elf.get_section(symbol['st_shndx'])
         offset = symbol['st_value'] - section['sh_addr']
         if symbol['st_size'] != 4 or not 0 <= offset <= section['sh_size'] - 4 or section['sh_flags'] & 7 != 2:
             raise ValueError('passive idle size must be an allocated four-byte read-only object')
-        source.seek(section['sh_offset'] + offset)
+        offset += section['sh_offset']
+        source.seek(offset)
         recorded, = struct.unpack('<I', source.read(4))
-        if verify:
-            if recorded != size:
-                raise ValueError(f'passive idle size is {recorded}, expected {size}')
-        else:
-            if recorded not in (0, size):
-                raise ValueError(f'passive idle size was already written as {recorded}')
-            source.seek(section['sh_offset'] + offset)
-            source.write(struct.pack('<I', size))
+        writes = [(IDLE, offset, recorded, size)]
+        for name, entry, declared, recorded, offset in tasks:
+            result = graph[name]
+            if not declared or declared * 8 < reserved:
+                raise ValueError(f'{name}: declared stack cannot hold the {reserved}-byte port reservation')
+            words = stack_bytes(result['bytes']) // 8 if result['status'] == 'proven' else 0
+            result['declared_bytes'] = declared * 8
+            result['allocated_bytes'] = (words or declared) * 8
+            writes.append((name, offset, recorded, words))
+        for name, offset, recorded, expected in writes:
+            if recorded != expected and (recorded or verify):
+                raise ValueError(f'{name}: written stack size is {recorded}, expected {expected}')
+        if not verify:
+            for _, offset, recorded, expected in writes:
+                if recorded != expected:
+                    source.seek(offset)
+                    source.write(struct.pack('<I', expected))
+    if task_report is not None:
+        task_report.write_text(json.dumps({'port_reservation_bytes': reserved, 'tasks': graph}, indent=2) + '\n')
     return {
         'stack_bytes': size,
         'call_bytes': results['bytes'],
@@ -112,10 +143,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path)
     parser.add_argument('--report', type=Path)
+    parser.add_argument('--task-report', type=Path)
     parser.add_argument('--verify', action='store_true')
     args = parser.parse_args()
     try:
-        report = run(args.image, args.verify)
+        report = run(args.image, args.verify, args.task_report)
         if args.report:
             args.report.write_text(json.dumps(report, indent=2) + '\n')
     except (ValueError, OSError, struct.error) as error:
