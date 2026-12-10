@@ -239,8 +239,7 @@ struct sunxi_mmc {
     uint8_t command_step, response_seen, entered, initialized, admitted;
     uint8_t read_tail; /* Open-ended CMD18 ending at the last sector. */
     uint8_t dma_read; /* The current read uses IDMAC. */
-    uint64_t read_start_us, sd_ocr_since, sd_write_progress_us;
-    uint32_t sd_write_sent;
+    uint64_t read_start_us, sd_ocr_since;
     struct sunxi_mmc_write_request write_request;
     struct sunxi_mmc_write_identity write_identity;
     struct sunxi_mmc_write_authority write_authority;
@@ -292,6 +291,10 @@ int sunxi_mmc_set_ceiling(struct sunxi_mmc *, unsigned timing);
 int sunxi_mmc_restart(struct sunxi_mmc *, unsigned ceiling, enum sunxi_mmc_mode_reason why, uint64_t absolute_deadline_us);
 /* A failed read or write the restart can recover: the error is a controller, card or timeout error. A write is retried by its owner with the same sectors and
  * the same data, inside the bounds that admitted it; the card is reset by the identification, so a half-programmed block is abandoned. */
+/* Report an observed elapsed transfer attempt without calling a provider or
+ * relinquishing the buffer. The platform may call this from a callback that
+ * refused further access at the attempt deadline. */
+int sunxi_mmc_expire_transfer(struct sunxi_mmc *, uint64_t now_us);
 int sunxi_mmc_recoverable(const struct sunxi_mmc *);
 /* The IDMAC status error bits (2 fatal bus error, 4 descriptor unavailable, 5 card error summary, 9 abnormal summary) as four bits, and a write's size class. */
 static inline uint8_t sunxi_mmc_idst4(uint32_t idst)

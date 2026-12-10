@@ -12,14 +12,14 @@ struct a733_storage_bounds;
 #include "sunxi_mmc.h"
 
 /* Runtime reads and writes use the negotiated clock. These constants also
- * bound the main task's wait using the largest local chain, SDR12 (25 MHz
- * over four data lines), and one rounding microsecond per block. */
+ * bound the main task's wait using the largest local chain, the slowest admitted 3.3 V mode (400 MHz divided
+ * by 32 in the module and then two in the card clock), and one rounding microsecond per block. */
 #define OS_SD_PAUSE_US UINT64_C(1032)
 #define OS_SD_STEP_US UINT64_C(1000)
 #define OS_SD_SECTORS ((DEVICE_MEMORY_PAGE / SUNXI_SMHC_DMA_DESCRIPTOR_BYTES - 1u) * (SUNXI_MMC_DMA_SEGMENT / 512u))
-#define OS_SD_SDR12_CLOCK_MHZ 25u
+#define OS_SD_SLOWEST_CLOCK_HZ (400000000u / 32u / 2u)
 #define OS_SD_DATA_BLOCK_CLOCKS (SUNXI_MMC_BLOCK_BYTES * 8u / 4u + SUNXI_SD_BLOCK_OVERHEAD_CLOCKS)
-#define OS_SD_WIRE_BLOCK_MAX_US ((UINT64_C(0) + OS_SD_DATA_BLOCK_CLOCKS + OS_SD_SDR12_CLOCK_MHZ - 1u) / OS_SD_SDR12_CLOCK_MHZ)
+#define OS_SD_WIRE_BLOCK_MAX_US ((UINT64_C(1000000) * OS_SD_DATA_BLOCK_CLOCKS + OS_SD_SLOWEST_CLOCK_HZ - 1u) / OS_SD_SLOWEST_CLOCK_HZ)
 #define OS_SD_READ_US (SUNXI_SD_READ_ACCESS_US + OS_SD_SECTORS * OS_SD_WIRE_BLOCK_MAX_US + OS_SD_PAUSE_US)
 #define OS_SD_WRITE_BLOCK_US (SUNXI_SD_WRITE_BUSY_US + OS_SD_WIRE_BLOCK_MAX_US)
 #define OS_SD_WRITE_STOP_US (SUNXI_SD_WRITE_BUSY_US + OS_SD_PAUSE_US)

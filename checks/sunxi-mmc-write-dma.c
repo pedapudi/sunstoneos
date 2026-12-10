@@ -431,7 +431,7 @@ int main(void)
     assert(start(64)); finish();
     assert(h.state == SUNXI_MMC_FAULT && h.result.error == SUNXI_MMC_ADMISSION);
     media_untouched_outside(64);
-    /* Card progress and the CMD12 response each get their own SDXC gap. */
+    /* A data transfer and post-CMD12 busy may together exceed a single SDXC gap. */
     setup(1, 9, 20); csd_writable();
     m.timed = 1; m.dma_us = 450000; m.busy_us = 450000;
     assert(start(9)); finish();
@@ -441,7 +441,7 @@ int main(void)
     m.timed = 1; m.dma_us = 2 * SUNXI_SD_WRITE_BUSY_US;
     assert(start(9)); finish();
     assert(h.state == SUNXI_MMC_FAULT && h.result.error == SUNXI_MMC_TIMEOUT);
-    assert(h.last_us > SUNXI_SD_WRITE_BUSY_US && h.last_us < h.deadline_us && !m.next_desc);
+    assert(h.last_us >= h.deadline_us && !m.next_desc);
     /* Interrupt completion: command done and data over never poll; the busy waits on a one-shot timer. */
     printf("interrupt-driven completion (model time, 1 us per clock read):\n");
     irq_case("normal 128 KiB", 256, 4000, 300000, 0, 0, 0);

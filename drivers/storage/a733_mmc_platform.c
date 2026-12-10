@@ -81,10 +81,25 @@ static int timely(struct a733_mmc_platform *p)
     uint64_t now;
     if((p->update&&!UPDATE_ALIVE(p->update))||p->ops.now_us(p->cookie,&now)!=1||
        !a733_monotonic_advance(now,&p->last_now)){if(!p->fault_why)p->fault_why=3;return 0;}
-    if(now>=p->deadline){if(!p->fault_why)p->fault_why=1;return 0;}
     if(now>=p->config.lifetime_deadline_us){if(!p->fault_why)p->fault_why=2;return 0;}
+    if(now>=p->deadline){if(!p->fault_why)p->fault_why=1;return 0;}
     return 1;
 }
+
+/* An attempt can expire between any two platform calls. Record it as a core
+ * fault while keeping its DMA buffer borrowed. Only a lower-level UHS restart
+ * can reset an in-flight transfer, and it needs fresh caller time. */
+static enum a733_mmc_platform_result attempt_failure(struct a733_mmc_platform *p)
+{
+    if (!p->fault && p->fault_why == 1 && p->deadline < p->config.lifetime_deadline_us &&
+        p->last_now < p->config.lifetime_deadline_us && p->stage == READY && !p->update &&
+        p->config.sd_profile == SUNXI_MMC_SD_UHS_SDR104) {
+        (void)sunxi_mmc_expire_transfer(&p->core, p->last_now);
+        if (sunxi_mmc_recoverable(&p->core)) return A733_MMC_ERROR;
+    }
+    return fail(p);
+}
+
 static enum a733_mmc_platform_result finish(struct a733_mmc_platform *p,enum a733_mmc_platform_result r)
 {
     if(p->held){p->ops.leave(p->cookie);p->held=0;}
@@ -274,7 +289,7 @@ static int supply_poll(struct a733_mmc_platform *p)
 static int core_guard(struct a733_mmc_platform *p)
 {return p->core_call&&p->held&&!p->fault&&!atomic_load_explicit(&p->clocks->failed,memory_order_acquire)&&(!p->update||UPDATE_ALIVE(p->update))&&p->ops.current(p->cookie)==1&&timely(p);}
 static int core_read(void *v,uint32_t off,uint32_t *out)
-{struct a733_mmc_platform *p=v;int ok=core_guard(p)&&rd(p,p->base+off,out);if(!ok)fail(p);return ok;}
+{struct a733_mmc_platform *p=v;int ok=core_guard(p)&&rd(p,p->base+off,out);if(!ok)attempt_failure(p);return ok;}
 /* The IDMAC registers take only the values of a DMA read, and only with a
  * descriptor area: list base the area, interrupts off, IDMAC off, reset or on
  * (0x82). Before a data command with DMA enabled the platform refuses the
@@ -303,7 +318,7 @@ static int core_write(void *v,uint32_t off,uint32_t value)
     struct a733_mmc_platform *p=v;
     int ok=core_guard(p)&&a733_mmc_dma_value((uintptr_t)p->config.dma,off,value)&&
         (off!=SUNXI_SMHC_CMD||!(value&SUNXI_SMHC_CMD_DATA)||dma_chain(p,value))&&wr(p,p->base+off,value);
-    if(!ok)fail(p);return ok;
+    if(!ok)attempt_failure(p);return ok;
 }
 static int core_dma_sync(void *v,uint8_t *buffer,size_t bytes,unsigned phase)
 {
@@ -311,26 +326,26 @@ static int core_dma_sync(void *v,uint8_t *buffer,size_t bytes,unsigned phase)
     int ok=core_guard(p)&&p->config.dma&&buffer==p->core.borrowed&&bytes==p->core.borrowed_bytes&&
         (phase==SUNXI_MMC_DMA_BEFORE||phase==SUNXI_MMC_DMA_AFTER)&&
         p->ops.dma_sync(p->cookie,buffer,bytes,phase)==1&&timely(p);
-    if(!ok)fail(p);return ok;
+    if(!ok)attempt_failure(p);return ok;
 }
 static int core_barrier(void *v)
-{struct a733_mmc_platform *p=v;int ok=core_guard(p)&&p->ops.barrier(p->cookie)==1&&timely(p);if(!ok)fail(p);return ok;}
+{struct a733_mmc_platform *p=v;int ok=core_guard(p)&&p->ops.barrier(p->cookie)==1&&timely(p);if(!ok)attempt_failure(p);return ok;}
 static int core_read_fifo(void *v,uint32_t *words,unsigned n)
 {
     struct a733_mmc_platform *p=v;
     int ok=core_guard(p)&&n&&n<=SUNXI_MMC_FIFO_WORDS&&
         p->ops.read_fifo(p->cookie,p->base+SUNXI_SMHC_FIFO,words,n)==1&&timely(p);
-    if(!ok)fail(p);return ok;
+    if(!ok)attempt_failure(p);return ok;
 }
 static int core_write_fifo(void *v,const uint32_t *words,unsigned n)
 {
     struct a733_mmc_platform *p=v;
     int ok=core_guard(p)&&n&&n<=SUNXI_MMC_FIFO_WORDS&&
         p->ops.write_fifo(p->cookie,p->base+SUNXI_SMHC_FIFO,words,n)==1&&timely(p);
-    if(!ok)fail(p);return ok;
+    if(!ok)attempt_failure(p);return ok;
 }
 static int core_now(void *v,uint64_t *out)
-{struct a733_mmc_platform *p=v;if(!core_guard(p)){fail(p);return 0;}*out=p->last_now;return 1;}
+{struct a733_mmc_platform *p=v;if(!core_guard(p)){attempt_failure(p);return 0;}*out=p->last_now;return 1;}
 static int core_retained(void *v,uintptr_t token)
 {struct a733_mmc_platform *p=v;return token==(uintptr_t)p&&core_guard(p);}
 static int core_admit(void *v,uintptr_t token,enum sunxi_mmc_kind kind,uint32_t hz)
@@ -559,9 +574,9 @@ static enum a733_mmc_platform_result registers(struct a733_mmc_platform *p)
 }
 static enum a733_mmc_platform_result controller(struct a733_mmc_platform *p)
 {
-    int r=presence(p);if(r<0)return fail(p);if(!r)return A733_MMC_BUSY;
-    r=lock(p);if(r<0)return fail(p);if(!r)return A733_MMC_BUSY;
-    if(!running(p))return fail(p);
+    int r=presence(p);if(r<0)return attempt_failure(p);if(!r)return A733_MMC_BUSY;
+    r=lock(p);if(r<0)return attempt_failure(p);if(!r)return A733_MMC_BUSY;
+    if(!running(p))return attempt_failure(p);
     p->core_call=1;
     if(p->stage==OPEN) {
         if(!sunxi_mmc_open(&p->core,p->deadline)){p->core_call=0;return fail(p);}
@@ -579,8 +594,11 @@ static enum a733_mmc_platform_result controller(struct a733_mmc_platform *p)
            !(p->core.state==SUNXI_MMC_IDENTIFY&&p->core.tuning))||p->core.last_us<p->core.retry_us)break;
     }
     p->core_call=0;
-    if(!p->fault&&p->core.state==SUNXI_MMC_FAULT&&p->stage==READY&&!p->update&&timely(p)&&sunxi_mmc_recoverable(&p->core))return A733_MMC_ERROR;
-    if(p->fault||p->core.state==SUNXI_MMC_FAULT||!timely(p))return fail(p);
+    if(!p->fault && p->stage==READY && !p->update && sunxi_mmc_recoverable(&p->core)) {
+        if(timely(p))return A733_MMC_ERROR;
+        return attempt_failure(p);
+    }
+    if(p->fault||p->core.state==SUNXI_MMC_FAULT||!timely(p))return attempt_failure(p);
     if(p->core.state==SUNXI_MMC_READY){p->stage=READY;return A733_MMC_READY;}
     if(p->core.state==SUNXI_MMC_DONE)return A733_MMC_COMPLETE;
     return A733_MMC_PENDING;
@@ -599,7 +617,7 @@ static enum a733_mmc_platform_result poll_owned(struct a733_mmc_platform *p,stru
     if(p->stage>READY)return finish(p,A733_MMC_INVALID);
     if(p->stage==READY&&p->core.state==SUNXI_MMC_READY)return finish(p,A733_MMC_READY);
     if(p->stage==READY&&p->core.state==SUNXI_MMC_DONE)return finish(p,A733_MMC_COMPLETE);
-    if(!timely(p))return finish(p,fail(p));
+    if(!timely(p))return finish(p,attempt_failure(p));
     if(p->stage>CLOCK) {
         /* The opening rail reservation must be advanced before live() can
          * require an ACTIVE token. Other stages require the complete graph. */
@@ -608,7 +626,7 @@ static enum a733_mmc_platform_result poll_owned(struct a733_mmc_platform *p,stru
             enum a733_clock_result c=a733_clock_token_status(p->clocks,&p->clock);
             r=c==A733_CLOCK_OK?1:c==A733_CLOCK_BUSY?0:-1;
         } else r=live(p);
-        if(r<0)return finish(p,fail(p));
+        if(r<0)return finish(p,attempt_failure(p));
         if(!r)return finish(p,A733_MMC_BUSY);
     }
     enum a733_mmc_platform_result result;
@@ -790,20 +808,22 @@ enum a733_mmc_platform_result a733_mmc_platform_restart(struct a733_mmc_platform
     p->deadline=deadline;
     p->core_call=1;int ok=sunxi_mmc_restart(&p->core,ceiling,why,deadline);p->core_call=0;
     if(!ok)return finish(p,A733_MMC_INVALID);
-    p->stage=IDENTIFY;
+    p->fault_why=0;p->stage=IDENTIFY;
     return finish(p,A733_MMC_PENDING);
 }
 enum a733_mmc_platform_result a733_mmc_platform_recover(struct a733_mmc_platform *p,uint64_t deadline)
 {
     if(!p||!p->initialized)return A733_MMC_INVALID;
     unsigned timing=p->core.card.timing,ceiling=timing;
-    ++p->recover_errors;
+    unsigned errors=p->recover_errors+1;
     enum sunxi_mmc_mode_reason why=SUNXI_MMC_MODE_RETUNE;
-    if(p->recover_errors>=2){
-        if(!timing)return A733_MMC_INVALID;              /* an error at the lowest mode, again: final */
-        ceiling=timing-1;why=SUNXI_MMC_MODE_ERRORS;p->recover_errors=0;
+    if(errors>=2){
+        if(!timing)return A733_MMC_INVALID; /* The second error at the lowest mode is final. */
+        ceiling=timing-1;why=SUNXI_MMC_MODE_ERRORS;errors=0;
     }
-    return a733_mmc_platform_restart(p,deadline,ceiling,why);
+    enum a733_mmc_platform_result r=a733_mmc_platform_restart(p,deadline,ceiling,why);
+    if(r==A733_MMC_PENDING)p->recover_errors=errors;
+    return r;
 }
 /* The core is idle and its last operation finished and was collected: a read that delivered its bytes, or, in a write-capable build, a bounded DMA write
  * that the card confirmed (CMD13 READY and TRAN after every block it submitted). A write that started and was not confirmed is not a state to close from. */

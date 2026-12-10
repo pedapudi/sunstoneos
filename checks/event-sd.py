@@ -107,7 +107,7 @@ def main():
     sources = ['checks/event-sd.c', 'runtime/deadline.c']
     exe = host_rtos.build(args.output/'current', sources, 'event-sd', includes=[args.output], flags=['-Wno-unused-function'],defines=['SUNXI_MMC_READ_ONLY=1'])
     logs = []
-    for case in range(9) if 'production' in selected else ():
+    for case in (*range(9), 19) if 'production' in selected else ():
         run = subprocess.run([str(exe), str(case)], capture_output=True, text=True, env=environment(), timeout=30)
         (args.output/f'case-{case}.log').write_text(run.stdout+run.stderr)
         assert not run.returncode, (case, run.stdout, run.stderr)

@@ -46,7 +46,8 @@ def terms(c):
     """The header's derivation written out term by term, independent of the evaluator."""
     pause, step, pmic, gic, tries = 1032, 1000, 10_000, 100, 8
     blocks = (4096 // 16 - 1) * (4096 // 512)
-    wire = ((8 * 512 // 4 + 18) * US + 25_000_000 - 1) // 25_000_000
+    slowest_clock = 400_000_000 // 32 // 2
+    wire = ((8 * 512 // 4 + 18) * US + slowest_clock - 1) // slowest_clock
     read = 100_000 + blocks * wire + pause
     write = 500_000 + pause + blocks * (500_000 + wire)
     sweep = 64 * (20 + 2 * 13) * (10_000 + pause)
@@ -193,7 +194,7 @@ def sources():
     owner = (ROOT / 'apps/os/sd_owner.c').read_text()
     assert 'main_wait(bound_from_now(request_bound_us(r)), main_request_done);' in owner
     mmc = (ROOT / 'drivers/storage/a733_mmc_platform.c').read_text()
-    assert 'if(p->recover_errors>=2){' in mmc and 'if(taken)p->recover_errors=0;' in mmc and 'if(!timing)return A733_MMC_INVALID;' in mmc, \
+    assert 'if(errors>=2){' in mmc and 'if(taken)p->recover_errors=0;' in mmc and 'if(!timing)return A733_MMC_INVALID;' in mmc, \
         'the recovery policy that the model and the bounds rest on has changed'
     return 4
 

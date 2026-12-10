@@ -154,14 +154,12 @@ static uint64_t now_us(void)
     uint64_t v;
     return a733_counter_clock_now(&providers.shared.counter, &v) == 1 ? v : UINT64_MAX;
 }
-/* The write-capable owner's active work shares the supervisor's absolute
- * bound. A return request closes admission even before that bound is published. */
+/* Active work shares the absolute return bound in both profiles.
+ * A return request closes admission even before that bound is published. */
 static uint64_t sd_deadline(uint64_t deadline)
 {
-#ifdef OS_SD_WRITE
     uint64_t closing=os_cpu_return_deadline_us();
     if(closing&&closing<deadline)deadline=closing;
-#endif
     return deadline;
 }
 static uint64_t sd_attempt_deadline(uint64_t duration)
@@ -176,16 +174,12 @@ static uint64_t read_attempt_us(uint32_t blocks, uint32_t block_bytes)
 }
 static int sd_time_left(uint64_t deadline)
 {
-#ifdef OS_SD_WRITE
     if(os_cpu_return_requested()&&!os_cpu_return_deadline_us())return 0;
-#endif
     return now_us()<sd_deadline(deadline);
 }
 static int sd_admission(void)
 {
-#ifdef OS_SD_WRITE
     if(os_cpu_return_requested())return 0;
-#endif
     return 1;
 }
 static void sd_pause(void)
@@ -194,8 +188,8 @@ static void sd_pause(void)
     uint64_t until=sd_deadline(now_us()+1000u);
     if(now_us()<until)(void)sunstone_deadline_wait_until(until);
 #else
-    uint64_t until=now_us()+REGISTER_RECHECK_US;
-    if(until&&until!=UINT64_MAX)(void)read_sleep_until(until,SUNXI_MMC_WAIT_NONE);
+    uint64_t now=now_us(),until=sd_deadline(now+REGISTER_RECHECK_US);
+    if(now<until)(void)read_sleep_until(until,SUNXI_MMC_WAIT_NONE);
 #endif
 }
 static int memory_ok(uintptr_t a, size_t bytes, uint8_t attributes, uint8_t shareability)
@@ -529,11 +523,14 @@ static int recover_blocking(void)
  * identification status have no notification in its admitted interface. */
 static int read_wait_until(uint64_t deadline)
 {
+    deadline=sd_deadline(deadline);
     uint64_t now=now_us(),until=deadline;
     if(now>=deadline)return 0;
     uint32_t delay=0;
     enum sunxi_mmc_wait hint=sunxi_mmc_wait_hint(&platform.core,&delay);
-    if(hint!=SUNXI_MMC_WAIT_IRQ){
+    if(hint==SUNXI_MMC_WAIT_IRQ){
+        if(deadline-now>OS_SD_PAUSE_US)until=deadline-OS_SD_PAUSE_US;
+    }else{
         uint64_t pause=hint==SUNXI_MMC_WAIT_TIMER&&delay?delay:REGISTER_RECHECK_US;
         if(pause<deadline-now)until=now+pause;
     }
@@ -542,10 +539,17 @@ static int read_wait_until(uint64_t deadline)
 static enum a733_mmc_platform_result read_drive(uint64_t deadline)
 {
     for(;;){
-        if(!board_live(NULL))return a733_mmc_platform_retain(&platform);
+        if(!board_live(NULL)||!sd_time_left(config.lifetime_deadline_us))return a733_mmc_platform_retain(&platform);
         enum a733_mmc_platform_result r=a733_mmc_platform_poll(&platform);
         if(r!=A733_MMC_PENDING&&r!=A733_MMC_BUSY)return r;
-        if(!read_wait_until(deadline))return a733_mmc_platform_retain(&platform);
+        if(!read_wait_until(deadline)){
+            if(!sd_time_left(config.lifetime_deadline_us))return a733_mmc_platform_retain(&platform);
+            if(now_us()>=deadline){
+                r=a733_mmc_platform_poll(&platform);
+                if(r!=A733_MMC_PENDING&&r!=A733_MMC_BUSY)return r;
+            }
+            return a733_mmc_platform_retain(&platform);
+        }
     }
 }
 static uint64_t read_deadline;
@@ -763,7 +767,7 @@ const struct os_large_device *os_large_device(void)
         static uint8_t scratch[512];
         if (!sd_read(NULL, 0, 1, scratch)) { (void)a733_mmc_platform_retain(&platform); return DIAGP(41, 0); }
         enum a733_mmc_platform_result c;
-        uint64_t close_deadline=sd_deadline(config.lifetime_deadline_us);
+        uint64_t close_deadline=sd_attempt_deadline(OS_SD_CLOSE_WORST_US);
         do {
             if(!sd_time_left(close_deadline)){c=A733_MMC_ERROR;break;}
             c=a733_mmc_platform_close(&platform,close_deadline);
@@ -809,7 +813,7 @@ void os_large_device_close(void)
     }
 #endif
     enum a733_mmc_platform_result r=A733_MMC_ERROR;
-    uint64_t deadline=sd_deadline(config.lifetime_deadline_us);
+    uint64_t deadline=sd_attempt_deadline(OS_SD_CLOSE_WORST_US);
     do {
         if(!sd_time_left(deadline)){r=A733_MMC_ERROR;break;}
         r=a733_mmc_platform_close(&platform,deadline);
@@ -886,11 +890,11 @@ static int dr_poll(void *c)
     d->r = a733_mmc_platform_poll(&platform);
     return d->r != A733_MMC_PENDING && d->r != A733_MMC_BUSY;
 }
-/* If a controller completion interrupt is lost, sample card progress
- * by half the largest SDXC busy gap, before the next progress check. */
+/* Check for a missed interrupt before the attempt can expire. A
+ * write has a separate stop allowance after its block busy interval. */
 static uint32_t recheck_for(uint32_t blocks, int write)
 {
-    return write ? SUNXI_SD_WRITE_BUSY_US / 2u : (uint32_t)read_attempt_us(blocks, SUNXI_MMC_BLOCK_BYTES);
+    return write ? SUNXI_SD_WRITE_BUSY_US : (uint32_t)(read_attempt_us(blocks, SUNXI_MMC_BLOCK_BYTES) / 2u);
 }
 static volatile enum sunxi_mmc_wait last_hint;
 static _Atomic uint64_t recheck_count;
@@ -902,6 +906,9 @@ static void dr_sleep(void *c, uint64_t until)
     (void)c;
     uint64_t from = now_us();
     if(!sd_time_left(until))return;
+    uint64_t attempt = platform.core.deadline_us;
+    if (last_hint == SUNXI_MMC_WAIT_IRQ && attempt > from && attempt - from > OS_SD_PAUSE_US &&
+        until >= attempt - OS_SD_PAUSE_US) until = attempt - OS_SD_PAUSE_US;
     int woke = sunstone_deadline_wait_until(sd_deadline(until));
     if (last_hint == SUNXI_MMC_WAIT_IRQ && woke != SUNSTONE_DEADLINE_NOTIFIED) atomic_fetch_add(&recheck_count, 1);   /* the timer ended an interrupt wait */
     atomic_fetch_add(&sleep_us, now_us() - from);
@@ -930,8 +937,13 @@ static int hw_wait_async(void)
     struct drive d = {A733_MMC_PENDING, async_poll};
     const struct storage_wait_ops ops = {&d, dr_poll, dr_hint, dr_now, dr_sleep, dr_live, recheck_for(blocks_in_flight, 0)};
     async_value = 0;
-    (void)storage_wait_run(&ops, sd_attempt_deadline(read_attempt_us(1, SUNXI_MMC_BLOCK_BYTES)));
-    return async_value == 1;
+    /* sd_poll can consume more than one attempt. The outer wait covers
+     * the full request and keeps its DMA buffer under platform ownership
+     * if the caller's deadline closes before take. */
+    (void)storage_wait_run(&ops, sd_deadline(config.lifetime_deadline_us));
+    if (async_value == 1) return 1;
+    (void)a733_mmc_platform_retain(&platform);
+    return 0;
 }
 
 static int hw_live(void) { return board_live(NULL); }

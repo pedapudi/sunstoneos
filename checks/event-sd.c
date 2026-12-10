@@ -34,6 +34,8 @@ static struct { struct { atomic_uint pmic_ready; } shared; } providers;
 static _Atomic(TaskHandle_t) pmic_waiter;
 static struct a733_mmc_platform platform;
 static uint64_t deadline;
+static struct {uint64_t lifetime_deadline_us;} config={UINT64_MAX};
+static uint64_t sd_deadline(uint64_t value){return value;}
 static unsigned polls,retained,events,served;
 static int completed;
 static uint64_t now_us(void){return host_time_us();}
@@ -44,6 +46,7 @@ unsigned sunstone_deadline_notify_index(void)
 enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p)
 {
     assert(p==&platform);++polls;
+    if(mode==4 && now_us()>=deadline)return a733_mmc_platform_retain(p);
     return completed?A733_MMC_COMPLETE:A733_MMC_PENDING;
 }
 enum a733_mmc_platform_result a733_mmc_platform_retain(struct a733_mmc_platform *p)
@@ -117,6 +120,7 @@ static int lock(struct a733_mmc_platform *p){(void)p;return 1;}
 static int running(struct a733_mmc_platform *p){(void)p;return 1;}
 static int timely(struct a733_mmc_platform *p){(void)p;return 1;}
 static enum a733_mmc_platform_result fail(struct a733_mmc_platform *p){(void)p;assert(0);return A733_MMC_RETAINED;}
+static enum a733_mmc_platform_result attempt_failure(struct a733_mmc_platform *p){return fail(p);}
 int sunxi_mmc_open(struct sunxi_mmc *p,uint64_t until){(void)p;(void)until;assert(0);return 0;}
 void sunxi_mmc_poll(struct sunxi_mmc *p){(void)p;++core_polls;}
 int sunxi_mmc_recoverable(const struct sunxi_mmc *p){(void)p;return 0;}
@@ -234,6 +238,7 @@ static void event(void *p)
     BaseType_t woken=pdFALSE;
     if(mode==2)vTaskNotifyGiveIndexedFromISR(test_task,WAIT_INDEX,&woken);   /* a stray hint on the waiting index */
     else if(mode==3||mode==5){completed=1;vTaskNotifyGiveFromISR(owner_task,&woken);}
+    else if(mode==19)completed=1;
     else if(mode==6){atomic_store_explicit(&providers.shared.pmic_ready,1,memory_order_release);os_sd_pmic_ready();}
     else if(mode==10)completed=1;
     else if(mode==8){completed=1;vTaskNotifyGiveFromISR(owner_task,&woken);}
@@ -244,10 +249,10 @@ static void worker(void *unused)
     (void)unused;owner_task=xTaskGetCurrentTaskHandle();assert(sunstone_deadline_register());
     deadline=now_us()+500000u;
     enum a733_mmc_platform_result r=read_drive(deadline);
-    if(mode==3||mode==5||mode==10)assert(r==A733_MMC_COMPLETE&&polls==(mode==5?1u:mode==10?4u:2u)&&!retained);
-    else assert(r==A733_MMC_RETAINED&&retained==1&&polls==2);
-    assert(read_wakes==(mode==5?0u:mode==10?3u:1u));
-    assert(read_irq_recheck==(mode==4?1u:0u));
+    if(mode==3||mode==5||mode==10||mode==19)assert(r==A733_MMC_COMPLETE&&polls==(mode==5?1u:mode==10?4u:2u)&&!retained);
+    else assert(r==A733_MMC_RETAINED&&retained==1&&polls==3);
+    assert(read_wakes==(mode==5?0u:mode==10?3u:mode==4?2u:1u));
+    assert(read_irq_recheck==(mode==4?2u:mode==19?1u:0u));
     xTaskNotifyGiveIndexed(test_task,SS_NOTIFY_DEADLINE);vTaskSuspend(NULL);
 }
 /* The owner's publication of the open's result, as a task at a scripted time (modes 1 and 2). */
@@ -301,13 +306,13 @@ static void test(void *unused)
         assert(wait_ready()==1);assert(now_us()==123456u);
         assert(host_switches()-initial<=switch_bound(1,mode==2)); /* Finite tick waits exceed this before the publication. */
         puts(mode==1?"PASS ready publication wakes its waiter once":"PASS a stray hint on the waiting index leaves the wait for the open");
-    } else if(mode==3||mode==4||mode==5||mode==10){
+    } else if(mode==3||mode==4||mode==5||mode==10||mode==19){
         owner_task=host_task_create("sd-read",worker,NULL,3);
         if(mode==10)host_irq_at(now_us()+250,event,NULL);
         else if(mode!=4)host_irq_at(now_us()+123456,event,NULL);
         if(mode==5){/* A hint precedes the owner's predicate check. */completed=1;}
         assert(sunstone_deadline_wait_until(now_us()+600000)==SUNSTONE_DEADLINE_NOTIFIED);
-        assert(mode==4?now_us()==500000:mode==5?now_us()==0:mode==10?now_us()==300:now_us()==123456);
+        assert(mode==4?now_us()==500000:mode==5?now_us()==0:mode==10?now_us()==300:mode==19?now_us()==500000-OS_SD_PAUSE_US:now_us()==123456);
         if(mode==5)assert(polls==1);
         puts("PASS read IRQ completion or retained absolute-deadline fault");
     } else if(mode==6||mode==7){

@@ -241,6 +241,15 @@ static void mode_note(struct sunxi_mmc *h, unsigned from, unsigned to, enum sunx
     if (h->card.mode_steps < 255) ++h->card.mode_steps;
 }
 
+int sunxi_mmc_expire_transfer(struct sunxi_mmc *h, uint64_t now)
+{
+    if (!h || !h->initialized || now < h->deadline_us || now < h->last_us ||
+        (h->state != SUNXI_MMC_READING && h->state != SUNXI_MMC_WRITING)) return 0;
+    h->last_us = now;
+    fatal(h, SUNXI_MMC_TIMEOUT);
+    return 1;
+}
+
 int sunxi_mmc_recoverable(const struct sunxi_mmc *h)
 {
     return UHS_ON && h && h->initialized && h->state == SUNXI_MMC_FAULT && h->config.kind == SUNXI_MMC_SD &&
@@ -685,25 +694,6 @@ static void busy_wait(struct sunxi_mmc *h)
     h->wait = SUNXI_MMC_WAIT_TIMER;
     h->wait_us = !h->wait_us ? 100u : h->wait_us < 2000u ? h->wait_us * 2u : 2000u;
 }
-#ifndef SUNXI_MMC_READ_ONLY
-static int sd_write_progress(struct sunxi_mmc *h)
-{
-    if (h->config.kind != SUNXI_MMC_SD ||
-        (h->protocol != P_WRITE_DMA && h->protocol != P_WRITE_DMA_STATUS)) return 1;
-    uint64_t wire_us = sunxi_mmc_wire_us(h->card.card_hz, h->card.bus_width, 1, SUNXI_MMC_BLOCK_BYTES);
-    if (h->last_us - h->sd_write_progress_us <= SUNXI_SD_WRITE_BUSY_US + wire_us) return 1;
-    uint32_t bytes;
-    if (!rd(h, SUNXI_SMHC_CBCR, &bytes)) return 0;
-    if (bytes > h->sd_write_sent) {
-        h->sd_write_sent = bytes;
-        h->sd_write_progress_us = h->last_us;
-        return 1;
-    }
-    write_where(h);
-    fault(h, SUNXI_MMC_TIMEOUT);
-    return 0;
-}
-#endif
 static int command_step(struct sunxi_mmc *h)
 {
     uint32_t v;
@@ -779,27 +769,10 @@ static int command_step(struct sunxi_mmc *h)
         if(h->command&WRITE)h->result.write_started=1;
         if(!wr(h, 0x18, h->command))return 0;
         if (h->protocol == P_SD_OCR && !h->sd_ocr_since) h->sd_ocr_since = h->last_us;
-#ifndef SUNXI_MMC_READ_ONLY
-        if (h->protocol == P_WRITE_DMA) {
-            h->sd_write_progress_us = h->last_us;
-            h->sd_write_sent = 0;
-        }
-#endif
         if (h->protocol == P_READ && !since_read(h,&h->result.command_us)) return 0;
         h->command_step = 2; return 0;
-    case 2: {
-#ifndef SUNXI_MMC_READ_ONLY
-        uint32_t previous = h->seen;
-#endif
+    case 2:
         if (!interrupts(h)) return 0;
-#ifndef SUNXI_MMC_READ_ONLY
-        /* Automatic CMD12 gets a fresh busy allowance when its response arrives. */
-        if (h->protocol == P_WRITE_DMA && (h->seen & ACD) && !(previous & ACD)) {
-            h->sd_write_progress_us = h->last_us;
-            h->sd_write_sent = (uint32_t)h->data_bytes;
-        }
-        if (!sd_write_progress(h)) return 0;
-#endif
         if (dma_command(h)) {
             if (!rd(h, SUNXI_SMHC_IDST, &h->result.dma_status)) return 0;
             if (h->result.dma_status & SUNXI_SMHC_IDST_ERRORS) { if ((WRITE_ON && h->protocol == P_WRITE_DMA) && !h->result.where_valid) write_where(h); fault(h, SUNXI_MMC_CONTROLLER); return 0; }
@@ -844,11 +817,7 @@ static int command_step(struct sunxi_mmc *h)
         if (h->position != h->data_bytes) return 0;
         if (h->protocol == P_READ && !since_read(h,&h->result.done_us)) return 0;
         h->command_step = 3; return 0;
-    }
     case 3:
-#ifndef SUNXI_MMC_READ_ONLY
-        if (!sd_write_progress(h)) return 0;
-#endif
         /* The board kernel checks nothing more after CMD11's voltage-switch
          * bit; the switch sequence (sd_signal) follows. */
         if (UHS_ON && h->protocol == P_SD_VOLTAGE) return interrupts(h);

@@ -190,6 +190,29 @@ static void recover_to_ready(void)
     if (r != A733_MMC_READY) fprintf(stderr, "recover: result %d platform stage %u fault line %u refused %u core state %d error %d protocol %u setup %u restart %u step %u\n", (int)r, m.platform.stage, m.platform.fault_line, m.platform.refused, (int)m.platform.core.state, (int)m.platform.core.result.error, m.platform.core.protocol, m.platform.core.setup, m.platform.core.restart, m.platform.core.command_step);
     assert(r == A733_MMC_READY);
 }
+static void attempt_timeout(uint8_t *buffer)
+{
+    begin(1, 1, 3);
+    assert(settle() == A733_MMC_READY);
+    uint64_t attempt = m.power.now + 10000u;
+    assert(a733_mmc_platform_read(&m.platform, 8, 8, buffer, 4096, attempt) == A733_MMC_PENDING);
+    unsigned commands = u.base.command_count;
+    m.power.now = attempt;
+    assert(a733_mmc_platform_poll(&m.platform) == A733_MMC_ERROR);
+    assert(m.platform.core.result.error == SUNXI_MMC_TIMEOUT && m.platform.core.borrowed == buffer);
+    assert(!m.platform.fault && u.base.command_count == commands);
+    recover_to_ready();
+    assert(!m.platform.fault_why);
+    read_ok(buffer);
+
+    uint64_t caller = m.platform.config.lifetime_deadline_us;
+    assert(a733_mmc_platform_read(&m.platform, 8, 8, buffer, 4096, caller) == A733_MMC_PENDING);
+    commands = u.base.command_count;
+    m.power.now = caller;
+    assert(a733_mmc_platform_poll(&m.platform) == A733_MMC_RETAINED);
+    assert(m.platform.core.borrowed == buffer && m.platform.fault && u.base.command_count == commands);
+}
+
 /* A write that faulted: the core is in FAULT with a write running, the way the platform meets a CRC status error or a busy timeout of a bounded write. The platform
  * reports it as recoverable, with the failure record's fields intact until a restart; a restart abandons the piece and the owner writes it again. */
 static void write_fault(uint8_t *buffer, enum sunxi_mmc_error error)
@@ -377,7 +400,7 @@ int main(void)
     assert(a733_mmc_platform_native_address(SUNXI_MMC_SD, 0x04020100, 1));
     assert(!a733_mmc_platform_native_address_selected(SUNXI_MMC_EMMC, A733_MMC_EMMC_SDC2, 0x04022100, 1));
     assert(!a733_mmc_platform_native_address_selected(SUNXI_MMC_EMMC, A733_MMC_EMMC_SDC3, 0x04023100, 0));
-    runtime_recovery(buffer);
+    runtime_recovery(buffer); attempt_timeout(buffer);
     write_recovery(buffer); recovery_budget(buffer); busy_field_case();
     puts("PASS UHS-I platform: one adaptive-mode PF write, 150 MHz from PERI0_300M, 100 MHz without it, "
          "a switchable board's fixed PF field to adaptive and back at close (first open and reopen, from 00 and 10), "

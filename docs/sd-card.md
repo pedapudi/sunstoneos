@@ -51,9 +51,8 @@ Each layer owns one thing and calls only the layer below it.
 - **Request bounds.** The read attempt uses the 100 ms card access
   allowance plus the wire time at the selected clock and bus width. A
   DMA write reserves up to 500 ms per block along with a separate 500 ms
-  allowance after the automatic CMD12. The card-side byte counter must
-  advance within a busy gap or the request faults. The whole operation
-  also ends at the caller's session or return deadline. [SD Physical
+  allowance after the automatic CMD12. The whole operation also ends
+  at the caller's session or return deadline. [SD Physical
   Layer Simplified Specification 9.10 §§4.6.2.1 and 4.6.2.2](https://www.sdcard.org/wp-content/themes/sdcard-org/dl.php?f=Part1PhysicalLayerSimplifiedSpecificationVer9.10Fin_20231201.pdf)
 
   The owner bounds identification and recovery from the ACMD41 interval,
@@ -66,7 +65,7 @@ Each layer owns one thing and calls only the layer below it.
 
   `apps/os/sd_hw.h` calculates a watchdog wait for each request kind.
   The widest read uses the admitted descriptor page and the slowest
-  supported data mode. An enable includes its backup reads. A write
+  admitted clock divisor during 3.3 V fallback. An enable includes its backup reads. A write
   run includes the command boundaries and allocation units it can cross.
   The application can wait for a request through one loader request
   served ahead. The watchdog clips each wait to the session's deadline.
@@ -74,7 +73,9 @@ Each layer owns one thing and calls only the layer below it.
   The default storage-write test plans 803 ms per 4 MiB flush using the
   p99 measured on port 3-1 (section 11). It adds identification, an
   allowance for recovery and the application supervision window. A
-  session with an explicit run deadline uses that value.
+  session with an explicit run deadline uses that value for the test's
+  `finish_by_us`. The driver uses the enclosing board deadline and the
+  supervisor's return deadline, so the test can still sync and close.
 - **Interrupt completion.** `large_sd.c:os_sd_irq` reads the masked status `MINTSTS`, accumulates it for the core (`irq_taken`), writes the same bits back to `RINTSTS` to acknowledge them, and wakes the owner. `storage_wait.c:storage_wait_run` polls, then sleeps on the interrupt or a one-shot timer as the core's wait hint says; a recheck timer bounds each interrupt sleep, so a lost interrupt delays a request and never hangs it.
 - **Application side.** The application links the FAT32 service and the SDK file calls into itself and receives a block device from the owner: `include/sunstone_storage.h:ss_storage_enable` (verifies the bounds and opens writes), `ss_storage_open_read` (reads only), `ss_storage_region` (registers the flush buffer, so the service writes from it without a copy), `ss_storage_device` (fills the `fwr_device`), `ss_storage_close`, `ss_storage_diagnostic` and `ss_storage_mode` (the failure and mode records of section 8).
 
@@ -144,7 +145,7 @@ The sequence for one CMD25 piece (`sunxi_mmc.c:command_step` and `protocol`):
 2. **Registers.** Block size 512 and the byte count; `THLD` `512 << 16 | 4`; for a tuned card, the new-mode data phase of section 4; `A12A` 0; the chain, with the source cleaned (`DMA_BEFORE`).
 3. **CMD25** with the automatic CMD12 (`AUTO`) and `WAIT`; the controller sends the blocks from the IDMAC. The command register is exactly `START | WAIT | AUTO_STOP | WRITE | DATA | CRC | RESP | 25`, which the register filter requires (`a733_storage_bounds.h:a733_storage_bounds_cmd25_ok`).
 4. **The CRC status token.** After each 512-byte block the card answers on DAT0 with a five-bit token (start bit, three status bits, end bit): positive status means the block's CRC was good. The controller detects it (`CSDC`) and samples it with the same input circuit as read data. A token that is not seen sets `RINTSTS` bit 15 (end-bit error while transmitting); a negative token sets bit 7 (data CRC error). Both raise `SUNXI_MMC_CONTROLLER`.
-5. **Busy.** After a block the card pulls DAT0 low while it programs. The core reads `STATUS` and waits on a one-shot timer while DAT0 stays busy. The timer starts at 100 microseconds and doubles to 2 ms (`sunxi_mmc.c:busy_wait`). The core checks the card-side byte counter when the busy allowance expires. The automatic CMD12 response starts a new allowance. If programming still has no progress, `sd_write_progress` faults and leaves the transfer retained for recovery.
+5. **Busy.** After a block the card pulls DAT0 low while it programs. The core reads `STATUS` and waits on a one-shot timer while DAT0 stays busy. The timer starts at 100 microseconds and doubles to 2 ms (`sunxi_mmc.c:busy_wait`). The request budget covers the possible gaps between its blocks and the busy interval after automatic CMD12. The controller exposes the card-side byte counter for a completed transfer (A733 User Manual §11.3.8.19).
 6. **The controller's write-busy timeout.** The controller times the card's busy period itself (`SMHC_WR_BUSY_TMOUT`, `0x15c`, default `0xffffff` card clocks: 112 ms at 150 MHz, 168 ms at 100 MHz, 336 ms at 50 MHz) and raises `RINTSTS` bit 18 when it expires. The board kernel's error mask does not contain bit 18 (`sunxi-mmc.h:215-218`). During a DMA write the core clears the bit, counts it in `result.busy_timeouts` and keeps waiting under item 5; in every other command bit 18 is a terminal error (`sunxi_mmc.c:interrupts`). A card whose 128 KiB piece takes longer than the limit to program is slow, not faulty: 15 timeouts were counted writing 512 MiB at 150 MHz (entry `1793692393910115727-f58db0e9`).
 7. **After the data** (`protocol`, case `P_WRITE_DMA`): the data, the automatic CMD12 and the controller teardown are done. The core restores the tuned registers (section 4), then sends **CMD13** until the card reports ready for data in the transfer state; a card still programming (state 7) or not yet ready is polled again after 1 ms, and any other status is `SUNXI_MMC_CARD` (`P_WRITE_DMA_STATUS`). The source cache lines are invalidated after the transfer (`DMA_AFTER`).
 

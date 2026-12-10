@@ -22,6 +22,11 @@ static struct a733_mmc_platform platform;
 static struct a733_mmc_platform_config config={.deadline_us=5000000,.lifetime_deadline_us=60000000};
 static struct sunxi_mmc_result result;
 static struct sunxi_mmc_card card;
+static unsigned blocks_in_flight;
+static int async_value;
+static uint64_t last_sector;
+static uint32_t last_count;
+static uint8_t *last_dma;
 static struct a733_storage_bounds bounds;
 static const size_t buffer_bytes = 131072;
 static uint8_t *buffers;
@@ -62,9 +67,26 @@ enum a733_mmc_platform_result a733_mmc_platform_write_dma(struct a733_mmc_platfo
 }
 enum a733_mmc_platform_result a733_mmc_platform_sd_status(struct a733_mmc_platform *p,uint8_t *b,uint64_t d)
 {(void)p;(void)b;before_hardware(d);++starts;return A733_MMC_PENDING;}
+enum a733_mmc_platform_result a733_mmc_platform_read(struct a733_mmc_platform *p,uint64_t sector,
+    uint32_t blocks,uint8_t *buffer,size_t bytes,uint64_t deadline)
+{
+    assert(p==&platform && scenario==15 && sector==last_sector && blocks==last_count &&
+           buffer==last_dma && bytes==(size_t)blocks*512 && deadline>clock_us);
+    ++starts;
+    return A733_MMC_PENDING;
+}
 enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p)
 {
     (void)p;assert(!closing||clock_us<closing);++polls;
+    if(scenario==14)return clock_us>=150000u?A733_MMC_COMPLETE:A733_MMC_PENDING;
+    if(scenario==15){
+        if(!recoveries)return clock_us>=90000u?A733_MMC_ERROR:A733_MMC_PENDING;
+        if(!starts){
+            clock_us+=200000u;
+            return A733_MMC_READY;
+        }
+        return A733_MMC_COMPLETE;
+    }
     if(scenario==11){requested=1;closing=1000;clock_us+=200;return A733_MMC_PENDING;}
     if(scenario==3){requested=1;closing=1000;return A733_MMC_ERROR;}
     if(scenario==5)return A733_MMC_COMPLETE;
@@ -74,10 +96,15 @@ enum a733_mmc_platform_result a733_mmc_platform_take(struct a733_mmc_platform *p
 {
     (void)p;before_hardware(d);++takes;
     if(scenario==5){requested=1;closing=1000;clock_us+=200;return A733_MMC_BUSY;}
-    r->error=SUNXI_MMC_OK;r->confirmed_blocks=1;return A733_MMC_READY;
+    r->error=SUNXI_MMC_OK;r->confirmed_blocks=1;r->received=(size_t)last_count*512;
+    return A733_MMC_READY;
 }
 enum a733_mmc_platform_result a733_mmc_platform_recover(struct a733_mmc_platform *p,uint64_t d)
-{(void)p;before_hardware(d);++recoveries;requested=1;closing=1000;return A733_MMC_PENDING;}
+{
+    (void)p;before_hardware(d);++recoveries;
+    if(scenario!=15){requested=1;closing=1000;}
+    return A733_MMC_PENDING;
+}
 enum a733_mmc_platform_result a733_mmc_platform_card(struct a733_mmc_platform *p,struct sunxi_mmc_card *c,uint64_t d)
 {(void)p;(void)c;before_hardware(d);return A733_MMC_READY;}
 enum a733_mmc_platform_result a733_mmc_platform_close(struct a733_mmc_platform *p,uint64_t d)
@@ -100,7 +127,20 @@ int main(int argc,char **argv)
     assert(argc==2);scenario=atoi(argv[1]);
     static uint8_t payload[512] __attribute__((aligned(64)));
     if(scenario==2||scenario==6||scenario==7||scenario==8){requested=1;closing=scenario==8?0:1000;}
-    if(scenario==11){assert(!identify_owner());assert(polls==1&&retained==1);}
+    if(scenario>=14){
+        /* The owner receives no interrupt. A timer must collect the large
+         * read after the one-sector budget, including one actual restart. */
+        card.card_hz=25000000; card.bus_width=4;
+        blocks_in_flight=last_count=2040;
+        last_dma=payload;
+        if(scenario==16)config.lifetime_deadline_us=150000u;
+        int ok=hw_wait_async();
+        if(scenario==16)assert(!ok && retained==1 && !takes && clock_us==150000u);
+        else {
+            assert(ok && takes==1 && !retained && clock_us>105000u);
+            assert(recoveries==(scenario==15) && starts==(scenario==15));
+        }
+    } else if(scenario==11){assert(!identify_owner());assert(polls==1&&retained==1);}
     else if(scenario==12){assert(!reentry_close());assert(close_calls==1&&retained==1&&clock_us==1000);}
     else if(scenario==13){assert(!pmic_wait());assert(!polls&&sleeps==1);}
     else if(scenario==6||scenario==7){
