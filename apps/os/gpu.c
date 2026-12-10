@@ -372,8 +372,7 @@ int os_gpu_queue_quiesce(void)
     while (atomic_load(&q->create_pending) && !atomic_load(&q->create_done)) {
         if (runtime_observe(&wait)!=1) return 0;
         struct gpu_queue_context context;
-        struct gpu_queue_lease_info leases[GPU_QUEUE_LEASES];
-        int result=gpu_queue_context_create(&q->create_config,OS_GPU_WAIT_TICKS,&context,leases);
+        int result=gpu_queue_context_create(&q->create_config,OS_GPU_WAIT_TICKS,&context,NULL);
         if (result==GPU_QUEUE_FAULT) return 0;
         if (result!=GPU_QUEUE_TIMEOUT && result!=GPU_QUEUE_BUSY) break;
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the native queue with a 12 KiB program and a 64 MiB admitted lease."""
+"""Build the native queue with a 12 KiB program, five leases and a declared five-binding job."""
 import argparse
 from pathlib import Path
 import re
@@ -60,7 +60,7 @@ def main():
     assert u.reg_read(UC_ARM64_REG_PC) == 0x413ffff0, 'worker did not finish'
     line = u.reg_read(UC_ARM64_REG_X0)
     assert not line, f'FAIL gpu-queue-storage.c line {line}'
-    print('PASS native compute adopts a 64 MiB mapping, publishes all 12 KiB of USC, and retries a table allocation')
+    print('PASS native compute maps five leases including a 64 MiB span, admits five bindings and 96 argument bytes, publishes all 12 KiB of USC, and retries a table allocation')
 
 
 if __name__ == '__main__':

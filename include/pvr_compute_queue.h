@@ -14,6 +14,8 @@
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "pvr_compute_fast.h"
+#include "aarch64_device_memory.h"
+#include "a733_range.h"
 
 struct a733_gpu_queue;
 struct pvr_gpu_service;
@@ -33,10 +35,9 @@ struct pvr_gpu_service_config;
  * - 192-255: fence PDS program, written at creation;
  * - 256-315: CDM stream, per job;
  * - 320-: argument block, per job (8 bytes for each binding after the first,
- *   then at most GPU_QUEUE_ARGUMENT_BYTES argument bytes; the slot ends at
- *   PVR_COMPUTE_FAST_STRIDE). Unused by a GRID_INLINE program.
- * One clean from byte 256 to the end of the argument block covers each job:
- * 2 lines for a 32-byte block, at most 3. Changed PDS lines add maintenance. */
+ *   then the declared argument bytes). Unused by a GRID_INLINE program.
+ * One clean from byte 256 to the end of the argument block covers each job.
+ * Changed PDS lines add maintenance. */
 #define PVR_COMPUTE_QUEUE_PDS_DATA 0u
 #define PVR_COMPUTE_QUEUE_FENCE 192u
 #define PVR_COMPUTE_QUEUE_CDM 256u
@@ -93,7 +94,8 @@ struct pvr_compute_queue {
     struct pvr_gpu_service *service;
     struct pvr_mips_object objects[PVR_COMPUTE_QUEUE_OBJECTS];
     struct pvr_cccb client;
-    struct gpu_queue_lease_info lease[GPU_QUEUE_LEASES];
+    struct gpu_queue_lease_info *lease;
+    unsigned job_stride, max_bindings, max_argument_bytes;
     uint32_t lease_count, coefficients, phase, error, sequence, owed, held, priority, payload_cache;
     uint32_t common_words; /* immutable admitted system values plus local words */
     uint32_t abi;          /* the program's GPU_QUEUE_ABI_*, fixed at creation */
@@ -119,19 +121,40 @@ struct pvr_compute_queue {
 
 int pvr_compute_queue_client_view(struct pvr_compute_queue *, unsigned,
     struct pvr_compute_queue_client_view *);
-static inline unsigned pvr_compute_queue_admit_job(struct pvr_compute_queue *q, unsigned client,
-    const struct gpu_queue_job *j, int check_serial)
+/* Inputs supplied to the EL1 fast call stay mapped until it returns. */
+static inline int pvr_compute_queue_el0_span(const void *pointer, size_t bytes, int write)
 {
-    if (!j || !j->bindings || j->bindings > GPU_QUEUE_BINDINGS || j->reserved) return GPU_QUEUE_BINDING;
-    if (j->argument_bytes > GPU_QUEUE_ARGUMENT_BYTES || (q->abi == GPU_QUEUE_ABI_GRID_INLINE &&
+    if (!a733_span_excl_nonempty(pointer, bytes)) return 0;
+    const uintptr_t last = (uintptr_t)pointer + bytes - 1;
+    uintptr_t first = (uintptr_t)pointer;
+    struct aarch64_translation t;
+    for (;;) {
+        if (!aarch64_device_translate_el0(first, write, &t)) return 0;
+        if (first / 4096 == last / 4096) return 1;
+        first = (first & ~(uintptr_t)4095) + 4096;
+    }
+}
+
+static inline unsigned pvr_compute_queue_admit_job(struct pvr_compute_queue *q, unsigned client,
+    const struct gpu_queue_job *j, int check_serial, int from_el0)
+{
+    if (!j || !j->bindings || j->bindings > q->max_bindings ||
+        !gpu_queue_job_has_bindings(j) || j->reserved) return GPU_QUEUE_BINDING;
+    if (j->argument_bytes > q->max_argument_bytes || !gpu_queue_job_has_arguments(j) ||
+        (q->abi == GPU_QUEUE_ABI_GRID_INLINE &&
         8u * (j->bindings - 1u) + j->argument_bytes > GPU_QUEUE_INLINE_BYTES)) return GPU_QUEUE_ARGUMENTS;
+    if (j->binding_data && ((uintptr_t)j->binding_data % _Alignof(struct gpu_queue_binding) ||
+            (from_el0 && !pvr_compute_queue_el0_span(j->binding_data, j->bindings * sizeof(*j->binding_data), 0))))
+        return GPU_QUEUE_BINDING;
+    if (from_el0 && j->argument_data && j->argument_bytes &&
+        !pvr_compute_queue_el0_span(j->argument_data, j->argument_bytes, 0)) return GPU_QUEUE_ARGUMENTS;
     if (!j->groups[0] || !j->groups[1] || !j->groups[2]) return GPU_QUEUE_GRID;
     struct pvr_compute_queue_client_view v;
     if (!pvr_compute_queue_client_view(q, client, &v) || !j->sequence ||
         j->sequence <= atomic_load(v.sequence) || j->sequence == UINT32_MAX ||
         (check_serial && q->timeline_serial == UINT32_MAX)) return GPU_QUEUE_SEQUENCE;
     for (unsigned i = 0; i < j->bindings; ++i) {
-        const struct gpu_queue_binding *b = &j->binding[i];
+        const struct gpu_queue_binding *b = &gpu_queue_job_bindings(j)[i];
         if (b->lease >= q->lease_count || b->reserved) return GPU_QUEUE_BINDING;
         const struct gpu_queue_lease_info *l = &q->lease[b->lease];
         if (b->address >= l->bytes || b->sync_offset > l->bytes || b->sync_bytes > l->bytes - b->sync_offset)
@@ -153,8 +176,7 @@ int pvr_compute_queue_bind(struct pvr_compute_queue *, struct pvr_gpu_service *,
                            struct pvr_gpu_service_config *);
 /* CREATE request, device COLD: copy the program; plan the leases and the
  * internal pages with pvr_gpu_vm_require; acquire the planned table pages,
- * at most 32, from the GPU write-back pool;
- * build the GPU address space once with pvr_gpu_vm_build, which needs that
+ * from the GPU write-back pool; build the GPU address space once with pvr_gpu_vm_build, which needs that
  * exact size; build the firmware context. The worker then runs OPEN.
  * 1 accepted, 0 refused without device access. */
 int pvr_compute_queue_create(struct pvr_compute_queue *, const struct gpu_queue_context_config *);

@@ -416,7 +416,7 @@ static void shared_peer(void *unused)
     (void)unused;
     while (!atomic_load(&peer_release)) vTaskDelay(1);
     struct gpu_queue_context handle;
-    struct gpu_queue_lease_info leases[GPU_QUEUE_LEASES];
+    struct gpu_queue_lease_info leases[GPU_QUEUE_INLINE_LEASES];
     configASSERT(gpu_queue_context_join(&handle,leases)==GPU_QUEUE_OK && handle.client==1);
     struct gpu_queue_job job=make_job(1);
     job.sequence=1;
@@ -572,7 +572,7 @@ int __real_aarch64_device_cache(enum aarch64_cache_op, uintptr_t, size_t);
 int __wrap_aarch64_device_cache(enum aarch64_cache_op op, uintptr_t address, size_t bytes)
 {
     ++cache_calls; cache_lines += (bytes + 63) / 64;
-    if (compute && compute->job_cpu && address<(uintptr_t)compute->job_cpu+compute->fast.capacity*PVR_COMPUTE_FAST_STRIDE &&
+    if (compute && compute->job_cpu && address<(uintptr_t)compute->job_cpu+compute->fast.capacity*compute->job_stride &&
         address+bytes>(uintptr_t)compute->job_cpu) ++payload_cache_calls;
     if (address>=FIXTURE_INPUT && address<FIXTURE_INPUT+(12u<<20)) ++dirty_input_cache_calls;
     if (fail_reopen_cache && service.epoch == 2) { fail_reopen_cache = 0; return 0; }
@@ -663,7 +663,7 @@ static void closed(void)
 static void shared_mapping_flags(void)
 {
     unsigned leases=0,job=0,programs=0,state=0;
-    for(unsigned i=0;i<A733_GPU_QUEUE_MAPS && session.maps[i].bytes;++i){
+    for(unsigned i=0;i<session.map_count;++i){
         const struct pvr_gpu_mapping *m=&session.maps[i];
         if(m->address<(UINT64_C(1)<<36)){
             unsigned found=0;
@@ -740,7 +740,7 @@ static void client(void *unused)
     if (c==77) creation.outstanding_jobs=FAST_MODEL_JOBS;
     if (c == 78) {
         /* The PDS terminator occupies the next page at 0xda001f0000. */
-        creation.outstanding_jobs = (UINT64_C(0xda001f0000) - A733_GPU_QUEUE_JOB_GPU) / PVR_COMPUTE_FAST_STRIDE + 1;
+        creation.outstanding_jobs = (UINT64_C(0xda001f0000) - A733_GPU_QUEUE_JOB_GPU) / 512u + 1;
     }
     if (c==55) creation.priority=GPU_QUEUE_PRIORITY_HIGH;
     if (c==56) creation.job_us=2000;
@@ -749,7 +749,7 @@ static void client(void *unused)
     if(c==34)creation.lease[0].address+=4096;                 /* not the start of an allocation */
     if(c==35)creation.lease[1].bytes=held[1].bytes+(2u<<20);   /* more than the allocation holds */
     if(c==37)creation.lease[3].bytes=held[3].bytes;            /* exactly what it holds */
-    struct gpu_queue_lease_info leases[GPU_QUEUE_LEASES];
+    struct gpu_queue_lease_info leases[GPU_QUEUE_INLINE_LEASES];
     struct gpu_queue_program boundary;
     if(c==38)worker_program_bounds(&creation,&boundary);
     if(c==24)fail_reopen_post=1;
@@ -1032,7 +1032,7 @@ static void client(void *unused)
         struct gpu_queue_job bad = make_job(0);
         bad.groups[0] = 0;
         configASSERT(gpu_queue_submit(context, &bad) == GPU_QUEUE_REFUSED);
-        bad = make_job(0); bad.binding[1].lease = GPU_QUEUE_LEASES;
+        bad = make_job(0); bad.binding[1].lease = GPU_QUEUE_INLINE_LEASES;
         configASSERT(gpu_queue_submit(context, &bad) == GPU_QUEUE_REFUSED);
         bad = make_job(0); bad.binding[2].sync_bytes = UINT32_MAX;
         configASSERT(gpu_queue_submit(context, &bad) == GPU_QUEUE_REFUSED);

@@ -6,6 +6,8 @@
 #define CHECK(x) do { if (!(x)) return __LINE__; } while (0)
 #define LEASE_BASE UINT64_C(0x70000000)
 #define LEASE_BYTES (UINT64_C(64) << 20)
+#define EXTRA_BASE (LEASE_BASE + LEASE_BYTES)
+enum { LEASES = 5, BINDINGS = 5, ARGUMENTS = 96 };
 static struct a733_gpu_queue session;
 static struct a733_gpu_reserved firmware;
 static struct pvr_gpu_service service;
@@ -37,8 +39,11 @@ int aarch64_device_cache(enum aarch64_cache_op op, uintptr_t a, size_t bytes)
 static int grant(uint64_t address, uint64_t *bytes, unsigned *access)
 {
     ++leased;
-    if (address != LEASE_BASE) return 0;
-    *bytes = LEASE_BYTES; *access = SS_ACCESS_READ | SS_ACCESS_GPU_READ;
+    if (address == LEASE_BASE) *bytes = LEASE_BYTES;
+    else if (address >= EXTRA_BASE && address < EXTRA_BASE + (LEASES - 1) * GPU_QUEUE_LEASE_ALIGN)
+        *bytes = GPU_QUEUE_LEASE_ALIGN;
+    else return 0;
+    *access = SS_ACCESS_READ | SS_ACCESS_GPU_READ;
     return 1;
 }
 static uint64_t pte(uint64_t va, unsigned shift)
@@ -66,11 +71,16 @@ int exercise(void)
     CHECK(q);
     const struct gpu_queue_program program = {.code=code, .code_bytes=sizeof(code), .abi=GPU_QUEUE_ABI_GRID,
         .coefficients=3, .local_size={32,1,1}};
-    struct gpu_queue_context_config c = {.program=&program, .job_us=200000, .lease_count=1,
-        .lease={{.address=LEASE_BASE}}};
+    struct gpu_queue_lease_request requests[LEASES] = {{.address=LEASE_BASE}};
+    for (unsigned i = 1; i < LEASES; ++i) requests[i].address = EXTRA_BASE + (i - 1) * GPU_QUEUE_LEASE_ALIGN;
+    struct gpu_queue_context_config c = {.program=&program, .job_us=200000, .lease_count=LEASES,
+        .lease_requests=requests, .max_bindings=BINDINGS, .max_argument_bytes=ARGUMENTS};
     c.outstanding_jobs = UINT32_MAX;
     CHECK(!pvr_compute_queue_create(q, &c) && !leased);
     c.outstanding_jobs = 1;
+    c.max_bindings = UINT16_MAX;
+    CHECK(!pvr_compute_queue_create(q, &c) && !leased);
+    c.max_bindings = BINDINGS;
     /* Leave room for the payload but fewer bytes than the exact table plan requires. */
     struct umem_request req = {.bytes=range.bytes - 32*UMEM_PAGE, .owner=1, .flags=UMEM_RAW};
     struct umem_buf held = {0};
@@ -81,13 +91,20 @@ int exercise(void)
     CHECK(umem_free(&ledger, &held) == UMEM_OK);
     CHECK(pvr_compute_queue_create(q, &c));
     CHECK(q->phase == PVR_COMPUTE_QUEUE_CREATED && session.requirements.table_pages > 32);
+    CHECK(q->lease_count == LEASES && session.map_count == LEASES + 2 + PVR_PROGRAM_REGIONS);
+    CHECK(q->max_bindings == BINDINGS && q->max_argument_bytes == ARGUMENTS && q->job_stride == 448);
     CHECK(session.program_bytes == sizeof(code) + UMEM_PAGE && session.payload_memory.cell && session.table_memory.cell);
     CHECK(session.vm.tables.bytes == (uint64_t)session.requirements.table_pages * UMEM_PAGE);
     const uint8_t *program_cpu = (void *)(session.payload_extent.cpu + session.program_offset);
     CHECK(!memcmp(code, program_cpu, sizeof(code)));
     for (size_t i=sizeof(code); i<session.program_bytes; ++i) CHECK(!program_cpu[i]);
     uint64_t last = LEASE_BASE + LEASE_BYTES - (1u << 18);
-    CHECK((pte(last,18) & ~UINT64_C(4095)) == last && !pte(last + (1u<<18),18));
+    CHECK((pte(last,18) & ~UINT64_C(4095)) == last);
+    for (unsigned i = 1; i < LEASES; ++i) {
+        uint64_t va = requests[i].address;
+        CHECK(q->lease[i].address == va && (pte(va,18) & ~UINT64_C(4095)) == va);
+    }
+    CHECK(!pte(EXTRA_BASE + (LEASES - 1) * GPU_QUEUE_LEASE_ALIGN,18));
     const uint64_t program_gpu = A733_GPU_QUEUE_PROGRAM_GPU;
     for (size_t i=0; i<session.program_bytes; i+=UMEM_PAGE)
         CHECK((pte(program_gpu+i,12) & ~UINT64_C(4095)) == (uintptr_t)program_cpu+i);

@@ -68,6 +68,12 @@ void pvr_gpu_crumb_fail(unsigned unit, unsigned detail, unsigned line, uint64_t 
 void sunstone_crumb(uint32_t step, uint32_t detail) { (void)step; (void)detail; }
 int aarch64_device_cache(enum aarch64_cache_op op, uintptr_t addr, size_t bytes)
 { (void)op; (void)addr; (void)bytes; ++cache_cleans; return 1; }
+int aarch64_device_translate_el0(uintptr_t address, int write, struct aarch64_translation *out)
+{
+    (void)write;
+    (void)out;
+    return address >= 4096;
+}
 int pvr_compute_queue_runtime_program(const struct gpu_queue_program *p) { (void)p; return 1; }
 int a733_gpu_queue_create(struct a733_gpu_queue *o, const struct gpu_queue_context_config *c, uint32_t bytes)
 { (void)o; (void)c; (void)bytes; return 0; }
@@ -80,9 +86,10 @@ static _Alignas(64) unsigned char kccb_rets[PVR_CCB_HOST_SLOTS * 4];
 static _Alignas(64) unsigned char cccb_ctrl[PVR_CCCB_CONTROL_BYTES];
 static _Alignas(64) unsigned char cccb_ring[4096];
 static _Alignas(64) uint32_t timeline_word;
-enum { JOBS = 9 };
+enum { JOBS = 9, BINDINGS = 5, ARGUMENTS = 96, STRIDE = 448 };
 static struct pvr_compute_fast_entry entries[JOBS];
-static _Alignas(64) unsigned char job_slots[JOBS * PVR_COMPUTE_FAST_STRIDE];
+static struct gpu_queue_binding retained_bindings[JOBS][BINDINGS];
+static _Alignas(64) unsigned char job_slots[JOBS * STRIDE];
 static _Alignas(64) unsigned char lease_buf[4096];
 
 static int mock_now_cb(void *ctx, uint64_t *out) { (void)ctx; *out = mock_now; return 1; }
@@ -148,7 +155,13 @@ static void setup_queue(uint32_t abi, uint32_t common_words)
     q.common_words = common_words;
     q.job_us = 100000;
     q.lease_count = 1;
-    q.lease[0] = (struct gpu_queue_lease_info){(uintptr_t)lease_buf, sizeof(lease_buf),
+    static struct gpu_queue_lease_info lease;
+    q.lease = &lease;
+    q.max_bindings = BINDINGS;
+    q.max_argument_bytes = ARGUMENTS;
+    q.job_stride = STRIDE;
+    for (unsigned i = 0; i < JOBS; ++i) entries[i].binding = retained_bindings[i];
+    lease = (struct gpu_queue_lease_info){(uintptr_t)lease_buf, sizeof(lease_buf),
         SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_WRITE, 0};
     q.fast.entry = entries;
     q.fast.capacity = JOBS;
@@ -181,6 +194,25 @@ int main(void)
     struct pvr_winsys_ops winsys = {0};
     struct pvr_winsys_device_info dev = {.bvnc = PVR_FW_A733_BVNC};
     assert(winsys.submit == NULL && dev.bvnc == PVR_FW_A733_BVNC);
+
+    setup_queue(GPU_QUEUE_ABI_GRID, 7);
+    struct gpu_queue_binding binding[BINDINGS];
+    unsigned char arguments[ARGUMENTS];
+    memset(arguments, 0x5a, sizeof(arguments));
+    for (unsigned i = 0; i < BINDINGS; ++i) binding[i] = (struct gpu_queue_binding){.address = i * 64};
+    struct gpu_queue_job wide = {.sequence=1, .bindings=BINDINGS, .argument_bytes=ARGUMENTS,
+        .groups={1, 1, 1}, .binding_data=binding, .argument_data=arguments};
+    uint32_t wide_serial = 0;
+    wide.bindings = BINDINGS + 1;
+    assert(pvr_compute_fast_submit(&q, 0, &wide, &wide_serial) == GPU_QUEUE_REFUSED && !doorbells);
+    wide.bindings = BINDINGS;
+    wide.argument_data = (void *)1;
+    assert(pvr_compute_fast_submit(&q, 0, &wide, &wide_serial) == GPU_QUEUE_REFUSED && !doorbells);
+    wide.argument_data = arguments;
+    assert(pvr_compute_fast_submit(&q, 0, &wide, &wide_serial) == GPU_QUEUE_OK && wide_serial == 1);
+    assert(entries[0].bindings == BINDINGS);
+    assert(!memcmp(entries[0].binding, binding, sizeof(binding)));
+    assert(!memcmp(job_slots + PVR_COMPUTE_QUEUE_ARGUMENTS + 8 * (BINDINGS - 1), arguments, sizeof(arguments)));
 
     /* 1. Fast path preserves GPU_QUEUE_ABI_LOCAL common_words in CDM word 0. */
     setup_queue(GPU_QUEUE_ABI_LOCAL, 7 + 64); /* 71 words -> ceil(71/16) = 5 blocks */

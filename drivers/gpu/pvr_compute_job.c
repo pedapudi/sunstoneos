@@ -180,13 +180,14 @@ __attribute__((always_inline)) void pvr_compute_job_grid_pds_abi(void *pds,unsig
 }
 int pvr_compute_job_grid_inline(void *pds,const struct gpu_queue_lease_info *lease,const struct gpu_queue_job *job)
 {
-    if(!job->bindings||job->bindings>GPU_QUEUE_BINDINGS||job->argument_bytes>GPU_QUEUE_ARGUMENT_BYTES||
+    if(!job->bindings||!gpu_queue_job_has_bindings(job)||!gpu_queue_job_has_arguments(job)||
        8u*(job->bindings-1u)+job->argument_bytes>GPU_QUEUE_INLINE_BYTES)return 0;
     /* The argument block as the GRID ABI lays it out at byte 320, zero-filled. */
     unsigned char b[GPU_QUEUE_INLINE_BYTES]={0};
+    const struct gpu_queue_binding *bindings = gpu_queue_job_bindings(job);
     for(unsigned i=1;i<job->bindings;++i)
-        put64(b,8*(i-1),lease[job->binding[i].lease].address+job->binding[i].address);
-    memcpy(b+8*(job->bindings-1),job->arguments,job->argument_bytes);
+        put64(b,8*(i-1),lease[bindings[i].lease].address+bindings[i].address);
+    memcpy(b+8*(job->bindings-1),gpu_queue_job_arguments(job),job->argument_bytes);
     doutw_pair(pds,80,get64(b,0));doutw_pair(pds,112,get64(b,8));
     return 1;
 }

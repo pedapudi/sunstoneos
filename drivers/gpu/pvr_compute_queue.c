@@ -146,18 +146,18 @@ static int cache_range(const struct gpu_queue_lease_info *l, uint64_t off, uint6
     return aarch64_device_cache(output ? AARCH64_CACHE_CLEAN_INVALIDATE : AARCH64_CACHE_CLEAN,
         (uintptr_t)(l->address + first), (size_t)(end - first));
 }
-static int maintain(const struct pvr_compute_queue *q, const struct gpu_queue_job *job, int output)
+static int maintain(const struct pvr_compute_queue *q, const struct gpu_queue_binding *binding,
+    unsigned count, int output)
 {
-    for (unsigned i = 0; i < job->bindings; ++i)
-        if (!cache_range(&q->lease[job->binding[i].lease], job->binding[i].sync_offset,
-                job->binding[i].sync_bytes, output)) return 0;
+    for (unsigned i = 0; i < count; ++i)
+        if (!cache_range(&q->lease[binding[i].lease], binding[i].sync_offset, binding[i].sync_bytes, output)) return 0;
     return 1;
 }
-static int finish_job_output(struct pvr_compute_queue *q, const struct gpu_queue_job *job,
+static int finish_job_output(struct pvr_compute_queue *q, const struct gpu_queue_binding *binding, unsigned count,
     uint64_t kicked, uint64_t completed, uint64_t deadline, uint32_t *duration_out)
 {
     if (completed < kicked || completed >= deadline) return GPU_QUEUE_HANG;
-    if (!maintain(q, job, 1)) return GPU_QUEUE_MAINTENANCE;
+    if (!maintain(q, binding, count, 1)) return GPU_QUEUE_MAINTENANCE;
     ++q->completed_jobs;
     *duration_out = (uint32_t)(completed - kicked);
     return 0;
@@ -177,7 +177,7 @@ static int prepare_job(struct pvr_compute_queue *q, unsigned client, unsigned sl
     unsigned char *page, uint64_t gpu, const struct gpu_queue_job *job, int direct,
     uint64_t *now_out, uint64_t *deadline_out)
 {
-    unsigned detail = direct ? GPU_QUEUE_NO_DETAIL : pvr_compute_queue_admit_job(q, client, job, 1);
+    unsigned detail = direct ? GPU_QUEUE_NO_DETAIL : pvr_compute_queue_admit_job(q, client, job, 1, 0);
     uint64_t now;
     if (!direct || job->not_after_us) {
         if (!queue_now(q, direct, &now)) return -1;
@@ -186,7 +186,8 @@ static int prepare_job(struct pvr_compute_queue *q, unsigned client, unsigned sl
     if (detail) return (int)detail;
     uint64_t *last_b0 = &q->fast.entry[slot_index].binding0;
     uint32_t *last_groups = q->fast.entry[slot_index].groups;
-    uint64_t b0 = q->lease[job->binding[0].lease].address + job->binding[0].address;
+    const struct gpu_queue_binding *bindings = gpu_queue_job_bindings(job);
+    uint64_t b0 = q->lease[bindings[0].lease].address + bindings[0].address;
     int ptr_chg = *last_b0 != b0;
     int grp_chg = q->coefficients == 7 && memcmp(last_groups, job->groups, sizeof(job->groups));
     const int inline_block = q->abi == GPU_QUEUE_ABI_GRID_INLINE;
@@ -208,14 +209,14 @@ static int prepare_job(struct pvr_compute_queue *q, unsigned client, unsigned sl
     } else {
         unsigned char *args = page + PVR_COMPUTE_QUEUE_ARGUMENTS;
         for (unsigned i = 1; i < job->bindings; ++i)
-            pvr_put64(args + 8 * (i - 1), q->lease[job->binding[i].lease].address + job->binding[i].address);
+            pvr_put64(args + 8 * (i - 1), q->lease[bindings[i].lease].address + bindings[i].address);
         bytes = 8 * (job->bindings - 1) + job->argument_bytes;
-        memcpy(args + 8 * (job->bindings - 1), job->arguments, job->argument_bytes);
+        memcpy(args + 8 * (job->bindings - 1), gpu_queue_job_arguments(job), job->argument_bytes);
     }
     uint32_t pds = (uint32_t)(gpu - UINT64_C(0xda00000000));
     (void)pvr_compute_job_grid_cdm_data(page + PVR_COMPUTE_QUEUE_CDM, pds, pds + PVR_COMPUTE_QUEUE_FENCE,
         job->groups, q->common_words, pvr_compute_job_pds_data_units(q->abi));
-    if (!maintain(q, job, 0)) return -2;
+    if (!maintain(q, bindings, job->bindings, 0)) return -2;
     if (!(direct && q->payload_cache)) {
         const int line1 = ptr_chg || inline_block;
         if ((line1 || grp_chg) && !aarch64_device_cache(AARCH64_CACHE_CLEAN,
@@ -396,16 +397,17 @@ void pvr_compute_fast_seal(struct pvr_compute_queue *q)
 static int conflicts(const struct pvr_compute_queue *q, const struct gpu_queue_job *job)
 {
     if (!q->fast.used) return 0;
+    const struct gpu_queue_binding *bindings = gpu_queue_job_bindings(job);
     for (unsigned n = 0; n < q->fast.capacity; ++n) {
         const struct pvr_compute_fast_entry *e = &q->fast.entry[n];
         if (!e->serial) continue;
         for (unsigned i = 0; i < job->bindings; ++i) {
-            const struct gpu_queue_binding *a = &job->binding[i];
+            const struct gpu_queue_binding *a = &bindings[i];
             if (!(q->lease[a->lease].access & SS_ACCESS_GPU_WRITE)) continue;
             uint64_t af = a->sync_bytes ? a->sync_offset : 0;
             uint64_t an = a->sync_bytes ? a->sync_bytes : q->lease[a->lease].bytes;
-            for (unsigned j = 0; j < e->job.bindings; ++j) {
-                const struct gpu_queue_binding *b = &e->job.binding[j];
+            for (unsigned j = 0; j < e->bindings; ++j) {
+                const struct gpu_queue_binding *b = &e->binding[j];
                 if (a->lease != b->lease) continue;
                 uint64_t bf = b->sync_bytes ? b->sync_offset : 0;
                 uint64_t bn = b->sync_bytes ? b->sync_bytes : q->lease[b->lease].bytes;
@@ -418,12 +420,13 @@ static int conflicts(const struct pvr_compute_queue *q, const struct gpu_queue_j
 static int submit_one_locked(struct pvr_compute_queue *q, unsigned client, const struct gpu_queue_job *job,
     uint32_t *fence, unsigned *arm_owner)
 {
-    if (pvr_compute_queue_admit_job(q, client, job, 1)) return GPU_QUEUE_REFUSED;
+    if (pvr_compute_queue_admit_job(q, client, job, 1, 1)) return GPU_QUEUE_REFUSED;
     unsigned index = q->fast.head;
-    if (q->fast.entry[index].serial || conflicts(q, job)) return GPU_QUEUE_BUSY;
+    struct pvr_compute_fast_entry *e = &q->fast.entry[index];
+    if (e->serial || conflicts(q, job)) return GPU_QUEUE_BUSY;
     uint64_t now = 0, deadline = 0;
-    unsigned char *page = q->job_cpu + index * PVR_COMPUTE_FAST_STRIDE;
-    uint64_t gpu = q->job_gpu + index * PVR_COMPUTE_FAST_STRIDE;
+    unsigned char *page = q->job_cpu + index * q->job_stride;
+    uint64_t gpu = q->job_gpu + index * q->job_stride;
     int staged = prepare_job(q, client, index, page, gpu, job, 1, &now, &deadline);
     if (staged > 0) return GPU_QUEUE_REFUSED;
     if (staged < 0) return FAST_FAIL(q, staged == -2 ? GPU_QUEUE_MAINTENANCE : GPU_QUEUE_SERVICE, job->sequence);
@@ -431,8 +434,9 @@ static int submit_one_locked(struct pvr_compute_queue *q, unsigned client, const
     unsigned char command[96], update[8];
     struct pvr_cccb_command commands[2];
     prepare_commands(q, gpu, job->sequence, serial, serial, command, update, commands);
-    struct pvr_compute_fast_entry *e = &q->fast.entry[index];
-    e->job = *job;
+    e->sequence = job->sequence;
+    e->bindings = job->bindings;
+    memcpy(e->binding, gpu_queue_job_bindings(job), job->bindings * sizeof(*e->binding));
     e->kicked = now;
     e->deadline = deadline;
     e->serial = serial;
@@ -522,7 +526,7 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
     struct pvr_compute_fast_entry *e = NULL;
     if (target && q->fast.capacity) {
         struct pvr_compute_fast_entry *slot = &q->fast.entry[(target - 1) % q->fast.capacity];
-        if (slot->serial == target && slot->client == client && (!serial || slot->job.sequence == sequence))
+        if (slot->serial == target && slot->client == client && (!serial || slot->sequence == sequence))
             e = slot;
     }
     int result = GPU_QUEUE_REFUSED;
@@ -537,11 +541,11 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
     uint32_t duration = 0;
     if (!e->fault) {
         uint64_t completed = atomic_load_explicit(&e->done_us, memory_order_relaxed);
-        int ferr = finish_job_output(q, &e->job, e->kicked, completed, e->deadline, &duration);
+        int ferr = finish_job_output(q, e->binding, e->bindings, e->kicked, completed, e->deadline, &duration);
         if (ferr) { FAST_FAIL(q, (unsigned)ferr, e->serial); result = PVR_COMPUTE_FAST_PENDING; goto done; }
     }
     result = e->fault ? GPU_QUEUE_FAULT : GPU_QUEUE_OK;
-    *out = (struct gpu_queue_record){e->job.sequence, (uint16_t)result, (uint16_t)e->fault, duration, 0};
+    *out = (struct gpu_queue_record){e->sequence, (uint16_t)result, (uint16_t)e->fault, duration, 0};
 #ifdef SUNSTONE_GPU_FAST_TIMING
     atomic_store_explicit(&q->fast.last_irq[client], e->fault ? 0 :
         atomic_load_explicit(&e->irq_counter, memory_order_relaxed),
@@ -646,8 +650,8 @@ int pvr_compute_queue_create(struct pvr_compute_queue *q, const struct gpu_queue
     q->coefficients = p.coefficients; q->common_words = common_words; q->job_us = c->job_us; q->abi = p.abi;
     uint64_t b0 = q->lease[0].address;
     for (unsigned i = 0; i < q->fast.capacity; ++i) {
-        unsigned char *slot = q->job_cpu + i * PVR_COMPUTE_FAST_STRIDE;
-        init_slot_pds(q, slot, q->job_gpu + i * PVR_COMPUTE_FAST_STRIDE, i, b0);
+        unsigned char *slot = q->job_cpu + i * q->job_stride;
+        init_slot_pds(q, slot, q->job_gpu + i * q->job_stride, i, b0);
     }
     memset(q->command, 0, sizeof(q->command));
     pvr_compute_job_command(q->command, 0, A733_GPU_QUEUE_JOB_GPU + PVR_COMPUTE_QUEUE_CDM, q->resume);
@@ -753,7 +757,7 @@ static int take(struct pvr_compute_queue *q)
     q->crumb_pending = 1;
     sunstone_crumb(q->active_client ? SUNSTONE_CRUMB_GPU_PEER_SUBMIT : SUNSTONE_CRUMB_GPU_SUBMIT, q->job.sequence);
     if (timeline(q) != q->timeline_serial || q->client.phase != PVR_CCCB_IDLE) {
-        unsigned detail = pvr_compute_queue_admit_job(q, q->active_client, &q->job, 1);
+        unsigned detail = pvr_compute_queue_admit_job(q, q->active_client, &q->job, 1, 0);
         uint64_t now;
         if (pvr_gpu_service_now(q->service, &now) != 1) return fault(q, GPU_QUEUE_SERVICE);
         if (q->job.not_after_us && now >= q->job.not_after_us) detail = GPU_QUEUE_DEADLINE;
@@ -795,7 +799,8 @@ static int complete(struct pvr_compute_queue *q)
         uint32_t value = timeline(q);
         if (value == q->timeline_serial) {
             uint32_t duration = 0;
-            int ferr = finish_job_output(q, &q->job, q->kicked, now, q->deadline, &duration);
+            int ferr = finish_job_output(q, gpu_queue_job_bindings(&q->job), q->job.bindings,
+                q->kicked, now, q->deadline, &duration);
             if (ferr) return fault(q, (unsigned)ferr);
             if (pvr_gpu_service_now(q->service, &now) != 1) return fault(q, GPU_QUEUE_SERVICE);
             if (now >= q->deadline) return fault(q, GPU_QUEUE_HANG);

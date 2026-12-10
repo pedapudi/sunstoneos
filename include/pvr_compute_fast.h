@@ -12,15 +12,11 @@
 #else
 #define PVR_COMPUTE_FAST_NOTIFY SS_NOTIFY_REQUEST_WAIT
 #endif
-/* One job slot: the 320-byte PDS and CDM prefix (PVR_COMPUTE_QUEUE_ARGUMENTS), the
- * binding addresses and the arguments, in whole cache lines and at least 512
- * bytes. The slots are contiguous in the job pages of the payload. */
-#define PVR_COMPUTE_FAST_SLOT_BYTES (320u + 8u * (GPU_QUEUE_BINDINGS - 1u) + GPU_QUEUE_ARGUMENT_BYTES)
-#define PVR_COMPUTE_FAST_STRIDE (PVR_COMPUTE_FAST_SLOT_BYTES <= 512u ? 512u : (PVR_COMPUTE_FAST_SLOT_BYTES + 63u) / 64u * 64u)
 #define PVR_COMPUTE_FAST_PENDING 7
 struct pvr_compute_queue;
 struct pvr_compute_fast_entry {
-    struct gpu_queue_job job;
+    struct gpu_queue_binding *binding;
+    uint32_t sequence, bindings;
     uint64_t kicked, deadline;
     uint32_t serial, client, fault;
     atomic_uint_fast64_t done_us;

@@ -119,6 +119,12 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
     image.layouts.update(Image(a.image,['pvr_gpu_service_reply']).layouts)
     hook_addresses(u,hooks,hook)
     sf(q,'pvr_compute_queue','service',service,8)
+    lease=0x80054000
+    sf(q,'pvr_compute_queue','lease',lease,8)
+    sf(q,'pvr_compute_queue','lease_count',1)
+    sf(q,'pvr_compute_queue','max_bindings',1)
+    sf(lease,'gpu_queue_lease_info','bytes',2097152,8)
+    sf(field(q,'pvr_compute_queue','slot'),'gpu_queue_job','binding_data',0x80055000,8)
     clients=0x80060000
     sf(service,'pvr_gpu_service','clients',clients,8);sf(service,'pvr_gpu_service','client_count',1)
     sf(clients,'pvr_gpu_service_client','task',0x1234,8)
@@ -148,8 +154,6 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
     else:
         sf(q,'pvr_compute_queue','generation',1)
         sf(q,'pvr_compute_queue','create_done',1)
-        sf(q,'pvr_compute_queue','lease_count',1)
-        sf(field(q,'pvr_compute_queue','lease'),'gpu_queue_lease_info','bytes',2097152,8)
         sf(q,'pvr_compute_queue','slot_state',ev('PVR_COMPUTE_QUEUE_IDLE'))
         sf(job,'gpu_queue_job','sequence',1)
         sf(job,'gpu_queue_job','bindings',1,2)

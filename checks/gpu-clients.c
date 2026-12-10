@@ -84,7 +84,7 @@ int pvr_compute_queue_clients_idle(struct pvr_compute_queue *p)
 #ifndef GPU_CLIENT_BASELINE
 /* Calls made as the peer and as a task that is registered for nothing. */
 static struct gpu_queue_context peer_ctx,owner_ctx;
-static struct gpu_queue_lease_info lease_info[GPU_QUEUE_LEASES];
+static struct gpu_queue_lease_info lease_info[GPU_QUEUE_INLINE_LEASES];
 static struct gpu_queue_job job;
 static struct gpu_queue_record record;
 static int rc;
@@ -100,7 +100,12 @@ static void recovery_done(void *unused){(void)unused;atomic_store(&q.recovering,
 static void initialize(void)
 {
     q.service=&service;q.generation=7;q.create_done=1;q.lease_count=1;
-    q.lease[0]=(struct gpu_queue_lease_info){.address=0x44000000,.bytes=4096};
+    static struct gpu_queue_lease_info lease = {.address=0x44000000,.bytes=4096};
+    static struct gpu_queue_binding owner_binding, peer_binding;
+    q.lease = &lease;
+    q.max_bindings = 1;
+    q.slot.binding_data = &owner_binding;
+    q.peer.slot.binding_data = &peer_binding;
     q.completions=xQueueCreateStatic(1,sizeof(struct gpu_queue_record),owner_storage,&owner_state);
     requests_queue=xQueueCreateStatic(1,sizeof(struct pvr_gpu_service_request),requests_storage,&requests_state);
     q.slot_state=PVR_COMPUTE_QUEUE_IDLE;q.peer.slot_state=PVR_COMPUTE_QUEUE_IDLE;

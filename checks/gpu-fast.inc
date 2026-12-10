@@ -3,7 +3,7 @@
 struct fast_model_job {
     uint32_t serial, cccb, kccb;
     unsigned char *page;
-    unsigned char snapshot[PVR_COMPUTE_FAST_STRIDE];
+    unsigned char snapshot[512];
     uint64_t doorbell;
 };
 static struct fast_model_job fast_jobs[FAST_MODEL_JOBS];
@@ -43,13 +43,14 @@ static int fast_kick(void *ctx,unsigned offset,unsigned value,unsigned char *com
     uint64_t cdm=word(ring+80,8);
     configASSERT(cdm>=compute->job_gpu+PVR_COMPUTE_QUEUE_CDM);
     uint64_t slot=cdm-compute->job_gpu-PVR_COMPUTE_QUEUE_CDM;
-    configASSERT(!(slot%PVR_COMPUTE_FAST_STRIDE) && slot<compute->fast.capacity*PVR_COMPUTE_FAST_STRIDE);
+    configASSERT(!(slot%compute->job_stride) && slot<compute->fast.capacity*compute->job_stride);
     unsigned produced=atomic_load(&fast_produced);
     configASSERT(produced-atomic_load(&fast_consumed)<FAST_MODEL_JOBS && serial==produced+1);
     struct fast_model_job *j=&fast_jobs[produced%FAST_MODEL_JOBS];
     *j=(struct fast_model_job){.serial=serial,.cccb=cursor,.kccb=(uint32_t)word(resource(0),4),
         .page=compute->job_cpu+slot,.doorbell=now_us()};
-    memcpy(j->snapshot,j->page,sizeof(j->snapshot));
+    configASSERT(compute->job_stride <= sizeof(j->snapshot));
+    memcpy(j->snapshot,j->page,compute->job_stride);
     atomic_store_explicit(&fast_produced,produced+1,memory_order_release);
     return gpu_queue_case!=61 && gpu_queue_case!=67;
 }
@@ -75,7 +76,7 @@ static void fast_model(void *unused)
         /* Execution and publication take a further 17 us. The payload must
          * stay unchanged through completion, including pipelined jobs. */
         while (now_us()<j->doorbell+20 || atomic_load(&hold_completion)) {}
-        configASSERT(!memcmp(j->page,j->snapshot,sizeof(j->snapshot)));
+        configASSERT(!memcmp(j->page,j->snapshot,compute->job_stride));
         uint64_t output=word(j->page+96,8);
         uint32_t argument=(uint32_t)word(j->page+PVR_COMPUTE_QUEUE_ARGUMENTS+8,4);
         configASSERT(output>=FIXTURE_OUTPUT && output+4<=FIXTURE_OUTPUT+FIXTURE_OUTPUT_BYTES);
@@ -129,7 +130,7 @@ static void fast_cases(unsigned c)
         struct gpu_queue_job jobs[FAST_MODEL_JOBS];
         struct gpu_queue_fence fences[FAST_MODEL_JOBS];
         configASSERT(compute->fast.capacity == FAST_MODEL_JOBS &&
-            session.job_bytes > 4096 && session.job_bytes >= FAST_MODEL_JOBS * PVR_COMPUTE_FAST_STRIDE);
+            session.job_bytes > 4096 && session.job_bytes >= FAST_MODEL_JOBS * compute->job_stride);
         for (unsigned i = 0; i < FAST_MODEL_JOBS; ++i) jobs[i] = fast_job(i + 1, i);
         uint32_t rejected = 1;
         configASSERT(gpu_queue_submit_batch(context, jobs, FAST_MODEL_JOBS, (void *)jobs,
@@ -298,7 +299,7 @@ static void fast_cases(unsigned c)
         if (c==62) {
             configASSERT(compute->job_gpu==A733_GPU_QUEUE_JOB_GPU+64 &&
                 compute->job_cpu==(unsigned char *)compute->firmware[5].storage.cpu+64 &&
-                64 + compute->fast.capacity * PVR_COMPUTE_FAST_STRIDE <= session.job_bytes);
+                64 + compute->fast.capacity * compute->job_stride <= session.job_bytes);
             const unsigned char *root=(const unsigned char *)session.table_extent.cpu;
             uint64_t directory=(word(root+(A733_GPU_QUEUE_JOB_GPU>>30)*4,4)&~UINT64_C(15))<<8;
             const unsigned char *dir=root+(directory-session.table_extent.physical);
@@ -368,7 +369,7 @@ static void fast_peer(void)
 {
     configASSERT(ulTaskNotifyTakeIndexed(0,pdTRUE,portMAX_DELAY));
     struct gpu_queue_context peer;
-    struct gpu_queue_lease_info leases[GPU_QUEUE_LEASES];
+    struct gpu_queue_lease_info leases[GPU_QUEUE_INLINE_LEASES];
     configASSERT(gpu_queue_context_join(&peer,leases)==GPU_QUEUE_OK);
     for (unsigned i=1;i<=2;++i) {
         struct gpu_queue_job job=fast_job(i,i+1);
