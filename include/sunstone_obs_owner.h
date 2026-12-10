@@ -19,6 +19,22 @@ struct ss_obs_def {
     void (*release)(void *ctx);
 };
 int os_obs_register(const struct ss_obs_def *, struct ss_obs_writer *);
+/* A view retains its own selected readers in increasing ID order. Zero-init
+ * before the first refresh. A NULL class list selects everything, otherwise
+ * use a persistent, immutable NULL-terminated list. Only read readers, count,
+ * and the borrowed path; the next refresh or close ends their lifetime.
+ * Allocation failure leaves the old inventory intact and returns -ENOMEM. */
+struct os_obs_inventory {
+    struct ss_obs_reader *readers;
+    size_t count;
+    const char *const *classes;
+    ss_obs_id created, removed;
+    bool initialized;
+};
+int os_obs_inventory_refresh(struct os_obs_inventory *, const char *const *classes);
+void os_obs_inventory_close(struct os_obs_inventory *);
+const char *os_obs_reader_path(const struct ss_obs_reader *, ss_obs_id *id);
+
 /* An OS owner may project one of its live rows (for example, just one CPU).
  * Keep the reader open until the caller finishes accessing the context. */
 void *os_obs_reader_context(const struct ss_obs_reader *, int (*expected_read)(void *, struct os_obs_output *));

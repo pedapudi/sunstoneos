@@ -21,7 +21,12 @@ void host_assert_failed(const char *file, unsigned line)
 #endif
 
 static pthread_mutex_t directory = PTHREAD_MUTEX_INITIALIZER;
-void os_obs_directory_lock(void) { assert(!pthread_mutex_lock(&directory)); }
+static _Thread_local unsigned directory_locks;
+void os_obs_directory_lock(void)
+{
+    assert(!pthread_mutex_lock(&directory));
+    ++directory_locks;
+}
 void os_obs_directory_unlock(void) { assert(!pthread_mutex_unlock(&directory)); }
 static atomic_bool failed;
 bool os_obs_app_lifetime_ended(void) { return atomic_load(&failed); }
@@ -283,6 +288,64 @@ static void deferred_retirement(void)
     free(desc.data);
 }
 
+static void inventories(void)
+{
+    static const char *const tasks[] = {"task", NULL};
+    struct ss_obs_writer first, other, added;
+    atomic_bool released = false;
+    struct ss_obs_def def = {.path="task/probe", .ctx=&released, .release=deferred_release};
+    assert(!os_obs_register(&def, &first));
+    assert(!os_obs_register(&(struct ss_obs_def){.path="irq/probe"}, &other));
+    struct os_obs_inventory view = {0}, stalled = {0};
+    unsigned before = directory_locks;
+    assert(!os_obs_inventory_refresh(&view, tasks) && view.count == 1);
+    assert(directory_locks - before == 2);
+    ss_obs_id first_id;
+    assert(!strcmp(os_obs_reader_path(&view.readers[0], &first_id), "task/probe"));
+    assert(first_id == first.id);
+    assert(!os_obs_inventory_refresh(&stalled, NULL) && stalled.count == 2);
+    assert(!strcmp(os_obs_reader_path(&stalled.readers[1], NULL), "irq/probe"));
+    before = directory_locks;
+    assert(!os_obs_inventory_refresh(&view, tasks) && directory_locks == before);
+    assert(!os_obs_register(&(struct ss_obs_def){.path="task/added"}, &added));
+#ifdef SS_OBS_TEST_PORT_HEAP
+    /* Saturate the real shared heap. Preserve the current view if the new
+     * pointer vector cannot fit, including pins on its retired entries. */
+    void **allocated = NULL, **p;
+    while ((p = pvPortMalloc(sizeof *p))) {
+        *p = allocated;
+        allocated = p;
+    }
+    assert(os_obs_inventory_refresh(&view, tasks) == -ENOMEM && view.count == 1);
+    ss_obs_id after_failure;
+    assert(os_obs_reader_path(&view.readers[0], &after_failure) && after_failure == first_id);
+    while (allocated) {
+        p = *allocated;
+        vPortFree(allocated);
+        allocated = p;
+    }
+#endif
+    assert(!os_obs_inventory_refresh(&view, tasks) && view.count == 2);
+    os_obs_defer_retire(&first);
+    assert(!os_obs_register(&(struct ss_obs_def){.path="task/probe"}, &first));
+    assert(!atomic_load(&released));
+    assert(ss_obs_read(&stalled.readers[0], &(struct ss_obs_buf){0}) == -ENOENT);
+    assert(!os_obs_inventory_refresh(&view, tasks) && view.count == 2);
+    ss_obs_id a, b;
+    assert(!strcmp(os_obs_reader_path(&view.readers[0], &a), "task/added") && a == added.id);
+    assert(!strcmp(os_obs_reader_path(&view.readers[1], &b), "task/probe") && b == first.id && b > a);
+    assert(!atomic_load(&released));
+    os_obs_inventory_close(&stalled);
+    assert(atomic_load(&released));
+    assert(!os_obs_inventory_refresh(&view, NULL) && view.count == 3);
+    ss_obs_retire(&other);
+    assert(!os_obs_inventory_refresh(&view, NULL) && view.count == 2);
+    ss_obs_retire(&first);
+    ss_obs_retire(&added);
+    assert(!os_obs_inventory_refresh(&view, NULL) && view.count == 0);
+    os_obs_inventory_close(&view);
+}
+
 static struct ss_obs_writer shared;
 static atomic_bool done;
 static pthread_barrier_t ready;
@@ -345,6 +408,6 @@ static void simultaneous_readers(void)
 
 int main(void)
 {
-    sample_and_schema(); dynamic_sizes(); live_retirement(); deferred_retirement(); simultaneous_readers();
+    sample_and_schema(); dynamic_sizes(); live_retirement(); deferred_retirement(); inventories(); simultaneous_readers();
     puts("PASS typed registry, concurrent readers, live retirement and app shutdown");
 }
