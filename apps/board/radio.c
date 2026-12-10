@@ -351,6 +351,53 @@ static void load_follow(struct board_radio *r,unsigned ended)
     }
     *p=(struct radio_timeline_passes){0};
 }
+#if defined(SUNSTONE_NETWORK_TASK)&&defined(SUNSTONE_NET_TCP_TRACE)
+/* A diagnostic build's record of the exchange connection's TCP at the end of each of the four phases, in the host
+ * timeout section in place of a timeout that did not occur: the bytes "SSTCPTR1" at offset 40, and for the two upload
+ * phases 16 bytes at offset 0 and 16, little-endian and saturating: cwnd and ssthresh in segments, smoothed and minimum round
+ * trip in units of 100 us, retransmitted segments (16 bits), timeouts and loss probes (8 bits each), fast recoveries
+ * and recoveries undone (16 bits), all counted since the connection opened. */
+static void tcp_trace(struct board_radio *r,unsigned phase)
+{
+    struct stcp_conn *c=r->net_socket?net_sock_tcp(r->net_socket):NULL;
+    if(!c||phase-1u>=4u)return;
+    struct stcp_info i;stcp_info(c,&i);
+    uint8_t *b=(uint8_t *)&r->report.host_timeout;
+    if(!r->report.has_host_timeout){for(unsigned k=0;k<80u;++k)b[k]=0;for(unsigned k=0;k<8u;++k)b[40u+k]=(uint8_t)"SSTCPTR1"[k];}
+    r->report.has_host_timeout=1;
+    if(phase>2u)return;
+    uint8_t *at=b+(phase-1u)*16u;
+    const uint64_t mss=i.mss?i.mss:1448u;
+    const uint64_t v[9]={i.cwnd/mss,i.ssthresh/mss,i.srtt_us/100u,i.min_rtt_us/100u,i.retransmits,i.rto_events,
+        i.tlp_probes,i.fast_recoveries,i.undone};
+    static const uint8_t width[9]={2,2,2,2,2,1,1,2,2};
+    for(unsigned k=0;k<9u;++k){
+        const uint64_t top=width[k]==2u?0xffffu:0xffu,x=v[k]<top?v[k]:top;
+        *at++=(uint8_t)x;if(width[k]==2u)*at++=(uint8_t)(x>>8);
+    }
+    /* The samples of the phase (tcp_sample): their count, and the mean and largest bytes in flight and bytes written by
+     * the client but not yet sent, in KiB, as 16-bit values at offset 48 + 16 (phase - 1). */
+    struct tcp_samples *m=&r->tcp_samples[phase-1u];
+    const uint64_t w[5]={m->n,m->n?m->flight/m->n/1024u:0u,m->flight_max/1024u,m->n?m->unsent/m->n/1024u:0u,
+        m->unsent_max/1024u};
+    at=b+48u+(phase-1u)*16u;
+    for(unsigned k=0;k<5u;++k){const uint64_t x=w[k]<0xffffu?w[k]:0xffffu;*at++=(uint8_t)x;*at++=(uint8_t)(x>>8);}
+}
+/* Each owner wait in an upload phase samples the exchange connection: bytes in flight, and bytes in the TX ring not yet
+ * sent. */
+static void tcp_sample(struct board_radio *r)
+{
+    const unsigned phase=r->phase_seen;
+    struct stcp_conn *c=r->net_socket?net_sock_tcp(r->net_socket):NULL;
+    if(!c||phase-1u>=2u)return;
+    struct stcp_info i;stcp_info(c,&i);
+    const uint64_t used=stcp_tx_used(c),unsent=used>i.in_flight?used-i.in_flight:0u;
+    struct tcp_samples *m=&r->tcp_samples[phase-1u];
+    ++m->n;m->flight+=i.in_flight;m->unsent+=unsent;
+    if(i.in_flight>m->flight_max)m->flight_max=i.in_flight;
+    if(unsent>m->unsent_max)m->unsent_max=unsent;
+}
+#endif
 static void phase_follow(struct board_radio *r,uint64_t now)
 {
     const unsigned phase=atomic_load_explicit(&r->lan_phase,memory_order_acquire);
@@ -358,6 +405,9 @@ static void phase_follow(struct board_radio *r,uint64_t now)
     load_follow(r,r->phase_seen-1u<4u?r->phase_seen:0u);
     radio_timeline_log(r->timeline,RADIO_TL_PHASE,phase,0);
     phase_close(r,now);
+#if defined(SUNSTONE_NETWORK_TASK)&&defined(SUNSTONE_NET_TCP_TRACE)
+    tcp_trace(r,r->phase_seen); /* the phase that ends */
+#endif
     r->phase_seen=phase;
 #ifdef SUNSTONE_RADIO_PROFILE
     a733_radio_profile.on=phase==2u; /* the current upload */
@@ -372,6 +422,9 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
 #ifdef SUNSTONE_A733_RADIO_IRQ
     if(!r||!r->constructed)return -1;
     r->event_caller_limit=caller_limit;
+#if defined(SUNSTONE_NETWORK_TASK)&&defined(SUNSTONE_NET_TCP_TRACE)
+    tcp_sample(r);
+#endif
 #ifdef SUNSTONE_NETWORK_TASK
 #define NETWORK_LIVE (r->session.netdev.initialized&&!r->session.netdev.parked)
 #define NETWORK_DEPTH aic8800_netdev_tx_depth(&r->session.netdev)
@@ -1232,11 +1285,16 @@ static void owner_serve(struct board_radio *r)
         r->net_resolving=number;++r->net_resolves;
         net_resolve(d->net,r->net_name,owner_resolved,r,now);
         break;
-    case NET_OP_UDP:case NET_OP_TCP:
+    case NET_OP_UDP:case NET_OP_TCP:{
+        /* The exchange's rings hold what the old stack's streams allow in flight, 1,676,080 bytes each way
+         * (docs/radio-network.md: the bandwidth-delay product of the slowest link and a 134 ms round trip), with room
+         * for the client to write ahead: 2 MiB. With 1 MiB, uploads filled the ring with unacknowledged data while the
+         * round trip under load reached 84 ms (run 273289ef). */
+        static const struct net_sock_opts exchange={.tx_size=2u<<20,.rx_size=2u<<20};
         r->net_socket=(op&255u)==NET_OP_UDP?net_udp_open(d->net,0,NULL):
-            net_tcp_connect(d->net,r->net_addr,r->net_port,NULL,now);
+            net_tcp_connect(d->net,r->net_addr,r->net_port,&exchange,now);
         owner_answer(r,number,r->net_socket?SUNSTONE_NET_OK:SUNSTONE_NET_IO);
-        break;
+        break;}
     default:
         if(r->net_socket)net_sock_close(r->net_socket);
         r->net_socket=NULL;owner_answer(r,number,SUNSTONE_NET_OK);

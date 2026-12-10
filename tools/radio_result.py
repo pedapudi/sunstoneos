@@ -100,6 +100,7 @@ def decode(data):
         total -= HOST_TIMEOUT_BYTES
         section = data[total:total + HOST_TIMEOUT_BYTES]
         host_timeout = {'profile': decode_profile(section)} if section[40:48] == PROFILE_MARK else \
+            {'tcp_trace': decode_tcp_trace(section)} if section[40:48] == TCP_TRACE_MARK else \
             decode_host_timeout(section)
         data = data[:total]
     scan_skips = None
@@ -394,6 +395,25 @@ def decode_profile(raw):
         v = int.from_bytes(raw[at:at + 5], 'little')
         us, count = (v & 0x3fffff) * 16 / 24, v >> 22
         out[name] = {'us': round(us, 1), 'count': count, 'us_each': round(us / count, 2) if count else None}
+    return out
+
+
+# The diagnostic TCP trace build (SUNSTONE_NET_TCP_TRACE, apps/board/radio.c tcp_trace) carries the exchange
+# connection's TCP state at the end of each upload phase, and samples of its bytes in flight and unsent, in the same way.
+TCP_TRACE_MARK = b'SSTCPTR1'
+
+
+def decode_tcp_trace(raw):
+    """Per upload phase: cwnd and ssthresh in segments, smoothed and minimum RTT in ms, counts since the connection
+    opened, and the owner-wait samples' count with mean and largest KiB in flight and written but unsent."""
+    out = {}
+    for phase, at in (('up_reference', 0), ('up_current', 16)):
+        cwnd, ssthresh, srtt, min_rtt, retrans, rto, tlp, recoveries, undone = struct.unpack_from('<5H2B2H', raw, at)
+        n, flight, flight_max, unsent, unsent_max = struct.unpack_from('<5H', raw, 48 + at)
+        out[phase] = {'cwnd': cwnd, 'ssthresh': ssthresh, 'srtt_ms': srtt / 10, 'min_rtt_ms': min_rtt / 10,
+                      'retransmits': retrans, 'timeouts': rto, 'loss_probes': tlp, 'recoveries': recoveries,
+                      'undone': undone, 'samples': n, 'in_flight_kib': {'mean': flight, 'max': flight_max},
+                      'unsent_kib': {'mean': unsent, 'max': unsent_max}}
     return out
 
 
