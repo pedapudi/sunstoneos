@@ -1,4 +1,5 @@
 #include "npu_arch.h"
+#include "sunstone_task_stack.h"
 #include "npu_service.h"
 #include "sunstone_crumb.h"
 #include "a733_range.h"
@@ -1108,13 +1109,19 @@ static int initialize(struct npu_service *s, const struct a733_npu_ops *ops, voi
     if(!s->signals)s->signals=&s->own_signals;
     atomic_init(&s->signals->irq_pending,0);atomic_init(&s->signals->irq_stopped,0);atomic_init(&s->irq_completions,0);
     atomic_init(&s->signals->runtime_parked,0);
+#ifdef SUNSTONE_A733_OS
+    StackType_t *worker_stack = os_guarded_task_stack(NPU_SERVICE_STACK_WORDS);
+    if (!worker_stack) return 0;
+#else
+    StackType_t *worker_stack = s->worker_stack;
+#endif
     s->initialized = 1; s->affinity = affinity; instance = s; creating_worker = 1;
 #if configNUMBER_OF_CORES > 1
     s->worker = xTaskCreateStaticAffinitySet(worker, "npu-service", NPU_SERVICE_STACK_WORDS,
-        s, priority, s->worker_stack, &s->worker_state, affinity);
+        s, priority, worker_stack, &s->worker_state, affinity);
 #else
     s->worker = xTaskCreateStatic(worker, "npu-service", NPU_SERVICE_STACK_WORDS,
-        s, priority, s->worker_stack, &s->worker_state);
+        s, priority, worker_stack, &s->worker_state);
 #endif
     creating_worker = 0;
     configASSERT(s->worker);

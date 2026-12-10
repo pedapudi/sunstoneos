@@ -145,7 +145,9 @@ struct dma_service {
     atomic_uint idle_waiting; /* Native indefinite-wait intent, diagnostic observation only. */
     TaskHandle_t worker;
     StaticTask_t worker_state;
+#ifndef SUNSTONE_A733_OS
     StackType_t worker_stack[DMA_SERVICE_STACK_WORDS];
+#endif
 };
 /* Initialize/bind once at EL1 before scheduler start. Controller initialization
  * performs no MMIO. One service instance owns DMA0 and authorized channels.

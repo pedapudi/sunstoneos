@@ -252,7 +252,7 @@ class Image:
     name to its addresses; functions maps a (compilation unit, name) pair to the
     addresses of DWARF subprograms and variables maps it to the addresses of
     statically allocated DWARF variables; layouts maps a structure name to its member
-    offsets. layout_names selects the structures a fixture consumes, because
+    offsets, and sizes maps those names to their byte sizes. layout_names selects the structures a fixture consumes, because
     unrelated compilation units may declare different private structures with
     the same name; any other repeated name must have one layout.
     """
@@ -269,6 +269,7 @@ class Image:
             self.functions = {}
             self.variables = {}
             self.layouts = {}
+            self.sizes = {}
             self.read_only = set()
             for s in e.get_section_by_name('.symtab').iter_symbols():
                 self.symbols.setdefault(s.name, set()).add(int(s['st_value']))
@@ -304,7 +305,9 @@ class Image:
                         if fields:
                             if n in self.layouts:
                                 assert self.layouts[n] == fields, n
+                                assert self.sizes[n] == d.attributes['DW_AT_byte_size'].value, n
                             self.layouts[n] = fields
+                            self.sizes[n] = d.attributes['DW_AT_byte_size'].value
 
     def address(self, n, unit=None):
         """The one nonzero address of symbol n, or of function or static variable n in the unit whose name ends with unit."""

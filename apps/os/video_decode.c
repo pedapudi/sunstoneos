@@ -8,6 +8,7 @@
  * Close masks INTID 81, detaches the masters and runs the binding's a733_video_decoder_close: module gate, bus gate,
  * reset, then PLL_VE0 disabled; domain 2 stays ON. */
 #include "os.h"
+#include "os-task.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_gpu_resources.h"
@@ -103,7 +104,6 @@ static struct {
     TaskHandle_t waiter;
 } vd={.dev={.site=0x941,.owner=&owner},.gic={GICD,VD_INTID}};
 static StaticTask_t owner_tcb;
-static StackType_t owner_stack[2048];
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 static uint64_t lease_now(void){uint64_t t=0;return a733_counter_clock_now(&providers.shared.counter,&t)==1?t:0;}
@@ -702,8 +702,8 @@ int os_video_decode_start(void)
      * back from each command to its target or the 10,000 us bound. */
     if(!a733_power_domains_measure_transitions(&providers.domains))return 0;
 #endif
-    owner=xTaskCreateStaticAffinitySet(os_video_decode_task,"os-video-decode",sizeof(owner_stack)/sizeof(owner_stack[0]),
-        NULL,VD_PRIORITY,owner_stack,&owner_tcb,1u<<VD_CPU);
+    owner=os_guarded_task_create_affinity(os_video_decode_task,"os-video-decode",2048,
+        NULL,VD_PRIORITY, &owner_tcb,1u<<VD_CPU);
     return owner!=NULL;
 }
 

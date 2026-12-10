@@ -1,4 +1,5 @@
 #include "quiesce.h"
+#include "os-task.h"
 /* Optional OS catalogue runtime. The board owns every power/clock provider;
  * this consumer owns one fixed RAM reservation, startup row and client slot. */
 #include "os.h"
@@ -24,14 +25,14 @@
 #define STOP UINT64_C(4)
 #define STACK 4096u
 /* The device state of a session that grants the NPU: the runtime with its service, the startup and the bootstrap and client
- * tasks with their stacks (about 100 KiB). It comes from the unified ledger when the session is admitted (device_take), as
+ * task control blocks. It comes from the unified ledger when the session is admitted (device_take), as
  * kernel memory that only EL1 reaches, so an image without an NPU session holds only the pointer. The application's task
  * reads none of it: the words its retirement wait reads (ss_finish waits on os_npu_retirement_check) are the runtime's
  * signals, which stay in the image below. */
 struct os_npu_device {
     struct npu_runtime runtime;
     struct a733_npu_startup startup;
-    StaticTask_t tasks[2];StackType_t stacks[2][STACK];
+    StaticTask_t tasks[2];
 };
 static struct os_npu_application {
     struct os_npu_device *device; /* NULL until a granted admission takes it */
@@ -1011,8 +1012,8 @@ int os_npu_start(void)
     /* The low boot mode of the grant's performance service: the NPU starts at its 492 MHz point. */
     if(os_perf_enabled()&&os_perf_boot_mode()==2&&!a733_npu_startup_rate(&npu.device->startup,492))return REFUSE();
     creating=1;
-    npu.bootstrap=xTaskCreateStaticAffinitySet(bootstrap,"os-npu-boot",STACK,NULL,4,npu.device->stacks[0],&npu.device->tasks[0],OS_NPU_AFFINITY);
-    npu.client=xTaskCreateStaticAffinitySet(os_npu_client_task,"os-npu-app",STACK,NULL,3,npu.device->stacks[1],&npu.device->tasks[1],OS_NPU_AFFINITY);
+    npu.bootstrap=os_guarded_task_create_affinity(bootstrap,"os-npu-boot",STACK,NULL,4,&npu.device->tasks[0],OS_NPU_AFFINITY);
+    npu.client=os_guarded_task_create_affinity(os_npu_client_task,"os-npu-app",STACK,NULL,3,&npu.device->tasks[1],OS_NPU_AFFINITY);
     creating=0;
     /* Under the ring the graphs are loaded when it opens, after the scheduler has started (npu_runtime_load_resident):
      * hashing and assembling megabytes would outlast the second that the secondary cores wait for the primary core. */

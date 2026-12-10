@@ -6,6 +6,7 @@
  * images stop, resident images stop renewing the watchdog. Faults retain
  * the clock token, the register mutex and the masked interrupt. */
 #include "os.h"
+#include "os-task.h"
 #include "application.h"
 #include "cpu-return.h"
 #include "quiesce.h"
@@ -28,7 +29,7 @@ static struct os_thermal_service {
     struct a733_clock_token token;
     struct gicv3_spi irq;
     struct a733_thermal_policy policy;
-    StaticTask_t task;StackType_t stack[2048];TaskHandle_t handle;
+    StaticTask_t task;TaskHandle_t handle;
     atomic_uint failed,pending;
     unsigned active,retaining,masked,cpu_pages;
     uint64_t next_read,rearm_deadline;
@@ -524,7 +525,7 @@ int os_thermal_start(void)
     /* A session that carries the CPU clock record, or an A76 application, starts from boot0's CPU-B point; the check is a
      * read of the CPU PLL words. Any other session reads nothing of the clock tree. */
     if(thermal.cpu_pages&&!os_cpu_admit())return 0;
-    thermal.handle=xTaskCreateStatic(os_thermal_task,"os-thermal",2048,NULL,4,thermal.stack,&thermal.task);
+    thermal.handle=os_guarded_task_create(os_thermal_task,"os-thermal",2048,NULL,4,&thermal.task);
     return thermal.handle!=NULL;
 }
 TaskHandle_t os_thermal_task_handle(void){return thermal.handle;}

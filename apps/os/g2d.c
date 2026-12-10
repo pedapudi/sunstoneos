@@ -9,6 +9,7 @@
  * g2d_handle_irq (g2d.c 802-812). The engine's buffers are the application's large regions, mapped for master 10
  * through the OS image's IOMMU owner (apps/os/iommu.h) at the first operation after an open and unmapped at the close. */
 #include "os.h"
+#include "os-task.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_clock_reference.h"
@@ -111,7 +112,6 @@ static struct {
     uint64_t irq_ticks;
 } g2d={.dev={.site=0x931,.owner=&owner}};
 static StaticTask_t owner_tcb;
-static StackType_t owner_stack[2048];
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 static uint64_t lease_now(void){uint64_t t=0;return a733_counter_clock_now(&providers.shared.counter,&t)==1?t:0;}
@@ -852,8 +852,7 @@ int os_g2d_start(void)
      * waits out (docs/g2d-os.md#the-supply-verification-wait). The NPU startup marks the supply settled on the same
      * grounds. The call takes effect only before the power service first runs. */
     settled_supply=(unsigned)a733_power_domains_settled_supply(&providers.domains);
-    owner=xTaskCreateStaticAffinitySet(os_g2d_task,"os-g2d",sizeof(owner_stack)/sizeof(owner_stack[0]),NULL,4,
-        owner_stack,&owner_tcb,A733_SMP_SERVICE_MASK);
+    owner=os_guarded_task_create_affinity(os_g2d_task,"os-g2d",2048,NULL,4, &owner_tcb,A733_SMP_SERVICE_MASK);
     return owner!=NULL;
 }
 

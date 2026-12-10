@@ -3,6 +3,7 @@
  * (include/sunstone_net.h struct sunstone_net_call); the task moves bytes on the sockets' rings itself and sleeps until
  * the network task, the radio owner or the application wakes it, or until the engine's next deadline. */
 #include "os.h"
+#include "os-task.h"
 #include "application.h"
 #include "sunstone_ssh.h"
 #include "sunstone_net.h"
@@ -130,7 +131,6 @@ struct acceptor { struct acceptor *next; TaskHandle_t task; };
  * image's flags; a preemption saves about 800 bytes of registers (Q0 to Q31, FPSR, FPCR, X0 to X30, SPSR, ELR) on the
  * task's stack. 48 KiB leaves about 11 KiB for the C library and FreeRTOS leaves that the measurement does not count
  * and for a compiler's different inlining. */
-static StackType_t owner_stack[48u * 1024u / sizeof(StackType_t)];
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 
@@ -594,8 +594,7 @@ int os_ssh_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_ssh_start(void)
 {
     if(!os_session_admitted())return 0;
-    owner=xTaskCreateStaticAffinitySet(task,"os-ssh",sizeof(owner_stack)/sizeof(owner_stack[0]),NULL,SSH_PRIORITY,
-        owner_stack,&owner_tcb,A733_SMP_SERVICE_MASK);
+    owner=os_guarded_task_create_affinity(task,"os-ssh",48u * 1024u / sizeof(StackType_t),NULL,SSH_PRIORITY, &owner_tcb,A733_SMP_SERVICE_MASK);
     return owner!=NULL;
 }
 

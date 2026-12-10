@@ -22,6 +22,7 @@
 #include "device-ranges.h"
 #include "npu.h"
 #include "sunstone_notify.h"
+#include "sunstone_task_stack.h"
 #include <stdint.h>
 #include <string.h>
 
@@ -305,14 +306,123 @@ static void publish_tables(const void *base, size_t bytes)
 #endif
 }
 
+/* Kernel task aliases descend from the end of TTBR0. Application stack
+ * aliases ascend from the end of the physical identity map. They never share
+ * a level-1 slot because their EL0 permissions differ. */
+#define STACK_VA_END (UINT64_C(1) << (64 - (A733_CPU_COHERENCE_TCR & 63)))
+#define STACK_EL1_ONLY (UINT64_C(1) << 61) /* APTable denies EL0 access. */
+static uint64_t system_stack_top = STACK_VA_END;
+static uint64_t application_stack_end = APP_REGION_LIMIT;
+
+static uint64_t *stack_table(uint64_t descriptor)
+{ return (uint64_t *)(uintptr_t)(descriptor & APP_PTE_ADDR_MASK); }
+
+static void *system_stack_allocate(uint64_t bytes)
+{
+    const uint64_t top = system_stack_top;
+    const uint64_t lower = (application_stack_end + APP_REGION_GIB - 1) & ~(APP_REGION_GIB - 1);
+    if (bytes + UMEM_PAGE > top - lower) return 0;
+    const uint64_t base = top - bytes;
+    uint64_t *root = os_kernel_l1_mutable();
+    unsigned tables = 0;
+    /* Reserve every missing table and the backing as one ledger extent. */
+    for (uint64_t va = base; va < top; ) {
+        unsigned l1 = va / APP_REGION_GIB, l2 = va / APP_REGION_BLOCK % 512;
+        if (!root[l1] && (va == base || l2 == 0)) ++tables;
+        if (!root[l1] || !stack_table(root[l1])[l2]) ++tables;
+        va = (va & ~(APP_REGION_BLOCK - 1)) + APP_REGION_BLOCK;
+    }
+    /* Take small permanent allocations from the end of the largest free
+     * extent. Keep its aligned prefix available for large session regions. */
+    struct umem_request request = {.bytes = bytes + tables * UMEM_PAGE, .align = UMEM_PAGE,
+        .owner = UMEM_OWNER_KERNEL, .flags = UMEM_RAW};
+    uint64_t free_base, free_bytes;
+    struct umem_buf storage;
+    if (!ledger_prepare() || umem_largest(&ledger, &request, &free_base, &free_bytes) || free_bytes < request.bytes)
+        return 0;
+    request.base = free_base + free_bytes - request.bytes;
+    request.flags |= UMEM_AT;
+    if (umem_alloc(&ledger, &request, &storage)) return 0;
+    uint64_t *page = (void *)(uintptr_t)storage.base;
+    memset(page, 0, storage.bytes);
+    uint64_t pa = (uintptr_t)(page + tables * 512);
+    for (uint64_t va = base; va < top; ) {
+        unsigned l1 = va / APP_REGION_GIB, l2 = va / APP_REGION_BLOCK % 512;
+        uint64_t *directory = root[l1] ? stack_table(root[l1]) : page;
+        if (!root[l1]) page += 512;
+        uint64_t *leaves = directory[l2] ? stack_table(directory[l2]) : page;
+        if (!directory[l2]) page += 512;
+        uint64_t limit = (va & ~(APP_REGION_BLOCK - 1)) + APP_REGION_BLOCK;
+        if (limit > top) limit = top;
+        const uint64_t first_va = va;
+        const unsigned first = first_va / UMEM_PAGE % 512;
+        for (; va < limit; va += UMEM_PAGE, pa += UMEM_PAGE)
+            leaves[va / UMEM_PAGE % 512] = KERNEL_BLOCK(pa) | APP_PTE_TABLE | APP_PTE_AP_EL0_RW;
+        publish_tables(leaves + first, (limit - first_va) / UMEM_PAGE * sizeof(*leaves));
+        if (!directory[l2]) {
+            directory[l2] = (uintptr_t)leaves | APP_PTE_TABLE;
+            publish_tables(directory + l2, sizeof(*directory));
+        }
+        if (!root[l1]) {
+            root[l1] = (uintptr_t)directory | APP_PTE_TABLE;
+            publish_tables(root + l1, sizeof(*root));
+            if (admitted) {
+                space.root[l1] = root[l1] | STACK_EL1_ONLY;
+                publish_tables(space.root + l1, sizeof(*root));
+            }
+        }
+    }
+    system_stack_top = base - UMEM_PAGE;
+    /* These addresses have never had a valid translation. Publish the new
+     * descriptors before the caller can initialize or publish the task. */
+    __asm__ volatile("isb" ::: "memory");
+    return (void *)(uintptr_t)base;
+}
+
+void *os_guarded_task_stack(uint32_t words)
+{
+    uint64_t bytes = ((uint64_t)words * sizeof(StackType_t) + UMEM_PAGE - 1) & ~(UMEM_PAGE - 1);
+    if (!bytes) return 0;
+    taskENTER_CRITICAL();
+    void *stack = system_stack_allocate(bytes);
+    taskEXIT_CRITICAL();
+    return stack;
+}
+
+static void idle_task_memory(unsigned core, StaticTask_t **tcb, StackType_t **stack, configSTACK_DEPTH_TYPE *words)
+{
+    static StaticTask_t idle_tcb[configNUMBER_OF_CORES];
+    *words = configMINIMAL_STACK_SIZE;
+    *stack = os_guarded_task_stack(*words);
+    *tcb = &idle_tcb[core];
+}
+
+void vApplicationGetIdleTaskMemory(StaticTask_t **tcb, StackType_t **stack, configSTACK_DEPTH_TYPE *words)
+{ idle_task_memory(0, tcb, stack, words); }
+
+#if configNUMBER_OF_CORES > 1
+void vApplicationGetPassiveIdleTaskMemory(StaticTask_t **tcb, StackType_t **stack, configSTACK_DEPTH_TYPE *words,
+    BaseType_t index)
+{ idle_task_memory((unsigned)index + 1, tcb, stack, words); }
+#endif
+
+#if configUSE_TIMERS
+void vApplicationGetTimerTaskMemory(StaticTask_t **tcb, StackType_t **stack, configSTACK_DEPTH_TYPE *words)
+{
+    static StaticTask_t timer_tcb;
+    *words = configTIMER_TASK_STACK_DEPTH;
+    *stack = os_guarded_task_stack(*words);
+    *tcb = &timer_tcb;
+}
+#endif
+
 /* Stack addresses start above the installed DRAM identity map. The two roots
  * share the lower tables. APTable denies EL0 access through the kernel root,
  * which still needs access to initialize the task frames. */
 int os_large_application_stacks(const uint32_t *requested, void **stacks, unsigned count)
 {
     _Static_assert(!(A733_CPU_COHERENCE_TCR & (UINT64_C(1) << 41)), "stack aliases require hierarchical permissions");
-    const uint64_t el1_only = UINT64_C(1) << 61;   /* APTable[0] denies EL0 access. */
-    const uint64_t start = APP_REGION_LIMIT, va_end = UINT64_C(1) << 39;
+    const uint64_t start = APP_REGION_LIMIT, va_end = system_stack_top & ~(APP_REGION_GIB - 1);
     uint64_t physical_bytes = 0, virtual_bytes = 0;
     if (!admitted || !count) return 0;
     for (unsigned i = 0; i < count; ++i) {
@@ -349,11 +459,12 @@ int os_large_application_stacks(const uint32_t *requested, void **stacks, unsign
     for (unsigned i = 0; i < l2_count; ++i) {
         uint64_t descriptor = (uintptr_t)l2[i] | APP_PTE_TABLE;
         space.root[root_slot + i] = descriptor;
-        kernel_root[root_slot + i] = descriptor | el1_only;
+        kernel_root[root_slot + i] = descriptor | STACK_EL1_ONLY;
     }
     publish_tables(space.root + root_slot, l2_count * sizeof(*space.root));
     publish_tables(kernel_root + root_slot, l2_count * sizeof(*kernel_root));
     __asm__ volatile("isb" ::: "memory");
+    application_stack_end = start + virtual_bytes;
     return 1;
 }
 
@@ -418,6 +529,9 @@ int os_large_prepare(void)
         if (slots) memset(slots, 0, sizeof *slots * count);
         return large_failed(8);
     }
+    uint64_t *kernel_root = os_kernel_l1_mutable();
+    for (unsigned i = system_stack_top / APP_REGION_GIB; i < 512; ++i)
+        if (kernel_root[i]) space.root[i] = kernel_root[i] | STACK_EL1_ONLY;
     publish_tables(arena_pages, sizeof arena_pages);
     unsigned tables = 0;
     for (unsigned slot = 1; slot < 2 + UMEM_POLICY_UPPER_SLOTS; ++slot)

@@ -9,6 +9,7 @@
  * a733_video_encoder_close: module gate, bus gate, reset, then PLL_VE1 disabled; domain 3 stays ON. The service is the
  * decoder's (apps/os/video_decode.c) with the encoder's registers and one picture geometry; the two share no state. */
 #include "os.h"
+#include "os-task.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_gpu_resources.h"
@@ -145,7 +146,6 @@ static struct {
     TaskHandle_t waiter;
 } ve={.dev={.site=0x961,.owner=&owner},.gic={GICD,VE_INTID}};
 static StaticTask_t owner_tcb;
-static StackType_t owner_stack[2048];
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 static uint64_t lease_now(void){uint64_t t=0;return a733_counter_clock_now(&providers.shared.counter,&t)==1?t:0;}
@@ -1053,8 +1053,8 @@ int os_video_encode_start(void)
      * back to back from each command to its target or the 10,000 us bound. */
     if(!a733_power_domains_measure_transitions(&providers.domains))return 0;
 #endif
-    owner=xTaskCreateStaticAffinitySet(os_video_encode_task,"os-video-encode",sizeof(owner_stack)/sizeof(owner_stack[0]),
-        NULL,VE_PRIORITY,owner_stack,&owner_tcb,1u<<VE_CPU);
+    owner=os_guarded_task_create_affinity(os_video_encode_task,"os-video-encode",2048,
+        NULL,VE_PRIORITY, &owner_tcb,1u<<VE_CPU);
     return owner!=NULL;
 }
 

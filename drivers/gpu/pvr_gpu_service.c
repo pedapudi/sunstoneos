@@ -1,4 +1,5 @@
 #include "pvr_gpu_service.h"
+#include "sunstone_task_stack.h"
 #include "pvr_internal.h"
 #include "pvr_gpu_crumb.h"
 #include "a733_range.h"
@@ -1661,13 +1662,19 @@ int pvr_gpu_service_init(struct pvr_gpu_service *s, const struct pvr_gpu_service
                                             client->reply_storage, &client->reply_state);
         configASSERT(client->replies);
     }
+#ifdef SUNSTONE_A733_OS
+    StackType_t *worker_stack = os_guarded_task_stack(PVR_GPU_SERVICE_STACK_WORDS);
+    if (!worker_stack) return 0;
+#else
+    StackType_t *worker_stack = s->worker_stack;
+#endif
     instance = s; s->initialized = 1; creating_worker = 1;
 #if configNUMBER_OF_CORES > 1
     s->worker = xTaskCreateStaticAffinitySet(worker, "gpu-service", PVR_GPU_SERVICE_STACK_WORDS,
-        s, priority, s->worker_stack, &s->worker_state, affinity);
+        s, priority, worker_stack, &s->worker_state, affinity);
 #else
     s->worker = xTaskCreateStatic(worker, "gpu-service", PVR_GPU_SERVICE_STACK_WORDS,
-        s, priority, s->worker_stack, &s->worker_state);
+        s, priority, worker_stack, &s->worker_state);
 #endif
     creating_worker = 0; configASSERT(s->worker); return 1;
 }

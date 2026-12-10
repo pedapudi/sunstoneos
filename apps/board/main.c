@@ -10,6 +10,7 @@
 #include "../os/cpu-return-el0.h"
 #ifdef SUNSTONE_A733_OS
 #include "../os/cpu-return.h"
+#include "sunstone_task_stack.h"
 extern int os_task_at_el1(void);
 #endif
 #include "cached.h"
@@ -408,6 +409,10 @@ void a733_smp_diagnostic_start(void)
 #endif
            )continue;
         /* The power service runs below USB0, on A55 core 0. */
+#ifdef SUNSTONE_A733_OS
+        board.stacks[i]=os_guarded_task_stack(2048);
+        if(!board.stacks[i])platform_panic("board stacks",5);
+#endif
         board.handles[i]=xTaskCreateStatic(functions[i],names[i],2048,NULL,!i?3:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);
         if(!board.handles[i])platform_panic("board tasks",5);
 #if configNUMBER_OF_CORES > 1

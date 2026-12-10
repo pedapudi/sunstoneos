@@ -1,6 +1,7 @@
 /* One finite staged CPU recognition. Service callbacks run on their existing
  * owners. Only the final per-core terminal stops the scheduler context. */
 #include "cpu-return.h"
+#include "os-task.h"
 #include "cpu-return-step.h"
 #include "quiesce.h"
 #include "sunstone_wifi_credential.h"
@@ -32,7 +33,6 @@ static atomic_uint_fast64_t return_since_us;
 static atomic_uint failing,prefail;
 static atomic_uint_fast64_t failing_since_us;
 static StaticTask_t terminal_state[8];
-static StackType_t terminal_stack[8][1024];
 static TaskHandle_t terminal_handle[8];
 /* The site is the detail; the caller symbolizes the failing check. */
 __attribute__((noinline)) static _Noreturn void fail(unsigned detail)
@@ -139,8 +139,8 @@ int os_cpu_return_start(void)
     providers.shared.pin_native.locks.now=return_pin_now;
     if(!os_quiesce_register(&pmic_quiesce)||!os_quiesce_register(&terminal_quiesce))return 0;
     for(unsigned c=0;c<8;++c){
-        terminal_handle[c]=xTaskCreateStaticAffinitySet(terminal,"os-cpu-return",1024,(void *)(uintptr_t)c,
-            configMAX_PRIORITIES-1,terminal_stack[c],&terminal_state[c],(UBaseType_t)1<<c);
+        terminal_handle[c]=os_guarded_task_create_affinity(terminal,"os-cpu-return",1024,(void *)(uintptr_t)c,
+            configMAX_PRIORITIES-1,&terminal_state[c],(UBaseType_t)1<<c);
         if(!terminal_handle[c])return 0;
     }
     return 1;

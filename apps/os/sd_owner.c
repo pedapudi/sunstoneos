@@ -54,7 +54,6 @@ static _Atomic(TaskHandle_t) owner;
 static StaticEventGroup_t ready_storage;
 static EventGroupHandle_t ready_group;
 static StaticTask_t owner_tcb;
-static StackType_t owner_stack[OWNER_STACK_WORDS];
 static const struct os_sd_hw *hw;
 static atomic_int ready, closed;           /* 0 starting, 1 open, -1 failed */
 static uint32_t unit_sectors;
@@ -444,7 +443,7 @@ int os_sd_pins(struct a733_pin_handoff *pins) { return pins != NULL; }
 int os_sd_start(void)
 {
     ready_group = xEventGroupCreateStatic(&ready_storage);
-    owner = os_task_create_static(NULL, owner_main, "sd-owner", OWNER_STACK_WORDS, NULL, OWNER_PRIORITY, owner_stack, &owner_tcb);
+    owner = os_guarded_task_create(owner_main, "sd-owner", OWNER_STACK_WORDS, NULL, OWNER_PRIORITY, &owner_tcb);
     return ready_group != NULL && owner != NULL;
 }
 

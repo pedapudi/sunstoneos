@@ -1,4 +1,5 @@
 #include "dma_service_i2s.h"
+#include "sunstone_task_stack.h"
 #include "sunstone_latency.h"
 #ifdef SUNSTONE_A733_OS
 #include "sunstone_deadline.h"
@@ -641,12 +642,18 @@ static int initialize(struct dma_service *s,const struct a733_dma_operations *op
     atomic_init(&s->retirement_collected,0);
     atomic_init(&s->quiesce_requested,0);
     atomic_init(&s->quiesce_fault,DMA_QUIESCE_NO_FAULT);
+#ifdef SUNSTONE_A733_OS
+    StackType_t *worker_stack = os_guarded_task_stack(DMA_SERVICE_STACK_WORDS);
+    if (!worker_stack) return 0;
+#else
+    StackType_t *worker_stack = s->worker_stack;
+#endif
     s->initialized=1; instance=s; creating_worker=1;
 #if configNUMBER_OF_CORES > 1
     s->worker=xTaskCreateStaticAffinitySet(worker,"dma-service",DMA_SERVICE_STACK_WORDS,s,priority,
-        s->worker_stack,&s->worker_state,affinity);
+        worker_stack,&s->worker_state,affinity);
 #else
-    s->worker=xTaskCreateStatic(worker,"dma-service",DMA_SERVICE_STACK_WORDS,s,priority,s->worker_stack,&s->worker_state);
+    s->worker=xTaskCreateStatic(worker,"dma-service",DMA_SERVICE_STACK_WORDS,s,priority,worker_stack,&s->worker_state);
 #endif
     creating_worker=0; configASSERT(s->worker); return 1;
 }

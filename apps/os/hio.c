@@ -11,6 +11,7 @@
  * inherited at close (the pin manager's release). PWM0 is held as a whole while any channel is open (the clock lease reserves
  * the controller), and returned to the gate and reset state it had when the last channel closes. */
 #include "os.h"
+#include "os-task.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_pins.h"
@@ -96,7 +97,6 @@ static struct a733_clock_token pwm_clock;
 static uint32_t pwm_initial_bgr;
 static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
-static StackType_t owner_stack[2048];
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 static uint64_t lease_now(void)
@@ -555,7 +555,7 @@ static struct os_quiesce hio_quiesce={.owner=OS_QUIESCE_HIO,.order=OS_QUIESCE_DE
 int os_hio_start(void)
 {
     if(!os_session_admitted()||!os_quiesce_register(&hio_quiesce))return 0;
-    owner=xTaskCreateStaticAffinitySet(os_hio_task,"os-hio",sizeof(owner_stack)/sizeof(owner_stack[0]),NULL,4,owner_stack,&owner_tcb,1);
+    owner=os_guarded_task_create_affinity(os_hio_task,"os-hio",2048,NULL,4, &owner_tcb,1);
     return owner!=NULL;
 }
 

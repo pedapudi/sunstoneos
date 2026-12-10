@@ -4,6 +4,7 @@
  * owner; the owner acknowledges the RTC, clears the pending state, restores the alarm registers and wakes the
  * application. The RTC runs from the inherited internal RC oscillator and no clock-source register is written. */
 #include "os.h"
+#include "os-task.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_rtc.h"
@@ -43,7 +44,6 @@ static struct {
     TaskHandle_t waiter;
 } rtc={.dev={.site=0x921,.owner=&owner}};
 static StaticTask_t owner_tcb;
-static StackType_t owner_stack[2048];
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 static uint64_t lease_now(void){uint64_t t=0;return a733_counter_clock_now(&providers.shared.counter,&t)==1?t:0;}
@@ -316,7 +316,7 @@ int os_rtc_start(void)
 {
     if(!os_session_admitted()||!os_quiesce_register(&rtc_quiesce))return 0;
     rtc.gic=(struct gicv3_spi){GICD,228};
-    owner=xTaskCreateStaticAffinitySet(os_rtc_task,"os-rtc",sizeof(owner_stack)/sizeof(owner_stack[0]),NULL,4,owner_stack,&owner_tcb,1);
+    owner=os_guarded_task_create_affinity(os_rtc_task,"os-rtc",2048,NULL,4, &owner_tcb,1);
     return owner!=NULL;
 }
 

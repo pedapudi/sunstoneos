@@ -4,6 +4,7 @@
  * kernel's table, so the application's read-only mapping does not matter, and it runs before the application's
  * main task is released (the application waits in ss_large_wait). */
 #include "FreeRTOS.h"
+#include "os-task.h"
 #include "task.h"
 #include "app_large.h"
 #include "a733_storage_digest.h"
@@ -13,7 +14,6 @@
 
 #define PRIORITY 2
 static StaticTask_t task_state;
-static StackType_t task_stack[2048];
 static struct fat32 volume;
 static struct storage_digest digest;
 static uint64_t loaded_offset;
@@ -181,8 +181,7 @@ int os_large_start(void)
     /* The service of the application's run-time memory requests (apps/os/memory.c). */
     if(!os_memory_start())return 0;
     if (!os_large_count()) return 1;
-    return xTaskCreateStaticAffinitySet(loader, "large-load", sizeof task_stack / sizeof task_stack[0], NULL, PRIORITY,
-                                        task_stack, &task_state, A733_SMP_SERVICE_MASK) != NULL;
+    return os_guarded_task_create_affinity(loader, "large-load", 2048, NULL, PRIORITY, &task_state, A733_SMP_SERVICE_MASK) != NULL;
 }
 
 __attribute__((weak)) const struct os_large_device *os_large_device(void) { return 0; }

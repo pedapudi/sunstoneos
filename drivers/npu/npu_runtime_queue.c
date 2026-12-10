@@ -1,4 +1,5 @@
 #include "npu_runtime_queue.h"
+#include "sunstone_task_stack.h"
 #include "a733_mmio.h"
 #include "a733_npu_idle.h"
 #include "sunstone_crumb.h"
@@ -562,13 +563,19 @@ int npu_runtime_queue_power_start(struct npu_runtime_queue *q,
         power_failed(q); npu_runtime_queue_unlock(saved); return -1;
     }
     npu_runtime_queue_unlock(saved);
+#ifdef SUNSTONE_A733_OS
+    StackType_t *power_stack = os_guarded_task_stack(1024);
+    if (!power_stack) return -1;
+#else
+    StackType_t *power_stack = q->power_stack;
+#endif
     creating_power = q;
 #if configNUMBER_OF_CORES > 1
     q->power_task = xTaskCreateStaticAffinitySet(power_owner, "npu-power", 1024, q,
-        config->priority, q->power_stack, &q->power_task_state, q->runtime->service.affinity);
+        config->priority, power_stack, &q->power_task_state, q->runtime->service.affinity);
 #else
     q->power_task = xTaskCreateStatic(power_owner, "npu-power", 1024, q,
-        config->priority, q->power_stack, &q->power_task_state);
+        config->priority, power_stack, &q->power_task_state);
 #endif
     creating_power = NULL;
     if (!q->power_task) {

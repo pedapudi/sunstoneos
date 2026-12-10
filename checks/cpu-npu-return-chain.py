@@ -102,7 +102,18 @@ class Native(terminal.KernelPages, owners.Model):
         self.nf = layout.layouts['os_npu_application']
         self.device = terminal.npu_device(self, self.s, layout, self.n)
         self.df = layout.layouts['os_npu_device']
-        self.kernel_only(self.device, self.device+type_size(image.path, 'os_npu_device'))
+        device_end = self.device + layout.sizes['os_npu_device']
+        self.kernel_only(self.device, device_end)
+        # The model enters the NPU tasks itself. Their stacks follow the modeled device state.
+        first_stack = (device_end + 0xfff) & ~0xfff
+        self.task_stack_tops = []
+        for _ in range(2):
+            base, top = first_stack + 0x1000, first_stack + 0x9000
+            self.uc.mem_protect(first_stack, 0x1000, 0)
+            self.kernel_only(base, top)
+            self.task_stack_tops.append(top)
+            first_stack = top
+        assert first_stack <= 0x41f00000
         # The runtime and its service are device state, in kernel ledger pages on the board; their signal words are in the npu
         # static, which the application's tables map (struct npu_service_signals).
         self.rt = self.device+self.df['runtime']
@@ -372,7 +383,7 @@ class Native(terminal.KernelPages, owners.Model):
                 self.uc.reg_write(UC_ARM64_REG_PC, self.uc.reg_read(UC_ARM64_REG_LR))
         else:
             index = 0 if name == 'bootstrap' else 1
-            self.uc.reg_write(UC_ARM64_REG_SP, self.device+self.df['stacks']+(index+1)*4096*8)
+            self.uc.reg_write(UC_ARM64_REG_SP, self.task_stack_tops[index])
             self.uc.reg_write(UC_ARM64_REG_LR, prior.fault.SENTINEL)
             self.uc.reg_write(UC_ARM64_REG_PC, self.layout.address(
                 'bootstrap' if name == 'bootstrap' else 'os_npu_client_task',

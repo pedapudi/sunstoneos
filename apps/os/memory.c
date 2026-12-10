@@ -7,6 +7,7 @@
  * length limit: a request is a node of its own caller's stack. The service runs on the service cores at a low priority,
  * so zeroing a large extent delays no other service. */
 #include "FreeRTOS.h"
+#include "os-task.h"
 #include "task.h"
 #include "../board/application.h"
 #include "os.h"
@@ -33,7 +34,6 @@ struct request {
 static _Atomic(struct request *) pending;
 static TaskHandle_t service;
 static StaticTask_t service_tcb;
-static StackType_t service_stack[SERVICE_STACK_WORDS];
 
 static int status_of(int umem)
 {
@@ -69,8 +69,7 @@ static void service_main(void *unused)
 int os_memory_task_privileged(void (*entry)(void *)) { return entry == service_main; }
 int os_memory_start(void)
 {
-    service = xTaskCreateStaticAffinitySet(service_main, "memory", SERVICE_STACK_WORDS, NULL, SERVICE_PRIORITY,
-                                           service_stack, &service_tcb, A733_SMP_SERVICE_MASK);
+    service = os_guarded_task_create_affinity(service_main, "memory", SERVICE_STACK_WORDS, NULL, SERVICE_PRIORITY, &service_tcb, A733_SMP_SERVICE_MASK);
     return service != NULL;
 }
 

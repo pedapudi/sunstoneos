@@ -9,6 +9,7 @@
  * refusal during return records an owner fault and retains uncertain resources;
  * ordinary capture failures preserve the lifetime's existing failure path. */
 #include "os.h"
+#include "os-task.h"
 #include "cpu-return.h"
 #include "quiesce.h"
 #include "../board/application.h"
@@ -45,7 +46,7 @@ static struct os_audio_state {
     struct a733_dma_pool_config config;
     struct a733_dma_pool_session pool;
     struct dma_service_i2s_irq irq;
-    StaticTask_t task;StackType_t stack[2048];TaskHandle_t handle;
+    StaticTask_t task;TaskHandle_t handle;
     atomic_uint failed,ready;
     struct os_audio_stream_config client;
     unsigned period_frames;
@@ -494,7 +495,7 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
     audio->dma=(struct a733_dma_handoff){a->dma,a->dma_controller,a->dma_evidence,a->dma_established,
         a->dma_owned_channels,a->dma_service_channels};
     audio->dma.allowed.deadline_us=deadline;
-    audio->handle=xTaskCreateStatic(os_audio_task,"os-audio",2048,NULL,4,audio->stack,&audio->task);
+    audio->handle=os_guarded_task_create(os_audio_task,"os-audio",2048,NULL,4,&audio->task);
     if(!audio->handle)return 0;
     struct a733_audio_operations backend={.enter=enter,.leave=leave,.now_us=now,.read=read_reg,.write=write_reg};
     struct a733_pin_request pins[3];

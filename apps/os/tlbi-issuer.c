@@ -11,6 +11,7 @@
  * The task runs at EL1 on its core, sleeps between invalidations, and stops when the application has finished. Every form
  * is followed by DSB ISH, which is when the invalidation has completed on all cores. */
 #include "os.h"
+#include "os-task.h"
 #include "application.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -46,7 +47,6 @@ int sunstone_tlbi_sample(struct sunstone_tlbi_sample *out)
     out->form=SUNSTONE_TLBI_ISSUER;return 1;
 }
 static StaticTask_t task_state;
-static StackType_t task_stack[STACK_WORDS];
 
 static void issue(void)
 {
@@ -100,6 +100,6 @@ int os_tlbi_pins(struct a733_pin_handoff *pins)
 { (void)pins; return 1; }
 int os_tlbi_start(void)
 {
-    return xTaskCreateStaticAffinitySet(issuer, "tlbi-issuer", STACK_WORDS, NULL, 4, task_stack, &task_state,
+    return os_guarded_task_create_affinity(issuer, "tlbi-issuer", STACK_WORDS, NULL, 4, &task_state,
                                         (UBaseType_t)1 << SUNSTONE_TLBI_CORE) != NULL;
 }

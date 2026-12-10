@@ -15,6 +15,7 @@
  * on hardware bits are the microsecond settles at open and close (reset hold, line-control update, transmitter empty),
  * as in the I2C class. A port is held by this service from open until close, and never touched otherwise. */
 #include "os.h"
+#include "os-task.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_uart.h"
@@ -94,7 +95,6 @@ struct port {
 static struct port ports[A733_UART_PORT_COUNT];
 static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
-static StackType_t owner_stack[2048];
 static atomic_uint quiesce_wanted,quiesced,event_seq;
 /* The ports the board description lists, and those of them whose header pins the OS took at boot (os_serial_pins). */
 static unsigned offered_mask,pinned_mask;
@@ -599,8 +599,7 @@ int os_serial_start(void)
         p->shared=p->data->parent==A733_UART_PARENT_APB_UART?A733_CLOCK_APB_UART:A733_CLOCK_APBS1;
         p->gic=(struct gicv3_spi){GICD,p->data->intid};
     }
-    owner=xTaskCreateStaticAffinitySet(os_serial_task,"os-serial",sizeof(owner_stack)/sizeof(owner_stack[0]),NULL,4,
-        owner_stack,&owner_tcb,1);
+    owner=os_guarded_task_create_affinity(os_serial_task,"os-serial",2048,NULL,4, &owner_tcb,1);
     return owner!=NULL;
 }
 

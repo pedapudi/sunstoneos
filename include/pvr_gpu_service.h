@@ -346,7 +346,9 @@ struct pvr_gpu_service {
     struct pvr_gpu_service_client clients[PVR_GPU_SERVICE_CLIENTS];
     TaskHandle_t worker;
     StaticTask_t worker_state;
+#ifndef SUNSTONE_A733_OS
     StackType_t worker_stack[PVR_GPU_SERVICE_STACK_WORDS];
+#endif
 };
 #ifdef SUNSTONE_A733_OS
 /* Capture before testing a predicate. The wait arms the caller's notification

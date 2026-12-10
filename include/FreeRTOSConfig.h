@@ -52,7 +52,11 @@ _Noreturn void platform_panic(const char *file, unsigned line);
 #define configIDLE_SHOULD_YIELD 1
 #define configSUPPORT_STATIC_ALLOCATION 1
 #define configSUPPORT_DYNAMIC_ALLOCATION 0
+#ifdef SUNSTONE_A733_OS
+#define configKERNEL_PROVIDED_STATIC_MEMORY 0
+#else
 #define configKERNEL_PROVIDED_STATIC_MEMORY 1
+#endif
 #define configUSE_MUTEXES 1
 #define configUSE_RECURSIVE_MUTEXES 0
 #define configUSE_COUNTING_SEMAPHORES 1
