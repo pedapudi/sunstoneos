@@ -22,7 +22,7 @@ from the CE TRNG, which is unqualified, so no production key may come from it ([
 | --- | --- | --- | --- |
 | Transport, `curve25519-sha256`, `ssh-ed25519`, ChaCha20-Poly1305, public-key login, shell, exec of built-in commands (stage 2) | board-tested | exec with its TCP connection in at most 0.121 s | [design](../designs/ssh.md#11-stages), [records](../evidence/ssh.jsonl) |
 | `mlkem768x25519-sha256`, the OpenSSH default, offered first (stage 3) | board-tested | negotiated by OpenSSH's default client | [design](../designs/ssh.md#11-stages), [records](../evidence/ssh.jsonl) |
-| Application commands over channel rings, exit status and interrupt (stage 4) | board-tested | 8 MiB each way intact through `relay` in 3.56 s | [design](../designs/ssh.md#application-commands-run-on-the-applications-cores), [records](../evidence/ssh.jsonl) |
+| Application commands over channel rings, exit status and interrupt (stage 4) | board-tested | 8 MiB each way intact through `relay` in 3.1 to 3.6 s | [design](../designs/ssh.md#application-commands-run-on-the-applications-cores), [records](../evidence/ssh.jsonl) |
 | Transfer rate over the board's Wi-Fi | board-tested | about 15.6 Mbit/s each way, loss-limited (open work 1) | [records](../evidence/ssh.jsonl) |
 | SFTP and scp | host-tested | none on the board | [design](../designs/ssh.md#11-stages), open work 2 |
 | AES-256-GCM, `direct-tcpip` | open | none | open work 3 and 4 |
@@ -43,7 +43,7 @@ from the CE TRNG, which is unqualified, so no production key may come from it ([
 Board results are records in `docs/evidence/ssh.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-4 records in `docs/evidence/ssh.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+5 records in `docs/evidence/ssh.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -51,4 +51,5 @@ Board results are records in `docs/evidence/ssh.jsonl`; add one with `tools/evid
 | `1796905281004011131-f1eb80bf` | 2026-12-10 | 3-1 | `5b59bd7980b5` | returned | passed | run_total 75.656 s, host_checks_passed 9 checks, announce_wait 23 s, exec_max 0.121 s, cat_1mib 1.581 s |
 | `1796908960926201247-bf556749` | 2026-12-10 | 3-1 | `afe7db2d4d91` | returned | passed | run_total 74.539 s, host_to_board_8mib 15.49 Mbit/s, board_to_host_8mib 15.64 Mbit/s, transfer_8mib 4.458 s |
 | `1796910268155817421-69b91919` | 2026-12-10 | 3-1 | `fd45ec0f7140` | returned | passed | run_total 70.98 s, host_checks_passed 13 checks, relay_8mib 3.558 s, relay_rate 18.86 Mbit/s, relay_runs 4 runs, relay_ended 2 runs, relay_interrupted 1 runs, relay_gone 1 runs, announce_wait 22.1 s |
+| `1796911405921688557-d415b13a` | 2026-12-10 | 3-1 | `4eed5e48623a` | returned | passed | run_total 71.406 s, host_checks_passed 13 checks, relay_8mib 3.113 s, relay_rate 21.56 Mbit/s, relay_runs 4 runs, relay_ended 2 runs, relay_interrupted 1 runs, relay_gone 1 runs, announce_wait 13.1 s |
 <!-- evidence-table:end -->
