@@ -4,15 +4,15 @@
 /* Separate trusted shader/profile ABI; existing draw bytes retain profile 1. */
 #define PVR_RENDER_TEXTURE_PROFILE 2u
 #define PVR_RENDER_DEPTH_BLEND_PROFILE 3u
-#define PVR_RENDER_DEPTH_BYTES (16u*1024u*1024u)
 #define PVR_RENDER_DEPTH_ADDRESS UINT64_C(0x800d000000)
 /* State bits: compare OFF/LESS/LEQUAL/ALWAYS, depth write, straight source-over. */
 #define PVR_RENDER_DEPTH_WRITE 4u
 #define PVR_RENDER_SOURCE_OVER 8u
-#define PVR_RENDER_TEXTURE_MAX_WIDTH 1920u
-#define PVR_RENDER_TEXTURE_MAX_HEIGHT 1080u
-#define PVR_RENDER_TEXTURE_MAX_PIXELS (1920u*1080u)
-#define PVR_RENDER_TEXTURE_MAX_BYTES (PVR_RENDER_TEXTURE_MAX_PIXELS*4u)
+/* Mesa rogue_hw_utils.h:249-255, bxm-4-64.h:156. */
+#define PVR_RENDER_SCREEN_SIZE (1u << 13)
+/* rogue_hw_utils.h:276-281 and rogue/texstate.xml:465. */
+#define PVR_RENDER_TEXTURE_SIZE (1u << 14)
+#define PVR_RENDER_TEXTURE_STRIDE (1u << 15)
 #define PVR_RENDER_TEXTURE_VERTICES 65536u
 #define PVR_RENDER_TEXTURE_VERTEX_BYTES (PVR_RENDER_TEXTURE_VERTICES*24u)
 #define PVR_RENDER_TEXTURE_INDICES 65535u
@@ -39,8 +39,9 @@ struct pvr_render_texture_input {
  * maps it at PVR_RENDER_DEPTH_ADDRESS, one page after depth. */
 struct pvr_render_texture_layout {
     uint32_t output,image,geometry,copy,upload,download,total;
-    uint32_t output_bytes,output_allocation;
+    uint32_t output_bytes,output_allocation,image_bytes;
     uint32_t depth,depth_bytes;
+    uint64_t image_address,vertex_address,depth_address;
 };
 enum pvr_render_texture_operation { PVR_TEXTURE_BEGIN, PVR_TEXTURE_WRITE,
     PVR_TEXTURE_SUBMIT, PVR_TEXTURE_READ, PVR_TEXTURE_RELEASE, PVR_TEXTURE_PRESENT };
@@ -61,33 +62,38 @@ struct pvr_render_texture_request {
     uint32_t state;
 };
 int pvr_render_texture_layout(uint32_t,uint32_t,struct pvr_render_texture_layout *);
+int pvr_render_texture_layout_session(uint32_t width,uint32_t height,uint32_t profile,uint32_t sample_stride,
+    uint32_t sample_height,struct pvr_render_texture_layout *);
 int pvr_render_texture_layout_profile(uint32_t,uint32_t,uint32_t,struct pvr_render_texture_layout *);
 int pvr_render_texture_state_valid(uint32_t profile,uint32_t state);
 int pvr_render_texture_input_valid_profile(uint32_t,const struct pvr_render_texture_input *,
     const void *,const void *,size_t);
+int pvr_render_texture_input_bytes(const struct pvr_render_texture_input *,uint32_t *bytes);
 int pvr_render_texture_geometry(uint32_t,uint32_t,uint32_t *stride,uint32_t *bytes);
-int pvr_render_texture_descriptor(void *,const struct pvr_render_texture_input *);
+int pvr_render_texture_descriptor(void *,const struct pvr_render_texture_input *,uint64_t image_address);
 struct pvr_render_job_image;
+int pvr_render_texture_programs_build_layout(void *,size_t,uint32_t,uint32_t,uint32_t,
+    const struct pvr_render_texture_layout *,struct pvr_render_program_image *);
 int pvr_render_texture_programs_build_profile(void *,size_t,uint32_t,uint32_t,uint32_t,struct pvr_render_program_image *);
 int pvr_render_texture_state_apply(void *,uint32_t);
-int pvr_render_texture_depth_job(uint32_t,uint32_t,struct pvr_render_job_image *);
+int pvr_render_texture_depth_job(uint32_t,uint32_t,const struct pvr_render_texture_layout *,struct pvr_render_job_image *);
 int pvr_render_texture_programs_build(void *,size_t,uint32_t,uint32_t,struct pvr_render_program_image *);
 int pvr_render_texture_input_valid(const struct pvr_render_texture_input *,const void *vertices,
     const void *indices,size_t texture_bytes);
 
 /* Profile 4 keeps the 24-byte position/UV vertex and RGBA8 texture. It adds
- * up to sixteen state batches per frame, perspective-correct texture
+ * indexed state batches per frame, perspective-correct texture
  * coordinates, a frame sampler mode, a packed D32S8 attachment and the fixed
  * blend equations below. Resident programs replace profile-2/3 programs. */
 #define PVR_RENDER_BATCH_PROFILE 4u
-#define PVR_RENDER_BATCH_MAX 16u
 #define PVR_RENDER_BATCH_BYTES 16u
 #define PVR_RENDER_BATCH_BLENDS 5u
 #define PVR_RENDER_BATCH_PPP_WORDS 26u
 #define PVR_RENDER_BATCH_VDM_STATE_BYTES 20u
 #define PVR_RENDER_BATCH_VDM_OFFSET 0x11000u
-#define PVR_RENDER_BATCH_PPP_OFFSET 0x11200u
-#define PVR_RENDER_BATCH_PPP_STRIDE 128u
+#define PVR_RENDER_BATCH_PPP_STRIDE (PVR_RENDER_BATCH_PPP_WORDS*4u)
+#define PVR_RENDER_BATCH_VDM_DRAW_BYTES (5u*4u)
+#define PVR_RENDER_BATCH_COMMAND_BYTES (PVR_RENDER_BORDER_ADDRESS-PVR_RENDER_BATCH_VDM_ADDRESS)
 #define PVR_RENDER_BATCH_VDM_ADDRESS (PVR_RENDER_GENERAL_ADDRESS+PVR_RENDER_BATCH_VDM_OFFSET)
 #define PVR_RENDER_BATCH_OPAQUE_USC 2560u
 #define PVR_RENDER_BATCH_OPAQUE_PDS 2304u
@@ -103,9 +109,9 @@ int pvr_render_texture_input_valid(const struct pvr_render_texture_input *,const
 #define PVR_RENDER_BATCH_BLEND_USC3 1920u
 #define PVR_RENDER_BATCH_BLEND_CAP3 384u
 #define PVR_RENDER_BATCH_BLEND_PDS3 2944u
-/* Frame state on BEGIN: bits 0-4 batch count (1-16), bit 5 linear filtering,
+/* Frame state on BEGIN: bits 0-4 batch-count low bits, bit 5 linear filtering,
  * bits 6-8 and 9-11 VkSamplerAddressMode for U and V (0-4), bit 12 sRGB
- * decode. Other bits are zero. */
+ * decode. Bits 13-31 hold the remaining count bits. Legacy states are unchanged. */
 #define PVR_RENDER_BATCH_LINEAR (1u<<5)
 #define PVR_RENDER_BATCH_SRGB (1u<<12)
 #define PVR_RENDER_BATCH_SRGB_PACK 287u
@@ -122,15 +128,17 @@ int pvr_render_texture_input_valid(const struct pvr_render_texture_input *,const
 /* Canonical profile-4 input: vertices, indices, batch records, texels. Each
  * record draws count indices from first with its own state. */
 struct pvr_render_batch { uint32_t first,count,state,stencil; };
+static inline uint32_t pvr_render_batch_count(uint32_t frame)
+{ return (frame&31u)|((frame>>13)<<5); }
 int pvr_render_batch_frame_valid(uint32_t frame);
 uint32_t pvr_render_batch_table_bytes(uint32_t profile,uint32_t frame);
 int pvr_render_batch_valid(const struct pvr_render_batch *,uint32_t index_count);
 int pvr_render_batch_input_valid(const struct pvr_render_texture_input *,uint32_t frame,const void *vertices,
     const void *indices,const void *batches,size_t texture_bytes);
-int pvr_render_batch_descriptor(void *,const struct pvr_render_texture_input *,uint32_t frame);
+int pvr_render_batch_descriptor(void *,const struct pvr_render_texture_input *,uint32_t frame,uint64_t image_address);
 /* Write per-batch PPP blocks and the VDM stream into the program payload's
  * general region. The caller cleans and publishes them before submission. */
-int pvr_render_batch_commands(void *payload,uint32_t width,uint32_t height,uint32_t frame,
-    const void *batches,uint32_t index_count);
-int pvr_render_batch_depth_job(uint32_t,uint32_t,struct pvr_render_job_image *);
+uint32_t pvr_render_batch_commands(void *payload,uint32_t width,uint32_t height,uint32_t frame,
+    const void *batches,uint32_t index_count,uint64_t vertex_address);
+int pvr_render_batch_depth_job(uint32_t,uint32_t,const struct pvr_render_texture_layout *,struct pvr_render_job_image *);
 #endif

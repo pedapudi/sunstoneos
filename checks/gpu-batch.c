@@ -13,7 +13,7 @@
 #undef kernel_main
 void kernel_main(void);
 static unsigned model_ready,stopping,isolated,frame_width,frame_height;
-static unsigned char source[PVR_RENDER_TEXTURE_GEOMETRY_BYTES+PVR_RENDER_TEXTURE_MAX_BYTES+256];
+static unsigned char source[PVR_RENDER_TEXTURE_GEOMETRY_BYTES+1920u*1080u*4u+256];
 /* READY is modeled: the pools are prepared directly, without the boot record
  * and table-profile checks of a733_device_memory_prepare(). */
 int a733_device_memory_ready(void){return model_ready;}
@@ -54,13 +54,14 @@ static void stream(unsigned frame)
 {
     const uint32_t *w=(const void *)(base()+8192+PVR_RENDER_BATCH_VDM_OFFSET);
     const struct pvr_render_batch *b=tables[frame-1];unsigned count=frames[frame-1]&31u;
+    unsigned ppp_offset=PVR_RENDER_BATCH_VDM_OFFSET+PVR_RENDER_BATCH_VDM_STATE_BYTES+4+count*20;
     for(unsigned i=0;i<count;++i) {
-        uint64_t block=PVR_RENDER_GENERAL_ADDRESS+PVR_RENDER_BATCH_PPP_OFFSET+i*PVR_RENDER_BATCH_PPP_STRIDE;
+        uint64_t block=PVR_RENDER_GENERAL_ADDRESS+ppp_offset+i*PVR_RENDER_BATCH_PPP_STRIDE;
         configASSERT(w[0]==(26u<<8|(uint32_t)(block>>32)) && w[1]==(uint32_t)block);w+=2;
         if(!i)w+=PVR_RENDER_BATCH_VDM_STATE_BYTES/4;
         uint64_t index=PVR_RENDER_TEXTURE_INDEX_ADDRESS+b[i].first*2u;
         configASSERT(w[0]==(0x78020600u|(uint32_t)(index>>32)) && w[1]==(uint32_t)index && w[2]==b[i].count);w+=3;
-        const uint32_t *ppp=(const void *)(base()+8192+PVR_RENDER_BATCH_PPP_OFFSET+i*PVR_RENDER_BATCH_PPP_STRIDE);
+        const uint32_t *ppp=(const void *)(base()+8192+ppp_offset+i*PVR_RENDER_BATCH_PPP_STRIDE);
         uint32_t s=b[i].state;unsigned blend=(s>>6)&7;
         configASSERT(((ppp[1]>>21)&1)==!!(s&PVR_RENDER_BATCH_NO_COLOR));
         configASSERT(((ppp[2]>>17)&7)==(s&7) && ((ppp[2]>>21)&1)==!(s&PVR_RENDER_BATCH_DEPTH_WRITE) &&
@@ -209,7 +210,7 @@ static void wait_complete(unsigned frame)
 static void refused(void)
 {
     uint64_t ticket;struct pvr_gpu_service_reply r;
-    const uint32_t bad_frames[]={0,17,5u<<6|1,1u<<13|1};
+    const uint32_t bad_frames[]={0,UINT32_MAX,5u<<6|1,6u<<13|1};
     for(unsigned i=0;i<4;++i) {
         struct pvr_render_texture_request q={.operation=PVR_TEXTURE_BEGIN,.previous=1,
             .input={frame_width,frame_height,(frame_width+1)&~1u,4,6},.state=bad_frames[i]};

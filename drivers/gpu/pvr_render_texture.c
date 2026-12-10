@@ -290,7 +290,14 @@ static inline void put64(void *p, uint64_t n) { pvr_put64(p, n); }
  * binary32 bits without enabling floating-point state in privileged tasks. */
 static uint32_t half_bits(uint32_t n)
 { unsigned exponent=31u-(unsigned)__builtin_clz(n);return (exponent+126u)<<23 | ((n<<(23u-exponent))&0x7fffffu); }
-int pvr_render_texture_layout_profile(uint32_t width,uint32_t height,uint32_t profile,struct pvr_render_texture_layout *out)
+/* Preserve the small-profile shader addresses where their mapped extents fit.
+ * All four dynamic mappings are page-aligned in the GENERAL heap. */
+static uint64_t after(uint64_t original,uint64_t previous_end)
+{ return original>previous_end?original:previous_end; }
+static uint32_t zls_side(uint32_t n)
+{ return n<=32?32u:1u<<(32u-(unsigned)__builtin_clz(n-1)); }
+int pvr_render_texture_layout_session(uint32_t width,uint32_t height,uint32_t profile,uint32_t sample_stride,
+    uint32_t sample_height,struct pvr_render_texture_layout *out)
 {
     uint32_t stride,bytes;
     if(!out || profile<2 || profile>PVR_RENDER_BATCH_PROFILE || !pvr_render_texture_geometry(width,height,&stride,&bytes))return 0;
@@ -300,21 +307,24 @@ int pvr_render_texture_layout_profile(uint32_t width,uint32_t height,uint32_t pr
     /* The frame between the guards is presented and read in place. */
     l.copy=l.output+64;
     l.image=l.output+l.output_allocation;
-    l.geometry=l.image+((PVR_RENDER_TEXTURE_MAX_BYTES+4095)&~4095u);
+    if(!sample_stride && !sample_height){sample_stride=stride;sample_height=height;}
+    if(!sample_stride || sample_stride>PVR_RENDER_TEXTURE_STRIDE || !sample_height || sample_height>PVR_RENDER_TEXTURE_SIZE)return 0;
+    l.image_bytes=sample_stride*sample_height*4u;
+    uint32_t image_bytes=(l.image_bytes+4095)&~4095u;
+    l.geometry=l.image+image_bytes;
+    l.image_address=after(PVR_RENDER_TEXTURE_IMAGE_ADDRESS,PVR_RENDER_TEXTURE_OUTPUT_ADDRESS-64+l.output_allocation);
+    l.vertex_address=after(PVR_RENDER_TEXTURE_VERTEX_ADDRESS,l.image_address+image_bytes);
+    l.depth_address=after(PVR_RENDER_DEPTH_ADDRESS,l.vertex_address+PVR_RENDER_TEXTURE_GEOMETRY_BYTES);
     uint32_t next=l.geometry+PVR_RENDER_TEXTURE_GEOMETRY_BYTES;
-    if(profile==3)l.depth_bytes=PVR_RENDER_DEPTH_BYTES;
-    if(profile==4) {
-        /* Packed D32S8 uses eight bytes per sample over the same twiddled
-         * power-of-two extents as profile 3, sized by the session. */
-        uint32_t x=32,y=32;while(x<width)x*=2;while(y<height)y*=2;
-        l.depth_bytes=x*y*8u;
-    }
+    if(profile>=3)l.depth_bytes=zls_side(width)*zls_side(height)*(profile==3?4u:8u);
     if(l.depth_bytes){l.depth=next;next+=l.depth_bytes+8192;}
     l.upload=next;
     l.download=l.upload+PVR_RENDER_TEXTURE_CHUNK;
     l.total=l.download+PVR_RENDER_TEXTURE_CHUNK;
     *out=l;return 1;
 }
+int pvr_render_texture_layout_profile(uint32_t width,uint32_t height,uint32_t profile,struct pvr_render_texture_layout *out)
+{ return pvr_render_texture_layout_session(width,height,profile,0,0,out); }
 int pvr_render_texture_layout(uint32_t width,uint32_t height,struct pvr_render_texture_layout *out)
 { return pvr_render_texture_layout_profile(width,height,2,out); }
 int pvr_render_texture_state_valid(uint32_t profile,uint32_t state)
@@ -322,35 +332,47 @@ int pvr_render_texture_state_valid(uint32_t profile,uint32_t state)
     profile==PVR_RENDER_BATCH_PROFILE && pvr_render_batch_frame_valid(state); }
 int pvr_render_texture_geometry(uint32_t width,uint32_t height,uint32_t *stride,uint32_t *bytes)
 {
-    if(!width || !height || width>PVR_RENDER_TEXTURE_MAX_WIDTH || height>PVR_RENDER_TEXTURE_MAX_HEIGHT || !stride || !bytes)return 0;
+    if(!width || !height || width>PVR_RENDER_SCREEN_SIZE || height>PVR_RENDER_SCREEN_SIZE || !stride || !bytes)return 0;
     *stride=(width+1u)&~1u;*bytes=*stride*height*4u;return 1;
 }
-int pvr_render_texture_descriptor(void *out,const struct pvr_render_texture_input *input)
+int pvr_render_texture_input_bytes(const struct pvr_render_texture_input *input,uint32_t *bytes)
 {
-    uint32_t stride,bytes;
-    if(!out || !input || !pvr_render_texture_geometry(input->width,input->height,&stride,&bytes) ||
-        input->stride!=stride)return 0;
+    if(!input || !bytes || !input->width || input->width>PVR_RENDER_TEXTURE_SIZE ||
+        !input->height || input->height>PVR_RENDER_TEXTURE_SIZE ||
+        input->stride<input->width || input->stride>PVR_RENDER_TEXTURE_STRIDE)return 0;
+    *bytes=input->stride*input->height*4u;return 1;
+}
+int pvr_render_texture_descriptor(void *out,const struct pvr_render_texture_input *input,uint64_t image_address)
+{
+    uint32_t bytes;
+    if(!out || image_address%4 || image_address>=(UINT64_C(1)<<40) || !pvr_render_texture_input_bytes(input,&bytes))return 0;
     unsigned char descriptor[80];memcpy(descriptor,texture_descriptor,80);
     uint64_t w;memcpy(&w,descriptor,8);
     w=(w&~(UINT64_C(0xfffffff)<<34)) | (uint64_t)(input->width-1)<<34 | (uint64_t)(input->height-1)<<48;
-    put64(descriptor,w);memcpy(&w,descriptor+8,8);w=(w&~UINT64_C(0x7fff))|(stride-1);
+    put64(descriptor,w);memcpy(&w,descriptor+8,8);w=(w&~UINT64_C(0x7fff))|(input->stride-1);
+    /* rogue/texstate.xml:459-465: address in words at bits 16-53. */
+    w=(w&~(UINT64_C(0x3fffffffff)<<16)) | ((image_address>>2)<<16);
     put64(descriptor+8,w);put32(descriptor+16,bytes);memcpy(out,descriptor,80);return 1;
 }
-int pvr_render_texture_programs_build_profile(void *payload,size_t bytes,uint32_t width,uint32_t height,
-    uint32_t profile,struct pvr_render_program_image *image)
+int pvr_render_texture_programs_build_layout(void *payload,size_t bytes,uint32_t width,uint32_t height,
+    uint32_t profile,const struct pvr_render_texture_layout *l,struct pvr_render_program_image *image)
 {
     uint32_t stride,output;
-    if(profile<2 || profile>PVR_RENDER_BATCH_PROFILE || !payload || bytes!=PVR_RENDER_PROGRAM_BYTES || !image ||
+    if(!l || profile<2 || profile>PVR_RENDER_BATCH_PROFILE || !payload || bytes!=PVR_RENDER_PROGRAM_BYTES || !image ||
         !pvr_render_texture_geometry(width,height,&stride,&output) ||
         !pvr_render_programs_build(payload,bytes,image))return 0;
     unsigned char *p=payload;
     memcpy(p+1792,texture_pds,768);
+    /* Position and UV base literals in the vertex-fetch PDS data. */
+    put64(p+1792+16,l->vertex_address);put64(p+1792+48,l->vertex_address+16);
     memcpy(p+6400,texture_vertex,104);
     memcpy(p+6656,texture_fragment,232);
     if(profile==3){memcpy(p+4096+3072,texture_blend_fragment,sizeof(texture_blend_fragment));
         memcpy(p+2560,texture_blend_pds,sizeof(texture_blend_pds));}
     memcpy(p+5888,texture_eot,72);
     memcpy(p+69632,texture_vdm,44);
+    uint64_t index=l->vertex_address+PVR_RENDER_TEXTURE_VERTEX_BYTES;
+    put32(p+69632+28,UINT32_C(0x78020600)|(uint32_t)(index>>32));put32(p+69632+32,(uint32_t)index);
     memcpy(p+69888,texture_ppp,104);
     if(profile==PVR_RENDER_BATCH_PROFILE) {
         /* Batch frames publish their own command stream; keep the clear
@@ -382,9 +404,8 @@ int pvr_render_texture_programs_build_profile(void *payload,size_t bytes,uint32_
 int pvr_render_texture_input_valid_profile(uint32_t profile,const struct pvr_render_texture_input *input,const void *vertices,
     const void *indices,size_t texture_bytes)
 {
-    uint32_t stride,bytes;
-    if((profile!=2 && profile!=3) || !input || !vertices || !indices || !pvr_render_texture_geometry(input->width,input->height,&stride,&bytes) ||
-        input->stride!=stride || texture_bytes!=bytes || !input->vertex_count || input->vertex_count>PVR_RENDER_TEXTURE_VERTICES ||
+    uint32_t bytes;
+    if((profile!=2 && profile!=3) || !input || !vertices || !indices || !pvr_render_texture_input_bytes(input,&bytes) || texture_bytes!=bytes || !input->vertex_count || input->vertex_count>PVR_RENDER_TEXTURE_VERTICES ||
         input->index_count<3 || input->index_count>PVR_RENDER_TEXTURE_INDICES || input->index_count%3)return 0;
     for(uint32_t v=0;v<input->vertex_count;++v) {
         uint32_t w[6];memcpy(w,(const unsigned char *)vertices+v*24,24);
@@ -403,6 +424,13 @@ int pvr_render_texture_input_valid(const struct pvr_render_texture_input *input,
     const void *indices,size_t bytes)
 { return pvr_render_texture_input_valid_profile(2,input,vertices,indices,bytes); }
 
+int pvr_render_texture_programs_build_profile(void *payload,size_t bytes,uint32_t width,uint32_t height,
+    uint32_t profile,struct pvr_render_program_image *image)
+{
+    struct pvr_render_texture_layout l;
+    return pvr_render_texture_layout_profile(width,height,profile,&l) &&
+        pvr_render_texture_programs_build_layout(payload,bytes,width,height,profile,&l,image);
+}
 int pvr_render_texture_programs_build(void *payload,size_t bytes,uint32_t width,uint32_t height,
     struct pvr_render_program_image *image)
 { return pvr_render_texture_programs_build_profile(payload,bytes,width,height,2,image); }
@@ -418,19 +446,19 @@ int pvr_render_texture_state_apply(void *payload,uint32_t state)
     ppp[5]=(state&PVR_RENDER_SOURCE_OVER)?2560:2304;
     return 1;
 }
-int pvr_render_texture_depth_job(uint32_t width,uint32_t height,struct pvr_render_job_image *job)
+int pvr_render_texture_depth_job(uint32_t width,uint32_t height,const struct pvr_render_texture_layout *l,struct pvr_render_job_image *job)
 {
     uint32_t stride,bytes;
-    if(!job || !pvr_render_texture_geometry(width,height,&stride,&bytes))return 0;
+    if(!job || !l || !pvr_render_texture_geometry(width,height,&stride,&bytes))return 0;
     /* Pinned BXM ZLS minimum is a 2x2 block of 16-pixel ISP tiles. Power-of-two
      * twiddled extents cover that minimum, avoiding small-surface transfers.
      * The background object clears depth on chip. zloaden, zstoreen and their
      * force bits stay clear, as pvr_arch_job_render.c:993-1003 encodes an
      * attachment that is neither loaded nor stored, so the GPU never reads or
      * writes depth in DRAM. */
-    uint32_t x=32,y=32;while(x<width)x*=2;while(y<height)y*=2;
+    uint32_t x=zls_side(width),y=zls_side(height);
     uint64_t zls=(uint64_t)(y/16-1)<<27 | (uint64_t)(x/16-1)<<3 | (1u<<17)|(1u<<13);
-    put64(job->fragment+136,zls);put64(job->fragment+144,PVR_RENDER_DEPTH_ADDRESS);
+    put64(job->fragment+136,zls);put64(job->fragment+144,l->depth_address);
     uint32_t flags;memcpy(&flags,job->fragment+464,4);put32(job->fragment+464,flags|(1u<<7));
     put32(job->fragment+468,x*y*4);return 1;
 }
@@ -439,12 +467,16 @@ int pvr_render_texture_depth_job(uint32_t width,uint32_t height,struct pvr_rende
  * stencil-operation and sampler-address numbering; see pvr_render_texture.h. */
 int pvr_render_batch_frame_valid(uint32_t frame)
 {
-    uint32_t count=frame&31u;
-    return count && count<=PVR_RENDER_BATCH_MAX && !(frame>>13) &&
+    uint32_t count=pvr_render_batch_count(frame);
+    /* One shared vertex-state packet and STREAM_TERMINATE. Each draw adds
+     * a PPP pointer, an indexed primitive packet and 26 PPP dwords. The
+     * next allocation in GENERAL is the border-color table. */
+    return count && count<=(PVR_RENDER_BATCH_COMMAND_BYTES-PVR_RENDER_BATCH_VDM_STATE_BYTES-4u)/
+        (PVR_RENDER_BATCH_VDM_DRAW_BYTES+PVR_RENDER_BATCH_PPP_STRIDE) &&
         ((frame>>6)&7u)<=4 && ((frame>>9)&7u)<=4;
 }
 uint32_t pvr_render_batch_table_bytes(uint32_t profile,uint32_t frame)
-{ return profile==PVR_RENDER_BATCH_PROFILE && pvr_render_batch_frame_valid(frame)?(frame&31u)*PVR_RENDER_BATCH_BYTES:0; }
+{ return profile==PVR_RENDER_BATCH_PROFILE && pvr_render_batch_frame_valid(frame)?pvr_render_batch_count(frame)*PVR_RENDER_BATCH_BYTES:0; }
 int pvr_render_batch_valid(const struct pvr_render_batch *b,uint32_t index_count)
 {
     if(!b || b->count<3 || b->count%3 || b->first>index_count || b->count>index_count-b->first ||
@@ -456,10 +488,9 @@ int pvr_render_batch_valid(const struct pvr_render_batch *b,uint32_t index_count
 int pvr_render_batch_input_valid(const struct pvr_render_texture_input *input,uint32_t frame,const void *vertices,
     const void *indices,const void *batches,size_t texture_bytes)
 {
-    uint32_t stride,bytes;
+    uint32_t bytes;
     if(!input || !vertices || !indices || !batches || !pvr_render_batch_frame_valid(frame) ||
-        !pvr_render_texture_geometry(input->width,input->height,&stride,&bytes) ||
-        input->stride!=stride || texture_bytes!=bytes || !input->vertex_count || input->vertex_count>PVR_RENDER_TEXTURE_VERTICES ||
+        !pvr_render_texture_input_bytes(input,&bytes) || texture_bytes!=bytes || !input->vertex_count || input->vertex_count>PVR_RENDER_TEXTURE_VERTICES ||
         input->index_count<3 || input->index_count>PVR_RENDER_TEXTURE_INDICES || input->index_count%3)return 0;
     /* Each vertex lies inside the view volume: w in [2^-16, 2^16], |x| and |y|
      * at most w, and 0 <= z <= w. Texture coordinates are finite with magnitude
@@ -474,16 +505,16 @@ int pvr_render_batch_input_valid(const struct pvr_render_texture_input *input,ui
     for(uint32_t i=0;i<input->index_count;++i) {
         uint16_t index;memcpy(&index,(const unsigned char *)indices+i*2,2);if(index>=input->vertex_count)return 0;
     }
-    for(uint32_t i=0;i<(frame&31u);++i) {
+    for(uint32_t i=0;i<pvr_render_batch_count(frame);++i) {
         struct pvr_render_batch b;memcpy(&b,(const unsigned char *)batches+i*PVR_RENDER_BATCH_BYTES,sizeof(b));
         if(!pvr_render_batch_valid(&b,input->index_count))return 0;
     }
     return 1;
 }
-int pvr_render_batch_descriptor(void *out,const struct pvr_render_texture_input *input,uint32_t frame)
+int pvr_render_batch_descriptor(void *out,const struct pvr_render_texture_input *input,uint32_t frame,uint64_t image_address)
 {
     unsigned char d[80];
-    if(!out || !pvr_render_batch_frame_valid(frame) || !pvr_render_texture_descriptor(d,input))return 0;
+    if(!out || !pvr_render_batch_frame_valid(frame) || !pvr_render_texture_descriptor(d,input,image_address))return 0;
     /* pvr_arch_sampler.c maps Vulkan REPEAT, MIRRORED_REPEAT, CLAMP_TO_EDGE,
      * CLAMP_TO_BORDER and MIRROR_CLAMP_TO_EDGE to these hardware modes. The
      * border index stays zero, the zero-filled transparent-black entry. */
@@ -499,20 +530,28 @@ int pvr_render_batch_descriptor(void *out,const struct pvr_render_texture_input 
     }
     memcpy(out,d,80);return 1;
 }
-int pvr_render_batch_commands(void *payload,uint32_t width,uint32_t height,uint32_t frame,
-    const void *batches,uint32_t index_count)
+uint32_t pvr_render_batch_commands(void *payload,uint32_t width,uint32_t height,uint32_t frame,
+    const void *batches,uint32_t index_count,uint64_t vertex_address)
 {
     if(!payload || !batches || !pvr_render_batch_frame_valid(frame) || !width || !height ||
-        width>PVR_RENDER_TEXTURE_MAX_WIDTH || height>PVR_RENDER_TEXTURE_MAX_HEIGHT)return 0;
+        width>PVR_RENDER_SCREEN_SIZE || height>PVR_RENDER_SCREEN_SIZE)return 0;
     unsigned char *general=(unsigned char *)payload+8192;
-    uint32_t count=frame&31u,stream[PVR_RENDER_BATCH_VDM_STATE_BYTES/4+PVR_RENDER_BATCH_MAX*5+1],*w=stream;
-    struct pvr_render_batch b[PVR_RENDER_BATCH_MAX];
+    uint32_t count=pvr_render_batch_count(frame);
+    uint32_t vdm_bytes=PVR_RENDER_BATCH_VDM_STATE_BYTES+4u+count*PVR_RENDER_BATCH_VDM_DRAW_BYTES;
+    uint32_t ppp_base=PVR_RENDER_BATCH_VDM_OFFSET+vdm_bytes;
+    uint32_t *w=(uint32_t *)(general+PVR_RENDER_BATCH_VDM_OFFSET);
+    const struct pvr_render_batch *records=batches;
     for(uint32_t i=0;i<count;++i) {
-        memcpy(b+i,(const unsigned char *)batches+i*PVR_RENDER_BATCH_BYTES,sizeof(b[i]));
-        if(!pvr_render_batch_valid(b+i,index_count))return 0;
+        struct pvr_render_batch b;memcpy(&b,records+i,sizeof(b));
+        if(!pvr_render_batch_valid(&b,index_count))return 0;
     }
     for(uint32_t i=0;i<count;++i) {
-        uint32_t ppp[PVR_RENDER_BATCH_PPP_WORDS],s=b[i].state,blend=(s>>6)&7u;
+        /* WRITE staged these records at the high end of the region. The
+         * encoded PPP blocks grow from the low end. Since a PPP block is
+         * larger than a record and all blocks fit, its end can never pass
+         * the next unread record. Copy this one before replacing it. */
+        struct pvr_render_batch b;memcpy(&b,records+i,sizeof(b));
+        uint32_t ppp[PVR_RENDER_BATCH_PPP_WORDS],s=b.state,blend=(s>>6)&7u;
         memcpy(ppp,batch_ppp,sizeof(ppp));
         ppp[11]=0x80000000u|((width+15)/16-1);ppp[12]=(height+15)/16-1;
         ppp[13]=ppp[14]=half_bits(width);ppp[15]=ppp[16]=half_bits(height);
@@ -521,34 +560,33 @@ int pvr_render_batch_commands(void *payload,uint32_t width,uint32_t height,uint3
         ppp[1]=(ppp[1]&~(1u<<21))|((s&PVR_RENDER_BATCH_NO_COLOR)?1u<<21:0);
         ppp[2]=(ppp[2]&~((7u<<24)|(1u<<21)|(7u<<17)|255u)) | (blend?1u<<24:0) |
             ((s&PVR_RENDER_BATCH_DEPTH_WRITE)?0:1u<<21) | (s&7u)<<17 |
-            ((s&PVR_RENDER_BATCH_STENCIL)?b[i].stencil&255u:0);
+            ((s&PVR_RENDER_BATCH_STENCIL)?b.stencil&255u:0);
         if(s&PVR_RENDER_BATCH_STENCIL)
             ppp[3]=((s>>11)&7u)<<25 | ((s>>14)&7u)<<22 | ((s>>17)&7u)<<19 | ((s>>20)&7u)<<16 |
-                ((b[i].stencil>>8)&255u)<<8 | ((b[i].stencil>>16)&255u);
+                ((b.stencil>>8)&255u)<<8 | ((b.stencil>>16)&255u);
         ppp[5]=batch_pds_offset[blend];
         ppp[24]=(ppp[24]&~3u)|((s>>4)&3u);
-        uint32_t offset=PVR_RENDER_BATCH_PPP_OFFSET+i*PVR_RENDER_BATCH_PPP_STRIDE;
+        uint32_t offset=ppp_base+i*PVR_RENDER_BATCH_PPP_STRIDE;
         memcpy(general+offset,ppp,sizeof(ppp));
-        uint64_t state=PVR_RENDER_GENERAL_ADDRESS+offset,index=PVR_RENDER_TEXTURE_INDEX_ADDRESS+(uint64_t)b[i].first*2u;
+        uint64_t state=PVR_RENDER_GENERAL_ADDRESS+offset,index=vertex_address+PVR_RENDER_TEXTURE_VERTEX_BYTES+(uint64_t)b.first*2u;
         *w++=PVR_RENDER_BATCH_PPP_WORDS<<8 | (uint32_t)(state>>32);*w++=(uint32_t)state;
         if(!i){memcpy(w,texture_vdm+8,PVR_RENDER_BATCH_VDM_STATE_BYTES);w+=PVR_RENDER_BATCH_VDM_STATE_BYTES/4;}
         /* Indexed 16-bit triangle list with address and count present. */
-        *w++=UINT32_C(0x78020600) | (uint32_t)(index>>32);*w++=(uint32_t)index;*w++=b[i].count;
+        *w++=UINT32_C(0x78020600) | (uint32_t)(index>>32);*w++=(uint32_t)index;*w++=b.count;
     }
     *w++=UINT32_C(0xc0000000);
-    memcpy(general+PVR_RENDER_BATCH_VDM_OFFSET,stream,(size_t)(w-stream)*4);
-    return 1;
+    return vdm_bytes+count*PVR_RENDER_BATCH_PPP_STRIDE;
 }
-int pvr_render_batch_depth_job(uint32_t width,uint32_t height,struct pvr_render_job_image *job)
+int pvr_render_batch_depth_job(uint32_t width,uint32_t height,const struct pvr_render_texture_layout *l,struct pvr_render_job_image *job)
 {
-    if(!pvr_render_texture_depth_job(width,height,job))return 0;
+    if(!pvr_render_texture_depth_job(width,height,l,job))return 0;
     /* D32_SFLOAT_S8_UINT uses packed F64Z format. Depth and stencil share the
      * address and stride and are cleared by the background object; sloaden
      * and sstoreen stay clear, so neither is loaded or stored
      * (pvr_arch_job_render.c:958-1025). */
     uint64_t zls;memcpy(&zls,job->fragment+136,8);
     put64(job->fragment+136,zls|UINT64_C(3)<<25|UINT64_C(3)<<23);
-    put64(job->fragment+152,PVR_RENDER_DEPTH_ADDRESS);
+    put64(job->fragment+152,l->depth_address);
     uint32_t flags,stride;memcpy(&flags,job->fragment+464,4);memcpy(&stride,job->fragment+468,4);
     put32(job->fragment+464,flags|(1u<<8));put32(job->fragment+468,stride*2u);put32(job->fragment+472,stride*2u);
     put64(job->geometry+16,PVR_RENDER_BATCH_VDM_ADDRESS);
