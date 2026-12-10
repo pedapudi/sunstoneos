@@ -30,7 +30,7 @@ Native mappings, privileged reservation pools, cache maintenance, DMA0 services 
 2. Qualify full-capacity memory and device visibility, and physical range ownership with external-pool mapping.
 3. Cover restore temperature, lower DRAM points, card deployment and decoding of the boot0 memory configuration ([training restore open work](../designs/dram-training-restore.md#open-work)). Read the controller's row-hit and bank-conflict counters if documented.
 4. Establish physical static secondary-OFF ownership for the [native probe contract](../board-probe-contract.md).
-5. Qualify physical DMA and USB return.
+5. Qualify physical DMA and USB return. The OS DMA service first needs session facts ([DMA](#dma)).
 
 ## DMA
 
@@ -41,6 +41,8 @@ Native mappings, privileged reservation pools, cache maintenance, DMA0 services 
 The DMA0 RAM-copy service, DMA1 and IOMMU operations have no physical qualification; the one DMA0 copy run, `1793603527212274330-dcf070c1`, was refused before launch. Host checks pass for descriptor bounds, DMA0 admission, retained-allocation exclusion and IOMMU table construction. FreeRTOS emulator checks pass for DMA service ownership and cyclic shutdown ordering. DMA0 supports bounded descriptor chains, 35-bit addressing, polled and interrupt completion, copied and cyclic receive services.
 
 The DMA0 RAM-copy service needs physical channel, controller and data-access authority and transfer tests. DMA1 is blocked by an unresolved CPUS request and DRAM encoding. Native master exclusion, drain, installation and translation need physical evidence; no transfer above 4 GiB is qualified. DMA-engine load on the memory system needs a captured DMA session record. See [memory map](../memory-protection.md), [DMA](../dma.md), [IOMMU](../iommu.md) and [storage](storage.md) for the physical SD DMA reads.
+
+**No board session can run the OS DMA service.** `tools/session.py` refuses every image that links the service's record (symbol `os_dma_profile`, defined in `apps/os/dma.c`), because `tools/session-facts.json` pins no facts for the DMA service record or its physical authority. The DMA client entry points, the RAM-copy catalogue and the `dma-events` application have therefore never run on the board; only host and emulator checks cover them. Close this gap when an application first needs DMA: pin the DMA0 authority and service record in the session facts, then qualify the service with one returning run of an image that uses it.
 
 ## Evidence
 

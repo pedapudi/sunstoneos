@@ -752,18 +752,24 @@ void dma_service_irq_notify_from_isr(struct dma_service *s,int mask_ok,BaseType_
     vTaskNotifyGiveFromISR(s->worker,woken);
     if(s->retirement_mask)taskEXIT_CRITICAL_FROM_ISR(saved);
 }
+/* Each client entry point asks this before it enters a critical section: the kernel reports a core that holds one
+ * as suspended (kernel/scheduler/freertos.c, ssKernelSchedulerState). */
+static int scheduler_running(void)
+{
+    return xTaskGetSchedulerState() == taskSCHEDULER_RUNNING;
+}
 static struct dma_service_client *caller(struct dma_service *s,unsigned *slot)
 {
     if (!s || s != instance || !s->initialized ||
         atomic_load_explicit(&s->activation_state,memory_order_acquire)!=SERVICE_ACTIVE ||
-        atomic_load_explicit(&s->quiesce_requested,memory_order_acquire) ||
-        xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) return NULL;
+        atomic_load_explicit(&s->quiesce_requested,memory_order_acquire)) return NULL;
     TaskHandle_t task=xTaskGetCurrentTaskHandle();
     for (unsigned i=0;i<DMA_SERVICE_CLIENTS;++i) if (s->clients[i].task == task) { *slot=i; return &s->clients[i]; }
     return NULL;
 }
 int dma_service_copy_period(struct dma_service *s,unsigned job,uint64_t ticket,void *out,size_t bytes)
 {
+    if(!scheduler_running())return 0;
     unsigned slot;struct dma_service_client *client=caller(s,&slot);
     if(!client || client->pending || job>=s->job_count || !out || !bytes ||
        !(client->jobs&(UINT32_C(1)<<job)) || (uintptr_t)out>UINTPTR_MAX-bytes ||
@@ -783,7 +789,7 @@ int dma_service_copy_period(struct dma_service *s,unsigned job,uint64_t ticket,v
 }
 int dma_service_send(struct dma_service *s,const struct dma_service_request *request,TickType_t wait,uint64_t *ticket)
 {
-    if (!request || !ticket || wait == portMAX_DELAY) return 0;
+    if (!request || !ticket || wait == portMAX_DELAY || !scheduler_running()) return 0;
     unsigned slot;
     /* Only an opted-in returning service needs to serialize admission against
      * retirement. Never hold the kernel critical section across a queue wait. */
@@ -823,11 +829,10 @@ int dma_service_send(struct dma_service *s,const struct dma_service_request *req
 }
 int dma_service_collect(struct dma_service *s,uint64_t ticket,struct dma_service_reply *out,TickType_t wait)
 {
-    if (!out || !ticket || wait == portMAX_DELAY) return 0;
+    if (!out || !ticket || wait == portMAX_DELAY || !scheduler_running()) return 0;
     unsigned slot;
     struct dma_service_client *c=caller(s,&slot);
     if(!c && s && s==instance && s->initialized && s->retirement_ticket==ticket &&
-       xTaskGetSchedulerState()==taskSCHEDULER_RUNNING &&
        s->retirement_client<DMA_SERVICE_CLIENTS &&
        s->clients[s->retirement_client].task==xTaskGetCurrentTaskHandle())
         c=&s->clients[s->retirement_client];
