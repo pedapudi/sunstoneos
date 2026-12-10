@@ -811,6 +811,7 @@ struct net_sock *net_tcp_accept(struct net_sock *l)
     l->acc_head = s->acc_next;
     if (!l->acc_head)
         l->acc_tail = NULL;
+    s->app = l->app;
     return s;
 }
 
@@ -888,3 +889,5 @@ struct ss_shared *net_sock_shared(struct net_sock *s, uint8_t **tx, uint8_t **rx
 
 struct stcp_conn *net_sock_tcp(struct net_sock *s) { return s->c; }
 uint16_t net_sock_port(const struct net_sock *s) { return s->lport; }
+void net_sock_set_app(struct net_sock *s, void *app) { s->app = app; }
+void *net_sock_app(const struct net_sock *s) { return s->app; }

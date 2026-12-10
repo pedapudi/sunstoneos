@@ -7,7 +7,7 @@
  */
 #include "pvr_gpu_stop.h"
 #include "pvr_gpu_crumb.h"
-#include "a733_range.h"
+#include "pvr_internal.h"
 #include <string.h>
 
 enum { POLL, WRITE, IRQ_READ, IRQ_CLEAR };
@@ -99,8 +99,7 @@ static int clock_now(struct pvr_gpu_stop *s, uint64_t *now)
     if (*now>=s->deadline) { fail(s,PVR_GPU_STOP_TIMEOUT); return 0; }
     return 1;
 }
-static void put32(unsigned char *p, uint32_t value)
-{ for(unsigned i=0;i<4;++i)p[i]=(unsigned char)(value>>(8*i)); }
+#define put32 pvr_put32
 enum pvr_gpu_stop_result pvr_gpu_stop_poll(struct pvr_gpu_stop *s)
 {
     if (!s) return PVR_GPU_STOP_INVALID;

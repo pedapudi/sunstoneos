@@ -62,6 +62,13 @@
 #else
 #define OS_WITH_TLBI(...)
 #endif
+/* The SSH service (apps/os/ssh.c, include/sunstone_ssh.h): an image links it when its application lists
+ * sunstone-a733-os-ssh in LIBRARIES. */
+#ifdef SUNSTONE_A733_OS_SSH
+#define OS_WITH_SSH(...) __VA_ARGS__
+#else
+#define OS_WITH_SSH(...)
+#endif
 /* The write-capable image's SD0 owner task (apps/os/sd_owner.c, linked with SUNSTONE_A733_OS_SD_WRITE). */
 #ifdef SUNSTONE_A733_OS_SD_WRITE
 #define OS_WITH_SD_WRITE(...) __VA_ARGS__
@@ -120,7 +127,8 @@
     X("video-decode", os_video_decode, os_video_decode_start, OS_WITH_VIDEO_DECODE, 1) \
     X("video-encode", os_video_encode, os_video_encode_start, OS_WITH_VIDEO_ENCODE, 1) \
     X("gpu-queue", os_gpu_queue, os_gpu_queue_start_entry, OS_WITH_GPU, 1) \
-    X("sd", os_sd, os_sd_start, OS_WITH_SD_WRITE, 1)
+    X("sd", os_sd, os_sd_start, OS_WITH_SD_WRITE, 1) \
+    X("ssh", os_ssh, os_ssh_start, OS_WITH_SSH, 0)
 
 /* X(NAME, name, window_us, grant, with): a task the supervisor watches, after the board's five and the application
  * (OS_SERVICE_NAME, in this order). It must report within window_us, and only when the session grants every service in

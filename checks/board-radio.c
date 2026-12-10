@@ -432,6 +432,11 @@ struct net_sock *net_tcp_connect(struct net *n,uint32_t addr,uint16_t port,const
     const unsigned peer=addr==ipv4(lan_address)&&port==LAN_PORT?PEER_LOCAL:addr==ipv4(answer)&&port==DATA_PORT?PEER_HTTP:0u;
     assert(peer);return sock_open(peer,o->tx_size,o->rx_size);
 }
+/* The OS services' socket calls (radio.c owner_calls): no service posts one in these builds. */
+struct net_sock *net_tcp_listen(struct net *n,uint16_t port,const struct net_sock_opts *o,unsigned backlog)
+{(void)n;(void)port;(void)o;(void)backlog;assert(0);return NULL;}
+struct net_sock *net_tcp_accept(struct net_sock *listener){(void)listener;assert(0);return NULL;}
+void net_sock_set_app(struct net_sock *s,void *app){(void)s;(void)app;assert(0);}
 struct ss_shared *net_sock_shared(struct net_sock *s,uint8_t **tx,uint8_t **rx)
 {assert(s&&s==net_open);*tx=s->tx;*rx=s->rx;return &s->sh;}
 void net_notify(struct net *n,struct net_sock *s){assert(n==&fake_net&&s&&s==net_open);++net_notifies;}

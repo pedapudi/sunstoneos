@@ -4,7 +4,7 @@
  * See LICENSE.pvr for retained terms.
  */
 #include "pvr_gpu_vm.h"
-#include "a733_range.h"
+#include "pvr_internal.h"
 #include <string.h>
 
 #define VA_LIMIT (UINT64_C(1) << 40)
@@ -70,10 +70,7 @@ static int outputs_separate(const struct pvr_gpu_vm_tables *t, void *context,
         a733_extents_disjoint_prechecked((uintptr_t)t->cpu, t->bytes, (uintptr_t)input, bytes) &&
         a733_extents_disjoint_prechecked((uintptr_t)context, PVR_GPU_VM_CONTEXT_BYTES, (uintptr_t)input, bytes);
 }
-static void put(unsigned char *p, uint64_t value, unsigned n)
-{
-    for (unsigned i = 0; i < n; ++i) p[i] = (unsigned char)(value >> (i * 8));
-}
+#define put pvr_putn
 static uint64_t flags(uint32_t f)
 {
     return ((uint64_t)(f & 7) << 1) | (f & PVR_GPU_VM_FW_PROTECT ? UINT64_C(1) << 62 : 0) | 1;

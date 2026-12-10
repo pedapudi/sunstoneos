@@ -21,6 +21,9 @@ enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN }
 /* The network task runs in the owner's event-driven passes and serves the local and HTTP exchanges. Without the
  * radio's interrupt there is no network: a full station refuses its client (board_radio_client_poll). */
 static int task_ready(struct board_radio *r);
+#ifdef SUNSTONE_A733_RADIO_IRQ
+static struct board_radio *call_radio; /* the one radio whose owner performs the services' calls (owner_calls) */
+#endif
 #endif
 #ifdef SUNSTONE_A733_RADIO_IRQ
 #include "sunstone_deadline.h"
@@ -128,6 +131,7 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
     if(c->data&&(!c->address||!c->data_request||!c->data_request_bytes||c->data_request_bytes>SUNSTONE_NET_BYTES||
         !c->data_body_bytes||c->startup_deadline_us<=DATA_CLOSE_BOUND_US+ADDRESS_FENCE_BOUND_US))return 0;
     if(c->lan&&!c->data)return 0;
+    if(c->serve&&(!c->address||c->data))return 0;
     if(staged&&(!c->report_memory.release||!c->scan_timeout_us))return 0;
     if(!c->shared||!c->shared->used||!c->admit||!c->chip_id||!c->chip_id->secure_read_record||
         !c->recovery_state||!a733_ranges_disjoint(r,sizeof(*r),c->recovery_state,sizeof(*c->recovery_state))||
@@ -176,6 +180,7 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
         !a733_radio_session_init(&r->session,&r->platform,&p->session))return 0;
 #ifdef SUNSTONE_A733_RADIO_IRQ
     if(!a733_radio_events_init(&r->events,&r->platform,p->session.owner_task))return 0;
+    atomic_init(&r->call_head,NULL);call_radio=r;
 #endif
     r->constructed=1;atomic_store_explicit(&r->failed,0,memory_order_release);return 1;
 }
@@ -1245,9 +1250,12 @@ static void station_poll(struct board_radio *r)
 static enum board_radio_result address_poll(struct board_radio *r,uint64_t now)
 {
     address_refill(r);
-    if(now>=r->operation_deadline){address_record(r,AIC8800_ADDRESS_DEADLINE|(r->address_offline?AIC8800_ADDRESS_PUBLISHED:0u));
-        return retain(r);}
-    if(!atomic_load_explicit(&r->address_result,memory_order_acquire))return publish(r,BOARD_RADIO_PENDING);
+    const int resolved=atomic_load_explicit(&r->address_result,memory_order_acquire)!=0;
+    /* The serve stage's bound is its normal end once the resolve has replied. */
+    if(now>=r->operation_deadline&&!(r->config.serve&&resolved)){
+        address_record(r,AIC8800_ADDRESS_DEADLINE|(r->address_offline?AIC8800_ADDRESS_PUBLISHED:0u));return retain(r);}
+    if(!resolved)return publish(r,BOARD_RADIO_PENDING);
+    if(r->config.serve&&now<r->operation_deadline&&!r->address_offline)return publish(r,BOARD_RADIO_PENDING);
     /* The data stage: a resolved address is followed by the client's exchange, and the fence waits for its end. */
     if(r->config.data&&atomic_load_explicit(&r->address_resolved,memory_order_acquire)){
         station_poll(r);
@@ -1316,6 +1324,78 @@ static void owner_serve(struct board_radio *r)
         break;
     }
     d->next=0; /* a pass sends what the operation produced */
+}
+/* Owner: the OS services' calls (sunstone_net.h struct sunstone_net_call). Entropy is served whenever the reservoir
+ * holds bytes; the socket calls once the network task runs (live). A call that cannot be performed yet stays pending in
+ * posting order, and its service waits for the notification. */
+static void call_done(struct sunstone_net_call *c,int result)
+{
+    c->result=result;
+    TaskHandle_t task=c->task;
+    atomic_store_explicit(&c->state,SUNSTONE_NET_CALL_DONE,memory_order_release); /* the caller may reuse c from here */
+    xTaskNotifyGive(task);
+}
+static void owner_calls(struct board_radio *r,int live)
+{
+    struct sunstone_net_call *taken=atomic_exchange_explicit(&r->call_head,NULL,memory_order_acquire),*order=NULL;
+    while(taken){struct sunstone_net_call *next=taken->next;taken->next=order;order=taken;taken=next;}
+    struct sunstone_net_call **tail=&r->call_pending;
+    while(*tail)tail=&(*tail)->next;
+    *tail=order;
+    struct aic8800_netdev *d=&r->session.netdev;
+    const int network=live&&d->initialized&&!d->failed&&!d->parked;
+    for(struct sunstone_net_call **p=&r->call_pending,*c;(c=*p);){
+        int done=0,result=0;
+        if(c->op==SUNSTONE_NET_CALL_ENTROPY){
+            while(c->entropy_done<c->entropy_bytes&&os_ce_entropy_bytes){
+                size_t n=c->entropy_bytes-c->entropy_done;if(n>4u)n=4u;
+                if(!os_ce_entropy_bytes(NULL,c->entropy+c->entropy_done,n))break;
+                c->entropy_done+=n;
+            }
+            if(c->entropy_done==c->entropy_bytes){
+                const struct aic8800_data *t=r->session.transport.data;
+                c->rx_frames=t?t->rx_mpdus:0;c->rx_rssi_sum=t?t->rx_rssi_sum:0;
+                done=result=1;
+            }else if(!os_ce_entropy_bytes)done=1;
+        }else if(network&&(c->op!=SUNSTONE_NET_CALL_UDP||net_address(d->net))){
+            done=1;
+            const struct net_sock_opts o={.tx_size=c->ring_bytes,.rx_size=c->ring_bytes,.nodelay=1};
+            struct net_sock *s=NULL;
+            switch(c->op){
+            case SUNSTONE_NET_CALL_LISTEN:
+                s=net_tcp_listen(d->net,c->port,&o,c->backlog);
+                if(s)net_sock_set_app(s,c->task);
+                break;
+            case SUNSTONE_NET_CALL_ACCEPT:s=c->sock?net_tcp_accept(c->sock):NULL;break;
+            case SUNSTONE_NET_CALL_CLOSE:if(c->sock)net_sock_close(c->sock);result=1;break;
+            case SUNSTONE_NET_CALL_UDP:
+                s=net_udp_open(d->net,0,&o);
+                if(s)net_sock_set_app(s,c->task);
+                break;
+            default:break;
+            }
+            if(s){c->sock=s;c->shared=net_sock_shared(s,&c->tx,&c->rx);result=1;}
+            d->next=0; /* a pass sends what the call produced */
+        }
+        if(!done){p=&c->next;continue;}
+        *p=c->next;c->run=r->config.lan_run;call_done(c,result);
+    }
+}
+int sunstone_net_call_post(struct sunstone_net_call *c)
+{
+    struct board_radio *r=call_radio;
+    if(!r||!c||!c->task)return 0;
+    atomic_store_explicit(&c->state,SUNSTONE_NET_CALL_POSTED,memory_order_relaxed);
+    struct sunstone_net_call *head=atomic_load_explicit(&r->call_head,memory_order_relaxed);
+    do c->next=head;
+    while(!atomic_compare_exchange_weak_explicit(&r->call_head,&head,c,memory_order_release,memory_order_relaxed));
+    xTaskNotifyGive(r->events.owner);
+    return 1;
+}
+void sunstone_net_call_notify(struct net_sock *s)
+{
+    struct board_radio *r=call_radio;
+    if(r&&s)net_notify(r->session.netdev.net,s);
 }
 /* Client: an operation for the owner, which a task notification wakes. */
 static void client_post(struct board_radio *r,unsigned op)
@@ -1524,6 +1604,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
     }
 #ifdef SUNSTONE_A733_RADIO_IRQ
     if(r->stage==ONLINE&&result==A733_SESSION_NETWORK)owner_serve(r);
+    owner_calls(r,r->stage==ONLINE&&result==A733_SESSION_NETWORK);
 #endif
     if(r->stage==ONLINE&&r->config.address)return address_poll(r,now);
     if(r->stage==ONLINE){
@@ -1601,7 +1682,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
                  * data stage's bound is the startup deadline; the runtime lease renews inside it. */
                 if(!r->address_started){
                     r->address_started=1;r->operation_deadline=r->config.data?r->config.startup_deadline_us:
-                        bounded_deadline(r,now,r->config.address_timeout_us);
+                        r->config.serve?r->config.startup_deadline_us:bounded_deadline(r,now,r->config.address_timeout_us);
                 }
                 /* The network attaches once the transport is idle and the owner holds the words for the network's
                  * secret; until then each pass tries again. */
@@ -1793,6 +1874,7 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
             .data=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_DATA,
             .data_request=data_request,.data_request_bytes=sizeof(data_request)-1u,.data_body_bytes=DATA_BODY_BYTES,
             .lan=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_DATA,
+            .serve=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_SERVE,
             .resolve_timeout=(TickType_t)f->client_timeout_ticks,
             .enumeration_only=board_radio_profile_stage_limit(f)!=BOARD_RADIO_STAGE_SCAN&&
                 !board_radio_stage_associates(board_radio_profile_stage_limit(f)),

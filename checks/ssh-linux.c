@@ -1,0 +1,295 @@
+/* Host driver of the SSH engine (network/ssh) for checks/ssh.py: serves it on a TCP socket of the loopback interface
+ * so that the host's OpenSSH client can connect. One thread, poll(2), no blocking call but poll.
+ *
+ *   ssh-linux --port-file FILE --authorized-keys FILE [--grace-ms N] [--window BYTES] [--sftp-root DIR]
+ *
+ * With --sftp-root, SFTP serves DIR through POSIX calls with the board's file service's rules: a file open for writing
+ * accepts writes only at its end, and a rename may replace its target.
+ *
+ * The listening port is written to FILE once the socket listens. The authorized keys file is read at each
+ * authentication. The engine's log lines go to standard error. */
+#include "../network/ssh/ssh.h"
+
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/random.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+static uint64_t now_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+
+static void *zalloc(void *ctx, size_t n) { (void)ctx; return calloc(1, n); }
+static void release(void *ctx, void *p, size_t n) { (void)ctx; (void)n; free(p); }
+static int entropy(void *ctx, uint8_t out[32]) { (void)ctx; return getrandom(out, 32, 0) == 32; }
+
+static const char *keys_path;
+static uint8_t *keys;
+static int authorized_keys(void *ctx, const uint8_t **data, size_t *n)
+{
+    (void)ctx;
+    free(keys);
+    keys = NULL;
+    FILE *f = fopen(keys_path, "rb");
+    if (!f) return 0;
+    keys = malloc(1 << 20);
+    size_t len = keys ? fread(keys, 1, 1 << 20, f) : 0;
+    fclose(f);
+    *data = keys;
+    *n = len;
+    return keys != NULL;
+}
+static void log_line(void *ctx, const char *line) { (void)ctx; fprintf(stderr, "ssh: %s\n", line); }
+
+
+static const char *root;
+static DIR *dirs[64];
+
+static void host_path(const char *path, char out[PATH_MAX])
+{
+    snprintf(out, PATH_MAX, "%s%s", root, path);
+}
+
+static void to_stat(const struct stat *s, struct ssh_fs_stat *st)
+{
+    *st = (struct ssh_fs_stat){ .size = (uint64_t)s->st_size, .mtime = (uint64_t)s->st_mtime,
+                                .directory = S_ISDIR(s->st_mode), .has_mtime = true };
+}
+
+static int fs_open(void *ctx, const char *path, unsigned flags)
+{
+    (void)ctx;
+    char p[PATH_MAX];
+    host_path(path, p);
+    int o = (flags & SSH_FS_WRITE) ? ((flags & SSH_FS_READ) ? O_RDWR : O_WRONLY) : O_RDONLY;
+    if (flags & SSH_FS_CREATE) o |= O_CREAT;
+    if (flags & SSH_FS_TRUNCATE) o |= O_TRUNC;
+    if (flags & SSH_FS_EXCLUSIVE) o |= O_EXCL;
+    int fd = open(p, o, 0644);
+    return fd < 0 ? -errno : fd;
+}
+
+static long fs_read(void *ctx, int fd, uint64_t off, void *data, size_t n)
+{
+    (void)ctx;
+    ssize_t r = pread(fd, data, n, (off_t)off);
+    return r < 0 ? -errno : r;
+}
+
+static long fs_write(void *ctx, int fd, uint64_t off, const void *data, size_t n)
+{
+    (void)ctx;
+    struct stat s;
+    if (fstat(fd, &s)) return -errno;
+    if ((uint64_t)s.st_size != off) return -ENOTSUP;   /* The board's files are append-only. */
+    ssize_t r = pwrite(fd, data, n, (off_t)off);
+    return r < 0 ? -errno : r;
+}
+
+static int fs_close(void *ctx, int fd) { (void)ctx; return close(fd) ? -errno : 0; }
+
+static int fs_stat(void *ctx, const char *path, struct ssh_fs_stat *st)
+{
+    (void)ctx;
+    char p[PATH_MAX];
+    struct stat s;
+    host_path(path, p);
+    if (stat(p, &s)) return -errno;
+    to_stat(&s, st);
+    return 0;
+}
+
+static int fs_fstat(void *ctx, int fd, struct ssh_fs_stat *st)
+{
+    (void)ctx;
+    struct stat s;
+    if (fstat(fd, &s)) return -errno;
+    to_stat(&s, st);
+    return 0;
+}
+
+static int fs_opendir(void *ctx, const char *path)
+{
+    (void)ctx;
+    char p[PATH_MAX];
+    host_path(path, p);
+    unsigned i = 0;
+    while (i < 64 && dirs[i]) i++;
+    if (i == 64) return -EMFILE;
+    dirs[i] = opendir(p);
+    return dirs[i] ? (int)i : -errno;
+}
+
+static int fs_readdir(void *ctx, int dir, char *name, size_t cap, struct ssh_fs_stat *st)
+{
+    (void)ctx;
+    struct dirent *e;
+    while ((e = readdir(dirs[dir]))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(name, cap, "%s", e->d_name);
+        struct stat s;
+        if (fstatat(dirfd(dirs[dir]), e->d_name, &s, 0)) return -errno;
+        to_stat(&s, st);
+        return 1;
+    }
+    return 0;
+}
+
+static int fs_closedir(void *ctx, int dir) { (void)ctx; closedir(dirs[dir]); dirs[dir] = NULL; return 0; }
+
+static int fs_path_op(const char *path, int (*op)(const char *))
+{
+    char p[PATH_MAX];
+    host_path(path, p);
+    return op(p) ? -errno : 0;
+}
+static int mkdir_755(const char *p) { return mkdir(p, 0755); }
+static int fs_remove(void *ctx, const char *path) { (void)ctx; return fs_path_op(path, unlink); }
+static int fs_mkdir(void *ctx, const char *path) { (void)ctx; return fs_path_op(path, mkdir_755); }
+static int fs_rmdir(void *ctx, const char *path) { (void)ctx; return fs_path_op(path, rmdir); }
+static int fs_rename(void *ctx, const char *from, const char *to)
+{
+    (void)ctx;
+    char a[PATH_MAX], b[PATH_MAX];
+    host_path(from, a);
+    host_path(to, b);
+    return rename(a, b) ? -errno : 0;
+}
+
+static const struct ssh_fs host_fs = { fs_open, fs_read, fs_write, fs_close, fs_stat, fs_fstat, fs_opendir,
+                                       fs_readdir, fs_closedir, fs_remove, fs_mkdir, fs_rmdir, fs_rename, NULL };
+
+struct client {
+    int fd;
+    struct ssh_conn *conn;
+    uint8_t pending[65536];     /* Bytes read and not yet taken by the engine. */
+    size_t pending_off, pending_len;
+    bool eof;
+};
+
+/* Moves bytes until nothing more moves; returns the connection's next deadline. */
+static uint64_t service(struct client *k)
+{
+    for (;;) {
+        bool moved = false;
+        uint64_t t = now_us();
+        if (k->pending_len) {
+            size_t used = ssh_conn_input(k->conn, k->pending + k->pending_off, k->pending_len, t);
+            k->pending_off += used;
+            k->pending_len -= used;
+            moved |= used > 0;
+        }
+        if (k->eof && !k->pending_len && !ssh_conn_done(k->conn)) ssh_conn_eof(k->conn, t);
+        uint64_t next = ssh_conn_poll(k->conn, t);
+        const uint8_t *out;
+        size_t n = ssh_conn_output(k->conn, &out);
+        if (n) {
+            ssize_t sent = send(k->fd, out, n, MSG_NOSIGNAL | MSG_DONTWAIT);
+            if (sent > 0) { ssh_conn_sent(k->conn, (size_t)sent); moved = true; }
+            else if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) { ssh_conn_eof(k->conn, t); k->eof = true; }
+        }
+        if (!moved) return next;
+    }
+}
+
+int main(int argc, char **argv)
+{
+    const char *port_file = NULL;
+    struct ssh_config config = { 0 };
+    for (int i = 1; i + 1 < argc; i += 2) {
+        if (!strcmp(argv[i], "--port-file")) port_file = argv[i + 1];
+        else if (!strcmp(argv[i], "--authorized-keys")) keys_path = argv[i + 1];
+        else if (!strcmp(argv[i], "--grace-ms")) config.login_grace_us = strtoull(argv[i + 1], NULL, 10) * 1000;
+        else if (!strcmp(argv[i], "--window")) config.channel_window = (uint32_t)strtoul(argv[i + 1], NULL, 10);
+        else if (!strcmp(argv[i], "--sftp-root")) { root = argv[i + 1]; config.fs = &host_fs; }
+        else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
+    }
+    if (!port_file || !keys_path) { fprintf(stderr, "usage: see the file's comment\n"); return 2; }
+    struct ssh_env env = { zalloc, release, entropy, authorized_keys, log_line, NULL };
+    struct ssh_server *server = ssh_server_create(&env, &config);
+    if (!server) { fprintf(stderr, "server create failed\n"); return 1; }
+
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t alen = sizeof a;
+    if (bind(lfd, (struct sockaddr *)&a, sizeof a) || listen(lfd, 8) || getsockname(lfd, (struct sockaddr *)&a, &alen)) {
+        perror("listen");
+        return 1;
+    }
+    FILE *pf = fopen(port_file, "w");
+    if (!pf) { perror(port_file); return 1; }
+    fprintf(pf, "%u\n", ntohs(a.sin_port));
+    fclose(pf);
+
+    struct client *clients[64] = { 0 };   /* The host check opens a few connections at a time. */
+    for (;;) {
+        struct pollfd fds[65];
+        unsigned nfds = 0;
+        uint64_t next = UINT64_MAX;
+        fds[nfds++] = (struct pollfd){ .fd = lfd, .events = POLLIN };
+        for (unsigned i = 0; i < 64; i++) {
+            struct client *k = clients[i];
+            if (!k) continue;
+            uint64_t d = service(k);
+            const uint8_t *out;
+            size_t pending_out = ssh_conn_output(k->conn, &out);
+            if ((ssh_conn_done(k->conn) && !pending_out) || (k->eof && ssh_conn_done(k->conn))) {
+                close(k->fd);
+                ssh_conn_free(k->conn);
+                free(k);
+                clients[i] = NULL;
+                continue;
+            }
+            if (d < next) next = d;
+            short ev = 0;
+            if (!k->pending_len && !k->eof) ev |= POLLIN;
+            if (pending_out) ev |= POLLOUT;
+            fds[nfds++] = (struct pollfd){ .fd = k->fd, .events = ev };
+        }
+        int timeout = -1;
+        if (next != UINT64_MAX) {
+            uint64_t t = now_us();
+            timeout = next <= t ? 0 : (int)((next - t + 999) / 1000);
+        }
+        if (poll(fds, nfds, timeout) < 0 && errno != EINTR) { perror("poll"); return 1; }
+        if (fds[0].revents & POLLIN) {
+            int fd = accept(lfd, NULL, NULL);
+            unsigned slot = 0;
+            while (slot < 64 && clients[slot]) slot++;
+            if (fd >= 0 && slot < 64) {
+                int one = 1;
+                setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+                fcntl(fd, F_SETFL, O_NONBLOCK);
+                struct client *k = calloc(1, sizeof *k);
+                k->fd = fd;
+                k->conn = ssh_conn_open(server, now_us());
+                clients[slot] = k;
+            } else if (fd >= 0) close(fd);
+        }
+        for (unsigned i = 0, f = 1; i < 64; i++) {
+            struct client *k = clients[i];
+            if (!k || f >= nfds || fds[f].fd != k->fd) continue;
+            short re = fds[f++].revents;
+            if ((re & (POLLIN | POLLHUP | POLLERR)) && !k->pending_len && !k->eof) {
+                ssize_t n = recv(k->fd, k->pending, sizeof k->pending, MSG_DONTWAIT);
+                if (n > 0) { k->pending_off = 0; k->pending_len = (size_t)n; }
+                else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) k->eof = true;
+            }
+        }
+    }
+}

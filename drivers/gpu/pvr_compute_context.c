@@ -4,17 +4,8 @@
  * Copyright (c) 2023 Imagination Technologies Ltd. See LICENSE.pvr.
  */
 #include "pvr_compute_context.h"
-#include "a733_range.h"
+#include "pvr_internal.h"
 #include <string.h>
-
-static uint64_t get(const unsigned char *p, unsigned bytes)
-{
-    uint64_t value = 0;
-    for (unsigned i = 0; i < bytes; ++i) value |= (uint64_t)p[i] << (8 * i);
-    return value;
-}
-static void put(unsigned char *p, uint64_t value, unsigned bytes)
-{ for (unsigned i = 0; i < bytes; ++i) p[i] = (unsigned char)(value >> (8 * i)); }
 
 int pvr_compute_context_build(const struct pvr_compute_config *c,
     const struct pvr_compute_buffer b[PVR_COMPUTE_REGIONS])
@@ -32,34 +23,22 @@ int pvr_compute_context_build(const struct pvr_compute_config *c,
             if (x->bytes < 256 || x->bytes > PVR_CCCB_MAX_BYTES || (x->bytes & (x->bytes - 1))) return 0;
         } else if (x->bytes != required[i]) return 0;
         unsigned align = i == PVR_COMPUTE_STATE ? 4 : 8;
-        if ((x->address & (align - 1)) || x->address < UINT32_C(0xc0000000) ||
-            (uint64_t)x->address + x->bytes > UINT64_C(0xc1000000)) return 0;
+        if (!pvr_fw_heap_valid(x->address, x->bytes, align)) return 0;
         for (unsigned j = 0; j < i; ++j) {
             if (!a733_extents_disjoint_prechecked((uintptr_t)x->cpu, x->bytes, (uintptr_t)b[j].cpu, b[j].bytes) ||
                 !((uint64_t)x->address + x->bytes <= b[j].address ||
                   (uint64_t)b[j].address + b[j].bytes <= x->address)) return 0;
         }
     }
-    const unsigned char *vm = b[PVR_COMPUTE_VM].cpu;
-    uint64_t catalogue = get(vm, 8);
-    if (!catalogue || (catalogue & 4095) || catalogue >= (UINT64_C(1) << 36) ||
-        (catalogue >= 0x1fc00000 && catalogue < 0x1fc04000) ||
-        get(vm + 8, 4) != UINT32_MAX) return 0;
-    for (unsigned i = 12; i < PVR_GPU_VM_CONTEXT_BYTES; ++i) if (vm[i]) return 0;
+    if (!pvr_fw_vm_record_valid(b[PVR_COMPUTE_VM].cpu)) return 0;
 
     unsigned char *context = b[PVR_COMPUTE_CONTEXT].cpu;
     memset(context, 0, PVR_COMPUTE_CONTEXT_BYTES);
     memset(b[PVR_COMPUTE_STATE].cpu, 0, PVR_COMPUTE_STATE_BYTES);
-    put(context, b[PVR_COMPUTE_CONTROL].address, 4);
-    put(context + 4, b[PVR_COMPUTE_COMMANDS].address, 4);
-    put(context + 24, b[PVR_COMPUTE_STATE].address, 4);
-    put(context + 32, c->priority, 4);
-    put(context + 60, 4, 4); /* Compute data master. */
-    put(context + 104, 30000, 4); /* Firmware hardware-recovery limit in ms. */
-    put(context + 136, b[PVR_COMPUTE_VM].address, 4);
-    put(context + 140, c->context_id, 4);
-    put(context + 144, c->owner_id, 4);
+    pvr_fw_common_context_fill(context, b[PVR_COMPUTE_CONTROL].address,
+        b[PVR_COMPUTE_COMMANDS].address, b[PVR_COMPUTE_STATE].address, c->priority, 4,
+        b[PVR_COMPUTE_VM].address, c->context_id, c->owner_id);
     for (unsigned i = 0; i < PVR_COMPUTE_SWITCH_REGISTERS; ++i)
-        put(context + 152 + 8 * i, c->switch_registers[i], 8);
+        pvr_put64(context + 152 + 8 * i, c->switch_registers[i]);
     return 1;
 }
