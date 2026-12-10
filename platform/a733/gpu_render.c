@@ -23,7 +23,7 @@
 #define STEP_BYTES (64u * 1024u)
 #define RING_BYTES 2048u
 enum { IDLE, COPY, BUILD, PUBLISH, RECORDS, CLEAN, FLUSH, FORMAT_GEOMETRY, FORMAT_FRAGMENT, SUBMIT, TAIL,
-       RENDER, INVALIDATE, DONE, FAILED };
+       RENDER, INVALIDATE, RELEASE, UNMAP, FAILED };
 /* Object offsets: context 680 bytes with geometry state 160 and fragment
  * state 32 (pvr_render_context.h), 32-byte ring controls and memory context,
  * HWRT common 88 and data 384 bytes at 64-byte alignment, 64-byte free-list
@@ -37,6 +37,15 @@ enum { LOCAL_ID = 1, GLOBAL_ID = 2 };
 /* The frame's value on each timeline: geometry one; fragment one at the
  * partial render and two at the fragment command (pvr_render_job.c). */
 #define FRAME 1u
+/* After its frame each replay releases its firmware objects as drm/imagination
+ * destroys them, with the CLEANUP command and a wait for its return
+ * (pvr_fw_structure_cleanup): the fragment and geometry contexts
+ * (pvr_queue_cleanup_fw_context), the HWRT data last to first
+ * (pvr_hwrt_dataset_release), then the free lists the data name
+ * (pvr_free_list_release). The next replay builds them again. */
+static const struct { uint32_t type, offset; } cleanups[] = {
+    {0, CONTEXT + 152}, {0, CONTEXT}, {1, HWRT_DATA + 384}, {1, HWRT_DATA}, {2, LOCAL_LIST}, {2, GLOBAL_LIST}};
+enum { RETURN_EXECUTED = 1, RETURN_BUSY = 2 };
 
 static struct a733_gpu_render *instance;
 static uint64_t counter(void)
@@ -88,7 +97,7 @@ uint64_t a733_gpu_render_wake(const struct a733_gpu_render *r, uint64_t now)
     return r->deadline;
 }
 uint64_t a733_gpu_render_completed(const struct a733_gpu_render *r)
-{ return atomic_load_explicit(&r->state, memory_order_acquire) == A733_GPU_RENDER_DONE; }
+{ return atomic_load_explicit(&r->completed, memory_order_acquire); }
 /* Busy until a step reports that it waits for the firmware: the worker then
  * sleeps until an interrupt or the deadline. A step that waits has an
  * interrupting command outstanding (the submitted MMU flush, the kicked
@@ -105,7 +114,9 @@ static void finish(struct a733_gpu_render *r, unsigned result, unsigned detail, 
 {
     r->result.result = (uint16_t)result; r->result.detail = (uint16_t)detail;
     r->line = line;
-    atomic_store_explicit(&r->state, result == GPU_QUEUE_OK ? A733_GPU_RENDER_DONE : A733_GPU_RENDER_FAILED,
+    if (result == GPU_QUEUE_OK) atomic_fetch_add_explicit(&r->completed, 1, memory_order_release);
+    /* A refusal leaves the device in service; only a fault ends replays. */
+    atomic_store_explicit(&r->state, result == GPU_QUEUE_FAULT ? A733_GPU_RENDER_FAILED : A733_GPU_RENDER_DONE,
                           memory_order_release);
     pvr_gpu_service_notify_clients(r->service);
 }
@@ -124,7 +135,7 @@ static int fault(struct a733_gpu_render *r, unsigned detail, unsigned line)
  * replay ends REFUSED and the device stays in service. */
 static int refuse(struct a733_gpu_render *r, unsigned detail, unsigned line)
 {
-    r->phase = DONE;
+    r->phase = IDLE;
     finish(r, GPU_QUEUE_REFUSED, detail, line);
     return 1;
 }
@@ -419,6 +430,7 @@ static int step(struct a733_gpu_render *r)
             r->result.kick_to_irq_us = irq >= r->kicked && irq <= read ? us(irq - r->kicked) : UINT32_MAX;
             r->result.irq_to_read_us = irq >= r->kicked && irq <= read ? us(read - irq) : UINT32_MAX;
             r->result.interrupts = atomic_load_explicit(&r->interrupts, memory_order_relaxed);
+            r->read = read;
             r->phase = INVALIDATE;
             return 1;
         }
@@ -433,7 +445,62 @@ static int step(struct a733_gpu_render *r)
                                   ((r->result.image & 63) + bytes + 63) & ~(uint64_t)63))
             return fault(r, GPU_QUEUE_MAINTENANCE, __LINE__);
         r->result.partial_renders = r->service->statistics[0];
-        r->phase = DONE;
+        r->cleanup_index = 0; r->cleanup_sent = 0;
+        r->phase = RELEASE;
+        return 1;
+    }
+    case RELEASE: {
+        if (r->cleanup_index == sizeof(cleanups) / sizeof(*cleanups)) { r->phase = UNMAP; return 1; }
+        struct pvr_ccb *queue = &r->service->queue;
+        const uint32_t type = cleanups[r->cleanup_index].type;
+        if (!r->cleanup_sent) {
+            const uint32_t command[PVR_CCB_COMMAND_BYTES / 4] = {PVR_CCB_MAGIC | 106u, 0, type,
+                                                                fw(cleanups[r->cleanup_index].offset)};
+            const enum pvr_ccb_result k = pvr_ccb_submit(queue, command, t, r->deadline, &r->cleanup_token);
+            /* A full kernel queue frees a slot when the firmware reads it. */
+            if (k == PVR_CCB_AGAIN) return 0;
+            if (k != PVR_CCB_OK) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+            r->cleanup_sent = 1;
+            return 0;
+        }
+        /* The firmware writes the return and raises its interrupt; the
+         * control poll of this step recorded the return. */
+        uint32_t status;
+        const enum pvr_ccb_result k = pvr_ccb_collect(queue, r->cleanup_token, &status);
+        if (k == PVR_CCB_AGAIN) return 0;
+        if (k != PVR_CCB_OK) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+        r->cleanup_sent = 0;
+        /* A busy object still has a command in the firmware; ask again, as
+         * pvr_free_list_release does after processing the firmware's events
+         * (the next step's control poll processes them). Each answer comes
+         * with an interrupt, and the replay's deadline bounds the asking. */
+        if (status == (RETURN_EXECUTED | RETURN_BUSY)) {
+            if (r->result.release_busy < UINT32_MAX) ++r->result.release_busy;
+            return 1;
+        }
+        if (status != RETURN_EXECUTED) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+        ++r->cleanup_index;
+        return 1;
+    }
+    case UNMAP: {
+        /* No firmware object names the second address space now. Clear its
+         * memory-context record, which points at the tables, and return the
+         * tables and the mapping list to their pool; the next replay's MMU
+         * flush drops what the GPU's MMU still caches. */
+        memset(object(r, VM_CONTEXT), 0, PVR_GPU_VM_CONTEXT_BYTES);
+        __asm__ volatile("dsb sy" ::: "memory");
+        struct device_memory_lease *leases[] = {&r->table_lease, &r->maps_lease};
+        for (unsigned i = 0; i < 2; ++i) {
+            struct device_memory_allocation *a = device_memory_lookup(r->firmware->wb_pool, *leases[i]);
+            if (!a || a->state != DEVICE_MEMORY_DEVICE) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+            a->state = DEVICE_MEMORY_CPU;
+            if (!device_memory_release(r->firmware->wb_pool, *leases[i])) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+            *leases[i] = (struct device_memory_lease){0};
+        }
+        r->vm = (struct a733_gpu_vm_memory){0};
+        r->geometry = (struct pvr_cccb){0}; r->fragment = (struct pvr_cccb){0};
+        r->result.release_us = us(counter() - r->read);
+        r->phase = IDLE;
         finish(r, GPU_QUEUE_OK, GPU_QUEUE_NO_DETAIL, __LINE__);
         return 1;
     }
@@ -496,5 +563,11 @@ int gpu_render_replay(struct gpu_queue_context c, const struct gpu_render_replay
         if (pvr_gpu_service_wait_event(s, sequence, until) == SUNSTONE_DEADLINE_ERROR) return GPU_QUEUE_FAULT;
     }
     *out = r->result;
+    /* Collected: the next call stages another replay. A call that timed out
+     * leaves DONE for the next call to collect. */
+    if (state == A733_GPU_RENDER_DONE) {
+        unsigned done = A733_GPU_RENDER_DONE;
+        (void)atomic_compare_exchange_strong(&r->state, &done, A733_GPU_RENDER_IDLE);
+    }
     return out->result;
 }

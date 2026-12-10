@@ -39,6 +39,10 @@ struct gpu_render_result {
     uint64_t image;
     uint32_t width, height, row_pitch;
     uint32_t interrupts; /* GPU interrupts taken while the replay ran */
+    /* From the read of both timelines to the release of the frame's
+     * firmware objects and address space. */
+    uint32_t release_us;
+    uint32_t release_busy; /* cleanup answers that the object was still busy */
 };
 
 /* Owner task only, after gpu_queue_context_create, once per boot: the render

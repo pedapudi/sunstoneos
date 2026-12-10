@@ -248,7 +248,13 @@ int pvr_gpu_service_interrupt(struct pvr_gpu_service *s, BaseType_t *woken)
     if (!s || s != instance || !s->initialized || !s->config.irq.mask || !woken) return 0;
     SS_LATENCY_EVENT_BEGIN(SS_LAT_GPU);
     /* A replay's completion is acquired by the worker: while one runs, the
-     * interrupt takes the event path, wakes it and stamps its arrival. */
+     * interrupt takes the event path, wakes it and stamps its arrival. The
+     * worker alone writes the replay state, outside this lock, so the read
+     * needs no lock: it stores RUNNING (release) before the replay's first
+     * command, and the DSB before every kernel-queue doorbell makes that
+     * store visible before any interrupt the command causes. It stores DONE
+     * only after the last of those commands returned. An interrupt that
+     * reads RUNNING as the replay ends only costs a worker step. */
     struct a733_gpu_render *render=s->config.render_queue;
     const int rendering=render && a733_gpu_render_active(render);
     if (rendering) a733_gpu_render_interrupt(render);
@@ -1317,6 +1323,11 @@ static int step_locked(struct pvr_gpu_service *s)
         s->config.compute_queue && !s->irq_masked &&
         !pvr_compute_queue_submitting(s->config.compute_queue) &&
         !(s->config.render_queue && a733_gpu_render_busy(s->config.render_queue))) return 0;
+    /* A replay step reports its own progress: busy means it progressed and
+     * does not wait for the firmware, whether or not the progress hash
+     * covers what it changed. */
+    if (phase == PVR_GPU_SERVICE_READY && s->phase == PVR_GPU_SERVICE_READY &&
+        s->config.render_queue && a733_gpu_render_busy(s->config.render_queue)) return 1;
     if (phase == PVR_GPU_SERVICE_BUILDING || phase == PVR_GPU_SERVICE_PUBLISHING_GRAPHICS ||
         phase == PVR_GPU_SERVICE_PUBLISHING || phase == PVR_GPU_SERVICE_DISPOSING) return 1;
     return progress(s) != before;

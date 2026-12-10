@@ -41,7 +41,10 @@ struct a733_gpu_render {
     unsigned char geometry_update[8], fragment_fence[8], partial_update[8], fragment_update[8];
     /* The admitted leases: CPU (and physical) address and bytes. */
     uint64_t source, source_bytes, memory, memory_bytes, copied, cleaned, pm_pages, pm_base;
-    uint64_t deadline, kicked, epoch, ticket;
+    uint64_t deadline, kicked, read, epoch, ticket;
+    struct pvr_ccb_token cleanup_token;
+    unsigned cleanup_index, cleanup_sent;
+    atomic_uint_fast64_t completed;   /* replays that ended OK */
     int waiting;                      /* the last step waits for the firmware */
     atomic_uint_fast64_t irq_counter; /* counter at the last GPU interrupt, written by the ISR */
     atomic_uint interrupts;           /* interrupts while the replay runs, counted by the ISR */
