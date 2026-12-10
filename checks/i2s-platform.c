@@ -254,7 +254,7 @@ static void monotonic_core_case(void)
     }
     const struct a733_dma_transfer catalogue={{memory[2],0x41000000,128,A733_DMA_DESCRIPTORS},segments,2,maps,2};
     const struct a733_i2s_stream_profile profile={plan.format,{iops,ready_health},&binding,
-        A733_I2S_RECEIVE,100,0,A733_I2S_ROUTE_I2S0};
+        A733_I2S_RECEIVE,100,0,A733_I2S_ROUTE_I2S0,NULL,0};
     static struct a733_i2s_stream stream;
     assert(a733_i2s_stream_open(&stream,&profile,&catalogue,&dma,0,900) == A733_I2S_OPENING);
     assert(a733_i2s_stream_poll(&stream) == A733_I2S_OPENING);

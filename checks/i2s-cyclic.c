@@ -305,6 +305,7 @@ static void cyclic_client(void *unused)
     }
     platform_puts("PASS cyclic I2S actual providers, fixed rings, checked readonly RX staging, immutable TX progress, wrap/backpressure and retained drain\n");platform_exit(0);
 }
+static _Alignas(64) uint8_t rx_staging[4096];
 void kernel_main(void)
 {
     tx_mode=2;platform_init();__asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
@@ -319,7 +320,8 @@ void kernel_main(void)
     struct a733_pin_request req[]={{5,{0,0,0},{3,0,0}},{6,{0,0,0},{3,0,0}},{8,{0,0,0},{3,0,0}},{7,{0,0,0},{3,0,0}}};
     configASSERT(a733_i2s_platform_duplex_init(&bindings[0],&parent,&pins,&audio,7,req,4));
     for(unsigned j=0;j<2;++j){profiles[j].duplex=1;profiles[j].stream=(struct a733_i2s_stream_profile){
-        {24576000,16000,0,32,32,1,0},a733_i2s_platform_stream_operations(),&bindings[0],j?A733_I2S_TRANSMIT:A733_I2S_RECEIVE,cyclic_case==9?1000000:500000,1,0};}
+        {24576000,16000,0,32,32,1,0},a733_i2s_platform_stream_operations(),&bindings[0],j?A733_I2S_TRANSMIT:A733_I2S_RECEIVE,cyclic_case==9?1000000:500000,1,0,
+        j?NULL:rx_staging,j?0:sizeof(rx_staging)};}
     struct dma_memory_window window={(uintptr_t)cyclic_pool,(uintptr_t)cyclic_pool,sizeof(cyclic_pool),7};
     struct dma_fifo_port ports[]={{A733_I2S0_RXFIFO,3,1u<<4,1u<<8,A733_DMA_READ},{A733_I2S0_TXFIFO,3,1u<<4,1u<<8,A733_DMA_WRITE}};
     configASSERT(a733_dma_native_init(&native,0x09000000,0x09000000,&window,1,ports,2,fatal,NULL));
@@ -337,10 +339,11 @@ void kernel_main(void)
         {(uintptr_t)&native,(uintptr_t)&native,sizeof(native)},{(uintptr_t)&audio,(uintptr_t)&audio,sizeof(audio)},
         {(uintptr_t)&parent,(uintptr_t)&parent,sizeof(parent)},{(uintptr_t)&bindings,(uintptr_t)&bindings,sizeof(bindings)},
         {(uintptr_t)&pins,(uintptr_t)&pins,sizeof(pins)},{(uintptr_t)&clocks,(uintptr_t)&clocks,sizeof(clocks)},
-        {(uintptr_t)&locks,(uintptr_t)&locks,sizeof(locks)}};
+        {(uintptr_t)&locks,(uintptr_t)&locks,sizeof(locks)},
+        {(uintptr_t)rx_staging,(uintptr_t)rx_staging,sizeof(rx_staging)}};
     creating_bootstrap=1;bootstrap_task=xTaskCreateStaticAffinitySet(bootstrap,"audio-bootstrap",4096,NULL,2,stacks[0],&tasks[0],1);creating_bootstrap=0;
     struct dma_service_activation activation={bootstrap_task,prepared,&parent};
-    configASSERT(dma_service_init_deferred(&service,&ops,NULL,D,3,frequency/10,jobs,2,protected,8,3,3,&activation));
+    configASSERT(dma_service_init_deferred(&service,&ops,NULL,D,3,frequency/10,jobs,2,protected,sizeof(protected)/sizeof(protected[0]),3,3,&activation));
     TaskHandle_t client=xTaskCreateStaticAffinitySet(cyclic_client,"cyclic-client",4096,NULL,2,stacks[1],&tasks[1],2);
     configASSERT(client && dma_service_bind(&service,0,client,3));vTaskStartScheduler();platform_panic("scheduler returned",0);
 }

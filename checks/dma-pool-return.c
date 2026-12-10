@@ -42,7 +42,7 @@ static int unused_write(void *v,uintptr_t a,uint32_t n)
 static const struct dma_service_i2s_stream_profile stream_profile={
     .stream={{24576000,16000,0,16,32,1,0},
         {{unused_acquire,unused_resource,unused_resource,unused_now,unused_read,unused_write},unused_resource},
-        &stream_binding,A733_I2S_RECEIVE,10000,1,A733_I2S_ROUTE_I2S0}};
+        &stream_binding,A733_I2S_RECEIVE,10000,1,A733_I2S_ROUTE_I2S0,NULL,0}};
 extern const struct a733_dma_operations __real_a733_dma_native_operations;
 static void client(void *);
 static void locker(void *);
@@ -307,9 +307,19 @@ void kernel_main(void)
     if(DMA_RETURN_CASE==4||DMA_RETURN_CASE==7){handoff.allowed.cold=1;handoff.allowed.expected_cpu=0;handoff.allowed.route_change_mask=1;}
     const struct a733_dma_pool_config config={&handoff,&clock_source,&registry,&locks,frequency/100,1024,4,1,fatal,NULL};
     configASSERT(DMA_RETURN_CASE==7?
-        a733_dma_pool_session_stream_init(&session,&config,&stream_profile,4,4096):
+        a733_dma_pool_session_stream_init(&session,&config,&stream_profile,4,8192):
         a733_dma_pool_session_init(&session,&config));
-    configASSERT(session.count==1&&session.extent.bytes==(DMA_RETURN_CASE==7?5u:3u)*4096);
+    configASSERT(session.count==1&&session.extent.bytes==(DMA_RETURN_CASE==7?11u:3u)*4096);
+    if(DMA_RETURN_CASE==7){
+        const struct a733_i2s_stream_profile *profile=&session.service.jobs[0].stream.stream;
+        configASSERT((uintptr_t)profile->rx_staging==session.extent.cpu+9u*4096u&&profile->rx_staging_bytes==8192);
+        for(unsigned i=0;i<4;++i){
+            const struct a733_dma_mapping *p=&session.stream_mappings[i];
+            const uint64_t offset=4096u+8192u*i;
+            configASSERT((uintptr_t)p->cpu==session.extent.cpu+offset&&p->bus==session.extent.physical+offset&&
+                p->bytes==8192&&session.segments[i].bytes==8192);
+        }
+    }
     const struct dma_service_irq irq={rearm,&session,1,frequency/configTICK_RATE_HZ};
     configASSERT(dma_service_bind_irq(&session.service,&irq));
     configASSERT(dma_service_bind_retirement(&session.service,mask,&session));

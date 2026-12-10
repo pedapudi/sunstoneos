@@ -432,7 +432,7 @@ void kernel_main(void)
             j?A733_I2S_TRANSMIT:A733_I2S_RECEIVE));
         profiles[j].stream=(struct a733_i2s_stream_profile){
             {24576000,16000,0,32,32,1,0},a733_i2s_platform_stream_operations(),&bindings[I2S_CHECK_DUPLEX?0:j],
-            j?A733_I2S_TRANSMIT:A733_I2S_RECEIVE,10000,0,0};
+            j?A733_I2S_TRANSMIT:A733_I2S_RECEIVE,10000,0,0,NULL,0};
         if(*(volatile uint32_t *)UINT32_C(0x47fff000)==1)profiles[j].stream.operation_us=100;
     }
     struct dma_memory_window window={(uintptr_t)pool,(uintptr_t)pool,sizeof(pool),7};

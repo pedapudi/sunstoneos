@@ -85,7 +85,7 @@ int os_capture_start(void)
      * dma_startup.c), and the binding fixes the DMA access width, the sample container, in the descriptors. The stream is
      * bound for 16-bit samples in whole-page periods; the rate and channels here are placeholders that a733_i2s_plan
      * accepts, and ss_capture_open gives the stream the application's rate, channels and buffer before the first run. */
-    static const struct os_audio_stream_config binding={.format={16000,1,16,{0}},.period_bytes=OS_AUDIO_PERIOD_CAPACITY};
+    static const struct os_audio_stream_config binding={.format={16000,1,16,{0}},.period_bytes=OS_AUDIO_CAPTURE_PERIOD_BYTES};
     capture.bound=1;
     return os_audio_stream_open(&binding);
 }
@@ -117,9 +117,9 @@ int ss_capture_open(const struct ss_audio_format *f)
         const struct os_session *s=os_session_admitted();
         if(f->bits!=16||!s||s->audio.capture_samples<f->min_frames||s->audio.capture_samples>f->max_frames)return -1;
         total=(size_t)s->audio.capture_samples*frame;
-        periods=(uint32_t)(total/OS_AUDIO_PERIOD_CAPACITY+(total%OS_AUDIO_PERIOD_CAPACITY!=0));
+        periods=(uint32_t)(total/OS_AUDIO_CAPTURE_PERIOD_BYTES+(total%OS_AUDIO_CAPTURE_PERIOD_BYTES!=0));
         size_t completed;
-        if(__builtin_mul_overflow((size_t)periods,OS_AUDIO_PERIOD_CAPACITY,&completed))return -1;
+        if(__builtin_mul_overflow((size_t)periods,OS_AUDIO_CAPTURE_PERIOD_BYTES,&completed))return -1;
         if(pcm<completed)pcm=completed;
         bytes=os_audio_stream_buffer_bytes(pcm,periods);
         if(!bytes)return -1;
@@ -129,7 +129,7 @@ int ss_capture_open(const struct ss_audio_format *f)
        os_memory_held_acquire(SS_CAPTURE_HEADROOM+bytes,SS_MEMORY_READ|SS_MEMORY_WRITE,&base)!=SS_MEMORY_OK)return -1;
     if(total){
         const struct os_audio_stream_config c={
-            .format={f->rate_hz,(uint8_t)f->channels,16,{0}},.period_bytes=OS_AUDIO_PERIOD_CAPACITY,
+            .format={f->rate_hz,(uint8_t)f->channels,16,{0}},.period_bytes=OS_AUDIO_CAPTURE_PERIOD_BYTES,
             .periods=periods,.buffer=(uint8_t *)base+SS_CAPTURE_HEADROOM,.buffer_bytes=bytes};
         if(!os_audio_stream_configure(&c)){(void)os_memory_held_release(base);return -1;}
         capture.config=c;capture.total=total;
@@ -149,9 +149,10 @@ static int capture_step(void)
         struct os_audio_period p;
         while((r=os_audio_stream_read(&p))==1){
             uint32_t frame_bytes=capture.config.format.channels*(capture.config.format.bits/8);
-            if(p.data!=opened.buffer+SS_CAPTURE_HEADROOM+(size_t)capture.periods*OS_AUDIO_PERIOD_CAPACITY||
-               p.bytes!=OS_AUDIO_PERIOD_CAPACITY||p.frames!=p.bytes/frame_bytes||
-               p.first_frame!=(uint64_t)capture.periods*(OS_AUDIO_PERIOD_CAPACITY/frame_bytes))return -1;
+            const uint32_t period_bytes=capture.config.period_bytes;
+            if(p.data!=opened.buffer+SS_CAPTURE_HEADROOM+(size_t)capture.periods*period_bytes||
+               p.bytes!=period_bytes||p.frames!=p.bytes/frame_bytes||
+               p.first_frame!=(uint64_t)capture.periods*(period_bytes/frame_bytes))return -1;
             size_t n=capture.total-capture.bytes;if(n>p.bytes)n=p.bytes;
             capture.bytes+=n;++capture.periods;
             if(capture.bytes==capture.total){capture.stage=2;break;}

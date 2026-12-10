@@ -11,8 +11,8 @@
  * and releases periods. Each run restarts the frame count at zero.
  *
  * The DMA0 interrupt wakes the DMA worker at each period's queue end. The
- * receive DMA writes each period into its own DMA page. Finite mode copies
- * that page into the next client slot before returning it to DMA. Cyclic mode
+ * receive DMA writes each period into its own allocation. Finite mode copies
+ * that period into the next client slot before returning it to DMA. Cyclic mode
  * copies the driver's guarded staging lease and never reads raw DMA pages.
  * When every slot is read but not released, the stream drops the
  * completed period instead, and the next delivered period's first frame
@@ -24,15 +24,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Largest period: one DMA page (A733_I2S_PERIOD_CAPACITY). */
-#define OS_AUDIO_PERIOD_CAPACITY 4096u
-/* Shortest period. The stream task takes one DMA service request per 1 ms
- * kernel tick and each request is answered on its next pass, so a period
- * costs up to four ticks (GET and PUT); four DMA periods absorb delays. A
- * period of at least 8 ms keeps that cost at half the period. With 4,096-byte
- * periods this admits 192 kHz for mono 16-bit samples, and 96 kHz for stereo
- * 16-bit or mono 32-bit samples. */
-#define OS_AUDIO_MIN_PERIOD_US 8000u
+/* The PCM adapter's boot binding uses one page per period. A raw stream
+ * declares its own period size when it binds its descriptors. */
+#define OS_AUDIO_CAPTURE_PERIOD_BYTES 4096u
 
 /* Little-endian samples of bits 16 or 32 in containers of the same size;
  * channels 1 or 2. The wire always carries two 32-bit slots; mono takes
@@ -45,8 +39,8 @@ struct os_audio_format {
 };
 struct os_audio_stream_config {
     struct os_audio_format format;
-    /* Whole frames, a multiple of 8 sample accesses, at most
-     * OS_AUDIO_PERIOD_CAPACITY bytes and at least OS_AUDIO_MIN_PERIOD_US. */
+    /* Whole frames and 8-access bursts. DMA0's byte count and the admitted
+     * allocation determine the maximum. Cyclic mode uses whole cache lines. */
     uint32_t period_bytes;
     /* Slot i starts at buffer + i * period_bytes. A null buffer and zero
      * periods and buffer_bytes defer ring setup until configure. */

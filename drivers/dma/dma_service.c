@@ -600,6 +600,19 @@ static int initialize(struct dma_service *s,const struct a733_dma_operations *op
             }
         }
         if (jobs[i].kind == DMA_SERVICE_I2S_STREAM) {
+            const struct a733_i2s_stream_profile *profile=&jobs[i].stream->stream;
+            if(profile->rx_staging){
+                const uintptr_t address=(uintptr_t)profile->rx_staging;
+                const size_t bytes=profile->rx_staging_bytes;
+                unsigned protected_stage=0;
+                if(a733_extents_overlap_prechecked(address,bytes,(uintptr_t)s,sizeof(*s)))return 0;
+                for(unsigned n=0;n<protected_count;++n){
+                    const struct dma_service_protected *g=&protected[n];
+                    if(address>=g->cpu&&address-g->cpu<g->bytes&&bytes<=g->bytes-(address-g->cpu))
+                        protected_stage=1;
+                }
+                if(!protected_stage)return 0;
+            }
             ++i2s_count;
             if(jobs[i].stream && jobs[i].stream->duplex){
                 if(jobs[i].stream->duplex!=1)return 0;
@@ -752,7 +765,7 @@ static struct dma_service_client *caller(struct dma_service *s,unsigned *slot)
 int dma_service_copy_period(struct dma_service *s,unsigned job,uint64_t ticket,void *out,size_t bytes)
 {
     unsigned slot;struct dma_service_client *client=caller(s,&slot);
-    if(!client || client->pending || job>=s->job_count || !out || !bytes || bytes>A733_I2S_PERIOD_CAPACITY ||
+    if(!client || client->pending || job>=s->job_count || !out || !bytes ||
        !(client->jobs&(UINT32_C(1)<<job)) || (uintptr_t)out>UINTPTR_MAX-bytes ||
        a733_extents_overlap_prechecked((uintptr_t)out,bytes,(uintptr_t)s,sizeof(*s)))return 0;
     struct dma_service_private_job *j=&s->jobs[job];
@@ -760,7 +773,9 @@ int dma_service_copy_period(struct dma_service *s,unsigned job,uint64_t ticket,v
     if(j->kind!=DMA_SERVICE_I2S_STREAM || ch->owner!=slot || ch->profile!=job)return 0;
     for(unsigned n=0;n<s->job_count;++n) {
         const struct a733_dma_transfer *t=&s->jobs[n].transfer;
-        if(a733_extents_overlap_prechecked((uintptr_t)out,bytes,(uintptr_t)t->descriptors.cpu,t->descriptors.bytes))return 0;
+        const struct a733_i2s_stream_profile *p=&s->jobs[n].stream.stream;
+        if((p->rx_staging&&a733_extents_overlap_prechecked((uintptr_t)out,bytes,(uintptr_t)p->rx_staging,p->rx_staging_bytes))||
+           a733_extents_overlap_prechecked((uintptr_t)out,bytes,(uintptr_t)t->descriptors.cpu,t->descriptors.bytes))return 0;
         for(size_t i=0;i<t->mapping_count;++i)
             if(a733_extents_overlap_prechecked((uintptr_t)out,bytes,(uintptr_t)t->mappings[i].cpu,t->mappings[i].bytes))return 0;
     }
