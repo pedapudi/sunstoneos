@@ -164,7 +164,7 @@ pvr_ss_call(struct pvr_ss_winsys *ss, const struct ss_gpu_vk_request *req,
     * that each VM unmap has flushed before userspace reuses its pages. */
    bool release = req->op == SS_GPU_VK_TARGET_DROP || req->op == SS_GPU_VK_LIST_DROP ||
                   req->op == SS_GPU_VK_SYNC_DROP || req->op == SS_GPU_VK_UNMAP ||
-                  req->op == SS_GPU_VK_SPACE_DROP;
+                  req->op == SS_GPU_VK_PM_BO_DROP || req->op == SS_GPU_VK_SPACE_DROP;
    if (p_atomic_read(&ss->lost) && !release)
       return VK_ERROR_DEVICE_LOST;
    VkResult result = pvr_ss_result(ss_gpu_vk_call(req, reply));
