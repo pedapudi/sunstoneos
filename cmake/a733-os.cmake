@@ -154,6 +154,15 @@ elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
   target_sources(sunstone-a733-os-radio-scan PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
   target_link_options(sunstone-a733-os-radio-scan PRIVATE
     -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vApplicationIRQHandler)
+elseif(SUNSTONE_APPLICATION STREQUAL "time-check")
+  # The wall clock's board run (docs/designs/wall-clock.md): the radio station's serve stage keeps the network up while the
+  # network task's time client follows the session's declared server.
+  if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
+    message(FATAL_ERROR "time-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
+  endif()
+  add_sunstone_application(time-check
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/time-check/main.c")
+  add_sunstone_image(sunstone-a733-os-time-check LIFETIME ${os_lifetime} APPLICATION time-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
   # The Bluetooth controller service runs on the radio station's owner (apps/os/bluetooth.c).
   if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
