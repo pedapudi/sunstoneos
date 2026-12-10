@@ -4,4 +4,7 @@
 option(SUNSTONE_IRQ_FP_UNSAVED "Enter interrupts without saving the FP registers (gate builds checks/irq-general-regs.py walks)" OFF)
 if(SUNSTONE_IRQ_FP_UNSAVED)
   add_compile_definitions(SUNSTONE_IRQ_FP_UNSAVED=1)
+  # The IRQ audit uses relocations to distinguish application hooks from
+  # linker bounds that have the same address.
+  add_link_options("LINKER:--emit-relocs")
 endif()
