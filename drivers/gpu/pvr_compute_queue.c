@@ -1,6 +1,7 @@
 /* Unified PowerVR compute queue: queued worker-polled and direct caller-submitted
  * paths share slot init, admission, staging, cache maintenance, CCCB encoding,
  * completion validation, fault latching, and recovery. */
+#include "sunstone_accel_obs.h"
 #include "pvr_compute_queue.h"
 #include "pvr_gpu_service.h"
 #include "pvr_internal.h"
@@ -333,6 +334,7 @@ unsigned pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
         }
         /* Store-buffering pair with direct_wait_core (store waiter, load
          * completed): seq_cst on both sides, as in pvr_compute_fast_unlock. */
+        os_accel_event(OS_ACCEL_COMPUTE, OS_ACCEL_FENCE_DONE, value);
         atomic_store_explicit(&q->fast.completed, value, memory_order_seq_cst);
     }
     unsigned mask = 0;
@@ -378,6 +380,7 @@ void pvr_compute_fast_ready(struct pvr_compute_queue *q)
     atomic_store_explicit(&q->fast.armed_deadline, 0, memory_order_release);
 #endif
     pvr_gpu_service_irq_lock(q->service);
+    os_accel_event(OS_ACCEL_COMPUTE, OS_ACCEL_FENCE_BASE, q->timeline_serial);
     atomic_store_explicit(&q->fast.enabled, 1, memory_order_release);
     pvr_gpu_service_irq_unlock(q->service);
 }
@@ -438,6 +441,7 @@ static int submit_one_locked(struct pvr_compute_queue *q, unsigned client, const
         atomic_store_explicit(&q->fast.submitted, q->timeline_serial, memory_order_release);
         return sent == PVR_CCCB_AGAIN ? GPU_QUEUE_BUSY : GPU_QUEUE_REFUSED;
     }
+    if (sent == PVR_CCCB_OK) os_accel_event(OS_ACCEL_COMPUTE, OS_ACCEL_FENCE_SUBMIT, serial);
     q->fast.head = (index + 1) % PVR_COMPUTE_FAST_DEPTH; ++q->fast.used;
     q->timeline_serial = serial; q->sequence = job->sequence;
     q->active_client = client; q->owed = 1;
@@ -693,6 +697,7 @@ static int drive_to_kick(struct pvr_compute_queue *q)
                 atomic_store(v.sequence, q->previous_sequence);
                 q->timeline_serial = q->timeline_previous; q->phase = PVR_COMPUTE_QUEUE_READY;
                 atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_IDLE);
+                os_accel_event(OS_ACCEL_COMPUTE, OS_ACCEL_CANCEL, 0);
                 return post(q, q->job.sequence, GPU_QUEUE_REFUSED, GPU_QUEUE_DEADLINE, 0);
             }
         }
@@ -743,6 +748,7 @@ static int take(struct pvr_compute_queue *q)
         return post(q, q->job.sequence, GPU_QUEUE_REFUSED, (unsigned)staged, 0);
     }
     if (staged < 0) return fault(q, staged == -2 ? GPU_QUEUE_MAINTENANCE : GPU_QUEUE_SERVICE);
+    os_accel_event(OS_ACCEL_COMPUTE, OS_ACCEL_SUBMIT, 0);
     q->deadline = deadline; q->timeline_previous = q->timeline_serial;
     struct pvr_cccb_command commands[2];
     prepare_commands(q, A733_GPU_QUEUE_JOB_GPU, 1, 1, ++q->timeline_serial, q->command, q->update, commands);
@@ -778,6 +784,7 @@ static int complete(struct pvr_compute_queue *q)
             struct pvr_compute_queue_client_view v;
             if (!pvr_compute_queue_client_view(q, q->active_client, &v)) return fault(q, GPU_QUEUE_SERVICE);
             atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_IDLE);
+            os_accel_event(OS_ACCEL_COMPUTE, OS_ACCEL_COMPLETE, 0);
             return post(q, q->sequence, GPU_QUEUE_OK, GPU_QUEUE_NO_DETAIL, duration);
         }
         if (value >= q->timeline_serial || value != q->timeline_previous) return fault(q, GPU_QUEUE_TIMELINE);
@@ -829,6 +836,7 @@ void pvr_compute_queue_abort(struct pvr_compute_queue *q)
     if (!q || q->phase == PVR_COMPUTE_QUEUE_FAILED) return;
     if (q->service->config.job_irq_ack) pvr_compute_fast_seal(q);
     q->phase = PVR_COMPUTE_QUEUE_FAILED;
+    os_accel_event(OS_ACCEL_COMPUTE, OS_ACCEL_ABORT, 0);
     if (q->client.phase != PVR_CCCB_NEW) (void)pvr_cccb_abort(&q->client);
     atomic_store(&q->lost, 1); atomic_store(&q->recovering, 0);
     if (q->service->config.job_irq_ack) for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i)
@@ -842,6 +850,7 @@ int pvr_compute_queue_recovered(struct pvr_compute_queue *q)
         REC_FAIL(1, (uint32_t)q->service->phase << 16 | !!atomic_load(&q->lost) << 1 | !!atomic_load(&q->recovering));
     if (!a733_gpu_backend_stopped(q->service->config.context, q->service))
         REC_FAIL(2, (uint32_t)q->service->stop.phase << 16 | q->service->stop.isolation_observed);
+    os_accel_event(OS_ACCEL_COMPUTE, OS_ACCEL_ABORT, 0);
     if (q->service->config.job_irq_ack) {
         pvr_compute_fast_seal(q);
         /* The guilty job fails with the latched error. Every other job in flight
