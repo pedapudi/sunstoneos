@@ -162,33 +162,29 @@ IMAGES = {
         '-DSUNSTONE_A733_STAGE2=ON',
     ], 'target': 'a733-stage2-expiry-stop', 'elf': 'a733-stage2-expiry-stop.elf'},
     # the emulator models of the FreeRTOS SMP port (cmake/smp.cmake) that checks/smp-ticket-lock.py runs under QEMU
-    'smp-models': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON',
-    ], 'target': ['smp-kernel-model', 'smp-context-model', 'smp8-soak-model'], 'elf': 'smp-kernel-model.elf'},
-    'scheduler-control-models': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON',
-    ], 'target': ['scheduler-partitioned-qemu', 'scheduler-partitioned-storm-qemu',
+    'smp-models': {'configure': [], 'target': ['smp-kernel-model', 'smp-context-model', 'smp8-soak-model'], 'elf': 'smp-kernel-model.elf'},
+    'scheduler-control-models': {'configure': [], 'target': ['scheduler-partitioned-qemu', 'scheduler-partitioned-storm-qemu',
                   'scheduler-objects-qemu', 'scheduler-yield-qemu', 'scheduler-yield-storm-qemu',
                   'scheduler-partitioned-heap-qemu', 'scheduler-precise-qemu'], 'elf': 'scheduler-partitioned-qemu.elf'},
     'latency-control-busy-model': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
+        '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_RESTORE_SPANS=ON',
         '-DSUNSTONE_LATENCY_CONTROL=ON', '-DSUNSTONE_LATENCY_CONTROL_MODE=busy',
     ], 'target': 'latency-control-model', 'elf': 'latency-control-model.elf'},
     'latency-control-idle-model': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
+        '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_RESTORE_SPANS=ON',
         '-DSUNSTONE_LATENCY_CONTROL=ON', '-DSUNSTONE_LATENCY_CONTROL_MODE=idle',
     ], 'target': 'latency-control-model', 'elf': 'latency-control-model.elf'},
     # the eight-core latency cause model (cmake/latency.cmake) that checks/tick-footprint-budget.py traces under QEMU
     'latency-cause-model': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
+        '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_CAUSE=ON',
     ], 'target': 'latency-partitioned-pmu-model', 'elf': 'latency-partitioned-pmu-model.elf'},
     # the same model with the stage-3 board image's measurement sections (band switch, wake segments) and its stream mask; without
     # the band probe's end at CPU3's last sample (apps/latency/workload.c, band_window) its CPUs 1 and 2 stalled in the busy phase
     'latency-wake-model': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
+        '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_CAUSE=ON',
         '-DSUNSTONE_LATENCY_BAND_SWITCH=ON', '-DSUNSTONE_LATENCY_WAKE_SEGMENTS=ON', '-DSUNSTONE_LATENCY_STREAM_MASK=0xf0',
     ], 'target': 'latency-partitioned-pmu-model', 'elf': 'latency-partitioned-pmu-model.elf'},
@@ -196,7 +192,7 @@ IMAGES = {
     # tick releases CPUs 0 and 5; without each core's own timer arm (kernel/scheduler/freertos.c, ssKernelLocalArm) those cores
     # never wake, since CPU0's tick no longer reads their deadlines, and the model stops at its run budget
     'latency-local-model': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
+        '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_CAUSE=ON',
         '-DSUNSTONE_LATENCY_WAKE_SEGMENTS=ON', '-DSUNSTONE_LATENCY_STREAM_MASK=0xf0',
         '-DSUNSTONE_LATENCY_RELEASE_MASK=0x21',
@@ -204,7 +200,7 @@ IMAGES = {
     # the same model whose wake tasks on CPUs 1-4, 6 and 7 wait with the precise deadline wait for the same phase
     # (apps/latency/workload.c, SUNSTONE_LATENCY_PRECISE), as the board's ret-latency-bar-precise image does
     'latency-precise-model': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
+        '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_CAUSE=ON',
         '-DSUNSTONE_LATENCY_WAKE_SEGMENTS=ON', '-DSUNSTONE_LATENCY_STREAM_MASK=0xf0',
         '-DSUNSTONE_LATENCY_RELEASE_MASK=0x21', '-DSUNSTONE_LATENCY_PRECISE=ON',
@@ -212,7 +208,7 @@ IMAGES = {
     # the latency-local-model with the stage 3b NPU load against the stand-in device on CPU0's virtual timer
     # (apps/latency/npu.c), as the board's ret-latency-npu image runs it
     'latency-npu-model': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
+        '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_CAUSE=ON',
         '-DSUNSTONE_LATENCY_WAKE_SEGMENTS=ON', '-DSUNSTONE_LATENCY_STREAM_MASK=0xf0',
         '-DSUNSTONE_LATENCY_RELEASE_MASK=0x21', '-DSUNSTONE_LATENCY_NPU=ON',
@@ -220,11 +216,11 @@ IMAGES = {
     # the other host model images that link the latency workloads (cmake/latency.cmake); one configure builds them all, so the
     # images that checks/latency-control-integration.py runs and these are built by the same recipe options
     'latency-models': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
+        '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_RESTORE_SPANS=ON',
         '-DSUNSTONE_LATENCY_CONTROL=ON', '-DSUNSTONE_LATENCY_CONTROL_MODE=busy',
-    ], 'target': ['latency-model', 'latency-partitioned-writes-model', 'latency-partitioned-loads-model',
-                  'latency-partitioned-pmu-model'], 'elf': 'latency-model.elf'},
+    ], 'target': ['latency-partitioned-writes-model', 'latency-partitioned-loads-model',
+                  'latency-partitioned-pmu-model'], 'elf': 'latency-partitioned-pmu-model.elf'},
     # standalone model projects beside the top-level one: 'project' is the CMake source directory, configured with the toolchain file
     # and the pinned kernel only (no cfg.sh, which configures the top-level project)
     'latency-cost-model': {'project': 'apps/latency-cost', 'configure': ['-DCMAKE_EXPORT_COMPILE_COMMANDS=ON'],

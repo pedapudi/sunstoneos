@@ -112,14 +112,17 @@ def main():
     paths=[*ROOT.glob('platform/a733-smp/*'),*ROOT.glob('include/*.h'),
            *ROOT.glob('runtime/include/*.h'),ROOT/'runtime/memory.c',ROOT/'runtime/memmove.c',ROOT/'checks/fp-context.S',
            ROOT/'checks/a733-smp-image.py',ROOT/'cmake/a733-smp.cmake',ROOT/'cmake/aarch64-clang.cmake',
-           *ROOT.glob('patches/freertos-smp-*.patch'),ROOT/'patches/freertos-a733-smp.patch']
+           *ROOT.glob('patches/freertos-smp-*.patch'),ROOT/'patches/freertos-a733-smp.patch',
+           # The partitioned kernel (cmake/scheduler-partitioned.cmake) and its owner sources.
+           *(ROOT/'cmake'/n for n in ['scheduler-partitioned.cmake','current-tcb.cmake','patch.cmake']),
+           *ROOT.glob('patches/freertos-partitioned-*.patch'),*(p for p in ROOT.glob('kernel/scheduler/*') if p.is_file())]
     paths += [ROOT/'platform/a733'/n for n in ['cpu_start.c','cpu_entry.c','cpu_entry.S','cpu_entry_native.c']]
     for old in paths:
         rel=old.relative_to(ROOT);new=source/rel;new.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(old,new)
     for rel in ['include/a733_cpu_continue.h','platform/a733/cpu_continue.c','platform/a733/cpu_continue.S']:
         new=source/rel;new.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(a.continuation_root/rel,new)
     dep=e/'freertos';dep.mkdir()
-    for rel in ['tasks.c','queue.c','list.c']:
+    for rel in ['tasks.c','queue.c','list.c','event_groups.c','stream_buffer.c','timers.c']:
         shutil.copy2(a.freertos/rel,dep/rel)
     shutil.copytree(a.freertos/'include',dep/'include')
     shutil.copytree(a.freertos/'portable/GCC/ARM_CR82',dep/'portable/GCC/ARM_CR82')
