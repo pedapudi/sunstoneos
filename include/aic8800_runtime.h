@@ -43,6 +43,10 @@ int aic8800_runtime_claim(struct aic8800_runtime *, const void *owner, uint64_t 
 void aic8800_runtime_observe(struct aic8800_runtime *, const void *owner, uint64_t now);
 void aic8800_runtime_step(struct aic8800_runtime *, const void *owner, uint64_t now);
 int aic8800_runtime_sent(struct aic8800_runtime *, const void *owner);
+/* 1 when the runtime takes this message: the first binding challenge (0x0417) or, while it waits, the binding
+ * confirmation (0x0416). The response handler and the dispatcher's claim both ask it. NULL takes nothing. */
+static inline int aic8800_runtime_takes(const struct aic8800_runtime *r, uint16_t id)
+{return r&&((id==0x0417&&!r->binding_seen)||(id==0x0416&&r->state==AIC8800_RUNTIME_WAITING));}
 enum aic8800_codec_result aic8800_runtime_response(struct aic8800_runtime *,
     const void *owner, const void *input, size_t available, uint64_t now,
     struct aic8800_sdio_response *output);

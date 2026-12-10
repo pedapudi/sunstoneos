@@ -44,7 +44,10 @@ _Static_assert(sizeof(struct aic8800_fault_site)==16,"fault site section");
  * was read at capture, 2 its SDIO interrupt latch (RINT bit 16) was then set, 3 that interrupt was unmasked (IMASK
  * bit 16), 4 the radio's GIC interrupt is masked. slow_id and slow_ms: the slowest management or security confirmation accepted
  * since the runtime started, as its request's message id (0 none) and the ms from that request's write to the confirmation. The
- * trace is also written when the stage ends authorized, without a fault site. */
+ * trace is also written when the stage ends authorized, without a fault site. dispatch_line: the aic8800_dispatch.c line of the
+ * dispatcher's first fault (0 none). parse_wifi and parse_phase: the Wi-Fi worker as the last command response
+ * reached it since that write (struct aic8800_sdio_transport trace_parse_wifi: bits 3:0 its state, 4 a station
+ * event held, 5 it took the record, 7 a record reached it), and its phase (aic8800_wifi.c). */
 struct aic8800_transport_trace {
     uint16_t tx_id;
     uint8_t tx_flags, credit;
@@ -52,9 +55,10 @@ struct aic8800_transport_trace {
     uint8_t rx_kind[4], rx_aggregates, status_reads;
     uint16_t rx_last_id;
     uint8_t phase, last_status, queued, queued_kinds, held_type, data_cfm, irq_wakes, irq;
-    uint16_t slow_id, slow_ms;
+    uint16_t slow_id, slow_ms, dispatch_line;
+    uint8_t parse_wifi, parse_phase;
 };
-_Static_assert(sizeof(struct aic8800_transport_trace)==28,"transport trace section");
+_Static_assert(sizeof(struct aic8800_transport_trace)==32,"transport trace section");
 #ifdef SUNSTONE_AIC8800_FAULT_SITE_CAPTURE
 #include "aic8800_sdio_transport.h"
 #include "aic8800_data.h"
@@ -92,7 +96,8 @@ static inline void aic8800_transport_trace_capture(struct aic8800_transport_trac
     *o=(struct aic8800_transport_trace){.tx_id=t->trace_tx_id,.credit=t->trace_credit,.rx_records=t->trace_rx_records,
         .rx_aggregates=t->trace_rx_aggregates,.status_reads=t->trace_status_reads,.rx_last_id=t->trace_rx_last_id,
         .phase=t->phase,.last_status=t->raw_rx_status,.held_type=255u,.slow_id=t->trace_slow_id,.slow_ms=t->trace_slow_ms,
-        .irq_wakes=(uint8_t)(aic8800_trace_nibble(interrupts)<<4|aic8800_trace_nibble(wakes))};
+        .irq_wakes=(uint8_t)(aic8800_trace_nibble(interrupts)<<4|aic8800_trace_nibble(wakes)),
+        .dispatch_line=d?d->fault_line:0,.parse_wifi=t->trace_parse_wifi,.parse_phase=t->trace_parse_phase};
     for(unsigned i=0;i<4;++i)o->rx_kind[i]=t->trace_rx_kind[i];
     const struct sunxi_sdio *h=t->card?t->card->host:0;
     o->tx_flags=(uint8_t)((t->trace_tx_flags&7u)|(t->irq_wait?8u:0)|(t->held?16u:0)|(d&&d->faulted?32u:0));

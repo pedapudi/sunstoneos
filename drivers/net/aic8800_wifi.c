@@ -247,7 +247,6 @@ static int scan_result(struct aic8800_wifi *w,const struct aic8800_sdio_response
 {
     const uint8_t *p=r->parameters;size_t n=r->parameter_bytes;
     if(n<12)return skip_result(w,AIC8800_WIFI_SKIP_SHORT,p,n);
-    if(p[8]!=w->vif&&p[8]!=255)return 0;
     uint16_t length=le16(p),freq=le16(p+4);int found=0;
     for(unsigned i=0;i<w->config.channel_count;++i)
         if(w->config.channels[i].frequency==freq&&w->config.channels[i].band==p[6])found=1;
@@ -310,10 +309,8 @@ static enum aic8800_codec_result station_response(struct aic8800_wifi *w,
     const uint8_t *p=r->parameters;
     if(r->message_id==0x1802) {
         if(r->parameter_bytes<852)goto malformed; /* Read through ac_param, the last field. */
-        if(p[9]!=w->vif)return AIC8800_CODEC_UNRELATED;
-        if(p[8]){w->link=AIC8800_WIFI_LINK_UNRESOLVED;return AIC8800_CODEC_UNRELATED;}
-        if(w->phase!=CONNECT||w->state!=AIC8800_WIFI_WAITING||w->station_indicated)
-            return AIC8800_CODEC_UNRELATED;
+        /* A roamed connection (roamed, byte 8) is not supported: the link's state is unknown, so the worker stops. */
+        if(p[8]){w->link=AIC8800_WIFI_LINK_UNRESOLVED;goto malformed;}
         struct aic8800_wifi_station_event e={.kind=AIC8800_WIFI_ASSOCIATION,.status=le16(p),.vif=p[9],
             .ap_index=p[10],.channel_index=p[11],.qos=p[12],.acm=p[13],.request_ie_bytes=le16(p+14),
             .response_ie_bytes=le16(p+16),.aid=le16(p+820),.band=p[822],.frequency=le16(p+824),
@@ -336,8 +333,6 @@ static enum aic8800_codec_result station_response(struct aic8800_wifi *w,
     }
     if(r->message_id==0x1805) {
         if(r->parameter_bytes<5)goto malformed; /* reason, vif, ft_over_ds, reassoc */
-        if(p[2]!=w->vif||w->link==AIC8800_WIFI_LINK_DOWN||
-            (w->link==AIC8800_WIFI_CONNECTING&&w->state!=AIC8800_WIFI_WAITING))return AIC8800_CODEC_UNRELATED;
         struct aic8800_wifi_station_event e={.kind=AIC8800_WIFI_DISCONNECTION,
             .status=le16(p),.vif=p[2],.ft_over_ds=p[3],.reassoc=p[4]};
         station_link(w,(p[3]||p[4])?AIC8800_WIFI_LINK_UNRESOLVED:AIC8800_WIFI_LINK_DOWN);
@@ -349,8 +344,6 @@ static enum aic8800_codec_result station_response(struct aic8800_wifi *w,
         }
         station_hold(w,r,&e);return AIC8800_CODEC_UNRELATED;
     }
-    if(w->state!=AIC8800_WIFI_WAITING||w->phase<CONNECT||r->message_id!=w->expected_cfm||w->station_accepted)
-        return AIC8800_CODEC_UNRELATED;
     if((w->phase==CONNECT&&r->parameter_bytes<1)||r->parameter_bytes>sizeof(w->last_cfm))goto malformed;
     completed(w);w->last_cfm_id=r->message_id;w->last_cfm_bytes=r->parameter_bytes;
     for(unsigned i=0;i<r->parameter_bytes;++i)w->last_cfm[i]=p[i];
@@ -366,6 +359,28 @@ static enum aic8800_codec_result station_response(struct aic8800_wifi *w,
 malformed:
     aic8800_wifi_stop(w,w->owner,AIC8800_WIFI_MESSAGE_ERROR);return AIC8800_CODEC_MALFORMED;
 }
+int aic8800_wifi_takes(const struct aic8800_wifi *w,uint16_t id,const uint8_t *p,size_t bytes)
+{
+    if(!w||!w->initialized||w->state==AIC8800_WIFI_FAULT||w->station_held)return 0;
+    if(!p)bytes=0; /* Parameters the parser could not bound: too short for any field, so the parser rejects them. */
+    if(id==0x1802) {
+        if(bytes<852)return 1;
+        if(p[9]!=w->vif)return 0;
+        return p[8]||(w->state==AIC8800_WIFI_WAITING&&w->phase==CONNECT&&!w->station_indicated);
+    }
+    if(id==0x1805) {
+        if(bytes<5)return 1;
+        return p[2]==w->vif&&w->link!=AIC8800_WIFI_LINK_DOWN&&
+            !(w->link==AIC8800_WIFI_CONNECTING&&w->state!=AIC8800_WIFI_WAITING);
+    }
+    if(w->state!=AIC8800_WIFI_WAITING)return 0;
+    if(w->phase==SCAN&&id==0x1004)return bytes<12||p[8]==w->vif||p[8]==255;
+    if(w->phase==SCAN&&id==0x1001)return bytes<3||(p[0]==w->vif&&!w->scan_done);
+    if(id!=w->expected_cfm)return 0;
+    if(w->phase==SCAN)return !w->summary.accepted;
+    if(id==0x1801||id==0x1804)return !w->station_accepted;
+    return 1;
+}
 static void finish_scan(struct aic8800_wifi *w)
 {if(w->summary.accepted&&w->scan_done){w->state=AIC8800_WIFI_SCAN_DONE;w->command_deadline=0;}}
 enum aic8800_codec_result aic8800_wifi_response(struct aic8800_wifi *w,const void *owner,
@@ -373,23 +388,22 @@ enum aic8800_codec_result aic8800_wifi_response(struct aic8800_wifi *w,const voi
 {
     if(!w||!w->initialized||w->owner!=owner||!r)return AIC8800_CODEC_INVALID;
     aic8800_wifi_observe(w,owner,now);if(w->state==AIC8800_WIFI_FAULT)return AIC8800_CODEC_INVALID;
-    if(!r->has_message)return AIC8800_CODEC_UNRELATED;
-    if(w->station_held)return AIC8800_CODEC_UNRELATED;
+    if(!r->has_message||!aic8800_wifi_takes(w,r->message_id,r->parameters,r->parameter_bytes))
+        return AIC8800_CODEC_UNRELATED;
     if(r->message_id==0x1802||r->message_id==0x1805||
         (w->phase>=CONNECT&&(r->message_id==0x1801||r->message_id==0x1804)))return station_response(w,r);
-    if(w->state!=AIC8800_WIFI_WAITING)return AIC8800_CODEC_UNRELATED;
     if(w->phase==SCAN&&r->message_id==0x1004) {
-        if(scan_result(w,r)<0)aic8800_wifi_stop(w,owner,AIC8800_WIFI_RESULT_ERROR);
-        return AIC8800_CODEC_UNRELATED;
+        /* A held result goes to its consumer as an event; a skipped one is consumed here. */
+        const int got=scan_result(w,r);
+        if(got<0)aic8800_wifi_stop(w,owner,AIC8800_WIFI_RESULT_ERROR);
+        return got?AIC8800_CODEC_UNRELATED:AIC8800_CODEC_OK;
     }
     if(w->phase==SCAN&&r->message_id==0x1001) {
         if(r->parameter_bytes<3){aic8800_wifi_stop(w,owner,AIC8800_WIFI_MESSAGE_ERROR);return AIC8800_CODEC_MALFORMED;}
-        if(r->parameters[0]!=w->vif||w->scan_done)return AIC8800_CODEC_UNRELATED;
         completed(w);w->summary.status=r->parameters[1];w->summary.reported_results=r->parameters[2];w->scan_done=1;
         if(w->summary.status)aic8800_wifi_stop(w,owner,AIC8800_WIFI_STATUS_ERROR);else finish_scan(w);
         return AIC8800_CODEC_OK;
     }
-    if(r->message_id!=w->expected_cfm||(w->phase==SCAN&&w->summary.accepted))return AIC8800_CODEC_UNRELATED;
     /* The bytes read below: a confirmation is longer only by fields or padding this driver does not use
      * (rwnx_cmds.c copies param_len as sent). MM_VERSION_CFM is read through max_vif_nb, byte 26. */
     unsigned required=0;

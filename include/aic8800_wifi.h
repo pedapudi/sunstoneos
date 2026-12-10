@@ -149,6 +149,10 @@ uint32_t aic8800_wifi_expected_kbit(uint8_t band, int rssi_dbm, const uint8_t *i
 void aic8800_wifi_step(struct aic8800_wifi *, const void *owner, uint64_t now);
 void aic8800_wifi_observe(struct aic8800_wifi *, const void *owner, uint64_t now);
 int aic8800_wifi_sent(struct aic8800_wifi *, const void *owner);
+/* 1 when the worker takes this message in its current state: aic8800_wifi_response then consumes it, holds it as an
+ * event or stops on it, and never returns it unrelated. Also the dispatcher's claim (aic8800_dispatch.c), so the two
+ * agree. p is NULL when the parser cannot bound the parameters; NULL w takes nothing. */
+int aic8800_wifi_takes(const struct aic8800_wifi *, uint16_t id, const uint8_t *p, size_t bytes);
 enum aic8800_codec_result aic8800_wifi_response(struct aic8800_wifi *, const void *owner,
     const struct aic8800_sdio_response *, uint64_t now);
 void aic8800_wifi_consumed(struct aic8800_wifi *, const void *owner, const uint8_t *record);

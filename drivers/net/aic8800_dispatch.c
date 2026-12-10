@@ -29,8 +29,13 @@ static int independent(const struct aic8800_dispatch *d,const void *p,size_t n)
         if(!a733_ranges_disjoint_optional_second(p,n,t->firmware->config.blobs[i].data,t->firmware->config.blobs[i].bytes))return 0;
     return 1;
 }
-static void fault(struct aic8800_dispatch *d)
-{d->faulted=1;aic8800_transport_fault_receive(d->transport,d);}
+static void fault_at(struct aic8800_dispatch *d,unsigned line)
+{
+    if(!d->faulted)d->fault_line=(uint16_t)line;
+    d->faulted=1;aic8800_transport_fault_receive(d->transport,d);
+}
+/* The record's transport trace names the line of the first fault (include/aic8800_fault_site.h). */
+#define fault(d) fault_at((d),__LINE__)
 static uint64_t generation(const struct aic8800_dispatch *d)
 {return d->transport->wifi?d->transport->wifi->association_generation:0;}
 static int sequence(struct aic8800_dispatch *d,uint64_t *out)
@@ -42,33 +47,13 @@ int aic8800_dispatch_init(struct aic8800_dispatch *d,struct aic8800_sdio_transpo
     if(!aic8800_transport_claim_receive(t,d,sizeof(*d)))return 0;
     memset(d,0,sizeof(*d));d->initialized=1;d->transport=t;return 1;
 }
+/* A record some worker takes, asked of each worker's own acceptance rule, the one its response handler applies, so
+ * the claim and the handling cannot differ. p is NULL when the declared parameters cannot be bounded. */
 static int claimed_message(const struct aic8800_dispatch *d,uint16_t id,const uint8_t *p,size_t bytes)
 {
     const struct aic8800_sdio_transport *t=d->transport;
-    if(t->runtime&&((id==0x0417&&!t->runtime->binding_seen)||
-        (id==0x0416&&t->runtime->state==AIC8800_RUNTIME_WAITING)))return 1;
-    if(t->security&&t->security->state==AIC8800_SECURITY_WAITING&&id==t->security->expected_cfm)return 1;
-    const struct aic8800_wifi *w=t->wifi;if(!w)return 0;
-    if(id==0x1802){
-        if(bytes<852)return 1;
-        if(p[9]!=w->vif)return 0;
-        if(p[8])return 1; /* Unsupported roaming remains unresolved. */
-        return w->state==AIC8800_WIFI_WAITING&&w->expected_cfm==0x1801&&!w->station_indicated;
-    }
-    if(id==0x1805){
-        if(bytes<5)return 1;
-        return p[2]==w->vif&&w->link!=AIC8800_WIFI_LINK_DOWN&&
-            !(w->link==AIC8800_WIFI_CONNECTING&&w->state!=AIC8800_WIFI_WAITING);
-    }
-    if(w->state!=AIC8800_WIFI_WAITING)return 0;
-    if(w->expected_cfm==0x1009&&id==0x1001)
-        return bytes<3||(p[0]==w->vif&&!w->scan_done);
-    if(w->expected_cfm==0x1009&&id==0x1004)
-        return bytes==SIZE_MAX||bytes<12||p[8]==w->vif||p[8]==255;
-    if(id!=w->expected_cfm)return 0;
-    if(id==0x1009&&w->summary.accepted)return 0;
-    if((id==0x1801||id==0x1804)&&w->station_accepted)return 0;
-    return 1;
+    return aic8800_runtime_takes(t->runtime,id)||aic8800_security_takes(t->security,id)||
+        aic8800_wifi_takes(t->wifi,id,p,bytes);
 }
 static int diagnostic(struct aic8800_dispatch *d,const struct aic8800_sdio_response *r,
     enum aic8800_dispatch_record_kind kind)
