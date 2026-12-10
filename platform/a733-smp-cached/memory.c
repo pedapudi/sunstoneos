@@ -196,6 +196,12 @@ int a733_cached_memory_prepare(void)
      * eviction or publication writes stale data over a descriptor. */
     uint64_t now;
     __asm__ volatile("isb\n mrs %0, cntpct_el0" : "=r"(now));
+    #if defined(SUNSTONE_A733_OS)
+    /* Clear stale Secure aliases before the guarded Nonsecure EL1 stacks are installed. */
+    const uintptr_t stack_backing = (uintptr_t)a733_cpu_el1_stacks;
+    const uintptr_t stack_backing_end = stack_backing + sizeof(a733_cpu_el1_stacks);
+    if (a733_cpu_coherence_flush(stack_backing, sizeof(a733_cpu_el1_stacks), now + 240000) != 1) return 0;
+#endif
     if (a733_cpu_coherence_flush((uintptr_t)__tables_start,
             (uintptr_t)__tables_end - (uintptr_t)__tables_start, now + 240000) != 1) return 0;
     if (a733_cpu_coherence_tables(a733_cached_el3_l1, a733_cached_el3_l2,
@@ -246,6 +252,12 @@ int a733_cached_memory_prepare(void)
 #endif
     for (unsigned i = 0; i < 512; ++i) {
         uintptr_t a = 0x42000000 + (uintptr_t)i * 4096;
+        #if defined(SUNSTONE_A733_OS)
+        if (a >= stack_backing && a < stack_backing_end) {
+            a733_cached_el3_l3[i] = 0;
+            continue;
+        }
+#endif
         uint64_t v = a | BIT(54) | BIT(10) | BIT(6) | 3;
         /* Whole table pages only: the checksum line after them keeps the
          * Device mapping of the remaining monitor pages. */
@@ -349,7 +361,7 @@ int a733_cached_memory_prepare(void)
                    "EL1 stacks require whole pages disjoint from the table aliases");
     for (unsigned core = 0; core < OS_EL1_STACK_CORES; ++core) {
         unsigned p = stack_page + core * (OS_EL1_STACK_STRIDE / OS_EL1_STACK_PAGE) + 1;
-        uintptr_t base = (uintptr_t)a733_cpu_el1_stacks + core * A733_CONTINUE_STACK_BYTES;
+        uintptr_t base = stack_backing + core * A733_CONTINUE_STACK_BYTES;
         for (unsigned offset = 0; offset < A733_CONTINUE_STACK_BYTES; offset += OS_EL1_STACK_PAGE)
             a733_cached_table_alias_l3[p++] = (base + offset) | flags;
     }

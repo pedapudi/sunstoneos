@@ -21,7 +21,12 @@ static struct a733_cpu_coherence coherence[8] MONITOR;
 /* Explicit section placement is required for every mutable pre-cache object. */
 static uint64_t boot_values[4] MONITOR;
 struct a733_cached_runtime a733_cached_runtime[8] __attribute__((aligned(128)));
-unsigned char a733_cpu_el1_stacks[8*A733_CONTINUE_STACK_BYTES] __attribute__((aligned(4096)));
+unsigned char a733_cpu_el1_stacks[8*A733_CONTINUE_STACK_BYTES]
+#if defined(SUNSTONE_A733_OS)
+    __attribute__((section(".bss.a733_os_el1_stacks"), aligned(4096)));
+#else
+    __attribute__((aligned(4096)));
+#endif
 _Static_assert(sizeof(struct a733_cached_record)==128,"assembly record layout");
 _Static_assert(offsetof(struct a733_cached_record,esr)==40,"assembly fault layout");
 extern volatile uint8_t ucPrimaryCoreInitDoneFlag,ucSecondaryCoresReadyFlags[];

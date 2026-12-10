@@ -51,3 +51,18 @@
      .init_array : {
          __init_array_start = .;
          KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*))) KEEP(*(.init_array))
+@@ -44,6 +69,14 @@
+     .boot_stack (NOLOAD) : ALIGN(4096) {
+         . += 16384; __a733_smp_boot_stack_top = .;
+     } > MONITOR
++    /* The EL1 stacks are outside both initial bss clears. Only their
++     * guarded Nonsecure aliases are mapped after the cache transition. */
++    .os_el1_stacks (NOLOAD) : ALIGN(4096) {
++        KEEP(*(.bss.a733_os_el1_stacks))
++    } > MONITOR
++    ASSERT(ADDR(.os_el1_stacks) >= __a733_smp_boot_stack_top &&
++           ADDR(.os_el1_stacks) + SIZEOF(.os_el1_stacks) <= ADDR(.tables),
++           "EL1 stack backing overlaps monitor stacks or tables")
+     .tables 0x421f0000 (NOLOAD) : ALIGN(4096) {
+         __tables_start = .; *(.bss.a733_cached_tables) __tables_end = .;
+     } > MONITOR

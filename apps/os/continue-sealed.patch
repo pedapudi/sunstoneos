@@ -1,6 +1,6 @@
 --- continue.S
 +++ continue-os.S
-@@ -173,6 +173,31 @@
+@@ -173,6 +173,41 @@
      eret
  .Lel1:
 -    // No stack or ordinary RAM access until enable and readback succeed.
@@ -30,10 +30,20 @@
 +    b a733_cached_cold_fault
 +#endif
 +.Lsealed_flush_done:
++    // The stack backing has no identity mapping once translation is on.
++    // Clean this continuation's Nonsecure physical slice before using it.
++    adrp x0, a733_cpu_el1_stacks
++    add x0, x0, :lo12:a733_cpu_el1_stacks
++    ldr x1, =A733_CONTINUE_STACK_BYTES
++    madd x0, x20, x1, x0
++    mov x2, x22
++    bl a733_cpu_coherence_flush
++    cmp w0, #1
++    b.ne .Lsealed_flush_refused
      adrp x0, a733_cached_el1_l1
      add x0, x0, :lo12:a733_cached_el1_l1
      mov x1, x22
-@@ -183,6 +208,23 @@
+@@ -183,6 +218,23 @@
  #else
      b.ne a733_cached_cold_fault
  #endif
