@@ -1,3 +1,4 @@
+#include "sunstone_accel_obs.h"
 #include "quiesce.h"
 /* Optional OS catalogue runtime. The board owns every power/clock provider;
  * this consumer owns one fixed RAM reservation, startup row and client slot. */
@@ -985,6 +986,7 @@ int os_npu_start(void)
     extern int os_npu_diagnostic_bind(struct npu_runtime *) __attribute__((weak));
     /* Not granted: no binding, task, interrupt or register access. */
     if(!os_granted(OS_GRANT_NPU))return 1;
+    os_accel_event(OS_ACCEL_NPU, OS_ACCEL_ADMIT, 0);
     if(!os_quiesce_register(&npu_quiesce))return REFUSE();
     if(!ss_npu_service_bind_event(sdk_notify,NULL))return REFUSE();
     const struct os_session *s=os_session_admitted();

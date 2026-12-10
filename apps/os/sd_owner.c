@@ -668,7 +668,7 @@ int ss_storage_owner_space(uint64_t *out)
 }
 int ss_storage_owner_stats(struct ss_storage_owner_stats *out)
 {
-    if (!out || !hw) return 0;
+    if (!out || atomic_load_explicit(&ready,memory_order_acquire)!=1) return 0;
     uint64_t now = sunstone_deadline_now_us();
     uint64_t slept = atomic_load(&idle_us) + hw->owner_sleep_us();
     *out = (struct ss_storage_owner_stats){now - first_us, slept, atomic_load(&wake_count) + hw->owner_wakes(),
