@@ -101,8 +101,8 @@ enum { HUB=1,MSC,HID,AUDIO };
 struct dev {
     unsigned kind,speed,present,port,bus_powered,self_reported,max_power,protocol,ports;
     unsigned audio_hs,audio_big,audio_hid,audio_rate,audio_alt,audio_set_cur;
-    struct dev *parent,*child[8];
-    unsigned status[8],change[8],configured,alternate[4],slot;
+    struct dev *parent,*child[UINT8_MAX+1];
+    unsigned status[UINT8_MAX+1],change[UINT8_MAX+1],configured,alternate[4],slot;
     uint8_t setup[8],data[512];unsigned data_len;
     uint8_t cbw[31];unsigned msc_phase,hid_reports,hid_sent;
     uint8_t descriptor[18],config[256];unsigned config_len;
@@ -122,8 +122,8 @@ static void describe(struct dev *d)
     memcpy(d->descriptor,base,18);
     const uint8_t attributes=d->bus_powered?0x80:0xc0,power=(uint8_t)(d->max_power/2);
     if(d->kind==HUB){
-        B(9,2,0,0,1,1,0,attributes,power,9,4,0,0,1,9,0,1,0,7,5,0x81,3,1,0,12);
-        if(d->protocol==2)B(9,4,0,1,1,9,0,2,0,7,5,0x81,3,1,0,12);
+        B(9,2,0,0,1,1,0,attributes,power,9,4,0,0,1,9,0,1,0,7,5,0x81,3,(uint8_t)(d->ports/8+1),0,12);
+        if(d->protocol==2)B(9,4,0,1,1,9,0,2,0,7,5,0x81,3,(uint8_t)(d->ports/8+1),0,12);
     }else if(d->kind==MSC){
         B(9,2,0,0,1,1,0,attributes,power,9,4,0,0,2,8,6,0x50,0,7,5,0x81,2,0,2,0,7,5,2,2,0,2,0);
     }else if(d->kind==HID){
@@ -187,11 +187,12 @@ static void event(unsigned type,uint64_t pointer,unsigned code,unsigned remainin
 /* The core reads PORTSC on every poll; before Run/Stop the event ring is not yet published. */
 static void port_event(void){if(reg[0x40/4]&1)event(34,UINT64_C(1)<<24,1,0,0,0);}
 static uint8_t *output(unsigned slot){return cpu(get64(cpu(get64(&reg[0x70/4])+8*slot,8)),2048);}
-static struct dev *resolve(unsigned route,unsigned root_port)
+static struct dev *resolve(unsigned route,unsigned root_port,unsigned tt_port)
 {
     struct dev *d=root;if(root_port!=1||!d||!d->present||!root_enabled)return NULL;
     for(unsigned tier=0;route>>(4*tier);++tier){
         unsigned port=(route>>(4*tier))&15;
+        if(port==15&&tt_port>15&&!(route>>(4*(tier+1))))port=tt_port;
         if(!d||d->kind!=HUB||!port||port>d->ports||!(d->status[port]&2))return NULL;
         d=d->child[port];if(!d||!d->present)return NULL;
     }
@@ -230,7 +231,7 @@ static void command(const uint8_t *t,uint64_t pointer)
         if(kind==11){
             unsigned route=get32(sc)&0xfffff,speed=(get32(sc)>>20)&15,mtt=!!(get32(sc)&BIT(25));
             unsigned tt_slot=get32(sc+8)&255,tt_port=(get32(sc+8)>>8)&255;
-            struct dev *d=resolve(route,(get32(sc+4)>>16)&255);
+            struct dev *d=resolve(route,(get32(sc+4)>>16)&255,(get32(sc+8)>>8)&255);
             if(add!=3||!d)FAIL("Address Device route %x reaches no enabled device",route);
             if(speed!=d->speed)FAIL("Address Device speed %u for a speed-%u device",speed,d->speed);
             /* Low/full speed below a high-speed hub uses that hub's TT. */
@@ -311,7 +312,11 @@ static int request(struct dev *d)
     }else if(s[0]==0x81&&s[1]==6&&value==0x2200){d->data_len=sizeof(hid_report);memcpy(d->data,hid_report,sizeof(hid_report));}
     else if(s[0]==0x80&&s[1]==0){d->data_len=2;d->data[0]=(uint8_t)d->self_reported;d->data[1]=0;}
     else if(d->kind==HUB&&s[0]==0xa0&&s[1]==6){
-        const uint8_t hub[9]={9,0x29,(uint8_t)d->ports,0x49,0,10,0,0,255};d->data_len=9;memcpy(d->data,hub,9);
+        unsigned map=d->ports/8+1,total=7+2*map;
+        const uint8_t prefix[]={ (uint8_t)total,0x29,(uint8_t)d->ports,0x49,0,10,0 };
+        d->data_len=length<total?length:total;
+        memcpy(d->data,prefix,sizeof(prefix));
+        memset(d->data+7,0,map);memset(d->data+7+map,UINT8_MAX,map);
     }else if(d->kind==HUB&&s[0]==0xa0&&s[1]==0){d->data_len=4;memset(d->data,0,4);}
     else if(d->kind==HUB&&s[0]==0xa3&&s[1]==0){
         d->data_len=4;put32(d->data,d->status[index]|(uint32_t)d->change[index]<<16);
@@ -413,9 +418,13 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
             }
         }else if(e->type==7){
             if(d->kind==HUB){
-                unsigned map=0;for(unsigned p=1;p<=d->ports;++p)if(d->change[p])map|=1u<<p;
-                if(!map)break;
-                buffer[0]=(uint8_t)map;complete(slot,dci,e,t,length>1?13:1,length-1);
+                unsigned changed=0;
+                assert(length==d->ports/8+1);memset(buffer,0,length);
+                for(unsigned p=1;p<=d->ports;++p)if(d->change[p]){
+                    buffer[p/8]|=(uint8_t)(1u<<(p%8));changed=1;
+                }
+                if(!changed)break;
+                complete(slot,dci,e,t,1,0);
             }else{
                 if(d->hid_sent>=d->hid_reports)break;
                 for(unsigned k=0;k<8;++k)buffer[k]=(uint8_t)(d->hid_sent*17+k+1);
@@ -592,6 +601,16 @@ int main(int argc,char **argv)
     n.hub_tiers=(has("nested")&&!has("refused"))||has("third-tier")?2:1;
     n.bus_powered_hubs=has("bus-")&&!has("bus-refused");
     n.audio_capture=has("audio")&&!has("audio-disabled");
+    if(has("wide-hub")){
+        root=make(HUB,3,NULL,0);root->self_reported=1;root->ports=16;
+        struct dev *leaf=make(HID,2,root,16);
+        finish_devices();start_core();attach_root();until_mounted();
+        assert(root->status[16]&256);
+        slot_fields(leaf,15,root->slot,16);
+        hid_reports(leaf,2);
+        puts("PASS USB2 hub descriptor extends its status map and the child keeps TT port 16");
+        return 0;
+    }
     if(has("nested")||has("third-tier")){
         /* Root-port hub, a hub on its port 2 and the leaf on port 3 of that hub. */
         root=make(HUB,3,NULL,0);root->self_reported=1;

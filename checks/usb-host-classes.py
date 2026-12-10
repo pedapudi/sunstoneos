@@ -11,7 +11,7 @@ GATE_RUNS = [
     ['--output', '{output}', '--port', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2/portable/GCC/AArch64'],
 ]
 
-CASES = ['nested-msc', 'nested-many-luns', 'nested-invalid-lun', 'nested-hid-ls', 'nested-mtt-hid-ls', 'nested-unplug', 'nested-leaf-unplug',
+CASES = ['wide-hub', 'nested-msc', 'nested-many-luns', 'nested-invalid-lun', 'nested-hid-ls', 'nested-mtt-hid-ls', 'nested-unplug', 'nested-leaf-unplug',
          'nested-refused', 'third-tier',
          'bus-hub', 'bus-self-tier', 'bus-refused', 'bus-budget', 'bus-leaf-power', 'bus-status-mismatch',
          'bus-bus-tier', 'bus-self-tier-heavy',

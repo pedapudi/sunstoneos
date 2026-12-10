@@ -590,14 +590,14 @@ static int out(void *v,const void *p,size_t z){(void)v;return pmic_model_outside
 static void notice(void *v,const struct a733_xhci_notice *e)
 {
     if(e->kind==A733_XHCI_REMOVE){++removals;remove_result=e->result;}else if(removals)++after_remove;
-    unsigned powered=n.hubs[0].powered_mask;
+    unsigned powered=n.hubs[0].powered_ports;
     if(hub_hold_case&&e->kind==A733_XHCI_TRANSFER&&e->endpoint==128&&!e->bytes&&!e->result&&
        n.control_setup[0]==0x23&&n.control_setup[1]==3&&n.control_setup[2]==8&&!n.control_setup[3]){
         m.frac_ns=23;pmic_model_cost(&m,25023);hub_power_complete_ns=m.now*1000+m.frac_ns;
     }
     a733_usb2_host_notice(v,e);
     struct a733_usb2_hub *h=&n.hubs[0];
-    if(hub_hold_case&&h->powered_mask!=powered&&h->powered_mask==((2u<<h->ports)-2)){
+    if(hub_hold_case&&h->powered_ports!=powered&&h->powered_ports==h->ports){
         uint64_t delay=(uint64_t)h->power_good_2ms*2000;
         assert(hub_power_complete_ns&&h->power_good_deadline==hub_power_complete_ns/1000+delay+(delay!=0));
         hub_hold_ready=1;
@@ -685,7 +685,7 @@ static void unplug_child(void)
     hub_after_fault=1;hub_reset=0;hub_changed_port=hub_port;hub_bitmap=1u<<hub_port;hub_changes=1;
     for(unsigned i=0;i<20000&&!n.failed&&(n.mounted||child->port_ready);++i)poll();
     assert(!n.failed&&!n.core.failed&&!n.mounted&&!child->port_ready&&!child->slot&&disables==1&&!removals);
-    assert(n.core.devices[0].port_ready==3&&n.core.devices[0].hub_configured&&n.hubs[0].present&&!n.hubs[0].connected_mask);
+    assert(n.core.devices[0].port_ready==3&&n.core.devices[0].hub_configured&&n.hubs[0].present&&!n.hubs[0].connected_ports);
     assert(a733_usb2_device_kind(&n)==A733_USB2_DEVICE_NONE&&!n.msc_seen&&!n.hid_seen&&parent_state()==DEVICE_MEMORY_DEVICE);
     for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i)assert(!child->endpoints[i].caller);
 }
@@ -693,7 +693,7 @@ static void replug_child(void)
 {
     hold_bulk=0;hub_after_fault=0;hub_changes=1;hub_bitmap=1u<<hub_port;
     for(unsigned i=0;i<24000&&!n.mounted&&!n.failed;++i)poll();
-    assert(n.mounted&&!n.failed&&n.core.devices[1].port_ready==3&&n.hubs[0].connected_mask==1u<<hub_port&&disables==1);
+    assert(n.mounted&&!n.failed&&n.core.devices[1].port_ready==3&&n.hubs[0].connected_ports==1&&disables==1);
 }
 static void read_again(void)
 {
@@ -703,7 +703,7 @@ static void read_again(void)
     for(unsigned i=0;i<512;++i)assert(sector[i]==(uint8_t)(i*17+3));
 }
 static void mounted(void)
-{for(unsigned i=0;i<10000&&!n.mounted&&!n.failed;++i)poll();if(!n.mounted||n.failed||commands!=(hub_mode?8u:4u))fprintf(stderr,"mount failed mounted%u failed%u phase%u now%llu cmds%u xfers%u kind%u hub addr%u ports%u power%u local%u mask%x port%u defer%u requested%u root slot%u addr%u ready%u hubcfg%u ep0%u ctl%u child slot%u addr%u ready%u\n",n.mounted,n.failed,n.core.phase,(unsigned long long)m.now,commands,transfers,n.kind,n.hubs[0].address,n.hubs[0].ports,n.hubs[0].device_power,n.hubs[0].local_power,n.hubs[0].powered_mask,n.hubs[0].selected_port,n.hubs[0].status_deferred,n.hubs[0].status_requested,n.core.devices[0].slot,n.core.devices[0].address,n.core.devices[0].port_ready,n.core.devices[0].hub_configured,n.core.devices[0].endpoints[0].pending,n.core.devices[0].control_stage,n.core.devices[1].slot,n.core.devices[1].address,n.core.devices[1].port_ready);
+{for(unsigned i=0;i<10000&&!n.mounted&&!n.failed;++i)poll();if(!n.mounted||n.failed||commands!=(hub_mode?8u:4u))fprintf(stderr,"mount failed mounted%u failed%u phase%u now%llu cmds%u xfers%u kind%u hub addr%u ports%u power%u local%u mask%x port%u defer%u requested%u root slot%u addr%u ready%u hubcfg%u ep0%u ctl%u child slot%u addr%u ready%u\n",n.mounted,n.failed,n.core.phase,(unsigned long long)m.now,commands,transfers,n.kind,n.hubs[0].address,n.hubs[0].ports,n.hubs[0].device_power,n.hubs[0].local_power,n.hubs[0].powered_ports,n.hubs[0].selected_port,n.hubs[0].status_deferred,n.hubs[0].status_requested,n.core.devices[0].slot,n.core.devices[0].address,n.core.devices[0].port_ready,n.core.devices[0].hub_configured,n.core.devices[0].endpoints[0].pending,n.core.devices[0].control_stage,n.core.devices[1].slot,n.core.devices[1].address,n.core.devices[1].port_ready);
  assert(n.mounted&&!n.failed&&n.blocks==128&&n.block_bytes==512&&commands==(hub_mode?8u:4u));}
 /* Controller halt/IRQ proof is the caller precondition of platform_stop.
  * This fixture checks the real local provider after each startup publication.
@@ -1047,7 +1047,7 @@ int main(int argc,char **argv)
     if(dual_mode){
         for(unsigned i=0;i<20000&&!n.mounted&&!n.failed;++i)poll();
         if(dual_duplicate){assert(n.failed&&n.core.failed&&!n.mounted);puts("PASS duplicate leaf class retains whole session");return 0;}
-        if(!n.mounted||n.failed)fprintf(stderr,"dual mount failed %u %u msc%u hid%u kind%u connected%x default%u cmds%u now%llu\n",n.mounted,n.failed,n.msc_mounted,n.hid_mounted,n.kind,n.hubs[0].connected_mask,n.core.default_device,commands,(unsigned long long)m.now);
+        if(!n.mounted||n.failed)fprintf(stderr,"dual mount failed %u %u msc%u hid%u kind%u connected%x default%u cmds%u now%llu\n",n.mounted,n.failed,n.msc_mounted,n.hid_mounted,n.kind,n.hubs[0].connected_ports,n.core.default_device,commands,(unsigned long long)m.now);
         assert(n.mounted&&!n.failed&&n.kind==A733_USB2_DEVICE_DUAL&&n.msc_mounted&&n.hid_mounted&&n.address!=n.hid_address);
         assert(n.address==(dual_reverse?1u:2u)&&n.hid_address==(dual_reverse?2u:1u));
         /* Every permanently published ring/bounce page is disjoint and within

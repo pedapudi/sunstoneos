@@ -1229,7 +1229,7 @@ failed:fault(x);return -1;
 }
 int a733_xhci_bind_child(struct a733_xhci *x,unsigned parent,unsigned port_number,unsigned speed,uint64_t deadline)
 {
-    if(!owner(x)||x->failed||x->stop_phase||x->cap_slots<2||!port_number||port_number>7||speed<1||speed>4||
+    if(!owner(x)||x->failed||x->stop_phase||x->cap_slots<2||!port_number||speed<1||speed>4||
        deadline>x->lifetime_deadline||settled(x,deadline)!=1)return 0;
     struct a733_xhci_device *hub=parent?device_address(x,parent):NULL;
     if(!hub||(hub->speed==4?speed!=4:speed>3)||hub->address!=parent||!hub->hub||!hub->hub_configured||port_number>hub->hub_ports||
@@ -1244,7 +1244,10 @@ int a733_xhci_bind_child(struct a733_xhci *x,unsigned parent,unsigned port_numbe
         /* TinyUSB serializes default-address enumeration. A live predecessor
          * must retire address0 before another child can claim that identity. */
         if(!x->devices[x->default_device].zero_retired)return 0;
-        d->parent=hub->slot;d->parent_port=port_number;d->route=hub->route|(port_number<<(4*hub->tier));d->tier=hub->tier+1;
+        d->parent=hub->slot;d->parent_port=port_number;/* xHCI 1.2 section 6.2.2: a USB2 hub with over 14 ports uses
+         * 15 in the route nibble. The TT still gets the actual port number. */
+        unsigned route_port=port_number<15?port_number:15u;
+        d->route=hub->route|(route_port<<(4*hub->tier));d->tier=hub->tier+1;
         d->speed=speed;d->deadline=deadline;d->port_ready=1;x->default_device=j;return 1;
     }
     return 0;
@@ -1263,7 +1266,7 @@ int a733_xhci_mark_hub(struct a733_xhci *x,unsigned address)
 int a733_xhci_hub_configure(struct a733_xhci *x,unsigned address,unsigned ports,unsigned ttt,unsigned mtt)
 {
     struct a733_xhci_device *d=device_address(x,address);
-    if(!owner(x)||x->failed||!d||!d->hub||!address||!ports||ports>7||ttt>3||mtt>1||(d->speed==4&&(ttt||mtt))||d->hub_ports||settled(x,x->deadline)!=1)return 0;
+    if(!owner(x)||x->failed||!d||!d->hub||!address||!ports||ports>(d->speed==4?15u:UINT8_MAX)||ttt>3||mtt>1||(d->speed==4&&(ttt||mtt))||d->hub_ports||settled(x,x->deadline)!=1)return 0;
     d->hub_ports=ports;d->hub_ttt=ttt;d->hub_mtt=mtt;return 1;
 }
 int a733_xhci_retire_zero(struct a733_xhci *x)

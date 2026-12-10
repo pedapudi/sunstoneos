@@ -4,6 +4,7 @@
 #include "tusb.h"
 #include "host/hcd.h"
 #include <string.h>
+#include "usb-host-memory.h"
 static struct a733_usb2_native *host;
 #if SUNSTONE_USB_HOST_GENERIC
 #include "sunstone_usb_hid.h"
@@ -128,6 +129,36 @@ static unsigned upstream_ma(unsigned record)
     if(!host->core.devices[record].parent)return source<500?source:500;
     return !h?0:h->bus_powered?100:500;
 }
+/* USB 2.0 sections 11.13.4 and 11.23.2.1 include hub bit zero. */
+static unsigned hub_bitmap_bytes(unsigned ports)
+{return ports/8+1;}
+static int hub_bit(const uint8_t *bitmap,unsigned port)
+{return bitmap[port/8]&(1u<<(port%8));}
+static void hub_set(uint8_t *bitmap,unsigned port)
+{bitmap[port/8]|=(uint8_t)(1u<<(port%8));}
+static void hub_clear(uint8_t *bitmap,unsigned port)
+{bitmap[port/8]&=(uint8_t)~(1u<<(port%8));}
+static int hub_allocate_ports(struct a733_usb2_hub *hub,unsigned ports)
+{
+    hub->port_bits=usb_host_zalloc(3*hub_bitmap_bytes(ports));
+    if(!hub->port_bits)return 0;
+    hub->ports=ports;
+    return 1;
+}
+static int hub_connected(const struct a733_usb2_hub *hub,unsigned port)
+{
+    return hub->port_bits&&port&&port<=hub->ports&&
+        hub_bit(hub->port_bits+2*hub_bitmap_bytes(hub->ports),port);
+}
+static void hub_release(struct a733_usb2_hub *hub)
+{usb_host_free(hub->port_bits);memset(hub,0,sizeof(*hub));}
+/* TinyUSB uses the status span for the attachment's lifetime. Only the HCD
+ * releases it, after revoking its bounced completion destination. */
+uint8_t *a733_tinyusb_hub_status_buffer(uint8_t address)
+{
+    struct a733_usb2_hub *hub=host?hub_at(address):NULL;
+    return hub?hub->port_bits:NULL;
+}
 static uint32_t le32(const uint8_t *p)
 {return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static int owner(void)
@@ -243,7 +274,7 @@ static void forget(unsigned address)
         if(!n->core.devices[i].port_ready||n->core.devices[i].detach)memset(&n->descriptors[i],0,sizeof(n->descriptors[i]));
     for(unsigned i=0;i<A733_USB2_HUBS;++i){
         struct a733_usb2_hub *h=&n->hubs[i];const struct a733_xhci_device *d=h->record?&n->core.devices[h->record-1]:NULL;
-        if(h->present&&(!d||!d->port_ready||d->detach))memset(h,0,sizeof(*h));
+        if(h->present&&(!d||!d->port_ready||d->detach))hub_release(h);
     }
     if(n->control_buffer&&n->control_address==address){n->control_buffer=NULL;n->control_bytes=0;}
     if(!address)return;
@@ -568,8 +599,9 @@ static int control_response(const struct a733_xhci_notice *e)
                 if(device->speed==4&&(!hub->depth_set||!(hub->u1_disabled&(1u<<le16(s+4)))||
                    !(hub->u2_disabled&(1u<<le16(s+4)))))return 0;
                 unsigned port=le16(s+4);if(!port||port>hub->ports||!clock_now(&now))return 0;
-                hub->powered_mask|=1u<<port;
-                if(hub->powered_mask==((2u<<hub->ports)-2)){
+                uint8_t *powered=hub->port_bits+hub_bitmap_bytes(hub->ports);
+                if(!hub_bit(powered,port)){hub_set(powered,port);++hub->powered_ports;}
+                if(hub->powered_ports==hub->ports){
                     uint64_t delay=(uint64_t)hub->power_good_2ms*2000;
                     if(delay)++delay; /* Guard floor-us sampling of a positive hold. */
                     if(!a733_deadline_after(now,delay,&hub->power_good_deadline))return 0;
@@ -596,21 +628,29 @@ static int control_response(const struct a733_xhci_notice *e)
         if(!hub)return 0;
         if(s[0]==0xa0&&s[1]==6&&le16(s+2)==0x2a00){
             unsigned chars=bytes>=5?le16(p+3):0,rem=bytes==12?le16(p+10):0;
-            if(device->speed!=4||bytes!=12||p[0]!=12||p[1]!=0x2a||!p[2]||p[2]>7||
+            if(device->speed!=4||bytes!=12||p[0]!=12||p[1]!=0x2a||!p[2]||p[2]>15||
                chars&~31u||(chars&3)>1||((chars>>3)&3)>1||p[7]>10||le16(p+8)>400||
                rem&~((2u<<p[2])-2))return 0;
-            hub->ports=p[2];hub->ttt=0;hub->power_good_2ms=p[5];
+            if(hub_bitmap_bytes(p[2])>hub->packet||!hub_allocate_ports(hub,p[2]))return 0;
+            hub->ttt=0;hub->power_good_2ms=p[5];
             hub->hdr_latency=p[7];hub->delay_ns=le16(p+8);hub->configure_pending=1;return 1;
         }
         if(s[0]==0xa0&&s[1]==6&&le16(s+2)==0x2900){
-            unsigned chars=bytes>=5?le16(p+3):0;
-            if(bytes!=9||p[0]!=9||p[1]!=0x29||!p[2]||p[2]>7||chars&~255u||
-               (chars&3)>1||((chars>>3)&3)>1||p[7]&1||p[7]&~((2u<<p[2])-2)||p[8]!=255)return 0;
+            unsigned chars=bytes>=5?le16(p+3):0,bitmap=hub_bitmap_bytes(p[2]),total=7+2*bitmap;
+            if(p[0]!=total||p[1]!=0x29||!p[2]||chars&~255u||(chars&3)>1||((chars>>3)&3)>1||
+               bitmap>hub->packet||(p[7]&1))return 0;
             if(hub->protocol==2&&!hub->alt_selected)return 0;
             /* A bus-powered hub's configuration current excludes its ports,
              * each of which may draw one unit load (USB 2.0 section 11.13). */
             if(hub->bus_powered&&hub->max_power_ma+100u*p[2]>upstream_ma(n->control_device))return 0;
-            hub->ports=p[2];hub->ttt=(chars>>5)&3;hub->power_good_2ms=p[5];
+            if(bytes==sizeof(hub->descriptor_prefix)&&bytes<total&&!hub->descriptor_bytes){
+                memcpy(hub->descriptor_prefix,p,bytes);hub->descriptor_bytes=(uint8_t)total;return 1;
+            }
+            if(bytes!=total||(hub->descriptor_bytes&&memcmp(hub->descriptor_prefix,p,sizeof(hub->descriptor_prefix)))||
+               (p[7+bitmap-1]&~((2u<<(p[2]%8))-1)))return 0;
+            for(unsigned i=0;i<bitmap;++i)if(p[7+bitmap+i]!=UINT8_MAX)return 0;
+            if(!hub_allocate_ports(hub,p[2]))return 0;
+            hub->ttt=(chars>>5)&3;hub->power_good_2ms=p[5];
             hub->configure_pending=1;return 1;
         }
         if(s[1]==0&&s[0]==0x80){
@@ -632,17 +672,17 @@ static int control_response(const struct a733_xhci_notice *e)
             }else if(bytes!=4||!port||port>hub->ports||status&~0x1f1fu||changes&~31u||
                status&(8u|4u|2048u)||changes&8u||!(status&256u)||
                (status&1536u)==1536u)return 0;
+            uint8_t *connected=hub->port_bits+2*hub_bitmap_bytes(hub->ports);
             if(status&1){
-                if(!(hub->connected_mask&(1u<<port))){
-                    unsigned mask=hub->connected_mask;
-                    if(mask&&!n->generic_host&&(!n->dual_leaf||(mask&(mask-1))))return 0;
-                    hub->connected_mask|=1u<<port;hub->selected_port=port;attaching();
+                if(!hub_bit(connected,port)){
+                    if(!n->generic_host&&hub->connected_ports>=(n->dual_leaf?2u:1u))return 0;
+                    hub_set(connected,port);++hub->connected_ports;hub->selected_port=port;attaching();
                 }
-            }else if(hub->connected_mask&(1u<<port)){
+            }else if(hub_bit(connected,port)){
                 /* Only a reported disconnect of a disabled port removes the
                  * child: TinyUSB then closes it and the core disables its slot. */
                 if(!(changes&1)||(status&2))return 0;
-                hub->connected_mask&=~(1u<<port);n->mount_deadline=0;return 1;
+                hub_clear(connected,port);--hub->connected_ports;n->mount_deadline=0;return 1;
             }
             for(unsigned j=1;j<A733_XHCI_DEVICES;++j)
                 if(n->core.devices[j].parent==device->slot&&n->core.devices[j].parent_port==port&&n->core.devices[j].zero_retired&&
@@ -782,8 +822,8 @@ static void transfer_deliver(struct a733_usb2_native *n,const struct a733_xhci_n
         struct a733_usb2_hub *h=hub_at(event->address);
         if(h){
             if(event->endpoint!=h->endpoint||!h->status_requested||h->status_deferred||
-               !h->status_buffer||event->result||event->bytes!=1||
-               (h->status_buffer[0]&~((2u<<h->ports)-1))){lost();return;}
+               !h->status_buffer||event->result||event->bytes!=h->status_bytes||
+               (h->status_buffer[h->status_bytes-1]&~((2u<<(h->ports%8))-1))){lost();return;}
             h->status_requested=0;h->status_buffer=NULL;
         }else if(n->hid_seen&&event->address==n->hid_address){
             if(!n->hid.pending||n->hid.event_seen||event->endpoint!=n->hid.endpoint||
@@ -816,7 +856,8 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
 #endif
         if(n->msc_seen)forget(n->address);if(n->hid_seen)forget(n->hid_address);
         if(n->audio_seen)forget(n->audio.address);
-        memset(n->hubs,0,sizeof(n->hubs));n->control_buffer=NULL;n->control_bytes=0;
+        for(unsigned i=0;i<A733_USB2_HUBS;++i)hub_release(&n->hubs[i]);
+        n->control_buffer=NULL;n->control_bytes=0;
         attaching();hcd_event_device_attach(0,false);
     }else if(event->kind==A733_XHCI_REMOVE){
         /* Result 0 is an orderly root disconnect: the core is tearing down
@@ -884,7 +925,7 @@ bool hcd_edpt_open(uint8_t port,uint8_t address,const tusb_desc_endpoint_t *e)
     if(!address&&host->hubs[0].present&&host->core.devices[0].zero_retired){
         tuh_bus_info_t bus;const struct a733_usb2_hub *parent;
         if(!tuh_bus_info_get(0,&bus)||bus.rhport||!(parent=hub_at(bus.hub_addr))||
-           !bus.hub_port||bus.hub_port>7||!(parent->connected_mask&(1u<<bus.hub_port))||
+           !hub_connected(parent,bus.hub_port)||
            !a733_xhci_bind_child(&host->core,bus.hub_addr,bus.hub_port,
              bus.speed==TUSB_SPEED_SUPER?4:bus.speed==TUSB_SPEED_HIGH?3:bus.speed==TUSB_SPEED_LOW?2:bus.speed==TUSB_SPEED_FULL?1:0,d)){lost();return false;}
     }
@@ -954,7 +995,7 @@ bool hcd_setup_send(uint8_t port,uint8_t address,const uint8_t setup[8])
     else if(!setup[0]&&!index&&!len)valid=(setup[1]==5&&value&&value<=127)||(setup[1]==9&&value==1&&(speed!=4||ssdata->ss_ready));
     else if(desc->kind==A733_USB2_DEVICE_HUB&&hub&&address==hub->address){
         valid=(setup[0]==1&&setup[1]==11&&!index&&value==1&&!len&&hub->protocol==2&&!hub->alt_selected)||
-          (setup[0]==0xa0&&setup[1]==6&&value==(speed==4?0x2a00:0x2900)&&!index&&len==(speed==4?12u:9u)&&!hub->ports)||
+          (setup[0]==0xa0&&setup[1]==6&&value==(speed==4?0x2a00:0x2900)&&!index&&len==(speed==4?12u:hub->descriptor_bytes?hub->descriptor_bytes:9u)&&!hub->ports)||
           (speed==4&&setup[0]==0x20&&setup[1]==12&&!index&&!value&&!len&&hub->ports&&!hub->depth_set)||
           (setup[0]==0x80&&setup[1]==0&&!value&&!index&&len==2&&hub->ports)||
           (setup[0]==0xa0&&setup[1]==0&&!value&&!index&&len==4&&hub->device_power)||
@@ -1005,9 +1046,9 @@ bool hcd_edpt_xfer(uint8_t port,uint8_t address,uint8_t ep,uint8_t *buffer,uint1
     if(ep&15){
         struct a733_usb2_hub *hub=hub_at(address);
         if(hub){
-            if(ep!=hub->endpoint||bytes!=1||!buffer||hub->status_requested||!hub->local_power||
-               hub->powered_mask!=((2u<<hub->ports)-2)||
-               host->core.ops.outside(host->core.context,buffer,1)!=1){lost();return false;}
+            if(ep!=hub->endpoint||bytes!=hub_bitmap_bytes(hub->ports)||buffer!=hub->port_bits||
+               hub->status_requested||!hub->local_power||hub->powered_ports!=hub->ports||
+               host->core.ops.outside(host->core.context,buffer,bytes)!=1){lost();return false;}
             hub->status_requested=hub->status_deferred=1;hub->status_buffer=buffer;hub->status_bytes=bytes;
             return true;
         }

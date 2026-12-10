@@ -65,7 +65,9 @@ struct a733_usb2_hub {
     unsigned present,record,bus_powered,max_power_ma;
     unsigned address,protocol,endpoint,packet,interval,ports,ttt,power_good_2ms;
     unsigned mark_pending,mark_address,configure_pending;
-    unsigned device_power,local_power,alt_selected,powered_mask,selected_port,connected_mask;
+    unsigned device_power,local_power,alt_selected,powered_ports,selected_port,connected_ports;
+    uint8_t descriptor_prefix[9],descriptor_bytes;
+    uint8_t *port_bits; /* Status, powered and connected bitmaps, in that order. */
     unsigned status_deferred,status_requested,status_bytes;
     unsigned depth_set,hdr_latency,delay_ns,u1_disabled,u2_disabled;
     uint64_t power_good_deadline;

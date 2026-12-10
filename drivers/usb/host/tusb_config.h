@@ -43,6 +43,9 @@
 #define CFG_TUH_AUDIO_EPIN_BUFSIZE 512
 #define CFG_TUH_AUDIO_STREAM_BUFSIZE 4096
 #define CFG_TUH_ENUMERATION_BUFSIZE (SUNSTONE_USB_HOST_GENERIC ? 4096 : 256)
+/* USB 2.0 section 11.23.2.1: seven fixed bytes and two bitmaps for
+ * bNbrPorts (eight bits) plus the hub bit. */
+#define CFG_TUH_HUB_BUFSIZE (7u+2u*(UINT8_MAX/8u+1u))
 #define CFG_TUH_TASK_QUEUE_SZ 8
 #define CFG_TUH_TASK_EVENTS_PER_RUN 2
 /* TinyUSB's own bound on a control request that has no caller timeout (enumeration, class setup): USB_CTRL_GET_TIMEOUT
