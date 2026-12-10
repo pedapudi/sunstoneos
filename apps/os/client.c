@@ -106,7 +106,7 @@ static void decode_poll(void)
         if(!os_usb_service_camera_pin(decode.token,&frame)){decode.result=-1;atomic_store_explicit(&decode.state,3,memory_order_release);void os_application_usb_changed(void);os_application_usb_changed();return;}
         static struct ss_usb_jpeg_slice slices[1024];
         static struct a733_jpeg_session session;
-        size_t bytes=0;const void *raw=os_session_extent(board_session_sealed(),SS_EXTENT_JPEG,&bytes);
+        size_t bytes=0;const void *raw=os_session_extent(SS_EXTENT_JPEG,&bytes);
         int r=0;
         if(raw&&bytes==sizeof(session)&&frame.format==SS_USB_FRAME_MJPEG&&frame.slice_count<=1024){
             memcpy(&session,raw,sizeof(session));session.board=board.session;

@@ -51,8 +51,6 @@ spec.loader.exec_module(prior)
 MAGIC = {'sup': 0x415337334f534331, 'res': 0x415337334f524331, 'ret': 0x415337334f544331}
 RESULT = 0x42000000
 RESULT_BYTES = 16 * 8
-SEALED_LIFETIME = 4100        # apps/os/sealed-lifetime.h
-SEALED_READY = 4096
 NOP = 0xd503201f
 # (label, EL3 lifetime word, staged contract magic) and the reference image that holds the expected trace.
 LIFETIMES = [('word1', 1, None, 'sup'), ('word2', 2, None, 'sup'), ('word3', 3, None, 'ret'),
@@ -115,9 +113,10 @@ class Trace(prior.Model):
         self.put32(self.s['a733_smp_lifetime'], word)
         if self.admission is not None:
             self.put64(self.admission, MAGIC[magic] if magic else 0)
-        if 'os_sealed' in self.s:
-            self.put32(self.s['os_sealed'] + SEALED_READY, 1)
-            self.put32(self.s['os_sealed'] + SEALED_LIFETIME, sealed)
+        if 'os_crumb_lifetime' in self.s:
+            word = self.s['os_crumb_lifetime']
+            self.put32(word - 4, 1)
+            self.put32(word, sealed)
 
     def el3_ready(self, ready):
         # The fault record stores only after the EL3 identity-map checks pass (checks/returning-watchdog.py).
@@ -148,9 +147,9 @@ class Trace(prior.Model):
 
     def lifetime_loads(self):
         word = self.s['a733_smp_lifetime']
-        sealed = self.s.get('os_sealed')
+        sealed = self.s.get('os_crumb_lifetime')
         return (any(word <= a < word + 4 for _, a, _ in self.loads),
-                sealed is not None and any(sealed + SEALED_READY <= a < sealed + SEALED_READY + 8 for _, a, _ in self.loads))
+                sealed is not None and any(sealed - 4 <= a < sealed + 4 for _, a, _ in self.loads))
 
 
 def run_cases(path, patch=None, select=None):
@@ -291,7 +290,7 @@ def drop_success_dispatch(m):
 
 def stop_reads_el1_copy(m):
     """Re-encode the ADRP/LDR pair of a733_smp_stop that loads a733_smp_lifetime to load os_sealed's copy."""
-    word, copy = m.s['a733_smp_lifetime'], m.s['os_sealed'] + SEALED_LIFETIME
+    word, copy = m.s['a733_smp_lifetime'], m.s['os_crumb_lifetime']
     code = symbol_code(m, 'a733_smp_stop', 64)
     done = 0
     for i, (a, adrp) in enumerate(code):

@@ -37,8 +37,6 @@ int os_large_gpu_lease(uint64_t address, uint64_t *bytes, unsigned *access);
 /* The memory service's task: created by the large start entry, at EL1. */
 int os_memory_start(void);
 int os_memory_task_privileged(void (*entry)(void *));
-/* The table behind ss_grant()->regions: the session's inputs and outputs (apps/os/image-tables.c). */
-extern struct ss_span ss_grant_spans[];
 struct a733_pin_handoff;
 struct os_application {
     const char *name;

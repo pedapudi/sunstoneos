@@ -24,7 +24,9 @@ def module(name, path):
 abi = module('ss_host_abi', ROOT / 'tools/sunstone_abi.py')
 memory_layout = module('ss_host_memory_layout', ROOT / 'tools/memory_layout.py')
 session_lifetime = module('ss_host_session_lifetime', ROOT / 'tools/session_lifetime.py')
-PREFIX_BYTES, MAX_BYTES = 592, 4096
+PREFIX_BYTES = 592
+LAYOUT = memory_layout.record()
+STAGING_BYTES = LAYOUT['monitor']['range'][0] - LAYOUT['image']['session']
 SESSION_MAGIC, SESSION_VERSION = 0x324e4f4953534553, 1
 BIND_SID = 1
 HEADER = struct.Struct('<QQIIII32s')
@@ -90,6 +92,19 @@ def image_info(image):
             text = read(pointer, 80)
             application = text.split(b'\0', 1)[0].decode() if text else None
     return {'elf': elf, 'symbols': symbols, 'application': application, 'npu': abi.uses_npu(symbols)}
+
+
+def session_capacity(symbols):
+    """Bytes that fit both the upload range and the linked sealed buffer."""
+    if '__os_sealed_payload' in symbols:
+        capacity = symbols['__os_sealed_end'][0] - symbols['__os_sealed_payload'][0]
+    elif 'os_sealed' in symbols and 'os_crumb_lifetime' in symbols:
+        # Legacy images place ready and lifetime after the payload.
+        capacity = symbols['os_crumb_lifetime'][0] - symbols['os_sealed'][0] - 4
+    else:
+        return STAGING_BYTES
+    require(capacity >= PREFIX_BYTES + HEADER.size, 'The linked image has no typed session buffer.')
+    return min(STAGING_BYTES, capacity)
 
 
 NPU_POOL_REQUEST_OFFSET = 64  # pool_base, pool_bytes: two u64 after the owner words and the four u32 (apps/os/npu-session.h)
@@ -180,15 +195,16 @@ def run_placed(run):
                 'Input or output at %#x (%d bytes) is outside the window and upper memory.' % (address, size))
         end = address + size if area == 0 else -(-(address + size) // abi.BLOCK) * abi.BLOCK
         spans.append((address, end))
-    for i, (low, high) in enumerate(spans):
-        require(all(high <= a or b <= low for a, b in spans[:i]), 'Inputs or outputs overlap.')
+    spans.sort()
+    require(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), 'Inputs or outputs overlap.')
 
 
-def session_decode(raw, identity=None, admit=False):
+def session_decode(raw, identity=None, admit=False, *, capacity=STAGING_BYTES):
     """Decode a typed session. With identity (the image's build ID, hex) the session must name that build; with identity or
     admit the admission rules of apps/os/session.c apply."""
     raw = bytes(raw)
-    require(PREFIX_BYTES + HEADER.size <= len(raw) <= MAX_BYTES, 'Invalid typed session size.')
+    require(PREFIX_BYTES + HEADER.size <= len(raw) <= min(capacity, STAGING_BYTES),
+            'Typed session size is outside the staging or sealed extent.')
     magic, version, size, count, devices, flags, digest = HEADER.unpack_from(raw, PREFIX_BYTES)
     require((magic, version, size) == (SESSION_MAGIC, SESSION_VERSION, len(raw)), 'Invalid typed session header.')
     require(not flags & ~BIND_SID and not devices & ~sum(abi.DEVICES.values()), 'Unknown session devices or flags.')
@@ -221,7 +237,6 @@ def session_decode(raw, identity=None, admit=False):
                 'The NPU record declares no slots, in-flight depth or graphs.')
     if LARGE in extents:
         require(len(extents[LARGE]) % abi.LARGE.size == 0 and
-                len(extents[LARGE]) // abi.LARGE.size <= (MAX_BYTES - PREFIX_BYTES - 64) // abi.LARGE.size and
                 all(abi.LARGE.unpack_from(extents[LARGE], i)[0] == i // abi.LARGE.size
                     for i in range(0, len(extents[LARGE]), abi.LARGE.size)), 'Malformed large-region records.')
     if USB_MEMORY in extents:
@@ -264,7 +279,7 @@ def session_decode(raw, identity=None, admit=False):
             'extents': extents, 'offsets': offsets}
 
 
-def session_bytes(prefix, services, run, devices, flags=0):
+def session_bytes(prefix, services, run, devices, flags=0, *, capacity=STAGING_BYTES):
     """Build a typed session from existing board and service record producers and a run description (run_description).
     The header names the image's build ID, which the prefix carries (its image field)."""
     require(len(prefix) == PREFIX_BYTES, 'Board prefix size differs.')
@@ -279,7 +294,7 @@ def session_bytes(prefix, services, run, devices, flags=0):
         body.extend(bytes((-len(data)) % 8))
     raw = bytes(prefix) + HEADER.pack(SESSION_MAGIC, SESSION_VERSION, PREFIX_BYTES + HEADER.size + len(body),
                                     len(records), devices, flags, bytes(prefix[48:80])) + body
-    session_decode(raw, bytes(prefix[48:80]).hex())
+    session_decode(raw, bytes(prefix[48:80]).hex(), capacity=capacity)
     return raw
 
 

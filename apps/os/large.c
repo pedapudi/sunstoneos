@@ -68,24 +68,12 @@ __attribute__((weak)) void os_large_report(const struct large_slot *slot, const 
 /* The application's ASID, taken once from the pool and never given back (include/app_region.h). */
 static struct app_asid_pool asids;
 static uint16_t owner_asid;
-/* The large regions a session page can list, and the view's entries: those regions, the session's inputs and outputs, and
- * four extents of the OS in the application's space (the NPU reservation, the published result record, the
- * thermal reading table and the headset's state). */
-#define LARGE_CAPACITY SS_SESSION_LARGE_MAX
-#define LEDGER_CAPACITY (SS_SESSION_LARGE_MAX + SS_SESSION_FACTS_MAX + 4u)
-static struct large_slot slots[LARGE_CAPACITY];
-static struct app_region_entry view_entries[LEDGER_CAPACITY];
-/* The ledger of the unified memory allocator (docs/designs/unified-memory.md). Its first entries come from this array;
- * it carves the pages for the rest from the memory it manages. The chunk policy bytes cover the DRAM the ledger can
- * hold, 2 MiB each, from the first byte of usable memory to the end of the installed memory. */
-#define UMEM_FIRST_CELLS 64u
-static uint8_t umem_cells[UMEM_FIRST_CELLS * 128] __attribute__((aligned(16)));
+static struct large_slot *slots;
+/* One policy byte per 2 MiB chunk managed by the ledger. */
 static struct umem ledger;
 static struct umem_el1_map policy_map;
 static struct umem_policy_table kernel_table, application_tables[APP_REGION_SLOTS];
 static uint8_t chunk_policy[(APP_REGION_LIMIT - APP_REGION_FLOOR) / UMEM_CHUNK];
-/* The application's regions as the space builder reads them: a snapshot of the owner's extents from the ledger. */
-static struct app_region_ledger view;
 /* One space: the root and a level-2 table per upper slot, the most it can need (app_region.h). */
 static uint64_t arena_pages[APP_SPACE_PAGES][512] __attribute__((aligned(4096)));
 static struct app_table_arena arena;
@@ -123,6 +111,47 @@ static int ledger_convert(void *ctx, uint64_t chunk, unsigned policy)
 }
 static const struct umem_hooks umem_boot_hooks = {.ctx = &policy_map, .lock = ledger_lock, .unlock = ledger_unlock,
     .convert_chunk = ledger_convert, .maintain = umem_maintain_el1};
+/* Until umem_init sets the cache policies, this array marks pinned chunks. */
+static unsigned mark_session_extent(uint64_t base,uint64_t bytes)
+{
+    if(base<APP_REGION_FLOOR||!bytes)return 0;
+    size_t block=(base-APP_REGION_FLOOR)/UMEM_CHUNK;
+    size_t count=(bytes+UMEM_CHUNK-1)/UMEM_CHUNK;
+    memset(chunk_policy+block,1,count);
+    return 1;
+}
+
+static size_t boot_cells(const struct umem_range *ranges,unsigned count,
+    const struct ss_input_fact *in,unsigned inputs,const struct ss_output_fact *out,unsigned outputs,
+    size_t slot_bytes,struct umem_request *backing,size_t *slot_offset)
+{
+    unsigned pinned=0;
+    for(unsigned i=0;i<inputs;++i)pinned+=mark_session_extent(in[i].address,in[i].bytes);
+    for(unsigned i=0;i<outputs;++i)pinned+=mark_session_extent(out[i].address,out[i].bytes);
+    /* One cell per free bank and up to two extra cells when carving a
+     * reservation, including the metadata itself. umem_alloc needs eight
+     * spare cells before carving. No growth can then collide with a fact. */
+    size_t cells=count+2*((size_t)pinned+1)+8;
+    if(cells<UMEM_MIN_CELLS)cells=UMEM_MIN_CELLS;
+    size_t align=_Alignof(struct large_slot);
+    *slot_offset=(cells*umem_cell_bytes()+align-1)&~(align-1);
+    size_t bytes=(*slot_offset+slot_bytes+UMEM_PAGE-1)&~(UMEM_PAGE-1);
+    while(count){
+        const struct umem_range *r=&ranges[--count];
+        uint64_t top=r->offset+r->bytes,end=top;
+        while(top>r->offset){
+            top-=UMEM_CHUNK;
+            if(chunk_policy[(top-APP_REGION_FLOOR)/UMEM_CHUNK]){end=top;continue;}
+            if(end-top>=bytes){
+                *backing=(struct umem_request){.base=end-bytes,.bytes=bytes,.align=UMEM_PAGE,
+                    .owner=UMEM_OWNER_KERNEL,.flags=UMEM_AT|UMEM_RAW};
+                return cells;
+            }
+        }
+    }
+    return 0;
+}
+
 /* Called first at boot, before host construction or application admission. All
  * later callers keep the same ledger, including the owners already granted. */
 static int ledger_prepare(void)
@@ -135,21 +164,29 @@ static int ledger_prepare(void)
     unsigned count = usable_ranges(l1, l2, usable, APP_REGION_SLOTS);
     struct umem_range ranges[APP_REGION_SLOTS];
     for (unsigned i = 0; i < count; ++i) ranges[i] = (struct umem_range){usable[i].base, usable[i].bytes};
+    unsigned inputs = 0, outputs = 0;
+    const struct ss_input_fact *in = os_session_inputs(&inputs);
+    const struct ss_output_fact *out = os_session_outputs(&outputs);
+    size_t record_bytes,slot_offset;
+    large_records=os_session_extent(SS_EXTENT_LARGE,&record_bytes);
+    if(record_bytes%sizeof(*large_records))return 0;
+    size_t slot_bytes=record_bytes/sizeof(*large_records)*sizeof(*slots);
+    struct umem_request metadata;
+    struct umem_buf cells;
+    size_t cell_count = boot_cells(ranges, count, in, inputs, out, outputs, slot_bytes, &metadata, &slot_offset);
     kernel_table = (struct umem_policy_table){.l2 = os_kernel_l2_mutable()};
     ledger_ready = -1;
-    if (!count || umem_policy_init(&policy_map, &umem_cpu_el1, os_kernel_l1_mutable(), &kernel_table, 0) ||
-        umem_init(&ledger, &umem_boot_hooks, umem_cells, sizeof umem_cells / umem_cell_bytes(), chunk_policy,
-                  APP_REGION_FLOOR, sizeof chunk_policy, ranges, count)) return 0;
+    if (!cell_count || umem_policy_init(&policy_map, &umem_cpu_el1, os_kernel_l1_mutable(), &kernel_table, 0) ||
+        umem_init(&ledger, &umem_boot_hooks, (void *)(uintptr_t)metadata.base, cell_count, chunk_policy,
+                  APP_REGION_FLOOR, sizeof chunk_policy, ranges, count) ||
+        umem_alloc(&ledger, &metadata, &cells)) return 0;
+    if(slot_bytes)slots=(void *)(uintptr_t)(metadata.base+slot_offset);
     uint64_t mmfr0, tcr;
     __asm__ volatile("mrs %0, id_aa64mmfr0_el1\n mrs %1, tcr_el1" : "=r"(mmfr0), "=r"(tcr));
     app_asid_pool_init(&asids, mmfr0, tcr);
     owner_asid = app_asid_alloc(&asids);
     if (!owner_asid) return 0;
-    /* The run's inputs and outputs, at addresses the host or the build chose, precede every allocation, including table
-     * storage and a host constructed before application admission. The application reads an input and writes an output. */
-    unsigned inputs = 0, outputs = 0;
-    const struct ss_input_fact *in = os_session_inputs(&inputs);
-    const struct ss_output_fact *out = os_session_outputs(&outputs);
+    /* Their addresses were pinned before the session ran. Take the inputs and outputs before any device or table allocation. */
     for (unsigned i = 0; i < inputs; ++i)
         if (in[i].address >= APP_REGION_FLOOR && in[i].bytes && region_take_at(owner_asid, in[i].address, in[i].bytes, APP_REGION_READ))
             return 0;
@@ -208,28 +245,39 @@ static const struct large_allocator region_allocator = {0, region_take, region_g
 /* The space also maps the kernel's extents that a device owner took with EL0 access (os_owner_memory): they are listed
  * under the application's ASID with their access. Every other kernel extent (metadata, device state, the guard blocks)
  * has no access and stays unmapped. */
-struct export_state { unsigned count, refused; uint16_t owner; };
-int os_headset_memory(void) __attribute__((weak));   /* in the headset library, which an image links only for the headset */
-int os_thermal_memory(void);                          /* the thermal reading table (apps/os/thermal.c) */
+struct export_state {
+    struct app_region_entry *entries;
+    unsigned count;
+    uint16_t owner;
+};
+int os_headset_memory(void) __attribute__((weak));
+int os_thermal_memory(void);
 static int export_one(void *ctx, const struct umem_extent *e)
 {
     struct export_state *x = ctx;
     if (e->owner == UMEM_OWNER_KERNEL && !e->access) return 0;
-    if (x->count >= LEDGER_CAPACITY) { x->refused = 1; return 1; }
-    view_entries[x->count++] = (struct app_region_entry){e->base, e->bytes, x->owner, e->access};
+    if (x->entries)
+        x->entries[x->count] = (struct app_region_entry){e->base, e->bytes, x->owner, e->access};
+    ++x->count;
     return 0;
 }
-static int export_regions(uint16_t owner)
+static void export_extents(struct export_state *x)
 {
-    struct export_state x = {0, 0, owner};
-    view = (struct app_region_ledger){.entry = view_entries, .capacity = LEDGER_CAPACITY};
-    memset(view_entries, 0, sizeof view_entries);
-    (void)umem_for_each(&ledger, owner, export_one, &x);
-    if (!x.refused) (void)umem_for_each(&ledger, UMEM_OWNER_KERNEL, export_one, &x);
-    /* The table builder scans the view once per block it maps: it sees the exported entries, not the storage sized for
-     * the most a session can describe. */
-    view.capacity = x.count;
-    return !x.refused;
+    (void)umem_for_each(&ledger, x->owner, export_one, x);
+    (void)umem_for_each(&ledger, UMEM_OWNER_KERNEL, export_one, x);
+}
+static int export_regions(uint16_t owner, struct app_region_ledger *view)
+{
+    struct export_state x = {.owner = owner};
+    export_extents(&x);
+    if (!x.count) return 1;
+    x.entries = os_owner_memory(x.count * sizeof(*x.entries), 0, OS_MEMORY_CACHED);
+    if (!x.entries) return 0;
+    /* The allocation has no EL0 access, so it adds no entry to the count. */
+    x.count = 0;
+    export_extents(&x);
+    *view = (struct app_region_ledger){.entry = x.entries, .capacity = x.count};
+    return 1;
 }
 
 static void install_space(uint64_t kernel_ttbr);
@@ -314,7 +362,7 @@ static int large_failed(unsigned step)
 int os_large_prepare(void)
 {
     size_t record_bytes = 0;
-    large_records = os_session_extent(board_session_sealed(), SS_EXTENT_LARGE, &record_bytes);
+    large_records = os_session_extent(SS_EXTENT_LARGE, &record_bytes);
     unsigned count = (unsigned)(record_bytes / sizeof(struct ss_large_region));
     if (admitted) return large_failed(1);
     uint64_t ttbr;
@@ -327,8 +375,7 @@ int os_large_prepare(void)
     if (!ledger_prepare()) return large_failed(3);
     os_kernel_l1_head(base_l1);
     os_kernel_l2_slot1(base_l2);
-    if (!owner_asid || count > LARGE_CAPACITY || record_bytes % sizeof(struct ss_large_region)) return large_failed(2);
-    if (large_admit_with(&region_allocator, owner_asid, large_records, count, slots, LARGE_CAPACITY)) return large_failed(7);
+    if (large_admit_with(&region_allocator, owner_asid, large_records, count, slots, count)) return large_failed(7);
     /* The NPU's reservation comes from what the regions left: the largest extent it can address, trimmed to what the runtime
      * places. It belongs to the application and is mapped in its space. A refusal is recorded and leaves the NPU unprepared
      * (os_npu_start refuses); it does not stop the application. */
@@ -353,11 +400,13 @@ int os_large_prepare(void)
     for (unsigned slot = 2; slot < 2 + UMEM_POLICY_UPPER_SLOTS; ++slot)
         if (policy_map.split_mask & (1u << (slot - 2))) base_tables[slot - 1] = policy_map.split_pages[slot - 2];
     /* Private level-2 pages for every slot, so that run-time memory (os_large_acquire) changes only block entries. */
-    int built = export_regions(owner_asid) && app_space_build_tables(&space, &arena, base_l1, base_tables, &view,
+    struct app_region_ledger view = {0};
+    int built = export_regions(owner_asid, &view) && app_space_build_tables(&space, &arena, base_l1, base_tables, &view,
         owner_asid, owner_asid, APP_SPACE_PRIVATE_TABLES) == 0;
+    if (view.entry) (void)region_give(0, UMEM_OWNER_KERNEL, (uintptr_t)view.entry);
     if (!built) {
         for (unsigned i = 0; i < count; ++i) if (slots[i].bytes) region_give(0, owner_asid, slots[i].base);
-        memset(slots, 0, sizeof *slots * count);
+        if (slots) memset(slots, 0, sizeof *slots * count);
         return large_failed(8);
     }
     publish_tables(arena_pages, sizeof arena_pages);

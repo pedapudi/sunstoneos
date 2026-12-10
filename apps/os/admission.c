@@ -154,6 +154,7 @@ unsigned a733_smp_contract_refusal(const struct a733_smp_contract *c,uint64_t no
     const unsigned lifetime=os_contract_lifetime(c->magic);
     if(!lifetime)return A733_REFUSAL(A733_REFUSAL_MAGIC_VERSION,A733_MAGIC_MAGIC);
     if(c->reserved[0]!=A733_BOARD_SESSION_ADDRESS)return A733_REFUSAL(A733_REFUSAL_SESSION_BIND,A733_BIND_CONTRACT);
+    if(c->reserved[1]>os_session_storage_bytes())return A733_REFUSAL(A733_REFUSAL_SESSION_DECODE,A733_DECODE_FRAMING);
     /* The decode applies the terms of the lifetime the contract names (the run deadline's fit, the DMA handoff, the
      * refused compositions). */
     unsigned why=0;

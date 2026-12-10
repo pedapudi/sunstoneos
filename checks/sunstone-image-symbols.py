@@ -37,12 +37,14 @@ def main():
     result = check(elf)
     assert result['gpu_program_bytes'] == 0
     cases = ['empty-os-without-application', 'public-header-lifetime-reference']
-    sealed = next(s['value'] for s in elf.symbols if s['name'] == 'os_sealed')
+    owner = next(s for s in elf.symbols if s['name'] == 'os_sealed')
+    sealed = owner['value']
+    lifetime = next(s['value'] for s in elf.symbols if s['name'] == 'os_crumb_lifetime')
     for name, field, value in (
             ('session-word', 'value', sealed),
-            ('ready-word', 'value', sealed + 4096),
-            ('past-owner', 'value', sealed + 4104),
-            ('inherited-object-size', 'size', 4104),
+            ('ready-word', 'value', lifetime - 4),
+            ('past-owner', 'value', sealed + owner['size']),
+            ('inherited-object-size', 'size', owner['size']),
             ('function-alias', 'type', 2), ('absolute-alias', 'shndx', 0xfff1),
             ('weak-definition', 'bind', 2)):
         changed = copy.deepcopy(elf)

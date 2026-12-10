@@ -64,7 +64,7 @@ int os_large_sd_declared(void)
     return 1;                           /* a write-capable image always uses the card */
 #else
     size_t bytes = 0;
-    const struct ss_large_region *r = os_session_extent(board_session_sealed(), SS_EXTENT_LARGE, &bytes);
+    const struct ss_large_region *r = os_session_extent(SS_EXTENT_LARGE, &bytes);
     for (size_t i = 0; r && i < bytes / sizeof(*r); ++i)
         if (!(r[i].flags & SS_LARGE_UNFILLED)) return 1;
     return 0;

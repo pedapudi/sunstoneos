@@ -448,16 +448,15 @@ FAIL_SVC = 0xd40b81c1
 RESULT_SVC = 0xd40b81e1
 
 
-SEALED_READY, SEALED_LIFETIME, LIFETIME_RETURN = 4096, 4100, 3     # apps/os/sealed-lifetime.h, include/a733_board_application.h
+LIFETIME_RETURN = 3     # include/a733_board_application.h
 
 
 def seal_lifetime(uc, image, lifetime=LIFETIME_RETURN):
     """Give a function-level model the sealed session's lifetime copy (apps/os/sealed.c), which os_returning() and
     BOARD_RESIDENT() read: the ready flag and the lifetime. An image without the sealed object is left as it is."""
-    if 'os_sealed' in image.symbols:
-        base = image.address('os_sealed')
-        uc.mem_write(base + SEALED_READY, (1).to_bytes(4, 'little'))
-        uc.mem_write(base + SEALED_LIFETIME, int(lifetime).to_bytes(4, 'little'))
+    if 'os_crumb_lifetime' in image.symbols:
+        word = image.address('os_crumb_lifetime')
+        uc.mem_write(word - 4, struct.pack('<2I', 1, lifetime))
 
 
 def skip_crumbs(uc, image, crumbs=None, failures=None):

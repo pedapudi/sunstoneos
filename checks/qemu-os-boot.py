@@ -410,7 +410,7 @@ def thermal_service(total, cpu_critical=0, apb1=(0, 24000000)):
     return record
 
 
-def session_for(elf, input_bytes, cpu_critical=0, lifetime=None, apb1=(0, 24000000)):
+def session_for(elf, input_bytes, cpu_critical=0, lifetime=None, apb1=(0, 24000000), output_base=None):
     """The complete sealed session of the image's application, its launch contract and the run description. The
     application's session options (Image.application) give its devices, run and return-reserve times, result size, outputs
     and large regions; the inputs come from the case, and the host places them (tools/sunstone_abi.py place). The session
@@ -419,6 +419,10 @@ def session_for(elf, input_bytes, cpu_critical=0, lifetime=None, apb1=(0, 240000
     given = input_bytes if isinstance(input_bytes, list) else [input_bytes] if input_bytes is not None else []
     run = host.run_description(given, options['outputs'], options['run_us'], options['return_reserve_us'],
                                options['result_bytes'])
+    if output_base is not None:
+        # The virtual board keeps the first 128 MiB of slot 1 for its RAM disk
+        # and other fixtures. Place these pinned blocks after that interval.
+        run['outputs'] = [(output_base+i*host.abi.BLOCK, count) for i, (_, count) in enumerate(run['outputs'])]
     lifetime = lifetime or host.session_lifetime.derive(run['run_us'], run['return_reserve_us'])
     identity = elf_bytes(elf, 'a733_smp_build_id', 32)
     services = {host.THERMAL: thermal_service(host.PREFIX_BYTES + host.SERVICE_BYTES[host.THERMAL], cpu_critical, apb1)}
@@ -792,6 +796,12 @@ def main():
         application = image.application('slot1-test', ['checks/qemu-os/slot1-main.c'])
         return image.build(application)
 
+    def build_many_session_records():
+        image = Image(out / 'build-many-records', extra_defines=['-DQEMU_OS_UPPER=1'])
+        application = image.application('hello-compute', ['apps/hello-compute/main.c'], devices=['usb-device'],
+                                        outputs=[1] * 224, large=[{'bytes': host.abi.BLOCK} for _ in range(11)])
+        return image.build(application)
+
     def build_facts():
         image = Image(out / 'build-hw-facts', extra_defines=['-DSUNSTONE_A733_HW_FACTS=1'],
                       extra_sources=['platform/a733/hw_facts.c'])
@@ -813,6 +823,7 @@ def main():
         el0_elf = pool.submit(build_el0_abort)
         facts_elf = pool.submit(build_facts)
         large_elf = pool.submit(build_large, 'build-large', large_region(LARGE_FILE, LARGE_DIGEST))
+        many_records_elf = pool.submit(build_many_session_records)
         large_nodigest_elf = pool.submit(build_large, 'build-large-nodigest', large_region(LARGE_FILE))
         # Three regions of 1.5, 1.5 and 1 GiB, more than the board's upper memory holds.
         too_big = [{'name': n, 'bytes': b, 'source_bytes': 1 << 20, 'file': '/%s.bin' % n, 'sha256': LARGE_DIGEST}
@@ -846,8 +857,8 @@ def main():
     no_usb_elf = no_usb_elf.result()
 
     def run_case(name, elf, scenario_bytes, input_bytes=data, memory='512M', extra_inputs=(), cpu_critical=0, lifetime=None,
-                 apb1=(0, 24000000)):
-        raw, contract, run = session_for(elf, input_bytes, cpu_critical, lifetime, apb1)
+                 apb1=(0, 24000000), output_base=None):
+        raw, contract, run = session_for(elf, input_bytes, cpu_critical, lifetime, apb1, output_base)
         inputs = list(run['inputs'])
         inputs += list(extra_inputs)
         output, status, seconds = boot(elf, raw, contract, scenario_bytes, inputs, out / (name + '.log'), memory=memory)
@@ -863,6 +874,13 @@ def main():
     c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected,
               'the application without USB0 did not complete')
     c.require('USB0-START' not in c.output, 'an ungranted USB0 task started')
+    c = run_case('many-session-records', many_records_elf.result(), scenario(usb_ready_ms=usb_delay_ms),
+                 memory='4G', output_base=0x50000000)
+    c.clean()
+    c.require(c.main is not None and c.main['regions'] == '225', 'all input and output spans are granted')
+    c.require(len(lines(c.output, 'LARGE-ADMITTED')) == 11, 'all eleven large regions are admitted')
+    c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected, 'application returns checksum')
+
     # 1. Normal start: the OS reports live, the application's main entry runs, and it finishes.
     c = run_case('normal-start', os_elf, scenario(usb_ready_ms=usb_delay_ms))
     c.clean()

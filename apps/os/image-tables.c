@@ -19,8 +19,6 @@ const struct ss_application ss_application = {0};
 #define APPLICATION_ROW "os-core"
 #endif
 __attribute__((used,retain,aligned(8))) uint8_t ss_result_record[OS_RESULT_FIXED_BYTES];
-/* The grant's span table: the most inputs and outputs a session holds. */
-struct ss_span ss_grant_spans[SS_SESSION_FACTS_MAX];
 /* The start entries and supervised tasks of the OS services (apps/os/os-services.h). */
 OS_START_PROTOTYPES
 /* One deadline slot for each task of the image that can register a deadline owner (apps/os/os-services.h,

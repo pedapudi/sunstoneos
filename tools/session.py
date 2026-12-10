@@ -491,7 +491,8 @@ def build_session(plan, fact_file=FACTS, host=None, entropy=secrets.randbits):
         services[host.LARGE] = plan['large_records']
     ordered = {k: services[k] for k in (host.THERMAL, host.CPU_GRANT, host.NPU, host.LARGE) if k in services}
     try:
-        raw = host.session_bytes(prefix, ordered, plan['run'], plan['devices'], plan['flags'])
+        raw = host.session_bytes(prefix, ordered, plan['run'], plan['devices'], plan['flags'],
+                                 capacity=host.session_capacity(plan['symbols']))
     except ValueError as error:
         raise SessionError('session: the decoder refuses it: %s' % error) from None
     return raw, {'epoch': epoch, 'generation': generation, 'lease': lease, 'address': address, 'identity': identity.hex()}
@@ -602,7 +603,8 @@ def inspect(raw, image=None, host=None):
     if image:
         identity = load('session_tool_image', ROOT / 'tools/check-a733-smp.py').image_parts(Path(image))[2].hex()
     try:
-        decoded = host.session_decode(raw, identity)
+        decoded = host.session_decode(raw, identity, capacity=host.session_capacity(host.image_info(image)['symbols'])
+                                      if image else host.STAGING_BYTES)
     except ValueError as error:
         raise SessionError('decode: %s' % error) from None
     prefix = unpack('prefix', raw[:592])

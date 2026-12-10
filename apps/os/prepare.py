@@ -100,7 +100,8 @@ def prepare(image, prefix, services, inputs, output, *, devices, flags=0, npu_po
     facts, uploads = host.input_facts(run)
     # A placement request exists only when the caller passes one; the template's own words never carry over.
     services = host.set_npu_pool_request(services, *npu_pool)
-    session = host.session_bytes(prefix, services, run, devices, flags)
+    session = host.session_bytes(prefix, services, run, devices, flags,
+                                 capacity=host.session_capacity(host.image_info(image)['symbols']))
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
     files = {'image.elf': image, 'session.bin': session}

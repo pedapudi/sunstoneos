@@ -22,6 +22,13 @@ SECTIONS {
         KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*))) KEEP(*(.init_array))
         __init_array_end = .;
     } > RAM
+    .sealed (NOLOAD) : ALIGN(64) {
+        KEEP(*(.bss.os_sealed))
+        . = ALIGN(64);
+        __os_sealed_payload = .;
+        . += 0x42000000 - 0x41f00000;
+        __os_sealed_end = .;
+    } > RAM
     .bss (NOLOAD) : ALIGN(64) {
         __bss_start = .;
         *(.bss*) *(COMMON)

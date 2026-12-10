@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Check the cache order and the page-table protection of the OS image's sealed session.
 
-The OS image keeps the session copy and the EL1 copy of the lifetime in `.sealed`, a NOLOAD section last in the CODE
+The OS image keeps the session copy and the EL1 copy of the lifetime in `.sealed`, a NOLOAD section in the read-only data
 block (apps/os/sealed.c, apps/os/sealed-link.patch; docs/designs/one-os-image.md, "Lifetime word and sealed session").
 Only EL3 writes it, with translation and caches off. The check executes the linked image under the shared Unicorn
 machine with modeled system registers, counter and cache maintenance, and requires:
 
-  cache order   board_session_prepare at EL3 issues DC CIVAC on every 64-byte line of the section before its first
+  cache order   board_session_prepare at EL3 issues DC CIVAC on every 64-byte line of the occupied span before its first
                 store to the section and again after its last store; the EL1 entry path of every core
-                (a733_cached_enter_el1, the one caller of a733_cpu_coherence_enable_el1) issues DC CIVAC on every line
-                of the section before it enables translation; the EL1 readers store nothing to the section; and only
+                (a733_cached_enter_el1, the one caller of a733_cpu_coherence_enable_el1) issues DC CIVAC on the metadata and admitted payload before it enables translation; the EL1 readers store nothing to the section; and only
                 sealed.c and that entry path materialize an address inside the section (ADRP, ADR or LDR literal),
                 except the lifetime copy, which any code may read (the EL1 vector and the breadcrumb check).
   page tables   after a733_cached_memory_prepare, every EL1 descriptor at any level whose output range overlaps the
@@ -262,10 +261,10 @@ def order_faults(trace, low, high):
     return faults
 
 
-def prepare_session(image, patches=(), lifetime=2):
-    """Run board_session_prepare at EL3 on a contract that names a 4,096-byte session; return the machine and result."""
+def prepare_session(image, patches=(), lifetime=2, size=5192, claim=None):
+    """Run board_session_prepare at EL3 on a staged session and contract."""
     m = Machine(image, patches)
-    session = bytearray((i * 7 + 3) & 0xff for i in range(4096))
+    session = bytearray((i * 7 + 3) & 0xff for i in range(size))
     s = image.layouts['a733_board_session']
     c = image.layouts['a733_smp_contract']
     identity = bytes(m.uc.mem_read(image.address('a733_smp_build_id'), 32))
@@ -276,7 +275,7 @@ def prepare_session(image, patches=(), lifetime=2):
     for field, value in (('epoch', 1), ('generation', 2), ('lease', 3), ('startup_deadline', 10 ** 9)):
         struct.pack_into('<Q', contract, c[field], value)
     contract[c['build_id']:c['build_id'] + 32] = identity
-    struct.pack_into('<2Q', contract, c['reserved'], SESSION, len(session))
+    struct.pack_into('<2Q', contract, c['reserved'], SESSION, len(session) if claim is None else claim)
     contract[c['reserved'] + 16:c['reserved'] + 48] = hashlib.sha256(session).digest()
     m.uc.mem_write(SESSION, bytes(session))
     m.uc.mem_write(CONTRACT, bytes(contract))
@@ -287,11 +286,13 @@ def prepare_session(image, patches=(), lifetime=2):
     return m, result, bytes(session)
 
 
-def entry_flush(image, patches=()):
+def entry_flush(image, size, patches=()):
     """Run the EL1 entry path from its first reference to the section to the call of a733_cpu_coherence_enable_el1."""
     m = Machine(image, patches)
     m.at_el1()
     low, high = image.sealed
+    payload = image.address('__os_sealed_payload')
+    m.uc.mem_write(image.address('os_sealed'), struct.pack('<Q', size))
     sites = [a for a, _ in image.references(low, high) if image.function_of(a) == 'a733_cached_enter_el1']
     assert sites, 'the EL1 entry path names no address in the section'
     enable = image.calls('a733_cached_enter_el1', 'a733_cpu_coherence_enable_el1')
@@ -299,14 +300,16 @@ def entry_flush(image, patches=()):
     m.uc.reg_write(GPR[22], 10 ** 9)
     m.call('a733_cached_enter_el1', start=min(sites), until=enable[0])
     flushed = {t[1] & ~(LINE - 1) for t in m.trace if t[0] == 'dc civac' and t[3] == 1}
-    return [line for line in lines(low, high) if line not in flushed]
+    expected = set(lines(low, payload + size))
+    return sorted(flushed ^ expected)
 
 
 def cache_order(image):
     cases, metrics = {}, {}
     low, high = image.sealed
     metrics['sealed'] = [hex(low), hex(high)]
-    metrics['sealed_lines'] = len(lines(low, high))
+    payload = image.address('__os_sealed_payload')
+    metrics['payload_capacity'] = high - payload
     # Every branch to the routine that enables EL1 translation is on the one entry path.
     callers = sorted({image.function_of(a) for a in image.branches('a733_cpu_coherence_enable_el1')})
     assert callers == ['a733_cached_enter_el1'], callers
@@ -314,16 +317,18 @@ def cache_order(image):
     for lifetime in (1, 2):
         m, result, session = prepare_session(image, lifetime=lifetime)
         assert result == 1, ('board_session_prepare refused', lifetime)
-        faults = order_faults(m.trace, low, high)
+        occupied_end = payload + len(session)
+        faults = order_faults(m.trace, low, occupied_end)
         assert not faults, faults[:4]
         stores = [t for t in m.trace if t[0] == 'write']
-        assert all(low <= t[1] and t[1] + t[2] <= high for t in stores)
-        assert bytes(m.uc.mem_read(low, 4096)) == session
+        assert all(low <= t[1] and t[1] + t[2] <= occupied_end for t in stores)
+        assert bytes(m.uc.mem_read(payload, len(session))) == session
+        assert not [t for t in m.trace if t[0] == 'dc civac' and t[1] >= occupied_end]
         # EL1 reads the copy and stores nothing to the section.
         m.at_el1()
         before = len(m.trace)
-        assert m.call('board_session_snapshot') == low & 0xffffffff
-        assert m.call('board_session_sealed') == low & 0xffffffff
+        assert m.call('board_session_snapshot') == payload & 0xffffffff
+        assert m.call('board_session_sealed') == payload & 0xffffffff
         if 'board_session_lifetime' in image.sizes:
             assert m.call('board_session_lifetime') == lifetime
         assert not [t for t in m.trace[before:] if t[0] == 'write'], 'an EL1 reader stored to the section'
@@ -331,37 +336,43 @@ def cache_order(image):
         metrics[f'el3_civac_lifetime{lifetime}'] = len([t for t in m.trace if t[0] == 'dc civac'])
     cases['el3-civac-before-first-and-after-last-store'] = True
     cases['el1-readers-store-nothing'] = True
-    missing = entry_flush(image)
+    size = len(session)
+    missing = entry_flush(image, size)
     assert not missing, ['%#x' % a for a in missing[:4]]
     cases['el1-entry-flushes-every-line-before-translation'] = True
     references = image.references(low, high)
     # Any code may name the lifetime copy alone (apps/os/sealed-lifetime.h, os_crumb_lifetime): the EL1 vector's branches
     # (the breadcrumb SVCs, SVC 0x735, the synchronous fault) and the breadcrumb check of sunstone_crumb read it. Every
     # other address in the section is named only by sealed.c and the entry path.
-    copy = image.address('os_sealed') + 4100 if 'os_sealed' in image.symbols else None
+    copy = image.address('os_crumb_lifetime')
     lifetime_loads = [a for a, kind in references if image.reference_target(a, kind) == copy]
     owners = sorted({image.function_of(a) or 'unnamed %#x' % a for a, _ in references
                      if a not in lifetime_loads})
     allowed = {'board_session_prepare', 'board_session_snapshot', 'board_session_sealed', 'board_session_lifetime',
-               'a733_cached_enter_el1'}
+               'a733_cached_enter_el1', 'os_session_storage_bytes', 'os_session_sealed_bytes'}
     assert set(owners) <= allowed, owners
     metrics['references'] = owners
     metrics['lifetime_copy_references'] = len(lifetime_loads)
     cases['only-sealed-c-and-the-entry-path-address-the-section-beside-the-lifetime-copy'] = True
 
+    m, result, _ = prepare_session(image, claim=high - payload + 1)
+    assert result == 0 and not m.trace, m.trace[:4]
+    cases['length-beyond-linked-backing-refused-before-access'] = True
+
     # Mutations, applied to the linked image in the model.
     flushes = image.calls('board_session_prepare', 'a733_cpu_coherence_flush')
     assert len(flushes) == 2, flushes
     m, result, _ = prepare_session(image, [(flushes[0], MOV_W0_1)])
-    assert order_faults(m.trace, low, high), 'removing the first flush passed'
+    assert order_faults(m.trace, low, payload + size), 'removing the first flush passed'
     cases['mutation-first-flush-removed-fails'] = True
     m, result, _ = prepare_session(image, [(flushes[1], bl(flushes[1], image.address('a733_cpu_coherence_publish')))])
     assert result == 1 and any(t[0] == 'dc cvac' for t in m.trace), 'the publication mutation did not run'
-    assert order_faults(m.trace, low, high), 'replacing the second flush with the DC CVAC publication passed'
+    assert order_faults(m.trace, low, payload + size), 'replacing the second flush with the DC CVAC publication passed'
     cases['mutation-second-flush-as-publication-fails'] = True
     site = image.calls('a733_cached_enter_el1', 'a733_cpu_coherence_flush')
-    assert len(site) == 1, site
-    assert entry_flush(image, [(site[0], MOV_W0_1)]), 'removing the EL1 entry flush passed'
+    assert len(site) == 2, site
+    for address in site:
+        assert entry_flush(image, size, [(address, MOV_W0_1)]), 'removing an EL1 entry flush passed'
     cases['mutation-el1-entry-flush-removed-fails'] = True
     return cases, metrics
 

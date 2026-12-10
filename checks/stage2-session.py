@@ -295,14 +295,14 @@ def main():
     struct.pack_into('<Q', prefix, 40, 9)
     struct.pack_into('<I', prefix, 400, 2)
 
-    def produced(grant=None):
+    def produced(grant=None, outputs=()):
         thermal = bytearray(host.SERVICE_BYTES[host.THERMAL])
         struct.pack_into('<3Q', thermal, 0, host.SERVICE_MAGIC[host.THERMAL], 1,
                          host.PREFIX_BYTES + len(thermal) + (len(grant) if grant else 0))
         services = {host.THERMAL: thermal}
         if grant:
             services[host.CPU_GRANT] = grant
-        raw = host.session_bytes(prefix, services, host.run_description([b'Wikipedia']), 0, host.BIND_SID)
+        raw = host.session_bytes(prefix, services, host.run_description([b'Wikipedia'], outputs), 0, host.BIND_SID)
         # SID checking is independent of cold framing and uses MMIO. The model
         # leaves the optional flag clear so it exercises only this boundary.
         raw = bytearray(slots.os_session_generation(raw, GENERATION))
@@ -315,7 +315,9 @@ def main():
                                  0, 0, 0, 0, 0, 0, bytes(32))
     plain, active, inactive = produced(), produced(active_grant), produced(inactive_grant)
     grant_offset = host.session_decode(active)['offsets'][host.CPU_GRANT]
-    cases = [('without-CPU-grant', plain, True), ('active-CPU-grant', active, True),
+    many = produced(outputs=[1] * 224)
+    assert len(many) > 4096
+    cases = [('224-output-facts', many, True), ('without-CPU-grant', plain, True), ('active-CPU-grant', active, True),
              ('inactive-CPU-grant', inactive, True)]
 
     def altered(name, raw, offset, fmt, value):
@@ -328,7 +330,7 @@ def main():
             ('zero-board-lease', 40, '<Q', 0), ('bad-board-magic', 0, '<Q', 0),
             ('bad-board-version', 8, '<Q', 3), ('bad-board-bytes', 16, '<Q', 600),
             ('bad-typed-magic', 592, '<Q', 0), ('bad-typed-version', 600, '<Q', 2),
-            ('bad-typed-bytes', 608, '<I', 4096), ('unknown-flags', 620, '<I', 2),
+            ('bad-typed-bytes', 608, '<I', len(plain) + 1), ('unknown-flags', 620, '<I', 2),
             ('too-many-extents', 612, '<I', 0xffffffff), ('invalid-type', 656, '<I', 32),
             ('huge-payload', 660, '<I', 0xffffffff), ('truncated-payload', 660, '<I', 4096)):
         altered(name, plain, offset, fmt, value)
@@ -352,7 +354,7 @@ def main():
     trailing = bytearray(plain + bytes(8))
     struct.pack_into('<I', trailing, 608, len(trailing))
     cases.append(('unconsumed-bytes', bytes(trailing), False))
-    for size in (0, 591, 592, 655, 4097):
+    for size in (0, 591, 592, 655, host.STAGING_BYTES + 1):
         cases.append((f'length-{size}', bytes(size), False))
 
     command = [str(CLANG), '-std=c11', '-Wall', '-Wextra', '-Werror', *SANITIZE,
@@ -381,7 +383,7 @@ def main():
         subprocess.run([str(args.output / 'validator'), str(path), str(GENERATION), str(int(expected))],
                        check=True, env=environment())
         # Invalid lengths refuse before the linked entry's minimal header read.
-        if len(raw) < 656 or len(raw) > 4096:
+        if len(raw) < 656 or len(raw) > host.STAGING_BYTES:
             results.append(dict(name=name, accepted=expected, linked=False))
             continue
         # A boot-once boot of the gate: WDT0 counts the gate's 0xb1 arming and the kept record carries ONCE.

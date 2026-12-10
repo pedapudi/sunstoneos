@@ -111,6 +111,11 @@ def main():
     assert (placed['run_us'], placed['return_reserve_us'], placed['result_bytes']) == (0, 5000000, 48)
     placed_wire = host.session_bytes(prefix, services, placed, 0, host.BIND_SID)
     assert host.session_decode(placed_wire, identity)['run']['outputs'] == [(0x44600000, 4096)]
+    many = host.run_description(outputs=[1] * 224)
+    large_wire = host.session_bytes(prefix, services, many, 0, host.BIND_SID)
+    assert len(large_wire) > 4096
+    assert host.session_decode(large_wire, identity)['run']['outputs'] == many['outputs']
+    refused(lambda: host.session_decode(large_wire, identity, capacity=len(large_wire) - 1), 'staging or sealed extent')
     # A session that grants the headset has no audio extent.
     headset_prefix = bytearray(prefix)
     struct.pack_into('<I', headset_prefix, 400, 0)
@@ -147,7 +152,7 @@ def main():
     (bundle / 'input-0.bin').write_bytes(data)
     prepare.validate_bundle(bundle)
     cases = ['compiled-application', 'C-result-producer', 'result-symbol-fixed-record', 'run-fact-from-description',
-             'host-placed-inputs-and-outputs',
+             'host-placed-inputs-and-outputs', 'typed-session-with-224-outputs',
              'framed-result', 'framed-result-not-ready', 'truncated-result-frame', 'typed-session-producer',
              'input-upload', 'headset-without-I2S-extent', 'I2S-capture-length-nonzero', 'actual-bundle-producer',
              'actual-empty-input-bundle-and-result', 'changed-frozen-input',
@@ -215,8 +220,11 @@ def main():
             struct.pack_into(fmt, changed, offset, value)
             refused(lambda: card.flat_runtime(changed), reason)
             cases.append(name)
+        session_base = sections['.storage_session'][1]['sh_addr']
+        session_load = next(p['p_vaddr'] for p in native_elf.iter_segments()
+                            if p['p_type'] == 'PT_LOAD' and p['p_vaddr'] <= session_base < p['p_vaddr'] + p['p_memsz'])
         for name, base, reason in [('initialized-monitor-load', 0x42000000, 'Runtime load overlaps reserved memory'),
-                                   ('initialized-session-load', 0x41201000, 'Initialized runtime bytes')]:
+                                   ('initialized-staging-load', session_load, 'Initialized runtime bytes')]:
             changed = bytearray(native)
             index, segment = next((i, p) for i, p in enumerate(native_elf.iter_segments())
                                   if p['p_type'] == 'PT_LOAD' and p['p_vaddr'] == base)

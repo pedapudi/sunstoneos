@@ -88,13 +88,33 @@ int os_result_memory(void)
 {
     const struct ss_run_fact *run=os_session_run();
     if(published||!run||run->result_bytes>SIZE_MAX-sizeof(struct ss_result))return 0;
-    /* The application's main task writes it at EL0; the runner reads it over FEL, whose addresses are 32 bits. */
-    struct ss_result *r=os_owner_memory_below(sizeof(*r)+run->result_bytes,0,OS_MEMORY_EL0_WRITE,UINT64_C(1)<<32);
+    unsigned inputs=0,outputs=0;
+    const struct ss_input_fact *in=os_session_inputs(&inputs);
+    const struct ss_output_fact *out=os_session_outputs(&outputs);
+    /* The grant descriptors share the result's EL0 mapping. The runner reads
+     * only the result and its payload, within the 32-bit FEL address range. */
+    size_t result_bytes=sizeof(struct ss_result)+(size_t)run->result_bytes;
+    const size_t align=_Alignof(struct ss_span);
+    size_t span_bytes=((size_t)inputs+outputs)*sizeof(struct ss_span);
+    if(result_bytes>SIZE_MAX-(align-1))return 0;
+    size_t span_offset=(result_bytes+align-1)&~(align-1);
+    struct ss_result *r=os_owner_memory_below(result_bytes,0,OS_MEMORY_EL0_WRITE,UINT64_C(1)<<32);
     if(!r)return 0;
-    *r=(struct ss_result){SS_RESULT_MAGIC,SS_RESULT_VERSION,sizeof(*r)+run->result_bytes,board.session.epoch,
+    struct ss_span *spans=NULL;
+    if(span_bytes){
+        size_t tail=(-span_offset)&(OS_MEMORY_EL0_BLOCK-1);
+        spans=span_bytes<=tail?(void *)((uint8_t *)r+span_offset):
+            os_owner_memory(span_bytes,0,OS_MEMORY_EL0_READ);
+        if(!spans)return 0;
+    }
+    for(unsigned i=0;i<inputs;++i)spans[i]=(struct ss_span){(void *)(uintptr_t)in[i].address,in[i].bytes};
+    for(unsigned i=0;i<outputs;++i)spans[inputs+i]=(struct ss_span){(void *)(uintptr_t)out[i].address,out[i].bytes};
+    grant.regions=span_bytes?spans:NULL;
+    grant.region_count=inputs+outputs;
+    *r=(struct ss_result){SS_RESULT_MAGIC,SS_RESULT_VERSION,result_bytes,board.session.epoch,
         board.session.generation,0,0};
     struct ss_result *fixed=(void *)ss_result_record;
-    const uint64_t location[2]={(uintptr_t)r,sizeof(*r)+run->result_bytes};
+    const uint64_t location[2]={(uintptr_t)r,result_bytes};
     *fixed=(struct ss_result){SS_RESULT_MAGIC,SS_RESULT_VERSION,OS_RESULT_FIXED_BYTES,board.session.epoch,
         board.session.generation,SS_RESULT_PUBLISHED,sizeof(location)};
     memcpy(fixed+1,location,sizeof(location));
@@ -621,16 +641,8 @@ int os_application_prepare(void)
     }
     grant.devices=os_session_devices();
     if(!place())return 0;
-    /* The spans: the session's inputs, then its outputs, in run-description order. The table holds SS_SESSION_FACTS_MAX
-     * spans, more than a session page holds. */
-    unsigned inputs=0,outputs=0,spans=0;
-    const struct ss_input_fact *in=os_session_inputs(&inputs);const struct ss_output_fact *out=os_session_outputs(&outputs);
     const struct ss_run_fact *run=os_session_run();
-    if(!run||inputs+outputs>SS_SESSION_FACTS_MAX)return 0;
-    grant.regions=ss_grant_spans;
-    for(unsigned i=0;i<inputs;++i)ss_grant_spans[spans++]=(struct ss_span){(void *)(uintptr_t)in[i].address,in[i].bytes};
-    for(unsigned i=0;i<outputs;++i)ss_grant_spans[spans++]=(struct ss_span){(void *)(uintptr_t)out[i].address,out[i].bytes};
-    grant.region_count=spans;
+    if(!run)return 0;
     if(grant.devices&SS_DEVICE_AUDIO_I2S)grant.capture_frames=s->audio.capture_samples;
     if(grant.devices&SS_DEVICE_AUDIO_HEADSET){
         if(!os_headset_capture_frames||!os_headset_capture_frames(&grant.capture_frames))return 0;

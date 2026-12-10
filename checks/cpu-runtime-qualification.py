@@ -78,8 +78,9 @@ class Model:
         # The returning lifetime: the EL3 word (apps/os/admission.c) and the sealed EL1 copy with its ready flag
         # (apps/os/sealed-lifetime.h). Images that branch on neither ignore them.
         if 'a733_smp_lifetime' in self.s:self.put32(self.s['a733_smp_lifetime'],3)
-        if 'os_sealed' in self.s:
-            self.put32(self.s['os_sealed']+4096,1);self.put32(self.s['os_sealed']+4100,3)
+        if 'os_crumb_lifetime' in self.s:
+            word=self.s['os_crumb_lifetime']
+            self.put32(word-4,1);self.put32(word,3)
 
     def put32(self,a,v): self.uc.mem_write(a,struct.pack('<I',v))
     def put64(self,a,v): self.uc.mem_write(a,Q(v))
