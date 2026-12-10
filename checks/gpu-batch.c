@@ -12,6 +12,7 @@
 #undef client
 #undef kernel_main
 void kernel_main(void);
+extern void platform_exit_privileged(unsigned) __attribute__((noreturn));
 static unsigned model_ready,stopping,isolated,frame_width,frame_height;
 static unsigned char source[PVR_RENDER_TEXTURE_GEOMETRY_BYTES+1920u*1080u*4u+256];
 /* READY is modeled: the pools are prepared directly, without the boot record
