@@ -39,7 +39,8 @@ struct sunstone_net_reply {
  * service may announce so that a host pairs with this run and no other. The listener and its connections wake task. The caller keeps the call's memory until state is
  * SUNSTONE_NET_CALL_DONE, and the owner notifies task when it is. */
 enum sunstone_net_call_op { SUNSTONE_NET_CALL_LISTEN=1,SUNSTONE_NET_CALL_ACCEPT,SUNSTONE_NET_CALL_CLOSE,
-    SUNSTONE_NET_CALL_ENTROPY,SUNSTONE_NET_CALL_UDP,SUNSTONE_NET_CALL_LOOKUP,SUNSTONE_NET_CALL_PING };
+    SUNSTONE_NET_CALL_ENTROPY,SUNSTONE_NET_CALL_UDP,SUNSTONE_NET_CALL_LOOKUP,SUNSTONE_NET_CALL_PING,
+    SUNSTONE_NET_CALL_END_SERVE };
 #define SUNSTONE_NET_CALL_POSTED 1u
 #define SUNSTONE_NET_CALL_DONE 2u
 struct net_sock;

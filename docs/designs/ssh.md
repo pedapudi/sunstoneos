@@ -401,7 +401,9 @@ sizes. If admission cannot supply all workers, release the reservations and repo
 The SSH task steps ready built-ins while other tasks wait or run. A stage retains its offset even within a formatted row and yields on
 empty input, full output, a pending owner request or an absolute deadline. Apply fair service across ready
 channels. Producer close supplies EOF after buffered bytes drain. Early consumer close wakes the producer with
-a broken pipe. Ctrl-C interrupts the entire pipeline (status 130) and cancels the rest of the line. Disconnect
+a broken pipe. Ctrl-C interrupts the entire pipeline (status 130) and cancels the rest of the line. In a standalone
+Python invocation it raises a catchable `KeyboardInterrupt`. At the friendly prompt it discards the interrupted
+draft and preserves subsequent keystrokes. Disconnect
 calls each live stop hook once, closes endpoints and frees each ring after its last user releases it.
 
 | Commands | Data source or action |

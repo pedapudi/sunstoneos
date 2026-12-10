@@ -107,7 +107,7 @@ samples CPU 0 with a private cursor. The benchmark IRQ recorder retains its diag
 [Scheduler](../../kernel/scheduler/freertos.c) · [Accounting](../../runtime/obs-account.c) · [Radio cursor](../../apps/os/core_load.c)
 
 Each core writes one aligned accounting line containing sequence, running task ID, switch-in tick, IRQ ticks in
-the current slice and outer IRQ entry tick. The task's observation record owns a cumulative tick cell for each eligible core.
+the current slice and outer IRQ entry tick. The task's observation record owns a cumulative tick cell for each hardware core.
 The cells survive until the scheduler stops charging them and the last reader closes. Distinct writers occupy
 distinct cache lines. Allocate a cell for each hardware core at task admission so that an affinity change preserves the total. IRQ rows hold count and outer ticks, indexed directly by
 private ID (the GIC's 32 SGI/PPI IDs per core) or the routed SPI's table index.
@@ -132,25 +132,34 @@ shared lock, atomic fetch-add or interprocessor interrupt. [Scheduler selection]
   100 times the change in run ticks divided by elapsed counter ticks. Each reader keeps its own baseline by ID and
   starts a new interval on creation or counter reset.
 
-The table estimates **added accounting work** from a core with no instrumentation. “Lines” counts distinct writable
-64-byte telemetry lines. Selecting a task also reads its accounting address from the scheduler descriptor. An SPI
-needs the existing route index, whose lookup can touch another read-only line. The cost assumes these addresses
-are already available. It excludes the scheduler's own data, instruction fetches and stack spills.
-The cycle estimates use LLVM 21 `llvm-mca` for one execution of each straight-line update, with operands addressed,
-`-noalias=false`, and separate Cortex-A55 and Cortex-A76 models.
+The linked A733 latency ELF with RT task timing enabled has SHA-256
+`ebca2cdf683340eeb9f01cb3e04dc8a1c544f01e098fecb44758cf116f5e2251`. The table counts instructions on
+its taken paths on cores 1–7. The switch includes both calls, their argument loads, local IRQ masking and returns.
+The IRQ count includes the accounting wrapper's stack frame and call to the existing handler. Handler work and
+the exception frame are common to both images and fall outside the count. The SPI paths include the call to
+`a733_irq_table_row` and its successful lookup. [Switch and IRQ code](../../runtime/obs-account.c) · [SPI lookup](../../platform/a733-smp-cached/irq_table.c)
 
-| Event | Added work | Lines | Estimated cycles, A55 / A76 |
-| --- | --- | ---: | ---: |
-| Switch out and dispatch | Two ordered counter reads. Charge and stop the old slice, then start the new one. | 2 (core and outgoing task) | 40 / 36 |
-| Outer IRQ, entry and exit | Two ordered counter reads. Count the IRQ, add elapsed ticks to the slice and the IRQ row. | 2 (core and ID) | 52 / 45 |
-| Nested IRQ | Count by ID with a relaxed load, add and store. | 1 | 8 / 9 |
+| Path | Instructions | Writable 64-byte counter lines | Estimated cycles, A55 / A76 |
+| --- | ---: | ---: | ---: |
+| Switch from a non-idle task and dispatch | 74 | 2 | 102 / 83 |
+| Switch from idle and dispatch | 77 | 2 | 109 / 86 |
+| Outermost private IRQ | 65 | 2 | 94 / 75 |
+| Nested private IRQ | 31 | 1 | 42 / 32 |
+| Outermost routed SPI | 88 | 2 | 126 / 85 |
+| Nested routed SPI | 54 | 1 | 74 / 49 |
 
-Each timed update models eight instructions for sequence open, fence, timestamp and sequence close
-(`ldr/add/str/dmb ish/isb/mrs/add/stlr`). Charging the outgoing slice adds seven instructions and dispatch adds two,
-using paired loads/stores for adjacent words. IRQ entry adds four and exit adds nine. The model gives 25 + 15
-and 21 + 15 cycles for a switch, respectively. Board barrier latency, pointer loads, routing branches, any additional
-masking, cache refills and invalidations from readers require measurement. Even a read from core 0 can make the next
-store by core 6 reclaim its line. The physical criterion applies with and without active readers.
+A switch writes the core line and the outgoing task's cell. It can read five further lines for two task
+accounting pointers, the selected ready entry's TCB pointer, the TCB's idle flag and the selected observation
+ID. An outer IRQ writes the core and IRQ lines. A nested IRQ only increments its IRQ count. All four IRQ paths
+also save registers in a 48-byte frame spanning one or two stack lines. A routed SPI reads the route index
+and route row. These are data accesses. Cache residency determines which ones require a refill.
+
+LLVM 21 `llvm-mca` models each executed instruction once on Cortex-A55 and Cortex-A76, with
+`--iterations=1 --noalias=false --call-latency=1`. The estimates sum switch-out and dispatch separately, and
+IRQ entry and exit separately. For example, non-idle switch-out and dispatch take 41 and 33 instructions.
+The model assumes warm data and omits branch misses, cache-line transfers and board-specific barrier and
+system-register latency. Qualification compares the worst busy-phase wake on each core over three board runs
+with its baseline plus 1 µs, both with no reader and with `top` sampling. [Latency criterion](scheduler-realtime.md)
 
 ## Boot and following the log
 
@@ -256,24 +265,24 @@ scan a live stack or open a device.
 | `core_load_take`, `ulSunstoneIrqCount` | Replace shared deltas with cumulative task/core/IRQ samples. Give the radio timeline its own cursor and preserve its record format; keep diagnostic IRQ-bin semantics for benchmark consumers. [Radio timeline producer](../../apps/board/radio.c) · [IRQ measurement](../../runtime/irq_count.c) |
 | `stcp_info`, `ss_heap_peak`, `struct umem` | Keep the TCP-owner query, C heap high-water call and allocator. Copy socket stats while the connection is live. Publish ledger totals at committed changes. The ledger is mutable allocator state. [TCP](../../network/tcp/tcp.c) · [Heap](../../runtime/newlib.c) · [Ledger](../../include/umem.h) |
 
-## Delivery and qualification
+## Qualification
 
-Each stage has a host check and a planned physical test. Use the same returning SSH image configuration and workload
-inputs for comparisons. Record build IDs, core placement, clock points, reader interval, workload and predictions
-before submission. A task's CPU time and the cost of observing it are separate qualification decisions.
+The registry, shell and interpreter ship together. One returning SSH session exercises the registry, streams,
+card script and raw REPL while the radio carries traffic. The scheduler fixture separately measures the cost of
+accounting and of a running reader with the same workload, placement and clock points in each condition.
 
-| Stage | Host check | Board test and expected result |
+| Capability | Host check | Physical check |
 | --- | --- | --- |
-| 1. Registry, application publication and `ps`, `sensors`, `lsdev`, `free` in the existing shell | Compare shell and SDK reads against owner values. Race update, task deletion/address reuse and app teardown with two readers. Check empty and oversized declarations, short buffers and stale thermal data. | One SSH run. Match task IDs/names to tasks the fixture creates, five thermal rows to the policy sample, device rows to linked/granted services and ledger byte changes to a known reservation and release. Stage 1 needs no new RT timing hooks. |
+| 1. Registry, application publication and `ps`, `sensors`, `lsdev`, `free` in the existing shell | Compare shell and SDK reads against owner values. Race update, task deletion/address reuse and app teardown with two readers. Check empty and oversized declarations, short buffers and stale thermal data. | Match task IDs/names to tasks the fixture creates, five thermal rows to the policy sample, device rows to linked/granted services and ledger byte changes to a known reservation and release. |
 | 2. Always-on task and IRQ accounting | Exercise no-switch, nested IRQ, long unbroken slice, migration and retirement against an explicit tick timeline. Inspect the production and measurement ELFs for hook coverage, instruction count, cache-line layout and masks. | Run the scheduler latency workload with no reader, base against accounting. Measure hook cycles on both core types separately from the latency comparison. Drop RT per-task timing if the comparison fails. Keep task inventory. Qualify count-only IRQs separately if that fallback is needed. |
 | 3. Active `top`, RT health and accelerator utilisation | Two independent readers at different intervals recover known deltas. Overlapping jobs count one busy interval. Check that a missing deadline source or device counter stays unavailable. | Run the same accounting image with `top` reading all seven RT cores against its idle-reader control, and compare against the original base. Report actual cadence, task/IRQ rows and service-core load. Qualify only the measured reader workload. |
-| 4. Streams, log, navigation and device/network commands | Drive shell and exec with OpenSSH. Exercise wrap, stalled windows, early pipe exit, a lost/oversized log record, disconnect and storage refusal. Compare a card command to the file API. Test DNS/ICMP completion, timeout and cancellation and the supervisor reboot request in a model. | One SSH run. Attach after boot, observe an early marker, follow a later event, read a known file through a pipe, inspect USB/clock/rail/link state, resolve a test name and receive the echo reply from the fixture peer. Check redirected bytes on an authorized data partition when the storage grant permits. |
-| 5. Embedded MicroPython | Run the port with a host channel and files. Compare typed fields with the C reader, force GC with live register/stack roots, interrupt a compute loop, and check cold restart, missing raw APIs and raw-REPL transfer. Record the target link delta. | One SSH run. Execute a known card script that reads the same stable registry object as the shell, force GC during radio traffic, interrupt it, then attach through the host `mpremote` bridge. Check service progress, deadlines, heap return and script output. |
+| 4. Streams, log, navigation and device/network commands | Drive shell and exec with OpenSSH. Exercise wrap, stalled windows, early pipe exit, a lost/oversized log record, disconnect and storage refusal. Compare a card command to the file API. Test DNS/ICMP completion, timeout and cancellation and the supervisor reboot request in a model. | Attach after boot, observe an early marker, follow a later event, read a known file through a pipe, inspect USB/clock/rail/link state, resolve a test name and receive the echo reply from the fixture peer. Check redirected bytes on an authorized data partition when the storage grant permits. |
+| 5. Embedded MicroPython | Run the port with a host channel and files. Compare typed fields with the C reader, force GC with live register/stack roots, interrupt a compute loop, and check cold restart, missing raw APIs and raw-REPL transfer. Record the target link delta. | Execute a known card script that reads the same stable registry object as the shell, force GC during radio traffic, interrupt it, then attach through the host `mpremote` bridge. Check service progress, deadlines, heap return and script output. |
 
-For each scheduler comparison in stages 2 and 3, “run” means the prescribed set of **three runs per condition**.
+The scheduler comparison uses **three runs per condition**.
 For each core 1 through 7 separately, take the maximum busy-phase wake across those runs, including the first wake
 after the load step. The candidate must stay at or below that core's base maximum plus 1 µs. Report core 0 too.
-If active reading misses, withhold that operating condition from qualification. Code inspection cannot establish
-cache interference or GC's effect on higher-priority services. Open measurements are the unloaded and observed RT
-costs, interpreter footprint and service progress during GC. [Scheduler latency](scheduler-realtime.md) ·
+If active reading misses, withhold that operating condition from qualification. The SSH fixture counts completed
+collections and byte-verified radio transfers in the collection window. The scheduler records each core's worst
+busy wake with the reader idle and with it scanning. [Scheduler latency](scheduler-realtime.md) ·
 [Acceptance rule](../handoff.md#decisions-for-the-owner)

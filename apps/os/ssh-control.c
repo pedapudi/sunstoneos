@@ -134,9 +134,11 @@ static int reboot(struct ssh_cmd *cmd)
 {
     uint64_t *st = ssh_cmd_state(cmd);
     if (ssh_cmd_argc(cmd) != 1) return output(cmd, "usage: reboot\n", 2);
-    if (!st[2]) st[2] = os_ssh_request_restart() ? 1 : 2;
-    return st[2] == 1 ? output(cmd, "return to boot ROM requested\n", 0) :
-                        output(cmd, "restart unavailable in this session\n", 1);
+    if (!st[2]) st[2] = os_ssh_restart_allowed() ? 1 : 2;
+    if (st[2] == 2) return output(cmd, "restart unavailable in this session\n", 1);
+    int result = output(cmd, "return to boot ROM requested\n", 0);
+    if (result == 0) os_ssh_restart_reply();
+    return result;
 }
 
 const struct ssh_command os_ssh_control_commands[] = {

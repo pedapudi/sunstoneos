@@ -43,6 +43,13 @@ print('pass')
     r = subprocess.run([vm], cwd=root, input=raw, stdout=subprocess.PIPE, check=True, timeout=10)
     assert b"MPY: soft reboot\r\nraw REPL;" in r.stdout and b"False" in r.stdout, r.stdout
 
+    # Edit the first character of a wide line using Home and Delete, then run it.
+    line = b"Xprint('WIDE',len('" + b"w" * 1536 + b"'))"
+    keys = b"\x02" + line + b"\x1b[H\x1b[3~\r\x04"
+    r = subprocess.run([vm], cwd=root, input=keys, stdout=subprocess.PIPE, check=True, timeout=10)
+    assert b"\x1b[%dD" % len(line) in r.stdout and b"\x1b[K" in r.stdout
+    assert b"WIDE 1536" in r.stdout.splitlines()
+
     (directory / "catch.py").write_text(
         "try:\n print('ready')\n while True: pass\nexcept KeyboardInterrupt:\n print('caught')\nprint('alive')\n")
     with subprocess.Popen([vm, "catch.py"], cwd=root, stdout=subprocess.PIPE) as child:
