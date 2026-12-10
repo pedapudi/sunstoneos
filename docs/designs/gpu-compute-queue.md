@@ -32,7 +32,7 @@ build capacity when it is made.
 | --- | --- | --- |
 | Job time | `job_us` of `gpu_queue_context_create` | At least 1 µs. The hang bound, the reply window and the ring-staging bound derive from it |
 | Caller tasks | `gpu_queue_open` | Build capacity `GPU_QUEUE_CLIENTS` |
-| Jobs retained | `outstanding_jobs` of the context | Direct submission reserves the declared GPU payload slots and CPU records. A zero declaration reserves the slots that fit in one page, with room for at least one slot. The PDS job span starts at `0xda001e0000` and ends no later than the end of its 2 MiB translation region. Uncached slots start after the timeline's 64-byte cache line. The worker path retains one job per client. |
+| Jobs retained | `outstanding_jobs` of the context | Direct submission reserves the declared GPU payload slots and CPU records. A zero declaration reserves the slots that fit in one page, with room for at least one slot. The PDS job span starts at `0xda001e0000` and ends at or before the context-switch terminator at `0xda001f0000`. Uncached slots start after the timeline's 64-byte cache line. The worker path retains one job per client. |
 | Leases per context | `lease_count` | Build capacity `GPU_QUEUE_LEASES`, at most 65,535 (a 16-bit field of the binding record) |
 | Bindings per job | the job's bindings | Build capacity `GPU_QUEUE_BINDINGS`, at most 65,535 (a 16-bit field of the job record) |
 | Argument bytes per job | the job's arguments | Build capacity `GPU_QUEUE_ARGUMENT_BYTES`; the slot grows to hold them |
