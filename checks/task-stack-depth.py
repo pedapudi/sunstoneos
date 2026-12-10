@@ -99,15 +99,20 @@ independent_write:
     br x8
 .size independent_write, .-independent_write
 
-.macro switch name, bypass
+.macro switch name, bypass, clobber
 .global \\name
 .type \\name,%function
 \\name:
-    stp x29, x30, [sp, #-16]!
+    stp x29, x30, [sp, #-32]!
 .if \\bypass
     cbz x1, .Ldispatch\\@
 .endif
     cmp x0, #1
+    str xzr, [sp, #16]
+    str xzr, [sp, #24]
+.if \\clobber
+    mov x0, x1
+.endif
     b.hi .Ldefault\\@
 .Ldispatch\\@:
     adrp x8, .Ltable\\@
@@ -124,7 +129,7 @@ independent_write:
 .Lcase1\\@:
     mov x0, #1
 .Ldefault\\@:
-    ldp x29, x30, [sp], #16
+    ldp x29, x30, [sp], #32
     ret
 .size \\name, .-\\name
 .pushsection .rodata.fixture,"a"
@@ -133,8 +138,9 @@ independent_write:
 .popsection
 .endm
 
-switch bounded_switch, 0
-switch bypassed_switch, 1
+switch bounded_switch, 0, 0
+switch bypassed_switch, 1, 0
+switch clobbered_switch, 0, 1
 
 .text
 .global exception_entry
@@ -243,8 +249,9 @@ def check(args):
     run('unbalanced', 'unbalanced', error='inconsistent SP at control-flow join')
     run('independent-write', 'independent_write', error='unresolved br x8')
     switch = run('bounded-switch', 'bounded_switch')
-    assert switch['bytes'] == 96 and switch['path'][-1] == ['assembly_frame', 48]
+    assert switch['bytes'] == 112 and switch['path'][-1] == ['assembly_frame', 48]
     run('bypassed-switch', 'bypassed_switch', error='unresolved br x9')
+    run('clobbered-switch', 'clobbered_switch', error='unresolved br x9')
     exception = run('exception', 'exception_entry', exception_frames=['exception_entry'])
     assert exception['bytes'] == 64 and exception['path'][-1] == ['assembly_frame', 48]
     run('undeclared-exception', 'exception_entry', error='unproved stack-bank selection')

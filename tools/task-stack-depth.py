@@ -485,6 +485,17 @@ def switch_cases(image, block, compare, guard, jump):
     return dispatches.get(definition.address) if definition is not None else None
 
 
+def flags_definition(instructions, position):
+    """Find the NZCV producer before a conditional branch in its own block."""
+    for i in range(position - 1, -1, -1):
+        insn = instructions[i]
+        if any(group in insn.groups for group in (CS_GRP_CALL, CS_GRP_JUMP, CS_GRP_RET)):
+            break
+        if any(insn.reg_name(reg) == 'nzcv' for reg in insn.regs_access()[1]):
+            return i
+    return None
+
+
 def local_switches(image, instructions):
     """Prove the dispatch is range-checked and each case stays in the routine."""
     block_start = 0
@@ -496,22 +507,29 @@ def local_switches(image, instructions):
         groups = insn.groups
         if insn.mnemonic == 'br':
             indirect.add(insn.address)
-            if block_start >= 2:
-                compare, guard = instructions[block_start-2:block_start]
-                check = instructions[block_start-2:position]
-                contiguous = all(a.address + a.size == b.address for a, b in zip(check, [*check[1:], insn]))
-                targets = switch_cases(image, check[2:], compare, guard, insn) if contiguous else None
-                if targets and targets <= addresses:
-                    register = compare.operands[0].reg
-                    if compare.reg_name(register).startswith('w'):
-                        # A W-register bound also constrains the X-register
-                        # address index if every entry executes a W write.
-                        if block_start < 3:
-                            continue
-                        before = instructions[block_start-3]
-                        if before.address + before.size != compare.address or register not in before.regs_access()[1]:
-                            continue
-                    switches[insn.address] = (targets, {entry.address for entry in check} | {insn.address})
+            if block_start and instructions[block_start - 1].mnemonic == 'b.hi':
+                guard = instructions[block_start - 1]
+                compare_index = flags_definition(instructions, block_start - 1)
+                if compare_index is not None:
+                    compare = instructions[compare_index]
+                    check = instructions[compare_index:position]
+                    contiguous = all(a.address + a.size == b.address for a, b in zip(check, [*check[1:], insn]))
+                    block = instructions[block_start:position]
+                    targets = switch_cases(image, block, compare, guard, insn) if contiguous else None
+                    if targets and targets <= addresses:
+                        register = compare.operands[0].reg
+                        index = register_name(compare, register)
+                        intervening = instructions[compare_index + 1:block_start - 1]
+                        stable = not any(register_name(step, reg) == index for step in intervening
+                                         for reg in step.regs_access()[1])
+                        if compare.reg_name(register).startswith('w'):
+                            # A W-register bound also constrains the X-register
+                            # address index if every entry executes a W write.
+                            before = instructions[compare_index - 1] if compare_index else None
+                            stable &= (before is not None and before.address + before.size == compare.address and
+                                       register in before.regs_access()[1])
+                        if stable:
+                            switches[insn.address] = (targets, {entry.address for entry in check} | {insn.address})
         if CS_GRP_JUMP in groups or CS_GRP_CALL in groups or CS_GRP_RET in groups:
             block_start = position + 1
             if insn.operands and insn.operands[-1].type == ARM64_OP_IMM:
