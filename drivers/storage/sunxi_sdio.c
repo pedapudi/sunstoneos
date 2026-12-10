@@ -738,7 +738,7 @@ void sunxi_sdio_poll(struct sunxi_sdio *h)
 {
     if (!h || h->entered || h->state == SUNXI_SDIO_FAULT || h->state == SUNXI_SDIO_UNPREPARED || h->state == SUNXI_SDIO_DONE ||
         h->state == SUNXI_SDIO_QUIESCED) return;
-    h->entered = 1;
+    h->entered = 1; ++h->calls;
     enum sunxi_sdio_state state = h->state;
     uint8_t step = h->step, seen = h->response_seen;
     size_t moved = h->result.transferred;
@@ -779,7 +779,7 @@ int sunxi_sdio_ack_irq(struct sunxi_sdio *h)
 {
     uint32_t raw;
     if (!h || h->entered || h->state != SUNXI_SDIO_READY) return 0;
-    h->entered = 1;
+    h->entered = 1; ++h->calls;
     int ok = time_limit(h) && wr(h, RINT, SDIO_IRQ) && rd(h, RINT, &raw) && time_limit(h);
     if (ok) h->sdio_pending = (raw & SDIO_IRQ) != 0;
     h->entered = 0; return ok;
@@ -792,7 +792,7 @@ int sunxi_sdio_event_prepare(struct sunxi_sdio *h,uint64_t *until)
     if(!h||!a733_span_excl(until,sizeof(*until))||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)until,sizeof(*until))||
        !h->events||h->entered||h->state==SUNXI_SDIO_FAULT)return -1;
-    h->entered=1;
+    h->entered=1;++h->calls;
     const int ready=event_prepare(h,until);
     h->entered=0;return ready;
 }

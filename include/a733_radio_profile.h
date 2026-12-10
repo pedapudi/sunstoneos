@@ -42,6 +42,7 @@ enum a733_radio_profile_region {
     A733_PROFILE_RESPOND,      /* the wait in place for a request without data to end (sunxi_sdio.c respond) */
     A733_PROFILE_WRITE_BUSY,   /* the wait in place for the card to release DAT0 after a write (sunxi_sdio.c transfer_step) */
     A733_PROFILE_EVENTS_PREPARE, /* the interrupt mask, controller check and re-arm before a sleep (a733_radio_events_prepare) */
+    A733_PROFILE_OWNER_CHECK,  /* one owner check by the SD controller's clock read (host_time, ops.current) */
     A733_PROFILE_REGIONS
 };
 #ifdef SUNSTONE_RADIO_PROFILE

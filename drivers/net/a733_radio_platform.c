@@ -116,6 +116,12 @@ static int observe(struct a733_radio_platform *p)
 }
 static int timely(struct a733_radio_platform *p)
 {return observe(p)&&p->last_now<p->deadline;}
+/* observe, with the clock read that skips the owner check: only host_time calls it, inside a checked controller call. */
+static int observe_owned(struct a733_radio_platform *p)
+{
+    uint64_t now;
+    return p->ops.now_owned(p->cookie,&now)==1&&a733_deadline_admit(now,&p->last_now,p->config.lifetime_deadline_us);
+}
 static enum a733_radio_platform_result finish(struct a733_radio_platform *p,enum a733_radio_platform_result r)
 {
     if(p->held){p->ops.leave(p->cookie);p->held=0;}
@@ -262,12 +268,28 @@ static void host_timeout_capture(struct a733_radio_platform *p,uint64_t seen)
     for(unsigned i=0;i<7u;++i)if(p->ops.read(p->cookie,SDC+off[i],to[i])!=1)return;
     c->state|=16384u;
 }
+/* Within one controller call (sunxi_sdio.entered), the owner is checked once, at the call's first time read, and every
+ * read of the call, the first included, then takes the clock with now_owned. The call runs on the task its first read
+ * checked, and the controller refuses a second call while one is open. Every read still checks the lifetime, the
+ * platform's deadline, the dynamic bound (in now_owned) and the request's own deadline. A read outside a controller call
+ * checks the owner each time. Before, each read checked the owner twice (here and in now_us); a check is a CurrentEL and
+ * DAIF read, and the scheduler-state read with two writes of the interrupt priority mask, each with DSB SY and ISB
+ * (kernel/scheduler/freertos.c ssKernelSchedulerState, the port's uxPortSetInterruptMask and vPortClearInterruptMask).
+ * The read took 0.51 us, 5.6 times per received frame (profile run 1796900731975304885-d143524d). */
 static int host_time_checked(struct a733_radio_platform *p,uint64_t *out)
 {
-    if(p->fault||p->ops.current(p->cookie)!=1)return 0;
+    if(p->fault)return 0;
+    const int inside=p->ops.now_owned&&p->host.entered;
+    if(!(inside&&p->host_checked&&p->checked_call==p->host.calls)) {
+        A733_PROFILE_BEGIN(owner);
+        const int owner_ok=p->ops.current(p->cookie)==1;
+        A733_PROFILE_END(A733_PROFILE_OWNER_CHECK,owner);
+        if(!owner_ok)return 0;
+        p->checked_call=p->host.calls;
+    }
     const uint64_t seen=p->host.last_now; /* sunxi_sdio_time records this reading only after it returns */
     p->host_checked=0;
-    if(!timely(p)){fail(p);return 0;}
+    if(!(inside?observe_owned(p)&&p->last_now<p->deadline:timely(p))){fail(p);return 0;}
     if((p->host.state==SUNXI_SDIO_PREPARING||p->host.state==SUNXI_SDIO_QUEUED||
         p->host.state==SUNXI_SDIO_ACTIVE||p->host.state==SUNXI_SDIO_DONE||p->host.state==SUNXI_SDIO_WIDENING||
         p->host.state==SUNXI_SDIO_RETIMING||
@@ -293,7 +315,7 @@ static int host_time(void *cookie,uint64_t *out)
  * CPU's memory must reach the IDMAC first (before DLBA and CMD), without the checks around them. */
 static int owned_call(const struct a733_radio_platform *p)
 {
-    return p->ops.read_owned&&p->host.entered&&p->host_checked&&!p->core_call&&p->stage==RSTAGE_READY&&
+    return p->ops.read_owned&&p->host.entered&&p->host_checked&&p->checked_call==p->host.calls&&!p->core_call&&p->stage==RSTAGE_READY&&
         !p->stop_requested&&p->borrower.generation;
 }
 static int host_access(struct a733_radio_platform *p,uint32_t off,uint32_t *v,unsigned writing)
