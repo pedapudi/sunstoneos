@@ -38,7 +38,8 @@ def planned_card_update(host,fixture,base,Session,passed):
     card[32800*512:32834*512]=pattern(34*512,3)
     original=bytes(card);image=work/'card.img';image.write_bytes(original)
     allocation=work/'allocation.json'
-    tool('allocate','--backup',image,'--slot-a','40960:8192','--slot-b','49152:8192','--output',allocation)
+    tool('allocate','--backup',image,'--slot-a','40960:8192','--slot-b','49152:8192',
+         '--allocation-unit-sectors',8192,'--output',allocation)
     boot0,package=pattern(245760,4),pattern(16384+1024,5)
     container=bytearray(20<<20);container[8192:8192+len(boot0)]=boot0;container[16793600:16793600+len(package)]=package
     (work/'synthetic.microsd-monitor-container.bin').write_bytes(container)
@@ -51,6 +52,13 @@ def planned_card_update(host,fixture,base,Session,passed):
          '--asset',f'{work/"asset"}@0x44000000','--container',work/'synthetic.manifest.json','--output',work/'slot-plan')
     slot_plan=work/'slot-plan'/'plan.json'
     record=dict(kind=1,host=0,cid=base['cid'],sectors=sectors,target=dict(port='model',sysfs='model'))
+    unmeasured = work/'unmeasured.json'
+    unmeasured.write_text(json.dumps({k:v for k,v in json.loads(allocation.read_text()).items()
+                                     if k != 'allocation_unit_sectors'}))
+    unmeasured_plan = work/'unmeasured-plan.json'
+    unmeasured_plan.write_text(json.dumps(dict(json.loads(slot_plan.read_text()),
+                                               allocation_sha256=slots.sha(unmeasured.read_bytes()))))
+    refused(lambda:host.plan(unmeasured_plan,unmeasured,image,record,work/'refused-geometry'))
     refused(lambda:host.plan(slot_plan,allocation,image,dict(record,kind=2),work/'refused-card'))
     planned=host.plan(slot_plan,allocation,image,record,work/'update-plan')
     sessions=planned['sessions']
@@ -242,7 +250,7 @@ def main():
         run(flags+['-M','-MF',evidence/f'host-{i}.d',source],f'host-dependencies-{i}.log')
     for i, source in enumerate(native_sources):
         run(native+['-M','-MF',evidence/f'native-{i}.d',source],f'native-dependencies-{i}.log')
-    paths = {root/s for s in sources+native_sources+['checks/a733-mmc-sdc3.c','checks/sunxi-mmc-write.c','checks/a733-mmc-platform.py','checks/a733-mmc-sdc3.py','checks/sunxi-mmc-write.py']+['checks/a733-storage-update.py','tools/storage-update.py','tools/boot-slots.py','tools/check-a733-smp.py','checks/sunxi-mmc.c','checks/a733-mmc-platform.c']}
+    paths = {root/s for s in sources+native_sources+['checks/a733-mmc-sdc3.c','checks/sunxi-mmc-write.c','checks/a733-mmc-platform.py','checks/a733-mmc-sdc3.py','checks/sunxi-mmc-write.py']+['checks/a733-storage-update.py','tools/storage-update.py','tools/boot-slots.py','tools/card_ddr_layout.py','tools/check-a733-smp.py','checks/sunxi-mmc.c','checks/a733-mmc-platform.c']}
     paths.add(Path(compiler).resolve())
     for dep in evidence.glob('*.d'):
         paths.update((root/p).resolve() for p in dep.read_text().replace('\\\n',' ').split(':',1)[1].split())

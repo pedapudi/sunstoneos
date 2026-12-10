@@ -37,26 +37,35 @@ Sector numbers are 512-byte card sectors.
 
 The first 20 MiB (sectors 0..40959) form the boot area that the
 [microSD packager](microsd-boot-package.md) describes. The header sectors lie at
-4 MiB and 8 MiB. Each sits in a separate 4 MiB allocation unit, apart from boot0,
-the unpopulated backup TOC1 at 12 MiB and the TOC1 at 16 MiB, so programming
-one header does not share a card erase unit with them. A card install writes
-only the boot0 and TOC1 extents listed in the container manifest; the zero gaps
-of the 20 MiB container file would otherwise erase both headers.
+4 MiB and 8 MiB. These fixed addresses work with cards whose reported
+allocation unit is at most 4 MiB. A larger unit includes both boot0 and
+the slot A header. A card install writes only the boot0 and TOC1 extents
+listed in the container manifest because the gaps in the container file
+cover both headers.
 
 Slot payload regions start at or beyond sector 40960. An allocation record,
 described with the [install procedure](#install-update-and-rollback), assigns
-each region explicitly. The tool refuses regions that overlap the boot area,
-each other or any primary MBR partition, and regions that are not whole 4 MiB
-units. Cards with a GPT are refused, because boot0 at sector 16 overlaps the
-GPT entry array. `allocate --training-record FIRST:BLOCKS` also assigns one
-4 MiB unit to the DRAM training record
-([restore design](designs/dram-training-restore.md)), under the same rules.
-The paired form uses `--training-record-a FIRST:8192` and
-`--training-record-b FIRST:8192` together. It records `training_records`
-with A and B extents and rejects overlap between them. The paired and
-legacy forms are mutually exclusive; existing allocations keep their format.
-A produced allocation describes the supplied backup file. Physical use still
-requires that card's preserved full backup and reviewed reservation.
+each region explicitly in 512-byte sectors. Regions must stay clear of the
+boot area, one another and primary MBR partitions. The tool refuses GPT
+because boot0 at sector 16 overlaps the GPT entry array.
+
+Schema 2 records can include `allocation_unit_sectors` from the target
+card's SD Status. Each slot, record and partition occupies separate card
+allocation units from the other mutable regions. Each extent reserves its
+exact sectors for writes, and the planner checks whole-unit separation.
+An allocation without geometry supports ordinary-file planning. Physical
+update planning requires the reported geometry for schema 2. Historical
+schema 1 allocations retain their 4 MiB validation and remain readable. The
+slot header on the card remains version 1.
+[SD Physical Layer Simplified Specification 9.10 §§4.10.2.4, 4.10.2.9, 4.13.1.1](https://www.sdcard.org/wp-content/themes/sdcard-org/dl.php?f=Part1PhysicalLayerSimplifiedSpecificationVer9.10Fin_20231201.pdf)
+
+`--training-record FIRST:BLOCKS` reserves the header sector and up to 48
+payload sectors. The paired form uses `--training-record-a FIRST:BLOCKS`
+and `--training-record-b FIRST:BLOCKS` together. Each copy needs 128 sectors
+to include the boot0 helper at offset 64. The allocation describes the
+supplied backup file. Physical use also requires that card's preserved full
+backup and reviewed reservation.
+[DRAM restore design](designs/dram-training-restore.md#card-training-records-have-reserved-extents)
 
 ## Slot header
 
@@ -327,8 +336,9 @@ against and applies to.
 1. Create the slot regions in unallocated space beyond sector 40960, for
    example by shrinking a partition on the working copy only after the
    backup exists.
-2. Record ownership: `boot-slots.py allocate --backup BACKUP --slot-a
-   FIRST:BLOCKS --slot-b FIRST:BLOCKS --output allocation.json`. The record
+2. Run `boot-slots.py allocate --backup BACKUP --slot-a FIRST:BLOCKS --slot-b
+   FIRST:BLOCKS --allocation-unit-sectors AU --output allocation.json`.
+   Use the target card's reported allocation unit for `AU`. The record
    binds the card size, the backup hash and the partition sector hash.
 3. Package the loader with `prepare-microsd-boot.py`, then plan:
    `boot-slots.py plan --allocation allocation.json --card-image WORKING

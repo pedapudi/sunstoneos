@@ -500,6 +500,8 @@ def plan(slot_plan_path, allocation_path, card_image, card, output):
     try:
         require(sectors == slot_plan['card_sectors'], 'Card image size differs from the boot-slot plan.')
         regions = slots.check_allocation(slot_allocation, sectors, slots.read_at(fd, 0, 1))
+        require(slot_allocation['schema'] == 1 or 'allocation_unit_sectors' in slot_allocation,
+                'A new allocation needs the target card\'s SD Status allocation unit for physical updates.')
         card = card_record(card, sectors)
         owned = {'boot0': BOOT0_REGION, 'monitor-package': PACKAGE_REGION}
         for s in 'AB':

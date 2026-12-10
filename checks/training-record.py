@@ -96,9 +96,10 @@ def main():
                   "--training-record", "49152:8192", "--output", out / "overlap.json")
     assert overlap.returncode != 0 and "overlaps a slot" in overlap.stderr
     plain = run(SLOTS, "allocate", "--backup", image, "--slot-a", "40960:8192", "--slot-b", "49152:8192",
-                "--output", out / "plain.json")
+                "--allocation-unit-sectors", "1024", "--output", out / "plain.json")
     allocated = run(SLOTS, "allocate", "--backup", image, "--slot-a", "40960:8192", "--slot-b", "49152:8192",
-                    "--training-record", f"{UNIT}:8192", "--output", out / "allocation.json")
+                    "--allocation-unit-sectors", "1024", "--training-record", f"{UNIT}:49",
+                    "--output", out / "allocation.json")
     assert plain.returncode == 0 and allocated.returncode == 0, allocated.stderr
 
     planned = run(TOOL, "plan", "--record", out / "record.bin", "--allocation", out / "allocation.json",

@@ -62,7 +62,7 @@ SunstoneOS owns these regions of a microSD boot card:
 | 16384 | Slot B header | Fixed layout |
 | 32800..40959 | Monitor TOC1 package | Fixed layout |
 | Slot A and slot B regions, at or beyond 40960 | Slot payloads | Boot-slot allocation record |
-| One or two separate 4 MiB units at or beyond 40960, when allocated | DRAM training record copies | Boot-slot allocation record, legacy `training_record` or paired `training_records` |
+| One or two separate extents at or beyond 40960, when allocated | DRAM training record copies | Boot-slot allocation record, single `training_record` or paired `training_records` |
 
 No session writes any other sector. In particular, sectors 0..15 hold the
 partition table, and the 4 MiB unit at sectors 24576..32767 holds the backup
@@ -75,9 +75,11 @@ writes `record-payload`, `record-header` and `record-invalidate` must lie in
 the allocation's training-record unit; an allocation without that unit
 refuses them. The record plan lists the payload before the header, so its
 sessions update the header last
-([restore design](designs/dram-training-restore.md#the-record-has-its-own-4-mib-unit-on-the-card)).
-The unit shares no 4 MiB unit with a slot header, so a record session never
-endangers slot fallback. `checks/training-record.py` covers these plans.
+([restore design](designs/dram-training-restore.md#card-training-records-have-reserved-extents)).
+For schema 2, the planner checks that the target card's reported allocation
+units place each record apart from slot and partition writes. Historical
+schema 1 records use their fixed 4 MiB layout. `checks/training-record.py`
+covers these plans.
 
 Paired allocations use `training_records` with exactly copies A and B and
 cannot also contain the legacy field. `training-record.py plan-standby`

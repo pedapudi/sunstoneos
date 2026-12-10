@@ -83,9 +83,24 @@ def main():
     assert recorded['partition_table'] == 'mbr' and recorded['card_sectors'] == CARD_SECTORS
     assert recorded['backup']['sha256'] == hashlib.sha256(backup.read_bytes()).hexdigest()
     cases.append('allocate-against-mbr-backup')
+    sector_slots = {'A': {'first': 40961, 'blocks': 29}, 'B': {'first': 40990, 'blocks': 1}}
+    sector_allocation = out / 'sector-allocation.json'
+    tool('allocate', '--backup', backup, '--slot-a', '40961:29', '--slot-b', '40990:1',
+         '--output', sector_allocation)
+    assert json.loads(sector_allocation.read_text())['slots'] == sector_slots
+    cases.append('allocate-sector-extents-without-geometry')
+    tool('allocate', '--backup', backup, '--slot-a', '40961:29', '--slot-b', '41000:1',
+         '--allocation-unit-sectors', 32, '--output', out / 'measured-allocation.json')
+    for unit, b in ((32, '40990:1'), (31, SLOT_B), (16384, SLOT_B)):
+        refused(lambda: tool('allocate', '--backup', backup, '--slot-a', '40961:29', '--slot-b', b,
+                             '--allocation-unit-sectors', unit, '--output', out / 'refused-unit.json'))
+    assert not (out / 'refused-unit.json').exists()
+    mbr = backup.open('rb').read(512)
+    assert slots.check_allocation(dict(recorded, schema=1), CARD_SECTORS, mbr) == recorded['slots']
+    refused(lambda: slots.check_allocation(dict(recorded, schema=1, slots=sector_slots), CARD_SECTORS, mbr))
+    cases.append('allocate-separates-reported-units-and-keeps-legacy-layout')
     for name, a, b, table in (('slot-in-partition', SLOT_A, '65536:8192', [(0x83, 65536, 65536)]),
                               ('slot-in-boot-area', '32768:8192', SLOT_B, []),
-                              ('unaligned-slot', '40961:8192', SLOT_B, []),
                               ('overlapping-slots', SLOT_A, '40960:8192', []),
                               ('partition-in-boot-area', SLOT_A, SLOT_B, [(0x0c, 8192, 32768)]),
                               ('gpt', SLOT_A, SLOT_B, [(0xee, 1, CARD_SECTORS - 1)])):
