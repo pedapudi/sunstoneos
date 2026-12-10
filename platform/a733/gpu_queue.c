@@ -61,11 +61,22 @@ static struct pvr_compute_queue *failed(struct a733_gpu_queue *s, struct a733_gp
     s->stage = FAILED;
     return NULL;
 }
+static int drop_leases(struct a733_gpu_queue *s)
+{
+    struct pvr_compute_queue *q = &s->component;
+    while (q->lease_count) {
+        const uint64_t address = q->lease[q->lease_count - 1].address;
+        if (s->lease_drop && !s->lease_drop(s, address)) return 0;
+        --q->lease_count;
+    }
+    return 1;
+}
 /* No table root or firmware address has been published while CREATE runs.
  * A memory shortage can release its private operands and retry the request. */
 static int cancel_create(struct a733_gpu_queue *s)
 {
-    if ((s->payload_memory.generation && umem_free(s->ledger, &s->payload_memory) != UMEM_OK) ||
+    if (!drop_leases(s) ||
+        (s->payload_memory.generation && umem_free(s->ledger, &s->payload_memory) != UMEM_OK) ||
         (s->table_memory.generation && umem_free(s->ledger, &s->table_memory) != UMEM_OK) ||
         (s->payload_lease.generation && !device_memory_release(s->firmware->wb_pool, s->payload_lease)) ||
         (s->table_lease.generation && !device_memory_release(s->firmware->wb_pool, s->table_lease)) ||
@@ -96,7 +107,9 @@ static int admit_programs(void *ctx, const struct pvr_compute_program_config *p)
 }
 
 struct pvr_compute_queue *a733_gpu_queue_prepare(struct a733_gpu_queue *s, struct a733_gpu_reserved *g,
-    struct pvr_gpu_service *service, uint32_t owner, int (*lease_of)(uint64_t, uint64_t *, unsigned *))
+    struct pvr_gpu_service *service, uint32_t owner,
+    int (*lease_of)(const void *, uint64_t, uint64_t *, unsigned *),
+    int (*lease_drop)(const void *, uint64_t))
 {
     if (!s || !g || !service || !owner || s->stage || !lease_of ||
         (uintptr_t)s % _Alignof(struct a733_gpu_queue) ||
@@ -108,6 +121,7 @@ struct pvr_compute_queue *a733_gpu_queue_prepare(struct a733_gpu_queue *s, struc
         g->config.compute_queue || g->config.graphics || g->config.free_lists.count || service->initialized) return NULL;
     s->firmware = g; s->owner = owner;
     s->lease_of = lease_of;
+    s->lease_drop = lease_drop;
     struct pvr_compute_queue *q = &s->component;
     q->owner = s;
     for (unsigned i = 0; i < PVR_COMPUTE_QUEUE_OBJECTS; ++i)
@@ -130,6 +144,7 @@ struct pvr_compute_queue *a733_gpu_queue_prepare_live(struct a733_gpu_queue *s,
     s->ledger = primary->ledger;
     s->owner = primary->owner;
     s->lease_of = primary->lease_of;
+    s->lease_drop = primary->lease_drop;
     s->heap = heap;
     s->component.service = primary->component.service;
     s->component.transport_owner = primary->firmware->config.compute_queue;
@@ -290,7 +305,9 @@ int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_conte
          * every other extent, the image and the pools, and records the lease so that no release gives it back while
          * the session runs. */
         uint64_t held; unsigned a;
-        if (!s->lease_of(r->address, &held, &a)) return cancel_create(s);
+        if (!s->lease_of(s, r->address, &held, &a)) return cancel_create(s);
+        q->lease[i].address = r->address;
+        q->lease_count = i + 1;
         uint64_t bytes = held;
         if (r->bytes) { if (r->bytes > held) return cancel_create(s); bytes = r->bytes; }
         const uint64_t address = r->address;
@@ -310,7 +327,6 @@ int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_conte
             ((a & (SS_ACCESS_WRITE | SS_ACCESS_GPU_WRITE)) ? PVR_GPU_VM_SLC_BYPASS : 0)};
     }
     q->priority = c->priority;
-    q->lease_count = c->lease_count;
     struct pvr_compute_program_config *p = &s->programs;
     *p = (struct pvr_compute_program_config){.bvnc=PVR_FW_A733_BVNC,
         .pds={heap_base[0],UINT64_C(1)<<32}, .usc={heap_base[1],USC_HEAP_BYTES},

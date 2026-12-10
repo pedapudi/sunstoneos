@@ -61,8 +61,9 @@ static struct { uint64_t address, bytes; unsigned access; } held[4] = {
     {FIXTURE_WEIGHTS+(8u<<20), 8u<<20, SS_ACCESS_READ|SS_ACCESS_GPU_READ},
     {FIXTURE_INPUT, 12u<<20, SS_ACCESS_READ|SS_ACCESS_WRITE|SS_ACCESS_GPU_READ}
 };
-static int lease_of(uint64_t address,uint64_t *bytes,unsigned *access)
+static int lease_of(const void *context, uint64_t address,uint64_t *bytes,unsigned *access)
 {
+    (void)context;
     for(unsigned i=0;i<4;++i)if(held[i].address==address){*bytes=held[i].bytes;*access=held[i].access;return 1;}
     return 0;
 }
@@ -1137,7 +1138,7 @@ void kernel_main(void)
         (size_t)(gpu_firmware_end - gpu_firmware), 400000000);
     configASSERT(rc);
     if(gpu_queue_case==36)held[3].access=SS_ACCESS_READ|SS_ACCESS_WRITE;   /* taken without a GPU bit */
-    compute = a733_gpu_queue_prepare(&session, &firmware, &service, 10, lease_of);
+    compute = a733_gpu_queue_prepare(&session, &firmware, &service, 10, lease_of, NULL);
     configASSERT(compute && compute->phase == PVR_COMPUTE_QUEUE_BOUND && firmware.config.compute_queue == compute);
     config = firmware.config;
     config.queue = (struct pvr_ccb_ops){read_mem, write_mem, barrier, kick};

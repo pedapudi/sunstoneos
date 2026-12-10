@@ -19,7 +19,7 @@ static struct pvr_gpu_service service;
 static struct umem ledger;
 static struct device_memory_pool nc;
 static _Alignas(64) unsigned char cells[8192], policy[4];
-static size_t cleaned, leased;
+static size_t cleaned, leased, dropped;
 static const uint32_t code[3072] __attribute__((section("sunstone_gpu_program"),used)) =
     {[0] = 0xaa551122, [3071] = 0xbb669933};
 
@@ -46,14 +46,22 @@ int aarch64_device_cache(enum aarch64_cache_op op, uintptr_t a, size_t bytes)
     if (op == AARCH64_CACHE_CLEAN && a == session.payload_extent.cpu) cleaned = bytes;
     return 1;
 }
-static int grant(uint64_t address, uint64_t *bytes, unsigned *access)
+static int grant(const void *context, uint64_t address, uint64_t *bytes, unsigned *access)
 {
+    (void)context;
     ++leased;
     if (address == LEASE_BASE) *bytes = LEASE_BYTES;
     else if (address >= EXTRA_BASE && address < EXTRA_BASE + (LEASES - 1) * GPU_QUEUE_LEASE_ALIGN)
         *bytes = GPU_QUEUE_LEASE_ALIGN;
     else return 0;
     *access = SS_ACCESS_READ | SS_ACCESS_GPU_READ;
+    return 1;
+}
+static int drop(const void *context, uint64_t address)
+{
+    (void)context;
+    (void)address;
+    ++dropped;
     return 1;
 }
 static uint64_t pte(const struct a733_gpu_queue *queue, uint64_t va, unsigned shift)
@@ -98,7 +106,19 @@ static int independent_contexts(const struct gpu_queue_program *program)
         const struct gpu_queue_context_config c = {.program=program, .job_us=200000,
             .lease_count=1, .lease={{.address=lease}}};
         struct pvr_compute_queue *q = a733_gpu_queue_prepare_live(a, &session, &heap);
-        CHECK(q && q->service == &service && pvr_compute_queue_create(q, &c));
+        CHECK(q && q->service == &service);
+        if (!i) {
+            struct gpu_queue_context_config refused = c;
+            refused.lease_count = 2;
+            refused.lease[1].address = 0x60000000;
+            const size_t prior_drops = dropped;
+            const uint64_t prior_free = umem_free_bytes(&ledger);
+            CHECK(!pvr_compute_queue_create(q, &refused));
+            CHECK(dropped == prior_drops + 1 && !q->lease_count && a->allocation.retiring);
+            CHECK(pvr_fw_heap_publish(&heap) && pvr_fw_heap_flushed(&heap));
+            CHECK(!a->allocation.id && umem_free_bytes(&ledger) == prior_free);
+        }
+        CHECK(pvr_compute_queue_create(q, &c));
         const unsigned char *context = q->firmware[0].storage.cpu;
         CHECK(pvr_get32(context) == q->firmware_address[2]);
         CHECK(pvr_get32(context + 4) == q->firmware_address[3]);
@@ -142,7 +162,7 @@ int exercise(void)
                                         DEVICE_MEMORY_CLASS_NONE, DEVICE_MEMORY_NON_CACHEABLE));
     session.ledger = &ledger;
     firmware.nc_pool = &nc; firmware.prepared = 1; firmware.memory.phase = A733_GPU_MEMORY_OFFLINE;
-    struct pvr_compute_queue *q = a733_gpu_queue_prepare(&session, &firmware, &service, 1, grant);
+    struct pvr_compute_queue *q = a733_gpu_queue_prepare(&session, &firmware, &service, 1, grant, drop);
     CHECK(q);
     const struct gpu_queue_program program = {.code=code, .code_bytes=sizeof(code), .abi=GPU_QUEUE_ABI_GRID,
         .coefficients=3, .local_size={32,1,1}};

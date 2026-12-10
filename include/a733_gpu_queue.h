@@ -35,11 +35,14 @@ struct a733_gpu_queue {
     uint64_t firmware_pages[PVR_COMPUTE_QUEUE_OBJECTS];
     /* The application's GPU memory at an address: its bytes and SS_ACCESS_* bits, 0 when the address does not start
      * such memory. The memory outlives the queue (os_large_gpu_lease in apps/os/large.c). */
-    int (*lease_of)(uint64_t address, uint64_t *bytes, unsigned *access);
+    int (*lease_of)(const void *context, uint64_t address, uint64_t *bytes, unsigned *access);
+    int (*lease_drop)(const void *context, uint64_t address);
     uint32_t owner, stage;
 };
 struct pvr_compute_queue *a733_gpu_queue_prepare(struct a733_gpu_queue *, struct a733_gpu_reserved *,
-    struct pvr_gpu_service *, uint32_t owner, int (*lease_of)(uint64_t address, uint64_t *bytes, unsigned *access));
+    struct pvr_gpu_service *, uint32_t owner,
+    int (*lease_of)(const void *, uint64_t, uint64_t *, unsigned *),
+    int (*lease_drop)(const void *, uint64_t));
 /* Prepare an independent queue on an already powered service. The caller owns
  * the zeroed storage; the worker publishes the heap and flushes translations
  * before admitting any kicks for the new queue. */

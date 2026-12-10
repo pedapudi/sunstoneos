@@ -190,7 +190,7 @@ static int gpu_start_body(unsigned core)
     gpu.session.ledger=os_large_umem();
     if(!gpu.session.ledger)return start_refused(10);
     if(!(gpu.component=a733_gpu_queue_prepare(&gpu.session,&gpu.firmware,&gpu.service,OS_GPU_SESSION_OWNER,
-                                            os_large_gpu_lease)))return start_refused(10);
+                                            os_large_gpu_lease, os_large_gpu_lease_drop)))return start_refused(10);
 #ifdef SUNSTONE_GPU_RENDER
     if(!a733_gpu_render_prepare(&gpu.render,&gpu.firmware,&gpu.service,gpu.component,OS_GPU_SESSION_OWNER,gpu.session.ledger))
         return start_refused(15);
