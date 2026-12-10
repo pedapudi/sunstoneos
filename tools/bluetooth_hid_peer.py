@@ -229,6 +229,7 @@ class Peer:
         self.device = self.board = self.bonding = self.created_bond = None
         self.board_advertised = False
         self.reports = ()
+        self.failed_method = None
 
     def stop(self):
         self.stopped = True
@@ -239,8 +240,9 @@ class Peer:
         if deadline is None:
             deadline = self.deadline
         while not self.stopped or cleanup:
-            if ready():
-                return
+            value = ready()
+            if value:
+                return value
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise FixtureError(stage + '-timeout')
@@ -275,6 +277,7 @@ class Peer:
         self.wait(lambda: result, 'dbus', deadline, cleanup)
         error, values = result[0]
         if error is not None:
+            self.failed_method = method._method_name
             raise error
         return values[0] if values else None
 
@@ -365,8 +368,9 @@ class Peer:
             raise FixtureError('bond-state-unavailable')
         return bool(properties['Bonded'])
 
-    def pair(self, incoming=False):
-        properties = self.properties()
+    def pair(self, incoming=False, properties=None):
+        if properties is None:
+            properties = self.properties()
         if self.bond_present(properties) or properties.get('Paired') or properties.get('Trusted'):
             raise FixtureError('existing-pairing')
         adapter_properties = self.interface(self.adapter, PROPERTIES)
@@ -456,6 +460,16 @@ class Peer:
             self.call(self.adapter_api.SetDiscoveryFilter, dbus.Dictionary({}, signature='sv'), cleanup=cleanup)
             self.filtered = False
 
+    def discovered_peer(self):
+        if not self.board_advertised:
+            return None
+        self.board_advertised = False
+        objects = self.call(self.manager.GetManagedObjects)
+        device = objects.get(self.board, {}).get(DEVICE)
+        if device and str(self.board_uuid) in device.get('UUIDs', ()):
+            return device
+        return None
+
     def central_exchange(self):
         self.record['stage'] = 'scan-board-peripheral'
         self.call(self.adapter_api.SetDiscoveryFilter,
@@ -464,13 +478,13 @@ class Peer:
         self.filtered = True
         self.discovering = True
         self.call(self.adapter_api.StartDiscovery)
-        self.wait(lambda: self.board_advertised, 'board-advertisement')
+        properties = self.wait(self.discovered_peer, 'board-advertisement')
 
         self.record['stage'] = 'central-pairing'
         self.device = self.board
         # BlueZ can drop a temporary Device object when the last discovery
         # client leaves. Pair while discovery still owns the matching object.
-        self.pair()
+        self.pair(properties=properties)
         self.stop_discovery()
         self.record['central_paired'] = True
         managed = self.call(self.manager.GetManagedObjects)
@@ -557,6 +571,8 @@ def main(argv=None):
         record['errors'].append(str(error))
     except dbus.DBusException as error:
         record['errors'].append(error.get_dbus_name() or 'dbus')
+        if peer.failed_method:
+            record['failed_method'] = peer.failed_method
     except Exception as error:
         record['errors'].append(type(error).__name__)
     finally:

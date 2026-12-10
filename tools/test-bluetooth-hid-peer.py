@@ -51,6 +51,8 @@ class MockBlueZ(dbus.service.Object):
     def GetManagedObjects(self):
         result = {ADAPTER_PATH: {hid.ADAPTER: {'Powered': True, 'Pairable': False},
                                  hid.GATT_MANAGER: {}, hid.ADV_MANAGER: {}}}
+        if getattr(self, 'discovering', False):
+            result[DEVICE_PATH] = {hid.DEVICE: {'UUIDs': [str(self.peer.board_uuid)], 'Bonded': self.bonded}}
         if self.pairings == 2:
             result[SERVICE_PATH] = {hid.SERVICE: {'Device': dbus.ObjectPath(DEVICE_PATH)}}
             result[CHARACTERISTIC_PATH] = {hid.CHARACTERISTIC: {
