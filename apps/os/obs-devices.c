@@ -163,7 +163,8 @@ static const struct ss_obs_field cpu_fields[] = {
     U("core",NULL,"Logical CPU number"), E("type",core_types,"Observed core type"),
     U("counter_hz","Hz","Architectural counter frequency"),
     {"idle_ticks", SS_OBS_U64, "ticks", SS_OBS_COUNTER, "Idle execution since boot"},
-    U("task_id",NULL,"Task running at the sample")
+    U("task_id",NULL,"Task running at the sample"),
+    {"irq_ticks", SS_OBS_U64, "ticks", SS_OBS_COUNTER, "Time in outer interrupts since boot"}
 };
 static struct ss_obs_writer cpus[configNUMBER_OF_CORES];
 
@@ -180,7 +181,8 @@ static int read_cpu(void *ctx,struct os_obs_output *out)
     out->row->frequency=a733_counter_time_frequency();
     struct ss_obs_value values[] = {
         VALUE(core), MAYBE(part==0xd05 || part==0xd0b,part==0xd0b), VALUE(out->row->frequency),
-        MAYBE(status==0 && cpu.task_time,cpu.idle_ticks), MAYBE(status==0 && cpu.task_time && cpu.task_id,cpu.task_id)
+        MAYBE(status==0 && cpu.task_time,cpu.idle_ticks), MAYBE(status==0 && cpu.task_time && cpu.task_id,cpu.task_id),
+        MAYBE(status==0,cpu.irq_ticks)
     };
     for (size_t i=0;i<COUNT(values);++i) {
         int r=os_obs_set(out,i,values[i]);
