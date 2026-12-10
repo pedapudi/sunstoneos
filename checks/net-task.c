@@ -647,6 +647,28 @@ static void test_udp_reassembly(void)
           from == GW + 1 && !memcmp(received, payload, sizeof received));
     CHECK(memory.bytes == baseline);
 
+    /* A shorter inconsistent final range must not truncate queued data. A
+     * farther range must not extend it after the genuine final range. */
+    for (size_t i = 0; i < n; i += 8) {
+        size_t bytes = n - i < 8 ? n - i : 8;
+        if (i == 8)
+            continue;
+        uint16_t flags = (uint16_t)(i / 8) | (i + bytes < n ? 0x2000 : 0);
+        ip_frame(f, &len, GW, ADDR, 17, flags, packet + i, bytes);
+        net_rx(net, f, len, 1001);
+        if (i == 16 || i + bytes == n) {
+            uint16_t conflicting = i == 16 ? 1 : (uint16_t)((n + 7) / 8);
+            ip_frame(f, &len, GW, ADDR, 17, conflicting, packet + 8, 8);
+            net_rx(net, f, len, 1001);
+        }
+    }
+    ip_frame(f, &len, GW, ADDR, 17, 0x2001, packet + 8, 8);
+    net_rx(net, f, len, 1001);
+    net_pass(net, 1001);
+    CHECK(ss_sock_recvfrom(&a, received, sizeof received, &from, NULL) == sizeof received &&
+          from == GW && !memcmp(received, payload, sizeof received));
+    CHECK(memory.bytes == baseline);
+
     /* Allocation refusal drops only the incoming fragment. The incomplete
      * datagram releases its held bytes on the next scheduled expiration. */
     ip_frame(f, &len, GW, ADDR, 17, 0x2000, packet, 8);
