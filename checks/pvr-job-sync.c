@@ -114,6 +114,11 @@ static void vk_sync_objects(struct pvr_job_sync_set *s)
     struct pvr_job_sync_refs bound = {0};
     struct pvr_job_stage stage = {0};
     assert(pvr_vk_sync_bind(&a, 0, bin, &stage, &bound) == SS_GPU_VK_OK);
+    struct pvr_job_sync_refs fragment = {0};
+    struct pvr_job_stage frag = {0};
+    assert(pvr_vk_sync_bind_after(&a, bin, bin, &bound, &frag, &fragment) == SS_GPU_VK_REFUSED);
+    assert(pvr_vk_sync_bind_after(&a, bin, 0, &bound, &frag, &fragment) == SS_GPU_VK_OK);
+    assert(frag.wait.address && frag.wait.address == stage.signal.address && !*fw_word(frag.wait));
     assert(call(&a, SS_GPU_VK_SYNC_DROP, bin, none, &reply) == SS_GPU_VK_OK);
     assert(!pvr_vk_sync_lookup(&a, bin) && !pvr_vk_sync_store_empty(&a));
     assert(!pvr_vk_sync_store_finish_stopped(&a));
@@ -121,6 +126,8 @@ static void vk_sync_objects(struct pvr_job_sync_set *s)
     assert(pvr_vk_sync_store_empty(&a));
     *fw_word(stage.signal) = 1;
     pvr_job_sync_retire(&bound);
+    assert(*fw_word(frag.wait) == 1);
+    pvr_job_sync_retire(&fragment);
     assert(pvr_vk_sync_bind(&b, 0, other, &stage, &bound) == SS_GPU_VK_OK);
     assert(call(&b, SS_GPU_VK_SYNC_DROP, other, none, &reply) == SS_GPU_VK_OK);
     pvr_job_sync_retire(&bound); /* proved pre-publication refusal */

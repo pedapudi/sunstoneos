@@ -219,16 +219,22 @@ int pvr_vk_sync_dispatch(struct pvr_vk_sync_store *s, const struct ss_gpu_vk_req
     }
 }
 
-int pvr_vk_sync_bind(struct pvr_vk_sync_store *s, uint64_t wait_id, uint64_t signal_id,
-                     struct pvr_job_stage *stage, struct pvr_job_sync_refs *refs)
+int pvr_vk_sync_bind_after(struct pvr_vk_sync_store *s, uint64_t wait_id, uint64_t signal_id,
+                           const struct pvr_job_sync_refs *previous,
+                           struct pvr_job_stage *stage, struct pvr_job_sync_refs *refs)
 {
     if (lost(s)) return SS_GPU_VK_LOST;
     struct sync_slot *wait = find(s, wait_id), *signal = find(s, signal_id);
     if (!stage || !refs || refs->wait.payload || refs->signal.payload ||
         (wait_id && (!wait || wait->kind != PVR_SYNC_BINARY)) ||
         (signal_id && (!signal || signal->kind != PVR_SYNC_BINARY))) return SS_GPU_VK_REFUSED;
-    if ((wait && wait->binding) || (signal && signal->binding)) return SS_GPU_VK_PENDING;
-    if (pvr_job_sync_bind(s->set, wait ? wait->handle : (struct pvr_job_sync){0},
+    /* A combined kick captures both stages before publishing either. Fragment
+     * can depend on the geometry signal whose generation is still private. */
+    if (signal && previous && previous->destination == &signal->handle) return SS_GPU_VK_REFUSED;
+    const int follows = wait && previous && previous->destination == &wait->handle;
+    if ((wait && wait->binding && !follows) || (signal && signal->binding)) return SS_GPU_VK_PENDING;
+    struct pvr_job_sync input = follows ? previous->signal : wait ? wait->handle : (struct pvr_job_sync){0};
+    if (pvr_job_sync_bind(s->set, input,
                           signal ? &signal->handle : NULL, stage, refs)) {
         if (signal) {
             signal->binding = 1;
@@ -240,6 +246,12 @@ int pvr_vk_sync_bind(struct pvr_vk_sync_store *s, uint64_t wait_id, uint64_t sig
     if (lost(s)) return SS_GPU_VK_LOST;
     if (s->set->heap->publishing || s->set->heap->end_dirty) return SS_GPU_VK_PENDING;
     return allocation_failure(s);
+}
+
+int pvr_vk_sync_bind(struct pvr_vk_sync_store *s, uint64_t wait_id, uint64_t signal_id,
+                     struct pvr_job_stage *stage, struct pvr_job_sync_refs *refs)
+{
+    return pvr_vk_sync_bind_after(s, wait_id, signal_id, NULL, stage, refs);
 }
 
 int pvr_vk_sync_store_empty(const struct pvr_vk_sync_store *s)

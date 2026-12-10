@@ -24,6 +24,11 @@ int pvr_vk_sync_dispatch(struct pvr_vk_sync_store *, const struct ss_gpu_vk_requ
  * rebinding. Do not collect spare blocks between that refusal and rebind. */
 int pvr_vk_sync_bind(struct pvr_vk_sync_store *, uint64_t wait_id, uint64_t signal_id,
                      struct pvr_job_stage *, struct pvr_job_sync_refs *);
+/* A fragment stage in the same combined kick may wait on the staged geometry
+ * signal. Both stages must signal distinct destinations. */
+int pvr_vk_sync_bind_after(struct pvr_vk_sync_store *, uint64_t wait_id, uint64_t signal_id,
+                           const struct pvr_job_sync_refs *previous, struct pvr_job_stage *,
+                           struct pvr_job_sync_refs *);
 int pvr_vk_sync_store_empty(const struct pvr_vk_sync_store *);
 /* The caller has isolated the device and retired all pending job bindings.
  * Release the shared job sync set only after every space has relinquished
