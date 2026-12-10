@@ -9,8 +9,8 @@
  * DNS. lwIP keeps global state, so a process holds one net with lwIP; everything else here is per object.
  *
  * Addresses and ports are in host byte order. Frames are Ethernet II. */
-#ifndef SUNSTONE_NET_H
-#define SUNSTONE_NET_H
+#ifndef SUNSTONE_NETWORK_NET_H
+#define SUNSTONE_NETWORK_NET_H
 
 #include "sockring.h"
 #include "tcp/tcp.h"

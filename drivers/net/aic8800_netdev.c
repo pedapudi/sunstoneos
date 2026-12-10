@@ -1,0 +1,186 @@
+/* The AIC8800 as the network task's device (include/aic8800_netdev.h). */
+#include "aic8800_netdev.h"
+#include "a733_range.h"
+#include "aic8800_data.h"
+#include "aic8800_supplicant.h"
+#include "sunstone_deadline.h"
+#include "task.h"
+#include <string.h>
+void *sunstone_net_memory(size_t bytes);
+void sunstone_net_memory_release(void *memory);
+/* The network task asks for zeroed memory; the image's allocator may hand out used pages. */
+static void *zeroed(void *ctx,size_t bytes)
+{
+    (void)ctx;
+    void *p=sunstone_net_memory(bytes);
+    if(p)memset(p,0,bytes);
+    return p;
+}
+static void release(void *ctx,void *p,size_t bytes){(void)ctx;(void)bytes;sunstone_net_memory_release(p);}
+static void wake_task(void *ctx)
+{
+    struct aic8800_netdev *n=ctx;
+    atomic_store_explicit(&n->wake,1,memory_order_release);
+    xTaskNotifyGive(n->owner);
+}
+static void wake_app(void *ctx,struct net_sock *s){(void)s;xTaskNotifyGive(((struct aic8800_netdev *)ctx)->client);}
+static unsigned tx_room(void *ctx)
+{
+    struct aic8800_netdev *n=ctx;
+    n->room=n->parked?0u:aic8800_transport_data_room(n->transport);
+    return n->room;
+}
+static uint8_t *tx_reserve(void *ctx,size_t bytes)
+{
+    struct aic8800_netdev *n=ctx;
+    n->frame=aic8800_transport_data_reserve(n->transport,bytes);
+    if(!n->frame)n->refused=1;
+    return (uint8_t *)n->frame;
+}
+static void tx_commit(void *ctx,size_t bytes,unsigned priority)
+{
+    /* The 802.1D user priority's access category (lmac_mac.h enum mac_ac: 0 BK, 1 BE, 2 VI, 3 VO), as the vendor's
+     * rwnx_tid2hwq maps a frame's priority. */
+    static const uint8_t ac[8]={1,0,0,1,2,2,3,3};
+    struct aic8800_netdev *n=ctx;struct aic8800_sdio_transport *t=n->transport;
+    const uint64_t now=t->card->host->last_now;
+    uint64_t deadline;
+    if(!a733_deadline_after(now,n->tx_timeout,&deadline)||deadline>t->deadline)deadline=t->deadline;
+    aic8800_address_observe(&n->address_trace,1,n->frame,bytes,now);
+    if(aic8800_transport_data_commit(t,bytes,ac[priority&7u],deadline))++n->tx_frames;
+    else{++n->tx_refused;n->refused=1;}
+    if(n->room)--n->room;
+}
+static void tx_flush(void *ctx){aic8800_transport_data_flush(((struct aic8800_netdev *)ctx)->transport);}
+static const struct net_dev_ops ops={tx_room,tx_reserve,tx_commit,tx_flush};
+static void deliver(void *ctx,const uint8_t *frame,size_t len)
+{
+    struct aic8800_netdev *n=ctx;
+    net_rx(n->net,frame,len,n->now);++n->rx_frames;++n->received;
+}
+static int fault(struct aic8800_netdev *n){n->failed=1;return 0;}
+static int linked(const struct aic8800_netdev *n,const struct aic8800_sdio_transport *t)
+{
+    const struct aic8800_wifi *w=t->wifi;
+    return w&&w->association_generation==n->generation&&
+        (w->link==AIC8800_WIFI_ASSOCIATED_OPEN||w->link==AIC8800_WIFI_SECURITY_PENDING||w->link==AIC8800_WIFI_SECURED);
+}
+int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_network_config *c,TaskHandle_t owner,
+    TaskHandle_t client)
+{
+    if(!n||n->initialized||!c||!c->transport||!c->dispatcher||!c->random32||!c->tx_timeout||!owner||!client)return 0;
+    struct aic8800_sdio_transport *t=c->transport;
+    if(t->receive_owner!=c->dispatcher||!c->dispatcher->initialized||c->dispatcher->faulted||!t->wifi||!t->data||
+        !t->wifi->association_generation||!aic8800_transport_attachment_ready(t)||!aic8800_transport_data_room(t))return 0;
+    memset(n,0,sizeof(*n));
+    n->transport=t;n->dispatcher=c->dispatcher;n->owner=owner;n->client=client;n->tx_timeout=c->tx_timeout;
+    n->generation=t->wifi->association_generation;n->sent_base=t->data->frames_sent;n->now=sunstone_deadline_now_us();
+    struct net_env env={.alloc=zeroed,.release=release,.wake_app=wake_app,.wake_task=wake_task,.ctx=n};
+    for(unsigned i=0;i<4u;++i){
+        uint32_t w;
+        if(c->random32(c->entropy_context,&w)!=1){memset(&env,0,sizeof env);return 0;}
+        memcpy(env.secret+4u*i,&w,4);
+    }
+    n->dev=(struct net_dev){.ops=&ops,.ctx=n,.mtu=1500,
+        /* The most one receive transfer carries (network/net.h rx_burst). */
+        .rx_burst=57344};
+    memcpy(n->dev.mac,t->wifi->mac,6);
+    /* A gap is held as long as the vendor holds one (network/reorder.h); a frame is at most an Ethernet frame. */
+    reorder_init(&n->reorder,50000,AIC8800_DATA_ETHERNET_BYTES,deliver,n,zeroed,release);
+    aic8800_address_trace_start(&n->address_trace,t->wifi->mac,t->card->host->last_now);
+    n->net=net_create(&env,&n->dev,NULL);
+    memset(env.secret,0,sizeof env.secret);
+    if(!n->net)return 0;
+    if(c->dhcp)net_dhcp_start(n->net,n->now);
+    else{
+        const uint8_t *a=c->address,*m=c->netmask,*g=c->gateway;
+        net_set_address(n->net,(uint32_t)a[0]<<24|(uint32_t)a[1]<<16|(uint32_t)a[2]<<8|a[3],
+            (uint32_t)m[0]<<24|(uint32_t)m[1]<<16|(uint32_t)m[2]<<8|m[3],
+            (uint32_t)g[0]<<24|(uint32_t)g[1]<<16|(uint32_t)g[2]<<8|g[3]);
+    }
+    t->data->confirm=1;n->initialized=1;return 1;
+}
+/* Hands each data frame the transport holds to reordering, or drops it while parked. Reordering follows the vendor
+ * (rwnx_rx.c reord_process_unit): only frames the firmware marks for it, and never a group frame, which has its own
+ * sequence numbers. The subframes of an A-MSDU after the first carry the first's sequence number, and reordering keeps
+ * one frame per number, so they pass straight through behind it. */
+static int drain(struct aic8800_netdev *n)
+{
+    struct aic8800_sdio_transport *t=n->transport;
+    struct aic8800_data_frame f;
+    unsigned follow=0;
+    while(aic8800_dispatch_peek_data(n->dispatcher,&f)){
+        if(f.generation!=n->generation)return 0;
+        const uint8_t *record=t->data->held_record;
+        if(n->parked)++n->rx_dropped;
+        else{
+            aic8800_address_observe(&n->address_trace,0,f.ethernet,f.bytes,t->card->host->last_now);
+            unsigned tid=f.reorder&&f.tid<REORDER_TIDS&&!(f.ethernet[0]&1u)&&!follow?f.tid:REORDER_NO_TID;
+            if(follow)++n->rx_subframes;
+            const uint64_t lost=n->reorder.dropped_no_memory;
+            reorder_rx(&n->reorder,tid,(uint16_t)(f.sequence>>4),f.ethernet,f.bytes,n->now);
+            n->rx_dropped+=n->reorder.dropped_no_memory-lost;
+        }
+        if(!aic8800_dispatch_consume_data(n->dispatcher))return 0;
+        follow=f.amsdu&&t->data->held&&t->data->held_record==record;
+    }
+    return 1;
+}
+int aic8800_netdev_poll(struct aic8800_netdev *n)
+{
+    if(!n||!n->initialized||n->failed)return 0;
+    struct aic8800_sdio_transport *t=n->transport;
+    n->now=sunstone_deadline_now_us();
+    /* Step the transport, and keep stepping while it parses a received transfer, so the transfer's frames reach the
+     * stack in one pass and its end is seen at once. */
+    for(;;){
+        const uint64_t progress=t->progress;
+        aic8800_dispatch_poll(n->dispatcher);
+        if(n->dispatcher->faulted||t->state==AIC8800_TRANSPORT_FAULT||!linked(n,t)||!drain(n))return fault(n);
+        if(t->progress==progress||t->cursor>=t->rx_bytes)break;
+    }
+    /* The last packed frames have left: taking the result returns the worker to idle, ready to pack. */
+    struct aic8800_data_result result;
+    if(t->data->state==AIC8800_DATA_DONE&&!t->data->result.eapol)(void)aic8800_transport_take_data_result(t,&result);
+    if(n->parked)return 1;
+    if(reorder_deadline(&n->reorder)<=n->now)reorder_timers(&n->reorder,n->now);
+    if(n->received&&!t->held&&t->cursor>=t->rx_bytes){
+        net_rx_end(n->net,n->now);n->received=0;++n->rx_transfers;n->next=0;
+    }
+    const int woken=atomic_exchange_explicit(&n->wake,0,memory_order_acq_rel);
+    if(woken||n->next<=n->now||(n->starved&&aic8800_transport_data_room(t))){
+        n->refused=0;
+        n->next=net_pass(n->net,n->now);
+        n->starved=n->refused||!n->room;
+    }
+    return 1;
+}
+int aic8800_netdev_work(const struct aic8800_netdev *n,uint64_t now)
+{
+    if(!n||!n->initialized||n->failed)return 0;
+    const struct aic8800_sdio_transport *t=n->transport;const struct aic8800_data *d=t->data;
+    /* A result to take, unless the supplicant's action holds it (aic8800_transport_take_data_result). */
+    if(d->state==AIC8800_DATA_DONE&&!d->result.eapol&&!(t->supplicant&&t->supplicant->action_active))return 1;
+    return !n->parked&&(atomic_load_explicit(&n->wake,memory_order_acquire)||n->next<=now||
+        reorder_deadline(&n->reorder)<=now||(n->starved&&aic8800_transport_data_room(t)));
+}
+uint64_t aic8800_netdev_deadline(const struct aic8800_netdev *n)
+{
+    if(!n||!n->initialized||n->failed||n->parked)return UINT64_MAX;
+    const uint64_t held=reorder_deadline(&n->reorder);
+    return held<n->next?held:n->next;
+}
+int aic8800_netdev_park(struct aic8800_netdev *n)
+{
+    if(!n||!n->initialized)return 0;
+    n->parked=1;
+    const struct aic8800_sdio_transport *t=n->transport;
+    return !t->data_tx&&t->data->state==AIC8800_DATA_IDLE;
+}
+unsigned aic8800_netdev_tx_depth(const struct aic8800_netdev *n)
+{
+    const struct aic8800_data *d=n&&n->initialized?n->transport->data:NULL;
+    return d&&d->state==AIC8800_DATA_REQUEST&&!d->result.eapol?d->frames:0u;
+}
+uint64_t aic8800_netdev_sent(const struct aic8800_netdev *n)
+{return n&&n->initialized?n->transport->data->frames_sent-n->sent_base:0u;}
