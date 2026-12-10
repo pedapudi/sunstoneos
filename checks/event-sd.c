@@ -165,7 +165,7 @@ static void model_write(struct request *r)
         os_sd_write_progress(OS_SD_BOUND_WRITE_US);
         assert(sunstone_deadline_wait_until(now_us()+2000000u)==SUNSTONE_DEADLINE_EXPIRED);
     }
-    for(unsigned block=0;mode==20&&block<8;++block){
+    for(unsigned block=0;mode==20&&block<10;++block){
         os_sd_write_progress(OS_SD_WRITE_PROGRESS_US);
         assert(sunstone_deadline_wait_until(now_us()+250000u)==SUNSTONE_DEADLINE_EXPIRED);
     }
@@ -220,7 +220,7 @@ static uint64_t expected_bound(enum kind kind,uint32_t units,int loader_term)
     switch(kind){
     case K_READ: case K_ASYNC_READ: us=OS_SD_STEP_US+OS_SD_READ_WORST_US;break;
     case K_WRITE: case K_CLASSIFIED_WRITE: case K_WRITE_RANGE:
-        us=OS_SD_STEP_US+SUNXI_SD_WRITE_BUSY_US+2u*(OS_SD_WIRE_BLOCK_MAX_US+OS_SD_PAUSE_US);break;
+        us=OS_SD_STEP_US+SUNXI_SD_WRITE_BUSY_US+SUNXI_SD_WRITE_BUSY_US/2u+2u*(OS_SD_WIRE_BLOCK_MAX_US+OS_SD_PAUSE_US);break;
     /* One ladder walk for the first backup sector and one progress path for each further one: the verify stops at its first failed read. */
     case K_ENABLE: us=OS_SD_STEP_US+(units?OS_SD_READ_WORST_US+(uint64_t)(units-1)*OS_SD_PROGRESS_READ_US:0);break;
     case K_UNIT: us=OS_SD_STEP_US+SUNXI_SD_READ_ACCESS_US+OS_SD_WIRE_BLOCK_MAX_US+2u*OS_SD_PAUSE_US;break;
@@ -460,10 +460,11 @@ static void test(void *unused)
         assert(start()==1&&ready==1);
         const uint64_t from=now_us();
         board.session.deadline_us=from+3000000u;
-        const unsigned samples=healthy_every(from+250000u,from+(mode==20?2000000u:OS_SD_BOUND_WRITE_US+PROGRESS_WINDOW_US));
+        const uint64_t hold=mode==20?2500000u:2000000u;
+        const unsigned samples=healthy_every(from+250000u,from+(mode==20?hold:OS_SD_BOUND_WRITE_US+PROGRESS_WINDOW_US));
         if(mode==21)host_run_at(from+OS_SD_BOUND_WRITE_US+PROGRESS_WINDOW_US+1000u,stale_now,NULL);
         struct request r={.kind=K_WRITE_RANGE,.count=2040};
-        assert(post(&writer_slot,&r,1)==1&&served==1&&now_us()==from+2000000u);
+        assert(post(&writer_slot,&r,1)==1&&served==1&&now_us()==from+hold);
         assert(healthy_samples==samples&&stale_samples==(mode==21));
         puts(mode==20?"PASS observed write progress renews supervision across a long write":
              "PASS a stalled writer shortens the queued-loader allowance to a single progress interval");

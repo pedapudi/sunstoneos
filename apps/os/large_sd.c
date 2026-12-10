@@ -924,7 +924,7 @@ static int dr_poll(void *c)
  * expires, even if no command-completion interrupt has arrived. */
 static uint32_t recheck_for(uint32_t blocks, int write)
 {
-    return write ? SUNXI_SD_WRITE_BUSY_US / 2u : (uint32_t)(read_attempt_us(blocks, SUNXI_MMC_BLOCK_BYTES) / 2u);
+    return write ? OS_SD_WRITE_RECHECK_US : (uint32_t)(read_attempt_us(blocks, SUNXI_MMC_BLOCK_BYTES) / 2u);
 }
 static volatile enum sunxi_mmc_wait last_hint;
 static _Atomic uint64_t recheck_count;

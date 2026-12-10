@@ -61,7 +61,7 @@ def terms(c):
     assert (c['OS_SD_READ_WORST_US'], c['OS_SD_WRITE_WORST_US'], c['OS_SD_OPEN_BOUND_US']) == (read_worst, write_worst, opened), c
     progress_read, progress_write = 2 * (read + pause) + recovery, 2 * (write + pause) + recovery
     assert (c['OS_SD_PROGRESS_READ_US'], c['OS_SD_PROGRESS_WRITE_US']) == (progress_read, progress_write)
-    gap = 500_000 + 2 * (wire + pause)
+    gap = 500_000 + 500_000 // 2 + 2 * (wire + pause)
     assert c['OS_SD_WRITE_PROGRESS_US'] == gap
     expected = {'K_READ': (step + read_worst, 0, 0), 'K_ASYNC_READ': (step + read_worst, 0, 0), 'K_WRITE': (step + gap, 0, 0),
                 'K_CLASSIFIED_WRITE': (step + gap, 0, 0), 'K_ENABLE': (step, progress_read, read_worst - progress_read),
