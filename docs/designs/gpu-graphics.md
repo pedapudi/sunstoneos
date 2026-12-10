@@ -1,6 +1,6 @@
 # Design: GPU graphics
 
-Status: **assessment**. No graphics job has run on either board, and no display output is qualified. The recommendation at the end of this assessment awaits the owner's decision. The native renderer design that follows it, profile 5, stays as written until then.
+Status: **accepted**; the first milestone's host stage is implemented and its board stage is designed. No graphics job has run on either board, and no display output is qualified. The native renderer design at the end of this file, profile 5, stays as written and is not extended.
 
 Readers are assumed to know Vulkan, the PowerVR Rogue job model (geometry and fragment phases, the parameter buffer and its free list) and the SunstoneOS GPU driver described in [gpu.md](../gpu.md). Mesa paths below are relative to `src/imagination/` at the pinned Mesa revision `86c7176d` (cached under `~/.cache/sunstoneos/build/gpu-conformance/mesa-src/`).
 
@@ -36,22 +36,49 @@ On this path Mesa writes command streams and shaders at EL0. The GPU page tables
 
 ## First milestone: one Vulkan triangle rendered on the board
 
-This milestone shows that Mesa's command streams run on our driver and firmware before any Mesa code is ported to the board. It needs no monitor.
+This milestone shows that Mesa's command streams run on our driver and firmware before any Mesa code is ported to the board. The board checks the rendered pixels; HDMI output waits for the second milestone.
 
-1. On the host, the pinned Mesa Vulkan driver runs over Mesa's DRM shim (`drm-shim/pvr_noop.c`), which accepts any BVNC through `PVR_SHIM_DEVICE_BVNC` (`:487-501`) and treats job submission as a no-op (`:453`). A recording layer written in this repository saves each buffer's contents and GPU virtual address, the render-context, HWRT-dataset and free-list parameters, and the geometry and fragment jobs for one triangle in a 64 by 64 RGBA8 image.
-2. On the board, an OS-image application maps those buffers at the same GPU virtual addresses in a new GPU context. It creates the render context, HWRT dataset and free list from the recorded parameters, kicks the two jobs through the existing render path and reads the image back.
-3. `tools/gpu-conformance.py` compares the image with Mesa's software renderer (llvmpipe).
+### The host stage records the frame and renders the reference
 
-The recording layer is about 500 lines on the host, and the board replay about 1,000 lines over the existing render objects. The milestone takes one board run. The recorded operations are those of the winsys interface, so the same recordings later serve as test data for the SunstoneOS winsys.
+Status: **implemented**. `tools/gpu-vulkan.py all` builds the pinned Mesa from its archive (the PowerVR Vulkan driver, Mesa's DRM shim and llvmpipe; 69 s at eight jobs, with a largest process of 2.7 GB), records the frame, writes the replay package and checks the llvmpipe reference. The programs it builds are in `tools/gpu-vulkan/`:
+
+- **The scene** (`scene.h`) is one triangle with a red, a green and a blue vertex on a 64 by 64 `R8G8B8A8_UNORM` image cleared to RGBA bytes 32, 128, 192, 255. The vertices lie on a 1/16-pixel grid, which every Vulkan rasterizer represents exactly.
+- **The Vulkan program** (`triangle.c`) loads Mesa's driver without the Vulkan loader, draws the scene in one render pass with a linear colour attachment and waits for the fence. Before the submission it writes `0x5a000000 | i` into word *i* of the image. The marks identify the image's buffer in the recording, and a mark that survives a replay shows a word the render pass never wrote.
+- **The recorder** (`record.c`) is preloaded before the shim. It logs every drm/imagination call with its arguments, the static render-context state, and each job's command stream and sync operations. Before the submission it saves the contents of every buffer through the shim's own mapping. The shim returns handle 0 for every context, free list and HWRT dataset, so the recorder assigns distinct handles, as the kernel does; Mesa passes them back, and the recording names the context and dataset of each job.
+- **The reference** (`reference.c`) draws the same scene with llvmpipe through OpenGL 4.5 on surfaceless EGL, with `glClipControl(GL_UPPER_LEFT, GL_ZERO_TO_ONE)` for Vulkan's clip conventions.
+
+The recording holds 41 mapped buffers (1.16 MiB, at the shim's heap addresses `0x80_0000_0000`, `0xda_0000_0000`, `0xdb_f000_0000` and `0xe0_0000_0000`), one render context, two free lists (global: 512 initial pages, at most 65,536, growing by 256; local: 32 pages), one 64 by 64 HWRT dataset, and one submission of three jobs: geometry (first and last kick), the partial-render fragment job, and the fragment job. The shim runs with address randomization off, because Mesa leaves host addresses in unused bytes of its PDS buffers; with it off, two recordings produce the same package byte for byte.
+
+`package` converts each job's command stream into the firmware command that the kernel's stream parser (`pvr_stream.c`, `pvr_stream_defs.c`) builds. The field lists are the ones this core's features select, and each stream must fill them with no bytes left over: 40 bytes for geometry and 384 for each fragment job, with no extension header, because this core has neither quirk 47217 nor 49927. Job flags convert as `pvr_job.c` converts them. The decoded fields agree with the native renderer's fixed commands where both set them: `ppp_ctrl` `0x202`, `te_psg` `0x20000`, background depth 1.0, and the border-colour table address shifted right by two. The package (`replay.bin`, 1.2 MB) holds a header with the context, free-list, HWRT and command records, a table of buffers with their GPU addresses, and each buffer's contents on its own 4 KiB page. The board fills in what the kernel fills in: the HWRT data address and the partial-render fence.
+
+`compare` checks an image against an exact model of the scene. For each pixel centre it computes the three edge functions as rational numbers. A pixel with all three positive must be within one step per channel of the interpolated colour, which allows one rounding of the FP32 interpolation; a pixel with any negative must equal the clear colour; a pixel centre on an edge may be either. The llvmpipe reference meets the model at all 4,096 pixels: 1,312 interior pixels, no pixel centre on an edge, and the clear colour everywhere else.
+
+### The board stage needs a render path in the OS image
+
+Status: **designed**. The native renderer's objects cannot replay the frame as they stand:
+
+- The board runner admits only images that carry the application result record (`tools/board_images.py:374`). The applications that drive the native render path (`apps/gpu-render`) do not, so no runner path reaches them.
+- The OS image's GPU service accepts the compute queue only without graphics and free lists (`drivers/gpu/pvr_gpu_service.c:160-161`). It maps firmware objects into the firmware's address space once, at OPEN (`:474-477`).
+- The native HWRT builder places every region on its own page (`pvr_render_target_build`). Mesa places the second render target's region headers 128 bytes after the first, in one page.
+
+The replay therefore adds a render path to the OS GPU service beside the compute queue. It follows drm/imagination's object model, so the SunstoneOS winsys of the third milestone uses the same path:
+
+1. **Firmware objects.** The service reserves one firmware region and maps it at OPEN with the compute queue's objects. It holds the render context (680 bytes) with its geometry and fragment state (160 and 32 bytes), and two 2 KiB client rings with their 32-byte controls. It also holds the HWRT common record (88 bytes) and two data records (384 bytes each), two free-list records, two completion timelines, and the 32-byte memory-context record of a second GPU address space.
+2. **REPLAY request.** The application passes the package in its own GPU memory. The worker checks the header and buffer table, then builds page tables that map each buffer at its recorded address (`pvr_gpu_vm_require`, `pvr_gpu_vm_build`).
+3. **Free lists.** The worker takes the parameter-manager pages from the same memory (544 pages, 2.1 MiB) and writes their page numbers into the recorded free-list buffers, as the kernel does.
+4. **HWRT and context.** A variant of `pvr_render_target_build` takes the recorded addresses and sizes instead of its own placement. `pvr_render_context_build` takes the recorded callstack address and static state.
+5. **Submission.** The rings carry the native pair's command sequence (`drivers/gpu/pvr_render_service.c`): geometry, then the partial-render fragment fenced on geometry, then the fragment command; a combined kick starts both. The worker waits for both timelines and reports completion to the application.
+6. **Application.** `apps/vulkan-replay` copies the package into memory with GPU read and write access, calls REPLAY, and returns the 16,384 image bytes and the firmware's partial-render count in its result. The host decoder runs `tools/gpu-vulkan.py compare` on the image.
+
+The objects live until the GPU stops at the end of the session, so the path needs no firmware cleanup command; reuse within a session needs the cleanup that drm/imagination issues on destruction. The estimate is 700 to 1,000 lines in the service and platform, 150 in the application, and 300 of host checks.
+
+The board run predicts all 4,096 pixels inside the model, no surviving marks, both timelines at their submitted values, and no partial render, because the 512 initial global pages far exceed what one triangle on 16 tiles needs. A firmware fault, a page fault or a timeout falsifies the prediction. It is the first render job on this GPU through our firmware interface.
 
 The second milestone shows the same frame on HDMI. It is the first board run of the display engine, TV0 and HDMI. Display-engine status and the source-address readback confirm the scanout; visible pixels need a monitor and an observer, or a capture device. The third milestone links Mesa's Vulkan driver into an application on the board, with pipelines compiled on the host, and then adds the compiler on the board.
 
-## Recommendation
+## Decision
 
-- Adopt Vulkan through Mesa's PowerVR driver as the API for graphics and for FP16 and FP32 compute such as camera image processing.
-- Stop extending the native renderer beyond the render objects that the first milestone's board replay reuses.
-- Start with the first milestone.
-- Ask the owner whether a monitor is attached to either board before planning the second milestone.
+The owner adopted Vulkan through Mesa's PowerVR driver as the API for graphics and for FP16 and FP32 compute such as camera image processing. The native renderer is not extended beyond the objects that the first milestone reuses. No monitor is attached to either board.
 
 ## Native renderer profile 5
 
