@@ -54,9 +54,10 @@ writable. Each span includes any platform-required prefetch guards. The
 coordinator refuses overlapping CPU aliases, and the IOMMU builder refuses
 overlapping physical or I/O spans and unsupported page-table layouts.
 
-Initialization constructs the real IOMMU tables in a caller-reserved 32 KiB
-arena aligned to 16 KiB. It performs no MMIO. The caller must already own the
-CPU aliases while this construction runs. Global acquisition subsequently
+Initialization constructs the IOMMU tables in a caller-reserved arena aligned
+to 16 KiB. The arena needs a directory and one 4 KiB leaf for each 4 MiB IOVA
+window the spans touch. The caller owns the CPU aliases during construction,
+which performs no MMIO. Global acquisition subsequently
 authenticates their physical identity, DMA permissions and cache isolation.
 Every I/O span must end at or below `A733_IOMMU_IOVA_LIMIT` (4 GiB). Physical
 spans may lie anywhere in DRAM below 2^34, which the IOMMU entries encode. The

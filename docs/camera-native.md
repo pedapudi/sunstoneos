@@ -189,17 +189,17 @@ health is inspected under the common register mutex before acquiring I2C and
 after releasing it. An in-flight transaction may reach that final boundary;
 a pin-manager fault prevents its result from becoming available.
 
-For the default VGA mode, a 16 KiB-aligned parent reservation contains 32 KiB of IOMMU tables, 8 KiB of
+For the default VGA mode, a 16 KiB-aligned parent reservation contains 20 KiB of IOMMU tables, 8 KiB of
 parameter memory and two 311,296-byte plane allocations. Each plane includes
-307,200 payload bytes and a 4 KiB guard. The 663,552-byte parent uses 162 pages
+307,200 payload bytes and a 4 KiB guard. The 651,264-byte parent uses 159 pages
 and one allocator record. The camera reaches the parent through the system
 IOMMU at fixed I/O virtual addresses (IOVAs): the parameters at `0x1000_0000`,
 the Y plane at `0x1000_2000` and the UV plane at `0x1004_E000`
 (`A733_CAMERA_NATIVE_IOVA` and fixed offsets). The IOMMU translates each IOVA to
 the parent's physical pages, which may lie anywhere below 2^34, the limit of
 the IOMMU entry encoding. The CPU address of the parent need not equal its
-physical address. The default VGA spans use one of the IOMMU builder's four 4 MiB
-windows and 154 leaf words at any placement. The constructor checks the parent's
+physical address. The default VGA spans occupy one 4 MiB IOVA window and
+154 leaf entries. The constructor checks the parent's
 size and physical range before it writes any byte. A refused parent stays
 DEVICE-owned and the constructor faults. The native constructor refuses insufficient capacity; it does not
 shrink the mode. Before the parent becomes DEVICE-owned, the constructor fills
@@ -248,7 +248,7 @@ conditions. Vendor stream-off does not establish the complete release contract.
 ## Finite streaming keeps one slot held across the copied frame
 
 `a733_camera_native_supervised_stream_init` selects two slots per plane for
-the selected UYVY mode. For default VGA, the parent reservation is 1,286,144 bytes: 32 KiB of
+the selected UYVY mode. The 1,273,856-byte VGA parent contains 20 KiB of
 tables, 8 KiB of parameters and four 311,296-byte guarded slots. Together with
 the 614,400-byte CPU output, it fits the application's existing 2 MiB pool.
 The constructor fills and publishes both spans and derives their IOVAs from
@@ -372,7 +372,7 @@ The largest stream uses 36 KiB of IOMMU tables, 8 KiB of parameters, four
 5,046,272-byte guarded slots, and a 10,080,256-byte output allocation. Their total
 is 30,310,400 bytes. Image data occupies 10,077,696 bytes; padding and guards are
 excluded from copies and USB output. Its five IOMMU windows map parameters and
-source slots only. Existing clients retain the four-window builder.
+source slots only.
 
 Software evidence is under `~/.cache/sunstoneos/evidence/camera-modes-1026/`.
 Cheap compiled layout checks cover all ten modes and both operations. The
