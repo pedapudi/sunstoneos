@@ -1,7 +1,7 @@
 # Rank 7: corrected all-core first-task diagnostic
 
 Status: **ready** once the branch that adds the pre-release admission is merged
-into `bringup` and the coordinator has reviewed `root-review-draft.json`.
+into `main` and the coordinator has reviewed `root-review-draft.json`.
 Bundle: `~/.cache/sunstoneos/evidence/board-bundles-20261023/rank-7-corrected/`.
 It replaces `rank-7-first-task/`, which is not run again.
 
@@ -49,7 +49,7 @@ V=~/.cache/sunstoneos/evidence/board-bundles-20261023
 W=~/.cache/sunstoneos/evidence/board-session-20261023
 S=$W/port-$PORT
 FEL=~/.cache/sunstoneos/build/sunxi-a733/sunxi-fel
-SR=/home/sunil/git/sunstoneos-worktrees/bringup
+SR=/home/sunil/git/sunstoneos-worktrees/main
 SB=~/.cache/sunstoneos/evidence/bootstrap-retention-20261024/survey-build
 SW=~/.cache/sunstoneos/evidence/launch-survey-20261017/software.json
 export PYTHONDONTWRITEBYTECODE=1

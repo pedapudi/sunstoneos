@@ -26,7 +26,7 @@ The rebuilt package is under
 Its `control`, `pulse-1s` and `hold-10s` directories each contain an image,
 matching 208-byte report decoder and README with SHA-256 and exact submission.
 These images pass host admission and inherited-state initialization models.
-They await runner commit `1d9eb576` in the daemon's `bringup` checkout.
+They await runner commit `1d9eb576` in the daemon's `main` checkout.
 
 Run control, pulse and hold sequentially on `3-1` using `--expect SSBVRPT1`,
 the matching decoder and `--approved-by coordinator`. Continue only after each

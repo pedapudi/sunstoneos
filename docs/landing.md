@@ -1,12 +1,13 @@
 # Landing a branch
 
-The coordinator uses `tools/land.py` to land a worker branch on `bringup`.
+The coordinator uses `tools/land.py` to land a worker branch on `main`, the one integration branch. Before 2026-12-09 it was
+named `main`; older records and commit messages use that name.
 Workers commit in their own worktrees and hand off the branch without pushing.
-The tool merges `bringup` into the branch, runs the checks that the change earns,
-fast-forwards `bringup` and pushes it. The checks scale with risk: a change to
+The tool merges `main` into the branch, runs the checks that the change earns,
+fast-forwards `main` and pushes it. The checks scale with risk: a change to
 `docs/` runs three quick checks and no gate, and any other change runs the gate at landing, reusing
 a passing gate when one exists (below). Add `--full-gate` to request the full
-suite on the `bringup` tip after a code landing. `checks/land.py` checks the
+suite on the `main` tip after a code landing. `checks/land.py` checks the
 tool against a temporary origin.
 
 ## Use
@@ -20,7 +21,7 @@ change committed. `--reason` is the text passed to the gate. `--approved-by
 coordinator` lifts the protected-path refusal and no other refusal. Only the
 coordinator passes it.
 
-Further options serve the check: `--cache`, `--bringup-worktree`, `--remote`,
+Further options serve the check: `--cache`, `--main-worktree`, `--remote`,
 `--wait SECONDS` (wait for the lock instead of refusing at once),
 `--gate-command`, `--evidence-command`, `--links-command`, `--registry-command`,
 `--affected-command` and `--full-gate-command`. Each command option also reads an
@@ -31,7 +32,7 @@ can replace the gate; a real landing uses the defaults.
 
 ## Checks by risk
 
-The tool compares the diff against `bringup` with the glob `docs/**`.
+The tool compares the diff against `main` with the glob `docs/**`.
 
 - **Only `docs/`, evidence records included.** The tool runs `tools/evidence.py
   validate`, `tools/evidence.py sync --check` and `checks/docs-links.py` in the
@@ -57,7 +58,7 @@ only what changed, and a worker cannot move the tree under the gate.
 A worker builds and runs the checks it changed while it works. It does not run
 the affected gate after each commit: the gate runs at landing. A worker that wants
 an early result runs `tools/integration-gate.py TREE LABEL --reason TEXT
---affected bringup..HEAD` once on a clean tree before requesting a landing.
+--affected main..HEAD` once on a clean tree before requesting a landing.
 
 A passing gate on a clean tree writes `gate-record.json` in its output: the git
 tree it ran on, a base commit, and the checks it selected with their inputs. Two
@@ -67,12 +68,12 @@ kinds of gate write one:
   passed on the tree, and every other check has the same inputs as at `BASE`.
 - **A landing gate.** It runs `--changed PATH...` over the files that differ from
   an earlier recorded tree, and `tools/land.py` passes `--record-base` with the
-  `bringup` commit that it merged into the branch. The checks it ran passed on the
+  `main` commit that it merged into the branch. The checks it ran passed on the
   tree, and every other check has the same inputs as in the earlier recorded tree.
 
-A record whose base is on `bringup` therefore stands for a pass of every check on
-its tree, given that every commit on `bringup` passed the checks of its landing.
-At landing, the tool picks the recorded gate whose base is already on `bringup`
+A record whose base is on `main` therefore stands for a pass of every check on
+its tree, given that every commit on `main` passed the checks of its landing.
+At landing, the tool picks the recorded gate whose base is already on `main`
 and whose tree differs least from the merged tip, and applies one rule: **every
 check affected by any file that differs from that gate's tree is run on the
 landed tree.**
@@ -95,30 +96,30 @@ whose files affected no check.
    worktree that is not on a work branch.
 2. It takes the lock `~/.cache/sunstoneos/land.lock` and holds it until the push
    completes. A second lander finds the lock held and refuses; no lander waits
-   unless `--wait` is given. The lock keeps `bringup` from moving under a gate.
-3. It fetches the remote and requires the local `bringup` to contain the remote
-   `bringup`, and the `bringup` worktree to be clean and on `bringup`.
-4. It merges `bringup` into the branch with `git merge`. Any unmerged path
+   unless `--wait` is given. The lock keeps `main` from moving under a gate.
+3. It fetches the remote and requires the local `main` to contain the remote
+   `main`, and the `main` worktree to be clean and on `main`.
+4. It merges `main` into the branch with `git merge`. Any unmerged path
    stops the tool. The tool never resolves a conflict: it leaves the merge in
    place in the worker's worktree, and the worker resolves it, commits and runs
    the tool again.
-5. It requires that `bringup` is an ancestor of the merge result and that the
-   branch holds at least one commit beyond `bringup`.
-6. It compares the diff against `bringup` with the protected paths (below).
+5. It requires that `main` is an ancestor of the merge result and that the
+   branch holds at least one commit beyond `main`.
+6. It compares the diff against `main` with the protected paths (below).
    It also refuses a diff that would restore an older version of a file: for each
-   path where the merged tree differs from the `bringup` tip, it looks up the
-   blobs the path had on `bringup`'s first-parent history with one `git log --raw`
+   path where the merged tree differs from the `main` tip, it looks up the
+   blobs the path had on `main`'s first-parent history with one `git log --raw`
    over the diff's paths, and refuses when the merged blob equals an earlier
-   one. Each refused path is named with the `bringup` commit whose version it
+   one. Each refused path is named with the `main` commit whose version it
    restores. A deliberate revert names each path with `--restores PATH` (repeat
    the option). A landing carried older copies of 167 files that
    git merged without a conflict; this guard refuses 115 of them in 1.7 s on
    this repository, and the rest are files with no earlier blob to match.
 7. It runs the checks of the diff's tier (above).
-8. It requires that the worktree is still clean and unchanged. If `bringup`
+8. It requires that the worktree is still clean and unchanged. If `main`
    moved during the checks, it merges again and checks again, up to three times.
-9. It fast-forwards `bringup` in the `bringup` worktree with `git merge
-   --ff-only` and pushes `bringup` to the remote. If the push fails after the
+9. It fast-forwards `main` in the `main` worktree with `git merge
+   --ff-only` and pushes `main` to the remote. If the push fails after the
    fast-forward, the tool reports it and the push is repeated by hand; the
    tool does not undo the fast-forward.
 10. It prints the landed commit and the gate label, and appends one line to
@@ -145,17 +146,16 @@ The runner holds an `fcntl` lock on `runner.lock` for as long as it runs, so an 
 runner, and no `pgrep` is involved. The runner lands entries strictly one at a time, in order, until none is queued.
 Before it drops the lock for the last time it looks at the queue once more, so an entry added in that moment is not lost.
 
-For each entry the runner refuses if bringup has uncommitted tracked changes. It marks the entry landed without running
-`land.py` if `SHA` is already on bringup. It refuses unless the worktree's `HEAD` is `SHA`, or `SHA` plus only
-`land.py`'s own `Merge branch 'bringup'` commits, each of whose second parent is on bringup and whose tree is the
+For each entry the runner refuses if the main worktree has uncommitted tracked changes. It marks the entry landed without running
+`land.py` if `SHA` is already on main. It refuses unless the worktree's `HEAD` is `SHA`, or `SHA` plus only
+`land.py`'s own `Merge branch 'main'` commits, each of whose second parent is on main and whose tree is the
 clean automatic merge. Otherwise it runs `land.py --approved-by coordinator --reason TEXT` with the given `--restores`.
-After a landing it pushes `bringup:main` to origin when `origin/main` is an ancestor of `bringup`.
 
 A refused entry records the last eight lines of `land.py`'s output, and the runner goes on to the next entry, because
 the entries are independent. `status` prints one line per entry (id, state, worktree, SHA, note) and the path of
 `runner.log`, which holds the full `land.py` output. The state is `queued`, `landing`, `landed` or `refused`. A
 refused entry is queued again with a new `add`. The check's cases are in `checks/land.py`. The tool reads
-`SUNSTONE_CACHE`, `LAND_QUEUE_BRINGUP` and `LAND_QUEUE_LAND_ARGS` only so that the check can point it at a scratch
+`SUNSTONE_CACHE`, `LAND_QUEUE_MAIN` and `LAND_QUEUE_LAND_ARGS` only so that the check can point it at a scratch
 repository.
 
 ## Evidence logs
@@ -175,10 +175,10 @@ for a free one, so a direct call and a landing share the host. A landing gate (`
 takes `~/.cache/sunstoneos/gate-full.lock` instead, so that it blocks no landing and no worker's gate. The slot count, the cores
 per slot and the wall-time steps that take `gate-timing.lock` are described in docs/validation.md, "Gate slots and the timing lock".
 
-## Full suite on bringup
+## Full suite on main
 
 `tools/full-gate.py` runs the gate with `--full` in its own worktree,
-`~/.cache/sunstoneos/full-gate-tree`, detached at the `bringup` tip. Request it
+`~/.cache/sunstoneos/full-gate-tree`, detached at the `main` tip. Request it
 with `tools/land.py WORKTREE --reason TEXT --full-gate`, or run
 `python3 tools/full-gate.py` directly. State the milestone acceptance gap or
 shared-dependency risk that requires the full suite. A routine landing uses its
@@ -197,7 +197,7 @@ commit lies in that range.
 
 `tools/land-protected.txt` lists protected globs, one per line, each group with
 a comment that states the reason. `*` matches within one path component and
-`**` crosses components. The tool reads the list from `bringup`, so a branch
+`**` crosses components. The tool reads the list from `main`, so a branch
 cannot widen its own permission by editing the list. A diff that touches a
 protected path is refused unless `--approved-by coordinator` is given.
 
@@ -241,7 +241,7 @@ steps in 911 s. The items below are ordered by the time they would save.
    `~/.cache/sunstoneos/full-gate.jsonl` and name the failing steps.
 5. **The coordinator's landing queue is a hand-written shell script per batch.** Two scripts failed on 2026-11-15: an
    empty process ID made the wait `kill -0 0`, which tests the caller's own process group and never ends, and a guard
-   read another batch's log through a relative path after the script had changed into `bringup`. A queue tool in
+   read another batch's log through a relative path after the script had changed into `main`. A queue tool in
    `tools/` that takes a list of worktrees, reviewed commits and reasons, and lands them in order with the
    clean-tree, already-landed and reviewed-commit checks, would replace these scripts.
 6. **Branches that edit the same files are found to conflict only at landing.** Two branches that both edited the
@@ -251,13 +251,13 @@ steps in 911 s. The items below are ordered by the time they would save.
 
 ## Check
 
-`checks/land.py --output DIR` builds a bare origin, a `bringup` worktree and
+`checks/land.py --output DIR` builds a bare origin, a `main` worktree and
 worker worktrees in the new directory `DIR`, and replaces the gate with a stub.
 It covers a code landing in affected mode, the three cases of the rule above
 (a reused gate, a partial rerun and the full run when no gate exists), two
 landings in a row in which the second reruns only the checks its own files affect, the `docs/`-only landing that runs the
 evidence and link checks and no gate, a default code landing that starts no full
-suite, explicit full-suite opt-in after a code landing, a landing when `bringup`
+suite, explicit full-suite opt-in after a code landing, a landing when `main`
 moves during the gate, the refusals for unmerged
 paths, a failed gate, a check without gate declarations, protected paths, a dirty
 worktree, a branch with nothing to land and a held lock, and the coordinator
