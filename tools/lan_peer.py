@@ -37,9 +37,11 @@ difference is the clock offset plus the network's shortest one-way delay, so lat
 which is at most half the smallest idle round trip.
 
 The output's timeline lists this host's own events in seconds from the connection: each receive call's bytes, each
-send call's bytes in the download, the TCP state every TCP_SAMPLE_S (bytes the board acknowledged and bytes received),
-each echo's send time and round trip, and each phase's start; origin_monotonic_s is the connection's start on this
-host's CLOCK_MONOTONIC, to place counters sampled outside the peer (such as /proc/net/netstat) on the same clock. board_stream_origin_s places the frame stream's origin,
+send call's bytes in the download, the TCP state every TCP_SAMPLE_S (TCP_TIMELINE: the bytes the board acknowledged and
+the bytes received, the segments in flight, the congestion window in segments, the smoothed round trip and its
+variation in microseconds, and the segments retransmitted so far), each echo's send time and round trip, and each
+phase's start; origin_monotonic_s is the connection's start on this host's CLOCK_MONOTONIC, to place counters sampled
+outside the peer (such as /proc/net/netstat) on the same clock. board_stream_origin_s places the frame stream's origin,
 which the board's event timeline also records (include/radio_timeline.h stream_origin_us), on the same clock, by the
 frame exchange above; it reads late by the network's shortest one-way delay. A receive call returns what arrived since
 the last, so its time bounds the segments it holds from above.
@@ -208,6 +210,7 @@ TCP_FIELDS = {'unacked': ('I', 24), 'rtt_us': ('I', 68), 'rttvar_us': ('I', 72),
               'bytes_received': ('Q', 128), 'data_segs_in': ('I', 152), 'data_segs_out': ('I', 156),
               'busy_us': ('Q', 168), 'rwnd_limited_us': ('Q', 176), 'sndbuf_limited_us': ('Q', 184),
               'snd_wnd': ('I', 228), 'rcv_wnd': ('I', 232)}
+TCP_TIMELINE = ('bytes_acked', 'bytes_received', 'unacked', 'snd_cwnd', 'rtt_us', 'rttvar_us', 'total_retrans')
 # Counters reported as their change over a phase; the rest as p50, p99 and maximum of the samples.
 TCP_COUNTERS = ('total_retrans', 'bytes_acked', 'bytes_received', 'data_segs_in', 'data_segs_out', 'busy_us',
                 'rwnd_limited_us', 'sndbuf_limited_us')
@@ -246,7 +249,7 @@ class TcpSampler(threading.Thread):
                 break
             if sample:
                 self.samples.append((self.pinger.phase, sample))
-                self.timeline.append([now(), sample['bytes_acked'], sample['bytes_received'], sample['unacked']])
+                self.timeline.append([now(), *(sample[name] for name in TCP_TIMELINE)])
             self.stop.wait(TCP_SAMPLE_S)
 
     def summary(self):
