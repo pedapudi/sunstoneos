@@ -31,16 +31,34 @@ def snapshot(store, tree, revision):
     return target
 
 
-def require_policy(policy, session, *, working_files=False):
-    """Use only the daemon revision's pathspecs. Diff both trees, including deletions."""
+def policy_paths(policy):
     patterns = (policy/'tools/board-policy-paths.txt').read_text().splitlines()
-    paths = [':(top,glob)' + line for line in patterns if line and not line.startswith('#')]
-    revision = head(policy)
+    return [':(top,glob)' + line for line in patterns if line and not line.startswith('#')]
+
+
+def policy_changes(policy, session, revision='HEAD'):
+    """Policy paths whose committed content in SESSION differs from the daemon revision, including deletions."""
     # Worktrees share the object database. A separate clone must contain the policy commit.
-    changed = git(session, 'diff', '--name-only', '-z', '--no-renames', revision, 'HEAD', '--', *paths)
+    changed = git(session, 'diff', '--name-only', '-z', '--no-renames', head(policy), revision, '--', *policy_paths(policy))
+    return sorted(set(filter(None, changed.split('\0'))))
+
+
+def blob(tree, path, revision='HEAD'):
+    """The Git object ID of PATH at REVISION, or "deleted"."""
+    entry = git(tree, 'ls-tree', '-z', revision, '--', path).rstrip('\0')
+    return entry.split(None, 3)[2] if entry else 'deleted'
+
+
+def require_policy(policy, session, *, working_files=False, approved=None):
+    """Use only the daemon revision's pathspecs. A committed difference passes only when the coordinator
+    approved that exact content (APPROVED maps a path to approved object IDs; board.py approve-policy)."""
+    approved = approved or {}
+    changed = [path for path in policy_changes(policy, session)
+               if blob(session, path) not in approved.get(path, ())]
     if working_files:
-        changed += git(session, 'diff', '--name-only', '-z', '--no-renames', 'HEAD', '--', *paths)
-        changed += git(session, 'ls-files', '--others', '--exclude-standard', '-z', '--', *paths)
+        paths = policy_paths(policy)
+        changed += git(session, 'diff', '--name-only', '-z', '--no-renames', 'HEAD', '--', *paths).split('\0')
+        changed += git(session, 'ls-files', '--others', '--exclude-standard', '-z', '--', *paths).split('\0')
+    changed = sorted(set(filter(None, changed)))
     if changed:
-        raise ValueError('Board safety policy differs from daemon %s: %s' %
-                         (revision[:12], ', '.join(sorted(set(changed.rstrip('\0').split('\0'))))))
+        raise ValueError('Board safety policy differs from daemon %s: %s' % (head(policy)[:12], ', '.join(changed)))
