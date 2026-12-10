@@ -293,11 +293,12 @@ The OS image replaced FreeRTOS+TCP with the network task after alternating runs 
   IP task together with FreeRTOS+TCP.
 - FreeRTOS+TCP failed to publish its record in three of four runs.
 
-BBR, the TCP's default since then, uploads far slower on the board. In its first LAN run (entry
-1796884579924709197-82e3e1c6) the two uploads ran at 29.5 and 21.1 Mbit/s after their first second, with no loss.
-The connection waited for its pacing deadline about 650 to 700 times a second and sent 3 to 4 segments per wait.
-Core 0 spent about 53 ms per uploaded megabyte, against 13 to 14 ms with CUBIC. The download, 34.8 Mbit/s after its
-first second, was unchanged. The cause is not yet known.
+BBR, the TCP's default since then, uploads slower on the board. In four LAN runs on 2026-12-09 (entries
+1796884579924709197-82e3e1c6, 1796886174998264973-9d1e3c4c, 1796886320432810919-0aa5e3b3 and
+1796886381818686069-d3ae29c9) the current-flow upload ran at 21 to 58 Mbit/s after its first second, with no loss,
+against 98 to 205 Mbit/s with CUBIC. The connection waited for its pacing deadline 640 to 700 times a second in that
+upload, and core 0 spent 20 to 53 ms per uploaded megabyte, against 13 to 14 ms with CUBIC. The download, 30.4 to
+46.6 Mbit/s after its first second, overlapped the CUBIC runs. The cause of the slower uploads is not yet known.
 
 ## Running the checks
 
@@ -314,7 +315,7 @@ It takes about 15 s.
 
 ## Remaining
 
-- BBR's upload rate on the board, a fifth to a tenth of CUBIC's in the same exchange.
+- BBR's upload rate on the board, a tenth to a half of CUBIC's in the same exchange.
 - Robot-facing latency under load: the 99th-percentile round trip of the peer's pings during an upload was 46 to
   546 ms on both stacks.
 - The OS side for applications: the application's mapping of the socket pages, the POSIX and ring calls of stage 4,

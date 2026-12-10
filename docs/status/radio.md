@@ -19,7 +19,7 @@ Every OS image links the radio station, and it starts in a session that grants t
 | Wi-Fi association with WPA2-PSK (CCMP), keys installed, port opened, orderly shutdown and return | board-qualified | link secured 0.42 s after connect | [design](../designs/radio-service-stages.md), [records](../evidence/radio.jsonl) |
 | IPv4, DHCP and DNS (address stage, stage limit 6) | board-tested | query 17 ms after the ACK, answered in 31 ms | [radio-wifi.md](../radio-wifi.md), [design](../designs/radio-service-stages.md), open work 1 to 3 |
 | Bluetooth HFP audio gateway with voice-recognition activation | host-tested | `drivers/bluetooth/bt_hfp_ag.c` 11,572 B with call control off | [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-budgets` |
-| TCP data exchange with a public host (data stage, stage limit 7) | board-tested | 4 MiB at 159 Mbit/s on the network task (entry 1796882384928431448-f5f6497a) | [design](../designs/radio-service-stages.md#the-data-stage-fetches-a-known-number-of-bytes-from-a-public-host-over-tcp), open work 2 |
+| TCP data exchange with a public host (data stage, stage limit 7) | board-tested | 90,000,000 bytes at 117.7 Mbit/s on the network task (entry 1796886247402774358-bb878b7e) | [design](../designs/radio-service-stages.md#the-data-stage-fetches-a-known-number-of-bytes-from-a-public-host-over-tcp), open work 2 |
 | WPA3 SAE association, top-rate SDIO, headset interoperability | open | none | open work 4 to 6 |
 
 ## Open work
@@ -38,7 +38,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-19 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+20 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -61,4 +61,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796746342351083725-88a52d19` | 2026-12-08 | 3-1 | `d294b48cda8e` | returned | failed | run_total 30.668 s |
 | `1796747141052374431-c4c9e84d` | 2026-12-08 | 3-1 | `20ab705efeed` | returned | failed | run_total 25.347 s |
 | `1796747268403234937-2074617f` | 2026-12-08 | 3-1 | `17611547593e` | returned | failed | run_total 34.524 s |
+| `1796886247402774358-bb878b7e` | 2026-12-09 | 3-1 | `8a411e916794` | returned | passed | run_total 37.322 s, body_bytes 9e+07 B, throughput 117.7 Mbit/s, tcp_duplicate_segments 4, reorder_copies_dropped 0 |
 <!-- evidence-table:end -->
