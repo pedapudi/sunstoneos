@@ -51,6 +51,14 @@ static unsigned usable_ranges(const uint64_t *base_l1, const uint64_t *base_l2, 
     for (unsigned slot = 2; slot < 13; ++slot) {
         uint64_t block = (UINT64_C(1) << 30) * slot;
         if (base_l1[slot] == KERNEL_BLOCK(block) && !add_range(out, &count, capacity, block, UINT64_C(1) << 30)) return 0;
+        /* A slot of the application image area is a level-2 table from boot (os_memory_tables.h): its plain blocks and the
+         * area's blocks are usable, and the area's are taken first (image_area_take). */
+        if ((base_l1[slot] & 3) == 3 && slot < 4)
+            for (unsigned j = 0; j < 512; ++j) {
+                uint64_t pa = block + (uint64_t)j * APP_REGION_BLOCK, d = os_kernel_area_l2_mutable(slot)[j];
+                if ((d == KERNEL_BLOCK(pa) || app_region_image_block(d, pa)) &&
+                    !add_range(out, &count, capacity, pa, APP_REGION_BLOCK)) return 0;
+            }
     }
     /* The last 2 MiB block of the map is the DRAM decode probe's: the ledger never hands it out. */
     if (count && out[count - 1].base + out[count - 1].bytes == A733_DRAM_MAP_END) {
@@ -129,6 +137,22 @@ static int ledger_convert(void *ctx, uint64_t chunk, unsigned policy)
 }
 static const struct umem_hooks umem_boot_hooks = {.ctx = &policy_map, .lock = ledger_lock, .unlock = ledger_unlock,
     .convert_chunk = ledger_convert, .maintain = umem_maintain_el1};
+/* The application image area (docs/designs/application-memory-layout.md, "Application image area"): the link script places
+ * the application's text, read-only data, and data with bss from __app_image_start, each part on a 2 MiB boundary. An
+ * image without the area leaves the symbols undefined, and they are zero. */
+extern const char __app_image_start[] __attribute__((weak)), __app_image_end[] __attribute__((weak));
+/* The kernel takes the whole area from the ledger, so no allocation can take it. It has no access in the view: every
+ * space keeps the kernel's descriptors there, which the table builder made (platform/a733-smp-cached/memory.c,
+ * area_tables). The memory is raw: the loader filled it, and the boot code zeroed the bss. */
+static int image_area_take(void)
+{
+    const uint64_t start = (uintptr_t)__app_image_start, end = (uintptr_t)__app_image_end;
+    if (start == end) return 1;
+    struct umem_buf b;
+    struct umem_request r = {.bytes = end - start, .align = APP_REGION_BLOCK, .base = start, .owner = UMEM_OWNER_KERNEL,
+                             .flags = UMEM_RAW | UMEM_AT};
+    return end > start && !(start & (APP_REGION_BLOCK - 1)) && !(end & (APP_REGION_BLOCK - 1)) && !umem_alloc(&ledger, &r, &b);
+}
 /* Called first at boot, before host construction or application admission. All
  * later callers keep the same ledger, including the owners already granted. */
 static int ledger_prepare(void)
@@ -150,7 +174,7 @@ static int ledger_prepare(void)
     __asm__ volatile("mrs %0, id_aa64mmfr0_el1\n mrs %1, tcr_el1" : "=r"(mmfr0), "=r"(tcr));
     app_asid_pool_init(&asids, mmfr0, tcr);
     owner_asid = app_asid_alloc(&asids);
-    if (!owner_asid) return 0;
+    if (!owner_asid || !image_area_take()) return 0;
     /* The run's inputs and outputs, at addresses the host or the build chose, precede every allocation, including table
      * storage and a host constructed before application admission. The application reads an input and writes an output. */
     unsigned inputs = 0, outputs = 0;
@@ -176,7 +200,8 @@ static int ledger_prepare(void)
     if (umem_alloc(&ledger, &request, &pages)) return 0;
     policy_map.split_pages = (uint64_t (*)[512])(uintptr_t)pages.base;
     for (unsigned slot = 2; slot < 2 + UMEM_POLICY_UPPER_SLOTS; ++slot)
-        if (l1[slot] && umem_policy_split(&policy_map, slot)) return 0;
+        if ((l1[slot] & 3) == 3 ? slot >= 4 || umem_policy_adopt(&policy_map, slot, os_kernel_area_l2_mutable(slot)) :
+            l1[slot] && umem_policy_split(&policy_map, slot)) return 0;
     ledger_ready = 1;
     return 1;
 }
@@ -322,7 +347,7 @@ int os_large_prepare(void)
     os_kernel_l2_slot1(base_l2);
     const uint64_t *base_tables[APP_REGION_SLOTS] = {base_l2};
     for (unsigned slot = 2; slot < 2 + UMEM_POLICY_UPPER_SLOTS; ++slot)
-        if (policy_map.split_mask & (1u << (slot - 2))) base_tables[slot - 1] = policy_map.split_pages[slot - 2];
+        if (policy_map.split_mask & (1u << (slot - 2))) base_tables[slot - 1] = policy_map.split[slot - 2].l2;
     /* Private level-2 pages for every slot, so that run-time memory (os_large_acquire) changes only block entries. */
     int built = export_regions(owner_asid) && app_space_build_tables(&space, &arena, base_l1, base_tables, &view,
         owner_asid, owner_asid, APP_SPACE_PRIVATE_TABLES) == 0;

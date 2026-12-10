@@ -233,7 +233,7 @@ def image_parts(path):
         require(address == physical and (0x41000000 <= address < address + memsz <= 0x42200000 or arena or application) and
                 filesz <= memsz and offset + filesz <= len(data) and flags & 3 != 3, 'Invalid load segment.')
         require(not (flags & 1) or address + memsz <= 0x41200000 or application, 'Code exceeds reserved block.')
-        require(not filesz or address + filesz <= 0x42000000, 'Image file bytes overlap result or contract.')
+        require(not filesz or address + filesz <= 0x42000000 or application, 'Image file bytes overlap result or contract.')
         require(all(address + memsz <= other['address'] or other['address'] + other['memory_bytes'] <= address for other in segments), 'ELF load allocations overlap.')
         segments.append({'address': address, 'memory_bytes': memsz, 'data': data[offset:offset + filesz]})
         read_only.append(not flags & 2)
