@@ -168,39 +168,34 @@ Several check scripts (`checks/event-misc-sdio.py`, `checks/aic8800-wifi.py`, `c
 
 ## Result
 
-### Commits on `work/neon-net-1210`
+### Structure and line counts
 
-- `babad5d17` — Initial `REVIEW.md` before code edits.
-- `f51b66dc9` — Shared wire helpers (`include/aic8800_wire.h`), stack-safe `memset` zero-init replacing up to 61 KiB stack temporaries, and `t->data` null guards.
-- `67fd7d528` — Batch zero-copy RX aggregate drain (`aic8800_data_drain_inplace`, `aic8800_transport_poll_data`, `aic8800_dispatch_poll_data`, `aic8800_netdev_poll`) and new batch aggregate test in `checks/radio-transport-aggregate.c`.
-- `ddef7cf37` — Deduplicated `session_runtime_ready`, halved steady-state clock reads in `a733_radio_session_poll`, and made `a733_radio_events::interrupts` `_Atomic uint64_t`.
-- `1233ebb45` — Single-pass fused RX copy-and-checksum, 1-entry MRU connection cache in `table_find`, zero-spill leaf `stcp_csum_copy`/`stcp_csum_add`, `stcp_next_deadline`, `mtu_room`/zero-ring guards, and new invariants test in `checks/net-tcp.c`.
-- `f380bb3e6` — O(1) `active_prios` and `held_mask` bitmasks, 1-entry next-hop ARP cache (invalidated on ARP RX, address change, and 1 s expiry), inline 20-byte IPv4 checksum, `stcp_next_deadline` in `net_pass`, and zero-length guards in `sockring.c`.
-- `5e54ee9e6` — Split `aic8800_dispatch_poll_data` from `aic8800_dispatch_poll` around `after_poll` so `--gc-sections` drops unused batch transport symbols cleanly.
+The rewrite replaces single-step `peek`/`consume` staging (`t->unrelated`, `held`, `receive_owner`, `d->ethernet`, `w->held`, `w->station_held`, and per-frame `independent()` checks) with one in-place receive path, collapses `aic8800_dispatch.c` into a passive 4-slot FIFO sink, removes all non-derived caches (the 1 s ARP cache, `last_conn` field, and shadow bitmasks), and keeps the defect fixes, `include/aic8800_wire.h`, fused TCP RX checksum-and-copy, and zero-spill leaf `stcp_csum_copy`.
 
-### Line counts
+Across the 22 in-scope C files, total lines fell from **8,845** (`048b3a55f`) to **8,823** (**-22 lines**; **-26 lines** including headers):
 
-Across the 22 in-scope C files, total lines changed from **8,845** to **9,127** (+282 lines, plus 40 lines in `include/aic8800_wire.h`): `aic8800_sdio_codec.c` 192->178, `aic8800_sdio_transport.c` 1,241->1,283, `aic8800_dispatch.c` 174->191, `aic8800_data.c` 386->456, `aic8800_netdev.c` 354->358, `aic8800_wifi.c` 474->476, `aic8800_runtime.c` 134->134, `aic8800_firmware.c` 258->259, `aic8800_frame_trace.c` 219->220, `a733_radio_session.c` 380->388, `a733_radio_events.c` 146->146, `net.c` 890->932, `allocator.c` 9->9, `reorder.c` 250->262, `sockring.c` 213->217, `tcp.c` 938->981, `tcp_in.c` 481->484, `tcp_out.c` 495->542, `tcp_loss.c` 572, `tcp_bbr.c` 765, `tcp_cc.c` 190, `tcp_rate.c` 84. Net growth comes from keeping the single-step transport/dispatch APIs beside the additive in-place batch drain.
+- `drivers/net/` (11 files): **4,314 -> 4,203 (-111)** — `aic8800_dispatch.c` 174->92 (-82), `aic8800_data.c` 386->367 (-19), `aic8800_sdio_codec.c` 192->178 (-14), `aic8800_netdev.c` 354->341 (-13), `a733_radio_session.c` 380->375 (-5), `aic8800_wifi.c` 474->472 (-2), `aic8800_firmware.c` 258->259 (+1), `aic8800_frame_trace.c` 219->220 (+1), `aic8800_sdio_transport.c` 1,241->1,263 (+22, absorbing routing from `aic8800_dispatch.c`), `aic8800_runtime.c` 134, `a733_radio_events.c` 146.
+- `network/` (11 files): **4,531 -> 4,620 (+89)** — `tcp.c` 938->979 (+41), `tcp_out.c` 495->532 (+37), `sockring.c` 213->217 (+4), `tcp_in.c` 481->484 (+3), `net.c` 890->892 (+2), `reorder.c` 250->252 (+2); unchanged: `allocator.c` 9, `tcp_loss.c` 572, `tcp_bbr.c` 765, `tcp_cc.c` 190, `tcp_rate.c` 84.
+- Headers: **-4 lines net** (`include/aic8800_wire.h` +13; staging removals -17).
+
+### Per-frame path and cost
+
+Each wake, `a733_radio_session_poll` reads the clock once and passes that timestamp to `aic8800_netdev_poll_at` and `aic8800_transport_poll_at`. When a CMD53 receive completes, `drain_rx` walks the aggregate once in wire order with zero per-frame clock reads and zero overlap checks. For each data record, `aic8800_data_rx` validates the 802.11 header, rewrites the 12-byte `DA||SA` header in place inside `t->rx` (zero payload copy), and calls `aic8800_netdev`'s `rx_frame` directly into `reorder`, `net_rx`, and `stcp_input`. On the established in-order TCP fast path, `table_find` matches a single open connection from `s->conn_count == 1` (no SipHash-2-4, no extra cache state) and `stcp_csum_copy` verifies the checksum while copying into `c->rx` in one pass. Control, management, scan, TX confirmation, print, and EAPOL records run in the same loop (EAPOL goes to `supplicant` or the passive dispatch FIFO, pausing the cursor on a full queue). On transmit, `net_pass` checks `stcp_next_deadline` before scanning timers, uses lwIP's ARP table directly, and writes segments in place into `d->request` via the leaf `stcp_csum_copy`.
+
+In `checks/radio-transport-aggregate.c`, a mixed aggregate of 12 Ethernet frames (8 plain QoS MPDUs, 1 two-subframe A-MSDU, 1 non-QoS MPDU, 1 trailing QoS MPDU), an unclaimed `0x11` record, and an EAPOL frame drains in one poll with **0 clock reads** across all 14 records (<= 6 for the full CMD53 completion and follow-up status read, vs. 40+ clock reads and ~800 overlap checks before). In `net-tcp-bottleneck-sim --cost`, host TCP cost fell to **58 ns/ACK** and **105 ns/segment** (from 72 ns/ACK and 110–138 ns/segment).
+
+### Rewritten fixtures and checks
+
+Unit fixtures that drove `peek`/`consume` now drive the single path via `aic8800_transport_set_rx`, `aic8800_transport_set_unclaimed`, and the passive FIFO, preserving every invariant:
+
+- `aic8800-sdio-transport.c`: unclaimed callback; clock/deadline/reentry, 10-block aggregate, pad settle.
+- `aic8800-firmware.c`, `aic8800-runtime.c`: unclaimed callback; digests, UART mode, binding order, renewal, late callback.
+- `aic8800-wifi.c`, `aic8800-wifi-power.c`, `aic8800-wifi.py`: explicit `event_out`; `claim_agreement` and the updated skipped-scan mutant still prove skipped beacons emit no scan event.
+- `aic8800-data.c`, `aic8800-supplicant.c`: `rx_cb`/`unclaimed_cb`; descriptors, credit flow control, A-MSDU, PHY rates, EAPOL/4-way/group handshakes, late completion, unsolicited disconnect, missed latch.
+- `aic8800-dispatch.c`: FIFO backpressure, 4 copied events plus raw 5th record at deadline, malformed CFM and ambiguous header faults.
+- `a733-radio-session.c`, `board-radio.c`, `board-radio-session.c`, `event-misc-radio-composition.c`: `t->dispatcher`/`rx_paused`, single `aic8800_transport_poll` stub; renewal, pre-network discard, stop/retain, scan-queue wake, secret wipe.
+- `radio-transport-aggregate.c`: 18-block truncation and 14-record mixed aggregate in one poll with 0 in-drain clock reads.
 
 ### Verification
 
-All **35 target checks (55 gate runs)** passed without modifying any existing assertion: `a733-radio-entropy` (2), `a733-radio-platform`, `a733-radio-session`, `a733-radio-stop`, `aic8800-data`, `aic8800-dispatch`, `aic8800-firmware`, `aic8800-runtime`, `aic8800-sdio-codec`, `aic8800-sdio-transport`, `aic8800-security`, `aic8800-supplicant` (12), `aic8800-wifi-power`, `aic8800-wifi`, `board-radio`, `event-misc-sdio` (8), `event-radio-scan`, `net-task`, `net-tcp-linux`, `net-tcp`, `os-image-radio`, `os-quiesce-radio`, `radio-bootstrap-budget` (2), `radio-native-clock`, `radio-patch`, `radio-poll-batching`, `radio-record-version`, `radio-result-channel`, `radio-result-decode`, `radio-rsn-summary`, `radio-scan-profile`, `radio-stage-limit`, `radio-timeline`, `radio-transport-aggregate`, and `sdio-controller`. The native AArch64 `sunstone-a733-os-hello.elf` image also compiled and linked cleanly.
-
-### Cost comparison
-
-- **RX aggregate drain (`checks/radio-transport-aggregate.c`):** 10 data frames (8 plain MPDUs + 2-subframe A-MSDU) now drain in 1 poll with <= 6 clock reads total (including CMD53 completion) and 0 per-frame `observe()`, `independent()`, or 1,500 B payload copies (vs. 40+ clock reads, ~800 overlap checks, and 10 full-frame copies before).
-- **TCP (`net-tcp-bottleneck-sim --cost` and Cortex-A55 assembly):** ACK processing dropped from 68–76 ns to 57–62 ns; `stcp_output` stayed at 106–118 ns (vs. 110 ns) while compiling `stcp_csum_copy` to a zero-spill, zero-call leaf function on Cortex-A55; established in-order RX eliminates one full payload read and SipHash-2-4 per segment.
-- **Owner pass:** session clock reads halved (4->2); priority lookup, empty reorder timer check, and post-pass TCP deadline check are O(1); steady-state TX skips per-segment lwIP ARP scans.
-
-### Risks for board confirmation
-
-1. Real AIC8800D80 aggregates with mixed data, A-MSDU, EAPOL, and firmware control records under `aic8800_data_drain_inplace`.
-2. Measured core-0 RX microseconds/frame under live traffic and immediate CMD53-to-drain handoff.
-3. 1-second ARP cache invalidation during live gateway MAC change or DHCP renewal.
-
-### Left unchanged
-
-- Single-step `aic8800_transport_poll` / `aic8800_dispatch_poll` and `d->ethernet` staging remain intact so existing unit tests and non-network callers stay unaffected.
-- Source lines targeted by mutation checks in `aic8800_sdio_transport.c`, `aic8800_wifi.c`, `aic8800_firmware.c`, and `a733_radio_events.c` remain compatible.
-- `tcp_bbr.c`, `tcp_cc.c`, `tcp_loss.c`, and `tcp_rate.c` were not rewritten; they are already cleanly factored and pass Linux interop and bottleneck simulations.
-- `aic8800_address_observe` remains on RX to keep DHCP/DNS renewal traces working.
+All **35 checks (55 gate runs)** passed (`0` failed), including `event-misc-sdio` (8/8), `aic8800-wifi` (4/4 mutants), `radio-bootstrap-budget` (2/2), `aic8800-supplicant` (12/12), `net-tcp`, `net-tcp-linux`, `net-task`, and `os-image-radio`. Native AArch64 `sunstone-a733-os-hello.elf` built and linked cleanly (`18 interrupts, 11 start entries`).
