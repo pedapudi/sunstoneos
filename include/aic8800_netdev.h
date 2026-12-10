@@ -10,6 +10,8 @@
 #include "../network/net.h"
 #include "../network/reorder.h"
 #include <stdatomic.h>
+/* The largest MPDU this station accepts, the most one held MPDU's subframes take (aic8800_netdev.c reorder_init). */
+#define AIC8800_MPDU_BYTES 11454u
 struct aic8800_netdev {
     struct aic8800_sdio_transport *transport;
     struct aic8800_dispatch *dispatcher;
@@ -34,11 +36,9 @@ struct aic8800_netdev {
     uint64_t rx_frames,rx_dropped,rx_subframes,rx_transfers,tx_frames,tx_refused;
     uint64_t sent_base; /* the data worker's frames_sent at activation */
     /* Measurement, set by the radio client's image when it keeps a timeline (apps/board/radio.c): the TCP order and
-     * acknowledgements of the frames handed to net_rx and committed (aic8800_network.h struct aic8800_tcp_trace), and
-     * the A-MSDU subframes after the first delivered at once while their first was held or dropped by reordering. */
+     * acknowledgements of the frames handed to net_rx and committed (aic8800_network.h struct aic8800_tcp_trace). */
     uint8_t trace;
     struct aic8800_tcp_trace tcp;
-    uint64_t rx_follow_bypass;
 };
 /* On the owner task, with the transport idle and the data port open (aic8800_transport_attachment_ready). The
  * network's secret takes four words from config->random32; DHCP starts when config->dhcp asks for it, otherwise the

@@ -87,8 +87,12 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
         /* The most one receive transfer carries (network/net.h rx_burst). */
         .rx_burst=57344};
     memcpy(n->dev.mac,t->wifi->mac,6);
-    /* A gap is held as long as the vendor holds one (network/reorder.h); a frame is at most an Ethernet frame. */
-    reorder_init(&n->reorder,50000,AIC8800_DATA_ETHERNET_BYTES,deliver,n,zeroed,release);
+    /* A gap is held as long as the vendor holds one (network/reorder.h). A held MPDU takes at most the largest MPDU
+     * this station accepts: 11,454 bytes, the VHT maximum MPDU length its capabilities declare (aic8800_wifi.c
+     * ME_CONFIG, VHT capabilities bits 1:0 = 2; HT's 7,935-byte A-MSDU is smaller). An A-MSDU subframe kept as an
+     * Ethernet frame with its 2-byte length takes no more than it did in the MPDU (a 14-byte subframe header and an
+     * 8-byte SNAP header become a 14-byte Ethernet header). The store, 64 of them per TID, is about 733 KB. */
+    reorder_init(&n->reorder,50000,AIC8800_MPDU_BYTES,deliver,n,zeroed,release);
     aic8800_address_trace_start(&n->address_trace,t->wifi->mac,t->card->host->last_now);
     n->net=net_create(&env,&n->dev,NULL);
     memset(env.secret,0,sizeof env.secret);
@@ -102,34 +106,37 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
     }
     t->data->confirm=1;n->initialized=1;return 1;
 }
-/* Hands each data frame the transport holds to reordering, or drops it while parked. Reordering follows the vendor
- * (rwnx_rx.c reord_process_unit): only frames the firmware marks for it, and never a group frame, which has its own
- * sequence numbers. An unmarked unicast QoS frame first releases its TID's held frames, as the vendor's
- * reord_flush_tid does: the TID no longer has an agreement, so no later frame would fill their gaps. The subframes of an A-MSDU after the first carry the first's sequence number, and reordering keeps
- * one frame per number, so they pass straight through behind it. */
+/* Hands each data MPDU the transport holds to reordering, or drops it while parked. Reordering follows the vendor
+ * (rwnx_rx.c reord_process_unit): only MPDUs the firmware marks for it, and never a group frame, which has its own
+ * sequence numbers. An unmarked unicast QoS MPDU first releases its TID's held MPDUs, as the vendor's
+ * reord_flush_tid does: the TID no longer has an agreement, so no later MPDU would fill their gaps. The transport gives
+ * an A-MSDU's subframes one at a time from one held record; they are one MPDU with the first's sequence number, so
+ * reordering takes them between one begin and one end and holds, releases or drops them together. */
 static int drain(struct aic8800_netdev *n)
 {
     struct aic8800_sdio_transport *t=n->transport;
     struct aic8800_data_frame f;
-    unsigned follow=0,first_withheld=0;
+    unsigned follow=0;
     while(aic8800_dispatch_peek_data(n->dispatcher,&f)){
         if(f.generation!=n->generation)return 0;
         const uint8_t *record=t->data->held_record;
         if(n->parked)++n->rx_dropped;
         else{
             aic8800_address_observe(&n->address_trace,0,f.ethernet,f.bytes,t->card->host->last_now);
-            const int unicast=!(f.ethernet[0]&1u);
-            if(!f.reorder&&f.tid<REORDER_TIDS&&unicast)reorder_flush(&n->reorder,f.tid);
-            unsigned tid=f.reorder&&f.tid<REORDER_TIDS&&unicast&&!follow?f.tid:REORDER_NO_TID;
             if(follow)++n->rx_subframes;
-            const uint64_t lost=n->reorder.dropped_no_memory,delivered=n->rx_frames;
-            reorder_rx(&n->reorder,tid,(uint16_t)(f.sequence>>4),f.ethernet,f.bytes,n->now);
-            n->rx_dropped+=n->reorder.dropped_no_memory-lost;
-            if(follow&&first_withheld)++n->rx_follow_bypass;
-            if(!follow)first_withheld=n->rx_frames==delivered;
+            else{
+                const int unicast=!(f.ethernet[0]&1u);
+                if(!f.reorder&&f.tid<REORDER_TIDS&&unicast)reorder_flush(&n->reorder,f.tid);
+                const uint64_t lost=n->reorder.dropped_no_memory;
+                reorder_begin(&n->reorder,f.reorder&&f.tid<REORDER_TIDS&&unicast?f.tid:REORDER_NO_TID,
+                    (uint16_t)(f.sequence>>4),n->now);
+                n->rx_dropped+=n->reorder.dropped_no_memory-lost;
+            }
+            reorder_add(&n->reorder,f.ethernet,f.bytes);
         }
         if(!aic8800_dispatch_consume_data(n->dispatcher))return 0;
         follow=f.amsdu&&t->data->held&&t->data->held_record==record;
+        if(!follow)reorder_end(&n->reorder,n->now);
     }
     return 1;
 }

@@ -35,34 +35,48 @@ void reorder_fini(struct reorder *r)
             r->release(r->ctx, r->tid[i].store, (size_t)REORDER_WINDOW * r->frame_max);
 }
 
-/* Deliver the held frames from the window start while they are in sequence. */
+/* A slot holds its MPDU's subframes one after another, each as a 2-byte length and its bytes. */
+static uint8_t *slot_at(const struct reorder *r, const struct reorder_tid *t, unsigned slot)
+{
+    return t->store + (size_t)slot * r->frame_max;
+}
+
+/* Delivers the MPDU held in `slot` and empties it. */
+static void deliver_slot(struct reorder *r, struct reorder_tid *t, unsigned slot)
+{
+    const uint8_t *p = slot_at(r, t, slot);
+    const size_t bytes = t->len[slot];
+    t->len[slot] = 0;
+    t->held--;
+    for (size_t at = 0; at + 2 <= bytes;) {
+        const size_t len = (size_t)p[at] | (size_t)p[at + 1] << 8;
+        r->deliver(r->ctx, p + at + 2, len);
+        at += 2 + len;
+    }
+}
+
+/* Deliver the held MPDUs from the window start while they are in sequence. */
 static void release_run(struct reorder *r, struct reorder_tid *t, uint64_t now)
 {
     for (;;) {
         unsigned slot = t->start % REORDER_WINDOW;
         if (!t->len[slot])
             break;
-        size_t len = t->len[slot];
-        t->len[slot] = 0;
-        t->held--;
         pass(t, true);
-        r->deliver(r->ctx, t->store + (size_t)slot * r->frame_max, len);
+        deliver_slot(r, t, slot);
     }
     if (t->held)
         t->gap_since = now; /* The next gap waits from now, as the vendor re-arms its timer. */
 }
 
-/* Move the window start to `to`, delivering held frames below it in order and skipping the gaps between them. */
+/* Move the window start to `to`, delivering held MPDUs below it in order and skipping the gaps between them. */
 static void advance_to(struct reorder *r, struct reorder_tid *t, uint16_t to)
 {
     while (t->start != to && t->held) {
         unsigned slot = t->start % REORDER_WINDOW;
         if (t->len[slot]) {
-            size_t len = t->len[slot];
-            t->len[slot] = 0;
-            t->held--;
             pass(t, true);
-            r->deliver(r->ctx, t->store + (size_t)slot * r->frame_max, len);
+            deliver_slot(r, t, slot);
         } else {
             r->skipped_gaps++;
             pass(t, false);
@@ -75,12 +89,10 @@ static void advance_to(struct reorder *r, struct reorder_tid *t, uint16_t to)
         pass(t, false);
 }
 
-void reorder_rx(struct reorder *r, unsigned tid, uint16_t seq, const uint8_t *frame, size_t len, uint64_t now)
+static enum reorder_verdict decide(struct reorder *r, unsigned tid, uint16_t seq, uint64_t now)
 {
-    if (tid >= REORDER_TIDS) {
-        r->deliver(r->ctx, frame, len);
-        return;
-    }
+    if (tid >= REORDER_TIDS)
+        return REORDER_PASS;
     struct reorder_tid *t = &r->tid[tid];
     seq &= SN_MASK;
     if (!t->started) {
@@ -91,20 +103,18 @@ void reorder_rx(struct reorder *r, unsigned tid, uint16_t seq, const uint8_t *fr
     uint16_t d = sn_diff(seq, t->start);
     if (d == 0 && !t->held) {
         pass(t, true);
-        r->deliver(r->ctx, frame, len);
-        return;
+        return REORDER_PASS;
     }
     if (d >= SN_HALF) {
         const uint64_t bit = (uint64_t)1 << (seq % REORDER_WINDOW);
         if (sn_diff(t->start, seq) <= REORDER_WINDOW && (t->passed & bit)) {
             r->delivered_duplicates++;
-            return;
+            return REORDER_DROP;
         }
         r->late_frames++;
         if (sn_diff(t->start, seq) <= REORDER_WINDOW)
-            t->passed |= bit; /* A second copy of this late frame is a duplicate. */
-        r->deliver(r->ctx, frame, len);
-        return;
+            t->passed |= bit; /* A second copy of this late MPDU is a duplicate. */
+        return REORDER_PASS;
     }
     if (d >= REORDER_WINDOW) {
         advance_to(r, t, (uint16_t)((seq - (REORDER_WINDOW - 1)) & SN_MASK));
@@ -116,34 +126,88 @@ void reorder_rx(struct reorder *r, unsigned tid, uint16_t seq, const uint8_t *fr
         r->filled_gaps++;
         r->fill_wait_us += now - t->gap_since;
         pass(t, true);
-        r->deliver(r->ctx, frame, len);
-        release_run(r, t, now);
-        return;
-    }
-    if (len > r->frame_max) {
-        r->deliver(r->ctx, frame, len); /* Larger than any frame the device delivers; nothing to hold it in. */
-        return;
+        r->release_after = true; /* The held MPDUs that follow go after this one's subframes. */
+        return REORDER_PASS;
     }
     if (!t->store) {
         t->store = r->alloc(r->ctx, (size_t)REORDER_WINDOW * r->frame_max);
         if (!t->store) {
             r->dropped_no_memory++;
-            r->deliver(r->ctx, frame, len);
-            return;
+            return REORDER_PASS;
         }
     }
     unsigned slot = seq % REORDER_WINDOW;
     if (t->len[slot]) {
         r->duplicates++;
-        return;
+        return REORDER_DROP;
     }
-    memcpy(t->store + (size_t)slot * r->frame_max, frame, len);
-    t->len[slot] = (uint16_t)len;
-    if (!t->held++)
-        t->gap_since = now;
-    r->held_frames++;
-    if (t->len[t->start % REORDER_WINDOW])
-        release_run(r, t, now); /* A window moved by this frame may now start at a held one. */
+    r->slot = (uint16_t)slot;
+    return REORDER_HOLD;
+}
+
+enum reorder_verdict reorder_begin(struct reorder *r, unsigned tid, uint16_t seq, uint64_t now)
+{
+    if (r->open)
+        reorder_end(r, now);
+    r->open = true;
+    r->release_after = false;
+    r->bytes = 0;
+    r->open_tid = (uint8_t)(tid < REORDER_TIDS ? tid : REORDER_NO_TID);
+    r->verdict = (uint8_t)decide(r, tid, seq, now);
+    return (enum reorder_verdict)r->verdict;
+}
+
+void reorder_add(struct reorder *r, const uint8_t *frame, size_t len)
+{
+    if (!r->open || r->verdict == REORDER_DROP)
+        return;
+    if (r->verdict == REORDER_HOLD) {
+        struct reorder_tid *t = &r->tid[r->open_tid];
+        uint8_t *p = slot_at(r, t, r->slot);
+        if (r->bytes + 2 + len <= r->frame_max) {
+            p[r->bytes] = (uint8_t)len, p[r->bytes + 1] = (uint8_t)(len >> 8);
+            memcpy(p + r->bytes + 2, frame, len);
+            r->bytes += 2 + (uint32_t)len;
+            return;
+        }
+        /* Larger than a slot: the subframes so far and the rest go at once, out of order but none lost, and the
+         * number stays a gap until the hold gives it up. */
+        r->overflows++;
+        r->verdict = REORDER_PASS;
+        for (size_t at = 0; at + 2 <= r->bytes;) {
+            const size_t n = (size_t)p[at] | (size_t)p[at + 1] << 8;
+            r->deliver(r->ctx, p + at + 2, n);
+            at += 2 + n;
+        }
+    }
+    r->deliver(r->ctx, frame, len);
+}
+
+void reorder_end(struct reorder *r, uint64_t now)
+{
+    if (!r->open)
+        return;
+    r->open = false;
+    if (r->open_tid >= REORDER_TIDS)
+        return;
+    struct reorder_tid *t = &r->tid[r->open_tid];
+    if (r->verdict == REORDER_HOLD && r->bytes) {
+        t->len[r->slot] = (uint16_t)r->bytes;
+        if (!t->held++)
+            t->gap_since = now;
+        r->held_frames++;
+        if (t->len[t->start % REORDER_WINDOW])
+            release_run(r, t, now); /* A window moved by this MPDU may now start at a held one. */
+    } else if (r->release_after) {
+        release_run(r, t, now);
+    }
+}
+
+void reorder_rx(struct reorder *r, unsigned tid, uint16_t seq, const uint8_t *frame, size_t len, uint64_t now)
+{
+    reorder_begin(r, tid, seq, now);
+    reorder_add(r, frame, len);
+    reorder_end(r, now);
 }
 
 void reorder_flush(struct reorder *r, unsigned tid)
@@ -153,12 +217,8 @@ void reorder_flush(struct reorder *r, unsigned tid)
     struct reorder_tid *t = &r->tid[tid];
     for (unsigned i = 0; i < REORDER_WINDOW && t->held; i++) {
         unsigned slot = (t->start + i) % REORDER_WINDOW;
-        if (t->len[slot]) {
-            size_t len = t->len[slot];
-            t->len[slot] = 0;
-            t->held--;
-            r->deliver(r->ctx, t->store + (size_t)slot * r->frame_max, len);
-        }
+        if (t->len[slot])
+            deliver_slot(r, t, slot);
     }
     t->started = false;
     r->flushes++;
@@ -179,7 +239,7 @@ void reorder_timers(struct reorder *r, uint64_t now)
         struct reorder_tid *t = &r->tid[i];
         if (!t->held || now < t->gap_since + r->hold_us)
             continue;
-        /* The gap is given up: skip to the first held frame and deliver from there. */
+        /* The gap is given up: skip to the first held MPDU and deliver from there. */
         r->expired_holds++;
         while (!t->len[t->start % REORDER_WINDOW]) {
             pass(t, false);

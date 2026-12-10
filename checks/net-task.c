@@ -116,6 +116,56 @@ static void test_reorder(void)
     reorder_fini(&r);
 }
 
+/* An MPDU with subframes `parts` (each a 2-byte frame holding its value). */
+static void mpdu(struct reorder *r, unsigned tid, uint16_t seq, const uint16_t *parts, unsigned count, uint64_t now)
+{
+    reorder_begin(r, tid, seq, now);
+    for (unsigned i = 0; i < count; i++) {
+        uint8_t f[2] = {(uint8_t)parts[i], (uint8_t)(parts[i] >> 8)};
+        reorder_add(r, f, 2);
+    }
+    reorder_end(r, now);
+}
+
+/* An A-MSDU is one MPDU: its subframes are held, released and dropped together under its one sequence number. */
+static void test_reorder_amsdu(void)
+{
+    struct reorder r;
+    reorder_init(&r, 50000, 64, collect, NULL, xalloc, xfree);
+    got_n = 0;
+    mpdu(&r, 0, 10, (uint16_t[]){100, 101}, 2, 0); /* In order: delivered as the subframes are added. */
+    CHECK(got_is((uint16_t[]){100, 101}, 2));
+    /* MPDU 12 arrives before 11: both its subframes wait, then follow 11's. */
+    got_n = 0;
+    mpdu(&r, 0, 12, (uint16_t[]){120, 121, 122}, 3, 5);
+    CHECK(got_n == 0 && r.tid[0].held == 1 && r.held_frames == 1);
+    mpdu(&r, 0, 12, (uint16_t[]){120, 121, 122}, 3, 6); /* A copy of the held A-MSDU: all of it dropped. */
+    CHECK(got_n == 0 && r.duplicates == 1);
+    mpdu(&r, 0, 11, (uint16_t[]){110, 111}, 2, 9);
+    CHECK(got_is((uint16_t[]){110, 111, 120, 121, 122}, 5) && r.tid[0].held == 0);
+    CHECK(r.filled_gaps == 1 && r.fill_wait_us == 4);
+    /* A copy of a delivered A-MSDU, resent after a lost block acknowledgement: all of it dropped. */
+    got_n = 0;
+    mpdu(&r, 0, 11, (uint16_t[]){110, 111}, 2, 20), mpdu(&r, 0, 12, (uint16_t[]){120, 121, 122}, 3, 21);
+    CHECK(got_n == 0 && r.delivered_duplicates == 2);
+    /* An MPDU larger than a slot (64 bytes, 16 subframes of 4) goes at once, its number left a gap. */
+    got_n = 0;
+    uint16_t big[17];
+    for (unsigned i = 0; i < 17; i++)
+        big[i] = (uint16_t)(150 + i);
+    mpdu(&r, 0, 15, big, 17, 30);
+    CHECK(got_n == 17 && got[0] == 150 && got[16] == 166 && r.overflows == 1 && r.tid[0].held == 0);
+    /* A begin with an MPDU still open ends it: 13 held at the first begin is complete when 14 begins. */
+    got_n = 0;
+    reorder_begin(&r, 0, 14, 40);
+    reorder_add(&r, (uint8_t[]){140, 0}, 2);
+    reorder_begin(&r, 0, 13, 41);
+    reorder_add(&r, (uint8_t[]){130, 0}, 2);
+    reorder_end(&r, 41);
+    CHECK(got_is((uint16_t[]){130, 140}, 2));
+    reorder_fini(&r);
+}
+
 /* The shared-ring protocol. */
 
 static void test_ring_indices(void)
@@ -473,6 +523,7 @@ static void test_task(void)
 int main(void)
 {
     test_reorder();
+    test_reorder_amsdu();
     test_ring_indices();
     test_ring_threads();
     test_task();

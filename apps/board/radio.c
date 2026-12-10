@@ -350,7 +350,7 @@ static void load_follow(struct board_radio *r,unsigned ended)
     /* The reordering counts, in this order (tools/radio_result.py reads them by index). */
     const uint64_t reorder_counts[]={o->held_frames,o->late_frames,o->duplicates,o->delivered_duplicates,o->skipped_gaps,
         o->expired_holds,o->flushes,o->filled_gaps,o->fill_wait_us,o->fill_wait_max_us,o->dropped_no_memory,d->rx_frames,
-        d->rx_subframes,d->rx_follow_bypass};
+        d->rx_subframes,o->overflows};
     for(unsigned k=0;k<sizeof(reorder_counts)/sizeof(reorder_counts[0]);++k)
         radio_timeline_list(t,RADIO_TL_REORDER_COUNT,k,ended,reorder_counts[k]>UINT32_MAX?UINT32_MAX:(uint32_t)reorder_counts[k]);
 #else
