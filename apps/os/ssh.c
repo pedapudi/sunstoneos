@@ -634,15 +634,11 @@ int ss_ssh_serve(const struct ss_ssh *config)
 
 /* --- the application's side of its commands' runs -------------------------------------------------------------------- */
 static int serving(void){return answered()&&ssh.answer;}
-/* The calls below wait in the calling task's OS wait; a task the application created has no deadline slot until its
- * first such call takes one (runtime/deadline.c; a task that holds one keeps it). */
-static bool waits_ready(void){return sunstone_deadline_register()==1;}
 static int pending_ready(void *ctx){(void)ctx;return __atomic_load_n(&ssh.pending,__ATOMIC_ACQUIRE)!=NULL;}
 struct ss_ssh_run *ss_ssh_accept(void *memory,uint32_t input_bytes,uint32_t output_bytes,uint64_t until_us,
                                  unsigned *command,int *argc,const char *const **argv)
 {
-    if(!serving()||!ssh.app_count||!memory||((uintptr_t)memory&63u)||!input_bytes||!output_bytes||!command||!argc||!argv||
-       !waits_ready())
+    if(!serving()||!ssh.app_count||!memory||((uintptr_t)memory&63u)||!input_bytes||!output_bytes||!command||!argc||!argv)
         return NULL;
     struct acceptor self={NULL,xTaskGetCurrentTaskHandle()};
     taskENTER_CRITICAL();
@@ -696,7 +692,7 @@ static int run_ready(void *ctx)
 }
 int ss_ssh_wait(struct ss_ssh_run *r,unsigned what,uint64_t until_us)
 {
-    if(!r||!(what&(SS_SSH_INPUT|SS_SSH_ROOM))||!waits_ready())return 0;
+    if(!r||!(what&(SS_SSH_INPUT|SS_SSH_ROOM)))return 0;
     atomic_store_explicit(&r->waiter,xTaskGetCurrentTaskHandle(),memory_order_release);
     struct run_wait w={r,what};
     int ready;
@@ -719,7 +715,7 @@ void ss_ssh_exit(struct ss_ssh_run *r,int status)
      * and the run then stays the service's. */
     const uint64_t until=ss_grant()->finish_by_us;
     while(!run_done(r))
-        if(!waits_ready()||now_us()>=until||os_application_wait_ready(until,run_done,r)==SUNSTONE_DEADLINE_ERROR)return;
+        if(now_us()>=until||os_application_wait_ready(until,run_done,r)==SUNSTONE_DEADLINE_ERROR)return;
     /* The last access: the service frees the run once it sees this. */
     atomic_store_explicit(&r->released,1,memory_order_release);
     xTaskNotifyGive(owner);
