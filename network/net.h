@@ -75,6 +75,8 @@ void net_destroy(struct net *n);
 void net_set_address(struct net *n, uint32_t addr, uint32_t mask, uint32_t gateway);
 void net_dhcp_start(struct net *n, uint64_t now);
 uint32_t net_address(const struct net *n);
+/* The time client's declared server (network/sntp.h), tried after the servers DHCP option 42 lists. */
+void net_time_server(struct net *n, uint32_t addr, uint16_t port);
 /* DNS through lwIP: done is called with the address, or 0 on failure, from net_resolve itself when the name is
  * cached, else from a later pass. */
 void net_resolve(struct net *n, const char *name, void (*done)(void *ctx, uint32_t addr), void *ctx, uint64_t now);

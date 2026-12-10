@@ -13,8 +13,14 @@
  *  - ARP's and reassembly's timers only age entries, so they catch up before lwIP's tables are used, up to their
  *    longest age (ARP_MAXAGE, IP_REASS_MAXAGE), past which more ticks change nothing; DNS's catches up its cache
  *    lifetimes the same way, up to DNS_MAX_TTL.
- * An idle link therefore wakes for nothing but the DHCP lease. */
+ * An idle link therefore wakes for nothing but the DHCP lease and, with a time server, the time client's polls.
+ *
+ * The time client (sntp.h) is lwIP's UDP client too, beside DHCP and DNS: its requests leave by lwIP's output and its
+ * replies arrive by lwIP's input, both in the task's passes. A request is stamped with the pass's time, which is when its
+ * frame is chosen for the device, and a reply with the receive transfer's. */
 #include "net_internal.h"
+#include "sntp.h"
+#include "../include/sunstone_time.h"
 
 #include "lwip/dhcp.h"
 #include "lwip/prot/dhcp.h"
@@ -56,6 +62,8 @@ static struct lookup *lookups;
 static uint8_t *g_linear;           /* One reassembled datagram, for the transports. */
 static uint64_t g_rand;
 static unsigned g_dns_pending;
+static struct udp_pcb *g_time_pcb;
+static struct sntp g_sntp;
 /* When each ARP entry was last confirmed for the transports, which read it without refreshing it (see next_hop). */
 static struct {
     uint32_t addr;
@@ -169,15 +177,59 @@ static uint64_t due(int t)
     return ticks == UINT64_MAX ? UINT64_MAX : c->last + ticks * period;
 }
 
+/* The time client's request, when one is due. */
+static void time_request(uint64_t now)
+{
+    uint8_t packet[SNTP_PACKET];
+    uint32_t addr;
+    uint16_t port;
+    if (!g_time_pcb || !sntp_request(&g_sntp, now, packet, &addr, &port))
+        return;
+    struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, SNTP_PACKET, PBUF_RAM);
+    if (!p)
+        return;   /* Counted as a miss when the next request is due. */
+    pbuf_take(p, packet, SNTP_PACKET);
+    ip_addr_t a;
+    ip_addr_set_ip4_u32_val(a, lwip_htonl(addr));
+    udp_sendto(g_time_pcb, p, &a, port);
+    pbuf_free(p);
+}
+
 uint64_t net_lwip_timers(struct net *n, uint64_t now)
 {
     (void)n;
     catch_up(now);
-    uint64_t next = UINT64_MAX;
+    if (sntp_due(&g_sntp) <= now)
+        time_request(now);
+    uint64_t next = sntp_due(&g_sntp);
     for (int t = 0; t < T_COUNT; t++)
         if (due(t) < next)
             next = due(t);
     return next;
+}
+
+static void time_received(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr, u16_t port)
+{
+    (void)arg, (void)pcb;
+    uint8_t packet[SNTP_PACKET];
+    const size_t bytes = p->tot_len < SNTP_PACKET ? p->tot_len : SNTP_PACKET;
+    pbuf_copy_partial(p, packet, (u16_t)bytes, 0);
+    sntp_reply(&g_sntp, lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(addr))), port, packet, bytes, g_net->now);
+    pbuf_free(p);
+}
+
+/* DHCP option 42, at every lease and renewal (lwip:core/ipv4/dhcp.c dhcp_handle_ack). */
+void dhcp_set_ntp_servers(u8_t count, const ip4_addr_t *servers)
+{
+    uint32_t addr[LWIP_DHCP_MAX_NTP_SERVERS];
+    for (unsigned i = 0; i < count && i < LWIP_DHCP_MAX_NTP_SERVERS; i++)
+        addr[i] = lwip_ntohl(ip4_addr_get_u32(&servers[i]));
+    sntp_servers(&g_sntp, SS_TIME_SOURCE_DHCP, addr, count, SNTP_PORT, g_net->now);
+}
+
+void net_time_server(struct net *n, uint32_t addr, uint16_t port)
+{
+    sntp_servers(&g_sntp, SS_TIME_SOURCE_DECLARED, &addr, 1, port, n->now);
 }
 
 /* The interface. */
@@ -209,6 +261,7 @@ static err_t netif_setup(struct netif *netif)
 
 static void status_changed(struct netif *netif)
 {
+    sntp_online(&g_sntp, !ip4_addr_isany_val(*netif_ip4_addr(netif)), g_net->now);
     net_address_changed(g_net, lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(netif))),
                         lwip_ntohl(ip4_addr_get_u32(netif_ip4_netmask(netif))),
                         lwip_ntohl(ip4_addr_get_u32(netif_ip4_gw(netif))));
@@ -343,6 +396,14 @@ void net_lwip_init(struct net *n)
     raw_recv(g_raw_tcp, raw_input, NULL);
     g_raw_udp = raw_new(IP_PROTO_UDP);
     raw_recv(g_raw_udp, raw_input, NULL);
+    sntp_init(&g_sntp, net_lwip_random);
+    g_time_pcb = udp_new();
+    if (g_time_pcb && udp_bind(g_time_pcb, IP4_ADDR_ANY, 0) != ERR_OK) {
+        udp_remove(g_time_pcb);
+        g_time_pcb = NULL;
+    }
+    if (g_time_pcb)
+        udp_recv(g_time_pcb, time_received, NULL);
 }
 
 void net_lwip_fini(struct net *n)
@@ -362,6 +423,9 @@ void net_lwip_fini(struct net *n)
     if (g_raw_echo) { raw_remove(g_raw_echo); g_raw_echo = NULL; }
     raw_remove(g_raw_tcp);
     raw_remove(g_raw_udp);
+    if (g_time_pcb)
+        udp_remove(g_time_pcb);
+    g_time_pcb = NULL;
     netif_remove(&g_netif);
     n->env.release(n->env.ctx, g_linear, LINEAR_MAX);
     g_net = NULL;
