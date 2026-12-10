@@ -79,15 +79,39 @@ the version-2 table over the start of the version-3 table that is sent. The
 result is 18 dBm at the lowest rates, falling to 13 dBm at HE MCS 10 and 11 in
 2.4 GHz and 12 dBm in 5 GHz; the built-in defaults reached 20 dBm.
 
-The driver sends no channel-access request, so the station contends for the
-medium with the EDCA parameters the access point advertises, as IEEE 802.11
-requires. The Allwinner build enables the source's IP-camera option
-(`CONFIG_FOR_IPCAM`), whose `aic_ipc_setting` sends `CHANNEL_ACCESS_REQ`
-(`hwconfig_id` 1) after the channels. That request sets best effort to AIFSN 2,
-ECWmin 4, ECWmax 5 (a contention window of at most 31) and a 10 ms TXOP limit
-(EDCA word `0x138542`), with 30 retries, rate-control retries 2, 2 and 7, and
-the 1 and 2 Mbit/s rates removed. That tuning favours the station's uploads over
-the access point's transmissions and has no reason in a general-purpose system.
+### Settings taken from the vendor's build
+
+The vendor's driver is built for products, and the Allwinner build enables
+product options. SunstoneOS is a general-purpose system, so it keeps a vendor
+setting only when the chip or its firmware needs it, a standard requires it, or
+it describes the board's hardware. The table lists every setting the Wi-Fi
+worker ([drivers/net/aic8800_wifi.c](../drivers/net/aic8800_wifi.c)) and the
+firmware loader ([drivers/net/aic8800_firmware.c](../drivers/net/aic8800_firmware.c))
+take from the vendor's source.
+
+| Setting | What it does | Where it comes from | Reason it applies | Kept |
+| --- | --- | --- | --- | --- |
+| Stack start, `set_vendor_info` bit 5 | Starts the firmware's stack | `rwnx_cfg80211_init`, the D80 branch, in every build | The D80 firmware's start protocol | Yes |
+| Power table, up to 18 dBm | Transmit power per rate and band | `aic_userconfig_8800d80.txt`, the vendor's file for the D80 module | The module's RF limits | Yes |
+| Calibration words | RF calibration request | `rwnx_cfg80211_init` for the D80, in every build | The chip needs calibration before use | Yes |
+| Management configuration capabilities | HT, VHT and HE capabilities the firmware advertises | `rwnx_mod_params.c` module parameter defaults | Describe what the chip supports | Yes |
+| Frame lifetime 1,000 ms | Age at which the firmware drops an unsent frame | `RWNX_TX_LIFETIME_MS`, the driver's default | The firmware needs a lifetime | Yes |
+| Antenna diversity when offered | Uses both antenna paths | `rwnx_handle_dynparams` default | Board hardware | Yes |
+| Channel-access request | Best effort AIFSN 2, ECWmin 4, ECWmax 5 (a contention window of at most 31) and a 10 ms TXOP limit (EDCA word `0x138542`); 30 retries; rate-control retries 2, 2 and 7; 1 and 2 Mbit/s removed | `aic_ipc_setting`, `CONFIG_FOR_IPCAM`, the IP-camera option the Allwinner build enables | None: it favours a camera's uploads over the access point's transmissions, and IEEE 802.11 requires a station to use the EDCA parameters its access point advertises | No: removed |
+| Start: U-APSD timeout 300 ms, sleep-clock accuracy 20 ppm | Power-save timing | `rwnx_mod_params.c` default; `rwnx_send_start` | Firmware needs both values; the clock accuracy is the board's | Yes |
+| Coexistence: Bluetooth on, null-CTS protection | Shares the antenna with Bluetooth | `ndo_open` for a station | The module shares one antenna between Wi-Fi and Bluetooth | Yes |
+| Connect: U-APSD on voice | WMM power save for the voice queue | `uapsd_queues` module parameter default | WMM power save, used only with power save on | Yes |
+| Patch pair `0x00b4` = `0xf3010001` | A firmware configuration word | The SDIO table of release 2026_0123 with 5 GHz; the vendor's driver for the linux-firmware image writes it in every build | The firmware's own driver writes it; its fields are not documented | Yes |
+| Patch pair `0x0170` = `0x0100000a` | A-MSDU receive, and the receive aggregation count | `CONFIG_AMSDU_RX` | IEEE 802.11 requires an HT station to receive A-MSDUs | Yes |
+| Patch pair `0x0188` = `0x00000001` | User flags: power offsets cover calibration | The vendor's default | None needed: the image already holds this value | Yes, no effect |
+| Bluetooth mode values: UART at 1,500,000 baud, flow control, low-power signalling, shared-antenna coexistence | Bluetooth's link to the host and its antenna use | `aicbsp` module defaults | The board's wiring | Yes |
+
+The loader does not take the vendor's interrupt-polarity, out-of-band
+interrupt, adaptivity-test, RF-test or USB-only settings, nor the driver's TCP
+acknowledgement filter (`CONFIG_FILTER_TCP_ACK`). Runs 1796885265487204725-2934d931
+(with the channel-access request) and 1796885308434234887-61b5c7c9 (without)
+both associated and downloaded 90 MB over HTTP; the access point advertised AIFSN 3
+and contention windows of 15 to 1,023 for best effort.
 
 The calibration fields are `0x0f8f` for 2.4 GHz, `0x0f0f` for 5 GHz,
 `0x0c34c008` for alpha, Bluetooth calibration disabled, Bluetooth parameter
