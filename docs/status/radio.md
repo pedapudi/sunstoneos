@@ -20,11 +20,26 @@ Every OS image links the radio station, and it starts in a session that grants t
 | IPv4, DHCP and DNS (address stage, stage limit 6) | board-tested | query 17 ms after the ACK, answered in 31 ms | [radio-wifi.md](../radio-wifi.md), [design](../designs/radio-service-stages.md), open work 1 to 3 |
 | Bluetooth controller over UART1 H4: HCI Reset and identification on the radio owner (`SS_DEVICE_BLUETOOTH`) | board-qualified | Core 5.4 controller identified 38 ms after UART1 opens | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
 | Bluetooth discovery: BR/EDR inquiry and passive LE scan, reports to the application (the bring-up's calls; `ss_ble_scan` replaces them, LE only) | board-qualified | 16 LE advertisers in a 10.24 s scan | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
-| Bluetooth LE link as central and ATT client: one connection, GATT read, disconnection (the bring-up's calls; `include/sunstone_ble.h` replaces them) | board-qualified | connected in 67 ms; 16-byte value read and matched in about two 50 ms intervals | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
-| Bluetooth LE application interface, step 1: declared event ring, UUID-filtered unique scan, central link, GATT discovery, long read, write, notifications (`include/sunstone_ble.h`); no controller-to-host flow control (the controller refuses Host Buffer Size) | board-qualified | 300-byte read in 201 ms at a 50 ms interval; during a held ring 35 of 100 notifications dropped and counted, the link still served | [design](../designs/bluetooth-le-api.md), [records](../evidence/radio.jsonl) |
+| Bluetooth LE link as central and ATT client: one connection, GATT read, disconnection (the bring-up's calls; `include/sunstone_ble.h` replaces them, step 1 awaiting its board run) | board-qualified | connected in 67 ms; 16-byte value read and matched in about two 50 ms intervals | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
 | Bluetooth HFP audio gateway with voice-recognition activation | host-tested | `drivers/bluetooth/bt_hfp_ag.c` 11,572 B with call control off | [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-budgets` |
 | TCP data exchange with a public host (data stage, stage limit 7) | board-tested | 90,000,000 bytes at 117.7 Mbit/s on the network task (entry 1796886247402774358-bb878b7e) | [design](../designs/radio-service-stages.md#the-data-stage-fetches-a-known-number-of-bytes-from-a-public-host-over-tcp), open work 2 |
+| TCP download from a host on the local network through the board's own access point | board-tested, limited by the access point | 15 to 23 Mbit/s with 1.5 to 2.8% of segments lost inside the access point; 201 Mbit/s with no loss through a second access point | [local-network rate](#the-local-network-download-rate-is-the-access-points-forwarding-limit) |
 | WPA3 SAE association, top-rate SDIO, headset interoperability | open | none | open work 4 to 6 |
+
+## The local-network download rate is the access point's forwarding limit
+
+When the sending host and board join the same access point on its 6 GHz and
+5 GHz radios, respectively, the board receives TCP at 15 to 23 Mbit/s. The
+access point loses 1.5 to 2.8% of segments between the two radios. A separate
+access point for the board raises throughput to 201 Mbit/s with zero
+retransmitted segments. The sending host stays on its access point.
+[Radio evidence](../evidence/radio.jsonl)
+
+The board observes TCP gaps without gaps in the Wi-Fi frame sequence.
+Sequence-numbered UDP datagrams go missing between complete Wi-Fi aggregates
+as the offered rate rises. The board's receive path reports no dropped frames
+or failed aggregate parsing. A public HTTP download through the same access
+point reaches 240 Mbit/s. [Radio evidence](../evidence/radio.jsonl)
 
 ## Open work
 
