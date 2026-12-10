@@ -304,6 +304,11 @@ int aic8800_transport_consume(struct aic8800_sdio_transport *);
  * Views name the current record and expire on owned retirement/consumption. */
 int aic8800_transport_claim_receive(struct aic8800_sdio_transport *,const void *,size_t);
 void aic8800_transport_poll_receive(struct aic8800_sdio_transport *,const void *);
+/* Like aic8800_transport_poll_receive, but drains consecutive non-EAPOL data
+ * records directly out of the RX aggregate via cb under one entry/exit clock
+ * observation. Returns 0 on success, -1 if cb returned 0. */
+int aic8800_transport_poll_data(struct aic8800_sdio_transport *,const void *owner,
+    int (*cb)(void *,const struct aic8800_data_frame *,int,int),void *ctx);
 int aic8800_transport_receive_view(const struct aic8800_sdio_transport *,const void *,const uint8_t **,size_t *);
 int aic8800_transport_retire_record(struct aic8800_sdio_transport *,const void *,const uint8_t *,size_t);
 int aic8800_transport_consume_receive(struct aic8800_sdio_transport *,const void *);

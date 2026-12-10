@@ -116,23 +116,26 @@ static int event(struct aic8800_dispatch *d,const struct aic8800_sdio_response *
     else if(!aic8800_transport_consume_receive(t,d)){d->terminal_event_record=r->record;fault(d);}
     return 1;
 }
-void aic8800_dispatch_poll(struct aic8800_dispatch *d)
+static int poll_dispatch(struct aic8800_dispatch *d,aic8800_data_rx_fn cb,void *ctx)
 {
-    if(!d||!d->initialized||d->entered||d->faulted)return;
+    int rc=0;
+    if(!d||!d->initialized||d->entered||d->faulted)return 0;
     struct aic8800_sdio_transport *t=d->transport;d->entered=1;
     if(t->receive_owner!=d){fault(d);goto out;}
-    if(before_parse(d))goto out;
-    aic8800_transport_poll_receive(t,d);
+    if(!t->pending&&!t->held&&t->cursor<t->rx_bytes&&before_parse(d))goto out;
+    if(cb){
+        rc=aic8800_transport_poll_data(t,d,cb,ctx);
+        if(rc<0)goto out;
+    }else aic8800_transport_poll_receive(t,d);
     if(t->state==AIC8800_TRANSPORT_FAULT){
         d->faulted=1;struct aic8800_sdio_response terminal;
         if(aic8800_transport_peek(t,&terminal))(void)event(d,&terminal);
         goto out;
     }
-    struct aic8800_sdio_response r;
-    if(!aic8800_transport_peek(t,&r))goto out;
+    if(!t->held)goto out;
+    struct aic8800_sdio_response r=t->unrelated;
     if(event(d,&r))goto out;
-    struct aic8800_data_frame frame;
-    if(aic8800_transport_peek_data(t,&frame))goto out; /* Actual Ethernet consumer owns the record. */
+    if(t->data&&t->data->held&&t->data->held_record==r.record&&!t->data->frame.eapol)goto out; /* Actual Ethernet consumer owns the record. */
     if(r.has_message&&claimed_message(d,r.message_id,r.parameters,r.parameter_bytes)){
         /* An owned response which did not complete or publish an event cannot
          * be silently retired as an unrelated record. */
@@ -148,7 +151,11 @@ void aic8800_dispatch_poll(struct aic8800_dispatch *d)
         if(!aic8800_transport_consume_receive(t,d))fault(d);else increment(&d->retired_records);
     }
 out:d->entered=0;
+    return rc;
 }
+void aic8800_dispatch_poll(struct aic8800_dispatch *d){(void)poll_dispatch(d,NULL,NULL);}
+int aic8800_dispatch_poll_data(struct aic8800_dispatch *d,aic8800_data_rx_fn cb,void *ctx)
+{return poll_dispatch(d,cb,ctx);}
 int aic8800_dispatch_take_event(struct aic8800_dispatch *d,struct aic8800_dispatch_event *out)
 {
     if(!d||!d->initialized||d->entered||!d->event_count||!independent(d,out,sizeof(*out)))return 0;

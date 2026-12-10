@@ -221,32 +221,39 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
  * reord_flush_tid does: the TID no longer has an agreement, so no later MPDU would fill their gaps. The transport gives
  * an A-MSDU's subframes one at a time from one held record; they are one MPDU with the first's sequence number, so
  * reordering takes them between one begin and one end and holds, releases or drops them together. */
+static int rx_frame(void *ctx,const struct aic8800_data_frame *f,int follow,int last)
+{
+    struct aic8800_netdev *n=ctx;
+    if(f->generation!=n->generation)return 0;
+    if(n->parked){++n->rx_dropped;return 1;}
+#ifdef SUNSTONE_RADIO_CEILING
+    /* The receive measurement counts and takes the peer's datagrams; the network task never sees them. */
+    if(aic8800_ceiling_received(n->ceiling,f->ethernet,f->bytes,f->sequence,f->tid,f->amsdu))return 1;
+#endif
+    A733_PROFILE_BEGIN(drained);
+    aic8800_address_observe(&n->address_trace,0,f->ethernet,f->bytes,n->transport->card->host->last_now);
+    if(follow)++n->rx_subframes;
+    else{
+        const int unicast=!(f->ethernet[0]&1u);
+        if(!f->reorder&&f->tid<REORDER_TIDS&&unicast)reorder_flush(&n->reorder,f->tid);
+        const uint64_t lost=n->reorder.dropped_no_memory;
+        reorder_begin(&n->reorder,f->reorder&&f->tid<REORDER_TIDS&&unicast?f->tid:REORDER_NO_TID,
+            (uint16_t)(f->sequence>>4),n->now);
+        n->rx_dropped+=n->reorder.dropped_no_memory-lost;
+    }
+    reorder_add(&n->reorder,f->ethernet,f->bytes);
+    if(last)reorder_end(&n->reorder,n->now);
+    A733_PROFILE_END(A733_PROFILE_NET_DRAIN,drained);
+    return 1;
+}
 static int drain(struct aic8800_netdev *n)
 {
     struct aic8800_sdio_transport *t=n->transport;
     struct aic8800_data_frame f;
     unsigned follow=0;
     while(aic8800_dispatch_peek_data(n->dispatcher,&f)){
-        if(f.generation!=n->generation)return 0;
         const uint8_t *record=t->data->held_record;
-        if(n->parked)++n->rx_dropped;
-#ifdef SUNSTONE_RADIO_CEILING
-        /* The receive measurement counts and takes the peer's datagrams; the network task never sees them. */
-        else if(aic8800_ceiling_received(n->ceiling,f.ethernet,f.bytes,f.sequence,f.tid,f.amsdu)){}
-#endif
-        else{
-            aic8800_address_observe(&n->address_trace,0,f.ethernet,f.bytes,t->card->host->last_now);
-            if(follow)++n->rx_subframes;
-            else{
-                const int unicast=!(f.ethernet[0]&1u);
-                if(!f.reorder&&f.tid<REORDER_TIDS&&unicast)reorder_flush(&n->reorder,f.tid);
-                const uint64_t lost=n->reorder.dropped_no_memory;
-                reorder_begin(&n->reorder,f.reorder&&f.tid<REORDER_TIDS&&unicast?f.tid:REORDER_NO_TID,
-                    (uint16_t)(f.sequence>>4),n->now);
-                n->rx_dropped+=n->reorder.dropped_no_memory-lost;
-            }
-            reorder_add(&n->reorder,f.ethernet,f.bytes);
-        }
+        if(!rx_frame(n,&f,(int)follow,0))return 0;
         if(!aic8800_dispatch_consume_data(n->dispatcher))return 0;
         follow=f.amsdu&&t->data->held&&t->data->held_record==record;
         if(!follow)reorder_end(&n->reorder,n->now);
@@ -290,13 +297,10 @@ int aic8800_netdev_poll(struct aic8800_netdev *n)
     for(;;){
         const uint64_t progress=t->progress;
         A733_PROFILE_BEGIN(dispatch);
-        aic8800_dispatch_poll(n->dispatcher);
+        const int rc=aic8800_dispatch_poll_data(n->dispatcher,rx_frame,n);
         A733_PROFILE_END(A733_PROFILE_NET_DISPATCH,dispatch);
-        if(n->dispatcher->faulted||t->state==AIC8800_TRANSPORT_FAULT||!linked(n,t))return fault(n);
-        A733_PROFILE_BEGIN(drained);
-        const int drained_ok=drain(n);
-        A733_PROFILE_END(A733_PROFILE_NET_DRAIN,drained);
-        if(!drained_ok)return fault(n);
+        if(rc<0||n->dispatcher->faulted||t->state==AIC8800_TRANSPORT_FAULT||!linked(n,t))return fault(n);
+        if(t->held&&!drain(n))return fault(n);
         if(t->progress==progress||t->cursor>=t->rx_bytes)break;
     }
     /* The last packed frames have left: taking the result returns the worker to idle, ready to pack. */

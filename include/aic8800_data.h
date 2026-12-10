@@ -152,6 +152,18 @@ unsigned aic8800_data_ahead(const struct aic8800_data *);
 int aic8800_data_sent(struct aic8800_data *, const void *);
 enum aic8800_codec_result aic8800_data_response(struct aic8800_data *, const void *,
     const struct aic8800_sdio_response *, uint64_t);
+/* Fast in-place receive callback for batch aggregate draining: follow is 1 on
+ * continuation subframes of an A-MSDU; last is 1 on a plain MPDU or the final
+ * subframe. Return 1 to continue, 0 to abort the drain as a consumer fault. */
+typedef int (*aic8800_data_rx_fn)(void *ctx, const struct aic8800_data_frame *frame, int follow, int last);
+/* Parses one non-EAPOL 802.11 data record in-place inside mutable record
+ * storage (rewriting the 12-byte Ethernet DA/SA directly before the EtherType)
+ * and delivers its frame or A-MSDU subframes to cb without staging into
+ * d->ethernet. Returns 1 when consumed, 0 without mutating state or record when
+ * the caller must fall back to aic8800_data_response (EAPOL, drop, fault, or
+ * held record), and -1 if cb returned 0. */
+int aic8800_data_drain_inplace(struct aic8800_data *, const void *owner, uint8_t *record, size_t record_bytes,
+    uint8_t transport_type, aic8800_data_rx_fn cb, void *ctx);
 /* Releases the record, or replaces the view with the next A-MSDU subframe. */
 void aic8800_data_consumed(struct aic8800_data *, const void *, const uint8_t *);
 void aic8800_data_stop(struct aic8800_data *, const void *, enum aic8800_data_error);

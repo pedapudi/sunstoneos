@@ -57,6 +57,11 @@ struct aic8800_dispatch {
  */
 int aic8800_dispatch_init(struct aic8800_dispatch *,struct aic8800_sdio_transport *);
 void aic8800_dispatch_poll(struct aic8800_dispatch *);
+/* Like aic8800_dispatch_poll, but drains consecutive non-EAPOL data records
+ * directly to cb without staging into d->transport->data->ethernet. Returns 0
+ * on success, -1 if cb returned 0. */
+int aic8800_dispatch_poll_data(struct aic8800_dispatch *,
+    int (*cb)(void *,const struct aic8800_data_frame *,int,int),void *ctx);
 int aic8800_dispatch_take_event(struct aic8800_dispatch *,struct aic8800_dispatch_event *);
 int aic8800_dispatch_take_record(struct aic8800_dispatch *,struct aic8800_dispatch_record *);
 /* Ordinary validated Ethernet remains borrowed until this exact owner consumes

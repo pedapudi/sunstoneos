@@ -1091,12 +1091,39 @@ static int finish_request(struct aic8800_sdio_transport *t, uint64_t *now)
         t->completed_transfers!=UINT64_MAX)++t->completed_transfers;
     return 1;
 }
-static void poll_receive(struct aic8800_sdio_transport *t,const void *owner)
+static unsigned drain_data_records(struct aic8800_sdio_transport *t, aic8800_data_rx_fn cb, void *ctx, int *cb_err)
+{
+    unsigned drained = 0;
+    if (!t->runtime || !t->data) return 0;
+    while (t->phase == PARSE && !t->held) {
+        if (t->cursor == t->rx_bytes) { aggregate_done(t); break; }
+        size_t available = t->rx_bytes - t->cursor;
+        if (available < 4) break;
+        uint8_t *p = t->rx + t->cursor;
+        size_t length = (size_t)p[0] | ((size_t)p[1] << 8);
+        if (!length) { aggregate_done(t); break; }
+        if (p[2] & 0x10) break;
+        size_t record_bytes = length + 60;
+        size_t consumed = (record_bytes + 3) & ~(size_t)3;
+        if (consumed > available) break;
+        int rc = aic8800_data_drain_inplace(t->data, t, p, record_bytes, p[2], cb, ctx);
+        if (rc < 0) { *cb_err = 1; break; }
+        if (rc == 0) break;
+        trace_record(t, p[2], 0, 0);
+        t->cursor += consumed;
+        t->codec_result = AIC8800_CODEC_OK;
+        ++drained;
+        advanced(t);
+    }
+    return drained;
+}
+static int poll_receive_ex(struct aic8800_sdio_transport *t,const void *owner,aic8800_data_rx_fn cb,void *ctx)
 {
     uint64_t now;
+    int cb_err = 0;
     if (!t || !t->initialized || t->entered || t->receive_owner!=owner ||
         (t->state != AIC8800_TRANSPORT_SETUP && t->state != AIC8800_TRANSPORT_IDENTITY &&
-         t->state != AIC8800_TRANSPORT_FIRMWARE && t->state != AIC8800_TRANSPORT_RUNTIME)) return;
+         t->state != AIC8800_TRANSPORT_FIRMWARE && t->state != AIC8800_TRANSPORT_RUNTIME)) return 0;
     t->entered = 1;
     A733_PROFILE_BEGIN(transport);
     enum aic8800_transport_state state = t->state;
@@ -1117,8 +1144,8 @@ static void poll_receive(struct aic8800_sdio_transport *t,const void *owner)
         if (t->card->host->state != SUNXI_SDIO_DONE) goto post;
         A733_PROFILE_END(A733_PROFILE_HOST_DONE, host_poll);
         if (!finish_request(t, &now)) goto out;
-        /* Parsing a newly received aggregate starts on the next worker call. */
-        if (t->phase == PARSE) goto post;
+        /* Parsing a newly received aggregate starts on the next worker call unless a batch data consumer is attached. */
+        if (t->phase == PARSE && !cb) goto post;
     }
     /* Issue the request now rather than on the next call: each call costs the owner a whole service step (about 12 us
      * in run 1796847385247123140-45917259), and a CMD53 write took four of them. A request the controller ended in
@@ -1127,7 +1154,17 @@ static void poll_receive(struct aic8800_sdio_transport *t,const void *owner)
      * receive length) cost no service steps and no wakes. A CMD53 ends the call: the controller's interrupt ends it. */
     for (int chained = 0, stepped = 0; t->state == AIC8800_TRANSPORT_SETUP || t->state == AIC8800_TRANSPORT_IDENTITY ||
         t->state == AIC8800_TRANSPORT_FIRMWARE || t->state == AIC8800_TRANSPORT_RUNTIME; chained = 1) {
-        if (t->phase == PARSE) { if (!chained) parse(t, now); break; }
+        if (t->phase == PARSE) {
+            if (cb) {
+                unsigned drained = drain_data_records(t, cb, ctx, &cb_err);
+                if (cb_err) break;
+                if (t->phase != PARSE) { stepped = 0; continue; }
+                /* If we drained frames and stopped on a non-data record, return so the dispatcher can run before_parse. */
+                if (drained) break;
+            }
+            if (!chained) parse(t, now);
+            break;
+        }
         const uint8_t before = t->phase;
         A733_PROFILE_BEGIN(admission);
         if (!admit(t, now)) fail(t, AIC8800_TRANSPORT_HOST_ERROR);
@@ -1151,7 +1188,10 @@ out:
         t->cursor != cursor || t->card->host->progress != host_progress || timer_fired) advanced(t);
     A733_PROFILE_END(A733_PROFILE_TRANSPORT, transport);
     t->entered = 0;
+    return cb_err ? -1 : 0;
 }
+static void poll_receive(struct aic8800_sdio_transport *t,const void *owner)
+{(void)poll_receive_ex(t,owner,NULL,NULL);}
 int aic8800_transport_peek(const struct aic8800_sdio_transport *t, struct aic8800_sdio_response *out)
 {
     if (!t || !t->initialized || t->entered || !t->held || !independent(t, out, sizeof(*out))) return 0;
@@ -1181,6 +1221,8 @@ void aic8800_transport_card_interrupt(struct aic8800_sdio_transport *t)
 int aic8800_transport_consume(struct aic8800_sdio_transport *t){return consume_receive(t,NULL);}
 void aic8800_transport_poll_receive(struct aic8800_sdio_transport *t,const void *owner)
 {if(owner)poll_receive(t,owner);}
+int aic8800_transport_poll_data(struct aic8800_sdio_transport *t,const void *owner,aic8800_data_rx_fn cb,void *ctx)
+{return owner?poll_receive_ex(t,owner,cb,ctx):0;}
 int aic8800_transport_consume_receive(struct aic8800_sdio_transport *t,const void *owner)
 {return owner&&consume_receive(t,owner);}
 int aic8800_transport_claim_receive(struct aic8800_sdio_transport *t,const void *owner,size_t bytes)

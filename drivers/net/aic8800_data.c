@@ -295,6 +295,82 @@ enum rx_seen { RX_SEEN_STATION, RX_SEEN_ERROR, RX_SEEN_DECRYPTION, RX_SEEN_PROTE
     RX_SEEN_PORT_CLOSED, RX_SEEN_UNENCRYPTED, RX_SEEN_ETHERTYPE };
 _Static_assert(RX_SEEN_ETHERTYPE<AIC8800_DATA_RX_SEEN,"seen conditions");
 #define SEEN(condition,reason) do{ if(condition)++d->rx_seen[reason]; }while(0)
+static void record_rx_unicast_stats(struct aic8800_data *d,const uint8_t *p,const uint8_t *m,uint16_t fc)
+{
+    if(m[4]&1)return;
+    d->rx_rate=rx_rate(p); /* unicast: group frames go at a basic rate */
+    const unsigned format=p[12]&15,ampdu=p[3]>>6;
+    if(!d->rx_mpdus||ampdu!=d->rx_ampdu_last)++d->rx_ampdus;
+    d->rx_ampdu_last=(uint8_t)ampdu;++d->rx_mpdus;d->rx_rate_sum+=d->rx_rate;d->rx_rssi_sum+=(int8_t)p[17];
+    if(fc&0x0800)++d->rx_retries;
+    d->rx_vector=p[12];d->rx_mcs=format<2?(uint8_t)(p[16]>>4):format<4?p[19]:format==4?p[21]:p[24];
+}
+int aic8800_data_drain_inplace(struct aic8800_data *d,const void *owner,uint8_t *record,size_t record_bytes,
+    uint8_t transport_type,aic8800_data_rx_fn cb,void *ctx)
+{
+    if(!d||d->owner!=owner||d->state==AIC8800_DATA_FAULT||!cb||!record||(transport_type&0x10)||
+        record_bytes<60||d->held||!linked(d))return 0;
+    const size_t n=le16(record);
+    if(n!=record_bytes-60||n<24)return 0;
+    const uint32_t flags=le32(record+48),status=le32(record+36);
+    const unsigned decryption=(status>>2)&7;
+    if(!(flags&0x40)||(flags&0x86)||record[49]!=d->wifi->vif)return 0;
+    uint8_t *m=record+60;
+    const uint16_t fc=le16(m);
+    if((fc&0x000f)!=8||(fc&0x0300)!=0x0200||(fc&0x0400)||(le16(m+22)&15))return 0;
+    if((fc&0x00f0)!=0&&(fc&0x00f0)!=0x0080)return 0;
+    size_t header=((fc&0x0080)?26:24)+((fc&0x8000)?4:0);
+    const unsigned amsdu=(fc&0x0080)&&(m[24]&0x80);
+    header+=decryption==1?4:decryption==2||decryption==3?8:0;
+    if(n<header+8)return 0;
+    size_t bytes=0;
+    unsigned type=0;
+    if(amsdu){
+        for(size_t at=header;at<n;)if(!(at=subframe(d,m,at,n)))return 0;
+    }else{
+        bytes=n-header-8+14;
+        if(bytes>AIC8800_DATA_ETHERNET_BYTES)return 0;
+        type=be16(m+header+6);
+        if(type==0x888e)return 0; /* EAPOL goes through the standard held/supplicant path. */
+    }
+    SEEN(record[50]!=d->wifi->ap_index&&record[50]!=0xff,RX_SEEN_STATION);
+    SEEN(status&0x3e0,RX_SEEN_ERROR);
+    SEEN(decryption&&decryption!=3,RX_SEEN_DECRYPTION);
+    SEEN(!!(fc&0x4000)!=(decryption==3),RX_SEEN_PROTECTED);
+    SEEN(!equal(m+10,d->wifi->target.bssid,6)||(!(m[4]&1)&&!equal(m+4,d->wifi->mac,6)),RX_SEEN_ADDRESS);
+    record_rx_unicast_stats(d,record,m,fc);
+    const int secured=d->wifi->target.security==AIC8800_WIFI_WPA2_PSK_CCMP;
+    SEEN(!port_open(d),RX_SEEN_PORT_CLOSED);
+    SEEN(secured&&decryption!=3,RX_SEEN_UNENCRYPTED);
+    if(amsdu){
+        struct aic8800_data_frame frame={.generation=d->wifi->association_generation,
+            .encrypted=(uint8_t)!!decryption,.vif=d->wifi->vif,.ap_index=d->wifi->ap_index,
+            .sequence=le16(m+22),.tid=(uint8_t)(m[24]&15),.amsdu=1,.reorder=(uint8_t)((flags>>5)&1u)};
+        for(size_t at=header;at<n;){
+            const size_t next=subframe(d,m,at,n);
+            const size_t length=be16(m+at+12);
+            uint8_t da[6],sa[6];
+            memcpy(da,m+at,6);memcpy(sa,m+at+6,6);
+            uint8_t *eth=m+at+8;
+            memcpy(eth,da,6);memcpy(eth+6,sa,6);
+            frame.ethernet=eth;frame.bytes=(uint16_t)(length+6);
+            if(!cb(ctx,&frame,at!=header,next==n))return -1;
+            at=next;
+        }
+        return 1;
+    }
+    SEEN(type<1536,RX_SEEN_ETHERTYPE);
+    uint8_t da[6],sa[6];
+    memcpy(da,m+4,6);memcpy(sa,m+16,6);
+    const uint16_t seq=le16(m+22);
+    const uint8_t tid=(fc&0x0080)?(uint8_t)(m[24]&15):0xffu;
+    uint8_t *eth=m+header-6;
+    memcpy(eth,da,6);memcpy(eth+6,sa,6);
+    struct aic8800_data_frame frame={.generation=d->wifi->association_generation,.ethernet=eth,
+        .bytes=(uint16_t)bytes,.encrypted=(uint8_t)!!decryption,.vif=d->wifi->vif,.ap_index=d->wifi->ap_index,
+        .sequence=seq,.tid=tid,.reorder=(uint8_t)((flags>>5)&1u)};
+    return cb(ctx,&frame,0,1)?1:-1;
+}
 enum aic8800_codec_result aic8800_data_response(struct aic8800_data *d,const void *owner,
     const struct aic8800_sdio_response *r,uint64_t now)
 {
@@ -347,14 +423,7 @@ enum aic8800_codec_result aic8800_data_response(struct aic8800_data *d,const voi
     unsigned amsdu=(fc&0x0080)&&(m[24]&0x80);
     header+=decryption==1?4:decryption==2||decryption==3?8:0;
     if(n<header+8)DROP(RX_DROP_LENGTH);
-    if(!(m[4]&1)){
-        d->rx_rate=rx_rate(p); /* unicast: group frames go at a basic rate */
-        const unsigned format=p[12]&15,ampdu=p[3]>>6;
-        if(!d->rx_mpdus||ampdu!=d->rx_ampdu_last)++d->rx_ampdus;
-        d->rx_ampdu_last=(uint8_t)ampdu;++d->rx_mpdus;d->rx_rate_sum+=d->rx_rate;d->rx_rssi_sum+=(int8_t)p[17];
-        if(fc&0x0800)++d->rx_retries;
-        d->rx_vector=p[12];d->rx_mcs=format<2?(uint8_t)(p[16]>>4):format<4?p[19]:format==4?p[21]:p[24];
-    }
+    record_rx_unicast_stats(d,p,m,fc);
     const int secured=d->wifi->target.security==AIC8800_WIFI_WPA2_PSK_CCMP;
     if(amsdu) {
         /* EAPOL is never accepted inside an aggregate. */
