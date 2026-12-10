@@ -30,7 +30,13 @@ struct histogram {
 static struct histogram histogram[SS_LAT_PHASES][8][SS_LAT_METRICS];
 static uint64_t phase_start[SS_LAT_PHASES], phase_end[SS_LAT_PHASES];
 static unsigned active_phase = SS_LAT_INIT;
-static uint64_t acquisitions[8][2], phase_acquisitions[SS_LAT_PHASES][8][2];
+/* Each core counts its lock acquisitions on every lock, so each core's counts fill one line of their own: packed,
+ * the counts of neighbouring cores shared lines, and which lines a core shared moved with every change to the
+ * data before them. */
+static struct {
+    uint64_t total[2], phase[SS_LAT_PHASES][2];
+} lock_counts[8] __attribute__((aligned(64)));
+_Static_assert(sizeof(lock_counts[0]) == 64, "one line per core");
 
 /* Bin zero contains zero. Positive bin endpoints subdivide [2^e, 2^(e+1))
  * into sixteen integer intervals. Exponents below four use singleton bins. */
@@ -73,7 +79,7 @@ void ss_latency_phase_set(unsigned phase)
 void ss_latency_phase_lock_counts(unsigned phase, unsigned core, uint64_t out[2])
 {
     for (unsigned lock = 0; lock < 2; ++lock)
-        out[lock] = phase < SS_LAT_PHASES && core < 8 ? phase_acquisitions[phase][core][lock] : 0;
+        out[lock] = phase < SS_LAT_PHASES && core < 8 ? lock_counts[core].phase[phase][lock] : 0;
 }
 void ss_latency_phase_bounds(uint64_t out[SS_LAT_PHASES][2])
 {
@@ -84,7 +90,7 @@ void ss_latency_phase_bounds(uint64_t out[SS_LAT_PHASES][2])
 void ss_latency_lock_counts(unsigned core, uint64_t out[2])
 {
     for (unsigned lock = 0; lock < 2; ++lock)
-        out[lock] = core < 8 ? acquisitions[core][lock] : 0;
+        out[lock] = core < 8 ? lock_counts[core].total[lock] : 0;
 }
 void ss_latency_phase_snapshot(struct ss_latency_phase_core out[SS_LAT_PHASES][8])
 {
@@ -515,9 +521,9 @@ void ss_latency_lock_acquired(unsigned core, unsigned lock, uint64_t start, uint
     /* Ownership already belongs to this core. Do not charge subsequent
      * acquisition counters or phase lookup to contention wait. */
     const uint64_t now = l->lock_depth[lock] ? 0 : ss_latency_now();
-    ++acquisitions[core][lock];
+    ++lock_counts[core].total[lock];
     unsigned p = interval_phase(start, 0);
-    if (p < SS_LAT_PHASES) ++phase_acquisitions[p][core][lock];
+    if (p < SS_LAT_PHASES) ++lock_counts[core].phase[p][lock];
     if (l->lock_depth[lock]++ == 0) {
         ss_latency_record_at(core, SS_LAT_LOCK_WAIT0 + 2 * lock, start, now, site);
         if (l->mask_active && now > start) l->span_wait += now - start;
