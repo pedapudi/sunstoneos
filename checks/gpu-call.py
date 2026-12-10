@@ -52,6 +52,8 @@ def main():
         run(['patch', '--batch', str(target)], data=(root / 'patches' / patch).read_text())
     run(['patch', '--batch', str(a.output / 'portASM.S')],
         data=(root / 'patches/freertos-gpu-call.patch').read_text())
+    kernel, kernel_includes, image_flags, kernel_flags = harness.scheduler_kernel(
+        a.freertos, a.output / 'kernel', a.output / 'portASM.S')
     # The fixture-only SVC returns the actual exception-origin mode. It never
     # changes the origin mode or elevates the task.
     start = (root / 'platform/qemu-smp/start.S').read_text()
@@ -70,16 +72,18 @@ def main():
              '-ffunction-sections', '-fdata-sections', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
              '-DINCLUDE_xTaskGetCurrentTaskHandle=1', '-DINCLUDE_xTaskGetSchedulerState=1',
              '-DconfigTASK_NOTIFICATION_ARRAY_ENTRIES=3']
-    for directory in [root / 'platform/qemu-smp', root / 'include', root / 'runtime/include',
+    flags += image_flags
+    for directory in [*kernel_includes, root / 'platform/qemu-smp', root / 'include', root / 'runtime/include',
                       a.freertos / 'include', a.output]:
         flags += ['-I', str(directory)]
     sources = [a.output / 'start.S', root / 'platform/qemu-smp/platform.c',
-               root / 'runtime/memory.c', a.freertos / 'tasks.c', a.freertos / 'queue.c',
-               a.freertos / 'list.c', a.output / 'port.c', a.output / 'portASM.S']
+               root / 'runtime/memory.c', a.freertos / 'list.c',
+               a.output / 'port.c', a.output / 'portASM.S', *kernel]
     objects = []
     for index, source in enumerate(sources):
         obj = a.output / f'common-{index}.o'
         extra = ['-DvApplicationIRQHandler=gpu_call_base_irq'] if source.name == 'platform.c' else []
+        extra += kernel_flags if source in kernel else []
         run([a.clang, *flags, *extra, '-c', source, '-o', obj])
         objects.append(obj)
     results = []

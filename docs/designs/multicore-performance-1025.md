@@ -8,7 +8,7 @@ The port sources are `patches/freertos-smp-c.patch`, `patches/freertos-smp-asm.p
 
 ## Measurement
 
-- [checks/smp-port-cost.py](../../checks/smp-port-cost.py) builds a two-core QEMU image and counts `INST_RETIRED` under `-icount shift=0`, on `cortex-a55` and `cortex-a76` cores: critical-section pairs, notifications, the same-core switch, cross-core round trips, an SGI to the sending core, one counter clock read, the tick wakes of an unpinned task (also in an image whose two cores have different types) and `__getreent` in an image built with the SMP newlib runtime.
+- The instruction counts of the plain FreeRTOS SMP kernel (critical-section pairs, notifications, the same-core switch, cross-core round trips, an SGI to the sending core, one counter clock read, the tick wakes of an unpinned task, `__getreent`) came from a two-core QEMU image under `-icount shift=0` on `cortex-a55` and `cortex-a76` cores. That kernel no longer exists, its check was removed, and the records are in `docs/evidence/multicore-performance-1025.jsonl`.
 - [checks/a733-smp-cached.py](../../checks/a733-smp-cached.py) `--count` runs the cached eight-core diagnostic in the instruction model and gives the median instructions, `SVC`, `DSB`, `DMB` and `ISB` per call and per IRQ. `--late-ticks 5` puts the counter five periods past the pending tick deadline while core 0 has no IRQ in progress. The model treats the timer PPI as level-sensitive, as the GIC does, and reports `CNTP_CTL_EL0.ISTATUS`.
 
 QEMU on an x86-64 host and the instruction model execute the real instructions but do not reproduce the Arm memory model, so neither can show a missing or misplaced barrier. The ordering arguments below rest on reasoning until a board session tests them.
@@ -41,7 +41,7 @@ One `DSB SY` stays before `MSR ICC_EOIR1_EL1`, so a handler's device write that 
 
 `prvYieldForTask` chooses the core running the lowest priority below the woken task's. An idle calling core, once chosen, keeps a tie against another idle core of its own type: its yield needs no SGI, and the task runs where its waker's data is cached. An idle core of another type still takes the tie, so an idle Cortex-A76 wins over an idle Cortex-A55. Ties between busy cores, and ties that the calling core does not hold, go to the last such core. Linux `select_idle_sibling` returns the target CPU when it is idle and its capacity fits.
 
-`configCORES_SHARE_TYPE(a, b)` names the cores of one type and defaults to all cores alike. `platform/a733-smp-cached/FreeRTOSConfig.h` defines it from `A733_SMP_A55_MASK` in `include/a733_smp_placement.h`, which every cached image includes; the cached and storage build identities hash that header. A task that may run on every core and is woken by the tick on core 0 still goes to idle core 7. The rule changes placement for tasks confined to one cluster, such as an application's tasks without an explicit placement, which stay on the A55 cores. The OS image's service tasks without an explicit placement run on core 0 alone.
+The partitioned kernel places a woken task by owner (`docs/designs/scheduler-partitioned.md`), so no wake-placement tie rule of the plain FreeRTOS SMP kernel applies. The tie rule above, with its `configCORES_SHARE_TYPE(a, b)` macro (the cores of one type, defaulting to all cores alike), was the placement of that removed kernel; its measurement is in `docs/evidence/multicore-performance-1025.jsonl`.
 
 ## Late ticks in up to three calls per IRQ
 

@@ -120,7 +120,7 @@ def main():
 
     configured = out / 'configured'
     done = subprocess.run([str(harness.CACHE / 'bin/cfg.sh'), str(ROOT), str(configured), '-DPython3_EXECUTABLE=' + sys.executable,
-                           '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DMIMUS_DIR=', '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_PARTITIONED_SCHEDULER=ON'],
+                           '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DMIMUS_DIR=', '-DSUNSTONE_A733_OS=ON'],
                           capture_output=True, text=True)
     assert done.returncode == 0, done.stdout[-600:] + done.stderr[-600:]
     listed = (configured / 'source-revision-targets.txt').read_text().split()

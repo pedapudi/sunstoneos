@@ -133,9 +133,7 @@ target_include_directories(a733-board-usb2-host PRIVATE "${board_root}/drivers/u
   "${board_root}/include" "${board_root}/runtime/include" "${FREERTOS_DIR}/include"
   "${storage_base}" "${TINYUSB_DIR}/src" "${TINYUSB_DIR}/src/host")
 list(APPEND board_sources "${FREERTOS_DIR}/event_groups.c" "${FREERTOS_DIR}/portable/MemMang/heap_5.c")
-if(SUNSTONE_PARTITIONED_SCHEDULER)
-  sunstone_scheduler_partitioned_sources(board_sources "${storage_base}")
-endif()
+sunstone_scheduler_partitioned_sources(board_sources "${storage_base}")
 add_executable(sunstone-a733-board EXCLUDE_FROM_ALL ${board_sources} $<TARGET_OBJECTS:a733-board-usb2-host>)
 target_include_directories(sunstone-a733-board PRIVATE "${board_build}")
 if(SUNSTONE_BOARD_USB2_IRQ)
@@ -211,10 +209,5 @@ file(WRITE "${board_build}/build-id.c" "const unsigned char a733_smp_build_id[32
 file(WRITE "${board_build}/build-id.txt" "${board_build_id}\n")
 target_sources(sunstone-a733-board PRIVATE "${board_build}/build-id.c")
 
-if(SUNSTONE_PARTITIONED_SCHEDULER)
-  sunstone_scheduler_partitioned_bind(sunstone-a733-board "${storage_base}")
-endif()
-if(SUNSTONE_PARTITIONED_SCHEDULER)
-  target_include_directories(a733-board-usb2-host BEFORE PRIVATE "${storage_base}/include")
-  target_compile_definitions(a733-board-usb2-host PRIVATE configSS_PARTITIONED_SCHEDULER=1)
-endif()
+sunstone_scheduler_partitioned_bind(sunstone-a733-board "${storage_base}")
+target_include_directories(a733-board-usb2-host BEFORE PRIVATE "${storage_base}/include")

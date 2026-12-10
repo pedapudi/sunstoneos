@@ -108,9 +108,11 @@ supervised eight-core board session, as
 
 ### Measured cost
 
-[checks/smp-port-cost.py](../checks/smp-port-cost.py) builds a two-core QEMU
-image with the port, task and privileged-task patches and counts
-`INST_RETIRED` under `-icount shift=0`, where the count is exact. Idle tasks
+A two-core QEMU image with the port, task and privileged-task patches of the
+plain FreeRTOS SMP kernel counted `INST_RETIRED` under `-icount shift=0`, where
+the count is exact. Neither that kernel nor its check (`checks/smp-port-cost.py`)
+exists any more; the SMP port calls the partitioned owner scheduler, and the
+records of the measurement are in `docs/evidence/multicore-performance-1025.jsonl`. Idle tasks
 wait in `WFI`, so an idle core retires almost no instructions. Each figure is
 the least of 16 samples, minus an empty region; the round trip is the mean of
 256. Cortex-A55 and Cortex-A76 models give identical counts. The base tree is
@@ -125,8 +127,8 @@ the integration branch before these changes.
 | Notification that wakes a higher-priority task on the same core, to its first instruction | 2,779 | 1,320 |
 | Cross-core notification round trip, instructions on both cores | 29,236 | 12,191 |
 
-The check fails if any operation retires more instructions than in the base
-result, or if the round trip falls by less than 30%; it fell by 58%. The
+The acceptance rule was that no operation retires more instructions than in the
+base result and that the round trip falls by at least 30%; it fell by 58%. The
 design's targets of 100 instructions for the EL1 pair, 180 for the EL0 pair and
 800 for the switch are not met. About 170 of the 296 instructions of the EL1
 pair are the four calls to `vPortRecursiveLock`, which keep their `configASSERT`
@@ -150,10 +152,6 @@ critical-section calls use the supervisor path for the mask.
 
 ```sh
 cache="$HOME/.cache/sunstoneos"
-python3 checks/smp-port-cost.py --output "$cache/evidence/smp-port-cost-base" \
-  --root <base source tree>
-python3 checks/smp-port-cost.py --output "$cache/evidence/smp-port-cost" \
-  --baseline "$cache/evidence/smp-port-cost-base/result.json"
 python3 checks/a733-smp-cached.py --evidence "$cache/evidence/smp-cached-count" \
   --image <a733-smp-cached-diagnostic.elf> --count
 ```
@@ -210,12 +208,12 @@ in a handler takes `SVC 117`. A handler that interrupted an EL0 task writes
 the register without `ISB`, an EL1 task writes it with `ISB`, and a core
 without a resumed task takes the supervisor call.
 
-In QEMU (`checks/smp-port-cost.py`), the EL1 cross-core round trip falls from
+In QEMU (the removed `checks/smp-port-cost.py`), the EL1 cross-core round trip falls from
 12,191 to 11,994 instructions and every other operation is unchanged. The new
 EL0 round trip rises from 14,127 to 14,169 instructions: the EL0 send path is
 5 instructions longer, and QEMU's lock-wait interleaving amplifies a longer
 send, as a control build with five no-ops in the base send path shows (EL0
-round trip 14,147, EL1 12,240). The check allows 24 instructions per EL0 send.
+round trip 14,147, EL1 12,240). The rule allowed 24 instructions per EL0 send.
 
 ### One cached base builds every cached eight-core image
 
@@ -239,6 +237,19 @@ stays bound to the identity it ran:
 | Cached diagnostic | `e377251e3653dc4d48a9066d26ae552aa2c3e6abbc7e9ed3d57793a3630acf1d` | `a84a36befd4d61e29e911b683faeb1e7f322048e120f23ad392fe10282237027` |
 | USB observer | `144491f5679836f651aabe0a84e91cee41e9057418266dfc89a96aa3dcd6b4f0` | `2c7773bfd399465a3def5f795bd45944f069913a4d7a9ab3f13e877cd4625458` |
 | Supervised observer | `83ea52a2b4a287cf53fd9a6e1fea572fba6236ee999ebb2360dbbd42a8b63206` | `fe89501ef8801cbd9d69aab3b1c6902e3d4ab9f2db64cd0b5b38c6b2d050f2aa` |
+
+## Each task keeps its own thread pointer
+
+A switch saves `TPIDR_EL0` in the second word of the saved X30 pair, which the
+upstream port leaves unused, and the restore writes it back: one `MRS` and one
+store when a task stops, one load and one `MSR` when one resumes. Exception
+entry and exit leave the register alone, as Linux does (`tls_thread_switch` in
+`arch/arm64/kernel/process.c`), because no EL1 code uses it.
+`pxPortInitialiseStack` gives each new task its thread-local block (the
+[application guide](application-guide.md#one-application-has-many-tasks)
+describes it) and puts the block's thread pointer, or 0 in an image without
+thread-local data, in the initial frame. Every linker script that links the port
+lays out the `.tdata` and `.tbss` template and defines its bounds.
 
 ## Concurrency evidence
 

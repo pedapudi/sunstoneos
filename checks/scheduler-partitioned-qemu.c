@@ -8,7 +8,6 @@
 #include <stdint.h>
 
 #ifdef SS_QEMU_DYNAMIC_LIFECYCLE
-_Static_assert(configSS_PARTITIONED_SCHEDULER == 1, "private admission");
 _Static_assert(configSUPPORT_DYNAMIC_ALLOCATION == 1, "real heap lifecycle");
 static StaticTask_t lifecycle_control_state, reusable_state;
 static StackType_t lifecycle_control_stack[4096], reusable_stack[1024];
@@ -84,7 +83,6 @@ void kernel_main(void)
     platform_panic("scheduler returned", 0);
 }
 #else
-_Static_assert(configSS_PARTITIONED_SCHEDULER == 1, "exercise the private fork");
 _Static_assert(configNUMBER_OF_CORES == 8, "exercise every owner");
 #define ROUNDS 64U
 /* The local-wake phase (ROUNDS wakes of a receiver on a busy home core with an idle eligible peer, each followed by one tick of delay) is
