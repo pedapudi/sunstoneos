@@ -1194,3 +1194,23 @@ void aic8800_transport_fault_receive(struct aic8800_sdio_transport *t,const void
     if(t&&owner&&t->receive_owner==owner&&!t->entered&&t->state==AIC8800_TRANSPORT_RUNTIME)
         fail(t,AIC8800_TRANSPORT_MESSAGE_ERROR);
 }
+/* The in-place pair needs no idle transport: the worker's request is the transfer's own buffer, which no transfer has
+ * borrowed while room is nonzero, and the transport takes packed frames at its next step (admit, RUNTIME_STEP). */
+static int data_open(const struct aic8800_sdio_transport *t)
+{
+    return t&&t->initialized&&!t->entered&&t->state==AIC8800_TRANSPORT_RUNTIME&&t->data&&
+        (!t->supplicant||t->supplicant->state==AIC8800_SUPPLICANT_AUTHORIZED);
+}
+unsigned aic8800_transport_data_room(const struct aic8800_sdio_transport *t)
+{return data_open(t)?aic8800_data_room(t->data):0u;}
+uint8_t *aic8800_transport_data_reserve(struct aic8800_sdio_transport *t,size_t bytes)
+{return data_open(t)?aic8800_data_reserve(t->data,t,bytes):NULL;}
+int aic8800_transport_data_commit(struct aic8800_sdio_transport *t,size_t bytes,unsigned ac,uint64_t deadline)
+{
+    return data_open(t)&&deadline<=t->deadline&&
+        aic8800_data_commit(t->data,t,bytes,t->card->host->last_now,deadline,ac);
+}
+void aic8800_transport_data_flush(struct aic8800_sdio_transport *t)
+{
+    if(runtime_idle(t)&&t->data&&t->data->state==AIC8800_DATA_REQUEST){t->phase=RUNTIME_STEP;t->wait_until=0;}
+}

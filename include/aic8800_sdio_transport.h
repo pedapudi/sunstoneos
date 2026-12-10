@@ -243,6 +243,14 @@ int aic8800_transport_send_data_ahead(struct aic8800_sdio_transport *, const uin
 /* As aic8800_transport_send_data_ahead, in access category ac (aic8800_data_send_class). */
 int aic8800_transport_send_data_class(struct aic8800_sdio_transport *,const uint8_t *,size_t,int ahead,unsigned ac,uint64_t);
 int aic8800_transport_take_data_result(struct aic8800_sdio_transport *, struct aic8800_data_result *);
+/* In-place sending (aic8800_data_reserve and aic8800_data_commit) for the owner's network stack, with the gates of
+ * aic8800_transport_send_data_class except an idle transport: room is 0 before the supplicant authorizes the port.
+ * The commit's frame leaves by deadline or is dropped (aic8800_data_expire). Flush starts the packed frames' transfer
+ * at once when the transport is between steps; otherwise its next step takes them. */
+unsigned aic8800_transport_data_room(const struct aic8800_sdio_transport *);
+uint8_t *aic8800_transport_data_reserve(struct aic8800_sdio_transport *, size_t bytes);
+int aic8800_transport_data_commit(struct aic8800_sdio_transport *, size_t bytes, unsigned ac, uint64_t deadline);
+void aic8800_transport_data_flush(struct aic8800_sdio_transport *);
 /* Copy RX before generic consume; generation identifies its association. This
  * view remains inspectable after FAULT, but grants no current send authority. */
 int aic8800_transport_peek_data(const struct aic8800_sdio_transport *, struct aic8800_data_frame *);
