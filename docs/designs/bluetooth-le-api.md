@@ -279,4 +279,8 @@ Report Map. The client also runs discovery and subscription after reconnect.
 
 `apps/bluetooth-hid-check` exercises both pairing roles and HID Report
 Protocol. It saves and reloads a bond through the SDK file API on a
-RAM-backed FAT32 volume for the read-only returning session.
+RAM-backed FAT32 volume for the read-only returning session. A board run
+qualified Just Works in both roles and encrypted reconnect with the reloaded
+bond. BlueZ emulated the keyboard and mouse. Physical HID peripherals and bond
+persistence across a board restart still need qualification.
+[Radio evidence](../evidence/radio.jsonl)
