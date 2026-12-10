@@ -10,15 +10,24 @@
 #include <errno.h>
 #include <string.h>
 
+void *sunstone_net_memory(size_t bytes);
+void sunstone_net_memory_release(void *memory);
+
 struct job {
     struct job *next;
     struct ssh_file_request request;
     struct job *handle;          /* reserved close for a successful open */
     TaskHandle_t waiter;
     unsigned notify_index;
-    bool done, canceled;
+    bool done, canceled, owns_extent;
     long result;
 };
+
+static void release_job(struct job *j)
+{
+    if (j->owns_extent) sunstone_net_memory_release(j);
+    else vPortFree(j);
+}
 
 static struct ssh_files *mount;
 static TaskHandle_t worker, stop_waiter;
@@ -139,12 +148,15 @@ static int post(const struct ssh_file_request *r, bool borrowed, struct job **ou
     size_t b = !borrowed && r->path2 ? strlen(r->path2) + 1 : 0;
     if (a > SIZE_MAX - sizeof(struct job) || b > SIZE_MAX - sizeof(struct job) - a ||
         data > SIZE_MAX - sizeof(struct job) - a - b) return -ENOMEM;
-    struct job *j = pvPortMalloc(sizeof *j + a + b + data);
+    /* Copied paths and stream buffers share a kernel-owned extent with their ticket. Synchronous calls
+     * borrow their operands, so only their small ticket needs space on the RTOS heap. */
+    bool staged = a || b || data;
+    struct job *j = staged ? sunstone_net_memory(sizeof *j + a + b + data) : pvPortMalloc(sizeof *j);
     if (!j) return -ENOMEM;
-    *j = (struct job){ .request = *r, .waiter = waiter, .notify_index = index };
+    *j = (struct job){ .request = *r, .waiter = waiter, .notify_index = index, .owns_extent = staged };
     if (opens(r->op)) {
         j->handle = pvPortMalloc(sizeof *j->handle);
-        if (!j->handle) { vPortFree(j); return -ENOMEM; }
+        if (!j->handle) { release_job(j); return -ENOMEM; }
         *j->handle = (struct job){ .request.op = r->op == SSH_FILE_OPEN ? SSH_FILE_CLOSE : SSH_FILE_CLOSEDIR,
                                    .canceled = true };
     }
@@ -161,7 +173,7 @@ static int post(const struct ssh_file_request *r, bool borrowed, struct job **ou
     taskEXIT_CRITICAL();
     if (rc) {
         if (j->handle) vPortFree(j->handle);
-        vPortFree(j);
+        release_job(j);
         return rc;
     }
     *out = j;
@@ -195,7 +207,7 @@ static int poll(void *unused, void *ticket, struct ssh_file_request *out, long *
     if (bytes && (!out || !out->data || bytes > out->bytes)) *result = -ENOBUFS;
     else if (bytes && out->data != j->request.data) memcpy(out->data, j->request.data, bytes);
     if (out) out->st = j->request.st;
-    vPortFree(j);
+    release_job(j);
     return 1;
 }
 
@@ -224,7 +236,7 @@ static void cancel(void *unused, void *ticket)
     if (done && opens(j->request.op) && j->result >= 0)
         abandon_locked((int)j->result, j->request.op == SSH_FILE_OPENDIR);
     taskEXIT_CRITICAL();
-    if (done) vPortFree(j);
+    if (done) release_job(j);
     xTaskNotifyGive(worker);
 }
 
@@ -250,7 +262,7 @@ static void serve(struct job *j)
     if (!discard) xTaskNotifyGiveIndexed(j->waiter, j->notify_index);
     taskEXIT_CRITICAL();
     if (unused) vPortFree(unused);
-    if (discard) vPortFree(j);
+    if (discard) release_job(j);
 }
 
 void os_ssh_file_worker(void *unused)
@@ -397,9 +409,6 @@ static struct {
     size_t pool_bytes;
     bool registered, mounted;
 } card;
-
-void *sunstone_net_memory(size_t bytes);
-void sunstone_net_memory_release(void *memory);
 
 static int release_card(void)
 {
