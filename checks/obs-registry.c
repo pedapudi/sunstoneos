@@ -7,6 +7,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef SS_OBS_TEST_PORT_HEAP
+#include "FreeRTOS.h"
+#include "task.h"
+_Alignas(16) uint8_t ucHeap[configTOTAL_HEAP_SIZE];
+static pthread_mutex_t heap_lock = PTHREAD_MUTEX_INITIALIZER;
+void vTaskSuspendAll(void) { assert(!pthread_mutex_lock(&heap_lock)); }
+BaseType_t xTaskResumeAll(void) { assert(!pthread_mutex_unlock(&heap_lock)); return pdFALSE; }
+void vPortEnterCritical(void) { vTaskSuspendAll(); }
+void vPortExitCritical(void) { (void)xTaskResumeAll(); }
+void host_assert_failed(const char *file, unsigned line)
+{ fprintf(stderr,"kernel assertion at %s:%u\n",file,line); abort(); }
+#endif
 
 static pthread_mutex_t directory = PTHREAD_MUTEX_INITIALIZER;
 void os_obs_directory_lock(void) { assert(!pthread_mutex_lock(&directory)); }
@@ -65,6 +77,10 @@ static void sample_and_schema(void)
 
     struct ss_obs_reader reader = {0};
     assert(!ss_obs_open(w.id, &reader));
+#ifdef SS_OBS_TEST_PORT_HEAP
+    assert((uintptr_t)reader.object >= (uintptr_t)ucHeap &&
+           (uintptr_t)reader.object < (uintptr_t)ucHeap + sizeof ucHeap);
+#endif
     struct ss_obs_buf desc = buffer(&reader, true), values = buffer(&reader, false);
     assert(!ss_obs_schema(&reader, &desc));
     struct ss_obs_schema_info *schema = desc.data;
@@ -124,6 +140,14 @@ static void dynamic_sizes(void)
     assert(ss_app_obs_register("overflow", &(struct ss_obs_schema){&too_large,1}, &w) == -EOVERFLOW);
     const struct ss_obs_field bad_unit = {.name="s",.unit="mV\n"};
     assert(ss_app_obs_register("bad-unit", &(struct ss_obs_schema){&bad_unit,1}, &w) == -EINVAL);
+#ifdef SS_OBS_TEST_PORT_HEAP
+    /* The real shared heap refuses a snapshot larger than its physical span.
+     * Partial registration releases its header, schema and pathname. */
+    size_t before = xPortGetFreeHeapSize();
+    const struct ss_obs_field cannot_fit = {.name="s",.type=SS_OBS_STRING,.max_bytes=sizeof ucHeap};
+    assert(ss_app_obs_register("oversize",&(struct ss_obs_schema){&cannot_fit,1},&w) == -ENOMEM);
+    assert(!w.id && xPortGetFreeHeapSize() == before);
+#endif
     enum { count=137 };
     struct ss_obs_field f[count];
     struct ss_obs_value value[count];
