@@ -11,6 +11,9 @@ import shutil
 import subprocess
 import tarfile
 
+from elftools.elf.elffile import ELFFile
+from elftools.elf.constants import SH_FLAGS
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 HOST = runpy.run_path(str(ROOT / 'tools/gpu-vulkan.py'))
@@ -32,6 +35,7 @@ OPTIONS = (
 CC = Path('/usr/bin/clang-21')
 CXX = Path('/usr/bin/clang++-21')
 AR = Path('/usr/bin/llvm-ar-21')
+LLD = HOST['CACHE'] / 'host/usr/lib/llvm-21/bin/ld.lld'
 
 
 def call(args, *, env=None, cwd=None):
@@ -70,8 +74,7 @@ def cross_file(path, newlib, smp):
          '-idirafter', str(ROOT / 'include'), '-include', 'alloca.h']
     cxx = ['-isystem', str(sysroot / 'include/c++/14.3.1'),
            '-isystem', str(sysroot / 'include/c++/14.3.1/aarch64-none-elf'), *c]
-    lld = HOST['CACHE'] / 'host/usr/lib/llvm-21/bin/ld.lld'
-    link = ['--target=aarch64-none-elf', '--ld-path=' + str(lld), '-nostdlib',
+    link = ['--target=aarch64-none-elf', '--ld-path=' + str(LLD), '-nostdlib',
             '-L' + str(target_lib), '-L' + str(sysroot / 'lib'), '-L' + str(gcc_lib)]
     path.write_text(f"""[binaries]
 c = {str(CC)!r}
@@ -108,6 +111,32 @@ def prepare(source, build_id):
     for file in sorted((HERE / 'winsys').glob('pvr_sunstone*')):
         shutil.copyfile(file, destination / file.name)
     (destination / 'pvr_sunstone_build_id.h').write_text(f'#define PVR_SUNSTONE_BUILD_ID "{build_id}"\n')
+
+
+def link_driver(build, target):
+    # Generated Vulkan dispatch tables name implementations through weak
+    # references. Expose definitions from every archive member before GC.
+    obj = target / 'mesa-vulkan.o'
+    call([LLD, '-r', '--gc-sections', '-u', 'vk_icdGetInstanceProcAddr',
+          '-u', 'vk_icdNegotiateLoaderICDInterfaceVersion', '-u', 'vk_icdGetPhysicalDeviceProcAddr',
+          '--whole-archive', build / DRIVER, '--no-whole-archive', '-o', obj])
+    archive = target / 'libsunstone_mesa_sdk.a'
+    call([AR, 'rcs', archive, obj])
+    size = dict(text=0, rodata=0, data=0, bss=0)
+    with obj.open('rb') as stream:
+        elf = ELFFile(stream)
+        assert elf['e_machine'] == 'EM_AARCH64' and elf['e_type'] == 'ET_REL'
+        for section in elf.iter_sections():
+            flags = section['sh_flags']
+            if flags & SH_FLAGS.SHF_ALLOC:
+                kind = ('bss' if section['sh_type'] == 'SHT_NOBITS' else
+                        'text' if flags & SH_FLAGS.SHF_EXECINSTR else
+                        'data' if flags & SH_FLAGS.SHF_WRITE else 'rodata')
+                size[kind] += section['sh_size']
+        symbols = elf.get_section_by_name('.symtab')
+        assert symbols.get_symbol_by_name('pvr_rogue_CreateGraphicsPipelines')
+        assert symbols.get_symbol_by_name('vk_icdGetInstanceProcAddr')
+    return archive, size
 
 
 def main():
@@ -157,8 +186,11 @@ def main():
         cross_file(ini, args.newlib.resolve(), args.smp_newlib.resolve())
         call([VENV / 'bin/meson', 'setup', build, source, '--cross-file', ini, *OPTIONS], env=env)
     call([VENV / 'bin/ninja', '-C', build, '-j', args.jobs, DRIVER], env=env)
-    (out / 'artifacts.json').write_text(json.dumps({'archive': str(build / DRIVER),
-                                                   'headers': str(source / 'include')}, indent=2) + '\n')
+    archive, size = link_driver(build, target)
+    description = {'archive': str(archive), 'headers': str(source / 'include'), 'build_id': build_id,
+                   'linked_driver_bytes': size}
+    (out / 'artifacts.json').write_text(json.dumps(description, indent=2) + '\n')
+    print(' '.join(f'{section}={count}' for section, count in size.items()))
     print(out / 'artifacts.json')
 
 
