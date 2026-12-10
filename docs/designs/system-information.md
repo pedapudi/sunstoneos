@@ -109,6 +109,11 @@ interrupt counts, outer interrupt time and task inventory. A task that can run o
 whole-task CPU percentage. Its observed core 0 ticks remain available. The radio timeline samples core 0
 with a private cursor. The benchmark IRQ recorder retains its diagnostic bins.
 The comparison build sets `SUNSTONE_SYSINFO_NO_RT_TASK_TIME=OFF` to measure the cost of charging every core.
+The measurement on cores 1–7 exceeds the 1 µs wake allowance with that build. The retained configuration
+also exceeds the allowance on cores 2, 6 and 7 without a reader and on cores 3, 5 and 7 with `top` sampling
+every 10 ms. Core 6 has the largest no-reader increase (1.917 µs). With the reader, core 5 increases by
+4.792 µs. Both operating conditions remain outside real-time qualification. [Matched board runs](../evidence/sysinfo-latency.jsonl)
+
 [Scheduler](../../kernel/scheduler/freertos.c) · [Accounting](../../runtime/obs-account.c) · [Radio cursor](../../apps/os/core_load.c)
 
 Each core writes one aligned accounting line containing sequence, running task ID, switch-in tick, IRQ ticks in
