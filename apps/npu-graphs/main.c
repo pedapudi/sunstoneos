@@ -111,6 +111,30 @@ static void clock_words(uint64_t *a, uint64_t *b, uint64_t *c)
         for (unsigned i = 0; i < 7; ++i) { const char *at = strstr(line, keys[i]); if (at) v[i] = strtoul(at + strlen(keys[i]), NULL, 10); }
     *a = v[0] | v[1] << 16 | v[6] << 32 | v[4] << 40; *b = v[2] | v[3] << 16 | v[5] << 32; *c = 1;
 }
+#if defined(NPU_GRAPHS_IDLE) || defined(NPU_GRAPHS_JOINED)
+/* One job, submitted when the one before has been released; the counter ticks from submit to the observed completion. */
+static uint32_t timed_job(struct ss_npu_queue *q, ss_npu_handle h, unsigned n)
+{
+    struct ss_npu_fence fence;
+    int r;
+    const uint64_t t0 = ss_counter_ticks();
+    while ((r = ss_npu_queue_submit(q, h, (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &fence)) == 0) ss_progress();
+    if (r < 0) queue_fault(31, n);
+    while ((r = ss_npu_queue_status(q, fence)) == 0) if (ss_live() < 0) queue_fault(32, n);
+    if (r < 0) queue_fault(33, n);
+    const uint32_t ticks = (uint32_t)(ss_counter_ticks() - t0);
+    if (ss_npu_queue_release(q, fence) != 1) queue_fault(34, n);
+    return ticks;
+}
+#endif
+#if defined(NPU_GRAPHS_JOINED) && (defined(NPU_GRAPHS_IDLE) || defined(NPU_GRAPHS_QUEUE_LAT))
+#error "the joined image's gap words, the idle study and the latency study share the receipt's padding"
+#endif
+#ifdef NPU_GRAPHS_JOINED
+/* The joined image's padding: word 0 is 0 (no latency study), then the marker and the ticks of one job after a
+ * JOINED_GATED_GAP_US gap before the sweep, and of one after the sweep. */
+#define GAPS_MARKER UINT32_C(0x53504147) /* "GAPS" */
+#endif
 #ifdef NPU_GRAPHS_IDLE
 #ifdef NPU_GRAPHS_QUEUE_LAT
 #error "the idle study and the latency study share the receipt's padding"
@@ -124,20 +148,6 @@ static void clock_words(uint64_t *a, uint64_t *b, uint64_t *c)
 #define IDLE_PHASE_US 3200000u
 #endif
 _Static_assert(2 + IDLE_GROUPS * IDLE_JOBS + 5 + 4 <= (NPU_GRAPHS_BYTES - 1280) / 4, "the idle words fit the padding");
-/* One job, submitted when the one before has been released; the counter ticks from submit to the observed completion. */
-static uint32_t idle_job(struct ss_npu_queue *q, ss_npu_handle h, unsigned n)
-{
-    struct ss_npu_fence fence;
-    int r;
-    const uint64_t t0 = ss_counter_ticks();
-    while ((r = ss_npu_queue_submit(q, h, (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &fence)) == 0) ss_progress();
-    if (r < 0) queue_fault(31, n);
-    while ((r = ss_npu_queue_status(q, fence)) == 0) if (ss_live() < 0) queue_fault(32, n);
-    if (r < 0) queue_fault(33, n);
-    const uint32_t ticks = (uint32_t)(ss_counter_ticks() - t0);
-    if (ss_npu_queue_release(q, fence) != 1) queue_fault(34, n);
-    return ticks;
-}
 #endif
 static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
 {
@@ -187,6 +197,14 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
 #ifdef NPU_GRAPHS_QUEUE_REPEAT
     int acquired_now;
 #endif
+#ifdef NPU_GRAPHS_JOINED
+    /* One job after an idle gap before the sweep, and one after the sweep (below): each starts from the gated state if the
+     * power owner gated during its gap. With the gap before the first joined job they show where gating holds. */
+    uint32_t gap_words[4] = {0, GAPS_MARKER, 0, 0};
+    (void)timed_job(q, h, 0);
+    ss_wait_until(ss_counter_ticks() / 24 + JOINED_GATED_GAP_US);
+    gap_words[2] = timed_job(q, h, 1);
+#endif
     clock_words(&receipt.reserved[0], &receipt.reserved[1], &receipt.reserved[2]);   /* before the sweep */
     receipt.start = ss_counter_ticks();
 #ifdef NPU_GRAPHS_QUEUE_LAT
@@ -226,12 +244,12 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
         uint32_t *ticks = words + 2, *bounds = ticks + IDLE_GROUPS * IDLE_JOBS, *jobs = bounds + 5;
         const uint64_t origin_us = receipt.start / 24;
         words[1] = IDLE_MARKER;
-        (void)idle_job(q, h, 0);   /* the clocks are on and the caches warm before the first group */
+        (void)timed_job(q, h, 0);   /* the clocks are on and the caches warm before the first group */
         for (unsigned g = 0; g < IDLE_GROUPS; ++g)
             for (unsigned n = 0; n < IDLE_JOBS; ++n) {
                 if (gaps_us[g]) ss_wait_until(ss_counter_ticks() / 24 + gaps_us[g]);
                 ss_progress();
-                ticks[g * IDLE_JOBS + n] = idle_job(q, h, g * IDLE_JOBS + n);
+                ticks[g * IDLE_JOBS + n] = timed_job(q, h, g * IDLE_JOBS + n);
             }
         while (!ss_clock_ready() || ss_throttled()) {
             if (ss_live() < 0) queue_fault(35, 0);
@@ -246,7 +264,7 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
                 ss_wait_until(at);
                 ss_progress();
                 if (ss_live() < 0) queue_fault(36, p);
-                if (clocks_on[p]) { (void)idle_job(q, h, jobs[p]); ++jobs[p]; }
+                if (clocks_on[p]) { (void)timed_job(q, h, jobs[p]); ++jobs[p]; }
             }
             bounds[p + 1] = (uint32_t)(at - origin_us);
         }
@@ -318,6 +336,11 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
     }
     const unsigned sweeps = records;
     clock_words(&receipt.reserved[3], &receipt.reserved[4], &receipt.reserved[5]);   /* after the sweep */
+#ifdef NPU_GRAPHS_JOINED
+    ss_wait_until(ss_counter_ticks() / 24 + JOINED_GATED_GAP_US);
+    gap_words[3] = timed_job(q, h, 2);
+    memcpy(receipt.padding, gap_words, sizeof(gap_words));
+#endif
 #ifndef NPU_GRAPHS_QUEUE_NO_LINK
     /* The link: only handle 1 has its input written. Handle 2 runs after it and reads handle 1's output as its input, so its
      * output equals the reference only if the link was made (its own input was never written and is zero). Record i holds
