@@ -5,12 +5,14 @@ import hashlib
 import json
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
-from harness import Image, skip_crumbs
+from harness import Image, skip_crumbs, map_segments
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_SP, UC_ARM64_REG_LR, UC_ARM64_REG_PC
 
 # Linked image sources whose paths are not named by the boundary model.
 CHECK_INPUTS = ('drivers/gpu/gpu_queue.c',)
+SCRATCH = 0x50000000
+
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--profile', 'os', '--output', '{output}']]
 
 p = argparse.ArgumentParser(description=__doc__)
@@ -41,9 +43,7 @@ results = []
 for case in (('retire', 'close-busy', 'critical-during-close') if a.profile == 'os' else
              ('power-pending', 'power-failed', 'power-ready')):
     uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
-    uc.mem_map(0x41000000, 0x1200000); uc.mem_map(0x80000000, 0x10000)
-    for address, data in image.parts:
-        if data: uc.mem_write(address, data)
+    map_segments(uc, image.segments, extra=((SCRATCH, 0x10000),))
     skip_crumbs(uc, image)
     def put(address, value, size=4): uc.mem_write(address, int(value).to_bytes(size, 'little'))
     def get(address, size=4): return int.from_bytes(uc.mem_read(address, size), 'little')
@@ -53,10 +53,10 @@ for case in (('retire', 'close-busy', 'critical-during-close') if a.profile == '
         uc.reg_write(UC_ARM64_REG_X0, value & ((1 << 64) - 1))
         uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_LR))
     def call(name, *args, unit=None):
-        uc.reg_write(UC_ARM64_REG_SP, 0x8000f000); uc.reg_write(UC_ARM64_REG_LR, 0x80000000)
+        uc.reg_write(UC_ARM64_REG_SP, SCRATCH + 0xf000); uc.reg_write(UC_ARM64_REG_LR, SCRATCH)
         for i, value in enumerate(args): uc.reg_write(UC_ARM64_REG_X0 + i, value)
-        uc.emu_start(image.address(name, unit), 0x80000000, count=2000000)
-        assert uc.reg_read(UC_ARM64_REG_PC) == 0x80000000, 'instruction budget exhausted'
+        uc.emu_start(image.address(name, unit), SCRATCH, count=2000000)
+        assert uc.reg_read(UC_ARM64_REG_PC) == SCRATCH, 'instruction budget exhausted'
         return uc.reg_read(UC_ARM64_REG_X0)
     # The modeled service publishes progress at virtual times listed in 'events'. An event
     # wait returns at once when the sequence changed before it armed, wakes at the first

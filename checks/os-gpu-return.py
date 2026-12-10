@@ -13,7 +13,9 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
-from harness import machine as harness_machine, Image, save, skip_crumbs
+from harness import machine as harness_machine, Image, save, skip_crumbs, map_segments
+SCRATCH = 0x50000000
+
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
 
 p=argparse.ArgumentParser(description=__doc__)
@@ -59,9 +61,8 @@ if a.case:
     assert set(a.case)<=set(cases)
     cases=a.case
 for case in cases:
-    u=harness_machine();u.mem_map(0x41000000,0x1200000);u.mem_map(0x80000000,0x10000)
-    for address,data in image.parts:
-        if data:u.mem_write(address,data)
+    u=harness_machine()
+    map_segments(u, image.segments, extra=((SCRATCH, 0x10000),))
     skip_crumbs(u,image)
     u.mem_map(0x02050000,0x1000)  # WDT0: the live supervisor restarts the host-armed watchdog.
     def put(address,value,n=4):u.mem_write(address,int(value).to_bytes(n,'little'))
@@ -143,10 +144,10 @@ for case in cases:
         else:raise AssertionError(name)
     u.hook_add(UC_HOOK_CODE,hook)
     def invoke(name,*args):
-        u.reg_write(UC_ARM64_REG_SP,0x8000f000);u.reg_write(UC_ARM64_REG_LR,0x80000000)
+        u.reg_write(UC_ARM64_REG_SP,SCRATCH + 0xf000);u.reg_write(UC_ARM64_REG_LR,SCRATCH)
         for i,value in enumerate(args):u.reg_write(UC_ARM64_REG_X0+i,value)
-        u.emu_start(image.address(name),0x80000000,count=2000000)
-        assert state['exit'] is not None or u.reg_read(UC_ARM64_REG_PC)==0x80000000,(case,'budget exhausted')
+        u.emu_start(image.address(name),SCRATCH,count=2000000)
+        assert state['exit'] is not None or u.reg_read(UC_ARM64_REG_PC)==SCRATCH,(case,'budget exhausted')
         return u.reg_read(UC_ARM64_REG_X0)
     if case in ('recognition-cutoff','finalizing-window','finalizing-expired'):
         state['time']=56000000 if case=='finalizing-window' else 57000000 if case=='finalizing-expired' else 55000000
@@ -168,11 +169,11 @@ for case in cases:
         assert struct.unpack('<8Q',raw[:64])==(0x3152475033333741,report_version,64,epoch,generation,render_jobs + (0 if zero_jobs else 7),63,report_value)
         assert struct.unpack_from('<4Q',raw,64)==(19,7,3,1000030), 'Counters must be copied after suspension'
         (a.output/(case+'-gpu-report.bin')).write_bytes(raw)
-        text=b'MODEL ONLY GPU application output\n';u.mem_write(0x80001000,text)
+        text=b'MODEL ONLY GPU application output\n';u.mem_write(SCRATCH + 0x1000,text)
         state['time']=57000000 if case=='begin-expired' else 56000000
         if case!='begin-expired':invoke('os_cpu_return_supervise')
         # ss_finish's record is the one admission published (os_result_memory, apps/os/application.c), here in scratch.
-        result_address=0x80004000
+        result_address=SCRATCH + 0x4000
         put(image.address('published','/apps/os/application.c'),result_address,8)
         put(image.address('published_capacity','/apps/os/application.c'),len(text),8)
         fixed=image.address('ss_result_record')   # names the published record (status SS_RESULT_PUBLISHED)
@@ -180,7 +181,7 @@ for case in cases:
         sf(result_address,'ss_result','magic',0x31544c5553455241,8)
         sf(result_address,'ss_result','status',1,8)
         sf(result_address,'ss_result','payload_bytes',len(text),8)
-        invoke('os_cpu_return_begin',0x80001000,len(text))
+        invoke('os_cpu_return_begin',SCRATCH + 0x1000,len(text))
         assert state['exit']==(0x738 if case=='begin-expired' else None),(case,state)
         assert bool(invoke('os_cpu_return_requested'))==(case!='begin-expired')
         (a.output/(case+'-result.bin')).write_bytes(u.mem_read(result_address,56))

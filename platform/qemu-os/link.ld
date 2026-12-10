@@ -7,12 +7,13 @@ MEMORY {
     CODE (rx) : ORIGIN = 0x41000000, LENGTH = 2M
     RAM (rw) : ORIGIN = 0x41200000, LENGTH = 10M
     TABLES (rw) : ORIGIN = 0x41c00000, LENGTH = 2M
+    APP (rwx) : ORIGIN = 0x80000000, LENGTH = 0x80000000
 }
 SECTIONS {
-    .text : { KEEP(*(.text.boot)) KEEP(*(.text.vectors)) *(.text*) } > CODE
-    .rodata : { *(.rodata*) } > CODE
+    .text : { KEEP(*(.text.boot)) KEEP(*(.text.vectors)) *(EXCLUDE_FILE(*libsunstone-app.a:*) .text*) } > CODE
+    .rodata : { *(EXCLUDE_FILE(*libsunstone-app.a:*) .rodata*) } > CODE
     __ram_start = ORIGIN(RAM);
-    .data : { *(.data*) } > RAM
+    .data : { *(EXCLUDE_FILE(*libsunstone-app.a:*) .data*) } > RAM
     /* Weak references to absent functions load their address from here; without a place the linker puts the
      * orphan after the table block, which EL1 cannot read. */
     .got : { *(.got*) } > RAM
@@ -24,7 +25,7 @@ SECTIONS {
     } > RAM
     .bss (NOLOAD) : ALIGN(64) {
         __bss_start = .;
-        *(.bss*) *(COMMON)
+        *(EXCLUDE_FILE(*libsunstone-app.a:*) .bss*) *(EXCLUDE_FILE(*libsunstone-app.a:*) COMMON)
         . = ALIGN(16);
         __bss_end = .;
     } > RAM
@@ -39,5 +40,14 @@ SECTIONS {
         __heap_end = .;
     } > RAM
     .tables (NOLOAD) : ALIGN(4096) { *(.tables) } > TABLES
+    /* The application image area, as the A733 OS link script places it (apps/os/sealed-link.patch): the application's
+     * objects, which checks/qemu-os-boot.py links as libsunstone-app.a, in their own 2 MiB blocks from 0x80000000. */
+    .app_text : { __app_image_start = .; *libsunstone-app.a:*(.text .text.*) } > APP
+    .app_rodata : ALIGN(0x200000) { __app_rodata_start = .; *libsunstone-app.a:*(.rodata .rodata.*) } > APP
+    .app_data : ALIGN(0x200000) { __app_data_start = .; *libsunstone-app.a:*(.data .data.*) } > APP
+    .app_bss (NOLOAD) : ALIGN(64) {
+        __app_bss_start = .; *libsunstone-app.a:*(.bss .bss.* COMMON) __app_bss_end = .;
+        . = ALIGN(0x200000); __app_image_end = .;
+    } > APP
     /DISCARD/ : { *(.comment) *(.eh_frame*) *(.note*) }
 }
