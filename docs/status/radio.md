@@ -42,7 +42,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-25 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+31 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -66,9 +66,15 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796747141052374431-c4c9e84d` | 2026-12-08 | 3-1 | `20ab705efeed` | returned | failed | run_total 25.347 s |
 | `1796747268403234937-2074617f` | 2026-12-08 | 3-1 | `17611547593e` | returned | failed | run_total 34.524 s |
 | `1796886247402774358-bb878b7e` | 2026-12-09 | 3-1 | `8a411e916794` | returned | passed | run_total 37.322 s, body_bytes 9e+07 B, throughput 117.7 Mbit/s, tcp_duplicate_segments 4, reorder_copies_dropped 0 |
+| `1796888342565645055-e2517f77` | 2026-12-10 | 3-1 | `f744a7ca809b` | returned | passed | run_total 57.252 s, throughput 201 Mbit/s, segments 106973, retransmitted_segments 0 |
 | `1796889884602105660-0be27cca` | 2026-12-10 | 3-1 | `9c0fe39ed981` | returned | passed | run_total 20.06 s, hci_version 13, lmp_version 13, manufacturer 2875 raw, acl_mtu 1021 bytes, acl_packets 9, sco_mtu 255 bytes, sco_packets 4, le_supported 1, address_present 1, open_to_ready_us 38318 us, firmware_seen_us 1.15389e+07 us, unsolicited 0, pm2_function 15 raw, normal_return 1 |
 | `1796890370817918806-f8e67c4c` | 2026-12-10 | 3-1 | `fa72163e9fc2` | returned | passed | run_total 41.09 s, inquiry_reports 0, inquiry_distinct 0, le_reports 61, le_distinct 16, le_rssi_below_minus80 2, le_rssi_minus80_to_minus71 9, le_rssi_minus70_to_minus51 3, le_rssi_minus50_to_minus31 2, overflow 0, launch_s 25.48 s, normal_return 1 |
+| `1796899519993420512-320df89d` | 2026-12-10 | 3-1 | `f744a7ca809b` | returned | passed | run_total 56.894 s, throughput 20 Mbit/s |
 | `1796904924722117037-595a496e` | 2026-12-10 | 3-3 | `21111039a787` | returned | passed | run_total 31.175 s, launch_s 15.77 s, connect_ms 67.1 ms, find_ms 119.9 ms, read_ms 100.3 ms, close_ms 48.6 ms, interval_ms 50 ms, latency 0, supervision_ms 3000 ms, value_match 1, disconnect_reason 22, frames_in 4, frames_out 4, frames_dropped 0, att_served 2, target_reports 10, le_reports 108, le_distinct 20, le_adv_ind 92, le_adv_nonconn_ind 16, le_multi_type_responders 0, normal_return 1 |
+| `1796905477842725053-3c76e330` | 2026-12-10 | 3-1 | `dec67ee30508` | returned | passed | run_total 34.969 s, throughput 240 Mbit/s, bytes_received 9e+07 B, segments 62201, segments_after_gap 24 |
+| `1796908719435676428-18f6babb` | 2026-12-10 | 3-1 | `ba6db6ef3a44` | returned | passed | run_total 56.579 s, reordered_wifi_frames 0, receive_window 2 MiB, median_congestion_window 7 segments, max_congestion_window 43 segments |
+| `1796908939602041380-0c0ea090` | 2026-12-10 | 3-1 | `ba6db6ef3a44` | returned | passed | run_total 59.027 s, segment_loss 1.5 %, throughput 17 Mbit/s |
+| `1796909264985528854-cb41312c` | 2026-12-10 | 3-1 | `e0e337060011` | returned | passed | run_total 42.205 s, low_offer_rate 20 Mbit/s, low_offer_datagrams 2500, low_offer_loss 0 %, high_offer_rate 100 Mbit/s, high_offer_loss 5.2 %, datagram_bytes 1500 B |
 | `1796918557860911347-7d253014` | 2026-12-10 | 3-1 | `e5e6a586dba3` | returned | failed | run_total 20.693 s, host_buffer_size_a_status 17, host_buffer_size_b_status 17, host_buffer_size_c_status 17, normal_return 1 |
 | `1796919001405714410-6eddf6f0` | 2026-12-10 | 3-1 | `730f9b1aa28f` | returned | passed | run_total 22.878 s, connect_ms 217.7 ms, discover_ms 548.9 ms, read_ms 200.8 ms, write_ms 99.2 ms, subscribe_ms 100 ms, notify_ms 1307.5 ms, close_ms 49.2 ms, interval_ms 50 ms, att_mtu 247, characteristics 3, descriptors 1, read_length 300, read_match 1, notifications_received 65, notifications_dropped 35, dropped_reported 35, notifications_in_order 65, content_ok 65, events_max 64, frames_dropped 0, frames_in 80, frames_out 15, disconnect_reason 22, peer_writes_matching 1, normal_return 1 |
 <!-- evidence-table:end -->

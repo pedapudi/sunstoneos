@@ -212,6 +212,38 @@ static void case_split(void)
     CHECK(ATTR(split_pages_storage[2][3]) == 2 && ATTR(split_pages_storage[2][2]) == 1, "only that block", 0, 0);
 }
 
+/* The application image area (umem_policy_adopt): the boot table builder made slot 2 a level-2 table with the area's text,
+ * read-only data and data blocks; the ledger takes it over as it would a split page, converts a free chunk in it, and refuses a page
+ * that is not a table of the slot's own blocks. */
+static void case_adopt(void)
+{
+    static uint64_t area[512] __attribute__((aligned(4096)));
+    setup();
+    map.spaces = 0;
+    const uint64_t base = UINT64_C(0x80000000), ro = UINT64_C(3) << 6, xn = UINT64_C(3) << 53;
+    for (unsigned j = 0; j < 512; ++j) area[j] = (l1[0][2] & ~UINT64_C(0x0000ffffc0000000)) | (base + j * BLOCK);
+    CHECK(umem_policy_adopt(&map, 2, area) == -1, "a slot that is a block refuses", 0, 0);
+    area[0] = (area[0] | ro) & ~xn;
+    area[1] |= ro;
+    area[2] |= UINT64_C(1) << 6;
+    for (unsigned r = 0; r < 3; ++r) l1[r][2] = (uint64_t)(uintptr_t)area | 3;
+    area[7] ^= BLOCK;
+    CHECK(umem_policy_adopt(&map, 2, area) == -1 && !(map.split_mask & 1), "an entry of another address refuses", 0, 0);
+    area[7] ^= BLOCK;
+    area[8] &= ~UINT64_C(1);
+    CHECK(umem_policy_adopt(&map, 2, area) == -1 && !(map.split_mask & 1), "an invalid entry refuses", 0, 0);
+    area[8] |= 1;
+    CHECK(umem_policy_adopt(&map, 1, area) == -1 && umem_policy_adopt(&map, 13, area) == -1, "slots outside the upper memory", 0, 0);
+    CHECK(umem_policy_adopt(&map, 2, area) == 0 && (map.split_mask & 1) && map.split[0].l2 == area, "adopt", 0, 0);
+    CHECK(umem_policy_adopt(&map, 2, area) == 0, "adopt twice", 0, 0);
+    watched = 0;
+    CHECK(convert(base + 3 * BLOCK, UMEM_NC) == 0 && ATTR(area[3]) == 2 && ATTR(area[2]) == 1, "convert in the adopted page", 0, 0);
+    CHECK((area[0] & (UINT64_C(3) << 6)) == ro && !(area[0] & xn), "the text block keeps its permissions", area[0], 0);
+    setup();
+    for (unsigned r = 0; r < 3; ++r) l1[r][2] = (uint64_t)(uintptr_t)area | 3;
+    CHECK(umem_policy_adopt(&map, 2, area) == -1, "no adoption once an application root exists", 0, 0);
+}
+
 static void case_refusals(void)
 {
     setup();
@@ -280,6 +312,7 @@ int main(void)
 
     case_slot1();
     case_split();
+    case_adopt();
     case_refusals();
     case_negative();
     printf("UMEM-POLICY PASS\n");
