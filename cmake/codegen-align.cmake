@@ -52,7 +52,7 @@ set(SUNSTONE_RELAXED_ALIGN
   "/freertos-a733-smp-cached/(event_groups|queue|tasks)\\.c$"
   "/FreeRTOS-Kernel-[^/]+/(list\\.c|portable/MemMang/heap_4\\.c)$"
   # The runtime library around the application and the services.
-  "/runtime/(counter_clock|cpu_topology_app|cxx_terminate|deadline-a733|deadline|device_memory_pool|new_delete|newlib|newlib_smp|newlib_syscalls_smp|npu_app|npu_app_queue|memory_unaligned)\\.cc?$"
+  "/runtime/(counter_clock|cpu_topology_app|cxx_terminate|deadline-a733|deadline|device_memory_pool|new_delete|newlib|newlib_smp|newlib_syscalls_smp|npu_app|npu_app_queue|memory_unaligned|wallclock)\\.cc?$"
   "/network/allocator\\.c$"
   # The OS tasks and services.
   "/apps/os/(application|client|irq|large|large_load|npu|npu-client|npu-graph-index|npu-irq|npu-observe|npu-queue|services|start|usb-service|usb0)\\.c$"
@@ -64,7 +64,7 @@ set(SUNSTONE_RELAXED_ALIGN
   "/drivers/storage/(fat32_ro|sdio_card)\\.c$"
   # The network task, its TCP and lwIP, which work on frames and socket rings in cached memory from the ledger
   # (sunstone_net_memory, apps/os/large.c).
-  "/network/(net|net_lwip|sockring|reorder)\\.c$"
+  "/network/(net|net_lwip|sockring|reorder|sntp)\\.c$"
   "/network/tcp/[^/]*\\.c$"
   "/lwip-[^/]+/"
   # The supplicant.

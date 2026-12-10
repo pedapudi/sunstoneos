@@ -48,7 +48,8 @@ enum {
     SS_EXTENT_INPUTS = 16,          /* struct ss_input_fact per input, in run-description order */
     SS_EXTENT_OUTPUTS = 17,         /* struct ss_output_fact per output, in run-description order */
     SS_EXTENT_RUN = 18,             /* struct ss_run_fact: the run's deadlines and result size */
-    SS_EXTENT_LARGE = 19            /* struct ss_large_region per large region, in index order (sunstone_large.h) */
+    SS_EXTENT_LARGE = 19,           /* struct ss_large_region per large region, in index order (sunstone_large.h) */
+    SS_EXTENT_TIME = 20             /* struct ss_time_server_fact: the time client's declared server */
 };
 /* Optional USB class NC-pool geometry and read-only application alias.
  * The evidence field preserves the wire layout for host records; the image
@@ -58,6 +59,15 @@ struct ss_usb_memory_extent {
     uint8_t evidence[32];
 };
 SS_STATIC_ASSERT(sizeof(struct ss_usb_memory_extent)==64,"USB memory extent layout");
+/* The time client's declared server (network/sntp.h, docs/designs/wall-clock.md), which it tries after the servers DHCP
+ * option 42 lists: an IPv4 unicast address, most significant byte first, and its UDP port. Only a session that grants
+ * the radio declares one; without it and without option 42 the wall clock stays unsynchronized. */
+struct ss_time_server_fact {
+    uint8_t address[4];
+    uint16_t port;
+    uint16_t reserved;
+};
+SS_STATIC_ASSERT(sizeof(struct ss_time_server_fact) == 8, "time server extent layout");
 /* The run description (tools/session.py builds it from the run description of the harness).
  * The host places each input and output in the application window (0x44000000 to 0x47000000) or in upper memory
  * (from 0x48000000, on a 2 MiB boundary), and admission refuses one outside those areas or overlapping another. An input
