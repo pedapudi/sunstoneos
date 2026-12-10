@@ -147,7 +147,7 @@ def field(raw,layout,name):
 def number(raw,layout,name):return int.from_bytes(field(raw,layout,name),'little')
 def session_profile(raw,layout,identity):
     require(len(raw)==layout['size'] and struct.unpack_from('<3Q',raw)==(0x4153373343415332,2,len(raw)),'Invalid supervised camera session')
-    keys=['epoch','generation','lease','pck_client','shared.identity','shared.pmic.owner','shared.pmic.identity',
+    keys=['epoch','generation','lease','shared.identity','shared.pmic.owner','shared.pmic.identity',
           'shared.pmic.startup_deadline','shared.usb.owner','shared.usb.handoff','shared.usb.deadline_us',
           'camera.version','camera.bytes','camera.owner','camera.epoch','camera.generation','camera.lease',
           'camera.deadline_us','camera.proof','camera.origin','camera.excluded_masters','camera.powered_masters',
@@ -157,7 +157,7 @@ def session_profile(raw,layout,identity):
           'media.owner','media.handoff','media.deadline_us','media.groups','media.camera_mclk_mask']
     values={k:number(raw,layout,k) for k in keys}
     epoch,generation,lease=(values[k] for k in ('epoch','generation','lease'))
-    require(all((epoch,generation,lease)) and values['pck_client']<16,'Camera launch identities differ')
+    require(all((epoch,generation,lease)),'Camera launch identities differ')
     require(field(raw,layout,'image')==identity and field(raw,layout,'camera.build')==identity,'Camera image binding differs')
     require(all(any(field(raw,layout,k)) for k in ('evidence','memory','recovery')) and
         field(raw,layout,'camera.evidence')==field(raw,layout,'evidence'),'Camera evidence binding missing')

@@ -84,7 +84,9 @@ void a733_smp_diagnostic_start(void)
        !a733_gpu_resources_native_init(&app.pck_native,&app.locks.callbacks))
         platform_panic("HDMI resources",5);
     app.pck_native.operations.now=pck_now;
-    if(!a733_gpu_resources_init(&app.pck,&app.pck_native.operations,&app.pck_native))
+    static struct a733_gpu_resource_client pck_client;
+    pck_client.id=app.session.pck_client;
+    if(!a733_gpu_resources_init_clients(&app.pck,&app.pck_native.operations,&app.pck_native,&pck_client,1))
         platform_panic("HDMI PCK",6);
     struct a733_rail_binding rb={&app.clocks,&app.pck,app.session.generation,a733_counter_clock_now,&app.counter};
     /* HDMI, USB0 and domain supply verification. */

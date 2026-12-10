@@ -55,7 +55,10 @@ void a733_smp_diagnostic_start(void)
  static struct a733_rail_holder rail_holders[2];
  /* PMIC, USB0, sensor TWI and media clocks. */
  static struct a733_clock_holder clock_holders[4];
- if(!a733_native_usb_init(&app.shared,&s->shared,camera_live,camera_fail,NULL,A733_RAIL_HOLDERS(rail_holders),A733_CLOCK_HOLDERS(clock_holders)))platform_panic("camera providers",4);
+ static struct a733_gpu_resource_client pck_client;
+ pck_client.id=s->pck_client;
+ if(!a733_native_usb_init_clients(&app.shared,&s->shared,camera_live,camera_fail,NULL,
+    A733_RAIL_HOLDERS(rail_holders),A733_CLOCK_HOLDERS(clock_holders),&pck_client,1))platform_panic("camera providers",4);
  TaskFunction_t functions[]={pmic,camera_usb0_task,camera_capture_task};
  const char *names[]={"camera-pmic","camera-usb0","camera-owner"};
  for(unsigned i=0;i<3;++i){
