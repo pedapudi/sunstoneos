@@ -200,7 +200,7 @@ The records are in [the evidence file](../evidence/application-memory-layout.jso
 
 ## Application image area
 
-Status: **design**. It lifts limit 1, which a linked Mesa Vulkan driver (about 12 MB of text, [gpu-vulkan-on-board.md](gpu-vulkan-on-board.md)) and any other large application exceed.
+Status: **design, approved**; to be built in the four landings below. It lifts limit 1, which a linked Mesa Vulkan driver (about 12 MB of text, [gpu-vulkan-on-board.md](gpu-vulkan-on-board.md)) and any other large application exceed. Follow-up: running the static constructors and the init hook at EL0, then setting PXN on application text, closes EL1's right to execute application code.
 
 **Why the code cannot grow in place.** The OS core lies between addresses that the boot chain and the tools name: the entry at `0x4100_0000`, the uncached block at `0x41c0_0000`, the session at `0x41f0_0000` and the monitor at `0x4200_0000`. Code, read-only data, data, bss, heap and device pool share the 12 MiB below the uncached block. Code that is 12 MB long does not fit there with anything else, whatever the length of `CODE`.
 
