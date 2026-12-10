@@ -89,6 +89,8 @@ static void sample_and_schema(void)
     struct ss_obs_buf desc = buffer(&reader, true), values = buffer(&reader, false);
     assert(!ss_obs_schema(&reader, &desc));
     struct ss_obs_schema_info *schema = desc.data;
+    const struct ss_obs_schema_info *borrowed = os_obs_reader_schema(&reader);
+    assert(borrowed && borrowed != schema && !memcmp(borrowed, schema, desc.needed));
     const struct ss_obs_field_info *f = ss_obs_fields(schema);
     assert(schema->count == def.count && !strcmp(ss_obs_text(schema, f[0].name), "state"));
     assert(!strcmp(ss_obs_text(schema, f[0].meaning), "lifecycle"));
@@ -126,6 +128,8 @@ static void sample_and_schema(void)
     ss_obs_id retired = w.id;
     ss_obs_retire(&w);
     assert(ss_obs_read(&reader, &values) == -ENOENT && ss_obs_schema(&reader, &desc) == -ENOENT);
+    assert(!os_obs_reader_schema(&reader));
+    assert(!memcmp(borrowed, schema, desc.needed)); /* This reader still holds the storage. */
     assert(!ss_app_obs_register("unit/status", &def, &w) && w.id > retired);
     struct ss_obs_reader missing = {0};
     assert(ss_obs_open(retired, &missing) == -ENOENT);
@@ -291,22 +295,32 @@ static void deferred_retirement(void)
 static void inventories(void)
 {
     static const char *const tasks[] = {"task", NULL};
+    static const char *const by_class[] = {"empty", "irq", "task", "irq", NULL};
     struct ss_obs_writer first, other, added;
     atomic_bool released = false;
     struct ss_obs_def def = {.path="task/probe", .ctx=&released, .release=deferred_release};
     assert(!os_obs_register(&def, &first));
     assert(!os_obs_register(&(struct ss_obs_def){.path="irq/probe"}, &other));
-    struct os_obs_inventory view = {0}, stalled = {0};
+    struct os_obs_inventory view = {0}, stalled = {0}, grouped = {0};
     unsigned before = directory_locks;
     assert(!os_obs_inventory_refresh(&view, tasks) && view.count == 1);
     assert(directory_locks - before == 2);
     ss_obs_id first_id;
     assert(!strcmp(os_obs_reader_path(&view.readers[0], &first_id), "task/probe"));
     assert(first_id == first.id);
-    assert(!os_obs_inventory_refresh(&stalled, NULL) && stalled.count == 2);
+    assert(!os_obs_inventory_refresh(&stalled, NULL) && stalled.count == 2 && !stalled.ends);
+    assert(!os_obs_inventory_refresh(&grouped, by_class) && grouped.count == 2);
+    assert(!grouped.ends[0] && grouped.ends[1] == 1 && grouped.ends[2] == 2 && grouped.ends[3] == 2);
+    ss_obs_id id;
+    assert(os_obs_reader_path(&grouped.readers[0], &id) && id == other.id);
+    assert(os_obs_reader_path(&grouped.readers[1], &id) && id == first.id);
     assert(!strcmp(os_obs_reader_path(&stalled.readers[1], NULL), "irq/probe"));
     before = directory_locks;
     assert(!os_obs_inventory_refresh(&view, tasks) && directory_locks == before);
+    assert(!os_obs_inventory_refresh(&grouped, by_class) && directory_locks == before);
+    static const char *const invalid[] = {"task", "task/probe", NULL};
+    assert(os_obs_inventory_refresh(&grouped, invalid) == -EINVAL && grouped.count == 2);
+    assert(directory_locks == before && grouped.classes == by_class);
     assert(!os_obs_register(&(struct ss_obs_def){.path="task/added"}, &added));
 #ifdef SS_OBS_TEST_PORT_HEAP
     /* Saturate the real shared heap. Preserve the current view if the new
@@ -335,6 +349,13 @@ static void inventories(void)
     assert(!strcmp(os_obs_reader_path(&view.readers[0], &a), "task/added") && a == added.id);
     assert(!strcmp(os_obs_reader_path(&view.readers[1], &b), "task/probe") && b == first.id && b > a);
     assert(!atomic_load(&released));
+    assert(!os_obs_reader_schema(&grouped.readers[1]));
+    assert(!os_obs_inventory_refresh(&grouped, by_class) && grouped.count == 3);
+    assert(!grouped.ends[0] && grouped.ends[1] == 1 && grouped.ends[2] == 3 && grouped.ends[3] == 3);
+    const ss_obs_id expected[] = {other.id, added.id, first.id};
+    for (size_t i = 0; i < grouped.count; ++i)
+        assert(os_obs_reader_path(&grouped.readers[i], &id) && id == expected[i]);
+    os_obs_inventory_close(&grouped);
     os_obs_inventory_close(&stalled);
     assert(atomic_load(&released));
     assert(!os_obs_inventory_refresh(&view, NULL) && view.count == 3);

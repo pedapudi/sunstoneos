@@ -22,6 +22,21 @@ void *__wrap_realloc(void *p, size_t n)
     return __real_realloc(p,n);
 }
 
+/* Count actual scanner visits and SDK schema copies across complete passes. */
+static size_t path_visits, schema_copies;
+const char *__real_os_obs_reader_path(const struct ss_obs_reader *, ss_obs_id *);
+const char *__wrap_os_obs_reader_path(const struct ss_obs_reader *reader, ss_obs_id *id)
+{
+    ++path_visits;
+    return __real_os_obs_reader_path(reader, id);
+}
+int __real_ss_obs_schema(struct ss_obs_reader *, struct ss_obs_buf *);
+int __wrap_ss_obs_schema(struct ss_obs_reader *reader, struct ss_obs_buf *buf)
+{
+    ++schema_copies;
+    return __real_ss_obs_schema(reader, buf);
+}
+
 #define COUNT(a) (sizeof(a) / sizeof(*(a)))
 struct ssh_cmd {
     uint64_t state[4], now, wake;
@@ -226,9 +241,11 @@ static void rates(void)
     set(&task,200,&VALUE(30),1);
     set(&irq,200,(struct ss_obs_value[]){VALUE(7),VALUE(9)},2);
     unsigned before=directory_locks;
+    size_t visits=path_visits, copies=schema_copies;
     sample(slow,a,sizeof a);
     sample(fast,b,sizeof b);
     assert(directory_locks==before);
+    assert(path_visits-visits==6 && schema_copies==copies); /* Each viewer visits its three objects once. */
     sample(stream,streamed,sizeof streamed);
     /* Each streamed object requires an enumeration lock and a pin, plus one
      * end-of-class scan for each of the three classes. */

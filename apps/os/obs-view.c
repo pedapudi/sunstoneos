@@ -62,7 +62,7 @@ struct os_obs_view {
     struct os_obs_inventory inventory;
     size_t index;
     int refresh_error;
-    struct ss_obs_buf schema, row;
+    struct ss_obs_buf row;
     size_t group, previous_index;
     struct observations previous, current;
     struct text text;
@@ -89,13 +89,12 @@ static int next_entry(struct ss_obs_cursor *cur, const char *class_name, struct 
     return r ? r : ss_obs_next(cur, class_name, e);
 }
 
-static int read_record(struct ss_obs_reader *reader, struct ss_obs_buf *buf,
-                       int (*read)(struct ss_obs_reader *, struct ss_obs_buf *))
+static int read_record(struct ss_obs_reader *reader, struct ss_obs_buf *buf)
 {
-    int r = read(reader, buf);
+    int r = ss_obs_read(reader, buf);
     if (r != -ENOSPC) return r;
     r = resize_copy(buf);
-    return r ? r : read(reader, buf);
+    return r ? r : ss_obs_read(reader, buf);
 }
 
 struct os_obs_view *os_obs_view_open(const char *command, const char *filter)
@@ -173,7 +172,6 @@ void os_obs_view_close(struct os_obs_view *v)
     free(v->current.v);
     free(v->entry.path.data);
     os_obs_inventory_close(&v->inventory);
-    free(v->schema.data);
     free(v->row.data);
     free(v);
 }
@@ -294,7 +292,8 @@ static int rate(struct os_obs_view *v, const char *group, const struct ss_obs_sc
     return 0;
 }
 
-static void count_row(struct os_obs_view *v, const char *path, const struct ss_obs_row *r)
+static void count_row(struct os_obs_view *v, const char *path, const struct ss_obs_schema_info *schema,
+                      const struct ss_obs_row *r)
 {
     if (!v->sampled || r->ticks < v->scan.first_ticks) v->scan.first_ticks = r->ticks;
     if (!v->sampled || r->ticks > v->scan.last_ticks) v->scan.last_ticks = r->ticks;
@@ -309,7 +308,7 @@ static void count_row(struct os_obs_view *v, const char *path, const struct ss_o
             v->scan.cpu_mask |= 1u << core;
             if (core == 0) {
                 v->scan.cpu0_sample_ticks = r->ticks;
-                v->scan.cpu0_idle_valid = counter(v->schema.data, r, "idle_ticks", &v->scan.cpu0_idle_ticks);
+                v->scan.cpu0_idle_valid = counter(schema, r, "idle_ticks", &v->scan.cpu0_idle_ticks);
             }
         }
     }
@@ -330,8 +329,9 @@ static bool matches(const char *path, const char *filter)
 static int read_row(struct os_obs_view *v, struct ss_obs_reader *reader, const char *group,
                     ss_obs_id id, const char *path, const char **line, size_t *bytes)
 {
-    int rc = read_record(reader, &v->schema, ss_obs_schema);
-    if (!rc) rc = read_record(reader, &v->row, ss_obs_read);
+    const struct ss_obs_schema_info *s = os_obs_reader_schema(reader);
+    if (!s) return 1;
+    int rc = read_record(reader, &v->row);
     if (rc == -ENOENT) return 1;
     if (rc && rc != -EAGAIN) return rc;
     v->matched = true;
@@ -341,10 +341,9 @@ static int read_row(struct os_obs_view *v, struct ss_obs_reader *reader, const c
         if (v->baseline) return 1;
         word(&v->text, " sample=busy");
     } else {
-        const struct ss_obs_schema_info *s = v->schema.data;
         const struct ss_obs_row *r = v->row.data;
         if (s->count != r->count || r->id != id) return -EIO;
-        count_row(v, path, r);
+        count_row(v, path, s, r);
         if (v->sel->rates) {
             bool visible = true;
             rc = rate(v, group, s, r, &visible);
@@ -386,16 +385,12 @@ static int cursor_row(struct os_obs_view *v, const char *group, const char **lin
  * class they consume the same creation order as an individual cursor. */
 static int inventory_row(struct os_obs_view *v, const char *group, const char **line, size_t *bytes)
 {
-    size_t n = strlen(group);
-    while (v->index < v->inventory.count) {
-        struct ss_obs_reader *reader = v->inventory.readers + v->index++;
-        ss_obs_id id;
-        const char *path = os_obs_reader_path(reader, &id);
-        if (!path || strncmp(path, group, n) || path[n] != '/') continue;
-        if (!matches(path, v->filter)) return 1;
-        return read_row(v, reader, group, id, path, line, bytes);
-    }
-    return 0;
+    if (!v->inventory.count || v->index == v->inventory.ends[v->group]) return 0;
+    struct ss_obs_reader *reader = &v->inventory.readers[v->index++];
+    ss_obs_id id;
+    const char *path = os_obs_reader_path(reader, &id);
+    if (!matches(path, v->filter)) return 1;
+    return read_row(v, reader, group, id, path, line, bytes);
 }
 
 int os_obs_view_next(struct os_obs_view *v, const char **line, size_t *bytes)
@@ -410,7 +405,6 @@ int os_obs_view_next(struct os_obs_view *v, const char **line, size_t *bytes)
     if (rc) return rc;
     if (group && v->sel->classes[++v->group]) {
         v->cursor = (struct ss_obs_cursor){0};
-        v->index = 0;
         return 1;
     }
     v->done = true;

@@ -417,6 +417,17 @@ const char *os_obs_reader_path(const struct ss_obs_reader *reader, ss_obs_id *id
     return reader->object->path;
 }
 
+static void capture_class(struct os_obs_inventory *inv, const char *name)
+{
+    size_t n = name ? strlen(name) : 0;
+    for (size_t i = 0; i < directory.count; ++i) {
+        struct ss_obs_object *o = directory.entries[i];
+        if (!in_class(o->path, name, n) || !atomic_load_explicit(&o->live, memory_order_acquire)) continue;
+        atomic_fetch_add_explicit(&o->references, 1, memory_order_relaxed);
+        inv->readers[inv->count++].object = o;
+    }
+}
+
 void os_obs_inventory_close(struct os_obs_inventory *inv)
 {
     if (!inv) return;
@@ -438,25 +449,44 @@ int os_obs_inventory_refresh(struct os_obs_inventory *inv, const char *const *cl
      * can only disappear through idle revocation. An already-pinned reader
      * still tests liveness at sampling time. No producer waits for a view. */
     struct os_obs_inventory next = {.classes=classes, .initialized=true};
-    size_t capacity = 0;
+    size_t class_count = 0, capacity = 0;
+    if (classes) {
+        while (classes[class_count]) {
+            const char *name = classes[class_count];
+            if (!valid_component(name, strlen(name))) return -EINVAL;
+            ++class_count;
+        }
+    }
+    ss_obs_id sized_through = 0;
     for (;;) {
         os_obs_directory_lock();
+        ss_obs_id last = atomic_load_explicit(&directory.last, memory_order_relaxed);
+        if (next.readers && last == sized_through) break;
         size_t needed = 0;
         for (size_t i = 0; i < directory.count; ++i)
             if (selected(directory.entries[i], classes)) ++needed;
         if (needed <= capacity) break;
+        sized_through = last;
         os_obs_directory_unlock();
         os_obs_free(next.readers);
-        if (needed > SIZE_MAX / sizeof *next.readers) return -EOVERFLOW;
-        next.readers = os_obs_alloc(needed * sizeof *next.readers);
+        size_t bytes = 0;
+        if (!add_bytes(&bytes, needed, sizeof *next.readers) ||
+            !add_bytes(&bytes, class_count, sizeof *next.ends)) return -EOVERFLOW;
+        next.readers = os_obs_alloc(bytes);
         if (!next.readers) return -ENOMEM;
         capacity = needed;
+        _Static_assert(_Alignof(struct ss_obs_reader) >= _Alignof(size_t), "class end alignment");
+        next.ends = classes ? (size_t *)(next.readers + capacity) : NULL;
     }
-    for (size_t i = 0; i < directory.count; ++i) {
-        struct ss_obs_object *o = directory.entries[i];
-        if (!selected(o, classes)) continue;
-        atomic_fetch_add_explicit(&o->references, 1, memory_order_relaxed);
-        next.readers[next.count++].object = o;
+    if (!classes) {
+        capture_class(&next, NULL);
+    } else if (next.readers) {
+        for (size_t group = 0; group < class_count; ++group) {
+            size_t first = 0;
+            while (first < group && strcmp(classes[first], classes[group])) ++first;
+            if (first == group) capture_class(&next, classes[group]);
+            next.ends[group] = next.count;
+        }
     }
     next.created = atomic_load_explicit(&directory.last, memory_order_relaxed);
     next.removed = atomic_load_explicit(&directory.removed, memory_order_relaxed);
@@ -512,11 +542,21 @@ int ss_obs_open(ss_obs_id id, struct ss_obs_reader *reader)
     return o ? 0 : -ENOENT;
 }
 
+static bool readable(const struct ss_obs_object *o)
+{
+    return atomic_load_explicit(&o->live, memory_order_acquire) && (!o->application || !app_ended());
+}
+
+const struct ss_obs_schema_info *os_obs_reader_schema(const struct ss_obs_reader *reader)
+{
+    const struct ss_obs_object *o = reader ? reader->object : NULL;
+    return o && readable(o) ? o->schema : NULL;
+}
+
 static int check_buffer(const struct ss_obs_reader *reader, struct ss_obs_buf *buf, size_t bytes, size_t alignment)
 {
     if (!reader || !reader->object || !buf) return -EINVAL;
-    if (!atomic_load_explicit(&reader->object->live, memory_order_acquire) ||
-        (reader->object->application && app_ended())) return -ENOENT;
+    if (!readable(reader->object)) return -ENOENT;
     buf->needed = bytes;
     if (!buf->data || buf->capacity < bytes) return -ENOSPC;
     return (uintptr_t)buf->data % alignment ? -EINVAL : 0;
