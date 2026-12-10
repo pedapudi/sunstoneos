@@ -131,6 +131,8 @@ connection beyond the controller's own limit fails with status 0x09
 `SS_BLE_DECLARE_SECURE_SERVER` variants add an IO capability and the number
 of bonds the application can store. Declare zero bonds for unbonded pairing.
 
+<a id="order-of-work"></a>
+
 ## Central
 
 - **Scan:** `ss_ble_scan(const struct ss_ble_scan *)`: passive or active,

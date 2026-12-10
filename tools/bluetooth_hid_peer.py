@@ -330,6 +330,8 @@ class Peer:
             self.observe(DEVICE, interfaces[DEVICE], (), path)
 
     def removed(self, path, interfaces):
+        if path == self.board and DEVICE in interfaces:
+            self.board_advertised = False
         if path == self.device and DEVICE in interfaces:
             self.disconnected = True
             self.loop.quit()
@@ -463,11 +465,13 @@ class Peer:
         self.discovering = True
         self.call(self.adapter_api.StartDiscovery)
         self.wait(lambda: self.board_advertised, 'board-advertisement')
-        self.stop_discovery()
 
         self.record['stage'] = 'central-pairing'
         self.device = self.board
+        # BlueZ can drop a temporary Device object when the last discovery
+        # client leaves. Pair while discovery still owns the matching object.
         self.pair()
+        self.stop_discovery()
         self.record['central_paired'] = True
         managed = self.call(self.manager.GetManagedObjects)
         services = {path for path, interfaces in managed.items()

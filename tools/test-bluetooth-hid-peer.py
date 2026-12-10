@@ -150,6 +150,8 @@ class MockBlueZ(dbus.service.Object):
         self.test.assertFalse(self.bonded)
         self.test.assertTrue(self.pairable)
         self.pairings += 1
+        if self.pairings == 2:
+            self.test.assertTrue(self.discovering)
 
         def authorized():
             self.bonded = True
@@ -198,13 +200,14 @@ class MockBlueZ(dbus.service.Object):
 
     @dbus.service.method(hid.ADAPTER)
     def StartDiscovery(self):
+        self.discovering = True
         properties = {'UUIDs': dbus.Array([str(self.peer.board_uuid)], signature='s')}
         self.InterfacesAdded(OTHER_PATH, {hid.DEVICE: properties})
         self.InterfacesAdded(DEVICE_PATH, {hid.DEVICE: properties})
 
     @dbus.service.method(hid.ADAPTER)
     def StopDiscovery(self):
-        pass
+        self.discovering = False
 
     @dbus.service.method(hid.CHARACTERISTIC, in_signature='a{sv}', out_signature='ay')
     def ReadValue(self, options):
