@@ -23,6 +23,44 @@ struct sunstone_net_reply {
     uint16_t bytes,port;uint8_t address[4];
     uint8_t payload[SUNSTONE_NET_BYTES];
 };
+/* An OS service's call on the network task (an SSH server's listening socket, for example). The radio owner runs the
+ * network task, so it performs the call in its own context (apps/board/radio.c owner_calls), once the network has
+ * started; the service moves bytes on the socket's rings from its own task, as the radio's client does.
+ *  - LISTEN: a TCP listener on port with backlog, whose connections get rings of ring_bytes each way; the listener's
+ *    RX index counts the connections queued. sock, shared, tx and rx return it.
+ *  - ACCEPT: a queued connection of the listener sock, or result 0 when none is queued; sock, shared, tx and rx
+ *    return it.
+ *  - CLOSE: the service's last use of sock.
+ *  - ENTROPY: entropy_bytes bytes from the crypto engine's TRNG into entropy, with the radio's receive statistics at
+ *    the call: frames received and the sum of their RSSI. Served before the network starts too.
+ *  - UDP: a UDP socket on an ephemeral port with rings of ring_bytes each way (network/sockring.h ss_sock_sendto),
+ *    once the network has its address, so that no datagram leaves from 0.0.0.0; sock, shared, tx and rx return it.
+ * Every completed call returns run, the session's run identity (its epoch, which the runner draws at launch), which a
+ * service may announce so that a host pairs with this run and no other. The listener and its connections wake task. The caller keeps the call's memory until state is
+ * SUNSTONE_NET_CALL_DONE, and the owner notifies task when it is. */
+enum sunstone_net_call_op { SUNSTONE_NET_CALL_LISTEN=1,SUNSTONE_NET_CALL_ACCEPT,SUNSTONE_NET_CALL_CLOSE,
+    SUNSTONE_NET_CALL_ENTROPY,SUNSTONE_NET_CALL_UDP };
+#define SUNSTONE_NET_CALL_POSTED 1u
+#define SUNSTONE_NET_CALL_DONE 2u
+struct net_sock;
+struct ss_shared;
+struct sunstone_net_call {
+    struct sunstone_net_call *next;
+    _Atomic unsigned state;
+    enum sunstone_net_call_op op;
+    TaskHandle_t task;
+    uint16_t port;unsigned backlog;uint32_t ring_bytes;
+    struct net_sock *sock;
+    struct ss_shared *shared;uint8_t *tx,*rx;
+    uint8_t *entropy;size_t entropy_bytes,entropy_done;
+    uint64_t rx_frames;int64_t rx_rssi_sum;
+    uint64_t run;
+    int result;     /* 1 done, 0 refused or none queued */
+};
+/* 1 when posted; 0 when this image runs no network owner. */
+int sunstone_net_call_post(struct sunstone_net_call *c);
+/* The kernel call of a service's socket rings (network/sockring.h rule 3): the network task reads s at its next pass. */
+void sunstone_net_call_notify(struct net_sock *s);
 /* bootstrap: the radio owner, which runs the network task; clients[0]: the task woken for its sockets. */
 struct sunstone_net_config {
     struct aic8800_network_config network;

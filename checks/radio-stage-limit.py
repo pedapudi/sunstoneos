@@ -30,7 +30,7 @@ assert parse().radio_stage_limit == 0
 for limit in prep.STAGE_LIMITS:
     assert parse('--radio-stage-limit', str(limit)).radio_stage_limit == limit
 # Values the profile does not define are refused at the command line.
-for bad in ('8', '-1', 'x', '1.5', ''):
+for bad in ('9', '-1', 'x', '1.5', ''):
     try:
         parse('--radio-stage-limit', bad)
     except SystemExit:
@@ -63,14 +63,14 @@ for limit in prep.STAGE_LIMITS:
     profile = prep.profile_bytes(bytearray(prefix), bytes(range(1, 33)), firmware, limit)
     assert profile[prep.STAGE_LIMIT_OFFSET] == limit and len(profile) == prep.PROFILE_BYTES
 assert prep.profile_bytes(bytearray(prefix), bytes(range(1, 33)), firmware)[prep.STAGE_LIMIT_OFFSET] == 0
-for bad in (8, -1, True, 'a', None):
+for bad in (9, -1, True, 'a', None):
     try:
         prep.profile_bytes(bytearray(prefix), bytes(range(1, 33)), firmware, bad)
     except ValueError:
         continue
     raise SystemExit('profile accepted stage limit ' + repr(bad))
 # The association and address stages declare their entropy unqualified and carry the association's time budget; no other
-# stage does. Only the address and data stages ask for DHCP and carry the network's bounds.
+# stage does. Only the address, data and serve stages ask for DHCP and carry the network's bounds.
 for limit in prep.STAGE_LIMITS:
     profile = prep.profile_bytes(bytearray(prefix), bytes(range(1, 33)), firmware, limit)
     associating = limit in prep.ASSOCIATING_STAGES

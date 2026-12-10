@@ -1,0 +1,345 @@
+/* Host ASan/UBSan invariant tests for the PowerVR compute fast path,
+ * CCCB cursor caching, worker wake coalescing, and Mesa winsys header. */
+#include "pvr_compute_queue.h"
+#include "pvr_compute_fast.h"
+#include "pvr_compute_job.h"
+#include "pvr_gpu_service.h"
+#include "pvr_internal.h"
+#include "pvr_winsys.h"
+#include "a733_gpu_queue.h"
+#include "aarch64_device_memory.h"
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+/* Minimal host RTOS & platform stubs for real pvr_compute_fast.c + pvr_compute_queue.c. */
+static unsigned worker_wakes;
+static unsigned client_wakes;
+static unsigned cccb_control_reads;
+static unsigned cache_cleans;
+static unsigned doorbells;
+static uint64_t mock_now = 1000;
+
+BaseType_t xTaskGetSchedulerState(void) { return taskSCHEDULER_RUNNING; }
+void vTaskEnterCritical(void) {}
+void vTaskExitCritical(void) {}
+UBaseType_t xPortSetInterruptMask(void) { return 0; }
+void vPortClearInterruptMask(UBaseType_t m) { (void)m; }
+void vPortEnterCritical(void) {}
+void vPortExitCritical(void) {}
+void vPortDisableInterrupts(void) {}
+void vPortEnableInterrupts(void) {}
+void vPortYield(void) {}
+void host_isr_request_switch(void) {}
+void host_task_dying(void *t) { (void)t; }
+unsigned host_core_id;
+
+BaseType_t xTaskGenericNotify(TaskHandle_t task, UBaseType_t index, uint32_t value,
+    eNotifyAction action, uint32_t *prev)
+{
+    (void)value; (void)action; (void)prev;
+    if (task == (TaskHandle_t)(uintptr_t)0x1000 && index == 0) ++worker_wakes;
+    else ++client_wakes;
+    return pdTRUE;
+}
+void vTaskGenericNotifyGiveFromISR(TaskHandle_t task, UBaseType_t index,
+    BaseType_t *woken)
+{
+    (void)task; (void)index;
+    ++client_wakes;
+    if (woken) *woken = pdTRUE;
+}
+QueueHandle_t xQueueGenericCreateStatic(const UBaseType_t len, const UBaseType_t sz,
+    uint8_t *buf, StaticQueue_t *state, const uint8_t type)
+{ (void)len; (void)sz; (void)buf; (void)type; return (QueueHandle_t)state; }
+BaseType_t xQueueGenericSend(QueueHandle_t q, const void *item, TickType_t wait, const BaseType_t pos)
+{ (void)q; (void)item; (void)wait; (void)pos; return pdTRUE; }
+UBaseType_t uxQueueMessagesWaiting(const QueueHandle_t q) { (void)q; return 0; }
+
+void pvr_gpu_service_irq_lock(struct pvr_gpu_service *s) { (void)s; }
+void pvr_gpu_service_irq_unlock(struct pvr_gpu_service *s) { (void)s; }
+void pvr_gpu_service_notify_clients(struct pvr_gpu_service *s)
+{ atomic_fetch_add(&s->event_sequence, 1); }
+int pvr_gpu_service_now(struct pvr_gpu_service *s, uint64_t *now)
+{ (void)s; *now = mock_now; return 1; }
+void pvr_gpu_crumb_fail(unsigned unit, unsigned detail, unsigned line, uint64_t input, const void *here)
+{ (void)unit; (void)detail; (void)line; (void)input; (void)here; }
+void sunstone_crumb(uint32_t step, uint32_t detail) { (void)step; (void)detail; }
+int aarch64_device_cache(enum aarch64_cache_op op, uintptr_t addr, size_t bytes)
+{ (void)op; (void)addr; (void)bytes; ++cache_cleans; return 1; }
+int pvr_compute_queue_runtime_program(const struct gpu_queue_program *p) { (void)p; return 1; }
+int a733_gpu_queue_create(struct a733_gpu_queue *o, const struct gpu_queue_context_config *c)
+{ (void)o; (void)c; return 0; }
+int a733_gpu_queue_reopen(struct a733_gpu_queue *o) { (void)o; return 0; }
+
+/* Ring and KCCB backing buffers. */
+static _Alignas(64) unsigned char kccb_ctrl[PVR_CCB_CONTROL_BYTES];
+static _Alignas(64) unsigned char kccb_cmds[PVR_CCB_HOST_SLOTS * PVR_CCB_COMMAND_BYTES];
+static _Alignas(64) unsigned char kccb_rets[PVR_CCB_HOST_SLOTS * 4];
+static _Alignas(64) unsigned char cccb_ctrl[PVR_CCCB_CONTROL_BYTES];
+static _Alignas(64) unsigned char cccb_ring[4096];
+static _Alignas(64) uint32_t timeline_word;
+static _Alignas(64) unsigned char job_slots[PVR_COMPUTE_FAST_DEPTH * PVR_COMPUTE_FAST_STRIDE];
+static _Alignas(64) unsigned char lease_buf[4096];
+
+static int mock_now_cb(void *ctx, uint64_t *out) { (void)ctx; *out = mock_now; return 1; }
+static int mock_doorbell(void *ctx) { (void)ctx; ++doorbells; return 1; }
+static int mock_cccb_read(void *ctx, enum pvr_cccb_region r, uint32_t off, void *out, size_t n)
+{
+    (void)ctx;
+    if (r != PVR_CCCB_CONTROL || off + n > sizeof(cccb_ctrl)) return 0;
+    ++cccb_control_reads;
+    memcpy(out, cccb_ctrl + off, n);
+    return 1;
+}
+static int mock_cccb_write(void *ctx, enum pvr_cccb_region r, uint32_t off, const void *in, size_t n)
+{
+    (void)ctx;
+    unsigned char *dst = r == PVR_CCCB_CONTROL ? cccb_ctrl : cccb_ring;
+    size_t lim = r == PVR_CCCB_CONTROL ? sizeof(cccb_ctrl) : sizeof(cccb_ring);
+    if (off + n > lim) return 0;
+    memcpy(dst + off, in, n);
+    return 1;
+}
+static int mock_cccb_barrier(void *ctx, enum pvr_ccb_barrier k) { (void)ctx; (void)k; return 1; }
+
+static struct pvr_gpu_service svc;
+static struct pvr_compute_queue q;
+
+static void setup_queue(uint32_t abi, uint32_t common_words)
+{
+    memset(&svc, 0, sizeof(svc));
+    memset(&q, 0, sizeof(q));
+    memset(kccb_ctrl, 0, sizeof(kccb_ctrl));
+    memset(kccb_cmds, 0, sizeof(kccb_cmds));
+    memset(kccb_rets, 0, sizeof(kccb_rets));
+    memset(cccb_ctrl, 0, sizeof(cccb_ctrl));
+    memset(cccb_ring, 0, sizeof(cccb_ring));
+    memset(job_slots, 0, sizeof(job_slots));
+    timeline_word = 0;
+    worker_wakes = client_wakes = cccb_control_reads = cache_cleans = doorbells = 0;
+    mock_now = 1000;
+
+    svc.initialized = 1;
+    svc.phase = PVR_GPU_SERVICE_READY;
+    svc.worker = (TaskHandle_t)(uintptr_t)0x1000;
+    svc.clients[0].task = (TaskHandle_t)(uintptr_t)0x2000;
+    svc.config.job_now = mock_now_cb;
+    svc.config.job_kick = mock_doorbell;
+    svc.config.resources[PVR_FW_HOST_CONTROL].storage.cpu = kccb_ctrl;
+    svc.config.resources[PVR_FW_HOST_COMMANDS].storage.cpu = kccb_cmds;
+    svc.config.resources[PVR_FW_RETURNS].storage.cpu = kccb_rets;
+    svc.queue.phase = PVR_CCB_ACTIVE;
+    svc.queue.epoch = 1;
+    svc.queue.last_now = 0;
+
+    q.service = &svc;
+    q.completions = (QueueHandle_t)(uintptr_t)0x3000;
+    q.phase = PVR_COMPUTE_QUEUE_READY;
+    q.abi = abi;
+    q.coefficients = 7;
+    q.common_words = common_words;
+    q.job_us = 100000;
+    q.lease_count = 1;
+    q.lease[0] = (struct gpu_queue_lease_info){(uintptr_t)lease_buf, sizeof(lease_buf),
+        SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_WRITE, 0};
+    q.job_cpu = job_slots;
+    q.job_gpu = UINT64_C(0xda00010000);
+    q.firmware[5].storage.cpu = &timeline_word;
+    q.firmware_address[5] = 0xc0109000u;
+
+    pvr_put32(cccb_ctrl + 12, sizeof(cccb_ring) - 1);
+    const struct pvr_cccb_ops ops = {mock_now_cb, mock_cccb_read, mock_cccb_write, mock_cccb_barrier};
+    assert(pvr_cccb_init(&q.client, &ops, &q, &svc.queue, sizeof(cccb_ring), 0xc0108000u, 1000000) == 1);
+    q.client.phase = PVR_CCCB_IDLE;
+
+    pvr_compute_fast_ready(&q);
+}
+
+static struct gpu_queue_job make_job(uint32_t seq, uint32_t off)
+{
+    struct gpu_queue_job j = {0};
+    j.sequence = seq;
+    j.groups[0] = 1; j.groups[1] = 1; j.groups[2] = 1;
+    j.bindings = 1;
+    j.binding[0] = (struct gpu_queue_binding){0, 0, off, off, 64};
+    return j;
+}
+
+int main(void)
+{
+    /* Compile-time check that include/pvr_winsys.h defines its complete surface. */
+    struct pvr_winsys_ops winsys = {0};
+    struct pvr_winsys_device_info dev = {.bvnc = PVR_FW_A733_BVNC};
+    assert(winsys.submit == NULL && dev.bvnc == PVR_FW_A733_BVNC);
+
+    /* 1. Fast path preserves GPU_QUEUE_ABI_LOCAL common_words in CDM word 0. */
+    setup_queue(GPU_QUEUE_ABI_LOCAL, 7 + 64); /* 71 words -> ceil(71/16) = 5 blocks */
+    struct gpu_queue_job j1 = make_job(1, 0);
+    uint32_t f1 = 0;
+    assert(pvr_compute_fast_submit(&q, 0, &j1, &f1) == GPU_QUEUE_OK && f1 == 1);
+    uint32_t cdm0 = pvr_get32(job_slots + PVR_COMPUTE_QUEUE_CDM);
+    unsigned blocks = (cdm0 >> 18) & 0x3ffu;
+    assert(blocks == 5 && "fast path must use q->common_words, not hardcoded 7");
+    assert(worker_wakes == 1 && "first submit with armed_deadline==0 must wake worker");
+    assert(cccb_control_reads == 0 && "cached CCCB read avoids uncached control reads");
+
+    /* Default 7 common words -> 1 block. */
+    setup_queue(GPU_QUEUE_ABI_GRID, 7);
+    assert(pvr_compute_fast_submit(&q, 0, &j1, &f1) == GPU_QUEUE_OK && f1 == 1);
+    cdm0 = pvr_get32(job_slots + PVR_COMPUTE_QUEUE_CDM);
+    assert(((cdm0 >> 18) & 0x3ffu) == 1);
+    assert(worker_wakes == 1);
+
+    /* 2. Worker wake coalescing via armed_deadline across single and batched submits. */
+    atomic_store(&q.fast.armed_deadline, 101000); /* worker armed for job 1's deadline */
+    mock_now = 1050;
+    struct gpu_queue_job batch[3] = {make_job(2, 64), make_job(3, 128), make_job(4, 192)};
+    uint32_t fences[3] = {0};
+    uint32_t accepted = 0;
+    assert(pvr_compute_fast_submit_batch(&q, 0, batch, 3, fences, &accepted) == GPU_QUEUE_OK);
+    assert(accepted == 3 && fences[0] == 2 && fences[1] == 3 && fences[2] == 4);
+    assert(worker_wakes == 1 && "later deadlines must not wake already-armed worker");
+    assert(doorbells == 4);
+
+    /* Complete and collect all 4 jobs, then verify earlier deadline DOES wake worker. */
+    timeline_word = 4;
+    mock_now = 1200;
+    pvr_compute_fast_snapshot(&q, NULL);
+    for (unsigned i = 0; i < 4; ++i) {
+        struct gpu_queue_record rec = {0};
+        assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK);
+    }
+    atomic_store(&q.fast.armed_deadline, 500000); /* armed far in future */
+    struct gpu_queue_job j5 = make_job(5, 0);
+    uint32_t f5 = 0;
+    assert(pvr_compute_fast_submit(&q, 0, &j5, &f5) == GPU_QUEUE_OK && f5 == 5);
+    assert(worker_wakes == 2 && "earlier deadline than armed_deadline must wake worker");
+
+    /* Seal and re-ready must reset armed_deadline to 0 so next submit wakes worker. */
+    timeline_word = 5;
+    mock_now = 1300;
+    pvr_compute_fast_snapshot(&q, NULL);
+    struct gpu_queue_record rec5 = {0};
+    assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec5) == GPU_QUEUE_OK);
+    pvr_compute_fast_seal(&q);
+    assert(atomic_load(&q.fast.armed_deadline) == 0);
+    pvr_compute_fast_ready(&q);
+    struct gpu_queue_job j6 = make_job(6, 0);
+    uint32_t f6 = 0;
+    assert(pvr_compute_fast_submit(&q, 0, &j6, &f6) == GPU_QUEUE_OK && f6 == 6);
+    assert(worker_wakes == 3 && "first submit after ready must wake worker");
+
+    /* 3. CCCB cached read refreshes from control block once cached ring fills. */
+    timeline_word = 6;
+    mock_now = 1400;
+    pvr_compute_fast_snapshot(&q, NULL);
+    assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec5) == GPU_QUEUE_OK);
+    unsigned reads_before = cccb_control_reads;
+    assert(reads_before == 0);
+    uint32_t seq = 7;
+    for (unsigned round = 0; round < 32; ++round) {
+        /* Advance firmware read cursor behind our write cursor in control block. */
+        pvr_put32(cccb_ctrl + 4, q.client.write);
+        pvr_put32(kccb_ctrl + 128, svc.queue.host_write);
+        struct gpu_queue_job j = make_job(seq++, 0);
+        uint32_t f = 0;
+        mock_now += 100;
+        assert(pvr_compute_fast_submit(&q, 0, &j, &f) == GPU_QUEUE_OK);
+        timeline_word = f;
+        mock_now += 50;
+        pvr_compute_fast_snapshot(&q, NULL);
+        assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec5) == GPU_QUEUE_OK);
+    }
+    /* 32 jobs on a 4096-byte ring (~136 bytes/job) wraps ~1 time -> 2 reads (mask+read), not 64. */
+    assert(cccb_control_reads >= 2 && cccb_control_reads <= 6);
+
+    /* 4. Exhaustive interleaving model check of the Dekker notification protocol
+     * (pvr_gpu_service_notify_clients vs pvr_gpu_service_wait_event) with 1 and 2
+     * concurrent producers, both blocking and racing with timeout. */
+    struct dekker_state {
+        unsigned p1, p2, c;       /* program counters: p=0..3, c=0..5 */
+        unsigned seq, waiting, gave, notify, crit_owner; /* crit_owner: 0=none, 1=c */
+        unsigned p1_seen, p2_seen, c_changed, c_woke;
+    };
+    unsigned long dekker_states = 0, dekker_terminals = 0;
+    /* Iterative explicit DFS stack to explore every atomic interleaving. */
+    struct dekker_state stack[256];
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        int two_prod = (mode & 1) != 0, allow_timeout = (mode & 2) != 0;
+        unsigned sp = 0;
+        stack[sp++] = (struct dekker_state){.p1 = 0, .p2 = two_prod ? 0 : 3, .c = 0};
+        while (sp) {
+            struct dekker_state s = stack[--sp];
+            ++dekker_states;
+            int progressed = 0;
+            /* Producer 1 steps (0: fetch_add seq, 1: load waiting, 2: crit deliver) */
+            if (s.p1 == 0) {
+                struct dekker_state n = s; n.seq++; n.p1 = 1; stack[sp++] = n; progressed = 1;
+            } else if (s.p1 == 1) {
+                struct dekker_state n = s; n.p1_seen = n.waiting; n.p1 = n.p1_seen ? 2 : 3;
+                stack[sp++] = n; progressed = 1;
+            } else if (s.p1 == 2 && !s.crit_owner) {
+                struct dekker_state n = s;
+                if (n.waiting) { n.gave = 1; n.notify = 1; }
+                n.p1 = 3; stack[sp++] = n; progressed = 1;
+            }
+            /* Producer 2 steps */
+            if (s.p2 == 0) {
+                struct dekker_state n = s; n.seq++; n.p2 = 1; stack[sp++] = n; progressed = 1;
+            } else if (s.p2 == 1) {
+                struct dekker_state n = s; n.p2_seen = n.waiting; n.p2 = n.p2_seen ? 2 : 3;
+                stack[sp++] = n; progressed = 1;
+            } else if (s.p2 == 2 && !s.crit_owner) {
+                struct dekker_state n = s;
+                if (n.waiting) { n.gave = 1; n.notify = 1; }
+                n.p2 = 3; stack[sp++] = n; progressed = 1;
+            }
+            /* Consumer steps matching pvr_gpu_service_wait_event line-for-line:
+             * c=0: enter crit, waiting=1, gave=0
+             * c=1: load seq -> c_changed
+             * c=2: if changed: waiting=0, exit crit -> done (c=5); else exit crit -> sleep (c=3)
+             * c=3: wait_until (consume notify -> c=4, or timeout if allowed -> c=4)
+             * c=4: crit cleanup: waiting=0; if gave { notify=0; gave=0; } -> done (c=5) */
+            if (s.c == 0 && !s.crit_owner) {
+                struct dekker_state n = s; n.crit_owner = 1; n.waiting = 1; n.gave = 0; n.c = 1;
+                stack[sp++] = n; progressed = 1;
+            } else if (s.c == 1) {
+                struct dekker_state n = s; n.c_changed = (n.seq != 0); n.c = 2;
+                stack[sp++] = n; progressed = 1;
+            } else if (s.c == 2) {
+                struct dekker_state n = s; n.crit_owner = 0;
+                if (n.c_changed) { n.waiting = 0; n.c_woke = 1; n.c = 5; }
+                else { n.c = 3; }
+                stack[sp++] = n; progressed = 1;
+            } else if (s.c == 3) {
+                if (s.notify) {
+                    struct dekker_state n = s; n.notify = 0; n.c_woke = 1; n.c = 4;
+                    stack[sp++] = n; progressed = 1;
+                } else if (allow_timeout) {
+                    struct dekker_state n = s; n.c = 4;
+                    stack[sp++] = n; progressed = 1;
+                }
+            } else if (s.c == 4 && !s.crit_owner) {
+                struct dekker_state n = s; n.waiting = 0;
+                if (n.gave) { n.notify = 0; n.gave = 0; }
+                n.c = 5; stack[sp++] = n; progressed = 1;
+            }
+            if (!progressed) {
+                /* Terminal state: must NEVER deadlock in sleep, must NEVER leak notify/waiting/gave. */
+                assert(s.p1 == 3 && s.p2 == 3 && s.c == 5 && "lost wakeup or deadlock in Dekker wait_event");
+                if (!allow_timeout) assert(s.c_woke == 1);
+                assert(s.waiting == 0 && s.gave == 0 && s.notify == 0 && "leaked notification after wait_event");
+                ++dekker_terminals;
+            }
+            assert(sp < 250);
+        }
+    }
+    assert(dekker_terminals > 500);
+
+    printf("PASS fast-path host invariants: local_words, wake_coalesce, cccb_cache (reads=%u/38 jobs), "
+           "dekker_model (%lu states, %lu terminal interleavings)\n",
+        cccb_control_reads, dekker_states, dekker_terminals);
+    return 0;
+}

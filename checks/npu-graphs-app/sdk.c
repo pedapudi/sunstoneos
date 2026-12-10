@@ -42,6 +42,7 @@ int ss_throttled(void) { return 0; }
 int ss_clock_info(char *line, size_t n)
 { return snprintf(line, n, "CLOCK cpu_l_mhz=1794 cpu_b_mhz=2002 cpu_l_mv=1000 cpu_b_mv=1050 transitions=4 dsu_mhz=1274 core=0\n"); }
 void vTaskDelay(unsigned ticks) { now += 24000u * ticks; }
+void ss_wait_until(uint64_t absolute_us) { if (absolute_us * 24 > now) now = absolute_us * 24; }
 _Noreturn void ss_fail_value(uint32_t detail, uint32_t value)
 { printf("FIRST_FAULT detail=%08x value=%08x\n", detail, value); fflush(stdout); _Exit(2); }
 _Noreturn void ss_fail(uint32_t detail) { ss_fail_value(detail, detail); }

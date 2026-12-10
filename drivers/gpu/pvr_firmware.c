@@ -4,21 +4,12 @@
  * See LICENSE.pvr for the retained MIT terms.
  */
 #include "pvr_firmware.h"
-#include "a733_range.h"
+#include "pvr_internal.h"
 #include <string.h>
 
-static uint32_t u16(const unsigned char *p)
-{
-    return (uint32_t)p[0] | (uint32_t)p[1] << 8;
-}
-static uint32_t u32(const unsigned char *p)
-{
-    return u16(p) | u16(p + 2) << 16;
-}
-static uint64_t u64(const unsigned char *p)
-{
-    return u32(p) | (uint64_t)u32(p + 4) << 32;
-}
+#define u16 pvr_get16
+#define u32 pvr_get32
+#define u64 pvr_get64
 static int span(uint32_t offset, uint32_t bytes, uint32_t limit)
 {
     return offset <= limit && bytes <= limit - offset;
