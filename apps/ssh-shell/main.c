@@ -16,6 +16,10 @@
 #include "a733_counter_time.h"
 #include "sunstone_app.h"
 #include "sunstone_ssh.h"
+#ifdef SUNSTONE_SYSINFO
+#include "sunstone_log.h"
+#include "sunstone_obs.h"
+#endif
 #ifdef SSH_SHELL_FILES
 #include "sunstone_storage.h"
 #endif
@@ -60,6 +64,32 @@ static uint64_t relay_until;
 static StackType_t relay_stack[RELAY_STACK_WORDS];
 static StaticTask_t relay_tcb;
 static uint8_t buffer[16u << 10];
+
+#ifdef SUNSTONE_SYSINFO
+/* Keep this run's login and disconnect messages, including concurrent file and VM channels.
+ * A 4 KiB ring holds forty typical 96-byte records on the SSH owner's core. */
+SS_LOG_STORAGE(4096);
+static struct ss_obs_writer fixture;
+
+static void publish_fixture(void)
+{
+    static const struct ss_obs_field fields[] = {
+        {.name = "payload_bytes", .type = SS_OBS_U64, .unit = "bytes", .meaning = "relay copy buffer size"},
+        {.name = "relay_core", .type = SS_OBS_U64, .meaning = "core assigned to the relay task"}
+    };
+    const struct ss_obs_schema schema = {fields, sizeof fields / sizeof fields[0]};
+    const struct ss_obs_value values[] = {
+        {.present = true, .as.u64 = sizeof buffer},
+        {.present = true, .as.u64 = RELAY_CORE}
+    };
+    const struct ss_obs_sample sample = {
+        .ticks = ss_counter_ticks(), .frequency = a733_counter_time_frequency(),
+        .values = values, .count = sizeof values / sizeof values[0]
+    };
+    if (ss_app_obs_register("fixture", &schema, &fixture) || ss_obs_publish(&fixture, &sample))
+        ss_fail(5);
+}
+#endif
 
 /* One run: moves bytes until the input ends with every byte written, an interrupt, or the channel's end. */
 static int relay(struct ss_ssh_run *run, int status)
@@ -125,6 +155,16 @@ void ssh_shell_main(const struct ss_grant *grant)
                          .announce = ANNOUNCE_PORT,
                          .commands = commands,
                          .command_count = sizeof commands / sizeof commands[0]};
+#ifdef SUNSTONE_SYSINFO
+    /* The script retains 16 KiB of objects across GC. The rest of the heap holds the compiler,
+     * module dictionaries, registry snapshots and collection temporaries. */
+    ssh.python_heap_bytes = 256u << 10;
+    ssh.python_stack_bytes = 32u << 10;
+    ssh.python_ring_bytes = RELAY_RING_BYTES;
+    ssh.history_bytes = 512;  /* keep the fixture's editor commands and its partially typed line */
+    ssh.refresh_us = 250000;  /* the shell's requested four samples per second */
+    publish_fixture();
+#endif
     result.enabled = result.closed = 2;
 #ifdef SSH_SHELL_FILES
     result.enabled = (uint32_t)ss_storage_enable(grant->regions[0].base, grant->regions[0].bytes);
@@ -155,6 +195,9 @@ void ssh_shell_main(const struct ss_grant *grant)
     result.stopped = (uint32_t)ss_ssh_stop();
 #ifdef SSH_SHELL_FILES
     result.closed = (uint32_t)ss_storage_close();   /* enabling opened the card even when it then refused */
+#endif
+#ifdef SUNSTONE_SYSINFO
+    ss_obs_retire(&fixture);
 #endif
     ss_finish(&result, sizeof(result));
 }
