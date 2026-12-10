@@ -204,6 +204,19 @@ A write-capable image cannot write until `ss_storage_enable` receives a **bounds
 
 **Calls.** `fwr_mount`, `fwr_checkpoint`, `fwr_unmount`; `fwr_open` (create, append or replace), `fwr_write`, `fwr_service`, `fwr_sync`, `fwr_close`, `fwr_preallocate`, `fwr_truncate`; `fwr_read` and `fwr_read_cursor` (sequential reads that do not rescan the directory or the chain); `fwr_mkdir`, `fwr_unlink`, `fwr_rename`, `fwr_exists`. `include/sunstone_fs.h` wraps them in POSIX-like calls that return a non-negative value or a negated errno value: `ss_open`, `ss_write` (blocks only while the card is still writing the unit before the buffer's full one), `ss_write_nowait` (copies into the file's buffer and never touches the card), `ss_fs_service` (a writer task flushes every buffer that holds an allocation unit), `ss_read`, `ss_fsync`, `ss_close`, `ss_lseek`, `ss_ftruncate`, `ss_posix_fallocate`, `ss_rename`, `ss_unlink`, `ss_mkdir`, `ss_stat`; `drivers/storage/sunstone_fs_syscalls.c` maps newlib's `open`, `write`, `fsync` and `close` onto them.
 
+The SDK allocates descriptor records and saved paths when files open. Writable
+files use available caller-supplied buffers first and allocate backing from
+the heap when those buffers are busy. FAT32 stores names in individual directory
+entry sets, with at most 255 16-bit characters per component. The SDK walks these
+components and accepts ASCII names. Opening a nested path uses the memory needed
+to retain that path. [Microsoft FAT Specification, August 2005, page 33](https://academy.cba.mit.edu/classes/networking_communications/SD/FAT.pdf#page=33).
+
+Pending FAT reservations use one record per contiguous run. A failed reservation
+releases its new claims and leaves prior reservations available to the file.
+A directory append that spans sectors writes the new end marker and subsequent
+sectors before publishing the entry set at the old end marker. Dirty-volume
+recovery clears entries left beyond the end marker by an interrupted append.
+
 **The write order.** `fwr_write` copies bytes into the file's RAM buffer and returns; the card is not touched. The service writes in pieces that end on **allocation unit** boundaries (the card's erase and program unit, read with ACMD13 from the SD Status register; 4 MiB, 8,192 sectors, on both cards), so that the card never programs a partial unit more than it must (`fat32_rw.c:flush_data`, `flush_unit`, `dev_write`). Clusters for a file are reserved in memory in advance (`reserve`, `ensure_reserved`); the FAT does not change until a sync. `fwr_sync` (`fat32_rw.c:fwr_sync`) writes, in this order:
 
 1. **The volume dirty flag**, before the first metadata write of a session: bit 27 of FAT entry 1 is cleared in FAT 1 and then in FAT 2 (`set_flag`, `begin_meta`).

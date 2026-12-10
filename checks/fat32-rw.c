@@ -21,6 +21,7 @@
 static int image_fd = -1;
 static FILE *wlog;
 static uint64_t sector_writes;          /* sectors written so far */
+static uint64_t cut_sector = UINT64_MAX;
 static uint64_t cut_at = UINT64_MAX;    /* writes beyond this many sectors are lost and fail */
 static int cut_hit;
 static uint64_t dev_sectors, region_fat1, region_fat2, region_fsinfo, region_data, region_end, part_base;
@@ -72,7 +73,7 @@ static int dev_write(void *c, uint64_t s, uint32_t n, const uint8_t *buf)
     if (log_calls && calls < (1u << 17)) { call_log[calls][0] = s; call_log[calls][1] = n; ++calls; }
     for (uint32_t i = 0; i < n; ++i) {
         if (!allowed(s + i)) { fprintf(stderr, "model refused write to sector %llu\n", (unsigned long long)(s + i)); exit(4); }
-        if (sector_writes >= cut_at) { cut_hit = 1; return 0; }
+        if (sector_writes >= cut_at || s + i == cut_sector) { cut_hit = 1; return 0; }
         if (wlog) {
             uint64_t sec = s + i, head = (uint64_t)call_id << 32;
             fwrite(&sec, 8, 1, wlog); fwrite(&head, 8, 1, wlog);
@@ -288,6 +289,95 @@ static int file_equals(struct fwr_volume *v, const char *path, uint64_t seed, ui
     return 1;
 }
 
+static int cmd_fragmented(const char *img, uint64_t base, uint64_t sectors, uint32_t au)
+{
+    image_fd = open(img, O_RDWR); assert(image_fd >= 0);
+    dev_sectors = (uint64_t)lseek(image_fd, 0, SEEK_END) / 512; part_base = base;
+    model_regions();
+    /* Leave twelve isolated clusters free on a volume with one sector per cluster. */
+    const uint32_t free_count = 12;
+    uint32_t fat_sectors = (uint32_t)(region_fat2 - region_fat1);
+    for (uint32_t s = 0; s < fat_sectors; ++s) {
+        uint8_t data[512];
+        assert(dev_read(NULL, region_fat1 + s, 1, data));
+        for (uint32_t n = 0; n < 128; ++n) {
+            uint32_t cluster = s * 128 + n;
+            if (cluster < 3 || cluster >= region_end - region_data + 2 ||
+                (cluster % 2 && cluster <= 2 * free_count + 1)) continue;
+            memcpy(data + n * 4, "\xf7\xff\xff\x0f", 4);
+        }
+        assert(dev_write(NULL, region_fat1 + s, 1, data));
+        assert(dev_write(NULL, region_fat2 + s, 1, data));
+    }
+    uint8_t info[512];
+    assert(dev_read(NULL, region_fsinfo, 1, info));
+    info[488] = (uint8_t)free_count;
+    memset(info + 489, 0, 3);
+    assert(dev_write(NULL, region_fsinfo, 1, info));
+
+    struct fwr_config cfg = make_config(base, sectors, au, 256);
+    cfg.grow_bytes = 512;
+    struct fwr_volume v;
+    assert(!fwr_mount(&v, &cfg) && v.spc == 1);
+    struct fwr_file a, b;
+    CHECK(fwr_open(&v, &a, "A.BIN", FWR_O_CREATE, 4 * 512, fbuf1, sizeof fbuf1));
+    assert(fwr_preallocate(&a, (uint64_t)UINT32_MAX + 1) == FWR_TOO_LARGE);
+    assert(fwr_preallocate(&a, (free_count + 1) * 512) == FWR_FULL);
+    CHECK(fwr_open(&v, &b, "B.BIN", FWR_O_CREATE, (free_count - 4) * 512, fbuf2, sizeof fbuf2));
+    CHECK(fwr_close(&b));
+    CHECK(fwr_preallocate(&a, free_count * 512));
+    CHECK(write_all(&a, 3, 0, 5 * 512, 512));
+    CHECK(fwr_sync(&a));
+    CHECK(write_all(&a, 3, 5 * 512, (free_count - 5) * 512, 512));
+    CHECK(fwr_close(&a));
+    CHECK(fwr_unmount(&v));
+    CHECK(fwr_mount(&v, &cfg));
+    assert(file_equals(&v, "A.BIN", 3, free_count * 512));
+    CHECK(fwr_unmount(&v));
+    puts("fragmented reservation, rollback and partial sync passed");
+    return 0;
+}
+
+static int cmd_long_cut(const char *img, uint64_t base, uint64_t sectors, uint32_t au)
+{
+    image_fd = open(img, O_RDWR); assert(image_fd >= 0);
+    dev_sectors = (uint64_t)lseek(image_fd, 0, SEEK_END) / 512; part_base = base;
+    model_regions();
+    struct fwr_config cfg = make_config(base, sectors, au, 256);
+    struct fwr_volume v;
+    CHECK(fwr_mount(&v, &cfg));
+    struct fwr_file file;
+    /* The volume label and fourteen files leave the end marker in slot 15. */
+    for (unsigned i = 0; i < 14; ++i) {
+        char name[13];
+        snprintf(name, sizeof name, "F%02u.BIN", i);
+        CHECK(fwr_open(&v, &file, name, FWR_O_CREATE, 0, fbuf1, sizeof fbuf1));
+        CHECK(fwr_close(&file));
+    }
+    CHECK(fwr_unmount(&v));
+    CHECK(fwr_mount(&v, &cfg));
+
+    char path[FWR_NAME_MAX + 1];
+    memset(path, 'A', sizeof path - 1);
+    path[sizeof path - 1] = 0;
+    CHECK(fwr_open(&v, &file, path, FWR_O_CREATE, 0, fbuf1, sizeof fbuf1));
+    CHECK(write_all(&file, 7, 0, 512, 512));
+    cut_sector = v.data_start + (uint64_t)(v.root - 2) * v.spc;
+    assert(fwr_close(&file) < 0 && cut_hit);
+    cut_sector = UINT64_MAX;
+    cut_hit = 0;
+
+    CHECK(fwr_mount(&v, &cfg));
+    assert(fwr_exists(&v, path, NULL, NULL) == FWR_NOT_FOUND);
+    CHECK(fwr_open(&v, &file, "AFTER.BIN", FWR_O_CREATE, 0, fbuf1, sizeof fbuf1));
+    CHECK(fwr_close(&file));
+    assert(fwr_exists(&v, path, NULL, NULL) == FWR_NOT_FOUND);
+    assert(fwr_exists(&v, "AAAAAA~1", NULL, NULL) == FWR_NOT_FOUND);
+    CHECK(fwr_unmount(&v));
+    puts("interrupted multi-sector directory append stayed hidden");
+    return 0;
+}
+
 static int cmd_posix(const char *img, uint64_t base, uint64_t sectors, uint32_t au)
 {
     image_fd = open(img, O_RDWR); assert(image_fd >= 0);
@@ -354,8 +444,28 @@ static int cmd_posix(const char *img, uint64_t base, uint64_t sectors, uint32_t 
     T(host__close(fd) == 0, "close fallocate");
     T(ss_unlink(&fs, "/logs/Run-0001.log") == 0, "unlink");
     T(ss_stat(&fs, "/logs/Run-0001.log", &(struct ss_stat){0}) == -ENOENT, "stat after unlink");
-    for (int i = 0; i < 9; ++i) { char name[32]; snprintf(name, sizeof name, "/logs/f%d", i); int d = ss_open(&fs, name, SS_O_WRONLY | SS_O_CREAT); if (i < 8) T(d >= 3, "open many"); else T(d == -EMFILE, "descriptor limit"); }
-    for (int d = 3; d < 3 + (int)SS_FS_MAX_FILES; ++d) T(ss_close(&fs, d) == 0, "close many");
+    enum { OPEN_COUNT = 12 };
+    int handles[OPEN_COUNT];
+    for (int i = 0; i < OPEN_COUNT; ++i) {
+        char name[32];
+        snprintf(name, sizeof name, "/logs/f%d", i);
+        handles[i] = ss_open(&fs, name, SS_O_WRONLY | SS_O_CREAT);
+        T(handles[i] >= 3 && ss_write(&fs, handles[i], buf, 1) == 1, "open and write many");
+    }
+    for (int i = 0; i < OPEN_COUNT; ++i) T(ss_close(&fs, handles[i]) == 0, "close many");
+    char path[sizeof "/logs/" + FWR_NAME_MAX + 1];
+    memcpy(path, "/logs/", sizeof "/logs/" - 1);
+    memset(path + sizeof "/logs/" - 1, 'A', FWR_NAME_MAX);
+    path[sizeof "/logs/" - 1 + FWR_NAME_MAX] = 0;
+    fd = ss_open(&fs, path, SS_O_WRONLY | SS_O_CREAT);
+    T(fd >= 3 && ss_write(&fs, fd, buf, sizeof buf) == sizeof buf && ss_close(&fs, fd) == 0,
+      "write through long path with maximal component");
+    fd = ss_open(&fs, path, SS_O_RDONLY);
+    T(fd >= 3 && ss_read(&fs, fd, got, sizeof got) == sizeof got && !memcmp(got, buf, sizeof got) &&
+      ss_close(&fs, fd) == 0, "read through long path");
+    path[sizeof path - 2] = 'A';
+    path[sizeof path - 1] = 0;
+    T(ss_open(&fs, path, SS_O_RDONLY) == -ENAMETOOLONG, "component exceeds FAT limit");
     assert(!fwr_unmount(&v));
     printf("posix checks done fails=%u\n", fails);
     return fails != 0;
@@ -520,10 +630,14 @@ int main(int argc, char **argv)
         return cmd_cursor(argv[2], strtoull(argv[3], 0, 0), strtoull(argv[4], 0, 0), (uint32_t)strtoul(argv[5], 0, 0), strtoull(argv[6], 0, 0));
     if (argc >= 6 && !strcmp(argv[1], "posix"))
         return cmd_posix(argv[2], strtoull(argv[3], 0, 0), strtoull(argv[4], 0, 0), (uint32_t)strtoul(argv[5], 0, 0));
+    if (argc >= 6 && !strcmp(argv[1], "fragmented"))
+        return cmd_fragmented(argv[2], strtoull(argv[3], 0, 0), strtoull(argv[4], 0, 0), (uint32_t)strtoul(argv[5], 0, 0));
     if (argc >= 7 && !strcmp(argv[1], "plan"))
         return cmd_plan(argv[2], strtoull(argv[3], 0, 0), strtoull(argv[4], 0, 0), (uint32_t)strtoul(argv[5], 0, 0), strtoull(argv[6], 0, 0));
     if (argc >= 6 && !strcmp(argv[1], "guard"))
         return cmd_guard(argv[2], strtoull(argv[3], 0, 0), strtoull(argv[4], 0, 0), (uint32_t)strtoul(argv[5], 0, 0));
+    if (argc >= 6 && !strcmp(argv[1], "long-cut"))
+        return cmd_long_cut(argv[2], strtoull(argv[3], 0, 0), strtoull(argv[4], 0, 0), (uint32_t)strtoul(argv[5], 0, 0));
     fputs("usage: see the file header\n", stderr);
     return 64;
 }

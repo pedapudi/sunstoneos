@@ -25,6 +25,9 @@ int ss_errno(int s)
     case FWR_BUSY: return EBUSY;
     case FWR_REFUSED: return EACCES;
     case FWR_NOT_EMPTY: return ENOTEMPTY;
+    case FWR_NOMEM: return ENOMEM;
+    case FWR_TOO_LARGE: return EFBIG;
+    case FWR_NAME_TOO_LONG: return ENAMETOOLONG;
     case FWR_UNSUPPORTED: return ENOTSUP;
     default: return EIO;
     }
