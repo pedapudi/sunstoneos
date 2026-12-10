@@ -33,7 +33,9 @@ struct ss_obs_object {
 static struct {
     struct ss_obs_object **entries;      /* sorted by monotonically assigned id */
     size_t count, capacity;
-    ss_obs_id last;
+    /* Membership counters only advance and are bounded by issued IDs.
+     * The directory mutex serializes writers, including batch removal. */
+    _Atomic ss_obs_id last, removed;
     atomic_bool app_ended, deferred;
 } directory;
 
@@ -222,7 +224,11 @@ static void collect(bool end_app)
         o->retired_next = retired;
         retired = o;
     }
-    directory.count = keep;
+    if (keep != directory.count) {
+        uint64_t removed = atomic_load_explicit(&directory.removed, memory_order_relaxed);
+        atomic_store_explicit(&directory.removed, removed + (directory.count - keep), memory_order_release);
+        directory.count = keep;
+    }
     os_obs_directory_unlock();
     while (retired) {
         struct ss_obs_object *next = retired->retired_next;
@@ -343,10 +349,11 @@ static int register_object(const struct ss_obs_def *def, bool application, struc
     atomic_init(&o->live, true);
     error = insertion_lock();
     if (error) goto fail;
+    ss_obs_id last = atomic_load_explicit(&directory.last, memory_order_relaxed);
     if (application && app_ended()) error = -ENOENT;
-    else if (directory.last == UINT64_MAX) error = -EOVERFLOW;
+    else if (last == UINT64_MAX) error = -EOVERFLOW;
     else {
-        o->id = directory.last + 1;
+        o->id = last + 1;
         if (auto_id) decimal_id(o->path + n, o->id);
         for (size_t i = 0; i < directory.count; ++i)
             if (!strcmp(directory.entries[i]->path, o->path) &&
@@ -355,8 +362,8 @@ static int register_object(const struct ss_obs_def *def, bool application, struc
     if (!error) {
         o->ctx = def->ctx;
         o->release = def->release;
-        directory.last = o->id;
         directory.entries[directory.count++] = o;
+        atomic_store_explicit(&directory.last, o->id, memory_order_release);
         *writer = (struct ss_obs_writer){ .id = o->id, .object = application ? NULL : o };
     }
     os_obs_directory_unlock();
@@ -394,6 +401,71 @@ int ss_app_obs_register(const char *instance, const struct ss_obs_schema *schema
 static bool in_class(const char *path, const char *name, size_t n)
 { return !name || (!strncmp(path, name, n) && path[n] == '/'); }
 
+static bool selected(const struct ss_obs_object *o, const char *const *classes)
+{
+    if (!atomic_load_explicit(&o->live, memory_order_acquire)) return false;
+    if (!classes) return true;
+    for (; *classes; ++classes)
+        if (in_class(o->path, *classes, strlen(*classes))) return true;
+    return false;
+}
+
+const char *os_obs_reader_path(const struct ss_obs_reader *reader, ss_obs_id *id)
+{
+    if (!reader || !reader->object) return NULL;
+    if (id) *id = reader->object->id;
+    return reader->object->path;
+}
+
+void os_obs_inventory_close(struct os_obs_inventory *inv)
+{
+    if (!inv) return;
+    for (size_t i = 0; i < inv->count; ++i) ss_obs_close(&inv->readers[i]);
+    os_obs_free(inv->readers);
+    *inv = (struct os_obs_inventory){0};
+}
+
+int os_obs_inventory_refresh(struct os_obs_inventory *inv, const char *const *classes)
+{
+    if (!inv) return -EINVAL;
+    reap_failed_app();
+    os_obs_drain_retired();
+    if (inv->initialized && inv->classes == classes &&
+        inv->created == atomic_load_explicit(&directory.last, memory_order_acquire) &&
+        inv->removed == atomic_load_explicit(&directory.removed, memory_order_acquire)) return 0;
+
+    /* Reserve outside the mutex. During the final locked pass a live entry
+     * can only disappear through idle revocation. An already-pinned reader
+     * still tests liveness at sampling time. No producer waits for a view. */
+    struct os_obs_inventory next = {.classes=classes, .initialized=true};
+    size_t capacity = 0;
+    for (;;) {
+        os_obs_directory_lock();
+        size_t needed = 0;
+        for (size_t i = 0; i < directory.count; ++i)
+            if (selected(directory.entries[i], classes)) ++needed;
+        if (needed <= capacity) break;
+        os_obs_directory_unlock();
+        os_obs_free(next.readers);
+        if (needed > SIZE_MAX / sizeof *next.readers) return -EOVERFLOW;
+        next.readers = os_obs_alloc(needed * sizeof *next.readers);
+        if (!next.readers) return -ENOMEM;
+        capacity = needed;
+    }
+    for (size_t i = 0; i < directory.count; ++i) {
+        struct ss_obs_object *o = directory.entries[i];
+        if (!selected(o, classes)) continue;
+        atomic_fetch_add_explicit(&o->references, 1, memory_order_relaxed);
+        next.readers[next.count++].object = o;
+    }
+    next.created = atomic_load_explicit(&directory.last, memory_order_relaxed);
+    next.removed = atomic_load_explicit(&directory.removed, memory_order_relaxed);
+    os_obs_directory_unlock();
+    os_obs_inventory_close(inv);
+    *inv = next;
+    return 0;
+}
+
 int ss_obs_next(struct ss_obs_cursor *cursor, const char *class_name, struct ss_obs_entry *entry)
 {
     if (!cursor || !entry) return -EINVAL;
@@ -403,7 +475,7 @@ int ss_obs_next(struct ss_obs_cursor *cursor, const char *class_name, struct ss_
     reap_failed_app();
     os_obs_drain_retired();
     os_obs_directory_lock();
-    if (!cursor->last) cursor->last = directory.last;
+    if (!cursor->last) cursor->last = atomic_load_explicit(&directory.last, memory_order_relaxed);
     int result = 0;
     for (size_t i = lower_bound(cursor->after + 1); i < directory.count; ++i) {
         struct ss_obs_object *o = directory.entries[i];
@@ -596,6 +668,8 @@ void ss_obs_retire(struct ss_obs_writer *writer)
         retired = directory.entries[i];
         atomic_store_explicit(&retired->live, false, memory_order_release);
         --directory.count;
+        uint64_t removed = atomic_load_explicit(&directory.removed, memory_order_relaxed);
+        atomic_store_explicit(&directory.removed, removed + 1, memory_order_release);
         memmove(directory.entries + i, directory.entries + i + 1, (directory.count - i) * sizeof(*directory.entries));
     }
     *writer = (struct ss_obs_writer){0};
