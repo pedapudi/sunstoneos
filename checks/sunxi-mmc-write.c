@@ -94,7 +94,7 @@ static void setup(unsigned kind,unsigned sector)
 {
     memset(&m,0,sizeof(m));seed(&m.card,&h,kind,sector);
     const struct sunxi_mmc_config c={{read32,write32,barrier,clock_now,admit,retained,NULL,writer_read_fifo,writer_write_fifo,NULL,NULL},&m,77,
-        (enum sunxi_mmc_kind)kind,800000,0x00300000,SUNXI_MMC_SD_LEGACY, NULL,0,snapshot,sizeof snapshot};
+        (enum sunxi_mmc_kind)kind,800000,0x00300000,SUNXI_MMC_SD_LEGACY, NULL,0,snapshot,sizeof snapshot,0};
     assert(sunxi_mmc_init(&h,&c));
     field(m.card.csd,84,12,21);field(m.card.csd,22,4,9);
     memcpy(h.card.cid,m.card.cid,16);memcpy(h.card.csd,m.card.csd,16);memcpy(h.ext_csd,m.card.ext,512);

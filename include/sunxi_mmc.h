@@ -22,6 +22,14 @@ static inline uint32_t sunxi_mmc_dma_blocks(size_t slots)
     return (uint32_t)(segments * (SUNXI_MMC_DMA_SEGMENT / SUNXI_MMC_BLOCK_BYTES));
 }
 
+/* A block-granular write uses one descriptor per card block. */
+static inline uint32_t sunxi_mmc_dma_write_blocks(size_t slots, uint16_t write_dma_segment)
+{
+    if (!write_dma_segment) return sunxi_mmc_dma_blocks(slots);
+    if (write_dma_segment != SUNXI_MMC_BLOCK_BYTES || slots < 2) return 0;
+    return slots - 1 > SUNXI_MMC_COMMAND_BLOCKS ? SUNXI_MMC_COMMAND_BLOCKS : (uint32_t)(slots - 1);
+}
+
 /* A configuration owns the whole chain area, including the zero descriptor. */
 static inline int sunxi_mmc_dma_span(uintptr_t address, size_t slots)
 {
@@ -153,6 +161,9 @@ struct sunxi_mmc_config {
      * zero bytes disables PIO writes. The span belongs to the core lifetime. */
     uint8_t *pio_snapshot;
     size_t pio_snapshot_bytes;
+    /* Zero keeps the full descriptor span. A 512-byte write segment exposes
+     * completed DMA blocks during a multi-block command. */
+    uint16_t write_dma_segment;
 };
 struct sunxi_mmc_card {
     uint32_t cid[4], csd[4]; /* Card bit 127 is word 0 bit 31. */
@@ -188,6 +199,7 @@ struct sunxi_mmc_result {
     uint32_t interrupts, status, response, stop_response;
     size_t received; /* Diagnostic only unless state is DONE and error is OK. */
     size_t submitted; /* FIFO bytes attempted; never evidence of media contents. */
+    uint32_t transferred_blocks; /* Complete DMA descriptors in a block-granular write. */
     uint32_t confirmed_blocks; /* CMD13 reported READY+TRAN after these writes. */
     unsigned write_started; /* Sticky before attempting the first CMD24 write. */
     /* Read timing, in clock-callback microseconds from the read's start, each

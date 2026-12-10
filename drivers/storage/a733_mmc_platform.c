@@ -333,7 +333,8 @@ static int dma_chain(struct a733_mmc_platform *p,uint32_t command)
     if(!p->config.dma||((command&SUNXI_SMHC_CMD_WRITE)!=0)!=write_in_progress||!p->core.borrowed||
        !rd(p,p->base+SUNXI_SMHC_DLBA,&dlba)||dlba!=(uint32_t)((uintptr_t)p->config.dma>>2)||
        !rd(p,p->base+SUNXI_SMHC_BCNT,&count))return 0;
-    return a733_mmc_dma_chain(p->config.dma,p->config.dma_slots,p->core.borrowed,p->core.borrowed_bytes,count);
+    uint32_t segment=write_in_progress&&p->config.write_dma_segment?p->config.write_dma_segment:SUNXI_MMC_DMA_SEGMENT;
+    return a733_mmc_dma_chain_segment(p->config.dma,p->config.dma_slots,p->core.borrowed,p->core.borrowed_bytes,count,segment);
 }
 static int core_write(void *v,uint32_t off,uint32_t value)
 {
@@ -482,10 +483,11 @@ int a733_mmc_platform_init(struct a733_mmc_platform *p,const struct a733_mmc_pla
         c->dma?core_dma_sync:NULL},
         p,(uintptr_t)p,c->kind,800000,c->voltage_mask,c->sd_profile,c->dma,c->dma_slots,
 #ifndef SUNXI_MMC_READ_ONLY
-        p->update_snapshot,sizeof p->update_snapshot
+        p->update_snapshot,sizeof p->update_snapshot,
 #else
-        NULL,0
+        NULL,0,
 #endif
+        c->write_dma_segment
     };
     if(!sunxi_mmc_init(&p->core,&cfg))return 0;
     if(c->observe_s18&&!sunxi_mmc_observe_s18(&p->core))return 0;
@@ -678,8 +680,10 @@ static enum a733_mmc_platform_result command(struct a733_mmc_platform *p,unsigne
        (p->core.borrowed&&!a733_ranges_disjoint(out,bytes,p->core.borrowed,p->core.borrowed_bytes)))return finish(p,A733_MMC_INVALID);
     if(operation==0||operation==3||operation==5) {
         const struct sunxi_mmc_card *c=&p->core.card;
-        if(!blocks||blocks>((operation==0||operation==5)&&p->config.dma?
-                sunxi_mmc_dma_blocks(p->config.dma_slots):SUNXI_MMC_COMMAND_BLOCKS)||
+        uint32_t limit=SUNXI_MMC_COMMAND_BLOCKS;
+        if(operation==5)limit=sunxi_mmc_dma_write_blocks(p->config.dma_slots,p->config.write_dma_segment);
+        else if(operation==0&&p->config.dma)limit=sunxi_mmc_dma_blocks(p->config.dma_slots);
+        if(!blocks||blocks>limit||
            bytes!=(size_t)blocks*512||
            first>=c->sectors||blocks>c->sectors-first)
             return finish(p,A733_MMC_INVALID);

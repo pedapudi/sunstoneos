@@ -198,7 +198,8 @@ int sunxi_mmc_init(struct sunxi_mmc *h, const struct sunxi_mmc_config *c)
             a733_extents_overlap_prechecked((uintptr_t)c, sizeof(*c), base, bytes)) return 0;
     } else if (c->dma_slots) return 0;
     /* Read-only builds cannot borrow write-snapshot memory. */
-    if (!WRITE_ON && c->pio_snapshot) return 0;
+    if ((!WRITE_ON && (c->pio_snapshot || c->write_dma_segment)) ||
+        (c->write_dma_segment && !sunxi_mmc_dma_write_blocks(c->dma_slots,c->write_dma_segment))) return 0;
     if (WRITE_ON && c->pio_snapshot) {
         if (c->pio_snapshot_bytes < SUNXI_MMC_BLOCK_BYTES ||
             !a733_ranges_disjoint(h, sizeof(*h), c->pio_snapshot, c->pio_snapshot_bytes) ||
@@ -487,7 +488,7 @@ int sunxi_mmc_write_dma(struct sunxi_mmc *h,const struct sunxi_mmc_write_request
        !a733_span_excl(r,sizeof(*r))||!a733_span_excl(a,sizeof(*a))||!a->admit||!r->policy_token||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)r,sizeof(*r))||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)a,sizeof(*a))||
-       !r->blocks||r->blocks>sunxi_mmc_dma_blocks(h->config.dma_slots)||r->bytes!=(size_t)r->blocks*512u||
+       !r->blocks||r->blocks>sunxi_mmc_dma_write_blocks(h->config.dma_slots,h->config.write_dma_segment)||r->bytes!=(size_t)r->blocks*512u||
        ((uintptr_t)r->source&63u)||(uint64_t)(uintptr_t)r->source>(UINT64_C(1)<<34)-r->bytes||
        !a733_span_excl(r->source,r->bytes)||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)r->source,r->bytes)||
@@ -648,6 +649,10 @@ static int since_read(struct sunxi_mmc *h,uint32_t *out)
     *out = n > UINT32_MAX ? UINT32_MAX : (uint32_t)n;
     return 1;
 }
+static uint32_t dma_segment(const struct sunxi_mmc *h)
+{
+    return WRITE_ON && h->dma_write && h->config.write_dma_segment ? h->config.write_dma_segment : SUNXI_MMC_DMA_SEGMENT;
+}
 /* The board kernel's per-read IDMAC start after the resets (K:2737-2738,
  * K:787-813, K:951-958): watermarks, list base, stale status cleared,
  * descriptors chained in the non-cacheable area with the last one pointing at
@@ -657,18 +662,19 @@ static int dma_start(struct sunxi_mmc *h)
 {
     volatile struct sunxi_mmc_dma_descriptor *d = h->config.dma;
     uintptr_t buffer = (uintptr_t)h->data;
-    unsigned n = (unsigned)((h->data_bytes - 1) / SUNXI_MMC_DMA_SEGMENT + 1);
+    uint32_t segment = dma_segment(h);
+    unsigned n = (unsigned)((h->data_bytes - 1) / segment + 1);
     uint32_t v, t0, t1;
     if (!wr(h, SUNXI_SMHC_FTRGL, SUNXI_SMHC_FTRGL_VALUE) || !wr(h, SUNXI_SMHC_DLBA, (uint32_t)((uintptr_t)d >> 2)) ||
         !wr(h, SUNXI_SMHC_IDST, SUNXI_SMHC_IDST_CLEAR) || !rd(h, SUNXI_SMHC_IDST, &v)) return 0;
     if (v & SUNXI_SMHC_IDST_CLEAR) { fault(h, SUNXI_MMC_CONTROLLER); return 0; }
     for (unsigned i = 0; i < n; ++i) {
-        size_t left = h->data_bytes - (size_t)i * SUNXI_MMC_DMA_SEGMENT;
+        size_t left = h->data_bytes - (size_t)i * segment;
         uint32_t config = SUNXI_SMHC_DES_OWN | SUNXI_SMHC_DES_CH | SUNXI_SMHC_DES_DIC;
         if (!i) config |= SUNXI_SMHC_DES_FD;
         if (i == n - 1) config = (config | SUNXI_SMHC_DES_LD) & ~SUNXI_SMHC_DES_DIC;
-        d[i].size = (uint32_t)(left < SUNXI_MMC_DMA_SEGMENT ? left : SUNXI_MMC_DMA_SEGMENT);
-        d[i].buffer = (uint32_t)((buffer + (uintptr_t)i * SUNXI_MMC_DMA_SEGMENT) >> 2);
+        d[i].size = (uint32_t)(left < segment ? left : segment);
+        d[i].buffer = (uint32_t)((buffer + (uintptr_t)i * segment) >> 2);
         d[i].next = (uint32_t)((uintptr_t)&d[i + 1] >> 2);
         d[i].config = config;
     }
@@ -684,11 +690,15 @@ static int dma_start(struct sunxi_mmc *h)
         wr(h, SUNXI_SMHC_IDIE, 0) && wr(h, SUNXI_SMHC_DMAC, SUNXI_SMHC_DMAC_ON);
 }
 /* Every used descriptor's OWN bit is clear: IDMAC has closed each one. */
-static int dma_closed(const struct sunxi_mmc *h)
+static int dma_closed(struct sunxi_mmc *h)
 {
-    unsigned n = (unsigned)((h->data_bytes - 1) / SUNXI_MMC_DMA_SEGMENT + 1);
-    for (unsigned i = 0; i < n; ++i) if (h->config.dma[i].config & SUNXI_SMHC_DES_OWN) return 0;
-    return 1;
+    uint32_t segment = dma_segment(h);
+    unsigned n = (unsigned)((h->data_bytes - 1) / segment + 1);
+    const int block_progress = WRITE_ON && h->dma_write && h->config.write_dma_segment;
+    unsigned i = block_progress ? h->result.transferred_blocks : 0;
+    while (i < n && !(h->config.dma[i].config & SUNXI_SMHC_DES_OWN)) ++i;
+    if (block_progress) h->result.transferred_blocks = i;
+    return i == n;
 }
 /* Called only after the reset and idle proof: return buffer ownership to
  * the CPU through the concrete caller's cache adapter. */
@@ -790,9 +800,15 @@ static int command_step(struct sunxi_mmc *h)
         h->command_step = 2; return 0;
     case 2:
         if (!interrupts(h)) return 0;
+        /* The IDMAC returns OWN as each descriptor completes (A733 User
+         * Manual 11.3.8.27). One descriptor per block exposes DMA progress
+         * before DATA_DONE. Card programming still requires CMD13. */
+        int block_progress = WRITE_ON && h->dma_write && h->config.write_dma_segment && dma_command(h);
+        int closed = 0;
         if (dma_command(h)) {
             if (!rd(h, SUNXI_SMHC_IDST, &h->result.dma_status)) return 0;
             if (h->result.dma_status & SUNXI_SMHC_IDST_ERRORS) { if ((WRITE_ON && h->protocol == P_WRITE_DMA) && !h->result.where_valid) write_where(h); fault(h, SUNXI_MMC_CONTROLLER); return 0; }
+            if (block_progress) closed = dma_closed(h);
             if (!h->result.first_byte_us) {
                 if (!rd(h, SUNXI_SMHC_CBCR, &v)) return 0;
                 if (v && !since_read(h,&h->result.first_byte_us)) return 0;
@@ -828,7 +844,7 @@ static int command_step(struct sunxi_mmc *h)
         if ((h->seen & v) != v) { if (IRQ_ON && h->irq_taken && dma_command(h)) h->wait = SUNXI_MMC_WAIT_IRQ; return 0; }
         if (dma_command(h)) {
             /* The done bits first, then the OWN bits (uncached reads). */
-            if (!dma_closed(h)) return 0;
+            if (!(block_progress ? closed : dma_closed(h))) return 0;
             h->position = h->data_bytes; h->result.received = h->data_bytes;
         }
         if (h->position != h->data_bytes) return 0;

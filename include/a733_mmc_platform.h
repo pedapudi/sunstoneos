@@ -48,6 +48,7 @@ struct a733_mmc_platform_config {
      * (01, its reset value and the value boot0 writes) at the open's baseline when it finds it fixed at 3.3 V (00 or 10) with the bank at
      * 3.3 V, and restores the field it found at close. 0: the bank is fixed; a fixed mode is respected and the card stays at 3.3 V. */
     uint8_t pf_switchable;
+    uint16_t write_dma_segment;  /* 0 or SUNXI_MMC_BLOCK_BYTES, same as the core configuration. */
 };
 /* Fixed ROM JTAG route, not permission to take over a debugger. The caller's
  * physical authority must exclude debug clients before this exact handoff.
