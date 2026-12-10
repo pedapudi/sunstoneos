@@ -89,6 +89,17 @@ static uint8_t *translate(uint64_t iova){for(unsigned i=0;i<span_count;++i)if(io
 /* Memory below the device's physical reach: anonymous pages in the low 2 GiB. */
 void *os_owner_memory_below(uint64_t bytes,uint64_t align,unsigned attributes,uint64_t limit){(void)align;(void)attributes;(void)limit;
     void *p=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);return p==MAP_FAILED?NULL:p;}
+static size_t queue_bytes;
+static int fail_queue_alloc;
+int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
+{
+    assert(access==(SS_MEMORY_READ|SS_MEMORY_WRITE));
+    if(fail_queue_alloc)return SS_MEMORY_NO_SPACE;
+    *base=calloc(1,bytes);
+    queue_bytes=bytes;
+    return *base?SS_MEMORY_OK:SS_MEMORY_NO_SPACE;
+}
+int os_memory_held_release(void *base){free(base);return SS_MEMORY_OK;}
 static struct large_slot slots[2];
 const struct large_slot *os_large_slot(unsigned i){return i<2?&slots[i]:NULL;}
 #define SLOT_IN 0x200000u
@@ -181,9 +192,13 @@ static void verify_jpeg(unsigned k,const struct ss_video_encode_done *d,const ui
     CHECK(d->width==320&&d->height==240&&au[0]==0xff&&au[1]==0xd8);
     CHECK(find_marker(au,d->output_bytes,(uint8_t)(10+k))!=~0u);
 }
-static void open_service(void){
+static int open_deep(void)
+{
+    return ss_video_encode_open_stream(&(const struct ss_video_encode_stream_config){.outstanding=5});
+}
+static void open_service(int (*open)(void)){
     CHECK(os_video_encode_start()==1);
-    const int r=app_call(ss_video_encode_open);
+    const int r=app_call(open);
     if(r!=1){uint32_t st=0,v=0;(void)ss_video_encode_fault(&st,&v);fprintf(stderr,"open answered %d, fault step %u value %#x\n",r,st,v);}
     CHECK(r==1);
 }
@@ -192,8 +207,19 @@ static void test(void *arg){
     board.session.deadline_us=1000000000ull;session.board.generation=1;session.board.fabric[1]=session.board.fabric[2]=0x80000000u;
     for(unsigned i=0;i<3;++i)session.board.fabric_hz[i]=24000000u;providers.domains.self=&providers.domains;
     providers.shared.pmic.pmic_bus_ops.now=pmic_now;
-    make_slot(0,32u<<20);make_slot(1,4u<<20);
-    open_service();
+    if(!strcmp(name,"queue-memory")){
+        fail_queue_alloc=1;
+        CHECK(os_video_encode_start()==1&&app_call(open_deep)==-1);
+        uint32_t step=0;
+        CHECK(model_opens==0&&ss_video_encode_fault(&step,NULL)==1&&step==VE_STEP_ENCODE_MEMORY);
+        fail_queue_alloc=0;
+        CHECK(app_call(open_deep)==1&&model_opens==1);
+        CHECK(app_call(ss_video_encode_close)==1);
+        printf("PASS %s\n",name);
+        exit(0);
+    }
+    make_slot(0,32u<<20);make_slot(1,6u<<20);
+    open_service(!strcmp(name,"queue")?open_deep:ss_video_encode_open);
     CHECK(model_opens==1);
     struct ss_video_encode_caps caps;CHECK(ss_video_encode_caps(&caps)==1);
     CHECK(caps.codecs==3&&caps.h264_width_min==96&&caps.h264_height_min==48&&caps.h264_max_macroblocks==36864);
@@ -246,6 +272,23 @@ static void test(void *arg){
         CHECK(result==-1&&triggers==before&&ss_video_encode_fault(&step,NULL)==1&&step==VE_STEP_ENCODE_OUTPUT);
         struct ss_video_encode_job j=job(6,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==-1);
         CHECK(app_call(ss_video_encode_close)==1&&model_closes==1);
+    }else if(!strcmp(name,"queue")){
+        CHECK(queue_bytes==5*sizeof(struct ve_slot));
+        struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_JPEG,0);
+        for(unsigned k=0;k<6;++k){
+            j.input_offset=(uint64_t)k*SLOT_IN;
+            j.output_offset=(uint64_t)k*SLOT_OUT;
+            memset((void *)(uintptr_t)(slots[0].base+j.input_offset),(int)k,j.input_bytes);
+            CHECK(ss_video_encode_submit(&j)==(k<5));
+        }
+        for(unsigned k=0;k<6;++k){
+            struct ss_video_encode_done d;
+            int q;
+            do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
+            CHECK(q==1&&d.sequence==k&&*((uint8_t *)(uintptr_t)slots[1].base+k*SLOT_OUT+A733_JPEG_ENCODE_HEADER_BYTES)==k);
+            if(k==0)CHECK(ss_video_encode_submit(&j)==1);
+        }
+        CHECK(app_call(ss_video_encode_close)==1);
     }else if(!strcmp(name,"hang")){
         withhold_from=2;
         for(unsigned k=0;k<4;++k){fill(k,640,480,(uint8_t)(10+k));struct ss_video_encode_job j=job(k,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==1);}

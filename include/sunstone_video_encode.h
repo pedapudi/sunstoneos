@@ -36,7 +36,13 @@ struct ss_video_encode_caps {
     uint32_t codecs, h264_width_min, h264_height_min, h264_max_macroblocks;
 };
 int ss_video_encode_caps(struct ss_video_encode_caps *out);
-/* Open: power, cold start and identity. */
+/* Open: reserve the declared number of submitted and unreaped pictures, power the encoder and check its identity. */
+struct ss_video_encode_stream_config {
+    uint32_t outstanding;
+};
+int ss_video_encode_open_stream(const struct ss_video_encode_stream_config *config);
+/* Default configuration used by ss_video_encode_open. */
+#define SS_VIDEO_ENCODE_QUEUE 4u
 int ss_video_encode_open(void);
 /* Close: module gate, bus gate, reset, then the encoder's PLL disabled; the domain stays ON. */
 int ss_video_encode_close(void);
@@ -85,13 +91,12 @@ struct ss_video_encode_done {
 };
 #define SS_VIDEO_ENCODE_DONE_KEY 1u /* the picture is an IDR picture, written with the parameter sets */
 int ss_video_encode_picture(const struct ss_video_encode_job *job);
-/* A stream of pictures on one open. submit queues a picture (up to SS_VIDEO_ENCODE_QUEUE ahead of the oldest not yet reaped):
+/* A stream of pictures on one open. submit queues a picture when the number outstanding is below the declared capacity:
  * 1 queued, 0 queue full (reap, or wait, and repeat), -1 refused. The owner encodes them in order and overlaps its work on one
  * with the device's encode of the next. reap copies the oldest finished picture's answer into out: 1 encoded, 0 none yet,
  * -1 that picture was refused or failed (ss_video_encode_fault names why). One task submits and reaps. ss_video_encode_jpeg is
  * one picture through the same queue. All of a stream's pictures use the same two large regions (picture and output), mapped
  * for the device whole on the first. */
-#define SS_VIDEO_ENCODE_QUEUE 4u
 int ss_video_encode_submit(const struct ss_video_encode_job *job);
 int ss_video_encode_reap(struct ss_video_encode_done *out);
 /* Copy the answer of the latest encode into out: 1 copied, 0 none yet, -1 not granted. */
