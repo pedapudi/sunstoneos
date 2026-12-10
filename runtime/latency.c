@@ -35,7 +35,8 @@ static unsigned active_phase = SS_LAT_INIT;
  * the counts of neighbouring cores shared lines, and which lines a core shared moved with every change to the
  * data before them. */
 struct ss_latency_lock_counts {
-    SS_CPU_ALIGN(64) uint64_t total[2], phase[SS_LAT_PHASES][2];
+    SS_CPU_ALIGN(64) uint64_t total[2];
+    uint64_t phase[SS_LAT_PHASES][2];
 };
 SS_CPU_DEFINE(static, struct ss_latency_lock_counts, ssLatencyLockCounts, 8, 2);
 _Static_assert(sizeof(struct ss_latency_lock_counts) == 64, "one line per core");
