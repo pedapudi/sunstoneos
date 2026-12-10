@@ -2897,6 +2897,15 @@ def decode(payload):
         for args in (['check', *common, '--evidence', root/'refused'], submit):
             refused = cli(worker, *args, success=False)
             assert policy in refused.stderr, refused.stderr
+        # A reviewed policy change is admitted by its exact content; any later edit of it is refused again.
+        approved = cli(main, 'approve-policy', git(worker, 'rev-parse', 'HEAD'), '--reason', 'Reviewed in the fixture')
+        assert policy in approved.stdout, approved.stdout
+        cli(worker, 'check', *common, '--evidence', root/'approved')
+        points['points']['cpu-l'][1] += 1
+        (worker/policy).write_text(json.dumps(points))
+        git(worker, 'commit', '-qam', 'Change the reviewed operating point again')
+        refused = cli(worker, 'check', *common, '--evidence', root/'edited', success=False)
+        assert policy in refused.stderr, refused.stderr
         assert len(list(queue.glob('entries/*/entry.json'))) == 2
         (root/'release').touch()
         wait_for(lambda: revision() == advanced)
@@ -2909,6 +2918,7 @@ def decode(payload):
             assert result['host_tree_git_revision'] == submitted and result['daemon_git_revision'] == started
         passed('submitted-ABI-admitted-and-decoded-after-the-worker-branch-advances')
         passed('policy-path-named-by-check-and-submit')
+        passed('approved-policy-content-admitted-and-later-edit-refused')
         passed('daemon-exec-follows-main-after-running-and-queued-children-finish')
     finally:
         (root/'release').touch()

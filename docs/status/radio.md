@@ -25,7 +25,23 @@ Every OS image links the radio station, and it starts in a session that grants t
 | Bluetooth LE peripheral with legacy advertising and a declared GATT server | board-qualified | One BlueZ central discovered five characteristics, read 300 bytes, wrote stored and deferred values and received a notification and a confirmed indication | [design](../designs/bluetooth-le-api.md#peripheral), [records](../evidence/radio.jsonl) |
 | Bluetooth HFP audio gateway with voice-recognition activation | host-tested | `drivers/bluetooth/bt_hfp_ag.c` 11,572 B with call control off | [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-budgets` |
 | TCP data exchange with a public host (data stage, stage limit 7) | board-tested | 90,000,000 bytes at 117.7 Mbit/s on the network task (entry 1796886247402774358-bb878b7e) | [design](../designs/radio-service-stages.md#the-data-stage-fetches-a-known-number-of-bytes-from-a-public-host-over-tcp), open work 2 |
+| TCP download from a host on the local network through the board's own access point | board-tested, limited by the access point | 15 to 23 Mbit/s with 1.5 to 2.8% of segments lost inside the access point; 201 Mbit/s with no loss through a second access point | [local-network rate](#the-local-network-download-rate-is-the-access-points-forwarding-limit) |
 | WPA3 SAE association, top-rate SDIO, headset interoperability | open | none | open work 4 to 6 |
+
+## The local-network download rate is the access point's forwarding limit
+
+When the sending host and board join the same access point on its 6 GHz and
+5 GHz radios, respectively, the board receives TCP at 15 to 23 Mbit/s. The
+access point loses 1.5 to 2.8% of segments between the two radios. A separate
+access point for the board raises throughput to 201 Mbit/s with zero
+retransmitted segments. The sending host stays on its access point.
+[Radio evidence](../evidence/radio.jsonl)
+
+The board observes TCP gaps without gaps in the Wi-Fi frame sequence.
+Sequence-numbered UDP datagrams go missing between complete Wi-Fi aggregates
+as the offered rate rises. The board's receive path reports no dropped frames
+or failed aggregate parsing. A public HTTP download through the same access
+point reaches 240 Mbit/s. [Radio evidence](../evidence/radio.jsonl)
 
 ## Open work
 
