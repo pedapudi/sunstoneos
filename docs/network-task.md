@@ -218,6 +218,7 @@ The empty-chip shares come from one seed each.
   65% of the time, of which 45 points are bus transfers, with 18 frames written and 10 read per pass. The CPU share
   is therefore about 20%, and the hold of design section 3.3 is not needed: the chip binds before core 0 does.
 - **Confirmations** carry the host's knowledge of free buffers. At `Q` = 64, throughput is 22% lower without them.
+  The model does not include their cost on the air, which is larger: the board now sends data without them (below).
 - **The UDP echo** waits for one frame per busy flow ahead of it. Its p99 under a bulk upload is the chip's 12 to 49 ms
   pauses, which no host order can shorten.
 
@@ -264,8 +265,10 @@ and the Bluetooth image build the radio without that loop, and there the session
   descriptor `pack` writes. `tx_room` is the frames the worker can pack now, 0 while a transfer has borrowed the
   request; the transport's own credit reading still decides how many go in each transfer. A frame's priority gives
   its access category as the vendor's `rwnx_tid2hwq` does.
-- Each transfer's last frame asks for a transmit confirmation (`aic8800_data.h` `confirm`). The confirmation is a
-  received record, which ends a hold at the frame cap as soon as the chip has sent the transfer.
+- Data frames ask for no transmit confirmation and carry host id 0, as the vendor's do. With a confirmation asked on
+  each transfer, the access point re-sent 10% of its MPDUs to the board and its MCS fell from 9 to 4 to 8
+  ([radio data](radio-data.md)). The chip's free-buffer count, read before every transfer, tells the transport when
+  frames have left. `aic8800_data.h` `confirm` still asks for them, as a measurement option.
 - Reordering follows the vendor: only frames the firmware marks for it, never a group frame, and an unmarked unicast
   QoS frame flushes its TID first. An A-MSDU is one MPDU with one sequence number, so reordering decides once whether
   it passes, waits or is dropped, and keeps a waiting A-MSDU's subframes together in one slot until it releases them.

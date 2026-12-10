@@ -57,8 +57,16 @@ struct aic8800_netdev {
     uint64_t sent_base; /* the data worker's frames_sent at activation */
     /* Measurement, set by the radio client's image when it keeps a timeline (apps/board/radio.c): the TCP order and
      * acknowledgements of the frames handed to net_rx and committed (aic8800_tcp_trace.h). */
-    uint8_t trace;
+    uint8_t trace,trace_based;
     struct aic8800_tcp_trace tcp;
+    /* The data worker's counts when the measurement began, and its transfers not yet confirmed (aic8800_netdev.c
+     * trace_progress). */
+    uint64_t expired_base,confirm_base,transfer_base,transfer_seen,confirmed_frames;
+#define AIC8800_NETDEV_TRANSFERS 64u
+    struct { uint64_t count,frames; } transfer[AIC8800_NETDEV_TRANSFERS];
+    unsigned transfer_head,transfer_tail;
+    /* The host's frames in the chip, put on the bus and not yet confirmed: the most over the sampler's interval. */
+    uint32_t in_chip_max;
 #ifdef SUNSTONE_RADIO_CEILING
     /* The driver-level measurement (aic8800_ceiling.h), set by the radio owner after activation, or NULL. While it
      * transmits it packs its own datagrams and no pass runs; while it receives it takes the peer's datagrams. */

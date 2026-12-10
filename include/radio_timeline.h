@@ -76,6 +76,12 @@ enum radio_timeline_kind {
      * the list only: a the count (apps/board/radio.c reorder_counts), b the phase that ended, us its value since the
      * network started. */
     RADIO_TL_REORDER_COUNT,
+    /* The diagnostic profile build's regions so far when a phase ends (include/a733_radio_profile.h), kept in the list
+     * only: a the region (plus 128 for its count), b the phase that ended, us its microseconds or count. */
+    RADIO_TL_PROFILE,
+    /* The network task's download sampled every 100 ms by the owner (apps/board/radio.c sample_follow), kept in the list
+     * only: a the measure, b the milliseconds since the download phase began, us its value over the interval. */
+    RADIO_TL_SAMPLE,
     RADIO_TL_KINDS
 };
 struct radio_timeline_event { uint32_t us; uint8_t kind, a; uint16_t b; };

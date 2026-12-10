@@ -41,6 +41,16 @@ static const struct { uint32_t us; uint8_t cap, vo, confirm; } ceiling_segments[
 /* The firmware's station statistics (MM_GET_STA_INFO_REQ) are asked for this often from the address's resolve on. */
 #define CEILING_STATION_US 200000u
 #define CEILING_VO_US 10000u
+/* During the RX measurement the board also sends one small BE datagram every CEILING_ACK_US, the rate and size of a TCP
+ * download's acknowledgements (52 IP bytes, about 1,700 a second), so the receive can be measured with and without the
+ * board's own transmissions. 0 sends none. */
+#define CEILING_ACK_US 600u
+#define CEILING_ACK_IP_BYTES 52u
+/* 1: each of those datagrams asks for a transmit confirmation (host id bit 31), as the network task's data transfers
+ * do (aic8800_netdev.c); 0: host id 0, as the vendor's data frames (rwnx_tx.c:665-667). */
+#ifndef CEILING_ACK_CONFIRM
+#define CEILING_ACK_CONFIRM 0
+#endif
 #define CEILING_BE_IP_BYTES 1500u
 #define CEILING_VO_IP_BYTES 100u
 #define CEILING_HOSTID_BASE 0x1000u    /* above any EAPOL sequence number (aic8800_data.c next_sequence) */
@@ -88,6 +98,10 @@ struct aic8800_ceiling {
     atomic_uint mode;
     uint8_t started, confirm, have_template, cap, vo_on, segment;
     uint32_t next_id, vo_next_us, hostid_next;
+    /* The small datagrams of the RX measurement (CEILING_ACK_US): whether they have started, the next one's time and
+     * how many were packed. */
+    uint8_t ack_started;
+    uint32_t ack_next_us, acks_packed;
     /* The peer's Ethernet header and IPv4 addresses, from the board's own TCP frames to it; erased with the ceiling. */
     uint8_t ethernet[14], source[4], destination[4];
     uint8_t scratch[14u+CEILING_BE_IP_BYTES]; /* the datagram being packed */

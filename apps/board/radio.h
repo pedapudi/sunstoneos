@@ -141,6 +141,9 @@ struct board_radio {
     unsigned data_step,data_sent,data_match;
     uint64_t data_handle,data_at,data_first;
     uint32_t data_sample_ms; /* the next 100 ms mark of the download's byte samples (radio.c data_received) */
+    /* The owner's 100 ms samples of the download (radio.c sample_follow): the last sample's time, the phase's start and
+     * the counts at the last sample. */
+    uint64_t sample_at,sample_origin,sample_last[23],station_sampled;
     atomic_uint data_done;
     /* The progress trail (board_radio_trail), written as each task goes: the client's at the end of each of its passes,
      * the owner's at the end of each of its polls, with the class of that poll's session result. */

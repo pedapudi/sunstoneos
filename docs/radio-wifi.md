@@ -62,15 +62,14 @@ The [D80 RF entry point][rf], [normal initialization caller][main], and
 | Version | `0x0004` / `0x0005` | Preserve firmware, MAC/PHY versions, feature bits, station limit, and interface limit |
 | Management configuration | `0x1400` / `0x1401` | Claim the source's HT, VHT and HE capabilities with the admitted station power-save mode |
 | Channels | `0x1402` / `0x1403` | Publish the admitted channel list with its power limits and `NO_IR` flags |
-| Channel access | `0x007e` / `0x007f` | Send the source's `aic_ipc_setting` request (below) |
 | Management start | `0x0002` / `0x0003` | Send source PHY/start parameters |
 | Coexistence | `0x0065` / `0x0066` | Bluetooth on and null-CTS protection, as `ndo_open` sends for a station |
 | Station interface | `0x0006` / `0x0007` | Use the read MAC, require success, and retain the returned interface index |
 
 The order is the source's: `rwnx_cfg80211_init` sends stack start, the firmware
-version, the RF setup, MAC, reset, version, management configuration, channels
-and the channel-access setting; `ndo_open` then sends start, coexistence and
-the interface. Every request waits for its confirmation.
+version, the RF setup, MAC, reset, version, management configuration and
+channels; `ndo_open` then sends start, coexistence and the interface. Every
+request waits for its confirmation.
 
 The power levels come from `aic_userconfig_8800d80.txt`, which the source
 requires to load. `rwnx_plat_userconfig_parsing` writes each line into the
@@ -80,11 +79,42 @@ the version-2 table over the start of the version-3 table that is sent. The
 result is 18 dBm at the lowest rates, falling to 13 dBm at HE MCS 10 and 11 in
 2.4 GHz and 12 dBm in 5 GHz; the built-in defaults reached 20 dBm.
 
-The channel-access setting is `CHANNEL_ACCESS_REQ` (`hwconfig_id` 1) from
-`aic_ipc_setting`, which the Allwinner build enables (`CONFIG_FOR_IPCAM`): the
-best-effort EDCA word `0x138542`, 30 retries, RTS off, rate-control retries 2,
-2 and 7, and 1 and 2 Mbit/s removed. Its interface index is 0 because the
-source sends it before the interface exists.
+### Settings taken from the vendor's build
+
+The vendor's driver is built for products, and the Allwinner build enables
+product options. SunstoneOS is a general-purpose system, so it keeps a vendor
+setting only when the chip or its firmware needs it, a standard requires it, or
+it describes the board's hardware. The table lists every setting the Wi-Fi
+worker ([drivers/net/aic8800_wifi.c](../drivers/net/aic8800_wifi.c)) and the
+firmware loader ([drivers/net/aic8800_firmware.c](../drivers/net/aic8800_firmware.c))
+take from the vendor's source.
+
+| Setting | What it does | Where it comes from | Reason it applies | Kept |
+| --- | --- | --- | --- | --- |
+| Stack start, `set_vendor_info` bit 5 | Starts the firmware's stack | `rwnx_cfg80211_init`, the D80 branch, in every build | The D80 firmware's start protocol | Yes |
+| Power table, up to 18 dBm | Transmit power per rate and band | `aic_userconfig_8800d80.txt`, the vendor's file for the D80 module | The module's RF limits | Yes |
+| Calibration words | RF calibration request | `rwnx_cfg80211_init` for the D80, in every build | The chip needs calibration before use | Yes |
+| Management configuration capabilities | HT, VHT and HE capabilities the firmware advertises, beamforming aside (below) | `rwnx_mod_params.c` module parameter defaults | Describe what the chip supports | Yes |
+| VHT SU beamformee, beamformee STS 4 | Lets the access point sound the station and beamform to it | `bfmee` module parameter default | The firmware offers beamformee (feature bit 10). Clearing it with MU beamformee did not change the download (runs 1796885808346140495-d3bb042f and 1796885898739039271-44d0a032 against 1796885765461273136-49c4b02a and 1796885853293735781-b9803ece) | Yes |
+| VHT MU beamformee | Lets the access point include the station in MU-MIMO groups | `murx` module parameter default | The firmware offers MU-MIMO reception (feature bit 14) | Yes |
+| VHT MU beamformer | Claims the station can send MU-MIMO | `mutx` module parameter default, left set because the firmware-feature check in `rwnx_handle_dynparams` is compiled out | None: a station is never an MU beamformer | No: removed |
+| Frame lifetime 1,000 ms | Age at which the firmware drops an unsent frame | `RWNX_TX_LIFETIME_MS`, the driver's default | The firmware needs a lifetime | Yes |
+| Antenna diversity when offered | Uses both antenna paths | `rwnx_handle_dynparams` default | Board hardware | Yes |
+| Channel-access request | Best effort AIFSN 2, ECWmin 4, ECWmax 5 (a contention window of at most 31) and a 10 ms TXOP limit (EDCA word `0x138542`); 30 retries; rate-control retries 2, 2 and 7; 1 and 2 Mbit/s removed | `aic_ipc_setting`, `CONFIG_FOR_IPCAM`, the IP-camera option the Allwinner build enables | None: it favours a camera's uploads over the access point's transmissions, and IEEE 802.11 requires a station to use the EDCA parameters its access point advertises | No: removed |
+| Start: U-APSD timeout 300 ms, sleep-clock accuracy 20 ppm | Power-save timing | `rwnx_mod_params.c` default; `rwnx_send_start` | Firmware needs both values; the clock accuracy is the board's | Yes |
+| Coexistence: Bluetooth on, null-CTS protection | Shares the antenna with Bluetooth | `ndo_open` for a station | The module shares one antenna between Wi-Fi and Bluetooth | Yes |
+| Connect: U-APSD on voice | WMM power save for the voice queue | `uapsd_queues` module parameter default | WMM power save, used only with power save on | Yes |
+| Patch pair `0x00b4` = `0xf3010001` | A firmware configuration word | The SDIO table of release 2026_0123 with 5 GHz; the vendor's driver for the linux-firmware image writes it in every build | The firmware's own driver writes it; its fields are not documented | Yes |
+| Patch pair `0x0170` = `0x0100000a` | A-MSDU receive, and the receive aggregation count | `CONFIG_AMSDU_RX` | IEEE 802.11 requires an HT station to receive A-MSDUs | Yes |
+| Patch pair `0x0188` = `0x00000001` | User flags: power offsets cover calibration | The vendor's default | None needed: the image already holds this value | Yes, no effect |
+| Bluetooth mode values: UART at 1,500,000 baud, flow control, low-power signalling, shared-antenna coexistence | Bluetooth's link to the host and its antenna use | `aicbsp` module defaults | The board's wiring | Yes |
+
+The loader does not take the vendor's interrupt-polarity, out-of-band
+interrupt, adaptivity-test, RF-test or USB-only settings, nor the driver's TCP
+acknowledgement filter (`CONFIG_FILTER_TCP_ACK`). Runs 1796885265487204725-2934d931
+(with the channel-access request) and 1796885308434234887-61b5c7c9 (without)
+both associated and downloaded 90 MB over HTTP; the access point advertised AIFSN 3
+and contention windows of 15 to 1,023 for best effort.
 
 The calibration fields are `0x0f8f` for 2.4 GHz, `0x0f0f` for 5 GHz,
 `0x0c34c008` for alpha, Bluetooth calibration disabled, Bluetooth parameter
@@ -126,8 +156,8 @@ only, the source's `uapsd_queues` default.
 with their IEEE 802.11 names into a program compiled against the source
 structure, and the worker's request must match it byte for byte. The same
 program builds stack start, the firmware version, the power table (from the
-pinned user configuration, parsed as the source parses it), channel access,
-start and coexistence from the source structures, and checks the connect
+pinned user configuration, parsed as the source parses it), start and
+coexistence from the source structures, and checks the connect
 request's U-APSD offset.
 
 On board 3-1 (entry 1796810345882506817-37d58d46) the access point then sent

@@ -1,8 +1,10 @@
 #ifndef A733_RADIO_PROFILE_H
 #define A733_RADIO_PROFILE_H
 /* Diagnostic build only (SUNSTONE_RADIO_PROFILE): the radio owner's CPU time per step of a transfer, in ticks of the
- * virtual counter (CNTVCT, 24 MHz), summed over the upload phase that the owner switches it on for. Every other build
- * compiles the marks to nothing. */
+ * virtual counter (CNTVCT, 24 MHz), summed over the upload and download phases that the owner switches it on for. The
+ * record's host timeout section carries the first 14 regions; the timeline's list carries them all when each phase
+ * ends (apps/board/radio.c load_follow). Regions nest: the owner's pass holds the network task's poll, which holds
+ * the dispatcher's poll and the drain, and so on. Every other build compiles the marks to nothing. */
 #include <stdint.h>
 enum a733_radio_profile_region {
     A733_PROFILE_ENTROPY,      /* the owner pass's entropy work (board_radio_poll) */
@@ -18,6 +20,13 @@ enum a733_radio_profile_region {
     A733_PROFILE_COMPLETED,    /* acting on a finished operation (completed) */
     A733_PROFILE_CMD53_WRITE,  /* a data write's time from issue until the transport sees it finished */
     A733_PROFILE_CMD52,        /* a register access's time from issue until the transport sees it finished */
+    A733_PROFILE_OWNER_PASS,   /* one whole owner pass (board_radio_poll) */
+    A733_PROFILE_NETDEV,       /* the network task's device poll (aic8800_netdev_poll) */
+    A733_PROFILE_NET_DISPATCH, /* its dispatcher polls: the transport worker call and the record's classification */
+    A733_PROFILE_NET_DRAIN,    /* its drains: each frame's reordering, delivery and consumption (aic8800_netdev.c drain) */
+    A733_PROFILE_NET_RX,       /* the stack's input of each delivered frame (net_rx), inside the drain */
+    A733_PROFILE_NET_RX_END,   /* the end of a received transfer (net_rx_end) */
+    A733_PROFILE_NET_PASS,     /* the stack's pass (net_pass): timers, acknowledgements and output */
     A733_PROFILE_REGIONS
 };
 #ifdef SUNSTONE_RADIO_PROFILE

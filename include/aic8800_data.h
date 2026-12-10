@@ -51,6 +51,14 @@ struct aic8800_data {
     /* The PHY rate of the last unicast data frame accepted for this station, from its receive vector, in Mbit/s rounded
      * down (255 at most), 0 before any or for an undefined rate code. */
     uint8_t rx_rate;
+    /* Since the worker started, the accepted unicast data MPDUs: their count, the A-MPDUs they came in (a change of
+     * the receive header's 2-bit A-MPDU counter, struct hw_vect ampdu_cnt), those with the Retry bit (the access point
+     * sent them again), and the sums of their PHY rates in Mbit/s and of their RSSI in dBm (receive vector 1 rssi1). The
+     * last one's format and bandwidth byte (vector 1 byte 0) and its format's MCS byte (HT MCS, VHT and HE MCS and
+     * streams; the legacy rate code for legacy). */
+    uint64_t rx_mpdus,rx_ampdus,rx_retries,rx_rate_sum;
+    int64_t rx_rssi_sum;
+    uint8_t rx_vector,rx_mcs,rx_ampdu_last;
     /* Received data records for this station that the receive path refused, by the check that refused them
      * (aic8800_data.c, enum rx_drop): a record the host drops is otherwise retired as an unclaimed diagnostic and
      * leaves no other count. */
@@ -76,7 +84,10 @@ struct aic8800_data {
     size_t amsdu_next,amsdu_end;
     struct aic8800_data_result result;
     struct aic8800_data_frame frame;
-    /* Set by an owner that wants the firmware to confirm each transfer of ordinary frames: the last frame lent gets the
+    /* Set by an owner that wants the firmware to confirm each transfer of ordinary frames, a measurement only: with a
+     * confirmation asked on each transfer the access point re-sent 10% of its MPDUs to the station and its MCS fell
+     * from 9 to 4-8, against none without (docs/radio-data.md). The vendor asks only for EAPOL and some management
+     * frames (rwnx_tx.c:649-667). The last frame lent gets the
      * host id 0x80000000 | confirm_next, counted from AIC8800_DATA_CONFIRM_BASE (aic8800_data_lend), and its
      * confirmation is counted in confirmations and consumed (aic8800_data_response). A received record ends a hold at
      * the frame cap (aic8800_sdio_transport.c CREDIT), so the confirmation tells the transport when the chip has sent
@@ -87,6 +98,11 @@ struct aic8800_data {
 #ifdef SUNSTONE_RADIO_CEILING
     struct aic8800_ceiling *ceiling; /* the driver-level measurement (aic8800_ceiling.h), or NULL */
 #endif
+    /* Those confirmations by their status (hal_desc.h union rwnx_hw_txstatus): acknowledged by the peer, sent and not
+     * acknowledged after the chip's retries (retry_required), not sent (sw_retry_required); and by the size of the
+     * A-MPDU that carried the transfer's last frame (struct tx_cfm_tag ampdu_size: 1 a singleton, 0 not the last of
+     * its A-MPDU): singletons, and the sizes summed. */
+    uint64_t confirm_acked, confirm_unacked, confirm_unsent, confirm_singles, confirm_ampdu_sum;
     /* The CMD53 write of the packed frames: whole 64-byte lines, which descriptor DMA reads. */
     _Alignas(64) uint8_t request[AIC8800_DATA_REQUEST_BYTES];
     uint8_t ethernet[AIC8800_DATA_ETHERNET_BYTES];

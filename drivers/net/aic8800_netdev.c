@@ -5,6 +5,7 @@
 #include "aic8800_supplicant.h"
 #include "sunstone_deadline.h"
 #include "task.h"
+#include "a733_radio_profile.h"
 #include <string.h>
 #ifdef SUNSTONE_RADIO_CEILING
 #include "aic8800_ceiling.h"
@@ -44,9 +45,9 @@ static uint8_t *tx_reserve(void *ctx,size_t bytes)
 /* The ceiling's datagram to the peer: its Ethernet header and IPv4 addresses from the board's own frames to the peer,
  * UDP between CEILING_PORT on both ends without a checksum, and the payload's magic, id, the time it was packed and
  * whether it is a VO frame. */
-static unsigned ceiling_datagram(struct aic8800_ceiling *c,uint32_t id,int vo)
+static unsigned ceiling_packet(struct aic8800_ceiling *c,uint32_t id,int vo,unsigned ip)
 {
-    const unsigned ip=vo?CEILING_VO_IP_BYTES:CEILING_BE_IP_BYTES;uint8_t *p=c->scratch,*q=p+14;
+    uint8_t *p=c->scratch,*q=p+14;
     memcpy(p,c->ethernet,14);
     memset(q,0,ip);q[0]=0x45;q[2]=(uint8_t)(ip>>8);q[3]=(uint8_t)ip;q[6]=0x40;q[8]=64;q[9]=17;
     if(vo)q[1]=0xc0; /* DSCP CS6, which an access point maps to user priority 6, AC_VO */
@@ -57,6 +58,24 @@ static unsigned ceiling_datagram(struct aic8800_ceiling *c,uint32_t id,int vo)
     q[20]=q[22]=(uint8_t)(CEILING_PORT>>8);q[21]=q[23]=(uint8_t)CEILING_PORT;q[24]=(uint8_t)((ip-20u)>>8);q[25]=(uint8_t)(ip-20u);
     const uint32_t words[3]={CEILING_MAGIC_TX,id,aic8800_ceiling_us(c)};memcpy(q+28,words,sizeof(words));q[40]=(uint8_t)!!vo;
     return 14u+ip;
+}
+static unsigned ceiling_datagram(struct aic8800_ceiling *c,uint32_t id,int vo)
+{ return ceiling_packet(c,id,vo,vo?CEILING_VO_IP_BYTES:CEILING_BE_IP_BYTES); }
+/* The RX measurement's small datagrams (CEILING_ACK_US), one per poll when due; a lag of more than 5 ms restarts the
+ * schedule rather than sending a burst. They go only while polls run, which the peer's datagrams cause. */
+static void ceiling_acks(struct aic8800_netdev *n,struct aic8800_sdio_transport *t)
+{
+    struct aic8800_ceiling *c=n->ceiling;
+    if(!CEILING_ACK_US||!c->have_template)return;
+    const uint32_t us=aic8800_ceiling_us(c);
+    if(!c->ack_started||(us-c->ack_next_us>5000u&&us-c->ack_next_us<0x80000000u)){
+        c->ack_started=1;c->ack_next_us=us;t->data->confirm=CEILING_ACK_CONFIRM;}
+    if(us-c->ack_next_us>=0x80000000u)return;
+    uint64_t deadline;
+    if(!a733_deadline_after(t->card->host->last_now,n->tx_timeout,&deadline))return;
+    if(deadline>t->deadline)deadline=t->deadline;
+    const unsigned bytes=ceiling_packet(c,c->acks_packed,0,CEILING_ACK_IP_BYTES);
+    if(aic8800_transport_send_data_class(t,c->scratch,bytes,0,1u,deadline)){++c->acks_packed;c->ack_next_us+=CEILING_ACK_US;}
 }
 /* The board's TCP frames to the peer give the ceiling its addresses. */
 static void ceiling_template(struct aic8800_ceiling *c,const uint8_t *p,unsigned bytes)
@@ -106,6 +125,7 @@ static int ceiling_step(struct aic8800_netdev *n)
     n->transport->data->ceiling=c;
     const unsigned mode=atomic_load_explicit(&c->mode,memory_order_acquire);
     if(mode==CEILING_TX){ceiling_send(n,n->transport);return 1;}
+    if(mode==CEILING_RX)ceiling_acks(n,n->transport);
     if(mode==CEILING_STOP){
         c->head.rx_end_us=aic8800_ceiling_us(c);c->head.rx_dropped=(uint32_t)n->rx_dropped;
         memset(c->ethernet,0,14);memset(c->source,0,4);memset(c->destination,0,4);memset(c->scratch,0,sizeof(c->scratch));
@@ -127,7 +147,7 @@ static void tx_commit(void *ctx,size_t bytes,unsigned priority)
     uint64_t deadline;
     if(!a733_deadline_after(now,n->tx_timeout,&deadline)||deadline>t->deadline)deadline=t->deadline;
     aic8800_address_observe(&n->address_trace,1,n->frame,bytes,now);
-    if(n->trace)aic8800_tcp_sent(&n->tcp,n->frame,bytes);
+    if(n->trace)aic8800_tcp_sent(&n->tcp,n->frame,bytes,now,n->tx_frames);
 #ifdef SUNSTONE_RADIO_CEILING
     ceiling_template(n->ceiling,n->frame,(unsigned)bytes); /* before the commit moves the frame's header */
 #endif
@@ -140,8 +160,10 @@ static const struct net_dev_ops ops={tx_room,tx_reserve,tx_commit,tx_flush};
 static void deliver(void *ctx,const uint8_t *frame,size_t len)
 {
     struct aic8800_netdev *n=ctx;
-    if(n->trace)aic8800_tcp_received(&n->tcp,frame,len);
+    if(n->trace)aic8800_tcp_received(&n->tcp,frame,len,n->now);
+    A733_PROFILE_BEGIN(input);
     net_rx(n->net,frame,len,n->now);++n->rx_frames;++n->received;
+    A733_PROFILE_END(A733_PROFILE_NET_RX,input);
 }
 static int fault(struct aic8800_netdev *n){n->failed=1;return 0;}
 static int linked(const struct aic8800_netdev *n,const struct aic8800_sdio_transport *t)
@@ -160,6 +182,7 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
     memset(n,0,sizeof(*n));
     n->transport=t;n->dispatcher=c->dispatcher;n->owner=owner;n->client=client;n->tx_timeout=c->tx_timeout;
     n->generation=t->wifi->association_generation;n->sent_base=t->data->frames_sent;n->now=sunstone_deadline_now_us();
+    n->expired_base=t->data->frames_expired;
     struct net_env env={.alloc=zeroed,.release=release,.wake_app=wake_app,.wake_task=wake_task,.ctx=n};
     for(unsigned i=0;i<4u;++i){
         uint32_t w;
@@ -187,7 +210,10 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
             (uint32_t)m[0]<<24|(uint32_t)m[1]<<16|(uint32_t)m[2]<<8|m[3],
             (uint32_t)g[0]<<24|(uint32_t)g[1]<<16|(uint32_t)g[2]<<8|g[3]);
     }
-    t->data->confirm=1;n->initialized=1;return 1;
+    /* Data frames carry host id 0, as the vendor's do (rwnx_tx.c:665-667): a confirmation asked on each transfer made
+     * the access point re-send (docs/radio-data.md). The chip's count of free buffers, read before every transfer,
+     * tells the transport when frames have left (aic8800_sdio_transport.c). */
+    n->initialized=1;return 1;
 }
 /* Hands each data MPDU the transport holds to reordering, or drops it while parked. Reordering follows the vendor
  * (rwnx_rx.c reord_process_unit): only MPDUs the firmware marks for it, and never a group frame, which has its own
@@ -227,6 +253,33 @@ static int drain(struct aic8800_netdev *n)
     }
     return 1;
 }
+/* The measurement's frames on the bus and confirmed (struct aic8800_netdev trace): the committed frames map in order
+ * onto the data worker's frames sent or expired since activation, and each ordinary transfer is confirmed in transfer
+ * order (docs/radio-data.md), so a transfer's confirmation covers the frames sent up to its end. Transfers seen in one
+ * poll are counted as one, so a confirmation covers at least the frames of its own transfer. Without confirmations
+ * (aic8800_data confirm 0, the default) no frame counts as confirmed and the frames in the chip are not sampled. */
+static void trace_progress(struct aic8800_netdev *n)
+{
+    const struct aic8800_data *d=n->transport->data;
+    if(!n->trace_based){n->trace_based=1;n->confirm_base=d->confirmations;n->transfer_base=n->transfer_seen=d->transfers;}
+    const uint64_t bus=d->frames_sent-n->sent_base+d->frames_expired-n->expired_base;
+    if(d->transfers!=n->transfer_seen){
+        n->transfer_seen=d->transfers;
+        if(n->transfer_head-n->transfer_tail==AIC8800_NETDEV_TRANSFERS)++n->transfer_tail;
+        const unsigned at=n->transfer_head++%AIC8800_NETDEV_TRANSFERS;
+        n->transfer[at].count=d->transfers-n->transfer_base;n->transfer[at].frames=bus;
+    }
+    const uint64_t confirmed=d->confirmations-n->confirm_base;
+    for(;n->transfer_tail!=n->transfer_head;++n->transfer_tail){
+        const unsigned at=n->transfer_tail%AIC8800_NETDEV_TRANSFERS;
+        if(n->transfer[at].count>confirmed)break;
+        n->confirmed_frames=n->transfer[at].frames;
+    }
+    aic8800_tcp_progress(&n->tcp,bus,n->confirmed_frames,sunstone_deadline_now_us());
+    if(!d->confirm)return;
+    const uint64_t in_chip=bus-n->confirmed_frames;
+    if(in_chip>n->in_chip_max)n->in_chip_max=in_chip>UINT32_MAX?UINT32_MAX:(uint32_t)in_chip;
+}
 int aic8800_netdev_poll(struct aic8800_netdev *n)
 {
     if(!n||!n->initialized||n->failed)return 0;
@@ -236,8 +289,14 @@ int aic8800_netdev_poll(struct aic8800_netdev *n)
      * stack in one pass and its end is seen at once. */
     for(;;){
         const uint64_t progress=t->progress;
+        A733_PROFILE_BEGIN(dispatch);
         aic8800_dispatch_poll(n->dispatcher);
-        if(n->dispatcher->faulted||t->state==AIC8800_TRANSPORT_FAULT||!linked(n,t)||!drain(n))return fault(n);
+        A733_PROFILE_END(A733_PROFILE_NET_DISPATCH,dispatch);
+        if(n->dispatcher->faulted||t->state==AIC8800_TRANSPORT_FAULT||!linked(n,t))return fault(n);
+        A733_PROFILE_BEGIN(drained);
+        const int drained_ok=drain(n);
+        A733_PROFILE_END(A733_PROFILE_NET_DRAIN,drained);
+        if(!drained_ok)return fault(n);
         if(t->progress==progress||t->cursor>=t->rx_bytes)break;
     }
     /* The last packed frames have left: taking the result returns the worker to idle, ready to pack. */
@@ -246,7 +305,9 @@ int aic8800_netdev_poll(struct aic8800_netdev *n)
     if(n->parked)return 1;
     if(reorder_deadline(&n->reorder)<=n->now)reorder_timers(&n->reorder,n->now);
     if(n->received&&!t->held&&t->cursor>=t->rx_bytes){
+        A733_PROFILE_BEGIN(ended);
         net_rx_end(n->net,n->now);n->received=0;++n->rx_transfers;n->next=0;
+        A733_PROFILE_END(A733_PROFILE_NET_RX_END,ended);
     }
 #ifdef SUNSTONE_RADIO_CEILING
     if(ceiling_step(n))return 1;
@@ -254,9 +315,12 @@ int aic8800_netdev_poll(struct aic8800_netdev *n)
     const int woken=atomic_exchange_explicit(&n->wake,0,memory_order_acq_rel);
     if(woken||n->next<=n->now||(n->starved&&aic8800_transport_data_room(t))){
         n->refused=0;
+        A733_PROFILE_BEGIN(passed);
         n->next=net_pass(n->net,n->now);
+        A733_PROFILE_END(A733_PROFILE_NET_PASS,passed);
         n->starved=n->refused||!n->room;
     }
+    if(n->trace)trace_progress(n);
     return 1;
 }
 int aic8800_netdev_work(const struct aic8800_netdev *n,uint64_t now)

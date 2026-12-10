@@ -142,6 +142,19 @@ At full rate, VO frames wait about as long as BE frames, although the host packs
 
 A data frame asks for a confirmation with host identifier bit 31, as the vendor does for EAPOL. Every confirmation asked for arrived: 1,837 in run 0eb940be and 662 in run 8f8cb0ea, in transfer order. Each had status 0x9 (done and acknowledged) and returned the index without bit 31. A confirmation came 1.1 to 1.4 ms after its CMD53 ended at the median, and about 1 to 1.6 ms before the peer received the frame. It therefore marks the 802.11 acknowledgement, not the chip's acceptance of the frame.
 
+### Data frames ask for no confirmation
+
+Asking for a confirmation on every data transfer harms reception. Two runs of the driver-level measurement differed in this alone: the board received the peer's UDP flood while it sent one 52-byte BE datagram every 600 µs, one per transfer. These are about the size and rate of a TCP download's acknowledgements.
+
+| Run | Host id of the board's frames | Board frames | Access point MPDUs | Re-sent | MCS | Received |
+| --- | --- | --- | --- | --- | --- | --- |
+| ba412037 | `0x80000000 \| n` (confirmation asked) | 7,256 | 46,054 | 10.4% | 4 to 9, mostly 5 to 8 | 43 to 257 Mbit/s |
+| 7b9c28ea | 0, as the vendor's data frames | 5,783 | 29,233 | 0 | 9 throughout | 305 to 343 Mbit/s for 1.8 s |
+
+All 7,122 confirmations in run ba412037 reported the frame acknowledged, so the board's own frames were delivered either way. The cost falls on the access point's frames to the board. The vendor's driver asks for a confirmation only on EAPOL, WAPI and some management frames (`rwnx_tx.c:649-667`), and data frames carry host id 0 (`rwnx_tx.c:665-667`). The network task now does the same. Its internet download then ran at 250 Mbit/s, with no re-sends and MCS 9 throughout (run 9d44e1ac). With confirmations it had run at 128 Mbit/s, re-sending 6 to 16% at MCS 4 to 6 from 1.1 s on (run 49c4b02a). A transmit-path comparison found no other field-level difference: descriptor fields, SDIO framing and the requests around data all match the vendor's.
+
+In run 7b9c28ea the board's received rate fell after 2.2 s, and over the 5 s the peer sent half as many datagrams as in run ba412037 (116,544 against 221,632). The access point's frames fell with the peer's, with no re-sends and MCS 9 throughout. The board's frames fell too, because the measurement sends them only when it receives. Run 0f3306b2, which sent no board frames, fell in the same way after 3.9 s. The cause is on the sending side and is not known.
+
 ### Receive rate and order
 
 The peer sends 1,472-byte UDP payloads as fast as its socket takes them. The board receives about 30,000 frames a second (360 Mbit/s) for 1 to 1.6 s: 8 frames per read at the median, 20 at most, one read every 238 µs. Nearly every MPDU is an A-MSDU of 2 subframes. The access point delivers less than the peer offers.

@@ -40,10 +40,10 @@ static void profile_report(struct a733_radio_report *report)
 {
     if(report->has_host_timeout)return;
     uint8_t *b=(uint8_t *)&report->host_timeout;
-    _Static_assert(sizeof(report->host_timeout)==80u&&A733_PROFILE_REGIONS<=14u,"profile layout");
+    _Static_assert(sizeof(report->host_timeout)==80u,"profile layout");
     for(unsigned i=0;i<80u;++i)b[i]=0;
     for(unsigned i=0;i<8u;++i)b[40u+i]=(uint8_t)"SSPROFL1"[i];
-    for(unsigned i=0;i<A733_PROFILE_REGIONS;++i){
+    for(unsigned i=0;i<A733_PROFILE_REGIONS&&i<14u;++i){
         const uint64_t ticks=a733_radio_profile.ticks[i]/16u,count=a733_radio_profile.count[i];
         const uint64_t v=(ticks<(1u<<22)?ticks:(1u<<22)-1u)|(count<(1u<<18)?count:(1u<<18)-1u)<<22;
         uint8_t *at=b+(i<8u?i*5u:48u+(i-8u)*5u);
@@ -327,6 +327,14 @@ static void load_follow(struct board_radio *r,unsigned ended)
     for(unsigned k=0;k<sizeof(reorder_counts)/sizeof(reorder_counts[0]);++k)
         radio_timeline_list(t,RADIO_TL_REORDER_COUNT,k,ended,reorder_counts[k]>UINT32_MAX?UINT32_MAX:(uint32_t)reorder_counts[k]);
     for(unsigned k=0;k<AIC8800_TCP_COUNTS;++k)radio_timeline_list(t,RADIO_TL_TCP_COUNT,k,ended,tcp->count[k]);
+#ifdef SUNSTONE_RADIO_PROFILE
+    /* The profile so far, each region's microseconds (a its index) and count (a its index plus 128). */
+    for(unsigned k=0;k<A733_PROFILE_REGIONS;++k){
+        const uint64_t us=a733_radio_profile.ticks[k]/24u;
+        radio_timeline_list(t,RADIO_TL_PROFILE,k,ended,us>UINT32_MAX?UINT32_MAX:(uint32_t)us);
+        radio_timeline_list(t,RADIO_TL_PROFILE,k|128u,ended,a733_radio_profile.count[k]);
+    }
+#endif
     radio_timeline_list(t,RADIO_TL_TCP_COUNT,AIC8800_TCP_COUNTS,ended,pacing_waits>UINT32_MAX?UINT32_MAX:(uint32_t)pacing_waits);
     struct radio_timeline_passes *p=&t->passes[ended<5u?ended:0u];
     for(unsigned k=0;k<RADIO_PASS_KINDS;++k){
@@ -393,6 +401,102 @@ static void tcp_sample(struct board_radio *r)
     if(unsent>m->unsent_max)m->unsent_max=unsent;
 }
 #endif
+#if defined(SUNSTONE_A733_RADIO_IRQ)&&!defined(SUNSTONE_RADIO_CEILING)
+/* The download phase every 100 ms, into the timeline's list (RADIO_TL_SAMPLE), so a change in the rate can be set
+ * beside the air, the acknowledgements and the round trip. Measures 0 to 15 are the TCP tracker's interval
+ * (aic8800_tcp_trace.h enum aic8800_tcp_sample), then over the interval: 16 unicast data MPDUs, 17 their A-MPDUs,
+ * 18 those resent (Retry bit), 19 the sum of their PHY rates in Mbit/s, 20 the sum of their RSSI in dBm (as int32),
+ * 21 frames delivered to the stack, 22 MPDUs reordering held, 23 frames on the bus, 24 transfer confirmations,
+ * 29 flow-control readings that held a frame at the frame cap, 30 at the reserve, 31 CMD53 reads, 32 their blocks,
+ * 33 the owner's wait from the radio's interrupt to running (us), 34 the owner's wakes by the interrupt, 35 its waits
+ * on the card (us), 36 its waits with nothing queued (us); from the transport's interval (aic8800_sdio_transport.h
+ * sample): 37 flow-control readings, 38 their minimum, 39 their median, 40 their sum, 41 receive status reads,
+ * 42 those that found records, 43 the blocks found, 44 the most found at once; 45 the most host frames in the chip
+ * (on the bus, not confirmed) and 46 at the sample; 47 transfers written; transfer confirmations by status
+ * (aic8800_data.h): 48 acknowledged, 49 not acknowledged after the chip's retries, 50 not sent, 51 sent as a singleton,
+ * 52 their A-MPDU sizes summed; the firmware's statistics for the access point's station, asked every 100 ms
+ * (station_poll): 53 the answers so far, and the last one's 54 transmit rate (hal_desc.h union rwnx_rate_ctrl_info)
+ * and 55 failed transmissions; at the first sample (ms 0), the channel-access words by hardware queue (aic8800_wifi.h):
+ * 56 to 59 as the access point advertised them (60 1 if it did) and 61 to 64 as the firmware reported them, and 65
+ * the firmware's feature bits (MM_VERSION_CFM features, lmac_msg.h enum mm_features); and at
+ * the sample: 25 the last MPDU's format and bandwidth byte,
+ * 26 its MCS byte, 27 the body bytes received, 28 the interval in microseconds. */
+static void sample_follow(struct board_radio *r,uint64_t now)
+{
+    if(!r->timeline||r->phase_seen!=3u){r->sample_at=0;return;}
+    struct aic8800_netdev *n=&r->session.netdev;const struct aic8800_data *d=r->session.transport.data;
+    if(!n->initialized||!d)return;
+    struct aic8800_sdio_transport *tr=&r->session.transport;
+    const uint64_t v[23]={d->rx_mpdus,d->rx_ampdus,d->rx_retries,d->rx_rate_sum,(uint64_t)d->rx_rssi_sum,n->rx_frames,
+        n->reorder.held_frames,aic8800_netdev_sent(n),d->confirmations,tr->flow.holds_cap,tr->flow.holds_reserve,
+        r->platform.host.counts.reads,r->platform.host.counts.read_blocks,r->waits.sched,r->waits.irq_wakes,
+        r->waits.card,r->waits.idle,d->transfers,d->confirm_acked,d->confirm_unacked,d->confirm_unsent,
+        d->confirm_singles,d->confirm_ampdu_sum};
+    if(!r->sample_at||now-r->sample_at>=100000u){
+        if(r->sample_at){
+            struct radio_timeline *t=r->timeline;const unsigned ms=(unsigned)((now-r->sample_origin)/1000u);
+            for(unsigned k=0;k<AIC8800_TCPS_COUNT;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,k,ms,n->tcp.sample[k]);
+            for(unsigned k=0;k<9u;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,16u+k,ms,(uint32_t)(v[k]-r->sample_last[k]));
+            for(unsigned k=9;k<17u;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,20u+k,ms,(uint32_t)(v[k]-r->sample_last[k]));
+            for(unsigned k=17;k<23u;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,30u+k,ms,(uint32_t)(v[k]-r->sample_last[k]));
+            const struct aic8800_wifi *w=&r->session.wifi;
+            radio_timeline_list(t,RADIO_TL_SAMPLE,53,ms,w->answers);
+            if(w->answers){const unsigned at=(w->answers-1u)%AIC8800_WIFI_ANSWERS;
+                radio_timeline_list(t,RADIO_TL_SAMPLE,54,ms,w->answer[at].rate);
+                radio_timeline_list(t,RADIO_TL_SAMPLE,55,ms,w->answer[at].failed);}
+            const typeof(tr->sample) *c=&tr->sample;
+            unsigned median=0;
+            for(uint32_t seen=0;median<128u;++median)if((seen+=c->credit_hist[median])*2u>c->credit_reads)break;
+            const uint32_t transport[8]={c->credit_reads,c->credit_min,median,c->credit_sum,c->status_reads,c->status_found,
+                c->status_blocks,c->status_blocks_max};
+            for(unsigned k=0;k<8u;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,37u+k,ms,transport[k]);
+            const struct aic8800_data *dd=d;
+            radio_timeline_list(t,RADIO_TL_SAMPLE,45,ms,n->in_chip_max);
+            radio_timeline_list(t,RADIO_TL_SAMPLE,46,ms,(uint32_t)(dd->frames_sent-n->sent_base+dd->frames_expired-
+                n->expired_base-n->confirmed_frames));
+            radio_timeline_list(t,RADIO_TL_SAMPLE,25,ms,d->rx_vector);
+            radio_timeline_list(t,RADIO_TL_SAMPLE,26,ms,d->rx_mcs);
+            radio_timeline_list(t,RADIO_TL_SAMPLE,27,ms,(uint32_t)r->data.body_bytes);
+            radio_timeline_list(t,RADIO_TL_SAMPLE,28,ms,(uint32_t)(now-r->sample_at));
+        }else{
+            r->sample_origin=now;const struct aic8800_wifi *w=&r->session.wifi;
+            for(unsigned k=0;k<4u;++k){radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,56u+k,0,w->ap_edca[k]);
+                radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,61u+k,0,w->reported_edca[k]);}
+            radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,60,0,w->ap_edca_found);
+            radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,65,0,w->version[5]);
+        }
+        r->sample_at=now;
+        for(unsigned k=0;k<23u;++k)r->sample_last[k]=v[k];
+        for(unsigned k=0;k<AIC8800_TCPS_COUNT;++k)n->tcp.sample[k]=0;
+        memset(&tr->sample,0,sizeof(tr->sample));n->in_chip_max=0;
+    }
+}
+#endif
+#ifdef SUNSTONE_RADIO_CEILING
+/* The driver-level measurement's receive phase every 100 ms, into the timeline's list (RADIO_TL_SAMPLE), with the
+ * download's measure numbers where they mean the same: over the interval, 16 unicast data MPDUs, 17 their A-MPDUs,
+ * 18 those resent (Retry bit), 20 the sum of their RSSI in dBm (as int32), 31 CMD53 reads and 32 their blocks, 66 the
+ * peer's datagrams counted (aic8800_ceiling.h head.rx), 67 frames the board put on the bus; at the sample, 25 the last
+ * MPDU's format and bandwidth byte, 26 its MCS byte and 28 the interval in microseconds. */
+static void ceiling_sample(struct board_radio *r,uint64_t now)
+{
+    const struct aic8800_data *d=r->session.transport.data;
+    if(!r->timeline||!d||atomic_load_explicit(&ceiling.mode,memory_order_acquire)!=CEILING_RX){r->sample_at=0;return;}
+    const uint64_t v[10]={d->rx_mpdus,d->rx_ampdus,d->rx_retries,(uint64_t)d->rx_rssi_sum,r->platform.host.counts.reads,
+        r->platform.host.counts.read_blocks,ceiling.head.rx,d->frames_sent,d->confirmations,d->confirm_acked};
+    static const uint8_t measure[10]={16,17,18,20,31,32,66,67,24,48};
+    if(r->sample_at&&now-r->sample_at<100000u)return;
+    if(r->sample_at){
+        const unsigned ms=(unsigned)((now-r->sample_origin)/1000u);
+        for(unsigned k=0;k<10u;++k)radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,measure[k],ms,(uint32_t)(v[k]-r->sample_last[k]));
+        radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,25,ms,d->rx_vector);
+        radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,26,ms,d->rx_mcs);
+        radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,28,ms,(uint32_t)(now-r->sample_at));
+    }else r->sample_origin=now;
+    r->sample_at=now;
+    for(unsigned k=0;k<10u;++k)r->sample_last[k]=v[k];
+}
+#endif
 static void phase_follow(struct board_radio *r,uint64_t now)
 {
     const unsigned phase=atomic_load_explicit(&r->lan_phase,memory_order_acquire);
@@ -405,7 +509,7 @@ static void phase_follow(struct board_radio *r,uint64_t now)
 #endif
     r->phase_seen=phase;
 #ifdef SUNSTONE_RADIO_PROFILE
-    a733_radio_profile.on=phase==2u; /* the current upload */
+    a733_radio_profile.on=phase==2u||phase==3u; /* an upload or the download */
 #endif
     if(phase-1u>=4u)return;
     r->has_phases=1;r->phase_at=now;phase_counts(r,r->phase_base);
@@ -446,6 +550,12 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
         }
 #endif
         phase_follow(r,blocked);
+#if defined(SUNSTONE_A733_RADIO_IRQ)&&!defined(SUNSTONE_RADIO_CEILING)
+        sample_follow(r,blocked);
+#endif
+#ifdef SUNSTONE_RADIO_CEILING
+        ceiling_sample(r,blocked);
+#endif
         radio_timeline_log(r->timeline,RADIO_TL_SLEEP,reason,NETWORK_DEPTH);
         /* As the service's wait (sunstone_net.c worker_wait) without its request queue: the client's requests arrive
          * as task notifications, which end the wait as the radio's interrupt does. */
@@ -1094,6 +1204,13 @@ static void station_poll(struct board_radio *r)
             }
         }
     }
+#if defined(SUNSTONE_A733_RADIO_IRQ)&&!defined(SUNSTONE_RADIO_CEILING)
+    /* The download's 100 ms samples (sample_follow) list the station's statistics: ask for them as often. */
+    if(r->timeline&&r->phase_seen==3u&&!r->station_asking){
+        const uint64_t us=sunstone_deadline_now_us();
+        if(us-r->station_sampled>=100000u&&station_ask(r)){r->station_asking=2;r->station_sampled=us;}
+    }
+#endif
 #ifdef SUNSTONE_RADIO_CEILING
     /* The measurement keeps every answer with its time, and samples from the resolve to the exchange's end. */
     for(;ceiling_answers<w->answers;++ceiling_answers)
@@ -1286,7 +1403,9 @@ enum board_radio_result board_radio_poll(struct board_radio *r)
 {
 #ifdef SUNSTONE_A733_RADIO_IRQ
     const uint64_t began=sunstone_deadline_now_us();
+    A733_PROFILE_BEGIN(pass);
     const enum board_radio_result result=poll_once(r);
+    A733_PROFILE_END(A733_PROFILE_OWNER_PASS,pass);
     if(r&&r->self==r){++r->profile[0];r->profile[2]+=sunstone_deadline_now_us()-began;}
     return result;
 #else

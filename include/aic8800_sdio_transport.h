@@ -118,6 +118,12 @@ struct aic8800_sdio_transport {
      * (aic8800_sdio_transport.c, CREDIT). */
     uint8_t credit_read, credit_pool;
     uint64_t credit_until;
+    /* Measurement over an interval, which the owner's sampler takes and clears (apps/board/radio.c sample_follow):
+     * every flow-control reading (the chip's free buffers, which receive frames not yet read hold as well as the host's
+     * own frames) as a count, sum, minimum and histogram; and the receive status reads, those that found records
+     * waiting, and the blocks waiting, summed and the most. */
+    struct { uint32_t credit_reads, credit_sum, status_reads, status_found, status_blocks;
+        uint16_t credit_hist[128]; uint8_t credit_min, status_blocks_max; } sample;
     /* The chip's drain while full (aic8800_sdio_transport.c, CREDIT): at is the host clock of the last reading that
      * held a frame at the frame cap and value that reading; freed and ticks are the buffers the next reading found
      * freed and the time between them, the last such interval that freed any. */

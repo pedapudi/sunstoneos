@@ -307,11 +307,14 @@ enum aic8800_codec_result aic8800_data_response(struct aic8800_data *d,const voi
         /* Reference indexes modulo 256, which discards the hostid flag. Keep
          * all 31 sequence bits; bit31 may be retained or stripped by firmware. */
         if(d->state!=AIC8800_DATA_WAITING||(index&0x7fffffffu)!=d->result.sequence||!status){
+            if(d->confirm&&(index&0x7fffffffu)>=AIC8800_DATA_CONFIRM_BASE){
+                ++d->confirmations;d->confirm_acked+=(status>>3)&1u;d->confirm_unacked+=(status>>1)&1u;
+                d->confirm_unsent+=(status>>2)&1u;d->confirm_singles+=p[1]==1u;d->confirm_ampdu_sum+=p[1];
+                return AIC8800_CODEC_OK;}
 #ifdef SUNSTONE_RADIO_CEILING
-            /* Once the measurement has asked for one, it keeps every confirmation (aic8800_ceiling_confirmed). */
+            /* The measurement's own transfers (aic8800_ceiling_confirmed). */
             if(aic8800_ceiling_confirmed(d->ceiling,index,status))return AIC8800_CODEC_OK;
 #endif
-            if(d->confirm&&(index&0x7fffffffu)>=AIC8800_DATA_CONFIRM_BASE){++d->confirmations;return AIC8800_CODEC_OK;}
             return AIC8800_CODEC_UNRELATED;
         }
         d->result.raw_status=status;d->result.raw_index=index;d->result.firmware_status_valid=1;
@@ -343,7 +346,14 @@ enum aic8800_codec_result aic8800_data_response(struct aic8800_data *d,const voi
     unsigned amsdu=(fc&0x0080)&&(m[24]&0x80);
     header+=decryption==1?4:decryption==2||decryption==3?8:0;
     if(n<header+8)DROP(RX_DROP_LENGTH);
-    if(!(m[4]&1))d->rx_rate=rx_rate(p); /* unicast: group frames go at a basic rate */
+    if(!(m[4]&1)){
+        d->rx_rate=rx_rate(p); /* unicast: group frames go at a basic rate */
+        const unsigned format=p[12]&15,ampdu=p[3]>>6;
+        if(!d->rx_mpdus||ampdu!=d->rx_ampdu_last)++d->rx_ampdus;
+        d->rx_ampdu_last=(uint8_t)ampdu;++d->rx_mpdus;d->rx_rate_sum+=d->rx_rate;d->rx_rssi_sum+=(int8_t)p[17];
+        if(fc&0x0800)++d->rx_retries;
+        d->rx_vector=p[12];d->rx_mcs=format<2?(uint8_t)(p[16]>>4):format<4?p[19]:format==4?p[21]:p[24];
+    }
     const int secured=d->wifi->target.security==AIC8800_WIFI_WPA2_PSK_CCMP;
     if(amsdu) {
         /* EAPOL is never accepted inside an aggregate. */
