@@ -21,7 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--sources', '{cache}/sources', '--output', '{output}']]
 CHECK_INPUTS = ['network/net.c', 'network/net.h', 'network/net_internal.h', 'network/net_lwip.c', 'network/lwip',
                 'network/sockring.c', 'network/sockring.h', 'network/reorder.c', 'network/reorder.h', 'network/tcp',
-                'checks/net-task.c', 'checks/net-task-sim.c', 'sources.lock.json']
+                'checks/net-task.c', 'checks/net-task-sim.c', 'sources.lock.json', 'apps/os/ssh-control.c',
+                'apps/os/ssh-control.h', 'checks/ssh-control.c', 'include/sunstone_net.h']
 SOURCES = ['network/net.c', 'network/net_lwip.c', 'network/sockring.c', 'network/reorder.c', 'network/tcp/tcp.c',
            'network/tcp/tcp_in.c', 'network/tcp/tcp_out.c', 'network/tcp/tcp_loss.c', 'network/tcp/tcp_cc.c',
            'network/tcp/tcp_rate.c', 'network/tcp/tcp_bbr.c']
@@ -67,6 +68,13 @@ def main():
         run([str(harness.CLANG), *flags, *extra, str(ROOT / source), *sources, *lwip_flags, '-lpthread', '-o',
              str(binary)], args.output / f'build-{name}.log')
         return str(binary)
+
+    control = args.output / 'ssh-control'
+    run([str(harness.CLANG), '-std=c11', '-Wall', '-Wextra', '-Werror', *harness.SANITIZE,
+         '-I', str(ROOT / 'checks/deadline-host'), '-I', str(ROOT / 'include'), '-I', str(ROOT / 'network/ssh'),
+         str(ROOT / 'apps/os/ssh-control.c'), str(ROOT / 'checks/ssh-control.c'), '-o', str(control)],
+        args.output / 'build-ssh-control.log')
+    run([str(control)], args.output / 'ssh-control.log')
 
     for name, extra in (('net-task-asan', ['-O1', *harness.SANITIZE]), ('net-task-tsan', ['-O1', '-fsanitize=thread'])):
         out = run([build(name, 'checks/net-task.c', extra)], args.output / f'{name}.log')
