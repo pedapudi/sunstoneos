@@ -32,6 +32,10 @@ void ss_account_task_affinity(struct ss_account_task *, uint64_t affinity);
 void ss_account_task_retire(struct ss_account_task *);
 bool ss_kernel_account_metadata(unsigned slot, uint64_t incarnation, unsigned *priority,
                                 uint64_t *affinity, unsigned *state);
+/* The port selects at exception return with PSTATE.I set. The ordinary
+ * entry points also accept callers whose local IRQs are enabled. */
+void ss_account_switch_out_masked(unsigned core, struct ss_account_task *);
+void ss_account_switch_in_masked(unsigned core, struct ss_account_task *, bool idle);
 void ss_account_switch_out(unsigned core, struct ss_account_task *);
 void ss_account_switch_in(unsigned core, struct ss_account_task *, bool idle);
 #ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE

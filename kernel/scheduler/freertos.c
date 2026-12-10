@@ -914,7 +914,7 @@ void ssKernelAccountFirst(void)
     unsigned c = ssKernelCPUId();
     if (!ssKernelTimesCPU(c)) return;
     struct ss_owner_task *selected = ssKernelCPUs[c].run.current;
-    ss_account_switch_in(c, ssKernelTasks[selected->slot].account,
+    ss_account_switch_in_masked(c, ssKernelTasks[selected->slot].account,
                          (((TCB_t *)selected->context)->uxTaskAttributes & taskATTRIBUTE_IS_IDLE) != 0);
 }
 
@@ -1736,7 +1736,7 @@ static void ssKernelSwitch(unsigned c)
 #endif
         struct ssKernelTask *s = &ssKernelTasks[previous->slot];
 #ifdef SUNSTONE_SYSINFO_ACCOUNT
-        if (ssKernelTimesCPU(c)) ss_account_switch_out(c, s->account);
+        if (ssKernelTimesCPU(c)) ss_account_switch_out_masked(c, s->account);
 #endif
         s->off_cpu = true;
         ((TCB_t *)previous->context)->xTaskRunState = taskTASK_NOT_RUNNING;
@@ -1803,7 +1803,7 @@ static void ssKernelSwitch(unsigned c)
     ssKernelSliceRefresh(c, true, false);
 #ifdef SUNSTONE_SYSINFO_ACCOUNT
     if (ssKernelTimesCPU(c))
-        ss_account_switch_in(c, s->account, (((TCB_t *)selected->context)->uxTaskAttributes & taskATTRIBUTE_IS_IDLE) != 0);
+        ss_account_switch_in_masked(c, s->account, (((TCB_t *)selected->context)->uxTaskAttributes & taskATTRIBUTE_IS_IDLE) != 0);
 #endif
     traceTASK_SWITCHED_IN();
     portTASK_SWITCH_HOOK(portCURRENT_TCB(c));

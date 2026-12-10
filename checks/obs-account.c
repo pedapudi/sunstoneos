@@ -178,7 +178,11 @@ int main(void)
     assert(val(&irq,0)==1 && val(&irq,1)==20);
     assert(val(&nested,0)==1 && val(&nested,1)==0);
     t=180; ss_account_switch_out(cpu,a);
-    t=190; cpu=0; ss_account_switch_in(cpu,a,true);
+    t=190; cpu=0;
+    collision_irq=find("irq","irq/0/0");
+    collision_edges=1;
+    ss_account_switch_in_masked(cpu,a,true);
+    assert(!collision_edges);
     t=205;
     assert(val(&task,5)==15);
     const char *name=NULL; uint64_t ticks=0;
@@ -188,7 +192,10 @@ int main(void)
 #ifndef SUNSTONE_SYSINFO_NO_RT_TASK_TIME
     assert(val(&task,4)==75 && val(&task,6)==60);
 #endif
-    t=220; ss_account_switch_out(cpu,a);
+    t=220; collision_edges=1;
+    ss_account_switch_out_masked(cpu,a);
+    assert(!collision_edges);
+    ss_obs_close(&collision_irq);
     struct ss_obs_reader rt=find("rt","rt/1/control-task");
     assert(!cell(&rt,1).present);
     ss_account_rt_publish(1,SS_ACCOUNT_CONTROL_TASK,195,1,24,0,0);

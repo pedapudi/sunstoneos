@@ -85,34 +85,63 @@ static inline uint64_t slice(struct core *c, uint64_t t)
     return until - LOAD(&c->start) - (LOAD(&c->irq_total) - LOAD(&c->irq_base));
 }
 
+/* The local writer owns this CPU's line. If a relaxed reader sees any changed
+ * payload word, the word's release store synchronizes with its acquire fence
+ * in valid(). The odd mark therefore precedes its final sequence check.
+ * The even release publishes the complete update to the next reader. */
+static inline unsigned publish_begin(struct core *c)
+{
+    unsigned sequence = c->next_seq;
+    STORE(&c->seq,sequence+1u);
+    return sequence+2u;
+}
+static inline void publish_end(struct core *c,unsigned completed)
+{
+    c->next_seq=completed;
+    PUBLISH(&c->seq,completed);
+}
+
+void ss_account_switch_out_masked(unsigned cpu, struct ss_account_task *task)
+{
+    if (!task_time(cpu)) return;
+    struct core *c = &cores[cpu];
+    unsigned completed = publish_begin(c);
+    if (LOAD(&c->task)) {
+        uint64_t used = slice(c, now());
+        PUBLISH(&task->cell[cpu].ticks, LOAD(&task->cell[cpu].ticks) + used);
+        if (LOAD(&c->idle)) PUBLISH(&c->idle_total, LOAD(&c->idle_total) + used);
+        PUBLISH(&c->task, 0);
+    }
+    publish_end(c, completed);
+}
+
+void ss_account_switch_in_masked(unsigned cpu, struct ss_account_task *task, bool idle)
+{
+    if (!task_time(cpu)) return;
+    struct core *c = &cores[cpu];
+    unsigned completed = publish_begin(c);
+    uint64_t t = now();
+    if (!cpu && !LOAD(&first_tick)) STORE(&first_tick,t);
+    PUBLISH(&c->start, t);
+    PUBLISH(&c->irq_base, LOAD(&c->irq_total));
+    PUBLISH(&c->task, task->id);
+    PUBLISH(&c->idle, idle);
+    publish_end(c, completed);
+}
+
 void ss_account_switch_out(unsigned cpu, struct ss_account_task *task)
 {
     if (!task_time(cpu)) return;
-    struct core *c = &cores[cpu];
     unsigned long flags = mask_irq();
-    begin(c);
-    if (LOAD(&c->task)) {
-        uint64_t used = slice(c, now());
-        STORE(&task->cell[cpu].ticks, LOAD(&task->cell[cpu].ticks) + used);
-        if (LOAD(&c->idle)) STORE(&c->idle_total, LOAD(&c->idle_total) + used);
-        STORE(&c->task, 0);
-    }
-    end(c);
+    ss_account_switch_out_masked(cpu,task);
     restore_irq(flags);
 }
+
 void ss_account_switch_in(unsigned cpu, struct ss_account_task *task, bool idle)
 {
     if (!task_time(cpu)) return;
-    struct core *c = &cores[cpu];
     unsigned long flags = mask_irq();
-    begin(c);
-    uint64_t t = now();
-    if (!cpu && !LOAD(&first_tick)) STORE(&first_tick,t);
-    STORE(&c->start, t);
-    STORE(&c->irq_base, LOAD(&c->irq_total));
-    STORE(&c->task, task->id);
-    STORE(&c->idle, idle);
-    end(c);
+    ss_account_switch_in_masked(cpu,task,idle);
     restore_irq(flags);
 }
 
@@ -129,22 +158,6 @@ static inline uint64_t irq_time(void)
     __asm__ volatile("mrs %0,cntvct_el0":"=r"(t)::"memory");
     return t;
 #endif
-}
-
-/* An IRQ writer owns this CPU's line. If a relaxed reader sees any changed
- * payload word, the word's release store synchronizes with its acquire fence
- * in valid(). The odd mark therefore precedes its final sequence check.
- * The even release publishes the complete update to the next reader. */
-static inline unsigned irq_begin(struct core *c)
-{
-    unsigned sequence = c->next_seq;
-    STORE(&c->seq,sequence+1u);
-    return sequence+2u;
-}
-static inline void irq_end(struct core *c,unsigned completed)
-{
-    c->next_seq=completed;
-    PUBLISH(&c->seq,completed);
 }
 
 static __attribute__((always_inline)) inline void account_interrupt(uint64_t intid,uint64_t nesting,bool original)
@@ -166,11 +179,11 @@ static __attribute__((always_inline)) inline void account_interrupt(uint64_t int
             if (row) STORE(&row->count,LOAD(&row->count)+1u);
             end(c);
         } else {
-            unsigned completed=irq_begin(c);
+            unsigned completed=publish_begin(c);
             PUBLISH(&c->irq_start,irq_time());
             PUBLISH(&c->in_irq,true);
             if (row) PUBLISH(&row->count,LOAD(&row->count)+1u);
-            irq_end(c,completed);
+            publish_end(c,completed);
         }
     } else if (row) {
         if (original) STORE(&row->count,LOAD(&row->count)+1u);
@@ -187,12 +200,12 @@ static __attribute__((always_inline)) inline void account_interrupt(uint64_t int
             STORE(&c->in_irq,false);
             end(c);
         } else {
-            unsigned completed=irq_begin(c);
+            unsigned completed=publish_begin(c);
             uint64_t used=irq_time()-LOAD(&c->irq_start);
             PUBLISH(&c->irq_total,LOAD(&c->irq_total)+used);
             if (row) PUBLISH(&row->outer_ticks,LOAD(&row->outer_ticks)+used);
             PUBLISH(&c->in_irq,false);
-            irq_end(c,completed);
+            publish_end(c,completed);
         }
     }
 }
