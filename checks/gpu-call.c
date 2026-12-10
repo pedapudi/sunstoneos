@@ -5,6 +5,7 @@
 #include "pvr_gpu_call.h"
 #include <stdint.h>
 
+#define FIXTURE_SGI 4u
 static StaticTask_t states[2];
 static StackType_t stacks[2][4096];
 static TaskHandle_t client;
@@ -56,11 +57,12 @@ int pvr_gpu_call_dispatch(unsigned operation, void *argument)
     __atomic_store_n(&migrated, 1, __ATOMIC_RELEASE);
     while (!__atomic_load_n(&release_call, __ATOMIC_ACQUIRE)) configASSERT(counter() < end);
     configASSERT(privilege() == 1 && caller_mode() == 4);
-    /* SGI1 uses an API-safe priority and interrupts the EL1t continuation. */
+    /* SGI 4 (the scheduler owns SGIs 0-3) takes the API level, which no band mask holds, and interrupts the
+     * EL1t continuation. */
     uintptr_t local_gic = 0x080a0000 + 0x20000 + 0x10000;
-    *(volatile uint8_t *)(local_gic + 0x401) = portLOWEST_USABLE_INTERRUPT_PRIORITY << portPRIORITY_SHIFT;
-    *(volatile uint32_t *)(local_gic + 0x100) = 2;
-    uint64_t target = (1u << 24) | 2u;
+    *(volatile uint8_t *)(local_gic + 0x400 + FIXTURE_SGI) = portMAX_API_PRIORITY_MASK;
+    *(volatile uint32_t *)(local_gic + 0x100) = 1u << FIXTURE_SGI;
+    uint64_t target = ((uint64_t)FIXTURE_SGI << 24) | 2u;
     __asm__ volatile("dsb sy\n msr ICC_SGI1R_EL1, %0\n isb" :: "r"(target) : "memory");
     while (!__atomic_load_n(&irq_count, __ATOMIC_ACQUIRE)) configASSERT(counter() < end);
     configASSERT(irq_mode == 4);
@@ -70,7 +72,7 @@ int pvr_gpu_call_dispatch(unsigned operation, void *argument)
 
 void vApplicationIRQHandler(uint64_t interrupt)
 {
-    if (interrupt != 1) { gpu_call_base_irq(interrupt); return; }
+    if (interrupt != FIXTURE_SGI) { gpu_call_base_irq(interrupt); return; }
     uint64_t origin;
     __asm__ volatile("mrs %0, SPSR_EL1" : "=r"(origin));
     irq_mode = origin & 15;

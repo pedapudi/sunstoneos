@@ -26,11 +26,6 @@ _Noreturn void platform_panic(const char *file, unsigned line);
 #endif
 
 #define configUSE_PREEMPTION 1
-/* CMake selects the private header, task/object sources and port hooks as a
- * unit. Direct consumers retain the control scheduler unless explicitly set. */
-#ifndef configSS_PARTITIONED_SCHEDULER
-#define configSS_PARTITIONED_SCHEDULER 0
-#endif
 /* CPUs 1-7 arm their own one-shot timers once the platform publishes the
  * counter time base (kernel/scheduler/freertos.c, ss_kernel_timebase). */
 #if defined(SUNSTONE_LOCAL_TIMERS) && defined(__aarch64__) && !defined(configSS_LOCAL_TIMERS)

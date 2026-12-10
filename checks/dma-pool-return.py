@@ -87,6 +87,9 @@ target_link_options(dma-pool-return PRIVATE -nostdlib -static -Wl,--gc-sections
   -Wl,--wrap=a733_platform_lock_enter
   "-Wl,-T,{linker}" "-Wl,-Map,{build}/dma-pool-return.map")
 set_target_properties(dma-pool-return PROPERTIES SUFFIX ".elf" LINK_DEPENDS "{linker}")
+# The model links the SMP port, which runs the partitioned kernel only (cmake/scheduler-partitioned.cmake).
+get_directory_property(smp_kernel DIRECTORY "{root}" DEFINITION smp_build)
+sunstone_scheduler_partitioned_bind(dma-pool-return "${{smp_kernel}}")
 ''')
     environment = os.environ.copy()
     environment['PATH'] = str(args.lld.absolute().parent) + os.pathsep + environment.get('PATH', '')
