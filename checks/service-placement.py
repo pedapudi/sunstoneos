@@ -7,16 +7,18 @@ entry, and each entry's handler is classed by its owner:
 - A movable owner may run on any core of the build's service mask (A733_SMP_SERVICE_MASK), because it and its handler
   exclude each other across cores. Its interrupt must be routed to the service core, core 0, which every service mask
   holds, so that a handler never runs on a core the mask leaves to the application.
-- An owner bound to core 0 excludes its handler only on its own core (I2C, serial), or tests the core it runs on (the
-  radio), or has no measured reason to move (RTC). Its interrupt must be routed to core 0, and the affinity its start
-  function passes to xTaskCreateStaticAffinitySet must be core 0 alone. The images built with the service mask spread
-  over cores 0 to 5 make an owner that takes the service mask visible as 0x3f.
+- An owner bound to core 0 excludes its handler only on its own core (I2C, serial), or has no measured reason to move
+  (RTC). Its interrupt must be routed to core 0, and the affinity its start function passes to
+  xTaskCreateStaticAffinitySet must be core 0 alone. The images built with the service mask spread over cores 0 to 4
+  make an owner that takes the service mask visible as 0x1f.
+- The radio owner, the network owner, runs on the core its interrupt is routed to, which a733_radio_events_begin
+  requires: A733_SMP_NETWORK_CORE, the service core or the core 5 that a build starting the network dedicates to it.
 - An owner bound to a device core (the NPU service) is checked where its binding is made: os_npu_irq_bind and
   checks/latency-npu.py.
 
-A handler in none of these classes is refused, so a new interrupt owner must be classed here with its reason. Three
+A handler in none of these classes is refused, so a new interrupt owner must be classed here with its reason. Four
 refusal cases run on the facts read from the images: a movable owner's route moved to core 3, a core-0 owner created on
-the service mask, and an unclassed handler. Each must be refused."""
+the service mask, the radio's route moved to an application core, and an unclassed handler. Each must be refused."""
 import argparse
 from pathlib import Path
 import re
@@ -34,6 +36,8 @@ GATE_RUNS = [['--output', '{output}', '--image', '{elf:ret-g2d}', '--image', '{e
               '--image', '{elf:ret-rtc-spread}', '--image', '{elf:ret-serial-spread}']]
 OBJDUMP = '/usr/lib/llvm-21/bin/llvm-objdump'
 SERVICE_CORE = 0
+# The cores that may carry the radio owner and its interrupt: the service core, or the network core (cmake/service-mask.cmake).
+RADIO_CORES = (SERVICE_CORE, 5)
 # Owners whose exclusion with their handler holds across cores (the handler-exclusion column of the design's table).
 MOVABLE = {
     'os_thermal_irq': 'kernel critical section on both sides',
@@ -52,12 +56,15 @@ CORE0 = {
     'os_i2c_irq_': ('os_i2c_start', 'the owner\'s critical section excludes its handler only on the same core'),
     'os_serial_irq_': ('os_serial_start', 'the owner\'s critical section excludes its handler only on the same core'),
     'os_hio_irq': ('os_hio_start', 'the owner\'s pin-manager calls and the handler share only atomics and the status register, which the handler alone acknowledges'),
-    'os_radio_irq': (None, 'a733_radio_events_begin requires core 0; apps/os/main.patch pins the radio owner there'),
     'os_usb0_irq': (None, 'the owner rearms only after its handler returned on the same core; apps/os/main.patch pins it there'),
     'os_typec_irq': (None, 'the Type-C provider rearms only after its handler returned on the same core; apps/os/main.patch pins it '
                      'and the power task there'),
     'os_gpu_queue_irq': (None, 'os_gpu_queue_start_entry starts the GPU worker on the service core, which keeps the GPU\'s '
                          'interrupt work off the application\'s cores'),
+}
+RADIO = {
+    'os_radio_irq': 'a733_radio_events_begin requires the owner on the route\'s core; apps/os/main.patch pins the owner to '
+                    'A733_SMP_NETWORK_CORE, the core of the route',
 }
 DEVICE = {
     'os_npu_irq': 'bound to the grant core: os_npu_irq_bind and checks/latency-npu.py compare route and owner',
@@ -71,6 +78,8 @@ def classify(handler):
     for prefix, (_, reason) in CORE0.items():
         if handler == prefix or (prefix.endswith('_') and handler.startswith(prefix)):
             return 'core0', reason
+    if handler in RADIO:
+        return 'radio', RADIO[handler]
     if handler in DEVICE:
         return 'device', DEVICE[handler]
     return None, None
@@ -141,6 +150,8 @@ def refusals(found):
             out.append('INTID %d reaches %s, which no placement class names' % (intid, handler))
         elif kind in ('movable', 'core0') and core != SERVICE_CORE:
             out.append('INTID %d (%s, %s owner) is routed to core %d, not the service core' % (intid, handler, kind, core))
+        elif kind == 'radio' and core not in RADIO_CORES:
+            out.append('INTID %d (%s) is routed to core %d, neither the service core nor the network core' % (intid, handler, core))
     for handler, affinities in found['owners'].items():
         if any(a != 1 << SERVICE_CORE for a in affinities):
             out.append('the owner of %s is created with affinities %s, not core 0 alone' % (
@@ -173,11 +184,15 @@ def main():
     moved = {i: ((3, h) if classify(h)[0] == 'movable' else (c, h)) for i, (c, h) in movable['routes'].items()}
     assert refusals(dict(movable, routes=moved)), 'a movable owner routed to core 3 was not refused'
     core0 = next(f for f in every if f['owners'])
-    widened = {h: [0x3f for _ in a] for h, a in core0['owners'].items()}
+    widened = {h: [0x1f for _ in a] for h, a in core0['owners'].items()}
     assert refusals(dict(core0, owners=widened)), 'a core-0 owner created on the service mask was not refused'
+    radio = next(f for f in every if any(classify(h)[0] == 'radio' for _, h in f['routes'].values()))
+    stray = {i: ((3, h) if classify(h)[0] == 'radio' else (c, h)) for i, (c, h) in radio['routes'].items()}
+    assert refusals(dict(radio, routes=stray)), 'the radio routed to an application core was not refused'
     unknown = {**movable['routes'], 1000: (0, 'os_unclassed_irq')}
     assert refusals(dict(movable, routes=unknown)), 'an unclassed handler was not refused'
-    print('PASS refusals: a moved route, a core-0 owner on the service mask and an unclassed handler are refused')
+    print('PASS refusals: a moved route, a core-0 owner on the service mask, a stray radio route and an unclassed handler '
+          'are refused')
 
 
 if __name__ == '__main__':
