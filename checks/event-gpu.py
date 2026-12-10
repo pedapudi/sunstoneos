@@ -80,7 +80,7 @@ def run(image_path, case):
     put(irq_ops, SCRATCH + 0x200)
     fast = field(queue, 'pvr_compute_queue', 'fast')
     set_field(fast, 'pvr_compute_fast', 'enabled', 1, 4)
-    client = 0x80030000
+    client = SCRATCH + 0x30000
     set_field(service, 'pvr_gpu_service', 'clients', client)
     set_field(service, 'pvr_gpu_service', 'client_count', 1, 4)
     set_field(client, 'pvr_gpu_service_client', 'task', task)
@@ -88,8 +88,8 @@ def run(image_path, case):
         entry = field(fast, 'pvr_compute_fast', 'entry')
         if 'capacity' in image.layouts['pvr_compute_fast']:
             set_field(fast, 'pvr_compute_fast', 'capacity', 1, 4)
-            set_field(fast, 'pvr_compute_fast', 'entry', 0x8002C000)
-            entry = 0x8002C000
+            entry = SCRATCH + 0x2C000
+            set_field(fast, 'pvr_compute_fast', 'entry', entry)
         set_field(entry, 'pvr_compute_fast_entry', 'serial', 1, 4)
         set_field(entry, 'pvr_compute_fast_entry', 'deadline', 12345)
         if case == 'completed-job':
@@ -100,7 +100,7 @@ def run(image_path, case):
         set_field(fast, 'pvr_compute_fast', 'locked', 1, 4)
     direct_case = case in ('direct-during-arm', 'direct-expiry', 'subtick-close', 'direct-wait-refused', 'close-wait-refused')
     if direct_case:
-        submitter = 0x8002D000
+        submitter = SCRATCH + 0x2D000
         modern = 'clients' in image.layouts['pvr_compute_queue']
         if modern:
             set_field(queue, 'pvr_compute_queue', 'clients', submitter)

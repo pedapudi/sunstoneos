@@ -85,13 +85,13 @@ for case in cases:
     sf(gpu,'gpu_private','parked',parked);sf(gpu,'gpu_private','epoch',3,8)
     sf(gpu,'gpu_private','component',component,8)
     sf(component,'pvr_compute_queue','owed',case=='borrowed-job')
-    submitter=0x80005000
+    submitter=SCRATCH + 0x5000
     sf(component,'pvr_compute_queue','clients',submitter,8)
     sf(component,'pvr_compute_queue','client_count',1+case.startswith('peer-'))
     sf(submitter,'pvr_compute_queue_client','client_owed',case=='unconsumed-record')
     sf(submitter,'pvr_compute_queue_client','completions',0x8800,8)
     sf(service,'pvr_gpu_service','worker',0x4567,8)
-    sf(service,'pvr_gpu_service','clients',0x80006000,8)
+    sf(service,'pvr_gpu_service','clients',SCRATCH + 0x6000,8)
     sf(service,'pvr_gpu_service','client_count',1)
     sf(component,'pvr_compute_queue','sequence',0 if zero_jobs else 7)
     sf(component,'pvr_compute_queue','completed_jobs',0 if zero_jobs else 7)
