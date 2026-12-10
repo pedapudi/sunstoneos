@@ -1,6 +1,6 @@
 --- portASM.S
 +++ portASM.S
-@@ -1036,6 +1036,15 @@
+@@ -1073,6 +1073,15 @@
  LDP X0, X1, [SP], #0x10
  portSAVE_CONTEXT
  savefuncontextgpregs
@@ -16,7 +16,7 @@
  #if ( configNUMBER_OF_CORES > 1 )
     MRS x0, tpidr_el1
     AND x0, x0, 255
-@@ -1137,6 +1146,13 @@
+@@ -1180,6 +1189,13 @@
  /* Maintain the interrupt ID value across the function call. */
  STP X0, X1, [ SP, # - 0x10 ] !
  
@@ -30,7 +30,7 @@
  savefuncontextgpregs
  /* Call the C handler. */
  BL vApplicationIRQHandler
-@@ -1164,6 +1180,28 @@
+@@ -1207,6 +1223,29 @@
  /* Has interrupt nesting unwound? */
  CMP X1, # 0
  B.NE Exit_IRQ_No_Context_Switch
@@ -52,14 +52,15 @@
 +MRS X1, tpidr_el1
 +AND X1, X1, #0xff
 +MOV X2, #1
-+STR X2, [X0, X1, LSL #3]
++ADD X0, X0, X1, LSL #SS_CPU_SHIFT(3)
++STR X2, [X0]
 +90:
 +restorefuncontextgpregs
 +#endif
  
  /* Is a context switch required? */
  adrp    X0, ullPortYieldRequired
-@@ -1226,6 +1258,14 @@
+@@ -1271,6 +1310,14 @@
   * ERET with no DSB or ISB between. */
  LDP X4, X5, [ SP ], # 0x10 /* SPSR and ELR. */
  

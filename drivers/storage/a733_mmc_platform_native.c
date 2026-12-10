@@ -14,7 +14,7 @@ int a733_native_host_current(void *binding);
 #define MMIO_STORE(a,v) a733_native_host_store((uintptr_t)(a),(v))
 #define BARRIER() ((void)0)
 #else
-#include "task.h"
+#include "a733_task_context.h"
 #if INCLUDE_xTaskGetSchedulerState != 1 || INCLUDE_xTaskGetCurrentTaskHandle != 1 || INCLUDE_xSemaphoreGetMutexHolder != 1
 #error "MMC native binding requires scheduler-state, task and mutex-owner APIs"
 #endif
@@ -35,17 +35,7 @@ static int current(void *cookie)
     /* Read the port's task/interrupt state with the same short IRQ exclusion
      * used by the shared lock implementation. Never admit ISR or critical code. */
     __asm__ volatile("msr daifset, #2" ::: "memory");
-#if configNUMBER_OF_CORES > 1
-    extern volatile uint64_t ullPortInterruptNestings[],ullCriticalNestings[];
-    uint64_t core;
-    __asm__ volatile("mrs %0, tpidr_el1" : "=r"(core));
-    nesting=core<configNUMBER_OF_CORES ? ullPortInterruptNestings[core] : 1;
-    critical=core<configNUMBER_OF_CORES ? ullCriticalNestings[core] : 1;
-#else
-    extern uint64_t ullPortInterruptNesting;
-    extern volatile uint64_t ullCriticalNesting;
-    nesting=ullPortInterruptNesting; critical=ullCriticalNesting;
-#endif
+    a733_task_context_nesting_masked(&nesting, &critical);
     __asm__ volatile("msr daif, %0" :: "r"(flags) : "memory");
     return !nesting && !critical && xTaskGetSchedulerState()==taskSCHEDULER_RUNNING &&
         xTaskGetCurrentTaskHandle()==(TaskHandle_t)n->owner_task;

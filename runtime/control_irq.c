@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include "a733_gic_priority.h"
 #include "sunstone_control.h"
+#include "sunstone_percpu.h"
 #include "control_ring.h"
 #if defined(SUNSTONE_LATENCY) && ( configSS_PARTITIONED_SCHEDULER == 1 )
 #include "sunstone_latency.h"
@@ -156,7 +157,7 @@ static void save_context(struct worst *w, uint32_t late, uint64_t now)
     uint64_t pmr, rpr;
     __asm__ volatile("mrs %0, icc_pmr_el1\n mrs %1, icc_rpr_el1\n mrs %2, elr_el1\n mrs %3, spsr_el1\n mrs %4, tpidrro_el0"
                      : "=r"(pmr), "=r"(rpr), "=r"(w->elr), "=r"(w->spsr), "=r"(w->task));
-    w->pmr = (uint32_t)pmr; w->rpr = rpr; w->nesting = ullCriticalNestings[this_core()];
+    w->pmr = (uint32_t)pmr; w->rpr = rpr; w->nesting = SS_CPU_AT(ullCriticalNestings, this_core());
 #endif
     w->latency = late; w->when = now;
 }

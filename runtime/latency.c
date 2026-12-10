@@ -2,6 +2,7 @@
 #include "sunstone_deadline.h"
 #endif
 #include "sunstone_latency.h"
+#include "sunstone_percpu.h"
 #ifdef SUNSTONE_SCHED_LATENCY_TRACE
 #include "latency_trace.h"
 #endif
@@ -9,7 +10,7 @@
 #ifdef SUNSTONE_LATENCY
 #include "FreeRTOS.h"
 #include "task.h"
-struct ss_latency_core ss_latency_results[8];
+SS_CPU_DEFINE(, struct ss_latency_core, ss_latency_results, 8, 2);
 uint64_t ss_latency_frequency;
 const uint64_t ss_latency_budget_us[SS_LAT_METRICS] = {
     50, 25, 25, 25, 25, 25, 100, 250, 250, 1000, 1000
@@ -33,10 +34,11 @@ static unsigned active_phase = SS_LAT_INIT;
 /* Each core counts its lock acquisitions on every lock, so each core's counts fill one line of their own: packed,
  * the counts of neighbouring cores shared lines, and which lines a core shared moved with every change to the
  * data before them. */
-static struct {
-    uint64_t total[2], phase[SS_LAT_PHASES][2];
-} lock_counts[8] __attribute__((aligned(64)));
-_Static_assert(sizeof(lock_counts[0]) == 64, "one line per core");
+struct ss_latency_lock_counts {
+    SS_CPU_ALIGN(64) uint64_t total[2], phase[SS_LAT_PHASES][2];
+};
+SS_CPU_DEFINE(static, struct ss_latency_lock_counts, ssLatencyLockCounts, 8, 2);
+_Static_assert(sizeof(struct ss_latency_lock_counts) == 64, "one line per core");
 
 /* Bin zero contains zero. Positive bin endpoints subdivide [2^e, 2^(e+1))
  * into sixteen integer intervals. Exponents below four use singleton bins. */
@@ -79,7 +81,7 @@ void ss_latency_phase_set(unsigned phase)
 void ss_latency_phase_lock_counts(unsigned phase, unsigned core, uint64_t out[2])
 {
     for (unsigned lock = 0; lock < 2; ++lock)
-        out[lock] = phase < SS_LAT_PHASES && core < 8 ? lock_counts[core].phase[phase][lock] : 0;
+        out[lock] = phase < SS_LAT_PHASES && core < 8 ? SS_CPU_AT(ssLatencyLockCounts, core).phase[phase][lock] : 0;
 }
 void ss_latency_phase_bounds(uint64_t out[SS_LAT_PHASES][2])
 {
@@ -90,7 +92,7 @@ void ss_latency_phase_bounds(uint64_t out[SS_LAT_PHASES][2])
 void ss_latency_lock_counts(unsigned core, uint64_t out[2])
 {
     for (unsigned lock = 0; lock < 2; ++lock)
-        out[lock] = core < 8 ? lock_counts[core].total[lock] : 0;
+        out[lock] = core < 8 ? SS_CPU_AT(ssLatencyLockCounts, core).total[lock] : 0;
 }
 void ss_latency_phase_snapshot(struct ss_latency_phase_core out[SS_LAT_PHASES][8])
 {
@@ -168,7 +170,7 @@ struct local_state {
     struct ss_latency_site_pmu pmu_start;
 #endif
 } __attribute__((aligned(64)));
-static struct local_state local[8];
+SS_CPU_DEFINE(static, struct local_state, ssLatencyLocal, 8, 2);
 struct site_table {
     struct ss_latency_site sample[SS_LAT_SITE_SLOTS];
 #ifdef SUNSTONE_LATENCY_PMU
@@ -267,8 +269,8 @@ uint32_t ss_latency_pmu_supported(unsigned core) { return core < 8 ? pmu_support
 void ss_latency_pmu_enable(void)
 {
     uint64_t core = SYSREG_READ(tpidr_el1);
-    if (core >= 8 || local[core].pmu_state) return;
-    local[core].pmu_state = 2;
+    if (core >= 8 || SS_CPU_AT(ssLatencyLocal, core).pmu_state) return;
+    SS_CPU_AT(ssLatencyLocal, core).pmu_state = 2;
     static const unsigned events[5] = {0x08, 0x24, 0x13, 0x19, 0x03};
     const uint64_t pmcr = SYSREG_READ(pmcr_el0), ceid0 = SYSREG_READ(pmceid0_el0), ceid1 = SYSREG_READ(pmceid1_el0);
     unsigned used = 0;
@@ -291,7 +293,7 @@ void ss_latency_pmu_enable(void)
 #undef PMU_CHECK
     if (ok) {
         pmu_supported[core] = used;
-        local[core].pmu_state = 1;
+        SS_CPU_AT(ssLatencyLocal, core).pmu_state = 1;
     }
 }
 static inline struct ss_latency_site_pmu pmu_read(void)
@@ -309,7 +311,7 @@ static inline struct ss_latency_site_pmu pmu_read(void)
 static int enabled(unsigned core)
 {
     return core < 8 && __atomic_load_n(&ss_latency_frequency, __ATOMIC_ACQUIRE) &&
-        !__atomic_load_n(&local[core].frozen, __ATOMIC_RELAXED);
+        !__atomic_load_n(&SS_CPU_AT(ssLatencyLocal, core).frozen, __ATOMIC_RELAXED);
 }
 
 void ss_latency_init(uint64_t frequency)
@@ -326,21 +328,21 @@ void ss_latency_freeze(unsigned core)
 #ifdef SUNSTONE_SCHED_LATENCY_TRACE
     ss_sched_trace_freeze(core);
 #endif
-    if (core < 8) __atomic_store_n(&local[core].frozen, 1, __ATOMIC_RELEASE);
+    if (core < 8) __atomic_store_n(&SS_CPU_AT(ssLatencyLocal, core).frozen, 1, __ATOMIC_RELEASE);
 }
 uint64_t ss_latency_counter_frequency(void)
 { return __atomic_load_n(&ss_latency_frequency, __ATOMIC_ACQUIRE); }
 void ss_latency_snapshot(struct ss_latency_core out[8])
 {
-    for (unsigned c = 0; c < 8; ++c) out[c] = ss_latency_results[c];
+    for (unsigned c = 0; c < 8; ++c) out[c] = SS_CPU_AT(ss_latency_results, c);
 }
 void ss_latency_record_at(unsigned core, unsigned region, uint64_t start,
                           uint64_t end, uintptr_t site)
 {
     if (core >= 8 || region >= SS_LAT_METRICS ||
         !__atomic_load_n(&ss_latency_frequency, __ATOMIC_ACQUIRE) ||
-        __atomic_load_n(&local[core].frozen, __ATOMIC_RELAXED) || end < start) return;
-    struct ss_latency_metric *m = &ss_latency_results[core].metric[region];
+        __atomic_load_n(&SS_CPU_AT(ssLatencyLocal, core).frozen, __ATOMIC_RELAXED) || end < start) return;
+    struct ss_latency_metric *m = &SS_CPU_AT(ss_latency_results, core).metric[region];
     const uint64_t elapsed = end - start;
     histogram_record(core, region, start, elapsed, site);
     ++m->count;
@@ -366,7 +368,7 @@ void ss_latency_record(unsigned core, unsigned region, uint64_t start, uintptr_t
 __attribute__((weak)) bool ss_latency_timer_defer(unsigned core) { (void)core; return false; }
 void ss_latency_timer_irq(unsigned core, uint64_t due, uint64_t now, uintptr_t site)
 {
-    struct local_state *l = &local[core & 7u];
+    struct local_state *l = &SS_CPU_AT(ssLatencyLocal, core & 7u);
     if (core - 1u < 7u && !__atomic_load_n(&l->timer_now, __ATOMIC_RELAXED) && ss_latency_timer_defer(core)) {
         l->timer_due = due;
         l->timer_site = site;
@@ -379,7 +381,7 @@ void ss_latency_timer_irq(unsigned core, uint64_t due, uint64_t now, uintptr_t s
 void ss_latency_timer_flush(unsigned core)
 {
     if (core >= 8) return;
-    struct local_state *l = &local[core];
+    struct local_state *l = &SS_CPU_AT(ssLatencyLocal, core);
     if (!__atomic_load_n(&l->timer_now, __ATOMIC_RELAXED)) return;
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
     const uint64_t due = l->timer_due, site = l->timer_site;
@@ -468,62 +470,62 @@ unsigned ss_latency_prewait_read(unsigned core, struct ss_latency_prewait *out)
 #endif
 void ss_latency_mask_open(unsigned core, uint64_t start, uintptr_t site)
 {
-    if (enabled(core) && !local[core].mask_active) {
-        local[core].mask_start = start;
+    if (enabled(core) && !SS_CPU_AT(ssLatencyLocal, core).mask_active) {
+        SS_CPU_AT(ssLatencyLocal, core).mask_start = start;
 #ifdef SS_LATENCY_OPS
-        local[core].ops_start = OPS_NOW(core);
-        local[core].waits_start = ss_ops_wait[core];
+        SS_CPU_AT(ssLatencyLocal, core).ops_start = OPS_NOW(core);
+        SS_CPU_AT(ssLatencyLocal, core).waits_start = ss_ops_wait[core];
 #endif
-        local[core].mask_site = site;
-        local[core].span_wait = 0;
+        SS_CPU_AT(ssLatencyLocal, core).mask_site = site;
+        SS_CPU_AT(ssLatencyLocal, core).span_wait = 0;
 #ifdef SUNSTONE_LATENCY_PMU
-        local[core].pmu_span = local[core].pmu_state == 1;
-        if (local[core].pmu_span) local[core].pmu_start = pmu_read();
+        SS_CPU_AT(ssLatencyLocal, core).pmu_span = SS_CPU_AT(ssLatencyLocal, core).pmu_state == 1;
+        if (SS_CPU_AT(ssLatencyLocal, core).pmu_span) SS_CPU_AT(ssLatencyLocal, core).pmu_start = pmu_read();
 #endif
-        local[core].mask_active = 1;
+        SS_CPU_AT(ssLatencyLocal, core).mask_active = 1;
     }
 }
 void ss_latency_mask_close(unsigned core, uintptr_t site)
 {
-    if (core < 8 && local[core].mask_active) {
+    if (core < 8 && SS_CPU_AT(ssLatencyLocal, core).mask_active) {
 #ifdef SS_LATENCY_OPS
         /* A span that waited for another core is not a path of this core. */
-        const uint64_t end = local[core].mask_start + (OPS_NOW(core) - local[core].ops_start) + 1;
-        if (enabled(core) && ss_ops_wait[core] == local[core].waits_start) {
+        const uint64_t end = SS_CPU_AT(ssLatencyLocal, core).mask_start + (OPS_NOW(core) - SS_CPU_AT(ssLatencyLocal, core).ops_start) + 1;
+        if (enabled(core) && ss_ops_wait[core] == SS_CPU_AT(ssLatencyLocal, core).waits_start) {
 #else
         const uint64_t end = ss_latency_now();
         if (enabled(core)) {
 #endif
 #ifdef SUNSTONE_LATENCY_SWEEP
-            if (end >= local[core].mask_start) sweep_record(core, local[core].mask_site, site, end - local[core].mask_start, local[core].span_wait);
+            if (end >= SS_CPU_AT(ssLatencyLocal, core).mask_start) sweep_record(core, SS_CPU_AT(ssLatencyLocal, core).mask_site, site, end - SS_CPU_AT(ssLatencyLocal, core).mask_start, SS_CPU_AT(ssLatencyLocal, core).span_wait);
 #endif
-            ss_latency_record_at(core, SS_LAT_MASKED, local[core].mask_start, end, local[core].mask_site);
+            ss_latency_record_at(core, SS_LAT_MASKED, SS_CPU_AT(ssLatencyLocal, core).mask_start, end, SS_CPU_AT(ssLatencyLocal, core).mask_site);
 #ifdef SUNSTONE_LATENCY_PMU
             struct ss_latency_site_pmu counts = {0, 0, 0, 0, 0, 0};
-            if (local[core].pmu_span) {
-                const struct ss_latency_site_pmu stop = pmu_read(), begin = local[core].pmu_start;
+            if (SS_CPU_AT(ssLatencyLocal, core).pmu_span) {
+                const struct ss_latency_site_pmu stop = pmu_read(), begin = SS_CPU_AT(ssLatencyLocal, core).pmu_start;
                 counts = (struct ss_latency_site_pmu){stop.instructions - begin.instructions, stop.cycles - begin.cycles,
                     stop.stall_backend - begin.stall_backend, stop.mem_access - begin.mem_access,
                     stop.bus_access - begin.bus_access, stop.l1d_refills - begin.l1d_refills};
             }
-            site_record(core, 0, local[core].mask_start, end, local[core].mask_site, site, counts);
+            site_record(core, 0, SS_CPU_AT(ssLatencyLocal, core).mask_start, end, SS_CPU_AT(ssLatencyLocal, core).mask_site, site, counts);
 #else
-            site_record(core, 0, local[core].mask_start, end, local[core].mask_site, site);
+            site_record(core, 0, SS_CPU_AT(ssLatencyLocal, core).mask_start, end, SS_CPU_AT(ssLatencyLocal, core).mask_site, site);
 #endif
         }
-        local[core].mask_active = 0;
+        SS_CPU_AT(ssLatencyLocal, core).mask_active = 0;
     }
 }
 void ss_latency_lock_acquired(unsigned core, unsigned lock, uint64_t start, uintptr_t site)
 {
     if (!enabled(core) || lock >= 2) return;
-    struct local_state *l = &local[core];
+    struct local_state *l = &SS_CPU_AT(ssLatencyLocal, core);
     /* Ownership already belongs to this core. Do not charge subsequent
      * acquisition counters or phase lookup to contention wait. */
     const uint64_t now = l->lock_depth[lock] ? 0 : ss_latency_now();
-    ++lock_counts[core].total[lock];
+    ++SS_CPU_AT(ssLatencyLockCounts, core).total[lock];
     unsigned p = interval_phase(start, 0);
-    if (p < SS_LAT_PHASES) ++lock_counts[core].phase[p][lock];
+    if (p < SS_LAT_PHASES) ++SS_CPU_AT(ssLatencyLockCounts, core).phase[p][lock];
     if (l->lock_depth[lock]++ == 0) {
         ss_latency_record_at(core, SS_LAT_LOCK_WAIT0 + 2 * lock, start, now, site);
         if (l->mask_active && now > start) l->span_wait += now - start;
@@ -533,8 +535,8 @@ void ss_latency_lock_acquired(unsigned core, unsigned lock, uint64_t start, uint
 }
 void ss_latency_lock_releasing(unsigned core, unsigned lock, uintptr_t site)
 {
-    if (core >= 8 || lock >= 2 || !local[core].lock_depth[lock]) return;
-    struct local_state *l = &local[core];
+    if (core >= 8 || lock >= 2 || !SS_CPU_AT(ssLatencyLocal, core).lock_depth[lock]) return;
+    struct local_state *l = &SS_CPU_AT(ssLatencyLocal, core);
     if (--l->lock_depth[lock] == 0 && enabled(core)) {
         const uint64_t end = ss_latency_now();
         ss_latency_record_at(core, SS_LAT_LOCK_HOLD0 + 2 * lock,

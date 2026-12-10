@@ -48,3 +48,40 @@
      .init_array : {
          __init_array_start = .;
          KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*))) KEEP(*(.init_array))
+@@ -44,8 +66,35 @@
+     } > MONITOR
+     .bss (NOLOAD) : ALIGN(4096) {
+         __bss_start = .; *(.bss*) *(COMMON)
+-        . = ALIGN(16); __bss_end = .;
++        . = ALIGN(16);
+     } > RAM
++    /* The boot zeroes the per-CPU blocks with the rest of BSS. The same
++     * order within each block gives a symbol one offset on all CPUs. */
++    __ss_percpu_stride = 1 << __ss_percpu_shift;
++    .percpu (NOLOAD) : ALIGN(64) {
++        __ss_percpu_start = .;
++        KEEP(*(SORT_BY_NAME(.percpu.0.*)))
++        . = __ss_percpu_start + 1 * __ss_percpu_stride;
++        KEEP(*(SORT_BY_NAME(.percpu.1.*)))
++        . = __ss_percpu_start + 2 * __ss_percpu_stride;
++        KEEP(*(SORT_BY_NAME(.percpu.2.*)))
++        . = __ss_percpu_start + 3 * __ss_percpu_stride;
++        KEEP(*(SORT_BY_NAME(.percpu.3.*)))
++        . = __ss_percpu_start + 4 * __ss_percpu_stride;
++        KEEP(*(SORT_BY_NAME(.percpu.4.*)))
++        . = __ss_percpu_start + 5 * __ss_percpu_stride;
++        KEEP(*(SORT_BY_NAME(.percpu.5.*)))
++        . = __ss_percpu_start + 6 * __ss_percpu_stride;
++        KEEP(*(SORT_BY_NAME(.percpu.6.*)))
++        . = __ss_percpu_start + 7 * __ss_percpu_stride;
++        KEEP(*(SORT_BY_NAME(.percpu.7.*)))
++        . = __ss_percpu_start + 8 * __ss_percpu_stride;
++        __ss_percpu_end = .;
++        __bss_end = .;
++    } > RAM
++    ASSERT((__ss_percpu_stride & (__ss_percpu_stride - 1)) == 0 &&
++           __ss_percpu_stride >= 64 && SIZEOF(.percpu) == 8 * __ss_percpu_stride,
++           "per-CPU blocks must have a power-of-two stride and contain their inputs")
+     /* The newlib heap (runtime/newlib.c). A C++ application sets its size
+      * with --defsym=__runtime_heap_size; without that symbol the heap is
+      * empty and ends at __bss_end. */

@@ -279,7 +279,8 @@ struct ssKernelWaitSet {
 };
 static struct ssKernelTaskCommands ssKernelTaskCommands[SS_OWNER_SLOTS];
 static struct ssKernelTask ssKernelTasks[SS_OWNER_SLOTS];
-static struct ssKernelCPU ssKernelCPUs[configNUMBER_OF_CORES];
+SS_CPU_DEFINE(static, struct ssKernelCPU, ssKernelCPUs, configNUMBER_OF_CORES, 3);
+#define ssKernelCPU(core) SS_CPU_AT(ssKernelCPUs, core)
 /* True while this CPU is inside a compatibility section or an object section of either domain. */
 static inline bool ssKernelHolds(const struct ssKernelCPU *cpu)
 {
@@ -294,10 +295,10 @@ static struct ss_control ssKernelControl;
  * value that was checked. */
 static inline bool ssKernelControlPending(unsigned c)
 {
-    uint32_t requests = atomic_load_explicit(&ssKernelCPUs[c].run.inbox.control, memory_order_acquire);
-    if (requests == atomic_load_explicit(&ssKernelCPUs[c].control_checked, memory_order_relaxed)) return false;
+    uint32_t requests = atomic_load_explicit(&ssKernelCPU(c).run.inbox.control, memory_order_acquire);
+    if (requests == atomic_load_explicit(&ssKernelCPU(c).control_checked, memory_order_relaxed)) return false;
     if (ss_control_has_pending(&ssKernelControl, c)) return true;
-    atomic_store_explicit(&ssKernelCPUs[c].control_checked, requests, memory_order_relaxed);
+    atomic_store_explicit(&ssKernelCPU(c).control_checked, requests, memory_order_relaxed);
     return false;
 }
 /* Object repair parked on a resource waits for its release; the parked words are read only when repair is recorded. */
@@ -334,9 +335,9 @@ void ss_kernel_timebase(uint64_t epoch, uint64_t period)
      * no deadline holds a key in ticks once keys become counter values
      * (ssKernelCounterKeys). */
     for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c) {
-        configASSERT(!ssKernelCPUs[c].deadlines.count);
+        configASSERT(!ssKernelCPU(c).deadlines.count);
 #if configSS_LOCAL_TIMERS
-        if (c) ss_deadline_unpublish(&ssKernelCPUs[c].deadlines);
+        if (c) ss_deadline_unpublish(&ssKernelCPU(c).deadlines);
 #endif
     }
     ssKernelTimebase.period = period;
@@ -360,7 +361,7 @@ static inline void ssKernelSendSGI(unsigned cpu, unsigned priority, bool band)
 {
     /* The active owner observes all remaining local publications before it
      * returns. One continuation replaces per-record local SGIs and SVCs. */
-    if (cpu == (unsigned)portGET_CORE_ID() && ssKernelCPUs[cpu].control_draining) return;
+    if (cpu == (unsigned)portGET_CORE_ID() && ssKernelCPU(cpu).control_draining) return;
     if (!xSchedulerRunning) return;
     SS_CAUSE_SGI_BEGIN(cpu);
     SS_CAUSE_SGI_SENT(cpu);
@@ -508,7 +509,7 @@ static BaseType_t ssKernelSchedulerState(void)
 {
     if (!xSchedulerRunning) return taskSCHEDULER_NOT_STARTED;
     UBaseType_t irq = ssKernelTaskMask();
-    BaseType_t state = ssKernelCPUs[ssKernelCPUId()].preempt ?
+    BaseType_t state = ssKernelCPU(ssKernelCPUId()).preempt ?
         taskSCHEDULER_SUSPENDED : taskSCHEDULER_RUNNING;
     portCLEAR_INTERRUPT_MASK(irq);
     return state;
@@ -516,7 +517,7 @@ static BaseType_t ssKernelSchedulerState(void)
 static void ssKernelMissedYield(void)
 {
     UBaseType_t irq = portSET_INTERRUPT_MASK();
-    ssKernelCPUs[ssKernelCPUId()].reschedule = true;
+    ssKernelCPU(ssKernelCPUId()).reschedule = true;
     portCLEAR_INTERRUPT_MASK(irq);
 }
 static struct ssKernelTask *ssKernelCurrent(void)
@@ -541,7 +542,7 @@ static UBaseType_t ssKernelTaskMask(void)
         UBaseType_t irq = portSET_INTERRUPT_MASK();
         if (!xSchedulerRunning) return irq;
         unsigned c = ssKernelCPUId();
-        struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+        struct ssKernelCPU *cpu = &ssKernelCPU(c);
         if (cpu->preempt || ssKernelHolds(cpu) || irq <= portMAX_API_PRIORITY_MASK) return irq;
         unsigned gate = atomic_load_explicit(&ssKernelControl.gate_phase, memory_order_acquire);
         if (gate != SS_GATE_ACQUIRING && gate != SS_GATE_HELD) return irq;
@@ -573,7 +574,7 @@ static bool ssKernelCanPreempt(void)
          * A voluntary yield deferred by an object hold also survives a task's
          * automatic-preemption disable setting. */
         if (state == SS_K_RUNNING || state == SS_K_READY)
-            return ssKernelCPUs[ssKernelCPUId()].explicit_yield;
+            return ssKernelCPU(ssKernelCPUId()).explicit_yield;
     }
 #endif
     return true;
@@ -605,7 +606,7 @@ static inline __attribute__((always_inline)) void ssKernelBandSet(unsigned c, un
  * a higher one. Nothing pending sends nothing. */
 static inline void ssKernelSignalPending(unsigned c)
 {
-    int top = ss_owner_pending_top(&ssKernelCPUs[c].run);
+    int top = ss_owner_pending_top(&ssKernelCPU(c).run);
     SS_CAUSE_SGI_BEGIN(c);
     ss_owner_barrier(NULL);
     if (top >= 0) ssKernelPublishSGI(NULL, c, (unsigned)top);
@@ -721,11 +722,11 @@ static void ssKernelInitialize(void)
     ss_control_init(&ssKernelControl, (UINT64_C(1) << configNUMBER_OF_CORES) - 1,
                     &ssKernelBackend, &ops);
     for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c) {
-        ss_owner_init(&ssKernelCPUs[c].run, c, &ssKernelBackend);
-        ss_control_attach_inbox(&ssKernelControl, c, &ssKernelCPUs[c].run.inbox);
-        ss_deadline_init(&ssKernelCPUs[c].deadlines);
-        atomic_init(&ssKernelCPUs[c].slice_deadline, UINT64_MAX);
-        ssKernelCPUs[c].timer_armed = UINT64_MAX;
+        ss_owner_init(&ssKernelCPU(c).run, c, &ssKernelBackend);
+        ss_control_attach_inbox(&ssKernelControl, c, &ssKernelCPU(c).run.inbox);
+        ss_deadline_init(&ssKernelCPU(c).deadlines);
+        atomic_init(&ssKernelCPU(c).slice_deadline, UINT64_MAX);
+        ssKernelCPU(c).timer_armed = UINT64_MAX;
     }
     atomic_init(&ssKernelTime, configINITIAL_TICK_COUNT);
     atomic_init(&ssAdmin.lock.next, 0);
@@ -825,7 +826,7 @@ static bool ssKernelAddTask(TCB_t *t)
     ssKernelAdminExit();
     if (slot < SS_OWNER_SLOTS) {
         if (!xSchedulerRunning || owner == ssKernelCPUId()) {
-            configASSERT(ss_owner_enqueue(&ssKernelCPUs[owner].run, &ssKernelTasks[slot].ready, false));
+            configASSERT(ss_owner_enqueue(&ssKernelCPU(owner).run, &ssKernelTasks[slot].ready, false));
         } else {
             struct ss_kernel_pin pin;
             configASSERT(ssKernelHandlePin(t, &pin));
@@ -834,7 +835,7 @@ static bool ssKernelAddTask(TCB_t *t)
     }
     bool yield = false;
     if (slot < SS_OWNER_SLOTS && xSchedulerRunning) {
-        struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+        struct ssKernelCPU *cpu = &ssKernelCPU(ssKernelCPUId());
         if (owner == ssKernelCPUId() && t->uxPriority > portCURRENT_TCB(owner)->uxPriority) {
             cpu->reschedule = true;
             yield = !cpu->preempt;
@@ -851,8 +852,8 @@ static void ssKernelBootstrap(void)
         TCB_t *t = xIdleTaskHandles[c];
         struct ssKernelTask *s = &ssKernelTasks[t->uxOwnerSlot];
         configASSERT(atomic_load_explicit(&s->owner, memory_order_relaxed) == c);
-        configASSERT(ss_owner_remove(&ssKernelCPUs[c].run, &s->ready));
-        ssKernelCPUs[c].run.current = &s->ready;
+        configASSERT(ss_owner_remove(&ssKernelCPU(c).run, &s->ready));
+        ssKernelCPU(c).run.current = &s->ready;
         atomic_store_explicit(&s->execution, SS_K_RUNNING, memory_order_relaxed);
         s->off_cpu = false;
     }
@@ -887,23 +888,23 @@ static bool ssKernelPublishReference(struct ss_kernel_pin *pin)
     if (ss_control_route_pin_with(&ssKernelControl, NULL, pin->slot, &route)) {
         unsigned gate = route.owner == self ?
             atomic_load_explicit(&ssKernelControl.gate_phase, memory_order_acquire) : SS_GATE_OPEN;
-        if (route.owner == self && !ssKernelCPUs[route.owner].control_draining &&
+        if (route.owner == self && !ssKernelCPU(route.owner).control_draining &&
             gate != SS_GATE_ACQUIRING && gate != SS_GATE_HELD)
             ssKernelInspect(NULL, pin->slot, priority), local = true;
-        else ss_owner_publish(&ssKernelCPUs[route.owner].run, self, pin->slot, priority);
+        else ss_owner_publish(&ssKernelCPU(route.owner).run, self, pin->slot, priority);
         ss_control_route_put(&route);
     } else {
         /* One failed admission never waits for a moving route. Ordinary hints
          * let each owner inspect authoritative completion after adoption. */
         for (unsigned cpu = 0; cpu < configNUMBER_OF_CORES; ++cpu)
-            ss_owner_publish(&ssKernelCPUs[cpu].run, self, pin->slot, priority);
+            ss_owner_publish(&ssKernelCPU(cpu).run, self, pin->slot, priority);
     }
     ss_kernel_handle_put(pin);
     return local;
 }
 static void ssKernelFlush(void)
 {
-    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    struct ssKernelCPU *cpu = &ssKernelCPU(ssKernelCPUId());
     if (ssKernelHolds(cpu)) return;
     ssKernelCommandsFinish(false);
     for (unsigned w = 0; w < 2; ++w) {
@@ -925,7 +926,7 @@ static void ssKernelFlush(void)
 }
 static void ssKernelDefer(struct ss_kernel_pin pin)
 {
-    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    struct ssKernelCPU *cpu = &ssKernelCPU(ssKernelCPUId());
     unsigned slot = pin.slot;
     configASSERT(pin.descriptor);
     if (cpu->reference[slot].descriptor) {
@@ -985,7 +986,7 @@ __attribute__((noinline)) void ssKernelObjectEnterFor(const void *object, uintpt
     (void)object;
     UBaseType_t irq = ssKernelTaskMask();
     unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     ssGlobalTaskAcquire(cpu, c, site);
     if (!cpu->critical_depth) {
         cpu->object_mask = irq;
@@ -997,7 +998,7 @@ __attribute__((noinline)) void ssKernelObjectEnterFor(const void *object, uintpt
 void ssKernelObjectExit(void)
 {
     unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     configASSERT(cpu->object_depth && cpu->critical_depth && cpu->preempt);
     --cpu->object_depth;
     if (--cpu->critical_depth) return;
@@ -1011,13 +1012,13 @@ UBaseType_t ssKernelObjectEnterFromISR(void)
      * selects direct privileged masking in IRQ/SVC and SVC masking at EL0. */
     UBaseType_t irq = portSET_INTERRUPT_MASK();
     unsigned c = ssKernelCPUId();
-    if (!ssKernelCPUs[c].isr_depth++) portGET_ISR_LOCK((BaseType_t)c);
+    if (!ssKernelCPU(c).isr_depth++) portGET_ISR_LOCK((BaseType_t)c);
     return irq;
 }
 void ssKernelObjectExitFromISR(UBaseType_t irq)
 {
     unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     configASSERT(cpu->isr_depth);
     if (!--cpu->isr_depth) {
         portRELEASE_ISR_LOCK((BaseType_t)c);
@@ -1031,7 +1032,7 @@ __attribute__((noinline)) void ssKernelObjectSuspend(void)
      * IRQs remain enabled outside its separate inner I-protected sections. */
     UBaseType_t irq = ssKernelTaskMask();
     unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     ssGlobalTaskAcquire(cpu, c, (uintptr_t)__builtin_return_address(0));
     ++cpu->object_depth;
     ++cpu->suspend_depth;
@@ -1041,7 +1042,7 @@ BaseType_t ssKernelObjectResume(void)
 {
     UBaseType_t irq = portSET_INTERRUPT_MASK();
     unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     configASSERT(cpu->suspend_depth && cpu->object_depth && !cpu->critical_depth);
     --cpu->suspend_depth;
     if (!--cpu->object_depth) ssGlobalTaskRelease(cpu, c);
@@ -1144,7 +1145,7 @@ __attribute__((noinline)) void ssKernelObjectEnterOn(const void *object)
 {
     UBaseType_t irq = ssKernelTaskMask();
     unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     const unsigned slot = ssObjectSlot(object);
     const uintptr_t site = (uintptr_t)__builtin_return_address(0);
     ssObjectTaskAcquire(cpu, c, slot, site);
@@ -1156,7 +1157,7 @@ __attribute__((noinline)) void ssKernelObjectEnterOn(const void *object)
 void ssKernelObjectLeave(void)
 {
     unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     configASSERT(cpu->o_depth && cpu->o_critical && cpu->preempt);
     --cpu->o_depth;
     if (--cpu->o_critical) return;
@@ -1169,7 +1170,7 @@ static UBaseType_t ssObjectIsrEnterSlot(unsigned slot, uintptr_t site)
 {
     UBaseType_t irq = portSET_INTERRUPT_MASK();
     unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     ssObjectIAcquire(cpu, c, slot, site);
     ++cpu->o_isr;
     return irq;
@@ -1177,7 +1178,7 @@ static UBaseType_t ssObjectIsrEnterSlot(unsigned slot, uintptr_t site)
 static void ssObjectIsrLeave(UBaseType_t irq)
 {
     unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     configASSERT(cpu->o_isr);
     if (!--cpu->o_isr && !cpu->o_critical) {
         ssObjectIRelease(cpu, c, 0);
@@ -1200,7 +1201,7 @@ __attribute__((noinline)) void ssKernelObjectSuspendOn(const void *object)
 {
     UBaseType_t irq = ssKernelTaskMask();
     unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     ssObjectTaskAcquire(cpu, c, ssObjectSlot(object), (uintptr_t)__builtin_return_address(0));
     ++cpu->o_depth;
     ++cpu->o_suspend;
@@ -1210,7 +1211,7 @@ BaseType_t ssKernelObjectResumeOn(void)
 {
     UBaseType_t irq = portSET_INTERRUPT_MASK();
     unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     configASSERT(cpu->o_suspend && cpu->o_depth && !cpu->o_critical);
     --cpu->o_suspend;
     if (!--cpu->o_depth) ssObjectTaskRelease(cpu, c);
@@ -1237,7 +1238,7 @@ static void ssKernelCancel(struct ssKernelTask *s)
     unsigned c = ssKernelCPUId();
     configASSERT(atomic_load_explicit(&s->owner, memory_order_relaxed) == c);
     if (s->deadline.owner)
-        configASSERT(ss_deadline_cancel(&ssKernelCPUs[c].deadlines,
+        configASSERT(ss_deadline_cancel(&ssKernelCPU(c).deadlines,
                                         &s->deadline, s->generation));
 }
 /* Only the owner inspects its queues/current task. CPU0 samples this published
@@ -1294,7 +1295,7 @@ void ss_kernel_local_timer_irq(void)
 {
     const unsigned c = ssKernelCPUId();
     configASSERT(c && ssKernelIrqsDisabled() && atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_relaxed));
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     __asm__ volatile("msr cntp_ctl_el0, xzr\n isb" ::: "memory");
     cpu->timer_armed = UINT64_MAX;
     if (cpu->preempt) cpu->reschedule = true;
@@ -1304,7 +1305,7 @@ void ss_kernel_local_timer_irq(void)
 #endif
 static void ssKernelSliceRefresh(unsigned c, bool reset, bool arm)
 {
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     configASSERT(c == ssKernelCPUId());
     bool eligible = false;
 #if ( configUSE_TIME_SLICING == 1 )
@@ -1335,7 +1336,7 @@ static void ssKernelSliceRefresh(unsigned c, bool reset, bool arm)
 static void ssKernelMakeReady(struct ssKernelTask *s)
 {
     unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     configASSERT(atomic_load_explicit(&s->owner, memory_order_acquire) == c);
     ssKernelCancel(s);
     if (s->dead || s->suspended) return;
@@ -1384,9 +1385,9 @@ static void ssKernelBlockKey(bool timed, uint64_t key, unsigned kind)
     if (ss_kernel_test_wait_blocked) ss_kernel_test_wait_blocked(s->ready.slot, s->generation);
 #endif
     if (timed)
-        configASSERT(ss_deadline_insert(&ssKernelCPUs[c].deadlines, &s->deadline,
+        configASSERT(ss_deadline_insert(&ssKernelCPU(c).deadlines, &s->deadline,
                                         s, s->generation, key));
-    ssKernelCPUs[c].reschedule = true;
+    ssKernelCPU(c).reschedule = true;
 }
 static void ssKernelBlock(TickType_t ticks, bool indefinite, unsigned kind)
 {
@@ -1562,7 +1563,7 @@ static void SS_SERVICE_DEFINITION(void)
     const bool disabled = ssKernelIrqsDisabled();
     UBaseType_t irq = portSET_INTERRUPT_MASK();
     unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     UBaseType_t previous_open = cpu->control_open_mask;
     cpu->control_open_mask = irq > portMAX_API_PRIORITY_MASK ? irq : previous_open;
     if (!cpu->service_depth++) cpu->control_seen[0] = cpu->control_seen[1] = 0;
@@ -1597,14 +1598,14 @@ static bool ssKernelDispatch(void *context, unsigned cpu)
     (void)context;
     configASSERT(cpu == ssKernelCPUId());
     ssKernelService();
-    return ssKernelCPUs[cpu].reschedule;
+    return ssKernelCPU(cpu).reschedule;
 }
 /* Called only after the port has saved the outgoing task frame. No global
  * scheduler lock participates in local pick, preemption or voluntary yield. */
 static void ssKernelSwitch(unsigned c)
 {
     configASSERT(c == ssKernelCPUId());
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     const bool direct = cpu->direct_suspend;
     const bool mandatory = direct || ssKernelNeedsFrame(cpu);
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
@@ -1768,14 +1769,15 @@ bool ss_latency_task_suspended(void *task)
 #endif
 #ifdef SUNSTONE_OWNER_COUNTERS
 /* Owner-work counters by CPU (measurement, read by linked QEMU checks). Each CPU writes its own line. */
-static struct {
-    _Alignas(SS_CACHE_LINE) uint64_t exit_work, exit_skipped, tick_work, service_run, skip_pending, fast_switch;
-} ssOwnerCounters[configNUMBER_OF_CORES];
+struct ss_owner_counters {
+    SS_CPU_ALIGN(SS_CACHE_LINE) uint64_t exit_work, exit_skipped, tick_work, service_run, skip_pending, fast_switch;
+};
+SS_CPU_DEFINE(static, struct ss_owner_counters, ssOwnerCounters, configNUMBER_OF_CORES, 1);
 extern uint64_t ullPortYieldRequired[];
 uint64_t ulSunstoneOwnerCounters(unsigned cpu, unsigned which)
 {
     if (cpu >= configNUMBER_OF_CORES) return 0;
-    const typeof(ssOwnerCounters[0]) *row = &ssOwnerCounters[cpu];
+    const typeof(SS_CPU_AT(ssOwnerCounters, 0)) *row = &SS_CPU_AT(ssOwnerCounters, cpu);
     switch (which) {
     case 0: return row->exit_work;
     case 1: return row->exit_skipped;
@@ -1786,9 +1788,9 @@ uint64_t ulSunstoneOwnerCounters(unsigned cpu, unsigned which)
     default: return 0;
     }
 }
-#define SS_OWNER_COUNT(field) (++ssOwnerCounters[ssKernelCPUId()].field)
+#define SS_OWNER_COUNT(field) (++SS_CPU_AT(ssOwnerCounters, ssKernelCPUId()).field)
 /* A skipped exit that leaves a switch request pending: the outer exit must find it still set. */
-#define SS_OWNER_PENDING() do { if (ullPortYieldRequired[ssKernelCPUId()]) SS_OWNER_COUNT(skip_pending); } while (0)
+#define SS_OWNER_PENDING() do { if (SS_CPU_AT(ullPortYieldRequired, ssKernelCPUId())) SS_OWNER_COUNT(skip_pending); } while (0)
 #else
 #define SS_OWNER_COUNT(field) ((void)0)
 #define SS_OWNER_PENDING() ((void)0)
@@ -1796,7 +1798,7 @@ uint64_t ulSunstoneOwnerCounters(unsigned cpu, unsigned which)
 void ssKernelOwnerYieldTail(void)
 {
     UBaseType_t irq = portSET_INTERRUPT_MASK();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    struct ssKernelCPU *cpu = &ssKernelCPU(ssKernelCPUId());
     UBaseType_t previous_open = cpu->control_open_mask;
     if (irq > portMAX_API_PRIORITY_MASK) cpu->control_open_mask = irq;
     /* The port calls this at SVC entry with the outgoing frame saved, before
@@ -1814,7 +1816,7 @@ void ssKernelOwnerYieldTail(void)
 void ssKernelOwnerYield(void)
 {
     UBaseType_t irq = portSET_INTERRUPT_MASK();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    struct ssKernelCPU *cpu = &ssKernelCPU(ssKernelCPUId());
     bool defer = cpu->preempt || ssKernelHolds(cpu);
     if (defer) cpu->yield_tail = cpu->explicit_yield = cpu->reschedule = true;
     portCLEAR_INTERRUPT_MASK(irq);
@@ -1826,7 +1828,7 @@ void ssKernelOwnerYield(void)
 }
 static BaseType_t ssKernelOwnerIRQExitWork(void)
 {
-    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    struct ssKernelCPU *cpu = &ssKernelCPU(ssKernelCPUId());
     if (cpu->control_draining) return pdFALSE;
     if (ssKernelNeedsFrame(cpu)) {
         cpu->reschedule = true;
@@ -1885,7 +1887,7 @@ bool ss_kernel_test_irq_prepare(unsigned kind)
     configASSERT(kind < 5);
     UBaseType_t irq = portSET_INTERRUPT_MASK_FROM_ISR();
     unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     typeof(ssKernelIRQTests[0]) *test = &ssKernelIRQTests[c];
     configASSERT(!test->active);
     if (!ssKernelIRQSwitchReady(c, cpu)) {
@@ -1917,7 +1919,7 @@ bool ss_kernel_test_irq_prepare(unsigned kind)
         ss_control_repair(&ssKernelControl, test->slot);
     }
     test->active = kind + 1;
-    test->services = ssOwnerCounters[c].service_run;
+    test->services = SS_CPU_AT(ssOwnerCounters, c).service_run;
     portCLEAR_INTERRUPT_MASK_FROM_ISR(irq);
     return true;
 }
@@ -1928,10 +1930,10 @@ static void ssKernelIRQTestComplete(bool fast)
     if (!test->active) return;
     unsigned kind = test->active - 1;
     configASSERT(!test->stale.owner);
-    configASSERT(!(ssKernelCPUs[c].object_repair[test->slot / 64] &
+    configASSERT(!(ssKernelCPU(c).object_repair[test->slot / 64] &
                    (UINT64_C(1) << (test->slot % 64))));
     test->active = 0;
-    ss_kernel_test_irq_result(kind, fast, ssOwnerCounters[c].service_run - test->services);
+    ss_kernel_test_irq_result(kind, fast, SS_CPU_AT(ssOwnerCounters, c).service_run - test->services);
 }
 #else
 #define ssKernelIRQTestComplete(fast) ((void)0)
@@ -1943,7 +1945,7 @@ static void ssKernelIRQTestComplete(bool fast)
  * ordinary entry. PMR still contains the interrupted caller's mask here. */
 BaseType_t ssKernelOwnerIRQExit(void)
 {
-    if (ssKernelCPUs[ssKernelCPUId()].control_draining) return 2;
+    if (ssKernelCPU(ssKernelCPUId()).control_draining) return 2;
 #if !defined(__aarch64__)
     /* The host fixture has no priority mask, so the exit work runs as it did before the mask guard existed. */
     return ssKernelOwnerIRQExitWork();
@@ -1954,7 +1956,7 @@ BaseType_t ssKernelOwnerIRQExit(void)
     SS_OWNER_COUNT(exit_work);
     const unsigned c = ssKernelCPUId();
     SS_LTRACE_IRQ_BEGIN(c);
-    bool ready = ssKernelIRQSwitchReady(c, &ssKernelCPUs[c]);
+    bool ready = ssKernelIRQSwitchReady(c, &ssKernelCPU(c));
     SS_LTRACE_IRQ_GUARD(c);
     if (ready) {
         SS_LTRACE_IRQ_FAST(c);
@@ -1993,13 +1995,13 @@ UBaseType_t ssKernelTickEnter(void)
 {
     if (!xSchedulerRunning) return 0;
     configASSERT(ssKernelIrqsDisabled());
-    ++ssKernelCPUs[ssKernelCPUId()].preempt;
+    ++ssKernelCPU(ssKernelCPUId()).preempt;
     return 1;
 }
 void ssKernelTickExit(UBaseType_t entered)
 {
     if (!entered) return;
-    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    struct ssKernelCPU *cpu = &ssKernelCPU(ssKernelCPUId());
     configASSERT(cpu->preempt);
     --cpu->preempt;
 }
@@ -2025,17 +2027,17 @@ static BaseType_t ssKernelTick(void)
         ss_latency_cause_state_begin(c);
 #endif
         uint64_t next;
-        enum ss_deadline_state state = ss_deadline_snapshot(&ssKernelCPUs[c].deadlines.published, &next);
+        enum ss_deadline_state state = ss_deadline_snapshot(&ssKernelCPU(c).deadlines.published, &next);
 #ifdef SUNSTONE_LATENCY_CAUSE
-        uint64_t cause_slice = atomic_load_explicit(&ssKernelCPUs[c].slice_deadline, memory_order_acquire);
+        uint64_t cause_slice = atomic_load_explicit(&ssKernelCPU(c).slice_deadline, memory_order_acquire);
         bool cause_due = state == SS_DEADLINE_UNKNOWN || (state == SS_DEADLINE_VALUE && next <= key_now) || cause_slice <= now;
         if (cause_due) {
 #else
         if (state == SS_DEADLINE_UNKNOWN || (state == SS_DEADLINE_VALUE && next <= key_now) ||
-            atomic_load_explicit(&ssKernelCPUs[c].slice_deadline, memory_order_acquire) <= now) {
+            atomic_load_explicit(&ssKernelCPU(c).slice_deadline, memory_order_acquire) <= now) {
 #endif
             if (c) ssKernelForce(c);
-            else ssKernelCPUs[0].reschedule = true;
+            else ssKernelCPU(0).reschedule = true;
         }
 #ifdef SUNSTONE_LATENCY_CAUSE
         ss_latency_cause_state_end(c, (unsigned)state, state == SS_DEADLINE_VALUE ? next : 0, cause_slice, cause_due);
@@ -2044,7 +2046,7 @@ static BaseType_t ssKernelTick(void)
     SS_OWNER_COUNT(tick_work);
     /* The ordinary post-EOI exit performs maintenance with API IRQs admitted.
      * CPU0 already owns that entry; a local SGI would repeat the same work. */
-    return ssKernelCPUs[0].reschedule && !ssKernelCPUs[0].preempt ? pdTRUE : pdFALSE;
+    return ssKernelCPU(0).reschedule && !ssKernelCPU(0).preempt ? pdTRUE : pdFALSE;
 }
 static void ssKernelEventBlock(List_t *list, TickType_t value, TickType_t ticks,
                                bool unordered, bool indefinite)
@@ -2057,7 +2059,7 @@ static void ssKernelEventBlock(List_t *list, TickType_t value, TickType_t ticks,
     /* The caller holds its object's task-side lock (a suspension or a critical section). Insert under the interrupt-side
      * lock of the same slot as well, so that an owner timing out another waiter of this list cannot edit it at the same
      * moment, and record the slot for that owner and for priority repair. */
-    struct ssKernelCPU *self = &ssKernelCPUs[ssKernelCPUId()];
+    struct ssKernelCPU *self = &ssKernelCPU(ssKernelCPUId());
     configASSERT(self->o_depth);
     s->event_slot = self->t_slot;
     UBaseType_t irq = ssObjectIsrEnterSlot(self->t_slot, (uintptr_t)__builtin_return_address(0));
@@ -2085,9 +2087,9 @@ static BaseType_t ssKernelEventWake(ListItem_t *item, TickType_t value, bool uno
     unsigned owner = atomic_load_explicit(&s->owner, memory_order_acquire);
     unsigned priority = atomic_load_explicit(&s->effective, memory_order_acquire);
     bool yield = won && owner == ssKernelCPUId() &&
-                 priority > ssKernelCPUs[owner].run.current->priority;
+                 priority > ssKernelCPU(owner).run.current->priority;
 #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
-    if (yield && ((TCB_t *)ssKernelCPUs[owner].run.current->context)->xPreemptionDisable)
+    if (yield && ((TCB_t *)ssKernelCPU(owner).run.current->context)->xPreemptionDisable)
         yield = false;
 #endif
     if (won) ssKernelDefer(pin); else ss_kernel_handle_put(&pin);
@@ -2141,9 +2143,9 @@ static BaseType_t ssKernelNotify(TaskHandle_t task, UBaseType_t index,
         unsigned c = ssKernelCPUId();
         unsigned owner = atomic_load_explicit(&s->owner, memory_order_acquire);
         bool local_higher = owner == c &&
-            atomic_load_explicit(&s->effective, memory_order_acquire) > ssKernelCPUs[c].run.current->priority;
+            atomic_load_explicit(&s->effective, memory_order_acquire) > ssKernelCPU(c).run.current->priority;
         bool local_published = ssKernelPublishReference(&pin);
-        if (woken && (local_higher || ((owner == c || local_published) && ssKernelCPUs[c].reschedule))) *woken = pdTRUE;
+        if (woken && (local_higher || ((owner == c || local_published) && ssKernelCPU(c).reschedule))) *woken = pdTRUE;
     } else ss_kernel_handle_put(&pin);
     ssKernelNotifyUnmask(masked_by_exception, from_isr, irq);
     return result.accepted ? pdPASS : pdFAIL;
@@ -2274,7 +2276,7 @@ static bool ssKernelObjectPrepared(struct ssKernelTask *s,
     s->object_requested_priority = priority;
     s->object_detach = detach;
     s->object_wait_generation = s->generation;
-    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    struct ssKernelCPU *cpu = &ssKernelCPU(ssKernelCPUId());
     uint64_t bit = UINT64_C(1) << (s->ready.slot % 64);
     TCB_t *t = s->ready.context;
     unsigned execution = atomic_load_explicit(&s->execution, memory_order_acquire);
@@ -2303,7 +2305,7 @@ static bool ssKernelObjectPrepared(struct ssKernelTask *s,
 static bool ssKernelControlPrepare(void *context, unsigned c, unsigned slot)
 {
     (void)context;
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
 #if defined(SS_KERNEL_TEST_ADMIN_ENTER) && defined(__aarch64__)
     if (xSchedulerRunning && ((ullPortGetTaskRegister() >> portTASK_REGISTER_EL1_BIT) & 1U)) {
         uint64_t pmr, daif;
@@ -2354,21 +2356,21 @@ static bool ssKernelControlPrepare(void *context, unsigned c, unsigned slot)
 static bool ssKernelControlPause(void *context, unsigned c)
 {
     (void)context;
-    return ssKernelCPUs[c].reschedule || ss_owner_has_pending(&ssKernelCPUs[c].run);
+    return ssKernelCPU(c).reschedule || ss_owner_has_pending(&ssKernelCPU(c).run);
 }
 /* Whether a drain on this CPU has work: an admitted control request (pending and not parked), or a gate that is being
  * acquired or is held, which the drain answers with a checkpoint. Acquire loads only; the mask is not changed. The
  * common case reads only the CPU's inbox line: the gate copy and the request count. */
 static inline bool ssKernelControlDue(unsigned c)
 {
-    unsigned gate = atomic_load_explicit(&ssKernelCPUs[c].run.inbox.gate, memory_order_acquire);
+    unsigned gate = atomic_load_explicit(&ssKernelCPU(c).run.inbox.gate, memory_order_acquire);
     return gate == SS_GATE_ACQUIRING || gate == SS_GATE_HELD || ssKernelControlPending(c);
 }
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
 static void ssKernelControlDrainTestAfter(unsigned c)
 {
     for (unsigned w = 0; w < 2; ++w) {
-        uint64_t orphan = ssKernelCPUs[c].object_repair[w] &
+        uint64_t orphan = ssKernelCPU(c).object_repair[w] &
             ~atomic_load_explicit(&ssKernelControl.parked[c].word[w], memory_order_acquire) &
             ~atomic_load_explicit(&ssKernelControl.pending[c].word[w], memory_order_acquire);
         configASSERT(!orphan);
@@ -2410,7 +2412,7 @@ static void SS_CONTROL_DRAIN_DEFINITION(void)
     const bool disabled = ssKernelIrqsDisabled();
     UBaseType_t irq = portSET_INTERRUPT_MASK();
     unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     configASSERT(!cpu->critical_depth && !cpu->o_critical);
     configASSERT(!cpu->isr_depth && !cpu->o_isr);
     if (cpu->control_draining || ssKernelControlGateCheck(cpu, c)) {
@@ -2470,7 +2472,7 @@ static bool ssKernelApplyMasked(void *context, unsigned slot, void *task,
     struct ssKernelTask *s = &ssKernelTasks[slot];
     TCB_t *t = task;
     unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     configASSERT(atomic_load_explicit(&s->owner, memory_order_acquire) == c);
     unsigned suspension = ss_control_suspension(&ssKernelControl, slot);
     struct ss_control_state live = *state;
@@ -2624,7 +2626,7 @@ static bool ssKernelControlDeferred(void *context, unsigned slot)
     uint64_t bit = UINT64_C(1) << (slot % 64);
     if (atomic_load_explicit(&ssKernelControl.parked[c].word[slot / 64], memory_order_acquire) & bit)
         return true;
-    if (ssKernelCPUs[c].object_repair[slot / 64] & bit) return false;
+    if (ssKernelCPU(c).object_repair[slot / 64] & bit) return false;
     return atomic_load_explicit(&ssKernelTasks[slot].cleanup_shield, memory_order_acquire) &&
         ssKernelTasks[slot].cleanup_control_deferred;
 }
@@ -2633,7 +2635,7 @@ static bool ssKernelDetachMasked(void *context, unsigned slot, void *task,
 {
     (void)context; (void)task;
     struct ssKernelTask *s = &ssKernelTasks[slot];
-    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    struct ssKernelCPU *cpu = &ssKernelCPU(ssKernelCPUId());
     if (!s->off_cpu) {
         s->detach_pending = s->offcpu_wait = true;
         ss_control_park_on(&ssKernelControl, ssKernelCPUId(), slot, &s->off_cpu);
@@ -2676,7 +2678,7 @@ static void ssKernelAdoptMasked(void *context, unsigned slot, void *task,
     configASSERT(s->off_cpu && c == transfer->new_owner && !s->ready.queued);
     configASSERT(atomic_load_explicit(&s->execution, memory_order_acquire) == SS_K_TRANSFERRING);
     if (transfer->deadline != UINT64_MAX)
-        configASSERT(ss_deadline_insert(&ssKernelCPUs[c].deadlines, &s->deadline,
+        configASSERT(ss_deadline_insert(&ssKernelCPU(c).deadlines, &s->deadline,
                                         s, transfer->wait_generation, transfer->deadline));
     atomic_store_explicit(&s->owner, c, memory_order_release);
     atomic_store_explicit(&s->execution,
@@ -2701,13 +2703,13 @@ static bool ssKernelDrained(void *context, unsigned cpu, unsigned slot)
 {
     (void)context;
     configASSERT(cpu == ssKernelCPUId());
-    if (ss_owner_slot_pending(&ssKernelCPUs[cpu].run, slot)) return false;
-    return !ssKernelCPUs[cpu].reference[slot].descriptor;
+    if (ss_owner_slot_pending(&ssKernelCPU(cpu).run, slot)) return false;
+    return !ssKernelCPU(cpu).reference[slot].descriptor;
 }
 static void ssKernelRetired(void *context, unsigned slot, uint64_t incarnation)
 {
     (void)context;
-    if (ssKernelCPUs[ssKernelCPUId()].selecting) {
+    if (ssKernelCPU(ssKernelCPUId()).selecting) {
         /* Registry retirement and heap cleanup use shared administration.
          * The owner's next exception-entry checkpoint completes them. */
         ss_control_repair(&ssKernelControl, slot);
@@ -2748,7 +2750,7 @@ static void ssKernelCleanupRelease(struct ssKernelTask *caller)
  * blocking and migration, with no administration or API mask held. */
 static void ssKernelCleanup(void)
 {
-    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    struct ssKernelCPU *cpu = &ssKernelCPU(ssKernelCPUId());
     configASSERT(!cpu->control_draining && !cpu->selecting && !cpu->preempt &&
                  !ssKernelHolds(cpu));
     for (unsigned w = 0; w < 2; ++w) for (;;) {
@@ -2868,7 +2870,7 @@ void ss_kernel_test_yield_in_object(const void *object)
     ssKernelObjectEnterOn(object);
     vTaskYieldWithinAPI();
     UBaseType_t irq = portSET_INTERRUPT_MASK();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    struct ssKernelCPU *cpu = &ssKernelCPU(ssKernelCPUId());
     configASSERT(irq <= portMAX_API_PRIORITY_MASK && cpu->o_critical == 1 && cpu->preempt == 1);
     portCLEAR_INTERRUPT_MASK(irq);
     ssKernelObjectLeave();
@@ -2876,7 +2878,7 @@ void ss_kernel_test_yield_in_object(const void *object)
 void ss_kernel_test_pending_slice(void)
 {
     UBaseType_t irq = portSET_INTERRUPT_MASK();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    struct ssKernelCPU *cpu = &ssKernelCPU(ssKernelCPUId());
     configASSERT(!cpu->explicit_yield && ssKernelSelf()->xPreemptionDisable);
     cpu->yield_tail = cpu->reschedule = true;
     ssKernelForce(ssKernelCPUId());
@@ -2891,7 +2893,7 @@ void ss_kernel_test_object_admission(const void *object, unsigned kind)
 }
 void ss_kernel_test_freeze_mark(unsigned c)
 {
-    configASSERT(ssKernelNeedsFrame(&ssKernelCPUs[c]) && !ssKernelCPUs[c].preempt &&
+    configASSERT(ssKernelNeedsFrame(&ssKernelCPU(c)) && !ssKernelCPU(c).preempt &&
         atomic_load_explicit(&ssKernelControl.gate_phase, memory_order_acquire) == SS_GATE_OPEN);
     atomic_store_explicit(&ssKernelControl.gate_ack, ssKernelControl.active_mask & ~(UINT64_C(1) << c), memory_order_relaxed);
     ss_control_set_gate(&ssKernelControl, SS_GATE_ACQUIRING);
@@ -2996,7 +2998,7 @@ bool ss_kernel_test_redirect_saved(unsigned slot)
     struct ss_kernel_pin pin;
     configASSERT(ssKernelHandlePin(s->ready.context, &pin));
     (void)ssKernelPublishReference(&pin); /* The closed route broadcasts incoming hints. */
-    ss_owner_drain(&ssKernelCPUs[c].run, ssKernelInspect, NULL);
+    ss_owner_drain(&ssKernelCPU(c).run, ssKernelInspect, NULL);
     return true;
 }
 bool ss_kernel_test_route_returned(TaskHandle_t task)
@@ -3038,7 +3040,7 @@ unsigned ss_kernel_test_task_state(TaskHandle_t task)
     TCB_t *t = task;
     unsigned result = (atomic_load_explicit(&s->execution, memory_order_acquire) == SS_K_BLOCKED ? 1u : 0u) |
         (listLIST_ITEM_CONTAINER(&t->xEventListItem) ? 2u : 0u) |
-        ((ssKernelCPUs[ssKernelCPUId()].object_repair[pin.slot / 64] >> (pin.slot % 64)) & 1u ? 4u : 0u) |
+        ((ssKernelCPU(ssKernelCPUId()).object_repair[pin.slot / 64] >> (pin.slot % 64)) & 1u ? 4u : 0u) |
         (s->cleanup_control_deferred ? 8u : 0u) |
         ((atomic_load_explicit(&ssKernelControl.parked[ssKernelCPUId()].word[pin.slot / 64], memory_order_acquire) >> (pin.slot % 64)) & 1u ? 16u : 0u) |
         (s->off_cpu && atomic_load_explicit(&s->execution, memory_order_acquire) == SS_K_SUSPENDED &&
@@ -3140,13 +3142,13 @@ static struct ss_owner_task *ssKernelPullCandidate(struct ssKernelCPU *cpu, unsi
  * held a ready task that CPU could run; diagnostics read them. Stored per core in ssKernelCPUs. */
 unsigned long ulSunstoneIdleWaiting(unsigned core)
 {
-    return core < configNUMBER_OF_CORES ? __atomic_load_n(&ssKernelCPUs[core].idle_waiting, __ATOMIC_RELAXED) : 0;
+    return core < configNUMBER_OF_CORES ? __atomic_load_n(&ssKernelCPU(core).idle_waiting, __ATOMIC_RELAXED) : 0;
 }
 unsigned long ulSunstoneIdlePulls(void)
 {
     unsigned long total = 0;
     for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c)
-        total += __atomic_load_n(&ssKernelCPUs[c].idle_pulls, __ATOMIC_RELAXED);
+        total += __atomic_load_n(&ssKernelCPU(c).idle_pulls, __ATOMIC_RELAXED);
     return total;
 }
 unsigned long ss_kernel_idle_pulls(void) { return ulSunstoneIdlePulls(); }
@@ -3156,7 +3158,7 @@ static void ssKernelPullServe(unsigned c)
     (void)c; /* linked fixtures of ownership transitions check placement-independent behavior */
     return;
 #endif
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    struct ssKernelCPU *cpu = &ssKernelCPU(c);
     /* Only a core running a task can leave work waiting; a core entering idle selects at once. */
     /* A running task that is suspending, blocking or deleted leaves this core to the waiting one. */
     /* The queued tasks' affinity comes first: when every one is pinned here,
@@ -3204,11 +3206,11 @@ static void ssKernelPullServe(unsigned c)
  * as an idle pull requests one. */
 unsigned ss_kernel_test_deadlines(unsigned cpu)
 {
-    return __atomic_load_n(&ssKernelCPUs[cpu].deadlines.count, __ATOMIC_ACQUIRE);
+    return __atomic_load_n(&ssKernelCPU(cpu).deadlines.count, __ATOMIC_ACQUIRE);
 }
 uint64_t ss_kernel_test_timer_armed(unsigned cpu)
 {
-    return __atomic_load_n(&ssKernelCPUs[cpu].timer_armed, __ATOMIC_ACQUIRE);
+    return __atomic_load_n(&ssKernelCPU(cpu).timer_armed, __ATOMIC_ACQUIRE);
 }
 bool ss_kernel_test_move(TaskHandle_t task, unsigned cpu)
 {
@@ -3233,14 +3235,14 @@ static void ssKernelPullIdle(unsigned c, bool idle)
         return;
     }
     if (!marked) atomic_fetch_or_explicit(&ssKernelIdleMask, bit, memory_order_acq_rel);
-    if (ssKernelCPUs[c].direct_suspend) {
-        ssKernelCPUs[c].idle_pull_deferred = true;
+    if (ssKernelCPU(c).direct_suspend) {
+        ssKernelCPU(c).idle_pull_deferred = true;
         return;
     }
     for (unsigned v = 0; v < configNUMBER_OF_CORES; ++v) {
-        if (v == c || !(atomic_load_explicit(&ssKernelCPUs[v].pull_targets, memory_order_acquire) & bit)) continue;
-        __atomic_store_n(&ssKernelCPUs[c].idle_waiting, ssKernelCPUs[c].idle_waiting + 1, __ATOMIC_RELAXED);
-        atomic_fetch_or_explicit(&ssKernelCPUs[v].pull_requests, bit, memory_order_acq_rel);
+        if (v == c || !(atomic_load_explicit(&ssKernelCPU(v).pull_targets, memory_order_acquire) & bit)) continue;
+        __atomic_store_n(&ssKernelCPU(c).idle_waiting, ssKernelCPU(c).idle_waiting + 1, __ATOMIC_RELAXED);
+        atomic_fetch_or_explicit(&ssKernelCPU(v).pull_requests, bit, memory_order_acq_rel);
         ssKernelForce(v);
     }
 }
@@ -3279,7 +3281,7 @@ static bool ssKernelSuspendCurrent(TCB_t *current)
         SS_LTRACE_MASK_NOW(mask_begin);
         UBaseType_t irq = portSET_INTERRUPT_MASK();
         unsigned c = ssKernelCPUId();
-        struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+        struct ssKernelCPU *cpu = &ssKernelCPU(c);
         configASSERT(cpu->run.current == &s->ready && !s->off_cpu);
         if (cpu->preempt || ssKernelHolds(cpu) || irq <= portMAX_API_PRIORITY_MASK) {
             unsigned gate = atomic_load_explicit(&ssKernelControl.gate_phase, memory_order_acquire);
@@ -3358,7 +3360,7 @@ static bool ssKernelCommand(TaskHandle_t handle, enum ssKernelCommand command,
         bool resumed = ss_control_resume_isr(&ssKernelControl, pin.slot);
         struct ssKernelTask *s = &ssKernelTasks[pin.slot];
         unsigned c = ssKernelCPUId();
-        struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+        struct ssKernelCPU *cpu = &ssKernelCPU(c);
         if (resumed && atomic_load_explicit(&s->owner, memory_order_acquire) == c &&
             atomic_load_explicit(&s->effective, memory_order_acquire) > cpu->run.current->priority)
             cpu->reschedule = true;
@@ -3381,7 +3383,7 @@ static bool ssKernelCommand(TaskHandle_t handle, enum ssKernelCommand command,
         unsigned owner = atomic_load_explicit(&task->owner, memory_order_relaxed);
         configASSERT(task->off_cpu);
         if (changed && task->ready.queued)
-            configASSERT(ss_owner_remove(&ssKernelCPUs[owner].run, &task->ready));
+            configASSERT(ss_owner_remove(&ssKernelCPU(owner).run, &task->ready));
         ss_kernel_handle_put(&pin);
         SS_LTRACE_CMD_FINISH(trace_command);
         ssKernelUnmask(from_isr, irq);
@@ -3389,7 +3391,7 @@ static bool ssKernelCommand(TaskHandle_t handle, enum ssKernelCommand command,
     }
     bool self = handle == current;
     unsigned slot = pin.slot;
-    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    struct ssKernelCPU *cpu = &ssKernelCPU(ssKernelCPUId());
     if (ssKernelHolds(cpu) || cpu->preempt) {
         SS_LTRACE_CMD_FLAG(trace_command, 8u);
         /* Logical desired state is committed now. Owner consumption and task
@@ -3448,12 +3450,12 @@ static bool ssKernelCommand(TaskHandle_t handle, enum ssKernelCommand command,
     }
     if (!from_isr && changed && command == SS_K_DELETE)
         ssKernelWaitCleanup(slot, incarnation);
-    if (!from_isr && ssKernelCPUs[ssKernelCPUId()].reschedule && ssKernelCanPreempt()) portYIELD();
+    if (!from_isr && ssKernelCPU(ssKernelCPUId()).reschedule && ssKernelCanPreempt()) portYIELD();
     return changed;
 }
 static void ssKernelCommandsDetach(void)
 {
-    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    struct ssKernelCPU *cpu = &ssKernelCPU(ssKernelCPUId());
     if (cpu->control_draining || cpu->preempt || ssKernelHolds(cpu)) return;
     TCB_t *caller = ssKernelSelf();
     if (!caller) return;
@@ -3482,7 +3484,7 @@ static void ssKernelCommandsDetach(void)
 static void ssKernelCommandsFinish(bool can_wait)
 {
     UBaseType_t irq = portSET_INTERRUPT_MASK();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    struct ssKernelCPU *cpu = &ssKernelCPU(ssKernelCPUId());
     if (cpu->control_draining || cpu->preempt || ssKernelHolds(cpu)) {
         portCLEAR_INTERRUPT_MASK(irq);
         return;
@@ -3586,7 +3588,7 @@ static void ssKernelSuspendAll(void)
     ssKernelInitialize();
     UBaseType_t irq = portSET_INTERRUPT_MASK();
     unsigned c = ssKernelCPUId();
-    ++ssKernelCPUs[c].preempt;
+    ++ssKernelCPU(c).preempt;
     uintptr_t holder;
     uint64_t incarnation;
     ssKernelGateIdentity(c, &holder, &incarnation);
@@ -3602,10 +3604,10 @@ static BaseType_t ssKernelResumeAll(void)
     ssKernelGateIdentity(c, &holder, &incarnation);
     bool yield = ss_control_resume_all(&ssKernelControl, c, holder, incarnation,
                                       xSchedulerRunning != pdFALSE);
-    configASSERT(ssKernelCPUs[c].preempt);
-    --ssKernelCPUs[c].preempt;
-    yield |= ssKernelCPUs[c].reschedule;
-    yield &= xSchedulerRunning && ssKernelCPUs[c].preempt == 0;
+    configASSERT(ssKernelCPU(c).preempt);
+    --ssKernelCPU(c).preempt;
+    yield |= ssKernelCPU(c).reschedule;
+    yield &= xSchedulerRunning && ssKernelCPU(c).preempt == 0;
     return ssKernelLockExitTail(irq, yield);
 }
 static uint32_t ssKernelNotifyClear(TaskHandle_t handle, UBaseType_t index,
@@ -3631,7 +3633,7 @@ static uint32_t ssKernelNotifyClear(TaskHandle_t handle, UBaseType_t index,
  * retains lifetime before publishing a control hint after the outer unlock. */
 static void ssKernelDonationDefer(struct ss_kernel_pin pin)
 {
-    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
+    struct ssKernelCPU *cpu = &ssKernelCPU(ssKernelCPUId());
     cpu->repair[pin.slot / 64] |= UINT64_C(1) << (pin.slot % 64);
     ssKernelDefer(pin);
 }
@@ -3766,7 +3768,7 @@ static UBaseType_t ssKernelForEach(TaskStatusCallbackFunction_t callback, void *
 static bool ssKernelIdleShouldYield(void)
 {
     UBaseType_t irq = portSET_INTERRUPT_MASK();
-    bool ready = ss_owner_ready(&ssKernelCPUs[ssKernelCPUId()].run, tskIDLE_PRIORITY)->head != NULL;
+    bool ready = ss_owner_ready(&ssKernelCPU(ssKernelCPUId()).run, tskIDLE_PRIORITY)->head != NULL;
     portCLEAR_INTERRUPT_MASK(irq);
     return ready;
 }

@@ -33,7 +33,7 @@
      /* More details at: https://github.com/FreeRTOS/FreeRTOS-Kernel/blob/main/MISRA.md#rule-84 */
      /* coverity[misra_c_2012_rule_8_4_violation] */
 -    portDONT_DISCARD PRIVILEGED_DATA TCB_t * volatile pxCurrentTCBs[ configNUMBER_OF_CORES ];
-+    portDONT_DISCARD PRIVILEGED_DATA TCB_t * volatile pxCurrentTCBs[ configNUMBER_OF_CORES * portCURRENT_TCB_STRIDE ] __attribute__( ( aligned( portCURRENT_TCB_BYTES ) ) ); portCURRENT_TCB_KERNEL_GUARD();
++    portDEFINE_CURRENT_TCBS(); portCURRENT_TCB_KERNEL_GUARD();
      #define pxCurrentTCB    xTaskGetCurrentTaskHandle()
  #endif
  
@@ -127,12 +127,13 @@
           * ready list before searching for the ready task in the ready list. */
 -        if( listIS_CONTAINED_WITHIN( &( pxReadyTasksLists[ pxCurrentTCBs[ xCoreID ]->uxPriority ] ),
 -                                     &pxCurrentTCBs[ xCoreID ]->xStateListItem ) == pdTRUE )
-+        if( listIS_CONTAINED_WITHIN( &( pxReadyTasksLists[ portCURRENT_TCB( xCoreID )->uxPriority ] ),
-+                                     &portCURRENT_TCB( xCoreID )->xStateListItem ) == pdTRUE )
-         {
+-        {
 -            ( void ) uxListRemove( &pxCurrentTCBs[ xCoreID ]->xStateListItem );
 -            vListInsertEnd( &( pxReadyTasksLists[ pxCurrentTCBs[ xCoreID ]->uxPriority ] ),
 -                            &pxCurrentTCBs[ xCoreID ]->xStateListItem );
++        if( listIS_CONTAINED_WITHIN( &( pxReadyTasksLists[ portCURRENT_TCB( xCoreID )->uxPriority ] ),
++                                     &portCURRENT_TCB( xCoreID )->xStateListItem ) == pdTRUE )
++        {
 +            ( void ) uxListRemove( &portCURRENT_TCB( xCoreID )->xStateListItem );
 +            vListInsertEnd( &( pxReadyTasksLists[ portCURRENT_TCB( xCoreID )->uxPriority ] ),
 +                            &portCURRENT_TCB( xCoreID )->xStateListItem );
@@ -206,9 +207,10 @@
                          if( ( uxCoreMap & ( ( UBaseType_t ) 1U << uxCore ) ) != 0U )
                          {
 -                            xTaskPriority = ( BaseType_t ) pxCurrentTCBs[ uxCore ]->uxPriority;
-+                            xTaskPriority = ( BaseType_t ) portCURRENT_TCB( uxCore )->uxPriority;
- 
+-
 -                            if( ( pxCurrentTCBs[ uxCore ]->uxTaskAttributes & taskATTRIBUTE_IS_IDLE ) != 0U )
++                            xTaskPriority = ( BaseType_t ) portCURRENT_TCB( uxCore )->uxPriority;
++
 +                            if( ( portCURRENT_TCB( uxCore )->uxTaskAttributes & taskATTRIBUTE_IS_IDLE ) != 0U )
                              {
                                  xTaskPriority = xTaskPriority - ( BaseType_t ) 1;
@@ -373,21 +375,23 @@
              traceENTER_xTaskGetCurrentTaskHandle();
  
 -            uxSavedInterruptStatus = portSET_INTERRUPT_MASK();
+-            {
+-                xReturn = pxCurrentTCBs[ portGET_CORE_ID() ];
+-            }
+-            portCLEAR_INTERRUPT_MASK( uxSavedInterruptStatus );
 +            /* A task's own handle does not change when it migrates, so the
 +             * register that the core keeps for its task needs no mask. It
 +             * reads zero until the core first resumes a task. */
 +            xReturn = ( TaskHandle_t ) ( uintptr_t ) ( ullPortGetTaskRegister() & portTASK_REGISTER_TCB_MASK );
 +
 +            if( xReturn == NULL )
-             {
--                xReturn = pxCurrentTCBs[ portGET_CORE_ID() ];
++            {
 +                uxSavedInterruptStatus = portSET_INTERRUPT_MASK();
 +                {
 +                    xReturn = portCURRENT_TCB( portGET_CORE_ID() );
 +                }
 +                portCLEAR_INTERRUPT_MASK( uxSavedInterruptStatus );
-             }
--            portCLEAR_INTERRUPT_MASK( uxSavedInterruptStatus );
++            }
  
              traceRETURN_xTaskGetCurrentTaskHandle( xReturn );
  

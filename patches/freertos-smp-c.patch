@@ -1,61 +1,75 @@
 --- port.c
 +++ port.c
-@@ -260,9 +260,13 @@
+@@ -252,7 +252,7 @@
+     PRIVILEGED_DATA uint64_t ullPortInterruptNesting = 0;
+ 
+ #else /* #if ( configNUMBER_OF_CORES == 1 ) */
+-    PRIVILEGED_DATA volatile uint64_t ullCriticalNestings[ configNUMBER_OF_CORES ] = { 0 };
++    SS_CPU_DEFINE( PRIVILEGED_DATA, volatile uint64_t, ullCriticalNestings, configNUMBER_OF_CORES, 0 );
+ 
+     /* Flags to check if the secondary cores are ready. */
+     PRIVILEGED_DATA volatile uint8_t ucSecondaryCoresReadyFlags[ configNUMBER_OF_CORES - 1 ] = { 0 };
+@@ -260,16 +260,16 @@
      /* Flag to signal that the primary core has done all the shared initialisations. */
      PRIVILEGED_DATA volatile uint8_t ucPrimaryCoreInitDoneFlag = 0;
  
 -    /* Saved as part of the task context. If ullPortTaskHasFPUContext is non-zero
 -     * then floating point context must be saved and restored for the task. */
 -    PRIVILEGED_DATA uint64_t ullPortTaskHasFPUContext[ configNUMBER_OF_CORES ] = { pdFALSE };
-+    /* State that only its own core writes, one 64-byte line per core
-+     * (PortCoreState_t, portmacro.h). portASM.S indexes the array with the
-+     * core index shifted left by 6 and reads the open mask at
-+     * portOPEN_MASK_OFFSET. */
-+    _Static_assert( sizeof( PortCoreState_t ) == 64, "one line per core" );
++    /* Assembly uses the open-mask offset and the per-CPU stride. */
 +    _Static_assert( __builtin_offsetof( PortCoreState_t, ullOpenMask ) == portOPEN_MASK_OFFSET, "portASM.S open mask offset" );
-+    PRIVILEGED_DATA PortCoreState_t xPortCoreStates[ configNUMBER_OF_CORES ];
++    SS_CPU_DEFINE( PRIVILEGED_DATA, PortCoreState_t, xPortCoreStates, configNUMBER_OF_CORES, 0 );
  
      /* Set to 1 to pend a context switch from an ISR. */
-     PRIVILEGED_DATA uint64_t ullPortYieldRequired[ configNUMBER_OF_CORES ] = { pdFALSE };
-@@ -304,7 +308,7 @@
+-    PRIVILEGED_DATA uint64_t ullPortYieldRequired[ configNUMBER_OF_CORES ] = { pdFALSE };
++    SS_CPU_DEFINE( PRIVILEGED_DATA, uint64_t, ullPortYieldRequired, configNUMBER_OF_CORES, 0 );
+ 
+     /* Counts the interrupt nesting depth. A context switch is only performed if
+      * if the nesting depth is 0. */
+-    PRIVILEGED_DATA uint64_t ullPortInterruptNestings[ configNUMBER_OF_CORES ] = { 0 };
++    SS_CPU_DEFINE( PRIVILEGED_DATA, uint64_t, ullPortInterruptNestings, configNUMBER_OF_CORES, 0 );
+ 
+ #endif /* #if ( configNUMBER_OF_CORES == 1 ) */
+ 
+@@ -304,7 +304,7 @@
              #if ( configNUMBER_OF_CORES == 1 )
                  ullPortTaskHasFPUContext = pdTRUE;
              #else
 -                ullPortTaskHasFPUContext[ portGET_CORE_ID() ] = pdTRUE;
-+                xPortCoreStates[ portGET_CORE_ID() ].ullTaskHasFPUContext = pdTRUE;
++                SS_CPU_AT(xPortCoreStates, portGET_CORE_ID()).ullTaskHasFPUContext = pdTRUE;
              #endif
          #else
              #error "Invalid configUSE_TASK_FPU_SUPPORT setting - must be 1 or 2."
-@@ -505,7 +509,7 @@
+@@ -505,7 +505,7 @@
              #if ( configNUMBER_OF_CORES == 1 )
              ullPortTaskHasFPUContext = pdTRUE;
              #else
 -            ullPortTaskHasFPUContext[ portGET_CORE_ID() ] = pdTRUE;
-+            xPortCoreStates[ portGET_CORE_ID() ].ullTaskHasFPUContext = pdTRUE;
++            SS_CPU_AT(xPortCoreStates, portGET_CORE_ID()).ullTaskHasFPUContext = pdTRUE;
              #endif
          }
          #else /* if ( configUSE_TASK_FPU_SUPPORT == portTASK_NO_FPU_CONTEXT_BY_DEFAULT ) */
-@@ -854,8 +858,8 @@
+@@ -854,8 +854,8 @@
              extern TaskHandle_t pxCurrentTCB;
              xMPU_SETTINGS * pxMpuSettings = xTaskGetMPUSettings( pxCurrentTCB );
          #else
 -            extern TaskHandle_t pxCurrentTCBs[ configNUMBER_OF_CORES ];
 -            xMPU_SETTINGS * pxMpuSettings = xTaskGetMPUSettings( pxCurrentTCBs[ portGET_CORE_ID_FROM_ISR() ] );
-+            extern TaskHandle_t pxCurrentTCBs[ configNUMBER_OF_CORES * portCURRENT_TCB_STRIDE ];
++            extern TaskHandle_t pxCurrentTCBs[];
 +            xMPU_SETTINGS * pxMpuSettings = xTaskGetMPUSettings( portCURRENT_TCB( portGET_CORE_ID_FROM_ISR() ) );
          #endif
  
          if( ( pxMpuSettings->ullTaskFlags & portTASK_IS_PRIVILEGED_FLAG ) == portTASK_IS_PRIVILEGED_FLAG )
-@@ -946,7 +950,7 @@
+@@ -946,7 +946,7 @@
          #if ( configNUMBER_OF_CORES == 1 )
              extern TaskHandle_t pxCurrentTCB;
          #else
 -            extern TaskHandle_t pxCurrentTCBs[ configNUMBER_OF_CORES ];
-+            extern TaskHandle_t pxCurrentTCBs[ configNUMBER_OF_CORES * portCURRENT_TCB_STRIDE ];
++            extern TaskHandle_t pxCurrentTCBs[];
          #endif
          extern UBaseType_t uxSystemCallImplementations[ NUM_SYSTEM_CALLS ];
          xMPU_SETTINGS * pxMpuSettings;
-@@ -968,7 +972,7 @@
+@@ -968,7 +968,7 @@
          #if ( configNUMBER_OF_CORES == 1 )
              pxMpuSettings = xTaskGetMPUSettings( pxCurrentTCB );
          #else
@@ -64,16 +78,16 @@
          #endif
  
          /* Checks:
-@@ -1028,7 +1032,7 @@
+@@ -1028,7 +1028,7 @@
          #if ( configNUMBER_OF_CORES == 1 )
              extern TaskHandle_t pxCurrentTCB;
          #else
 -            extern TaskHandle_t pxCurrentTCBs[ configNUMBER_OF_CORES ];
-+            extern TaskHandle_t pxCurrentTCBs[ configNUMBER_OF_CORES * portCURRENT_TCB_STRIDE ];
++            extern TaskHandle_t pxCurrentTCBs[];
          #endif
          xMPU_SETTINGS * pxMpuSettings;
          uint64_t ullSystemCallLocation; /* Address where SVC was raised. */
-@@ -1048,7 +1052,7 @@
+@@ -1048,7 +1048,7 @@
          #if ( configNUMBER_OF_CORES == 1 )
              pxMpuSettings = xTaskGetMPUSettings( pxCurrentTCB );
          #else
@@ -82,7 +96,7 @@
          #endif
  
          /* Check:
-@@ -1228,8 +1232,8 @@
+@@ -1228,8 +1228,8 @@
          /* Start the timer that generates the tick ISR. */
          configSETUP_TICK_INTERRUPT();
          ucPrimaryCoreInitDoneFlag = 1;
@@ -93,7 +107,7 @@
                           "ISB SY                    \n"
                           ::: "memory" );
          /* Hold the primary core here until all the secondary cores are ready, this would be achieved only when
-@@ -1334,11 +1338,17 @@
+@@ -1334,11 +1334,17 @@
  
  void FreeRTOS_Tick_Handler( void )
  {
@@ -113,7 +127,7 @@
  
      /* Interrupts should not be enabled before this point. */
      #if ( configASSERT_DEFINED == 1 )
-@@ -1356,11 +1366,19 @@
+@@ -1356,11 +1362,19 @@
       * necessary to turn off interrupts in the CPU itself while the ICCPMR is being
       * updated.
       */
@@ -137,8 +151,12 @@
  
      /* Increment the RTOS tick. */
      if( xTaskIncrementTick() != pdFALSE )
-@@ -1371,12 +1389,14 @@
-             ullPortYieldRequired[ portGET_CORE_ID_FROM_ISR() ] = pdTRUE;
+@@ -1368,15 +1382,17 @@
+         #if ( configNUMBER_OF_CORES == 1 )
+             ullPortYieldRequired = pdTRUE;
+         #else
+-            ullPortYieldRequired[ portGET_CORE_ID_FROM_ISR() ] = pdTRUE;
++            SS_CPU_AT(ullPortYieldRequired, portGET_CORE_ID_FROM_ISR()) = pdTRUE;
          #endif
      }
 -    #if ( configNUMBER_OF_CORES > 1 )
@@ -158,16 +176,16 @@
  
      /* Ok to enable interrupts after the interrupt source has been cleared. */
      configCLEAR_TICK_INTERRUPT();
-@@ -1393,7 +1413,7 @@
+@@ -1393,7 +1409,7 @@
          #if  ( configNUMBER_OF_CORES == 1 )
              ullPortTaskHasFPUContext = pdTRUE;
          #else
 -            ullPortTaskHasFPUContext[ portGET_CORE_ID() ] = pdTRUE;
-+            xPortCoreStates[ portGET_CORE_ID() ].ullTaskHasFPUContext = pdTRUE;
++            SS_CPU_AT(xPortCoreStates, portGET_CORE_ID()).ullTaskHasFPUContext = pdTRUE;
          #endif
  
          /* Consider initialising the FPSR here - but probably not necessary in
-@@ -1406,6 +1426,26 @@
+@@ -1406,6 +1422,26 @@
  
  void vPortClearInterruptMask( UBaseType_t uxNewMaskValue )
  {
@@ -194,7 +212,7 @@
      if( uxNewMaskValue == portUNMASK_VALUE )
      {
          /* Unmask all interrupt priorities. */
-@@ -1413,14 +1453,22 @@
+@@ -1413,14 +1449,22 @@
      }
      else
      {
@@ -219,7 +237,7 @@
  
  void vPortClearInterruptMaskFromISR( UBaseType_t uxNewMaskValue )
  {
-@@ -1444,6 +1492,26 @@
+@@ -1444,6 +1488,26 @@
  {
      UBaseType_t ullPMRValue;
  
@@ -246,7 +264,7 @@
      /* Use SVC so this can be called safely from EL0 tasks. */
      __asm volatile (
          "svc %1        \n"
-@@ -1474,7 +1542,7 @@
+@@ -1474,7 +1538,7 @@
                           "MSR DAIFCLR, #2        \n"
                           "DSB SY                 \n"
                           "ISB SY                 \n"
@@ -255,7 +273,7 @@
      }
  
      return ullPMRValue;
-@@ -1538,31 +1606,72 @@
+@@ -1538,31 +1602,72 @@
  
  #if ( configNUMBER_OF_CORES > 1 )
  
@@ -304,6 +322,10 @@
 -            : "r" ( ulRegVal ), "i" ( portSVC_INTERRUPT_CORE )
 -            : "memory", "w1"
 -        );
+-    }
+-
+-/*-----------------------------------------------------------*/
+-
 +        register uint64_t ulRegVal __asm( "x0" ) = portSGI1R_VALUE( ulInterruptID, ucCoreID );
 +        const uint64_t ullTaskRegister = ullPortGetTaskRegister();
 +
@@ -327,7 +349,7 @@
 +                return;
 +            }
 +
-+            if( ullPortInterruptNestings[ ( ullTaskRegister >> portTASK_REGISTER_CORE_SHIFT ) & ( configNUMBER_OF_CORES - 1U ) ] != 0U )
++            if( SS_CPU_AT(ullPortInterruptNestings, ( ullTaskRegister >> portTASK_REGISTER_CORE_SHIFT ) & ( configNUMBER_OF_CORES - 1U )) != 0U )
 +            {
 +                /* A handler that interrupted an EL0 task; its exception
 +                 * return synchronizes the context. */
@@ -338,25 +360,25 @@
 +        }
 +
 +        __asm volatile ( "svc %1" : "+r" ( ulRegVal ) : "i" ( portSVC_INTERRUPT_CORE ) : "memory" );
-     }
- 
- /*-----------------------------------------------------------*/
- 
++    }
++
++/*-----------------------------------------------------------*/
++
 +    #if SUNSTONE_LOCK_TAS_CONTROL
      static inline void prvSpinUnlock( uint32_t * ulLock )
      {
          /* Conservative unlock: preserve original barriers for broad HW/FVP. */
-@@ -1570,8 +1679,8 @@
+@@ -1570,8 +1675,8 @@
              "dmb sy         \n"
              "mov w1, #0     \n"
              "str w1, [%x0]  \n"
--            "sev            \n"
-             "dsb sy         \n"
-+            "sev            \n"
++            "dsb sy         \n"
+             "sev            \n"
+-            "dsb sy         \n"
              "isb sy         \n"
              :
              : "r" ( ulLock )
-@@ -1614,21 +1723,69 @@
+@@ -1614,21 +1719,69 @@
  
  /*-----------------------------------------------------------*/
  
@@ -430,7 +452,7 @@
      }
  
  /*-----------------------------------------------------------*/
-@@ -1646,26 +1803,23 @@
+@@ -1646,26 +1799,23 @@
          /* Lock acquire */
          if( uxAcquire )
          {
@@ -445,7 +467,7 @@
              {
                  /* Check if the core owns the spinlock. */
 -                if( prvGet64( &ullOwnedByCore[ ucCoreID ] ) & ulLockBit )
-+                if( prvGet64( &( xPortCoreStates[ ucCoreID ].ullOwnedLocks ) ) & ulLockBit )
++                if( prvGet64( &( SS_CPU_AT(xPortCoreStates, ucCoreID).ullOwnedLocks ) ) & ulLockBit )
                  {
 -                    configASSERT( prvGet64( &ullRecursionCountByLock[ eLockNum ] ) != 255u );
 -                    prvSet64( &ullRecursionCountByLock[ eLockNum ], ( prvGet64( &ullRecursionCountByLock[ eLockNum ] ) + 1 ) );
@@ -463,7 +485,7 @@
                  {
                     /* Follow Arm's recommended way of sleeping
                      * sevl is used to prime the wait loop.
-@@ -1679,7 +1833,7 @@
+@@ -1679,7 +1829,7 @@
                          "ldr w2, [%x0]   \n"
                          "cbnz w2, 1b     \n"
                          :
@@ -472,13 +494,13 @@
                          : "memory", "w2"
                      );
                  }
-@@ -1688,30 +1842,44 @@
+@@ -1688,30 +1838,44 @@
              /* Add barrier to ensure lock is taken before we proceed. */
              __asm__ __volatile__ ( "dmb sy" ::: "memory" );
  
 +            #else
 +                /* Recursive entry must not reserve a second ticket. */
-+                if( prvGet64( &( xPortCoreStates[ ucCoreID ].ullOwnedLocks ) ) & ulLockBit )
++                if( prvGet64( &( SS_CPU_AT(xPortCoreStates, ucCoreID).ullOwnedLocks ) ) & ulLockBit )
 +                {
 +                    configASSERT( prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) != 255u );
 +                    prvSet64( &( xPortLocks[ eLockNum ].ullRecursionCount ), ( prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) + 1 ) );
@@ -498,7 +520,7 @@
 -            prvSet64( &ullOwnedByCore[ ucCoreID ], ( prvGet64( &ullOwnedByCore[ ucCoreID ] ) | ulLockBit ) );
 +            prvSet64( &( xPortLocks[ eLockNum ].ullRecursionCount ), 1 );
 +            /* Record that this core owns the lock. */
-+            prvSet64( &( xPortCoreStates[ ucCoreID ].ullOwnedLocks ), ( prvGet64( &( xPortCoreStates[ ucCoreID ].ullOwnedLocks ) ) | ulLockBit ) );
++            prvSet64( &( SS_CPU_AT(xPortCoreStates, ucCoreID).ullOwnedLocks ), ( prvGet64( &( SS_CPU_AT(xPortCoreStates, ucCoreID).ullOwnedLocks ) ) | ulLockBit ) );
          }
          /* Lock release. */
          else
@@ -506,22 +528,24 @@
              /* Assert the lock is not free already. */
 -            configASSERT( ( prvGet64( &ullOwnedByCore[ ucCoreID ] ) & ulLockBit ) != 0 );
 -            configASSERT( prvGet64( &ullRecursionCountByLock[ eLockNum ] ) != 0 );
-+            configASSERT( ( prvGet64( &( xPortCoreStates[ ucCoreID ].ullOwnedLocks ) ) & ulLockBit ) != 0 );
-+            configASSERT( prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) != 0 );
- 
+-
 -            /* Reduce ullRecursionCountByLock by 1. */
 -            prvSet64( &ullRecursionCountByLock[ eLockNum ], ( prvGet64( &ullRecursionCountByLock[ eLockNum ] ) - 1 ) );
+-
+-            if( !prvGet64( &ullRecursionCountByLock[ eLockNum ] ) )
++            configASSERT( ( prvGet64( &( SS_CPU_AT(xPortCoreStates, ucCoreID).ullOwnedLocks ) ) & ulLockBit ) != 0 );
++            configASSERT( prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) != 0 );
++
 +            /* Reduce the recursion count by 1. */
 +            prvSet64( &( xPortLocks[ eLockNum ].ullRecursionCount ), ( prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) - 1 ) );
- 
--            if( !prvGet64( &ullRecursionCountByLock[ eLockNum ] ) )
++
 +            if( !prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) )
              {
 -                prvSet64( &ullOwnedByCore[ ucCoreID ], ( prvGet64( &ullOwnedByCore[ ucCoreID ] ) & ~ulLockBit ) );
 -                prvSpinUnlock( &ulGateWord[ eLockNum ] );
 -                /* Add barrier to ensure lock status is reflected before we proceed. */
 -                __asm__ __volatile__ ( "dmb sy" ::: "memory" );
-+                prvSet64( &( xPortCoreStates[ ucCoreID ].ullOwnedLocks ), ( prvGet64( &( xPortCoreStates[ ucCoreID ].ullOwnedLocks ) ) & ~ulLockBit ) );
++                prvSet64( &( SS_CPU_AT(xPortCoreStates, ucCoreID).ullOwnedLocks ), ( prvGet64( &( SS_CPU_AT(xPortCoreStates, ucCoreID).ullOwnedLocks ) ) & ~ulLockBit ) );
 +                prvSpinUnlock( &( xPortLocks[ eLockNum ].ulGateWord ) );
 +                #if SUNSTONE_LOCK_TAS_CONTROL
 +                    /* Preserve the measured TAS control's original barriers. */
@@ -530,7 +554,7 @@
              }
          }
      }
-@@ -1720,6 +1888,15 @@
+@@ -1720,6 +1884,15 @@
  
      uint8_t ucPortGetCoreID( void )
      {
@@ -546,7 +570,7 @@
          /* Use SVC to obtain the core ID in a way that is safe when called
           * from EL0 tasks. ISRs and EL1 code should use
           * ucPortGetCoreIDFromIsr()/portGET_CORE_ID_FROM_ISR().
-@@ -1740,7 +1917,7 @@
+@@ -1740,7 +1913,7 @@
      uint8_t ucPortGetCoreIDFromIsr ( void ) /* PRIVILEGED_FUNCTION */
      {
          uint64_t ullMpidrEl1;
@@ -555,7 +579,7 @@
  
          return ( uint8_t ) ( ullMpidrEl1 & 0xff );
      }
-@@ -1748,11 +1925,18 @@
+@@ -1748,11 +1921,18 @@
  /*------------------------------------------------------------*/
      void FreeRTOS_SGI_Handler( void )
      {
@@ -576,7 +600,7 @@
          /* Interrupts should not be enabled before this point. */
          #if ( configASSERT_DEFINED == 1 )
          {
-@@ -1763,22 +1947,18 @@
+@@ -1763,22 +1943,18 @@
          }
          #endif /* configASSERT_DEFINED */
  
@@ -599,14 +623,14 @@
 +            {
 +                ss_kernel_test_sgi();
 +            }
-+        #endif
-+        #if !configSS_PARTITIONED_SCHEDULER
-+        /* The global scheduler uses this interrupt as a switch request.
-+         * Partitioned owner exit derives rescheduling from published work. */
-+        ullPortYieldRequired[ portGET_CORE_ID_FROM_ISR() ] = pdTRUE;
          #endif
 -        portEXIT_CRITICAL_FROM_ISR( uxSavedInterruptStatus );
 -        portCLEAR_INTERRUPT_MASK_FROM_ISR( uxInterruptStatus );
++        #if !configSS_PARTITIONED_SCHEDULER
++        /* The global scheduler uses this interrupt as a switch request.
++         * Partitioned owner exit derives rescheduling from published work. */
++        SS_CPU_AT(ullPortYieldRequired, portGET_CORE_ID_FROM_ISR()) = pdTRUE;
++        #endif
      }
  
  /*-----------------------------------------------------------*/

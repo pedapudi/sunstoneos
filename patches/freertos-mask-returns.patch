@@ -1,6 +1,6 @@
 --- portASM.S
 +++ portASM.S
-@@ -665,12 +665,55 @@
+@@ -664,12 +664,56 @@
   * FreeRTOS_SWI_Handler handler is used to perform a context switch.
   *****************************************************************************/
     .align 8
@@ -22,15 +22,16 @@
 +AND X0, X0, #0xff
 +ADRP X1, ss_latency_first_return_seen
 +ADD X1, X1, :lo12:ss_latency_first_return_seen
-+LDR X2, [X1, X0, LSL #3]
++ADD X1, X1, X0, LSL #SS_CPU_SHIFT(3)
++LDR X2, [X1]
 +CBNZ X2, 97f
 +ADRP X2, ss_sched_trace_startup_markers
 +ADD X2, X2, :lo12:ss_sched_trace_startup_markers
-+ADD X2, X2, X0, LSL #4
++ADD X2, X2, X0, LSL #SS_CPU_SHIFT(4)
 +LDR X3, [X2, #8]
 +CBZ X3, 97f
 +MOV X3, #1
-+STR X3, [X1, X0, LSL #3]
++STR X3, [X1]
 +ISB
 +MRS X3, CNTVCT_EL0
 +STR X3, [X2, #8]
@@ -56,7 +57,7 @@
  #ifdef SUNSTONE_SCHED_LATENCY_TRACE
  /* This selection originates in SVC, regardless of the last completed IRQ.
   * X0/X1 are saved above and DAIF.I excludes an interrupt-side tag update. */
-@@ -718,6 +761,9 @@
+@@ -718,6 +762,9 @@
  LDP X0, X1, [SP], #0x10
  DSB SY
  ISB SY
@@ -66,7 +67,7 @@
  ERET
  
  2:
-@@ -733,6 +779,9 @@
+@@ -733,6 +780,9 @@
  LDP X4, X5, [SP], #0x10
  LDP X2, X3, [SP], #0x10
  LDP X0, X1, [SP], #0x10
@@ -76,7 +77,7 @@
  ERET
  
  3:
-@@ -747,6 +796,9 @@
+@@ -747,6 +797,9 @@
  LDP X4, X5, [SP], #0x10
  LDP X2, X3, [ SP ], # 0x10
  LDP XZR, X1, [ SP ], # 0x10
@@ -86,7 +87,7 @@
  ERET
  
  4:
-@@ -775,6 +827,9 @@
+@@ -775,6 +828,9 @@
  LDP X4, X5, [ SP ], # 0x10
  LDP X2, X3, [ SP ], # 0x10
  LDP XZR, X1, [ SP ], # 0x10
@@ -96,7 +97,7 @@
  ERET
  
  5:
-@@ -795,6 +850,9 @@
+@@ -795,6 +851,9 @@
  LDP X4, X5, [SP], #0x10
  LDP X2, X3, [SP], #0x10
  LDP X0, X1, [SP], #0x10
@@ -106,7 +107,7 @@
  ERET
  
  6:
-@@ -822,6 +880,9 @@
+@@ -822,6 +881,9 @@
  LDP X4, X5, [SP], #0x10
  LDP X2, X3, [SP], #0x10
  LDP X0, X1, [SP], #0x10
@@ -116,7 +117,7 @@
  ERET
  
  7:
-@@ -838,6 +899,9 @@
+@@ -838,6 +900,9 @@
     LDP X4, X5, [ SP ], # 0x10
     LDP X2, X3, [ SP ], # 0x10
     LDP XZR, X1, [ SP ], # 0x10
@@ -126,7 +127,7 @@
     ERET
  #endif /* #if ( configENABLE_MPU == 1 ) */
  
-@@ -852,6 +916,9 @@
+@@ -852,6 +917,9 @@
  LDP X2, X3, [ SP ], # 0x10
  LDP X0, X1, [ SP ], # 0x10
  portSAVE_CONTEXT
@@ -136,7 +137,7 @@
  ERET
  
  9:
-@@ -865,6 +932,9 @@
+@@ -865,6 +933,9 @@
  LDP X2, X3, [ SP ], # 0x10
  LDP X0, X1, [ SP ], # 0x10
  portRESTORE_CONTEXT
@@ -146,7 +147,7 @@
  ERET
  
  10:
-@@ -903,6 +973,9 @@
+@@ -903,6 +974,9 @@
  LDP X4, X5, [SP], #0x10
  LDP X2, X3, [ SP ], # 0x10
  LDP X0, X1, [ SP ], # 0x10
@@ -156,7 +157,7 @@
  ERET
  
  12:
-@@ -919,6 +992,9 @@
+@@ -919,6 +993,9 @@
  LDP X4, X5, [SP], #0x10
  LDP X2, X3, [SP], #0x10
  LDP XZR, X1, [SP], #0x10
@@ -166,7 +167,7 @@
  ERET
  13:
  #endif
-@@ -935,6 +1011,9 @@
+@@ -935,6 +1012,9 @@
  LDP X4, X5, [SP], #0x10
  LDP X2, X3, [SP], #0x10
  LDP XZR, X1, [SP], #0x10
@@ -176,7 +177,7 @@
  ERET
  14:
  #endif
-@@ -985,6 +1064,9 @@
+@@ -985,6 +1065,9 @@
  LDP X4, X5, [SP], #0x10
  LDP X2, X3, [SP], #0x10
  LDP X0, X1, [SP], #0x10
@@ -186,7 +187,7 @@
  ERET
  .Lgpu_call_refuse:
  /* Restore the original caller PC even when a missing target was detected. */
-@@ -1058,6 +1140,9 @@
+@@ -1058,6 +1141,9 @@
     adrp    X30, vRequestSystemCallExit
     add     X30, X30, :lo12:vRequestSystemCallExit
     restoresyscallcontextgpregs
@@ -196,7 +197,7 @@
     ERET
  
  priv_path:
-@@ -1074,6 +1159,9 @@
+@@ -1074,6 +1160,9 @@
     LDP     X4, X5, [ SP ], #0x10
     LDP     X2, X3, [ SP ], #0x10
     LDP     X0, X1, [ SP ], #0x10
@@ -206,7 +207,7 @@
     ERET
  
     /* ---------- SystemCallExit -----------------------------------*/
-@@ -1086,6 +1174,9 @@
+@@ -1086,6 +1175,9 @@
     LDP     X4, X5, [ SP ], #0x10
     LDP     X2, X3, [ SP ], #0x10
     LDP     XZR, X1, [ SP ], #0x10
@@ -216,7 +217,7 @@
     ERET
  #endif /* #if ( configENABLE_MPU == 1 ) */
  
-@@ -1130,6 +1221,9 @@
+@@ -1130,6 +1222,9 @@
  BL vTaskSwitchContext
  restorefuncontextgpregs
  portRESTORE_CONTEXT
@@ -226,7 +227,7 @@
  ERET
  
  Skip_Context_Switch:
-@@ -1137,6 +1231,9 @@
+@@ -1137,6 +1232,9 @@
  LDP X4, X5, [SP], #0x10
  LDP X2, X3, [SP], #0x10
  LDP X0, X1, [SP], #0x10
@@ -236,7 +237,7 @@
  ERET
  
  Start_First_Task:
-@@ -1145,6 +1242,9 @@
+@@ -1145,6 +1243,9 @@
     LDP X2, X3, [SP], #0x10
     LDP X0, X1, [SP], #0x10
     portRESTORE_CONTEXT
@@ -246,7 +247,7 @@
     ERET
  
  /******************************************************************************
-@@ -1170,6 +1270,9 @@
+@@ -1170,6 +1271,9 @@
  ISB SY
  /* Start the first task. */
  portRESTORE_CONTEXT
@@ -256,7 +257,7 @@
  ERET
  
  /******************************************************************************
-@@ -1195,6 +1298,13 @@
+@@ -1195,6 +1299,13 @@
  #if configSS_IRQ_SAVES_FP
  savefloatregisters
  #endif
@@ -270,7 +271,7 @@
  
  /* Save the SPSR and ELR. */
  MRS X3, SPSR_EL1
-@@ -1249,6 +1359,13 @@
+@@ -1249,6 +1360,13 @@
   * interrupt, before the EOI. */
  MSR DAIFSET, # 2
  DSB SY
@@ -284,7 +285,7 @@
  
  /* Restore the interrupt ID value. */
  LDP X0, X1, [ SP ], # 0x10
-@@ -1341,6 +1458,9 @@
+@@ -1342,6 +1460,9 @@
  BL vTaskSwitchContext
  restorefuncontextgpregs
  portRESTORE_CONTEXT
@@ -294,7 +295,7 @@
  ERET
  
  Exit_IRQ_No_Context_Switch:
-@@ -1366,6 +1486,9 @@
+@@ -1367,6 +1488,9 @@
  #endif
  restoreallgpregisters
  

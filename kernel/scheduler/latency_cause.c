@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "latency_cause.h"
+#include "sunstone_percpu.h"
 #ifdef SUNSTONE_LATENCY_CAUSE
 #include "FreeRTOS.h"
 #include "task.h"
@@ -39,8 +40,15 @@ struct cause_state {
     uint64_t ev_release[SS_LATENCY_CAUSE_CORES][EVENTS], ev_scan[SS_LATENCY_CAUSE_CORES][EVENTS];
     struct sgi_scope sgi[DEPTHS];
 };
-static struct cause_state state[SS_LATENCY_CAUSE_CORES];
+SS_CPU_DEFINE(static, struct cause_state, ssCauseState, SS_LATENCY_CAUSE_CORES, 2);
+#define cause_state(core) SS_CPU_AT(ssCauseState, core)
 static struct ss_latency_cause_report report;
+#ifdef SS_PERCPU_SHIFT
+SS_CPU_DEFINE(static, struct ss_latency_cause_core, ssCauseCore, SS_LATENCY_CAUSE_CORES, 2);
+#define CAUSE_CORE(core) SS_CPU_AT(ssCauseCore, core)
+#else
+#define CAUSE_CORE(core) (report.core[core])
+#endif
 struct ss_latency_cause_dsu ss_latency_cause_dsu_boot[SS_LATENCY_CAUSE_CORES];
 static _Atomic unsigned armed, initialized, bench_requested, bench_completed;
 static _Alignas(64) uint64_t bench_store;
@@ -68,8 +76,8 @@ static bool own_el1(unsigned core)
 static bool active(unsigned core)
 {
     return core<SS_LATENCY_CAUSE_CORES && atomic_load_explicit(&armed,memory_order_acquire) &&
-        atomic_load_explicit(&state[core].ready,memory_order_acquire) &&
-        !atomic_load_explicit(&state[core].frozen,memory_order_acquire);
+        atomic_load_explicit(&cause_state(core).ready,memory_order_acquire) &&
+        !atomic_load_explicit(&cause_state(core).frozen,memory_order_acquire);
 }
 static uint64_t cycles(void)
 { ISB(); return READ(pmccntr_el0); }
@@ -104,7 +112,14 @@ struct chain_state {
  * open, so an interrupt on its core can restart cur, and move a completed chain to held, while the task copies one; the
  * task copies again when generation moved during its copy. */
 struct wake_chain { struct chain_state cur, held; struct ss_wake_seg_values running; bool marked; unsigned generation; };
-static struct { _Alignas(64) struct wake_chain c; } chain[SS_LATENCY_CAUSE_CORES];
+struct ss_wake_chain_state { _Alignas(64) struct wake_chain c; };
+#ifdef SS_PERCPU_SHIFT
+SS_CPU_DEFINE(static, struct ss_wake_chain_state, ssWakeChain, SS_LATENCY_CAUSE_CORES, 2);
+#define WAKE_CHAIN(core) SS_CPU_AT(ssWakeChain, core).c
+#else
+static struct ss_wake_chain_state chain[SS_LATENCY_CAUSE_CORES];
+#define WAKE_CHAIN(core) chain[core].c
+#endif
 static struct ss_wake_seg_report wake_report;
 static uint64_t busy_complete_ticks;
 static void values_now(struct ss_wake_seg_values *v)
@@ -126,7 +141,7 @@ static void values_add(struct ss_wake_seg_values *sum,const struct ss_wake_seg_v
 void ss_wake_seg_point(unsigned core,unsigned point)
 {
     if (!active(core) || !own_el1(core) || point>=SS_WAKE_POINTS-1) return;
-    struct wake_chain *w=&chain[core].c;
+    struct wake_chain *w=&WAKE_CHAIN(core);
     struct chain_state *c=&w->cur;
     if (!point) {
         __atomic_store_n(&w->generation,w->generation+1u,__ATOMIC_RELAXED);
@@ -146,21 +161,21 @@ void ss_wake_seg_point(unsigned core,unsigned point)
 void ss_wake_seg_fast(unsigned core)
 {
     if (!active(core) || !own_el1(core)) return;
-    struct chain_state *c=&chain[core].c.cur;
+    struct chain_state *c=&WAKE_CHAIN(core).cur;
     if (c->stage!=3) { c->stage=0;return; }
     values_now(&c->point[3]);c->point[4]=c->point[3];c->point[5]=c->point[3];c->stage=6;
 }
 void ss_wake_seg_part_begin(unsigned core)
 {
     if (!active(core) || !own_el1(core)) return;
-    struct chain_state *c=&chain[core].c.cur;
+    struct chain_state *c=&WAKE_CHAIN(core).cur;
     if (c->stage!=4) return;
     values_now(&c->part_begin);c->part_open=1;
 }
 void ss_wake_seg_part_end(unsigned core,unsigned part)
 {
     if (!active(core) || !own_el1(core) || part>=SS_WAKE_PARTS) return;
-    struct chain_state *c=&chain[core].c.cur;
+    struct chain_state *c=&WAKE_CHAIN(core).cur;
     if (c->stage!=4 || !c->part_open) return;
     struct ss_wake_seg_values now,d;values_now(&now);values_diff(&d,&c->part_begin,&now);
     values_add(&c->part[part],&d);c->part_open=0;
@@ -176,7 +191,7 @@ static bool chain_links(unsigned core,const struct chain_state *c,uint64_t deadl
 void ss_wake_seg_mark(unsigned core)
 {
     if (core>=SS_LATENCY_CAUSE_CORES || !active(core) || own()!=core) return;
-    struct wake_chain *w=&chain[core].c;
+    struct wake_chain *w=&WAKE_CHAIN(core);
     values_now(&w->running);w->marked=true;
 }
 /* One span's cycles into a cell's three largest, largest first, and its smallest. */
@@ -191,7 +206,7 @@ static uint64_t wake_ticks(const struct ss_wake_seg_sample *x)
 void ss_wake_seg_running(unsigned core,uint64_t deadline,uint64_t release,uint64_t running,uint64_t index,unsigned setting)
 {
     if (core>=SS_LATENCY_CAUSE_CORES || !active(core) || own()!=core) return;
-    struct wake_chain *w=&chain[core].c;
+    struct wake_chain *w=&WAKE_CHAIN(core);
     if (!w->marked) { w->cur.stage=0;w->held.stage=0;++wake_report.core[core].unlinked;return; }
     const struct ss_wake_seg_values now=w->running;w->marked=false;
     struct ss_wake_seg_core *r=&wake_report.core[core];
@@ -243,7 +258,7 @@ void ss_wake_seg_running(unsigned core,uint64_t deadline,uint64_t release,uint64
 bool ss_wake_seg_snapshot(struct ss_wake_seg_report *out)
 {
     for (unsigned c=0;c<SS_LATENCY_CAUSE_CORES;++c)
-        if (!atomic_load_explicit(&state[c].frozen,memory_order_acquire)) return false;
+        if (!atomic_load_explicit(&cause_state(c).frozen,memory_order_acquire)) return false;
     wake_report.magic=SS_WAKE_SEG_MAGIC;wake_report.version=SS_WAKE_SEG_VERSION;
     wake_report.bytes=sizeof(wake_report);wake_report.cores=SS_LATENCY_CAUSE_CORES;
     wake_report.points=SS_WAKE_POINTS;wake_report.parts=SS_WAKE_PARTS;
@@ -303,17 +318,18 @@ void ss_latency_cause_arm(void)
         .version=SS_LATENCY_CAUSE_VERSION,.bytes=sizeof(report),.cores=SS_LATENCY_CAUSE_CORES,
         .phases=SS_LATENCY_CAUSE_PHASES,.cases=SS_CAUSE_CASES,.samples=SS_LATENCY_CAUSE_SAMPLES,
         .flags=SS_CAUSE_RAW|SS_CAUSE_COMPONENT_OBSERVER_INCLUDED|SS_CAUSE_BENCH_IRQ_MASKED};
-    for (unsigned c=0;c<SS_LATENCY_CAUSE_CORES;++c) report.core[c].status=SS_CAUSE_UNARMED;
+    for (unsigned c=0;c<SS_LATENCY_CAUSE_CORES;++c)
+        CAUSE_CORE(c)=(struct ss_latency_cause_core){.status=SS_CAUSE_UNARMED};
     for (unsigned i=0;i<EVENTS;++i) report.events.types[i]=event_types[i];
     atomic_store_explicit(&armed,1,memory_order_release);
 }
 bool ss_latency_cause_core_ready(unsigned core)
 {
-    return core<SS_LATENCY_CAUSE_CORES && atomic_load_explicit(&state[core].ready,memory_order_acquire) &&
-        !atomic_load_explicit(&state[core].frozen,memory_order_acquire);
+    return core<SS_LATENCY_CAUSE_CORES && atomic_load_explicit(&cause_state(core).ready,memory_order_acquire) &&
+        !atomic_load_explicit(&cause_state(core).frozen,memory_order_acquire);
 }
 uint64_t ss_latency_cause_irq_count(unsigned core)
-{ return core<SS_LATENCY_CAUSE_CORES?__atomic_load_n(&report.core[core].irq_count,__ATOMIC_RELAXED):0; }
+{ return core<SS_LATENCY_CAUSE_CORES?__atomic_load_n(&CAUSE_CORE(core).irq_count,__ATOMIC_RELAXED):0; }
 void ss_latency_cause_bench_request(void)
 { atomic_store_explicit(&bench_requested,1,memory_order_release); }
 bool ss_latency_cause_bench_done(void)
@@ -321,14 +337,14 @@ bool ss_latency_cause_bench_done(void)
 void ss_latency_cause_freeze(unsigned core)
 {
     if (core>=SS_LATENCY_CAUSE_CORES || own()!=core) return;
-    report.core[core].frozen=1;
-    atomic_store_explicit(&state[core].frozen,1,memory_order_release);
+    CAUSE_CORE(core).frozen=1;
+    atomic_store_explicit(&cause_state(core).frozen,1,memory_order_release);
 }
 bool ss_latency_cause_snapshot(void *out,size_t bytes)
 {
     if (bytes<sizeof(report)) return false;
     for (unsigned c=0;c<SS_LATENCY_CAUSE_CORES;++c) {
-        if (!atomic_load_explicit(&state[c].frozen,memory_order_acquire)) {
+        if (!atomic_load_explicit(&cause_state(c).frozen,memory_order_acquire)) {
             struct ss_latency_cause_report *r=out;
             memset(r,0,sizeof(*r));
             r->magic=SS_LATENCY_CAUSE_MAGIC;r->version=SS_LATENCY_CAUSE_VERSION;r->bytes=sizeof(*r);
@@ -339,13 +355,16 @@ bool ss_latency_cause_snapshot(void *out,size_t bytes)
         }
     }
     atomic_store_explicit(&armed,0,memory_order_release);
+#ifdef SS_PERCPU_SHIFT
+    for (unsigned c=0;c<SS_LATENCY_CAUSE_CORES;++c) report.core[c]=CAUSE_CORE(c);
+#endif
     memcpy(report.dsu,ss_latency_cause_dsu_boot,sizeof(report.dsu));
     memcpy(out,&report,sizeof(report));
     return true;
 }
 static void configure(unsigned core)
 {
-    struct ss_latency_cause_core *r=&report.core[core];
+    struct ss_latency_cause_core *r=&CAUSE_CORE(core);
     uint64_t saved=READ(daif);__asm__ volatile("msr daifset, #2" ::: "memory");
     uint64_t pmcr=READ(pmcr_el0),n=(pmcr>>11)&31;
     uint64_t all=((UINT64_C(1)<<n)-1)|CC_ENABLE;
@@ -369,45 +388,45 @@ static void configure(unsigned core)
         SS_CAUSE_OK:SS_CAUSE_CONFIG;
     if (r->status==SS_CAUSE_OK) {
         r->cycle_begin=cycles();r->tick_begin=READ(cntpct_el0);r->ready=1;
-        atomic_store_explicit(&state[core].ready,1,memory_order_release);
+        atomic_store_explicit(&cause_state(core).ready,1,memory_order_release);
     }
     WRITE(daif,saved);
 }
 void ss_latency_cause_irq_begin(unsigned core,unsigned interrupt)
 {
     if (!atomic_load_explicit(&armed,memory_order_acquire) || !own_el1(core) ||
-        atomic_load_explicit(&state[core].frozen,memory_order_acquire)) return;
-    if (!atomic_load_explicit(&state[core].ready,memory_order_acquire)) {
-        if (report.core[core].status==SS_CAUSE_CONFIG) return;
+        atomic_load_explicit(&cause_state(core).frozen,memory_order_acquire)) return;
+    if (!atomic_load_explicit(&cause_state(core).ready,memory_order_acquire)) {
+        if (CAUSE_CORE(core).status==SS_CAUSE_CONFIG) return;
         configure(core);
     }
     if (!active(core)) return;
-    ++state[core].depth;
+    ++cause_state(core).depth;
 #ifdef SUNSTONE_LATENCY_WAKE_SEGMENTS
-    if (state[core].depth==1) ss_wake_seg_point(core,0);
-    else chain[core].c.cur.nested=1;
+    if (cause_state(core).depth==1) ss_wake_seg_point(core,0);
+    else WAKE_CHAIN(core).cur.nested=1;
 #endif
-    add(&report.core[core].irq_count,1);
-    if (!interrupt) add(&report.core[core].sgi_irq_count,1);
+    add(&CAUSE_CORE(core).irq_count,1);
+    if (!interrupt) add(&CAUSE_CORE(core).sgi_irq_count,1);
 }
 void ss_latency_cause_irq_end(unsigned core)
 {
-    if (!active(core) || !own_el1(core) || !state[core].depth) return;
+    if (!active(core) || !own_el1(core) || !cause_state(core).depth) return;
     uint64_t saved=READ(daif);__asm__ volatile("msr daifset, #2" ::: "memory");
-    report.core[core].cycle_end=cycles();report.core[core].tick_end=READ(cntpct_el0);
+    CAUSE_CORE(core).cycle_end=cycles();CAUSE_CORE(core).tick_end=READ(cntpct_el0);
     /* Only the 64-bit cycle counter must not wrap; event differences are modular. */
-    report.core[core].overflow=READ(pmovsclr_el0)&CC_ENABLE;
-    if (report.core[core].overflow&CC_ENABLE) report.core[core].status=SS_CAUSE_CONFIG;
-    --state[core].depth;
+    CAUSE_CORE(core).overflow=READ(pmovsclr_el0)&CC_ENABLE;
+    if (CAUSE_CORE(core).overflow&CC_ENABLE) CAUSE_CORE(core).status=SS_CAUSE_CONFIG;
+    --cause_state(core).depth;
 #ifdef SUNSTONE_LATENCY_WAKE_SEGMENTS
-    if (!state[core].depth) ss_wake_seg_point(core,1);
+    if (!cause_state(core).depth) ss_wake_seg_point(core,1);
 #endif
     WRITE(daif,saved);
 }
 void ss_latency_cause_tick_begin(void)
 {
-    if (!active(0) || !own_el1(0) || state[0].depth!=1 || state[0].tick_depth) return;
-    struct cause_state *s=&state[0];
+    if (!active(0) || !own_el1(0) || cause_state(0).depth!=1 || cause_state(0).tick_depth) return;
+    struct cause_state *s=&cause_state(0);
     s->tick=(struct ss_latency_cause_tick){0};s->phase=SS_LATENCY_CAUSE_PHASES;
     s->tick_depth=s->depth;
     uint64_t saved=READ(daif);__asm__ volatile("msr daifset, #2" ::: "memory");
@@ -418,7 +437,7 @@ void ss_latency_cause_tick_begin(void)
 }
 void ss_latency_cause_release_begin(unsigned target,unsigned phase)
 {
-    struct cause_state *s=&state[0];
+    struct cause_state *s=&cause_state(0);
     if (target>=SS_LATENCY_CAUSE_CORES || !active(0) || own()!=0 ||
         !s->tick_depth || s->depth!=s->tick_depth || s->release_depth) return;
     s->phase=phase;s->release_target=target;s->release_depth=s->depth;
@@ -428,7 +447,7 @@ void ss_latency_cause_release_begin(unsigned target,unsigned phase)
 void ss_latency_cause_release_end(unsigned target)
 {
     uint64_t end;
-    struct cause_state *s=&state[0];
+    struct cause_state *s=&cause_state(0);
     if (target>=SS_LATENCY_CAUSE_CORES || !active(0) || own()!=0 ||
         s->release_depth!=s->depth || !s->release_depth || s->release_target!=target) return;
     end=cycles();events_since(s->ev_release[target],s->ev_begin);
@@ -445,7 +464,7 @@ void ss_latency_cause_release_end(unsigned target)
 }
 void ss_latency_cause_state_begin(unsigned target)
 {
-    struct cause_state *s=&state[0];
+    struct cause_state *s=&cause_state(0);
     if (target>=SS_LATENCY_CAUSE_CORES || !active(0) || own()!=0 ||
         !s->tick_depth || s->depth!=s->tick_depth || s->state_depth) return;
     s->state_target=target;s->state_depth=s->depth;
@@ -455,7 +474,7 @@ void ss_latency_cause_state_begin(unsigned target)
 void ss_latency_cause_state_end(unsigned target,unsigned ds,uint64_t deadline,uint64_t slice,bool due)
 {
     uint64_t end;
-    struct cause_state *s=&state[0];
+    struct cause_state *s=&cause_state(0);
     if (target>=SS_LATENCY_CAUSE_CORES || !active(0) || own()!=0 ||
         !s->state_depth || s->state_depth!=s->depth || target!=s->state_target) return;
     end=cycles();events_since(s->ev_scan[target],s->ev_begin);
@@ -472,13 +491,13 @@ void ss_latency_cause_state_end(unsigned target,unsigned ds,uint64_t deadline,ui
 }
 void ss_latency_cause_mask_tail_begin(void)
 {
-    struct cause_state *s=&state[0];
+    struct cause_state *s=&cause_state(0);
     if (!active(0) || own()!=0 || !s->release_depth || s->depth!=s->release_depth || s->mask_depth) return;
     s->mask_depth=s->depth;s->tick.target[s->release_target].mask_tail_begin=cycles();
 }
 void ss_latency_cause_mask_tail_end(void)
 {
-    struct cause_state *s=&state[0];
+    struct cause_state *s=&cause_state(0);
     if (!active(0) || own()!=0 || !s->mask_depth || s->depth!=s->mask_depth) return;
     uint64_t end=cycles();
     struct ss_latency_cause_tick_target *t=&s->tick.target[s->release_target];t->mask_tail_end=end;
@@ -491,23 +510,23 @@ void ss_latency_cause_mask_tail_end(void)
 void ss_latency_cause_sgi_begin(unsigned target)
 {
     unsigned core=own();
-    if (!active(core) || target>=SS_LATENCY_CAUSE_CORES || state[core].depth>=DEPTHS) return;
-    struct sgi_scope *p=&state[core].sgi[state[core].depth];
+    if (!active(core) || target>=SS_LATENCY_CAUSE_CORES || cause_state(core).depth>=DEPTHS) return;
+    struct sgi_scope *p=&cause_state(core).sgi[cause_state(core).depth];
     if (p->nesting++) return;
     p->target=target;p->sends=0;p->irq=ss_latency_cause_irq_count(core);p->begin=cycles();
 }
 void ss_latency_cause_sgi_sent(unsigned target)
 {
     unsigned core=own();
-    if (!active(core) || target>=SS_LATENCY_CAUSE_CORES || state[core].depth>=DEPTHS) return;
-    struct sgi_scope *p=&state[core].sgi[state[core].depth];
+    if (!active(core) || target>=SS_LATENCY_CAUSE_CORES || cause_state(core).depth>=DEPTHS) return;
+    struct sgi_scope *p=&cause_state(core).sgi[cause_state(core).depth];
     if (p->nesting && p->target==target) ++p->sends;
 }
 void ss_latency_cause_sgi_end(unsigned target)
 {
     unsigned core=own();
-    if (!active(core) || target>=SS_LATENCY_CAUSE_CORES || state[core].depth>=DEPTHS) return;
-    struct cause_state *s=&state[core];struct sgi_scope *p=&s->sgi[s->depth];
+    if (!active(core) || target>=SS_LATENCY_CAUSE_CORES || cause_state(core).depth>=DEPTHS) return;
+    struct cause_state *s=&cause_state(core);struct sgi_scope *p=&s->sgi[s->depth];
     if (!p->nesting) return;
     if (--p->nesting || p->target!=target) return;
     uint64_t end=cycles(),span=end-p->begin;
@@ -580,7 +599,7 @@ static void bench_step(void)
         atomic_load_explicit(&bench_completed,memory_order_acquire)) return;
     report.bench.requested=1;
     if (report.bench.pending) {
-        uint64_t observed=__atomic_load_n(&report.core[1].sgi_irq_count,__ATOMIC_ACQUIRE);
+        uint64_t observed=__atomic_load_n(&CAUSE_CORE(1).sgi_irq_count,__ATOMIC_ACQUIRE);
         if (observed==bench_irq_before) { ++report.bench.delivery_wait_ticks;return; }
         report.bench.sgi_observed+=observed-bench_irq_before;report.bench.pending=0;
     }
@@ -605,16 +624,16 @@ static void bench_step(void)
             /* The real empty release hooks retain their begin store and call
              * overhead. No notification or SGI runs between them. The measured
              * workload already stopped, and no phase aggregate is changed. */
-            state[0].tick_depth=state[0].depth;
+            cause_state(0).tick_depth=cause_state(0).depth;
             ss_latency_cause_release_begin(0,SS_LATENCY_CAUSE_PHASES);
             ss_latency_cause_release_end(0);
-            state[0].tick_depth=0;
-            observer_sample[sample]=state[0].tick.target[0].release_end-state[0].tick.target[0].release_begin;
+            cause_state(0).tick_depth=0;
+            observer_sample[sample]=cause_state(0).tick.target[0].release_end-cause_state(0).tick.target[0].release_begin;
             ++report.bench.observer_count;
         }
         bool sends=c==SS_CAUSE_SGI || c==SS_CAUSE_SGI_ISH || c==SS_CAUSE_SGI_SY ||
             c==SS_CAUSE_SGI_SYNC || c==SS_CAUSE_SGI_SYNC_ISH || c==SS_CAUSE_SGI_SYNC_SY;
-        if (sends) bench_irq_before=__atomic_load_n(&report.core[1].sgi_irq_count,__ATOMIC_ACQUIRE);
+        if (sends) bench_irq_before=__atomic_load_n(&CAUSE_CORE(1).sgi_irq_count,__ATOMIC_ACQUIRE);
         uint64_t value=ss_latency_cause_bench_leaf(c,&bench_store,portSGI1R_VALUE(0,1),READ(icc_pmr_el1));
         if (sends) { ++report.bench.sgi_sends;report.bench.pending=1; }
         report.bench.cycles[c][sample]=value;report.bench.count[c]=sample+1;
@@ -634,7 +653,7 @@ static void bench_step(void)
 }
 void ss_latency_cause_tick_end(void)
 {
-    struct cause_state *s=&state[0];
+    struct cause_state *s=&cause_state(0);
     if (!active(0) || !own_el1(0) || !s->tick_depth || s->depth!=s->tick_depth) return;
     uint64_t saved=READ(daif);__asm__ volatile("msr daifset, #2" ::: "memory");
     uint64_t end=cycles(),tick=READ(cntpct_el0);

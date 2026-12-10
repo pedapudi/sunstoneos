@@ -24,10 +24,8 @@ from unicorn.arm64_const import *
 ROOT=Path(__file__).resolve().parents[1]
 
 def current_tcb_bytes(symbols):
-    """Bytes between two cores' pxCurrentTCBs entries. The kernel that defines the array names its layout in an
-    absolute symbol (include/sunstone_current_tcb.h): ss_current_tcb_layout_6 for one 64-byte line per core.
-    Without it the image has the unmodified FreeRTOS kernel and 8-byte entries."""
-    return 64 if 'ss_current_tcb_layout_6' in symbols else 8
+    """Read the A733 block stride or the current-task layout guard of an older port."""
+    return symbols.get('__ss_percpu_stride', 64 if 'ss_current_tcb_layout_6' in symbols else 8)
 
 import importlib.util
 spec=importlib.util.spec_from_file_location('hw_facts',ROOT/'tools/hw_facts.py')

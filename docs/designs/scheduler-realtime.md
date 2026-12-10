@@ -287,7 +287,7 @@ admitted:true, and the first miss ends the stage without a retry.
 In a product, the scheme assignment would follow the real-time set that the
 board and application declarations name, as for core isolation above.
 
-### Each core's current task has its own cache line
+### Each core's current task uses a line owned by that core
 
 Status: **measured**, one cause-build run on port 3-3 with the partition above
 (evidence entry `1794609985926933617-7e0a73a4`); CPU0's own release met its
@@ -305,14 +305,12 @@ tick, so that release refilled the line once per tick. The first line is
 refilled, if at all, by the context save at exception entry, which comes
 before the measured tick begins.
 
-`include/sunstone_current_tcb.h` gives each core a 64-byte line in the
-SunstoneOS kernels: C code indexes the array with `portCURRENT_TCB(core)`, and
-assembly shifts the core ID by `portCURRENT_TCB_SHIFT`. The array costs 448
-more bytes. The layout belongs to the kernel that defines the array:
+`include/sunstone_current_tcb.h` gives each core a current-task slot. C uses
+`portCURRENT_TCB(core)`, and assembly shifts the core ID by
+`portCURRENT_TCB_SHIFT`. The kernel defines the slot layout.
 
-- FreeRTOS `tasks.c` patched for the SunstoneOS schedulers refuses to compile
-  unless `portCURRENT_TCB_SHIFT` is 6, and `cmake/current-tcb.cmake` sets that
-  definition on every target that compiles a generated `tasks.c`.
+- The A733 OS places the slot in the core's scheduler block. Other SunstoneOS
+  images with a patched `tasks.c` use a stride of 64 bytes.
 - The unmodified `tasks.c`, which the emulator models of the device services
   and some bring-up images use, keeps 8-byte entries, the header's default.
 - A mismatched kernel and port do not link. The kernel defines the absolute
@@ -517,6 +515,69 @@ on either side.
   ID covers the declaration.
 - An application on the A76 cores has no real-time set yet; the board order
   holds only A55 cores.
+
+## One block holds each A733 core's hot scheduler state
+
+The A733 OS links eight zero-initialized blocks in `.percpu`. C and assembly
+address a field at its CPU0 symbol plus the core ID shifted left by 15. A
+32 KiB stride is the smallest power of two that fits the instrumented
+scheduler block. It reserves 256 KiB for all eight cores.
+
+The [declaration macro](../../include/sunstone_percpu.h) emits one
+copy of each object per core. The [linker script](../../apps/os/sealed-link.patch)
+sorts the copies in the same order in every block and rejects a block that
+overflows its stride. Boot clears the area with BSS. The
+[linked-image check](../../checks/per-core-lines.py) verifies the offset and
+extent of each copy, the cache-line boundaries and core-indexed arrays in
+the scheduler and recorder sources.
+
+The first line holds the current-task pointer and the port's interrupt and
+critical nesting depths, pending yield, floating-point flag, lock ownership
+and open priority mask. The block also holds the owner queues and deadline
+heap, and the latency build's active trace and wake state. Inbox and pull
+publications retain their remote writers. Task records, stacks and bulk
+diagnostic aggregation tables retain their own storage.
+
+### CPU4's local wake touches eight fewer data lines
+
+The linked bar images use release mask `0x21` and stream mask `0xf0`.
+CPU4 sleeps for one tick while its pinned memory task streams. Timer PPI30
+on CPU4 ends the wait through that core's deadline heap. The periodic tick
+on CPU0 releases CPUs 0 and 5.
+
+| Interval and source | Data objects accessed across the three layouts |
+| --- | --- |
+| [IRQ entry](../../patches/freertos-smp-asm.patch#L435), [timer wrapper](../../runtime/latency_irq.c#L16), [local timer callback](../../kernel/scheduler/freertos.c#L1294) | CPU4 EL1 stack, interrupt nesting, `diagnostic_state`, `ssKernelTimebase`, CPU4 timer and preemption fields in `ssKernelCPUs`, `armed`, cause state and counters, wake chain, latency frequency and deferred timer state, workload phase and CPU4 wake slot. |
+| [Owner IRQ exit](../../kernel/scheduler/freertos.c#L1946), [service and expiry](../../kernel/scheduler/freertos.c#L1500), [deadline heap](../../kernel/scheduler/deadline.c#L109), [ready stamp](../../apps/latency/workload.c#L289) | CPU4 EL1 and memory-task stacks, memory-task control block, current-task pointer, port depths, yield and mask, `xSchedulerRunning`, `ssKernelTimebase`, `ssKernelCPUs` owner queues, inbox, heap and service fields, `ssKernelControl` task-affinity and gate words, `ssKernelTasks` task nodes, workload phase, wake slot, wake and load handles, latency frequency and local recorder state, cause arm flag and state, wake chain, scheduler IRQ trace and switch tag. |
+| [Task selection](../../kernel/scheduler/freertos.c#L1605) and [context restore](../../patches/freertos-mask-returns.patch#L289) | CPU4 EL1, memory-task and wake-task stacks, both task control blocks, current-task pointer, port depths, mask and floating-point flag, `xSchedulerRunning`, `ssKernelTimebase`, `ssKernelCPUs`, `ssKernelTasks`, `ssKernelControl`, `ssKernelIdleMask`, application-space active flag and task table pointer, CPU4 wake slot, cause flag and state, wake chain, scheduler trace and startup words, restore guard, phase bounds, histogram, site table, latency limits, frequency, local state and metric results. |
+| [Wake worker timestamp](../../apps/latency/workload.c#L431) | Wake-task stack, phase and CPU4 wake slot. The timestamp reads `CNTVCT_EL0` before the worker files the sample. |
+
+The table counts distinct 64-byte data lines from the PPI entry through the
+worker's timestamp. The host model executes the linked AArch64 instructions
+with stubbed system registers and records each data access. The linked maps
+identify objects and neighbors at each address. The modeled wake takes the
+uncontended expiry path with the cause recorder armed and the memory worker
+in its stream. Counts include stacks and recorder accesses. They exclude
+instruction fetches, hardware page-table walks and post-timestamp output.
+
+Each cell gives CPU4-owned / other-core-writable / read-only lines. A line
+is other-core-writable when a live field allows a remote writer, including
+the phase controller's writes at its boundaries. Read-only lines include
+values published before the measurement. The union counts a line touched
+in several intervals once.
+
+| Path | Main `413438252` | Separate cache lines `3689b67ca` | Per-CPU blocks |
+| --- | ---: | ---: | ---: |
+| IRQ entry and timer callback | 24 / 3 / 4 | 26 / 2 / 4 | 24 / 2 / 4 |
+| Post-EOI expiry and switch decision | 71 / 9 / 5 | 74 / 6 / 5 | 71 / 6 / 5 |
+| Selection and restore | 67 / 8 / 9 | 68 / 6 / 7 | 66 / 6 / 7 |
+| Timestamp | 2 / 1 / 0 | 3 / 1 / 0 | 2 / 1 / 0 |
+| Union | **107 / 12 / 11 = 130** | **114 / 8 / 9 = 131** | **105 / 8 / 9 = 122** |
+
+The three packed port arrays and the switch-tag line account for the four
+other-core-writable lines removed from main. The switch-tag line also held
+CPU0's tick trace timestamp. Eight remotely writable lines remain, covering
+inbox, control state, idle and pull accounting, and the test phase.
 
 ## Time slicing has a task-count-independent traversal bound
 

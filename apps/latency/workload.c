@@ -2,6 +2,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "workload.h"
+#include "sunstone_percpu.h"
 #include "a733_smp_placement.h"
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -74,7 +75,8 @@ struct load_slot {
     uint64_t digest;
 };
 _Static_assert(sizeof(struct load_slot) == 64, "one line per load slot");
-static struct wake_slot wake[LATENCY_CORES];
+SS_CPU_DEFINE(static, struct wake_slot, ssLatencyWake, LATENCY_CORES, 2);
+#define wake_slot(core) SS_CPU_AT(ssLatencyWake, core)
 static struct load_slot load[LATENCY_CORES];
 #ifdef SUNSTONE_LATENCY_MODEL
 static _Alignas(64) volatile uint64_t memory[LATENCY_CORES][LATENCY_BYTES_PER_CORE / 8];
@@ -128,7 +130,7 @@ static void band_window(unsigned i, unsigned c)
     const unsigned on = ss_band_switch_on(c);
     const unsigned given = atomic_load_explicit(&band_notify.notified, memory_order_acquire);
     uint64_t irqs = ss_latency_cause_irq_count(c);
-    unsigned seen = atomic_load_explicit(&wake[c].completed, memory_order_acquire);
+    unsigned seen = atomic_load_explicit(&wake_slot(c).completed, memory_order_acquire);
     atomic_store_explicit(&band_armed[i].armed, 1, memory_order_release);
     const uint64_t begin = band_cycles();
     uint64_t previous = begin, end = 0;
@@ -137,7 +139,7 @@ static void band_window(unsigned i, unsigned c)
         uint64_t now = band_cycles();
         const uint64_t gap = now - previous;
         if (gap > LATENCY_BAND_GAP_CYCLES) {
-            const unsigned done = atomic_load_explicit(&wake[c].completed, memory_order_acquire);
+            const unsigned done = atomic_load_explicit(&wake_slot(c).completed, memory_order_acquire);
             const uint64_t taken = ss_latency_cause_irq_count(c);
             if (done != seen) {
                 ++w.own;
@@ -159,7 +161,7 @@ static void band_window(unsigned i, unsigned c)
         } else if (atomic_load_explicit(&band_notify.notified, memory_order_acquire) != given) {
             end = now + LATENCY_BAND_MARGIN_CYCLES;
         } else if (atomic_load_explicit(&phase, memory_order_relaxed) != BUSY ||
-                   atomic_load_explicit(&wake[BAND_NOTIFIER].completed, memory_order_acquire) >=
+                   atomic_load_explicit(&wake_slot(BAND_NOTIFIER).completed, memory_order_acquire) >=
                        LATENCY_IDLE_SAMPLES + LATENCY_BUSY_SAMPLES) {
             /* CPU3 has no more samples, so no notification will end this
              * window. Spinning on would keep this core from idling, and only
@@ -208,7 +210,7 @@ static void band_notify_background(void)
     const uint64_t deadline = ss_latency_now() + ss_latency_counter_frequency() / 5000u; /* 200 us */
     for (unsigned i = 0; i < LATENCY_BAND_PROBES; ++i)
         while (!atomic_load_explicit(&band_armed[i].armed, memory_order_acquire) &&
-               atomic_load_explicit(&wake[1 + i].completed, memory_order_acquire) <
+               atomic_load_explicit(&wake_slot(1 + i).completed, memory_order_acquire) <
                    LATENCY_IDLE_SAMPLES + LATENCY_BUSY_SAMPLES) {
             if (ss_latency_now() >= deadline) { ++bands.wait_timeouts; break; }
         }
@@ -237,8 +239,8 @@ static unsigned latency_dma_model_stop(void) { return 0; }
 void ss_latency_current_set(unsigned core, void *task, int idle)
 {
     if (core >= LATENCY_CORES) return;
-    atomic_store_explicit(&wake[core].running_idle, idle != 0, memory_order_relaxed);
-    atomic_store_explicit(&wake[core].running, task, memory_order_release);
+    atomic_store_explicit(&wake_slot(core).running_idle, idle != 0, memory_order_relaxed);
+    atomic_store_explicit(&wake_slot(core).running, task, memory_order_release);
 }
 /* The kernel calls this after ready-list insertion while its locks exclude
  * changes to the running task. Admit a sample only when its target core runs
@@ -246,12 +248,12 @@ void ss_latency_current_set(unsigned core, void *task, int idle)
  * running task comes from the target's own copy in its wake slot. */
 static bool admitted(unsigned c, unsigned p)
 {
-    void *running = atomic_load_explicit(&wake[c].running, memory_order_acquire);
+    void *running = atomic_load_explicit(&wake_slot(c).running, memory_order_acquire);
     /* CPU0, the service core, runs OS services and device owners in the busy phase, so its sample counts whatever task
      * its release finds there; the wake task, at the top priority, preempts it. */
     if (p == BUSY && c == A733_SMP_SERVICE_CORE) return true;
     /* Any other core outside the streaming mask stays idle in the busy phase. */
-    if (p == IDLE || !LATENCY_STREAMS(c)) return atomic_load_explicit(&wake[c].running_idle, memory_order_relaxed);
+    if (p == IDLE || !LATENCY_STREAMS(c)) return atomic_load_explicit(&wake_slot(c).running_idle, memory_order_relaxed);
     return running == load_task[c];
 }
 void ss_latency_task_ready(void *task)
@@ -261,23 +263,23 @@ void ss_latency_task_ready(void *task)
     if (p != IDLE && p != BUSY) return;
     for (unsigned c = 0; c < LATENCY_CORES; ++c) {
 #ifdef SUNSTONE_LATENCY_PRECISE
-        if (task != wake_task[c] || !atomic_load_explicit(&wake[c].pending, memory_order_acquire)) continue;
+        if (task != wake_task[c] || !atomic_load_explicit(&wake_slot(c).pending, memory_order_acquire)) continue;
         if (!LATENCY_RELEASED(c)) {
             /* A precise wake that its own core's deadline expiry has not
              * stamped already (ss_latency_deadline_ready): the notification
              * of CPU0's deadline interrupt. */
-            if (wake[c].metric < SS_LAT_METRICS || !admitted(c, p)) return;
-            wake[c].released = wake[c].deadline;
-            wake[c].metric = p == IDLE ? SS_LAT_SCHED_IDLE : SS_LAT_SCHED_BUSY;
+            if (wake_slot(c).metric < SS_LAT_METRICS || !admitted(c, p)) return;
+            wake_slot(c).released = wake_slot(c).deadline;
+            wake_slot(c).metric = p == IDLE ? SS_LAT_SCHED_IDLE : SS_LAT_SCHED_BUSY;
             return;
         }
 #else
         if (!LATENCY_RELEASED(c) || task != wake_task[c] ||
-            !atomic_load_explicit(&wake[c].pending, memory_order_acquire)) continue;
+            !atomic_load_explicit(&wake_slot(c).pending, memory_order_acquire)) continue;
 #endif
         if (!admitted(c, p)) return;
-        wake[c].released = ready;
-        wake[c].metric = p == IDLE ? SS_LAT_SCHED_IDLE : SS_LAT_SCHED_BUSY;
+        wake_slot(c).released = ready;
+        wake_slot(c).metric = p == IDLE ? SS_LAT_SCHED_IDLE : SS_LAT_SCHED_BUSY;
         return;
     }
 }
@@ -290,9 +292,9 @@ void ss_latency_deadline_ready(void *task, uint64_t counter)
     if (p != IDLE && p != BUSY) return;
     const unsigned c = portGET_CORE_ID();
     if (c >= LATENCY_CORES || LATENCY_RELEASED(c) || task != wake_task[c] ||
-        !atomic_load_explicit(&wake[c].pending, memory_order_acquire) || !admitted(c, p)) return;
-    wake[c].released = wake[c].deadline = counter;
-    wake[c].metric = p == IDLE ? SS_LAT_SCHED_IDLE : SS_LAT_SCHED_BUSY;
+        !atomic_load_explicit(&wake_slot(c).pending, memory_order_acquire) || !admitted(c, p)) return;
+    wake_slot(c).released = wake_slot(c).deadline = counter;
+    wake_slot(c).metric = p == IDLE ? SS_LAT_SCHED_IDLE : SS_LAT_SCHED_BUSY;
 }
 /* A core that times itself keeps its timer sample, taken at its interrupt's
  * entry, until its woken task has recorded its own wake. */
@@ -300,7 +302,7 @@ bool ss_latency_timer_defer(unsigned core)
 {
     unsigned p = atomic_load_explicit(&phase, memory_order_relaxed);
     return core < LATENCY_CORES && !LATENCY_RELEASED(core) && (p == IDLE || p == BUSY) &&
-        atomic_load_explicit(&wake[core].pending, memory_order_relaxed);
+        atomic_load_explicit(&wake_slot(core).pending, memory_order_relaxed);
 }
 /* A core outside the release mask: wait one tick on this task's own deadline
  * while the phase wants samples from it, otherwise for the phase control's
@@ -311,23 +313,23 @@ static void wait_own(unsigned c)
         unsigned p = atomic_load_explicit(&phase, memory_order_acquire);
         if (p == STOP) return;
         unsigned limit = p == IDLE ? LATENCY_IDLE_SAMPLES : p == BUSY ? LATENCY_BUSY_LIMIT() : 0;
-        if (atomic_load_explicit(&wake[c].completed, memory_order_acquire) < limit) {
-            wake[c].metric = SS_LAT_METRICS;
+        if (atomic_load_explicit(&wake_slot(c).completed, memory_order_acquire) < limit) {
+            wake_slot(c).metric = SS_LAT_METRICS;
 #ifdef SUNSTONE_LATENCY_PRECISE
             /* Whole periods first, so that neither product overflows. */
             const uint64_t f = ss_latency_counter_frequency(), tick = ss_latency_tick_counter(xTaskGetTickCount() + 1);
             const uint64_t until = tick / f * 1000000u + (tick % f * 1000000u + f - 1) / f;
-            wake[c].deadline = until / 1000000u * f + (until % 1000000u * f + 999999u) / 1000000u;
-            atomic_store_explicit(&wake[c].pending, 1, memory_order_release);
+            wake_slot(c).deadline = until / 1000000u * f + (until % 1000000u * f + 999999u) / 1000000u;
+            atomic_store_explicit(&wake_slot(c).pending, 1, memory_order_release);
             configASSERT(ss_latency_deadline_wait_until(until) != SUNSTONE_DEADLINE_ERROR);
 #elif defined(SUNSTONE_LATENCY_NOTIFY_TIMEOUT)
             /* The notification-timeout mode: the same one-tick phase through a timed notification wait that nothing
              * notifies, on index 1, which the phase starts' gives on index 0 (start_own) cannot end. In the OS image index 1
              * is the task's request-wait index, which the OS gives only to a task that made a request. */
-            atomic_store_explicit(&wake[c].pending, 1, memory_order_release);
+            atomic_store_explicit(&wake_slot(c).pending, 1, memory_order_release);
             configASSERT(ulTaskNotifyTakeIndexed(1, pdTRUE, 1) == 0);
 #else
-            atomic_store_explicit(&wake[c].pending, 1, memory_order_release);
+            atomic_store_explicit(&wake_slot(c).pending, 1, memory_order_release);
             vTaskDelay(1);
 #endif
             return;
@@ -402,11 +404,11 @@ void ss_latency_tick_hook(uint64_t due)
         __asm__ volatile("mrs %0, daif" : "=r"(admission));
         configASSERT(!(admission & UINT64_C(0x80)));
 #endif
-        if (!LATENCY_RELEASED(c) || atomic_load_explicit(&wake[c].completed, memory_order_acquire) >= limit ||
-            atomic_load_explicit(&wake[c].pending, memory_order_acquire)) continue;
-        wake[c].metric = SS_LAT_METRICS;
-        wake[c].deadline = due;
-        atomic_store_explicit(&wake[c].pending, 1, memory_order_release);
+        if (!LATENCY_RELEASED(c) || atomic_load_explicit(&wake_slot(c).completed, memory_order_acquire) >= limit ||
+            atomic_load_explicit(&wake_slot(c).pending, memory_order_acquire)) continue;
+        wake_slot(c).metric = SS_LAT_METRICS;
+        wake_slot(c).deadline = due;
+        atomic_store_explicit(&wake_slot(c).pending, 1, memory_order_release);
 #ifdef SUNSTONE_LATENCY_CAUSE
         ss_latency_cause_release_begin(c, p == IDLE ? 0u : 1u);
 #endif
@@ -448,44 +450,44 @@ static void wake_worker(void *argument)
 #ifdef SUNSTONE_LATENCY_CAUSE
             ss_latency_cause_freeze(c);
 #endif
-            atomic_store_explicit(&wake[c].parked, 1, memory_order_release);
+            atomic_store_explicit(&wake_slot(c).parked, 1, memory_order_release);
             vTaskSuspend(NULL);
             configASSERT(0);
         }
-        configASSERT(atomic_load_explicit(&wake[c].pending, memory_order_acquire));
-        if (wake[c].metric < SS_LAT_METRICS) {
+        configASSERT(atomic_load_explicit(&wake_slot(c).pending, memory_order_acquire));
+        if (wake_slot(c).metric < SS_LAT_METRICS) {
             const uint64_t running = ss_latency_now();
 #ifdef SUNSTONE_LATENCY_WAKE_SEGMENTS
             /* The last segment ends here, before this task's own bookkeeping. */
             ss_wake_seg_mark(c);
 #endif
 #ifdef SUNSTONE_SCHED_LATENCY_TRACE
-            ss_sched_trace_wake(c, wake[c].deadline, running, wake[c].metric == SS_LAT_SCHED_BUSY);
+            ss_sched_trace_wake(c, wake_slot(c).deadline, running, wake_slot(c).metric == SS_LAT_SCHED_BUSY);
 #endif
-            unsigned index = atomic_load_explicit(&wake[c].completed, memory_order_relaxed);
+            unsigned index = atomic_load_explicit(&wake_slot(c).completed, memory_order_relaxed);
             configASSERT(index < LATENCY_IDLE_SAMPLES + LATENCY_BUSY_SAMPLES);
             report->wakes[c][index] = (struct latency_wake_sample){
-                wake[c].deadline, running, wake[c].metric,
-                wake[c].metric == SS_LAT_SCHED_IDLE ? LATENCY_WAKE_IDLE : LATENCY_WAKE_BUSY};
-            ss_latency_record_at(c, wake[c].metric, wake[c].deadline, running, (uintptr_t)wake_worker);
+                wake_slot(c).deadline, running, wake_slot(c).metric,
+                wake_slot(c).metric == SS_LAT_SCHED_IDLE ? LATENCY_WAKE_IDLE : LATENCY_WAKE_BUSY};
+            ss_latency_record_at(c, wake_slot(c).metric, wake_slot(c).deadline, running, (uintptr_t)wake_worker);
 #ifdef SUNSTONE_LATENCY_BAND_SWITCH
             bands.wake_on[c][index / 64] |= (uint64_t)(ss_band_switch_on(c) & 1u) << (index % 64);
 #endif
 #ifdef SUNSTONE_LATENCY_WAKE_SEGMENTS
-            if (wake[c].metric == SS_LAT_SCHED_BUSY && index >= LATENCY_IDLE_SAMPLES) {
+            if (wake_slot(c).metric == SS_LAT_SCHED_BUSY && index >= LATENCY_IDLE_SAMPLES) {
 #ifdef SUNSTONE_LATENCY_BAND_SWITCH
                 const unsigned setting = ss_band_switch_on(c) & 1u;
 #else
                 const unsigned setting = 1u;
 #endif
-                ss_wake_seg_running(c, wake[c].deadline, wake[c].released, running, index - LATENCY_IDLE_SAMPLES,
+                ss_wake_seg_running(c, wake_slot(c).deadline, wake_slot(c).released, running, index - LATENCY_IDLE_SAMPLES,
                                     setting);
             }
 #endif
-            atomic_fetch_add_explicit(&wake[c].completed, 1, memory_order_release);
+            atomic_fetch_add_explicit(&wake_slot(c).completed, 1, memory_order_release);
         }
         ss_latency_timer_flush(c);
-        atomic_store_explicit(&wake[c].pending, 0, memory_order_release);
+        atomic_store_explicit(&wake_slot(c).pending, 0, memory_order_release);
 #ifdef SUNSTONE_LATENCY_BAND_SWITCH
         if (c - 1u < LATENCY_BAND_PROBES && atomic_load_explicit(&phase, memory_order_acquire) == BUSY)
             xTaskNotifyGive(probe_task[c - 1u]);
@@ -561,8 +563,8 @@ static void wait_period(unsigned milliseconds)
         platform_puts(" ready="); platform_hex(atomic_load(&ready_mask));
         for (unsigned c = 0; c < LATENCY_CORES; ++c) {
             platform_puts("\ncore="); platform_hex(c);
-            platform_puts(" samples="); platform_hex(atomic_load(&wake[c].completed));
-            platform_puts(" pending="); platform_hex(atomic_load(&wake[c].pending));
+            platform_puts(" samples="); platform_hex(atomic_load(&wake_slot(c).completed));
+            platform_puts(" pending="); platform_hex(atomic_load(&wake_slot(c).pending));
             platform_puts(" load_ready="); platform_hex(atomic_load(&load[c].ready));
             platform_puts(" sweeps="); platform_hex(atomic_load(&load[c].sweeps));
         }
@@ -590,8 +592,8 @@ static void qualify_control(void)
 static void wait_samples(unsigned expected)
 {
     for (unsigned c = 0; c < LATENCY_CORES; ++c)
-        while (atomic_load_explicit(&wake[c].completed, memory_order_acquire) < expected ||
-               atomic_load_explicit(&wake[c].pending, memory_order_acquire)) wait_tick();
+        while (atomic_load_explicit(&wake_slot(c).completed, memory_order_acquire) < expected ||
+               atomic_load_explicit(&wake_slot(c).pending, memory_order_acquire)) wait_tick();
 }
 #ifdef SUNSTONE_LATENCY_NPU
 static struct latency_npu_report npu_report;
@@ -634,8 +636,8 @@ static void npu_off(struct latency_npu_run *run)
 static void npu_wait_subphase(unsigned expected, uint64_t start, unsigned subphase)
 {
     for (unsigned c = 0; c < LATENCY_CORES; ++c)
-        while (atomic_load_explicit(&wake[c].completed, memory_order_acquire) < expected ||
-               atomic_load_explicit(&wake[c].pending, memory_order_acquire)) {
+        while (atomic_load_explicit(&wake_slot(c).completed, memory_order_acquire) < expected ||
+               atomic_load_explicit(&wake_slot(c).pending, memory_order_acquire)) {
             if (ss_latency_now() - start > npu_ticks(LATENCY_NPU_SUBPHASE_US)) latency_npu_fail(LATENCY_NPU_FAIL_SUBPHASE, subphase);
             wait_tick();
         }
@@ -772,7 +774,7 @@ void latency_workload_run(struct latency_result *out)
     atomic_store_explicit(&phase, STOP, memory_order_release);
     for (unsigned c = 0; c < LATENCY_CORES; ++c) xTaskNotifyGive(wake_task[c]);
     for (unsigned c = 0; c < LATENCY_CORES; ++c)
-        while (!atomic_load_explicit(&wake[c].parked, memory_order_acquire)) wait_tick();
+        while (!atomic_load_explicit(&wake_slot(c).parked, memory_order_acquire)) wait_tick();
     /* Every core has disabled its recorder, including future idle and timer
      * hooks. No mutable metric is read while a writer can still change it. */
     ss_latency_snapshot(out->core);

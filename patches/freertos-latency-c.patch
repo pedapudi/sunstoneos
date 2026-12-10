@@ -14,7 +14,7 @@
  
  /* MPU includes. */
  #include "mpu_wrappers.h"
-@@ -1176,6 +1183,9 @@
+@@ -1168,6 +1175,9 @@
  
  BaseType_t xPortStartScheduler( void )
  {
@@ -24,7 +24,7 @@
      uint64_t ullAPSR;
  
      #if ( configASSERT_DEFINED == 1 )
-@@ -1417,6 +1427,9 @@
+@@ -1423,6 +1433,9 @@
  
  void vPortClearInterruptMask( UBaseType_t uxNewMaskValue )
  {
@@ -34,7 +34,7 @@
      #if ( configNUMBER_OF_CORES > 1 )
          /* An EL1 task writes the mask in line; DAIF keeps the caller's value,
           * as the supervisor call returns the caller's SPSR. */
-@@ -1448,6 +1461,9 @@
+@@ -1469,6 +1482,9 @@
  
  void vPortClearInterruptMaskFromISR( UBaseType_t uxNewMaskValue )
  {
@@ -44,7 +44,7 @@
      __asm volatile (
          "MSR DAIFSET, #2        \n"
          "DSB SY                 \n"
-@@ -1467,6 +1483,9 @@
+@@ -1488,6 +1504,9 @@
  UBaseType_t uxPortSetInterruptMask( void )
  {
      UBaseType_t ullPMRValue;
@@ -54,7 +54,7 @@
  
      #if ( configNUMBER_OF_CORES > 1 )
          if( ( ullPortGetTaskRegister() >> portTASK_REGISTER_EL1_BIT ) & 1U )
-@@ -1484,6 +1503,11 @@
+@@ -1505,6 +1524,11 @@
                                   ::"r" ( ( uint64_t ) portMAX_API_PRIORITY_MASK ) : "memory" );
              }
  
@@ -66,7 +66,7 @@
              return ullPMRValue;
          }
      #endif
-@@ -1497,6 +1521,11 @@
+@@ -1518,6 +1542,11 @@
          : "x0", "memory"
      );
  
@@ -78,7 +78,7 @@
      return ullPMRValue;
  }
  
-@@ -1504,6 +1533,9 @@
+@@ -1525,6 +1554,9 @@
  UBaseType_t uxPortSetInterruptMaskFromISR( void )
  {
      UBaseType_t ullPMRValue;
@@ -88,7 +88,7 @@
  
      __asm volatile ( "MRS %0, ICC_PMR_EL1" : "=r" ( ullPMRValue ) );
  
-@@ -1521,6 +1553,11 @@
+@@ -1542,6 +1574,11 @@
                           ::"r" ( ( uint64_t ) configMAX_API_CALL_INTERRUPT_PRIORITY << portPRIORITY_SHIFT ) : "memory" );
      }
  
@@ -100,7 +100,7 @@
      return ullPMRValue;
  }
  
-@@ -1591,6 +1628,12 @@
+@@ -1612,6 +1649,12 @@
          volatile uint64_t ullRecursionCount;
      } __attribute__( ( aligned( 64 ) ) ) PortLock_t;
      PRIVILEGED_DATA PortLock_t xPortLocks[ eLockCount ];
@@ -113,7 +113,7 @@
      _Static_assert( sizeof( PortLock_t ) == 64, "locks occupy separate cache lines" );
      _Static_assert( configNUMBER_OF_CORES < 65536, "outstanding tickets cannot wrap" );
      #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
-@@ -1703,7 +1746,11 @@
+@@ -1724,7 +1767,11 @@
  
      /* Every image is built for LSE (Cortex-A55 and Cortex-A76 both have it),
       * so the ticket take is one LDADDA at EL0 and EL1 alike. */
@@ -125,7 +125,7 @@
      {
          uint32_t ulOld;
          const uint32_t ulIncrement = 1UL << 16U;
-@@ -1731,6 +1778,9 @@
+@@ -1752,6 +1799,9 @@
                               "CLREX                     \n"
                               : "=&r" ( ulOwner ) : "r" ( pulLock ), "r" ( ulTicket ) : "memory", "cc" );
          }
@@ -135,7 +135,7 @@
      }
  
      static inline void prvSpinUnlock( uint32_t * pulLock )
-@@ -1775,6 +1825,9 @@
+@@ -1796,6 +1846,9 @@
          configASSERT( eLockNum < eLockCount );
  
          uint32_t ulLockBit = 1u << eLockNum;
@@ -145,7 +145,7 @@
  
          /* Lock acquire */
          if( uxAcquire )
-@@ -1792,6 +1845,9 @@
+@@ -1813,6 +1866,9 @@
                  {
                      configASSERT( prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) != 255u );
                      prvSet64( &( xPortLocks[ eLockNum ].ullRecursionCount ), ( prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) + 1 ) );
@@ -155,7 +155,7 @@
                      return;
                  }
  
-@@ -1824,15 +1880,33 @@
+@@ -1845,15 +1901,33 @@
                  {
                      configASSERT( prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) != 255u );
                      prvSet64( &( xPortLocks[ eLockNum ].ullRecursionCount ), ( prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) + 1 ) );
@@ -190,8 +190,8 @@
              /* Set lock count as 1. */
              prvSet64( &( xPortLocks[ eLockNum ].ullRecursionCount ), 1 );
              /* Record that this core owns the lock. */
-@@ -1845,6 +1919,9 @@
-             configASSERT( ( prvGet64( &( xPortCoreStates[ ucCoreID ].ullOwnedLocks ) ) & ulLockBit ) != 0 );
+@@ -1866,6 +1940,9 @@
+             configASSERT( ( prvGet64( &( SS_CPU_AT(xPortCoreStates, ucCoreID).ullOwnedLocks ) ) & ulLockBit ) != 0 );
              configASSERT( prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) != 0 );
  
 +#ifdef SUNSTONE_LATENCY
