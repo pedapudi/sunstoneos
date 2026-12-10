@@ -12,9 +12,10 @@ def load(path, group):
         raise ValueError(f'{path}: board did not complete and restore the returning session')
     result = run['decoded']
     top = result.get('sysinfo_top')
-    if group == 'base' and top is not None:
+    control = group in ('base', 'top_base')
+    if control and top is not None:
         raise ValueError(f'{path}: baseline contains the candidate reader')
-    if group != 'base' and (not top or (top['period_us'] != 0) != (group == 'top')):
+    if not control and (not top or (top['period_us'] != 0) != (group == 'top')):
         raise ValueError(f'{path}: candidate used the wrong reader setting')
     values = {}
     for core in result['cores']:
@@ -62,13 +63,16 @@ def compare(groups):
     for name, runs in groups.items():
         if len(runs) != 3 or len({r['image'] for r in runs}) != 1:
             raise ValueError(f'{name}: each cohort needs three runs of the same image')
+    top_base = groups.get('top_base', groups['base'])
+    if 'top_base' in groups and ('top' not in groups or top_base[0]['image'] != groups['base'][0]['image']):
+        raise ValueError('the second control cohort requires an active reader cohort and the same base image')
     result = {'frequency_hz': all_runs[0]['common'][3], 'runs': {k: [r['id'] for r in v] for k, v in groups.items()},
               'accounting': comparison(groups['base'], groups['new'], qualify=True)}
     if 'top' in groups:
         if (groups['top'][0]['image'] != groups['new'][0]['image']
                 or len({r['reader']['period_us'] for r in groups['top']}) != 1):
             raise ValueError('top runs require the accounting image and one reader interval')
-        result['top_vs_base'] = comparison(groups['base'], groups['top'], qualify=True)
+        result['top_vs_base'] = comparison(top_base, groups['top'], qualify=True)
         result['top_vs_accounting'] = comparison(groups['new'], groups['top'], qualify=False)
         result['reader'] = [r['reader'] for r in groups['top']]
     return result
@@ -78,6 +82,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for group in ('base', 'new', 'top'):
         parser.add_argument('--' + group, type=Path, nargs=3, required=group != 'top', metavar='RESULT.JSON')
+    parser.add_argument('--top-base', type=Path, nargs=3, metavar='RESULT.JSON',
+                        help='controls interleaved with the three active-reader trials')
     args = parser.parse_args()
     groups = {name: [load(p, name) for p in paths] for name, paths in vars(args).items() if paths}
     result = compare(groups)
