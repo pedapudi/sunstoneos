@@ -557,6 +557,12 @@ static void system_reset(void)
     wr(0x0205000c, 0x14af);
     restarted = counter();
 }
+/* The expiry diagnostic uses the same wait before and after its reset
+ * fallback. Share the loop within the fixed cold-report boundary. */
+static __attribute__((noinline)) void wait_expiry(void)
+{
+    while (counter() - restarted < (uint64_t)STOP_WAIT_S * A733_SMP_COUNTER_HZ) {}
+}
 #else
 /* Rule 2 of docs/designs/card-boot.md: the gate's 0xb1 arming is the only
  * WDT0 arming in a card boot. The OS keeps it: stage 2 restarts it once more
@@ -637,12 +643,12 @@ static _Noreturn void enter(const struct slot_header *h)
      * mode 0xb1. If no reset has come STOP_WAIT_S after the last restart, it
      * marks step 0x0e03 and takes the software reset below, whose warm record
      * reads mode 0; the stop path after it is the stopping build's. */
-    while (counter() - restarted < (uint64_t)STOP_WAIT_S * A733_SMP_COUNTER_HZ) {}
+    wait_expiry();
     mark(0x0e03);
 #endif
     system_reset();
     mark(0x0e01);   /* the system reset did not happen; WDT0 0xb1 again */
-    while (counter() - restarted < (uint64_t)STOP_WAIT_S * A733_SMP_COUNTER_HZ) {}
+    wait_expiry();
     mark(0x0f00);
     finish(WATCHDOG, 0x1b1);
 #else
