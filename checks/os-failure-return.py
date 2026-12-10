@@ -744,7 +744,8 @@ def main():
         s.scheduler(True)
         m = s.model
         # The deadline is the first word of its own line (diagnostic_state, platform/a733-smp-cached/platform.c).
-        m.put64(s.local('diagnostic_state'), prior.DEADLINE)
+        # Clang keeps only that used word and names it diagnostic_state.0.
+        m.put64(s.local('diagnostic_state' if 'diagnostic_state' in s.syms else 'diagnostic_state.0'), prior.DEADLINE)
         s.start(6, s.image.symbols['vApplicationIRQHandler'], (300,))
         outcome = s.run_one(6)
         assert outcome == 'return' and s.flag('failing') == 1 and m.u32(GICD + 0x180 + 4 * 9) == 1 << (300 % 32)
