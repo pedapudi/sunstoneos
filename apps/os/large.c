@@ -123,27 +123,25 @@ static unsigned mark_session_extent(uint64_t base,uint64_t bytes)
 
 static size_t boot_cells(const struct umem_range *ranges,unsigned count,
     const struct ss_input_fact *in,unsigned inputs,const struct ss_output_fact *out,unsigned outputs,
-    size_t slot_bytes,struct umem_request *backing,size_t *slot_offset)
+    size_t slot_bytes,struct umem_request *backing)
 {
     unsigned pinned=0;
     for(unsigned i=0;i<inputs;++i)pinned+=mark_session_extent(in[i].address,in[i].bytes);
     for(unsigned i=0;i<outputs;++i)pinned+=mark_session_extent(out[i].address,out[i].bytes);
-    /* One cell per free bank and up to two extra cells when carving a
-     * reservation, including the metadata itself. umem_alloc needs eight
-     * spare cells before carving. No growth can then collide with a fact. */
-    size_t cells=count+2*((size_t)pinned+1)+8;
+    /* Each bank needs a cell. Carving a reservation can need two more
+     * cells, including for the allocator's cells and the slot table.
+     * umem_alloc needs eight spares before carving. */
+    size_t cells=count+2*((size_t)pinned+1+!!slot_bytes)+8;
     if(cells<UMEM_MIN_CELLS)cells=UMEM_MIN_CELLS;
-    size_t align=_Alignof(struct large_slot);
-    *slot_offset=(cells*umem_cell_bytes()+align-1)&~(align-1);
-    size_t bytes=(*slot_offset+slot_bytes+UMEM_PAGE-1)&~(UMEM_PAGE-1);
+    size_t cell_bytes=(cells*umem_cell_bytes()+UMEM_PAGE-1)&~(UMEM_PAGE-1);
     while(count){
         const struct umem_range *r=&ranges[--count];
         uint64_t top=r->offset+r->bytes,end=top;
         while(top>r->offset){
             top-=UMEM_CHUNK;
             if(chunk_policy[(top-APP_REGION_FLOOR)/UMEM_CHUNK]){end=top;continue;}
-            if(end-top>=bytes){
-                *backing=(struct umem_request){.base=end-bytes,.bytes=bytes,.align=UMEM_PAGE,
+            if(end-top>=cell_bytes+slot_bytes){
+                *backing=(struct umem_request){.base=end-slot_bytes-cell_bytes,.bytes=cell_bytes,.align=UMEM_PAGE,
                     .owner=UMEM_OWNER_KERNEL,.flags=UMEM_AT|UMEM_RAW};
                 return cells;
             }
@@ -167,20 +165,31 @@ static int ledger_prepare(void)
     unsigned inputs = 0, outputs = 0;
     const struct ss_input_fact *in = os_session_inputs(&inputs);
     const struct ss_output_fact *out = os_session_outputs(&outputs);
-    size_t record_bytes,slot_offset;
+    size_t record_bytes;
     large_records=os_session_extent(SS_EXTENT_LARGE,&record_bytes);
     if(record_bytes%sizeof(*large_records))return 0;
     size_t slot_bytes=record_bytes/sizeof(*large_records)*sizeof(*slots);
+    slot_bytes=(slot_bytes+APP_REGION_BLOCK-1)&~(APP_REGION_BLOCK-1);
     struct umem_request metadata;
     struct umem_buf cells;
-    size_t cell_count = boot_cells(ranges, count, in, inputs, out, outputs, slot_bytes, &metadata, &slot_offset);
+    size_t cell_count = boot_cells(ranges, count, in, inputs, out, outputs, slot_bytes, &metadata);
     kernel_table = (struct umem_policy_table){.l2 = os_kernel_l2_mutable()};
     ledger_ready = -1;
     if (!cell_count || umem_policy_init(&policy_map, &umem_cpu_el1, os_kernel_l1_mutable(), &kernel_table, 0) ||
         umem_init(&ledger, &umem_boot_hooks, (void *)(uintptr_t)metadata.base, cell_count, chunk_policy,
                   APP_REGION_FLOOR, sizeof chunk_policy, ranges, count) ||
         umem_alloc(&ledger, &metadata, &cells)) return 0;
-    if(slot_bytes)slots=(void *)(uintptr_t)(metadata.base+slot_offset);
+    if (slot_bytes) {
+        /* SDK calls read slot state at EL0. Give the slot table its own
+         * read-only blocks and keep the allocator's cells kernel-only. */
+        struct umem_request request = {.base = metadata.base + metadata.bytes, .bytes = slot_bytes,
+            .align = APP_REGION_BLOCK, .owner = UMEM_OWNER_KERNEL, .flags = UMEM_AT | UMEM_RAW,
+            .access = UMEM_PROT_READ};
+        struct umem_buf storage;
+        if (umem_alloc(&ledger, &request, &storage)) return 0;
+        slots = (void *)(uintptr_t)storage.base;
+        memset(slots, 0, slot_bytes);
+    }
     uint64_t mmfr0, tcr;
     __asm__ volatile("mrs %0, id_aa64mmfr0_el1\n mrs %1, tcr_el1" : "=r"(mmfr0), "=r"(tcr));
     app_asid_pool_init(&asids, mmfr0, tcr);
