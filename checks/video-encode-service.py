@@ -25,7 +25,6 @@ from harness import environment
 
 GATE_RUNS = [['--output', '{output}']]
 ROOT = Path(__file__).resolve().parents[1]
-NETWORK = Path.home() / '.cache/sunstoneos/sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source'
 CHECK_INPUTS = ['apps/os/video_encode.c', 'checks/os-venc-service.c', 'drivers/video/a733_video_encode_platform.c',
                 'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_unit.c']
 CASES = ['open-close', 'h264-stream', 'jpeg-stream', 'hang', 'quiesce', 'quiesce-fault']
@@ -46,7 +45,7 @@ args = parser.parse_args()
 out = args.output
 out.mkdir(parents=True, exist_ok=False)
 includes = [ROOT / 'apps/os', ROOT / 'checks', ROOT / 'apps/board', ROOT / 'platform/a733-storage-update', ROOT / 'platform/a733-smp-cached',
-            ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp', NETWORK / 'include', NETWORK / 'portable/Compiler/GCC']
+            ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']
 
 
 def build(name, service=None):

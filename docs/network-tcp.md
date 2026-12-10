@@ -87,6 +87,11 @@ Each test prints the RFC sections it checks. Choices where the RFCs leave room, 
   `stcp_set_cc`. NewReno and CUBIC reduce at every loss, so the 0.2% random loss of the site's access point holds them
   near 40 Mbit/s. [The design](designs/tcp-bbr.md) gives BBR's parameters and its differences from the draft. Only
   BBR paces. The scripted tests other than `bbr` run NewReno or CUBIC, whose window arithmetic they check.
+  NewReno grows the window one segment a round trip after a loss, which is slow to refill a path whose round trip is a
+  few milliseconds. On the board's LAN, with a round trip of about 7 ms, NewReno connections that lost a segment in
+  their first flight sent 5 segments a round trip and gained one more each round trip; their 4 MiB uploads ran at 73 to
+  97 Mbit/s, against 273 to 291 Mbit/s when the first flight lost nothing (runs 1796880281152042978-d6571ac0,
+  1796880372080249827-5fe78a59 and 1796880172691683106-f5644b8a).
 - **Minimum retransmission timeout of 200 ms** (`linux:include/net/tcp.h:162`). RFC 6298 asks for 1 s. The chip's
   buffer releases stop for 12 to 49 ms at a time, so a shorter floor would fire spuriously.
 - **Delayed ACK of at most 40 ms** (`linux:include/net/tcp.h:154`).
@@ -133,20 +138,20 @@ warm-up), with the congestion control of the sending endpoint:
 | Upload, no loss, BBR | 342.8 Mbit/s | 0% | 0 | 2.5 / 44.9 ms |
 | Upload, 0.2% loss, NewReno | 97.4 Mbit/s | 0.21% | 171 (0) | 1.5 / 4.3 ms |
 | Upload, 0.2% loss, CUBIC | 92.7 Mbit/s | 0.23% | 173 (0) | 1.5 / 5.2 ms |
-| Upload, 0.2% loss, BBR | 337.5 Mbit/s | 0.22% | 469 (0) | 2.2 / 42.6 ms |
+| Upload, 0.2% loss, BBR | 329.4 Mbit/s | 0.22% | 460 (0) | 2.2 / 45.1 ms |
 | Upload, 1% loss, NewReno | 44.9 Mbit/s | 0.99% | 343 (0) | 1.5 / 4.6 ms |
 | Upload, 1% loss, CUBIC | 42.7 Mbit/s | 1.01% | 333 (0) | 1.5 / 14.6 ms |
-| Upload, 1% loss, BBR | 322.8 Mbit/s | 1.08% | 1,099 (1) | 1.7 / 44.1 ms |
+| Upload, 1% loss, BBR | 324.0 Mbit/s | 1.08% | 1,140 (2) | 1.7 / 54.9 ms |
 | Upload, 2% reordered, NewReno | 296.7 Mbit/s | 0.02% | 66 (38) | 1.8 / 41.4 ms |
-| Upload, 2% reordered, BBR | 324.7 Mbit/s | 0.03% | 83 (41) | 2.5 / 44.7 ms |
+| Upload, 2% reordered, BBR | 297.4 Mbit/s | 0.07% | 91 (50) | 2.5 / 45.9 ms |
 | Download, no loss, NewReno | 335.0 Mbit/s | 0.03% | 12 (0) | 4.0 / 80.5 ms |
-| Download, no loss, BBR | 312.7 Mbit/s | 0.09% | 23 (0) | 4.2 / 75.2 ms |
+| Download, no loss, BBR | 318.2 Mbit/s | 0.20% | 37 (0) | 4.5 / 61.0 ms |
 | Download, 0.2% loss, NewReno | 94.2 Mbit/s | 0.23% | 172 (0) | 1.5 / 21.1 ms |
-| Download, 0.2% loss, BBR | 338.9 Mbit/s | 0.27% | 449 (0) | 2.2 / 54.5 ms |
+| Download, 0.2% loss, BBR | 316.4 Mbit/s | 0.34% | 424 (0) | 2.6 / 66.9 ms |
 | Download, 1% loss, NewReno | 43.9 Mbit/s | 1.03% | 341 (0) | 1.5 / 14.6 ms |
-| Download, 1% loss, BBR | 299.5 Mbit/s | 1.04% | 1,132 (1) | 1.5 / 46.0 ms |
+| Download, 1% loss, BBR | 301.4 Mbit/s | 1.02% | 1,160 (2) | 1.5 / 43.5 ms |
 | Download, 2% reordered, NewReno | 300.3 Mbit/s | 0.03% | 94 (66) | 1.7 / 50.2 ms |
-| Download, 2% reordered, BBR | 310.5 Mbit/s | 0.03% | 78 (35) | 3.4 / 82.3 ms |
+| Download, 2% reordered, BBR | 312.1 Mbit/s | 0.26% | 105 (23) | 3.9 / 65.7 ms |
 
 No run had a retransmission timeout. With random loss, NewReno and CUBIC reach what loss-based congestion control
 allows: the Mathis bound 1.22 · MSS / (RTT · √p) is 45 Mbit/s at 1% loss and the simulated 3 ms RTT, and 2.2 times
@@ -182,8 +187,9 @@ costs pass time and a slot in the board's chip; the runs do not separate the two
 congestion window growing past the path's capacity plus the queue, which loss-based congestion control does until it
 loses a segment. The access point releases frames in the chip's bursts whatever the sender does, so a burst from the
 sender lands in a queue that the bottleneck drains at its own pace. The table is for a NewReno sender. A BBR sender
-keeps no standing queue and still loses as many segments here, 416 to 533 in 9 s over three seeds against 464 to 583:
-its window of two round trips keeps arriving during the access point's 12 to 49 ms pauses.
+keeps no standing queue and loses two to three times as many segments here, 1,069 to 1,585 in 9 s over three seeds
+against 464 to 583. The access point's 12 to 49 ms pauses are the cause: the ACKs that follow a pause read as
+aggregation, and BBR's aggregation allowance then lets the window keep arriving through the next pause.
 
 ## The bottleneck simulation compares the congestion controls
 
@@ -198,7 +204,7 @@ through a 300 Mbit/s bottleneck. Queue time is the time a packet spends in the q
 
 | Sender | Goodput, 0.2% loss | Goodput, no loss | Queue time without loss, p50 / p99 |
 | --- | --- | --- | --- |
-| BBR | 256.5, 257.5, 260.1 Mbit/s | 282.3 Mbit/s | 0.08 / 6.0 ms |
+| BBR | 255.1, 257.4, 259.6 Mbit/s | 282.3 Mbit/s | 0.08 / 6.0 ms |
 | CUBIC | 50.1, 50.4, 51.4 Mbit/s | 289.6 Mbit/s | 8.1 / 10.2 ms |
 
 BBR carries 89% of what the link can at 0.2% loss and 97% without loss. Its lossless shortfall is the 1% pacing
@@ -211,17 +217,16 @@ apart; the mixed pairs ran in both orders, so each mixed row is four runs and ea
 
 | Queue | Flows | Share of goodput | Total goodput | Dropped at the queue | Queue time p10 / p50 |
 | --- | --- | --- | --- | --- | --- |
-| 32 packets (1.28 ms) | BBR and CUBIC | BBR 46% to 48%, CUBIC 52% to 54% | 281 to 282 Mbit/s | 0.07% to 0.09% | 0.08 / 0.20 ms |
+| 32 packets (1.28 ms) | BBR and CUBIC | BBR 47% to 50%, CUBIC 50% to 53% | 281 to 282 Mbit/s | 0.07% to 0.10% | 0.08 / 0.20 to 0.24 ms |
 | 32 packets | CUBIC and CUBIC | 50% each | 282 Mbit/s | 0.03% | 0.04 to 0.08 / 0.44 ms |
-| 32 packets | BBR and BBR | 49% to 51% | 285 Mbit/s | 0.15% to 0.17% | 0.08 to 0.12 / 0.36 to 0.64 ms |
+| 32 packets | BBR and BBR | 48% to 52% | 284 to 285 Mbit/s | 0.13% to 0.16% | 0.08 to 0.12 / 0.16 to 0.64 ms |
 | 64 packets (2.56 ms) | BBR and CUBIC | BBR 53% to 54%, CUBIC 46% to 47% | 287 to 288 Mbit/s | 0.08% | 0.20 to 0.24 / 1.3 ms |
 | 64 packets | CUBIC and CUBIC | 49% to 51% | 289 Mbit/s | 0.02% | 0.16 to 0.24 / 1.5 ms |
-| 64 packets | BBR and BBR | 58% and 42%; 47% and 53% | 285 to 286 Mbit/s | 0.24% to 0.29% | 0.20 to 0.24 / 1.2 to 1.3 ms |
+| 64 packets | BBR and BBR | 47% to 53% | 286 Mbit/s | 0.29% to 0.32% | 0.20 / 1.2 to 1.4 ms |
 
-BBR does not starve the CUBIC flow: CUBIC keeps 46% to 54%. The queue is no fuller with a BBR flow than with two
-CUBIC flows. A BBR flow beside a CUBIC flow causes three to four times the drops of a CUBIC pair, still under 0.1%,
-because each of its probes pushes the queue to overflow once; two BBR flows cause up to 0.29%. Two BBR flows in the
-64-packet queue stayed as far apart as 58% and 42% over the 50 s measured.
+BBR does not starve the CUBIC flow: CUBIC keeps 46% to 53%. The queue is no fuller with a BBR flow than with two
+CUBIC flows. A BBR flow beside a CUBIC flow causes three to four times the drops of a CUBIC pair, at most 0.1%,
+because each of its probes pushes the queue to overflow once; two BBR flows cause up to 0.32%.
 
 **The bottleneck rate falls from 300 to 100 Mbit/s at 10 s**, 256-packet queue, one flow:
 
@@ -243,7 +248,7 @@ clang 21 at `-O2`, one flow at 300 Mbit/s:
 
 | Sender | `stcp_input`, for each ACK | `stcp_output`, for each data segment sent |
 | --- | --- | --- |
-| BBR | 62 ns | 72 ns |
+| BBR | 64 ns | 70 ns |
 | CUBIC | 72 ns | 88 ns |
 
 An ACK here acknowledges two segments. The `stcp_output` figure includes the copy and checksum of 1,448 bytes and the
@@ -332,12 +337,12 @@ Open for BBR:
 
 - **The board.** BBR has run only in the host simulations and against Linux on a loopback. The 300 Mbit/s cases stand
   for the site's path; no board run has measured BBR's rate, its pacing wakes or its cost on core 0.
-- **A queue that pauses.** The access point's queue stops for 12 to 49 ms at a time, and a sender's window keeps
-  arriving meanwhile. In the two-endpoint simulation a BBR sender loses as many segments there as NewReno. In
-  [the network task's](network-task.md) simulation, whose access point model differs, a BBR sender on the wired side
-  lost 445 to 521 segments in 10 s where NewReno lost 83 to 199, at 307 to 310 Mbit/s against 306 to 318. That
-  simulation's wired peer therefore stays on NewReno, so that its SACK counts measure the driver's reordering. The
-  board's own uploads do not meet this case, because its chip holds the sender back instead of dropping.
+- **A queue that pauses.** The access point's queue stops for 12 to 49 ms at a time. The ACKs after a pause read as
+  aggregation, so BBR's allowance lets the window keep arriving through the next pause: in the two-endpoint
+  simulation a BBR sender loses two to three times the segments NewReno does there, at the same throughput. Without
+  the allowance the counts were equal, but the board's uploads then ran at 21 to 58 Mbit/s
+  ([the network task](network-task.md)), so the allowance stays. The network task's simulation keeps its wired peer
+  on NewReno, so that its SACK counts measure the driver's reordering.
 - **Rate after a fall.** For two probing cycles after the bottleneck rate falls, BBR's window keeps a queue sized for
   the old rate. The draft's filter length sets this.
 - **The timestamp RTT sample.** A retransmitted segment's RTT comes from the timestamp echo in whole milliseconds, and

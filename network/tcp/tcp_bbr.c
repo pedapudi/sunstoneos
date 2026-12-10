@@ -32,6 +32,7 @@
 #define MIN_RTT_FILTER_US 10000000u
 #define PROBE_WAIT_BASE_US 2000000u /* Plus up to 1 s at random. */
 #define RENO_ROUNDS_MAX 63u
+#define EXTRA_ACKED_SLOT_ROUNDS 5u /* Two slots: the aggregation allowance remembers 10 rounds (ExtraAckedFilterLen). */
 #define OFFLOAD_QUANTA 3u        /* A quantum in the device, one in transit, one the receiver has not acknowledged. */
 
 enum { ACKS_INIT, ACKS_REFILLING, ACKS_PROBE_STARTING, ACKS_PROBE_FEEDBACK, ACKS_PROBE_STOPPING };
@@ -444,6 +445,39 @@ static void update_max_bw(struct stcp_conn *c, const struct rate_sample *rs)
     }
 }
 
+/* 5.5.9 BBRUpdateACKAggregation: how far the bytes acknowledged ran ahead of the bytes expected at the estimated
+ * bandwidth since the ACK rate last fell below it. The largest excess of the last 10 rounds, one round in Startup, is
+ * added to cwnd, so the sender keeps sending through the silence before an aggregated ACK. Without it a link whose
+ * ACKs arrive further apart than cwnd / bw holds the flow at whatever rate it has: the probes cannot put more in
+ * flight, so the bandwidth estimate never rises. The filter is two slots of five rounds, as Linux's
+ * (linux:net/ipv4/tcp_bbr.c bbr_update_ack_aggregation). */
+static void update_ack_aggregation(struct stcp_conn *c, const struct rate_sample *rs, uint64_t now)
+{
+    struct bbr *b = &c->bbr;
+    uint64_t expected = b->bw * (now - b->extra_acked_start) / 1000000u;
+    if (b->extra_acked_delivered <= expected) {
+        b->extra_acked_delivered = 0;
+        b->extra_acked_start = now;
+        expected = 0;
+    }
+    b->extra_acked_delivered += rs->newly_acked;
+    uint64_t extra = b->extra_acked_delivered - expected;
+    if (extra > c->cwnd)
+        extra = c->cwnd;
+    if (b->round_start && ++b->extra_acked_rounds >= (b->full_bw_reached ? EXTRA_ACKED_SLOT_ROUNDS : 1u)) {
+        b->extra_acked_rounds = 0;
+        b->extra_acked_slot ^= 1;
+        b->extra_acked[b->extra_acked_slot] = 0;
+    }
+    if (extra > b->extra_acked[b->extra_acked_slot])
+        b->extra_acked[b->extra_acked_slot] = (uint32_t)extra;
+}
+
+static uint32_t extra_acked(const struct bbr *b)
+{
+    return b->extra_acked[0] > b->extra_acked[1] ? b->extra_acked[0] : b->extra_acked[1];
+}
+
 /* 5.3.1.2 BBRCheckFullBWReached: three rounds without 25% growth of the delivery rate. A round whose first ACK gave
  * no sample is not counted. */
 static void check_full_bw_reached(struct bbr *b, const struct rate_sample *rs)
@@ -565,8 +599,9 @@ static void check_probe_rtt(struct stcp_conn *c, const struct rate_sample *rs, u
 static void set_cwnd(struct stcp_conn *c, const struct rate_sample *rs)
 {
     struct bbr *b = &c->bbr;
-    /* BBRUpdateMaxInflight without the draft's aggregation allowance (5.5.9); docs/designs/tcp-bbr.md says why. */
-    uint32_t max_inflight = quantization_budget(c, bdp_multiple(c, b->bw, b->cwnd_gain));
+    /* BBRUpdateMaxInflight: the window gain's multiple of the bandwidth-delay product, plus the aggregation allowance. */
+    uint32_t max_inflight =
+        quantization_budget(c, clamp32((uint64_t)bdp_multiple(c, b->bw, b->cwnd_gain) + extra_acked(b)));
     uint64_t cwnd = c->cwnd;
     if (b->full_bw_reached) {
         cwnd += rs->newly_acked;
@@ -612,6 +647,7 @@ void bbr_on_ack(struct stcp_conn *c, const struct rate_sample *rs, uint64_t now)
         adapt_lower_bounds(c);
         b->loss_in_round = false;
     }
+    update_ack_aggregation(c, rs, now);
     check_full_bw_reached(b, rs);
     check_startup_done(c, rs);
     check_drain_done(c, now);
@@ -638,7 +674,7 @@ void bbr_init(struct stcp_conn *c, uint64_t now)
      * RTT that low would hold the window at its floor until the 10 s filter expired. */
     uint32_t rtt = c->stats.retransmits == 0 ? c->srtt_us : 0;
     *b = (struct bbr){.ready = true, .inflight_hi = INF32, .min_rtt_us = rtt ? rtt : INF32,
-                      .min_rtt_stamp = now, .probe_rtt_min_stamp = now};
+                      .min_rtt_stamp = now, .probe_rtt_min_stamp = now, .extra_acked_start = now};
     b->probe_rtt_min_us = b->min_rtt_us;
     b->rng = c->iss ^ ((uint32_t)c->lport << 16 | c->rport);
     if (!b->rng)
@@ -705,6 +741,7 @@ void bbr_on_idle_restart(struct stcp_conn *c, uint64_t now)
     if (!b->ready)
         return;
     b->idle_restart = true;
+    b->extra_acked_start = now;
     if (in_probe_bw(b))
         set_pacing_rate(c, 100);
     else if (b->state == STCP_BBR_PROBE_RTT)
@@ -722,6 +759,7 @@ void bbr_info(const struct stcp_conn *c, struct stcp_info *o)
     o->bbr_min_rtt_us = b->min_rtt_us == INF32 ? 0 : b->min_rtt_us;
     o->bbr_inflight_hi = b->inflight_hi;
     o->bbr_inflight_lo = b->inflight_lo;
+    o->bbr_extra_acked = extra_acked(b);
     o->bbr_rounds = b->round_count;
     o->bbr_probe_rtts = b->probe_rtts;
 }

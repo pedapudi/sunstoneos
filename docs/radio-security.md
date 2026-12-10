@@ -191,8 +191,8 @@ In the AArch64 network model under QEMU, OpenSSL keeps 80,491 bytes on the
 FreeRTOS heap after one hunting-and-pecking and one H2E exchange. It peaks at
 130,422 bytes while setting up its random generator and first algorithms. The
 host check runs other sequences of exchanges, so its heap figures differ. The
-network configuration's heap holds 256 KB and is shared with FreeRTOS+TCP, so
-an image that adds SAE must account for this demand.
+network configuration's heap holds 256 KB, so an image that adds SAE must
+account for this demand.
 
 ## Firmware actions complete in order
 
@@ -399,10 +399,10 @@ produce the same commit and a different stream produces a different one. No
 time value therefore reaches the random values; OpenSSL mixes only object
 addresses into its generator as additional input.
 
-`checks/radio-network.py --openssl <tree> --case sae` builds the AArch64
-network model with SAE and runs one hunting-and-pecking and one H2E exchange
-in a FreeRTOS task under QEMU, with OpenSSL on the FreeRTOS heap. The entropy
-of these checks is a synthetic model input.
+No check runs SAE on AArch64 under QEMU: the network model that ran one
+hunting-and-pecking and one H2E exchange in a FreeRTOS task, with OpenSSL on the
+FreeRTOS heap, was removed with FreeRTOS+TCP, and the heap figures above come
+from it. The entropy of these checks is a synthetic model input.
 
 Physical work still requires qualified board recovery, clock/pin/power ownership,
 a real entropy provider, and admitted radio transmission. SAE additionally needs

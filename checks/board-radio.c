@@ -1,35 +1,39 @@
 /* Application orchestration only. Lower protocol proofs are reused; their
- * observations below are explicit checkpoints, not RF or entropy evidence. */
+ * observations below are explicit checkpoints, not RF or entropy evidence.
+ *
+ * The check is built twice, as apps/board/radio.c is: without SUNSTONE_A733_RADIO_IRQ (the board image), where the radio
+ * has no network, and with it (the OS image), where the address stage's resolve, the HTTP exchange and the local
+ * exchange run on the network task. The network task is faked at its boundary (network/net.h and
+ * include/aic8800_netdev.h) over the real socket rings of network/sockring.c. */
 #include "../apps/board/radio.c"
 #include "../drivers/net/a733_radio_result.c"
 #include <assert.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 static struct board_radio app;
 static struct a733_native_usb shared;
 static struct a733_ce_entropy source;
 static struct a733_ce_session engine;
 static const struct board_radio_chip_id id={7,{0x11223344,0x55667788,0x99aabbcc,0xddeeff00}};
 static TaskHandle_t task=(TaskHandle_t)(uintptr_t)1;
+/* The address stage's client task, which the owner's answers wake. */
+static const TaskHandle_t client_task=(TaskHandle_t)(uintptr_t)4;
 static BaseType_t scheduler=taskSCHEDULER_NOT_STARTED;
 static uint64_t time_us=100;
 #ifdef EVENT_MISC_RADIO_COMPOSITION
 static unsigned event_clock_cost,event_session_step;
 #endif
 static unsigned abort_model,abort_steps_left;
-static unsigned entropy_calls,session_calls,retained,connects,security_calls,network_calls,submitted,received;
+static unsigned entropy_calls,session_calls,retained,connects,security_calls,network_calls;
 static unsigned entropy_retains;
 static atomic_uint recovery_state;
 static int entropy_failed,boundary;
 static unsigned fast_requests,fast_refused;
-static int client_model;
-static unsigned listener_variant,listener_closes;
-/* Socket requests that time out while the link is lost: the first SEND and
- * RECEIVE time out with nothing moved, the second with one late byte. */
-static unsigned exchange_timeouts,timed_sends,timed_receives;
-static struct sunstone_net_request copied_request;
-static uint64_t copied_ticket;
 static enum a733_radio_session_result session_result=A733_SESSION_MANAGEMENT;
+#ifdef SUNSTONE_A733_RADIO_IRQ
+static void network_task_pass(struct a733_radio_session *s);
+#endif
 /* ASan retains the unused native startup callback table. These boundaries
  * must never execute in the profile/coordinator check; native image owns them. */
 int a733_platform_lock_enter(struct a733_platform_locks *p,enum a733_platform_lock l,uint64_t d)
@@ -60,9 +64,8 @@ enum a733_radio_entropy_result a733_radio_entropy_retain(struct a733_radio_entro
  ++entropy_retains;atomic_store(&e->fault,1);
  return entropy_retains==1?A733_RADIO_ENTROPY_BUSY:A733_RADIO_ENTROPY_RETAINED;}
 int a733_radio_entropy_bytes(void *p,uint8_t *o,size_t n){(void)p;(void)o;(void)n;return 0;}
-int a733_radio_entropy_random32(void *p,uint32_t *o){(void)p;(void)o;return 0;}
-int a733_radio_entropy_sequence(void *p,uint32_t a,uint16_t b,uint32_t c,uint16_t d,uint32_t *o)
-{(void)p;(void)a;(void)b;(void)c;(void)d;(void)o;return 0;}
+/* The qualified source's words, which a full station's network takes for its secret. */
+int a733_radio_entropy_random32(void *p,uint32_t *o){assert(p==&app.entropy);*o=0x5a5a5a5au;return 1;}
 int a733_radio_platform_native_init(struct a733_radio_platform_native *n,struct a733_platform_locks *l,
     void *owner,int (*admit)(void *,const struct a733_radio_platform_config *,const struct a733_clock_token *),void *p)
 {assert(n==&app.native&&l==&shared.locks&&owner==task&&admit);(void)p;return 1;}
@@ -93,6 +96,9 @@ enum a733_radio_session_result a733_radio_session_poll(struct a733_radio_session
 {assert(s==&app.session&&(app.config.scan_only||entropy_calls>session_calls));++session_calls;
 #ifdef EVENT_MISC_RADIO_COMPOSITION
  if(event_session_step){++s->stage;return A733_SESSION_PENDING;}
+#endif
+#ifdef SUNSTONE_A733_RADIO_IRQ
+ if(session_result==A733_SESSION_NETWORK)network_task_pass(s); /* the session's NETWORK stage runs aic8800_netdev_poll */
 #endif
  return session_result;}
 enum a733_radio_session_result a733_radio_session_retain(struct a733_radio_session *s)
@@ -138,9 +144,6 @@ int aic8800_supplicant_config_valid(const struct aic8800_supplicant_config *c)
     return c->entropy&&c->entropy_record&&c->beacon_record&&!test_parse_result&&a733_radio_rsn_classify(&s)==A733_RADIO_RSN_PASSED;
 }
 void aic8800_security_zero(void *p,size_t n){memset(p,0,n);}
-int a733_radio_session_recover(struct a733_radio_session *s,const struct aic8800_wifi_target *t,
-    const struct aic8800_supplicant_config *c,uint64_t reason,uint64_t deadline)
-{(void)s;(void)t;(void)c;(void)reason;(void)deadline;return 0;}
 int a733_radio_session_connect(struct a733_radio_session *s,const struct aic8800_wifi_target *t,uint64_t deadline)
 {if(app.config.associate){(void)deadline;assoc_target=*t;++connects;s->wifi.link=AIC8800_WIFI_CONNECTING;
  /* What the management layer and transport keep: the stored target, the connect command and the queued records. */
@@ -155,30 +158,36 @@ int a733_radio_session_start_security(struct a733_radio_session *s,const struct 
  s->transport.security=&s->security;s->transport.supplicant=&s->supplicant;return 1;}
  assert(s==&app.session&&c->entropy==a733_radio_entropy_bytes&&c->entropy_context==&app.entropy&&d==2100);
  ++security_calls;return boundary;}
-/* The address stage's network: it starts once the session admits it, and the IP task's fence completes on request. */
-static unsigned network_admit=1,net_offline_calls,net_offline_ok=1,park_calls,park_ok=1,net_has_address=1,net_events;
-int sunstone_net_offline(struct sunstone_net *s)
-{assert(s==&app.session.sockets&&app.config.address);++net_offline_calls;if(!net_offline_ok)return 0;atomic_store(&s->offline,1);return 1;}
+/* The network's start and the address stage's fence. The session starts the network once it admits it (network_admit),
+ * and the start takes the four words of the network task's secret from the configuration's random32, as
+ * aic8800_netdev_activate does. Without the radio's interrupt the session refuses the start. The fence parks the
+ * network: the first request stops the network task's passes, and the park completes when park_ok allows. */
+static unsigned park_calls,park_ok=1;
+#ifdef SUNSTONE_A733_RADIO_IRQ
+static unsigned network_admit=1;
+static uint32_t start_words[ADDRESS_START_WORDS];
+struct net {unsigned unused;}; /* opaque to radio.c */
+static struct net fake_net;
+#endif
 int a733_radio_session_park_network(struct a733_radio_session *s)
-{assert(s==&app.session);++park_calls;return park_ok&&atomic_load(&s->sockets.offline);}
-int aic8800_network_address(const struct aic8800_network *n,uint8_t v[4])
-{assert(n==&app.session.sockets.network&&!v);return net_has_address;}
-void sunstone_net_event(void){++net_events;}
+{assert(s==&app.session&&app.config.address);++park_calls;s->netdev.parked=1;return park_ok;}
 int a733_radio_session_start_network(struct a733_radio_session *s,const struct sunstone_net_config *c)
-{if(app.config.address){
- /* The address stage's network: DHCP, and random words from the owner's pre-drawn ring, not the qualified source. */
- assert(s==&app.session&&c->network.transport==&s->transport&&c->network.dispatcher==&s->dispatcher&&c->network.dhcp==1&&
-    c->network.entropy_context==&app&&c->network.random32&&c->network.random32!=a733_radio_entropy_random32&&
-    c->network.sequence!=a733_radio_entropy_sequence&&c->bootstrap==task&&c->clients[0]==task);
- if(!network_admit)return 0;
- ++network_calls;s->sockets.initialized=1;return 1;}
- assert(s==&app.session&&c->network.transport==&s->transport&&c->network.dispatcher==&s->dispatcher&&
- c->network.random32==a733_radio_entropy_random32&&c->network.sequence==a733_radio_entropy_sequence&&
- c->network.entropy_context==&app.entropy);++network_calls;return 1;}
-int aic8800_network_ready(const struct aic8800_network *n){assert(n==&app.session.sockets.network);return 1;}
-/* The progress trail's network counts (board_radio_trail). */
-static unsigned trail_depth;
-unsigned aic8800_network_tx_depth(const struct aic8800_network *n){assert(n==&app.session.sockets.network);return trail_depth;}
+{
+    assert(s==&app.session&&c==&app.config.network&&c->network.transport==&s->transport&&
+        c->network.dispatcher==&s->dispatcher&&c->bootstrap==task);
+    /* The address stage's network: DHCP, and random words from the owner's pre-drawn ring, not the qualified source. */
+    if(app.config.address)assert(c->network.dhcp==1&&c->network.entropy_context==&app&&c->network.random32&&
+        c->network.random32!=a733_radio_entropy_random32&&c->clients[0]==client_task);
+    else assert(c->network.random32==a733_radio_entropy_random32&&c->network.entropy_context==&app.entropy);
+#ifdef SUNSTONE_A733_RADIO_IRQ
+    if(!network_admit)return 0;
+    for(unsigned i=0;i<ADDRESS_START_WORDS;++i)
+        if(c->network.random32(c->network.entropy_context,&start_words[i])!=1)return 0;
+    ++network_calls;s->netdev.initialized=1;s->netdev.net=&fake_net;return 1;
+#else
+    return 0;
+#endif
+}
 /* Staged-service model: scan results delivered as events, then a finished scan. */
 static unsigned staged,guard_calls,scan_calls,take_scan_calls,scan_events_left,scan_finished,scan_admit=1,allocations;
 int a733_radio_platform_first_run_guard(struct a733_radio_platform *p)
@@ -327,176 +336,283 @@ void *pvPortMalloc(size_t bytes){return arena_allocate(&allocations,bytes);}
 void vPortFree(void *memory){arena_release(&allocations,memory);}
 int a733_radio_session_take_record(struct a733_radio_session *s,struct aic8800_dispatch_record *d)
 {assert(s==&app.session&&d==&app.diagnostic);return 1;}
-static unsigned lan_submitted;
-int sunstone_net_submit(struct sunstone_net *s,const struct sunstone_net_request *r,uint64_t *ticket)
-{
- /* The local peer's exchange: each request bounded, the discovery's socket 9, the TCP socket 7. */
- lan_submitted=app.lan_step!=0;
- if(lan_submitted)
-    assert(s==&app.session.sockets&&r->timeout&&r->timeout<=portMAX_DELAY/2&&
-        (r->operation==SUNSTONE_NET_OPEN_UDP||r->operation==SUNSTONE_NET_OPEN_TCP?!r->handle&&!r->port:r->handle==9||r->handle==7)&&
-        (r->operation!=SUNSTONE_NET_CLOSE||r->timeout==1000));
- /* The data stage's requests after the resolve: each bounded, the request's bytes in order, a single socket. */
- else if(app.config.data&&app.client_ticket)
-    assert(s==&app.session.sockets&&r->timeout&&r->timeout<=portMAX_DELAY/2&&
-        (r->operation==SUNSTONE_NET_OPEN_TCP?!r->handle:r->handle==7)&&
-        (r->operation!=SUNSTONE_NET_SEND||(r->bytes==app.config.data_request_bytes-app.data_sent&&
-            !memcmp(r->payload,app.config.data_request+app.data_sent,r->bytes)))&&
-        (r->operation!=SUNSTONE_NET_RECEIVE||r->bytes==SUNSTONE_NET_BYTES)&&
-        (r->operation!=SUNSTONE_NET_CLOSE||r->timeout==1000));
- else assert(s==&app.session.sockets&&(app.config.address?r->operation==SUNSTONE_NET_RESOLVE&&r->timeout==app.config.resolve_timeout&&
-    r->bytes==app.config.resolve_bytes&&!memcmp(r->payload,app.config.resolve_name,r->bytes):r->timeout==3));
- ++submitted;*ticket=42+submitted-1;
- copied_request=*r;copied_ticket=*ticket;return 1;}
-/* The address stage's resolve reply: none until address_reply is set; the answer is a fixed address that the record and
- * the board object must not keep. */
-static const uint8_t answer[4]={0x5d,0xb8,0xd7,0x0e};
-static int address_reply=-1;
-/* The data stage's peer: a response in chunks (the status line split, the blank line split across two receives, then
- * full payloads), its variant, and a receive held back. */
+#ifdef SUNSTONE_A733_RADIO_IRQ
+/* The data stage's HTTP server: a response in chunks (the status line split, the blank line split across two reads,
+ * then full payloads) and its variant. */
 enum {DATA_COMPLETE,DATA_STATUS,DATA_EXCESS,DATA_TIMEOUT,DATA_DEADLINE,DATA_CASES};
-static unsigned data_variant,data_held,data_sent_bytes,data_offset,data_chunk,data_closes;
+static unsigned data_variant,data_request_seen,data_offset,data_chunk,data_closes;
 static uint8_t data_response[4096];
 static unsigned data_response_bytes,data_header_bytes;
 /* The local measurement peer: it answers the second ask (none in LAN_NONE; every ask, but naming another run, in
- * LAN_OTHER_RUN, as a peer started for another board or a later run), sends 'G' ('X' in LAN_BAD_GO), takes
- * the upload 1,000 bytes at a time so that requests are taken in part, sends the download in full payloads, takes the
- * ack and then the frames, also 1,000 bytes at a time, and reads each frame's header. In LAN_SKIP the clock jumps
- * 100 ms while the fourth frame is sent. */
-enum {LAN_COMPLETE,LAN_NONE,LAN_SKIP,LAN_BAD_GO,LAN_OTHER_RUN,LAN_CASES};
+ * LAN_OTHER_RUN, as a peer started for another board or a later run), sends each go message ('X' for 'G' in LAN_BAD_GO),
+ * sends the download as fast as the RX ring takes it, then reads the ack and each frame's header. In LAN_SKIP the clock
+ * jumps 100 ms while the fourth frame is read. In LAN_STALL the peer stops reading for LAN_STALL_US before the fourth
+ * frame, so that the frames fill the TX ring and the client's sends are taken in part. */
+enum {LAN_COMPLETE,LAN_NONE,LAN_SKIP,LAN_BAD_GO,LAN_OTHER_RUN,LAN_STALL,LAN_CASES};
+#define LAN_STALL_US 1000000u
 /* The run the client names (config.lan_run, the session epoch on the board), little-endian, and another run's. */
 static const uint64_t lan_run=UINT64_C(0x1d2c3b4a59687706),lan_other_run=UINT64_C(0x1d2c3b4a59687707);
 static const uint8_t lan_address[4]={0xc0,0xa8,0x2a,0x63};
-/* The peer's side (tools/lan_peer.py): 'G' before each of the BOARD_RADIO_LAN_UPLOADS uploads, the board's station
- * report after each. */
-static unsigned lan_variant,lan_asks,lan_closes,lan_go,lan_up,lan_down,lan_acks,lan_frames,lan_frame_at,lan_skipped,lan_jumped,
-    lan_reports;
+/* The peer's side (tools/lan_peer.py): a go message ('G' and the upload's duration in ms) before each of the
+ * BOARD_RADIO_LAN_UPLOADS uploads, the first in two parts; zero bytes until the duration passes, then one nonzero byte;
+ * the board's station report after each. The duration outlasts the time the link takes to fill the TX ring. */
+#define LAN_UP_MS 60u
+static unsigned lan_variant,lan_asks,lan_closes,lan_go,lan_go_part,lan_ends,lan_down,lan_acks,lan_frames,lan_frame_at,
+    lan_skipped,lan_jumped,lan_reports,lan_report_at;
+static uint64_t lan_go_at,lan_up,lan_end_at,lan_stall_until;
 static int lan_last_slot;
-static uint8_t lan_head[16];
-static int lan_receive(struct sunstone_net_reply *r)
+static uint8_t lan_head[16],lan_report[LAN_REPORT_BYTES];
+/* The radio's interrupt and the owner's waits. The event layer is not under test here (checks/event-misc-sdio.py runs
+ * it): every pass is admitted, no source has work, and the deadline clock is the check's. A wait advances the clock to
+ * its end (blocks counts them); checks/event-misc-radio-composition.c drives the owner's waits through these. */
+static unsigned blocks;
+int a733_radio_events_init(struct a733_radio_events *e,struct a733_radio_platform *p,TaskHandle_t owner)
+{assert(owner==task);e->platform=p;e->owner=owner;return 1;}
+int a733_radio_events_begin(struct a733_radio_events *e){(void)e;return 1;}
+void a733_radio_events_irq(struct a733_radio_events *e){(void)e;assert(0);}
+int a733_radio_events_prepare(struct a733_radio_events *e,uint64_t *until){(void)e;(void)until;return 0;}
+int aic8800_transport_event_work(const struct aic8800_sdio_transport *t,uint64_t now){(void)t;(void)now;return 0;}
+uint64_t aic8800_transport_event_deadline(const struct aic8800_sdio_transport *t,uint64_t now){(void)t;(void)now;return 7000;}
+void aic8800_transport_card_interrupt(struct aic8800_sdio_transport *t){(void)t;assert(0);}
+uint64_t sunstone_deadline_now_us(void){return time_us;}
+int sunstone_deadline_register(void){return 1;}
+int sunstone_deadline_wait_until(uint64_t until){assert(until>time_us);time_us=until;++blocks;return 1;}
+/* Task notifications: the client's operations and outcomes wake the owner; the owner's answers wake the client. */
+static unsigned owner_wakes,client_wakes;
+BaseType_t xTaskGenericNotify(TaskHandle_t t,UBaseType_t i,uint32_t v,eNotifyAction a,uint32_t *old)
 {
-    ++received;memset(r,0,sizeof(*r));r->ticket=copied_ticket;r->result=SUNSTONE_NET_OK;
-    const struct sunstone_net_request *q=&copied_request;
-    switch(q->operation){
-    case SUNSTONE_NET_OPEN_UDP:r->handle=9;break;
-    case SUNSTONE_NET_OPEN_TCP:r->handle=7;break;
-    case SUNSTONE_NET_CONNECT:assert(q->handle==7&&!memcmp(q->address,lan_address,4)&&q->port==41730);break;
-    case SUNSTONE_NET_CLOSE:++lan_closes;break;
-    case SUNSTONE_NET_SEND:
-        if(q->handle==9){
-            assert(q->port==41730&&!memcmp(q->address,(const uint8_t[4]){255,255,255,255},4)&&q->bytes==26&&
-                !memcmp(q->payload,"sunstone-lan-peer?",18)&&!memcmp(q->payload+18,&lan_run,8));
-            ++lan_asks;r->stack_result=26;break;
-        }
-        if(lan_up<lan_go*4194304u){
-            const unsigned left=lan_go*4194304u-lan_up;
-            assert(q->bytes==(left<SUNSTONE_NET_BYTES?left:SUNSTONE_NET_BYTES));
-            r->stack_result=q->bytes>1000?1000:q->bytes;lan_up+=(unsigned)r->stack_result;break;
-        }
-        if(lan_reports<lan_go){
-            /* No Wi-Fi worker answers in this model: the report is empty. */
-            assert(lan_up==lan_go*4194304u&&q->bytes==12&&!memcmp(q->payload,"SSTA",4));
-            for(unsigned i=4;i<12;++i)assert(!q->payload[i]);
-            ++lan_reports;r->stack_result=12;break;
-        }
-        if(!lan_acks){assert(lan_reports==BOARD_RADIO_LAN_UPLOADS&&lan_down==4194304u&&q->bytes==1&&q->payload[0]=='D');lan_acks=1;r->stack_result=1;break;}
+    assert(!i&&!v&&a==eIncrement&&!old);
+    if(t==app.config.session.owner_task)++owner_wakes;else{assert(t==client_task);++client_wakes;}
+    return pdPASS;
+}
+/* The network task, faked at its boundary. Its sockets are the real shared rings of network/sockring.c, so the client's
+ * ss_sock_* calls run as on the board, and a pass, which the session's poll runs as aic8800_netdev_poll, plays the far
+ * end of the one socket the client holds: the measurement peer's discovery, the peer's TCP stream or the HTTP server.
+ * The link takes at most LINK_BYTES of the client's TCP stream a pass, so a long upload fills the 2 MiB TX ring as it
+ * does on the board; the far end writes as fast as the RX ring takes. net_moves counts what the network did. */
+#define LINK_BYTES 1000u
+enum {PEER_DISCOVERY=1,PEER_LOCAL,PEER_HTTP};
+struct net_sock {struct ss_shared sh;struct ss_kernel k;uint8_t *tx,*rx;unsigned peer,connected;uint64_t scanned;};
+static struct net_sock *net_open;
+static unsigned net_has_address=1,net_resolves,net_moves,net_notifies,net_full_passes,stream_full_passes,tx_waits;
+static uint64_t net_sent; /* frames put on the bus since the start (aic8800_netdev_sent) */
+static unsigned trail_depth; /* frames packed and not yet on the bus (aic8800_netdev_tx_depth) */
+/* The resolver: -1 no answer yet, 0 no address, 1 the answer, a fixed address that neither the record nor the board
+ * object may keep. */
+static int resolver=-1;
+static const uint8_t answer[4]={0x5d,0xb8,0xd7,0x0e};
+static void (*resolve_done)(void *,uint32_t);static void *resolve_context;
+static uint32_t ipv4(const uint8_t a[4]){return (uint32_t)a[0]<<24|(uint32_t)a[1]<<16|(uint32_t)a[2]<<8|a[3];}
+int aic8800_netdev_work(const struct aic8800_netdev *n,uint64_t now)
+{assert(n==&app.session.netdev);return n->initialized&&!n->failed&&!n->parked&&n->next<=now;}
+uint64_t aic8800_netdev_deadline(const struct aic8800_netdev *n)
+{assert(n==&app.session.netdev);return n->initialized&&!n->failed&&!n->parked?n->next:UINT64_MAX;}
+unsigned aic8800_netdev_tx_depth(const struct aic8800_netdev *n){assert(n==&app.session.netdev);return trail_depth;}
+uint64_t aic8800_netdev_sent(const struct aic8800_netdev *n){assert(n==&app.session.netdev);return n->initialized?net_sent:0u;}
+uint32_t net_address(const struct net *n){assert(n==&fake_net);return net_has_address?0x0a000002u:0u;}
+void net_resolve(struct net *n,const char *name,void (*done)(void *,uint32_t),void *ctx,uint64_t now)
+{
+    assert(n==&fake_net&&!resolve_done&&now==time_us&&strlen(name)==app.config.resolve_bytes&&
+        !memcmp(name,app.config.resolve_name,app.config.resolve_bytes));
+    ++net_resolves;resolve_done=done;resolve_context=ctx;
+}
+static struct net_sock *sock_open(unsigned peer,uint32_t tx_size,uint32_t rx_size)
+{
+    assert(!net_open);
+    struct net_sock *s=calloc(1,sizeof(*s));assert(s&&(s->tx=calloc(tx_size,1))&&(s->rx=calloc(rx_size,1)));
+    ss_kernel_init(&s->k,&s->sh,s->tx,tx_size,s->rx,rx_size);s->peer=peer;++net_moves;
+    return net_open=s;
+}
+struct net_sock *net_udp_open(struct net *n,uint16_t port,const struct net_sock_opts *o)
+{assert(n==&fake_net&&!port&&!o);return sock_open(PEER_DISCOVERY,1u<<20,1u<<20);}
+struct net_sock *net_tcp_connect(struct net *n,uint32_t addr,uint16_t port,const struct net_sock_opts *o,uint64_t now)
+{
+    /* The exchange's rings: 2 MiB each way (radio.c owner_serve). */
+    assert(n==&fake_net&&o&&o->tx_size==2u<<20&&o->rx_size==2u<<20&&now==time_us);
+    const unsigned peer=addr==ipv4(lan_address)&&port==LAN_PORT?PEER_LOCAL:addr==ipv4(answer)&&port==DATA_PORT?PEER_HTTP:0u;
+    assert(peer);return sock_open(peer,o->tx_size,o->rx_size);
+}
+struct ss_shared *net_sock_shared(struct net_sock *s,uint8_t **tx,uint8_t **rx)
+{assert(s&&s==net_open);*tx=s->tx;*rx=s->rx;return &s->sh;}
+void net_notify(struct net *n,struct net_sock *s){assert(n==&fake_net&&s&&s==net_open);++net_notifies;}
+/* The fake's streams have no TCP connection behind them; the timeline's TCP counts, which would read one, are off. */
+struct stcp_conn *net_sock_tcp(struct net_sock *s){assert(s&&s==net_open);return NULL;}
+void stcp_info(const struct stcp_conn *c,struct stcp_info *out){(void)c;(void)out;assert(0);}
+static size_t rx_room(const struct net_sock *s){return s->k.rx_size-(size_t)(s->k.rx_prod-s->k.rx_seen);}
+static void rx_put(struct net_sock *s,const void *p,size_t n)
+{assert(n<=rx_room(s));ss_ring_write(s->rx,s->k.rx_size,s->k.rx_prod,p,n);s->k.rx_prod+=n;++net_moves;}
+/* The client's next bytes on the stream, at most n of them. */
+static size_t tx_take(struct net_sock *s,uint8_t *p,size_t n)
+{
+    const size_t ready=(size_t)(s->k.tx_seen-s->k.tx_cons);if(n>ready)n=ready;
+    ss_ring_read(s->tx,s->k.tx_size,s->k.tx_cons,p,n);s->k.tx_cons+=n;if(n)++net_moves;
+    return n;
+}
+static void discovery_step(struct net_sock *s)
+{
+    while(s->k.tx_seen-s->k.tx_cons>=SS_RECORD_HEADER){
+        uint8_t h[SS_RECORD_HEADER],p[64];
+        ss_ring_read(s->tx,s->k.tx_size,s->k.tx_cons,h,sizeof(h));
+        const size_t len=(size_t)(h[0]|h[1]<<8);
+        assert(len<=sizeof(p)&&s->k.tx_seen-s->k.tx_cons>=SS_RECORD_HEADER+len);
+        ss_ring_read(s->tx,s->k.tx_size,s->k.tx_cons+SS_RECORD_HEADER,p,len);s->k.tx_cons+=SS_RECORD_HEADER+len;++net_moves;
+        const uint32_t to=(uint32_t)h[4]|(uint32_t)h[5]<<8|(uint32_t)h[6]<<16|(uint32_t)h[7]<<24;
+        /* The ask: a broadcast to the peer's port naming the run. */
+        assert((unsigned)(h[2]|h[3]<<8)==LAN_PORT&&to==0xffffffffu&&len==LAN_NAMED_BYTES&&
+            !memcmp(p,"sunstone-lan-peer?",18)&&!memcmp(p+18,&lan_run,8));
+        ++lan_asks;
+        if(lan_variant==LAN_NONE||(lan_asks<2&&lan_variant!=LAN_OTHER_RUN))continue;
+        const uint32_t from=ipv4(lan_address);
+        uint8_t a[SS_RECORD_HEADER+LAN_NAMED_BYTES]={LAN_NAMED_BYTES,0,LAN_PORT&255u,LAN_PORT>>8,
+            (uint8_t)from,(uint8_t)(from>>8),(uint8_t)(from>>16),(uint8_t)(from>>24)};
+        memcpy(a+8,"sunstone-lan-peer!",18);memcpy(a+26,lan_variant==LAN_OTHER_RUN?&lan_other_run:&lan_run,8);
+        rx_put(s,a,sizeof(a));
+    }
+}
+/* The HTTP server: the request must arrive whole and in order; then the response, each chunk once the client has read
+ * the last: 5 bytes, the header less its last 2, then full payloads. DATA_TIMEOUT's server stops after two chunks. */
+static void http_take(struct net_sock *s)
+{
+    uint8_t b[SUNSTONE_NET_BYTES];size_t n;
+    while((n=tx_take(s,b,sizeof(b))))for(size_t i=0;i<n;++i){
+        assert(data_request_seen<app.config.data_request_bytes&&b[i]==(uint8_t)app.config.data_request[data_request_seen]);
+        ++data_request_seen;
+    }
+}
+static void http_step(struct net_sock *s)
+{
+    http_take(s);
+    if(data_request_seen<app.config.data_request_bytes||data_offset==data_response_bytes||s->k.rx_prod!=s->k.rx_seen||
+       (data_variant==DATA_TIMEOUT&&data_chunk==2))return;
+    unsigned want=data_chunk==0?5u:data_chunk==1?data_header_bytes-7u:SUNSTONE_NET_BYTES;
+    if(want>data_response_bytes-data_offset)want=data_response_bytes-data_offset;
+    rx_put(s,data_response+data_offset,want);data_offset+=want;++data_chunk;
+}
+/* The peer's TCP stream, by what it expects next. */
+enum {LOCAL_GO,LOCAL_UP,LOCAL_REPORT,LOCAL_DOWN,LOCAL_ACK,LOCAL_FRAMES};
+static unsigned local_state;
+static void local_byte(uint8_t b)
+{
+    switch(local_state){
+    case LOCAL_UP:
+        if(!b){++lan_up;break;}
+        /* The end byte reached the stack once the duration had passed, and not much later. */
+        assert(b=='E'&&lan_end_at>=lan_go_at+LAN_UP_MS*1000u&&lan_end_at<lan_go_at+LAN_UP_MS*1000u+1000u);
+        ++lan_ends;lan_end_at=0;lan_report_at=0;local_state=LOCAL_REPORT;break;
+    case LOCAL_REPORT:
+        lan_report[lan_report_at++]=b;
+        if(lan_report_at<LAN_REPORT_BYTES)break;
+        /* No Wi-Fi worker answers in this model: the report is empty. */
+        assert(!memcmp(lan_report,"SSTA",4));for(unsigned i=4;i<LAN_REPORT_BYTES;++i)assert(!lan_report[i]);
+        ++lan_reports;local_state=lan_go<BOARD_RADIO_LAN_UPLOADS?LOCAL_GO:LOCAL_DOWN;break;
+    case LOCAL_ACK:assert(b=='D'&&lan_reports==BOARD_RADIO_LAN_UPLOADS&&lan_down==4194304u);lan_acks=1;local_state=LOCAL_FRAMES;break;
+    case LOCAL_FRAMES:
+        if(lan_frame_at<16)lan_head[lan_frame_at]=b;else assert(!b);
+        if(++lan_frame_at<LAN_FRAME_BYTES)break;
         {
-            assert(q->bytes==(100000u-lan_frame_at<SUNSTONE_NET_BYTES?100000u-lan_frame_at:SUNSTONE_NET_BYTES));
-            const unsigned take=q->bytes>1000?1000u:q->bytes;
-            for(unsigned i=0;i<take;++i){
-                if(lan_frame_at+i<16)lan_head[lan_frame_at+i]=q->payload[i];else assert(!q->payload[i]);
-            }
-            if(lan_variant==LAN_SKIP&&lan_frames==3&&!lan_jumped){time_us+=100000;lan_jumped=1;}
-            lan_frame_at+=take;r->stack_result=(int)take;
-            if(lan_frame_at==100000u){
-                uint32_t head[4];memcpy(head,lan_head,16);
-                assert(head[0]==0x52465353u&&(int)head[1]>lan_last_slot&&head[3]>=lan_skipped&&
-                    head[3]-lan_skipped==head[1]-(uint32_t)(lan_last_slot+1));
-                lan_last_slot=(int)head[1];lan_skipped=head[3];lan_frame_at=0;++lan_frames;
-            }
+            uint32_t head[4];memcpy(head,lan_head,16);
+            assert(head[0]==0x52465353u&&(int)head[1]>lan_last_slot&&head[3]>=lan_skipped&&
+                head[3]-lan_skipped==head[1]-(uint32_t)(lan_last_slot+1));
+            lan_last_slot=(int)head[1];lan_skipped=head[3];lan_frame_at=0;++lan_frames;
         }
         break;
-    case SUNSTONE_NET_RECEIVE:
-        if(q->handle==9){
-            assert(q->timeout==500);
-            if(lan_variant==LAN_NONE||(lan_asks<2&&lan_variant!=LAN_OTHER_RUN)){
-                r->result=SUNSTONE_NET_TIMEOUT;r->stack_result=-11;break;}
-            memcpy(r->address,lan_address,4);r->port=41730;memcpy(r->payload,"sunstone-lan-peer!",18);
-            memcpy(r->payload+18,lan_variant==LAN_OTHER_RUN?&lan_other_run:&lan_run,8);r->bytes=26;
-            r->stack_result=26;break;
-        }
-        if(lan_go<BOARD_RADIO_LAN_UPLOADS&&lan_reports==lan_go){
-            assert(q->bytes==1&&lan_up==lan_go*4194304u);
-            r->payload[0]=lan_variant==LAN_BAD_GO?'X':'G';r->bytes=1;r->stack_result=1;++lan_go;break;}
-        {
-            assert(lan_up==BOARD_RADIO_LAN_UPLOADS*4194304u&&lan_reports==BOARD_RADIO_LAN_UPLOADS&&q->bytes==SUNSTONE_NET_BYTES);
-            const unsigned want=4194304u-lan_down<SUNSTONE_NET_BYTES?4194304u-lan_down:SUNSTONE_NET_BYTES;
-            r->bytes=(uint16_t)want;r->stack_result=(int)want;lan_down+=want;
-            /* The peer ends its download with one nonzero byte; every byte before it is zero. */
-            if(lan_down==4194304u)r->payload[want-1u]='E';
-        }
-        break;
-    default:assert(!"local request");
+    default:assert(!"the peer expects no bytes while it sends");
     }
-    return 1;
 }
-static int data_receive(struct sunstone_net_reply *r)
+static void local_take(struct net_sock *s,size_t most)
 {
-    if(lan_submitted)return lan_receive(r);
-    if(data_held)return 0;
-    ++received;memset(r,0,sizeof(*r));r->ticket=copied_ticket;r->result=SUNSTONE_NET_OK;r->handle=7;
-    switch(copied_request.operation){
-    case SUNSTONE_NET_OPEN_TCP:break;
-    case SUNSTONE_NET_CONNECT:assert(!memcmp(copied_request.address,answer,4)&&copied_request.port==80);break;
-    case SUNSTONE_NET_SEND:
-        /* The first send takes ten bytes, the second the rest. */
-        r->stack_result=data_sent_bytes?copied_request.bytes:10;data_sent_bytes+=(unsigned)r->stack_result;break;
-    case SUNSTONE_NET_RECEIVE:{
-        assert(data_sent_bytes==app.config.data_request_bytes);
-        if(data_variant==DATA_TIMEOUT&&data_chunk==2){r->result=SUNSTONE_NET_TIMEOUT;r->stack_result=-11;break;}
-        unsigned want=data_chunk==0?5u:data_chunk==1?data_header_bytes-7u:SUNSTONE_NET_BYTES;
-        if(want>data_response_bytes-data_offset)want=data_response_bytes-data_offset;
-        assert(want);memcpy(r->payload,data_response+data_offset,want);r->bytes=(uint16_t)want;r->stack_result=(int)want;
-        data_offset+=want;++data_chunk;break;}
-    case SUNSTONE_NET_CLOSE:++data_closes;break;
-    default:assert(!"data request");
+    uint8_t b[LINK_BYTES];size_t n;
+    while(most&&(n=tx_take(s,b,most<sizeof(b)?most:sizeof(b)))){
+        if(lan_variant==LAN_SKIP&&local_state==LOCAL_FRAMES&&lan_frames==3&&!lan_jumped){time_us+=100000;lan_jumped=1;}
+        for(size_t i=0;i<n;++i)local_byte(b[i]);
+        most-=n;
     }
-    return 1;
 }
-int sunstone_net_receive(struct sunstone_net *s,struct sunstone_net_reply *r,TickType_t wait)
+static void local_step(struct net_sock *s)
 {
- if(app.config.address){
-    assert(s==&app.session.sockets&&!wait);
-    if(copied_request.operation!=SUNSTONE_NET_RESOLVE)return data_receive(r);
-    if(address_reply<0)return 0;
-    ++received;memset(r,0,sizeof(*r));r->ticket=copied_ticket;r->result=(enum sunstone_net_result)address_reply;
-    if(address_reply==SUNSTONE_NET_OK)memcpy(r->address,answer,4);
-    return 1;
- }
- assert(s==&app.session.sockets&&wait==(client_model?0:3));++received;memset(r,0,sizeof(*r));
- r->ticket=copied_ticket;r->result=client_model?SUNSTONE_NET_OK:SUNSTONE_NET_LINK_LOST;r->handle=5;
- if(client_model==2){
-    r->handle=copied_request.operation==SUNSTONE_NET_OPEN_TCP?5:copied_request.handle;
-    if(copied_request.operation==SUNSTONE_NET_ACCEPT){r->handle=6;r->port=60000;memcpy(r->address,app.startup_profile->peer_address,4);
-        if(listener_variant==1)r->address[0]^=1;
-        if(listener_variant==2)r->result=SUNSTONE_NET_TIMEOUT;
+    /* When each upload's end byte reached the stack: the first nonzero byte after the go message, found as the bytes
+     * enter the TX ring; the peer reads it later, behind the link's backlog. */
+    for(;s->scanned<s->k.tx_seen;++s->scanned){
+        uint8_t b;ss_ring_read(s->tx,s->k.tx_size,s->scanned,&b,1);
+        if(b&&local_state==LOCAL_UP&&!lan_end_at)lan_end_at=time_us;
     }
-    if(copied_request.operation==SUNSTONE_NET_RECEIVE&&listener_variant==3)r->result=SUNSTONE_NET_ADDRESS_LOST;
-    if(copied_request.operation==SUNSTONE_NET_CLOSE){
-        assert(copied_request.handle==(listener_closes?5u:6u)&&!atomic_load(&app.client_status));++listener_closes;
+    if(s->k.tx_seen-s->k.tx_cons==s->k.tx_size){++net_full_passes;if(local_state==LOCAL_FRAMES)++stream_full_passes;}
+    if(lan_variant==LAN_STALL&&local_state==LOCAL_FRAMES&&lan_frames==3&&!lan_stall_until)lan_stall_until=time_us+LAN_STALL_US;
+    if(time_us>=lan_stall_until)local_take(s,LINK_BYTES);
+    if(local_state==LOCAL_GO&&s->k.rx_prod==s->k.rx_seen){
+        const uint8_t go[LAN_GO_BYTES]={lan_variant==LAN_BAD_GO?'X':'G',(uint8_t)LAN_UP_MS,(uint8_t)(LAN_UP_MS>>8)};
+        const unsigned n=!lan_go&&!lan_go_part?1u:LAN_GO_BYTES-lan_go_part; /* the first message in two parts */
+        rx_put(s,go+lan_go_part,n);lan_go_part+=n;
+        if(lan_go_part==LAN_GO_BYTES){lan_go_part=0;++lan_go;lan_go_at=time_us;local_state=LOCAL_UP;}
     }
- }
- uint16_t moved=copied_request.bytes<2?copied_request.bytes:2;
- if(exchange_timeouts&&(copied_request.operation==SUNSTONE_NET_SEND||copied_request.operation==SUNSTONE_NET_RECEIVE)){
-    unsigned *count=copied_request.operation==SUNSTONE_NET_SEND?&timed_sends:&timed_receives;
-    if(++*count<=2){r->result=SUNSTONE_NET_TIMEOUT;moved=(uint16_t)(*count-1);}
- }
- if(client_model==4&&copied_request.operation==SUNSTONE_NET_CONNECT)r->result=SUNSTONE_NET_TIMEOUT;
- if(client_model&&copied_request.operation==SUNSTONE_NET_SEND)r->stack_result=moved;
- if(client_model&&copied_request.operation==SUNSTONE_NET_RECEIVE){
-    r->bytes=moved;memcpy(r->payload,app.startup_profile->response+app.client_received,moved);
- }return 1;
+    /* The download: zero bytes, the last one nonzero. */
+    static const uint8_t zeros[65536];
+    while(local_state==LOCAL_DOWN&&rx_room(s)){
+        size_t n=4194304u-lan_down;if(n>rx_room(s))n=rx_room(s);if(n>sizeof(zeros))n=sizeof(zeros);
+        rx_put(s,zeros,n);lan_down+=(unsigned)n;
+        if(lan_down==4194304u){ss_ring_write(s->rx,s->k.rx_size,s->k.rx_prod-1u,"E",1);local_state=LOCAL_ACK;}
+    }
 }
+/* One pass of the network task. */
+static void network_task_pass(struct a733_radio_session *session)
+{
+    const struct aic8800_netdev *d=&session->netdev;
+    if(!d->initialized||d->parked)return;
+    if(resolve_done&&resolver>=0){
+        void (*done)(void *,uint32_t)=resolve_done;resolve_done=NULL;++net_moves;done(resolve_context,resolver?ipv4(answer):0u);}
+    struct net_sock *s=net_open;
+    if(!s)return;
+    ss_kernel_awake(&s->k);
+    const uint64_t tx=s->k.tx_seen,rx=s->k.rx_seen;
+    assert(ss_kernel_read(&s->k));
+    if(s->k.tx_seen!=tx||s->k.rx_seen!=rx)++net_moves;
+    /* A stream's handshake completes in the pass after its connect. */
+    if(s->peer==PEER_DISCOVERY)discovery_step(s);
+    else if(!s->connected){s->connected=1;s->k.status|=SS_ST_CONNECTED;++net_moves;}
+    else if(s->peer==PEER_HTTP)http_step(s);else local_step(s);
+    (void)ss_kernel_publish(&s->k);
+    /* Sleeping: the client's next publication calls net_notify. */
+    (void)ss_kernel_sleep(&s->k);
+}
+void net_sock_close(struct net_sock *s)
+{
+    assert(s&&s==net_open);
+    /* A stream socket sends what its TX ring holds, then its FIN: the far end reads the rest and the stream's end. */
+    assert(ss_kernel_read(&s->k));
+    if(s->peer==PEER_LOCAL)local_take(s,SIZE_MAX);
+    else if(s->peer==PEER_HTTP)http_take(s);
+    assert(s->k.tx_seen==s->k.tx_cons);
+    if(s->peer==PEER_HTTP)++data_closes;else ++lan_closes;
+    free(s->tx);free(s->rx);free(s);net_open=NULL;++net_moves;
+}
+/* The client task's pass. */
+static int client_poll(void)
+{const TaskHandle_t owner=task;task=client_task;const int r=board_radio_client_poll(&app);task=owner;return r;}
+/* Both tasks until the client's exchange ends: each round advances the clock 10 us and runs the client's pass, then the
+ * owner's poll with the network task's pass. A round in which neither changed anything waits, as board_radio_client_wait
+ * and the owner do, for the earliest timer: the pending operation's bound (net_until), the frame stream's next slot
+ * (lan_until) or a stalled peer's return. Each answer the discovery waits for is bounded by LAN_ANSWER_US from its
+ * request. tx_waits counts the rounds that ended with the client waiting for room in the TX ring. */
+static void exchange(unsigned limit)
+{
+    const unsigned parks=park_calls;uint64_t asked=0;
+    for(unsigned rounds=0;!atomic_load(&app.data_done);){
+        assert(++rounds<limit);time_us+=10;
+        if(data_variant==DATA_DEADLINE&&app.data_step==4&&app.data.receives==1)time_us=3000000; /* the client's bound */
+        const uint64_t before[5]={app.net_number,app.lan_step,app.data_step,app.client_pending,net_moves};
+        assert(client_poll()==0);
+        if(app.lan_step==LAN_ANSWER&&before[1]!=LAN_ANSWER)asked=time_us;
+        if(app.net_wait==SS_WAIT_TX)++tx_waits;
+        if(!atomic_load(&app.data_done))assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&park_calls==parks);
+        const uint64_t after[5]={app.net_number,app.lan_step,app.data_step,app.client_pending,net_moves};
+        if(memcmp(before,after,sizeof(before))||atomic_load(&app.data_done))continue;
+        uint64_t until=app.client_pending?app.net_until:app.lan_until;
+        assert(until>time_us&&(app.lan_step!=LAN_ANSWER||until==asked+LAN_ANSWER_US));
+        if(lan_stall_until>time_us&&lan_stall_until<until)until=lan_stall_until;
+        time_us=until;
+    }
+}
+#endif
 static int admission(void *p,const struct a733_radio_platform_config *c,const struct a733_clock_token *t)
 {(void)p;(void)c;(void)t;return 0;}
 int main(void)
@@ -515,15 +631,15 @@ int main(void)
         .firmware_bytes={1708,28468,23272,341260}};
     memcpy(admitted.chip_id,id.words,sizeof(admitted.chip_id));
     uint8_t digest[32];storage_digest_bytes(&admitted,sizeof(admitted),digest);
-    assert(startup_profile_valid(&admitted,digest,&id));
-    digest[0]^=1;assert(!startup_profile_valid(&admitted,digest,&id));digest[0]^=1;
-    struct board_radio_chip_id wrong=id;wrong.words[0]^=1;assert(!startup_profile_valid(&admitted,digest,&wrong));
-    admitted.entropy_evidence[0]=0;storage_digest_bytes(&admitted,sizeof(admitted),digest);
-    assert(!startup_profile_valid(&admitted,digest,&id));admitted.entropy_evidence[0]=3;
-    admitted.ce.configure_health=1;storage_digest_bytes(&admitted,sizeof(admitted),digest);
-    assert(!startup_profile_valid(&admitted,digest,&id));admitted.ce.configure_health=0;
-    admitted.firmware_address[1]=admitted.firmware_address[0];storage_digest_bytes(&admitted,sizeof(admitted),digest);
-    assert(!startup_profile_valid(&admitted,digest,&id));
+    /* The full-station profile (versions 3 to 6, a client or listener TCP exchange) is refused at admission: its exchanges
+     * ran on a socket service that no longer exists. A profile of that version is refused even when it is complete and
+     * its digest is right, and the supervised uploads are refused too. */
+    for(uint32_t version=BOARD_RADIO_PROFILE_VERSION;version<=BOARD_RADIO_PROFILE_LISTENER_SUPERVISED_VERSION;++version){
+        struct board_radio_profile full=admitted;full.version=version;
+        if(version>=BOARD_RADIO_PROFILE_LISTENER_VERSION){full.tcp_mode=1;full.peer_address[0]=10;}
+        storage_digest_bytes(&full,sizeof(full),digest);
+        assert(!startup_profile_valid(&full,digest,&id));
+    }
     shared.used=1;source.engine=&engine;engine.binding.registry=&shared.clocks;
     atomic_init(&recovery_state,1);
     struct board_radio_config c={.shared=&shared,.chip_id=&id,.admit=admission,.recovery_state=&recovery_state,
@@ -535,9 +651,7 @@ int main(void)
     c.chip_id=NULL;assert(!board_radio_init(&app,&c)&&!app.self);c.chip_id=&id;
     c.security.beacon_record=7;assert(!board_radio_init(&app,&c)&&!app.self);c.security.beacon_record=8;
     assert(board_radio_init(&app,&c));assert(!board_radio_init(&app,&c));
-    struct sunstone_net_request request={.timeout=3};uint64_t ticket=0;
-    struct sunstone_net_reply reply;
-    assert(!board_radio_submit(&app,&request,&ticket));scheduler=taskSCHEDULER_RUNNING;
+    scheduler=taskSCHEDULER_RUNNING;
     task=(TaskHandle_t)(uintptr_t)2;assert(board_radio_poll(&app)==BOARD_RADIO_INVALID&&!entropy_calls);
     task=c.session.owner_task;
     app.session.dispatcher.initialized=1;
@@ -546,38 +660,25 @@ int main(void)
     assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&security_calls==1&&app.stage==CONNECTING);
     boundary=1;assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==SECURING);
     app.session.wifi.link=AIC8800_WIFI_SECURED;app.session.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
-    assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&network_calls==1);
-    assert(board_radio_poll(&app)==BOARD_RADIO_NETWORK);
-    assert(board_radio_submit(&app,&request,&ticket)&&ticket==42&&submitted==1);
-    struct board_radio_profile profile={.client_deadline_us=9500,.client_timeout_ticks=3,
-        .peer_port=80,.request_bytes=4,.response_bytes=4,.request={1,2,3,4},.response={5,6,7,8}};
-    app.startup_profile=&profile;app.config.network.clients[0]=(TaskHandle_t)(uintptr_t)2;
-    task=app.config.network.clients[0];client_model=1;
-    unsigned iteration=0;
-    while(board_radio_client_poll(&app)==0)assert(++iteration<15);
-    assert(app.client_stage==5&&app.client_sent==4&&app.client_received==4&&
-        copied_request.operation==SUNSTONE_NET_CLOSE&&app.client_handle==5);
-    unsigned verified=0;assert(board_radio_client_result(&app,&verified)==1&&verified==4);
-    /* SEND and RECEIVE timeouts during a link loss repeat within the client
-     * deadline and keep their late bytes; a CONNECT timeout stays terminal. */
-    app.client_stage=0;app.client_sent=app.client_received=0;atomic_store(&app.client_status,0);
-    exchange_timeouts=1;iteration=0;
-    while(board_radio_client_poll(&app)==0)assert(++iteration<25);
-    assert(app.client_stage==5&&app.client_sent==4&&app.client_received==4&&timed_sends==4&&timed_receives==4);
-    assert(board_radio_client_result(&app,&verified)==1&&verified==4);
-    exchange_timeouts=0;client_model=4;app.client_stage=0;app.client_sent=app.client_received=0;
-    atomic_store(&app.client_status,0);iteration=0;
-    while(board_radio_client_poll(&app)==0)assert(++iteration<5);
-    assert(copied_request.operation==SUNSTONE_NET_CONNECT&&atomic_load(&app.client_status)==2&&atomic_load(&app.failed));
-    atomic_store(&app.failed,0);atomic_store(&recovery_state,1);
-    client_model=0;task=c.session.owner_task;
     uint64_t progress=0,deadline=0;app.session.transport.completed_transfers=3;
+#ifdef SUNSTONE_A733_RADIO_IRQ
+    /* The authorized station starts the network task with the qualified source's words, and its poll reports the
+     * network once the session runs it and holds an address. */
+    assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&network_calls==1&&app.stage==ONLINE&&start_words[3]==0x5a5a5a5au);
+    session_result=A733_SESSION_NETWORK;
     assert(board_radio_poll(&app)==BOARD_RADIO_NETWORK);
     assert(board_radio_watchdog(&app,&progress,&deadline)==1&&progress==3&&deadline==9000);
+#else
+    /* Without the radio's interrupt the session refuses the network: the station stays authorized, bounded by the
+     * handshake's deadline. */
+    assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&!network_calls&&app.stage==SECURING);
+    assert(board_radio_watchdog(&app,&progress,&deadline)==1&&progress==3&&deadline==2100);
+#endif
+    /* A full station has no client exchange: its TCP profiles ran on the old network service. */
+    task=(TaskHandle_t)(uintptr_t)2;assert(board_radio_client_poll(&app)==-1);task=c.session.owner_task;
     entropy_failed=1;unsigned calls=session_calls;
     assert(board_radio_poll(&app)==BOARD_RADIO_RETAINED&&session_calls==calls&&retained==1);
-    assert(!board_radio_submit(&app,&request,&ticket));
-    assert(board_radio_receive(&app,&reply,3)&&reply.result==SUNSTONE_NET_LINK_LOST);
+    session_result=A733_SESSION_MANAGEMENT;
     assert(board_radio_watchdog(&app,&progress,&deadline)==-1&&board_radio_completed_transfers(&app)==0);
     unsigned polls=entropy_calls;assert(board_radio_poll(&app)==BOARD_RADIO_RETAINED&&entropy_calls==polls&&entropy_retains==2);
     unsigned expected=1;assert(!atomic_compare_exchange_strong(&recovery_state,&expected,3));
@@ -879,17 +980,20 @@ int main(void)
                 }
             }
         }
-        /* The address stage: after authorization the network starts with DHCP once the transport admits it and the IP task
-         * has pre-drawn words, the client submits one resolve, and the owner takes a held lease offline through the fence
-         * and stops at SCANNED with the address section last in the record. */
+        /* The address stage: after authorization the network starts with DHCP once the transport admits it and the owner
+         * holds the four words of the network task's secret, the client resolves one name through the network task, and
+         * the owner parks the network through the fence and stops at SCANNED with the address section last in the record.
+         * Only the event-driven owner runs the network task; the board image refuses the stage. */
         {
             struct board_radio_config addr=assoc;addr.address=1;addr.address_timeout_us=2000;addr.resolve_name="example.com";
-            addr.resolve_bytes=11;addr.resolve_timeout=40;addr.network.clients[0]=task;addr.network.bootstrap=task;
-            addr.network.network=(struct aic8800_network_config){.dhcp=1,.entropy_record=9,.tx_timeout=5,.queue_timeout=5,
-                .address_timeout=5,.lease_cap=10};
+            addr.resolve_bytes=11;addr.resolve_timeout=40;addr.network.clients[0]=client_task;addr.network.bootstrap=task;
+            addr.network.network=(struct aic8800_network_config){.dhcp=1,.entropy_record=9,.tx_timeout=5,.address_timeout=5};
+            a733_radio_report_release(&app.report);memset(&app,0,sizeof(app));report_used=0;scheduler=taskSCHEDULER_NOT_STARTED;
+#ifndef SUNSTONE_A733_RADIO_IRQ
+            assert(!board_radio_init(&app,&addr)&&!app.self);
+#else
             /* Refused: without association, without DHCP, without a name, with a name longer than the network takes. */
             struct board_radio_config bad=addr;bad.associate=0;
-            a733_radio_report_release(&app.report);memset(&app,0,sizeof(app));report_used=0;scheduler=taskSCHEDULER_NOT_STARTED;
             assert(!board_radio_init(&app,&bad));memset(&app,0,sizeof(app));
             bad=addr;bad.network.network.dhcp=0;assert(!board_radio_init(&app,&bad));memset(&app,0,sizeof(app));
             bad=addr;bad.resolve_bytes=0;assert(!board_radio_init(&app,&bad));memset(&app,0,sizeof(app));
@@ -901,8 +1005,8 @@ int main(void)
                 a733_radio_report_release(&app.report);
                 memset(&app,0,sizeof(app));report_used=0;scheduler=taskSCHEDULER_NOT_STARTED;atomic_store(&recovery_state,1);
                 platform_steps=0;entropy_is_ready=0;entropy_is_failed=0;scan_events_left=0;scan_finished=0;abort_model=0;
-                ce_bytes=0;ce_draws=0;network_admit=0;address_reply=-1;net_has_address=1;net_offline_ok=1;park_ok=1;
-                unsigned nets=network_calls,subs=submitted,offline_calls=net_offline_calls,events=net_events;
+                ce_bytes=0;ce_draws=0;network_admit=0;resolver=-1;resolve_done=NULL;net_has_address=1;park_ok=1;
+                unsigned nets=network_calls,parks=park_calls,resolves=net_resolves;
                 assert(board_radio_init(&app,&addr));scheduler=taskSCHEDULER_RUNNING;time_us=100;app.session.dispatcher.initialized=1;
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);scan_events_left=3;
                 (void)board_radio_poll(&app);scan_finished=1;(void)board_radio_poll(&app);entropy_is_ready=1;
@@ -920,34 +1024,38 @@ int main(void)
                 network_admit=1;
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&network_calls==nets+1&&
                     atomic_load(&app.network_started)&&app.operation_deadline==2500);
-                /* The IP task takes words in order; the owner tops the ring up from the reservoir. */
-                uint32_t word;struct aic8800_network_config *nc=&app.config.network.network;
-                assert(nc->random32(nc->entropy_context,&word)==1&&word==(0xa0u|0xa1u<<8|0xa2u<<16|0xa3u<<24));
-                assert(nc->sequence(nc->entropy_context,1,2,3,4,&word)==1&&atomic_load(&app.net_random_take)==2);
-                for(unsigned i=2;i<16;++i)assert(nc->random32(nc->entropy_context,&word)==1);
-                assert(!nc->random32(nc->entropy_context,&word)&&atomic_load(&app.net_random_short));
+                /* The network task took its secret's four words in the order the owner drew them; the owner tops the ring
+                 * up from the reservoir. */
+                for(unsigned i=0;i<ADDRESS_START_WORDS;++i)
+                    assert(start_words[i]==((0xa0u+4u*i)|(0xa1u+4u*i)<<8|(0xa2u+4u*i)<<16|(0xa3u+4u*i)<<24));
+                assert(atomic_load(&app.net_random_take)==ADDRESS_START_WORDS&&!atomic_load(&app.net_random_short));
                 ce_bytes=8;session_result=A733_SESSION_NETWORK;
-                /* The client submits one resolve for the stage's name. */
-                assert(board_radio_client_poll(&app)==0&&submitted==subs+1&&copied_request.operation==SUNSTONE_NET_RESOLVE&&
-                    app.client_pending);
-                assert(board_radio_client_poll(&app)==0&&submitted==subs+1); /* no reply yet */
-                /* The DHCP and DNS observation the network made, as the record takes it. */
-                struct aic8800_address_record *seen=&app.session.sockets.network.address_trace.record;
-                *seen=(struct aic8800_address_record){.flags=AIC8800_ADDRESS_PRIVATE|AIC8800_ADDRESS_OFFER_MATCH,.discovers=1,
-                    .offers=1,.requests=1,.acks=1,.queries=1,.responses=1,.ms_discover=250,.ms_offer=260,.ms_request=261,
-                    .ms_ack=270,.ms_query=300,.ms_response=320,.lease_seconds=86400,.answers=1,.dns_servers=2,.owner_cores=1};
-                /* The IP task's counts, which the record copies at the stage's end; empty wakes saturate. */
-                struct aic8800_network *ip=&app.session.sockets.network;
-                atomic_store(&ip->ip_wakes,70000);atomic_store(&ip->ip_empty_wakes,65536);atomic_store(&ip->ip_cores,4);
+                /* The client posts one resolve for the stage's name, which wakes the owner. */
+                unsigned wakes=owner_wakes;
+                assert(client_poll()==0&&app.client_pending&&app.net_posted&&app.net_q.operation==SUNSTONE_NET_RESOLVE&&
+                    owner_wakes==wakes+1);
+                const uint32_t number=app.net_number;
+                assert(client_poll()==0&&app.client_pending&&app.net_number==number); /* no answer yet */
+                /* The resolve waits in the owner for the lease, which brings the name server. */
+                net_has_address=0;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&net_resolves==resolves&&atomic_load(&app.net_op));
+                net_has_address=1;
+                /* The DHCP and DNS observation the network made, as the record takes it, and frames the data worker
+                 * refused, which the record saturates. */
+                struct aic8800_netdev *n=&app.session.netdev;
+                n->address_trace.record=(struct aic8800_address_record){.flags=AIC8800_ADDRESS_PRIVATE|AIC8800_ADDRESS_OFFER_MATCH,
+                    .discovers=1,.offers=1,.requests=1,.acks=1,.queries=1,.responses=1,.ms_discover=250,.ms_offer=260,
+                    .ms_request=261,.ms_ack=270,.ms_query=300,.ms_response=320,.lease_seconds=86400,.answers=1,.dns_servers=2,
+                    .owner_cores=1};
+                n->tx_refused=300;
                 if(kind==DEADLINE){
                     time_us=2499;assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE);
                     /* A session poll that returns BUSY on every pass (a shared lock or clock held elsewhere) does not hold the
                      * stage past its bound. The trail names the BUSY poll, the last credit reading (saturating at 31), the
-                     * frames sent and received since the owner's previous poll and the adapter's queue (each saturating at
-                     * 3), with bit 15 clear and the bound not yet passed; the next poll handled none. */
-                    struct aic8800_network *n=&app.session.sockets.network;
+                     * frames put on the bus and received since the owner's previous poll and the frames packed (each
+                     * saturating at 3), with bit 15 clear and the bound not yet passed; the next poll handled none. */
                     session_result=A733_SESSION_BUSY;trail_depth=3;app.session.transport.credit_read=70;view_rint=view_imask=0;
-                    n->tx_bus_completions+=20;n->rx_packets+=2;n->rx_dropped+=1;
+                    net_sent+=20;n->rx_frames+=2;n->rx_dropped+=1;
                     assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&app.operation_deadline==2500);
                     assert(board_radio_trail(&app)==(1u<<21|31u<<16|3u<<5|3u<<3|3u<<1));
                     /* The receive path's state: frames waiting in the chip (status 5, saturating at 7), the card interrupt
@@ -966,44 +1074,52 @@ int main(void)
                     assert(board_radio_trail(&app)==(1u<<21|31u<<16|3u<<1|1u));
                     trail_depth=0;app.session.transport.credit_read=0;view_rint=view_imask=1u<<16;
                     assert(app.report.has_address&&(app.report.address.flags&AIC8800_ADDRESS_DEADLINE)&&!app.report.address.result&&
-                        !(app.report.address.flags&AIC8800_ADDRESS_PUBLISHED)&&net_offline_calls==offline_calls);
+                        !(app.report.address.flags&AIC8800_ADDRESS_PUBLISHED)&&park_calls==parks);
                     session_result=A733_SESSION_MANAGEMENT;continue;
                 }
-                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&atomic_load(&app.net_random_put)==18);
-                address_reply=kind==FENCED?SUNSTONE_NET_OK:SUNSTONE_NET_ADDRESS_LOST;
-                assert(board_radio_client_poll(&app)==0&&!app.client_pending&&net_events==events+1&&
-                    atomic_load(&app.address_result)==(unsigned)address_reply+1u&&atomic_load(&app.address_resolved)==(kind==FENCED));
-                assert(board_radio_client_poll(&app)==0&&submitted==subs+1); /* one resolve only */
+                /* The owner hands the resolve to the network task, which answers in a later pass and wakes the client. */
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&atomic_load(&app.net_random_put)==18&&
+                    net_resolves==resolves+1);
+                resolver=kind==FENCED;wakes=client_wakes;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&client_wakes==wakes+1);
+                wakes=owner_wakes;
+                assert(client_poll()==0&&!app.client_pending&&owner_wakes==wakes+1&&
+                    atomic_load(&app.address_result)==(kind==FENCED?SUNSTONE_NET_OK:SUNSTONE_NET_IO)+1u&&
+                    atomic_load(&app.address_resolved)==(kind==FENCED));
+                assert(client_poll()==0&&app.net_number==number&&net_resolves==resolves+1); /* one resolve only */
                 if(kind==NO_LEASE){
+                    /* The lease is gone when the owner looks: the stage fails without the fence. */
                     net_has_address=0;
-                    assert(board_radio_poll(&app)==BOARD_RADIO_RETAINED&&net_offline_calls==offline_calls);
-                    assert(app.report.has_address&&app.report.address.result==SUNSTONE_NET_ADDRESS_LOST+1u&&
+                    assert(board_radio_poll(&app)==BOARD_RADIO_RETAINED&&park_calls==parks);
+                    assert(app.report.has_address&&app.report.address.result==SUNSTONE_NET_IO+1u&&
                         !(app.report.address.flags&(AIC8800_ADDRESS_PUBLISHED|AIC8800_ADDRESS_FENCED|AIC8800_ADDRESS_RESOLVED)));
                     session_result=A733_SESSION_MANAGEMENT;continue;
                 }
-                /* The fence: requested once, then awaited until the IP task has acknowledged it. */
+                /* The fence: requested on each pass until the network task has parked; the first request stops its passes. */
                 park_ok=0;
-                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&net_offline_calls==offline_calls+1);
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&park_calls==parks+1&&n->parked);
                 park_ok=1;session_result=A733_SESSION_MANAGEMENT;
-                assert(board_radio_poll(&app)==BOARD_RADIO_SCANNED&&app.stage==SCANNED&&net_offline_calls==offline_calls+1);
-                assert(board_radio_poll(&app)==BOARD_RADIO_SCANNED);
+                assert(board_radio_poll(&app)==BOARD_RADIO_SCANNED&&app.stage==SCANNED&&park_calls==parks+2);
+                assert(board_radio_poll(&app)==BOARD_RADIO_SCANNED&&park_calls==parks+2);
                 const struct a733_radio_report *done=board_radio_report(&app);const struct aic8800_address_record *a=&done->address;
+                /* The record's IP-task wakes and cores stay 0: the network runs on the owner. The resolve is the one DNS
+                 * lookup, and the refused frames saturate at 255. */
                 assert(done->has_address&&a->result==SUNSTONE_NET_OK+1u&&a->discovers==1&&a->acks==1&&a->ms_ack==270&&
-                    a->lease_seconds==86400&&a->dns_servers==2&&a->answers==1&&a->ip_wakes==70000&&a->ip_empty_wakes==65535&&
-                    a->ip_cores==4&&a->owner_cores==1&&
+                    a->lease_seconds==86400&&a->dns_servers==2&&a->answers==1&&!a->ip_wakes&&!a->ip_empty_wakes&&
+                    !a->ip_cores&&a->owner_cores==1&&a->dns_lookups==1&&a->tx_dropped==255&&
                     a->flags==(AIC8800_ADDRESS_PRIVATE|AIC8800_ADDRESS_OFFER_MATCH|AIC8800_ADDRESS_PUBLISHED|AIC8800_ADDRESS_FENCED|
-                        AIC8800_ADDRESS_RESOLVED|AIC8800_ADDRESS_ENTROPY_SHORT));
-                uint8_t encoded[1024];size_t n=a733_radio_report_encode(done,encoded,sizeof(encoded));
+                        AIC8800_ADDRESS_RESOLVED));
+                uint8_t encoded[1024];size_t bytes=a733_radio_report_encode(done,encoded,sizeof(encoded));
                 /* The owner's flow section follows the address section on every return that reached the network. */
-                assert(done->has_flow&&(encoded[38]&2u)&&!memcmp(encoded+n-80,&done->flow,80)&&done->flow.passes&&
+                assert(done->has_flow&&(encoded[38]&2u)&&!memcmp(encoded+bytes-80,&done->flow,80)&&done->flow.passes&&
                     (done->flow.in_use>>16&255u)==AIC8800_FRAME_CAP&&!done->flow.probe);
-                assert(n==a733_radio_report_bytes(done)&&(encoded[37]&64u)&&(encoded[37]&32u)&&!memcmp(encoded+n-80-64,a,64)&&
-                    !memcmp(encoded+n-80-64-sizeof(struct aic8800_transport_trace),&done->trace,sizeof(struct aic8800_transport_trace)));
+                assert(bytes==a733_radio_report_bytes(done)&&(encoded[37]&64u)&&(encoded[37]&32u)&&!memcmp(encoded+bytes-80-64,a,64)&&
+                    !memcmp(encoded+bytes-80-64-sizeof(struct aic8800_transport_trace),&done->trace,sizeof(struct aic8800_transport_trace)));
                 /* The answer's address is in neither the record nor the board object. */
-                for(size_t i=0;i+4<=n;++i)assert(memcmp(encoded+i,answer,4));
+                for(size_t i=0;i+4<=bytes;++i)assert(memcmp(encoded+i,answer,4));
                 for(size_t i=0;i+4<=sizeof(app);++i)assert(memcmp((const uint8_t *)&app+i,answer,4));
             }
-            session_result=A733_SESSION_MANAGEMENT;ce_bytes=0;address_reply=-1;
+            session_result=A733_SESSION_MANAGEMENT;ce_bytes=0;resolver=-1;
             /* The data stage: after a resolved address the client opens a TCP connection to it on port 80, sends the
              * request, receives the header and exactly the body's bytes, and closes; the owner waits for the exchange
              * before the fence, and the record's data section follows the address section. */
@@ -1022,14 +1138,14 @@ int main(void)
                 a733_radio_report_release(&app.report);
                 memset(&app,0,sizeof(app));report_used=0;scheduler=taskSCHEDULER_NOT_STARTED;atomic_store(&recovery_state,1);
                 platform_steps=0;entropy_is_ready=0;entropy_is_failed=0;scan_events_left=0;scan_finished=0;abort_model=0;
-                ce_bytes=0;ce_draws=0;network_admit=1;address_reply=-1;net_has_address=1;net_offline_ok=1;park_ok=1;
-                data_variant=variant;data_held=0;data_sent_bytes=0;data_offset=0;data_chunk=0;data_closes=0;
+                ce_bytes=0;ce_draws=0;network_admit=1;resolver=-1;resolve_done=NULL;net_has_address=1;park_ok=1;
+                data_variant=variant;data_request_seen=0;data_offset=0;data_chunk=0;data_closes=0;
                 int head=snprintf((char *)data_response,sizeof(data_response),"HTTP/1.1 %s\r\nContent-Length: 3000\r\n\r\n",
                     variant==DATA_STATUS?"404 Not Found":"200 OK");
                 data_header_bytes=(unsigned)head;
                 data_response_bytes=data_header_bytes+3000u+(variant==DATA_EXCESS?1u:0u);
                 for(unsigned i=data_header_bytes;i<data_response_bytes;++i)data_response[i]=(uint8_t)i;
-                unsigned offline_calls=net_offline_calls;
+                const unsigned parks=park_calls,notifies=net_notifies;
                 assert(board_radio_init(&app,&data));scheduler=taskSCHEDULER_RUNNING;time_us=100;app.session.dispatcher.initialized=1;
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);scan_events_left=3;
                 (void)board_radio_poll(&app);scan_finished=1;(void)board_radio_poll(&app);entropy_is_ready=1;
@@ -1038,40 +1154,40 @@ int main(void)
                 time_us=500;ce_bytes=64;
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&app.operation_deadline==5000000);
                 session_result=A733_SESSION_NETWORK;ce_bytes=8;
-                assert(board_radio_client_poll(&app)==0&&copied_request.operation==SUNSTONE_NET_RESOLVE);
-                address_reply=variant==DATA_CASES?SUNSTONE_NET_TIMEOUT:SUNSTONE_NET_OK;
-                assert(board_radio_client_poll(&app)==0&&atomic_load(&app.address_result)==(unsigned)address_reply+1u);
+                /* The resolve: posted, handed to the network task, answered, and taken by the client. */
+                assert(client_poll()==0&&app.net_q.operation==SUNSTONE_NET_RESOLVE);
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);resolver=variant!=DATA_CASES;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);
+                assert(client_poll()==0&&
+                    atomic_load(&app.address_result)==(variant==DATA_CASES?SUNSTONE_NET_IO:SUNSTONE_NET_OK)+1u);
                 if(variant<DATA_CASES){
-                    /* The open is submitted with the resolve's reply; the owner waits for the exchange. */
-                    assert(app.data_step==1&&copied_request.operation==SUNSTONE_NET_OPEN_TCP&&!memcmp(app.data_peer,answer,4));
-                    assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&net_offline_calls==offline_calls);
-                    unsigned polls=0;
-                    while(!atomic_load(&app.data_done)){
-                        assert(++polls<20);time_us+=10;
-                        if(variant==DATA_DEADLINE&&app.data_step==4&&data_chunk==1)time_us=3000000; /* the client's bound */
-                        assert(board_radio_client_poll(&app)==0);
-                    }
+                    /* The open is submitted with the resolve's answer; the owner waits for the exchange. */
+                    assert(app.data_step==1&&app.client_pending&&app.net_q.operation==SUNSTONE_NET_OPEN_TCP&&
+                        !memcmp(app.data_peer,answer,4));
+                    exchange(40);
                 }
                 assert(!atomic_load(&app.data_done)==(variant==DATA_CASES)&&!memcmp(app.data_peer,(uint8_t[4]){0},4));
-                /* The record takes the radio's last unicast rate and the adapter's drops, saturated at 255. */
-                app.session.data.rx_rate=108;app.session.sockets.network.rx_dropped=300;
+                /* The record takes the radio's last unicast rate and the network task's drops, saturated at 255. */
+                app.session.data.rx_rate=108;app.session.netdev.rx_dropped=300;
                 session_result=A733_SESSION_MANAGEMENT;
                 for(unsigned polls=0;app.stage!=SCANNED;++polls)assert(polls<4&&board_radio_poll(&app)!=BOARD_RADIO_RETAINED);
                 const struct a733_radio_report *done=board_radio_report(&app);struct a733_radio_data data_copy=done->data;
                 /* Every reported data section gives its rate in Mbit/s; the cases below compare the other flags. */
                 assert(!(data_copy.flags&A733_RADIO_DATA_RATE_MBIT)==!done->has_data);data_copy.flags&=(uint16_t)~A733_RADIO_DATA_RATE_MBIT;
                 const struct a733_radio_data *d=&data_copy;
-                assert(net_offline_calls==offline_calls+1&&done->has_address==1&&done->has_data==(variant!=DATA_CASES));
+                assert(park_calls==parks+1&&done->has_address==1&&done->has_data==(variant!=DATA_CASES));
                 if(variant==DATA_CASES)continue;
-                /* Every exchange ends through the close of its one socket. */
-                assert(data_closes==1&&d->step==6);
-                /* Chunks: 5 bytes, the header less its last 2, then full payloads: the header ends in the third. The
-                 * polls are 10 us apart: the connect's reply comes one poll after its submit, the first response bytes
-                 * three after the first send (the second send and the receive between). */
+                /* Every exchange ends through the close of its one socket. The client published its request while the
+                 * network task slept on the socket, which woke it (net_notify). */
+                assert(data_closes==1&&d->step==6&&!net_open&&net_notifies>notifies);
+                /* Reads: 5 bytes, the header less its last 2, then full payloads: the header ends in the third. The rounds
+                 * are 10 us apart: the connect's answer waits one round for the handshake, and the request goes in the
+                 * round after it; the first response bytes come one round after the request, the body three rounds after
+                 * them. */
                 switch(variant){
                 case DATA_COMPLETE:
                     assert(d->flags==A733_RADIO_DATA_COMPLETE&&!d->result&&d->status==200&&d->body_bytes==3000&&
-                        d->header_bytes==data_header_bytes&&d->receives==5&&d->us_connect==10&&d->us_first==30&&d->us_body==40&&
+                        d->header_bytes==data_header_bytes&&d->receives==5&&d->us_connect==20&&d->us_first==20&&d->us_body==40&&
                         d->rx_rate==108&&d->rx_dropped==255);
                     break;
                 case DATA_STATUS:
@@ -1082,8 +1198,8 @@ int main(void)
                     assert(d->flags==A733_RADIO_DATA_EXCESS&&!d->result&&d->status==200&&
                         d->body_bytes==2u*SUNSTONE_NET_BYTES-2u&&d->receives==5);
                     break;
-                case DATA_TIMEOUT:
-                    assert(d->flags==0&&d->result==SUNSTONE_NET_TIMEOUT+1u&&d->stack_result==-11&&!d->status&&
+                case DATA_TIMEOUT: /* the server stops after two chunks; the read's bound passes with nothing in the ring */
+                    assert(d->flags==0&&d->result==SUNSTONE_NET_TIMEOUT+1u&&!d->stack_result&&!d->status&&
                         d->header_bytes==data_header_bytes-2u&&d->receives==2);
                     break;
                 case DATA_DEADLINE:
@@ -1091,15 +1207,11 @@ int main(void)
                     break;
                 }
                 uint8_t encoded[1024];size_t n=a733_radio_report_encode(done,encoded,sizeof(encoded));
-                /* The event build also measures the exchange: its time split follows the data section. */
+                /* The event build measures the exchange: its time split follows the data section. The models never block
+                 * the owner in its online wait, so the waits stay zero; the window and its place in the record are what is
+                 * checked. */
                 const size_t t=done->has_timing?sizeof(done->timing):0;
-#ifdef SUNSTONE_A733_RADIO_IRQ
-                /* The models never block the owner in its online wait, so the waits stay zero; the window and its
-                 * place in the record are what is checked. */
                 assert(t&&!done->timing.irq_wakes&&!done->timing.other_wakes);
-#else
-                assert(!t);
-#endif
                 assert(done->has_flow&&(encoded[38]&2u)&&!memcmp(encoded+n-80,&done->flow,80));
                 assert(n==a733_radio_report_bytes(done)&&(encoded[37]&128u)&&(encoded[37]&64u)&&
                     encoded[8]==A733_RADIO_RESULT_VERSION&&!!(encoded[38]&1u)==!!t&&!memcmp(encoded+n-80-t,&done->timing,t)&&
@@ -1117,13 +1229,14 @@ int main(void)
                 a733_radio_report_release(&app.report);
                 memset(&app,0,sizeof(app));report_used=0;scheduler=taskSCHEDULER_NOT_STARTED;atomic_store(&recovery_state,1);
                 platform_steps=0;entropy_is_ready=0;entropy_is_failed=0;scan_events_left=0;scan_finished=0;abort_model=0;
-                ce_bytes=0;ce_draws=0;network_admit=1;address_reply=-1;net_has_address=1;net_offline_ok=1;park_ok=1;
-                data_variant=DATA_COMPLETE;data_held=0;data_sent_bytes=0;data_offset=0;data_chunk=0;data_closes=0;
+                ce_bytes=0;ce_draws=0;network_admit=1;resolver=-1;resolve_done=NULL;net_has_address=1;park_ok=1;
+                data_variant=DATA_COMPLETE;data_request_seen=0;data_offset=0;data_chunk=0;data_closes=0;
                 int head=snprintf((char *)data_response,sizeof(data_response),"HTTP/1.1 200 OK\r\nContent-Length: 3000\r\n\r\n");
                 data_header_bytes=(unsigned)head;data_response_bytes=data_header_bytes+3000u;
-                lan_variant=variant;lan_asks=lan_closes=lan_go=lan_up=lan_down=lan_acks=lan_frames=lan_frame_at=lan_reports=0;
-                lan_skipped=lan_jumped=0;lan_last_slot=-1;lan_submitted=0;
-                unsigned offline_calls=net_offline_calls;
+                lan_variant=variant;lan_asks=lan_closes=lan_go=lan_go_part=lan_ends=lan_down=lan_acks=lan_frames=lan_frame_at=lan_reports=0;
+                lan_up=lan_end_at=lan_stall_until=0;lan_skipped=lan_jumped=0;lan_last_slot=-1;local_state=LOCAL_GO;
+                net_full_passes=stream_full_passes=tx_waits=0;
+                const unsigned parks=park_calls;
                 assert(board_radio_init(&app,&local));scheduler=taskSCHEDULER_RUNNING;time_us=100;app.session.dispatcher.initialized=1;
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);scan_events_left=3;
                 (void)board_radio_poll(&app);scan_finished=1;(void)board_radio_poll(&app);entropy_is_ready=1;
@@ -1133,37 +1246,33 @@ int main(void)
                 time_us=500;ce_bytes=64;
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&app.operation_deadline==20000000);
                 session_result=A733_SESSION_NETWORK;ce_bytes=8;
-                assert(board_radio_client_poll(&app)==0&&copied_request.operation==SUNSTONE_NET_RESOLVE);
-                address_reply=SUNSTONE_NET_OK;
-                assert(board_radio_client_poll(&app)==0&&copied_request.operation==SUNSTONE_NET_OPEN_UDP&&app.lan_step==1);
-                /* The client runs to its end, the owner polling beside it; a client waiting for a frame slot sleeps
-                 * until it. */
-                unsigned polls=0;
-                while(!atomic_load(&app.data_done)){
-                    assert(++polls<200000);time_us+=10;
-                    const unsigned before=submitted;
-                    assert(board_radio_client_poll(&app)==0);
-                    if(submitted==before&&!app.client_pending&&!atomic_load(&app.data_done)){assert(app.lan_until>time_us);time_us=app.lan_until;}
-                    if(!atomic_load(&app.data_done))
-                        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&net_offline_calls==offline_calls);
-                }
-                assert(!memcmp(app.lan_peer,(uint8_t[4]){0},4)&&!memcmp(app.data_peer,(uint8_t[4]){0},4));
+                assert(client_poll()==0&&app.net_q.operation==SUNSTONE_NET_RESOLVE);
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);resolver=1;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);
+                assert(client_poll()==0&&app.net_q.operation==SUNSTONE_NET_OPEN_UDP&&app.net_posted&&app.lan_step==1);
+                /* The client runs to its end, the owner polling beside it. */
+                exchange(200000);
+                assert(!memcmp(app.lan_peer,(uint8_t[4]){0},4)&&!memcmp(app.data_peer,(uint8_t[4]){0},4)&&!net_open);
                 session_result=A733_SESSION_MANAGEMENT;
                 for(unsigned n=0;app.stage!=SCANNED;++n)assert(n<4&&board_radio_poll(&app)!=BOARD_RADIO_RETAINED);
                 const struct a733_radio_report *done=board_radio_report(&app);struct a733_radio_data data_copy=done->data;
                 /* Every reported data section gives its rate in Mbit/s; the cases below compare the other flags. */
                 assert(!(data_copy.flags&A733_RADIO_DATA_RATE_MBIT)==!done->has_data);data_copy.flags&=(uint16_t)~A733_RADIO_DATA_RATE_MBIT;
                 const struct a733_radio_data *d=&data_copy;
-                assert(net_offline_calls==offline_calls+1&&done->has_data&&d->step==6);
+                assert(park_calls==parks+1&&done->has_data&&d->step==6);
                 switch(variant){
-                case LAN_COMPLETE:case LAN_SKIP:
-                    /* Two asks, the discovery's close, the stream and the close; the record holds the download. */
-                    assert(lan_asks==2&&lan_closes==2&&lan_up==BOARD_RADIO_LAN_UPLOADS*4194304u&&lan_reports==BOARD_RADIO_LAN_UPLOADS&&lan_down==4194304u&&lan_acks==1&&
-                        !lan_frame_at);
+                case LAN_COMPLETE:case LAN_SKIP:case LAN_STALL:
+                    /* Two asks, the discovery's close, the stream and the close; the record holds the download. The
+                     * uploads outlasted the link: the TX ring filled, so sends were taken in part. */
+                    assert(lan_asks==2&&lan_closes==2&&lan_ends==BOARD_RADIO_LAN_UPLOADS&&lan_up&&net_full_passes&&
+                        lan_reports==BOARD_RADIO_LAN_UPLOADS&&lan_down==4194304u&&lan_acks==1&&!lan_frame_at);
                     assert(d->flags==(A733_RADIO_DATA_COMPLETE|A733_RADIO_DATA_LOCAL|A733_RADIO_DATA_ASKED|A733_RADIO_DATA_HEARD)&&!d->result&&!d->status&&
-                        !d->header_bytes&&d->body_bytes==4194304u&&d->receives==2850&&d->us_connect==10&&d->us_first&&d->us_body);
-                    /* Every slot is sent or skipped; LAN_SKIP's 100 ms jump skips the slots it covered. */
-                    assert(lan_last_slot==149&&lan_frames+lan_skipped==150&&(variant==LAN_SKIP?lan_skipped==2:!lan_skipped));
+                        !d->header_bytes&&d->body_bytes==4194304u&&d->receives==2850&&d->us_connect==20&&d->us_first&&d->us_body);
+                    /* Every slot is sent or skipped; LAN_SKIP's 100 ms jump skips the slots it covered. While LAN_STALL's
+                     * peer reads nothing the ring fills and the client waits for room; its frames, taken in part, arrive
+                     * whole, and the slots that passed meanwhile are skipped. */
+                    assert(lan_last_slot==149&&lan_frames+lan_skipped==150&&(variant==LAN_SKIP?lan_skipped==2&&!stream_full_passes:
+                        variant==LAN_STALL?lan_skipped&&stream_full_passes&&tx_waits:!lan_skipped&&!stream_full_passes));
                     break;
                 case LAN_NONE:
                     /* Four unanswered asks, the discovery's close, then the HTTP exchange in full. */
@@ -1180,18 +1289,17 @@ int main(void)
                         d->body_bytes==3000);
                     break;
                 }
-#ifdef SUNSTONE_A733_RADIO_IRQ
-                /* The local exchange's window is its download: the owner saw it open after the upload. */
+                /* The local exchange's window is its download: the owner saw it open after the last report, and the first
+                 * byte came once the peer had read the upload's backlog. */
                 assert(done->has_timing&&(variant==LAN_BAD_GO||variant==LAN_NONE||variant==LAN_OTHER_RUN||
-                    (done->timing.us_window>=d->us_body&&done->timing.us_window<d->us_body+1000u)));
-#endif
+                    (done->timing.us_window>=d->us_first+d->us_body&&done->timing.us_window<d->us_first+d->us_body+1000u)));
                 uint8_t encoded[1024];size_t n=a733_radio_report_encode(done,encoded,sizeof(encoded));
                 assert(n==a733_radio_report_bytes(done));
                 for(size_t i=0;i+4<=n;++i)assert(memcmp(encoded+i,lan_address,4)&&memcmp(encoded+i,answer,4));
                 for(size_t i=0;i+4<=sizeof(app);++i)assert(memcmp((const uint8_t *)&app+i,lan_address,4));
             }
-            lan_submitted=0;
-            session_result=A733_SESSION_MANAGEMENT;ce_bytes=0;address_reply=-1;
+            session_result=A733_SESSION_MANAGEMENT;ce_bytes=0;resolver=-1;
+#endif
         }
         scheduler=taskSCHEDULER_NOT_STARTED;
     }
@@ -1280,6 +1388,10 @@ int main(void)
         sp.client_timeout_ticks=0;sp.client_deadline_us=0;sp.association_timeout_us=1000;sp.bootstrap_deadline_us=500;
         uint8_t sd[32];storage_digest_bytes(&sp,sizeof(sp),sd);
         assert(board_radio_profile_scan_only(&sp));assert(board_radio_profile_network_valid(&sp));assert(startup_profile_valid(&sp,sd,&id));assert(!board_radio_profile_scan_only(&admitted));
+        /* A changed profile and a retained firmware span that overlaps another are refused. */
+        sd[0]^=1;assert(!startup_profile_valid(&sp,sd,&id));sd[0]^=1;
+        sp.firmware_address[1]=sp.firmware_address[0];storage_digest_bytes(&sp,sizeof(sp),sd);assert(!startup_profile_valid(&sp,sd,&id));
+        sp.firmware_address[1]=0x43020000;storage_digest_bytes(&sp,sizeof(sp),sd);assert(startup_profile_valid(&sp,sd,&id));
         sp.association_timeout_us=0;storage_digest_bytes(&sp,sizeof(sp),sd);assert(!startup_profile_valid(&sp,sd,&id));
         sp.association_timeout_us=1000;sp.tcp_mode=1;storage_digest_bytes(&sp,sizeof(sp),sd);assert(!startup_profile_valid(&sp,sd,&id));
         sp.tcp_mode=0;storage_digest_bytes(&sp,sizeof(sp),sd);
@@ -1290,6 +1402,10 @@ int main(void)
         assert(app.config.scan_timeout_us==1000&&app.startup_profile==&sp&&board_radio_report(&app)&&entropy_calls==entropy_at);
         a733_radio_report_release(&app.report);
     }
-    puts("PASS board radio: provider wiring, observed WPA2 checkpoints, copied sockets, repeated exchange timeouts, retained entropy fault and the scan-only staged service");
+    #ifdef SUNSTONE_A733_RADIO_IRQ
+    puts("PASS board radio (event owner): provider wiring, observed WPA2 checkpoints, the address, HTTP and local exchanges on the network task, retained entropy fault and the scan-only staged service");
+#else
+    puts("PASS board radio: provider wiring, observed WPA2 checkpoints, the network refused, retained entropy fault and the scan-only staged service");
+#endif
     return 0;
 }

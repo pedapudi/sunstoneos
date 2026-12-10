@@ -108,6 +108,10 @@ struct bbr {
     uint64_t undo_bw_lo;
     uint32_t undo_inflight_lo, undo_inflight_hi;
     uint32_t rng;
+    /* The aggregation allowance (5.5.9). */
+    uint32_t extra_acked[2];
+    uint8_t extra_acked_rounds, extra_acked_slot;
+    uint64_t extra_acked_delivered, extra_acked_start;
     uint64_t probe_rtts;
 };
 

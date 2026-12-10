@@ -60,7 +60,8 @@ ME_CONFIG = r'''
     me.ht_cap.mcs_rate[0]=0xff;me.ht_cap.mcs_rate[4]=1/*MCS32*/;me.ht_cap.mcs_rate[10]=150/*rx_highest*/;
     me.ht_cap.mcs_rate[12]=1/*MCS_TX_DEFINED*/;
     me.vht_cap.vht_capa_info=7u<<23/*MAX_A_MPDU_LENGTH_EXPONENT*/|0x20/*SHORT_GI_80*/|0x100/*RXSTBC_1*/|0x10/*RXLDPC*/|
-        0x1000/*SU_BEAMFORMEE*/|3u<<13/*BEAMFORMEE_STS*/|2/*amsdu_rx_max*/|0x00100000/*MU_BEAMFORMEE*/|0x00080000/*MU_BEAMFORMER*/;
+        0x1000/*SU_BEAMFORMEE*/|3u<<13/*BEAMFORMEE_STS*/|2/*amsdu_rx_max*/|0x00100000/*MU_BEAMFORMEE*/;
+    /* No MU_BEAMFORMER: a station is never one (aic8800_wifi.c ME_CONFIG). */
     me.vht_cap.rx_mcs_map=me.vht_cap.tx_mcs_map=0xfffe/*MCS 0-9 on one stream*/;
     me.vht_cap.rx_highest=me.vht_cap.tx_highest=390/*mcs_map_to_rate[BW_80][0_9]*/;
     me.he_cap.mac_cap_info[2]=0x02/*ALL_ACK*/;
@@ -170,10 +171,6 @@ int main(void) {
     channels.chan2G4[0]=(struct mac_chan_def){.freq=2412,.band=0,.flags=CHAN_NO_IR,.tx_power=17};
     channels.chan5G[0]=(struct mac_chan_def){.freq=5180,.band=1,.flags=CHAN_NO_IR|CHAN_RADAR,.tx_power=10};
     emit(ME_CHAN_CONFIG_REQ,&channels,sizeof(channels));
-    /* aic_ipc_setting: CHANNEL_ACCESS_REQ, before the interface exists. */
-    struct mm_set_channel_access_req access={.hwconfig_id=CHANNEL_ACCESS_REQ,.edca={0,0x138542,0,0},.vif_idx=0,
-        .retry_cnt=0x1e,.rc_retry_cnt={2,2,7},.remove_1m2m=1};
-    emit(MM_SET_VENDOR_HWCONFIG_REQ,&access,sizeof(access));
     struct mm_start_req start={.uapsd_timeout=(FEATURES&BIT(MM_FEAT_UAPSD_BIT))?300:0,.lp_clk_accuracy=20};
     emit(MM_START_REQ,&start,sizeof(start));
     struct mm_set_coex_req coex={.bt_on=1,.enable_nullcts=1};emit(MM_SET_COEX_REQ,&coex,sizeof(coex));
@@ -205,7 +202,7 @@ int main(void) {
         packet = header + bytes([crc]) + payload
         assert len(packet) + 4 <= 512
         packets.append(packet.ljust(512, b"\0"))
-    assert len(packets) == 15
+    assert len(packets) == 14
     transcript = out / "transcript.bin"; transcript.write_bytes(b"".join(packets))
     return {"command": cmd, "wrapper_sha256": digest(wrapper), "executable_sha256": digest(executable),
             "parameter_sha256": digest(out / "parameters.bin"), "transcript_sha256": digest(transcript)}

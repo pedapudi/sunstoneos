@@ -197,11 +197,10 @@ These files contain no hardware register writes:
   `bt_l2cap.c`, `bt_rfcomm.c`, `bt_sco.c`, `bt_sdp.c`, `bt_sdp_server.c`,
   `bt_security.c`.
 - `net/a733_radio_entropy.c`, `a733_radio_session.c`, `aic8800_data.c`,
-  `aic8800_dispatch.c`, `aic8800_network.c`, `aic8800_openssl.c`,
+  `aic8800_dispatch.c`, `aic8800_openssl.c`,
   `aic8800_openssl_libc.c`, `aic8800_runtime.c`, `aic8800_sae.c`,
   `aic8800_sdio_codec.c`, `aic8800_security.c`, `aic8800_supplicant.c`,
-  `aic8800_supplicant_os.c`, `aic8800_wifi.c`, `sunstone_net.c`,
-  `sunstone_sntp.c`.
+  `aic8800_supplicant_os.c`, `aic8800_wifi.c`.
 - `pinctrl/a733_pin_tables.c`, `watchdog/a733_maintenance_watchdog.c`.
 
 The remaining non-C files are `i2c/README.md` and

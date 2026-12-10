@@ -9,8 +9,8 @@
  * DNS. lwIP keeps global state, so a process holds one net with lwIP; everything else here is per object.
  *
  * Addresses and ports are in host byte order. Frames are Ethernet II. */
-#ifndef SUNSTONE_NET_H
-#define SUNSTONE_NET_H
+#ifndef SUNSTONE_NETWORK_NET_H
+#define SUNSTONE_NETWORK_NET_H
 
 #include "sockring.h"
 #include "tcp/tcp.h"
@@ -39,6 +39,12 @@ struct net_dev {
     void *ctx;
     uint8_t mac[6];
     uint16_t mtu;               /* Largest IPv4 packet; frames are 14 bytes longer. */
+    /* The most bytes one receive transfer delivers, counting each frame 32 bytes longer than it is. Each frame
+     * received makes at most one frame in reply, at most 30 bytes longer with its 2-byte record in the control ring
+     * (an ICMP port unreachable quotes the datagram's IPv4 header and 8 bytes: 70 bytes for a 42-byte datagram), so
+     * this bounds the replies one pass makes. The AIC8800's transfer is at most 57,344 bytes, and each frame in it
+     * takes 60 bytes more (drivers/net/aic8800_runtime.c). */
+    uint32_t rx_burst;
 };
 
 struct net_sock;
@@ -58,7 +64,6 @@ struct net_env {
 struct net_params {
     struct stcp_params tcp;
     uint32_t quantum;           /* Deficit round robin's allowance per round, in bytes: one full frame. */
-    uint32_t control_ring;      /* Bytes of the ring for frames lwIP makes. */
 };
 
 void net_params_default(struct net_params *p);
@@ -82,7 +87,8 @@ uint64_t net_pass(struct net *n, uint64_t now);
 /* From any thread: the application published on s while the task's flag was set (sockring.h rule 3). */
 void net_notify(struct net *n, struct net_sock *s);
 
-/* Sockets, opened and closed in the task's context, which runs a pass afterwards to send what they produced. */
+/* Sockets, opened and closed in the task's context, which runs a pass afterwards to send what they produced. A NULL
+ * opts takes every default. */
 struct net_sock_opts {
     uint32_t tx_size, rx_size;  /* Ring sizes (SO_SNDBUF, SO_RCVBUF); 0 for 1 MiB. */
     uint8_t priority;           /* SO_PRIORITY, 0 to 7: strict priority between levels. */

@@ -115,16 +115,18 @@ def session_check(raw,usb_reference_modes=(1,2),lifetime=False):
     return workload
 
 def profile_spans(data,session,payload_spans=None):
-    require(len(data)==1872 and struct.unpack_from('<QII',data) in ((0x3152464f52545353,4,1872),(0x3152464f52545353,6,1872)),
-        'Unsupported fixed radio profile geometry.')
-    mode=struct.unpack_from('<H',data,1338)[0];version=struct.unpack_from('<I',data,8)[0]
-    require(mode==(1 if version==6 else 0) and (not mode or any(data[1328:1332])),
-        'Invalid admitted TCP client/listener mode or peer IPv4.')
+    # Only the scanning station's supervised upload (version 8) is admitted. Versions 3 to 6, the full station, are refused:
+    # its TCP exchanges ran on a socket service that no longer exists (see BOARD_RADIO_PROFILE_VERSION in radio.h).
+    require(len(data)==1872 and struct.unpack_from('<QII',data)==(0x3152464f52545353,8,1872),
+        'Unsupported fixed radio profile geometry or version (only the scan profile, version 8, is admitted).')
+    require(struct.unpack_from('<H',data,1338)[0]==0,'A scan profile carries no TCP mode.')
     policy,dns,reserved,address_timeout,lease_cap=struct.unpack_from('<B4s3sII',data,1856)
-    require(policy in (0,1) and reserved==bytes(3) and
+    stage,entropy,spare=reserved
+    # The stage limit, its unqualified-entropy byte and the DHCP policy follow board_radio_profile_network_valid.
+    require(stage<=7 and spare==0 and entropy==(1 if 5<=stage<=7 else 0) and policy==(1 if stage in (6,7) else 0) and
         ((policy==0 and address_timeout==lease_cap==0) or
          (policy==1 and 0<address_timeout<=(1<<63)-1 and 0<lease_cap<=(1<<63)-1)),
-        'Invalid fixed/DHCP radio address policy.')
+        'Invalid scan stage or fixed/DHCP radio address policy.')
     require(struct.unpack_from('<QQ',session,352)==(0x43000000,len(data)) and
         hashlib.sha256(data).digest()==session[368:400],'Profile address/length/digest differs from session.')
     require(all(struct.unpack_from('<Q',data,offset)[0]==0 for offset in (192,200,208,344,360,1232,1288,1320)),

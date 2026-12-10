@@ -21,7 +21,6 @@ static unsigned give_fault,leave_busy,pool_calls;
 struct backing {struct model model;StaticSemaphore_t mutex;struct a733_counter_clock clock;};
 struct qualification {struct a733_ce_session *engine;unsigned calls,accepted;};
 TaskHandle_t xTaskGetCurrentTaskHandle(void) {return current;}
-TaskHandle_t FreeRTOS_GetIPTaskHandle(void) {return IP;}
 BaseType_t xTaskGetSchedulerState(void) {return scheduler;}
 int a733_counter_clock_now(void *cookie,uint64_t *value)
 {assert(((struct a733_counter_clock *)cookie)->initialized);*value=live_model->now;return 1;}
@@ -53,7 +52,7 @@ static void init(struct backing *b,struct qualification *q,struct a733_radio_ent
     live_adapter=a;live_model=&b->model;give_fault=leave_busy=0;
     b->clock.initialized=1;atomic_init(&b->clock.failed,0);
     b->model.registry.now=a733_counter_clock_now;b->model.registry.context=&b->clock;
-    struct a733_radio_entropy_config c={.source=&b->model.service,.owner=OWNER,
+    struct a733_radio_entropy_config c={.source=&b->model.service,.owner=OWNER,.consumer=IP,
         .pool_mutex=(SemaphoreHandle_t)&b->mutex,.qualification_record=19,.request_timeout_us=1000,
         .clock=&b->clock,
         .provider_state=b,.provider_bytes=sizeof(*b),.qualified=qualified,

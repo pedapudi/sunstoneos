@@ -12,32 +12,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
 ROOT=Path(__file__).resolve().parents[1]
 GATE_RUNS = [
-    ['--tcp', '{cache}/sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7', '--rsn', '{cache}/sources/radio/stacks/wpa_supplicant-2.12', '--kernel', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973', '--headers', '{cache}/host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/aarch64-none-elf/include', '--linker', '{cache}/host/usr/lib/llvm-21/bin/ld.lld', '--qemu', '{cache}/host/usr/bin/qemu-system-aarch64', '--reference-dir', '{cache}/sources/radio/kernel/drivers/net/wireless/aic8800/aic8800_fdrv', '--evidence', '{output}'],
+    ['--rsn', '{cache}/sources/radio/stacks/wpa_supplicant-2.12', '--kernel', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973', '--headers', '{cache}/host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/aarch64-none-elf/include', '--linker', '{cache}/host/usr/lib/llvm-21/bin/ld.lld', '--qemu', '{cache}/host/usr/bin/qemu-system-aarch64', '--reference-dir', '{cache}/sources/radio/kernel/drivers/net/wireless/aic8800/aic8800_fdrv', '--evidence', '{output}'],
 ]
 REFERENCES={
  "aicwf_txrxif.c":"2c22a400aa25e38fa908d0f43313081811aa8b988641464555ed1643585e8ce4",
  "rwnx_cmds.c":"41e06e13c9ad59c244710c89abd9fd53d665739744f73323e8ed9297c11bc71a",
  "rwnx_msg_rx.c":"9eed44d33b2f6241171e47648ba67e5d193d0e54558fa9f878e8821afe8f9f2b"}
-INPUTS=["checks/aic8800-dispatch.c","checks/aic8800-dispatch.py","cmake/radio-dispatch.cmake",
- "checks/radio-network.c","checks/aic8800-runtime.c","checks/aic8800-sdio-transport.c","checks/sdio-controller.c",
+INPUTS=["checks/aic8800-dispatch.c","checks/aic8800-dispatch.py","cmake/radio-dispatch.cmake","cmake/radio-model.cmake",
+ "checks/aic8800-runtime.c","checks/aic8800-sdio-transport.c","checks/sdio-controller.c",
  "drivers/net/aic8800_dispatch.c","include/aic8800_dispatch.h","docs/radio-dispatch.md",
- "drivers/net/aic8800_sdio_transport.c","include/aic8800_sdio_transport.h",
- "drivers/net/aic8800_network.c","include/aic8800_network.h","drivers/net/sunstone_net.c","include/sunstone_net.h",
- "cmake/radio-network.cmake","network/include/FreeRTOSConfig.h","network/include/FreeRTOSIPConfig.h",
- "patches/freertos-tcp-arp-hold.patch","patches/freertos-tcp-udp-arp-hold.patch",
-           "patches/freertos-tcp-send.patch"]
+ "drivers/net/aic8800_sdio_transport.c","include/aic8800_sdio_transport.h","network/include/FreeRTOSConfig.h"]
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def main():
  p=argparse.ArgumentParser(description=__doc__)
- for name in ["tcp","rsn","kernel","tinyusb","headers","linker","qemu","reference-dir","evidence"]:p.add_argument("--"+name,type=Path,required=True)
- p.add_argument("--cases",nargs="+",choices=["traffic","events","deadline","cfm","ambiguous"],default=["traffic","events","deadline","cfm","ambiguous"])
+ for name in ["rsn","kernel","tinyusb","headers","linker","qemu","reference-dir","evidence"]:p.add_argument("--"+name,type=Path,required=True)
+ p.add_argument("--cases",nargs="+",choices=["events","deadline","cfm","ambiguous"],default=["events","deadline","cfm","ambiguous"])
  p.add_argument("--build-only",action="store_true");a=p.parse_args()
  out=a.evidence.resolve();out.mkdir(parents=True,exist_ok=True);source=out/"project";source.mkdir(exist_ok=True)
  for name,h in REFERENCES.items():assert sha(a.reference_dir/name)==h,name
  (source/"CMakeLists.txt").write_text(f'cmake_minimum_required(VERSION 3.24)\nproject(dispatch_composition C ASM)\nadd_subdirectory("{ROOT}" base)\nif(NOT TARGET radio-dispatch-model)\ninclude("{ROOT}/cmake/radio-dispatch.cmake")\nendif()\n')
  toolchain=out/"toolchain.cmake";toolchain.write_text(f'set(CMAKE_SYSTEM_NAME Generic)\nset(CMAKE_SYSTEM_PROCESSOR aarch64)\nset(CMAKE_C_COMPILER clang)\nset(CMAKE_ASM_COMPILER clang)\nset(CMAKE_C_COMPILER_TARGET aarch64-none-elf)\nset(CMAKE_ASM_COMPILER_TARGET aarch64-none-elf)\nset(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)\nset(CMAKE_EXE_LINKER_FLAGS_INIT "--ld-path={a.linker}")\nset(SUNSTONE_LLD "{a.linker}")\n# The repository toolchain also defines the path-map helpers its CMakeLists uses.\ninclude("{ROOT}/cmake/aarch64-clang.cmake")\n')
  result={"references":REFERENCES,"commands":[],"runs":[]}
- commands=[["cmake","-S",str(source),"-B",str(out/"build"),f"-DCMAKE_TOOLCHAIN_FILE={toolchain}",f"-DFREERTOS_DIR={a.kernel}",f"-DTINYUSB_DIR={a.tinyusb}",f"-DSUNSTONE_TCP_DIR={a.tcp}",f"-DSUNSTONE_RSN_DIR={a.rsn}",f"-DSUNSTONE_NETWORK_C_HEADERS={a.headers}",f"-DSUNSTONE_LLD={a.linker}"],
+ commands=[["cmake","-S",str(source),"-B",str(out/"build"),f"-DCMAKE_TOOLCHAIN_FILE={toolchain}",f"-DFREERTOS_DIR={a.kernel}",f"-DTINYUSB_DIR={a.tinyusb}",f"-DSUNSTONE_RSN_DIR={a.rsn}",f"-DSUNSTONE_NETWORK_C_HEADERS={a.headers}",f"-DSUNSTONE_LLD={a.linker}"],
  ["cmake","--build",str(out/"build"),"--target","radio-dispatch-model","-j4"]]
  for cmd in commands:
   run=subprocess.run(cmd,capture_output=True,text=True);result["commands"].append({"command":cmd,"returncode":run.returncode,"stdout":run.stdout,"stderr":run.stderr})

@@ -110,19 +110,13 @@ sensitive information; the implementation does not print them.
 
 ## Focused composition exercises the changed paths
 
-The native model uses actual FreeRTOS tasks, FreeRTOS+TCP, the network adapter,
-the dispatcher, radio workers, and the SDIO/controller register model.
-The network case allocates and configures an actual BSD RSN context. Its
-completed association, key installation, controlled-port state, and decrypted
-CCMP records are explicit reconstructed inputs. The model does not replay the
-previous handshake workload or claim physical firmware execution.
+The native model uses actual FreeRTOS tasks, the dispatcher, radio workers and
+the SDIO/controller register model, with no network. Its runtime, Wi-Fi and data
+workers start from a reconstructed checkpoint with the link down. The model does
+not claim physical firmware execution.
 
 The focused checks pass these behaviors:
 
-- UDP exchange and actual RSN EAPOL receipt continue across firmware prints,
-  unknown malformed messages, stale binding confirmations, and diagnostic overflow.
-- A real source-layout disconnect becomes a copied service event and revokes
-  network readiness.
 - Foreign scan results, foreign or duplicate scan completion, and stale station
   indications retire before the actual pending scan confirmation completes.
 - Five scan results retain ordering across the four-entry event queue; finite
@@ -132,20 +126,19 @@ The focused checks pass these behaviors:
 - Malformed active confirmations and incomplete command identities retain a
   terminal fault; subsequent dispatcher polls perform no backend access.
 
-The traffic result uses its preserved executable. The scan fixture's request-ID
-assertion was corrected to the published `SCANU_START_REQ` value before the
-remaining cases passed; runtime code did not change between those executions.
-Earlier firmware, controller, TCP lifecycle, and RSN handshake suites were reused.
+No check now drives ordinary data frames through the dispatcher end to end. A
+traffic case did so with FreeRTOS+TCP: UDP exchange and RSN EAPOL receipt
+continued across firmware prints, unknown malformed messages, stale binding
+confirmations and diagnostic overflow, and a disconnect revoked network
+readiness. It was removed with that stack on 2026-12-09. The supplicant check
+still drives EAPOL through the dispatcher.
 
-Evidence lives under `~/.cache/sunstoneos/evidence/radio-dispatch-20261016/`.
-`first-batch.json` records the passing traffic case and initial fixture failure.
-`event-batch.json` records the corrected event and fault cases. Both executed
-images and their source snapshots are preserved by digest.
+Evidence for the event and fault cases lives under
+`~/.cache/sunstoneos/evidence/radio-dispatch-20261016/`, in `event-batch.json`.
 
-The private `cmake/radio-dispatch.cmake` must follow `radio-network.cmake`.
-It unconditionally adds the real dispatcher source to the native network target
-and provides `radio-dispatch-model`. Its copied target properties include the
-upstream RSN sources' required per-file compile options. The runner accepts
+`cmake/radio-dispatch.cmake` builds `radio-dispatch-model` from the radio's
+driver stack through `sunstone_radio_model` (`cmake/radio-model.cmake`), which
+carries the upstream RSN sources' required per-file compile options. The runner accepts
 explicit source, compiler, emulator, and evidence paths; its emulator has no
 host network interface. The current central configure also requires the pinned
 TinyUSB source, although the dispatcher executable does not link USB code.
@@ -163,8 +156,8 @@ The referenced source remains outside Git with its existing notices.
 | [Command manager](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_fdrv/rwnx_cmds.c) | `41e06e13c9ad59c244710c89abd9fd53d665739744f73323e8ed9297c11bc71a` | Waiting-command confirmation correlation |
 | [Message handlers](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_fdrv/rwnx_msg_rx.c) | `9eed44d33b2f6241171e47648ba67e5d193d0e54558fa9f878e8821afe8f9f2b` | Asynchronous handlers and firmware-print separation |
 
-Wider frame formats, additional management events, reconnection, network servers,
-DHCP/DNS/IPv6, and power-mode transitions remain required work. Physical execution
+Wider frame formats, additional management events, reconnection, IPv6 and
+power-mode transitions remain required work. Physical execution
 requires native radio resources, qualified entropy and firmware, RF admission,
 authorized network configuration, and independent recovery. No board operation
 or performance measurement forms part of this evidence.
