@@ -52,7 +52,8 @@ ME_CONFIG = r'''
     me.ht_cap.mcs_rate[0]=0xff;me.ht_cap.mcs_rate[4]=1/*MCS32*/;me.ht_cap.mcs_rate[10]=150/*rx_highest*/;
     me.ht_cap.mcs_rate[12]=1/*MCS_TX_DEFINED*/;
     me.vht_cap.vht_capa_info=7u<<23/*MAX_A_MPDU_LENGTH_EXPONENT*/|0x20/*SHORT_GI_80*/|0x100/*RXSTBC_1*/|0x10/*RXLDPC*/|
-        0x1000/*SU_BEAMFORMEE*/|3u<<13/*BEAMFORMEE_STS*/|2/*amsdu_rx_max*/|0x00100000/*MU_BEAMFORMEE*/|0x00080000/*MU_BEAMFORMER*/;
+        0x1000/*SU_BEAMFORMEE*/|3u<<13/*BEAMFORMEE_STS*/|2/*amsdu_rx_max*/|0x00100000/*MU_BEAMFORMEE*/;
+    /* No MU_BEAMFORMER: a station is never one (aic8800_wifi.c ME_CONFIG). */
     me.vht_cap.rx_mcs_map=me.vht_cap.tx_mcs_map=0xfffe/*MCS 0-9 on one stream*/;
     me.vht_cap.rx_highest=me.vht_cap.tx_highest=390/*mcs_map_to_rate[BW_80][0_9]*/;
     me.he_cap.mac_cap_info[2]=0x02/*ALL_ACK*/;

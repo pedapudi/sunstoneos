@@ -166,7 +166,10 @@ void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
         static const uint8_t he[55]={0,0,0x02,0,0,0, 0x06,0xe0,0x2b,0x58,0x0d,0xc0,0xcf,0x04,0x02,0x30,0,0,
             0xfe,0xff,0xfe,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff, 0x38,0x1c,0xc7,0x07};
         for(unsigned i=0;i<sizeof(ht);++i)p[i]=ht[i];
-        put32(p+32,0x03987132);put16(p+36,0xfffe);put16(p+38,390);put16(p+40,0xfffe);put16(p+42,390);
+        /* VHT capabilities: the source's word 0x03987132 less MU beamformer (bit 19). A station is never an MU
+         * beamformer; the source claims one only because the firmware-feature check that would clear it is compiled
+         * out. */
+        put32(p+32,0x03907132);put16(p+36,0xfffe);put16(p+38,390);put16(p+40,0xfffe);put16(p+42,390);
         for(unsigned i=0;i<sizeof(he);++i)p[44+i]=he[i];
         /* The vendor's 1,000 ms frame lifetime (RWNX_TX_LIFETIME_MS), phy_bw_max 80 MHz, then HT, VHT and HE
          * supported. ps_on and dpsm follow the admitted power mode, which VERSION cleared without the PS feature;
