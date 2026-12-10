@@ -89,8 +89,12 @@ uint64_t a733_gpu_render_wake(const struct a733_gpu_render *r, uint64_t now)
 }
 uint64_t a733_gpu_render_completed(const struct a733_gpu_render *r)
 { return atomic_load_explicit(&r->state, memory_order_acquire) == A733_GPU_RENDER_DONE; }
+/* Busy until a step reports that it waits for the firmware: the worker then
+ * sleeps until an interrupt or the deadline. A step that waits has an
+ * interrupting command outstanding (the submitted MMU flush, the kicked
+ * render, or earlier commands holding the kernel queue full). */
 int a733_gpu_render_busy(const struct a733_gpu_render *r)
-{ return a733_gpu_render_active(r) && r->phase != FLUSH && r->phase != RENDER; }
+{ return a733_gpu_render_active(r) && !r->waiting; }
 void a733_gpu_render_interrupt(struct a733_gpu_render *r)
 { atomic_store_explicit(&r->irq_counter, counter(), memory_order_relaxed); }
 
@@ -152,7 +156,7 @@ int a733_gpu_render_begin(struct a733_gpu_render *r, const struct pvr_gpu_servic
     }
     r->source = src->address; r->source_bytes = c.package_bytes;
     r->memory = mem->address; r->memory_bytes = mem->bytes;
-    r->copied = r->cleaned = 0; r->deadline = deadline; r->epoch = r->service->epoch;
+    r->copied = r->cleaned = 0; r->waiting = 0; r->deadline = deadline; r->epoch = r->service->epoch;
     r->result = (struct gpu_render_result){0};
     r->phase = COPY;
     atomic_store_explicit(&r->state, A733_GPU_RENDER_RUNNING, memory_order_release);
@@ -274,7 +278,16 @@ static int records(struct a733_gpu_render *r)
     return 1;
 }
 
+static int step(struct a733_gpu_render *r);
 int a733_gpu_render_poll(struct a733_gpu_render *r)
+{
+    const int result = step(r);
+    if (r == instance) r->waiting = result == 0;
+    return result;
+}
+/* 1: progressed, another step may follow at once; 0: waits for a firmware
+ * interrupt or the deadline; -1: failed. */
+static int step(struct a733_gpu_render *r)
 {
     if (r != instance || !a733_gpu_render_active(r)) return 0;
     if (r->phase == FAILED) return -1;

@@ -42,6 +42,7 @@ struct a733_gpu_render {
     /* The admitted leases: CPU (and physical) address and bytes. */
     uint64_t source, source_bytes, memory, memory_bytes, copied, cleaned, pm_pages, pm_base;
     uint64_t deadline, kicked, epoch, ticket;
+    int waiting;                      /* the last step waits for the firmware */
     atomic_uint_fast64_t irq_counter; /* counter at the last GPU interrupt, written by the ISR */
     uint32_t phase, error, line;
     atomic_uint state; /* enum a733_gpu_render_state; app and worker */
