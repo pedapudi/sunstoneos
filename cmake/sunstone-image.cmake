@@ -155,6 +155,9 @@ function(add_sunstone_image target)
     "${SUNSTONE_SOURCE_ROOT}/cmake/sunstone-image.cmake"
     "${SUNSTONE_SOURCE_ROOT}/apps/os/passive-idle-stack.S"
     "${SUNSTONE_SOURCE_ROOT}/tools/os-passive-idle-stack.py"
+    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-scheduler-spec.py"
+    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-ssh-spec.py"
+    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-irq-spec.py"
     "${SUNSTONE_SOURCE_ROOT}/tools/task-stack-depth.py")
   list(REMOVE_DUPLICATES inputs)
   set(identity "sunstone-image-1;${name};${IMAGE_LIFETIME};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}")
@@ -190,11 +193,16 @@ function(add_sunstone_image target)
   set(stack_size_tool "${SUNSTONE_SOURCE_ROOT}/tools/os-passive-idle-stack.py")
   set(stack_graph_tool "${SUNSTONE_SOURCE_ROOT}/tools/task-stack-depth.py")
   target_sources(${target} PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/passive-idle-stack.S")
-  set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${stack_size_tool}" "${stack_graph_tool}")
+  set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${stack_size_tool}" "${stack_graph_tool}"
+    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-scheduler-spec.py"
+    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-ssh-spec.py"
+    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-irq-spec.py"
+    "${SUNSTONE_SOURCE_ROOT}/sources.lock.json")
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND "${SUNSTONE_STACK_PYTHON}" -B "${stack_size_tool}"
       "$<TARGET_FILE:${target}>" --report "${output}/passive-idle-stack.json"
       --task-report "${output}/task-stacks.json"
+      --source-cache "${SUNSTONE_SOURCE_CACHE}"
     BYPRODUCTS "${output}/passive-idle-stack.json" "${output}/task-stacks.json"
     VERBATIM)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${inputs})

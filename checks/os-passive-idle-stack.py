@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the passive idle size written into the native OS image."""
+"""Verify task sizes written into the native OS image."""
 
 import argparse
 from pathlib import Path
@@ -9,7 +9,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/os/passive-idle-stack.S', 'cmake/sunstone-image.cmake', 'cmake/sunstone-os-core.cmake',
                 'patches/freertos-partitioned-port-asm.patch', 'tools/os-passive-idle-stack.py',
-                'tools/task-stack-depth.py']
+                'tools/os-stack-scheduler-spec.py', 'tools/os-stack-ssh-spec.py', 'tools/os-stack-irq-spec.py',
+                'tools/task-stack-depth.py', 'sources.lock.json']
 GATE_RUNS = [['--image', '{elf:sup}']]
 
 

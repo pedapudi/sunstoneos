@@ -711,25 +711,35 @@ int os_application_prepare(void)
         if(hook_refused)return 0;
     }
     uint32_t stack_bytes[]={placement.stack_bytes,0};
+#ifdef SUNSTONE_NATIVE_PASSIVE_IDLE_STACK
+    extern const volatile uint32_t os_main_app_stack_bytes, os_gpu_peer_stack_bytes;
+    uint32_t main_measured=os_main_app_stack_bytes;
+    if(main_measured>stack_bytes[0])stack_bytes[0]=main_measured;
+#endif
     void *stacks[sizeof stack_bytes/sizeof stack_bytes[0]];
     unsigned stack_count=1;
 #ifdef SUNSTONE_A733_OS_GPU
     if (&ss_gpu_share) {
         if (!os_gpu_share_admit(&ss_gpu_share,ss_application.name,placement.priority,&grant,&peer_grant)) return 0;
         grant.worker_cores&=~(1u<<peer_grant.main_core);
-        stack_bytes[stack_count++]=ss_gpu_share.stack_bytes;
+        stack_bytes[1]=ss_gpu_share.stack_bytes;
+#ifdef SUNSTONE_NATIVE_PASSIVE_IDLE_STACK
+        uint32_t peer_measured=os_gpu_peer_stack_bytes;
+        if(peer_measured>stack_bytes[1])stack_bytes[1]=peer_measured;
+#endif
+        ++stack_count;
     }
 #endif
     if(!os_large_application_stacks(stack_bytes,stacks,stack_count))return 0;
 #ifdef SUNSTONE_A733_OS_GPU
     if (&ss_gpu_share) {
         peer_task=xTaskCreateStaticAffinitySet(peer_entry,ss_gpu_share.name,
-            ss_gpu_share.stack_bytes/sizeof(StackType_t),NULL,ss_gpu_share.priority,
+            stack_bytes[1]/sizeof(StackType_t),NULL,ss_gpu_share.priority,
             stacks[1],&peer_task_state,(UBaseType_t)1<<peer_grant.main_core);
         if (!peer_task) return 0;
     }
 #endif
-    main_task=xTaskCreateStaticAffinitySet(main_entry,ss_application.name,placement.stack_bytes/sizeof(StackType_t),NULL,
+    main_task=xTaskCreateStaticAffinitySet(main_entry,ss_application.name,stack_bytes[0]/sizeof(StackType_t),NULL,
         placement.priority,stacks[0],&main_task_state,
         (UBaseType_t)main_affinity);
     if(!main_task)return 0;

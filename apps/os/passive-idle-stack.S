@@ -1,14 +1,20 @@
 #include "FreeRTOSConfig.h"
 #include "portmacro.h"
 
-/* The native build writes the verified size after linking the image. */
-.section .rodata.os_passive_idle_stack_bytes, "aR", %progbits
+/* The native build writes the verified sizes after linking the image. */
+.section .rodata.os_linked_stack_bytes, "aR", %progbits
 .balign 4
-.global os_passive_idle_stack_bytes
-.type os_passive_idle_stack_bytes, %object
-os_passive_idle_stack_bytes:
+.macro stack_size name
+.global \name
+.type \name, %object
+\name:
     .word 0
-.size os_passive_idle_stack_bytes, .-os_passive_idle_stack_bytes
+.size \name, .-\name
+.endm
+stack_size os_passive_idle_stack_bytes
+stack_size os_primary_idle_stack_bytes
+stack_size os_main_app_stack_bytes
+stack_size os_gpu_peer_stack_bytes
 .global os_task_stack_alignment
 .set os_task_stack_alignment, portBYTE_ALIGNMENT
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compute the native passive idle stack size from the linked image."""
+"""Compute native task stack sizes from the linked image."""
 
 import argparse
 import json
@@ -11,8 +11,18 @@ import struct
 from capstone import CS_GRP_CALL, CS_GRP_JUMP
 from elftools.elf.elffile import ELFFile
 
-ANALYZER = runpy.run_path(str(Path(__file__).with_name('task-stack-depth.py')))
+TOOLS = Path(__file__).resolve().parent
+ANALYZER = runpy.run_path(str(TOOLS / 'task-stack-depth.py'))
+SCHEDULER = runpy.run_path(str(TOOLS / 'os-stack-scheduler-spec.py'))
+SSH = runpy.run_path(str(TOOLS / 'os-stack-ssh-spec.py'))
+IRQ = runpy.run_path(str(TOOLS / 'os-stack-irq-spec.py'))
 IDLE = 'prvPassiveIdleTask'
+FIXED_ENTRIES = {
+    IDLE: 'os_passive_idle_stack_bytes',
+    'prvIdleTask': 'os_primary_idle_stack_bytes',
+    'main_entry@application.c': 'os_main_app_stack_bytes',
+    'peer_entry@application.c': 'os_gpu_peer_stack_bytes',
+}
 TASK_RECORD = struct.Struct('<QII')
 
 
@@ -59,12 +69,59 @@ def guarded_tasks(elf, image):
         return []
     if section['sh_flags'] & 7 != 2:
         raise ValueError('task stack records must be read-only allocated data')
-    return [(f'{image.label(entry)} at record {index}', entry, declared, recorded,
+    return [(f'{image.label(entry) if entry in image.functions else hex(entry)} at record {index}', entry, declared, recorded,
              section['sh_offset'] + index * TASK_RECORD.size + 12)
             for index, (entry, declared, recorded) in enumerate(TASK_RECORD.iter_unpack(section.data()))]
 
 
-def run(path, verify, task_report=None):
+def linked_graph(image, spec):
+    indirect = {image.target(caller): {int(offset, 0): entries for offset, entries in sites.items()}
+                for caller, sites in spec.get('indirect', {}).items()}
+    roots = [entry for entry in spec['roots'].values() if entry in image.functions]
+    return ANALYZER['graph'](image, roots, indirect)[0]
+
+
+def stack_proofs(image, roots, source_cache):
+    depths = ANALYZER['depths']
+    ssh_entry = next((name for name, entry in roots.items() if entry in image.functions and
+                      image.label(entry) == 'task@ssh.c'), None)
+    spec = {'roots': roots}
+    if ssh_entry:
+        spec = SSH['add_providers'](image, spec)
+    # A provider can expose a call belonging to the other resolver.
+    previous = -1
+    while previous != sum(len(sites) for sites in spec.get('indirect', {}).values()):
+        previous = sum(len(sites) for sites in spec.get('indirect', {}).values())
+        spec, _ = SCHEDULER['complete_scheduler_spec'](image, spec, depths, source_cache=source_cache)
+        spec, _ = IRQ['complete_irq_spec'](image, spec, depths)
+    isolated = {'prvIdleTask', ssh_entry} & roots.keys()
+    group = {**spec, 'roots': {name: entry for name, entry in roots.items() if name not in isolated}}
+    group['bounded'] = SCHEDULER['scheduler_bounds'](image, linked_graph(image, group))
+    report = depths(image, group)
+    for name in sorted(isolated):
+        single = {**spec, 'roots': {name: roots[name]}}
+        graph = linked_graph(image, single)
+        single['bounded'] = SCHEDULER['scheduler_bounds'](image, graph, primary_idle=name == 'prvIdleTask')
+        if name == ssh_entry:
+            for caller, sites in SSH['ssh_bounds'](image, graph).items():
+                single['bounded'].setdefault(caller, {}).update(sites)
+        report.update(depths(image, single))
+    return report
+
+
+def recorded_size(source, elf, name):
+    symbol = image_symbol(elf.get_section_by_name('.symtab'), name)
+    section = elf.get_section(symbol['st_shndx'])
+    offset = symbol['st_value'] - section['sh_addr']
+    if symbol['st_size'] != 4 or not 0 <= offset <= section['sh_size'] - 4 or section['sh_flags'] & 7 != 2:
+        raise ValueError(f'{name}: size must be an allocated four-byte read-only object')
+    offset += section['sh_offset']
+    source.seek(offset)
+    recorded, = struct.unpack('<I', source.read(4))
+    return offset, recorded
+
+
+def run(path, verify, task_report=None, *, source_cache=SCHEDULER['SOURCE_CACHE']):
     image = ANALYZER['Image'](path)
     address = image.target(IDLE)
     if address not in image.frames:
@@ -74,9 +131,10 @@ def run(path, verify, task_report=None):
     with path.open('rb' if verify else 'r+b') as source:
         elf = ELFFile(source)
         tasks = guarded_tasks(elf, image)
-        roots = {IDLE: IDLE, **{name: entry for name, entry, *_ in tasks}}
-        graph = ANALYZER['depths'](image, {'roots': roots})
-        results = graph.pop(IDLE)
+        roots = {name: image.target(name) for name in FIXED_ENTRIES if name in image.names}
+        roots.update({name: entry for name, entry, *_ in tasks})
+        graph = stack_proofs(image, roots, source_cache)
+        results = graph[IDLE]
         if results['status'] != 'proven':
             raise ValueError('\n  '.join(['incomplete passive idle call path', *results['errors']]))
         symbols = elf.get_section_by_name('.symtab')
@@ -101,15 +159,14 @@ def run(path, verify, task_report=None):
 
         size = stack_bytes(results['bytes'])
 
-        symbol = image_symbol(symbols, 'os_passive_idle_stack_bytes')
-        section = elf.get_section(symbol['st_shndx'])
-        offset = symbol['st_value'] - section['sh_addr']
-        if symbol['st_size'] != 4 or not 0 <= offset <= section['sh_size'] - 4 or section['sh_flags'] & 7 != 2:
-            raise ValueError('passive idle size must be an allocated four-byte read-only object')
-        offset += section['sh_offset']
-        source.seek(offset)
-        recorded, = struct.unpack('<I', source.read(4))
-        writes = [(IDLE, offset, recorded, size)]
+        writes = []
+        for name, symbol in FIXED_ENTRIES.items():
+            offset, recorded = recorded_size(source, elf, symbol)
+            result = graph.get(name)
+            measured = stack_bytes(result['bytes']) if result and result['status'] == 'proven' else 0
+            if result:
+                result['minimum_stack_bytes'] = measured
+            writes.append((name, offset, recorded, measured))
         for name, entry, declared, recorded, offset in tasks:
             result = graph[name]
             if not declared or declared * 8 < reserved:
@@ -144,10 +201,11 @@ def main():
     parser.add_argument('image', type=Path)
     parser.add_argument('--report', type=Path)
     parser.add_argument('--task-report', type=Path)
+    parser.add_argument('--source-cache', type=Path, default=SCHEDULER['SOURCE_CACHE'])
     parser.add_argument('--verify', action='store_true')
     args = parser.parse_args()
     try:
-        report = run(args.image, args.verify, args.task_report)
+        report = run(args.image, args.verify, args.task_report, source_cache=args.source_cache)
         if args.report:
             args.report.write_text(json.dumps(report, indent=2) + '\n')
     except (ValueError, OSError, struct.error) as error:
