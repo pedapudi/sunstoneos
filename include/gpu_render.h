@@ -52,6 +52,10 @@ struct gpu_render_result {
     uint32_t release_us, release_busy;
     /* The target's growth requests and the pages they added, both lists. */
     uint32_t grow_requests, grown_pages;
+    /* CONTEXT_RESET_NOTIFICATIONs naming the render context while the request
+     * ran, and the last one's reason << 24 | engine << 16 | job (low 16
+     * bits), or the faulting address's low word for a page fault. */
+    uint32_t resets, reset_value;
     int64_t partial_renders;
     uint64_t image;
     uint32_t width, height, row_pitch;

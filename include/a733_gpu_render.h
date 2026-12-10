@@ -57,10 +57,9 @@ struct a733_gpu_render {
     struct a733_gpu_render_list lists[2];
     uint64_t pm_next, image;
     unsigned grow_pending, grow_staged;
-    /* A firmware reset seen during the replay: pending when it names the
-     * render context; its flags (bit 2 seen) and value for the record. */
-    unsigned reset_pending, reset_flags;
-    uint32_t reset_value;
+    /* Firmware reset notifications during the request: those naming the
+     * render context, and the last one's flags (bit 2 seen) and value. */
+    uint32_t resets, reset_flags, reset_value;
     uint32_t grow_requests, grown_pages;
     unsigned char grow_response[PVR_CCB_COMMAND_BYTES];
     struct pvr_ccb_token cleanup_token;

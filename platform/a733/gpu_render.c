@@ -117,6 +117,7 @@ static void finish(struct a733_gpu_render *r, unsigned result, unsigned detail, 
     r->line = line;
     r->result.frame = r->frame;
     r->result.grow_requests = r->grow_requests; r->result.grown_pages = r->grown_pages;
+    r->result.resets = r->resets; r->result.reset_value = r->reset_value;
     /* A refusal leaves the device in service; only a fault ends replays. */
     atomic_store_explicit(&r->state, result == GPU_QUEUE_FAULT ? A733_GPU_RENDER_FAILED : A733_GPU_RENDER_DONE,
                           memory_order_release);
@@ -192,7 +193,7 @@ int a733_gpu_render_begin(struct a733_gpu_render *r, const struct pvr_gpu_servic
         atomic_store_explicit(&r->state, A733_GPU_RENDER_IDLE, memory_order_release);
         return 0;
     }
-    r->waiting = 0; r->reset_pending = 0; r->reset_flags = 0; r->reset_value = 0;
+    r->waiting = 0; r->resets = 0; r->reset_flags = 0; r->reset_value = 0;
     atomic_store_explicit(&r->interrupts, 0, memory_order_relaxed); r->deadline = deadline; r->epoch = r->service->epoch;
     r->result = (struct gpu_render_result){0};
     r->begun = counter();
@@ -214,11 +215,13 @@ int a733_gpu_render_begin(struct a733_gpu_render *r, const struct pvr_gpu_servic
     atomic_store_explicit(&r->state, A733_GPU_RENDER_RUNNING, memory_order_release);
     return 1;
 }
-/* The target's events, from the control poll; the next replay step acts on
- * them. A FREELIST_GROW request for one of its lists (pvr_free_list.c), and a
- * CONTEXT_RESET_NOTIFICATION naming its context: the firmware reset the
- * render, which the replay reports as a fault with the firmware's reason.
- * Any reset seen while the replay runs is kept for the failure record. */
+/* The target's events, from the control poll. A FREELIST_GROW request for
+ * one of its lists, which the next replay step answers (pvr_free_list.c).
+ * A CONTEXT_RESET_NOTIFICATION naming its context, which drm/imagination
+ * receives and ignores (pvr_ccb.c, process_fwccb_command): completion stays
+ * the timeline values and the request's deadline, and the replay counts the
+ * notification and keeps its fields for the result and the failure record.
+ * A reset naming another context only goes into the record. */
 int a733_gpu_render_event(struct a733_gpu_render *r, const unsigned char command[PVR_CCB_COMMAND_BYTES])
 {
     struct pvr_gpu_event e;
@@ -231,7 +234,7 @@ int a733_gpu_render_event(struct a733_gpu_render *r, const unsigned char command
             e.data.reset.reason << 24 | (e.data.reset.engine & 0xffu) << 16 | (e.data.reset.job & 0xffffu);
         r->reset_flags = 4u | (e.data.reset.flags & 3u);
         if (e.data.reset.context != RENDER_CONTEXT_ID && !(e.data.reset.flags & 2)) return 0;
-        r->reset_pending = 1;
+        if (r->resets < UINT32_MAX) ++r->resets;
         return 1;
     }
     if (e.kind != PVR_GPU_EVENT_GROW || (e.data.id != LOCAL_ID && e.data.id != GLOBAL_ID)) return 0;
@@ -417,7 +420,6 @@ static int step(struct a733_gpu_render *r)
     if (pvr_gpu_service_now(r->service, &t) != 1) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
     /* Completion that the GPU reached by the deadline counts, as a job's does. */
     if (t >= r->deadline && r->phase != RENDER) return fault(r, GPU_QUEUE_HANG, __LINE__);
-    if (r->reset_pending) return fault(r, GPU_QUEUE_RESET, __LINE__);
     if (r->grow_pending) {
         const int g = grow(r, t);
         return g < 0 ? fault(r, GPU_QUEUE_SERVICE, __LINE__) : g;

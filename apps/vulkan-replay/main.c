@@ -25,17 +25,18 @@ static const char MAGIC[8] = {'S', 'S', 'V', 'K', 'R', 'P', '0', '1'};
  * 1.7 s of frames at 60 Hz, enough for a per-frame time distribution. */
 #define FRAMES 100u
 
-struct replay_frame { uint32_t call_us, submit_us, kick_to_irq_us, irq_to_read_us, interrupts; };
+struct replay_frame { uint32_t call_us, submit_us, kick_to_irq_us, irq_to_read_us, interrupts, resets; };
 struct replay_result {
     uint32_t magic, version, result, detail;
     uint32_t frame, geometry_timeline, fragment_timeline, width;
     uint32_t height, row_pitch, partial_renders_low, partial_renders_high;
     uint32_t package_bytes, frames, identical_frames;  /* frames that returned OK; images equal to the first */
     uint32_t release_result, release_us, release_busy, grow_requests, grown_pages;
+    uint32_t resets, reset_value;        /* all frames' reset notifications; the last one's fields */
     struct replay_frame frames_record[FRAMES];
     uint8_t image[IMAGE_BYTES];          /* the last frame's image */
 };
-_Static_assert(sizeof(struct replay_result) == 80 + 20 * FRAMES + IMAGE_BYTES, "replay result");
+_Static_assert(sizeof(struct replay_result) == 88 + 24 * FRAMES + IMAGE_BYTES, "replay result");
 
 void vulkan_replay_init(void)
 {
@@ -81,7 +82,9 @@ void vulkan_replay_main(const struct ss_grant *grant)
         result.grow_requests = out.grow_requests; result.grown_pages = out.grown_pages;
         result.frames_record[f] = (struct replay_frame){.call_us = (uint32_t)((ended - began) * 1000000u / frequency),
             .submit_us = out.submit_us, .kick_to_irq_us = out.kick_to_irq_us, .irq_to_read_us = out.irq_to_read_us,
-            .interrupts = out.interrupts};
+            .interrupts = out.interrupts, .resets = out.resets};
+        result.resets += out.resets;
+        if (out.resets) result.reset_value = out.reset_value;
         if (r != GPU_QUEUE_OK || out.width != 64 || out.height != 64 || out.row_pitch < 256) break;
         for (unsigned y = 0; y < 64; ++y)
             memcpy(result.image + 256 * y, (const uint8_t *)(uintptr_t)out.image + (uint64_t)out.row_pitch * y, 256);
