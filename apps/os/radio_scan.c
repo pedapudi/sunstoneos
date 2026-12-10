@@ -13,6 +13,9 @@
 #ifdef SUNSTONE_SYSINFO_LOG
 #include "sunstone_log_owner.h"
 #endif
+#ifdef SUNSTONE_SYSINFO_NET
+#include "net-observe.h"
+#endif
 #include <string.h>
 
 /* The host reads this symbol after the return (tools/radio_result_channel.py). It lives in BSS, zero
@@ -78,6 +81,10 @@ void os_radio_scan_step(struct board_radio *r, int result)
         return;
     }
     const struct a733_radio_report *seen = board_radio_report(r);
+#ifdef SUNSTONE_SYSINFO_NET
+    if (seen) os_observe_wifi(seen->head.stage, r->session.wifi.link,
+        r->session.netdev.initialized ? r->session.netdev.net : NULL, a733_smp_counter() / 24);
+#endif
     if (seen) atomic_store_explicit(&stage_seen, seen->head.stage, memory_order_release);
     if (result == BOARD_RADIO_SCANNED && current == RUNNING) {
         publish_state(SCANNED);

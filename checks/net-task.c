@@ -371,6 +371,32 @@ static void attach(struct ss_sock *a, struct net_sock *s)
     ss_sock_attach(a, sh, tx, rx, notify, s);
 }
 
+static void query_done(void *ctx, uint32_t addr) { *(uint32_t *)ctx = addr; }
+
+static void test_owner_echo(void)
+{
+    uint32_t received = 0, canceled = 0;
+    net_echo(net, GW, query_done, &received, 2000);
+    net_echo(net, GW, query_done, &canceled, 2000);
+    net_pass(net, 2000);
+    CHECK(nframes == 2);
+    net_query_cancel(net, &canceled);
+    for (int i = 1; i >= 0; --i) {
+        uint8_t reply[1536], payload[16];
+        size_t len;
+        CHECK(frames[i][23] == 1 && frames[i][34] == 8 && frame_len[i] == 34 + sizeof payload);
+        memcpy(payload, frames[i] + 34, sizeof payload);
+        CHECK(stcp_csum_fold(stcp_csum_add(0, payload, sizeof payload)) == 0);
+        payload[0] = 0;
+        wr16(payload + 2, 0);
+        wr16(payload + 2, stcp_csum_fold(stcp_csum_add(0, payload, sizeof payload)));
+        ip_frame(reply, &len, GW, ADDR, 1, 0, payload, sizeof payload);
+        net_rx(net, reply, len, 2001);
+        CHECK(!canceled && received == (i ? 0 : GW));
+    }
+    nframes = 0;
+}
+
 static void test_task(void)
 {
     struct net_env env = {.alloc = xalloc, .release = xfree, .wake_app = wake_app, .secret = {7}};
@@ -415,6 +441,8 @@ static void test_task(void)
                                        13)) == 0);
     CHECK(atomic_load(&a.sh->tx_cons) == 13);
     nframes = 0;
+
+    test_owner_echo();
 
     /* UDP in: a good datagram becomes a record; a bad checksum is dropped; no checksum is accepted. */
     uint8_t u8[1600], f[1600];
