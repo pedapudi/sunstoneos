@@ -47,6 +47,11 @@ void vulkan_cube_main(const struct ss_grant *grant)
         s[4].bytes != CUBE_FRAMES * CUBE_PIXELS / 8) ss_fail(1);
     for (unsigned i = 0; i < 2; ++i)
         if (s[i].bytes < 20 || (s[i].bytes & 3) || ((uintptr_t)s[i].base & 3)) ss_fail(2);
+    while (!ss_clock_ready() || ss_throttled()) {
+        if (ss_live() < 0 || cube_now_us() >= grant->finish_by_us) ss_fail(3);
+        ss_progress();
+        ss_wait_until(cube_now_us() + 1000);
+    }
     const struct cube_scene scene = {{s[0].base, s[1].base}, {s[0].bytes, s[1].bytes}, s[2].base};
     reference = s[3].base;
     edge_masks = s[4].base;
