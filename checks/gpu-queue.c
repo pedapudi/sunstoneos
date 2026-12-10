@@ -91,9 +91,11 @@ BaseType_t __wrap_xQueueGenericSend(QueueHandle_t queue, const void *item, TickT
 {
     if (gpu_queue_case>=41 && gpu_queue_case<=50 && compute && queue==compute->clients[0].completions &&
         ((const struct gpu_queue_record *)item)->result==GPU_QUEUE_FAULT) {
+        /* The worker still owns the record here. It clears owed only after
+         * the queue accepts this publication. */
         configASSERT(service.phase==PVR_GPU_SERVICE_RECOVERING && reset_readbacks && isolated &&
             service.stop.phase==PVR_GPU_STOP_STOPPED && memory.phase==A733_GPU_MEMORY_OFFLINE &&
-            service.irq_masked && !service.irq_fault && compute->owed==0);
+            service.irq_masked && !service.irq_fault && compute->owed);
         ++fault_records;
     }
     if (fail_reopen_post && service.epoch == 1 && queue == compute->clients[0].completions) {
