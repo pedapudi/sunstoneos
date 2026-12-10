@@ -282,6 +282,23 @@ def measure(image_path, baseline):
     cases['el3-flush-precedes-descriptors-and-checksum-is-last'] = True
     if 'a733_cached_table_alias_l3' in pages:
         alias = pages['a733_cached_table_alias_l3']
+        with image_path.open('rb') as stream:
+            symbols = ELFFile(stream).get_section_by_name('.symtab')
+            stacks, = symbols.get_symbol_by_name('a733_cpu_el1_stacks')
+            stack_base, stack_bytes = int(stacks['st_value']), int(stacks['st_size'])
+        assert stack_base % 4096 == stack_bytes % (8 * 4096) == 0 and stack_bytes > 0
+        stack_pages = stack_bytes // 4096
+        pages_per_core = stack_pages // 8
+        first = 510 - stack_pages - 8
+        for c in range(8):
+            guard = first + c * (pages_per_core + 1)
+            assert m.read(alias + 8 * guard) == 0
+            for p in range(pages_per_core):
+                index = guard + p + 1
+                assert index not in alias_targets
+                alias_targets[index] = stack_base + (c * pages_per_core + p) * 4096
+        assert m.read(level2 + ((0x79e00000 - 0x40000000) // 0x200000) * 8) == alias | 3
+        cases['each-el1-stack-has-a-guard-and-a-write-back-el1-only-alias'] = True
         for i in range(512):
             d = m.read(alias + i * 8)
             if i not in alias_targets:

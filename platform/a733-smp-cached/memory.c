@@ -73,6 +73,7 @@ extern unsigned char __tables_start[], __tables_end[], __bss_end[], __heap_end[]
 extern unsigned char __device_pool_start[], __device_pool_end[];
 #if defined(SUNSTONE_A733_OS)
 extern unsigned char __os_rodata_block[];
+extern unsigned char a733_cpu_el1_stacks[];
 #endif
 extern unsigned char __uncached_pool_start[], __uncached_pool_end[];
 /* DRAM above the boot image that EL1 maps when this boot's decode check
@@ -315,20 +316,28 @@ int a733_cached_memory_prepare(void)
 #endif
     #if defined(SUNSTONE_A733_OS)
     if (!area_tables()) return 0;
-    #endif
-    #if defined(SUNSTONE_A733_OS)
-    /* No EL0 or executable view of the monitor is introduced. The walker and
-     * this EL1 data alias use the same Inner Shareable write-back policy. */
+    /* The table and stack aliases share the walker's write-back policy.
+     * Application roots retain the EL1-only entry below the ledger's upper ranges. */
     for (unsigned i = 0; i < 512; ++i) a733_cached_table_alias_l3[i] = 0;
-    const uint64_t table_flags = BIT(54) | BIT(53) | BIT(10) | (UINT64_C(3) << 8) | 4 | 3;
-    a733_cached_table_alias_l3[0] = (uintptr_t)a733_cached_el1_l1 | table_flags;
-    a733_cached_table_alias_l3[1] = (uintptr_t)a733_cached_el1_l2 | table_flags;
+    const uint64_t flags = BIT(54) | BIT(53) | BIT(10) | (UINT64_C(3) << 8) | 4 | 3;
+    a733_cached_table_alias_l3[0] = (uintptr_t)a733_cached_el1_l1 | flags;
+    a733_cached_table_alias_l3[1] = (uintptr_t)a733_cached_el1_l2 | flags;
+    enum { stack_page = (OS_EL1_STACK_BASE - OS_KERNEL_TABLE_ALIAS_BASE) / OS_EL1_STACK_PAGE };
     #if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
+    _Static_assert(stack_page >= 2 + A733_USB_MEMORY_ALIAS_TABLES, "stack and USB table aliases overlap");
     for (unsigned i = 0; i < A733_USB_MEMORY_ALIAS_TABLES; ++i)
-        a733_cached_table_alias_l3[2 + i] = (uintptr_t)a733_cached_usb_el1_l3[i] | table_flags;
+        a733_cached_table_alias_l3[2 + i] = (uintptr_t)a733_cached_usb_el1_l3[i] | flags;
     #endif
     for (unsigned slot = 2; slot < 4; ++slot)
-        a733_cached_table_alias_l3[OS_KERNEL_AREA_ALIAS_INDEX(slot)] = (uintptr_t)a733_cached_el1_area_l2[slot - 2] | table_flags;
+        a733_cached_table_alias_l3[OS_KERNEL_AREA_ALIAS_INDEX(slot)] = (uintptr_t)a733_cached_el1_area_l2[slot - 2] | flags;
+    _Static_assert(stack_page >= 2 && A733_CONTINUE_STACK_BYTES % OS_EL1_STACK_PAGE == 0,
+                   "EL1 stacks require whole pages disjoint from the table aliases");
+    for (unsigned core = 0; core < OS_EL1_STACK_CORES; ++core) {
+        unsigned p = stack_page + core * (OS_EL1_STACK_STRIDE / OS_EL1_STACK_PAGE) + 1;
+        uintptr_t base = (uintptr_t)a733_cpu_el1_stacks + core * A733_CONTINUE_STACK_BYTES;
+        for (unsigned offset = 0; offset < A733_CONTINUE_STACK_BYTES; offset += OS_EL1_STACK_PAGE)
+            a733_cached_table_alias_l3[p++] = (base + offset) | flags;
+    }
     a733_cached_el1_l2[(OS_KERNEL_TABLE_ALIAS_BASE - 0x40000000) >> 21] =
         (uintptr_t)a733_cached_table_alias_l3 | 3;
     #endif
