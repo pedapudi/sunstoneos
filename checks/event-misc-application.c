@@ -3,10 +3,12 @@
 #include "host_rtos.h"
 #include "sunstone_deadline.h"
 #include "sunstone_notify.h"
+#include "wallclock.h"
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 static TaskHandle_t main_task;
 static atomic_uint main_wake_pending;
 static struct {struct {uint64_t deadline_us;} session;} board;
@@ -26,6 +28,17 @@ static uint64_t a733_smp_counter(void){return host_counter();}
 static void ss_progress(void){++progresses;}
 static _Noreturn void ss_fail(uint32_t site){fprintf(stderr,"failure %u\n",site);abort();}
 unsigned sunstone_deadline_notify_index(void){return SS_NOTIFY_DEADLINE;}
+static uint64_t time_generation;
+static int publish_before_registration;
+void ss_time_status(struct ss_time_status *status)
+{
+    *status=(struct ss_time_status){.generation=time_generation};
+    if(publish_before_registration){
+        publish_before_registration=0;
+        ++time_generation;
+        os_time_changed();
+    }
+}
 int __real_sunstone_deadline_wait_until(uint64_t);
 int __wrap_sunstone_deadline_wait_until(uint64_t until)
 {++waits;return __real_sunstone_deadline_wait_until(until);}
@@ -50,10 +63,38 @@ static void owner(void *unused)
     assert(host_time_us()==(race?0u:2000000u));
     assert(!waiters);
 }
+static void publish_time(void *unused)
+{
+    (void)unused;
+    ++time_generation;
+    os_time_changed();
+}
+static void time_owner(void *unused)
+{
+    (void)unused;
+    assert(!sunstone_deadline_registered());
+    xTaskNotifyGive(xTaskGetCurrentTaskHandle());
+    host_run_at(2000,publish_time,NULL);
+    assert(ss_time_wait(0,5000000)==1);
+    assert(host_time_us()==2000&&!waiters);
+    assert(ulTaskNotifyTake(pdTRUE,0)==1);
+    assert(!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
+
+    publish_before_registration=1;
+    assert(ss_time_wait(1,5000000)==1);
+    assert(host_time_us()==2000&&!waiters);
+    assert(ss_time_wait(2,3000)==0);
+    assert(host_time_us()>=3000&&!waiters&&!waits);
+}
 int main(int argc,char **argv)
 {
-    (void)argv;race=argc>1;
     host_timer_handler(sunstone_deadline_irq);
+    if(argc>1&&!strcmp(argv[1],"time")){
+        host_rtos_run(time_owner,NULL,4,6000000);
+        puts("PASS UTC wait wakes an application task without a deadline slot and closes the publication race");
+        return 0;
+    }
+    race=argc>1;
     host_rtos_run(owner,NULL,4,6000000);
     puts("PASS application blocks without an event and observes publication across wait registration");
 }

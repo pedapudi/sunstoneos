@@ -12,6 +12,8 @@ the boot authority's assertions; it cannot establish that remote firmware stoppe
 or that earlier memory transactions drained. Those facts require independent
 board evidence before physical execution.
 
+<a id="one-physical-counter-history-covers-admission-and-register-locks"></a>
+
 ## One counter clock serves admission and register locks
 
 The [counter provider](../platform/a733/counter_clock.c) supplies absolute
