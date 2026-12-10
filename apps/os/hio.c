@@ -12,7 +12,7 @@
  * the controller), and returned to the gate and reset state it had when the last channel closes. */
 #ifdef SUNSTONE_SYSINFO
 #include "os_obs_devices.h"
-#include <stdio.h>
+#include "ss_obs_path.h"
 #endif
 #include "os.h"
 #include "application.h"
@@ -535,8 +535,8 @@ int os_hio_obs_start(void)
 {
     const struct sunstone_board_description *board=sunstone_board_orangepi_zero3w();
     for(unsigned i=0;i<slot_count;++i){
-        char name[sizeof("header-4294967295")];
-        snprintf(name,sizeof(name),"header-%u",(unsigned)board->header_pins[i].header);
+        char name[sizeof("header-4294967295")]="header-";
+        os_obs_append_u64(name+sizeof("header-")-1,board->header_pins[i].header);
         if(!os_obs_device_register(&slots[i].obs,name,OS_OBS_HEADER,owner && slots[i].pin,1))return 0;
     }
     return 1;
