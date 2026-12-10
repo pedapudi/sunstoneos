@@ -175,8 +175,7 @@ board, respecting submission order among entries eligible for that board.
 The hypothesis is the prediction: it states the result that the diff of our code against the vendor sequence leads
 us to expect, and the runner does not compare the output with any expected value. The coordinator compares the
 decoded result with the hypothesis in review. The queue freezes the image, inputs and template bytes at submission;
-the runner refuses a claim whose frozen bytes changed. It uses the host code that the daemon started with, and the
-result records that code's Git revision. `--input FILE` supplies each input in order. Without an
+the runner refuses a claim whose frozen bytes changed. The result records the session and daemon revisions. `--input FILE` supplies each input in order. Without an
 input argument, hello-compute receives `SunstoneOS board control` followed by a
 newline. Its result is the little-endian Adler-32 checksum, a zero reserved
 word and the input length, packed as `<IIQ`.
@@ -293,28 +292,26 @@ run is queued. An empty reason is refused. An image that is not a typed-session
 OS image (a probe, a USB class or rail-helper image, a finite NPU image) has no
 host admission; its entry records `preflight: not applicable` with the reason.
 
-A pre-flight is valid only if it ran the host code the daemon will run. The daemon
-records its checkout in `daemon.json` in the queue directory, and the runner it
-starts prepares and admits the session with that checkout's files. `submit` and
-`check` from another checkout compare every file that prepares or admits a
-session with the daemon checkout's `HEAD`. The set is derived, not listed:
-`board.session_files` follows what `tools/board.py`, `tools/board_images.py` and
-`tools/session.py` import, load and run, and the headers the C sources include.
-If any file differs, the tool refuses with `the daemon runs REVISION; these
-session files differ: ...; land them and restart the daemon first`. The daemon
-keeps running only the code on `main`. A daemon started before this record
-existed has no `daemon.json` and is not compared until it restarts.
+### Source revisions for a queued run
 
-Open work: the harness takes its list of admission sources from the daemon
-checkout's `tools/host_admission.py`, while it compiles those sources from the
-image's own tree. A series that changes that list cannot pass pre-flight until it
-lands: series 4 of the one-OS-image work links `apps/os/npu-declaration.c` into
-every image, but `main`'s list adds it only under `-DSUNSTONE_A733_OS_NPU=1`, so
-the harness stubs `os_npu_declaration_admitted` and stops (its board runs record
-`--no-preflight` with the branch tree's own admission result). The fix is for
-`board_images.preflight_admission` to load `host_admission.py` from `--host-tree`
-when one is given. It belongs to the gate-streamline work, because it changes the
-daemon-checkout rule above.
+Each entry names two Git commits. The daemon commit owns the physical board.
+The submitted commit owns the session and application formats. A queued entry
+uses detached copies of those commits even if either working branch moves.
+
+| Source used by the runner | Files and reason |
+| --- | --- |
+| Daemon | The queue, USB access and power control, DRAM initialization and ownership, watchdog and ROM return, rail and clock checks, DMA authority, storage classification and approvals, boot-chain recovery, and the SRAM launchers decide which physical operations may take place. These checks use the daemon's own parsers and operating-point table. |
+| Daemon | The native probe, finite NPU and CPU-return host validators select physical read addresses or authorize restoration after retirement. Their mandatory receipts and linked memory bounds belong to the same revision as the transport. |
+| Submitted commit | The OS session producer, application record encoder, image-specific EL3 admission harness, its C units and headers, optional result decoders and application ABI describe the image's input and output. This includes `include/sunstone_app.h`, the counter clock interfaces and network headers. |
+| Both | A record reader can serve two callers. For example, the session producer uses its own `apps/os/host.py` to encode grants. The daemon reads the resulting bytes with its own copy before permitting a CPU clock transition. A decoder that reads an application result cannot authorize DRAM restoration. |
+
+The [board policy paths](../tools/board-policy-paths.txt) list the files whose
+contents must agree, grouped by the decision each protects. This classification
+also covers physical drivers and launcher inputs outside the host import
+closure. All other files in the session closure belong to the submitted commit
+for session work. Where a policy module uses one of those files, it resolves it
+inside the daemon copy. The runner reports each differing policy path before it
+publishes the entry.
 
 ### The recorded board words
 
