@@ -1,0 +1,32 @@
+; gl_Position = position; colour passes through (location 0 to location 0).
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Vertex %main "main" %position %colour %out_colour %per_vertex
+               OpDecorate %position Location 0
+               OpDecorate %colour Location 1
+               OpDecorate %out_colour Location 0
+               OpMemberDecorate %PerVertex 0 BuiltIn Position
+               OpDecorate %PerVertex Block
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+      %float = OpTypeFloat 32
+       %vec4 = OpTypeVector %float 4
+   %in_vec4 = OpTypePointer Input %vec4
+  %out_vec4 = OpTypePointer Output %vec4
+  %PerVertex = OpTypeStruct %vec4
+%out_PerVertex = OpTypePointer Output %PerVertex
+        %int = OpTypeInt 32 1
+      %int_0 = OpConstant %int 0
+   %position = OpVariable %in_vec4 Input
+     %colour = OpVariable %in_vec4 Input
+ %out_colour = OpVariable %out_vec4 Output
+ %per_vertex = OpVariable %out_PerVertex Output
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+          %p = OpLoad %vec4 %position
+         %pp = OpAccessChain %out_vec4 %per_vertex %int_0
+               OpStore %pp %p
+          %c = OpLoad %vec4 %colour
+               OpStore %out_colour %c
+               OpReturn
+               OpFunctionEnd
