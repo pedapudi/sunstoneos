@@ -17,10 +17,10 @@ constructor supplies no power, core-observation, startup or drain substitute.
 
 The graphics owner acquires four parents from the existing 32-entry ledger:
 
-- Write-back parameter pages for the fixed local list and the global maximum.
+- Write-back parameter pages for the fixed local list and the declared global maximum, followed by their CPU ownership records.
 - Write-back tile and parameter-management backing for two render targets.
 - Non-cacheable free-list tables and one packed firmware page.
-- Write-back GPU page tables, sized by the actual VM planner.
+- Write-back GPU page tables and their CPU-only physical-address vector, sized from the virtual mappings.
 
 Each parent becomes device-owned before any initialization. Failure after the
 first acquisition retains every acquired parent and prohibits another attempt.
@@ -30,10 +30,13 @@ list token, page index and unique lease. The existing manager retains its
 returned descriptor before the next operation.
 
 The local list contains 28 pages. The global initial, maximum, growth and reserve
-threshold are explicit constructor inputs. Current native free-list metadata
-limits each list to 16,384 pages, or 64 MiB. Mesa's 256 MiB global-list policy is
-a future capacity requirement, not a hardware limit or an implemented native
-profile. Insufficient pool capacity refuses construction without reducing
+threshold are explicit constructor inputs. The native manager accepts the same per-list maximum that the pinned
+PowerVR driver advertises to Mesa, 524,288 pages of 4 KiB each (2 GiB).
+The parameter manager needs room for both local and global lists without
+wrapping its address space. [Runtime query](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/gpu/imagination/pvr_drv.c#L406-L409)
+and [parameter-manager limits](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/gpu/imagination/pvr_rogue_fwif_client.h#L30-L43).
+
+Insufficient pool capacity refuses construction without reducing
 resolution or page counts. Larger concurrent media/accelerator configurations
 require the separately authenticated expanded reservations.
 
