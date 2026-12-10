@@ -34,6 +34,13 @@ which the board's event timeline also records (include/radio_timeline.h stream_o
 frame exchange above; it reads late by the network's shortest one-way delay. A receive call returns what arrived since
 the last, so its time bounds the segments it holds from above.
 
+With --ceiling the peer serves the driver-level measurement instead (include/aic8800_ceiling.h, a board built with
+SUNSTONE_RADIO_CEILING): it sends 'G' after CEILING_IDLE_S without echoes; after the board's 'C' it records every
+datagram the board sends to PORT (its arrival, id, the board's time packing it and whether it is a VO frame); after the
+board's 'X' it sends CEILING_RX_BYTES-byte datagrams to the board's PORT as fast as its socket takes them for
+CEILING_BLAST_S, then 'E', reads the board's report (the head and each array, decoded as the header file lays them out)
+and answers 'K'.
+
 The output holds counts, sizes, times and rates only: no address, port beyond PORT, name or MAC.
 """
 import argparse
@@ -67,6 +74,27 @@ IDLE_S = 3.0
 PING_S = 0.01
 PING_LOST_S = 1.0
 QUIET_S = 2.0
+# The ceiling measurement (include/aic8800_ceiling.h).
+CEILING_IDLE_S = 0.5
+CEILING_AFTER_X_S = 0.3
+CEILING_BLAST_S = 1.0
+CEILING_RX_BYTES = 1472  # a 1,500-byte IPv4 datagram
+CEILING_MAGIC_TX = 0x45435353
+CEILING_MAGIC_RX = 0x58525353
+CEILING_SEGMENTS = 4
+CEILING_HEAD = struct.Struct('<%dI' % (24 + CEILING_SEGMENTS))
+CEILING_HEAD_FIELDS = ('magic', 'bytes', 'version', 'credits', 'transfers', 'confirms', 'reads', 'rx', 'vo',
+                       'stations', 'indications', 'tx_start_us', *('segment_%d_us' % i for i in range(CEILING_SEGMENTS)), 'tx_end_us',
+                       'rx_start_us', 'rx_end_us', 'be_packed', 'vo_packed',
+                       'hostids', 'rx_other', 'rx_amsdu', 'credit_pool', 'reserve', 'rx_dropped', 'network_us')
+CEILING_ARRAYS = (('credits', 32768, struct.Struct('<IBBBx'), ('us', 'value', 'lent', 'reserve')),
+                  ('transfers', 16384, struct.Struct('<IIIIBBxx'), ('us', 'first', 'last', 'hostid', 'frames', 'vo')),
+                  ('confirms', 16384, struct.Struct('<III'), ('us', 'index', 'status')),
+                  ('reads', 32768, struct.Struct('<II'), ('us', 'bytes')),
+                  ('rx', 131072, struct.Struct('<HHB3xI'), ('sequence', 'read', 'tid', 'peer')),
+                  ('vo', 512, struct.Struct('<III'), ('id', 'packed_us', 'cmd53_us')),
+                  ('stations', 256, struct.Struct('<III'), ('us', 'rate', 'failed')),
+                  ('indications', 32, struct.Struct('<IBBbx'), ('us', 'station', 'tid', 'credits')))
 
 
 def now():
@@ -375,11 +403,110 @@ class Watched:
         return getattr(self.connection, name)
 
 
-def serve(wait_s):
+class CeilingReceiver(threading.Thread):
+    """The board's datagrams: [arrival in seconds from origin, id, board time packed in us, VO]."""
+
+    def __init__(self, origin):
+        super().__init__(daemon=True)
+        self.origin, self.frames, self.other, self.stop = origin, [], 0, threading.Event()
+        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 25)
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.socket.bind(('', PORT))
+        self.socket.settimeout(0.1)
+
+    def run(self):
+        buffer = bytearray(2048)
+        while not self.stop.is_set():
+            try:
+                n = self.socket.recv_into(buffer)
+            except socket.timeout:
+                continue
+            at = now()
+            if n >= 13:
+                magic, ident, packed = struct.unpack_from('<III', buffer, 0)
+                if magic == CEILING_MAGIC_TX:
+                    self.frames.append([round(at - self.origin, 7), ident, packed, buffer[12]])
+                    continue
+            self.other += 1
+
+
+def serve_ceiling(connection, board):
+    origin = connection.start
+    result = {'asks_answered': None}
+    marks = {}
+    receiver = CeilingReceiver(origin)
+    receiver.start()
+    try:
+        time.sleep(CEILING_IDLE_S)
+        marks['g_s'] = round(now() - origin, 6)
+        connection.sendall(b'G')
+        if receive_exact(connection, 1) != b'C':
+            raise ValueError('the board did not start the TX measurement')
+        marks['c_s'] = round(now() - origin, 6)
+        if receive_exact(connection, 1) != b'X':
+            raise ValueError('the board did not end the TX measurement')
+        marks['x_s'] = round(now() - origin, 6)
+        time.sleep(CEILING_AFTER_X_S)
+        receiver.stop.set()
+        receiver.join()
+        blast = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        blast.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 22)
+        blast.connect((board, PORT))
+        payload = bytearray(CEILING_RX_BYTES)
+        struct.pack_into('<I', payload, 0, CEILING_MAGIC_RX)
+        sent = errors = 0
+        start = now()
+        end = start + CEILING_BLAST_S
+        while True:
+            struct.pack_into('<I', payload, 4, sent)
+            try:
+                blast.send(payload)
+                sent += 1
+            except OSError:
+                errors += 1
+            if not (sent + errors) & 63 and now() >= end:
+                break
+        stop = now()
+        blast.close()
+        marks.update(blast_start_s=round(start - origin, 6), blast_end_s=round(stop - origin, 6), blast_sent=sent,
+                     blast_errors=errors, blast_frames_s=round(sent / (stop - start)))
+        connection.sendall(b'E')
+        head = dict(zip(CEILING_HEAD_FIELDS, CEILING_HEAD.unpack(receive_exact(connection, CEILING_HEAD.size))))
+        if head['magic'] != 0x4c435353:
+            raise ValueError('ceiling report header')
+        body = receive_exact(connection, head['bytes'] - CEILING_HEAD.size)
+        marks['report_s'] = round(now() - origin, 6)
+        connection.sendall(b'K')
+        board_side = {'head': head}
+        at = 0
+        for name, capacity, layout, fields in CEILING_ARRAYS:
+            kept = min(head[name], capacity)
+            board_side[name] = [list(layout.unpack_from(body, at + i * layout.size)) for i in range(kept)]
+            board_side[name + '_fields'] = fields
+            at += kept * layout.size
+        result['ceiling'] = {'peer': marks, 'board': board_side}
+    except (OSError, EOFError, ValueError) as error:
+        result['error'] = type(error).__name__ + ': ' + str(error).replace(board, 'board')
+        result['ceiling'] = {'peer': marks}
+    finally:
+        receiver.stop.set()
+        receiver.join()
+        result.setdefault('ceiling', {})['tx_frames'] = receiver.frames
+        result['ceiling']['tx_other'] = receiver.other
+        connection.close()
+    return result
+
+
+def serve(wait_s, ceiling=False):
     connection, board, asks = discover(now() + wait_s)
     connection = Watched(connection)
     connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     connection.settimeout(60)
+    if ceiling:
+        result = serve_ceiling(connection, board)
+        result['asks_answered'] = asks
+        return result
     pinger = Pinger({'board': board, 'gateway': default_gateway()})
     pinger.start()
     sampler = TcpSampler(connection, pinger)
@@ -464,9 +591,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--out', required=True, help='JSON file for the measurements')
     p.add_argument('--wait', type=float, default=600, help='seconds to wait for the board to ask and connect')
+    p.add_argument('--ceiling', action='store_true', help='serve the driver-level measurement (aic8800_ceiling.h)')
     a = p.parse_args()
     try:
-        result = serve(a.wait)
+        result = serve(a.wait, a.ceiling)
     except (OSError, TimeoutError) as error:
         result = {'error': type(error).__name__ + ': ' + str(error)}
     tmp = a.out + '.part'
@@ -474,7 +602,8 @@ def main():
         json.dump(result, f, indent=2)
         f.write('\n')
     os.replace(tmp, a.out)
-    print(json.dumps(result, indent=2))
+    if not a.ceiling:
+        print(json.dumps(result, indent=2))
 
 
 if __name__ == '__main__':

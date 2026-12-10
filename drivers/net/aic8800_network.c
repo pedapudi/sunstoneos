@@ -1,4 +1,5 @@
 #include "aic8800_network.h"
+#include "aic8800_ceiling.h"
 #include "a733_radio_profile.h"
 #include <limits.h>
 #include "aic8800_data.h"
@@ -57,6 +58,62 @@ static void room(struct aic8800_network *n)
 {
     if(uxQueueSpacesAvailable(n->tx)>=AIC8800_NETWORK_TX_SLOTS/2u&&atomic_exchange(&n->room_wanted,0)){
         atomic_store(&n->room_ready,1);++n->room_posts;(void)xSendEventToIPTask(eTCPTimerEvent);}
+}
+/* The ceiling's datagram to the peer: its Ethernet header and IPv4 addresses from the board's own frames to the peer,
+ * UDP between CEILING_PORT on both ends without a checksum, and the payload's magic, id, the time it was packed and
+ * whether it is a VO frame. */
+static unsigned ceiling_datagram(struct aic8800_ceiling *c,uint32_t id,int vo)
+{
+    const unsigned ip=vo?CEILING_VO_IP_BYTES:CEILING_BE_IP_BYTES;uint8_t *p=c->scratch,*q=p+14;
+    memcpy(p,c->ethernet,14);
+    memset(q,0,ip);q[0]=0x45;q[2]=(uint8_t)(ip>>8);q[3]=(uint8_t)ip;q[6]=0x40;q[8]=64;q[9]=17;
+    if(vo)q[1]=0xc0; /* DSCP CS6, which an access point maps to user priority 6, AC_VO */
+    memcpy(q+12,c->source,4);memcpy(q+16,c->destination,4);
+    uint32_t sum=0;for(unsigned i=0;i<20;i+=2)sum+=(uint32_t)q[i]<<8|q[i+1];
+    while(sum>>16)sum=(sum&0xffffu)+(sum>>16);
+    q[10]=(uint8_t)(~sum>>8);q[11]=(uint8_t)~sum;
+    q[20]=q[22]=(uint8_t)(CEILING_PORT>>8);q[21]=q[23]=(uint8_t)CEILING_PORT;q[24]=(uint8_t)((ip-20u)>>8);q[25]=(uint8_t)(ip-20u);
+    const uint32_t words[3]={CEILING_MAGIC_TX,id,aic8800_ceiling_us(c)};memcpy(q+28,words,sizeof(words));q[40]=(uint8_t)!!vo;
+    return 14u+ip;
+}
+/* The board's TCP frames to the peer give the ceiling its addresses (owner). */
+static void ceiling_template(struct aic8800_ceiling *c,const uint8_t *p,unsigned bytes)
+{
+    if(!c||c->have_template||bytes<54||p[12]!=8||p[13]!=0||p[14]!=0x45||p[23]!=6||
+       ((unsigned)p[36]<<8|p[37])!=CEILING_PORT)return;
+    memcpy(c->ethernet,p,14);memcpy(c->source,p+26,4);memcpy(c->destination,p+30,4);c->have_template=1;
+}
+/* The ceiling's TX measurement (aic8800_ceiling.h): packs its datagrams instead of the adapter's queues, which wait. */
+static void ceiling_send(struct aic8800_network *n,struct aic8800_sdio_transport *t)
+{
+    struct aic8800_ceiling *c=n->ceiling;
+    const uint32_t us=aic8800_ceiling_us(c);
+    if(!c->started){
+        c->started=1;c->head.tx_start_us=c->head.segment_us[0]=us;c->vo_next_us=us;c->head.credit_pool=t->credit_pool;}
+    /* The segment now running: each starts when the one before has run its length, and its VO frames, if any, from its
+     * start rather than in a burst making up for the segments before. */
+    while(c->segment<CEILING_SEGMENTS&&us-c->head.segment_us[c->segment]>=ceiling_segments[c->segment].us)
+        if(++c->segment<CEILING_SEGMENTS){c->head.segment_us[c->segment]=us;c->vo_next_us=us;}
+    if(!c->have_template||c->segment>=CEILING_SEGMENTS){
+        c->confirm=0;c->head.tx_end_us=us;atomic_store_explicit(&c->mode,CEILING_TX_DONE,memory_order_release);
+        owner_event();return;
+    }
+    c->cap=ceiling_segments[c->segment].cap;c->vo_on=ceiling_segments[c->segment].vo;
+    c->confirm=ceiling_segments[c->segment].confirm;
+    uint64_t deadline;
+    if(!a733_deadline_after(t->card->host->last_now,n->config.tx_timeout,&deadline))return;
+    if(deadline>t->deadline)deadline=t->deadline;
+    if(c->vo_on&&us-c->vo_next_us<0x80000000u&&c->head.vo_packed<CEILING_VO){
+        const uint32_t id=c->head.vo_packed;const unsigned bytes=ceiling_datagram(c,id,1);
+        if(aic8800_transport_send_data_class(t,c->scratch,bytes,1,3u,deadline)){
+            c->vo[id]=(struct aic8800_ceiling_vo){id,us,0};c->head.vo=++c->head.vo_packed;
+            c->vo_next_us+=CEILING_VO_US;n->active=1;}
+    }
+    for(;;){
+        const unsigned bytes=ceiling_datagram(c,c->next_id,0);
+        if(!aic8800_transport_send_data_class(t,c->scratch,bytes,0,1u,deadline))break;
+        ++c->next_id;c->head.be_packed=c->next_id;n->active=1;
+    }
 }
 static void drop_queued(struct aic8800_network *n)
 {
@@ -477,6 +534,10 @@ void aic8800_network_poll(struct aic8800_network *n)
         if(!aic8800_dispatch_peek_data(n->receive,&frame))return; /* Other dispatcher retains raw/control ownership. */
         if(frame.generation!=n->generation){aic8800_network_fault(n);return;}
         aic8800_address_observe(&n->address_trace,0,frame.ethernet,frame.bytes,t->card->host->last_now);
+        if(aic8800_ceiling_received(n->ceiling,frame.ethernet,frame.bytes,frame.sequence,frame.tid,frame.amsdu)){
+            if(!aic8800_dispatch_consume_data(n->receive))aic8800_network_fault(n);else owner_event();
+            return;
+        }
         NetworkBufferDescriptor_t *buffer=aic8800_network_ready(n)?pxGetNetworkBufferWithDescriptor(frame.bytes,0):NULL;
         if(buffer){
             memcpy(buffer->pucEthernetBuffer,frame.ethernet,frame.bytes);buffer->xDataLength=frame.bytes;
@@ -495,6 +556,17 @@ void aic8800_network_poll(struct aic8800_network *n)
     /* Pack queued frames into the data worker while it takes them (aic8800_data_send): frames queued while a transfer
      * or a buffer reading is in flight go together in the next transfer, as the vendor's aggregation sends them. A
      * packed frame is copied, so its queue slot is free at once. */
+    if(n->ceiling){
+        t->data->ceiling=n->ceiling;
+        const unsigned mode=atomic_load_explicit(&n->ceiling->mode,memory_order_acquire);
+        if(mode==CEILING_TX){ceiling_send(n,t);return;}
+        if(mode==CEILING_STOP){
+            n->ceiling->head.rx_end_us=aic8800_ceiling_us(n->ceiling);n->ceiling->head.rx_dropped=(uint32_t)n->rx_dropped;
+            memset(n->ceiling->ethernet,0,14);memset(n->ceiling->source,0,4);memset(n->ceiling->destination,0,4);
+            memset(n->ceiling->scratch,0,sizeof(n->ceiling->scratch));
+            atomic_store_explicit(&n->ceiling->mode,CEILING_STOPPED,memory_order_release);
+        }
+    }
     A733_PROFILE_BEGIN(queue);
     for(;;){
         /* An empty queue is seen from its count alone: a receive takes the scheduler's cross-core lock, which cost
@@ -531,6 +603,7 @@ void aic8800_network_poll(struct aic8800_network *n)
         if(deadline>t->deadline)deadline=t->deadline;
         if(!aic8800_transport_send_data_ahead(t,n->current.ethernet,n->current.bytes,n->current_urgent,deadline)){
             A733_PROFILE_END(A733_PROFILE_TX_QUEUE,queue);return;}
+        ceiling_template(n->ceiling,n->current.ethernet,n->current.bytes);
         n->active=1;n->owns_current=0;aic8800_address_observe(&n->address_trace,1,n->current.ethernet,n->current.bytes,now);
     }
 }

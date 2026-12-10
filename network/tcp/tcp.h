@@ -1,0 +1,148 @@
+/* SunstoneOS TCP (docs/designs/network-stack.md sections 3.2 to 3.5 and 4; docs/network-tcp.md).
+ *
+ * A TCP whose sockets are two byte rings indexed by sequence number. It knows nothing of the operating system, the IP
+ * layer or the device: the caller passes it TCP segments with their IPv4 pseudo-header addresses and a monotonic clock
+ * in microseconds, and pulls segments from it into frame buffers when the device has room. Every connection's state is
+ * in its own object; a stack object holds the connection table, the parameters and the allocator. Nothing here keeps
+ * global state or a periodic timer.
+ *
+ * Addresses and ports are in host byte order. Segments are in network byte order, starting at the TCP header. */
+#ifndef SUNSTONE_TCP_H
+#define SUNSTONE_TCP_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+struct stcp_stack;
+struct stcp_conn;
+struct stcp_listener;
+
+enum stcp_cc { STCP_CC_NEWRENO, STCP_CC_CUBIC };
+
+/* Parameters of a stack. stcp_params_default fills each with the value its comment gives. */
+struct stcp_params {
+    uint32_t rto_min_us;        /* 200 ms: Linux's floor (linux:include/net/tcp.h:162), above the chip's 12 to 49 ms
+                                   release gaps. RFC 6298 (2.4) asks for 1 s; Linux and this stack use less. */
+    uint32_t rto_max_us;        /* 60 s, the least RFC 6298 (2.5) allows as a maximum. */
+    uint32_t rto_initial_us;    /* 1 s, RFC 6298 (2.1). */
+    uint32_t delack_us;         /* 40 ms: longest delay of an acknowledgement, Linux's TCP_DELACK_MIN
+                                   (linux:include/net/tcp.h:154); RFC 9293 3.8.6.3 allows up to 500 ms. */
+    uint32_t tlp_max_ack_delay_us; /* 200 ms: added to the loss probe's timeout with one segment in flight (RFC 8985
+                                   7.2); Linux adds its minimum RTO (linux:net/ipv4/tcp_output.c:3189-3194). */
+    uint32_t time_wait_us;      /* 60 s, Linux's TIME-WAIT (linux:include/net/tcp.h:140); RFC 9293 says 2 MSL. */
+    uint32_t syn_timeout_us;    /* 180 s: give up on a handshake. RFC 9293 3.8.3 (MUST-23) asks for at least 3 min. */
+    uint32_t data_timeout_us;   /* 100 s: give up when data stays unacknowledged. RFC 9293 3.8.3 (MUST-20), at least
+                                   100 s. */
+    uint64_t keepalive_idle_us; /* 2 h, RFC 9293 3.8.4 (MUST-26). Used only on sockets that enable keepalive. */
+    uint32_t keepalive_interval_us; /* 75 s, as Linux. */
+    uint32_t keepalive_probes;  /* 9, as Linux. */
+    uint32_t initial_window;    /* 10 segments, RFC 6928. */
+    enum stcp_cc cc;            /* NewReno (RFC 5681, RFC 6582). */
+};
+
+void stcp_params_default(struct stcp_params *p);
+
+/* What a stack needs from its environment. alloc returns zeroed memory or NULL. event, which may be NULL, reports
+ * STCP_EV_* changes of a connection, once per change. */
+struct stcp_env {
+    void *(*alloc)(void *ctx, size_t bytes);
+    void (*release)(void *ctx, void *memory, size_t bytes);
+    void (*event)(void *ctx, struct stcp_conn *c, unsigned events);
+    void *ctx;
+    uint8_t secret[16];         /* Key of the initial sequence numbers and timestamp offsets (RFC 6528), from entropy. */
+};
+
+#define STCP_EV_READABLE  1u    /* New data, or the peer's FIN, in the RX ring. */
+#define STCP_EV_WRITABLE  2u    /* Space freed in the TX ring. */
+#define STCP_EV_CONNECTED 4u    /* The handshake completed. */
+#define STCP_EV_CLOSED    8u    /* The connection ended; stcp_error says how. */
+#define STCP_EV_ACCEPT    16u   /* A listener has a connection to accept (reported for the listener's first conn). */
+
+/* A connection's addresses, ring sizes and options. */
+struct stcp_open {
+    uint32_t local_addr, remote_addr;
+    uint16_t local_port, remote_port;
+    uint32_t tx_size, rx_size;  /* Ring sizes in bytes (SO_SNDBUF, SO_RCVBUF); memory is the only bound. */
+    uint16_t mtu;               /* Of the route: the MSS offered is mtu - 40. */
+    bool nodelay;               /* TCP_NODELAY: no Nagle algorithm (RFC 9293 3.7.4, MUST-17). */
+    bool keepalive;             /* SO_KEEPALIVE (RFC 9293 3.8.4). */
+};
+
+enum stcp_state {
+    STCP_CLOSED, STCP_LISTEN, STCP_SYN_SENT, STCP_SYN_RECEIVED, STCP_ESTABLISHED, STCP_FIN_WAIT_1, STCP_FIN_WAIT_2,
+    STCP_CLOSE_WAIT, STCP_CLOSING, STCP_LAST_ACK, STCP_TIME_WAIT
+};
+
+enum stcp_error { STCP_OK, STCP_ERR_RESET, STCP_ERR_TIMEOUT, STCP_ERR_REFUSED, STCP_ERR_ABORTED, STCP_ERR_MEMORY };
+
+struct stcp_stack *stcp_stack_create(const struct stcp_env *env, const struct stcp_params *params);
+void stcp_stack_destroy(struct stcp_stack *s);
+void stcp_stack_params(struct stcp_stack *s, struct stcp_params *out);
+
+/* Opening and closing. */
+struct stcp_conn *stcp_connect(struct stcp_stack *s, const struct stcp_open *o, uint64_t now_us);
+struct stcp_listener *stcp_listen(struct stcp_stack *s, const struct stcp_open *o, unsigned backlog);
+struct stcp_conn *stcp_accept(struct stcp_listener *l);
+void stcp_listener_close(struct stcp_listener *l);
+void stcp_set_cc(struct stcp_conn *c, enum stcp_cc cc);   /* Before any data is sent. */
+void stcp_shutdown(struct stcp_conn *c);                   /* Send a FIN after the data in the TX ring. */
+void stcp_abort(struct stcp_conn *c);                      /* Send a RST and close at once. */
+void stcp_release(struct stcp_conn *c);                    /* The owner's last use: freed once closed. */
+
+/* The rings. send and recv copy; the reserve, commit, peek and consume calls give direct access in at most two parts,
+ * split where the ring wraps. */
+size_t stcp_send(struct stcp_conn *c, const void *data, size_t n);
+size_t stcp_tx_reserve(struct stcp_conn *c, uint8_t **p1, size_t *n1, uint8_t **p2, size_t *n2);
+void stcp_tx_commit(struct stcp_conn *c, size_t n);
+size_t stcp_recv(struct stcp_conn *c, void *data, size_t n);
+size_t stcp_rx_peek(struct stcp_conn *c, const uint8_t **p1, size_t *n1, const uint8_t **p2, size_t *n2);
+void stcp_rx_consume(struct stcp_conn *c, size_t n);
+bool stcp_rx_eof(const struct stcp_conn *c);                /* The peer's FIN was read past. */
+
+/* Input: one TCP segment, src and dst from its IPv4 header. The checksum is verified here. */
+void stcp_input(struct stcp_stack *s, uint32_t src, uint32_t dst, const uint8_t *seg, size_t len, uint64_t now_us);
+
+/* Output is pulled. stcp_pending returns a connection with something to send, or NULL; stcp_output writes its next
+ * segment at buf (at most room bytes, which must hold a header and 40 bytes of options) and returns its length, or 0
+ * when it has nothing to send now, which also takes it off the pending list. The caller adds the IPv4 header with the
+ * connection's addresses. stcp_output_reset does the same for resets owed to segments that matched no connection. */
+struct stcp_conn *stcp_pending(struct stcp_stack *s);
+size_t stcp_output(struct stcp_conn *c, uint8_t *buf, size_t room, uint64_t now_us);
+size_t stcp_output_reset(struct stcp_stack *s, uint8_t *buf, size_t room, uint32_t *src, uint32_t *dst);
+void stcp_addresses(const struct stcp_conn *c, uint32_t *local, uint32_t *remote);
+
+/* Timers: runs every expired deadline and returns the earliest one left, or UINT64_MAX. A connection's own earliest
+ * deadline is stcp_deadline. */
+uint64_t stcp_timers(struct stcp_stack *s, uint64_t now_us);
+uint64_t stcp_deadline(const struct stcp_conn *c);
+
+enum stcp_state stcp_state(const struct stcp_conn *c);
+enum stcp_error stcp_error(const struct stcp_conn *c);
+size_t stcp_readable(const struct stcp_conn *c);
+size_t stcp_writable(const struct stcp_conn *c);
+
+/* Counters and estimates, as Linux's TCP_INFO. */
+struct stcp_info {
+    enum stcp_state state;
+    uint32_t mss;               /* Payload of a full segment we send. */
+    uint32_t cwnd, ssthresh;    /* Bytes. */
+    uint32_t srtt_us, rttvar_us, rto_us, min_rtt_us;
+    uint32_t snd_wnd, rcv_wnd;
+    uint32_t in_flight;         /* Bytes sent and not acknowledged, cumulatively or selectively. */
+    uint32_t snd_wscale, rcv_wscale;
+    bool sack, timestamps;
+    bool reordering_seen;       /* RACK has seen data delivered out of order. */
+    uint32_t reo_wnd_mult;
+    uint64_t segs_out, segs_in, bytes_sent, bytes_acked, bytes_received;
+    uint64_t retransmits;       /* Segments sent again, for any reason. */
+    uint64_t rto_events, tlp_probes, fast_recoveries, dsacks_received;
+    uint64_t undone;            /* Recoveries whose reduction D-SACKs proved spurious and undid. */
+    uint64_t ooo_segments;      /* Received beyond a gap. */
+};
+void stcp_info(const struct stcp_conn *c, struct stcp_info *out);
+
+/* The Internet checksum (RFC 1071) of the IPv4 pseudo-header and a TCP segment; 0 means valid. */
+uint16_t stcp_checksum(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len);
+
+#endif

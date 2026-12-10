@@ -72,6 +72,67 @@ The conversion requires the RFC 1042 LLC/SNAP prefix and a bounded EtherType pay
 
 EAPOL receive remains available during authentication. Ordinary receive requires the current open-port authorization. Both converted and opaque records retain the transport's existing backpressure: the next record cannot overwrite them until consume. A fault retains the current record. In particular, an unsolicited disconnect during an outstanding EAPOL operation retains both the disconnect's raw bytes and its parsed station event.
 
+## What the firmware carries below the IP stack
+
+These measurements bound what any host design can get from the AIC8800D80 at the qualified 200 MHz SDIO clock. The board was associated with VHT at 80 MHz, one spatial stream. A build with `SUNSTONE_RADIO_CEILING` replaces the local exchange's phases with a driver-level test (`include/aic8800_ceiling.h`). For transmission, the radio owner packs prebuilt 1,500-byte IPv4 UDP datagrams straight into the data worker, with no IP stack on the path. For reception, the network adapter counts and discards the peer's datagrams. `tools/lan_peer.py --ceiling`, on a host wired to the access point, times each arrival and maps the board's clock onto its own through the smallest CMD53-end-to-arrival difference. Latencies below are therefore above the shortest observed path. Board times are measured from the end of the 4-way handshake. The firmware's TX rate comes from its station statistics (`MM_GET_STA_INFO_REQ`), asked every 200 ms.
+
+### Transmit rate once the firmware aggregates
+
+The cap is the most chip buffers the host keeps in use (`AIC8800_FRAME_CAP`, 16 when these runs were made and 64 now); with no cap, the vendor's flow control alone holds the chip at its reserve of 2 free buffers.
+
+| Cap | BE frames a second | Mbit/s | BE frames a second with a VO frame every 10 ms |
+| --- | --- | --- | --- |
+| none | 27,900 | 335 | 25,300 |
+| 64 | 21,900 | 259 | 18,850 |
+| 16 | 16,900 | 203 | 14,500 |
+
+Runs 1796859310471302682-8f8cb0ea and 1796859109526203886-0eb940be give the rates without VO frames, and run 1796860214352875461-88d20e13 those with them, each over 1 s segments. With no cap, a transfer carries 16 frames at the median, 32 at p90 and 64 at most. The chip frees buffers in groups of 16 to 32, 0.54 ms apart at the median. The station statistics report VHT MCS 9 at 80 MHz in every sample. With the cap at 16, the IP stack's uploads reached 74 to 88 Mbit/s, so the host path limited them. At 64 they reach 218 and 243 Mbit/s (run 1796863895209127934-a3eb31cb).
+
+### The first 5 s after association run at about 420 frames a second
+
+Every run so far sends about 420 frames a second (5 Mbit/s) until 5.0 to 5.2 s after the handshake, whatever the cap, the VO frames or the confirmations. Each frame reaches the peer alone, about 2.1 ms after the one before, the air time of a single 1,500-byte MPDU at about 6 Mbit/s.
+
+- **Timed from the association.** Run 1796859995127923111-215ec3fd started the network 3 s after the handshake (`CEILING_HOLD_US`), so its first data frame went 3.25 s after the handshake. The slow phase still ended 5.1 s after the handshake.
+- **Not per flow or per volume.** In the TCP runs 1796856392531798646-cd122e86, 1796854621334348086-3298411f and 1796855735520448700-2129a0dc, the upload began 3.3 to 3.7 s after the network started; in the driver-level runs, the UDP stream began 0.9 to 1.2 s after. All ended the slow phase between 5.0 and 5.24 s, after 317 to 1,711 frames.
+- **Invisible to the host.** The station statistics report VHT MCS 9 at 80 MHz throughout the slow phase, and no firmware message marks its end. The vendor host sends nothing at that time either. A robot therefore sees this phase once per association, not at the start of each stream.
+
+### Block-ack agreements are the firmware's, and it reports each one
+
+The firmware sets up each TID's block-ack agreement itself and then sends `ME_TX_CREDITS_UPDATE_IND` (message 0x140b: station, TID, and +60 credits). The host can take that message as the start of aggregation for the TID.
+
+- **TID 6 (VO).** The agreement comes 9 and 21 ms after the first VO frame (runs 215ec3fd and 88d20e13).
+- **TID 0 (BE) at the cap of 16.** It comes at the slow phase's end (5.03 s in run 88d20e13). The rate then rises straight to the aggregated figures above, as in every earlier run at that cap.
+- **TID 0 with no cap.** In run 215ec3fd the chip was at its reserve when the slow phase ended. The agreement came only at 12.09 s, 1.2 s into a segment at the cap of 64. Until then the chip sent single MPDUs at 7,100 a second (85 Mbit/s), one frame per transfer. One run shows this, and its cause is not known.
+
+The vendor host takes no part in either agreement or rate control (source revision in the reference table below):
+
+- It sends no `MM_BA_ADD_REQ`; the full-MAC firmware owns the block-ack manager. `rwnx_send_disable_agg_req` (`rwnx_msg_tx.c:869`) and `rwnx_send_me_rc_set_rate` (`rwnx_msg_tx.c:2360`) have no callers.
+- `ME_TX_CREDITS_UPDATE_IND` goes to `rwnx_txq_credit_update` (`rwnx_msg_rx.c:703`, `rwnx_tx.c:1734`), where the line that applies the credits is commented out (`rwnx_tx.c:1745`).
+- A data descriptor carries host identifier 0, or `(1 << 30) | rate_config` for a fixed rate (`rwnx_tx.c:665`), flags 0 for a station (`rwnx_tx.c:1154`) and the TID from the packet's priority (`rwnx_tx.c:1145`).
+- `ME_CONFIG_REQ` sets the 1,000 ms block-ack frame lifetime and the power-save flags (`rwnx_msg_tx.c:2087-2089`), as `drivers/net/aic8800_wifi.c` does.
+
+### Latency of VO and BE frames in the chip
+
+The figures are milliseconds from the end of the frame's CMD53 to its arrival at the peer, at p50, p90 and p99. Run 88d20e13 aggregated throughout, with a VO frame every 10 ms on TID 6, 100 VO frames per segment.
+
+| Cap | BE | VO |
+| --- | --- | --- |
+| none | 6.4, 16.2, 29.1 | 8.9, 15.7, 41.8 |
+| 64 | 3.7, 6.9, 22.1 | 4.6, 7.8, 15.2 |
+| 16 | 3.4, 14.7, 32.1 | 3.1, 7.9, 10.0 |
+
+At full rate, VO frames wait about as long as BE frames, although the host packs each VO frame ahead of the BE frames in its transfer. The VO median is lower only at the cap of 16, where VO's p99 is also 10 ms against BE's 32 ms. In the slow phase, BE latency is the cap's frames over the drain of 420 a second: 43 ms at the cap of 16, 158 ms at 64 and 307 ms with none (run 0eb940be). VO frames then take 5.5 to 6.0 ms at the median and 10 ms at p90 (runs 0eb940be and 8f8cb0ea).
+
+### Confirmations arrive when the frame is acknowledged
+
+A data frame asks for a confirmation with host identifier bit 31, as the vendor does for EAPOL. Every confirmation asked for arrived: 1,837 in run 0eb940be and 662 in run 8f8cb0ea, in transfer order. Each had status 0x9 (done and acknowledged) and returned the index without bit 31. A confirmation came 1.1 to 1.4 ms after its CMD53 ended at the median, and about 1 to 1.6 ms before the peer received the frame. It therefore marks the 802.11 acknowledgement, not the chip's acceptance of the frame.
+
+### Receive rate and order
+
+The peer sends 1,472-byte UDP payloads as fast as its socket takes them. The board receives about 30,000 frames a second (360 Mbit/s) for 1 to 1.6 s: 8 frames per read at the median, 20 at most, one read every 238 µs. Nearly every MPDU is an A-MSDU of 2 subframes. The access point delivers less than the peer offers.
+
+Of 76,149 TID 0 MPDUs in four runs (0eb940be, 8f8cb0ea, 215ec3fd, 88d20e13), 2 arrived out of 802.11 sequence order, both in run 88d20e13. Each was a retransmission, 6 and 23 sequence numbers behind, and arrived in the next read, 0.15 and 0.19 ms after the MPDU that passed it. The firmware does no reordering, so a host that delivers in arrival order hands TCP a reordered segment about once in 38,000 MPDUs, late by under 0.2 ms.
+
 ## Reference identity and validation
 
 The primary source is the [published board kernel](https://github.com/orangepi-xunlong/linux-orangepi/tree/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_fdrv), revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`. Downloads and compiled reference helpers remain outside Git. The exact file hashes are pinned in `checks/aic8800-data.py`.
