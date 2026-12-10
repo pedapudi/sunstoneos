@@ -23,7 +23,8 @@ CHECK_INPUTS = ['network/net.c', 'network/net.h', 'network/net_internal.h', 'net
                 'network/sockring.c', 'network/sockring.h', 'network/reorder.c', 'network/reorder.h', 'network/tcp',
                 'checks/net-task.c', 'checks/net-task-sim.c', 'sources.lock.json']
 SOURCES = ['network/net.c', 'network/net_lwip.c', 'network/sockring.c', 'network/reorder.c', 'network/tcp/tcp.c',
-           'network/tcp/tcp_in.c', 'network/tcp/tcp_out.c', 'network/tcp/tcp_loss.c', 'network/tcp/tcp_cc.c']
+           'network/tcp/tcp_in.c', 'network/tcp/tcp_out.c', 'network/tcp/tcp_loss.c', 'network/tcp/tcp_cc.c',
+           'network/tcp/tcp_rate.c', 'network/tcp/tcp_bbr.c']
 LWIP = ['core/init.c', 'core/def.c', 'core/dns.c', 'core/inet_chksum.c', 'core/ip.c', 'core/mem.c', 'core/memp.c',
         'core/netif.c', 'core/pbuf.c', 'core/raw.c', 'core/udp.c', 'core/ipv4/dhcp.c', 'core/ipv4/etharp.c',
         'core/ipv4/icmp.c', 'core/ipv4/ip4.c', 'core/ipv4/ip4_addr.c', 'core/ipv4/ip4_frag.c', 'netif/ethernet.c']

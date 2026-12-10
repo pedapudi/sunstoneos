@@ -18,7 +18,7 @@ struct stcp_stack;
 struct stcp_conn;
 struct stcp_listener;
 
-enum stcp_cc { STCP_CC_NEWRENO, STCP_CC_CUBIC };
+enum stcp_cc { STCP_CC_NEWRENO, STCP_CC_CUBIC, STCP_CC_BBR };
 
 /* Parameters of a stack. stcp_params_default fills each with the value its comment gives. */
 struct stcp_params {
@@ -38,7 +38,8 @@ struct stcp_params {
     uint32_t keepalive_interval_us; /* 75 s, as Linux. */
     uint32_t keepalive_probes;  /* 9, as Linux. */
     uint32_t initial_window;    /* 10 segments, RFC 6928. */
-    enum stcp_cc cc;            /* NewReno (RFC 5681, RFC 6582). */
+    enum stcp_cc cc;            /* BBR (docs/designs/tcp-bbr.md). NewReno and CUBIC reduce at every loss, so random
+                                   loss on a radio link holds them far below the link's rate. */
 };
 
 void stcp_params_default(struct stcp_params *p);
@@ -128,7 +129,9 @@ void stcp_addresses(const struct stcp_conn *c, uint32_t *local, uint32_t *remote
 
 /* Timers: runs every expired deadline and returns the earliest one left, or UINT64_MAX. The connections are kept in a
  * heap ordered by their earliest deadline, so the call costs time in proportion to the deadlines that expired, plus
- * a logarithm of the number of connections for each. A connection's own earliest deadline is stcp_deadline. */
+ * a logarithm of the number of connections for each. A connection's own earliest deadline is stcp_deadline. A paced
+ * connection that stcp_output stopped has a pacing deadline among them: when it expires the connection is pending
+ * again, so a caller that sleeps until the time returned here and then pulls output needs nothing else for pacing. */
 uint64_t stcp_timers(struct stcp_stack *s, uint64_t now_us);
 uint64_t stcp_deadline(const struct stcp_conn *c);
 
@@ -154,6 +157,22 @@ struct stcp_info {
     uint64_t rto_events, tlp_probes, fast_recoveries, dsacks_received;
     uint64_t undone;            /* Recoveries whose reduction D-SACKs proved spurious and undid. */
     uint64_t ooo_segments;      /* Received beyond a gap. */
+    uint64_t bytes_delivered;   /* Acknowledged cumulatively or selectively. */
+    uint64_t bytes_lost;        /* Marked lost, whether or not the loss was real. */
+    uint64_t delivery_rate;     /* Latest delivery-rate sample, bytes per second. */
+    bool app_limited;           /* The sender ran out of data; samples are marked until that point is acknowledged. */
+    uint64_t pacing_rate;       /* Bytes per second; 0 when the connection is not paced. */
+    uint64_t pacing_waits;      /* Times stcp_output held data back for the pacing deadline. */
+    /* BBR's model (docs/designs/tcp-bbr.md); zero for the other algorithms. */
+    unsigned bbr_state;         /* enum stcp_bbr_state. */
+    uint64_t bbr_bw, bbr_max_bw; /* Bandwidth used for control, and the filtered maximum, bytes per second. */
+    uint32_t bbr_min_rtt_us;
+    uint32_t bbr_inflight_hi, bbr_inflight_lo; /* Long-term and short-term inflight bounds; UINT32_MAX when unset. */
+    uint64_t bbr_rounds, bbr_probe_rtts;
+};
+enum stcp_bbr_state {
+    STCP_BBR_STARTUP, STCP_BBR_DRAIN, STCP_BBR_PROBE_DOWN, STCP_BBR_PROBE_CRUISE, STCP_BBR_PROBE_REFILL,
+    STCP_BBR_PROBE_UP, STCP_BBR_PROBE_RTT
 };
 void stcp_info(const struct stcp_conn *c, struct stcp_info *out);
 

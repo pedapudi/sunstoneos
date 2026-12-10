@@ -6,12 +6,15 @@
  *   SOURCE n          send n bytes of the pattern, then close, and read until the peer's FIN
  *   ECHO count size   echo count messages of size bytes
  *   CONNECT port n    connect to the host at port, send n bytes of the pattern, close, read until its FIN
- * After each command it prints the kernel's TCP_INFO for that connection on the console as one "INFO" line. */
+ *   CC name           make name (cubic, bbr) the congestion control of the connections that follow; answer "OK name"
+ * After each transfer it prints the kernel's TCP_INFO and congestion control for that connection on the console as
+ * one "INFO" line. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,13 +30,17 @@ static void info(int fd, const char *what, unsigned long long bytes, unsigned lo
     socklen_t len = sizeof t;
     memset(&t, 0, sizeof t);
     getsockopt(fd, IPPROTO_TCP, TCP_INFO, &t, &len);
-    printf("INFO %s bytes=%llu errors=%llu sack=%d ts=%d wscale=%d snd_wscale=%u rcv_wscale=%u snd_mss=%u "
+    char cc[16] = "";
+    socklen_t cl = sizeof cc - 1;
+    getsockopt(fd, IPPROTO_TCP, TCP_CONGESTION, cc, &cl);
+    printf("INFO %s cc=%s bytes=%llu errors=%llu sack=%d ts=%d wscale=%d snd_wscale=%u rcv_wscale=%u snd_mss=%u "
            "rcv_mss=%u total_retrans=%u reordering=%u dsack_dups=%u rcv_ooopack=%u rtt_us=%u lost=%u "
-           "reord_seen=%u segs_out=%u segs_in=%u\n",
-           what, bytes, errors, !!(t.tcpi_options & TCPI_OPT_SACK), !!(t.tcpi_options & TCPI_OPT_TIMESTAMPS),
+           "reord_seen=%u segs_out=%u segs_in=%u delivery_rate=%llu\n",
+           what, cc, bytes, errors, !!(t.tcpi_options & TCPI_OPT_SACK), !!(t.tcpi_options & TCPI_OPT_TIMESTAMPS),
            !!(t.tcpi_options & TCPI_OPT_WSCALE), t.tcpi_snd_wscale, t.tcpi_rcv_wscale, t.tcpi_snd_mss,
            t.tcpi_rcv_mss, t.tcpi_total_retrans, t.tcpi_reordering, t.tcpi_dsack_dups, t.tcpi_rcv_ooopack,
-           t.tcpi_rtt, t.tcpi_lost, t.tcpi_reord_seen, t.tcpi_segs_out, t.tcpi_segs_in);
+           t.tcpi_rtt, t.tcpi_lost, t.tcpi_reord_seen, t.tcpi_segs_out, t.tcpi_segs_in,
+           (unsigned long long)t.tcpi_delivery_rate);
     fflush(stdout);
 }
 
@@ -115,7 +122,20 @@ int main(void)
         }
         unsigned long long n = 0, errors = 0, count = 0, size = 0;
         unsigned port = 0;
-        if (sscanf(line, "SINK %llu", &n) == 1) {
+        char name[16];
+        if (sscanf(line, "CC %15s", name) == 1) {
+            /* The system default applies to the listening socket's later connections and to new sockets. */
+            FILE *f = fopen("/proc/sys/net/ipv4/tcp_congestion_control", "w");
+            bool ok = f && fputs(name, f) >= 0;
+            ok = f && fclose(f) == 0 && ok;
+            char reply[64];
+            int k = snprintf(reply, sizeof reply, "%s %s\n", ok ? "OK" : "FAIL", name);
+            if (write(fd, reply, (size_t)k) != k)
+                printf("PEER-FAIL reply\n");
+            printf("PEER-CC %s %s\n", name, ok ? "set" : "refused");
+            shutdown(fd, SHUT_WR);
+            drain_to_eof(fd);
+        } else if (sscanf(line, "SINK %llu", &n) == 1) {
             unsigned long long got = sink(fd, n, &errors);
             char reply[128];
             int k = snprintf(reply, sizeof reply, "OK %llu %llu\n", got, errors);

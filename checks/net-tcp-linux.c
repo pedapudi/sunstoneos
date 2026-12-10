@@ -176,16 +176,19 @@ static void step(int wait_ms)
 {
     struct pollfd p = {.fd = sock, .events = POLLIN};
     uint64_t now = now_us();
+    /* The wait ends at the stack's next deadline to the microsecond, as the network task's does: a pacing deadline
+     * is about 1 ms away, and a wait rounded up to whole milliseconds would send below the pacing rate. */
     uint64_t next = stcp_timers(S, now);
     for (unsigned i = 0; i < nheld; i++)
         if (held[i].at < next)
             next = held[i].at;
-    int ms = wait_ms;
-    if (next != UINT64_MAX && next > now && (next - now) / 1000 < (uint64_t)ms)
-        ms = (int)((next - now + 999) / 1000);
+    uint64_t us = (uint64_t)wait_ms * 1000u;
+    if (next != UINT64_MAX && next > now && next - now < us)
+        us = next - now;
     if (next <= now)
-        ms = 0;
-    poll(&p, 1, ms);
+        us = 0;
+    struct timespec wait = {.tv_sec = (time_t)(us / 1000000u), .tv_nsec = (long)(us % 1000000u * 1000u)};
+    ppoll(&p, 1, &wait, NULL);
     now = now_us();
     uint8_t f[2048];
     for (unsigned k = 0; k < 256; k++) {
@@ -227,6 +230,7 @@ static void hang_guard(const char *what, double seconds)
 static uint8_t pattern(uint64_t off) { return (uint8_t)((off * 2654435761u) >> 13 ^ off >> 9); }
 
 static uint16_t next_port = 41000;
+static const char *cc_name = "bbr";
 
 static struct stcp_conn *open_conn(const char *command)
 {
@@ -247,12 +251,14 @@ static void report(const char *what, struct stcp_conn *c, uint64_t bytes, uint64
     struct stcp_info i;
     stcp_info(c, &i);
     double secs = (double)(now_us() - t0) / 1e6;
-    printf("RESULT %s bytes=%" PRIu64 " mbit=%.1f sack=%d ts=%d snd_wscale=%u rcv_wscale=%u mss=%u retransmits=%" PRIu64
-           " rto=%" PRIu64 " tlp=%" PRIu64 " recoveries=%" PRIu64 " undone=%" PRIu64 " dsack=%" PRIu64 " ooo=%" PRIu64
-           " srtt_us=%u\n",
-           what, bytes, (double)bytes * 8 / secs / 1e6, i.sack, i.timestamps, i.snd_wscale, i.rcv_wscale, i.mss,
+    printf("RESULT %s cc=%s bytes=%" PRIu64 " mbit=%.1f sack=%d ts=%d snd_wscale=%u rcv_wscale=%u mss=%u retransmits=%"
+           PRIu64 " rto=%" PRIu64 " tlp=%" PRIu64 " recoveries=%" PRIu64 " undone=%" PRIu64 " dsack=%" PRIu64 " ooo=%"
+           PRIu64 " srtt_us=%u cwnd=%u pacing_mbit=%.1f bbr_state=%u bbr_bw_mbit=%.1f bbr_min_rtt_us=%u pacing_waits=%"
+           PRIu64 "\n",
+           what, cc_name, bytes, (double)bytes * 8 / secs / 1e6, i.sack, i.timestamps, i.snd_wscale, i.rcv_wscale, i.mss,
            i.retransmits, i.rto_events, i.tlp_probes, i.fast_recoveries, i.undone, i.dsacks_received, i.ooo_segments,
-           i.srtt_us);
+           i.srtt_us, i.cwnd, (double)i.pacing_rate * 8 / 1e6, i.bbr_state, (double)i.bbr_bw * 8 / 1e6,
+           i.bbr_min_rtt_us, i.pacing_waits);
     fflush(stdout);
 }
 
@@ -422,16 +428,34 @@ static void test_echo(unsigned count)
     close_and_wait(c);
 }
 
+/* Make name the congestion control of the guest's later connections. */
+static void set_linux_cc(const char *name)
+{
+    char cmd[64], line[64] = "", want[64];
+    snprintf(cmd, sizeof cmd, "CC %s\n", name);
+    snprintf(want, sizeof want, "OK %s", name);
+    struct stcp_conn *c = open_conn(cmd);
+    if (!c)
+        return;
+    if (!read_line(c, line, sizeof line, 60) || strcmp(line, want))
+        FAILED("Linux did not take congestion control %s: '%s'", name, line);
+    WAIT(stcp_rx_eof(c), 30);
+    close_and_wait(c);
+}
+
 int main(int argc, char **argv)
 {
     int listen_port = 0, qemu_port = 0;
     uint64_t mib = 64;
+    const char *linux_cc = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--listen")) listen_port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--qemu")) qemu_port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--loss")) loss = atof(argv[++i]);
         else if (!strcmp(argv[i], "--reorder")) reorder = atof(argv[++i]);
         else if (!strcmp(argv[i], "--mib")) mib = strtoull(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "--cc")) cc_name = argv[++i];
+        else if (!strcmp(argv[i], "--linux-cc")) linux_cc = argv[++i];
     }
     sock = socket(AF_INET, SOCK_DGRAM, 0);
     int big = 8 << 20;
@@ -448,9 +472,15 @@ int main(int argc, char **argv)
     struct stcp_env env = {.alloc = xalloc, .release = xfree};
     for (int i = 0; i < 16; i++)
         env.secret[i] = (uint8_t)(now_us() >> (i % 8 * 8)) ^ (uint8_t)(i * 37);
-    S = stcp_stack_create(&env, NULL);
-    printf("BRIDGE-READY loss=%.3f reorder=%.3f\n", loss, reorder);
+    struct stcp_params params;
+    stcp_params_default(&params);
+    params.cc = !strcmp(cc_name, "cubic") ? STCP_CC_CUBIC : !strcmp(cc_name, "newreno") ? STCP_CC_NEWRENO : STCP_CC_BBR;
+    S = stcp_stack_create(&env, &params);
+    printf("BRIDGE-READY loss=%.3f reorder=%.3f cc=%s linux_cc=%s\n", loss, reorder, cc_name,
+           linux_cc ? linux_cc : "unchanged");
     fflush(stdout);
+    if (linux_cc)
+        set_linux_cc(linux_cc);
     test_upload(mib << 20);
     test_download(mib << 20);
     test_passive((mib / 4) << 20);
