@@ -5,6 +5,22 @@
 #include "host/hcd.h"
 #include <string.h>
 static struct a733_usb2_native *host;
+#ifdef SUNSTONE_SYSINFO
+#include "os_obs_devices.h"
+/* Non-OS images may share this controller object library. */
+#pragma weak os_obs_usb_attach
+#pragma weak ss_obs_retire
+static struct ss_obs_writer observed[A733_XHCI_DEVICES];
+
+static void retire_slot(unsigned i)
+{
+    if(observed[i].object && ss_obs_retire)ss_obs_retire(&observed[i]);
+}
+void a733_usb2_host_forget_observations(struct a733_usb2_native *n)
+{
+    if(n==host)for(unsigned i=0;i<A733_XHCI_DEVICES;++i)retire_slot(i);
+}
+#endif
 #if SUNSTONE_USB_HOST_GENERIC
 #include "sunstone_usb_hid.h"
 #include "sunstone_usb_uvc.h"
@@ -239,7 +255,12 @@ static void forget(unsigned address)
     if(address)halt_forget(address);
 #endif
     for(unsigned i=0;i<A733_XHCI_DEVICES;++i)
-        if(!n->core.devices[i].port_ready||n->core.devices[i].detach)memset(&n->descriptors[i],0,sizeof(n->descriptors[i]));
+        if(!n->core.devices[i].port_ready||n->core.devices[i].detach) {
+#ifdef SUNSTONE_SYSINFO
+            retire_slot(i);
+#endif
+            memset(&n->descriptors[i],0,sizeof(n->descriptors[i]));
+        }
     for(unsigned i=0;i<A733_USB2_HUBS;++i){
         struct a733_usb2_hub *h=&n->hubs[i];const struct a733_xhci_device *d=h->record?&n->core.devices[h->record-1]:NULL;
         if(h->present&&(!d||!d->port_ready||d->detach))memset(h,0,sizeof(*h));
@@ -680,6 +701,9 @@ static int control_response(const struct a733_xhci_notice *e)
         }
         if(bytes!=18||!desc->device_probe||memcmp(desc->device_prefix,p,8)||p[17]!=1)return 0;
         if(is_hub){if(!hub)return 0;hub->address=e->address;}
+#ifdef SUNSTONE_SYSINFO
+        if(os_obs_usb_attach)os_obs_usb_attach(&observed[n->control_device],n->core.usb2_port,device->route,p[4],le16(p+8),le16(p+10));
+#endif
         return 1;
     }
     if(s[3]==2){
@@ -818,6 +842,9 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
         /* Result 0 is an orderly root disconnect: the core is tearing down
          * every slot and has revoked every caller destination. */
         if(event->result){lost();return;}
+#ifdef SUNSTONE_SYSINFO
+        a733_usb2_host_forget_observations(n);
+#endif
         withdraw_msc();withdraw_hid();withdraw_audio();n->control_buffer=NULL;n->control_bytes=0;
 #if SUNSTONE_USB_HOST_GENERIC
         halt_forget(~0u);

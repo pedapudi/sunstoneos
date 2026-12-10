@@ -14,6 +14,9 @@
  * (checks/serial-irq-regs.py reads the linked image to show that no FP or vector register is used on the path). The only waits
  * on hardware bits are the microsecond settles at open and close (reset hold, line-control update, transmitter empty),
  * as in the I2C class. A port is held by this service from open until close, and never touched otherwise. */
+#ifdef SUNSTONE_SYSINFO
+#include "os_obs_devices.h"
+#endif
 #include "os.h"
 #include "application.h"
 #include "../board/application.h"
@@ -65,6 +68,9 @@ enum fault_step { F_NONE, F_PARENT=1, F_CLOCK, F_GATE, F_PINS, F_RESET, F_BEGIN,
     F_CLOSE_GATE, F_CLOSE_PINS, F_CLOSE_CLOCK, F_ISR, F_TX, F_CONTROL, F_MEMORY };
 
 struct port {
+#ifdef SUNSTONE_SYSINFO
+    struct os_obs_device obs;
+#endif
     unsigned yield;   /* the early wake readied a task on this core: yield when the handler ends */
     const struct a733_uart_port_data *data;
     const struct sunstone_serial_route *route;
@@ -560,6 +566,11 @@ static void owner_task_body(void)
                     else if(p->tx_deadline_us<next)next=p->tx_deadline_us;
                 }
             }
+#ifdef SUNSTONE_SYSINFO
+            /* Fault details are committed before phase becomes FAULT (including an ISR fault). */
+            unsigned state=atomic_load_explicit(&p->phase,memory_order_acquire);
+            os_obs_device_state(&p->obs,state,state==FAULT?p->fault:0,state==FAULT?p->fault_detail:0);
+#endif
             if(phase!=CLOSED)all_closed=0;
         }
         if(quit&&all_closed)atomic_store_explicit(&quiesced,1,memory_order_release);
@@ -726,3 +737,14 @@ int ss_serial_close(unsigned n)
     if(atomic_compare_exchange_strong_explicit(&p->command,&none,CLOSE_COMMAND,memory_order_acq_rel,memory_order_acquire))kick();
     return 0;
 }
+
+#ifdef SUNSTONE_SYSINFO
+int os_serial_obs_start(void)
+{
+    for(unsigned i=0;i<A733_UART_PORT_COUNT;++i){
+        if(!os_obs_device_register(&ports[i].obs,a733_uart_port_data(i)->name,OS_OBS_SERIAL,
+                                   owner && (offered_mask&(1u<<i)),1))return 0;
+    }
+    return 1;
+}
+#endif
