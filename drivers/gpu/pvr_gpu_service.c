@@ -36,6 +36,10 @@
 #pragma weak pvr_compute_fast_unlock
 #pragma weak pvr_compute_fast_seal
 #pragma weak pvr_compute_fast_poll
+#pragma weak pvr_compute_service_exec_op
+#pragma weak pvr_compute_service_fill_reply
+#pragma weak pvr_render_service_exec_op
+#pragma weak pvr_render_service_fill_reply
 static struct pvr_gpu_service *instance;
 static unsigned creating_worker;
 static void worker(void *);
@@ -439,10 +443,12 @@ static int deadline(struct pvr_gpu_service *s, uint64_t duration)
     if (!sample(s, &now) || !a733_deadline_after(now, duration, &s->deadline)) {
         fail(s, PVR_GPU_SERVICE_CLOCK); return 0;
     }
-    if(atomic_load_explicit(&s->quiesce.state,memory_order_acquire)==1 && s->deadline>s->quiesce.deadline)
-        s->deadline=s->quiesce.deadline;
+    if (atomic_load_explicit(&s->quiesce.state, memory_order_acquire) == 1 && s->deadline > s->quiesce.deadline)
+        s->deadline = s->quiesce.deadline;
     return 1;
 }
+int pvr_gpu_service_deadline(struct pvr_gpu_service *s, uint64_t duration) { return deadline(s, duration); }
+void pvr_gpu_service_fault(struct pvr_gpu_service *s, enum pvr_gpu_service_error e) { fail(s, e); }
 static int opening_clock(struct pvr_gpu_service *s)
 {
     uint64_t now;
@@ -1069,205 +1075,154 @@ int pvr_gpu_service_close_ready(struct pvr_gpu_service *s)
     return close_ready(s);
 }
 #endif
-static enum pvr_gpu_service_result execute_locked(struct pvr_gpu_service *s,
-                                           const struct pvr_gpu_service_message *m)
+static enum pvr_gpu_service_result op_park(struct pvr_gpu_service *s, const struct pvr_gpu_service_message *m)
+{
+    if (s->phase == PVR_GPU_SERVICE_FAILED) return PVR_GPU_SERVICE_FAULT;
+    if (m->client != s->closed_owner || !s->closed_epoch || m->epoch != s->closed_epoch) return PVR_GPU_SERVICE_DENIED;
+    if (!s->config.park) return PVR_GPU_SERVICE_INVALID;
+    if (s->phase != PVR_GPU_SERVICE_STOPPED) return PVR_GPU_SERVICE_BUSY;
+    if (!deadline(s, m->request.timeout_us)) return PVR_GPU_SERVICE_FAULT;
+    s->phase = PVR_GPU_SERVICE_PARKING;
+    return PVR_GPU_SERVICE_OK;
+}
+static enum pvr_gpu_service_result op_dispose(struct pvr_gpu_service *s, const struct pvr_gpu_service_message *m)
+{
+#ifdef SUNSTONE_GPU_LIFECYCLE
+    if (s->phase == PVR_GPU_SERVICE_FAILED) return PVR_GPU_SERVICE_FAULT;
+    if (m->client != s->closed_owner || !s->closed_epoch || m->epoch != s->closed_epoch) return PVR_GPU_SERVICE_DENIED;
+    if (s->phase != PVR_GPU_SERVICE_STOPPED) return PVR_GPU_SERVICE_BUSY;
+    if (!deadline(s, m->request.timeout_us)) return PVR_GPU_SERVICE_FAULT;
+    if (a733_gpu_disposal_begin(s, m->epoch) != 1) return PVR_GPU_SERVICE_INVALID;
+    s->phase = PVR_GPU_SERVICE_DISPOSING;
+    return PVR_GPU_SERVICE_OK;
+#else
+    (void)s; (void)m;
+    return PVR_GPU_SERVICE_INVALID;
+#endif
+}
+static enum pvr_gpu_service_result op_open(struct pvr_gpu_service *s, const struct pvr_gpu_service_message *m)
 {
     const struct pvr_gpu_service_request *r = &m->request;
-    if (((unsigned)r->operation > PVR_GPU_SERVICE_DISPOSE && r->operation!=PVR_GPU_SERVICE_QUEUE_CREATE
-         /* PARK exists only for an owner that configured a park action (the returning lifetime). */
-         && !(r->operation==PVR_GPU_SERVICE_PARK && s->config.park)
-        ) ||
-        ((r->operation == PVR_GPU_SERVICE_STATUS || r->operation == PVR_GPU_SERVICE_RENDER_OUTPUT ||
-          r->operation == PVR_GPU_SERVICE_COMPUTE_OUTPUT || r->operation == PVR_GPU_SERVICE_COMPUTE_CANCEL) ? r->timeout_us != 0 :
-         (!r->timeout_us || r->timeout_us > INT64_MAX))) return PVR_GPU_SERVICE_INVALID;
+    if (r->operation == PVR_GPU_SERVICE_QUEUE_CREATE) {
+        struct pvr_compute_queue *q = s->config.compute_queue;
+        if (!q || s->phase != PVR_GPU_SERVICE_COLD || !q->create_pending || q->create_done ||
+            pvr_compute_queue_create(q, &q->create_config) != 1) {
+            if (q && q->error) { fail(s, PVR_GPU_SERVICE_COMPUTATION); return PVR_GPU_SERVICE_FAULT; }
+            return PVR_GPU_SERVICE_INVALID;
+        }
+    }
+    if (s->phase == PVR_GPU_SERVICE_FAILED) return PVR_GPU_SERVICE_FAULT;
+    if (s->owner != PVR_GPU_SERVICE_CLIENTS) return PVR_GPU_SERVICE_BUSY;
+#ifdef SUNSTONE_GPU_LIFECYCLE
+    if (s->phase == PVR_GPU_SERVICE_DISPOSED) {
+        if (m->client != s->closed_owner || s->epoch == UINT64_MAX) return PVR_GPU_SERVICE_DENIED;
+        if (!deadline(s, r->timeout_us)) return PVR_GPU_SERVICE_FAULT;
+        struct a733_gpu_disposal *d = a733_gpu_disposal_owner(s);
+        if (!d) return PVR_GPU_SERVICE_INVALID;
+        if (s->deadline > d->limit) s->deadline = d->limit;
+        s->phase = PVR_GPU_SERVICE_RECONSTRUCTING;
+        if (a733_gpu_disposal_rebuild(s) != 1) { fail(s, PVR_GPU_SERVICE_COMPUTATION); return PVR_GPU_SERVICE_FAULT; }
+        memset(&s->free_lists, 0, sizeof(s->free_lists)); memset(&s->free_list_events, 0, sizeof(s->free_list_events));
+        memset(s->graphics_cleanup_tokens, 0, sizeof(s->graphics_cleanup_tokens));
+        memset(s->graphics_cleanup_status, 0, sizeof(s->graphics_cleanup_status));
+        memset(s->graphics_cleanup_address, 0, sizeof(s->graphics_cleanup_address));
+        memset(s->graphics_cleanup_type, 0, sizeof(s->graphics_cleanup_type));
+        s->graphics_cleanup_count = s->graphics_cleanup_index = s->graphics_events_retired = 0;
+        s->owner = m->client; ++s->epoch;
+        atomic_store_explicit(&s->published_epoch, s->epoch, memory_order_release);
+        return prepare(s) ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_FAULT;
+    }
+#endif
+    if ((s->phase != PVR_GPU_SERVICE_COLD && s->phase != PVR_GPU_SERVICE_STOPPED) ||
+        s->epoch == UINT64_MAX) return PVR_GPU_SERVICE_BUSY;
+    if ((s->config.free_lists.count || s->config.compute) && s->phase == PVR_GPU_SERVICE_STOPPED)
+        return PVR_GPU_SERVICE_BUSY;
+    int reopening_queue = s->config.compute_queue && s->phase == PVR_GPU_SERVICE_STOPPED;
+    if (s->config.compute_queue && s->config.compute_queue->phase == PVR_COMPUTE_QUEUE_BOUND)
+        return PVR_GPU_SERVICE_INVALID;
+    if (reopening_queue) {
+        if (m->client != s->closed_owner || m->epoch != s->closed_epoch) return PVR_GPU_SERVICE_DENIED;
+        if (!deadline(s, r->timeout_us)) return PVR_GPU_SERVICE_FAULT;
+        int result = pvr_compute_queue_reopen(s->config.compute_queue);
+        if (result < 0) { fail(s, PVR_GPU_SERVICE_COMPUTATION); return PVR_GPU_SERVICE_FAULT; }
+        if (!result) return PVR_GPU_SERVICE_BUSY;
+    }
+    s->owner = m->client; ++s->epoch;
+#ifdef PVR_GPU_PERFORMANCE
+    if (s->config.performance_begin) {
+        s->performance.clock = (struct pvr_gpu_clock){0};
+        atomic_store_explicit(&s->performance.published, PVR_GPU_PERF_OWNER, memory_order_release);
+    }
+#endif
+    atomic_store_explicit(&s->published_epoch, s->epoch, memory_order_release);
+    if ((!reopening_queue && !deadline(s, r->timeout_us)) || !prepare(s)) return PVR_GPU_SERVICE_FAULT;
+    return PVR_GPU_SERVICE_OK;
+}
+static enum pvr_gpu_service_result op_close(struct pvr_gpu_service *s, const struct pvr_gpu_service_message *m)
+{
+    if (!close_ready(s)) return PVR_GPU_SERVICE_BUSY;
+    if (s->config.compute_queue && !pvr_compute_queue_close(s->config.compute_queue))
+        return PVR_GPU_SERVICE_BUSY;
+    s->closed_owner = m->client; s->closed_epoch = s->epoch;
+#ifdef PVR_GPU_PERFORMANCE
+    if (s->config.performance_begin)
+        atomic_store_explicit(&s->performance.published, PVR_GPU_PERF_OWNER, memory_order_release);
+#endif
+    if (!interrupt_mask(s)) { fail(s, PVR_GPU_SERVICE_INTERRUPT); return PVR_GPU_SERVICE_FAULT; }
+    if (!deadline(s, m->request.timeout_us)) return PVR_GPU_SERVICE_FAULT;
+    if (s->config.graphics) {
+        if (!a733_gpu_graphics_memory_cleanup_records(s->config.graphics, s->graphics_cleanup_address,
+                s->graphics_cleanup_type, &s->graphics_cleanup_count) ||
+            (s->config.render && pvr_render_service_cleanup_prepare(s->config.render, s->deadline) != 1) ||
+            pvr_compute_service_cleanup_begin(s->config.compute, s->deadline) != 1) {
+            fail(s, PVR_GPU_SERVICE_GRAPHICS); return PVR_GPU_SERVICE_FAULT;
+        }
+        s->phase = PVR_GPU_SERVICE_DRAINING; return PVR_GPU_SERVICE_OK;
+    }
+    if (s->config.compute && !s->config.graphics && !s->config.render && !s->config.free_lists.count) {
+        if (pvr_compute_service_cleanup_begin(s->config.compute, s->deadline) != 1) {
+            fail(s, PVR_GPU_SERVICE_COMPUTATION); return PVR_GPU_SERVICE_FAULT;
+        }
+        s->phase = PVR_GPU_SERVICE_COMPUTE_CLEANUP; return PVR_GPU_SERVICE_OK;
+    }
+    if (s->config.free_lists.count) { s->phase = PVR_GPU_SERVICE_DRAINING; return PVR_GPU_SERVICE_OK; }
+    return begin_stop(s) ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_FAULT;
+}
+static enum pvr_gpu_service_result execute_locked(struct pvr_gpu_service *s,
+                                                  const struct pvr_gpu_service_message *m)
+{
+    const struct pvr_gpu_service_request *r = &m->request;
+    int zero_timeout = r->operation == PVR_GPU_SERVICE_STATUS || r->operation == PVR_GPU_SERVICE_RENDER_OUTPUT ||
+        r->operation == PVR_GPU_SERVICE_COMPUTE_OUTPUT || r->operation == PVR_GPU_SERVICE_COMPUTE_CANCEL;
+    if (((unsigned)r->operation > PVR_GPU_SERVICE_DISPOSE && r->operation != PVR_GPU_SERVICE_QUEUE_CREATE &&
+         !(r->operation == PVR_GPU_SERVICE_PARK && s->config.park)) ||
+        (zero_timeout ? r->timeout_us != 0 : (!r->timeout_us || r->timeout_us > INT64_MAX)))
+        return PVR_GPU_SERVICE_INVALID;
     if (r->operation == PVR_GPU_SERVICE_STATUS)
         return s->phase == PVR_GPU_SERVICE_FAILED ? PVR_GPU_SERVICE_FAULT : PVR_GPU_SERVICE_OK;
-    if(m->epoch!=s->epoch)return PVR_GPU_SERVICE_INVALID;
-    if(r->operation==PVR_GPU_SERVICE_PARK) {
-        if(s->phase==PVR_GPU_SERVICE_FAILED)return PVR_GPU_SERVICE_FAULT;
-        if(m->client!=s->closed_owner || !s->closed_epoch || m->epoch!=s->closed_epoch)return PVR_GPU_SERVICE_DENIED;
-        if(!s->config.park)return PVR_GPU_SERVICE_INVALID;
-        if(s->phase!=PVR_GPU_SERVICE_STOPPED)return PVR_GPU_SERVICE_BUSY;
-        if(!deadline(s,r->timeout_us))return PVR_GPU_SERVICE_FAULT;
-        s->phase=PVR_GPU_SERVICE_PARKING;return PVR_GPU_SERVICE_OK;
-    }
-#ifdef SUNSTONE_GPU_LIFECYCLE
-    if(r->operation==PVR_GPU_SERVICE_DISPOSE) {
-        if(s->phase==PVR_GPU_SERVICE_FAILED)return PVR_GPU_SERVICE_FAULT;
-        if(m->client!=s->closed_owner || !s->closed_epoch || m->epoch!=s->closed_epoch)return PVR_GPU_SERVICE_DENIED;
-        if(s->phase!=PVR_GPU_SERVICE_STOPPED)return PVR_GPU_SERVICE_BUSY;
-        if(!deadline(s,r->timeout_us))return PVR_GPU_SERVICE_FAULT;
-        if(a733_gpu_disposal_begin(s,m->epoch)!=1)return PVR_GPU_SERVICE_INVALID;
-        s->phase=PVR_GPU_SERVICE_DISPOSING;return PVR_GPU_SERVICE_OK;
-    }
-#else
-    if(r->operation==PVR_GPU_SERVICE_DISPOSE)return PVR_GPU_SERVICE_INVALID;
-#endif
-    if (r->operation == PVR_GPU_SERVICE_QUEUE_CREATE) {
-        struct pvr_compute_queue *q=s->config.compute_queue;
-        if (!q || s->phase!=PVR_GPU_SERVICE_COLD || !q->create_pending || q->create_done ||
-            pvr_compute_queue_create(q,&q->create_config)!=1) {
-            if (q && q->error) { fail(s,PVR_GPU_SERVICE_COMPUTATION); return PVR_GPU_SERVICE_FAULT; }
-            return PVR_GPU_SERVICE_INVALID;
-        }
-    }
-    if (r->operation == PVR_GPU_SERVICE_OPEN || r->operation == PVR_GPU_SERVICE_QUEUE_CREATE) {
-        if (s->phase == PVR_GPU_SERVICE_FAILED) return PVR_GPU_SERVICE_FAULT;
-        if (s->owner != PVR_GPU_SERVICE_CLIENTS) return PVR_GPU_SERVICE_BUSY;
-#ifdef SUNSTONE_GPU_LIFECYCLE
-        if(s->phase==PVR_GPU_SERVICE_DISPOSED) {
-            if(m->client!=s->closed_owner || s->epoch==UINT64_MAX)return PVR_GPU_SERVICE_DENIED;
-            if(!deadline(s,r->timeout_us))return PVR_GPU_SERVICE_FAULT;
-            struct a733_gpu_disposal *d=a733_gpu_disposal_owner(s);
-            if(!d)return PVR_GPU_SERVICE_INVALID;
-            if(s->deadline>d->limit)s->deadline=d->limit;
-            s->phase=PVR_GPU_SERVICE_RECONSTRUCTING;
-            if(a733_gpu_disposal_rebuild(s)!=1){fail(s,PVR_GPU_SERVICE_COMPUTATION);return PVR_GPU_SERVICE_FAULT;}
-            memset(&s->free_lists,0,sizeof(s->free_lists));memset(&s->free_list_events,0,sizeof(s->free_list_events));
-            memset(s->graphics_cleanup_tokens,0,sizeof(s->graphics_cleanup_tokens));
-            memset(s->graphics_cleanup_status,0,sizeof(s->graphics_cleanup_status));
-            memset(s->graphics_cleanup_address,0,sizeof(s->graphics_cleanup_address));
-            memset(s->graphics_cleanup_type,0,sizeof(s->graphics_cleanup_type));
-            s->graphics_cleanup_count=s->graphics_cleanup_index=s->graphics_events_retired=0;
-            s->owner=m->client;++s->epoch;
-            atomic_store_explicit(&s->published_epoch,s->epoch,memory_order_release);
-            if(!prepare(s))return PVR_GPU_SERVICE_FAULT;
-            return PVR_GPU_SERVICE_OK;
-        }
-#endif
-        if ((s->phase != PVR_GPU_SERVICE_COLD && s->phase != PVR_GPU_SERVICE_STOPPED) ||
-            s->epoch == UINT64_MAX) return PVR_GPU_SERVICE_BUSY;
-        if ((s->config.free_lists.count || s->config.compute) && s->phase == PVR_GPU_SERVICE_STOPPED)
-            return PVR_GPU_SERVICE_BUSY;
-        int reopening_queue = s->config.compute_queue && s->phase == PVR_GPU_SERVICE_STOPPED;
-        if (s->config.compute_queue && s->config.compute_queue->phase==PVR_COMPUTE_QUEUE_BOUND)
-            return PVR_GPU_SERVICE_INVALID;
-        if (reopening_queue) {
-            if (m->client != s->closed_owner || m->epoch != s->closed_epoch) return PVR_GPU_SERVICE_DENIED;
-            if (!deadline(s,r->timeout_us)) return PVR_GPU_SERVICE_FAULT;
-            int result=pvr_compute_queue_reopen(s->config.compute_queue);
-            if (result<0) {fail(s,PVR_GPU_SERVICE_COMPUTATION);return PVR_GPU_SERVICE_FAULT;}
-            if (!result) return PVR_GPU_SERVICE_BUSY;
-        }
-        s->owner = m->client; ++s->epoch;
-#ifdef PVR_GPU_PERFORMANCE
-        if(s->config.performance_begin) {
-            s->performance.clock=(struct pvr_gpu_clock){0};
-            atomic_store_explicit(&s->performance.published,PVR_GPU_PERF_OWNER,memory_order_release);
-        }
-#endif
-        atomic_store_explicit(&s->published_epoch,s->epoch,memory_order_release);
-        if ((!reopening_queue && !deadline(s, r->timeout_us)) || !prepare(s)) return PVR_GPU_SERVICE_FAULT;
-        return PVR_GPU_SERVICE_OK;
+    if (m->epoch != s->epoch) return PVR_GPU_SERVICE_INVALID;
+    switch (r->operation) {
+    case PVR_GPU_SERVICE_PARK: return op_park(s, m);
+    case PVR_GPU_SERVICE_DISPOSE: return op_dispose(s, m);
+    case PVR_GPU_SERVICE_OPEN:
+    case PVR_GPU_SERVICE_QUEUE_CREATE: return op_open(s, m);
+    default: break;
     }
     if (s->owner != m->client) return PVR_GPU_SERVICE_DENIED;
     if (s->phase == PVR_GPU_SERVICE_FAILED) return PVR_GPU_SERVICE_FAULT;
     if (s->phase != PVR_GPU_SERVICE_READY) return PVR_GPU_SERVICE_BUSY;
-    const int render_busy = s->config.render &&
-        s->config.render->phase != PVR_RENDER_SERVICE_READY &&
-        s->config.render->phase != PVR_RENDER_SERVICE_COMPLETE;
-    const int compute_busy = s->config.compute &&
-        s->config.compute->phase != PVR_COMPUTE_SERVICE_READY &&
-        s->config.compute->phase != PVR_COMPUTE_SERVICE_COMPLETE;
     switch (r->operation) {
-    case PVR_GPU_SERVICE_TEXTURE: {
-        struct pvr_render_service *d = s->config.render;
-        if (!d || !d->owner || d->owner->draw < 2 || !s->config.compute ||
-            atomic_load_explicit(&d->texture_state, memory_order_acquire) != 2 ||
-            d->texture_ticket != m->ticket || d->texture_client != m->client ||
-            d->texture_epoch != s->epoch) return PVR_GPU_SERVICE_INVALID;
-        if (render_busy || compute_busy) return PVR_GPU_SERVICE_BUSY;
-        if (!deadline(s, r->timeout_us)) return PVR_GPU_SERVICE_FAULT;
-        int result = pvr_render_service_texture_request(d, s->deadline);
-        if (result < 0) { fail(s, PVR_GPU_SERVICE_GRAPHICS); return PVR_GPU_SERVICE_FAULT; }
-        return result ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_INVALID;
-    }
-    case PVR_GPU_SERVICE_RENDER_OUTPUT:
-        if (!s->config.render || (s->config.render->owner && s->config.render->owner->draw >= 2) ||
-            m->render_first_pixel >= 4096 || (m->render_first_pixel & 63)) return PVR_GPU_SERVICE_INVALID;
-        if (m->render_sequence && m->render_sequence != s->config.render->sequence) return PVR_GPU_SERVICE_INVALID;
-        return s->config.render->phase == PVR_RENDER_SERVICE_COMPLETE ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_BUSY;
-    case PVR_GPU_SERVICE_COMPUTE_OUTPUT:
-        if (!s->config.compute || m->compute_first_word >= pvr_compute_job_result_words(s->config.compute->config->job))
-            return PVR_GPU_SERVICE_INVALID;
-        if (m->compute_sequence && m->compute_sequence != s->config.compute->job.sequence)
-            return PVR_GPU_SERVICE_INVALID;
-        return s->config.compute->phase == PVR_COMPUTE_SERVICE_COMPLETE ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_BUSY;
-    case PVR_GPU_SERVICE_COMPUTE_INPUT: {
-        if (render_busy) return PVR_GPU_SERVICE_BUSY;
-        struct pvr_compute_service *c = s->config.compute;
-        if (!c || atomic_load_explicit(&c->input_state, memory_order_acquire) != 2 ||
-            c->input_ticket != m->ticket || c->input_client != m->client) return PVR_GPU_SERVICE_INVALID;
-        if (!deadline(s, r->timeout_us)) return PVR_GPU_SERVICE_FAULT;
-        int accepted = pvr_compute_service_replace(c, m->compute_sequence, c->input_copy, c->input_bytes, s->deadline);
-        if (accepted < 0) { fail(s, PVR_GPU_SERVICE_COMPUTATION); return PVR_GPU_SERVICE_FAULT; }
-        return accepted ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_INVALID;
-    }
-    case PVR_GPU_SERVICE_COMPUTE_CANCEL:
-        if (!s->config.compute) return PVR_GPU_SERVICE_INVALID;
-        pvr_compute_service_abort(s->config.compute, PVR_COMPUTE_SERVICE_CANCELLED);
-        fail(s, PVR_GPU_SERVICE_COMPUTATION);
-        return PVR_GPU_SERVICE_OK;
-    case PVR_GPU_SERVICE_DRAW: {
-        if (render_busy) return PVR_GPU_SERVICE_BUSY;
-        struct pvr_render_service *d = s->config.render;
-        if (!d || !s->config.compute || !d->owner || d->owner->draw != 1 ||
-            atomic_load_explicit(&d->draw_state, memory_order_acquire) != 2 ||
-            d->draw_ticket != m->ticket || d->draw_client != m->client ||
-            d->draw_epoch != s->epoch) return PVR_GPU_SERVICE_INVALID;
-        if (compute_busy) return PVR_GPU_SERVICE_BUSY;
-        if (!deadline(s, r->timeout_us)) return PVR_GPU_SERVICE_FAULT;
-        int result = pvr_render_service_draw_next(d, d->draw_previous, d->draw_copy, d->draw_bytes, d->draw_count, s->deadline);
-        if (result < 0) { fail(s, PVR_GPU_SERVICE_GRAPHICS); return PVR_GPU_SERVICE_FAULT; }
-        return result ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_INVALID;
-    }
-    case PVR_GPU_SERVICE_RENDER:
-        if (render_busy) return PVR_GPU_SERVICE_BUSY;
-        if (!s->config.render || (s->config.render->owner && s->config.render->owner->draw))
-            return PVR_GPU_SERVICE_INVALID;
-        if (s->config.render->phase != PVR_RENDER_SERVICE_READY || compute_busy) return PVR_GPU_SERVICE_BUSY;
-        if (!deadline(s, r->timeout_us)) return PVR_GPU_SERVICE_FAULT;
-        if (pvr_render_service_begin(s->config.render, s->deadline) != 1) {
-            fail(s, PVR_GPU_SERVICE_GRAPHICS); return PVR_GPU_SERVICE_FAULT;
-        }
-        return PVR_GPU_SERVICE_OK;
+    case PVR_GPU_SERVICE_CLOSE: return op_close(s, m);
     case PVR_GPU_SERVICE_COMPUTE:
-        if (render_busy) return PVR_GPU_SERVICE_BUSY;
-        if (!s->config.compute) return PVR_GPU_SERVICE_INVALID;
-        if (compute_busy) return PVR_GPU_SERVICE_BUSY;
-        if (!deadline(s, r->timeout_us)) return PVR_GPU_SERVICE_FAULT;
-        if (pvr_compute_service_begin(s->config.compute, s->deadline) != 1) {
-            fail(s, PVR_GPU_SERVICE_COMPUTATION); return PVR_GPU_SERVICE_FAULT;
-        }
-        return PVR_GPU_SERVICE_OK;
-    case PVR_GPU_SERVICE_CLOSE:
-        if (!close_ready(s)) return PVR_GPU_SERVICE_BUSY;
-        if (s->config.compute_queue && !pvr_compute_queue_close(s->config.compute_queue))
-            return PVR_GPU_SERVICE_BUSY;
-        s->closed_owner = m->client; s->closed_epoch = s->epoch;
-#ifdef PVR_GPU_PERFORMANCE
-        if (s->config.performance_begin)
-            atomic_store_explicit(&s->performance.published, PVR_GPU_PERF_OWNER, memory_order_release);
-#endif
-        if (!interrupt_mask(s)) { fail(s, PVR_GPU_SERVICE_INTERRUPT); return PVR_GPU_SERVICE_FAULT; }
-        if (!deadline(s, r->timeout_us)) return PVR_GPU_SERVICE_FAULT;
-        if (s->config.graphics) {
-            if (!a733_gpu_graphics_memory_cleanup_records(s->config.graphics, s->graphics_cleanup_address,
-                    s->graphics_cleanup_type, &s->graphics_cleanup_count) ||
-                (s->config.render && pvr_render_service_cleanup_prepare(s->config.render, s->deadline) != 1) ||
-                pvr_compute_service_cleanup_begin(s->config.compute, s->deadline) != 1) {
-                fail(s, PVR_GPU_SERVICE_GRAPHICS); return PVR_GPU_SERVICE_FAULT;
-            }
-            s->phase = PVR_GPU_SERVICE_DRAINING; return PVR_GPU_SERVICE_OK;
-        }
-        if (s->config.compute && !s->config.graphics && !s->config.render && !s->config.free_lists.count) {
-            if (pvr_compute_service_cleanup_begin(s->config.compute, s->deadline) != 1) {
-                fail(s, PVR_GPU_SERVICE_COMPUTATION); return PVR_GPU_SERVICE_FAULT;
-            }
-            s->phase = PVR_GPU_SERVICE_COMPUTE_CLEANUP; return PVR_GPU_SERVICE_OK;
-        }
-        if (s->config.free_lists.count) { s->phase = PVR_GPU_SERVICE_DRAINING; return PVR_GPU_SERVICE_OK; }
-        return begin_stop(s) ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_FAULT;
+    case PVR_GPU_SERVICE_COMPUTE_OUTPUT:
+    case PVR_GPU_SERVICE_COMPUTE_INPUT:
+    case PVR_GPU_SERVICE_COMPUTE_CANCEL:
+        return pvr_compute_service_exec_op ? pvr_compute_service_exec_op(s, m) : PVR_GPU_SERVICE_INVALID;
+    case PVR_GPU_SERVICE_RENDER:
+    case PVR_GPU_SERVICE_RENDER_OUTPUT:
+    case PVR_GPU_SERVICE_DRAW:
+    case PVR_GPU_SERVICE_TEXTURE:
+        return pvr_render_service_exec_op ? pvr_render_service_exec_op(s, m) : PVR_GPU_SERVICE_INVALID;
     default:
         return PVR_GPU_SERVICE_INVALID;
     }
@@ -1324,11 +1279,11 @@ static int step_locked(struct pvr_gpu_service *s)
         phase == PVR_GPU_SERVICE_PUBLISHING || phase == PVR_GPU_SERVICE_DISPOSING) return 1;
     return progress(s) != before;
 }
-static int step(struct pvr_gpu_service *s)
+static __attribute__((noinline)) int step(struct pvr_gpu_service *s)
 {
-    struct pvr_compute_queue *q=s->config.compute_queue;
+    struct pvr_compute_queue *q = s->config.compute_queue;
     if (q && s->config.job_irq_ack && !pvr_compute_fast_lock(q)) return 0;
-    int more=step_locked(s);
+    int more = step_locked(s);
     if (q && s->config.job_irq_ack) pvr_compute_fast_unlock(q);
     return more;
 }
@@ -1385,6 +1340,29 @@ fault:
     atomic_store_explicit(&s->quiesce.state,3,memory_order_release);
     vTaskSuspend(NULL);
 }
+static int is_idle_phase(enum pvr_gpu_service_phase phase)
+{
+    return phase == PVR_GPU_SERVICE_COLD || phase == PVR_GPU_SERVICE_STOPPED ||
+        phase == PVR_GPU_SERVICE_FAILED || phase == PVR_GPU_SERVICE_DISPOSED ||
+        phase == PVR_GPU_SERVICE_RECONSTRUCTING || phase == PVR_GPU_SERVICE_PARKED;
+}
+/* Earliest deadline across in-flight compute, render, non-direct queue and free-list work. */
+static uint64_t ready_work_deadline(struct pvr_gpu_service *s, int *busy)
+{
+    uint64_t earliest = UINT64_MAX;
+    if (compute_polled(s)) { *busy = 1; if (s->config.compute->deadline < earliest) earliest = s->config.compute->deadline; }
+    if (render_polled(s)) { *busy = 1; if (s->config.render->deadline < earliest) earliest = s->config.render->deadline; }
+    uint64_t job;
+    if (s->config.compute_queue && !s->config.job_irq_ack &&
+        pvr_compute_queue_deadline(s->config.compute_queue, &job)) {
+        *busy = 1; if (job < earliest) earliest = job;
+    }
+    if (s->config.free_lists.count && (s->free_lists.phase != PVR_FREE_LIST_IDLE || s->free_lists.request_count)) {
+        uint64_t fl = free_list_deadline(s);
+        *busy = 1; if (fl && fl < earliest) earliest = fl;
+    }
+    return earliest;
+}
 #ifndef SUNSTONE_A733_OS
 static TickType_t ticks(uint64_t us)
 {
@@ -1392,153 +1370,127 @@ static TickType_t ticks(uint64_t us)
     uint64_t n = (us + period - 1) / period;
     return n ? (TickType_t)n : 1;
 }
-/* The worker's one wait when no step is ready to run. A lifecycle phase waits
- * one tick: its hardware waits shorter than A733_GPU_SPIN_US end inside the
- * step. A ready session waits one tick while a masked event batch remains.
- * While a job, render or free-list operation is in flight it waits until the
- * earliest deadline of that work or PVR_GPU_SERVICE_JOB_POLL_US, whichever is
- * sooner, and otherwise until a request or interrupt. Without interrupt
- * delivery an idle session also wakes every IDLE_POLL_US. */
 static TickType_t wait_ticks(struct pvr_gpu_service *s)
 {
-    if (atomic_load_explicit(&s->quiesce.state,memory_order_acquire)==1) return 1;
+    if (atomic_load_explicit(&s->quiesce.state, memory_order_acquire) == 1) return 1;
 #ifdef PVR_GPU_PERFORMANCE
-    if(s->phase==PVR_GPU_SERVICE_READY && (s->performance.ticket || performance_controlling(s)))return ticks(1000);
+    if (s->phase == PVR_GPU_SERVICE_READY && (s->performance.ticket || performance_controlling(s))) return ticks(1000);
 #endif
-    switch (s->phase) {
-    case PVR_GPU_SERVICE_COLD: case PVR_GPU_SERVICE_STOPPED: case PVR_GPU_SERVICE_FAILED:
-    case PVR_GPU_SERVICE_DISPOSED: case PVR_GPU_SERVICE_RECONSTRUCTING:
-    case PVR_GPU_SERVICE_PARKED:
-        return portMAX_DELAY;
-    case PVR_GPU_SERVICE_READY: break;
-    default: return 1;
-    }
-    /* Direct jobs never complete from this watchdog. It reads only acquired
-     * CPU fence state and schedules recovery after a missing interrupt or
-     * hung job. Completion itself wakes the caller in the ISR. */
-    if (s->config.compute_queue && s->config.job_irq_ack) return 1;
-    if (s->config.irq.mask && s->irq_masked) return 1;
-    /* The job and the render keep their own deadlines. s->deadline belongs
-     * to the latest client request, which the worker may have refused while
-     * the job runs. A free-list operation carries its own deadline. */
-    const struct pvr_compute_service *c = s->config.compute;
-    const struct pvr_render_service *r = s->config.render;
-    uint64_t earliest = UINT64_MAX;
+    if (is_idle_phase(s->phase)) return portMAX_DELAY;
+    if (s->phase != PVR_GPU_SERVICE_READY) return 1;
+    if ((s->config.compute_queue && s->config.job_irq_ack) || (s->config.irq.mask && s->irq_masked)) return 1;
     int busy = 0;
-    if (compute_polled(s)) { busy = 1; earliest = c->deadline; }
-    if (render_polled(s)) { busy = 1; if (r->deadline < earliest) earliest = r->deadline; }
-    uint64_t job;
-    if (s->config.compute_queue && pvr_compute_queue_deadline(s->config.compute_queue, &job)) { busy = 1; if (job < earliest) earliest = job; }
-    if (s->config.free_lists.count &&
-        (s->free_lists.phase != PVR_FREE_LIST_IDLE || s->free_lists.request_count)) {
-        uint64_t operation = free_list_deadline(s);
-        busy = 1;
-        if (operation && operation < earliest) earliest = operation;
-    }
+    uint64_t earliest = ready_work_deadline(s, &busy);
     if (!busy) return s->config.irq.mask ? portMAX_DELAY : ticks(PVR_GPU_SERVICE_IDLE_POLL_US);
     uint64_t now, bound = PVR_GPU_SERVICE_JOB_POLL_US;
     if (sample(s, &now)) bound = earliest <= now ? 0 : earliest - now < bound ? earliest - now : bound;
     return ticks(bound);
 }
+static inline void worker_publish_phase(struct pvr_gpu_service *s) { (void)s; }
+static int worker_yield_wait(struct pvr_gpu_service *s, struct pvr_gpu_service_message *m, int block)
+{
+    if (xQueueReceive(s->requests, m, block ? 1 : 0) == pdTRUE) return 1;
+    if (!block) taskYIELD();
+    return 0;
+}
+static int worker_idle_wait(struct pvr_gpu_service *s, struct pvr_gpu_service_message *m)
+{
+    int ready = s->phase == PVR_GPU_SERVICE_READY;
+    TickType_t wait = wait_ticks(s);
+    if (wait != portMAX_DELAY) ++*(ready ? &s->ready_timed_waits : &s->lifecycle_timed_waits);
+    if (xQueueReceive(s->requests, m, wait) == pdTRUE) return 1;
+    if (wait != portMAX_DELAY) ++*(ready ? &s->ready_wait_expiries : &s->lifecycle_wait_expiries);
+    return 0;
+}
 #else
-/* Firmware-started, compatibility and stop register readbacks have no
- * interrupt contract. Retry those lifecycle predicates at an absolute time;
- * READY with routed interrupts has no periodic retry. */
 #define GPU_LIFECYCLE_RETRY_US UINT64_C(1000)
+#define PVR_GPU_SERVICE_WAIT_CONTENTION UINT64_MAX
 static uint64_t wait_deadline(struct pvr_gpu_service *s)
 {
-    uint64_t now=sunstone_deadline_now_us(),end=UINT64_MAX;
-    unsigned closing=atomic_load_explicit(&s->quiesce.state,memory_order_acquire)==1;
-    if(closing)end=s->quiesce.deadline;
-    if(s->phase!=PVR_GPU_SERVICE_READY){
-        switch(s->phase){
-        case PVR_GPU_SERVICE_COLD:case PVR_GPU_SERVICE_STOPPED:case PVR_GPU_SERVICE_FAILED:
-        case PVR_GPU_SERVICE_DISPOSED:case PVR_GPU_SERVICE_RECONSTRUCTING:case PVR_GPU_SERVICE_PARKED:
-            return closing?end:0;
-        default:{
-            if(s->deadline<end)end=s->deadline;
-            uint64_t pending=0;
-            if(s->phase==PVR_GPU_SERVICE_STARTING)
-                pending=a733_gpu_wait_until(&s->start.wait,now,s->start.deadline);
-            else if(s->phase==PVR_GPU_SERVICE_STOPPING)
-                pending=a733_gpu_wait_until(&s->stop.wait,now,s->stop.deadline);
-            if(!pending && s->config.next_wait)pending=s->config.next_wait(s->config.context,now);
-            if(pending)return pending<end?pending:end;
-            return now+GPU_LIFECYCLE_RETRY_US<end?now+GPU_LIFECYCLE_RETRY_US:end;
-        }
-        }
+    uint64_t now = sunstone_deadline_now_us(), end = UINT64_MAX;
+    unsigned closing = atomic_load_explicit(&s->quiesce.state, memory_order_acquire) == 1;
+    if (closing) end = s->quiesce.deadline;
+    if (s->phase != PVR_GPU_SERVICE_READY) {
+        if (is_idle_phase(s->phase)) return closing ? end : 0;
+        if (s->deadline < end) end = s->deadline;
+        uint64_t pending = 0;
+        if (s->phase == PVR_GPU_SERVICE_STARTING) pending = a733_gpu_wait_until(&s->start.wait, now, s->start.deadline);
+        else if (s->phase == PVR_GPU_SERVICE_STOPPING) pending = a733_gpu_wait_until(&s->stop.wait, now, s->stop.deadline);
+        if (!pending && s->config.next_wait) pending = s->config.next_wait(s->config.context, now);
+        if (pending) return pending < end ? pending : end;
+        return now + GPU_LIFECYCLE_RETRY_US < end ? now + GPU_LIFECYCLE_RETRY_US : end;
     }
 #ifdef PVR_GPU_PERFORMANCE
-    if(s->performance.ticket || performance_controlling(s)){
-        if(s->performance.ticket && s->performance.deadline<end)end=s->performance.deadline;
-        if(now+GPU_LIFECYCLE_RETRY_US<end)end=now+GPU_LIFECYCLE_RETRY_US;
+    if (s->performance.ticket || performance_controlling(s)) {
+        if (s->performance.ticket && s->performance.deadline < end) end = s->performance.deadline;
+        if (now + GPU_LIFECYCLE_RETRY_US < end) end = now + GPU_LIFECYCLE_RETRY_US;
     }
 #endif
-#define PVR_GPU_SERVICE_WAIT_CONTENTION UINT64_MAX
-    if(s->config.compute_queue){
-        struct pvr_compute_queue *q=s->config.compute_queue;
-        if(s->config.job_irq_ack){
-            /* A direct submission notifies us when no earlier deadline is armed.
-             * Serialize this snapshot with the caller that updates the ring. */
-            if(!pvr_compute_fast_lock(q)){
-                atomic_store_explicit(&q->owner_waiting,1,memory_order_release);
-                if(!atomic_load_explicit(&q->fast.locked,memory_order_acquire))xTaskNotifyGive(s->worker);
-                return PVR_GPU_SERVICE_WAIT_CONTENTION;
-            }
-            if(atomic_load_explicit(&q->fast.irq_error,memory_order_acquire)){
-                atomic_store_explicit(&q->fast.armed_deadline,0,memory_order_release);
-                pvr_compute_fast_unlock(q);
-                xTaskNotifyGive(s->worker);
-                return PVR_GPU_SERVICE_WAIT_CONTENTION;
-            }
-            uint32_t complete=atomic_load_explicit(&q->fast.completed,memory_order_acquire);
-            uint64_t job_end=0;
-            for(unsigned i=0;i<PVR_COMPUTE_FAST_DEPTH;++i){
-                const struct pvr_compute_fast_entry *e=&q->fast.entry[i];
-                if(e->serial>complete && !e->fault && (!job_end || e->deadline<job_end))job_end=e->deadline;
-            }
-            atomic_store_explicit(&q->fast.armed_deadline,job_end,memory_order_release);
-            if(job_end && job_end<end)end=job_end;
-            pvr_compute_fast_unlock(q);
-        }else{
-            uint64_t job;
-            if(pvr_compute_queue_deadline(q,&job) && job<end)end=job;
+    if (s->config.compute_queue && s->config.job_irq_ack) {
+        struct pvr_compute_queue *q = s->config.compute_queue;
+        if (!pvr_compute_fast_lock(q)) {
+            atomic_store_explicit(&q->owner_waiting, 1, memory_order_release);
+            if (!atomic_load_explicit(&q->fast.locked, memory_order_acquire)) xTaskNotifyGive(s->worker);
+            return PVR_GPU_SERVICE_WAIT_CONTENTION;
         }
+        if (atomic_load_explicit(&q->fast.irq_error, memory_order_acquire)) {
+            atomic_store_explicit(&q->fast.armed_deadline, 0, memory_order_release);
+            pvr_compute_fast_unlock(q);
+            xTaskNotifyGive(s->worker);
+            return PVR_GPU_SERVICE_WAIT_CONTENTION;
+        }
+        uint32_t complete = atomic_load_explicit(&q->fast.completed, memory_order_acquire);
+        uint64_t job_end = 0;
+        for (unsigned i = 0; i < PVR_COMPUTE_FAST_DEPTH; ++i) {
+            const struct pvr_compute_fast_entry *e = &q->fast.entry[i];
+            if (e->serial > complete && !e->fault && (!job_end || e->deadline < job_end)) job_end = e->deadline;
+        }
+        atomic_store_explicit(&q->fast.armed_deadline, job_end, memory_order_release);
+        if (job_end && job_end < end) end = job_end;
+        pvr_compute_fast_unlock(q);
     }
-    if(compute_polled(s) && s->config.compute->deadline<end)end=s->config.compute->deadline;
-    if(render_polled(s) && s->config.render->deadline<end)end=s->config.render->deadline;
-    uint64_t free_end=free_list_deadline(s);
-    if(free_end && free_end<end)end=free_end;
-    if(s->irq_masked || !s->config.irq.mask){
-        uint64_t retry=now+(s->config.irq.mask?GPU_LIFECYCLE_RETRY_US:PVR_GPU_SERVICE_IDLE_POLL_US);
-        if(retry<end)end=retry;
+    int busy = 0;
+    uint64_t work = ready_work_deadline(s, &busy);
+    if (work < end) end = work;
+    if (s->irq_masked || !s->config.irq.mask) {
+        uint64_t retry = now + (s->config.irq.mask ? GPU_LIFECYCLE_RETRY_US : PVR_GPU_SERVICE_IDLE_POLL_US);
+        if (retry < end) end = retry;
     }
-    return end==UINT64_MAX?0:end;
+    return end == UINT64_MAX ? 0 : end;
 }
-static int wait_request(struct pvr_gpu_service *s,struct pvr_gpu_service_message *m,uint64_t until)
+static __attribute__((noinline)) int wait_request(struct pvr_gpu_service *s, struct pvr_gpu_service_message *m, uint64_t until)
 {
-    if(xQueueReceive(s->requests,m,0)==pdTRUE)return 1;
+    if (xQueueReceive(s->requests, m, 0) == pdTRUE) return 1;
     int result;
-    if(until==PVR_GPU_SERVICE_WAIT_CONTENTION){
-        (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
-        result=SUNSTONE_DEADLINE_NOTIFIED;
-    }else if(until)result=sunstone_deadline_wait_until(until);
-    else {
-        uint64_t began=sunstone_deadline_now_us();
-        (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
-        uint64_t ended=sunstone_deadline_now_us();
-        /* Telemetry never controls retirement. Saturation makes a clock
-         * reversal or overflow observable without wrapping the receipt. */
-        if(ended<began || UINT64_MAX-s->idle_wait_us<ended-began)s->idle_wait_us=UINT64_MAX;
-        else s->idle_wait_us+=ended-began;
-        result=SUNSTONE_DEADLINE_NOTIFIED;
+    if (until == PVR_GPU_SERVICE_WAIT_CONTENTION) {
+        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        result = SUNSTONE_DEADLINE_NOTIFIED;
+    } else if (until) {
+        result = sunstone_deadline_wait_until(until);
+    } else {
+        uint64_t began = sunstone_deadline_now_us();
+        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        uint64_t ended = sunstone_deadline_now_us();
+        if (ended < began || UINT64_MAX - s->idle_wait_us < ended - began) s->idle_wait_us = UINT64_MAX;
+        else s->idle_wait_us += ended - began;
+        result = SUNSTONE_DEADLINE_NOTIFIED;
     }
-    if(result==SUNSTONE_DEADLINE_ERROR){fail(s,PVR_GPU_SERVICE_CLOCK);return 0;}
-    if(result==SUNSTONE_DEADLINE_EXPIRED)++s->deadline_wakes;
+    if (result == SUNSTONE_DEADLINE_ERROR) { fail(s, PVR_GPU_SERVICE_CLOCK); return 0; }
+    if (result == SUNSTONE_DEADLINE_EXPIRED) ++s->deadline_wakes;
     else ++s->event_wakes;
-    if(!until && !uxQueueMessagesWaiting(s->requests))++s->idle_wakes;
-    return xQueueReceive(s->requests,m,0)==pdTRUE;
+    if (!until && !uxQueueMessagesWaiting(s->requests)) ++s->idle_wakes;
+    return xQueueReceive(s->requests, m, 0) == pdTRUE;
 }
+static inline void worker_publish_phase(struct pvr_gpu_service *s) { publish_phase(s); }
+static int worker_yield_wait(struct pvr_gpu_service *s, struct pvr_gpu_service_message *m, int block)
+{
+    if (block) return wait_request(s, m, sunstone_deadline_now_us() + PVR_GPU_SERVICE_CPU_RUN_US);
+    if (xQueueReceive(s->requests, m, 0) == pdTRUE) return 1;
+    taskYIELD();
+    return 0;
+}
+static int worker_idle_wait(struct pvr_gpu_service *s, struct pvr_gpu_service_message *m)
+{ return wait_request(s, m, wait_deadline(s)); }
 #endif
 /* Steps that progress continue while nothing is queued, for at most
  * PVR_GPU_SERVICE_BURST_US. Return 1 when CPU work remains. */
@@ -1566,48 +1518,13 @@ static void worker(void *argument)
     configASSERT(sunstone_deadline_register());
 #endif
     for (;;) {
-        /* One bounded burst before each request; traffic cannot starve it,
-         * and the burst bound keeps requests from waiting behind it. With CPU
-         * work left, the worker takes a queued request without waiting or
-         * yields to tasks of its priority. */
         struct pvr_gpu_service_message message;
-        uint64_t started;
-#ifdef SUNSTONE_A733_OS
-        uint64_t before=progress(s);
-#endif
-        int more=burst(s, &started);
+        uint64_t started, before = progress(s);
+        int more = burst(s, &started);
         quiesce_step(s);
-#ifdef SUNSTONE_A733_OS
-        if(progress(s)!=before)publish_phase(s);
-        if(more){
-            /* A bounded CPU preparation burst yields through the precise
-             * timer only at its declared fairness budget. */
-            if(submitting(s))s->yield_running=0;
-            else{
-                if(!s->yield_running){s->yield_running=1;s->yield_start=started;}
-                uint64_t run=s->last_now-s->yield_start;
-                if(run>s->longest_yield_us)s->longest_yield_us=run;
-                if(run>=PVR_GPU_SERVICE_CPU_RUN_US){
-                    s->yield_running=0;++s->yield_blocks;
-                    if(!wait_request(s,&message,sunstone_deadline_now_us()+PVR_GPU_SERVICE_CPU_RUN_US))continue;
-                    goto message_ready;
-                }
-            }
-            if(xQueueReceive(s->requests,&message,0)!=pdTRUE){taskYIELD();continue;}
-        }else{
-            s->yield_running=0;
-            if(!wait_request(s,&message,wait_deadline(s)))continue;
-        }
-message_ready:
-#else
+        if (progress(s) != before) worker_publish_phase(s);
         if (more) {
-            /* Bursts that end with CPU work left keep tasks below the worker's
-             * priority off its core. Once such a run reaches CPU_RUN_US the
-             * worker blocks for one tick, so those tasks run for the rest of
-             * the tick; otherwise it yields only to tasks of its priority.
-             * Ring writes before a kick are exempt, so no tick wait lies
-             * between them and the kick; the fixed ring sizes bound them. */
-            TickType_t block = 0;
+            int block = 0;
             if (submitting(s)) s->yield_running = 0;
             else {
                 if (!s->yield_running) { s->yield_running = 1; s->yield_start = started; }
@@ -1615,22 +1532,11 @@ message_ready:
                 if (run > s->longest_yield_us) s->longest_yield_us = run;
                 if (run >= PVR_GPU_SERVICE_CPU_RUN_US) { s->yield_running = 0; ++s->yield_blocks; block = 1; }
             }
-            if (xQueueReceive(s->requests, &message, block) != pdTRUE) {
-                if (!block) taskYIELD();
-                continue;
-            }
+            if (!worker_yield_wait(s, &message, block)) continue;
         } else {
             s->yield_running = 0;
-            int ready = s->phase == PVR_GPU_SERVICE_READY;
-            TickType_t wait = wait_ticks(s);
-            if (wait != portMAX_DELAY) ++*(ready ? &s->ready_timed_waits : &s->lifecycle_timed_waits);
-            if (xQueueReceive(s->requests, &message, wait) != pdTRUE) {
-                if (wait != portMAX_DELAY)
-                    ++*(ready ? &s->ready_wait_expiries : &s->lifecycle_wait_expiries);
-                continue;
-            }
+            if (!worker_idle_wait(s, &message)) continue;
         }
-#endif
         if (message.client == PVR_GPU_SERVICE_CLIENTS && !message.ticket) {
             pvr_gpu_service_irq_lock(s);
             s->irq_wake_pending = 0;
@@ -1642,66 +1548,25 @@ message_ready:
         configASSERT(message.client < PVR_GPU_SERVICE_CLIENTS && message.ticket);
         struct pvr_gpu_service_reply reply = {.ticket = message.ticket};
 #ifdef PVR_GPU_PERFORMANCE
-        if(message.request.operation==PVR_GPU_SERVICE_PERFORMANCE &&
-           !atomic_load_explicit(&s->quiesce.state,memory_order_acquire)) {
-            reply.result=performance_start(s,&message);
-            if(reply.result==PVR_GPU_SERVICE_OK)continue;
-            reply.performance_status=reply.result==PVR_GPU_SERVICE_FAULT ? A733_PERF_FAILED : A733_PERF_REFUSED;
+        if (message.request.operation == PVR_GPU_SERVICE_PERFORMANCE &&
+            !atomic_load_explicit(&s->quiesce.state, memory_order_acquire)) {
+            reply.result = performance_start(s, &message);
+            if (reply.result == PVR_GPU_SERVICE_OK) continue;
+            reply.performance_status = reply.result == PVR_GPU_SERVICE_FAULT ? A733_PERF_FAILED : A733_PERF_REFUSED;
         } else
 #endif
-        reply.result = atomic_load_explicit(&s->quiesce.state,memory_order_acquire) ?
+        reply.result = atomic_load_explicit(&s->quiesce.state, memory_order_acquire) ?
             PVR_GPU_SERVICE_DENIED : execute(s, &message);
-        if(message.request.operation==PVR_GPU_SERVICE_COMPUTE_INPUT) {
-            struct pvr_compute_service *c=s->config.compute;
-            if(c&&atomic_load_explicit(&c->input_state,memory_order_acquire)==2&&
-               c->input_ticket==message.ticket&&c->input_client==message.client)
-                atomic_store_explicit(&c->input_state,0,memory_order_release);
-        }
-        if(message.request.operation==PVR_GPU_SERVICE_DRAW) {
-            struct pvr_render_service *d=s->config.render;
-            if(d && atomic_load_explicit(&d->draw_state,memory_order_acquire)==2 &&
-                d->draw_ticket==message.ticket && d->draw_client==message.client)
-                atomic_store_explicit(&d->draw_state,0,memory_order_release);
-        }
-        if(message.request.operation==PVR_GPU_SERVICE_TEXTURE) {
-            struct pvr_render_service *d=s->config.render;
-            if(d && atomic_load_explicit(&d->texture_state,memory_order_acquire)==2 &&
-                d->texture_ticket==message.ticket && d->texture_client==message.client) {
-                reply.texture_generation=d->texture_generation;reply.texture_received=d->texture_received;
-                atomic_store_explicit(&d->texture_state,0,memory_order_release);
-            }
-        }
         reply.phase = s->phase; reply.error = s->error; reply.epoch = s->epoch;
         reply.owns_session = s->owner == message.client;
         reply.start_error = s->start.error; reply.control_error = s->control.error;
         reply.stop_error = s->stop.error;
         if (s->config.graphics) reply.graphics_phase = s->config.graphics->phase;
-        if (s->config.render) {
-            reply.render_phase=s->config.render->phase; reply.render_error=s->config.render->error;
-            reply.render_checked=s->config.render->checked;
-            reply.render_sequence=s->config.render->sequence;
-            if (message.request.operation==PVR_GPU_SERVICE_RENDER_OUTPUT && reply.result==PVR_GPU_SERVICE_OK) {
-                reply.render_first_pixel=message.render_first_pixel; reply.render_pixel_count=64;
-                memcpy(reply.render_pixels,s->config.render->pixels+message.render_first_pixel,sizeof(reply.render_pixels));
-            }
-        }
         reply.free_list_error = s->free_lists.error; reply.free_list_pending = s->free_lists.request_count;
-        if (s->config.compute) {
-            reply.compute_phase = s->config.compute->phase; reply.compute_error = s->config.compute->error;
-            reply.compute_job_error = s->config.compute->job.error;
-            reply.compute_sequence = s->config.compute->job.sequence;
-            if (message.request.operation == PVR_GPU_SERVICE_COMPUTE_OUTPUT && reply.result == PVR_GPU_SERVICE_OK) {
-                reply.compute_first_word=message.compute_first_word;
-                reply.compute_total_words=pvr_compute_job_result_words(s->config.compute->config->job);
-                reply.compute_word_count=reply.compute_total_words-reply.compute_first_word;
-                if(reply.compute_word_count>32)reply.compute_word_count=32;
-                memcpy(reply.compute_words,s->config.compute->job.results+reply.compute_first_word,reply.compute_word_count*4);
-            }
-        }
+        if (pvr_render_service_fill_reply) pvr_render_service_fill_reply(s, &message, &reply);
+        if (pvr_compute_service_fill_reply) pvr_compute_service_fill_reply(s, &message, &reply);
         configASSERT(xQueueSend(s->clients[message.client].replies, &reply, 0) == pdTRUE);
-#ifdef SUNSTONE_A733_OS
-        publish_phase(s);
-#endif
+        worker_publish_phase(s);
     }
 }
 int pvr_gpu_service_init(struct pvr_gpu_service *s, const struct pvr_gpu_service_config *c,
@@ -1758,7 +1623,7 @@ int pvr_gpu_service_bind(struct pvr_gpu_service *s, unsigned slot, TaskHandle_t 
         if (s->clients[i].task == task) return 0;
     s->clients[slot].task = task; return 1;
 }
-static struct pvr_gpu_service_client *caller(struct pvr_gpu_service *s, unsigned *slot)
+struct pvr_gpu_service_client *pvr_gpu_service_caller(struct pvr_gpu_service *s, unsigned *slot)
 {
     if (!s || s != instance || !s->initialized ||
         xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) return NULL;
@@ -1767,35 +1632,47 @@ static struct pvr_gpu_service_client *caller(struct pvr_gpu_service *s, unsigned
         if (s->clients[i].task == task) { *slot = i; return &s->clients[i]; }
     return NULL;
 }
+uint64_t pvr_gpu_service_epoch(const struct pvr_gpu_service *s)
+{ return s && s == instance ? atomic_load_explicit(&s->published_epoch, memory_order_acquire) : 0; }
+int pvr_gpu_service_enqueue(struct pvr_gpu_service *s, struct pvr_gpu_service_client *c,
+    struct pvr_gpu_service_message *m, TickType_t wait, uint64_t *ticket)
+{
+    if (!c || c->pending || c->next_ticket == UINT64_MAX) return 0;
+    m->ticket = c->next_ticket + 1;
+    c->pending = m->ticket;
+    if (request_send(s, m, wait) != pdTRUE) { c->pending = 0; return 0; }
+    c->next_ticket = m->ticket; *ticket = m->ticket;
+    return 1;
+}
 #ifdef SUNSTONE_A733_OS
 extern unsigned sunstone_deadline_notify_index(void);
 int pvr_gpu_service_deadline_register(struct pvr_gpu_service *s)
 {
     unsigned slot;
-    struct pvr_gpu_service_client *c=caller(s,&slot);(void)slot;
-    if(!c)return 0;
-    if(c->deadline_registered)return 1;
-    if(!sunstone_deadline_register())return 0;
-    c->deadline_registered=1;return 1;
+    struct pvr_gpu_service_client *c = pvr_gpu_service_caller(s, &slot); (void)slot;
+    if (!c) return 0;
+    if (c->deadline_registered) return 1;
+    if (!sunstone_deadline_register()) return 0;
+    c->deadline_registered = 1; return 1;
 }
-int pvr_gpu_service_wait_event(struct pvr_gpu_service *s,uint64_t sequence,uint64_t until)
+int pvr_gpu_service_wait_event(struct pvr_gpu_service *s, uint64_t sequence, uint64_t until)
 {
     unsigned slot;
-    struct pvr_gpu_service_client *c=caller(s,&slot);(void)slot;
-    if(!c || !until || !pvr_gpu_service_deadline_register(s))return SUNSTONE_DEADLINE_ERROR;
+    struct pvr_gpu_service_client *c = pvr_gpu_service_caller(s, &slot); (void)slot;
+    if (!c || !until || !pvr_gpu_service_deadline_register(s)) return SUNSTONE_DEADLINE_ERROR;
     taskENTER_CRITICAL();
-    c->event_index=sunstone_deadline_notify_index();
-    atomic_store_explicit(&c->event_waiting,1,memory_order_seq_cst);
-    c->event_gave=0;
-    int changed=sequence!=atomic_load_explicit(&s->event_sequence,memory_order_seq_cst);
-    if(changed)atomic_store_explicit(&c->event_waiting,0,memory_order_release);
+    c->event_index = sunstone_deadline_notify_index();
+    atomic_store_explicit(&c->event_waiting, 1, memory_order_seq_cst);
+    c->event_gave = 0;
+    int changed = sequence != atomic_load_explicit(&s->event_sequence, memory_order_seq_cst);
+    if (changed) atomic_store_explicit(&c->event_waiting, 0, memory_order_release);
     taskEXIT_CRITICAL();
-    if(changed)return SUNSTONE_DEADLINE_NOTIFIED;
-    int result=sunstone_deadline_wait_until(until);
+    if (changed) return SUNSTONE_DEADLINE_NOTIFIED;
+    int result = sunstone_deadline_wait_until(until);
     taskENTER_CRITICAL();
-    atomic_store_explicit(&c->event_waiting,0,memory_order_release);
-    if(c->event_gave)(void)ulTaskNotifyTakeIndexed(c->event_index,pdTRUE,0);
-    c->event_gave=0;
+    atomic_store_explicit(&c->event_waiting, 0, memory_order_release);
+    if (c->event_gave) (void)ulTaskNotifyTakeIndexed(c->event_index, pdTRUE, 0);
+    c->event_gave = 0;
     taskEXIT_CRITICAL();
     return result;
 }
@@ -1803,206 +1680,44 @@ int pvr_gpu_service_wait_event(struct pvr_gpu_service *s,uint64_t sequence,uint6
 #ifdef PVR_GPU_PERFORMANCE
 unsigned pvr_gpu_service_performance_state(const struct pvr_gpu_service *s)
 {
-    return s && s==instance && s->initialized && s->config.performance_begin ?
-        atomic_load_explicit(&s->performance.published,memory_order_acquire) : 0;
+    return s && s == instance && s->initialized && s->config.performance_begin ?
+        atomic_load_explicit(&s->performance.published, memory_order_acquire) : 0;
 }
-int pvr_gpu_service_performance(struct pvr_gpu_service *s,enum a733_perf_action action,uint32_t value,
-    uint64_t deadline,uint64_t limit,uint64_t *ticket)
+int pvr_gpu_service_performance(struct pvr_gpu_service *s, enum a733_perf_action action, uint32_t value,
+    uint64_t deadline, uint64_t limit, uint64_t *ticket)
 {
     unsigned slot;
-    struct pvr_gpu_service_client *c=caller(s,&slot);
-    if(!c || atomic_load_explicit(&s->quiesce.state,memory_order_acquire) ||
-        !ticket || !s->config.performance_begin || slot!=s->config.performance_client || c->pending ||
-        c->next_ticket==UINT64_MAX || !deadline || deadline>limit)return 0;
-    struct pvr_gpu_service_message m={.request={PVR_GPU_SERVICE_PERFORMANCE,deadline},
-        .ticket=c->next_ticket+1,.epoch=atomic_load_explicit(&s->published_epoch,memory_order_acquire),
-        .client=slot,.performance_limit=limit,.performance_action=action,.performance_value=value};
-    c->pending=m.ticket;
-    if(request_send(s,&m,0)!=pdTRUE){c->pending=0;return 0;}
-    c->next_ticket=m.ticket;*ticket=m.ticket;return 1;
+    struct pvr_gpu_service_client *c = pvr_gpu_service_caller(s, &slot);
+    if (!c || atomic_load_explicit(&s->quiesce.state, memory_order_acquire) ||
+        !ticket || !s->config.performance_begin || slot != s->config.performance_client ||
+        !deadline || deadline > limit) return 0;
+    struct pvr_gpu_service_message m = {.request = {PVR_GPU_SERVICE_PERFORMANCE, deadline},
+        .epoch = pvr_gpu_service_epoch(s), .client = slot,
+        .performance_limit = limit, .performance_action = action, .performance_value = value};
+    return pvr_gpu_service_enqueue(s, c, &m, 0, ticket);
 }
 #endif
-int pvr_gpu_service_send_epoch(struct pvr_gpu_service *s,uint64_t epoch, const struct pvr_gpu_service_request *r,
-                         TickType_t wait, uint64_t *ticket)
+int pvr_gpu_service_send_epoch(struct pvr_gpu_service *s, uint64_t epoch, const struct pvr_gpu_service_request *r,
+                               TickType_t wait, uint64_t *ticket)
 {
-    if (!r || !ticket || wait == portMAX_DELAY || r->operation==PVR_GPU_SERVICE_PERFORMANCE ||
-        r->operation==PVR_GPU_SERVICE_COMPUTE_INPUT || r->operation==PVR_GPU_SERVICE_DRAW ||
-        r->operation==PVR_GPU_SERVICE_TEXTURE) return 0;
-    unsigned slot; struct pvr_gpu_service_client *c = caller(s, &slot);
-    if (!c || atomic_load_explicit(&s->quiesce.state,memory_order_acquire) ||
-        c->pending || c->next_ticket == UINT64_MAX) return 0;
-    struct pvr_gpu_service_message message = {.request=*r, .ticket=c->next_ticket+1, .epoch=epoch, .client=slot};
-    c->pending = message.ticket;
-    if (request_send(s,&message,wait) != pdTRUE) { c->pending = 0; return 0; }
-    c->next_ticket = message.ticket; *ticket = message.ticket; return 1;
+    if (!r || !ticket || wait == portMAX_DELAY || r->operation == PVR_GPU_SERVICE_PERFORMANCE ||
+        r->operation == PVR_GPU_SERVICE_COMPUTE_INPUT || r->operation == PVR_GPU_SERVICE_DRAW ||
+        r->operation == PVR_GPU_SERVICE_TEXTURE) return 0;
+    unsigned slot; struct pvr_gpu_service_client *c = pvr_gpu_service_caller(s, &slot);
+    if (!c || atomic_load_explicit(&s->quiesce.state, memory_order_acquire)) return 0;
+    struct pvr_gpu_service_message message = {.request = *r, .epoch = epoch, .client = slot};
+    return pvr_gpu_service_enqueue(s, c, &message, wait, ticket);
 }
-static uint64_t request_epoch(struct pvr_gpu_service *s)
-{ return s && s==instance?atomic_load_explicit(&s->published_epoch,memory_order_acquire):0; }
-int pvr_gpu_service_send(struct pvr_gpu_service *s,const struct pvr_gpu_service_request *r,
-    TickType_t wait,uint64_t *ticket)
-{ return pvr_gpu_service_send_epoch(s,request_epoch(s),r,wait,ticket); }
+int pvr_gpu_service_send(struct pvr_gpu_service *s, const struct pvr_gpu_service_request *r,
+                         TickType_t wait, uint64_t *ticket)
+{ return pvr_gpu_service_send_epoch(s, pvr_gpu_service_epoch(s), r, wait, ticket); }
 int pvr_gpu_service_collect(struct pvr_gpu_service *s, uint64_t ticket,
                             struct pvr_gpu_service_reply *reply, TickType_t wait)
 {
     if (!reply || !ticket || wait == portMAX_DELAY) return 0;
-    unsigned slot; struct pvr_gpu_service_client *c = caller(s, &slot); (void)slot;
+    unsigned slot; struct pvr_gpu_service_client *c = pvr_gpu_service_caller(s, &slot); (void)slot;
     if (!c || c->pending != ticket) return 0;
     struct pvr_gpu_service_reply value;
     if (xQueueReceive(c->replies, &value, wait) != pdTRUE) return 0;
     configASSERT(value.ticket == ticket); c->pending = 0; *reply = value; return 1;
 }
-
-static int render_read(struct pvr_gpu_service *s,uint64_t epoch,uint32_t sequence,uint32_t first_pixel,
-    TickType_t wait,uint64_t *ticket)
-{
-    if (!ticket || wait==portMAX_DELAY || first_pixel>=4096 || (first_pixel&63)) return 0;
-    unsigned slot;struct pvr_gpu_service_client *c=caller(s,&slot);
-    if(!c || c->pending || c->next_ticket==UINT64_MAX)return 0;
-    struct pvr_gpu_service_message message={.request={PVR_GPU_SERVICE_RENDER_OUTPUT,0},
-        .ticket=c->next_ticket+1,.epoch=epoch,.client=slot,.render_first_pixel=first_pixel,.render_sequence=sequence};
-    c->pending=message.ticket;
-    if(request_send(s,&message,wait)!=pdTRUE){c->pending=0;return 0;}
-    c->next_ticket=message.ticket;*ticket=message.ticket;return 1;
-}
-int pvr_gpu_service_render_read(struct pvr_gpu_service *s,uint32_t first,TickType_t wait,uint64_t *ticket)
-{ return render_read(s,request_epoch(s),0,first,wait,ticket); }
-int pvr_gpu_service_render_read_sequence(struct pvr_gpu_service *s,uint32_t frame,uint32_t first,TickType_t wait,uint64_t *ticket)
-{ return frame && render_read(s,request_epoch(s),frame,first,wait,ticket); }
-
-static int compute_read(struct pvr_gpu_service *s,uint64_t epoch,uint32_t sequence,uint32_t first,
-    TickType_t wait,uint64_t *ticket)
-{
-    if(!ticket||wait==portMAX_DELAY||first>=PVR_COMPUTE_PACKAGE_OUTPUT/4)return 0;
-    unsigned slot;struct pvr_gpu_service_client *c=caller(s,&slot);
-    if(!c||c->pending||c->next_ticket==UINT64_MAX)return 0;
-    struct pvr_gpu_service_message m={.request={PVR_GPU_SERVICE_COMPUTE_OUTPUT,0},
-        .ticket=c->next_ticket+1,.epoch=epoch,.client=slot,.compute_first_word=first,.compute_sequence=sequence};
-    c->pending=m.ticket;
-    if(request_send(s,&m,wait)!=pdTRUE){c->pending=0;return 0;}
-    c->next_ticket=m.ticket;*ticket=m.ticket;return 1;
-}
-
-int pvr_gpu_service_compute_read_sequence(struct pvr_gpu_service *s,uint32_t sequence,uint32_t first,
-    TickType_t wait,uint64_t *ticket)
-{ return sequence&&compute_read(s,request_epoch(s),sequence,first,wait,ticket); }
-int pvr_gpu_service_compute_read(struct pvr_gpu_service *s,uint32_t first,
-    TickType_t wait,uint64_t *ticket)
-{ return compute_read(s,request_epoch(s),0,first,wait,ticket); }
-int pvr_gpu_service_compute_input_epoch(struct pvr_gpu_service *s,uint64_t epoch,uint32_t sequence,
-    const void *input,size_t bytes,uint64_t timeout,TickType_t wait,uint64_t *ticket)
-{
-    if(!ticket||!sequence||!a733_span_excl_nonempty(input,bytes)||bytes>PVR_COMPUTE_PACKAGE_INPUT||
-       !timeout||timeout>INT64_MAX||wait==portMAX_DELAY)return 0;
-    unsigned slot;struct pvr_gpu_service_client *client=caller(s,&slot);
-    if(!client||client->pending||client->next_ticket==UINT64_MAX||!s->config.compute)return 0;
-    struct pvr_compute_service *c=s->config.compute;
-    const struct pvr_compute_package *p=c->config->job->package;
-    if(!p||bytes!=p->input_bytes||!a733_extents_disjoint_prechecked((uintptr_t)input,bytes,(uintptr_t)c,sizeof(*c)))return 0;
-    unsigned empty=0;
-    if(!atomic_compare_exchange_strong_explicit(&c->input_state,&empty,1,
-        memory_order_acquire,memory_order_relaxed))return 0;
-    struct pvr_gpu_service_message m={.request={PVR_GPU_SERVICE_COMPUTE_INPUT,timeout},
-        .ticket=client->next_ticket+1,.epoch=epoch,.client=slot,.compute_sequence=sequence};
-    memcpy(c->input_copy,input,bytes);c->input_bytes=(uint32_t)bytes;
-    c->input_ticket=m.ticket;c->input_client=slot;
-    client->pending=m.ticket;
-    atomic_store_explicit(&c->input_state,2,memory_order_release);
-    if(request_send(s,&m,wait)!=pdTRUE) {
-        client->pending=0;atomic_store_explicit(&c->input_state,0,memory_order_release);return 0;
-    }
-    client->next_ticket=m.ticket;*ticket=m.ticket;return 1;
-}
-int pvr_gpu_service_draw_next(struct pvr_gpu_service *s,uint64_t epoch,uint32_t previous,const void *vertices,
-    size_t bytes,uint32_t count,uint64_t timeout,TickType_t wait,uint64_t *ticket)
-{
-    if(previous>=PVR_RENDER_DRAW_MAX_FRAMES || !epoch || !ticket ||
-        !a733_span_excl_nonempty(vertices,bytes) || !pvr_render_draw_vertices_valid(vertices,bytes,count) ||
-        !timeout || timeout>INT64_MAX || wait==portMAX_DELAY)return 0;
-    unsigned slot;struct pvr_gpu_service_client *client=caller(s,&slot);
-    if(!client || client->pending || client->next_ticket==UINT64_MAX || !s->config.render)return 0;
-    struct pvr_render_service *d=s->config.render;
-    if(!a733_extents_disjoint_prechecked((uintptr_t)vertices,bytes,(uintptr_t)d,sizeof(*d)))return 0;
-    unsigned empty=0;
-    if(!atomic_compare_exchange_strong_explicit(&d->draw_state,&empty,1,memory_order_acquire,memory_order_relaxed))return 0;
-    struct pvr_gpu_service_message m={.request={PVR_GPU_SERVICE_DRAW,timeout},.ticket=client->next_ticket+1,.epoch=epoch,.client=slot};
-    memcpy(d->draw_copy,vertices,bytes);d->draw_count=count;d->draw_bytes=(uint32_t)bytes;
-    d->draw_ticket=m.ticket;d->draw_client=slot;d->draw_epoch=epoch;d->draw_previous=previous;
-    client->pending=m.ticket;
-    atomic_store_explicit(&d->draw_state,2,memory_order_release);
-    if(request_send(s,&m,wait)!=pdTRUE) {
-        client->pending=0;atomic_store_explicit(&d->draw_state,0,memory_order_release);return 0;
-    }
-    client->next_ticket=m.ticket;*ticket=m.ticket;return 1;
-}
-int pvr_gpu_service_draw(struct pvr_gpu_service *s,uint64_t epoch,const void *vertices,
-    size_t bytes,uint32_t count,uint64_t timeout,TickType_t wait,uint64_t *ticket)
-{ return pvr_gpu_service_draw_next(s,epoch,0,vertices,bytes,count,timeout,wait,ticket); }
-
-int pvr_gpu_service_texture(struct pvr_gpu_service *s,uint64_t epoch,const struct pvr_render_texture_request *request,
-    const void *data,uint64_t timeout,TickType_t wait,uint64_t *ticket)
-{
-    if(!epoch || !ticket || !a733_span_excl_nonempty(request,sizeof(*request)) || !timeout || timeout>INT64_MAX || wait==portMAX_DELAY ||
-        request->operation>PVR_TEXTURE_PRESENT || request->bytes>PVR_RENDER_TEXTURE_CHUNK ||
-        (request->operation==PVR_TEXTURE_WRITE && !a733_span_excl_nonempty(data,request->bytes)))return 0;
-    unsigned slot;struct pvr_gpu_service_client *client=caller(s,&slot);
-    if(!client || client->pending || client->next_ticket==UINT64_MAX || !s->config.render || !s->config.graphics ||
-        s->config.graphics->draw<2 || s->config.graphics!=s->config.render->owner)return 0;
-    struct pvr_render_service *d=s->config.render;struct pvr_render_texture_layout l;
-    if(!pvr_render_texture_layout_profile(d->owner->profile.render.width,d->owner->profile.render.height,d->owner->draw,&l) ||
-        !a733_extents_disjoint_prechecked((uintptr_t)request,sizeof(*request),(uintptr_t)d,sizeof(*d)))return 0;
-    uintptr_t base=d->owner->payload_extent.cpu+d->owner->render.payload_bytes;
-    if(request->operation==PVR_TEXTURE_WRITE &&
-        (!a733_extents_disjoint_prechecked((uintptr_t)data,request->bytes,(uintptr_t)d,sizeof(*d)) ||
-         !a733_extents_disjoint_prechecked((uintptr_t)data,request->bytes,d->owner->payload_extent.cpu,d->owner->payload_extent.bytes)))return 0;
-    unsigned empty=0;
-    if(!atomic_compare_exchange_strong_explicit(&d->texture_state,&empty,1,memory_order_acquire,memory_order_relaxed))return 0;
-    d->texture_request=*request;
-    if(request->operation==PVR_TEXTURE_WRITE)memcpy((void *)(base+l.upload),data,request->bytes);
-    struct pvr_gpu_service_message m={.request={PVR_GPU_SERVICE_TEXTURE,timeout},.ticket=client->next_ticket+1,.epoch=epoch,.client=slot};
-    d->texture_ticket=m.ticket;d->texture_client=slot;d->texture_epoch=epoch;client->pending=m.ticket;
-    atomic_store_explicit(&d->texture_state,2,memory_order_release);
-    if(request_send(s,&m,wait)!=pdTRUE) {
-        client->pending=0;atomic_store_explicit(&d->texture_state,0,memory_order_release);return 0;
-    }
-    client->next_ticket=m.ticket;*ticket=m.ticket;return 1;
-}
-int pvr_gpu_service_texture_output(struct pvr_gpu_service *s,uint64_t ticket,const void **data,uint32_t *bytes)
-{
-    if(!ticket || !data || !bytes)return 0;
-    unsigned slot;struct pvr_gpu_service_client *c=caller(s,&slot);
-    if(!c || c->pending || !s->config.render || s->owner!=slot || s->phase!=PVR_GPU_SERVICE_READY)return 0;
-    struct pvr_render_service *d=s->config.render;
-    if(atomic_load_explicit(&d->texture_output_state,memory_order_acquire)!=1 ||
-        d->texture_output_ticket!=ticket || d->texture_output_client!=slot)return 0;
-    struct pvr_render_texture_layout l;
-    if(!pvr_render_texture_layout_profile(d->owner->profile.render.width,d->owner->profile.render.height,d->owner->draw,&l))return 0;
-    *data=(const void *)(d->owner->payload_extent.cpu+d->owner->render.payload_bytes+l.download);
-    *bytes=d->texture_output_bytes;return 1;
-}
-int pvr_gpu_service_texture_present(struct pvr_gpu_service *s,uint64_t ticket,struct pvr_render_texture_frame *out)
-{
-    if(!ticket || !out)return 0;
-    unsigned slot;struct pvr_gpu_service_client *c=caller(s,&slot);
-    if(!c || c->pending || !s->config.render || s->owner!=slot || s->phase!=PVR_GPU_SERVICE_READY)return 0;
-    struct pvr_render_service *d=s->config.render;struct pvr_render_texture_layout l;uint32_t stride,bytes;
-    if(atomic_load_explicit(&d->texture_output_state,memory_order_acquire)!=2 ||
-        d->texture_output_ticket!=ticket || d->texture_output_client!=slot ||
-        !pvr_render_texture_layout_profile(d->owner->profile.render.width,d->owner->profile.render.height,d->owner->draw,&l) ||
-        !pvr_render_texture_geometry(d->owner->profile.render.width,d->owner->profile.render.height,&stride,&bytes) ||
-        d->texture_output_bytes!=bytes)return 0;
-    uint64_t offset=d->owner->render.payload_bytes+l.copy;
-    *out=(struct pvr_render_texture_frame){(const void *)(d->owner->payload_extent.cpu+offset),
-        d->owner->payload_extent.physical+offset,bytes,d->owner->profile.render.width,
-        d->owner->profile.render.height,stride,d->texture_output_frame};
-    return 1;
-}
-
-int pvr_gpu_service_compute_input(struct pvr_gpu_service *s,uint32_t sequence,
-    const void *input,size_t bytes,uint64_t timeout,TickType_t wait,uint64_t *ticket)
-{ return pvr_gpu_service_compute_input_epoch(s,request_epoch(s),sequence,input,bytes,timeout,wait,ticket); }
-int pvr_gpu_service_compute_read_epoch(struct pvr_gpu_service *s,uint64_t epoch,uint32_t sequence,
-    uint32_t first,TickType_t wait,uint64_t *ticket)
-{ return epoch && sequence && compute_read(s,epoch,sequence,first,wait,ticket); }
-int pvr_gpu_service_render_read_epoch(struct pvr_gpu_service *s,uint64_t epoch,uint32_t frame,
-    uint32_t first,TickType_t wait,uint64_t *ticket)
-{ return epoch && frame && render_read(s,epoch,frame,first,wait,ticket); }
