@@ -499,7 +499,7 @@ void a733_smp_diagnostic_start(void)
     const struct a733_gpu_graphics_profile profile={{width,height,16384},1024,1024,25,5000000,
         .sample_stride=sample_stride,.sample_height=sample_height};
 #else
-    const struct a733_gpu_graphics_profile profile={{64,64,32},28,4,25,1000000};
+    const struct a733_gpu_graphics_profile profile={{64,64,32},28,4,25,.operation_timeout_us=1000000};
 #endif
 #endif
     static const struct a733_gpu_backend_external external={.revoked=&app.fatal};
