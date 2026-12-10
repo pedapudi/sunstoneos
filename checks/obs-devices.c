@@ -13,6 +13,7 @@
 #include "sunstone_usb_serial.h"
 #include <assert.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -26,7 +27,6 @@ bool os_obs_app_lifetime_ended(void) { return false; }
 uint64_t ss_counter_ticks(void) { return ++now; }
 uint64_t a733_counter_model_frequency(void) { return 24000000; }
 size_t runtime_heap_peak(void) { return 0x1000; }
-struct umem *os_large_umem(void) { return &memory; }
 unsigned os_large_count(void) { return 1; }
 struct large_slot *os_large_slot_mutable(unsigned i) { assert(i==0); return &region; }
 const struct os_application os_applications[]={{.name="thermal"},{.name="npu"}};
@@ -80,6 +80,60 @@ static struct ss_obs_cell field(const char *path,const char *name)
     return cell;
 }
 
+static pthread_mutex_t ledger_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_barrier_t ledger_start;
+static atomic_uint ledger_done;
+
+static void *update_ledger(void *unused)
+{
+    (void)unused;
+    pthread_barrier_wait(&ledger_start);
+    for (unsigned i=0; i<10000; ++i) {
+        pthread_mutex_lock(&ledger_lock);
+        ++memory.meta_bytes;
+        --memory.free_bytes;
+        os_obs_ledger(&memory);
+        pthread_mutex_unlock(&ledger_lock);
+    }
+    atomic_fetch_add(&ledger_done, 1);
+    return NULL;
+}
+
+static void ledger_readers(void)
+{
+    memory.free_bytes = memory.usable_bytes - memory.meta_bytes;
+    os_obs_ledger(&memory);
+    struct ss_obs_reader reader = {0};
+    struct ss_obs_buf buf = {0};
+    assert(!ss_obs_open(lookup("mem/ledger"), &reader));
+    assert(ss_obs_read(&reader, &buf) == -ENOSPC);
+    buf.data = malloc(buf.capacity = buf.needed);
+    assert(buf.data);
+    assert(!pthread_barrier_init(&ledger_start, NULL, 3));
+    pthread_t a, b;
+    assert(!pthread_create(&a, NULL, update_ledger, NULL) && !pthread_create(&b, NULL, update_ledger, NULL));
+    pthread_barrier_wait(&ledger_start);
+    uint64_t last = 0;
+    bool finished;
+    do {
+        finished = atomic_load(&ledger_done) == 2;
+        int r = ss_obs_read(&reader, &buf);
+        if (r == -EAGAIN) continue;
+        assert(!r);
+        struct ss_obs_row *row = buf.data;
+        const struct ss_obs_cell *cells = ss_obs_cells(row);
+        assert(cells[0].present && cells[1].present && cells[2].present);
+        assert(cells[0].value == cells[1].value + cells[2].value);
+        assert(row->ticks >= last && row->frequency == 24000000);
+        last = row->ticks;
+    } while (!finished);
+    assert(last == now);
+    assert(!pthread_join(a, NULL) && !pthread_join(b, NULL));
+    pthread_barrier_destroy(&ledger_start);
+    free(buf.data);
+    ss_obs_close(&reader);
+}
+
 int main(void)
 {
     assert(os_obs_devices_start());
@@ -96,9 +150,12 @@ int main(void)
     assert((int64_t)field("thermal/cpub","temperature").value==-4250 && field("thermal/cpub","stale").value);
     assert(field("thermal/cpub","fresh_until_us").value==12+A733_THERMAL_STALE_US);
     assert(!field("thermal/ddr","temperature").present);
+    assert(!field("mem/ledger","free_bytes").present);
+    os_obs_ledger(&memory);
     assert(field("mem/ledger","free_bytes").value==memory.free_bytes);
     memory.free_bytes-=4096; os_obs_ledger(&memory);
     assert(field("mem/ledger","free_bytes").value==memory.free_bytes);
+    ledger_readers();
     assert(field("mem/heap","peak_bytes").value==runtime_heap_peak());
     region.state=SS_LARGE_FAILED; region.error=22; os_obs_large(0);
     assert(field("mem/large-0","error").value==22);

@@ -201,6 +201,10 @@ static int ledger_prepare(void)
     for (unsigned slot = 2; slot < 2 + UMEM_POLICY_UPPER_SLOTS; ++slot)
         if ((l1[slot] & 3) == 3 ? slot >= 4 || umem_policy_adopt(&policy_map, slot, os_kernel_area_l2_mutable(slot)) :
             l1[slot] && umem_policy_split(&policy_map, slot)) return 0;
+#ifdef SUNSTONE_SYSINFO
+    ledger.observe_totals = os_obs_ledger;
+    os_obs_ledger(&ledger);
+#endif
     ledger_ready = 1;
     return 1;
 }
@@ -379,14 +383,7 @@ int os_large_prepare(void)
 /* The ledger's lock: the kernel's critical section, which also works before the scheduler starts. Run-time allocations (the NPU
  * service's tables, a published device range) take it; admission takes it too, uncontended. */
 static void ledger_lock(void *ctx) { (void)ctx; taskENTER_CRITICAL(); }
-static void ledger_unlock(void *ctx)
-{
-    (void)ctx;
-#ifdef SUNSTONE_SYSINFO
-    os_obs_ledger(&ledger);
-#endif
-    taskEXIT_CRITICAL();
-}
+static void ledger_unlock(void *ctx) { (void)ctx; taskEXIT_CRITICAL(); }
 struct umem *os_large_umem(void) { return ledger_ready > 0 ? &ledger : 0; }
 /* A device owner's memory (apps/os/owner-memory.h). EL0-visible memory is mapped by the application's tables, which admission
  * builds once at its end: a request for it after that is refused. */

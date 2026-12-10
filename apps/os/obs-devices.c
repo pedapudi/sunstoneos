@@ -118,18 +118,46 @@ static const struct ss_obs_field ledger_fields[] = {
     U("metadata_bytes","B","Bytes taken by the ledger for bookkeeping")
 };
 static struct ss_obs_writer ledger;
-struct umem *os_large_umem(void);
+static struct ledger_sample {
+    _Alignas(64) _Atomic uint64_t sequence;
+    _Atomic uint64_t ticks, usable, available, metadata;
+} ledger_sample;
 
-/* Called with the existing ledger lock. All three totals are copied at the
- * same commit; unchanged totals (mapping or lookup, for example) do no work. */
+/* The allocator serializes writers. Only the scalar copy runs while the
+ * writer holds its lock. Readers format their own typed rows. */
 void os_obs_ledger(const struct umem *u)
 {
-    static uint64_t usable, available, metadata;
-    if (!ledger.object || (u->usable_bytes==usable && u->free_bytes==available && u->meta_bytes==metadata))
-        return;
-    usable=u->usable_bytes; available=u->free_bytes; metadata=u->meta_bytes;
-    struct ss_obs_value values[] = {VALUE(usable),VALUE(available),VALUE(metadata)};
-    publish(&ledger,values,COUNT(values));
+    uint64_t ticks = ss_counter_ticks();
+    uint64_t seq = atomic_load_explicit(&ledger_sample.sequence, memory_order_relaxed);
+    atomic_store_explicit(&ledger_sample.sequence, seq + 1, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+    atomic_store_explicit(&ledger_sample.ticks, ticks, memory_order_relaxed);
+    atomic_store_explicit(&ledger_sample.usable, u->usable_bytes, memory_order_relaxed);
+    atomic_store_explicit(&ledger_sample.available, u->free_bytes, memory_order_relaxed);
+    atomic_store_explicit(&ledger_sample.metadata, u->meta_bytes, memory_order_relaxed);
+    atomic_store_explicit(&ledger_sample.sequence, seq + 2, memory_order_release);
+}
+
+static int read_ledger(void *ctx, struct os_obs_output *out)
+{
+    const struct ledger_sample *sample = ctx;
+    uint64_t seq = atomic_load_explicit(&sample->sequence, memory_order_acquire);
+    if (seq & 1) return -EAGAIN;
+    uint64_t ticks = atomic_load_explicit(&sample->ticks, memory_order_relaxed);
+    uint64_t usable = atomic_load_explicit(&sample->usable, memory_order_relaxed);
+    uint64_t available = atomic_load_explicit(&sample->available, memory_order_relaxed);
+    uint64_t metadata = atomic_load_explicit(&sample->metadata, memory_order_relaxed);
+    atomic_thread_fence(memory_order_acquire);
+    if (seq != atomic_load_explicit(&sample->sequence, memory_order_relaxed)) return -EAGAIN;
+    if (!usable) return 0; /* Admission has not supplied any usable range. */
+    out->row->ticks = ticks;
+    out->row->frequency = a733_counter_time_frequency();
+    const uint64_t bytes[] = {usable, available, metadata};
+    for (size_t i = 0; i < COUNT(bytes); ++i) {
+        int r = os_obs_set(out, i, VALUE(bytes[i]));
+        if (r) return r;
+    }
+    return 0;
 }
 
 static const struct ss_obs_field heap_fields[] = {
@@ -321,8 +349,9 @@ int os_obs_devices_start(void)
     for (size_t i=0;i<COUNT(rails);++i)
         if (rail_names[i] && !create(rail_names[i],rail_fields,COUNT(rail_fields),&rails[i])) return 0;
     struct ss_obs_def def={.path="mem/heap", .schema={heap_fields,COUNT(heap_fields)}, .read=read_heap};
-    if (os_obs_register(&def,&heap) || !create("mem/ledger",ledger_fields,COUNT(ledger_fields),&ledger)) return 0;
-    if (os_large_umem()) os_obs_ledger(os_large_umem());
+    if (os_obs_register(&def,&heap)) return 0;
+    def=(struct ss_obs_def){.path="mem/ledger", .schema={ledger_fields,COUNT(ledger_fields)}, .read=read_ledger, .ctx=&ledger_sample};
+    if (os_obs_register(&def,&ledger)) return 0;
     if (os_large_count()) {
         regions=os_obs_calloc(os_large_count(),sizeof(*regions));
         if (!regions) return 0;
