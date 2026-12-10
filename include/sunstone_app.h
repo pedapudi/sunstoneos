@@ -51,7 +51,8 @@ enum {
     SS_ACCESS_READ = 1u << 0,      /* CPU read at the application's level */
     SS_ACCESS_WRITE = 1u << 1,     /* CPU write */
     SS_ACCESS_GPU_READ = 1u << 2,
-    SS_ACCESS_GPU_WRITE = 1u << 3
+    SS_ACCESS_GPU_WRITE = 1u << 3,
+    SS_ACCESS_UNCACHED = 1u << 4   /* CPU mapping non-cacheable (Normal, MAIR index 2) instead of write-back */
 };
 
 /* Capture format, given to ss_capture_open. Samples are little-endian signed
@@ -127,20 +128,23 @@ void ss_large_attach(void *task);
 /* Memory while the application runs (docs/designs/application-memory-layout.md). ss_memory_acquire takes bytes, rounded up
  * to whole 2 MiB blocks, from the memory ledger, zeroes it and maps it in the application's tables with the CPU access
  * asked for: SS_MEMORY_READ, or SS_MEMORY_READ | SS_MEMORY_WRITE. *base receives its address, which is also its physical
- * address. The GPU bits make the memory a GPU queue lease (include/gpu_queue.h): SS_MEMORY_GPU_READ for a buffer the GPU
- * reads, SS_MEMORY_GPU_WRITE, without SS_MEMORY_WRITE, for one it writes and the CPU only reads. Memory with a GPU bit
- * lives until the session ends, because the GPU's map never changes after the queue is created. ss_memory_release gives
- * back other memory that ss_memory_acquire returned, at that address; the address faults at EL0 afterwards. An OS
- * service task does the work while the caller sleeps: setup and teardown calls, which take about as long as zeroing the
- * memory, not calls for a control loop. Both return SS_MEMORY_OK or a negative status. */
-enum { SS_MEMORY_READ = 1, SS_MEMORY_WRITE = 2, SS_MEMORY_GPU_READ = 4, SS_MEMORY_GPU_WRITE = 8 };
+ * address. SS_MEMORY_UNCACHED maps it non-cacheable instead of write-back, so CPU stores reach memory without cache
+ * maintenance. The GPU bits say that a GPU address space may map the memory: SS_MEMORY_GPU_READ for a buffer the GPU
+ * reads, SS_MEMORY_GPU_WRITE for one it writes. With write-back memory, GPU_WRITE excludes SS_MEMORY_WRITE, because an
+ * evicted CPU line would overwrite GPU output; uncached memory has no lines, so it may take both, as Vulkan's
+ * host-coherent memory does. A GPU queue lease (include/gpu_queue.h) maps the memory for the rest of the session.
+ * ss_memory_release gives back memory that ss_memory_acquire returned, at that address, unless a GPU address space still
+ * maps it; the address faults at EL0 afterwards. An OS service task does the work while the caller sleeps: setup and
+ * teardown calls, which take about as long as zeroing the memory, not calls for a control loop. Both return
+ * SS_MEMORY_OK or a negative status. */
+enum { SS_MEMORY_READ = 1, SS_MEMORY_WRITE = 2, SS_MEMORY_GPU_READ = 4, SS_MEMORY_GPU_WRITE = 8, SS_MEMORY_UNCACHED = 16 };
 enum ss_memory_status {
     SS_MEMORY_OK = 0,
     SS_MEMORY_INVALID = -1,      /* no bytes, more than the memory, or another access */
     SS_MEMORY_NO_SPACE = -2,     /* no free extent of the size */
     SS_MEMORY_NOT_OWNED = -3,    /* release of an address that ss_memory_acquire did not return */
     SS_MEMORY_FAILED = -4,       /* no application space, a session that is ending, or a refused table change */
-    SS_MEMORY_BUSY = -5          /* release of memory with GPU access, which lives until the session ends */
+    SS_MEMORY_BUSY = -5          /* release of memory that a GPU address space maps */
 };
 int ss_memory_acquire(uint64_t bytes, unsigned access, void **base);
 int ss_memory_release(void *base);
