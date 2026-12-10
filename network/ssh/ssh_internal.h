@@ -118,7 +118,7 @@ struct ssh_chan {
     char *cwd;
     const char *diagnostic;
     struct ssh_editor editor;
-    bool pending_lf;
+    bool pending_lf, previous_cr;
     uint64_t progress;
     struct ssh_sftp *sftp;
 };
