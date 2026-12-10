@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import runpy
 
+from elftools.elf.elffile import ELFFile
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEDULER = 'kernel/scheduler/'
@@ -149,6 +151,72 @@ def complete_scheduler_spec(image, spec, depths, *, root=ROOT):
                     resolved = True
         if not resolved:
             return spec, diagnostics
+
+
+def retirement_slots(image, root):
+    """Use the count of completion incarnations in the linked registry."""
+    source = (root / (SCHEDULER + 'freertos.c')).read_text()
+    if not re.search(r'static\s+_Atomic\s+uint64_t\s+ssKernelCleanupCompleted\[SS_OWNER_SLOTS\]', source):
+        raise ValueError('the scheduler no longer declares one completion incarnation per registry slot')
+    with image.path.open('rb') as stream:
+        symbol = ELFFile(stream).get_section_by_name('.symtab').get_symbol_by_name('ssKernelCleanupCompleted')
+        if not symbol or len(symbol) != 1 or symbol[0]['st_info']['type'] != 'STT_OBJECT':
+            raise ValueError('the image has no unique linked retirement table')
+        size = symbol[0]['st_size']
+    if not size or size % 8:
+        raise ValueError('the retirement table is not a set of 64-bit completion incarnations')
+    return size // 8
+
+
+def scheduler_bounds(image, graph, *, primary_idle=False, root=ROOT):
+    """Return linked transfer quotas for native scheduler recursion.
+
+    The primary-idle case applies to a separately closed graph rooted at the
+    linked primary idle entry. The idle task has no application idle hook and
+    executes no deletion request. A waitable command is detached into its
+    creator's task batch before unlock permits a context switch. From-ISR and
+    self requests never enter that batch. The idle entry does ordinary cleanup
+    but cannot reenter it through a wait on its own batch.
+    """
+    if primary_idle:
+        names = {image.functions[caller].name for caller in graph}
+        # A linked hook or a task-mode delete path invalidates the idle proof.
+        if 'prvIdleTask' not in names or names & {'vApplicationIdleHook', 'vTaskDelete', 'ss_kernel_test_request'}:
+            raise ValueError('primary idle can reach a task deletion or a user idle hook')
+    quotas = {
+        # The assertion runs after raising the API mask. A nested call sees
+        # that mask and returns before the assertion.
+        ('ssKernelTaskMask', 'platform_panic'): 1,
+        # The claim sets failing before taking the pre-scheduler terminal.
+        # A nested panic sees failing. Idle itself starts after the scheduler.
+        ('failure_claim', 'a733_qualification_worker_done'): 0 if primary_idle else 1,
+    }
+    if primary_idle:
+        quotas['ssKernelCommandsFinish', 'ssKernelCleanup'] = 0
+    result = {}
+    slots = None
+    for caller, edges in graph.items():
+        function = image.functions[caller]
+        for target, site in edges:
+            callee = image.functions[target]
+            key = function.name, callee.name
+            if key == ('ssKernelCleanup', '_reclaim_reent'):
+                # Every live destructor has cleared its own pending bit. The
+                # registry continues to reserve that slot until it returns.
+                if primary_idle:
+                    limit = 1
+                else:
+                    if slots is None:
+                        slots = retirement_slots(image, root)
+                    limit = slots
+            elif key in quotas:
+                limit = quotas[key]
+            else:
+                continue
+            result.setdefault(function.label(), {})[hex(site - caller)] = {
+                'target': callee.label(), 'max_active': limit,
+            }
+    return result
 
 
 def main():
