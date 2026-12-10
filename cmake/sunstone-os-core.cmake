@@ -216,7 +216,8 @@ if(NOT EXISTS "${os_lwip}/core/init.c")
   message(FATAL_ERROR "The network task needs lwIP: python3 tools/fetch-sources.py lwip")
 endif()
 list(APPEND os_added network/net.c network/net_lwip.c network/sockring.c network/reorder.c network/tcp/tcp.c
-  network/tcp/tcp_in.c network/tcp/tcp_out.c network/tcp/tcp_loss.c network/tcp/tcp_cc.c drivers/net/aic8800_netdev.c
+  network/tcp/tcp_in.c network/tcp/tcp_out.c network/tcp/tcp_loss.c network/tcp/tcp_cc.c network/tcp/tcp_rate.c
+  network/tcp/tcp_bbr.c drivers/net/aic8800_netdev.c
   drivers/net/aic8800_frame_trace.c)
 foreach(name core/init.c core/def.c core/dns.c core/inet_chksum.c core/ip.c core/mem.c core/memp.c core/netif.c
     core/pbuf.c core/raw.c core/udp.c core/ipv4/dhcp.c core/ipv4/etharp.c core/ipv4/icmp.c core/ipv4/ip4.c
