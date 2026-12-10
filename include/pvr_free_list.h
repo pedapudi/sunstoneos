@@ -17,6 +17,9 @@ struct pvr_free_list_config {
     uint64_t gpu_address;
     uint32_t firmware_address, initial_pages, maximum_pages, grow_pages, threshold;
     struct pvr_free_list_page *pages; /* maximum_pages entries, zero before init */
+    /* Optional first member of a contiguous page/lease range reserved at OPEN.
+     * Every list in the manager uses ranges, or all use individual grants. */
+    struct pvr_free_list_page first;
 };
 enum pvr_free_list_memory { PVR_FREE_LIST_TABLE, PVR_FREE_LIST_FIRMWARE };
 /* Operations other than allocate return 1 only on completed success; every

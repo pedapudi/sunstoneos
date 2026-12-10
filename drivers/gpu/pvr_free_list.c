@@ -22,6 +22,30 @@ static enum pvr_free_list_result fail(struct pvr_free_lists *s,unsigned error)
     if(s->phase!=PVR_FREE_LIST_FAILED) { s->phase=PVR_FREE_LIST_FAILED; s->error=error; }
     (void)pvr_ccb_abort(s->queue); return PVR_FREE_LIST_FAULT;
 }
+static int reserved_range(const struct pvr_free_lists *s,const struct pvr_ccb *q,
+    const struct pvr_free_list_config *configs,unsigned count,struct pvr_free_list_storage storage,unsigned index)
+{
+    const struct pvr_free_list_config *c=&configs[index];
+    const struct pvr_free_list_page *p=&c->first;
+    if (!p->cpu) return !configs[0].first.cpu && !p->physical && !p->lease;
+    size_t bytes=(size_t)c->maximum_pages*4096;
+    if (!configs[0].first.cpu || ((uintptr_t)p->cpu & 4095) || !p->physical || (p->physical & 4095) ||
+        p->physical>(UINT64_C(1)<<36)-bytes || !p->lease || p->lease>UINT64_MAX-c->maximum_pages ||
+        !a733_ranges_disjoint_nonempty(p->cpu,bytes,s,sizeof(*s)) ||
+        !a733_ranges_disjoint_nonempty(p->cpu,bytes,q,sizeof(*q))) return 0;
+    for (size_t j=0; j<(size_t)count+3; ++j) {
+        struct pvr_free_list_span m=pvr_free_list_metadata(configs,count,storage,j);
+        if (!a733_ranges_disjoint_nonempty(p->cpu,bytes,m.cpu,m.bytes)) return 0;
+    }
+    for (unsigned j=0; j<index; ++j) {
+        const struct pvr_free_list_config *d=&configs[j];
+        size_t other=(size_t)d->maximum_pages*4096;
+        if (!a733_ranges_disjoint_nonempty(p->cpu,bytes,d->first.cpu,other) ||
+            !a733_extents_disjoint_prechecked(p->physical,bytes,d->first.physical,other) ||
+            !a733_extents_disjoint_prechecked(p->lease,c->maximum_pages,d->first.lease,d->maximum_pages)) return 0;
+    }
+    return 1;
+}
 int pvr_free_lists_init(struct pvr_free_lists *s,const struct pvr_free_list_config *configs,unsigned count,
     struct pvr_free_list_storage storage,unsigned minimum,const struct pvr_free_list_ops *ops,void *ctx,struct pvr_ccb *q,
     uint64_t now,uint64_t timeout)
@@ -62,7 +86,8 @@ int pvr_free_lists_init(struct pvr_free_lists *s,const struct pvr_free_list_conf
            !c->firmware_address || (c->firmware_address&7) || c->firmware_address>UINT32_MAX-63 ||
            (c->gpu_address&15) || c->gpu_address>=(UINT64_C(1)<<40) ||
            4*(uint64_t)c->maximum_pages>(UINT64_C(1)<<40)-c->gpu_address ||
-           (uintptr_t)c->pages % _Alignof(struct pvr_free_list_page)) return 0;
+           (uintptr_t)c->pages % _Alignof(struct pvr_free_list_page) ||
+           !reserved_range(s,q,configs,count,storage,i)) return 0;
         for(unsigned j=0;j<i;++j) {
             const struct pvr_free_list_config *d=&configs[j];
             if(c->resource.id==d->resource.id || c->resource.token==d->resource.token ||
@@ -132,6 +157,12 @@ static int write_publish(struct pvr_free_lists *s,enum pvr_free_list_memory memo
 static int page_valid(struct pvr_free_lists *s,unsigned index)
 {
     const struct pvr_free_list_page *p=&s->lists[s->list].config.pages[index];
+    const struct pvr_free_list_page *first=&s->lists[s->list].config.first;
+    if (first->cpu) {
+        size_t offset=(size_t)index*4096;
+        return (uintptr_t)p->cpu==(uintptr_t)first->cpu+offset &&
+            p->physical==first->physical+offset && p->lease==first->lease+index;
+    }
     if(!a733_span_excl_nonempty(p->cpu,4096) || ((uintptr_t)p->cpu&4095) || !p->physical || (p->physical&4095) ||
        p->physical>=(UINT64_C(1)<<36) || !p->lease ||
        !a733_extents_disjoint_prechecked((uintptr_t)p->cpu,4096,(uintptr_t)s,sizeof(*s)) ||

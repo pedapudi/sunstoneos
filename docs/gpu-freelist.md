@@ -83,8 +83,14 @@ deadlines measured from the manager's last observed clock value at admission.
 Each poll performs one bounded operation: a page allocation, a 4 KiB clear,
 a page publication, a table chunk of at most 64 entries, a record operation,
 a render-target recovery callback, or a response step. Table and record writes
-include publication before the next step. Allocation validation checks a new page against the pages each list already
-owns.
+include publication before the next step.
+
+The native allocator reserves contiguous CPU, physical-page and lease-number
+ranges for each list. OPEN checks these ranges for overlap. For each new grant,
+the manager verifies its CPU address, physical page number and lease ID against
+the requested index.
+For an allocator that issues individual grants, the manager checks the new
+grant against all acquired pages.
 
 ## Growth distinguishes resource refusal from uncertain failure
 
