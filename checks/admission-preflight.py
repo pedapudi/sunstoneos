@@ -154,7 +154,7 @@ def one_build(build, out):
         assert 'submitted revision' in str(error), str(error)
     else:
         raise AssertionError('a copied image used an unversioned admission harness')
-    built = admission.build_harness(image, located, pinned_cache, source_tree=ROOT)
+    built = admission.build_harness(queued_image, cache=pinned_cache, source_tree=ROOT, image_origin=image)
     assert admission.build_harness(queued_image, cache=pinned_cache, source_tree=ROOT) == built
     frozen = work / 'host_admission'
     shutil.copy2(built, frozen)

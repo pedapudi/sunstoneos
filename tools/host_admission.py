@@ -156,7 +156,7 @@ def harness_key(image, sources):
     return h.hexdigest()[:24]
 
 
-def own_source(image, build_dir, source, *, source_tree=None):
+def own_source(image, build_dir, source, *, source_tree=None, target=None):
     """Verify the CMake source path and the build ID carried by the ELF.
 
     A snapshot build needs the original path to relocate CMake's include flags.
@@ -173,7 +173,8 @@ def own_source(image, build_dir, source, *, source_tree=None):
         raise Unavailable('the source tree %s of the build %s is missing or has moved; rebuild the image' % (tree, build_dir))
     with Path(image).open('rb') as stream:
         carried = symbol_bytes(ELFFile(stream), 'a733_smp_build_id')
-    recorded = Path(build_dir) / 'os-image' / ('' if Path(image).stem == 'sunstone-a733-os' else Path(image).stem) / (Path(image).stem + '-build-id.c')
+    target = target or Path(image).stem
+    recorded = Path(build_dir) / 'os-image' / ('' if target == 'sunstone-a733-os' else target) / (target + '-build-id.c')
     if carried is None or not recorded.is_file() or bytes(int(x, 16) for x in re.findall(r'0x([0-9a-f]{2})', recorded.read_text())) != carried:
         raise Unavailable('the image %s does not carry the build ID that %s recorded; it is not the image of that build' % (image, build_dir))
     return tree
@@ -209,11 +210,13 @@ def snapshot_includes(flags, original, snapshot):
     return result
 
 
-def build_harness(image, build=None, cache=None, *, source_tree=None):
+def build_harness(image, build=None, cache=None, *, source_tree=None, image_origin=None):
     """Build with the image's compile definitions and, when supplied, the immutable session checkout's sources and headers."""
     image = Path(image)
     cache = Path(cache) if cache else CACHE / 'preflight'
-    located = find_build(image) if build is None else build
+    # A queue entry renames its copy image.elf. Only the CMake location and target name come from the original path.
+    origin = Path(image_origin) if image_origin is not None else image
+    located = find_build(origin) if build is None else build
     digest = hashlib.sha256(image.read_bytes()).hexdigest()
     if source_tree is not None:
         source_tree = Path(source_tree).resolve()
@@ -231,10 +234,10 @@ def build_harness(image, build=None, cache=None, *, source_tree=None):
             return candidate
         raise Unavailable('the image is not under its CMake build directory and no harness was built at submission')
     build_dir, source = located
-    original = own_source(image, build_dir, source, source_tree=source_tree)
+    target = origin.stem
+    original = own_source(image, build_dir, source, source_tree=source_tree, target=target)
     source = source_tree or original
     tool_tree = source_tree or ROOT
-    target = image.stem
     output = build_dir / 'os-image' / ('' if target == 'sunstone-a733-os' else target)
     flags = build_dir / 'CMakeFiles/sunstone-a733-os-core.dir/flags.make'
     build_id = output / (target + '-build-id.c')
@@ -377,7 +380,8 @@ def explain(detail, image, session, seconds=None, tree=ROOT):
     return text, named
 
 
-def preflight(image, session, contract, seconds=None, build=None, cache=None, lifetime='returning', *, source_tree=None, binary=None):
+def preflight(image, session, contract, seconds=None, build=None, cache=None, lifetime='returning', *,
+              source_tree=None, image_origin=None, binary=None):
     """Run the image's admission on the session and the launcher-completed contract.
 
     Returns {'admitted': True, ...}; raises AdmissionRefused naming the term, or Unavailable when the host
@@ -389,7 +393,7 @@ def preflight(image, session, contract, seconds=None, build=None, cache=None, li
         # include/a733_board_application.h).
         seconds = facts['seconds'] or int.from_bytes(session[156:160], 'little')
     if binary is None:
-        binary = build_harness(image, build, cache, source_tree=source_tree)
+        binary = build_harness(image, build, cache, source_tree=source_tree, image_origin=image_origin)
     elif not Path(binary).is_file():
         raise Unavailable('the admission harness frozen with the submission is missing: %s' % binary)
     magic = contract_magic(facts['contract_magics'], lifetime)
