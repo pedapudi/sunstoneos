@@ -170,6 +170,17 @@ int main(int argc, char **argv)
     assert(t && t->geom.phase == PVR_CCCB_IDLE && t->frag.phase == PVR_CCCB_IDLE);
     assert(t->data_fw[1] == t->data_fw[0]+384 && t->timeline_fw[0] != t->timeline_fw[1]);
     assert(run(&objs,&req,&reply) == SS_GPU_VK_OK); uint64_t t1 = reply.id; assert(t1 != t0);
+    struct a733_vk_target *other = a733_vk_target_lookup(&objs,t1);
+    assert(!a733_vk_target_hwrt_accept(t,2,1));
+    assert(a733_vk_target_hwrt_accept(t,1,1));
+    assert(!a733_vk_target_hwrt_accept(other,1,1));
+    assert(a733_vk_target_hwrt_accept(other,0,1));
+    assert(a733_vk_target_hwrt_accept(t,1,0));
+    assert(!a733_vk_target_hwrt_accept(t,0,1));
+    assert(!a733_vk_target_hwrt_accept(other,1,1));
+    assert(a733_vk_target_hwrt_accept(t,1,0));
+    assert(a733_vk_target_hwrt_accept(t,1,1));
+    assert(a733_vk_target_hwrt_accept(t,0,0));
     req.op=SS_GPU_VK_LIST_DROP; req.id=target.lists[1]; assert(run(&objs,&req,&reply) == SS_GPU_VK_REFUSED);
     struct pvr_gpu_event event = {.kind=PVR_GPU_EVENT_RESET,.data.reset={.context=(uint32_t)t1}};
     assert(a733_vk_objects_event(&objs,&event,UINT64_MAX) && !t->resets && a733_vk_target_lookup(&objs,t1)->resets == 1);
@@ -187,6 +198,10 @@ int main(int argc, char **argv)
     unsigned n=cleanups; uint32_t data0 = t->data_fw[0];
     assert(run(&objs,&req,&reply) == SS_GPU_VK_OK && !a733_vk_target_lookup(&objs,t0));
     assert(cleanups == n+5 && cleanup_type == 1 && cleanup_fw == data0);
+    /* Dropping the incomplete target after CLEANUP releases its ownership;
+     * the dataset is still on the same bank (there was no final fragment). */
+    assert(!a733_vk_target_hwrt_accept(other,1,1));
+    assert(a733_vk_target_hwrt_accept(other,0,1));
     assert(run(&objs,&req,&reply) == SS_GPU_VK_REFUSED);
     req.id=t1; assert(run(&objs,&req,&reply) == SS_GPU_VK_OK);
     req.op=SS_GPU_VK_LIST_DROP;

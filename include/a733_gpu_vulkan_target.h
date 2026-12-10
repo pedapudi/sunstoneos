@@ -38,6 +38,10 @@ struct a733_vk_targets {
     struct pvr_ccb_token token;
 };
 struct a733_vk_target *a733_vk_target_lookup(struct a733_vk_targets *, uint64_t id);
+/* Commit the dataset bank when an otherwise accepted render is enqueued.
+ * Geometry-only submissions retain the same target and bank until its final
+ * fragment is accepted. Refusal leaves the dataset unchanged. */
+int a733_vk_target_hwrt_accept(struct a733_vk_target *, uint32_t index, int has_fragment);
 /* Worker-serialized. reply persists until step finishes. PENDING with waiting
  * set sleeps for a firmware event, otherwise run another bounded CPU step. */
 int a733_vk_objects_begin(struct a733_vk_targets *, const struct ss_gpu_vk_request *,

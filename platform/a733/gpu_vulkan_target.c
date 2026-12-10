@@ -29,6 +29,8 @@ struct a733_vk_list {
     struct pvr_replay_free_list cfg;
     uint32_t *entries, active, ready, inserted;
     unsigned queued, staged;
+    unsigned bank_known, next_bank;
+    struct a733_vk_target *unfinished;
     uint64_t refs, deadline;
     unsigned char response[PVR_CCB_COMMAND_BYTES];
 };
@@ -57,6 +59,20 @@ struct a733_vk_target *a733_vk_target_lookup(struct a733_vk_targets *o, uint64_t
     for (struct a733_vk_target *t = o->targets; t; t = t->next)
         if (id && t->fw.id == id && !t->fw.retiring) return t;
     return NULL;
+}
+int a733_vk_target_hwrt_accept(struct a733_vk_target *t, uint32_t index, int has_fragment)
+{
+    if (!t || !t->lists[0] || index > 1) return 0;
+    /* Mesa owns a local free list per dataset (pvr_arch_job_render.c:661).
+     * pvr_arch_job_render.c:1497–1507 advances the bank after a successful
+     * final fragment. Contexts using that dataset share the same index. */
+    struct a733_vk_list *local = t->lists[0];
+    if ((local->bank_known && index != local->next_bank) ||
+        (local->unfinished && local->unfinished != t)) return 0;
+    local->bank_known = 1;
+    local->next_bank = has_fragment ? index ^ 1u : index;
+    local->unfinished = has_fragment ? NULL : t;
+    return 1;
 }
 static int ring_now(void *ctx, uint64_t *t)
 {
@@ -124,6 +140,7 @@ static int release_target(struct a733_vk_targets *o, struct a733_vk_target *t)
         if (a733_vk_vm_unpin(o->vm, t->pins[i].va, t->pins[i].bytes) != SS_GPU_VK_OK) return 0;
         --t->pin_count;
     }
+    if (t->lists[0] && t->lists[0]->unfinished == t) t->lists[0]->unfinished = NULL;
     for (unsigned i = 0; i < 2; ++i)
         if (t->lists[i]) { --t->lists[i]->refs; t->lists[i] = NULL; }
     struct umem_buf storage = t->storage;
