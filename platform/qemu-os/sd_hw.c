@@ -14,10 +14,23 @@
 #include "task.h"
 #include "qemu_os.h"
 #include "sunstone_deadline.h"
+#include <stdlib.h>
 
 #include "a733_platform_locks.h"
 #include "../../apps/board/application.h"
 void os_application_usb_changed(void);               /* apps/os/application.c: xTaskNotifyGive(main_task), a real default-index hint */
+
+void *realloc(void *memory, size_t bytes)
+{
+    (void)memory;
+    (void)bytes;
+    platform_panic("FAT32 allocation in storage-enable fixture", 0);
+}
+
+void free(void *memory)
+{
+    if (memory) platform_panic("FAT32 allocation in storage-enable fixture", 0);
+}
 
 #define DISK ((uint8_t *)(uintptr_t)0x48000000)
 #define DISK_SECTORS 65536u
