@@ -72,11 +72,18 @@ gives one ACK.
 | RTT estimation, retransmission timeout and back-off | RFC 6298 2, 5 | `rtt_and_rto` |
 | NewReno for peers without SACK | RFC 5681 3.2, RFC 6582 3.2 | `newreno` |
 | Slow start by bytes acknowledged, initial window 10, restart after idle | RFC 5681 3.1, 4.1, RFC 6928 | `slow_start_and_idle` |
-| CUBIC | RFC 9438 | `cubic` |
+| CUBIC, the default congestion control; NewReno by `stcp_set_cc` | RFC 9438 | `cubic` |
 | Undo of a reduction that D-SACKs show was spurious | RFC 3708 3; `linux:net/ipv4/tcp_input.c:2959-2972` | simulation and Linux runs only |
 | Listen backlog | | `backlog` |
 
-Each test prints the RFC sections it checks. Choices where the RFCs leave room, and where this TCP follows Linux:
+Each test prints the RFC sections it checks. The tests of RFC 5681's and RFC 6675's halving set NewReno on their
+connection. CUBIC is the default, as in Linux: after a loss it grows the window with elapsed time, where NewReno grows it
+one segment a round trip. On the board's LAN, with a round trip of about 7 ms, a NewReno connection that lost a segment
+in its first flight sent 5 segments a round trip and gained one more each round trip; its 4 MiB uploads ran at 73 to
+97 Mbit/s, against 273 to 291 when the first flight lost nothing (runs 1796880281152042978-d6571ac0,
+1796880372080249827-5fe78a59 and 1796880172691683106-f5644b8a).
+
+Choices where the RFCs leave room, and where this TCP follows Linux:
 
 - **Minimum retransmission timeout of 200 ms** (`linux:include/net/tcp.h:162`). RFC 6298 asks for 1 s. The chip's
   buffer releases stop for 12 to 49 ms at a time, so a shorter floor would fire spuriously.

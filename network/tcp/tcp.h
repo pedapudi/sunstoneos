@@ -38,7 +38,9 @@ struct stcp_params {
     uint32_t keepalive_interval_us; /* 75 s, as Linux. */
     uint32_t keepalive_probes;  /* 9, as Linux. */
     uint32_t initial_window;    /* 10 segments, RFC 6928. */
-    enum stcp_cc cc;            /* NewReno (RFC 5681, RFC 6582). */
+    enum stcp_cc cc;            /* CUBIC (RFC 9438), Linux's default. After a loss CUBIC grows the window with
+                                 * elapsed time; NewReno grows it one segment a round trip, slow to refill a path whose
+                                 * round trip is a few milliseconds. */
     uint32_t reset_ring;        /* Owed resets held between output calls: the most TCP segments one batch of input can
                                    carry, so a batch never drops one. The network task sets it from its device's receive
                                    burst; the default of 128 serves the TCP's own host checks. A reset dropped beyond that is sent again when the peer

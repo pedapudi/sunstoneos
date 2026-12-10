@@ -9,7 +9,7 @@ void stcp_params_default(struct stcp_params *p)
         .rto_min_us = 200000, .rto_max_us = 60000000, .rto_initial_us = 1000000, .delack_us = 40000,
         .tlp_max_ack_delay_us = 200000, .time_wait_us = 60000000, .syn_timeout_us = 180000000,
         .data_timeout_us = 100000000, .keepalive_idle_us = 7200000000u, .keepalive_interval_us = 75000000,
-        .keepalive_probes = 9, .initial_window = 10, .cc = STCP_CC_NEWRENO, .reset_ring = 128,
+        .keepalive_probes = 9, .initial_window = 10, .cc = STCP_CC_CUBIC, .reset_ring = 128,
     };
 }
 

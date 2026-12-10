@@ -657,6 +657,7 @@ static void test_rtt_and_rto(void)
     fresh();
     struct stcp_conn *c = establish(true, true, 7, 1460, 1 << 16, 1 << 16);
     CHECK(c, "established");
+    stcp_set_cc(c, STCP_CC_NEWRENO); /* RFC 5681 and RFC 6675's halving; CUBIC is the stack's default. */
     struct stcp_info i;
     stcp_info(c, &i);
     /* RFC 6298 (2.2): the SYN's round trip (10 ms) is the first sample: SRTT = R, RTTVAR = R / 2, and the RTO is
@@ -679,6 +680,7 @@ static void test_rtt_and_rto(void)
     /* No SACK: no loss probe, so the RTO fires. */
     fresh();
     c = establish(false, true, 7, 1460, 1 << 16, 1 << 16);
+    stcp_set_cc(c, STCP_CC_NEWRENO);
     fill(c, 3 * i.mss);
     drain();
     first = out[0].seq;
@@ -700,6 +702,7 @@ static void test_sack_recovery(void)
     fresh();
     struct stcp_conn *c = establish(true, true, 7, 1460, 1 << 20, 1 << 16);
     CHECK(c, "established");
+    stcp_set_cc(c, STCP_CC_NEWRENO); /* RFC 5681 and RFC 6675's halving; CUBIC is the stack's default. */
     struct stcp_info i;
     stcp_info(c, &i);
     uint32_t mss = i.mss;
@@ -854,6 +857,7 @@ static void test_newreno(void)
     fresh();
     struct stcp_conn *c = establish(false, true, 7, 1460, 1 << 20, 1 << 16);
     CHECK(c, "established");
+    stcp_set_cc(c, STCP_CC_NEWRENO); /* RFC 5681 and RFC 6675's halving; CUBIC is the stack's default. */
     struct stcp_info i;
     stcp_info(c, &i);
     uint32_t mss = i.mss;
@@ -1128,6 +1132,7 @@ static void test_reduction_with_open_hole(void)
     fresh();
     struct stcp_conn *c = establish(true, true, 7, 1460, 1 << 22, 1 << 16);
     CHECK(c, "established");
+    stcp_set_cc(c, STCP_CC_NEWRENO); /* RFC 5681 and RFC 6675's halving; CUBIC is the stack's default. */
     struct stcp_info i;
     stcp_info(c, &i);
     uint32_t mss = i.mss;
