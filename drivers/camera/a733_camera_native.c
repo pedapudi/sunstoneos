@@ -19,10 +19,10 @@
 #define PARAMETER_IOVA A733_CAMERA_NATIVE_IOVA
 #define Y_IOVA (PARAMETER_IOVA+PARAMETER_BYTES)
 _Static_assert(TABLE_BYTES+PARAMETER_BYTES+2u*PLANE_BYTES==A733_CAMERA_NATIVE_BYTES,"camera allocation layout");
-_Static_assert(TABLE_BYTES+PARAMETER_BYTES+4u*PLANE_BYTES==A733_CAMERA_NATIVE_STREAM_BYTES,"camera stream allocation layout");
-_Static_assert(PARAMETER_BYTES+4u*PLANE_BYTES <= ((TABLE_BYTES-16384u)/4096u)*4194304u,
+_Static_assert(TABLE_BYTES+PARAMETER_BYTES+2u*A733_CAMERA_DIAGNOSTIC_STREAM_SLOTS*PLANE_BYTES==A733_CAMERA_NATIVE_STREAM_BYTES,"camera stream allocation layout");
+_Static_assert(PARAMETER_BYTES+2u*A733_CAMERA_DIAGNOSTIC_STREAM_SLOTS*PLANE_BYTES <= ((TABLE_BYTES-16384u)/4096u)*4194304u,
     "stream exceeds selected IOMMU capacity");
-_Static_assert(Y_IOVA+4u*PLANE_BYTES<=A733_IOMMU_IOVA_LIMIT,"camera IOVA overflow");
+_Static_assert(Y_IOVA+2u*A733_CAMERA_DIAGNOSTIC_STREAM_SLOTS*PLANE_BYTES<=A733_IOMMU_IOVA_LIMIT,"camera IOVA overflow");
 #define MCLK1 UINT32_C(0x02003804)
 static uintptr_t mclk(const struct a733_camera_native *n){return MCLK1+4u*(n->sensor_bus.mclk-1u);}
 static unsigned pwdn_pin(const struct a733_camera_native *n){return n->sensor_bus.pwdn.pin;}
@@ -397,6 +397,20 @@ static int boot_valid(const struct a733_camera_boot_record *b,unsigned supervise
     return 1;
 }
 extern int a733_smp_device_preparation_admitted(void);
+static int private_camera_storage(const struct a733_camera_native *n,
+                                  const struct a733_camera_native_config *c,
+                                  const struct a733_camera_dma_slot *metadata,size_t metadata_bytes)
+{
+    const void *objects[]={c,c->boot,c->media,c->clocks,c->pins,c->rails,
+        c->rail_parent,c->pmic,c->locks,c->locks->context};
+    const size_t sizes[]={sizeof(*c),sizeof(*c->boot),sizeof(*c->media),sizeof(*c->clocks),
+        sizeof(*c->pins),sizeof(*c->rails),sizeof(*c->rail_parent),sizeof(*c->pmic),
+        sizeof(*c->locks),sizeof(struct a733_counter_clock)};
+    for(size_t i=0;i<sizeof(objects)/sizeof(*objects);++i)
+        if(!a733_ranges_disjoint(n,sizeof(*n),objects[i],sizes[i]) ||
+           !a733_ranges_disjoint_or_empty(metadata,metadata_bytes,objects[i],sizes[i]))return 0;
+    return a733_ranges_disjoint_or_empty(metadata,metadata_bytes,n,sizeof(*n));
+}
 static int initialize(struct a733_camera_native *n,const struct a733_camera_native_config *c,unsigned supervised,
                       struct a733_camera_dma_slot *metadata,unsigned slots)
 {
@@ -420,16 +434,7 @@ static int initialize(struct a733_camera_native *n,const struct a733_camera_nati
        (c->media->config.camera_mclk_mask!=2 && c->media->config.camera_mclk_mask!=4) || c->media->config.deadline_us!=c->boot->deadline_us ||
        c->pmic->clocks!=c->clocks || c->pmic->rails!=c->rails || c->pmic->pins!=c->pins ||
        c->rail_parent->owner!=c->boot->owner ||
-       !boot_valid(c->boot,supervised,wiring) || !a733_ranges_disjoint(n,sizeof(*n),c,sizeof(*c)) ||
-       !a733_ranges_disjoint(n,sizeof(*n),c->boot,sizeof(*c->boot)) ||
-       !a733_ranges_disjoint(n,sizeof(*n),c->media,sizeof(*c->media)) ||
-       !a733_ranges_disjoint(n,sizeof(*n),c->clocks,sizeof(*c->clocks)) ||
-       !a733_ranges_disjoint(n,sizeof(*n),c->pins,sizeof(*c->pins)) ||
-       !a733_ranges_disjoint(n,sizeof(*n),c->rails,sizeof(*c->rails)) ||
-       !a733_ranges_disjoint(n,sizeof(*n),c->rail_parent,sizeof(*c->rail_parent)) ||
-       !a733_ranges_disjoint(n,sizeof(*n),c->pmic,sizeof(*c->pmic)) ||
-       !a733_ranges_disjoint(n,sizeof(*n),c->locks,sizeof(*c->locks)) ||
-       !a733_ranges_disjoint(n,sizeof(*n),c->locks->context,sizeof(struct a733_counter_clock)) ||
+       !boot_valid(c->boot,supervised,wiring) || !private_camera_storage(n,c,metadata,metadata_bytes) ||
        !a733_smp_device_preparation_admitted() ||
        a733_pmic_outside(c->pmic,n,sizeof(*n))!=1 ||
        a733_pmic_outside(c->pmic,c,sizeof(*c))!=1 ||
@@ -454,9 +459,6 @@ static int initialize(struct a733_camera_native *n,const struct a733_camera_nati
        !a733_ranges_disjoint(c,sizeof(*c),(void *)pool->backing.cpu,pool->backing.bytes) ||
        !a733_ranges_disjoint(c->boot,sizeof(*c->boot),(void *)pool->backing.cpu,pool->backing.bytes) ||
        (stream && (!a733_ranges_disjoint(metadata,metadata_bytes,(void *)pool->backing.cpu,pool->backing.bytes) ||
-        !a733_ranges_disjoint(metadata,metadata_bytes,n,sizeof(*n)) ||
-        !a733_ranges_disjoint(metadata,metadata_bytes,c,sizeof(*c)) ||
-        !a733_ranges_disjoint(metadata,metadata_bytes,c->boot,sizeof(*c->boot)) ||
         a733_pmic_outside(c->pmic,metadata,metadata_bytes)!=1)))return 0;
     *n=(struct a733_camera_native){.self=n,.config=*c,.boot=*c->boot,.pool=pool,.state=A733_CAMERA_NATIVE_CLOCK,.stream=stream,
         .port=c->media->config.camera_mclk_mask==4,.plane_bytes=(size_t)(planes/2)};
