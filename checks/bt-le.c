@@ -6,6 +6,7 @@
 #undef main
 #include "bt_le.h"
 #include "bt_gatt.h"
+#include "bt_gatts.h"
 #include "bt_unique.h"
 
 /* Number Of Completed Packets (Core 5.4 Vol 4 Part E 7.7.19). */
@@ -304,6 +305,106 @@ static void gatt(void)
     puts("GATT client: MTU exchange, service, characteristic and descriptor discovery across responses, long reads, "
          "writes, errors, foreign and malformed responses.");
 }
+static void server_response(struct bt_gatts_result *r, const uint8_t *expected, unsigned length)
+{
+    assert(r->length == length && !memcmp(r->pdu, expected, length));
+}
+
+static void gatt_server(void)
+{
+    uint8_t value[25] = {42}, ccc[10] = {0};
+    uint16_t length = sizeof(value);
+    struct ss_ble_attribute table[] = {
+        {.kind = SS_BLE_PRIMARY, .uuid_length = 2, .uuid = {0x0f, 0x18}},
+        {.kind = SS_BLE_CHARACTERISTIC},
+        {.kind = SS_BLE_VALUE, .uuid_length = 2, .uuid = {0x19, 0x2a},
+         .properties = SS_BLE_PROP_READ | SS_BLE_PROP_WRITE | SS_BLE_PROP_WRITE_COMMAND | SS_BLE_PROP_NOTIFY,
+         .capacity = sizeof(value), .length = &length, .data = value},
+        {.kind = SS_BLE_CCC},
+        {.kind = SS_BLE_PRIMARY, .uuid_length = 16, .uuid = {0xa1, 0xb2, 0xc3}},
+        {.kind = SS_BLE_CHARACTERISTIC},
+        {.kind = SS_BLE_VALUE, .uuid_length = 16, .uuid = {0x4e, 0x5f},
+         .properties = SS_BLE_PROP_READ | SS_BLE_PROP_WRITE, .deferred = 1, .capacity = 7},
+        {.kind = SS_BLE_CHARACTERISTIC},
+        {.kind = SS_BLE_VALUE, .uuid_length = 2, .uuid = {0x29, 0x2a}, .properties = SS_BLE_PROP_READ,
+         .read_security = SS_BLE_ENCRYPTED, .capacity = sizeof(value), .length = &length, .data = value},
+    };
+    const unsigned count = sizeof(table) / sizeof(table[0]);
+    assert(bt_gatts_validate(NULL, 0) && bt_gatts_validate(table, count));
+    table[3].kind = SS_BLE_CHARACTERISTIC;
+    assert(!bt_gatts_validate(table, count));
+    table[3].kind = SS_BLE_CCC;
+    struct bt_gatts_result r;
+#define SERVER(...) do { \
+        const uint8_t pdu[] = {__VA_ARGS__}; \
+        bt_gatts_request(table, count, ccc, 23, pdu, sizeof(pdu), &r); \
+    } while (0)
+#define EXPECT(...) do { \
+        const uint8_t expected[] = {__VA_ARGS__}; \
+        server_response(&r, expected, sizeof(expected)); \
+    } while (0)
+
+    /* Primary service discovery separates the short and long UUIDs and returns each whole group. */
+    SERVER(0x10, 1, 0, 0xff, 0xff, 0x00, 0x28);
+    EXPECT(0x11, 6, 1, 0, 4, 0, 0x0f, 0x18);
+    SERVER(0x10, 5, 0, 5, 0, 0x00, 0x28);
+    EXPECT(0x11, 20, 5, 0, 9, 0, 0xa1, 0xb2, 0xc3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    SERVER(0x06, 1, 0, 0xff, 0xff, 0x00, 0x28, 0x0f, 0x18);
+    EXPECT(0x07, 1, 0, 4, 0);
+    SERVER(0x08, 1, 0, 0xff, 0xff, 0x03, 0x28);
+    EXPECT(0x09, 7, 2, 0, 0x1e, 3, 0, 0x19, 0x2a);
+    SERVER(0x04, 4, 0, 4, 0);
+    EXPECT(0x05, 1, 4, 0, 0x02, 0x29);
+    SERVER(0x04, 7, 0, 9, 0);
+    EXPECT(0x05, 2, 7, 0, 0x4e, 0x5f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    SERVER(0x08, 1, 0, 0xff, 0xff, 0xfb, 0x34, 0x9b, 0x5f, 0x80, 0, 0, 0x80, 0, 0x10, 0, 0, 0x19, 0x2a, 0, 0);
+    assert(r.length == 23 && r.pdu[0] == 0x09 && r.pdu[1] == 21 && r.pdu[4] == 42);
+
+    /* Reads use the negotiated MTU and accept an offset exactly at the end. */
+    SERVER(0x0a, 3, 0);
+    assert(r.length == 23 && r.pdu[0] == 0x0b && r.pdu[1] == 42);
+    SERVER(0x0c, 3, 0, 22, 0);
+    EXPECT(0x0d, 0, 0, 0);
+    SERVER(0x0c, 3, 0, 25, 0);
+    EXPECT(0x0d);
+    SERVER(0x0c, 3, 0, 26, 0);
+    EXPECT(0x01, 0x0c, 3, 0, 0x07);
+    SERVER(0x0a, 9, 0);
+    EXPECT(0x01, 0x0a, 9, 0, 0x0f);
+    SERVER(0x0a, 3);
+    EXPECT(0x01, 0x0a, 0, 0, 0x04);
+    SERVER(0x10, 1, 0, 9, 0, 0x03, 0x28);
+    EXPECT(0x01, 0x10, 1, 0, 0x10);
+
+    /* The owner applies writes only after it has room for their completion event and any response. */
+    SERVER(0x12, 3, 0, 0x99);
+    EXPECT(0x13);
+    assert(r.action == BT_GATTS_WRITE && r.handle == 3 && length == sizeof(value) && value[0] == 42);
+    SERVER(0x52, 3, 0, 0x99);
+    assert(r.action == BT_GATTS_WRITE && r.handle == 3 && !r.length);
+    SERVER(0x12, 4, 0, 2, 0);
+    EXPECT(0x01, 0x12, 4, 0, 0x13);
+    SERVER(0x12, 4, 0, 1, 0);
+    EXPECT(0x13);
+    assert(r.action == BT_GATTS_CCC && r.handle == 4 && !ccc[3]);
+    ccc[3] = 1;
+    SERVER(0x0a, 4, 0);
+    EXPECT(0x0b, 1, 0);
+    SERVER(0x52, 4, 0, 0, 0);
+    assert(r.action == BT_GATTS_IGNORE && !r.length);
+    SERVER(0x0c, 7, 0, 2, 0);
+    assert(r.action == BT_GATTS_READ_DEFERRED && r.handle == 7 && r.offset == 2 && !r.length);
+    SERVER(0x08, 1, 0, 9, 0, 0x4e, 0x5f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    assert(r.action == BT_GATTS_READ_DEFERRED && r.handle == 7 && !r.offset && !r.length);
+    SERVER(0x12, 7, 0, 0x6a);
+    assert(r.action == BT_GATTS_WRITE_DEFERRED && r.handle == 7 && !r.length);
+    SERVER(0x12, 7, 0, 0, 1, 2, 3, 4, 5, 6, 7);
+    EXPECT(0x01, 0x12, 7, 0, 0x0d);
+#undef EXPECT
+#undef SERVER
+    puts("GATT server: mixed UUID discovery, MTU-limited reads and offsets, write actions, CCC, and deferred access.");
+}
+
 /* The host's duplicate filter: each address and address type once, a full table reports -1 and records nothing. */
 static void unique(void)
 {
@@ -322,6 +423,7 @@ int main(void)
     receive_store();
     link_cases();
     gatt();
+    gatt_server();
     unique();
     return 0;
 }
