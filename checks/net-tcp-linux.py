@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Check the SunstoneOS TCP against Linux's TCP: a stock Linux kernel boots in QEMU, and the host runs the TCP of
+network/tcp as the guest's only link partner over QEMU's "-netdev dgram" backend, which needs no privilege.
+
+The guest kernel is Ubuntu's linux-image-unsigned-7.0.0-44-generic, extracted from its package (docs/network-tcp.md
+gives its source and digests). The runs are an upload, a download, a connection Linux opens to us, and an echo, once on
+a clean link and once with 1% of frames dropped and 1% delayed by 1 to 3 ms in each direction."""
+import argparse
+import gzip
+import hashlib
+import io
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harness
+
+ROOT = Path(__file__).resolve().parents[1]
+GATE_RUNS = [['--kernel', '{cache}/sources/linux-guest/extract/boot/vmlinuz-7.0.0-44-generic', '--output', '{output}']]
+KERNEL_SHA256 = '25cc1d3b4f9c91958a6f35ae3ddf05f640990c08c489f3eea7f661061ef59719'
+SOURCES = ['network/tcp/tcp.c', 'network/tcp/tcp_in.c', 'network/tcp/tcp_out.c', 'network/tcp/tcp_loss.c',
+           'network/tcp/tcp_cc.c']
+CHECK_INPUTS = ['network/tcp', 'checks/net-tcp-linux.c', 'checks/net-tcp-linux-peer.c']
+INIT = '''#!/bin/sh
+/bin/busybox mount -t proc proc /proc
+/bin/busybox ip link set lo up
+/bin/busybox ip link set eth0 up
+/bin/busybox ip addr add 10.9.0.2/24 dev eth0
+exec /peer
+'''
+
+
+def cpio(entries):
+    """A newc archive of (name, mode, data, rdev) entries."""
+    out = io.BytesIO()
+    for ino, (name, mode, data, rdev) in enumerate(entries + [('TRAILER!!!', 0, b'', (0, 0))], 1):
+        raw = name.encode() + b'\0'
+        fields = [ino, mode, 0, 0, 1, 0, len(data), 0, 0, rdev[0], rdev[1], len(raw), 0]
+        out.write(b'070701' + b''.join(b'%08x' % f for f in fields) + raw)
+        out.write(b'\0' * (-(110 + len(raw)) % 4) + data + b'\0' * (-len(data) % 4))
+    return out.getvalue()
+
+
+def free_udp_port():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(('127.0.0.1', 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--kernel', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--mib', default='16', help='MiB per upload and download')
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    assert hashlib.sha256(args.kernel.read_bytes()).hexdigest() == KERNEL_SHA256, 'unexpected guest kernel'
+    peer = args.output / 'peer'
+    subprocess.run([str(harness.CLANG), '-std=c11', '-O2', '-static', '-Wall', '-Wextra', '-Werror',
+                    str(ROOT / 'checks/net-tcp-linux-peer.c'), '-o', str(peer)], check=True)
+    bridge = args.output / 'bridge'
+    subprocess.run([str(harness.CLANG), '-std=c11', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
+                    str(ROOT / 'checks/net-tcp-linux.c'), *[str(ROOT / s) for s in SOURCES], '-o', str(bridge)],
+                   check=True)
+    busybox = Path(shutil.which('busybox'))
+    initrd = args.output / 'initrd.gz'
+    initrd.write_bytes(gzip.compress(cpio([
+        ('bin', 0o40755, b'', (0, 0)), ('proc', 0o40755, b'', (0, 0)), ('dev', 0o40755, b'', (0, 0)),
+        ('dev/console', 0o20600, b'', (5, 1)), ('bin/busybox', 0o100755, busybox.read_bytes(), (0, 0)),
+        ('bin/sh', 0o120777, b'busybox', (0, 0)), ('init', 0o100755, INIT.encode(), (0, 0)),
+        ('peer', 0o100755, peer.read_bytes(), (0, 0))])))
+    qemu_port, bridge_port = free_udp_port(), free_udp_port()
+    accel = ['-enable-kvm', '-cpu', 'host'] if os.access('/dev/kvm', os.R_OK | os.W_OK) else ['-accel', 'tcg']
+    console = (args.output / 'guest.log').open('w')
+    guest = subprocess.Popen(
+        ['qemu-system-x86_64', *accel, '-m', '512', '-smp', '2', '-nographic', '-no-reboot', '-kernel', str(args.kernel),
+         '-initrd', str(initrd), '-append', 'console=ttyS0 panic=-1 quiet',
+         '-netdev', f'dgram,id=n0,local.type=inet,local.host=127.0.0.1,local.port={qemu_port},'
+                    f'remote.type=inet,remote.host=127.0.0.1,remote.port={bridge_port}',
+         '-device', 'virtio-net-pci,netdev=n0,mac=52:54:00:12:34:56,romfile='],
+        stdout=console, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    results = {}
+    try:
+        for name, extra in (('clean', []), ('impaired', ['--loss', '0.01', '--reorder', '0.01'])):
+            done = subprocess.run([str(bridge), '--listen', str(bridge_port), '--qemu', str(qemu_port), '--mib', args.mib,
+                                   *extra], capture_output=True, text=True, timeout=1200)
+            (args.output / f'bridge-{name}.log').write_text(done.stdout + done.stderr)
+            print(done.stdout + done.stderr, end='')
+            results[name] = done
+    finally:
+        guest.kill()
+        guest.wait()
+        console.close()
+    log = (args.output / 'guest.log').read_text(errors='replace')
+    print(''.join(line + '\n' for line in log.splitlines() if line.startswith(('INFO', 'PEER'))), end='')
+    for name, done in results.items():
+        assert done.returncode == 0 and 'PASS: interop' in done.stdout, name
+    infos = [line for line in log.splitlines() if line.startswith('INFO')]
+    assert len(infos) >= 8 and all('errors=0' in line for line in infos), 'Linux saw a corrupt byte or missed a run'
+    # Linux negotiated every option with this TCP.
+    assert all(re.search(r'sack=1 ts=1 wscale=1', line) for line in infos), 'an option was not negotiated'
+    print('PASS: net-tcp-linux')
+
+
+if __name__ == '__main__':
+    main()
