@@ -233,6 +233,7 @@ static int export_regions(uint16_t owner)
 }
 
 static void install_space(uint64_t kernel_ttbr);
+static int large_failed(unsigned step);
 /* Tables use the cacheable arena mapping. Complete their stores before publishing
  * the space to tasks. Noncacheable walks also need the lines written to memory. */
 static void publish_tables(const void *base, size_t bytes)
@@ -252,6 +253,8 @@ static void publish_tables(const void *base, size_t bytes)
  * which still needs access to initialize the task frames. */
 int os_large_application_stacks(const uint32_t *requested, void **stacks, unsigned count)
 {
+    _Static_assert(!(A733_CPU_COHERENCE_TCR & (UINT64_C(1) << 41)), "stack aliases require hierarchical permissions");
+    const uint64_t el1_only = UINT64_C(1) << 61;   /* APTable[0] denies EL0 access. */
     const uint64_t start = APP_REGION_LIMIT, va_end = UINT64_C(1) << 39;
     uint64_t physical_bytes = 0, virtual_bytes = 0;
     if (!admitted || !count) return 0;
@@ -270,7 +273,7 @@ int os_large_application_stacks(const uint32_t *requested, void **stacks, unsign
 
     size_t table_bytes = (l2_count + l3_count) * UMEM_PAGE;
     uint64_t (*l2)[512] = os_owner_memory(table_bytes + physical_bytes, UMEM_PAGE, OS_MEMORY_CACHED);
-    if (!l2) return 0;
+    if (!l2) return large_failed(12);
     uint64_t (*l3)[512] = l2 + l2_count;
     uint64_t physical = (uintptr_t)l2 + table_bytes;
     for (unsigned i = 0; i < l3_count; ++i)
@@ -289,7 +292,7 @@ int os_large_application_stacks(const uint32_t *requested, void **stacks, unsign
     for (unsigned i = 0; i < l2_count; ++i) {
         uint64_t descriptor = (uintptr_t)l2[i] | APP_PTE_TABLE;
         space.root[root_slot + i] = descriptor;
-        kernel_root[root_slot + i] = descriptor | (UINT64_C(1) << 61);
+        kernel_root[root_slot + i] = descriptor | el1_only;
     }
     publish_tables(space.root + root_slot, l2_count * sizeof(*space.root));
     publish_tables(kernel_root + root_slot, l2_count * sizeof(*kernel_root));

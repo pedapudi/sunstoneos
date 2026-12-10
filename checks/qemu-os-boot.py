@@ -1235,6 +1235,9 @@ def main():
     c.require(0x40000000 <= guard < 0x40001000, 'FAR low word %#x is outside the stack guard page' % guard)
     c = run_case('main-stack-exceeds-one-block', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(4), '4G')
     c.clean()
+    c = run_case('main-stack-exceeds-free-memory', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(5), '4G')
+    c.require(c.status == 2 and c.failure is not None and c.failure['group'] == 'BOARD' and
+              int(c.failure['value'], 16) == 0x200c, 'admission did not report stack backing exhaustion')
 
     # A task that the application creates in its init hook, which the OS calls before the scheduler where no task creates
     # anything, runs in the application's space: it stores to the main task's ledger stack and to a region, and the main

@@ -67,7 +67,7 @@ void slot1_test_init(void)
 {
     const struct ss_grant *g = ss_grant();
     uint64_t mode = *(const uint64_t *)g->regions[SLOT1_TEST_REGION_INPUT].base;
-    uint32_t bytes = mode == 4 ? (2u << 20) + 8192u : 8192u;
+    uint32_t bytes = mode == 4 ? (2u << 20) + 8192u : mode == 5 ? UINT32_MAX - 7u : 8192u;
     ss_main_task(2, bytes, SS_CORE(2));
     #ifdef SLOT1_DIRECT_CREATE
     /* A direct FreeRTOS creation in the init hook has no space to take: the OS refuses it with detail 0x7a1. */
