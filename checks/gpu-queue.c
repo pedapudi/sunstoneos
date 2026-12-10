@@ -37,6 +37,23 @@ volatile uint32_t gpu_queue_case = 1;
 __attribute__((section(".data"))) volatile uint32_t gpu_queue_slow = 0;
 static struct a733_gpu_reserved firmware;
 static struct a733_gpu_queue session;
+static struct pvr_fw_heap live_heap;
+static struct umem live_ledger;
+static unsigned live_cleanups;
+#define LIVE_MEMORY UINT64_C(0x47000000)
+static _Alignas(64) unsigned char live_cells[8192], live_policy[4];
+static int convert_live(void *unused, uint64_t chunk, unsigned policy)
+{
+    (void)unused;
+    live_policy[(chunk-LIVE_MEMORY)/UMEM_CHUNK] = (unsigned char)policy;
+    return UMEM_OK;
+}
+static int maintain_live(void *unused, enum umem_op op, uint64_t base, uint64_t bytes)
+{
+    (void)unused;
+    if (op == UMEM_OP_ZERO) memset((void *)(uintptr_t)base, 0, (size_t)bytes);
+    return UMEM_OK;
+}
 static struct pvr_compute_queue *compute;
 static struct fixture_tensor tensors[FIXTURE_TENSORS];
 static struct gpu_queue_context context;
@@ -76,6 +93,8 @@ static const struct gicv3_spi spi = {0x08000000, 95};
 static int fast_kick(void *,unsigned,unsigned,unsigned char *);
 static void fast_model(void *);
 static void fast_cases(unsigned);
+static void independent_cases(const struct gpu_queue_context_config *);
+static void independent_recovery(const struct gpu_queue_context_config *);
 static void fast_peer(void);
 enum { FAST_MODEL_JOBS = 9 };
 static struct gpu_queue_job fast_job(unsigned,unsigned);
@@ -242,7 +261,27 @@ static int kick(void *ctx, uint32_t off, uint32_t value)
 {
     unsigned next = (unsigned)word(resource(0), 4), slot = (next - 1) & 127;
     unsigned char *command = resource(1) + slot * 88;
-    if (gpu_queue_case>=54 && (gpu_queue_case<=68||gpu_queue_case==73||gpu_queue_case==75||gpu_queue_case==77) && word(command,4)==(PVR_CCB_MAGIC|101u)) return fast_kick(ctx,off,value,command);
+    if (gpu_queue_case>=54 && (gpu_queue_case<=68||gpu_queue_case==73||gpu_queue_case==75||gpu_queue_case==77||gpu_queue_case>=79) && word(command,4)==(PVR_CCB_MAGIC|101u)) return fast_kick(ctx,off,value,command);
+    const uint32_t type = (uint32_t)word(command, 4);
+    if (gpu_queue_case >= 79 && service.phase == PVR_GPU_SERVICE_READY &&
+        (type == (PVR_CCB_MAGIC | 102u) || type == (PVR_CCB_MAGIC | 106u))) {
+        callback(ctx);
+        configASSERT(running && off == 0xb00 && !value);
+        if (type == (PVR_CCB_MAGIC | 102u)) {
+            configASSERT(word(command+8,4) == 0x0400001f &&
+                word(command+12,4) == pvr_fw_state_layout(PVR_FW_MMU_SYNC)->address);
+            __atomic_fetch_add(&mmu_flushes, 1, __ATOMIC_RELEASE);
+        } else {
+            struct pvr_compute_queue *q = pvr_compute_queue_next(compute);
+            while (q && q->firmware_address[0] != word(command+12,4)) q = pvr_compute_queue_next(q);
+            configASSERT(q && q->retired && !q->fast.used && !word(command+8,4));
+            ++live_cleanups;
+            put(resource(2)+slot*4,4,1);
+        }
+        put(resource(0)+128,4,next);
+        fixture_executed();
+        return 1;
+    }
 #ifdef PVR_GPU_PERFORMANCE
     if(perf_kick(ctx,next,slot,command))return 1;
 #endif
@@ -282,7 +321,7 @@ static const int8_t *weights_cpu(uint64_t gpu)
 { return (const int8_t *)(uintptr_t)gpu; }
 static void model(void *unused)
 {
-    if (gpu_queue_case>=54 && (gpu_queue_case<=68||gpu_queue_case==73||gpu_queue_case==75||gpu_queue_case==77)) fast_model(unused);
+    if (gpu_queue_case>=54 && (gpu_queue_case<=68||gpu_queue_case==73||gpu_queue_case==75||gpu_queue_case==77||gpu_queue_case>=79)) fast_model(unused);
     (void)unused;
     for (;;) {
         while (__atomic_load_n(&kicked, __ATOMIC_ACQUIRE) == run) {}
@@ -607,7 +646,10 @@ int __wrap_aarch64_device_translate(uintptr_t a, int w, struct aarch64_translati
      * read-only output translation while keeping this backing writable for
      * the model. This is not CPU page-table permission qualification. */
     if(w && a>=FIXTURE_OUTPUT && a<FIXTURE_OUTPUT+FIXTURE_OUTPUT_BYTES)return 0;
-    return __real_aarch64_device_translate(a,w,t);
+    const int ok = __real_aarch64_device_translate(a,w,t);
+    if (ok && gpu_queue_case >= 79 && a >= LIVE_MEMORY && a-LIVE_MEMORY < sizeof(live_policy)*UMEM_CHUNK &&
+        live_policy[(a-LIVE_MEMORY)/UMEM_CHUNK] == UMEM_NC) t->attributes = 0x44;
+    return ok;
 }
 /* Marker the runner's instruction trace splits job windows by. */
 __attribute__((noinline)) void fixture_mark(uint32_t what) { __asm__ volatile("" :: "r"(what) : "memory"); }
@@ -791,6 +833,8 @@ static void client(void *unused)
 #ifdef GPU_QUEUE_RETURNING
     if(c>=69)failure_return_client(c);
 #endif
+    if (c==79) independent_cases(&creation);
+    if (c==80) independent_recovery(&creation);
     if (c>=54) fast_cases(c);
     if (c==53) {
         while (service.irq_masked) vTaskDelay(1);
@@ -1121,7 +1165,7 @@ void kernel_main(void)
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
     ss_latency_init(frequency);
 #endif
-    configASSERT(gpu_queue_case >= 1 && gpu_queue_case <= 78 && gpu_queue_case != 76);
+    configASSERT(gpu_queue_case >= 1 && gpu_queue_case <= 80 && gpu_queue_case != 76);
     /* Synthetic weights over both 8 MiB model regions. */
     uint64_t *weights = (uint64_t *)(uintptr_t)0x44000000u;
     if (gpu_queue_case == 1) for (size_t i = 0; i < (16u << 20) / 8; ++i) weights[i] = next_random();
@@ -1137,6 +1181,15 @@ void kernel_main(void)
     struct pvr_gpu_service_config *rc = a733_gpu_reserved_prepare(&firmware, 9, gpu_firmware,
         (size_t)(gpu_firmware_end - gpu_firmware), 400000000);
     configASSERT(rc);
+    if (gpu_queue_case >= 79) {
+        const struct umem_range range = {LIVE_MEMORY, sizeof(live_policy)*UMEM_CHUNK};
+        const struct umem_hooks hooks = {.convert_chunk=convert_live, .maintain=maintain_live};
+        configASSERT(umem_init(&live_ledger, &hooks, live_cells, sizeof(live_cells)/umem_cell_bytes(),
+            live_policy, LIVE_MEMORY, sizeof(live_policy), &range, 1) == UMEM_OK);
+        session.ledger = &live_ledger;
+        configASSERT(pvr_fw_heap_init(&live_heap, &live_ledger, &firmware.memory.firmware[2]));
+        firmware.config.compute_heap = &live_heap;
+    }
     if(gpu_queue_case==36)held[3].access=SS_ACCESS_READ|SS_ACCESS_WRITE;   /* taken without a GPU bit */
     compute = a733_gpu_queue_prepare(&session, &firmware, &service, 10, lease_of, NULL);
     configASSERT(compute && compute->phase == PVR_COMPUTE_QUEUE_BOUND && firmware.config.compute_queue == compute);
@@ -1148,8 +1201,8 @@ void kernel_main(void)
     config.stop = (struct pvr_gpu_stop_ops){boundary_now, read_reg, write_reg, sync_write, sync_read, isolate, NULL};
     config.enable = enable; config.context = &config; config.compute_mode = mode;
     config.irq = (struct pvr_gpu_service_irq_ops){mask, rearm};
-    if (gpu_queue_case==53 || (gpu_queue_case>=54 && (gpu_queue_case<=68||gpu_queue_case==73||gpu_queue_case==75||gpu_queue_case==77||gpu_queue_case==78))) {config.job_irq_ack=job_irq_ack;config.job_now=job_now;}
-    if (gpu_queue_case>=63 && (gpu_queue_case<=68||gpu_queue_case==73||gpu_queue_case==75||gpu_queue_case==77)) config.job_kick=job_kick;
+    if (gpu_queue_case==53 || (gpu_queue_case>=54 && (gpu_queue_case<=68||gpu_queue_case==73||gpu_queue_case==75||gpu_queue_case==77||gpu_queue_case==78||gpu_queue_case>=79))) {config.job_irq_ack=job_irq_ack;config.job_now=job_now;}
+    if (gpu_queue_case>=63 && (gpu_queue_case<=68||gpu_queue_case==73||gpu_queue_case==75||gpu_queue_case==77||gpu_queue_case>=79)) config.job_kick=job_kick;
     if(gpu_queue_case>=41) {
         config.recovery_begin=recovery_admit;
         config.stop.read=recovery_read;config.stop.isolate=recovery_isolate;

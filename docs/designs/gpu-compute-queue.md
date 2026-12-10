@@ -1,8 +1,12 @@
 # GPU compute queue
 
-Status: implemented and qualified on the board (ten open/job/close cycles with a peer job, full recorded recognition, injected-timeout recovery); host-tested. Recovery from a shader that never becomes idle, separate application address spaces and the submit-path timing through the queue are not qualified.
+The primary queue is qualified on the board with ten open/job/close cycles,
+a peer job, full recorded recognition and injected-timeout recovery. Additional
+raw compute contexts are implemented and checked in the host firmware model.
+Recovery from a shader that prevents the GPU from becoming idle remains
+unqualified.
 
-The GPU compute queue is the OS service through which an application runs a compute program on the A733 GPU. The application creates one context with one program from `apps/gpu-program/compile.py` and declares leases of memory it holds, submits jobs, and waits for each job's completion record. The application interface is [`include/gpu_queue.h`](../../include/gpu_queue.h). The service worker uses [`include/pvr_compute_queue.h`](../../include/pvr_compute_queue.h) (`drivers/gpu/pvr_compute_queue.c`), and the A733 constructor is [`platform/a733/gpu_queue.c`](../../platform/a733/gpu_queue.c). `SUNSTONE_A733_OS_GPU` selects the service. The external mimus application and [`apps/queue-add`](../../apps/queue-add/README.md) use the same application kit.
+The GPU compute queue is the OS service through which an application runs a compute program on the A733 GPU. The application creates a context with one program from `apps/gpu-program/compile.py` and declares leases of memory it holds, submits jobs, and waits for each job's completion record. The application interface is [`include/gpu_queue.h`](../../include/gpu_queue.h). The service worker uses [`include/pvr_compute_queue.h`](../../include/pvr_compute_queue.h) (`drivers/gpu/pvr_compute_queue.c`), and the A733 constructor is [`platform/a733/gpu_queue.c`](../../platform/a733/gpu_queue.c). `SUNSTONE_A733_OS_GPU` selects the service. The external mimus application and [`apps/queue-add`](../../apps/queue-add/README.md) use the same application kit.
 
 Finding 6 of [the layering audit](../layering-audit.md) classes a per-application GPU session as a defect that blocks a second application. An image classifier with a GPU preprocessing kernel must use the queue by adding files under its own `apps/<name>/` directory only. The qualification service (`drivers/gpu/pvr_compute_service.c`), with its 4,096-byte input and 3,968-byte output limits (`include/pvr_compute_package.h:7-8`), is separate.
 
@@ -14,7 +18,13 @@ The primary controls device-wide lifecycle. `gpu_queue_close` seals admission, d
 
 A READY job timeout or decoded reset event starts automatic recovery when the native backend's clock, power ownership and session remain valid. The worker masks interrupts and stops kernel traffic, then runs the unacknowledged stop plan (`pvr_gpu_stop_init_unacknowledged`, derived from the pinned open driver's `pvr_power_reset` and `pvr_fw_stop`): mandatory Sidekick, BIF and SLC idle polls, full soft reset, the completed reset read and platform OFF. The [reset completion contract](gpu-recovery-reset-readback.md) defines that read. Only completed isolation and firmware-memory reclaim permit the failed job's FAULT record. The failed job is never replayed.
 
-Recovery reconstructs retained firmware state, increments the service epoch and requires fresh health and MMU-cache completion before another kick. The peer's submitted job, buffers and original kick deadline survive reconstruction; an expired queued deadline produces REFUSED. `gpu_queue_recover` waits for this bounded recovery and does not consume a caller's owed record.
+Recovery reconstructs the primary firmware state, increments the service
+epoch and requires fresh health and MMU-cache completion before another kick.
+The primary peer's queued job retains its buffers and kick deadline.
+Additional contexts return one terminal record per accepted job after
+proved isolation. The expired job reports HANG and other in-flight jobs
+report RESET. The owner can collect those records and create a new context
+after recovery. `gpu_queue_recover` waits for this bounded recovery and does not consume a caller's owed record.
 
 Stop is bounded by 300 ms and READY by one second from first fault detection, both clipped to the admitted session and the returning-image workload cutoff. A failed idle check, reset write or read, OFF, restart, clock or session check leaves the service failed and its backing retained. No fault record returns buffer ownership after unproven isolation. Recovery does not force reset through an idle failure, so arbitrary stuck hardware requires external recovery.
 
@@ -46,9 +56,25 @@ For an explicit declaration the worker rounds the 320-byte firmware prefix
 and the largest argument block up to a 64-byte cache line. For the inline
 argument ABI the header holds the argument block itself.
 
-The native queue serves the admitted boot application's one context. Its
-program, firmware objects and memory map persist through close and reopen.
+The primary context owns device open, close and reopen. The owner task can
+attach additional raw contexts while the device is ready. Each has its own
+program, client command ring, GPU address space, timeline and job records.
+The power lifetime, kernel command buffer and interrupt remain shared.
+
+The worker allocates each additional context's firmware objects from the
+MIPS heap and flushes the translation caches before publishing its handle.
+The common context carries its own ring addresses, memory context address
+and firmware ID. The ID routes a firmware reset to that context. The
+application handle uses a separate generation that is never reused.
 The Vulkan winsys has its own context interface and lifecycle.
+
+Destroying an additional context requires all its records to be collected.
+The worker sends firmware CLEANUP, removes the MIPS mappings and completes
+an MMU flush before it releases the leases, tables and payload. It removes
+the handle from the lookup list and waits for readers before freeing its
+record. These commands follow the pinned Linux reference
+`pvr_queue.c:1059–1079`, `pvr_fw.c:1096–1138` and the common-context and reset records
+in `pvr_rogue_fwif.h:720–727,1343–1355`.
 
 The write-back allocation holds the application program, ten context-switch
 images, the lease and mapping arrays and CPU job records. The chosen cache
@@ -77,7 +103,11 @@ The worker, with the device COLD:
 5. builds the firmware compute context;
 6. runs the OPEN sequence and replies when the device is READY.
 
-A context is created once per boot. `gpu_queue_close` stops the device and retains every page; `gpu_queue_open` reuses the context for another powered lifetime in the same boot. Final application completion permanently seals it. The device opens at the first context creation.
+The first creation opens the device. `gpu_queue_close` stops the device
+once all contexts have drained. It retains the primary context for
+`gpu_queue_open`. A proved stop retires the additional contexts, which the
+owner can destroy or replace with new handles after reopen. Final application
+completion drains the records the owner still holds and seals the device.
 
 ### Direct submission and completion bypass the request queue
 
@@ -86,8 +116,8 @@ declared sizes, binding ranges and workgroup counts. External binding and
 argument spans must stay mapped and immutable until the call returns.
 
 The queue copies the argument block into the GPU slot and saves the output
-ranges until collection. Submission returns BUSY when the caller still owes
-a conflicting output range or no slot is free. The interrupt records timeline
+ranges until collection. Submission returns BUSY when no slot is free or a
+retained record in any context still owns an overlapping writable range. The interrupt records timeline
 progress and notifies the waiting application task. The caller collects the
 record and acquires the output cache ranges in the kernel.
 
@@ -322,19 +352,14 @@ The worker caps its wait at 4 ms while a job is in flight until the GPU interrup
 
 ## Risks and limitations
 
-- **Completion interrupts are unqualified on the board** (`docs/hardware.md`). The 4 ms backup poll bounds a lost interrupt.
+- **Additional contexts have host evidence.** QEMU exercises both raw rings, one shared interrupt, cleanup, a secondary hang and recreation. The primary queue has separate board evidence.
 - **The map is built after the scheduler starts**, from a pool that other tasks can also use. An exhausted pool refuses the creation.
 - **GPU read-only mappings are not shown to be enforced.** The board has not shown that the GPU MMU refuses a store through a read-only mapping (`apps/os/dispatch.c:228-230`). The queue does not rely on it.
 - **Recovery requires hardware idle.** A timeout or reset resumes the retained queue only after the reset and OFF proof; a failed isolation or restart keeps every resource retained. The timeout test does not cover a shader that never becomes idle.
 - **Programs are trusted.** A program can reach every lease of its context; the queue checks descriptors only.
 - **Compound transport, backup and restoration checks** belong to the external application launcher, not to the OS check of native retirement captures and the generic decoder.
 
-## Settled decisions
-
-One address space per context; a region with both CPU write and GPU write is refused; no priority field. A recoverable timeout or reset isolates the failed job and restarts the retained context while unproven isolation keeps the service failed. There is no zero fill of leases. The limits are one context, two admitted callers, one job in flight, one program, four leases, four bindings and 64 argument bytes. The worker calls the queue directly, and the 4 ms backup poll stays until the GPU interrupt is qualified on a board.
-
 ## Open work
 
-1. Choose the board measurement that qualifies the GPU interrupt and removes the 4 ms cap.
-2. A consumer that needs independent programs or address spaces needs another reviewed capacity extension.
-3. Measure the added submit-path CPU time and the eight-job kick-to-timeline times through the queue on a board.
+1. Qualify concurrent raw contexts and their reset records on the board.
+2. Measure caller CPU time from submission to the kick and measure kick-to-timeline time for an eight-job run.

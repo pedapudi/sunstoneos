@@ -243,6 +243,21 @@ int main(void)
     assert(!attached_serial && doorbells == 1);
     pvr_compute_fast_seal(&attached);
     assert(atomic_load(&q.fast.enabled));
+    attached_entry.serial = 1;
+    attached_entry.sequence = 42;
+    attached_entry.kicked = 1000;
+    attached_entry.deadline = 2000;
+    atomic_store(&attached_entry.done_us, 2000);
+    attached.fast.used = 1;
+    atomic_store(&attached.fast.completed, 1);
+    atomic_store(&attached_client.pending, 1);
+    atomic_store(&attached_client.client_owed, 1);
+    atomic_store(&q.attached_owed, 1);
+    atomic_store(&attached.retired, 1);
+    struct gpu_queue_record late;
+    assert(pvr_compute_fast_collect(&attached, 0, 1, 42, &late) == GPU_QUEUE_FAULT);
+    assert(late.sequence == 42 && late.detail == GPU_QUEUE_HANG && !attached.fast.used && !q.attached_owed);
+
 
     /* 1. Fast path preserves GPU_QUEUE_ABI_LOCAL common_words in CDM word 0. */
     setup_queue(GPU_QUEUE_ABI_LOCAL, 7 + 64); /* 71 words -> ceil(71/16) = 5 blocks */

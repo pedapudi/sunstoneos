@@ -43,6 +43,8 @@ static struct {
     struct a733_gpu_queue session;
 #ifdef SUNSTONE_GPU_RENDER
     struct a733_gpu_render render;
+#else
+    struct pvr_fw_heap compute_heap;
 #endif
     struct a733_gpu_backend backend;
     struct pvr_gpu_service service;
@@ -194,6 +196,11 @@ static int gpu_start_body(unsigned core)
 #ifdef SUNSTONE_GPU_RENDER
     if(!a733_gpu_render_prepare(&gpu.render,&gpu.firmware,&gpu.service,gpu.component,OS_GPU_SESSION_OWNER,gpu.session.ledger))
         return start_refused(15);
+    gpu.firmware.config.compute_heap = &gpu.render.heap;
+#else
+    if (!pvr_fw_heap_init(&gpu.compute_heap, gpu.session.ledger, &gpu.firmware.memory.firmware[2]))
+        return start_refused(15);
+    gpu.firmware.config.compute_heap = &gpu.compute_heap;
 #endif
     if(!a733_gpu_backend_bind(&gpu.backend,&gpu.service,&gpu.firmware.config,&gpu.firmware.memory,&gpu.power,
                              &external))return start_refused(11);
@@ -394,11 +401,14 @@ int os_gpu_queue_quiesce(void)
     atomic_store(&gpu.waiting,1);
     for(;;){
         uint64_t sequence=pvr_gpu_service_event_sequence(&gpu.service);
-        if(!atomic_load(&q->recovering) && !pvr_compute_queue_clients_owed(q))break;
+        const int attached = atomic_load(&q->attached_owed) || atomic_load(&q->attach.phase) != PVR_COMPUTE_ATTACH_IDLE;
+        if(!atomic_load(&q->recovering) && !attached && !pvr_compute_queue_clients_owed(q))break;
         if (atomic_load(&q->lost) || runtime_observe(&wait)!=1) return 0;
         if (atomic_load(&q->clients[0].client_owed)) {
             struct gpu_queue_record record;
             (void)gpu_queue_wait((struct gpu_queue_context){q->generation,0},&record,OS_GPU_WAIT_TICKS);
+        } else if (attached) {
+            if (pvr_compute_queue_finish_attached(OS_GPU_WAIT_TICKS) == GPU_QUEUE_FAULT) return 0;
         } else if(!runtime_event(&wait,sequence))return 0;
     }
     atomic_store(&q->final_close,1);

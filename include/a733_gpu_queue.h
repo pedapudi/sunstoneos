@@ -18,6 +18,8 @@ struct a733_gpu_queue {
     struct a733_gpu_reserved *firmware;
     struct pvr_fw_heap *heap;
     struct pvr_fw_object allocation;
+    struct umem_buf host_memory;
+    struct pvr_compute_queue_client live_client;
     /* OS sessions use the unified ledger. Standalone diagnostics supply pools. */
     struct umem *ledger;
     struct umem_buf payload_memory, table_memory;
@@ -48,6 +50,9 @@ struct pvr_compute_queue *a733_gpu_queue_prepare(struct a733_gpu_queue *, struct
  * before admitting any kicks for the new queue. */
 struct pvr_compute_queue *a733_gpu_queue_prepare_live(struct a733_gpu_queue *, const struct a733_gpu_queue *,
     struct pvr_fw_heap *);
+struct pvr_compute_queue *a733_gpu_queue_alloc_live(struct a733_gpu_queue *, struct pvr_fw_heap *);
+int a733_gpu_queue_free_live(struct a733_gpu_queue *);
+int a733_gpu_queue_release_live(struct a733_gpu_queue *);
 int a733_gpu_queue_create(struct a733_gpu_queue *, const struct gpu_queue_context_config *, uint32_t code_bytes);
 int a733_gpu_queue_reopen(struct a733_gpu_queue *);
 #endif

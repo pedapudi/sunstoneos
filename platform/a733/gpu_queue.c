@@ -154,6 +154,55 @@ struct pvr_compute_queue *a733_gpu_queue_prepare_live(struct a733_gpu_queue *s,
     return &s->component;
 }
 
+struct pvr_compute_queue *a733_gpu_queue_alloc_live(struct a733_gpu_queue *primary, struct pvr_fw_heap *heap)
+{
+    struct umem *ledger = primary->ledger;
+    const struct umem_request request = {.bytes=sizeof(*primary), .policy=UMEM_WB,
+        .owner=UMEM_OWNER_KERNEL, .flags=UMEM_RAW};
+    struct umem_buf buffer;
+    if (!ledger || umem_alloc(ledger, &request, &buffer) != UMEM_OK) return NULL;
+    if (umem_touch(ledger, &buffer) != UMEM_OK) {
+        (void)umem_free(ledger, &buffer);
+        return NULL;
+    }
+    struct a733_gpu_queue *s = (void *)(uintptr_t)buffer.base;
+    memset(s, 0, sizeof(*s));
+    struct pvr_compute_queue *q = a733_gpu_queue_prepare_live(s, primary, heap);
+    if (!q) {
+        (void)umem_free(ledger, &buffer);
+        return NULL;
+    }
+    s->host_memory = buffer;
+    q->clients = &s->live_client;
+    q->client_count = q->client_capacity = 1;
+    s->live_client.task = primary->component.clients[0].task;
+    s->live_client.completions = xQueueCreateStatic(1, sizeof(struct gpu_queue_record),
+        s->live_client.completion_storage, &s->live_client.completion_state);
+    if (!s->live_client.completions) {
+        (void)umem_free(ledger, &buffer);
+        return NULL;
+    }
+    atomic_store(&s->live_client.slot_state, PVR_COMPUTE_QUEUE_CLOSED);
+    q->create_done = 1;
+    return q;
+}
+
+int a733_gpu_queue_free_live(struct a733_gpu_queue *s)
+{
+    if (!s || !s->host_memory.cell || s->allocation.id || s->component.lease_count ||
+        s->payload_memory.cell || s->table_memory.cell) return 0;
+    struct umem_buf b = s->host_memory;
+    return umem_free(s->ledger, &b) == UMEM_OK;
+}
+
+int a733_gpu_queue_release_live(struct a733_gpu_queue *s)
+{
+    if (!s || !s->heap || s->allocation.id || s->component.fast.used ||
+        atomic_load(&s->component.fast.enabled)) return 0;
+    (void)cancel_create(s);
+    return !s->component.lease_count && !s->payload_memory.cell && !s->table_memory.cell;
+}
+
 static int build_context(struct a733_gpu_queue *s)
 {
     struct pvr_compute_buffer contexts[5];
@@ -223,6 +272,7 @@ static int acquire_context(struct a733_gpu_queue *s, const struct gpu_queue_cont
     s->job_bytes = job_bytes; s->program_offset = program_offset; s->program_bytes = program_bytes;
     q->fast.entry = (void *)(s->payload_extent.cpu + records_offset);
     q->fast.capacity = capacity;
+    q->admitted_jobs = capacity;
     q->lease = (void *)(s->payload_extent.cpu + leases_offset);
     s->maps = (void *)(s->payload_extent.cpu + maps_offset);
     s->payload_pages = (void *)(s->payload_extent.cpu + pages_offset);
