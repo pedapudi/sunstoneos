@@ -103,10 +103,10 @@ phases, queue ownership and publication serials, cursors and credits.
 It excludes payloads, keys, historical replay tables, statistics,
 clock observations and the owner heartbeat.
 
-Each snapshot occupies 7,232 bytes. Two snapshots add 14,464 bytes to the
-existing ledger allocation. They do not occupy the owner's stack. The native
-binding's largest individual compiled stack frame is 256 bytes; that figure
-does not include its callees. The owner retains its 32 KiB stack.
+The owner ledger holds two snapshots. Their sizes follow the UART batch record
+count and the declared Classic link and channel tables. The native binding’s
+largest individual compiled stack frame is 256 bytes, excluding callees. The
+owner retains its 32 KiB stack.
 
 Changed metadata gives the owner a software notification for another bounded
 pass. Unchanged blocked metadata causes no repeated notification. Pending TX

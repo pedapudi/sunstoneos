@@ -21,6 +21,7 @@ int a733_uart_rx_empty(struct a733_uart *,uint64_t);
 
 struct board_application board;
 struct board_provider providers;
+static struct bluetooth_work_state mock_work[2];
 static struct headset_memory fixture_memory;
 static const char *scenario;
 static unsigned grants=OS_GRANT_HEADSET,board_up=1,closing;
@@ -70,10 +71,10 @@ int bluetooth_application_retain(struct bluetooth_application *application)
     assert(application==&app&&xTaskGetCurrentTaskHandle()==headset.owner&&!host_in_isr());
     ++retain_calls;atomic_store(&app.failed,1);return -1;
 }
-int bluetooth_application_work_state(const struct bluetooth_application *application,struct bluetooth_work_state *state)
+int bluetooth_application_work_state(const struct bluetooth_application *application,struct bluetooth_work_state *state,size_t bytes)
 {
     assert(application==&app&&xTaskGetCurrentTaskHandle()==headset.owner&&!host_in_isr());
-    memset(state,0,sizeof(*state));memcpy(state,&work_generation,sizeof(work_generation));return 1;
+    assert(bytes==sizeof(*state));memset(state,0,bytes);memcpy(state,&work_generation,sizeof(work_generation));return 1;
 }
 int bluetooth_application_rx_unclassified(const struct bluetooth_application *application)
 {assert(application==&app);return (int)unclassified;}
@@ -185,12 +186,13 @@ static void input(void *unused)
 }
 static void initialize_owner(void)
 {
-    memory=&fixture_memory;headset.owner=xTaskGetCurrentTaskHandle();
+    memory=&fixture_memory;headset_irq.work[0]=&mock_work[0];headset_irq.work[1]=&mock_work[1];headset_irq.work_bytes=sizeof(mock_work[0]);headset.owner=xTaskGetCurrentTaskHandle();
     app.self=&app;app.owner=headset.owner;app.profile=&profile;
     app.deadline=board.session.deadline_us;app.firmware_generation=1;atomic_store(&app.result,1);
     app.hci.self=&app.hci;app.hci.state=BT_HCI_IDENTIFIED;
     app.hci.transport.state=BT_H4_ACTIVE;app.hci.transport.deferred_irq=1;
-    app.hci.transport.count=2;app.hci.transport.assembling=2;
+    app.hci.transport.records=app.boot_records;
+    app.hci.transport.count=BT_HCI_BOOT_RX_RECORDS;app.hci.transport.assembling=BT_HCI_BOOT_RX_RECORDS;
     app.uart.config.deferred_irq=1;app.uart.uart.state=A733_UART_READY;
     if(!strcmp(scenario,"software-busy")){
         assert(a733_uart_plan(&profile.uart.format,&app.uart.uart.plan)==1);

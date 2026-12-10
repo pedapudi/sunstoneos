@@ -138,7 +138,7 @@ all unresolved ownership. A late observation cannot publish a usable audio
 link. Confirmed closure retains terminal TX results and received audio until
 explicit release.
 
-Four peer slots are available per controller lifetime. Ordinary open keeps
+The application declares the synchronous link slots available per controller lifetime. Ordinary open keeps
 previously connected peers and handles quarantined. `bt_sco_reopen` reuses one
 slot only after a successful local disconnect and a drained host boundary.
 The completion must follow the matching command acknowledgment while the link

@@ -1,5 +1,6 @@
 #ifndef SUNSTONE_BLUETOOTH_WORK_STATE_H
 #define SUNSTONE_BLUETOOTH_WORK_STATE_H
+#include <stddef.h>
 #include <stdint.h>
 #include "bt_sco.h"
 #include "bt_sdp_server.h"
@@ -104,36 +105,58 @@ struct bluetooth_work_state {
     struct bluetooth_work_application application;
     struct bluetooth_work_hci hci;
     struct bluetooth_work_h4 h4;
-    struct bluetooth_work_record records[BT_H4_SLOTS];
     struct bluetooth_work_headset headset;
     struct bluetooth_work_security security;
-    struct bluetooth_work_connection connections[BT_ACL_LINKS];
     struct bluetooth_work_acl acl;
-    struct bluetooth_work_acl_link links[BT_ACL_LINKS];
     struct bluetooth_work_acl_packet packets[BT_ACL_TX_SLOTS];
     struct bluetooth_work_l2cap l2cap;
-    struct bluetooth_work_channel channels[BT_L2CAP_CHANNELS];
     struct bluetooth_work_pdu tx[BT_L2CAP_PDUS],rx[BT_L2CAP_PDUS];
     struct bluetooth_work_fragment fragments[BT_ACL_TX_SLOTS];
-    uint64_t assembling[BT_ACL_LINKS],next_id[BT_ACL_LINKS],peer_sequence[BT_ACL_LINKS];
     struct bluetooth_work_rfcomm rfcomm;
     struct bluetooth_work_rfcomm_buffer rfcomm_tx[BT_RFCOMM_SLOTS],rfcomm_rx[BT_RFCOMM_DATA];
     uint64_t credit_after[BT_RFCOMM_DATA];
     struct bluetooth_work_sdp discovery;
     struct bluetooth_work_server server;
-    struct bluetooth_work_server_session sessions[BT_L2CAP_CHANNELS];
     struct bluetooth_work_ag ag;
     struct bluetooth_work_sco audio;
-    struct bluetooth_work_sco_link audio_links[BT_SCO_LINKS];
     struct bluetooth_work_sco_packet audio_tx[BT_SCO_PACKETS],audio_rx[BT_SCO_PACKETS];
-    uint64_t held_rx[BT_H4_SLOTS];
     uint64_t stop_phase,snapshot_bytes,snapshot_records;
+    uint64_t tables[];
 };
-_Static_assert(sizeof(struct bluetooth_work_state)==7232,"Work snapshot ledger geometry");
+struct bluetooth_work_link_slot {
+    struct bluetooth_work_connection security;
+    struct bluetooth_work_acl_link acl;
+    uint64_t assembling,next_id,peer_sequence;
+};
+struct bluetooth_work_geometry {unsigned records,links,channels,servers,audio;};
+struct bluetooth_work_tables {
+    struct bluetooth_work_record *records;
+    struct bluetooth_work_link_slot *links;
+    struct bluetooth_work_channel *channels;
+    struct bluetooth_work_server_session *servers;
+    struct bluetooth_work_sco_link *audio;
+    uint64_t *held_rx;
+};
+static inline size_t bluetooth_work_layout(struct bluetooth_work_state *state,
+    struct bluetooth_work_geometry counts,struct bluetooth_work_tables *tables)
+{
+    size_t bytes=sizeof(struct bluetooth_work_state);
+#define TABLE(field,type,count) do {         if(state)tables->field=(type *)((uint8_t *)state+bytes);         bytes+=(size_t)(count)*sizeof(type);     } while(0)
+    TABLE(records,struct bluetooth_work_record,counts.records);
+    TABLE(links,struct bluetooth_work_link_slot,counts.links);
+    TABLE(channels,struct bluetooth_work_channel,counts.channels);
+    TABLE(servers,struct bluetooth_work_server_session,counts.servers);
+    TABLE(audio,struct bluetooth_work_sco_link,counts.audio);
+    TABLE(held_rx,uint64_t,counts.audio ? counts.records : 0);
+#undef TABLE
+    return bytes;
+}
 struct bluetooth_application;
+struct bluetooth_profile;
+size_t bluetooth_application_work_bytes(const struct bluetooth_profile *);
 /* Pure, designated owner only. Exact 1 fills; 0 refuses invalid/failed state
  * or output overlapping private storage. Unconstructed layers remain zero. */
-int bluetooth_application_work_state(const struct bluetooth_application *,struct bluetooth_work_state *);
+int bluetooth_application_work_state(const struct bluetooth_application *,struct bluetooth_work_state *,size_t bytes);
 /* ACTIVE H4 only: 1 pending acquisition/classification, 0 none, -1 invalid/failed.
  * OWNED records retain RX age until the actual ACL seen_record reaches them. */
 int bluetooth_application_rx_unclassified(const struct bluetooth_application *);
