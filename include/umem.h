@@ -105,7 +105,6 @@ struct umem {
     uint64_t device_limit[UMEM_DEVICES];          /* working physical limit, exclusive */
     uint32_t generation, rng;
     uint64_t steps;                               /* comparisons and list visits, for the host checks */
-    unsigned growing;
     unsigned exact_first;                         /* scan the request's own size class first (UMEM_REUSE) */
 };
 

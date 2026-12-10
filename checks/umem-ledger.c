@@ -480,6 +480,48 @@ static void case_convert_back(void)
     CHECK(umem_check(&ledger) == 0, "check", umem_check(&ledger), 0);
 }
 
+static int stop_at_first(void *ctx, const struct umem_extent *extent)
+{
+    uint64_t *base = ctx;
+    CHECK(locks == 1 && !*base, "one callback under the ledger lock", locks, *base);
+    *base = extent->base;
+    return 1;
+}
+
+static void case_growth_refused(void)
+{
+    model_reset(UMEM_MIN_CELLS);
+    const struct umem_range range = {LOW, UMEM_CHUNK};
+    CHECK(umem_init(&ledger, &hooks, cells0, UMEM_MIN_CELLS, chunk_storage, LOW, CHUNKS, &range, 1) == 0,
+          "one-chunk init", 0, 0);
+    struct umem_request r = {.bytes = UMEM_CHUNK, .policy = UMEM_NC, .owner = 1, .flags = UMEM_RAW};
+    struct umem_buf buf, allocations[UMEM_MIN_CELLS];
+    CHECK(umem_alloc(&ledger, &r, &buf) == 0 && umem_free(&ledger, &buf) == 0, "convert the only chunk", 0, 0);
+    r.bytes = UMEM_PAGE;
+    unsigned count = 0;
+    while (count < UMEM_MIN_CELLS && umem_alloc(&ledger, &r, &allocations[count]) == 0) ++count;
+    CHECK(count >= 2 && count < UMEM_MIN_CELLS, "exhausted initial cells", count, ledger.spare_count);
+    uint64_t free = umem_free_bytes(&ledger), spare = ledger.spare_count, generation = ledger.generation;
+    unsigned before = converts;
+    CHECK(free >= r.bytes && umem_alloc(&ledger, &r, &buf) == UMEM_NO_META,
+          "growth requires existing write-back memory", free, r.bytes);
+    CHECK(!locks && !ledger.meta_bytes && umem_free_bytes(&ledger) == free && ledger.spare_count == spare &&
+          ledger.generation == generation && converts == before && !umem_check(&ledger),
+          "growth refusal preserves the ledger and releases its lock", ledger.spare_count, spare);
+
+    struct umem_extent first[2];
+    CHECK(umem_extents_of(&ledger, r.owner, first, 2) == count &&
+          first[0].base == allocations[0].base && first[1].base == allocations[1].base,
+          "ordered extent count with a short output", count, 0);
+    uint64_t visited = 0;
+    CHECK(umem_for_each(&ledger, r.owner, stop_at_first, &visited) == 1 && visited == first[0].base && !locks,
+          "early visitor stop preserves order and unlocks", visited, first[0].base);
+
+    CHECK(!umem_free(&ledger, &allocations[count - 1]) && !umem_alloc(&ledger, &r, &buf) &&
+          buf.base == allocations[count - 1].base && !umem_check(&ledger),
+          "allocation resumes after a cell is released", buf.base, allocations[count - 1].base);
+}
+
 /* ---- randomized sequence against the model ---- */
 static uint64_t rng_state = 88172645463325252ull;
 static uint64_t rnd(void) { rng_state ^= rng_state << 13; rng_state ^= rng_state >> 7; rng_state ^= rng_state << 17; return rng_state; }
@@ -596,7 +638,7 @@ int main(void)
     static const struct { const char *name; void (*run)(void); } cases[] = {
         {"basic", case_basic}, {"handles", case_handles}, {"prepare", case_prepare}, {"handoff", case_handoff},
         {"maps", case_maps}, {"raw-lookup", case_raw_lookup}, {"trim-largest", case_trim_largest}, {"policy", case_policy}, {"convert-back", case_convert_back},
-        {"random", case_random}, {"scale", case_scale},
+        {"growth-refused", case_growth_refused}, {"random", case_random}, {"scale", case_scale},
     };
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         printf("%s\n", cases[i].name);
