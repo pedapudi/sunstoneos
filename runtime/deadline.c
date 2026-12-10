@@ -142,11 +142,12 @@ void sunstone_deadline_rearm(void)
         sunstone_deadline_program(first);
     }
 }
-int sunstone_deadline_wait_until(uint64_t until)
+static int precise_take(unsigned index,uint64_t key)
 {
-    TaskHandle_t self;
-    struct sunstone_deadline_slot *s=own(&self);
-    if(!s)return SUNSTONE_DEADLINE_ERROR;
+    return ss_kernel_notify_take_until&&key!=UINT64_MAX?ss_kernel_notify_take_until(index,key):0;
+}
+static int wait_recorded(struct sunstone_deadline_slot *s,uint64_t until)
+{
     if(!until||until>UINT64_MAX/24){
         taskENTER_CRITICAL();s->failed=1;taskEXIT_CRITICAL();
         return SUNSTONE_DEADLINE_ERROR;
@@ -174,7 +175,7 @@ int sunstone_deadline_wait_until(uint64_t until)
     const bool own=ss_kernel_own_deadlines&&key!=UINT64_MAX&&ss_kernel_own_deadlines();
     if(!own)publish(s);
     taskEXIT_CRITICAL();
-    const int outcome=own?ss_kernel_notify_take_until(index,key):0;
+    const int outcome=own?precise_take(index,key):0;
     /* Only this task writes its slot on the kernel's path, and the kernel decided timeout against notification under
      * the notification's own gate, so no timer hint can follow and the end takes no global lock. A device hint given
      * after the wait returned stays for the next wait, which the public recheck rule admits. An expired wait woke when
@@ -205,6 +206,37 @@ int sunstone_deadline_wait_until(uint64_t until)
     (void)ulTaskNotifyTakeIndexed(index,pdTRUE,0);
     taskEXIT_CRITICAL();
     return expired?SUNSTONE_DEADLINE_EXPIRED:SUNSTONE_DEADLINE_NOTIFIED;
+}
+int sunstone_deadline_wait_until(uint64_t until)
+{
+    TaskHandle_t self;
+    struct sunstone_deadline_slot *s=own(&self);
+    return s?wait_recorded(s,until):SUNSTONE_DEADLINE_ERROR;
+}
+int sunstone_deadline_task_wait_until(uint64_t until)
+{
+    TaskHandle_t self;
+    struct sunstone_deadline_slot *s=own(&self);
+    if(s)return wait_recorded(s,until);
+    if(!self||!until||until>UINT64_MAX/24)return SUNSTONE_DEADLINE_ERROR;
+    if(sunstone_deadline_now_us()>=until)return SUNSTONE_DEADLINE_EXPIRED;
+    const unsigned index=sunstone_deadline_notify_index();
+    const int outcome=precise_take(index,sunstone_deadline_counter(until));
+    if(outcome)return outcome==2?SUNSTONE_DEADLINE_EXPIRED:SUNSTONE_DEADLINE_NOTIFIED;
+    /* Round past the next tick boundary. Recheck a long deadline after each
+     * finite wait because portMAX_DELAY is the wait-forever value. */
+    const TickType_t limit=portMAX_DELAY-1u;
+    for(uint64_t now=sunstone_deadline_now_us();now<until;now=sunstone_deadline_now_us()){
+        const uint64_t us=until-now,seconds=us/1000000u;
+        TickType_t wait=limit;
+        if(seconds<=limit/configTICK_RATE_HZ){
+            const uint64_t whole=seconds*configTICK_RATE_HZ;
+            const uint64_t fractional=((us%1000000u)*configTICK_RATE_HZ+999999u)/1000000u+1u;
+            if(fractional<=limit-whole)wait=(TickType_t)(whole+fractional);
+        }
+        if(ulTaskNotifyTakeIndexed(index,pdTRUE,wait))return SUNSTONE_DEADLINE_NOTIFIED;
+    }
+    return SUNSTONE_DEADLINE_EXPIRED;
 }
 void sunstone_deadline_irq(void)
 {

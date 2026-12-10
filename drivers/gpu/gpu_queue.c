@@ -70,7 +70,7 @@ static int qwait_notify(struct qwait w)
 {
     if (!w.until) { (void)ulTaskNotifyTakeIndexed(PVR_COMPUTE_FAST_NOTIFY, pdTRUE, portMAX_DELAY); return 1; }
     if (sunstone_deadline_now_us() >= w.until) return 0;
-    return sunstone_deadline_wait_until(w.until) == SUNSTONE_DEADLINE_ERROR ? -1 : 1;
+    return sunstone_deadline_task_wait_until(w.until) == SUNSTONE_DEADLINE_ERROR ? -1 : 1;
 }
 static int qwait_step(struct pvr_compute_queue *q, uint64_t seq, struct qwait w)
 {

@@ -58,7 +58,8 @@ CHECK_INPUTS = ['tools/qemu-critical-path.c', 'tools/qemu-plugin-glib', 'kernel/
                 'patches/freertos-partitioned-api.patch', 'patches/freertos-partitioned-objects.patch',
                 'checks/scheduler-partitioned-qemu.c',
                 'checks/scheduler-partitioned-qemu-config/FreeRTOSConfig.h',
-                'checks/scheduler-precise-qemu.c', 'runtime/deadline.c', 'platform/qemu-smp/deadline.c',
+                'checks/scheduler-precise-qemu.c', 'checks/scheduler-admission-qemu.c',
+                'runtime/deadline.c', 'platform/qemu-smp/deadline.c',
                 'checks/scheduler-objects-qemu.c', 'checks/scheduler-yield-qemu.c']
 
 
@@ -72,7 +73,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--qemu', type=Path, default=Path.home() / '.cache/sunstoneos/host/usr/bin/qemu-system-aarch64')
     parser.add_argument('--case', action='append')
-    parser.add_argument('--positive', action='store_true', help='run the six unmodified linked models first')
+    parser.add_argument('--positive', action='store_true', help='run the unmodified linked models first')
     parser.add_argument('--perturb', action='store_true',
                         help='run the linked models at every perturbation site and delay; each must pass')
     parser.add_argument('--jobs', type=int, default=8, help='concurrent QEMU runs in the perturbation sweep')
@@ -211,6 +212,7 @@ def main():
             ('scheduler-yield-storm-qemu', 'PASS yield:', 8),
             ('scheduler-partitioned-heap-qemu', 'PASS partitioned heap lifecycle:', 2),
             ('scheduler-precise-qemu', 'PASS precise deadlines:', 8),
+            ('scheduler-admission-qemu', 'PASS task admission:', 8),
         ):
             directory = output / name
             directory.mkdir(exist_ok=True)

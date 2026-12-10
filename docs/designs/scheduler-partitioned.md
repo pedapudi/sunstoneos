@@ -67,16 +67,22 @@ No Linux GPL implementation is copied into the mechanism. The fork retains
 upstream MIT notices. [The source inventory](scheduler-research-sources.json)
 records provenance and licenses of the research references.
 
-The static limit is 128 registered tasks including idle and service tasks.
-Registration consumes a fixed slot; deletion releases it after all owners
-acknowledge outstanding references. The limit sets the storage and batch
-bounds. Compile-time checks compare internal and public static-object size and
+The native OS admits a task count before it creates its first task. Linked
+service contributions, application declarations and one idle task per CPU
+determine this count. A ledger lease holds the task records, control records,
+and slot-indexed masks. The registry rounds its hash table length up to a
+power of two for probing. Registration still stops at the admitted count.
+A deleted task keeps its slot charged until all owners acknowledge its
+outstanding references and cleanup finishes. The standalone diagnostic
+profiles supply their own static reservation. Compile-time checks compare
+internal and public static-object size and
 alignment, TCB stack-pointer offset zero, port current-task and FPU offsets, and
 cache-line alignment of ticket fields and notification words. Optional
 configurations whose API branches are not converted (MPU wrappers, tickless
 idle, stats formatting) are compile errors. Every task has at most one blocking
-deadline. The owner deadline heap has 128 entries; slice expiry and the
-software-timer service's next wake are separate local candidates.
+deadline. Each owner heap has room for every registered task because any of
+their waits may migrate to that owner. Slice expiry and the software timer
+service's next wake are separate local candidates.
 
 ## CPU topology is immutable data; observed operating state is separate
 
@@ -120,7 +126,7 @@ Each cache-line-aligned `ss_sched_cpu` (`struct ssKernelCPU`) contains:
 - A wake mailbox (an inbox line, one outbox line per source CPU, a spill bitmap
   and a consumed-count line), a separate remote-control mailbox and lifetime
   acknowledgments.
-- A fixed-capacity deadline heap, its next compare, a slice deadline and local
+- A deadline heap sized to the task registry, its next compare, a slice deadline and local
   accounting timestamps.
 
 The structure is laid out in cache lines by writer. Owner-only state (ready
@@ -153,8 +159,9 @@ owner has these mailbox lines:
   CPUs a 16-bit count of the hints it has published and its copy of the
   owner's consumed count; a spill count; and the control path's request count
   and gate copy (see the control mailbox below).
-- One outbox line per source CPU, written only by that source: a ring of 32
-  16-bit entries, each holding a task slot and its priority.
+- An outbox per source CPU, written only by that source. Its 32 entries hold
+  the task slot and priority. It occupies one cache line when the declared
+  geometry fits 16-bit entries and two lines when it needs 32-bit entries.
 - A spill bitmap with one bit per task slot and priority, for hints that find
   their outbox full.
 - A consumed-count line written only by the owner.
@@ -192,11 +199,11 @@ LL/SC retry loops). Host
 fixtures use native lock-free atomics. An architecture without bounded native
 word read-modify-write needs a separately reviewed publication primitive.
 
-Each owner keeps detached words in a local pending set until processed. The cursor
-spans all 128 slots of a priority, including both words; fresh publications merge
-without resetting it, so a continuously replenished first word cannot overtake an
-unvisited second word. A priority change republishes a hint at the new priority and
-forces an owner command and SGI, including for detached work.
+Each owner keeps detached words in a local pending set until processed. The
+cursor spans the registry at each priority. Fresh publications merge without
+resetting the cursor, so a continuously replenished earlier word cannot
+overtake an unvisited word. A priority change republishes a hint at the new
+priority and forces an owner command and SGI, including for detached work.
 
 One entry activates at most sixteen tasks (`SS_OWNER_BATCH`), merging new
 hints between activations so higher-priority work goes first. On batch completion it
@@ -204,7 +211,8 @@ dispatches the highest ready task and posts one local continuation SGI if
 unprocessed hints remain. It completes IRQ exit and restores interrupts between
 batches. It never runs lower-priority application work while known
 higher-priority activation remains. At a fixed priority a slot already pending at
-a sweep's start is inspected within eight sixteen-slot batches, plus
+a sweep's start is inspected within the number of registry slots divided
+by sixteen and rounded up, plus
 higher-priority admitted work; an urgent slot has a finite activation bound only
 with a stated higher-priority arrival bound. Ready-to-running time starts at
 publication, including inbox processing. A self-SGI storm fails admission.
@@ -225,7 +233,7 @@ publication, including inbox processing. A self-SGI storm fails admission.
 waker: n = published[self] (own count)
        if n - limit[self] >= 32: limit[self] = acquire_load(consumed[self])
        if n - limit[self] < 32:
-           outbox[self][n % 32] = slot | priority << 7
+           outbox[self][n % 32] = slot | priority << slot_bits
            release_store(published[self], n + 1)
        else:
            release_OR(spill[priority], slot_bit); release_add(spilled, 1)
@@ -433,9 +441,10 @@ because publication overwrites state instead of allocating command entries.
 Operations that need synchronous adoption wait for the owner-applied sequence
 with interrupts enabled and no object or control lock held. ISR APIs never wait
 for owner progress: they commit logical state under bounded protection, publish a
-hint and return the local-yield indication. Waits keep permanent
-slot/incarnation/sequence cookies in 128 fixed banks (260 KiB, separate from hot
-metadata), so migration cannot strand another CPU's completion records.
+hint and return the local-yield indication. A waiting caller's command bank
+can name every registry slot. The bank keeps target incarnation and command
+sequence cookies in permanent storage, so migration preserves completion
+records. The slot count determines the bank count and each bank's size.
 
 Per-transition rules follow from these. Creation initializes stack and TCB outside
 shared exclusion, then registers the descriptor and release-publishes the initial
@@ -519,8 +528,8 @@ preserves these outcomes.
   block locally and program the earliest compare. `vTaskDelayUntil` keeps its phase
   and wrap semantics in 1 ms units.
 
-Timed blocking uses at most seven heap levels at the 128-task limit; wake
-cancellation is an indexed heap removal, bounded `O(log N)` owner work.
+Timed blocking and indexed cancellation traverse at most
+`floor(log2 N)` heap levels for an admitted task count `N`.
 
 Task deletion marks DEAD, cancels local links, detaches object waiters and
 collects owner and publication acknowledgments before slot reuse or stack cleanup;
@@ -813,7 +822,8 @@ The cost of the walk was counted on QEMU (instructions per guest core, attribute
 - **Interrupt latency.** The walking CPU takes API-level interrupts between waiters, so the walk delays an interrupt by at most one hold: about 0.7 µs on idle caches and 5.8 µs under streaming, for 4 waiters and for 119. A CPU that needs I of the same slot, to time out a waiter or to run a `FromISR` section, waits for at most one hold for each CPU queued ahead of it. With I held across the walk, the same figures were 1.7 µs and about 19 µs for 4 waiters, and 50 µs and 550 µs for 119.
 - **Walk under T.** The release and retake cost 264 instructions per waiter, including two supervisor calls that write the priority mask with barriers. A walk that wakes all 119 waiters therefore executes about 47,000 instructions under T, against about 16,000 with I held across the walk. With its 595 lines at the costs above, it holds T for about 136,000 cycles (76 µs) on idle caches and about 1,050,000 cycles (585 µs) under streaming. The walker's CPU defers preemption for that long, and tasks that use an object of the same slot wait for it. The cursor bounds interrupt latency and the hold of I; it does not bound the hold of T. This bound is accepted while event groups have a few waiters each, and needs a design that also releases T between waiters if a workload puts more than a few waiters on one event group.
 
-The walk is bounded by the tasks that can wait: at most 119 waiters, the 128 task slots (`SS_OWNER_SLOTS`) less the eight idle tasks and the caller.
+The admitted task count bounds the walk. The idle tasks and the walking
+caller contribute no waiters.
 
 The perturbation sweep of `checks/scheduler-control-linked.py` delays the walk between two waiters, with I free and the cursor parked (site `object-walk` in `kernel/scheduler/perturb.h`), in `scheduler-objects-qemu`, where one task on CPU0 sets bits for waiters on CPUs 4 and 5 that time out after two ticks. All three delays (300, 1,000 and 3,000 loop turns) pass. A walk that instead reads the next waiter before it releases I and uses it after it takes I again fails at 1,000 and 3,000 turns on the waker's assertion that it still holds the waiter's list reference, the same failure as a walk under T alone.
 

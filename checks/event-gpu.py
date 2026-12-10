@@ -147,7 +147,8 @@ def run(image_path, case):
         assert 'event_sequence' in image.layouts['pvr_gpu_service'], 'native event waits absent'
         set_field(service, 'pvr_gpu_service', 'event_sequence', 2 if case == 'before-arm' else 1)
     hooks = {}
-    for name in ('sunstone_deadline_register', 'sunstone_deadline_wait_until', 'sunstone_deadline_now_us',
+    for name in ('sunstone_deadline_register', 'sunstone_deadline_wait_until', 'sunstone_deadline_task_wait_until',
+                 'sunstone_deadline_now_us',
                  'sunstone_deadline_notify_index', 'ulTaskGenericNotifyTake', 'xQueueReceive',
                  'uxQueueMessagesWaiting', 'xTaskGetSchedulerState', 'xTaskGetCurrentTaskHandle',
                  'vTaskEnterCritical', 'vTaskExitCritical', 'xTaskGenericNotify', 'platform_panic',
@@ -243,7 +244,7 @@ def run(image_path, case):
             set_field(queue, 'pvr_compute_queue', 'client_owed', 0, 4)
             set_field(queue, 'pvr_compute_queue', 'slot_state', enums['PVR_COMPUTE_QUEUE_IDLE'], 4)
             ret(enums['GPU_QUEUE_OK'])
-        elif name == 'sunstone_deadline_wait_until':
+        elif name in ('sunstone_deadline_wait_until', 'sunstone_deadline_task_wait_until'):
             state['waits'].append(args[0])
             assert not get(field(fast, 'pvr_compute_fast', 'locked'), 4), 'owner slept while the transport lock remained held'
             if lifecycle_case:

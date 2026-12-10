@@ -7,8 +7,24 @@
 #include "../../include/sunstone_task_priorities.h"
 
 #define SS_OWNER_PRIORITIES SS_TASK_PRIORITY_COUNT
+#ifdef SUNSTONE_IMAGE_TASK_COUNTS
+#define SS_OWNER_RUNTIME_STORAGE 1
+extern unsigned ss_owner_slots, ss_owner_slot_shift;
+#define SS_OWNER_SLOTS ss_owner_slots
+#define SS_OWNER_SHIFT ss_owner_slot_shift
+/* Five high bits encode the complete uint32_t ready bitmap's priority. */
+#define SS_OWNER_SLOT_BITS 27u
+#else
+#ifndef SS_OWNER_SLOTS
 #define SS_OWNER_SLOTS 128u
+#endif
+#define SS_OWNER_SHIFT ((unsigned)__builtin_ctz(SS_OWNER_SLOTS))
+_Static_assert(SS_OWNER_SLOTS && !(SS_OWNER_SLOTS & (SS_OWNER_SLOTS-1)),
+               "the owner registry is power-of-two indexed");
+#endif
+#define SS_OWNER_WORDS ((SS_OWNER_SLOTS + 63u) / 64u)
 #define SS_OWNER_BATCH 16u
+#define SS_OWNER_SHORT_SLOTS (65536u / SS_OWNER_PRIORITIES)
 
 /* Callers mask local API interrupts around owner mutations and FIFO admission.
  * At most one non-preemptive participant per CPU may enter an object gate.
@@ -59,13 +75,34 @@ struct ss_owner_inbox {
     unsigned cpu;
     const struct ss_owner_backend *backend;
 };
-/* Written only by its source: entry[n % SS_OWNER_RING] holds hint n as
- * slot | priority << 7. */
+#ifdef SS_OWNER_RUNTIME_STORAGE
+typedef uint32_t ss_owner_hint_t;
+typedef uint16_t ss_owner_entry_t;
+#define SS_OWNER_HINT_SLOT_COUNT (1u << SS_OWNER_SLOT_BITS)
+#else
+#if SS_OWNER_SLOTS <= SS_OWNER_SHORT_SLOTS
+typedef uint16_t ss_owner_hint_t;
+#else
+typedef uint32_t ss_owner_hint_t;
+#endif
+typedef ss_owner_hint_t ss_owner_entry_t;
+#define SS_OWNER_HINT_SLOT_COUNT SS_OWNER_SLOTS
+#endif
+_Static_assert((uint64_t)SS_OWNER_HINT_SLOT_COUNT * SS_OWNER_PRIORITIES <= UINT64_C(0x100000000),
+               "every slot and priority pair must fit an outbox entry");
+/* Written only by its source. The low bits hold the slot. The rest hold
+ * the complete priority, so the receiver drains higher hints first. */
 struct ss_owner_outbox {
-    _Alignas(SS_CACHE_LINE) _Atomic uint16_t entry[SS_OWNER_RING];
+    _Alignas(SS_CACHE_LINE) _Atomic ss_owner_entry_t entry[SS_OWNER_RING];
 };
 _Static_assert(sizeof(struct ss_owner_inbox) == SS_CACHE_LINE &&
-               sizeof(struct ss_owner_outbox) == SS_CACHE_LINE, "one line each");
+               sizeof(struct ss_owner_outbox) == SS_OWNER_RING * sizeof(ss_owner_entry_t),
+               "outbox cache lines belong to one publisher");
+#ifdef SS_OWNER_RUNTIME_STORAGE
+struct ss_owner_wide_outbox {
+    _Alignas(SS_CACHE_LINE) _Atomic uint32_t entry[SS_OWNER_RING];
+};
+#endif
 /* Cache-line groups. The first group and the detached group belong to the
  * owner alone. Publishers write the inbox, their own outbox and, only when
  * that is full, the spill bitmap; the owner writes consumed, which a source
@@ -74,16 +111,25 @@ _Static_assert(sizeof(struct ss_owner_inbox) == SS_CACHE_LINE &&
  * fetch back. */
 struct ss_owner {
     /* A local wake and a selection read the current task, the bitmap and one
-     * FIFO. The FIFOs are stored highest priority first, so the highest three
+     * FIFO. The FIFOs are stored highest priority first, so the top priorities
      * share the first line with current and the bitmap; use ss_owner_ready(). */
     _Alignas(SS_CACHE_LINE) struct ss_owner_task *current;
     uint32_t ready_bitmap;
     struct ss_owner_fifo ready_by_rank[SS_OWNER_PRIORITIES];
     struct ss_owner_inbox inbox;
     struct ss_owner_outbox outbox[SS_OWNER_SOURCES];
-    _Alignas(SS_CACHE_LINE) _Atomic uint64_t spill[SS_OWNER_PRIORITIES][2];
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    struct ss_owner_wide_outbox *wide_outbox; /* Only an image beyond the compact encoding needs this. */
+    _Atomic uint64_t *spill[SS_OWNER_PRIORITIES];
+#else
+    _Alignas(SS_CACHE_LINE) _Atomic uint64_t spill[SS_OWNER_PRIORITIES][SS_OWNER_WORDS];
+#endif
     _Alignas(SS_CACHE_LINE) _Atomic uint16_t consumed[SS_OWNER_SOURCES];
-    _Alignas(SS_CACHE_LINE) uint64_t detached[SS_OWNER_PRIORITIES][2];
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    _Alignas(SS_CACHE_LINE) uint64_t *detached[SS_OWNER_PRIORITIES];
+#else
+    _Alignas(SS_CACHE_LINE) uint64_t detached[SS_OWNER_PRIORITIES][SS_OWNER_WORDS];
+#endif
     unsigned cursor[SS_OWNER_PRIORITIES];
     uint16_t taken[SS_OWNER_SOURCES]; /* owner's copy of consumed */
     uint32_t spilled_seen;

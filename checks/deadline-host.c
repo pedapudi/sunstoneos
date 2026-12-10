@@ -7,6 +7,7 @@
  * needs the common code's fixed owner slots empty. Selected-port compilation is a
  * separate check, not a timing measurement. */
 #include <assert.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include "host_rtos.h"
@@ -72,6 +73,40 @@ static void deliver_kick(void *unused){(void)unused;host_deadline_deliver_kick()
 _Static_assert(SUNSTONE_DEADLINE_SLOTS>=3,"The race fixture uses two initial owners and the indexed owner");
 static volatile int admitted[SUNSTONE_DEADLINE_SLOTS-1u];
 static void admit(void *index){admitted[(uintptr_t)index]=sunstone_deadline_register();vTaskSuspend(NULL);}
+static volatile int worker_done;
+static bool local_worker;
+static unsigned local_takes;
+uint64_t sunstone_deadline_counter(uint64_t until)
+{return local_worker?until*24:UINT64_MAX;}
+int ss_kernel_notify_take_until(UBaseType_t index,uint64_t until)
+{
+    assert(local_worker&&index==0&&until>host_time_us()*24);
+    ++local_takes;
+    return 1;
+}
+static void unregistered_worker(void *unused)
+{
+    (void)unused;
+    TaskHandle_t self=xTaskGetCurrentTaskHandle();
+    const uint64_t until=host_time_us()+200;
+    const unsigned fires=timer_fires;
+    host_irq_at(until-100,hint,self);
+    assert(sunstone_deadline_task_wait_until(until)==SUNSTONE_DEADLINE_NOTIFIED);
+    assert(host_time_us()==until-100);
+    assert(sunstone_deadline_task_wait_until(until)==SUNSTONE_DEADLINE_EXPIRED);
+    assert(host_time_us()>=until&&!sunstone_deadline_owner_slot(self));
+    assert(timer_fires==fires);
+    local_worker=true;
+    xTaskNotifyGive(self);
+    uint64_t now=host_time_us();
+    assert(sunstone_deadline_task_wait_until(now-1)==SUNSTONE_DEADLINE_EXPIRED);
+    assert(sunstone_deadline_task_wait_until(now)==SUNSTONE_DEADLINE_EXPIRED);
+    assert(!local_takes&&ulTaskNotifyTake(pdTRUE,0)==1&&host_time_us()==now);
+    assert(sunstone_deadline_task_wait_until(now+1)==SUNSTONE_DEADLINE_NOTIFIED&&local_takes==1);
+    local_worker=false;
+    worker_done=1;
+    vTaskSuspend(NULL);
+}
 /* Another task writes the first owner's task-local pointer, here to the second owner's slot. */
 static void *intruder_value;
 static void intruder(void *unused){(void)unused;vTaskSetThreadLocalStoragePointer(t1,SUNSTONE_DEADLINE_TLS,intruder_value);vTaskSuspend(NULL);}
@@ -159,6 +194,10 @@ static void runtime_cases(void *unused)
     assert(host_task_create("overflow",admit,(void *)(uintptr_t)available,3));
     for(unsigned i=0;i<available;++i)assert(admitted[i]==1);
     assert(admitted[available]==0);
+    /* Every recorded slot is held. The CPU0 worker still takes its event
+     * and a finite timeout, with no slot or compare publication. */
+    assert(host_task_create("worker",unregistered_worker,NULL,3));
+    while(!worker_done)vTaskDelay(1);
     assert(!host_critical_depth());
     puts("PASS deadline arm, notification-before-sleep, exact expiry, cancellation, simultaneous owners, task-handle identity, slot bound once through the task-local pointer, a foreign pointer refused, fixed admission, owner progress, and an owner whose waits use index 2 neither ended nor emptied by an index-0 input");
 }
