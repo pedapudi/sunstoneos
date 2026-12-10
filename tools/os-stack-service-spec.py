@@ -17,6 +17,10 @@ QUIESCE = 'apps/os/quiesce.c'
 SOCKRING = 'network/sockring.c'
 NET = 'network/net.c'
 RETURN = 'apps/os/cpu-return.c'
+LARGE_LOAD = 'apps/os/large_load.c'
+LARGE_SD = 'apps/os/large_sd.c'
+SD_OWNER = 'apps/os/sd_owner.c'
+FAT32 = 'drivers/storage/fat32_ro.c'
 
 REGISTRATIONS = {
     'os_quiesce_register': r'\bos_quiesce_register\(\s*&(\w+)\s*\)',
@@ -111,6 +115,49 @@ def service_callbacks(image, root):
     }
 
 
+def storage_callbacks(image, root):
+    """Find the loader's linked card provider and the sink it passes to FAT32."""
+    loader = (root / LARGE_LOAD).read_text()
+    sink = re.findall(r'struct fat32_sink sink\s*=\s*\{\s*NULL,\s*(\w+)\s*\}', loader)
+    if len(sink) != 1 or 'struct fat32_device dev = d->sync;' not in loader:
+        return {}
+    provider = image.functions[image.target('os_large_device')]
+    origin = LOCATION.fullmatch(image.location(provider.address))
+    file = Path(provider.file or (origin[1] if origin else '')).name
+    instructions = [(insn.mnemonic, insn.op_str) for insn in image.instructions(provider)]
+    if instructions == [('mov', 'x0, xzr'), ('ret', '')]:
+        # With a null provider, the loader cannot enter a card path.
+        read, submit, poll = [], [], []
+    else:
+        file = next((candidate for candidate in (LARGE_SD, SD_OWNER) if Path(candidate).name == file), None)
+        if not file:
+            return {}
+        source = (root / file).read_text()
+        registration = re.findall(
+            r'\(struct os_large_device\)\s*\{\s*\{\s*NULL,\s*(\w+),[^}]+\},'
+            r'\s*\{\s*NULL,\s*(\w+),\s*(\w+)\s*\}', source)
+        if len(registration) != 1:
+            return {}
+        read, submit, poll = ([label(image, function, Path(file))] for function in registration[0])
+
+    # Only the loader may forward these bindings to the linked FAT32 library.
+    library = {image.target(name) for name in ('fat32_mount', 'fat32_stream') if name in image.names}
+    for function in image.functions.values():
+        if Path(function.file).name == Path(LARGE_LOAD).name or Path(function.file).name == Path(FAT32).name:
+            continue
+        for instruction in image.instructions(function):
+            if CS_GRP_CALL in instruction.groups or CS_GRP_JUMP in instruction.groups:
+                operand = instruction.operands[-1]
+                if operand.type == ARM64_OP_IMM and operand.imm in library:
+                    return {}
+    consume = [label(image, sink[0], Path(LARGE_LOAD))]
+    return {
+        LARGE_LOAD: {r'->sync\.read\(': read, r'->async\.submit\(': submit, r'->async\.poll\(': poll,
+                     r'->consume\(': consume},
+        FAT32: {r'->device\.read\(': read, r'\ba->submit\(': submit, r'\ba->poll\(': poll, r'->consume\(': consume},
+    }
+
+
 def service_site(root, error):
     match = CALL.match(error)
     if not match:
@@ -124,8 +171,9 @@ def service_site(root, error):
 
 def complete_service_spec(image, spec, depths, *, root=ROOT):
     """Add the registrations used at unresolved linked service call sites."""
-    files = {source: (root / source).read_text().splitlines() for source in (LOCKS, QUIESCE, SOCKRING, NET)}
+    files = {source: (root / source).read_text().splitlines() for source in (LOCKS, QUIESCE, SOCKRING, NET, LARGE_LOAD, FAT32)}
     callbacks = None
+    storage = None
     mappings = spec.setdefault('indirect', {})
     while True:
         report = depths(image, spec)
@@ -138,9 +186,15 @@ def complete_service_spec(image, spec, depths, *, root=ROOT):
             lines = files.get(filename, ())
             if not 0 < lineno <= len(lines):
                 continue
-            if callbacks is None:
-                callbacks = service_callbacks(image, root)
-            for field, targets in callbacks[filename].items():
+            if filename in (LARGE_LOAD, FAT32):
+                if storage is None:
+                    storage = storage_callbacks(image, root)
+                registrations = storage.get(filename, {})
+            else:
+                if callbacks is None:
+                    callbacks = service_callbacks(image, root)
+                registrations = callbacks[filename]
+            for field, targets in registrations.items():
                 if re.search(field, lines[lineno - 1]) and offset not in mappings.setdefault(caller, {}):
                     mappings[caller][offset] = sorted(targets)
                     resolved = True
