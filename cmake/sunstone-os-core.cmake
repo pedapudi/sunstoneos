@@ -202,7 +202,8 @@ if(SUNSTONE_A733_OS_RADIO_SCAN)
   list(APPEND os_added apps/os/radio_scan.c apps/os/ce_probe.c)
   # The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).
   # It is in every radio station image; a session that declares the bluetooth device starts it.
-  list(APPEND os_added apps/os/bluetooth.c drivers/bluetooth/bt_h4.c drivers/bluetooth/bt_hci.c drivers/bluetooth/bt_le.c)
+  list(APPEND os_added apps/os/bluetooth.c drivers/bluetooth/bt_h4.c drivers/bluetooth/bt_hci.c drivers/bluetooth/bt_le.c
+    drivers/bluetooth/bt_unique.c drivers/bluetooth/bt_gatt.c)
   # The data stage's measurement peer (tools/lan_peer.py) is found by a UDP broadcast. Some access points drop
   # broadcasts between stations; a build for such a network names the peer's IPv4 address here, and each second ask
   # goes to it. Leave it empty in any build whose image is kept or shared: the address is the local network's.
@@ -464,7 +465,6 @@ if(NOT SUNSTONE_TLBI_ISSUER STREQUAL "")
 endif()
 set(SUNSTONE_PULL_MOVES_PER_PASS 0 CACHE STRING "Idle-pull transfers one service pass may start (0 unlimited)")
 option(SUNSTONE_OWNER_COUNTERS "Count owner-work drains and time the phases of the wake path (measurement)" OFF)
-option(SUNSTONE_OBJECT_TRACE "Record who waits for and who holds the kernel object locks, by object and call site (measurement)" OFF)
 option(SUNSTONE_IRQ_COUNT "Count interrupts per core and interrupt ID (measurement)" OFF)
 if(SUNSTONE_PMU_RESULT AND (NOT SUNSTONE_IRQ_COUNT OR NOT SUNSTONE_PMU_ACCOUNT))
   message(FATAL_ERROR "SUNSTONE_PMU_RESULT requires SUNSTONE_IRQ_COUNT=ON and SUNSTONE_PMU_ACCOUNT=ON")
@@ -498,8 +498,8 @@ foreach(service audio headset gpu npu radio video-core video-decode video-encode
     if(service STREQUAL "audio" AND source MATCHES "/(apps/os/audio\\.c|drivers/audio/|drivers/dma/|platform/a733/dma[^/]*)")
       set(selected TRUE)
     elseif(service STREQUAL "headset" AND source MATCHES "/(apps/os/headset\\.c|apps/bluetooth/|drivers/bluetooth/|drivers/uart/a733_uart_platform|bluetooth/|sbc/)")
-      # The radio station's Bluetooth controller service keeps the H4 transport and HCI worker in the core.
-      if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND source MATCHES "/drivers/bluetooth/bt_(h4|hci|le)\\.c$"))
+      # The radio station's Bluetooth controller service keeps the H4 transport, the HCI worker, the LE links, the GATT client and the scan duplicate filter in the core.
+      if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND source MATCHES "/drivers/bluetooth/bt_(h4|hci|le|unique|gatt)\\.c$"))
         set(selected TRUE)
       endif()
     elseif(service STREQUAL "gpu" AND source MATCHES "/(apps/os/gpu\\.c|drivers/gpu/pvr_|drivers/gpu/a733_gpu_(power|platform|performance)|platform/a733/gpu_(reserved|mimus|compute_reserved|graphics_memory|memory|vm_memory|backend)|gpu-firmware\\.S)")
@@ -571,19 +571,20 @@ endif()
 add_library(sunstone-a733-os-sd OBJECT EXCLUDE_FROM_ALL "${os_root}/apps/os/large_sd.c")
 target_link_libraries(sunstone-a733-os-sd PRIVATE sunstone-os-settings)
 list(APPEND os_external_inputs "${os_root}/apps/os/large_sd.c")
-# The SSH service (apps/os/ssh.c) with its engine (network/ssh) and Monocypher's primitives, pinned in sources.lock.json
-# (python3 tools/fetch-sources.py monocypher). An image links it when its application lists sunstone-a733-os-ssh in
+# The SSH service (apps/os/ssh.c) with its engine (network/ssh), Monocypher's primitives, pinned in sources.lock.json
+# (python3 tools/fetch-sources.py monocypher), and libcrux's ML-KEM-768 (third_party/libcrux-mlkem768). An image links it when its application lists sunstone-a733-os-ssh in
 # LIBRARIES; the definition puts its start entry in the image's tables (apps/os/os-services.h).
 set(os_monocypher "${SUNSTONE_SOURCE_CACHE}/monocypher-4.0.2/src")
 if(EXISTS "${os_monocypher}/monocypher.c")
   set(os_ssh_sources apps/os/ssh.c network/ssh/ssh_transport.c network/ssh/ssh_auth.c network/ssh/ssh_channel.c
-    network/ssh/ssh_commands.c network/ssh/ssh_crypto.c network/ssh/ssh_sftp.c network/ssh/ssh_drbg.c)
+    network/ssh/ssh_commands.c network/ssh/ssh_crypto.c network/ssh/ssh_sftp.c network/ssh/ssh_drbg.c
+    network/ssh/ssh_mlkem.c)
   list(TRANSFORM os_ssh_sources PREPEND "${os_root}/")
   list(APPEND os_ssh_sources "${os_monocypher}/monocypher.c" "${os_monocypher}/optional/monocypher-ed25519.c")
   add_library(sunstone-a733-os-ssh OBJECT EXCLUDE_FROM_ALL ${os_ssh_sources})
   target_link_libraries(sunstone-a733-os-ssh PRIVATE sunstone-os-settings)
   target_include_directories(sunstone-a733-os-ssh PRIVATE "${os_root}/network" "${os_root}/network/ssh"
-    "${os_monocypher}" "${os_monocypher}/optional")
+    "${os_root}/third_party/libcrux-mlkem768" "${os_monocypher}" "${os_monocypher}/optional")
   target_compile_definitions(sunstone-a733-os-ssh PRIVATE SUNSTONE_A733_OS_SSH=1 INTERFACE SUNSTONE_A733_OS_SSH=1)
   list(APPEND os_external_inputs ${os_ssh_sources})
 endif()
@@ -709,9 +710,6 @@ if(SUNSTONE_LOCK_PREWAIT)
   target_link_options(sunstone-a733-os-core PRIVATE -Wl,--wrap=uxPortSetInterruptMask -Wl,--wrap=vTaskEnterCritical -Wl,--wrap=vTaskSuspendAll)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_PREWAIT_DEPTH=${SUNSTONE_PREWAIT_DEPTH}u SUNSTONE_PREWAIT_US=${SUNSTONE_PREWAIT_US}u)
   set_source_files_properties("${os_root}/runtime/lock_prewait.c" PROPERTIES COMPILE_OPTIONS -mgeneral-regs-only)
-endif()
-if(SUNSTONE_OBJECT_TRACE)
-  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_OBJECT_TRACE=1)
 endif()
 # NPU memory measurements. SUNSTONE_NPU_TENSOR_PAGE_SHIFTS lists the NPU MMU page of each slot's read and write buffers, slot
 # 0 first, as 12, 16 or 20 separated by commas (drivers/npu/a733_npu_runtime.c); SUNSTONE_NPU_TRAFFIC_COUNTERS reads the NPU's

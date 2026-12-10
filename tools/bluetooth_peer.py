@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
-"""This host's Bluetooth adapter as the peer of one bluetooth-check run (apps/bluetooth-check, stage 3 of
-docs/designs/bluetooth-bringup.md).
+"""This host's Bluetooth adapter as the peer of one bluetooth-check run (apps/bluetooth-check; stage 3 of
+docs/designs/bluetooth-bringup.md and step 1 of docs/designs/bluetooth-le-api.md).
 
-The peer draws a fresh random 128-bit service UUID, a characteristic UUID and a 16-byte value, and writes them as the
-run's 48-byte input (UUIDs little-endian, as ATT carries them, then the value) to --input. Through BlueZ's D-Bus API it
-then registers one GATT application with that primary service and one readable characteristic holding the value, and
-one LE advertisement: connectable undirected (BlueZ type 'peripheral') listing only the service UUID, with no local
-name. The board finds the advertiser by the UUID, so no address appears in the run's configuration. The peer serves
-for --seconds, or until SIGINT or SIGTERM, then unregisters both and writes a JSON record to --record: the counts of
-characteristic reads and of connections and disconnections that BlueZ reported. The record holds no address or name,
-and the adapter's address and name are never read.
+The peer draws fresh random 128-bit UUIDs for a service and three characteristics and a 16-byte seed, and writes the
+run's 96-byte input to --input: the service, readable characteristic, seed, writable characteristic and notifying
+characteristic (UUIDs little-endian, as ATT carries them), then the number and length of the notifications, both
+16-bit little-endian, and 12 zero bytes. Through BlueZ's D-Bus API it then registers one GATT application with that
+primary service and its characteristics, and one LE advertisement: connectable undirected (BlueZ type 'peripheral')
+listing only the service UUID, with no local name. The board finds the advertiser by the UUID, so no address appears in
+the run's configuration.
+
+The readable characteristic holds a 300-byte value and the board expects a 200-byte write, both derived from the seed
+as apps/bluetooth-check/main.c derives them. Once the board subscribes to the notifying characteristic, the peer sends
+all its notifications at once: a 16-bit sequence number, then content derived from the seed and the number. The peer
+serves for --seconds, or until SIGINT or SIGTERM, then unregisters both and writes a JSON record to --record: the
+counts of reads, of writes and of writes that matched, of subscriptions and notifications sent, and of connections
+and disconnections that BlueZ reported. The record holds no address, name or value, and the adapter's address and
+name are never read.
 
 Run it with the system Python, which has dbus-python and PyGObject; no root is needed. Start it before the session is
 built, since the session carries the input's SHA-256:
@@ -45,6 +52,26 @@ ROOT = '/org/sunstoneos/bluetooth_peer'
 # a peripheral waiting for a connection; BlueZ's own default is 1.28 s. A board scan of 10.24 s then sees about 100
 # advertising events, enough that the passive scan's channel cycling does not miss the peer.
 INTERVAL_MS = 100
+# More notifications than the board's 64 event entries, so that the board's hold leaves some under flow control; each
+# fits one ATT PDU at the board's ATT_MTU of 247.
+NOTIFICATIONS = 100
+NOTIFICATION_BYTES = 200
+READ_BYTES = 300
+# The pause between the subscription's reply and the first notification; any pause after the reply serves.
+NOTIFY_DELAY_MS = 100
+WRITE_BYTES = 200
+
+
+def read_value(seed):
+    return bytes(seed[i % 16] ^ (i * 29 & 0xff) for i in range(READ_BYTES))
+
+
+def write_value(seed):
+    return bytes(seed[i % 16] ^ ((i * 13 + 7) & 0xff) for i in range(WRITE_BYTES))
+
+
+def notification(seed, sequence):
+    return sequence.to_bytes(2, 'little') + bytes((seed[i % 16] + sequence) & 0xff for i in range(2, NOTIFICATION_BYTES))
 
 
 def properties(interface, values):
@@ -69,26 +96,60 @@ class Advertisement(dbus.service.Object):
         pass
 
 
+CHARACTERISTIC = 'org.bluez.GattCharacteristic1'
+
+
 class Characteristic(dbus.service.Object):
-    def __init__(self, bus, path, service_path, characteristic, value, record):
-        self.path, self.service_path, self.characteristic = path, service_path, characteristic
-        self.value, self.record = value, record
+    """One characteristic: readable with a fixed value, writable with an expected value, or notifying."""
+
+    def __init__(self, bus, path, service_path, characteristic, flags, record, value=b'', expected=b'', seed=b''):
+        self.path, self.service_path, self.characteristic, self.flags = path, service_path, characteristic, flags
+        self.value, self.expected, self.seed, self.record = value, expected, seed, record
         super().__init__(bus, path)
 
     def values(self):
-        return {'org.bluez.GattCharacteristic1': {
+        return {CHARACTERISTIC: {
             'Service': dbus.ObjectPath(self.service_path), 'UUID': self.characteristic,
-            'Flags': dbus.Array(['read'], signature='s')}}
+            'Flags': dbus.Array(self.flags, signature='s')}}
 
     @dbus.service.method(PROPERTIES, in_signature='s', out_signature='a{sv}')
     def GetAll(self, interface):
         return self.values()[interface]
 
-    @dbus.service.method('org.bluez.GattCharacteristic1', in_signature='a{sv}', out_signature='ay')
+    @dbus.service.method(CHARACTERISTIC, in_signature='a{sv}', out_signature='ay')
     def ReadValue(self, options):
         self.record['reads'] += 1
         offset = int(options.get('offset', 0))
         return dbus.Array(self.value[offset:], signature='y')
+
+    @dbus.service.method(CHARACTERISTIC, in_signature='aya{sv}')
+    def WriteValue(self, value, options):
+        self.record['writes'] += 1
+        if int(options.get('offset', 0)) == 0 and bytes(value) == self.expected:
+            self.record['writes_matching'] += 1
+
+    @dbus.service.method(CHARACTERISTIC)
+    def StartNotify(self):
+        # The notifications go from the main loop after this call has replied, so they never depend on whether BlueZ
+        # records the board's subscription before or after the reply.
+        self.record['subscriptions'] += 1
+        GLib.timeout_add(NOTIFY_DELAY_MS, self.notify_all)
+
+    def notify_all(self):
+        # Every notification at once: BlueZ queues them, and the board's flow control paces them.
+        for sequence in range(NOTIFICATIONS):
+            value = dbus.Array(notification(self.seed, sequence), signature='y')
+            self.PropertiesChanged(CHARACTERISTIC, {'Value': value}, [])
+            self.record['notifications_sent'] += 1
+        return False
+
+    @dbus.service.method(CHARACTERISTIC)
+    def StopNotify(self):
+        self.record['unsubscriptions'] += 1
+
+    @dbus.service.signal(PROPERTIES, signature='sa{sv}as')
+    def PropertiesChanged(self, interface, changed, invalidated):
+        pass
 
 
 class Service(dbus.service.Object):
@@ -132,18 +193,27 @@ def main(argv=None):
     parser.add_argument('--seconds', type=int, default=1800, help='how long to serve (the run waits in the queue first)')
     args = parser.parse_args(argv)
 
-    service, characteristic = str(uuid.uuid4()), str(uuid.uuid4())
-    value = secrets.token_bytes(16)
-    args.input.write_bytes(uuid.UUID(service).bytes[::-1] + uuid.UUID(characteristic).bytes[::-1] + value)
-    record = {'reads': 0, 'connections': 0, 'disconnections': 0, 'advertised': False, 'served': False}
+    service, readable, writable, notifying = (str(uuid.uuid4()) for _ in range(4))
+    seed = secrets.token_bytes(16)
+
+    def little(text):
+        return uuid.UUID(text).bytes[::-1]
+    args.input.write_bytes(little(service) + little(readable) + seed + little(writable) + little(notifying) +
+                           NOTIFICATIONS.to_bytes(2, 'little') + NOTIFICATION_BYTES.to_bytes(2, 'little') + bytes(12))
+    record = {'reads': 0, 'writes': 0, 'writes_matching': 0, 'subscriptions': 0, 'unsubscriptions': 0,
+              'notifications_sent': 0, 'connections': 0, 'disconnections': 0, 'advertised': False, 'served': False}
 
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SystemBus()
     adapter = adapter_path(bus)
     loop = GLib.MainLoop()
     service_object = Service(bus, ROOT + '/service0', service)
+    base = ROOT + '/service0/char'
     objects = [service_object,
-               Characteristic(bus, ROOT + '/service0/char0', service_object.path, characteristic, value, record)]
+               Characteristic(bus, base + '0', service_object.path, readable, ['read'], record, value=read_value(seed)),
+               Characteristic(bus, base + '1', service_object.path, writable, ['write'], record,
+                              expected=write_value(seed)),
+               Characteristic(bus, base + '2', service_object.path, notifying, ['notify'], record, seed=seed)]
     application = Application(bus, objects)
     advertisement = Advertisement(bus, ROOT + '/advertisement0', service)
     gatt = dbus.Interface(bus.get_object(BLUEZ, adapter), 'org.bluez.GattManager1')
