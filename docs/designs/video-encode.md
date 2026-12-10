@@ -183,13 +183,17 @@ and the prediction then gets the measured DC rule as a stated, tested model of t
 `ss_video_encode_open_stream` reserves one application-mapped record for each submitted and unreaped picture the client declares.
 `ss_video_encode_submit` and `ss_video_encode_reap` use this queue. Each record contains a request and its answer.
 The owner copies a request into private memory before resolving its addresses. It needs two private records to overlap
-one JPEG picture's preparation with the preceding picture's encode. `ss_video_encode_picture` submits and reaps one picture.
+one JPEG picture's preparation with the preceding picture's encode. The owner prepares a successor during an active encode
+only when their output spans are disjoint. Applications keep output spans separate until reaping their answers.
+`ss_video_encode_picture` submits and reaps one picture.
 
 `ss_video_encode_submit_until` and `ss_video_encode_picture_until` take an absolute deadline in counter microseconds.
 The plain calls use the session's application finish time. Returning sessions limit the deadline to the CPU return cutoff
 so that the encoder and its mappings can still be closed after a fault. A resident application without a finish time
 supplies an explicit deadline. The owner uses each picture's deadline for the queued work, register accesses, interrupt
 wait and result publication. If a queued picture expires before it starts, the owner reports the refusal and leaves the encoder open.
+If a return starts while a picture is in flight, the supervisor wakes the encoder owner. The owner shortens the wait to preserve
+the time for closing the encoder.
 
 The owner maps each application region once for the device. Every picture's extents are page aligned.
 The owner cleans the input cache lines and cleans and invalidates the output cache lines by range.

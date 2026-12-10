@@ -47,7 +47,8 @@ int ss_video_encode_open_stream(const struct ss_video_encode_stream_config *conf
 /* Default configuration used by ss_video_encode_open. */
 #define SS_VIDEO_ENCODE_QUEUE 4u
 int ss_video_encode_open(void);
-/* Close: module gate, bus gate, reset, then the encoder's PLL disabled; the domain stays ON. */
+/* Reap every submitted picture before close to collect all answers. An early close may abandon work that has yet to
+ * start. Published answers remain available through reap. */
 int ss_video_encode_close(void);
 /* One baseline JPEG picture (4:2:0) from input_bytes bytes at input_offset of the large region input_region, written as a
  * complete JFIF file at output_offset of the writable large region output_region, which must hold output_bytes in whole pages.
@@ -98,9 +99,9 @@ int ss_video_encode_picture_until(const struct ss_video_encode_job *job, uint64_
 /* A stream of pictures on one open. submit queues a picture when the number outstanding is below the declared capacity:
  * 1 queued, 0 queue full (reap, or wait, and repeat), -1 refused. The owner encodes them in order and overlaps its work on one
  * with the device's encode of the next. reap copies the oldest finished picture's answer into out: 1 encoded, 0 none yet,
- * -1 that picture was refused or failed (ss_video_encode_fault names why). One task submits and reaps. ss_video_encode_jpeg is
- * one picture through the same queue. All of a stream's pictures use the same two large regions (picture and output), mapped
- * for the device whole on the first. */
+ * -1 that picture was refused or failed (ss_video_encode_fault names why). One task submits and reaps.
+ * All pictures use the same two large regions, one for input and one for output. Keep each submitted input immutable and
+ * give each outstanding picture a disjoint output span until it is reaped. */
 int ss_video_encode_submit(const struct ss_video_encode_job *job);
 /* Absolute counter microseconds for the queued picture, hardware completion
  * and result. Zero selects the application's finish time, which also bounds an

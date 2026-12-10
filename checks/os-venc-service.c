@@ -53,6 +53,8 @@ int board_live(void *p){(void)p;return live;}
 const struct ss_grant *ss_grant(void){
     static struct ss_grant g={.devices=SS_DEVICE_VIDEO_ENCODE,.finish_by_us=900000000u};return &g;}
 unsigned board_session_lifetime(void){return A733_LIFETIME_RETURN;}
+static uint64_t model_return_deadline;
+uint64_t os_cpu_return_deadline_us(void){return model_return_deadline;}
 uint64_t ss_counter_ticks(void){return host_counter();}
 int os_quiesce_register(struct os_quiesce *q){(void)q;return 1;}
 int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller){(void)q;(void)caller;printf("quiesce fault site %#x value %#x\n",site,value);return 0;}
@@ -300,6 +302,27 @@ static void test(void *arg){
         CHECK(result==-1&&triggers==before&&ss_video_encode_fault(&step,NULL)==1&&step==VE_STEP_ENCODE_OUTPUT);
         struct ss_video_encode_job j=job(6,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==-1);
         CHECK(app_call(ss_video_encode_close)==1&&model_closes==1);
+    }else if(!strcmp(name,"jpeg-alias")){
+        struct ss_video_encode_job first=job(0,640,480,SS_VIDEO_CODEC_JPEG,SS_VIDEO_ENCODE_HASH);
+        struct ss_video_encode_job next=job(1,320,240,SS_VIDEO_CODEC_JPEG,0);
+        next.output_offset=first.output_offset;
+        fill(0,640,480,10);
+        fill(1,320,240,11);
+        CHECK(ss_video_encode_submit(&first)==1&&ss_video_encode_submit(&next)==1);
+        struct ss_video_encode_done d;
+        int q;
+        do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
+        CHECK(q==1&&d.sequence==0&&d.output_bytes==A733_JPEG_ENCODE_HEADER_BYTES+202u);
+        uint8_t file[A733_JPEG_ENCODE_HEADER_BYTES+202u],expected[32];
+        a733_jpeg_encode_header_build(file,640,480,75);
+        memset(file+A733_JPEG_ENCODE_HEADER_BYTES,0x55,200u);
+        file[A733_JPEG_ENCODE_HEADER_BYTES]=10;
+        file[sizeof file-2]=0xff;
+        file[sizeof file-1]=0xd9;
+        storage_digest_bytes(file,sizeof file,expected);
+        CHECK(!memcmp(expected,d.sha256,sizeof expected));
+        do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
+        CHECK(q==1&&d.sequence==1&&app_call(ss_video_encode_close)==1);
     }else if(!strcmp(name,"queue")){
         CHECK(queue_bytes==5*sizeof(struct ve_record)&&(void *)ve.queue!=(void *)ve.work);
         struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_JPEG,0);
@@ -353,6 +376,23 @@ static void test(void *arg){
         while((s=quiesce_step(&q))==OS_QUIESCE_PENDING){CHECK(++passes<200);vTaskDelay(1);}
         CHECK(s==OS_QUIESCE_DONE&&model_closes==1&&!model_close_faulted&&detached);
         CHECK(atomic_load(&ve.dev.phase)==OS_DEVICE_CLOSED);
+    }else if(!strcmp(name,"quiesce-active")){
+        withhold_from=1;
+        fill(0,640,480,10);
+        const struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_JPEG,0);
+        CHECK(ss_video_encode_submit(&j)==1);
+        while(!triggers)vTaskDelay(1);
+        const uint64_t begin=sunstone_deadline_now_us();
+        model_return_deadline=begin+VE_LIFECYCLE_US+2000u;
+        struct os_quiesce q={0};
+        enum os_quiesce_result state;
+        while((state=quiesce_step(&q))==OS_QUIESCE_PENDING){
+            CHECK(sunstone_deadline_now_us()<model_return_deadline);
+            vTaskDelay(1);
+        }
+        struct ss_video_encode_done d;
+        CHECK(state==OS_QUIESCE_DONE&&model_closes==1&&model_close_faulted);
+        CHECK(ss_video_encode_reap(&d)==-1);
     }else if(!strcmp(name,"quiesce-fault")){
         withhold_from=2;
         for(unsigned k=0;k<2;++k){fill(k,640,480,(uint8_t)(10+k));struct ss_video_encode_job j=job(k,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit_until(&j,sunstone_deadline_now_us()+10000u)==1);}
