@@ -11,6 +11,11 @@
 #include "boot.h"
 #include "a733_smp_placement.h"
 #include "sunstone_crumb.h"
+#ifdef SUNSTONE_SYSINFO
+#include "os_obs_devices.h"
+#include "ss_account.h"
+#include "sunstone_accel_obs.h"
+#endif
 #include <string.h>
 #ifdef OS_RECOGNITION_CORE
 /* The GPU build's recognition core comes from cmake/a733-os.cmake. */
@@ -43,6 +48,15 @@ int board_application_start(void)
     /* The returning lifetime's per-core terminal tasks (apps/os/cpu-return.c). */
     if(os_returning()&&!os_cpu_return_start()){
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffe,(const void *)os_cpu_return_start);return 0;}
+#ifdef SUNSTONE_SYSINFO
+    /* Grants and start entries now describe the devices and tasks present in this image. */
+    if(!os_obs_devices_start()){
+        board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffd,(const void *)os_obs_devices_start);return 0;}
+    if(!os_obs_accels_start()){
+        board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffc,(const void *)os_obs_accels_start);return 0;}
+    if(ss_account_start()!=0){
+        board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffb,(const void *)ss_account_start);return 0;}
+#endif
     return 1;
 }
 /* The admitted session, validated in full: the sealed copy, the board prefix the EL3 contract bound, the service

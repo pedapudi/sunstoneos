@@ -2,6 +2,9 @@
  * USB, capture, thermal and clock service tasks. */
 #include "os.h"
 #include "application.h"
+#ifdef SUNSTONE_SYSINFO
+#include "sunstone_obs_owner.h"
+#endif
 #include "os-task.h"
 #include "os_space.h"
 #include "sunstone_notify.h"
@@ -767,6 +770,9 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     /* The Wi-Fi credential does not leave RAM here: the wipe's cache maintenance (dc civac) traps at EL0, where
      * this task runs. The radio owner and the return supervisor, both EL1, wipe once os_application_finished()
      * holds (os_wifi_credential_poll); board_fail wipes directly only from EL1. */
+#ifdef SUNSTONE_SYSINFO
+    os_obs_app_end();
+#endif
     /* Admission wrote the record's header (os_result_memory). */
     struct ss_result *r=published;
     r->payload_bytes=bytes;if(bytes)memcpy(r+1,data,bytes);

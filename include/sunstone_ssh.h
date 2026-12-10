@@ -40,6 +40,13 @@ struct ss_ssh {
      * the service until ss_ssh_stop returns. */
     unsigned files;
     size_t file_buffer_bytes;
+    /* Per-channel editor history and the interval for periodic commands, in bytes and microseconds. */
+    size_t history_bytes;
+    uint64_t refresh_us;
+    /* Interpreter memory reserved when the service starts. Set all three to zero to omit the interpreter. */
+    size_t python_heap_bytes, python_stack_bytes, python_ring_bytes;
+    /* A returning application's main task can accept a request to drain the service and finish. */
+    unsigned allow_restart;
 };
 #define SS_SSH_ANNOUNCE_MAGIC "sunstone-ssh"
 #define SS_SSH_ANNOUNCE_BYTES (sizeof(SS_SSH_ANNOUNCE_MAGIC) - 1u + 8u + 2u + 32u)
@@ -54,6 +61,8 @@ int ss_ssh_serve(const struct ss_ssh *config);
  * mounted volume is unmounted, its free-space hint and clean flag written. 1 when that succeeded, 0 when the unmount
  * failed or nothing was served. An application that gave the service the card calls it before ss_storage_close. */
 int ss_ssh_stop(void);
+/* True after an authenticated reboot command requests the returning application's normal finish path. */
+int ss_ssh_restart_requested(void);
 
 /* One run of an application command. Its bytes move on two rings in the memory the accepting task gives: the input
  * ring holds what the client sent and the command has not read, the output ring what the command wrote and the client
