@@ -1,0 +1,492 @@
+/* Bluetooth controller service, linked into an image built with SUNSTONE_A733_OS_BLUETOOTH and started when the session
+ * grants the radio (docs/designs/bluetooth-bringup.md). The AIC8800D80's
+ * Bluetooth controller is reached over UART1 with H4 framing at 1,500,000 baud and RTS/CTS; the radio's SDIO firmware
+ * load already configured it (drivers/net/aic8800_firmware.c, mode record). The module has one owner, the radio owner
+ * task: this service runs on that task as the module's second client, through os_bluetooth_poll and
+ * os_bluetooth_next_deadline, which the patched main.c calls on every pass of the owner loop.
+ *
+ * Once the radio session reports its firmware started with the Bluetooth patch applied, the service takes the UART1
+ * clock lease, the pins PG6..PG9 (UART1, function 2), PM3 (host wakes Bluetooth, output) and PM4 (Bluetooth wakes host,
+ * input), brings UART1 out of reset at 8N1 with automatic RTS/CTS and empties its FIFOs, as hciattach does before its
+ * first command. PM3 is held low for 20 ms and then high, as the vendor's sleep driver starts (aic8800_btlpm.c:600-606),
+ * and stays high while the port is open. The existing H4 transport and HCI worker (drivers/bluetooth) then run in their
+ * interrupt mode: INTID 35 masks itself and notifies the radio owner, the owner steps the worker until it stops making
+ * progress and rearms the line. Nothing polls: the owner's wait includes the PM3 gap and the HCI command deadline.
+ *
+ * The worker sends Reset and five identification reads. The result is published to the application through
+ * ss_bluetooth_status. On return the service closes before the radio shuts the module down (os_bluetooth_closed, which
+ * apps/os/radio.c waits for): the line masked, the FIFOs drained, UART1 in reset and gated, PM3 low, the pins and the
+ * clock returned. A failure closes the port the same way and reports the first failed step. */
+#include "os.h"
+#include "application.h"
+#include "quiesce.h"
+#include "../board/application.h"
+#include "a733_uart.h"
+#include "a733_uart_bus.h"
+#include "a733_clock_reference.h"
+#include "a733_platform_locks.h"
+#include "a733_mmio.h"
+#include "a733_pins.h"
+#include "gicv3_spi.h"
+#include "bt_hci.h"
+#include "sunstone_crumb.h"
+#include "sunstone_deadline.h"
+#include <stdatomic.h>
+#include <string.h>
+
+#define GICD UINT32_C(0x03400000)
+#define CCU UINT32_C(0x02002000)
+#define OSC UINT32_C(0x07090160)
+#define PORT 1u
+#define CLOCK_HZ 24000000u
+/* aic_bsp_driver.h:415 (AICBT_UART_BAUD_1_5M); 24 MHz / 16 with divisor 1, so the rate is exact. */
+#define BAUD 1500000u
+#define OWNER UINT64_C(0x4254554152543100)   /* "BTUART1" */
+#define CALL_US 20000u                       /* one driver call under the critical section */
+#define SETTLE_US 50000u                     /* open and close steps that settle in microseconds */
+#define LSR_TEMT 0x40u
+/* The vendor's sleep driver holds BT_WAKE deasserted for 20 ms before asserting it (aic8800_btlpm.c:600-606). */
+#define WAKE_GAP_US 20000u
+/* Linux's HCI_CMD_TIMEOUT (2 s) for each command and partial frame, and HCI_INIT_TIMEOUT (10 s) for the whole
+ * identification (include/net/bluetooth/hci.h:442-443 of the pinned source). */
+#define COMMAND_US 2000000u
+#define IDENTIFY_US 10000000u
+#define PM3 3u
+#define PM4 4u
+
+/* The first failed step, in ss_bluetooth_status.fault. */
+enum fault { F_NONE, F_RADIO, F_PARENT, F_CLOCK, F_GATE, F_PINS, F_RESET, F_BEGIN, F_FLUSH, F_WAKE, F_HCI_INIT, F_IRQ_ENABLE,
+    F_GIC, F_HCI, F_DEADLINE, F_RELEASE, F_CLOSE_GIC, F_CLOSE_LINE, F_CLOSE_GATE, F_CLOSE_PINS, F_CLOSE_CLOCK };
+enum phase { WAITING, WAKE_LOW, IDENTIFYING, OPEN, CLOSED, RETAINED };
+/* How far an open got, and so how far a close must go back. */
+enum stage { S_NONE, S_CLOCK, S_PINS, S_GATE, S_RESET, S_UART, S_IRQ };
+
+static struct {
+    enum phase phase;
+    enum stage stage;
+    struct a733_uart uart;
+    struct a733_clock_token clock;
+    struct a733_pin_lease_banked pins;
+    struct a733_pin_request_banked requests[6];
+    struct gicv3_spi gic;
+    struct bt_hci hci;
+    struct bt_h4_binding binding;
+    struct bt_h4_storage slots[4];
+    uint8_t packets[4][1024];
+    uint64_t wake_at, identify_by;
+    uint32_t inherited_parent;
+    atomic_uint pending, masked, live, closed, close_wanted;
+    _Atomic uint32_t state;
+    struct ss_bluetooth_status status;
+} bt={.gic={GICD,35}};
+
+static uint64_t now_us(void){return sunstone_deadline_now_us();}
+static uint64_t lease_now(void)
+{
+    uint64_t t=0;
+    return a733_counter_clock_now(&providers.shared.counter,&t)==1?t:0;
+}
+static uint32_t rd(uintptr_t a){return a733_mmio_read32_dsb_sy_both(a);}
+static void wr(uintptr_t a,uint32_t v){a733_mmio_write32_dsb_sy_both(a,v);}
+static int uart_read(void *c,uintptr_t a,uint32_t *v){(void)c;*v=rd(a);return 1;}
+static int uart_write(void *c,uintptr_t a,uint32_t v){(void)c;wr(a,v);return 1;}
+static int uart_now(void *c,uint64_t *t){(void)c;*t=now_us();return 1;}
+static const struct a733_uart_ops uart_ops={uart_read,uart_write,uart_now};
+/* The image selects the service; the session's radio grant starts it. */
+static int granted(void){const struct os_session *s=os_session_admitted();return s&&(s->granted&OS_GRANT_RADIO);}
+static int lock(uint64_t deadline)
+{return a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,deadline)==1;}
+static void unlock(void){a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);}
+static int update(uintptr_t a,uint32_t mask,uint32_t value)
+{
+    wr(a,(rd(a)&~mask)|(value&mask));
+    return (rd(a)&mask)==(value&mask);
+}
+/* Controller bits that settle within microseconds and raise no interrupt: short sleeps on the precise timer. The radio
+ * owner's wait takes notification index 0, which also carries the radio's own wake hints, so a hint that ends one of
+ * these sleeps is given back to the task for its next wait. */
+static void delay_us(uint64_t d)
+{
+    const uint64_t until=now_us()+d;
+    int notified=0;
+    while(now_us()<until)notified|=sunstone_deadline_wait_until(until)==SUNSTONE_DEADLINE_NOTIFIED;
+    if(notified)xTaskNotifyGive(xTaskGetCurrentTaskHandle());
+}
+static int settle(int (*condition)(void),uint64_t deadline)
+{
+    while(!condition()){if(now_us()>=deadline)return 0;delay_us(20);}
+    return 1;
+}
+static int configured(void)
+{
+    if(a733_uart_poll(&bt.uart)<0||bt.uart.state==A733_UART_FAULT)return 1;
+    return bt.uart.state==A733_UART_READY;
+}
+static int line_idle(void)
+{
+    uint32_t lsr=0;
+    if(a733_uart_line_status(&bt.uart,now_us()+CALL_US,&lsr)!=A733_UART_READY)return 1;
+    return (lsr&LSR_TEMT)!=0;
+}
+static int drained(void)
+{
+    const int s=a733_uart_poll(&bt.uart);
+    return s==A733_UART_DRAINED||s==A733_UART_FAULT||s<0;
+}
+static int gic_masked(void)
+{
+    int r=gicv3_spi_mask(&bt.gic);
+    for(unsigned tries=0;r==1&&tries<200;++tries){
+        r=gicv3_spi_masked(&bt.gic);
+        if(r==1)break;
+        if(r==0)delay_us(10);
+    }
+    return r==1;
+}
+static void publish(uint32_t state)
+{
+    atomic_store_explicit(&bt.state,state,memory_order_release);
+    os_application_wake_main();
+}
+static void note(enum fault f,uint32_t detail)
+{
+    if(!bt.status.fault){bt.status.fault=f;bt.status.fault_detail=detail;}
+}
+
+/* --- the module ---------------------------------------------------------------------------------------------------- */
+extern struct board_radio *os_board_radio(void);
+/* The radio is healthy and its firmware has started with the Bluetooth patch applied. */
+static int module_ready(void)
+{
+    struct board_radio *r=os_board_radio();
+    return r&&!atomic_load_explicit(&r->failed,memory_order_acquire)&&!r->platform.fault&&!r->session.fault&&
+        r->session.firmware.state==AIC8800_FW_START_CONFIRMED&&r->session.firmware.bt_patch_applied;
+}
+/* H4's binding check, before every transport step: the module still runs and the port is still this lifetime's. */
+static int binding_current(void *context,uint64_t firmware,uint64_t uart)
+{
+    (void)context;
+    return firmware==1&&uart==bt.clock.id&&atomic_load_explicit(&bt.live,memory_order_acquire)&&module_ready();
+}
+
+/* --- close -------------------------------------------------------------------------------------------------------- */
+/* Back to the leases from stage: the line masked, the FIFOs empty and the line idle, the controller reset and gated, PM3
+ * low, the pins and the clock returned. A step that fails retains the port with its resources (RETAINED). */
+static void teardown(void)
+{
+    const uint64_t limit=lease_now()+SETTLE_US,wall=now_us()+SETTLE_US;
+    struct a733_uart *u=&bt.uart;
+    atomic_store_explicit(&bt.live,0,memory_order_release);
+    if(bt.stage>=S_IRQ&&!gic_masked()){note(F_CLOSE_GIC,0);bt.phase=RETAINED;return;}
+    atomic_store_explicit(&bt.masked,1,memory_order_release);
+    if(bt.stage>=S_UART&&u->state==A733_UART_READY){
+        int s;
+        taskENTER_CRITICAL();
+        s=a733_uart_tx_irq(u,0,now_us()+CALL_US);
+        if(s==A733_UART_READY)s=a733_uart_flush(u,now_us()+CALL_US);
+        taskEXIT_CRITICAL();
+        if(s!=A733_UART_READY||!settle(line_idle,wall)){note(F_CLOSE_LINE,(uint32_t)s);bt.phase=RETAINED;return;}
+        taskENTER_CRITICAL();
+        s=a733_uart_flush(u,now_us()+CALL_US);
+        if(s==A733_UART_READY)s=a733_uart_drain(u,now_us()+CALL_US);
+        taskEXIT_CRITICAL();
+        if(s<0||s==A733_UART_FAULT||(s==A733_UART_DRAINING&&!settle(drained,wall))||u->state!=A733_UART_DRAINED)
+            {note(F_CLOSE_LINE,0x100u|(uint32_t)u->state);bt.phase=RETAINED;return;}
+    }
+    const struct a733_uart_port_data *d=a733_uart_port_data(PORT);
+    if(bt.stage>=S_GATE){
+        if(!lock(limit)){note(F_CLOSE_GATE,1);bt.phase=RETAINED;return;}
+        int ok=update(d->bgr,d->reset,0);
+        unlock();
+        if(ok){delay_us(10);ok=lock(limit);if(ok){ok=update(d->bgr,d->gate|d->reset,0);unlock();}}
+        if(!ok){note(F_CLOSE_GATE,2);bt.phase=RETAINED;return;}
+    }
+    if(bt.stage>=S_PINS){
+        enum a733_pins_result r=a733_pins_write_outputs(&providers.shared.pins,&bt.pins,A733_PIN_M,1u<<PM3,0,limit);
+        if(r==A733_PINS_OK)r=a733_pins_release_banked(&providers.shared.pins,&bt.pins,1,limit);
+        if(r!=A733_PINS_OK){note(F_CLOSE_PINS,(uint32_t)r);bt.phase=RETAINED;return;}
+    }
+    if(bt.stage>=S_CLOCK){
+        if(a733_clock_release(&providers.shared.clocks,&bt.clock,limit)!=A733_CLOCK_OK){note(F_CLOSE_CLOCK,0);bt.phase=RETAINED;return;}
+    }
+    bt.stage=S_NONE;bt.phase=CLOSED;
+}
+static void fail(enum fault f,uint32_t detail)
+{
+    note(f,detail);
+    teardown();
+    publish(SS_BLUETOOTH_FAILED);
+}
+
+/* --- open ---------------------------------------------------------------------------------------------------------- */
+static struct a733_pin_config inherited(unsigned bank,unsigned pin,int *ok)
+{
+    struct a733_pin_fields f;
+    struct a733_pin_config c={0};
+    if(!a733_pin_fields_banked(bank,pin,&f)){*ok=0;return c;}
+    c.function=(rd(f.mux_address)>>f.mux_shift)&15;
+    c.drive=(rd(f.drive_address)>>f.drive_shift)&15;
+    c.pull=(rd(f.pull_address)>>f.pull_shift)&3;
+    return c;
+}
+/* PM2 is bt_rst_n in the device tree; the AIC driver never drives it (design, "Power, reset and wake lines"). Its
+ * function, pull and DATA bit as boot left them go into the result. The R_PIO banks' DATA word is at 0x10. */
+static void record_pm2(void)
+{
+    struct a733_pin_fields f;
+    int ok=1;
+    const struct a733_pin_config c=inherited(A733_PIN_M,2,&ok);
+    if(!ok||!a733_pin_fields_banked(A733_PIN_M,2,&f))return;
+    bt.status.pm2_function=c.function;bt.status.pm2_pull=c.pull;
+    bt.status.pm2_level=(uint8_t)((rd(f.mux_address+0x10)>>2)&1);
+}
+/* The parent must be what the divisor assumes: APB_UART on the normalized 24 MHz reference, no divider. */
+static int parent_valid(const struct a733_uart_port_data *d)
+{
+    const uint32_t v=rd(d->parent_register);
+    bt.inherited_parent=v;
+    return !(v&UINT32_C(0x0300001f))&&(v>>24)==0&&a733_clock_ref24_valid(rd(OSC),rd(CCU));
+}
+#define ABANDON(step,detail) do{fail((step),(detail));return;}while(0)
+static void open_port(void)
+{
+    const struct a733_uart_port_data *d=a733_uart_port_data(PORT);
+    const uint64_t limit=lease_now()+SETTLE_US,wall=now_us()+SETTLE_US;
+    bt.status.open_us=now_us();
+    record_pm2();
+    if(!d||!parent_valid(d))ABANDON(F_PARENT,bt.inherited_parent);
+    enum a733_clock_result c=A733_CLOCK_BUSY;
+    while(c==A733_CLOCK_BUSY&&lease_now()<limit){
+        c=a733_clock_acquire(&providers.shared.clocks,OWNER,A733_CLOCK_APB_UART,A733_CLOCK_UART1,limit,&bt.clock);
+        if(c==A733_CLOCK_BUSY)delay_us(50);
+    }
+    if(c!=A733_CLOCK_OK)ABANDON(F_CLOCK,(uint32_t)c);
+    bt.stage=S_CLOCK;
+    if(rd(d->parent_register)!=bt.inherited_parent)ABANDON(F_PARENT,rd(d->parent_register));
+    /* UART1 must be unused: gate and reset closed. An enabled controller is refused, not reset. */
+    if(!lock(limit))ABANDON(F_GATE,1);
+    const uint32_t bgr=rd(d->bgr),both=d->gate|d->reset;
+    unlock();
+    if(bgr&both)ABANDON(F_GATE,bgr);
+    if(!gic_masked())ABANDON(F_GIC,0);
+    atomic_store_explicit(&bt.masked,1,memory_order_release);
+    /* PG6 TX, PG7 RX, PG8 RTS, PG9 CTS on function 2 (pinctrl-sun60iw2.c:1573-1604) with the board's drive level 0
+     * (10 mA) and no pull (sun60i-a733-orangepi-zero3w.dts:549-553), PM3 output low, PM4 input. */
+    int valid=1;
+    for(unsigned i=0;i<4;++i)
+        bt.requests[i]=(struct a733_pin_request_banked){.bank=A733_PIN_G,.pin=6+i,.expected=inherited(A733_PIN_G,6+i,&valid),
+            .desired={.function=2,.pull=0,.drive=0}};
+    bt.requests[4]=(struct a733_pin_request_banked){.bank=A733_PIN_M,.pin=PM3,.expected=inherited(A733_PIN_M,PM3,&valid),
+        .desired={.function=1,.pull=0,.drive=0},.output_value=0};
+    bt.requests[5]=(struct a733_pin_request_banked){.bank=A733_PIN_M,.pin=PM4,.expected=inherited(A733_PIN_M,PM4,&valid),
+        .desired={.function=0,.pull=0,.drive=0}};
+    if(!valid)ABANDON(F_PINS,0xffff);
+    enum a733_pins_result pr=A733_PINS_BUSY;
+    while(pr==A733_PINS_BUSY&&lease_now()<limit){
+        pr=a733_pins_acquire_banked(&providers.shared.pins,OWNER,bt.requests,6,&bt.pins,limit);
+        if(pr==A733_PINS_BUSY)delay_us(50);
+    }
+    /* RECOVERY means a write may have happened: the pin manager retains the lease, and so does this service. */
+    if(pr==A733_PINS_RECOVERY){note(F_PINS,(uint32_t)pr);bt.phase=RETAINED;publish(SS_BLUETOOTH_FAILED);return;}
+    if(pr!=A733_PINS_OK)ABANDON(F_PINS,(uint32_t)pr);
+    bt.stage=S_PINS;
+    /* Gate on with reset asserted, a hold, then reset released. */
+    if(!lock(limit))ABANDON(F_GATE,2);
+    int ok=update(d->bgr,both,d->gate);
+    unlock();
+    bt.stage=S_GATE;
+    if(!ok)ABANDON(F_GATE,3);
+    delay_us(10);
+    if(!lock(limit))ABANDON(F_RESET,0);
+    ok=update(d->bgr,both,both);
+    unlock();
+    bt.stage=S_RESET;
+    if(!ok)ABANDON(F_RESET,rd(d->bgr));
+    const struct a733_uart_format wire={PORT,8,2,0,1,CLOCK_HZ,BAUD,5000};
+    bt.uart=(struct a733_uart){0};
+    int s=a733_uart_begin(&bt.uart,&uart_ops,NULL,&wire,now_us()+CALL_US*5);
+    if(s<0||s==A733_UART_FAULT)ABANDON(F_BEGIN,(uint32_t)s&0xff);
+    bt.stage=S_UART;
+    while(bt.uart.state==A733_UART_CONFIGURING)if(!settle(configured,wall))ABANDON(F_BEGIN,0x100u);
+    if(bt.uart.state!=A733_UART_READY||bt.uart.plan.actual_baud!=BAUD)ABANDON(F_BEGIN,0x200u|(uint32_t)bt.uart.state);
+    /* Whatever the controller sent before the port existed is not a frame boundary: empty the FIFOs first, as hciattach
+     * does (hciattach.c:1242). */
+    taskENTER_CRITICAL();
+    s=a733_uart_flush(&bt.uart,now_us()+CALL_US);
+    taskEXIT_CRITICAL();
+    if(s!=A733_UART_READY)ABANDON(F_FLUSH,(uint32_t)s&0xff);
+    bt.wake_at=now_us()+WAKE_GAP_US;
+    bt.phase=WAKE_LOW;
+}
+static void start_hci(void)
+{
+    enum a733_pins_result r=a733_pins_write_outputs(&providers.shared.pins,&bt.pins,A733_PIN_M,1u<<PM3,1u<<PM3,
+        lease_now()+SETTLE_US);
+    if(r!=A733_PINS_OK)ABANDON(F_WAKE,(uint32_t)r);
+    for(unsigned i=0;i<4;++i)bt.slots[i]=(struct bt_h4_storage){bt.packets[i],sizeof(bt.packets[i])};
+    bt.binding=(struct bt_h4_binding){.uart=&bt.uart,.firmware_generation=1,.uart_generation=bt.clock.id,
+        .frame_timeout_us=COMMAND_US,.baud=BAUD,.current=binding_current,.context=NULL};
+    atomic_store_explicit(&bt.live,1,memory_order_release);
+    bt.identify_by=now_us()+IDENTIFY_US;
+    if(bt_hci_init(&bt.hci,&bt.binding,bt.slots,4,bt.identify_by,COMMAND_US)!=1)ABANDON(F_HCI_INIT,bt.hci.state);
+    if(bt_h4_irq_enable(&bt.hci.transport,bt.identify_by)!=1)ABANDON(F_IRQ_ENABLE,bt.hci.transport.state);
+    bt.stage=S_IRQ;
+    bt.phase=IDENTIFYING;
+}
+
+/* --- service ------------------------------------------------------------------------------------------------------- */
+void os_bluetooth_irq(void)
+{
+    (void)gicv3_spi_mask(&bt.gic);
+    atomic_store_explicit(&bt.masked,1,memory_order_release);
+    atomic_store_explicit(&bt.pending,1,memory_order_release);
+    BaseType_t woken=pdFALSE;
+    if(board.handles[5])vTaskNotifyGiveFromISR(board.handles[5],&woken);
+    portYIELD_FROM_ISR(woken);
+}
+/* What changes when a step makes progress: the received records, the transmitted bytes, the staged bytes and the
+ * worker's command state. */
+static uint64_t progress(void)
+{
+    const struct bt_h4 *t=&bt.hci.transport;
+    uint64_t h=t->next_serial;
+    const uint64_t words[]={t->tx_offset,t->tx_length,t->staged,t->stage_offset,t->assembling,bt.hci.state,bt.hci.command,
+        bt.hci.stage,bt.hci.command_tag};
+    for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);++i)h=h*0x100000001b3u^words[i];
+    return h;
+}
+static void capture_identity(void)
+{
+    const struct bt_hci_identity *id=&bt.hci.identity;
+    struct ss_bluetooth_status *s=&bt.status;
+    s->hci_version=id->version[0];s->hci_revision=(uint16_t)(id->version[1]|id->version[2]<<8);
+    s->lmp_version=id->version[3];s->manufacturer=(uint16_t)(id->version[4]|id->version[5]<<8);
+    s->lmp_subversion=(uint16_t)(id->version[6]|id->version[7]<<8);
+    memcpy(s->features,id->features,8);memcpy(s->commands,id->supported_commands,64);
+    s->acl_mtu=(uint16_t)(id->buffer_size[0]|id->buffer_size[1]<<8);s->sco_mtu=id->buffer_size[2];
+    s->acl_packets=(uint16_t)(id->buffer_size[3]|id->buffer_size[4]<<8);
+    s->sco_packets=(uint16_t)(id->buffer_size[5]|id->buffer_size[6]<<8);
+    unsigned any=0;for(unsigned i=0;i<6;++i)any|=id->address[i];
+    s->address_present=any!=0;
+    s->ready_us=now_us();
+}
+/* Step the worker until a step changes nothing, releasing every event that no command asked for. */
+static void serve(void)
+{
+    atomic_store_explicit(&bt.pending,0,memory_order_release);
+    const uint64_t bound=bt.phase==IDENTIFYING?bt.identify_by:board.session.deadline_us;
+    for(;;){
+        if(now_us()>=bound)ABANDON(F_DEADLINE,bt.hci.stage);
+        const uint64_t before=progress();
+        if(bt_hci_step(&bt.hci,BT_H4_BUDGET,bound)!=1)ABANDON(F_HCI,(uint32_t)bt.hci.state<<8|bt.hci.stage);
+        for(const struct bt_h4_record *r;(r=bt_hci_next(&bt.hci));){
+            if(bt_hci_release(&bt.hci,r->serial)!=1)ABANDON(F_RELEASE,0);
+            ++bt.status.unsolicited;
+        }
+        if(progress()==before)break;
+    }
+    if(bt.phase==IDENTIFYING&&bt.hci.state==BT_HCI_IDENTIFIED){
+        capture_identity();bt.phase=OPEN;publish(SS_BLUETOOTH_READY);
+    }
+    /* The interrupt masks itself; the line is rearmed once the transport can take bytes again. A full record pool keeps
+     * it masked until a release. A level still asserted after the rearm interrupts again at once. */
+    if(bt_h4_irq_ready(&bt.hci.transport)&&atomic_exchange_explicit(&bt.masked,0,memory_order_acq_rel)){
+        /* Cleared first: an interrupt during the rearm masks the line again and records it. */
+        int r=0;
+        for(unsigned tries=0;tries<100&&!r;++tries){r=gicv3_spi_rearm(&bt.gic);if(!r)delay_us(10);}
+        if(r<=0)ABANDON(F_GIC,(uint32_t)r|0x100u);
+    }
+}
+void os_bluetooth_poll(void)
+{
+    if(!granted())return;
+    const int closing=atomic_load_explicit(&bt.close_wanted,memory_order_acquire);
+    switch(bt.phase){
+    case WAITING:
+        if(closing){bt.phase=CLOSED;break;}
+        if(module_ready()){bt.status.firmware_us=now_us();open_port();}
+        else{
+            struct board_radio *r=os_board_radio();
+            if(r&&(atomic_load_explicit(&r->failed,memory_order_acquire)||r->platform.fault||r->session.fault)){
+                note(F_RADIO,0);bt.phase=CLOSED;publish(SS_BLUETOOTH_FAILED);
+            }
+        }
+        break;
+    case WAKE_LOW:
+        if(closing)teardown();
+        else if(now_us()>=bt.wake_at){
+            start_hci();
+            if(bt.phase==IDENTIFYING)serve(); /* sends Reset */
+        }
+        break;
+    case IDENTIFYING:case OPEN:
+        if(closing)teardown();
+        else serve();
+        break;
+    default:break;
+    }
+    if(bt.phase==CLOSED||bt.phase==RETAINED){
+        if(atomic_load_explicit(&bt.state,memory_order_acquire)==SS_BLUETOOTH_STARTING){
+            if(!bt.status.fault)note(F_RADIO,1);
+            publish(SS_BLUETOOTH_FAILED);
+        }
+        atomic_store_explicit(&bt.closed,bt.phase==CLOSED?1u:2u,memory_order_release);
+    }
+}
+uint64_t os_bluetooth_next_deadline(uint64_t until)
+{
+    if(!granted())return until;
+    uint64_t next=until;
+    if(bt.phase==WAKE_LOW&&bt.wake_at<next)next=bt.wake_at;
+    if(bt.phase==IDENTIFYING||bt.phase==OPEN){
+        const uint64_t bound=bt.phase==IDENTIFYING?bt.identify_by:until;
+        const uint64_t h4=bt_h4_deadline(&bt.hci.transport,bound<next?bound:next);
+        if(h4&&h4<next)next=h4;
+        if(bt.hci.command!=BT_HCI_IDLE&&bt.hci.command_deadline<next)next=bt.hci.command_deadline;
+    }
+    return next;
+}
+/* 1 closed, 0 still open, -1 retained: the radio's shutdown waits for 1 (apps/os/radio.c). */
+int os_bluetooth_closed(void)
+{
+    if(!granted())return 1;
+    const unsigned c=atomic_load_explicit(&bt.closed,memory_order_acquire);
+    return c==1?1:c==2?-1:0;
+}
+
+/* --- return -------------------------------------------------------------------------------------------------------- */
+static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
+{
+    atomic_store_explicit(&bt.close_wanted,1,memory_order_release);
+    const int c=os_bluetooth_closed();
+    if(c<0){(void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_SITE(BOARD),0x140u|bt.status.fault,SUNSTONE_CRUMB_HERE());
+        return OS_QUIESCE_FAULT;}
+    if(c>0){os_quiesce_complete(q);return OS_QUIESCE_DONE;}
+    if(board.handles[5])xTaskNotifyGive(board.handles[5]);
+    return OS_QUIESCE_PENDING;
+}
+static struct os_quiesce bluetooth_quiesce={.owner=OS_QUIESCE_BLUETOOTH,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
+int os_bluetooth_task_privileged(void (*entry)(void *),void *context){(void)entry;(void)context;return 0;}
+/* UART1 (PG6..PG9) and the wake pins PM3 and PM4 join the pin manager's authority beside the radio's PG0..PG5, PM0 and
+ * PM1, under the same PM latch record. */
+int os_bluetooth_pins(struct a733_pin_handoff *pins)
+{
+    if(!pins)return 0;
+    if(!granted())return 1;
+    if((pins->authorized[A733_PIN_G]&0x3c0u)||(pins->authorized[A733_PIN_M]&0x18u))return 0;
+    pins->authorized[A733_PIN_G]|=0x3c0u;pins->authorized[A733_PIN_M]|=(1u<<PM3)|(1u<<PM4);
+    return 1;
+}
+int os_bluetooth_start(void)
+{
+    if(!granted())return 1;
+    return os_quiesce_register(&bluetooth_quiesce);
+}
+int ss_bluetooth_status(struct ss_bluetooth_status *status)
+{
+    if(!status||!granted())return 0;
+    const uint32_t state=atomic_load_explicit(&bt.state,memory_order_acquire);
+    if(state==SS_BLUETOOTH_STARTING){*status=(struct ss_bluetooth_status){0};return 1;}
+    *status=bt.status;status->state=state;
+    return 1;
+}

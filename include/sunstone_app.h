@@ -173,6 +173,22 @@ struct ss_radio_status {
     uint32_t stage, failed, done, reserved;
 };
 void ss_radio_status(struct ss_radio_status *status);
+/* The Bluetooth controller of the radio module (docs/designs/bluetooth-bringup.md), in an image built with
+ * SUNSTONE_A733_OS_BLUETOOTH and a session that grants SS_DEVICE_RADIO. The OS starts it once the radio firmware runs: UART1 H4 at 1,500,000 baud, HCI Reset and the controller's identification. The
+ * snapshot is fixed once state leaves STARTING. Times are counter microseconds; the controller's own address is
+ * reported only as present or absent. fault is the first failed step (enum in apps/os/bluetooth.c), detail its code. */
+enum { SS_BLUETOOTH_STARTING, SS_BLUETOOTH_READY, SS_BLUETOOTH_FAILED };
+struct ss_bluetooth_status {
+    uint32_t state, fault, fault_detail, unsolicited;  /* unsolicited: events no command asked for, released */
+    uint8_t hci_version, lmp_version, address_present, sco_mtu;
+    uint16_t hci_revision, lmp_subversion, manufacturer, acl_mtu, acl_packets, sco_packets;
+    uint8_t features[8], commands[64];                 /* Read Local Supported Features and Commands, as returned */
+    uint8_t pm2_function, pm2_pull, pm2_level, reserved; /* PM2 (bt_rst_n in the device tree) as boot left it */
+    uint32_t reserved2;
+    uint64_t firmware_us, open_us, ready_us;           /* firmware seen started, UART1 opened, identification done */
+};
+/* 1 with a snapshot, 0 in an image without the service or a session without the radio. */
+int ss_bluetooth_status(struct ss_bluetooth_status *status);
 /* 1 once the CPU clock owner has finished the session grant's requests,
  * whatever their result, or when the image grants no CPU operating points. */
 int ss_clock_ready(void);

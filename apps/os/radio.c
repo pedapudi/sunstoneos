@@ -23,6 +23,8 @@ static struct os_quiesce radio_quiesce={
 static unsigned shutdown_started,module_notified;
 extern int os_headset_module_release_ready(void) __attribute__((weak));
 extern void os_headset_module_down(int proved) __attribute__((weak));
+/* The Bluetooth controller service (apps/os/bluetooth.c): 1 closed, 0 open, -1 retained. Absent outside the radio station. */
+extern int os_bluetooth_closed(void) __attribute__((weak));
 static enum os_quiesce_result radio_quiesce_step(struct os_quiesce *q)
 {
     if(os_quiesce_result(q)==OS_QUIESCE_DONE)return OS_QUIESCE_DONE;
@@ -108,6 +110,8 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
             return 1;
         }
 #endif
+        /* Bluetooth's UART1 closes before the module loses power; a retained port leaves its own fault record. */
+        if(os_bluetooth_closed&&!os_bluetooth_closed())return 1;
         if(!a733_radio_session_stop(&r->session,deadline)){
             radio_quiesce_refuse(0x904u);(void)radio_terminal_result(r,A733_SESSION_RETAINED);radio_module_stopped(r);return 2;
         }

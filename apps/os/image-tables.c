@@ -60,6 +60,12 @@ extern void os_sd_irq(void);
 #ifdef SUNSTONE_A733_RADIO_IRQ
 extern void os_radio_irq(void);
 #endif
+#ifdef SUNSTONE_A733_OS_BLUETOOTH
+#if defined(SUNSTONE_A733_OS_HEADSET) && defined(SUNSTONE_A733_OS_HEADSET_IRQ)
+#error "the headset and the Bluetooth controller service both serve UART1"
+#endif
+extern void os_bluetooth_irq(void);
+#endif
 extern void os_g2d_irq(void);
 extern void os_video_decode_irq(void);
 extern void os_video_encode_irq(void);
@@ -89,6 +95,10 @@ const struct a733_irq_route a733_irq_routes[] = {
      * the one image whose sessions start its owner. */
 #if defined(SUNSTONE_A733_RADIO_IRQ) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
     {194,0,0xd8,os_radio_irq},
+#endif
+    /* UART1, the Bluetooth controller's H4 port (apps/os/bluetooth.c): its service runs on the radio owner. */
+#ifdef SUNSTONE_A733_OS_BLUETOOTH
+    {35,0,0xd8,os_bluetooth_irq},
 #endif
     /* DMA0's one line: in an image with the RAM-copy service the handler of whichever of the two the session granted.
      * Without that service, the I2S stream's line in resident images only: the returning lifetime refuses the audio grant

@@ -154,6 +154,14 @@ elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
   target_sources(sunstone-a733-os-radio-scan PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
   target_link_options(sunstone-a733-os-radio-scan PRIVATE
     -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vApplicationIRQHandler -Wl,--wrap=xCalculateSleepTime)
+elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
+  # The Bluetooth controller service runs on the radio station's owner (apps/os/bluetooth.c).
+  if(NOT SUNSTONE_A733_OS_BLUETOOTH)
+    message(FATAL_ERROR "bluetooth-check needs SUNSTONE_A733_OS_BLUETOOTH=ON")
+  endif()
+  add_sunstone_application(bluetooth-check
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check/main.c")
+  add_sunstone_image(sunstone-a733-os-bluetooth-check LIFETIME ${os_lifetime} APPLICATION bluetooth-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
   # The 1 GiB region needs the upper memory mapped, which the table builder does only after the address-test
   # decode check (cmake/a733-smp-cached.cmake).

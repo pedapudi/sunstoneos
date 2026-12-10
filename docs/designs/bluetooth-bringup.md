@@ -115,15 +115,18 @@ configures coexistence.
 
 ## The Bluetooth service is the module's second client on the radio owner
 
-The AIC8800 module has one owner, the radio owner task. A session grants
-Bluetooth with the `bluetooth` device, which requires the radio device. The
-Bluetooth service (`apps/os/bluetooth.c`) runs on the radio owner task as the
-module's second client:
+The AIC8800 module has one owner, the radio owner task. An image selects the
+Bluetooth service with the build option `SUNSTONE_A733_OS_BLUETOOTH`, as an image
+selects the NPU client; the session's radio device then starts it, and the
+session format needs no new device bit. The headset service also drives UART1,
+so an image holds one of the two. The Bluetooth service (`apps/os/bluetooth.c`)
+runs on the radio owner task as the module's second client:
 
 1. It waits until the radio session reports firmware start confirmation with
    the Bluetooth patch applied. The Wi-Fi stages continue independently.
-2. It takes the UART1 clock lease and the pins PG6 to PG9 (function 2) and PM3
-   (output) and PM4 (input) from the board pin manager, brings UART1 out of
+2. It takes the UART1 clock lease and the pins PG6 to PG9 (function 2, drive
+   level 0 and no pull, as the board's `uart1_pins_active` sets them, dts
+   549-553) and PM3 (output) and PM4 (input) from the board pin manager, brings UART1 out of
    reset and configures 1,500,000 baud, eight data bits, no parity, one stop
    bit and automatic RTS/CTS through the UART driver (`drivers/uart/a733_uart.c`).
 3. It flushes both FIFOs, as `hciattach` does before its first command, then
@@ -151,12 +154,18 @@ session ([radio status](../status/radio.md)); a returning session lasts 60 s.
 **Stage 1: reset and identification.** The service sends HCI Reset, Read Local
 Version Information, Read Local Supported Commands, Read Local Supported
 Features, Read Buffer Size and Read BD_ADDR, each matched to its Command
-Complete. The result records the HCI and LMP versions and revisions, the
-manufacturer, the feature bits, the buffer sizes, whether a nonzero address was
-read, and the PM2 configuration. Prediction: each command completes within
-10 ms of the previous one; the HCI version is 5.0 or later; the LE Supported
-(Controller) feature bit is set. Time budget: identification is bounded at 2 s
-after the firmware start; the run returns by about 25 s.
+Complete. The application `apps/bluetooth-check` waits for the radio status and
+the Bluetooth status and returns both (`apps/bluetooth-check/host.py` decodes
+them). The result records the HCI and LMP versions and revisions, the
+manufacturer, the feature and supported-command bits, the buffer sizes, whether
+a nonzero address was read, and the PM2 configuration. Prediction: each command
+completes within 10 ms of the previous one; the HCI version is 5.0 or later; the
+LE Supported (Controller) feature bit is set. Bounds: each command and each
+partial frame has Linux's command timeout of 2 s, and the whole identification
+Linux's initialization timeout of 10 s (`include/net/bluetooth/hci.h:442-443`).
+A controller that answers returns the run by about 25 s; one that never answers
+fails the first command 2 s after the PM3 sequence, about 19 s into the
+session.
 
 **Stage 2: scan.** Classic inquiry (General Inquiry Access Code, 5.12 s, results
 with RSSI) and a passive LE scan of the same length. The result counts the
