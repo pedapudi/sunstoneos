@@ -312,6 +312,13 @@ unsigned pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
     uint32_t submitted = atomic_load_explicit(&q->fast.submitted, memory_order_acquire);
     uint32_t completed = atomic_load_explicit(&q->fast.completed, memory_order_relaxed);
     if (value < completed || value > submitted) { latch_fault(q, GPU_QUEUE_TIMELINE, value, __LINE__); return 0; }
+#ifdef SUNSTONE_A733_OS_GPU_RECOVERY_TEST
+    /* Qualification image only: until the first completion of the session is
+     * observed, observe none, so the owner's first job reaches its deadline on
+     * the path applications use and jobs submitted behind it are in flight at
+     * the reset. The firmware still executes every job. */
+    if (!completed) value = 0;
+#endif
     if (value > completed) {
         uint64_t now;
         if (!q->service->config.job_now || !q->service->config.job_now(q->service->config.context, &now) ||
@@ -557,7 +564,15 @@ int pvr_compute_fast_poll(struct pvr_compute_queue *q)
     }
     if (!first) { q->phase = PVR_COMPUTE_QUEUE_READY; q->owed = 0; return 0; }
     q->phase = PVR_COMPUTE_QUEUE_IN_FLIGHT; q->deadline = first->deadline; q->kicked = first->kicked; q->owed = 1;
-    if (now >= first->deadline) { FAST_FAIL(q, GPU_QUEUE_HANG, first->serial); return -1; }
+    if (now >= first->deadline) {
+        /* The job whose deadline expired is the guilty one, as drm_sched_stop()
+         * names the timed-out job (drivers/gpu/drm/scheduler/sched_main.c:438).
+         * Recovery handles it, so it is not a board failure record; the
+         * recovery breadcrumbs carry the guilty serial. */
+        if (latch_fault(q, GPU_QUEUE_HANG, first->serial, __LINE__)) q->fast.guilty = first->serial;
+        q->error = GPU_QUEUE_HANG;
+        return -1;
+    }
     return 0;
 }
 
@@ -829,8 +844,20 @@ int pvr_compute_queue_recovered(struct pvr_compute_queue *q)
         REC_FAIL(2, (uint32_t)q->service->stop.phase << 16 | q->service->stop.isolation_observed);
     if (q->service->config.job_irq_ack) {
         pvr_compute_fast_seal(q);
-        for (unsigned i = 0; i < PVR_COMPUTE_FAST_DEPTH; ++i)
-            if (q->fast.entry[i].serial) q->fast.entry[i].fault = q->error ? q->error : GPU_QUEUE_RESET;
+        /* The guilty job fails with the latched error. Every other job in flight
+         * lost its execution to the reset and fails with GPU_QUEUE_RESET; its
+         * submitter decides whether to resubmit, and the driver never replays it.
+         * Linux marks the context with unfinished jobs faulty after a reset
+         * (bsp/drivers/gpu/imagination/pvr_queue.c:790-815), and drm_sched
+         * deprecates resubmission (drivers/gpu/drm/scheduler/sched_main.c:559-575).
+         * Without a guilty job (a device error) every job carries that error. */
+        const uint32_t guilty = q->fast.guilty;
+        for (unsigned i = 0; i < PVR_COMPUTE_FAST_DEPTH; ++i) {
+            struct pvr_compute_fast_entry *e = &q->fast.entry[i];
+            if (!e->serial) continue;
+            e->fault = guilty && e->serial != guilty ? GPU_QUEUE_RESET : q->error ? q->error : GPU_QUEUE_RESET;
+        }
+        q->fast.guilty = 0;
         for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i) {
             atomic_store_explicit(&q->fast.fault_through[i], q->timeline_serial, memory_order_seq_cst);
             if (atomic_exchange_explicit(&q->fast.waiter[i], 0, memory_order_seq_cst) && q->fast.task[i])

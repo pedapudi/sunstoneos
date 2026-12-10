@@ -125,8 +125,12 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     if((h->devices&SS_DEVICE_VIDEO_DECODE)&&!os_video_decode_start)REFUSE(A733_DECODE_DEVICES);
     if((h->devices&SS_DEVICE_VIDEO_ENCODE)&&!os_video_encode_start)REFUSE(A733_DECODE_DEVICES);
 #ifndef SUNSTONE_A733_OS_RADIO_SCAN
-    if(h->devices&SS_DEVICE_RADIO)REFUSE(A733_DECODE_DEVICES);
+    if(h->devices&(SS_DEVICE_RADIO|SS_DEVICE_BLUETOOTH))REFUSE(A733_DECODE_DEVICES);
 #endif
+    /* The Bluetooth controller service runs on the radio owner once the radio firmware has started, and it owns UART1,
+     * which the headset service also drives: one session grants at most one of them. */
+    if((h->devices&SS_DEVICE_BLUETOOTH)&&
+       (!(h->devices&SS_DEVICE_RADIO)||(h->devices&SS_DEVICE_AUDIO_HEADSET)))REFUSE(A733_DECODE_DEVICES);
 #ifndef SUNSTONE_A733_OS_GPU
     if(h->devices&SS_DEVICE_GPU)REFUSE(A733_DECODE_DEVICES);
 #endif

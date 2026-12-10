@@ -29,6 +29,10 @@ static int module_pending(void){return 1;}
 static void (*os_module_poll)(void)=module_step;
 static uint64_t (*os_module_next_deadline)(uint64_t)=module_deadline;
 static int (*os_headset_quiesce_pending)(void)=module_pending;
+/* An image without the Bluetooth controller service. */
+static void (*os_bluetooth_poll)(void);
+static uint64_t (*os_bluetooth_next_deadline)(uint64_t);
+static int (*os_bluetooth_closed)(void);
 static int os_granted(unsigned grant){assert(grant==OS_GRANT_HEADSET);return headset;}
 static void os_wifi_credential_poll(void){}
 static int board_live(void *unused){assert(!unused);return live;}

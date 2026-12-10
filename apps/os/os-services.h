@@ -46,6 +46,12 @@
 #else
 #define OS_WITH_VIDEO_ENCODE(...)
 #endif
+/* The Bluetooth controller service (apps/os/bluetooth.c), which runs on the radio station's owner. */
+#ifdef SUNSTONE_A733_OS_RADIO_SCAN
+#define OS_WITH_BLUETOOTH(...) __VA_ARGS__
+#else
+#define OS_WITH_BLUETOOTH(...)
+#endif
 #ifdef SUNSTONE_A733_OS_GPU
 #define OS_WITH_GPU(...) __VA_ARGS__
 #else
@@ -111,6 +117,7 @@
     X("audio", os_audio, os_capture_start, OS_ALWAYS, 3) \
     X("dma", os_dma, os_dma_start, OS_WITH_DMA, 2) \
     X("radio", os_radio, os_radio_start, OS_ALWAYS, 0) \
+    X("bluetooth", os_bluetooth, os_bluetooth_start, OS_WITH_BLUETOOTH, 0) \
     X("headset", os_headset, os_headset_start, OS_WITH_HEADSET, 2) \
     X("i2c", os_i2c, os_i2c_start, OS_ALWAYS, 1) \
     X("serial", os_serial, os_serial_start, OS_ALWAYS, 1) \
