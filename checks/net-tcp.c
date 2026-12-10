@@ -307,6 +307,14 @@ static void pack(uint32_t ack, unsigned nsack, const uint32_t (*blocks)[2])
     psend(s);
 }
 
+static unsigned count_flags(uint8_t flags)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < nout; i++)
+        n += out[i].flags == flags;
+    return n;
+}
+
 static unsigned count_data(void)
 {
     unsigned n = 0;
@@ -1145,6 +1153,35 @@ static void test_backlog(void)
     printf("PASS listen backlog\n");
 }
 
+/* The deadline heap: stcp_timers returns the earliest deadline of many connections, and runs only the expired ones. */
+static void test_deadline_heap(void)
+{
+    fresh();
+    enum { N = 300 };
+    uint64_t t0 = now;
+    unsigned syns = 0;
+    for (int k = 0; k < N; k++) {
+        /* SYNs sent 1 ms apart, from connections whose ports are not in that order. */
+        struct stcp_open o = open_spec(4096, 4096);
+        o.local_port = (uint16_t)(20000 + (k * 7919) % N);
+        now = t0 + (uint64_t)k * 1000;
+        CHECK(stcp_connect(S, &o, now), "connect %d", k);
+        drain();
+        syns += count_flags(SYN);
+    }
+    CHECK(syns == N, "%d SYNs", N);
+    now = t0 + N * 1000;
+    uint64_t d = stcp_timers(S, now);
+    CHECK(d == t0 + params.rto_initial_us, "earliest deadline is the first SYN's RTO: %" PRIu64, d - t0);
+    /* RFC 6298 (5.4): at t0 + 1 s + 99.5 ms, the first 100 SYNs have timed out and are sent again. */
+    now = t0 + params.rto_initial_us + 99500;
+    d = stcp_timers(S, now);
+    drain();
+    CHECK(count_flags(SYN) == 100, "100 SYNs retransmitted: %u", count_flags(SYN));
+    CHECK(d == t0 + params.rto_initial_us + 100000, "next deadline is the 101st SYN's");
+    printf("PASS deadline heap over %d connections (RFC 6298 5)\n", N);
+}
+
 int main(void)
 {
     stcp_params_default(&params);
@@ -1173,6 +1210,7 @@ int main(void)
     test_cubic();
     test_checksum_copy();
     test_backlog();
+    test_deadline_heap();
     if (S)
         stcp_stack_destroy(S);
     if (failures) {

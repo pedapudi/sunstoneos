@@ -60,8 +60,11 @@ struct cubic {
 struct stcp_conn {
     struct stcp_stack *stack;
     struct stcp_listener *listener;   /* Until accepted. */
-    struct stcp_conn *hash_next, *list_next, *list_prev, *pend_next, *accept_next;
+    struct stcp_conn *hash_next, *list_next, *list_prev, *pend_next, *pend_prev, *accept_next, *expired_next;
     bool pending, released, in_table;
+    uint32_t heap_i;            /* Position in the stack's deadline heap, or HEAP_NONE. */
+    uint64_t heap_key;          /* The deadline the heap holds for this connection. */
+    void *context;
 
     enum stcp_state state;
     enum stcp_error error;
@@ -177,6 +180,8 @@ struct stcp_stack {
     uint32_t table_size, conn_count;
     struct stcp_conn *all;
     struct stcp_conn *pend_head, *pend_tail;
+    struct stcp_conn **heap;    /* Connections with a deadline, as a binary min-heap on heap_key. */
+    uint32_t heap_n, heap_cap;
     struct stcp_listener *listeners;
     struct reset *resets;        /* Owed resets, served as one flow; dropped and counted when full (design 3.5). */
     uint32_t reset_cap, reset_head, reset_count;
@@ -188,6 +193,8 @@ struct stcp_stack {
 void *stcp_alloc(struct stcp_stack *s, size_t bytes);
 void stcp_free(struct stcp_stack *s, void *p, size_t bytes);
 void stcp_mark_pending(struct stcp_conn *c);
+void stcp_deadline_sync(struct stcp_conn *c);
+#define HEAP_NONE UINT32_MAX
 void stcp_notify(struct stcp_conn *c, unsigned events);
 void stcp_set_state(struct stcp_conn *c, enum stcp_state state);
 void stcp_close_with(struct stcp_conn *c, enum stcp_error error);

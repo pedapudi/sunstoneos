@@ -15,6 +15,21 @@ void stcp_params_default(struct stcp_params *p)
 
 void *stcp_alloc(struct stcp_stack *s, size_t bytes) { return s->env.alloc(s->env.ctx, bytes); }
 
+static void *ring_alloc(struct stcp_stack *s, size_t bytes)
+{
+    return s->env.ring_alloc ? s->env.ring_alloc(s->env.ctx, bytes) : stcp_alloc(s, bytes);
+}
+
+static void ring_free(struct stcp_stack *s, void *p, size_t bytes)
+{
+    if (!p)
+        return;
+    if (s->env.ring_release)
+        s->env.ring_release(s->env.ctx, p, bytes);
+    else
+        stcp_free(s, p, bytes);
+}
+
 void stcp_free(struct stcp_stack *s, void *p, size_t bytes)
 {
     if (p)
@@ -101,6 +116,7 @@ void stcp_stack_destroy(struct stcp_stack *s)
     }
     stcp_free(s, s->table, s->table_size * sizeof *s->table);
     stcp_free(s, s->resets, s->reset_cap * sizeof *s->resets);
+    stcp_free(s, s->heap, s->heap_cap * sizeof *s->heap);
     s->env.release(s->env.ctx, s, sizeof *s);
 }
 
@@ -188,13 +204,14 @@ struct stcp_conn *stcp_conn_new(struct stcp_stack *s, const struct stcp_open *o,
     /* One received range per 512 bytes of RX ring: every hole between full-size segments fits. A segment that would
      * need a range beyond these is dropped, which RFC 9293 allows for out-of-order data. */
     c->ooo_cap = o->rx_size / 512 + 4;
-    c->tx = stcp_alloc(s, c->tx_size);
-    c->rx = stcp_alloc(s, c->rx_size);
+    c->heap_i = HEAP_NONE;
+    c->tx = ring_alloc(s, c->tx_size);
+    c->rx = ring_alloc(s, c->rx_size);
     c->segs = stcp_alloc(s, c->seg_cap * sizeof *c->segs);
     c->ooo = stcp_alloc(s, c->ooo_cap * sizeof *c->ooo);
     if (!c->tx || !c->rx || !c->segs || !c->ooo || o->tx_size == 0 || o->rx_size == 0) {
-        stcp_free(s, c->tx, c->tx_size);
-        stcp_free(s, c->rx, c->rx_size);
+        ring_free(s, c->tx, c->tx_size);
+        ring_free(s, c->rx, c->rx_size);
         stcp_free(s, c->segs, c->seg_cap * sizeof *c->segs);
         stcp_free(s, c->ooo, c->ooo_cap * sizeof *c->ooo);
         stcp_free(s, c, sizeof *c);
@@ -223,28 +240,25 @@ struct stcp_conn *stcp_conn_new(struct stcp_stack *s, const struct stcp_open *o,
     return c;
 }
 
+static void heap_remove(struct stcp_conn *c);
+static void unpend(struct stcp_conn *c);
+
 static void conn_free(struct stcp_conn *c)
 {
     struct stcp_stack *s = c->stack;
+    stcp_notify(c, STCP_EV_FREE);
     table_remove(s, c);
-    if (c->pending) {
-        struct stcp_conn **p = &s->pend_head, *prev = NULL;
-        for (; *p && *p != c; prev = *p, p = &(*p)->pend_next)
-            ;
-        if (*p) {
-            *p = c->pend_next;
-            if (s->pend_tail == c)
-                s->pend_tail = prev;
-        }
-    }
+    heap_remove(c);
+    if (c->pending)
+        unpend(c);
     if (c->list_prev)
         c->list_prev->list_next = c->list_next;
     else
         s->all = c->list_next;
     if (c->list_next)
         c->list_next->list_prev = c->list_prev;
-    stcp_free(s, c->tx, c->tx_size);
-    stcp_free(s, c->rx, c->rx_size);
+    ring_free(s, c->tx, c->tx_size);
+    ring_free(s, c->rx, c->rx_size);
     stcp_free(s, c->segs, c->seg_cap * sizeof *c->segs);
     stcp_free(s, c->ooo, c->ooo_cap * sizeof *c->ooo);
     stcp_free(s, c, sizeof *c);
@@ -257,11 +271,14 @@ void stcp_mark_pending(struct stcp_conn *c)
         return;
     c->pending = true;
     c->pend_next = NULL;
+    c->pend_prev = s->pend_tail;
     if (s->pend_tail)
         s->pend_tail->pend_next = c;
     else
         s->pend_head = c;
     s->pend_tail = c;
+    if (s->env.pending)
+        s->env.pending(s->env.ctx, c);
 }
 
 struct stcp_conn *stcp_pending(struct stcp_stack *s) { return s->pend_head; }
@@ -270,15 +287,101 @@ struct stcp_conn *stcp_pending(struct stcp_stack *s) { return s->pend_head; }
 static void unpend(struct stcp_conn *c)
 {
     struct stcp_stack *s = c->stack;
-    struct stcp_conn **p = &s->pend_head, *prev = NULL;
-    for (; *p && *p != c; prev = *p, p = &(*p)->pend_next)
-        ;
-    if (*p) {
-        *p = c->pend_next;
-        if (s->pend_tail == c)
-            s->pend_tail = prev;
-    }
+    if (!c->pending)
+        return;
+    if (c->pend_prev)
+        c->pend_prev->pend_next = c->pend_next;
+    else
+        s->pend_head = c->pend_next;
+    if (c->pend_next)
+        c->pend_next->pend_prev = c->pend_prev;
+    else
+        s->pend_tail = c->pend_prev;
+    c->pend_next = c->pend_prev = NULL;
     c->pending = false;
+}
+
+/* The deadline heap: a binary min-heap of the connections that have a deadline, keyed by the earliest one. */
+
+static void heap_place(struct stcp_stack *s, uint32_t i, struct stcp_conn *c)
+{
+    s->heap[i] = c;
+    c->heap_i = i;
+}
+
+static void heap_up(struct stcp_stack *s, uint32_t i)
+{
+    struct stcp_conn *c = s->heap[i];
+    while (i > 0 && s->heap[(i - 1) / 2]->heap_key > c->heap_key) {
+        heap_place(s, i, s->heap[(i - 1) / 2]);
+        i = (i - 1) / 2;
+    }
+    heap_place(s, i, c);
+}
+
+static void heap_down(struct stcp_stack *s, uint32_t i)
+{
+    struct stcp_conn *c = s->heap[i];
+    for (;;) {
+        uint32_t k = 2 * i + 1;
+        if (k >= s->heap_n)
+            break;
+        if (k + 1 < s->heap_n && s->heap[k + 1]->heap_key < s->heap[k]->heap_key)
+            k++;
+        if (s->heap[k]->heap_key >= c->heap_key)
+            break;
+        heap_place(s, i, s->heap[k]);
+        i = k;
+    }
+    heap_place(s, i, c);
+}
+
+static void heap_remove(struct stcp_conn *c)
+{
+    struct stcp_stack *s = c->stack;
+    uint32_t i = c->heap_i;
+    if (i == HEAP_NONE)
+        return;
+    c->heap_i = HEAP_NONE;
+    struct stcp_conn *last = s->heap[--s->heap_n];
+    if (last == c)
+        return;
+    heap_place(s, i, last);
+    heap_up(s, i);
+    heap_down(s, last->heap_i);
+}
+
+/* Bring c's place in the heap up to date with its deadlines; every entry point that can change them calls this. */
+void stcp_deadline_sync(struct stcp_conn *c)
+{
+    struct stcp_stack *s = c->stack;
+    uint64_t key = stcp_deadline(c);
+    if (key == UINT64_MAX) {
+        heap_remove(c);
+        return;
+    }
+    if (c->heap_i != HEAP_NONE) {
+        if (key == c->heap_key)
+            return;
+        c->heap_key = key;
+        heap_up(s, c->heap_i);
+        heap_down(s, c->heap_i);
+        return;
+    }
+    if (s->heap_n == s->heap_cap) {
+        uint32_t cap = s->heap_cap ? 2 * s->heap_cap : 16;
+        struct stcp_conn **h = stcp_alloc(s, cap * sizeof *h);
+        if (!h)
+            return; /* Without memory the connection's timers wait for its next event. */
+        if (s->heap_n)
+            memcpy(h, s->heap, s->heap_n * sizeof *h);
+        stcp_free(s, s->heap, s->heap_cap * sizeof *h);
+        s->heap = h;
+        s->heap_cap = cap;
+    }
+    c->heap_key = key;
+    heap_place(s, s->heap_n++, c);
+    heap_up(s, c->heap_i);
 }
 
 void stcp_notify(struct stcp_conn *c, unsigned events)
@@ -300,6 +403,7 @@ void stcp_close_with(struct stcp_conn *c, enum stcp_error error)
     c->state = STCP_CLOSED;
     c->rtx_at = c->delack_at = c->keepalive_at = 0;
     c->rtx_kind = RTX_NONE;
+    stcp_deadline_sync(c);
     table_remove(c->stack, c);
     if (l && !c->released) {
         /* Not yet accepted: the listener owned it. A connection already in the accept queue stays there, closed, as
@@ -322,6 +426,7 @@ void stcp_enter_time_wait(struct stcp_conn *c, uint64_t now)
     c->rtx_kind = RTX_TIME_WAIT;
     c->rtx_at = now + c->stack->p.time_wait_us;
     c->keepalive_at = 0;
+    stcp_deadline_sync(c);
     stcp_notify(c, STCP_EV_CLOSED);
 }
 
@@ -348,6 +453,7 @@ struct stcp_conn *stcp_connect(struct stcp_stack *s, const struct stcp_open *o, 
     c->syn_needed = true;
     c->rtx_first_us = now;
     stcp_mark_pending(c);
+    stcp_deadline_sync(c);
     return c;
 }
 
@@ -389,12 +495,16 @@ void stcp_listener_close(struct stcp_listener *l)
             break;
         }
     /* Connections not yet accepted are reset (POSIX close of a listening socket). */
-    for (struct stcp_conn *c = s->all; c; c = c->list_next)
+    for (struct stcp_conn *c = s->all, *next; c; c = next) {
+        next = c->list_next;
         if (c->listener == l) {
             c->listener = NULL;
             c->released = true;
             stcp_abort(c);
+            if (c->state == STCP_CLOSED && !c->pending)
+                conn_free(c);
         }
+    }
     stcp_free(s, l, sizeof *l);
 }
 
@@ -436,6 +546,21 @@ void stcp_abort(struct stcp_conn *c)
         stcp_close_with(c, STCP_ERR_ABORTED);
     }
 }
+
+void stcp_set_context(struct stcp_conn *c, void *context) { c->context = context; }
+void *stcp_context(const struct stcp_conn *c) { return c->context; }
+
+void stcp_rings(const struct stcp_conn *c, uint8_t **tx, size_t *tx_size, uint8_t **rx, size_t *rx_size)
+{
+    *tx = c->tx;
+    *tx_size = c->tx_size;
+    *rx = c->rx;
+    *rx_size = c->rx_size;
+}
+
+size_t stcp_tx_used(const struct stcp_conn *c) { return c->tx_len; }
+
+bool stcp_resets_pending(const struct stcp_stack *s) { return s->reset_count != 0; }
 
 void stcp_release(struct stcp_conn *c)
 {
@@ -607,20 +732,24 @@ static void conn_timers(struct stcp_conn *c, uint64_t now)
 
 uint64_t stcp_timers(struct stcp_stack *s, uint64_t now)
 {
-    uint64_t next = UINT64_MAX;
-    for (struct stcp_conn *c = s->all, *n; c; c = n) {
-        n = c->list_next;
-        if (stcp_deadline(c) <= now)
-            conn_timers(c, now);
-        if (c->state == STCP_CLOSED && c->released && !c->pending) {
-            conn_free(c);
-            continue;
-        }
-        uint64_t d = stcp_deadline(c);
-        if (d < next)
-            next = d;
+    /* Take every expired connection off the heap first, so a timer that re-arms at or before now runs once per call. */
+    struct stcp_conn *expired = NULL;
+    while (s->heap_n && s->heap[0]->heap_key <= now) {
+        struct stcp_conn *c = s->heap[0];
+        heap_remove(c);
+        c->expired_next = expired;
+        expired = c;
     }
-    return next;
+    while (expired) {
+        struct stcp_conn *c = expired;
+        expired = c->expired_next;
+        conn_timers(c, now);
+        if (c->state == STCP_CLOSED && c->released && !c->pending)
+            conn_free(c);
+        else
+            stcp_deadline_sync(c);
+    }
+    return s->heap_n ? s->heap[0]->heap_key : UINT64_MAX;
 }
 
 /* Input demultiplexing (RFC 9293 3.10.7). */
@@ -666,6 +795,10 @@ void stcp_input(struct stcp_stack *s, uint32_t src, uint32_t dst, const uint8_t 
     struct stcp_conn *c = table_find(s, dst, dport, src, sport);
     if (c) {
         stcp_conn_input(c, seg, len, now);
+        if (c->state == STCP_CLOSED && c->released && !c->pending)
+            conn_free(c);
+        else
+            stcp_deadline_sync(c);
         return;
     }
     uint8_t flags = seg[13];
@@ -690,6 +823,10 @@ void stcp_input(struct stcp_stack *s, uint32_t src, uint32_t dst, const uint8_t 
     table_insert(s, c);
     c->state = STCP_LISTEN;
     stcp_conn_input(c, seg, len, now);
+    if (c->state == STCP_CLOSED && c->released && !c->pending)
+        conn_free(c);
+    else
+        stcp_deadline_sync(c);
 }
 
 void stcp_listener_queue(struct stcp_conn *c);
@@ -717,9 +854,12 @@ size_t stcp_output(struct stcp_conn *c, uint8_t *buf, size_t room, uint64_t now)
     size_t n = stcp_conn_output(c, buf, room, now);
     if (n == 0) {
         unpend(c);
-        if (c->state == STCP_CLOSED && c->released)
+        if (c->state == STCP_CLOSED && c->released) {
             conn_free(c);
+            return 0;
+        }
     }
+    stcp_deadline_sync(c);
     return n;
 }
 

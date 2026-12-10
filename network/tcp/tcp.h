@@ -44,11 +44,17 @@ struct stcp_params {
 void stcp_params_default(struct stcp_params *p);
 
 /* What a stack needs from its environment. alloc returns zeroed memory or NULL. event, which may be NULL, reports
- * STCP_EV_* changes of a connection, once per change. */
+ * STCP_EV_* changes of a connection, once per change. pending, which may be NULL, is called when a connection gains
+ * something to send, so a caller that schedules output itself need not poll stcp_pending. ring_alloc and ring_release,
+ * which may be NULL, allocate the TX and RX rings, for a caller that shares them with an application; without them
+ * the rings come from alloc. */
 struct stcp_env {
     void *(*alloc)(void *ctx, size_t bytes);
     void (*release)(void *ctx, void *memory, size_t bytes);
     void (*event)(void *ctx, struct stcp_conn *c, unsigned events);
+    void (*pending)(void *ctx, struct stcp_conn *c);
+    void *(*ring_alloc)(void *ctx, size_t bytes);
+    void (*ring_release)(void *ctx, void *memory, size_t bytes);
     void *ctx;
     uint8_t secret[16];         /* Key of the initial sequence numbers and timestamp offsets (RFC 6528), from entropy. */
 };
@@ -58,6 +64,7 @@ struct stcp_env {
 #define STCP_EV_CONNECTED 4u    /* The handshake completed. */
 #define STCP_EV_CLOSED    8u    /* The connection ended; stcp_error says how. */
 #define STCP_EV_ACCEPT    16u   /* A listener has a connection to accept (reported for the listener's first conn). */
+#define STCP_EV_FREE      32u   /* The connection's memory is about to be freed: drop every reference to it. */
 
 /* A connection's addresses, ring sizes and options. */
 struct stcp_open {
@@ -89,6 +96,8 @@ void stcp_set_cc(struct stcp_conn *c, enum stcp_cc cc);   /* Before any data is 
 void stcp_shutdown(struct stcp_conn *c);                   /* Send a FIN after the data in the TX ring. */
 void stcp_abort(struct stcp_conn *c);                      /* Send a RST and close at once. */
 void stcp_release(struct stcp_conn *c);                    /* The owner's last use: freed once closed. */
+void stcp_set_context(struct stcp_conn *c, void *context);  /* The caller's pointer for this connection. */
+void *stcp_context(const struct stcp_conn *c);
 
 /* The rings. send and recv copy; the reserve, commit, peek and consume calls give direct access in at most two parts,
  * split where the ring wraps. */
@@ -99,6 +108,9 @@ size_t stcp_recv(struct stcp_conn *c, void *data, size_t n);
 size_t stcp_rx_peek(struct stcp_conn *c, const uint8_t **p1, size_t *n1, const uint8_t **p2, size_t *n2);
 void stcp_rx_consume(struct stcp_conn *c, size_t n);
 bool stcp_rx_eof(const struct stcp_conn *c);                /* The peer's FIN was read past. */
+size_t stcp_tx_used(const struct stcp_conn *c);             /* Bytes in the TX ring not yet acknowledged. */
+/* The rings: the byte at offset k of the stream sent, or received, is at index k modulo the ring's size. */
+void stcp_rings(const struct stcp_conn *c, uint8_t **tx, size_t *tx_size, uint8_t **rx, size_t *rx_size);
 
 /* Input: one TCP segment, src and dst from its IPv4 header. The checksum is verified here. */
 void stcp_input(struct stcp_stack *s, uint32_t src, uint32_t dst, const uint8_t *seg, size_t len, uint64_t now_us);
@@ -110,10 +122,12 @@ void stcp_input(struct stcp_stack *s, uint32_t src, uint32_t dst, const uint8_t 
 struct stcp_conn *stcp_pending(struct stcp_stack *s);
 size_t stcp_output(struct stcp_conn *c, uint8_t *buf, size_t room, uint64_t now_us);
 size_t stcp_output_reset(struct stcp_stack *s, uint8_t *buf, size_t room, uint32_t *src, uint32_t *dst);
+bool stcp_resets_pending(const struct stcp_stack *s);
 void stcp_addresses(const struct stcp_conn *c, uint32_t *local, uint32_t *remote);
 
-/* Timers: runs every expired deadline and returns the earliest one left, or UINT64_MAX. A connection's own earliest
- * deadline is stcp_deadline. */
+/* Timers: runs every expired deadline and returns the earliest one left, or UINT64_MAX. The connections are kept in a
+ * heap ordered by their earliest deadline, so the call costs time in proportion to the deadlines that expired, plus
+ * a logarithm of the number of connections for each. A connection's own earliest deadline is stcp_deadline. */
 uint64_t stcp_timers(struct stcp_stack *s, uint64_t now_us);
 uint64_t stcp_deadline(const struct stcp_conn *c);
 
