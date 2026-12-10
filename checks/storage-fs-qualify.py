@@ -34,7 +34,8 @@ def build(out, qualify_source, name, fat=ROOT / 'drivers/storage/fat32_rw.c'):
     binary = out / name
     subprocess.run([str(harness.CLANG), '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *harness.SANITIZE, '-I', str(ROOT / 'include'), '-I', str(APP),
                     str(ROOT / 'checks/storage-fs-qualify.c'), str(qualify_source), str(fat),
-                    str(ROOT / 'drivers/storage/sunstone_fs.c'), '-o', str(binary)], check=True)
+                    str(ROOT / 'drivers/storage/sunstone_fs.c'), '-Wl,--wrap=calloc,--wrap=malloc,--wrap=realloc',
+                    '-o', str(binary)], check=True)
     return binary
 
 

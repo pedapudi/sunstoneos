@@ -10,6 +10,7 @@
 #include "qualify.h"
 #include "sunstone_fs.h"
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,21 @@
 static uint8_t *card, *snapshot;
 static uint64_t card_bytes, sector_writes, cut_at = UINT64_MAX, region_fat1, region_fsinfo, region_end, part_base;
 static int cut_hit;
+
+static size_t allocations_before_failure = SIZE_MAX;
+static int allocation_fails(void)
+{
+    if (allocations_before_failure == SIZE_MAX) return 0;
+    if (allocations_before_failure) { --allocations_before_failure; return 0; }
+    allocations_before_failure = SIZE_MAX;
+    return 1;
+}
+void *__real_calloc(size_t, size_t);
+void *__real_malloc(size_t);
+void *__real_realloc(void *, size_t);
+void *__wrap_calloc(size_t n, size_t bytes) { return allocation_fails() ? NULL : __real_calloc(n, bytes); }
+void *__wrap_malloc(size_t bytes) { return allocation_fails() ? NULL : __real_malloc(bytes); }
+void *__wrap_realloc(void *ptr, size_t bytes) { return allocation_fails() ? NULL : __real_realloc(ptr, bytes); }
 
 /* Write-behind: write_start only queues the run; the sectors reach the card, in ascending order, when write_status finishes it, from the
  * buffer as it is then, so a service that moved or reused the buffer early writes wrong bytes, and any other device call while the
@@ -70,7 +86,7 @@ static int dev_write(void *c, uint64_t s, uint32_t n, const uint8_t *buf)
     return 1;
 }
 
-#define POOL_FILES SS_FS_MAX_FILES
+#define POOL_FILES 2u                /* the two concurrent writers in the interruption workload */
 #define BUFFER (256u << 10)           /* smaller than the board's 8 MiB: two allocation units of the model card, and the flush unit follows the buffer */
 static uint8_t cluster_buf[65536] __attribute__((aligned(64)));
 static uint8_t window[2 * FWR_FAT_WINDOW_SECTORS * 512] __attribute__((aligned(64)));
@@ -91,7 +107,7 @@ static int mount_volume(void)
     c.recovery_bitmap = bitmap; c.recovery_bitmap_bytes = sizeof bitmap;
     if (getenv("SFQ_MAP")) c.grow_bytes = 64u << 20;     /* the board application's step, on a volume large enough for it */
     int rc = fwr_mount(&volume, &c);
-    return rc ? rc : ss_fs_init(&fs, &volume, pool, BUFFER);
+    return rc ? rc : ss_fs_init_files(&fs, &volume, pool, BUFFER, POOL_FILES);
 }
 static int remount(void *x) { (void)x; int rc = fwr_unmount(&volume); return rc ? rc : mount_volume(); }
 #include <time.h>
@@ -142,6 +158,61 @@ static struct sfq_env env(void)
     return (struct sfq_env){.fs = &fs, .ticks = model_ticks, .progress = progress, .remount = remount, .buffer = scratch, .buffer_bytes = sizeof scratch};
 }
 
+static void check_file_limits(void)
+{
+    static const char component[] = "/logging-directory-abcdefghijklmnopqrstuvwxyz-0123456789";
+    enum { DEPTH = 5, READERS = 12 };
+    char path[DEPTH * (sizeof component - 1) + sizeof "/test.bin"];
+    char *leaf = path;
+    for (unsigned i = 0; i < DEPTH; ++i) {
+        memcpy(leaf, component, sizeof component);
+        assert(ss_mkdir(&fs, path) == 0);
+        leaf += sizeof component - 1;
+    }
+    assert(leaf - path > 260);
+    strcpy(leaf, "/test.bin");
+    int fd = ss_open(&fs, path, SS_O_WRONLY | SS_O_CREAT);
+    assert(fd == 3);
+    assert(ss_write(&fs, fd, "test", 4) == 4);
+    assert(ss_close(&fs, fd) == 0);
+
+    for (size_t i = 0; i < 2; ++i) {
+        allocations_before_failure = i;
+        assert(ss_open(&fs, path, SS_O_RDONLY) == -ENOMEM);
+        assert(!fs.files && !fs.open_files && !volume.files);
+    }
+    int readers[READERS];
+    for (unsigned i = 0; i < READERS; ++i) {
+        readers[i] = ss_open(&fs, path, SS_O_RDONLY);
+        assert(readers[i] == (int)i + 3);
+    }
+    assert(ss_close(&fs, readers[4]) == 0);
+    assert(ss_open(&fs, path, SS_O_RDONLY) == readers[4]);
+
+    int writers[POOL_FILES + 1];
+    for (unsigned i = 0; i < POOL_FILES + 1; ++i) {
+        char name[] = "/data0.bin";
+        name[5] += (char)i;
+        if (i == POOL_FILES) {
+            allocations_before_failure = 1;      /* descriptor allocation succeeds and the heap buffer fails */
+            assert(ss_open(&fs, name, SS_O_WRONLY | SS_O_CREAT) == -ENOMEM);
+        }
+        writers[i] = ss_open(&fs, name, SS_O_WRONLY | SS_O_CREAT);
+        assert(writers[i] == (int)i + READERS + 3);
+        if (i < POOL_FILES) assert(volume.files->buffer == pool + i * BUFFER);
+        assert(ss_posix_fallocate(&fs, writers[i], UINT32_MAX - 10, UINT64_MAX - 4) == -EFBIG);
+        assert(ss_write(&fs, writers[i], name, sizeof name) == sizeof name);
+    }
+    for (unsigned i = 0; i < POOL_FILES + 1; ++i) assert(ss_close(&fs, writers[i]) == 0);
+    for (unsigned i = 0; i < READERS; ++i) {
+        char data[4];
+        assert(ss_read(&fs, readers[i], data, sizeof data) == sizeof data);
+        assert(memcmp(data, "test", sizeof data) == 0);
+        assert(ss_close(&fs, readers[i]) == 0);
+    }
+    assert(!fs.files && !fs.writers && !volume.files);
+}
+
 static int cmd_functional(const char *out)
 {
     static struct sfq_result result;
@@ -164,10 +235,23 @@ static int cmd_functional(const char *out)
         printf("paced %u status=%llu mismatches=%llu requests=%llu p50us=%.1f p99us=%.1f maxus=%.1f\n", i, (unsigned long long)r->paced[i].status,
                (unsigned long long)r->paced[i].mismatches, (unsigned long long)r->paced[i].requests, r->paced[i].p50 / 24.0, r->paced[i].p99 / 24.0, r->paced[i].max / 24.0);
     }
+    check_file_limits();
     assert(fwr_unmount(&volume) == 0);
     printf("runs started=%u busy_polls=%u reads=%u data_start_mod_spc=%llu align_ok=%u\n", runs_started, runs_polled_busy, device_reads, (unsigned long long)(volume.data_start % volume.spc), volume.align_ok);
     dump(out);
     return 0;
+}
+
+/* The fixture uses one process for repeated power cuts. Release descriptor memory
+ * with the media frozen at the cut before remounting it. */
+static void release_cut_files(void)
+{
+    cut_at = sector_writes;
+    run.active = 0;
+    for (size_t i = fs.file_slots; i > 0; --i) (void)ss_close(&fs, (int)(i - 1) + 3);
+    assert(sector_writes == cut_at);
+    cut_at = UINT64_MAX;
+    cut_hit = 0;
 }
 
 static int cmd_sweep(const char *image, uint64_t cap, uint64_t sync, uint64_t step, int ndumps, char **dumps)
@@ -179,6 +263,7 @@ static int cmd_sweep(const char *image, uint64_t cap, uint64_t sync, uint64_t st
     assert(mount_volume() == 0);
     assert(sfq_cut_writer(&e, cap, sync) == 0);                    /* its two files stay open, as on the board */
     const uint64_t total = sector_writes;
+    release_cut_files();
     unsigned trials = 0, evidenced = 0, early = 0, lost = 0, bad = 0, torn = 0, recovered = 0;
     for (uint64_t k = 1; k < total; k += step) {
         memcpy(card, snapshot, card_bytes);
@@ -187,7 +272,7 @@ static int cmd_sweep(const char *image, uint64_t cap, uint64_t sync, uint64_t st
         cut_at = k;
         int rc = sfq_cut_writer(&e, cap, sync);
         assert(rc != 0 && cut_hit);                                   /* the writer must have been in the cut */
-        cut_at = UINT64_MAX; cut_hit = 0; run.active = 0;
+        release_cut_files();
         /* the next power-on: a fresh mount recovers a dirty volume */
         int mrc = mount_volume();
         if (mrc) { printf("trial cut=%llu mount_failed=%d\n", (unsigned long long)k, mrc); ++bad; ++trials; continue; }
