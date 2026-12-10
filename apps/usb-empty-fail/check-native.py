@@ -123,7 +123,7 @@ for case in cases:
     state = {'clock_us': 1000000, 'registered': 0, 'waits': 0, 'delays': 0,
              'board_checks': 0, 'counter_reads': 0, 'terminal': None}
     names = ['board_service_deadline_register', 'board_live', 'ss_progress', 'a733_smp_counter',
-             'os_session_inputs', 'os_session_run', 'application_wait_until_unless', 'vTaskDelay', 'ss_fail',
+             'os_session_inputs', 'os_session_run', 'application_wait_event', 'vTaskDelay', 'ss_fail',
              'ss_fail_value', 'ss_finish', 'os_usb_host_state', 'sunstone_crumb']
     hooks = {image.address(name): name for name in names}
 
@@ -162,7 +162,7 @@ for case in cases:
         elif name == 'ss_finish':
             state['finished'] = bytes(uc.mem_read(arg, uc.reg_read(UC_ARM64_REG_X1))).hex()
             stop('finished')
-        elif name == 'application_wait_until_unless':
+        elif name == 'application_wait_event':
             state['waits'] += 1
             if case in INVENTORY_RESULTS:
                 if state['waits'] == 1:
