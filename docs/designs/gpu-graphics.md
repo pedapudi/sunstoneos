@@ -1,4 +1,59 @@
-# Design: GPU graphics features and zero-copy presentation
+# Design: GPU graphics
+
+Status: **assessment**. No graphics job has run on either board, and no display output is qualified. The recommendation at the end of this assessment awaits the owner's decision. The native renderer design that follows it, profile 5, stays as written until then.
+
+Readers are assumed to know Vulkan, the PowerVR Rogue job model (geometry and fragment phases, the parameter buffer and its free list) and the SunstoneOS GPU driver described in [gpu.md](../gpu.md). Mesa paths below are relative to `src/imagination/` at the pinned Mesa revision `86c7176d` (cached under `~/.cache/sunstoneos/build/gpu-conformance/mesa-src/`).
+
+## Vulkan through Mesa's PowerVR driver is the recommended API
+
+- **The driver supports this GPU.** Mesa lists BVNC 36.56.104.183 as a BXM-4-64 (`common/device_info/bxm-4-64.h`; `common/pvr_device_info.c:62, 96`), at the pinned revision and on Mesa main of 2026-12-10 (`06afc9ca`). Its feature, enhancement and quirk tables are identical to those of 36.52.104.182, which Mesa reports as Vulkan-conformant. Mesa does not mark 36.56.104.183 as conformant (`vulkan/pvr_physical_device.c:1134-1146`), so the driver refuses the device unless the environment variable `PVR_I_WANT_A_BROKEN_VULKAN_DRIVER` is set (`:1232-1244`). The device reports Vulkan 1.2 (`:595`).
+- **The driver targets our firmware interface.** Mesa's `powervr` winsys (the layer between the Vulkan driver and the kernel) drives the upstream Linux driver, drm/imagination, and its firmware. `drivers/gpu/` adapts the same host interface and runs the same firmware image. Mesa's geometry, fragment, compute and transfer command streams, HWRT datasets (the firmware's render-target records) and free lists are therefore formats that our firmware accepts.
+- **A general-purpose OS needs a standard API.** The native renderer encodes fixed state for five scenes: 8 pipelines, 2 texture formats and 16 batches. Each new feature repeats work that Mesa already does, such as state encoding, PDS programs, hardware render passes, clears and resolves.
+- **Shaders come from the same compiler.** The native renderer already compiles its programs on the host with Mesa's PCO compiler.
+
+Two smaller paths remain:
+
+- **The native renderer** (profiles 2 to 5, below) needs the least new code; `drivers/gpu/pvr_render_*.c` is 1,746 lines. It covers only the declared scenes.
+- **OpenGL ES** is the API most UI toolkits use. In Mesa it runs as the Zink Gallium driver on top of Vulkan, so it follows the Vulkan port.
+
+Mesa's PowerVR maintainers decline LLM-generated contributions (`README.md`). The SunstoneOS winsys and any changes to the Mesa driver therefore stay in this repository.
+
+## Pieces present and missing
+
+| Piece | State | Work for the Vulkan path | Size estimate and its basis |
+| --- | --- | --- | --- |
+| Firmware boot, lifecycle and recovery | qualified on the board | none | none |
+| Compute kick and completion interrupt | qualified on the board | none | none |
+| Render kick (geometry then fragment), render context, HWRT dataset, free list | host-tested (`drivers/gpu/pvr_render_*.c`, `pvr_free_list.c`). The OS image links these objects (`cmake/sunstone-os-core.cmake:323-332`), but `apps/os/gpu.c` submits only compute jobs, so no render job has run on a board | accept command streams and parameters built by the caller, as drm/imagination does; add the transfer queue and null jobs | 1,500 to 2,500 lines. The reference job, context, queue, HWRT, free-list and sync files of drm/imagination total 4,332 lines, and parts are already ported |
+| GPU page tables per context | `drivers/gpu/pvr_gpu_vm.c`, run on the board for compute | map ledger buffers when the winsys asks | part of the unified-memory migration ([unified-memory.md](unified-memory.md)), not built |
+| SunstoneOS winsys for Mesa | missing | implement the 27 operations of `struct pvr_winsys_ops` (`vulkan/winsys/pvr_winsys.h`) over the GPU service | about 2,500 lines; Mesa's Linux winsys is 2,476 lines (`vulkan/winsys/powervr/*.c`) |
+| Mesa's runtime on FreeRTOS and newlib | missing | C11 threads and condition variables on FreeRTOS tasks, futexes, clocks, environment and file stubs; a cross build of Mesa's meson project with the bare-metal toolchain | 1,000 to 2,000 lines of shim. The build is the largest uncertainty, because Mesa assumes Linux and a POSIX C library |
+| Shader compiler | the pinned Mesa PCO compiler builds and runs on the host | first, pipelines compiled on the host and loaded through a pipeline cache; later, NIR, the SPIR-V front end and PCO linked into the application | no new code. Unoptimized x86 object text in the host build: NIR 9.0 MB, Mesa util 3.9 MB, PCO 0.4 MB, SPIR-V 0.4 MB |
+| Presentation and display handoff | display-engine register queue, TV0 and HDMI are host-tested (`drivers/display/a733_display_engine.c`, `platform/a733/hdmi_native.c`). Scanout slots and PRESENT and RELEASE tickets are designed below. Neither board has produced display output, and no attached monitor is recorded | a presentation call that binds a `VkImage` to a scanout slot and hands the slot to the display owner. Mesa's own window-system code targets X11, Wayland and Linux KMS, so none of it applies | about 800 lines, plus the display bring-up in [display-g2d.md](../status/display-g2d.md) open work 1 |
+| Memory model | ledger core implemented; GPU mappings not built | Mesa exposes one memory type: device-local, host-visible and host-coherent (`vulkan/pvr_physical_device.c:1252-1256`). No measurement shows CPU-GPU coherence, so the CPU maps that type Normal non-cacheable, a cache policy the ledger supports per buffer. CPU readback, as in camera processing, needs a second memory type that is cached and non-coherent, with flush and invalidate calls | about 50 lines in Mesa, plus ledger calls in the winsys |
+
+On this path Mesa writes command streams and shaders at EL0. The GPU page tables of each context contain them, as the NPU's page tables contain its compiled graphs, and firmware objects stay outside the application's GPU address space, as in drm/imagination. Those page tables replace the program-trust checks in the appendix of this file. Mesa reports the colour-attachment feature for render-target formats with either tiling (`vulkan/pvr_formats.c:304-311`) and refuses only 3D linear attachments (`:672`), so it admits a linear 2D `B8G8R8A8_UNORM` colour attachment. A scanout slot can therefore be a Vulkan colour attachment that the display engine reads unchanged.
+
+## First milestone: one Vulkan triangle rendered on the board
+
+This milestone shows that Mesa's command streams run on our driver and firmware before any Mesa code is ported to the board. It needs no monitor.
+
+1. On the host, the pinned Mesa Vulkan driver runs over Mesa's DRM shim (`drm-shim/pvr_noop.c`), which accepts any BVNC through `PVR_SHIM_DEVICE_BVNC` (`:487-501`) and treats job submission as a no-op (`:453`). A recording layer written in this repository saves each buffer's contents and GPU virtual address, the render-context, HWRT-dataset and free-list parameters, and the geometry and fragment jobs for one triangle in a 64 by 64 RGBA8 image.
+2. On the board, an OS-image application maps those buffers at the same GPU virtual addresses in a new GPU context. It creates the render context, HWRT dataset and free list from the recorded parameters, kicks the two jobs through the existing render path and reads the image back.
+3. `tools/gpu-conformance.py` compares the image with Mesa's software renderer (llvmpipe).
+
+The recording layer is about 500 lines on the host, and the board replay about 1,000 lines over the existing render objects. The milestone takes one board run. The recorded operations are those of the winsys interface, so the same recordings later serve as test data for the SunstoneOS winsys.
+
+The second milestone shows the same frame on HDMI. It is the first board run of the display engine, TV0 and HDMI. Display-engine status and the source-address readback confirm the scanout; visible pixels need a monitor and an observer, or a capture device. The third milestone links Mesa's Vulkan driver into an application on the board, with pipelines compiled on the host, and then adds the compiler on the board.
+
+## Recommendation
+
+- Adopt Vulkan through Mesa's PowerVR driver as the API for graphics and for FP16 and FP32 compute such as camera image processing.
+- Stop extending the native renderer beyond the render objects that the first milestone's board replay reuses.
+- Start with the first milestone.
+- Ask the owner whether a monitor is attached to either board before planning the second milestone.
+
+## Native renderer profile 5
 
 Status: **host-tested** for the frame path of profiles 2 to 4 (items 1 to 6
 below); **open** for profile 5, scanout slots, freshness markers, the fixed
