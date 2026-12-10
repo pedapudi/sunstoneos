@@ -211,7 +211,7 @@ Status: **design, approved**; to be built in the four landings below. It lifts l
 **How the loaders and the session learn the size.** No tool holds a length. Each reads the image's `PT_LOAD` segments: it uploads or copies `p_filesz` bytes to `p_paddr`, and reserves `p_memsz` bytes there.
 
 - **Board runner.** `tools/board_images.py` accepts a segment in the record's extents or in `[0x8000_0000, 4 GiB)`. The backup of a preserving run (`apps/os/cpu-return-host.py`) covers the segments as well as `image_ram`.
-- **Card boot.** The boot-slot planner (`tools/boot-slots.py`, `apps/os/card.py`) accepts the same range in place of `boot_slot_load`.
+- **Card boot.** The slot format carries one image extent, loaded below `0x4700_0000`, and the stage-2 loader enforces the same rule (`tools/boot-slots.py`, `apps/os/card.py`). Image extents in the area change the card boot chain and need a card run, so they are a separate step after step 3. Until then an image with an application area boots by FEL only, and `apps/os/card.py` refuses it.
 - **Session tool.** It places inputs and outputs in the upper memory above `__app_image_end`, read from the image.
 - **OS.** It reads its own symbols. At boot, `ledger_prepare` removes `[__app_image_start, __app_image_end)` from the ledger's ranges, so no allocation can take it. The OS zeroes the bss before the constructors run.
 
@@ -238,7 +238,7 @@ The application's space (`app_space_build_tables`) maps the area as owned blocks
 
 **Order of change.** Each landing leaves main bootable.
 
-1. The tools accept segments in `[0x8000_0000, 4 GiB)` from the program headers, and the session tool reads the image's application end. No image changes. Host check: `checks/memory-layout.py --image` with a linked test image that has such segments.
+1. The tools accept segments in `[0x8000_0000, 4 GiB)` from the program headers, and the session tool reads the image's application end. No image changes. Host check: `checks/memory-layout.py` with a linked test image that has such segments. Implemented: `app_area` and `app_extents` in `tools/memory_layout.py`, the image parser (`image_parts` in `tools/check-a733-smp.py`), the backup of preserving runs (`tools/board_images.py`), and placement around the area (`run_description` in `apps/os/host.py`, `apps/os/prepare.py`).
 2. The OS removes the area from the ledger when the symbols exist, and the space builder and the kernel's table map executable blocks. Images do not yet define the symbols, so nothing changes at run time. Host checks: the space walk in `checks/app-region.py` with an executable block, and the kernel-xn walk.
 3. The link script moves the application archive into the area, and the QEMU cases get their memory. Checks: `checks/qemu-os-boot.py`, and one board run of `apps/memory-acquire`, whose results must equal those of its last qualified run, with the application's text at `0x8000_0000`.
 4. Limit 1 is closed, and [memory-protection.md](../memory-protection.md) describes the new blocks.

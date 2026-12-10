@@ -418,7 +418,7 @@ def session_for(elf, input_bytes, cpu_critical=0, lifetime=None, apb1=(0, 240000
     options = SESSIONS[Path(elf)]
     given = input_bytes if isinstance(input_bytes, list) else [input_bytes] if input_bytes is not None else []
     run = host.run_description(given, options['outputs'], options['run_us'], options['return_reserve_us'],
-                               options['result_bytes'])
+                               options['result_bytes'], taken=host.memory_layout.app_extents(elf))
     lifetime = lifetime or host.session_lifetime.derive(run['run_us'], run['return_reserve_us'])
     identity = elf_bytes(elf, 'a733_smp_build_id', 32)
     services = {host.THERMAL: thermal_service(host.PREFIX_BYTES + host.SERVICE_BYTES[host.THERMAL], cpu_critical, apb1)}
