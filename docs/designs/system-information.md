@@ -256,24 +256,24 @@ scan a live stack or open a device.
 | `core_load_take`, `ulSunstoneIrqCount` | Replace shared deltas with cumulative task/core/IRQ samples. Give the radio timeline its own cursor and preserve its record format; keep diagnostic IRQ-bin semantics for benchmark consumers. [Radio timeline producer](../../apps/board/radio.c) · [IRQ measurement](../../runtime/irq_count.c) |
 | `stcp_info`, `ss_heap_peak`, `struct umem` | Keep the TCP-owner query, C heap high-water call and allocator. Copy socket stats while the connection is live. Publish ledger totals at committed changes. The ledger is mutable allocator state. [TCP](../../network/tcp/tcp.c) · [Heap](../../runtime/newlib.c) · [Ledger](../../include/umem.h) |
 
-## Delivery and qualification
+## Qualification
 
-Each stage has a host check and a planned physical test. Use the same returning SSH image configuration and workload
-inputs for comparisons. Record build IDs, core placement, clock points, reader interval, workload and predictions
-before submission. A task's CPU time and the cost of observing it are separate qualification decisions.
+The registry, shell and interpreter ship together. One returning SSH session exercises the registry, streams,
+card script and raw REPL while the radio carries traffic. The scheduler fixture separately measures the cost of
+accounting and of a running reader with the same workload, placement and clock points in each condition.
 
-| Stage | Host check | Board test and expected result |
+| Capability | Host check | Physical check |
 | --- | --- | --- |
-| 1. Registry, application publication and `ps`, `sensors`, `lsdev`, `free` in the existing shell | Compare shell and SDK reads against owner values. Race update, task deletion/address reuse and app teardown with two readers. Check empty and oversized declarations, short buffers and stale thermal data. | One SSH run. Match task IDs/names to tasks the fixture creates, five thermal rows to the policy sample, device rows to linked/granted services and ledger byte changes to a known reservation and release. Stage 1 needs no new RT timing hooks. |
+| 1. Registry, application publication and `ps`, `sensors`, `lsdev`, `free` in the existing shell | Compare shell and SDK reads against owner values. Race update, task deletion/address reuse and app teardown with two readers. Check empty and oversized declarations, short buffers and stale thermal data. | Match task IDs/names to tasks the fixture creates, five thermal rows to the policy sample, device rows to linked/granted services and ledger byte changes to a known reservation and release. |
 | 2. Always-on task and IRQ accounting | Exercise no-switch, nested IRQ, long unbroken slice, migration and retirement against an explicit tick timeline. Inspect the production and measurement ELFs for hook coverage, instruction count, cache-line layout and masks. | Run the scheduler latency workload with no reader, base against accounting. Measure hook cycles on both core types separately from the latency comparison. Drop RT per-task timing if the comparison fails. Keep task inventory. Qualify count-only IRQs separately if that fallback is needed. |
 | 3. Active `top`, RT health and accelerator utilisation | Two independent readers at different intervals recover known deltas. Overlapping jobs count one busy interval. Check that a missing deadline source or device counter stays unavailable. | Run the same accounting image with `top` reading all seven RT cores against its idle-reader control, and compare against the original base. Report actual cadence, task/IRQ rows and service-core load. Qualify only the measured reader workload. |
-| 4. Streams, log, navigation and device/network commands | Drive shell and exec with OpenSSH. Exercise wrap, stalled windows, early pipe exit, a lost/oversized log record, disconnect and storage refusal. Compare a card command to the file API. Test DNS/ICMP completion, timeout and cancellation and the supervisor reboot request in a model. | One SSH run. Attach after boot, observe an early marker, follow a later event, read a known file through a pipe, inspect USB/clock/rail/link state, resolve a test name and receive the echo reply from the fixture peer. Check redirected bytes on an authorized data partition when the storage grant permits. |
-| 5. Embedded MicroPython | Run the port with a host channel and files. Compare typed fields with the C reader, force GC with live register/stack roots, interrupt a compute loop, and check cold restart, missing raw APIs and raw-REPL transfer. Record the target link delta. | One SSH run. Execute a known card script that reads the same stable registry object as the shell, force GC during radio traffic, interrupt it, then attach through the host `mpremote` bridge. Check service progress, deadlines, heap return and script output. |
+| 4. Streams, log, navigation and device/network commands | Drive shell and exec with OpenSSH. Exercise wrap, stalled windows, early pipe exit, a lost/oversized log record, disconnect and storage refusal. Compare a card command to the file API. Test DNS/ICMP completion, timeout and cancellation and the supervisor reboot request in a model. | Attach after boot, observe an early marker, follow a later event, read a known file through a pipe, inspect USB/clock/rail/link state, resolve a test name and receive the echo reply from the fixture peer. Check redirected bytes on an authorized data partition when the storage grant permits. |
+| 5. Embedded MicroPython | Run the port with a host channel and files. Compare typed fields with the C reader, force GC with live register/stack roots, interrupt a compute loop, and check cold restart, missing raw APIs and raw-REPL transfer. Record the target link delta. | Execute a known card script that reads the same stable registry object as the shell, force GC during radio traffic, interrupt it, then attach through the host `mpremote` bridge. Check service progress, deadlines, heap return and script output. |
 
-For each scheduler comparison in stages 2 and 3, “run” means the prescribed set of **three runs per condition**.
+The scheduler comparison uses **three runs per condition**.
 For each core 1 through 7 separately, take the maximum busy-phase wake across those runs, including the first wake
 after the load step. The candidate must stay at or below that core's base maximum plus 1 µs. Report core 0 too.
-If active reading misses, withhold that operating condition from qualification. Code inspection cannot establish
-cache interference or GC's effect on higher-priority services. Open measurements are the unloaded and observed RT
-costs, interpreter footprint and service progress during GC. [Scheduler latency](scheduler-realtime.md) ·
+If active reading misses, withhold that operating condition from qualification. The SSH fixture counts completed
+collections and byte-verified radio transfers in the collection window. The scheduler records each core's worst
+busy wake with the reader idle and with it scanning. [Scheduler latency](scheduler-realtime.md) ·
 [Acceptance rule](../handoff.md#decisions-for-the-owner)
