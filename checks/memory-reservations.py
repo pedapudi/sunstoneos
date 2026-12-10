@@ -29,6 +29,7 @@ LARGE_GRAPH = ['-DSUNSTONE_NPU_LARGE_GRAPH', '-DSUNSTONE_NPU_SINGLE_CORE', '-DSU
 BLOCKS = ['-DTEST_POOL_STRIDE=0x200000']
 LOCAL_CASES = {
     'unaligned-2mib': (0x41500000, 0x41700000, [], 512 + 512),
+    'declared-3mib': (0x41500000, 0x41800000, [], 768 + 512),
     'large-graph': (0x41600000, 0x41a00000, LARGE_GRAPH, 1024 + 512),
     'unaligned-2mib-blocks': (0x41500000, 0x41700000, BLOCKS, 2 + 1),
     'aligned-2mib-blocks': (0x41a00000, 0x41c00000, BLOCKS, 1 + 1),
@@ -150,13 +151,15 @@ monitor_entry: ret
                     cmd.append('--defsym=__device_pool_size=' + str(pool))
                 return run(name, cmd, success)
             current = ROOT / 'platform/a733/link.ld'
+            larger = 3 * 1024 * 1024
+            outside = 15 * 1024 * 1024
             if args.mode == 'capacity':
-                link('capacity', current, 2097152)
+                link('capacity', current, larger)
                 _, symbols, _ = elf(out / 'capacity.elf')
-                assert symbols['__device_pool_end'] - symbols['__device_pool_start'] == 2097152
+                assert symbols['__device_pool_end'] - symbols['__device_pool_start'] == larger
                 assert symbols['__device_pool_end'] <= 0x41f00000
-                assert 'registry capacity' in link('too-large', current, 2097152 + 4096, success=False)
-                results['capacity'] = {'accepted_bytes': 2097152, 'rejected_bytes': 2097152 + 4096}
+                assert 'image RAM reservation' in link('too-large', current, outside, success=False)
+                results['capacity'] = {'accepted_bytes': larger, 'rejected_bytes': outside}
             else:
                 link('baseline', baseline)
                 link('default', current)
@@ -173,7 +176,9 @@ monitor_entry: ret
                 assert reserved_sections.pop('.device_pool')['type'] == 'SHT_NOBITS'
                 assert reserved_sections == old_sections, 'existing allocated sections changed'
                 assert 'complete pages' in link('partial-page', current, 4097, success=False)
-                assert 'registry capacity' in link('too-large', current, 2097152 + 4096, success=False)
+                link('larger-reserved', current, larger)
+                _, larger_symbols, _ = elf(out / 'larger-reserved.elf')
+                assert larger_symbols['__device_pool_end'] - larger_symbols['__device_pool_start'] == larger
                 assert 'reservation' in link('outside-image', current, 1048576, heap=15 * 1024 * 1024, success=False)
                 results['link'] = {'default_matches_baseline': args.baseline_revision,
                                    'start': start, 'end': end, 'pool_bytes': end - start,

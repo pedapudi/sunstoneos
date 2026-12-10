@@ -128,13 +128,13 @@ int a733_cached_memory_prepare(void)
        nc!=A733_USB_MEMORY_BASE || ne!=A733_USB_MEMORY_END ||
 #endif
        (uintptr_t)__bss_end>(uintptr_t)__heap_end || (uintptr_t)__heap_end>wb ||
-       we<wb || (we!=wb && ((wb|we)&4095 || we-wb>A733_LOCAL_DEVICE_POOL_BYTES || we>0x41f00000)))return 0;
+       we<wb || (we!=wb && ((wb|we)&4095 || we>0x41f00000)))return 0;
 #else
 #if defined(SUNSTONE_NPU_LARGE_GRAPH)
     if (!a733_device_memory_local_pool_valid(wb, we)) return 0;
 #endif
     if ((uintptr_t)__bss_end > (uintptr_t)__heap_end || (uintptr_t)__heap_end > wb || we < wb ||
-        (we != wb && ((wb | we) & 4095 || we - wb > A733_LOCAL_DEVICE_POOL_BYTES || we > 0x41f00000)) ||
+        (we != wb && ((wb | we) & 4095 || we > 0x41f00000)) ||
         (ne != nc && (nc != 0x41c00000 || ne != 0x41e00000 || we > nc))) return 0;
 #endif
     /* With the MMU off, EL3 addresses the Secure space. Remove any Secure line

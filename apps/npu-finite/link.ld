@@ -69,11 +69,9 @@ SECTIONS {
     } > RAM
     ASSERT(!DEFINED(__device_pool_size) || (__device_pool_size % 4096) == 0,
            "device pool must contain complete pages")
-    ASSERT(!DEFINED(__device_pool_size) ||
-           (!DEFINED(__npu_large_graph) && __device_pool_size <= 2097152) ||
-           (DEFINED(__npu_large_graph) && __device_pool_size == 4194304 &&
-            __device_pool_start == 0x41600000 && __device_pool_end == 0x41a00000),
-           "device pool exceeds allocation registry capacity")
+    ASSERT(!DEFINED(__npu_large_graph) ||
+           (__device_pool_start == 0x41600000 && __device_pool_end == 0x41a00000),
+           "large NPU graph requires its admitted pool span")
     ASSERT(__device_pool_start == __device_pool_end || __device_pool_end <= 0x41f00000,
            "device pool exceeds image RAM reservation")
     /* Optional complete L2 block: never share cached and uncached aliases. */

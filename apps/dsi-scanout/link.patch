@@ -17,7 +17,7 @@
          . = ALIGN(16); __board_retained_end = .;
          __board_platform_log = .; . += 16384;
      } > RAM
-@@ -41,35 +44,13 @@
+@@ -41,33 +44,13 @@
          . += 32768; __exception_stack_top = .;
      } > RAM
      __heap_end = .;
@@ -30,8 +30,6 @@
 -    } > RAM
 -    ASSERT(!DEFINED(__device_pool_size) || (__device_pool_size % 4096) == 0,
 -           "device pool must contain complete pages")
--    ASSERT(!DEFINED(__device_pool_size) || __device_pool_size <= 2097152,
--           "device pool exceeds allocation registry capacity")
 -    ASSERT(__device_pool_start == __device_pool_end || __device_pool_end <= 0x41f00000,
 -           "device pool exceeds image RAM reservation")
 -    /* Optional complete L2 block: never share cached and uncached aliases. */

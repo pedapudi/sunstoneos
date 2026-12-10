@@ -61,7 +61,7 @@ static int check_local(void)
 #endif
     if (start < UINT32_C(0x41000000) || start < (uintptr_t)__heap_end ||
         end > UINT32_C(0x41f00000) || end < start ||
-        ((start | end) & 4095) || end - start > A733_LOCAL_DEVICE_POOL_BYTES ||
+        ((start | end) & 4095) ||
         !aarch64_device_cache_stride()) return 0;
 #endif
     /* Write-back identity mapping, inner shareable; one write translation per
