@@ -180,9 +180,9 @@ qualified ones.
   to 7 µs, and the thermal comparison does not resolve a saving ("Power saved"). The image under test counted
   16 deadline slots; the npu row's fourth slot was added after the run. The same image built from main gated as
   qualified (`1796895505999593045-3607f364`, port 3-1: 34 gates, 9.79 µs added).
-- **Missed gates early in the ring's lifetime.** In the joined image on main, a 20 ms gap that began within about
-  50 ms of the ring opening was not gated, twice: the only gap of `1796895325701133853-24a2792a`, after the sweep
-  and the link pair, and the first gap of `1796895697788934564-053e849b`, before the sweep. The later gaps of that
-  run, about 65 ms and 90 ms after the open, were gated, and so was a joined job's start. All gates of the idle
-  image fall 165 ms or more after its first job. A missed gate costs power, not correctness. The NPU report does
-  not carry the owner's wakes or quiet retries, which would separate a late alarm from a refused gate.
+- **Joined image.** Run `1796896511913674791-f6838835` (port 3-3): all three 20 ms gaps of the joined npu-graphs
+  image were gated (3 gates, 3 ungates), before the sweep, after it and before the first joined job, whose outputs
+  match. A gap must be idle for its full length: `ss_wait_until` may return early on a wake hint, and the OS keeps a
+  wake of the main task that arrives outside a wait and ends its next wait at once (`apps/os/application.c`,
+  `main_wake_pending`). The image's gaps therefore wait until the counter reaches their end; two earlier runs that
+  waited once had no idle time in their first gap.

@@ -72,7 +72,8 @@ int bt_h4_command(struct bt_h4 *, uint16_t opcode, const uint8_t *, size_t,
                   uint64_t deadline);
 /* Borrow an immutable ACL payload until the last frame byte is accepted or
  * external recovery resolves a fault. handle_flags includes the 12-bit handle
- * and PB flag (1 continuation, 2 start); broadcast is forbidden. No data-credit
+ * and PB flag (0 start on LE-U, 1 continuation, 2 start on ACL-U); broadcast
+ * is forbidden. No data-credit
  * admission occurs here: an exclusive upper owner must reserve it first. */
 int bt_h4_acl(struct bt_h4 *, uint16_t handle_flags, const uint8_t *, size_t,
               uint64_t deadline);

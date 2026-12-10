@@ -188,6 +188,39 @@ static void failure_cases(void)
     init(&f);uint8_t malformed[2]={1,2};event(&f,HCI_EV_CMD_STATUS,malformed,2);
     assert(bt_hci_step(&f.hci,64,10000)==-1 && bt_hci_next(&f.hci));
 }
+/* Discovery: Complete-acknowledged configuration commands, Inquiry with Command Status, its result events retained for
+ * the caller, and every other length refused. */
+static void discovery_requests(void)
+{
+    struct fixture f;init(&f);initialize_all(&f);
+    const uint8_t mask[8]={0xff,0xff,0xff,0xff,0xff,0x1f,0,0x20},inquiry[5]={0x33,0x8b,0x9e,8,0};
+    assert(bt_hci_request(&f.hci,0x0c01,mask,7,9000)==-1 && bt_hci_request(&f.hci,0x0401,inquiry,4,9000)==-1);
+    assert(bt_hci_request(&f.hci,0x0c01,mask,8,9000)==1 && f.hci.external_command==2);
+    size_t before=f.tn;step(&f,64);
+    assert(f.tn==before+12 && f.tx[before+1]==0x01 && f.tx[before+2]==0x0c && f.tx[before+3]==8 && f.tx[before+11]==0x20);
+    cc(&f,0x0c01,1,1,0);step(&f,64);
+    assert(f.hci.command==BT_HCI_IDLE && !f.hci.external_command && f.hci.command_accepted && !f.hci.last_status);
+    const struct bt_h4_record *r=bt_hci_next(&f.hci);
+    assert(r && r->storage.bytes[0]==HCI_EV_CMD_COMPLETE && r->tag==f.hci.command_tag);
+    assert(bt_hci_release(&f.hci,r->serial)==1);
+    assert(bt_hci_request(&f.hci,0x0401,inquiry,5,9000)==1 && f.hci.external_command==1);
+    step(&f,64);cs(&f,0x0401,1,0);step(&f,64);
+    assert(f.hci.command==BT_HCI_IDLE && f.hci.command_accepted);
+    r=bt_hci_next(&f.hci);assert(r && r->storage.bytes[0]==HCI_EV_CMD_STATUS);
+    assert(bt_hci_release(&f.hci,r->serial)==1);
+    /* One Inquiry Result with RSSI and the Inquiry Complete stay for the caller in arrival order. */
+    uint8_t result[15]={1};result[14]=0xc4;event(&f,0x22,result,15);
+    const uint8_t done=0;event(&f,0x01,&done,1);step(&f,64);step(&f,64);
+    r=bt_hci_next(&f.hci);assert(r && r->storage.bytes[0]==0x22 && r->storage.bytes[16]==0xc4);
+    assert(bt_hci_release(&f.hci,r->serial)==1);
+    r=bt_hci_next(&f.hci);assert(r && r->storage.bytes[0]==0x01);
+    assert(bt_hci_release(&f.hci,r->serial)==1);
+    /* A refused LE Set Scan Enable returns its status without a fault. */
+    const uint8_t enable[2]={1,1};
+    assert(bt_hci_request(&f.hci,0x200c,enable,2,9000)==1);step(&f,64);cc(&f,0x200c,1,1,0x0c);step(&f,64);
+    assert(f.hci.state==BT_HCI_IDENTIFIED && f.hci.command==BT_HCI_IDLE && !f.hci.command_accepted && f.hci.last_status==0x0c);
+    puts("Discovery commands: Complete and Status acknowledgements, retained results, refused lengths.");
+}
 static void drain_before_tx(void)
 {
     struct fixture f;init(&f);step(&f,64);
@@ -217,7 +250,7 @@ int main(int argc, char **argv)
     if(argc>1 && !strcmp(argv[1], "--drain-before-tx")) {drain_before_tx();return 0;}
     assert(sizeof(struct hci_command_hdr)==3 && sizeof(struct hci_event_hdr)==2 &&
            sizeof(struct hci_acl_hdr)==4 && sizeof(struct hci_sco_hdr)==3 && sizeof(struct hci_iso_hdr)==4);
-    command_cases();retained_packets();failure_cases();
+    command_cases();retained_packets();failure_cases();discovery_requests();
     puts("UART-composed H4 framing, HCI credits/initialization, retained packets and fault model passed.");
     return 0;
 }

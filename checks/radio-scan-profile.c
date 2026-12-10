@@ -35,10 +35,10 @@ int main(int argc,char **argv)
     f.platform.lifetime_deadline_us=59990000;f.startup_deadline_us=50000000;
     assert(board_radio_profile_scan_only(&f));
     /* The stage limit rides in the first reserved network byte: valid up to identity, only on scan-only profiles. */
-    assert(board_radio_profile_stage_limit(&f)<=BOARD_RADIO_STAGE_DATA);
+    assert(board_radio_profile_stage_limit(&f)<=BOARD_RADIO_STAGE_SERVE);
     {
         struct board_radio_profile g=f;
-        g.network_reserved[0]=BOARD_RADIO_STAGE_DATA+1;g.network_reserved[1]=1;g.network_dhcp=1;g.address_timeout_ticks=12000;
+        g.network_reserved[0]=BOARD_RADIO_STAGE_SERVE+1;g.network_reserved[1]=1;g.network_dhcp=1;g.address_timeout_ticks=12000;
         g.lease_cap_ticks=600000;assert(!board_radio_profile_network_valid(&g));
         /* The association stage declares its entropy unqualified; every other stage declares nothing. */
         g=f;g.network_reserved[0]=BOARD_RADIO_STAGE_ASSOCIATE;g.network_reserved[1]=0;assert(!board_radio_profile_network_valid(&g));
@@ -51,6 +51,9 @@ int main(int argc,char **argv)
         g.network_reserved[1]=1;g.address_timeout_ticks=0;assert(!board_radio_profile_network_valid(&g));
         /* The data stage takes the address stage's profile. */
         g=f;g.network_reserved[0]=BOARD_RADIO_STAGE_DATA;g.network_reserved[1]=1;assert(!board_radio_profile_network_valid(&g));
+        g.network_dhcp=1;g.address_timeout_ticks=12000;g.lease_cap_ticks=600000;assert(board_radio_profile_network_valid(&g));
+        /* The serve stage takes the address stage's profile too. */
+        g=f;g.network_reserved[0]=BOARD_RADIO_STAGE_SERVE;g.network_reserved[1]=1;assert(!board_radio_profile_network_valid(&g));
         g.network_dhcp=1;g.address_timeout_ticks=12000;g.lease_cap_ticks=600000;assert(board_radio_profile_network_valid(&g));
         g=f;g.network_reserved[0]=BOARD_RADIO_STAGE_ASSOCIATE;g.network_reserved[1]=1;g.network_dhcp=1;g.address_timeout_ticks=12000;
         g.lease_cap_ticks=600000;assert(!board_radio_profile_network_valid(&g));
