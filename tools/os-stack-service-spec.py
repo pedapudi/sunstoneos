@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 from capstone import CS_GRP_CALL, CS_GRP_JUMP
-from capstone.arm64 import ARM64_OP_IMM
+from capstone.arm64 import ARM64_OP_IMM, ARM64_OP_REG
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -146,3 +146,89 @@ def complete_service_spec(image, spec, depths, *, root=ROOT):
                     resolved = True
         if not resolved:
             return spec, report
+
+
+def suspend_command(image, caller, site, command):
+    """Verify the linked suspend wrapper passes SS_K_SUSPEND in AAPCS64 w1."""
+    wrapper = image.functions[caller]
+    if wrapper.name != 'vTaskSuspend':
+        return False
+    argument = None
+    for instruction in image.instructions(wrapper):
+        if instruction.address == site:
+            return argument == command
+        if CS_GRP_CALL in instruction.groups or CS_GRP_JUMP in instruction.groups:
+            return False
+        if not any(instruction.reg_name(reg) in ('w1', 'x1') for reg in instruction.regs_access()[1]):
+            continue
+        operands = instruction.operands
+        if instruction.mnemonic != 'mov' or len(operands) != 2 or operands[0].type != ARM64_OP_REG:
+            return False
+        argument = operands[1].imm if operands[1].type == ARM64_OP_IMM else None
+    return False
+
+
+def service_bounds(image, graph, *, root=ROOT):
+    """Exclude deletion waits when all task command transfers are suspend-only."""
+    scheduler = (root / 'kernel/scheduler/freertos.c').read_text()
+    names = re.search(r'enum ssKernelCommand\s*\{([^}]+)\}', scheduler)
+    if not names:
+        return {}
+    fields = [field.strip() for field in names[1].split(',')]
+    if 'SS_K_SUSPEND' not in fields or not all(re.fullmatch(r'SS_K_\w+', field) for field in fields):
+        return {}
+    commands = [(caller, site) for caller, edges in graph.items() for target, site in edges
+                if image.functions[target].name == 'ssKernelCommand']
+    if not commands or any(not suspend_command(image, caller, site, fields.index('SS_K_SUSPEND'))
+                           for caller, site in commands):
+        return {}
+
+    source = scheduler.splitlines()
+    producer = 'cpu->command_delete[slot] |= command == SS_K_DELETE;'
+    detach = 'if (cpu->command_delete[slot]) batch->deletion[w] |= bit;'
+    clear = 'cpu->command_delete[slot] = false;'
+    deletion_writes = [line.strip() for line in source if '->command_delete[' in line]
+    waits = [(index, line.strip()) for index, line in enumerate(source, 1)
+             if line.strip().endswith('ssKernelWaitCleanup(slot, incarnation);')]
+    if deletion_writes != [producer, detach, clear, clear] or len(waits) != 2:
+        return {}
+    (direct, direct_wait), (_, batch_wait) = waits
+    if (source[direct - 2].strip() != 'if (!from_isr && changed && command == SS_K_DELETE)' or
+            direct_wait != 'ssKernelWaitCleanup(slot, incarnation);' or
+            batch_wait != 'if (deletion) ssKernelWaitCleanup(slot, incarnation);'):
+        return {}
+    if 'bool deletion = (batch->deletion[w] & bit) != 0;' not in scheduler:
+        return {}
+    cleanup_body = re.search(r'static void ssKernelWaitCleanup\([^\n]+\)\n\{[^}]+', scheduler)
+    cleanup_call = re.search(r'\bssKernelCleanup\(\);', cleanup_body[0]) if cleanup_body else None
+    if not cleanup_call:
+        return {}
+    cleanup = scheduler.count('\n', 0, cleanup_body.start() + cleanup_call.start()) + 1
+
+    # Reject an inlined producer outside the checked command wrapper.
+    command = image.functions[image.target('ssKernelCommand@tasks.c')]
+    producer_line = next(index for index, line in enumerate(source, 1) if line.strip() == producer)
+    image.location(command.address)
+    producer_extents = [(start, end) for start, end, filename, line in image.source
+                        if Path(filename).name == 'freertos.c' and line == producer_line]
+    if not producer_extents or any(start < command.address or end > command.address + command.size
+                                   for start, end in producer_extents):
+        return {}
+
+    # The direct wait is conditional on the command kind. The deferred wait
+    # consumes deletion bits created by the task in its own compatibility
+    # section. The scheduler detaches these into its batch before allowing a
+    # context switch. ISR commands cannot issue a task deletion.
+    result = {}
+    for caller, edges in graph.items():
+        function = image.functions[caller]
+        for target, site in edges:
+            callee = image.functions[target]
+            expected = {('ssKernelCommand', 'ssKernelWaitCleanup'): direct,
+                        ('ssKernelCommandsFinish', 'ssKernelCleanup'): cleanup}.get((function.name, callee.name))
+            location = LOCATION.fullmatch(image.location(site)) if expected is not None else None
+            if location and Path(location[1]).name == 'freertos.c' and int(location[2]) == expected:
+                result.setdefault(function.label(), {})[hex(site - caller)] = {
+                    'target': callee.label(), 'max_active': 0,
+                }
+    return result
