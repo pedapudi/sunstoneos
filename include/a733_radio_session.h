@@ -5,6 +5,9 @@
 #include "aic8800_runtime.h"
 #include "aic8800_supplicant.h"
 #include "sunstone_net.h"
+#ifdef SUNSTONE_NETWORK_TASK
+#include "aic8800_netdev.h"
+#endif
 struct a733_radio_session_config {
     TaskHandle_t owner_task;
     uint64_t owner,bootstrap_deadline,runtime_lease_us,renew_margin_us;
@@ -44,6 +47,10 @@ struct a733_radio_session {
     struct aic8800_supplicant supplicant;
     struct aic8800_dispatch dispatcher;
     struct sunstone_net sockets;
+#ifdef SUNSTONE_NETWORK_TASK
+    /* The network task on this owner (aic8800_netdev.h), in place of the sockets' FreeRTOS+TCP, which stays idle. */
+    struct aic8800_netdev netdev;
+#endif
     atomic_uint busy;
     uint64_t deadline,last_now;
     /* Time spent proving the platform live (live) and in the network service (sunstone_net_poll_owned), on the
@@ -132,8 +139,9 @@ int a733_radio_session_start_security(struct a733_radio_session *,const struct a
 int a733_radio_session_start_network(struct a733_radio_session *,const struct sunstone_net_config *);
 /* Owner task. Return a network that the IP task has acknowledged offline (sunstone_net_offline, then
  * aic8800_network_offline_ready) to the management layer: the sockets stay attached but idle, and ordinary frames are
- * counted and discarded again until the session stops. 1 when parked; 0 while the fence is outstanding or the session is
- * in another state. */
+ * counted and discarded again until the session stops. With the network task, the first call stops its passes and a
+ * later one parks once its last transfer has left (aic8800_netdev_park). 1 when parked; 0 while the fence is
+ * outstanding or the session is in another state. */
 int a733_radio_session_park_network(struct a733_radio_session *);
 /* Copies are independent of the entire retained session/platform graph and blobs.
  * Event/diagnostic copies remain available after fault; their bytes grant no RF

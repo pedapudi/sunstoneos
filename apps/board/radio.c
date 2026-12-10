@@ -17,6 +17,16 @@ extern void os_ce_entropy_wipe(void) __attribute__((weak));
 extern int os_radio_quiesce_fault(uint32_t,const void *) __attribute__((weak));
 extern int ss_wifi_credential(const uint8_t **,size_t *,const uint8_t **,const uint8_t **,size_t *) __attribute__((weak));
 enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN };
+#ifdef SUNSTONE_NETWORK_TASK
+/* The network task runs in the owner's event-driven passes and serves the local exchange only: the ceiling build
+ * drives the old adapter's queues, and the HTTP exchange and the TCP profiles use the old service's sockets. */
+#ifndef SUNSTONE_A733_RADIO_IRQ
+#error "SUNSTONE_NETWORK_TASK needs the radio's interrupt (SUNSTONE_A733_RADIO_IRQ)"
+#endif
+#ifdef SUNSTONE_RADIO_CEILING
+#error "SUNSTONE_NETWORK_TASK has no driver-level measurement (SUNSTONE_RADIO_CEILING)"
+#endif
+#endif
 #ifdef SUNSTONE_A733_RADIO_IRQ
 #include "sunstone_deadline.h"
 #include "core_load.h"
@@ -242,6 +252,10 @@ static int event_work(void *cookie)
             if(aic8800_transport_event_work(&r->session.transport,now)){r->wake_cause=5;return 1;}
             until=event_min(until,aic8800_transport_event_deadline(&r->session.transport,now));
         }
+#ifdef SUNSTONE_NETWORK_TASK
+        if(aic8800_netdev_work(&r->session.netdev,now)){r->wake_cause=11;return 1;}
+        until=event_min(until,aic8800_netdev_deadline(&r->session.netdev));
+#endif
         if(p->card.state==SDIO_CARD_ENUMERATING&&p->card.retry_at>now)
             until=event_min(until,p->card.retry_at);
     }
@@ -350,8 +364,15 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
 #ifdef SUNSTONE_A733_RADIO_IRQ
     if(!r||!r->constructed)return -1;
     r->event_caller_limit=caller_limit;
+#ifdef SUNSTONE_NETWORK_TASK
+#define NETWORK_LIVE (r->session.netdev.initialized&&!r->session.netdev.parked)
+#define NETWORK_DEPTH aic8800_netdev_tx_depth(&r->session.netdev)
+#else
+#define NETWORK_LIVE (r->session.sockets.initialized&&r->session.sockets.event_bound)
+#define NETWORK_DEPTH aic8800_network_tx_depth(&r->session.sockets.network)
+#endif
     if(r->stage==ONLINE&&!atomic_load_explicit(&r->failed,memory_order_acquire)&&!r->platform.aborting&&
-       r->session.sockets.initialized&&r->session.sockets.event_bound&&!r->platform.stop_requested){
+       NETWORK_LIVE&&!r->platform.stop_requested){
         /* The wait is split at the radio's first interrupt, if it came while the owner was blocked: before it the
          * owner waited on the card (a request in flight) or on the chip (none); after it, on being scheduled. */
         const enum sunxi_sdio_state state=r->platform.host.state;
@@ -360,12 +381,15 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
         /* What the wait holds: 0 nothing queued, 1 a data frame held for buffers, 2 an SD request, 3 a frame queued. */
         const struct aic8800_sdio_transport *t=&r->session.transport;
         const unsigned reason=request?2u:t->data&&t->data->state==AIC8800_DATA_REQUEST&&t->credit_until>t->card->host->last_now?1u:
-            aic8800_network_tx_depth(&r->session.sockets.network)?3u:0u;
+            NETWORK_DEPTH?3u:0u;
         const uint64_t blocked=sunstone_deadline_now_us();
         if(!r->timeline&&board_radio_timeline&&(r->timeline=board_radio_timeline())){
             radio_timeline_start(r->timeline,sunstone_deadline_now_us,core_load_ip?core_load_ip:NULL);
             load_follow(r,0); /* the load from here is the first phase's */
-            r->session.transport.timeline=r->timeline;r->session.sockets.network.timeline=r->timeline;
+            r->session.transport.timeline=r->timeline;
+#ifndef SUNSTONE_NETWORK_TASK
+            r->session.sockets.network.timeline=r->timeline;
+#endif
         }
 #ifdef SUNSTONE_RADIO_CEILING
         if(!r->session.sockets.network.ceiling){
@@ -374,14 +398,25 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
         }
 #endif
         phase_follow(r,blocked);
-        radio_timeline_log(r->timeline,RADIO_TL_SLEEP,reason,aic8800_network_tx_depth(&r->session.sockets.network));
+        radio_timeline_log(r->timeline,RADIO_TL_SLEEP,reason,NETWORK_DEPTH);
+#ifdef SUNSTONE_NETWORK_TASK
+        /* As the service's wait (sunstone_net.c worker_wait) without its request queue: the client's requests arrive
+         * as task notifications, which end the wait as the radio's interrupt does. */
+        const int work=event_work(r);
+        const int woke=work<0?0:work?1:sunstone_deadline_wait_until(r->event_until)!=SUNSTONE_DEADLINE_ERROR;
+        const unsigned cause=work?1u:0u;
+#else
         const int woke=sunstone_net_wait_owned(&r->session.sockets);
+        const unsigned cause=r->session.sockets.wake_cause;
+#endif
         const uint64_t running=sunstone_deadline_now_us(),irq=atomic_exchange_explicit(&r->events.irq_us,0,memory_order_relaxed);
-        radio_timeline_log(r->timeline,RADIO_TL_WAKE,(irq&&irq>=blocked&&irq<=running)|(r->session.sockets.wake_cause&7u)<<1,
+        radio_timeline_log(r->timeline,RADIO_TL_WAKE,(irq&&irq>=blocked&&irq<=running)|(cause&7u)<<1,
             r->wake_cause);
         if(r->phase_seen-1u<4u)r->phase_wait[reason]+=running-blocked;
         r->flow.last_wait_reason=(uint8_t)reason;
         if(running-blocked>r->flow.wait_max){r->flow.wait_max=running-blocked;r->flow.wait_reason=(uint8_t)reason;}
+#undef NETWORK_LIVE
+#undef NETWORK_DEPTH
         if(irq&&irq>=blocked&&irq<=running){
             if(!request)aic8800_transport_card_interrupt(&r->session.transport);
             *(request?&r->waits.card:&r->waits.idle)+=irq-blocked;r->waits.sched+=running-irq;++r->waits.irq_wakes;
@@ -1060,7 +1095,9 @@ static void station_poll(struct board_radio *r)
 static enum board_radio_result address_poll(struct board_radio *r,enum a733_radio_session_result result,uint64_t now)
 {
     address_refill(r);
+#ifndef SUNSTONE_NETWORK_TASK
     struct aic8800_network *n=&r->session.sockets.network;
+#endif
     if(now>=r->operation_deadline){address_record(r,AIC8800_ADDRESS_DEADLINE|(r->address_offline?AIC8800_ADDRESS_PUBLISHED:0u));
         return retain(r);}
     if(result==A733_SESSION_LOST){address_record(r,0);return retain(r);}
@@ -1074,10 +1111,15 @@ static enum board_radio_result address_poll(struct board_radio *r,enum a733_radi
         if(!done)return publish(r,BOARD_RADIO_PENDING);
     }
     if(!r->address_offline){
+#ifdef SUNSTONE_NETWORK_TASK
+        /* The client has closed its sockets before data_done; the park below stops the network task's passes. */
+        if(!net_address(r->session.netdev.net)){address_record(r,0);return retain(r);}
+#else
         if(!aic8800_network_address(n,NULL)){address_record(r,0);return retain(r);}
         /* Refused while the network service still holds the resolve's storage or a frame is in flight; a later pass
          * tries again. */
         if(!sunstone_net_offline(&r->session.sockets))return publish(r,BOARD_RADIO_PENDING);
+#endif
         r->address_offline=1;
     }
     if(!a733_radio_session_park_network(&r->session))return publish(r,BOARD_RADIO_PENDING);
@@ -1213,8 +1255,13 @@ static enum board_radio_result poll_once(struct board_radio *r)
     if(r->stage==ONLINE){
         if(result==A733_SESSION_LOST&&!recover(r,now))return retain(r);
         if(result==A733_SESSION_NETWORK)r->recovering=0;
+#ifdef SUNSTONE_NETWORK_TASK
+        return publish(r,result==A733_SESSION_NETWORK&&net_address(r->session.netdev.net)?
+            BOARD_RADIO_NETWORK:BOARD_RADIO_PENDING);
+#else
         return publish(r,!atomic_load(&r->session.sockets.offline)&&aic8800_network_ready(&r->session.sockets.network)?
             BOARD_RADIO_NETWORK:BOARD_RADIO_PENDING);
+#endif
     }
     if(result==A733_SESSION_ENUMERATED){
         /* Enumeration-only session: the card is enumerated and borrowed; this is its end state. */

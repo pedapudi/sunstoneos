@@ -196,7 +196,8 @@ struct board_radio {
     /* Why event_work last answered work or a matured deadline, for the timeline's wake events: 0 it did not, 1 a
      * software event, 2 the caller's limit, 3 the station sample due, 4 the certificate refused with the deadline
      * passed (platform waits), 5 the transport has work, 6 a deadline passed, 7 the certificate at the observation
-     * cadence, 8 the card not yet ready, 9 the controller's events, 10 the certificate at the final wait. */
+     * cadence, 8 the card not yet ready, 9 the controller's events, 10 the certificate at the final wait, 11 the network
+     * task has work (aic8800_netdev_work). */
     uint8_t wake_cause;
     uint8_t lan_peer[4],lan_head[16];
     uint64_t lan_handle,lan_at,lan_origin,lan_until;

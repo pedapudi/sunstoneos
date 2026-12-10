@@ -39,6 +39,9 @@ static enum a733_radio_session_result fail_at(struct a733_radio_session *s,unsig
         else if(s->transport.initialized)aic8800_transport_poll(&s->transport);
     }
     (void)a733_radio_platform_retain(s->platform);
+#ifdef SUNSTONE_NETWORK_TASK
+    s->netdev.failed=1;
+#endif
     if(s->sockets.initialized){
         atomic_store(&s->sockets.failed,1);aic8800_network_fault(&s->sockets.network);
         /* Failed network polling emits link-down and services copied replies;
@@ -339,7 +342,11 @@ enum a733_radio_session_result a733_radio_session_poll(struct a733_radio_session
     case RECONNECT:if(!reconnect_poll(s))return leave(s,fail(s));break;
     case NETWORK:{
         const uint64_t began=profile_now(s);
+#ifdef SUNSTONE_NETWORK_TASK
+        const int polled=aic8800_netdev_poll(&s->netdev);
+#else
         const int polled=sunstone_net_poll_owned(&s->sockets);
+#endif
         ++s->net_calls;s->net_us+=profile_now(s)-began;
         if(!polled)return leave(s,fail(s));
         break;}
@@ -414,19 +421,33 @@ int a733_radio_session_start_security(struct a733_radio_session *s,const struct 
 int a733_radio_session_start_network(struct a733_radio_session *s,const struct sunstone_net_config *config)
 {
     if(!enter(s))return 0;
+#ifdef SUNSTONE_NETWORK_TASK
+    /* The network task runs in this owner's polls; the client task is woken for its sockets. */
+    int ok=outside(s,config,sizeof(*config))&&s->stage==MANAGEMENT&&admission(s,s->deadline)&&
+        aic8800_transport_attachment_ready(&s->transport)&&
+        config->bootstrap==s->config.owner_task&&config->network.transport==&s->transport&&
+        config->network.dispatcher==&s->dispatcher&&
+        aic8800_netdev_activate(&s->netdev,&config->network,s->config.owner_task,config->clients[0]);
+    if(ok)s->stage=NETWORK;
+#else
     int ok=outside(s,config,sizeof(*config))&&s->stage==MANAGEMENT&&admission(s,s->deadline)&&
         aic8800_transport_attachment_ready(&s->transport)&&
         config->bootstrap==s->config.owner_task&&config->network.transport==&s->transport&&
         config->network.dispatcher==&s->dispatcher&&sunstone_net_init_owned(&s->sockets,config)&&
         sunstone_net_activate(&s->sockets);
     if(ok)s->stage=NETWORK;else if(s->sockets.initialized)(void)fail(s);
+#endif
     return done(s,ok);
 }
 int a733_radio_session_park_network(struct a733_radio_session *s)
 {
     if(!enter(s))return 0;
+#ifdef SUNSTONE_NETWORK_TASK
+    int ok=!s->stop_requested&&!s->fault&&s->stage==NETWORK&&aic8800_netdev_park(&s->netdev);
+#else
     int ok=!s->stop_requested&&!s->fault&&s->stage==NETWORK&&s->sockets.initialized&&
         atomic_load(&s->sockets.offline)&&aic8800_network_offline_ready(&s->sockets.network);
+#endif
     if(ok)s->stage=MANAGEMENT;
     (void)leave(s,A733_SESSION_PENDING);return ok;
 }
