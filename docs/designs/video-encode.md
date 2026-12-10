@@ -183,7 +183,10 @@ and the prediction then gets the measured DC rule as a stated, tested model of t
 Interface: `ss_video_encode_submit` and `ss_video_encode_reap` queue pictures (four ahead) on one open; `ss_video_encode_jpeg` is one
 picture through the same queue. The application's two regions are mapped for the device whole, once, so a ring of pictures inside them
 costs no mapping; each picture's extents are page aligned, the output capacity is the job's, and the owner cleans the picture's lines and
-cleans-and-invalidates the output's by range. Picture 0 runs the executor's full sequence. Each later picture starts with one batch of 8
+cleans-and-invalidates the output's by range. The JPEG writer programs the whole admitted span in the stream size register
+(`ENC+0xb8c`) in bits. Its maximum representable page-aligned capacity is `(UINT32_MAX / 8) & ~4095` bytes. The file,
+including the CPU-written end marker, must fit the job's span.
+[Allwinner encoder register definitions](https://github.com/allwinner-zh/media-codec/blob/a912bbe300d522e199001bd903bab22e54eff37b/sunxi-cedarx/SOURCE/vencoder/include/video_enc_reg.h#L52-L56). Picture 0 runs the executor's full sequence. Each later picture starts with one batch of 8
 stores (the 6 words that carry the job, the output bit position and the trigger, plain stores to the Device mapping and one barrier) and finishes under one hold
 (status, acknowledgment, bit count). While the device encodes picture n the owner prepares n+1; at the interrupt it finishes n, starts n+1
 and only then does n's remaining work.

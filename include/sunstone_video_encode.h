@@ -29,7 +29,7 @@ struct ss_video_encode_caps {
     uint32_t formats;                 /* bit mask of SS_VIDEO_FORMAT_*, by value */
     uint32_t width_min, width_max, height_min, height_max;
     uint32_t quality_min, quality_max; /* the usual scale: 50 is the standard tables; the part takes 10 to 99 */
-    uint32_t max_output_bytes;        /* the largest compressed picture the part can write */
+    uint32_t max_output_bytes;        /* largest output span the JPEG bit-count register can represent */
     uint32_t max_stride, max_pixels;
     /* H.264: codecs is a bit mask of SS_VIDEO_CODEC_*, by value; a stream's width and height are even, from the minimum, and its
      * macroblocks (16 by 16 blocks) at most h264_max_macroblocks. A size outside is refused, never approximated. */
@@ -41,8 +41,8 @@ int ss_video_encode_open(void);
 /* Close: module gate, bus gate, reset, then the encoder's PLL disabled; the domain stays ON. */
 int ss_video_encode_close(void);
 /* One baseline JPEG picture (4:2:0) from input_bytes bytes at input_offset of the large region input_region, written as a
- * complete JFIF file at output_offset of the writable large region output_region, which must hold output_bytes (at least 16 KiB,
- * in whole pages, and the file must fit it). input_bytes is at least the planes' extent, stride * height * 3 / 2 rounded up; both
+ * complete JFIF file at output_offset of the writable large region output_region, which must hold output_bytes in whole pages.
+ * The file must fit that span and the hardware limit in max_output_bytes. input_bytes is at least the planes' extent, stride * height * 3 / 2 rounded up; both
  * offsets are page aligned. The two
  * extents must not overlap. The owner stages the picture in memory the device reads, never lets the device see the
  * application's regions, and writes the output only after the completion interrupt, the drain and its fault scan. */

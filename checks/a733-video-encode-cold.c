@@ -269,7 +269,7 @@ static void encode_case(void)
     assert(run_open(&x,900000)==1);
     static uint8_t frame[A733_JPEG_ENCODE_DMA_INPUT_BYTES];
     const struct a733_jpeg_encode_job job={frame,A733_JPEG_ENCODE_RAW_BYTES,0x10001000,0x10100000,
-        A733_JPEG_ENCODE_DMA_INPUT_BYTES,A733_JPEG_ENCODE_CAPACITY,640,480,640,A733_JPEG_FORMAT_NV12,75};
+        A733_JPEG_ENCODE_DMA_INPUT_BYTES,1048576u,640,480,640,A733_JPEG_FORMAT_NV12,75};
     struct a733_jpeg_encode_run run={0};
     assert(a733_jpeg_encode_begin(&run,a733_encode_platform_jpeg_ops(),&x.p,&job,2000000));
     int r=0;unsigned n=0;
@@ -309,7 +309,7 @@ static void encode_case(void)
         uint32_t status=0,bits=0;int f;unsigned n2=0;
         while((f=ops->finish(&x.p,42,&status,&bits,2000000))==0&&++n2<10)assert(!c.acked&&(status&15)==0);
         assert(f==1&&(status&15)==1&&c.acked&&bits==(623u+6000u)*8u&&c.jpeg_writes==before+np+1&&!c.lock);
-        assert(a733_jpeg_encode_file_bytes(bits,A733_JPEG_ENCODE_CAPACITY)==623u+6000u+2u&&!a733_jpeg_encode_file_bytes(623*8,A733_JPEG_ENCODE_CAPACITY));
+        assert(a733_jpeg_encode_file_bytes(bits,1048576u)==623u+6000u+2u&&!a733_jpeg_encode_file_bytes(623*8,1048576u));
     }
     puts("encode: 159 writes, trigger, completion, acknowledgment before the bit count, copy callback");
 }

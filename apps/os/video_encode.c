@@ -502,17 +502,18 @@ static int frame_prepare(struct ve_slot *f,unsigned seq)
     const uint32_t planes=fmt?a733_jpeg_encode_input_bytes(j->width,j->height,j->stride,fmt-1u,j->quality):0;
     if(!planes)r=refuse(VE_STEP_ENCODE_PARAMS,j->format<<24|j->quality);
     else if(j->input_bytes<planes)r=refuse(VE_STEP_ENCODE_INPUT,2);
-    else if((j->input_offset&4095)||(j->output_offset&4095)||(j->output_bytes&4095)||j->output_bytes<A733_JPEG_ENCODE_MIN_CAPACITY||
+    else if((j->input_offset&4095)||(j->output_offset&4095)||!a733_jpeg_encode_output_valid(j->output_bytes)||
             j->input_region==j->output_region)r=refuse(VE_STEP_ENCODE_OUTPUT,3);
     else{
         f->in_pages=(planes+4095u)&~4095u;
-        f->out_cap=j->output_bytes>A733_JPEG_ENCODE_CAPACITY?A733_JPEG_ENCODE_CAPACITY:j->output_bytes;
+        f->out_cap=j->output_bytes;
         f->exec=(struct a733_jpeg_encode_job){NULL,planes,0,0,f->in_pages,f->out_cap,j->width,j->height,j->stride,fmt-1u,j->quality};
         const struct large_slot *in=region(j->input_region,j->input_offset,f->in_pages,0);
         const struct large_slot *out=region(j->output_region,j->output_offset,f->out_cap,1);
         if(!in)r=refuse(VE_STEP_ENCODE_INPUT,0);
         else if(!out)r=refuse(VE_STEP_ENCODE_OUTPUT,0);
-        else if((in->base|in->bytes|out->base|out->bytes)&4095u||in->base+in->bytes>A733_IOMMU_PHYSICAL_LIMIT||
+        else if((in->base|in->bytes|out->base|out->bytes)&4095u||in->bytes>UINT32_MAX||out->bytes>UINT32_MAX||
+                in->base+in->bytes>A733_IOMMU_PHYSICAL_LIMIT||
                 out->base+out->bytes>A733_IOMMU_PHYSICAL_LIMIT)r=refuse(VE_STEP_ENCODE_MEMORY,2);
         else if(ve.buffer[0].cpu&&(ve.region[0]!=j->input_region||ve.region[1]!=j->output_region))
             r=refuse(VE_STEP_ENCODE_MEMORY,3); /* one pair of regions per open */
@@ -1082,7 +1083,7 @@ int ss_video_encode_caps(struct ss_video_encode_caps *out)
     *out=(struct ss_video_encode_caps){.formats=1u<<SS_VIDEO_FORMAT_NV12|1u<<SS_VIDEO_FORMAT_NV21|1u<<SS_VIDEO_FORMAT_I420|
         1u<<SS_VIDEO_FORMAT_YV12,.width_min=1,.width_max=A733_JPEG_ENCODE_MAX_SIDE,.height_min=1,.height_max=A733_JPEG_ENCODE_MAX_SIDE,
         .quality_min=A733_JPEG_ENCODE_QUALITY_MIN,.quality_max=A733_JPEG_ENCODE_QUALITY_MAX,
-        .max_output_bytes=A733_JPEG_ENCODE_CAPACITY,.max_stride=A733_JPEG_ENCODE_MAX_SIDE,.max_pixels=A733_JPEG_ENCODE_MAX_PIXELS,
+        .max_output_bytes=A733_JPEG_ENCODE_MAX_CAPACITY,.max_stride=A733_JPEG_ENCODE_MAX_SIDE,.max_pixels=A733_JPEG_ENCODE_MAX_PIXELS,
         .codecs=1u<<SS_VIDEO_CODEC_JPEG|1u<<SS_VIDEO_CODEC_H264,.h264_width_min=A733_H264_ENCODE_MIN_WIDTH,
         .h264_height_min=A733_H264_ENCODE_MIN_HEIGHT,.h264_max_macroblocks=A733_H264_ENCODE_MAX_MACROBLOCKS};
     return 1;

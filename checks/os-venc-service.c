@@ -101,7 +101,7 @@ static void make_slot(unsigned i,uint64_t bytes){
  * --- the encoder's register window, model ---------------------------------------------------------------------------------- */
 void os_video_encode_irq(void);
 static uint32_t veregs[0x400];
-static unsigned triggers,withhold_from=~0u;
+static unsigned triggers,withhold_from=~0u,jpeg_payload=200u;
 static void raise(void *unused){(void)unused;os_video_encode_irq();}
 static void put(uint32_t o,uint32_t v){
     if(o==0xb1c){veregs[o/4]&=~(v&15u);return;}
@@ -112,7 +112,8 @@ static void put(uint32_t o,uint32_t v){
     /* The source's marker: the first luma byte of the picture. */
     uint8_t *src=translate(veregs[0xa78/4]),*ring=translate((uint64_t)veregs[0xb80/4]<<8);
     assert(src&&ring);
-    const unsigned start=veregs[0xb88/4]/8u,count=jpeg?200u:src[0]>=200u?5000u:150u+src[0]; /* a marker of 200 or more makes a payload that a 4 KiB output cannot hold */
+    const unsigned start=veregs[0xb88/4]/8u,count=jpeg?jpeg_payload:src[0]>=200u?5000u:150u+src[0]; /* a marker of 200 or more makes a payload that a 4 KiB output cannot hold */
+    assert((uint64_t)(start+count)*8u<=veregs[0xb8c/4]);
     for(unsigned i=0;i<count;++i)ring[start+i]=(uint8_t)(i?0x55:src[0]);
     veregs[0xb90/4]=(start+count)*8u;
     veregs[0xb1c/4]=0x200u|1u;
@@ -228,6 +229,21 @@ static void test(void *arg){
         verify=verify_jpeg;
         stream(6,320,240,SS_VIDEO_CODEC_JPEG,~0u,a,r);
         for(unsigned k=0;k<6;++k)CHECK(r[k]==1);
+        struct ss_video_encode_job wide=job(0,640,480,SS_VIDEO_CODEC_JPEG,0);
+        struct ss_video_encode_done done;
+        int result;
+        jpeg_payload=SLOT_OUT+4096u;
+        wide.output_bytes=2*SLOT_OUT;
+        CHECK(ss_video_encode_submit(&wide)==1);
+        do{result=ss_video_encode_reap(&done);if(!result)ss_video_encode_wait(10000);}while(!result);
+        CHECK(result==1&&done.output_bytes==A733_JPEG_ENCODE_HEADER_BYTES+jpeg_payload+2u);
+        CHECK(veregs[0xb8c/4]==wide.output_bytes*8u);
+        const unsigned before=triggers;
+        wide.output_bytes=(UINT32_MAX/8u)+1u;
+        CHECK(ss_video_encode_submit(&wide)==1);
+        do{result=ss_video_encode_reap(&done);if(!result)ss_video_encode_wait(10000);}while(!result);
+        uint32_t step;
+        CHECK(result==-1&&triggers==before&&ss_video_encode_fault(&step,NULL)==1&&step==VE_STEP_ENCODE_OUTPUT);
         struct ss_video_encode_job j=job(6,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==-1);
         CHECK(app_call(ss_video_encode_close)==1&&model_closes==1);
     }else if(!strcmp(name,"hang")){
