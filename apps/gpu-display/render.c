@@ -33,7 +33,7 @@ int gpu_display_render_prepare(void)
     static PVR_GPU_SERVICE_TABLE(service_table, 1);
     if(!gpu_display_inputs_valid(gpu_display_inputs_get()) || !app.handles[2])return 0;
     struct a733_pmic_lifetime life;
-    const struct a733_gpu_graphics_profile profile={{GPU_DISPLAY_WIDTH,GPU_DISPLAY_HEIGHT,16384},1024,1024,25,5000000};
+    const struct a733_gpu_graphics_profile profile={{GPU_DISPLAY_WIDTH,GPU_DISPLAY_HEIGHT,16384},1024,1024,25,.operation_timeout_us=5000000};
     static const struct a733_gpu_backend_external external={.revoked=&app.fatal};
     return a733_gpu_platform_native_init(&app.gpu_native,&app.locks.callbacks) &&
         a733_gpu_platform_init(&app.gpu_power,&app.pck,7,&app.gpu_native.operations,&app.gpu_native) &&

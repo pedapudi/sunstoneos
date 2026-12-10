@@ -8,7 +8,7 @@ static struct a733_gpu_reserved firmware;
 static struct a733_gpu_compute_reserved compute;
 static struct a733_gpu_graphics_memory graphics;
 static struct pvr_gpu_service service;
-static const struct a733_gpu_graphics_profile profile = {{64, 64, 32}, 28, 4, 25, 3000000};
+static const struct a733_gpu_graphics_profile profile = {{64, 64, 32}, 28, 4, 25, .operation_timeout_us=3000000};
 static StaticTask_t client_state;
 static StackType_t client_stack[4096];
 static unsigned enable_calls, clock_calls, recovered;
