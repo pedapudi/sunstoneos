@@ -70,6 +70,8 @@ void os_application_wake_task_from_isr(TaskHandle_t,long *woken); /* a BaseType_
 /* The OS wait of the calling task to an absolute time in microseconds (sunstone_deadline_now_us epoch), ended early by a
  * wake-up or when unless() returns nonzero after the wait is registered. */
 int os_application_wait_unless(uint64_t until,int (*unless)(void));
+/* The same with a condition that takes a context: ready(context) nonzero ends the wait. */
+int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context);
 /* The low 32 bits of the return address of the application's latest ss_progress call (0 before the first): where its
  * waiting loop is. The cutoff failure of the return supervisor records it. */
 uint32_t os_application_progress_site(void);

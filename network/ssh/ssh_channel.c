@@ -28,6 +28,7 @@ static void end_command(struct ssh_chan *ch)
 static void free_chan(struct ssh_chan *ch)
 {
     struct ssh_conn *c = ch->conn;
+    if (ch->cmd.running && ch->cmd.def->stop) ch->cmd.def->stop(&ch->cmd);
     end_command(ch);
     ssh_sftp_free(ch);
     for (struct ssh_chan **p = &c->chans; *p; p = &(*p)->next)
