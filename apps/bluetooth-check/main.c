@@ -1,58 +1,63 @@
-/* bluetooth-check: the application of the Bluetooth bring-up image (docs/designs/bluetooth-bringup.md). It waits until
- * the Bluetooth controller service is ready and runs a passive LE scan of DISCOVERY_MS with the OS's duplicate filter
- * (ss_bluetooth_scan_unique), counting reports by event type and address type and per responder. The session's one input names a peer for this run: an LE GATT service UUID, a
- * characteristic UUID in it and the characteristic's value (tools/bluetooth_peer.py advertises and serves them). The
- * application connects to the first advertiser whose advertising data lists that service, finds the service's handle
- * range (ATT Find By Type Value), reads the characteristic by its UUID (ATT Read By Type), compares the value with the
- * input, and disconnects. It finishes with the radio and Bluetooth status, the scan summary and the link summary. No
- * address, name or value leaves the application. The OS then closes UART1, shuts the module down and returns.
- * Its session grants the radio and bluetooth devices. */
+/* bluetooth-check: the application of the Bluetooth bring-up image (docs/designs/bluetooth-bringup.md) and of step 1 of
+ * the LE interface (docs/designs/bluetooth-le-api.md). It declares one central link and uses only include/sunstone_ble.h.
+ *
+ * The session's one input names a peer for this run (tools/bluetooth_peer.py advertises and serves it): a GATT service
+ * UUID; a readable characteristic and the 16-byte seed of its 300-byte value; a writable characteristic; and a
+ * notifying characteristic with the number and length of the notifications the peer sends once subscribed. The
+ * application scans for the service UUID with the OS's filters (unique reports, the UUID in the advertising data),
+ * connects to the first advertiser, discovers the service, its characteristics and the notifying characteristic's
+ * Client Characteristic Configuration descriptor, reads the readable value (a long read), writes a 200-byte value,
+ * subscribes, and then reads no event until the OS has queued as many as the declaration allows and a second more: the
+ * peer's further notifications wait under flow control. It then takes every notification, checks each one's sequence
+ * and content, and disconnects. It finishes with the radio and Bluetooth status and a summary of the scan and the
+ * link. No address, name or value leaves the application. Its session grants the radio and bluetooth devices. */
 #include "sunstone_app.h"
+#include "sunstone_ble.h"
 #include <string.h>
 
 void bluetooth_check_main(const struct ss_grant *grant);
 void bluetooth_check_init(void);
 
+/* One link, 64 entries for data events, 256 advertisers per unique scan, and an ATT_MTU of 247: one LE data channel
+ * PDU of 251 bytes carries a whole ATT PDU once the link's data length allows it. */
+#define EVENTS 64u
+SS_BLE_DECLARE(SS_BLE_CENTRAL, 1, EVENTS, 256, 247);
 /* Linux's LE discovery length, DISCOV_LE_TIMEOUT (10,240 ms), and LE connection attempt bound, HCI_LE_CONN_TIMEOUT
- * (20 s, include/net/bluetooth/hci.h:448). */
+ * (20 s, include/net/bluetooth/hci.h:448). A GATT operation ends within ATT's 30 s transaction timeout per request;
+ * the bound below allows one more request's worth for a procedure of several. */
 #define DISCOVERY_MS 10240u
 #define CONNECT_MS 20000u
-/* Responders this application tells apart. More are counted in overflow, not dropped silently. */
-#define RESPONDERS 256u
-/* RSSI bins of 10 dB: below -90, -90 to -81, ..., -40 to -31, and -30 or stronger. */
-#define BINS 8u
-/* Reports per responder: 1, 2, 3 to 4, 5 to 8, 9 to 16, more than 16. */
-#define REPEAT_BINS 6u
-/* ATT (Core 5.4 Vol 3 Part F 3.4) and GATT (Vol 3 Part G 3.1, 4.4.2, 4.8.2). */
-#define ATT_ERROR 0x01u
-#define ATT_FIND_BY_TYPE_VALUE 0x06u
-#define ATT_READ_BY_TYPE 0x08u
-#define GATT_PRIMARY_SERVICE 0x2800u
-/* ATT_MTU 23 (include/sunstone_app.h, ss_bluetooth_connect). */
-#define MTU 23u
+#define OPERATION_US 60000000u
+/* The hold: how long after the ring is full the application still reads nothing, so that the controller holds data. */
+#define HOLD_US 1000000u
+/* What the application keeps after the notifications for the disconnection (a 2 s HCI command bound) and its finish. */
+#define CLOSE_RESERVE_US 5000000u
+/* The values: a 300-byte readable value needs a Read Blob after its first 246 bytes; the written value is 200 bytes. */
+#define READ_BYTES 300u
+#define WRITE_BYTES 200u
+/* LE General Discovery's scan interval and window, Linux's DISCOV_LE_SCAN_INT and _WIN (11.25 ms; equal values scan
+ * continuously). */
+#define SCAN_SLOTS 0x0012u
 
 /* The run's input, written by tools/bluetooth_peer.py: UUIDs little-endian, as ATT carries them. */
 struct peer_input {
-    uint8_t service[16], characteristic[16], value[16];
+    uint8_t service[16], readable[16], seed[16], writable[16], notifying[16];
+    uint16_t notifications, length;
+    uint8_t reserved[12];
 };
+/* Scan: reports the application took, whether one came from the run's peer, and SCAN_DONE's status. */
 struct scan_summary {
-    uint32_t state, fault, status, reports, distinct, overflow, no_rssi;
-    uint16_t histogram[BINS];           /* responders by strongest RSSI */
-    uint16_t event_types[5];            /* reports by LE event type: ADV_IND, ADV_DIRECT_IND, ADV_SCAN_IND,
-                                         * ADV_NONCONN_IND, SCAN_RSP */
-    uint16_t address_types[4];          /* reports by address type: public, random, and the resolved forms */
-    uint16_t repeats[REPEAT_BINS];      /* responders by their number of reports */
-    uint16_t multi_type;                /* responders reported with more than one event type */
-    uint16_t target_reports;            /* reports listing the run's service */
-    uint16_t reserved;
+    uint32_t reports, found, address_type, done_status;
 };
-/* found: an advertiser listed the service; connected: LE Connection Complete arrived; find_error and read_error: the
- * ATT error code, 0 for success, 0x100 for an unexpected response and 0x200 for a failed transaction. Times are
- * microseconds from the request to its result. */
+/* status fields: 0 ok, the HCI or ATT status, 0x100 malformed, 0x200 never reached. Times in microseconds. */
 struct link_summary {
-    uint32_t found, address_type, connected, link_state, find_error, read_error;
-    uint32_t service_start, service_end, value_handle, value_length, value_match, reserved;
-    uint64_t connect_us, find_us, read_us, close_us;
+    uint32_t connect_status, connected, mtu, disconnect_reason;
+    uint32_t service_found, characteristics, descriptors, discover_status;
+    uint32_t read_status, read_length, read_match, write_status;
+    uint32_t subscribe_status, notifications, in_order, content_ok;
+    uint32_t hold_events, held_reached, params_updated, param_requests;
+    uint16_t interval, latency, supervision, reserved;
+    uint64_t connect_us, discover_us, read_us, write_us, subscribe_us, notify_us, close_us;
 };
 struct bluetooth_check_result {
     struct ss_radio_status radio;
@@ -60,17 +65,19 @@ struct bluetooth_check_result {
     struct scan_summary scan;
     struct link_summary link;
 };
-_Static_assert(sizeof(struct peer_input) == 48, "the input tools/bluetooth_peer.py writes");
-_Static_assert(sizeof(struct ss_bluetooth_status) == 248, "the Bluetooth status layout of apps/bluetooth-check/host.py");
-_Static_assert(sizeof(struct scan_summary) == 80, "the scan summary layout of apps/bluetooth-check/host.py");
-_Static_assert(sizeof(struct link_summary) == 80, "the link summary layout of apps/bluetooth-check/host.py");
-_Static_assert(sizeof(struct bluetooth_check_result) == 424, "bluetooth-check result size is the --result-bytes of its session");
+_Static_assert(sizeof(struct peer_input) == 96, "the input tools/bluetooth_peer.py writes");
+_Static_assert(sizeof(struct ss_bluetooth_status) == 232, "the Bluetooth status layout of apps/bluetooth-check/host.py");
+_Static_assert(sizeof(struct scan_summary) == 16, "the scan summary layout of apps/bluetooth-check/host.py");
+_Static_assert(sizeof(struct link_summary) == 144, "the link summary layout of apps/bluetooth-check/host.py");
+_Static_assert(sizeof(struct bluetooth_check_result) == 408, "bluetooth-check result size is the --result-bytes of its session");
 
-static struct { uint8_t address[6], type, event_types; int8_t rssi; uint32_t reports; } seen[RESPONDERS];
-/* The OS's duplicate filter for the scan: one 8-byte entry per responder this application tells apart. */
-static uint64_t unique[RESPONDERS];
-static struct { uint8_t address[6], type, found; } target;
 static struct bluetooth_check_result result;
+static struct ss_ble_event event;
+static const struct peer_input *in;
+static unsigned link;
+static uint16_t expected_seq;
+/* The peer's address, kept only from its report to the connection request. */
+static struct { uint8_t address[6], type; } target;
 
 void bluetooth_check_init(void)
 {
@@ -84,163 +91,202 @@ static void wait(uint64_t until)
     if (now() >= until) ss_fail(4);
     ss_wait_until(until);
 }
-/* Whether the advertising data lists the 128-bit service UUID: AD types 0x06 (incomplete) and 0x07 (complete list of
- * 128-bit service UUIDs, Core Specification Supplement 1.1). */
-static int lists(const struct ss_bluetooth_report *r, const uint8_t uuid[16])
+/* The values both sides derive from the seed. */
+static uint8_t read_byte(unsigned i) { return (uint8_t)(in->seed[i % 16] ^ (i * 29u)); }
+static uint8_t write_byte(unsigned i) { return (uint8_t)(in->seed[i % 16] ^ (i * 13u + 7u)); }
+static uint8_t note_byte(unsigned seq, unsigned i) { return (uint8_t)(in->seed[i % 16] + seq); }
+/* A notification: sequence number, then the content; counted whenever it arrives. */
+static void notification(const struct ss_ble_event *e)
 {
-    for (unsigned at = 0; at + 1 < r->data_length;) {
-        const unsigned length = r->data[at], type = r->data[at + 1];
-        if (!length || at + 1 + length > r->data_length) return 0;
-        if (type == 0x06 || type == 0x07)
-            for (unsigned u = at + 2; u + 16 <= at + 1 + length; u += 16)
-                if (!memcmp(r->data + u, uuid, 16)) return 1;
-        at += 1 + length;
-    }
-    return 0;
+    struct link_summary *l = &result.link;
+    ++l->notifications;
+    if (e->length != in->length || e->length < 2) return;
+    const unsigned seq = (unsigned)(e->data[0] | e->data[1] << 8);
+    if (seq == expected_seq) ++l->in_order;
+    expected_seq = (uint16_t)(seq + 1);
+    unsigned ok = 1;
+    for (unsigned i = 2; i < e->length; ++i) ok &= e->data[i] == note_byte(seq, i);
+    l->content_ok += ok;
 }
-static void take(struct scan_summary *s, unsigned *count, const struct peer_input *in)
+/* Events any wait may meet: parameter changes, the peer's parameter requests (accepted as asked), notifications. */
+static int background(const struct ss_ble_event *e)
 {
-    struct ss_bluetooth_report r;
-    while (ss_bluetooth_report(&r) == 1) {
-        ++s->reports;
-        if (r.rssi == 127) ++s->no_rssi;
-        if (r.event_type < 5) ++s->event_types[r.event_type];
-        if (r.address_type < 4) ++s->address_types[r.address_type];
-        if (in && lists(&r, in->service)) {
-            ++s->target_reports;
-            /* Connectable undirected advertising only: the run's peer advertises with ADV_IND. */
-            if (!target.found && r.event_type == 0 && r.address_type <= 1) {
-                memcpy(target.address, r.address, 6);
-                target.type = r.address_type;
-                target.found = 1;
-            }
-        }
-        unsigned i = 0;
-        while (i < *count && (memcmp(seen[i].address, r.address, 6) || seen[i].type != r.address_type)) ++i;
-        if (i == *count) {
-            if (*count == RESPONDERS) { ++s->overflow; continue; }
-            memcpy(seen[i].address, r.address, 6);
-            seen[i].type = r.address_type;
-            seen[i].rssi = r.rssi;
-            ++*count;
-        } else if (r.rssi != 127 && (seen[i].rssi == 127 || r.rssi > seen[i].rssi)) {
-            seen[i].rssi = r.rssi;
-        }
-        ++seen[i].reports;
-        if (r.event_type < 8) seen[i].event_types |= (uint8_t)(1u << r.event_type);
+    switch (e->type) {
+    case SS_BLE_EVENT_PARAMS_UPDATED:
+        ++result.link.params_updated;
+        return 1;
+    case SS_BLE_EVENT_PARAM_REQUEST:
+        ++result.link.param_requests;
+        while (!ss_ble_param_reply(e->link, 1, 0)) wait(now() + 1000);
+        return 1;
+    case SS_BLE_EVENT_NOTIFICATION:
+        notification(e);
+        return 1;
+    default:
+        return 0;
     }
 }
-static void discover(struct scan_summary *s, const struct peer_input *in, uint64_t until)
+/* The next event that is not a background one; until bounds the wait. */
+static const struct ss_ble_event *next(uint64_t until)
 {
-    int started;
-    while (!(started = ss_bluetooth_scan_unique(SS_BLUETOOTH_LE_PASSIVE, DISCOVERY_MS, unique, sizeof(unique))))
-        wait(until);
-    if (started < 0) { s->state = SS_BLUETOOTH_SCAN_FAILED; return; }
-    unsigned count = 0;
-    struct ss_bluetooth_status status;
     for (;;) {
-        take(s, &count, in);
-        if (ss_bluetooth_status(&status) != 1) ss_fail(3);
-        if (status.scan_state != SS_BLUETOOTH_SCAN_RUNNING) break;
+        while (ss_ble_event(&event) == 1)
+            if (!background(&event)) return &event;
+        struct ss_bluetooth_status s;
+        if (ss_bluetooth_status(&s) != 1 || s.state == SS_BLUETOOTH_FAILED) return 0;
         wait(until);
     }
-    take(s, &count, in);
-    s->state = status.scan_state;
-    s->fault = status.scan_fault;
-    s->status = status.scan_status;
-    s->distinct = count;
-    for (unsigned i = 0; i < count; ++i) {
-        const uint32_t n = seen[i].reports;
-        unsigned bin = n <= 1 ? 0 : n == 2 ? 1 : n <= 4 ? 2 : n <= 8 ? 3 : n <= 16 ? 4 : 5;
-        ++s->repeats[bin];
-        if (seen[i].event_types & (seen[i].event_types - 1)) ++s->multi_type;
-        if (seen[i].rssi == 127) continue;
-        int b = (seen[i].rssi + 100) / 10;
-        if (b < 0) b = 0;
-        if (b > (int)BINS - 1) b = BINS - 1;
-        ++s->histogram[b];
+}
+static void scan(uint64_t until)
+{
+    struct ss_ble_scan s = {.unique = 1, .uuid_length = 16, .min_rssi = -128, .interval = SCAN_SLOTS,
+                            .window = SCAN_SLOTS, .duration_ms = DISCOVERY_MS};
+    memcpy(s.uuid, in->service, 16);
+    result.scan.done_status = 0x200;
+    int r;
+    while (!(r = ss_ble_scan(&s))) wait(until);
+    if (r < 0) return;
+    for (const struct ss_ble_event *e; (e = next(until));) {
+        if (e->type == SS_BLE_EVENT_SCAN_DONE) { result.scan.done_status = e->status; return; }
+        if (e->type != SS_BLE_EVENT_SCAN_REPORT) continue;
+        ++result.scan.reports;
+        /* Connectable undirected advertising from the peer: the first one ends the scan. */
+        if (!result.scan.found && e->event_type == 0 && e->address_type <= 1) {
+            result.scan.found = 1;
+            result.scan.address_type = target.type = e->address_type;
+            memcpy(target.address, e->address, 6);
+            if (ss_ble_scan_stop() != 1) ss_fail(7);
+        }
     }
 }
-static uint32_t link_state(void)
+/* One GATT operation: its events go to each(), the result is GATT_DONE's status (0x200 when the link ended). */
+static uint32_t gatt(const struct ss_ble_gatt_op *op, void (*each)(const struct ss_ble_event *), uint64_t *us)
 {
-    struct ss_bluetooth_status status;
-    if (ss_bluetooth_status(&status) != 1) ss_fail(3);
-    return status.link_state;
-}
-/* One ATT transaction: the response length, or -1 when it failed. */
-static int transact(const uint8_t *request, size_t n, uint8_t response[MTU], uint64_t until)
-{
+    const uint64_t t = now(), until = t + OPERATION_US;
     int r;
-    while (!(r = ss_bluetooth_att_request(request, n))) wait(until);
-    if (r < 0) return -1;
-    while (!(r = ss_bluetooth_att_response(response, MTU))) wait(until);
-    return r;
+    while (!(r = ss_ble_gatt(link, op))) wait(until);
+    if (r < 0) return 0x200;
+    for (const struct ss_ble_event *e; (e = next(until));) {
+        if (e->type == SS_BLE_EVENT_GATT_DONE) { if (us) *us = now() - t; return e->status; }
+        if (e->type == SS_BLE_EVENT_DISCONNECTED) { result.link.disconnect_reason = e->status; return 0x200; }
+        if (each) each(e);
+    }
+    return 0x200;
 }
-static uint32_t att_error(const uint8_t *response, int n, unsigned request)
+static struct { uint16_t start, end, readable, writable, notifying, cccd; } handles;
+static void service(const struct ss_ble_event *e)
 {
-    if (n < 0) return 0x200;
-    if (n == 5 && response[0] == ATT_ERROR && response[1] == request) return response[4];
-    return 0x100;
+    if (e->type == SS_BLE_EVENT_GATT_SERVICE && !handles.start) {
+        handles.start = e->handle; handles.end = e->end_handle; result.link.service_found = 1;
+    }
 }
-static void exchange(const struct peer_input *in, struct link_summary *l, uint64_t until)
+static void characteristic(const struct ss_ble_event *e)
 {
-    uint8_t request[MTU], response[MTU];
-    /* Find By Type Value: the primary service declaration whose value is the service UUID, over all handles. */
-    request[0] = ATT_FIND_BY_TYPE_VALUE;
-    request[1] = 0x01; request[2] = 0x00; request[3] = 0xff; request[4] = 0xff;
-    request[5] = (uint8_t)GATT_PRIMARY_SERVICE; request[6] = (uint8_t)(GATT_PRIMARY_SERVICE >> 8);
-    memcpy(request + 7, in->service, 16);
+    if (e->type != SS_BLE_EVENT_GATT_CHARACTERISTIC || e->uuid_length != 16) return;
+    ++result.link.characteristics;
+    if (!memcmp(e->uuid, in->readable, 16)) handles.readable = e->value_handle;
+    if (!memcmp(e->uuid, in->writable, 16)) handles.writable = e->value_handle;
+    if (!memcmp(e->uuid, in->notifying, 16)) handles.notifying = e->value_handle;
+}
+static void descriptor(const struct ss_ble_event *e)
+{
+    if (e->type != SS_BLE_EVENT_GATT_DESCRIPTOR) return;
+    ++result.link.descriptors;
+    /* The Client Characteristic Configuration descriptor, 0x2902, in the Bluetooth Base UUID or as 16 bits. */
+    const int cccd = e->uuid_length == 2 ? (e->uuid[0] == 0x02 && e->uuid[1] == 0x29)
+                                         : (e->uuid[12] == 0x02 && e->uuid[13] == 0x29 && e->uuid[0] == 0xfb);
+    if (cccd && !handles.cccd) handles.cccd = e->handle;
+}
+static void value(const struct ss_ble_event *e)
+{
+    if (e->type != SS_BLE_EVENT_GATT_VALUE) return;
+    result.link.read_length = e->length;
+    unsigned ok = e->length == READ_BYTES;
+    for (unsigned i = 0; ok && i < e->length; ++i) ok = e->data[i] == read_byte(i);
+    result.link.read_match = ok;
+}
+static void exchange(uint64_t until)
+{
+    struct link_summary *l = &result.link;
+    struct ss_ble_gatt_op op = {.kind = SS_BLE_DISCOVER_SERVICES, .start = 1, .end = 0xffff, .uuid_length = 16};
+    memcpy(op.uuid, in->service, 16);
     uint64_t t = now();
-    int n = transact(request, 23, response, until);
-    l->find_us = now() - t;
-    if (n >= 5 && response[0] == ATT_FIND_BY_TYPE_VALUE + 1 && (n - 1) % 4 == 0) {
-        l->service_start = (uint32_t)(response[1] | response[2] << 8);
-        l->service_end = (uint32_t)(response[3] | response[4] << 8);
-    } else {
-        l->find_error = att_error(response, n, ATT_FIND_BY_TYPE_VALUE);
-        return;
-    }
-    /* Read By Type with the characteristic UUID over the service's range: GATT's Read Using Characteristic UUID. */
-    request[0] = ATT_READ_BY_TYPE;
-    request[1] = (uint8_t)l->service_start; request[2] = (uint8_t)(l->service_start >> 8);
-    request[3] = (uint8_t)l->service_end; request[4] = (uint8_t)(l->service_end >> 8);
-    memcpy(request + 5, in->characteristic, 16);
+    l->discover_status = gatt(&op, service, 0);
+    if (l->discover_status || !handles.start) return;
+    op = (struct ss_ble_gatt_op){.kind = SS_BLE_DISCOVER_CHARACTERISTICS, .start = handles.start, .end = handles.end};
+    if ((l->discover_status = gatt(&op, characteristic, 0))) return;
+    if (!handles.notifying || handles.notifying >= handles.end) { l->discover_status = 0x100; return; }
+    op = (struct ss_ble_gatt_op){.kind = SS_BLE_DISCOVER_DESCRIPTORS, .start = (uint16_t)(handles.notifying + 1),
+                                 .end = handles.end};
+    if ((l->discover_status = gatt(&op, descriptor, 0))) return;
+    l->discover_us = now() - t;
+    if (!handles.readable || !handles.writable || !handles.cccd) { l->discover_status = 0x100; return; }
+    op = (struct ss_ble_gatt_op){.kind = SS_BLE_READ, .handle = handles.readable};
+    l->read_status = gatt(&op, value, &l->read_us);
+    static uint8_t written[WRITE_BYTES];
+    for (unsigned i = 0; i < WRITE_BYTES; ++i) written[i] = write_byte(i);
+    op = (struct ss_ble_gatt_op){.kind = SS_BLE_WRITE, .handle = handles.writable, .length = WRITE_BYTES, .data = written};
+    l->write_status = gatt(&op, 0, &l->write_us);
+    /* Subscribe: notifications on in the Client Characteristic Configuration (Vol 3 Part G 3.3.3.3). */
+    static const uint8_t notify[2] = {0x01, 0x00};
+    op = (struct ss_ble_gatt_op){.kind = SS_BLE_WRITE, .handle = handles.cccd, .length = 2, .data = notify};
+    l->subscribe_status = gatt(&op, 0, &l->subscribe_us);
+    if (l->subscribe_status) return;
+    /* The hold: no event taken until the ring holds as many as declared and a second has passed. */
     t = now();
-    n = transact(request, 21, response, until);
-    l->read_us = now() - t;
-    if (n >= 4 && response[0] == ATT_READ_BY_TYPE + 1 && response[1] >= 2 && 2 + response[1] <= n) {
-        l->value_handle = (uint32_t)(response[2] | response[3] << 8);
-        l->value_length = response[1] - 2u;
-        l->value_match = l->value_length == sizeof(in->value) && !memcmp(response + 4, in->value, sizeof(in->value));
-    } else {
-        l->read_error = att_error(response, n, ATT_READ_BY_TYPE);
+    const uint64_t limit = until - CLOSE_RESERVE_US;
+    uint64_t full_at = 0;
+    struct ss_bluetooth_status s;
+    for (;;) {
+        if (ss_bluetooth_status(&s) != 1) ss_fail(3);
+        if (!full_at && s.events_max >= EVENTS) full_at = now();
+        if ((full_at && now() >= full_at + HOLD_US) || now() >= limit) break;
+        wait(full_at ? full_at + HOLD_US : now() + 50000);
     }
-    memset(response, 0, sizeof(response));
+    l->hold_events = s.events_max;
+    l->held_reached = s.packets_held_max;
+    /* Then every notification, or as many as arrive before the close reserve. */
+    while (l->notifications < in->notifications) {
+        if (ss_ble_event(&event) == 1) {
+            if (background(&event)) continue;
+            if (event.type == SS_BLE_EVENT_DISCONNECTED) { l->disconnect_reason = event.status; return; }
+            continue;
+        }
+        if (now() >= limit) break;
+        wait(limit);
+    }
+    l->notify_us = now() - t;
 }
-static void connect_and_read(const struct peer_input *in, struct link_summary *l, uint64_t until)
+static void connect_and_exchange(uint64_t until)
 {
-    l->found = target.found;
-    if (!target.found) return;
-    l->address_type = target.type;
+    struct link_summary *l = &result.link;
+    l->connect_status = l->discover_status = l->read_status = l->write_status = l->subscribe_status = 0x200;
+    if (!result.scan.found) return;
+    const uint64_t t = now();
     int r;
-    while (!(r = ss_bluetooth_connect(target.type, target.address, CONNECT_MS))) wait(until);
+    while (!(r = ss_ble_connect(target.type, target.address, 0, CONNECT_MS, &link))) wait(until);
     memset(&target, 0, sizeof(target));
     if (r < 0) return;
-    uint32_t state;
-    while ((state = link_state()) == SS_BLUETOOTH_LINK_CONNECTING) wait(until);
-    l->connected = state == SS_BLUETOOTH_LINK_CONNECTED;
-    if (!l->connected) return;
-    exchange(in, l, until);
-    const uint64_t t = now();
-    if (link_state() == SS_BLUETOOTH_LINK_CONNECTED && ss_bluetooth_disconnect() != 1) ss_fail(5);
-    while ((state = link_state()) == SS_BLUETOOTH_LINK_CONNECTED || state == SS_BLUETOOTH_LINK_CLOSING) wait(until);
-    l->close_us = now() - t;
+    const struct ss_ble_event *e = next(until);
+    if (!e || e->type != SS_BLE_EVENT_CONNECTED) return;
+    l->connect_status = e->status;
+    if (e->status) return;
+    l->connect_us = now() - t;
+    l->connected = 1;
+    l->mtu = e->mtu;
+    l->interval = e->params.interval_min; l->latency = e->params.latency; l->supervision = e->params.supervision;
+    exchange(until);
+    const uint64_t c = now();
+    if (ss_ble_disconnect(link) == 1)
+        for (const struct ss_ble_event *d; (d = next(until));)
+            if (d->type == SS_BLE_EVENT_DISCONNECTED) { l->disconnect_reason = d->status; break; }
+    l->close_us = now() - c;
 }
 void bluetooth_check_main(const struct ss_grant *grant)
 {
     if (!grant || !grant->finish_by_us || !(grant->devices & SS_DEVICE_BLUETOOTH)) ss_fail(2);
     if (grant->region_count < 1 || grant->regions[0].bytes != sizeof(struct peer_input)) ss_fail(6);
-    const struct peer_input *in = grant->regions[0].base;
+    in = grant->regions[0].base;
     const uint64_t until = grant->finish_by_us;
     for (;;) {
         if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);
@@ -250,16 +296,16 @@ void bluetooth_check_main(const struct ss_grant *grant)
         wait(until);
     }
     if (result.bluetooth.state == SS_BLUETOOTH_READY) {
-        discover(&result.scan, in, until);
-        connect_and_read(in, &result.link, until);
-        result.link.link_state = link_state();
+        scan(until);
+        connect_and_exchange(until);
     }
+    memset(&event, 0, sizeof(event)); /* the peer's address and values stay inside this run */
+    memset(&target, 0, sizeof(target));
     /* The radio station reports done once its stage limit is reached; the snapshot follows the link. */
     do {
         ss_radio_status(&result.radio);
         if (!result.radio.done) wait(until);
     } while (!result.radio.done);
     if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);
-    memset(seen, 0, sizeof(seen)); /* the responders' addresses stay inside this run */
     ss_finish(&result, sizeof(result));
 }

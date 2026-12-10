@@ -176,82 +176,36 @@ struct ss_radio_status {
 void ss_radio_status(struct ss_radio_status *status);
 /* The Bluetooth controller of the radio module (docs/designs/bluetooth-bringup.md), in every radio station image, for a
  * session that grants SS_DEVICE_BLUETOOTH with SS_DEVICE_RADIO. The OS starts it once the radio firmware runs:
- * UART1 H4 at 1,500,000 baud, HCI Reset, the controller's identification, its event mask and its LE buffers. The
- * identification fields are fixed once state leaves STARTING; the scan fields follow the current scan and the link
- * fields the current LE link. Times are counter microseconds; the controller's own address is reported only as present
- * or absent, and no peer address is reported. fault is the first failed step (enum in apps/os/bluetooth.c), detail its
- * code; scan_fault is the first failed scan step and scan_status the controller's HCI status for it. */
+ * UART1 H4 at 1,500,000 baud, HCI Reset, the controller's identification and its event mask, then, for an application
+ * that declares Bluetooth LE use (include/sunstone_ble.h), the LE buffers, controller-to-host flow control and the LE
+ * event mask. The identification fields are fixed once state leaves STARTING; the counters cover the whole session.
+ * Times are counter microseconds; the controller's own address is reported only as present or absent. fault is the
+ * first failed step (enum in apps/os/bluetooth.c), detail its code. */
 enum { SS_BLUETOOTH_STARTING, SS_BLUETOOTH_READY, SS_BLUETOOTH_FAILED };
-enum { SS_BLUETOOTH_SCAN_IDLE, SS_BLUETOOTH_SCAN_RUNNING, SS_BLUETOOTH_SCAN_DONE, SS_BLUETOOTH_SCAN_FAILED };
-enum { SS_BLUETOOTH_LINK_IDLE, SS_BLUETOOTH_LINK_CONNECTING, SS_BLUETOOTH_LINK_CONNECTED, SS_BLUETOOTH_LINK_CLOSING,
-    SS_BLUETOOTH_LINK_CLOSED, SS_BLUETOOTH_LINK_FAILED };
 struct ss_bluetooth_status {
     uint32_t state, fault, fault_detail, unsolicited;  /* unsolicited: events no command or scan asked for, released */
     uint8_t hci_version, lmp_version, address_present, sco_mtu;
     uint16_t hci_revision, lmp_subversion, manufacturer, acl_mtu, acl_packets, sco_packets;
     uint8_t features[8], commands[64];                 /* Read Local Supported Features and Commands, as returned */
     uint8_t pm2_function, pm2_pull, pm2_level, reserved; /* PM2 (bt_rst_n in the device tree) as boot left it */
-    uint32_t scan_state, scan_kind, scan_fault, scan_status, scan_reports; /* reports queued so far by this scan */
-    /* A unique scan's reports dropped as duplicates, and reports delivered unfiltered because its table was full. */
-    uint32_t scan_repeats, scan_unfiltered;
     uint64_t firmware_us, open_us, ready_us;           /* firmware seen started, UART1 opened, ready */
-    /* The LE link: link_status is the first refused command's or failed completion's HCI status, link_reason the
-     * disconnection's; interval, latency and supervision timeout are the controller's, in 1.25 ms, events and 10 ms:
-     * link_* as they stand, link_connected_* as LE Connection Complete set them. link_updates counts the successful
-     * LE Connection Update Completes, each of which replaced link_*. */
-    uint32_t link_state, link_status, link_reason, link_fault;
-    uint16_t le_acl_length, le_acl_packets, link_interval, link_latency, link_supervision, link_updates;
-    uint16_t link_connected_interval, link_connected_latency, link_connected_supervision, reserved2;
-    /* L2CAP frames received and sent, frames dropped, signalling and Security Manager replies, ATT requests from the
-     * peer that the OS answered, and the ATT notifications and indications it received. */
-    uint32_t frames_in, frames_out, frames_dropped, signal_replies, smp_replies, att_served, att_unsolicited;
-    uint64_t connect_us, connected_us, closed_us;      /* connect requested, connection complete, link closed */
+    /* The controller's LE ACL buffers, shared by every link, and the host buffers declared to it with Host Buffer Size:
+     * packets of host_length bytes, host_share per link and host_packets in all. */
+    uint16_t le_acl_length, le_acl_packets, host_length, host_share, host_packets, reserved2;
+    /* Advertising reports: received; left out by a scan filter, as a repeat of a unique scan, or for want of a free
+     * event entry; queued without the unique filter because its table was full; and queued. */
+    uint32_t reports_received, reports_filtered, reports_repeated, reports_dropped, reports_unfiltered, reports_queued;
+    /* Links: connections made; L2CAP frames received and sent; packets dropped as malformed and as overflow beyond a
+     * link's share; signalling and Security Manager replies; ATT requests from the peer that the OS answered; ATT
+     * responses that answered no request; notifications and indications received. */
+    uint32_t connections, frames_in, frames_out, frames_dropped, frames_overflow, signal_replies, smp_replies;
+    uint32_t att_served, att_unexpected, notifications, indications;
+    /* Flow control: packets returned to the controller and the Host Number Of Completed Packets commands that returned
+     * them, the most packets one link kept, and the most events queued at once. */
+    uint32_t packets_returned, returns_sent, packets_held_max, events_max;
 };
 /* 1 with a snapshot, 0 in an image without the service or a session without the radio. */
 int ss_bluetooth_status(struct ss_bluetooth_status *status);
-/* Discovery. SS_BLUETOOTH_INQUIRY runs a BR/EDR inquiry with the General Inquiry Access Code and RSSI results for
- * duration_ms rounded up to the inquiry unit of 1.28 s (1.28 s to 61.44 s). SS_BLUETOOTH_LE_PASSIVE runs a passive LE
- * scan with the controller's duplicate filter on, scanning continuously (interval and window 11.25 ms, the LE General
- * Discovery Procedure's values that Linux uses), for duration_ms. Returns 1 when the scan starts, 0 while the controller
- * is still starting or a scan runs, -1 for an invalid request or a failed controller. Each response arrives as one
- * report; the application takes them with ss_bluetooth_report while the scan runs. The OS keeps undelivered reports in
- * the controller (UART flow control), so a scan whose reports are not taken stops when its next command times out.
- * The controller's duplicate filter forgets advertisers, so ss_bluetooth_scan can report an advertiser more than once.
- * ss_bluetooth_scan_unique runs the same scan and delivers each advertiser once, keyed on its address and address type
- * as Core 5.4 Vol 6 Part B 4.4.3.5 defines a duplicate. The filter keeps the advertisers in table, bytes / 8 of them,
- * which the application keeps until its next scan starts; once table is full a new advertiser's reports are delivered
- * unfiltered and counted in scan_unfiltered. It returns -1 when table holds fewer than one 8-byte entry. */
-enum { SS_BLUETOOTH_INQUIRY = 1, SS_BLUETOOTH_LE_PASSIVE = 2 };
-struct ss_bluetooth_report {
-    uint8_t kind;          /* SS_BLUETOOTH_INQUIRY or SS_BLUETOOTH_LE_PASSIVE */
-    uint8_t address_type;  /* LE: 0 public, 1 random (and the resolved forms 2, 3); BR/EDR: 0 */
-    uint8_t event_type;    /* LE advertising report event type; BR/EDR: 0 */
-    int8_t rssi;           /* dBm; 127 when the controller reports none */
-    uint8_t address[6];    /* little-endian, as the controller reports it */
-    uint8_t data_length;   /* LE: advertising data bytes, at most 31 (legacy advertising); BR/EDR: 0 */
-    uint8_t reserved;
-    uint8_t data[31];      /* LE advertising data structures, as received */
-    uint8_t reserved2;
-};
-int ss_bluetooth_scan(unsigned kind, uint32_t duration_ms);
-int ss_bluetooth_scan_unique(unsigned kind, uint32_t duration_ms, void *table, size_t bytes);
-/* 1 with the oldest undelivered report copied, 0 when none is queued. */
-int ss_bluetooth_report(struct ss_bluetooth_report *report);
-/* One LE connection in the central role to an advertiser from an LE report: address_type 0 or 1 and its address. The
- * controller initiates for at most timeout_ms and then cancels. Returns 1 when the attempt starts, 0 while the
- * controller is starting or a scan or another link runs, -1 for an invalid request or a failed controller. The link
- * carries ATT with an ATT_MTU of 23. The OS answers the peer's ATT requests (it has no attributes), its LE signalling
- * and its pairing requests (refused: no pairing), and confirms its indications. */
-int ss_bluetooth_connect(uint8_t address_type, const uint8_t address[6], uint32_t timeout_ms);
-/* Disconnect, or cancel an attempt. 1 accepted, -1 without a link. */
-int ss_bluetooth_disconnect(void);
-/* ATT client: send one request PDU (1 to 23 bytes) to the peer's server. One request is outstanding at a time
- * (Core 5.4 Vol 3 Part F 3.3.2). Returns 1 sent, 0 busy, -1 without a connected link or for an invalid PDU. */
-int ss_bluetooth_att_request(const uint8_t *pdu, size_t n);
-/* The response to the outstanding request: its length with the PDU copied (at most capacity bytes), 0 while it is
- * pending, -1 without a request or when the link closed or the transaction timed out (30 s, Vol 3 Part F 3.3.3), which
- * also disconnects the link. */
-int ss_bluetooth_att_response(uint8_t *pdu, size_t capacity);
 /* 1 once the CPU clock owner has finished the session grant's requests,
  * whatever their result, or when the image grants no CPU operating points. */
 int ss_clock_ready(void);

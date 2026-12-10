@@ -150,6 +150,9 @@ After identification the service sets the event mask and reads the LE buffers
 state with `ss_bluetooth_status()`. The controller's own BD_ADDR is reported
 only as present or absent, and no peer address is reported.
 
+The application calls named in this section and the next are the bring-up's;
+[bluetooth-le-api.md](bluetooth-le-api.md) replaces them.
+
 Discovery runs on the same owner. `ss_bluetooth_scan()` starts either a BR/EDR
 inquiry or a passive LE scan, and the application takes each response with
 `ss_bluetooth_report()`: kind, address type, LE event type, RSSI, address and,

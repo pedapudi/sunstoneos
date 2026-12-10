@@ -1,10 +1,12 @@
 # Bluetooth LE application interface
 
-Status: **design, for review**. The board runs one LE link through the calls in
-`include/sunstone_app.h` (`ss_bluetooth_connect`, `ss_bluetooth_att_request`);
-[bluetooth-bringup.md](bluetooth-bringup.md) has those runs. The calls below
-replace them. The scan duplicate filter (`ss_bluetooth_scan_unique`) is
-implemented and becomes the scan's unique-report option.
+Status: **design, approved**; step 1 implemented in `include/sunstone_ble.h`
+and awaiting its board run. The calls below replace the bring-up's
+`ss_bluetooth_scan`, `ss_bluetooth_report`, `ss_bluetooth_connect` and
+`ss_bluetooth_att_request` ([bluetooth-bringup.md](bluetooth-bringup.md) has
+their board runs); the bring-up's duplicate filter is the scan's unique-report
+option. BR/EDR inquiry leaves the application interface with them: no
+application uses it, and a classic-Bluetooth interface needs its own design.
 
 Line references are to Zephyr v4.2.1 (`include/zephyr/bluetooth/`) and NimBLE
 1.8.0 (`nimble/host/include/host/`); section references are to the Bluetooth
@@ -29,10 +31,9 @@ step. No application code runs on that task.
   type, a link number and a payload of at most one ATT_MTU) in a ring of the
   size the application declares. `ss_ble_event(&event)` takes the oldest record
   and returns 0 when none is queued. Queuing an event gives the wake hint of the
-  task that takes events, so its `ss_wait_until` returns early. When the ring is
-  full, the service stops reading the controller (UART flow control) until the
-  application takes an event, as the scan reports do now. Link supervision runs
-  in the controller, so a slow application delays its own events only.
+  task that takes events, so its `ss_wait_until` returns early. A full ring
+  never stops the service reading the controller; the next section says what
+  happens to each kind of event instead.
 
 Zephyr and NimBLE run the application's code on the host's own thread: Zephyr
 through per-object callbacks (`bt_conn_cb`, `bt_gatt_discover_func_t`), NimBLE
@@ -44,26 +45,72 @@ This interface takes NimBLE's single tagged event stream and delivers it through
 the queue, so the radio owner's stack depth and timing never depend on the
 application.
 
+## A full ring
+
+Stopping the UART would hold every HCI event behind the one that found no room,
+including Command Complete and Disconnection Complete for every link: one slow
+reader would stall the other links, and the service's own commands would time
+out. The service therefore reads every record at once and applies the mechanism
+the specification gives each kind of event.
+
+- **ACL data** (notifications, indications, read and discovery results): HCI
+  controller-to-host flow control (Vol 4 Part E 4.2; Host Buffer Size,
+  Set Controller To Host Flow Control and Host Number Of Completed Packets,
+  7.3.38 to 7.3.40). The controller's supported-commands record from stage 1
+  lists all three (octet 10, bits 5 to 7). The service declares host packets
+  of the controller's LE ACL length H and a share of packets per link that holds
+  one PDU of the largest size the link accepts: ATT_MTU, or 65 bytes for the
+  Security Manager if that is larger, plus the 4-byte L2CAP header. It copies
+  each packet out of the HCI record and returns the packet with Host Number Of
+  Completed Packets only once the events of its PDU are queued. A link whose
+  reader falls behind keeps its share; the controller then holds the link's
+  further data, and its link layer holds the peer by not acknowledging
+  (Vol 6 Part B 4.5.9.1).
+- **Sharing among links.** The controller counts host packets for all links
+  together, so a link can receive more than its share while another link has
+  packets free. Above its share a link drops notifications and ATT commands,
+  which the protocol lets arrive without limit, and counts the drops. It keeps
+  the PDUs that the protocol limits to one outstanding at a time: the response
+  to this host's ATT request, an indication, the peer's ATT request, the
+  confirmation of this host's indication, a Security Manager PDU and an LE
+  signalling PDU (Vol 3 Part F 3.3.2, Part H 3.2, Part A 4). The link's receive
+  store has room for its share and for one of each of these six.
+- **Advertising reports** are lossy by nature: one that finds no free entry is
+  dropped, and the next queued event carries the number dropped.
+- **Link events** (connected, disconnected, parameters updated, parameter
+  request) are never dropped. The ring holds four entries per declared link,
+  one per kind, outside the entries for data, and one more for the end of a
+  scan. A kind is queued once until the application takes it: a second
+  parameter change waits and is queued after the first is taken, and the link
+  layer runs one parameter request at a time (Vol 6 Part B 5.1.7). A link number
+  is reused only after its `DISCONNECTED` event is taken. Step 3 adds the
+  security events (encryption change and the pairing prompts) on the same
+  terms.
+
 ## Declaration
 
 A session uses Bluetooth by granting `SS_DEVICE_BLUETOOTH` together with
-`SS_DEVICE_RADIO`, as today. The application states what it needs in a
-constant that the OS reads at start, as `ss_wifi` does for the Wi-Fi station:
+`SS_DEVICE_RADIO`, as today. The application states what it needs with one
+macro, which defines the constant `ss_ble` that the OS reads at start, as
+`ss_wifi` does for the Wi-Fi station, and the storage sized from it:
 
 ```c
-const struct ss_ble ss_ble = {
-    .roles = SS_BLE_CENTRAL | SS_BLE_PERIPHERAL,
-    .links = 2,             /* per-link state is sized from this */
-    .events = 64,           /* event ring entries */
-    .scan_unique = 256,     /* advertisers a unique scan tells apart */
-    .att_mtu = 247,         /* offered in Exchange MTU; at most 517 */
-    .services = services,   /* the GATT server's table, or NULL */
-    .io = SS_BLE_IO_DISPLAY_YES_NO, .bonding = 1,
-};
+/* roles, links, event entries, advertisers a unique scan tells apart, ATT_MTU */
+SS_BLE_DECLARE(SS_BLE_CENTRAL, 2, 64, 256, 247);
 ```
 
-The OS sizes its tables from these fields. A connection beyond the controller's
-own limit fails with the controller's status (0x09, Connection Limit Exceeded).
+- **links:** connections at once; each has its own state, receive store and
+  transmit frames in the declared storage.
+- **events:** ring entries for data events and scan reports. The ring adds the
+  entries that link events need (previous section).
+- **scan_unique:** the table of the unique-report filter.
+- **att_mtu:** offered in Exchange MTU, 23 to 517. 517 carries the largest
+  attribute value, 512 bytes (Vol 3 Part F 3.2.9), in any ATT PDU; Linux uses
+  the same limit (`BT_ATT_MAX_LE_MTU`).
+
+Steps 2 and 3 add the server table, the IO capability and bonding to the same
+declaration. A connection beyond the controller's own limit fails with the
+controller's status (0x09, Connection Limit Exceeded).
 
 ## Central
 
@@ -90,7 +137,11 @@ own limit fails with the controller's status (0x09, Connection Limit Exceeded).
   and unsubscribe (a write of the Client Characteristic Configuration
   descriptor). ATT allows one outstanding request per bearer (Vol 3 Part F
   3.3.2), so a second request on the link returns busy. Results arrive as
-  `GATT_RESULT` events, one per discovered entry and one at the end; incoming
+  `GATT_SERVICE`, `GATT_CHARACTERISTIC`, `GATT_DESCRIPTOR` and `GATT_VALUE`
+  events, one per entry, and `GATT_DONE` ends the operation. The service sends
+  the next request of a discovery only once the previous response's events are
+  queued, so a long discovery waits for the reader instead of filling the ring.
+  `DISCONNECTED` ends any operation on the link. Incoming
   `NOTIFICATION` and `INDICATION` events carry the handle and value, and the
   service confirms an indication once its event is queued. The operations follow
   Zephyr's `bt_gatt_discover`, `bt_gatt_read`, `bt_gatt_write` and
