@@ -503,7 +503,7 @@ def build(image, out, npu=None, inputs=(), decoder=None, fact_file=FACTS, npu_po
     """Write OUT/template/session.bin, input files and session.json; returns the record."""
     host = records()
     plan = describe(image, npu, host, clock_grant, perf, device_profile, devices, large)
-    run_us = storage_run_us(plan, run_us, return_reserve_us)
+    run_us = storage_run_us(plan, run_us)
     plan['run'] = run_of(inputs, host, outputs, run_us, return_reserve_us, result_bytes)
     plan['lifetime_seconds'] = session_lifetime(plan['run'], lifetime_seconds)
     plan['npu_pool_request'] = tuple(npu_pool)
@@ -547,24 +547,15 @@ def build(image, out, npu=None, inputs=(), decoder=None, fact_file=FACTS, npu_po
     return record
 
 
-def storage_run_us(plan, run_us, return_reserve_us):
-    """The run deadline of a storage-write session: the given run_us, or by default the one tools/storage_session.py derives
-    (the test's own work, one walk of the SD ladder and the progress window). A given run_us shorter than that is refused, so that
-    the session does not end before the owner's recovery can. Other applications keep the given run_us."""
-    if plan.get('application') != 'storage-write':
+def storage_run_us(plan, run_us):
+    """Use the caller's deadline or the measured default for the write test."""
+    if run_us is not None or plan.get('application') != 'storage-write':
         return run_us
     module = load('session_tool_storage', ROOT / 'tools/storage_session.py')
-    lifetime = load('session_tool_lifetime', ROOT / 'tools/session_lifetime.py')
-    reserve = 5_000_000 if return_reserve_us is None else return_reserve_us     # the run description's default (apps/os/host.py)
     try:
-        needed, detail = module.required_run_us(plan['application'], reserve, lifetime)
+        return module.required_run_us(plan['application'])[0]
     except module.StorageSessionError as error:
         raise SessionError('storage session: %s' % error) from None
-    if run_us is not None and run_us < needed:
-        raise SessionError('storage session: run_us %d is shorter than the %d the run needs: its own work %d, one walk of the SD ladder '
-                           '%d and the progress window %d' % (run_us, needed, detail['own_work_us'], detail['ladder_us'],
-                                                              detail['progress_window_us']))
-    return needed if run_us is None else run_us
 
 
 def session_lifetime(run, seconds=None):

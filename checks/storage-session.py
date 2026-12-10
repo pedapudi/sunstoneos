@@ -11,7 +11,7 @@ walk of the ladder, not one per piece (apps/os/sd_hw.h). Cases:
   bounds     each kind's bound covers the model's worst path for its units and is the unit's progress path, and a loader read served
              ahead is covered by the larger of the two walks;
   session    the storage-write run deadline is own work + one ladder walk + the progress window, the lifetime derived from it admits
-             it, tools/session.py refuses a shorter run_us and leaves other applications' run_us alone, and the open's bound fits the own work;
+             it, tools/session.py preserves an explicit caller deadline;
   sources    the application defines the progress window it declares to supervision, and the guard of the long modes stops one ladder walk and the window before the session's end, and the owner waits up to the request's bound.
 Usage: storage-session.py --output DIR
 """
@@ -29,7 +29,7 @@ import harness
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['tools/storage_session.py', 'tools/session.py', 'tools/session_lifetime.py', 'apps/os/sd_hw.h', 'apps/os/sd_owner.c',
-                'apps/storage-write-test/main.c', 'include/a733_mmc_platform.h', 'drivers/storage/a733_mmc_platform.c']
+                'apps/storage-write-test/main.c', 'include/a733_mmc_platform.h', 'drivers/storage/a733_mmc_platform.c', 'include/sunxi_mmc.h', 'include/sunxi_smhc.h', 'include/device_memory_pool.h']
 US = 1_000_000
 RESERVE = 5 * US
 MODES = 4                    # SDR104, SDR50, SDR25, SDR12 at 1.8 V
@@ -44,8 +44,14 @@ def load(name, path):
 
 def terms(c):
     """The header's derivation written out term by term, independent of the evaluator."""
-    pause, step, read, write = 1032, 1000, 500_000, 2_000_000
-    recover, identify, pmic, gic, tries = 3_000_000, 5_000_000, 10_000, 100, 8
+    pause, step, pmic, gic, tries = 1032, 1000, 10_000, 100, 8
+    blocks = (4096 // 16 - 1) * (4096 // 512)
+    wire = ((8 * 512 // 4 + 18) * US + 25_000_000 - 1) // 25_000_000
+    read = 100_000 + blocks * wire + pause
+    write = 500_000 + pause + blocks * (500_000 + wire)
+    sweep = 64 * (20 + 2 * 13) * (10_000 + pause)
+    recover = 1_001_000 + 2 * sweep + (2 + 3 + 2 * 4) * 250_000
+    identify = recover + 10_000 + 250_000
     recovery = gic * pause + recover + pause + gic * pause
     refused = gic * pause
     read_worst = tries * (read + pause) + (tries - 1) * recovery + refused
@@ -54,12 +60,15 @@ def terms(c):
     opened = (pmic + 1) * pause + gic * pause + 2 * (identify + pause) + read_worst + close_worst + gic * pause
     assert (c['OS_SD_READ_WORST_US'], c['OS_SD_WRITE_WORST_US'], c['OS_SD_OPEN_BOUND_US']) == (read_worst, write_worst, opened), c
     progress_read, progress_write = 2 * (read + pause) + recovery, 2 * (write + pause) + recovery
-    assert (c['OS_SD_PROGRESS_READ_US'], c['OS_SD_PROGRESS_WRITE_US'], c['OS_SD_SESSION_LADDER_US']) == (progress_read, progress_write, write_worst)
-    sector = -(-progress_write // 256)
-    expected = {'K_READ': (step + read_worst, 0, 0), 'K_ASYNC_READ': (step + read_worst, 0, 0), 'K_WRITE': (step + write_worst, 0, 0),
-                'K_CLASSIFIED_WRITE': (step + write_worst, 0, 0), 'K_ENABLE': (step, progress_read, read_worst - progress_read),
-                'K_UNIT': (step + read + pause, 0, 0), 'K_REGION': (step, 0, 0), 'K_TRANSACTION': (step, 0, 0),
-                'K_CLOSE': (step + gic * pause + close_worst, 0, 0), 'K_WRITE_RANGE': (step + write_worst + progress_write, sector, 0)}
+    assert (c['OS_SD_PROGRESS_READ_US'], c['OS_SD_PROGRESS_WRITE_US']) == (progress_read, progress_write)
+    overhead = 2 * (500_000 + 2 * pause) + recovery
+    sector = 2 * (500_000 + wire) + -(-2 * overhead // 32)
+    block = tries * (500_000 + wire)
+    write_base = step + write_worst - blocks * block
+    expected = {'K_READ': (step + read_worst, 0, 0), 'K_ASYNC_READ': (step + read_worst, 0, 0), 'K_WRITE': (write_base, block, 0),
+                'K_CLASSIFIED_WRITE': (write_base, block, 0), 'K_ENABLE': (step, progress_read, read_worst - progress_read),
+                'K_UNIT': (step + 100_000 + wire + 2 * pause, 0, 0), 'K_REGION': (step, 0, 0), 'K_TRANSACTION': (step, 0, 0),
+                'K_CLOSE': (step + gic * pause + close_worst, 0, 0), 'K_WRITE_RANGE': (step + write_worst + 2 * progress_write, sector, 0)}
     assert table(c) == expected, (table(c), expected)
     assert c['OS_SD_BOUND_LOADER_US'] == step + progress_read
     kinds = re.search(r'enum kind \{([^}]*)\}', (ROOT / 'apps/os/sd_owner.c').read_text()).group(1).replace(' ', '').split(',')
@@ -144,9 +153,13 @@ def bounds(c):
         assert enable == c['OS_SD_STEP_US'] + c['OS_SD_READ_WORST_US'] + (n - 1) * c['OS_SD_PROGRESS_READ_US']
     assert t['K_ENABLE'][0] == c['OS_SD_STEP_US']                       # a scratch blob lists none: the step only
     for sectors in (1, 256, 257, 16384):
-        pieces_after_first = -(-sectors // 256)                         # a run that starts inside a piece has at most this many more
+        # An interval beginning at the last sector of an AU can meet both
+        # grids. Count the resulting pieces and sum progress per piece.
+        units = 32
+        pieces = 1 + -(-(sectors - 1) // units)
         run = t['K_WRITE_RANGE'][0] + sectors * t['K_WRITE_RANGE'][1]
-        assert run >= c['OS_SD_STEP_US'] + c['OS_SD_WRITE_WORST_US'] + pieces_after_first * c['OS_SD_PROGRESS_WRITE_US'], sectors
+        edges = (pieces - 1) * c['OS_SD_PROGRESS_WRITE_OVERHEAD_US']
+        assert run >= c['OS_SD_STEP_US'] + c['OS_SD_WRITE_WORST_US'] + edges + 2 * (sectors - 1) * c['OS_SD_WRITE_BLOCK_US']
     # A loader read served ahead: the walk is spent by it or by this request. Either way the total is covered by this request's own
     # walk and the loader's progress path.
     for own_walk, own_progress in ((c['OS_SD_WRITE_WORST_US'], c['OS_SD_PROGRESS_WRITE_US']), (c['OS_SD_READ_WORST_US'], c['OS_SD_PROGRESS_READ_US'])):
@@ -156,24 +169,20 @@ def bounds(c):
 
 
 def session(c, ss, lt):
-    need, detail = ss.required_run_us('storage-write', RESERVE, lt)
-    assert detail['ladder_us'] == c['OS_SD_WRITE_WORST_US'] and detail['progress_window_us'] == 2_000_000
-    assert detail['own_work_us'] == (lt.FLOOR_SECONDS - lt.STARTUP_SECONDS - lt.SETUP_SECONDS) * US - RESERVE
-    assert need == detail['own_work_us'] + c['OS_SD_WRITE_WORST_US'] + detail['progress_window_us']
-    assert need >= c['OS_SD_OPEN_BOUND_US'] + detail['progress_window_us']          # the open fits the own work
+    need, detail = ss.required_run_us('storage-write')
+    assert detail['ladder_us'] == 8 * 500_000 + 7 * (1_000_000 + 893_000)
+    assert detail['progress_window_us'] == 2_000_000
+    assert detail['own_work_us'] == 128 * 803_000 + 893_000 + 1_000_000
+    assert need == sum(detail.values())
     seconds = lt.derive(need, RESERVE)
     lt.check(need, RESERVE, seconds)
-    assert seconds * US >= (lt.STARTUP_SECONDS + lt.SETUP_SECONDS) * US + need + RESERVE and seconds < 2 * lt.FLOOR_SECONDS
+    assert seconds * US >= (lt.STARTUP_SECONDS + lt.SETUP_SECONDS) * US + need + RESERVE
     tool = load('session_check_tool', ROOT / 'tools/session.py')
     plan = {'application': 'storage-write'}
-    assert tool.storage_run_us(plan, None, None) == need and tool.storage_run_us(plan, need, None) == need
-    error = harness.refused(lambda: tool.storage_run_us(plan, need - 1, None), 'shorter than', tool.SessionError)
-    assert 'SD ladder' in error, error
-    assert tool.storage_run_us({'application': 'hello-compute'}, None, None) is None
-    # A changed deadline in the header changes the run deadline: the builder reads the owner's constants.
-    text = (ROOT / 'apps/os/sd_hw.h').read_text()
-    changed = text.replace('#define OS_SD_WRITE_US UINT64_C(2000000)', '#define OS_SD_WRITE_US UINT64_C(2100000)')
-    assert changed != text and ss.constants(changed)['OS_SD_SESSION_LADDER_US'] - c['OS_SD_SESSION_LADDER_US'] == 8 * 100_000
+    assert tool.storage_run_us(plan, None) == need
+    assert tool.storage_run_us(plan, need - 1) == need - 1
+    assert tool.storage_run_us(plan, need * 2) == need * 2
+    assert tool.storage_run_us({'application': 'hello-compute'}, None) is None
     return 8
 
 

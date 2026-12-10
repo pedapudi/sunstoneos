@@ -34,10 +34,8 @@
 /* Board kernel sunxi-mmc.c: each sample delay passes only after 20 matching
  * CMD19 blocks (MMC_TUNING_RETRY_TIMES), and a window narrower than 12 delays
  * is unusable (sample_win_th). */
-#define TUNE_REPEATS 20u
 #define TUNE_WINDOW 12u
 /* A CMD19 that does not complete within this time fails its delay (the vendor's wait for the request has its own timeout), counted against the cap below. */
-#define TUNE_ATTEMPT_US 10000u
 #define TUNE_HUNG_CAP 12u
 #define TUNE_TIMEOUT 0x040000ffu /* About 1.7 ms of data timeout at 150 MHz. */
 #define UHS SUNXI_MMC_SD_UHS_SDR104
@@ -687,6 +685,25 @@ static void busy_wait(struct sunxi_mmc *h)
     h->wait = SUNXI_MMC_WAIT_TIMER;
     h->wait_us = !h->wait_us ? 100u : h->wait_us < 2000u ? h->wait_us * 2u : 2000u;
 }
+#ifndef SUNXI_MMC_READ_ONLY
+static int sd_write_progress(struct sunxi_mmc *h)
+{
+    if (h->config.kind != SUNXI_MMC_SD ||
+        (h->protocol != P_WRITE_DMA && h->protocol != P_WRITE_DMA_STATUS)) return 1;
+    uint64_t wire_us = sunxi_mmc_wire_us(h->card.card_hz, h->card.bus_width, 1, SUNXI_MMC_BLOCK_BYTES);
+    if (h->last_us - h->sd_write_progress_us <= SUNXI_SD_WRITE_BUSY_US + wire_us) return 1;
+    uint32_t bytes;
+    if (!rd(h, SUNXI_SMHC_CBCR, &bytes)) return 0;
+    if (bytes > h->sd_write_sent) {
+        h->sd_write_sent = bytes;
+        h->sd_write_progress_us = h->last_us;
+        return 1;
+    }
+    write_where(h);
+    fault(h, SUNXI_MMC_TIMEOUT);
+    return 0;
+}
+#endif
 static int command_step(struct sunxi_mmc *h)
 {
     uint32_t v;
@@ -761,10 +778,28 @@ static int command_step(struct sunxi_mmc *h)
         if (!wr(h, 0x1c, h->argument) || !fence(h)) return 0;
         if(h->command&WRITE)h->result.write_started=1;
         if(!wr(h, 0x18, h->command))return 0;
+        if (h->protocol == P_SD_OCR && !h->sd_ocr_since) h->sd_ocr_since = h->last_us;
+#ifndef SUNXI_MMC_READ_ONLY
+        if (h->protocol == P_WRITE_DMA) {
+            h->sd_write_progress_us = h->last_us;
+            h->sd_write_sent = 0;
+        }
+#endif
         if (h->protocol == P_READ && !since_read(h,&h->result.command_us)) return 0;
         h->command_step = 2; return 0;
-    case 2:
+    case 2: {
+#ifndef SUNXI_MMC_READ_ONLY
+        uint32_t previous = h->seen;
+#endif
         if (!interrupts(h)) return 0;
+#ifndef SUNXI_MMC_READ_ONLY
+        /* Automatic CMD12 gets a fresh busy allowance when its response arrives. */
+        if (h->protocol == P_WRITE_DMA && (h->seen & ACD) && !(previous & ACD)) {
+            h->sd_write_progress_us = h->last_us;
+            h->sd_write_sent = (uint32_t)h->data_bytes;
+        }
+        if (!sd_write_progress(h)) return 0;
+#endif
         if (dma_command(h)) {
             if (!rd(h, SUNXI_SMHC_IDST, &h->result.dma_status)) return 0;
             if (h->result.dma_status & SUNXI_SMHC_IDST_ERRORS) { if ((WRITE_ON && h->protocol == P_WRITE_DMA) && !h->result.where_valid) write_where(h); fault(h, SUNXI_MMC_CONTROLLER); return 0; }
@@ -809,7 +844,11 @@ static int command_step(struct sunxi_mmc *h)
         if (h->position != h->data_bytes) return 0;
         if (h->protocol == P_READ && !since_read(h,&h->result.done_us)) return 0;
         h->command_step = 3; return 0;
+    }
     case 3:
+#ifndef SUNXI_MMC_READ_ONLY
+        if (!sd_write_progress(h)) return 0;
+#endif
         /* The board kernel checks nothing more after CMD11's voltage-switch
          * bit; the switch sequence (sd_signal) follows. */
         if (UHS_ON && h->protocol == P_SD_VOLTAGE) return interrupts(h);
@@ -1110,9 +1149,8 @@ static void sd_signal(struct sunxi_mmc *h)
 /* After a failed CMD19, as the board kernel's tuning loop (sunxi_mmc_execute_tuning) recovers: no wait for the command or the data state machine and no abort,
  * the controller is reset at once, its registers are restored, and the clock is updated with DAT0 masked (sunxi_mmc_oclk_onoff passes ignore_dat0 and clears
  * the mask after the update), then the next delay. The reset is the vendor's sunxi_mmc_reset_host write (GCTRL soft reset, FIFO reset and DMA reset together).
- * TUNE_FORCED_RESETS caps the consecutive recoveries that did not complete in 10 ms (reset bits still set, or the clock update still pending): the
+ * SUNXI_MMC_TUNING_RESET_TRIES caps the consecutive recoveries that did not complete in 10 ms (reset bits still set, or the clock update still pending): the
  * recovery is then repeated, and after the cap the sweep stops with TIMEOUT. A recovery that completes clears the count. */
-#define TUNE_FORCED_RESETS 12u
 static void tune_recover(struct sunxi_mmc *h)
 {
     uint32_t v;
@@ -1127,7 +1165,7 @@ static void tune_recover(struct sunxi_mmc *h)
         if(!rd(h,0,&v))return;
         if(v&7u){
             if(!time_ok(h))return;
-            if(h->last_us-h->signal_us>=10000){if(++h->tune_forced>TUNE_FORCED_RESETS){fault(h,SUNXI_MMC_TIMEOUT);return;}h->tune_recover=1;return;}
+            if(h->last_us-h->signal_us>=10000){if(++h->tune_forced>=SUNXI_MMC_TUNING_RESET_TRIES){fault(h,SUNXI_MMC_TIMEOUT);return;}h->tune_recover=1;return;}
             defer_command(h,100);return;
         }
         if(!(v&START)){fault(h,SUNXI_MMC_CONTROLLER);return;}
@@ -1137,7 +1175,7 @@ static void tune_recover(struct sunxi_mmc *h)
         if(!rd(h,0x18,&v))return;
         if(v&START){
             if(!time_ok(h))return;
-            if(h->last_us-h->signal_us>=10000){if(++h->tune_forced>TUNE_FORCED_RESETS){fault(h,SUNXI_MMC_TIMEOUT);return;}h->tune_recover=1;return;}
+            if(h->last_us-h->signal_us>=10000){if(++h->tune_forced>=SUNXI_MMC_TUNING_RESET_TRIES){fault(h,SUNXI_MMC_TIMEOUT);return;}h->tune_recover=1;return;}
             defer_command(h,100);return;
         }
         if(!rd(h,0x38,&v)||!wr(h,0x38,v&0xffffu)||!wr(h,4,1u<<16)||!uhs_registers(h,0))return;
@@ -1182,7 +1220,10 @@ static void protocol(struct sunxi_mmc *h)
             fault(h, SUNXI_MMC_UNSUPPORTED); return;
         }
         if (!(r & START)) {
-            if (!a733_deadline_after(h->last_us, 1000, &h->retry_us)) { fault(h, SUNXI_MMC_TIME); return; }
+            if (!mmc && h->last_us - h->sd_ocr_since > SUNXI_SD_INIT_US) {
+                fault(h, SUNXI_MMC_TIMEOUT); return;
+            }
+            if (!a733_deadline_after(h->last_us, SUNXI_SD_INIT_POLL_US, &h->retry_us)) { fault(h, SUNXI_MMC_TIME); return; }
             queue(h, mmc ? P_MMC_OCR : P_SD_APP, mmc ? (1u | RESP) : (55u | RESP | CRC),
                   mmc ? ((r & voltage) | (1u << 30)) : 0, 0, 0); return;
         }
@@ -1328,7 +1369,7 @@ static void protocol(struct sunxi_mmc *h)
          * stopped on that at delay 16 or 17, which the first trial had passed. */
         h->tune_attempt=0;h->tune_hung=0;
         for(unsigned i=0;i<64;++i)if(h->tuning_block[i]!=tuning_pattern[i]){h->tune_failed=1;return;}
-        if(++h->tune_repeat<TUNE_REPEATS){tune_next(h);return;}
+        if(++h->tune_repeat<SUNXI_MMC_TUNING_REPEATS){tune_next(h);return;}
         tune_advance(h,1);return;
     case P_SD_MODE_STATUS:
         if(ready(h)){h->card.ceiling=(uint8_t)ceiling_of(h);h->state=SUNXI_MMC_READY;}return;
@@ -1408,7 +1449,7 @@ void sunxi_mmc_poll(struct sunxi_mmc *h)
     else if(h->protocol==P_SD_CLOCK)sd_clock(h);
     else if(h->last_us<h->retry_us){h->wait=SUNXI_MMC_WAIT_TIMER;h->wait_us=(uint32_t)(h->retry_us-h->last_us>UINT32_MAX?UINT32_MAX:h->retry_us-h->last_us);}
     else if(UHS_ON&&h->protocol==P_SD_SIGNAL)sd_signal(h);
-    else if(UHS_ON&&h->tune_attempt&&h->last_us-h->attempt_us>=TUNE_ATTEMPT_US){
+    else if(UHS_ON&&h->tune_attempt&&h->last_us-h->attempt_us>=SUNXI_MMC_TUNING_COMMAND_US){
         /* No completion and no error: this delay fails. Consecutive attempts that hang stop the sweep. */
         h->tune_attempt=0;h->tune_failed=1;
         if(++h->tune_hung>TUNE_HUNG_CAP)fatal(h,SUNXI_MMC_TIMEOUT);

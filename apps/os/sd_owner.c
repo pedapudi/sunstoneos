@@ -387,11 +387,12 @@ static uint64_t request_bound_us(const struct request *r)
 {
     static const struct { uint64_t fixed_us, per_unit_us, first_unit_us; } bound[] = {
         [K_READ] = {OS_SD_BOUND_READ_US, 0, 0},       [K_ASYNC_READ] = {OS_SD_BOUND_READ_US, 0, 0},
-        [K_WRITE] = {OS_SD_BOUND_WRITE_US, 0, 0},     [K_CLASSIFIED_WRITE] = {OS_SD_BOUND_WRITE_US, 0, 0},
+        [K_WRITE] = {OS_SD_BOUND_WRITE_BASE_US, OS_SD_BOUND_WRITE_BLOCK_US, 0},
+        [K_CLASSIFIED_WRITE] = {OS_SD_BOUND_WRITE_BASE_US, OS_SD_BOUND_WRITE_BLOCK_US, 0},
         [K_ENABLE] = {OS_SD_BOUND_STEP_US, OS_SD_BOUND_BACKUP_SECTOR_US, OS_SD_BOUND_BACKUP_FIRST_US},
         [K_UNIT] = {OS_SD_BOUND_UNIT_US, 0, 0},       [K_REGION] = {OS_SD_BOUND_STEP_US, 0, 0},
         [K_TRANSACTION] = {OS_SD_BOUND_STEP_US, 0, 0}, [K_CLOSE] = {OS_SD_BOUND_CLOSE_US, 0, 0},
-        [K_WRITE_RANGE] = {OS_SD_BOUND_WRITE_RANGE_US, OS_SD_BOUND_WRITE_SECTOR_US, 0},   /* a piece's bound and a progress path, then a progress path's share for each sector of the run (count) */
+        [K_WRITE_RANGE] = {OS_SD_BOUND_WRITE_RANGE_US, OS_SD_BOUND_WRITE_SECTOR_US, 0},   /* command/AU boundary overhead and transfer time per sector */
     };
     uint64_t us = bound[r->kind].fixed_us + (uint64_t)r->count * bound[r->kind].per_unit_us + (r->count ? bound[r->kind].first_unit_us : 0);
     if (os_large_reads_card() && !atomic_load(&loader_done)) us += OS_SD_BOUND_LOADER_US;

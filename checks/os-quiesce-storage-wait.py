@@ -17,7 +17,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
     source=(ROOT/'apps/os/large_sd.c').read_text()
-    helpers='\n'.join(owner_check.function(source,n) for n in ['sd_deadline','sd_time_left','sd_admission','sd_pause','recover_blocking'])
+    helpers='\n'.join(owner_check.function(source,n) for n in ['sd_deadline','sd_attempt_deadline','read_attempt_us','sd_time_left','sd_admission','sd_pause','recover_blocking'])
     helpers+='\nstruct drive { enum a733_mmc_platform_result r; int (*poll)(void); };\n'
     helpers+='static volatile enum sunxi_mmc_wait last_hint;\nstatic _Atomic uint64_t recheck_count,sleep_us,sleep_count;\n'
     helpers+='\n'.join(owner_check.function(source,n) for n in ['dr_poll','recheck_for','dr_hint','dr_now','dr_sleep','dr_live','drive_platform','hw_write_piece','hw_allocation_unit'])

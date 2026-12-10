@@ -17,6 +17,7 @@ struct model {
     int bad_acmd;
     uint64_t now;
     unsigned kind, sector, state, app, ocr_calls, selected, cmd16, reads;
+    int stall_ocr;
     unsigned calls, commands[64], args[64], command_count, fifo_total, fifo_pos;
     unsigned data_command, fifo_this_poll, max_fifo, admitted, retain_calls;
     int admit_result, retain_result, bad_if, bad_rca, bad_card, no_dtc, no_acd;
@@ -154,7 +155,7 @@ static void command(struct model *m, uint32_t cmd)
         assert(m->kind == SUNXI_MMC_SD && m->app && arg == 0x40300000u);
         m->app = 0; ++m->ocr_calls;
         m->reg[0x20/4] = 0x00300000u | (m->sector ? 1u << 30 : 0);
-        if (m->ocr_calls == 2) { m->reg[0x20/4] |= 1u << 31; m->state = 1; }
+        if (m->ocr_calls == 2 && !m->stall_ocr) { m->reg[0x20/4] |= 1u << 31; m->state = 1; }
         break;
     case 1:
         assert(m->kind == SUNXI_MMC_EMMC);
@@ -527,6 +528,14 @@ int main(int argc, char **argv)
         run(&m);terminal(&m,SUNXI_MMC_TIMEOUT,0);
         assert(!m.command_count&&(stalled?m.update_effect.pending:m.reset_effect.pending));
     }
+    init(&m, &h, SUNXI_MMC_SD, 1);
+    m.stall_ocr = 1;
+    h.deadline_us = 5 * UINT64_C(1000000);
+    while (!h.sd_ocr_since) sunxi_mmc_poll(&h);
+    m.now = h.sd_ocr_since + SUNXI_SD_INIT_US;
+    run(&m);
+    terminal(&m, SUNXI_MMC_TIMEOUT, 0);
+    assert(h.last_us > h.sd_ocr_since + SUNXI_SD_INIT_US && h.last_us < h.deadline_us);
     puts("PASS: pinned CSD parity, delayed/stuck reset and clock update, SD/eMMC identification and bounded reads, full-range admission, independent completion/status, FIFO-level bursts, end-of-card OUT_OF_RANGE, retained faults and callback guards");
     return 0;
     return 0;

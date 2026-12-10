@@ -4,6 +4,7 @@
 #include "event_groups.h"
 #include "sunstone_deadline.h"
 #include "a733_mmc_platform.h"
+#include "device_memory_pool.h"
 #include "sunstone_notify.h"
 #include "sunstone_storage.h"
 #include <assert.h>
@@ -131,7 +132,8 @@ const struct os_service os_services[OS_SERVICES]={
     {"usb2",1000000},{"application",1000000},OS_SERVICE_TABLE};
 struct os_session { struct { unsigned workload; uint64_t deadline_us; } board; unsigned granted; };
 static const struct os_session test_session={{0,0},OS_GRANT_USB0};
-uint64_t board_runtime_deadline_us(void){return 100000000u;}
+static struct { struct { uint64_t deadline_us; } session; } board={{100000000u}};
+uint64_t board_runtime_deadline_us(void){return board.session.deadline_us;}
 static const struct os_session *os_session_admitted(void){return &test_session;}
 static int a733_board_host_workload(unsigned workload){(void)workload;return 1;}
 static int os_application_finished(void){return 0;}
@@ -146,7 +148,6 @@ extern uint64_t os_application_window_us;     /* apps/os/os.h; services.c define
  * the test task in the progress cases and no task in the others. */
 static TaskHandle_t main_task;
 static atomic_uint main_wake_pending;
-static struct { struct { uint64_t deadline_us; } session; } board={{100000000u}};
 #include "event-sd-production.h"
 /* The supervisor's verdict on the application while its main task waits: a sample in the shim's script task, where every
  * other service reports progress first. */
@@ -196,12 +197,12 @@ static uint64_t expected_bound(enum kind kind,uint32_t units,int loader_term)
     uint64_t us=0;
     switch(kind){
     case K_READ: case K_ASYNC_READ: us=OS_SD_STEP_US+OS_SD_READ_WORST_US;break;
-    case K_WRITE: case K_CLASSIFIED_WRITE: us=OS_SD_STEP_US+OS_SD_WRITE_WORST_US;break;
+    case K_WRITE: case K_CLASSIFIED_WRITE: us=OS_SD_STEP_US+OS_SD_WRITE_FIXED_US+(uint64_t)units*OS_SD_BOUND_WRITE_BLOCK_US;break;
     /* One ladder walk for the first backup sector and one progress path for each further one: the verify stops at its first failed read. */
     case K_ENABLE: us=OS_SD_STEP_US+(units?OS_SD_READ_WORST_US+(uint64_t)(units-1)*OS_SD_PROGRESS_READ_US:0);break;
     /* A piece's bound and one progress path, then a progress path's share for each sector. */
-    case K_WRITE_RANGE: us=OS_SD_STEP_US+OS_SD_WRITE_WORST_US+OS_SD_PROGRESS_WRITE_US+(uint64_t)units*((OS_SD_PROGRESS_WRITE_US+OS_SD_WRITE_PIECE_SECTORS-1u)/OS_SD_WRITE_PIECE_SECTORS);break;
-    case K_UNIT: us=OS_SD_STEP_US+OS_SD_READ_US+OS_SD_PAUSE_US;break;
+    case K_WRITE_RANGE: us=OS_SD_STEP_US+OS_SD_WRITE_WORST_US+2u*OS_SD_PROGRESS_WRITE_US+(uint64_t)units*OS_SD_BOUND_WRITE_SECTOR_US;break;
+    case K_UNIT: us=OS_SD_STEP_US+SUNXI_SD_READ_ACCESS_US+OS_SD_WIRE_BLOCK_MAX_US+2u*OS_SD_PAUSE_US;break;
     case K_REGION: case K_TRANSACTION: us=OS_SD_STEP_US;break;
     case K_CLOSE: us=OS_SD_STEP_US+OS_SD_GIC_TRIES*OS_SD_PAUSE_US+OS_SD_CLOSE_WORST_US;break;
     }
@@ -394,6 +395,7 @@ static void test(void *unused)
         assert(start()==1&&ready==1);
         if(loader_reads==2){loader_reads=1;os_large_device_close();}
         const uint64_t bound=expected_bound((enum kind)bound_kind,bound_units,0),from=now_us();
+        board.session.deadline_us = from + bound + 2u * PROGRESS_WINDOW_US;
         hold_us[0]=mode==16?bound-1u:bound+PROGRESS_WINDOW_US+500000u;
         /* The last healthy sample: just before the finish inside the bound, 1 ms before the window ends past it. */
         const uint64_t last=mode==16?hold_us[0]-1u:bound+PROGRESS_WINDOW_US-1000u;
@@ -416,6 +418,7 @@ static void test(void *unused)
         const uint64_t read=OS_SD_STEP_US+OS_SD_PROGRESS_READ_US,own=expected_bound((enum kind)bound_kind,bound_units,0);
         const uint64_t bound=expected_bound((enum kind)bound_kind,bound_units,1);
         assert(bound==own+read);
+        board.session.deadline_us = now_us() + bound + 2u * PROGRESS_WINDOW_US;
         hold_us[0]=read-1000u;hold_us[1]=own-1u;
         host_task_create("loader",loader_caller,NULL,3);
         assert(sunstone_deadline_wait_until(now_us()+1000u)==SUNSTONE_DEADLINE_EXPIRED);

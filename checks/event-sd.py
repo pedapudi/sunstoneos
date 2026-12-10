@@ -78,7 +78,7 @@ def main():
     hw_header = (ROOT/'apps/os/sd_hw.h').read_text()
     # The bounds and the terms of their derivation, as sd_hw.h defines them.
     terms = hw_header[hw_header.index('#define OS_SD_PAUSE_US'):hw_header.index('struct os_sd_hw {')]
-    declared = '\n'.join([line(hw_header, '#define OS_SD_WRITE_PIECE_SECTORS'), terms, line(owner, 'static _Atomic(TaskHandle_t) main_waiting;'),
+    declared = '\n'.join([terms, line(owner, 'static _Atomic(TaskHandle_t) main_waiting;'),
                           line(owner, 'static _Atomic(struct request *) main_request;'),
                           line(owner, 'static atomic_int loader_done;')])
     # The request kinds and the request, as sd_owner.c defines them (the harness's owner serves these).
@@ -249,7 +249,7 @@ def main():
     if 'bounds' in selected:
         # Every kind the main task waits for (the asynchronous read is posted without a wait), and the enable with no
         # backup sector and with two: held 1 us inside its bound, and past it.
-        waited = [(k, 0) for k in kinds if k != 'K_ASYNC_READ'] + [('K_ENABLE', 1), ('K_ENABLE', 2), ('K_WRITE_RANGE', 256)]
+        waited = [(k, 0) for k in kinds if k != 'K_ASYNC_READ'] + [('K_ENABLE', 1), ('K_ENABLE', 2), ('K_WRITE', 1), ('K_WRITE', 257), ('K_WRITE_RANGE', 256)]
         cases = [bound_case(m, k, u) for m in ('16', '17') for k, u in waited]
         cases += [bound_case('17', 'K_UNIT', loader=2),            # the loader has released the card: no loader term
                   bound_case('18', 'K_UNIT'), bound_case('18', 'K_WRITE')]   # behind a loader read

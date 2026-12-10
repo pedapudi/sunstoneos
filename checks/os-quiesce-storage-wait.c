@@ -10,11 +10,8 @@
 #include "device_memory_pool.h"
 #include "storage_wait.h"
 #include "sd_note.h"
+#include "sd_hw.h"
 #define OS_SD_WRITE 1
-#define OS_SD_WRITE_PIECE_SECTORS 256u
-#define READ_US 500000u
-#define WRITE_US 2000000u
-#define RECOVER_US 10000000u
 #define SUNSTONE_DEADLINE_NOTIFIED 1
 #define DIAGP(stage,detail) ((void)(stage),(void)(detail),(const void *)0)
 #define PLAT(r) (r)
@@ -26,7 +23,9 @@ static struct a733_mmc_platform_config config={.deadline_us=5000000,.lifetime_de
 static struct sunxi_mmc_result result;
 static struct sunxi_mmc_card card;
 static struct a733_storage_bounds bounds;
-static uint8_t write_buffer[131072];
+static const size_t buffer_bytes = 131072;
+static uint8_t *buffers;
+enum { SD_BOUNCE_BUFFER = 2 };
 static uint64_t os_sd_write_pieces,os_sd_write_sectors,os_sd_mode[5],busy_total;
 static uint64_t first_fault_detail, saved_where;
 static unsigned first_fault_piece, first_fault_idst, saved_aux, restarts;

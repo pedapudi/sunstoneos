@@ -31,6 +31,13 @@ static inline int sunxi_mmc_dma_span(uintptr_t address, size_t slots)
 }
 #define SUNXI_MMC_DMA_BEFORE 0u /* dma_sync: clean the buffer before the transfer. */
 #define SUNXI_MMC_DMA_AFTER 1u  /* dma_sync: invalidate it after the transfer. */
+/* SD Physical Layer Simplified Specification 9.10 sections 4.2.3, 4.6.2.1
+ * and 4.6.2.2. The write constant is the largest SDXC busy gap. */
+#define SUNXI_SD_INIT_US 1000000u
+#define SUNXI_SD_INIT_POLL_US 1000u
+#define SUNXI_SD_READ_ACCESS_US 100000u
+#define SUNXI_SD_WRITE_BUSY_US 500000u
+#define SUNXI_SD_BLOCK_OVERHEAD_CLOCKS 18u /* Start, CRC16 and end on each DAT line. */
 /* FIFO words moved by one bounded poll: one 512-byte block. */
 #define SUNXI_MMC_FIFO_WORDS 128u
 /* Explicit physical slot selection; SDC1 belongs to the radio driver. */
@@ -65,6 +72,9 @@ struct sunxi_mmc_mode_event { uint8_t from, to, reason, signal_1v8, error, proto
 #define SUNXI_MMC_MODULE_300M 0x100u
 /* sd_module divisor 0x200 (UHS-I profile): the identification clock again, the 24 MHz oscillator divided by 30, for a restart. */
 #define SUNXI_MMC_MODULE_IDENT 0x200u
+#define SUNXI_MMC_TUNING_REPEATS 20u
+#define SUNXI_MMC_TUNING_COMMAND_US 10000u
+#define SUNXI_MMC_TUNING_RESET_TRIES 13u /* Initial reset and twelve retries. */
 #define SUNXI_MMC_TUNING_DELAYS 64u /* SAMP_DL_SW steps, manual 11.3.8.37. */
 enum sunxi_mmc_state { SUNXI_MMC_COLD, SUNXI_MMC_IDENTIFY,
     SUNXI_MMC_READY, SUNXI_MMC_READING, SUNXI_MMC_DONE, SUNXI_MMC_FAULT,
@@ -164,6 +174,15 @@ struct sunxi_mmc_card {
     struct sunxi_mmc_mode_event mode_log[SUNXI_MMC_MODE_LOG];
     uint64_t tuning_map; /* Bit d set: every CMD19 at sample delay d matched. */
 };
+/* One symbol per data line per clock in this SD SDR path. Each block
+ * includes a start bit, 16 CRC bits and an end bit on every line (SD 9.10,
+ * section 4.6.1). */
+static inline uint64_t sunxi_mmc_wire_us(uint32_t clock, uint32_t width, uint32_t blocks, uint32_t bytes_per_block)
+{
+    if (!clock || !width) return 0;
+    uint64_t cycles = (UINT64_C(8) * bytes_per_block / width + SUNXI_SD_BLOCK_OVERHEAD_CLOCKS) * blocks;
+    return (cycles * UINT64_C(1000000) + clock - 1) / clock;
+}
 struct sunxi_mmc_result {
     enum sunxi_mmc_error error;
     uint32_t interrupts, status, response, stop_response;
@@ -220,7 +239,8 @@ struct sunxi_mmc {
     uint8_t command_step, response_seen, entered, initialized, admitted;
     uint8_t read_tail; /* Open-ended CMD18 ending at the last sector. */
     uint8_t dma_read; /* The current read uses IDMAC. */
-    uint64_t read_start_us;
+    uint64_t read_start_us, sd_ocr_since, sd_write_progress_us;
+    uint32_t sd_write_sent;
     struct sunxi_mmc_write_request write_request;
     struct sunxi_mmc_write_identity write_identity;
     struct sunxi_mmc_write_authority write_authority;
