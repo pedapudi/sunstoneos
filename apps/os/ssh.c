@@ -29,6 +29,10 @@ void sunstone_net_memory_release(void *memory);
 /* The generator is reseeded from the TRNG at each accepted connection, so a key exchange's secrets come from bytes the
  * TRNG produced after the previous connection's. */
 #define SSH_SEED_BYTES 32u
+/* The announce's period (struct ss_ssh announce): a host that starts listening finds the board within a second. */
+#define SSH_ANNOUNCE_US 1000000u
+/* The announce socket's rings: one datagram and its record header fit many times over. */
+#define SSH_ANNOUNCE_RING 4096u
 
 struct conn {
     struct conn *next;
@@ -50,9 +54,13 @@ static struct {
     size_t keys_bytes;
     struct ssh_drbg drbg;
     uint8_t seed[SSH_SEED_BYTES];
-    struct sunstone_net_call entropy, listen, accept;
+    struct sunstone_net_call entropy, listen, accept, udp;
     bool entropy_busy, accept_busy;
     struct ss_sock listener;
+    struct ss_sock announcer;       /* attached once the UDP call is done */
+    bool announcing;
+    uint64_t announce_at;
+    uint8_t announce[SS_SSH_ANNOUNCE_BYTES];
     struct ssh_server *server;
     struct conn *conns;
 } ssh;
@@ -201,6 +209,31 @@ static void accept_one(void)
     if(!ssh.entropy_busy)ask_entropy();
 }
 
+/* While no connection is open, one announce datagram each SSH_ANNOUNCE_US. Returns the next announce's time. */
+static uint64_t announce(void)
+{
+    if(!ssh.request.announce)return UINT64_MAX;
+    if(!ssh.announcing){
+        if(!done(&ssh.udp)||ssh.udp.result!=1)return UINT64_MAX;
+        ss_sock_attach(&ssh.announcer,ssh.udp.shared,ssh.udp.tx,ssh.udp.rx,kernel_call,ssh.udp.sock);
+        const size_t magic=sizeof(SS_SSH_ANNOUNCE_MAGIC)-1u;
+        const uint16_t port=ssh.listen.port;
+        memcpy(ssh.announce,SS_SSH_ANNOUNCE_MAGIC,magic);memcpy(ssh.announce+magic,&ssh.udp.run,8);
+        ssh.announce[magic+8]=(uint8_t)port;ssh.announce[magic+9]=(uint8_t)(port>>8);
+        ssh_server_host_key(ssh.server,ssh.announce+magic+10);
+        ssh.announcing=true;
+    }
+    if(ssh.conns)return UINT64_MAX;
+    const uint64_t t=now_us();
+    if(t<ssh.announce_at)return ssh.announce_at;
+    /* Whatever the ring holds was sent or dropped by the next pass; the datagram is repeated each period anyway. */
+    const uint8_t *p1,*p2;size_t n1,n2;
+    if(ss_sock_rx_peek(&ssh.announcer,&p1,&n1,&p2,&n2))ss_sock_rx_consume(&ssh.announcer,n1+n2);
+    (void)ss_sock_sendto(&ssh.announcer,0xffffffffu,ssh.request.announce,ssh.announce,sizeof ssh.announce);
+    ssh.announce_at=t+SSH_ANNOUNCE_US;
+    return ssh.announce_at;
+}
+
 static void task(void *unused)
 {
     (void)unused;
@@ -228,6 +261,10 @@ static void task(void *unused)
     while(!ssh.server||!done(&ssh.listen))(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
     if(ssh.listen.result!=1)for(;;)(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
     ss_sock_attach(&ssh.listener,ssh.listen.shared,ssh.listen.tx,ssh.listen.rx,kernel_call,ssh.listen.sock);
+    if(ssh.request.announce){
+        ssh.udp=(struct sunstone_net_call){.ring_bytes=SSH_ANNOUNCE_RING};
+        post(&ssh.udp,SUNSTONE_NET_CALL_UDP);
+    }
 
     for(;;){
         if(ssh.entropy_busy&&done(&ssh.entropy)){ssh.entropy_busy=false;if(ssh.entropy.result==1)reseed();}
@@ -240,7 +277,7 @@ static void task(void *unused)
             ssh.accept=(struct sunstone_net_call){.sock=ssh.listen.sock};
             post(&ssh.accept,SUNSTONE_NET_CALL_ACCEPT);ssh.accept_busy=true;
         }
-        uint64_t next=UINT64_MAX;
+        uint64_t next=announce();
         bool again=false;
         for(struct conn **pk=&ssh.conns,*k;(k=*pk);){
             if(k->closing){

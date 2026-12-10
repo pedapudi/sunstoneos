@@ -14,7 +14,15 @@ struct ss_ssh {
      * grant. The server copies them during the call, so a session input (ss_grant()->regions) serves. */
     const void *authorized_keys;
     size_t authorized_keys_bytes;
+    /* 0: no announce. Otherwise, while no connection is open the service broadcasts one UDP datagram a second to this
+     * port, so that a host on the network learns the board's address (it has no name service). The datagram is
+     * SS_SSH_ANNOUNCE_MAGIC, the session's run identity (8 bytes), the SSH port (2 bytes) and the host key's Ed25519
+     * public key (32 bytes), integers little-endian (tools/ssh_board.py). The datagram is not authenticated: the host
+     * key in it serves a host's known_hosts only as far as the network is trusted. */
+    uint16_t announce;
 };
+#define SS_SSH_ANNOUNCE_MAGIC "sunstone-ssh"
+#define SS_SSH_ANNOUNCE_BYTES (sizeof(SS_SSH_ANNOUNCE_MAGIC) - 1u + 8u + 2u + 32u)
 
 /* 1 when the service has taken the configuration; it listens once the radio's network is up and serves until the
  * session ends. 0 when the image lacks the service, the call repeats, or the arguments are refused. */

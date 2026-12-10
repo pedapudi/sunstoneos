@@ -127,6 +127,16 @@ must not be used for keys.
   keeps the network up until the radio's startup deadline, which ends it normally: the network parks and the module
   shuts down in order. The board-run image `ssh-shell` (`apps/ssh-shell/main.c`) starts the server and waits for that
   end.
+- **The announce.** The board has no name service, so a host cannot look its address up. When the application sets
+  `struct ss_ssh` `announce` to a UDP port, the service opens a UDP socket (the `UDP` network call) and, while no
+  connection is open, broadcasts one datagram a second to that port: `sunstone-ssh`, the session's run identity (its
+  epoch, 8 bytes), the SSH port (2 bytes) and the host key's Ed25519 public key (32 bytes). Once a connection is open
+  the host already has the address, so the announce stops until the last connection closes. The datagram is not
+  authenticated, so its host key is worth what the local network's integrity is worth; it lets a host check the key
+  strictly within one run, and a key stored on the card (§5) replaces it for anything longer. `tools/ssh_board.py`
+  takes the first announce naming its queue entry's run, pins the key under an alias so that no address reaches
+  `known_hosts`, and runs the stage 2 checks. mDNS (RFC 6762) is the standard replacement once the board keeps a
+  name.
 
 ## 3. The protocol subset
 
@@ -396,7 +406,7 @@ session input.
 | Stage | Change | Board run that confirms it |
 | --- | --- | --- |
 | 1 | This design | None |
-| 2 | Transport, `curve25519-sha256`, `ssh-ed25519`, ChaCha20-Poly1305, public-key authentication, the shell and its built-in commands; the SSH service, its network calls and the radio's serve stage; the host key made at start from the seeded generator; authorized keys from the session input | The `ssh-shell` image with `--radio-stage-limit 8`: the host's `ssh -tt` logs in over Wi-Fi, runs `help`, `echo` and `uptime`, and exits; login completes within 1 s of the TCP connection; the board returns normally |
+| 2 | Transport, `curve25519-sha256`, `ssh-ed25519`, ChaCha20-Poly1305, public-key authentication, the shell and its built-in commands; the SSH service, its network calls and the radio's serve stage; the host key made at start from the seeded generator; authorized keys from the session input | The `ssh-shell` image with `--radio-stage-limit 8`: `tools/ssh_board.py` finds the board by its announce; its `ssh -tt` logs in over Wi-Fi, runs `help`, `echo` and `uptime`, and exits with status 3; exec requests of `echo`, an unknown command and `exit 5` return 0, 127 and 5, each within 1 s including the TCP connection; 1 MiB through `cat` returns intact; the board returns normally |
 | 3 | `mlkem768x25519-sha256`, the OpenSSH default, offered first | `ssh -v` reports `mlkem768x25519-sha256` and the session of stage 2 repeats |
 | 4 | `exec`, application commands over channel rings, `exit-status` | `ssh board cat` carries 64 MiB in each direction intact; exit statuses arrive; the SSH task's and the network task's core 0 time per MiB are recorded |
 | 5 | SFTP through the SD owner, the directory listing in the FAT32 owner, the provisioned or stored host key, `authorized_keys` from the card, file commands in the shell; needs a card-write approval | `sftp` puts and gets 64 MiB, lists, renames and removes; SHA-256 matches; `/ssh/host_ed25519.pub` fetched over SFTP equals the key the server presented. The next run presents the same host key |

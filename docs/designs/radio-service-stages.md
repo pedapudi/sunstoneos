@@ -676,8 +676,9 @@ resolve has replied, the network stays up for the OS services' calls (`struct su
 the network parks without a DHCP release, the session returns to the management layer, and the module shuts down in
 order, as at the end of the address stage. A resolve that has not replied by the deadline fails the stage as it does
 in the address stage. The SSH server is the first service that uses it ([the SSH design](ssh.md#2-layers-and-placement)):
-its listening socket, accepts, closes and TRNG bytes are calls that the radio owner performs at its next pass
-(`apps/board/radio.c` `owner_calls`), and the sockets wake the service's own task (`net_sock_set_app`).
+its listening socket, accepts, closes, its announce's UDP socket and TRNG bytes are calls that the radio owner
+performs at its next pass (`apps/board/radio.c` `owner_calls`), and the sockets wake the service's own task
+(`net_sock_set_app`). Each completed call returns the session's run identity, which the SSH announce carries.
 
 ## Entropy and credentials gate association only
 

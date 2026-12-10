@@ -1368,13 +1368,17 @@ static void owner_calls(struct board_radio *r,int live)
                 break;
             case SUNSTONE_NET_CALL_ACCEPT:s=c->sock?net_tcp_accept(c->sock):NULL;break;
             case SUNSTONE_NET_CALL_CLOSE:if(c->sock)net_sock_close(c->sock);result=1;break;
+            case SUNSTONE_NET_CALL_UDP:
+                s=net_udp_open(d->net,0,&o);
+                if(s)net_sock_set_app(s,c->task);
+                break;
             default:break;
             }
             if(s){c->sock=s;c->shared=net_sock_shared(s,&c->tx,&c->rx);result=1;}
             d->next=0; /* a pass sends what the call produced */
         }
         if(!done){p=&c->next;continue;}
-        *p=c->next;call_done(c,result);
+        *p=c->next;c->run=r->config.lan_run;call_done(c,result);
     }
 }
 int sunstone_net_call_post(struct sunstone_net_call *c)
