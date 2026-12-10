@@ -631,15 +631,15 @@ int main(void)
         .firmware_bytes={1708,28468,23272,341260}};
     memcpy(admitted.chip_id,id.words,sizeof(admitted.chip_id));
     uint8_t digest[32];storage_digest_bytes(&admitted,sizeof(admitted),digest);
-    assert(startup_profile_valid(&admitted,digest,&id));
-    digest[0]^=1;assert(!startup_profile_valid(&admitted,digest,&id));digest[0]^=1;
-    struct board_radio_chip_id wrong=id;wrong.words[0]^=1;assert(!startup_profile_valid(&admitted,digest,&wrong));
-    admitted.entropy_evidence[0]=0;storage_digest_bytes(&admitted,sizeof(admitted),digest);
-    assert(!startup_profile_valid(&admitted,digest,&id));admitted.entropy_evidence[0]=3;
-    admitted.ce.configure_health=1;storage_digest_bytes(&admitted,sizeof(admitted),digest);
-    assert(!startup_profile_valid(&admitted,digest,&id));admitted.ce.configure_health=0;
-    admitted.firmware_address[1]=admitted.firmware_address[0];storage_digest_bytes(&admitted,sizeof(admitted),digest);
-    assert(!startup_profile_valid(&admitted,digest,&id));
+    /* The full-station profile (versions 3 to 6, a client or listener TCP exchange) is refused at admission: its exchanges
+     * ran on a socket service that no longer exists. A profile of that version is refused even when it is complete and
+     * its digest is right, and the supervised uploads are refused too. */
+    for(uint32_t version=BOARD_RADIO_PROFILE_VERSION;version<=BOARD_RADIO_PROFILE_LISTENER_SUPERVISED_VERSION;++version){
+        struct board_radio_profile full=admitted;full.version=version;
+        if(version>=BOARD_RADIO_PROFILE_LISTENER_VERSION){full.tcp_mode=1;full.peer_address[0]=10;}
+        storage_digest_bytes(&full,sizeof(full),digest);
+        assert(!startup_profile_valid(&full,digest,&id));
+    }
     shared.used=1;source.engine=&engine;engine.binding.registry=&shared.clocks;
     atomic_init(&recovery_state,1);
     struct board_radio_config c={.shared=&shared,.chip_id=&id,.admit=admission,.recovery_state=&recovery_state,
@@ -1388,6 +1388,10 @@ int main(void)
         sp.client_timeout_ticks=0;sp.client_deadline_us=0;sp.association_timeout_us=1000;sp.bootstrap_deadline_us=500;
         uint8_t sd[32];storage_digest_bytes(&sp,sizeof(sp),sd);
         assert(board_radio_profile_scan_only(&sp));assert(board_radio_profile_network_valid(&sp));assert(startup_profile_valid(&sp,sd,&id));assert(!board_radio_profile_scan_only(&admitted));
+        /* A changed profile and a retained firmware span that overlaps another are refused. */
+        sd[0]^=1;assert(!startup_profile_valid(&sp,sd,&id));sd[0]^=1;
+        sp.firmware_address[1]=sp.firmware_address[0];storage_digest_bytes(&sp,sizeof(sp),sd);assert(!startup_profile_valid(&sp,sd,&id));
+        sp.firmware_address[1]=0x43020000;storage_digest_bytes(&sp,sizeof(sp),sd);assert(startup_profile_valid(&sp,sd,&id));
         sp.association_timeout_us=0;storage_digest_bytes(&sp,sizeof(sp),sd);assert(!startup_profile_valid(&sp,sd,&id));
         sp.association_timeout_us=1000;sp.tcp_mode=1;storage_digest_bytes(&sp,sizeof(sp),sd);assert(!startup_profile_valid(&sp,sd,&id));
         sp.tcp_mode=0;storage_digest_bytes(&sp,sizeof(sp),sd);

@@ -25,13 +25,16 @@ read-only range `0x43010000..0x43100000`. Boot authority must establish those
 mappings and exclude uploads, DMA and remote writers throughout the lifetime.
 The existing firmware engine verifies the pinned artifact lengths and hashes.
 
-The startup profile occupies 1,872 bytes. A full station uses runtime version 3
-or 5, or supervised upload version 4 or 6, which converts to runtime version 3 or
-5 after authentication; the scanning station uses version 7. Other versions are
-refused. The full station's TCP client and listener exchanges ran on the
-FreeRTOS+TCP socket service, which was removed on 2026-12-09, so a full station
-now has no client exchange: its client fails the session once the station is
-online. The appended
+The startup profile occupies 1,872 bytes. The scanning station uses runtime
+version 7, or supervised upload version 8, which converts to version 7 after
+authentication. Admission refuses every other version, in the shared validator
+and in both conversions, so a refused profile fails at admission rather than
+after the radio has started. Versions 3 to 6 were the full station (3 and 4 a
+client with one outgoing TCP exchange, 5 and 6 a listener; 4 and 6 the supervised
+uploads). Their exchanges ran on the FreeRTOS+TCP socket service, which was
+removed on 2026-12-09, so an admitted full station would have started the radio
+and then failed once online. The version numbers stay defined so that an old
+profile on disk is recognised as refused and not misread. The appended
 network fields preserve every preceding field offset, including the checked
 response length at byte 1,336 and response data at byte 1,596.
 
@@ -39,7 +42,7 @@ response length at byte 1,336 and response data at byte 1,596.
 | --- | --- | --- |
 | 1,856 | `uint8_t network_dhcp` | Zero selects fixed IPv4; one selects DHCP. |
 | 1,857 | `uint8_t network_dns[4]` | Optional IPv4 DNS server; all zero leaves it unspecified. |
-| 1,861 | `uint8_t network_reserved[3]` | Must be zero. |
+| 1,861 | `uint8_t network_reserved[3]` | Byte 0 is the stage limit (0 to 7). Byte 1 is one on stage limits 5 to 7, which declare the unqualified bring-up entropy, and zero otherwise. Byte 2 must be zero. |
 | 1,864 | `uint32_t address_timeout_ticks` | DHCP address acquisition timeout in FreeRTOS ticks. |
 | 1,868 | `uint32_t lease_cap_ticks` | Maximum DHCP lease lifetime in FreeRTOS ticks. |
 

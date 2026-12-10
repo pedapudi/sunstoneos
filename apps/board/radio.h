@@ -244,6 +244,9 @@ void board_radio_irq(struct board_radio *);
 /* Pointer-free immutable boot profile, authenticated by the board session.
  * Evidence describes actual external qualification; no field qualifies CE.
  * Firmware addresses name retained read-only image spans, not upload commands. */
+/* Versions 3 to 6 were the full station: 3 and 4 ran one outgoing TCP exchange, 5 and 6 listened (4 and 6 were the supervised
+ * uploads). Their exchanges ran on a socket service that no longer exists, so admission refuses them: a stored profile of
+ * those versions is recognised by the number and rejected, not misread as a scan profile. */
 #define BOARD_RADIO_PROFILE_VERSION 3u
 #define BOARD_RADIO_PROFILE_SUPERVISED_VERSION 4u
 #define BOARD_RADIO_PROFILE_LISTENER_VERSION 5u
@@ -321,17 +324,14 @@ static inline int board_radio_profile_network_valid(const struct board_radio_pro
     if(!p||p->network_dhcp>1||p->network_reserved[2])return 0;
     /* Byte 1 declares unqualified entropy, on the association, address and data stages only. */
     if(p->network_reserved[1]!=(board_radio_stage_associates(p->network_reserved[0])?1u:0u))return 0;
-    /* Byte 0 is the stage limit of a scan-only profile; every other profile keeps it zero. */
-    if(p->network_reserved[0]&&(!(p->version==BOARD_RADIO_PROFILE_SCAN_VERSION||p->version==BOARD_RADIO_PROFILE_SCAN_SUPERVISED_VERSION)||
-        p->network_reserved[0]>BOARD_RADIO_STAGE_DATA))return 0;
-    /* A scan profile asks for an address on the address and data stages only, and then always through DHCP. */
-    if((p->version==BOARD_RADIO_PROFILE_SCAN_VERSION||p->version==BOARD_RADIO_PROFILE_SCAN_SUPERVISED_VERSION)&&
-       p->network_dhcp!=(board_radio_stage_addresses(p->network_reserved[0])?1u:0u))return 0;
-    if(p->version==BOARD_RADIO_PROFILE_VERSION||p->version==BOARD_RADIO_PROFILE_SUPERVISED_VERSION||
-       p->version==BOARD_RADIO_PROFILE_SCAN_VERSION||p->version==BOARD_RADIO_PROFILE_SCAN_SUPERVISED_VERSION){if(p->tcp_mode)return 0;}
-    else if(p->version==BOARD_RADIO_PROFILE_LISTENER_VERSION||p->version==BOARD_RADIO_PROFILE_LISTENER_SUPERVISED_VERSION){
-        if(p->tcp_mode!=1||!(p->peer_address[0]|p->peer_address[1]|p->peer_address[2]|p->peer_address[3]))return 0;
-    }else return 0;
+    /* Only scan profiles (7, and 8 as the supervised upload) are admitted; versions 3 to 6 are refused. */
+    if(p->version!=BOARD_RADIO_PROFILE_SCAN_VERSION&&p->version!=BOARD_RADIO_PROFILE_SCAN_SUPERVISED_VERSION)return 0;
+    /* Byte 0 is the stage limit. */
+    if(p->network_reserved[0]>BOARD_RADIO_STAGE_DATA)return 0;
+    /* A profile asks for an address on the address and data stages only, and then always through DHCP. */
+    if(p->network_dhcp!=(board_radio_stage_addresses(p->network_reserved[0])?1u:0u))return 0;
+    /* The scanning station runs no TCP exchange of its own: the peer fields stay unused. */
+    if(p->tcp_mode)return 0;
     if(!p->network_dhcp)return !p->address_timeout_ticks&&!p->lease_cap_ticks;
     return p->address_timeout_ticks&&p->lease_cap_ticks&&
         (TickType_t)p->address_timeout_ticks<=portMAX_DELAY/2&&

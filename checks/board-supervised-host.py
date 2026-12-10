@@ -44,7 +44,7 @@ def session(workload):
     struct.pack_into('<I',raw,532,1)
     profile=None
     if workload&1:
-        profile=bytearray(1872);struct.pack_into('<QII',profile,0,0x3152464f52545353,4,len(profile))
+        profile=bytearray(1872);struct.pack_into('<QII',profile,0,0x3152464f52545353,8,len(profile))
         struct.pack_into('<4Q',profile,432,*[0x43010000+n*4096 for n in range(4)])
         struct.pack_into('<4Q',profile,464,*([4096]*4))
         struct.pack_into('<H',profile,1336,3);profile=bytes(profile)
