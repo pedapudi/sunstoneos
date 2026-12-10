@@ -35,6 +35,10 @@
 #define LWIP_DNS 1
 /* The DHCP parser forwards each server option fragment to the resolver port. */
 #define LWIP_DHCP_MAX_DNS_SERVERS 0
+/* DHCP asks for option 42, the NTP servers, and hands them to the time client (network/sntp.c). lwIP decodes them into
+ * a fixed array; the client keeps this many and tries them in order before the session's declared server. */
+#define LWIP_DHCP_GET_NTP_SRV 1
+#define LWIP_DHCP_MAX_NTP_SERVERS 2
 #define IP_REASSEMBLY 1
 #define IP_FRAG 1
 #define ETHARP_SUPPORT_STATIC_ENTRIES 0

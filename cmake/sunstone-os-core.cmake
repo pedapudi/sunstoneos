@@ -225,7 +225,7 @@ set(os_lwip "${SUNSTONE_SOURCE_CACHE}/lwip-af676ca4fc19cdd4f2950a0ec3c8c2828ee7e
 if(NOT EXISTS "${os_lwip}/core/init.c")
   message(FATAL_ERROR "The network task needs lwIP: python3 tools/fetch-sources.py lwip")
 endif()
-list(APPEND os_added network/net.c network/net_lwip.c network/sockring.c network/reorder.c network/tcp/tcp.c
+list(APPEND os_added network/net.c network/net_lwip.c network/sntp.c runtime/wallclock.c network/sockring.c network/reorder.c network/tcp/tcp.c
   network/tcp/tcp_in.c network/tcp/tcp_out.c network/tcp/tcp_loss.c network/tcp/tcp_cc.c network/tcp/tcp_rate.c
   network/tcp/tcp_bbr.c drivers/net/aic8800_netdev.c
   drivers/net/aic8800_frame_trace.c)

@@ -20,10 +20,11 @@ import harness
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--sources', '{cache}/sources', '--output', '{output}']]
 CHECK_INPUTS = ['network/net.c', 'network/net.h', 'network/net_internal.h', 'network/net_lwip.c', 'network/lwip',
+                'network/sntp.c', 'network/sntp.h', 'runtime/wallclock.c', 'include/wallclock.h', 'include/sunstone_time.h',
                 'network/sockring.c', 'network/sockring.h', 'network/reorder.c', 'network/reorder.h', 'network/tcp',
                 'checks/net-task.c', 'checks/net-task-sim.c', 'patches/lwip-ip4.c.patch', 'patches/lwip-ip4_frag.c.patch',
                 'patches/lwip-dns.c.patch', 'patches/lwip-dhcp.c.patch', 'sources.lock.json']
-SOURCES = ['network/net.c', 'network/net_lwip.c', 'network/sockring.c', 'network/reorder.c', 'network/tcp/tcp.c',
+SOURCES = ['network/net.c', 'network/net_lwip.c', 'network/sntp.c', 'runtime/wallclock.c', 'network/sockring.c', 'network/reorder.c', 'network/tcp/tcp.c',
            'network/tcp/tcp_in.c', 'network/tcp/tcp_out.c', 'network/tcp/tcp_loss.c', 'network/tcp/tcp_cc.c',
            'network/tcp/tcp_rate.c', 'network/tcp/tcp_bbr.c']
 LWIP = ['core/init.c', 'core/def.c', 'core/dns.c', 'core/inet_chksum.c', 'core/ip.c', 'core/mem.c', 'core/memp.c',
@@ -69,7 +70,8 @@ def main():
                 args.output / ('patch-' + source.name + '.log'))
             source = generated
         sources.append(str(source))
-    flags = ['-std=c11', '-g', '-Wall', '-Wextra', '-Werror', *include]
+    # The wall clock reads a modeled counter (runtime/wallclock.c); without servers the time client never reads it.
+    flags = ['-std=c11', '-g', '-Wall', '-Wextra', '-Werror', '-DSUNSTONE_WALLCLOCK_MODEL', *include]
     lwip_flags = ['-Wno-error']  # lwIP's own warnings are not this repository's.
 
     def build(name, source, extra):

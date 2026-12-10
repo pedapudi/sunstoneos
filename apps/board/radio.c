@@ -16,6 +16,8 @@ extern int os_ce_entropy_bytes(void *,uint8_t *,size_t) __attribute__((weak));
 extern void os_ce_entropy_wipe(void) __attribute__((weak));
 extern int os_radio_quiesce_fault(uint32_t,const void *) __attribute__((weak));
 extern int ss_wifi_credential(const uint8_t **,size_t *,const uint8_t **,const uint8_t **,size_t *) __attribute__((weak));
+/* The session's declared time server (apps/os/session.c), in the OS image only. */
+extern int os_time_server(uint8_t address[4],uint16_t *port) __attribute__((weak));
 enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN };
 #ifdef SUNSTONE_A733_RADIO_IRQ
 /* The network task runs in the owner's event-driven passes and serves the local and HTTP exchanges. Without the
@@ -1903,8 +1905,12 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
         if(sc.data){sc.resolve_name=data_name;sc.resolve_bytes=sizeof(data_name)-1u;}
         for(unsigned i=0;i<4;++i)sc.session.firmware.blobs[i]=(struct aic8800_firmware_blob){
             (const uint8_t *)(uintptr_t)f->firmware_address[i],(size_t)f->firmware_bytes[i]};
-        if(sc.address)sc.network.network=(struct aic8800_network_config){.entropy_record=f->platform_authority,
-            .tx_timeout=f->tx_timeout_us,.dhcp=f->network_dhcp,.address_timeout=(TickType_t)f->address_timeout_ticks};
+        if(sc.address){
+            sc.network.network=(struct aic8800_network_config){.entropy_record=f->platform_authority,
+                .tx_timeout=f->tx_timeout_us,.dhcp=f->network_dhcp,.address_timeout=(TickType_t)f->address_timeout_ticks};
+            if(os_time_server&&!os_time_server(sc.network.network.time_server,&sc.network.network.time_port))
+                sc.network.network.time_port=0;
+        }
         if(!board_radio_init(r,&sc))return 0;
         r->startup_profile=f;return 1;
     }
