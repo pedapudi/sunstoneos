@@ -10,9 +10,11 @@
 #include "a733_cached_devices.h"
 #endif
 /* Keep CPU0's mutable tick compare on its own 64-byte line away from the
- * read-mostly diagnostic deadline that all eight cores inspect on every IRQ. */
-static struct { uint64_t interval, next, pad[6]; } tick_state __attribute__((aligned(64)));
-static struct { uint64_t deadline, pad[7]; } diagnostic_state __attribute__((aligned(64)));
+ * read-mostly diagnostic deadline that all eight cores inspect on every IRQ.
+ * `used` keeps each whole line: without it the compiler keeps only the words
+ * read, drops the padding, and the next object shares the tick's line. */
+static struct { uint64_t interval, next, pad[6]; } tick_state __attribute__((aligned(64), used));
+static struct { uint64_t deadline, pad[7]; } diagnostic_state __attribute__((aligned(64), used));
 static uint32_t probe_lock,probe_count,probe_arrived[8],probe_finished[8],probe_release;
 struct a733_smp_core_result a733_smp_core_results[8] __attribute__((aligned(128)));
 extern uint64_t a733_smp_diagnostic_deadline(void);
