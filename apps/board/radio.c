@@ -1752,7 +1752,10 @@ static void data_submit(struct board_radio *r)
 #define LAN_FRAME_BYTES 100000u
 #define LAN_FRAMES 150u
 #define LAN_FRAME_RATE 30u
+/* The ask and the answer each carry the run (config.lan_run, little-endian) after the text, so a board pairs only with
+ * the peer started for its own run: two boards run at once, and a peer waits through other runs before its own. */
 static const char lan_ask[]="sunstone-lan-peer?",lan_answer[]="sunstone-lan-peer!";
+#define LAN_NAMED_BYTES (sizeof(lan_ask)-1u+8u)
 /* A build may name the peer (SUNSTONE_LAN_PEER in cmake/sunstone-os-core.cmake) for an access point that drops
  * broadcasts between stations; every second ask then goes to that address. */
 #ifdef SUNSTONE_LAN_PEER
@@ -1787,7 +1790,8 @@ static void lan_reply(struct board_radio *r,const struct sunstone_net_reply *rep
         if(ok&&step==LAN_OPEN_UDP){r->lan_handle=reply->handle;r->lan_step=LAN_ASK;return;}
         if(ok&&step==LAN_ASK){++r->lan_attempts;d->flags|=A733_RADIO_DATA_ASKED;r->lan_step=LAN_ANSWER;return;}
         if(ok&&step==LAN_ANSWER)d->flags|=A733_RADIO_DATA_HEARD;
-        if(ok&&step==LAN_ANSWER&&reply->bytes==sizeof(lan_answer)-1u&&!memcmp(reply->payload,lan_answer,reply->bytes)&&
+        if(ok&&step==LAN_ANSWER&&reply->bytes==LAN_NAMED_BYTES&&!memcmp(reply->payload,lan_answer,sizeof(lan_answer)-1u)&&
+           !memcmp(reply->payload+sizeof(lan_answer)-1u,&r->config.lan_run,sizeof(r->config.lan_run))&&
            (reply->address[0]|reply->address[1]|reply->address[2]|reply->address[3])){
             memcpy(r->lan_peer,reply->address,4);r->lan_step=LAN_CLOSE_UDP;return;}
         /* No answer in time, or a datagram that is not the answer: ask again while asks remain. */
@@ -1908,11 +1912,12 @@ static void lan_submit(struct board_radio *r)
     uint8_t step=3; /* the record's step: 1 open, 2 connect, 3 send, 4 receive, 5 close */
     switch(r->lan_step){
     case LAN_OPEN_UDP:q.operation=SUNSTONE_NET_OPEN_UDP;q.port=0;step=1;break;
-    case LAN_ASK:q.operation=SUNSTONE_NET_SEND;memset(q.address,0xff,4);q.bytes=sizeof(lan_ask)-1u;
+    case LAN_ASK:q.operation=SUNSTONE_NET_SEND;memset(q.address,0xff,4);q.bytes=LAN_NAMED_BYTES;
 #ifdef SUNSTONE_LAN_PEER
         if(r->lan_attempts&1u)memcpy(q.address,lan_named,4);
 #endif
-        memcpy(q.payload,lan_ask,q.bytes);break;
+        memcpy(q.payload,lan_ask,sizeof(lan_ask)-1u);
+        memcpy(q.payload+sizeof(lan_ask)-1u,&r->config.lan_run,sizeof(r->config.lan_run));break;
     case LAN_ANSWER:q.operation=SUNSTONE_NET_RECEIVE;q.bytes=SUNSTONE_NET_BYTES;step=4;
         if(left>LAN_ANSWER_US/tick_us)q.timeout=(TickType_t)(LAN_ANSWER_US/tick_us);
         break;

@@ -542,15 +542,21 @@ The host path no longer bounds the body: the radio sits idle half of the window,
 A public host's path adds its own round trip and loss, so the data stage first asks the local network for a
 measurement peer (`tools/lan_peer.py`, run on a host on the same network). The client opens a UDP socket and sends
 `sunstone-lan-peer?` to port 41730 of the broadcast address, waiting 500 ms for the answer `sunstone-lan-peer!`, up to
-four times. Some access points do not pass broadcasts between stations, so a build may name the peer's address
+four times. The ask and the answer each end with the run's session epoch (8 bytes, little-endian), which the runner
+draws at launch and writes to the queue entry's `run/bundle/prepared.json` before the board starts. The peer is started
+for one queue entry (`--entry`) and answers only an ask naming that entry's epoch, and the client takes only an answer
+naming its own. Two boards run at once, and a peer waits through other workers' runs before its own: without the
+epoch, two runs on port 3-1 (entries 20fd1a28 and 19a06a2d) found another worker's peer and stalled. Some access points do not pass broadcasts between stations, so a build may name the peer's address
 (`SUNSTONE_LAN_PEER` in `cmake/sunstone-os-core.cmake`) and every second ask then goes to it. Such an image holds a
 local address and is not kept. With no answer the HTTP exchange runs as before. With an answer the client connects to
 the peer's port 41730 and runs four phases, which the peer times on its own clock:
 
 1. **Idle.** The client waits for the peer's `G` while the peer measures the idle round trip for 3 s.
 2. **Upload.** The client sends 4 MiB as fast as the stack takes it.
-3. **Download.** The peer sends 4 MiB, and the client answers `D` after the last byte. The record's data section and
-   time split cover this phase, so they compare with the HTTP exchange's.
+3. **Download.** The peer sends zero bytes for 6 s and then one nonzero byte; the client answers `D` after that byte.
+   A fixed 4 MiB lasted 0.2 to 1.4 s, inside the peer's slow start, so its rate followed the first loss: 19.6 and
+   154.6 Mbit/s with one transport (runs a3eb31cb and 57d2c5db). Six seconds leave at least 5 s of steady state after
+   the first. The record's data section and time split cover this phase, so they compare with the HTTP exchange's.
 4. **Frames.** The stream has 150 slots at 30 a second. Each frame is 100,000 bytes, which is 24 Mbit/s, a compressed
    camera stream. When the stack has taken the previous frame, the client sends the newest frame whose slot has come.
    A frame whose slot passed while another was sending is skipped, as a robot drops a stale image. Each frame begins

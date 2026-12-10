@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """The radio data stage's measurement peer on the local network (apps/board/radio.c, lan_submit).
 
-Run it on a host on the board's network before a stage 7 run; it serves one exchange and writes its measurements as
-JSON. The board finds it by a UDP broadcast to PORT and connects to it over TCP. The peer then:
+Run it on a host on the board's network for one queued stage 7 run; it serves one exchange and writes its measurements
+as JSON. Submit the run with `board.py submit ... --no-wait`, start the peer with --entry set to the entry ID (or the
+result path submit prints), then wait with `board.py watch ID`. The board finds the peer by a UDP broadcast to PORT
+that names its run: ASK followed by the run's session epoch (8 bytes, little-endian), which the runner draws at launch
+and writes to the entry's run/bundle/prepared.json before the board starts. The peer answers only an ask naming its
+entry's epoch, with ANSWER and the same 8 bytes, so a board never pairs with a peer started for another run (two boards
+run at once, and a peer waits through other workers' runs before its own). The board then connects over TCP. The peer
+then:
 
 1. measures the idle round trip for IDLE_S with ICMP echoes, then sends 'G';
 2. times the board's UP_BYTES upload, first byte to last, with the board's reference flow control; reads the board's
@@ -61,6 +67,8 @@ import time
 PORT = 41730
 ASK = b'sunstone-lan-peer?'
 ANSWER = b'sunstone-lan-peer!'
+RUN_BYTES = 8
+QUEUE = os.path.expanduser('~/.cache/sunstoneos/board-queue')
 UP_BYTES = 4194304
 DOWN_S = 6.0
 DOWN_CHUNK_BYTES = 1048576
@@ -289,8 +297,24 @@ def receive_exact(connection, count):
     return data
 
 
-def discover(deadline):
-    """Answer the board's asks until it connects; return the connection and the board's address."""
+def entry_epoch(entry):
+    """The run's session epoch from the runner's prepared plan, or None before the runner has prepared the launch. entry
+    is an entry ID, an entry directory, or a path inside one (such as the result path board.py submit prints)."""
+    path = entry if os.sep in entry else os.path.join(QUEUE, 'entries', entry)
+    while path and not os.path.isfile(os.path.join(path, 'entry.json')):
+        parent = os.path.dirname(path)
+        if parent == path:
+            raise ValueError('not inside a board queue entry: ' + entry)
+        path = parent
+    try:
+        with open(os.path.join(path, 'run', 'bundle', 'prepared.json')) as f:
+            return json.load(f)['epoch']
+    except FileNotFoundError:
+        return None
+
+
+def discover(deadline, entry):
+    """Answer the asks that name entry's run until its board connects; return the connection and the board's address."""
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     udp.bind(('', PORT))
@@ -305,10 +329,11 @@ def discover(deadline):
             ready, _, _ = select.select([udp, listener], [], [], max(0.0, deadline - now()))
             if udp in ready:
                 data, source = udp.recvfrom(2048)
-                if data == ASK:
+                if len(data) == len(ASK) + RUN_BYTES and data.startswith(ASK) and \
+                        int.from_bytes(data[len(ASK):], 'little') == entry_epoch(entry):
                     asks += 1
                     board = source[0]
-                    udp.sendto(ANSWER, source)
+                    udp.sendto(ANSWER + data[len(ASK):], source)
             if listener in ready:
                 connection, source = listener.accept()
                 if board is None or source[0] != board:
@@ -503,8 +528,8 @@ def serve_ceiling(connection, board):
     return result
 
 
-def serve(wait_s, ceiling=False, tcp_info=True):
-    connection, board, asks = discover(now() + wait_s)
+def serve(entry, wait_s, ceiling=False, tcp_info=True):
+    connection, board, asks = discover(now() + wait_s, entry)
     connection = Watched(connection)
     connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     connection.settimeout(60)
@@ -601,12 +626,15 @@ def serve(wait_s, ceiling=False, tcp_info=True):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--out', required=True, help='JSON file for the measurements')
+    p.add_argument('--entry', required=True,
+                   help="the run's board queue entry: its ID, or the result path board.py submit --no-wait prints")
     p.add_argument('--wait', type=float, default=600, help='seconds to wait for the board to ask and connect')
     p.add_argument('--ceiling', action='store_true', help='serve the driver-level measurement (aic8800_ceiling.h)')
     p.add_argument('--no-tcp-info', action='store_true', help='do not sample TCP_INFO (it takes the socket lock)')
     a = p.parse_args()
+    entry_epoch(a.entry)  # refuses an entry that is not in the queue before waiting
     try:
-        result = serve(a.wait, a.ceiling, not a.no_tcp_info)
+        result = serve(a.entry, a.wait, a.ceiling, not a.no_tcp_info)
     except (OSError, TimeoutError) as error:
         result = {'error': type(error).__name__ + ': ' + str(error)}
     tmp = a.out + '.part'

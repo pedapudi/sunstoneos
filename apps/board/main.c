@@ -454,6 +454,7 @@ void a733_smp_diagnostic_start(void)
 #endif
            board_radio_chip_id(),board.handles[5],board.handles[6],&board.watchdog_state))
             platform_panic("board radio",9);
+        radio.config.lan_run=s->epoch;
     }
     /* The resident service reports progress to the watchdog (1 s window). */
     const struct a733_power_service_config service={s->pmic_owner,s->deadline_us,1000000u/configTICK_RATE_HZ,
