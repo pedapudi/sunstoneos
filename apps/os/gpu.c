@@ -106,15 +106,21 @@ static void power_changed(void *unused)
  * state above stays zero until construction for the untouched-return proof. */
 static void *client_table;
 static size_t client_table_bytes;
+static struct pvr_compute_queue_client *submitter_table;
 /* Called while the application space is being built. Its EL0 callers write
  * their tickets and FreeRTOS queue storage directly. Keep the table in the
  * kernel's ownership and grant the application's space read/write access. */
 void os_gpu_client_memory(void)
 {
     if (!(os_session_devices() & SS_DEVICE_GPU)) return;
-    /* Application, thermal owner, and each peer declared by the image. */
-    client_table_bytes = PVR_GPU_SERVICE_TABLE_BYTES(2 + os_application_gpu_peer_count());
-    client_table = os_owner_memory(client_table_bytes, 0, OS_MEMORY_EL0_WRITE);
+    os_application_gpu_peer_memory();
+    const unsigned submitters = 1 + os_application_gpu_peer_count();
+    /* The thermal owner holds service tickets but submits no compute jobs. */
+    client_table_bytes = PVR_GPU_SERVICE_TABLE_BYTES(submitters + 1);
+    const size_t align = _Alignof(struct pvr_compute_queue_client);
+    const size_t offset = (client_table_bytes + align - 1) & ~(align - 1);
+    client_table = os_owner_memory(offset + submitters * sizeof(*submitter_table), 0, OS_MEMORY_EL0_WRITE);
+    if (client_table) submitter_table = (void *)((unsigned char *)client_table + offset);
 }
 static int service_init(unsigned core)
 {
@@ -197,7 +203,7 @@ static int gpu_start_body(unsigned core)
 #endif
     if(!pvr_gpu_service_bind(&gpu.service,0,os_gpu_client_task))return start_refused(13);
     if(!pvr_gpu_service_bind(&gpu.service,1,os_thermal_task_handle()))return start_refused(14);
-    if(!pvr_compute_queue_client_bind(gpu.component))return start_refused(3);
+    if(!pvr_compute_queue_client_bind(gpu.component,submitter_table,1+os_application_gpu_peer_count()))return start_refused(3);
     if(!os_application_gpu_share_bind(gpu.component))return start_refused(3);
     gpu.started = 1;
     return 1;
@@ -388,10 +394,9 @@ int os_gpu_queue_quiesce(void)
     atomic_store(&gpu.waiting,1);
     for(;;){
         uint64_t sequence=pvr_gpu_service_event_sequence(&gpu.service);
-        if(!atomic_load(&q->recovering) && !atomic_load(&q->client_owed) &&
-           !atomic_load(&q->peer.client_owed))break;
+        if(!atomic_load(&q->recovering) && !pvr_compute_queue_clients_owed(q))break;
         if (atomic_load(&q->lost) || runtime_observe(&wait)!=1) return 0;
-        if (atomic_load(&q->client_owed)) {
+        if (atomic_load(&q->clients[0].client_owed)) {
             struct gpu_queue_record record;
             (void)gpu_queue_wait((struct gpu_queue_context){q->generation,0},&record,OS_GPU_WAIT_TICKS);
         } else if(!runtime_event(&wait,sequence))return 0;
@@ -500,23 +505,27 @@ static int gpu_return_untouched_body(int supervisor)
        s->recovery_detected || s->recovery_stop_deadline || s->recovery_ready_deadline ||
        s->recovery_stage || s->recovery_count ||
        (cold ? (b->last_now!=s->last_now || s->owner!=PVR_GPU_SERVICE_NO_CLIENT || !s->irq_masked ||
-                s->clients[0].task!=os_gpu_client_task || !m->completions || m->epoch || m->error) : s->last_now) ||
+                s->clients[0].task!=os_gpu_client_task || !m->client_count || m->epoch || m->error) : s->last_now) ||
        atomic_load(&s->published_epoch) || s->irq_fault || s->irq_wake_pending || s->irq_deferred ||
        m->sequence || m->owed || m->crumb_pending || m->generation || m->create_ticket ||
-       (!refused_create&&(creating||created)) || m->close_ticket || atomic_load(&m->client_owed) || atomic_load(&m->lost))return 0;
-    if (atomic_load(&m->application_sequence) || m->timeline_serial || m->timeline_previous || m->completed_jobs ||
+       (!refused_create&&(creating||created)) || m->close_ticket || atomic_load(&m->lost))return 0;
+    if (m->timeline_serial || m->timeline_previous || m->completed_jobs ||
         m->reset_pending || atomic_load(&m->recovering) || atomic_load(&m->close_pending) ||
-        (!supervisor&&atomic_load(&m->final_close)) || m->active_client || m->next_client || atomic_load(&m->not_after) ||
-        atomic_load(&m->peer.slot_state)!=PVR_COMPUTE_QUEUE_CLOSED || atomic_load(&m->peer.client_owed) ||
-        atomic_load(&m->peer.sequence) || atomic_load(&m->peer.not_after) ||
-        !zero_bytes(&m->slot,sizeof(m->slot)) || !zero_bytes(&m->peer.slot,sizeof(m->peer.slot)) ||
-        (m->peer.completions && (s->client_count <= 2 || !m->peer.task || m->peer.task!=s->clients[2].task ||
-                                uxQueueMessagesWaiting(m->peer.completions))))return 0;
+        (!supervisor&&atomic_load(&m->final_close)) || m->active_client || m->next_client ||
+        m->client_count > m->client_capacity || (m->client_count && m->clients != submitter_table) ||
+        (cold && m->client_count != m->client_capacity)) return 0;
+    for (unsigned i = 0; i < m->client_count; ++i) {
+        const struct pvr_compute_queue_client *c = &m->clients[i];
+        unsigned service_slot = i ? i + 1 : 0;
+        if (service_slot >= s->client_count || !c->task || c->task != s->clients[service_slot].task ||
+            atomic_load(&c->slot_state) != PVR_COMPUTE_QUEUE_CLOSED || atomic_load(&c->client_owed) ||
+            atomic_load(&c->sequence) || atomic_load(&c->not_after) || !zero_bytes(&c->slot, sizeof(c->slot)) ||
+            !c->completions || uxQueueMessagesWaiting(c->completions)) return 0;
+    }
     if(m->owner) {
         if(m->owner!=&gpu.session || m->service!=s ||
            (m->phase!=PVR_COMPUTE_QUEUE_BOUND &&
-            (m->phase!=PVR_COMPUTE_QUEUE_FAILED || (cold&&!refused_create))) ||
-           atomic_load(&m->slot_state)!=PVR_COMPUTE_QUEUE_CLOSED)return 0;
+            (m->phase!=PVR_COMPUTE_QUEUE_FAILED || (cold&&!refused_create))))return 0;
     } else if(!zero_bytes(m,sizeof(*m)))return 0;
     if(s->worker) {
         if(!s->initialized)return 0;
@@ -530,7 +539,6 @@ static int gpu_return_untouched_body(int supervisor)
             if(s->clients[i].pending || (!cold&&s->clients[i].next_ticket) || !s->clients[i].replies ||
                uxQueueMessagesWaiting(s->clients[i].replies))return 0;
     } else if(s->initialized || gpu.constructor_worker_suspended || !zero_bytes(s,sizeof(*s)))return 0;
-    if(m->completions&&uxQueueMessagesWaiting(m->completions))return 0;
     /* The worker shares the application's core. With no accepted request it
      * is blocked or ready, and cannot advance while this caller seals it. */
     if(cold&&!supervisor)vTaskSuspend(s->worker);
@@ -621,11 +629,10 @@ static int gpu_return_body(uint64_t completed)
        (runtime_phase(&wait,PVR_GPU_SERVICE_PARKED)!=1 ||
         runtime_request(PVR_GPU_SERVICE_STATUS,&wait,&reply)!=1))return 0;
     if(reply.epoch!=gpu.epoch || gpu.component->completed_jobs!=completed || gpu.component->owed ||
-       atomic_load(&gpu.component->slot_state)!=PVR_COMPUTE_QUEUE_CLOSED ||
-       (gpu.component->peer.completions && atomic_load(&gpu.component->peer.slot_state)!=PVR_COMPUTE_QUEUE_CLOSED) ||
+       !pvr_compute_queue_clients_closed(gpu.component) ||
        !pvr_compute_queue_clients_idle(gpu.component) || atomic_load(&gpu.component->recovering) ||
        gpu.service.clients[0].pending || uxQueueMessagesWaiting(gpu.service.requests) ||
-       uxQueueMessagesWaiting(gpu.component->completions) || gpu.service.irq_wake_pending || gpu.service.irq_deferred ||
+       gpu.service.irq_wake_pending || gpu.service.irq_deferred ||
        gpu.power.pmic_observed || gpu.power.pmic.request.id ||
        !a733_gpu_backend_stopped(&gpu.backend,&gpu.service) || runtime_live(&wait)!=1)return 0;
     for (unsigned i=0;i<gpu.service.client_count;++i)
@@ -731,7 +738,7 @@ int pvr_compute_queue_runtime_sync(void)
 {
     if(!gpu.started)return 0;
     if (atomic_load(&gpu.manual_closed)) return 0;
-    if (gpu.component && gpu.component->peer.task==xTaskGetCurrentTaskHandle()) {
+    if (xTaskGetCurrentTaskHandle()!=os_gpu_client_task) {
         if (!board_live(NULL) || atomic_load(&gpu.failed) || atomic_load(&gpu.component->lost)) return -1;
         return !atomic_load(&gpu.retired) && atomic_load(&gpu.opened) &&
             !atomic_load(&gpu.component->recovering) && !os_thermal_throttled();
@@ -757,8 +764,7 @@ unsigned os_gpu_queue_state(void)
 {
     if(gpu.failed||(gpu.component&&atomic_load(&gpu.component->lost)))return 2;
     return atomic_load(&gpu.waiting)||(gpu.component&&
-        (atomic_load(&gpu.component->client_owed)||
-         atomic_load(&gpu.component->peer.client_owed)||atomic_load(&gpu.component->recovering)||
+        (pvr_compute_queue_clients_owed(gpu.component)||atomic_load(&gpu.component->recovering)||
          (atomic_load(&gpu.component->create_pending)&&!atomic_load(&gpu.component->create_done))))?1:0;
 }
 

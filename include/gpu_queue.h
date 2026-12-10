@@ -14,7 +14,7 @@
  *
  * Immutable image admission binds client tasks before scheduling.
  * Each context handle belongs to its registered task. The owner creates the
- * context and controls its device lifetime; the peer joins the shared map.
+ * context and controls its device lifetime. Admitted peers join the shared map.
  * Every call runs in task context. Plain C with no FreeRTOS types, so host
  * checks and application code share these definitions. */
 #include <stddef.h>
@@ -28,7 +28,6 @@ extern "C" {
 
 /* The original small descriptors carry their arrays inline. A span can
  * supply larger arrays without changing those callers or the firmware ABI. */
-#define GPU_QUEUE_CLIENTS 2u
 #define GPU_QUEUE_INLINE_LEASES 4u
 #define GPU_QUEUE_INLINE_BINDINGS 4u
 #define GPU_QUEUE_INLINE_ARGUMENT_BYTES 64u
@@ -233,7 +232,7 @@ GPU_QUEUE_STATIC_ASSERT(sizeof(struct gpu_queue_record) == 16, "completion recor
  * context to become ready. If supplied, info receives one entry per lease. */
 int gpu_queue_context_create(const struct gpu_queue_context_config *, uint32_t wait_ticks,
                              struct gpu_queue_context *, struct gpu_queue_lease_info *info);
-/* The second task, registered by immutable image admission, joins the owner
+/* A peer task registered by immutable image admission joins the owner
  * context and receives its shared leases. It uses the same trusted program
  * and map, with independent application sequences and completion records. */
 int gpu_queue_context_join(struct gpu_queue_context *, struct gpu_queue_lease_info *info);

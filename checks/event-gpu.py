@@ -17,7 +17,7 @@ from harness import Image, machine, save
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
 UNIT = '/drivers/gpu/pvr_gpu_service.c'
 TYPES = {'pvr_gpu_service', 'pvr_gpu_service_config', 'pvr_gpu_service_client',
-         'pvr_compute_queue', 'pvr_compute_fast', 'pvr_compute_fast_entry', 'pvr_gpu_start_ops',
+         'pvr_compute_queue', 'pvr_compute_queue_client', 'pvr_compute_fast', 'pvr_compute_fast_entry', 'pvr_gpu_start_ops',
          'fast_call', 'pvr_gpu_service_reply', 'pvr_gpu_service_request',
          'pvr_gpu_start', 'pvr_gpu_start_step', 'a733_gpu_wait', 'a733_gpu_backend',
          'a733_gpu_platform', 'a733_gpu_power'}
@@ -88,6 +88,10 @@ def run(image_path, case):
     set_field(client, 'pvr_gpu_service_client', 'task', task)
     if case in ('job-deadline', 'completed-job', 'during-arm'):
         entry = field(fast, 'pvr_compute_fast', 'entry')
+        if 'capacity' in image.layouts['pvr_compute_fast']:
+            set_field(fast, 'pvr_compute_fast', 'capacity', 1, 4)
+            set_field(fast, 'pvr_compute_fast', 'entry', 0x8002C000)
+            entry = 0x8002C000
         set_field(entry, 'pvr_compute_fast_entry', 'serial', 1, 4)
         set_field(entry, 'pvr_compute_fast_entry', 'deadline', 12345)
         if case == 'completed-job':
@@ -98,14 +102,22 @@ def run(image_path, case):
         set_field(fast, 'pvr_compute_fast', 'locked', 1, 4)
     direct_case = case in ('direct-during-arm', 'direct-expiry', 'subtick-close', 'direct-wait-refused', 'close-wait-refused')
     if direct_case:
+        submitter = 0x8002D000
+        modern = 'clients' in image.layouts['pvr_compute_queue']
+        if modern:
+            set_field(queue, 'pvr_compute_queue', 'clients', submitter)
+            set_field(queue, 'pvr_compute_queue', 'client_count', 1, 4)
+            set_field(submitter, 'pvr_compute_queue_client', 'task', task)
+        submitter_fields = (submitter, 'pvr_compute_queue_client') if modern else (queue, 'pvr_compute_queue')
+        pending_fields = submitter_fields if modern else (fast, 'pvr_compute_fast')
         state['now'] = 12000
         put(image.address('instance', '/drivers/gpu/gpu_queue.c'), queue)
         set_field(queue, 'pvr_compute_queue', 'service', service)
         set_field(queue, 'pvr_compute_queue', 'generation', 1, 4)
         set_field(queue, 'pvr_compute_queue', 'create_done', 1, 4)
-        set_field(queue, 'pvr_compute_queue', 'client_owed', 1, 4)
-        set_field(queue, 'pvr_compute_queue', 'completions', 0x8801)
-        set_field(fast, 'pvr_compute_fast', 'pending', 1, 4)
+        set_field(*submitter_fields, 'client_owed', 1, 4)
+        set_field(*submitter_fields, 'completions', 0x8801)
+        set_field(*pending_fields, 'pending', 1, 4)
         set_field(service, 'pvr_gpu_service', 'event_phase', enums['PVR_GPU_SERVICE_READY'], 4)
     lifecycle_case = case in ('worker-start-wait', 'lifecycle-retry-overhead', 'platform-retry-overhead')
     if lifecycle_case:
@@ -242,8 +254,8 @@ def run(image_path, case):
             record = field(args[1], 'fast_call', 'record')
             put(record, 7, 4)
             put(record + 4, enums['GPU_QUEUE_OK'], 2)
-            set_field(queue, 'pvr_compute_queue', 'client_owed', 0, 4)
-            set_field(queue, 'pvr_compute_queue', 'slot_state', enums['PVR_COMPUTE_QUEUE_IDLE'], 4)
+            set_field(*submitter_fields, 'client_owed', 0, 4)
+            set_field(*submitter_fields, 'slot_state', enums['PVR_COMPUTE_QUEUE_IDLE'], 4)
             ret(enums['GPU_QUEUE_OK'])
         elif name == 'sunstone_deadline_wait_until':
             state['waits'].append(args[0])
@@ -327,8 +339,8 @@ def run(image_path, case):
                     'close-wait-refused': 'GPU_QUEUE_FAULT'}.get(case, 'GPU_QUEUE_OK')
         assert u.reg_read(UC_ARM64_REG_X0) == enums[expected], (case, 'result', u.reg_read(UC_ARM64_REG_X0), enums[expected])
         if case in ('direct-expiry', 'direct-wait-refused'):
-            assert get(field(fast, 'pvr_compute_fast', 'pending'), 4) == 1
-            assert get(field(queue, 'pvr_compute_queue', 'client_owed'), 4) == 1
+            assert get(field(*pending_fields, 'pending'), 4) == 1
+            assert get(field(*submitter_fields, 'client_owed'), 4) == 1
     elif case == 'client-notify-phase':
         assert u.reg_read(UC_ARM64_REG_PC) == 0x80000000, (case, 'execution budget')
         published = get(field(service, 'pvr_gpu_service', 'event_phase'), 4)

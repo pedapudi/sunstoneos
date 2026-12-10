@@ -26,7 +26,7 @@ p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--image',type=Path,required=True)
 p.add_argument('--output',type=Path,required=True)
 a=p.parse_args()
-image=Image(a.image,['pvr_compute_queue','pvr_gpu_service','pvr_gpu_service_client','gpu_queue_job',
+image=Image(a.image,['pvr_compute_queue','pvr_compute_queue_client','pvr_gpu_service','pvr_gpu_service_client','gpu_queue_job',
                      'gpu_queue_binding','gpu_queue_lease_info','gpu_queue_record','gpu_queue_program','gpu_queue_context_config'])
 enums={}
 with a.image.open('rb') as stream:
@@ -62,7 +62,7 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
            'time':0,'sequence':0,'publish_at':None,'waits':0,'wakes':0,'expiries':0,'publications':0,
            'registered':0,'worker_wakes':0}
     names=('xTaskGetSchedulerState','xTaskGetCurrentTaskHandle','xTaskGetTickCount',
-           'xQueueGenericSend','xQueueReceive','pvr_compute_queue_runtime_sync',
+           'xQueueGenericCreateStatic','xQueueGenericSend','xQueueReceive','pvr_compute_queue_runtime_sync',
            'pvr_gpu_service_send_epoch','pvr_gpu_service_collect','pvr_compute_queue_runtime_opened',
            'sunstone_deadline_now_us','xTaskGenericNotify','pvr_gpu_service_deadline_register',
            'pvr_gpu_service_event_sequence','pvr_gpu_service_wait_event','pvr_gpu_service_notify_clients')
@@ -74,6 +74,7 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
         elif name=='xTaskGetTickCount':ret(state['ticks'])
         elif name=='pvr_compute_queue_runtime_sync':ret(state['live']&0xffffffff)
         elif name=='pvr_compute_queue_runtime_opened':ret()
+        elif name=='xQueueGenericCreateStatic':ret(0x5678)
         elif name=='xQueueGenericSend':state['sends']+=1;ret(1)
         elif name=='pvr_gpu_service_send_epoch':
             state['sends']+=1;put(args[4],77,8);ret(1)
@@ -124,15 +125,15 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
     sf(q,'pvr_compute_queue','lease_count',1)
     sf(q,'pvr_compute_queue','max_bindings',1)
     sf(lease,'gpu_queue_lease_info','bytes',2097152,8)
-    sf(field(q,'pvr_compute_queue','slot'),'gpu_queue_job','binding_data',0x80055000,8)
     clients=0x80060000
     sf(service,'pvr_gpu_service','clients',clients,8);sf(service,'pvr_gpu_service','client_count',1)
     sf(clients,'pvr_gpu_service_client','task',0x1234,8)
-    sf(q,'pvr_compute_queue','completions',0x5678,8)
+    submitter=0x80063000
     sf(service,'pvr_gpu_service','requests',0x6789,8)
     sf(service,'pvr_gpu_service','published_epoch',1,8)
     sf(service,'pvr_gpu_service','worker',worker,8)
-    assert call('pvr_compute_queue_client_bind',q)==1
+    assert call('pvr_compute_queue_client_bind',q,submitter,1)==1
+    sf(field(submitter,'pvr_compute_queue_client','slot'),'gpu_queue_job','binding_data',0x80055000,8)
     state['scheduler']=2
     if case.startswith('create-'):
         config=0x80060000;program=0x80061000
@@ -154,7 +155,7 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
     else:
         sf(q,'pvr_compute_queue','generation',1)
         sf(q,'pvr_compute_queue','create_done',1)
-        sf(q,'pvr_compute_queue','slot_state',ev('PVR_COMPUTE_QUEUE_IDLE'))
+        sf(submitter,'pvr_compute_queue_client','slot_state',ev('PVR_COMPUTE_QUEUE_IDLE'))
         sf(job,'gpu_queue_job','sequence',1)
         sf(job,'gpu_queue_job','bindings',1,2)
         for i in range(3):put(field(job,'gpu_queue_job','groups')+4*i,1)
@@ -169,20 +170,20 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
         assert result==ev(expected),(case,result,expected)
         if expected!='GPU_QUEUE_OK':assert not state['sends'] and not state['receive'] and not state['worker_wakes']
         else:
-            assert get(field(q,'pvr_compute_queue','client_owed'))==1 and state['worker_wakes']==1
+            assert get(field(submitter,'pvr_compute_queue_client','client_owed'))==1 and state['worker_wakes']==1
             assert call('gpu_queue_submit',1,job)==ev('GPU_QUEUE_BUSY') and state['worker_wakes']==1
             put(output,0xabcdef)
             if case=='timeout-then-late-record':
                 state['available']=False
                 assert call('gpu_queue_wait',1,output,10)==ev('GPU_QUEUE_TIMEOUT')
-                assert get(output)==0xabcdef and get(field(q,'pvr_compute_queue','client_owed'))==1
+                assert get(output)==0xabcdef and get(field(submitter,'pvr_compute_queue_client','client_owed'))==1
                 assert state['time']==10000 and (state['waits'],state['wakes'],state['expiries'])==(1,0,1),state
                 state['available']=True
             # The timely record is published 400 us after the client arms its wait.
             if case=='timely-record':state['available']=False;state['publish_at']=400
             if case=='owed-fault-record':sf(q,'pvr_compute_queue','lost',1)
             assert call('gpu_queue_wait',1,output,10)==ev('GPU_QUEUE_FAULT' if case=='owed-fault-record' else 'GPU_QUEUE_OK')
-            assert get(output)==1 and get(field(q,'pvr_compute_queue','client_owed'))==0
+            assert get(output)==1 and get(field(submitter,'pvr_compute_queue_client','client_owed'))==0
             # Collecting the record publishes once, so lifecycle waiters recheck ownership.
             assert state['publications']==1,state
             if case=='timely-record':

@@ -147,8 +147,13 @@ static void setup_queue(uint32_t abi, uint32_t common_words)
     svc.queue.epoch = 1;
     svc.queue.last_now = 0;
 
+    static struct pvr_compute_queue_client submitter;
+    memset(&submitter, 0, sizeof(submitter));
     q.service = &svc;
-    q.completions = (QueueHandle_t)(uintptr_t)0x3000;
+    q.clients = &submitter;
+    q.client_count = 1;
+    submitter.completions = (QueueHandle_t)(uintptr_t)0x3000;
+    submitter.task = client.task;
     q.phase = PVR_COMPUTE_QUEUE_READY;
     q.abi = abi;
     q.coefficients = 7;
@@ -294,6 +299,20 @@ int main(void)
     }
     /* 32 jobs on a 4096-byte ring (~136 bytes/job) wraps ~1 time -> 2 reads (mask+read), not 64. */
     assert(cccb_control_reads >= 2 && cccb_control_reads <= 6);
+
+    /* A waiter beyond the old mask width still receives the direct wake.
+     * Arming a later fence leaves it waiting until its own completion. */
+    struct pvr_compute_queue_client many[34] = {0};
+    q.clients = many;
+    q.client_count = sizeof(many) / sizeof(many[0]);
+    many[33].task = (TaskHandle_t)(uintptr_t)0x3300;
+    unsigned wakes_before = client_wakes;
+    BaseType_t woken = pdFALSE;
+    atomic_store(&many[33].waiter, 20);
+    pvr_compute_fast_notify_completed(&q, 19, &woken);
+    assert(!woken && client_wakes == wakes_before && atomic_load(&many[33].waiter) == 20);
+    pvr_compute_fast_notify_completed(&q, 20, &woken);
+    assert(woken && client_wakes == wakes_before + 1 && !atomic_load(&many[33].waiter));
 
     /* 4. Exhaustive interleaving model check of the Dekker notification protocol
      * (pvr_gpu_service_notify_clients vs pvr_gpu_service_wait_event) with 1 and 2

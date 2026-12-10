@@ -42,7 +42,7 @@
 #pragma weak a733_gpu_render_interrupt
 #pragma weak pvr_compute_fast_snapshot
 #pragma weak pvr_compute_fast_snapshot_locked
-#pragma weak pvr_compute_fast_notify_mask
+#pragma weak pvr_compute_fast_notify_completed
 #pragma weak pvr_compute_fast_lock
 #pragma weak pvr_compute_fast_unlock
 #pragma weak pvr_compute_fast_seal
@@ -271,15 +271,15 @@ int pvr_gpu_service_interrupt(struct pvr_gpu_service *s, BaseType_t *woken)
     if (rendering) a733_gpu_render_interrupt(render);
     UBaseType_t saved = irq_lock_from_isr(s);
     struct pvr_compute_queue *q=s->config.compute_queue;
-    unsigned notify_mask=0;
+    uint32_t completed=0;
     if (q && s->config.job_irq_ack && !s->irq_masked && !s->irq_fault &&
         atomic_load_explicit(&q->fast.enabled,memory_order_acquire)) {
         if (!s->config.job_irq_ack(s->config.context)) s->irq_fault=1;
         else {
 #ifdef SUNSTONE_GPU_FAST_TIMING
-            notify_mask=pvr_compute_fast_snapshot_locked(q,irq_counter);
+            completed=pvr_compute_fast_snapshot_locked(q,irq_counter);
 #else
-            notify_mask=pvr_compute_fast_snapshot_locked(q);
+            completed=pvr_compute_fast_snapshot_locked(q);
 #endif
             /* Event queue work belongs to the service. A job-only interrupt
              * leaves delivery enabled and never traverses that task. */
@@ -287,7 +287,7 @@ int pvr_gpu_service_interrupt(struct pvr_gpu_service *s, BaseType_t *woken)
             if (!atomic_load_explicit(&q->fast.irq_error,memory_order_acquire) && events[0]==events[32] &&
                 !rendering) {
                 irq_unlock_from_isr(s,saved);
-                if (notify_mask) pvr_compute_fast_notify_mask(q,notify_mask,woken);
+                if (completed) pvr_compute_fast_notify_completed(q,completed,woken);
                 return 1;
             }
         }
@@ -300,7 +300,7 @@ int pvr_gpu_service_interrupt(struct pvr_gpu_service *s, BaseType_t *woken)
     if (send_wake) s->irq_wake_pending = 1;
     int ok = !s->irq_fault;
     irq_unlock_from_isr(s, saved);
-    if (notify_mask) pvr_compute_fast_notify_mask(q,notify_mask,woken);
+    if (completed) pvr_compute_fast_notify_completed(q,completed,woken);
     if (send_wake) {
         const struct pvr_gpu_service_message wake = {.client = PVR_GPU_SERVICE_NO_CLIENT};
         if (xQueueSendFromISR(s->requests, &wake, woken) != pdTRUE) {
@@ -322,17 +322,17 @@ static int service_ack(void *context,uint32_t offset,uint32_t value)
     int ok=s->config.control.write32(context,offset,value);
     /* An ACK by control must acquire timelines too; otherwise it could clear
      * a completion arriving while job interrupts are masked for event work. */
-    unsigned notify_mask=0;
+    uint32_t completed=0;
     struct pvr_compute_queue *q=s->config.compute_queue;
     if (ok && q && s->config.job_irq_ack) {
 #ifdef SUNSTONE_GPU_FAST_TIMING
-        notify_mask=pvr_compute_fast_snapshot_locked(q,0);
+        completed=pvr_compute_fast_snapshot_locked(q,0);
 #else
-        notify_mask=pvr_compute_fast_snapshot_locked(q);
+        completed=pvr_compute_fast_snapshot_locked(q);
 #endif
     }
     pvr_gpu_service_irq_unlock(s);
-    if (notify_mask) pvr_compute_fast_notify_mask(q,notify_mask,NULL);
+    if (completed) pvr_compute_fast_notify_completed(q,completed,NULL);
     return ok;
 }
 #ifdef PVR_GPU_PERFORMANCE
@@ -654,8 +654,8 @@ static int begin_recovery(struct pvr_gpu_service *s)
      * complete(); recovery waits for the queued peer. The caller-side path
      * withholds it in pvr_compute_fast_snapshot_locked() and never holds here. */
     if (!s->config.job_irq_ack && q->active_client==0 && q->timeline_serial==1 &&
-        (atomic_load(&q->peer.slot_state)!=PVR_COMPUTE_QUEUE_SUBMITTED ||
-         !atomic_load(&q->peer.client_owed))) return 0;
+        (q->client_count < 2 || atomic_load(&q->clients[1].slot_state)!=PVR_COMPUTE_QUEUE_SUBMITTED ||
+         !atomic_load(&q->clients[1].client_owed))) return 0;
 #endif
     atomic_store(&q->recovering,1);
     if (s->config.job_irq_ack) pvr_compute_fast_seal(q);

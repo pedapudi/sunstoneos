@@ -348,9 +348,17 @@ def analyse(image):
         covered |= image.reach(e)
     # The tasks of each registering creation: one, or the elements of its TCB array.
     counts, arrays = {}, []
+    peers = 0
+    if 'ss_gpu_shares' in image.symbols and image.symbols['ss_gpu_shares']['st_value']:
+        declaration = image.symbols['ss_gpu_shares']
+        peers = struct.unpack_from('<I', image.read(declaration['st_value'], declaration['st_size']), 8)[0]
+    elif 'ss_gpu_share' in image.symbols and image.symbols['ss_gpu_share']['st_value']:
+        peers = 1
     for here, e in everything:
         counts[(here, e)] = 1
         key = image.name(e)
+        if key == "peer_entry":
+            counts[(here, e)] = peers
         if key in ARRAYS:
             function, array, _ = ARRAYS[key]
             sites = [site for site in image.sites if e in ([site[2]] if site[2] else site[3])]
@@ -366,7 +374,7 @@ def analyse(image):
     return {'starts': starts, 'terms': terms, 'shared': shared, 'excluded': excluded,
             'unresolved': unresolved, 'unattributed': unattributed + arrays,
             'uncovered': sorted(image.name(f) for f in callers - covered), 'counts': counts,
-            'tasks': sum(counts[t] for t in everything - excluded), 'slots': image.word('sunstone_deadline_slot_count')}
+            'tasks': sum(counts[t] for t in everything - excluded), 'slots': image.word('sunstone_deadline_slot_count') + peers}
 
 
 def compare(results, text):

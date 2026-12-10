@@ -8,7 +8,7 @@ Finding 6 of [the layering audit](../layering-audit.md) classes a per-applicatio
 
 ## Retained close, shared clients and fault recovery
 
-One GPU context retains one program, its admitted leases and one published memory map. Two explicitly admitted application tasks may share it. Each has one submission slot and one completion queue; only one job executes at a time. The worker selects submitted slots in round-robin order. Application sequence numbers are independent. A separate increasing firmware serial prevents equal sequence numbers from satisfying the wrong job's timeline.
+One GPU context retains one program, its admitted leases and one published memory map. The main task and each peer declared in the image may share it. Each has one submission slot and one completion queue; only one job executes at a time. The worker selects submitted slots in round-robin order. Application sequence numbers are independent. A separate increasing firmware serial prevents equal sequence numbers from satisfying the wrong job's timeline.
 
 The primary controls device-wide lifecycle. `gpu_queue_close` seals admission, drains its owed record and returns `GPU_QUEUE_BUSY` while the peer still owns work. It preserves the peer's queued job. Successful close includes acknowledged firmware stop, idle checks and platform OFF. `gpu_queue_open` reconstructs firmware context state and repeats startup, health and MMU-cache completion. Program bytes, leases and GPU page tables remain retained. Explicit close stays closed until explicit open; thermal parking reopens automatically.
 
@@ -20,7 +20,7 @@ Stop is bounded by 300 ms and READY by one second from first fault detection, bo
 
 Final application completion drains work and seals the context before the CPU return or resident task suspension. All caller slots, records, service replies, IRQ wakes and recovery work must be quiescent. A successful reversible close provides the same GPU quiescence prerequisite for a future system sleep path; complete system suspend and wake are not qualified. Returning images produce an untouched receipt when GPU construction was skipped (an application without a GPU grant or one that never uses it); it requires an admitted application, its current task, entirely zero GPU state and an unexpired return deadline.
 
-The fixed sharing composition is defined in [the application interface](app-abi.md). The second application ([`apps/gpu-queue-peer`](../../apps/gpu-queue-peer/README.md)) uses independent mutable ranges. Separate application address spaces and GPU programs are outside the shared-context implementation. The vendor power, voltage, operating point and firmware-start sequence are unchanged.
+The image's sharing declaration appears in [the application interface](app-abi.md). The example peer application ([`apps/gpu-queue-peer`](../../apps/gpu-queue-peer/README.md)) uses independent mutable ranges. Separate application address spaces and GPU programs are outside the shared-context implementation. The vendor power, voltage, operating point and firmware-start sequence are unchanged.
 
 ## Context resources and job limits
 
@@ -31,7 +31,7 @@ adopts memory or opens the device.
 | Quantity | Given by | Where it is bounded |
 | --- | --- | --- |
 | Job time | `job_us` of `gpu_queue_context_create` | At least 1 µs. The hang bound, the reply window and the ring-staging bound derive from it |
-| Caller tasks | `gpu_queue_open` | Build capacity `GPU_QUEUE_CLIENTS` |
+| Caller tasks | The main task and the image's declared GPU peers | Each peer uses a distinct granted worker core. The GPU service also reserves a ticket for the thermal owner, which submits no jobs. |
 | Jobs retained | `outstanding_jobs` of the context | Direct submission reserves the declared GPU payload slots and CPU records. A zero declaration reserves the slots that fit in one page, with room for at least one slot. The PDS job span starts at `0xda001e0000` and ends at or before the context-switch terminator at `0xda001f0000`. Uncached slots start after the timeline's 64-byte cache line. The worker path retains one job per client. |
 | Leases per context | `lease_count` | Each lease occupies at least 2 MiB of the 36-bit physical address space. The worker allocates one lease record and one GPU mapping per request. |
 | Bindings per job | `max_bindings` | The declaration sizes the retained cache ranges and argument block. The count is a 16-bit field. |

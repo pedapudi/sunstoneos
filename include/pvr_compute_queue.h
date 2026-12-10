@@ -53,8 +53,8 @@ enum pvr_compute_queue_phase { PVR_COMPUTE_QUEUE_NEW, PVR_COMPUTE_QUEUE_BOUND,
     PVR_COMPUTE_QUEUE_PUBLISHED, PVR_COMPUTE_QUEUE_FORMAT, PVR_COMPUTE_QUEUE_READY,
     PVR_COMPUTE_QUEUE_IN_FLIGHT, PVR_COMPUTE_QUEUE_FAILED };
 
-/* The second admitted task shares the owner's trusted program and mappings.
- * Each caller owns one submission and completion slot. */
+/* Each admitted task shares the owner's trusted program and mappings and
+ * owns its submission, completion and notification state. */
 struct pvr_compute_queue_client {
     QueueHandle_t completions;
     StaticQueue_t completion_state;
@@ -64,6 +64,10 @@ struct pvr_compute_queue_client {
     atomic_uint_fast64_t not_after;
     struct gpu_queue_job slot;
     atomic_uint sequence;
+    atomic_uint waiter, lock_waiter, pending, fault_through;
+#ifdef SUNSTONE_GPU_FAST_TIMING
+    atomic_uint_fast64_t last_irq, last_wake;
+#endif
 };
 struct pvr_compute_queue_client_view {
     QueueHandle_t completions;
@@ -80,7 +84,6 @@ struct pvr_compute_queue {
     uint32_t previous_sequence;
     uint32_t publish_index, publish_page, generation;
     atomic_uint final_close;
-    atomic_uint client_owed;
     unsigned char *job_cpu;
     uint64_t epoch, resume, task_word, job_gpu;
     struct gpu_queue_context_config create_config;
@@ -88,9 +91,8 @@ struct pvr_compute_queue {
     uint64_t create_ticket, close_ticket;
     atomic_uint create_pending, create_done;
     atomic_uint close_pending;
-    QueueHandle_t completions;
-    StaticQueue_t completion_state;
-    uint8_t completion_storage[sizeof(struct gpu_queue_record)];
+    struct pvr_compute_queue_client *clients;
+    unsigned client_count, client_capacity;
     struct pvr_gpu_service *service;
     struct pvr_mips_object objects[PVR_COMPUTE_QUEUE_OBJECTS];
     struct pvr_cccb client;
@@ -102,17 +104,14 @@ struct pvr_compute_queue {
     /* Worker-owned: one terminal breadcrumb before publishing a job record. */
     unsigned crumb_pending;
     uint64_t job_us, deadline, kicked;
-    atomic_uint_fast64_t not_after;
     unsigned char command[96], update[8];
     struct gpu_queue_job job;     /* the worker's copy */
     /* Shared with the client. */
-    atomic_uint slot_state, lost, wake;
+    atomic_uint lost, wake;
 #ifdef SUNSTONE_A733_OS
     atomic_uint owner_waiting, lifecycle_waiting;
 #endif
-    struct gpu_queue_job slot;
-    struct pvr_compute_queue_client peer;
-    atomic_uint application_sequence, recovering;
+    atomic_uint recovering;
     unsigned active_client, next_client;
     uint32_t timeline_serial, timeline_previous;
     atomic_uint completed_jobs;
@@ -163,6 +162,8 @@ static inline unsigned pvr_compute_queue_admit_job(struct pvr_compute_queue *q, 
     return GPU_QUEUE_NO_DETAIL;
 }
 int pvr_compute_queue_clients_idle(struct pvr_compute_queue *);
+int pvr_compute_queue_clients_closed(const struct pvr_compute_queue *);
+int pvr_compute_queue_clients_owed(const struct pvr_compute_queue *);
 int pvr_compute_queue_client_register(struct pvr_compute_queue *, TaskHandle_t);
 int pvr_compute_queue_runtime_program(const struct gpu_queue_program *);
 /* After native reset/readback, complete OFF and memory reclaim only. Publish
@@ -219,8 +220,10 @@ int pvr_compute_queue_reopen(struct pvr_compute_queue *);
  * job. The request queue holds one message per client, one interrupt wake
  * and this one wake, so the send cannot find it full. */
 int pvr_compute_queue_wake(struct pvr_compute_queue *);
-/* Bind the singleton application interface before the scheduler starts. */
-int pvr_compute_queue_client_bind(struct pvr_compute_queue *);
+/* Bind the single boot application's interface and its declared submitter
+ * storage before scheduling. Caller zero is the application's main task. */
+int pvr_compute_queue_client_bind(struct pvr_compute_queue *,
+                                 struct pvr_compute_queue_client *, unsigned capacity);
 /* Runtime hook: 1 live, 0 thermally parked, -1 failed. */
 int pvr_compute_queue_runtime_sync(void);
 /* Hot-path admission reads published lifecycle/thermal state only. */

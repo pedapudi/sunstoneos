@@ -164,11 +164,7 @@ static int acquire_context(struct a733_gpu_queue *s, const struct gpu_queue_cont
     const unsigned map_count = c->lease_count + 2 + PVR_PROGRAM_REGIONS;
     const size_t bindings_offset = maps_offset + map_count * sizeof(*s->maps);
     const size_t bindings_bytes = max_bindings * sizeof(struct gpu_queue_binding);
-    unsigned client_slots = 0;
-    if (!q->service->config.job_irq_ack) {
-        struct pvr_compute_queue_client_view view;
-        while (pvr_compute_queue_client_view(q, client_slots, &view)) ++client_slots;
-    }
+    const unsigned client_slots = q->service->config.job_irq_ack ? 0 : q->client_count;
     const size_t args_offset = bindings_offset + (capacity + client_slots) * bindings_bytes;
     const size_t payload_bytes = rounded(args_offset + client_slots * max_argument_bytes);
     const size_t firmware_bytes = (PVR_COMPUTE_QUEUE_OBJECTS - (prefix != 0)) * PAGE + (prefix ? job_bytes : 0);
@@ -361,7 +357,7 @@ int a733_gpu_queue_reopen(struct a733_gpu_queue *s)
     if (!g || s->stage!=BUILT ||
         (recovering ? g->phase!=PVR_GPU_SERVICE_RECOVERING : g->phase!=PVR_GPU_SERVICE_STOPPED) ||
         q->phase!=PVR_COMPUTE_QUEUE_READY || q->final_close || q->owed || atomic_load(&q->lost) ||
-        (!recovering && (atomic_load(&q->slot_state)!=PVR_COMPUTE_QUEUE_CLOSED ||
+        (!recovering && (!pvr_compute_queue_clients_closed(q) ||
                        !pvr_compute_queue_clients_idle(q))) ||
         s->vm.phase!=A733_GPU_VM_MEMORY_PUBLISHED ||
         !a733_gpu_backend_stopped(g->config.context,g) ||

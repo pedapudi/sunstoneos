@@ -30,6 +30,8 @@ with a.image.open('rb') as f:
     dwarf=ELFFile(f).get_dwarf_info()
     for cu in dwarf.iter_CUs():
         for die in cu.iter_DIEs():
+            if die.tag=='DW_TAG_structure_type' and die.attributes.get('DW_AT_name') and die.attributes['DW_AT_name'].value==b'pvr_compute_queue_client' and 'DW_AT_byte_size' in die.attributes:
+                client_bytes=die.attributes['DW_AT_byte_size'].value
             if die.tag=='DW_TAG_enumerator':
                 enums[die.attributes['DW_AT_name'].value.decode()]=die.attributes['DW_AT_const_value'].value
             if die.tag=='DW_TAG_variable' and die.attributes.get('DW_AT_name') and die.attributes['DW_AT_name'].value==b'gpu' and cu.get_top_DIE().attributes['DW_AT_name'].value.decode().endswith('/apps/os/gpu.c'):
@@ -65,27 +67,32 @@ for case in a.case or CASES:
         sf(field(service,'pvr_gpu_service','config'),'pvr_gpu_service_config','job_irq_ack',1,8)
         sf(q,'pvr_compute_queue','phase',enums['PVR_COMPUTE_QUEUE_READY'])
         sf(q,'pvr_compute_queue','create_done',1);sf(q,'pvr_compute_queue','generation',1)
-        sf(q,'pvr_compute_queue','completions',0x8800,8)
-        sf(q,'pvr_compute_queue','slot_state',enums['PVR_COMPUTE_QUEUE_IDLE'])
+        submitter=0x80012000
+        with_peer=case.startswith('thermal-peer-')
+        sf(q,'pvr_compute_queue','clients',submitter,8)
+        sf(q,'pvr_compute_queue','client_count',1+with_peer)
+        sf(submitter,'pvr_compute_queue_client','task',task,8)
+        sf(submitter,'pvr_compute_queue_client','completions',0x8800,8)
+        sf(submitter,'pvr_compute_queue_client','slot_state',enums['PVR_COMPUTE_QUEUE_IDLE'])
         if case in ('owned-job','deadline'):
-            sf(q,'pvr_compute_queue','client_owed',1);sf(q,'pvr_compute_queue','owed',1)
-            sf(q,'pvr_compute_queue','slot_state',enums['PVR_COMPUTE_QUEUE_TAKEN'])
+            sf(submitter,'pvr_compute_queue_client','client_owed',1);sf(q,'pvr_compute_queue','owed',1)
+            sf(submitter,'pvr_compute_queue_client','slot_state',enums['PVR_COMPUTE_QUEUE_TAKEN'])
         if case=='recovery':sf(q,'pvr_compute_queue','recovering',1)
         if case.startswith('thermal-peer-'):
-            peer=field(q,'pvr_compute_queue','peer')
+            peer=submitter+client_bytes
             sf(peer,'pvr_compute_queue_client','completions',0x8820,8)
             sf(peer,'pvr_compute_queue_client','task',task+16,8)
             sf(peer,'pvr_compute_queue_client','client_owed',1)
             sf(peer,'pvr_compute_queue_client','slot_state',enums['PVR_COMPUTE_QUEUE_TAKEN'])
         if case=='lost-isolation':sf(q,'pvr_compute_queue','lost',1)
-        if case=='missing-primary-queue':sf(q,'pvr_compute_queue','completions',0,8)
+        if case=='missing-primary-queue':sf(submitter,'pvr_compute_queue_client','completions',0,8)
         if case=='manual-closed':
             sf(gpu,'gpu_private','opened',0);sf(gpu,'gpu_private','parked',1);sf(gpu,'gpu_private','manual_closed',1)
             sf(service,'pvr_gpu_service','phase',enums['PVR_GPU_SERVICE_STOPPED'])
-            sf(q,'pvr_compute_queue','slot_state',enums['PVR_COMPUTE_QUEUE_CLOSED'])
+            sf(submitter,'pvr_compute_queue_client','slot_state',enums['PVR_COMPUTE_QUEUE_CLOSED'])
         if case in ('pending-client','pending-request','pending-reply','irq-wake','irq-deferred'):
             sf(gpu,'gpu_private','opened',0);sf(gpu,'gpu_private','parked',1);sf(gpu,'gpu_private','manual_closed',1)
-            sf(q,'pvr_compute_queue','slot_state',enums['PVR_COMPUTE_QUEUE_CLOSED'])
+            sf(submitter,'pvr_compute_queue_client','slot_state',enums['PVR_COMPUTE_QUEUE_CLOSED'])
             if case=='pending-client':sf(clients,'pvr_gpu_service_client','pending',1,8)
             if case=='pending-request':sf(service,'pvr_gpu_service','requests',0x9900,8)
             if case=='pending-reply':sf(clients,'pvr_gpu_service_client','replies',0x9910,8)
@@ -99,7 +106,7 @@ for case in a.case or CASES:
             sf(power,'a733_gpu_platform','phase',enums['A733_GPU_PLATFORM_NEW'])
             sf(q,'pvr_compute_queue','create_done',2 if case=='refused-create' else 0)
             sf(q,'pvr_compute_queue','create_pending',2 if case!='cold' else 0)
-            sf(q,'pvr_compute_queue','slot_state',enums['PVR_COMPUTE_QUEUE_CLOSED'])
+            sf(submitter,'pvr_compute_queue_client','slot_state',enums['PVR_COMPUTE_QUEUE_CLOSED'])
     else:assert bytes(u.mem_read(gpu,gpu_bytes))==bytes(gpu_bytes)
     def ret(value=0):u.reg_write(UC_ARM64_REG_X0,value);u.reg_write(UC_ARM64_REG_PC,u.reg_read(UC_ARM64_REG_LR))
     names=('board_live','a733_smp_counter','xTaskGetTickCount','xTaskGetCurrentTaskHandle','uxQueueMessagesWaiting',
@@ -123,14 +130,14 @@ for case in a.case or CASES:
             state['time']+=10000;state['waits']+=1
             if case=='deadline':ret(enums['GPU_QUEUE_TIMEOUT'])
             else:
-                sf(q,'pvr_compute_queue','client_owed',0);sf(q,'pvr_compute_queue','owed',0)
-                sf(q,'pvr_compute_queue','slot_state',enums['PVR_COMPUTE_QUEUE_IDLE']);ret(enums['GPU_QUEUE_OK'])
+                sf(submitter,'pvr_compute_queue_client','client_owed',0);sf(q,'pvr_compute_queue','owed',0)
+                sf(submitter,'pvr_compute_queue_client','slot_state',enums['PVR_COMPUTE_QUEUE_IDLE']);ret(enums['GPU_QUEUE_OK'])
         elif name=='gpu_queue_context_create':
             state['creates']+=1;sf(q,'pvr_compute_queue','create_done',1)
             sf(gpu,'gpu_private','opened',1);sf(gpu,'gpu_private','epoch',1,8)
             sf(service,'pvr_gpu_service','phase',enums['PVR_GPU_SERVICE_READY'])
             sf(service,'pvr_gpu_service','published_epoch',1,8)
-            sf(q,'pvr_compute_queue','slot_state',enums['PVR_COMPUTE_QUEUE_IDLE']);ret(enums['GPU_QUEUE_OK'])
+            sf(submitter,'pvr_compute_queue_client','slot_state',enums['PVR_COMPUTE_QUEUE_IDLE']);ret(enums['GPU_QUEUE_OK'])
         elif name=='pvr_gpu_service_event_sequence':ret(state['delays'])
         elif name=='pvr_gpu_service_event_phase':ret(get(field(service,'pvr_gpu_service','phase')))
         elif name=='pvr_gpu_service_wait_event':
@@ -184,7 +191,7 @@ for case in a.case or CASES:
     if case=='owned-job':assert state['waits']==1
     if case=='recovery':assert state['delays']==1 and get(field(gpu,'gpu_private','epoch'),8)==4
     if case=='pending-create':assert state['creates']==1 and state['requests']==[enums['PVR_GPU_SERVICE_CLOSE']]
-    if case=='deadline':assert state['time']<=2020000 and get(field(q,'pvr_compute_queue','client_owed'))==1
+    if case=='deadline':assert state['time']<=2020000 and get(field(submitter,'pvr_compute_queue_client','client_owed'))==1
     rows.append({'case':case,'passed':True,**state})
 def invoke(name):
     u.reg_write(UC_ARM64_REG_SP,0x8001f000);u.reg_write(UC_ARM64_REG_LR,0x80000000)

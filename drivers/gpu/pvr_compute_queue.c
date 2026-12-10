@@ -26,29 +26,42 @@ enum { CONTEXT, STATE, CONTROL, RING, VM, TIMELINE };
 int pvr_compute_queue_client_view(struct pvr_compute_queue *q, unsigned client,
     struct pvr_compute_queue_client_view *out)
 {
-    if (!q || !out || client >= GPU_QUEUE_CLIENTS) return 0;
-    if (!client) {
-        if (!q->completions) return 0;
-        *out = (struct pvr_compute_queue_client_view){q->completions, &q->slot_state,
-            &q->client_owed, &q->application_sequence, &q->not_after, &q->slot};
-        return 1;
-    }
-    if (!q->peer.completions) return 0;
-    *out = (struct pvr_compute_queue_client_view){q->peer.completions, &q->peer.slot_state,
-        &q->peer.client_owed, &q->peer.sequence, &q->peer.not_after, &q->peer.slot};
+    if (!q || !out || client >= q->client_count) return 0;
+    struct pvr_compute_queue_client *c = &q->clients[client];
+    if (!c->completions) return 0;
+    *out = (struct pvr_compute_queue_client_view){c->completions, &c->slot_state,
+        &c->client_owed, &c->sequence, &c->not_after, &c->slot};
     return 1;
 }
 int pvr_compute_queue_clients_idle(struct pvr_compute_queue *q)
 {
-    if (!q) return 0;
-    for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i) {
-        struct pvr_compute_queue_client_view v;
-        if (!pvr_compute_queue_client_view(q, i, &v)) { if (!i) return 0; continue; }
-        unsigned s = atomic_load(v.slot_state);
-        if ((s != PVR_COMPUTE_QUEUE_IDLE && s != PVR_COMPUTE_QUEUE_CLOSED) ||
-            atomic_load(v.client_owed) || uxQueueMessagesWaiting(v.completions)) return 0;
+    if (!q || !q->client_count) return 0;
+    for (unsigned i = 0; i < q->client_count; ++i) {
+        const struct pvr_compute_queue_client *c = &q->clients[i];
+        unsigned state = atomic_load(&c->slot_state);
+        if ((state != PVR_COMPUTE_QUEUE_IDLE && state != PVR_COMPUTE_QUEUE_CLOSED) ||
+            atomic_load(&c->client_owed) || !c->completions || uxQueueMessagesWaiting(c->completions)) return 0;
     }
     return 1;
+}
+static int client_in_state(const struct pvr_compute_queue *q, unsigned state)
+{
+    for (unsigned i = 0; i < q->client_count; ++i)
+        if (atomic_load(&q->clients[i].slot_state) == state) return 1;
+    return 0;
+}
+int pvr_compute_queue_clients_closed(const struct pvr_compute_queue *q)
+{
+    if (!q || !q->client_count) return 0;
+    for (unsigned i = 0; i < q->client_count; ++i)
+        if (atomic_load(&q->clients[i].slot_state) != PVR_COMPUTE_QUEUE_CLOSED) return 0;
+    return 1;
+}
+int pvr_compute_queue_clients_owed(const struct pvr_compute_queue *q)
+{
+    for (unsigned i = 0; i < q->client_count; ++i)
+        if (atomic_load(&q->clients[i].client_owed)) return 1;
+    return 0;
 }
 
 /* ---- Shared ring I/O, barriers, cache maintenance, staging, and faults ---- */
@@ -269,14 +282,14 @@ int pvr_compute_fast_lock(struct pvr_compute_queue *q)
 static void notify_waiters(struct pvr_compute_queue *q)
 {
     uint32_t completed = atomic_load_explicit(&q->fast.completed, memory_order_acquire);
-    for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i) {
-        if (atomic_exchange_explicit(&q->fast.lock_waiter[i], 0, memory_order_acq_rel))
-            xTaskNotifyGiveIndexed(q->fast.task[i], PVR_COMPUTE_FAST_NOTIFY);
-        unsigned target = atomic_load_explicit(&q->fast.waiter[i], memory_order_acquire);
+    for (unsigned i = 0; i < q->client_count; ++i) {
+        if (atomic_exchange_explicit(&q->clients[i].lock_waiter, 0, memory_order_acq_rel))
+            xTaskNotifyGiveIndexed(q->clients[i].task, PVR_COMPUTE_FAST_NOTIFY);
+        unsigned target = atomic_load_explicit(&q->clients[i].waiter, memory_order_acquire);
         if (target && ((target <= completed && !atomic_load(&q->fast.irq_error)) ||
-                target <= atomic_load_explicit(&q->fast.fault_through[i], memory_order_acquire)) &&
-            atomic_compare_exchange_strong(&q->fast.waiter[i], &target, 0))
-            xTaskNotifyGiveIndexed(q->fast.task[i], PVR_COMPUTE_FAST_NOTIFY);
+                target <= atomic_load_explicit(&q->clients[i].fault_through, memory_order_acquire)) &&
+            atomic_compare_exchange_strong(&q->clients[i].waiter, &target, 0))
+            xTaskNotifyGiveIndexed(q->clients[i].task, PVR_COMPUTE_FAST_NOTIFY);
     }
 }
 void pvr_compute_fast_unlock(struct pvr_compute_queue *q)
@@ -291,9 +304,9 @@ void pvr_compute_fast_unlock(struct pvr_compute_queue *q)
     if (atomic_exchange_explicit(&q->owner_waiting, 0, memory_order_acq_rel))
         xTaskNotifyGive(q->service->worker);
     unsigned waiting = 0;
-    for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i)
-        waiting |= atomic_load_explicit(&q->fast.lock_waiter[i], memory_order_seq_cst) |
-            atomic_load_explicit(&q->fast.waiter[i], memory_order_seq_cst);
+    for (unsigned i = 0; i < q->client_count; ++i)
+        waiting |= atomic_load_explicit(&q->clients[i].lock_waiter, memory_order_seq_cst) |
+            atomic_load_explicit(&q->clients[i].waiter, memory_order_seq_cst);
     if (waiting) { taskENTER_CRITICAL(); notify_waiters(q); taskEXIT_CRITICAL(); }
     if (atomic_load_explicit(&q->lifecycle_waiting, memory_order_acquire))
         pvr_gpu_service_notify_clients(q->service);
@@ -301,7 +314,7 @@ void pvr_compute_fast_unlock(struct pvr_compute_queue *q)
     notify_waiters(q);
 #endif
 }
-unsigned pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
+uint32_t pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
 #ifdef SUNSTONE_GPU_FAST_TIMING
     , uint64_t irq_counter
 #endif
@@ -338,21 +351,17 @@ unsigned pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
          * completed): seq_cst on both sides, as in pvr_compute_fast_unlock. */
         atomic_store_explicit(&q->fast.completed, value, memory_order_seq_cst);
     }
-    unsigned mask = 0;
-    for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i) {
-        unsigned target = atomic_load_explicit(&q->fast.waiter[i], memory_order_seq_cst);
-        if (target && target <= value && atomic_compare_exchange_strong_explicit(
-                &q->fast.waiter[i], &target, 0, memory_order_acq_rel, memory_order_relaxed))
-            mask |= 1u << i;
-    }
-    return mask;
+    return value;
 }
-void pvr_compute_fast_notify_mask(struct pvr_compute_queue *q, unsigned mask, BaseType_t *woken)
+void pvr_compute_fast_notify_completed(struct pvr_compute_queue *q, uint32_t completed, BaseType_t *woken)
 {
-    for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i) {
-        if (!(mask & (1u << i))) continue;
-        if (woken) vTaskNotifyGiveIndexedFromISR(q->fast.task[i], PVR_COMPUTE_FAST_NOTIFY, woken);
-        else xTaskNotifyGiveIndexed(q->fast.task[i], PVR_COMPUTE_FAST_NOTIFY);
+    for (unsigned i = 0; i < q->client_count; ++i) {
+        struct pvr_compute_queue_client *c = &q->clients[i];
+        unsigned target = atomic_load_explicit(&c->waiter, memory_order_seq_cst);
+        if (!target || target > completed || !atomic_compare_exchange_strong_explicit(
+                &c->waiter, &target, 0, memory_order_acq_rel, memory_order_relaxed)) continue;
+        if (woken) vTaskNotifyGiveIndexedFromISR(c->task, PVR_COMPUTE_FAST_NOTIFY, woken);
+        else xTaskNotifyGiveIndexed(c->task, PVR_COMPUTE_FAST_NOTIFY);
     }
 }
 void pvr_compute_fast_snapshot(struct pvr_compute_queue *q, BaseType_t *woken
@@ -361,12 +370,12 @@ void pvr_compute_fast_snapshot(struct pvr_compute_queue *q, BaseType_t *woken
 #endif
     )
 {
-    unsigned mask = pvr_compute_fast_snapshot_locked(q
+    uint32_t completed = pvr_compute_fast_snapshot_locked(q
 #ifdef SUNSTONE_GPU_FAST_TIMING
         , irq_counter
 #endif
         );
-    if (mask) pvr_compute_fast_notify_mask(q, mask, woken);
+    if (completed) pvr_compute_fast_notify_completed(q, completed, woken);
 }
 void pvr_compute_fast_ready(struct pvr_compute_queue *q)
 {
@@ -374,7 +383,6 @@ void pvr_compute_fast_ready(struct pvr_compute_queue *q)
     if (c->job_kick) q->service->queue.direct = (struct pvr_ccb_direct){
         c->resources[PVR_FW_HOST_CONTROL].storage.cpu, c->resources[PVR_FW_HOST_COMMANDS].storage.cpu,
         c->resources[PVR_FW_RETURNS].storage.cpu, c->job_kick, c->context};
-    q->fast.task[0] = q->service->clients[0].task; q->fast.task[1] = q->peer.task;
     atomic_store_explicit(&q->fast.submitted, q->timeline_serial, memory_order_release);
     atomic_store_explicit(&q->fast.completed, q->timeline_serial, memory_order_release);
 #ifdef SUNSTONE_A733_OS
@@ -458,7 +466,7 @@ static int submit_one_locked(struct pvr_compute_queue *q, unsigned client, const
     (void)pvr_compute_queue_client_view(q, client, &v);
     atomic_store(v.sequence, job->sequence);
     if (!atomic_fetch_add(v.client_owed, 1))
-        atomic_store_explicit(&q->fast.pending[client], serial, memory_order_release);
+        atomic_store_explicit(&q->clients[client].pending, serial, memory_order_release);
     atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_TAKEN);
     *fence = serial;
 #ifdef SUNSTONE_A733_OS
@@ -521,7 +529,7 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
 {
     if (!pvr_compute_fast_lock(q)) return GPU_QUEUE_BUSY;
     if (atomic_load(&q->lost)) { pvr_compute_fast_unlock(q); return GPU_QUEUE_FAULT; }
-    const uint32_t pending = atomic_load_explicit(&q->fast.pending[client], memory_order_relaxed);
+    const uint32_t pending = atomic_load_explicit(&q->clients[client].pending, memory_order_relaxed);
     const uint32_t target = serial ? serial : pending;
     struct pvr_compute_fast_entry *e = NULL;
     if (target && q->fast.capacity) {
@@ -547,7 +555,7 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
     result = e->fault ? GPU_QUEUE_FAULT : GPU_QUEUE_OK;
     *out = (struct gpu_queue_record){e->sequence, (uint16_t)result, (uint16_t)e->fault, duration, 0};
 #ifdef SUNSTONE_GPU_FAST_TIMING
-    atomic_store_explicit(&q->fast.last_irq[client], e->fault ? 0 :
+    atomic_store_explicit(&q->clients[client].last_irq, e->fault ? 0 :
         atomic_load_explicit(&e->irq_counter, memory_order_relaxed),
         memory_order_release);
 #endif
@@ -567,7 +575,7 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
                     next = entry->serial;
             }
         }
-        atomic_store_explicit(&q->fast.pending[client], next, memory_order_release);
+        atomic_store_explicit(&q->clients[client].pending, next, memory_order_release);
     }
     if (atomic_fetch_sub(v.client_owed, 1) == 1)
         atomic_store(v.slot_state, atomic_load(&q->fast.enabled) ? PVR_COMPUTE_QUEUE_IDLE : PVR_COMPUTE_QUEUE_CLOSED);
@@ -617,10 +625,6 @@ int pvr_compute_queue_bind(struct pvr_compute_queue *q, struct pvr_gpu_service *
     if (!q || !g || !c || !q->owner || q->phase || g->initialized || c->compute_queue || c->compute ||
         c->graphics || c->free_lists.count || xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
     q->service = g;
-    q->completions = xQueueCreateStatic(1, sizeof(struct gpu_queue_record), q->completion_storage, &q->completion_state);
-    if (!q->completions) return 0;
-    atomic_store(&q->slot_state, PVR_COMPUTE_QUEUE_CLOSED);
-    atomic_store(&q->peer.slot_state, PVR_COMPUTE_QUEUE_CLOSED);
     q->phase = PVR_COMPUTE_QUEUE_BOUND; c->compute_queue = q;
     return 1;
 }
@@ -739,20 +743,22 @@ static int drive_to_kick(struct pvr_compute_queue *q)
 static int take(struct pvr_compute_queue *q)
 {
     struct pvr_compute_queue_client_view v = {0};
-    unsigned selected = 2;
-    for (unsigned i = 0; i < 2; ++i) {
-        unsigned client = (q->next_client + i) % 2, state = PVR_COMPUTE_QUEUE_SUBMITTED;
-        if (!pvr_compute_queue_client_view(q, client, &v)) continue;
+    unsigned selected = q->client_count, client = q->next_client;
+    for (unsigned i = 0; i < q->client_count; ++i) {
+        unsigned state = PVR_COMPUTE_QUEUE_SUBMITTED;
+        unsigned index = client;
+        if (++client == q->client_count) client = 0;
+        if (!pvr_compute_queue_client_view(q, index, &v)) continue;
         if (q->held) {
             uint64_t end = atomic_load(v.not_after), now;
             if (!end || atomic_load(v.slot_state) != PVR_COMPUTE_QUEUE_SUBMITTED) continue;
             if (pvr_gpu_service_now(q->service, &now) != 1) return fault(q, GPU_QUEUE_SERVICE);
             if (now < end) continue;
         }
-        if (atomic_compare_exchange_strong(v.slot_state, &state, PVR_COMPUTE_QUEUE_TAKEN)) { selected = client; break; }
+        if (atomic_compare_exchange_strong(v.slot_state, &state, PVR_COMPUTE_QUEUE_TAKEN)) { selected = index; break; }
     }
-    if (selected == 2) return 0;
-    q->active_client = selected; q->next_client = (selected + 1) % 2;
+    if (selected == q->client_count) return 0;
+    q->active_client = selected; q->next_client = client;
     q->job = *v.slot; q->owed = 1; atomic_store(v.not_after, 0);
     q->crumb_pending = 1;
     sunstone_crumb(q->active_client ? SUNSTONE_CRUMB_GPU_PEER_SUBMIT : SUNSTONE_CRUMB_GPU_SUBMIT, q->job.sequence);
@@ -829,11 +835,10 @@ int pvr_compute_queue_poll(struct pvr_compute_queue *q)
         if (q->client.phase != PVR_CCCB_IDLE) return 0;
         q->phase = PVR_COMPUTE_QUEUE_READY;
         if (q->service->config.job_irq_ack) pvr_compute_fast_ready(q);
-        unsigned closed = PVR_COMPUTE_QUEUE_CLOSED;
-        (void)atomic_compare_exchange_strong(&q->slot_state, &closed, PVR_COMPUTE_QUEUE_IDLE);
-        closed = PVR_COMPUTE_QUEUE_CLOSED;
-        if (q->peer.completions)
-            (void)atomic_compare_exchange_strong(&q->peer.slot_state, &closed, PVR_COMPUTE_QUEUE_IDLE);
+        for (unsigned i = 0; i < q->client_count; ++i) {
+            unsigned closed = PVR_COMPUTE_QUEUE_CLOSED;
+            (void)atomic_compare_exchange_strong(&q->clients[i].slot_state, &closed, PVR_COMPUTE_QUEUE_IDLE);
+        }
         if (q->create_pending && !q->create_done) { q->owed = 1; return post(q, 0, GPU_QUEUE_OK, 0, 0); }
         return 1;
     }
@@ -861,8 +866,8 @@ void pvr_compute_queue_abort(struct pvr_compute_queue *q)
     q->phase = PVR_COMPUTE_QUEUE_FAILED;
     if (q->client.phase != PVR_CCCB_NEW) (void)pvr_cccb_abort(&q->client);
     atomic_store(&q->lost, 1); atomic_store(&q->recovering, 0);
-    if (q->service->config.job_irq_ack) for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i)
-        if (q->fast.task[i]) xTaskNotifyGiveIndexed(q->fast.task[i], PVR_COMPUTE_FAST_NOTIFY);
+    if (q->service->config.job_irq_ack) for (unsigned i = 0; i < q->client_count; ++i)
+        if (q->clients[i].task) xTaskNotifyGiveIndexed(q->clients[i].task, PVR_COMPUTE_FAST_NOTIFY);
 }
 #define REC_FAIL(code, val) do { pvr_gpu_crumb_fail(PVR_GPU_CRUMB_RECOVERY, (code), __LINE__, (val), PVR_GPU_CRUMB_HERE()); return 0; } while (0)
 int pvr_compute_queue_recovered(struct pvr_compute_queue *q)
@@ -888,10 +893,10 @@ int pvr_compute_queue_recovered(struct pvr_compute_queue *q)
             e->fault = guilty && e->serial != guilty ? GPU_QUEUE_RESET : q->error ? q->error : GPU_QUEUE_RESET;
         }
         q->fast.guilty = 0;
-        for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i) {
-            atomic_store_explicit(&q->fast.fault_through[i], q->timeline_serial, memory_order_seq_cst);
-            if (atomic_exchange_explicit(&q->fast.waiter[i], 0, memory_order_seq_cst) && q->fast.task[i])
-                xTaskNotifyGiveIndexed(q->fast.task[i], PVR_COMPUTE_FAST_NOTIFY);
+        for (unsigned i = 0; i < q->client_count; ++i) {
+            atomic_store_explicit(&q->clients[i].fault_through, q->timeline_serial, memory_order_seq_cst);
+            if (atomic_exchange_explicit(&q->clients[i].waiter, 0, memory_order_seq_cst) && q->clients[i].task)
+                xTaskNotifyGiveIndexed(q->clients[i].task, PVR_COMPUTE_FAST_NOTIFY);
         }
         atomic_store(&q->fast.irq_error, 0); atomic_store(&q->fast.fault_claimed, 0); q->owed = 0;
     } else if (q->owed) {
@@ -909,12 +914,11 @@ int pvr_compute_queue_close(struct pvr_compute_queue *q)
 {
     if (!q || q->phase != PVR_COMPUTE_QUEUE_READY || q->owed ||
         !pvr_compute_queue_clients_idle(q) || atomic_load(&q->lost)) return 0;
-    unsigned idle = PVR_COMPUTE_QUEUE_IDLE;
-    if (!atomic_compare_exchange_strong(&q->slot_state, &idle, PVR_COMPUTE_QUEUE_CLOSED)) return 0;
-    if (q->peer.completions) {
-        idle = PVR_COMPUTE_QUEUE_IDLE;
-        if (!atomic_compare_exchange_strong(&q->peer.slot_state, &idle, PVR_COMPUTE_QUEUE_CLOSED)) {
-            atomic_store(&q->slot_state, PVR_COMPUTE_QUEUE_IDLE); return 0;
+    for (unsigned i = 0; i < q->client_count; ++i) {
+        unsigned idle = PVR_COMPUTE_QUEUE_IDLE;
+        if (!atomic_compare_exchange_strong(&q->clients[i].slot_state, &idle, PVR_COMPUTE_QUEUE_CLOSED)) {
+            while (i) atomic_store(&q->clients[--i].slot_state, PVR_COMPUTE_QUEUE_IDLE);
+            return 0;
         }
     }
     if (q->service->config.job_irq_ack) pvr_compute_fast_seal(q);
@@ -926,7 +930,7 @@ int pvr_compute_queue_quiesce(struct pvr_compute_queue *q, uint32_t *abandoned)
         xTaskGetCurrentTaskHandle() != q->service->worker || atomic_load(&q->lost)) return -1;
     if (atomic_load(&q->recovering)) return 0;
     const int direct = q->service->config.job_irq_ack != NULL;
-    for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i) {
+    for (unsigned i = 0; i < q->client_count; ++i) {
         struct pvr_compute_queue_client_view v;
         if (!pvr_compute_queue_client_view(q, i, &v)) continue;
         if (direct) {
@@ -958,7 +962,7 @@ int pvr_compute_queue_deadline(const struct pvr_compute_queue *q, uint64_t *out)
         return 1;
     }
     uint64_t end = UINT64_MAX;
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned i = 0; i < q->client_count; ++i) {
         struct pvr_compute_queue_client_view v;
         if (pvr_compute_queue_client_view((struct pvr_compute_queue *)q, i, &v) &&
             atomic_load(v.slot_state) == PVR_COMPUTE_QUEUE_SUBMITTED) {
@@ -974,8 +978,7 @@ int pvr_compute_queue_submitting(const struct pvr_compute_queue *q)
 {
     return q && (q->phase == PVR_COMPUTE_QUEUE_PUBLISHED || q->phase == PVR_COMPUTE_QUEUE_FORMAT ||
         (q->phase == PVR_COMPUTE_QUEUE_READY && !q->held &&
-         (atomic_load(&q->slot_state) == PVR_COMPUTE_QUEUE_SUBMITTED ||
-          (q->peer.completions && atomic_load(&q->peer.slot_state) == PVR_COMPUTE_QUEUE_SUBMITTED))));
+         client_in_state(q, PVR_COMPUTE_QUEUE_SUBMITTED)));
 }
 uint64_t pvr_compute_queue_progress(const struct pvr_compute_queue *q)
 {
@@ -986,9 +989,7 @@ int pvr_compute_queue_hold(struct pvr_compute_queue *q)
 {
     if (!q || atomic_load(&q->lost)) return 0;
     q->held = 1;
-    return q->phase == PVR_COMPUTE_QUEUE_READY &&
-        atomic_load(&q->slot_state) != PVR_COMPUTE_QUEUE_RESERVED &&
-        (!q->peer.completions || atomic_load(&q->peer.slot_state) != PVR_COMPUTE_QUEUE_RESERVED);
+    return q->phase == PVR_COMPUTE_QUEUE_READY && !client_in_state(q, PVR_COMPUTE_QUEUE_RESERVED);
 }
 int pvr_compute_queue_release(struct pvr_compute_queue *q)
 { if (!q || !q->held || atomic_load(&q->lost)) return 0; q->held = 0; return 1; }

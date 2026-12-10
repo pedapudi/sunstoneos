@@ -29,21 +29,13 @@ struct pvr_compute_fast_entry {
 struct pvr_compute_fast {
     /* Task-only transport lock. ISR never acquires it. */
     atomic_uint locked, enabled, submitted, completed, irq_error, fault_claimed;
-    atomic_uint waiter[GPU_QUEUE_CLIENTS];
-    atomic_uint lock_waiter[GPU_QUEUE_CLIENTS];
-    atomic_uint pending[GPU_QUEUE_CLIENTS];
-    atomic_uint fault_through[GPU_QUEUE_CLIENTS];
 #ifdef SUNSTONE_A733_OS
     atomic_uint_fast64_t armed_deadline;
-#endif
-#ifdef SUNSTONE_GPU_FAST_TIMING
-    atomic_uint_fast64_t last_irq[GPU_QUEUE_CLIENTS], last_wake[GPU_QUEUE_CLIENTS];
 #endif
     uint32_t fault_observed, fault_submitted, fault_line;
     /* The serial whose deadline expired, or 0. Recovery fails this job with the
      * latched error and every other job in flight with GPU_QUEUE_RESET. */
     uint32_t guilty;
-    TaskHandle_t task[GPU_QUEUE_CLIENTS]; /* Immutable after CREATE. */
     struct pvr_compute_fast_entry *entry;
     unsigned capacity, head, used;
     uint64_t last_now;
@@ -57,13 +49,13 @@ int pvr_compute_fast_lock(struct pvr_compute_queue *);
 void pvr_compute_fast_unlock(struct pvr_compute_queue *);
 /* Called only after device IRQ acknowledgement completed. The ISR variant
  * uses FromISR notification APIs; neither operation takes the transport lock. */
-/* Caller holds pvr_gpu_service_irq_lock; returns bitmask of clients to wake. */
-unsigned pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *
+/* Caller holds pvr_gpu_service_irq_lock. Returns the observed completion frontier. */
+uint32_t pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *
 #ifdef SUNSTONE_GPU_FAST_TIMING
     ,uint64_t irq_counter
 #endif
     );
-void pvr_compute_fast_notify_mask(struct pvr_compute_queue *, unsigned mask, BaseType_t *woken);
+void pvr_compute_fast_notify_completed(struct pvr_compute_queue *, uint32_t completed, BaseType_t *woken);
 void pvr_compute_fast_snapshot(struct pvr_compute_queue *, BaseType_t *woken
 #ifdef SUNSTONE_GPU_FAST_TIMING
     ,uint64_t irq_counter
