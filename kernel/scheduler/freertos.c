@@ -804,7 +804,7 @@ static void ssKernelSlotInitialize(void *opaque, unsigned slot, uint64_t incarna
                         incarnation, creation->owner, (unsigned)t->uxPriority,
                         (uint64_t)t->uxCoreAffinityMask);
 }
-static bool ssKernelAddTask(TCB_t *t)
+static bool ssKernelAddTask(TCB_t *t, const void *const *requested_space)
 {
     ssKernelInitialize();
     t->uxOwnerSlot = SS_KERNEL_NO_SLOT;
@@ -846,7 +846,12 @@ static bool ssKernelAddTask(TCB_t *t)
         t->uxTCBNumber = uxTaskNumber;
 #endif
         portSETUP_TCB(t);
+#ifdef SUNSTONE_OS_SPACE_H
+        os_space_assign(ssKernelSelf(), t, requested_space);
+#else
+        (void)requested_space;
         traceTASK_CREATE(t);
+#endif
         tracePOST_MOVED_TASK_TO_READY_STATE(t);
     }
     ssKernelAdminExit();
@@ -925,12 +930,35 @@ bool ss_kernel_account_metadata(unsigned slot, uint64_t incarnation, unsigned *p
 
 /* Upstream construction initializes TLS, allocation ownership and the port
  * frame. Its destructor also handles admission failure before slot ownership. */
-static bool ssKernelAdmitTask(TCB_t *task)
+static bool ssKernelAdmitInSpace(TCB_t *task, const void *const *space)
 {
-    if (ssKernelAddTask(task)) return true;
+    if (ssKernelAddTask(task,space)) return true;
     prvDeleteTCB(task);
     return false;
 }
+static bool ssKernelAdmitTask(TCB_t *task)
+{
+    return ssKernelAdmitInSpace(task,NULL);
+}
+#ifdef SUNSTONE_OS_SPACE_H
+/* The explicit tag and affinity travel with this construction. Allocations
+ * can sleep or migrate before the scheduler commits the task to its owner. */
+TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t entry,const char *name,uint32_t stack_words,
+    void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *tcb,UBaseType_t affinity)
+{
+    if (!ssKernelStaticAvailable(tcb)) return NULL;
+    TaskHandle_t handle=NULL;
+    TCB_t *task=prvCreateStaticTask(entry,name,stack_words,arg,priority,stack,tcb,&handle);
+    if (!task) return NULL;
+    task->uxCoreAffinityMask=affinity;
+    return ssKernelAdmitInSpace(task,&space) ? handle : NULL;
+}
+TaskHandle_t os_task_create_static(const void *space,TaskFunction_t entry,const char *name,uint32_t stack_words,
+    void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *tcb)
+{
+    return os_task_create_static_affinity_set(space,entry,name,stack_words,arg,priority,stack,tcb,os_space_affinity(space));
+}
+#endif
 static void ssKernelControlDrain(void);
 static void ssKernelPullServe(unsigned);
 static uint64_t ssKernelPullTargets(struct ssKernelCPU *, unsigned);
