@@ -38,6 +38,10 @@ def main():
     source = (ROOT / 'platform/qemu-smp/link.ld').read_text()
     source = source.replace('    /DISCARD/', '''    __heap_end = .;
     .device_pool (NOLOAD) : ALIGN(4096) {
+        __device_pool_records_start = .;
+        . += 2097152 / 4096 * __a733_device_record_size;
+        __device_pool_records_end = .;
+        . = ALIGN(4096);
         __device_pool_start = .; . += 2097152; __device_pool_end = .;
     } > RAM
     ASSERT(__device_pool_end <= 0x41f00000, "pool exceeds image reservation")

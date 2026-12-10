@@ -101,7 +101,9 @@ def main():
                     '-no-pie', '-DPREPARED_POOLS', f'-DPOOL_START={start:#x}', f'-DPOOL_END={end:#x}', *extra,
                     'checks/memory-reservations-local.c', 'platform/a733/memory_reservations.c',
                     'platform/a733/memory_uncached.c'] + runtime + ['-o', str(local)] +
-                    [f'-Wl,--defsym={k}={v:#x}' for k, v in symbols.items()])
+                    [f'-Wl,--defsym={k}={v:#x}' for k, v in symbols.items()] + [
+                    '-Wl,--defsym=__device_pool_records_start=fixture_wb_records',
+                    '-Wl,--defsym=__device_pool_records_end=fixture_wb_records+' + str((end - start) // 4096 * 40)])
                 text = run('local-' + name, [str(local)])
                 counts = dict(item.split('=') for item in text.split('\n')[0].split()[1:])
                 assert int(counts['total']) == expected, counts
@@ -139,6 +141,8 @@ monitor_entry: ret
 .section .bss,"aw",@nobits
 .balign 4096
 .skip 8192
+.globl __a733_device_record_size
+.set __a733_device_record_size, 40
 ''')
             obj = out / 'layout.o'
             run('layout-compile', [clang, '--target=aarch64-none-elf', '-c', str(fixture), '-o', str(obj)])
@@ -175,6 +179,10 @@ monitor_entry: ret
                 assert start >= reserved_symbols['__heap_end'] and end <= 0x41f00000
                 assert reserved_sections.pop('.device_pool')['type'] == 'SHT_NOBITS'
                 assert reserved_sections == old_sections, 'existing allocated sections changed'
+                records_start = reserved_symbols['__device_pool_records_start']
+                records_end = reserved_symbols['__device_pool_records_end']
+                assert reserved_symbols['__heap_end'] <= records_start <= records_end <= start
+                assert records_end - records_start == 65536 // 4096 * 40
                 assert 'complete pages' in link('partial-page', current, 4097, success=False)
                 link('larger-reserved', current, larger)
                 _, larger_symbols, _ = elf(out / 'larger-reserved.elf')

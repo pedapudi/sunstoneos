@@ -10,17 +10,29 @@ static struct device_memory_pool boot_pool;
 static struct device_memory_allocation boot_pool_records[(A733_DEVICE_WB_END - A733_DEVICE_WB_START) / DEVICE_MEMORY_PAGE];
 #elif defined(SUNSTONE_CAMERA_EXTERNAL_POOL)
 static struct device_memory_allocation boot_pool_records[(A733_CAMERA_POOL_END - A733_CAMERA_POOL_START) / DEVICE_MEMORY_PAGE];
+#elif defined(SUNSTONE_NPU_LARGE_GRAPH)
+static struct device_memory_allocation boot_pool_records[(A733_NPU_GRAPH_POOL_END - A733_NPU_GRAPH_POOL_START) / DEVICE_MEMORY_PAGE];
 #else
-/* A local WB reservation is inside the image and ends before the session.
- * One record per page covers any reservation within that interval. */
-static struct device_memory_allocation boot_pool_records[(0x41f00000u - 0x41000000u) / DEVICE_MEMORY_PAGE];
+extern struct device_memory_allocation __device_pool_records_start[];
+extern unsigned char __device_pool_records_end[];
 #endif
+
 static int init_pool(uintptr_t start, uintptr_t end, enum device_memory_class memory_class)
 {
     const size_t count = device_memory_record_count(end - start);
-    return count <= sizeof(boot_pool_records) / sizeof(boot_pool_records[0]) &&
-        device_memory_pool_init_typed(&boot_pool, start, start, end - start, memory_class,
-                                      DEVICE_MEMORY_WRITE_BACK, boot_pool_records, count);
+#if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY) || defined(SUNSTONE_CAMERA_EXTERNAL_POOL) || defined(SUNSTONE_NPU_LARGE_GRAPH)
+    if (count != sizeof(boot_pool_records) / sizeof(boot_pool_records[0])) return 0;
+    struct device_memory_allocation *records = boot_pool_records;
+#else
+    __asm__(".global __a733_device_record_size\n"
+            ".set __a733_device_record_size, %c0" : : "i"(sizeof(struct device_memory_allocation)));
+    struct device_memory_allocation *records = __device_pool_records_start;
+    uintptr_t records_start = (uintptr_t)records, records_end = (uintptr_t)__device_pool_records_end;
+    if (records_end < records_start || records_end - records_start != count * sizeof(*records))
+        return 0;
+#endif
+    return device_memory_pool_init_typed(&boot_pool, start, start, end - start, memory_class,
+                                      DEVICE_MEMORY_WRITE_BACK, records, count);
 }
 
 #if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)

@@ -54,6 +54,13 @@ SECTIONS {
     __heap_end = .;
     /* An absent pool preserves the previous image extent and section layout. */
     .device_pool (DEFINED(__npu_large_graph) ? 0x41600000 : .) (NOLOAD) : {
+        /* The allocator never reads an unissued record. Its metadata stays in
+         * privileged WB RAM alongside, but outside, the DMA backing. */
+        . = DEFINED(__a733_device_record_size) && DEFINED(__device_pool_size) && __device_pool_size ? ALIGN(8) : .;
+        __device_pool_records_start = .;
+        . += DEFINED(__a733_device_record_size) && DEFINED(__device_pool_size) ?
+             (__device_pool_size / 4096) * __a733_device_record_size : 0;
+        __device_pool_records_end = .;
         . = DEFINED(__device_pool_size) && __device_pool_size ? ALIGN(4096) : .;
         __device_pool_start = .;
         . += DEFINED(__device_pool_size) ? __device_pool_size : 0;
