@@ -18,6 +18,9 @@ struct os_obs_scan {
     bool cpu0_idle_valid;
 };
 struct os_obs_view *os_obs_view_open(const char *command, const char *path_filter);
+/* Use the single-record cursor even for a periodic command. Select it before
+ * the first sample to compare inventory strategies on the same workload. */
+void os_obs_view_use_cursor(struct os_obs_view *);
 void os_obs_view_begin(struct os_obs_view *);
 /* Supply the shell clock to evaluate published freshness deadlines. */
 void os_obs_view_now(struct os_obs_view *, uint64_t now_us);

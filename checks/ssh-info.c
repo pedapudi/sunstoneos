@@ -36,7 +36,8 @@ size_t ssh_cmd_write(struct ssh_cmd *cmd, const void *s, size_t n)
     return 1;
 }
 size_t ssh_cmd_write_err(struct ssh_cmd *cmd, const void *s, size_t n) { return ssh_cmd_write(cmd, s, n); }
-void os_obs_directory_lock(void) {}
+static unsigned directory_locks;
+void os_obs_directory_lock(void) { ++directory_locks; }
 void os_obs_directory_unlock(void) {}
 const char *os_obs_app_name(void) { return "robot"; }
 bool os_obs_app_lifetime_ended(void) { return false; }
@@ -159,9 +160,8 @@ static void status(void)
     assert(strstr(cmd.output,"usage:"));
 }
 
-static void sample(struct os_obs_view *v, char *out, size_t capacity)
+static void drain(struct os_obs_view *v, char *out, size_t capacity)
 {
-    os_obs_view_begin(v);
     out[0] = 0;
     const char *line;
     size_t len, used=0;
@@ -173,6 +173,12 @@ static void sample(struct os_obs_view *v, char *out, size_t capacity)
         out[used] = 0;
     }
     assert(rc==0);
+}
+
+static void sample(struct os_obs_view *v, char *out, size_t capacity)
+{
+    os_obs_view_begin(v);
+    drain(v,out,capacity);
 }
 
 static void rates(void)
@@ -192,10 +198,13 @@ static void rates(void)
     set(&irq,100,(struct ss_obs_value[]){VALUE(5),VALUE(8)},2);
 
     struct os_obs_view *slow=os_obs_view_open("top",NULL), *fast=os_obs_view_open("top",NULL);
-    assert(slow && fast);
-    char a[4096], b[4096];
+    struct os_obs_view *stream=os_obs_view_open("top",NULL);
+    assert(slow && fast && stream);
+    os_obs_view_use_cursor(stream);
+    char a[4096], b[4096], streamed[4096];
+    sample(stream,streamed,sizeof streamed);
     sample(slow,a,sizeof a);
-    assert(!*a);
+    assert(!*a && !*streamed);
     set(&cpu,150,&VALUE(55),1);
     set(&task,150,&VALUE(15),1);
     sample(fast,b,sizeof b);
@@ -203,8 +212,14 @@ static void rates(void)
     set(&cpu,200,&VALUE(55),1);
     set(&task,200,&VALUE(30),1);
     set(&irq,200,(struct ss_obs_value[]){VALUE(7),VALUE(9)},2);
+    unsigned before=directory_locks;
     sample(slow,a,sizeof a);
     sample(fast,b,sizeof b);
+    assert(directory_locks==before);
+    sample(stream,streamed,sizeof streamed);
+    /* Each streamed object requires an enumeration lock and a pin, plus one
+     * end-of-class scan for each of the three classes. */
+    assert(directory_locks-before==9 && !strcmp(a,streamed));
     assert(strstr(a,"cpu/0 busy=75.0%") && strstr(a,"task/4 cpu=20.0%"));
     assert(strstr(b,"cpu/0 busy=100.0%") && strstr(b,"task/4 cpu=30.0%"));
     assert(strstr(a,"irq/1/27 interval_count=1 cpu=2.0%"));
@@ -216,15 +231,18 @@ static void rates(void)
     set(&irq,300,(struct ss_obs_value[]){VALUE(7),VALUE(9)},2);
     sample(slow,a,sizeof a);
     assert(strstr(a,"task/4 cpu=unavailable") && !strstr(a,"irq/1/27"));
+    os_obs_view_begin(fast);
     ss_obs_retire(&task);
     declare(&task,"task/4",&running,1);
     set(&task,500,&VALUE(110),1);
+    drain(fast,b,sizeof b);
+    assert(!strstr(b,"task/4"));
     sample(fast,b,sizeof b);
     assert(strstr(b,"task/4 cpu=unavailable"));
     set(&task,UINT64_MAX,&VALUE(UINT64_MAX/2),1);
     sample(fast,b,sizeof b);
     assert(strstr(b,"task/4 cpu=50.0%"));
-    os_obs_view_close(slow); os_obs_view_close(fast);
+    os_obs_view_close(slow); os_obs_view_close(fast); os_obs_view_close(stream);
     struct ssh_cmd cmd=COMMAND("top","-i","0.000015","-n","3","task/4");
     run(&cmd,0);
     assert(cmd.now==45);
