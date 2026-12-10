@@ -41,11 +41,21 @@ static unsigned refused(const unsigned char *p, uint64_t bytes, size_t at, unsig
 
 int main(int argc, char **argv)
 {
-    CHECK(argc == 2);
+    CHECK(argc == 2 || argc == 3);
     uint64_t bytes;
     unsigned char *p = load(argv[1], &bytes);
     struct pvr_replay_package r;
     CHECK(pvr_replay_parse(p, bytes, &r));
+    if (argc == 3) {
+        uint64_t other_bytes;
+        unsigned char *other = load(argv[2], &other_bytes);
+        struct pvr_replay_package s;
+        CHECK(pvr_replay_parse(other, other_bytes, &s));
+        CHECK(!memcmp(r.geometry, s.geometry, sizeof(r.geometry)));
+        CHECK(!memcmp(r.partial_render, s.partial_render, sizeof(r.partial_render)));
+        CHECK(!memcmp(r.fragment, s.fragment, sizeof(r.fragment)));
+        free(other);
+    }
     CHECK(r.end <= ((bytes + 4095) & ~UINT64_C(4095)));
     /* A package cut inside its last buffer is refused. */
     struct pvr_replay_package cut;
@@ -126,8 +136,8 @@ int main(int argc, char **argv)
 
     /* Refusals: identity, layout, overlap, kernel fields, image and lists. */
     unsigned mutants = 0;
-    const size_t rec = PVR_REPLAY_HEADER_BYTES;
-    mutants += refused(p, bytes, 8, 4, 2);                                     /* version */
+    const size_t rec = pvr_get32(p + 12);
+    mutants += refused(p, bytes, 8, 4, 3);                                     /* version */
     mutants += refused(p, bytes, 16, 4, 0);                                    /* no buffers */
     mutants += refused(p, bytes, 20, 4, r.buffers);                            /* image buffer */
     mutants += refused(p, bytes, 28, 4, 4 * r.width - 4);                      /* row pitch */
@@ -138,9 +148,15 @@ int main(int argc, char **argv)
     mutants += refused(p, bytes, 256, 8, r.global.address);                    /* lists overlap */
     mutants += refused(p, bytes, 280 + 96, 4, 4);                              /* samples */
     mutants += refused(p, bytes, 280 + 16, 8, 0x10);                           /* vheap outside */
-    mutants += refused(p, bytes, 416 + 4, 4, 0xc0000000u);                     /* kernel field */
-    mutants += refused(p, bytes, 416 + 84, 8, 1);                              /* kernel fence */
-    mutants += refused(p, bytes, 1008 + 4, 4, 1);                              /* kernel field */
+    if (pvr_get32(p + 8) == 1) {
+        mutants += refused(p, bytes, 416 + 4, 4, 0xc0000000u);                 /* kernel HWRT */
+        mutants += refused(p, bytes, 416 + 84, 8, 1);                          /* kernel fence */
+        mutants += refused(p, bytes, 1008 + 4, 4, 1);                          /* fragment HWRT */
+    } else {
+        mutants += refused(p, bytes, 416 + 4, 4, UINT32_MAX);                  /* stream overrun */
+        mutants += refused(p, bytes, 416 + 8, 4, 1);                           /* stream padding */
+        mutants += refused(p, bytes, 416 + 4 + 40, 4, 0);                      /* missing PR flag */
+    }
     mutants += refused(p, bytes, rec + 16, 8, pvr_replay_buffer_at(p, 0).offset + 4096); /* offset gap */
     mutants += refused(p, bytes, rec + 24, 4, 8);                              /* unknown flag */
     mutants += refused(p, bytes, rec + 28, 4, 1);                              /* reserved */

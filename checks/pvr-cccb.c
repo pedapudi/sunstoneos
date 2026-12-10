@@ -217,8 +217,10 @@ static void refusal_cases(void)
     assert(!pvr_cccb_init(&empty,&ops,&client,&queue,1024,1,100));
     assert(!memcmp(&empty,&copy,sizeof(empty)) && io==before);
 }
+#include "pvr-job-submit.inc"
+
 int main(void)
 {
-    reference_cases();session_cases();pressure_cases();failure_cases();refusal_cases();
-    puts("PASS GPU client commands: reference ring/KICK bytes, wrap, the eight-job session wrap, pressure, delayed return, KICK consumed without a return word, retained faults and atomic refusals");
+    reference_cases();session_cases();pressure_cases();failure_cases();refusal_cases();job_submit_cases();
+    puts("PASS GPU client commands: reference ring/KICK bytes, wrap, the eight-job session wrap, Mesa DM submissions and FENCE/UPDATE ordering, pressure, delayed return, KICK consumed without a return word, retained faults and atomic refusals");
 }

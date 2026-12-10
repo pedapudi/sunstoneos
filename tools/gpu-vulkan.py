@@ -9,7 +9,7 @@ the previous one in BUILD (default ~/.cache/sunstoneos/build/gpu-vulkan):
   record     Draw the scene of tools/gpu-vulkan/scene.h with Mesa's Vulkan
              driver on the DRM shim, recording every kernel-interface call
              (record.c) into BUILD/record/.
-  package    Decode the recording into BUILD/replay.bin, the board's input,
+  package    Pack the recorded Mesa streams into BUILD/replay.bin, the board's input,
              and BUILD/replay.json, its summary.
   reference  Render the same scene with llvmpipe into BUILD/reference.rgba.
   compare    Check an image (64 x 64 RGBA8, row 0 first) against the scene's
@@ -61,37 +61,13 @@ CTX_RENDER = 0
 JOB_GEOMETRY, JOB_FRAGMENT = 0, 1
 FRAG_PARTIAL_RENDER = 1 << 6
 
-# Firmware command layouts for BVNC 36.56.104.183: struct rogue_fwif_cmd_geom
-# (112 bytes) and rogue_fwif_cmd_frag (480 bytes) of the drm/imagination headers
-# pvr_rogue_fwif_client.h and pvr_rogue_fwif_shared.h. Each list is the field
-# order of the kernel's stream definitions (pvr_stream_defs.c) with the
-# fields this core's features select, which is also the order Mesa writes
-# them (vulkan/pvr_arch_job_render.c): (offset in the command, bytes).
-GEOM_BYTES, FRAG_BYTES, CASWITCH_BYTES = 112, 480, 184
-GEOM_FIELDS = [(16, 8), (24, 8), (44, 4), (48, 4), (56, 4), (68, 4)]
-FRAG_FIELDS = [(112, 8), (120, 8), (128, 8), (136, 8), (144, 8), (152, 8), (168, 192), (360, 8), (368, 24),
-               (416, 24), (20, 32), (16, 4), (52, 4), (56, 4), (60, 4), (68, 4), (76, 4), (84, 4), (88, 4),
-               (96, 4), (468, 4), (472, 4), (476, 4)]
-GEOM_FLAGS_AT, FRAG_FLAGS_AT = 80, 464
-# DRM job flags to firmware flags, as pvr_job.c converts them.
-GEOM_FLAG_MAP = {1 << 0: 1 << 0, 1 << 1: 1 << 1, 1 << 2: 1 << 3}
-FRAG_FLAG_MAP = {1 << 0: 1 << 3, 1 << 1: 1 << 7, 1 << 2: 1 << 8, 1 << 3: 1 << 26, 1 << 4: 1 << 19,
-                 1 << 5: 1 << 5, 1 << 7: 1 << 15}
-
-# Replay package (BUILD/replay.bin), little-endian. Header, then one record
-# per buffer object, then the buffer contents, each starting on a 4 KiB page.
-# The board maps every buffer at its recorded GPU address; its contents are
-# the snapshot taken just before the submission.
+CASWITCH_BYTES = 184
 MAGIC = b'SSVKRP01'
-# Header fields: magic, version, header bytes, buffer count, image buffer
-# index, image byte offset in that buffer, row pitch, width, height; render
-# context callstack address and the 23 words of its static state (struct
-# rogue_fwif_geom_registers_caswitch); global then local free list (GPU
-# address, initial, maximum and grow pages, grow threshold); the HWRT dataset
-# arguments (struct drm_pvr_ioctl_create_hwrt_dataset_args); the geometry,
-# partial-render fragment and fragment firmware commands. The board fills the
-# commands' HWRT data address and partial-render fence, as the kernel does.
-HEADER = struct.Struct('<8sIIIIIIII Q23Q Q4I Q4I 136s 112s 480s 480s')
+# Both package versions start with the same context, free-list and HWRT
+# arguments. Version 2 follows them with three (flags, Mesa stream) pairs.
+# Each stream carries its own byte length on this BVNC. Version 1 stored
+# finished firmware commands in that space.
+HEADER = struct.Struct('<8sIIIIIIII Q23Q Q4I Q4I 136s')
 BO_RECORD = struct.Struct('<QQQII')     # GPU address, bytes, package offset, DRM flags, 0
 PAGE = 4096
 
@@ -190,33 +166,6 @@ def calls(path):
             yield int(word), (int(rest[0]), bytes.fromhex(rest[1]))
 
 
-def decode_stream(stream, fields, size):
-    """Firmware command bytes from a drm/imagination command stream, as
-    pvr_stream_process() fills them; the stream must hold exactly the main
-    fields, because this core has none of the quirks of the extension headers."""
-    main_len, padding = struct.unpack_from('<II', stream)
-    if padding or main_len != len(stream):
-        raise SystemExit(f'stream of {len(stream)} bytes declares main length {main_len} and padding {padding}')
-    cmd, at = bytearray(size), 8
-    for offset, n in fields:
-        cmd[offset:offset + n] = stream[at:at + n]
-        at += n
-    if at != main_len:
-        raise SystemExit(f'stream holds {main_len} bytes; this core\'s fields take {at}')
-    return cmd
-
-
-def convert_flags(flags, table, allowed_extra=0):
-    out = 0
-    for bit in range(32):
-        if flags >> bit & 1:
-            if (1 << bit) in table:
-                out |= table[1 << bit]
-            elif not (allowed_extra >> bit & 1):
-                raise SystemExit(f'job flag bit {bit} has no firmware equivalent')
-    return out
-
-
 def package(build):
     """Decode BUILD/record into the replay package."""
     rec = build / 'record'
@@ -284,12 +233,10 @@ def package(build):
     caswitch = struct.unpack_from('<23Q', context['state'], 8)
     local, global_ = (free_lists[h] for h in hwrt['free_lists'])
 
-    geom_cmd = decode_stream(geom['stream'], GEOM_FIELDS, GEOM_BYTES)
-    struct.pack_into('<I', geom_cmd, GEOM_FLAGS_AT, convert_flags(geom['flags'], GEOM_FLAG_MAP))
-    pr_cmd = decode_stream(pr['stream'], FRAG_FIELDS, FRAG_BYTES)
-    struct.pack_into('<I', pr_cmd, FRAG_FLAGS_AT, convert_flags(pr['flags'], FRAG_FLAG_MAP, FRAG_PARTIAL_RENDER))
-    frag_cmd = decode_stream(frag['stream'], FRAG_FIELDS, FRAG_BYTES)
-    struct.pack_into('<I', frag_cmd, FRAG_FLAGS_AT, convert_flags(frag['flags'], FRAG_FLAG_MAP))
+    # The OS consumes the same bytes that the live winsys receives. The
+    # buffer table follows the last stream at the offset in the header.
+    streams = b''.join(struct.pack('<I', j['flags']) + j['stream'] for j in jobs)
+    header_end = HEADER.size + len(streams)
 
     snapshot = rec / 'snapshot-0'
     mapped = sorted(maps.items(), key=lambda m: m[1])
@@ -302,19 +249,19 @@ def package(build):
     image_bo, image_offset = image[0]
     image_index = [h for h, _ in mapped].index(image_bo)
 
-    header_bytes = HEADER.size + BO_RECORD.size * len(mapped)
+    header_bytes = header_end + BO_RECORD.size * len(mapped)
     at = -(-header_bytes // PAGE) * PAGE
     records, data = [], []
     for h, address in mapped:
         records.append(BO_RECORD.pack(address, bos[h]['bytes'], at, bos[h]['flags'], 0))
         data.append(contents[h])
         at += -(-bos[h]['bytes'] // PAGE) * PAGE
-    header = HEADER.pack(MAGIC, 1, HEADER.size, len(mapped), image_index, image_offset, SIZE * 4, SIZE, SIZE,
+    header = HEADER.pack(MAGIC, 2, header_end, len(mapped), image_index, image_offset, SIZE * 4, SIZE, SIZE,
                          context['callstack'], *caswitch,
                          *(free[k] for free in (global_, local)
                            for k in ('address', 'initial', 'maximum', 'grow', 'threshold')),
-                         hwrt['args'], bytes(geom_cmd), bytes(pr_cmd), bytes(frag_cmd))
-    blob = bytearray(header + b''.join(records))
+                         hwrt['args'])
+    blob = bytearray(header + streams + b''.join(records))
     for chunk in data:
         blob += bytes(-len(blob) % PAGE) + chunk
     blob += bytes(-len(blob) % PAGE)

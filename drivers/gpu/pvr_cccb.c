@@ -197,7 +197,10 @@ enum pvr_cccb_result pvr_cccb_try_kick_pair(struct pvr_cccb *g,struct pvr_cccb *
     const struct pvr_cccb_command *fragment,unsigned fragment_count,
     const uint32_t *cleanup,unsigned cleanups,uint64_t now,uint64_t deadline)
 {
-    if (!g || !f || g==f || g->queue!=f->queue || g->epoch!=f->epoch) return PVR_CCCB_INVALID;
+    /* A combined kick always names the two common contexts embedded in the
+     * same firmware render context (the fragment record starts at 152). */
+    if (!g || !f || g->queue!=f->queue || g->epoch!=f->epoch ||
+        (uint64_t)g->firmware_context+152 != f->firmware_context) return PVR_CCCB_INVALID;
     enum pvr_cccb_result r=stage_now(g,geometry,geometry_count,cleanup,cleanups,now,deadline);
     if (r!=PVR_CCCB_OK) return r;
     /* The partial-render fragment carries no cleanup records: the geometry

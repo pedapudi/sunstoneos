@@ -2,9 +2,6 @@
 
 /* HCI opcodes and events (Core 5.4 Vol 4 Part E 7). */
 #define OP_DISCONNECT 0x0406u
-#define OP_SET_FLOW 0x0c31u
-#define OP_HOST_BUFFER_SIZE 0x0c33u
-#define OP_HOST_COMPLETED 0x0c35u
 #define OP_LE_SET_EVENT_MASK 0x2001u
 #define OP_LE_READ_BUFFER_SIZE 0x2002u
 #define OP_LE_CREATE_CONNECTION 0x200du
@@ -40,7 +37,7 @@
 #define ATT_NOTIFICATION 0x1bu
 #define ATT_COMMAND 0x40u
 /* Setup steps, in order. */
-enum { SETUP_BUFFERS = 1, SETUP_HOST_BUFFERS, SETUP_FLOW, SETUP_EVENTS, SETUP_DONE };
+enum { SETUP_BUFFERS = 1, SETUP_EVENTS, SETUP_DONE };
 #define NO_LINK 0xffffffffu
 
 /* The drivers build freestanding, without the C library. */
@@ -73,7 +70,7 @@ static void link_reset(struct bt_le_link *l)
     l->connected=l->current=(struct bt_le_params){0};l->updates=l->params_changed=0;
     l->request=BT_LE_REQUEST_NONE;
     l->tx_head=l->tx_tail=l->large_used=l->small_used=l->unacked=0;
-    l->rx_used=l->rx_open=l->held=l->to_return=0;
+    l->rx_used=l->rx_open=l->skip=l->undecided=0;
     l->frames_in=l->frames_out=l->dropped=l->overflow=l->signal_replies=l->smp_replies=0;
 }
 int bt_le_init(struct bt_le *le,struct bt_hci *h,uint64_t command_timeout_us,void *links,size_t stride,unsigned count,
@@ -177,32 +174,14 @@ int bt_le_send(struct bt_le *le,unsigned i,unsigned cid,unsigned large,const uin
 
 /* --- received data ------------------------------------------------------------------------------------------------- */
 static unsigned free_bytes(const struct bt_le_link *l){return l->rx_capacity-l->rx_used;}
-/* Return kept packets while the store keeps room for the whole share beside the reserve: (share - held) x H bytes. */
-static void release(const struct bt_le *le,struct bt_le_link *l)
-{
-    while(l->held){
-        const unsigned open=l->held<=le->share?le->share-l->held+1u:0u; /* packets the share then lets in */
-        if((uint64_t)open*le->host_length+le->reserve>free_bytes(l))return;
-        --l->held;++l->to_return;
-    }
-}
 /* The oldest PDU, complete, leaves the store. */
 static void consume(const struct bt_le *le,struct bt_le_link *l)
 {
+    (void)le;
     const unsigned size=4u+le16(l->rx);
     for(unsigned k=size;k<l->rx_used;++k)l->rx[k-size]=l->rx[k];
     l->rx_used-=size;l->rx_open-=size;
-    release(le,l);
 }
-/* The incomplete PDU after the complete ones leaves the store. */
-static void discard_open(const struct bt_le *le,struct bt_le_link *l)
-{
-    l->rx_used=l->rx_open;
-    release(le,l);
-}
-/* Notifications and ATT commands are the PDUs that the protocol does not limit to one outstanding. */
-static int unbounded(unsigned cid,const uint8_t *payload,unsigned n)
-{return cid==BT_LE_CID_ATT&&n&&(payload[0]==ATT_NOTIFICATION||(payload[0]&ATT_COMMAND));}
 static int signal_frame(struct bt_le *le,unsigned i,const uint8_t *p,unsigned n)
 {
     struct bt_le_link *l=at(le,i);
@@ -247,9 +226,28 @@ static void answer(struct bt_le *le,unsigned i)
         consume(le,l);
     }
 }
-/* One ACL packet of link i. A PDU starts with PB 0b10 and continues with 0b01; its L2CAP header gives its length. A
- * packet within the link's share always fits; one beyond it is kept only for a bounded PDU with room. A packet that is
- * not kept goes back to the controller at once. */
+/* Whether a PDU of `length` bytes on cid, whose first payload byte is `first`, may enter the store: a bounded kind
+ * whenever it fits, an unbounded one only if the store keeps the bounded kinds' room, BT_LE_BOUNDED x (P + 4) bytes,
+ * beside it. `stored` bytes of it are in the store already. */
+static int admit(const struct bt_le *le,const struct bt_le_link *l,unsigned cid,unsigned length,uint8_t first,
+                 unsigned stored)
+{
+    const unsigned need=length+4u-stored;
+    const int open=cid==BT_LE_CID_ATT&&(first==ATT_NOTIFICATION||(first&ATT_COMMAND));
+    const int other=cid!=BT_LE_CID_ATT&&cid!=BT_LE_CID_SIGNAL&&cid!=BT_LE_CID_SMP;
+    const unsigned keep=open||other?BT_LE_BOUNDED*(le->pdu_max+4u):0u;
+    return (uint64_t)need+keep<=free_bytes(l);
+}
+/* A PDU that does not enter the store: the rest of its packets are skipped. Unbounded kinds count in overflow, which a
+ * full store means; a bounded kind without room, which only a peer outside the protocol's limits causes, in dropped. */
+static void refuse(struct bt_le_link *l,unsigned cid,unsigned length,uint8_t first,unsigned received)
+{
+    if(cid==BT_LE_CID_ATT&&(first==ATT_NOTIFICATION||(first&ATT_COMMAND)))++l->overflow;else ++l->dropped;
+    l->skip=length-received;
+}
+/* One ACL packet of link i. A PDU starts with PB 0b10 and continues with 0b01; its L2CAP header gives its length. The
+ * controller sends without host flow control, so every packet is taken at once: into the store, or skipped with its
+ * PDU when admit() refuses it. An ATT PDU whose first packet holds only the L2CAP header waits for its opcode. */
 static int acl(struct bt_le *le,unsigned i,const struct bt_h4_record *rec)
 {
     struct bt_le_link *l=at(le,i);
@@ -258,28 +256,34 @@ static int acl(struct bt_le *le,unsigned i,const struct bt_h4_record *rec)
     const unsigned pb=(le16(p)>>12)&3u,n=le16(p+2);
     const uint8_t *data=p+4;
     if(pb!=1&&pb!=2)return fault(le);
-    if(n>le->host_length)return fault(le); /* longer than Host Buffer Size allows */
-    const int within=l->held<le->share;
     if(pb==2){
-        if(l->rx_used>l->rx_open){++l->dropped;discard_open(le,l);} /* the previous PDU never completed */
+        if(l->rx_used>l->rx_open){++l->dropped;l->rx_used=l->rx_open;} /* the previous PDU never completed */
+        if(l->skip){++l->dropped;l->skip=0;}
+        l->undecided=0;
         const unsigned length=n>=4?le16(data):0,cid=n>=4?le16(data+2):0;
-        if(n<4||length>le->pdu_max||n-4>length){++l->dropped;++l->to_return;return 1;}
-        if(!within&&(unbounded(cid,data+4,n-4)||n>free_bytes(l))){++l->overflow;++l->to_return;return 1;}
+        if(n<4||length>le->pdu_max||n-4>length){++l->dropped;l->skip=n>=4&&n-4<=length?length-(n-4):0;return 1;}
+        if(cid==BT_LE_CID_ATT&&n==4&&length){
+            if(4u>free_bytes(l)){++l->dropped;l->skip=length;return 1;}
+            l->undecided=1;
+        }else if(!admit(le,l,cid,length,n>4?data[4]:0,0)){refuse(l,cid,length,n>4?data[4]:0,n-4);return 1;}
         copy(l->rx+l->rx_open,data,n);
         l->rx_used+=n;
     }else{
-        if(l->rx_used==l->rx_open){++l->dropped;++l->to_return;return 1;} /* nothing to continue */
+        if(l->skip){l->skip=n<l->skip?l->skip-n:0;return 1;}
+        if(l->rx_used==l->rx_open){++l->dropped;return 1;} /* nothing to continue */
         const uint8_t *h=l->rx+l->rx_open;
         const unsigned length=le16(h),stored=l->rx_used-l->rx_open-4u;
-        if(stored+n>length){++l->dropped;++l->to_return;discard_open(le,l);return 1;}
-        if(!within&&(unbounded(le16(h+2),h+4,stored)||n>free_bytes(l)))
-            {++l->overflow;++l->to_return;discard_open(le,l);return 1;}
+        if(stored+n>length){++l->dropped;l->rx_used=l->rx_open;l->undecided=0;return 1;}
+        if(l->undecided&&n){
+            l->undecided=0;
+            if(!admit(le,l,BT_LE_CID_ATT,length,data[0],4u)){
+                l->rx_used=l->rx_open;refuse(l,BT_LE_CID_ATT,length,data[0],n);return 1;
+            }
+        }
         copy(l->rx+l->rx_used,data,n);
         l->rx_used+=n;
     }
-    if(++l->held>le->held_max)le->held_max=l->held;
-    if(l->rx_used-l->rx_open-4u==le16(l->rx+l->rx_open)){++l->frames_in;l->rx_open=l->rx_used;}
-    release(le,l);
+    if(!l->undecided&&l->rx_used-l->rx_open-4u==le16(l->rx+l->rx_open)){++l->frames_in;l->rx_open=l->rx_used;}
     answer(le,i);
     return le->state==BT_LE_FAULT?-2:1;
 }
@@ -297,8 +301,8 @@ static int completed(struct bt_le *le,const uint8_t *p,unsigned n)
     }
     return 1;
 }
-/* The controller discards the link's unacknowledged packets and frees their buffers, and takes the host's packets of the
- * link as freed as well (Vol 4 Part E 4.3): the credits come back and nothing is returned. */
+/* The controller discards the link's unacknowledged packets and frees their buffers (Vol 4 Part E 4.3): the credits
+ * come back. */
 static void closed(struct bt_le *le,unsigned i)
 {
     struct bt_le_link *l=at(le,i);
@@ -306,8 +310,14 @@ static void closed(struct bt_le *le,unsigned i)
     le->acl_credits+=l->unacked;l->unacked=0;
     l->state=BT_LE_CLOSED;l->want=0;l->request=BT_LE_REQUEST_NONE;
     l->tx_head=l->tx_tail=l->large_used=l->small_used=0;
-    l->rx_used=l->rx_open=l->held=l->to_return=0;
+    l->rx_used=l->rx_open=l->skip=l->undecided=0;
     if(le->connecting==i)le->connecting=NO_LINK;
+}
+/* A command the controller refused or answered with the wrong event: the fault names it. */
+static int refused(struct bt_le *le,unsigned event,unsigned status)
+{
+    le->fault_detail=(uint32_t)le->op<<16|event<<8|status;
+    return fault(le);
 }
 static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsigned n)
 {
@@ -316,7 +326,7 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
     struct bt_le_link *l=le->op_link<le->count?at(le,le->op_link):0;
     switch(le->op){
     case OP_LE_READ_BUFFER_SIZE:{
-        if(event!=EV_COMMAND_COMPLETE||n!=7||status)return fault(le);
+        if(event!=EV_COMMAND_COMPLETE||n!=7||status)return refused(le,event,status);
         unsigned length=le16(p+6),count=p[8];
         if(!count){ /* shared with BR/EDR: Read Buffer Size's ACL length and count */
             const uint8_t *b=le->hci->identity.buffer_size;
@@ -324,15 +334,11 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
         }
         if(length<27||!count)return fault(le);
         le->acl_length=(uint16_t)length;le->acl_capacity=le->acl_credits=count;
-        le->host_length=(uint16_t)(length<BT_LE_PACKET_MAX?length:BT_LE_PACKET_MAX);
-        le->share=(le->pdu_max+4u+le->host_length-1u)/le->host_length;
-        if(le->share*le->count>0xffffu)return fault(le); /* Host_Total_Num_ACL_Data_Packets is 16 bits */
-        le->reserve=BT_LE_RESERVE_BYTES(le->count,le->att_mtu);
-        le->setup=SETUP_HOST_BUFFERS;
+        le->setup=SETUP_EVENTS;
         return 1;
     }
-    case OP_HOST_BUFFER_SIZE:case OP_SET_FLOW:case OP_LE_SET_EVENT_MASK:
-        if(event!=EV_COMMAND_COMPLETE||status)return fault(le);
+    case OP_LE_SET_EVENT_MASK:
+        if(event!=EV_COMMAND_COMPLETE||status)return refused(le,event,status);
         if(++le->setup==SETUP_DONE)le->state=BT_LE_IDLE;
         return 1;
     case OP_LE_CREATE_CONNECTION:
@@ -381,7 +387,7 @@ int bt_le_record(struct bt_le *le,const struct bt_h4_record *rec)
         if(rec->length<4)return fault(le);
         const unsigned i=find(le,le16(p)&0xfffu);
         if(i==NO_LINK){++le->unknown;return 1;}
-        if(at(le,i)->state==BT_LE_DISCONNECTING){++at(le,i)->to_return;return 1;} /* the link is going */
+        if(at(le,i)->state==BT_LE_DISCONNECTING)return 1; /* the link is going */
         return acl(le,i,rec);
     }
     if(rec->type!=4||rec->length<2)return -1;
@@ -390,8 +396,6 @@ int bt_le_record(struct bt_le *le,const struct bt_h4_record *rec)
     if(le->awaiting&&rec->tag==le->tag&&((event==EV_COMMAND_COMPLETE&&n>=4&&le16(p+3)==le->op)||
                                          (event==EV_COMMAND_STATUS&&n==4&&le16(p+4)==le->op)))
         return acknowledgement(le,p,event,n);
-    /* Host Number Of Completed Packets has no event; one only reports invalid parameters (Vol 4 Part E 7.3.40). */
-    if(event==EV_COMMAND_COMPLETE&&n>=3&&le16(p+3)==OP_HOST_COMPLETED)return fault(le);
     if(event==EV_COMPLETED_PACKETS&&n>=1)return completed(le,p,n);
     if(event==EV_DISCONNECTION_COMPLETE&&n==4){
         const unsigned i=find(le,le16(p+3)&0xfffu);
@@ -437,11 +441,6 @@ static int setup_command(struct bt_le *le,uint64_t now)
     uint8_t p[8]={0};
     switch(le->setup){
     case SETUP_BUFFERS:return issue(le,OP_LE_READ_BUFFER_SIZE,NO_LINK,p,0,now);
-    case SETUP_HOST_BUFFERS:
-        /* ACL packets of host_length bytes, no synchronous packets, share x links ACL packets. */
-        put16(p,le->host_length);p[2]=0;put16(p+3,le->share*le->count);put16(p+5,0);
-        return issue(le,OP_HOST_BUFFER_SIZE,NO_LINK,p,7,now);
-    case SETUP_FLOW:p[0]=0x01;return issue(le,OP_SET_FLOW,NO_LINK,p,1,now); /* ACL on, synchronous off */
     case SETUP_EVENTS:p[0]=LE_EVENTS;return issue(le,OP_LE_SET_EVENT_MASK,NO_LINK,p,8,now);
     default:return 1;
     }
@@ -470,25 +469,6 @@ static int link_command(struct bt_le *le,unsigned i,uint64_t now)
     const int r=issue(le,op,i,p,n,now);
     if(r==1)l->want=0;
     return r;
-}
-/* Host Number Of Completed Packets for every link with packets to return (Vol 4 Part E 7.3.40). */
-static int return_packets(struct bt_le *le,uint64_t now)
-{
-    uint8_t p[1+4*16];unsigned count=0;
-    for(unsigned i=0;i<le->count&&count<16;++i){
-        const struct bt_le_link *l=at(le,i);
-        if(!live(l)||!l->to_return)continue;
-        put16(p+1+4*count,l->handle);put16(p+3+4*count,l->to_return);++count;
-    }
-    if(!count)return 1;
-    p[0]=(uint8_t)count;
-    const int r=bt_hci_host_completed(le->hci,p,1+4*count,now+le->command_timeout_us);
-    if(r<0)return fault(le);
-    if(r==1){
-        ++le->returns;
-        for(unsigned k=0;k<count;++k){at(le,find(le,le16(p+1+4*k)))->to_return-=le16(p+3+4*k);le->returned+=le16(p+3+4*k);}
-    }
-    return 1;
 }
 /* The next packet of link i's oldest frame. PB 0b00 starts a PDU on LE-U, 0b01 continues it (Vol 4 Part E 5.4.2). */
 static int send_packet(struct bt_le *le,unsigned i,uint64_t now)
@@ -529,7 +509,6 @@ int bt_le_advance(struct bt_le *le,uint64_t now)
         else for(unsigned k=0;k<le->count&&!le->awaiting;++k)
             if(at(le,k)->want&&link_command(le,k,now)<0)return -1;
     }
-    if(le->state==BT_LE_IDLE&&t->tx_offset==t->tx_length&&return_packets(le,now)<0)return -1;
     /* One packet at a time, the links in turn. */
     if(!le->sending&&le->acl_credits&&t->tx_offset==t->tx_length)
         for(unsigned k=0;k<le->count;++k){
