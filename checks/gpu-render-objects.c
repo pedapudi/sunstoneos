@@ -235,6 +235,13 @@ unsigned exercise(uint64_t package_bytes)
     CHECK(renderer.result.reset_value == 0x02030017 && !a->resets && !a->reset_flags && !a->reset_value);
     CHECK(b->resets == 2 && b->reset_flags == 6 && b->reset_value == 0x02030017);
     CHECK(a733_gpu_render_completed(&renderer) == TARGETS + 1);
+    /* Each frame consumes two fragment sequence values. Finish the last
+     * representable pair and refuse another frame before either can wrap. */
+    a->frame = UINT32_MAX / 2 - 1;
+    pvr_put32(object(&renderer, GEOMETRY_TIMELINE), a->frame);
+    pvr_put32(object(&renderer, FRAGMENT_TIMELINE), 2 * a->frame);
+    CHECK(begin(GPU_RENDER_FRAME, 1, package_bytes) && complete_request());
+    CHECK(renderer.result.fragment_timeline == UINT32_MAX - 1 && !begin(GPU_RENDER_FRAME, 1, package_bytes));
     uint32_t stale = b->lists[1].record.id;
     CHECK(begin(GPU_RENDER_RELEASE, 2, package_bytes) && complete_request());
     CHECK(renderer.result.resets == 2 && renderer.result.grown_pages == 256 && !event(103, stale, 0));
@@ -242,7 +249,7 @@ unsigned exercise(uint64_t package_bytes)
         CHECK(begin(GPU_RENDER_RELEASE, i, package_bytes) && complete_request());
     CHECK(cleanups_seen == 6 * TARGETS && !renderer.heap.objects && !renderer.targets && !atomic_load(&renderer.targets_live));
     CHECK(ledger.free_bytes + ledger.meta_bytes == free_at_start);
-    CHECK(!renderer.syncs.blocks && signalled == TARGETS + 1);
+    CHECK(!renderer.syncs.blocks && signalled == TARGETS + 2);
     /* Leave just enough VA for the context and dataset. The first list
      * cannot be mapped. No CLEANUP is due before the first kick, but the
      * earlier mappings and all their backing must still be retired. */
@@ -266,7 +273,7 @@ unsigned exercise(uint64_t package_bytes)
     exact = 0;
     CHECK(begin(GPU_RENDER_FRAME, 0, package_bytes) && complete_request());
     CHECK(rescheduled == 1 && !renderer.result.fence_blocked && !pending_count);
-    CHECK(signalled == TARGETS + 5 && a733_gpu_render_completed(&renderer) == signalled);
+    CHECK(signalled == TARGETS + 6 && a733_gpu_render_completed(&renderer) == signalled);
     /* A transport error after a kick leaves the GPU ownership uncertain. */
     requested_fence = 0; uncertain_tail = 1;
     CHECK(begin(GPU_RENDER_FRAME, 0, package_bytes) && !complete_request());

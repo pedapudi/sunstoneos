@@ -21,14 +21,14 @@
  * path copies the package into it, maps each buffer there at its recorded GPU
  * address and takes the parameter-manager pages after the copy. Free lists
  * grow on request up to each list's maximum. PM pages use the rest of the
- * work range first, then additional GPU memory from the kernel ledger. A BUILD while a target exists releases that target first.
+ * work range first, then additional GPU memory from the kernel ledger.
  * FRAME renders the next frame on the target: it writes the frame's commands
  * and kicks them; the leases must be the target's. RELEASE releases the
  * target's firmware objects and address space. CREATE builds an additional
  * target in a disjoint range of a work lease, keeping existing targets live.
  * FRAME and RELEASE select it by the two leases and work_offset. BUILD replaces
- * the default BUILD target. Both leases belong to the
- * context. job_us bounds each request from its admission to its end. */
+ * the default BUILD target. Both leases belong to the context. job_us
+ * bounds each request from its admission to its end. */
 enum gpu_render_operation { GPU_RENDER_BUILD, GPU_RENDER_FRAME, GPU_RENDER_RELEASE, GPU_RENDER_CREATE };
 struct gpu_render_replay {
     uint16_t package_lease, memory_lease;

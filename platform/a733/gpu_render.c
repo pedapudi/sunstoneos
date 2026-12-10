@@ -788,7 +788,7 @@ static int step(struct a733_gpu_render *r)
         r->result.geometry_timeline = a; r->result.fragment_timeline = b;
         /* The previous frame's values or this one's, the fragment never
          * ahead of its geometry. */
-        if (a > k || b > 2 * k || (b + 1) / 2 > a || a + 1 < k || b + 2 < 2 * k)
+        if (a > k || b > 2 * k || (b + 1) / 2 > a || a < k - 1 || b < 2 * (k - 1))
             return fault(r, GPU_QUEUE_TIMELINE, __LINE__);
         if (a == k && b == 2 * k) {
             /* Counter ticks at 24 MHz: from the first kick to the last GPU
