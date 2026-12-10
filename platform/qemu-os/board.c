@@ -232,6 +232,7 @@ void qemu_os_app_entry(const char *name, const struct ss_grant *grant)
     put(&l, " throttled="); put_dec(&l, (uint64_t)ss_throttled());
     put(&l, " t_us="); put_dec(&l, now_us());
     put(&l, " regions="); put_dec(&l, grant->region_count);
+    put(&l, " stack="); put_hex(&l, (uintptr_t)&l);
     flush(&l);
     atomic_store(&entered_at, now_us());
     atomic_store(&entered, 1);
