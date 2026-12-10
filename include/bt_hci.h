@@ -2,6 +2,10 @@
 #define SUNSTONE_BT_HCI_H
 #include "bt_h4.h"
 
+/* Identification has one command outstanding. A second record lets its reply
+ * be retained alongside an unsolicited event delivered at the same time. */
+#define BT_HCI_BOOT_RX_RECORDS 2u
+
 enum bt_hci_state { BT_HCI_CLOSED, BT_HCI_INITIALIZING, BT_HCI_IDENTIFIED, BT_HCI_FAULT, BT_HCI_CONFIGURING, BT_HCI_STOPPED };
 enum bt_hci_command_state { BT_HCI_IDLE, BT_HCI_SENDING, BT_HCI_WAITING };
 struct bt_hci_identity {
@@ -55,8 +59,13 @@ struct bt_hci {
  * Buffers, descriptors, binding and UART must be disjoint from this object.
  * Exact 1 accepted; -1 invalid/fault. No automatic retry or reset on failure. */
 int bt_hci_init(struct bt_hci *, const struct bt_h4_binding *,
-                const struct bt_h4_storage *, unsigned count,
+                struct bt_h4_record *, unsigned count,
                 uint64_t initialization_deadline, uint64_t command_timeout_us);
+/* Largest event or data record implied by identification, LE ACL length and
+ * the largest incoming ACL payload the consumer admits. The lengths exclude
+ * the four-byte HCI ACL header. The result excludes the H4 type byte. */
+size_t bt_hci_receive_capacity(const struct bt_hci *, unsigned le_acl_length, unsigned incoming_acl_length);
+int bt_hci_use_receive(struct bt_hci *, struct bt_h4_record *, unsigned count);
 /* Configure Classic incoming connections once, after the six bootstrap
  * commands and before any ACL claim or external command. Copies policy; no
  * UART access here. Requires no inherited RX, supported commands and BR/EDR.
