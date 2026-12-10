@@ -16,7 +16,7 @@ typedef struct { struct ss_mesa_waiter *head, *tail; } ss_mesa_wait_queue;
 typedef struct { ss_mesa_wait_queue waiters; int clock; } pthread_cond_t;
 typedef struct { int clock; } pthread_condattr_t;
 typedef struct { ss_mesa_wait_queue waiters; unsigned state; } pthread_once_t;
-typedef struct { ss_mesa_wait_queue waiters; unsigned readers, writers_waiting, writing; } pthread_rwlock_t;
+typedef struct { ss_mesa_wait_queue waiters; unsigned readers, writing; } pthread_rwlock_t;
 typedef int pthread_rwlockattr_t;
 typedef struct { ss_mesa_wait_queue waiters; unsigned count, arrived; } pthread_barrier_t;
 typedef int pthread_barrierattr_t;
