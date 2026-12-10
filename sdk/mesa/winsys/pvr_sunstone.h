@@ -21,6 +21,7 @@ static inline struct pvr_ss_winsys *pvr_ss(struct pvr_winsys *ws)
    return (struct pvr_ss_winsys *)ws;
 }
 
+VkResult pvr_ss_result(int status);
 VkResult pvr_ss_call(struct pvr_ss_winsys *ss,
                      const struct ss_gpu_vk_request *req,
                      struct ss_gpu_vk_reply *reply);
