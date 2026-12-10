@@ -35,6 +35,8 @@ int sunstone_deadline_register(void);
  * notification array, or for a task that already registered with another index. */
 int sunstone_deadline_register_index(unsigned index);
 int sunstone_deadline_wait_until(uint64_t absolute_us);
+/* 1 when the calling task holds a slot (sunstone_deadline_register), else 0. */
+int sunstone_deadline_registered(void);
 /* Immutable owner identity and a certificate of its latest admitted wait.
  * woken_us is set on timer fire or notification return. The supervisor may
  * grant only a bounded observation interval after that time. */
