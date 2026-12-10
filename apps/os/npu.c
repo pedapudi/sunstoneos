@@ -43,6 +43,11 @@ static struct os_npu_application {
     TaskHandle_t bootstrap,client;
     atomic_uint_fast64_t gate;
     atomic_uint active,closed,stopped,failed;
+    /* The deadline of the transition under way: a CLOSE's local stop, or a restart and its OPEN (zero when none). The client
+     * sets it, the bootstrap clears it when the stop or the restart completes; watch() fails the session at it. */
+    atomic_uint_fast64_t transition_by;
+    /* A restart the client asks for (os_npu_reopen) and the bootstrap's answer. */
+    atomic_uint restart;
     uint64_t initial_deadline,end;
     unsigned attempted,started,opened,jobs;
     uint32_t window_ms; /* the reply wait window of the last call */
@@ -98,10 +103,13 @@ static int clock_now(uint64_t *now)
 static int fail(void);
 /* Bootstrap and mailbox wait telemetry. Only the named task writes its row. */
 struct npu_service_wake_record os_npu_owner_wakes[2];
+enum { RESTART_NONE, RESTART_ASKED, RESTART_DONE, RESTART_REFUSED };
 static uint64_t wait_limit(void)
 {
     const uint64_t gate=atomic_load_explicit(&npu.gate,memory_order_acquire);
-    return (gate&STOP)&&(gate>>3)<npu.end?gate>>3:npu.end;
+    uint64_t limit=(gate&STOP)&&(gate>>3)<npu.end?gate>>3:npu.end;
+    const uint64_t transition=atomic_load_explicit(&npu.transition_by,memory_order_acquire);
+    return transition&&transition<limit?transition:limit;
 }
 static int wait_until(uint64_t until,unsigned owner,int idle)
 {
@@ -291,6 +299,8 @@ static int watch(uint64_t *now,struct watch_failure *why)
         word=atomic_load_explicit(&npu.gate,memory_order_acquire);
     }
     if((word&STOP)&&*now>=word>>3)WATCH_REFUSE(word>>3,*now);
+    const uint64_t transition=atomic_load_explicit(&npu.transition_by,memory_order_acquire);
+    if(transition&&*now>=transition)WATCH_REFUSE(transition,*now);
     return 1;
 }
 #undef WATCH_REFUSE
@@ -379,23 +389,26 @@ unsigned os_npu_perf_answer(unsigned sequence)
     const unsigned a=atomic_load_explicit(&perf_answer,memory_order_acquire);
     return a>>2==sequence ? (a&3) : 0;
 }
-/* Bootstrap task after the local stop: one request, then wait for the next. */
-static void perf_serve(void)
+/* Bootstrap task after the local stop: serve the retune requests of the performance modes, and return when the client asks
+ * for a restart (a retune posted before it is served first, so the two never overlap). */
+static void stopped_wait(void)
 {
     for(;;) {
+        const unsigned request=os_perf_enabled()?atomic_load_explicit(&perf_request,memory_order_acquire):0;
+        if(request) {
+            uint64_t now;
+            const int r=!live() || !os_npu_perf_stopped() ? -1 :
+                !clock_now(&now) ? -1 : now>=perf_deadline ? 0 :
+                a733_npu_startup_retune_until(&npu.device->startup,request&0xffff,perf_deadline);
+            atomic_store_explicit(&perf_answer,(request>>16)<<2|(r==1 ? 1u : r==0 ? 2u : 3u),memory_order_release);
+            atomic_store_explicit(&perf_request,0,memory_order_release);
+            if(r<0){(void)FAIL_REQUEST(NPU_SERVICE_STATUS,UINT32_MAX,0,NULL,1,r);vTaskSuspend(NULL);}
+            continue;
+        }
+        if(atomic_load_explicit(&npu.restart,memory_order_acquire)==RESTART_ASKED)return;
         (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
-        const unsigned request=atomic_load_explicit(&perf_request,memory_order_acquire);
-        if(!request)continue;
-        uint64_t now;
-        const int r=!live() || !os_npu_perf_stopped() ? -1 :
-            !clock_now(&now) ? -1 : now>=perf_deadline ? 0 :
-            a733_npu_startup_retune_until(&npu.device->startup,request&0xffff,perf_deadline);
-        atomic_store_explicit(&perf_answer,(request>>16)<<2|(r==1 ? 1u : r==0 ? 2u : 3u),memory_order_release);
-        atomic_store_explicit(&perf_request,0,memory_order_release);
-        if(r<0){(void)FAIL_REQUEST(NPU_SERVICE_STATUS,UINT32_MAX,0,NULL,1,r);vTaskSuspend(NULL);}
     }
 }
-#define STOPPED_WAIT() do{if(os_perf_enabled())perf_serve();else vTaskSuspend(NULL);}while(0)
 static int caller(void)
 {return live()&&npu.client&&xTaskGetSchedulerState()==taskSCHEDULER_RUNNING&&xTaskGetCurrentTaskHandle()==npu.client;}
 /* A stalled or mismatched reply retains the outstanding runtime ticket;
@@ -485,9 +498,12 @@ int os_npu_open(void)
 struct os_npu_register_record{
     uint64_t graphs,bytes,copy_us,decode_us,layout_us,idle_gates,idle_resumes,idle_resume_max_us;
     struct npu_service_wake_record wakes[3]; /* worker, bootstrap, mailbox */
+    uint64_t starts,stops; /* the NPU's starts (the first and each restart) and completed local stops */
 };
 struct os_npu_register_record os_npu_register_record;
 static struct os_npu_register_record sealed_record;
+/* The NPU's starts and completed local stops in this lifetime: the bootstrap counts them, the record carries them. */
+static uint64_t starts,stops;
 void os_npu_idle_record(uint64_t gates,uint64_t resumes,uint64_t max_us)
 {
     os_npu_register_record.idle_gates=gates;os_npu_register_record.idle_resumes=resumes;
@@ -543,9 +559,10 @@ int os_npu_register(const void *model,size_t bytes,unsigned *entry)
         .bytes=sealed_record.bytes+c->registered_bytes,.copy_us=sealed_record.copy_us+c->register_copy_us,
         .decode_us=sealed_record.decode_us+c->register_decode_us,.layout_us=sealed_record.layout_us+c->register_layout_us,
         .idle_gates=os_npu_register_record.idle_gates,.idle_resumes=os_npu_register_record.idle_resumes,
-        .idle_resume_max_us=os_npu_register_record.idle_resume_max_us};
+        .idle_resume_max_us=os_npu_register_record.idle_resume_max_us,.starts=starts,.stops=stops};
     return 1;
 }
+static void record_transitions(void){os_npu_register_record.starts=starts;os_npu_register_record.stops=stops;}
 int os_npu_load(unsigned entry)
 {
     if(!caller()||!npu.opened||entry>=atomic_load_explicit(&RT.count,memory_order_acquire)||os_npu_stopping())return 0;
@@ -583,16 +600,81 @@ int os_npu_submit(uint64_t timeout)
 #endif
     if(result==1)++npu.jobs;return result;
 }
+/* CLOSE ends the work the NPU holds; the bootstrap then stops it locally (clocks gated, resets asserted). The stop must follow
+ * within five seconds, or before the session ends. A later os_npu_reopen starts it again in the same lifetime; a thermal STOP
+ * alone is terminal. */
 int os_npu_close(void)
 {
     if(!caller()||!npu.opened||atomic_load_explicit(&npu.closed,memory_order_acquire))return 0;
     uint64_t now;if(!clock_now(&now))return FAIL_REQUEST(NPU_SERVICE_CLOSE,0,0,NULL,1,0);
-    os_npu_thermal(0,1,0,now);
+    atomic_store_explicit(&npu.transition_by,capped(now),memory_order_release);
     if(call(NPU_SERVICE_CLOSE,0,0)!=1)return -1;
     npu.opened=0;atomic_store_explicit(&npu.closed,1,memory_order_release);
     xTaskNotifyGive(npu.bootstrap);return 1;
 }
+/* Client task, after a CLOSE whose local stop completed: start the NPU again and OPEN it. The bootstrap admits the restart as
+ * it admits the first start (fresh NORMAL thermal readings within one second) and runs it (npu_runtime_restart_poll); the
+ * graphs the slot held stay loaded. 1 open, 0 refused (a thermal STOP, readings that are not NORMAL, or no closed and stopped
+ * NPU), -1 failure (recorded). */
+int os_npu_reopen(void)
+{
+    if(!caller()||!RT.service.restart_irq)return 0;
+    if(npu.opened)return 1;
+    if(!atomic_load_explicit(&npu.closed,memory_order_acquire)||!os_npu_stopped()||os_npu_stopping())return 0;
+    uint64_t now;if(!clock_now(&now))return FAIL_REQUEST(NPU_SERVICE_OPEN,0,0,NULL,1,0);
+    atomic_store_explicit(&npu.transition_by,capped(now),memory_order_release);
+    atomic_store_explicit(&npu.restart,RESTART_ASKED,memory_order_release);
+    xTaskNotifyGive(npu.bootstrap);
+    unsigned answer;
+    while((answer=atomic_load_explicit(&npu.restart,memory_order_acquire))==RESTART_ASKED)
+        if(progress(&now)!=1||os_npu_wait()!=1)return -1;
+    if(answer!=RESTART_DONE){atomic_store_explicit(&npu.transition_by,0,memory_order_release);return 0;}
+    const int opened=os_npu_open();
+    atomic_store_explicit(&npu.transition_by,0,memory_order_release);
+    return opened;
+}
 static void guard_check(void);
+/* The bootstrap's wait between two steps of a startup or a restart: 50 us, or the startup's own deadline while it waits for
+ * the supply, the domain row or the settle (their publications notify this task). */
+static int step_wait(enum a733_npu_platform_result r)
+{
+    uint64_t now;
+    if(!clock_now(&now)){(void)fail();return 0;}
+    uint64_t until=now+50;
+    const struct a733_npu_startup *s=&npu.device->startup;
+    if(r==A733_NPU_PLATFORM_PENDING&&(s->stage==A733_NPU_STARTUP_SETTLE||
+       s->stage==A733_NPU_STARTUP_SUPPLY||s->stage==A733_NPU_STARTUP_ROW))until=s->wait_until;
+    return wait_until(until,0,0)==1;
+}
+/* Bootstrap task, on the client's request after a local stop: the thermal admission of the first start (fresh NORMAL readings
+ * within one second), then the runtime's restart. 1 restarted, 0 refused (answered to the client), -1 failure (recorded). */
+static int restart(void)
+{
+    uint64_t now;struct watch_failure why;
+    if(!watch(&now,&why))return fail_watch(NPU_SERVICE_OPEN,0,0,NULL,&why);
+    const uint64_t admit_by=now+1000000;
+    while(!claim()) {
+        if(os_npu_stopping()||now>=admit_by){
+            atomic_store_explicit(&npu.restart,RESTART_REFUSED,memory_order_release);xTaskNotifyGive(npu.client);return 0;
+        }
+        if(wait_until(admit_by,0,1)!=1)return -1;
+        if(!watch(&now,&why))return fail_watch(NPU_SERVICE_OPEN,0,0,NULL,&why);
+    }
+    complete();
+    /* From here the NPU is not stopped: no retune is served and the stopped proof is withdrawn before any register write. */
+    atomic_store_explicit(&npu.stopped,0,memory_order_release);
+    ++starts;record_transitions();
+    for(;;) {
+        if(!watch(&now,&why))return fail_watch(NPU_SERVICE_OPEN,0,0,NULL,&why);
+        const enum a733_npu_platform_result r=npu_runtime_restart_poll(&RT);
+        if(r==A733_NPU_PLATFORM_RETAINED)return FAIL_REQUEST(NPU_SERVICE_OPEN,0,0,NULL,A733_NPU_PLATFORM_READY,r);
+        if(r==A733_NPU_PLATFORM_READY)break;
+        if(!step_wait(r))return -1;
+    }
+    atomic_store_explicit(&npu.closed,0,memory_order_release);
+    atomic_store_explicit(&npu.restart,RESTART_DONE,memory_order_release);
+    xTaskNotifyGive(npu.client);return 1;
+}
 static void bootstrap(void *unused)
 {
     (void)unused;unsigned begun=0;
@@ -604,15 +686,15 @@ static void bootstrap(void *unused)
         if(!begun) {
             if(now>=npu.initial_deadline)os_npu_thermal(0,1,0,now);
             if(os_npu_stopping()) {
-                /* No startup step or activation has occurred. */
+                /* No startup step or activation has occurred; nothing can restart it. */
                 guard_check();atomic_store_explicit(&npu.stopped,1,memory_order_release);os_application_wake_main();
-                xTaskNotifyGive(npu.client);STOPPED_WAIT();return;
+                xTaskNotifyGive(npu.client);vTaskSuspend(NULL);return;
             }
             if(!claim()){
                 if(wait_until(npu.initial_deadline,0,1)!=1)goto failed;
                 continue;
             }
-            complete();begun=1;
+            complete();begun=1;++starts;record_transitions();
         }
         enum a733_npu_platform_result r=npu_runtime_startup_poll(&RT);
         if(r==A733_NPU_PLATFORM_RETAINED){(void)FAIL_REQUEST(NPU_SERVICE_OPEN,0,0,NULL,A733_NPU_PLATFORM_READY,r);goto failed;}
@@ -622,6 +704,7 @@ static void bootstrap(void *unused)
                 atomic_store_explicit(&perf_ready,1,memory_order_release);
                 atomic_store_explicit(&npu.active,1,memory_order_release);xTaskNotifyGive(npu.client);
                 for(;;) {
+                    /* Open: wait for the CLOSE, stop locally, then wait for a restart (stopped_wait) and open again. */
                     if(!watch(&now,&why)){(void)fail_watch(NPU_SERVICE_STATUS,UINT32_MAX,0,NULL,&why);goto failed;}
                     if(atomic_load_explicit(&npu.closed,memory_order_acquire)) {
                         /* The final reply precedes the worker's last callback.
@@ -635,8 +718,15 @@ static void bootstrap(void *unused)
                         r=npu_runtime_stop_poll(&RT);
                         if(r==A733_NPU_PLATFORM_RETAINED){(void)FAIL_REQUEST(NPU_SERVICE_CLOSE,0,0,NULL,A733_NPU_PLATFORM_READY,r);goto failed;}
                         if(r==A733_NPU_PLATFORM_READY) {
-                            guard_check();atomic_store_explicit(&npu.stopped,1,memory_order_release);os_application_wake_main();
-                            xTaskNotifyGive(npu.client);STOPPED_WAIT();return;
+                            guard_check();++stops;record_transitions();
+                            atomic_store_explicit(&npu.transition_by,0,memory_order_release);
+                            atomic_store_explicit(&npu.stopped,1,memory_order_release);os_application_wake_main();
+                            xTaskNotifyGive(npu.client);
+                            int restarted;
+                            do stopped_wait(); while(!(restarted=restart()));
+                            /* The client waits for this answer: a failure, already recorded, wakes it too. */
+                            if(restarted<0){xTaskNotifyGive(npu.client);goto failed;}
+                            continue;
                         }
                         if(!clock_now(&now)){(void)fail();goto failed;}
                         if(wait_until(now+50,0,0)!=1)goto failed;
@@ -647,12 +737,7 @@ static void bootstrap(void *unused)
         }
         /* Supply/domain publication notifies this task. The settle has an
          * exact counter deadline; resource/GIC readbacks have no IRQ. */
-        if(!clock_now(&now)){(void)fail();goto failed;}
-        uint64_t until=now+50;
-        const struct a733_npu_startup *s=&npu.device->startup;
-        if(r==A733_NPU_PLATFORM_PENDING&&(s->stage==A733_NPU_STARTUP_SETTLE||
-           s->stage==A733_NPU_STARTUP_SUPPLY||s->stage==A733_NPU_STARTUP_ROW))until=s->wait_until;
-        if(wait_until(until,0,0)!=1)goto failed;
+        if(!step_wait(r))goto failed;
     }
 failed:
     vTaskSuspend(NULL);
@@ -729,16 +814,18 @@ static int guard_finish(struct umem *led,uint64_t base,uint64_t kept)
     os_npu_guard_record.guard_base=alias;os_npu_guard_record.guard_bytes=kept;
     return os_device_range_publish(alias,kept);
 }
-/* Called when the NPU has stopped, before the stopped proof is published: how many words of the guard changed. */
+/* Called at each local stop, before the stopped proof is published: how many words of the guard differ from the pattern,
+ * which nothing writes again, so a stray write stays counted. checked counts the checks; first_difference is the first one
+ * any check found. */
 static void guard_check(void)
 {
     struct os_npu_guard_record *r=&os_npu_guard_record;
-    if(!r->guard_bytes||r->checked)return;
+    if(!r->guard_bytes)return;
     if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)r->guard_base,(size_t)r->guard_bytes))return;
     const volatile uint64_t *w=(const volatile uint64_t *)(uintptr_t)r->guard_base;
     uint64_t differing=0,first=0;
     for(uint64_t i=0;i<r->guard_bytes/8;++i)if(w[i]!=GUARD_PATTERN){if(!differing)first=r->guard_base+i*8;++differing;}
-    r->differing_words=differing;r->first_difference=first;r->checked=1;
+    r->differing_words=differing;if(!r->first_difference)r->first_difference=first;++r->checked;
 }
 /* Each refusal of the admission-time preparation records its source line in group NPU, with the detail that says what did not
  * fit; os_npu_start then refuses (the application is not stopped by an NPU it cannot use). */
@@ -936,6 +1023,9 @@ int os_npu_start(void)
     if(!(os_npu_session_queued(g)?npu_runtime_bind_resident(&RT,&npu.device->startup,npu.client,4,OS_NPU_AFFINITY):
          npu_runtime_bind(&RT,&npu.device->startup,clients,4,OS_NPU_AFFINITY)))return REFUSE();
     if(!os_npu_irq_bind(&RT))return REFUSE();
+    /* The synchronous service restarts after a CLOSE and its local stop (os_npu_reopen). The ring does not: its queue and
+     * idle power owner are claimed once (docs/designs/npu-lifecycle.md). */
+    if(!os_npu_session_queued(g)&&!npu_runtime_restart_enable(&RT,os_npu_irq_restart))return REFUSE();
     if(os_npu_diagnostic_bind&&!os_npu_diagnostic_bind(&RT))return REFUSE();
     if(npu.end>(UINT64_MAX>>3)-5000000||!clock_now(&now))return REFUSE();
     if(now>=npu.end)return REFUSE();

@@ -62,7 +62,14 @@ if a.runtime_models:
         text += f'static const uint8_t runtime_model_{number}[{len(model)}]={{' + ','.join(map(str, model)) + '};\n'
         data = {}
         for kind, paths, tensors in (('input', files['inputs'], entry['inputs']), ('reference', files['references'], entry['outputs'])):
-            data[kind] = b''.join(Path(p).read_bytes() for p in paths)
+            if len(paths) != len(tensors):
+                raise ValueError(entry['name'] + ': vector tensor count differs')
+            data[kind] = b''
+            for path, tensor in zip(paths, tensors):
+                raw = Path(path).read_bytes()
+                if len(raw) != tensor['reference']['bytes'] or hashlib.sha256(raw).hexdigest() != tensor['reference']['sha256']:
+                    raise ValueError(entry['name'] + ': vector differs from its authenticated catalogue data')
+                data[kind] += raw
             text += f'static const uint8_t runtime_{kind}_{number}[{len(data[kind])}]={{' + ','.join(map(str, data[kind])) + '};\n'
         runtime_rows.append('{{%s,runtime_input_%d,sizeof(runtime_input_%d),runtime_reference_%d,sizeof(runtime_reference_%d)},runtime_model_%d,sizeof(runtime_model_%d)}' % (
             json.dumps(entry['name']), number, number, number, number, number, number))

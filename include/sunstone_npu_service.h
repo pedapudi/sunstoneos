@@ -36,5 +36,10 @@ int ss_npu_service_bind_fault(void (*)(struct ss_npu_fault_info *));
 int ss_npu_service_bind_event(void (*notify)(void *),void *context);
 /* 0 idle, 1 request completed/refused, -1 retained failure. */
 int ss_npu_service_step(void);
+/* ss_finish, in the application's main task: the closed mailbox takes no further request, and the owner, notified, may
+ * publish its final report. 1 retired (also when already), 0 when the mailbox is not closed. */
+int ss_npu_service_retire(void);
+/* The owner: 1 once retired. */
+int ss_npu_service_retired(void);
 void ss_npu_service_fail(void);
 #endif

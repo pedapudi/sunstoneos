@@ -87,6 +87,15 @@ int main(int argc,char **argv)
     else assert(ss_npu_run(1,in,4,out,4,100)==1&&!memcmp(in,out,4));
     assert(ss_npu_close()==0);assert(step()==1);
     assert(ss_npu_close()==1&&closed==1);
-    assert(ss_npu_run(1,in,4,out,4,100)==-1);
+    /* A run after CLOSE is taken (the owner starts the NPU again for it) and a second CLOSE closes again. Retired at the
+     * application's finish, the mailbox takes no run, and CLOSE stays done. */
+    memset(out,0,4);
+    assert(ss_npu_run(1,in,4,out,4,100)==0&&step()==1&&calls==2);
+    if(refuse)assert(ss_npu_run(1,in,4,out,4,100)==-2);
+    else assert(ss_npu_run(1,in,4,out,4,100)==1&&!memcmp(in,out,4));
+    assert(ss_npu_service_retire()==0&&!ss_npu_service_retired()); /* not closed: not retired */
+    assert(ss_npu_close()==0&&step()==1&&ss_npu_close()==1&&closed==2);
+    assert(ss_npu_service_retire()==1&&ss_npu_service_retired()&&ss_npu_service_retire()==1);
+    assert(ss_npu_run(1,in,4,out,4,100)==-1&&ss_npu_close()==1&&ss_npu_model_count()==0&&step()==0&&calls==2);
     return 0;
 }

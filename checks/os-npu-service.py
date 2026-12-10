@@ -23,7 +23,7 @@ GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
 CACHE = Path.home() / '.cache/sunstoneos'
 CHECK_INPUTS = ('tools/npu-fixtures.json', 'checks/os-npu-ungranted-traps.c', 'apps/os/npu.c', 'apps/os/npu-declaration.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h', 'apps/os/npu-queue.c', 'tools/npu-test-models.py', 'drivers/npu/a733_npu_runtime.c',
                 'drivers/npu/npu_service.c', 'drivers/npu/nbg_assembly.c', 'runtime/npu_app_queue.c', 'drivers/npu/npu_runtime_sequence.c',
-                'checks/os-npu-service.c', 'checks/os-npu-service.py', 'checks/nbg_wide.py')
+                'checks/os-npu-service.c', 'checks/os-npu-service.py', 'checks/nbg_wide.py', 'include/npu_runtime.h')
 sys.path.insert(0, str(ROOT / 'checks'))
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, required=True)
@@ -98,6 +98,19 @@ done = subprocess.run([str(exe), '30', str(out)], capture_output=True, text=True
 (out / 'case30.log').write_text(done.stdout + done.stderr)
 assert done.returncode == 0, ('case 30', done.stdout[-600:], done.stderr[-1500:])
 print(done.stdout.strip().splitlines()[-1])
+# Case 34: twenty cycles of start, SUBMIT, CLOSE and local stop through one lifetime; then the mutations. A restart the thermal
+# readings do not admit is refused and leaves the NPU stopped; an interrupt or a startup that does not restart fails the lifetime
+# with its record.
+for name, env in (('restart', {}), ('restart, thermal refusal', {'RESTART_COLD': '1', 'CYCLES': '4'}),
+                  ('restart, interrupt refuses', {'RESTART_IRQ_REFUSE': '1', 'CYCLES': '3'}),
+                  ('restart, startup retained', {'RESTART_STARTUP_RETAIN': '1', 'CYCLES': '3'})):
+    done = subprocess.run([str(exe), '34'], capture_output=True, text=True, env={**environment(), **env}, timeout=600)
+    (out / ('case34-%s.log' % name.replace(', ', '-').replace(' ', '-'))).write_text(done.stdout + done.stderr)
+    assert done.returncode == 0, ('case 34 ' + name, done.stdout[-800:], done.stderr[-1500:])
+    lines = done.stdout.strip().splitlines()
+    assert lines[-1].startswith('PASS'), (name, lines[-2:])
+    assert ('refused restart' in lines[-1]) == ('RESTART_IRQ_REFUSE' in env or 'RESTART_STARTUP_RETAIN' in env), (name, lines[-1])
+    print('%s: %s' % (name, lines[-1]))
 # Case 32 links the real os_npu_start. Every service call it makes after its first test is left unresolved, so that
 # reaching one (a binding, a pool, a platform call) stops the program: an ungranted session must return before them.
 exe32 = host_rtos.build(out / 'exe32', [*UNITS, 'checks/os-npu-ungranted-traps.c', generated / 'npu-models.c'], 'os-npu-service-ungranted', defines=[*DEFINES, 'UNGRANTED_CASE=1'], includes=includes,
