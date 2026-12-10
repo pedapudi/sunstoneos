@@ -59,6 +59,40 @@ struct ssh_env {
     void *ctx;
 };
 
+/* The files SFTP serves (docs/designs/ssh.md 8), with POSIX meanings. Paths are absolute and normalized: "/" is the
+ * served volume's root, with no "." or ".." component and no repeated or trailing "/". A negative return is a negated
+ * errno value. A file opened for writing may accept writes only at its end; write returns -ENOTSUP for any other
+ * offset, which SFTP reports as an unsupported operation. Calls may block the server's task while the volume works. */
+#define SSH_FS_READ 1u
+#define SSH_FS_WRITE 2u
+#define SSH_FS_CREATE 4u
+#define SSH_FS_TRUNCATE 8u
+#define SSH_FS_EXCLUSIVE 16u
+#define SSH_FS_APPEND 32u
+struct ssh_fs_stat {
+    uint64_t size;
+    uint64_t mtime;             /* Seconds since 1970, when has_mtime. */
+    bool directory, has_mtime;
+};
+struct ssh_fs {
+    int (*open)(void *ctx, const char *path, unsigned flags);          /* A descriptor. */
+    long (*read)(void *ctx, int fd, uint64_t offset, void *data, size_t n);   /* Bytes read; 0 at the end. */
+    long (*write)(void *ctx, int fd, uint64_t offset, const void *data, size_t n);
+    int (*close)(void *ctx, int fd);
+    int (*stat)(void *ctx, const char *path, struct ssh_fs_stat *st);
+    int (*fstat)(void *ctx, int fd, struct ssh_fs_stat *st);
+    int (*opendir)(void *ctx, const char *path);                        /* A directory descriptor. */
+    /* The next entry other than "." and "..": 1 with its name (at most cap - 1 bytes and a NUL) and status, 0 at
+     * the end. */
+    int (*readdir)(void *ctx, int dir, char *name, size_t cap, struct ssh_fs_stat *st);
+    int (*closedir)(void *ctx, int dir);
+    int (*remove)(void *ctx, const char *path);
+    int (*mkdir)(void *ctx, const char *path);
+    int (*rmdir)(void *ctx, const char *path);
+    int (*rename)(void *ctx, const char *from, const char *to);        /* May replace to; SFTP checks first. */
+    void *ctx;
+};
+
 /* A server's declarations. Zero takes the default given in each comment. */
 struct ssh_config {
     const uint8_t *host_seed;   /* The Ed25519 host key's 32-byte seed, or NULL to make one from entropy. */
@@ -67,6 +101,7 @@ struct ssh_config {
     uint32_t channel_window;    /* 256 KiB: the input a command channel holds before its command reads it. The
                                    client sends at most this much ahead, so it bounds a channel's rate to this much
                                    per round trip: 256 KiB is 70 Mbit/s at a 30 ms round trip. */
+    const struct ssh_fs *fs;    /* The files SFTP serves, or NULL for no SFTP. */
     uint32_t line_bytes;        /* 4 KiB: the longest command line a shell takes; a longer line rings the bell. */
     uint32_t out_bytes;         /* 128 KiB: encrypted bytes waiting for the caller to take them; at least two full
                                    packets, so a reply always fits beside channel output. */

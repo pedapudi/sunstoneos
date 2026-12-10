@@ -1,13 +1,19 @@
 /* Host driver of the SSH engine (network/ssh) for checks/ssh.py: serves it on a TCP socket of the loopback interface
  * so that the host's OpenSSH client can connect. One thread, poll(2), no blocking call but poll.
  *
- *   ssh-linux --port-file FILE --authorized-keys FILE [--grace-ms N] [--window BYTES]
+ *   ssh-linux --port-file FILE --authorized-keys FILE [--grace-ms N] [--window BYTES] [--sftp-root DIR]
+ *
+ * With --sftp-root, SFTP serves DIR through POSIX calls with the board's file service's rules: a file open for writing
+ * accepts writes only at its end, and a rename may replace its target.
  *
  * The listening port is written to FILE once the socket listens. The authorized keys file is read at each
  * authentication. The engine's log lines go to standard error. */
 #include "../network/ssh/ssh.h"
 
 #include <arpa/inet.h>
+#include <dirent.h>
+#include <limits.h>
+#include <sys/stat.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -49,6 +55,124 @@ static int authorized_keys(void *ctx, const uint8_t **data, size_t *n)
     return keys != NULL;
 }
 static void log_line(void *ctx, const char *line) { (void)ctx; fprintf(stderr, "ssh: %s\n", line); }
+
+
+static const char *root;
+static DIR *dirs[64];
+
+static void host_path(const char *path, char out[PATH_MAX])
+{
+    snprintf(out, PATH_MAX, "%s%s", root, path);
+}
+
+static void to_stat(const struct stat *s, struct ssh_fs_stat *st)
+{
+    *st = (struct ssh_fs_stat){ .size = (uint64_t)s->st_size, .mtime = (uint64_t)s->st_mtime,
+                                .directory = S_ISDIR(s->st_mode), .has_mtime = true };
+}
+
+static int fs_open(void *ctx, const char *path, unsigned flags)
+{
+    (void)ctx;
+    char p[PATH_MAX];
+    host_path(path, p);
+    int o = (flags & SSH_FS_WRITE) ? ((flags & SSH_FS_READ) ? O_RDWR : O_WRONLY) : O_RDONLY;
+    if (flags & SSH_FS_CREATE) o |= O_CREAT;
+    if (flags & SSH_FS_TRUNCATE) o |= O_TRUNC;
+    if (flags & SSH_FS_EXCLUSIVE) o |= O_EXCL;
+    int fd = open(p, o, 0644);
+    return fd < 0 ? -errno : fd;
+}
+
+static long fs_read(void *ctx, int fd, uint64_t off, void *data, size_t n)
+{
+    (void)ctx;
+    ssize_t r = pread(fd, data, n, (off_t)off);
+    return r < 0 ? -errno : r;
+}
+
+static long fs_write(void *ctx, int fd, uint64_t off, const void *data, size_t n)
+{
+    (void)ctx;
+    struct stat s;
+    if (fstat(fd, &s)) return -errno;
+    if ((uint64_t)s.st_size != off) return -ENOTSUP;   /* The board's files are append-only. */
+    ssize_t r = pwrite(fd, data, n, (off_t)off);
+    return r < 0 ? -errno : r;
+}
+
+static int fs_close(void *ctx, int fd) { (void)ctx; return close(fd) ? -errno : 0; }
+
+static int fs_stat(void *ctx, const char *path, struct ssh_fs_stat *st)
+{
+    (void)ctx;
+    char p[PATH_MAX];
+    struct stat s;
+    host_path(path, p);
+    if (stat(p, &s)) return -errno;
+    to_stat(&s, st);
+    return 0;
+}
+
+static int fs_fstat(void *ctx, int fd, struct ssh_fs_stat *st)
+{
+    (void)ctx;
+    struct stat s;
+    if (fstat(fd, &s)) return -errno;
+    to_stat(&s, st);
+    return 0;
+}
+
+static int fs_opendir(void *ctx, const char *path)
+{
+    (void)ctx;
+    char p[PATH_MAX];
+    host_path(path, p);
+    unsigned i = 0;
+    while (i < 64 && dirs[i]) i++;
+    if (i == 64) return -EMFILE;
+    dirs[i] = opendir(p);
+    return dirs[i] ? (int)i : -errno;
+}
+
+static int fs_readdir(void *ctx, int dir, char *name, size_t cap, struct ssh_fs_stat *st)
+{
+    (void)ctx;
+    struct dirent *e;
+    while ((e = readdir(dirs[dir]))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(name, cap, "%s", e->d_name);
+        struct stat s;
+        if (fstatat(dirfd(dirs[dir]), e->d_name, &s, 0)) return -errno;
+        to_stat(&s, st);
+        return 1;
+    }
+    return 0;
+}
+
+static int fs_closedir(void *ctx, int dir) { (void)ctx; closedir(dirs[dir]); dirs[dir] = NULL; return 0; }
+
+static int fs_path_op(const char *path, int (*op)(const char *))
+{
+    char p[PATH_MAX];
+    host_path(path, p);
+    return op(p) ? -errno : 0;
+}
+static int mkdir_755(const char *p) { return mkdir(p, 0755); }
+static int fs_remove(void *ctx, const char *path) { (void)ctx; return fs_path_op(path, unlink); }
+static int fs_mkdir(void *ctx, const char *path) { (void)ctx; return fs_path_op(path, mkdir_755); }
+static int fs_rmdir(void *ctx, const char *path) { (void)ctx; return fs_path_op(path, rmdir); }
+static int fs_rename(void *ctx, const char *from, const char *to)
+{
+    (void)ctx;
+    char a[PATH_MAX], b[PATH_MAX];
+    host_path(from, a);
+    host_path(to, b);
+    return rename(a, b) ? -errno : 0;
+}
+
+static const struct ssh_fs host_fs = { fs_open, fs_read, fs_write, fs_close, fs_stat, fs_fstat, fs_opendir,
+                                       fs_readdir, fs_closedir, fs_remove, fs_mkdir, fs_rmdir, fs_rename, NULL };
 
 struct client {
     int fd;
@@ -92,6 +216,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--authorized-keys")) keys_path = argv[i + 1];
         else if (!strcmp(argv[i], "--grace-ms")) config.login_grace_us = strtoull(argv[i + 1], NULL, 10) * 1000;
         else if (!strcmp(argv[i], "--window")) config.channel_window = (uint32_t)strtoul(argv[i + 1], NULL, 10);
+        else if (!strcmp(argv[i], "--sftp-root")) { root = argv[i + 1]; config.fs = &host_fs; }
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }
     if (!port_file || !keys_path) { fprintf(stderr, "usage: see the file's comment\n"); return 2; }

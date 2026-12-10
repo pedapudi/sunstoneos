@@ -1,7 +1,7 @@
 # An SSH server for SunstoneOS
 
-Status: **the engine's transport, public-key authentication, shell and exec of built-in commands are implemented and
-host-tested against OpenSSH 10.2 (`checks/ssh.py`); nothing runs on the board yet.** The [stages](#11-stages) say
+Status: **the engine's transport, public-key authentication, shell, exec of built-in commands and SFTP are
+implemented and host-tested against OpenSSH 10.2 (`checks/ssh.py`); nothing runs on the board yet.** The [stages](#11-stages) say
 what remains.
 
 The server gives three uses, in this order of delivery:
@@ -276,20 +276,36 @@ variable or job control: a command runs to completion or until Ctrl-C, and the p
 
 ### SFTP
 
-The `sftp` subsystem implements version 3 over the card's data partition, in the SSH task, as the volume's one writing
-task. It maps the operations onto `sunstone_fs.h`:
+The `sftp` subsystem (`network/ssh/ssh_sftp.c`) implements version 3 over a file interface that the server's
+declaration supplies (`struct ssh_fs` in `network/ssh/ssh.h`): open, read and write at an offset, close, stat, a
+directory listing, remove, mkdir, rmdir and rename, with POSIX meanings and negated `errno` results. A server declared
+without one refuses the subsystem. The host check serves a directory through POSIX calls with the board's rules; on
+the board the interface maps onto `sunstone_fs.h` over the card's data partition, and the SSH task becomes that
+volume's one writing task:
 
-| SFTP | File service | Gap |
+| SFTP | Board file service | Gap |
 | --- | --- | --- |
 | `OPEN` for reading, `READ` at any offset, `CLOSE` | `ss_open`, `ss_lseek`, `ss_read`, `ss_close` | None |
-| `OPEN` with `CREAT` and `TRUNC`, `WRITE` at increasing offsets | `O_TRUNC` replace, `ss_write` | A `WRITE` must start at the file's current end, since writable files are append-only. OpenSSH's `sftp put` sends its writes in offset order, so this holds for it; a write elsewhere gets `SSH_FX_OP_UNSUPPORTED` |
-| `STAT`, `LSTAT`, `FSTAT` | `ss_stat`, `ss_fstat` | Size and type only; no times or permissions |
-| `REMOVE`, `MKDIR`, `RENAME` | `ss_unlink`, `ss_mkdir`, `ss_rename` | Rename within one directory only (`EXDEV` otherwise) |
+| `OPEN` with `CREAT`, `TRUNC` or `APPEND`, `WRITE` at the file's end | `ss_open`, `ss_write` | A `WRITE` elsewhere gets `SSH_FX_OP_UNSUPPORTED`, since writable files are append-only |
+| `OPEN` for writing an existing file without `TRUNC` or `APPEND` | A new file beside it, renamed over it at `CLOSE` by `ss_rename` | None for sequential writes; see below |
+| `STAT`, `LSTAT`, `FSTAT` | `ss_stat`, `ss_fstat` | Size and type; no times. Permissions are reported as `0644` for files and `0755` for directories, the access the server grants |
+| `SETSTAT`, `FSETSTAT` | Size only | A size equal to the current size succeeds; any other size, and permissions, owners and times, get `SSH_FX_OP_UNSUPPORTED` |
+| `REMOVE`, `MKDIR`, `RENAME` | `ss_unlink`, `ss_mkdir`, `ss_rename` | Rename within one directory only (`EXDEV` otherwise); a rename onto an existing name fails, as version 3 requires |
 | `OPENDIR`, `READDIR` | None | **A directory listing must be added to the FAT32 service** by its owner |
-| `RMDIR`, `REALPATH`, `SETSTAT` | `ss_unlink` on an empty directory; path normalization in the server; `SETSTAT` accepted without effect | Whether `fwr_unlink` removes an empty directory needs a check |
+| `RMDIR`, `REALPATH` | `ss_unlink` on an empty directory; path normalization in the server | Whether `fwr_unlink` removes an empty directory needs a check |
 
-Pipelined requests are served in arrival order. A `READ` reply is built in the out buffer from the file service's
-buffer, so a file's bytes are copied once into the packet and once by the cipher into the TCP ring.
+OpenSSH 10's `scp` and `sftp put` open an existing destination for writing without `TRUNC`, write it from offset 0,
+and set its size to the bytes written before closing. An append-only file cannot take those writes, so the server
+writes them to a new file named after the destination with `.part-N` appended, the first such name not in use. At
+`CLOSE` it copies the original's bytes beyond the new file's end, unless the client set the size to the bytes
+written, and renames the new file over the original. A connection that ends before `CLOSE` removes the new file and
+leaves the original as it was.
+
+Paths are normalized before they reach the file interface: `.` and `..` are resolved and `..` stops at the served
+root. Requests are served one at a time in arrival order, and a reply is written completely before the next request is
+read. A read or write carries at most 32 KiB, the size OpenSSH uses and the server advertises in the
+`limits@openssh.com` extension; a request and a reply each fit a 33 KiB buffer. Each SFTP channel's receive window is
+at least two full packets, so a whole request always fits.
 
 ### Forwarding to the board's sockets
 
@@ -337,11 +353,15 @@ tested separately by `checks/net-tcp-linux.py`. The check covers:
   ending the session with status 3;
 - exec: output, status 127 and a message on standard error for an unknown command, and 16 MiB through `cat`
   compared byte for byte, once with OpenSSH's default key-exchange limit and once with a re-exchange every MiB;
+- SFTP with OpenSSH's `sftp` and `scp`: a directory made, 20 MB uploaded, listed, downloaded, renamed and removed,
+  and an existing file replaced by a shorter and then a longer one. A small SFTP client in the check covers what
+  OpenSSH's clients never send: a partial overwrite that keeps the original's tail, a connection that ends mid-write
+  (the original is kept and no new file is left), a write away from the file's end, and `..` above the root;
 - refusals: a key granted only by a line with options, a key removed from `authorized_keys` since the previous
   connection (and one added), a bit flipped on the wire (the server disconnects with `MAC_ERROR`), and a peer that
   sends its version and nothing more (closed at a 1 s grace time).
 
-SFTP, the AES-GCM known-answer tests and application commands join the check at their stages.
+The AES-GCM known-answer tests and application commands join the check at their stages.
 
 ## 11. Stages
 

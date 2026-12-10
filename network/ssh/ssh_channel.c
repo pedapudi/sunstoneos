@@ -30,6 +30,7 @@ static void free_chan(struct ssh_chan *ch)
 {
     struct ssh_conn *c = ch->conn;
     end_command(ch);
+    ssh_sftp_free(ch);
     for (struct ssh_chan **p = &c->chans; *p; p = &(*p)->next)
         if (*p == ch) { *p = ch->next; break; }
     release(c, ch->in, ch->window);
@@ -56,7 +57,7 @@ static size_t data_limit(const struct ssh_chan *ch, size_t header)
 }
 
 /* Sends data, turning each line feed into CR LF on a terminal; returns the source bytes taken. */
-static size_t chan_write(struct ssh_chan *ch, const uint8_t *data, size_t n, bool err)
+size_t ssh_chan_write(struct ssh_chan *ch, const uint8_t *data, size_t n, bool err)
 {
     size_t header = err ? EXT_HEADER : DATA_HEADER;
     size_t limit = data_limit(ch, header);
@@ -85,7 +86,7 @@ static bool write_all(struct ssh_chan *ch, const char *s)
 {
     size_t n = strlen(s);
     if (data_limit(ch, DATA_HEADER) < 2 * n) return false;
-    return chan_write(ch, (const uint8_t *)s, n, false) == n;
+    return ssh_chan_write(ch, (const uint8_t *)s, n, false) == n;
 }
 
 static bool send_simple(struct ssh_conn *c, uint8_t type, uint32_t peer)
@@ -97,10 +98,12 @@ static bool send_simple(struct ssh_conn *c, uint8_t type, uint32_t peer)
 
 /* Input ring: the command's standard input, or the shell's keystrokes. */
 
-static size_t ring_read(struct ssh_chan *ch, uint8_t *out, size_t n)
+size_t ssh_chan_read(struct ssh_chan *ch, uint8_t *out, size_t n)
 {
     if (n > ch->in_len) n = ch->in_len;
-    for (size_t i = 0; i < n; i++) out[i] = ch->in[(ch->in_head + i) % ch->window];
+    size_t first = ch->window - ch->in_head < n ? ch->window - ch->in_head : n;
+    memcpy(out, ch->in + ch->in_head, first);
+    memcpy(out + first, ch->in, n - first);
     ch->in_head = (ch->in_head + n) % ch->window;
     ch->in_len -= n;
     ch->unacked += (uint32_t)n;
@@ -121,18 +124,18 @@ static void return_window(struct ssh_chan *ch)
 
 /* The command interface. */
 
-size_t ssh_cmd_write(struct ssh_cmd *cmd, const void *data, size_t n) { return chan_write(cmd->chan, data, n, false); }
+size_t ssh_cmd_write(struct ssh_cmd *cmd, const void *data, size_t n) { return ssh_chan_write(cmd->chan, data, n, false); }
 size_t ssh_cmd_write_err(struct ssh_cmd *cmd, const void *data, size_t n)
 {
     /* A terminal merges the two streams, as a pseudo-terminal does. */
-    return chan_write(cmd->chan, data, n, !cmd->chan->pty);
+    return ssh_chan_write(cmd->chan, data, n, !cmd->chan->pty);
 }
 size_t ssh_cmd_room(const struct ssh_cmd *cmd)
 {
     size_t r = data_limit(cmd->chan, EXT_HEADER);
     return cmd->chan->pty ? r / 2 : r;
 }
-size_t ssh_cmd_read(struct ssh_cmd *cmd, void *data, size_t n) { return ring_read(cmd->chan, data, n); }
+size_t ssh_cmd_read(struct ssh_cmd *cmd, void *data, size_t n) { return ssh_chan_read(cmd->chan, data, n); }
 size_t ssh_cmd_readable(const struct ssh_cmd *cmd) { return cmd->chan->in_len; }
 bool ssh_cmd_input_ended(const struct ssh_cmd *cmd) { return cmd->chan->eof_in && !cmd->chan->in_len; }
 bool ssh_cmd_interrupted(const struct ssh_cmd *cmd) { return cmd->chan->interrupted; }
@@ -190,7 +193,7 @@ static bool start_line(struct ssh_chan *ch, const char *line, size_t len)
 {
     if (!split(ch, line, len)) {
         end_command(ch);
-        chan_write(ch, (const uint8_t *)"out of memory\n", 14, true);
+        ssh_chan_write(ch, (const uint8_t *)"out of memory\n", 14, true);
         return false;
     }
     if (!ch->cmd.argc) { end_command(ch); return false; }
@@ -198,7 +201,7 @@ static bool start_line(struct ssh_chan *ch, const char *line, size_t len)
     if (!def) {
         char msg[96];
         int n = snprintf(msg, sizeof msg, "%.64s: unknown command\n", ch->cmd.argv[0]);
-        chan_write(ch, (const uint8_t *)msg, (size_t)n, true);
+        ssh_chan_write(ch, (const uint8_t *)msg, (size_t)n, true);
         end_command(ch);
         return false;
     }
@@ -219,7 +222,7 @@ static void edit(struct ssh_chan *ch)
         }
         if (data_limit(ch, DATA_HEADER) < 16) return;
         uint8_t k;
-        ring_read(ch, &k, 1);
+        ssh_chan_read(ch, &k, 1);
         if (ch->in_escape) {
             if (k >= 0x40 && k <= 0x7e && k != '[') ch->in_escape = false;
             continue;
@@ -248,7 +251,7 @@ static void edit(struct ssh_chan *ch)
         } else if (k >= 0x20) {
             if (ch->line_len + 1 >= cap) { if (ch->pty) write_all(ch, "\a"); continue; }
             ch->line[ch->line_len++] = (char)k;
-            if (ch->pty) chan_write(ch, &k, 1, false);
+            if (ch->pty) ssh_chan_write(ch, &k, 1, false);
         }
     }
     if (ch->prompt_due && !ch->cmd.running && !ch->shell_exit && write_all(ch, PROMPT)) ch->prompt_due = false;
@@ -279,6 +282,10 @@ void ssh_channels_poll(struct ssh_conn *c, uint64_t *deadline)
         next = ch->next;
         if (ch->close_received && ch->close_sent) { free_chan(ch); continue; }
         if (ch->mode == CHAN_SHELL) edit(ch);
+        if (ch->mode == CHAN_SFTP && !ch->finished) {
+            if (!ssh_sftp_poll(ch)) { ch->exit_status = 1; ch->finished = true; ssh_log(c, "sftp: malformed request"); }
+            else if (ch->eof_in && !ch->in_len) ch->finished = true;
+        }
         if (ch->cmd.running) {
             struct ssh_cmd *cmd = &ch->cmd;
             if (cmd->wake_us <= c->now) cmd->wake_us = UINT64_MAX;
@@ -346,6 +353,14 @@ static bool open_channel(struct ssh_conn *c, struct ssh_rd *r)
 
 static void take_data(struct ssh_chan *ch, const uint8_t *data, size_t n)
 {
+    if (!ch->pty) {
+        size_t tail = (ch->in_head + ch->in_len) % ch->window;
+        size_t first = ch->window - tail < n ? ch->window - tail : n;
+        memcpy(ch->in + tail, data, first);
+        memcpy(ch->in, data + first, n - first);
+        ch->in_len += n;
+        return;
+    }
     for (size_t i = 0; i < n; i++) {
         /* On a terminal, Ctrl-C interrupts a running command instead of reaching its input. */
         if (ch->pty && ch->cmd.running && data[i] == 0x03) { ch->interrupted = true; ch->unacked++; continue; }
@@ -380,6 +395,14 @@ static bool request(struct ssh_conn *c, struct ssh_chan *ch, struct ssh_rd *r)
             ch->mode = CHAN_EXEC;
             ok = true;
             if (!start_line(ch, (const char *)cmd, cmd_len)) { ch->exit_status = 127; ch->finished = true; }
+        }
+    } else if (IS("subsystem")) {
+        size_t sub_len;
+        const uint8_t *sub = ssh_get_string(r, &sub_len);
+        if (!r->bad && ch->mode == CHAN_IDLE && sub_len == 4 && !memcmp(sub, "sftp", 4) && ssh_sftp_start(ch)) {
+            ch->mode = CHAN_SFTP;
+            ch->pty = false;    /* SFTP is binary; no line-feed translation. */
+            ok = true;
         }
     } else if (IS("signal")) {
         size_t sig_len;

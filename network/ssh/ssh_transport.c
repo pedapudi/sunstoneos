@@ -45,6 +45,8 @@ struct ssh_server *ssh_server_create(const struct ssh_env *env, const struct ssh
     s->env = *env;
     s->config = *config;
     if (!s->config.channel_window) s->config.channel_window = 256u << 10;
+    /* A channel holds at least two full packets, so a 32 KiB SFTP request with its header always fits. */
+    if (s->config.channel_window < 2 * SSH_PAYLOAD_MAX) s->config.channel_window = 2 * SSH_PAYLOAD_MAX;
     if (!s->config.line_bytes) s->config.line_bytes = 4096;
     if (!s->config.out_bytes) s->config.out_bytes = 128u << 10;
     if (s->config.out_bytes < 2 * SSH_WIRE(SSH_SCRATCH)) s->config.out_bytes = 2 * SSH_WIRE(SSH_SCRATCH);

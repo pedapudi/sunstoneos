@@ -8,12 +8,17 @@ UndefinedBehaviorSanitizer, runs the primitives' known-answer tests, then serves
 - a shell session through a terminal: help, quoting, line editing, Ctrl-C of a running command, exit with a status;
 - exec requests: output, an unknown command's status 127, and 16 MiB through `cat` compared byte for byte;
 - a client-initiated key re-exchange every MiB (RekeyLimit) during 16 MiB;
+- SFTP with OpenSSH's sftp and scp: directories, upload and download of 20 MB, rename, removal, replacing an existing
+  file with a shorter and a longer one; and, from a client in this script speaking SFTP version 3 directly, the
+  original's tail kept after a partial overwrite, the original kept when a connection ends mid-write, a write away
+  from the file's end refused, and ".." stopping at the served root;
 - refusals: a key not in authorized_keys, a line with options, a key removed from the file since the last connection,
   a packet altered on the wire, and a peer that never authenticates within the grace time.
 
 Needs Monocypher (python3 tools/fetch-sources.py monocypher) and OpenSSH's ssh and ssh-keygen."""
 import argparse
 import hashlib
+import struct
 import os
 from pathlib import Path
 import shutil
@@ -30,7 +35,8 @@ import harness
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--monocypher', '{cache}/sources/monocypher-4.0.2', '--output', '{output}']]
 ENGINE = ['network/ssh/ssh_transport.c', 'network/ssh/ssh_auth.c', 'network/ssh/ssh_channel.c',
-          'network/ssh/ssh_commands.c', 'network/ssh/ssh_crypto.c', 'drivers/storage/storage_digest.c']
+          'network/ssh/ssh_commands.c', 'network/ssh/ssh_crypto.c', 'network/ssh/ssh_sftp.c',
+          'drivers/storage/storage_digest.c']
 CHECK_INPUTS = ['network/ssh', 'drivers/storage/storage_digest.c', 'include/a733_storage_digest.h',
                 'checks/ssh-linux.c', 'checks/ssh-kat.c']
 SANITIZER_ENV = {**harness.SANITIZER_ENV, 'ASAN_OPTIONS': 'detect_leaks=1'}
@@ -110,6 +116,105 @@ def shell_session(out, key, port):
     check('exit ends the shell with its status', proc.returncode == 3, str(proc.returncode))
 
 
+class Sftp:
+    """A minimal SFTP version 3 client over `ssh -s ... sftp`, for requests OpenSSH's clients never make."""
+    def __init__(self, args):
+        self.proc = subprocess.Popen([*args[:-1], '-s', args[-1], 'sftp'], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE)
+        self.id = 0
+        self.send(1, struct.pack('>I', 3), with_id=False)
+        assert self.recv()[0] == 2
+
+    def send(self, kind, body, with_id=True):
+        if with_id:
+            self.id += 1
+            body = struct.pack('>I', self.id) + body
+        self.proc.stdin.write(struct.pack('>IB', len(body) + 1, kind) + body)
+        self.proc.stdin.flush()
+
+    def recv(self):
+        n = struct.unpack('>I', self.proc.stdout.read(4))[0]
+        msg = self.proc.stdout.read(n)
+        return msg[0], msg[5:]
+
+    @staticmethod
+    def string(b):
+        return struct.pack('>I', len(b)) + b
+
+    def request(self, kind, body):
+        self.send(kind, body)
+        return self.recv()
+
+    def status(self, kind, body):
+        t, rest = self.request(kind, body)
+        return struct.unpack('>I', rest[:4])[0] if t == 101 else None
+
+    def open(self, path, flags):
+        t, rest = self.request(3, self.string(path) + struct.pack('>II', flags, 0))
+        return rest[4:8] if t == 102 else None
+
+    def write(self, handle, offset, data):
+        return self.status(6, self.string(handle) + struct.pack('>Q', offset) + self.string(data))
+
+    def close(self, handle):
+        return self.status(4, self.string(handle))
+
+    def end(self):
+        self.proc.stdin.close()
+        self.proc.wait(10)
+
+
+def sftp_tests(out, key, port, root):
+    args = ssh_args(out, key, port)
+    batch = out / 'sftp-batch'
+    upload = out / 'upload.bin'
+    upload.write_bytes(os.urandom(20_000_000))
+    down = out / 'download.bin'
+    if down.exists():
+        down.replace(out / 'download.bin.old')
+    batch.write_text(f'mkdir d\ncd d\nput {upload} up.bin\nls -l\nget up.bin {down}\nrename up.bin moved.bin\n'
+                     'ls\nrm moved.bin\ncd ..\nrmdir d\n')
+    sftp = ['sftp', *['-P' if a == '-p' else a for a in args[1:-1]], '-b', str(batch), args[-1]]
+    r = run(sftp)
+    listing = r.stdout.decode(errors='replace')
+    check('sftp makes a directory, uploads, lists, downloads, renames and removes', r.returncode == 0 and
+          down.read_bytes() == upload.read_bytes() and ' 20000000 up.bin' in listing and 'moved.bin' in listing and
+          not any(root.iterdir()), listing[-400:] + r.stderr.decode(errors='replace')[-400:])
+    scp = ['scp', *['-P' if a == '-p' else a for a in args[1:-1]]]
+    short = out / 'short.bin'
+    short.write_bytes(upload.read_bytes()[:1000])
+    target = f'{args[-1]}:/f.bin'
+    ok = []
+    for src in (upload, short, upload):
+        r = run([*scp, str(src), target])
+        ok.append(r.returncode == 0 and (root / 'f.bin').read_bytes() == src.read_bytes() and r.stderr == b'')
+    check('scp replaces a file with a shorter and then a longer one', all(ok), str(ok))
+    r = run([*scp, target, str(down)])
+    check('scp downloads', r.returncode == 0 and down.read_bytes() == upload.read_bytes())
+
+    (root / 'tail.bin').write_bytes(b'0123456789')
+    c = Sftp(args)
+    h = c.open(b'/tail.bin', 2)
+    w = c.write(h, 0, b'abc')
+    check('a partial overwrite keeps the original tail',
+          w == 0 and c.close(h) == 0 and (root / 'tail.bin').read_bytes() == b'abc3456789')
+    h = c.open(b'/tail.bin', 2)
+    check('a write away from the end of the new file is refused as unsupported', c.write(h, 5, b'x') == 8)
+    c.close(h)
+    h = c.open(b'/../../tail.bin', 1)
+    check('".." stops at the served root', h is not None)
+    c.close(h)
+    h = c.open(b'/tail.bin', 2)
+    c.write(h, 0, b'zz')
+    c.end()
+    time.sleep(0.3)
+    check('a connection that ends mid-write leaves the original and no partial file',
+          (root / 'tail.bin').read_bytes() == b'abc3456789' and sorted(p.name for p in root.iterdir()) ==
+          ['f.bin', 'tail.bin'], str(sorted(p.name for p in root.iterdir())))
+    for name in ('f.bin', 'tail.bin'):
+        (root / name).replace(out / f'{name}.served')
+
+
 class Tamper:
     """A TCP relay that flips one bit of the client's stream at a given offset, past the key exchange."""
     def __init__(self, port, offset):
@@ -175,7 +280,11 @@ def main():
     if (out / 'known_hosts').exists():
         (out / 'known_hosts').replace(out / 'known_hosts.old')
 
-    server = Server(out, 'server', authorized)
+    root = out / 'sftp-root'
+    if root.exists():
+        root.replace(out / f'sftp-root.old-{time.time_ns()}')
+    root.mkdir()
+    server = Server(out, 'server', authorized, '--sftp-root', str(root))
     try:
         owner = ssh_args(out, keys['owner'], server.port)
         r = run([*owner, 'echo', 'one', 'two'])
@@ -194,6 +303,7 @@ def main():
         check('16 MiB with a key re-exchange every MiB arrive intact', r.returncode == 0 and
               hashlib.sha256(r.stdout).digest() == hashlib.sha256(data).digest(), f'status {r.returncode}')
         shell_session(out, keys['owner'], server.port)
+        sftp_tests(out, keys['owner'], server.port, root)
 
         r = run(ssh_args(out, keys['stranger'], server.port) + ['echo', 'x'])
         check('a key granted only by a line with options is refused', r.returncode == 255, repr(r.returncode))

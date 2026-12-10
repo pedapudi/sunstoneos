@@ -80,7 +80,8 @@ bool ssh_cipher_open(const struct ssh_cipher *k, uint32_t seq, uint8_t *packet, 
 void ssh_sha256_string(struct storage_digest *d, const void *p, size_t n);  /* Adds an SSH string. */
 
 /* A channel: a session that runs a shell or one command (RFC 4254 6). */
-enum ssh_chan_mode { CHAN_IDLE, CHAN_SHELL, CHAN_EXEC };
+enum ssh_chan_mode { CHAN_IDLE, CHAN_SHELL, CHAN_EXEC, CHAN_SFTP };
+struct ssh_sftp;
 struct ssh_chan;
 struct ssh_held;
 
@@ -112,6 +113,7 @@ struct ssh_chan {
     char *line;                 /* The shell's line being edited, config.line_bytes. */
     size_t line_len;
     struct ssh_cmd cmd;
+    struct ssh_sftp *sftp;
 };
 
 struct ssh_server {
@@ -173,6 +175,13 @@ bool ssh_global_request(struct ssh_conn *c, struct ssh_rd *r);
 const struct ssh_command *ssh_find_command(const struct ssh_server *s, const char *name);
 extern const struct ssh_command ssh_builtin_commands[];
 extern const size_t ssh_builtin_count;
+
+/* Channel input and output for the SFTP server: bytes taken from the input ring, and bytes sent as channel data. */
+size_t ssh_chan_read(struct ssh_chan *ch, uint8_t *out, size_t n);
+size_t ssh_chan_write(struct ssh_chan *ch, const uint8_t *data, size_t n, bool err);
+bool ssh_sftp_start(struct ssh_chan *ch);
+bool ssh_sftp_poll(struct ssh_chan *ch);
+void ssh_sftp_free(struct ssh_chan *ch);
 
 /* Authentication. */
 bool ssh_userauth(struct ssh_conn *c, const uint8_t *payload, size_t len);
