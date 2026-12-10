@@ -606,6 +606,12 @@ if(SUNSTONE_A733_OS_USB_CLASSES)
 else()
   list(FILTER os_links EXCLUDE REGEX "^-Wl,-T,")
 endif()
+# A return-only image can use the legacy WB pool only for GPU or RAM-copy
+# DMA. Returning admission rejects I2S capture, and the OS radio profile
+# selects startup without the legacy crypto engine.
+if(os_return_only AND NOT SUNSTONE_A733_OS_GPU AND NOT SUNSTONE_A733_OS_DMA)
+  list(FILTER os_links EXCLUDE REGEX "__device_pool_size")
+endif()
 list(APPEND os_links "-Wl,-T,${os_build}/link-os.ld")
 set_property(TARGET sunstone-a733-os-core PROPERTY LINK_OPTIONS "${os_links}")
 get_target_property(os_includes sunstone-a733-os-core INCLUDE_DIRECTORIES)

@@ -63,7 +63,7 @@ SECTIONS {
            "image state overlaps the large graph pool")
     .device_pool (DEFINED(__npu_large_graph) ? 0x41600000 : .) (NOLOAD) : {
         /* The allocator never reads an unissued record. Its metadata stays in
-         * privileged WB RAM alongside, but outside, the DMA backing. */
+         * write-back RAM alongside, but outside, the DMA backing. */
         . = DEFINED(__a733_device_record_size) && DEFINED(__device_pool_size) && __device_pool_size ? ALIGN(8) : .;
         __device_pool_records_start = .;
         . += DEFINED(__a733_device_record_size) && DEFINED(__device_pool_size) ?
