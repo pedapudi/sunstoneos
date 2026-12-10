@@ -590,16 +590,29 @@ SERVICE_INLINE enum npu_service_result execute_shared(struct npu_service *s,
         return c->state == A733_NPU_FAULT ? NPU_SERVICE_FAULT : NPU_SERVICE_OK;
     if (r->operation == NPU_SERVICE_OPEN) {
         if (member->state != MEMBER_NONE) return NPU_SERVICE_BUSY;
-        if (c->state == A733_NPU_FAULT || (s->irq_bound && c->state == A733_NPU_CLOSED))
+        /* A CLOSED controller opens again only after a restart (resume), once. */
+        const int reopening = s->reopening && c->state == A733_NPU_CLOSED;
+        if (c->state == A733_NPU_FAULT || (s->irq_bound && c->state == A733_NPU_CLOSED && !reopening))
             return NPU_SERVICE_FAULT;
         if (c->state == A733_NPU_COLD || c->state == A733_NPU_CLOSED) {
             if (s->irq_bound && irq_mask(s) != 1)
                 return c->state == A733_NPU_FAULT ? NPU_SERVICE_FAULT : SERVICE_DEFERRED;
+            if (reopening) {
+                taskENTER_CRITICAL();
+                const int ready = !atomic_load_explicit(&s->signals->irq_pending, memory_order_acquire) &&
+                    atomic_load_explicit(&s->activation_state, memory_order_acquire) == SERVICE_ACTIVE &&
+                    !s->irq_retained && s->restart_ready(s->activation.context) == 1;
+                s->reopening = 0;
+                if (ready) atomic_store_explicit(&s->signals->irq_stopped, 0, memory_order_release);
+                taskEXIT_CRITICAL();
+                if (!ready) { irq_fault(s); return NPU_SERVICE_FAULT; }
+            }
             /* The opener owns the bootstrap, including a retained failure. */
             member->state = MEMBER_IDLE; ++s->members;
             if (s->runtime) s->runtime->open_timeout_us = r->timeout_us;
             if (!a733_npu_open(c, &s->ops, s->cookie, &s->image, &s->commands[0], r->timeout_us)) {
                 if (c->state == A733_NPU_FAULT) return NPU_SERVICE_FAULT;
+                if (reopening) { irq_fault(s); return NPU_SERVICE_FAULT; }
                 member->state = MEMBER_NONE; --s->members;
                 return NPU_SERVICE_INVALID;
             }
@@ -776,6 +789,29 @@ int npu_service_observe(struct npu_service *s,
        xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;
     s->observe=observe;s->observe_cookie=cookie;return 1;
 }
+/* The worker's half of a restart (npu_service_restart_resume asks for it): with the interrupt's critical section held, the
+ * parked source restarts masked (restart_irq) between two checks of the lifetime, the next OPEN may reopen the CLOSED
+ * controller, and the park ends. Any refusal retains the service. */
+static void resume(struct npu_service *s)
+{
+    if(atomic_load_explicit(&s->activation_state,memory_order_acquire)!=SERVICE_RESUMING)return;
+    taskENTER_CRITICAL();
+    unsigned expected=SERVICE_RESUMING;
+    int ready=!atomic_load_explicit(&s->signals->irq_pending,memory_order_acquire) &&
+        !s->irq_retained && s->restart_ready(s->activation.context)==1 &&
+        s->restart_irq(s->irq_cookie)==1 && s->restart_ready(s->activation.context)==1;
+    if(ready) {
+        s->restart_reaped=0;s->reopening=1;
+        ready=atomic_compare_exchange_strong_explicit(&s->activation_state,&expected,SERVICE_ACTIVE,
+            memory_order_acq_rel,memory_order_acquire);
+        if(ready)atomic_store_explicit(&s->signals->runtime_parked,0,memory_order_release);
+    }
+    if(!ready) {
+        atomic_store_explicit(&s->activation_state,SERVICE_RETAINED,memory_order_release);
+        irq_fault(s);
+    }
+    taskEXIT_CRITICAL();
+}
 static void runtime_settle(struct npu_service *s)
 {
     struct a733_npu_controller *c = &s->controller;
@@ -871,17 +907,24 @@ static void runtime_worker(struct npu_service *s)
             (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
+        if(s->restart_irq)resume(s);
         if (atomic_load_explicit(&s->activation_state, memory_order_acquire) != SERVICE_ACTIVE) {
             (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
-        if(s->controller.state==A733_NPU_CLOSED&&!s->members&&
+        if(s->controller.state==A733_NPU_CLOSED&&!s->members&&!s->reopening&&
            atomic_load_explicit(&s->signals->irq_stopped,memory_order_acquire)){
-            /* Runtime slot CLOSE is terminal. Publish after the final reply,
-             * then invoke no backend or runtime callback again. Unexpected
-             * notifications cannot resume device ownership. */
+            /* Publish the park after the final CLOSE reply; no backend or runtime callback follows it. Without restart the
+             * park is terminal and unexpected notifications cannot resume device ownership. With restart the worker waits
+             * for the bootstrap's resume (npu_service_restart_resume), which alone leaves the park. */
+            if(s->restart_irq){
+                unsigned expected=SERVICE_ACTIVE;
+                if(!atomic_compare_exchange_strong_explicit(&s->activation_state,&expected,SERVICE_PARKED,
+                    memory_order_acq_rel,memory_order_acquire))irq_fault(s);
+            }
             atomic_store_explicit(&s->signals->runtime_parked,1,memory_order_release);
             if(s->activation.bootstrap)xTaskNotifyGive(s->activation.bootstrap);
+            if(s->restart_irq)continue;
             for(;;)(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
         }
         if (!controller_active(s) && s->controller.state != A733_NPU_FAULT)
@@ -941,23 +984,7 @@ static void worker(void *argument)
 #endif
     if (s->runtime) s->runtime->loop(s);
     for (;;) {
-        if(s->restart_irq && atomic_load_explicit(&s->activation_state,memory_order_acquire)==SERVICE_RESUMING) {
-            taskENTER_CRITICAL();
-            unsigned expected=SERVICE_RESUMING;
-            int ready=!atomic_load_explicit(&s->signals->irq_pending,memory_order_acquire) &&
-                !s->irq_retained && s->restart_ready(s->activation.context)==1 &&
-                s->restart_irq(s->irq_cookie)==1 && s->restart_ready(s->activation.context)==1;
-            if(ready) {
-                s->restart_reaped=0;s->reopening=1;
-                ready=atomic_compare_exchange_strong_explicit(&s->activation_state,&expected,SERVICE_ACTIVE,
-                    memory_order_acq_rel,memory_order_acquire);
-            }
-            if(!ready) {
-                atomic_store_explicit(&s->activation_state,SERVICE_RETAINED,memory_order_release);
-                irq_fault(s);
-            }
-            taskEXIT_CRITICAL();
-        }
+        if(s->restart_irq)resume(s);
         if (atomic_load_explicit(&s->activation_state,memory_order_acquire)!=SERVICE_ACTIVE) {
             (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
             continue;
@@ -1129,7 +1156,7 @@ int npu_service_restart_enable(struct npu_service *s,int (*irq)(void *),int (*re
 #ifdef SUNSTONE_NPU_ACTIVE_CANCEL
        s->cancel_diagnostic ||
 #endif
-       !s->irq_bound || s->shared || s->runtime || !s->activation.bootstrap || !s->clients[0].task ||
+       !s->irq_bound || (s->shared && !s->runtime) || !s->activation.bootstrap || !s->clients[0].task ||
        xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;
     for(unsigned i=1;i<s->client_count;++i)if(s->clients[i].task)return 0;
     s->restart_irq=irq;s->restart_ready=ready;return 1;
@@ -1154,7 +1181,7 @@ int npu_service_cancel_diagnostic_enable(struct npu_service *s,
 static int restart_caller(struct npu_service *s)
 {
     uint64_t level=npu_arch_current_el();
-    return s && s==instance && s->restart_irq && !s->shared && !s->runtime && level==4 &&
+    return s && s==instance && s->restart_irq && (!s->shared || s->runtime) && level==4 &&
         xTaskGetSchedulerState()==taskSCHEDULER_RUNNING &&
         xTaskGetCurrentTaskHandle()==s->activation.bootstrap;
 }
@@ -1170,7 +1197,17 @@ enum npu_service_result npu_service_restart_prepare(struct npu_service *s)
     unsigned state=atomic_load_explicit(&s->activation_state,memory_order_acquire);
     if(state==SERVICE_RETAINED)return NPU_SERVICE_FAULT;
     if(state!=SERVICE_PARKED)return NPU_SERVICE_BUSY;
-    if(!s->restart_reaped || s->controller.state!=A733_NPU_CLOSED || s->controller.fault ||
+    if(s->runtime) {
+        /* Runtime mode: every member closed, no job, request, reply or direct owner left, and the worker parked. A job
+         * recovered from an MMU exception was reaped before the CLOSE, as every job is. */
+        if(s->controller.state!=A733_NPU_CLOSED || s->controller.fault || s->members || s->running!=NPU_SERVICE_NONE ||
+           s->has_deferred || s->has_held || s->runtime->failed || s->direct || s->direct_request ||
+           uxQueueMessagesWaiting(s->requests) || !npu_service_irq_stopped(s) ||
+           !atomic_load_explicit(&s->signals->runtime_parked,memory_order_acquire))return NPU_SERVICE_INVALID;
+        for(unsigned i=0;i<s->client_count;++i)
+            if(s->clients[i].pending || uxQueueMessagesWaiting(s->clients[i].replies) ||
+               s->member[i].state!=MEMBER_NONE || s->member[i].has_wait)return NPU_SERVICE_INVALID;
+    } else if(!s->restart_reaped || s->controller.state!=A733_NPU_CLOSED || s->controller.fault ||
        s->owner!=NPU_SERVICE_NONE || s->job_ticket || s->has_deferred || s->has_held ||
        s->clients[0].pending || uxQueueMessagesWaiting(s->requests) ||
        uxQueueMessagesWaiting(s->clients[0].replies) || !npu_service_irq_stopped(s))return NPU_SERVICE_INVALID;

@@ -174,7 +174,8 @@ if not a.late_isr_only:
  m.uc.mem_write(sp,stack);m.uc.context_restore(context);m.stop_pending=2;m.expire_short=True
  m.uc.reg_write(prior.fault.REGS[0],0);m.uc.reg_write(UC_ARM64_REG_PC,m.uc.reg_read(UC_ARM64_REG_LR));m.stop=None
  m.uc.emu_start(m.uc.reg_read(UC_ARM64_REG_PC),0,count=100000)
- assert m.stop=='suspended' and m.stop_calls==3 and m.u32(m.n+m.nf['stopped'])==1
+ # Stopped, the bootstrap waits for a restart request (stopped_wait in apps/os/npu.c).
+ assert m.stop=='blocked' and m.stop_calls==3 and m.u32(m.n+m.nf['stopped'])==1
  assert m.wakes>=1 # the local stop wakes the application's end wait
  results.append(dict(case='actual-bootstrap-close-park-delayed-local-stop',passed=True,platform_stop_calls=m.stop_calls))
 

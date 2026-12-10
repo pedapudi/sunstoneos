@@ -776,7 +776,9 @@
     "revision": "86c7176d2dd0065555521bf8c61f208bf53c75d6",
     "url": "https://gitlab.freedesktop.org/mesa/mesa/-/archive/86c7176d2dd0065555521bf8c61f208bf53c75d6/mesa-86c7176d2dd0065555521bf8c61f208bf53c75d6.tar.gz",
     "archive": "gpu-compute-producer/mesa-86c7176d2dd0065555521bf8c61f208bf53c75d6.tar.gz",
-    "sha256": "ca5e3ac4b61b8dc659cc489c7eb3c7bcc750f6820fbf39f0b831ac87fb00da58"
+    "sha256": "ca5e3ac4b61b8dc659cc489c7eb3c7bcc750f6820fbf39f0b831ac87fb00da58",
+    "license": "MIT",
+    "role": "host tools only: shader compiler, llvmpipe reference renderer, PowerVR Vulkan driver on the DRM shim"
   },
   "camera-bsp-drivers-vin-platform-sun60iw2_vin_cfg-h": {
     "revision": "2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f",

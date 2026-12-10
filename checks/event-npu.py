@@ -107,8 +107,10 @@ def capture():
     spec.loader.exec_module(module)
     legacy = struct.pack('<8Q', 1, 20, 3, 4, 5, 0, 0, 0)
     assert 'npu_owner_wakes' not in module.decode_published({'npu-register': legacy}, {})
-    raw = legacy + struct.pack('<18Q', *([4, 3, 1, 2, 0, 2000000] * 3))
-    decoded = module.decode_published({'npu-register': raw}, {})['npu_owner_wakes']
+    raw = legacy + struct.pack('<18Q', *([4, 3, 1, 2, 0, 2000000] * 3)) + struct.pack('<2Q', 20, 20)
+    published = module.decode_published({'npu-register': raw}, {})
+    assert (published['npu_register']['starts'], published['npu_register']['stops']) == (20, 20)
+    decoded = published['npu_owner_wakes']
     assert set(decoded) == {'service', 'bootstrap', 'mailbox'}
     assert all(v['idle_wakes_per_second'] == 1 for v in decoded.values())
 

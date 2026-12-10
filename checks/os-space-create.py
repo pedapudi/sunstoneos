@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the task-creation hook of include/os_space.h: space from the creator's tag or the creation call, a direct creation in the init hook refused, and the default affinity of an OS task equal to the build's service mask."""
+"""Check the task-creation hook of include/os_space.h: space from the creator's tag or the creation call, a direct creation in the init hook refused, the default affinity of an OS task equal to the build's service mask, and that of an application's task equal to the A55 cores outside the service mask and the network core."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -24,21 +24,33 @@ def main():
                                  '-o', str(binary)], capture_output=True, text=True, cwd=ROOT, env=harness.environment())
         return binary, result
 
-    # The default service mask is core 0 alone, today's placement; a build that sets cores 0 to 5 gives every OS task that mask.
-    for name, defines in (('os-space-create', ['-DEXPECTED_SERVICE_MASK=1u']),
-                          ('os-space-create-spread', ['-DA733_SMP_SERVICE_MASK=0x3Fu', '-DEXPECTED_SERVICE_MASK=0x3Fu'])):
+    # The default service mask is core 0 alone, today's placement; a build that sets cores 0 to 4 gives every OS task that
+    # mask and leaves core 5 to applications. A build that starts the network dedicates core 5 to the network owner, which
+    # leaves cores 1 to 4 to applications.
+    for name, defines in (('os-space-create', ['-DEXPECTED_SERVICE_MASK=1u', '-DEXPECTED_APPLICATION_MASK=0x3Eu']),
+                          ('os-space-create-spread', ['-DA733_SMP_SERVICE_MASK=0x1Fu', '-DEXPECTED_SERVICE_MASK=0x1Fu',
+                                                      '-DEXPECTED_APPLICATION_MASK=0x20u']),
+                          ('os-space-create-network', ['-DA733_SMP_NETWORK_CORE=5u', '-DEXPECTED_SERVICE_MASK=1u',
+                                                       '-DEXPECTED_APPLICATION_MASK=0x1Eu'])):
         binary, result = build(name, defines)
         print(result.stdout + result.stderr, end='')
         result.check_returncode()
         result = subprocess.run([str(binary)], capture_output=True, text=True, env=harness.environment())
         print(name + ': ' + result.stdout + result.stderr, end='')
         result.check_returncode()
-    # A mask without the service core, or with an A76 core, must not compile (include/a733_smp_placement.h).
-    for mask in ('0x3Eu', '0xC1u'):
-        _, result = build('os-space-create-refused', ['-DA733_SMP_SERVICE_MASK=' + mask, '-DEXPECTED_SERVICE_MASK=' + mask])
-        if result.returncode == 0 or 'the service mask must hold the service core' not in result.stderr:
-            sys.exit('service mask %s compiled; the placement header must refuse it' % mask)
-        print('service mask %s refused' % mask)
+    # A mask without the service core, or with an A76 core, a mask that leaves applications no A55 core, and a dedicated
+    # core on an A76 or inside the service mask must not compile (include/a733_smp_placement.h).
+    for defines, refusal in ((['-DA733_SMP_SERVICE_MASK=0x3Eu'], 'the service mask must hold the service core'),
+                             (['-DA733_SMP_SERVICE_MASK=0xC1u'], 'the service mask must hold the service core'),
+                             (['-DA733_SMP_SERVICE_MASK=0x3Fu'], 'leave no A55 core to applications'),
+                             (['-DA733_SMP_SERVICE_MASK=0x1Fu', '-DA733_SMP_NETWORK_CORE=5u'], 'leave no A55 core to applications'),
+                             (['-DA733_SMP_NETWORK_CORE=6u'], 'a dedicated core must be an A55 core outside the service mask'),
+                             (['-DA733_SMP_SERVICE_MASK=0x31u', '-DA733_SMP_NETWORK_CORE=5u'],
+                              'a dedicated core must be an A55 core outside the service mask')):
+        _, result = build('os-space-create-refused', defines + ['-DEXPECTED_SERVICE_MASK=1u', '-DEXPECTED_APPLICATION_MASK=0u'])
+        if result.returncode == 0 or refusal not in result.stderr:
+            sys.exit('%s compiled; the placement header must refuse it' % ' '.join(defines))
+        print('%s refused' % ' '.join(defines))
 
 if __name__ == '__main__':
     main()

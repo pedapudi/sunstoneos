@@ -55,21 +55,7 @@ in their subsystem file; host evidence establishes no physical qualification.
 Each item below waits for the owner of the boards and the project. Nothing in this list blocks the other work, except
 where an item says so. Recorded on 2026-11-15.
 
-1. **Whether two storage requests whose bounds exceed the session may rely on the session's end.**
-   - *Context.* When the application's main task waits for the SD owner task (`apps/os/sd_owner.c`), it declares
-     itself blocked to the supervisor until a bound taken from the request's kind (`request_bound_us`). Each bound
-     is the sum of the deadlines and capped waits on that kind's worst path, derived term by term in
-     `apps/os/sd_hw.h`. Past the bound, the supervisor stops renewing the watchdog one progress window later. This
-     was option (a) of the 2026-11-15 decision; run `1796717516668170210-162af04e` qualified the open, ACMD13,
-     region and close bounds on the board, and the write bounds are host-tested
-     ([storage status](status/storage.md), items 11 and 12).
-   - *What remains.* Two requests have bounds longer than the 55 s session of `storage-write-test`: a write piece
-     that waits behind a loader read (65.1 s), and the write enable of a restore-point blob, which re-reads each
-     backup sector under a 26.56 s bound. For those two, the session's end stops a hung request before the bound
-     does.
-   - *Options.* (a) Accept the session's end as their bound. (b) Give the owner a recovery budget per request, so
-     that one request's retries and restarts stop sooner than the sum of its worst path.
-2. **Old radio results that may hold the names of nearby networks.**
+1. **Old radio results that may hold the names of nearby networks.**
    - *Context.* Before commit `691e349e2` (2026-11-14), the radio image's scan record kept each access point's
      network name (SSID). The image now records only the access point's hardware address, frequency and signal
      strength. `tools/radio_result.py` refuses a record that carries any name bytes, and `tools/evidence.py` keeps
@@ -79,7 +65,7 @@ where an item says so. Recorded on 2026-11-15.
      work, and one from 2026-11-14. No one has opened them to check which of them hold names.
    - *Options.* Delete those runs' result files, or keep them as they are. An earlier report called them
      "the 11-06 results"; the queue holds no radio run from that date.
-3. **Whether CPU0 is held to the real-time bar.**
+2. **Whether CPU0 is held to the real-time bar.**
    - *Current ruling (2026-11-14, reversible).* CPU0 is the service core. It runs the scheduler tick, the PMIC,
      RTC and supervisor services, the expiry of precise deadlines, and the USB2 and radio owners when an image
      builds them (`include/os_space.h` gives OS service tasks CPU0 by default). The latency bar applies to cores

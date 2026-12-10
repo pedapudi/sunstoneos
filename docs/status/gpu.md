@@ -29,6 +29,26 @@ on the admitted ring). General GPU coverage remains unqualified.
 | CPU and GPU split of each linear call | open | Predicted saving 3.0 percent (2.0 percent with dispatch cost) against a 5 percent threshold; CPU-only stays selected | `gpu-overlap-prediction` |
 | Sustained concurrent workloads, stuck-device recovery, thermal throttling, critical-temperature protection, graphics | open | None | None |
 
+## Compute roofline
+
+The GPU is an Imagination BXM-4-64 MC1 (BVNC 36.56.104.183): one cluster, one shader core of 16 ALU pipelines, each with two FP32 multiply-add units. The vendor rates it at 64 FP32 and 128 FP16 operations per clock. At the driver's 1008 MHz (`include/a733_gpu_opp.h:12`) the FP32 peak is 32.3 billion multiply-accumulates per second (GMAC/s) and the FP16 peak is 64.5 GMAC/s. Eight CPU cores compute recognition's linear layers at 30.4 GMAC/s, so the GPU's FP32 peak is 1.06 times the CPU rate.
+
+Memory does not limit recognition. The 32-bit DRAM at 2040 MHz transfers at most 16.32 GB/s; one CPU core reads 14.8 GB/s, and the GPU's own read rate is unmeasured. Every recognition shape reuses each weight byte over 90 or more rows, which gives 22 to 56 multiply-accumulates per byte of unique traffic. The FP32 peak needs only 2.2 per byte at 14.8 GB/s. A one-row matrix-vector product (1 per byte with 8-bit weights) is limited by DRAM to about 15 GMAC/s on the CPU and the GPU alike.
+
+The measured integer shader reaches 2.61 GMAC/s, 12.4 times below the FP32 peak. The factors multiply as follows:
+
+| Stage | Rate (GMAC/s) | Factor | Cause and source |
+| --- | ---: | ---: | --- |
+| FP32 peak | 32.3 | | 16 pipelines, two multiply-adds each, 1008 MHz |
+| Pinned compiler issue limit | 16.1 | 2.0 | Mesa's PCO compiler (revision `86c7176d`) places one instruction in each instruction group (`pco_group_instrs.c:212-215`) and maps a multiply-add to phase 0 only (`pco_map.py:1947-1958`). The instruction set also encodes a phase-1 multiply-add (`pco_map.py:925`) that the compiler never emits. |
+| Shader instruction count | 4.78 | 3.4 | The exact int16-by-int8 shader spends 216 instruction groups per 64 multiply-accumulates per lane, mostly unpacking bytes and half-words, address arithmetic and loads (mimus `docs/sunstoneos-gpu-device-execution.md`). |
+| Per-job dispatch | 4.44 | 1.08 | 148 jobs at the 104 µs empty-job interval take 15.4 ms of the 216.7 ms device time. |
+| Remaining stalls | 2.61 | 1.7 | Load waits, occupancy and row padding to multiples of 16; no measurement separates them. |
+
+Exact integer sums cannot use the FP16 rate: an int16 activation does not fit the 11-bit FP16 significand, and the pinned compiler has no FP16 sum-of-products instruction. With exact sums the GPU therefore cannot exceed eight CPU cores on these shapes, so CPU-only recognition stays selected. Splitting each linear call between the CPU and the GPU at the 104 µs dispatch interval saves an estimated 3.9 percent of recognition time at the shader's issue limit, 9.9 percent at the compiler's limit and 14.7 percent at the FP32 peak. These estimates allocate the measured CPU time by multiply-accumulate count.
+
+The 104 µs interval is a serial cost per job. Four jobs in flight still complete only 9,540 jobs/s, so submission latency on the CPU is not the cause.
+
 ## Open work
 
 1. Correct the queue-add submission expectation to schema `sunstone-board-expect-u32-v1` (12 output words and bounds), check it without USB, and request one new queued entry. Keep the failed entry as it is.

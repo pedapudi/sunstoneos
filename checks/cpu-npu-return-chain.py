@@ -483,7 +483,8 @@ def ownership(image, layout, payload, *, fault=False, fault_task=MAIN):
     native.api('ss_activity_end', 1)
     assert native.api('ss_npu_close') == 0
     native.task('client', resume=True);assert native.stop == 'blocked'
-    assert native.api('ss_npu_close') == 1
+    # The CLOSE is done; the mailbox's close completes only with the local stop (sdk_close in apps/os/npu-client.c).
+    assert native.api('ss_npu_close') == 0
     assert native.u32(native.n+native.nf['closed']) == 1
     assert not native.u32(native.sig+native.gf['runtime_parked'])
     assert not native.u32(native.n+native.nf['stopped'])
@@ -513,10 +514,16 @@ def ownership(image, layout, payload, *, fault=False, fault_task=MAIN):
     native.expire_short = True
     native.task('bootstrap', resume=True)
     native.expire_short = False
-    assert native.stop == 'suspended' and native.stop_calls == 3, (native.stop, native.stop_calls, native.failures)
+    # Stopped, the bootstrap waits for a restart request (stopped_wait in apps/os/npu.c).
+    assert native.stop == 'blocked' and native.stop_calls == 3, (native.stop, native.stop_calls, native.failures)
     assert native.u32(native.n+native.nf['stopped']) == 1
     assert not native.u32(native.report+12), 'Bootstrap cannot publish the client result.'
-    native.task('client', resume=True);assert native.stop == 'suspended'
+    # The client completes the close and serves the mailbox until the application retires it; then it publishes its report.
+    native.task('client', resume=True);assert native.stop == 'blocked', (native.stop, native.failures)
+    assert native.api('ss_npu_close') == 1
+    assert not native.u32(native.report+12), 'The report waits for the retirement.'
+    assert native.api('ss_npu_service_retire') == 1
+    native.task('client', resume=True);assert native.stop == 'suspended', (native.stop, native.failures)
     assert native.u32(native.report+12) == 1 and native.u32(native.report+56) == 1
     assert native.u32(native.report+40) == 4 and native.u32(native.report+52) == 0
     assert native.api('os_npu_complete') == 1
