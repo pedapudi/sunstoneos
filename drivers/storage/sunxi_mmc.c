@@ -633,7 +633,7 @@ static int dma_start(struct sunxi_mmc *h)
 {
     volatile struct sunxi_mmc_dma_descriptor *d = h->config.dma;
     uintptr_t buffer = (uintptr_t)h->data;
-    unsigned n = (unsigned)((h->data_bytes + SUNXI_MMC_DMA_SEGMENT - 1) / SUNXI_MMC_DMA_SEGMENT);
+    unsigned n = (unsigned)((h->data_bytes - 1) / SUNXI_MMC_DMA_SEGMENT + 1);
     uint32_t v, t0, t1;
     if (!wr(h, SUNXI_SMHC_FTRGL, SUNXI_SMHC_FTRGL_VALUE) || !wr(h, SUNXI_SMHC_DLBA, (uint32_t)((uintptr_t)d >> 2)) ||
         !wr(h, SUNXI_SMHC_IDST, SUNXI_SMHC_IDST_CLEAR) || !rd(h, SUNXI_SMHC_IDST, &v)) return 0;
@@ -662,7 +662,7 @@ static int dma_start(struct sunxi_mmc *h)
 /* Every used descriptor's OWN bit is clear: IDMAC has closed each one. */
 static int dma_closed(const struct sunxi_mmc *h)
 {
-    unsigned n = (unsigned)((h->data_bytes + SUNXI_MMC_DMA_SEGMENT - 1) / SUNXI_MMC_DMA_SEGMENT);
+    unsigned n = (unsigned)((h->data_bytes - 1) / SUNXI_MMC_DMA_SEGMENT + 1);
     for (unsigned i = 0; i < n; ++i) if (h->config.dma[i].config & SUNXI_SMHC_DES_OWN) return 0;
     return 1;
 }
