@@ -26,8 +26,10 @@ _Static_assert(sizeof(struct a733_cached_record)==128,"assembly record layout");
 _Static_assert(offsetof(struct a733_cached_record,esr)==40,"assembly fault layout");
 extern volatile uint8_t ucPrimaryCoreInitDoneFlag,ucSecondaryCoresReadyFlags[];
 extern unsigned char __bss_start[],__bss_end[];
+#if defined(SUNSTONE_A733_OS)
 /* The application image area (docs/designs/application-memory-layout.md); zero in an image without it. */
 extern unsigned char __app_image_start[] __attribute__((weak)),__app_image_end[] __attribute__((weak));
+#endif
 extern unsigned char __monitor_bss_start[],__monitor_bss_end[];
 static void sync_memory(void) {__asm__ volatile("dsb sy":::"memory");}
 static unsigned native_core(void)
@@ -97,10 +99,13 @@ void a733_cached_prepare(uint64_t epoch,uint64_t startup,uint64_t diagnostic,uin
      * and invalidated it and then wrote it with Device stores, which allocate no
      * line (docs/cpu-coherence.md). */
     if(a733_cpu_coherence_publish(0x41000000,0x200000,startup)!=1 ||
-       a733_cpu_coherence_publish(0x41200000,(uintptr_t)__bss_end-0x41200000,startup)!=1 ||
-       (__app_image_end!=__app_image_start &&
-        a733_cpu_coherence_publish((uintptr_t)__app_image_start,(uintptr_t)(__app_image_end-__app_image_start),startup)!=1))
+       a733_cpu_coherence_publish(0x41200000,(uintptr_t)__bss_end-0x41200000,startup)!=1)
         a733_smp_stop(2,0x102);
+#if defined(SUNSTONE_A733_OS)
+    const uintptr_t app_start=(uintptr_t)__app_image_start, app_end=(uintptr_t)__app_image_end;
+    if(app_end!=app_start && a733_cpu_coherence_publish(app_start,app_end-app_start,startup)!=1)
+        a733_smp_stop(2,0x102);
+#endif
     prepare_core(0);
 #if defined(SUNSTONE_SUPERVISED_NS_PUBLICATION)
     extern int a733_supervised_ns_publish(uint64_t deadline);
