@@ -81,8 +81,19 @@ function(add_sunstone_image target)
       "SUNSTONE_APPLICATION_ENTRY=${cname}")
   endif()
   get_target_property(devices sunstone-a733-os-core SUNSTONE_DEVICE_OBJECTS)
+  # The application's objects form libsunstone-app.a, which the OS link script places in the application image area
+  # (apps/os/sealed-link.patch, docs/designs/application-memory-layout.md). The whole archive is linked, as the object
+  # library was; the libraries the application lists are linked below.
+  set(app_archive)
+  if(IMAGE_APPLICATION)
+    add_library(${target}-application STATIC $<TARGET_OBJECTS:${IMAGE_APPLICATION}>)
+    set_target_properties(${target}-application PROPERTIES OUTPUT_NAME sunstone-app LINKER_LANGUAGE C
+      ARCHIVE_OUTPUT_DIRECTORY "${output}/application")
+    add_dependencies(${target} ${target}-application)
+    set(app_archive "-Wl,--whole-archive" "$<TARGET_FILE:${target}-application>" "-Wl,--no-whole-archive")
+  endif()
   target_link_libraries(${target} PRIVATE sunstone-os-settings sunstone-a733-os-core ${devices}
-    ${IMAGE_APPLICATION} a733-board-usb2-host)
+    ${app_archive} a733-board-usb2-host)
   # The image's tables route the USB0 device controller only in the resident lifetime (apps/os/image-tables.c).
   if(IMAGE_LIFETIME STREQUAL "supervised")
     target_compile_definitions(${target} PRIVATE SUNSTONE_IMAGE_RESIDENT=1)

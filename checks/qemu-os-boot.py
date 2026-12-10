@@ -44,7 +44,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import harness
-from harness import CACHE, CLANG, LLD, environment
+from harness import AR, CACHE, CLANG, LLD, environment
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
@@ -321,6 +321,7 @@ class Image:
                   tables if s == 'apps/os/image-tables.c' else ())
                  for s in sources + BOARD_SOURCES + [e for e in self.extra_sources if e not in sources]]
         assert 'apps/os/image-tables.c' in sources, 'the OS image no longer links apps/os/image-tables.c'
+        app_first = len(units)
         units += app_units + self.extra_units
         units += [(k / 'tasks.c', ()), (k / 'port.c', ('-Dnpu_service_task_privileged=a733_storage_native_task_privileged',)),
                   (k / 'portASM.S', ()), (k / 'queue.c' if self.partitioned else self.kernel / 'queue.c', ()),
@@ -337,13 +338,22 @@ class Image:
         units = [(replaced[u[0]], u[1] + ('-iquote', str(u[0].parent))) if replaced.get(u[0], u[0]) != u[0] else u
                  for u in units]
         objects = self.compile_all(units, generated)
+        # The application's objects form libsunstone-app.a, which platform/qemu-os/link.ld places in the application image
+        # area, as cmake/sunstone-image.cmake does for the board. A new archive replaces the last one whole.
+        app_objects = objects[app_first:app_first + len(app_units)]
+        objects = objects[:app_first] + objects[app_first + len(app_units):]
+        archive = generated / 'libsunstone-app.a'
+        fresh = generated / ('libsunstone-app.%d.a' % os.getpid())
+        done = run([AR, 'rcsD', fresh, *app_objects], self.log)
+        assert done.returncode == 0, 'archive failed:\n' + done.stderr
+        os.replace(fresh, archive)
         elf = self.work / 'os.elf'
         # Every image counts its deadline registrations (platform/qemu-os/board.c, DEADLINE-OWNERS).
         done = run([LLD, '--error-limit=0', '-nostdlib', '-static', '--gc-sections', wrap, '--wrap=sunstone_deadline_register',
                     *['--wrap=' + w for w in wraps],
                     *(['--wrap=vApplicationIRQHandler'] if self.latency else []),
                     '-T', ROOT / 'platform/qemu-os/link.ld', '-Map', self.work / 'os.map',
-                    '-o', elf, *objects], self.log)
+                    '-o', elf, *objects, '--whole-archive', archive, '--no-whole-archive'], self.log)
         assert done.returncode == 0, 'link failed:\n' + done.stderr
         SESSIONS[elf] = session
         return elf
@@ -491,7 +501,12 @@ def ramdisk(work, tag, tree):
     return bytes(image)
 
 
-def boot(elf, raw_session, contract, scenario_bytes, inputs, log, timeout=60, memory='512M'):
+# Every image's application lies in the application image area from 0x80000000 (platform/qemu-os/link.ld), in the upper
+# memory of the 4 GiB virtual board that the platform maps (platform/qemu-os/platform.c).
+MEMORY = '4G'
+
+
+def boot(elf, raw_session, contract, scenario_bytes, inputs, log, timeout=60, memory=MEMORY):
     """One QEMU run. Returns the console text, the exit status and the wall seconds."""
     work = Path(elf).parent
     files = {'session.bin': raw_session, 'contract.bin': contract, 'scenario.bin': scenario_bytes}
@@ -845,7 +860,7 @@ def main():
     built = time.monotonic() - started
     no_usb_elf = no_usb_elf.result()
 
-    def run_case(name, elf, scenario_bytes, input_bytes=data, memory='512M', extra_inputs=(), cpu_critical=0, lifetime=None,
+    def run_case(name, elf, scenario_bytes, input_bytes=data, memory=MEMORY, extra_inputs=(), cpu_critical=0, lifetime=None,
                  apb1=(0, 24000000)):
         raw, contract, run = session_for(elf, input_bytes, cpu_critical, lifetime, apb1)
         inputs = list(run['inputs'])
@@ -1090,7 +1105,9 @@ def main():
                  [(RAMDISK_ADDRESS, good)])
     c.clean()
     admitted = lines(c.output, 'LARGE-ADMITTED')
-    c.require(len(admitted) == 1 and (int(admitted[0]['base'], 16), int(admitted[0]['bytes'], 16)) == (0x80000000, 1 << 30)
+    # The ledger places a 1 GiB region in the first level-1 slot that the application image area leaves free.
+    region_base = -(-max(a + n for a, n in host.memory_layout.app_extents(large_elf)) // (1 << 30)) * (1 << 30)
+    c.require(len(admitted) == 1 and (int(admitted[0]['base'], 16), int(admitted[0]['bytes'], 16)) == (region_base, 1 << 30)
               and admitted[0]['state'] == '0' and admitted[0]['asid'] == '1',
               'admission differs: %s' % [a['line'] for a in admitted])
     c.require(c.finished is not None and c.finished['status'] == '1', 'the application did not finish')
@@ -1127,7 +1144,7 @@ def main():
     # A second EL0 task that runs in no application space reads the region: a permission fault, reported with the region's address.
     c = run_case('large-region-other-space-faults', large_elf, scenario(usb_ready_ms=usb_delay_ms), mode1, '4G', [(RAMDISK_ADDRESS, good)])
     c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == 0x80000000, 'the fault address is %s' % c.failure['value'])
+    c.require(int(c.failure['value'], 16) == region_base, 'the fault address is %s' % c.failure['value'])
     # The kernel's upper slots are split for free-chunk policy conversion;
     # an untagged task therefore fails the EL0 permission check at level 2.
     c.require(int(c.failure['site'], 16) == 0x800e4e24, 'the record holds the site %s: not a level 2 permission fault on a read' % c.failure['site'])
@@ -1226,7 +1243,9 @@ def main():
               'upper memory result %#x at %#x, %#x bytes, fold %#x' % (tag, address, size, fold))
     c = run_case('memory-in-upper-end-faults', upper_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(1), '4G')
     c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == address + size, 'the byte after the upper memory faults at %s, expected %#x' % (c.failure['value'], address + size))
+    # The record keeps the low 32 bits of the fault address, as the A733's RTC word does (platform/qemu-os/board.c).
+    c.require(int(c.failure['value'], 16) == (address + size) & 0xffffffff,
+              'the byte after the upper memory faults at %s, expected %#x' % (c.failure['value'], address + size))
 
     # The main stack comes from upper memory with an unmapped guard block below it: an overflow is an EL0 fault in the guard.
     # Admission takes the thermal reading table's block (0x50000000) first, then the result record's (0x50200000,
@@ -1363,7 +1382,7 @@ def main():
         c.require(chunks and [o for o, _ in chunks] == list(range(0, 512, 96)), 'the 512-byte result was not printed whole')
         return storage_host.decode(bytes.fromhex(''.join(h for _, h in chunks)))
     mode4 = storage_host.mode_input(4)
-    c = run_case('storage-write-enable', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms), [blob, mode4], '512M',
+    c = run_case('storage-write-enable', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms), [blob, mode4], MEMORY,
                  [(RAMDISK_ADDRESS, card_image())])
     c.clean()
     c.require(c.finished is not None, 'the application did not finish')
@@ -1406,7 +1425,7 @@ def main():
     # A hint on the application's default notification index during the owner's open (a USB-change event, as application.c sends
     # them) must not end the wait: enable succeeds. The host check's mutant of the wait (checks/event-sd.py) is the control.
     stray = scenario(usb_ready_ms=usb_delay_ms, fault=10)
-    c = run_case('storage-write-enable-stray-notification', storage_write_elf, stray, [blob, mode4], '512M', [(RAMDISK_ADDRESS, card_image())])
+    c = run_case('storage-write-enable-stray-notification', storage_write_elf, stray, [blob, mode4], MEMORY, [(RAMDISK_ADDRESS, card_image())])
     c.clean()
     d = decode_result(c)
     c.require(d['status'] == 0 and d['au_sectors'] == 8192, 'a stray notification ended the owner wait: status %d, diagnostic %s' % (d['status'], [d['diag%d' % i] for i in range(4)]))
@@ -1414,18 +1433,18 @@ def main():
     # and, after the five seconds without a reading, ends the session as CRITICAL for lack of a reading, with the stale marker and
     # the channel in the record (nothing in the SD path is at fault in this record).
     c = run_case('storage-write-lock-retained', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=11, limit_ms=14000),
-                 [blob, mode4], '512M', [(RAMDISK_ADDRESS, card_image())])
+                 [blob, mode4], MEMORY, [(RAMDISK_ADDRESS, card_image())])
     c.failed_with('THERMAL')
     word = int(c.failure['value'], 16)
     c.require(word >> 31 == 1 and word >> 30 & 1, 'the stop record %#x does not mark a channel lost for lack of a reading' % word)
     # A failed clock provider ends the thermal owner's liveness: the record names the term (bit 2) and not a reading.
     c = run_case('storage-write-clocks-failed', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=12, limit_ms=8000),
-                 [blob, mode4], '512M', [(RAMDISK_ADDRESS, card_image())])
+                 [blob, mode4], MEMORY, [(RAMDISK_ADDRESS, card_image())])
     c.failed_with('THERMAL')
     word = int(c.failure['value'], 16)
     c.require(word >> 29 == 1 and word >> 2 & 1, 'the stop record %#x does not name the failed clock provider' % word)
     # A failed open leaves its stage as the first failure record, so a later thermal or watchdog stop cannot hide it.
-    c = run_case('storage-write-open-fails', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=13), [blob, mode4], '512M',
+    c = run_case('storage-write-open-fails', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=13), [blob, mode4], MEMORY,
                  [(RAMDISK_ADDRESS, card_image())])
     c.require(c.failure is not None and c.failure['group'] == 'APPLICATION', 'a failed SD open left no application failure record')
     word = int(c.failure['value'], 16)
@@ -1433,12 +1452,12 @@ def main():
     # result in 14:12 (detail 0x0903: stage 9, result 3), no ENTER_1V8 observation and no PF bank fields (the QEMU card has none).
     c.require(word == 1 << 31 | 9 << 8 | 3 << 12, 'the record %#x does not carry stage 7 with platform stage 9 and result 3' % word)
     # The read-back modes open the card for reading and verify no bounds: a card whose backup sectors have changed (every session changes them) opens.
-    c = run_case('storage-write-open-read-backup-changed', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms), [blob, storage_host.mode_input(6)], '512M',
+    c = run_case('storage-write-open-read-backup-changed', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms), [blob, storage_host.mode_input(6)], MEMORY,
                  [(RAMDISK_ADDRESS, card_image(corrupt=32770))])
     c.clean()
     d = decode_result(c)
     c.require(d['status'] == 0 and d['au_sectors'] == 8192, 'the read-only open did not succeed on a card with changed backup sectors: status %d' % d['status'])
-    c = run_case('storage-write-enable-backup-changed', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms), [blob, mode4], '512M',
+    c = run_case('storage-write-enable-backup-changed', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms), [blob, mode4], MEMORY,
                  [(RAMDISK_ADDRESS, card_image(corrupt=32770))])
     c.clean()
     d = decode_result(c)

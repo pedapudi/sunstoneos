@@ -28,6 +28,7 @@ SANITIZE = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-o
 SANITIZER_ENV = {'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
 CLANG = Path(os.environ.get('SUNSTONE_HOST_CLANG', '/usr/bin/clang-21'))
 LLD = Path(os.environ.get('SUNSTONE_HOST_LLD', CACHE / 'host/usr/bin/ld.lld-21'))
+AR = Path(os.environ.get('SUNSTONE_HOST_AR', '/usr/bin/llvm-ar-21'))
 
 
 # QEMU runs whose verdict can depend on guest time use one TCG thread and a fixed icount, so that guest time (a tick, a timeout, a clock reading)
