@@ -181,6 +181,10 @@ const struct a733_irq_route a733_irq_routes[] = {
     {97,0,0xd8,os_hw_facts_irq},{143,0,0xd8,os_hw_facts_irq},{95,0,0xd8,os_hw_facts_irq},
 #endif
 };
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+#include "ss_account.h"
+struct ss_account_irq ss_account_spi[sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0])];
+#endif
 const unsigned a733_irq_route_count=sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0]);
 #include "cpu-return-spi.h"
 /* The CPU return saves each routed interrupt's distributor state: one record for each route. */

@@ -305,14 +305,15 @@ static void phase_close(struct board_radio *r,uint64_t now)
 }
 /* Core 0's load over the phase that ends, into the timeline's list (include/core_load.h), when the image keeps it: the
  * weak references are null in an image without apps/os/core_load.c. */
-extern void core_load_take(struct core_load_report *) __attribute__((weak));
+extern void core_load_take(struct core_load_cursor *, struct core_load_report *) __attribute__((weak));
 /* The timeline's storage, null in an image without apps/os/radio_scan.c, which alone publishes the record. */
 extern struct radio_timeline *board_radio_timeline(void) __attribute__((weak));
 static void load_follow(struct board_radio *r,unsigned ended)
 {
     if(!core_load_take||!r->timeline||!r->timeline->started)return;
     static struct core_load_report load;
-    core_load_take(&load);
+    static struct core_load_cursor cursor;
+    core_load_take(&cursor,&load);
     struct radio_timeline *t=r->timeline;
     radio_timeline_list(t,RADIO_TL_LOAD_SPAN,ended,0,load.span_us);
     for(unsigned i=0;i<load.tasks;++i){
