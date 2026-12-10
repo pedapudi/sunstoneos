@@ -1,0 +1,59 @@
+/* Receive reordering per traffic identifier (docs/designs/network-stack.md 3.4 step 3).
+ *
+ * Under a block-ack agreement, an 802.11 receiver must deliver each TID's frames in sequence-number order; the
+ * AIC8800's firmware does not, so the driver does. Sequence numbers are 12 bits. Each TID keeps the next number it
+ * expects (the window start) and a window of 64 numbers after it. The rules follow the vendor driver
+ * (vendor:rwnx_rx.c:1398-1466, 1642-1665, aicwf_txrxif.h:191-193):
+ *
+ *  - A frame at the window start is delivered at once, with the held frames that follow it in sequence.
+ *  - A frame inside the window is copied into the TID's store until the gap before it fills, or until `hold` has
+ *    passed since the gap was first held; then the window skips to the first held frame.
+ *  - A frame beyond the window moves the window so the frame is its last number, releasing the held frames below.
+ *  - A frame behind the window start, a retransmission whose gap was already skipped, is delivered at once: TCP takes
+ *    a late segment, where dropping it would cost a retransmission.
+ *  - A duplicate of a held frame is dropped.
+ *
+ * In order, a frame costs one comparison. The store, 64 frames of up to `frame_max` bytes, is allocated at a TID's
+ * first gap. Frames with no TID (non-QoS) pass straight through. */
+#ifndef SUNSTONE_REORDER_H
+#define SUNSTONE_REORDER_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define REORDER_TIDS 8
+#define REORDER_WINDOW 64
+#define REORDER_NO_TID 0xff
+
+typedef void reorder_deliver(void *ctx, const uint8_t *frame, size_t len);
+
+struct reorder_tid {
+    bool started;
+    uint16_t start;             /* Window start: the next sequence number to deliver. */
+    uint16_t held;
+    uint64_t gap_since;         /* When the oldest wait began, while frames are held. */
+    uint16_t len[REORDER_WINDOW]; /* 0: empty slot. */
+    uint8_t *store;
+};
+
+struct reorder {
+    struct reorder_tid tid[REORDER_TIDS];
+    uint32_t hold_us, frame_max;
+    reorder_deliver *deliver;
+    void *ctx;
+    void *(*alloc)(void *ctx, size_t bytes);
+    void (*release)(void *ctx, void *p, size_t bytes);
+    uint64_t held_frames, late_frames, duplicates, dropped_no_memory;
+    uint64_t skipped_gaps;      /* Sequence numbers given up, by the hold or by a frame beyond the window. */
+};
+
+void reorder_init(struct reorder *r, uint32_t hold_us, uint32_t frame_max, reorder_deliver *deliver, void *ctx,
+                  void *(*alloc)(void *, size_t), void (*release)(void *, void *, size_t));
+void reorder_fini(struct reorder *r);
+void reorder_rx(struct reorder *r, unsigned tid, uint16_t seq, const uint8_t *frame, size_t len, uint64_t now);
+/* The earliest moment a held frame must be released, or UINT64_MAX. */
+uint64_t reorder_deadline(const struct reorder *r);
+void reorder_timers(struct reorder *r, uint64_t now);
+
+#endif
