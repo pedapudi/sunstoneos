@@ -51,7 +51,7 @@ struct sdrt sdrt;
  * invalidated after every transfer. The descriptors live in the result
  * block, which the EL1 map makes non-cacheable (platform/a733/platform.c),
  * 1 MiB above the result page. */
-static uint8_t buffer[SUNXI_MMC_MAX_DMA_BLOCKS*512u] __attribute__((aligned(4096)));
+static uint8_t buffer[128u*1024u] __attribute__((aligned(4096)));
 static uint32_t chain_crc[16];
 static int chain_read(void)
 {
@@ -92,7 +92,7 @@ static int mappings(void)
     for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);++i)if(!memory(words[i],1,0,2))return 0;
     return memory((uintptr_t)buffer,sizeof(buffer),0xff,3)&&
         memory(SDRT_RETURN_ADDRESS,sizeof(*SDRT_RETURN),0x44,2)&&
-        memory((uintptr_t)SDRT_DESCRIPTORS,SUNXI_MMC_DMA_DESCRIPTORS*sizeof(*SDRT_DESCRIPTORS),0x44,2);
+        memory((uintptr_t)SDRT_DESCRIPTORS,SUNXI_MMC_DMA_SLOTS(sizeof buffer)*sizeof(*SDRT_DESCRIPTORS),0x44,2);
 }
 static int admit(void *cookie,const struct a733_mmc_platform_config *c,const struct a733_clock_token *t)
 {
@@ -167,7 +167,7 @@ SDRT_ENTRY int sdrt_setup(void)
     sdrt.config=(struct a733_mmc_platform_config){.owner=c->owner,.handoff=c->handoff,.topology=c->topology,
         .deadline_us=sdrt.start+SDRT_IDENTIFY_US,.lifetime_deadline_us=sdrt.start+SDRT_LIFETIME_US,
         .kind=SUNXI_MMC_SD,.voltage_mask=c->voltage_mask,.sd_profile=(enum sunxi_mmc_sd_profile)c->profile,
-        .dma=SDRT_DESCRIPTORS};
+        .dma=SDRT_DESCRIPTORS,.dma_slots=SDRT_DESCRIPTORS ? SUNXI_MMC_DMA_SLOTS(sizeof buffer) : 0};
     memcpy(sdrt.config.fabric,c->fabric,sizeof(c->fabric));
     memcpy(sdrt.config.fabric_hz,c->fabric_hz,sizeof(c->fabric_hz));
     memcpy(sdrt.config.expected,c->expected,sizeof(c->expected));

@@ -190,10 +190,20 @@ int sunxi_mmc_init(struct sunxi_mmc *h, const struct sunxi_mmc_config *c)
         (unsigned)c->sd_profile>UHS ||
         (c->sd_profile&&(c->kind!=SUNXI_MMC_SD||!c->ops.sd_module)) ||
         (c->sd_profile==UHS&&(!UHS_ON||!c->ops.sd_signal)) ||
-        (c->dma&&(!c->ops.dma_sync||((uintptr_t)c->dma&63u)||
-                  (uint64_t)(uintptr_t)c->dma>(UINT64_C(1)<<34)-SUNXI_MMC_DMA_DESCRIPTORS*sizeof(*c->dma)||
-                  !a733_ranges_disjoint(h,sizeof(*h),(const void *)c->dma,SUNXI_MMC_DMA_DESCRIPTORS*sizeof(*c->dma)))) ||
         !c->voltage_mask || (c->voltage_mask & ~0x00300000u)) return 0;
+    if (c->dma) {
+        if (!c->ops.dma_sync || !sunxi_mmc_dma_span((uintptr_t)c->dma, c->dma_slots)) return 0;
+        size_t bytes = c->dma_slots * sizeof *c->dma;
+        if (!a733_ranges_disjoint(h, sizeof(*h), (const void *)c->dma, bytes) ||
+            !a733_ranges_disjoint(c, sizeof(*c), (const void *)c->dma, bytes)) return 0;
+    } else if (c->dma_slots) return 0;
+    if (c->pio_snapshot) {
+        if (c->pio_snapshot_bytes < SUNXI_MMC_BLOCK_BYTES ||
+            !a733_ranges_disjoint(h, sizeof(*h), c->pio_snapshot, c->pio_snapshot_bytes) ||
+            !a733_ranges_disjoint(c, sizeof(*c), c->pio_snapshot, c->pio_snapshot_bytes) ||
+            (c->dma && !a733_ranges_disjoint((const void *)c->dma, c->dma_slots * sizeof *c->dma,
+                                             c->pio_snapshot, c->pio_snapshot_bytes))) return 0;
+    } else if (c->pio_snapshot_bytes) return 0;
     struct sunxi_mmc fresh = {0};
     fresh.config = *c; fresh.initialized = 1; *h = fresh; return 1;
 }
@@ -312,11 +322,12 @@ int sunxi_mmc_read(struct sunxi_mmc *h, uint64_t first, uint32_t blocks,
 {
     unsigned dma = h && h->config.dma;
     if (!h || !h->initialized || h->entered || h->state != SUNXI_MMC_READY ||
-        deadline <= h->last_us || !blocks || blocks > (dma ? SUNXI_MMC_MAX_DMA_BLOCKS : SUNXI_MMC_MAX_BLOCKS) ||
-        bytes != blocks * 512u || !a733_span_excl(buffer, bytes) ||
+        deadline <= h->last_us || !blocks || blocks > (dma ? sunxi_mmc_dma_blocks(h->config.dma_slots) : SUNXI_MMC_COMMAND_BLOCKS) ||
+        bytes != (size_t)blocks * 512u || !a733_span_excl(buffer, bytes) ||
         (dma && (((uintptr_t)buffer & 63u) || (uint64_t)(uintptr_t)buffer > (UINT64_C(1) << 34)-bytes ||
-                 !a733_ranges_disjoint(buffer,bytes,(const void *)h->config.dma,SUNXI_MMC_DMA_DESCRIPTORS*sizeof(*h->config.dma)))) ||
+                 !a733_ranges_disjoint(buffer,bytes,(const void *)h->config.dma,h->config.dma_slots*sizeof(*h->config.dma)))) ||
         a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), (uintptr_t)buffer, bytes) ||
+        (h->config.pio_snapshot && !a733_ranges_disjoint(buffer, bytes, h->config.pio_snapshot, h->config.pio_snapshot_bytes)) ||
         first >= h->card.sectors || blocks > h->card.sectors - first) return 0;
     uint64_t last = first + blocks - 1;
     if ((h->card.sector_addressed && last > UINT32_MAX) ||
@@ -417,7 +428,11 @@ int sunxi_mmc_write(struct sunxi_mmc *h,const struct sunxi_mmc_write_request *r,
        !a733_span_excl(r,sizeof(*r))||!a733_span_excl(a,sizeof(*a))||!a->admit||!r->policy_token||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)r,sizeof(*r))||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)a,sizeof(*a))||
-       !r->blocks||r->blocks>SUNXI_MMC_MAX_BLOCKS||r->bytes!=r->blocks*512u||
+       !r->blocks||r->blocks>SUNXI_MMC_COMMAND_BLOCKS||r->bytes!=(size_t)r->blocks*512u||
+       !h->config.pio_snapshot||r->bytes>h->config.pio_snapshot_bytes||
+       !a733_ranges_disjoint(h->config.pio_snapshot,h->config.pio_snapshot_bytes,r->source,r->bytes)||
+       !a733_ranges_disjoint(h->config.pio_snapshot,h->config.pio_snapshot_bytes,r,sizeof(*r))||
+       !a733_ranges_disjoint(h->config.pio_snapshot,h->config.pio_snapshot_bytes,a,sizeof(*a))||
        !a733_span_excl(r->source,r->bytes)||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)r->source,r->bytes)||
        a733_extents_overlap_prechecked((uintptr_t)r,sizeof(*r),(uintptr_t)r->source,r->bytes)||
@@ -429,14 +444,14 @@ int sunxi_mmc_write(struct sunxi_mmc *h,const struct sunxi_mmc_write_request *r,
        (!h->card.sector_addressed&&last>UINT32_MAX/512u))return 0;
     h->write_request=*r;h->write_authority=*a;
     h->write_identity=(struct sunxi_mmc_write_identity){(uintptr_t)h,h->config.token,h->config.kind,h->card};
-    for(size_t n=0;n<r->bytes;++n)h->write_payload[n]=r->source[n];
+    for(size_t n=0;n<r->bytes;++n)h->config.pio_snapshot[n]=r->source[n];
     h->result=(struct sunxi_mmc_result){0};h->deadline_us=r->deadline_us;
     h->borrowed=(uint8_t *)r->source;h->borrowed_bytes=r->bytes;
     h->writing=1;h->state=SUNXI_MMC_WRITING;
     queue(h,P_WRITE_PRE,13u|RESP|CRC|WAIT,(uint32_t)h->card.rca<<16,0,0);
     return 1;
 }
-/* One CMD25 write of 1 to SUNXI_MMC_MAX_DMA_BLOCKS blocks through the controller's descriptor DMA. The
+/* One CMD25 write through the registered descriptor DMA area. The
  * source is read by the controller, so it must stay exclusive and cache-clean for the whole operation
  * (the adapter cleans it before the transfer); the core keeps no copy. The authority callback sees the
  * exact request as for sunxi_mmc_write and every poll re-authenticates it. A transfer is not atomic: a
@@ -448,13 +463,13 @@ int sunxi_mmc_write_dma(struct sunxi_mmc *h,const struct sunxi_mmc_write_request
        !a733_span_excl(r,sizeof(*r))||!a733_span_excl(a,sizeof(*a))||!a->admit||!r->policy_token||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)r,sizeof(*r))||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)a,sizeof(*a))||
-       !r->blocks||r->blocks>SUNXI_MMC_MAX_DMA_BLOCKS||r->bytes!=r->blocks*512u||
+       !r->blocks||r->blocks>sunxi_mmc_dma_blocks(h->config.dma_slots)||r->bytes!=(size_t)r->blocks*512u||
        ((uintptr_t)r->source&63u)||(uint64_t)(uintptr_t)r->source>(UINT64_C(1)<<34)-r->bytes||
        !a733_span_excl(r->source,r->bytes)||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)r->source,r->bytes)||
        a733_extents_overlap_prechecked((uintptr_t)r,sizeof(*r),(uintptr_t)r->source,r->bytes)||
        a733_extents_overlap_prechecked((uintptr_t)a,sizeof(*a),(uintptr_t)r->source,r->bytes)||
-       !a733_ranges_disjoint(r->source,r->bytes,(const void *)h->config.dma,SUNXI_MMC_DMA_DESCRIPTORS*sizeof(*h->config.dma))||
+       !a733_ranges_disjoint(r->source,r->bytes,(const void *)h->config.dma,h->config.dma_slots*sizeof(*h->config.dma))||
        r->deadline_us<=h->last_us||r->first_sector>=h->card.sectors||
        r->blocks>h->card.sectors-r->first_sector||!writable(h))return 0;
     uint64_t last=r->first_sector+r->blocks-1;
@@ -485,8 +500,9 @@ static void write_where(struct sunxi_mmc *h)
     if (h->config.ops.read32(h->config.context, 0x38, &late) == 1) h->result.rint_late = late;   /* the error that the IDST card-error summary shows may have arrived after the first read */
     h->result.tbc0 = t0; h->result.tbc1 = t1; h->result.where_valid = (uint8_t)ok;
     uint32_t base = (uint32_t)(uintptr_t)h->config.dma;
-    h->result.desc_index = !have_chda ? 62u : (chda >= base && chda - base < SUNXI_MMC_DMA_DESCRIPTORS * sizeof(struct sunxi_mmc_dma_descriptor)) ?
-                           (uint8_t)((chda - base) / sizeof(struct sunxi_mmc_dma_descriptor)) : 63u;
+    uintptr_t index = chda >= base ? (chda - base) / sizeof *h->config.dma : h->config.dma_slots;
+    h->result.desc_index = !have_chda ? 62u : index >= h->config.dma_slots ?
+        63u : index > 61u ? 61u : (uint8_t)index;
 }
 static int interrupts(struct sunxi_mmc *h)
 {
@@ -873,7 +889,7 @@ static void next_write(struct sunxi_mmc *h)
     uint64_t first=h->write_request.first_sector+h->result.confirmed_blocks;
     uint32_t arg=(uint32_t)(h->card.sector_addressed?first:first*512u);
     queue(h,P_WRITE,24u|RESP|CRC|DATA|WRITE|WAIT,arg,
-          h->write_payload+h->result.confirmed_blocks*512u,512);
+          h->config.pio_snapshot+h->result.confirmed_blocks*512u,512);
 }
 #endif
 /* SD v2 capability data is read at the admitted identification clock. No

@@ -114,6 +114,13 @@ static void respond(struct a733_storage_update *s,uint64_t offset,const uint8_t 
     if(digest)memcpy(s->response+24,digest,32);if(bytes)memcpy(s->response+56,data,bytes);
     s->response_size=56+bytes;s->response_ready=1;s->state=A733_STORAGE_IDLE;
 }
+static unsigned backup_blocks(const struct a733_storage_update *s)
+{
+    unsigned blocks = sizeof s->readback / SUNXI_MMC_BLOCK_BYTES;
+    if (!s->platform->config.dma) return blocks;
+    uint32_t dma = sunxi_mmc_dma_blocks(s->platform->config.dma_slots);
+    return dma < blocks ? dma : blocks;
+}
 int a733_storage_update_request(struct a733_storage_update *s,const uint8_t *p,size_t n)
 {
     if(!s||s->self!=s||!p||!a733_ranges_disjoint(s,sizeof(*s),p,n)||s->platform->ops.current(s->platform->cookie)!=1)return 0;
@@ -127,12 +134,11 @@ int a733_storage_update_request(struct a733_storage_update *s,const uint8_t *p,s
     if(op==A733_STORAGE_INFO) {
         if(bytes||offset)return fault(s);
         uint8_t info[A733_STORAGE_GRANT_BYTES+4];a733_storage_grant_encode(&s->grant,info);
-        put32(info+A733_STORAGE_GRANT_BYTES,s->platform->config.dma?A733_STORAGE_READ_BLOCKS:SUNXI_MMC_MAX_BLOCKS);respond(s,0,info,sizeof(info),NULL);return 1;
+        put32(info+A733_STORAGE_GRANT_BYTES,backup_blocks(s));respond(s,0,info,sizeof(info),NULL);return 1;
     }
     if(op==A733_STORAGE_BACKUP) {
         if(bytes||s->sealed||offset!=s->read_blocks||offset>=s->grant.blocks)return fault(s);
-        /* PIO retains its eight-sector identification-speed bound. */
-        unsigned limit=s->platform->config.dma?A733_STORAGE_READ_BLOCKS:SUNXI_MMC_MAX_BLOCKS;
+        unsigned limit=backup_blocks(s);
         uint64_t left=s->grant.blocks-offset;
         s->chunk_bytes=(unsigned)(left>limit?limit:left)*512;
         s->state=A733_STORAGE_READ_START;return 1;

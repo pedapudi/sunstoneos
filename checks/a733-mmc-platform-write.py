@@ -74,7 +74,7 @@ static int platform_core_init(const struct sunxi_mmc_config *c)
 {
     memset(&platform, 0, sizeof platform);
     platform.base = UINT32_C(0x04020000);
-    platform.config.kind = SUNXI_MMC_SD; platform.config.sd_profile = SUNXI_MMC_SD_HIGH_SPEED4; platform.config.dma = c->dma;
+    platform.config.kind = SUNXI_MMC_SD; platform.config.sd_profile = SUNXI_MMC_SD_HIGH_SPEED4; platform.config.dma = c->dma; platform.config.dma_slots = c->dma_slots;
     platform.config.lifetime_deadline_us = UINT64_MAX; platform.deadline = UINT64_MAX;
     platform.clocks = &registry; platform.core_call = 1; platform.held = 1;
     memset(&locks, 0, sizeof locks); locks.initialized = 1;
@@ -87,7 +87,7 @@ static int platform_core_init(const struct sunxi_mmc_config *c)
     platform.ops.now_us = clock_now;                                       /* the model's clock; the native adapter has none */
     platform.ops.dma_sync = dma_sync;
     struct sunxi_mmc_config cfg = {{core_read, core_write, core_barrier, core_now, core_admit, core_retained, core_sd_module,
-        core_read_fifo, core_write_fifo, NULL, core_dma_sync}, &platform, (uintptr_t)&platform, SUNXI_MMC_SD, 800000, 0x00300000, SUNXI_MMC_SD_HIGH_SPEED4, c->dma};
+        core_read_fifo, core_write_fifo, NULL, core_dma_sync}, &platform, (uintptr_t)&platform, SUNXI_MMC_SD, 800000, 0x00300000, SUNXI_MMC_SD_HIGH_SPEED4, c->dma,c->dma_slots,NULL,0};
     return sunxi_mmc_init(&platform.core, &cfg);
 }
 /* One verified bounds object admitting sectors 0 to 599 for writes, bound to the adapter once the card record is set. */

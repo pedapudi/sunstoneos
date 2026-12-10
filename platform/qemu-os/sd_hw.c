@@ -33,7 +33,7 @@ static struct a733_storage_bounds bounds;
 static uint8_t blob_copy[65536];
 static uint8_t *write_region;
 static size_t write_region_bytes;
-static uint8_t buffers[3 * OS_LARGE_BUFFER_BYTES] __attribute__((aligned(64)));
+static uint8_t buffers[2][128u * 1024u] __attribute__((aligned(64)));
 static unsigned polls;
 
 static int ram_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
@@ -77,7 +77,7 @@ static int enable_writes(const uint8_t *blob, size_t bytes)
 }
 static int write_piece(uint64_t sector, uint32_t count, const uint8_t *src)
 {
-    if (!count || count > OS_SD_WRITE_PIECE_SECTORS || sector + count > DISK_SECTORS || !a733_storage_bounds_allows(&bounds, sector, count)) return 0;
+    if (!count || count > sizeof buffers[0] / 512u || sector + count > DISK_SECTORS || !a733_storage_bounds_allows(&bounds, sector, count)) return 0;
     memcpy(DISK + sector * 512u, src, (size_t)count * 512u);
     return 1;
 }
@@ -113,7 +113,7 @@ const struct os_sd_hw *os_sd_open_owner(void)
         vTaskDelay(pdMS_TO_TICKS(50));
     }
     if (qemu_os_scenario()->fault == QEMU_OS_FAULT_OPEN_FAILS) { (void)DIAG(7, 0x0903); return NULL; }
-    device = (struct os_large_device){{0, ram_read, CARD_SECTORS}, {0, ram_submit, ram_poll}, 0, 0, buffers};
+    device = (struct os_large_device){{0, ram_read, CARD_SECTORS}, {0, ram_submit, ram_poll}, 0, 0, buffers[0], sizeof buffers[0] / 512u};
     hw = (struct os_sd_hw){&device, CARD_SECTORS, 1, allocation_unit, enable_writes, write_piece, live, set_write_region, wait_async,
                            owner_sleep_us, owner_wakes, irq_counts, os_sd_close_owner, hw_closed};
     return &hw;

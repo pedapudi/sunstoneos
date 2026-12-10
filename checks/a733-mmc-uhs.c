@@ -132,6 +132,7 @@ static void begin(unsigned pf_mode, unsigned fast, unsigned caps)
     struct a733_mmc_platform_config c = {.owner = 42, .handoff = 200, .topology = 201, .kind = SUNXI_MMC_SD,
         .deadline_us = 8000000, .lifetime_deadline_us = 10000000, .voltage_mask = 0x00300000,
         .sd_profile = SUNXI_MMC_SD_UHS_SDR104, .sdr25_only = (uint8_t)cfg_sdr25, .start_1v8 = (uint8_t)cfg_start18, .dma = cfg_dma ? dma_area : NULL,
+        .dma_slots = cfg_dma ? SUNXI_MMC_DMA_SLOTS(128u * 1024u) : 0,
         .pf_switchable = (uint8_t)!cfg_pf_fixed,
         .fabric = {0, 1u << 31, 1u << 31},
         .fabric_hz = {24000000, 24000000, 24000000}};

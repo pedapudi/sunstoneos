@@ -35,7 +35,7 @@
 #define LOAD_BASE UINT64_C(0x41000000)
 #define LOAD_LIMIT UINT64_C(0x47000000)   /* The monitor reservation begins here. */
 #define SDC0 UINT64_C(0x04020000)
-#define CHUNK_BYTES (SUNXI_MMC_MAX_DMA_BLOCKS * SUNXI_MMC_BLOCK_BYTES)
+#define CHUNK_BYTES (128u * 1024u)
 #define OPEN_US 2000000u
 #define READ_US 500000u
 #define LIFETIME_US UINT64_C(30000000)
@@ -90,7 +90,7 @@ __attribute__((section(".bss.stage2_report"))) volatile struct stage2_report a73
 static struct sunxi_mmc card;
 static struct slot_header headers[2];
 static _Alignas(64) uint8_t chunk[CHUNK_BYTES];
-static _Alignas(64) struct sunxi_mmc_dma_descriptor descriptors[SUNXI_MMC_DMA_DESCRIPTORS];
+static _Alignas(64) struct sunxi_mmc_dma_descriptor descriptors[SUNXI_MMC_DMA_SLOTS(CHUNK_BYTES)];
 static uint64_t last_counter, lifetime_end;
 static unsigned stalled_samples, dma_owned, stopped;
 static int admitted, gated;
@@ -202,7 +202,7 @@ static int write32(void *context, uint32_t offset, uint32_t value)
         if ((g & SUNXI_SMHC_GCTRL_DMA_ENABLE) &&
             (!dma_owned || !read32(0,SUNXI_SMHC_DLBA,&base) || base != (uint32_t)((uintptr_t)descriptors >> 2) ||
              !read32(0,SUNXI_SMHC_BCNT,&bytes) ||
-             !a733_mmc_dma_chain(descriptors,card.borrowed,card.borrowed_bytes,bytes))) return 0;
+             !a733_mmc_dma_chain(descriptors,sizeof descriptors / sizeof *descriptors,card.borrowed,card.borrowed_bytes,bytes))) return 0;
     }
     __asm__ volatile("dsb sy" ::: "memory");
     *(volatile uint32_t *)(uintptr_t)(SDC0 + offset) = value;
@@ -305,7 +305,7 @@ static int card_open(void)
             .write_fifo=write_fifo,.dma_sync=dma_sync},
         .token = (uintptr_t)&card, .kind = SUNXI_MMC_SD,
         .module_hz = 400000, .voltage_mask = 0x00300000,
-        .sd_profile=SUNXI_MMC_SD_HIGH_SPEED4,.dma=descriptors,
+        .sd_profile=SUNXI_MMC_SD_HIGH_SPEED4,.dma=descriptors,.dma_slots=sizeof descriptors / sizeof *descriptors,
     };
     uint64_t now;
     if (!sunxi_mmc_init(&card, &config) || !now_us(0, &now) ||

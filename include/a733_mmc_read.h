@@ -19,11 +19,12 @@ static inline int a733_mmc_dma_value(uintptr_t area,uint32_t off,uint32_t value)
 /* Storage and buffer spans must already be admitted, disjoint, aligned and
  * inside the controller's 34-bit physical address range. */
 static inline int a733_mmc_dma_chain(volatile const struct sunxi_mmc_dma_descriptor *area,
-                                   const void *buffer,size_t bytes,uint32_t count)
+                                   size_t slots,const void *buffer,size_t bytes,uint32_t count)
 {
     uintptr_t first=(uintptr_t)buffer;
-    if(!count||count!=bytes||count>SUNXI_MMC_MAX_DMA_BLOCKS*512u)return 0;
-    unsigned n=(count+SUNXI_MMC_DMA_SEGMENT-1)/SUNXI_MMC_DMA_SEGMENT;
+    if(!count||count!=bytes||!area||slots<2)return 0;
+    unsigned n=(count-1)/SUNXI_MMC_DMA_SEGMENT+1;
+    if(n>=slots)return 0;
     for(unsigned i=0;i<n;++i) {
         volatile const struct sunxi_mmc_dma_descriptor *d=&area[i];
         uint32_t expected=SUNXI_SMHC_DES_OWN|SUNXI_SMHC_DES_CH|SUNXI_SMHC_DES_DIC;

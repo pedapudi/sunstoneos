@@ -198,7 +198,7 @@ static void command(struct model *m, uint32_t cmd)
         assert((n == 18) == !!(cmd & (1u << 12)));
         if (n == 18) assert(m->reg[0x58/4] == 0);
         ++m->reads; m->data_command = cmd; m->fifo_total = m->reg[0x14/4];
-        assert(m->fifo_total >= 512 && m->fifo_total <= 4096);
+        assert(m->fifo_total >= 512 && !(m->fifo_total % 512));
         m->reg[0x20/4] = (m->bad_card ? (1u << 25) : 0x900) | (m->oor_command ? 1u << 31 : 0);
         m->reg[0x24/4] = (m->bad_stop ? (1u << 19) : 0x900) | (m->oor_stop ? 1u << 31 : 0);
         break;
@@ -277,7 +277,7 @@ static void init(struct model *m, struct sunxi_mmc *h, unsigned kind, unsigned s
     seed(m, h, kind, sector);
     struct sunxi_mmc_config c = {{read32, write32, barrier, now_us, admit, retained, NULL,
         model_read_fifo, model_write_fifo, NULL, NULL},
-        m, 0xa733, (enum sunxi_mmc_kind)kind, 800000, 0x00300000, SUNXI_MMC_SD_LEGACY, NULL};
+        m, 0xa733, (enum sunxi_mmc_kind)kind, 800000, 0x00300000, SUNXI_MMC_SD_LEGACY, NULL,0,NULL,0};
     assert(sunxi_mmc_init(h, &c)); assert(!m->calls);
     assert(!sunxi_mmc_init(h, &c));
     assert(sunxi_mmc_open(h, 1000000)); assert(!m->calls);
@@ -362,7 +362,7 @@ int main(int argc, char **argv)
     }
     assert(argc == 1);
     capacity_checks();
-    struct model m; struct sunxi_mmc h; uint8_t buffer[4097]; struct sunxi_mmc_result result;
+    struct model m; struct sunxi_mmc h; uint8_t buffer[9*512+1]; struct sunxi_mmc_result result;
     for (unsigned kind = 1; kind <= 2; ++kind) {
         for (unsigned sector = 0; sector <= 1; ++sector) {
             identified(&m, &h, kind, sector); m.reentry = 1;
@@ -374,7 +374,7 @@ int main(int argc, char **argv)
             assert(!sunxi_mmc_read(&h, 0, 1, (uint8_t *)&h, 512, m.now + 100000));
             assert(!sunxi_mmc_read(&h, 0, 1, (uint8_t *)(UINTPTR_MAX - 4), 512, m.now + 100000));
             assert(m.calls == calls);
-            for (unsigned blocks = 1; blocks <= 8; blocks += 7) {
+            for (unsigned blocks = 1; blocks <= 9; blocks += 8) {
                 assert(sunxi_mmc_read(&h, h.card.sectors - blocks, blocks, buffer + 1, blocks * 512, m.now + 100000));
                 run(&m); assert(h.state == SUNXI_MMC_DONE && h.result.received == blocks * 512);
                 for (unsigned i = 0; i < blocks * 512; ++i) assert(buffer[i + 1] == (uint8_t)(i * 37u + 11u));

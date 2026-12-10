@@ -15,6 +15,8 @@
 #include <sys/mman.h>
 
 #define SECTORS 600u
+#define DMA_SLOTS SUNXI_MMC_DMA_SLOTS(257u * 512u)
+#define DMA_BLOCKS 264u
 #ifndef SUNXI_SMHC_MISTA
 #define SUNXI_SMHC_MISTA 0x34u          /* masked interrupt status */
 #endif
@@ -236,16 +238,16 @@ static void setup(unsigned sector_addressed, unsigned blocks, uint64_t first)
 {
     memset(&m, 0, sizeof m);
     static uint8_t *media; if (!media) media = low_alloc(SECTORS * 512);
-    if (!source) source = low_alloc(256 * 512 + 4096);
-    if (!desc) desc = low_alloc(SUNXI_MMC_DMA_DESCRIPTORS * sizeof *desc);
+    if (!source) source = low_alloc(DMA_BLOCKS * 512 + 4096);
+    if (!desc) desc = low_alloc(DMA_SLOTS * sizeof *desc);
     for (unsigned i = 0; i < SECTORS * 512; ++i) media[i] = sentinel(i);
-    for (unsigned i = 0; i < 256 * 512; ++i) source[i] = payload(i);
-    memset((void *)desc, 0, SUNXI_MMC_DMA_DESCRIPTORS * sizeof *desc);
+    for (unsigned i = 0; i < DMA_BLOCKS * 512; ++i) source[i] = payload(i);
+    memset((void *)desc, 0, DMA_SLOTS * sizeof *desc);
     m.media = media; m.sector_addressed = sector_addressed; m.first = first; m.bytes = (uint64_t)blocks * 512;
     m.reg[SUNXI_SMHC_THLD / 4] = 0x0ff10001u;                              /* stale read threshold left by an earlier read */
     m.busy_polls = 3; m.prg_polls_left = 0;
     const struct sunxi_mmc_config c = {{read32, write32, barrier, clock_now, admit, retained, NULL, no_fifo_read, no_fifo_write, NULL, dma_sync},
-        &m, 77, SUNXI_MMC_SD, 800000, 0x00300000, SUNXI_MMC_SD_LEGACY, desc};
+        &m, 77, SUNXI_MMC_SD, 800000, 0x00300000, SUNXI_MMC_SD_LEGACY, desc,DMA_SLOTS,NULL,0};
     memset(&h, 0, sizeof h);
     assert(sunxi_mmc_init(&h, &c));
     /* An already identified, selected card (the identification suites run elsewhere). */
@@ -339,7 +341,7 @@ static void irq_case(const char *name, unsigned blocks, uint64_t dma_us, uint64_
 
 int main(void)
 {
-    static const unsigned counts[] = {1, 2, 7, 8, 9, 64, 255, 256};
+    static const unsigned counts[] = {1, 2, 7, 8, 9, 64, 255, 256, 257, DMA_BLOCKS};
     for (unsigned sa = 0; sa <= 1; ++sa)
         for (unsigned i = 0; i < sizeof counts / sizeof counts[0]; ++i) {
             unsigned blocks = counts[i];
@@ -380,7 +382,7 @@ int main(void)
     struct sunxi_mmc_write_authority a = {&m, authorization};
     assert(!sunxi_mmc_write_dma(&h, &r, NULL));
     r.blocks = 0; r.bytes = 0; assert(!sunxi_mmc_write_dma(&h, &r, &a));
-    r = request(2); r.blocks = 257; r.bytes = 257 * 512; assert(!sunxi_mmc_write_dma(&h, &r, &a));
+    r = request(2); r.blocks = DMA_BLOCKS + 1; r.bytes = r.blocks * 512; assert(!sunxi_mmc_write_dma(&h, &r, &a));
     r = request(2); r.bytes = 1000; assert(!sunxi_mmc_write_dma(&h, &r, &a));
     r = request(2); r.source = source + 32; assert(!sunxi_mmc_write_dma(&h, &r, &a));                 /* not 64-byte aligned */
     r = request(2); r.first_sector = SECTORS - 1; assert(!sunxi_mmc_write_dma(&h, &r, &a));            /* past the card */
@@ -437,6 +439,6 @@ int main(void)
     irq_case("lost interrupt", 64, 2000, 50000, 1, 0, 0);
     irq_case("stale+spurious wakes", 8, 500, 5000, 0, 0, 1);
     irq_case("no busy", 1, 100, 0, 0, 0, 0);
-    puts("PASS: CMD25 descriptor-DMA writes of 1 to 256 blocks, vendor register sequence and threshold, descriptor chain, DAT0 busy and programming status, cache phases, refusals without access, six retained faults, revocation, and interrupt completion with early, lost and stale interrupts");
+    puts("PASS: CMD25 descriptor-DMA writes up to the 264-block registered capacity, vendor register sequence and threshold, descriptor chain, DAT0 busy and programming status, cache phases, refusals without access, six retained faults, revocation, and interrupt completion with early, lost and stale interrupts");
     return 0;
 }

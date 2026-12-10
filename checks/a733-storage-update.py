@@ -115,10 +115,10 @@ def high_speed(host,fixture,base,Session,passed):
     def backup(name,grant,media):
         session=Session(grant,media,'hs');client=host.Client(session.exchange,grant)
         with host.ProtectedDirectory(work/name,True) as store:host.backup(client,store)
-        session.close();assert session.output.read_bytes()==media.read_bytes() and client.read_blocks==8
+        session.close();assert session.output.read_bytes()==media.read_bytes() and client.read_blocks==64
         return client.sequence
-    # INFO, three BACKUP chunks of 8, 8 and 4 sectors, SEAL and FINISH.
-    assert backup('backup',read,work/'initial.bin')==6
+    # INFO, one BACKUP chunk, SEAL and FINISH.
+    assert backup('backup',read,work/'initial.bin')==4
     def apply(name,prior,source,nonce,media,expected):
         g=dict(read,mode=1,nonce=nonce*32)
         with host.ProtectedDirectory(work/prior) as old,host.ProtectedDirectory(work/name,True) as out:
@@ -132,7 +132,7 @@ def high_speed(host,fixture,base,Session,passed):
     written=apply('update','backup',work/'candidate.bin','e2',work/'initial.bin',candidate)
     current=dict(read,nonce='e3'*32);backup('current-backup',current,written)
     apply('restore','current-backup',work/'backup/backup.bin','e4',written,initial)
-    passed.append('SD profile two: eight-sector backup reads, one-sector CMD24 writes with readback and restoration')
+    passed.append('SD profile two: backup reads sized from the 64-sector response buffer, one-sector CMD24 writes with readback and restoration')
 
 
 def info_stride(host,base,passed):
@@ -180,8 +180,8 @@ def dma_cases(host,fixture,base,Session,passed):
     passed.append('DMA clean/invalidate failures and USB loss/deadline expiry retain borrowed readback, range and leases without media writes')
     session=Session(grant,media,'hs');client=host.Client(session.exchange,grant)
     with host.ProtectedDirectory(work/'legacy',True) as store:host.backup(client,store)
-    session.close();assert client.read_blocks==8 and client.sequence==12
-    passed.append('unchanged PIO high-speed image advertises 8 and reads the same 67 sectors in 9 commands')
+    session.close();assert client.read_blocks==64 and client.sequence==5
+    passed.append('PIO high-speed image reads 67 sectors in two commands from its response buffer capacity')
     info_stride(host,grant,passed)
 
 def main():
@@ -295,7 +295,7 @@ def main():
     client=host.Client(session.exchange,base)
     with host.ProtectedDirectory(fixture/'backup',True) as store:
         host.backup(client,store)
-    session.close();assert session.output.read_bytes()==initial and client.read_blocks==8
+    session.close();assert session.output.read_bytes()==initial and client.read_blocks==64
     passed.append('actual card/platform/provider backup to protected fsynced host bytes')
     def prepared(path,prior,source,nonce):
         g=dict(base,mode=1,nonce=nonce*32)

@@ -55,7 +55,7 @@ static uint32_t plan_end_us = 12000000u, lifetime_us = 14000000u, end_us = 15000
 
 /* Three 128 KiB DMA buffers: the plan and the loader's two (double buffering), and one for the
  * FAT reader's synchronous reads, which must not touch a buffer that a request or the sink holds. */
-#define DMA_BUFFER (SUNXI_MMC_MAX_DMA_BLOCKS * 512u)
+#define DMA_BUFFER (128u * 1024u)
 static uint8_t buffer[3 * DMA_BUFFER] __attribute__((aligned(4096)));
 #define DESCRIPTORS ((volatile struct sunxi_mmc_dma_descriptor *)(uintptr_t)UINT64_C(0x42100000))
 static StaticTask_t tasks[2];
@@ -165,7 +165,7 @@ static int mappings(void)
     if (!memory(0x04020000, 0x304, 0, 2)) return 0;
     for (unsigned i = 0; i < sizeof(words) / sizeof(words[0]); ++i) if (!memory(words[i], 1, 0, 2)) return 0;
     return memory((uintptr_t)buffer, sizeof(buffer), 0xff, 3) &&
-        memory((uintptr_t)DESCRIPTORS, SUNXI_MMC_DMA_DESCRIPTORS * sizeof(*DESCRIPTORS), 0x44, 2);
+        memory((uintptr_t)DESCRIPTORS, SUNXI_MMC_DMA_SLOTS(DMA_BUFFER) * sizeof(*DESCRIPTORS), 0x44, 2);
 }
 static int admit(void *cookie, const struct a733_mmc_platform_config *c, const struct a733_clock_token *t)
 {
@@ -229,7 +229,7 @@ static int setup(void)
     plan_total = 0;
     for (unsigned p = 0; p < s.input.phase_count; ++p) {
         const struct sdp_phase *ph = &s.input.phase[p];
-        if (!ph->reads || !ph->blocks || ph->blocks > SUNXI_MMC_MAX_DMA_BLOCKS || plan_total + ph->reads > 4096u) return 0;
+        if (!ph->reads || !ph->blocks || ph->blocks > (DMA_BUFFER / 512u) || plan_total + ph->reads > 4096u) return 0;
         phase_first[p] = plan_total; plan_total += ph->reads;
     }
     for (unsigned p = s.input.phase_count; p <= SDP_PHASES; ++p) phase_first[p] = plan_total;
@@ -259,7 +259,7 @@ static int setup(void)
         .startup_deadline = s.end, .pins = {{2, 1, 1}, {2, 1, 1}}};
     s.config = (struct a733_mmc_platform_config){.owner = owner, .handoff = handoff, .topology = generation ^ owner,
         .deadline_us = s.start + IDENTIFY_US, .lifetime_deadline_us = s.start + LIFETIME_US,
-        .kind = SUNXI_MMC_SD, .voltage_mask = 0x00300000, .sd_profile = SUNXI_MMC_SD_HIGH_SPEED4, .dma = DESCRIPTORS,
+        .kind = SUNXI_MMC_SD, .voltage_mask = 0x00300000, .sd_profile = SUNXI_MMC_SD_HIGH_SPEED4, .dma_slots = SUNXI_MMC_DMA_SLOTS(DMA_BUFFER), .dma = DESCRIPTORS,
         .observe_s18 = 1};          /* ACMD41 carries S18R and the card's S18A is kept in the OCR; CMD11 is never sent */
     if (!s.config.topology) return 0;
     if (c->uhs_mode > 5) return 0;
@@ -298,7 +298,7 @@ static int bind(TaskHandle_t pmic)
 static int fat_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
 {
     (void)unused;
-    if (!count || count > SUNXI_MMC_MAX_DMA_BLOCKS) return 0;
+    if (!count || count > (DMA_BUFFER / 512u)) return 0;
     sunstone_probe_progress();
     enum a733_mmc_platform_result r;
     uint8_t *dma = buffer + 2 * DMA_BUFFER;
@@ -400,7 +400,7 @@ static int run_region(void)
                 struct fat32_sink sink = {NULL, load_consume};
                 storage_digest_init(&load_digest);
                 uint64_t t0 = counter();
-                r->load_status = fat32_stream(&f, &file, &a, buffer, buffer + DMA_BUFFER, SUNXI_MMC_MAX_DMA_BLOCKS, &sink);
+                r->load_status = fat32_stream(&f, &file, &a, buffer, buffer + DMA_BUFFER, (DMA_BUFFER / 512u), &sink);
                 r->load_ticks = counter() - t0;
                 if (r->load_status == FAT32_IO) return 0;
                 if (r->load_status == FAT32_OK) {
@@ -522,12 +522,12 @@ static int step(void)
                 s.result.clean_us, s.result.invalidate_us, s.result.polls};
         s.done++; s.stage = READ; return 2;
     case CAPTURE: {
-        /* The listed runs, up to SUNXI_MMC_MAX_DMA_BLOCKS sectors a request, outside the timed plan. */
+        /* The listed runs, up to (DMA_BUFFER / 512u) sectors a request, outside the timed plan. */
         if (s.run == s.input.capture_count) { s.stage = FAT; return 2; }
         uint64_t now = now_us();
         const struct sdp_run *run = &s.input.capture[s.run];
         uint32_t sector = run->first + s.run_done, n = run->count - s.run_done;
-        if (n > SUNXI_MMC_MAX_DMA_BLOCKS) n = SUNXI_MMC_MAX_DMA_BLOCKS;
+        if (n > (DMA_BUFFER / 512u)) n = (DMA_BUFFER / 512u);
         if ((uint64_t)sector + n > s.card.sectors) return stop(8);
         r = a733_mmc_platform_read(&s.platform, sector, n, buffer, n * 512u, now + READ_US);
         if (r == A733_MMC_BUSY) return 0;

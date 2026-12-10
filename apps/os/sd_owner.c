@@ -2,7 +2,7 @@
  *
  * The native adapter admits register access only from the task that opened the card, so one task, the owner, performs
  * every card operation. It serves two mailboxes, each holding at most one request: the loader's reads (high priority)
- * and the writer's reads and write pieces (low priority). A write piece is at most OS_SD_WRITE_PIECE_SECTORS sectors, and
+ * and the writer's reads and write pieces (low priority). A write piece fits in the device's admitted buffer, and
  * the owner looks at the loader's mailbox between pieces, so a model-loading read waits for at most the piece in flight.
  * Each request lives on its caller's stack, and the caller sleeps on a task notification until the owner finishes it; the
  * owner sleeps on one until a request arrives. Tasks that wait for the card to open wait on one event-group bit. Controller completion and bounded register waits are served inside a request by apps/os/large_sd.c.
@@ -212,13 +212,13 @@ static void serve(struct request *r)
         break;
     case K_WRITE_RANGE: {
         /* File data written behind the caller: the pieces of one run, each as the caller's own synchronous writes would be, from the first
-         * sector in the pieces' alignment (the multiples of OS_SD_WRITE_PIECE_SECTORS). A stop request between pieces ends the run. */
+         * sector in the pieces' alignment. A stop request between pieces ends the run. */
         uint64_t sector = r->sector;
         uint32_t left = r->count;
         const uint8_t *data = r->source;
         ok = 1;
         while (left && ok) {
-            uint32_t n = OS_SD_WRITE_PIECE_SECTORS - (uint32_t)(sector % OS_SD_WRITE_PIECE_SECTORS);
+            uint32_t n = d->buffer_sectors - (uint32_t)(sector % d->buffer_sectors);
             if (n > left) n = left;
             ok = retirement_write(FWR_PHASE_DATA, r->token) && hw->write_piece(sector, n, data);
             retirement_written(ok);
@@ -513,7 +513,7 @@ const struct os_large_device *os_large_device(void)
 {
     if (!start()) return 0;
     proxy = (struct os_large_device){{NULL, proxy_read, hw->sectors}, {NULL, proxy_submit, proxy_poll},
-                                     hw->device->partition_first, hw->device->partition_sectors, hw->device->buffers};
+                                     hw->device->partition_first, hw->device->partition_sectors, hw->device->buffers, hw->device->buffer_sectors};
     return &proxy;
 }
 /* The card stays open for the writer; the loader's release only ends the term a loader read adds to a request's bound. */
@@ -526,7 +526,7 @@ static int writer_read(void *c, uint64_t sector, uint32_t count, uint8_t *out)
 {
     (void)c;
     for (uint32_t done = 0; done < count;) {
-        uint32_t n = count - done < OS_SD_WRITE_PIECE_SECTORS ? count - done : OS_SD_WRITE_PIECE_SECTORS;
+        uint32_t n = count - done < hw->device->buffer_sectors ? count - done : hw->device->buffer_sectors;
         struct request r = {.kind = K_READ, .sector = sector + done, .count = n, .buffer = out + (size_t)done * 512u};
         if (!post(&writer_slot, &r, 1)) return 0;
         done += n;
@@ -559,7 +559,7 @@ static int writer_write_status(void *c, int wait)
 static int writer_write(void *c, uint64_t sector, uint32_t count, const uint8_t *data)
 {
     (void)c;
-    if (!count || count > OS_SD_WRITE_PIECE_SECTORS) return 0;            /* the service splits at its max_write_sectors */
+    if (!hw || !count || count > hw->device->buffer_sectors) return 0;            /* the service splits at its max_write_sectors */
     struct request r = {.kind = K_WRITE, .sector = sector, .count = count, .source = data};
     return post(&writer_slot, &r, 1);
 }
@@ -574,7 +574,7 @@ static int writer_transaction(void *c, unsigned event, unsigned operation, uint3
 static int writer_classified(void *c, uint64_t sector, uint32_t count, const uint8_t *data, unsigned phase, uint32_t token)
 {
     (void)c;
-    if (!count || count > OS_SD_WRITE_PIECE_SECTORS) return 0;
+    if (!hw || !count || count > hw->device->buffer_sectors) return 0;
     struct request r = {.kind=K_CLASSIFIED_WRITE,.sector=sector,.count=count,.source=data,.phase=phase,.token=token};
     return post(&writer_slot, &r, 1);
 }
@@ -610,7 +610,7 @@ static int writer_device(struct fwr_device *d)
 {
     if (!hw || atomic_load(&ready) != 1) return 0;
     *d = (struct fwr_device){.context = NULL, .read = writer_read, .write = writer_write, .yield = NULL, .write_start = writer_write_start, .write_status = writer_write_status, .sectors = hw->sectors,
-                             .au_sectors = unit_sectors, .max_write_sectors = OS_SD_WRITE_PIECE_SECTORS,
+                             .au_sectors = unit_sectors, .max_write_sectors = hw->device->buffer_sectors,
                              .transaction=writer_transaction,.write_classified=writer_classified};
     return 1;
 }

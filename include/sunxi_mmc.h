@@ -5,12 +5,30 @@
 #include "sunxi_smhc.h" /* struct sunxi_mmc_dma_descriptor */
 
 #define SUNXI_MMC_BLOCK_BYTES 512u
-#define SUNXI_MMC_MAX_BLOCKS 8u
-/* Reads through the controller's internal DMA (IDMAC): up to 128 KiB in 4 KiB
- * descriptors, plus the spare slot the last descriptor points at. */
-#define SUNXI_MMC_MAX_DMA_BLOCKS 256u
+/* SMHC_BCNT is 32 bits (A733 User Manual 11.3.8). Its byte count
+ * constrains 512-byte transfers before the 32-bit SD CMD23 count does
+ * (SD Physical Layer Simplified Specification 9.10, section 4.15). */
+#define SUNXI_MMC_COMMAND_BLOCKS (UINT32_MAX / SUNXI_MMC_BLOCK_BYTES)
 #define SUNXI_MMC_DMA_SEGMENT SUNXI_SMHC_DMA_SEGMENT
-#define SUNXI_MMC_DMA_DESCRIPTORS 33u
+#define SUNXI_MMC_DMA_SLOTS(bytes) (((uint64_t)(bytes) + SUNXI_MMC_DMA_SEGMENT - 1) / SUNXI_MMC_DMA_SEGMENT + 1)
+
+/* The last data descriptor points to a dedicated zero descriptor. */
+static inline uint32_t sunxi_mmc_dma_blocks(size_t slots)
+{
+    if (slots < 2) return 0;
+    size_t segments = slots - 1;
+    if (segments >= SUNXI_MMC_DMA_SLOTS(UINT32_MAX) - 1)
+        return SUNXI_MMC_COMMAND_BLOCKS;
+    return (uint32_t)(segments * (SUNXI_MMC_DMA_SEGMENT / SUNXI_MMC_BLOCK_BYTES));
+}
+
+/* A configuration owns the whole chain area, including the zero descriptor. */
+static inline int sunxi_mmc_dma_span(uintptr_t address, size_t slots)
+{
+    const uint64_t end = UINT64_C(1) << 34;
+    return slots >= 2 && address && !(address & 63u) && address < end &&
+        slots <= (end - address) / sizeof(struct sunxi_mmc_dma_descriptor);
+}
 #define SUNXI_MMC_DMA_BEFORE 0u /* dma_sync: clean the buffer before the transfer. */
 #define SUNXI_MMC_DMA_AFTER 1u  /* dma_sync: invalidate it after the transfer. */
 /* FIFO words moved by one bounded poll: one 512-byte block. */
@@ -116,10 +134,15 @@ struct sunxi_mmc_config {
     uint32_t module_hz; /* Even 200000..800000; SDR card clock = module / 2. */
     uint32_t voltage_mask; /* Admitted 3.2–3.4 V OCR bits: nonzero subset 0x00300000. */
     enum sunxi_mmc_sd_profile sd_profile; /* SD only; zero preserves initial profile. */
-    /* NULL: reads use programmed I/O. Otherwise SUNXI_MMC_DMA_DESCRIPTORS
-     * entries of identity-mapped, non-cacheable memory, 64-byte aligned, below
-     * 16 GiB, that only this core writes, and every read uses IDMAC. */
+    /* NULL: reads use programmed I/O. Otherwise dma_slots entries of
+     * identity-mapped, non-cacheable memory, 64-byte aligned and below 16 GiB,
+     * that only this core writes. Every sector read uses IDMAC. */
     volatile struct sunxi_mmc_dma_descriptor *dma;
+    size_t dma_slots;
+    /* Private capacity for the immutable snapshot of a PIO write. NULL with
+     * zero bytes disables PIO writes. The span belongs to the core lifetime. */
+    uint8_t *pio_snapshot;
+    size_t pio_snapshot_bytes;
 };
 struct sunxi_mmc_card {
     uint32_t cid[4], csd[4]; /* Card bit 127 is word 0 bit 31. */
@@ -201,7 +224,6 @@ struct sunxi_mmc {
     struct sunxi_mmc_write_request write_request;
     struct sunxi_mmc_write_identity write_identity;
     struct sunxi_mmc_write_authority write_authority;
-    uint8_t write_payload[SUNXI_MMC_MAX_BLOCKS * SUNXI_MMC_BLOCK_BYTES];
     unsigned writing;
     uint8_t dma_write; /* The write in progress is a CMD25 descriptor-DMA write. */
     uint8_t wait;      /* enum sunxi_mmc_wait of the last poll that did not finish */
@@ -258,13 +280,13 @@ static inline uint8_t sunxi_mmc_piece_class(uint32_t blocks) { return blocks <= 
 /* Entire range and byte/sector command argument are validated before MMIO.
  * Borrowed storage must remain exclusive through DONE or terminal FAULT.
  */
-/* With a DMA configuration, up to SUNXI_MMC_MAX_DMA_BLOCKS and a 64-byte
- * aligned buffer; otherwise up to SUNXI_MMC_MAX_BLOCKS. */
+/* PIO is bounded by the hardware byte count and card range. DMA also
+ * requires a 64-byte aligned buffer and enough registered descriptors. */
 int sunxi_mmc_read(struct sunxi_mmc *, uint64_t first_sector, uint32_t blocks,
                    uint8_t *buffer, size_t bytes, uint64_t absolute_deadline_us);
 /* Low-level, default-denied write primitive, below boot/update policy. A missing
  * authority refuses without callbacks or MMIO. Accepted input is copied into a
- * fixed 4096-byte private snapshot. The original source stays borrowed until
+ * registered private snapshot. The original source stays borrowed until
  * successful take; a fault retains it and every lease. Source and callback-owned
  * storage must stay exclusive and disjoint from the core. Request and authority
  * descriptors are copied; the caller may reuse those descriptors after return.
@@ -280,7 +302,7 @@ int sunxi_mmc_write(struct sunxi_mmc *,const struct sunxi_mmc_write_request *,
 int sunxi_mmc_sd_status(struct sunxi_mmc *, uint8_t *buffer, uint64_t absolute_deadline_us);
 /* The allocation unit in sectors from an SD Status block (0: undefined); uhs_mode selects UHS_AU_SIZE. */
 uint32_t sunxi_mmc_au_sectors(const uint8_t status[SUNXI_MMC_SD_STATUS_BYTES], int uhs_mode);
-/* CMD25 through descriptor DMA, 1 to SUNXI_MMC_MAX_DMA_BLOCKS blocks; the source is borrowed, 64-byte aligned,
+/* CMD25 through registered descriptor DMA. The source is borrowed, 64-byte aligned,
  * below 16 GiB, and stays exclusive and cache-clean until successful take. Write-capable builds only. */
 int sunxi_mmc_write_dma(struct sunxi_mmc *,const struct sunxi_mmc_write_request *,
                         const struct sunxi_mmc_write_authority *);

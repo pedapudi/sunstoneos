@@ -34,7 +34,7 @@ static void begin(struct uhs *u, struct sunxi_mmc *h, unsigned caps)
     u->window[0][0] = 20; u->window[0][1] = 24;
     struct sunxi_mmc_config c = {{uhs_read, uhs_write, barrier, now_us, admit, retained, uhs_module,
         uhs_read_fifo, model_write_fifo, uhs_signal, NULL}, u, 0xa733, SUNXI_MMC_SD, 800000, 0x300000,
-        SUNXI_MMC_SD_UHS_SDR104, NULL};
+        SUNXI_MMC_SD_UHS_SDR104, NULL,0,NULL,0};
     assert(sunxi_mmc_init(h, &c));
     if (want_sdr25) assert(sunxi_mmc_sdr25_only(h));
     if (want_ceiling >= 0) assert(sunxi_mmc_set_ceiling(h, (unsigned)want_ceiling));
@@ -267,7 +267,7 @@ int main(void)
         struct sunxi_mmc g; struct uhs v;
         memset(&v, 0, sizeof v); seed(&v.base, &g, SUNXI_MMC_SD, 1);
         struct sunxi_mmc_config c = {{uhs_read, uhs_write, barrier, now_us, admit, retained, uhs_module,
-            uhs_read_fifo, model_write_fifo, NULL, NULL}, &v, 0xa733, SUNXI_MMC_SD, 800000, 0x300000, SUNXI_MMC_SD_HIGH_SPEED4, NULL};
+            uhs_read_fifo, model_write_fifo, NULL, NULL}, &v, 0xa733, SUNXI_MMC_SD, 800000, 0x300000, SUNXI_MMC_SD_HIGH_SPEED4, NULL,0,NULL,0};
         assert(sunxi_mmc_init(&g, &c) && !sunxi_mmc_reenter(&g) && !sunxi_mmc_sdr25_only(&g));
     }
     begin(u, &h, 3); assert(!sunxi_mmc_reenter(&h) && !sunxi_mmc_sdr25_only(&h));       /* already open */
@@ -275,7 +275,7 @@ int main(void)
     for (unsigned s18a = 0; s18a < 2; ++s18a) {
         struct sunxi_mmc_config c = {{uhs_read, uhs_write, barrier, now_us, admit, retained, uhs_module,
             uhs_read_fifo, model_write_fifo, NULL, NULL}, u, 0xa733, SUNXI_MMC_SD, 800000, 0x300000,
-            SUNXI_MMC_SD_HIGH_SPEED4, NULL};
+            SUNXI_MMC_SD_HIGH_SPEED4, NULL,0,NULL,0};
         memset(u, 0, sizeof(*u)); seed(&u->base, &h, SUNXI_MMC_SD, 1);
         field(u->base.csd, 84, 12, 5 | (1u << 10)); field(u->base.csd, 96, 8, 0x32); u->scr[0] = 2; u->scr[1] = 5;
         u->caps = 1; u->s18a = s18a; u->sdr104 = 1; u->fatal_delay = 99; u->done_delay = 1000;   /* the model expects S18R in the argument */
@@ -288,7 +288,7 @@ int main(void)
     {
         struct sunxi_mmc_config c = {{uhs_read, uhs_write, barrier, now_us, admit, retained, uhs_module,
             uhs_read_fifo, model_write_fifo, uhs_signal, NULL}, u, 0xa733, SUNXI_MMC_SD, 800000, 0x300000,
-            SUNXI_MMC_SD_UHS_SDR104, NULL};
+            SUNXI_MMC_SD_UHS_SDR104, NULL,0,NULL,0};
         memset(&h, 0, sizeof(h)); assert(sunxi_mmc_init(&h, &c) && !sunxi_mmc_observe_s18(&h));
     }
     /* After the card accepts CMD11 every failure is terminal: the specification
@@ -322,7 +322,7 @@ int main(void)
     /* The profile requires the voltage callback. */
     struct sunxi_mmc probe = {0}; struct sunxi_mmc_config c = {{uhs_read, uhs_write, barrier, now_us, admit,
         retained, uhs_module, uhs_read_fifo, model_write_fifo, NULL, NULL}, u, 0xa733, SUNXI_MMC_SD, 800000, 0x300000,
-        SUNXI_MMC_SD_UHS_SDR104, NULL};
+        SUNXI_MMC_SD_UHS_SDR104, NULL,0,NULL,0};
     assert(!sunxi_mmc_init(&probe, &c));
     printf("PASS UHS-I: S18R/CMD11/1.8 V switch with 1 ms and 10 ms waits, SDR104 at 150 and 100 MHz, "
            "%u CMD19 for a 24-delay window centered at 32, eight declines or fallbacks to high speed without "

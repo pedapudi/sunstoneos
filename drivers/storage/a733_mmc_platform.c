@@ -30,7 +30,7 @@ static const uint32_t parent_mhz[3][8]={
 static int outside(const struct a733_mmc_platform *p,const void *v,size_t n)
 {
     return (!p->config.dma||a733_ranges_disjoint((const void *)p->config.dma,
-        SUNXI_MMC_DMA_DESCRIPTORS*sizeof(*p->config.dma),v,n))&&a733_ranges_disjoint(p,sizeof(*p),v,n)&&a733_ranges_disjoint(p->clocks,sizeof(*p->clocks),v,n)&&
+        p->config.dma_slots*sizeof(*p->config.dma),v,n))&&a733_ranges_disjoint(p,sizeof(*p),v,n)&&a733_ranges_disjoint(p->clocks,sizeof(*p->clocks),v,n)&&
         a733_ranges_disjoint(p->pins,sizeof(*p->pins),v,n)&&a733_ranges_disjoint(p->rails,sizeof(*p->rails),v,n)&&
         a733_ranges_disjoint(p->pmic,sizeof(*p->pmic),v,n)&&
         a733_ranges_disjoint(p->rails->binding.gpu,sizeof(*p->rails->binding.gpu),v,n)&&p->ops.outside(p->cookie,v,n)==1&&a733_pmic_outside(p->pmic,v,n)==1;
@@ -296,7 +296,7 @@ static int dma_chain(struct a733_mmc_platform *p,uint32_t command)
     if(!p->config.dma||((command&SUNXI_SMHC_CMD_WRITE)!=0)!=write_in_progress||!p->core.borrowed||
        !rd(p,p->base+SUNXI_SMHC_DLBA,&dlba)||dlba!=(uint32_t)((uintptr_t)p->config.dma>>2)||
        !rd(p,p->base+SUNXI_SMHC_BCNT,&count))return 0;
-    return a733_mmc_dma_chain(p->config.dma,p->core.borrowed,p->core.borrowed_bytes,count);
+    return a733_mmc_dma_chain(p->config.dma,p->config.dma_slots,p->core.borrowed,p->core.borrowed_bytes,count);
 }
 static int core_write(void *v,uint32_t off,uint32_t value)
 {
@@ -406,8 +406,10 @@ int a733_mmc_platform_init(struct a733_mmc_platform *p,const struct a733_mmc_pla
        !a733_ranges_disjoint(p,sizeof(*p),pmic,sizeof(*pmic))||
        !a733_ranges_disjoint(p,sizeof(*p),rails->binding.gpu,sizeof(*rails->binding.gpu))||o->outside(cookie,p,sizeof(*p))!=1)return 0;
     if(c->dma) {
-        uintptr_t a=(uintptr_t)c->dma;size_t n=SUNXI_MMC_DMA_DESCRIPTORS*sizeof(*c->dma);
-        if(!o->dma_sync||(a&63u)||(uint64_t)a>(UINT64_C(1)<<34)-n||
+        uintptr_t a=(uintptr_t)c->dma;
+        if(!o->dma_sync||!sunxi_mmc_dma_span(a,c->dma_slots))return 0;
+        size_t n=c->dma_slots*sizeof(*c->dma);
+        if(
            !a733_ranges_disjoint((const void *)a,n,(const void *)(uintptr_t)UINT32_C(0x42000000),0x4000)||
            !a733_ranges_disjoint(p,sizeof(*p),(const void *)a,n)||
            !a733_ranges_disjoint(clocks,sizeof(*clocks),(const void *)a,n)||
@@ -416,7 +418,7 @@ int a733_mmc_platform_init(struct a733_mmc_platform *p,const struct a733_mmc_pla
            !a733_ranges_disjoint(pmic,sizeof(*pmic),(const void *)a,n)||
            !a733_ranges_disjoint(rails->binding.gpu,sizeof(*rails->binding.gpu),(const void *)a,n)||
            a733_pmic_outside(pmic,(const void *)a,n)!=1||o->outside(cookie,(const void *)a,n)!=1)return 0;
-    }
+    }else if(c->dma_slots)return 0;
     unsigned sd=c->kind==SUNXI_MMC_SD,count=sd?7:12,bank=sd?A733_PIN_F:A733_PIN_C;
     if(sd&&!a733_mmc_sd0_inherited_mux(c->expected))return 0;
     for(unsigned i=0;i<count;++i) {
@@ -435,7 +437,13 @@ int a733_mmc_platform_init(struct a733_mmc_platform *p,const struct a733_mmc_pla
     struct sunxi_mmc_config cfg={{core_read,core_write,core_barrier,core_now,core_admit,core_retained,core_sd_module,
         core_read_fifo,core_write_fifo,c->sd_profile==SUNXI_MMC_SD_UHS_SDR104?core_sd_signal:NULL,
         c->dma?core_dma_sync:NULL},
-        p,(uintptr_t)p,c->kind,800000,c->voltage_mask,c->sd_profile,c->dma};
+        p,(uintptr_t)p,c->kind,800000,c->voltage_mask,c->sd_profile,c->dma,c->dma_slots,
+#ifndef SUNXI_MMC_READ_ONLY
+        p->update_snapshot,sizeof p->update_snapshot
+#else
+        NULL,0
+#endif
+    };
     if(!sunxi_mmc_init(&p->core,&cfg))return 0;
     if(c->observe_s18&&!sunxi_mmc_observe_s18(&p->core))return 0;
     if(c->sdr25_only&&!sunxi_mmc_sdr25_only(&p->core))return 0;
@@ -624,7 +632,8 @@ static enum a733_mmc_platform_result command(struct a733_mmc_platform *p,unsigne
        (p->core.borrowed&&!a733_ranges_disjoint(out,bytes,p->core.borrowed,p->core.borrowed_bytes)))return finish(p,A733_MMC_INVALID);
     if(operation==0||operation==3||operation==5) {
         const struct sunxi_mmc_card *c=&p->core.card;
-        if(!blocks||blocks>((operation==0||operation==5)&&p->config.dma?SUNXI_MMC_MAX_DMA_BLOCKS:SUNXI_MMC_MAX_BLOCKS)||
+        if(!blocks||blocks>((operation==0||operation==5)&&p->config.dma?
+                sunxi_mmc_dma_blocks(p->config.dma_slots):SUNXI_MMC_COMMAND_BLOCKS)||
            bytes!=(size_t)blocks*512||
            first>=c->sectors||blocks>c->sectors-first)
             return finish(p,A733_MMC_INVALID);

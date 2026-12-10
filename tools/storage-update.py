@@ -18,8 +18,7 @@ import secrets
 import stat
 import struct
 
-# INFO advertises the maintenance BACKUP stride: up to 64 sectors for DMA,
-# eight for legacy PIO. This maximum also bounds the complete response.
+# INFO advertises the maintenance BACKUP stride up to this response capacity.
 MAX_READ_BLOCKS = 64
 RESPONSE_BYTES = 16 + 56 + MAX_READ_BLOCKS * 512
 # WRITE carries one sector, so one CMD24 busy period and its readback fit in

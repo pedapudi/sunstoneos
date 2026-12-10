@@ -9,9 +9,9 @@
 #include <string.h>
 
 #define BASE UINT32_C(0x04020000)
-#define BLOCKS 256u
+#define BLOCKS 257u
 static uint32_t gctrl, dlba, bcnt;
-static volatile struct sunxi_mmc_dma_descriptor chain[SUNXI_MMC_DMA_DESCRIPTORS + 1];
+static volatile struct sunxi_mmc_dma_descriptor chain[SUNXI_MMC_DMA_SLOTS(BLOCKS * 512u)];
 static uint8_t source[BLOCKS * 512u] __attribute__((aligned(64)));
 static int now(void *c, uint64_t *out) { (void)c; *out = 100; return 1; }
 static int rd32(void *c, uintptr_t a, uint32_t *out)
@@ -45,7 +45,7 @@ int main(void)
     p.base = BASE;
     p.ops.now_us = now; p.ops.read = rd32;
     p.deadline = UINT64_MAX; p.config.lifetime_deadline_us = UINT64_MAX;
-    p.config.dma = chain;
+    p.config.dma = chain; p.config.dma_slots = sizeof chain / sizeof *chain;
     p.core.borrowed = source; p.core.borrowed_bytes = sizeof source;
     gctrl = SUNXI_SMHC_GCTRL_DMA_ENABLE; dlba = (uint32_t)((uintptr_t)chain >> 2); bcnt = sizeof source;
     layout(sizeof source);
@@ -56,6 +56,9 @@ int main(void)
     /* A bounded DMA write in progress. */
     p.core.dma_write = 1;
     assert(dma_chain(&p, cmd25) == 1);
+    --p.config.dma_slots;
+    assert(dma_chain(&p, cmd25) == 0);  /* Needs room for the terminator. */
+    ++p.config.dma_slots;
     assert(dma_chain(&p, cmd18) == 0);                        /* a read-direction word during a write */
     chain[3].buffer += 1;
     assert(dma_chain(&p, cmd25) == 0);                        /* a changed descriptor */
