@@ -1,6 +1,6 @@
 # Design: Mesa's PowerVR Vulkan driver on the board
 
-**Accepted design.** The board replays one recorded Vulkan frame through the OS render path. The memory ledger, GPU VM range edits, live firmware-object heap and C translation of Mesa render, compute and transfer submissions have host checks. Application-facing Vulkan requires the Mesa cross-build and the service bindings listed below. [Board graphics evidence](gpu-graphics.md)
+**Accepted design.** The board replays one recorded Vulkan frame through the OS render path. The A733 also renders from a context allocated on the live firmware heap and releases an ordinary FENCE with a CPU signal. Host checks cover concurrent contexts, free-list growth, reset routing, GPU VM range edits and C translation of Mesa render, compute and transfer submissions. Application-facing Vulkan requires the Mesa cross-build and the service bindings listed below. [Board graphics evidence](gpu-graphics.md)
 
 Readers are assumed to know Vulkan, the Rogue job model and [gpu-graphics.md](gpu-graphics.md). Mesa paths are relative to `src/` at the pinned revision `86c7176d` (`tools/gpu-conformance.py`, MIT licence). Host figures come from that revision's release build in `~/.cache/sunstoneos/build/gpu-vulkan/`.
 
@@ -32,7 +32,7 @@ The SunstoneOS winsys replaces `winsys/powervr/` and runs in the application at 
 
 **Synchronization.** Each Mesa engine job accepts binary waits and signals. The firmware FENCE precedes the task and UPDATE follows it. Geometry and partial render share a kick, with a separate FENCE_PR dependency on geometry. A Vulkan timeline uses 64-bit values. Mesa passes timeline waits and signals through asynchronous null-job submissions. A wait for a value already reached must succeed even after a greater signal, and a future wait must allow the signalling queue to submit. The service keeps the timeline value in a 64-bit host record. An asynchronous join holds references to its input generations until the last wait passes. Binary reset and move preserve words already referenced by jobs. The final fragment signals its captured binary fence and its queue timeline in one UPDATE. The SDK's `vk_sync_type` binding is part of the cross-build. [Mesa's submission path and firmware layout](gpu-vulkan-streams.md)
 
-The A733 diagnostic compares ordinary FENCE opcode 212 with a CPU word already at or above the requested value. Under the equality hypothesis, the worker can release a pending wait with a CPU store and a firmware scheduler notification. The predicted measurements and time budget are recorded in [the FENCE evidence](../evidence/gpu-vulkan-on-board.jsonl).
+On the A733, ordinary FENCE (212) waits for equality. A word advanced to 2 leaves a wait for 1 pending. The SDK must resolve a surpassed Vulkan timeline value in the service and give firmware an immutable binary generation. A CPU signal publishes the required value before notifying the firmware scheduler. [FENCE board measurement](../evidence/gpu-vulkan-on-board.jsonl)
 
 ## Mesa's run-time needs map onto the SDK
 
@@ -81,7 +81,7 @@ The driver gaps come first, each landing with a host check, in this order:
 1. GPU memory that is released when no GPU address space maps it, and uncached memory for Mesa's memory type (implemented; `checks/umem-ledger.c`, the `memory-acquire-release` case of `checks/qemu-os-boot.py`).
 2. GPU address-space map and unmap by range, each range recorded in the ledger, with the MMU flush before the next kick (implemented; `checks/gpu-vm-space.py`).
 3. The firmware-object heap, with growth requests and reset notifications routed to the free list or context they name.
-4. Translation of Mesa's firmware stream records into firmware commands in C (`pvr_stream_process` in drm/imagination), including its FENCE and UPDATE commands. The ordinary FENCE comparison requires the physical run.
+4. Translation of Mesa's firmware stream records into firmware commands in C (`pvr_stream_process` in drm/imagination), including its FENCE and UPDATE commands. The board verifies ordinary FENCE equality and binary UPDATE on render. Host checks cover the stream translation for all three engines.
 
 The Mesa build for the board follows, then the stages below. Each stage ends with one board run that confirms a prediction.
 
