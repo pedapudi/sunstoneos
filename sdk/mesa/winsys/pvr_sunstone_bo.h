@@ -20,6 +20,7 @@ struct ss_bo {
    struct pvr_winsys_bo base;
    struct ss_block *block;
    uint64_t addr;
+   uint64_t pm_id; /* Private service backing, with no CPU address. */
    uint32_t flags;
    int refs;
 };

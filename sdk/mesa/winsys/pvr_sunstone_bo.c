@@ -113,6 +113,10 @@ buffer_create(struct pvr_winsys *ws, uint64_t size, uint64_t alignment,
 {
    if (type != PVR_WINSYS_BO_TYPE_GPU)
       return VK_ERROR_FEATURE_NOT_PRESENT;
+   /* Linux drm/imagination/pvr_gem.c:69-82 excludes this combination. */
+   if ((flags & PVR_WINSYS_BO_FLAG_PM_FW_PROTECT) &&
+       (flags & PVR_WINSYS_BO_FLAG_CPU_ACCESS))
+      return VK_ERROR_FEATURE_NOT_PRESENT;
    alignment = MAX2(alignment, SS_GPU_PAGE);
    if (!round_size(size, alignment, &size))
       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
@@ -123,9 +127,23 @@ buffer_create(struct pvr_winsys *ws, uint64_t size, uint64_t alignment,
       return VK_ERROR_OUT_OF_HOST_MEMORY;
    *bo = (struct ss_bo){ .base = { .ws = ws, .size = size }, .flags = flags, .refs = 1 };
    struct pvr_ss_winsys *ss = pvr_ss(ws);
-   pthread_mutex_lock(&ss->memory->lock);
-   VkResult result = allocate_storage(ss, bo, alignment);
-   pthread_mutex_unlock(&ss->memory->lock);
+   VkResult result;
+   if (flags & PVR_WINSYS_BO_FLAG_PM_FW_PROTECT) {
+      struct ss_gpu_vk_request req = {
+         .op = SS_GPU_VK_PM_BO_CREATE, .space = ss->space, .map.bytes = size,
+      };
+      struct ss_gpu_vk_reply reply = { 0 };
+      result = pvr_ss_call(ss, &req, &reply);
+      if (result == VK_SUCCESS) {
+         if (!reply.id)
+            result = VK_ERROR_DEVICE_LOST;
+         bo->pm_id = reply.id;
+      }
+   } else {
+      pthread_mutex_lock(&ss->memory->lock);
+      result = allocate_storage(ss, bo, alignment);
+      pthread_mutex_unlock(&ss->memory->lock);
+   }
    if (result != VK_SUCCESS) {
       vk_free(ws->alloc, bo);
       return result;
@@ -135,26 +153,43 @@ buffer_create(struct pvr_winsys *ws, uint64_t size, uint64_t alignment,
 }
 
 static void
-buffer_destroy(struct pvr_winsys_bo *base)
+release_bo(struct pvr_winsys_bo *base, bool space_dropped)
 {
    struct ss_bo *bo = (struct ss_bo *)base;
    if (p_atomic_dec_return(&bo->refs))
       return;
    struct pvr_ss_winsys *ss = pvr_ss(base->ws);
-   struct ss_block *block = bo->block;
-   pthread_mutex_lock(&ss->memory->lock);
-   util_vma_heap_free(&block->free_space, bo->addr, base->size);
-   if (block->free_space.free_size == block->size)
-      release_block(ss, block, false);
-   pthread_mutex_unlock(&ss->memory->lock);
+   if (bo->pm_id) {
+      if (!space_dropped) {
+         struct ss_gpu_vk_request req = {
+            .op = SS_GPU_VK_PM_BO_DROP, .space = ss->space, .id = bo->pm_id,
+         };
+         struct ss_gpu_vk_reply reply;
+         /* The service retains uncertain drops until a confirmed GPU stop. */
+         pvr_ss_call(ss, &req, &reply);
+      }
+   } else {
+      struct ss_block *block = bo->block;
+      pthread_mutex_lock(&ss->memory->lock);
+      util_vma_heap_free(&block->free_space, bo->addr, base->size);
+      if (block->free_space.free_size == block->size)
+         release_block(ss, block, space_dropped);
+      pthread_mutex_unlock(&ss->memory->lock);
+   }
    vk_free(base->ws->alloc, bo);
+}
+
+static void
+buffer_destroy(struct pvr_winsys_bo *base)
+{
+   release_bo(base, false);
 }
 
 static VkResult
 buffer_map(struct pvr_winsys_bo *base, void *addr)
 {
    struct ss_bo *bo = (struct ss_bo *)base;
-   if (!(bo->flags & PVR_WINSYS_BO_FLAG_CPU_ACCESS) || base->map ||
+   if (bo->pm_id || !(bo->flags & PVR_WINSYS_BO_FLAG_CPU_ACCESS) || base->map ||
        (addr && (uintptr_t)addr != bo->addr))
       return VK_ERROR_MEMORY_MAP_FAILED;
    p_atomic_inc(&bo->refs);
@@ -274,13 +309,17 @@ vma_map(struct pvr_winsys_vma *vma, struct pvr_winsys_bo *base,
    struct ss_gpu_vk_request req = {
       .op = SS_GPU_VK_MAP, .space = ss->space,
       .map = {
-         .block = (uintptr_t)bo->block->base,
-         .offset = bo->addr - (uintptr_t)bo->block->base + (offset - page_offset),
+         .block = bo->pm_id,
+         .offset = offset - page_offset,
          .bytes = bytes, .va = vma->dev_addr.addr,
          .flags = SS_GPU_VK_BYPASS_CACHE |
                   ((bo->flags & PVR_WINSYS_BO_FLAG_PM_FW_PROTECT) ? SS_GPU_VK_PM_PROTECT : 0),
       },
    };
+   if (!bo->pm_id) {
+      req.map.block = (uintptr_t)bo->block->base;
+      req.map.offset += bo->addr - req.map.block;
+   }
    struct ss_gpu_vk_reply reply;
    VkResult result = pvr_ss_call(ss, &req, &reply);
    if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST) {
@@ -403,7 +442,7 @@ pvr_ss_memory_after_space_drop(struct pvr_ss_winsys *ss)
       return;
    list_for_each_entry_safe(struct ss_vma, vma, &m->retained, retained) {
       list_del(&vma->retained);
-      buffer_destroy(vma->base.bo);
+      release_bo(vma->base.bo, true);
       vma->base.bo = NULL;
       heap_free(&vma->base);
    }
