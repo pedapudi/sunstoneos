@@ -175,8 +175,7 @@ board, respecting submission order among entries eligible for that board.
 The hypothesis is the prediction: it states the result that the diff of our code against the vendor sequence leads
 us to expect, and the runner does not compare the output with any expected value. The coordinator compares the
 decoded result with the hypothesis in review. The queue freezes the image, inputs and template bytes at submission;
-the runner refuses a claim whose frozen bytes changed. It uses the host code that the daemon started with, and the
-result records that code's Git revision. `--input FILE` supplies each input in order. Without an
+the runner refuses a claim whose frozen bytes changed. The result records the session and daemon revisions. `--input FILE` supplies each input in order. Without an
 input argument, hello-compute receives `SunstoneOS board control` followed by a
 newline. Its result is the little-endian Adler-32 checksum, a zero reserved
 word and the input length, packed as `<IIQ`.
@@ -187,12 +186,14 @@ word and the input length, packed as `<IIQ`.
 facts. Preparation refreshes the JPEG extent's embedded board prefix with
 the outer session identity. The default CPU template supplies the
 cached board, thermal and CPU grant records. GPU ladder images use the cached
-GPU template and host source tree; `--host-tree DIR` selects another compatible
-legacy decoder. The OS's generic path has no mimus dependency.
+GPU template. For the firmware ladder image the daemon loads the historical
+geometry and retirement parser from the commit recorded in its manifest
+(`fed5813f75958065ced6b252bc47729cb4874038`). The daemon applies its current
+storage classification and CPU operating-point checks to that image. The OS's generic path has no mimus dependency.
 
-Queued entries also hash the host preparation sources, FEL executable, rail
-helper, DRAM builds and training records. Changed inputs cause a refusal before
-launch. Status includes running entries, eligible queued entries and the last
+The entry inventories its image, decoder, inputs, template and host admission
+executable by SHA-256. The daemon checks them at claim. The rail helper has
+its own binary pin, and DRAM initialization uses the runner's training records. Status includes running entries, eligible queued entries and the last
 20 completed entries per board. `ledger.jsonl` appends each queue submission,
 start, result, withdrawal, pause and resume. Entry files and earlier evidence are retained.
 `--queue DIR`, before the subcommand, selects an isolated queue.
@@ -233,8 +234,7 @@ new FEL instance and reads no DRAM result or application output. The status and
 submit commands accept this exact expected end as successful.
 
 [Resident FEL entry](designs/resident-fel.md) accepts the same dynamic-OFF state
-as returning entry. Cold card boot retains stage 2's static-OFF contract. The
-coordinator lands the runner changes and restarts the daemon before submission.
+as returning entry. Cold card boot retains stage 2's static-OFF contract.
 
 ## Deliver a Wi-Fi credential
 
@@ -274,47 +274,79 @@ and names the term the board's stop would name:
 `submit` builds the session from the frozen inputs with the recorded board words
 (`board_images.offline_words`) in place of a live read. The result is stored in
 the queue entry as `preflight`, copied into the run's `result.json`, and printed.
-The harness is cached by the image's SHA-256, so the queued copy reuses it. The
-terms and their sub-terms are in
-[a733_admission_refusal.h](../include/a733_admission_refusal.h);
-`tools/a733-crumbs.py` decodes the same table from the breadcrumbs of a board
-stop (`last.admission_refusal`). [admission-preflight.py](../checks/admission-preflight.py)
-checks the refusals of a built image.
+The harness uses the CMake definitions and build identity of the submitted ELF.
+It compiles the admission sources and headers in the detached session tree.
+The cache key includes the ELF digest and the session commit. The entry keeps
+the executable that admitted the image so the runner can test fresh board words
+with the same code. [Host admission checks](../checks/admission-preflight.py)
 
-The pre-flight is never skipped silently. When it cannot run for an image that
-has a typed session, `submit` and `check` refuse with exit status 2 and queue
-nothing. The reasons are an image the tool cannot inspect, no recorded board
-words on this machine, a session the offline build cannot complete (for
-example a missing NPU entry gate), an image outside its build directory with no
-cached harness, a write-capable image without its approval record, and a plan
-without a host admission. `--no-preflight REASON` records an override: the
-reason is stored in the entry's `preflight.override` and in the result, and the
-run is queued. An empty reason is refused. An image that is not a typed-session
-OS image (a probe, a USB class or rail-helper image, a finite NPU image) has no
-host admission; its entry records `preflight: not applicable` with the reason.
+An EL3 refusal stops admission. If the executable or recorded board words are
+unavailable, `--no-preflight REASON` records why the coordinator can proceed.
+Image inspection, hardware prerequisites and storage approval still apply.
+Native probes and the pinned rail helper have their own admission contracts.
 
-A pre-flight is valid only if it ran the host code the daemon will run. The daemon
-records its checkout in `daemon.json` in the queue directory, and the runner it
-starts prepares and admits the session with that checkout's files. `submit` and
-`check` from another checkout compare every file that prepares or admits a
-session with the daemon checkout's `HEAD`. The set is derived, not listed:
-`board.session_files` follows what `tools/board.py`, `tools/board_images.py` and
-`tools/session.py` import, load and run, and the headers the C sources include.
-If any file differs, the tool refuses with `the daemon runs REVISION; these
-session files differ: ...; land them and restart the daemon first`. The daemon
-keeps running only the code on `main`. A daemon started before this record
-existed has no `daemon.json` and is not compared until it restarts.
+### Source revisions for a queued run
 
-Open work: the harness takes its list of admission sources from the daemon
-checkout's `tools/host_admission.py`, while it compiles those sources from the
-image's own tree. A series that changes that list cannot pass pre-flight until it
-lands: series 4 of the one-OS-image work links `apps/os/npu-declaration.c` into
-every image, but `main`'s list adds it only under `-DSUNSTONE_A733_OS_NPU=1`, so
-the harness stubs `os_npu_declaration_admitted` and stops (its board runs record
-`--no-preflight` with the branch tree's own admission result). The fix is for
-`board_images.preflight_admission` to load `host_admission.py` from `--host-tree`
-when one is given. It belongs to the gate-streamline work, because it changes the
-daemon-checkout rule above.
+Each entry names two Git commits. The daemon commit owns the physical board.
+The submitted commit owns the session and application formats. A queued entry
+uses detached copies of those commits even if either working branch moves.
+
+| Source used by the runner | Files and reason |
+| --- | --- |
+| Daemon | The queue, USB access and power control, DRAM initialization and ownership, watchdog and ROM return, rail and clock checks, DMA authority, storage classification and approvals, boot-chain recovery, and the SRAM launchers decide which physical operations may take place. These checks use the daemon's own parsers and operating-point table. |
+| Daemon | The native probe, finite NPU and CPU-return host validators select physical read addresses or authorize restoration after retirement. Their mandatory receipts and linked memory bounds belong to the same revision as the transport. |
+| Submitted commit | The OS session producer, application record encoder, image-specific EL3 admission harness, its C units and headers, optional result decoders and application ABI describe the image's input and output. This includes `include/sunstone_app.h`, the counter clock interfaces and network headers. |
+| Both | A record reader can serve two callers. For example, the session producer uses its own `apps/os/host.py` to encode grants. The daemon reads the resulting bytes with its own copy before permitting a CPU clock transition. A decoder that reads an application result cannot authorize DRAM restoration. |
+
+The [board policy paths](../tools/board-policy-paths.txt) list the files whose
+contents must agree, grouped by the decision each protects. This classification
+also covers physical drivers and launcher inputs outside the host import
+closure. All other files in the session closure belong to the submitted commit
+for session work. Where a policy module uses one of those files, it resolves it
+inside the daemon copy. The runner reports each differing policy path before it
+publishes the entry. Physical helpers, the launcher and its linker script, and
+native retirement validators always execute from reviewed sources. Queue
+bookkeeping (`board_image_store`, `gate_slots`, `host_priority`, `host_space`
+and `host_evidence`) also runs with the daemon.
+
+Among the remaining Python sources, `apps/os/prepare.py` and `apps/os/host.py`
+build the typed records, and `tools/session.py` builds the input template.
+The application decoder reads its repository-relative data from the submitted
+tree. A generated standalone decoder travels with the entry. The C admission
+units and transitively included application, driver, network and platform
+headers supply the image's sizes, constants and declarations to the host build.
+This rule covers the remaining headers under `include/`, `apps/` and
+`network/`, including the transitive radio, storage, accelerator and network
+declarations. The remaining driver units define NPU declarations, storage
+digests and thermal record data. Their use in the image or admission build
+follows the submitted sources.
+
+The closure also reaches build tools through path literals. The storage session
+and TOC packagers, the image linker and the NPU model table describe packaged
+inputs. For a boot-slot identity check the daemon uses its own card flattener.
+The CPU qualification, thermal, GPU and NPU report readers used during physical
+capture come from the daemon's return validator. Application payload and radio
+result decoding use the submitted revision.
+
+The queue assumes trusted local developers. Session producers, host admission
+executables and Python decoders run under the board user's account. The file
+comparison enforces revision consistency for reviewed board policy. The
+physical runner also checks the encoded grants and input ranges.
+
+### The daemon follows main between runs
+
+Start `serve` from the coordinator's main checkout. It records the checkout,
+its detached policy tree and its commit in `daemon.json`. A check or submission
+holds a shared lock through admission and queue publication. A waiting client
+releases that lock before it waits for a result.
+
+When main advances, the daemon takes the admission lock exclusively and checks
+the queue under the queue lock. Queued entries, including paused ones, and
+running entries keep the current revision. Once both lists are empty the daemon
+executes the new main commit with the daemon and admission locks open. It
+publishes the revision before admitting more work. The log and the
+`daemon-reexec` ledger event identify both commits. An installation predating
+this protocol needs one coordinator restart while the queue is idle.
 
 ### The recorded board words
 
@@ -630,9 +662,7 @@ the queued state, and records the ordinary `refused-before-launch` result with
 the reason and the withdrawal in `ledger.jsonl` (events `result` and
 `withdrawn`). It refuses an unknown ID, a missing reason, and a running or
 finished entry. It changes no pause and applies no admission rule. The daemon
-skips a withdrawn entry because the entry is no longer queued. The daemon runs
-`tools/board.py` from its checkout, so the command is available after the daemon
-restarts on a checkout that contains it.
+skips a withdrawn entry because the entry is no longer queued.
 
 `$board release PORT --reason TEXT` clears a quarantine that an earlier runner
 version recorded for a fresh post-reset instance; the coordinator alone uses it.
@@ -676,8 +706,8 @@ operations remain in the existing backup-first update path and must meet
 `--kind npu` supports two returning image formats. Generic OS images require
 both the returning watchdog contract and an application that uses the NPU
 (it links an NPU entry point), and use
-typed service sessions. `--host-tree` selects their geometry, session producer
-and return validators; submission hashes that source tree as well as the runner.
+typed service sessions. `--host-tree` selects the commit for session production
+and application decoding. The daemon verifies retirement with its own parser.
 With `--preserve-dram`, before image uploads the runner saves the image and monitor DRAM, uploaded input spans and the linked NPU pool. It merges
 overlapping preservation spans and refuses uploads outside protected DRAM or
 the launcher SRAM reservation. Backups use chunks of at most four MiB with
