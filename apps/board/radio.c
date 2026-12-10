@@ -1732,8 +1732,10 @@ static void data_submit(struct board_radio *r)
  * answer it connects to the peer's LAN_PORT over TCP and runs four phases, which the peer times on its own clock:
  * 1. Idle: the client waits for the peer's 'G' while the peer measures the idle round trip.
  * 2. Upload: LAN_UP_BYTES, sent as fast as the stack takes them.
- * 3. Download: the peer sends LAN_DOWN_BYTES; the client answers 'D' after the last. The record's data section and time
- *    split cover this phase, so they compare with the HTTP exchange's.
+ * 3. Download: the peer sends zero bytes for as long as it chooses, then one nonzero byte; the client answers 'D' after
+ *    that byte. A fixed 4 MiB lasted 0.2 to 1.4 s, inside the sender's slow start, so its rate depended on when the
+ *    first loss fell (12 to 155 Mbit/s with one transport); a duration set by the peer reaches its steady state. The
+ *    record's data section and time split cover this phase, so they compare with the HTTP exchange's.
  * 4. Frames: LAN_FRAMES slots at LAN_FRAME_RATE a second from the stream's origin, a camera's frames. Whenever the stack
  *    has taken the previous frame, the client sends the newest frame whose slot has come; a frame whose slot passed while
  *    another was sending is skipped, as a robot drops a stale image. Each frame is LAN_FRAME_BYTES long and begins with a
@@ -1744,9 +1746,8 @@ static void data_submit(struct board_radio *r)
  * DTIM beacon, 102.4 ms times the DTIM period (commonly 1 to 3), and answers at once. */
 #define LAN_ANSWER_US 500000u
 #define LAN_ATTEMPTS 4u
-/* 4 MiB each way: at the 23.9 Mbit/s a 54 Mbit/s legacy link carries, 1.4 s; at 4 Mbit/s, 8.4 s. */
+/* 4 MiB up: at the 23.9 Mbit/s a 54 Mbit/s legacy link carries, 1.4 s; at 4 Mbit/s, 8.4 s. */
 #define LAN_UP_BYTES 4194304u
-#define LAN_DOWN_BYTES 4194304u
 /* 100 kB frames at 30 per second are 24 Mbit/s, a compressed camera stream; 150 slots are 5 s. */
 #define LAN_FRAME_BYTES 100000u
 #define LAN_FRAMES 150u
@@ -1838,11 +1839,11 @@ static void lan_reply(struct board_radio *r,const struct sunstone_net_reply *rep
         r->data_at=now;r->lan_step=LAN_DOWN;atomic_store_explicit(&r->data_window,1,memory_order_release);break;
     case LAN_DOWN:{
         const unsigned n=reply->bytes<=SUNSTONE_NET_BYTES?reply->bytes:SUNSTONE_NET_BYTES;
-        if(n>LAN_DOWN_BYTES-r->lan_bytes){d->flags|=A733_RADIO_DATA_EXCESS;r->lan_step=LAN_CLOSE;break;}
+        if(n>UINT32_MAX-r->lan_bytes){d->flags|=A733_RADIO_DATA_EXCESS;r->lan_step=LAN_CLOSE;break;}
         if(n&&!d->receives++){d->us_first=elapsed_us(r->data_at,now);r->data_first=now;
             atomic_store_explicit(&r->lan_phase,3,memory_order_release);}
         r->lan_bytes+=n;d->body_bytes=r->lan_bytes;
-        if(r->lan_bytes==LAN_DOWN_BYTES){
+        if(n&&reply->payload[n-1u]){
             d->us_body=elapsed_us(r->data_first,now);r->lan_step=LAN_ACK;
             atomic_store_explicit(&r->data_window,2,memory_order_release);}
         break;}

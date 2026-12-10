@@ -427,6 +427,8 @@ static int lan_receive(struct sunstone_net_reply *r)
             assert(lan_up==BOARD_RADIO_LAN_UPLOADS*4194304u&&lan_reports==BOARD_RADIO_LAN_UPLOADS&&q->bytes==SUNSTONE_NET_BYTES);
             const unsigned want=4194304u-lan_down<SUNSTONE_NET_BYTES?4194304u-lan_down:SUNSTONE_NET_BYTES;
             r->bytes=(uint16_t)want;r->stack_result=(int)want;lan_down+=want;
+            /* The peer ends its download with one nonzero byte; every byte before it is zero. */
+            if(lan_down==4194304u)r->payload[want-1u]='E';
         }
         break;
     default:assert(!"local request");

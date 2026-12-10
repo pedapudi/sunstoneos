@@ -9,12 +9,15 @@ JSON. The board finds it by a UDP broadcast to PORT and connects to it over TCP.
    station report (REPORT: b'SSTA', the firmware's rate_info for the station's transmissions and its failed
    transmissions, little-endian), then sends 'G' and times an UP_BYTES upload with the board's current flow control,
    followed by its report, twice;
-3. sends DOWN_BYTES and times them to the board's 'D', which the board sends after the last byte;
+3. sends zero bytes for DOWN_S, then one nonzero byte, and times them to the board's 'D', which the board sends after
+   that byte. A fixed 4 MiB lasted 0.2 to 1.4 s, inside this host's slow start, so its rate depended on when the first
+   loss fell; DOWN_S gives at least 5 s of transfer after the first second;
 4. reads the board's frame stream to its end: FRAMES slots at FRAME_RATE a second, FRAME_BYTES each, every frame led by
    a 16-byte header (b'SSFR', its slot, the microseconds from the stream's origin to its first send, the frames the board
    skipped so far).
 
-This host's TCP state for the connection (TCP_INFO) is sampled every TCP_SAMPLE_S through all phases and summarized
+Unless --no-tcp-info, this host's TCP state for the connection (TCP_INFO) is sampled every TCP_SAMPLE_S through all
+phases (each sample takes the socket's lock, which the download's sender also takes) and summarized
 per phase: windows, round trips and the congestion window as spreads, and the time limited by the board's receive
 window, by this host's send buffer and busy at all as changes over the phase.
 
@@ -29,7 +32,8 @@ which is at most half the smallest idle round trip.
 
 The output's timeline lists this host's own events in seconds from the connection: each receive call's bytes, each
 send call's bytes in the download, the TCP state every TCP_SAMPLE_S (bytes the board acknowledged and bytes received),
-each echo's send time and round trip, and each phase's start. board_stream_origin_s places the frame stream's origin,
+each echo's send time and round trip, and each phase's start; origin_monotonic_s is the connection's start on this
+host's CLOCK_MONOTONIC, to place counters sampled outside the peer (such as /proc/net/netstat) on the same clock. board_stream_origin_s places the frame stream's origin,
 which the board's event timeline also records (include/radio_timeline.h stream_origin_us), on the same clock, by the
 frame exchange above; it reads late by the network's shortest one-way delay. A receive call returns what arrived since
 the last, so its time bounds the segments it holds from above.
@@ -58,7 +62,8 @@ PORT = 41730
 ASK = b'sunstone-lan-peer?'
 ANSWER = b'sunstone-lan-peer!'
 UP_BYTES = 4194304
-DOWN_BYTES = 4194304
+DOWN_S = 6.0
+DOWN_CHUNK_BYTES = 1048576
 FRAME_BYTES = 100000
 FRAMES = 150
 FRAME_RATE = 30
@@ -498,7 +503,7 @@ def serve_ceiling(connection, board):
     return result
 
 
-def serve(wait_s, ceiling=False):
+def serve(wait_s, ceiling=False, tcp_info=True):
     connection, board, asks = discover(now() + wait_s)
     connection = Watched(connection)
     connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -510,7 +515,8 @@ def serve(wait_s, ceiling=False):
     pinger = Pinger({'board': board, 'gateway': default_gateway()})
     pinger.start()
     sampler = TcpSampler(connection, pinger)
-    sampler.start()
+    if tcp_info:
+        sampler.start()
     result = {'asks_answered': asks}
     phases, sent, got = [], [], []
 
@@ -546,16 +552,19 @@ def serve(wait_s, ceiling=False):
                                        'tx_retries': rate >> 29 & 7, 'tx_rate_raw': rate, 'tx_failed': failed}
         phase('down')
         start = now()
-        payload = memoryview(bytes(DOWN_BYTES))
-        while payload:
-            n = connection.send(payload)
+        chunk = memoryview(bytes(DOWN_CHUNK_BYTES))
+        count = 0
+        while now() - start < DOWN_S:
+            n = connection.send(chunk)
             sent.append([round(now() - connection.start, 6), n])
-            payload = payload[n:]
+            count += n
+        connection.sendall(b'E')
+        count += 1
         if receive_exact(connection, 1) != b'D':
             raise ValueError('the board did not acknowledge the download')
         end = now()
-        result['down'] = {'bytes': DOWN_BYTES, 'seconds': round(end - start, 4),
-                          'mbit_s': round(DOWN_BYTES * 8 / (end - start) / 1e6, 3)}
+        result['down'] = {'bytes': count, 'seconds': round(end - start, 4),
+                          'mbit_s': round(count * 8 / (end - start) / 1e6, 3)}
         phase('frames')
         got, end = frames(connection)
         result['frames'] = frame_summary(got, end)
@@ -570,7 +579,8 @@ def serve(wait_s, ceiling=False):
                             'mbit_s': round(count * 8 / (last - first) / 1e6, 3) if last > first else None}
     finally:
         sampler.stop.set()
-        sampler.join()
+        if tcp_info:
+            sampler.join()
         result['tcp'] = sampler.summary()
         connection.close()
         end = now()
@@ -580,6 +590,7 @@ def serve(wait_s, ceiling=False):
         result['rtt_ms'] = pinger.summary(end + PING_LOST_S)
         result['from_board'] = connection.summary()
         result['timeline'] = {
+            'origin_monotonic_s': round(connection.start, 6),
             'board_stream_origin_s': round(stream_origin(got) - connection.start, 6) if got else None,
             'phases': phases, 'received': connection.received, 'sent': sent,
             'tcp': [[round(t - connection.start, 6), *rest] for t, *rest in sampler.timeline],
@@ -592,9 +603,10 @@ def main():
     p.add_argument('--out', required=True, help='JSON file for the measurements')
     p.add_argument('--wait', type=float, default=600, help='seconds to wait for the board to ask and connect')
     p.add_argument('--ceiling', action='store_true', help='serve the driver-level measurement (aic8800_ceiling.h)')
+    p.add_argument('--no-tcp-info', action='store_true', help='do not sample TCP_INFO (it takes the socket lock)')
     a = p.parse_args()
     try:
-        result = serve(a.wait, a.ceiling)
+        result = serve(a.wait, a.ceiling, not a.no_tcp_info)
     except (OSError, TimeoutError) as error:
         result = {'error': type(error).__name__ + ': ' + str(error)}
     tmp = a.out + '.part'
