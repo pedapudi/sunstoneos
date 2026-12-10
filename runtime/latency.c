@@ -10,10 +10,14 @@
 #endif
 
 #ifdef SUNSTONE_LATENCY
+#include "a733_counter_time.h"
 #include "FreeRTOS.h"
 #include "task.h"
 struct ss_latency_core ss_latency_results[8];
 uint64_t ss_latency_frequency;
+#ifdef SUNSTONE_LATENCY_SWEEP
+static uint64_t counter_mult;
+#endif
 const uint64_t ss_latency_budget_us[SS_LAT_METRICS] = {
     50, 25, 25, 25, 25, 25, 100, 250, 250, 1000, 1000
 };
@@ -317,10 +321,13 @@ static int enabled(unsigned core)
 
 void ss_latency_init(uint64_t frequency)
 {
-    /* Both supported counters exceed 1 MHz. Divide first to avoid overflow. */
+#ifdef SUNSTONE_LATENCY_SWEEP
+    uint64_t mult, inverse;
+    if (!a733_counter_time_parameters(frequency, &mult, &inverse)) return;
+    __atomic_store_n(&counter_mult, mult, __ATOMIC_RELAXED);
+#endif
     for (unsigned r = 0; r < SS_LAT_METRICS; ++r)
-        limits[r] = (frequency / 1000000) * ss_latency_budget_us[r] +
-            (frequency % 1000000) * ss_latency_budget_us[r] / 1000000;
+        limits[r] = a733_counter_time_duration_ticks((uint32_t)ss_latency_budget_us[r], (uint32_t)frequency);
     __atomic_store_n(&ss_latency_frequency, frequency, __ATOMIC_RELEASE);
 }
 void ss_latency_freeze(unsigned core)
@@ -417,6 +424,10 @@ static struct sweep_entry {
     uint32_t bins[SS_LAT_SWEEP_BINS];
 } sweep[8][SS_LAT_SWEEP_ENTRIES] __attribute__((aligned(64)));
 static unsigned sweep_overflow[8];
+static uint64_t sweep_us(uint64_t ticks)
+{
+    return a733_counter_time_convert(ticks, __atomic_load_n(&counter_mult, __ATOMIC_RELAXED));
+}
 static void sweep_record(unsigned core, uintptr_t open, uintptr_t close, uint64_t ticks, uint64_t wait)
 {
     const uint64_t frequency = __atomic_load_n(&ss_latency_frequency, __ATOMIC_RELAXED);
@@ -426,7 +437,7 @@ static void sweep_record(unsigned core, uintptr_t open, uintptr_t close, uint64_
         struct sweep_entry *e = &sweep[core][slot];
         if (!e->count) { e->open = open; e->close = close; }
         else if (e->open != open || e->close != close) continue;
-        const uint64_t micro = ticks * 1000000u / frequency;
+        const uint64_t micro = sweep_us(ticks);
         unsigned bin = 0;
         while (bin < SS_LAT_SWEEP_BINS - 1 && micro >= sweep_edges[bin]) ++bin;
         ++e->bins[bin];
@@ -445,17 +456,15 @@ unsigned ss_latency_sweep_read(unsigned index, struct ss_latency_sweep *out)
     const struct sweep_entry *e = &sweep[index / SS_LAT_SWEEP_ENTRIES][index % SS_LAT_SWEEP_ENTRIES];
     const uint64_t count = __atomic_load_n(&e->count, __ATOMIC_ACQUIRE);
     if (!count) return 0;
-    const uint64_t frequency = __atomic_load_n(&ss_latency_frequency, __ATOMIC_RELAXED);
     out->core = index / SS_LAT_SWEEP_ENTRIES;
     out->open = e->open; out->close = e->close; out->count = count;
-    out->max_us = frequency ? (uint32_t)(e->max_ticks * 1000000u / frequency) : 0;
+    out->max_us = (uint32_t)sweep_us(e->max_ticks);
     for (unsigned b = 0; b < SS_LAT_SWEEP_BINS; ++b) out->bins[b] = e->bins[b];
-    const uint64_t scale = frequency ? frequency : 1;
-    out->wait_in_max_us = (uint32_t)(e->wait_in_max * 1000000u / scale);
-    out->max_wait_us = (uint32_t)(e->max_wait * 1000000u / scale);
+    out->wait_in_max_us = (uint32_t)sweep_us(e->wait_in_max);
+    out->max_wait_us = (uint32_t)sweep_us(e->max_wait);
     out->long_count = e->long_count;
-    out->long_span_us = e->long_span * 1000000u / scale;
-    out->long_wait_us = e->long_wait * 1000000u / scale;
+    out->long_span_us = sweep_us(e->long_span);
+    out->long_wait_us = sweep_us(e->long_wait);
     return 1;
 }
 unsigned ss_latency_sweep_overflow(unsigned core) { return core < 8 ? sweep_overflow[core] : 0; }
@@ -479,8 +488,8 @@ unsigned ss_latency_prewait_read(unsigned core, struct ss_latency_prewait *out)
     if (core >= 8 || !frequency) return 0;
     for (unsigned i = 0; i < 6; ++i) out->reject[i] = prewait[core].reject[i];
     out->core = core; out->count = prewait[core].count; out->timed_out = prewait[core].timed_out;
-    out->max_us = prewait[core].max * 1000000u / frequency;
-    out->total_us = prewait[core].total * 1000000u / frequency;
+    out->max_us = sweep_us(prewait[core].max);
+    out->total_us = sweep_us(prewait[core].total);
     return 1;
 }
 #endif
