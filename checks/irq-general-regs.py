@@ -120,6 +120,8 @@ TASK_ONLY = {
     ('main_entry', 'a733-smp-cached-diagnostic.dir/application.c'): (
         ('a733-smp-cached-diagnostic.dir/application.c',), 'the cpu-rel-main task entry of the CPU reliability model '
         '(checks/cpu-reliability-model/application.c), which its init creates'),
+    ('relay_task', 'apps/ssh-shell/main.c'): (('apps/ssh-shell/main.c',), 'the relay task entry of the ssh-shell '
+                                             'application, which its main creates once the SSH service answers'),
     ('worker', 'apps/cpu-runtime-qualification/reliability.c'): (
         ('apps/cpu-runtime-qualification/reliability.c',), 'the cpu-rel task entry of the CPU reliability '
         'qualification, which its main creates on each worker core'),
