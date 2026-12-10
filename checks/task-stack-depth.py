@@ -36,6 +36,7 @@ static unsigned small(unsigned n)
 callback const callbacks[] = {large, small};
 struct options { unsigned mode; struct { callback run; } table; };
 const struct options named_callbacks = {0, {large}};
+const struct options named_callback_array[] = {{0, {small}}, {1, {0}}, {2, {large}}};
 unsigned apply(callback run, unsigned n) { return run(n) + 1; }
 
 unsigned entry(unsigned n)
@@ -154,6 +155,12 @@ def check(args):
     assert array == report
     field = run('field', {'table': 'named_callbacks', 'field': 'table.run'})
     assert field['bytes'] == frames['large']
+    fields = {'table': 'named_callback_array', 'array': True, 'field': 'table.run', 'nullable': True}
+    field_array = run('field-array', 'entry', {'apply': {site: [fields]}})
+    assert field_array == report
+    run('record-is-not-array', 'entry', {'apply': {site: [fields | {'table': 'named_callbacks'}]}},
+        error='expected a complete array of records')
+    run('field-of-array', 'entry', {'apply': {site: [fields | {'array': False}]}}, error='array: true')
     fixed = run('fixed', 'fixed_entry')
     assert fixed['bytes'] == 48 and fixed['path'][-1] == ['assembly_frame', 48]
     run('omitted-linked-callback', 'fixed_entry', {'fixed_entry': {'0x8': []}},

@@ -15,8 +15,8 @@ table and resolves a branch at offset 0x18 through a device operations table.
      "indirect": {"start_device": {"0x18": [{"table": "device_ops", "offset": 8}]}}}
 
 A pointer field with "nullable": true can be zero at an indirect call. A table
-can name a DWARF "field" instead of a byte offset, or use "array": true to read
-all of its pointer entries. The specification must enumerate every installed
+can name a DWARF "field" instead of a byte offset. "array": true reads every
+entry, or the named field in each record if the array contains records. The specification must enumerate every installed
 target at sites where the instructions cannot prove an immutable target.
 An empty target list records a site whose registration path installs no callback.
 An omitted site still requires a linked target.
@@ -197,14 +197,21 @@ class Image:
                 return struct.unpack_from('<Q', data, address - start)[0]
         return None
 
-    def field(self, symbol, name):
-        """Find a member of the linked variable's type using its DWARF location."""
+    def field_offsets(self, symbol, name, array):
+        """Find one function pointer member in the variable or each array record."""
         if symbol not in self.members:
             self.members[symbol] = self.find_fields(symbol)
         offsets = self.members[symbol].get(name, set())
         if len(offsets) != 1:
             raise StackError(f'{symbol.label()}.{name}: expected one linked function-pointer offset')
-        return next(iter(offsets))
+        offset, stride = next(iter(offsets))
+        if array:
+            if stride is None or stride < offset + 8 or symbol.size < stride or symbol.size % stride:
+                raise StackError(f'{symbol.label()}.{name}: expected a complete array of records')
+            return range(offset, symbol.size, stride)
+        if stride is not None:
+            raise StackError(f'{symbol.label()}.{name}: select fields in an array with array: true')
+        return (offset,)
 
     def find_fields(self, symbol):
         offsets = defaultdict(set)
@@ -232,9 +239,18 @@ class Image:
                     address, = ops[0].args
                     if ops[0].op_name == 'DW_OP_addrx':
                         address = dwarf.get_addr(unit, address)
-                    if address == symbol.address:
-                        for name, offset in pointer_members(type_of(die)):
-                            offsets[name].add(offset)
+                    if address != symbol.address:
+                        continue
+                    record = type_of(die)
+                    stride = None
+                    if record.tag == 'DW_TAG_array_type':
+                        record = type_of(record)
+                        size = record.attributes.get('DW_AT_byte_size')
+                        if not size or not isinstance(size.value, int) or size.value <= 0:
+                            continue
+                        stride = size.value
+                    for name, offset in pointer_members(record):
+                        offsets[name].add((offset, stride))
         return offsets
 
     def targets(self, spec, optional=False):
@@ -242,12 +258,14 @@ class Image:
             addresses = [self.symbol(spec).address]
         else:
             table = self.immutable_table(spec['table'])
-            if spec.get('array') is True:
+            if 'field' in spec:
+                offsets = self.field_offsets(table, spec['field'], spec.get('array') is True)
+            elif spec.get('array') is True:
                 if table.size % 8 or table.size == 0:
                     raise StackError(f'{table.label()}: expected complete pointer entries')
                 offsets = range(0, table.size, 8)
             else:
-                offsets = [self.field(table, spec['field']) if 'field' in spec else spec['offset']]
+                offsets = (spec['offset'],)
             addresses = []
             for offset in offsets:
                 if (table.address + offset) % 8:
