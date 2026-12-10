@@ -24,16 +24,16 @@
     /* Restore X5-X0 to their original values. */
     LDP X4, X5, [SP], #0x10
     LDP X2, X3, [SP], #0x10
-@@ -1120,6 +1130,9 @@
- DSB SY
- ISB SY
- /* Start the first task. */
+@@ -1113,6 +1123,9 @@
+    .align 8
+    .type vPortRestoreTaskContext, % function
+ vPortRestoreTaskContext:
 +#ifdef SUNSTONE_SYSINFO_ACCOUNT
 +BL ssKernelAccountFirst
 +#endif
- portRESTORE_CONTEXT
- ERET
- 
+ .set freertos_vector_base, _freertos_vector_table
+ /* Install the FreeRTOS interrupt handlers. */
+ LDR X1, = freertos_vector_base
 @@ -1181,9 +1194,18 @@
  /* Maintain the interrupt ID value across the function call. */
  STP X0, X1, [ SP, # - 0x10 ] !
