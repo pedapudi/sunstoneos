@@ -309,6 +309,12 @@ static void closed(struct bt_le *le,unsigned i)
     l->rx_used=l->rx_open=l->held=l->to_return=0;
     if(le->connecting==i)le->connecting=NO_LINK;
 }
+/* A command the controller refused or answered with the wrong event: the fault names it. */
+static int refused(struct bt_le *le,unsigned event,unsigned status)
+{
+    le->fault_detail=(uint32_t)le->op<<16|event<<8|status;
+    return fault(le);
+}
 static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsigned n)
 {
     const unsigned status=event==EV_COMMAND_COMPLETE?p[5]:p[2];
@@ -316,7 +322,7 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
     struct bt_le_link *l=le->op_link<le->count?at(le,le->op_link):0;
     switch(le->op){
     case OP_LE_READ_BUFFER_SIZE:{
-        if(event!=EV_COMMAND_COMPLETE||n!=7||status)return fault(le);
+        if(event!=EV_COMMAND_COMPLETE||n!=7||status)return refused(le,event,status);
         unsigned length=le16(p+6),count=p[8];
         if(!count){ /* shared with BR/EDR: Read Buffer Size's ACL length and count */
             const uint8_t *b=le->hci->identity.buffer_size;
@@ -332,7 +338,7 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
         return 1;
     }
     case OP_HOST_BUFFER_SIZE:case OP_SET_FLOW:case OP_LE_SET_EVENT_MASK:
-        if(event!=EV_COMMAND_COMPLETE||status)return fault(le);
+        if(event!=EV_COMMAND_COMPLETE||status)return refused(le,event,status);
         if(++le->setup==SETUP_DONE)le->state=BT_LE_IDLE;
         return 1;
     case OP_LE_CREATE_CONNECTION:
@@ -391,7 +397,7 @@ int bt_le_record(struct bt_le *le,const struct bt_h4_record *rec)
                                          (event==EV_COMMAND_STATUS&&n==4&&le16(p+4)==le->op)))
         return acknowledgement(le,p,event,n);
     /* Host Number Of Completed Packets has no event; one only reports invalid parameters (Vol 4 Part E 7.3.40). */
-    if(event==EV_COMMAND_COMPLETE&&n>=3&&le16(p+3)==OP_HOST_COMPLETED)return fault(le);
+    if(event==EV_COMMAND_COMPLETE&&n>=4&&le16(p+3)==OP_HOST_COMPLETED){le->op=OP_HOST_COMPLETED;return refused(le,event,p[5]);}
     if(event==EV_COMPLETED_PACKETS&&n>=1)return completed(le,p,n);
     if(event==EV_DISCONNECTION_COMPLETE&&n==4){
         const unsigned i=find(le,le16(p+3)&0xfffu);

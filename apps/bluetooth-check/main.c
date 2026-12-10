@@ -142,7 +142,6 @@ static void scan(uint64_t until)
     struct ss_ble_scan s = {.unique = 1, .uuid_length = 16, .min_rssi = -128, .interval = SCAN_SLOTS,
                             .window = SCAN_SLOTS, .duration_ms = DISCOVERY_MS};
     memcpy(s.uuid, in->service, 16);
-    result.scan.done_status = 0x200;
     int r;
     while (!(r = ss_ble_scan(&s))) wait(until);
     if (r < 0) return;
@@ -267,7 +266,6 @@ static void exchange(uint64_t until)
 static void connect_and_exchange(uint64_t until)
 {
     struct link_summary *l = &result.link;
-    l->connect_status = l->discover_status = l->read_status = l->write_status = l->subscribe_status = 0x200;
     if (!result.scan.found) return;
     const uint64_t t = now();
     int r;
@@ -294,6 +292,10 @@ void bluetooth_check_main(const struct ss_grant *grant)
     if (!grant || !grant->finish_by_us || !(grant->devices & SS_DEVICE_BLUETOOTH)) ss_fail(2);
     if (grant->region_count < 1 || grant->regions[0].bytes != sizeof(struct peer_input)) ss_fail(6);
     in = grant->regions[0].base;
+    /* Every step starts as not reached, so a run that stops early never reads as a success. */
+    struct link_summary *l = &result.link;
+    l->connect_status = l->discover_status = l->read_status = l->write_status = l->subscribe_status = 0x200;
+    result.scan.done_status = 0x200;
     const uint64_t until = grant->finish_by_us;
     for (;;) {
         if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);

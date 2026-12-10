@@ -73,6 +73,9 @@ def decode(payload):
         raise ValueError('bluetooth-check scan summary has an invalid field.')
     return {'radio': {'stage': stage, 'failed': bool(failed)},
             'bluetooth': {'state': STATES[state], 'fault': FAULTS[fault], 'fault_detail': detail,
+                          **({'refused': {'opcode': '0x%04x' % (detail >> 16), 'event': '0x%02x' % (detail >> 8 & 0xff),
+                                          'status': '0x%02x' % (detail & 0xff)}} if FAULTS[fault] == 'link' and
+                             detail >> 16 else {}),
                           'unsolicited': unsolicited, 'hci_version': hci_version, 'hci_revision': hci_revision,
                           'lmp_version': lmp_version, 'lmp_subversion': lmp_subversion,
                           'manufacturer': manufacturer, 'address_present': bool(address_present),

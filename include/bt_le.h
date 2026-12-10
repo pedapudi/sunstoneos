@@ -109,6 +109,9 @@ struct bt_le {
     /* Packets returned to the controller, the Host Number Of Completed Packets commands that returned them, and the most
      * packets one link kept at once. */
     uint32_t returned, returns, held_max;
+    /* The command whose completion ended the session with a fault: its opcode in bits 16 to 31, the event code in bits 8
+     * to 15 and the status in bits 0 to 7; 0 when the fault had another cause. */
+    uint32_t fault_detail;
 };
 static inline struct bt_le_link *bt_le_link(const struct bt_le *le, unsigned i)
 { return (struct bt_le_link *)(void *)(le->base + (size_t)i * le->stride); }

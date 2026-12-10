@@ -65,6 +65,20 @@ static void setup(struct fixture *f,struct bt_le *le)
     at=sent(f,le);const uint8_t mask[8]={0x3f};command_at(f,at,0x2001,mask,8);complete(f,0x2001,&ok,1);route(f,le);
     assert(le->state==BT_LE_IDLE);
 }
+/* A setup command the controller refuses ends the session with a fault that names the command and its status. */
+static void setup_refused(void)
+{
+    static struct fixture f;static struct bt_le le;
+    init(&f);initialize_all(&f);
+    assert(bt_le_init(&le,&f.hci,500,storage,STRIDE,LINKS,MTU)==1);
+    sent(&f,&le);
+    const uint8_t buffers[4]={0,27,0,3};complete(&f,0x2002,buffers,4);route(&f,&le);
+    sent(&f,&le);
+    const uint8_t invalid=0x12;complete(&f,0x0c33,&invalid,1);step(&f,64);step(&f,64);
+    const struct bt_h4_record *r=bt_hci_next(&f.hci);
+    assert(r && bt_le_record(&le,r)==-2 && bt_hci_release(&f.hci,r->serial)==1);
+    assert(le.state==BT_LE_FAULT && le.fault_detail==(0x0c33u<<16|0x0eu<<8|0x12u));
+}
 static const uint8_t peer[6]={1,2,3,4,5,0xc6};
 /* Link i to the peer as handle, with Linux's parameters. */
 static void connect(struct fixture *f,struct bt_le *le,unsigned i,unsigned handle)
@@ -315,6 +329,7 @@ static void store_bound(void)
 int main(void)
 {
     store_bound();
+    setup_refused();
     flow_control();
     link_cases();
     gatt();

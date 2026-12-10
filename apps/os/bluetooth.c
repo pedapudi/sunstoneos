@@ -878,7 +878,9 @@ static void serve(void)
             if(taken<0&&ble.declared&&(bt.phase==OPEN||bt.phase==CLOSING))taken=scan_record(r);
             if(taken<0&&ble.declared){
                 taken=bt_le_record(&ble.le,r);
-                if(taken==-2)ABANDON(F_LINK,(uint32_t)r->type<<8|(r->type==4?r->storage.bytes[0]:0u));
+                /* The refused command and its status when there is one, else the record's type and event code. */
+                if(taken==-2)ABANDON(F_LINK,ble.le.fault_detail?ble.le.fault_detail
+                                           :(uint32_t)r->type<<8|(r->type==4?r->storage.bytes[0]:0u));
             }
             if(taken<0)++bt.status.unsolicited;
             if(bt_hci_release(&bt.hci,r->serial)!=1)ABANDON(F_RELEASE,0);
