@@ -580,6 +580,11 @@ if(EXISTS "${os_monocypher}/monocypher.c")
   set(os_ssh_sources apps/os/ssh.c network/ssh/ssh_transport.c network/ssh/ssh_auth.c network/ssh/ssh_channel.c
     network/ssh/ssh_commands.c network/ssh/ssh_crypto.c network/ssh/ssh_sftp.c network/ssh/ssh_drbg.c
     network/ssh/ssh_mlkem.c)
+  if(SUNSTONE_A733_OS_SD_WRITE)
+    # The card's files for SFTP and the file commands (struct ss_ssh files): the service runs its own FAT32 service and file
+    # calls over the SD owner's device, since it never calls the application's code.
+    list(APPEND os_ssh_sources network/ssh/ssh_files.c drivers/storage/fat32_rw.c drivers/storage/sunstone_fs.c)
+  endif()
   list(TRANSFORM os_ssh_sources PREPEND "${os_root}/")
   list(APPEND os_ssh_sources "${os_monocypher}/monocypher.c" "${os_monocypher}/optional/monocypher-ed25519.c")
   add_library(sunstone-a733-os-ssh OBJECT EXCLUDE_FROM_ALL ${os_ssh_sources})
@@ -587,6 +592,9 @@ if(EXISTS "${os_monocypher}/monocypher.c")
   target_include_directories(sunstone-a733-os-ssh PRIVATE "${os_root}/network" "${os_root}/network/ssh"
     "${os_root}/third_party/libcrux-mlkem768" "${os_monocypher}" "${os_monocypher}/optional")
   target_compile_definitions(sunstone-a733-os-ssh PRIVATE SUNSTONE_A733_OS_SSH=1 INTERFACE SUNSTONE_A733_OS_SSH=1)
+  if(SUNSTONE_A733_OS_SD_WRITE)
+    target_compile_definitions(sunstone-a733-os-ssh PRIVATE SSH_FILES=1)
+  endif()
   if(SUNSTONE_SSH_PROFILE)
     target_compile_definitions(sunstone-a733-os-ssh PRIVATE SUNSTONE_SSH_PROFILE=1)
   endif()

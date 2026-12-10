@@ -149,10 +149,11 @@ struct ssh_server *ssh_cmd_server(const struct ssh_cmd *cmd) { return cmd->chan-
 
 const struct ssh_command *ssh_find_command(const struct ssh_server *s, const char *name)
 {
+    size_t i_builtin = 0;
     for (size_t i = 0; i < s->config.command_count; i++)
         if (!strcmp(s->config.commands[i].name, name)) return &s->config.commands[i];
-    for (size_t i = 0; i < ssh_builtin_count; i++)
-        if (!strcmp(ssh_builtin_commands[i].name, name)) return &ssh_builtin_commands[i];
+    for (const struct ssh_command *b; (b = ssh_builtin(s, i_builtin)); i_builtin++)
+        if (!strcmp(b->name, name)) return b;
     return NULL;
 }
 
