@@ -8,6 +8,11 @@
  * open to the close; its handler acknowledges task end, pulses the mixer AHB reset and wakes the owner, in the order of
  * g2d_handle_irq (g2d.c 802-812). The engine's buffers are the application's large regions, mapped for master 10
  * through the OS image's IOMMU owner (apps/os/iommu.h) at the first operation after an open and unmapped at the close. */
+#ifdef SUNSTONE_SYSINFO
+#include "os_obs_devices.h"
+static struct os_obs_device observed;
+static struct ss_obs_writer observed_clock;
+#endif
 #include "os.h"
 #include "application.h"
 #include "../board/application.h"
@@ -301,6 +306,9 @@ static int do_open(void)
     if(g2d.info.after[SS_G2D_CCU_G2D_CLK]!=(0x80000000u|G2D_MODULE_WORD))
         return fail(G2D_STEP_MODULE_WORD,g2d.info.after[SS_G2D_CCU_G2D_CLK]);
     g2d.info.module_hz=G2D_MODULE_HZ;
+#ifdef SUNSTONE_SYSINFO
+    os_obs_clock_readback(&observed_clock,G2D_MODULE_HZ,(g2d.info.after[SS_G2D_CCU_G2D_CLK]>>24)&7,1);
+#endif
     g2d.info.settled_supply=settled_supply;
     /* INTID 83 enabled for the open engine: its task-end interrupt enable (G2D 0x20 bit 4) stays clear until an
      * operation starts, and the handler does nothing unless an operation armed it. */
@@ -370,6 +378,11 @@ static int do_close(void)
     if(!rd(CCU+0xa40,&g2d.closed.g2d_clk)||!rd(CCU+0xa44,&g2d.closed.g2d_bgr)||!rd(CCU+0xa74,&g2d.closed.de_sys_bgr)||
        !rd(PCK1+8,&g2d.closed.pck1_status))return fail(G2D_STEP_CLOSE+5,0);
     g2d.closed.closed_ticks=ss_counter_ticks();
+#ifdef SUNSTONE_SYSINFO
+    uint32_t clk=g2d.closed.g2d_clk;
+    os_obs_clock_readback(&observed_clock,(clk&0x7fffffffu)==G2D_MODULE_WORD && (clk>>31)?G2D_MODULE_HZ:0,
+                          (clk>>24)&7,clk>>31);
+#endif
     atomic_store(&g2d.dev.phase,OS_DEVICE_CLOSED);
     return 1;
 }
@@ -776,6 +789,9 @@ static void os_g2d_task(void *unused)
             if(closable())(void)do_close();
             if(atomic_load(&g2d.dev.phase)==OS_DEVICE_CLOSED)atomic_store(&g2d.dev.quiesced,1);
         }
+#ifdef SUNSTONE_SYSINFO
+        os_obs_device_state(&observed,atomic_load(&g2d.dev.phase),g2d.dev.fault_step,g2d.dev.fault_value);
+#endif
         (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
     }
 }
@@ -904,3 +920,10 @@ void ss_g2d_wait(uint32_t wait_us)
     const uint64_t until=now_us()+(wait_us?wait_us:1);
     if(os_application_wait_unless(until,ready)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x75a);
 }
+
+#ifdef SUNSTONE_SYSINFO
+int os_g2d_obs_start(void)
+{
+    return os_obs_clock_register(&observed_clock,"clock/g2d") && os_obs_device_register(&observed,"g2d",OS_OBS_ENGINE,owner!=NULL,1);
+}
+#endif

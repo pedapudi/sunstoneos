@@ -109,6 +109,11 @@
  * the EL0 queue's idle power owner, which the queue's open starts. The large row counts none: its loader registers
  * only through the read-only SD0 binding (OS_LARGE_SD_DEADLINES). The sd row's task, the write-capable image's SD0
  * owner, registers when it opens the card for the first storage call. */
+#ifdef SUNSTONE_MICROPYTHON
+#define OS_SSH_DEADLINE_OWNERS 1u
+#else
+#define OS_SSH_DEADLINE_OWNERS 0u
+#endif
 #define OS_START_ROWS(X) \
     X("thermal", os_thermal, os_thermal_start, OS_ALWAYS, 1) \
     X("large", os_large, os_large_start, OS_ALWAYS, 0) \
@@ -128,7 +133,7 @@
     X("video-encode", os_video_encode, os_video_encode_start, OS_WITH_VIDEO_ENCODE, 1) \
     X("gpu-queue", os_gpu_queue, os_gpu_queue_start_entry, OS_WITH_GPU, 1) \
     X("sd", os_sd, os_sd_start, OS_WITH_SD_WRITE, 1) \
-    X("ssh", os_ssh, os_ssh_start, OS_WITH_SSH, 0)
+    X("ssh", os_ssh, os_ssh_start, OS_WITH_SSH, OS_SSH_DEADLINE_OWNERS)
 
 /* X(NAME, name, window_us, grant, with): a task the supervisor watches, after the board's five and the application
  * (OS_SERVICE_NAME, in this order). It must report within window_us, and only when the session grants every service in

@@ -39,11 +39,22 @@ struct sunstone_net_reply {
  * service may announce so that a host pairs with this run and no other. The listener and its connections wake task. The caller keeps the call's memory until state is
  * SUNSTONE_NET_CALL_DONE, and the owner notifies task when it is. */
 enum sunstone_net_call_op { SUNSTONE_NET_CALL_LISTEN=1,SUNSTONE_NET_CALL_ACCEPT,SUNSTONE_NET_CALL_CLOSE,
-    SUNSTONE_NET_CALL_ENTROPY,SUNSTONE_NET_CALL_UDP };
+    SUNSTONE_NET_CALL_ENTROPY,SUNSTONE_NET_CALL_UDP,SUNSTONE_NET_CALL_LOOKUP,SUNSTONE_NET_CALL_PING };
 #define SUNSTONE_NET_CALL_POSTED 1u
 #define SUNSTONE_NET_CALL_DONE 2u
 struct net_sock;
 struct ss_shared;
+/* A query stays owned by the caller and the radio until each drops its own
+ * reference. Only canceled crosses tasks before the radio publishes DONE. */
+struct sunstone_net_query {
+    const char *name;
+    uint64_t deadline, sent, elapsed;
+    uint32_t address;
+    unsigned phase;
+    atomic_bool canceled;
+    enum sunstone_net_result status;
+    void (*release_owner)(struct sunstone_net_query *);
+};
 struct sunstone_net_call {
     struct sunstone_net_call *next;
     _Atomic unsigned state;
@@ -54,11 +65,15 @@ struct sunstone_net_call {
     struct ss_shared *shared;uint8_t *tx,*rx;
     uint8_t *entropy;size_t entropy_bytes,entropy_done;
     uint64_t rx_frames;int64_t rx_rssi_sum;
+    struct sunstone_net_query *query;
     uint64_t run;
     int result;     /* 1 done, 0 refused or none queued */
 };
 /* 1 when posted; 0 when this image runs no network owner. */
 int sunstone_net_call_post(struct sunstone_net_call *c);
+/* The session-declared resolver wait, or zero when the caller must supply one. */
+uint64_t sunstone_net_query_timeout_us(void);
+void sunstone_net_query_cancel(struct sunstone_net_query *);
 /* The kernel call of a service's socket rings (network/sockring.h rule 3): the network task reads s at its next pass. */
 void sunstone_net_call_notify(struct net_sock *s);
 /* bootstrap: the radio owner, which runs the network task; clients[0]: the task woken for its sockets. */

@@ -7,6 +7,7 @@
  * guarded buffers mapped for masters 6 and 7, completion on INTID 81, the drain, then the copy of the active pixels.
  * Close masks INTID 81, detaches the masters and runs the binding's a733_video_decoder_close: module gate, bus gate,
  * reset, then PLL_VE0 disabled; domain 2 stays ON. */
+#include "sunstone_accel_obs.h"
 #include "os.h"
 #include "application.h"
 #include "../board/application.h"
@@ -463,6 +464,7 @@ static void decode_record(void)
 /* A decode that failed once the executor started: the service enters FAULT, and its close stops the decoder. */
 static int decode_fault(unsigned step,uint32_t value)
 {
+    os_accel_event(OS_ACCEL_DECODER, OS_ACCEL_FAULT, 0);
     decode_record();
     return fault(step,value&0xffffffu);
 }
@@ -546,6 +548,7 @@ static int do_decode(void)
     }
     RECORD(vd.info.decode.armed_ticks=ss_counter_ticks();)
     const uint64_t trigger=ss_counter_ticks();
+    os_accel_event(OS_ACCEL_DECODER, OS_ACCEL_SUBMIT, 0);
     if(a733_video_jpeg_poll(r)<0||r->state!=A733_VIDEO_JPEG_WAIT)return decode_fault(VD_STEP_DECODE_RUN,at(r));
     o->trigger_ticks=trigger;RECORD(vd.info.decode.trigger_ticks=trigger;)
     /* Nothing polls the decoder: the owner blocks until the handler's notification or the bound. */
@@ -571,6 +574,7 @@ static int do_decode(void)
     const uint32_t guard=guards();
     RECORD(vd.info.decode.guard=guard;)
     if(guard)return decode_fault(VD_STEP_DECODE_GUARD,guard);
+    os_accel_event(OS_ACCEL_DECODER, OS_ACCEL_COMPLETE, 0);
     /* The active pixels: Y rows, then Cb and Cr rows from the chroma buffer (Cb then Cr, stride / 2). */
     const uint32_t w=vd.width,h=vd.height,cb=vd.stride*vd.rows/4u;
     for(uint32_t y=0;y<h;++y)memcpy(dst+(size_t)y*w,b[1].cpu+(size_t)y*vd.stride,w);
@@ -676,6 +680,7 @@ void os_video_decode_irq(void)
     atomic_fetch_add_explicit(&vd.irq_count,1,memory_order_relaxed);
     if(atomic_exchange_explicit(&vd.armed,0,memory_order_acq_rel)){
         vd.irq_ticks=ss_counter_ticks();
+        os_accel_event(OS_ACCEL_DECODER, OS_ACCEL_SIGNAL, 0);
         atomic_store_explicit(&vd.irq_seen,1,memory_order_release);
     } else atomic_fetch_add_explicit(&vd.stray,1,memory_order_relaxed);
     if(owner)vTaskNotifyGiveIndexedFromISR(owner,SS_NOTIFY_DEADLINE,&woken);
@@ -692,6 +697,7 @@ int os_video_decode_start(void)
 {
     const struct ss_grant *grant=ss_grant();
     if(!grant||!(grant->devices&SS_DEVICE_VIDEO_DECODE))return 1;
+    os_accel_event(OS_ACCEL_DECODER, OS_ACCEL_ADMIT, 0);
     if(!os_session_admitted()||!os_quiesce_register(&video_decode_quiesce))return 0;
     /* The row is registered before the power service first runs; the rail token is acquired by the owner task before
      * the first request. */

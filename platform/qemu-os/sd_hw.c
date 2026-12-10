@@ -88,6 +88,13 @@ static int set_write_region(uint8_t *base, size_t bytes)
     write_region = base; write_region_bytes = bytes;
     return 1;
 }
+static int release_write_region(uint8_t *base, size_t bytes)
+{
+    if (!base || write_region != base || write_region_bytes != bytes) return 0;
+    write_region = NULL;
+    write_region_bytes = 0;
+    return 1;
+}
 static int wait_async(void) { return 1; }
 static uint64_t owner_sleep_us(void) { return 0; }
 static uint64_t owner_wakes(void) { return 0; }
@@ -115,7 +122,7 @@ const struct os_sd_hw *os_sd_open_owner(void)
     if (qemu_os_scenario()->fault == QEMU_OS_FAULT_OPEN_FAILS) { (void)DIAG(7, 0x0903); return NULL; }
     device = (struct os_large_device){{0, ram_read, CARD_SECTORS}, {0, ram_submit, ram_poll}, 0, 0, buffers};
     hw = (struct os_sd_hw){&device, CARD_SECTORS, 1, allocation_unit, enable_writes, write_piece, live, set_write_region, wait_async,
-                           owner_sleep_us, owner_wakes, irq_counts, os_sd_close_owner, hw_closed};
+                           owner_sleep_us, owner_wakes, irq_counts, os_sd_close_owner, hw_closed, release_write_region};
     return &hw;
 }
 

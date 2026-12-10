@@ -1,0 +1,282 @@
+/* Exercise the production registry, log batch and shell step against a client
+ * window one byte wide. Time advances only when the fixture allows it. */
+#include "ssh-info.h"
+#include "sunstone_obs_owner.h"
+#include "sunstone_log_owner.h"
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define COUNT(a) (sizeof(a) / sizeof(*(a)))
+struct ssh_cmd {
+    uint64_t state[4], now, wake;
+    bool interrupted;
+    unsigned argc;
+    const char **argv;
+    size_t used;
+    char output[32768];
+};
+uint64_t *ssh_cmd_state(struct ssh_cmd *cmd) { return cmd->state; }
+uint64_t ssh_cmd_now(const struct ssh_cmd *cmd) { return cmd->now; }
+uint64_t ssh_cmd_refresh_us(const struct ssh_cmd *cmd) { (void)cmd; return 10; }
+void ssh_cmd_wake_at(struct ssh_cmd *cmd, uint64_t deadline) { cmd->wake = deadline; }
+bool ssh_cmd_interrupted(const struct ssh_cmd *cmd) { return cmd->interrupted; }
+int ssh_cmd_argc(const struct ssh_cmd *cmd) { return (int)cmd->argc; }
+const char *ssh_cmd_arg(const struct ssh_cmd *cmd, int i)
+{
+    return (unsigned)i < cmd->argc ? cmd->argv[i] : NULL;
+}
+size_t ssh_cmd_write(struct ssh_cmd *cmd, const void *s, size_t n)
+{
+    assert(n && cmd->used + 1 < sizeof cmd->output);
+    cmd->output[cmd->used++] = *(const char *)s;
+    cmd->output[cmd->used] = 0;
+    return 1;
+}
+size_t ssh_cmd_write_err(struct ssh_cmd *cmd, const void *s, size_t n) { return ssh_cmd_write(cmd, s, n); }
+void os_obs_directory_lock(void) {}
+void os_obs_directory_unlock(void) {}
+const char *os_obs_app_name(void) { return "robot"; }
+bool os_obs_app_lifetime_ended(void) { return false; }
+static uint64_t tick;
+uint64_t os_log_ticks(void) { return ++tick; }
+static unsigned armed, wakes;
+void os_log_wake_local(void) { if (armed) ++wakes; }
+int os_log_arm(struct ss_log_waiter *w, const struct ss_log_cursor *c)
+{
+    assert(!w->armed);
+    if (os_log_local_changed(c)) return 0;
+    w->armed = 1;
+    ++armed;
+    return 1;
+}
+void os_log_disarm(struct ss_log_waiter *w)
+{
+    assert(w->armed && armed);
+    w->armed = 0;
+    --armed;
+}
+
+static const struct ssh_command *command(const char *name)
+{
+    for (size_t i=0; i<os_ssh_info_command_count; ++i)
+        if (!strcmp(name,os_ssh_info_commands[i].name)) return os_ssh_info_commands+i;
+    abort();
+}
+
+static void run(struct ssh_cmd *cmd, int expected)
+{
+    const struct ssh_command *def = command(cmd->argv[0]);
+    int rc;
+    do {
+        cmd->wake = UINT64_MAX;
+        rc = def->step(cmd);
+        if (rc == SSH_CMD_MORE && cmd->wake != UINT64_MAX) cmd->now = cmd->wake;
+    } while (rc == SSH_CMD_MORE);
+    assert(rc == expected && !cmd->state[0]);
+}
+
+#define ARGS(...) (const char *[]){__VA_ARGS__}
+#define COMMAND(...) (struct ssh_cmd){.argv=ARGS(__VA_ARGS__), .argc=COUNT(ARGS(__VA_ARGS__))}
+#define VALUE(n) (struct ss_obs_value){.present=true, .as.u64=(n)}
+
+static void declare(struct ss_obs_writer *w, const char *path, const struct ss_obs_field *f, size_t count)
+{
+    struct ss_obs_def def = {.path=path, .schema={f,count}};
+    assert(os_obs_register(&def,w) == 0);
+}
+
+static void set(struct ss_obs_writer *w, uint64_t t, const struct ss_obs_value *v, size_t count)
+{
+    struct ss_obs_sample sample = {.ticks=t, .frequency=1000, .values=v, .count=count};
+    assert(ss_obs_publish(w,&sample) == 0);
+}
+
+struct completion { unsigned count; const char *want; };
+static void complete(void *ctx, const char *name)
+{
+    struct completion *c = ctx;
+    assert(!strcmp(c->want,name));
+    ++c->count;
+}
+
+static void status(void)
+{
+    static const char *const levels[] = {"normal","critical"};
+    static const struct ss_obs_field fields[] = {
+        {.name="temperature",.type=SS_OBS_I64,.unit="m°C"},
+        {.name="policy",.type=SS_OBS_ENUM,.labels=levels,.label_count=COUNT(levels)},
+        {.name="fresh_until_us",.type=SS_OBS_U64,.unit="us"},
+        {.name="stale",.type=SS_OBS_BOOL},
+        {.name="extra",.type=SS_OBS_U64}
+    };
+    struct ss_obs_value reading[] = {
+        {.present=true,.as.i64=INT64_MIN}, VALUE(1), VALUE(213), {.present=true,.as.boolean=false}, {0}
+    };
+    struct ss_obs_writer sensor={0}, app={0};
+    declare(&sensor,"thermal/cpub",fields,COUNT(fields));
+    set(&sensor,123,reading,COUNT(reading));
+    struct ssh_cmd cmd = COMMAND("sensors");
+    cmd.now = 213;
+    run(&cmd,0);
+    assert(strstr(cmd.output,"thermal/cpub temperature=-9223372036854775808 m°C policy=critical"));
+    assert(strstr(cmd.output,"stale=false extra=unavailable expired=false sample_ticks=123\n"));
+    cmd = COMMAND("sensors", "thermal");
+    cmd.now = 214;
+    run(&cmd,0);
+    assert(strstr(cmd.output,"expired=true"));
+
+    char payload[911];
+    memset(payload,'x',sizeof payload);
+    memcpy(payload,"\n\033\"\\",4);
+    struct ss_obs_field field = {.name="value",.type=SS_OBS_STRING,.max_bytes=sizeof payload};
+    struct ss_obs_schema schema = {&field,1};
+    assert(!ss_app_obs_register("flight",&schema,&app));
+    struct ss_obs_value value = {.present=true,.as.string={payload,sizeof payload}};
+    set(&app,456,&value,1);
+    cmd = COMMAND("info","app/robot/flight");
+    run(&cmd,0);
+    assert(strstr(cmd.output,"app/robot/flight value=\"\\x0a\\x1b\\\"\\\\xx"));
+    assert(strlen(cmd.output)>sizeof payload && strstr(cmd.output,"\" sample_ticks=456\n"));
+    struct completion c = {.want="app/robot/flight"};
+    assert(os_ssh_info_complete(NULL,"info","app/ro",complete,&c) && c.count==1);
+    assert(os_ssh_info_complete(NULL,"sensors","app",complete,&c) && c.count==1);
+    assert(!os_ssh_info_complete(NULL,"echo","",complete,&c));
+    ss_obs_retire(&app);
+    cmd = COMMAND("info","app/robot/flight");
+    run(&cmd,1);
+    assert(!strcmp(cmd.output,"object not found\n"));
+    ss_obs_retire(&sensor);
+
+    const char *empty[] = {"ps","free","lsdev","lsusb","sensors","clocks","rails","rt","irqs","net","wifi","bt","accel"};
+    for (size_t i=0; i<COUNT(empty); ++i) {
+        cmd = COMMAND(empty[i]); run(&cmd,0);
+        assert(!strcmp(cmd.output,"no objects\n"));
+    }
+    cmd = COMMAND("top","-i","1.0000001"); run(&cmd,2);
+    assert(strstr(cmd.output,"usage:"));
+}
+
+static void sample(struct os_obs_view *v, char *out, size_t capacity)
+{
+    os_obs_view_begin(v);
+    out[0] = 0;
+    const char *line;
+    size_t len, used=0;
+    int rc;
+    while ((rc=os_obs_view_next(v,&line,&len)) == 1) {
+        assert(len < capacity-used);
+        if (len) memcpy(out+used,line,len);
+        used += len;
+        out[used] = 0;
+    }
+    assert(rc==0);
+}
+
+static void rates(void)
+{
+    struct ss_obs_field idle = {.name="idle_ticks",.type=SS_OBS_U64,.kind=SS_OBS_COUNTER,.unit="ticks"};
+    struct ss_obs_field running = {.name="run_ticks",.type=SS_OBS_U64,.kind=SS_OBS_COUNTER,.unit="ticks"};
+    struct ss_obs_field irq_fields[] = {
+        {.name="outer_ticks",.type=SS_OBS_U64,.kind=SS_OBS_COUNTER,.unit="ticks"},
+        {.name="count",.type=SS_OBS_U64,.kind=SS_OBS_COUNTER}
+    };
+    struct ss_obs_writer cpu={0}, task={0}, irq={0};
+    declare(&cpu,"cpu/0",&idle,1);
+    declare(&task,"task/4",&running,1);
+    declare(&irq,"irq/1/27",irq_fields,COUNT(irq_fields));
+    set(&cpu,100,&VALUE(30),1);
+    set(&task,100,&VALUE(10),1);
+    set(&irq,100,(struct ss_obs_value[]){VALUE(5),VALUE(8)},2);
+
+    struct os_obs_view *slow=os_obs_view_open("top",NULL), *fast=os_obs_view_open("top",NULL);
+    assert(slow && fast);
+    char a[4096], b[4096];
+    sample(slow,a,sizeof a);
+    assert(!*a);
+    set(&cpu,150,&VALUE(55),1);
+    set(&task,150,&VALUE(15),1);
+    sample(fast,b,sizeof b);
+    assert(!*b);
+    set(&cpu,200,&VALUE(55),1);
+    set(&task,200,&VALUE(30),1);
+    set(&irq,200,(struct ss_obs_value[]){VALUE(7),VALUE(9)},2);
+    sample(slow,a,sizeof a);
+    sample(fast,b,sizeof b);
+    assert(strstr(a,"cpu/0 busy=75.0%") && strstr(a,"task/4 cpu=20.0%"));
+    assert(strstr(b,"cpu/0 busy=100.0%") && strstr(b,"task/4 cpu=30.0%"));
+    assert(strstr(a,"irq/1/27 interval_count=1 cpu=2.0%"));
+    const struct os_obs_scan *s=os_obs_view_scan(fast);
+    assert(s->cpu_mask==1 && s->cpu_rows==1 && s->cpu0_idle_valid && s->cpu0_idle_ticks==55);
+    assert(s->cpu0_sample_ticks==200);
+    assert(s->task_rows==1 && s->irq_rows==1 && s->first_ticks==200 && s->last_ticks==200);
+    set(&task,300,&VALUE(0),1);
+    set(&irq,300,(struct ss_obs_value[]){VALUE(7),VALUE(9)},2);
+    sample(slow,a,sizeof a);
+    assert(strstr(a,"task/4 cpu=unavailable") && !strstr(a,"irq/1/27"));
+    ss_obs_retire(&task);
+    declare(&task,"task/4",&running,1);
+    set(&task,500,&VALUE(110),1);
+    sample(fast,b,sizeof b);
+    assert(strstr(b,"task/4 cpu=unavailable"));
+    set(&task,UINT64_MAX,&VALUE(UINT64_MAX/2),1);
+    sample(fast,b,sizeof b);
+    assert(strstr(b,"task/4 cpu=50.0%"));
+    os_obs_view_close(slow); os_obs_view_close(fast);
+    struct ssh_cmd cmd=COMMAND("top","-i","0.000015","-n","3","task/4");
+    run(&cmd,0);
+    assert(cmd.now==45);
+    ss_obs_retire(&cpu); ss_obs_retire(&irq); ss_obs_retire(&task);
+}
+
+static void until_asleep(struct ssh_cmd *cmd)
+{
+    const struct ssh_command *def = command("log");
+    do {
+        cmd->wake = UINT64_MAX;
+        assert(def->step(cmd) == SSH_CMD_MORE);
+    } while (cmd->wake <= cmd->now || cmd->wake==UINT64_MAX);
+    assert(armed && cmd->wake==10);
+}
+static void logging(void)
+{
+    /* The fixture declares a live ring holding one long record. */
+    char payload[514];
+    memset(payload,'Z',sizeof payload);
+    payload[0]='\n';
+    static uint64_t live[SS_LOG_CORES][SS_LOG_RECORD_WORDS(sizeof payload)];
+    static uint64_t prefix[SS_LOG_RECORD_WORDS(sizeof "before readers")];
+    struct ss_log_storage storage = {live[0], COUNT(live[0]), COUNT(live[0])};
+    os_log_storage_init(&storage,prefix,COUNT(prefix));
+    os_log_boot_append(SS_LOG_INFO,"before readers"); os_log_boot_seal();
+    assert(os_log_append(7,SS_LOG_INFO,SS_LOG_RADIO,"old",3)==1);
+    assert(os_log_append(7,SS_LOG_INFO,SS_LOG_RADIO,payload,sizeof payload)==1);
+    struct ssh_cmd cmd=COMMAND("dmesg");
+    run(&cmd,0);
+    assert(strstr(cmd.output,"before readers\n") && strstr(cmd.output,"core=7 seq=0 overwritten=1\n"));
+    assert(strstr(cmd.output,"\\x0aZZ") && strlen(cmd.output)>sizeof payload);
+    cmd=COMMAND("log","-f");
+    until_asleep(&cmd);
+    size_t start=cmd.used;
+    assert(os_log_append(7,SS_LOG_INFO,SS_LOG_RADIO,"remote",6)==1);
+    assert(!wakes);
+    until_asleep(&cmd);
+    assert(cmd.used==start);
+    cmd.now=cmd.wake;
+    const struct ssh_command *def=command("log");
+    while (!strstr(cmd.output+start,"remote\n") || !armed) assert(def->step(&cmd)==SSH_CMD_MORE);
+    assert(os_log_append(0,SS_LOG_INFO,SS_LOG_SSH,"local",5)==1 && wakes==1);
+    while (!strstr(cmd.output+start,"local\n") || !armed) assert(def->step(&cmd)==SSH_CMD_MORE);
+    cmd.interrupted=true;
+    assert(def->step(&cmd)==130 && !armed && !cmd.state[0]);
+}
+int main(void)
+{
+    status();
+    rates();
+    logging();
+    puts("PASS registry status, private load samples, partial writes, boot log and follow deadlines");
+    return 0;
+}

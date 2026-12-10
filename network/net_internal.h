@@ -3,6 +3,9 @@
 #define SUNSTONE_NET_INTERNAL_H
 
 #include "net.h"
+#ifdef SUNSTONE_SYSINFO_NET
+#include "net-observe.h"
+#endif
 
 #include <stdatomic.h>
 
@@ -15,6 +18,9 @@ enum flow_list { FL_NONE, FL_NEW, FL_OLD, FL_PARKED };
 struct net_sock {
     struct net *net;
     enum sock_kind kind;
+#ifdef SUNSTONE_SYSINFO_NET
+    struct ss_obs_writer obs;
+#endif
     uint8_t prio;
 
     /* Output scheduling (design 3.5 step 1). */

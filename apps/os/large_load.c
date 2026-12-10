@@ -3,6 +3,9 @@
  * the other, and publishes READY only when the SHA-256 equals the declaration. It writes the region through the
  * kernel's table, so the application's read-only mapping does not matter, and it runs before the application's
  * main task is released (the application waits in ss_large_wait). */
+#ifdef SUNSTONE_SYSINFO
+#include "os_obs_devices.h"
+#endif
 #include "FreeRTOS.h"
 #include "task.h"
 #include "app_large.h"
@@ -99,6 +102,9 @@ static void load(unsigned index, const struct os_large_device *d, int mounted)
     s->started_us = now_us();
     s->total = r->source_bytes;
     __atomic_store_n(&s->state, SS_LARGE_LOADING, __ATOMIC_RELEASE);
+#ifdef SUNSTONE_SYSINFO
+    os_obs_large(index);
+#endif
     current = index; loaded_offset = 0;
     storage_digest_init(&digest);
     hashing = 0;

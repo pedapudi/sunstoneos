@@ -9,6 +9,8 @@ option(SUNSTONE_A733_OS_DMA "Adopted DMA0 RAM-copy service with normal retiremen
 option(SUNSTONE_A733_OS_RADIO_SCAN "Radio station that scans and returns: board workload 3, no USB host, scan-only profile, normal return" OFF)
 option(SUNSTONE_A733_OS_GPU "OS GPU compute queue" OFF)
 option(SUNSTONE_SSH_PROFILE "The SSH service's time per stage and its stats command (apps/os/ssh.c struct conn_stats)" OFF)
+option(SUNSTONE_MICROPYTHON "Embed MicroPython in the SSH service" ON)
+option(SUNSTONE_SYSINFO_NO_RT_TASK_TIME "Omit per-task CPU time on cores 1-7 while retaining task inventory and IRQ accounting" OFF)
 option(SUNSTONE_G2D_CONVERT_VARIANTS "G2D convert variants for the g2d-convert board stage only (include/a733_g2d_convert.h)" OFF)
 if(SUNSTONE_G2D_CONVERT_VARIANTS AND NOT SUNSTONE_APPLICATION STREQUAL "g2d-convert")
   message(FATAL_ERROR "SUNSTONE_G2D_CONVERT_VARIANTS is for the g2d-convert board stage only")
@@ -174,6 +176,8 @@ list(APPEND os_sources "${os_build}/continue.S")
 # Retained per-core fault records and their previous-boot report
 # (docs/fault-capture.md); SUNSTONE_A733_FAULT_PAGE enables them.
 set(os_added apps/os/admission.c apps/os/lifetime.c apps/os/sealed.c apps/os/identity.c apps/os/irq.c apps/os/services.c apps/os/supervisor-wait.c apps/os/start.c
+  runtime/obs.c runtime/obs-account.c runtime/obs-log.c apps/os/obs-registry.c apps/os/obs-devices.c
+  apps/os/obs-accel.c apps/os/obs-owner-stats.c apps/os/obs-log.c apps/os/net-observe.c
   kernel/umem/umem_policy.c arch/aarch64/umem_cpu.c
   runtime/cpu_topology_app.c
   apps/os/usb-service.c apps/os/large.c apps/os/large_load.c apps/os/memory.c drivers/storage/sunxi_mmc.c drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c drivers/storage/fat32_ro.c drivers/storage/storage_digest.c drivers/storage/storage_digest_extensions.c drivers/storage/storage_digest_ce.S kernel/appmem/app_region.c kernel/appmem/large_admit.c kernel/umem/umem.c apps/os/application.c apps/os/session.c apps/os/grants.c apps/os/usb0.c apps/os/client.c apps/os/capture.c
@@ -579,11 +583,12 @@ set(os_monocypher "${SUNSTONE_SOURCE_CACHE}/monocypher-4.0.2/src")
 if(EXISTS "${os_monocypher}/monocypher.c")
   set(os_ssh_sources apps/os/ssh.c network/ssh/ssh_transport.c network/ssh/ssh_auth.c network/ssh/ssh_channel.c
     network/ssh/ssh_commands.c network/ssh/ssh_crypto.c network/ssh/ssh_sftp.c network/ssh/ssh_drbg.c
-    network/ssh/ssh_mlkem.c)
+    network/ssh/ssh_mlkem.c network/ssh/ssh_shell.c network/ssh/ssh_pipe.c network/ssh/ssh_editor.c
+    network/ssh/ssh_file_commands.c apps/os/ssh-info.c apps/os/obs-view.c apps/os/ssh-control.c)
   if(SUNSTONE_A733_OS_SD_WRITE)
     # The card's files for SFTP and the file commands (struct ss_ssh files): the service runs its own FAT32 service and file
     # calls over the SD owner's device, since it never calls the application's code.
-    list(APPEND os_ssh_sources network/ssh/ssh_files.c drivers/storage/fat32_rw.c drivers/storage/sunstone_fs.c)
+    list(APPEND os_ssh_sources apps/os/ssh-files.c network/ssh/ssh_files.c drivers/storage/fat32_rw.c drivers/storage/sunstone_fs.c)
   endif()
   list(TRANSFORM os_ssh_sources PREPEND "${os_root}/")
   list(APPEND os_ssh_sources "${os_monocypher}/monocypher.c" "${os_monocypher}/optional/monocypher-ed25519.c")
@@ -592,6 +597,14 @@ if(EXISTS "${os_monocypher}/monocypher.c")
   target_include_directories(sunstone-a733-os-ssh PRIVATE "${os_root}/network" "${os_root}/network/ssh"
     "${os_root}/third_party/libcrux-mlkem768" "${os_monocypher}" "${os_monocypher}/optional")
   target_compile_definitions(sunstone-a733-os-ssh PRIVATE SUNSTONE_A733_OS_SSH=1 INTERFACE SUNSTONE_A733_OS_SSH=1)
+  if(SUNSTONE_MICROPYTHON AND EXISTS "${SUNSTONE_SOURCE_CACHE}/micropython-1.29.0/py/mpconfig.h")
+    include("${CMAKE_CURRENT_LIST_DIR}/micropython.cmake")
+    sunstone_enable_micropython(sunstone-a733-os-ssh)
+    target_sources(sunstone-a733-os-ssh PRIVATE "${os_root}/apps/os/python-service.c")
+    target_compile_definitions(sunstone-a733-os-ssh PUBLIC SUNSTONE_MICROPYTHON=1)
+  elseif(SUNSTONE_MICROPYTHON AND SUNSTONE_APPLICATION STREQUAL "ssh-shell")
+    message(FATAL_ERROR "Fetch the SSH interpreter with tools/fetch-sources.py micropython")
+  endif()
   if(SUNSTONE_A733_OS_SD_WRITE)
     target_compile_definitions(sunstone-a733-os-ssh PRIVATE SSH_FILES=1)
   endif()
@@ -677,6 +690,11 @@ if(SUNSTONE_A733_OS_GPU)
     PROPERTIES COMPILE_OPTIONS "-iquote${os_root}/platform/a733")
 endif()
 target_include_directories(sunstone-a733-os-core BEFORE PRIVATE "${os_root}/apps/os" "${os_build}")
+target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network")
+target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_SYSINFO=1 SUNSTONE_SYSINFO_LOG=1
+  SUNSTONE_SYSINFO_ACCOUNT=1 SUNSTONE_SYSINFO_NET=1
+  "$<$<BOOL:${SUNSTONE_SYSINFO_NO_RT_TASK_TIME}>:SUNSTONE_SYSINFO_NO_RT_TASK_TIME=1>")
+target_compile_definitions(a733-board-usb2-host PRIVATE SUNSTONE_SYSINFO=1)
 if(SUNSTONE_A733_CPU_TOPOLOGY)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_CPU_TOPOLOGY=1)
 endif()

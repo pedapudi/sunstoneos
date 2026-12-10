@@ -14,7 +14,7 @@ struct ssh_files {
     struct ss_fs *volume;
     const struct ssh_env *env;          /* its alloc and release hold each listing's position */
     struct ssh_files_dir *dirs;
-    int next_dir;
+    unsigned next_dir;
 };
 
 /* volume is mounted and initialized (ss_fs_init_files); env outlives f. */

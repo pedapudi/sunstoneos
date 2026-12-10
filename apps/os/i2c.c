@@ -8,6 +8,9 @@
  * the interrupt and the application. The owner sleeps on its notification and on the precise timer (sunstone_deadline),
  * never on the tick. The owner and the interrupt handler share a bus only inside a kernel critical section, so the
  * engine needs no lock. A controller is held by this service from open until close, and never touched otherwise. */
+#ifdef SUNSTONE_SYSINFO
+#include "os_obs_devices.h"
+#endif
 #include "os.h"
 #include "application.h"
 #include "../board/application.h"
@@ -45,6 +48,9 @@ enum fault_step { F_NONE, F_PARENT=1, F_CLOCK, F_GATE, F_PINS, F_RESET, F_IDLE, 
     F_CLOSE_GATE, F_CLOSE_PINS, F_CLOSE_CLOCK, F_ABORT, F_TIME };
 
 struct bus {
+#ifdef SUNSTONE_SYSINFO
+    struct os_obs_device obs;
+#endif
     const struct a733_i2c_bus_data *data;
     const struct sunstone_i2c_route *route;
     struct gicv3_spi gic;
@@ -419,6 +425,11 @@ static void owner_task_body(void)
                     else if(b->deadline_us<next)next=b->deadline_us;
                 }
             }
+#ifdef SUNSTONE_SYSINFO
+            /* Fault details are committed before phase becomes FAULT (including an ISR fault). */
+            unsigned state=atomic_load_explicit(&b->phase,memory_order_acquire);
+            os_obs_device_state(&b->obs,state,state==FAULT?b->fault:0,state==FAULT?b->fault_detail:0);
+#endif
             if(phase!=CLOSED)all_closed=0;
         }
         if(quit&&all_closed)atomic_store_explicit(&quiesced,1,memory_order_release);
@@ -547,3 +558,14 @@ int ss_i2c_close(unsigned n)
     if(atomic_compare_exchange_strong_explicit(&b->command,&none,CLOSE_COMMAND,memory_order_acq_rel,memory_order_acquire))kick();
     return 0;
 }
+
+#ifdef SUNSTONE_SYSINFO
+int os_i2c_obs_start(void)
+{
+    for(unsigned i=0;i<A733_I2C_BUS_COUNT;++i){
+        if(!os_obs_device_register(&buses[i].obs,a733_i2c_bus_data(i)->name,OS_OBS_I2C,
+                                   owner && (routed_mask&(1u<<i)),1))return 0;
+    }
+    return 1;
+}
+#endif

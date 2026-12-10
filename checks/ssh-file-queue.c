@@ -1,0 +1,158 @@
+/* The real worker, FAT32 volume and host FreeRTOS scheduler. The only device here is the fixture's disk image. */
+#include "host_rtos.h"
+#include "os-task.h"
+#include "ssh-files.h"
+#include "ssh_files.h"
+#include "sd-file-region.h"
+#include "sunstone_storage.h"
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static FILE *disk;
+static uint64_t sectors;
+static unsigned writes;
+static int grant;
+static size_t registered;
+static void *pool, *interrupt_open;
+static const struct ssh_file_ops *ops;
+
+static void cancel_open(void *ticket) { ops->cancel(ops->ctx, ticket); }
+
+static int disk_read(void *ctx, uint64_t sector, uint32_t count, uint8_t *out)
+{
+    assert(!ctx && sector <= sectors && count <= sectors - sector);
+    assert(!fseek(disk, (long)(sector * FWR_SECTOR), SEEK_SET));
+    return fread(out, FWR_SECTOR, count, disk) == count;
+}
+static int disk_write(void *ctx, uint64_t sector, uint32_t count, const uint8_t *in)
+{
+    assert(!ctx && grant && sector <= sectors && count <= sectors - sector);
+    ++writes;
+    assert(!fseek(disk, (long)(sector * FWR_SECTOR), SEEK_SET));
+    return fwrite(in, FWR_SECTOR, count, disk) == count;
+}
+
+int ss_storage_device(struct fwr_device *d)
+{
+    *d = (struct fwr_device){.read=disk_read, .write=disk_write, .sectors=sectors, .au_sectors=8, .max_write_sectors=8};
+    return 1;
+}
+int os_sd_file_writable(void) { return grant; }
+int ss_storage_region(void *base, size_t bytes)
+{
+    assert(grant && base && base == pool && !registered);
+    registered = bytes;
+    return 1;
+}
+int os_sd_release_file_region(void *base, size_t bytes)
+{
+    assert(base == pool && registered && bytes == registered);
+    registered = 0;
+    return 1;
+}
+void *sunstone_net_memory(size_t bytes) { assert(!pool); return pool = malloc(bytes); }
+void sunstone_net_memory_release(void *memory) { assert(!registered && memory == pool); free(memory); pool = NULL; }
+static void *alloc(void *ctx, size_t bytes)
+{
+    if (interrupt_open) {
+        void *ticket = interrupt_open;
+        interrupt_open = NULL;
+        host_run_now(cancel_open, ticket);
+    }
+    return calloc(1, bytes);
+}
+static void release(void *ctx, void *p, size_t bytes) { free(p); }
+
+TaskHandle_t os_task_create_static_affinity_set(const void *space, TaskFunction_t entry, const char *name,
+        uint32_t words, void *arg, UBaseType_t priority, StackType_t *stack, StaticTask_t *tcb, UBaseType_t affinity)
+{
+    assert(!space && affinity == 1 && entry == os_ssh_file_worker);
+    return host_task_create(name, entry, arg, priority);
+}
+
+static long finish(void *ticket, struct ssh_file_request *out)
+{
+    long result;
+    while (!ops->poll(ops->ctx, ticket, out, &result))
+        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    return result;
+}
+
+static void run(void *unused)
+{
+    struct ssh_env env = {.alloc=alloc,.release=release};
+    assert(!os_ssh_file_system() && !os_ssh_file_queue());
+    assert(os_ssh_files_mount(1, 8192, &env) == 1);
+    const struct ssh_fs *f = os_ssh_file_system();
+    ops = os_ssh_file_queue();
+    assert(f && ops);
+    const char *name = "/script.py";
+    assert(f->open(f->ctx, "/a/../script.py", SSH_FS_READ) == -EINVAL);
+    int dir = f->opendir(f->ctx, "/");
+    assert(dir >= 0);
+    if (grant) {
+        char path[] = "/script.py";
+        struct ssh_file_request r = {.op=SSH_FILE_OPEN,.path=path,.flags=SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_TRUNCATE};
+        void *ticket;
+        assert(!ops->submit(ops->ctx, &r, &ticket));
+        path[1] = '?';
+        int fd = (int)finish(ticket, &r);
+        assert(fd >= 0);
+        char body[] = "print(13)\n";
+        r = (struct ssh_file_request){.op=SSH_FILE_WRITE,.fd=fd,.offset=UINT64_MAX,.data=body,.bytes=sizeof body-1};
+        assert(!ops->submit(ops->ctx, &r, &ticket));
+        body[0] = '?';
+        assert(finish(ticket, NULL) == sizeof body-1);
+        r = (struct ssh_file_request){.op=SSH_FILE_CLOSE,.fd=fd};
+        assert(!ops->submit(ops->ctx, &r, &ticket));
+        ops->cancel(ops->ctx, ticket);  /* a queued close still commits the written file */
+    } else {
+        assert(f->open(f->ctx, name, SSH_FS_WRITE|SSH_FS_TRUNCATE) == -EROFS);
+        assert(f->mkdir(f->ctx, "/new") == -EROFS);
+    }
+    struct ssh_fs_stat st;
+    assert(!f->stat(f->ctx, name, &st) && st.size == 10);
+    /* Cancel a directory open while its cursor is being allocated. */
+    struct ssh_file_request r = {.op=SSH_FILE_OPENDIR,.path="/"};
+    void *ticket;
+    assert(!ops->submit(ops->ctx, &r, &ticket));
+    interrupt_open = ticket;
+    vTaskDelay(1);
+    assert(!interrupt_open);
+    /* Cancel a completed file open before claiming its descriptor. There is exactly one file slot. */
+    r = (struct ssh_file_request){.op=SSH_FILE_OPEN,.path=name,.flags=SSH_FS_READ};
+    assert(!ops->submit(ops->ctx, &r, &ticket));
+    vTaskDelay(1);
+    ops->cancel(ops->ctx, ticket);
+    int fd = f->open(f->ctx, name, SSH_FS_READ);
+    assert(fd >= 0);
+    char bytes[32];
+    r = (struct ssh_file_request){.op=SSH_FILE_READ,.fd=fd,.offset=UINT64_MAX,.bytes=6};
+    assert(!ops->submit(ops->ctx, &r, &ticket));
+    r.data = bytes;
+    assert(finish(ticket, &r) == 6 && !memcmp(bytes, "print(", 6));
+    assert(f->read(f->ctx, fd, UINT64_MAX, bytes, sizeof bytes) == 4 && !memcmp(bytes, "13)\n", 4));
+    ops->abandon(ops->ctx, fd, false);
+    assert(f->open(f->ctx, name, SSH_FS_READ) == fd);
+    assert(f->readdir(f->ctx, dir, bytes, sizeof bytes, &st) == 1 && !strcmp(bytes, "script.py"));
+    /* The remaining open file and directory belong to shutdown. */
+    assert(os_ssh_files_unmount());
+    assert(!registered && !pool && !os_ssh_file_queue());
+    assert(ops->submit(ops->ctx, &r, &ticket) == -ENODEV);
+    assert((writes != 0) == (grant != 0));
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 3);
+    grant = !strcmp(argv[2], "rw");
+    disk = fopen(argv[1], grant ? "r+b" : "rb");
+    assert(disk && !fseek(disk, 0, SEEK_END));
+    sectors = (uint64_t)ftell(disk) / FWR_SECTOR;
+    host_rtos_run(run, NULL, 3, 100000);
+    assert(!fclose(disk));
+    return 0;
+}

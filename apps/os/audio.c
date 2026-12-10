@@ -8,6 +8,7 @@
  * opens it again. Session return also retires the DMA worker and parent. A
  * refusal during return records an owner fault and retains uncertain resources;
  * ordinary capture failures preserve the lifetime's existing failure path. */
+#include "sunstone_accel_obs.h"
 #include "os.h"
 #include "cpu-return.h"
 #include "quiesce.h"
@@ -424,6 +425,7 @@ int os_audio_pins(struct a733_pin_handoff *pins)
 {
     if(!pins||!os_session_admitted())return 0;
     if(!os_granted(OS_GRANT_AUDIO))return 1; /* the pins stay with the board pin manager */
+    os_accel_event(OS_ACCEL_DMA, OS_ACCEL_ADMIT, 0);
     if(pins->authorized[A733_PIN_B]&((1u<<5)|(1u<<6)|(1u<<8)))return 0;
     pins->authorized[A733_PIN_B]|=(1u<<5)|(1u<<6)|(1u<<8);return 1;
 }

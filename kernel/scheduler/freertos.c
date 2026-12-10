@@ -16,6 +16,9 @@
 #include "latency_pmu.h"
 #include "latency_cause.h"
 #include "bands.h"
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+#include "ss_account.h"
+#endif
 
 /* The private fork rejects optional configurations whose API branches have
  * not been converted. No enabled public API may fall through to legacy lists.
@@ -208,6 +211,9 @@ struct ssKernelTask {
     bool notify_finished;
     uint32_t notify_value;
     struct ss_deadline_entry deadline;
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+    struct ss_account_task *account;
+#endif
 };
 #define SS_K_SAME_LINE(a, b) (offsetof(struct ssKernelTask, a) / SS_CACHE_LINE == \
                               (offsetof(struct ssKernelTask, b) + sizeof(((struct ssKernelTask *)0)->b) - 1) / SS_CACHE_LINE)
@@ -749,7 +755,13 @@ static bool ssKernelStaticAvailable(StaticTask_t *buffer)
     return available;
 }
 
-struct ssKernelCreation { TCB_t *task; unsigned owner; };
+struct ssKernelCreation {
+    TCB_t *task;
+    unsigned owner;
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+    struct ss_account_task *account;
+#endif
+};
 static void ssKernelNotificationWake(void *context, struct ss_notification *notification, uint64_t waiters)
 {
     struct ssKernelTask *s = context;
@@ -765,6 +777,9 @@ static void ssKernelSlotInitialize(void *opaque, unsigned slot, uint64_t incarna
     TCB_t *t = creation->task;
     struct ssKernelTask *s = &ssKernelTasks[slot];
     *s = (struct ssKernelTask){0};
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+    s->account = creation->account;
+#endif
     ssKernelTaskCommands[slot] = (struct ssKernelTaskCommands){0};
     s->ready = (struct ss_owner_task){ .context = t, .slot = slot,
                                       .priority = (unsigned)t->uxPriority,
@@ -796,6 +811,10 @@ static bool ssKernelAddTask(TCB_t *t)
     uint64_t mask = (uint64_t)t->uxCoreAffinityMask &
                     ((UINT64_C(1) << configNUMBER_OF_CORES) - 1);
     if (!mask) return false;
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+    struct ss_account_task *account = ss_account_task_create(t->pcTaskName);
+    if (!account) return false;
+#endif
     UBaseType_t irq = portSET_INTERRUPT_MASK();
     ssKernelAdminEnter();
     unsigned owner = (unsigned)__builtin_ctzll(mask);
@@ -808,10 +827,18 @@ static bool ssKernelAddTask(TCB_t *t)
         owner = ssKernelIdleNext++;
         t->uxCoreAffinityMask = (UBaseType_t)1 << owner;
     }
-    struct ssKernelCreation creation = { t, owner };
+    struct ssKernelCreation creation = { .task = t, .owner = owner };
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+    creation.account = account;
+#endif
     unsigned slot = ss_kernel_handle_register(&ssKernelRegistry, t,
                                               ssKernelSlotInitialize, &creation);
     if (slot < SS_OWNER_SLOTS) {
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+        ss_account_task_bind(account, slot, atomic_load_explicit(
+            &ssKernelRegistry.descriptor[slot].incarnation, memory_order_relaxed),
+            (unsigned)t->uxPriority, (uint64_t)t->uxCoreAffinityMask);
+#endif
         atomic_fetch_add_explicit(&ssKernelLoad[owner], 1, memory_order_relaxed);
         ++uxCurrentNumberOfTasks;
         ++uxTaskNumber;
@@ -842,6 +869,9 @@ static bool ssKernelAddTask(TCB_t *t)
         if (owner == ssKernelCPUId()) ssKernelSliceRefresh(owner, false, true);
     }
     portCLEAR_INTERRUPT_MASK(irq);
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+    if (slot >= SS_OWNER_SLOTS) ss_account_task_retire(account);
+#endif
     if (yield && ssKernelCanPreempt()) portYIELD();
     return slot < SS_OWNER_SLOTS;
 }
@@ -857,6 +887,41 @@ static void ssKernelBootstrap(void)
         s->off_cpu = false;
     }
 }
+
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+/* In the count-only fallback a remote switch does not even fetch a task's
+ * observation pointer. The IRQ path and the inventory remain available. */
+static inline bool ssKernelTimesCPU(unsigned core)
+{
+#ifdef SUNSTONE_SYSINFO_NO_RT_TASK_TIME
+    return core == 0;
+#else
+    (void)core;
+    return true;
+#endif
+}
+void ssKernelAccountFirst(void)
+{
+    unsigned c = ssKernelCPUId();
+    if (!ssKernelTimesCPU(c)) return;
+    struct ss_owner_task *selected = ssKernelCPUs[c].run.current;
+    ss_account_switch_in(c, ssKernelTasks[selected->slot].account,
+                         (((TCB_t *)selected->context)->uxTaskAttributes & taskATTRIBUTE_IS_IDLE) != 0);
+}
+
+bool ss_kernel_account_metadata(unsigned slot, uint64_t incarnation, unsigned *priority,
+                                uint64_t *affinity, unsigned *state)
+{
+    struct ss_owner_descriptor *d = &ssKernelRegistry.descriptor[slot];
+    if (!ss_owner_pin(d, incarnation, NULL)) return false;
+    struct ssKernelTask *s = &ssKernelTasks[slot];
+    *state = atomic_load_explicit(&s->execution, memory_order_acquire);
+    *priority = atomic_load_explicit(&s->effective, memory_order_acquire);
+    *affinity = atomic_load_explicit(&ssKernelControl.slot[slot].affinity, memory_order_acquire);
+    ss_owner_put(d);
+    return true;
+}
+#endif
 
 /* Upstream construction initializes TLS, allocation ownership and the port
  * frame. Its destructor also handles admission failure before slot ownership. */
@@ -1643,6 +1708,9 @@ static void ssKernelSwitch(unsigned c)
         ((TCB_t *)previous->context)->iTaskErrno = FreeRTOS_errno;
 #endif
         struct ssKernelTask *s = &ssKernelTasks[previous->slot];
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+        if (ssKernelTimesCPU(c)) ss_account_switch_out(c, s->account);
+#endif
         s->off_cpu = true;
         ((TCB_t *)previous->context)->xTaskRunState = taskTASK_NOT_RUNNING;
         cpu->run.current = NULL;
@@ -1706,6 +1774,10 @@ static void ssKernelSwitch(unsigned c)
     if (previous_reference && !direct) ss_owner_put(previous_reference);
 #endif
     ssKernelSliceRefresh(c, true, false);
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+    if (ssKernelTimesCPU(c))
+        ss_account_switch_in(c, s->account, (((TCB_t *)selected->context)->uxTaskAttributes & taskATTRIBUTE_IS_IDLE) != 0);
+#endif
     traceTASK_SWITCHED_IN();
     portTASK_SWITCH_HOOK(portCURRENT_TCB(c));
 #if ( configUSE_POSIX_ERRNO == 1 )
@@ -2769,6 +2841,9 @@ static void ssKernelCleanup(void)
         uint64_t incarnation = atomic_load_explicit(
             &ssKernelRegistry.descriptor[slot].incarnation, memory_order_acquire);
         if (!s->resources_destroyed) {
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+            ss_account_task_retire(s->account);
+#endif
             prvDeleteTCB(task);
             s->resources_destroyed = true;
         }
@@ -2817,6 +2892,9 @@ static bool ssKernelMutateState(void *opaque, struct ss_control_state *state)
         return true;
     case SS_K_AFFINITY:
         if (state->affinity == m->argument) return false;
+#ifdef SUNSTONE_SYSINFO_NO_RT_TASK_TIME
+        ss_account_task_affinity(ssKernelTasks[m->slot].account,m->argument);
+#endif
         state->affinity = m->argument;
         return true;
     case SS_K_SUSPEND:

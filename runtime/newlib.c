@@ -3,6 +3,7 @@
 #include "platform.h"
 #include "runtime.h"
 #include <errno.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -15,14 +16,14 @@ extern void platform_puts(const char *text) __attribute__((weak));
 extern char __heap_start[], __heap_end[];
 /* The heap's current extent: the linked heap, then memory that runtime_heap_grow() took. */
 static uintptr_t heap_low, heap_high, heap_break;
-static size_t heap_peak;
+static _Atomic size_t heap_peak;
 /* Beyond the linked heap the heap grows from the OS's memory ledger (apps/os/memory.c defines this; other images link no
  * definition). It takes bytes, zeroed, preferably at end so that the heap stays one extent; it returns 0 when it cannot.
  * Memory at a higher address that is not contiguous is the C library allocator's "foreign sbrk" case, which it handles;
  * memory below the current end it cannot use. */
 extern int runtime_heap_grow(uintptr_t end, size_t bytes, uintptr_t *base) __attribute__((weak));
 
-size_t runtime_heap_peak(void) { return heap_peak; }
+size_t runtime_heap_peak(void) { return atomic_load_explicit(&heap_peak,memory_order_relaxed); }
 
 // The allocator serializes calls to _sbrk through these recursive locks.
 // This port currently schedules tasks on one CPU; it does not permit ISR allocation.
@@ -67,7 +68,7 @@ static void *adjust_heap(struct _reent *context, ptrdiff_t change)
     }
     heap_break = change < 0 ? heap_break - magnitude : heap_break + magnitude;
     size_t used = heap_break - heap_low;
-    if (used > heap_peak) heap_peak = used;
+    if (used > runtime_heap_peak()) atomic_store_explicit(&heap_peak,used,memory_order_relaxed);
     return (void *)previous;
 }
 void *_sbrk(ptrdiff_t change) { return adjust_heap(_REENT, change); }

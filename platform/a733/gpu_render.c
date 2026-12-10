@@ -6,6 +6,7 @@
  * geometry and fragment queues with their timelines (pvr_queue.c). The ring
  * commands are the native renderer's (drivers/gpu/pvr_render_service.c),
  * which match pvr_queue.c's. */
+#include "sunstone_accel_obs.h"
 #include "a733_gpu_render.h"
 #include "a733_gpu_mapping.h"
 #include "a733_range.h"
@@ -113,6 +114,8 @@ void a733_gpu_render_interrupt(struct a733_gpu_render *r)
 
 static void finish(struct a733_gpu_render *r, unsigned result, unsigned detail, unsigned line)
 {
+    if (result!=GPU_QUEUE_OK)
+        os_accel_event(OS_ACCEL_REPLAY,result==GPU_QUEUE_REFUSED?OS_ACCEL_CANCEL:OS_ACCEL_FAULT,0);
     r->result.result = (uint16_t)result; r->result.detail = (uint16_t)detail;
     r->line = line;
     r->result.frame = r->frame;
@@ -521,6 +524,7 @@ static int step(struct a733_gpu_render *r)
          * its interrupt reports. */
         if (k == PVR_CCCB_AGAIN) return 0;
         if (k != PVR_CCCB_OK) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+        os_accel_event(OS_ACCEL_REPLAY, OS_ACCEL_SUBMIT, 0);
         r->kicked = counter();
         r->result.submit_us = us(r->kicked - r->begun);
         /* From here the firmware holds the target's objects. */
@@ -554,6 +558,7 @@ static int step(struct a733_gpu_render *r)
             /* Counter ticks at 24 MHz: from the first kick to the last GPU
              * interrupt, and from that interrupt to this read. */
             const uint64_t read = counter(), irq = atomic_load_explicit(&r->irq_counter, memory_order_relaxed);
+            os_accel_event(OS_ACCEL_REPLAY, OS_ACCEL_COMPLETE, 0);
             r->result.kick_to_done_us = us(read - r->kicked);
             r->result.kick_to_irq_us = irq >= r->kicked && irq <= read ? us(irq - r->kicked) : UINT32_MAX;
             r->result.irq_to_read_us = irq >= r->kicked && irq <= read ? us(read - irq) : UINT32_MAX;

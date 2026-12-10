@@ -141,12 +141,16 @@ static void bury(struct net_sock *s)
     s->net->graves = s;
 }
 
-static struct net_sock *sock_new(struct net *n, enum sock_kind kind)
+static struct net_sock *sock_new(struct net *n, enum sock_kind kind, struct stcp_conn *c)
 {
     struct net_sock *s = nalloc(n, sizeof *s);
     if (s) {
         s->net = n;
         s->kind = kind;
+        s->c = c;
+#ifdef SUNSTONE_SYSINFO_NET
+        os_observe_socket(&s->obs, kind == SK_UDP, kind == SK_LISTEN, c, n->now);
+#endif
         s->all_next = n->all;
         if (n->all)
             n->all->all_prev = s;
@@ -158,6 +162,9 @@ static struct net_sock *sock_new(struct net *n, enum sock_kind kind)
 static void sock_free(struct net_sock *s)
 {
     struct net *n = s->net;
+#ifdef SUNSTONE_SYSINFO_NET
+    if (s->obs.object) ss_obs_retire(&s->obs);
+#endif
     if (s->all_prev)
         s->all_prev->all_next = s->all_next;
     else
@@ -192,7 +199,7 @@ static void tcp_pending(void *ctx, struct stcp_conn *c)
     struct net_sock *s = stcp_context(c);
     if (!s) {
         /* A connection a listener created, which sends its SYN-ACK before it is accepted. */
-        s = sock_new(n, SK_TCP);
+        s = sock_new(n, SK_TCP, c);
         if (!s)
             return;
         s->c = c;
@@ -218,6 +225,10 @@ static void tcp_event(void *ctx, struct stcp_conn *c, unsigned events)
         if (!s->mapped || s->app_closed)
             bury(s);
     }
+#ifdef SUNSTONE_SYSINFO_NET
+    /* An incoming handshake can be visible before accept maps its rings. */
+    if (!s->mapped && s->kind == SK_TCP) os_observe_socket(&s->obs, false, false, s->c, n->now);
+#endif
     mark_dirty(s);
 }
 
@@ -298,6 +309,8 @@ void net_resolve(struct net *n, const char *name, void (*done)(void *ctx, uint32
     n->now = now;
     net_lwip_resolve(n, name, done, ctx);
 }
+
+uint32_t net_gateway(const struct net *n) { return n->gw; }
 
 void net_stats(const struct net *n, struct net_stats *out) { *out = n->stats; }
 
@@ -474,6 +487,7 @@ static void output(struct net *n, uint64_t now)
         long len = flow_frame(n, s, f, now);
         if (len > 0) {
             d->ops->tx_commit(d->ctx, (size_t)len, s->prio);
+            n->stats.tx_bytes += (size_t)len;
             s->deficit -= (int32_t)len;
             room--, sent++;
             continue;
@@ -547,6 +561,7 @@ void net_rx(struct net *n, const uint8_t *f, size_t len, uint64_t now)
 {
     n->now = now;
     n->stats.rx_frames++;
+    n->stats.rx_bytes += len;
     if (len < ETH)
         return;
     uint16_t type = rd16(f + 12);
@@ -646,6 +661,9 @@ static void sock_publish(struct net_sock *s)
     } else if (s->kind == SK_TCP && s->freed_conn && !(k->status & (SS_ST_EOF | SS_ST_ERROR))) {
         k->status |= SS_ST_ERROR | (uint32_t)STCP_ERR_ABORTED << SS_ST_ERROR_SHIFT;
     }
+#ifdef SUNSTONE_SYSINFO_NET
+    os_observe_socket(&s->obs, s->kind == SK_UDP, s->kind == SK_LISTEN, s->c, s->net->now);
+#endif
     if (ss_kernel_publish(k) && s->net->env.wake_app)
         s->net->env.wake_app(s->net->env.ctx, s);
 }
@@ -657,7 +675,7 @@ static void accept_queued(struct net *n)
         struct stcp_conn *c;
         while ((c = stcp_accept(l->l))) {
             struct net_sock *s = stcp_context(c);
-            if (!s && !(s = sock_new(n, SK_TCP))) {
+            if (!s && !(s = sock_new(n, SK_TCP, c))) {
                 stcp_abort(c);
                 stcp_release(c);
                 continue;
@@ -775,7 +793,7 @@ struct net_sock *net_tcp_connect(struct net *n, uint32_t addr, uint16_t port, co
     if (!c)
         return NULL;
     struct net_sock *s = stcp_context(c);
-    if (!s && !(s = sock_new(n, SK_TCP))) {
+    if (!s && !(s = sock_new(n, SK_TCP, c))) {
         stcp_abort(c);
         stcp_release(c);
         return NULL;
@@ -802,7 +820,7 @@ struct net_sock *net_tcp_listen(struct net *n, uint16_t port, const struct net_s
     o = o ? o : &default_opts;
     struct stcp_open so = {.local_port = port, .tx_size = ring_size(o->tx_size), .rx_size = ring_size(o->rx_size),
                            .mtu = n->dev->mtu, .nodelay = o->nodelay, .keepalive = o->keepalive};
-    struct net_sock *s = sock_new(n, SK_LISTEN);
+    struct net_sock *s = sock_new(n, SK_LISTEN, NULL);
     if (!s)
         return NULL;
     s->l = stcp_listen(n->tcp, &so, backlog);
@@ -834,7 +852,7 @@ struct net_sock *net_tcp_accept(struct net_sock *l)
 struct net_sock *net_udp_open(struct net *n, uint16_t port, const struct net_sock_opts *o)
 {
     o = o ? o : &default_opts;
-    struct net_sock *s = sock_new(n, SK_UDP);
+    struct net_sock *s = sock_new(n, SK_UDP, NULL);
     if (!s)
         return NULL;
     uint32_t tx = ring_size(o->tx_size), rx = ring_size(o->rx_size);
