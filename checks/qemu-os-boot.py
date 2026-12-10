@@ -411,7 +411,7 @@ def session_for(elf, input_bytes, cpu_critical=0, lifetime=None, apb1=(0, 240000
     options = SESSIONS[Path(elf)]
     given = input_bytes if isinstance(input_bytes, list) else [input_bytes] if input_bytes is not None else []
     run = host.run_description(given, options['outputs'], options['run_us'], options['return_reserve_us'],
-                               options['result_bytes'])
+                               options['result_bytes'], taken=host.memory_layout.app_extents(elf))
     if output_base is not None:
         # The virtual board keeps the first 128 MiB of slot 1 for its RAM disk
         # and other fixtures. Place these pinned blocks after that interval.

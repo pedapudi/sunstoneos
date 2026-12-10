@@ -134,7 +134,7 @@ def parse_npu_pool(text):
     return base, size
 
 
-def run_description(inputs=(), outputs=(), run_us=0, return_reserve_us=5000000, result_bytes=None):
+def run_description(inputs=(), outputs=(), run_us=0, return_reserve_us=5000000, result_bytes=None, taken=()):
     """The run description of a session (docs/designs/application-manifest-removal.md, "The harness separates from the
     application"): {'inputs': [(address, data)], 'outputs': [(address, bytes)], 'run_us', 'return_reserve_us',
     'result_bytes'}.
@@ -142,11 +142,12 @@ def run_description(inputs=(), outputs=(), run_us=0, return_reserve_us=5000000, 
     The host places the inputs, then the outputs (their sizes in outputs), from the start of the application window, then
     the slot 1 area, then upper memory (tools/sunstone_abi.py place). run_us 0 lets the session lifetime bound the run; the
     return reserve defaults to OS_CPU_RETURN_RESERVE_US (apps/os/cpu-return.h); the result size defaults to the failure
-    record (struct ss_failure), the least a failure return publishes."""
+    record (struct ss_failure), the least a failure return publishes. taken is the memory the image itself occupies in those
+    areas, (address, bytes) pairs: its application image area (tools/memory_layout.py app_extents)."""
     values = [bytes(data) for data in inputs]
     sizes = [int(n) for n in outputs]
     require(all(n > 0 for n in sizes), 'An output has at least one byte.')
-    addresses = abi.place([max(1, len(v)) for v in values] + sizes)
+    addresses = abi.place([max(1, len(v)) for v in values] + sizes, taken)
     run = {'inputs': list(zip(addresses[:len(values)], values)), 'outputs': list(zip(addresses[len(values):], sizes)),
            'run_us': run_us, 'return_reserve_us': return_reserve_us,
            'result_bytes': FAILURE.size if result_bytes is None else result_bytes}

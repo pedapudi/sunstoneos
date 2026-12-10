@@ -25,7 +25,7 @@ option(SUNSTONE_A733_OS_GPU_RECOVERY_TEST
   "Withhold one completion until the ordinary job deadline in a qualification image" OFF)
 set(SUNSTONE_A733_OS_GPU_BISECT "" CACHE STRING
   "GPU diagnostic limit: constructor, firmware, jobs:N or layer:K")
-# The render path beside the compute queue (include/gpu_render.h): two firmware pages and the replay code.
+# The render path beside the compute queue (include/gpu_render.h).
 option(SUNSTONE_GPU_RENDER "Link the GPU render path into the OS image" OFF)
 if(SUNSTONE_GPU_RENDER AND NOT SUNSTONE_A733_OS_GPU)
   message(FATAL_ERROR "SUNSTONE_GPU_RENDER requires SUNSTONE_A733_OS_GPU")
@@ -368,7 +368,8 @@ if(SUNSTONE_A733_OS_GPU)
     drivers/gpu/pvr_gpu_control.c drivers/gpu/pvr_gpu_stop.c drivers/gpu/pvr_free_list.c
     drivers/gpu/pvr_gpu_events.c)
   if(SUNSTONE_GPU_RENDER)
-    list(APPEND os_added platform/a733/gpu_render.c drivers/gpu/pvr_replay.c)
+    list(APPEND os_added platform/a733/gpu_render.c drivers/gpu/pvr_replay.c
+      drivers/gpu/pvr_fw_heap.c drivers/gpu/pvr_job_stream.c drivers/gpu/pvr_job_submit.c drivers/gpu/pvr_job_sync.c)
   endif()
   # The GPU service's performance-mode hooks, which the OS performance service drives.
   list(APPEND os_added drivers/gpu/a733_gpu_performance.c drivers/gpu/pvr_gpu_clock.c)
