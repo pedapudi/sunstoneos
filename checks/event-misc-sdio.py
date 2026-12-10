@@ -70,7 +70,8 @@ def main():
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         board=(ROOT/'apps/board/radio.c').read_text()
         definitions=board[board.index('static uint64_t event_min'):]
-        (a.output/'radio-plan-events.inc').write_text(module.function(definitions,'event_min')+module.function(definitions,'certify')+module.function(definitions,'event_work'))
+        # event_work wakes the owner for the serve stage's end, one fence bound before the startup deadline.
+        (a.output/'radio-plan-events.inc').write_text(re.search(r'#define ADDRESS_FENCE_BOUND_US .*\n',board)[0]+module.function(definitions,'event_min')+module.function(definitions,'certify')+module.function(definitions,'event_work'))
         transport=(ROOT/'drivers/net/aic8800_sdio_transport.c').read_text()
         (a.output/'radio-protocol-deadline.inc').write_text(re.search(r'#define POWER_IDLE_MS .*\n',transport)[0]+''.join(module.function(transport,n) for n in
             ('power_quiet','power_sleep_at','earlier_future','earlier_timer','aic8800_transport_event_deadline')))
