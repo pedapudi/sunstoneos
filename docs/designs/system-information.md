@@ -230,18 +230,22 @@ if "temperature" in fields:
     print(fields["temperature"])
 ```
 
-The returning SSH fixture adds **208,992 bytes** of code and read-only data with
-`SUNSTONE_MICROPYTHON=ON`. The otherwise identical AArch64 links add 180,640 bytes in `.text`,
-28,352 in `.rodata`, zero in `.data` and 1,904 in `.bss` (ELF SHA-256 prefixes `5c30c6e14de5` with
-Python and `4a7dfeb84b23` without). The fixture declares a separate 256 KiB GC heap per invocation,
+The returning SSH fixture adds **209,184 bytes** of code and read-only data with
+`SUNSTONE_MICROPYTHON=ON`. The otherwise identical AArch64 links add 180,832 bytes in `.text`,
+28,352 in `.rodata`, zero in `.data` and 1,920 in `.bss` (ELF SHA-256 prefixes `981399958c7a` with
+Python and `df38a496e038` without). The fixture declares a separate 256 KiB GC heap per invocation,
 a 32 KiB worker stack and 256 KiB per outer stream ring. [Image declarations](../../apps/ssh-shell/main.c)
 
-For `mpremote`, offer `ssh -T board python --raw` as an authenticated, byte-transparent exec channel. The host
-can bridge its stdin/stdout to a local raw pseudoterminal and pass the slave path to `mpremote connect port:<path>`.
-The bridge keeps SSH diagnostics on stderr and disables echo, newline translation and software flow control.
-In raw mode the interpreter receives control bytes unchanged. It enables Ctrl-C during execution through
+The bridge accepts a configured OpenSSH host followed by an upstream `mpremote` command.
+
+```sh
+python3 tools/mpremote_ssh.py my-board exec 'import sunstone; print(sunstone.get("thermal/cpub"))'
+```
+
+The bridge opens `ssh -T my-board python --raw`, puts a local pseudoterminal in raw mode and gives its slave path
+to `mpremote connect`. SSH diagnostics stay on stderr. The interpreter enables Ctrl-C during execution through
 `mp_hal_set_interrupt_char`. Ctrl-D at an empty raw prompt restarts the VM and emits the upstream soft-reset
-banner on the same channel. Check raw paste, EOF and reconnect before advertising this transport. [mpremote transport](https://github.com/micropython/micropython/blob/v1.29.0/tools/mpremote/mpremote/transport_serial.py)
+banner on the same channel. [SSH bridge](../../tools/mpremote_ssh.py) · [mpremote transport](https://github.com/micropython/micropython/blob/v1.29.0/tools/mpremote/mpremote/transport_serial.py)
 
 ## Existing status interfaces
 
