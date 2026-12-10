@@ -224,7 +224,7 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     linked = {symbol['name'] for symbol in elf.symbols if symbol['shndx'] != 0}
     kit = Path(__file__).resolve().parents[1] / 'include'
     header = ''.join((kit / name).read_text() for name in
-                     ('sunstone_app.h', 'gpu_queue.h', 'sunstone_latency.h', 'sunstone_dma.h', 'sunstone_storage.h',
+                     ('sunstone_app.h', 'gpu_queue.h', 'gpu_render.h', 'sunstone_latency.h', 'sunstone_dma.h', 'sunstone_storage.h',
                       'sunstone_npu_queue.h', 'sunstone_i2c.h', 'sunstone_rtc.h', 'sunstone_serial.h', 'sunstone_gpio.h', 'sunstone_pwm.h'))
     # The G2D and video decoder class headers arrive with their services; each one is read once it exists.
     header += ''.join((kit / name).read_text() for name in ('sunstone_g2d.h', 'sunstone_video_decode.h', 'sunstone_video_encode.h')
@@ -232,7 +232,7 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     # Comments go first: one that names a call with a parenthesis after it would otherwise run on to the next declaration's
     # semicolon and hide that declaration (the comment before ss_usb_serial_write in sunstone_app.h).
     header = re.sub(r'/\*.*?\*/|//[^\n]*', '', header, flags=re.S)
-    public_calls = set(re.findall(r'\b((?:ss_|gpu_queue_)[a-z0-9_]+)\s*\([^;{}]*\)\s*;', header))
+    public_calls = set(re.findall(r'\b((?:ss_|gpu_queue_|gpu_render_)[a-z0-9_]+)\s*\([^;{}]*\)\s*;', header))
     # A measurement call, not part of the application kit: an image built with SUNSTONE_TLBI_ISSUER links the issuer's
     # sample copy (include/sunstone_tlbi.h), which the scheduler measurement application reads.
     public_calls.add('sunstone_tlbi_sample')

@@ -343,6 +343,13 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-fast")
   add_sunstone_application(gpu-fast
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-fast/main.c")
   add_sunstone_image(sunstone-a733-os-gpu-fast LIFETIME ${os_lifetime} APPLICATION gpu-fast)
+elseif(SUNSTONE_APPLICATION STREQUAL "vulkan-replay")
+  if(NOT SUNSTONE_GPU_RENDER)
+    message(FATAL_ERROR "The Vulkan replay requires SUNSTONE_GPU_RENDER=ON")
+  endif()
+  add_sunstone_application(vulkan-replay
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/vulkan-replay/main.c")
+  add_sunstone_image(sunstone-a733-os-vulkan-replay LIFETIME ${os_lifetime} APPLICATION vulkan-replay)
 elseif(SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
   if(NOT SUNSTONE_A733_OS_GPU)
     message(FATAL_ERROR "GPU lifecycle requires SUNSTONE_A733_OS_GPU=ON")

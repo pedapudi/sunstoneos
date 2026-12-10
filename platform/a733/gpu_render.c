@@ -1,0 +1,471 @@
+/* The render path of the OS GPU service: one recorded Vulkan frame in a second
+ * GPU address space (include/gpu_render.h, docs/designs/gpu-graphics.md).
+ *
+ * The objects follow drm/imagination's: the render context (pvr_context.c),
+ * the HWRT dataset (pvr_hwrt.c), two free lists (pvr_free_list.c), and the
+ * geometry and fragment queues with their timelines (pvr_queue.c). The ring
+ * commands are the native renderer's pair (drivers/gpu/pvr_render_service.c),
+ * which matches pvr_queue.c's. */
+#include "a733_gpu_render.h"
+#include "a733_gpu_mapping.h"
+#include "a733_range.h"
+#include "aarch64_device_memory.h"
+#include "pvr_compute_queue.h"
+#include "pvr_gpu_service.h"
+#include "pvr_internal.h"
+#include "pvr_render_context.h"
+#include "sunstone_app.h"
+#include <string.h>
+
+#define PAGE 4096u
+/* One bounded step copies or cleans at most this much: about 50 us of
+ * copying, within the worker's CPU-run block (PVR_GPU_SERVICE_CPU_RUN_US). */
+#define STEP_BYTES (64u * 1024u)
+#define RING_BYTES 2048u
+enum { IDLE, COPY, BUILD, PUBLISH, RECORDS, CLEAN, FLUSH, FORMAT_GEOMETRY, FORMAT_FRAGMENT, SUBMIT, TAIL,
+       RENDER, INVALIDATE, DONE, FAILED };
+/* Object offsets: context 680 bytes with geometry state 160 and fragment
+ * state 32 (pvr_render_context.h), 32-byte ring controls and memory context,
+ * HWRT common 88 and data 384 bytes at 64-byte alignment, 64-byte free-list
+ * records, and each timeline on its own cache line. */
+enum { CONTEXT = 0, GEOMETRY_STATE = 704, FRAGMENT_STATE = 864, GEOMETRY_CONTROL = 896, FRAGMENT_CONTROL = 928,
+       VM_CONTEXT = 960, HWRT_COMMON = 1024, HWRT_DATA = 1152, LOCAL_LIST = 1920, GLOBAL_LIST = 1984,
+       GEOMETRY_TIMELINE = 2048, FRAGMENT_TIMELINE = 2112, GEOMETRY_RING = 4096, FRAGMENT_RING = 6144 };
+/* Free-list identities in the firmware's events; drm/imagination numbers its
+ * firmware objects from one. */
+enum { LOCAL_ID = 1, GLOBAL_ID = 2 };
+/* The frame's value on each timeline: geometry one; fragment one at the
+ * partial render and two at the fragment command (pvr_render_job.c). */
+#define FRAME 1u
+
+static struct a733_gpu_render *instance;
+static uint64_t page_round(uint64_t n) { return (n + PAGE - 1) & ~(uint64_t)(PAGE - 1); }
+static uint32_t fw(unsigned offset) { return A733_GPU_RENDER_OBJECTS + offset; }
+static unsigned char *object(const struct a733_gpu_render *r, unsigned offset)
+{ return (unsigned char *)r->objects_extent.cpu + offset; }
+
+static int acquire(struct device_memory_pool *pool, uint64_t owner, size_t bytes,
+                   struct device_memory_lease *lease, struct device_memory_extent *extent)
+{
+    if (!device_memory_acquire(pool, owner, bytes, lease, extent)) return 0;
+    device_memory_lookup(pool, *lease)->state = DEVICE_MEMORY_DEVICE;
+    memset((void *)extent->cpu, 0, extent->bytes);
+    return extent->cpu == extent->physical;
+}
+int a733_gpu_render_prepare(struct a733_gpu_render *r, struct a733_gpu_reserved *g, struct pvr_gpu_service *s,
+                            struct pvr_compute_queue *q, uint64_t owner)
+{
+    if (!r || !g || !s || !q || !owner || r->service || instance ||
+        xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED || !g->prepared || s->initialized ||
+        g->config.compute_queue != q || g->config.render_queue ||
+        !acquire(g->nc_pool, owner, A733_GPU_RENDER_PAGES * PAGE, &r->objects_lease, &r->objects_extent) ||
+        !a733_gpu_identity_mapped(r->objects_extent.cpu, A733_GPU_RENDER_PAGES * PAGE, 0x44, 1)) return 0;
+    for (unsigned i = 0; i < A733_GPU_RENDER_PAGES; ++i) r->object_pages[i] = r->objects_extent.physical + i * PAGE;
+    r->object = (struct pvr_mips_object){r->object_pages, A733_GPU_RENDER_PAGES, A733_GPU_RENDER_OBJECTS,
+        PVR_MIPS_UNCACHED};
+    r->service = s; r->queue = q; r->firmware = g; r->owner = owner;
+    g->config.render_queue = r;
+    instance = r;
+    return 1;
+}
+unsigned a733_gpu_render_objects(struct a733_gpu_render *r, struct pvr_mips_object *out, unsigned n)
+{
+    if (r != instance || !out || !n) return 0;
+    *out = r->object;
+    return 1;
+}
+int a733_gpu_render_active(const struct a733_gpu_render *r)
+{ return atomic_load_explicit(&r->state, memory_order_acquire) == A733_GPU_RENDER_RUNNING; }
+uint64_t a733_gpu_render_wake(const struct a733_gpu_render *r, uint64_t now)
+{
+    if (!a733_gpu_render_active(r)) return UINT64_MAX;
+    /* While the GPU renders, its interrupt wakes the worker and the deadline
+     * bounds the wait. Before that, a step that waits on the firmware's
+     * acceptance of a command looks again after 1 ms, as the service's
+     * lifecycle phases do. */
+    if (r->phase == RENDER) return r->deadline;
+    return now + 1000 < r->deadline ? now + 1000 : r->deadline;
+}
+int a733_gpu_render_busy(const struct a733_gpu_render *r)
+{ return a733_gpu_render_active(r) && r->phase != RENDER; }
+
+static void finish(struct a733_gpu_render *r, unsigned result, unsigned detail, unsigned line)
+{
+    r->result.result = (uint16_t)result; r->result.detail = (uint16_t)detail;
+    r->line = line;
+    atomic_store_explicit(&r->state, result == GPU_QUEUE_OK ? A733_GPU_RENDER_DONE : A733_GPU_RENDER_FAILED,
+                          memory_order_release);
+    pvr_gpu_service_notify_clients(r->service);
+}
+/* A device fault: the service fails and the replay's memory stays retained. */
+static int fault(struct a733_gpu_render *r, unsigned detail, unsigned line)
+{
+    if (r->phase != FAILED) {
+        r->phase = FAILED; r->error = detail;
+        if (r->geometry.phase) (void)pvr_cccb_abort(&r->geometry);
+        if (r->fragment.phase) (void)pvr_cccb_abort(&r->fragment);
+        finish(r, GPU_QUEUE_FAULT, detail, line);
+    }
+    return -1;
+}
+/* A package the render path cannot use, found before any device access: the
+ * replay ends REFUSED and the device stays in service. */
+static int refuse(struct a733_gpu_render *r, unsigned detail, unsigned line)
+{
+    r->phase = DONE;
+    finish(r, GPU_QUEUE_REFUSED, detail, line);
+    return 1;
+}
+void a733_gpu_render_abort(struct a733_gpu_render *r)
+{
+    if (r && a733_gpu_render_active(r)) (void)fault(r, GPU_QUEUE_SERVICE, __LINE__);
+}
+
+int a733_gpu_render_begin(struct a733_gpu_render *r, const struct pvr_gpu_service_message *m)
+{
+    if (r != instance || !m || r->phase != IDLE ||
+        atomic_load_explicit(&r->state, memory_order_acquire) != A733_GPU_RENDER_STAGED) return 0;
+    const struct gpu_render_replay c = r->request;
+    const struct pvr_compute_queue *q = r->queue;
+    uint64_t now, deadline;
+    int ok = !c.reserved && c.package_lease < q->lease_count && c.memory_lease < q->lease_count &&
+        c.package_lease != c.memory_lease && c.package_bytes >= PVR_REPLAY_HEADER_BYTES &&
+        pvr_gpu_service_now(r->service, &now) == 1 && a733_deadline_after(now, m->request.timeout_us, &deadline);
+    const struct gpu_queue_lease_info *src = ok ? &q->lease[c.package_lease] : NULL;
+    const struct gpu_queue_lease_info *mem = ok ? &q->lease[c.memory_lease] : NULL;
+    /* The package is CPU-readable; the memory is GPU-writable and read-only
+     * to the application, so only the GPU and this kernel copy write it. */
+    ok = ok && (src->access & SS_ACCESS_READ) && c.package_bytes <= src->bytes &&
+        (mem->access & (SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_WRITE)) ==
+            (SS_ACCESS_READ | SS_ACCESS_GPU_WRITE) &&
+        page_round(c.package_bytes) <= mem->bytes &&
+        a733_gpu_identity_mapped(src->address, c.package_bytes, 0xff, 0) &&
+        a733_gpu_identity_mapped(mem->address, mem->bytes, 0xff, 1);
+    if (!ok) {
+        atomic_store_explicit(&r->state, A733_GPU_RENDER_IDLE, memory_order_release);
+        return 0;
+    }
+    r->source = src->address; r->source_bytes = c.package_bytes;
+    r->memory = mem->address; r->memory_bytes = mem->bytes;
+    r->copied = r->cleaned = 0; r->deadline = deadline; r->epoch = r->service->epoch;
+    r->result = (struct gpu_render_result){0};
+    r->phase = COPY;
+    atomic_store_explicit(&r->state, A733_GPU_RENDER_RUNNING, memory_order_release);
+    return 1;
+}
+
+/* ---- Ring access: the rings and their controls are uncached words. ---- */
+static int admitted(const struct a733_gpu_render *r)
+{
+    return r == instance && r->phase != FAILED && r->service->phase == PVR_GPU_SERVICE_READY &&
+        r->service->epoch == r->epoch && r->service->queue.phase == PVR_CCB_ACTIVE;
+}
+static int now(void *context, uint64_t *out)
+{ struct a733_gpu_render *r = context; return admitted(r) && pvr_gpu_service_now(r->service, out) == 1; }
+static int transfer(struct a733_gpu_render *r, unsigned fragment, enum pvr_cccb_region region, uint32_t offset,
+                    void *data, size_t bytes, int write)
+{
+    const size_t limit = region == PVR_CCCB_CONTROL ? PVR_CCCB_CONTROL_BYTES : RING_BYTES;
+    if (!admitted(r) || !data || !bytes || (offset & 3) || (bytes & 3) || offset > limit || bytes > limit - offset ||
+        (region != PVR_CCCB_CONTROL && region != PVR_CCCB_COMMANDS)) return 0;
+    unsigned char *base = object(r, region == PVR_CCCB_CONTROL ? (fragment ? FRAGMENT_CONTROL : GEOMETRY_CONTROL) :
+                                    (fragment ? FRAGMENT_RING : GEOMETRY_RING)) + offset;
+    /* Plain single-copy words; the ring's RELEASE barrier orders them before
+     * the write offset and the kick. */
+    for (size_t i = 0; i < bytes; i += 4) {
+        uint32_t v;
+        if (write) { memcpy(&v, (const unsigned char *)data + i, 4); __atomic_store_n((uint32_t *)(base + i), v, __ATOMIC_RELAXED); }
+        else { v = __atomic_load_n((uint32_t *)(base + i), __ATOMIC_ACQUIRE); memcpy((unsigned char *)data + i, &v, 4); }
+    }
+    return 1;
+}
+static int geometry_read(void *c, enum pvr_cccb_region g, uint32_t o, void *p, size_t n) { return transfer(c, 0, g, o, p, n, 0); }
+static int geometry_write(void *c, enum pvr_cccb_region g, uint32_t o, const void *p, size_t n) { return transfer(c, 0, g, o, (void *)p, n, 1); }
+static int fragment_read(void *c, enum pvr_cccb_region g, uint32_t o, void *p, size_t n) { return transfer(c, 1, g, o, p, n, 0); }
+static int fragment_write(void *c, enum pvr_cccb_region g, uint32_t o, const void *p, size_t n) { return transfer(c, 1, g, o, (void *)p, n, 1); }
+static int barrier(void *c, enum pvr_ccb_barrier kind)
+{ (void)kind; if (!admitted(c)) return 0; __asm__ volatile("dsb sy" ::: "memory"); return 1; }
+
+/* ---- Construction ---- */
+/* The second GPU address space: each buffer at its recorded address in the
+ * memory copy, 4 KiB pages. Every buffer bypasses the GPU's system-level
+ * cache, as every native mapping the CPU writes or reads does
+ * (platform/a733/gpu_queue.c, gpu_graphics_memory.c), because whether the
+ * firmware cleans the SLC after a fragment job is not established;
+ * drm/imagination bypasses it only for buffers Mesa marks so. Buffers Mesa
+ * marks PM_FW_PROTECT keep that protection (pvr_mmu.c, pvr_vm_map). */
+static int build(struct a733_gpu_render *r)
+{
+    const struct pvr_replay_package *p = &r->package;
+    if (!acquire(r->firmware->wb_pool, r->owner, page_round((uint64_t)p->buffers * sizeof(struct pvr_gpu_mapping)),
+                 &r->maps_lease, &r->maps_extent)) return 0;
+    struct pvr_gpu_mapping *maps = (struct pvr_gpu_mapping *)r->maps_extent.cpu;
+    for (uint32_t i = 0; i < p->buffers; ++i) {
+        struct pvr_replay_buffer b = pvr_replay_buffer_at((const void *)r->memory, i);
+        maps[i] = (struct pvr_gpu_mapping){b.address, r->memory + b.offset, page_round(b.bytes), 12,
+            PVR_GPU_VM_SLC_BYPASS | ((b.flags & 2) ? PVR_GPU_VM_FW_PROTECT : 0)};
+    }
+    if (!pvr_gpu_vm_require(maps, p->buffers, &r->requirements) || !r->requirements.table_pages) return 0;
+    /* The table pages, then their physical addresses on the pages after them. */
+    const uint64_t tables = r->requirements.table_bytes;
+    if (!acquire(r->firmware->wb_pool, r->owner, tables + page_round(8 * (uint64_t)r->requirements.table_pages),
+                 &r->table_lease, &r->table_extent)) return 0;
+    uint64_t *pages = (uint64_t *)(r->table_extent.cpu + tables);
+    for (unsigned i = 0; i < r->requirements.table_pages; ++i) pages[i] = r->table_extent.physical + i * PAGE;
+    const struct pvr_gpu_vm_tables t = {(void *)r->table_extent.cpu, tables, pages, r->requirements.table_pages};
+    return a733_gpu_vm_memory_init(&r->vm, &t, object(r, VM_CONTEXT), r->objects_extent.physical + VM_CONTEXT) &&
+        a733_gpu_vm_memory_build(&r->vm, maps, p->buffers) == A733_GPU_VM_MEMORY_OK &&
+        a733_gpu_vm_memory_publish_begin(&r->vm) == A733_GPU_VM_MEMORY_AGAIN;
+}
+/* The parameter-manager pages follow the package copy. Their page numbers
+ * fill the end of each free list (pvr_free_list_insert_pages_locked); the
+ * firmware records, the HWRT dataset and the render context name them. */
+static int records(struct a733_gpu_render *r)
+{
+    const struct pvr_replay_package *p = &r->package;
+    const struct pvr_replay_free_list *lists[] = {&p->local, &p->global};
+    const unsigned at[] = {LOCAL_LIST, GLOBAL_LIST}, id[] = {LOCAL_ID, GLOBAL_ID};
+    uint64_t page = r->pm_base;
+    for (unsigned l = 0; l < 2; ++l) {
+        uint32_t first;
+        pvr_replay_free_list(lists[l], id[l], object(r, at[l]), &first);
+        /* The list's buffer lies in the copy (pvr_replay_parse). */
+        uint32_t *entries = NULL;
+        for (uint32_t i = 0; i < p->buffers && !entries; ++i) {
+            struct pvr_replay_buffer b = pvr_replay_buffer_at((const void *)r->memory, i);
+            if (lists[l]->address >= b.address && lists[l]->address - b.address < b.bytes)
+                entries = (uint32_t *)(r->memory + b.offset + (lists[l]->address - b.address));
+        }
+        if (!entries) return 0;
+        for (uint32_t i = 0; i < lists[l]->initial; ++i, page += PAGE) entries[first + i] = (uint32_t)(page >> 12);
+    }
+    unsigned char data[2][384];
+    pvr_replay_hwrt(p, fw(HWRT_COMMON), fw(LOCAL_LIST), fw(GLOBAL_LIST), object(r, HWRT_COMMON), data);
+    memcpy(object(r, HWRT_DATA), data[0], 384); memcpy(object(r, HWRT_DATA + 384), data[1], 384);
+    /* Linux copies the recorded static state into the first geometry core's
+     * slot only (init_render_fw_objs); the second stays zero. */
+    struct pvr_render_context_config c = {.bvnc = PVR_FW_A733_BVNC, .callstack = p->callstack, .priority = 1,
+        .context_id = 2, .owner_id = (uint32_t)r->owner};
+    memcpy(c.switch_registers, p->switch_registers, sizeof(p->switch_registers));
+    const struct pvr_compute_buffer regions[PVR_RENDER_CONTEXT_REGIONS] = {
+        {object(r, CONTEXT), PVR_RENDER_CONTEXT_BYTES, fw(CONTEXT)},
+        {object(r, GEOMETRY_STATE), PVR_RENDER_GEOM_STATE_BYTES, fw(GEOMETRY_STATE)},
+        {object(r, FRAGMENT_STATE), PVR_RENDER_FRAG_STATE_BYTES, fw(FRAGMENT_STATE)},
+        {object(r, GEOMETRY_CONTROL), PVR_CCCB_CONTROL_BYTES, fw(GEOMETRY_CONTROL)},
+        {object(r, GEOMETRY_RING), RING_BYTES, fw(GEOMETRY_RING)},
+        {object(r, FRAGMENT_CONTROL), PVR_CCCB_CONTROL_BYTES, fw(FRAGMENT_CONTROL)},
+        {object(r, FRAGMENT_RING), RING_BYTES, fw(FRAGMENT_RING)},
+        {object(r, VM_CONTEXT), PVR_GPU_VM_CONTEXT_BYTES, fw(VM_CONTEXT)}};
+    if (!pvr_render_context_build(&c, regions)) return 0;
+    pvr_replay_commands(p, fw(HWRT_DATA), fw(GEOMETRY_TIMELINE), FRAME, r->geometry_command, r->partial_command,
+                        r->fragment_command);
+    pvr_put32(r->geometry_update, fw(GEOMETRY_TIMELINE)); pvr_put32(r->geometry_update + 4, FRAME);
+    pvr_put32(r->fragment_fence, fw(GEOMETRY_TIMELINE)); pvr_put32(r->fragment_fence + 4, FRAME);
+    pvr_put32(r->partial_update, fw(FRAGMENT_TIMELINE)); pvr_put32(r->partial_update + 4, 2 * FRAME - 1);
+    pvr_put32(r->fragment_update, fw(FRAGMENT_TIMELINE)); pvr_put32(r->fragment_update + 4, 2 * FRAME);
+    __atomic_store_n((uint32_t *)object(r, GEOMETRY_TIMELINE), 0, __ATOMIC_RELAXED);
+    __atomic_store_n((uint32_t *)object(r, FRAGMENT_TIMELINE), 0, __ATOMIC_RELAXED);
+    __asm__ volatile("dsb sy" ::: "memory");
+    return 1;
+}
+
+int a733_gpu_render_poll(struct a733_gpu_render *r)
+{
+    if (r != instance || !a733_gpu_render_active(r)) return 0;
+    if (r->phase == FAILED) return -1;
+    uint64_t t;
+    if (!admitted(r) || pvr_gpu_service_now(r->service, &t) != 1) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+    /* Completion that the GPU reached by the deadline counts, as a job's does. */
+    if (t >= r->deadline && r->phase != RENDER) return fault(r, GPU_QUEUE_HANG, __LINE__);
+    switch (r->phase) {
+    case COPY: {
+        uint64_t n = r->source_bytes - r->copied;
+        if (n > STEP_BYTES) n = STEP_BYTES;
+        memcpy((void *)(r->memory + r->copied), (const void *)(r->source + r->copied), n);
+        if ((r->copied += n) < r->source_bytes) return 1;
+        /* Parse the copy, which only this kernel and the GPU write. */
+        if (!pvr_replay_parse((const void *)r->memory, r->source_bytes, &r->package))
+            return refuse(r, GPU_QUEUE_PROGRAM, __LINE__);
+        r->pm_pages = (uint64_t)r->package.global.initial + r->package.local.initial;
+        r->pm_base = r->memory + page_round(r->source_bytes);
+        if (r->pm_pages * PAGE > r->memory + r->memory_bytes - r->pm_base)
+            return refuse(r, GPU_QUEUE_RANGE, __LINE__);
+        const struct pvr_replay_buffer image = pvr_replay_buffer_at((const void *)r->memory, r->package.image_buffer);
+        r->result.image = r->memory + image.offset + r->package.image_offset;
+        r->result.width = r->package.width; r->result.height = r->package.height;
+        r->result.row_pitch = r->package.row_pitch;
+        r->phase = BUILD;
+        return 1;
+    }
+    case BUILD:
+        if (!build(r)) return fault(r, GPU_QUEUE_MAINTENANCE, __LINE__);
+        r->phase = PUBLISH;
+        return 1;
+    case PUBLISH: {
+        enum a733_gpu_vm_memory_result v = a733_gpu_vm_memory_poll(&r->vm);
+        if (v == A733_GPU_VM_MEMORY_OK) r->phase = RECORDS;
+        else if (v != A733_GPU_VM_MEMORY_AGAIN) return fault(r, GPU_QUEUE_MAINTENANCE, __LINE__);
+        return 1;
+    }
+    case RECORDS:
+        if (!records(r)) return fault(r, GPU_QUEUE_PROGRAM, __LINE__);
+        r->phase = CLEAN;
+        return 1;
+    case CLEAN: {
+        /* The copy with its free-list entries reaches memory before the GPU
+         * reads it. The PM pages were cleaned with the lease at context
+         * creation and the CPU has not written them since. */
+        const uint64_t total = page_round(r->source_bytes);
+        uint64_t n = total - r->cleaned;
+        if (n > STEP_BYTES) n = STEP_BYTES;
+        if (!aarch64_device_cache(AARCH64_CACHE_CLEAN, r->memory + r->cleaned, n))
+            return fault(r, GPU_QUEUE_MAINTENANCE, __LINE__);
+        if ((r->cleaned += n) < total) return 1;
+        /* drm/imagination flushes the MMU caches before a job whose mappings
+         * changed (pvr_job.c, pvr_mmu_flush_exec). */
+        if (pvr_gpu_service_mmu_flush(r->service, 1, r->deadline) < 0) return fault(r, GPU_QUEUE_MAINTENANCE, __LINE__);
+        r->phase = FLUSH;
+        return 1;
+    }
+    case FLUSH: {
+        const int f = pvr_gpu_service_mmu_flush(r->service, 0, r->deadline);
+        if (f < 0) return fault(r, GPU_QUEUE_MAINTENANCE, __LINE__);
+        if (!f) return 0;
+        const struct pvr_cccb_ops g = {now, geometry_read, geometry_write, barrier};
+        const struct pvr_cccb_ops f2 = {now, fragment_read, fragment_write, barrier};
+        if (!pvr_cccb_init(&r->geometry, &g, r, &r->service->queue, RING_BYTES, fw(CONTEXT), r->deadline) ||
+            !pvr_cccb_init(&r->fragment, &f2, r, &r->service->queue, RING_BYTES, fw(CONTEXT) + 152, r->deadline))
+            return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+        r->phase = FORMAT_GEOMETRY;
+        return 1;
+    }
+    case FORMAT_GEOMETRY:
+    case FORMAT_FRAGMENT: {
+        enum pvr_cccb_result c = pvr_cccb_poll(r->phase == FORMAT_GEOMETRY ? &r->geometry : &r->fragment);
+        if (c == PVR_CCCB_FAULT || c == PVR_CCCB_INVALID) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+        if (c == PVR_CCCB_OK) ++r->phase;
+        return 1;
+    }
+    case SUBMIT:
+        if (!r->pair.phase) {
+            /* Geometry with its timeline update; on the fragment ring the
+             * partial-render fence on geometry, the partial-render command
+             * and its update; one combined kick starts both
+             * (pvr_queue.c, pvr_render_service.c). */
+            const struct pvr_cccb_command geometry[] = {
+                {PVR_CCB_MAGIC | PVR_CCCB_TASK | 201, PVR_REPLAY_GEOMETRY_BYTES, FRAME, FRAME, r->geometry_command},
+                {PVR_CCB_MAGIC | 213, 8, 0, 0, r->geometry_update}};
+            const struct pvr_cccb_command partial[] = {
+                {PVR_CCB_MAGIC | 215, 8, 0, 0, r->fragment_fence},
+                {PVR_CCB_MAGIC | PVR_CCCB_TASK | 204, PVR_REPLAY_FRAGMENT_BYTES, FRAME, FRAME, r->partial_command},
+                {PVR_CCB_MAGIC | 213, 8, 0, 0, r->partial_update}};
+            const uint32_t cleanup = fw(HWRT_DATA) + 320;
+            if (!pvr_cccb_pair_begin(&r->pair, &r->geometry, &r->fragment, geometry, 2, partial, 3, &cleanup, 1,
+                                     NULL, 0, r->deadline)) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+            r->kicked = t;
+            return 1;
+        }
+        /* fall through */
+    case TAIL: {
+        const int p = pvr_cccb_pair_poll(&r->pair);
+        if (p < 0) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+        if (!p) return 0;
+        if (r->phase == TAIL) { r->phase = RENDER; return 1; }
+        const struct pvr_cccb_command fragment[] = {
+            {PVR_CCB_MAGIC | PVR_CCCB_TASK | 203, PVR_REPLAY_FRAGMENT_BYTES, FRAME, FRAME, r->fragment_command},
+            {PVR_CCB_MAGIC | 213, 8, 0, 0, r->fragment_update}};
+        const uint32_t cleanup = fw(HWRT_DATA) + 320;
+        if (!pvr_cccb_pair_fragment_tail_begin(&r->pair, fragment, 2, &cleanup, 1, r->deadline))
+            return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+        r->phase = TAIL;
+        return 1;
+    }
+    case RENDER: {
+        /* The dependent fragment timeline first; the acquire orders the
+         * geometry read after it. */
+        const uint32_t b = __atomic_load_n((uint32_t *)object(r, FRAGMENT_TIMELINE), __ATOMIC_ACQUIRE);
+        const uint32_t a = __atomic_load_n((uint32_t *)object(r, GEOMETRY_TIMELINE), __ATOMIC_ACQUIRE);
+        r->result.geometry_timeline = a; r->result.fragment_timeline = b;
+        if (a > FRAME || b > 2 * FRAME || (b + 1) / 2 > a) return fault(r, GPU_QUEUE_TIMELINE, __LINE__);
+        if (a == FRAME && b == 2 * FRAME) {
+            const uint64_t span = t - r->kicked;
+            r->result.kick_to_done_us = span > UINT32_MAX ? UINT32_MAX : (uint32_t)span;
+            r->phase = INVALIDATE;
+            return 1;
+        }
+        if (t >= r->deadline) return fault(r, GPU_QUEUE_HANG, __LINE__);
+        return 0;
+    }
+    case INVALIDATE: {
+        /* The GPU wrote the image to memory past the CPU caches; drop any
+         * line the CPU holds before the application reads it. */
+        const uint64_t bytes = (uint64_t)r->package.row_pitch * r->package.height;
+        if (!aarch64_device_cache(AARCH64_CACHE_INVALIDATE, r->result.image & ~(uint64_t)63,
+                                  ((r->result.image & 63) + bytes + 63) & ~(uint64_t)63))
+            return fault(r, GPU_QUEUE_MAINTENANCE, __LINE__);
+        r->result.partial_renders = r->service->statistics[0];
+        r->phase = DONE;
+        finish(r, GPU_QUEUE_OK, GPU_QUEUE_NO_DETAIL, __LINE__);
+        return 1;
+    }
+    default:
+        return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+    }
+}
+
+/* ---- Application call ---- */
+int gpu_render_replay(struct gpu_queue_context c, const struct gpu_render_replay *request, uint32_t ticks,
+                      struct gpu_render_result *out)
+{
+    struct a733_gpu_render *r = instance;
+    if (!r || !request || !out || ticks == GPU_QUEUE_WAIT_FOREVER ||
+        xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) return GPU_QUEUE_REFUSED;
+    struct pvr_compute_queue *q = r->queue;
+    struct pvr_gpu_service *s = r->service;
+    if (c.client || c.generation != q->generation || atomic_load(&q->create_done) != 1 ||
+        xTaskGetCurrentTaskHandle() != s->clients[0].task) return GPU_QUEUE_REFUSED;
+    const uint64_t until = sunstone_deadline_now_us() + (uint64_t)ticks * 1000000u / configTICK_RATE_HZ;
+    unsigned state = atomic_load_explicit(&r->state, memory_order_acquire);
+    if (state == A733_GPU_RENDER_IDLE) {
+        if (request->reserved || !request->job_us || request->job_us > INT64_MAX) return GPU_QUEUE_REFUSED;
+        r->request = *request;
+        atomic_store_explicit(&r->state, A733_GPU_RENDER_STAGED, memory_order_release);
+        const struct pvr_gpu_service_request m = {PVR_GPU_SERVICE_RENDER_REPLAY, request->job_us};
+        if (!pvr_gpu_service_send_epoch(s, atomic_load_explicit(&s->published_epoch, memory_order_acquire), &m, 0,
+                                        &r->ticket)) {
+            atomic_store_explicit(&r->state, A733_GPU_RENDER_IDLE, memory_order_release);
+            return GPU_QUEUE_BUSY;
+        }
+    }
+    if (r->ticket) {
+        /* The reply admits the request or refuses it; the worker sets the
+         * state before replying. A call that timed out here collects it in
+         * the next call. */
+        struct pvr_gpu_service_reply reply;
+        for (;;) {
+            const uint64_t sequence = pvr_gpu_service_event_sequence(s);
+            if (pvr_gpu_service_collect(s, r->ticket, &reply, 0)) break;
+            if (sunstone_deadline_now_us() >= until) return GPU_QUEUE_TIMEOUT;
+            if (pvr_gpu_service_wait_event(s, sequence, until) == SUNSTONE_DEADLINE_ERROR) return GPU_QUEUE_FAULT;
+        }
+        r->ticket = 0;
+        /* A refused request never reached RUNNING: begin either did not run
+         * or put the state back itself. */
+        if (reply.result != PVR_GPU_SERVICE_OK) {
+            unsigned staged = A733_GPU_RENDER_STAGED;
+            (void)atomic_compare_exchange_strong(&r->state, &staged, A733_GPU_RENDER_IDLE);
+        }
+        if (reply.result != PVR_GPU_SERVICE_OK)
+            return reply.result == PVR_GPU_SERVICE_FAULT ? GPU_QUEUE_FAULT :
+                reply.result == PVR_GPU_SERVICE_BUSY ? GPU_QUEUE_BUSY : GPU_QUEUE_REFUSED;
+    }
+    for (;;) {
+        const uint64_t sequence = pvr_gpu_service_event_sequence(s);
+        state = atomic_load_explicit(&r->state, memory_order_acquire);
+        if (state == A733_GPU_RENDER_DONE || state == A733_GPU_RENDER_FAILED) break;
+        if (sunstone_deadline_now_us() >= until) return GPU_QUEUE_TIMEOUT;
+        if (pvr_gpu_service_wait_event(s, sequence, until) == SUNSTONE_DEADLINE_ERROR) return GPU_QUEUE_FAULT;
+    }
+    *out = r->result;
+    return out->result;
+}
