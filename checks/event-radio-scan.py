@@ -43,7 +43,8 @@ def main():
         ('publish_state', 'os_radio_scan_step', 'ss_radio_status'))
     runtime_unit = runtime[runtime.index('struct os_waiter {'):runtime.index('static atomic_uint main_wake_pending;')] + '\n'.join(function(runtime, name) for name in
         ('os_wake', 'os_application_wake_main', 'os_wait_begin', 'os_wait_end',
-         'application_wait_until_unless', 'application_wait_until', 'ss_wait_until', 'ss_usb_wait'))
+         'application_wait_condition', 'application_wait_until',
+         'ss_wait_until', 'ss_usb_wait'))
     def build(where, radio_app=app, radio_producer=producer_unit, os_wait=runtime_unit):
         where.mkdir(parents=True, exist_ok=True)
         (where/'event-radio-producer.h').write_text(radio_producer)
@@ -66,8 +67,8 @@ def main():
             'if(application_wait_until(now+(wait_us?wait_us:1))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);',
             'ss_wait_until(now+(wait_us?wait_us:1));'), 10),
         ('private-cap-added', app, producer_unit, runtime_unit.replace(
-            'static int application_wait_until_unless(uint64_t until,int (*unless)(void))\n{',
-            'static int application_wait_until_unless(uint64_t until,int (*unless)(void))\n{\n'
+            'static int application_wait_condition(uint64_t until,int (*ready)(void *),void *context)\n{',
+            'static int application_wait_condition(uint64_t until,int (*ready)(void *),void *context)\n{\n'
             '    if(atomic_load(&finish_by)&&until>atomic_load(&finish_by))until=atomic_load(&finish_by);'), 7),
         ('past-deadline-fails', app, producer_unit, runtime_unit.replace(
             'if(limit&&until>limit)until=limit;', 'if(until<=a733_smp_counter()/24)ss_fail(0x757);\n    if(limit&&until>limit)until=limit;'), 16),

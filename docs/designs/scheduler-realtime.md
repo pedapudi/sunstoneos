@@ -565,3 +565,14 @@ notification index zero. Registered tasks must not be deleted. The caller rechec
 its device predicate after every result, including expiry. Overshoot distributions,
 burst expiry, cancellation and cross-core delivery are unmeasured, and the
 scheduler tick rate does not satisfy this requirement.
+
+### Application workers use the local deadline heap without a slot
+
+The application main task keeps a slot that the supervisor reads to verify a
+wait. A worker can wait without registering a slot. On CPUs 1–7 the worker
+uses the same kernel timer wait as the main task, with the application's
+deadline notification index. This path also serves the GPU peer and SSH stream
+waits. When the kernel declines the local wait on CPU0, the worker waits on
+that notification with a timeout rounded up past its deadline. A precise wait
+moves with the task if the scheduler migrates it. Application event waits
+publish the waiter before rechecking the event predicate.

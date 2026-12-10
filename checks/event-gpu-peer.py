@@ -42,6 +42,7 @@ def load(path):
 
 def run(path, case, ready_index=None, completion_index=None, own=False):
     image = load(path)
+    shared_wait = 'sunstone_deadline_task_wait_until' in image.symbols
     u = machine()
     u.mem_map(0x41000000, 0x2000000)
     u.mem_map(0x80000000, 0x40000)
@@ -166,6 +167,9 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
             ret(int(own))
         elif name in ('ulTaskGenericNotifyTake', 'ss_kernel_notify_take_until'):
             # The kernel's precise wait (index, key) returns 1 when notified; a zero-tick take drains.
+            if name == 'ss_kernel_notify_take_until' and not own:
+                ret()
+                return
             if name == 'ulTaskGenericNotifyTake' and not args[2]:
                 ret()
                 return
@@ -219,7 +223,8 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
                queue, 0x80025000, 0)
         assert u.reg_read(UC_ARM64_REG_PC) == 0x80000000 and state['publisher_index'] is not None
     elif case == 'direct-peer-irq':
-        assert invoke('sunstone_deadline_register') == 1
+        if not shared_wait:
+            assert invoke('sunstone_deadline_register') == 1
         result = invoke('direct_wait_until', queue, 1 | 1 << 32, 0x80023000, 4001100, 0, 0,
                         unit='/drivers/gpu/gpu_queue.c')
         assert result == 0, (case, result, state)
@@ -229,6 +234,8 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
         state['primary_peer_check_11'] = int(state['now'] >= 4001000)
         assert not state['primary_peer_check_11'], (case, 'check11 peer timeout after successful collection', state)
         assert state['wait_indices'] == [completion_index], (case, state)
+    if shared_wait and case in ('startup-before-arm', 'startup-during-arm', 'direct-peer-irq'):
+        assert not state['task_local'], (case, 'peer claimed a deadline slot', state)
     return {'case': case, **state}
 
 
