@@ -2,9 +2,9 @@
  * acquiring a reference need the task mutex. A reader with a reference copies
  * atomic words under the sole publisher's sequence count. */
 #include "sunstone_obs_owner.h"
+#include "os_obs_memory.h"
 #include <errno.h>
 #include <stdatomic.h>
-#include <stdlib.h>
 #include <string.h>
 
 extern void os_obs_directory_lock(void);
@@ -163,7 +163,7 @@ static int make_schema(struct ss_obs_object *o, const struct ss_obs_schema *def)
     size_t bytes = fields_end;
     if (!add_bytes(&bytes, labels_bytes, 1) || !add_bytes(&bytes, text_bytes, 1) ||
         !add_bytes(&row_bytes, (0u - row_bytes) % sizeof(uint64_t), 1)) return -EOVERFLOW;
-    struct ss_obs_schema_info *s = malloc(bytes);
+    struct ss_obs_schema_info *s = os_obs_alloc(bytes);
     if (!s) return -ENOMEM;
     o->schema = s;
     o->schema_bytes = bytes;
@@ -190,11 +190,11 @@ static int make_schema(struct ss_obs_object *o, const struct ss_obs_schema *def)
 static void destroy(struct ss_obs_object *o)
 {
     if (o->release) o->release(o->ctx);
-    free(o->scratch);
-    free(o->words);
-    free(o->schema);
-    free(o->path);
-    free(o);
+    os_obs_free(o->scratch);
+    os_obs_free(o->words);
+    os_obs_free(o->schema);
+    os_obs_free(o->path);
+    os_obs_free(o);
 }
 
 static void put(struct ss_obs_object *o)
@@ -281,7 +281,7 @@ static int insertion_lock(void)
         os_obs_directory_unlock();
         if (old > SIZE_MAX / sizeof(*directory.entries) / 2) return -EOVERFLOW;
         size_t cap = old ? old * 2 : 1;
-        struct ss_obs_object **entries = malloc(cap * sizeof(*entries));
+        struct ss_obs_object **entries = os_obs_alloc(cap * sizeof(*entries));
         if (!entries) return -ENOMEM;
         os_obs_directory_lock();
         if (directory.capacity == old) {
@@ -290,10 +290,10 @@ static int insertion_lock(void)
             directory.entries = entries;
             directory.capacity = cap;
             os_obs_directory_unlock();
-            free(previous);
+            os_obs_free(previous);
         } else {
             os_obs_directory_unlock();
-            free(entries);
+            os_obs_free(entries);
         }
     }
 }
@@ -314,7 +314,7 @@ static int register_object(const struct ss_obs_def *def, bool application, struc
 {
     if (!writer || writer->id || !def || !valid_path(def->path, true) || !strchr(def->path, '/')) return -EINVAL;
     os_obs_drain_retired();
-    struct ss_obs_object *o = calloc(1, sizeof(*o));
+    struct ss_obs_object *o = os_obs_calloc(1, sizeof(*o));
     if (!o) return -ENOMEM;
     int error = make_schema(o, &def->schema);
     if (error) goto fail;
@@ -324,15 +324,15 @@ static int register_object(const struct ss_obs_def *def, bool application, struc
         error = -EOVERFLOW;
         goto fail;
     }
-    o->path = malloc(bytes);
+    o->path = os_obs_alloc(bytes);
     if (!o->path) { error = -ENOMEM; goto fail; }
     memcpy(o->path, def->path, n + 1);
     o->read = def->read;
     if (!o->read) {
         size_t words = o->row_bytes / sizeof(uint64_t);
         _Static_assert(sizeof(*o->words) == sizeof(uint64_t), "atomic snapshot word geometry");
-        o->words = malloc(o->row_bytes);
-        o->scratch = calloc(1, o->row_bytes);
+        o->words = os_obs_alloc(o->row_bytes);
+        o->scratch = os_obs_calloc(1, o->row_bytes);
         if (!o->words || !o->scratch) { error = -ENOMEM; goto fail; }
         for (size_t i = 0; i < words; ++i) atomic_init(&o->words[i], 0);
     }
@@ -379,7 +379,7 @@ int ss_app_obs_register(const char *instance, const struct ss_obs_schema *schema
     if (!valid_component(app, strlen(app)) || !schema || !valid_path(instance, false)) return -EINVAL;
     size_t bytes = sizeof("app//");
     if (!add_bytes(&bytes, strlen(app), 1) || !add_bytes(&bytes, strlen(instance), 1)) return -EOVERFLOW;
-    char *path = malloc(bytes);
+    char *path = os_obs_alloc(bytes);
     if (!path) return -ENOMEM;
     strcpy(path, "app/");
     strcat(path, app);
@@ -387,7 +387,7 @@ int ss_app_obs_register(const char *instance, const struct ss_obs_schema *schema
     strcat(path, instance);
     struct ss_obs_def def = { .path = path, .schema = *schema };
     int error = register_object(&def, true, writer);
-    free(path);
+    os_obs_free(path);
     return error;
 }
 
