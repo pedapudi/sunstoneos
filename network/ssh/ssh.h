@@ -128,6 +128,9 @@ uint64_t ssh_conn_poll(struct ssh_conn *c, uint64_t now_us);
 void ssh_conn_eof(struct ssh_conn *c, uint64_t now_us);
 /* True when the connection has ended: send what ssh_conn_output still gives, then close the socket. */
 bool ssh_conn_done(const struct ssh_conn *c);
+/* Packets received and sent: the sequence numbers, which strict key exchange (OpenSSH PROTOCOL 1.10, which OpenSSH
+ * clients negotiate) restarts at each NEWKEYS, so the counts run from the last key exchange. */
+void ssh_conn_packets(const struct ssh_conn *c, uint32_t *received, uint32_t *sent);
 /* Why it ended: an SSH disconnect reason (RFC 4253 11.1), or 0 for an orderly end. */
 unsigned ssh_conn_reason(const struct ssh_conn *c);
 

@@ -14,7 +14,11 @@ and no address reaches known_hosts. Then:
 2. exec requests: echo (status 0 and its output, with the negotiated key exchange read from ssh -v), an unknown command
    (status 127), exit 5 (status 5), each timed from the ssh process's start to its exit, which includes the TCP
    connection, key exchange and authentication;
-3. 1 MiB of random bytes through cat, compared byte for byte.
+3. 1 MiB of random bytes through cat, compared byte for byte;
+4. profiled cat transfers of 1 and 8 MiB: the host samples the TCP state of its ssh socket each 10 ms (ss -ti: round trip,
+   congestion window, the board's advertised window, time limited by that window, retransmissions) and records when
+   input is taken and output arrives; then the board's stats command reports where the service's time went in that
+   connection (apps/os/ssh.c struct conn_stats).
 
 The output holds results, counts and durations only: no address, name or MAC. The board's address is replaced in any
 text the tool keeps.
@@ -28,6 +32,7 @@ import select
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -39,6 +44,15 @@ MAGIC = b'sunstone-ssh'
 ANNOUNCE_BYTES = len(MAGIC) + 8 + 2 + 32
 ALIAS = 'sunstone-board'
 CAT_BYTES = 1 << 20
+SAMPLE_S = 0.01
+LONG_GAP_MS = 10.0  # as the board's SSH_LONG_WAIT_TICKS: a stall at a Wi-Fi round trip
+# ss -ti fields kept from each sample; the rest (addresses among them) are dropped.
+SS_FIELDS = ('rtt', 'minrtt', 'ato', 'mss', 'cwnd', 'ssthresh', 'snd_wnd', 'rcv_wnd', 'unacked', 'retrans', 'lost',
+             'bytes_retrans', 'reordering', 'reord_seen', 'dsack_dups', 'bytes_acked', 'bytes_received', 'busy',
+             'rwnd_limited', 'sndbuf_limited', 'delivery_rate', 'rcv_rtt', 'rcv_space', 'notsent', 'app_limited')
+# The profiled transfers: 1 MiB as the cat check, and 8 MiB, long enough that the congestion window's start is a small
+# part of it.
+PROFILE_BYTES = (1 << 20, 8 << 20)
 
 
 def discover(entry, wait_s):
@@ -80,6 +94,56 @@ class Board:
                      '-o', 'StrictHostKeyChecking=yes', '-o', 'HostKeyAlias=' + ALIAS, '-o', 'IdentitiesOnly=yes',
                      '-o', 'BatchMode=yes', '-o', 'WarnWeakCrypto=no', '-o', 'ConnectTimeout=10',
                      '-i', str(key), '-p', str(port), 'board@' + address]
+
+    def profile(self, data):
+        """cat with the host's view of the transfer: TCP samples and the times input is taken and output arrives."""
+        proc = subprocess.Popen([*self.base, 'cat'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+        start = time.monotonic()
+        taken, arrived, samples, received = [], [], [], bytearray()
+
+        def ms():
+            return round((time.monotonic() - start) * 1000, 2)
+
+        def writer():
+            try:
+                for i in range(0, len(data), 1 << 16):
+                    proc.stdin.write(data[i:i + (1 << 16)])
+                    proc.stdin.flush()
+                    taken.append((ms(), i + min(1 << 16, len(data) - i)))
+            finally:
+                proc.stdin.close()
+
+        def reader():
+            while chunk := os.read(proc.stdout.fileno(), 1 << 16):
+                received.extend(chunk)
+                arrived.append((ms(), len(received)))
+
+        def sampler():
+            port = self.base[self.base.index('-p') + 1]
+            while proc.poll() is None:
+                out = subprocess.run(['ss', '-tinH', 'dst', self.address, 'dport', '=', ':' + port],
+                                     capture_output=True, text=True).stdout
+                sample = {'ms': ms()}
+                tokens = out.split()
+                for i, token in enumerate(tokens):
+                    key, _, value = token.partition(':')
+                    if key == 'delivery_rate' and i + 1 < len(tokens):
+                        value = tokens[i + 1]  # the one field ss prints as "name value"
+                    if key in SS_FIELDS:
+                        sample[key] = value or True
+                if len(sample) > 1:
+                    samples.append(sample)
+                time.sleep(SAMPLE_S)
+
+        threads = [threading.Thread(target=f, daemon=True) for f in (writer, reader, sampler)]
+        for t in threads:
+            t.start()
+        stderr = proc.stderr.read()
+        proc.wait(timeout=60)
+        for t in threads:
+            t.join(timeout=5)
+        return proc.returncode, bytes(received), self.clean(stderr), taken, arrived, samples, ms()
 
     def clean(self, data):
         text = data.decode(errors='replace') if isinstance(data, bytes) else data
@@ -153,6 +217,43 @@ def tests(board, check, result):
     result['cat_seconds'] = round(took, 3)
     result['cat_mbit_s'] = round(len(data) * 8 / took / 1e6, 2)
 
+    result['profile'], details = [], []
+    for size in PROFILE_BYTES:
+        data = os.urandom(size)
+        code, out, err, taken, arrived, samples, total_ms = board.profile(data)
+        r, _ = board.run(['stats'])
+        stats = parse_stats(r.stdout.decode(errors='replace'))
+        details.append(code == 0 and out == data and stats.get('bytes-in', 0) > size and stats.get('bytes-out', 0) > size)
+        result['profile'].append({'bytes': size, 'status': code, 'intact': out == data, 'total_ms': total_ms,
+                                  'input_taken': summary(taken), 'output_arrived': summary(arrived),
+                                  'tcp_samples': samples, 'board': stats, 'stderr': err[-400:]})
+    check('the profiled transfers arrive intact and stats reports them', all(details), repr(details))
+
+
+def summary(points):
+    """The span from the first point to the last, its rate, and the gaps of LONG_GAP_MS or more between points."""
+    if len(points) < 2:
+        return {'points': len(points)}
+    gaps = [b[0] - a[0] for a, b in zip(points, points[1:]) if b[0] - a[0] >= LONG_GAP_MS]
+    span = points[-1][0] - points[0][0]
+    return {'first_ms': points[0][0], 'last_ms': points[-1][0], 'bytes': points[-1][1], 'points': len(points),
+            'mbit_s': round((points[-1][1] - points[0][1]) * 8 / span / 1000, 2) if span else None,
+            'long_gaps': len(gaps), 'long_gap_ms': round(sum(gaps), 2), 'longest_gap_ms': max(gaps, default=0),
+            'timeline': points}
+
+
+def parse_stats(text):
+    """The stats command's lines (apps/os/ssh.c stats_cmd): name-value pairs, each stage's under its name."""
+    stats = {}
+    for line in text.splitlines():
+        words = line.split()
+        prefix = '' if words and words[0] == 'us' else (words[0] + '.' if words else '')
+        words = words if not prefix else words[1:]
+        for key, value in zip(words[::2], words[1::2]):
+            if value.isdigit():
+                stats[prefix + key] = int(value)
+    return stats
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -167,7 +268,7 @@ def main():
         serve(a.entry, a.key, a.wait, result)
     except (OSError, TimeoutError) as error:
         result['error'] = type(error).__name__ + ': ' + str(error)
-    result['passed'] = 'error' not in result and len(result['checks']) == 9 and \
+    result['passed'] = 'error' not in result and len(result['checks']) == 10 and \
         all(c['passed'] for c in result['checks'])
     tmp = a.out + '.part'
     with open(tmp, 'w') as f:

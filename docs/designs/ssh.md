@@ -303,8 +303,10 @@ reach the client as channel data and `exit-status` (RFC 4254 section 6.10).
 - **Built-in commands** run in the SSH task on the service core. Each is a step function: it runs until it has
   written what the channel's window allows or has nothing more to do, and is called again when the window opens, input
   arrives or its deadline passes. The SSH task never blocks in a command. The first set reads state only: `help`,
-  `uptime`, `net` (the network task's counters and each connection's `stcp_info`), `load` (core time per task,
-  `include/core_load.h`), and `exit`. File commands (`ls`, `cat`, `rm`, `mv`, `mkdir`) come with storage in stage 5.
+  `uptime`, `stats` (where the previous connection's time went: the engine's input with decryption, its commands with
+  encryption, the copy to the socket, and the service's waits for input and for socket room, with the count of waits
+  of 10 ms or more; `apps/os/ssh.c` `struct conn_stats`), `net` (the network task's counters and each connection's
+  `stcp_info`), `load` (core time per task, `include/core_load.h`), and `exit`. File commands (`ls`, `cat`, `rm`, `mv`, `mkdir`) come with storage in stage 5.
 - **Application commands** run in the application's own task, on its cores. Their channel is a pair of rings with the
   socket protocol of `network/sockring.h`: the SSH task is the kernel side and the application's task the other. An
   application command therefore reads and writes the channel as it would a stream socket, and the SSH task never runs

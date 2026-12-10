@@ -9,6 +9,7 @@
 #include "sunstone_deadline.h"
 #include "a733_smp_placement.h"
 #include "sockring.h"
+#include "boot.h"
 #include "ssh.h"
 #include "ssh_drbg.h"
 #include <stdatomic.h>
@@ -34,6 +35,18 @@ void sunstone_net_memory_release(void *memory);
 /* The announce socket's rings: one datagram and its record header fit many times over. */
 #define SSH_ANNOUNCE_RING 4096u
 
+/* Where a connection's time goes, in counter ticks (A733_SMP_COUNTER_HZ): the engine's input (decryption and the
+ * messages), its poll (the commands, with encryption of their output), the copy of its output to the socket, and the
+ * service's waits, split by what it waited for. The stats command prints them for the previous connection. */
+enum { ST_INPUT, ST_POLL, ST_COPY, ST_WAIT_INPUT, ST_WAIT_ROOM, ST_STAGES };
+#define SSH_LONG_WAIT_TICKS (A733_SMP_COUNTER_HZ/100u) /* 10 ms: a wait this long is a stall at a Wi-Fi round trip */
+struct conn_stats {
+    uint64_t ticks[ST_STAGES],waits[ST_STAGES],long_waits[ST_STAGES],longest[ST_STAGES];
+    uint64_t first,last;            /* the first received byte taken and the last byte sent */
+    uint64_t in_bytes,out_bytes,passes;
+    uint32_t packets_in,packets_out;
+};
+
 struct conn {
     struct conn *next;
     struct ssh_conn *ssh;
@@ -42,6 +55,8 @@ struct conn {
     struct sunstone_net_call close;
     bool eof, closing;
     bool held;      /* Received bytes wait that the engine cannot take until its output leaves. */
+    unsigned waiting;   /* the stage the service's next wait counts in: ST_WAIT_INPUT, ST_WAIT_ROOM, or 0 */
+    struct conn_stats stats;
 };
 
 static struct {
@@ -63,6 +78,7 @@ static struct {
     uint8_t announce[SS_SSH_ANNOUNCE_BYTES];
     struct ssh_server *server;
     struct conn *conns;
+    struct conn_stats last;         /* the previous connection's, for the stats command */
 } ssh;
 
 static TaskHandle_t owner;
@@ -146,6 +162,41 @@ static void statistics(uint8_t out[24])
 
 static void kernel_call(void *ctx){sunstone_net_call_notify(ctx);}
 
+/* The stats command: the previous connection's struct conn_stats, one stage per line, times in microseconds. */
+static char *put_text(char *p,const char *s){while(*s)*p++=*s++;return p;}
+static char *put_u64(char *p,uint64_t v)
+{
+    char d[20];unsigned n=0;
+    do{d[n++]=(char)('0'+v%10u);v/=10u;}while(v);
+    while(n)*p++=d[--n];
+    return p;
+}
+static uint64_t ticks_us(uint64_t t){return t/(A733_SMP_COUNTER_HZ/1000000u);}
+static int stats_cmd(struct ssh_cmd *cmd)
+{
+    static const char *const names[ST_STAGES]={"input","poll","copy","wait-input","wait-room"};
+    const struct conn_stats *st=&ssh.last;
+    char text[640],*p=text;
+    p=put_text(p,"us ");p=put_u64(p,ticks_us(st->last-st->first));
+    p=put_text(p," bytes-in ");p=put_u64(p,st->in_bytes);p=put_text(p," bytes-out ");p=put_u64(p,st->out_bytes);
+    p=put_text(p," packets-in ");p=put_u64(p,st->packets_in);p=put_text(p," packets-out ");p=put_u64(p,st->packets_out);
+    p=put_text(p," passes ");p=put_u64(p,st->passes);p=put_text(p,"\n");
+    for(unsigned i=0;i<ST_STAGES;++i){
+        p=put_text(p,names[i]);p=put_text(p," us ");p=put_u64(p,ticks_us(st->ticks[i]));
+        if(i>=ST_WAIT_INPUT){
+            p=put_text(p," waits ");p=put_u64(p,st->waits[i]);p=put_text(p," over-10ms ");p=put_u64(p,st->long_waits[i]);
+            p=put_text(p," longest-us ");p=put_u64(p,ticks_us(st->longest[i]));
+        }
+        p=put_text(p,"\n");
+    }
+    const size_t n=(size_t)(p-text);
+    if(ssh_cmd_room(cmd)<n)return SSH_CMD_MORE;
+    return ssh_cmd_write(cmd,text,n)==n?0:1;
+}
+static const struct ssh_command commands[]={
+    {"stats","where the previous connection's time went",stats_cmd,NULL},
+};
+
 /* The first seed: the TRNG's bytes with the jitter digest as entropy input, the statistics as the nonce. */
 static bool seed_first(void)
 {
@@ -167,20 +218,27 @@ static void reseed(void)
 static uint64_t service(struct conn *k)
 {
     uint64_t next=UINT64_MAX;
+    struct conn_stats *st=&k->stats;
     for(bool moved=true;moved;){
-        moved=false;
+        moved=false;++st->passes;
         const uint64_t t=now_us();
         const uint8_t *p1,*p2;size_t n1,n2;
         k->held=false;
+        uint64_t c0=a733_smp_counter();
         if(ss_sock_rx_peek(&k->ring,&p1,&n1,&p2,&n2)){
             size_t used=ssh_conn_input(k->ssh,p1,n1,t);
             if(used==n1&&n2)used+=ssh_conn_input(k->ssh,p2,n2,t);
-            if(used){ss_sock_rx_consume(&k->ring,used);moved=true;}
-            else k->held=true;
+            if(used){
+                ss_sock_rx_consume(&k->ring,used);moved=true;
+                if(!st->in_bytes)st->first=c0;
+                st->in_bytes+=used;
+            }else k->held=true;
         }else if(!k->eof&&(ss_sock_status(&k->ring)&(SS_ST_EOF|SS_ST_ERROR))){
             k->eof=true;ssh_conn_eof(k->ssh,t);moved=true;
         }
+        uint64_t c1=a733_smp_counter();st->ticks[ST_INPUT]+=c1-c0;
         next=ssh_conn_poll(k->ssh,t);
+        c0=a733_smp_counter();st->ticks[ST_POLL]+=c0-c1;
         const uint8_t *out;
         size_t n=ssh_conn_output(k->ssh,&out);
         if(n){
@@ -190,8 +248,11 @@ static uint64_t service(struct conn *k)
                 size_t a=n<m1?n:m1,b=n-a<m2?n-a:m2;
                 memcpy(q1,out,a);memcpy(q2,out+a,b);
                 ss_sock_tx_commit(&k->ring,a+b);ssh_conn_sent(k->ssh,a+b);moved=true;
+                st->out_bytes+=a+b;
             }
         }
+        c1=a733_smp_counter();st->ticks[ST_COPY]+=c1-c0;
+        if(moved&&st->out_bytes)st->last=c1;
     }
     return next;
 }
@@ -258,7 +319,7 @@ static void task(void *unused)
     ssh.entropy_busy=false;
     if(ssh.entropy.result!=1||!seed_first())for(;;)(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
     const struct ssh_env env={.alloc=zalloc,.release=release,.entropy=entropy,.authorized_keys=authorized_keys};
-    const struct ssh_config config={0};
+    const struct ssh_config config={.commands=commands,.command_count=sizeof commands/sizeof commands[0]};
     ssh.server=ssh_server_create(&env,&config);
     ssh.listen=(struct sunstone_net_call){.port=ssh.request.port?ssh.request.port:22u,.backlog=SSH_BACKLOG,
         .ring_bytes=SSH_RING_BYTES};
@@ -293,6 +354,8 @@ static void task(void *unused)
             const uint8_t *out;
             const size_t waiting=ssh_conn_output(k->ssh,&out);
             if(ssh_conn_done(k->ssh)&&(!waiting||(ss_sock_status(&k->ring)&SS_ST_ERROR))){
+                ssh_conn_packets(k->ssh,&k->stats.packets_in,&k->stats.packets_out);
+                ssh.last=k->stats;
                 ss_sock_shutdown(&k->ring);
                 k->close=(struct sunstone_net_call){.sock=k->sock};post(&k->close,SUNSTONE_NET_CALL_CLOSE);
                 k->closing=true;pk=&k->next;continue;
@@ -300,6 +363,7 @@ static void task(void *unused)
             if(d<next)next=d;
             /* Received bytes the engine refused wait for its output to leave, so the wait is then for TX room alone. */
             const unsigned what=(k->held?0u:SS_WAIT_RX)|(waiting?SS_WAIT_TX:0u);
+            k->waiting=waiting?ST_WAIT_ROOM:what?ST_WAIT_INPUT:0u;
             if(what&&!ss_sock_wait_prepare(&k->ring,what))again=true;
             pk=&k->next;
         }
@@ -308,7 +372,18 @@ static void task(void *unused)
             const uint64_t t=now_us();
             TickType_t ticks=portMAX_DELAY;
             if(next!=UINT64_MAX)ticks=next<=t?0:(TickType_t)((next-t+999u)/1000u*configTICK_RATE_HZ/1000u)+1u;
-            if(ticks)(void)ulTaskNotifyTake(pdTRUE,ticks);
+            if(ticks){
+                const uint64_t c0=a733_smp_counter();
+                (void)ulTaskNotifyTake(pdTRUE,ticks);
+                const uint64_t waited=a733_smp_counter()-c0;
+                for(struct conn *k=ssh.conns;k;k=k->next){
+                    if(k->closing||!k->waiting||!k->stats.in_bytes)continue;
+                    struct conn_stats *st=&k->stats;
+                    st->ticks[k->waiting]+=waited;++st->waits[k->waiting];
+                    if(waited>=SSH_LONG_WAIT_TICKS)++st->long_waits[k->waiting];
+                    if(waited>st->longest[k->waiting])st->longest[k->waiting]=waited;
+                }
+            }
         }
         ss_sock_wait_done(&ssh.listener);
         for(struct conn *k=ssh.conns;k;k=k->next)if(!k->closing)ss_sock_wait_done(&k->ring);
