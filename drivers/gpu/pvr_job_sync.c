@@ -221,12 +221,14 @@ static void advance(struct pvr_job_sync_point pt, int *wake)
     }
 }
 
-static void release_join(struct pvr_job_sync_set *s, struct pvr_sync_join *j)
+static int release_join(struct pvr_job_sync_set *s, struct pvr_sync_join *j)
 {
     for (size_t i = 0; i < j->count; ++i) pvr_job_sync_drop(&j->waits[i].sync);
     pvr_job_sync_drop(&j->signal.sync);
     struct umem_buf storage = j->metadata;
-    if (umem_free(s->heap->ledger, &storage) != UMEM_OK) s->failed = 1;
+    if (umem_free(s->heap->ledger, &storage) == UMEM_OK) return 1;
+    s->failed = 1;
+    return 0;
 }
 
 static int progress(struct pvr_job_sync_set *s, int wake)
@@ -241,8 +243,9 @@ static int progress(struct pvr_job_sync_set *s, int wake)
             struct pvr_sync_join *j = *link;
             if (!all_reached(j->waits, j->count)) { link = &j->next; continue; }
             advance(j->signal, &wake);
-            *link = j->next;
-            release_join(s, j);
+            struct pvr_sync_join *next = j->next;
+            if (!release_join(s, j)) { s->notify(s->context); return 0; }
+            *link = next;
             advanced = 1;
         }
     } while (advanced && s->joins);
@@ -307,8 +310,9 @@ int pvr_job_sync_collect(struct pvr_job_sync_set *s)
             link = &b->next;
         } else {
             struct umem_buf storage = b->metadata;
-            *link = b->next;
+            struct pvr_sync_block *next = b->next;
             if (umem_free(s->heap->ledger, &storage) != UMEM_OK) { s->failed = 1; return 0; }
+            *link = next;
         }
     }
     return 1;
@@ -321,8 +325,9 @@ int pvr_job_sync_finish_stopped(struct pvr_job_sync_set *s)
         if (b->words.buffer.cell) return 0;
     while (s->joins) {
         struct pvr_sync_join *j = s->joins;
-        s->joins = j->next;
-        release_join(s, j);
+        struct pvr_sync_join *next = j->next;
+        if (!release_join(s, j)) return 0;
+        s->joins = next;
     }
     while (s->blocks) {
         struct pvr_sync_block *b = s->blocks, *next = b->next;
