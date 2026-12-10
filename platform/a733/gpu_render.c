@@ -99,7 +99,7 @@ uint64_t a733_gpu_render_wake(const struct a733_gpu_render *r, uint64_t now)
     /* Every wait (the MMU flush, a kernel-queue slot, the render) ends with
      * a firmware interrupt, which wakes the worker; the deadline bounds it. */
     (void)now;
-    if (r->phase == RENDER && r->fence_wake && r->fence_wake < r->deadline) return r->fence_wake;
+    if (r->fence_wake && r->fence_wake < r->deadline) return r->fence_wake;
     return r->deadline;
 }
 uint64_t a733_gpu_render_completed(const struct a733_gpu_render *r)
@@ -413,6 +413,38 @@ static int grow(struct a733_gpu_render *r, uint64_t t)
     return 1;
 }
 
+/* Run at the comparison deadline even if the tail kick still needs ring
+ * space. Only geometry waits on the CPU word, so a delayed fragment alone
+ * cannot be mistaken for an exact comparison. */
+static int release_probe(struct a733_gpu_render *r)
+{
+    r->fence_wake = 0;
+    const uint32_t b = __atomic_load_n((uint32_t *)object(r, FRAGMENT_TIMELINE), __ATOMIC_ACQUIRE);
+    const uint32_t a = __atomic_load_n((uint32_t *)object(r, GEOMETRY_TIMELINE), __ATOMIC_ACQUIRE);
+    if (a >= r->frame) return 1;
+    /* The firmware dependency cursor points to the first blocked command
+     * (pvr_rogue_fwif_shared.h:105-130). Read before the CPU changes its word. */
+    uint32_t cursor, header[PVR_CCCB_HEADER_BYTES / 4 + 2];
+    if (geometry_read(r, PVR_CCCB_CONTROL, 8, &cursor, sizeof(cursor)) &&
+        cursor <= RING_BYTES - sizeof(header) &&
+        geometry_read(r, PVR_CCCB_COMMANDS, cursor, header, sizeof(header)))
+        r->result.fence_blocked = header[0] == (PVR_CCB_MAGIC | PVR_JOB_FENCE) && header[1] == 8 &&
+            header[PVR_CCCB_HEADER_BYTES / 4] == fw(GEOMETRY_TIMELINE) + PROBE_WORD_OFFSET &&
+            header[PVR_CCCB_HEADER_BYTES / 4 + 1] == 1;
+    r->result.fence_geometry = a;
+    r->result.fence_fragment = b;
+    r->fence_released = counter();
+    __atomic_store_n((uint32_t *)(object(r, GEOMETRY_TIMELINE) + PROBE_WORD_OFFSET), 1, __ATOMIC_RELAXED);
+    /* A CPU store has no GPU completion interrupt. Publish it and reschedule
+     * blocked queues with an uncounted GP MTS kick (rgxfwutils.c:3905-3910,
+     * 3974-3979, rgx_common.h:95). */
+    struct pvr_ccb *q = &r->service->queue;
+    r->result.fence_release_us = us(r->fence_released - r->kicked);
+    return q->ops.barrier(q->context, PVR_CCB_RELEASE) == 1 &&
+        q->ops.kick(q->context, 0x0b00, 0) == 1 &&
+        q->ops.barrier(q->context, PVR_CCB_DEVICE_COMPLETE) == 1;
+}
+
 static int step(struct a733_gpu_render *r);
 int a733_gpu_render_poll(struct a733_gpu_render *r)
 {
@@ -434,6 +466,8 @@ static int step(struct a733_gpu_render *r)
     if (pvr_gpu_service_now(r->service, &t) != 1) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
     /* Completion that the GPU reached by the deadline counts, as a job's does. */
     if (t >= r->deadline && r->phase != RENDER) return fault(r, GPU_QUEUE_HANG, __LINE__);
+    if (r->fence_wake && t >= r->fence_wake && t < r->deadline && !release_probe(r))
+        return fault(r, GPU_QUEUE_SERVICE, __LINE__);
     if (r->grow_pending) {
         const int g = grow(r, t);
         return g < 0 ? fault(r, GPU_QUEUE_SERVICE, __LINE__) : g;
@@ -574,6 +608,7 @@ static int step(struct a733_gpu_render *r)
             /* Counter ticks at 24 MHz: from the first kick to the last GPU
              * interrupt, and from that interrupt to this read. */
             const uint64_t read = counter(), irq = atomic_load_explicit(&r->irq_counter, memory_order_relaxed);
+            r->fence_wake = 0;
             r->result.kick_to_done_us = us(read - r->kicked);
             if (r->fence_released) r->result.fence_resume_us = us(read - r->fence_released);
             r->result.kick_to_irq_us = irq >= r->kicked && irq <= read ? us(irq - r->kicked) : UINT32_MAX;
@@ -583,36 +618,6 @@ static int step(struct a733_gpu_render *r)
             return 1;
         }
         if (t >= r->deadline) return fault(r, GPU_QUEUE_HANG, __LINE__);
-        if (r->fence_wake && t >= r->fence_wake) {
-            r->fence_wake = 0;
-            /* Only geometry waits on the CPU word. A delayed fragment alone
-             * therefore cannot be mistaken for an exact comparison. */
-            if (a < k) {
-                /* The firmware dependency cursor points to the first blocked
-                 * command (pvr_rogue_fwif_shared.h:105-130). Read before the
-                 * CPU changes its word. An unrelated stall is inconclusive. */
-                uint32_t cursor, header[PVR_CCCB_HEADER_BYTES / 4 + 2];
-                if (geometry_read(r, PVR_CCCB_CONTROL, 8, &cursor, sizeof(cursor)) &&
-                    cursor <= RING_BYTES - sizeof(header) &&
-                    geometry_read(r, PVR_CCCB_COMMANDS, cursor, header, sizeof(header)))
-                    r->result.fence_blocked = header[0] == (PVR_CCB_MAGIC | 212u) && header[1] == 8 &&
-                        header[PVR_CCCB_HEADER_BYTES / 4] == fw(GEOMETRY_TIMELINE) + PROBE_WORD_OFFSET &&
-                        header[PVR_CCCB_HEADER_BYTES / 4 + 1] == 1;
-                r->result.fence_geometry = a;
-                r->result.fence_fragment = b;
-                r->fence_released = counter();
-                __atomic_store_n((uint32_t *)(object(r, GEOMETRY_TIMELINE) + PROBE_WORD_OFFSET), 1, __ATOMIC_RELAXED);
-                /* A CPU store has no GPU completion interrupt. Publish it and
-                 * reschedule blocked queues with an uncounted GP MTS kick
-                 * (rgxfwutils.c:3905-3910,3974-3979, rgx_common.h:95). */
-                struct pvr_ccb *q = &r->service->queue;
-                if (q->ops.barrier(q->context, PVR_CCB_RELEASE) != 1 ||
-                    q->ops.kick(q->context, 0x0b00, 0) != 1 ||
-                    q->ops.barrier(q->context, PVR_CCB_DEVICE_COMPLETE) != 1)
-                    return fault(r, GPU_QUEUE_SERVICE, __LINE__);
-                r->result.fence_release_us = us(r->fence_released - r->kicked);
-            }
-        }
         return 0;
     }
     case INVALIDATE: {

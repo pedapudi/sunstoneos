@@ -66,9 +66,9 @@ def decode(payload):
         if (result == release_result == detail == resets == 0 and frames == identical == frame == 3 and
                 (geometry, fragment) == (3, 6) and out['partial_renders'] == 0 and
                 out.get('pixels_outside_model') == out.get('marked_words') == 0 and 0 < control <= 1000):
-            if not released and 0 < test <= 1000:
+            if (released, pre_geom, pre_frag, resume, blocked) == (0, 0, 0, 0, 0) and 0 < test <= 1000:
                 comparison = 'greater-or-equal'
-            elif (released >= 50_000 and blocked == 1 and (pre_geom, pre_frag) == (2, 4) and
+            elif (50_000 <= released <= test <= 200_000 and blocked == 1 and (pre_geom, pre_frag) == (2, 4) and
                   0 < resume <= 1000 and abs(test - released - resume) <= 1):
                 comparison = 'equal'
         out['fence'] = {'comparison': comparison, 'control_us': control, 'test_us': test,
