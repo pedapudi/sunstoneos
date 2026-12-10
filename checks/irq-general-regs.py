@@ -39,8 +39,8 @@ It then requires:
    These functions reach FP code; their callers are tasks, which run with their own FP context, the boot code before
    the scheduler starts, or a secondary core's power-on entry at EL3. An entry names the unit that defines the
    function, so a static name that several units define (observe, worker) excludes only that unit's function;
-4. the application's init hook and main have their addresses taken only in the image's application table
-   (apps/os/image-tables.c).
+4. the relocations that take the application init hook and main addresses belong to the image's application table
+   (apps/os/image-tables.c). A linker bound can equal a function's address without referring to that function.
 
 The walk includes the panic path (configASSERT calls platform_panic) and the fault entries, so printf, memchr and the
 other FP users of newlib are proven unreachable from them as well. Four mutations must each fail: an FP instruction
@@ -170,6 +170,7 @@ class Image:
         self.functions = set(self.sized)
         self.units = self.read_map(map_path)
         self.taken = self.address_taken()
+        self.app_relocations = self.application_relocations(elf)
 
     def data_word(self, address):
         for base, data in self.data:
@@ -193,6 +194,36 @@ class Image:
 
     def in_code(self, address):
         return any(base <= address < base + len(data) for base, data in self.code)
+
+    def application_relocations(self, elf):
+        """The linked references to application entry points that take their address."""
+        from elftools.elf.enums import ENUM_RELOC_TYPE_AARCH64
+
+        entries = self.application_entries()
+        if not entries:
+            return {}
+        direct = {ENUM_RELOC_TYPE_AARCH64['R_AARCH64_' + name]
+                  for name in ('NONE', 'CALL26', 'JUMP26', 'CONDBR19', 'TSTBR14')}
+        locations = collections.defaultdict(set)
+        for section in elf.iter_sections(type='SHT_RELA'):
+            if not elf.get_section(section['sh_info'])['sh_flags'] & 2:
+                continue
+            symbols = elf.get_section(section['sh_link'])
+            for relocation in section.iter_relocations():
+                if relocation['r_info_type'] in direct:
+                    continue
+                symbol = symbols.get_symbol(relocation['r_info_sym'])
+                if symbol['st_info']['type'] not in ('STT_FUNC', 'STT_SECTION'):
+                    continue
+                address = symbol['st_value'] + relocation['r_addend']
+                if address in entries:
+                    locations[address].add(relocation['r_offset'])
+        base, _ = self.objects[APPLICATION]
+        for offset, field in APPLICATION_ENTRIES.items():
+            address = self.data_word(base + offset)
+            if address:
+                assert base + offset in locations[address], 'missing relocation for %s.%s' % (APPLICATION, field)
+        return locations
 
     def words(self, address, size):
         for base, data in self.code:
@@ -479,7 +510,7 @@ def application_problems(image):
     """The application's init hook and main have their addresses taken only in the application table."""
     found = []
     for address, field in sorted(image.application_entries().items()):
-        for unit in image.taken.get(address, ()):
+        for unit in {image.unit(site) for site in image.app_relocations[address]}:
             if not unit or APPLICATION_TABLE not in unit:
                 found.append('%s, the application %s, has its address taken in %s' % (image.name(address), field, unit))
     return found
