@@ -36,8 +36,13 @@ def comparison(base, new, *, qualify):
     for core in range(8):
         refs = [r['maxima'][core] for r in base]
         candidates = [r['maxima'][core] for r in new]
-        delta = max(candidates) - max(refs)
+        low, high = min(refs), max(refs)
+        spread = high - low
+        delta = max(candidates) - high
         row = dict(core=core, reference_ticks=refs, candidate_ticks=candidates,
+                   reference_min_ticks=low, reference_max_ticks=high,
+                   reference_spread_us=spread * 1_000_000 / frequency,
+                   increase_exceeds_reference_spread=delta > spread,
                    delta_us=delta * 1_000_000 / frequency)
         if qualify and core:
             row['met'] = delta * 1_000_000 <= frequency
