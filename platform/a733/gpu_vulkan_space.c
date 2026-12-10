@@ -8,6 +8,7 @@ struct vk_vm_record {
     struct vk_vm_record *next;
     struct umem_buf buffer;
     union {
+        uint64_t pm_id;
         struct {
             struct ss_gpu_vk_map range;
             size_t pins;
@@ -145,27 +146,84 @@ int a733_vk_vm_init(struct a733_vk_vm *vm, struct umem *ledger, uint16_t owner, 
     return publish(vm);
 }
 
+/* One service worker issues these handles across all of its GPU VMs. */
+static uint64_t next_pm_id;
+static struct vk_vm_record **pm_slot(struct a733_vk_vm *vm, uint64_t id)
+{
+    struct vk_vm_record **link = &vm->pm_objects;
+    while (*link && (*link)->pm_id != id) link = &(*link)->next;
+    return link;
+}
+int a733_vk_vm_pm_create(struct a733_vk_vm *vm, uint64_t bytes, uint64_t *id)
+{
+    if (vm && vm->lost) return SS_GPU_VK_LOST;
+    if (!vm || !vm->space.ledger || !id || !bytes || bytes % UMEM_PAGE || bytes >= (UINT64_C(1)<<36))
+        return SS_GPU_VK_REFUSED;
+    *id = 0;
+    struct vk_vm_record *r = vm->pm_preparing;
+    if (r) {
+        if (r->buffer.bytes != bytes) return SS_GPU_VK_REFUSED;
+    } else {
+        if (next_pm_id == UINT64_MAX) return SS_GPU_VK_NO_MEMORY;
+        vm->allocation_status = SS_GPU_VK_OK;
+        r = record_get(vm);
+        if (!r) return vm->allocation_status;
+        const struct umem_request req = {.bytes=bytes, .owner=UMEM_OWNER_KERNEL, .policy=UMEM_NC,
+            .device_mask=UMEM_DEV_GPU, .phys_max=UINT64_C(1)<<36, .access=SS_ACCESS_GPU_READ|SS_ACCESS_GPU_WRITE};
+        int rc = umem_alloc(vm->space.ledger, &req, &r->buffer);
+        if (rc != UMEM_OK) { record_put(vm,r); return status(rc); }
+        r->next = vm->pm_objects;
+        vm->pm_objects = vm->pm_preparing = r;
+    }
+    const int ready = umem_prepare_step(vm->space.ledger, &r->buffer, 65536);
+    if (ready < 0) { vm->lost = 1; return SS_GPU_VK_LOST; }
+    if (!ready) return SS_GPU_VK_PENDING;
+    vm->pm_preparing = NULL;
+    *id = r->pm_id = ++next_pm_id;
+    return SS_GPU_VK_OK;
+}
+int a733_vk_vm_pm_drop(struct a733_vk_vm *vm, uint64_t id)
+{
+    if (vm && vm->lost) return SS_GPU_VK_LOST;
+    if (!vm || !id || !vm->space.ledger) return SS_GPU_VK_REFUSED;
+    struct vk_vm_record **link = pm_slot(vm,id), *r = *link;
+    if (!r) return SS_GPU_VK_REFUSED;
+    const int rc = umem_free(vm->space.ledger, &r->buffer);
+    if (rc != UMEM_OK) return status(rc);
+    *link = r->next;
+    record_put(vm,r);
+    return SS_GPU_VK_OK;
+}
+
 int a733_vk_vm_map(struct a733_vk_vm *vm, const struct ss_gpu_vk_map *m)
 {
     if (vm && vm->lost) return SS_GPU_VK_LOST;
     if (!vm || !vm->space.ledger || vm->unmapping || !m || !m->bytes ||
-        ((m->block | m->offset | m->bytes | m->va) % UMEM_PAGE) ||
+        (!m->block || (m->offset | m->bytes | m->va) % UMEM_PAGE) ||
         (m->flags & ~(SS_GPU_VK_BYPASS_CACHE | SS_GPU_VK_PM_PROTECT)) ||
         m->va >= (UINT64_C(1) << 40) || m->bytes > (UINT64_C(1) << 40) - m->va) return SS_GPU_VK_REFUSED;
     struct umem *u = vm->space.ledger;
     struct umem_buf b;
-    struct umem_extent e;
-    int state;
-    const unsigned rw = SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE;
-    if (umem_lookup(u, m->block, &b) || umem_describe(u, &b, &e, &state) || state != UMEM_CPU ||
-        e.owner != vm->space.owner || e.policy != UMEM_NC || (e.access & rw) != rw ||
-        m->offset > e.bytes || m->bytes > e.bytes - m->offset) return SS_GPU_VK_REFUSED;
+    const int pm = !!(m->flags & SS_GPU_VK_PM_PROTECT);
+    if (pm) {
+        struct vk_vm_record *private = *pm_slot(vm, m->block);
+        if (!private) return SS_GPU_VK_REFUSED;
+        b = private->buffer;
+    } else {
+        struct umem_extent e;
+        int state;
+        const unsigned rw = SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE;
+        if (umem_lookup(u, m->block, &b) || umem_describe(u, &b, &e, &state) || state != UMEM_CPU ||
+            e.owner != vm->space.owner || e.policy != UMEM_NC || (e.access & rw) != rw) return SS_GPU_VK_REFUSED;
+        b.bytes = e.bytes;
+    }
+    if (m->offset > b.bytes || m->bytes > b.bytes - m->offset) return SS_GPU_VK_REFUSED;
     const uint64_t pa = b.base + m->offset;
     if (!pvr_phys_page36_valid(pa) || m->bytes > (UINT64_C(1) << 36) - pa) return SS_GPU_VK_REFUSED;
     for (struct vk_vm_record *p = vm->maps; p; p = p->next) {
         const struct ss_gpu_vk_map *other = &p->bo.range;
         if (a733_extents_intersect(m->va, m->bytes, other->va, other->bytes) ||
-            (other->block == m->block && other->flags != m->flags &&
+            (p->buffer.base == b.base && other->flags != m->flags &&
              a733_extents_intersect(m->offset, m->bytes, other->offset, other->bytes))) return SS_GPU_VK_REFUSED;
     }
 
@@ -175,7 +233,8 @@ int a733_vk_vm_map(struct a733_vk_vm *vm, const struct ss_gpu_vk_map *m)
     /* Mesa pvr_drm_bo.c:166-179, drm/imagination pvr_mmu.c:2602-2604. */
     const unsigned flags = (m->flags & SS_GPU_VK_BYPASS_CACHE ? PVR_GPU_VM_SLC_BYPASS : 0) |
                            (m->flags & SS_GPU_VK_PM_PROTECT ? PVR_GPU_VM_FW_PROTECT : 0);
-    int result = a733_gpu_space_map(&vm->space, &b, m->offset, m->bytes, m->va, 12, flags);
+    int result = pm ? a733_gpu_space_map_pm(&vm->space, &b, m->offset, m->bytes, m->va, flags) :
+                      a733_gpu_space_map(&vm->space, &b, m->offset, m->bytes, m->va, 12, flags);
     if (result == UMEM_OK) {
         r->bo.range = *m;
         r->buffer = b;
@@ -260,6 +319,11 @@ int a733_vk_vm_reset_stopped(struct a733_vk_vm *vm)
         if (a733_gpu_space_unmap_end(&vm->space, &r->buffer, r->bo.range.va)) return SS_GPU_VK_LOST;
         vm->maps = r->next;
     }
+    while (vm->pm_objects) {
+        struct vk_vm_record *r = vm->pm_objects;
+        if (umem_free(u, &r->buffer)) return SS_GPU_VK_LOST;
+        vm->pm_objects = r->next;
+    }
     while (vm->tables) {
         struct vk_vm_record *r = vm->tables;
         if (umem_free(u, &r->buffer)) return SS_GPU_VK_LOST;
@@ -277,6 +341,6 @@ int a733_vk_vm_reset_stopped(struct a733_vk_vm *vm)
 int a733_vk_vm_finish(struct a733_vk_vm *vm)
 {
     if (vm && vm->lost) return SS_GPU_VK_LOST;
-    if (!vm || vm->maps) return SS_GPU_VK_REFUSED;
+    if (!vm || vm->maps || vm->pm_objects) return SS_GPU_VK_REFUSED;
     return a733_vk_vm_reset_stopped(vm);
 }

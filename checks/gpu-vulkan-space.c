@@ -11,7 +11,7 @@
 #define BASE UINT64_C(0x50000000)
 #define VA UINT64_C(0x8000000000)
 #define RW (SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE)
-static _Alignas(4096) unsigned char cpu_ram[4 * UMEM_CHUNK], gpu_ram[sizeof(cpu_ram)];
+static _Alignas(4096) unsigned char cpu_ram[6 * UMEM_CHUNK], gpu_ram[sizeof(cpu_ram)];
 static unsigned fail_clean;
 static void *cpu(void *ctx, uint64_t pa)
 {
@@ -68,10 +68,10 @@ int main(void)
 {
     struct umem u;
     void *cells = calloc(512, umem_cell_bytes());
-    uint8_t chunks[4];
+    uint8_t chunks[6];
     const struct umem_hooks hooks = {.phys_to_virt = cpu, .convert_chunk = convert, .maintain = maintain};
     const struct umem_range bank = {BASE, sizeof(cpu_ram)};
-    assert(cells && umem_init(&u, &hooks, cells, 512, chunks, BASE, 4, &bank, 1) == UMEM_OK);
+    assert(cells && umem_init(&u, &hooks, cells, 512, chunks, BASE, 6, &bank, 1) == UMEM_OK);
     const uint64_t initial = umem_free_bytes(&u);
     struct umem_buf block = alloc_bo(&u, 3, UMEM_NC, RW);
     struct umem_buf wrong = alloc_bo(&u, 4, UMEM_NC, RW);
@@ -80,7 +80,7 @@ int main(void)
     unsigned char fw[32];
     assert(a733_vk_vm_init(&vm, &u, 3, fw) == SS_GPU_VK_OK);
     struct ss_gpu_vk_map map = {.block = block.base, .offset = UMEM_PAGE, .bytes = 3 * UMEM_PAGE,
-        .va = VA, .flags = SS_GPU_VK_BYPASS_CACHE | SS_GPU_VK_PM_PROTECT};
+        .va = VA, .flags = SS_GPU_VK_BYPASS_CACHE};
     struct ss_gpu_vk_map other = map;
     other.block = wrong.base;
     assert(a733_vk_vm_map(&vm, &other) == SS_GPU_VK_REFUSED);
@@ -90,11 +90,12 @@ int main(void)
     other.offset = UMEM_CHUNK;
     assert(a733_vk_vm_map(&vm, &other) == SS_GPU_VK_REFUSED);
     assert(a733_vk_vm_map(&vm, &map) == SS_GPU_VK_OK && a733_vk_vm_map(&vm, &map) == SS_GPU_VK_REFUSED);
-    const uint64_t bits = (UINT64_C(1) << 62) | 9; /* PM protection, SLC bypass and VALID */
+    const uint64_t bits = 9; /* SLC bypass and VALID */
     assert(walk(fw, VA) == ((block.base + UMEM_PAGE) | bits));
     assert(walk(fw, VA + 2 * UMEM_PAGE) == ((block.base + 3 * UMEM_PAGE) | bits));
     assert(!walk(fw, VA + 3 * UMEM_PAGE));
-    assert(a733_vk_vm_cpu(&vm, VA + 45, 11, SS_GPU_VK_PM_PROTECT) == cpu(NULL, block.base + UMEM_PAGE + 45));
+    assert(a733_vk_vm_cpu(&vm, VA + 45, 11, 0) == cpu(NULL, block.base + UMEM_PAGE + 45));
+    assert(!a733_vk_vm_cpu(&vm, VA + 45, 11, SS_GPU_VK_PM_PROTECT));
     assert(!a733_vk_vm_cpu(&vm, VA - 1, 2, 0) && !a733_vk_vm_cpu(&vm, VA + 3 * UMEM_PAGE - 4, 5, 0));
     assert(a733_vk_vm_pin(&vm, VA + 32, 24) == SS_GPU_VK_OK && a733_vk_vm_unmap_begin(&vm, &map) == SS_GPU_VK_REFUSED);
     assert(a733_vk_vm_unpin(&vm, VA + 32, 24) == SS_GPU_VK_OK);
@@ -103,7 +104,7 @@ int main(void)
     /* Disjoint VAs can alias a BO with identical protection and caching. */
     other = map;
     other.va += 2 * UMEM_CHUNK;
-    other.flags &= ~SS_GPU_VK_PM_PROTECT;
+    other.flags = 0;
     assert(a733_vk_vm_map(&vm, &other) == SS_GPU_VK_REFUSED);
     other.flags = map.flags;
     assert(a733_vk_vm_map(&vm, &other) == SS_GPU_VK_OK && walk(fw, VA) == walk(fw, other.va));
@@ -111,6 +112,46 @@ int main(void)
     assert(a733_vk_vm_unmap_begin(&vm, &map) == SS_GPU_VK_OK && !walk(fw, VA));
     assert(!a733_vk_vm_cpu(&vm, VA, 1, 0) && umem_device_maps(&u, &block) == 2);
     assert(a733_vk_vm_unmap_end(&vm) == SS_GPU_VK_OK && umem_device_maps(&u, &block) == 1);
+
+    /* The PM ID cannot name a shared block, and a kernel PM buffer's physical
+     * base cannot be remapped through either the public or the private API. */
+    uint64_t id, second;
+    const uint64_t pm_bytes = 33*UMEM_PAGE;
+    assert(a733_vk_vm_pm_create(&vm,pm_bytes,&id) == SS_GPU_VK_PENDING && !id);
+    assert(a733_vk_vm_pm_create(&vm,pm_bytes,&id) == SS_GPU_VK_PENDING && !id);
+    assert(a733_vk_vm_pm_create(&vm,pm_bytes,&id) == SS_GPU_VK_OK && id);
+    struct ss_gpu_vk_map pm = {.block=id,.va=VA+3*UMEM_CHUNK,.bytes=pm_bytes,
+                               .flags=SS_GPU_VK_PM_PROTECT|SS_GPU_VK_BYPASS_CACHE};
+    struct ss_gpu_vk_map forged = pm;
+    forged.block = block.base;
+    assert(a733_vk_vm_map(&vm,&forged) == SS_GPU_VK_REFUSED);
+    assert(a733_vk_vm_map(&vm,&pm) == SS_GPU_VK_OK);
+    const uint64_t fw_protect = UINT64_C(1)<<62;
+    const uint64_t private_pa = walk(fw,pm.va) & ~(bits | fw_protect);
+    assert(walk(fw,pm.va) == (private_pa | bits | fw_protect));
+    assert(umem_owner_of(&u,private_pa) == UMEM_OWNER_KERNEL);
+    assert(!memcmp(cpu(NULL,private_pa),(char[4096]){0},4096));
+    uint32_t *entries = a733_vk_vm_cpu(&vm,pm.va,8,SS_GPU_VK_PM_PROTECT);
+    assert(entries == cpu(NULL,private_pa));
+    entries[1] = 42;
+    forged.block = private_pa; forged.va += UMEM_CHUNK;
+    assert(a733_vk_vm_map(&vm,&forged) == SS_GPU_VK_REFUSED);
+    forged.flags = SS_GPU_VK_BYPASS_CACHE;
+    assert(a733_vk_vm_map(&vm,&forged) == SS_GPU_VK_REFUSED);
+    struct ss_gpu_vk_map alias = pm;
+    alias.va += UMEM_CHUNK;
+    assert(a733_vk_vm_map(&vm,&alias) == SS_GPU_VK_OK && walk(fw,alias.va) == walk(fw,pm.va));
+    assert(a733_vk_vm_pm_drop(&vm,id) == SS_GPU_VK_REFUSED);
+    assert(a733_vk_vm_unmap_begin(&vm,&pm) == SS_GPU_VK_OK && a733_vk_vm_unmap_end(&vm) == SS_GPU_VK_OK);
+    assert(a733_vk_vm_unmap_begin(&vm,&alias) == SS_GPU_VK_OK && a733_vk_vm_pm_drop(&vm,id) == SS_GPU_VK_REFUSED);
+    assert(a733_vk_vm_unmap_end(&vm) == SS_GPU_VK_OK);
+    assert(a733_vk_vm_map(&vm,&pm) == SS_GPU_VK_OK && entries[1] == 42);
+    assert(a733_vk_vm_unmap_begin(&vm,&pm) == SS_GPU_VK_OK && a733_vk_vm_unmap_end(&vm) == SS_GPU_VK_OK);
+    assert(a733_vk_vm_pm_drop(&vm,id) == SS_GPU_VK_OK && a733_vk_vm_pm_drop(&vm,id) == SS_GPU_VK_REFUSED);
+    assert(a733_vk_vm_pm_create(&vm,UMEM_PAGE,&second) == SS_GPU_VK_OK && second != id);
+    assert(a733_vk_vm_map(&vm,&pm) == SS_GPU_VK_REFUSED);
+    pm.block=second; pm.bytes=UMEM_PAGE;
+    assert(a733_vk_vm_map(&vm,&pm) == SS_GPU_VK_OK); /* reset must release this PM mapping and BO */
 
     /* Grow past the first host bookkeeping page and use more than one page
      * directory. Every mapping is to a live suballocation of the block. */

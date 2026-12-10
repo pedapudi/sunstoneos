@@ -10,7 +10,7 @@ struct vk_vm_metadata;
 struct a733_vk_vm {
     struct a733_gpu_space space;
     struct vk_vm_metadata *metadata;
-    struct vk_vm_record *available, *tables, *dirty, *maps, *unmapping;
+    struct vk_vm_record *available, *tables, *dirty, *maps, *unmapping, *pm_objects, *pm_preparing;
     int allocation_status, lost;
 };
 
@@ -19,6 +19,10 @@ struct a733_vk_vm {
  * before using it. Map edits are published to memory before returning. Flush
  * the GPU translation caches before a kick that could use a new mapping. */
 int a733_vk_vm_init(struct a733_vk_vm *, struct umem *, uint16_t owner, void *fw_vm_context);
+/* Kernel-owned PM BOs have no user mapping. Re-enter create on the same
+ * request after PENDING to zero the next slice. IDs survive unmap/remap. */
+int a733_vk_vm_pm_create(struct a733_vk_vm *, uint64_t bytes, uint64_t *id);
+int a733_vk_vm_pm_drop(struct a733_vk_vm *, uint64_t id);
 int a733_vk_vm_map(struct a733_vk_vm *, const struct ss_gpu_vk_map *);
 
 /* Only a whole recorded mapping with no outstanding pins can be removed.
