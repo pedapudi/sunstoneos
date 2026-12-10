@@ -105,7 +105,7 @@ static int independent_contexts(const struct gpu_queue_program *program)
         CHECK(pvr_get32(context + 136) == q->firmware_address[4]);
         CHECK(pvr_get32(context + 140) == a->allocation.id);
         CHECK(pvr_get64(q->firmware[4].storage.cpu) == a->vm.tables.physical_pages[0]);
-        CHECK(pvr_fw_heap_find(&heap, PVR_FW_OBJECT_CONTEXT, a->allocation.id)->owner == q);
+        CHECK(pvr_fw_heap_find(&heap, PVR_FW_OBJECT_COMPUTE, a->allocation.id)->owner == q);
         CHECK(pte(a, lease, 18) && !pte(a, EXTRA_BASE + (1-i) * GPU_QUEUE_LEASE_ALIGN, 18));
         q->timeline_serial = i + 3;
         CHECK(pvr_compute_queue_prepare(q, 100));

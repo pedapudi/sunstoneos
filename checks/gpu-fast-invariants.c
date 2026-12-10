@@ -219,6 +219,31 @@ int main(void)
     assert(!memcmp(entries[0].binding, binding, sizeof(binding)));
     assert(!memcmp(job_slots + PVR_COMPUTE_QUEUE_ARGUMENTS + 8 * (BINDINGS - 1), arguments, sizeof(arguments)));
 
+    struct pvr_compute_queue attached = {
+        .service=&svc, .transport_owner=&q, .lease=q.lease, .lease_count=1,
+        .max_bindings=BINDINGS, .max_argument_bytes=ARGUMENTS
+    };
+    struct pvr_compute_queue_client attached_client = {.completions=(QueueHandle_t)(uintptr_t)0x4000};
+    struct pvr_compute_fast_entry attached_entry = {0};
+    attached.clients = &attached_client;
+    attached.client_count = 1;
+    attached.fast.capacity = 1;
+    attached.fast.entry = &attached_entry;
+    atomic_store(&q.next, &attached);
+    assert(pvr_compute_fast_lock(&q));
+    assert(!pvr_compute_fast_lock(&attached));
+    pvr_compute_fast_unlock(&q);
+    assert(pvr_compute_fast_lock(&attached));
+    assert(!pvr_compute_fast_lock(&q));
+    pvr_compute_fast_unlock(&attached);
+    pvr_compute_fast_ready(&attached);
+    struct gpu_queue_job conflict = make_job(1, 0);
+    uint32_t attached_serial = 0;
+    assert(pvr_compute_fast_submit(&attached, 0, &conflict, &attached_serial) == GPU_QUEUE_BUSY);
+    assert(!attached_serial && doorbells == 1);
+    pvr_compute_fast_seal(&attached);
+    assert(atomic_load(&q.fast.enabled));
+
     /* 1. Fast path preserves GPU_QUEUE_ABI_LOCAL common_words in CDM word 0. */
     setup_queue(GPU_QUEUE_ABI_LOCAL, 7 + 64); /* 71 words -> ceil(71/16) = 5 blocks */
     struct gpu_queue_job j1 = make_job(1, 0);

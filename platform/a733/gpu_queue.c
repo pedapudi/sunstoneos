@@ -122,6 +122,7 @@ struct pvr_compute_queue *a733_gpu_queue_prepare_live(struct a733_gpu_queue *s,
     const struct a733_gpu_queue *primary, struct pvr_fw_heap *heap)
 {
     if (!s || !primary || s == primary || s->stage || !primary->ledger || !primary->lease_of ||
+        !primary->firmware || primary->firmware->config.compute_queue != &primary->component ||
         !primary->component.service || primary->component.service->phase != PVR_GPU_SERVICE_READY ||
         !heap || heap->ledger != primary->ledger || heap->table != &primary->firmware->memory.firmware[2])
         return NULL;
@@ -131,6 +132,7 @@ struct pvr_compute_queue *a733_gpu_queue_prepare_live(struct a733_gpu_queue *s,
     s->lease_of = primary->lease_of;
     s->heap = heap;
     s->component.service = primary->component.service;
+    s->component.transport_owner = primary->firmware->config.compute_queue;
     s->component.owner = s;
     s->component.phase = PVR_COMPUTE_QUEUE_BOUND;
     s->stage = BOUND;
@@ -196,7 +198,7 @@ static int acquire_context(struct a733_gpu_queue *s, const struct gpu_queue_cont
     if (!acquire_wb(s, payload_bytes, &s->payload_memory, &s->payload_lease, &s->payload_extent))
         return cancel_create(s);
     if (s->heap) {
-        if (!pvr_fw_heap_alloc(s->heap, &s->allocation, PVR_FW_OBJECT_CONTEXT, q, firmware_bytes))
+        if (!pvr_fw_heap_alloc(s->heap, &s->allocation, PVR_FW_OBJECT_COMPUTE, q, firmware_bytes))
             return cancel_create(s);
         s->firmware_extent = (struct device_memory_extent){
             (uintptr_t)s->allocation.cpu, s->allocation.buffer.base, s->allocation.buffer.bytes};

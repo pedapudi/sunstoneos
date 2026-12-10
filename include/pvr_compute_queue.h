@@ -79,6 +79,10 @@ struct pvr_compute_queue_client_view {
 struct pvr_compute_queue {
     struct pvr_compute_fast fast;
     struct a733_gpu_queue *owner;
+    /* The first context owns the device transport. The worker publishes
+     * other contexts after their firmware mappings are live. */
+    struct pvr_compute_queue *transport_owner;
+    _Atomic(struct pvr_compute_queue *) next;
     struct pvr_mips_buffer firmware[PVR_COMPUTE_QUEUE_OBJECTS], publish[10];
     uint32_t firmware_address[PVR_COMPUTE_QUEUE_OBJECTS];
     uint32_t previous_sequence;
@@ -117,6 +121,12 @@ struct pvr_compute_queue {
     atomic_uint completed_jobs;
     unsigned reset_pending;
 };
+
+static inline struct pvr_compute_queue *pvr_compute_queue_transport(struct pvr_compute_queue *q)
+{ return q->transport_owner ? q->transport_owner : q; }
+
+static inline struct pvr_compute_queue *pvr_compute_queue_next(const struct pvr_compute_queue *q)
+{ return atomic_load_explicit(&q->next, memory_order_acquire); }
 
 int pvr_compute_queue_client_view(struct pvr_compute_queue *, unsigned,
     struct pvr_compute_queue_client_view *);

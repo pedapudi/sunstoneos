@@ -276,7 +276,7 @@ static int post(struct pvr_compute_queue *q, uint32_t sequence, unsigned result,
 int pvr_compute_fast_lock(struct pvr_compute_queue *q)
 {
     unsigned unlocked = 0;
-    return atomic_compare_exchange_strong_explicit(&q->fast.locked, &unlocked, 1,
+    return atomic_compare_exchange_strong_explicit(&pvr_compute_queue_transport(q)->fast.locked, &unlocked, 1,
         memory_order_acquire, memory_order_relaxed);
 }
 static void notify_waiters(struct pvr_compute_queue *q)
@@ -294,6 +294,7 @@ static void notify_waiters(struct pvr_compute_queue *q)
 }
 void pvr_compute_fast_unlock(struct pvr_compute_queue *q)
 {
+    q = pvr_compute_queue_transport(q);
     /* Store-buffering pair with direct_wait_core, which stores lock_waiter or
      * waiter and then loads locked: both sides are seq_cst, so at least one
      * side sees the other. Release/acquire alone permits both to miss (an
@@ -304,14 +305,21 @@ void pvr_compute_fast_unlock(struct pvr_compute_queue *q)
     if (atomic_exchange_explicit(&q->owner_waiting, 0, memory_order_acq_rel))
         xTaskNotifyGive(q->service->worker);
     unsigned waiting = 0;
-    for (unsigned i = 0; i < q->client_count; ++i)
-        waiting |= atomic_load_explicit(&q->clients[i].lock_waiter, memory_order_seq_cst) |
-            atomic_load_explicit(&q->clients[i].waiter, memory_order_seq_cst);
-    if (waiting) { taskENTER_CRITICAL(); notify_waiters(q); taskEXIT_CRITICAL(); }
+    for (struct pvr_compute_queue *context = q; context && !waiting; context = pvr_compute_queue_next(context))
+        for (unsigned i = 0; i < context->client_count; ++i)
+            waiting |= atomic_load_explicit(&context->clients[i].lock_waiter, memory_order_seq_cst) |
+                atomic_load_explicit(&context->clients[i].waiter, memory_order_seq_cst);
+    if (waiting) {
+        taskENTER_CRITICAL();
+        for (struct pvr_compute_queue *context = q; context; context = pvr_compute_queue_next(context))
+            notify_waiters(context);
+        taskEXIT_CRITICAL();
+    }
     if (atomic_load_explicit(&q->lifecycle_waiting, memory_order_acquire))
         pvr_gpu_service_notify_clients(q->service);
 #else
-    notify_waiters(q);
+    for (struct pvr_compute_queue *context = q; context; context = pvr_compute_queue_next(context))
+        notify_waiters(context);
 #endif
 }
 uint32_t pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
@@ -380,7 +388,7 @@ void pvr_compute_fast_snapshot(struct pvr_compute_queue *q, BaseType_t *woken
 void pvr_compute_fast_ready(struct pvr_compute_queue *q)
 {
     const struct pvr_gpu_service_config *c = &q->service->config;
-    if (c->job_kick) q->service->queue.direct = (struct pvr_ccb_direct){
+    if (!q->transport_owner && c->job_kick) q->service->queue.direct = (struct pvr_ccb_direct){
         c->resources[PVR_FW_HOST_CONTROL].storage.cpu, c->resources[PVR_FW_HOST_COMMANDS].storage.cpu,
         c->resources[PVR_FW_RETURNS].storage.cpu, c->job_kick, c->context};
     atomic_store_explicit(&q->fast.submitted, q->timeline_serial, memory_order_release);
@@ -394,7 +402,7 @@ void pvr_compute_fast_ready(struct pvr_compute_queue *q)
 }
 void pvr_compute_fast_seal(struct pvr_compute_queue *q)
 {
-    q->service->queue.direct = (struct pvr_ccb_direct){0};
+    if (!q->transport_owner) q->service->queue.direct = (struct pvr_ccb_direct){0};
 #ifdef SUNSTONE_A733_OS
     atomic_store_explicit(&q->fast.armed_deadline, 0, memory_order_release);
 #endif
@@ -402,23 +410,25 @@ void pvr_compute_fast_seal(struct pvr_compute_queue *q)
     atomic_store_explicit(&q->fast.enabled, 0, memory_order_release);
     pvr_gpu_service_irq_unlock(q->service);
 }
-static int conflicts(const struct pvr_compute_queue *q, const struct gpu_queue_job *job)
+static int conflicts(const struct pvr_compute_queue *q, const struct gpu_queue_job *job,
+                     const struct pvr_compute_queue *retained)
 {
-    if (!q->fast.used) return 0;
+    if (!retained->fast.used) return 0;
     const struct gpu_queue_binding *bindings = gpu_queue_job_bindings(job);
-    for (unsigned n = 0; n < q->fast.capacity; ++n) {
-        const struct pvr_compute_fast_entry *e = &q->fast.entry[n];
+    for (unsigned n = 0; n < retained->fast.capacity; ++n) {
+        const struct pvr_compute_fast_entry *e = &retained->fast.entry[n];
         if (!e->serial) continue;
         for (unsigned i = 0; i < job->bindings; ++i) {
             const struct gpu_queue_binding *a = &bindings[i];
-            if (!(q->lease[a->lease].access & SS_ACCESS_GPU_WRITE)) continue;
-            uint64_t af = a->sync_bytes ? a->sync_offset : 0;
-            uint64_t an = a->sync_bytes ? a->sync_bytes : q->lease[a->lease].bytes;
+            const struct gpu_queue_lease_info *al = &q->lease[a->lease];
+            if (!(al->access & SS_ACCESS_GPU_WRITE)) continue;
+            const uint64_t af = al->address + (a->sync_bytes ? a->sync_offset : 0);
+            const uint64_t an = a->sync_bytes ? a->sync_bytes : al->bytes;
             for (unsigned j = 0; j < e->bindings; ++j) {
                 const struct gpu_queue_binding *b = &e->binding[j];
-                if (a->lease != b->lease) continue;
-                uint64_t bf = b->sync_bytes ? b->sync_offset : 0;
-                uint64_t bn = b->sync_bytes ? b->sync_bytes : q->lease[b->lease].bytes;
+                const struct gpu_queue_lease_info *bl = &retained->lease[b->lease];
+                const uint64_t bf = bl->address + (b->sync_bytes ? b->sync_offset : 0);
+                const uint64_t bn = b->sync_bytes ? b->sync_bytes : bl->bytes;
                 if (af < bf + bn && bf < af + an) return 1;
             }
         }
@@ -431,7 +441,9 @@ static int submit_one_locked(struct pvr_compute_queue *q, unsigned client, const
     if (pvr_compute_queue_admit_job(q, client, job, 1, 1)) return GPU_QUEUE_REFUSED;
     unsigned index = q->fast.head;
     struct pvr_compute_fast_entry *e = &q->fast.entry[index];
-    if (e->serial || conflicts(q, job)) return GPU_QUEUE_BUSY;
+    if (e->serial) return GPU_QUEUE_BUSY;
+    for (struct pvr_compute_queue *other = pvr_compute_queue_transport(q); other; other = pvr_compute_queue_next(other))
+        if (conflicts(q, job, other)) return GPU_QUEUE_BUSY;
     uint64_t now = 0, deadline = 0;
     unsigned char *page = q->job_cpu + index * q->job_stride;
     uint64_t gpu = q->job_gpu + index * q->job_stride;
