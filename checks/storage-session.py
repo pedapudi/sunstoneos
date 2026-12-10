@@ -12,7 +12,7 @@ walk of the ladder, not one per piece (apps/os/sd_hw.h). Cases:
              ahead is covered by the larger of the two walks;
   session    the storage-write run deadline is own work + one ladder walk + the progress window, the lifetime derived from it admits
              it, tools/session.py refuses a shorter run_us and leaves other applications' run_us alone, and the open's bound fits the own work;
-  sources    the application defines the progress window it declares to supervision, and the owner waits up to the request's bound.
+  sources    the application defines the progress window it declares to supervision, and the guard of the long modes stops one ladder walk and the window before the session's end, and the owner waits up to the request's bound.
 Usage: storage-session.py --output DIR
 """
 import argparse
@@ -180,12 +180,13 @@ def session(c, ss, lt):
 def sources():
     app = (ROOT / 'apps/storage-write-test/main.c').read_text()
     assert 'ss_progress_window(PROGRESS_WINDOW_US);' in app
+    assert '#define CLOSE_RESERVE_US (OS_SD_SESSION_LADDER_US + PROGRESS_WINDOW_US)' in app, 'the guard is not derived from the ladder walk and the window'
     owner = (ROOT / 'apps/os/sd_owner.c').read_text()
     assert 'main_wait(bound_from_now(request_bound_us(r)), main_request_done);' in owner
     mmc = (ROOT / 'drivers/storage/a733_mmc_platform.c').read_text()
     assert 'if(p->recover_errors>=2){' in mmc and 'if(taken)p->recover_errors=0;' in mmc and 'if(!timing)return A733_MMC_INVALID;' in mmc, \
         'the recovery policy that the model and the bounds rest on has changed'
-    return 3
+    return 4
 
 
 def main():
