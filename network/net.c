@@ -857,20 +857,26 @@ void net_udp_connect(struct net_sock *s, uint32_t addr, uint16_t port)
     s->rport = port;
 }
 
+static void close_tcp_socket(struct net_sock *s)
+{
+    s->app_closed = true;
+    if (s->c) {
+        if (!s->shutdown_sent)
+            stcp_shutdown(s->c);
+        s->shutdown_sent = true;
+        stcp_release(s->c); /* TCP sends the rest and its FIN, then frees the connection (tcp_event buries s). */
+    } else {
+        bury(s);
+    }
+}
+
 void net_sock_close(struct net_sock *s)
 {
     struct net *n = s->net;
     s->app_closed = true;
     switch (s->kind) {
     case SK_TCP:
-        if (s->c) {
-            if (!s->shutdown_sent)
-                stcp_shutdown(s->c);
-            s->shutdown_sent = true;
-            stcp_release(s->c); /* TCP sends the rest and its FIN, then frees the connection (tcp_event buries s). */
-        } else {
-            bury(s);
-        }
+        close_tcp_socket(s);
         return;
     case SK_LISTEN:
         for (struct net_sock **p = &n->listeners; *p; p = &(*p)->udp_next)
@@ -879,8 +885,9 @@ void net_sock_close(struct net_sock *s)
                 break;
             }
         stcp_listener_close(s->l);
+        /* The accept queue contains connected TCP sockets. */
         for (struct net_sock *a; (a = net_tcp_accept(s));)
-            net_sock_close(a);
+            close_tcp_socket(a);
         bury(s);
         return;
     case SK_UDP:
