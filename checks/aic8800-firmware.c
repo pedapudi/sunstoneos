@@ -127,6 +127,13 @@ static void checkpoint(void)
     saved_model = m; saved_host = host; saved_card = card;
     saved_transport = transport; saved_firmware = firmware; saved_transcript_at = transcript_at;
 }
+static void on_fw_unclaimed(void *ctx, const struct aic8800_sdio_response *event)
+{
+    (void)ctx;
+    if (event->message_id == 0x0417) assert(firmware.binding_required && event->parameter_bytes == 16 + cfm_extra);
+    else assert(event->address == 0x76543210);
+    ++held_events;
+}
 static void restore(void)
 {
     /* Fork an entirely simulated device from a verified immutable checkpoint. */
@@ -134,9 +141,11 @@ static void restore(void)
     transport = saved_transport; firmware = saved_firmware; transcript_at = saved_transcript_at;
     firmware_commands = fw_block_commands = held_events = 0;
     drop_firmware_cfm = fail_firmware_tx = 0; cfm_extra = cfm_short = 0; power_record_time = 0;
+    aic8800_transport_set_unclaimed(&transport, on_fw_unclaimed, NULL);
 }
 static void run_firmware(void)
 {
+    aic8800_transport_set_unclaimed(&transport, on_fw_unclaimed, NULL);
     for (unsigned i = 0; i < 120000 && transport.state == AIC8800_TRANSPORT_FIRMWARE; ++i) {
         step();
         if (firmware.state == AIC8800_FW_DELAY) {
@@ -149,16 +158,6 @@ static void run_firmware(void)
             unsigned before = m.command_count;
             m.now = until - 1; aic8800_transport_poll(&transport);
             assert(firmware.state == AIC8800_FW_DELAY && m.command_count == before);
-        }
-        if (transport.held) {
-            struct aic8800_sdio_response event;
-            assert(aic8800_transport_peek(&transport, &event));
-            unsigned before = m.command_count; uint8_t bytes[4096]; memcpy(bytes, transport.rx, sizeof(bytes));
-            aic8800_transport_poll(&transport);
-            assert(m.command_count == before && !memcmp(bytes, transport.rx, sizeof(bytes)));
-            if (event.message_id == 0x0417) assert(firmware.binding_required && event.parameter_bytes == 16 + cfm_extra);
-            else assert(event.address == 0x76543210);
-            ++held_events; assert(aic8800_transport_consume(&transport));
         }
     }
 }
@@ -237,22 +236,13 @@ int main(int argc, char **argv)
         }
         assert(matched && get32(firmware.request + 20) == 2);
         restore();
-        while (!transport.held && transport.state == AIC8800_TRANSPORT_FIRMWARE) step();
-        assert(transport.held && firmware_commands == 1);
-        uint8_t saved[sizeof(struct aic8800_sdio_response)];
-        memcpy(saved, firmware.request, sizeof(saved));
-        assert(!aic8800_transport_peek(&transport, (struct aic8800_sdio_response *)firmware.request));
-        assert(!memcmp(saved, firmware.request, sizeof(saved)));
-        memcpy(saved, artifact[0], sizeof(saved));
-        assert(!aic8800_transport_peek(&transport, (struct aic8800_sdio_response *)artifact[0]));
-        assert(!memcmp(saved, artifact[0], sizeof(saved)));
-        struct aic8800_sdio_response event;
-        assert(aic8800_transport_peek(&transport, &event) && event.address == 0x76543210);
+        while (!held_events && transport.state == AIC8800_TRANSPORT_FIRMWARE) step();
+        assert(held_events == 1 && firmware_commands >= 1);
         m.now = transport.deadline; step();
         assert(transport.state == AIC8800_TRANSPORT_FAULT);
         for (unsigned i = 0; i < 5; ++i) free(artifact[i]);
         free(transcript);
-        puts("AIC firmware: source UART mode and immutable firmware peek alias refusal passed");
+        puts("AIC firmware: source UART mode and unrelated message handling passed");
         return 0;
     }
     run_firmware();
@@ -269,9 +259,7 @@ int main(int argc, char **argv)
     assert(transport.state == AIC8800_TRANSPORT_START_CONFIRMED && firmware.state == AIC8800_FW_START_CONFIRMED);
     assert(firmware.binding_required && firmware.binding_challenge[15] == 0xaf && firmware.bootstatus == 0xa501);
     restore(); cfm_short = 1;
-    while (transport.state == AIC8800_TRANSPORT_FIRMWARE) {
-        step(); if (transport.held) assert(aic8800_transport_consume(&transport));
-    }
+    while (transport.state == AIC8800_TRANSPORT_FIRMWARE) step();
     assert(transport.state == AIC8800_TRANSPORT_FAULT && firmware.state == AIC8800_FW_FAULT);
     assert(firmware.error == AIC8800_FW_PROTOCOL_ERROR && firmware_commands == 1);
 

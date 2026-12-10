@@ -100,12 +100,12 @@ static inline void aic8800_transport_trace_capture(struct aic8800_transport_trac
         .dispatch_line=d?d->fault_line:0,.parse_wifi=t->trace_parse_wifi,.parse_phase=t->trace_parse_phase};
     for(unsigned i=0;i<4;++i)o->rx_kind[i]=t->trace_rx_kind[i];
     const struct sunxi_sdio *h=t->card?t->card->host:0;
-    o->tx_flags=(uint8_t)((t->trace_tx_flags&7u)|(t->irq_wait?8u:0)|(t->held?16u:0)|(d&&d->faulted?32u:0));
+    o->tx_flags=(uint8_t)((t->trace_tx_flags&7u)|(t->irq_wait?8u:0)|(t->rx_paused?16u:0)|(d&&d->faulted?32u:0));
     o->irq=(uint8_t)((h&&h->sdio_pending?1u:0)|(controller?2u:0)|(controller&&(raw&(1u<<16))?4u:0)|
         (controller&&(mask&(1u<<16))?8u:0)|(gic_masked?16u:0));
     if(t->trace_tx_flags&2u&&h&&h->last_now>=t->trace_tx_at&&t->config.ticks_per_ms){
         uint64_t ms=(h->last_now-t->trace_tx_at)/t->config.ticks_per_ms;o->tx_age_ms=(uint16_t)(ms>65535u?65535u:ms);}
-    if(t->held)o->held_type=t->unrelated.transport_type;
+    if(t->rx_paused&&t->cursor+4u<=t->rx_bytes)o->held_type=t->rx[t->cursor+2u];
     if(t->data)o->data_cfm=(uint8_t)t->data->result.raw_status;
     if(d&&d->initialized){
         o->queued=(uint8_t)((d->event_count>15u?15u:d->event_count)<<4|(d->record_count>15u?15u:d->record_count));

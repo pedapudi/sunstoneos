@@ -44,7 +44,7 @@ int main(void)
     app.session.deadline=9000;app.session.transport.initialized=1;app.session.dispatcher.initialized=1;
     app.stage=SCANNING;app.scan_started=1;app.operation_deadline=8000;
     scan_finished=0;session_result=A733_SESSION_MANAGEMENT;staged=0; /* each pass takes one queued event */
-    app.session.transport.held=1;
+    app.session.transport.rx_paused=1;app.session.transport.rx_bytes=64;app.session.transport.cursor=0;
     assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==SCANNING&&app.event_ready);
     assert(board_radio_owner_wait(&app,0)==1&&!blocks&&time_us==100);
     /* With no event taken the held transport is waiting on its consumer; the owner sleeps. */
@@ -52,7 +52,7 @@ int main(void)
     assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&!app.event_ready);
     assert(board_radio_owner_wait(&app,0)==1&&blocks==1);
     /* A drained queue with nothing held publishes nothing either. */
-    staged=0;app.session.transport.held=0;
+    staged=0;app.session.transport.rx_paused=0;app.session.transport.cursor=app.session.transport.rx_bytes;
     assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&!app.event_ready);
     puts("PASS actual board poll preserves scan/budget ready work and retires inactive protocol timers");
     puts("PASS draining a full event queue while the transport holds the next record publishes ready work");

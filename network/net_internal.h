@@ -32,6 +32,7 @@ struct net_sock {
     struct net_sock *all_next, *all_prev;   /* Every socket, for net_destroy. */
     struct net_sock *_Atomic notify_next;
     atomic_bool notify_queued;
+    void *app;                  /* Who wake_app wakes for this socket (net_sock_set_app); an accepted socket inherits it. */
 
     /* TCP. */
     struct stcp_conn *c;

@@ -226,8 +226,9 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     header = ''.join((kit / name).read_text() for name in
                      ('sunstone_app.h', 'gpu_queue.h', 'gpu_render.h', 'sunstone_latency.h', 'sunstone_dma.h', 'sunstone_storage.h',
                       'sunstone_npu_queue.h', 'sunstone_i2c.h', 'sunstone_rtc.h', 'sunstone_serial.h', 'sunstone_gpio.h', 'sunstone_pwm.h'))
-    # The G2D and video decoder class headers arrive with their services; each one is read once it exists.
-    header += ''.join((kit / name).read_text() for name in ('sunstone_g2d.h', 'sunstone_video_decode.h', 'sunstone_video_encode.h')
+    # The G2D, video decoder and SSH headers arrive with their services; each one is read once it exists.
+    header += ''.join((kit / name).read_text() for name in ('sunstone_g2d.h', 'sunstone_video_decode.h', 'sunstone_video_encode.h',
+                                                         'sunstone_ssh.h')
                       if (kit / name).exists())
     # Comments go first: one that names a call with a parenthesis after it would otherwise run on to the next declaration's
     # semicolon and hide that declaration (the comment before ss_usb_serial_write in sunstone_app.h).

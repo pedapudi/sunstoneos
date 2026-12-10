@@ -30,7 +30,8 @@ int aic8800_transport_start_security(struct aic8800_sdio_transport *t,struct aic
     struct aic8800_supplicant *u,uint64_t d)
 {assert(t==&subject.transport&&s==&subject.security&&u==&subject.supplicant&&d==900);++attachments;return 1;}
 void sunxi_sdio_stop(struct sunxi_sdio *s,enum sunxi_sdio_error e){(void)e;assert(s==&platform.host);++stops;}
-void aic8800_transport_fault_receive(struct aic8800_sdio_transport *t,const void *o){(void)t;(void)o;}
+void aic8800_transport_fault(struct aic8800_sdio_transport *t){(void)t;}
+void aic8800_transport_poll_at(struct aic8800_sdio_transport *t,uint64_t now){(void)t;(void)now;}
 void aic8800_transport_poll(struct aic8800_sdio_transport *t){(void)t;}
 int main(void)
 {

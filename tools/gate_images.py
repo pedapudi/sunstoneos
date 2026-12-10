@@ -79,13 +79,13 @@ IMAGES = {
     'ret-serial': {'configure': [
         '-DSUNSTONE_APPLICATION=serial-loopback',
     ], 'target': 'sunstone-a733-os-serial-loopback', 'elf': 'sunstone-a733-os-serial-loopback.elf'},
-    # the RTC and serial images built with the service mask spread over cores 0 to 5 (cmake/service-mask.cmake), in which
+    # the RTC and serial images built with the service mask spread over cores 0 to 4 (cmake/service-mask.cmake), in which
     # checks/service-placement.py tells an owner bound to core 0 from one created on the service mask
     'ret-rtc-spread': {'configure': [
-        '-DSUNSTONE_APPLICATION=rtc-alarm', '-DSUNSTONE_SERVICE_MASK=0x3Fu',
+        '-DSUNSTONE_APPLICATION=rtc-alarm', '-DSUNSTONE_SERVICE_MASK=0x1Fu',
     ], 'target': 'sunstone-a733-os-rtc-alarm', 'elf': 'sunstone-a733-os-rtc-alarm.elf'},
     'ret-serial-spread': {'configure': [
-        '-DSUNSTONE_APPLICATION=serial-loopback', '-DSUNSTONE_SERVICE_MASK=0x3Fu',
+        '-DSUNSTONE_APPLICATION=serial-loopback', '-DSUNSTONE_SERVICE_MASK=0x1Fu',
     ], 'target': 'sunstone-a733-os-serial-loopback', 'elf': 'sunstone-a733-os-serial-loopback.elf'},
     # the returning latency diagnostic image
     'ret-latency': {'configure': [
@@ -262,6 +262,12 @@ IMAGES = {
         '-DSUNSTONE_APPLICATION=radio-scan',
         '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
     ], 'target': 'sunstone-a733-os-radio-scan', 'elf': 'sunstone-a733-os-radio-scan.elf'},
+    # the returning radio image with the SSH service, for the SSH server's board stages
+    'ret-ssh-shell': {'configure': [
+        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
+        '-DSUNSTONE_APPLICATION=ssh-shell',
+        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+    ], 'target': 'sunstone-a733-os-ssh-shell', 'elf': 'sunstone-a733-os-ssh-shell.elf'},
 }
 BUNDLES = {
     'opp33': ['--bundle', '33'],

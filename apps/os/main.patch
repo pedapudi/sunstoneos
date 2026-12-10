@@ -368,17 +368,17 @@
 -#endif
 +        /* Core 0 keeps the supervisor, which publishes the EL3 stop record of the returning and resident lifetimes and
 +         * closes the CPU return there (apps/os/cpu-return.c), the PMIC owner, the USB0, Type-C and power owners with their
-+         * core-0 interrupt routes, the radio owner, and USB2 without its interrupt. USB2 with its interrupt runs on the
-+         * service mask and is woken from core 0 (docs/designs/service-placement.md). The radio's client (board-net) is
-+         * application code and runs on the A55 application cores: its socket sends cross to the IP task (priority 3) and
-+         * the radio owner (4) on core 0, with backpressure at the socket. On core 0 the client and the owner traded its
-+         * sends while the IP task did not run, and each upload began with 120 ms in which nothing was transmitted (run
-+         * 1796853323608576526-acd25217). */
++         * core-0 interrupt routes, and USB2 without its interrupt. USB2 with its interrupt runs on the service mask and is
++         * woken from core 0 (docs/designs/service-placement.md). The radio owner, which runs the network task, runs on
++         * its interrupt's core, A733_SMP_NETWORK_CORE. The radio's client (board-net) is application code and runs on
++         * the A55 application cores, with backpressure at the socket. On core 0 the client and the owner traded its sends,
++         * and each upload began with 120 ms in which nothing was transmitted (run 1796853323608576526-acd25217).
++         * The radio owner (priority 4) therefore never shares a core with the client. */
  #ifdef SUNSTONE_BOARD_USB2_IRQ
 -        if(i==4)vTaskCoreAffinitySet(board.handles[i],1);
 +        if(i!=4)
 +#endif
-+        vTaskCoreAffinitySet(board.handles[i],1);
++        vTaskCoreAffinitySet(board.handles[i],i==5?1u<<A733_SMP_NETWORK_CORE:1u);
 +        if(i==6)vTaskCoreAffinitySet(board.handles[i],A733_SMP_APPLICATION_MASK);
  #endif
      }

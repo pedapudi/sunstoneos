@@ -1,6 +1,6 @@
 # Restart the NPU after CLOSE in one lifetime
 
-Status: implemented and host-tested (`checks/os-npu-service.c`, case 34); the board image is `apps/npu-lifecycle`.
+Status: implemented and qualified on the board: 20 cycles under eight-core load, 40 runs byte-equal to the reference, restart plus the kept conv8 job 3.39 ms, close and local stop 85 to 102 µs (`1796894955577284642-ee215492`). Host check: `checks/os-npu-service.c`, case 34.
 
 An application of the synchronous NPU service (one slot, one job in flight) may close the NPU and use it again in the same
 lifetime. `ss_npu_close` returns 1 once the NPU is closed and stopped locally: clocks gated and resets asserted, with the

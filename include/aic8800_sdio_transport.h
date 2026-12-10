@@ -20,6 +20,12 @@ struct aic8800_wifi_scan_result;
 struct aic8800_wifi_target;
 struct aic8800_wifi_station_event;
 struct aic8800_wifi_scan_summary;
+struct aic8800_dispatch;
+enum aic8800_dispatch_event_kind { AIC8800_DISPATCH_SCAN = 1, AIC8800_DISPATCH_STATION, AIC8800_DISPATCH_EAPOL };
+enum aic8800_dispatch_record_kind { AIC8800_DISPATCH_UNCLAIMED = 1, AIC8800_DISPATCH_PRINT,
+    AIC8800_DISPATCH_UNSUPPORTED_DATA, AIC8800_DISPATCH_MALFORMED_UNCLAIMED };
+typedef int (*aic8800_transport_rx_fn)(void *ctx, const struct aic8800_data_frame *frame, int has_seq, int tid);
+typedef void (*aic8800_transport_unclaimed_fn)(void *ctx, const struct aic8800_sdio_response *r);
 
 enum aic8800_transport_variant { AIC8800_TRANSPORT_D80_BOOTSTRAP = 1 };
 enum aic8800_transport_pad { AIC8800_PAD_KEEP = 1, AIC8800_PAD_WRITE_80 };
@@ -70,10 +76,21 @@ struct aic8800_sdio_transport {
     struct aic8800_data *data;
     struct aic8800_security *security;
     struct aic8800_supplicant *supplicant;
+    struct aic8800_dispatch *dispatcher;
+    int (*dispatch_event)(struct aic8800_dispatch *, enum aic8800_dispatch_event_kind, uint64_t,
+        const void *, const uint8_t *, size_t);
+    int (*dispatch_record)(struct aic8800_dispatch *, enum aic8800_dispatch_record_kind, uint64_t,
+        uint8_t, uint8_t, uint16_t, const uint8_t *, size_t);
+    int (*dispatch_event_full)(const struct aic8800_dispatch *);
+    aic8800_transport_rx_fn rx_cb;
+    void *rx_ctx;
+    aic8800_transport_unclaimed_fn unclaimed_cb;
+    void *unclaimed_ctx;
+    uint64_t discarded_data;
     struct aic8800_transport_config config;
     struct aic8800_identity_admission admission;
     struct sunxi_sdio_result last_result;
-    struct aic8800_sdio_response confirmations[2], unrelated, setup_confirmation;
+    struct aic8800_sdio_response confirmations[2], setup_confirmation;
     struct aic8800_radio_identity identity;
     enum aic8800_transport_state state;
     enum aic8800_transport_error error;
@@ -85,11 +102,9 @@ struct aic8800_sdio_transport {
     uint64_t progress;
     size_t rx_bytes, cursor, tx_bytes;
     uint16_t prior_block_bytes;
-    const void *receive_owner;
-    size_t receive_owner_bytes;
     uint8_t data_tx, security_tx;
     uint16_t fail_site; /* AIC8800_SITE of the first fault, for the record */
-    uint8_t initialized, entered, pending, phase, expected, have[2], held, setup_confirmed,irq_wait;
+    uint8_t initialized, entered, pending, phase, expected, have[2], rx_paused, setup_confirmed, irq_wait;
     /* The last receive status read was empty, so the card's interrupt was down then and its next record will set the
      * controller's latch. After a nonempty one the card may still hold its interrupt raised for a further record,
      * and the latch, acknowledged before that read, does not set again: only another status read finds it. */
@@ -225,13 +240,6 @@ int aic8800_transport_scan(struct aic8800_sdio_transport *, uint64_t deadline);
  * Command acceptance, association and security completion are distinct. */
 int aic8800_transport_connect(struct aic8800_sdio_transport *, const struct aic8800_wifi_target *, uint64_t deadline);
 int aic8800_transport_disconnect(struct aic8800_sdio_transport *, uint16_t reason, uint64_t deadline);
-/* Event/payload view remains valid until generic consume, which acknowledges
- * ownership only. It does not authenticate WPA or authorize network data. */
-int aic8800_transport_peek_station(const struct aic8800_sdio_transport *, struct aic8800_wifi_station_event *);
-/* Scan view is valid until generic consume. Copy before asynchronous use.
- * Summary take acknowledges completion and permits the next scan; it requires
- * a drained aggregate. No request/result is overwritten without consumption. */
-int aic8800_transport_peek_scan(const struct aic8800_sdio_transport *, struct aic8800_wifi_scan_result *);
 int aic8800_transport_take_scan(struct aic8800_sdio_transport *, struct aic8800_wifi_scan_summary *);
 /* Attach a fresh packet worker to the same serialized runtime. No network
  * readiness follows. Open-port admission requires an explicit caller record and
@@ -260,9 +268,6 @@ unsigned aic8800_transport_data_room(const struct aic8800_sdio_transport *);
 uint8_t *aic8800_transport_data_reserve(struct aic8800_sdio_transport *, size_t bytes);
 int aic8800_transport_data_commit(struct aic8800_sdio_transport *, size_t bytes, unsigned ac, uint64_t deadline);
 void aic8800_transport_data_flush(struct aic8800_sdio_transport *);
-/* Copy RX before generic consume; generation identifies its association. This
- * view remains inspectable after FAULT, but grants no current send authority. */
-int aic8800_transport_peek_data(const struct aic8800_sdio_transport *, struct aic8800_data_frame *);
 #ifdef SUNSTONE_AIC8800_RSN
 /* Real BSD RSN adapter build only. One initialized security worker and supplicant
  * attach to an associated data owner. PMK/observed RSN/entropy are supplied via
@@ -272,13 +277,18 @@ int aic8800_transport_start_security(struct aic8800_sdio_transport *,struct aic8
 int aic8800_transport_retire_security(struct aic8800_sdio_transport *,uint64_t);
 int aic8800_transport_finish_security(struct aic8800_sdio_transport *);
 #endif
-/* At most one host step, one next admission, or one record parse per call.
- * Deadlines continue while unrelated-message backpressure blocks receive reuse.
- * A call that only waits (a pending host step without progress, a poll interval,
- * held backpressure) leaves `progress` unchanged; owners may repeat calls while
- * it advances and must yield when it does not.
- */
+/* Register direct receive callbacks on the transport's single receive loop.
+ * rx_cb receives Ethernet data frames in place out of the CMD53 RX buffer.
+ * unclaimed_cb receives unmatched control/print/data records when no dispatcher
+ * is attached. */
+void aic8800_transport_set_rx(struct aic8800_sdio_transport *, aic8800_transport_rx_fn, void *);
+void aic8800_transport_set_unclaimed(struct aic8800_sdio_transport *, aic8800_transport_unclaimed_fn, void *);
+/* Single receive and bus-progress loop. poll reads the host clock once and
+ * delegates to poll_at; owners that already read the clock for this wake call
+ * poll_at directly. */
 void aic8800_transport_poll(struct aic8800_sdio_transport *);
+void aic8800_transport_poll_at(struct aic8800_sdio_transport *, uint64_t now);
+void aic8800_transport_fault(struct aic8800_sdio_transport *);
 /* The owner woke for the radio's interrupt with no request in flight: read the card's interrupt before the pass. */
 void aic8800_transport_card_interrupt(struct aic8800_sdio_transport *);
 /* Sole-owner event planning. Deadlines retain the declared command-credit and
@@ -287,27 +297,6 @@ void aic8800_transport_card_interrupt(struct aic8800_sdio_transport *);
  * function interrupt 16 when the host has an admitted event binding. */
 int aic8800_transport_event_work(const struct aic8800_sdio_transport *,uint64_t now);
 uint64_t aic8800_transport_event_deadline(const struct aic8800_sdio_transport *,uint64_t now);
-/* Borrowed view valid until consume or external disposal. Copy before retaining
- * asynchronous work. Peek works after FAULT; consume refuses in FAULT. Output
- * must not alias transport/card/host, runtime, Wi-Fi worker, receive owner,
- * firmware or immutable blobs. Peek makes no callbacks or hardware accesses.
- * Consume observes the existing monotonic counter before and after retirement,
- * under the reentry guard. An admission failure preserves the held record;
- * a late completion faults with the already retired state retained. Neither
- * operation issues a peripheral command or copies the receive buffer.
- */
-int aic8800_transport_peek(const struct aic8800_sdio_transport *, struct aic8800_sdio_response *);
-int aic8800_transport_consume(struct aic8800_sdio_transport *);
-/* Exclusive native dispatcher admission. The owner span stays pinned through
- * fault; no release/reinitialization exists. Legacy poll/consume stop advancing
- * after adoption. Command admission remains serialized by the same worker.
- * Views name the current record and expire on owned retirement/consumption. */
-int aic8800_transport_claim_receive(struct aic8800_sdio_transport *,const void *,size_t);
-void aic8800_transport_poll_receive(struct aic8800_sdio_transport *,const void *);
-int aic8800_transport_receive_view(const struct aic8800_sdio_transport *,const void *,const uint8_t **,size_t *);
-int aic8800_transport_retire_record(struct aic8800_sdio_transport *,const void *,const uint8_t *,size_t);
-int aic8800_transport_consume_receive(struct aic8800_sdio_transport *,const void *);
-void aic8800_transport_fault_receive(struct aic8800_sdio_transport *,const void *);
 /* Serialized owner query for a drained runtime/data boundary. No authority or
  * deadline extension; permits session attachment to retry transient activity
  * before consuming supplicant or socket-service private storage. */
