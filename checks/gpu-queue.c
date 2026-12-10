@@ -676,8 +676,8 @@ static void shared_mapping_flags(void)
             configASSERT(found==1);
         }else if(m->address==A733_GPU_QUEUE_JOB_GPU){
             configASSERT(m->bytes==session.job_bytes && m->flags==(PVR_GPU_VM_READ_ONLY|PVR_GPU_VM_SLC_BYPASS));++job;
-        }else if(m->address>=A733_GPU_QUEUE_PROGRAM_GPU && m->address<A733_GPU_QUEUE_PROGRAM_GPU+8192){
-            configASSERT(m->flags==PVR_GPU_VM_READ_ONLY);++programs;
+        }else if(m->address==A733_GPU_QUEUE_PROGRAM_GPU){
+            configASSERT(m->bytes==session.program_bytes && m->flags==PVR_GPU_VM_READ_ONLY);++programs;
         }else{
             unsigned found=0;
             for(unsigned j=0;j<PVR_PROGRAM_REGIONS;++j){

@@ -46,19 +46,6 @@ extern "C" {
 #ifndef GPU_QUEUE_ARGUMENT_BYTES
 #define GPU_QUEUE_ARGUMENT_BYTES 64u /* argument bytes per job */
 #endif
-/* Pages the context's GPU translation tables may use: the root, the directory
- * pages and one leaf table for each 2 MiB the session maps (pvr_gpu_vm_require,
- * drivers/gpu/pvr_gpu_vm.c). The leases dominate: the build needs about one
- * page for each 2 MiB of leased GPU region plus the 1 GiB directory pages.
- * Context creation refuses a map that needs more (platform/a733/gpu_queue.c). */
-#ifndef GPU_QUEUE_TABLE_PAGES
-#define GPU_QUEUE_TABLE_PAGES 32u
-#endif
-/* USC code: the two 4 KiB program pages of the payload, less one cache line.
- * This is the payload layout (platform/a733/gpu_queue.c: PROGRAM_GPU maps two
- * pages), not a free parameter. */
-#define GPU_QUEUE_PROGRAM_PAGES 2u
-#define GPU_QUEUE_PROGRAM_BYTES (GPU_QUEUE_PROGRAM_PAGES * 4096u - 64u)
 GPU_QUEUE_STATIC_ASSERT(GPU_QUEUE_CLIENTS >= 1 && GPU_QUEUE_LEASES >= 1 &&
     GPU_QUEUE_BINDINGS >= 1 && GPU_QUEUE_ARGUMENT_BYTES % 4 == 0, "GPU queue capacities");
 /* A binding and a lease index are 16-bit fields of the job record; the

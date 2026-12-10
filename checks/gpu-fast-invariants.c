@@ -69,8 +69,8 @@ void sunstone_crumb(uint32_t step, uint32_t detail) { (void)step; (void)detail; 
 int aarch64_device_cache(enum aarch64_cache_op op, uintptr_t addr, size_t bytes)
 { (void)op; (void)addr; (void)bytes; ++cache_cleans; return 1; }
 int pvr_compute_queue_runtime_program(const struct gpu_queue_program *p) { (void)p; return 1; }
-int a733_gpu_queue_create(struct a733_gpu_queue *o, const struct gpu_queue_context_config *c)
-{ (void)o; (void)c; return 0; }
+int a733_gpu_queue_create(struct a733_gpu_queue *o, const struct gpu_queue_context_config *c, uint32_t bytes)
+{ (void)o; (void)c; (void)bytes; return 0; }
 int a733_gpu_queue_reopen(struct a733_gpu_queue *o) { (void)o; return 0; }
 
 /* Ring and KCCB backing buffers. */
