@@ -117,10 +117,10 @@ interrupt counts, outer interrupt time and task inventory. A task that can run o
 whole-task CPU percentage. Its observed core 0 ticks remain available. The radio timeline samples core 0
 with a private cursor. The benchmark IRQ recorder retains its diagnostic bins.
 The comparison build sets `SUNSTONE_SYSINFO_NO_RT_TASK_TIME=OFF` to measure the cost of charging every core.
-The measurement on cores 1–7 exceeds the 1 µs wake allowance with that build. The retained configuration
-also exceeds the allowance on cores 2, 6 and 7 without a reader and on cores 3, 5 and 7 with `top` sampling
-every 10 ms. Core 6 has the largest no-reader increase (1.917 µs). With the reader, core 5 increases by
-4.792 µs. Both operating conditions remain outside real-time qualification. [Matched board runs](../evidence/sysinfo-latency.jsonl)
+Both builds exceed the 1 µs wake allowance. With RT task timing disabled, cores 1, 5, 6 and 7
+exceed it without a reader, and cores 2, 5, 6 and 7 exceed it with `top` sampling every 10 ms.
+Core 5 has the largest increases over its three-run base maximum (5.417 µs with no reader, 9.250 µs
+with `top`). Both operating conditions remain outside real-time qualification. [Matched board runs](../evidence/sysinfo-latency.jsonl)
 
 [Scheduler](../../kernel/scheduler/freertos.c) · [Accounting](../../runtime/obs-account.c) · [Radio cursor](../../apps/os/core_load.c)
 
@@ -294,8 +294,12 @@ scan a live stack or open a device.
 
 ## Qualification
 
-The registry, shell and interpreter ship together. One returning SSH session exercises the registry, streams,
-card script and raw REPL while the radio carries traffic. The scheduler fixture separately measures the cost of
+The returning A733 SSH session exercises the registry, streams, card script and raw REPL. Its script performs
+6,207 garbage collections while the host verifies 196,608 echoed bytes over Wi-Fi in 500 ms. The session
+recovers its starting free memory, closes the card and returns to FEL with the rails restored.
+[SSH run and card capture](../evidence/system-information.jsonl)
+
+The scheduler fixture measures the cost of
 accounting and of a running reader with the same workload, placement and clock points in each condition.
 
 | Capability | Host check | Physical check |
