@@ -172,12 +172,13 @@ static int linked(const struct aic8800_netdev *n,const struct aic8800_sdio_trans
     return w&&w->association_generation==n->generation&&
         (w->link==AIC8800_WIFI_ASSOCIATED_OPEN||w->link==AIC8800_WIFI_SECURITY_PENDING||w->link==AIC8800_WIFI_SECURED);
 }
+static int rx_frame(void *ctx,const struct aic8800_data_frame *f,int follow,int last);
 int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_network_config *c,TaskHandle_t owner,
     TaskHandle_t client)
 {
     if(!n||n->initialized||!c||!c->transport||!c->dispatcher||!c->random32||!c->tx_timeout||!owner||!client)return 0;
     struct aic8800_sdio_transport *t=c->transport;
-    if(t->receive_owner!=c->dispatcher||!c->dispatcher->initialized||c->dispatcher->faulted||!t->wifi||!t->data||
+    if(t->dispatcher!=c->dispatcher||!c->dispatcher->initialized||c->dispatcher->faulted||!t->wifi||!t->data||
         !t->wifi->association_generation||!aic8800_transport_attachment_ready(t)||!aic8800_transport_data_room(t))return 0;
     memset(n,0,sizeof(*n));
     n->transport=t;n->dispatcher=c->dispatcher;n->owner=owner;n->client=client;n->tx_timeout=c->tx_timeout;
@@ -213,18 +214,19 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
     /* Data frames carry host id 0, as the vendor's do (rwnx_tx.c:665-667): a confirmation asked on each transfer made
      * the access point re-send (docs/radio-data.md). The chip's count of free buffers, read before every transfer,
      * tells the transport when frames have left (aic8800_sdio_transport.c). */
+    aic8800_transport_set_rx(t,rx_frame,n);
     n->initialized=1;return 1;
 }
-/* Hands each data MPDU the transport holds to reordering, or drops it while parked. Reordering follows the vendor
- * (rwnx_rx.c reord_process_unit): only MPDUs the firmware marks for it, and never a group frame, which has its own
- * sequence numbers. An unmarked unicast QoS MPDU first releases its TID's held MPDUs, as the vendor's
- * reord_flush_tid does: the TID no longer has an agreement, so no later MPDU would fill their gaps. The transport gives
- * an A-MSDU's subframes one at a time from one held record; they are one MPDU with the first's sequence number, so
- * reordering takes them between one begin and one end and holds, releases or drops them together. */
+/* Hands each data MPDU from the transport's single receive loop to reordering,
+ * or drops it while parked. Reordering follows the vendor (rwnx_rx.c
+ * reord_process_unit): only MPDUs the firmware marks for it, and never a group
+ * frame, which has its own sequence numbers. An unmarked unicast QoS MPDU first
+ * releases its TID's held MPDUs. A-MSDU subframes share one sequence number, so
+ * reordering takes them between one begin and one end. */
 static int rx_frame(void *ctx,const struct aic8800_data_frame *f,int follow,int last)
 {
     struct aic8800_netdev *n=ctx;
-    if(f->generation!=n->generation)return 0;
+    if(f->generation!=n->generation)return -1;
     if(n->parked){++n->rx_dropped;return 1;}
 #ifdef SUNSTONE_RADIO_CEILING
     /* The receive measurement counts and takes the peer's datagrams; the network task never sees them. */
@@ -244,20 +246,6 @@ static int rx_frame(void *ctx,const struct aic8800_data_frame *f,int follow,int 
     reorder_add(&n->reorder,f->ethernet,f->bytes);
     if(last)reorder_end(&n->reorder,n->now);
     A733_PROFILE_END(A733_PROFILE_NET_DRAIN,drained);
-    return 1;
-}
-static int drain(struct aic8800_netdev *n)
-{
-    struct aic8800_sdio_transport *t=n->transport;
-    struct aic8800_data_frame f;
-    unsigned follow=0;
-    while(aic8800_dispatch_peek_data(n->dispatcher,&f)){
-        const uint8_t *record=t->data->held_record;
-        if(!rx_frame(n,&f,(int)follow,0))return 0;
-        if(!aic8800_dispatch_consume_data(n->dispatcher))return 0;
-        follow=f.amsdu&&t->data->held&&t->data->held_record==record;
-        if(!follow)reorder_end(&n->reorder,n->now);
-    }
     return 1;
 }
 /* The measurement's frames on the bus and confirmed (struct aic8800_netdev trace): the committed frames map in order
@@ -282,33 +270,26 @@ static void trace_progress(struct aic8800_netdev *n)
         if(n->transfer[at].count>confirmed)break;
         n->confirmed_frames=n->transfer[at].frames;
     }
-    aic8800_tcp_progress(&n->tcp,bus,n->confirmed_frames,sunstone_deadline_now_us());
+    aic8800_tcp_progress(&n->tcp,bus,n->confirmed_frames,n->now);
     if(!d->confirm)return;
     const uint64_t in_chip=bus-n->confirmed_frames;
     if(in_chip>n->in_chip_max)n->in_chip_max=in_chip>UINT32_MAX?UINT32_MAX:(uint32_t)in_chip;
 }
-int aic8800_netdev_poll(struct aic8800_netdev *n)
+int aic8800_netdev_poll_at(struct aic8800_netdev *n,uint64_t now)
 {
     if(!n||!n->initialized||n->failed)return 0;
     struct aic8800_sdio_transport *t=n->transport;
-    n->now=sunstone_deadline_now_us();
-    /* Step the transport, and keep stepping while it parses a received transfer, so the transfer's frames reach the
-     * stack in one pass and its end is seen at once. */
-    for(;;){
-        const uint64_t progress=t->progress;
-        A733_PROFILE_BEGIN(dispatch);
-        const int rc=aic8800_dispatch_poll_data(n->dispatcher,rx_frame,n);
-        A733_PROFILE_END(A733_PROFILE_NET_DISPATCH,dispatch);
-        if(rc<0||n->dispatcher->faulted||t->state==AIC8800_TRANSPORT_FAULT||!linked(n,t))return fault(n);
-        if(t->held&&!drain(n))return fault(n);
-        if(t->progress==progress||t->cursor>=t->rx_bytes)break;
-    }
+    n->now=now;
+    A733_PROFILE_BEGIN(dispatch);
+    aic8800_transport_poll_at(t,now);
+    A733_PROFILE_END(A733_PROFILE_NET_DISPATCH,dispatch);
+    if(n->dispatcher->faulted||t->state==AIC8800_TRANSPORT_FAULT||!linked(n,t))return fault(n);
     /* The last packed frames have left: taking the result returns the worker to idle, ready to pack. */
     struct aic8800_data_result result;
     if(t->data->state==AIC8800_DATA_DONE&&!t->data->result.eapol)(void)aic8800_transport_take_data_result(t,&result);
     if(n->parked)return 1;
     if(reorder_deadline(&n->reorder)<=n->now)reorder_timers(&n->reorder,n->now);
-    if(n->received&&!t->held&&t->cursor>=t->rx_bytes){
+    if(n->received&&!t->rx_paused&&t->cursor>=t->rx_bytes){
         A733_PROFILE_BEGIN(ended);
         net_rx_end(n->net,n->now);n->received=0;++n->rx_transfers;n->next=0;
         A733_PROFILE_END(A733_PROFILE_NET_RX_END,ended);
@@ -327,6 +308,8 @@ int aic8800_netdev_poll(struct aic8800_netdev *n)
     if(n->trace)trace_progress(n);
     return 1;
 }
+int aic8800_netdev_poll(struct aic8800_netdev *n)
+{ return aic8800_netdev_poll_at(n,sunstone_deadline_now_us()); }
 int aic8800_netdev_work(const struct aic8800_netdev *n,uint64_t now)
 {
     if(!n||!n->initialized||n->failed)return 0;

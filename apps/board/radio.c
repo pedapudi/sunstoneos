@@ -852,8 +852,8 @@ int board_radio_shutdown(struct board_radio *r,uint64_t deadline)
        atomic_load_explicit(&r->failed,memory_order_acquire)||
        (atomic_load_explicit(r->config.recovery_state,memory_order_acquire)&4))return 0;
     const struct aic8800_sdio_transport *t=&r->session.transport;
-    /* The transport must be quiet: nothing in flight on the bus and no record held. */
-    if(t->pending||t->held||r->session.fault||r->platform.host.state!=SUNXI_SDIO_READY)return 0;
+    /* The transport must be quiet: nothing in flight on the bus and no record unread. */
+    if(t->pending||t->rx_paused||t->cursor<t->rx_bytes||r->session.fault||r->platform.host.state!=SUNXI_SDIO_READY)return 0;
     if(!a733_radio_platform_shutdown(&r->platform,&r->session.borrow,deadline))return 0;
     r->stage=SHUTTING_DOWN;return 1;
 }
@@ -903,7 +903,7 @@ static void wipe_secrets(struct board_radio *r)
     wipe_pmk(r);
     wipe_owner_secrets(r);
     struct a733_radio_session *s=&r->session;
-    SCRUB(s->transport.tx);SCRUB(s->transport.rx);SCRUB(s->transport.confirmations);SCRUB(s->transport.unrelated);
+    SCRUB(s->transport.tx);SCRUB(s->transport.rx);SCRUB(s->transport.confirmations);
     SCRUB(s->transport.setup_confirmation);SCRUB(s->transport.last_result);
     SCRUB(s->wifi);SCRUB(s->data);SCRUB(s->security);SCRUB(s->supplicant);SCRUB(s->dispatcher);
     SCRUB(r->net_random); /* drawn from the same reservoir as the handshake's nonces */
@@ -1196,9 +1196,9 @@ static void station_poll(struct board_radio *r)
         }else if(!k&&!r->station_asking){
             const uint32_t next=w->answers+1u;
             if(station_ask(r)){r->station_asking=1;r->station_index[i]=(uint8_t)(next<255u?next:255u);}
-            /* Busy with another command or a held record: the next pass asks again. Otherwise (no station link, say)
+            /* Busy with another command: the next pass asks again. Otherwise (no station link, say)
              * there is nothing to ask, and the exchange goes on with an empty report. */
-            else if(!(w->initialized&&w->owner==t&&(w->state!=AIC8800_WIFI_READY||w->held||w->station_held))){
+            else if(!(w->initialized&&w->owner==t&&w->state!=AIC8800_WIFI_READY)){
                 if(wanted==1u){t->flow_reference=0;t->probe.stage=0;t->flow.hold_since=0;}
                 atomic_store_explicit(&r->station_done,wanted,memory_order_release);
             }
@@ -1512,10 +1512,9 @@ static enum board_radio_result poll_once(struct board_radio *r)
             if(!r->config.report_memory.allocate)break; /* One event per pass, as before. */
         }
 #ifdef SUNSTONE_A733_RADIO_IRQ
-        /* A full queue leaves the next event record held in the transport. A held transport reports no work, and its
-         * function interrupt stays masked while its receive drains. Taking an event frees the slot that record waits
-         * for, so the pass publishes ready work; without it the owner sleeps to the scan's command deadline. */
-        if(taken&&r->session.transport.held)r->event_ready=1;
+        /* A full queue pauses the transport's receive loop at the next event record. Taking an event frees the slot
+         * that record waits for, so the pass publishes ready work; without it the owner sleeps to the command deadline. */
+        if(taken&&r->session.transport.cursor<r->session.transport.rx_bytes)r->event_ready=1;
 #else
         (void)taken;
 #endif

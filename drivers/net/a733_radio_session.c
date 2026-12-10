@@ -35,10 +35,7 @@ static enum a733_radio_session_result fail_at(struct a733_radio_session *s,unsig
     if(line&&!s->fail_line){s->fail_line=line;s->fail_stage=s->stage|(s->fail_detail<<9);}
     s->fault=1;
     sunxi_sdio_stop(&s->platform->host,SUNXI_SDIO_CARD_ERROR);
-    if(!s->stop_requested){
-        if(s->dispatcher.initialized)aic8800_transport_fault_receive(&s->transport,&s->dispatcher);
-        else if(s->transport.initialized)aic8800_transport_poll(&s->transport);
-    }
+    if(!s->stop_requested&&s->transport.initialized)aic8800_transport_fault(&s->transport);
     (void)a733_radio_platform_retain(s->platform);
     s->netdev.failed=1;
     return A733_SESSION_RETAINED;
@@ -92,7 +89,7 @@ static int session_runtime_ready(const struct a733_radio_session *s)
         s->runtime.state==AIC8800_RUNTIME_RECEIVING&&s->transport.state==AIC8800_TRANSPORT_RUNTIME&&
         s->transport.card==&s->platform->card&&s->transport.firmware==&s->firmware&&
         s->firmware.owner==&s->transport&&s->transport.runtime==&s->runtime&&s->runtime.owner==&s->transport&&
-        s->transport.receive_owner==&s->dispatcher&&s->dispatcher.initialized&&!s->dispatcher.faulted&&
+        s->transport.dispatcher==&s->dispatcher&&s->dispatcher.initialized&&!s->dispatcher.faulted&&
         s->dispatcher.transport==&s->transport&&(!s->firmware.binding_required||s->runtime.binding_confirmed);
 }
 static int initialize(struct a733_radio_session *s,struct a733_radio_platform *p,
@@ -150,16 +147,6 @@ int a733_radio_session_stop_held(struct a733_radio_session *s)
     enum a733_radio_platform_result r=a733_radio_platform_stop_held(s->platform,&s->borrow);
     if(r==A733_RADIO_RETAINED)(void)fail(s);
     (void)leave(s,A733_SESSION_PENDING);return r==A733_RADIO_READY?1:r==A733_RADIO_BUSY?0:-1;
-}
-/* Ordinary frames admitted while no network consumer is attached are counted
- * and discarded. A held frame would stop the receive parser and attachment. */
-static int discard_data(struct a733_radio_session *s)
-{
-    struct aic8800_data_frame frame;
-    if(!aic8800_dispatch_peek_data(&s->dispatcher,&frame))return 0;
-    if(!aic8800_dispatch_consume_data(&s->dispatcher))return -1;
-    if(s->discarded_data!=UINT64_MAX)++s->discarded_data;
-    return 1;
 }
 enum a733_radio_session_result a733_radio_session_poll(struct a733_radio_session *s)
 {
@@ -265,22 +252,22 @@ enum a733_radio_session_result a733_radio_session_poll(struct a733_radio_session
         s->stage=s->bootstrap_only?BOOTSTRAP:WIFI;break;
     case WIFI:
         if(!t->wifi && aic8800_transport_start_wifi(t,&s->wifi,s->deadline))s->stage=DATA;
-        else aic8800_dispatch_poll(&s->dispatcher);
+        else aic8800_transport_poll_at(t,current);
         break;
     case DATA:
         if(aic8800_transport_start_data(t,&s->data))s->stage=MANAGEMENT;
-        else aic8800_dispatch_poll(&s->dispatcher);
+        else aic8800_transport_poll_at(t,current);
         break;
     case MANAGEMENT:case BOOTSTRAP:
-        /* An open port may admit frames before start_network attaches the network. */
-        aic8800_dispatch_poll(&s->dispatcher);
-        if(discard_data(s)<0)return leave(s,fail(s));
+        /* Ordinary data frames arriving before start_network are counted and discarded in the transport. */
+        aic8800_transport_poll_at(t,current);
+        s->discarded_data=t->discarded_data;
         break;
     case NETWORK:{
         const uint64_t began=have_now?current:profile_now(s);
 #ifdef SUNSTONE_A733_RADIO_IRQ
         A733_PROFILE_BEGIN(device);
-        const int polled=aic8800_netdev_poll(&s->netdev);
+        const int polled=aic8800_netdev_poll_at(&s->netdev,current);
         A733_PROFILE_END(A733_PROFILE_NETDEV,device);
 #else
         const int polled=0; /* start_network refuses without the event-driven owner */
