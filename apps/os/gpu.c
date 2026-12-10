@@ -12,6 +12,9 @@ struct umem *os_large_umem(void);
 #ifdef SUNSTONE_GPU_RENDER
 #include "a733_gpu_render.h"
 #include "sunstone_gpu_vulkan.h"
+#ifdef SUNSTONE_GPU_VULKAN
+#include "a733_gpu_vulkan.h"
+#endif
 #endif
 #include "owner-memory.h"
 #include "application.h"
@@ -337,8 +340,9 @@ int os_gpu_vulkan_open(void)
             return SS_GPU_VK_LOST;
     }
     if (pvr_gpu_service_event_phase(&gpu.service) != PVR_GPU_SERVICE_READY ||
-        pvr_gpu_service_epoch(&gpu.service) != gpu.epoch)
-        return SS_GPU_VK_LOST;
+        atomic_load(&gpu.component->recovering)) return SS_GPU_VK_LOST;
+    uint64_t epoch = pvr_gpu_service_epoch(&gpu.service);
+    if (epoch != gpu.epoch) pvr_compute_queue_runtime_opened(epoch);
     return os_thermal_throttled() ? SS_GPU_VK_PENDING : SS_GPU_VK_OK;
 }
 #ifdef SUNSTONE_GPU_VULKAN
@@ -432,6 +436,9 @@ int os_gpu_queue_quiesce(void)
     struct pvr_compute_queue *q=gpu.component;
     struct gpu_wait wait;
     if (runtime_window(&wait,OS_GPU_OPEN_US+PVR_GPU_SERVICE_RECOVERY_READY_US)!=1) return 0;
+#ifdef SUNSTONE_GPU_VULKAN
+    if (!a733_vk_reap_abandoned(wait.end)) return 0;
+#endif
     while (atomic_load(&q->create_pending) && !atomic_load(&q->create_done)) {
         if (runtime_observe(&wait)!=1) return 0;
         struct gpu_queue_context context;

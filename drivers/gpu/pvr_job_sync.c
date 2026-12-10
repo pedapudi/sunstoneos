@@ -9,7 +9,7 @@
 struct pvr_sync_payload {
     struct pvr_sync_block *block;
     size_t refs, waiting;
-    unsigned issued;
+    unsigned issued, gpu_pending;
     uint64_t value;
     enum pvr_sync_kind kind;
 };
@@ -117,7 +117,7 @@ uint64_t pvr_job_sync_value(struct pvr_job_sync sync)
 {
     const struct pvr_sync_payload *p = sync.payload;
     if (p->kind == PVR_SYNC_TIMELINE) return p->value;
-    return __atomic_load_n(word(p), __ATOMIC_ACQUIRE);
+    return p->gpu_pending ? 0 : __atomic_load_n(word(p), __ATOMIC_ACQUIRE);
 }
 
 int pvr_job_sync_reached(struct pvr_job_sync_point pt)
@@ -191,8 +191,21 @@ void pvr_job_sync_accepted(struct pvr_job_sync_refs *r)
 {
     if (r->destination) {
         install(r->destination, r->signal);
+        r->signal.payload->gpu_pending = 1;
         release_destination(r);
     }
+}
+
+int pvr_job_sync_completed(struct pvr_job_sync_refs *r)
+{
+    struct pvr_sync_payload *p = r->signal.payload;
+    if (!p) return 1;
+    /* Firmware writes the external word before the private timeline (see
+     * pvr_job_submit.c). Expose it to CPU predicates only after the worker
+     * acquires that timeline, so a successful wait includes this retirement. */
+    if (__atomic_load_n(word(p), __ATOMIC_ACQUIRE) != 1) return 0;
+    p->gpu_pending = 0;
+    return 1;
 }
 
 void pvr_job_sync_retire(struct pvr_job_sync_refs *r)

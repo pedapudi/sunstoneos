@@ -188,6 +188,8 @@ int main(void)
     assert(pvr_job_sync_reset(&b));
     assert(!pvr_job_sync_value(b) && !*fw_word(consumer.wait));
     *fw_word(producer.signal) = producer.signal.value;
+    assert(pvr_job_sync_progress(&s) && pvr_job_sync_value(t) == high - 7);
+    assert(pvr_job_sync_completed(&sr));
     assert(pvr_job_sync_progress(&s));
     assert(pvr_job_sync_value(t) == high + 16 && pvr_job_sync_reached(wait_high));
     assert(pvr_job_sync_value(joined) == 1 && *fw_word(wait_join.wait) == 1 && wakes == 1);
@@ -204,6 +206,8 @@ int main(void)
     pvr_job_sync_accepted(&sr);
     assert(!pvr_job_sync_value(joined));
     *fw_word(producer.signal) = producer.signal.value;
+    assert(!pvr_job_sync_value(joined) && pvr_job_sync_completed(&sr));
+    assert(pvr_job_sync_value(joined) == 1);
     pvr_job_sync_retire(&sr);
 
     /* Many independent handles and one many-input join outgrow a page of

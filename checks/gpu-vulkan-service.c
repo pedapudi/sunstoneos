@@ -32,13 +32,23 @@ enum { FRAME_COUNT = 7 };
 static uint32_t pair_count, frame_context[FRAME_COUNT], frame_hwrt[FRAME_COUNT];
 static uint64_t geom_word[FRAME_COUNT], notifications;
 static unsigned hold_second_tail, interrupt_at_admission;
-enum { DISPATCH_COUNT = 4 };
+enum { DISPATCH_COUNT = 4, DISPATCH_MAX = 5 };
 static unsigned dispatch_count, retry_dispatch, hold_dispatch;
-static uint32_t dispatch_context[DISPATCH_COUNT], dispatch_waits[DISPATCH_COUNT], dispatch_signals[DISPATCH_COUNT];
-static uint64_t dispatch_word[DISPATCH_COUNT], engine_ids[2];
+static uint32_t dispatch_context[DISPATCH_MAX], dispatch_waits[DISPATCH_MAX], dispatch_signals[DISPATCH_MAX];
+static uint32_t external_signal[DISPATCH_MAX];
+static uint64_t dispatch_word[DISPATCH_MAX], engine_ids[2];
+static unsigned defer_ticket, wait_error;
+static unsigned wakes;
 
 BaseType_t xTaskGetSchedulerState(void) { return taskSCHEDULER_RUNNING; }
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return current_task; }
+BaseType_t xTaskGenericNotify(TaskHandle_t task, UBaseType_t index, uint32_t value,
+                             eNotifyAction action, uint32_t *previous)
+{
+    if (task != service.worker || index || value || action != eIncrement || previous) return pdFAIL;
+    ++wakes;
+    return pdPASS;
+}
 uint16_t os_large_gpu_asid(void) { return 3; }
 int os_gpu_vulkan_admit(void) { return SS_GPU_VK_OK; }
 uint64_t os_gpu_vulkan_deadline(void) { return 50000; }
@@ -78,7 +88,7 @@ int pvr_gpu_service_send_epoch(struct pvr_gpu_service *s, uint64_t epoch,
 }
 int pvr_gpu_service_collect(struct pvr_gpu_service *s, uint64_t ticket, struct pvr_gpu_service_reply *r, TickType_t wait)
 {
-    if (s != &service || !ticket_pending || ticket != ticket_seq || wait) return 0;
+    if (s != &service || !ticket_pending || ticket != ticket_seq || wait || defer_ticket) return 0;
     ticket_pending = 0;
     *r = (struct pvr_gpu_service_reply){.result = PVR_GPU_SERVICE_OK};
     return 1;
@@ -87,6 +97,7 @@ void pvr_gpu_service_notify_clients(struct pvr_gpu_service *s) { if (s == &servi
 uint64_t pvr_gpu_service_event_sequence(struct pvr_gpu_service *s) { (void)s; return notifications; }
 int pvr_gpu_service_wait_event(struct pvr_gpu_service *s, uint64_t seq, uint64_t deadline)
 {
+    if (wait_error) { wait_error = 0; return SUNSTONE_DEADLINE_ERROR; }
     if (s != &service || seq > notifications || s->last_now >= deadline) return SUNSTONE_DEADLINE_EXPIRED;
     do {
         if (!a733_gpu_render_active(&renderer)) { s->last_now = deadline; return SUNSTONE_DEADLINE_EXPIRED; }
@@ -105,7 +116,7 @@ static int record_dispatch(const unsigned char *ctx, const unsigned char *kick, 
     CHECK_FW(pvr_get32(ctx+32) == 1 && pvr_get32(ctx+144) == os_large_gpu_asid());
     if (dm == 4) CHECK_FW(!memcmp(ctx+152, input->compute_registers, sizeof(input->compute_registers)));
     unsigned id = dispatch_count;
-    CHECK_FW(id < DISPATCH_COUNT);
+    CHECK_FW(id < DISPATCH_MAX);
     uint32_t pos = pvr_get32(control + 4), end = pvr_get32(kick + 12), mask = pvr_get32(kick + 16);
     unsigned task = 0, update = 0;
     while (pos != end) {
@@ -123,6 +134,7 @@ static int record_dispatch(const unsigned char *ctx, const unsigned char *kick, 
         } else if (type == (PVR_CCB_MAGIC | 213)) {
             CHECK_FW(task && !update && (bytes == 8 || bytes == 16));
             dispatch_signals[id] = bytes == 16;
+            if (bytes == 16) external_signal[id] = pvr_get32(payload);
             update = 1;
         }
         pos = (pos + PVR_CCCB_HEADER_BYTES + bytes) & mask;
@@ -274,6 +286,8 @@ static int dispatch_exercise(struct ss_gpu_vk_request unmap_pds)
     CHECK(value(complete,0) && a733_gpu_render_completed(&renderer) == FRAME_COUNT+2);
     hold_dispatch = 1;
     CHECK(a733_gpu_render_poll(&renderer) == 1 && dispatch_count == 3 && pending_count == 1);
+    CHECK(external_signal[2] && lookup(external_signal[2]));
+    pvr_put32(lookup(external_signal[2]), 1); /* The UPDATE's first store is visible before its second. */
     CHECK(value(complete,0) && a733_gpu_render_completed(&renderer) == FRAME_COUNT+2);
     interrupt_at_admission = 1;
     const struct ss_gpu_vk_point point = {complete,0};
@@ -289,7 +303,7 @@ static int dispatch_exercise(struct ss_gpu_vk_request unmap_pds)
     CHECK(event(105, engine_ids[1], 0));
     ts[0] = (struct ss_gpu_vk_stream){input->transfer,sizeof(input->transfer),input->transfer_flags};
     copy.dispatch.count = 1;
-    CHECK(call(copy) == SS_GPU_VK_REFUSED);
+    CHECK(call(copy) == SS_GPU_VK_LOST);
     compute.dispatch.signal = 0;
     CHECK(call(compute) == SS_GPU_VK_OK);
     CHECK(a733_gpu_render_poll(&renderer) == 1 && a733_gpu_render_poll(&renderer) == 1);
@@ -302,6 +316,48 @@ static int dispatch_exercise(struct ss_gpu_vk_request unmap_pds)
     }
     CHECK(operation(SS_GPU_VK_SYNC_DROP, ready) == SS_GPU_VK_OK);
     CHECK(operation(SS_GPU_VK_SYNC_DROP, complete) == SS_GPU_VK_OK);
+    return 0;
+}
+
+static int recovery_exercise(uint64_t initial)
+{
+    const struct ss_gpu_vk_stream stream={input->transfer,sizeof(input->transfer),input->transfer_flags};
+    const struct ss_gpu_vk_engine_create transfer={.kind=SS_GPU_VK_TRANSFER,.priority=1};
+    CHECK(call((struct ss_gpu_vk_request){.op=SS_GPU_VK_SPACE_CREATE}) == SS_GPU_VK_OK && (space_id=reply.id));
+    struct ss_gpu_vk_request create={.op=SS_GPU_VK_ENGINE_CREATE,.space=space_id,.engine=transfer};
+    CHECK(call(create) == SS_GPU_VK_OK && (engine_ids[1]=reply.id));
+    struct ss_gpu_vk_request command={.op=SS_GPU_VK_ENGINE_SUBMIT,.space=space_id,.id=engine_ids[1],
+                                      .dispatch={.streams=&stream,.count=1}};
+    CHECK(call(command) == SS_GPU_VK_OK && call(command) == SS_GPU_VK_OK);
+    hold_dispatch=1;
+    CHECK(a733_gpu_render_poll(&renderer) == 1 && pending_count == 1 && dispatch_count == DISPATCH_MAX);
+    CHECK(event(105,engine_ids[1],0) == A733_GPU_RENDER_RESET);
+    CHECK(a733_vk_objects_live() && renderer.heap.objects);
+    const uint64_t completed=a733_gpu_render_completed(&renderer);
+    /* The old command reaches its private UPDATE before isolation completes.
+     * Account it after STOP, without kicking the queued second submission. */
+    CHECK(service_pending() && !pending_count);
+    CHECK(a733_gpu_render_reset_stopped(&renderer));
+    CHECK(dispatch_count == DISPATCH_MAX && a733_gpu_render_completed(&renderer) == completed+1);
+    CHECK(operation(SS_GPU_VK_SPACE_DROP, 0) == SS_GPU_VK_LOST);
+    CHECK(!a733_vk_objects_live() && ledger.free_bytes+ledger.meta_bytes == initial);
+
+    CHECK(call((struct ss_gpu_vk_request){.op=SS_GPU_VK_SPACE_CREATE}) == SS_GPU_VK_OK && (space_id=reply.id));
+    create.space=command.space=space_id;
+    CHECK(call(create) == SS_GPU_VK_OK && (engine_ids[1]=reply.id));
+    command.id=engine_ids[1];
+    /* Simulate the caller leaving after posting the transport request but
+     * before consuming either reply. Worker abort owns snapshot release. */
+    defer_ticket=wait_error=1;
+    CHECK(call(command) == SS_GPU_VK_LOST && ticket_pending && snapshot_allocation.cell && wakes == 1);
+    CHECK(event(105,0,2) == A733_GPU_RENDER_RESET); /* ALL_CTXS has no legacy target ID. */
+    CHECK(a733_gpu_render_reset_stopped(&renderer));
+    CHECK(!snapshot_allocation.cell && ticket_pending && !a733_vk_objects_live());
+    CHECK(ledger.free_bytes+ledger.meta_bytes == initial);
+    defer_ticket=0;
+    CHECK(a733_vk_reap_abandoned(50000) && !ticket_pending);
+    CHECK(call((struct ss_gpu_vk_request){.op=SS_GPU_VK_SPACE_CREATE}) == SS_GPU_VK_OK && (space_id=reply.id));
+    CHECK(operation(SS_GPU_VK_SPACE_DROP, 0) == SS_GPU_VK_OK);
     return 0;
 }
 
@@ -503,5 +559,5 @@ unsigned exercise(const struct streams *raw)
     CHECK(operation(SS_GPU_VK_SPACE_DROP, 0) == SS_GPU_VK_REFUSED);
     CHECK(!renderer.syncs.blocks && !renderer.heap.objects && !snapshot_allocation.cell && !fail_line);
     CHECK(ledger.free_bytes + ledger.meta_bytes == initial);
-    return 0;
+    return recovery_exercise(initial);
 }

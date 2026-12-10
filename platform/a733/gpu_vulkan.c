@@ -51,6 +51,7 @@ struct job {
     unsigned dispatch_kicked;
     struct dispatch_stream streams[];
 };
+enum { VK_CONTEXT_LOST = -2 }; /* A dead handle, with the service still usable. */
 enum rpc_state { RPC_IDLE, RPC_STAGED, RPC_ACTIVE, RPC_DONE };
 enum rpc_phase { START, OBJECT, REBIND, FINISH, END_UNMAP, END_SPACE, DEFER_DROP, PM_CREATE,
                  ENGINE_CLEANUP, END_ENGINE };
@@ -59,7 +60,7 @@ static struct {
     struct space *spaces, *space;
     struct a733_vk_engine *engine;
     struct job *jobs, *tail, *running;
-    uint64_t next_id, deadline, epoch, request_until, capacity;
+    uint64_t next_id, lost_through, deadline, epoch, request_until, capacity;
     atomic_uint_fast64_t progress;
     atomic_uint rpc, background, live, lost;
     enum rpc_phase phase;
@@ -69,11 +70,14 @@ static struct {
     struct ss_gpu_vk_request request;
     struct ss_gpu_vk_reply reply;
     uint64_t predicate_generation;
-    /* The single registered caller writes its private snapshot before RPC_STAGED.
-     * The timeout path retains it until the worker has left the request. */
+    /* The registered caller fills the snapshot before RPC_STAGED.
+     * Accepted snapshots belong to the worker until it replies. */
     unsigned char raw_geom[PVR_JOB_GEOMETRY_BYTES], raw_pr[PVR_JOB_FRAGMENT_BYTES], raw_frag[PVR_JOB_FRAGMENT_BYTES];
     struct ss_gpu_vk_point *points;
     struct dispatch_stream *streams;
+    /* The caller alone collects its transport reply, even after timeout. */
+    uint64_t request_ticket, request_epoch;
+    unsigned abandoned;
 } vk;
 
 static void *meta(size_t size, struct umem_buf *storage)
@@ -137,8 +141,14 @@ static void changed(void)
     atomic_fetch_add_explicit(&vk.progress, 1, memory_order_release);
     pvr_gpu_service_notify_clients(vk.r->service);
 }
+static void free_snapshot(void)
+{
+    free(vk.points); vk.points = NULL;
+    free(vk.streams); vk.streams = NULL;
+}
 static void answer(int status)
 {
+    free_snapshot();
     vk.status = status;
     vk.predicate_generation = atomic_load(&vk.progress);
     vk.reply.submit_us = vk.submit_us;
@@ -151,7 +161,7 @@ static int lost(void)
     /* A CPU wait may be between its last predicate reply and arming its
      * notification. Include loss in that same generation counter. */
     if (!atomic_exchange(&vk.lost, 1)) changed();
-    if (atomic_load(&vk.rpc) == RPC_ACTIVE || a733_vk_staged()) answer(SS_GPU_VK_LOST);
+    if (atomic_load(&vk.rpc) == RPC_ACTIVE) answer(SS_GPU_VK_LOST);
     return -1;
 }
 void a733_vk_abort(void) { if (vk.r && (a733_vk_objects_live() || a733_vk_active() || a733_vk_staged())) (void)lost(); }
@@ -238,7 +248,8 @@ static int submit(struct space *s, uint64_t now)
 {
     const struct ss_gpu_vk_render *req = &vk.request.render;
     struct a733_vk_target *t = a733_vk_target_lookup(&s->objects, vk.request.id);
-    if (!t || req->data_index > 1 || t->resets || (req->geom.flags & ~7u) ||
+    if (t && t->resets) return VK_CONTEXT_LOST;
+    if (!t || req->data_index > 1 || (req->geom.flags & ~7u) ||
         !(req->partial.flags & PVR_JOB_PARTIAL_RENDER) || (req->fragment.flags & PVR_JOB_PARTIAL_RENDER) ||
         (!req->fragment.bytes && (req->frag_wait || req->frag_signal))) return SS_GPU_VK_REFUSED;
     struct umem_buf record;
@@ -274,7 +285,8 @@ static int submit_dispatch(struct space *s)
 {
     const struct ss_gpu_vk_dispatch *req = &vk.request.dispatch;
     struct a733_vk_engine *e = a733_vk_engine_lookup(&s->engines, vk.request.id);
-    if (!e || e->resets) return SS_GPU_VK_REFUSED;
+    if (!e) return SS_GPU_VK_REFUSED;
+    if (e->resets) return VK_CONTEXT_LOST;
     /* Validate every stream before binding and publishing the signal. A
      * producer can retry an allocation failure without duplicating work. */
     unsigned char decoded[PVR_JOB_TRANSFER_BYTES];
@@ -344,7 +356,7 @@ static int prepare_timelines(struct job *j)
 static int retire(struct job *j)
 {
     for (unsigned i = 0; i < 2; ++i) {
-        if (j->refs[i].signal.payload && !pvr_job_sync_value(j->refs[i].signal)) return lost();
+        if (!pvr_job_sync_completed(&j->refs[i])) return lost();
         pvr_job_sync_retire(&j->refs[i]);
     }
     struct job **link = &vk.jobs;
@@ -353,8 +365,8 @@ static int retire(struct job *j)
     *link = j->next;
     if (j == vk.tail) vk.tail = previous;
     vk.running = NULL;
-    if (!release(j->storage) || !pvr_job_sync_progress(&vk.r->syncs)) return lost();
     atomic_fetch_add(&vk.r->completed, 1);
+    if (!release(j->storage) || !pvr_job_sync_progress(&vk.r->syncs)) return lost();
     background();
     changed();
     return 1;
@@ -372,7 +384,8 @@ static int run_dispatch(struct job *j, uint64_t now)
             atomic_fetch_add(&vk.r->completed, 1);
             return 1;
         }
-        return done == e->sequence - 1 && now < j->deadline ? 0 : lost();
+        if (done != e->sequence - 1) return lost();
+        return now >= j->deadline ? A733_GPU_RENDER_HANG : 0;
     }
     if (now >= j->deadline || done != e->sequence) return lost();
     if (done == UINT32_MAX) {
@@ -430,7 +443,7 @@ static int run_job(uint64_t now)
     if (f != done) {
         if (now >= j->deadline) return lost();
         if (!j->geometry_reached && g == j->geom.done.value) {
-            if (j->refs[0].signal.payload && !pvr_job_sync_value(j->refs[0].signal)) return lost();
+            if (!pvr_job_sync_completed(&j->refs[0])) return lost();
             j->geometry_reached = 1;
             if (!pvr_job_sync_progress(&vk.r->syncs)) return lost();
             changed();
@@ -468,7 +481,7 @@ static int request(uint64_t now)
     struct space *s = lookup(q->space);
     vk.space = s;
     if (q->op == SS_GPU_VK_SPACE_CREATE) return q->space ? SS_GPU_VK_REFUSED : new_space();
-    if (!s) return SS_GPU_VK_REFUSED;
+    if (!s) return q->space && q->space <= vk.lost_through ? VK_CONTEXT_LOST : SS_GPU_VK_REFUSED;
     switch (q->op) {
     case SS_GPU_VK_SPACE_DROP:
         if (space_jobs(s, NULL, NULL) || !a733_vk_objects_empty(&s->objects) || s->engines.head || s->vm.maps || s->vm.pm_objects ||
@@ -602,7 +615,7 @@ static int serve(uint64_t now)
         break;
     }
     if (status == SS_GPU_VK_LOST) return lost();
-    answer(status);
+    answer(status == VK_CONTEXT_LOST ? SS_GPU_VK_LOST : status);
     return 1;
 }
 int a733_vk_poll(void)
@@ -622,7 +635,8 @@ int a733_vk_poll(void)
     /* Charge completed work before answering a waiter observing its signal. */
     if (vk.running && vk.running->dispatch_kicked) {
         struct a733_vk_engine *e = vk.running->engine;
-        if (e->resets || __atomic_load_n(e->timeline_cpu, __ATOMIC_ACQUIRE) != e->sequence - 1)
+        if (e->resets || now >= vk.running->deadline ||
+            __atomic_load_n(e->timeline_cpu, __ATOMIC_ACQUIRE) != e->sequence - 1)
             return run_job(now);
     }
     if (vk.running && vk.running->kicked_pair && (!vk.running->has_fragment || vk.running->kicked_tail)) {
@@ -639,8 +653,28 @@ int a733_vk_poll(void)
 }
 int a733_vk_event(const struct pvr_gpu_event *event)
 {
-    if (!vk.spaces) return 0;
-    int handled = 0;
+    if (!vk.spaces) return A733_GPU_RENDER_FOREIGN;
+    if (event->kind == PVR_GPU_EVENT_RESET) {
+        const uint32_t id = event->data.reset.context;
+        if (event->data.reset.flags & 2) return A733_GPU_RENDER_RESET;
+        /* pvr_rogue_fwif.h:1342–1362 identifies the affected context but
+         * supplies no proof that its DMA or CCCB accesses have stopped.
+         * Preserve a queued context's backing through GPU isolation. An
+         * idle context can report loss and still perform normal CLEANUP. */
+        for (struct space *s = vk.spaces; s; s = s->next) {
+            struct a733_vk_target *target = a733_vk_target_lookup(&s->objects, id);
+            struct a733_vk_engine *engine = a733_vk_engine_lookup(&s->engines, id);
+            if (target || engine) {
+                if (target) target->resets = 1;
+                else engine->resets = 1;
+                return space_jobs(s, target, engine) ? A733_GPU_RENDER_RESET : A733_GPU_RENDER_HANDLED;
+            }
+        }
+        /* Context 1 is the legacy compute queue. Other missing IDs are
+         * isolated retired objects and cannot identify a live queue. */
+        return id == 1 ? A733_GPU_RENDER_FOREIGN : A733_GPU_RENDER_HANDLED;
+    }
+
     /* The application window bounds firmware work even between requests.
      * When the device supplies a narrower GROW bound, start it at this event. */
     uint64_t end = vk.deadline;
@@ -652,28 +686,40 @@ int a733_vk_event(const struct pvr_gpu_event *event)
     }
     for (struct space *s = vk.spaces; s; s = s->next) {
         int found = a733_vk_objects_event(&s->objects, event, end);
-        if (found < 0) { (void)lost(); atomic_store(&vk.background, 1); vk.r->waiting = 0; return 1; }
-        if (found) handled = 1;
-        if (event->kind != PVR_GPU_EVENT_RESET) continue;
-        for (struct a733_vk_engine *e = s->engines.head; e; e = e->next) {
-            if ((event->data.reset.flags & 2) || e->fw.id == event->data.reset.context) {
-                e->resets = 1;
-                handled = 1;
-            }
-        }
+        if (!found) continue;
+        if (found < 0) { (void)lost(); atomic_store(&vk.background, 1); }
+        else background();
+        vk.r->waiting = 0;
+        return A733_GPU_RENDER_HANDLED;
     }
-    /* Firmware broadcasts also affect the replay/compute control paths. */
-    if (handled) { background(); vk.r->waiting = 0; }
-    if (event->kind == PVR_GPU_EVENT_RESET) {
-        /* Context 1 is the legacy compute queue. A late event for a retired
-         * renderer cannot identify a compute job in the next epoch. */
-        return !(event->data.reset.flags & 2) && event->data.reset.context != 1;
-    }
-    return handled;
+    return A733_GPU_RENDER_FOREIGN;
 }
+
+/* Linux pvr_queue.c:799–810 accounts fences completed during a reset.
+ * The verified stop freezes the final timeline values. Only the running
+ * submission can own pending firmware commands. Do not signal joins or
+ * stage more work on the stopped queue. */
+void a733_vk_account_stopped(void)
+{
+    struct job *j = vk.running;
+    if (!j) return;
+    int done = 0;
+    if (j->engine && j->dispatch_kicked) {
+        done = __atomic_load_n(j->engine->timeline_cpu, __ATOMIC_ACQUIRE) == j->engine->sequence;
+        j->dispatch_kicked = 0;
+    } else if (j->target && j->kicked_pair && (!j->has_fragment || j->kicked_tail)) {
+        const uint32_t frag = j->has_fragment ? j->frag.done.value : j->partial.done.value;
+        done = __atomic_load_n(j->target->timeline_cpu[1], __ATOMIC_ACQUIRE) == frag &&
+               __atomic_load_n(j->target->timeline_cpu[0], __ATOMIC_ACQUIRE) == j->geom.done.value;
+        j->kicked_pair = 0;
+    }
+    if (done) atomic_fetch_add(&vk.r->completed, 1);
+}
+
 int a733_vk_reset_stopped(void)
 {
     a733_vk_abort();
+    if (vk.spaces) vk.lost_through = vk.next_id;
     while (vk.jobs) {
         struct job *j = vk.jobs;
         vk.jobs = j->next;
@@ -741,16 +787,57 @@ static int snapshot(const struct ss_gpu_vk_request *in)
 }
 static void drop_snapshot(void)
 {
-    free(vk.points); vk.points = NULL;
-    free(vk.streams); vk.streams = NULL;
+    free_snapshot();
+    vk.abandoned = 0;
     atomic_store(&vk.rpc, RPC_IDLE);
 }
+
+static int wait_rpc(uint64_t end, struct ss_gpu_vk_reply *out)
+{
+    struct pvr_gpu_service *s = vk.r->service;
+    for (;;) {
+        uint64_t seq = pvr_gpu_service_event_sequence(s);
+        struct pvr_gpu_service_reply reply;
+        if (vk.request_ticket && pvr_gpu_service_collect(s, vk.request_ticket, &reply, 0)) {
+            vk.request_ticket = 0;
+            if (reply.result != PVR_GPU_SERVICE_OK) {
+                /* A refused admission leaves the snapshot with the caller. */
+                drop_snapshot();
+                return reply.result == PVR_GPU_SERVICE_FAULT || reply.phase == PVR_GPU_SERVICE_RECOVERING ||
+                       reply.epoch != vk.request_epoch || atomic_load(&vk.lost) ? SS_GPU_VK_LOST : SS_GPU_VK_REFUSED;
+            }
+        }
+        if (!vk.request_ticket && atomic_load_explicit(&vk.rpc, memory_order_acquire) == RPC_DONE) {
+            if (out) *out = vk.reply;
+            int status = vk.status;
+            drop_snapshot();
+            return status;
+        }
+        if (sunstone_deadline_now_us() >= end ||
+            pvr_gpu_service_wait_event(s, seq, end) == SUNSTONE_DEADLINE_ERROR) {
+            /* Keep the transport ticket while the worker can own the snapshot. */
+            vk.abandoned = 1;
+            atomic_store(&vk.lost, 1);
+            xTaskNotifyGive(s->worker);
+            return SS_GPU_VK_LOST;
+        }
+    }
+}
+int a733_vk_reap_abandoned(uint64_t deadline)
+{
+    if (!vk.abandoned) return 1;
+    if (xTaskGetCurrentTaskHandle() != vk.r->service->clients[0].task) return 0;
+    (void)wait_rpc(deadline, NULL);
+    return !vk.abandoned;
+}
+
 int ss_gpu_vk_call(const struct ss_gpu_vk_request *in, struct ss_gpu_vk_reply *out)
 {
     if (!in || !out || !vk.r || xTaskGetSchedulerState() != taskSCHEDULER_RUNNING ||
         xTaskGetCurrentTaskHandle() != vk.r->service->clients[0].task || (unsigned)in->op > SS_GPU_VK_ENGINE_SUBMIT)
         return SS_GPU_VK_REFUSED;
     *out = (struct ss_gpu_vk_reply){0};
+    if (vk.abandoned && !a733_vk_reap_abandoned(os_gpu_vulkan_deadline())) return SS_GPU_VK_LOST;
     if (in->op == SS_GPU_VK_QUERY) {
         out->id = PVR_FW_A733_BVNC; out->value = vk.capacity;
         return SS_GPU_VK_OK;
@@ -767,37 +854,14 @@ int ss_gpu_vk_call(const struct ss_gpu_vk_request *in, struct ss_gpu_vk_reply *o
     if (status != SS_GPU_VK_OK) { drop_snapshot(); return status; }
     struct pvr_gpu_service *s = vk.r->service;
     const struct pvr_gpu_service_request m = {PVR_GPU_SERVICE_RENDER_REPLAY, end - now};
-    uint64_t ticket;
+    vk.request_epoch = atomic_load_explicit(&s->published_epoch, memory_order_acquire);
     vk.request_until = end;
     atomic_store(&vk.rpc, RPC_STAGED);
-    if (!pvr_gpu_service_send_epoch(s, atomic_load_explicit(&s->published_epoch, memory_order_acquire),
-                                    &m, 0, &ticket)) {
+    if (!pvr_gpu_service_send_epoch(s, vk.request_epoch, &m, 0, &vk.request_ticket)) {
         drop_snapshot();
         return SS_GPU_VK_REFUSED;
     }
-    for (;;) {
-        uint64_t seq = pvr_gpu_service_event_sequence(s);
-        if (ticket) {
-            struct pvr_gpu_service_reply reply;
-            if (pvr_gpu_service_collect(s, ticket, &reply, 0)) {
-                ticket = 0;
-                if (reply.result != PVR_GPU_SERVICE_OK) {
-                    drop_snapshot();
-                    return reply.result == PVR_GPU_SERVICE_FAULT ? SS_GPU_VK_LOST : SS_GPU_VK_REFUSED;
-                }
-            }
-        }
-        if (!ticket && atomic_load_explicit(&vk.rpc, memory_order_acquire) == RPC_DONE) break;
-        if (sunstone_deadline_now_us() >= end ||
-            pvr_gpu_service_wait_event(s, seq, end) == SUNSTONE_DEADLINE_ERROR) {
-            /* The submitted request may still own or publish GPU state. */
-            atomic_store(&vk.lost, 1);
-            return SS_GPU_VK_LOST;
-        }
-    }
-    *out = vk.reply; status = vk.status;
-    drop_snapshot();
-    return status;
+    return wait_rpc(end, out);
 }
 int ss_gpu_vk_wait(const struct ss_gpu_vk_request *q, uint64_t absolute_timeout_ns)
 {

@@ -15,6 +15,10 @@ struct pvr_gpu_service;
 struct pvr_gpu_service_message;
 struct pvr_compute_queue;
 
+enum a733_gpu_render_event_result {
+    A733_GPU_RENDER_FOREIGN, A733_GPU_RENDER_HANDLED, A733_GPU_RENDER_RESET
+};
+enum a733_gpu_render_step_result { A733_GPU_RENDER_HANG = -2 };
 struct render_target;
 struct render_list;
 enum a733_gpu_render_state { A733_GPU_RENDER_IDLE, A733_GPU_RENDER_STAGED, A733_GPU_RENDER_RUNNING,
@@ -36,7 +40,7 @@ struct a733_gpu_render {
     unsigned char grow_response[PVR_CCB_COMMAND_BYTES];
     struct pvr_ccb_token cleanup_token;
     unsigned cleanup_index, cleanup_sent;
-    atomic_uint_fast64_t completed;   /* frames rendered */
+    atomic_uint_fast64_t completed;   /* completed render and Vulkan work */
     int waiting;                      /* the last step waits for the firmware */
     atomic_uint_fast64_t irq_counter; /* counter at the last GPU interrupt, written by the ISR */
     atomic_uint interrupts;           /* interrupts while the replay runs, counted by the ISR */
@@ -55,10 +59,10 @@ int a733_gpu_render_reset_stopped(struct a733_gpu_render *);
 /* Worker, READY: admit the staged request. */
 int a733_gpu_render_begin(struct a733_gpu_render *, const struct pvr_gpu_service_message *);
 /* Control poll: a firmware event for the render path (free-list growth).
- * 1 retained for the next step, 0 not the render path's. */
+ * Reports whether the event is foreign, handled or requires recovery. */
 int a733_gpu_render_event(struct a733_gpu_render *, const unsigned char command[PVR_CCB_COMMAND_BYTES]);
 /* Worker, READY: one bounded step. 1 progressed, 0 waiting on the GPU or
- * firmware, -1 fault (the service fails). */
+ * firmware, -1 fault, or A733_GPU_RENDER_HANG after a kicked job times out. */
 int a733_gpu_render_poll(struct a733_gpu_render *);
 /* Worker: whether the replay runs, and the time the worker must next look at
  * it: the deadline, because every wait ends with a firmware interrupt. */

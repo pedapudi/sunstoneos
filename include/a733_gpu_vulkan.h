@@ -13,6 +13,9 @@ int a733_vk_begin(uint64_t deadline);
 int a733_vk_staged(void);
 int a733_vk_poll(void);
 int a733_vk_event(const struct pvr_gpu_event *);
+/* The registered caller drains a timed-out request's transport reply. */
+int a733_vk_reap_abandoned(uint64_t deadline);
 void a733_vk_abort(void);
+void a733_vk_account_stopped(void);
 int a733_vk_reset_stopped(void);
 #endif

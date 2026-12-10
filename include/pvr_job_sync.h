@@ -46,6 +46,9 @@ uint64_t pvr_job_sync_value(struct pvr_job_sync);
 int pvr_job_sync_bind(struct pvr_job_sync_set *, struct pvr_job_sync wait, struct pvr_job_sync *signal,
                       struct pvr_job_stage *, struct pvr_job_sync_refs *);
 void pvr_job_sync_accepted(struct pvr_job_sync_refs *);
+/* After the corresponding private completion UPDATE, confirm the GPU's
+ * binary signal and publish it to CPU predicates. */
+int pvr_job_sync_completed(struct pvr_job_sync_refs *);
 void pvr_job_sync_retire(struct pvr_job_sync_refs *);
 
 /* CPU signal and asynchronous null-job join, including wait-before-signal.

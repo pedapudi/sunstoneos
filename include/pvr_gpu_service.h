@@ -317,7 +317,7 @@ struct pvr_gpu_service {
     struct pvr_mips_object mappings[PVR_MIPS_MAX_OBJECTS];
     uint64_t epoch, deadline, last_now;
     uint64_t recovery_detected, recovery_stop_deadline, recovery_ready_deadline;
-    unsigned recovery_stage, recovery_count;
+    unsigned recovery_stage, recovery_count, restart_pending;
     enum pvr_gpu_service_phase phase;
     enum pvr_gpu_service_error error;
     atomic_uint irq_lock;

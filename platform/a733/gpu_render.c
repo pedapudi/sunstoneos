@@ -356,7 +356,8 @@ int a733_gpu_render_event(struct a733_gpu_render *r, const unsigned char command
         if (e.data.reset.flags & 2) {
             for (struct render_target *target = r->targets; target; target = target->next)
                 record_reset(target, &e);
-            return 0; /* The compute context also receives ALL_CTXS. */
+            /* If a legacy context is present, it also receives ALL_CTXS. */
+            return r->service->render_only ? A733_GPU_RENDER_RESET : A733_GPU_RENDER_FOREIGN;
         }
         struct pvr_fw_object *ctx = pvr_fw_heap_find(&r->heap, PVR_FW_OBJECT_CONTEXT, e.data.reset.context);
         if (!ctx) return e.data.reset.context != 1; /* Stale ID. Context 1 belongs to compute. */
@@ -619,7 +620,11 @@ static int drop_target(struct a733_gpu_render *r, struct render_target *target)
 }
 int a733_gpu_render_reset_stopped(struct a733_gpu_render *r)
 {
-    if (r != instance || !pvr_fw_heap_reset_stopped(&r->heap)) return 0;
+    if (r != instance) return 0;
+#ifdef SUNSTONE_GPU_VULKAN
+    a733_vk_account_stopped();
+#endif
+    if (!pvr_fw_heap_reset_stopped(&r->heap)) return 0;
 #ifdef SUNSTONE_GPU_VULKAN
     if (!a733_vk_reset_stopped()) return 0;
 #endif
@@ -852,7 +857,7 @@ static int step(struct a733_gpu_render *r)
             r->result.interrupts = atomic_load_explicit(&r->interrupts, memory_order_relaxed);
             /* The final fragment signals its Mesa binary fence and then the
              * queue timeline in the same UPDATE. Both must be visible. */
-            if (!pvr_job_sync_value(r->current->completion)) return fault(r, GPU_QUEUE_TIMELINE, __LINE__);
+            if (!pvr_job_sync_completed(&r->current->submitted)) return fault(r, GPU_QUEUE_TIMELINE, __LINE__);
             pvr_job_sync_retire(&r->current->submitted);
             if (r->syncs.joins && !pvr_job_sync_progress(&r->syncs)) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
             r->phase = INVALIDATE;
