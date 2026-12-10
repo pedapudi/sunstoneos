@@ -162,7 +162,7 @@ struct sunxi_mmc_config {
     uint8_t *pio_snapshot;
     size_t pio_snapshot_bytes;
     /* Zero keeps the full descriptor span. A 512-byte write segment exposes
-     * completed DMA blocks during a multi-block command. */
+     * byte progress during a multi-block command. */
     uint16_t write_dma_segment;
 };
 struct sunxi_mmc_card {
@@ -199,7 +199,7 @@ struct sunxi_mmc_result {
     uint32_t interrupts, status, response, stop_response;
     size_t received; /* Diagnostic only unless state is DONE and error is OK. */
     size_t submitted; /* FIFO bytes attempted; never evidence of media contents. */
-    uint32_t transferred_blocks; /* Complete DMA descriptors in a block-granular write. */
+    uint32_t transferred_bytes; /* Lower bound on write payload that left the FIFO. */
     uint32_t confirmed_blocks; /* CMD13 reported READY+TRAN after these writes. */
     unsigned write_started; /* Sticky before attempting the first CMD24 write. */
     /* Read timing, in clock-callback microseconds from the read's start, each

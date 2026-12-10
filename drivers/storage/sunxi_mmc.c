@@ -198,8 +198,9 @@ int sunxi_mmc_init(struct sunxi_mmc *h, const struct sunxi_mmc_config *c)
             a733_extents_overlap_prechecked((uintptr_t)c, sizeof(*c), base, bytes)) return 0;
     } else if (c->dma_slots) return 0;
     /* Read-only builds cannot borrow write-snapshot memory. */
-    if ((!WRITE_ON && (c->pio_snapshot || c->write_dma_segment)) ||
-        (c->write_dma_segment && !sunxi_mmc_dma_write_blocks(c->dma_slots,c->write_dma_segment))) return 0;
+    if (!WRITE_ON && c->pio_snapshot) return 0;
+    if (WRITE_ON && c->write_dma_segment &&
+        !sunxi_mmc_dma_write_blocks(c->dma_slots,c->write_dma_segment)) return 0;
     if (WRITE_ON && c->pio_snapshot) {
         if (c->pio_snapshot_bytes < SUNXI_MMC_BLOCK_BYTES ||
             !a733_ranges_disjoint(h, sizeof(*h), c->pio_snapshot, c->pio_snapshot_bytes) ||
@@ -690,15 +691,30 @@ static int dma_start(struct sunxi_mmc *h)
         wr(h, SUNXI_SMHC_IDIE, 0) && wr(h, SUNXI_SMHC_DMAC, SUNXI_SMHC_DMAC_ON);
 }
 /* Every used descriptor's OWN bit is clear: IDMAC has closed each one. */
-static int dma_closed(struct sunxi_mmc *h)
+static int dma_closed(const struct sunxi_mmc *h)
 {
-    uint32_t segment = dma_segment(h);
-    unsigned n = (unsigned)((h->data_bytes - 1) / segment + 1);
-    const int block_progress = WRITE_ON && h->dma_write && h->config.write_dma_segment;
-    unsigned i = block_progress ? h->result.transferred_blocks : 0;
-    while (i < n && !(h->config.dma[i].config & SUNXI_SMHC_DES_OWN)) ++i;
-    if (block_progress) h->result.transferred_blocks = i;
-    return i == n;
+    unsigned n = (unsigned)((h->data_bytes - 1) / SUNXI_MMC_DMA_SEGMENT + 1);
+    for (unsigned i = 0; i < n; ++i) if (h->config.dma[i].config & SUNXI_SMHC_DES_OWN) return 0;
+    return 1;
+}
+/* OWN writeback measures delivery into the FIFO. A733 manual 11.3.8.16
+ * STATUS counts the occupied 32-bit locations. Sample it after OWN, so
+ * additional DMA bytes can only lower the observed bound. Keep byte
+ * precision so a partly filled descriptor cannot hide a block's progress. */
+static int dma_write_progress(struct sunxi_mmc *h)
+{
+    /* In block-granular DMA writes, position tracks the returned OWN prefix. */
+    while (h->position < h->data_bytes &&
+           !(h->config.dma[h->position / SUNXI_MMC_BLOCK_BYTES].config & SUNXI_SMHC_DES_OWN))
+        h->position += SUNXI_MMC_BLOCK_BYTES;
+    uint32_t written = (uint32_t)h->position;
+    uint32_t status;
+    if (written <= h->result.transferred_bytes) return 1;
+    if (!rd(h, SUNXI_SMHC_STATUS, &status)) return 0;
+    uint32_t queued = SUNXI_SMHC_STATUS_FIFO_LEVEL(status) * sizeof(uint32_t);
+    if (written > queued && written - queued > h->result.transferred_bytes)
+        h->result.transferred_bytes = written - queued;
+    return 1;
 }
 /* Called only after the reset and idle proof: return buffer ownership to
  * the CPU through the concrete caller's cache adapter. */
@@ -801,14 +817,12 @@ static int command_step(struct sunxi_mmc *h)
     case 2:
         if (!interrupts(h)) return 0;
         /* The IDMAC returns OWN as each descriptor completes (A733 User
-         * Manual 11.3.8.27). One descriptor per block exposes DMA progress
-         * before DATA_DONE. Card programming still requires CMD13. */
+         * Manual 11.3.8.27). Sample the FIFO too for in-flight write progress. */
         int block_progress = WRITE_ON && h->dma_write && h->config.write_dma_segment && dma_command(h);
-        int closed = 0;
         if (dma_command(h)) {
             if (!rd(h, SUNXI_SMHC_IDST, &h->result.dma_status)) return 0;
             if (h->result.dma_status & SUNXI_SMHC_IDST_ERRORS) { if ((WRITE_ON && h->protocol == P_WRITE_DMA) && !h->result.where_valid) write_where(h); fault(h, SUNXI_MMC_CONTROLLER); return 0; }
-            if (block_progress) closed = dma_closed(h);
+            if (block_progress && !dma_write_progress(h)) return 0;
             if (!h->result.first_byte_us) {
                 if (!rd(h, SUNXI_SMHC_CBCR, &v)) return 0;
                 if (v && !since_read(h,&h->result.first_byte_us)) return 0;
@@ -844,7 +858,7 @@ static int command_step(struct sunxi_mmc *h)
         if ((h->seen & v) != v) { if (IRQ_ON && h->irq_taken && dma_command(h)) h->wait = SUNXI_MMC_WAIT_IRQ; return 0; }
         if (dma_command(h)) {
             /* The done bits first, then the OWN bits (uncached reads). */
-            if (!(block_progress ? closed : dma_closed(h))) return 0;
+            if (block_progress ? h->position != h->data_bytes : !dma_closed(h)) return 0;
             h->position = h->data_bytes; h->result.received = h->data_bytes;
         }
         if (h->position != h->data_bytes) return 0;

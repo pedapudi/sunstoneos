@@ -28,6 +28,7 @@ struct model {
     /* current transfer */
     int cmd_active, data_cmd, dma_on, next_desc, descs, ticks_cc, ticks_dtc, ticks_acd, busy_left, start_pending_reads;
     uint64_t first, bytes;
+    unsigned hold_fifo, fifo_words;
     unsigned prg_polls_left, programming_state;
     /* injections */
     unsigned busy_to, busy_polls, prg_polls, crc_error, card_error_cmd, card_error_stop, idst_error, never_done, hang_busy;
@@ -82,6 +83,10 @@ static void dma_step(void)
     volatile struct sunxi_mmc_dma_descriptor *d = &desc[m.next_desc];
     assert(d->config & SUNXI_SMHC_DES_OWN);
     memcpy(m.media + m.first * 512 + (size_t)m.next_desc * m.dma_segment, (void *)(uintptr_t)((uint64_t)d->buffer << 2), d->size);
+    if (m.hold_fifo) {
+        m.fifo_words += d->size / sizeof(uint32_t);
+        assert(m.fifo_words <= SUNXI_SMHC_FIFO_DEPTH);
+    }
     d->config &= ~SUNXI_SMHC_DES_OWN;
     ++m.next_desc;
 }
@@ -125,7 +130,7 @@ static int read32(void *ctx, uint32_t off, uint32_t *out)
             if (m.ticks_cc) { if (!--m.ticks_cc) m.reg[off / 4] |= SUNXI_SMHC_INT_CMD_DONE; }
             if (m.data_cmd == 25 && m.dma_on) {
                 if (m.next_desc < m.descs) dma_step();
-                else if (m.never_done) {}
+                else if (m.never_done || m.fifo_words) {}
                 else if (m.ticks_dtc) { if (!--m.ticks_dtc) { m.reg[off / 4] |= SUNXI_SMHC_INT_DATA_DONE; m.busy_left = (int)m.busy_polls; } }
                 else if (m.ticks_acd) { if (!--m.ticks_acd) m.reg[off / 4] |= SUNXI_SMHC_INT_AUTO_STOP_DONE; }
             }
@@ -134,7 +139,7 @@ static int read32(void *ctx, uint32_t off, uint32_t *out)
         }
         *out = m.reg[off / 4]; return 1;
     case SUNXI_SMHC_STATUS:
-        *out = SUNXI_SMHC_STATUS_FIFO_EMPTY;
+        *out = m.fifo_words ? m.fifo_words << 17 : SUNXI_SMHC_STATUS_FIFO_EMPTY;
         if (m.timed && m.now < m.busy_until) *out |= 1u << 9;
         else if (m.busy_left > 0 || m.hang_busy) { *out |= 1u << 9; if (m.busy_left > 0) --m.busy_left; }
         else if (!m.timed && m.cmd_active && m.data_cmd == 25 && m.ticks_dtc) *out |= 1u << 10;
@@ -344,25 +349,29 @@ static void irq_case(const char *name, unsigned blocks, uint64_t dma_us, uint64_
 
 static void write_progress_case(void)
 {
-    unsigned blocks=9;
-    setup_mode(1,blocks,20,SUNXI_MMC_BLOCK_BYTES); csd_writable();
-    assert(sunxi_mmc_dma_write_blocks(DMA_SLOTS,SUNXI_MMC_BLOCK_BYTES)==DMA_SLOTS-1);
-    assert(!sunxi_mmc_dma_write_blocks(DMA_SLOTS,1024));
+    unsigned words_per_block = SUNXI_MMC_BLOCK_BYTES / sizeof(uint32_t);
+    unsigned blocks = SUNXI_SMHC_FIFO_DEPTH / words_per_block;
+    unsigned drain_words = words_per_block / 4;
+    setup_mode(1, blocks, 20, SUNXI_MMC_BLOCK_BYTES); csd_writable();
+    m.hold_fifo = 1;
+    assert(sunxi_mmc_dma_write_blocks(DMA_SLOTS, SUNXI_MMC_BLOCK_BYTES) == DMA_SLOTS - 1);
+    assert(!sunxi_mmc_dma_write_blocks(DMA_SLOTS, 1024));
     assert(start(blocks));
-    unsigned seen=0, partial=0;
-    for(unsigned i=0;i<500 && h.state==SUNXI_MMC_WRITING;++i){
-        sunxi_mmc_poll(&h);
-        unsigned completed=h.result.transferred_blocks;
-        assert(completed>=seen && completed<=(unsigned)m.next_desc);
-        if(completed>0 && completed<blocks){
-            assert(!h.result.confirmed_blocks);
-            partial|=1u<<completed;
+    unsigned drained = 0;
+    for (unsigned i = 0; i < 500 && h.state == SUNXI_MMC_WRITING; ++i) {
+        if ((unsigned)m.next_desc == blocks && m.fifo_words) {
+            m.fifo_words -= drain_words;
+            drained += drain_words * sizeof(uint32_t);
         }
-        seen=completed;
+        sunxi_mmc_poll(&h);
+        assert(h.result.transferred_bytes == drained);
+        if (drained < blocks * SUNXI_MMC_BLOCK_BYTES)
+            assert(h.state == SUNXI_MMC_WRITING && !h.result.confirmed_blocks);
     }
-    assert(partial && h.state==SUNXI_MMC_DONE && seen==blocks && h.result.confirmed_blocks==blocks);
+    assert(h.state == SUNXI_MMC_DONE && drained == blocks * SUNXI_MMC_BLOCK_BYTES);
+    assert(h.result.confirmed_blocks == blocks);
     media_is(blocks);
-    puts("PASS: block-granular CMD25 reports DMA progress before card confirmation");
+    puts("PASS: CMD25 reports byte progress through FIFO drain after final descriptor writeback");
 }
 int main(void)
 {
