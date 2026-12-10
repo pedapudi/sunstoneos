@@ -117,6 +117,23 @@ static int post(const struct ssh_file_request *r, bool borrowed, struct job **ou
 {
     int rc = validate(r, borrowed);
     if (rc) return rc;
+    TaskHandle_t waiter = xTaskGetCurrentTaskHandle();
+    unsigned index = borrowed ? SS_NOTIFY_REQUEST_WAIT : SS_NOTIFY_OWN;
+    if (closes(r->op)) {
+        /* The close record was allocated before open. Closing a file, including a writer's final flush,
+         * must still work after the allocator runs out of room. */
+        taskENTER_CRITICAL();
+        struct job *j = admitting ? take_handle(r->fd, r->op == SSH_FILE_CLOSEDIR) : NULL;
+        if (j) {
+            *j = (struct job){ .request = *r, .waiter = waiter, .notify_index = index };
+            enqueue(j);
+        } else rc = admitting ? -EBADF : -ENODEV;
+        taskEXIT_CRITICAL();
+        if (rc) return rc;
+        *out = j;
+        xTaskNotifyGive(worker);
+        return 0;
+    }
     size_t data = borrowed ? 0 : r->bytes;
     size_t a = !borrowed && r->path ? strlen(r->path) + 1 : 0;
     size_t b = !borrowed && r->path2 ? strlen(r->path2) + 1 : 0;
@@ -124,8 +141,7 @@ static int post(const struct ssh_file_request *r, bool borrowed, struct job **ou
         data > SIZE_MAX - sizeof(struct job) - a - b) return -ENOMEM;
     struct job *j = pvPortMalloc(sizeof *j + a + b + data);
     if (!j) return -ENOMEM;
-    *j = (struct job){ .request = *r, .waiter = xTaskGetCurrentTaskHandle(),
-                        .notify_index = borrowed ? SS_NOTIFY_REQUEST_WAIT : SS_NOTIFY_OWN };
+    *j = (struct job){ .request = *r, .waiter = waiter, .notify_index = index };
     if (opens(r->op)) {
         j->handle = pvPortMalloc(sizeof *j->handle);
         if (!j->handle) { vPortFree(j); return -ENOMEM; }
@@ -139,13 +155,10 @@ static int post(const struct ssh_file_request *r, bool borrowed, struct job **ou
         j->request.data = p;
         if (r->op == SSH_FILE_WRITE && data) memcpy(p, r->data, data);
     }
-    struct job *old = NULL;
     taskENTER_CRITICAL();
     if (!admitting) rc = -ENODEV;
-    else if (closes(r->op) && !(old = take_handle(r->fd, r->op == SSH_FILE_CLOSEDIR))) rc = -EBADF;
     else enqueue(j);
     taskEXIT_CRITICAL();
-    if (old) vPortFree(old);
     if (rc) {
         if (j->handle) vPortFree(j->handle);
         vPortFree(j);
