@@ -94,7 +94,8 @@ def main():
     with image.open("wb") as handle:
         handle.truncate(SECTORS * 512)
     overlap = run(SLOTS, "allocate", "--backup", image, "--slot-a", "40960:8192", "--slot-b", "49152:8192",
-                  "--training-record", "49152:8192", "--output", out / "overlap.json")
+                  "--allocation-unit-sectors", "1024", "--training-record", "49152:8192",
+                  "--output", out / "overlap.json")
     assert overlap.returncode != 0 and "overlaps a slot" in overlap.stderr
     plain = run(SLOTS, "allocate", "--backup", image, "--slot-a", "40960:8192", "--slot-b", "49152:8192",
                 "--allocation-unit-sectors", "1024", "--output", out / "plain.json")

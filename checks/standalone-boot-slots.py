@@ -78,26 +78,31 @@ def main():
     refused(lambda:slots.new_directory(output_link))
     backup = card('backup.img', [(0x83, 65536, 65536)])
     allocation = out / 'allocation.json'
-    tool('allocate', '--backup', backup, '--slot-a', SLOT_A, '--slot-b', SLOT_B, '--output', allocation)
+    tool('allocate', '--backup', backup, '--slot-a', SLOT_A, '--slot-b', SLOT_B,
+         '--allocation-unit-sectors', 8192, '--output', allocation)
     recorded = json.loads(allocation.read_text())
     assert recorded['partition_table'] == 'mbr' and recorded['card_sectors'] == CARD_SECTORS
     assert recorded['backup']['sha256'] == hashlib.sha256(backup.read_bytes()).hexdigest()
     cases.append('allocate-against-mbr-backup')
-    sector_slots = {'A': {'first': 40961, 'blocks': 29}, 'B': {'first': 40990, 'blocks': 1}}
+    sector_slots = {'A': {'first': 40961, 'blocks': 29}, 'B': {'first': 41000, 'blocks': 1}}
     sector_allocation = out / 'sector-allocation.json'
-    tool('allocate', '--backup', backup, '--slot-a', '40961:29', '--slot-b', '40990:1',
-         '--output', sector_allocation)
-    assert json.loads(sector_allocation.read_text())['slots'] == sector_slots
-    cases.append('allocate-sector-extents-without-geometry')
+    refused(lambda: tool('allocate', '--backup', backup, '--slot-a', '40961:29', '--slot-b', '41000:1',
+                         '--output', sector_allocation))
+    assert not sector_allocation.exists()
+    cases.append('allocation-requires-geometry')
     tool('allocate', '--backup', backup, '--slot-a', '40961:29', '--slot-b', '41000:1',
-         '--allocation-unit-sectors', 32, '--output', out / 'measured-allocation.json')
+         '--allocation-unit-sectors', 32, '--output', sector_allocation)
+    assert json.loads(sector_allocation.read_text())['slots'] == sector_slots
     for unit, b in ((32, '40990:1'), (31, SLOT_B), (16384, SLOT_B)):
         refused(lambda: tool('allocate', '--backup', backup, '--slot-a', '40961:29', '--slot-b', b,
                              '--allocation-unit-sectors', unit, '--output', out / 'refused-unit.json'))
     assert not (out / 'refused-unit.json').exists()
     mbr = backup.open('rb').read(512)
-    assert slots.check_allocation(dict(recorded, schema=1), CARD_SECTORS, mbr) == recorded['slots']
-    refused(lambda: slots.check_allocation(dict(recorded, schema=1, slots=sector_slots), CARD_SECTORS, mbr))
+    unmeasured = {key: value for key, value in recorded.items() if key != 'allocation_unit_sectors'}
+    refused(lambda: slots.check_allocation(unmeasured, CARD_SECTORS, mbr))
+    legacy = dict(unmeasured, schema=1)
+    assert slots.check_allocation(legacy, CARD_SECTORS, mbr) == recorded['slots']
+    refused(lambda: slots.check_allocation(dict(legacy, slots=sector_slots), CARD_SECTORS, mbr))
     cases.append('allocate-separates-reported-units-and-keeps-legacy-layout')
     for name, a, b, table in (('slot-in-partition', SLOT_A, '65536:8192', [(0x83, 65536, 65536)]),
                               ('slot-in-boot-area', '32768:8192', SLOT_B, []),
@@ -106,7 +111,7 @@ def main():
                               ('gpt', SLOT_A, SLOT_B, [(0xee, 1, CARD_SECTORS - 1)])):
         source = card('refuse-%s.img' % name, table)
         refused(lambda: tool('allocate', '--backup', source, '--slot-a', a, '--slot-b', b,
-                             '--output', out / ('refuse-%s.json' % name)))
+                             '--allocation-unit-sectors', 8192, '--output', out / ('refuse-%s.json' % name)))
         assert not (out / ('refuse-%s.json' % name)).exists()
         cases.append('allocate-refuses-' + name)
     foreign = card('foreign-header.img')
@@ -114,11 +119,11 @@ def main():
         stream.seek(slots.HEADER_SECTORS['B'] * 512)
         stream.write(b'user data')
     refused(lambda: tool('allocate', '--backup', foreign, '--slot-a', SLOT_A, '--slot-b', SLOT_B,
-                         '--output', out / 'refuse-foreign.json'))
+                         '--allocation-unit-sectors', 8192, '--output', out / 'refuse-foreign.json'))
     link = out / 'backup-link.img'
     link.symlink_to(backup.name)
     refused(lambda: tool('allocate', '--backup', link, '--slot-a', SLOT_A, '--slot-b', SLOT_B,
-                         '--output', out / 'refuse-link.json'))
+                         '--allocation-unit-sectors', 8192, '--output', out / 'refuse-link.json'))
     refused(lambda: tool('verify', '--card-image', out))
     cases.append('allocate-refuses-foreign-header-symlink-and-directory')
 

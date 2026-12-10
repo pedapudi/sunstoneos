@@ -196,12 +196,16 @@ def check_allocation(allocation, card_sectors, sector0):
         raise ValueError('Allocation does not describe this card image layout')
     if sha(sector0) != allocation.get('mbr_sha256'):
         raise ValueError('Partition sector changed since allocation')
-    unit = allocation.get('allocation_unit_sectors')
-    if 'allocation_unit_sectors' in allocation:
-        if schema != 2 or type(unit) is not int or unit not in SD_ALLOCATION_UNITS:
-            raise ValueError('Invalid SD Status allocation unit for the allocation schema')
+    if schema == 2:
+        unit = allocation.get('allocation_unit_sectors')
+        if type(unit) is not int or unit not in SD_ALLOCATION_UNITS:
+            raise ValueError('Schema 2 requires a valid SD Status allocation unit')
         if unit > HEADER_SECTORS['A']:
             raise ValueError('Slot A header shares the reported allocation unit with boot0')
+    else:
+        if 'allocation_unit_sectors' in allocation:
+            raise ValueError('Schema 1 uses legacy alignment without an SD Status allocation unit')
+        unit = 1  # Schema 1 checks extent overlap in sectors after validating 4 MiB ownership.
 
     def valid_extent(extent, minimum):
         return (isinstance(extent, dict) and set(extent) == {'first', 'blocks'}
@@ -210,9 +214,8 @@ def check_allocation(allocation, card_sectors, sector0):
                 and minimum <= extent['blocks'] <= card_sectors - extent['first'])
 
     def shared_unit(a, b):
-        granularity = unit or 1
-        return (a['first'] // granularity <= (b['first'] + b['blocks'] - 1) // granularity
-                and b['first'] // granularity <= (a['first'] + a['blocks'] - 1) // granularity)
+        return (a['first'] // unit <= (b['first'] + b['blocks'] - 1) // unit
+                and b['first'] // unit <= (a['first'] + a['blocks'] - 1) // unit)
 
     slots = allocation.get('slots', {})
     if set(slots) != {'A', 'B'}:
@@ -261,7 +264,6 @@ def write_new(path, data):
 
 def allocate(args):
     pair_a, pair_b = args.training_record_a, args.training_record_b
-    unit = getattr(args, 'allocation_unit_sectors', None)
     if bool(pair_a) != bool(pair_b) or (args.training_record and pair_a):
         raise ValueError('Supply both training-record copies, or one legacy unit')
     fd, card_sectors = open_image(args.backup)
@@ -278,7 +280,7 @@ def allocate(args):
         os.close(fd)
     allocation = {'schema': 2, 'kind': ALLOCATION_KIND, 'owner': 'SunstoneOS',
                   'card_sectors': card_sectors, 'headers': HEADER_SECTORS,
-                  **({'allocation_unit_sectors': unit} if unit is not None else {}),
+                  'allocation_unit_sectors': args.allocation_unit_sectors,
                   'slots': {'A': parse_extent(args.slot_a), 'B': parse_extent(args.slot_b)},
                   **({'training_record': parse_extent(args.training_record)} if args.training_record else {}),
                   **({'training_records': {'A': parse_extent(pair_a), 'B': parse_extent(pair_b)}} if pair_a else {}),
@@ -535,7 +537,7 @@ def main(argv=None):
     p.add_argument('--backup', required=True)
     p.add_argument('--slot-a', required=True, metavar='FIRST:BLOCKS')
     p.add_argument('--slot-b', required=True, metavar='FIRST:BLOCKS')
-    p.add_argument('--allocation-unit-sectors', type=address,
+    p.add_argument('--allocation-unit-sectors', type=address, required=True,
                    help='allocation unit reported by this card in SD Status, in 512-byte sectors')
     p.add_argument('--training-record', metavar='FIRST:BLOCKS',
                    help='extent for the DRAM training record')

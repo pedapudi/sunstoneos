@@ -49,12 +49,11 @@ each region explicitly in 512-byte sectors. Regions must stay clear of the
 boot area, one another and primary MBR partitions. The tool refuses GPT
 because boot0 at sector 16 overlaps the GPT entry array.
 
-Schema 2 records can include `allocation_unit_sectors` from the target
-card's SD Status. Each slot, record and partition occupies separate card
-allocation units from the other mutable regions. Each extent reserves its
-exact sectors for writes, and the planner checks whole-unit separation.
-An allocation without geometry supports ordinary-file planning. Schema 2
-physical update planning verifies the geometry, CID and capacity against
+Schema 2 records require `allocation_unit_sectors` from the target card's
+SD Status. Each slot, record and partition occupies separate card allocation
+units from the other mutable regions. Each extent reserves its exact sectors
+for writes, and every planner checks whole-unit separation. Physical update
+planning verifies the geometry, CID and capacity against
 a read-only SD backup probe report from the target card. Historical
 schema 1 allocations retain their 4 MiB validation and remain readable. The
 slot header on the card remains version 1.
