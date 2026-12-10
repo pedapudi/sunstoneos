@@ -713,7 +713,7 @@ def check_history(source, output):
     # Preserve the old unconditional-reset behavior behind the new Boolean
     # signature: this must fail when an IRQ arrives inside open owner work.
     text = recorder.read_text()
-    guarded = 'if (!enabled(core) || state[core].irq_active) return false;'
+    guarded = 'if (!enabled(core) || TRACE_STATE(core).irq_active) return false;'
     assert text.count(guarded) == 1
     unsafe = output / 'history-reentrant-reset.c'
     unsafe.write_text(text.replace(guarded, 'if (!enabled(core)) return false;'))
@@ -731,13 +731,13 @@ def check_history(source, output):
     # Model a producer dropping the atomic interval flag on immediate/deferred
     # rows. Whole-prefix ranking then loses the larger local guarded interval.
     drop_scope = output / 'history-dropped-atomic-scope.c'
-    admission = ('if (!enabled(core)) return;\n    struct ss_sched_trace_core *row = &trace.core[core];\n'
+    admission = ('if (!enabled(core)) return;\n    struct ss_sched_trace_core *row = &TRACE_CORE(core);\n'
                  '    ++row->command_count;')
     assert text.count(admission) == 1
     replacement = ('if (!enabled(core)) return;\n'
         '    struct ss_sched_trace_command without_scope = *command;\n'
         '    if ((command->flags & 80) == 80) without_scope.flags &= ~UINT64_C(64);\n'
-        '    command = &without_scope;\n    struct ss_sched_trace_core *row = &trace.core[core];\n'
+        '    command = &without_scope;\n    struct ss_sched_trace_core *row = &TRACE_CORE(core);\n'
         '    ++row->command_count;')
     drop_scope.write_text(text.replace(admission, replacement))
     drop_binary = output / 'history-dropped-atomic-scope'

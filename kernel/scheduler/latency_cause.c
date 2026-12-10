@@ -45,9 +45,9 @@ SS_CPU_DEFINE(static, struct cause_state, ssCauseState, SS_LATENCY_CAUSE_CORES, 
 static struct ss_latency_cause_report report;
 #ifdef SS_PERCPU_SHIFT
 SS_CPU_DEFINE(static, struct ss_latency_cause_core, ssCauseCore, SS_LATENCY_CAUSE_CORES, 2);
-#define CAUSE_CORE(core) SS_CPU_AT(ssCauseCore, core)
+#define CAUSE_CORE(cpu) SS_CPU_AT(ssCauseCore, cpu)
 #else
-#define CAUSE_CORE(core) (report.core[core])
+#define CAUSE_CORE(cpu) (report.core[cpu])
 #endif
 struct ss_latency_cause_dsu ss_latency_cause_dsu_boot[SS_LATENCY_CAUSE_CORES];
 static _Atomic unsigned armed, initialized, bench_requested, bench_completed;

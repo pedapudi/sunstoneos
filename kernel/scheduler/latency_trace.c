@@ -56,9 +56,9 @@ SS_CPU_DEFINE(, ss_startup_markers, ss_sched_trace_startup_markers, SS_SCHED_TRA
 
 #ifdef SS_PERCPU_SHIFT
 SS_CPU_DEFINE(static, struct ss_sched_trace_core, ssSchedTraceCore, SS_SCHED_TRACE_CORES, 2);
-#define TRACE_CORE(core) SS_CPU_AT(ssSchedTraceCore, core)
+#define TRACE_CORE(cpu) SS_CPU_AT(ssSchedTraceCore, cpu)
 #else
-#define TRACE_CORE(core) (trace.core[core])
+#define TRACE_CORE(cpu) (trace.core[cpu])
 #endif
 
 static int enabled(unsigned core)
