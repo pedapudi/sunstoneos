@@ -48,6 +48,13 @@ static void vectors(void)
     assert(bt_smp_f6(mac, x, y, r, io, a1, a2, check) == 0);
     check_bytes(check, "e3c473989cd0e8c5d26c0b09da958f61", sizeof(check));
     assert(bt_smp_g2(u, v, x, y, &value) == 0 && value == 938554);
+
+    /* Core Vol 3 Part H Appendix D.7, ah with prand 0x708194. */
+    little_endian(key, "ec0234a357c8ad05341010a60a397d9b", 16);
+    little_endian(a1 + 1, "7081940dfbaa", 6);
+    assert(bt_smp_resolves(key, a1 + 1));
+    a1[1] ^= 1;
+    assert(!bt_smp_resolves(key, a1 + 1));
 }
 
 enum { P_REQUEST = 1, P_RESPONSE = 2, P_CONFIRM = 3, P_RANDOM = 4, P_FAILED = 5,

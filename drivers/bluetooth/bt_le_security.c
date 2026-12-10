@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "bt_le_security.h"
 #include "bt_smp.h"
+#include "bt_smp_crypto.h"
 #include <stdatomic.h>
 #include <string.h>
 
@@ -29,13 +30,9 @@ struct link_security {
     unsigned result, result_pending, result_restored, snapshot;
     uint64_t encryption_by;
     uint8_t random[16];
-    unsigned random_used;
+    unsigned random_used, controller_status;
 };
 _Static_assert(sizeof(struct link_security) == SS_BLE_SECURITY_BYTES, "declared security storage must match link state");
-
-void *aes_encrypt_init(const uint8_t *key, size_t length);
-int aes_encrypt(void *, const uint8_t *in, uint8_t *out);
-void aes_encrypt_deinit(void *);
 
 static struct link_security *security_at(const struct bt_le_security *host, unsigned index)
 {
@@ -80,26 +77,6 @@ static unsigned identity_slot(const struct ss_ble *app, unsigned type, const uin
     return NO_PEER;
 }
 
-/* Core Vol 3 Part H 2.2.2. Resolve once per connection. Keep the on-air
- * address for f5 and f6. Bluetooth e reverses the AES octets. */
-static int resolves(const uint8_t irk[16], const uint8_t address[6])
-{
-    uint8_t key[16], block[16] = {0}, result[16];
-    for (unsigned i = 0; i < sizeof(key); ++i)
-        key[i] = irk[sizeof(key) - 1 - i];
-    block[13] = address[5];
-    block[14] = address[4];
-    block[15] = address[3];
-    void *cipher = aes_encrypt_init(key, sizeof(key));
-    const int match = cipher && aes_encrypt(cipher, block, result) == 0 &&
-                      result[13] == address[2] && result[14] == address[1] && result[15] == address[0];
-    if (cipher)
-        aes_encrypt_deinit(cipher);
-    erase(key, sizeof(key));
-    erase(result, sizeof(result));
-    return match;
-}
-
 static unsigned peer_slot(const struct ss_ble *app, unsigned type, const uint8_t address[6])
 {
     if (address_is_identity(type, address))
@@ -109,7 +86,7 @@ static unsigned peer_slot(const struct ss_ble *app, unsigned type, const uint8_t
     unsigned match = NO_PEER;
     for (unsigned i = 0; i < app->bonds; ++i) {
         const struct ss_ble_bond *bond = &app->bond_storage[i];
-        if (bond->level && bond->has_irk && resolves(bond->irk, address)) {
+        if (bond->level && bond->has_irk && bt_smp_resolves(bond->irk, address)) {
             if (match != NO_PEER)
                 return NO_PEER;
             match = i;
@@ -235,6 +212,7 @@ void bt_le_security_end(struct bt_le_security *host, unsigned link)
     erase(sec->random, sizeof(sec->random));
     sec->random_used = sec->restore = sec->snapshot = sec->ltk_request = sec->result_pending = 0;
     sec->expected_level = 0;
+    sec->controller_status = 0;
     sec->encryption_by = 0;
     sec->generation = 0;
     atomic_store_explicit(&sec->token, 0, memory_order_release);
@@ -281,8 +259,11 @@ static void complete(struct link_security *sec, unsigned kind, unsigned status,
     if (!sec)
         return;
     const struct bt_smp_action *action = bt_smp_next(&sec->smp, now);
-    if (action && action->kind == kind)
+    if (action && action->kind == kind) {
+        if (status)
+            sec->controller_status = status;
         bt_smp_complete(&sec->smp, status, bytes, length, now);
+    }
 }
 
 static void command_complete(struct bt_le_security *host, const uint8_t *p, uint64_t now)
@@ -600,7 +581,10 @@ static void handle_action(struct bt_le_security *host, unsigned link, uint64_t n
         if (!action->status)
             le->security = (uint8_t)action->value;
         sec->encryption_by = 0;
-        result(sec, action->status, 0);
+        const unsigned status = action->status && sec->controller_status ?
+                                SS_BLE_SECURITY_HCI | sec->controller_status : action->status;
+        result(sec, status, 0);
+        sec->controller_status = 0;
         done = 1;
         break;
     case BT_SMP_BONDED:

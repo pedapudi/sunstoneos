@@ -15,10 +15,10 @@
  */
 
 /* Adapted from NimBLE 1.8.0 ble_sm_alg.c. The buffer layout and byte-order
- * conversions are unchanged. Use the radio image's existing CMAC provider. */
+ * conversions are unchanged. The TinyCrypt backend uses caller-owned schedules. */
 #include "bt_smp_crypto.h"
-
-int omac1_aes_128(const uint8_t *, const uint8_t *, size_t, uint8_t *);
+#include <tinycrypt/aes.h>
+#include <tinycrypt/cmac_mode.h>
 
 static void swap_buf(uint8_t *dst, const uint8_t *src, size_t len)
 {
@@ -42,6 +42,32 @@ void bt_smp_wipe(void *data, size_t len)
         *p++ = 0;
 }
 
+static int cmac(const uint8_t key[16], const uint8_t *data, size_t length, uint8_t out[16])
+{
+    struct tc_aes_key_sched_struct schedule;
+    struct tc_cmac_struct state;
+    const int ok = tc_cmac_setup(&state, key, &schedule) && tc_cmac_update(&state, data, length) &&
+                   tc_cmac_final(out, &state);
+    bt_smp_wipe(&state, sizeof(state));
+    bt_smp_wipe(&schedule, sizeof(schedule));
+    return ok ? 0 : -1;
+}
+
+/* Core Vol 3 Part H 2.2.2, with the address and IRK in Bluetooth byte order. */
+int bt_smp_resolves(const uint8_t irk[16], const uint8_t address[6])
+{
+    struct tc_aes_key_sched_struct schedule;
+    uint8_t key[16], block[16] = {0}, result[16];
+    swap_buf(key, irk, sizeof(key));
+    swap_buf(block + 13, address + 3, 3);
+    const int match = tc_aes128_set_encrypt_key(&schedule, key) && tc_aes_encrypt(result, block, &schedule) &&
+                      result[13] == address[2] && result[14] == address[1] && result[15] == address[0];
+    bt_smp_wipe(&schedule, sizeof(schedule));
+    bt_smp_wipe(key, sizeof(key));
+    bt_smp_wipe(result, sizeof(result));
+    return match;
+}
+
 int bt_smp_f4(const uint8_t *u, const uint8_t *v, const uint8_t *x,
               uint8_t z, uint8_t *out)
 {
@@ -50,7 +76,7 @@ int bt_smp_f4(const uint8_t *u, const uint8_t *v, const uint8_t *x,
     swap_buf(m + 32, v, 32);
     m[64] = z;
     swap_buf(xs, x, 16);
-    int rc = omac1_aes_128(xs, m, sizeof(m), out);
+    int rc = cmac(xs, m, sizeof(m), out);
     bt_smp_wipe(xs, sizeof(xs));
     if (rc == 0)
         swap_block(out);
@@ -67,7 +93,7 @@ int bt_smp_f5(const uint8_t *w, const uint8_t *n1, const uint8_t *n2,
     uint8_t m[53] = {0, 0x62, 0x74, 0x6c, 0x65, [51] = 0x01};
     uint8_t ws[32], t[16];
     swap_buf(ws, w, 32);
-    int rc = omac1_aes_128(salt, ws, sizeof(ws), t);
+    int rc = cmac(salt, ws, sizeof(ws), t);
     bt_smp_wipe(ws, sizeof(ws));
     if (rc == 0) {
         swap_buf(m + 5, n1, 16);
@@ -76,11 +102,11 @@ int bt_smp_f5(const uint8_t *w, const uint8_t *n1, const uint8_t *n2,
         swap_buf(m + 38, a1 + 1, 6);
         m[44] = a2[0];
         swap_buf(m + 45, a2 + 1, 6);
-        rc = omac1_aes_128(t, m, sizeof(m), mackey);
+        rc = cmac(t, m, sizeof(m), mackey);
     }
     if (rc == 0) {
         m[0] = 1;
-        rc = omac1_aes_128(t, m, sizeof(m), ltk);
+        rc = cmac(t, m, sizeof(m), ltk);
     }
     bt_smp_wipe(t, sizeof(t));
     if (rc == 0) {
@@ -104,7 +130,7 @@ int bt_smp_f6(const uint8_t *w, const uint8_t *n1, const uint8_t *n2,
     m[58] = a2[0];
     swap_buf(m + 59, a2 + 1, 6);
     swap_buf(ws, w, 16);
-    int rc = omac1_aes_128(ws, m, sizeof(m), check);
+    int rc = cmac(ws, m, sizeof(m), check);
     bt_smp_wipe(ws, sizeof(ws));
     bt_smp_wipe(m + 32, 16);
     if (rc == 0)
@@ -120,7 +146,7 @@ int bt_smp_g2(const uint8_t *u, const uint8_t *v, const uint8_t *x,
     swap_buf(m + 32, v, 32);
     swap_buf(m + 64, y, 16);
     swap_buf(xs, x, 16);
-    int rc = omac1_aes_128(xs, m, sizeof(m), mac);
+    int rc = cmac(xs, m, sizeof(m), mac);
     bt_smp_wipe(xs, sizeof(xs));
     if (rc == 0) {
         const uint32_t value = ((uint32_t)mac[12] << 24) | ((uint32_t)mac[13] << 16) |

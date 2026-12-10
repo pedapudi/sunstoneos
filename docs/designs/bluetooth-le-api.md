@@ -223,8 +223,9 @@ The radio owner runs the Security Manager Protocol (SMP) on its fixed L2CAP
 channel. It takes complete SMP packets even while an ATT request waits for
 application queue space. The controller generates a P-256 key pair, the shared
 Diffie-Hellman key, and nonces with HCI. The host uses NimBLE's AES-CMAC
-message layouts for f4, f5, f6 and g2 with the existing radio AES backend
-(Core 5.4 Vol 3 Part H §§2.2.6–2.2.9 and 2.3.5.6). One pairing holds the
+message layouts for f4, f5, f6 and g2 (Core 5.4 Vol 3 Part H
+§§2.2.6–2.2.9 and 2.3.5.6). Bluetooth uses TinyCrypt from the Zephyr v4.2.1
+manifest, with AES schedules on the radio owner's stack. One pairing holds the
 controller's private key until it obtains the shared key. Each pairing reads
 a fresh local public key.
 

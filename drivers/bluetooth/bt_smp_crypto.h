@@ -6,6 +6,7 @@
 #include <stddef.h>
 
 void bt_smp_wipe(void *data, size_t len);
+int bt_smp_resolves(const uint8_t irk[16], const uint8_t address[6]);
 
 /* Multibyte SMP/HCI values are little endian. Each address starts with its type. */
 int bt_smp_f4(const uint8_t *u, const uint8_t *v, const uint8_t *x, uint8_t z, uint8_t *out);
