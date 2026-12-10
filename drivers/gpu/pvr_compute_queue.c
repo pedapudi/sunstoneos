@@ -58,8 +58,11 @@ static int ring_read(void *ctx,enum pvr_cccb_region r,uint32_t off,void *out,siz
     if (r!=PVR_CCCB_CONTROL || n!=4 || (off&3) || off>=PVR_CCCB_CONTROL_BYTES) return 0;
 #if defined(__aarch64__)
     uint32_t v=a733_mmio_read32_dmb_oshld_after((uintptr_t)q->firmware[CONTROL].storage.cpu+off);
-#else
+#elif defined(__arm__)
     uint32_t v=a733_mmio_read32_dsb_sy_after((uintptr_t)q->firmware[CONTROL].storage.cpu+off);
+#else
+    uint32_t v=a733_mmio_read32((uintptr_t)q->firmware[CONTROL].storage.cpu+off);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
 #endif
     memcpy(out,&v,4); return 1;
 }
@@ -91,8 +94,10 @@ static int ring_barrier(void *ctx,enum pvr_ccb_barrier kind)
     if (kind==PVR_CCB_ACQUIRE) __asm__ volatile("dmb oshld" ::: "memory");
     else if (kind==PVR_CCB_RELEASE) __asm__ volatile("dmb oshst" ::: "memory");
     else a733_mmio_dsb_sy();
-#else
+#elif defined(__arm__)
     a733_mmio_dsb_sy();
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
 #endif
     return 1;
 }
@@ -255,7 +260,11 @@ int pvr_compute_queue_prepare(struct pvr_compute_queue *q,uint64_t deadline)
     q->epoch=q->service->epoch; q->deadline=deadline;
     if (!q->create_done) q->owed=1;
     *(volatile uint32_t *)q->firmware[TIMELINE].storage.cpu=q->timeline_serial;
+#if defined(__aarch64__) || defined(__arm__)
     a733_mmio_dsb_sy();
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
     /* The job pages and the program pages hold the job slots and the immutable USC code. */
     if (!aarch64_device_cache(AARCH64_CACHE_CLEAN,q->owner->payload_extent.cpu,PREFIX_BYTES)) {
         q->error=GPU_QUEUE_MAINTENANCE; return 0;

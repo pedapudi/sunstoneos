@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Verify fast-path local memory, wake coalescing, CCCB caching, zero-waiter
+event notification, lock-contention telemetry, and TEXTURE API filtering."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+from elftools.elf.elffile import ELFFile
+from unicorn import UC_HOOK_CODE
+from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_PSTATE
+from harness import Image, machine, save
+
+ROOT = Path(__file__).resolve().parents[1]
+GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
+UNIT = '/drivers/gpu/pvr_gpu_service.c'
+
+
+def run_host_invariants(output):
+    binary = output / 'gpu-fast-invariants'
+    sources = [
+        ROOT / 'checks/gpu-fast-invariants.c',
+        ROOT / 'drivers/gpu/pvr_compute_fast.c',
+        ROOT / 'drivers/gpu/pvr_compute_queue.c',
+        ROOT / 'drivers/gpu/pvr_compute_job.c',
+        ROOT / 'drivers/gpu/pvr_cccb.c',
+        ROOT / 'drivers/gpu/pvr_ccb.c',
+    ]
+    cmd = [
+        'clang-21', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+        '-ffunction-sections', '-Wl,--gc-sections',
+        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+        '-DSUNSTONE_A733_OS=1',
+        '-I' + str(ROOT / 'include'),
+        '-I' + str(ROOT / 'apps/os'),
+        '-I' + str(ROOT / 'checks/host'),
+        '-I' + str(Path.home() / '.cache/sunstoneos/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2/include'),
+        *map(str, sources),
+        '-o', str(binary),
+    ]
+    subprocess.run(cmd, check=True)
+    res = subprocess.run([str(binary)], check=True, capture_output=True, text=True)
+    return res.stdout.strip()
+
+
+def run_linked_invariants(image_path):
+    types = {'pvr_gpu_service', 'pvr_gpu_service_config', 'pvr_gpu_service_client',
+             'pvr_gpu_service_request', 'pvr_compute_queue', 'pvr_compute_fast',
+             'pvr_gpu_start_ops'}
+    image = Image(image_path, types)
+    enums = {}
+    with image_path.open('rb') as stream:
+        for cu in ELFFile(stream).get_dwarf_info().iter_CUs():
+            for die in cu.iter_DIEs():
+                if die.tag == 'DW_TAG_enumerator':
+                    enums[die.attributes['DW_AT_name'].value.decode()] = die.attributes['DW_AT_const_value'].value
+
+    def setup():
+        u = machine()
+        u.mem_map(0x41000000, 0x2000000)
+        u.mem_map(0x80000000, 0x40000)
+        for addr, data in image.parts:
+            if data:
+                u.mem_write(addr, data)
+        return u
+
+    def put(u, addr, val, w=8):
+        u.mem_write(addr, int(val).to_bytes(w, 'little'))
+
+    def get(u, addr, w=8):
+        return int.from_bytes(u.mem_read(addr, w), 'little')
+
+    def field(base, typ, name):
+        return base + image.layouts[typ][name]
+
+    def call(u, fn, *args, hooks=None):
+        hooks = hooks or {}
+        def cb(uc, addr, size, unused):
+            h = hooks.get(addr)
+            if h is not None:
+                h(uc)
+        handle = u.hook_add(UC_HOOK_CODE, cb)
+        u.reg_write(UC_ARM64_REG_PSTATE, 4)
+        u.reg_write(UC_ARM64_REG_SP, 0x8003f000)
+        u.reg_write(UC_ARM64_REG_LR, 0x80000000)
+        for i, a in enumerate(args):
+            u.reg_write(UC_ARM64_REG_X0 + i, a)
+        u.emu_start(fn, 0x80000000, count=2000000)
+        u.hook_del(handle)
+        return u.reg_read(UC_ARM64_REG_X0)
+
+    def ret(uc, val=0):
+        uc.reg_write(UC_ARM64_REG_X0, val)
+        uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_LR))
+
+    results = []
+
+    # Case 1: Zero-waiter pvr_gpu_service_notify_clients skips vTaskEnterCritical.
+    u = setup()
+    svc = 0x80001000
+    put(u, field(svc, 'pvr_gpu_service', 'event_sequence'), 10)
+    crit = [0]
+    notified = [0]
+    hooks = {
+        image.address('vTaskEnterCritical'): lambda uc: (crit.__setitem__(0, crit[0] + 1), ret(uc)),
+        image.address('vTaskExitCritical'): lambda uc: ret(uc),
+        image.address('xTaskGenericNotify'): lambda uc: (notified.__setitem__(0, notified[0] + 1), ret(uc, 1)),
+    }
+    call(u, image.address('pvr_gpu_service_notify_clients'), svc, hooks=hooks)
+    assert get(u, field(svc, 'pvr_gpu_service', 'event_sequence')) == 11
+    assert crit[0] == 0 and notified[0] == 0, (crit, notified)
+    results.append({'case': 'notify-zero-waiters-lock-free', 'criticals': crit[0]})
+
+    # Case 2: Waiting client enters vTaskEnterCritical and receives notification.
+    client = field(svc, 'pvr_gpu_service', 'clients')
+    put(u, field(client, 'pvr_gpu_service_client', 'task'), 0x80024000)
+    put(u, field(client, 'pvr_gpu_service_client', 'event_waiting'), 1, 4)
+    put(u, field(client, 'pvr_gpu_service_client', 'event_index'), 2, 4)
+    call(u, image.address('pvr_gpu_service_notify_clients'), svc, hooks=hooks)
+    assert get(u, field(svc, 'pvr_gpu_service', 'event_sequence')) == 12
+    assert crit[0] == 1 and notified[0] == 1
+    assert get(u, field(client, 'pvr_gpu_service_client', 'event_gave'), 4) == 1
+    results.append({'case': 'notify-waiting-client-wakes', 'criticals': crit[0], 'notified': notified[0]})
+
+    # Case 3: Lock-contention wait in worker does not corrupt idle_wakes or idle_wait_us.
+    u = setup()
+    svc, q, task = 0x80001000, 0x80010000, 0x80024000
+    put(u, image.address('instance', UNIT), svc)
+    put(u, field(svc, 'pvr_gpu_service', 'initialized'), 1, 4)
+    put(u, field(svc, 'pvr_gpu_service', 'phase'), enums['PVR_GPU_SERVICE_READY'], 4)
+    put(u, field(svc, 'pvr_gpu_service', 'worker'), task)
+    put(u, field(svc, 'pvr_gpu_service', 'requests'), 0x8800)
+    cfg = field(svc, 'pvr_gpu_service', 'config')
+    put(u, field(cfg, 'pvr_gpu_service_config', 'compute_queue'), q)
+    put(u, field(cfg, 'pvr_gpu_service_config', 'job_irq_ack'), 0x80000200)
+    put(u, field(cfg, 'pvr_gpu_service_config', 'irq'), 0x80000200)
+    put(u, field(field(cfg, 'pvr_gpu_service_config', 'start'), 'pvr_gpu_start_ops', 'now'), 0x80000100)
+    fast = field(q, 'pvr_compute_queue', 'fast')
+    put(u, field(fast, 'pvr_compute_fast', 'enabled'), 1, 4)
+    put(u, field(fast, 'pvr_compute_fast', 'locked'), 1, 4)
+    woke_once = [False]
+    def take_cb(uc):
+        if not woke_once[0]:
+            woke_once[0] = True
+            ret(uc, 1)
+        else:
+            uc.emu_stop()
+    hooks = {
+        image.address('step', UNIT): lambda uc: ret(uc, 0),
+        image.address('sunstone_deadline_register'): lambda uc: ret(uc, 1),
+        image.address('sunstone_deadline_now_us'): lambda uc: ret(uc, 500000),
+        image.address('xQueueReceive'): lambda uc: ret(uc, 0),
+        image.address('uxQueueMessagesWaiting'): lambda uc: ret(uc, 0),
+        image.address('ulTaskGenericNotifyTake'): take_cb,
+        image.address('vTaskEnterCritical'): lambda uc: ret(uc),
+        image.address('vTaskExitCritical'): lambda uc: ret(uc),
+        image.address('xTaskGenericNotify'): lambda uc: ret(uc, 1),
+        0x80000100: lambda uc: (put(uc, uc.reg_read(UC_ARM64_REG_X0 + 1), 1000), ret(uc, 1)),
+    }
+    call(u, image.address('worker', UNIT), svc, hooks=hooks)
+    idle_wakes = get(u, field(svc, 'pvr_gpu_service', 'idle_wakes'))
+    idle_wait_us = get(u, field(svc, 'pvr_gpu_service', 'idle_wait_us'))
+    event_wakes = get(u, field(svc, 'pvr_gpu_service', 'event_wakes'))
+    assert idle_wakes == 0 and idle_wait_us == 0 and event_wakes == 1, (idle_wakes, idle_wait_us, event_wakes)
+    results.append({'case': 'contention-wait-telemetry-clean', 'idle_wakes': idle_wakes, 'event_wakes': event_wakes})
+
+    # Case 4: pvr_gpu_service_send_epoch rejects PVR_GPU_SERVICE_TEXTURE directly.
+    u = setup()
+    svc, req, ticket = 0x80001000, 0x80025000, 0x80025100
+    put(u, image.address('instance', UNIT), svc)
+    put(u, field(svc, 'pvr_gpu_service', 'initialized'), 1, 4)
+    put(u, field(field(svc, 'pvr_gpu_service', 'clients'), 'pvr_gpu_service_client', 'task'), 0x1234)
+    put(u, field(req, 'pvr_gpu_service_request', 'operation'), enums['PVR_GPU_SERVICE_TEXTURE'], 4)
+    put(u, field(req, 'pvr_gpu_service_request', 'timeout_us'), 1000)
+    r = call(u, image.address('pvr_gpu_service_send_epoch'), svc, 1, req, 0, ticket, hooks={
+        image.address('xTaskGetSchedulerState'): lambda uc: ret(uc, 2),
+        image.address('xTaskGetCurrentTaskHandle'): lambda uc: ret(uc, 0x1234),
+    })
+    assert r == 0
+    results.append({'case': 'send-epoch-rejects-texture', 'returned': int(r)})
+
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--image', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=False)
+    host_msg = run_host_invariants(args.output)
+    linked = run_linked_invariants(args.image)
+    save(args.output / 'results.json', {
+        'physical_access': False,
+        'image_sha256': hashlib.sha256(args.image.read_bytes()).hexdigest(),
+        'host': host_msg,
+        'linked': linked,
+    })
+    print(f'PASS GPU fast-path & service invariants: host ok + {len(linked)} linked ELF cases')
+
+
+if __name__ == '__main__':
+    main()

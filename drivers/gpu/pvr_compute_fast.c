@@ -72,8 +72,11 @@ unsigned pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
      * processes timelines after clearing the MIPS interrupt. */
 #if defined(__aarch64__)
     uint32_t value=a733_mmio_read32_dmb_oshld_after((uintptr_t)q->firmware[5].storage.cpu);
-#else
+#elif defined(__arm__)
     uint32_t value=a733_mmio_read32_dsb_sy_after((uintptr_t)q->firmware[5].storage.cpu);
+#else
+    uint32_t value=a733_mmio_read32((uintptr_t)q->firmware[5].storage.cpu);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
 #endif
     uint32_t submitted=atomic_load_explicit(&q->fast.submitted,memory_order_acquire);
     uint32_t completed=atomic_load_explicit(&q->fast.completed,memory_order_relaxed);
@@ -291,6 +294,9 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q,unsigned client,uint32_
             (!serial || (q->fast.entry[i].serial==serial && q->fast.entry[i].job.sequence==sequence)) &&
             (!e || q->fast.entry[i].serial<e->serial)) e=&q->fast.entry[i];
     int result=GPU_QUEUE_REFUSED;
+#ifdef SUNSTONE_A733_OS
+    unsigned wake_owner=0;
+#endif
     if (!e) goto done;
     if (!e->fault && (atomic_load(&q->fast.irq_error) || atomic_load(&q->recovering))) {result=PVR_COMPUTE_FAST_PENDING;goto done;}
     if (!e->fault && e->serial>atomic_load_explicit(&q->fast.completed,memory_order_acquire)) {result=PVR_COMPUTE_FAST_PENDING;goto done;}
@@ -323,7 +329,7 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q,unsigned client,uint32_
         atomic_load(&q->fast.enabled)?PVR_COMPUTE_QUEUE_IDLE:PVR_COMPUTE_QUEUE_CLOSED);
 done:
 #ifdef SUNSTONE_A733_OS
-    unsigned wake_owner=result==PVR_COMPUTE_FAST_PENDING &&
+    wake_owner=result==PVR_COMPUTE_FAST_PENDING &&
         atomic_load_explicit(&q->fast.irq_error,memory_order_acquire);
 #endif
     pvr_compute_fast_unlock(q);
