@@ -96,18 +96,19 @@ struct ssh_fs {
     void *ctx;
 };
 
+/* RFC 4253 6.1 requires a receiver to process a 35,000-byte wire packet. */
+#define SSH_MIN_PACKET_BYTES 35000u
+
 /* A server's declarations. Zero takes the default given in each comment. */
 struct ssh_config {
     const uint8_t *host_seed;   /* The Ed25519 host key's 32-byte seed, or NULL to make one from entropy. */
     const struct ssh_command *commands;  /* Added to the built-in commands; a name here replaces a built-in one. */
     size_t command_count;
-    uint32_t channel_window;    /* 256 KiB: the input a command channel holds before its command reads it. The
-                                   client sends at most this much ahead, so it bounds a channel's rate to this much
-                                   per round trip: 256 KiB is 70 Mbit/s at a 30 ms round trip. */
+    uint32_t packet_bytes;      /* Maximum received wire bytes per packet, including length and tag (0: RFC floor). */
+    uint32_t channel_window;    /* Receive bytes per channel. At least two packets so an SFTP request fits. */
     const struct ssh_fs *fs;    /* The files SFTP serves, or NULL for no SFTP. */
     uint32_t line_bytes;        /* 4 KiB: the longest command line a shell takes; a longer line rings the bell. */
-    uint32_t out_bytes;         /* 128 KiB: encrypted bytes waiting for the caller to take them; at least two full
-                                   packets, so a reply always fits beside channel output. */
+    uint32_t out_bytes;         /* Queued wire bytes per connection, at least two packets (output plus a reply). */
     uint64_t login_grace_us;    /* 120 s, OpenSSH's LoginGraceTime: an unauthenticated connection is closed then. */
     unsigned max_auth_tries;    /* 6, OpenSSH's MaxAuthTries. */
 };

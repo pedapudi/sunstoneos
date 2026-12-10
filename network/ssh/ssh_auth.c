@@ -147,7 +147,7 @@ bool ssh_userauth(struct ssh_conn *c, const uint8_t *payload, size_t len)
     const uint8_t *raw = ssh_get_string(&s, &raw_len);
     if (r.bad || r.n || s.bad || !named || raw_len != 64 || s.n) return failure(c, true);
     /* The signed data: string session identifier, then the request's fields up to the signature (RFC 4252 7). */
-    struct ssh_wr w = { c->payload, 0, SSH_SCRATCH, false };
+    struct ssh_wr w = { c->payload, 0, c->payload_cap, false };
     ssh_put_string(&w, c->session_id, 32);
     ssh_put_bytes(&w, payload, signed_end);
     if (w.bad || crypto_ed25519_check(raw, key, w.p, w.n)) return failure(c, true);

@@ -146,7 +146,7 @@ must not be used for keys.
 
 | Layer | Implemented | Refused or not offered |
 | --- | --- | --- |
-| Transport, RFC 4253 | Version exchange; binary packets up to 35,000 bytes, the size every implementation must accept (section 6.1); `KEXINIT`, key exchange, `NEWKEYS`; rekeying at the peer's request, and by the server at 2^31 packets in either direction, so that the 32-bit sequence number never wraps under one key (RFC 4344 section 3.1); `IGNORE`, `DEBUG`, `UNIMPLEMENTED`, `DISCONNECT`; strict key exchange (`kex-strict-s-v00@openssh.com`, OpenSSH `PROTOCOL` 1.10) | Compression; any algorithm below that is not listed |
+| Transport, RFC 4253 | Version exchange; binary packets up to the declared receive budget, which must hold at least 35,000 wire bytes (section 6.1); `KEXINIT`, key exchange, `NEWKEYS`; rekeying at the peer's request, and by the server at 2^31 packets in either direction, so that the 32-bit sequence number never wraps under one key (RFC 4344 section 3.1); `IGNORE`, `DEBUG`, `UNIMPLEMENTED`, `DISCONNECT`; strict key exchange (`kex-strict-s-v00@openssh.com`, OpenSSH `PROTOCOL` 1.10) | Compression; any algorithm below that is not listed |
 | Key exchange | `mlkem768x25519-sha256` (draft-ietf-sshm-mlkem-hybrid-kex), offered first; `curve25519-sha256` (RFC 8731), also under its older name `curve25519-sha256@libssh.org` | Diffie-Hellman groups, NIST curves, other post-quantum hybrids |
 | Host key | `ssh-ed25519` (RFC 8709) | RSA, ECDSA, certificates |
 | Ciphers | `chacha20-poly1305@openssh.com` (OpenSSH `PROTOCOL.chacha20poly1305`); `aes256-gcm@openssh.com` (RFC 5647 with OpenSSH's naming, stage 6) | CBC and CTR modes; separate MACs, since both ciphers authenticate |
@@ -272,14 +272,18 @@ from the configuration the application declares, or from protocol limits:
 | Memory | Size | Source of the size |
 | --- | --- | --- |
 | TCP rings of a connection | Declared `tx_size`, `rx_size`; the network's default is 1 MiB each | The bandwidth-delay product: 1 MiB is 300 Mbit/s for 27 ms ([the network stack](network-stack.md#32-a-socket-is-a-pair-of-byte-rings-shared-with-the-application)) |
-| Input buffer of a connection | 35,020 bytes: one packet, its length field and its tag | RFC 4253 section 6.1 |
-| Payload buffer of a connection | 35,064 bytes: a payload being built, or a signed message being checked | RFC 4253 section 6.1 |
-| Output queue of a connection | Declared `out_bytes`, default 128 KiB, at least two full packets | Encrypted packets wait here until the service task copies them into the TCP TX ring |
+| Input buffer of a connection | The declared `packet_bytes`, including the length field and authentication tag | RFC 4253 section 6.1 requires at least 35,000 bytes |
+| Payload buffer of a connection | The input size plus 36 bytes | A signed authentication request can prepend a 32-byte session identifier with its four-byte string length (RFC 4252 section 7) |
+| Output queue of a connection | Declared `out_bytes`, at least two full packets | An output packet can wait while the server generates a reply |
 | Shell line | Declared `line_bytes`, default 4 KiB | The longest command line a shell takes |
 | Key-exchange state | About 300 bytes, freed after `NEWKEYS` | X25519 keys, the exchange hash input |
-| Channel receive window | Declared `channel_window`, default 256 KiB, for each session channel; later the application's channel ring or the SFTP server's write queue declares its own | RFC 4254 section 5.2: the window is the data the server has room to hold, so the peer never sends more than that. A client sends at most one window per round trip: 256 KiB is 70 Mbit/s at a 30 ms round trip |
+| Channel receive window | Declared `channel_window`, at least two full packets | The window is space the server has allocated for data (RFC 4254 section 5.2) |
 | Replies held during a key exchange | One allocation per reply | RFC 4253 section 7.1 forbids other messages between the server's `KEXINIT` and its `NEWKEYS`; a reply to a request that arrives then waits |
-| Channel object | Under 256 bytes | |
+| Channel object | One object per channel | Holds the channel's state and its command |
+
+The channel's advertised packet size subtracts the largest transport overhead and the extended-data header from
+the declared receive budget. Outgoing packets stay within the payload size that RFC 4253 section 6.1 requires peers
+to receive.
 
 - **Copies.** An outgoing payload is built in the payload buffer, framed and encrypted in place in the output queue,
   and copied once into the TCP TX ring. Incoming bytes are copied once from the TCP RX ring into the input buffer and
@@ -345,7 +349,7 @@ void ss_ssh_exit(struct ss_ssh_run *r, int status); /* the exit status, after th
   bookkeeping and its command-line words are in the kernel heap, which EL0 may write
   ([memory protection](../memory-protection.md)). The service still reads the application's indices as untrusted
   (`ss_kernel_read`): an impossible index ends the run as if its channel had gone.
-- **Sizes from the round trip.** The client sends at most the channel's window (`channel_window`, 256 KiB) ahead;
+- **Sizes from the round trip.** The client sends at most the declared channel window ahead;
   the service moves input from the channel into the input ring as the ring has room, so the input ring and the window
   together bound the rate into the command per round trip. 256 KiB each is 420 Mbit/s at the 5 ms round trip measured
   on the board's Wi-Fi. The output ring decouples the command from the client's window and the cipher.

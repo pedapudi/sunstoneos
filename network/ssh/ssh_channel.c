@@ -309,6 +309,11 @@ void ssh_channels_poll(struct ssh_conn *c, uint64_t *deadline)
 
 /* Input messages. */
 
+static uint32_t channel_packet_bytes(const struct ssh_conn *c)
+{
+    return c->server->config.packet_bytes - SSH_MAX_WIRE_OVERHEAD - EXT_HEADER;
+}
+
 static bool open_channel(struct ssh_conn *c, struct ssh_rd *r)
 {
     size_t type_len;
@@ -341,7 +346,7 @@ static bool open_channel(struct ssh_conn *c, struct ssh_rd *r)
     ch->id = c->next_chan_id++;
     ch->peer_id = peer;
     ch->peer_window = window;
-    ch->peer_max = max < SSH_PAYLOAD_MAX ? max : SSH_PAYLOAD_MAX;
+    ch->peer_max = max;
     ch->credit = ch->window;
     ch->cmd.chan = ch;
     ch->next = c->chans;
@@ -350,7 +355,7 @@ static bool open_channel(struct ssh_conn *c, struct ssh_rd *r)
     ssh_put_be32(b + 1, peer);
     ssh_put_be32(b + 5, ch->id);
     ssh_put_be32(b + 9, ch->window);
-    ssh_put_be32(b + 13, SSH_PAYLOAD_MAX);
+    ssh_put_be32(b + 13, channel_packet_bytes(c));
     ssh_send(c, b, sizeof b);
     return true;
 }
@@ -433,8 +438,8 @@ bool ssh_channel_message(struct ssh_conn *c, uint8_t type, struct ssh_rd *r)
         if (type == SSH_MSG_CHANNEL_EXTENDED_DATA) (void)ssh_get_u32(r);
         size_t n;
         const uint8_t *data = ssh_get_string(r, &n);
-        if (r->bad || n > ch->credit) {
-            ssh_disconnect(c, SSH_DISCONNECT_PROTOCOL_ERROR, "channel data beyond the window");
+        if (r->bad || n > ch->credit || n > channel_packet_bytes(c)) {
+            ssh_disconnect(c, SSH_DISCONNECT_PROTOCOL_ERROR, "channel data exceeds the advertised limit");
             return true;
         }
         ch->credit -= (uint32_t)n;

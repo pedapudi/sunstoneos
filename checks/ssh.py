@@ -379,6 +379,10 @@ def main():
     kat = subprocess.run([str(out / 'ssh-kat')], capture_output=True, text=True, env={**os.environ, **SANITIZER_ENV})
     print(kat.stdout, end='')
     check('known-answer tests', kat.returncode == 0)
+    budget = subprocess.run([str(out / 'ssh-linux'), '--packet-budget'], capture_output=True, text=True,
+                            env={**os.environ, **SANITIZER_ENV})
+    check('a declared 64 KiB packet fits, and the connection refuses insufficient backing memory',
+          budget.returncode == 0, budget.stderr)
     mlkem_against_openssl(out)
 
     keys = {}

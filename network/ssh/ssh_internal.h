@@ -7,12 +7,11 @@
 
 #include <string.h>
 
-/* RFC 4253 6.1: every implementation accepts packets of 35,000 bytes; the payload is at most 32,768 bytes. */
-#define SSH_PACKET_MAX 35000u
-#define SSH_PAYLOAD_MAX 32768u
+/* RFC 4253 6.1 gives the minimum supported payload size. */
+#define SSH_MIN_PAYLOAD_BYTES 32768u
 #define SSH_TAG 16u
-/* A payload being built or a signed message being checked: any payload a packet can hold. */
-#define SSH_SCRATCH (SSH_PACKET_MAX + 64u)
+/* RFC 4253 6 gives the maximum incoming padding. The length, padding count and authentication tag also take space. */
+#define SSH_MAX_WIRE_OVERHEAD (4u + 1u + 255u + SSH_TAG)
 /* Room an encrypted packet with payload p needs in the output queue: length, padding byte, up to 15 bytes of
  * padding with the 4 always required, and the tag. */
 #define SSH_WIRE(p) ((size_t)(p) + 4u + 1u + 19u + SSH_TAG)
@@ -143,7 +142,8 @@ struct ssh_conn {
     /* Output: encrypted bytes from out_head to out_len. */
     uint8_t *out;
     size_t out_cap, out_head, out_len;
-    uint8_t *payload;           /* A payload being built, SSH_SCRATCH bytes. */
+    uint8_t *payload;           /* A payload being built or a signed request being checked. */
+    size_t payload_cap;
     struct ssh_held *held;      /* Replies made during a key exchange, sent after the server's NEWKEYS. */
     struct ssh_dir rx, tx;
     /* Key exchange. */

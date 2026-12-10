@@ -272,8 +272,58 @@ static int hold(struct ssh_cmd *cmd)
 static void hold_stop(struct ssh_cmd *cmd) { (void)cmd; fprintf(stderr, "ssh: hold stopped\n"); }
 static const struct ssh_command commands[] = { { "hold", "discard input until it ends", hold, NULL, hold_stop } };
 
+static void *limited_alloc(void *ctx, size_t n)
+{
+    return n <= *(const size_t *)ctx ? calloc(1, n) : NULL;
+}
+
+static int packet_budget(void)
+{
+    size_t allocation_limit = 2u * 65536u;
+    const struct ssh_env env = {
+        .alloc = limited_alloc, .release = release, .entropy = entropy, .ctx = &allocation_limit
+    };
+    struct ssh_config config = {.packet_bytes = 35000u - 1u};
+    struct ssh_server *server = ssh_server_create(&env, &config);
+    if (server) {
+        ssh_server_destroy(server);
+        return 1;
+    }
+    config.packet_bytes = 65536u;
+    server = ssh_server_create(&env, &config);
+    if (!server) return 1;
+
+    /* A valid plaintext SSH_MSG_IGNORE fills the declared wire packet. */
+    uint8_t *ignore = calloc(1, config.packet_bytes);
+    if (!ignore) { ssh_server_destroy(server); return 1; }
+    const uint32_t packet_length = htonl(config.packet_bytes - 4u);
+    const uint32_t string_length = htonl(config.packet_bytes - 14u);
+    memcpy(ignore, &packet_length, sizeof packet_length);
+    ignore[4] = 4;
+    ignore[5] = 2;
+    memcpy(ignore + 6, &string_length, sizeof string_length);
+    const uint8_t version[] = "SSH-2.0-packet-budget\r\n";
+    struct ssh_conn *conn = ssh_conn_open(server, 0);
+    uint32_t received = 0, sent = 0;
+    int ok = conn && ssh_conn_input(conn, version, sizeof version - 1u, 0) == sizeof version - 1u &&
+             ssh_conn_input(conn, ignore, config.packet_bytes, 0) == config.packet_bytes;
+    if (conn) {
+        ssh_conn_packets(conn, &received, &sent);
+        ok = ok && received == 1u && !ssh_conn_done(conn);
+        ssh_conn_free(conn);
+    }
+    --allocation_limit;
+    conn = ssh_conn_open(server, 0);
+    ok = ok && !conn;
+    if (conn) ssh_conn_free(conn);
+    free(ignore);
+    ssh_server_destroy(server);
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--packet-budget")) return packet_budget();
     const char *port_file = NULL, *card_image = NULL;
     struct ssh_config config = { .commands = commands, .command_count = 1 };
     for (int i = 1; i + 1 < argc; i += 2) {
