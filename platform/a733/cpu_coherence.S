@@ -310,6 +310,12 @@ a733_cpu_coherence_flush:
     adrp x3, a733_cached_table_alias_l3
     add x3, x3, :lo12:a733_cached_table_alias_l3
     flush_page x3
+    /* The level-2 pages of the application image area's slots (platform/a733-smp-cached/memory.c, area_tables). */
+    adrp x3, a733_cached_el1_area_l2
+    add x3, x3, :lo12:a733_cached_el1_area_l2
+    flush_page x3
+    add x3, x3, #4096
+    flush_page x3
  #endif
     dsb sy
     deadline_check .Lrefuse_el1
@@ -327,6 +333,11 @@ a733_cpu_coherence_flush:
  #if defined(SUNSTONE_A733_OS)
     adrp x8, a733_cached_table_alias_l3
     add x8, x8, :lo12:a733_cached_table_alias_l3
+    sum_page x8
+    adrp x8, a733_cached_el1_area_l2
+    add x8, x8, :lo12:a733_cached_el1_area_l2
+    sum_page x8
+    add x8, x8, #4096
     sum_page x8
  #endif
     adrp x6, a733_cached_el1_table_sum

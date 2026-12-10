@@ -466,6 +466,55 @@ static void policy_table_cases(void)
     assert((s.root[2] & 3) == 3); /* Mixed policy cannot coalesce. */
 }
 
+/* The application image area (docs/designs/application-memory-layout.md): the kernel's table maps it from boot as it maps
+ * the image's own blocks, text read-only and executable at EL1 and EL0, read-only data read-only, data read-write. The
+ * space keeps those descriptors, maps the owner's run-time memory beside them, and refuses an area block of another form. */
+static void image_area_cases(void)
+{
+    uint64_t root[512] = {0}, low[512], upper[512];
+    const uint64_t attrs = APP_PTE_VALID | APP_PTE_ATTR_WB | APP_PTE_SH_INNER | APP_PTE_AF |
+        APP_PTE_NG | APP_PTE_PXN | APP_PTE_UXN, xn = APP_PTE_PXN | APP_PTE_UXN;
+    for (unsigned j = 0; j < 512; ++j) {
+        low[j] = (UINT64_C(0x40000000) + (uint64_t)j * APP_REGION_BLOCK) | attrs;
+        upper[j] = (UINT64_C(0x80000000) + (uint64_t)j * APP_REGION_BLOCK) | attrs;
+    }
+    root[1] = UINT64_C(0x41101003); root[2] = UINT64_C(0x41102003);
+    upper[0] = (upper[0] & ~xn) | APP_PTE_AP_RO;                 /* text */
+    upper[1] |= APP_PTE_AP_RO;                                   /* read-only data */
+    upper[2] |= APP_PTE_AP_EL0_RW;                               /* data */
+    for (unsigned j = 0; j < 3; ++j) assert(app_region_image_block(upper[j], UINT64_C(0x80000000) + j * APP_REGION_BLOCK));
+    struct app_region_entry entries[] = {{UINT64_C(0x80600000), APP_REGION_BLOCK, 7, APP_REGION_READ | APP_REGION_WRITE}};
+    struct app_region_ledger view = {.entry = entries, .capacity = 1};
+    const uint64_t *tables[APP_REGION_SLOTS] = {low, upper};
+    struct app_table_arena a = {arena_pages, arena_pa, 16, 0};
+    struct app_space s = {0};
+    assert(app_space_build_tables(&s, &a, root, tables, &view, 7, 8, APP_SPACE_PRIVATE_TABLES) == 0);
+    uint64_t *l2 = arena_pages[((s.root[2] & APP_PTE_ADDR_MASK) - arena_pa) / 4096];
+    assert(l2[0] == upper[0] && l2[1] == upper[1] && l2[2] == upper[2] && l2[4] == upper[4]);
+    assert((l2[3] & APP_PTE_AP_RO) == APP_PTE_AP_EL0_RW);
+    uint64_t pa;
+    assert(app_space_el0_descriptor_with(&s, UINT64_C(0x80000040), 0, &pa, read_word_ctx, 0) == upper[0] &&
+           pa == UINT64_C(0x80000040));
+    assert(!app_space_el0_descriptor_with(&s, UINT64_C(0x80000040), 1, 0, read_word_ctx, 0));
+    assert(!app_space_el0_descriptor_with(&s, UINT64_C(0x80200040), 1, 0, read_word_ctx, 0));
+    assert(app_space_el0_descriptor_with(&s, UINT64_C(0x80400040), 1, 0, read_word_ctx, 0));
+    /* Text that is writable, an area block at EL1 only, or one that maps another address, is not an area block. */
+    const uint64_t text = upper[0];
+    upper[0] = (text & ~APP_PTE_AP_RO) | APP_PTE_AP_EL0_RW;
+    a.used = 0;
+    assert(!app_region_image_block(upper[0], UINT64_C(0x80000000)) &&
+           app_space_build_tables(&s, &a, root, tables, &view, 7, 8, APP_SPACE_PRIVATE_TABLES) == APP_REGION_INVALID &&
+           a.used == 0);
+    upper[0] = (text & ~APP_PTE_AP_RO) | (UINT64_C(2) << 6);
+    assert(!app_region_image_block(upper[0], UINT64_C(0x80000000)) &&
+           app_space_build_tables(&s, &a, root, tables, &view, 7, 8, APP_SPACE_PRIVATE_TABLES) == APP_REGION_INVALID);
+    upper[0] = text ^ (APP_REGION_BLOCK << 2);
+    assert(app_space_build_tables(&s, &a, root, tables, &view, 7, 8, APP_SPACE_PRIVATE_TABLES) == APP_REGION_INVALID &&
+           a.used == 0);
+    upper[0] = text & ~(UINT64_C(7) << 2);
+    assert(app_space_build_tables(&s, &a, root, tables, &view, 7, 8, APP_SPACE_PRIVATE_TABLES) == APP_REGION_INVALID);
+}
+
 /* Run-time memory (app_space_set_access): the stores it makes, in order, through the instruction hooks. */
 static unsigned rt_stores, rt_dsbs, rt_store_after_dsb;
 static void rt_store(void *ctx, uint64_t *entry, uint64_t value) { (void)ctx; *entry = value; ++rt_stores; if (rt_dsbs) rt_store_after_dsb = 1; }
@@ -812,6 +861,7 @@ int main(void)
     slot1_cases();
     pool_cases();
     policy_table_cases();
+    image_area_cases();
     runtime_access_cases();
     puts("app-region host check passed");
     return 0;
