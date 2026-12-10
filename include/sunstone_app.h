@@ -284,12 +284,18 @@ struct ss_host_request {
 };
 SS_STATIC_ASSERT(sizeof(struct ss_host_request) == 16 && offsetof(struct ss_host_request, offset) == 4 &&
     offsetof(struct ss_host_request, argument) == 8, "ss_host_request is the 16-byte wire request");
+/* An optional image declaration indexed by operation. Each value is the
+ * largest payload the operation can return, including zero for a header-only
+ * reply. Leave OS report entries 0x05..0x08 zero. An image with no declaration
+ * uses the original SDK's SS_HOST_PAYLOAD_BYTES for every application operation. */
+#define SS_HOST_OPERATION_COUNT 0x80u
 #define SS_HOST_PAYLOAD_BYTES 1024u
+extern const uint32_t ss_host_reply_limits[SS_HOST_OPERATION_COUNT];
 struct ss_host_reply {
     uint32_t version;   /* frame version word */
     uint32_t state;     /* 0 pending, 1 ready, 2 failed */
     uint32_t total;     /* application-defined total length */
-    uint32_t bytes;     /* payload bytes, at most SS_HOST_PAYLOAD_BYTES */
+    uint32_t bytes;     /* payload bytes, bounded by the operation's declaration */
     uint8_t tag[16];    /* frame bytes 48..63 */
     const void *data;   /* copied before ss_host_send returns */
 };

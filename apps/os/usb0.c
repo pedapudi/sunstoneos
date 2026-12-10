@@ -91,9 +91,17 @@ static void usb0_wait_retry(void);
 #endif
 #include "thermal-report.h"
 #include "perf.h"
-static _Alignas(8) uint8_t frame[1160];
+/* Operations 5, 6 and 8 return fixed records without a frame header. */
+static _Alignas(8) union {
+#ifdef SUNSTONE_A733_FAULT_PAGE
+    struct a733_fault_report fault;
+#endif
+    uint8_t npu[OS_NPU_REPORT_BYTES],perf[OS_PERF_REPORT_BYTES];
+} report;
+static const uint8_t *output;
+static size_t frame_bytes,sent,transferred;
 static struct ss_host_request request;
-static unsigned used,frame_bytes,sent,transferred,waiting,app_frame,app_success;
+static unsigned used,waiting,app_frame,app_success;
 void tud_mount_cb(void){}
 void tud_umount_cb(void){}
 void tud_suspend_cb(bool wake){(void)wake;}
@@ -106,42 +114,45 @@ void tud_vendor_tx_cb(uint8_t interface,uint32_t bytes)
     transferred+=bytes;
     if(transferred==frame_bytes&&sent==frame_bytes){if(app_frame)os_host_delivered();frame_bytes=0;app_frame=0;}
 }
-static void queue(unsigned bytes){frame_bytes=bytes;sent=transferred=0;usb0_service_again=1;}
+static void queue(const void *data,size_t bytes)
+{output=data;frame_bytes=bytes;sent=transferred=0;usb0_service_again=1;}
 static int os_request(void)
 {
     if(request.op==SS_HOST_RESULT_OP){
-        if(request.flags||!request.count||request.count>SS_HOST_PAYLOAD_BYTES||request.argument)stop(USB0_STOP_RESULT_REQUEST,0);
-        memset(frame,0,sizeof(frame));struct ss_host_frame *h=(void *)frame;
+        if(request.flags||!request.count||request.argument)stop(USB0_STOP_RESULT_REQUEST,0);
+        struct ss_host_frame *h=os_host_frame();
+        unsigned ready=os_application_finished();
         /* The published record, or the fixed one after a failure (os_application_result). */
         const struct ss_result *r=os_application_result();
         size_t total=(size_t)r->bytes;
-        size_t n=0;unsigned ready=os_application_finished();
+        if(total>UINT32_MAX)stop(USB0_STOP_RESULT_REQUEST,0);
+        size_t n=0;
         if(ready&&request.offset<total){n=total-request.offset;if(n>request.count)n=request.count;
-            memcpy(frame+64,(const uint8_t *)r+request.offset,n);}
+            memcpy(h+1,(const uint8_t *)r+request.offset,n);}
         *h=(struct ss_host_frame){.magic=SS_FRAME_MAGIC,.version=1,.state=ready,.bytes=n,
             .total=total,.offset=request.offset,.op=request.op,.epoch=board.session.epoch,.generation=board.session.generation};
-        queue(64+n);return 1;
+        queue(h,sizeof(*h)+n);return 1;
     }
 #ifdef SUNSTONE_A733_FAULT_PAGE
     if(request.op==5){if(request.flags||request.offset||request.count||request.argument)stop(USB0_STOP_FAULT_REQUEST,0);
-        memcpy(frame,&a733_fault_previous,sizeof(a733_fault_previous));queue(sizeof(a733_fault_previous));return 1;}
+        report.fault=a733_fault_previous;queue(&report.fault,sizeof(report.fault));return 1;}
 #endif
     /* Operation 6 exists for a session that grants the NPU. */
     if(request.op==6&&os_granted(OS_GRANT_NPU)){if(request.flags||request.offset||request.count||request.argument)stop(USB0_STOP_NPU_REQUEST,0);
-        os_npu_report_copy(frame);queue(OS_NPU_REPORT_BYTES);return 1;}
+        os_npu_report_copy(report.npu);queue(report.npu,sizeof(report.npu));return 1;}
     /* Operations 7 and 8 exist for a session that grants the CPU clock, and the second for one that grants perf. */
-    if(request.op==7&&os_granted(OS_GRANT_CPU_CLOCK)){if(request.flags||!request.count||request.count>1024)stop(USB0_STOP_THERMAL_REQUEST,0);
-        memset(frame,0,sizeof(frame));size_t copied=0;uint32_t total=0;
-        int r=os_thermal_report_copy(request.argument,request.offset,request.count,frame+64,&copied,&total);
+    if(request.op==7&&os_granted(OS_GRANT_CPU_CLOCK)){if(request.flags||!request.count)stop(USB0_STOP_THERMAL_REQUEST,0);
+        struct ss_host_frame *h=os_host_frame();
+        size_t copied=0;uint32_t total=0;
+        int r=os_thermal_report_copy(request.argument,request.offset,request.count,(uint8_t *)(h+1),&copied,&total);
         if(r!=1)copied=0;
-        struct ss_host_frame *h=(void *)frame;
-        h->magic=SS_FRAME_MAGIC;h->version=1;h->state=r<0?2:r?1:0;h->bytes=copied;h->total=total;
-        h->offset=request.offset;h->op=request.op;h->epoch=board.session.epoch;h->generation=board.session.generation;
-        queue(64+copied);return 1;}
+        *h=(struct ss_host_frame){.magic=SS_FRAME_MAGIC,.version=1,.state=r<0?2:r?1:0,.bytes=copied,.total=total,
+            .offset=request.offset,.op=request.op,.epoch=board.session.epoch,.generation=board.session.generation};
+        queue(h,sizeof(*h)+copied);return 1;}
     if(request.op==8&&os_perf_enabled()){unsigned command=request.flags;
         if(request.count||command>OS_PERF_SWITCH||(command!=OS_PERF_SWITCH&&(request.offset||request.argument))||
            (request.offset&~OS_PERF_SELECTION_MASK))stop(USB0_STOP_PERF_REQUEST,0);
-        os_perf_usb(command,request.offset,request.argument,frame);queue(OS_PERF_REPORT_BYTES);return 1;}
+        os_perf_usb(command,request.offset,request.argument,report.perf);queue(report.perf,sizeof(report.perf));return 1;}
     return 0;
 }
 static void exchange(void)
@@ -149,16 +160,23 @@ static void exchange(void)
     BOARD_PROGRESS(BOARD_SERVICE_USB0);
     if(frame_bytes){if(!board_live(NULL))stop(USB0_STOP_OUTPUT_LIVE,0);
         if(app_success){int live=usb0_export_live();if(live<0)stop(USB0_STOP_OUTPUT_EXPORT,live);if(!live)return;}
-        sent+=tud_vendor_write(frame+sent,frame_bytes-sent);tud_vendor_flush();return;}
+        /* The TinyUSB FIFO accepts a uint16_t count per write and starts
+         * packet transmission as it fills. Flush the final partial packet. */
+        uint32_t n=tud_vendor_write_available();
+        if(n>frame_bytes-sent)n=(uint32_t)(frame_bytes-sent);
+        if(n){
+            uint32_t wrote=tud_vendor_write(output+sent,n);
+            if(wrote>n)stop(USB0_STOP_TX_TRANSFER,0);
+            sent+=wrote;
+        }
+        if(sent==frame_bytes)tud_vendor_flush();
+        return;}
     if(waiting){
-        struct ss_host_reply reply;
-        if(!os_host_reply(&reply,frame+64))return;
-        if(reply.state==1){int live=usb0_export_live();if(live<0)stop(USB0_STOP_REPLY_EXPORT,live);if(!live)return;}
-        struct ss_host_frame *h=(void *)frame;
-        *h=(struct ss_host_frame){.magic=SS_FRAME_MAGIC,.version=reply.version,.state=reply.state,.bytes=reply.bytes,
-            .total=reply.total,.offset=request.offset,.storage=atomic_load_explicit(&board.result,memory_order_acquire),
-            .op=request.op,.epoch=board.session.epoch,.generation=board.session.generation};
-        memcpy(h->tag,reply.tag,16);app_frame=1;app_success=reply.state==1;waiting=0;queue(64+reply.bytes);return;
+        struct ss_host_frame *h=os_host_reply();
+        if(!h)return;
+        if(h->state==1){int live=usb0_export_live();if(live<0)stop(USB0_STOP_REPLY_EXPORT,live);if(!live)return;}
+        h->storage=atomic_load_explicit(&board.result,memory_order_acquire);
+        app_frame=1;app_success=h->state==1;waiting=0;queue(h,sizeof(*h)+(size_t)h->bytes);return;
     }
     unsigned available=tud_vendor_available();if(!available)return;
     unsigned n=sizeof(request)-used;if(n>available)n=available;

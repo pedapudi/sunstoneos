@@ -49,6 +49,7 @@ extern int os_headset_capture_frames(uint32_t *) __attribute__((weak));
 #include "sunstone_npu_service.h"
 #include "cpu-return.h"
 #include "owner-memory.h"
+#include "thermal-report.h"
 static struct ss_grant grant;
 static atomic_uint prepared,finished,usb_ready,activity_generation;
 static atomic_uint_fast64_t observed_until;
@@ -637,6 +638,7 @@ int os_application_prepare(void)
     const struct os_session *s=os_session_admitted();
     if(!s||atomic_load_explicit(&prepared,memory_order_acquire))return 0;
     if(!ss_application.main){
+        if(!os_host_memory())return 0;
 #ifdef SUNSTONE_SMP_NEWLIB
         void runtime_smp_init(void);runtime_smp_init();
 #endif
@@ -804,18 +806,53 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     if(returning)os_cpu_return_begin(data,bytes);
     for(;;)vTaskSuspend(NULL);
 }
-/* Mailbox states: empty -> offered -> received -> reply -> delivered -> empty.
- * The USB owner serializes its next offer after delivery. */
-static struct { atomic_uint state;_Atomic(TaskHandle_t) waiter;struct ss_host_request request;
-    struct ss_host_reply reply;uint8_t payload[SS_HOST_PAYLOAD_BYTES]; } mailbox;
-static int host_request_pending(void){return atomic_load_explicit(&mailbox.state,memory_order_seq_cst)!=0;}
+/* One frame is enough because the USB owner accepts a new request only after
+ * completing all transfers of the previous response. */
+extern const uint32_t ss_host_reply_limits[SS_HOST_OPERATION_COUNT] __attribute__((weak));
+_Static_assert(SS_HOST_OPERATION_COUNT==SS_HOST_OS_FIRST,"application operation range");
+enum host_state {HOST_EMPTY, HOST_OFFERED, HOST_RECEIVING, HOST_RECEIVED, HOST_REPLYING, HOST_REPLY};
+static struct {
+    atomic_uint state;
+    _Atomic(TaskHandle_t) waiter;
+    struct ss_host_request request;
+    struct ss_host_frame *frame;
+} mailbox;
+
+int os_host_memory(void)
+{
+    if(!os_granted(OS_GRANT_USB0))return 1;
+    size_t page=sizeof(struct ss_result)+published_capacity;
+    if(page<OS_RESULT_FIXED_BYTES)page=OS_RESULT_FIXED_BYTES;
+    if(os_granted(OS_GRANT_CPU_CLOCK)){
+        size_t thermal=os_thermal_report_capacity();
+        if(page<thermal)page=thermal;
+    }
+    /* The OS paginates records using the request's uint16_t count. An
+     * application's reply length is independent of the request count. */
+    if(page>UINT16_MAX)page=UINT16_MAX;
+    if(ss_application.main){
+        if(ss_host_reply_limits){
+            for(unsigned op=0;op<SS_HOST_OPERATION_COUNT;++op){
+                uint32_t bytes=ss_host_reply_limits[op];
+                if(op>=SS_HOST_OS_REPORT_FIRST&&op<=SS_HOST_OS_REPORT_LAST&&bytes)return 0;
+                if(page<bytes)page=bytes;
+            }
+        }else if(page<SS_HOST_PAYLOAD_BYTES)page=SS_HOST_PAYLOAD_BYTES;
+    }
+    if(page>SIZE_MAX-sizeof(*mailbox.frame))return 0;
+    mailbox.frame=os_owner_memory(sizeof(*mailbox.frame)+page,0,
+        ss_application.main?OS_MEMORY_EL0_WRITE:OS_MEMORY_CACHED);
+    return mailbox.frame!=NULL;
+}
+struct ss_host_frame *os_host_frame(void){return mailbox.frame;}
+static int host_request_pending(void){return atomic_load_explicit(&mailbox.state,memory_order_seq_cst)!=HOST_EMPTY;}
 int os_host_offer(const struct ss_host_request *request)
 {
     /* The application owns every request number below the OS's except the OS reports. */
     if(!ss_application.main||!request||request->op>=SS_HOST_OS_FIRST||
        (request->op>=SS_HOST_OS_REPORT_FIRST&&request->op<=SS_HOST_OS_REPORT_LAST)||
        atomic_load_explicit(&mailbox.state,memory_order_seq_cst))return 0;
-    mailbox.request=*request;atomic_store_explicit(&mailbox.state,1,memory_order_seq_cst);
+    mailbox.request=*request;atomic_store_explicit(&mailbox.state,HOST_OFFERED,memory_order_seq_cst);
     TaskHandle_t waiter=atomic_load_explicit(&mailbox.waiter,memory_order_seq_cst);
     os_wake(waiter);return 1;
 }
@@ -827,27 +864,41 @@ int ss_host_recv(struct ss_host_request *request,uint32_t wait_us)
     unsigned state=atomic_load_explicit(&mailbox.state,memory_order_seq_cst);
     /* Sleep until a request arrives, the session ends or wait_us has passed; a wake-up for another reason, such as
      * a USB event the OS reports, does not end the call. */
-    for(uint64_t until=a733_smp_counter()/24+wait_us;state==0&&wait_us&&a733_smp_counter()/24<until&&board_live(NULL);){
+    for(uint64_t until=a733_smp_counter()/24+wait_us;state==HOST_EMPTY&&wait_us&&a733_smp_counter()/24<until&&board_live(NULL);){
         /* The offer wakes only a registered waiter: test the mailbox again once registered. */
         if(application_wait_until_unless(until,host_request_pending)==SUNSTONE_DEADLINE_ERROR)return -1;
         state=atomic_load_explicit(&mailbox.state,memory_order_seq_cst);
     }
     if(!board_live(NULL))return -1;
-    if(state!=1)return 0;
-    *request=mailbox.request;atomic_store_explicit(&mailbox.state,2,memory_order_release);return 1;
+    if(state!=HOST_OFFERED||!atomic_compare_exchange_strong_explicit(&mailbox.state,&state,HOST_RECEIVING,
+        memory_order_acquire,memory_order_relaxed))return 0;
+    *request=mailbox.request;
+    atomic_store_explicit(&mailbox.state,HOST_RECEIVED,memory_order_release);
+    return 1;
 }
 int ss_host_send(const struct ss_host_reply *reply)
 {
-    if(!reply||reply->bytes>SS_HOST_PAYLOAD_BYTES||(!reply->data&&reply->bytes)||
-       atomic_load_explicit(&mailbox.state,memory_order_seq_cst)!=2)return -1;
-    mailbox.reply=*reply;if(reply->bytes)memcpy(mailbox.payload,reply->data,reply->bytes);
-    mailbox.reply.data=mailbox.payload;atomic_store_explicit(&mailbox.state,3,memory_order_release);
+    if(!reply||(!reply->data&&reply->bytes)||!mailbox.frame)return -1;
+    unsigned state=HOST_RECEIVED;
+    if(!atomic_compare_exchange_strong_explicit(&mailbox.state,&state,HOST_REPLYING,
+        memory_order_acquire,memory_order_relaxed))return -1;
+    const uint8_t op=mailbox.request.op;
+    if(reply->bytes>(ss_host_reply_limits?ss_host_reply_limits[op]:SS_HOST_PAYLOAD_BYTES)){
+        atomic_store_explicit(&mailbox.state,HOST_RECEIVED,memory_order_release);
+        return -1;
+    }
+    struct ss_host_frame *frame=mailbox.frame;
+    *frame=(struct ss_host_frame){.magic=SS_FRAME_MAGIC,.version=reply->version,.state=reply->state,
+        .bytes=reply->bytes,.total=reply->total,.offset=mailbox.request.offset,.op=op,
+        .epoch=board.session.epoch,.generation=board.session.generation};
+    memcpy(frame->tag,reply->tag,sizeof(frame->tag));
+    if(reply->bytes)memcpy(frame+1,reply->data,reply->bytes);
+    atomic_store_explicit(&mailbox.state,HOST_REPLY,memory_order_release);
     os_usb0_notify(); /* the USB0 owner waits for the reply */
     return 1;
 }
-int os_host_reply(struct ss_host_reply *reply,uint8_t payload[SS_HOST_PAYLOAD_BYTES])
+struct ss_host_frame *os_host_reply(void)
 {
-    if(atomic_load_explicit(&mailbox.state,memory_order_seq_cst)!=3)return 0;
-    *reply=mailbox.reply;if(reply->bytes)memcpy(payload,mailbox.payload,reply->bytes);return 1;
+    return atomic_load_explicit(&mailbox.state,memory_order_acquire)==HOST_REPLY?mailbox.frame:NULL;
 }
-void os_host_delivered(void){atomic_store_explicit(&mailbox.state,0,memory_order_release);}
+void os_host_delivered(void){atomic_store_explicit(&mailbox.state,HOST_EMPTY,memory_order_release);}

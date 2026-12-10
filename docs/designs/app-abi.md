@@ -221,7 +221,7 @@ grants.
 | `ss_throttled()` | Thermal load hint. |
 | `ss_clock_ready()` | 1 once the CPU clock owner has finished the grant's requests, or when the image grants no CPU operating points. |
 | `ss_capture(sequence, &pcm, &bytes)` | PCM in the format given to `ss_capture_open`, with `capture_frames` exact for I2S and an upper bound for headset segments. The 64 bytes before the samples belong to the caller, so an application writes a WAV header in place without a copy. |
-| `ss_host_recv(&request, wait_us)`, `ss_host_send(&reply)` | A mailbox for one 16-byte request in the application's range, and its reply of up to 1,024 bytes plus a 16-byte application tag. The USB0 owner wakes the waiting task with a task notification. It passes the next request only after the USB transfer of the previous reply completed, so a request also confirms delivery of the previous reply. The OS sends nothing for an application request until the application replies. |
+| `ss_host_recv(&request, wait_us)`, `ss_host_send(&reply)` | A mailbox for one 16-byte request in the application's range and its reply. The application's declaration bounds each reply's payload. The USB0 owner wakes the waiting task and passes the next request after the previous reply transfers. |
 | `ss_storage_read(sector, data)`, `ss_key_report(&report)` | One 512-byte read from the USB storage leaf, and the next boot-keyboard report, both served by the OS USB2 owner. |
 | `ss_npu_model_count()`, `ss_npu_model_info(index, &model)`, `ss_npu_model_find(name, &index)` | Discover immutable image-linked model names, tensor counts and concatenated byte sizes. Find resolves a semantic name to the image-local index. |
 | `ss_npu_run(model, input, input_bytes, output, output_bytes, timeout_us)` | Submit and poll one image-linked NPU model through ordinary memory and atomics. Identical repeated calls return 0 while pending, 1 after copied output, -2 for refused work, or -1 when unavailable or failed. |
@@ -276,6 +276,21 @@ including the magic `0x424d494d` and the storage-state word at offset 24. The
 fault, NPU, thermal and performance reports use operations 5-8; OS operations
 take numbers from `0x80`. The OS fills the frame header; the application
 supplies the version word, state, total, tag and payload of its own replies.
+
+An application can define the read-only array
+`ss_host_reply_limits[SS_HOST_OPERATION_COUNT]` with one maximum payload
+length per application operation. A zero entry permits a header-only reply.
+An image without the array uses the original SDK limit of 1,024 bytes per
+application operation. Admission reserves one frame in the memory ledger for
+the largest declared application reply or OS report page. It refuses
+nonzero entries for the OS reports and fails startup if the frame cannot fit
+in memory.
+
+`ss_host_send` copies the payload into the frame before it returns. The host
+reads the 64-byte header and its `bytes` payload, accumulating data across
+USB bulk transfers. The OS result and thermal operations page their records
+using the request's 16-bit `count` field. The application defines the meaning
+of that field for its own operations.
 
 ## The build composes an OS core with one application
 
