@@ -34,7 +34,9 @@ freshness deadline carry that deadline. Readers can skip unfamiliar fields by na
 The image supplies static descriptors from its linked service/start and interrupt route tables. CPUs come from the
 boot topology, regions from the session, tasks and sockets from creation, and USB devices from enumeration.
 An ungranted service can report its admission state without probing hardware. Counts come from these sources.
-Each dynamically registered object acquires its own storage. Allocation failure is reported at registration.
+Each dynamically registered object acquires its own storage. The directory, schemas, observation records and
+task accounting cells live in the shared FreeRTOS heap, so they remain accessible across application address
+spaces. A buffer supplied by a reader stays in that reader's address space. Registration reports exhaustion.
 [Image tables](../../apps/os/image-tables.c) · [CPU topology](../../runtime/cpu_topology_app.c)
 
 ## C calls, publication and lifetime
