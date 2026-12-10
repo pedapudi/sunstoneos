@@ -283,7 +283,7 @@ The image records core 0's time per task and per interrupt for each phase (`incl
 is the radio owner's, since the network task runs in it.
 
 The OS image replaced FreeRTOS+TCP with the network task after alternating runs of both on 2026-12-09, each with
-6-second phases against the local peer on the same access point:
+6-second phases against the local peer on the same access point. The network task's TCP used CUBIC in these runs:
 
 - Uploads: 98 to 272 Mbit/s with the network task, 34 to 197 Mbit/s with FreeRTOS+TCP, measured from the end of the
   first second.
@@ -292,6 +292,12 @@ The OS image replaced FreeRTOS+TCP with the network task after alternating runs 
 - Core 0 during the download: 1,075 to 1,222 ms with the network task, 1,288 to 1,963 ms for the radio owner and the
   IP task together with FreeRTOS+TCP.
 - FreeRTOS+TCP failed to publish its record in three of four runs.
+
+BBR, the TCP's default since then, uploads far slower on the board. In its first LAN run (entry
+1796884579924709197-82e3e1c6) the two uploads ran at 29.5 and 21.1 Mbit/s after their first second, with no loss.
+The connection waited for its pacing deadline about 650 to 700 times a second and sent 3 to 4 segments per wait.
+Core 0 spent about 53 ms per uploaded megabyte, against 13 to 14 ms with CUBIC. The download, 34.8 Mbit/s after its
+first second, was unchanged. The cause is not yet known.
 
 ## Running the checks
 
@@ -308,6 +314,7 @@ It takes about 15 s.
 
 ## Remaining
 
+- BBR's upload rate on the board, a fifth to a tenth of CUBIC's in the same exchange.
 - Robot-facing latency under load: the 99th-percentile round trip of the peer's pings during an upload was 46 to
   546 ms on both stacks.
 - The OS side for applications: the application's mapping of the socket pages, the POSIX and ring calls of stage 4,
