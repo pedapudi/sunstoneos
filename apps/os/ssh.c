@@ -414,7 +414,7 @@ static int admit_pipeline(void *ctx,struct ssh_cmd *const *stages,size_t count)
         int error=0;
         if(def&&def->step==app_step)error=reserve_app(cmd);
 #ifdef SUNSTONE_MICROPYTHON
-        else if(def&&def->step==os_python_command.step&&!os_python_reserve(cmd))error=-EBUSY;
+        else if(def&&def->step==os_python_command.step&&!os_python_reserve(cmd,i==0,i+1==count))error=-EBUSY;
 #endif
         if(error){
             while(i){

@@ -1,10 +1,9 @@
 # System information for applications, the shell and MicroPython
 
-**Proposed for approval.** A device owner publishes what it knows when it learns it. An application watching a
+A device owner publishes what it knows when it learns it. An application watching a
 temperature, the SSH command `sensors` and a Python script all read the same signed value, unit and sample time.
 Reading a rail neither acquires a lease nor starts a PMIC transaction. Operations such as sending a ping or opening
-a file go to the owner through its ordinary interface. The registry, the new commands and the interpreter are
-designs. The existing SSH engine already runs commands. [Shell and command sources](ssh.md#the-shell-runs-stream-commands)
+a file go to the owner through its ordinary interface. The SSH service uses the same reader interface as applications. [Shell and command sources](ssh.md#the-shell-runs-stream-commands)
 
 ## Objects and fields
 
@@ -40,7 +39,7 @@ Each dynamically registered object acquires its own storage. Allocation failure 
 
 ## C calls, publication and lifetime
 
-The proposed SDK uses plain task-context calls. An application can open a temperature once and read it into its
+The SDK uses plain task-context calls. An application can open a temperature once and read it into its
 own buffer on each control cycle. Registration is a separate interface for publishers.
 
 ```c
@@ -74,10 +73,10 @@ removes the name, marks the record dead, and releases the writer's reference aft
 Open readers keep the observation storage alive until close. A racing read can return its preceding complete sample
 or report retirement. A reader cannot retain an owner's TCB, socket, driver pointer or application buffer.
 Task registration copies the name before scheduling. Task execution state already has an atomic field in the
-scheduler. To sample it, take the directory lock, check that the entry is live and pin its scheduler handle and
-incarnation before unlocking. A closed handle or mismatched incarnation returns `-ENOENT`. Copy the field and release
-the pin before returning. Scheduler deletion closes pin admission. Deferred cleanup withdraws the entry under its
-directory lock before freeing or reusing the handle storage. Socket close and USB detach
+scheduler. An open reader pins the observation record. Each metadata read separately pins the scheduler slot by
+incarnation, copies its atomic fields and releases the slot. A closed handle or mismatched incarnation returns
+`-ENOENT`. Idle-task cleanup revokes the record without taking a mutex. A later directory operation unlinks it
+and frees the storage after the last reader closes. Socket close and USB detach
 withdraw their publications before freeing their own state.
 [Scheduler pin, close and drain contract](../../kernel/scheduler/freertos_registry.h)
 
@@ -92,7 +91,7 @@ executes a release fence, writes atomic payload words and the sample time, then 
 The reader acquire-loads the sequence, copies atomic words, executes an acquire fence and checks the sequence again.
 Only equal even values validate the copy. This includes string bytes packed in atomic words. An interrupted writer
 can finish when a higher-priority reader returns `-EAGAIN` on a collision. A higher-priority reader defers the retry to its next deadline or blocks on a change
-notification after arming it and rechecking the sequence. Reads never spin on a preempted writer. [Sequence protocol in core_load.c](../../apps/os/core_load.c)
+notification after arming it and rechecking the sequence. Reads never spin on a preempted writer. [Snapshot reader and publisher](../../runtime/obs.c)
 
 Core 0 owners publish at normal service transitions. An owner placed elsewhere writes its own snapshot at its
 existing completion or service pass. In particular the radio build places the radio/network owner and its SDIO IRQ
@@ -103,18 +102,14 @@ different objects can have different sample times. A class scan carries its firs
 
 ## CPU time and interrupt cost on cores 1–7
 
-The existing radio and SSH-shell images wrap the switch and IRQ handlers. On a secondary core the switch wrapper
-already executes `ISB; MRS CNTVCT_EL0` when the TCB changes, then discards the result. Its IRQ wrapper forwards
-directly. Core 0 searches fixed task and IRQ arrays and shares the last-report cursor with its consumer.
-A separate IRQ measurement build increments a per-core counter with a relaxed store and merges high IDs into its
-last bin. Neither layout sizes a system-wide registry. [Wrappers](../../apps/os/core_load.c) ·
-[Image link options](../../cmake/a733-os.cmake) · [Diagnostic IRQ counts](../../runtime/irq_count.c)
+The native scheduler charges tasks at dispatch and the interrupt port counts entries. The radio timeline
+samples CPU 0 with a private cursor. The benchmark IRQ recorder retains its diagnostic bins.
+[Scheduler](../../kernel/scheduler/freertos.c) · [Accounting](../../runtime/obs-account.c) · [Radio cursor](../../apps/os/core_load.c)
 
 Each core writes one aligned accounting line containing sequence, running task ID, switch-in tick, IRQ ticks in
 the current slice and outer IRQ entry tick. The task's observation record owns a cumulative tick cell for each eligible core.
 The cells survive until the scheduler stops charging them and the last reader closes. Distinct writers occupy
-distinct cache lines. Reserve cells before admitting a new affinity and retain earlier
-cells until retirement so migration preserves the total. IRQ rows hold count and outer ticks, indexed directly by
+distinct cache lines. Allocate a cell for each hardware core at task admission so that an affinity change preserves the total. IRQ rows hold count and outer ticks, indexed directly by
 private ID (the GIC's 32 SGI/PPI IDs per core) or the routed SPI's table index.
 The writer has its cell address from dispatch. The switch and IRQ updates require no directory search, allocation,
 shared lock, atomic fetch-add or interprocessor interrupt. [Scheduler selection](../../kernel/scheduler/freertos.c) ·
@@ -175,8 +170,7 @@ sequence update, copying atomic words and release-publishing oldest and end offs
 after copying a fixed header and again after copying the record. They bound the payload by the captured committed
 span and ring capacity before using the length. A lapped cursor resumes at the validated oldest
 boundary and reports its missing sequence range. Ordinary IRQs only update counters. The owner logs their faults
-on completion. Wire the SSH engine's optional `ssh_env.log` into this path. The board service currently leaves it
-unset. [SSH service setup](../../apps/os/ssh.c)
+on completion. SSH login and refusal messages enter the ring through `ssh_env.log`. [SSH service setup](../../apps/os/ssh.c)
 
 A follower drains the retained records through a sampled head on each core, merging by (tick, core, sequence) within
 that batch. A late publication appears in a later batch. It arms the core 0 publication notification and rechecks
@@ -188,10 +182,9 @@ Cancellation releases the cursor and deadline. [Ring wait protocol](../../networ
 
 ## MicroPython runs in a service task on core 0
 
-Use upstream **MicroPython v1.29.0**, MIT, commit `0fd6c573ea815774668bbb16b8e197c8822368b2`. Start with
-`ports/embed`, which builds the interpreter into an existing C program. Enable the bytecode compiler, integer
-arithmetic wide enough for the registry counters, GC, and the shared friendly and raw REPL code. Build the REPL,
-readline and filesystem glue from the same tag. The embed package alone contains the core and GC helper.
+The port embeds **MicroPython v1.29.0**, MIT, commit `0fd6c573ea815774668bbb16b8e197c8822368b2`. It uses
+`ports/embed`, the bytecode compiler, arbitrary-precision integers and GC. The friendly and raw REPLs and
+readline come from the same tag. SunstoneOS supplies the file adapter.
 The tagged source archive has SHA-256 `8072f6ad42c0e3bbfca88ed09bf8f1106ce207a39129af920f70081b8f2fe286`.
 [Release](https://github.com/micropython/micropython/releases/tag/v1.29.0) ·
 [Embed port](https://github.com/micropython/micropython/tree/v1.29.0/ports/embed) ·
@@ -228,10 +221,11 @@ if "temperature" in fields:
     print(fields["temperature"])
 ```
 
-Estimate roughly **250 KiB of linked code and read-only data** for planning. Upstream gives 256 kB as a compact
-compiler/runtime example. AArch64 code, enabled modules, interned strings and the file adapter change that figure.
-Measure the difference in `.text` and `.rodata` between otherwise identical images at the first target link.
-Report stack, writable image data and GC heap separately. [Upstream footprint](https://micropython.org/)
+The returning SSH fixture adds **208,992 bytes** of code and read-only data with
+`SUNSTONE_MICROPYTHON=ON`. The otherwise identical AArch64 links add 180,640 bytes in `.text`,
+28,352 in `.rodata`, zero in `.data` and 1,904 in `.bss` (ELF SHA-256 prefixes `5c30c6e14de5` with
+Python and `4a7dfeb84b23` without). The fixture declares a separate 256 KiB GC heap per invocation,
+a 32 KiB worker stack and 256 KiB per outer stream ring. [Image declarations](../../apps/ssh-shell/main.c)
 
 For `mpremote`, offer `ssh -T board python --raw` as an authenticated, byte-transparent exec channel. The host
 can bridge its stdin/stdout to a local raw pseudoterminal and pass the slave path to `mpremote connect port:<path>`.

@@ -80,7 +80,7 @@ size_t ssh_cmd_write(struct ssh_cmd *c,const void *p,size_t n){abort();}
 bool ssh_cmd_input_ended(const struct ssh_cmd *c){return false;}
 bool ssh_cmd_interrupted(const struct ssh_cmd *c){return interrupted;}
 
-bool os_python_reserve(struct ssh_cmd *cmd)
+bool os_python_reserve(struct ssh_cmd *cmd,bool in_outer,bool out_outer)
 {
     if(python_busy)return false;
     python_busy=true;

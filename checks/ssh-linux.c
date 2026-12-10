@@ -270,12 +270,29 @@ static int hold(struct ssh_cmd *cmd)
     return ssh_cmd_input_ended(cmd) ? 0 : SSH_CMD_MORE;
 }
 static void hold_stop(struct ssh_cmd *cmd) { (void)cmd; fprintf(stderr, "ssh: hold stopped\n"); }
-static const struct ssh_command commands[] = { { "hold", "discard input until it ends", hold, NULL, hold_stop } };
+/* A foreground worker catches two distinct interrupts and returns its own status. */
+static int trap_int(struct ssh_cmd *cmd)
+{
+    uint64_t *st = ssh_cmd_state(cmd);
+    if (ssh_cmd_take_interrupt(cmd)) ++st[0];
+    while (st[1] <= st[0]) {
+        const char *msg = st[1] ? "caught\n" : "ready\n";
+        st[2] += ssh_cmd_write(cmd, msg + st[2], strlen(msg) - st[2]);
+        if (msg[st[2]]) return SSH_CMD_MORE;
+        st[2] = 0;
+        ++st[1];
+    }
+    return st[0] == 2 ? 42 : SSH_CMD_MORE;
+}
+static const struct ssh_command commands[] = {
+    { "hold", "discard input until it ends", hold, NULL, hold_stop },
+    { "trap-int", "handle foreground interrupts", trap_int, NULL, NULL },
+};
 
 int main(int argc, char **argv)
 {
     const char *port_file = NULL, *card_image = NULL;
-    struct ssh_config config = { .commands = commands, .command_count = 1, .history_bytes = 4096, .pipe_bytes = 17 };
+    struct ssh_config config = { .commands = commands, .command_count = sizeof commands / sizeof commands[0], .history_bytes = 4096, .pipe_bytes = 17 };
     for (int i = 1; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "--port-file")) port_file = argv[i + 1];
         else if (!strcmp(argv[i], "--authorized-keys")) keys_path = argv[i + 1];

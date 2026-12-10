@@ -175,6 +175,7 @@ static bool bind_endpoint(struct ssh_cmd *cmd,bool output,struct ssh_pipe **owne
         ssh_pipe_release(*owned);
         *owned=edge;
     }
+    if (!*owned) return false;
     return ssh_pipe_wake_ctx(*owned,output)==service.worker ||
            ssh_pipe_bind_wake(*owned,output,wake_python,service.worker,NULL)==0;
 }
@@ -186,7 +187,7 @@ bool os_python_bind(struct ssh_cmd *cmd)
     ssh_cmd_state(cmd)[0]=2;
     return true;
 }
-bool os_python_reserve(struct ssh_cmd *cmd)
+bool os_python_reserve(struct ssh_cmd *cmd,bool in_outer,bool out_outer)
 {
     if (!service.enabled || atomic_load(&service.phase)!=IDLE || ssh_cmd_argc(cmd)>2) return false;
     const char *arg=ssh_cmd_argc(cmd)==2 ? ssh_cmd_arg(cmd,1) : NULL;
@@ -194,9 +195,9 @@ bool os_python_reserve(struct ssh_cmd *cmd)
     job.cwd=copy(ssh_cmd_cwd(cmd));
     if (arg && !job.raw) job.script=copy(arg);
     job.heap=os_owner_memory(service.heap_bytes,0,OS_MEMORY_CACHED);
-    job.in=ssh_pipe_open(ssh_cmd_server(cmd),service.ring_bytes);
-    job.out=ssh_pipe_open(ssh_cmd_server(cmd),service.ring_bytes);
-    if (!job.cwd || (arg && !job.raw && !job.script) || !job.heap || !job.in || !job.out) {
+    if (in_outer) job.in=ssh_pipe_open(ssh_cmd_server(cmd),service.ring_bytes);
+    if (out_outer) job.out=ssh_pipe_open(ssh_cmd_server(cmd),service.ring_bytes);
+    if (!job.cwd || (arg && !job.raw && !job.script) || !job.heap || (in_outer && !job.in) || (out_outer && !job.out)) {
         release_job();
         return false;
     }
@@ -242,7 +243,7 @@ static void pump(struct ssh_cmd *cmd)
 }
 static int step(struct ssh_cmd *cmd)
 {
-    if (!ssh_cmd_state(cmd)[0] && !os_python_reserve(cmd)) {
+    if (!ssh_cmd_state(cmd)[0] && !os_python_reserve(cmd,!ssh_cmd_pipe(cmd,false),!ssh_cmd_pipe(cmd,true))) {
         const char msg[]="python: unavailable or busy\n";
         ssh_cmd_write_err(cmd,msg,sizeof msg-1);
         return 1;
@@ -256,7 +257,7 @@ static int step(struct ssh_cmd *cmd)
         atomic_store_explicit(&service.phase,RUNNING,memory_order_release);
         wake_python(NULL);
     }
-    if (ssh_cmd_interrupted(cmd)) { atomic_store(&service.signal,true); wake_python(NULL); }
+    if (ssh_cmd_take_interrupt(cmd)) { atomic_store(&service.signal,true); wake_python(NULL); }
     pump(cmd);
     if (atomic_load_explicit(&service.phase,memory_order_acquire)!=DONE ||
         (job.out_outer && !ssh_pipe_eof(job.out))) return SSH_CMD_MORE;

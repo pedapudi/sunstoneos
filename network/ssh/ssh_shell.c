@@ -364,7 +364,10 @@ void ssh_shell_poll(struct ssh_chan *ch, uint64_t *deadline)
     struct ssh_cmd **cmds = p->order + j->first;
     struct ssh_server *s = ch->conn->server;
     uint64_t start = ch->progress;
-    if (ch->interrupted) { p->status = 130; goto done; }
+    if (ch->interrupted) {
+        bool standalone = p->count == 1 && j->count == 1 && !cmds[0]->period_us;
+        if (!standalone || !cmds[0]->handles_interrupt) { p->status = 130; goto done; }
+    }
     if (p->error) goto advance;
     if (j->conditional && p->status) goto advance;
     if (!j->admitted) {

@@ -361,9 +361,9 @@ void ss_ssh_exit(struct ss_ssh_run *r, int status); /* the exit status, after th
 
 ### The shell runs stream commands
 
-The current line editor supports backspace, Ctrl-U, Ctrl-C and Ctrl-D on an empty line. A terminal gets echo and
-CR LF output. A nonterminal channel accepts lines as sent. Shell lines and exec requests both use the engine's
-space/tab and double-quote splitter. The following extensions are proposed. [Current editor](../../network/ssh/ssh_channel.c)
+The line editor supports backspace, Ctrl-U, Ctrl-C, history, completion and Ctrl-D on an empty line.
+A terminal gets echo and CR LF output. A nonterminal channel accepts lines as sent.
+The shell and SSH exec use the same command parser. [Editor](../../network/ssh/ssh_editor.c) · [Parser](../../network/ssh/ssh_shell.c)
 
 Each shell channel owns its working directory, draft line and history. Up/down recall earlier lines and restore
 the draft when the user moves past the newest entry. Tab completes a command name at a command position, a registry
@@ -385,8 +385,7 @@ channel. The pipeline returns its last stage's status, including a failed final 
 success and `;` runs it after either status. For example, `cd /logs && cat boot.txt | cat` reads the file only
 after changing directory succeeds.
 
-The existing command API attaches reads and writes directly to the SSH channel. Bind each stage's stdin/stdout
-instead to a channel endpoint, a pipe endpoint or a file endpoint. A pipe edge is **one byte ring**. The producing
+Each stage's stdin and stdout bind to a channel, pipe or file endpoint. A pipe edge is **one byte ring**. The producing
 stage reserves writable spans and commits bytes. The consumer peeks those same spans and consumes them. Wrap can
 split a span in two. This adds the ring storage and index updates, with no forwarding task, intermediate payload
 copy or separate socket. A single command still writes directly to the channel. Existing read/write calls wrap the
@@ -407,15 +406,16 @@ calls each live stop hook once, closes endpoints and frees each ring after its l
 
 | Commands | Data source or action |
 | --- | --- |
+| `info [path]` | Enumerates typed objects or shows the named object, including application-published fields. |
 | `ps`, `top`, `load` | Task inventory and per-core task/CPU/IRQ counters. `ps` lists the current inventory. `top` and the core-load view compute deltas for their own interval. |
 | `free`, `lsdev`, `lsusb` | Memory ledger and heap, linked/granted devices and accelerators, and live USB attachment descriptors, respectively. |
 | `sensors`, `clocks`, `rails` | Thermal policy values and freshness, last verified clock values and rail records. These commands only read. |
 | `rt`, `irqs`, `accel` | Per-core wake maxima, jitter and misses for measured paths, IRQ counts by core and ID, and busy-time deltas for GPU, NPU, video and DMA engines. |
-| `net`, `wifi`, `bt` | Interface, socket, radio and controller publications. `ping` needs an asynchronous ICMP echo operation in the network owner. `nslookup` uses the owner's resolver. Both return request results to the invoking command. [Network API](../../network/net.h) |
+| `net`, `wifi`, `bt` | Interface, socket, radio and controller publications. `ping` posts an asynchronous ICMP echo request to the network owner. `nslookup` uses the owner's resolver. Both return request results to the invoking command. [Network API](../../network/net.h) |
 | `dmesg`, `log -f`, `watch INTERVAL COMMAND` | Retained boot and runtime log, a private follow cursor, or a repeated command on an absolute deadline. A slow iteration skips elapsed periods. `watch` releases a completed iteration's resources before starting another. |
 | `ls`, `cd`, `pwd`, `cat [file]`, `mkdir`, `mv`, `rm` and file redirection | Use the channel's working directory and the SD owner's file adapter. Normalize `.` and `..` within the served root as SFTP does. Directory completion needs an owner directory iterator. Open `<` for reading, `>` for create/truncate and `>>` for create/append. Report open, flush and close errors. Issue blocking card calls outside the SSH task and enforce the session's write grant. |
 | `python`, `python path.py`, `python --raw` | Interpreter task on core 0 with the same command streams. File scripts use the card, and the `sunstone` module reads the registry. |
-| `help`, `echo`, `cat` without a path, `uptime`, `sleep`, `stats`, `exit`, `reboot` | Command table, arguments, stdin, monotonic clock, command deadline, SSH profile, channel status, or an explicit supervisor request, respectively. `reboot` requires a session that admits restart and a supervisor path that flushes storage and quiesces owners before reset. |
+| `help`, `echo`, `cat` without a path, `uptime`, `sleep`, `stats`, `exit`, `reboot` | Command table, arguments, stdin, monotonic clock, command deadline, SSH profile, channel status, or an explicit supervisor request, respectively. `reboot` wakes a returning application that set `ss_ssh.allow_restart`. Its main task observes `ss_ssh_restart_requested()`, drains SSH and files, then calls `ss_finish` to return the board to the boot ROM. Other lifetimes report restart unavailable. |
 
 `cd`, `exit` and `reboot` act on a shell or board. Run them only when the pipeline contains one command.
 File commands use the card volume and directory iterator supplied at server creation. [Board service](../../apps/os/ssh.c) · [Registry and qualification stages](system-information.md)
