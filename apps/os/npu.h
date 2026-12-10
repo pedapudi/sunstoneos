@@ -34,7 +34,9 @@ extern const unsigned os_npu_client_model;
  * reclaim them. SUBMIT temporarily transfers both windows to the runtime.
  * After SUBMIT returns1, outputs may be read in place. No tensor copy occurs
  * in these wrappers. The caller must stop using all pointers before CLOSE.
- * After thermal STOP, only OPEN (for accepted startup) and CLOSE remain.
+ * CLOSE is followed by the local stop; REOPEN (os_npu_reopen) starts the NPU again
+ * and OPENs it, with the slot's loaded graph kept. After thermal STOP, only OPEN
+ * (for accepted startup) and CLOSE remain.
  * An abandoned caller retains all resources at the fixed drain deadline. */
 int os_npu_open(void);
 int os_npu_quiesce_fault(uint32_t,uint32_t,const void *);
@@ -49,6 +51,7 @@ int os_npu_submit(uint64_t timeout_us);
 struct os_npu_fault_info { uint32_t mmu_status, mmu_address, canary_crc, marks, window_ms, reserved; };
 extern struct os_npu_fault_info os_npu_last_fault;
 int os_npu_close(void);
+int os_npu_reopen(void);
 int os_npu_stopping(void);
 unsigned os_npu_stopped(void);
 /* Caller progress must remain within the finite NPU work deadline. */
@@ -113,6 +116,7 @@ void os_npu_queue_sdk_fail(void);
 int ss_npu_queue_svc(void);
 void os_npu_irq(void);
 int os_npu_irq_bind(struct npu_runtime *);
+int os_npu_irq_restart(void *); /* the interrupt's restart callback (platform/a733/npu_irq.c), for npu_runtime_restart_enable */
 /* Existing OS thermal owner only. Freshness is the minimum of all five
  * channel timestamps+1s. STOP is terminal; its first deadline is immutable. */
 void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now);

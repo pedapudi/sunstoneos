@@ -6,6 +6,7 @@
 #include "a733_range.h"
 #include "npu_pool.h"
 #include "sunstone_npu_queue_service.h"
+#include "a733_counter_clock.h"
 #include <string.h>
 
 #define PAGE 4096u
@@ -1118,12 +1119,19 @@ static void finished(void *cookie, unsigned client, int faulted)
     rt->slot[client].finished = ++rt->finishes;
     set_state(&rt->slot[client], NPU_RUNTIME_FINISHED);
 }
+/* A slot keeps what it held across a CLOSE: npu_runtime_restart_poll gives it back the state it closed from (READY with its
+ * graph, or EMPTY). CLOSE needs the member idle, so a slot closes from one of those two. */
+static void close_slot(struct npu_runtime_slot *s)
+{
+    s->reopen_state = state(s) == NPU_RUNTIME_READY ? NPU_RUNTIME_READY : NPU_RUNTIME_EMPTY;
+    set_state(s, NPU_RUNTIME_CLOSED);
+}
 static void closed(void *cookie, unsigned client)
 {
     struct npu_runtime *rt = cookie;
     if (rt->resident && !client) {
-        for (unsigned i = 0; i < rt->slots; ++i) set_state(&rt->slot[i], NPU_RUNTIME_CLOSED);
-    } else if (client < rt->slots) set_state(&rt->slot[client], NPU_RUNTIME_CLOSED);
+        for (unsigned i = 0; i < rt->slots; ++i) close_slot(&rt->slot[i]);
+    } else if (client < rt->slots) close_slot(&rt->slot[client]);
 }
 
 static int metadata(const struct npu_runtime *rt, const struct a733_npu_ops *ops, void *cookie,
@@ -1393,6 +1401,72 @@ enum a733_npu_platform_result npu_runtime_startup_poll(struct npu_runtime *rt)
 { return platform_step(rt, 0); }
 enum a733_npu_platform_result npu_runtime_stop_poll(struct npu_runtime *rt)
 { return platform_step(rt, 1); }
+/* The lifetime a restart runs in: the startup's providers healthy and its absolute deadline ahead. Any task. */
+static int restart_live(const struct npu_runtime *rt)
+{
+    uint64_t t;
+    const struct a733_npu_startup *s = rt->startup;
+    return good(rt) && s && !atomic_load_explicit(&s->providers.clocks->failed, memory_order_acquire) &&
+        !atomic_load_explicit(&s->providers.locks->retained, memory_order_acquire) &&
+        a733_counter_clock_now(s->providers.counter, &t) == 1 && t < s->config.deadline_us;
+}
+/* The service's check before it restarts the interrupt and before a reopened OPEN: the lifetime, and the register window
+ * open again (the startup READY). */
+static int restart_ready(void *cookie)
+{
+    const struct npu_runtime *rt = cookie;
+    return restart_live(rt) && a733_npu_startup_window_open(rt->startup);
+}
+int npu_runtime_restart_enable(struct npu_runtime *rt, int (*irq)(void *))
+{
+    if (!good(rt) || !rt->bound || !rt->service.irq_bound || !irq) return 0;
+    return npu_service_restart_enable(&rt->service, irq, restart_ready);
+}
+void npu_runtime_restart_retain(struct npu_runtime *rt)
+{
+    if (!rt || !rt->bound || !rt->startup || xTaskGetSchedulerState() != taskSCHEDULER_RUNNING ||
+        xTaskGetCurrentTaskHandle() != rt->startup->task) return;
+    npu_service_restart_retain(&rt->service); a733_npu_startup_retain(rt->startup); fault(rt);
+}
+enum a733_npu_platform_result npu_runtime_restart_poll(struct npu_runtime *rt)
+{
+    if (!rt || !rt->bound || !rt->startup || !rt->service.restart_irq ||
+        xTaskGetSchedulerState() != taskSCHEDULER_RUNNING || xTaskGetCurrentTaskHandle() != rt->startup->task)
+        return A733_NPU_PLATFORM_RETAINED;
+    uint64_t level = npu_arch_current_el();
+    if (level != 4 || !restart_live(rt)) goto retained;
+    if (!rt->restarting) {
+        /* The stop completed: every slot closed with no request of its client open, the startup stopped and the worker
+         * parked (the service's own conditions, npu_service_restart_prepare). */
+        if (rt->startup->stage != A733_NPU_STARTUP_STOPPED) goto retained;
+        for (unsigned i = 0; i < rt->slots; ++i)
+            if (state(&rt->slot[i]) != NPU_RUNTIME_CLOSED || rt->slot[i].pending) goto retained;
+        if (npu_service_restart_prepare(&rt->service) != NPU_SERVICE_OK) goto retained;
+        rt->restarting = 1;
+    }
+    if (rt->restarting == 1) {
+        const enum a733_npu_platform_result r = rt->startup->stage == A733_NPU_STARTUP_STOPPED ?
+            a733_npu_startup_restart(rt->startup) : a733_npu_startup_step(rt->startup);
+        if (r == A733_NPU_PLATFORM_RETAINED) goto retained;
+        if (r != A733_NPU_PLATFORM_READY) return r;
+        /* The worker is parked and the client waits for this restart: each slot takes back the state it closed from, and
+         * its client's open and close marks clear, so that the client's next OPEN is accepted (npu_runtime_send). */
+        for (unsigned i = 0; i < rt->slots; ++i) {
+            struct npu_runtime_slot *s = &rt->slot[i];
+            s->opened = 0; s->closed = 0;
+            set_state(s, s->reopen_state);
+        }
+        rt->restarting = 2;
+    }
+    const enum npu_service_result resumed = npu_service_restart_resume(&rt->service);
+    if (resumed == NPU_SERVICE_BUSY) return A733_NPU_PLATFORM_PENDING;
+    if (resumed != NPU_SERVICE_OK || !restart_live(rt)) goto retained;
+    rt->restarting = 0; ++rt->restarts;
+    return A733_NPU_PLATFORM_READY;
+retained:
+    npu_runtime_restart_retain(rt);
+    return A733_NPU_PLATFORM_RETAINED;
+}
 
 static struct npu_runtime_slot *client_identity(struct npu_runtime *rt, unsigned slot)
 {

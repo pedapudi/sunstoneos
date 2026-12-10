@@ -178,7 +178,7 @@ def geometry(image):
     # entry point, tools/sunstone_abi.py NPU_ENTRY_POINTS) grants it, so only such an image's NPU records are read.
     npu = host.abi.uses_npu(symbols)
     for symbol, key, bytes_ in (('os_cpu_return_walk', 'return_walk', 128), ('os_npu_guard_record', 'npu_guard', 64),
-                              ('os_npu_register_record', 'npu_register', (64, 208)),
+                              ('os_npu_register_record', 'npu_register', (64, 224)),
                               ('os_npu_prepare_record', 'npu_prepare', 128)):
         if symbol in symbols and (npu or not key.startswith('npu_')):
             address, size = symbols[symbol]
@@ -322,7 +322,8 @@ def decode_published(copied, geometry):
                                'idle_gates': words[5], 'idle_resumes': words[6], 'idle_resume_max_us': words[7],
                                'per_graph_us': {'copy': words[2] / graphs, 'decode': words[3] / graphs, 'layout': words[4] / graphs}
                                if graphs else None}
-        if len(copied['npu-register']) == 208:
+        if len(copied['npu-register']) == 224:
+            out['npu_register']['starts'], out['npu_register']['stops'] = struct.unpack_from('<2Q', copied['npu-register'], 208)
             names = ('waits', 'events', 'deadlines', 'idle_events', 'idle_deadlines', 'idle_us')
             owners = {}
             for i, owner in enumerate(('service', 'bootstrap', 'mailbox')):

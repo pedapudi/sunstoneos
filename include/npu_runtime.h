@@ -160,6 +160,7 @@ struct npu_runtime_slot {
     enum npu_service_operation pending_operation;
     unsigned opened, closed;
     unsigned job_failed;    /* npu_job.c: a request of this slot failed; written only by the slot's client */
+    unsigned reopen_state;  /* the state the slot closed from (READY or EMPTY), which a restart gives back */
     unsigned resident_load; /* the load was made by the owner (npu_runtime_load_resident): no client waits for a reply */
 #ifdef SUNSTONE_NPU_OP_TIMING
     /* The command offset where operation k + 1 of the graph ends, for its operations but the last; op_count is the graph's
@@ -216,6 +217,10 @@ struct npu_runtime {
     struct npu_runtime_counters counters;
     /* The runtime's failure is service.signals->runtime_failed (struct npu_service_signals in npu_service.h). */
     unsigned prepared, bound, resident, tensor_links;
+    /* npu_runtime_restart_poll: its stage (0 none, 1 the startup, 2 the service's resume; bootstrap task only) and the
+     * restarts completed. */
+    unsigned restarting;
+    uint64_t restarts;
     enum npu_declaration_result refusal; /* why prepare refused: the resource that did not fit */
 };
 
@@ -299,6 +304,15 @@ int npu_runtime_bind_irq(struct npu_runtime *, const struct npu_service_irq_ops 
  * npu_session_stop_poll. The stop poll requires every slot's successful CLOSE. */
 enum a733_npu_platform_result npu_runtime_startup_poll(struct npu_runtime *);
 enum a733_npu_platform_result npu_runtime_stop_poll(struct npu_runtime *);
+/* Start the stopped NPU again in the same lifetime (docs/designs/npu-lifecycle.md). Enable once, after the interrupt's
+ * bind and before scheduling, with the interrupt's restart callback (npu_application_irq_restart's contract); the worker
+ * then parks after a final CLOSE instead of ending, and an interrupt while parked retains the service. The poll is the
+ * startup task's, after npu_runtime_stop_poll returned READY: it prepares the parked worker, runs the startup's restart
+ * (npu_runtime_startup_poll's waits apply: PENDING until the next step), gives each slot back the state it closed from
+ * (a loaded graph stays loaded), clears its client's open and close marks and resumes the worker. READY once the client
+ * may OPEN again; RETAINED, with every resource kept, after any failure. */
+int npu_runtime_restart_enable(struct npu_runtime *, int (*irq)(void *));
+enum a733_npu_platform_result npu_runtime_restart_poll(struct npu_runtime *);
 
 /* Slot client only. OPEN joins the shared controller (timeout required);
  * LOAD replaces the slot's model with catalogue entry model and replies once

@@ -45,6 +45,7 @@ int os_application_gpu_share_bind(struct pvr_compute_queue *q){(void)q;return 1;
 /* The headset library's capture length: absent (null) in an image that does not link it. */
 extern int os_headset_capture_frames(uint32_t *) __attribute__((weak));
 #include "npu.h"
+#include "sunstone_npu_service.h"
 #include "cpu-return.h"
 #include "owner-memory.h"
 static struct ss_grant grant;
@@ -698,6 +699,8 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     os_usb_service_retire();
     application_wait_for(os_usb_service_idle,0x758);
 #endif
+    /* The closed NPU mailbox takes no further run, and its owner publishes its report. */
+    (void)ss_npu_service_retire();
     /* SDK CLOSE transfers no bootstrap/local-stop authority. Wait for its
      * immutable client report and revalidate the live IRQ/runtime state. */
     while(returning&&!os_npu_retirement_check()){
