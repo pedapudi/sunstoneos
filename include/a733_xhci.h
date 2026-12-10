@@ -168,7 +168,7 @@ struct a733_xhci {
     uint32_t last_portsc; /* The root port's last PORTSC read, for the same report. */
     uint64_t reset_started;
     unsigned context_bytes,scratchpads,cap_slots,cap_ports,usb2_port,ext_cursor,ext_steps,speed;
-    unsigned event_trbs;
+    unsigned event_trbs,event_segments,erst_max;
     unsigned command_index,command_cycle,event_index,event_cycle,command_kind,command_device,default_device;
     unsigned port_reset,connected,extra_endpoint_owner,require_ss,usb3_port,usb3_slot_type,usb3_seen;
     unsigned root_u1,root_u2,usb2_companion_port,companion_root;

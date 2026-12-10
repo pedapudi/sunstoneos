@@ -233,6 +233,34 @@ static void pages(struct a733_xhci *x,unsigned j)
         e->bounce=p+bounce_offset(j,i);e->bounce_pa=base+bounce_offset(j,i);e->cycle=1;
     }
 }
+/* xHCI 1.2 sections 4.9.4, 5.5.2.3.3, 6.5. Segment backing is
+ * contiguous in this layout, but each ERST entry ends at a 64 KiB boundary. */
+static int event_layout(struct a733_xhci *x,unsigned trbs)
+{
+    const unsigned trb_bytes=sizeof(*x->events);
+    unsigned filled=0;
+    while(filled<trbs){
+        const uint64_t address=x->event_pa+(uint64_t)filled*trb_bytes;
+        const unsigned room=(unsigned)(65536-(address&65535))/trb_bytes;
+        unsigned count=trbs-filled;
+        if(count>room)count=room;
+        if(count<16)count=16;
+        unsigned segment=x->event_segments;
+        if(segment==64/16||segment==x->erst_max||count>room||filled+count>EVENT_BYTES/trb_bytes)return 0;
+        uint8_t *entry=x->erst+16*segment;
+        put64(entry,address);put32(entry+8,count);
+        ++x->event_segments;filled+=count;
+    }
+    x->event_trbs=filled;
+    return 1;
+}
+static uint64_t event_dequeue(const struct a733_xhci *x,unsigned flags)
+{
+    const uint64_t pointer=x->event_pa+16*x->event_index;
+    unsigned segment=(unsigned)((pointer>>16)-(x->event_pa>>16));
+    return pointer|(segment&7u)|flags;
+}
+
 static int layout(struct a733_xhci *x)
 {
     uint8_t *p=(void *)x->extent.cpu;uint64_t base=x->extent.physical;
@@ -242,20 +270,15 @@ static int layout(struct a733_xhci *x)
     x->events=(void *)(p+EVENT_OFFSET);x->event_pa=base+EVENT_OFFSET;
     x->erst=p+ERST_OFFSET;x->erst_pa=base+ERST_OFFSET;
     x->scratch=x->erst+64;
-    /* One completion per admitted endpoint and one active command. The
-     * isochronous endpoint can complete all its queued TDs and report an
-     * overrun. Root port-change events are latched per port. Leave the entry
-     * at ERDP free (xHCI 1.2 section 4.9.4). */
+    /* One completion per admitted endpoint, one active command and one
+     * extra Force Stopped Event if that command races a normal IOC. An
+     * isochronous endpoint can retire all its submitted TDs and post an
+     * overrun. Reserve the free dequeue entry and room for a root port to
+     * report a change before and after the software acknowledgment. */
     unsigned slots=x->cap_slots<A733_XHCI_DEVICES?x->cap_slots:A733_XHCI_DEVICES;
     unsigned endpoints=slots*A733_XHCI_ENDPOINTS;
     if(endpoints>A733_XHCI_DMA_ENDPOINTS)endpoints=A733_XHCI_DMA_ENDPOINTS;
-    unsigned events=endpoints+x->cap_ports+A733_XHCI_ISOCH_TDS+2;
-    if(events<16)events=16; /* xHCI 1.2 table 6-95. */
-    unsigned bytes=events*sizeof(*x->events);
-    if(events>4096||bytes>EVENT_BYTES||bytes>65536-(x->event_pa&65535)||
-       (bytes<=4096&&bytes>4096-(x->event_pa&4095)))return 0;
-    x->event_trbs=events;
-    put64(x->erst,x->event_pa);put32(x->erst+8,events);
+    if(!event_layout(x,endpoints+2*x->cap_ports+A733_XHCI_ISOCH_TDS+3))return 0;
     if(x->scratchpads){put64(x->dcbaa,x->erst_pa+64);for(unsigned i=0;i<x->scratchpads;++i)put64(x->scratch+8*i,base+SCRATCH_BASE+4096*i);}
     x->command_cycle=x->event_cycle=1;
     /* Fixed pages avoid cached aliases and keep every DMA pointer stable. */
@@ -840,7 +863,7 @@ static int event_step(struct a733_xhci *x)
     /* Release the consumed event before callbacks. No callback may reenter. */
     if(++x->event_index==x->event_trbs){x->event_index=0;x->event_cycle^=1;}
     if(x->irq_mode)++x->irq_events;
-    else if(!wr64(x,x->runtime+0x38,x->event_pa+16*x->event_index+8))return -1;
+    else if(!wr64(x,x->runtime+0x38,event_dequeue(x,8)))return -1;
     if(type==32)return transfer_event(x,&event)?1:-1;
     if(type==33)return command_event(x,&event)?1:-1;
     if(type==34){
@@ -934,7 +957,7 @@ static int capabilities(struct a733_xhci *x)
        !ports||db&3||rt&31||db<0x1000||db<port_register_end||db>=MAX_OFFSET-1024||
        rt<0x1000||rt<port_register_end||rt>=MAX_OFFSET-64||
        !(db+4*((hcs&255)+1)<=rt||rt+64<=db))return 0;
-    x->cap_slots=hcs&255;x->cap_ports=ports;x->scratchpads=((hcs2>>16)&0x3e0)|((hcs2>>27)&31);
+    x->cap_slots=hcs&255;x->cap_ports=ports;x->erst_max=1u<<((hcs2>>4)&15);x->scratchpads=((hcs2>>16)&0x3e0)|((hcs2>>27)&31);
     if(x->scratchpads>8||(!(hcc&1)&&x->extent.physical+x->extent.bytes>DMA_ADDRESS_32BIT_LIMIT))return 0;
     x->context_bytes=hcc&4?64:32;x->operational=cap;x->doorbell=db;x->runtime=rt;x->port_power_control=!!(hcc&8);
     if(!rd(x,12,&hcs2))return 0;x->root_u1=hcs2&255;x->root_u2=hcs2>>16;
@@ -1103,7 +1126,7 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
     case P_MEMORY:if(!layout(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_DCBAA;break;
     case P_DCBAA:if(!wr64(x,x->operational+0x30,x->dcbaa_pa)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->publication=1;x->phase=P_COMMAND;break;
     case P_COMMAND:if(!wr64(x,x->operational+0x18,x->command_pa|1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_ERST_SIZE;break;
-    case P_ERST_SIZE:if(!wr(x,x->runtime+0x28,1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_ERST_BASE;break;
+    case P_ERST_SIZE:if(!wr(x,x->runtime+0x28,x->event_segments)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_ERST_BASE;break;
     case P_ERST_BASE:if(!wr64(x,x->runtime+0x30,x->erst_pa)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_ERDP;break;
     case P_ERDP:if(!wr64(x,x->runtime+0x38,x->event_pa)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_IMAN;break;
     case P_IMAN:if(!wr(x,x->runtime+0x20,1)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}x->phase=P_CONFIG;break;
@@ -1280,7 +1303,7 @@ int a733_xhci_stop(struct a733_xhci *x,uint64_t absolute_deadline)
            !wr(x,x->runtime+0x20,0)||!rd(x,x->runtime+0x20,&status)||(status&2)||
            !wr(x,x->operational,v&~(BIT(2)|BIT(3)))||
            !rd(x,x->operational,&status)||status!=(v&~(BIT(2)|BIT(3)))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
-        if((x->irq_events||x->irq_asserted)&&!wr64(x,x->runtime+0x38,(x->event_pa+16*x->event_index)|8)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+        if((x->irq_events||x->irq_asserted)&&!wr64(x,x->runtime+0x38,event_dequeue(x,8))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         x->irq_events=x->irq_service=x->irq_asserted=0;
         x->stop_phase=S_HALT;return 0;
     case S_HALT:
@@ -1760,7 +1783,7 @@ int a733_xhci_interrupt_finish(struct a733_xhci *x)
         /* Publish progress before the event ring can fill. The final
          * advancement is combined with EHB release, never duplicated. */
         if(x->irq_events>=x->event_trbs/2){
-            if(!wr64(x,x->runtime+0x38,x->event_pa+16*x->event_index)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+            if(!wr64(x,x->runtime+0x38,event_dequeue(x,0))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
             x->irq_events=0;
         }
         return 0;
@@ -1774,7 +1797,7 @@ int a733_xhci_interrupt_finish(struct a733_xhci *x)
      *   ERDP behind that event, the controller asserts again and the next service reads it.
      * Without this write an assertion's EHB would stay set and the controller would never interrupt again. */
     if(x->irq_events||x->irq_asserted){
-        if(!wr64(x,x->runtime+0x38,(x->event_pa+16*x->event_index)|8)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+        if(!wr64(x,x->runtime+0x38,event_dequeue(x,8))){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         x->irq_events=0;
     }
     if(!barrier(x)||!rd(x,x->runtime+0x20,&iman)||!(iman&2)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}

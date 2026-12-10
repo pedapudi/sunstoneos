@@ -287,7 +287,7 @@ static void teardown_command(unsigned j)
         ++disables;memset(last_transfer[j],0,sizeof(last_transfer[j]));
     }else{
         uint8_t *c=d->device+dci*x->context_bytes;unsigned state=get32(c)&7;struct a733_xhci_endpoint *e=NULL;
-        for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i)if(d->endpoints[i].number==dci)e=&d->endpoints[i];
+        for(unsigned i=0;i<a733_xhci_endpoint_count(d);++i)if(d->endpoints[i].number==dci)e=&d->endpoints[i];
         assert(e&&dci);
         if(kind==14){if(state!=2)code=19;else put32(c,(get32(c)&~7u)|3);}
         else if(state!=1)code=19;

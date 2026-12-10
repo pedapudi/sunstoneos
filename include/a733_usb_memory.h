@@ -31,9 +31,11 @@
 /* The USB address field and HCSPARAMS1 port field bound the largest
  * event segment before the controller's actual limits can be read. */
 #define A733_USB_EVENT_OFFSET (3u*4096u)
-#define A733_USB_EVENT_EXTRA 10u /* Eight isochronous TDs, command completion and ERDP headroom. */
+/* An isochronous overrun, a racing Stop Endpoint event, a command
+ * completion and the free dequeue entry, in addition to the isoch TDs. */
+#define A733_USB_EVENT_EXTRA 11u
 #define A733_USB_CONTROL_BYTES (A733_USB_EVENT_OFFSET + \
-    (((127u*SUNSTONE_USB_HOST_ENDPOINTS+255u+A733_USB_EVENT_EXTRA)*16u+4095u)&~4095u))
+    (((127u*SUNSTONE_USB_HOST_ENDPOINTS+2u*255u+A733_USB_EVENT_EXTRA)*16u+4095u)&~4095u))
 #define A733_USB_RECORD_BASE (A733_USB_CONTROL_BYTES+8u*4096u)
 #define A733_USB_HEAD_RECORDS ((A733_USB_MEMORY_DATA_OFFSET-A733_USB_RECORD_BASE)/A733_USB_RECORD_BYTES)
 #define A733_USB_TAIL_BASE (A733_USB_MEMORY_DATA_OFFSET+A733_USB_MEMORY_DATA_BYTES)

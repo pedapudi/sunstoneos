@@ -6,12 +6,22 @@
 static void init_dma(const char *which)
 {
     mode="dma";struct device_memory_extent extent;
-    assert(device_memory_pool_init(&pool,(uintptr_t)dma,PHYS,sizeof(dma))&&device_memory_acquire(&pool,99,sizeof(dma),&lease,&extent));
+    unsigned segments=!strncmp(which,"event-segments",14);
+    uint64_t physical=PHYS;
+#if SUNSTONE_USB_HOST_GENERIC
+    if(segments)physical+=0xf000u-A733_USB_EVENT_OFFSET;
+#endif
+    assert(device_memory_pool_init(&pool,(uintptr_t)dma,physical,sizeof(dma))&&device_memory_acquire(&pool,99,sizeof(dma),&lease,&extent));
     reg[0]=0x01100040;reg[1]=(1u<<24)|(1u<<8)|3;reg[4]=(0x20u<<16)|1|4|8;reg[5]=0x2000;reg[6]=0x1000;
+    if(segments){
+        reg[1]=(112u<<24)|(1u<<8)|3;
+        if(strcmp(which,"event-segments-refused"))reg[2]=1u<<4;
+    }
     if(!strcmp(which,"six-records"))reg[1]=(1u<<24)|(1u<<8)|A733_XHCI_DEVICES;
     reg[0x80/4]=0x02000002;reg[0x84/4]=0x20425355;reg[0x88/4]=0x101;reg[0x44/4]=1;reg[0x48/4]=1;
     const struct a733_xhci_ops ops={cn,current,live,rd,wr,wr64,barrier,outside,notice};
     assert(a733_xhci_init(&x,&ops,&pool,&pool,lease,7,now+10000000,now+100000000));
+    if(!strcmp(which,"event-segments-refused")){retained();return;}
     if(!strcmp(which,"full-speed"))model_speed=1;
     UNTIL(portsc_reads&&(portsc&BIT(9)));step();attach(1);enumerate(1);
 }
@@ -234,10 +244,33 @@ static void address_reuse(void)
     assert(a733_xhci_dma_release(&x,3,0x81,new_token));
     puts("PASS old lease token remains releasable after logical USB address reuse in another record");
 }
+static void event_segments(void)
+{
+    assert(x.event_segments==2&&reg[0x1028/4]==2);
+    uint64_t second=get64(x.erst+16);
+    unsigned first_count=get32(x.erst+8),second_count=get32(x.erst+24);
+    assert((x.event_pa&65535)==0xf000&&first_count==256);
+    assert(!(second&65535)&&second==x.event_pa+first_count*16);
+    assert(x.event_trbs==first_count+second_count&&second_count>=16);
+    unsigned saw_second=0;
+    for(unsigned i=0;i<x.event_trbs+1;++i){
+        unsigned old=x.event_index;
+        event(34,UINT64_C(1)<<24,1,0,0,0);
+        UNTIL(x.event_index!=old);
+        uint64_t erdp=get64(&reg[0x1038/4]);
+        assert((erdp&~UINT64_C(15))==x.event_pa+16*x.event_index);
+        assert((erdp&7)==(x.event_index>=first_count));
+        saw_second|=(unsigned)(erdp&7);
+    }
+    assert(saw_second);
+    puts("PASS xHCI event segments across 64 KiB with the matching dequeue segment index");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2);init_dma(argv[1]);
-    if(!strcmp(argv[1],"address-reuse"))address_reuse();
+    if(!strcmp(argv[1],"event-segments"))event_segments();
+    else if(!strcmp(argv[1],"event-segments-refused"))assert(x.failed&&!x.publication);
+    else if(!strcmp(argv[1],"address-reuse"))address_reuse();
     else if(!strcmp(argv[1],"irq-dma"))irq_dma();
     else if(!strcmp(argv[1],"legacy-iso"))legacy_iso();
     else if(!strcmp(argv[1],"six-records"))six_records();

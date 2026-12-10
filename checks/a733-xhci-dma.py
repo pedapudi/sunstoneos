@@ -8,7 +8,7 @@ import subprocess
 from harness import CLANG, SANITIZE, environment
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = ['echo', 'detach', 'generation', 'iso', 'iso-detach', 'full-speed', 'control-stall', 'interrupt-out', 'six-records', 'irq-dma', 'address-reuse']
+CASES = ['echo', 'detach', 'generation', 'iso', 'iso-detach', 'full-speed', 'control-stall', 'interrupt-out', 'six-records', 'irq-dma', 'address-reuse', 'event-segments', 'event-segments-refused']
 
 
 def main():

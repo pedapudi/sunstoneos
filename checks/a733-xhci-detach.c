@@ -50,7 +50,11 @@ static uint32_t get32(const void *v){const uint8_t *p=v;return p[0]|(uint32_t)p[
 static void put32(void *v,uint32_t n){uint8_t *p=v;for(unsigned i=0;i<4;++i)p[i]=(uint8_t)(n>>(8*i));}
 static uint64_t get64(const void *v){return get32(v)|(uint64_t)get32((const uint8_t *)v+4)<<32;}
 static void put64(void *v,uint64_t n){put32(v,(uint32_t)n);put32((uint8_t *)v+4,(uint32_t)(n>>32));}
-static uint8_t *cpu(uint64_t pa){assert(pa>=PHYS&&pa<PHYS+sizeof(dma));return dma+(pa-PHYS);}
+static uint8_t *cpu(uint64_t pa)
+{
+    const uint64_t base=x.extent.physical;
+    assert(pa>=base&&pa-base<sizeof(dma));return dma+(pa-base);
+}
 static int zero(const void *p,size_t n){const uint8_t *b=p;for(size_t i=0;i<n;++i)if(b[i])return 0;return 1;}
 static int cn(void *c,uint64_t *v){(void)c;*v=now;return 1;}
 static int current(void *c){(void)c;return 1;}
