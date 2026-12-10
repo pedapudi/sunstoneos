@@ -158,6 +158,9 @@ static struct net_sock *sock_new(struct net *n, enum sock_kind kind)
 static void sock_free(struct net_sock *s)
 {
     struct net *n = s->net;
+#ifdef SUNSTONE_SYSINFO_NET
+    if (s->obs.object) ss_obs_retire(&s->obs);
+#endif
     if (s->all_prev)
         s->all_prev->all_next = s->all_next;
     else
@@ -298,6 +301,8 @@ void net_resolve(struct net *n, const char *name, void (*done)(void *ctx, uint32
     n->now = now;
     net_lwip_resolve(n, name, done, ctx);
 }
+
+uint32_t net_gateway(const struct net *n) { return n->gw; }
 
 void net_stats(const struct net *n, struct net_stats *out) { *out = n->stats; }
 
@@ -474,6 +479,7 @@ static void output(struct net *n, uint64_t now)
         long len = flow_frame(n, s, f, now);
         if (len > 0) {
             d->ops->tx_commit(d->ctx, (size_t)len, s->prio);
+            n->stats.tx_bytes += (size_t)len;
             s->deficit -= (int32_t)len;
             room--, sent++;
             continue;
@@ -547,6 +553,7 @@ void net_rx(struct net *n, const uint8_t *f, size_t len, uint64_t now)
 {
     n->now = now;
     n->stats.rx_frames++;
+    n->stats.rx_bytes += len;
     if (len < ETH)
         return;
     uint16_t type = rd16(f + 12);
@@ -646,6 +653,9 @@ static void sock_publish(struct net_sock *s)
     } else if (s->kind == SK_TCP && s->freed_conn && !(k->status & (SS_ST_EOF | SS_ST_ERROR))) {
         k->status |= SS_ST_ERROR | (uint32_t)STCP_ERR_ABORTED << SS_ST_ERROR_SHIFT;
     }
+#ifdef SUNSTONE_SYSINFO_NET
+    os_observe_socket(&s->obs, s->kind == SK_UDP, s->kind == SK_LISTEN, s->c, s->net->now);
+#endif
     if (ss_kernel_publish(k) && s->net->env.wake_app)
         s->net->env.wake_app(s->net->env.ctx, s);
 }
