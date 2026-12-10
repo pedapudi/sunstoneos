@@ -527,3 +527,20 @@
  
  bool pvr_winsys_helper_winsys_heap_finish(struct pvr_winsys_heap *const heap)
  {
+--- a/include/drm-uapi/drm_fourcc.h
++++ b/include/drm-uapi/drm_fourcc.h
+@@ -24,7 +24,14 @@
+ #ifndef DRM_FOURCC_H
+ #define DRM_FOURCC_H
+ 
++#ifdef HAVE_SUNSTONEOS
++/* This header describes formats. On SunstoneOS it needs no DRM device API. */
++#include <stdint.h>
++typedef uint32_t __u32;
++typedef uint64_t __u64;
++#else
+ #include "drm.h"
++#endif
+ 
+ #if defined(__cplusplus)
+ extern "C" {
