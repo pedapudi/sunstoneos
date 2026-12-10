@@ -155,6 +155,8 @@ def check(args):
     assert field['bytes'] == frames['large']
     fixed = run('fixed', 'fixed_entry')
     assert fixed['bytes'] == 48 and fixed['path'][-1] == ['assembly_frame', 48]
+    run('omitted-linked-callback', 'fixed_entry', {'fixed_entry': {'0x8': []}},
+        error='specified targets omit linked target')
     run('missing-targets', 'entry', error='unresolved blr')
     run('stale-site', 'entry', {'apply': {site: targets, '0x0': targets}}, error='no indirect transfer')
     run('bad-field', 'entry', {'apply': {site: [{'table': 'callbacks', 'offset': 16}]}},

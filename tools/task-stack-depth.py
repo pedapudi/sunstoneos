@@ -18,6 +18,8 @@ A pointer field with "nullable": true can be zero at an indirect call. A table
 can name a DWARF "field" instead of a byte offset, or use "array": true to read
 all of its pointer entries. The specification must enumerate every installed
 target at sites where the instructions cannot prove an immutable target.
+An empty target list records a site whose registration path installs no callback.
+An omitted site still requires a linked target.
 For routines without compiler records the tool walks their instructions and
 requires a consistent, constant stack displacement on each control-flow path.
 An unknown frame, unresolved transfer or recursion prevents writing sizes.
@@ -473,7 +475,7 @@ def graph(image, roots, specification):
             else:
                 options = indirect.pop(insn.address - address, None)
                 proved = inferred.get(insn.address)
-                if options:
+                if options is not None:
                     try:
                         targets = [callee for target in options for callee in image.targets(target, optional=True)]
                     except StackError as error:
