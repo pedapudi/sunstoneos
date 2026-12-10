@@ -739,9 +739,12 @@ uint64_t net_pass(struct net *n, uint64_t now)
 
 static uint32_t ring_size(uint32_t asked) { return asked ? asked : DEFAULT_RING; }
 
+static const struct net_sock_opts default_opts; /* What a NULL opts means: every field's default. */
+
 struct net_sock *net_tcp_connect(struct net *n, uint32_t addr, uint16_t port, const struct net_sock_opts *o,
                                  uint64_t now)
 {
+    o = o ? o : &default_opts;
     if (!n->addr)
         return NULL;
     struct stcp_open so = {.local_addr = n->addr, .remote_addr = addr, .remote_port = port,
@@ -780,6 +783,7 @@ struct net_sock *net_tcp_connect(struct net *n, uint32_t addr, uint16_t port, co
 
 struct net_sock *net_tcp_listen(struct net *n, uint16_t port, const struct net_sock_opts *o, unsigned backlog)
 {
+    o = o ? o : &default_opts;
     struct stcp_open so = {.local_port = port, .tx_size = ring_size(o->tx_size), .rx_size = ring_size(o->rx_size),
                            .mtu = n->dev->mtu, .nodelay = o->nodelay, .keepalive = o->keepalive};
     struct net_sock *s = sock_new(n, SK_LISTEN);
@@ -812,6 +816,7 @@ struct net_sock *net_tcp_accept(struct net_sock *l)
 
 struct net_sock *net_udp_open(struct net *n, uint16_t port, const struct net_sock_opts *o)
 {
+    o = o ? o : &default_opts;
     struct net_sock *s = sock_new(n, SK_UDP);
     if (!s)
         return NULL;

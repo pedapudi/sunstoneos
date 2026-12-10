@@ -87,7 +87,8 @@ uint64_t net_pass(struct net *n, uint64_t now);
 /* From any thread: the application published on s while the task's flag was set (sockring.h rule 3). */
 void net_notify(struct net *n, struct net_sock *s);
 
-/* Sockets, opened and closed in the task's context, which runs a pass afterwards to send what they produced. */
+/* Sockets, opened and closed in the task's context, which runs a pass afterwards to send what they produced. A NULL
+ * opts takes every default. */
 struct net_sock_opts {
     uint32_t tx_size, rx_size;  /* Ring sizes (SO_SNDBUF, SO_RCVBUF); 0 for 1 MiB. */
     uint8_t priority;           /* SO_PRIORITY, 0 to 7: strict priority between levels. */
