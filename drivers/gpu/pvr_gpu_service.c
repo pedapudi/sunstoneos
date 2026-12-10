@@ -31,7 +31,7 @@
 #pragma weak pvr_compute_queue_reopen
 #pragma weak pvr_compute_queue_wake
 #pragma weak pvr_compute_queue_recovered
-#pragma weak a733_gpu_render_objects
+#pragma weak a733_gpu_render_reset_stopped
 #pragma weak a733_gpu_render_begin
 #pragma weak a733_gpu_render_poll
 #pragma weak a733_gpu_render_event
@@ -577,12 +577,6 @@ static int prepare(struct pvr_gpu_service *s)
         if (n!=PVR_COMPUTE_QUEUE_OBJECTS) { fail(s,PVR_GPU_SERVICE_PREPARATION); return 0; }
         objects+=n;
     }
-    if (c->render_queue) {
-        if (a733_gpu_render_objects(c->render_queue,s->mappings+objects,PVR_MIPS_MAX_OBJECTS-objects)!=1) {
-            fail(s,PVR_GPU_SERVICE_PREPARATION); return 0;
-        }
-        ++objects;
-    }
     if (c->graphics) {
         _Static_assert(PVR_FW_RESOURCE_COUNT + PVR_COMPUTE_SERVICE_OBJECTS + 2 <= PVR_MIPS_MAX_OBJECTS,
                        "combined firmware object capacity");
@@ -948,7 +942,8 @@ static void advance_locked(struct pvr_gpu_service *s)
             fail(s,PVR_GPU_SERVICE_STOP); return;
         }
         s->deadline=s->recovery_ready_deadline;
-        if (pvr_compute_queue_reopen(s->config.compute_queue)!=1) {
+        if ((s->config.render_queue && !a733_gpu_render_reset_stopped(s->config.render_queue)) ||
+            pvr_compute_queue_reopen(s->config.compute_queue)!=1) {
             fail(s,PVR_GPU_SERVICE_PREPARATION); return;
         }
         ++s->epoch;
@@ -1096,7 +1091,9 @@ static int close_ready(const struct pvr_gpu_service *s)
         atomic_load_explicit(&r->texture_state,memory_order_acquire) ||
         atomic_load_explicit(&r->texture_output_state,memory_order_acquire) ||
         r->texture_draft || r->texture_preparing))return 0;
-    if (s->config.render_queue && a733_gpu_render_active(s->config.render_queue)) return 0;
+    const struct a733_gpu_render *render = s->config.render_queue;
+    if (render && (atomic_load_explicit(&render->state, memory_order_acquire) != A733_GPU_RENDER_IDLE ||
+        atomic_load_explicit(&render->targets_live, memory_order_acquire))) return 0;
     struct pvr_compute_queue *q=s->config.compute_queue;
     return !q || (q->phase==PVR_COMPUTE_QUEUE_READY && !q->owed &&
         !atomic_load(&q->lost) && pvr_compute_queue_clients_idle(q));
@@ -1294,9 +1291,7 @@ static uint64_t progress(const struct pvr_gpu_service *s)
         r ? r->fragment.phase : 0, r ? r->fragment.index : 0, r ? r->fragment.cursor : 0,
         s->config.compute_queue ? pvr_compute_queue_progress(s->config.compute_queue) : 0,
         s->config.render_queue ? s->config.render_queue->phase : 0,
-        s->config.render_queue ? s->config.render_queue->copied + s->config.render_queue->cleaned : 0,
-        s->config.render_queue ? s->config.render_queue->vm.cursor : 0,
-        s->config.render_queue ? s->config.render_queue->geometry.write + s->config.render_queue->fragment.write : 0};
+        s->config.render_queue ? s->config.render_queue->copied + s->config.render_queue->cleaned : 0};
     uint64_t hash = UINT64_C(0xcbf29ce484222325);
     for (unsigned i = 0; i < sizeof(values) / sizeof(*values); ++i)
         hash = (hash ^ values[i]) * UINT64_C(0x100000001b3);

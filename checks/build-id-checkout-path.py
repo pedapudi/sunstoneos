@@ -24,8 +24,7 @@ import harness  # noqa: E402  (enforces assertions before any decision)
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['cmake', 'CMakeLists.txt']
 GATE_RUNS = [['--output', '{output}']]
-OPTIONS = ['-DPython3_EXECUTABLE=' + sys.executable, '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DMIMUS_DIR=', '-DSUNSTONE_A733_OS=ON',
-           '-DSUNSTONE_PARTITIONED_SCHEDULER=ON']
+OPTIONS = ['-DPython3_EXECUTABLE=' + sys.executable, '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DMIMUS_DIR=', '-DSUNSTONE_A733_OS=ON']
 MINIMUM_IDS = 8
 
 

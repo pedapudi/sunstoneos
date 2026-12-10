@@ -98,7 +98,7 @@ PROSE_CHECKS = {
 }
 # Pure-host checks that run QEMU or time a result. The gate runs them one at a time,
 # after the parallel group, so that other checks do not distort their deadlines.
-SERIAL_CHECKS = frozenset({'cpu-pmu-smp.py', 'smp-port-cost.py', 'pcie-qemu.py', 'npu-runtime-bounds.py'})
+SERIAL_CHECKS = frozenset({'cpu-pmu-smp.py', 'pcie-qemu.py', 'npu-runtime-bounds.py'})
 # Top-level ~/.cache/sunstoneos area named by a path literal or by a CACHE/cache variable.
 CACHE_AREA = re.compile(r"""(?:\.cache/sunstoneos['"]?\s*/\s*['"]?|\b(?i:cache)\s*/\s*['"])([a-z][a-z0-9-]*)""")
 SIBLING = re.compile(r"""with_name\(\s*['"]([\w.-]+\.py)['"]|['"]checks/([\w.-]+\.py)['"]""")
