@@ -38,41 +38,27 @@ def command_callbacks(image, field):
 SOCKET_ATTACH = r'\bss_sock_attach\((?:[^,]*,){4}\s*(\w+)\s*,'
 REGISTRATIONS = {
     'ssh_server_create': {'apps/os/ssh.c': r'\bssh_server_create\(&os_ssh_environment,\s*&config\)'},
-    'umem_init': {'apps/os/large.c': r'\bumem_init\(&ledger,\s*&umem_boot_hooks,'},
-    'umem_policy_init': {'apps/os/large.c': r'\bumem_policy_init\(&policy_map,\s*&umem_cpu_el1,'},
     'ss_sock_attach': {'apps/os/ssh.c': SOCKET_ATTACH, 'apps/board/radio.c': SOCKET_ATTACH},
     'net_create': {'drivers/net/aic8800_netdev.c': r'\bnet_create\(&env,\s*&n->dev,'},
 }
 
 
-# The linked OS has one ledger and installs both tables in ledger_prepare
-# (apps/os/large.c). The host harnesses use other tables and their own images.
 CALLBACK_SOURCES = {
     'network/ssh/ssh_transport.c': ('os_ssh_environment@ssh.c', r'(?:env->|->env\.)(\w+)\s*\('),
     'network/ssh/ssh_auth.c': ('os_ssh_environment@ssh.c', r'(?:env->|->env\.)(\w+)\s*\('),
     'network/ssh/ssh_channel.c': ('os_ssh_environment@ssh.c', r'->env\.(\w+)\s*\('),
-    'kernel/umem/umem.c': ('umem_boot_hooks@large.c', r'->hooks\.(\w+)\s*\('),
-    'kernel/umem/umem_policy.c': ('umem_cpu_el1', r'->cpu\.(\w+)\s*\('),
-    'kernel/appmem/app_region.c': ('umem_cpu_el1', r'\bcpu->(\w+)\s*\('),
-    'apps/os/large.c': ('umem_cpu_el1', r'\bumem_cpu_el1\.(\w+)\s*\('),
     'network/sockring.c': (None, r'->(kernel_call)\s*\('),
     'network/net.c': (None, r'->env\.(wake_task)\s*\('),
 }
 
 
-def source_targets(image, function, source, line, dynamic):
+def source_targets(image, source, line, dynamic):
     table, pattern = CALLBACK_SOURCES[source]
     fields = set(re.findall(pattern, line))
     if source == 'network/ssh/ssh_channel.c' and not fields:
         operations = set(re.findall(r'(?:->|\.)def->(step|stop)\s*\(', line))
         if len(operations) == 1:
             return command_callbacks(image, next(iter(operations)))
-    if function.name == 'umem_free' and source == 'kernel/umem/umem.c' and not fields:
-        operations = set(re.findall(r'\.ops->(unmap|flush)\s*\(', line))
-        if len(operations) == 1:
-            # umem_free refuses every mapping that is not CPU-owned before
-            # invoking either operation. The OS installs just one CPU table.
-            return [member('space_ops@large.c', next(iter(operations)))]
     if len(fields) != 1:
         return None
     if not table:
@@ -133,7 +119,7 @@ def add_providers(image, spec, source_root=ROOT):
                'network/net.c': [image.label(image.target(wake + '@' + Path(netdev).name)) for wake in sorted(wakes)]}
     maps = spec.setdefault('indirect', {})
     for function, address, statement in indirect:
-        targets = source_targets(image, function, *statement, dynamic)
+        targets = source_targets(image, *statement, dynamic)
         if targets:
             site = hex(address - function.address)
             old = maps.setdefault(function.label(), {}).setdefault(site, targets)
