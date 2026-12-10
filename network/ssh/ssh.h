@@ -40,6 +40,7 @@ struct ssh_pipe *ssh_cmd_pipe(const struct ssh_cmd *, bool output);
 void ssh_cmd_require_pipe(struct ssh_cmd *, bool output, size_t bytes);
 struct ssh_pipe *ssh_pipe_open(struct ssh_server *, size_t bytes);
 void ssh_pipe_end(struct ssh_pipe *, bool output);
+uint64_t ssh_pipe_index(const struct ssh_pipe *, bool output);
 size_t ssh_pipe_capacity(const struct ssh_pipe *);
 size_t ssh_pipe_available(const struct ssh_pipe *, bool output);
 size_t ssh_pipe_read(struct ssh_pipe *, void *data, size_t bytes);

@@ -54,10 +54,14 @@ void ssh_pipe_release(struct ssh_pipe *p)
 
 size_t ssh_pipe_capacity(const struct ssh_pipe *p) { return p->capacity; }
 
+uint64_t ssh_pipe_index(const struct ssh_pipe *p, bool output)
+{
+    return atomic_load_explicit(output ? &p->write.index : &p->read.index, memory_order_acquire);
+}
+
 static uint64_t occupied(const struct ssh_pipe *p)
 {
-    return atomic_load_explicit(&p->write.index, memory_order_acquire)
-         - atomic_load_explicit(&p->read.index, memory_order_acquire);
+    return ssh_pipe_index(p, true) - ssh_pipe_index(p, false);
 }
 
 size_t ssh_pipe_available(const struct ssh_pipe *p, bool output)
