@@ -1,7 +1,8 @@
 # Bluetooth LE application interface
 
-Status: **design, approved**; step 1 (central role) board-qualified in run
-`1796919001405714410-6eddf6f0`; steps 2 and 3 to come. The calls below replace the bring-up's
+The central role is board-qualified in run `1796919001405714410-6eddf6f0`.
+The peripheral role is implemented and host-tested. Security and bonds remain
+open. The calls below replace the bring-up's
 `ss_bluetooth_scan`, `ss_bluetooth_report`, `ss_bluetooth_connect` and
 `ss_bluetooth_att_request` ([bluetooth-bringup.md](bluetooth-bringup.md) has
 their board runs); the bring-up's duplicate filter is the scan's unique-report
@@ -124,9 +125,10 @@ SS_BLE_DECLARE(SS_BLE_CENTRAL, 2, 64, 256, 247);
   attribute value, 512 bytes (Vol 3 Part F 3.2.9), in any ATT PDU; Linux uses
   the same limit (`BT_ATT_MAX_LE_MTU`).
 
-Steps 2 and 3 add the server table, the IO capability and bonding to the same
-declaration. A connection beyond the controller's own limit fails with the
-controller's status (0x09, Connection Limit Exceeded).
+`SS_BLE_DECLARE_SERVER` adds the server table to the same declaration. A
+connection beyond the controller's own limit fails with status 0x09
+(Connection Limit Exceeded). Security will add the IO capability and bonding
+to the declaration.
 
 ## Central
 
@@ -173,8 +175,11 @@ parameters, advertising data, scan response data and enable, in that order
 `ADV_STARTED` and termination in `ADV_DONE`. A connectable advertisement
 reserves a link until it stops or an incoming connection consumes it.
 Connection Complete identifies the peripheral role and implicitly disables
-legacy advertising (§7.7.65.1 and §7.8.9). The application can then advertise
-again. Zephyr v4.2.1 uses the same commands in
+legacy advertising (§7.7.65.1 and §7.8.9). The owner also issues an idempotent
+disable before releasing the procedure. A late event from an earlier procedure
+carries no advertising set identifier. If no link is reserved, the owner
+disconnects that handle. The application can advertise again after
+`ADV_DONE`. Zephyr v4.2.1 uses the same commands in
 [`le_adv_start_legacy`](https://github.com/zephyrproject-rtos/zephyr/blob/v4.2.1/subsys/bluetooth/host/adv.c)
 and supports automatic resumption. SunstoneOS exposes one explicit procedure
 at a time and serializes advertising, scanning and initiation.
@@ -199,7 +204,8 @@ access callback. The radio owner serves SunstoneOS stored values directly.
 A peer write queues `WRITTEN`.
 Deferred values send `READ_REQUEST` or `WRITE_REQUEST` with a reply token
 and offset. `ss_ble_gatt_reply` completes the request within the 30 s ATT
-transaction timeout (Vol 3 Part F §3.3.3). Deferred writes use Write Request.
+transaction timeout (Vol 3 Part F §3.3.3). `REPLIED` marks the queued
+response. Deferred writes use Write Request.
 The link retains a request when the event ring is full. Write Commands can
 be dropped and counted under the receive-store policy above.
 
