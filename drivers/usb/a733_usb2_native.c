@@ -222,9 +222,16 @@ int a733_usb2_native_init(struct a733_usb2_native *n,const struct a733_usb2_plat
         device_memory_retain(pool,n->parent);return 0;}
     n->initialized=1;return 1;
 }
+#ifdef SUNSTONE_SYSINFO
+/* The TinyUSB object library may also be replaced by a fixture adapter. */
+extern void a733_usb2_host_forget_observations(struct a733_usb2_native *) __attribute__((weak));
+#endif
 void a733_usb2_native_lost(struct a733_usb2_native *n)
 {
     if(!current(n))return;n->failed=1;
+#ifdef SUNSTONE_SYSINFO
+    if(a733_usb2_host_forget_observations)a733_usb2_host_forget_observations(n);
+#endif
     if(n->core_started)a733_xhci_lost(&n->core);
     a733_usb2_platform_lost(&n->platform);n->read_failed=1;
 }
@@ -234,6 +241,9 @@ int a733_usb2_native_halt(struct a733_usb2_native *n,uint64_t deadline)
     if(n->stop_phase>=2)return 1;
     if(!n->stop_phase){
         n->stop_phase=1;n->stop_deadline=deadline;
+#ifdef SUNSTONE_SYSINFO
+        if(a733_usb2_host_forget_observations)a733_usb2_host_forget_observations(n);
+#endif
         n->read_failed=1;n->mounted=0;
     }
     if(deadline<n->stop_deadline)n->stop_deadline=deadline;

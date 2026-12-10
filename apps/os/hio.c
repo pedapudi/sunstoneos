@@ -10,6 +10,10 @@
  * A pin is held by this service from open until close, and never touched otherwise. The pad is restored to the state it
  * inherited at close (the pin manager's release). PWM0 is held as a whole while any channel is open (the clock lease reserves
  * the controller), and returned to the gate and reset state it had when the last channel closes. */
+#ifdef SUNSTONE_SYSINFO
+#include "os_obs_devices.h"
+#include <stdio.h>
+#endif
 #include "os.h"
 #include "application.h"
 #include "../board/application.h"
@@ -63,6 +67,9 @@ enum fault_step { F_NONE, F_MEMORY=1, F_PINS, F_CLOCK, F_GATE, F_CONTROLLER, F_P
                   F_CLOSE_PWM, F_IRQ, F_PULL };
 
 struct slot {
+#ifdef SUNSTONE_SYSINFO
+    struct os_obs_device obs;
+#endif
     const struct sunstone_header_pin *pin;
     atomic_uint phase;
     struct a733_pin_lease_banked lease;
@@ -507,12 +514,34 @@ static int run_command(void)
     default:return -1;
     }
 }
+#ifdef SUNSTONE_SYSINFO
+static void observe_slot(unsigned i)
+{
+    if(i>=slot_count)return;
+    struct slot *s=&slots[i];
+    unsigned phase=atomic_load_explicit(&s->phase,memory_order_acquire);
+    os_obs_device_state(&s->obs,phase==PWM_OPEN?GPIO_OPEN:phase,phase==FAULT?s->fault:0,phase==FAULT?s->fault_detail:0);
+}
+int os_hio_obs_start(void)
+{
+    const struct sunstone_board_description *board=sunstone_board_orangepi_zero3w();
+    for(unsigned i=0;i<slot_count;++i){
+        char name[sizeof("header-4294967295")];
+        snprintf(name,sizeof(name),"header-%u",(unsigned)board->header_pins[i].header);
+        if(!os_obs_device_register(&slots[i].obs,name,OS_OBS_HEADER,owner && slots[i].pin,1))return 0;
+    }
+    return 1;
+}
+#endif
 static void owner_body(void)
 {
     for(;;){
         const int quit=atomic_load_explicit(&quiesce_wanted,memory_order_acquire);
         if(atomic_load_explicit(&command_state,memory_order_acquire)==CMD_SUBMITTED){
             command.result=run_command();
+#ifdef SUNSTONE_SYSINFO
+            observe_slot(command.slot);
+#endif
             atomic_store_explicit(&command_state,CMD_DONE,memory_order_release);
             notify(command.slot<SLOTS?&slots[command.slot]:NULL);
         }
@@ -522,6 +551,9 @@ static void owner_body(void)
                 struct slot *s=&slots[i];
                 const unsigned phase=atomic_load_explicit(&s->phase,memory_order_acquire);
                 if(phase==GPIO_OPEN)close_gpio(s);else if(phase==PWM_OPEN)close_pwm(s);
+#ifdef SUNSTONE_SYSINFO
+                observe_slot(i);
+#endif
                 if(atomic_load_explicit(&s->phase,memory_order_acquire)!=CLOSED)all=0;
             }
             if(all)atomic_store_explicit(&quiesced,1,memory_order_release);
