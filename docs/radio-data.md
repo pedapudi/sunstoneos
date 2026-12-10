@@ -48,21 +48,27 @@ A record must request upload and belong to the station's interface. Management (
 
 A record whose hardware flags request host reordering is delivered in the order it arrives; there is no per-TID reorder buffer. Such records are MPDUs sent under a block-acknowledgement agreement: the access point retransmits a lost MPDU after later ones of the same TID have arrived. The reference driver holds later MPDUs until the gap fills or 50 ms pass. Delivering in arrival order gives each packet to the stack at once, so a loss delays only the lost packet; TCP and the applications above it accept reordered packets.
 
-In the download, the segments the peer retransmits were never sent by the access point. Runs 1796863485512209334-8d7fa054 and 1796863542882947568-3325e541 recorded every received data frame of the download. Each record held the frame's 802.11 sequence number, its Retry bit, and its TCP sequence number. Run 8d7fa054 used the build before in-place register reads, and run 3325e541 the build with them. In both runs, every segment filled in late arrived with a new 802.11 sequence number. The 802.11 sequence numbers ran without a skip across about 1,600 frames in each run. No frame carried the Retry bit, so the chip acknowledged every MPDU the first time.
+The download's rate is set by random loss upstream of the board. The peer (`tools/lan_peer.py`) runs on a host that reaches the same access point over Wi-Fi, and sends to the board for 6 s with Linux's default congestion control. In steady state, after the first second, the download runs at 31 to 39 Mbit/s with about 6 to 7 loss events a second. A loss event is a burst of retransmissions more than 20 ms from the last. Nothing is dropped on the sending host: its interface's TX drops and its station's failed transmissions stay at zero in every run.
 
-| Build | Peer retransmissions | Original never sent by the access point | Board already had the segment | Dropped in the chip |
+The losses do not depend on the board's receive window or on load. Run 1796877993014748514-7f921c2e (A) used the board's receive window of 1,148 segments. Run 1796878046573685961-6b9d149d (B), straight after it, capped the window at 24 segments, a measurement build only. The cap is 35 Mbit/s times the smallest smoothed TCP round trip measured to the board, 4.9 ms (15 segments of 1,448 bytes), plus 9 segments the board holds unacknowledged: one received read of 5 segments and about 4 segments per acknowledgement. The peer sampled its TCP state every 10 ms; the values are from the last sample before each loss event.
+
+| Run | Rate after the first second | Loss events a second | Congestion window before a loss, median (range) | Segments in flight before a loss, median (range) | Smoothed round trip before a loss, median |
+| --- | --- | --- | --- | --- | --- |
+| A, window 1,148 segments | 39.4 Mbit/s | 6.4 | 29 (10 to 46) | 30 (3 to 62) | 7.6 ms |
+| B, window 24 segments | 26.0 Mbit/s | 7.1 | 22 (7 to 28) | 24 (14 to 24) | 8.3 ms |
+
+B never had more than 24 segments in flight, so the queue its sender could build was at most about 9 segments, yet it lost as often as A. In A, losses came with as few as 3 segments in flight.
+
+A sender that halves its window on each loss reaches about 1.22 × MSS / (RTT × √p) (Mathis et al., 1997). In A, 39.4 Mbit/s is 3,400 segments a second, so 6.4 loss events a second is a loss probability p of 0.19%. With a smoothed round trip of 7.2 ms the formula gives 1.22 × 11,584 bits / (7.2 ms × √0.0019) = 45 Mbit/s, close to the 39.4 measured. The board's acknowledgement timing does not change it either. In runs 1796874321663425969-ee5654eb and 1796874617198729019-d6af0e3f a measurement build read every received record from the card before writing a queued acknowledgement, and in runs 1796874273439020146-c4871766 and 1796874569203087640-c92b0281, interleaved with them, the transport wrote it between reads as it does now; all four downloaded at 33 to 39 Mbit/s with 5.7 to 7.4 loss events a second.
+
+The lost segments were never sent to the board. Runs 1796863485512209334-8d7fa054 and 1796863542882947568-3325e541 recorded every received data frame of a download: its 802.11 sequence number, its Retry bit and its TCP sequence number. Every segment filled in late arrived with a new 802.11 sequence number, the 802.11 sequence numbers ran without a skip across about 1,600 frames in each run, and no frame carried the Retry bit.
+
+| Run | Peer retransmissions | Original never sent by the access point | Board already had the segment | Dropped in the chip |
 | --- | --- | --- | --- | --- |
-| Before in-place reads (8d7fa054) | 41 | 33 | 1 | 0 |
-| With in-place reads (3325e541) | 79 | 74 | 4 | 0 |
+| 8d7fa054 | 41 | 33 | 1 | 0 |
+| 3325e541 | 79 | 74 | 4 | 0 |
 
-The peer recovered by fast retransmit every time, 8 and 32 times, with no retransmission timeout. Both of these runs downloaded at about 16 Mbit/s, so the instrumentation itself, or the peer's 0.5 ms sampling of its TCP state, slowed the download. Open: without that instrumentation, the build with in-place register reads downloads at 12 to 30 Mbit/s in four runs:
-
-- 1796859945196202895-83abccf1;
-- 1796862283390436814-e25d5054;
-- 1796862621601086369-27b58f67;
-- 1796863895209127934-a3eb31cb.
-
-The build before them reached 54 Mbit/s in run 1796862570435980401-6e90e06a, and its parent reached 66 Mbit/s in run 1796856392531798646-cd122e86. The losses happen before the access point sends. The build with in-place reads has about twice as many of them, and the board's acknowledgement timing is the only difference on the download path.
+A 4 MiB download, as the peer sent before, lasts 0.2 to 1.4 s, inside the sender's slow start, so its rate follows the moment of the first loss: the same transport downloaded at 19.6 Mbit/s in run 1796863895209127934-a3eb31cb and at 154.6 Mbit/s in run 1796873850490959284-57d2c5db. Short downloads do not compare builds.
 
 An aggregate MSDU (A-MSDU) is recognized, as in the reference SDIO receive path, by the A-MSDU bit in the QoS control field; the hardware A-MSDU flag is not used. Each subframe carries a destination address, a source address, a big-endian MSDU length and an RFC 1042 SNAP MSDU; every subframe except the last is padded to four bytes. The worker validates every subframe before delivering the first: bounds, SNAP prefix, an ordinary EtherType, an Ethernet size of at most 1,514 bytes and a destination that is the local address or a group address. The destination check also rejects the forged A-MSDU of CVE-2020-24588, in which an attacker sets the A-MSDU bit of an ordinary MSDU: the receiver then reads that MSDU's SNAP header, aa:aa:03:00:00:00, as the first subframe's destination, which is a unicast address other than the local one. Relaxing the destination check would make the receive path vulnerable to that attack again. EAPOL is refused inside an aggregate. A valid aggregate is delivered one subframe at a time as separate Ethernet views of the same held record; each consume replaces the view with the next subframe, and the record is released after the last one. Any invalid subframe leaves the whole record opaque.
 
