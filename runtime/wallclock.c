@@ -1,5 +1,17 @@
 /* The OS's UTC clock (include/wallclock.h) and the POSIX clocks that read it (include/sunstone_time.h). */
-#define _POSIX_C_SOURCE 200809L
+#ifndef SUNSTONE_WALLCLOCK_MODEL
+/* newlib's <time.h> declares clock_gettime, clock_getres and CLOCK_MONOTONIC only where sys/features.h defines the two
+ * POSIX options below, which it does for RTEMS; this file implements them. The OS image's units define them on the
+ * command line (cmake/smp-runtime.cmake); the QEMU checks compile this file without. */
+#ifndef _POSIX_TIMERS
+#define _POSIX_TIMERS 1
+#endif
+#ifndef _POSIX_MONOTONIC_CLOCK
+#define _POSIX_MONOTONIC_CLOCK 200112L
+#endif
+#elif !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L /* glibc's clockid_t under -std=c11 */
+#endif
 #include "../include/wallclock.h"
 
 #include <errno.h>

@@ -128,8 +128,7 @@ unsigned sunstone_deadline_notify_index(void)
     /* An application task, tagged when the application starts, waits on the runtime's index; an OS service task on its own. */
     return xTaskGetApplicationTaskTag(NULL)?SS_NOTIFY_DEADLINE:SS_NOTIFY_OWN;
 }
-/* time: the waiter is in ss_time_wait, which os_time_changed wakes. */
-struct os_waiter { TaskHandle_t task; unsigned gave; struct os_waiter *next; unsigned time; };
+struct os_waiter { TaskHandle_t task; unsigned gave; struct os_waiter *next; };
 static struct os_waiter *waiters;
 /* A wake-up of the main task that finds it with no registered wait is kept here, and the main task's next OS wait
  * consumes it right after it registers, so an event between the caller's test and the registration is not lost. */
@@ -200,12 +199,7 @@ void os_application_usb_changed(void)
 /* A wake-up reaches only a task that has registered its wait (os_wake). An event that happens after the caller tested its
  * condition and before it registered finds no waiter, and the wait would last to its deadline. unless() tests the
  * condition again once the wait is registered: the event is then either seen by that test or delivered to the waiter. */
-static int application_wait_registered(uint64_t until,int (*unless)(void),const uint64_t *generation);
 static int application_wait_until_unless(uint64_t until,int (*unless)(void))
-{return application_wait_registered(until,unless,NULL);}
-/* With generation, the wait is ss_time_wait's: os_time_changed wakes it, and a status generation that already differs
- * ends it before it sleeps. */
-static int application_wait_registered(uint64_t until,int (*unless)(void),const uint64_t *generation)
 {
     if(xTaskGetCurrentTaskHandle()==main_task){
         uint64_t limit=board.session.deadline_us;
@@ -214,34 +208,54 @@ static int application_wait_registered(uint64_t until,int (*unless)(void),const 
         if(health>limit)health=limit;
         if(!board_service_blocked_until(OS_SERVICE_APPLICATION,health))return SUNSTONE_DEADLINE_ERROR;
     }
-    struct os_waiter self={xTaskGetCurrentTaskHandle(),0,NULL,generation!=NULL};
+    struct os_waiter self={xTaskGetCurrentTaskHandle(),0,NULL};
     os_wait_begin(&self);
     const int kept=xTaskGetCurrentTaskHandle()==main_task&&atomic_exchange_explicit(&main_wake_pending,0,memory_order_acq_rel);
-    struct ss_time_status time;
-    if(generation)ss_time_status(&time);
-    const int result=kept||(unless&&unless())||(generation&&time.generation!=*generation)?0:
-        sunstone_deadline_wait_until(until);
+    const int result=kept||(unless&&unless())?0:sunstone_deadline_wait_until(until);
     os_wait_end(&self);
     return result;
 }
 static int application_wait_until(uint64_t until){return application_wait_until_unless(until,NULL);}
-/* The wall clock's update (include/wallclock.h), from the network task: every task in ss_time_wait wakes. */
+/* Tasks in ss_time_wait. os_time_changed marks every record and wakes its task; the wait's unless() reads the calling
+ * task's mark once its OS wait is registered, so an update between the generation test and that registration either
+ * marks the record before unless() reads it or finds the task registered and wakes it. */
+struct time_waiter { TaskHandle_t task; unsigned changed; struct time_waiter *next; };
+static struct time_waiter *time_waiters;
+static int time_changed(void)
+{
+    const TaskHandle_t self=xTaskGetCurrentTaskHandle();
+    unsigned changed=0;
+    taskENTER_CRITICAL();
+    for(struct time_waiter *w=time_waiters;w;w=w->next)if(w->task==self){changed=w->changed;break;}
+    taskEXIT_CRITICAL();
+    return changed;
+}
+/* The wall clock's update (include/wallclock.h), from the network task after it publishes the new status. */
 void os_time_changed(void)
 {
     taskENTER_CRITICAL();
-    for(struct os_waiter *w=waiters;w;w=w->next)
-        if(w->time){w->gave=1;xTaskNotifyGiveIndexed(w->task,SS_NOTIFY_DEADLINE);}
+    for(struct time_waiter *w=time_waiters;w;w=w->next){w->changed=1;os_wake(w->task);}
     taskEXIT_CRITICAL();
 }
 int ss_time_wait(uint64_t generation,uint64_t until_us)
 {
-    for(;;){
+    struct time_waiter self={xTaskGetCurrentTaskHandle(),0,NULL};
+    /* -1 while waiting; 1 when the status changed, 0 at the deadline. */
+    int result=-1;
+    while(result<0){
+        taskENTER_CRITICAL();
+        self.changed=0;self.next=time_waiters;time_waiters=&self;
+        taskEXIT_CRITICAL();
         struct ss_time_status status;
         ss_time_status(&status);
-        if(status.generation!=generation)return 1;
-        if(wallclock_monotonic_ns()/1000u>=until_us)return 0;
-        if(application_wait_registered(until_us,NULL,&generation)==SUNSTONE_DEADLINE_ERROR)return 0;
+        if(status.generation!=generation)result=1;
+        else if(wallclock_monotonic_ns()/1000u>=until_us)result=0;
+        else if(application_wait_until_unless(until_us,time_changed)==SUNSTONE_DEADLINE_ERROR)result=0;
+        taskENTER_CRITICAL();
+        for(struct time_waiter **w=&time_waiters;*w;w=&(*w)->next)if(*w==&self){*w=self.next;break;}
+        taskEXIT_CRITICAL();
     }
+    return result;
 }
 /* The producer publishes its predicate before os_wake. Registration and the
  * second predicate check in application_wait_until_unless close the race. */

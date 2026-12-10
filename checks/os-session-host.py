@@ -258,7 +258,7 @@ def main():
     refused(lambda: host.session_bytes(prefix, services, upper, 0, host.BIND_SID), 'outside the window')
     cases.append('upper-input-off-block')
     altered = bytearray(wire)
-    struct.pack_into('<I', altered, decoded['offsets'][host.RUN_FACT] - 8, 20)
+    struct.pack_into('<I', altered, decoded['offsets'][host.RUN_FACT] - 8, 29)  # a kind no extent uses
     refused(lambda: host.session_decode(bytes(altered), identity), 'run description')
     cases.append('missing-run-fact')
     # An unknown extension is allowed, but its alignment and uniqueness still apply.
