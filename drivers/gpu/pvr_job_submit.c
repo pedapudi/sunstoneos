@@ -71,7 +71,7 @@ enum pvr_cccb_result pvr_job_kick_render_pair(
     uint64_t now, uint64_t deadline)
 {
     struct stage_commands g = {0}, f = {0};
-    if (!pvr_fw_heap_valid(hwrt, 384, 8) ||
+    if (!pvr_fw_heap_valid(hwrt, 384, 64) ||
         !build(&g, 201, geometry, PVR_JOB_GEOMETRY_BYTES, geometry_stage, NULL) ||
         !build(&f, 204, partial, PVR_JOB_FRAGMENT_BYTES, partial_stage, &geometry_stage->done))
         return PVR_CCCB_INVALID;
@@ -91,7 +91,7 @@ enum pvr_cccb_result pvr_job_kick_fragment(
     const struct pvr_job_stage *stage, uint64_t now, uint64_t deadline)
 {
     struct stage_commands s = {0};
-    if (!pvr_fw_heap_valid(hwrt, 384, 8) ||
+    if (!pvr_fw_heap_valid(hwrt, 384, 64) ||
         !build(&s, 203, fragment, PVR_JOB_FRAGMENT_BYTES, stage, NULL)) return PVR_CCCB_INVALID;
     pvr_put32(fragment + 4, hwrt);
     const uint32_t cleanup = hwrt + 320;
