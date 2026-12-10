@@ -1,23 +1,13 @@
 #!/usr/bin/env python3
-"""The latency cause model's functional result: its cause ping completes, and a broken ping fails the model.
+"""Check that the latency cause ping completes and a planted sequence error is reported.
 
-apps/latency/model.c runs the cacheline ping of apps/latency/cause-ping.c between CPU0 and CPU1 and between CPU0 and CPU6 (256 exchanges
-each, a 250 ms deadline) and asserts that every exchange completed (result.ping.status), then prints "PASS latency cause model". Nothing
-required that line: checks/tick-footprint-budget.py runs the same image to trace the busy ticks and judges only the trace. When that step
-moved to one TCG thread with a fixed icount, the ping began to time out after about 30 exchanges (docs/validation.md, "The cause ping"),
-and the step went on passing.
+The guest's clock follows instructions executed. A model ping yields the
+emulator's vCPU turn when it needs its peer. This lets both exchanges complete
+within the native experiment's 250 ms deadline without reading host time.
 
-The ping is a handshake between cores that run in parallel on hardware. On one TCG thread the cores take turns, each exchange waits for
-the peer's turn, and the 250 ms of guest time runs out; on QEMU's multi-threaded TCG, where the cores run in parallel as on the board,
-it completes in about 2 s of host time. So this check runs the image multi-threaded, as an instrumented hardware-like run:
-  passes   the unmodified image prints "PASS latency cause model" and exits 0;
-  breaks   the image rebuilt with its peer reporting a sequence error after the fourth exchange (the source of apps/latency/cause-ping.c
-           changed in a copy, compiled with the image's own flags and linked with its own link command) must exit non-zero with the failed
-           assertion of the ping status (the line of "configASSERT(result.ping.status == LATENCY_CAUSE_PING_OK)" in model.c).
-Each image runs once. The check holds the timing lock (timing_checks, tools/gate-slots.json), and the image's own bounds cover the
-host it gets there: 193 runs of the cause model made four at once under the timing lock on 2026-11-15, at load averages 11 to 75,
-all passed, with the ping at most 84.9 ms of its 250 ms deadline and the run at most 2.2 s of its 12 s budget. A run that misses
-either bound fails the check.
+The original image must complete both 256-exchange pings and print its PASS
+line. The check then relinks the same image with a peer that reports a sequence
+error after the fourth exchange and requires the guest to report the failure.
 Usage: latency-cause-model.py --build DIR --output DIR
 """
 import argparse
@@ -45,8 +35,8 @@ MUTATION = ("            status = wait_turn(2u * i + 1, deadline);\n            
 
 
 def run_guest(qemu, image, seconds):
-    """The image on QEMU's multi-threaded TCG: the cores run in parallel, as on the board."""
-    command = [str(qemu), '-machine', 'virt,gic-version=3,secure=off,virtualization=off', '-accel', 'tcg,thread=multi', '-cpu', 'cortex-a55',
+    """Run the guest with timer ticks derived from its instructions."""
+    command = [str(qemu), '-machine', 'virt,gic-version=3,secure=off,virtualization=off', *harness.QEMU_DETERMINISTIC, '-cpu', 'cortex-a55',
                '-smp', '8', '-m', '128M', '-nographic', '-monitor', 'none', '-semihosting-config', 'enable=on,target=native',
                '-device', f'loader,file={image},cpu-num=0']
     done = harness.run_qemu(command, seconds)
@@ -70,7 +60,7 @@ def main():
     code, log = run_guest(args.qemu, image, seconds)
     (out / 'qemu-pass.log').write_text(log)
     assert code == 0 and 'PASS latency cause model' in log and 'FAIL' not in log, ('the cause model did not pass', out / 'qemu-pass.log')
-    print('PASS cause ping completes: the model printed its PASS line on the multi-threaded guest')
+    print('PASS cause ping completes: the model printed its PASS line with a fixed instruction clock')
 
     model = (ROOT / 'apps/latency/model.c').read_text()
     needle = 'configASSERT(result.ping.status == LATENCY_CAUSE_PING_OK);'
