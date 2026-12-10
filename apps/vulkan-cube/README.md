@@ -4,8 +4,11 @@ The board and the llvmpipe reference run the same Vulkan draw in `cube.c`.
 They render a cube on a 64 × 64 linear BGRA8 colour attachment with a D16
 depth attachment. Each of the six faces has a single colour. The vertex shader
 takes a column-major matrix in push constants. The 60 matrices rotate the cube
-by 6° per frame about Y and keep a 180°/7 tilt about X. Both drivers receive the
-same matrix bytes and SPIR-V modules.
+by 6° per frame about Y and keep a 180°/7 tilt about X. The projected coordinates
+use the 1/16-pixel grid that PVR advertises (`pvr_physical_device.c:744` in Mesa
+86c7176d). The matrix coefficients and a 1/16-pixel X shift keep projected cube
+edges off pixel centres. Both drivers receive the same matrix bytes and SPIR-V
+modules.
 
 The board links Mesa through `sunstone-mesa-vulkan`. Its application runs on
 core 6, a Cortex-A76. It times the call to `vkCreateGraphicsPipelines` with an

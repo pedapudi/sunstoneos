@@ -20,10 +20,19 @@ def transform(frame):
     # column-major orthographic clip transform, with depth in [0, 1].
     c, s = math.cos(math.tau * frame / FRAMES), math.sin(math.tau * frame / FRAMES)
     a, b = math.cos(math.pi / 7), math.sin(math.pi / 7)
-    return struct.pack('<16f', .5*c, .5*b*s, -.2*a*s, 0,
-                       0, .5*a, .2*b, 0,
-                       .5*s, -.5*b*c, .2*a*c, 0,
-                       0, 0, .5, 1)
+    # Use PVR's four subpixel bits. Even X and odd Y axis coefficients,
+    # with one subpixel X translation, keep cube edges off pixel centres.
+    # The edge equation is odd: its half-direction has even X and odd Y,
+    # and the displacement from an endpoint to a pixel centre has odd X.
+    grid = SIZE * 8
+
+    def snap(value, parity):
+        return (2 * round((value * grid - parity) / 2) + parity) / grid
+
+    return struct.pack('<16f', snap(.5*c, 0), snap(.5*b*s, 1), -.2*a*s, 0,
+                       0, snap(.5*a, 1), .2*b, 0,
+                       snap(.5*s, 0), snap(-.5*b*c, 1), .2*a*c, 0,
+                       1 / grid, 0, .5, 1)
 
 
 def edges(matrix):
@@ -34,7 +43,7 @@ def edges(matrix):
     points = list(itertools.product((-1, 1), repeat=3))
 
     def project(p):
-        return [(sum(m[4*i+j] * p[i] for i in range(3)) + 1) * SIZE / 2 for j in (0, 1)]
+        return [(sum(m[4*i+j] * p[i] for i in range(3)) + m[12+j] + 1) * SIZE / 2 for j in (0, 1)]
 
     mask = bytearray(SIZE * SIZE // 8)
     for p in points:
