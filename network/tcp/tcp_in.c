@@ -184,8 +184,10 @@ static void write_ring(struct stcp_conn *c, uint32_t seq, const uint8_t *data, u
 }
 
 /* RFC 9293 3.10.7.4, step 7: data goes to its place in the ring whether or not it is in order. */
-static void receive_data(struct stcp_conn *c, uint32_t seq, const uint8_t *data, uint32_t n, uint64_t now)
+static void receive_data(struct stcp_conn *c, uint32_t seq, const uint8_t *data, uint32_t n, uint64_t now,
+                         bool pre_copied)
 {
+    uint32_t orig_seq = seq;
     if (SEQ_LT(seq, c->rcv_nxt)) {
         uint32_t d = c->rcv_nxt - seq;
         dsack_note(c, seq, SEQ_MIN(seq + n, c->rcv_nxt));
@@ -207,7 +209,8 @@ static void receive_data(struct stcp_conn *c, uint32_t seq, const uint8_t *data,
     if (n > c->rcv_mss)
         c->rcv_mss = (uint16_t)(n < c->mtu - 40u ? n : c->mtu - 40u);
     if (seq == c->rcv_nxt) {
-        write_ring(c, seq, data, n);
+        if (!pre_copied || seq != orig_seq)
+            write_ring(c, seq, data, n);
         c->rcv_nxt += n;
         bool filled = false;
         while (c->ooo_count && SEQ_LEQ(c->ooo[0].start, c->rcv_nxt)) {
@@ -304,7 +307,7 @@ static void syn_sent(struct stcp_conn *c, const uint8_t *seg, size_t len, const 
     }
     uint32_t hl = (seg[12] >> 4) * 4u;
     if (len > hl)
-        receive_data(c, seq + 1, seg + hl, (uint32_t)(len - hl), now);
+        receive_data(c, seq + 1, seg + hl, (uint32_t)(len - hl), now, false);
     if (flags & TH_FIN) {
         c->fin_received = true;
         c->rcv_fin_seq = seq + 1 + (uint32_t)(len - hl);
@@ -312,7 +315,7 @@ static void syn_sent(struct stcp_conn *c, const uint8_t *seg, size_t len, const 
     }
 }
 
-void stcp_conn_input(struct stcp_conn *c, const uint8_t *seg, size_t len, uint64_t now)
+void stcp_conn_input(struct stcp_conn *c, const uint8_t *seg, size_t len, uint64_t now, bool pre_copied)
 {
     uint8_t flags = seg[13];
     uint32_t seq = rd32(seg + 4), ack = rd32(seg + 8);
@@ -463,7 +466,7 @@ void stcp_conn_input(struct stcp_conn *c, const uint8_t *seg, size_t len, uint64
         break;
     }
     if (datalen && (c->state == STCP_ESTABLISHED || c->state == STCP_FIN_WAIT_1 || c->state == STCP_FIN_WAIT_2))
-        receive_data(c, seq, seg + hl, datalen, now);
+        receive_data(c, seq, seg + hl, datalen, now, pre_copied);
     if (flags & TH_FIN) {
         if (!c->fin_received && (c->state == STCP_ESTABLISHED || c->state == STCP_FIN_WAIT_1 ||
                                  c->state == STCP_FIN_WAIT_2)) {

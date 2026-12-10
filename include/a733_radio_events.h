@@ -13,13 +13,18 @@ struct a733_radio_events {
     struct gicv3_spi irq;
     atomic_uint pending,failed;
     unsigned initialized,started,registered,masked,retired;
-    uint64_t wakes,interrupts,deadline_wakes;
+    /* The core the route names, read at the first begin; the owner runs there (a733_radio_events_begin). */
+    unsigned core;
+    uint64_t wakes,deadline_wakes;
+    _Atomic uint64_t interrupts;
     /* The microsecond clock (sunstone_deadline_now_us) at the first interrupt since the owner last cleared it: the
      * handler sets it only from zero, and the owner exchanges it for zero around its waits. */
     _Atomic uint64_t irq_us;
 };
 int a733_radio_events_init(struct a733_radio_events *,struct a733_radio_platform *,TaskHandle_t);
-/* Owner-only route validation before the platform starts. No route mutation. */
+/* Owner-only route validation before the platform starts. No route mutation. The route must name one core, and the
+ * owner must run on it, so that its handler and its owner share that core's cache (A733_SMP_NETWORK_CORE,
+ * include/a733_smp_placement.h). */
 int a733_radio_events_begin(struct a733_radio_events *);
 void a733_radio_events_irq(struct a733_radio_events *);
 /* Arm/recheck without blocking, for the existing owned socket worker. */

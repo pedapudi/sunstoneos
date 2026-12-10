@@ -26,24 +26,31 @@ int a733_radio_events_init(struct a733_radio_events *e,struct a733_radio_platfor
        !a733_ranges_disjoint(e,sizeof(*e),p,sizeof(*p))||
        xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED||!sunxi_sdio_bind_events(&p->host))return 0;
     e->platform=p;e->owner=owner;e->irq=(struct gicv3_spi){GIC,194};e->masked=1;
-    atomic_init(&e->pending,0);atomic_init(&e->failed,0);
+    atomic_init(&e->pending,0);atomic_init(&e->failed,0);atomic_init(&e->interrupts,0);
     p->interrupt_retire=a733_radio_events_retire;p->interrupt_context=e;
     e->initialized=1;return 1;
 }
 int a733_radio_events_begin(struct a733_radio_events *e)
 {
-    if(!e||!e->initialized||e->owner!=xTaskGetCurrentTaskHandle()||portGET_CORE_ID()!=0||
+    if(!e||!e->initialized||e->owner!=xTaskGetCurrentTaskHandle()||
        e->platform->ops.current(e->platform->cookie)!=1||atomic_load(&e->failed))return 0;
-    if(e->started)return 1;
+    if(e->started)return portGET_CORE_ID()==e->core;
     /* With the distributor's security extension enabled, the stored
      * priority reads as its Nonsecure view. */
     /* IGROUPR/IGRPMODR are RAZ from Nonsecure EL1 with DS=0. The EL3
-     * route installer proves those fields; the owner checks readable state. */
+     * route installer proves those fields; the owner checks readable state.
+     * GICD_IROUTER194 is a targeted route (Interrupt_Routing_Mode 0) to the core
+     * whose affinity level 1 it holds (irq_table.c, affinity), and the owner
+     * runs on that core. */
+    const uint64_t route=event_route(GIC+0x6610);
+    const unsigned core=(unsigned)(route>>8)&255u;
     if((event_read(GIC+0xc30)&(3u<<4))||
-       ((event_read(GIC+0x4c0)>>16)&255u)!=A733_GIC_NS_VIEW(SDIO_IRQ_STORED_PRIORITY)||event_route(GIC+0x6610)!=0||
+       ((event_read(GIC+0x4c0)>>16)&255u)!=A733_GIC_NS_VIEW(SDIO_IRQ_STORED_PRIORITY)||
+       (route&~(UINT64_C(255)<<8))||core!=(unsigned)portGET_CORE_ID()||
        ((event_read(GIC+0x118)|event_read(GIC+0x218)|event_read(GIC+0x318))&BIT194)){
         atomic_store(&e->failed,1);return 0;
     }
+    e->core=core;
     if(!sunstone_deadline_register()){atomic_store(&e->failed,1);return 0;}
     e->registered=1;e->started=1;return 1;
 }
@@ -56,7 +63,7 @@ void a733_radio_events_irq(struct a733_radio_events *e)
         if(!gicv3_spi_mask(&e->irq))atomic_store_explicit(&e->failed,1,memory_order_release);
     }
     atomic_store_explicit(&e->pending,1,memory_order_release);
-    ++e->interrupts;
+    atomic_fetch_add_explicit(&e->interrupts,1,memory_order_relaxed);
     uint64_t none=0;
     (void)atomic_compare_exchange_strong_explicit(&e->irq_us,&none,sunstone_deadline_now_us(),memory_order_relaxed,
         memory_order_relaxed);

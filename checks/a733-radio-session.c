@@ -129,7 +129,7 @@ static int model_id(void *context,uint8_t id[16])
 static void open_rx(void)
 {
     struct aic8800_sdio_transport *t=&session.transport;
-    if(!peer_count||m.card[1][4]||t->pending||t->held||t->cursor!=t->rx_bytes)return;
+    if(!peer_count||m.card[1][4]||t->pending||t->rx_paused||t->cursor!=t->rx_bytes)return;
     const uint8_t *p=peer_rx[peer_head].bytes;unsigned n=peer_rx[peer_head].length;
     memset(receive,0,sizeof(receive));unsigned bytes=24+8+n-14;
     receive[0]=(uint8_t)bytes;receive[1]=(uint8_t)(bytes>>8);
@@ -211,7 +211,7 @@ static void adopted_checkpoints(void)
      * state, after actual runtime, dispatcher and Wi-Fi owner attachment. */
     if(!association_checkpoint&&t->wifi==&session.wifi){
         struct aic8800_wifi *w=&session.wifi;
-        assert(firmware_checkpoint&&w->owner==t&&t->receive_owner==&session.dispatcher);
+        assert(firmware_checkpoint&&w->owner==t&&t->dispatcher==&session.dispatcher);
         assert(session.dispatcher.initialized&&session.dispatcher.transport==t);
         w->state=AIC8800_WIFI_READY;w->vif=1;w->max_stations=8;w->max_vifs=4;w->ap_index=3;
         w->link=AIC8800_WIFI_ASSOCIATED_OPEN;w->association_generation=1;
@@ -239,7 +239,7 @@ static void stop_request_case(void)
         stop_case==2?t->state==AIC8800_TRANSPORT_SETUP&&t->pending:
         stop_case==3?t->state==AIC8800_TRANSPORT_FIRMWARE&&session.firmware.hash_offset>=64:
         stop_case==4?t->state==AIC8800_TRANSPORT_RUNTIME&&session.dispatcher.initialized:
-        stop_case==5?t->held:r.radio.stage==RSTAGE_READY;
+        stop_case==5?t->state==AIC8800_TRANSPORT_IDENTITY&&t->setup_confirmed:r.radio.stage==RSTAGE_READY;
     if(!ready)return;
     stop_started=1;stop_commands=m.command_count;
     stop_extra=r.radio.host.state==SUNXI_SDIO_QUEUED;

@@ -178,4 +178,11 @@ qualified ones.
   queue closed and the board returned to the ROM; 34 gates and 34 ungates (32 gaps of 20 ms and two gated thermal
   phases), none in the 5 ms gaps; the longest ungate 7 µs. The added latency of 9.75 µs missed the prediction of 2
   to 7 µs, and the thermal comparison does not resolve a saving ("Power saved"). The image under test counted
-  16 deadline slots; the npu row's fourth slot was added after the run.
+  16 deadline slots; the npu row's fourth slot was added after the run. The same image built from main gated as
+  qualified (`1796895505999593045-3607f364`, port 3-1: 34 gates, 9.79 µs added).
+- **Joined image.** Run `1796896511913674791-f6838835` (port 3-3): all three 20 ms gaps of the joined npu-graphs
+  image were gated (3 gates, 3 ungates), before the sweep, after it and before the first joined job, whose outputs
+  match. A gap must be idle for its full length: `ss_wait_until` may return early on a wake hint, and the OS keeps a
+  wake of the main task that arrives outside a wait and ends its next wait at once (`apps/os/application.c`,
+  `main_wake_pending`). The image's gaps therefore wait until the counter reaches their end; two earlier runs that
+  waited once had no idle time in their first gap.
