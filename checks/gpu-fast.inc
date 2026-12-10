@@ -131,6 +131,9 @@ static void fast_cases(unsigned c)
         configASSERT(compute->fast.capacity == FAST_MODEL_JOBS &&
             session.job_bytes > 4096 && session.job_bytes >= FAST_MODEL_JOBS * PVR_COMPUTE_FAST_STRIDE);
         for (unsigned i = 0; i < FAST_MODEL_JOBS; ++i) jobs[i] = fast_job(i + 1, i);
+        uint32_t rejected = 1;
+        configASSERT(gpu_queue_submit_batch(context, jobs, FAST_MODEL_JOBS, (void *)jobs,
+            &rejected) == GPU_QUEUE_REFUSED && !rejected && !atomic_load(&fast_produced));
         unsigned retained = 0;
         const uint64_t deadline = now_us() + 1000000;
         /* The firmware can consume commands while the application retains
