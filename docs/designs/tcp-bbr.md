@@ -1,10 +1,11 @@
 # Model-based congestion control for the SunstoneOS TCP
 
-Status: **design; not implemented.**
+Status: **implemented and host-tested; not yet run on the board.** The results are in
+[the TCP's status](../network-tcp.md#the-bottleneck-simulation-compares-the-congestion-controls).
 
-This document is for developers of the SunstoneOS TCP in `network/tcp/` ([the TCP](../network-tcp.md)). It specifies a
-congestion control of the BBR family that becomes the default, with NewReno and CUBIC still selectable for each
-connection. The algorithm is BBRv3 as the IETF draft `draft-ietf-ccwg-bbr-05` describes it (2 March 2026; a copy is at
+This document is for developers of the SunstoneOS TCP in `network/tcp/` ([the TCP](../network-tcp.md)). It specifies the
+TCP's default congestion control, of the BBR family, in `tcp_bbr.c`, `tcp_rate.c` and the pacing code of `tcp_out.c`.
+NewReno and CUBIC remain selectable for each connection with `stcp_set_cc`, and for a stack in its parameters. The algorithm is BBRv3 as the IETF draft `draft-ietf-ccwg-bbr-05` describes it (2 March 2026; a copy is at
 `~/.cache/sunstoneos/sources/ietf-bbr/`, SHA-256 `816c99cc728b74425f10488bb33ae2622fab585cfb8ab4c18a3ec0d5185aeaa3`). Section numbers below refer to that draft.
 
 ## Loss-based control gives 40 Mbit/s on a link that carries 280
@@ -23,10 +24,10 @@ of 0.2% is a tenth of that threshold.
 
 | State | Size | Purpose |
 | --- | --- | --- |
-| Delivery counters | 40 bytes | Bytes delivered, the time of the last delivery, the send time of the segment delivered last, bytes ever marked lost, and the end of an application-limited period. |
+| Delivery counters | 48 bytes | Bytes delivered, the time of the last delivery, the send time of the segment delivered last, bytes ever marked lost, the end of an application-limited period, and the latest sample. |
 | Per transmitted segment | 32 bytes, so a record grows from 16 to 48 | The delivery counters when the segment was sent, the bytes in flight after it was sent and the bytes lost before it was sent. |
 | Pacing | 24 bytes | The pacing rate, the earliest departure time of the next data segment in nanoseconds, and the pacing deadline. |
-| BBR model and state machine | about 200 bytes | The fields of sections 2.4 to 2.13 of the draft. |
+| BBR model and state machine | 232 bytes | The fields of sections 2.4 to 2.13 of the draft, without the aggregation estimate. |
 
 The delivery counters and the per-segment fields are kept for every connection, whatever its congestion control, so
 `stcp_info` reports a delivery rate for all of them.
@@ -72,15 +73,14 @@ its acknowledgement, counted with the delivered count (5.5.1).
 - **The short-term bounds** on bandwidth and inflight follow the delivery rate and delivered volume of the last round
   whenever a round outside a probe has a loss: each becomes the larger of the latest measurement and 0.7 times its
   previous value (5.5.10.3). The next probe discards them.
-- **Aggregation allowance** is the largest excess of acknowledged bytes over the bytes expected at the estimated
-  bandwidth, over 10 rounds (5.5.9). It is added to the congestion window. The board's link needs it: the access point
-  and the chip deliver in bursts 0.54 ms apart with pauses of 12 to 49 ms, and this TCP's own receiver acknowledges
-  once for each batch.
 
 The bandwidth used for control is the smaller of the maximum bandwidth and its short-term bound. The congestion window
-is the estimated bandwidth times the minimum RTT, times the state's window gain, plus the aggregation allowance. It is
-at least three pacing quanta and at least 4 segments, and at most the inflight bounds that the state applies (the table
-of 5.6.1).
+is the estimated bandwidth times the minimum RTT, times the state's window gain. It is at least three pacing quanta and
+at least 4 segments, and at most the inflight bounds that the state applies (the table of 5.6.1).
+
+The minimum RTT starts from the handshake's RTT only when the SYN was sent once. After a retransmitted SYN the RTT
+comes from the timestamp echo, whose 1 ms clock can read 0, and a minimum that low would hold the window at its floor
+for the 10 s of the filter.
 
 ## States
 
@@ -145,8 +145,11 @@ window smaller than the burst the pacer releases.
   crossed 2%, but not below 0.7 times the current target, and ends the probe (5.5.10.2). Each lost segment is tested
   when it is marked, against the bytes that were in flight when it was sent.
 - **Loss outside a probe lowers the short-term bounds** at the end of the round, to the rate and volume the path
-  delivered in that round. A round that loses a fraction x of its segments therefore lowers the rate by about x. At
-  0.2% loss over the 63 rounds between probes, the rate falls by at most 12% before the next probe restores it.
+  delivered in that round. The path delivers what was sent, less the loss, and the sender paces 1% under its bound, so
+  each round with a loss lowers the rate by 1% plus the loss rate. The next probe restores it. At 300 Mbit/s and 7 ms a
+  round is 181 segments, so at 0.2% loss about one round in three has a loss: about 21 of the 63 rounds between probes.
+  The rate ends a cycle about 22% down and averages about 11% under the lossless rate, which is what the simulation
+  shows.
 - **A queue is bounded by the window and drained in each cycle.** The window gain of 2 limits a queue that the flow
   builds to about one bandwidth-delay product. Each probing cycle paces at 0.9 until the bytes in flight fall below
   the bandwidth-delay product, and then holds 15% under the long-term bound. A persistent queue from other flows raises
@@ -178,12 +181,28 @@ Every constant of the algorithm is the draft's default. None is fitted to the si
 | Full-pipe test | 25% growth, 3 rounds | Three rounds give the receiver time to open its window. |
 | Startup loss exit | 6 loss events in a round | Ignores a single burst of losses. |
 | Pacing margin | 1% | Keeps the average rate just under the bottleneck's. |
-| Aggregation window | 10 rounds | Remembers the largest recent burst of ACKs across several probing phases. |
 | Pacing quantum | 1 ms, at least 2 segments | See the pacing section; the draft's default, checked against the chip's 0.54 ms release interval and the 16 µs pass. |
 | Window floor in quanta | 3 | See the pacing section. |
 
 ## Differences from the draft
 
+- **No aggregation allowance.** The draft adds to the window the largest recent excess of acknowledged bytes over the
+  bytes expected at the estimated bandwidth (5.5.9), so that a sender keeps sending through the silence before an
+  aggregated ACK. On the board's link the allowance has nothing to cover and costs drops:
+  - the chip and the access point deliver in bursts 0.54 ms apart, which the window of two round trips and the floor
+    of three quanta, 3 ms of data, already span;
+  - the link also pauses for 12 to 49 ms, and the ACKs that follow a pause read as aggregation. The allowance then
+    lets the sender fill the queue during the next pause, when the link delivers nothing.
+
+  In the two-endpoint simulation, a download with the allowance lost 1,069 to 1,585 segments at the access point's
+  queue in 9 s over three seeds, against 416 to 533 without it and 464 to 583 for NewReno. The download ran at 333 to
+  345 Mbit/s with the allowance and 314 to 345 without. An upload was 4% slower with the allowance, and 16% slower
+  at 0.2% loss. A path whose ACKs arrive more than a round
+  trip and more than 3 ms apart while it still delivers would need the allowance; the board has shown none.
+- **The bandwidth filter advances once in a cycle.** The draft's pseudocode for `BBRAdaptLongTermModel` never leaves the
+  phase in which it advances the filter, so the filter would advance every round and forget each probe's samples
+  within two rounds. Its text (5.5.6) and Linux's BBRv3 advance once, one round after a probe ends, and so does this
+  code.
 - **No ECN.** This TCP does not negotiate ECN, and the draft leaves BBR's ECN response unspecified (3.7).
 - **A segment's send time is the time it was sent.** The draft records the scheduled departure time. The two differ by
   less than one pass of the network task.
@@ -192,17 +211,18 @@ Every constant of the algorithm is the draft's default. None is fitted to the si
 - **Without SACK, duplicate ACKs are not counted as deliveries.** The draft allows the estimate (4.1.3.4.1). Every
   peer the board has met negotiates SACK.
 - **A spurious retransmission timeout is not undone.** This TCP has no F-RTO for any algorithm.
-- **The filters are fixed slots.** The bandwidth filter has one slot for each of two cycles, and the aggregation
-  filter has two slots of five rounds, as in Linux, in place of a general windowed-maximum filter.
+- **The bandwidth filter is two fixed slots**, one for each cycle, as in Linux, in place of a general windowed-maximum
+  filter.
 
 ## Checks
 
-- **Scripted tests** in `checks/net-tcp.c`: delivery-rate samples from cumulative and selective ACKs, the
-  application-limited mark, the pacing deadline through `stcp_deadline` and `stcp_timers`, and the Startup exit.
-- **A bottleneck simulation** with a rate-limited queue, a propagation delay, random loss and several flows:
-  - 300 Mbit/s and 7 ms with 0.2% random loss, BBR against CUBIC;
-  - a shallow queue shared by a BBR flow and a CUBIC flow, reporting each flow's share and the queue's delay;
-  - a drop of the bottleneck rate during the flow.
-- **The existing two-endpoint simulation** of the chip's bursts, with BBR.
-- **The Linux interoperation check**, with BBR on both sides.
-- **Cost:** host time for each ACK processed and each segment sent, BBR against CUBIC.
+- **A scripted test** (`bbr` in `checks/net-tcp.c`) checks the initial pacing rate, that the sender is never ahead of
+  its rate by more than a quantum, the pacing deadline through `stcp_deadline` and `stcp_timers`, the delivery-rate
+  samples of cumulative and selective ACKs, the application-limited mark, and that a loss does not reduce the window.
+- **The bottleneck simulation** (`checks/net-tcp-bottleneck-sim.c`) has a queue drained at a fixed rate, a propagation
+  delay, random loss and several flows. `checks/net-tcp.py` asserts three results of it at 300 Mbit/s and 7 ms: the
+  goodput with 0.2% random loss, the share and queue time beside a CUBIC flow in a 32-packet queue, and the goodput
+  and queue time after the rate falls to a third.
+- **The two-endpoint simulation** of the chip's bursts (`checks/net-tcp-sim.c`) runs uploads and downloads with BBR.
+- **The Linux interoperation check** (`checks/net-tcp-linux.py`) runs this TCP's BBR against Linux's CUBIC and
+  against Linux's BBR.
