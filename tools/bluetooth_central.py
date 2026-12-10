@@ -252,6 +252,12 @@ def exchange(central, seed, record, deadline):
         check(record, operation, central.received.pop(path) == payload(seed, tag))
         central.watch.remove(path)
 
+    # BlueZ queues the ATT confirmation after publishing the indication's D-Bus value.
+    # Wait for another response on the fixed bearer before asking BlueZ to disconnect.
+    record['stage'] = 'post-indication-read'
+    recorded = bytes(stored.ReadValue(empty, timeout=method_timeout(deadline)))
+    check(record, 'post-indication-read', recorded == expected)
+
 
 def run(args, central, record):
     nonce, seed = secrets.token_bytes(12), secrets.token_bytes(16)

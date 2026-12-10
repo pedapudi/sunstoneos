@@ -141,7 +141,7 @@ static void take_event(void)
         if (event.status) s->error = FIXTURE_ADVERTISE;
         break;
     case SS_BLE_EVENT_CONNECTED:
-        if (event.status) {
+        if (event.status || event.event_type != SS_BLE_PERIPHERAL) {
             s->error = FIXTURE_CONNECT;
             break;
         }
