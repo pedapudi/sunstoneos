@@ -162,7 +162,8 @@ of which already run once per object.
   GPU access bit, named by its address (`gpu_queue_lease_request` in
   [include/gpu_queue.h](../../include/gpu_queue.h)). An input region marked
   gpu-read stays leasable by its address until inputs leave the manifest. The GPU's map never
-  changes after the queue is created, so such memory is never released. GPU
+  changes after the queue is created, so the OS records each lease as a
+  mapping in the memory ledger, and the release of leased memory is refused. GPU
   output is mapped read-only at EL0 and EL1 in the application's space, which
   replaces the boot tables' read-only alias of a GPU-written region. The fixed
   GPU dispatch addresses of the mimus GPU path (`apps/os/dispatch.h`, now in
