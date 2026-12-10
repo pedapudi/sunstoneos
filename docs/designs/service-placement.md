@@ -309,6 +309,10 @@ the same image (2.81 to 2.88 s on 2026-12-09). The difference between the runs l
 from the chip, which the internet path and the air set. Two runs per configuration therefore show that the rate did
 not fall; they do not establish a gain.
 
+After the network task became the image's only network, one run of the declared placement (core 5 dedicated to the
+network owner) repeated the result: core 0 was 0.2% busy during a 3.085 s download, with no INTID 194 and no radio
+owner on it (entry 1796892115556847192-9d93cc82).
+
 ### Not built: run-time claims by pinning
 
 Stage 3 found no gain from spreading, so this mechanism is not built. An application task pinned to one core with the
