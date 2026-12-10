@@ -17,11 +17,6 @@ enum { FX_OK, FX_EOF, FX_NO_SUCH_FILE, FX_PERMISSION_DENIED, FX_FAILURE, FX_BAD_
 enum { FXF_READ = 1, FXF_WRITE = 2, FXF_APPEND = 4, FXF_CREAT = 8, FXF_TRUNC = 16, FXF_EXCL = 32 };
 enum { ATTR_SIZE = 1, ATTR_UIDGID = 2, ATTR_PERMISSIONS = 4, ATTR_ACMODTIME = 8, ATTR_EXTENDED = 0x80000000u };
 
-/* The largest read or write: 32 KiB, the size OpenSSH uses without the limits extension, and the size the extension
- * advertises. A request carries at most that much data and a header; a reply the same. */
-#define SFTP_DATA_MAX 32768u
-#define SFTP_MESSAGE_MAX (SFTP_DATA_MAX + 1024u)
-
 /* A file opened for writing without truncation over an existing file is written to a new file beside it and renamed
  * over the original at close, because the file service accepts writes only at a file's end. Bytes of the original
  * beyond the new file's end are copied over at close unless the client set the size to the bytes written, which is

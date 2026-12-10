@@ -282,7 +282,7 @@ static void *limited_alloc(void *ctx, size_t n)
 
 static int packet_budget(void)
 {
-    size_t allocation_limit = 2u * 65536u;
+    size_t allocation_limit = 65536u + 4096u;
     const struct ssh_env env = {
         .alloc = limited_alloc, .release = release, .entropy = entropy, .ctx = &allocation_limit
     };
@@ -315,7 +315,7 @@ static int packet_budget(void)
         ok = ok && received == 1u && !ssh_conn_done(conn);
         ssh_conn_free(conn);
     }
-    --allocation_limit;
+    allocation_limit = 65536u - 1u;
     conn = ssh_conn_open(server, 0);
     ok = ok && !conn;
     if (conn) ssh_conn_free(conn);

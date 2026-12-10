@@ -16,6 +16,9 @@
  * padding with the 4 always required, and the tag. */
 #define SSH_WIRE(p) ((size_t)(p) + 4u + 1u + 19u + SSH_TAG)
 #define SSH_VERSION "SSH-2.0-SunstoneOS_1"
+/* The read and write size OpenSSH uses, plus the SFTP request or reply header and path. */
+#define SFTP_DATA_MAX 32768u
+#define SFTP_MESSAGE_MAX (SFTP_DATA_MAX + 1024u)
 
 enum {
     SSH_MSG_DISCONNECT = 1, SSH_MSG_IGNORE = 2, SSH_MSG_UNIMPLEMENTED = 3, SSH_MSG_DEBUG = 4,

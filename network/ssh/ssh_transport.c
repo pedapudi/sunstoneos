@@ -18,6 +18,9 @@ static const char CIPHER_NAME[] = "chacha20-poly1305@openssh.com";
  * not be empty (design section 3). */
 static const char MAC_NAME[] = "hmac-sha2-256";
 
+/* Authentication prepends the session ID as an SSH string to the request's signed fields (RFC 4252 7). */
+#define SSH_AUTH_PREFIX_BYTES (4u + sizeof((struct ssh_conn){0}.session_id))
+
 /* Packets in either direction after which the server starts a new key exchange, so the 32-bit sequence number that is
  * the cipher's nonce never repeats under one key (RFC 4344 3.1): half the sequence space leaves the exchange room. */
 #define REKEY_PACKETS (1ull << 31)
@@ -43,17 +46,17 @@ struct ssh_server *ssh_server_create(const struct ssh_env *env, const struct ssh
 {
     if (!env || !env->alloc || !env->release || !env->entropy || !config) return NULL;
     const uint32_t packet = config->packet_bytes ? config->packet_bytes : SSH_MIN_PACKET_BYTES;
-    /* The two-packet minimum has to fit both the channel window on the wire and the output declaration. */
-    if (packet < SSH_MIN_PACKET_BYTES || packet > UINT32_MAX / 2u) return NULL;
-    const uint32_t minimum = 2u * packet;
+    if (packet < SSH_MIN_PACKET_BYTES || (uint64_t)packet + SSH_AUTH_PREFIX_BYTES > SIZE_MAX) return NULL;
+    const uint32_t output_minimum = 2u * SSH_WIRE(SSH_MIN_PAYLOAD_BYTES);
     struct ssh_server *s = env->alloc(env->ctx, sizeof *s);
     if (!s) return NULL;
     s->env = *env;
     s->config = *config;
     s->config.packet_bytes = packet;
-    if (s->config.channel_window < minimum) s->config.channel_window = minimum;
+    if (!s->config.channel_window) s->config.channel_window = SSH_MIN_PAYLOAD_BYTES;
+    if (config->fs && s->config.channel_window < SFTP_MESSAGE_MAX) s->config.channel_window = SFTP_MESSAGE_MAX;
     if (!s->config.line_bytes) s->config.line_bytes = 4096;
-    if (s->config.out_bytes < minimum) s->config.out_bytes = minimum;
+    if (s->config.out_bytes < output_minimum) s->config.out_bytes = output_minimum;
     if (!s->config.login_grace_us) s->config.login_grace_us = 120000000;
     if (!s->config.max_auth_tries) s->config.max_auth_tries = 6;
     if (!reseed(s)) { env->release(env->ctx, s, sizeof *s); return NULL; }
@@ -191,8 +194,7 @@ struct ssh_conn *ssh_conn_open(struct ssh_server *s, uint64_t now_us)
     c->now = c->opened_us = now_us;
     c->in_cap = s->config.packet_bytes;
     c->out_cap = s->config.out_bytes;
-    /* A signed userauth request prepends a string holding the session identifier (RFC 4252 7). */
-    c->payload_cap = c->in_cap + 4u + sizeof c->session_id;
+    c->payload_cap = c->in_cap + SSH_AUTH_PREFIX_BYTES;
     c->in = zalloc(s, c->in_cap);
     c->out = zalloc(s, c->out_cap);
     c->payload = zalloc(s, c->payload_cap);

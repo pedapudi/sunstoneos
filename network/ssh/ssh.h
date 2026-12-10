@@ -105,10 +105,10 @@ struct ssh_config {
     const struct ssh_command *commands;  /* Added to the built-in commands; a name here replaces a built-in one. */
     size_t command_count;
     uint32_t packet_bytes;      /* Maximum received wire bytes per packet, including length and tag (0: RFC floor). */
-    uint32_t channel_window;    /* Receive bytes per channel. At least two packets so an SFTP request fits. */
+    uint32_t channel_window;    /* Receive bytes per channel (0: one RFC payload). A file channel holds an SFTP request. */
     const struct ssh_fs *fs;    /* The files SFTP serves, or NULL for no SFTP. */
     uint32_t line_bytes;        /* 4 KiB: the longest command line a shell takes; a longer line rings the bell. */
-    uint32_t out_bytes;         /* Queued wire bytes per connection, at least two packets (output plus a reply). */
+    uint32_t out_bytes;         /* Queued wire bytes per connection, at least two packets of the size we transmit. */
     uint64_t login_grace_us;    /* 120 s, OpenSSH's LoginGraceTime: an unauthenticated connection is closed then. */
     unsigned max_auth_tries;    /* 6, OpenSSH's MaxAuthTries. */
 };

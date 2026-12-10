@@ -85,7 +85,7 @@ static struct {
     struct ssh_drbg drbg;
     uint8_t seed[SSH_SEED_BYTES];
     uint8_t host_seed[32];
-    struct sunstone_net_call entropy, listen, accept, udp;
+    struct sunstone_net_call entropy, listen, accept, refuse, udp;
     bool entropy_busy, accept_busy;
     struct ss_sock listener;
     struct ss_sock announcer;       /* attached once the UDP call is done */
@@ -199,6 +199,12 @@ static void post(struct sunstone_net_call *c,enum sunstone_net_call_op op)
 }
 static bool done(struct sunstone_net_call *c)
 {return atomic_load_explicit(&c->state,memory_order_acquire)==SUNSTONE_NET_CALL_DONE;}
+
+static bool accept_ready(void)
+{
+    return !ssh.accept_busy &&
+        (!atomic_load_explicit(&ssh.refuse.state,memory_order_relaxed)||done(&ssh.refuse));
+}
 
 static void ask_entropy(void)
 {
@@ -472,9 +478,9 @@ static void accept_one(void)
     struct ssh_conn *c=k?ssh_conn_open(ssh.server,now_us()):NULL;
     if(!c){
         if(k)release(NULL,k,sizeof *k);
-        /* No memory for the connection: the socket closes at once and the peer sees the close. */
-        static struct sunstone_net_call refuse;
-        if(done(&refuse)||!atomic_load(&refuse.state)){refuse=(struct sunstone_net_call){.sock=s};post(&refuse,SUNSTONE_NET_CALL_CLOSE);}
+        /* Keep the socket's close request until the network task takes it. */
+        ssh.refuse=(struct sunstone_net_call){.sock=s};
+        post(&ssh.refuse,SUNSTONE_NET_CALL_CLOSE);
         return;
     }
     k->ssh=c;k->sock=s;
@@ -647,7 +653,7 @@ static void task(void *unused)
             if(ssh.accept.result==1){ss_sock_rx_consume(&ssh.listener,1);accept_one();}
         }
         const uint8_t *p1,*p2;size_t n1,n2;
-        if(!ssh.accept_busy&&ss_sock_rx_peek(&ssh.listener,&p1,&n1,&p2,&n2)){
+        if(accept_ready()&&ss_sock_rx_peek(&ssh.listener,&p1,&n1,&p2,&n2)){
             ssh.accept=(struct sunstone_net_call){.sock=ssh.listen.sock};
             post(&ssh.accept,SUNSTONE_NET_CALL_ACCEPT);ssh.accept_busy=true;
         }
@@ -674,7 +680,7 @@ static void task(void *unused)
             if(what&&!ss_sock_wait_prepare(&k->ring,what))again=true;
             pk=&k->next;
         }
-        if(!ssh.accept_busy&&!ss_sock_wait_prepare(&ssh.listener,SS_WAIT_RX))again=true;
+        if(accept_ready()&&!ss_sock_wait_prepare(&ssh.listener,SS_WAIT_RX))again=true;
         for(struct ss_ssh_run *r=ssh.runs;r;r=r->next_run)if(run_live(r)&&!ss_kernel_sleep(&r->kernel))again=true;
         if(!again){
             const uint64_t t=now_us();
@@ -713,7 +719,7 @@ int ss_ssh_serve(const struct ss_ssh *config)
     const unsigned file_limit=0;
 #endif
     if(!owner||!ss_grant()||!config||!config->pending_opens||!config->tcp_buffer_bytes||
-       (config->packet_bytes&&(config->packet_bytes<SSH_MIN_PACKET_BYTES||config->packet_bytes>UINT32_MAX/2u))||
+       (config->packet_bytes&&config->packet_bytes<SSH_MIN_PACKET_BYTES)||
        (config->card_identity&&(!config->files||config->authorized_keys_bytes))||
        (config->authorized_keys_bytes&&!config->authorized_keys)||
        (config->command_count&&!config->commands)||config->files>file_limit||

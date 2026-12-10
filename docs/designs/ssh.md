@@ -278,16 +278,16 @@ from the configuration the application declares, or from protocol limits:
 | Pending TCP opens | The application's `pending_opens` | Holds the expected burst through TCP handshake and the socket accept queue. The sequential board fixture opens one connection at a time |
 | Input buffer of a connection | The declared `packet_bytes`, including the length field and authentication tag | RFC 4253 section 6.1 requires at least 35,000 bytes |
 | Payload buffer of a connection | The input size plus 36 bytes | A signed authentication request can prepend a 32-byte session identifier with its four-byte string length (RFC 4252 section 7) |
-| Output queue of a connection | Declared `out_bytes`, at least two full packets | An output packet can wait while the server generates a reply |
+| Output queue of a connection | Declared `out_bytes`, at least two packets of the supported outgoing size | An output packet can wait while the server generates a reply |
 | Shell line | Declared `line_bytes`, default 4 KiB | The longest command line a shell takes |
 | Key-exchange state | About 300 bytes, freed after `NEWKEYS` | X25519 keys, the exchange hash input |
-| Channel receive window | Declared `channel_window`, at least two full packets | The window is space the server has allocated for data (RFC 4254 section 5.2) |
+| Channel receive window | Declared `channel_window`, with room for one complete request when SFTP is enabled | The window is space the server has allocated for data (RFC 4254 section 5.2) |
 | Replies held during a key exchange | One allocation per reply | RFC 4253 section 7.1 forbids other messages between the server's `KEXINIT` and its `NEWKEYS`; a reply to a request that arrives then waits |
 | Channel object | One object per channel | Holds the channel's state and its command |
 
-The channel's advertised packet size subtracts the largest transport overhead and the extended-data header from
-the declared receive budget. Outgoing packets stay within the payload size that RFC 4253 section 6.1 requires peers
-to receive.
+The channel's advertised packet size fits its window and the declared receive budget after transport and
+extended-data overhead. Outgoing packets stay within the payload size that RFC 4253 section 6.1 requires peers to
+receive.
 
 - **Copies.** An outgoing payload is built in the payload buffer, framed and encrypted in place in the output queue,
   and copied once into the TCP TX ring. Incoming bytes are copied once from the TCP RX ring into the input buffer and

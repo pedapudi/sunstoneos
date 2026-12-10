@@ -311,7 +311,9 @@ void ssh_channels_poll(struct ssh_conn *c, uint64_t *deadline)
 
 static uint32_t channel_packet_bytes(const struct ssh_conn *c)
 {
-    return c->server->config.packet_bytes - SSH_MAX_WIRE_OVERHEAD - EXT_HEADER;
+    const uint32_t wire_limit = c->server->config.packet_bytes - SSH_MAX_WIRE_OVERHEAD - EXT_HEADER;
+    const uint32_t window = c->server->config.channel_window;
+    return window < wire_limit ? window : wire_limit;
 }
 
 static bool open_channel(struct ssh_conn *c, struct ssh_rd *r)
