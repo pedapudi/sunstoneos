@@ -14,8 +14,8 @@ import harness
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--build', '{build:ret-gpu}', '--output', '{output}']]
 SOURCES = ('checks/gpu-queue-storage.c', 'drivers/gpu/pvr_compute_queue.c', 'drivers/gpu/pvr_compute_job.c',
-           'drivers/gpu/pvr_compute_context.c', 'drivers/gpu/pvr_compute_programs.c', 'drivers/gpu/pvr_gpu_vm.c',
-           'platform/a733/gpu_queue.c', 'platform/a733/gpu_vm_memory.c', 'runtime/device_memory_pool.c',
+           'drivers/gpu/pvr_gpu_events.c', 'drivers/gpu/pvr_compute_context.c', 'drivers/gpu/pvr_compute_programs.c', 'drivers/gpu/pvr_gpu_vm.c',
+           'platform/a733/gpu_queue.c', 'drivers/gpu/pvr_fw_heap.c', 'platform/a733/gpu_vm_memory.c', 'runtime/device_memory_pool.c',
            'kernel/umem/umem.c', 'runtime/memory.c')
 CHECK_INPUTS = ['include/a733_gpu_queue.h', 'include/gpu_queue.h']
 
@@ -60,7 +60,7 @@ def main():
     assert u.reg_read(UC_ARM64_REG_PC) == 0x413ffff0, 'worker did not finish'
     line = u.reg_read(UC_ARM64_REG_X0)
     assert not line, f'FAIL gpu-queue-storage.c line {line}'
-    print('PASS native compute maps five leases including a 64 MiB span, admits five bindings and 96 argument bytes, publishes all 12 KiB of USC, and retries a table allocation')
+    print('PASS native compute maps five leases including a 64 MiB span, admits five bindings and 96 argument bytes, publishes all 12 KiB of USC, retries allocation, and constructs two independent live-context records')
 
 
 if __name__ == '__main__':

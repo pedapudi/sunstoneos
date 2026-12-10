@@ -630,7 +630,8 @@ int pvr_compute_queue_bind(struct pvr_compute_queue *q, struct pvr_gpu_service *
 }
 int pvr_compute_queue_create(struct pvr_compute_queue *q, const struct gpu_queue_context_config *c)
 {
-    if (!q || !c || q->phase != PVR_COMPUTE_QUEUE_BOUND || q->service->phase != PVR_GPU_SERVICE_COLD ||
+    if (!q || !q->owner || !c || q->phase != PVR_COMPUTE_QUEUE_BOUND ||
+        q->service->phase != (q->owner->heap ? PVR_GPU_SERVICE_READY : PVR_GPU_SERVICE_COLD) ||
         !c->program || !c->job_us) return 0;
 #ifdef SUNSTONE_A733_OS_GPU_RECOVERY_TEST
     if (c->job_us != 200000) return 0;
@@ -661,12 +662,13 @@ int pvr_compute_queue_create(struct pvr_compute_queue *q, const struct gpu_queue
     pvr_compute_job_command(q->command, 0, A733_GPU_QUEUE_JOB_GPU + PVR_COMPUTE_QUEUE_CDM, q->resume);
     for (unsigned i = 0; i < q->lease_count; ++i)
         if (!cache_range(&q->lease[i], 0, q->lease[i].bytes, 1)) { q->error = GPU_QUEUE_MAINTENANCE; return 0; }
-    q->generation = 1; q->phase = PVR_COMPUTE_QUEUE_CREATED;
+    if (!q->generation) q->generation = q->owner->heap ? q->owner->allocation.id : 1;
+    q->phase = PVR_COMPUTE_QUEUE_CREATED;
     return 1;
 }
 unsigned pvr_compute_queue_objects(struct pvr_compute_queue *q, struct pvr_mips_object *out, unsigned n)
 {
-    if (!q || !out || n < PVR_COMPUTE_QUEUE_OBJECTS) return 0;
+    if (!q || !q->owner || q->owner->heap || !out || n < PVR_COMPUTE_QUEUE_OBJECTS) return 0;
     memcpy(out, q->objects, sizeof(q->objects));
     return PVR_COMPUTE_QUEUE_OBJECTS;
 }
@@ -856,7 +858,16 @@ int pvr_compute_queue_event(struct pvr_compute_queue *q, const unsigned char com
         if (q) q->error = GPU_QUEUE_RESET;
         return 0;
     }
-    if (event.kind == PVR_GPU_EVENT_RESET) { q->error = GPU_QUEUE_RESET; q->reset_pending = 1; return 2; }
+    if (event.kind == PVR_GPU_EVENT_RESET) {
+        /* pvr_rogue_fwif.h:1343-1355 reports the server common-context ID.
+         * The firmware address is the KICK destination, not the event ID. */
+        const uint32_t context_id = q->owner->heap ? q->owner->allocation.id : 1;
+        if (!(event.data.reset.flags & PVR_GPU_RESET_ALL_CONTEXTS) && event.data.reset.context != context_id)
+            return 1;
+        q->error = GPU_QUEUE_RESET;
+        q->reset_pending = 1;
+        return 2;
+    }
     return 1;
 }
 void pvr_compute_queue_abort(struct pvr_compute_queue *q)

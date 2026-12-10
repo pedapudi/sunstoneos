@@ -300,7 +300,7 @@ def main():
     extra = ' '.join('"%s"' % (ROOT / p) for p in (
         'checks/gpu-queue.c', 'platform/a733/gpu_memory.c', 'platform/a733/gpu_reserved.c',
         'platform/a733/gpu_queue.c', 'kernel/umem/umem.c', 'drivers/gpu/pvr_compute_queue.c',
-        'drivers/gpu/gpu_queue.c', 'runtime/gpu_call.S', 'drivers/gpu/gicv3_spi.c'))
+        'drivers/gpu/gpu_queue.c', 'drivers/gpu/pvr_fw_heap.c', 'runtime/gpu_call.S', 'drivers/gpu/gicv3_spi.c'))
     if performance:
         extra += ' \"%s\"' % (ROOT / 'drivers/gpu/pvr_gpu_clock.c')
     if args.latency:

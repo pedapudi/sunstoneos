@@ -354,6 +354,7 @@ if(SUNSTONE_A733_OS_GPU)
   # service's compute, render and free-list objects come with it.
   list(APPEND os_added apps/os/gpu.c apps/os/gpu-share.c
     platform/a733/gpu_reserved.c platform/a733/gpu_queue.c platform/a733/gpu_compute_reserved.c
+    drivers/gpu/pvr_fw_heap.c
     platform/a733/gpu_graphics_memory.c platform/a733/gpu_memory.c platform/a733/gpu_vm_memory.c
     platform/a733/gpu_backend.c drivers/gpu/a733_gpu_power.c drivers/gpu/a733_gpu_platform.c
     drivers/gpu/a733_gpu_platform_native.c drivers/gpu/pvr_compute_mode.c drivers/gpu/pvr_compute_service.c
@@ -368,7 +369,7 @@ if(SUNSTONE_A733_OS_GPU)
     drivers/gpu/pvr_gpu_events.c)
   if(SUNSTONE_GPU_RENDER)
     list(APPEND os_added platform/a733/gpu_render.c drivers/gpu/pvr_replay.c
-      drivers/gpu/pvr_fw_heap.c drivers/gpu/pvr_job_stream.c drivers/gpu/pvr_job_submit.c drivers/gpu/pvr_job_sync.c)
+      drivers/gpu/pvr_job_stream.c drivers/gpu/pvr_job_submit.c drivers/gpu/pvr_job_sync.c)
   endif()
   # The GPU service's performance-mode hooks, which the OS performance service drives.
   list(APPEND os_added drivers/gpu/a733_gpu_performance.c drivers/gpu/pvr_gpu_clock.c)

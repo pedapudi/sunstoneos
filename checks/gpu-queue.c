@@ -323,7 +323,7 @@ static void model(void *unused)
             unsigned char *e = resource(PVR_FW_EVENTS) + (write & 31) * 88;
             memset(e, 0, 88);
             if (c == 4) { put(e, 4, PVR_CCB_MAGIC | 107); put(e + 8, 4, 1); put(e + 16, 4, 1); }
-            else { put(e, 4, PVR_CCB_MAGIC | 105); put(e + 8, 4, compute->firmware_address[0]); }
+            else { put(e, 4, PVR_CCB_MAGIC | 105); put(e + 8, 4, 1); }
             __atomic_store_n((uint32_t *)resource(PVR_FW_EVENT_CONTROL), (write + 1) & 31, __ATOMIC_RELEASE);
         }
         if (c != 8 && c != 9 && c != 30 && !(c==42 && sequence==1)) put(compute->firmware[5].storage.cpu, 4, sequence);
