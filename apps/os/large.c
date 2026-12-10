@@ -337,6 +337,16 @@ static void publish_tables(const void *base, size_t bytes)
 static uint64_t system_stack_top = STACK_VA_END;
 static uint64_t application_stack_end = APP_REGION_LIMIT;
 
+#ifdef SUNSTONE_A733_OS_STACK_WATERMARK
+static int stack_guard_verified(uintptr_t first, uintptr_t last)
+{
+    struct aarch64_translation translation;
+    return aarch64_device_translate(first, 1, &translation) &&
+           aarch64_device_translate(last, 1, &translation) &&
+           !aarch64_device_translate(first - 1, 1, &translation);
+}
+#endif
+
 static uint64_t *stack_table(uint64_t descriptor)
 { return (uint64_t *)(uintptr_t)(descriptor & APP_PTE_ADDR_MASK); }
 
@@ -399,6 +409,9 @@ static void *system_stack_allocate(uint64_t bytes)
     /* These addresses have never had a valid translation. Publish the new
      * descriptors before the caller can initialize or publish the task. */
     __asm__ volatile("isb" ::: "memory");
+#ifdef SUNSTONE_A733_OS_STACK_WATERMARK
+    if (!stack_guard_verified(base, top - 1)) return 0;
+#endif
     return (void *)(uintptr_t)base;
 }
 
@@ -492,6 +505,12 @@ int os_large_application_stacks(const uint32_t *requested, void **stacks, unsign
     publish_tables(kernel_root + root_slot, l2_count * sizeof(*kernel_root));
     __asm__ volatile("isb" ::: "memory");
     application_stack_end = start + virtual_bytes;
+#ifdef SUNSTONE_A733_OS_STACK_WATERMARK
+    for (unsigned i = 0; i < count; ++i) {
+        uintptr_t first = (uintptr_t)stacks[i];
+        if (!stack_guard_verified(first, first + requested[i] - 1)) return large_failed(13);
+    }
+#endif
     return 1;
 }
 
