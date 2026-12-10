@@ -1,8 +1,9 @@
 /* Host case for the task-creation hook of include/os_space.h: the space of a new task comes from its creator's tag or from the
  * explicit creation call, never from a global tag. A direct creation in the init hook, where nothing creates, is refused. A task
- * created without an affinity runs on the service core when it is an OS task and on the A55 cores but the service core when
- * it is an application's (os_space_default_affinity). checks/os-space-create.py builds it with the default service mask and with a
- * wider one, and EXPECTED_SERVICE_MASK names the mask each build must give an OS task. */
+ * created without an affinity runs on the service mask when it is an OS task and on the other A55 cores when
+ * it is an application's (os_space_default_affinity). checks/os-space-create.py builds it with the default service mask, a
+ * wider one and a network core, and EXPECTED_SERVICE_MASK and EXPECTED_APPLICATION_MASK name the masks each build must give
+ * an OS task and an application's task. */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -61,6 +62,7 @@ int main(void)
     assert(os_space_default_affinity((struct tcb *)0) == EXPECTED_SERVICE_MASK);
     assert(os_space_default_affinity(&kernel_creator) == EXPECTED_SERVICE_MASK);
     assert(os_space_default_affinity(&creator) == A733_SMP_APPLICATION_MASK);
+    assert(A733_SMP_APPLICATION_MASK == EXPECTED_APPLICATION_MASK);
     os_space_explicit[core] = 1; os_space_explicit_space[core] = 0;
     assert(os_space_default_affinity(&creator) == EXPECTED_SERVICE_MASK);
     os_space_explicit_space[core] = &app_ttbr;
