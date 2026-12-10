@@ -1243,8 +1243,7 @@ def main():
               'upper memory result %#x at %#x, %#x bytes, fold %#x' % (tag, address, size, fold))
     c = run_case('memory-in-upper-end-faults', upper_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(1), '4G')
     c.failed_with('APPLICATION', 0xe24)
-    # The record keeps the low 32 bits of the fault address, as the A733's RTC word does (platform/qemu-os/board.c).
-    c.require(int(c.failure['value'], 16) == (address + size) & 0xffffffff,
+    c.require(int(c.failure['value'], 16) == address + size,
               'the byte after the upper memory faults at %s, expected %#x' % (c.failure['value'], address + size))
 
     # The main stack comes from upper memory with an unmapped guard block below it: an overflow is an EL0 fault in the guard.

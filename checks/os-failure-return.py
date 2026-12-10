@@ -553,7 +553,7 @@ def case_el0_return(elf, name, core, klass, iss, far, elr, expect_value, pmr=0xf
     assert record['context'] == 'fault' and record['site'] == site and record['value'] == expect_value and \
         record['caller'] == elr and record['core'] == core, record
     rtc = s.rtc()
-    assert rtc['esr'] == site and rtc['elr'] == elr and rtc['far'] == expect_value, {k: hex(v) for k, v in rtc.items()}
+    assert rtc['esr'] == site and rtc['elr'] == elr and rtc['far'] == expect_value & 0xffffffff, {k: hex(v) for k, v in rtc.items()}
     failure = board_failure(s)
     assert failure['group'] == 'application' and failure['site'] == 0xe00 | klass, failure
     assert drive_supervisor(s) == 'park' and s.flag('ready') == 1
@@ -755,7 +755,7 @@ def main():
         # Exceptions from an application task at EL0: the task is abandoned, the board returns.
         ELR = 0x41070040
         for name, core, klass, iss, far, value in (
-                ('el0-data-abort', 6, 0x24, 0x46, 0x7a000000, 0x7a000000),      # store to an unmapped address
+                ('el0-data-abort', 6, 0x24, 0x46, 0x17a000000, 0x17a000000),    # store to an unmapped address above 4 GiB
                 ('el0-instruction-abort', 6, 0x20, 0x06, 0x7a000100, 0x7a000100),
                 ('el0-undefined', 2, 0x00, 0x00, 0xdead0000, 0),                # FAR is unknown for this class
                 ('el0-alignment', 3, 0x24, 0x61, 0x41f00003, 0x41f00003),       # data abort, alignment fault status
