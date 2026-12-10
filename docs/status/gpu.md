@@ -27,7 +27,7 @@ on the admitted ring). General GPU coverage remains unqualified.
 | Operating-point change (600 and 1008 MHz) | host-tested | Three firmware commands per transition | [gpu-performance.md](../designs/gpu-performance.md) |
 | GPU-master traffic counters | host-tested | No board result | [gpu-nsi-traffic.md](../designs/gpu-nsi-traffic.md) |
 | CPU and GPU split of each linear call | open | Predicted saving 3.0 percent (2.0 percent with dispatch cost) against a 5 percent threshold; CPU-only stays selected | `gpu-overlap-prediction` |
-| Replay of one recorded Vulkan frame (render path) | one triangle qualified on the board | 64 x 64 triangle: every pixel inside the exact model and identical to llvmpipe; 15.4 ms per replay call | [gpu-graphics.jsonl](../evidence/gpu-graphics.jsonl); [gpu-graphics.md](../designs/gpu-graphics.md#the-board-stage-needs-a-render-path-in-the-os-image) |
+| Replay of recorded Vulkan frames (render path) | one triangle qualified on the board, 100 frames per render target | 64 x 64 triangle: last image inside the exact model and identical to llvmpipe, all 100 images identical; per frame on a built target 400 µs median (495 µs maximum) from kick to completion read and 0.59 ms median (0.69 ms maximum) per call; 8.7 ms to build the target, 0.46 ms to release it; free-list growth host-checked only | [gpu-graphics.jsonl](../evidence/gpu-graphics.jsonl); [gpu-graphics.md](../designs/gpu-graphics.md#the-board-stage-needs-a-render-path-in-the-os-image) |
 | Sustained concurrent workloads, stuck-device recovery, thermal throttling, critical-temperature protection, general graphics | open | None | None |
 
 ## Compute roofline

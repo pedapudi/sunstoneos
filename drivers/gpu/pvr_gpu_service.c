@@ -34,10 +34,12 @@
 #pragma weak a733_gpu_render_objects
 #pragma weak a733_gpu_render_begin
 #pragma weak a733_gpu_render_poll
+#pragma weak a733_gpu_render_event
 #pragma weak a733_gpu_render_active
 #pragma weak a733_gpu_render_busy
 #pragma weak a733_gpu_render_wake
 #pragma weak a733_gpu_render_abort
+#pragma weak a733_gpu_render_interrupt
 #pragma weak pvr_compute_fast_snapshot
 #pragma weak pvr_compute_fast_snapshot_locked
 #pragma weak pvr_compute_fast_notify_mask
@@ -246,6 +248,17 @@ int pvr_gpu_service_interrupt(struct pvr_gpu_service *s, BaseType_t *woken)
 #endif
     if (!s || s != instance || !s->initialized || !s->config.irq.mask || !woken) return 0;
     SS_LATENCY_EVENT_BEGIN(SS_LAT_GPU);
+    /* A replay's completion is acquired by the worker: while one runs, the
+     * interrupt takes the event path, wakes it and stamps its arrival. The
+     * worker alone writes the replay state, outside this lock, so the read
+     * needs no lock: it stores RUNNING (release) before the replay's first
+     * command, and the DSB before every kernel-queue doorbell makes that
+     * store visible before any interrupt the command causes. It stores DONE
+     * only after the last of those commands returned. An interrupt that
+     * reads RUNNING as the replay ends only costs a worker step. */
+    struct a733_gpu_render *render=s->config.render_queue;
+    const int rendering=render && a733_gpu_render_active(render);
+    if (rendering) a733_gpu_render_interrupt(render);
     UBaseType_t saved = irq_lock_from_isr(s);
     struct pvr_compute_queue *q=s->config.compute_queue;
     unsigned notify_mask=0;
@@ -261,11 +274,8 @@ int pvr_gpu_service_interrupt(struct pvr_gpu_service *s, BaseType_t *woken)
             /* Event queue work belongs to the service. A job-only interrupt
              * leaves delivery enabled and never traverses that task. */
             const volatile uint32_t *events=s->config.resources[PVR_FW_EVENT_CONTROL].storage.cpu;
-            /* A replay's completion is acquired by the worker: while one
-             * runs, the interrupt takes the event path and wakes it. */
-            struct a733_gpu_render *render=s->config.render_queue;
             if (!atomic_load_explicit(&q->fast.irq_error,memory_order_acquire) && events[0]==events[32] &&
-                !(render && a733_gpu_render_active(render))) {
+                !rendering) {
                 irq_unlock_from_isr(s,saved);
                 if (notify_mask) pvr_compute_fast_notify_mask(q,notify_mask,woken);
                 return 1;
@@ -395,13 +405,17 @@ static int service_event(void *ctx, const unsigned char command[PVR_CCB_COMMAND_
 {
     struct pvr_gpu_service *s = instance;
     if (!s || ctx != s->config.context || s->phase == PVR_GPU_SERVICE_FAILED) return 0;
+    uint32_t kind = pvr_get32(command);
+    /* A replay target's events: growth of its free lists (pvr_free_list.c)
+     * and resets of its context, before the compute paths see them. */
+    if (s->config.render_queue && (kind == (PVR_CCB_MAGIC | 103u) || kind == (PVR_CCB_MAGIC | 105u)) &&
+        a733_gpu_render_event(s->config.render_queue, command)) return 1;
     if (s->config.compute && !pvr_compute_service_event(s->config.compute, command)) return 0;
     if (s->config.compute_queue) {
         int handled=pvr_compute_queue_event(s->config.compute_queue,command);
         if (!handled) return 0;
         if (handled==2) return 1;
     }
-    uint32_t kind = pvr_get32(command);
     if (kind == (PVR_CCB_MAGIC | 107u))
         return pvr_gpu_events_dispatch(&s->statistics_events, s->epoch, command, PVR_CCB_COMMAND_BYTES);
     if (s->graphics_events_retired && (kind == (PVR_CCB_MAGIC | 103u) || kind == (PVR_CCB_MAGIC | 104u)))
@@ -1282,8 +1296,7 @@ static uint64_t progress(const struct pvr_gpu_service *s)
         s->config.render_queue ? s->config.render_queue->phase : 0,
         s->config.render_queue ? s->config.render_queue->copied + s->config.render_queue->cleaned : 0,
         s->config.render_queue ? s->config.render_queue->vm.cursor : 0,
-        s->config.render_queue ? s->config.render_queue->pair.phase : 0,
-        s->config.render_queue ? s->config.render_queue->geometry.cursor + s->config.render_queue->fragment.cursor : 0};
+        s->config.render_queue ? s->config.render_queue->geometry.write + s->config.render_queue->fragment.write : 0};
     uint64_t hash = UINT64_C(0xcbf29ce484222325);
     for (unsigned i = 0; i < sizeof(values) / sizeof(*values); ++i)
         hash = (hash ^ values[i]) * UINT64_C(0x100000001b3);
@@ -1297,6 +1310,15 @@ static int step_locked(struct pvr_gpu_service *s)
     uint64_t before = progress(s);
     advance_locked(s);
     if (s->phase == PVR_GPU_SERVICE_FAILED) return 0;
+    /* A READY step whose control poll left events pending (the firmware
+     * raised its interrupt again while the step drained them) keeps the
+     * interrupt masked. Step again at once, as drm/imagination's interrupt
+     * thread loops while pvr_fw_irq_pending(); sleeping masked would hide
+     * completions until the masked retry timer. A rearm the GIC deferred
+     * keeps that timer, which spaces its bounded attempts. */
+    if (phase == PVR_GPU_SERVICE_READY && s->phase == PVR_GPU_SERVICE_READY && s->config.irq.mask &&
+        s->irq_masked && !s->irq_fault && !s->irq_deferred && s->control.phase == PVR_GPU_CONTROL_READY)
+        return 1;
 #ifdef SUNSTONE_A733_OS
     if((s->phase==PVR_GPU_SERVICE_STARTING && s->start.wait.next_wait_us) ||
        (s->phase==PVR_GPU_SERVICE_STOPPING && s->stop.wait.next_wait_us))return 0;
@@ -1306,6 +1328,11 @@ static int step_locked(struct pvr_gpu_service *s)
         s->config.compute_queue && !s->irq_masked &&
         !pvr_compute_queue_submitting(s->config.compute_queue) &&
         !(s->config.render_queue && a733_gpu_render_busy(s->config.render_queue))) return 0;
+    /* A replay step reports its own progress: busy means it progressed and
+     * does not wait for the firmware, whether or not the progress hash
+     * covers what it changed. */
+    if (phase == PVR_GPU_SERVICE_READY && s->phase == PVR_GPU_SERVICE_READY &&
+        s->config.render_queue && a733_gpu_render_busy(s->config.render_queue)) return 1;
     if (phase == PVR_GPU_SERVICE_BUILDING || phase == PVR_GPU_SERVICE_PUBLISHING_GRAPHICS ||
         phase == PVR_GPU_SERVICE_PUBLISHING || phase == PVR_GPU_SERVICE_DISPOSING) return 1;
     return progress(s) != before;

@@ -116,6 +116,13 @@ int bt_hci_stopped(const struct bt_hci *);
  * connection/disconnection. Caller supplies the entire absolute operation bound. */
 int bt_hci_request(struct bt_hci *, uint16_t opcode, const uint8_t *, size_t,
                    uint64_t deadline);
+/* LE connection commands for the ACL owner (include/bt_le.h): Set Controller To Host Flow Control (0x0c31,1), Host
+ * Buffer Size (0x0c33,7), LE Set Event Mask (0x2001,8), LE Connection Update (0x2013,14, Status), LE Remote Connection
+ * Parameter Request Reply (0x2020,14) and Negative Reply (0x2021,3) go through bt_hci_request as well.
+ * Host Number Of Completed Packets (0x0c35): count, then count handle/packets pairs. It takes no command credit and the
+ * controller answers it only with an error (Core 5.4 Vol 4 Part E 4.2, 7.3.40), so it bypasses the command slot; it
+ * needs only a free transmitter. 1 sent, 0 transmitter busy, -1 refused/fault. */
+int bt_hci_host_completed(struct bt_hci *,const uint8_t *,size_t,uint64_t deadline);
 /* Only the exact registered synchronous owner may issue these audio/link
  * commands; preserves the same Status-versus-terminal-event contract. */
 int bt_hci_synchronous_request(struct bt_hci *,const void *owner,uint16_t opcode,
