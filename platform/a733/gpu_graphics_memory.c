@@ -21,6 +21,12 @@ static struct pvr_free_list_page *page_records(const struct a733_gpu_graphics_me
     uintptr_t base = s->backing_extent.cpu + pm_pages(s->profile.render.global_maximum_pages) * 4096;
     return (struct pvr_free_list_page *)base + (list ? PVR_RENDER_LOCAL_PAGES : 0);
 }
+/* Table storage is walked by the MMU. Only the CPU reads the trailing vector
+ * of physical page addresses used by the VM builder. */
+static size_t table_bytes(const struct pvr_gpu_vm_requirements *r)
+{ return r->table_bytes + rounded((size_t)r->table_pages * sizeof(uint64_t)); }
+static uint64_t *table_vector(const struct a733_gpu_graphics_memory *s)
+{ return (uint64_t *)(s->table_extent.cpu + s->requirements.table_bytes); }
 static int mapped(uintptr_t cpu, size_t bytes, unsigned attr)
 { return a733_gpu_identity_mapped(cpu, bytes, attr, 1); }
 static int private_image(uintptr_t cpu, size_t bytes, uintptr_t pool_start, int write)
@@ -101,8 +107,10 @@ int a733_gpu_graphics_memory_cleanup_records(struct a733_gpu_graphics_memory *s,
     *count=n;return 1;
 }
 static size_t extra_payload(const struct a733_gpu_graphics_memory *s)
-{ if(s->draw>=2) { struct pvr_render_texture_layout l;return pvr_render_texture_layout_profile(s->profile.render.width,s->profile.render.height,s->draw,&l)?l.total:0; }
-  return s->fixed_clear ? PVR_RENDER_PROGRAM_BYTES + 4096u + s->draw*4096u : 0; }
+{
+    if(s->draw>=2) return s->submission.texture_layout.total;
+    return s->fixed_clear ? PVR_RENDER_PROGRAM_BYTES + 4096u + s->draw*4096u : 0;
+}
 static unsigned list_index(const struct a733_gpu_graphics_memory *s, uint64_t token)
 { return token == s->lists[0].resource.token ? 0 : token == s->lists[1].resource.token ? 1 : 2; }
 static int allocate(void *ctx, uint64_t epoch, uint64_t owner, uint64_t token,
@@ -242,13 +250,13 @@ int a733_gpu_graphics_memory_validate(struct a733_gpu_graphics_memory *s,
         s->payload_extent.bytes != r.payload_bytes + extra_payload(s) ||
         s->shared_extent.bytes != 8192 + rounded(s->profile.render.global_maximum_pages * 4u) +
             (s->fixed_clear ? 12288u : 0u) ||
-        s->table_extent.bytes != s->requirements.table_bytes ||
+        s->table_extent.bytes != table_bytes(&s->requirements) ||
         s->object.pages != &s->firmware_page || s->object.page_count != 1 || s->object.address != FW_BASE ||
         s->object.cache_policy != PVR_MIPS_UNCACHED || s->firmware_page != s->shared_extent.physical ||
         s->vm.context_cpu != (void *)(s->shared_extent.cpu + 1024) ||
         s->vm.context_physical != s->shared_extent.physical + 1024 ||
-        s->vm.tables.cpu != (void *)s->table_extent.cpu || s->vm.tables.bytes != s->table_extent.bytes ||
-        s->vm.tables.physical_pages != s->table_pages || s->vm.tables.page_count != s->requirements.table_pages ||
+        s->vm.tables.cpu != (void *)s->table_extent.cpu || s->vm.tables.bytes != s->requirements.table_bytes ||
+        s->vm.tables.physical_pages != table_vector(s) || s->vm.tables.page_count != s->requirements.table_pages ||
         s->vm.phase != A733_GPU_VM_MEMORY_PREPARED) return 0;
     size_t off = 0;
     for (unsigned i = 0; i < PVR_RENDER_REGIONS; ++i) {
@@ -273,15 +281,21 @@ int a733_gpu_graphics_memory_validate(struct a733_gpu_graphics_memory *s,
             actual->grow_pages != f.grow_pages || actual->threshold != f.threshold || actual->pages != f.pages ||
             memcmp(&map, s->maps + PVR_RENDER_REGIONS + i + s->fixed_clear, sizeof(map))) return 0;
     }
+    if (s->draw>=2) {
+        struct pvr_render_texture_layout expected;
+        if (!pvr_render_texture_layout_session(s->profile.render.width,s->profile.render.height,s->draw,
+                s->profile.sample_stride,s->profile.sample_height,&expected) ||
+            memcmp(&expected,&s->submission.texture_layout,sizeof(expected))) return 0;
+    }
     if (s->fixed_clear) {
         if (c->render != &s->submission || !a733_gpu_graphics_memory_render_admitted(s) ||
             s->submission.phase != PVR_RENDER_SERVICE_BOUND) return 0;
     } else if (c->render || s->submission.phase) return 0;
     struct pvr_gpu_vm_requirements req;
     if (!pvr_gpu_vm_require(s->maps, map_count(s), &req) ||
-        memcmp(&req, &s->requirements, sizeof(req)) || req.table_pages > A733_GPU_GRAPHICS_TABLE_PAGES) return 0;
+        memcmp(&req, &s->requirements, sizeof(req))) return 0;
     for (unsigned i = 0; i < req.table_pages; ++i)
-        if (s->table_pages[i] != s->table_extent.physical + i * 4096u) return 0;
+        if (table_vector(s)[i] != s->table_extent.physical + i * 4096u) return 0;
     return s->target.common == (void *)(s->shared_extent.cpu + 128) &&
         s->target.common_firmware == FW_BASE + 128 && s->target.local_firmware == FW_BASE &&
         s->target.global_firmware == FW_BASE + 64 &&
@@ -336,7 +350,6 @@ static int prepare(struct a733_gpu_graphics_memory *s,
         g->memory.phase != A733_GPU_MEMORY_OFFLINE || !g->prepared || !g->admitted ||
         fixed_clear > 1 || draw>PVR_RENDER_BATCH_PROFILE || (draw && !fixed_clear) ||
         (fixed_clear && draw<2 && (profile->render.width != 64 || profile->render.height != 64)) ||
-        (draw>=2 && (profile->render.width>PVR_RENDER_TEXTURE_MAX_WIDTH || profile->render.height>PVR_RENDER_TEXTURE_MAX_HEIGHT)) ||
         !profile->operation_timeout_us || profile->operation_timeout_us > INT64_MAX ||
         profile->initial_pages < 28 || profile->initial_pages > profile->render.global_maximum_pages ||
         (profile->initial_pages & 3) || (profile->grow_pages & 3) || profile->threshold > 100 ||
@@ -344,7 +357,10 @@ static int prepare(struct a733_gpu_graphics_memory *s,
         (profile->initial_pages < profile->render.global_maximum_pages ?
          !profile->grow_pages : profile->grow_pages != 0)) return 0;
     struct pvr_render_requirements r;
-    if (!pvr_render_target_require(&profile->render, &r)) return 0;
+    struct pvr_render_texture_layout layout = {0};
+    if (!pvr_render_target_require(&profile->render, &r) ||
+        (draw>=2 && !pvr_render_texture_layout_session(profile->render.width,profile->render.height,draw,
+            profile->sample_stride,profile->sample_height,&layout))) return 0;
     for (unsigned i = 0; i < 5; ++i)
         if (!a733_extents_disjoint_prechecked((uintptr_t)p[i], n[i], (uintptr_t)g->wb_pool, sizeof(*g->wb_pool)) ||
             !a733_extents_disjoint_prechecked((uintptr_t)p[i], n[i], (uintptr_t)g->nc_pool, sizeof(*g->nc_pool))) return 0;
@@ -353,6 +369,7 @@ static int prepare(struct a733_gpu_graphics_memory *s,
         backing_bytes(profile->render.global_maximum_pages), &first, &extent)) return 0;
     graphics_owner = s; s->self = (uintptr_t)s; s->firmware = g; s->compute = compute; s->service = service;
     s->owner = owner; s->profile = *profile; s->fixed_clear = fixed_clear; s->draw=draw;s->render = r; s->backing_lease = first; s->backing_extent = extent;
+    s->submission.texture_layout=layout;
     s->phase = A733_GPU_GRAPHICS_ACQUIRED;
     memset(page_records(s,0), 0, pm_pages(profile->render.global_maximum_pages) * sizeof(struct pvr_free_list_page));
     device_memory_lookup(g->wb_pool, first)->state = DEVICE_MEMORY_DEVICE;
@@ -391,24 +408,23 @@ static int prepare(struct a733_gpu_graphics_memory *s,
             s->payload_extent.physical+cursor,4096,12,PVR_GPU_VM_READ_ONLY};
     }
     if(draw>=2) {
-        struct pvr_render_texture_layout l;
-        if(!pvr_render_texture_layout_profile(profile->render.width,profile->render.height,draw,&l))return construction_failed(s);
-        const uint64_t va[]={PVR_RENDER_TEXTURE_OUTPUT_ADDRESS-64,PVR_RENDER_TEXTURE_IMAGE_ADDRESS,PVR_RENDER_TEXTURE_VERTEX_ADDRESS};
+        const struct pvr_render_texture_layout l=layout;
+        const uint64_t va[]={PVR_RENDER_TEXTURE_OUTPUT_ADDRESS-64,l.image_address,l.vertex_address};
         const uint32_t off[]={l.output,l.image,l.geometry};
         const uint32_t bytes[]={l.output_allocation,l.geometry-l.image,PVR_RENDER_TEXTURE_GEOMETRY_BYTES};
         for(unsigned i=0;i<3;++i)s->maps[A733_GPU_GRAPHICS_MAPS+2+i]=(struct pvr_gpu_mapping){va[i],
             s->payload_extent.physical+r.payload_bytes+off[i],bytes[i],12,i?PVR_GPU_VM_READ_ONLY:PVR_GPU_VM_SLC_BYPASS};
-        if(draw>=3)s->maps[A733_GPU_GRAPHICS_MAPS+5]=(struct pvr_gpu_mapping){PVR_RENDER_DEPTH_ADDRESS,
+        if(draw>=3)s->maps[A733_GPU_GRAPHICS_MAPS+5]=(struct pvr_gpu_mapping){l.depth_address,
             s->payload_extent.physical+r.payload_bytes+l.depth+4096,l.depth_bytes,12,0};
         memset((void *)(s->payload_extent.cpu+r.payload_bytes+PVR_RENDER_PROGRAM_BYTES),0,4096);
     }
     if (!pvr_gpu_vm_require(s->maps, map_count(s), &s->requirements) ||
-        s->requirements.table_pages > A733_GPU_GRAPHICS_TABLE_PAGES ||
-        !acquire(g->wb_pool, owner, s->requirements.table_bytes, &s->table_lease, &s->table_extent, 0)) return construction_failed(s);
+        !acquire(g->wb_pool, owner, table_bytes(&s->requirements), &s->table_lease, &s->table_extent, 0)) return construction_failed(s);
+    uint64_t *table_pages=table_vector(s);
     for (unsigned i = 0; i < s->requirements.table_pages; ++i)
-        s->table_pages[i] = s->table_extent.physical + i * 4096u;
-    struct pvr_gpu_vm_tables tables = {(void *)s->table_extent.cpu, s->table_extent.bytes,
-        s->table_pages, s->requirements.table_pages};
+        table_pages[i] = s->table_extent.physical + i * 4096u;
+    struct pvr_gpu_vm_tables tables = {(void *)s->table_extent.cpu, s->requirements.table_bytes,
+        table_pages, s->requirements.table_pages};
     if (!a733_gpu_vm_memory_init(&s->vm, &tables, (void *)(s->shared_extent.cpu + 1024), s->shared_extent.physical + 1024) ||
         a733_gpu_vm_memory_build(&s->vm, s->maps, map_count(s)) != A733_GPU_VM_MEMORY_OK) return construction_failed(s);
     s->target.common = (void *)(s->shared_extent.cpu + 128); s->target.common_firmware = FW_BASE + 128;
@@ -429,8 +445,8 @@ static int prepare(struct a733_gpu_graphics_memory *s,
             &s->submission.programs)) return construction_failed(s);
         if(draw==1 && !pvr_render_draw_programs_build((void *)(s->payload_extent.cpu+r.payload_bytes),PVR_RENDER_PROGRAM_BYTES))
             return construction_failed(s);
-        if(draw>=2 && !pvr_render_texture_programs_build_profile((void *)(s->payload_extent.cpu+r.payload_bytes),PVR_RENDER_PROGRAM_BYTES,
-            profile->render.width,profile->render.height,draw,&s->submission.programs))return construction_failed(s);
+        if(draw>=2 && !pvr_render_texture_programs_build_layout((void *)(s->payload_extent.cpu+r.payload_bytes),PVR_RENDER_PROGRAM_BYTES,
+            profile->render.width,profile->render.height,draw,&layout,&s->submission.programs))return construction_failed(s);
         struct pvr_render_context_config cfg={.bvnc=PVR_FW_A733_BVNC,.callstack=PVR_RENDER_CALLSTACK,
             .priority=1,.context_id=2,.owner_id=1};
         memcpy(cfg.switch_registers,s->submission.programs.switch_registers,sizeof(cfg.switch_registers));
@@ -531,9 +547,8 @@ int a733_gpu_graphics_memory_render_admitted(struct a733_gpu_graphics_memory *s)
         if(memcmp(s->maps+A733_GPU_GRAPHICS_MAPS+2,&expected,sizeof(expected)))return 0;
     }
     if(s->draw>=2) {
-        struct pvr_render_texture_layout l;
-        if(!pvr_render_texture_layout_profile(s->profile.render.width,s->profile.render.height,s->draw,&l))return 0;
-        const uint64_t va[]={PVR_RENDER_TEXTURE_OUTPUT_ADDRESS-64,PVR_RENDER_TEXTURE_IMAGE_ADDRESS,PVR_RENDER_TEXTURE_VERTEX_ADDRESS};
+        const struct pvr_render_texture_layout l=s->submission.texture_layout;
+        const uint64_t va[]={PVR_RENDER_TEXTURE_OUTPUT_ADDRESS-64,l.image_address,l.vertex_address};
         const uint32_t off[]={l.output,l.image,l.geometry};
         const uint32_t bytes[]={l.output_allocation,l.geometry-l.image,PVR_RENDER_TEXTURE_GEOMETRY_BYTES};
         for(unsigned i=0;i<3;++i) {
@@ -543,9 +558,8 @@ int a733_gpu_graphics_memory_render_admitted(struct a733_gpu_graphics_memory *s)
         }
     }
     if(s->draw>=3) {
-        struct pvr_render_texture_layout l;
-        if(!pvr_render_texture_layout_profile(s->profile.render.width,s->profile.render.height,s->draw,&l))return 0;
-        struct pvr_gpu_mapping expected={PVR_RENDER_DEPTH_ADDRESS,
+        const struct pvr_render_texture_layout l=s->submission.texture_layout;
+        struct pvr_gpu_mapping expected={l.depth_address,
             s->payload_extent.physical+s->render.payload_bytes+l.depth+4096,l.depth_bytes,12,0};
         if(memcmp(s->maps+A733_GPU_GRAPHICS_MAPS+5,&expected,sizeof(expected)))return 0;
     }
