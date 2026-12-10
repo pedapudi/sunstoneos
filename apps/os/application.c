@@ -13,6 +13,7 @@
 #include "sunstone_ble.h"
 #include "sunstone_deadline.h"
 #include "sunstone_wifi_credential.h"
+#include "wallclock.h"
 #ifdef SUNSTONE_A733_OS_GPU
 #include "gpu-share.h"
 #include "pvr_compute_queue.h"
@@ -215,6 +216,47 @@ static int application_wait_until_unless(uint64_t until,int (*unless)(void))
     return result;
 }
 static int application_wait_until(uint64_t until){return application_wait_until_unless(until,NULL);}
+/* Tasks in ss_time_wait. os_time_changed marks every record and wakes its task; the wait's unless() reads the calling
+ * task's mark once its OS wait is registered, so an update between the generation test and that registration either
+ * marks the record before unless() reads it or finds the task registered and wakes it. */
+struct time_waiter { TaskHandle_t task; unsigned changed; struct time_waiter *next; };
+static struct time_waiter *time_waiters;
+static int time_changed(void)
+{
+    const TaskHandle_t self=xTaskGetCurrentTaskHandle();
+    unsigned changed=0;
+    taskENTER_CRITICAL();
+    for(struct time_waiter *w=time_waiters;w;w=w->next)if(w->task==self){changed=w->changed;break;}
+    taskEXIT_CRITICAL();
+    return changed;
+}
+/* The wall clock's update (include/wallclock.h), from the network task after it publishes the new status. */
+void os_time_changed(void)
+{
+    taskENTER_CRITICAL();
+    for(struct time_waiter *w=time_waiters;w;w=w->next){w->changed=1;os_wake(w->task);}
+    taskEXIT_CRITICAL();
+}
+int ss_time_wait(uint64_t generation,uint64_t until_us)
+{
+    struct time_waiter self={xTaskGetCurrentTaskHandle(),0,NULL};
+    /* -1 while waiting; 1 when the status changed, 0 at the deadline. */
+    int result=-1;
+    while(result<0){
+        taskENTER_CRITICAL();
+        self.changed=0;self.next=time_waiters;time_waiters=&self;
+        taskEXIT_CRITICAL();
+        struct ss_time_status status;
+        ss_time_status(&status);
+        if(status.generation!=generation)result=1;
+        else if(wallclock_monotonic_ns()/1000u>=until_us)result=0;
+        else if(application_wait_until_unless(until_us,time_changed)==SUNSTONE_DEADLINE_ERROR)result=0;
+        taskENTER_CRITICAL();
+        for(struct time_waiter **w=&time_waiters;*w;w=&(*w)->next)if(*w==&self){*w=self.next;break;}
+        taskEXIT_CRITICAL();
+    }
+    return result;
+}
 /* The producer publishes its predicate before os_wake. Registration and the
  * second predicate check in application_wait_until_unless close the race. */
 #if defined(SUNSTONE_A733_OS_GPU) || defined(SUNSTONE_A733_OS_USB_CLASSES) || defined(SUNSTONE_A733_USB_FAILURE_TEST)
