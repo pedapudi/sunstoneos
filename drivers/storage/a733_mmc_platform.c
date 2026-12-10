@@ -389,7 +389,8 @@ static int core_sd_signal(void *v,uintptr_t token,unsigned operation,unsigned *s
     }
 fault:fail(p);return 0;
 }
-int a733_mmc_platform_init(struct a733_mmc_platform *p,const struct a733_mmc_platform_config *c,
+unsigned a733_mmc_platform_init_detail(struct a733_mmc_platform *p,
+    const struct a733_mmc_platform_config *c,
     const struct a733_mmc_platform_ops *o,void *cookie,struct a733_clock_leases *clocks,
     struct a733_pins *pins,struct a733_rail_leases *rails,struct a733_pmic *pmic)
 {
@@ -404,7 +405,8 @@ int a733_mmc_platform_init(struct a733_mmc_platform *p,const struct a733_mmc_pla
        !a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o))||!a733_ranges_disjoint(p,sizeof(*p),clocks,sizeof(*clocks))||
        !a733_ranges_disjoint(p,sizeof(*p),pins,sizeof(*pins))||!a733_ranges_disjoint(p,sizeof(*p),rails,sizeof(*rails))||
        !a733_ranges_disjoint(p,sizeof(*p),pmic,sizeof(*pmic))||
-       !a733_ranges_disjoint(p,sizeof(*p),rails->binding.gpu,sizeof(*rails->binding.gpu))||o->outside(cookie,p,sizeof(*p))!=1)return 0;
+       !a733_ranges_disjoint(p,sizeof(*p),rails->binding.gpu,sizeof(*rails->binding.gpu))||o->outside(cookie,p,sizeof(*p))!=1)
+        return __LINE__;
     if(c->dma) {
         uintptr_t a=(uintptr_t)c->dma;size_t n=SUNXI_MMC_DMA_DESCRIPTORS*sizeof(*c->dma);
         if(!o->dma_sync||(a&63u)||(uint64_t)a>(UINT64_C(1)<<34)-n||
@@ -415,19 +417,22 @@ int a733_mmc_platform_init(struct a733_mmc_platform *p,const struct a733_mmc_pla
            !a733_ranges_disjoint(rails,sizeof(*rails),(const void *)a,n)||
            !a733_ranges_disjoint(pmic,sizeof(*pmic),(const void *)a,n)||
            !a733_ranges_disjoint(rails->binding.gpu,sizeof(*rails->binding.gpu),(const void *)a,n)||
-           a733_pmic_outside(pmic,(const void *)a,n)!=1||o->outside(cookie,(const void *)a,n)!=1)return 0;
+           a733_pmic_outside(pmic,(const void *)a,n)!=1||o->outside(cookie,(const void *)a,n)!=1)
+            return __LINE__;
     }
     unsigned sd=c->kind==SUNXI_MMC_SD,count=sd?7:12,bank=sd?A733_PIN_F:A733_PIN_C;
-    if(sd&&!a733_mmc_sd0_inherited_mux(c->expected))return 0;
+    if(sd&&!a733_mmc_sd0_inherited_mux(c->expected))return __LINE__;
     for(unsigned i=0;i<count;++i) {
         unsigned pin=sd?i:emmc_pins[i],fn=sd?((c->sd_profile?pin<6:pin>=1&&pin<=3)?2:0):((pin==5||pin==6||pin==10)?3+(unsigned)c->emmc_host:0);
         if((!sd&&c->expected[i].function!=0&&c->expected[i].function!=15)||c->desired[i].function!=fn||
            !a733_pin_config_valid_banked(bank,pin,c->expected[i])||
-           !a733_pin_config_valid_banked(bank,pin,c->desired[i]))return 0;
-        if((sd&&pin!=2)||(!sd&&pin!=0&&pin!=5))if(c->desired[i].pull!=1)return 0;
+           !a733_pin_config_valid_banked(bank,pin,c->desired[i]))return __LINE__;
+        if(((sd&&pin!=2)||(!sd&&pin!=0&&pin!=5))&&c->desired[i].pull!=1)return __LINE__;
     }
     struct a733_pmic_lifetime identity;
-    if(a733_pmic_identity(pmic,&identity)!=A733_PMIC_READY)return 0;
+    enum a733_pmic_status status=a733_pmic_identity(pmic,&identity);
+    if(status==A733_PMIC_BUSY)return __LINE__;
+    if(status!=A733_PMIC_READY)return __LINE__;
     unsigned slot=a733_mmc_slot(c->kind,c->emmc_host);
     *p=(struct a733_mmc_platform){.config=*c,.ops=*o,.cookie=cookie,.clocks=clocks,.pins=pins,
         .rails=rails,.pmic=pmic,.power=identity,.shared=shared,.deadline=c->deadline_us,
@@ -436,11 +441,17 @@ int a733_mmc_platform_init(struct a733_mmc_platform *p,const struct a733_mmc_pla
         core_read_fifo,core_write_fifo,c->sd_profile==SUNXI_MMC_SD_UHS_SDR104?core_sd_signal:NULL,
         c->dma?core_dma_sync:NULL},
         p,(uintptr_t)p,c->kind,800000,c->voltage_mask,c->sd_profile,c->dma};
-    if(!sunxi_mmc_init(&p->core,&cfg))return 0;
-    if(c->observe_s18&&!sunxi_mmc_observe_s18(&p->core))return 0;
-    if(c->sdr25_only&&!sunxi_mmc_sdr25_only(&p->core))return 0;
-    if(c->start_1v8&&!sunxi_mmc_reenter(&p->core))return 0;
-    atomic_init(&p->busy,0);p->initialized=1;return 1;
+    if(!sunxi_mmc_init(&p->core,&cfg))return __LINE__;
+    if(c->observe_s18&&!sunxi_mmc_observe_s18(&p->core))return __LINE__;
+    if(c->sdr25_only&&!sunxi_mmc_sdr25_only(&p->core))return __LINE__;
+    if(c->start_1v8&&!sunxi_mmc_reenter(&p->core))return __LINE__;
+    atomic_init(&p->busy,0);p->initialized=1;return 0;
+}
+int a733_mmc_platform_init(struct a733_mmc_platform *p,const struct a733_mmc_platform_config *c,
+    const struct a733_mmc_platform_ops *o,void *cookie,struct a733_clock_leases *clocks,
+    struct a733_pins *pins,struct a733_rail_leases *rails,struct a733_pmic *pmic)
+{
+    return a733_mmc_platform_init_detail(p,c,o,cookie,clocks,pins,rails,pmic)==0;
 }
 static enum a733_mmc_platform_result metadata(struct a733_mmc_platform *p)
 {
