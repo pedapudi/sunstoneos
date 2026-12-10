@@ -1091,8 +1091,9 @@ static int close_ready(const struct pvr_gpu_service *s)
         atomic_load_explicit(&r->texture_state,memory_order_acquire) ||
         atomic_load_explicit(&r->texture_output_state,memory_order_acquire) ||
         r->texture_draft || r->texture_preparing))return 0;
-    if (s->config.render_queue && (s->config.render_queue->targets ||
-        a733_gpu_render_active(s->config.render_queue))) return 0;
+    const struct a733_gpu_render *render = s->config.render_queue;
+    if (render && (atomic_load_explicit(&render->state, memory_order_acquire) != A733_GPU_RENDER_IDLE ||
+        atomic_load_explicit(&render->targets_live, memory_order_acquire))) return 0;
     struct pvr_compute_queue *q=s->config.compute_queue;
     return !q || (q->phase==PVR_COMPUTE_QUEUE_READY && !q->owed &&
         !atomic_load(&q->lost) && pvr_compute_queue_clients_idle(q));

@@ -27,7 +27,7 @@ struct a733_gpu_render {
     struct umem *ledger;
     struct render_target *targets, *current, *default_target;
     struct render_list *growth, *growth_tail;
-    atomic_uint servicing_growth;
+    atomic_uint servicing_growth, targets_live;
     uint64_t source, source_bytes, next_memory, next_memory_bytes, copied, cleaned;
     uint64_t deadline, begun, kicked, epoch, ticket;
     uint64_t fence_wake, fence_released; /* service time in us and counter at CPU release */

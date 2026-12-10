@@ -214,6 +214,7 @@ static int start_build(struct a733_gpu_render *r)
     *target = (struct render_target){.metadata = storage, .next = r->targets, .request = r->request,
         .memory = r->next_memory, .memory_bytes = r->next_memory_bytes};
     r->targets = r->current = target;
+    atomic_store_explicit(&r->targets_live, 1, memory_order_release);
     if (r->request.operation == GPU_RENDER_BUILD) r->default_target = target;
     r->copied = r->cleaned = 0;
     r->phase = COPY;
@@ -560,6 +561,7 @@ static int drop_target(struct a733_gpu_render *r, struct render_target *target)
     struct umem_buf meta = target->metadata;
     if (umem_free(r->ledger, &meta) != UMEM_OK) return 0;
     *link = next;
+    if (!r->targets) atomic_store_explicit(&r->targets_live, 0, memory_order_release);
     if (r->default_target == target) r->default_target = NULL;
     if (r->current == target) r->current = NULL;
     return 1;
