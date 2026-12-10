@@ -1223,18 +1223,18 @@ def boot_once_slot_cases(out):
         except ValueError as error:assert word in str(error),error
         else:raise AssertionError(('measuring admitted for',stage))
     args.boot_once_measure='os'
-    with patch.object(images,'load',lambda name,path:types.SimpleNamespace(flat_runtime=lambda image:runtime)
+    with patch.object(images,'load',lambda name,path:types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None)
                       if name=='boot_once_runtime' else real_load(name,path)):
         assert images.boot_once_slot(args)['slot']=='A'
     args.boot_once_measure=args.approved_by=None
     for measure in ('stage2','stage2-expiry'):
         args.boot_once_measure,args.approved_by=measure,'coordinator'
-        with patch.object(images,'load',lambda name,path:types.SimpleNamespace(flat_runtime=lambda image:runtime)
+        with patch.object(images,'load',lambda name,path:types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None)
                           if name=='boot_once_runtime' else real_load(name,path)):
             assert images.boot_once_slot(args)['slot']=='A'
     args.boot_once_measure=args.approved_by=None
     passed('boot-once-measure-admitted-by-the-chain')
-    card=types.SimpleNamespace(flat_runtime=lambda image:runtime,unproven=lambda:[])
+    card=types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None,unproven=lambda:[])
     with patch.object(images,'load',return_value=card):
         write(images.hashlib.sha256(runtime).hexdigest())
         record=images.boot_once_slot(args)
@@ -1247,6 +1247,32 @@ def boot_once_slot_cases(out):
         try:images.boot_once_slot(args)
         except ValueError:pass
         else:raise AssertionError('A manifest without extents was accepted')
+    # An image with an application image area: the manifest must name its one area extent (kind 3) by load and digest.
+    area=(0x80000000,b'application area')
+    card=types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:area,unproven=lambda:[])
+    def write_area(load,digest):
+        write(images.hashlib.sha256(runtime).hexdigest())
+        plan=json.loads(manifest.read_text())
+        plan['extents'].append({'name':'area.bin','kind':3,'load':load,'bytes':len(area[1]),'sha256':digest})
+        manifest.write_text(json.dumps(plan))
+    with patch.object(images,'load',return_value=card):
+        write(images.hashlib.sha256(runtime).hexdigest())
+        try:images.boot_once_slot(args)
+        except ValueError as error:assert 'another application' in str(error),error
+        else:raise AssertionError('A slot without the image\'s application area was accepted')
+        write_area(area[0],images.hashlib.sha256(area[1]).hexdigest())
+        assert images.boot_once_slot(args)['slot']=='A'
+        for load,digest in ((area[0]+0x200000,images.hashlib.sha256(area[1]).hexdigest()),(area[0],'3'*64)):
+            write_area(load,digest)
+            try:images.boot_once_slot(args)
+            except ValueError as error:assert 'another application' in str(error),error
+            else:raise AssertionError(('A differing area extent was accepted',hex(load),digest))
+    # An image without the area and a slot that names one: refused as well.
+    with patch.object(images,'load',return_value=types.SimpleNamespace(flat_runtime=lambda image:runtime,flat_area=lambda image:None,unproven=lambda:[])):
+        write_area(area[0],images.hashlib.sha256(area[1]).hexdigest())
+        try:images.boot_once_slot(args)
+        except ValueError as error:assert 'another application' in str(error),error
+        else:raise AssertionError('A slot with an area extent was accepted for an image without the area')
     passed('boot-once-slot-manifest-names-the-submitted-image')
 
 

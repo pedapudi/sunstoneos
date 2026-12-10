@@ -182,6 +182,31 @@ def main():
     runtime_raw = runtime_image.read_bytes()
     runtime_elf = host.image_info(runtime_raw)['elf']
     card.flat_runtime(runtime_raw)
+    assert card.flat_area(runtime_raw) is None
+    # An application image area: text at its base and data two blocks up with bss after it. The runtime keeps only
+    # the core's bytes; the area extent holds the text, a zero gap and the data's file bytes, not its bss.
+    area_source = out / 'area.S'
+    area_source.write_text('.global _start\n.text\n_start: b .\n.section .app_text,"ax"\nb .\n'
+                           '.section .app_data,"aw"\n.quad 0x1122334455667788\n.section .app_bss,"aw",@nobits\n.space 4096\n')
+    area_link = out / 'area.ld'
+    area_link.write_text('ENTRY(_start)\nPHDRS {code PT_LOAD FLAGS(5); app PT_LOAD FLAGS(5); appdata PT_LOAD FLAGS(6);}\n'
+                         'SECTIONS {. = 0x41000000; .text : {*(.text*)} :code '
+                         '. = 0x80000000; .app_text : {*(.app_text)} :app '
+                         '. = 0x80400000; .app_data : {*(.app_data)} :appdata .app_bss (NOLOAD) : {*(.app_bss)} :appdata}\n')
+    area_object, area_image = out / 'area.o', out / 'area.elf'
+    run(CLANG, '--target=aarch64-none-elf', '-c', area_source, '-o', area_object)
+    run(LLD, '-T', area_link, area_object, '-o', area_image)
+    area_raw = area_image.read_bytes()
+    assert card.flat_runtime(area_raw) == card.flat_runtime(runtime_raw)
+    load, area_bytes = card.flat_area(area_raw)
+    assert load == 0x80000000 and len(area_bytes) == (4 << 20) + 8, (hex(load), len(area_bytes))
+    assert area_bytes[:4] == struct.pack('<I', 0x14000000) and not any(area_bytes[4:4 << 20])
+    assert area_bytes[4 << 20:] == struct.pack('<Q', 0x1122334455667788)
+    # A data part that does not start on a 2 MiB block is refused, as tools/memory_layout.py app_extents refuses it.
+    area_link.write_text(area_link.read_text().replace('0x80400000', '0x80401000'))
+    run(LLD, '-T', area_link, area_object, '-o', area_image)
+    refused(lambda: card.flat_area(area_image.read_bytes()), '2 MiB blocks')
+    cases.append('application-area-is-its-own-extent')
     # Mutate an actual load segment into a BSS-only reserved-memory collision.
     load_index = next(index for index, segment in enumerate(runtime_elf.iter_segments())
                       if segment['p_type'] == 'PT_LOAD' and not segment['p_filesz'])
@@ -196,7 +221,9 @@ def main():
         native = args.image.read_bytes()
         native_elf = host.image_info(native)['elf']
         flat = card.flat_runtime(native)
-        initialized = [p for p in native_elf.iter_segments() if p['p_type'] == 'PT_LOAD' and p['p_filesz']]
+        # The application image area's segments are the slot's area extent (card.flat_area), not part of the runtime.
+        initialized = [p for p in native_elf.iter_segments() if p['p_type'] == 'PT_LOAD' and p['p_filesz']
+                       and p['p_paddr'] < host.memory_layout.record()['app_area'][0]]
         assert len(flat) == max(p['p_vaddr'] + p['p_filesz'] for p in initialized) - 0x41000000
         for segment in initialized:
             start = segment['p_vaddr'] - 0x41000000
@@ -258,7 +285,7 @@ def main():
     refused(lambda: host.session_bytes(prefix, services, upper, 0, host.BIND_SID), 'outside the window')
     cases.append('upper-input-off-block')
     altered = bytearray(wire)
-    struct.pack_into('<I', altered, decoded['offsets'][host.RUN_FACT] - 8, 20)
+    struct.pack_into('<I', altered, decoded['offsets'][host.RUN_FACT] - 8, 29)  # a kind no extent uses
     refused(lambda: host.session_decode(bytes(altered), identity), 'run description')
     cases.append('missing-run-fact')
     # An unknown extension is allowed, but its alignment and uniqueness still apply.

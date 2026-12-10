@@ -31,6 +31,9 @@ struct aic8800_network_config {
     uint64_t entropy_record; /* the entropy qualification record the session admitted */
     uint8_t dhcp;
     TickType_t address_timeout; /* the bound on acquiring an address by DHCP */
+    /* The time client's declared server (network/sntp.h), tried after DHCP option 42's; time_port 0 for none. */
+    uint8_t time_server[4];
+    uint16_t time_port;
 };
 struct aic8800_netdev {
     struct aic8800_sdio_transport *transport;

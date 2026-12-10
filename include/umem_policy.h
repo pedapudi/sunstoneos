@@ -45,6 +45,10 @@ void umem_policy_note_space(struct umem_el1_map *);
 /* Replace the 1 GiB block of an upper slot by a level-2 table of 2 MiB blocks with the same attributes. Boot only: no
  * other core may touch that gigabyte meanwhile. */
 int umem_policy_split(struct umem_el1_map *, unsigned slot);
+/* Take over the level-2 table that the boot table builder already made for an upper slot (the application image area,
+ * docs/designs/application-memory-layout.md): page is its readable and writable view. Every entry must be a valid 2 MiB
+ * block of its own address. Boot only, before any space copies the tables. Returns 0, or -1 with nothing recorded. */
+int umem_policy_adopt(struct umem_el1_map *, unsigned slot, uint64_t *page);
 /* The ledger's convert_chunk hook (ctx is the struct umem_el1_map). Returns 0, or -1 when a table does not map the
  * chunk as a block, or a slot cannot split. */
 int umem_policy_convert(void *policy, uint64_t chunk, unsigned policy_id);
