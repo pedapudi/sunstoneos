@@ -45,7 +45,7 @@ void ss_owner_init(struct ss_owner *o, unsigned cpu,
 }
 bool ss_owner_enqueue(struct ss_owner *o, struct ss_owner_task *t, bool front)
 {
-    if (!t || t->queued || t == o->current || t->priority >= 8 || t->slot >= 128)
+    if (!t || t->queued || t == o->current || t->priority >= SS_OWNER_PRIORITIES || t->slot >= SS_OWNER_SLOTS)
         return false;
     struct ss_owner_fifo *q = ss_owner_ready(o, t->priority);
     t->previous = front ? NULL : q->tail;
@@ -62,7 +62,7 @@ bool ss_owner_enqueue(struct ss_owner *o, struct ss_owner_task *t, bool front)
 }
 bool ss_owner_remove(struct ss_owner *o, struct ss_owner_task *t)
 {
-    if (!t || !t->queued || t->priority >= 8) return false;
+    if (!t || !t->queued || t->priority >= SS_OWNER_PRIORITIES) return false;
     struct ss_owner_fifo *q = ss_owner_ready(o, t->priority);
     if (t->previous) t->previous->next = t->next; else q->head = t->next;
     if (t->next) t->next->previous = t->previous; else q->tail = t->previous;
@@ -180,12 +180,12 @@ static void merge(struct ss_owner *o)
 static uint32_t detached_priorities(const struct ss_owner *o)
 {
     uint32_t priorities = 0;
-    for (unsigned p = 0; p < 8; ++p)
+    for (unsigned p = 0; p < SS_OWNER_PRIORITIES; ++p)
         if (o->detached[p][0] | o->detached[p][1]) priorities |= 1u << p;
     return priorities;
 }
 static unsigned first_bit(uint64_t bits)
-{ return 63u - (unsigned)__builtin_clzll(bits & (0 - bits)); }
+{ return (unsigned)__builtin_ctzll(bits); }
 static unsigned next_slot(struct ss_owner *o, unsigned p)
 {
     unsigned c = o->cursor[p], w = c / 64, b = c % 64;
@@ -196,7 +196,7 @@ static unsigned next_slot(struct ss_owner *o, unsigned p)
     }
     unsigned slot = w * 64 + first_bit(bits);
     o->detached[p][w] &= ~(UINT64_C(1) << (slot % 64));
-    o->cursor[p] = (slot + 1) % 128;
+    o->cursor[p] = (slot + 1) % SS_OWNER_SLOTS;
     return slot;
 }
 unsigned ss_owner_drain(struct ss_owner *o, ss_owner_inspect inspect, void *ctx)
@@ -225,7 +225,7 @@ static bool unmerged(const struct ss_owner *o)
 bool ss_owner_has_pending(const struct ss_owner *o)
 {
     if (unmerged(o)) return true;
-    for (unsigned p = 0; p < 8; ++p)
+    for (unsigned p = 0; p < SS_OWNER_PRIORITIES; ++p)
         if (o->detached[p][0] | o->detached[p][1]) return true;
     return false;
 }
