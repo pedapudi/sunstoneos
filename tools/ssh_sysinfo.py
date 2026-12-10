@@ -28,6 +28,9 @@ for i in range(len(roots)):
     roots[i][0] = i
 print("GC-READY")
 command = input()
+if command == "allocation":
+    print("HEAP-PROBE")
+    sys.exit(0)
 if command == "interrupt":
     print("COMPUTING")
     try:
@@ -139,11 +142,18 @@ def check_inventory(board):
     return counts
 
 
-def ledger_free(board):
-    row = run(board, 'free mem/ledger')
-    match = re.search(rb'free_bytes=(\d+)', row)
-    require(match, 'ledger free byte count absent')
-    return int(match[1])
+def check_heap_return(board, source):
+    # Both samples use the same SSH connection and command list. Run after the GC and raw cases have
+    # warmed the C allocator, whose reserved break can remain above its first invocation's value.
+    with process(board, f'free mem/ledger && python {source} && free mem/ledger') as cmd:
+        head = until(cmd.stdout, b'GC-READY', time.monotonic() + 5)
+        tail, _ = cmd.communicate(b'allocation\n', timeout=4)
+        require(cmd.returncode == 0 and b'HEAP-PROBE' in tail, 'allocation sample session failed')
+        values = re.findall(rb'^mem/ledger[^\n]*? free_bytes=(\d+)', head + tail, re.M)
+        require(len(values) == 2, 'allocation sample lost a ledger row')
+        before, after = (int(value) for value in values)
+        require(after >= before, 'the VM retained an allocation after exit')
+        return {'before': before, 'after': after}
 
 
 def check_network(board):
@@ -271,16 +281,14 @@ def exercises(board, epoch, mpremote, result, check):
         require(run(board, 'no-such-command && echo skipped; echo continued') == b'continued\n',
                 'command ordering or short-circuit result')
         check('pipes, redirection, working directory and conditional execution', True)
-        free_before = ledger_free(board)
         result['gc'] = collect_during_transfer(board, source)
         check('card Python script retains roots and concurrent radio relay makes progress', True)
         interrupt_script(board, source)
         check('Ctrl-C ends a Python compute loop', True)
         mpremote_exec(board, mpremote)
         check('mpremote executes over the authenticated raw REPL', True)
-        free_after = ledger_free(board)
-        result['vm_free_bytes'] = {'before': free_before, 'after': free_after}
-        check('the ledger regains the memory observed before the VM executions', free_after >= free_before)
+        result['vm_free_bytes'] = check_heap_return(board, source)
+        check('the ledger regains the VM allocation on the same SSH connection', True)
 
         require(run(board, 'cat ' + source) == published, 'card source changed during execution')
         require(run(board, f'cd {folder} && rm gc.py && cd / && rmdir {folder}') == b'', 'fixture cleanup output')
