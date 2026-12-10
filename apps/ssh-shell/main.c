@@ -155,12 +155,14 @@ void ssh_shell_main(const struct ss_grant *grant)
                          .announce = ANNOUNCE_PORT,
                          .commands = commands,
                          .command_count = sizeof commands / sizeof commands[0]};
-#ifdef SUNSTONE_SYSINFO
+#ifdef SUNSTONE_MICROPYTHON
     /* The script retains 16 KiB of objects across GC. The rest of the heap holds the compiler,
      * module dictionaries, registry snapshots and collection temporaries. */
     ssh.python_heap_bytes = 256u << 10;
     ssh.python_stack_bytes = 32u << 10;
     ssh.python_ring_bytes = RELAY_RING_BYTES;
+#endif
+#ifdef SUNSTONE_SYSINFO
     ssh.history_bytes = 512;  /* keep the fixture's editor commands and its partially typed line */
     ssh.refresh_us = 250000;  /* the shell's requested four samples per second */
     publish_fixture();
