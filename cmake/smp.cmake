@@ -106,6 +106,25 @@ set_target_properties(scheduler-precise-qemu PROPERTIES SUFFIX ".elf"
   LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
 sunstone_scheduler_partitioned_bind(scheduler-precise-qemu "${smp_build}")
 
+# Exercise the native allocator-backed task tables with a declared count above
+# the old 128-entry ceiling and an image-provided RAM extent.
+add_executable(scheduler-admission-qemu EXCLUDE_FROM_ALL
+  platform/qemu-smp/start.S platform/qemu-smp/platform.c runtime/memory.c
+  checks/scheduler-admission-qemu.c
+  "${smp_build}/tasks.c" "${FREERTOS_DIR}/list.c" "${smp_build}/port.c" "${smp_build}/portASM.S")
+target_include_directories(scheduler-admission-qemu PRIVATE
+  checks/scheduler-partitioned-qemu-config platform/qemu-smp include runtime/include
+  "${FREERTOS_DIR}/include" "${smp_build}")
+target_compile_definitions(scheduler-admission-qemu PRIVATE
+  SUNSTONE_SMP_CORES=8 SUNSTONE_IMAGE_TASK_COUNTS=1)
+target_compile_options(scheduler-admission-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
+target_link_options(scheduler-admission-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
+  -Wl,--defsym=SUNSTONE_SMP_STACKS=8
+  "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
+set_target_properties(scheduler-admission-qemu PROPERTIES SUFFIX ".elf"
+  LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
+sunstone_scheduler_partitioned_bind(scheduler-admission-qemu "${smp_build}")
+
 # The concurrent workload with an interrupt above the API mask firing on every core (SS_STORM).
 add_executable(scheduler-partitioned-storm-qemu EXCLUDE_FROM_ALL
   platform/qemu-smp/start.S platform/qemu-smp/platform.c runtime/memory.c

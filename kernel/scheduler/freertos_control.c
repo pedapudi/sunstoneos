@@ -84,22 +84,24 @@ void ss_control_wake_on(struct ss_control *c, unsigned cpu, unsigned slot, const
                               ~(UINT64_C(1) << (slot % 64)), memory_order_release);
     hint(c, cpu, slot);
 }
-void ss_control_wake_mask(struct ss_control *c, unsigned cpu, const uint64_t slots[2], const void *resource)
+void ss_control_wake_mask(struct ss_control *c, unsigned cpu, _Atomic uint64_t *slots, const void *resource)
 {
-    uint64_t admitted[2] = {0};
-    for (unsigned w = 0; w < 2; ++w) {
-        uint64_t bits = slots[w];
+    bool woke = false;
+    for (unsigned w = 0; w < SS_OWNER_WORDS; ++w) {
+        uint64_t admitted = 0, bits = atomic_exchange_explicit(&slots[w], 0, memory_order_acquire);
         while (bits) {
             unsigned b = (unsigned)__builtin_ctzll(bits), slot = w * 64 + b;
             bits &= bits - 1;
             uintptr_t expected = (uintptr_t)resource;
             if (atomic_compare_exchange_strong_explicit(&c->parked_on[cpu][slot], &expected,
-                0, memory_order_acq_rel, memory_order_acquire)) admitted[w] |= UINT64_C(1) << b;
+                0, memory_order_acq_rel, memory_order_acquire)) admitted |= UINT64_C(1) << b;
         }
-        atomic_fetch_or_explicit(&c->pending[cpu].word[w], admitted[w], memory_order_release);
-        atomic_fetch_and_explicit(&c->parked[cpu].word[w], ~admitted[w], memory_order_release);
+        if (!admitted) continue;
+        atomic_fetch_or_explicit(&c->pending[cpu].word[w], admitted, memory_order_release);
+        atomic_fetch_and_explicit(&c->parked[cpu].word[w], ~admitted, memory_order_release);
+        woke = true;
     }
-    if (!(admitted[0] | admitted[1])) return;
+    if (!woke) return;
     summarize(c, cpu);
 #ifdef SUNSTONE_LATENCY_CAUSE
     ss_latency_cause_sgi_begin(cpu);
@@ -491,17 +493,17 @@ out_unlock:
 }
 unsigned ss_control_drain(struct ss_control *c, unsigned cpu)
 {
-    uint64_t visited[2] = {0};
+    uint64_t visited[SS_OWNER_WORDS];
+    __builtin_memset(visited, 0, sizeof visited);
     return ss_control_drain_excluding(c, cpu, visited);
 }
-unsigned ss_control_drain_excluding(struct ss_control *c, unsigned cpu, uint64_t visited[2])
+unsigned ss_control_drain_excluding(struct ss_control *c, unsigned cpu, uint64_t *visited)
 {
     /* Visit the pending hints in slot order from the cursor, once each. The
-     * pending words are read once per word, not once per slot, so an empty
-     * drain touches two words instead of every slot index. */
-    _Static_assert(SS_OWNER_SLOTS == 128, "two pending words");
-    unsigned visited_count = (unsigned)__builtin_popcountll(visited[0]) +
-        (unsigned)__builtin_popcountll(visited[1]);
+     * pending words are read once per word. */
+    unsigned visited_count = 0;
+    for (unsigned w = 0; w < SS_OWNER_WORDS; ++w)
+        visited_count += (unsigned)__builtin_popcountll(visited[w]);
     unsigned limit = visited_count >= SS_OWNER_BATCH ? 0 : SS_OWNER_BATCH - visited_count;
     unsigned count = 0, start = c->cursor[cpu].value;
     for (unsigned pass = 0; pass < 2 && count < limit; ++pass) {
@@ -520,7 +522,7 @@ unsigned ss_control_drain_excluding(struct ss_control *c, unsigned cpu, uint64_t
                 if (atomic_fetch_and_explicit(&c->pending[cpu].word[w], ~bit, memory_order_acquire) & bit) {
                     visited[w] |= bit;
                     consume(c, cpu, slot); ++count;
-                    c->cursor[cpu].value = (slot + 1) % SS_OWNER_SLOTS;
+                    c->cursor[cpu].value = (slot + 1) & (SS_OWNER_SLOTS-1);
                     if (c->ops.pause && c->ops.pause(c->ops.context, cpu)) return count;
                 }
             }
@@ -538,7 +540,7 @@ unsigned ss_control_drain_slot(struct ss_control *c, unsigned cpu, unsigned slot
 }
 bool ss_control_has_pending(const struct ss_control *c, unsigned cpu)
 {
-    for (unsigned w = 0; w < 2; ++w) {
+    for (unsigned w = 0; w < SS_OWNER_WORDS; ++w) {
         uint64_t pending = atomic_load_explicit(&c->pending[cpu].word[w], memory_order_acquire);
         uint64_t parked = atomic_load_explicit(&c->parked[cpu].word[w], memory_order_acquire);
         if (pending & ~parked) return true;

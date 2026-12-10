@@ -105,11 +105,10 @@ static void request_counts(void)
     assert(atomic_load(&inbox[1].control) == before + 1 && ss_control_has_pending(&control, 1));
     assert(ss_control_drain_slot(&control, 1, slot) == 1);
     ss_control_park(&control, 1, slot);
-    const uint64_t slots[2] = { UINT64_C(1) << slot, 0 };
+    _Atomic uint64_t slots[SS_OWNER_WORDS] = { UINT64_C(1) << slot };
     ss_control_wake_mask(&control, 1, slots, &control.slot[slot].serving);
     assert(atomic_load(&inbox[1].control) == before + 2 && ss_control_has_pending(&control, 1));
-    const uint64_t none[2] = {0};
-    ss_control_wake_mask(&control, 1, none, &control.slot[slot].serving);
+    ss_control_wake_mask(&control, 1, slots, &control.slot[slot].serving);
     assert(atomic_load(&inbox[1].control) == before + 2);
     assert(ss_control_drain_slot(&control, 1, slot) == 1);
     assert(!ss_control_has_pending(&control, 1));
@@ -154,7 +153,7 @@ static void single_request_and_remaining_batch(void)
     control.cursor[0].value = SS_OWNER_SLOTS - 1;
     for (unsigned slot = 60; slot < 60 + SS_OWNER_BATCH + 1; ++slot)
         ss_control_publish(&control, slot, increment, NULL);
-    uint64_t visited[2] = {0};
+    uint64_t visited[SS_OWNER_WORDS] = {0};
     assert(ss_control_drain_excluding(&control, 0, visited) == SS_OWNER_BATCH);
     assert(ss_control_has_pending(&control, 0));
     assert(control.cursor[0].value == 60 + SS_OWNER_BATCH);

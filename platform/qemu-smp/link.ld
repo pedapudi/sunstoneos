@@ -27,5 +27,7 @@ SECTIONS {
         __exception_stacks = .;
         . += DEFINED(SUNSTONE_SMP_STACKS) ? SUNSTONE_SMP_STACKS * 32768 : 2 * 32768;
     } > RAM
+    __model_free_ram = ALIGN(., 64);
+    __model_ram_end = ORIGIN(RAM) + LENGTH(RAM);
     /DISCARD/ : { *(.comment) *(.eh_frame*) *(.note*) }
 }

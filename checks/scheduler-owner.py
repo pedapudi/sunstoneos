@@ -12,6 +12,7 @@ import harness  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--build-dir', '{output}']]
+CHECK_INPUTS = ['checks/scheduler-owner-width.c']
 
 
 def run(command, env):
@@ -32,6 +33,12 @@ def build_and_check(build, compiler='clang-21', objdump='llvm-objdump-21'):
                                 lambda finished: finished.stdout + finished.stderr, lambda finished: finished.returncode)
     assert done.returncode == 0, (done.returncode, done.stdout + done.stderr)
     print(done.stdout, end='')
+    wide = build / 'scheduler-owner-wide'
+    run(common + ['-DSUNSTONE_IMAGE_TASK_COUNTS=1', '-DSUNSTONE_TASK_PRIORITY_MAX=31', '-O1',
+                  '-fsanitize=address,undefined', sources[0], str(ROOT / 'checks/scheduler-owner-width.c'),
+                  '-o', str(wide)], env)
+    run([str(wide)], env)
+    print('scheduler owner: wide outbox and spill preserve high slot indices and priorities')
     # A hint the owner loses (one slot in one round, which the owner never inspects) must fail the race model by the owner's own idle passes,
     # in seconds, with its message; the host-time guard would end the run inconclusive (status 75) and is not the claim.
     lost = build / 'scheduler-owner-lost-hint'

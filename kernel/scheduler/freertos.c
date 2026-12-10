@@ -220,7 +220,11 @@ struct ssKernelCPU {
     struct ss_owner run;
     /* A task owns at most one heap entry. Every registered task may migrate
      * here, so each heap can hold the registry's entire admitted set. */
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    struct ss_deadline_entry **deadline_entries;
+#else
     struct ss_deadline_entry *deadline_entries[SS_OWNER_SLOTS];
+#endif
     struct ss_deadline_heap deadlines;
     /* The owner's flags and depths, which a wake and the tick read, share one
      * line (asserted below). */
@@ -239,19 +243,30 @@ struct ssKernelCPU {
     /* The inbox's control count when this CPU last found no control request
      * due; any CPU may store it, since each stored value was checked. */
     _Atomic uint32_t control_checked;
-    uint64_t control_seen[2];
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    uint64_t *control_seen;
+#else
+    uint64_t control_seen[SS_OWNER_WORDS];
+#endif
     /* The counter value this CPU's timer compares, UINT64_MAX when it is
      * stopped (configSS_LOCAL_TIMERS; written only by this CPU). */
     uint64_t timer_armed;
     unsigned long idle_pulls, idle_waiting;
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    bool *command_no_wait, *command_delete;
+    uint64_t *publication, *command_pending, *repair, *object_repair;
+    uint64_t *command_sequence;
+    struct ss_kernel_pin *command_reference, *reference;
+#else
     bool command_no_wait[SS_OWNER_SLOTS], command_delete[SS_OWNER_SLOTS];
-    /* The tick's flush reads both words; keep them on one line. */
-    _Alignas(32) uint64_t publication[2];
-    uint64_t command_pending[2];
-    uint64_t repair[2], object_repair[2];
+    /* Keep the tick's publication scan together. */
+    _Alignas(32) uint64_t publication[SS_OWNER_WORDS];
+    uint64_t command_pending[SS_OWNER_WORDS];
+    uint64_t repair[SS_OWNER_WORDS], object_repair[SS_OWNER_WORDS];
     uint64_t command_sequence[SS_OWNER_SLOTS];
     struct ss_kernel_pin command_reference[SS_OWNER_SLOTS];
     struct ss_kernel_pin reference[SS_OWNER_SLOTS];
+#endif
     /* CPU0's tick samples this deadline of every owner; idle peers read the pull set. */
     _Alignas(SS_CACHE_LINE) _Atomic uint64_t slice_deadline;
     /* Idle pull. pull_targets: CPUs that a ready migratable task here may move to.
@@ -273,15 +288,28 @@ _Static_assert(offsetof(struct ss_owner, inbox) % SS_CACHE_LINE == 0 &&
  * these bounded slow-path cookies separate from hot owner/task metadata. No
  * lifetime pin may remain on a stack that another CPU can delete. */
 struct ssKernelTaskCommands {
-    uint64_t pending[2], deletion[2];
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    uint64_t *pending, *deletion, *sequence, *incarnation;
+#else
+    uint64_t pending[SS_OWNER_WORDS], deletion[SS_OWNER_WORDS];
     uint64_t sequence[SS_OWNER_SLOTS], incarnation[SS_OWNER_SLOTS];
+#endif
 };
 struct ssKernelWaitSet {
     _Atomic uint64_t cpus;
-    _Atomic uint64_t slots[configNUMBER_OF_CORES][2];
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    _Atomic uint64_t *slots[configNUMBER_OF_CORES];
+#else
+    _Atomic uint64_t slots[configNUMBER_OF_CORES][SS_OWNER_WORDS];
+#endif
 };
+#ifdef SS_OWNER_RUNTIME_STORAGE
+static struct ssKernelTaskCommands *ssKernelTaskCommands;
+static struct ssKernelTask *ssKernelTasks;
+#else
 static struct ssKernelTaskCommands ssKernelTaskCommands[SS_OWNER_SLOTS];
 static struct ssKernelTask ssKernelTasks[SS_OWNER_SLOTS];
+#endif
 static struct ssKernelCPU ssKernelCPUs[configNUMBER_OF_CORES];
 /* True while this CPU is inside a compatibility section or an object section of either domain. */
 static inline bool ssKernelHolds(const struct ssKernelCPU *cpu)
@@ -306,7 +334,7 @@ static inline bool ssKernelControlPending(unsigned c)
 /* Object repair parked on a resource waits for its release; the parked words are read only when repair is recorded. */
 static inline bool ssKernelRepairDue(const struct ssKernelCPU *cpu, unsigned c)
 {
-    for (unsigned w = 0; w < 2; ++w)
+    for (unsigned w = 0; w < SS_OWNER_WORDS; ++w)
         if (cpu->object_repair[w] &&
             (cpu->object_repair[w] & ~atomic_load_explicit(&ssKernelControl.parked[c].word[w], memory_order_acquire)))
             return true;
@@ -350,8 +378,13 @@ void ss_kernel_timebase(uint64_t epoch, uint64_t period)
 struct ssObjectTicket { _Atomic uint32_t next, serving; };
 static struct { _Alignas(SS_CACHE_LINE) struct ssObjectTicket lock; } ssAdmin;
 static struct ssKernelWaitSet ssKernelAdminWait;
-static _Atomic uint64_t ssKernelCleanupPending[2];
+static struct ssKernelWaitSet ssObjectRepairWait[SS_OBJECT_SLOTS];
+#ifdef SS_OWNER_RUNTIME_STORAGE
+static _Atomic uint64_t *ssKernelCleanupPending, *ssKernelCleanupCompleted;
+#else
+static _Atomic uint64_t ssKernelCleanupPending[SS_OWNER_WORDS];
 static _Atomic uint64_t ssKernelCleanupCompleted[SS_OWNER_SLOTS];
+#endif
 static bool ssKernelInitialized;
 /* Registered live task count. Registration is administration-serialized;
  * migration updates estimates atomically without reversing the control order.
@@ -620,10 +653,7 @@ static inline void ssKernelSignalPending(unsigned c)
 #endif
 static void ssKernelWaitSetWakeCPU(struct ssKernelWaitSet *wait, unsigned cpu)
 {
-    uint64_t slots[2];
-    for (unsigned w = 0; w < 2; ++w)
-        slots[w] = atomic_exchange_explicit(&wait->slots[cpu][w], 0, memory_order_acquire);
-    ss_control_wake_mask(&ssKernelControl, cpu, slots, wait);
+    ss_control_wake_mask(&ssKernelControl, cpu, wait->slots[cpu], wait);
 }
 static void ssKernelWaitSetRelease(struct ssKernelWaitSet *wait)
 {
@@ -708,12 +738,117 @@ static void ssKernelRetirement(void *context, unsigned slot, unsigned coordinato
     ss_control_retirement(&ssKernelControl, slot);
 }
 
+#ifdef SS_OWNER_RUNTIME_STORAGE
+/* The native allocator puts the extent in both the kernel and application
+ * translations because their tasks execute the scheduler API at EL0. */
+extern void *os_scheduler_owner_memory(uint64_t bytes, uint64_t align);
+
+unsigned ss_owner_slots, ss_owner_slot_shift;
+static unsigned ssKernelAdmittedTasks;
+static void *ssKernelOwnerBacking;
+
+static void *ssKernelStorageTake(unsigned char *base, size_t *used, size_t count,
+                                size_t size, size_t alignment)
+{
+    const size_t pad = (0u - *used) & (alignment - 1);
+    if (pad > SIZE_MAX - *used || count > (SIZE_MAX - *used - pad) / size) {
+        *used = SIZE_MAX;
+        return NULL;
+    }
+    const size_t offset = *used + pad;
+    *used = offset + count * size;
+    return base ? base + offset : NULL;
+}
+
+/* Use the same placements when measuring and binding the one boot lease. */
+static size_t ssKernelBindStorage(void *base)
+{
+    const unsigned slots = SS_OWNER_SLOTS, words = SS_OWNER_WORDS;
+    size_t used = 0;
+#define ASSIGN(member, count, alignment) \
+    ((member) = ssKernelStorageTake(base, &used, (count), sizeof *(member), (alignment)))
+#define BIND(member, count) ASSIGN((member), (count), __alignof__(*(member)))
+#define LINE(member, count) ASSIGN((member), (count), SS_CACHE_LINE)
+    BIND(ssKernelRegistry.descriptor, slots);
+    BIND(ssKernelRegistry.registered, slots);
+    BIND(ssKernelRegistry.mapped, slots);
+    BIND(ssKernelTasks, slots);
+    BIND(ssKernelTaskCommands, slots);
+    BIND(ssKernelControl.slot, slots);
+    LINE(ssKernelCleanupPending, words);
+    BIND(ssKernelCleanupCompleted, slots);
+    for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c) {
+        struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+        LINE(ssKernelControl.pending[c].word, words);
+        LINE(ssKernelControl.parked[c].word, words);
+        LINE(ssKernelControl.parked_on[c], slots);
+        LINE(cpu->deadline_entries, ssKernelAdmittedTasks);
+        LINE(cpu->command_no_wait, slots);
+        BIND(cpu->command_delete, slots);
+        LINE(cpu->publication, words);
+        BIND(cpu->command_pending, words);
+        BIND(cpu->repair, words);
+        BIND(cpu->object_repair, words);
+        BIND(cpu->control_seen, words);
+        BIND(cpu->command_sequence, slots);
+        BIND(cpu->command_reference, slots);
+        BIND(cpu->reference, slots);
+        if (slots > SS_OWNER_SHORT_SLOTS) LINE(cpu->run.wide_outbox, SS_OWNER_SOURCES);
+        _Atomic uint64_t *spill = ssKernelStorageTake(base, &used, (size_t)words * SS_OWNER_PRIORITIES,
+                                                      sizeof *spill, SS_CACHE_LINE);
+        uint64_t *detached = ssKernelStorageTake(base, &used, (size_t)words * SS_OWNER_PRIORITIES,
+                                                 sizeof *detached, SS_CACHE_LINE);
+        if (spill && detached)
+            for (unsigned p = 0; p < SS_OWNER_PRIORITIES; ++p) {
+                cpu->run.spill[p] = spill + (size_t)p * words;
+                cpu->run.detached[p] = detached + (size_t)p * words;
+            }
+        LINE(ssKernelAdminWait.slots[c], words);
+        for (unsigned o = 0; o < SS_OBJECT_SLOTS; ++o)
+            LINE(ssObjectRepairWait[o].slots[c], words);
+    }
+    const size_t command_words = 2u * ((size_t)words + slots);
+    uint64_t *commands = ssKernelStorageTake(base, &used, slots, command_words * sizeof *commands,
+                                             SS_CACHE_LINE);
+    if (commands)
+        for (unsigned s = 0; s < slots; ++s) {
+            struct ssKernelTaskCommands *batch = &ssKernelTaskCommands[s];
+            uint64_t *row = commands + (size_t)s * command_words;
+            batch->pending = row;
+            batch->deletion = row + words;
+            batch->sequence = row + 2u * words;
+            batch->incarnation = batch->sequence + slots;
+        }
+#undef LINE
+#undef BIND
+#undef ASSIGN
+    return used;
+}
+
+int ss_kernel_admit_owner_tasks(unsigned count)
+{
+    if (ssKernelOwnerBacking || ssKernelInitialized || count < configNUMBER_OF_CORES ||
+        count > SS_OWNER_HINT_SLOT_COUNT) return 0;
+    ssKernelAdmittedTasks = count;
+    ss_owner_slot_shift = count > 1 ? 32u - (unsigned)__builtin_clz(count - 1u) : 0;
+    ss_owner_slots = 1u << ss_owner_slot_shift;
+    size_t bytes = ssKernelBindStorage(NULL);
+    if (bytes != SIZE_MAX)
+        ssKernelOwnerBacking = os_scheduler_owner_memory(bytes, SS_CACHE_LINE);
+    if (!ssKernelOwnerBacking) {
+        ss_owner_slots = 0;
+        ss_owner_slot_shift = 0;
+        ssKernelAdmittedTasks = 0;
+        return 0;
+    }
+    return 1;
+}
+#endif
+
 static void ssKernelInitialize(void)
 {
     SS_KERNEL_PERTURB(SS_PERTURB_API_ENTRY);
     if (ssKernelInitialized) return; /* Boot CPU only, before scheduler start. */
-    ss_kernel_registry_init_retirement(&ssKernelRegistry, NULL,
-                                       ssKernelRetirement, NULL, 0);
     struct ss_control_ops ops = {
         .prepare = ssKernelControlPrepare, .pause = ssKernelControlPause,
         .apply = ssKernelApply, .deferred = ssKernelControlDeferred,
@@ -723,11 +858,21 @@ static void ssKernelInitialize(void)
     };
     ss_control_init(&ssKernelControl, (UINT64_C(1) << configNUMBER_OF_CORES) - 1,
                     &ssKernelBackend, &ops);
-    for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c) {
+    for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c)
         ss_owner_init(&ssKernelCPUs[c].run, c, &ssKernelBackend);
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    configASSERT(ssKernelOwnerBacking);
+    (void)ssKernelBindStorage(ssKernelOwnerBacking);
+#endif
+    ss_kernel_registry_init_retirement(&ssKernelRegistry, NULL,
+                                       ssKernelRetirement, NULL, 0);
+    for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c) {
         ss_control_attach_inbox(&ssKernelControl, c, &ssKernelCPUs[c].run.inbox);
-        ss_deadline_init(&ssKernelCPUs[c].deadlines, ssKernelCPUs[c].deadline_entries,
-                         sizeof ssKernelCPUs[c].deadline_entries / sizeof *ssKernelCPUs[c].deadline_entries);
+        unsigned deadlines = SS_OWNER_SLOTS;
+#ifdef SS_OWNER_RUNTIME_STORAGE
+        deadlines = ssKernelAdmittedTasks;
+#endif
+        ss_deadline_init(&ssKernelCPUs[c].deadlines, ssKernelCPUs[c].deadline_entries, deadlines);
         atomic_init(&ssKernelCPUs[c].slice_deadline, UINT64_MAX);
         ssKernelCPUs[c].timer_armed = UINT64_MAX;
     }
@@ -769,7 +914,9 @@ static void ssKernelSlotInitialize(void *opaque, unsigned slot, uint64_t incarna
     TCB_t *t = creation->task;
     struct ssKernelTask *s = &ssKernelTasks[slot];
     *s = (struct ssKernelTask){0};
-    ssKernelTaskCommands[slot] = (struct ssKernelTaskCommands){0};
+    struct ssKernelTaskCommands *batch = &ssKernelTaskCommands[slot];
+    __builtin_memset(batch->pending, 0, SS_OWNER_WORDS * sizeof *batch->pending);
+    __builtin_memset(batch->deletion, 0, SS_OWNER_WORDS * sizeof *batch->deletion);
     s->ready = (struct ss_owner_task){ .context = t, .slot = slot,
                                       .priority = (unsigned)t->uxPriority,
                                       .affinity = (uint8_t)t->uxCoreAffinityMask };
@@ -802,12 +949,21 @@ static bool ssKernelAddTask(TCB_t *t)
     if (!mask) return false;
     UBaseType_t irq = portSET_INTERRUPT_MASK();
     ssKernelAdminEnter();
+    const bool idle = (t->uxTaskAttributes & taskATTRIBUTE_IS_IDLE) != 0;
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    const unsigned remaining_idle = configNUMBER_OF_CORES - ssKernelIdleNext;
+    if (uxCurrentNumberOfTasks >= ssKernelAdmittedTasks - (idle ? 0 : remaining_idle)) {
+        ssKernelAdminExit();
+        portCLEAR_INTERRUPT_MASK(irq);
+        return false;
+    }
+#endif
     unsigned owner = (unsigned)__builtin_ctzll(mask);
     for (unsigned c = owner + 1; c < configNUMBER_OF_CORES; ++c)
         if ((mask & (UINT64_C(1) << c)) && atomic_load_explicit(&ssKernelLoad[c], memory_order_relaxed) <
             atomic_load_explicit(&ssKernelLoad[owner], memory_order_relaxed))
             owner = c;
-    if ((t->uxTaskAttributes & taskATTRIBUTE_IS_IDLE) != 0) {
+    if (idle) {
         configASSERT(!xSchedulerRunning && ssKernelIdleNext < configNUMBER_OF_CORES);
         owner = ssKernelIdleNext++;
         t->uxCoreAffinityMask = (UBaseType_t)1 << owner;
@@ -910,7 +1066,7 @@ static void ssKernelFlush(void)
     struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
     if (ssKernelHolds(cpu)) return;
     ssKernelCommandsFinish(false);
-    for (unsigned w = 0; w < 2; ++w) {
+    for (unsigned w = 0; w < SS_OWNER_WORDS; ++w) {
         uint64_t bits = cpu->publication[w];
         cpu->publication[w] = 0;
         while (bits) {
@@ -1065,7 +1221,6 @@ BaseType_t ssKernelObjectResume(void)
  * leaf. */
 /* A shared object can block several records on one CPU. The bitmaps use the
  * admitted object, CPU and registered-task declarations; they allocate no pool. */
-static struct ssKernelWaitSet ssObjectRepairWait[SS_OBJECT_SLOTS];
 static struct {
     _Alignas(SS_CACHE_LINE) struct ssObjectTicket task;
     _Alignas(SS_CACHE_LINE) struct ssObjectTicket isr;
@@ -1569,7 +1724,7 @@ static void SS_SERVICE_DEFINITION(void)
     struct ssKernelCPU *cpu = &ssKernelCPUs[c];
     UBaseType_t previous_open = cpu->control_open_mask;
     cpu->control_open_mask = irq > portMAX_API_PRIORITY_MASK ? irq : previous_open;
-    if (!cpu->service_depth++) cpu->control_seen[0] = cpu->control_seen[1] = 0;
+    if (!cpu->service_depth++) __builtin_memset(cpu->control_seen, 0, SS_OWNER_WORDS * sizeof *cpu->control_seen);
 #if defined(__aarch64__)
     if (disabled) __asm__ volatile("msr daifclr, #2" ::: "memory");
 #endif
@@ -2371,7 +2526,7 @@ static inline bool ssKernelControlDue(unsigned c)
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
 static void ssKernelControlDrainTestAfter(unsigned c)
 {
-    for (unsigned w = 0; w < 2; ++w) {
+    for (unsigned w = 0; w < SS_OWNER_WORDS; ++w) {
         uint64_t orphan = ssKernelCPUs[c].object_repair[w] &
             ~atomic_load_explicit(&ssKernelControl.parked[c].word[w], memory_order_acquire) &
             ~atomic_load_explicit(&ssKernelControl.pending[c].word[w], memory_order_acquire);
@@ -2428,7 +2583,7 @@ static void SS_CONTROL_DRAIN_DEFINITION(void)
         portCLEAR_INTERRUPT_MASK(irq);
         return;
     }
-    if (!cpu->service_depth) cpu->control_seen[0] = cpu->control_seen[1] = 0;
+    if (!cpu->service_depth) __builtin_memset(cpu->control_seen, 0, SS_OWNER_WORDS * sizeof *cpu->control_seen);
     cpu->control_draining = true;
     SS_LTRACE_DRAIN_BEGIN(c);
     if (xSchedulerRunning) {
@@ -2755,7 +2910,7 @@ static void ssKernelCleanup(void)
     struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
     configASSERT(!cpu->control_draining && !cpu->selecting && !cpu->preempt &&
                  !ssKernelHolds(cpu));
-    for (unsigned w = 0; w < 2; ++w) for (;;) {
+    for (unsigned w = 0; w < SS_OWNER_WORDS; ++w) for (;;) {
         UBaseType_t irq = portSET_INTERRUPT_MASK();
         uint64_t bits = atomic_load_explicit(&ssKernelCleanupPending[w], memory_order_acquire);
         if (!bits) { portCLEAR_INTERRUPT_MASK(irq); break; }
@@ -3462,7 +3617,7 @@ static void ssKernelCommandsDetach(void)
     TCB_t *caller = ssKernelSelf();
     if (!caller) return;
     struct ssKernelTaskCommands *batch = &ssKernelTaskCommands[caller->uxOwnerSlot];
-    for (unsigned w = 0; w < 2; ++w) {
+    for (unsigned w = 0; w < SS_OWNER_WORDS; ++w) {
         uint64_t bits = cpu->command_pending[w];
         while (bits) {
             unsigned b = (unsigned)__builtin_ctzll(bits), slot = w * 64 + b;
@@ -3495,7 +3650,7 @@ static void ssKernelCommandsFinish(bool can_wait)
         /* IRQ flush may release ISR/self records, but cannot consume task
          * obligations or wait for runtime resource destruction. */
         /* Most flushes have no pending obligation; visit set bits only. */
-        for (unsigned w = 0; w < 2; ++w) {
+        for (unsigned w = 0; w < SS_OWNER_WORDS; ++w) {
             uint64_t bits = cpu->command_pending[w];
             while (bits) {
                 unsigned b = (unsigned)__builtin_ctzll(bits), slot = w * 64 + b;
@@ -3517,7 +3672,7 @@ static void ssKernelCommandsFinish(bool can_wait)
     struct ssKernelTaskCommands *batch = caller ? &ssKernelTaskCommands[caller->uxOwnerSlot] : NULL;
     portCLEAR_INTERRUPT_MASK(irq);
     if (!batch) return;
-    for (unsigned w = 0; w < 2; ++w) while (batch->pending[w]) {
+    for (unsigned w = 0; w < SS_OWNER_WORDS; ++w) while (batch->pending[w]) {
         unsigned b = (unsigned)__builtin_ctzll(batch->pending[w]), slot = w * 64 + b;
         uint64_t bit = UINT64_C(1) << b;
         batch->pending[w] &= ~bit;
