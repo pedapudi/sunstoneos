@@ -141,8 +141,28 @@ runs on the radio owner task as the module's second client:
    its pins and clock are returned, and PM3 is low again.
 
 Applications read the controller's state with `ss_bluetooth_status()`. The
-result carries no device address or name: the controller's own BD_ADDR is
-reported only as present or absent, and scan results keep counts and RSSI.
+controller's own BD_ADDR is reported only as present or absent.
+
+Discovery runs on the same owner. `ss_bluetooth_scan()` starts either a BR/EDR
+inquiry or a passive LE scan, and the application takes each response with
+`ss_bluetooth_report()`: kind, address type, LE event type, RSSI and address.
+The HCI commands and their values, each with its purpose:
+
+| Command | Value | Purpose |
+| --- | --- | --- |
+| Set Event Mask (0x0c01), once per controller | default bits 0 to 44 plus LE Meta (bit 61) | LE advertising reports arrive inside LE Meta events, which the default mask leaves off |
+| Write Inquiry Mode (0x0c45) | 1, results with RSSI | the RSSI of each responder without the names that extended results carry |
+| Inquiry (0x0401) | General Inquiry Access Code 0x9e8b33, length from the request in 1.28 s units, unlimited responses | general discovery of BR/EDR devices |
+| LE Set Scan Parameters (0x200b) | passive, interval and window 0x0012 (11.25 ms), public own address, no filter | Linux's values for the LE General Discovery Procedure (`hci_core.h:2484-2485`); equal interval and window scan continuously |
+| LE Set Scan Enable (0x200c) | enable with the controller's duplicate filter, then disable at the requested end | one report per advertiser, as Linux's discovery does |
+
+Inquiry results with RSSI are 14-byte entries, or 15 where a controller adds the
+page scan mode, as Linux accepts both. The owner hands reports to the
+application through a ring of 64 entries. A full ring leaves the next event in
+the H4 record pool; when the pool is full the UART stops reading and automatic
+RTS holds the controller, so a slow application delays reports without losing
+any. An application that stops taking reports fails the scan's next command at
+its 2 s bound.
 
 ## Stages, each proven by one board run
 
@@ -175,10 +195,12 @@ gap, so the six commands took about 3 ms each. PM2 read function 15 (I/O
 disabled), so the controller runs without any drive on PM2. The return was
 normal, with UART1 closed before the module powered down.
 
-**Stage 2: scan.** Classic inquiry (General Inquiry Access Code, 5.12 s, results
-with RSSI) and a passive LE scan of the same length. The result counts the
-distinct responders of each kind and keeps an RSSI histogram; it keeps no
-address or name.
+**Stage 2: scan.** `apps/bluetooth-check` runs an inquiry and then a passive
+LE scan, each for 10.24 s (Linux's `DISCOV_BREDR_INQUIRY_LEN` and
+`DISCOV_LE_TIMEOUT`). Its result counts the reports and the distinct responders
+of each kind and keeps a histogram of each responder's strongest RSSI in 10 dB
+bins. The application compares addresses only in its own memory and clears
+them before it finishes; the result and the evidence carry no address or name.
 
 **Stage 3: one connection.** This stage needs a peer device that the owner
 chooses and controls. Connecting to a device found in the scan would touch

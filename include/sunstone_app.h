@@ -174,21 +174,43 @@ struct ss_radio_status {
 };
 void ss_radio_status(struct ss_radio_status *status);
 /* The Bluetooth controller of the radio module (docs/designs/bluetooth-bringup.md), in an image built with
- * SUNSTONE_A733_OS_BLUETOOTH and a session that grants SS_DEVICE_RADIO. The OS starts it once the radio firmware runs: UART1 H4 at 1,500,000 baud, HCI Reset and the controller's identification. The
- * snapshot is fixed once state leaves STARTING. Times are counter microseconds; the controller's own address is
- * reported only as present or absent. fault is the first failed step (enum in apps/os/bluetooth.c), detail its code. */
+ * SUNSTONE_A733_OS_BLUETOOTH and a session that grants SS_DEVICE_RADIO. The OS starts it once the radio firmware runs:
+ * UART1 H4 at 1,500,000 baud, HCI Reset and the controller's identification. The identification fields are fixed once
+ * state leaves STARTING; the scan fields follow the current scan. Times are counter microseconds; the controller's own
+ * address is reported only as present or absent. fault is the first failed step (enum in apps/os/bluetooth.c), detail
+ * its code; scan_fault is the first failed scan step and scan_status the controller's HCI status for it. */
 enum { SS_BLUETOOTH_STARTING, SS_BLUETOOTH_READY, SS_BLUETOOTH_FAILED };
+enum { SS_BLUETOOTH_SCAN_IDLE, SS_BLUETOOTH_SCAN_RUNNING, SS_BLUETOOTH_SCAN_DONE, SS_BLUETOOTH_SCAN_FAILED };
 struct ss_bluetooth_status {
-    uint32_t state, fault, fault_detail, unsolicited;  /* unsolicited: events no command asked for, released */
+    uint32_t state, fault, fault_detail, unsolicited;  /* unsolicited: events no command or scan asked for, released */
     uint8_t hci_version, lmp_version, address_present, sco_mtu;
     uint16_t hci_revision, lmp_subversion, manufacturer, acl_mtu, acl_packets, sco_packets;
     uint8_t features[8], commands[64];                 /* Read Local Supported Features and Commands, as returned */
     uint8_t pm2_function, pm2_pull, pm2_level, reserved; /* PM2 (bt_rst_n in the device tree) as boot left it */
-    uint32_t reserved2;
+    uint32_t scan_state, scan_kind, scan_fault, scan_status, scan_reports; /* reports queued so far by this scan */
     uint64_t firmware_us, open_us, ready_us;           /* firmware seen started, UART1 opened, identification done */
 };
 /* 1 with a snapshot, 0 in an image without the service or a session without the radio. */
 int ss_bluetooth_status(struct ss_bluetooth_status *status);
+/* Discovery. SS_BLUETOOTH_INQUIRY runs a BR/EDR inquiry with the General Inquiry Access Code and RSSI results for
+ * duration_ms rounded up to the inquiry unit of 1.28 s (1.28 s to 61.44 s). SS_BLUETOOTH_LE_PASSIVE runs a passive LE
+ * scan with the controller's duplicate filter on, scanning continuously (interval and window 11.25 ms, the LE General
+ * Discovery Procedure's values that Linux uses), for duration_ms. Returns 1 when the scan starts, 0 while the controller
+ * is still starting or a scan runs, -1 for an invalid request or a failed controller. Each response arrives as one
+ * report; the application takes them with ss_bluetooth_report while the scan runs. The OS keeps undelivered reports in
+ * the controller (UART flow control), so a scan whose reports are not taken stops when its next command times out. */
+enum { SS_BLUETOOTH_INQUIRY = 1, SS_BLUETOOTH_LE_PASSIVE = 2 };
+struct ss_bluetooth_report {
+    uint8_t kind;          /* SS_BLUETOOTH_INQUIRY or SS_BLUETOOTH_LE_PASSIVE */
+    uint8_t address_type;  /* LE: 0 public, 1 random (and the resolved forms 2, 3); BR/EDR: 0 */
+    uint8_t event_type;    /* LE advertising report event type; BR/EDR: 0 */
+    int8_t rssi;           /* dBm; 127 when the controller reports none */
+    uint8_t address[6];    /* little-endian, as the controller reports it */
+    uint16_t reserved;
+};
+int ss_bluetooth_scan(unsigned kind, uint32_t duration_ms);
+/* 1 with the oldest undelivered report copied, 0 when none is queued. */
+int ss_bluetooth_report(struct ss_bluetooth_report *report);
 /* 1 once the CPU clock owner has finished the session grant's requests,
  * whatever their result, or when the image grants no CPU operating points. */
 int ss_clock_ready(void);

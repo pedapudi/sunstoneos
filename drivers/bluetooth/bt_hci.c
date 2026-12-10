@@ -126,13 +126,18 @@ static int request(struct bt_hci *h,uint16_t opcode,const uint8_t *p,size_t n,ui
     h->command_accepted=0;h->external_command=1;h->command=BT_HCI_SENDING;
     --h->credits;return 1;
 }
+/* Discovery commands that the controller acknowledges with Command Complete: Set Event Mask, Write Inquiry Mode,
+ * Inquiry Cancel, LE Set Scan Parameters and LE Set Scan Enable. Inquiry itself is acknowledged with Command Status. */
+static int discovery_complete(uint16_t op,size_t n)
+{return (op==0x0c01 && n==8) || (op==0x0c45 && n==1) || (op==0x0402 && !n) || (op==0x200b && n==7) || (op==0x200c && n==2);}
 int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64_t deadline)
 {
     if(h&&h->security_ack_pending)return 0;
-    if((op!=0x0405 || n!=13) && (op!=0x0406 || n!=3) && (op!=0x0408 || n!=6) && (op!=0x0409 || n!=7) &&
-       (op!=0x040a || n!=7))return -1;
+    const int complete=(op==0x0408 && n==6) || discovery_complete(op,n);
+    if((op!=0x0405 || n!=13) && (op!=0x0406 || n!=3) && (op!=0x0409 || n!=7) && (op!=0x040a || n!=7) &&
+       (op!=0x0401 || n!=5) && !complete)return -1;
     int result=request(h,op,p,n,deadline);
-    if(result==1 && op==0x0408)h->external_command=2;
+    if(result==1 && complete)h->external_command=2;
     return result;
 }
 int bt_hci_scan_disable(struct bt_hci *h,uint64_t deadline)
