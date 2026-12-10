@@ -209,6 +209,7 @@ static void rates(void)
     assert(strstr(a,"irq/1/27 interval_count=1 cpu=2.0%"));
     const struct os_obs_scan *s=os_obs_view_scan(fast);
     assert(s->cpu_mask==1 && s->cpu_rows==1 && s->cpu0_idle_valid && s->cpu0_idle_ticks==55);
+    assert(s->cpu0_sample_ticks==200);
     assert(s->task_rows==1 && s->irq_rows==1 && s->first_ticks==200 && s->last_ticks==200);
     set(&task,300,&VALUE(0),1);
     set(&irq,300,(struct ss_obs_value[]){VALUE(7),VALUE(9)},2);

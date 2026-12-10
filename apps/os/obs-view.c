@@ -272,8 +272,10 @@ static void count_row(struct os_obs_view *v, const char *path, const struct ss_o
         unsigned long core = strtoul(path + 4, &end, 10);
         if (end != path + 4 && !*end && core < sizeof(unsigned) * CHAR_BIT) {
             v->scan.cpu_mask |= 1u << core;
-            if (core == 0)
+            if (core == 0) {
+                v->scan.cpu0_sample_ticks = r->ticks;
                 v->scan.cpu0_idle_valid = counter(v->schema.data, r, "idle_ticks", &v->scan.cpu0_idle_ticks);
+            }
         }
     }
 }
