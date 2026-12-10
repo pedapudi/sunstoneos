@@ -322,12 +322,17 @@ physical-page validation, and firmware feature-stream parsing):
 3. **Submission transport and hardware contexts:** `pvr_ccb.c`, `pvr_cccb.c`,
    shared common-context helper used by `pvr_compute_context.c` and
    `pvr_render_context.c`, `pvr_render_target.c`, `pvr_free_list.c`.
-4. **Core service and event-driven fast path:** `pvr_gpu_service.c` (clean
-   `switch` dispatch, lock-free zero-waiter event notifications, accurate
-   contention handling, narrowed ISR critical section), `gpu_queue.c`,
-   `pvr_compute_queue.c`, `pvr_compute_fast.c`, `pvr_compute_mode.c` (shared
-   compute-queue validation, cache maintenance, and slot encoding; batched
-   submission; deadline-coalesced worker wakeups).
+4. **Core service and unified compute queue:** `pvr_gpu_service.c` (core
+   lifecycle: boot, power, recovery, interrupts, events, explicit per-operation
+   handlers, unified wait/fairness worker, per-GPU IRQ lock, Dekker zero-waiter
+   notifications), `pvr_compute_service.c` and `pvr_render_service.c` (each
+   workload's request/reply adapter), `gpu_queue.c` (single injected `qwait`
+   primitive, no `SUNSTONE_A733_OS` twins), `pvr_compute_queue.c` (unified
+   queued and direct submission, slot init, admission, staging, cache
+   maintenance, completion, and recovery — `pvr_compute_fast.c` merged and
+   deleted), `pvr_compute_mode.c`.
+   `a733_gpu_clock_parent.c` is deleted as dead code (no image or check links
+   it; `include/a733_gpu_clock_parent.h` remains for `checks/rail-leases-cost.c`).
 5. **Mesa winsys boundary (`include/pvr_winsys.h`):** A thin kernel-side
    contract exposing exactly what Mesa's PowerVR Vulkan winsys needs:
    - Device capabilities and BXM-4-64 MC1 identity query;
@@ -353,25 +358,25 @@ physical-page validation, and firmware feature-stream parsing):
 
 ## Check Changes
 
-- **`checks/gpu-queue-inline.py`:** Updated `queue_calls()` so it asserts that
-  `drivers/gpu/pvr_compute_fast.c` calls the shared
-  `pvr_compute_queue_stage_slot()` encoder in `drivers/gpu/pvr_compute_queue.c`
-  instead of pinning duplicated calls to `pvr_compute_job_grid_inline` and
-  `pvr_compute_job_pds_data_units` inside `pvr_compute_fast.c`.
-- **`checks/gpu-clients.c`:** Added a link-only guard stub for the new
-  `pvr_compute_fast_submit_batch` symbol alongside the existing
-  `pvr_compute_fast_submit` stub (the check compiles `gpu_queue.c` standalone
-  without `pvr_compute_fast.c` to verify the queued path never calls fast
-  submission).
+- **`checks/gpu-queue-inline.py`:** Updated `queue_calls()` to inspect the
+  merged `drivers/gpu/pvr_compute_queue.c` (verifying unified `init_slot_pds`
+  and `prepare_job` ABI encoder calls) after deleting `pvr_compute_fast.c`.
+- **`checks/gpu-queue.py` and `checks/event-gpu-peer.py`:** Removed the deleted
+  `drivers/gpu/pvr_compute_fast.c` from build/DWARF source lists (now compiled
+  into `drivers/gpu/pvr_compute_queue.c`).
+- **`checks/gpu-clients.c`:** Added a link-only guard stub for
+  `pvr_compute_fast_submit_batch` alongside `pvr_compute_fast_submit` (the
+  check compiles `gpu_queue.c` without `pvr_compute_queue.c`).
 - **`checks/gpu-fast-invariants.c`, `checks/gpu-fast-invariants.py` (new):**
-  Added ASan/UBSan host tests and linked-ELF Unicorn tests covering the
-  previously untested invariants: `GPU_QUEUE_ABI_LOCAL` `common_words` on the
-  fast path (verifying 5 common-store blocks for 71 words), `armed_deadline`
-  worker wake coalescing across single and batched submissions, CCCB cached
-  cursor refreshes (2 control reads across 38 jobs), zero-waiter lock-free
-  `pvr_gpu_service_notify_clients`, lock-contention telemetry isolation,
-  `PVR_GPU_SERVICE_TEXTURE` rejection in `pvr_gpu_service_send_epoch`, and
-  clean `-Wall -Wextra -Werror` compilation of `include/pvr_winsys.h`.
+  ASan/UBSan host tests and 4 linked-ELF Unicorn tests covering:
+  `GPU_QUEUE_ABI_LOCAL` `common_words` on the fast path, `armed_deadline`
+  worker wake coalescing, CCCB cached read refresh (2 control reads across 38
+  jobs), an exhaustive 7,325-state / 2,376-interleaving model check of the
+  Dekker event notification protocol (`pvr_gpu_service_notify_clients` vs
+  `pvr_gpu_service_wait_event` with 1–2 concurrent producers and timeout
+  races), zero-waiter lock-free notifications, lock-contention telemetry
+  isolation, `PVR_GPU_SERVICE_TEXTURE` rejection in `send_epoch`, and clean
+  `-Wall -Wextra -Werror` compilation of `include/pvr_winsys.h`.
 
 ---
 
@@ -379,39 +384,51 @@ physical-page validation, and firmware feature-stream parsing):
 
 ### Commits (`work/neon-gpu-1210`, base `38c1ad3a8`)
 
-1. `9d65a38d2` — Deduplicate PowerVR LE, page, feature-stream, and common-context helpers (`include/pvr_internal.h` + 15 driver files).
-2. `667c1d796` — Fix fast-path `common_words`, reduce barriers and SMP lock contention, coalesce worker wakes, cache CCCB read cursor, amortize batch submission, unify `gpu_queue.c` lifetime/recovery.
-3. `e9d9a7a80` — Replace `execute_locked` fall-through chain with `switch`, tighten `close_ready`, add `include/pvr_winsys.h`.
-4. `a067a4768` — Add `checks/gpu-fast-invariants.{c,py}` and C11/host barrier fixes.
-5. Final commit — `REVIEW.md`.
+1. `9d65a38d2` — Deduplicate LE, physical-page, feature-stream, and common-context helpers (`include/pvr_internal.h` + 15 files).
+2. `667c1d796` — Fix fast-path `common_words`, tighten barriers, isolate `irq_lock`, coalesce worker wakes, cache CCCB read, amortize batches.
+3. `e9d9a7a80` — Add `include/pvr_winsys.h`; tighten `execute_locked` and `close_ready`.
+4. `a067a4768` — Add `checks/gpu-fast-invariants.{c,py}` and host barrier fallbacks.
+5. `2088977bb` — Initial `REVIEW.md`.
+6. `c5e16b01e` — Merge `pvr_compute_fast.c` into `pvr_compute_queue.c`, delete `a733_gpu_clock_parent.c`, remove `gpu_queue.c` wait twins.
+7. `57e9b40df` — Split compute/render service glue into `pvr_compute_service.c` and `pvr_render_service.c`; explicit handlers and unified worker loop.
+8. `441587e6e` — Unify slot init, `prepare_job`, output completion, and recovery; cite barriers; add 7,325-state Dekker model check.
+9. Final commit — Updated `REVIEW.md`.
 
-### Line Counts
+### Line Counts per Module (`38c1ad3a8` -> `HEAD`)
 
-- `drivers/gpu/*.c` + `.inc`: **11,007 -> 10,935** (-72 lines net; -154 from deduplication, offset by batching, per-GPU IRQ lock, Dekker notifications, and wake coalescing).
-- GPU headers in `include/`: **4,429 -> 4,758** (+329: +157 `pvr_internal.h`, +130 `pvr_winsys.h`, +42 shared inline admission/declarations).
+|Module|Before|After|Delta|
+|---|---:|---:|---:|
+|`pvr_compute_queue.c` + `pvr_compute_fast.c`|933|934|+1|
+|`pvr_gpu_service.c`|1,936|1,704|-232|
+|`pvr_compute_service.c` + `pvr_render_service.c`|1,053|1,290|+237|
+|`gpu_queue.c`|684|541|-143|
+|`a733_gpu_clock_parent.c` (deleted)|48|0|-48|
+|`pvr_mips.c`, `pvr_gpu_start.c`, `pvr_firmware.c`, `pvr_fw_state.c`|748|651|-97|
+|`pvr_compute_context.c` + `pvr_render_context.c`|132|92|-40|
+|`pvr_ccb.c` + `pvr_cccb.c`|669|693|+24|
+|Other modified `drivers/gpu/*.c` (8 files)|2,007|1,992|-15|
+|Unchanged `drivers/gpu/*.{c,inc}` (16 files)|2,797|2,797|0|
+|**`drivers/gpu/*.{c,inc}` total**|**11,007**|**10,694**|**-313**|
+|New headers (`pvr_internal.h`, `pvr_winsys.h`)|0|156|+156|
+|Updated headers (`pvr_gpu_service.h`, `pvr_compute_{queue,fast}.h`)|702|753|+51|
+|Unchanged GPU headers|3,697|3,697|0|
+|**Combined `.c` + `.h` total**|**15,406**|**15,300**|**-106**|
 
-### Checks Run (43/43 Passed, `venv/bin/python3 -B`)
+### Checks Run (43/43 PASS, `venv/bin/python3 -B`)
 
-- **PASS:** `a733-gpu-core-native`, `event-gpu`, `event-gpu-nospin`, `event-gpu-peer`, `event-gpu-receipt`, `gpu-batch`, `gpu-call`, `gpu-clients`, `gpu-compute-application`, `gpu-compute-reserved`, `gpu-conformance`, `gpu-display-host`, `gpu-draw`, `gpu-fast-invariants` (new), `gpu-graphics-memory`, `gpu-job-timing`, `gpu-linked-lifecycle`, `gpu-performance`, `gpu-queue-inline`, `gpu-queue-program`, `gpu-queue` (1–24, 53–67, 69–75), `gpu-render`, `gpu-render-cleanup`, `gpu-texture`, `gpu-texture-frame` (incl. 3 mutants), `nsi-counters-gpu-power`, `os-gpu-quiesce`, `os-gpu-return`, `os-gpu-thermal`, `os-gpu-unconstructed`, `os-gpu-untouched`, `os-gpu-wait-linked`, `os-quiesce-gpu`, `pvr-cccb`, `pvr-compute-context`, `pvr-compute-programs`, `pvr-compute-service`, `pvr-free-list`, `pvr-gpu-events`, `pvr-gpu-flush`, `pvr-render-target`.
+All 43 pass on the final `ret-gpu` ELF: `a733-gpu-core-native`, `event-gpu`, `event-gpu-nospin`, `event-gpu-peer`, `event-gpu-receipt`, `gpu-batch`, `gpu-call`, `gpu-clients`, `gpu-compute-application`, `gpu-compute-reserved`, `gpu-conformance`, `gpu-display-host`, `gpu-draw`, `gpu-fast-invariants` (host + 7,325-state Dekker model + 4 ELF cases), `gpu-graphics-memory`, `gpu-job-timing`, `gpu-linked-lifecycle`, `gpu-performance`, `gpu-queue-inline`, `gpu-queue-program`, `gpu-queue` (1–24, 53–67, 69–75), `gpu-render`, `gpu-render-cleanup`, `gpu-texture`, `gpu-texture-frame` (incl. 3 mutants), `nsi-counters-gpu-power`, `os-gpu-quiesce`, `os-gpu-return`, `os-gpu-thermal`, `os-gpu-unconstructed`, `os-gpu-untouched`, `os-gpu-wait-linked`, `os-quiesce-gpu`, `pvr-cccb`, `pvr-compute-context`, `pvr-compute-programs`, `pvr-compute-service`, `pvr-free-list`, `pvr-gpu-events`, `pvr-gpu-flush`, `pvr-render-target`.
 
 ### Per-Event Cost (Derived from Code Path)
 
-| Event | Before | After |
-| --- | --- | --- |
-| Fast submit (1 job) | 1 CAS lock, 10–12 `DSB SY`, 2 uncached CCCB reads, 2 `clock_now`, 1 unconditional SGI to CPU 0 | 1 CAS lock, 3–4 `DSB SY` + 3 `DMB OSH`, 0 uncached CCCB reads (97% hit), 1 `clock_now` (`not_after_us==0`), 0 SGIs when armed |
-| Fast submit (batch N) | N CAS locks, N×(10–12 `DSB SY`), N SGIs | 1 CAS lock, N×(3–4 `DSB SY` + 3 `DMB OSH`), 0–1 SGI |
-| Job-only IRQ (SPI 95) | Global SMP lock across MMIO + 2 `DSB SY` + events | Per-GPU `irq_lock` only (0 global SMP locks across MMIO), 1 `DSB SY` + 1 `DMB OSHLD`; notify sent lock-free |
-| Fast wait + collect | 1 CAS lock + 3 global SMP critical sections | 1 CAS lock + 1 critical section (`direct_wait_clear`; 0 in `notify_clients` with no waiters) |
-| Idle tick | 0 (`portMAX_DELAY`) | 0 (`portMAX_DELAY`) |
+|Event|Before|After|
+|---|---|---|
+|Fast submit (1 job)|1 CAS lock, 10–12 `DSB SY`, 2 CCCB reads, 2 `clock_now`, 1 SGI|1 CAS lock, 3–4 `DSB SY` + 3 `DMB OSH`, 0 CCCB reads (97% hit), 1 `clock_now`, 0 SGIs when armed|
+|Fast submit (batch N)|N CAS locks, N×(10–12 `DSB SY`), N SGIs|1 CAS lock, N×(3–4 `DSB SY` + 3 `DMB OSH`), 0–1 SGI|
+|Job-only IRQ (SPI 95)|Global SMP lock across MMIO + 2 `DSB SY`|Per-GPU `irq_lock` (0 global SMP locks across MMIO), 1 `DSB SY` + 1 `DMB OSHLD`|
+|Fast wait + collect|1 CAS lock + 3 SMP critical sections|1 CAS lock + 1 critical section (`direct_wait_clear`; 0 in `notify_clients` with no waiters)|
+|Idle tick|0 (`portMAX_DELAY`)|0 (`portMAX_DELAY`)|
 
-### Risks a Board Run Must Confirm
+### Risks and Unchanged Scope
 
-1. **`DMB OSHLD`/`DMB OSHST` on A733 silicon:** Confirm BXM-4-64 MC1 MIPS firmware observes CCCB/KCCB writes and timeline updates cleanly under `gpu-fast` stress (10k jobs).
-2. **Per-GPU `irq_lock` and wake coalescing under live SMP load:** Confirm notification tail drops below 118 µs and injected-timeout recovery fires at the exact hang deadline.
-3. **`GPU_QUEUE_ABI_LOCAL` on hardware:** Confirm fast-path local-memory shaders succeed using `q->common_words`.
-
-### Intentionally Unchanged
-
-- **Protected power/clock files (`a733_gpu_power.c`, `a733_gpu_performance.c`, `a733_gpu_clock_parent.c`, `pvr_gpu_clock.c`):** Listed in `tools/land-protected.txt`; dead `a733_gpu_clock_parent.c` stays because `checks/rail-leases-cost.c` includes its header.
-- **Hand-written render/probe modules (`pvr_render_programs.c`, `pvr_render_draw.c`, `pvr_render_texture.c`, `pvr_render_job.c`, `pvr_render_service.c`, `pvr_compute_package.c`, `pvr_compute_service.c`):** Superseded once Mesa arrives, kept because current checks and standalone images link them.
-- **Per-KICK CDM TERMINATE (~80–95 µs firmware floor):** Overcoming this floor requires multi-dispatch command buffers (Mesa Vulkan).
+- **Board confirmation:** Confirm `DMB OSHLD`/`OSHST` on A733 silicon under 10k-job `gpu-fast` stress, live notification tail under SMP load, and `GPU_QUEUE_ABI_LOCAL` execution.
+- **Unchanged:** Protected power/clock drivers (`a733_gpu_power.c`, `a733_gpu_performance.c`, `pvr_gpu_clock.c`, `include/a733_gpu_clock_parent.h` for `checks/rail-leases-cost.c`); hand-written render/probe modules (`pvr_render_{programs,draw,texture,job,service}.c`, `pvr_compute_{package,service}.c`) linked by `apps/gpu-render`, `apps/gpu-display`, `cmake/{gpu,a733-gpu-application,a733-accelerators,sunstone-os-core}.cmake`, and checks `gpu-render*`, `gpu-draw`, `gpu-texture*`, `gpu-batch`, `gpu-display-host`, `pvr-compute-service`; and the ~80–95 µs per-KICK CDM TERMINATE floor (requires Mesa multi-dispatch streams).
