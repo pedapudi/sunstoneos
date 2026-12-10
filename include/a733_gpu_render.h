@@ -7,7 +7,7 @@
 #include "a733_gpu_vm_memory.h"
 #include "gpu_render.h"
 #include "pvr_cccb.h"
-#include "pvr_fw_heap.h"
+#include "pvr_job_sync.h"
 #include "pvr_replay.h"
 #include <stdatomic.h>
 
@@ -24,6 +24,7 @@ struct a733_gpu_render {
     struct pvr_compute_queue *queue;
     uint64_t owner;
     struct pvr_fw_heap heap;
+    struct pvr_job_sync_set syncs;
     struct umem *ledger;
     struct render_target *targets, *current, *default_target;
     struct render_list *growth, *growth_tail;

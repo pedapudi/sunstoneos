@@ -71,6 +71,8 @@ struct render_target {
     struct render_target *next;
     struct umem_buf metadata, mappings, tables;
     struct pvr_fw_object context, hwrt;
+    struct pvr_job_sync completion;
+    struct pvr_job_sync_refs submitted;
     struct render_list lists[2];          /* the local and global PM lists in a Rogue HWRT */
     struct a733_gpu_vm_memory vm;
     struct pvr_cccb geometry, fragment;
@@ -104,6 +106,10 @@ static int acquire(struct umem *ledger, size_t bytes, unsigned devices, struct u
                                          .flags = UMEM_RAW, .policy = UMEM_WB};
     return umem_alloc(ledger, &request, out) == UMEM_OK && umem_touch(ledger, out) == UMEM_OK;
 }
+static void sync_notify(void *service)
+{
+    pvr_gpu_service_notify_clients(service);
+}
 int a733_gpu_render_prepare(struct a733_gpu_render *r, struct a733_gpu_reserved *g, struct pvr_gpu_service *s,
                             struct pvr_compute_queue *q, uint64_t owner, struct umem *ledger)
 {
@@ -112,6 +118,7 @@ int a733_gpu_render_prepare(struct a733_gpu_render *r, struct a733_gpu_reserved 
         g->config.compute_queue != q || g->config.render_queue ||
         !pvr_fw_heap_init(&r->heap, ledger, &g->memory.firmware[2])) return 0;
     r->service = s; r->queue = q; r->owner = owner; r->ledger = ledger;
+    r->syncs = (struct pvr_job_sync_set){.heap = &r->heap, .queue = &s->queue, .notify = sync_notify, .context = s};
     g->config.render_queue = r;
     instance = r;
     return 1;
@@ -266,6 +273,7 @@ int a733_gpu_render_begin(struct a733_gpu_render *r, const struct pvr_gpu_servic
         ok = selected && c.package_lease == selected->request.package_lease &&
              (c.operation != GPU_RENDER_FRAME || selected->frame < UINT32_MAX / 2);
     }
+    if (ok && c.operation == GPU_RENDER_FRAME) ok = pvr_job_sync_reset(&selected->completion);
     if (!ok) {
         atomic_store_explicit(&r->state, A733_GPU_RENDER_IDLE, memory_order_release);
         return 0;
@@ -384,6 +392,7 @@ static int build(struct a733_gpu_render *r)
         list->target = target;
         list->config = i ? &p->global : &p->local;
     }
+    if (!pvr_job_sync_create(&r->syncs, &target->completion, PVR_SYNC_BINARY, 0)) return 0;
     if (!acquire(r->ledger, (uint64_t)p->buffers * sizeof(struct pvr_gpu_mapping), 0, &target->mappings)) return 0;
     struct pvr_gpu_mapping *maps = (void *)(uintptr_t)target->mappings.base;
     for (uint32_t i = 0; i < p->buffers; ++i) {
@@ -573,8 +582,14 @@ int a733_gpu_render_reset_stopped(struct a733_gpu_render *r)
         finish(r, GPU_QUEUE_FAULT, GPU_QUEUE_RESET, __LINE__);
     r->growth = r->growth_tail = NULL;
     atomic_store_explicit(&r->servicing_growth, 0, memory_order_release);
-    while (r->targets)
+    while (r->targets) {
+        pvr_job_sync_retire(&r->targets->submitted);
+        pvr_job_sync_drop(&r->targets->completion);
         if (!drop_target(r, r->targets)) return 0;
+    }
+    pvr_job_sync_finish_stopped(&r->syncs);
+    r->syncs.failed = 0;
+    r->fence_wake = 0;
     r->phase = IDLE;
     return 1;
 }
@@ -604,11 +619,8 @@ static int release_probe(struct a733_gpu_render *r)
     /* A CPU store has no GPU completion interrupt. Publish it and reschedule
      * blocked queues with an uncounted GP MTS kick (rgxfwutils.c:3905-3910,
      * 3974-3979, rgx_common.h:95). */
-    struct pvr_ccb *q = &r->service->queue;
     r->result.fence_release_us = us(r->fence_released - r->kicked);
-    return q->ops.barrier(q->context, PVR_CCB_RELEASE) == 1 &&
-        q->ops.kick(q->context, 0x0b00, 0) == 1 &&
-        q->ops.barrier(q->context, PVR_CCB_DEVICE_COMPLETE) == 1;
+    return pvr_job_sync_wake_firmware(&r->service->queue);
 }
 
 static int step(struct a733_gpu_render *r);
@@ -752,11 +764,17 @@ static int step(struct a733_gpu_render *r)
         /* fall through */
     case TAIL: {
         struct render_target *target = r->current;
-        const struct pvr_job_stage fragment = {.id = target->frame, .done = {fw(r, FRAGMENT_TIMELINE), 2 * target->frame}};
+        struct pvr_job_stage fragment = {.id = target->frame, .done = {fw(r, FRAGMENT_TIMELINE), 2 * target->frame}};
+        if (!pvr_job_sync_bind(&r->syncs, (struct pvr_job_sync){0}, &target->completion, &fragment, &target->submitted))
+            return fault(r, GPU_QUEUE_SERVICE, __LINE__);
         const enum pvr_cccb_result k = pvr_job_kick_fragment(&target->fragment, target->package.fragment,
             frame_data(r), &fragment, t, r->deadline);
-        if (k == PVR_CCCB_AGAIN) return 0;
+        if (k == PVR_CCCB_AGAIN) {
+            pvr_job_sync_retire(&target->submitted);
+            return 0;
+        }
         if (k != PVR_CCCB_OK) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+        pvr_job_sync_accepted(&target->submitted);
         r->phase = RENDER;
         return 1;
     }
@@ -781,6 +799,11 @@ static int step(struct a733_gpu_render *r)
             r->result.kick_to_irq_us = irq >= r->kicked && irq <= read ? us(irq - r->kicked) : UINT32_MAX;
             r->result.irq_to_read_us = irq >= r->kicked && irq <= read ? us(read - irq) : UINT32_MAX;
             r->result.interrupts = atomic_load_explicit(&r->interrupts, memory_order_relaxed);
+            /* The final fragment signals its Mesa binary fence and then the
+             * queue timeline in the same UPDATE. Both must be visible. */
+            if (!pvr_job_sync_value(r->current->completion)) return fault(r, GPU_QUEUE_TIMELINE, __LINE__);
+            pvr_job_sync_retire(&r->current->submitted);
+            if (r->syncs.joins && !pvr_job_sync_progress(&r->syncs)) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
             r->phase = INVALIDATE;
             return 1;
         }
@@ -840,7 +863,9 @@ static int step(struct a733_gpu_render *r)
         struct render_target *target = r->current;
         struct pvr_fw_object *objects[] = {&target->context, &target->hwrt,
             &target->lists[0].record, &target->lists[1].record};
-        int changed = 0;
+        int changed = target->completion.payload != NULL;
+        pvr_job_sync_drop(&target->completion);
+        if (!pvr_job_sync_collect(&r->syncs)) return fault(r, GPU_QUEUE_MAINTENANCE, __LINE__);
         for (unsigned i = 0; i < sizeof(objects) / sizeof(*objects); ++i) {
             if (!objects[i]->address) continue; /* partial construction */
             if (!pvr_fw_heap_unmap(&r->heap, objects[i])) return fault(r, GPU_QUEUE_MAINTENANCE, __LINE__);
@@ -857,6 +882,7 @@ static int step(struct a733_gpu_render *r)
             if (f < 0 || (f && !pvr_fw_heap_flushed(&r->heap))) return fault(r, GPU_QUEUE_MAINTENANCE, __LINE__);
             if (!f) return 0;
         }
+        if (!pvr_job_sync_collect(&r->syncs)) return fault(r, GPU_QUEUE_MAINTENANCE, __LINE__);
         collect_target(r);
         if (!drop_target(r, r->current)) return fault(r, GPU_QUEUE_MAINTENANCE, __LINE__);
         r->result.release_us = us(counter() - r->begun);
