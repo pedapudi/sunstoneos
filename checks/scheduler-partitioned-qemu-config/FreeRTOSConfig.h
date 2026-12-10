@@ -13,6 +13,16 @@
 #define INCLUDE_xTaskGetSchedulerState 1
 #define INCLUDE_xTaskAbortDelay 1
 #define configUSE_TASK_PREEMPTION_DISABLE 1
+#if defined(SUNSTONE_LATENCY_MODEL) && defined(SUNSTONE_LATENCY_CAUSE)
+/* Suspend an idle vCPU until its next timer or SGI. An idle loop on one
+ * TCG thread would otherwise spend guest time between ping exchanges. */
+#undef configUSE_PASSIVE_IDLE_HOOK
+#define configUSE_PASSIVE_IDLE_HOOK 1
+#ifndef __ASSEMBLER__
+#include "a733_cpu_power.h"
+#define vApplicationPassiveIdleHook a733_cpu_idle
+#endif
+#endif
 /* Measurement: list integrity values on every list operation (-DSUNSTONE_LIST_CHECK=1). */
 #ifdef SUNSTONE_LIST_CHECK
 #define configUSE_LIST_DATA_INTEGRITY_CHECK_BYTES 1
