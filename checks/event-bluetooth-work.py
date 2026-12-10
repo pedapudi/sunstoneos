@@ -28,9 +28,7 @@ def main():
     subprocess.run([sys.executable, '-B', str(ROOT/'apps/bluetooth/security-source.py'), '--source',
                     str(Path.home()/'.cache/sunstoneos/sources/bluetooth-security-zephyr-v4.2.1'),
                     '--output', str(security)], check=True, env=environment())
-    network = Path.home()/'.cache/sunstoneos/sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source'
-    includes = [ROOT/'apps/bluetooth', ROOT/'network/include', network/'include',
-                network/'portable/Compiler/GCC', security]
+    includes = [ROOT/'apps/bluetooth', ROOT/'network/include', security]
     wrappers = []
     for name in ('bt_hci', 'bt_l2cap'):
         wrapper = args.output/(name+'-lower.c')

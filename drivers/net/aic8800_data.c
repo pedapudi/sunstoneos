@@ -2,7 +2,6 @@
  * in docs/radio-data.md. No allocation, Linux code, retry loop or key handling. */
 #include "aic8800_data.h"
 #include "aic8800_security.h"
-#include "aic8800_ceiling.h"
 #include <string.h>
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0]|(uint16_t)p[1]<<8); }
 static uint16_t be16(const uint8_t *p) { return (uint16_t)((uint16_t)p[0]<<8|p[1]); }
@@ -199,8 +198,8 @@ unsigned aic8800_data_lend(struct aic8800_data *d,const void *owner,unsigned all
     }
     bytes=(bytes+511u)&~(size_t)511u;
     if(count==d->frames)memset(d->request+end,0,bytes-end);
-    uint32_t hostid=d->result.eapol?0u:aic8800_ceiling_hostid(d->ceiling);
-    if(!hostid&&!d->result.eapol&&d->confirm){
+    uint32_t hostid=0;
+    if(!d->result.eapol&&d->confirm){
         if(d->confirm_next<AIC8800_DATA_CONFIRM_BASE||d->confirm_next>0x7fffffffu)d->confirm_next=AIC8800_DATA_CONFIRM_BASE;
         hostid=0x80000000u|d->confirm_next++;
     }
@@ -300,7 +299,7 @@ enum aic8800_codec_result aic8800_data_response(struct aic8800_data *d,const voi
          * all 31 sequence bits; bit31 may be retained or stripped by firmware. */
         if(d->state!=AIC8800_DATA_WAITING||(index&0x7fffffffu)!=d->result.sequence||!status){
             if(d->confirm&&(index&0x7fffffffu)>=AIC8800_DATA_CONFIRM_BASE){++d->confirmations;return AIC8800_CODEC_OK;}
-            return aic8800_ceiling_confirmed(d->ceiling,index,status)?AIC8800_CODEC_OK:AIC8800_CODEC_UNRELATED;
+            return AIC8800_CODEC_UNRELATED;
         }
         d->result.raw_status=status;d->result.raw_index=index;d->result.firmware_status_valid=1;
         d->result.tx_done=(uint8_t)(status&1);d->result.retry_required=(uint8_t)((status>>1)&1);

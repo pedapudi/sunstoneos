@@ -5,9 +5,6 @@
 #include "aic8800_runtime.h"
 #include "aic8800_supplicant.h"
 #include "sunstone_net.h"
-#ifdef SUNSTONE_NETWORK_TASK
-#include "aic8800_netdev.h"
-#endif
 struct a733_radio_session_config {
     TaskHandle_t owner_task;
     uint64_t owner,bootstrap_deadline,runtime_lease_us,renew_margin_us;
@@ -29,10 +26,9 @@ struct a733_radio_session_config {
 };
 enum a733_radio_session_result { A733_SESSION_PENDING,A733_SESSION_BUSY,
     A733_SESSION_MANAGEMENT,A733_SESSION_NETWORK,A733_SESSION_RETAINED,A733_SESSION_INVALID,
-    A733_SESSION_LOST,A733_SESSION_ENUMERATED,A733_SESSION_DOWN };
-/* Private, zero storage. One immutable task owns every platform/protocol/socket
- * polling call. Application tasks use the existing copied socket queues. All
- * object and blob lifetimes survive fault and stop; no reinit exists. */
+    A733_SESSION_ENUMERATED,A733_SESSION_DOWN };
+/* Private, zero storage. One immutable task owns every platform, protocol and network polling call. All object and blob
+ * lifetimes survive fault and stop; no reinit exists. */
 struct a733_radio_session {
     struct a733_radio_session *self;
     struct a733_radio_session_config config;
@@ -46,14 +42,11 @@ struct a733_radio_session {
     struct aic8800_security security;
     struct aic8800_supplicant supplicant;
     struct aic8800_dispatch dispatcher;
-    struct sunstone_net sockets;
-#ifdef SUNSTONE_NETWORK_TASK
-    /* The network task on this owner (aic8800_netdev.h), in place of the sockets' FreeRTOS+TCP, which stays idle. */
+    /* The network task on this owner (aic8800_netdev.h). */
     struct aic8800_netdev netdev;
-#endif
     atomic_uint busy;
     uint64_t deadline,last_now;
-    /* Time spent proving the platform live (live) and in the network service (sunstone_net_poll_owned), on the
+    /* Time spent proving the platform live (live) and in the network task (aic8800_netdev_poll), on the
      * platform's microsecond clock, with the calls of each; the owner's profile reads them. */
     uint64_t live_calls,live_us,net_calls,net_us;
     uint64_t proven_at; /* when the platform proof last passed, while config.proof_us is set; 0 none */
@@ -63,12 +56,8 @@ struct a733_radio_session {
      * an external retain records no line. */
     unsigned fail_line,fail_stage,fail_detail; /* fail_stage: the stage | detail << 9; the detail is a refusal group mask in ADOPT, otherwise the
                                          * transport error (3:0) and Wi-Fi error (6:4) of a live fault */
-    unsigned bootstrap_only,reconnect_phase,reconnect_lost;
+    unsigned bootstrap_only;
     uint64_t discarded_data; /* Ordinary frames received without a consumer. */
-    uint64_t reconnect_deadline,reconnect_open;
-    uint16_t reconnect_reason;
-    struct aic8800_wifi_target reconnect_target;
-    struct aic8800_supplicant_config reconnect_security;
 };
 /* Serialized owner request. Poll returns DOWN only after hardware shutdown.
  * The absolute deadline is never renewed. Held protocol records remain pinned;
@@ -99,8 +88,8 @@ int a733_radio_session_init_bootstrap(struct a733_radio_session *,struct a733_ra
     const struct a733_radio_session_config *);
 /* Owner-only authenticated completed firmware generation; 1 ready,0 pending/
  * contention,-1 invalid/fault. Readiness establishes bootstrap, not HCI. A
- * full session reports it too, also while Wi-Fi reconnects or recovers, so a
- * Bluetooth client on the same owner task shares the one firmware load. */
+ * full session reports it too, so a Bluetooth client on the same owner task
+ * shares the one firmware load. */
 int a733_radio_session_bootstrap(struct a733_radio_session *,uint64_t *generation);
 enum a733_radio_session_result a733_radio_session_poll(struct a733_radio_session *);
 /* Owner-only external prerequisite failure. Closes network admission before
@@ -109,39 +98,18 @@ enum a733_radio_session_result a733_radio_session_retain(struct a733_radio_sessi
 /* Serialized owner task only. Each admission directly authenticates the real
  * platform borrow. Deadlines must fit the current runtime lease. RF, association
  * and open-port authority remain explicit lower-layer inputs. */
-/* Healthy reconnect with fixed IPv4 or DHCP to an admitted access point of the
- * same network: same SSID and security, any BSSID and admitted channel, with
- * that access point's beacon evidence and, for WPA2, its RSN configuration.
- * The same access point remains admitted. All sockets must have completed
- * CLOSE and every copied reply must be consumed. New submissions stay closed
- * until the same IP interface publishes a fresh address. Fault/unsolicited loss
- * is refused. DHCP restarts in the IP task; security config is required for WPA2.
- * Success admits bounded work; poll returns PENDING until NETWORK is restored. */
-int a733_radio_session_reconnect(struct a733_radio_session *,const struct aic8800_wifi_target *,
-    const struct aic8800_supplicant_config *,uint64_t open_authority,uint16_t reason,uint64_t deadline);
-/* Poll returns LOST while the network is offline after a clean unsolicited
- * disconnection (see aic8800_network_lost). Recovery admits the same targets
- * and credentials as reconnect, so it may roam to another access point. It
- * skips port closure, the pairwise delete and the disconnect command, deletes
- * group keys, then reassociates, retrying refused or failed associations until
- * the deadline, and restores the address as reconnect does. Sockets survive;
- * their requests wait or time out meanwhile. */
-int a733_radio_session_recover(struct a733_radio_session *,const struct aic8800_wifi_target *,
-    const struct aic8800_supplicant_config *,uint64_t open_authority,uint64_t deadline);
 int a733_radio_session_scan(struct a733_radio_session *,uint64_t deadline);
 int a733_radio_session_connect(struct a733_radio_session *,const struct aic8800_wifi_target *,uint64_t deadline);
 int a733_radio_session_disconnect(struct a733_radio_session *,uint16_t reason,uint64_t deadline);
 int a733_radio_session_authorize_open(struct a733_radio_session *,uint64_t record);
 int a733_radio_session_start_security(struct a733_radio_session *,const struct aic8800_supplicant_config *,uint64_t deadline);
-/* Config must name this session's transport, dispatcher and recorded owner task.
- * Real entropy providers and completed data/security authorization are required.
- * Actual FreeRTOS+TCP and bounded socket queues stay on the same polling task. */
+/* Config must name this session's transport, dispatcher and recorded owner task. Real entropy providers and completed
+ * data/security authorization are required. The network task runs in this owner's polls, so it needs the event-driven
+ * owner (SUNSTONE_A733_RADIO_IRQ); other builds refuse. A link loss fails the session. */
 int a733_radio_session_start_network(struct a733_radio_session *,const struct sunstone_net_config *);
-/* Owner task. Return a network that the IP task has acknowledged offline (sunstone_net_offline, then
- * aic8800_network_offline_ready) to the management layer: the sockets stay attached but idle, and ordinary frames are
- * counted and discarded again until the session stops. With the network task, the first call stops its passes and a
- * later one parks once its last transfer has left (aic8800_netdev_park). 1 when parked; 0 while the fence is
- * outstanding or the session is in another state. */
+/* Owner task. Return the network to the management layer: the first call stops the network task's passes and a later
+ * one parks once its last transfer has left (aic8800_netdev_park); ordinary frames are then counted and discarded
+ * until the session stops. 1 when parked; 0 while the transfer is outstanding or the session is in another state. */
 int a733_radio_session_park_network(struct a733_radio_session *);
 /* Copies are independent of the entire retained session/platform graph and blobs.
  * Event/diagnostic copies remain available after fault; their bytes grant no RF

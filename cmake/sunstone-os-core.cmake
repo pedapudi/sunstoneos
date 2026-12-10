@@ -206,29 +206,26 @@ if(SUNSTONE_A733_OS_RADIO_SCAN)
     set(os_lan_peer "SUNSTONE_LAN_PEER=${CMAKE_MATCH_1},${CMAKE_MATCH_2},${CMAKE_MATCH_3},${CMAKE_MATCH_4}")
   endif()
 endif()
-# The network task (docs/network-task.md) in place of FreeRTOS+TCP on the radio's data path: the radio owner runs it on
-# core 0 beside the radio's interrupt (drivers/net/aic8800_netdev.c), and the data stage's client uses its sockets. It
-# serves the local and HTTP exchanges (apps/board/radio.c). FreeRTOS+TCP stays linked, since the board's sources name it,
-# but its IP task never starts. OFF builds the FreeRTOS+TCP path unchanged.
-option(SUNSTONE_NETWORK_TASK "Run the network task in place of FreeRTOS+TCP on the radio's data path" OFF)
+# The network task (docs/network-task.md) on the radio's data path: the radio owner runs it on core 0 beside the radio's
+# interrupt (drivers/net/aic8800_netdev.c), and the data stage's client uses its sockets. It serves the local and HTTP
+# exchanges (apps/board/radio.c). The sources and lwIP files are those checks/net-task.py builds, from the pinned lwIP
+# (sources.lock.json).
 set(os_network_task)
-if(SUNSTONE_NETWORK_TASK)
-  # The sources and lwIP files checks/net-task.py builds, from the pinned lwIP (sources.lock.json).
-  set(os_lwip "${SUNSTONE_SOURCE_CACHE}/lwip-af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75/src")
-  if(NOT EXISTS "${os_lwip}/core/init.c")
-    message(FATAL_ERROR "SUNSTONE_NETWORK_TASK needs lwIP: python3 tools/fetch-sources.py lwip")
-  endif()
-  list(APPEND os_added network/net.c network/net_lwip.c network/sockring.c network/reorder.c network/tcp/tcp.c
-    network/tcp/tcp_in.c network/tcp/tcp_out.c network/tcp/tcp_loss.c network/tcp/tcp_cc.c drivers/net/aic8800_netdev.c)
-  foreach(name core/init.c core/def.c core/dns.c core/inet_chksum.c core/ip.c core/mem.c core/memp.c core/netif.c
-      core/pbuf.c core/raw.c core/udp.c core/ipv4/dhcp.c core/ipv4/etharp.c core/ipv4/icmp.c core/ipv4/ip4.c
-      core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c netif/ethernet.c)
-    list(APPEND os_network_task "${os_lwip}/${name}")
-  endforeach()
-  file(GLOB_RECURSE os_network_headers "${os_root}/network/*.h")
-  list(FILTER os_network_headers EXCLUDE REGEX "/network/include/")
-  list(APPEND os_external_inputs ${os_network_headers} "${os_root}/include/aic8800_netdev.h")
+set(os_lwip "${SUNSTONE_SOURCE_CACHE}/lwip-af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75/src")
+if(NOT EXISTS "${os_lwip}/core/init.c")
+  message(FATAL_ERROR "The network task needs lwIP: python3 tools/fetch-sources.py lwip")
 endif()
+list(APPEND os_added network/net.c network/net_lwip.c network/sockring.c network/reorder.c network/tcp/tcp.c
+  network/tcp/tcp_in.c network/tcp/tcp_out.c network/tcp/tcp_loss.c network/tcp/tcp_cc.c drivers/net/aic8800_netdev.c
+  drivers/net/aic8800_frame_trace.c)
+foreach(name core/init.c core/def.c core/dns.c core/inet_chksum.c core/ip.c core/mem.c core/memp.c core/netif.c
+    core/pbuf.c core/raw.c core/udp.c core/ipv4/dhcp.c core/ipv4/etharp.c core/ipv4/icmp.c core/ipv4/ip4.c
+    core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c netif/ethernet.c)
+  list(APPEND os_network_task "${os_lwip}/${name}")
+endforeach()
+file(GLOB_RECURSE os_network_headers "${os_root}/network/*.h")
+list(FILTER os_network_headers EXCLUDE REGEX "/network/include/")
+list(APPEND os_external_inputs ${os_network_headers} "${os_root}/include/aic8800_netdev.h")
 # The resident progress reports and the returning lifetime's hooks (failure return, PMIC stop, supervisor).
 apply_build_patch("${os_build}/main.c" "${os_root}/apps/board/main.c" "${os_root}/apps/os/main.patch")
 list(REMOVE_ITEM os_sources "${os_root}/apps/board/main.c")
@@ -608,7 +605,6 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICAT
   "$<$<BOOL:${SUNSTONE_ACCEL_PLL_WATCH}>:SUNSTONE_ACCEL_PLL_WATCH=1>"
   "$<$<BOOL:${SUNSTONE_ACCEL_NSI_COUNTERS}>:SUNSTONE_ACCEL_NSI_COUNTERS=1>"
   "$<$<BOOL:${SUNSTONE_A733_OS_RADIO_SCAN}>:SUNSTONE_A733_OS_RADIO_SCAN=1>"
-  "$<$<BOOL:${SUNSTONE_NETWORK_TASK}>:SUNSTONE_NETWORK_TASK=1>"
   ${os_lan_peer})
 # The EL0 ring is linked too; the application's declaration selects it (apps/os/npu-session.h, os_npu_session_queued).
 target_sources(sunstone-a733-os-core PRIVATE "${os_root}/runtime/npu_app_queue.c" "${os_root}/apps/os/npu-queue.c")
@@ -642,12 +638,10 @@ endif()
 if(os_include_dirs)
   target_include_directories(sunstone-a733-os-core PRIVATE ${os_include_dirs})
 endif()
-if(SUNSTONE_NETWORK_TASK)
-  target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/lwip" "${os_lwip}/include")
-  # lwIP's own warnings are not this repository's (checks/net-task.py builds it the same way).
-  set_source_files_properties(${os_network_task} TARGET_DIRECTORY sunstone-a733-os-core
-    PROPERTIES COMPILE_OPTIONS "-Wno-error")
-endif()
+target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/lwip" "${os_lwip}/include")
+# lwIP's own warnings are not this repository's (checks/net-task.py builds it the same way).
+set_source_files_properties(${os_network_task} TARGET_DIRECTORY sunstone-a733-os-core
+  PROPERTIES COMPILE_OPTIONS "-Wno-error")
 target_compile_definitions(sunstone-a733-os-core PRIVATE PVR_GPU_PERFORMANCE=1)
 if(SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH)
   if(NOT SUNSTONE_APPLICATION)

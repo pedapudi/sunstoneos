@@ -20,7 +20,6 @@ def main():
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     kernel = CACHE / 'sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2'
-    tcp = CACHE / 'sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source'
     # Synthetic application pins exercise the external recognizer comparison;
     # neither the generic provider nor this check loads application model data.
     (out / 'recognition-models.h').write_text(
@@ -39,8 +38,7 @@ def main():
               '-DINCLUDE_xSemaphoreGetMutexHolder=1', '-DSUNSTONE_BLUETOOTH_HEADSET=1',
               '-I' + str(ROOT / 'network/include'), '-I' + str(ROOT / 'include'),
               '-I' + str(ROOT / 'apps/bluetooth'), '-I' + str(kernel / 'include'),
-              '-I' + str(kernel / 'portable/GCC/ARM_AARCH64_SRE'), '-I' + str(tcp / 'include'),
-              '-I' + str(tcp / 'portable/Compiler/GCC'), '-I' + str(out)]
+              '-I' + str(kernel / 'portable/GCC/ARM_AARCH64_SRE'), '-I' + str(out)]
     variants = {
         'before-capture': (before, ['-DSUNSTONE_BLUETOOTH_CAPTURE_PROFILE=1', '-DTEST_CAPTURE_REFUSED=1']),
         'capture-cvsd': (ROOT / 'apps/bluetooth/bluetooth.c', ['-DSUNSTONE_A733_OS=1', '-DSUNSTONE_BLUETOOTH_CAPTURE_PROFILE=1']),

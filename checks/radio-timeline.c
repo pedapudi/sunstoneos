@@ -9,7 +9,6 @@
 static uint64_t clock_us = 1000000u;
 static uint64_t fake_now(void) { return clock_us; }
 /* The IP task's time running, ready and blocked: half the clock running and a quarter ready. */
-static void fake_ip(uint32_t us[3]) { us[0] = (uint32_t)(clock_us / 2u); us[1] = (uint32_t)(clock_us / 4u); us[2] = 0; }
 static struct radio_timeline t;
 static void at(uint64_t us, unsigned kind, unsigned a, unsigned b)
 { clock_us = 1000000u + us; radio_timeline_log(&t, kind, a, b); }
@@ -23,7 +22,7 @@ static const struct radio_timeline_gap *kept(uint32_t start_us)
 int main(int argc, char **argv)
 {
     assert(argc == 2);
-    radio_timeline_start(&t, fake_now, NULL);
+    radio_timeline_start(&t, fake_now);
     /* Before any phase a long silence is not one. */
     at(0, RADIO_TL_RX_READ, 1, 128); at(500000, RADIO_TL_RX_READ, 1, 128);
     assert(t.silences == 0);
@@ -79,7 +78,6 @@ int main(int argc, char **argv)
     /* Four echoes of 20 to 50 ms on the board, the 50 ms one replied to after the 40 ms one; reads and writes every
      * 5 ms so no silence falls among them. The three longest are kept, each from its request to the write that ended
      * after its reply was taken. */
-    t.ip_times = fake_ip;
     at(us += 1000, RADIO_TL_PHASE, RADIO_TIMELINE_ECHO_PHASE, 0);
     const unsigned span_ms[4] = { 20, 30, 50, 40 };
     for (unsigned e = 0; e < 4; ++e) {
@@ -98,10 +96,8 @@ int main(int argc, char **argv)
         at(end - 100, RADIO_TL_TX_START, 2, 600); at(end, RADIO_TL_TX_END, 2, 0);
         us = end;
     }
-    /* Each echo lists its five steps and, after the take, the IP task's time running and ready in the 200 us wait. */
-    assert(t.echo_logged == 4u * 7u && t.echo[6].kind == RADIO_TL_ECHO_SENT && t.echo[6].a == 10 && t.echo[6].b == 2);
-    assert(t.echo[2].kind == RADIO_TL_ECHO_IP && t.echo[2].us == 100 && t.echo[2].b == 20);
-    assert(t.echo[3].kind == RADIO_TL_ECHO_IP_READY && t.echo[3].us == 50 && t.echo[3].b == 0);
+    /* Each echo lists its five steps. */
+    assert(t.echo_logged == 4u * 5u && t.echo[4].kind == RADIO_TL_ECHO_SENT && t.echo[4].a == 10 && t.echo[4].b == 2);
     unsigned echo_ms = 0;
     for (unsigned i = 0; i < RADIO_TIMELINE_ECHO_WINDOWS; ++i) {
         const struct radio_timeline_echo_window *w = &t.echo_window[i];

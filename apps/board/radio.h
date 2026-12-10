@@ -39,12 +39,12 @@ struct board_radio_config {
     unsigned associate;
     uint64_t connect_timeout_us;
     /* The address stage (BOARD_RADIO_STAGE_ADDRESS), on an associating owner: once the supplicant authorizes, the owner
-     * starts the network with DHCP, the client resolves one name through the leased DNS server, and the owner then takes
-     * the network offline through the IP task's fence (DHCP stops, no release is sent) and stops at SCANNED.
+     * starts the network with DHCP, the client resolves one name through the leased DNS server, and the owner then parks
+     * the network (no release is sent) and stops at SCANNED.
      * address_timeout_us bounds the stage from the network's start: the lease, the resolve and the fence. The network's
      * random numbers come from words the owner draws from the association stage's CE entropy (UNQUALIFIED, bring-up
      * only). resolve_name names the host the client resolves (resolve_bytes long, no terminator); the client submits the
-     * one resolve when the network starts, and it waits in the network service until the lease is published. */
+     * one resolve when the network starts, and it waits in the network task until the lease is published. */
     unsigned address;
     uint64_t address_timeout_us;
     const char *resolve_name;
@@ -126,7 +126,7 @@ struct board_radio {
     uint8_t rsn_recorded;int8_t rsn_rssi;
     unsigned cand_found,entropy_begun,wiped; /* wiped: the credential-derived memory was zeroed; the session is not polled again */
     /* The address stage. The network's random words: the owner draws them from the CE reservoir (whose calls are owner-only)
-     * and the IP task takes them; one producer and one consumer, so the two counters need no lock. */
+     * and the network task takes them when it starts; one producer and one consumer, so the two counters need no lock. */
     uint32_t net_random[16];
     atomic_uint net_random_put,net_random_take,net_random_short;
     /* The client's resolve outcome (enum sunstone_net_result + 1, 0 while pending), whether it returned an address, and
@@ -215,11 +215,7 @@ struct board_radio {
     struct a733_radio_timing timing;
     uint64_t timing_at;
     unsigned timing_state;
-    /* Link recovery: owner-drained events while reassociating, and the bound
-     * for admitting recovery after a clean loss is first reported. */
-    unsigned recovering;
-    uint64_t loss_deadline,recoveries;
-#ifdef SUNSTONE_NETWORK_TASK
+#ifdef SUNSTONE_A733_RADIO_IRQ
     /* The client's operation on the network task (aic8800_netdev.h), one at a time, as the service's requests
      * (sunstone_net.h) so the exchange's steps stay the same. Bytes move on the socket's rings from the client's core;
      * the owner opens, connects, closes and resolves (radio.c owner_serve), asked through net_op and answered through
@@ -364,11 +360,12 @@ uint64_t board_radio_completed_transfers(const struct board_radio *);
 int board_radio_watchdog(struct board_radio *,uint64_t *progress,uint64_t *deadline);
 /* The address and data stages' progress as the client and the owner last wrote it, for a failure record when the stage
  * fails or its owner has stopped (apps/os/radio_scan.c, apps/os/radio.c). Any task may read it. Bits:
- *   31:28 the local exchange's step (LAN_OPEN_UDP 1 to LAN_DONE 13 in apps/board/radio.c; 0 before it starts)
+ *   31:28 the local exchange's step (LAN_OPEN_UDP 1 to LAN_REPORT 15 in apps/board/radio.c; 0 before it starts;
+ *         the upload's end also reads 15)
  *   27:23 bytes the stack has taken in that step's phase (upload, download or the current frame), 128 KiB units, at
  *         most 31
- *   22:21 the owner's last session poll: 0 advanced or waited, 1 BUSY (a shared lock or clock held elsewhere), 2 link
- *         lost, 3 any other result
+ *   22:21 the owner's last session poll: 0 advanced or waited, 1 BUSY (a shared lock or clock held elsewhere), 3 any
+ *         other result (2 is unused)
  *   20:16 the chip's free buffers at the last reading a data frame took, at most 31
  *   15    clear: the association tail that the same failure value carries before this stage sets it
  *   14    a data frame is held for buffers (it waits for a timer or a received record to read the count again)
@@ -379,8 +376,8 @@ int board_radio_watchdog(struct board_radio *,uint64_t *progress,uint64_t *deadl
  *   8     the host driver holds a card interrupt it has seen and not acknowledged (sdio_pending), which masks it
  *   7     the transport waits for the card interrupt (irq_wait) rather than reading the status on a timer
  *   6:5   data frames the owner's last poll put on the bus, at most 3
- *   4:3   received frames that poll handled, delivered to the IP task or dropped, at most 3
- *   2:1   frames the adapter holds for transmission (aic8800_network_tx_depth), at most 3
+ *   4:3   received frames that poll handled, delivered to the network or dropped, at most 3
+ *   2:1   frames the network task holds for transmission (aic8800_netdev_tx_depth), at most 3
  *   0     set when that poll came at or after the stage's bound (the address and data stage's own, else the startup's)
  * A receive status above 0 with no card interrupt latched, enabled or pending names a lost interrupt. */
 uint32_t board_radio_trail(const struct board_radio *);
@@ -421,7 +418,4 @@ enum board_radio_result board_radio_stop_result(struct board_radio *,enum a733_r
 /* Existing radio owner task only. Quiescent sockets, healthy IPv4
  * WPA2 profile (fixed or DHCP); same admitted target/credentials, new association/RSN state.
  * board_radio_poll advances it and reports PENDING until address publication. */
-int board_radio_reconnect(struct board_radio *,uint64_t absolute_deadline_us);
-int board_radio_submit(struct board_radio *,const struct sunstone_net_request *,uint64_t *);
-int board_radio_receive(struct board_radio *,struct sunstone_net_reply *,TickType_t);
 #endif

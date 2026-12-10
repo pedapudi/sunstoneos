@@ -43,9 +43,7 @@ def locations(cache=CACHE):
     return {
         'freertos': (sources / lock['freertos']['directory'], 'directory', fetch + 'freertos'),
         'tinyusb': (sources / lock['tinyusb']['directory'], 'directory', fetch + 'tinyusb'),
-        # The radio stacks are fetched as archives (the lock names no directory for them) and extracted next to them.
-        'tcp': (stacks / ('FreeRTOS-Plus-TCP-' + lock['freertos-tcp']['revision']), 'directory',
-                fetch + 'freertos-tcp  # then extract %s in %s' % (lock['freertos-tcp']['archive'], stacks)),
+        # The radio's supplicant is fetched as an archive (the lock names no directory for it) and extracted next to it.
         'rsn': (stacks / ('wpa_supplicant-' + lock['wpa-supplicant']['revision']), 'directory',
                 fetch + 'wpa-supplicant  # then extract %s in %s' % (lock['wpa-supplicant']['archive'], stacks)),
         'newlib': (toolchain, 'directory', fetch + 'aarch64-newlib-toolchain'),
@@ -81,7 +79,7 @@ def paths(cache=CACHE):
 
 
 # CMake cache variable of each dependency.
-OPTIONS = {'freertos': 'FREERTOS_DIR', 'tinyusb': 'TINYUSB_DIR', 'tcp': 'SUNSTONE_TCP_DIR', 'rsn': 'SUNSTONE_RSN_DIR',
+OPTIONS = {'freertos': 'FREERTOS_DIR', 'tinyusb': 'TINYUSB_DIR', 'rsn': 'SUNSTONE_RSN_DIR',
            'headers': 'SUNSTONE_NETWORK_C_HEADERS', 'newlib': 'NEWLIB_ROOT', 'newlib_smp': 'NEWLIB_SMP_ROOT',
            'lld': 'SUNSTONE_LLD', 'gpu_firmware': 'SUNSTONE_GPU_FIRMWARE', 'bt_security': 'SUNSTONE_BT_SECURITY_DIR',
            'bt_sbc': 'SUNSTONE_BT_SBC_DIR'}

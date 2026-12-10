@@ -6,9 +6,9 @@
 #include <stdint.h>
 enum a733_radio_profile_region {
     A733_PROFILE_ENTROPY,      /* the owner pass's entropy work (board_radio_poll) */
-    A733_PROFILE_SERVICE,      /* one network service step (sunstone_net_poll_owned) */
-    A733_PROFILE_TX_QUEUE,     /* the adapter taking queued frames and packing them (aic8800_network_poll) */
-    A733_PROFILE_REQUESTS,     /* the service's client request queue and operations, such as FreeRTOS_send */
+    A733_PROFILE_SERVICE,      /* unused: the removed FreeRTOS+TCP service's step; kept so the record's numbering holds */
+    A733_PROFILE_TX_QUEUE,     /* unused: that service's transmit queue */
+    A733_PROFILE_REQUESTS,     /* unused: that service's client requests */
     A733_PROFILE_TRANSPORT,    /* one transport worker call (poll_receive) */
     A733_PROFILE_OBSERVE,      /* the transport's deadline and worker observation (observe) */
     A733_PROFILE_HOST_POLL,    /* the SD controller's poll while a request is in flight */

@@ -6,7 +6,6 @@
 #include "aic8800_supplicant.h"
 #include "aic8800_firmware.h"
 #include "a733_range.h"
-#include "aic8800_ceiling.h"
 #include <string.h>
 /* A scan event copies the frame into the event payload; the scan parser bounds the frame (aic8800_wifi.c, scan_result). */
 _Static_assert(AIC8800_WIFI_FRAME_BYTES<=AIC8800_DATA_ETHERNET_BYTES,"a scan frame fits the dispatcher event payload");
@@ -81,8 +80,6 @@ static int before_parse(struct aic8800_dispatch *d)
     int valid=parameters<=AIC8800_SDIO_MAX_PARAMETERS&&parameters<=length-12;
     if(claimed_message(d,id,valid?p+16:NULL,valid?parameters:SIZE_MAX))return 0;
     if(id==0x1004)increment(&d->unclaimed_scan_results);
-    /* ME_TX_CREDITS_UPDATE_IND: kept with its time when the driver-level measurement runs (aic8800_ceiling.h). */
-    if(id==0x140b&&valid&&t->data)aic8800_ceiling_indication(t->data->ceiling,p+16,parameters);
     struct aic8800_sdio_response r={.record=p,.record_bytes=length+4,.consumed=consumed,
         .transport_type=p[2],.has_message=1,.message_id=id};
     if(!diagnostic(d,&r,valid?AIC8800_DISPATCH_UNCLAIMED:AIC8800_DISPATCH_MALFORMED_UNCLAIMED))return 1;

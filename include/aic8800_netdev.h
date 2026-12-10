@@ -6,12 +6,32 @@
  * the transport's own deadline. */
 #ifndef SUNSTONE_AIC8800_NETDEV_H
 #define SUNSTONE_AIC8800_NETDEV_H
-#include "aic8800_network.h"
+#include "aic8800_sdio_transport.h"
+#include "aic8800_dispatch.h"
+#include "aic8800_address_trace.h"
+#include "aic8800_tcp_trace.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include "../network/net.h"
 #include "../network/reorder.h"
 #include <stdatomic.h>
 /* The largest MPDU this station accepts, the most one held MPDU's subframes take (aic8800_netdev.c reorder_init). */
 #define AIC8800_MPDU_BYTES 11454u
+/* The radio's network: its transport and dispatcher, a fixed IPv4 address or DHCP, and the entropy the network's
+ * secret comes from. */
+struct aic8800_network_config {
+    struct aic8800_sdio_transport *transport;
+    struct aic8800_dispatch *dispatcher;
+    uint8_t address[4],netmask[4],gateway[4]; /* the fixed address, when dhcp is zero */
+    uint64_t tx_timeout; /* a frame's bound on the bus, in the transport's counter units */
+    /* Exact 1 on success; production cryptographic entropy. random32 may return 0 for a temporary refusal; any other
+     * failure refuses activation. */
+    int (*random32)(void *,uint32_t *);
+    void *entropy_context;
+    uint64_t entropy_record; /* the entropy qualification record the session admitted */
+    uint8_t dhcp;
+    TickType_t address_timeout; /* the bound on acquiring an address by DHCP */
+};
 struct aic8800_netdev {
     struct aic8800_sdio_transport *transport;
     struct aic8800_dispatch *dispatcher;
@@ -36,7 +56,7 @@ struct aic8800_netdev {
     uint64_t rx_frames,rx_dropped,rx_subframes,rx_transfers,tx_frames,tx_refused;
     uint64_t sent_base; /* the data worker's frames_sent at activation */
     /* Measurement, set by the radio client's image when it keeps a timeline (apps/board/radio.c): the TCP order and
-     * acknowledgements of the frames handed to net_rx and committed (aic8800_network.h struct aic8800_tcp_trace). */
+     * acknowledgements of the frames handed to net_rx and committed (aic8800_tcp_trace.h). */
     uint8_t trace;
     struct aic8800_tcp_trace tcp;
 };

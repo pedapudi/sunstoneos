@@ -8,7 +8,7 @@ beside BUSY busy processes; harness.run_qemu runs a killed run once more and rep
 cover a stalled host. The measurement (copies, busy processes, the load average reached, the number of runs, the date) is stored beside the
 figure in tools/gate-slots.json.
 
-Usage: measure-kill-limits.py --table qemu_checks --name radio-network --results RESULT.json [--results ...]
+Usage: measure-kill-limits.py --table qemu_checks --name aic8800-dispatch --results RESULT.json [--results ...]
            [--copies 24] [--busy 36] [--reps 1] [--deterministic] [--update]
 The result files are the check's own (the 'command' lists in them are the runs; their images must still exist). --deterministic adds
 harness.QEMU_DETERMINISTIC to QEMU commands that lack an -icount option, for result files recorded before the check used it.

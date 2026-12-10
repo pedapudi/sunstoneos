@@ -2,7 +2,6 @@
 #define SUNSTONE_AIC8800_DATA_H
 #include "aic8800_wifi.h"
 struct aic8800_security;
-struct aic8800_ceiling;
 #define AIC8800_DATA_ETHERNET_BYTES 1514u
 #define AIC8800_DATA_PACKET_BYTES 1536u
 /* Ordinary frames packed into one CMD53, as the vendor's aicwf_sdio_aggr does (aic8800_fdrv/aicwf_sdio.c): each frame
@@ -14,9 +13,8 @@ struct aic8800_ceiling;
 #define AIC8800_DATA_REQUEST_BYTES (AIC8800_DATA_AGGREGATE*AIC8800_DATA_PACKET_BYTES)
 /* A host id with bit 31 set asks the firmware for a transmit confirmation, which returns the id as its index (the
  * vendor's need_cfm, aic8800_fdrv/rwnx_tx.c; there bit 30 without bit 31 carries a fixed rate instead). EAPOL frames
- * number theirs from 0 (aic8800_data_send_class). Ordinary transfers number theirs from AIC8800_DATA_CONFIRM_BASE, as
- * the driver measurement does (aic8800_ceiling.h CEILING_HOSTID_BASE): no EAPOL sequence reaches it, since a handshake
- * and each group rekey send two frames. */
+ * number theirs from 0 (aic8800_data_send_class). Ordinary transfers number theirs from AIC8800_DATA_CONFIRM_BASE: no
+ * EAPOL sequence reaches it, since a handshake and each group rekey send two frames. */
 #define AIC8800_DATA_CONFIRM_BASE 0x1000u
 enum aic8800_data_state { AIC8800_DATA_IDLE, AIC8800_DATA_REQUEST,
     AIC8800_DATA_WAITING, AIC8800_DATA_DONE, AIC8800_DATA_FAULT };
@@ -77,7 +75,6 @@ struct aic8800_data {
     size_t amsdu_next,amsdu_end;
     struct aic8800_data_result result;
     struct aic8800_data_frame frame;
-    struct aic8800_ceiling *ceiling; /* the driver-level measurement (aic8800_ceiling.h), or NULL */
     /* Set by an owner that wants the firmware to confirm each transfer of ordinary frames: the last frame lent gets the
      * host id 0x80000000 | confirm_next, counted from AIC8800_DATA_CONFIRM_BASE (aic8800_data_lend), and its
      * confirmation is counted in confirmations and consumed (aic8800_data_response). A received record ends a hold at

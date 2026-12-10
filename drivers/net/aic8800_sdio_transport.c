@@ -2,7 +2,6 @@
  * in docs/radio-transport.md; no Linux driver code or allocation is used. */
 #define AIC8800_SITE_FILE 4u
 #include "aic8800_sdio_transport.h"
-#include "aic8800_ceiling.h"
 #include "a733_radio_profile.h"
 #include "aic8800_firmware.h"
 #include "aic8800_runtime.h"
@@ -631,7 +630,6 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
         radio_timeline_log(t->timeline,RADIO_TL_TX_START,t->data_tx?t->data->lent:0u,
             (unsigned)((t->data_tx?t->data->request_bytes:t->tx_bytes)/4u)); break;
     case RX: radio_timeline_log(t->timeline,RADIO_TL_RX_READ,(unsigned)((t->rx_bytes+511u)/512u),(unsigned)(t->rx_bytes/4u));
-        if (t->data) aic8800_ceiling_read_started(t->data->ceiling, (uint32_t)t->rx_bytes);
         ok = sdio_card_cmd53(t->card, 1, 0x0f, 0, 0,
                      t->rx_bytes > 512 ? 512 : 0, t->rx, t->rx_bytes, &r); break;
     default: return 0;
@@ -765,23 +763,19 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
                 t->drain.at = 0;
             }
             const unsigned room = value > DATA_RESERVE ? value - DATA_RESERVE : 0u;
-            /* The ceiling measurement sets its own cap for each of its segments, 0 for none (aic8800_ceiling.h). */
-            const unsigned cap = aic8800_ceiling_active(t->data->ceiling, CEILING_TX) ? t->data->ceiling->cap :
-                t->flow_reference ? 0u : AIC8800_FRAME_CAP;
+            const unsigned cap = t->flow_reference ? 0u : AIC8800_FRAME_CAP;
             unsigned allowed = !cap ? room : used < cap ? cap - used : 0u;
             if (allowed > room) allowed = room;
             const unsigned urgent = aic8800_data_ahead(t->data);
             if (allowed < urgent) allowed = urgent < room ? urgent : room;
             if (allowed) {
                 const unsigned lent = aic8800_data_lend(t->data, t, allowed);
-                aic8800_ceiling_credit_read(t->data->ceiling, value, lent, 0);
                 t->tx_bytes = t->data->request_bytes;
                 if (!lent || !t->tx_bytes || t->tx_bytes > sizeof(t->data->request) || t->tx_bytes % 512) {
                     fail(t, AIC8800_TRANSPORT_DATA_ERROR); break; }
                 t->flow.reason = 0; t->phase = TX; break; }
             t->flow.reason = value > DATA_RESERVE ? 2u : 1u;
             ++*(value > DATA_RESERVE ? &t->flow.holds_cap : &t->flow.holds_reserve);
-            aic8800_ceiling_credit_read(t->data->ceiling, value, 0, value <= DATA_RESERVE);
             if (!t->flow.hold_since) { t->flow.hold_since = now; t->flow.rx_since_hold = 0; t->flow.hold_polls = 0; }
             /* At the reserve the chip is out of buffers, the only hold the vendor has, and it waits by the vendor's
              * back-off. At the frame cap the chip has room and holds the host's own frames, which leave at the air's
@@ -833,7 +827,6 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             if(!aic8800_security_sent(t->security,t)) {fail(t,AIC8800_TRANSPORT_DATA_ERROR);break;}
             t->security_tx=0;aic8800_security_zero(t->tx,sizeof(t->tx));
         } else if(t->data_tx) {
-            aic8800_ceiling_sent(t->data->ceiling,t->data->request,t->data->ends,t->data->lent);
             if(!aic8800_data_sent(t->data,t)) {fail(t,AIC8800_TRANSPORT_DATA_ERROR);break;}
             t->data_tx=0;hold_end(t,now);
         } else if (t->wifi && t->wifi->state == AIC8800_WIFI_REQUEST) {

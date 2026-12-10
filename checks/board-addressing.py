@@ -12,7 +12,7 @@ import struct
 import sys
 import subprocess
 GATE_RUNS = [
-    ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tcp', '{cache}/sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7'],
+    ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2'],
 ]
 if not __debug__:raise SystemExit('checks require assertions; unset PYTHONOPTIMIZE and do not pass -O')
 ROOT=Path(__file__).resolve().parents[1]
@@ -63,15 +63,14 @@ def host_checks():
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    for name in ('output','freertos','tcp'):parser.add_argument('--'+name,type=Path,required=True)
+    for name in ('output','freertos'):parser.add_argument('--'+name,type=Path,required=True)
     parser.add_argument('--cc',default='/usr/bin/clang-21');a=parser.parse_args()
     out=a.output.resolve();out.mkdir(parents=True,exist_ok=False)
     common=['-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-DSUNSTONE_AIC8800_RSN=1',
         '-DSUNSTONE_BOARD_SUPERVISED=1','-DINCLUDE_xSemaphoreGetMutexHolder=1',
         '-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer',
         '-Inetwork/include','-Iinclude','-Iruntime/include','-Iplatform/a733-smp-cached',
-        '-I'+str(a.freertos/'include'),'-I'+str(a.freertos/'portable/GCC/ARM_AARCH64_SRE'),
-        '-I'+str(a.tcp/'source/include'),'-I'+str(a.tcp/'source/portable/Compiler/GCC')]
+        '-I'+str(a.freertos/'include'),'-I'+str(a.freertos/'portable/GCC/ARM_AARCH64_SRE')]
     commands=[]
     def run(label,command):
         commands.append(list(map(str,command)))
