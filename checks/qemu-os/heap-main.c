@@ -1,20 +1,22 @@
 /* Test application of checks/qemu-os-boot.py for a heap that grows from the application memory ledger
- * (docs/designs/application-memory-layout.md, step 1). The image links a 4096-byte heap (platform/qemu-os/link.ld), so a
- * larger request makes the C library's sbrk take 2 MiB blocks from the ledger (runtime_heap_grow, apps/os/memory.c).
+ * (docs/designs/application-memory-layout.md, step 1). After the application fills the linked heap,
+ * a larger request makes the C library's sbrk take 2 MiB blocks from the ledger (runtime_heap_grow, apps/os/memory.c).
  * The check fills memory the ledger may hand out with a pattern before the boot, so memory that is not zeroed shows.
  *
  * Its input region holds a mode (u64):
- *   mode 0: take 1 MiB from sbrk, which the linked heap cannot give: the ledger's memory, check that it is zero, write
+ *   mode 0: fill the linked heap, then take 1 MiB from sbrk: the ledger's memory, check that it is zero, write
  *           it, shrink and grow within it, grow it by one more block, run out of memory, and finish with the result
  *           {tag, base, peak, errno at the refusal, linked heap start}.
  *   mode 1: a task that runs in no application space creates a task, which must run in none either; the child
- *           reads the heap: it must fault.
+ *           reads an object published from the application heap, then faults reading the private heap itself.
  *   mode 4: the main task creates a task that creates a task that writes the heap; no call puts either in the
  *           application's space, and the main task reads what the grandchild wrote.
  *   mode 2: write the byte after the 2 MiB block: it must fault.
  *   mode 3: a worker task of the application writes the heap that the main task reads; no call attaches it. The
  *           main task waits on a flag the worker sets. */
 #include "sunstone_app.h"
+#include "sunstone_obs.h"
+#include <string.h>
 
 void heap_test_main(const struct ss_grant *grant);
 void heap_test_init(void);
@@ -38,12 +40,23 @@ static StackType_t intruder_stack[512], worker_stack[512], helper_stack[512], gr
 extern char __heap_start[], __heap_end[];
 static volatile uint8_t *heap_base;
 static TaskHandle_t main_handle;
+static struct ss_obs_writer counter;
 static volatile uintptr_t writer_tag;
 static volatile uint64_t writer_done;      /* the address-space tag of the task that wrote the heap */
 
 static void intruder(void *unused)
 {
     (void)unused;
+    struct ss_obs_reader reader = {0};
+    struct {
+        struct ss_obs_row row;
+        struct ss_obs_cell cell;
+    } record;
+    struct ss_obs_buf buf = { &record, sizeof(record), 0 };
+    if (ss_obs_open(counter.id, &reader) || ss_obs_read(&reader, &buf) ||
+        record.row.count != 1 || !record.cell.present || record.cell.value != 42)
+        ss_fail(0xe0e);
+    ss_obs_close(&reader);
     (void)*heap_base;                             /* no application space: a permission fault at EL0 */
     ss_fail(0xe02);
 }
@@ -107,6 +120,24 @@ void heap_test_main(const struct ss_grant *grant)
     if (base == (uint8_t *)-1 || (char *)base < __heap_end) ss_fail(0xe01);
     heap_base = base;
     if (mode == 1) {
+        /* All caller-owned data, including the field name and instance, live in
+         * the private extension. The child can only read the registry's copy. */
+        struct {
+            struct ss_obs_field field;
+            struct ss_obs_value value;
+            char name[sizeof("count")], instance[sizeof("isolation")];
+        } *object = (void *)(base + 4096);
+        strcpy(object->name, "count");
+        strcpy(object->instance, "isolation");
+        object->field = (struct ss_obs_field){.name=object->name, .type=SS_OBS_U64};
+        object->value = (struct ss_obs_value){.present=true, .as.u64=42};
+        struct ss_obs_schema schema = {&object->field, 1};
+        uint64_t frequency;
+        __asm__("mrs %0, cntfrq_el0" : "=r"(frequency));
+        struct ss_obs_sample sample = {ss_counter_ticks(), frequency, &object->value, 1};
+        if (ss_app_obs_register(object->instance, &schema, &counter) ||
+            ss_obs_publish(&counter, &sample))
+            ss_fail(0xe0d);
         TaskHandle_t h = xTaskCreateStatic(helper, "helper", 512, NULL, 3, helper_stack, &helper_state);
         vTaskSetApplicationTaskTag(h, 0);                      /* a task of no application */
         xTaskNotifyGive(h);

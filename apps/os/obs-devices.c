@@ -19,7 +19,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include "ss_obs_path.h"
-#include <stdlib.h>
+#include "os_obs_memory.h"
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 #define U(name,unit,desc) {name, SS_OBS_U64, unit, SS_OBS_GAUGE, desc}
@@ -324,7 +324,7 @@ int os_obs_devices_start(void)
     if (os_obs_register(&def,&heap) || !create("mem/ledger",ledger_fields,COUNT(ledger_fields),&ledger)) return 0;
     if (os_large_umem()) os_obs_ledger(os_large_umem());
     if (os_large_count()) {
-        regions=calloc(os_large_count(),sizeof(*regions));
+        regions=os_obs_calloc(os_large_count(),sizeof(*regions));
         if (!regions) return 0;
         for (unsigned i=0; i<os_large_count(); ++i) {
             char path[sizeof("mem/large-4294967295")]="mem/large-";

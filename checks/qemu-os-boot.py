@@ -99,7 +99,7 @@ IMAGE_TARGET = 'sunstone-a733-os'
 IMAGE_CONFIGURE = ['-DSUNSTONE_APPLICATION=', '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
                    '-DSUNSTONE_EXTERNAL_APPLICATIONS=']
 EXCLUDED = [
-    (r'^drivers/net/|^apps/board/radio\.c$|^apps/os/radio_profile(_supervised)?\.c$|^network/|'
+    (r'^drivers/net/|^apps/board/radio\.c$|^apps/os/radio_profile(_supervised)?\.c$|^network/(?!allocator\.c$)|'
      r'^apps/os/identity\.c$',
      'the AIC8800 radio, its SDIO transport and the network task (which runs in the radio owner), and the chip-ID '
      'read: the virtual board has no radio '
@@ -326,7 +326,7 @@ class Image:
         units += app_units + self.extra_units
         units += [(k / 'tasks.c', ()), (k / 'port.c', ('-Dnpu_service_task_privileged=a733_storage_native_task_privileged',)),
                   (k / 'portASM.S', ()), (k / 'queue.c', ()),
-                  (self.kernel / 'list.c', ())]
+                  (self.kernel / 'list.c', ()), (self.kernel / 'portable/MemMang/heap_4.c', ())]
         units += [(k / name, ()) for name in ('event_groups.c', 'stream_buffer.c', 'timers.c')]
         units += [(ROOT / 'kernel/scheduler' / name, ()) for name in
                   ('owner.c', 'notification.c', 'deadline.c', 'freertos_registry.c', 'freertos_control.c')]
