@@ -212,9 +212,6 @@ void stcp_conn_input(struct stcp_conn *c, const uint8_t *seg, size_t len, uint64
 
 /* tcp_out.c */
 uint32_t stcp_window_to_advertise(struct stcp_conn *c);
-uint32_t stcp_csum_add(uint32_t sum, const uint8_t *p, size_t n);
-uint32_t stcp_csum_copy(uint8_t *dst, const uint8_t *src, size_t n, uint32_t sum, bool odd);
-uint16_t stcp_csum_fold(uint32_t sum);
 
 /* tcp_loss.c: scoreboard, RTT, RACK-TLP, RTO. */
 struct sack_block { uint32_t start, end; };

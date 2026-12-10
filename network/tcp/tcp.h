@@ -109,6 +109,7 @@ size_t stcp_rx_peek(struct stcp_conn *c, const uint8_t **p1, size_t *n1, const u
 void stcp_rx_consume(struct stcp_conn *c, size_t n);
 bool stcp_rx_eof(const struct stcp_conn *c);                /* The peer's FIN was read past. */
 size_t stcp_tx_used(const struct stcp_conn *c);             /* Bytes in the TX ring not yet acknowledged. */
+bool stcp_peer_fin(const struct stcp_conn *c);              /* The peer's FIN arrived in order, after the readable data. */
 /* The rings: the byte at offset k of the stream sent, or received, is at index k modulo the ring's size. */
 void stcp_rings(const struct stcp_conn *c, uint8_t **tx, size_t *tx_size, uint8_t **rx, size_t *rx_size);
 
@@ -158,5 +159,12 @@ void stcp_info(const struct stcp_conn *c, struct stcp_info *out);
 
 /* The Internet checksum (RFC 1071) of the IPv4 pseudo-header and a TCP segment; 0 means valid. */
 uint16_t stcp_checksum(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len);
+
+/* The Internet checksum's parts, for other protocols. A sum is the one's complement sum of big-endian 16-bit words,
+ * folded to 16 bits. stcp_csum_copy copies n bytes while it adds them; odd says they start at an odd offset of the
+ * summed stream. stcp_csum_fold gives the checksum field's value. */
+uint32_t stcp_csum_add(uint32_t sum, const uint8_t *p, size_t n);
+uint32_t stcp_csum_copy(uint8_t *dst, const uint8_t *src, size_t n, uint32_t sum, bool odd);
+uint16_t stcp_csum_fold(uint32_t sum);
 
 #endif

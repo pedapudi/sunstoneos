@@ -559,6 +559,7 @@ void stcp_rings(const struct stcp_conn *c, uint8_t **tx, size_t *tx_size, uint8_
 }
 
 size_t stcp_tx_used(const struct stcp_conn *c) { return c->tx_len; }
+bool stcp_peer_fin(const struct stcp_conn *c) { return c->fin_in_order; }
 
 bool stcp_resets_pending(const struct stcp_stack *s) { return s->reset_count != 0; }
 
