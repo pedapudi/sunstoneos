@@ -21,14 +21,22 @@ static const char MAGIC[8] = {'S', 'S', 'V', 'K', 'R', 'P', '0', '1'};
 #define REPLAY_US 200000u
 #define IMAGE_BYTES (64u * 64u * 4u)
 
+/* One BUILD and 99 FRAME requests on the same target, then its RELEASE: about
+ * 1.7 s of frames at 60 Hz, enough for a per-frame time distribution. */
+#define FRAMES 100u
+
+struct replay_frame { uint32_t call_us, submit_us, kick_to_irq_us, irq_to_read_us, interrupts, resets; };
 struct replay_result {
     uint32_t magic, version, result, detail;
-    uint32_t geometry_timeline, fragment_timeline, kick_to_done_us, width;
+    uint32_t frame, geometry_timeline, fragment_timeline, width;
     uint32_t height, row_pitch, partial_renders_low, partial_renders_high;
-    uint32_t elapsed_us, package_bytes, reserved[2];
-    uint8_t image[IMAGE_BYTES];
+    uint32_t package_bytes, frames, identical_frames;  /* frames that returned OK; images equal to the first */
+    uint32_t release_result, release_us, release_busy, grow_requests, grown_pages;
+    uint32_t resets, reset_value;        /* all frames' reset notifications; the last one's fields */
+    struct replay_frame frames_record[FRAMES];
+    uint8_t image[IMAGE_BYTES];          /* the last frame's image */
 };
-_Static_assert(sizeof(struct replay_result) == 64 + IMAGE_BYTES, "replay result");
+_Static_assert(sizeof(struct replay_result) == 88 + 24 * FRAMES + IMAGE_BYTES, "replay result");
 
 void vulkan_replay_init(void)
 {
@@ -53,25 +61,46 @@ void vulkan_replay_main(const struct ss_grant *grant)
     struct gpu_queue_lease_info leases[2];
     if (gpu_queue_context_create(&config, 4000, &context, leases) != GPU_QUEUE_OK) ss_fail(4);
     ss_progress();
-    const struct gpu_render_replay request = {.package_lease = 0, .memory_lease = 1, .package_bytes = bytes,
-        .job_us = REPLAY_US};
-    struct gpu_render_result out = {0};
-    uint64_t frequency, began, ended;
+    struct gpu_render_replay request = {.package_lease = 0, .memory_lease = 1, .operation = GPU_RENDER_BUILD,
+        .package_bytes = bytes, .job_us = REPLAY_US};
+    uint64_t frequency;
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(frequency));
-    __asm__ volatile("isb\n mrs %0,cntvct_el0" : "=r"(began)::"memory");
-    const int r = gpu_render_replay(context, &request, 500, &out);
-    __asm__ volatile("isb\n mrs %0,cntvct_el0" : "=r"(ended)::"memory");
-    ss_progress();
     static struct replay_result result;
-    result = (struct replay_result){.magic = UINT32_C(0x5052564b), .version = 1, .result = (uint32_t)r,
-        .detail = out.detail, .geometry_timeline = out.geometry_timeline, .fragment_timeline = out.fragment_timeline,
-        .kick_to_done_us = out.kick_to_done_us, .width = out.width, .height = out.height, .row_pitch = out.row_pitch,
-        .partial_renders_low = (uint32_t)out.partial_renders,
-        .partial_renders_high = (uint32_t)((uint64_t)out.partial_renders >> 32),
-        .elapsed_us = (uint32_t)((ended - began) * 1000000u / frequency), .package_bytes = (uint32_t)bytes};
-    if (r == GPU_QUEUE_OK && out.width == 64 && out.height == 64 && out.row_pitch >= 256)
+    static uint8_t first[IMAGE_BYTES];
+    result = (struct replay_result){.magic = UINT32_C(0x5052564b), .version = 5, .package_bytes = (uint32_t)bytes};
+    struct gpu_render_result out = {0};
+    for (unsigned f = 0; f < FRAMES; ++f) {
+        uint64_t began, ended;
+        __asm__ volatile("isb\n mrs %0,cntvct_el0" : "=r"(began)::"memory");
+        const int r = gpu_render_replay(context, &request, 500, &out);
+        __asm__ volatile("isb\n mrs %0,cntvct_el0" : "=r"(ended)::"memory");
+        result.result = (uint32_t)r; result.detail = out.detail; result.frame = out.frame;
+        result.geometry_timeline = out.geometry_timeline; result.fragment_timeline = out.fragment_timeline;
+        result.width = out.width; result.height = out.height; result.row_pitch = out.row_pitch;
+        result.partial_renders_low = (uint32_t)out.partial_renders;
+        result.partial_renders_high = (uint32_t)((uint64_t)out.partial_renders >> 32);
+        result.grow_requests = out.grow_requests; result.grown_pages = out.grown_pages;
+        result.frames_record[f] = (struct replay_frame){.call_us = (uint32_t)((ended - began) * 1000000u / frequency),
+            .submit_us = out.submit_us, .kick_to_irq_us = out.kick_to_irq_us, .irq_to_read_us = out.irq_to_read_us,
+            .interrupts = out.interrupts, .resets = out.resets};
+        result.resets += out.resets;
+        if (out.resets) result.reset_value = out.reset_value;
+        if (r != GPU_QUEUE_OK || out.width != 64 || out.height != 64 || out.row_pitch < 256) break;
         for (unsigned y = 0; y < 64; ++y)
             memcpy(result.image + 256 * y, (const uint8_t *)(uintptr_t)out.image + (uint64_t)out.row_pitch * y, 256);
+        if (!f) memcpy(first, result.image, IMAGE_BYTES);
+        ++result.frames;
+        result.identical_frames += !memcmp(first, result.image, IMAGE_BYTES);
+        request.operation = GPU_RENDER_FRAME;
+        if (!(f % 16)) ss_progress();
+    }
+    if (result.frames == FRAMES) {
+        request.operation = GPU_RENDER_RELEASE;
+        struct gpu_render_result released = {0};
+        result.release_result = (uint32_t)gpu_render_replay(context, &request, 500, &released);
+        result.release_us = released.release_us; result.release_busy = released.release_busy;
+    }
+    ss_progress();
     if (gpu_queue_close(context, 4000) != GPU_QUEUE_OK) ss_fail(5);
     ss_finish(&result, sizeof(result));
 }

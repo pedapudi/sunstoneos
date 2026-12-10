@@ -93,10 +93,13 @@ def main():
         # grow, 256); the local list starts full.
         assert (value['global_current'], value['global_ready'], value['local_current'], value['local_ready'],
                 value['pm_pages']) == (448, 64, 32, 0, 544), value
+        # The global list grows by 256 pages per request (four checked).
+        assert value['growth_steps'] == 4, value
         results[str(path)] = value
     (args.output / 'results.json').write_text(json.dumps(results, indent=1) + '\n')
     print(f'PASS GPU replay package: {len(results)} package(s), '
-          f'{min(v["refused_mutants"] for v in results.values())} refused mutants each')
+          f'{min(v["refused_mutants"] for v in results.values())} refused mutants each, '
+          f'{min(v["growth_steps"] for v in results.values())} growth steps')
 
 
 if __name__ == '__main__':

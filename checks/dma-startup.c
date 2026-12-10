@@ -107,7 +107,7 @@ static void bootstrap(void *unused)
         configASSERT(!bad_auth.token.id && !atomic_load(&platform_reads));
         /* Inject a counter regression before registry's internal sample. The
          * same failed provider must also reject later platform observations. */
-        bad_clock.last_ticks=UINT64_MAX;
+        for(unsigned i=0;i<A733_COUNTER_CLOCK_CORES;++i)bad_clock.history[i].ticks=UINT64_MAX;
         configASSERT(bad_time.operations.acquire(&bad_time,&bad_time.handoff.allowed,bad_time.platform.shared,
             &bad_time.platform.token)==A733_DMA_PLATFORM_RETAINED);
         uint64_t untouched=0x123;
