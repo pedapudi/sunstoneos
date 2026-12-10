@@ -39,6 +39,7 @@ size_t ssh_cmd_write_err(struct ssh_cmd *cmd, const void *s, size_t n) { return 
 void os_obs_directory_lock(void) {}
 void os_obs_directory_unlock(void) {}
 const char *os_obs_app_name(void) { return "robot"; }
+bool os_obs_app_lifetime_ended(void) { return false; }
 static uint64_t tick;
 uint64_t os_log_ticks(void) { return ++tick; }
 static unsigned armed, wakes;
