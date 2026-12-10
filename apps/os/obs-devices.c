@@ -18,7 +18,7 @@
 #include "FreeRTOS.h"
 #include <errno.h>
 #include <inttypes.h>
-#include <stdio.h>
+#include "ss_obs_path.h"
 #include <stdlib.h>
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
@@ -212,7 +212,8 @@ int os_obs_device_register(struct os_obs_device *d,const char *name,
                            enum os_obs_device_class class_id,int admitted,int has_phase)
 {
     char path[sizeof("device/")+strlen(name)];
-    snprintf(path,sizeof(path),"device/%s",name);
+    memcpy(path,"device/",sizeof("device/")-1);
+    memcpy(path+sizeof("device/")-1,name,strlen(name)+1);
     if (!create(path,device_fields,COUNT(device_fields),&d->writer)) return 0;
     d->class_id=class_id;
     d->admitted=!!admitted;
@@ -238,12 +239,12 @@ void os_obs_usb_attach(struct ss_obs_writer *writer,unsigned root_port,unsigned 
 {
     if (writer->object) return;
     /* The xHCI route register holds five 4-bit port numbers after the root. */
-    char path[sizeof("usb/4294967295.15.15.15.15.15")];
-    size_t at=(size_t)snprintf(path,sizeof(path),"usb/%u",root_port);
+    char path[sizeof("usb/4294967295.15.15.15.15.15")]="usb/";
+    if (route>>20) return;
+    char *end=os_obs_append_u64(path+sizeof("usb/")-1,root_port);
     for (unsigned r=route; r; r>>=4) {
-        int n=snprintf(path+at,sizeof(path)-at,".%u",r&15u);
-        if (n<0 || (size_t)n>=sizeof(path)-at) return;
-        at+=(size_t)n;
+        *end++='.';
+        end=os_obs_append_u64(end,r&15u);
     }
     if (!create(path,usb_fields,COUNT(usb_fields),writer)) return;
     struct ss_obs_value values[] = {VALUE(writer->id),VALUE(0),VALUE(root_port),VALUE(route),
@@ -265,8 +266,8 @@ void os_obs_serial_stats(struct ss_obs_writer *w,unsigned port,uint64_t gen,int 
                          const struct ss_usb_serial_stats *s)
 {
     if (!w->object) {
-        char path[sizeof("diag/usb-serial-4294967295")];
-        snprintf(path,sizeof(path),"diag/usb-serial-%u",port);
+        char path[sizeof("diag/usb-serial-4294967295")]="diag/usb-serial-";
+        os_obs_append_u64(path+sizeof("diag/usb-serial-")-1,port);
         if (!create(path,usb_serial_fields,COUNT(usb_serial_fields),w)) return;
     }
     struct ss_obs_value values[]={VALUE(gen),BOOL(attached),VALUE(s->received),VALUE(s->released),
@@ -326,15 +327,15 @@ int os_obs_devices_start(void)
         regions=calloc(os_large_count(),sizeof(*regions));
         if (!regions) return 0;
         for (unsigned i=0; i<os_large_count(); ++i) {
-            char path[sizeof("mem/large-4294967295")];
-            snprintf(path,sizeof(path),"mem/large-%u",i);
+            char path[sizeof("mem/large-4294967295")]="mem/large-";
+            os_obs_append_u64(path+sizeof("mem/large-")-1,i);
             if (!create(path,region_fields,COUNT(region_fields),&regions[i])) return 0;
             os_obs_large(i);
         }
     }
     for (unsigned i=0;i<COUNT(cpus);++i) {
-        char path[sizeof("cpu/4294967295")];
-        snprintf(path,sizeof(path),"cpu/%u",i);
+        char path[sizeof("cpu/4294967295")]="cpu/";
+        os_obs_append_u64(path+sizeof("cpu/")-1,i);
         def=(struct ss_obs_def){.path=path, .schema={cpu_fields,COUNT(cpu_fields)}, .read=read_cpu, .ctx=(void *)(uintptr_t)i};
         if (os_obs_register(&def,&cpus[i])) return 0;
     }
