@@ -16,8 +16,10 @@
 #include <stdatomic.h>
 #include <stdint.h>
 
+/* On its own cache line: every clock read loads it, and a line shared with data that other cores write would move
+ * between cores on reads (in the radio image, the linker placed it beside the cores' critical-nesting counters). */
 struct a733_counter_time {
-    _Atomic uint64_t mult;    /* ceil(2^63 * 10^6 / f) */
+    _Alignas(64) _Atomic uint64_t mult;    /* ceil(2^63 * 10^6 / f) */
     _Atomic uint64_t inverse; /* ceil(f * 2^32 / 10^6): the first estimate of a counter value from microseconds */
     _Atomic uint32_t hz;      /* f; nonzero once mult and inverse are set */
 };
