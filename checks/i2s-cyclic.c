@@ -322,8 +322,8 @@ void kernel_main(void)
     for(unsigned j=0;j<2;++j){profiles[j].duplex=1;profiles[j].stream=(struct a733_i2s_stream_profile){
         {24576000,16000,0,32,32,1,0},a733_i2s_platform_stream_operations(),&bindings[0],j?A733_I2S_TRANSMIT:A733_I2S_RECEIVE,cyclic_case==9?1000000:500000,1,0,
         j?NULL:rx_staging,j?0:sizeof(rx_staging)};}
-    struct dma_memory_window window={(uintptr_t)cyclic_pool,(uintptr_t)cyclic_pool,sizeof(cyclic_pool),7};
-    struct dma_fifo_port ports[]={{A733_I2S0_RXFIFO,3,1u<<4,1u<<8,A733_DMA_READ},{A733_I2S0_TXFIFO,3,1u<<4,1u<<8,A733_DMA_WRITE}};
+    static const struct dma_memory_window window={(uintptr_t)cyclic_pool,(uintptr_t)cyclic_pool,sizeof(cyclic_pool),7};
+    static const struct dma_fifo_port ports[]={{A733_I2S0_RXFIFO,3,1u<<4,1u<<8,A733_DMA_READ},{A733_I2S0_TXFIFO,3,1u<<4,1u<<8,A733_DMA_WRITE}};
     configASSERT(a733_dma_native_init(&native,0x09000000,0x09000000,&window,1,ports,2,fatal,NULL));
     rx_periods=cyclic_case==16?8:4;
     struct dma_service_job jobs[2];struct a733_dma_segment segments[2][8];struct a733_dma_mapping maps[2][8];

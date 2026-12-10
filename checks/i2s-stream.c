@@ -435,8 +435,8 @@ void kernel_main(void)
             j?A733_I2S_TRANSMIT:A733_I2S_RECEIVE,10000,0,0,NULL,0};
         if(*(volatile uint32_t *)UINT32_C(0x47fff000)==1)profiles[j].stream.operation_us=100;
     }
-    struct dma_memory_window window={(uintptr_t)pool,(uintptr_t)pool,sizeof(pool),7};
-    struct dma_fifo_port ports[]={{A733_I2S0_RXFIFO,3,1u<<4,1u<<8,A733_DMA_READ},
+    static const struct dma_memory_window window={(uintptr_t)pool,(uintptr_t)pool,sizeof(pool),7};
+    static const struct dma_fifo_port ports[]={{A733_I2S0_RXFIFO,3,1u<<4,1u<<8,A733_DMA_READ},
         {A733_I2S0_TXFIFO,3,1u<<4,1u<<8,A733_DMA_WRITE}};
     configASSERT(a733_dma_native_init(&native,0x09000000,0x09000000,&window,1,ports,2,fatal,NULL));
     struct dma_service_job jobs[3]={0};struct a733_dma_segment segments[2][3],ram;

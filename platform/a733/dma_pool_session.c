@@ -322,7 +322,8 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
     struct device_memory_allocation *record=device_memory_lookup(pool,s->lease);
     record->state=DEVICE_MEMORY_DEVICE;owned_record=*record;
     if(stream){
-        struct dma_memory_window windows[4];struct dma_fifo_port ports[2];
+        static struct dma_memory_window windows[4];
+        static struct dma_fifo_port ports[2];
         unsigned width=stream->stream.format.container_bits/8;
         for(unsigned j=0;j<s->count;++j){
             if(stream[j].stream.rx_staging||stream[j].stream.rx_staging_bytes||
@@ -371,7 +372,7 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
         }
     }else{
     size_t bank=(size_t)s->count*4096;
-    struct dma_memory_window windows[3];
+    static struct dma_memory_window windows[3];
     const enum a733_dma_access roles[]={A733_DMA_DESCRIPTORS,A733_DMA_READ,A733_DMA_WRITE};
     for(unsigned i=0;i<3;++i)
         windows[i]=(struct dma_memory_window){s->extent.cpu+i*bank,s->extent.physical+i*bank,bank,

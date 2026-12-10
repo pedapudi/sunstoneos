@@ -179,11 +179,11 @@ static void setup(void)
         .stream={{24576000,16000,0,32,32,1,0},a733_i2s_platform_stream_operations(),&binding,
             j?A733_I2S_TRANSMIT:A733_I2S_RECEIVE,10000,1,A733_I2S_ROUTE_I2S0,
             j?NULL:rx_staging,j?0:sizeof(rx_staging)},.duplex=1};
-    const struct dma_memory_window windows[]={
+    static const struct dma_memory_window windows[]={
         {(uintptr_t)descriptors,(uintptr_t)descriptors,sizeof(descriptors),DMA_MEMORY_ROLE(A733_DMA_DESCRIPTORS)},
         {(uintptr_t)samples[0],(uintptr_t)samples[0],sizeof(samples[0]),DMA_MEMORY_ROLE(A733_DMA_WRITE)},
         {(uintptr_t)samples[1],(uintptr_t)samples[1],sizeof(samples[1]),DMA_MEMORY_ROLE(A733_DMA_READ)}};
-    const struct dma_fifo_port ports[]={{A733_I2S0_RXFIFO,3,1u<<4,1u<<8,A733_DMA_READ},
+    static const struct dma_fifo_port ports[]={{A733_I2S0_RXFIFO,3,1u<<4,1u<<8,A733_DMA_READ},
         {A733_I2S0_TXFIFO,3,1u<<4,1u<<8,A733_DMA_WRITE}};
     check(a733_dma_native_init(&native,DMA,DMA,windows,3,ports,2,memory_fault,NULL),0x5d,0);
     struct dma_service_job jobs[2];

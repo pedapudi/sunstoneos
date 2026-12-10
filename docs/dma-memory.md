@@ -17,10 +17,12 @@ Independent watchdog recovery remains a prerequisite for physical execution.
 
 ## RAM windows define admissible mappings
 
-The [policy interface](../include/dma_memory.h) accepts up to 16 RAM windows and
-64 FIFO routes. The limits bound registry storage; they are software policy.
-Initialization copies the tables and performs no allocation. An invalid table
-leaves the policy unchanged.
+The [policy interface](../include/dma_memory.h) retains the window and FIFO
+tables declared by the caller. Their storage remains pinned and immutable for
+the policy's lifetime. Initialization validates every record and leaves the
+policy unchanged if a record fails validation. The six-bit DMA0 request fields
+permit request IDs 1 through 63 for each direction. Request 0 selects memory.
+[DMA0 hardware sources](dma.md#hardware-facts-and-unresolved-addressing)
 
 Each RAM window supplies a CPU base, physical base, byte size, and permitted
 roles: DMA source, DMA destination, or descriptor storage. Windows must contain
@@ -30,7 +32,7 @@ This policy does not discover RAM capacity or reserve memory by itself.
 
 CPU and physical window ranges must be disjoint from other registered windows.
 The policy rejects physical aliases, overlapping CPU ranges, FIFO/RAM overlap,
-and a window covering the policy object. Descriptor-capable windows must remain
+and a window covering the policy or the retained declaration tables. Descriptor-capable windows must remain
 below the controller's unresolved wider-descriptor address boundary.
 
 A submitted mapping must fit entirely inside one window, carry a permitted

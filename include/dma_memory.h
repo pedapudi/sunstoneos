@@ -2,8 +2,6 @@
 #define SUNSTONE_DMA_MEMORY_H
 #include "a733_dma_controller.h"
 
-#define DMA_MEMORY_MAX_WINDOWS 16u
-#define DMA_MEMORY_MAX_PORTS 64u
 #define DMA_MEMORY_ROLE(access) (1u << (access))
 
 struct dma_memory_window {
@@ -30,8 +28,8 @@ typedef int (*dma_translate_fn)(void *, uintptr_t, int write, struct dma_transla
  * The translator must check the requested CPU access without changing mappings.
  * All participating CPUs must support the controller's 64-byte ownership unit. */
 struct dma_memory_policy {
-    struct dma_memory_window windows[DMA_MEMORY_MAX_WINDOWS];
-    struct dma_fifo_port ports[DMA_MEMORY_MAX_PORTS];
+    const struct dma_memory_window *windows;
+    const struct dma_fifo_port *ports;
     size_t window_count, port_count;
     dma_translate_fn translate;
     void *cookie;
@@ -39,7 +37,9 @@ struct dma_memory_policy {
 };
 
 /* Zero-initialize once. Failure leaves the policy unchanged. FIFO width/burst
- * masks use bit N for N bytes/accesses. Tables are copied on success. */
+ * masks use bit N for N bytes/accesses. The policy retains the actual tables.
+ * Keep them immutable, pinned and outside all DMA RAM for the lifetime of the
+ * policy, including any retained channel ownership after a fault. */
 int dma_memory_init(struct dma_memory_policy *, const struct dma_memory_window *, size_t,
                     const struct dma_fifo_port *, size_t, dma_translate_fn, void *cookie);
 int dma_memory_accept(const struct dma_memory_policy *, const struct a733_dma_mapping *);
