@@ -11,7 +11,8 @@ uint64_t sunstone_deadline_now_us(void)
 /* The first counter value at which now_us reaches until. */
 uint64_t sunstone_deadline_counter(uint64_t until)
 {
-    return a733_counter_time_ticks(until);
+    const uint64_t ticks = a733_counter_time_ticks(until);
+    return ticks == UINT64_MAX ? 0 : ticks;
 }
 void sunstone_deadline_kick(void)
 {

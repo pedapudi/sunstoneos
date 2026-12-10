@@ -17,6 +17,7 @@
  * go straight to the real function with their existing mask. */
 #include <stdint.h>
 #include "FreeRTOS.h"
+#include "a733_counter_time.h"
 
 static inline uint64_t pw_now(void) { uint64_t t; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t)); return t; }
 static inline uint32_t pw_arm(const volatile uint32_t *word)
@@ -79,12 +80,13 @@ void ss_lock_prewait(void)
     const volatile uint32_t *word = &xPortLocks[TASK_LOCK][0];
     uint32_t value = *word;
     if (ss_prewait_depth(value) <= SUNSTONE_PREWAIT_DEPTH) { REJECT(core, 4); return; }
-    uint64_t frequency, start, now;
-    __asm__ volatile("mrs %0, cntfrq_el0\n mrs %1, cntvct_el0" : "=r"(frequency), "=r"(start));
+    const uint64_t limit = a733_counter_time_duration_ticks(SUNSTONE_PREWAIT_US, a733_counter_time_ready());
+    const uint64_t start = pw_now();
+    uint64_t now;
     /* LDAXR arms the exclusive monitor on the lock line; a ticket taken or released
      * by any core clears it and wakes the WFE. SEVL lets the first WFE fall through. */
     __asm__ volatile("sevl" ::: "memory");
-    const unsigned timed_out = ss_prewait_run(word, SUNSTONE_PREWAIT_DEPTH, start, frequency / 1000000u * SUNSTONE_PREWAIT_US, &now);
+    const unsigned timed_out = ss_prewait_run(word, SUNSTONE_PREWAIT_DEPTH, start, limit, &now);
 #ifdef SUNSTONE_LATENCY_SWEEP
     ss_latency_prewait_record(core, now - start, timed_out);
 #else
