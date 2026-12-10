@@ -246,8 +246,10 @@ static void monitor(void *unused)
     struct line l = {.used = 0};
     int cleared = 0;
     if (s->fault == QEMU_OS_FAULT_SERVICES_OFF_CORE0) {
-        if (os_sd_owner_task && os_sd_owner_task()) vTaskCoreAffinitySet(os_sd_owner_task(), 0x3Eu);
-        vTaskCoreAffinitySet(os_thermal_task_handle(), 0x3Eu);
+        /* The service mask without core 0 (include/a733_smp_placement.h). */
+        const UBaseType_t away = A733_SMP_SERVICE_MASK & ~(1u << A733_SMP_SERVICE_CORE);
+        if (os_sd_owner_task && os_sd_owner_task()) vTaskCoreAffinitySet(os_sd_owner_task(), away);
+        vTaskCoreAffinitySet(os_thermal_task_handle(), away);
     }
     for (;;) {
         vTaskDelay(1);

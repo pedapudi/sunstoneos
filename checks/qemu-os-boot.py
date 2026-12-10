@@ -835,7 +835,7 @@ def main():
         wake_race_elf = pool.submit(build_wake_race).result()
         storage_write_space_elf = pool.submit(build_storage_write_space).result()
         storage_write_spread_elf = pool.submit(build_storage_write_space, 'build-storage-write-spread',
-                                               ['-DA733_SMP_SERVICE_MASK=0x3Fu']).result()
+                                               ['-DA733_SMP_SERVICE_MASK=0x1Fu']).result()
         large_elf, large_big_elf, large_6g_elf, large_nodigest_elf = large_elf.result(), large_big_elf.result(), large_6g_elf.result(), large_nodigest_elf.result()
         storage_write_elf = storage_write_elf.result()
         latency_direct_elf = latency_direct_elf.result()
@@ -1379,18 +1379,18 @@ def main():
               'the application main task must be tagged and the SD owner untagged, and in the kernel\'s table at its first instruction: %s' % (space,))
     c.require(space[0].get('sdowner_cores') == '1' and space[0].get('thermal_cores') == '1',
               'the SD owner or the thermal service runs outside the service core: %s' % (space,))
-    # The same image built with the service mask spread over cores 0 to 5 (docs/designs/service-placement.md, stage 2): both
-    # services take that mask, and enable succeeds.
+    # The same image built with the service mask spread over cores 0 to 4 (docs/designs/service-placement.md, stage 2), which
+    # leaves core 5 to the application: both services take that mask, and enable succeeds.
     c = run_case('storage-write-services-spread', storage_write_spread_elf, scenario(usb_ready_ms=usb_delay_ms), [blob, mode4], '4G',
                  [(RAMDISK_ADDRESS, card_image())])
     c.clean()
     d = decode_result(c)
     c.require(d['status'] == 0 and d['au_sectors'] == 8192, 'enable did not succeed with the services spread: status %d' % d['status'])
     space = lines(c.output, 'TASK-SPACE')
-    c.require(len(space) == 1 and space[0].get('sdowner_cores') == '63' and space[0].get('thermal_cores') == '63',
+    c.require(len(space) == 1 and space[0].get('sdowner_cores') == '31' and space[0].get('thermal_cores') == '31',
               'the SD owner or the thermal service does not take the spread service mask: %s' % (space,))
     # The QEMU board's placement leaves the SD owner on core 0, so a second run moves it and the thermal service to cores 1 to
-    # 5 at the board's start: both then work away from core 0, where the OS image routes their interrupts.
+    # 4 at the board's start: both then work away from core 0, where the OS image routes their interrupts.
     c = run_case('storage-write-services-off-core-0', storage_write_spread_elf, scenario(usb_ready_ms=usb_delay_ms, fault=14),
                  [blob, mode4], '4G', [(RAMDISK_ADDRESS, card_image())])
     c.clean()
@@ -1398,7 +1398,7 @@ def main():
     c.require(d['status'] == 0 and d['au_sectors'] == 8192, 'enable did not succeed with the services off core 0: status %d' % d['status'])
     space = lines(c.output, 'TASK-SPACE')
     served = int(space[0].get('sdowner_served', '0')) if len(space) == 1 else 0
-    c.require(space[0].get('thermal_cores') == '62' and served and not served & 1,
+    c.require(space[0].get('thermal_cores') == '30' and served and not served & 1,
               'the SD owner or the thermal service did not run off core 0: %s' % (space,))
     # A hint on the application's default notification index during the owner's open (a USB-change event, as application.c sends
     # them) must not end the wait: enable succeeds. The host check's mutant of the wait (checks/event-sd.py) is the control.

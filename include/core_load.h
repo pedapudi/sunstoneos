@@ -16,6 +16,6 @@ struct core_load_report {
     struct { char name[CORE_LOAD_NAME]; uint32_t us; uint8_t index, first; } task[CORE_LOAD_TASKS];
     struct { uint32_t id, us, count; } irq[CORE_LOAD_IRQS];
 };
-/* Core 0's load since the previous call, which starts the next span. Core 0 only. */
+/* Core 0's load since the previous call, which starts the next span. Any core; one caller at a time. */
 void core_load_take(struct core_load_report *out);
 #endif

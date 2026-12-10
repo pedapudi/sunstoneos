@@ -64,8 +64,8 @@ void os_space_refuse_create(void);
 /* The core affinity of a task created without one (configTASK_DEFAULT_CORE_AFFINITY in the OS platforms' FreeRTOSConfig.h).
  * A task of the kernel's table is an OS service and runs on the build's service mask (A733_SMP_SERVICE_MASK in
  * include/a733_smp_placement.h), core 0 alone by default, so no service lands on a core that an application's real-time
- * work uses. A task of an application's space may run on any A55
- * core but the service core (A733_SMP_APPLICATION_MASK). The space is the one traceTASK_CREATE gives the task (os_space_inherit): the creation call's explicit space when it
+ * work uses. A task of an application's space may run on the A55
+ * cores outside the service and dedicated cores (A733_SMP_APPLICATION_MASK). The space is the one traceTASK_CREATE gives the task (os_space_inherit): the creation call's explicit space when it
  * names one, otherwise the creating task's tag. */
 #define os_space_default_affinity(creator) \
     ((os_space_explicit[portGET_CORE_ID()] ? os_space_explicit_space[portGET_CORE_ID()] != 0 \
