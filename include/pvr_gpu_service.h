@@ -67,7 +67,7 @@ enum pvr_gpu_service_operation { PVR_GPU_SERVICE_STATUS, PVR_GPU_SERVICE_OPEN,
     PVR_GPU_SERVICE_COMPUTE_OUTPUT, PVR_GPU_SERVICE_COMPUTE_CANCEL, PVR_GPU_SERVICE_COMPUTE_INPUT,
     PVR_GPU_SERVICE_DRAW, PVR_GPU_SERVICE_TEXTURE, PVR_GPU_SERVICE_DISPOSE,
     PVR_GPU_SERVICE_PERFORMANCE, PVR_GPU_SERVICE_PARK, PVR_GPU_SERVICE_QUEUE_CREATE,
-    PVR_GPU_SERVICE_RENDER_REPLAY };
+    PVR_GPU_SERVICE_RENDER_REPLAY, PVR_GPU_SERVICE_RENDER_OPEN };
 enum pvr_gpu_service_result { PVR_GPU_SERVICE_OK, PVR_GPU_SERVICE_INVALID,
     PVR_GPU_SERVICE_DENIED, PVR_GPU_SERVICE_BUSY, PVR_GPU_SERVICE_FAULT };
 enum pvr_gpu_service_error { PVR_GPU_SERVICE_NO_ERROR, PVR_GPU_SERVICE_CLOCK,
@@ -322,6 +322,7 @@ struct pvr_gpu_service {
     enum pvr_gpu_service_error error;
     atomic_uint irq_lock;
     unsigned owner, initialized, closed_owner;
+    unsigned render_only; /* This OPEN has no legacy compute context. */
     uint64_t closed_epoch;
     atomic_uint_fast64_t published_epoch;
 #ifdef SUNSTONE_A733_OS

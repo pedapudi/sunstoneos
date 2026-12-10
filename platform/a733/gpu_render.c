@@ -130,6 +130,8 @@ int a733_gpu_render_prepare(struct a733_gpu_render *r, struct a733_gpu_reserved 
     return 1;
 #endif
 }
+int a733_gpu_render_objects_live(const struct a733_gpu_render *r)
+{ return atomic_load_explicit(&r->targets_live, memory_order_acquire) != 0; }
 int a733_gpu_render_active(const struct a733_gpu_render *r)
 {
 #ifdef SUNSTONE_GPU_VULKAN

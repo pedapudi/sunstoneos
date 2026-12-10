@@ -73,6 +73,7 @@ CASES = {1: 'grid replay, exact sums', 2: 'grid replay, pattern sums', 3: 'grid 
          73: 'failure return waits for an interrupt-completed direct job',
          74: 'failure return preserves lost queue ownership',
          75: 'failure return preserves a producer transport lock',
+         76: 'graphics-only OPEN, interrupt, protected CLOSE, retained reopen and PARK',
          77: 'caller-declared nine retained records span multiple payload pages',
          78: 'caller declaration exceeding the retained payload aperture'}
 COUNTED = ('aarch64_device_translate', 'aarch64_device_cache', 'vTaskEnterCritical', 'vTaskEnterCriticalFromISR',
@@ -265,20 +266,17 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     args = parser.parse_args()
     performance = any(25 <= c <= 30 or c==68 for c in args.cases)
-    returning = any(31 <= c <= 33 or 69 <= c <= 75 for c in args.cases)
+    returning = any(31 <= c <= 33 or 69 <= c <= 76 for c in args.cases)
     recovery = any(41 <= c <= 49 or c==52 for c in args.cases)
     assert not recovery or all(41 <= c <= 49 or c==52 for c in args.cases) and not args.trace
-    assert not returning or all(31 <= c <= 33 or 69 <= c <= 75 for c in args.cases) and not args.trace
+    assert not returning or all(31 <= c <= 33 or 69 <= c <= 76 for c in args.cases) and not args.trace
     assert not performance or all(25 <= c <= 30 or c==68 for c in args.cases) and not args.trace
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     project, build, fixtures = out / 'project', out / 'build', out / 'fixtures'
     for d in (project, fixtures):
         d.mkdir(exist_ok=True)
-    firmware = fixtures / 'gpu.fw'
-    if not firmware.exists():
-        firmware.symlink_to(args.firmware.resolve())
-    assert sha(fixtures / 'gpu.fw') == '1db1c399c17401d1f79d46c880db81c724d748c784d4639433b076aba2f9c0d2'
+    assert sha(args.firmware) == '1db1c399c17401d1f79d46c880db81c724d748c784d4639433b076aba2f9c0d2'
     durations = fixture(args.fixture, fixtures)
     native = (ROOT / 'platform/a733/link.ld').read_text()
     reservations = native[native.index('    /* An absent pool'):native.index('    /DISCARD/')]
@@ -357,7 +355,7 @@ set_property(TARGET gpu-service-model PROPERTY LINK_DEPENDS "{linker}")
         run('configure', ['cmake', '-S', str(project), '-B', str(build),
             '-DCMAKE_TOOLCHAIN_FILE=' + str(ROOT / 'cmake/aarch64-clang.cmake'),
             '-DFREERTOS_DIR=' + str(args.freertos.resolve()), '-DTINYUSB_DIR=' + str(args.tinyusb.resolve()),
-            '-DSUNSTONE_GPU_FIRMWARE=' + str(fixtures / 'gpu.fw'), '-DSUNSTONE_LLD=' + str(args.lld.absolute()),
+            '-DSUNSTONE_GPU_FIRMWARE=' + str(args.firmware.resolve()), '-DSUNSTONE_LLD=' + str(args.lld.absolute()),
             '-DCMAKE_EXE_LINKER_FLAGS=--ld-path=' + str(args.lld.absolute())])
         run('build', ['nice', '-n', '10', 'cmake', '--build', str(build), '--target', 'gpu-service-model', '-j6'])
         binary = out / 'gpu-queue.elf'

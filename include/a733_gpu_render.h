@@ -63,6 +63,7 @@ int a733_gpu_render_poll(struct a733_gpu_render *);
 /* Worker: whether the replay runs, and the time the worker must next look at
  * it: the deadline, because every wait ends with a firmware interrupt. */
 int a733_gpu_render_active(const struct a733_gpu_render *);
+int a733_gpu_render_objects_live(const struct a733_gpu_render *);
 /* Active with CPU work or a firmware acceptance pending, not GPU rendering. */
 int a733_gpu_render_busy(const struct a733_gpu_render *);
 uint64_t a733_gpu_render_wake(const struct a733_gpu_render *, uint64_t now);

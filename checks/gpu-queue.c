@@ -734,6 +734,7 @@ static void client(void *unused)
     uint64_t lines0 = cache_lines, translations0 = translations;
 #ifdef GPU_QUEUE_RETURNING
     if(c==72)failure_return_client(c);
+    if(c==76)render_open_client();
 #endif
     struct gpu_queue_context_config creation={.job_us=(c>=41&&c<=49)||c==52?200000:1000000,.program=&program,.lease_count=4};
     if (c>=53 && c<=68) creation.outstanding_jobs=4;
@@ -1115,7 +1116,7 @@ void kernel_main(void)
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
     ss_latency_init(frequency);
 #endif
-    configASSERT(gpu_queue_case >= 1 && gpu_queue_case <= 78 && gpu_queue_case != 76);
+    configASSERT(gpu_queue_case >= 1 && gpu_queue_case <= 78);
     /* Synthetic weights over both 8 MiB model regions. */
     uint64_t *weights = (uint64_t *)(uintptr_t)0x44000000u;
     if (gpu_queue_case == 1) for (size_t i = 0; i < (16u << 20) / 8; ++i) weights[i] = next_random();
@@ -1159,6 +1160,12 @@ void kernel_main(void)
 #endif
 #ifdef GPU_QUEUE_RETURNING
     config.park=final_park;
+    if (gpu_queue_case == 76) {
+        render_fixture.service = &service;
+        config.render_queue = &render_fixture;
+        config.job_irq_ack = job_irq_ack;
+        config.job_now = job_now;
+    }
 #endif
     configASSERT(pvr_gpu_service_init(&service, &config, 4, 1, &service_table, sizeof(service_table)));
     TaskHandle_t a = xTaskCreateStaticAffinitySet(client, "client", 4096, NULL, 3, queue_stacks[0], &queue_tasks[0], 1);

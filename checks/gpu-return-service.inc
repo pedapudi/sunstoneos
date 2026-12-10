@@ -11,6 +11,65 @@ static int final_park(void *ctx,uint64_t deadline)
     park_deadline=deadline;
     return gpu_queue_case==33 ? -1 : park_calls==2;
 }
+/* Exercise service ownership and IRQ wakeup with a render completion supplied by
+ * the fixture. The compute queue remains BOUND throughout both epochs. */
+#include "a733_gpu_render.h"
+static struct a733_gpu_render render_fixture;
+int a733_gpu_render_objects_live(const struct a733_gpu_render *r)
+{ return atomic_load(&r->targets_live) != 0; }
+int a733_gpu_render_active(const struct a733_gpu_render *r)
+{ return atomic_load(&r->state) == A733_GPU_RENDER_RUNNING; }
+int a733_gpu_render_busy(const struct a733_gpu_render *r)
+{ (void)r; return 0; }
+uint64_t a733_gpu_render_wake(const struct a733_gpu_render *r, uint64_t now)
+{ (void)r; return now + 1000000; }
+void a733_gpu_render_interrupt(struct a733_gpu_render *r)
+{ atomic_fetch_add(&r->interrupts, 1); }
+int a733_gpu_render_poll(struct a733_gpu_render *r)
+{
+    if (a733_gpu_render_active(r) && atomic_load(&r->interrupts)) {
+        atomic_fetch_add(&r->completed, 1);
+        atomic_store(&r->state, A733_GPU_RENDER_IDLE);
+        return 1;
+    }
+    return 0;
+}
+static void render_open_client(void)
+{
+    configASSERT(request(PVR_GPU_SERVICE_OPEN, 1000000).result == PVR_GPU_SERVICE_INVALID);
+    atomic_store(&compute->create_pending, 1);
+    configASSERT(request(PVR_GPU_SERVICE_RENDER_OPEN, 1000000).result == PVR_GPU_SERVICE_INVALID);
+    atomic_store(&compute->create_pending, 0);
+    configASSERT(!service.epoch && !enabled && !service.render_only);
+    configASSERT(request(PVR_GPU_SERVICE_RENDER_OPEN, 1000000).result == PVR_GPU_SERVICE_OK);
+    configASSERT(wait_phase(PVR_GPU_SERVICE_READY).epoch == 1 && service.render_only);
+    atomic_store(&render_fixture.targets_live, 1);
+    configASSERT(close_reply().result == PVR_GPU_SERVICE_BUSY);
+    atomic_store(&render_fixture.state, A733_GPU_RENDER_RUNNING);
+    set(&gpu_status, 1);
+    *(volatile uint32_t *)(uintptr_t)(GICD + 0x200 + 4 * (95 / 32)) = 1u << (95 % 32);
+    __asm__ volatile("dsb sy" ::: "memory");
+    TickType_t start = xTaskGetTickCount();
+    while (!atomic_load(&render_fixture.completed)) {
+        configASSERT(xTaskGetTickCount() - start < 1000); vTaskDelay(1);
+    }
+    configASSERT(atomic_load(&render_fixture.interrupts) == 1);
+    atomic_store(&render_fixture.targets_live, 0);
+    closed();
+    configASSERT(reopen_reply(service.epoch).epoch == 2);
+    configASSERT(service.phase == PVR_GPU_SERVICE_READY && service.render_only);
+    configASSERT(!compute->create_done && !compute->completed_jobs &&
+                 compute->phase == PVR_COMPUTE_QUEUE_BOUND && !session.table_lease.generation);
+    configASSERT(pvr_gpu_service_quiesce(&service, now_us() + 1000000) == 1);
+    while (atomic_load(&service.quiesce.state) == 1) {
+        configASSERT(xTaskGetTickCount() - start < 2000); vTaskDelay(1);
+    }
+    configASSERT(atomic_load(&service.quiesce.state) == 2 && service.phase == PVR_GPU_SERVICE_PARKED &&
+                 park_calls == 2 && isolated == 2 && pvr_compute_queue_clients_idle(compute));
+    platform_puts("PASS GPU queue case "); platform_hex(gpu_queue_case);
+    platform_puts("; graphics-only firmware OPEN, IRQ completion, object lifetime, reopen and PARK\n");
+    platform_exit(0);
+}
 static void failure_return_client(unsigned c)
 {
     unsigned submitted=c==70||c==73;
