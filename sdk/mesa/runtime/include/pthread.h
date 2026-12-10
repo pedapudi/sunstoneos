@@ -2,6 +2,7 @@
 #define SUNSTONE_MESA_PTHREAD_H
 #include <sys/_pthreadtypes.h>
 #include <signal.h>
+#include <sched.h>
 #include <time.h>
 
 #ifdef __cplusplus
@@ -58,7 +59,6 @@ void *pthread_getspecific(pthread_key_t);
 int pthread_setspecific(pthread_key_t, const void *);
 int pthread_sigmask(int, const sigset_t *, sigset_t *);
 int pthread_getcpuclockid(pthread_t, clockid_t *);
-int sched_yield(void);
 #ifdef __cplusplus
 }
 #endif
