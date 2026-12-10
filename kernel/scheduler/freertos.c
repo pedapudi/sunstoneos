@@ -218,6 +218,9 @@ _Static_assert(SS_K_SAME_LINE(wait_kind, notify_value), "an expiry's result shar
 #undef SS_K_SAME_LINE
 struct ssKernelCPU {
     struct ss_owner run;
+    /* A task owns at most one heap entry. Every registered task may migrate
+     * here, so each heap can hold the registry's entire admitted set. */
+    struct ss_deadline_entry *deadline_entries[SS_OWNER_SLOTS];
     struct ss_deadline_heap deadlines;
     /* The owner's flags and depths, which a wake and the tick read, share one
      * line (asserted below). */
@@ -723,7 +726,8 @@ static void ssKernelInitialize(void)
     for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c) {
         ss_owner_init(&ssKernelCPUs[c].run, c, &ssKernelBackend);
         ss_control_attach_inbox(&ssKernelControl, c, &ssKernelCPUs[c].run.inbox);
-        ss_deadline_init(&ssKernelCPUs[c].deadlines);
+        ss_deadline_init(&ssKernelCPUs[c].deadlines, ssKernelCPUs[c].deadline_entries,
+                         sizeof ssKernelCPUs[c].deadline_entries / sizeof *ssKernelCPUs[c].deadline_entries);
         atomic_init(&ssKernelCPUs[c].slice_deadline, UINT64_MAX);
         ssKernelCPUs[c].timer_armed = UINT64_MAX;
     }
@@ -1901,7 +1905,7 @@ bool ss_kernel_test_irq_prepare(unsigned kind)
     test->slot = s->ready.slot;
     if (kind == 1) ss_control_repair(&ssKernelControl, test->slot);
     else if (kind == 2) {
-        configASSERT(!test->stale.owner && cpu->deadlines.count < SS_DEADLINE_CAPACITY);
+        configASSERT(!test->stale.owner && cpu->deadlines.count < cpu->deadlines.capacity);
         configASSERT(s->generation != UINT64_MAX);
         ss_deadline_entry_init(&test->stale);
         configASSERT(ss_deadline_insert(&cpu->deadlines, &test->stale, s,

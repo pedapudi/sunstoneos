@@ -75,8 +75,9 @@ alignment, TCB stack-pointer offset zero, port current-task and FPU offsets, and
 cache-line alignment of ticket fields and notification words. Optional
 configurations whose API branches are not converted (MPU wrappers, tickless
 idle, stats formatting) are compile errors. Every task has at most one blocking
-deadline. The owner deadline heap has 128 entries; slice expiry and the
-software-timer service's next wake are separate local candidates.
+deadline. Each owner heap has room for every registered task because any of
+their waits may migrate to that owner. Slice expiry and the software timer
+service's next wake are separate local candidates.
 
 ## CPU topology is immutable data; observed operating state is separate
 
@@ -120,7 +121,7 @@ Each cache-line-aligned `ss_sched_cpu` (`struct ssKernelCPU`) contains:
 - A wake mailbox (an inbox line, one outbox line per source CPU, a spill bitmap
   and a consumed-count line), a separate remote-control mailbox and lifetime
   acknowledgments.
-- A fixed-capacity deadline heap, its next compare, a slice deadline and local
+- A deadline heap sized to the task registry, its next compare, a slice deadline and local
   accounting timestamps.
 
 The structure is laid out in cache lines by writer. Owner-only state (ready
