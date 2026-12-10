@@ -262,9 +262,16 @@ static void host_timeout_capture(struct a733_radio_platform *p,uint64_t seen)
     for(unsigned i=0;i<7u;++i)if(p->ops.read(p->cookie,SDC+off[i],to[i])!=1)return;
     c->state|=16384u;
 }
+static int host_time_checked(struct a733_radio_platform *p,uint64_t *out);
 static int host_time(void *cookie,uint64_t *out)
 {
-    struct a733_radio_platform *p=cookie;
+    A733_PROFILE_BEGIN(clock);
+    const int ok=host_time_checked(cookie,out);
+    A733_PROFILE_END(A733_PROFILE_HOST_TIME,clock);
+    return ok;
+}
+static int host_time_checked(struct a733_radio_platform *p,uint64_t *out)
+{
     if(p->fault||p->ops.current(p->cookie)!=1)return 0;
     const uint64_t seen=p->host.last_now; /* sunxi_sdio_time records this reading only after it returns */
     p->host_checked=0;

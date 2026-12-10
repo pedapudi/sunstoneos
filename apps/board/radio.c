@@ -260,7 +260,9 @@ static int event_work(void *cookie)
     }
     if(p->host.state==SUNXI_SDIO_READY&&p->stage!=RSTAGE_READY&&
        !(p->card.state==SDIO_CARD_ENUMERATING&&p->card.retry_at>now)){r->wake_cause=8;return 1;}
+    A733_PROFILE_BEGIN(armed);
     int ready=a733_radio_events_prepare(&r->events,&until);
+    A733_PROFILE_END(A733_PROFILE_EVENTS_PREPARE,armed);
     if(ready){r->wake_cause=9;return ready;}
     r->event_until=until;
     {const int c=certify(os_radio_owner_blocked_until,until);if(c){r->wake_cause=10;return c>0&&!stopping?1:-1;}}

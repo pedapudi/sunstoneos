@@ -38,6 +38,10 @@ enum a733_radio_profile_region {
     A733_PROFILE_TCP_INPUT,    /* TCP's input of one segment (stcp_input), inside the stack's input */
     A733_PROFILE_TCP_COPY,     /* its fused checksum and copy of an in-order segment into the receive ring */
     A733_PROFILE_REGISTER,     /* one SD controller register access (a733_radio_platform.c host_access) */
+    A733_PROFILE_HOST_TIME,    /* one clock read by the SD controller, with its owner and deadline checks (host_time) */
+    A733_PROFILE_RESPOND,      /* the wait in place for a request without data to end (sunxi_sdio.c respond) */
+    A733_PROFILE_WRITE_BUSY,   /* the wait in place for the card to release DAT0 after a write (sunxi_sdio.c transfer_step) */
+    A733_PROFILE_EVENTS_PREPARE, /* the interrupt mask, controller check and re-arm before a sleep (a733_radio_events_prepare) */
     A733_PROFILE_REGIONS
 };
 #ifdef SUNSTONE_RADIO_PROFILE
