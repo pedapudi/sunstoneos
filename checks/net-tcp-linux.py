@@ -35,8 +35,10 @@ import harness
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = 'sources/linux-guest/extract/usr/lib/modules/7.0.0-44-generic/kernel/net/ipv4/tcp_bbr.ko.zst'
+# The gate reads GATE_RUNS as a literal, so the module path is written out in full here.
 GATE_RUNS = [['--kernel', '{cache}/sources/linux-guest/extract/boot/vmlinuz-7.0.0-44-generic', '--bbr-module',
-              '{cache}/' + MODULE, '--output', '{output}']]
+              '{cache}/sources/linux-guest/extract/usr/lib/modules/7.0.0-44-generic/kernel/net/ipv4/tcp_bbr.ko.zst',
+              '--output', '{output}']]
 LOCK = json.loads((ROOT / 'sources.lock.json').read_text())
 KERNEL_SHA256 = LOCK['linux-guest-kernel']['artifacts']['vmlinuz']['sha256']
 MODULE_SHA256 = LOCK['linux-guest-modules']['artifacts']['tcp_bbr']['sha256']
