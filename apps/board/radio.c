@@ -131,7 +131,8 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
     if(c->data&&(!c->address||!c->data_request||!c->data_request_bytes||c->data_request_bytes>SUNSTONE_NET_BYTES||
         !c->data_body_bytes||c->startup_deadline_us<=DATA_CLOSE_BOUND_US+ADDRESS_FENCE_BOUND_US))return 0;
     if(c->lan&&!c->data)return 0;
-    if(c->serve&&(!c->address||c->data))return 0;
+    /* The serve stage: an address-stage owner whose startup deadline leaves the fence its bound. */
+    if(c->serve&&(!c->address||c->data||c->startup_deadline_us<=ADDRESS_FENCE_BOUND_US))return 0;
     if(staged&&(!c->report_memory.release||!c->scan_timeout_us))return 0;
     if(!c->shared||!c->shared->used||!c->admit||!c->chip_id||!c->chip_id->secure_read_record||
         !c->recovery_state||!a733_ranges_disjoint(r,sizeof(*r),c->recovery_state,sizeof(*c->recovery_state))||
@@ -218,8 +219,11 @@ static int event_work(void *cookie)
     r->event_caller_due=0;until=event_min(until,r->event_caller_limit);
     if(p->stop_requested)until=event_min(until,p->stop_deadline);
     else if(!stopping&&r->stage!=ONLINE&&r->stage!=SCANNED&&r->stage!=DOWN)until=event_min(until,r->config.startup_deadline_us);
-    /* The address stage's bound wakes the owner itself; no DHCP retransmission has to come first. */
+    /* The address stage's bound wakes the owner itself; no DHCP retransmission has to come first. So does the serve
+     * stage's end, which leaves the fence its bound before the startup deadline. */
     if(!stopping&&r->stage==ONLINE&&r->config.address)until=event_min(until,r->operation_deadline);
+    if(!stopping&&r->stage==ONLINE&&r->config.serve&&!r->address_offline)
+        until=event_min(until,r->config.startup_deadline_us-ADDRESS_FENCE_BOUND_US);
     /* The data stage's station sample (station_poll). */
     if(!stopping&&r->sample_due){if(r->sample_due<=now){r->wake_cause=3;return 1;}until=event_min(until,r->sample_due);}
     if(stopping&&r->stage!=DOWN&&!a733_radio_platform_clean(p))until=event_min(until,p->deadline);
@@ -260,7 +264,9 @@ static int event_work(void *cookie)
     }
     if(p->host.state==SUNXI_SDIO_READY&&p->stage!=RSTAGE_READY&&
        !(p->card.state==SDIO_CARD_ENUMERATING&&p->card.retry_at>now)){r->wake_cause=8;return 1;}
+    A733_PROFILE_BEGIN(armed);
     int ready=a733_radio_events_prepare(&r->events,&until);
+    A733_PROFILE_END(A733_PROFILE_EVENTS_PREPARE,armed);
     if(ready){r->wake_cause=9;return ready;}
     r->event_until=until;
     {const int c=certify(os_radio_owner_blocked_until,until);if(c){r->wake_cause=10;return c>0&&!stopping?1:-1;}}
@@ -564,7 +570,9 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
         radio_timeline_log(r->timeline,RADIO_TL_SLEEP,reason,NETWORK_DEPTH);
         /* As the service's wait (sunstone_net.c worker_wait) without its request queue: the client's requests arrive
          * as task notifications, which end the wait as the radio's interrupt does. */
+        A733_PROFILE_BEGIN(prepared);
         const int work=event_work(r);
+        A733_PROFILE_END(A733_PROFILE_EVENT_WORK,prepared);
         const int woke=work<0?0:work?1:sunstone_deadline_wait_until(r->event_until)!=SUNSTONE_DEADLINE_ERROR;
         const unsigned cause=work?1u:0u;
         const uint64_t running=sunstone_deadline_now_us(),irq=atomic_exchange_explicit(&r->events.irq_us,0,memory_order_relaxed);
@@ -1251,11 +1259,13 @@ static enum board_radio_result address_poll(struct board_radio *r,uint64_t now)
 {
     address_refill(r);
     const int resolved=atomic_load_explicit(&r->address_result,memory_order_acquire)!=0;
-    /* The serve stage's bound is its normal end once the resolve has replied. */
-    if(now>=r->operation_deadline&&!(r->config.serve&&resolved)){
+    if(now>=r->operation_deadline){
         address_record(r,AIC8800_ADDRESS_DEADLINE|(r->address_offline?AIC8800_ADDRESS_PUBLISHED:0u));return retain(r);}
     if(!resolved)return publish(r,BOARD_RADIO_PENDING);
-    if(r->config.serve&&now<r->operation_deadline&&!r->address_offline)return publish(r,BOARD_RADIO_PENDING);
+    /* The serve stage keeps the network up until the fence's bound before the startup deadline, its normal end; the
+     * fence then parks the network as at the address stage's end, inside the stage's bound. */
+    if(r->config.serve&&now<r->config.startup_deadline_us-ADDRESS_FENCE_BOUND_US&&!r->address_offline)
+        return publish(r,BOARD_RADIO_PENDING);
     /* The data stage: a resolved address is followed by the client's exchange, and the fence waits for its end. */
     if(r->config.data&&atomic_load_explicit(&r->address_resolved,memory_order_acquire)){
         station_poll(r);
