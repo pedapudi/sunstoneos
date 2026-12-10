@@ -6,12 +6,10 @@
 #include "sunstone_app.h"
 #include "umem.h"
 
-/* The job span starts after the context-switch PDS programs in the first
- * 2 MiB region of the PDS heap. Do not let it leave that region. The WB
+/* The job span fits between existing context-switch PDS objects. The WB
  * extent also holds program code, context-switch images and host job records.
- * The uncached variant places its job span after the timeline's cache line. */
+ * The uncached variant starts its first job after the timeline cache line. */
 #define A733_GPU_QUEUE_JOB_GPU (UINT64_C(0xda00000000) + 0x1e0000u)
-#define A733_GPU_QUEUE_JOB_WINDOW ((UINT64_C(2) << 20) - (A733_GPU_QUEUE_JOB_GPU & ((UINT64_C(2) << 20) - 1)))
 #define A733_GPU_QUEUE_PROGRAM_GPU (UINT64_C(0xe000000000) + 0x100000u)
 #define A733_GPU_QUEUE_PROGRAM_IMAGE_PAGES 18u
 #define A733_GPU_QUEUE_MAPS (GPU_QUEUE_LEASES + 2u + PVR_PROGRAM_REGIONS)

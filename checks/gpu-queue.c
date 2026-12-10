@@ -738,7 +738,10 @@ static void client(void *unused)
     struct gpu_queue_context_config creation={.job_us=(c>=41&&c<=49)||c==52?200000:1000000,.program=&program,.lease_count=4};
     if (c>=53 && c<=68) creation.outstanding_jobs=4;
     if (c==77) creation.outstanding_jobs=FAST_MODEL_JOBS;
-    if (c==78) creation.outstanding_jobs=A733_GPU_QUEUE_JOB_WINDOW/PVR_COMPUTE_FAST_STRIDE+1;
+    if (c == 78) {
+        /* The PDS terminator occupies the next page at 0xda001f0000. */
+        creation.outstanding_jobs = (UINT64_C(0xda001f0000) - A733_GPU_QUEUE_JOB_GPU) / PVR_COMPUTE_FAST_STRIDE + 1;
+    }
     if (c==55) creation.priority=GPU_QUEUE_PRIORITY_HIGH;
     if (c==56) creation.job_us=2000;
     if (c==62) creation.payload_cache=GPU_QUEUE_PAYLOAD_UNCACHED;

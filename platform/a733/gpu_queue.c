@@ -130,10 +130,10 @@ static unsigned job_capacity(const struct pvr_compute_queue *q, const struct gpu
         capacity = direct ? (PAGE - prefix) / PVR_COMPUTE_FAST_STRIDE : 1;
         if (!capacity) capacity = 1; /* A slot larger than one page needs one extent. */
     }
-    if ((!direct && capacity > 1) || capacity > (A733_GPU_QUEUE_JOB_WINDOW - prefix) / PVR_COMPUTE_FAST_STRIDE)
-        return 0;
-
-    return capacity;
+    /* The terminator is the first PDS mapping after the job span. */
+    const uint64_t end = program_address(PVR_PROGRAM_PDS_TERMINATE);
+    const uint64_t bytes = end - A733_GPU_QUEUE_JOB_GPU - prefix;
+    return (!direct && capacity > 1) || capacity > bytes / PVR_COMPUTE_FAST_STRIDE ? 0 : capacity;
 }
 
 /* Allocate after lease admission. Each job needs one GPU-visible slot and
