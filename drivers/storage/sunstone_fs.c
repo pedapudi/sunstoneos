@@ -24,7 +24,7 @@ int ss_fs_init_files(struct ss_fs *fs, struct fwr_volume *v, uint8_t *pool, size
     if (!fs || !v || !pool || buffer_bytes < FWR_SECTOR || buffer_bytes % FWR_SECTOR || !files || files > SS_FS_MAX_FILES) return -EINVAL;
     memset(fs, 0, sizeof *fs);
     fs->volume = v; fs->pool = pool; fs->buffer_bytes = buffer_bytes; fs->file_limit = files;
-    for (unsigned i = 0; i < SS_FS_MAX_FILES; ++i) fs->files[i].buffer = pool + (size_t)i * buffer_bytes;
+    for (unsigned i = 0; i < files; ++i) fs->files[i].buffer = pool + (size_t)i * buffer_bytes;
     return 0;
 }
 int ss_fs_init(struct ss_fs *fs, struct fwr_volume *v, uint8_t *pool, size_t buffer_bytes)

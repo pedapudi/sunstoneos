@@ -2,6 +2,9 @@
  * It runs once, on one core, before the scheduler starts. The records come from the session
  * (SS_EXTENT_LARGE); the usable upper memory comes from the board: the ranges that the DRAM
  * decode check passed. */
+#ifdef SUNSTONE_SYSINFO
+#include "os_obs_devices.h"
+#endif
 #include "app_large.h"
 #include "../board/application.h"
 #include "sunstone_crumb.h"
@@ -351,7 +354,14 @@ int os_large_prepare(void)
 /* The ledger's lock: the kernel's critical section, which also works before the scheduler starts. Run-time allocations (the NPU
  * service's tables, a published device range) take it; admission takes it too, uncontended. */
 static void ledger_lock(void *ctx) { (void)ctx; taskENTER_CRITICAL(); }
-static void ledger_unlock(void *ctx) { (void)ctx; taskEXIT_CRITICAL(); }
+static void ledger_unlock(void *ctx)
+{
+    (void)ctx;
+#ifdef SUNSTONE_SYSINFO
+    os_obs_ledger(&ledger);
+#endif
+    taskEXIT_CRITICAL();
+}
 struct umem *os_large_umem(void) { return ledger_ready > 0 ? &ledger : 0; }
 /* A device owner's memory (apps/os/owner-memory.h). EL0-visible memory is mapped by the application's tables, which admission
  * builds once at its end: a request for it after that is refused. */
@@ -625,6 +635,9 @@ void os_large_finish(unsigned index, unsigned state, uint32_t error)
     if (index >= slot_count) return;
     slots[index].error = error;
     __atomic_store_n(&slots[index].state, state, __ATOMIC_RELEASE);
+#ifdef SUNSTONE_SYSINFO
+    os_obs_large(index);
+#endif
     taskENTER_CRITICAL();           /* a waiter leaves the list in the same critical section */
     for (struct large_waiter *w = large_waiters; w; w = w->next)
         if (w->region == index) {

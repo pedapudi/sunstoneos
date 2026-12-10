@@ -1519,9 +1519,42 @@ def missing_periods(cores, frequency):
     return found
 
 
+TOP_MAGIC = 0x5353544F50524E31
+TOP_REPORT = struct.Struct('<16Q')
+
+
+def peel_top(payload):
+    if len(payload) < TOP_REPORT.size or struct.unpack_from('<Q', payload, len(payload) - TOP_REPORT.size)[0] != TOP_MAGIC:
+        return payload, None
+    return payload[:-TOP_REPORT.size], TOP_REPORT.unpack_from(payload, len(payload) - TOP_REPORT.size)
+
+
+def decode_top(words, bounds, frequency):
+    (_, period, scans, first, last, end, elapsed, size, cpu, tasks, irqs, mask,
+     idle_begin, idle_end, first_idle_at, last_idle_at) = words
+    if not period:
+        if any(words[2:]):
+            raise ValueError('disabled top reader reported activity')
+        return {'period_us': 0, 'scans': 0}
+    if (scans < 2 or not bounds[0] <= first < last < end <= bounds[1] or
+            not size or not 0 < elapsed <= end - first):
+        raise ValueError('fewer than two complete top scans with output inside the busy phase')
+    if mask != 0xff or cpu > 8 or not tasks or not irqs:
+        raise ValueError('top did not sample every CPU twice or did not observe tasks and interrupts')
+    if not first <= first_idle_at < last_idle_at <= end or not 0 <= idle_end - idle_begin <= last_idle_at - first_idle_at:
+        raise ValueError('invalid CPU0 idle-time delta during top')
+    return {'period_us': period, 'scans': scans, 'first_start': first, 'last_start': last,
+            'last_end': end, 'rendered_bytes': size, 'cpu_rows_min': cpu,
+            'task_rows_min': tasks, 'irq_rows_min': irqs, 'cpu_sampled_twice': mask,
+            'mean_interval_us': (last - first) * 1e6 / (frequency * (scans - 1)),
+            'scan_wall_time_us': elapsed * 1e6 / frequency,
+            'cpu0_busy_percent': 100 * (1 - (idle_end - idle_begin) / (last_idle_at - first_idle_at))}
+
+
 def decode(payload, dma=False):
     if len(payload) < RESULT_BYTES:
         raise ValueError(f'latency result must contain {RESULT_BYTES} bytes')
+    payload, top_tail = peel_top(payload)
     result_size = len(payload)
     payload, npu_tail = peel_npu(payload)
     payload, wake_tail = peel_wake_segments(payload, result_size)
@@ -1693,6 +1726,8 @@ def decode(payload, dma=False):
                       'wake_site': site, 'raw_wakes': raw, 'sites': sites})
     result = {'quantile_method': QUANTILES, 'phase_attribution': 'named phases contain whole intervals; aggregate metrics and sites include gaps and crossings', 'model': False, 'frequency': frequency, 'elapsed_ticks': elapsed,
             'phase_bounds': dict(zip(PHASES, bounds)), 'core_mask': mask, 'stream_mask': stream_mask, 'timer_irq_core_mask': irq_mask, 'dma_jobs': dma_jobs, 'cores': cores}
+    if top_tail is not None:
+        result['sysinfo_top'] = decode_top(top_tail, result['phase_bounds']['busy'], frequency)
     if scheduler_pmu_tail:
         if pmu_tail or control_tail or not scheduler_tail:
             raise ValueError('scheduler PMU report requires its exclusive traced CPU profile')

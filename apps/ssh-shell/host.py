@@ -26,8 +26,9 @@ def decode(payload):
         files = {'step': (-answer) >> 8, 'status': -((-answer) & 0xff)}
     return {'stage': stage, 'failed': bool(failed), 'done': bool(done), 'serving': bool(serving),
             'relay': dict(zip(RELAY, relay)), 'answer': answer, 'files_failure': files,
-            'card': {'enabled': enabled, 'stopped': stopped, 'closed': closed}}
+            'card': {'enabled': enabled, 'stopped': stopped, 'closed': closed},
+            'resources_released': stopped == 1 and enabled == closed and enabled in (1, 2)}
 
 
 def expected(values):
-    return {'done': True, 'failed': False, 'serving': True}
+    return {'done': True, 'failed': False, 'serving': True, 'resources_released': True}
