@@ -2119,7 +2119,7 @@ def preflight_record(args, source, directory):
         return {'admitted': None, 'preflight': 'not applicable', 'reason': 'not a typed-session OS image'}
     if not images.enters_image(args):
         return {'admitted': None, 'preflight': 'not applicable', 'reason': 'the run does not enter the image'}
-    words = {} if args.kind in ('probe', 'usb-class') else images.offline_words()
+    words = images.offline_words() if typed or info.get('finite_npu') or args.kind not in ('probe', 'usb-class') else {}
     if words is None:
         return {'admitted': None, 'unavailable': 'no recorded board words on this machine (board_images.offline_words)'}
     frozen = argparse.Namespace(**vars(args))
