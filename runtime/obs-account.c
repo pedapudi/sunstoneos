@@ -1,11 +1,11 @@
 /* IRQ entry and scheduler updates run on their owning CPU. The registry only
  * reads the counters, including the unfinished slice of a running task. */
 #include "ss_account.h"
+#include "os_obs_memory.h"
 #include "sunstone_obs_owner.h"
 #include "irq_table.h"
 #include <errno.h>
 #include "ss_obs_path.h"
-#include <stdlib.h>
 #include <string.h>
 
 #define LOAD(p) atomic_load_explicit((p), memory_order_relaxed)
@@ -215,12 +215,12 @@ int ss_account_radio_task(struct ss_obs_reader *reader, const char **name, uint6
     *name = task->name;
     return valid(c,seq) ? 0 : -EAGAIN;
 }
-static void task_release(void *ctx) { free(((struct ss_account_task *)ctx)->allocation); }
+static void task_release(void *ctx) { os_obs_free(((struct ss_account_task *)ctx)->allocation); }
 struct ss_account_task *ss_account_task_create(const char *name)
 {
     os_obs_drain_retired();
     size_t length = strlen(name);
-    void *allocation = calloc(1, sizeof(struct ss_account_task) + 63 + length + 1);
+    void *allocation = os_obs_calloc(1, sizeof(struct ss_account_task) + 63 + length + 1);
     if (!allocation) return NULL;
     struct ss_account_task *task = (void *)(((uintptr_t)allocation + 63) & ~(uintptr_t)63);
     task->allocation = allocation;
@@ -230,7 +230,7 @@ struct ss_account_task *ss_account_task_create(const char *name)
     fields[0].max_bytes = length ? length : 1;
     struct ss_obs_def def = {.path="task/", .schema={fields,COUNT(fields)}, .read=task_read,
                              .ctx=task, .release=task_release};
-    if (os_obs_register(&def,&task->writer)) { free(allocation); return NULL; }
+    if (os_obs_register(&def,&task->writer)) { os_obs_free(allocation); return NULL; }
     return task;
 }
 void ss_account_task_affinity(struct ss_account_task *task, uint64_t affinity)
@@ -282,7 +282,7 @@ int ss_account_radio_irq(struct ss_obs_reader *reader, uint64_t *count, uint64_t
 }
 static int register_irq(unsigned cpu, unsigned intid, struct ss_account_irq *row)
 {
-    struct irq_binding *binding = malloc(sizeof(*binding));
+    struct irq_binding *binding = os_obs_alloc(sizeof(*binding));
     if (!binding) return -ENOMEM;
     *binding = (struct irq_binding){.row=row,.cpu=cpu};
     char path[sizeof("irq/4294967295/4294967295")]="irq/";
@@ -290,9 +290,9 @@ static int register_irq(unsigned cpu, unsigned intid, struct ss_account_irq *row
     *part++='/';
     os_obs_append_u64(part,intid);
     struct ss_obs_def def = {.path=path,.schema={irq_fields,COUNT(irq_fields)},.read=irq_read,
-                             .ctx=binding,.release=free};
+                             .ctx=binding,.release=os_obs_free};
     int rc = os_obs_register(&def,&binding->writer);
-    if (rc) free(binding);
+    if (rc) os_obs_free(binding);
     return rc;
 }
 /* One producer writes each measured path. The control ISR and its awakened
