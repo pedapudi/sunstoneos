@@ -2386,9 +2386,13 @@ class Queue:
                                      json.loads(record.read_text())['started_revision'])
                   if record.is_file() else ROOT)
         revision = revisions.head(ROOT, revision)
+        # Only files the branch itself changed. A difference inherited from an older main is not a reviewed change;
+        # merging main removes it.
+        base = revisions.git(ROOT, 'merge-base', revisions.head(policy), revision)
+        own = set(revisions.policy_changes(policy, ROOT, revision)) & set(revisions.policy_changes_between(policy, ROOT, base, revision))
         added = [{'path': path, 'blob': revisions.blob(ROOT, path, revision), 'revision': revision,
                   'reason': reason, 'time': time.time()}
-                 for path in revisions.policy_changes(policy, ROOT, revision)]
+                 for path in sorted(own)]
         path = self.root/'policy-approvals.json'
         with (self.root/'policy-approvals.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
