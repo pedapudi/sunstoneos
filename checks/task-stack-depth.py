@@ -98,6 +98,43 @@ independent_write:
     mov w8, w0
     br x8
 .size independent_write, .-independent_write
+
+.macro switch name, bypass
+.global \\name
+.type \\name,%function
+\\name:
+    stp x29, x30, [sp, #-16]!
+.if \\bypass
+    cbz x1, .Ldispatch\\@
+.endif
+    cmp x0, #1
+    b.hi .Ldefault\\@
+.Ldispatch\\@:
+    adrp x8, .Ltable\\@
+    add x8, x8, :lo12:.Ltable\\@
+    adr x9, .Lcase0\\@
+    ldrb w10, [x8, x0]
+    add x9, x9, x10, lsl #2
+    br x9
+.Lcase0\\@:
+    sub sp, sp, #32
+    bl assembly_frame
+    add sp, sp, #32
+    b .Ldefault\\@
+.Lcase1\\@:
+    mov x0, #1
+.Ldefault\\@:
+    ldp x29, x30, [sp], #16
+    ret
+.size \\name, .-\\name
+.pushsection .rodata.fixture,"a"
+.Ltable\\@:
+    .byte 0, (.Lcase1\\@ - .Lcase0\\@) / 4
+.popsection
+.endm
+
+switch bounded_switch, 0
+switch bypassed_switch, 1
 '''
 
 
@@ -115,7 +152,7 @@ def check(args):
                     '-g', '-fno-optimize-sibling-calls', '-fstack-size-section', '-fstack-usage',
                     '-c', source, '-o', obj], check=True)
     subprocess.run([args.clang, '--target=aarch64-none-elf', '-c', assembly, '-o', frame_obj], check=True)
-    subprocess.run([args.lld, '-e', 'entry', obj, frame_obj, '-o', image], check=True)
+    subprocess.run([args.lld, '--no-relax', '-e', 'entry', obj, frame_obj, '-o', image], check=True)
 
     frames = {}
     for line in obj.with_suffix('.su').read_text().splitlines():
@@ -182,6 +219,9 @@ def check(args):
     assert [frame[0].split('@', 1)[0] for frame in finite['path']].count('cycle') == 4
     run('unbalanced', 'unbalanced', error='inconsistent SP at control-flow join')
     run('independent-write', 'independent_write', error='unresolved br x8')
+    switch = run('bounded-switch', 'bounded_switch')
+    assert switch['bytes'] == 96 and switch['path'][-1] == ['assembly_frame', 48]
+    run('bypassed-switch', 'bypassed_switch', error='unresolved br x9')
     run('dynamic', 'dynamic', error='no stack size')
     print(f'PASS task-stack-depth: {report["bytes"]} bytes through the linked callback table')
 

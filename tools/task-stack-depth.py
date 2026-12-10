@@ -188,14 +188,17 @@ class Image:
             raise StackError(f'{name}: expected a read-only object')
         return symbol
 
-    def pointer_at(self, address):
-        if address % 8:
-            return None
+    def read_only_at(self, address, size):
         for section in self.read_only:
             start, data = self.sections[section]
-            if start <= address <= start + len(data) - 8:
-                return struct.unpack_from('<Q', data, address - start)[0]
+            if start <= address <= start + len(data) - size:
+                offset = address - start
+                return data[offset:offset + size]
         return None
+
+    def pointer_at(self, address):
+        data = self.read_only_at(address, 8) if address % 8 == 0 else None
+        return struct.unpack('<Q', data)[0] if data is not None else None
 
     def field_offsets(self, symbol, name, array):
         """Find one function pointer member in the variable or each array record."""
@@ -381,7 +384,7 @@ def successors(insn):
     return (operand.imm, following)
 
 
-def disassembled_frame(image, address, instructions):
+def disassembled_frame(image, address, instructions, local_jumps):
     """Verify a frame by following AAPCS64 stack-pointer changes through the ELF."""
     function = image.functions[address]
     by_address = {insn.address: insn for insn in instructions}
@@ -408,7 +411,7 @@ def disassembled_frame(image, address, instructions):
         if depth < 0:
             raise StackError(f'{image.site(address, pc)}: SP exceeds its entry value')
         peak = max(peak, depth)
-        for target in successors(insn):
+        for target in local_jumps.get(pc, successors(insn)):
             if target is not None and address <= target < address + function.size:
                 pending.append((target, depth))
             elif depth or (target == insn.address + insn.size and insn.mnemonic != 'b'):
@@ -416,10 +419,103 @@ def disassembled_frame(image, address, instructions):
     return peak
 
 
-def static_targets(image, instructions):
+def register_name(insn, register):
+    """Use the same name for both widths of a general register."""
+    name = insn.reg_name(register)
+    return name[1:] if name and name[0] in 'wx' else name
+
+
+def switch_cases(image, block, compare, guard, jump):
+    """Decode Clang's unsigned byte-offset switch after cmp/b.hi."""
+    if (compare.mnemonic != 'cmp' or guard.mnemonic != 'b.hi' or
+            len(compare.operands) != 2 or compare.operands[0].type != ARM64_OP_REG or
+            compare.operands[1].type != ARM64_OP_IMM):
+        return None
+    upper = immediate(compare.operands[1])
+    if upper is None:
+        return None
+    index = register_name(compare, compare.operands[0].reg)
+    definitions = {}
+    bases = {}
+    tables = {}
+    dispatches = {}
+
+    def operand_definition(insn, operand, mnemonic):
+        if operand.type != ARM64_OP_REG:
+            return None
+        definition = definitions.get(register_name(insn, operand.reg))
+        return definition if definition is not None and definition.mnemonic == mnemonic else None
+
+    for insn in block:
+        operands = insn.operands
+        if insn.mnemonic == 'add' and len(operands) == 3 and operands[2].type == ARM64_OP_IMM:
+            page = operand_definition(insn, operands[1], 'adrp')
+            offset = immediate(operands[2])
+            if page is not None and offset is not None and insn.reg_name(operands[0].reg).startswith('x'):
+                bases[insn.address] = page.operands[1].imm + offset
+        if insn.mnemonic == 'ldrb' and len(operands) == 2 and operands[1].type == ARM64_OP_MEM:
+            field = operands[1]
+            base = definitions.get(register_name(insn, field.mem.base))
+            if (base is not None and base.address in bases and not field.mem.disp and
+                    not field.shift.type and not field.ext and not insn.writeback and
+                    register_name(insn, field.mem.index) == index and index not in definitions):
+                table = image.read_only_at(bases[base.address], upper + 1)
+                if table is not None:
+                    tables[insn.address] = table
+        if (insn.mnemonic == 'add' and len(operands) == 3 and operands[2].shift.type == ARM64_SFT_LSL and
+                operands[2].shift.value == 2 and insn.reg_name(operands[0].reg).startswith('x')):
+            code_base = operand_definition(insn, operands[1], 'adr')
+            load = operand_definition(insn, operands[2], 'ldrb')
+            if code_base is not None and load is not None and load.address in tables:
+                dispatches[insn.address] = {code_base.operands[1].imm + 4 * offset for offset in tables[load.address]}
+        for register in insn.regs_access()[1]:
+            definitions[register_name(insn, register)] = insn
+    definition = definitions.get(register_name(jump, jump.operands[0].reg))
+    return dispatches.get(definition.address) if definition is not None else None
+
+
+def local_switches(image, instructions):
+    """Prove the dispatch is range-checked and each case stays in the routine."""
+    block_start = 0
+    switches = {}
+    transfers = set()
+    indirect = set()
+    addresses = {insn.address for insn in instructions}
+    for position, insn in enumerate(instructions):
+        groups = insn.groups
+        if insn.mnemonic == 'br':
+            indirect.add(insn.address)
+            if block_start >= 2:
+                compare, guard = instructions[block_start-2:block_start]
+                check = instructions[block_start-2:position]
+                contiguous = all(a.address + a.size == b.address for a, b in zip(check, [*check[1:], insn]))
+                targets = switch_cases(image, check[2:], compare, guard, insn) if contiguous else None
+                if targets and targets <= addresses:
+                    register = compare.operands[0].reg
+                    if compare.reg_name(register).startswith('w'):
+                        # A W-register bound also constrains the X-register
+                        # address index if every entry executes a W write.
+                        if block_start < 3:
+                            continue
+                        before = instructions[block_start-3]
+                        if before.address + before.size != compare.address or register not in before.regs_access()[1]:
+                            continue
+                    switches[insn.address] = (targets, {entry.address for entry in check} | {insn.address})
+        if CS_GRP_JUMP in groups or CS_GRP_CALL in groups or CS_GRP_RET in groups:
+            block_start = position + 1
+            if insn.operands and insn.operands[-1].type == ARM64_OP_IMM:
+                transfers.add(insn.operands[-1].imm)
+    if set(switches) != indirect:
+        return {}
+    transfers.update(target for targets, _ in switches.values() for target in targets)
+    return {site: targets for site, (targets, guarded) in switches.items() if not guarded & transfers}
+
+
+def static_targets(image, instructions, local_jumps):
     """Resolve constant addresses loaded in the same basic block as an indirect transfer."""
     starts = {destination for insn in instructions if CS_GRP_JUMP in insn.groups and CS_GRP_CALL not in insn.groups
               for destination in successors(insn) if destination is not None}
+    starts.update(target for targets in local_jumps.values() for target in targets)
     constants = {}
     targets = {}
     indirect_jumps = []
@@ -434,7 +530,7 @@ def static_targets(image, instructions):
                 target = constants.get(insn.reg_name(operands[0].reg))
                 if target in image.functions:
                     targets[insn.address] = target
-            if CS_GRP_CALL not in groups:
+            if CS_GRP_CALL not in groups and insn.address not in local_jumps:
                 indirect_jumps.append(insn.address)
         value = None
         if insn.mnemonic in ('adr', 'adrp'):
@@ -483,7 +579,8 @@ def graph(image, roots, specification):
         indirect = specification.get(address, {}).copy()
         edges = nodes[address] = []
         errors = problems[address] = []
-        inferred = static_targets(image, instructions) if any(
+        local_jumps = local_switches(image, instructions)
+        inferred = static_targets(image, instructions, local_jumps) if any(
             (CS_GRP_CALL in insn.groups or CS_GRP_JUMP in insn.groups) and insn.operands[-1].type == ARM64_OP_REG
             for insn in instructions) else {}
         for insn in instructions:
@@ -495,6 +592,8 @@ def graph(image, roots, specification):
                 targets = [operand.imm]
                 if CS_GRP_CALL not in groups and address <= operand.imm < address + function.size:
                     continue
+            elif insn.address in local_jumps:
+                continue
             else:
                 options = indirect.pop(insn.address - address, None)
                 proved = inferred.get(insn.address)
@@ -525,7 +624,7 @@ def graph(image, roots, specification):
             frames[address] = image.frames[address]
         else:
             try:
-                frames[address] = derived[address] = disassembled_frame(image, address, instructions)
+                frames[address] = derived[address] = disassembled_frame(image, address, instructions, local_jumps)
             except StackError as error:
                 errors.append(f'{function.label()}: no stack size ({error})')
     return nodes, frames, derived, problems
