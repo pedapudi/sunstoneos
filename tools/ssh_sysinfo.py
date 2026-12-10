@@ -30,8 +30,12 @@ print("GC-READY")
 command = input()
 if command == "interrupt":
     print("COMPUTING")
-    while True:
-        pass
+    try:
+        while True:
+            pass
+    except KeyboardInterrupt:
+        print("INTERRUPT-DELIVERED")
+        raise
 assert command == "go"
 def rx_bytes():
     since = time.ticks_ms()
@@ -224,6 +228,7 @@ def interrupt_script(board, source):
         vm.stdin.write(b'interrupt\n')
         until(vm.stdout, b'COMPUTING', time.monotonic() + 3)
         vm.stdin.write(b'\x03')
+        until(vm.stdout, b'INTERRUPT-DELIVERED', time.monotonic() + 3)
         require(vm.wait(3) == 130, 'Python compute loop interrupt status')
 
 
