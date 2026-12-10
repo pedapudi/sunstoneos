@@ -743,7 +743,8 @@ def main():
         s = Scenario(args.elf)
         s.scheduler(True)
         m = s.model
-        m.put64(s.local('diagnostic_deadline'), prior.DEADLINE)
+        # The deadline is the first word of its own line (diagnostic_state, platform/a733-smp-cached/platform.c).
+        m.put64(s.local('diagnostic_state'), prior.DEADLINE)
         s.start(6, s.image.symbols['vApplicationIRQHandler'], (300,))
         outcome = s.run_one(6)
         assert outcome == 'return' and s.flag('failing') == 1 and m.u32(GICD + 0x180 + 4 * 9) == 1 << (300 % 32)

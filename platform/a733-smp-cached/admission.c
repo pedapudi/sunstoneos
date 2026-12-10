@@ -24,34 +24,29 @@ unsigned a733_smp_contract_refusal(const struct a733_smp_contract *c,uint64_t no
 #else
     for(unsigned i=0;i<6;++i)if(c->reserved[i])return A733_REFUSAL(A733_REFUSAL_DEVICE_MEMORY,0);
 #endif
-#ifdef SUNSTONE_A733_RESIDENT
-    /* Resident lifetime: no diagnostic deadline and no FEL return. The armed
-     * four-second watchdog is the bounded-failure mechanism, so its first
-     * window must end after startup; a supervising task renews it only while
-     * every service progresses. Startup keeps the one-second bound. */
+    /* Common timing and four-second watchdog lease checks. Resident images run
+     * with no diagnostic deadline and no FEL return; returning images reserve
+     * at least one second for reset after diagnostic stop. */
     if(c->armed_at>now)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_ARMED);
     if(now>=c->startup_deadline || c->startup_deadline-now>A733_SMP_COUNTER_HZ)
         return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_STARTUP);
-    if(c->diagnostic_deadline!=A733_SMP_NO_DEADLINE)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_DIAGNOSTIC);
+#ifdef SUNSTONE_A733_RESIDENT
+    if(c->diagnostic_deadline!=A733_SMP_NO_DEADLINE)
+        return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_DIAGNOSTIC);
     if(c->expires_at-c->armed_at!=4*A733_SMP_COUNTER_HZ || c->startup_deadline>=c->expires_at)
         return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_EXPIRY);
-    if(c->watchdog_mode!=0x41 || c->watchdog_configuration!=1 ||
-       c->watchdog_output!=2 || c->fel_flag || c->redirect_flag ||
-       c->redirect_entry || c->alternate_flag)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_WATCHDOG_FIELDS);
-    return 0;
-#endif
-    /* Limit one immutable watchdog lease to the documented four-second mode.
-     * Deadlines reserve at least one second for reset after diagnostic stop. */
-    if(c->armed_at>now)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_ARMED);
-    if(now>=c->startup_deadline || c->startup_deadline-now>A733_SMP_COUNTER_HZ)
-        return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_STARTUP);
+    const uint64_t fel_flag=0,redirect_flag=0,redirect_entry=0;
+#else
     if(c->startup_deadline>=c->diagnostic_deadline || c->diagnostic_deadline>=c->expires_at ||
        c->expires_at-c->diagnostic_deadline<A733_SMP_COUNTER_HZ)
         return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_DIAGNOSTIC);
-    if(c->expires_at-c->armed_at!=4*A733_SMP_COUNTER_HZ)return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_EXPIRY);
+    if(c->expires_at-c->armed_at!=4*A733_SMP_COUNTER_HZ)
+        return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_EXPIRY);
+    const uint64_t fel_flag=UINT64_C(0x5aa5a55a),redirect_flag=UINT64_C(0xfa50392f),redirect_entry=0x20;
+#endif
     if(c->watchdog_mode!=0x41 || c->watchdog_configuration!=1 ||
-       c->watchdog_output!=2 || c->fel_flag!=UINT64_C(0x5aa5a55a) ||
-       c->redirect_flag!=UINT64_C(0xfa50392f) || c->redirect_entry!=0x20 || c->alternate_flag)
+       c->watchdog_output!=2 || c->fel_flag!=fel_flag ||
+       c->redirect_flag!=redirect_flag || c->redirect_entry!=redirect_entry || c->alternate_flag)
         return A733_REFUSAL(A733_REFUSAL_TIMING,A733_TIMING_WATCHDOG_FIELDS);
     return 0;
 }
