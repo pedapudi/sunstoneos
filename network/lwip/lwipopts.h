@@ -35,6 +35,10 @@
 #define LWIP_DNS 1
 #define DNS_MAX_SERVERS 2
 #define DNS_MAX_TTL 3600    /* Cached names expire within an hour, which bounds the catch-up of the DNS timer. */
+/* DHCP asks for option 42, the NTP servers, and hands them to the time client (network/sntp.c). lwIP decodes them into
+ * a fixed array; the client keeps this many and tries them in order before the session's declared server. */
+#define LWIP_DHCP_GET_NTP_SRV 1
+#define LWIP_DHCP_MAX_NTP_SERVERS 2
 #define IP_REASSEMBLY 1
 #define IP_FRAG 1
 #define IP_REASS_MAX_PBUFS 45 /* The fragments of one 65,535-byte datagram at 1,480 bytes each: any datagram reassembles,
