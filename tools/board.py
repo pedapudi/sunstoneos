@@ -2962,7 +2962,7 @@ def main(argv=None):
         while True:
             if args.entry:
                 require(re.fullmatch(r'[0-9]+-[a-f0-9]{8}',args.entry),'Invalid entry ID.')
-                path = queue.root/'entries'/args.entry/'result.json'
+                path = queue.root/'entries'/args.entry/'run/result.json'
                 if path.exists():
                     print(path)
                     return 0
