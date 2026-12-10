@@ -286,8 +286,15 @@ static int event_work(void *cookie)
 /* The local exchange's phases (struct a733_radio_phases), timed by the owner from the client's lan_phase. */
 static void phase_counts(const struct board_radio *r,uint64_t c[12])
 {
-    const struct aic8800_network *n=&r->session.sockets.network;const struct aic8800_sdio_transport *t=&r->session.transport;
-    c[0]=n->tx_bus_completions;c[1]=n->rx_packets;c[2]=n->tx_refused;c[3]=t->flow.holds_reserve;c[4]=t->flow.holds_cap;
+    const struct aic8800_sdio_transport *t=&r->session.transport;
+#ifdef SUNSTONE_NETWORK_TASK
+    const struct aic8800_netdev *n=&r->session.netdev;
+    c[0]=aic8800_netdev_sent(n);c[1]=n->rx_frames;c[2]=n->tx_refused;
+#else
+    const struct aic8800_network *n=&r->session.sockets.network;
+    c[0]=n->tx_bus_completions;c[1]=n->rx_packets;c[2]=n->tx_refused;
+#endif
+    c[3]=t->flow.holds_reserve;c[4]=t->flow.holds_cap;
     for(unsigned i=0;i<4u;++i)c[5+i]=r->profile[i];
     c[9]=r->session.live_us;c[10]=r->session.net_us;c[11]=r->session.data.transfers;
 }
@@ -576,16 +583,25 @@ enum board_radio_result board_radio_external_failure(struct board_radio *r)
  * the bus) and receive gap. */
 static void flow_pass(struct board_radio *r)
 {
+#ifdef SUNSTONE_NETWORK_TASK
+    if(!r->session.netdev.initialized)return;
+    const struct aic8800_netdev *n=&r->session.netdev;struct board_radio_flow *f=&r->flow;
+    const uint64_t now=r->platform.host.last_now,sent=aic8800_netdev_sent(n),received=n->rx_frames+n->rx_dropped;
+    const unsigned depth=aic8800_netdev_tx_depth(n);
+#else
     if(!r->session.sockets.initialized)return;
     const struct aic8800_network *n=&r->session.sockets.network;struct board_radio_flow *f=&r->flow;
     const uint64_t now=r->platform.host.last_now,sent=n->tx_bus_completions,received=n->rx_packets+n->rx_dropped;
+#endif
     const uint64_t tx=sent-f->sent,rx=received-f->received;f->sent=sent;f->received=received;
     if(!f->passes){f->last_tx_us=f->last_rx_us=now;}
     ++f->passes;if(tx)++f->passes_tx;if(rx)++f->passes_rx;
     f->last_tx=(uint8_t)(tx<255u?tx:255u);f->last_rx=(uint8_t)(rx<255u?rx:255u);
     if(f->last_tx>f->max_tx)f->max_tx=f->last_tx;
     if(f->last_rx>f->max_rx)f->max_rx=f->last_rx;
+#ifndef SUNSTONE_NETWORK_TASK
     const unsigned depth=aic8800_network_tx_depth(n);
+#endif
     if(tx||!depth)f->last_tx_us=now;
     else if(now-f->last_tx_us>f->stall_max){
         f->stall_max=now-f->last_tx_us;f->stall_credit=r->session.transport.credit_read;
@@ -600,11 +616,19 @@ static void trail_owner(struct board_radio *r)
     /* The bound of the stage the owner is in: the address and data stage's own, otherwise the startup's. */
     const uint64_t bound=r->stage==ONLINE&&r->config.address?r->operation_deadline:r->config.startup_deadline_us;
     unsigned depth=0,tx=0,rx=0;
+#ifdef SUNSTONE_NETWORK_TASK
+    if(r->session.netdev.initialized){
+        const struct aic8800_netdev *n=&r->session.netdev;
+        depth=aic8800_netdev_tx_depth(n);
+        /* Frames the pass put on the bus and received frames it handled (to the network task or dropped). */
+        const uint64_t sent=aic8800_netdev_sent(n),received=n->rx_frames+n->rx_dropped;
+#else
     if(r->session.sockets.initialized){
         const struct aic8800_network *n=&r->session.sockets.network;
         depth=aic8800_network_tx_depth(n);
         /* Frames the pass put on the bus and received frames it handled (to the IP task or dropped). */
         const uint64_t sent=n->tx_bus_completions,received=n->rx_packets+n->rx_dropped;
+#endif
         tx=sent-r->trail_sent<3u?(unsigned)(sent-r->trail_sent):3u;
         rx=received-r->trail_received<3u?(unsigned)(received-r->trail_received):3u;
         r->trail_sent=sent;r->trail_received=received;
@@ -652,12 +676,21 @@ void board_radio_watch(struct board_radio *r,uint64_t now)
     struct board_radio_watch *w=r?&r->watch:NULL;
     if(!w||!r->constructed||w->done||!board_fail_at||!atomic_load_explicit(&r->sampling,memory_order_acquire)||
        atomic_load_explicit(&r->data_done,memory_order_acquire)||atomic_load_explicit(&r->failed,memory_order_acquire))return;
+#ifdef SUNSTONE_NETWORK_TASK
+    /* The network task has no buffer pool: its samples carry the sent frames and a free count of 0. */
+    const uint64_t sent=__atomic_load_n(&r->session.data.frames_sent,__ATOMIC_RELAXED);
+#else
     const uint64_t sent=__atomic_load_n(&r->session.sockets.network.tx_bus_completions,__ATOMIC_RELAXED);
+#endif
     if(!w->due){w->due=now;w->origin=sent;w->sent=sent;w->sent_at=now;}
     if(sent!=w->sent){w->sent=sent;w->sent_at=now;}
     if(now<w->due)return;
     w->due=now+WATCH_US;
-    unsigned free=0,lowest=0,events=0;aic8800_network_pools(&free,&lowest,&events);(void)events;
+    unsigned free=0,lowest=0,events=0;
+#ifndef SUNSTONE_NETWORK_TASK
+    aic8800_network_pools(&free,&lowest,&events);
+#endif
+    (void)events;
     w->samples[2]=w->samples[1];w->samples[1]=w->samples[0];w->samples[0]=sample_word(free,sent-w->origin);
     if(now-w->sent_at<(uint64_t)STALL_FAIL_MS*1000u)return;
     w->done=1;
@@ -910,20 +943,32 @@ static uint32_t bytes32(const uint8_t b[4]){return (uint32_t)b[0]|(uint32_t)b[1]
  * on every return that reached the network. */
 static void flow_record(struct board_radio *r)
 {
+#ifdef SUNSTONE_NETWORK_TASK
+    if(!r->session.netdev.initialized)return;
+    const struct aic8800_netdev *n=&r->session.netdev;
+#else
     if(!r->session.sockets.initialized)return;
-    const struct aic8800_sdio_transport *t=&r->session.transport;
-    const struct aic8800_network *n=&r->session.sockets.network;const struct board_radio_flow *f=&r->flow;
+    const struct aic8800_network *n=&r->session.sockets.network;
+#endif
+    const struct aic8800_sdio_transport *t=&r->session.transport;const struct board_radio_flow *f=&r->flow;
     const uint64_t tpm=t->config.ticks_per_ms?t->config.ticks_per_ms:1u,now=r->platform.host.last_now;
 #define us32(v) ((v)>UINT32_MAX?UINT32_MAX:(uint32_t)(v))
 #define u8(v) ((uint8_t)((v)<255u?(v):255u))
+#ifdef SUNSTONE_NETWORK_TASK
+    /* The network task has no adapter queue: no room posts and no room wanted. */
+    const unsigned depth=aic8800_netdev_tx_depth(n);
+    const uint64_t refused=n->tx_refused,posts=0;const unsigned wanted=0;
+#else
     const unsigned depth=aic8800_network_tx_depth(n);
+    const uint64_t refused=n->tx_refused,posts=n->room_posts;
+#endif
     uint64_t stall=f->stall_max,gap=f->rx_gap_max;
     if(depth&&f->passes&&now-f->last_tx_us>stall)stall=now-f->last_tx_us;
     if(f->passes&&now-f->last_rx_us>gap)gap=now-f->last_rx_us;
     const struct a733_radio_flow flow={
         .passes=f->passes,.passes_tx=f->passes_tx,.passes_rx=f->passes_rx,.reads=t->flow.reads,
         .holds_reserve=t->flow.holds_reserve,.holds_cap=t->flow.holds_cap,.expired=t->flow.expired,
-        .tx_refused=us32(n->tx_refused),.room_posts=us32(n->room_posts),
+        .tx_refused=us32(refused),.room_posts=us32(posts),
         .in_use=(uint32_t)t->flow.used|(uint32_t)t->flow.used_max<<8|AIC8800_FRAME_CAP<<16|(uint32_t)u8(t->power.sleeps)<<24,
         .probe_before=bytes32(t->probe.before),.probe_after=bytes32(t->probe.after),
         .hold_max_us=us32(t->flow.hold_max*1000u/tpm),
@@ -933,7 +978,12 @@ static void flow_record(struct board_radio *r)
         .reason=t->flow.reason,.wait_reason=f->wait_reason,.stall_reason=f->stall_reason,.stall_credit=f->stall_credit,
         .stall_depth=f->stall_depth,.depth=u8(depth),.last_wait_reason=f->last_wait_reason,
         .last_tx=f->last_tx,.last_rx=f->last_rx,.max_tx=f->max_tx,.max_rx=f->max_rx,
-        .flags=(uint8_t)((atomic_load_explicit(&n->room_wanted,memory_order_relaxed)?1u:0u)|(t->power.setup_awake&0x10u?2u:0u)|
+#ifdef SUNSTONE_NETWORK_TASK
+        .flags=(uint8_t)((wanted?1u:0u)|
+#else
+        .flags=(uint8_t)((atomic_load_explicit(&n->room_wanted,memory_order_relaxed)?1u:0u)|
+#endif
+            (t->power.setup_awake&0x10u?2u:0u)|
             (t->power.runtime_awake&0x10u?4u:0u)|(t->power.missed?8u:0u))};
 #undef us32
 #undef u8
@@ -974,6 +1024,14 @@ static void address_record(struct board_radio *r,uint32_t flags)
 {
     if(!r->config.report_memory.allocate)return;
     struct aic8800_address_record a={0};
+#ifdef SUNSTONE_NETWORK_TASK
+    /* No IP task: its wakes and cores stay 0. The network task drops frames only when the data worker refuses them. */
+    if(r->session.netdev.initialized){
+        const struct aic8800_netdev *n=&r->session.netdev;a=n->address_trace.record;
+        a.dns_lookups=(uint8_t)(r->net_resolves<255u?r->net_resolves:255u);
+        a.tx_dropped=(uint8_t)(n->tx_refused<255u?n->tx_refused:255u);
+    }
+#else
     if(r->session.sockets.initialized){
         const struct aic8800_network *n=&r->session.sockets.network;a=n->address_trace.record;
         a.ip_wakes=atomic_load_explicit(&n->ip_wakes,memory_order_relaxed);
@@ -985,6 +1043,7 @@ static void address_record(struct board_radio *r,uint32_t flags)
         a.dns_lookups=(uint8_t)(lookups<255u?lookups:255u);a.dns_retries=(uint8_t)(retries<255u?retries:255u);
         a.tx_dropped=(uint8_t)(n->tx_dropped<255u?n->tx_dropped:255u);
     }
+#endif
     a.flags|=flags;
     unsigned result=atomic_load_explicit(&r->address_result,memory_order_acquire);
     a.result=(uint8_t)(result<256u?result:255u);
@@ -994,7 +1053,11 @@ static void address_record(struct board_radio *r,uint32_t flags)
     flow_record(r);
     /* The data section once the client has ended its exchange; the client stops before the stage's bound. */
     if(r->config.data&&atomic_load_explicit(&r->data_done,memory_order_acquire)){
+#ifdef SUNSTONE_NETWORK_TASK
+        const uint64_t dropped=r->session.netdev.rx_dropped;
+#else
         const uint64_t dropped=r->session.sockets.network.rx_dropped;
+#endif
         r->data.rx_rate=r->session.data.rx_rate;r->data.flags|=A733_RADIO_DATA_RATE_MBIT;r->data.rx_dropped=(uint8_t)(dropped<255u?dropped:255u);
         a733_radio_report_data(&r->report,&r->data);
         if(r->timing_state==2)a733_radio_report_timing(&r->report,&r->timing);

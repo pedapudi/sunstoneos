@@ -1,8 +1,8 @@
 # The network task
 
-**Status: implemented and host-tested; not yet connected to the board's Wi-Fi driver or linked into an image.** This
-is stage 3 of the [network stack design](designs/network-stack.md#8-stages), sections 3.1 to 3.6, apart from the
-board integration. The board integration waits for the interrupt-driven SDIO host of stage 1.
+**Status: implemented and host-tested; on the board's Wi-Fi path behind the build option `SUNSTONE_NETWORK_TASK`,
+not yet run on a board.** This is stage 3 of the [network stack design](designs/network-stack.md#8-stages), sections
+3.1 to 3.6. [On the board](#on-the-board) describes the integration.
 
 The network task is one execution context that owns a network device and every socket on it. Its code is in
 `network/`:
@@ -242,6 +242,42 @@ One figure does not match the board. The board reads about 8 frames per receive 
 simulation reads 18 to 20, because its access point sends in the chip's releases of 16 to 32. The model receives
 27,000 to 31,000 frames per second, near the board's 30,000.
 
+## On the board
+
+With `SUNSTONE_NETWORK_TASK=ON` (`cmake/sunstone-os-core.cmake`), the radio test image runs the network task in place
+of FreeRTOS+TCP. FreeRTOS+TCP stays linked, because the board's sources name it, but its IP task never starts.
+
+- `drivers/net/aic8800_netdev.c` is the device. The radio owner calls its poll at the session's network stage, on
+  core 0 beside the radio's interrupt. A poll steps the transport, and keeps stepping while it parses a received
+  transfer. It hands each data frame through reordering to `net_rx`, calls `net_rx_end` once the transfer's records
+  are exhausted, and runs `net_pass` when a pass is due: a wake from `net_notify`, a received transfer, the pass's
+  returned deadline, or room in the data worker after a pass that ran out of it.
+- Frames are built in place in the data worker's request (`aic8800_data_reserve`, `aic8800_data_commit`), with the
+  descriptor `pack` writes. `tx_room` is the frames the worker can pack now, 0 while a transfer has borrowed the
+  request; the transport's own credit reading still decides how many go in each transfer. A frame's priority gives
+  its access category as the vendor's `rwnx_tid2hwq` does.
+- Each transfer's last frame asks for a transmit confirmation (`aic8800_data.h` `confirm`). The confirmation is a
+  received record, which ends a hold at the frame cap as soon as the chip has sent the transfer.
+- Reordering follows the vendor: only frames the firmware marks for it, never a group frame. The subframes of an
+  A-MSDU after the first carry the first's sequence number, and reordering keeps one frame per number, so they pass
+  straight through behind it.
+- The owner sleeps until the radio's interrupt, a task notification or the earliest of the session's, the transport's
+  and the task's deadlines (`apps/board/radio.c` `event_work`).
+- The data stage's client (`apps/board/radio.c`) keeps its steps. It moves bytes on the socket rings from its own
+  core and sleeps on the task's `wake_app` notification. The owner opens, connects and closes its sockets and starts
+  the name lookup, asked through a request word and a notification (`owner_serve`). The exchange's bytes, its
+  phases and its timings are those of the FreeRTOS+TCP build, so `tools/lan_peer.py` and `tools/radio_result.py`
+  serve both builds.
+
+The option builds only the local exchange: the HTTP exchange, the TCP profiles and the driver-level measurement
+(`SUNSTONE_RADIO_CEILING`) use the old service's sockets or queues, and the build refuses or skips them. A link loss
+fails the session in place of the old adapter's recovery, and a fixed address has no name server, since the task
+takes its name server from DHCP.
+
+Both builds record core 0's time per task and per interrupt for each phase (`include/core_load.h`), and the IP
+task's running time wherever it runs. The old stack's network time is the radio owner's core 0 time plus the IP
+task's; the network task's is the radio owner's alone, with the IP task's time 0.
+
 ## Running the checks
 
 ```
@@ -257,9 +293,8 @@ It takes about 15 s.
 
 ## Remaining
 
-- The board driver: the SDIO transport behind `net_dev_ops`, reordering on its receive path, and the confirmation on
-  each transfer's last frame.
-- The OS side: the task's thread and wake, the application's mapping of the socket pages, the POSIX and ring calls of
-  stage 4, and `SO_PRIORITY` from the creating thread.
+- A board run of both builds of the radio test image, and the comparison of their phases.
+- The OS side for applications: the application's mapping of the socket pages, the POSIX and ring calls of stage 4,
+  and `SO_PRIORITY` from the creating thread.
 - ICMP errors to the TCP (path MTU discovery, RFC 5927 checks).
 - An application that notifies the task without publishing costs a pass each time; nothing limits that rate yet.

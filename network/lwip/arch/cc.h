@@ -2,8 +2,17 @@
 #ifndef SUNSTONE_LWIP_ARCH_CC_H
 #define SUNSTONE_LWIP_ARCH_CC_H
 
+#include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
+
+/* lwIP takes a missing SSIZE_MAX to mean the C library has no ssize_t and defines its own (lwip/arch.h). newlib, the
+ * OS image's library, defines ssize_t in <sys/types.h> without SSIZE_MAX; its ssize_t is long. */
+#ifndef SSIZE_MAX
+#define SSIZE_MAX LONG_MAX
+#define LWIP_NO_UNISTD_H 1
+#endif
 
 void net_lwip_assert(const char *message, const char *file, int line);
 void *net_lwip_malloc(size_t size);
