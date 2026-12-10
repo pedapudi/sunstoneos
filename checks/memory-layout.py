@@ -413,7 +413,8 @@ def check_app_area_image(record, directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--output', type=Path, help='directory for a JSON copy of the record')
+    parser.add_argument('--output', type=Path, required=True,
+                        help='directory for a JSON copy of the record and the linked test image')
     parser.add_argument('--image', type=Path, action='append', default=[], help='a linked image to place against the record')
     args = parser.parse_args()
     record = memory_layout.record()
@@ -427,14 +428,12 @@ def main():
     check_device_ranges()
     check_consumers(record)
     check_placement(record)
-    check_app_area_image(record, (args.output or Path.home() / '.cache/sunstoneos/build/memory-layout') / 'app-area')
+    check_app_area_image(record, args.output / 'app-area')
     check_pools(record, args.image)
     for image in args.image:
         check_image(image, record)
-    if args.output:
-        args.output.mkdir(parents=True, exist_ok=True)
-        import json
-        (args.output / 'layout.json').write_text(json.dumps(memory_layout.hexed(record), indent=2, sort_keys=True) + '\n')
+    import json
+    (args.output / 'layout.json').write_text(json.dumps(memory_layout.hexed(record), indent=2, sort_keys=True) + '\n')
     print('memory-layout: passed (%d image%s)' % (len(args.image), '' if len(args.image) == 1 else 's'))
 
 
