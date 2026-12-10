@@ -600,7 +600,10 @@ static int begin_recovery(struct pvr_gpu_service *s)
         s->performance.clock.phase!=PVR_GPU_CLOCK_NEW)) return 0;
 #endif
 #ifdef SUNSTONE_A733_OS_GPU_RECOVERY_TEST
-    if (q->active_client==0 && q->timeline_serial==1 &&
+    /* The queued worker path withholds the owner's first completion in
+     * complete(); recovery waits for the queued peer. The caller-side path
+     * withholds it in pvr_compute_fast_snapshot_locked() and never holds here. */
+    if (!s->config.job_irq_ack && q->active_client==0 && q->timeline_serial==1 &&
         (atomic_load(&q->peer.slot_state)!=PVR_COMPUTE_QUEUE_SUBMITTED ||
          !atomic_load(&q->peer.client_owed))) return 0;
 #endif
