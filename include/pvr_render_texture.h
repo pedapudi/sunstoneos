@@ -36,7 +36,7 @@ struct pvr_render_texture_input {
  * 64 KiB upload chunk and the 64 KiB read-back chunk. copy is the frame inside
  * the output guards. The GPU neither loads nor stores depth, and no CPU code
  * touches the depth extent; it remains only because the graphics owner still
- * maps it at PVR_RENDER_DEPTH_ADDRESS, one page after depth. */
+ * maps it at depth_address, one page after the depth offset in this payload. */
 struct pvr_render_texture_layout {
     uint32_t output,image,geometry,copy,upload,download,total;
     uint32_t output_bytes,output_allocation,image_bytes;
