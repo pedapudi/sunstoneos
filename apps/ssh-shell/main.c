@@ -146,7 +146,7 @@ void ssh_shell_main(const struct ss_grant *grant)
 #endif
     const uint64_t until = grant->finish_by_us;
     relay_until = until;
-    if (result.enabled) result.answer = ss_ssh_serve(&ssh);
+    if (result.enabled || !ssh.card_identity) result.answer = ss_ssh_serve(&ssh);
     result.serving = result.answer == 1;
     if (result.serving && !ss_task_create_static_affinity_set(relay_task, "relay", RELAY_STACK_WORDS, NULL, 2,
                                                               relay_stack, &relay_tcb, SS_CORE(RELAY_CORE)))

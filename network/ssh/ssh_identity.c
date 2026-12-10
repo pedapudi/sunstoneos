@@ -104,6 +104,8 @@ int ssh_files_identity(struct ssh_files *f, uint8_t seed[32])
     uint8_t *raw, pub[32];
     size_t n;
     rc = load_file(f, "/ssh/host_ed25519", &raw, &n);
+    struct fwr_volume *volume = f->volume->volume;
+    crypto_wipe(volume->cfg.cluster_buffer, volume->csize);
     if (rc < 0) return rc;
     const long decoded = unarmor(raw, n);
     const bool valid = decoded > 0 && private_seed(raw, (size_t)decoded, seed, pub);
