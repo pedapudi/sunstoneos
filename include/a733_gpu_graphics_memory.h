@@ -4,10 +4,6 @@
 #include "pvr_render_target.h"
 #include "pvr_render_service.h"
 
-/* Maximum batch profile at 1080p: root + three directories + 31 leaf tables,
- * sixteen of them for the 32 MiB packed depth/stencil attachment. Every
- * constructor still derives and checks the complete actual VM plan. */
-#define A733_GPU_GRAPHICS_TABLE_PAGES 35u
 #define A733_GPU_GRAPHICS_MAPS (PVR_RENDER_REGIONS + 2u)
 #define A733_GPU_GRAPHICS_MAX_MAPS (A733_GPU_GRAPHICS_MAPS + 8u)
 #define A733_GPU_RENDER_FW UINT32_C(0xc0a00000)
@@ -18,6 +14,9 @@ struct a733_gpu_graphics_profile {
     struct pvr_render_profile render;
     uint32_t initial_pages, grow_pages, threshold;
     uint64_t operation_timeout_us;
+    /* Optional sampled RGBA8 row pitch (texels) and rows; zero pair uses the
+     * render geometry. Independent images may be larger than the output. */
+    uint32_t sample_stride, sample_height;
 };
 /* One static private owner, zero once. Inputs are copied before allocation.
  * The four complete parents remain held for the boot. Child leases are finite
@@ -39,7 +38,7 @@ struct a733_gpu_graphics_memory {
     struct pvr_gpu_mapping maps[A733_GPU_GRAPHICS_MAX_MAPS];
     struct pvr_gpu_vm_requirements requirements;
     struct a733_gpu_vm_memory vm;
-    uint64_t table_pages[A733_GPU_GRAPHICS_TABLE_PAGES], firmware_page;
+    uint64_t firmware_page;
     struct pvr_mips_object object, render_object;
     uint64_t render_pages[3];
     struct pvr_render_service submission;
