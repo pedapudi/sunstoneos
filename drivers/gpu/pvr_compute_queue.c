@@ -1191,7 +1191,7 @@ uint64_t pvr_compute_queue_progress(const struct pvr_compute_queue *q)
         (uint64_t)q->client.cursor << 16 | (uint64_t)q->sequence << 32;
     const unsigned attach_phase = atomic_load(&q->attach.phase);
     if (attach_phase >= PVR_COMPUTE_ATTACH_BUILD && attach_phase <= PVR_COMPUTE_ATTACH_DRAIN_READERS) {
-        progress ^= (uint64_t)attach_phase << 24;
+        progress ^= ((uint64_t)attach_phase << 24) ^ q->attach.cleanup.serial;
         const struct pvr_compute_queue *candidate = q->attach.candidate;
         if (candidate) progress ^= (uint64_t)candidate->publish_index << 12 |
             (uint64_t)candidate->publish_page << 16 | (uint64_t)candidate->owner->vm.cursor << 32;

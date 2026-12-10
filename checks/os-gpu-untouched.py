@@ -96,7 +96,7 @@ for name,fail_step,mutation in cases:
  put(im.address('submitter_table','/apps/os/gpu.c'),submitters,8)
  put(im.address('client_table','/apps/os/gpu.c'),clients,8)
  put(im.address('client_table_bytes','/apps/os/gpu.c'),client_count*sizes['pvr_gpu_service_client']+(client_count+2)*sizes['pvr_gpu_service_message'],8)
- hooks={im.address(n):n for n in [*steps.values(),'xTaskGetSchedulerState','os_session_admitted','os_large_umem','xTaskGetCurrentTaskHandle','ucPortGetCoreID','a733_smp_counter','vTaskSuspend','eTaskGetState','uxQueueMessagesWaiting']+(['os_application_activity_generation'] if thermal_layout is not None else [])}
+ hooks={im.address(n):n for n in [*steps.values(),'xTaskGetSchedulerState','os_session_admitted','os_large_umem','pvr_fw_heap_init','xTaskGetCurrentTaskHandle','ucPortGetCoreID','a733_smp_counter','vTaskSuspend','eTaskGetState','uxQueueMessagesWaiting']+(['os_application_activity_generation'] if thermal_layout is not None else [])}
  def ret(value=0):u.reg_write(UC_ARM64_REG_X0,value);u.reg_write(UC_ARM64_REG_PC,u.reg_read(UC_ARM64_REG_LR))
  def hook(cpu,address,size,unused):
   n=hooks.get(address)
@@ -105,6 +105,7 @@ for name,fail_step,mutation in cases:
   elif n=='xTaskGetSchedulerState':ret(state['scheduler'])
   elif n=='os_session_admitted':ret(os)
   elif n=='os_large_umem':ret(SCRATCH + 0x17000)
+  elif n=='pvr_fw_heap_init':ret(1)
   elif n=='xTaskGetCurrentTaskHandle':ret(0x1234)
   elif n=='ucPortGetCoreID':ret(6)
   elif n=='a733_smp_counter':ret(state['time_us']*24)
