@@ -278,8 +278,8 @@ def exercises(board, epoch, mpremote, result, check):
         published = SCRIPT + b'# end\n'
         require(run(board, 'cat ' + source) == published, 'append or pipeline changed script bytes')
         result['script_sha256'] = digest(published)
-        require(run(board, 'no-such-command && echo skipped; echo continued') == b'continued\n',
-                'command ordering or short-circuit result')
+        require(run(board, 'no-such-command && echo skipped; echo continued | relay | cat') == b'continued\n',
+                'application pipeline or command short-circuit result')
         check('pipes, redirection, working directory and conditional execution', True)
         result['gc'] = collect_during_transfer(board, source)
         check('card Python script retains roots and concurrent radio relay makes progress', True)
