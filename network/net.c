@@ -109,7 +109,6 @@ static void flow_activate(struct net_sock *s)
 
 void net_arp_changed(struct net *n)
 {
-    n->arp_cache_until = 0;
     while (n->parked) {
         struct net_sock *s = n->parked;
         n->parked = s->flow_next;
@@ -297,22 +296,6 @@ void net_address_changed(struct net *n, uint32_t addr, uint32_t mask, uint32_t g
     n->addr = addr;
     n->mask = mask;
     n->gw = gw;
-    n->arp_cache_until = 0;
-}
-
-static int resolve_next_hop(struct net *n, uint32_t dst, uint8_t mac[6])
-{
-    if (n->arp_cache_until && n->now < n->arp_cache_until && n->arp_cache_dst == dst) {
-        memcpy(mac, n->arp_cache_mac, 6);
-        return 1;
-    }
-    int hop = net_lwip_next_hop(n, dst, mac);
-    if (hop == 1) {
-        n->arp_cache_dst = dst;
-        memcpy(n->arp_cache_mac, mac, 6);
-        n->arp_cache_until = n->now + 1000000u; /* Valid for one lwIP ARP timer period (1 s). */
-    }
-    return hop;
 }
 
 static uint16_t ipv4_csum20(const uint8_t *ip)
@@ -383,7 +366,7 @@ static long udp_frame(struct net *n, struct net_sock *s, uint8_t *f)
         if (!addr)
             addr = s->raddr, port = s->rport;
         uint8_t mac[6];
-        int hop = addr && port && len + IP + UDP <= n->dev->mtu ? resolve_next_hop(n, addr, mac) : -1;
+        int hop = addr && port && len + IP + UDP <= n->dev->mtu ? net_lwip_next_hop(n, addr, mac) : -1;
         if (hop == 0)
             return -1;
         if (hop < 0) {
@@ -463,7 +446,7 @@ static long flow_frame(struct net *n, struct net_sock *s, uint8_t *f, uint64_t n
         uint32_t src, dst;
         uint8_t mac[6];
         stcp_addresses(s->c, &src, &dst);
-        int hop = resolve_next_hop(n, dst, mac);
+        int hop = net_lwip_next_hop(n, dst, mac);
         if (hop <= 0) {
             n->stats.unroutable += hop < 0;
             return -1; /* TCP's own retransmissions bring the flow back; each attempt asks ARP again. */
@@ -599,11 +582,8 @@ void net_rx(struct net *n, const uint8_t *f, size_t len, uint64_t now)
         return;
     n->stats.to_lwip++;
     net_lwip_input(n, f, len);
-    if (type == 0x0806) {
-        n->arp_cache_until = 0;
-        if (n->parked)
-            net_arp_changed(n);
-    }
+    if (type == 0x0806 && n->parked)
+        net_arp_changed(n);
 }
 
 void net_rx_end(struct net *n, uint64_t now)

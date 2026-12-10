@@ -249,7 +249,6 @@ struct stcp_stack {
     struct stcp_env env;
     struct stcp_params p;
     struct stcp_conn **table;
-    struct stcp_conn *last_conn; /* 1-entry MRU cache for table_find; cleared on removal. */
     uint32_t table_size, conn_count;
     struct stcp_conn *all;
     struct stcp_conn *pend_head, *pend_tail;
