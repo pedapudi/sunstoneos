@@ -256,6 +256,8 @@ int aic8800_transport_finish_security(struct aic8800_sdio_transport *);
  * it advances and must yield when it does not.
  */
 void aic8800_transport_poll(struct aic8800_sdio_transport *);
+/* The owner woke for the radio's interrupt with no request in flight: read the card's interrupt before the pass. */
+void aic8800_transport_card_interrupt(struct aic8800_sdio_transport *);
 /* Sole-owner event planning. Deadlines retain the declared command-credit and
  * IOREADY cadence and settling intervals; a data frame refused for credit waits
  * for a received record or one bus frame time; an empty receive status waits for

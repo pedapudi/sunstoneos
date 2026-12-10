@@ -369,6 +369,7 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
         r->flow.last_wait_reason=(uint8_t)reason;
         if(running-blocked>r->flow.wait_max){r->flow.wait_max=running-blocked;r->flow.wait_reason=(uint8_t)reason;}
         if(irq&&irq>=blocked&&irq<=running){
+            if(!request)aic8800_transport_card_interrupt(&r->session.transport);
             *(request?&r->waits.card:&r->waits.idle)+=irq-blocked;r->waits.sched+=running-irq;++r->waits.irq_wakes;
         }else{r->waits.other+=running-blocked;++r->waits.other_wakes;}
         return woke?1:-1;

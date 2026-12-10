@@ -1136,6 +1136,11 @@ static int consume_receive(struct aic8800_sdio_transport *t,const void *owner)
 }
 
 void aic8800_transport_poll(struct aic8800_sdio_transport *t){poll_receive(t,NULL);}
+void aic8800_transport_card_interrupt(struct aic8800_sdio_transport *t)
+{
+    if (t && t->initialized && !t->pending && t->card->host->events && !t->card->host->sdio_pending &&
+        t->card->host->state == SUNXI_SDIO_READY) sunxi_sdio_poll(t->card->host);
+}
 int aic8800_transport_consume(struct aic8800_sdio_transport *t){return consume_receive(t,NULL);}
 void aic8800_transport_poll_receive(struct aic8800_sdio_transport *t,const void *owner)
 {if(owner)poll_receive(t,owner);}
