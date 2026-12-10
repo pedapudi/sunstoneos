@@ -234,8 +234,9 @@ The coordinator's live command is `tools/check-a733-board-supervised.py` with
 `--supervised-manual-reconnect`. Its bounded capture remains separate from offline
 preparation and file decoding. Native frame receipt establishes only the
 selected operation: selection two reports USB0/provider service; selection three
-also requires the verified TCP response; selections zero and one require the
-copied sector. Independent watchdog behavior is not part of this experiment.
+also requires the verified TCP response, which no longer arrives: that exchange
+ran on the removed FreeRTOS+TCP service ([board radio](board-radio.md)).
+Selections zero and one require the copied sector. Independent watchdog behavior is not part of this experiment.
 
 The software-only supervised checkpoint is retained under
 `~/.cache/sunstoneos/evidence/board-supervised-20261017/batch1/`. The complete

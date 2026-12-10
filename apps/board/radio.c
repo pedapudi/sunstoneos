@@ -1216,7 +1216,8 @@ static int task_receive(struct board_radio *r,struct sunstone_net_reply *y)
         const unsigned done=atomic_load_explicit(&r->net_done,memory_order_acquire);
         if(done>>8!=r->net_number){if(!late)return 0;r->net_posted=0;y->result=SUNSTONE_NET_TIMEOUT;return 1;}
         r->net_posted=0;y->result=(enum sunstone_net_result)((done&255u)-1u);
-        if(q->operation==SUNSTONE_NET_RESOLVE){if(y->result==SUNSTONE_NET_OK)network_order(r->net_answer,y->address);return 1;}
+        /* The client's reply holds the only copy of the resolved address; the owner keeps none. */
+        if(q->operation==SUNSTONE_NET_RESOLVE){if(y->result==SUNSTONE_NET_OK)network_order(r->net_answer,y->address);r->net_answer=0;return 1;}
         if(q->operation==SUNSTONE_NET_CLOSE||y->result!=SUNSTONE_NET_OK)return 1;
         uint8_t *tx,*rx;struct ss_shared *sh=net_sock_shared(r->net_socket,&tx,&rx);
         ss_sock_attach(&r->net_sock,sh,tx,rx,client_kernel_call,r);r->net_open=1;

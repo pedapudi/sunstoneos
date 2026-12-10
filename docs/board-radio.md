@@ -1,7 +1,8 @@
 # Native board radio application
 
 The board radio application connects the native platform, firmware session,
-CE entropy reservoir, WPA2 supplicant and IPv4 socket service. Physical operation
+CE entropy reservoir, WPA2 supplicant and the network task
+([network-task.md](network-task.md)), which runs in the radio owner. Physical operation
 and source entropy quality remain unqualified. This document assumes familiarity
 with FreeRTOS task ownership and the existing radio session.
 
@@ -13,7 +14,7 @@ clock registry or module power writer.
 
 The supplied immutable profile retains pinned firmware spans, RF/channel
 authority, an observed WPA2 target, its RSN information, the PMK, IPv4 settings
-and configured socket client tasks. Beacon and entropy records must match their
+and the configured client task. Beacon and entropy records must match their
 consumers. Numeric records identify external authority; the application does
 not establish that authority. Missing SID access or entropy qualification
 refuses construction.
@@ -24,10 +25,13 @@ read-only range `0x43010000..0x43100000`. Boot authority must establish those
 mappings and exclude uploads, DMA and remote writers throughout the lifetime.
 The existing firmware engine verifies the pinned artifact lengths and hashes.
 
-The startup profile occupies 1,872 bytes. Outgoing TCP uses runtime version 3
-or supervised upload version 4, which converts to runtime version 3 after
-authentication. The bounded listener uses runtime version 5 or supervised upload
-version 6, which converts to runtime version 5. Other versions are refused. The appended
+The startup profile occupies 1,872 bytes. A full station uses runtime version 3
+or 5, or supervised upload version 4 or 6, which converts to runtime version 3 or
+5 after authentication; the scanning station uses version 7. Other versions are
+refused. The full station's TCP client and listener exchanges ran on the
+FreeRTOS+TCP socket service, which was removed on 2026-12-09, so a full station
+now has no client exchange: its client fails the session once the station is
+online. The appended
 network fields preserve every preceding field offset, including the checked
 response length at byte 1,336 and response data at byte 1,596.
 
@@ -73,7 +77,7 @@ It waits for a completed entropy refill, submits the observed WPA2 target,
 attaches security after the real association indication and activates the actual
 IPv4 stack after the supplicant authorizes the controlled port. Startup,
 association and security retain fixed deadlines. Transient transport activity
-defers attachment before consuming supplicant or socket-service storage.
+defers attachment before consuming supplicant or network storage.
 
 Within one iteration, `board_radio_poll` repeats complete session polls while
 the SDIO controller, transport, platform or session reports progress. It stops
@@ -89,30 +93,11 @@ dispatcher event and one diagnostic record. The application retains the latest
 copies and counts; this prevents station-event backpressure from blocking
 startup.
 
-When the session reports a clean link loss, the owner calls
-`a733_radio_session_recover` with the profile's target and WPA2 credentials. The
-recovery deadline is the association and security timeouts plus, with DHCP, the
-address acquisition timeout, capped by the runtime lease. If recovery cannot be
-admitted within the association and security timeouts after the loss is first
-reported, the owner retains the radio. The profile names one access point, so
-the board recovers onto that access point; the session can also admit another
-access point of the same network when a caller supplies its target.
+A link loss fails the session; the owner does not reassociate.
 
-A link loss during an exchange does not end it. While the link is down, the socket
-service holds each pending request until the port returns or the request's own
-timeout passes. A SEND or RECEIVE that times out reports the bytes it still
-moved, and repeating it moves no byte twice. Both the outgoing client and the
-listener therefore repeat a timed-out SEND or RECEIVE of their exchange until
-the absolute client deadline. The same TCP connection continues after recovery
-when the address is unchanged, because the pinned stack's network-down
-processing clears ARP but leaves sockets open. Every other non-OK reply,
-including a CONNECT or ACCEPT timeout, still ends the exchange.
-No host check covers this retry. Physical loss timing and TCP retransmission across a real recovery
-remain unqualified.
-
-Application tasks submit requests and receive results through the existing
-bounded copied socket queues. Network publication uses a release/acquire flag
-so clients cannot inspect partially initialized socket state. Entropy failure
+The client task submits each request to the owner and is woken with its result.
+The network task exists only in the event-driven owner (`SUNSTONE_A733_RADIO_IRQ`,
+the OS image); the board image refuses the address stage. Entropy failure
 closes admission before another radio iteration and retains the actual session.
 Client, session and external board failures set the shared watchdog revocation
 bit before publishing application failure. Failed owner iterations call only
@@ -160,14 +145,6 @@ atomic lock. The watchdog supervisor receives no feed permission on contention,
 missing progress or application fault. It must require a strictly increasing
 count and enforce the immutable board session cap before each reload.
 
-The outgoing client task executes one TCP exchange through copied requests:
-open, connect, send, receive the supplied expected bytes and close. Partial sends
-and receives preserve their offsets, including bytes reported by a timed-out
-request that the client repeats. One absolute client deadline bounds the
-entire exchange, including queue contention; individual socket requests also
-retain their existing fixed tick deadlines. Failure closes application admission
-and leaves outstanding sockets and replies retained for owner fault handling.
-
 The focused check executes application coordination and the changed session
 busy admission with explicit lower-worker observations. It does not replay
 existing firmware, association, security or network suites. Native compilation
@@ -179,8 +156,14 @@ executables and compiled the application, session, transport, entropy adapter
 and platform for AArch64. The profile cases use actual SHA-256 and refuse a
 changed digest, mismatched chip ID, missing qualification evidence, health
 reconfiguration and overlapping firmware spans. Coordinator cases exercise
-partial TCP sends/receives, current deadline publication, shared recovery-latch
-refusal and metadata-only owner polling after fault. The session case proves
+current deadline publication and metadata-only owner polling after fault.
+
+`checks/board-radio.py` builds the application twice. Without
+`SUNSTONE_A733_RADIO_IRQ` it checks that the address stage is refused. With it,
+a fake network task at `network/net.h`, over the real socket rings
+(`network/sockring.c`), serves the address stage (the resolve, then the park of
+the network), the HTTP data stage and the local exchange, including a frame
+stream that fills the transmit ring. The session case proves
 that a busy transport leaves supplicant storage fresh before later attachment.
 
 Inputs, artifacts, tool identity and logs are preserved under
@@ -208,8 +191,9 @@ DNS traffic and physical radio operation require separate network and board
 evidence. Recorded software results are in
 [board-radio.jsonl](evidence/board-radio.jsonl).
 
-The combined supervised board image links the actual DHCP/DNS implementation.
-Its linked DNS source uses the native IP-task bind and close helpers. The
+On 2026-10-17, with FreeRTOS+TCP, the combined supervised board image linked
+that stack's DHCP/DNS implementation, whose DNS source used the native IP-task
+bind and close helpers. The
 board's local string header declares the five runtime string functions required
 by DNS. All 157 linked objects and 403 compiler dependencies are preserved under
 `~/.cache/sunstoneos/evidence/board-addressing-20261017/central/`.
@@ -218,34 +202,3 @@ The image SHA-256 is
 The link establishes native composition. It supplies no physical radio evidence;
 bounded DNS timing also remains unqualified as recorded in
 [the network evidence](history/radio-network-freertos-tcp.md).
-
-## An admitted listener verifies one copied application exchange
-
-The listener profile preserves the 1,872-byte profile and 592-byte board session.
-It uses the existing radio workloads and their private boot admission. The
-session still authenticates the complete profile size, retained span and SHA-256
-digest before the application copies it. Runtime version 5 and uploaded version 6
-require `uint16_t tcp_mode` at byte 1,338 to equal one. Older versions require
-that field to be zero. The three reserved network bytes remain zero.
-
-For listener mode, `peer_port` is the local IPv4 listening port and must be
-nonzero. `peer_address` is the exact admitted remote IPv4 address; zero is refused.
-The caller's copied `request` and expected `response` each contain one through
-256 bytes. The remote client connects, reads the complete request and sends the
-expected response. The board does not accept arbitrary commands or additional
-connections.
-
-The existing application task opens the local socket, listens, accepts one peer,
-sends the request and verifies the response. Partial send and receive offsets
-remain private to that task. It closes the accepted child and then the listener.
-Only both actual socket-disposal receipts permit terminal USB success. A wrong
-peer, late acceptance or address loss starts bounded cleanup while authority
-remains valid. Failure is published after that attempt; loss of overall authority
-or deadline retains unresolved resources and uses the existing recovery policy.
-
-The existing launcher and capture protocol keep their wire layouts. Preparation
-accepts the authenticated listener profile. Copied USB results retain its digest,
-epoch and generation. Host decoding labels the listener mode and requires the
-native terminal state and expected verified-byte count. Stack send acceptance,
-radio bus completion and socket disposal do not prove TCP serial or RF drain.
-No physical station, entropy, power or recovery admission is relaxed.
