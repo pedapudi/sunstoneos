@@ -326,8 +326,11 @@ enum ss_npu_register_refusal {
     SS_NPU_REGISTER_SEALED, SS_NPU_REGISTER_MEMORY
 };
 int ss_npu_register_refusal(void);
-/* After the final run, repeat until 1 (slot closed), or a negative failure.
- * Successful CLOSE is terminal for this session. */
+/* After the final run, repeat until 1 (slot closed and the NPU stopped locally: clocks gated, resets asserted), or a
+ * negative failure. In a session without a queue (sunstone_npu_queue.h) a later ss_npu_run starts the NPU again and runs;
+ * the registered graphs stay registered and the slot keeps its loaded graph. The restart takes the first start's thermal
+ * admission: a run it refuses returns -2 and leaves the NPU closed. A registration or a model description after CLOSE
+ * needs no restart and leaves the NPU closed. The application closes before ss_finish. */
 int ss_npu_close(void);
 /* Optional diagnostic observer, registered once before scheduling. Callbacks
  * run on the serialized EL1 worker, never block and access ordinary memory

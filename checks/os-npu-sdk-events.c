@@ -35,6 +35,9 @@ int os_npu_register(const void *model,size_t bytes,unsigned *entry){(void)model;
 int os_npu_submit(uint64_t timeout)
 {assert(timeout==100);++submits;memcpy(tensor_output,tensor_input,4);return 1;}
 int os_npu_close(void){closed=1;return 1;}
+/* After CLOSE and the stop, a run starts the NPU again; the slot keeps its loaded graph (ready stays). */
+static unsigned reopens;
+int os_npu_reopen(void){assert(closed);closed=0;++reopens;return 1;}
 int board_live(void *v){assert(!v);return 1;}
 /* A supervised session: the lifetime the NPU service reads (apps/os/lifetime.c, apps/os/sealed.c); it reports no
  * resident progress. */
@@ -70,6 +73,15 @@ uint32_t ulTaskGenericNotifyTake(UBaseType_t index,BaseType_t clear,TickType_t w
     } else if(waits==4) {
         assert(ss_npu_run(0,input,4,output,4,100)==1&&!memcmp(input,output,4));
         assert(ss_npu_close()==0);
+    } else if(waits==5) {
+        /* Closed and stopped; the owner serves the mailbox until the application retires it, so a run starts the NPU again. */
+        assert(ss_npu_close()==1&&closed&&!reopens);
+        memset(output,0,4);assert(ss_npu_run(0,input,4,output,4,100)==0);
+    } else if(waits==6) {
+        assert(ss_npu_run(0,input,4,output,4,100)==1&&!memcmp(input,output,4)&&reopens==1&&!closed);
+        assert(ss_npu_close()==0);
+    } else if(waits==7) {
+        assert(ss_npu_close()==1&&closed&&ss_npu_service_retire()==1);
     } else assert(0);
     application(0);
     return 1;
@@ -102,7 +114,8 @@ int main(void)
     assert(sdk_run(1,input,4,output,4,100)==0&&loads==2&&submits==3);
     assert(sdk_run(0,input,3,output,4,100)==0&&loads==2&&submits==3);
     if(!setjmp(ended))os_npu_client_task(NULL);
-    assert(waits==4&&progresses==6&&notifications==3&&loads==2&&submits==4);
+    /* One progress for each pass of the owner's loop; one notification for each request: the description, run, close, run, close and the retirement. */
+    assert(waits==7&&progresses==9&&notifications==6&&loads==2&&submits==5&&reopens==1);
     assert(ss_npu_close()==1&&os_npu_complete());
-    puts("PASS SDK READY-model reuse, a description served by the owner with the plans unreadable to the application, owner indefinite wait, health wake, request wake and close");
+    puts("PASS SDK READY-model reuse, a description served by the owner with the plans unreadable to the application, owner indefinite wait, health wake, request wake, close, a run after close that restarts with the graph kept, and retirement");
 }

@@ -6,6 +6,7 @@
 #define NPU_IRQ_PRIORITY 0xd8u
 #define NPU_IRQ_HANDLER os_npu_irq
 #define NPU_IRQ_EXTERNAL_BIND os_npu_irq_bind
+#define NPU_IRQ_RESTART os_npu_irq_restart
 /* The ring's producer submits from EL0 on this core, so the interrupt gives no idle hint under it. */
 #define NPU_IRQ_IDLE_HINT 0u
 /* The route table holds the Secure-view priority; bind reads the Nonsecure view. */

@@ -17,6 +17,15 @@
  *     answered while the controller is still booting.
  *  21 the bootstrap needs 30 ms, longer than the LOAD: the LOAD completes
  *     while the controller boots and SUBMIT is held until it is ready.
+ *  34 CYCLES (20) cycles of a start, SUBMIT, CLOSE and local stop: after each
+ *     stop the client reopens (os_npu_reopen), the bootstrap restarts the
+ *     startup, the interrupt and the parked worker, and the slot runs its
+ *     graph again; odd cycles LOAD it again, even ones keep it. Every cycle
+ *     restores the state the first start had. With RESTART_COLD the thermal
+ *     readings are withheld before cycle 2: that reopen is refused and the NPU
+ *     stays stopped until they return. RESTART_IRQ_REFUSE and
+ *     RESTART_STARTUP_RETAIN make the interrupt's or the startup's restart fail:
+ *     the reopen fails with a record and no job runs.
  */
 #include "host_rtos.h"
 #include "os.h"
@@ -153,6 +162,10 @@ static size_t requirements_of(const struct npu_runtime_model *models, unsigned c
     return reserve_with(models, count, slots, SIZE_MAX / 4, &bytes, (struct npu_runtime_bounds){0}) == NPU_DECLARATION_OK ? bytes : 0;
 }
 static unsigned long_run; /* case 26: many jobs through one session, which sets no job count */
+/* Case 34: the cycles asked for and completed, the cold refusals seen, and the results of a failed reopen. */
+static unsigned restart_cycles, restart_done, restart_cold_refused, restart_failed;
+static int restart_reopen_result = 1;
+static void restart_client(void);
 static unsigned long_jobs_done;
 static unsigned fault_case; /* case 25: descriptors aimed at unmapped addresses; each such job must fail alone and the NPU recover */
 static unsigned gic_defer_left;
@@ -302,23 +315,45 @@ static int irq_rearm(void *cookie)
     }
     return 1;
 }
-static int irq_stop(void *cookie) { assert(cookie == runtime_of_model && model.masked); return 1; }
+static unsigned irq_stops, irq_restarts;
+static int irq_stop(void *cookie) { assert(cookie == runtime_of_model && model.masked); ++irq_stops; return 1; }
+/* The interrupt's restart (case 34): the source stopped and masked, nothing latched. */
+int os_npu_irq_restart(void *cookie)
+{
+    assert(cookie == runtime_of_model && model.masked && !model.latched && !model.running);
+    if (getenv("RESTART_IRQ_REFUSE")) return -1;
+    ++irq_restarts; return 1;
+}
 static const struct npu_service_irq_ops irq_ops = {irq_mask, irq_rearm, irq_stop};
 
 /* The startup sequencer: the register window opens when the step reports ready. */
 int a733_npu_startup_prepared(struct a733_npu_startup *s) { return s == &npu.device->startup; }
 enum a733_npu_platform_result a733_npu_startup_step(struct a733_npu_startup *s)
 {
-    assert(s == &npu.device->startup);
+    assert(s == &npu.device->startup && s->stage != A733_NPU_STARTUP_STOPPED);
+    s->stage = A733_NPU_STARTUP_READY;
     atomic_store_explicit(&s->window_open, 1, memory_order_release);
     return A733_NPU_PLATFORM_READY;
 }
+/* The stop closes the window with the NPU idle and its source stopped; it may run once for each start. */
+static unsigned startup_stops, startup_restarts, startup_retained;
 enum a733_npu_platform_result a733_npu_startup_stop(struct a733_npu_startup *s)
 {
-    assert(s == &npu.device->startup);
+    assert(s == &npu.device->startup && s->stage == A733_NPU_STARTUP_READY && !model.running);
+    assert(atomic_load(&npu.signals.irq_stopped) && atomic_load(&npu.signals.runtime_parked));
+    s->stage = A733_NPU_STARTUP_STOPPED; ++startup_stops;
     atomic_store_explicit(&s->window_open, 0, memory_order_release);
     return A733_NPU_PLATFORM_READY;
 }
+/* The restart (case 34): from STOPPED only, by the bootstrap. It takes one PENDING step, as the settle wait does. */
+enum a733_npu_platform_result a733_npu_startup_restart(struct a733_npu_startup *s)
+{
+    assert(s == &npu.device->startup && s->stage == A733_NPU_STARTUP_STOPPED && xTaskGetCurrentTaskHandle() == npu.bootstrap);
+    if (getenv("RESTART_STARTUP_RETAIN")) return A733_NPU_PLATFORM_RETAINED;
+    ++startup_restarts; s->stage = A733_NPU_STARTUP_SETTLE; s->wait_until = host_time_us() + 100;
+    return A733_NPU_PLATFORM_PENDING;
+}
+void a733_npu_startup_retain(struct a733_npu_startup *s) { assert(s == &npu.device->startup); ++startup_retained; }
 int a733_npu_startup_bind_task(struct a733_npu_startup *s, TaskHandle_t task) { s->task = task; return 1; }
 
 uint32_t a733_npu_startup_wait_ticks(struct a733_npu_startup *s) { (void)s; abort(); }
@@ -665,6 +700,12 @@ static void client(void *unused)
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(25));
     }
     result_open = 1; state_after_open = npu.device->runtime.service.controller.state; time_open = host_time_us();
+    if (restart_cycles) {
+        restart_client();
+        result_load = result_submit = result_close = 1;
+        finished = 1;
+        vTaskSuspend(NULL);
+    }
     if (input_directory) {
         client_all();
         result_load = result_submit = 1;
@@ -705,6 +746,42 @@ static void client(void *unused)
     while (!os_npu_stopped()) (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(25));
     finished = 1;
     vTaskSuspend(NULL);
+}
+/* Case 34: CYCLES starts, each with a SUBMIT of graph 0, a CLOSE and the local stop; every cycle after the first reopens. */
+static void write_inputs(void)
+{
+    for (unsigned i = 0; i < os_npu_input_count; ++i) {
+        struct npu_runtime_tensor t;
+        assert(os_npu_tensor(NBG_INPUT, i, &t) == 1 && t.bytes == os_npu_inputs[i].bytes);
+        memcpy(t.data, os_npu_inputs[i].data, t.bytes);
+    }
+}
+static void restart_client(void)
+{
+    const struct npu_runtime *rt = &npu.device->runtime;
+    for (unsigned cycle = 0; cycle < restart_cycles; ++cycle) {
+        if (cycle) {
+            /* Stopped: nothing may run, and the state of the first start is back except the slot's graph. */
+            assert(os_npu_stopped() && rt->slot[0].state == NPU_RUNTIME_CLOSED && os_npu_submit(1000000) == 0);
+            if (cycle == 2 && getenv("RESTART_COLD")) {
+                os_npu_thermal(0, 0, npu.end, host_time_us());           /* readings withheld: neither ALLOW nor STOP */
+                assert(os_npu_reopen() == 0 && os_npu_stopped() && !npu.opened);
+                ++restart_cold_refused;
+                os_npu_thermal(1, 0, npu.end, host_time_us());
+            }
+            const int r = os_npu_reopen();
+            if (r != 1) { restart_reopen_result = r; restart_failed = 1; return; }
+            assert(npu.opened && !os_npu_stopped() && rt->service.controller.state != A733_NPU_CLOSED);
+            /* The slot took back the graph it closed with. */
+            assert(rt->slot[0].state == NPU_RUNTIME_READY && rt->slot[0].model == 0);
+        }
+        if (!cycle || (cycle & 1)) assert(os_npu_load(0) == 1);
+        write_inputs();
+        assert(os_npu_submit(1000000) == 1);
+        assert(os_npu_close() == 1);
+        while (!os_npu_stopped()) (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(25));
+        restart_done = cycle + 1;
+    }
 }
 /* CRC-32 of the canary pattern (apps/os/npu.c): word i is i * 0x9e3779b1 xor 0xc0ffee11, 1 MiB in all. */
 static uint32_t pattern_crc(void)
@@ -749,6 +826,31 @@ static void verify(void *unused)
                (unsigned long long)npu.device->runtime.counters.faulted_jobs, pattern_crc(), canary_now(),
                npu.device->runtime.service.runtime ? npu.device->runtime.service.runtime->marks : 0);
         fflush(stdout);
+        return;
+    }
+    if (restart_cycles) {
+        const struct npu_runtime *rt = &npu.device->runtime;
+        printf("restart: %u of %u cycles, starts %llu stops %llu, startup restarts %u stops %u, irq restarts %u stops %u, triggers %u, "
+               "completions %u, cold refusals %u, reopen %d, retained %u, failures %u site %#x\n",
+               restart_done, restart_cycles, (unsigned long long)starts, (unsigned long long)stops, startup_restarts, startup_stops,
+               irq_restarts, irq_stops, model.triggers, (unsigned)npu_service_irq_completions(&rt->service), restart_cold_refused,
+               restart_reopen_result, startup_retained, board_failures, first_site);
+        fflush(stdout);
+        if (restart_failed) {
+            /* A failed restart is a recorded failure of the lifetime: no job ran after the last stop and nothing was resumed. */
+            assert(restart_reopen_result < 0 && board_failures && atomic_load(&os_npu_first_failure.ready));
+            assert(restart_done == 1 && model.triggers == 2 && !irq_restarts);
+            puts("PASS a refused restart fails the lifetime with its record and runs nothing");
+            return;
+        }
+        assert(finished && live_value && !board_failures && !atomic_load(&os_npu_first_failure.ready));
+        assert(restart_done == restart_cycles && starts == restart_cycles && stops == restart_cycles);
+        assert(startup_restarts == restart_cycles - 1 && startup_stops == restart_cycles && !startup_retained);
+        assert(irq_restarts == restart_cycles - 1 && rt->restarts == restart_cycles - 1);
+        /* Each start runs the bootstrap command and the job: two triggers and two completions a cycle. */
+        assert(model.triggers == 2 * restart_cycles && npu_service_irq_completions(&rt->service) == 2 * restart_cycles);
+        assert(!getenv("RESTART_COLD") || restart_cold_refused == 1);
+        printf("PASS %u cycles of start, SUBMIT, CLOSE and local stop restore the first start's state each time\n", restart_cycles);
         return;
     }
     if (long_run) {
@@ -978,7 +1080,8 @@ int main(int argc, char **argv)
         printf("declarations: one slot %zu bytes, four slots %zu bytes; every refusal names its resource\n", one, many);
         return 0;
     }
-    assert(mode == 20 || mode == 21 || mode == 26 || mode == 27 || mode == 28 || mode == 30 || mode == 33 || ((mode == 22 || mode == 25) && argc == 3));
+    if (mode == 34) restart_cycles = (unsigned)strtoul(getenv("CYCLES") ? getenv("CYCLES") : "20", NULL, 0);
+    assert(mode == 20 || mode == 21 || mode == 26 || mode == 27 || mode == 28 || mode == 30 || mode == 33 || mode == 34 || ((mode == 22 || mode == 25) && argc == 3));
     if (argc == 3) input_directory = argv[2];
     if (mode == 21) bootstrap_us = 30000;
     if (mode == 26) { long_run = (unsigned)strtoul(getenv("LONG_JOBS") ? getenv("LONG_JOBS") : "120000", NULL, 0); job_us = 3; }
@@ -1177,6 +1280,14 @@ int main(int argc, char **argv)
     if (mode == 33) assert(npu_runtime_bind_resident(&npu.device->runtime, &npu.device->startup, npu.client, 4, 1));
     else assert(npu_runtime_bind(&npu.device->runtime, &npu.device->startup, clients, 4, 1));
     assert(npu_runtime_bind_irq(&npu.device->runtime, &irq_ops, &npu.device->runtime, 1, 0));
+    if (mode == 34) {
+        /* The startup's providers that the restart's lifetime reads (npu_runtime_restart_poll), as the image binds them. */
+        static struct a733_clock_leases clocks; static struct a733_platform_locks locks;
+        npu.device->startup.providers.counter = &providers.shared.counter;
+        npu.device->startup.providers.clocks = &clocks; npu.device->startup.providers.locks = &locks;
+        npu.device->startup.config.deadline_us = npu.end;
+        assert(npu_runtime_restart_enable(&npu.device->runtime, os_npu_irq_restart));
+    }
     npu.initial_deadline = 1000000;
     atomic_init(&npu.gate, npu.initial_deadline << 3);
     npu.started = 1; npu.attempted = 1;
