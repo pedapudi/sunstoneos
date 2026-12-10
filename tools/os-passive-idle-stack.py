@@ -66,8 +66,9 @@ def run(path, verify):
         elf = ELFFile(source)
         symbols = elf.get_section_by_name('.symtab')
         values = {name: image_symbol(symbols, name)['st_value'] for name in
-                  ('__tdata_start', '__tbss_end', '__tls_align', 'os_task_stack_alignment')}
+                  ('__tdata_start', '__tbss_end', '__tls_align', 'os_task_stack_alignment', 'os_task_stack_check_bytes')}
         alignment = values['os_task_stack_alignment']
+        stack_check = values['os_task_stack_check_bytes']
         tls = values['__tbss_end'] - values['__tdata_start']
         tls_alignment = max(alignment, values['__tls_align'])
         if alignment != 16 or tls < 0 or tls_alignment & (tls_alignment - 1):
@@ -78,7 +79,7 @@ def run(path, verify):
         # to tls_alignment - alignment bytes after rounding the template.
         tls_reservation = (2 * tls_alignment - alignment +
                            (tls + alignment - 1) // alignment * alignment) if tls else 0
-        total = results['bytes'] + context + alignment + tls_reservation
+        total = results['bytes'] + context + alignment + tls_reservation + stack_check
         size = (total + alignment - 1) // alignment * alignment
 
         symbol = image_symbol(symbols, 'os_passive_idle_stack_bytes')
@@ -102,6 +103,7 @@ def run(path, verify):
         'call_path': results['path'],
         'context_bytes': context,
         'stack_alignment_bytes': alignment,
+        'stack_check_bytes': stack_check,
         'tls_reservation_bytes': tls_reservation,
     }
 
