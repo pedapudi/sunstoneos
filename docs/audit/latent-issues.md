@@ -108,7 +108,7 @@ cheaper than fixing the entries one at a time.
 | cpu-startup-1 | Low | ROM-return recovery reads a loop bound from memory EL1 can overwrite |
 | cpu-startup-5 | Low | Monitor cleanup restores SPI enables but never clears SPIs enabled during the run |
 | clock-power-pins-1 | Low | TWI11 camera bus shares the PMIC's I2C lock |
-| clock-power-pins-7, x-concurrency-3 | Low | Counter clock faults permanently after 256 contended lock attempts |
+| clock-power-pins-7, x-concurrency-3 | Low | Resolved. The counter clock uses per-core regression checks and has no shared lock. |
 | bluetooth-8 | Low | An AT+BAC from the headset during an open audio link faults the SCO object |
 | audio-4 | Low | Finite TX with three or more periods fails if only two are committed before START |
 | audio-12 | Low | Cancelling a never-started I2S stream briefly enables the bit and frame clocks |
@@ -1314,41 +1314,18 @@ that needs a separate change.
 **Review corrections.** The original claims of NPU and GPU impact and of a
 required power cycle were dropped.
 
-### clock-power-pins-7 and x-concurrency-3: counter clock faults after 256 contended attempts
+### clock-power-pins-7 and x-concurrency-3: per-core counter checks resolve contention
 
-**Symptom.** If one caller loses 256 consecutive lock attempts, the shared
-counter clock latches a permanent fault and every client that uses it
-retains.
+The counter provider uses the A733 system counter for absolute microseconds.
+Each core checks for backward readings against its own sample history. The
+provider no longer takes a shared lock while reading the counter.
+[Counter provider](../dma-startup.md#one-counter-clock-serves-admission-and-register-locks)
 
-**Root cause.** `a733_counter_clock_now` masks interrupts and spins on a CAS
-for at most 256 attempts with a `yield` hint, then sets `failed`
-([counter_clock.c:20-42](../../platform/a733/counter_clock.c#L20)). The
-header documents permanent faulting on bounded-lock failure. The bound counts
-attempts, not time; A76 cores spin faster than A55 cores, and the LL/SC
-exclusive monitor is not fair. Running out of attempts is not evidence that
-the time source is wrong.
-
-**Failure scenario.** At this commit every image that links this clock either
-runs one core or runs only a few provider tasks separated by tick delays, so
-the failure is latent. It becomes reachable when an image with several busy
-pollers on different cores links the clock.
-
-**Fix.** Keep the serialized sample history, which
-[docs/dma-startup.md](../dma-startup.md) relies on to detect cross-core
-counter regressions, and bound the wait by elapsed counter ticks (tens of
-microseconds) instead of attempts; a fair ticket lock is optional. Place
-`last_ticks` on a different cache line from the lock word. Update the header
-and the document. A lock-free design is acceptable only if it still detects
-cross-core regression, for example by re-reading the counter after an ISB when
-a newer published value is seen.
-
-**Verification.** A host pthread stress test with 8 to 16 threads and an
-injected holder delay never latches `failed` on monotonic input and does latch
-on an injected backward value or frequency change.
-
-**Review corrections.** The original recommendation (lock-free with a
-per-core regression check) drops a documented guarantee and was replaced. The
-EL3-stall trigger and the camera example were not supported by the code.
+The [counter-skew application](../../apps/counter-skew/main.c) passed a cache
+line between every pair of the eight cores with release and acquire ordering.
+Across 2,799,972 comparisons, no receiving core read below the sender's earlier
+reading. The smallest margin was three ticks, or 125 ns at 24 MHz.
+[Board evidence](../evidence/counter-skew.jsonl)
 
 ### bluetooth-8: AT+BAC during an open audio link faults the SCO object
 

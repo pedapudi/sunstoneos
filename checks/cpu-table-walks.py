@@ -211,17 +211,27 @@ def measure(image_path, baseline):
     pages = {n: image.address(n) for n in ('a733_cached_el3_l1', 'a733_cached_el3_l2', 'a733_cached_el3_l3',
                                             'a733_cached_el1_l1', 'a733_cached_el1_l2')}
     extra = []
+    alias_targets = {0: pages['a733_cached_el1_l1'], 1: pages['a733_cached_el1_l2']}
     if 'a733_cached_table_alias_l3' in image.symbols:
         pages['a733_cached_table_alias_l3'] = image.address('a733_cached_table_alias_l3')
         extra.append(pages['a733_cached_table_alias_l3'])
-    if 'a733_cached_usb_el1_l3' in image.symbols:
-        with image_path.open('rb') as stream:
-            symbol = ELFFile(stream).get_section_by_name('.symtab').get_symbol_by_name('a733_cached_usb_el1_l3')[0]
-            size = int(symbol['st_size'])
-        assert size and not size % 4096
-        for i in range(size // 4096):
-            pages[f'usb_alias_l3_{i}'] = image.address('a733_cached_usb_el1_l3') + i * 4096
-            extra.append(pages[f'usb_alias_l3_{i}'])
+    with image_path.open('rb') as stream:
+        symbols = ELFFile(stream).get_section_by_name('.symtab')
+        for name in ('a733_cached_usb_el1_l3', 'a733_cached_el1_area_l2'):
+            matches = symbols.get_symbol_by_name(name)
+            if not matches:
+                continue
+            size = int(matches[0]['st_size'])
+            assert size and not size % 4096, name
+            count = size // 4096
+            # USB pages follow the base tables. Application image tables occupy the last alias entries.
+            first = 2 if name == 'a733_cached_usb_el1_l3' else 512 - count
+            for i in range(count):
+                address = image.address(name) + i * 4096
+                pages[f'{name}_{i}'] = address
+                extra.append(address)
+                assert first + i not in alias_targets
+                alias_targets[first + i] = address
     result = {'image': str(image_path), 'table_bytes': end - start,
               'table_addresses': {n: hex(a) for n, a in pages.items()},
               'publication_lines': (end - start + 63) // 64}
@@ -272,13 +282,12 @@ def measure(image_path, baseline):
     cases['el3-flush-precedes-descriptors-and-checksum-is-last'] = True
     if 'a733_cached_table_alias_l3' in pages:
         alias = pages['a733_cached_table_alias_l3']
-        targets = [root, level2, *[p for n, p in pages.items() if n.startswith('usb_alias_l3_')]]
         for i in range(512):
             d = m.read(alias + i * 8)
-            if i >= len(targets):
+            if i not in alias_targets:
                 assert d == 0, (i, hex(d))
             else:
-                assert d & 0x0000fffffffff000 == targets[i]
+                assert d & 0x0000fffffffff000 == alias_targets[i]
                 assert d & 3 == 3 and (d >> 2) & 7 == 1 and (d >> 6) & 3 == 0
                 assert (d >> 8) & 3 == 3 and (d >> 53) & 3 == 3
         assert m.read(level2 + 16 * 8) == 0, 'monitor identity view remains invalid'

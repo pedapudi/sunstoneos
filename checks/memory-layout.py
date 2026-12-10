@@ -138,6 +138,12 @@ def check_consumers(record):
     require(tuple(abi.WINDOW) == tuple(record['window']), 'application window of the ABI tool differs')
     slots = load_module('layout_boot_slots', ROOT / 'tools/boot-slots.py')
     require((slots.LOAD_BASE, slots.LOAD_LIMIT) == tuple(record['boot_slot_load']), 'boot-slot planner load range differs')
+    require((slots.AREA_BASE, slots.AREA_LIMIT) == tuple(record['app_area']), 'boot-slot planner area range differs')
+    loader = dict(re.findall(r'#define (LOAD_BASE|LOAD_LIMIT|AREA_BASE|AREA_LIMIT) UINT64_C\((0x[0-9a-f]+)\)',
+                             (ROOT / 'boot/a733/stage2/loader.c').read_text()))
+    require(len(loader) == 4 and (number(loader['LOAD_BASE']), number(loader['LOAD_LIMIT'])) == tuple(record['boot_slot_load'])
+            and (number(loader['AREA_BASE']), number(loader['AREA_LIMIT'])) == tuple(record['app_area']),
+            'stage-2 loader load or area range differs: %s' % loader)
     images = load_module('layout_board_images', ROOT / 'tools/board_images.py')
     require(tuple(images.RUNNER_DRAM) == tuple(record['runner_dram']), 'board image DRAM range differs')
     try:
@@ -169,8 +175,9 @@ def check_consumers(record):
         require(False, 'a half-formed request %r is accepted' % (bad,))
     require(host_records.parse_npu_pool('0x180000000:0x4000000') == (0x180000000, 0x4000000) and host_records.parse_npu_pool(None) == (0, 0),
             'the request text does not parse')
+    runner = (ROOT / 'tools/board_images.py').read_text()
     require('set_npu_pool_request' in (ROOT / 'apps/os/prepare.py').read_text() and
-            'npu_pool=records.parse_npu_pool' in (ROOT / 'tools/board_images.py').read_text(),
+            "pool = records.parse_npu_pool(getattr(args, 'npu_pool', None))" in runner and 'npu_pool=pool' in runner,
             'the session preparation does not set the request from its explicit argument')
     # What the run publishes: the list head and first page, the terminal walk's counters and the placement guard.
     import struct
