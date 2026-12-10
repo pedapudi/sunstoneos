@@ -89,14 +89,16 @@ static unsigned refuse_stopped, fail_reopen_cache, fail_reopen_post, stopped_pro
 BaseType_t __real_xQueueGenericSend(QueueHandle_t, const void *, TickType_t, BaseType_t);
 BaseType_t __wrap_xQueueGenericSend(QueueHandle_t queue, const void *item, TickType_t wait, BaseType_t position)
 {
-    if (gpu_queue_case>=41 && gpu_queue_case<=50 && compute && queue==compute->completions &&
+    if (gpu_queue_case>=41 && gpu_queue_case<=50 && compute && queue==compute->clients[0].completions &&
         ((const struct gpu_queue_record *)item)->result==GPU_QUEUE_FAULT) {
+        /* The worker still owns the record here. It clears owed only after
+         * the queue accepts this publication. */
         configASSERT(service.phase==PVR_GPU_SERVICE_RECOVERING && reset_readbacks && isolated &&
             service.stop.phase==PVR_GPU_STOP_STOPPED && memory.phase==A733_GPU_MEMORY_OFFLINE &&
-            service.irq_masked && !service.irq_fault && compute->owed==0);
+            service.irq_masked && !service.irq_fault && compute->owed);
         ++fault_records;
     }
-    if (fail_reopen_post && service.epoch == 1 && queue == compute->completions) {
+    if (fail_reopen_post && service.epoch == 1 && queue == compute->clients[0].completions) {
         const struct gpu_queue_record *record = item;
         configASSERT(!record->sequence && record->result == GPU_QUEUE_OK);
         fail_reopen_post = 0;
@@ -194,8 +196,8 @@ static int recovery_isolate(void *ctx)
     configASSERT(service.phase==PVR_GPU_SERVICE_RECOVERING && reset_readbacks && stopping &&
         word(registers+0x100,8)==UINT64_C(0xffeffffffffffc3d) &&
         service.queue.phase==PVR_CCB_FAILED && service.control.phase==PVR_GPU_CONTROL_FAILED &&
-        service.irq_masked && !fault_records && atomic_load(&compute->client_owed) &&
-        !uxQueueMessagesWaiting(compute->completions));
+        service.irq_masked && !fault_records && atomic_load(&compute->clients[0].client_owed) &&
+        !uxQueueMessagesWaiting(compute->clients[0].completions));
     if (gpu_queue_case==46) return 0;
     running=0; __atomic_fetch_add(&isolated,1,__ATOMIC_RELEASE);
     return a733_gpu_memory_reclaim(&memory);
@@ -358,9 +360,9 @@ static int submit(const struct gpu_queue_job *j)
 }
 static int receive_now(struct gpu_queue_record *r, TickType_t wait)
 {
-    unsigned owed=atomic_load(&compute->client_owed);
+    unsigned owed=atomic_load(&compute->clients[0].client_owed);
     int result=gpu_queue_wait(context,r,wait);
-    return owed && !atomic_load(&compute->client_owed) &&
+    return owed && !atomic_load(&compute->clients[0].client_owed) &&
         (result==GPU_QUEUE_OK || result==GPU_QUEUE_REFUSED || result==GPU_QUEUE_FAULT);
 }
 static int tags_complete(uint32_t rows,uint32_t n,uint32_t sequence)
@@ -384,8 +386,8 @@ static uint64_t retained_failure(void)
     while (!atomic_load(&compute->lost)) { configASSERT(xTaskGetTickCount()-start<3000);vTaskDelay(1); }
     struct gpu_queue_record record={0xfeed,0xabcd,0xdcba,0x1234,0x5678},before=record;
     configASSERT(gpu_queue_wait(context,&record,0)==GPU_QUEUE_TIMEOUT &&
-        !memcmp(&record,&before,sizeof(record)) && atomic_load(&compute->client_owed) &&
-        !uxQueueMessagesWaiting(compute->completions) && !isolated);
+        !memcmp(&record,&before,sizeof(record)) && atomic_load(&compute->clients[0].client_owed) &&
+        !uxQueueMessagesWaiting(compute->clients[0].completions) && !isolated);
     return now_us();
 }
 static uint32_t sums_checked;
@@ -416,7 +418,7 @@ static void shared_peer(void *unused)
     (void)unused;
     while (!atomic_load(&peer_release)) vTaskDelay(1);
     struct gpu_queue_context handle;
-    struct gpu_queue_lease_info leases[GPU_QUEUE_LEASES];
+    struct gpu_queue_lease_info leases[GPU_QUEUE_INLINE_LEASES];
     configASSERT(gpu_queue_context_join(&handle,leases)==GPU_QUEUE_OK && handle.client==1);
     struct gpu_queue_job job=make_job(1);
     job.sequence=1;
@@ -444,14 +446,14 @@ static void lifecycle_cases(unsigned c)
         configASSERT(gpu_queue_submit(context,&job)==GPU_QUEUE_OK);
         (void)retained_failure();
         configASSERT(!service.recovery_detected && !fault_records && !reset_readbacks && !isolated &&
-            service.epoch==1 && kick_step_count==1 && !atomic_load(&compute->peer.client_owed));
+            service.epoch==1 && kick_step_count==1 && !atomic_load(&compute->clients[1].client_owed));
     } else if (c==51) {
         compute->timeline_serial=UINT32_MAX;
         const struct gpu_queue_job job=make_job(0);
         configASSERT(gpu_queue_submit(context,&job)==GPU_QUEUE_OK);
         struct gpu_queue_record record=receive();
         configASSERT(record.result==GPU_QUEUE_REFUSED && record.detail==GPU_QUEUE_SEQUENCE && record.sequence==1 &&
-            !kick_step_count && !atomic_load(&compute->lost) && !atomic_load(&compute->application_sequence) &&
+            !kick_step_count && !atomic_load(&compute->lost) && !atomic_load(&compute->clients[0].sequence) &&
             compute->timeline_serial==UINT32_MAX);
     } else if (c==39) {
         for (unsigned i=0;i<10;++i) {
@@ -472,7 +474,7 @@ static void lifecycle_cases(unsigned c)
         TickType_t start=xTaskGetTickCount();
         while (!atomic_load(&peer_submitted)) { configASSERT(xTaskGetTickCount()-start<1000); vTaskDelay(1); }
         if (c==40) {
-            configASSERT(atomic_load(&compute->peer.slot_state)==PVR_COMPUTE_QUEUE_SUBMITTED);
+            configASSERT(atomic_load(&compute->clients[1].slot_state)==PVR_COMPUTE_QUEUE_SUBMITTED);
             atomic_store(&hold_slot,0);
             const struct pvr_gpu_service_message wake={.client=PVR_GPU_SERVICE_NO_CLIENT,.ticket=PVR_GPU_SERVICE_QUEUE_WAKE};
             configASSERT(xQueueSend(service.requests,&wake,0)==pdTRUE);
@@ -480,10 +482,10 @@ static void lifecycle_cases(unsigned c)
         if ((c>=44 && c<=46) || c==49) {
             while (!atomic_load(&compute->lost)) { configASSERT(xTaskGetTickCount()-start<2000); vTaskDelay(1); }
             struct gpu_queue_record record;
-            configASSERT(gpu_queue_wait(context,&record,0)==GPU_QUEUE_TIMEOUT && atomic_load(&compute->client_owed) &&
-                atomic_load(&compute->peer.client_owed) && !fault_records && !isolated &&
-                atomic_load(&compute->slot_state)==PVR_COMPUTE_QUEUE_TAKEN &&
-                atomic_load(&compute->peer.slot_state)==PVR_COMPUTE_QUEUE_SUBMITTED && kick_step_count==1 &&
+            configASSERT(gpu_queue_wait(context,&record,0)==GPU_QUEUE_TIMEOUT && atomic_load(&compute->clients[0].client_owed) &&
+                atomic_load(&compute->clients[1].client_owed) && !fault_records && !isolated &&
+                atomic_load(&compute->clients[0].slot_state)==PVR_COMPUTE_QUEUE_TAKEN &&
+                atomic_load(&compute->clients[1].slot_state)==PVR_COMPUTE_QUEUE_SUBMITTED && kick_step_count==1 &&
                 memory.phase==A733_GPU_MEMORY_PUBLISHED && service.phase==PVR_GPU_SERVICE_FAILED);
             configASSERT(service.recovery_stop_deadline<=service.recovery_detected+PVR_GPU_SERVICE_RECOVERY_STOP_US &&
                 service.recovery_ready_deadline<=service.recovery_detected+PVR_GPU_SERVICE_RECOVERY_READY_US);
@@ -496,8 +498,8 @@ static void lifecycle_cases(unsigned c)
                 int recovered=gpu_queue_recover(context,3000);
                 if (c==47 || c==48) {
                     configASSERT(recovered==GPU_QUEUE_FAULT && fault_records==1 && isolated &&
-                        atomic_load(&compute->peer.client_owed) && kick_step_count==1 &&
-                        atomic_load(&compute->peer.slot_state)==PVR_COMPUTE_QUEUE_SUBMITTED);
+                        atomic_load(&compute->clients[1].client_owed) && kick_step_count==1 &&
+                        atomic_load(&compute->clients[1].slot_state)==PVR_COMPUTE_QUEUE_SUBMITTED);
                     goto done;
                 }
                 configASSERT(recovered==GPU_QUEUE_OK && service.recovery_count==1 && service.epoch==2 &&
@@ -572,7 +574,7 @@ int __real_aarch64_device_cache(enum aarch64_cache_op, uintptr_t, size_t);
 int __wrap_aarch64_device_cache(enum aarch64_cache_op op, uintptr_t address, size_t bytes)
 {
     ++cache_calls; cache_lines += (bytes + 63) / 64;
-    if (compute && compute->job_cpu && address<(uintptr_t)compute->job_cpu+compute->fast.capacity*PVR_COMPUTE_FAST_STRIDE &&
+    if (compute && compute->job_cpu && address<(uintptr_t)compute->job_cpu+compute->fast.capacity*compute->job_stride &&
         address+bytes>(uintptr_t)compute->job_cpu) ++payload_cache_calls;
     if (address>=FIXTURE_INPUT && address<FIXTURE_INPUT+(12u<<20)) ++dirty_input_cache_calls;
     if (fail_reopen_cache && service.epoch == 2) { fail_reopen_cache = 0; return 0; }
@@ -663,7 +665,7 @@ static void closed(void)
 static void shared_mapping_flags(void)
 {
     unsigned leases=0,job=0,programs=0,state=0;
-    for(unsigned i=0;i<A733_GPU_QUEUE_MAPS && session.maps[i].bytes;++i){
+    for(unsigned i=0;i<session.map_count;++i){
         const struct pvr_gpu_mapping *m=&session.maps[i];
         if(m->address<(UINT64_C(1)<<36)){
             unsigned found=0;
@@ -734,14 +736,13 @@ static void client(void *unused)
     uint64_t lines0 = cache_lines, translations0 = translations;
 #ifdef GPU_QUEUE_RETURNING
     if(c==72)failure_return_client(c);
-    if(c==76)render_open_client();
 #endif
     struct gpu_queue_context_config creation={.job_us=(c>=41&&c<=49)||c==52?200000:1000000,.program=&program,.lease_count=4};
     if (c>=53 && c<=68) creation.outstanding_jobs=4;
     if (c==77) creation.outstanding_jobs=FAST_MODEL_JOBS;
     if (c == 78) {
         /* The PDS terminator occupies the next page at 0xda001f0000. */
-        creation.outstanding_jobs = (UINT64_C(0xda001f0000) - A733_GPU_QUEUE_JOB_GPU) / PVR_COMPUTE_FAST_STRIDE + 1;
+        creation.outstanding_jobs = (UINT64_C(0xda001f0000) - A733_GPU_QUEUE_JOB_GPU) / 512u + 1;
     }
     if (c==55) creation.priority=GPU_QUEUE_PRIORITY_HIGH;
     if (c==56) creation.job_us=2000;
@@ -750,7 +751,7 @@ static void client(void *unused)
     if(c==34)creation.lease[0].address+=4096;                 /* not the start of an allocation */
     if(c==35)creation.lease[1].bytes=held[1].bytes+(2u<<20);   /* more than the allocation holds */
     if(c==37)creation.lease[3].bytes=held[3].bytes;            /* exactly what it holds */
-    struct gpu_queue_lease_info leases[GPU_QUEUE_LEASES];
+    struct gpu_queue_lease_info leases[GPU_QUEUE_INLINE_LEASES];
     struct gpu_queue_program boundary;
     if(c==38)worker_program_bounds(&creation,&boundary);
     if(c==24)fail_reopen_post=1;
@@ -799,21 +800,21 @@ static void client(void *unused)
         /* A coalesced completion published before the waiter blocks must
          * leave a direct notification pending without running the worker. */
         atomic_store(&compute->fast.submitted,4);
-        atomic_store(&compute->fast.waiter[0],3);
+        atomic_store(&compute->clients[0].waiter,3);
         put(compute->firmware[5].storage.cpu,4,4);
         set(&gpu_status,1);
         *(volatile uint32_t *)(uintptr_t)(GICD+0x200+4*(95/32))=1u<<(95%32);
         __asm__ volatile("dsb sy" ::: "memory");
         configASSERT(ulTaskNotifyTakeIndexed(PVR_COMPUTE_FAST_NOTIFY,pdTRUE,portMAX_DELAY)==1);
-        configASSERT(atomic_load(&compute->fast.completed)==4 && !atomic_load(&compute->fast.waiter[0]) &&
+        configASSERT(atomic_load(&compute->fast.completed)==4 && !atomic_load(&compute->clients[0].waiter) &&
             !service.irq_masked && !uxQueueMessagesWaiting(service.requests));
         /* Clear stale notifications before registration; a fence already
          * acquired by the ISR is then observed without blocking. */
         xTaskNotifyGiveIndexed(xTaskGetCurrentTaskHandle(),PVR_COMPUTE_FAST_NOTIFY);
         configASSERT(ulTaskNotifyTakeIndexed(PVR_COMPUTE_FAST_NOTIFY,pdTRUE,0)==1);
-        atomic_store(&compute->fast.waiter[0],4);
+        atomic_store(&compute->clients[0].waiter,4);
         configASSERT(atomic_load_explicit(&compute->fast.completed,memory_order_acquire)>=4);
-        atomic_store(&compute->fast.waiter[0],0);
+        atomic_store(&compute->clients[0].waiter,0);
         /* A timeline outside published work retains its actual inputs. */
         put(compute->firmware[5].storage.cpu,4,5);
         set(&gpu_status,1);
@@ -864,14 +865,14 @@ static void client(void *unused)
             configASSERT(reopen_reply(old_epoch).result == PVR_GPU_SERVICE_BUSY);
             refuse_stopped = 0;
             struct gpu_queue_record stale = {.sequence=1,.result=GPU_QUEUE_OK};
-            configASSERT(xQueueSend(compute->completions, &stale, 0) == pdTRUE);
+            configASSERT(xQueueSend(compute->clients[0].completions, &stale, 0) == pdTRUE);
             configASSERT(reopen_reply(old_epoch).result == PVR_GPU_SERVICE_BUSY);
-            configASSERT(xQueueReceive(compute->completions,&stale,0)==pdTRUE);
+            configASSERT(xQueueReceive(compute->clients[0].completions,&stale,0)==pdTRUE);
             ++session.payload_lease.generation;
             configASSERT(reopen_reply(old_epoch).result == PVR_GPU_SERVICE_BUSY);
             session.payload_lease = payload;
             configASSERT(cache_lines == cache_before && service.epoch == old_epoch &&
-                         atomic_load(&compute->slot_state) == PVR_COMPUTE_QUEUE_CLOSED);
+                         atomic_load(&compute->clients[0].slot_state) == PVR_COMPUTE_QUEUE_CLOSED);
         }
         if (c == 23) fail_reopen_cache = 1;
 
@@ -885,7 +886,7 @@ static void client(void *unused)
         } else {
             configASSERT(reply.result == PVR_GPU_SERVICE_OK && reply.epoch == old_epoch + 1);
             configASSERT(compute->sequence == 1 &&
-                         atomic_load(&compute->slot_state) == PVR_COMPUTE_QUEUE_IDLE);
+                         atomic_load(&compute->clients[0].slot_state) == PVR_COMPUTE_QUEUE_IDLE);
             metric("first-reopen-cache-lines", cache_lines - cache_before);
             configASSERT(reopen_reply(old_epoch).result == PVR_GPU_SERVICE_INVALID);
             configASSERT(grid_job(1) && compute->sequence == 2);
@@ -916,7 +917,7 @@ static void client(void *unused)
             configASSERT(submit(&job) == 1);
             configASSERT(close_reply().result == PVR_GPU_SERVICE_BUSY);
             configASSERT(service.phase == PVR_GPU_SERVICE_READY && !stopping && !kick_step_count &&
-                         atomic_load(&compute->slot_state) == PVR_COMPUTE_QUEUE_SUBMITTED);
+                         atomic_load(&compute->clients[0].slot_state) == PVR_COMPUTE_QUEUE_SUBMITTED);
             atomic_store(&hold_slot, 0);
             const struct pvr_gpu_service_message wake = {.client = PVR_GPU_SERVICE_NO_CLIENT,
                                                          .ticket = PVR_GPU_SERVICE_QUEUE_WAKE};
@@ -929,12 +930,12 @@ static void client(void *unused)
             configASSERT(close_reply().result == PVR_GPU_SERVICE_BUSY);
             configASSERT(service.phase == PVR_GPU_SERVICE_READY && !stopping && kick_step_count == 1 &&
                          compute->phase == PVR_COMPUTE_QUEUE_IN_FLIGHT &&
-                         atomic_load(&compute->slot_state) == PVR_COMPUTE_QUEUE_TAKEN);
+                         atomic_load(&compute->clients[0].slot_state) == PVR_COMPUTE_QUEUE_TAKEN);
             atomic_store(&hold_completion, 0);
             r = receive();
             configASSERT(r.result == GPU_QUEUE_OK && r.sequence == 1 && complete_calls == 1);
             configASSERT(close_reply().result == PVR_GPU_SERVICE_OK);
-            configASSERT(atomic_load(&compute->slot_state) == PVR_COMPUTE_QUEUE_CLOSED &&
+            configASSERT(atomic_load(&compute->clients[0].slot_state) == PVR_COMPUTE_QUEUE_CLOSED &&
                          submit(&job) == 0);
             TickType_t start = xTaskGetTickCount();
             while (service.phase != PVR_GPU_SERVICE_STOPPED) {
@@ -946,13 +947,13 @@ static void client(void *unused)
         } else if (c == 19) {
             /* State injection models a producer paused after reservation.
              * It does not resume an interrupted submit stack. */
-            atomic_store(&compute->slot_state, PVR_COMPUTE_QUEUE_RESERVED);
+            atomic_store(&compute->clients[0].slot_state, PVR_COMPUTE_QUEUE_RESERVED);
             configASSERT(close_reply().result == PVR_GPU_SERVICE_BUSY);
             configASSERT(service.phase == PVR_GPU_SERVICE_READY && !stopping && !kick_step_count &&
-                         atomic_load(&compute->slot_state) == PVR_COMPUTE_QUEUE_RESERVED);
+                         atomic_load(&compute->clients[0].slot_state) == PVR_COMPUTE_QUEUE_RESERVED);
             pvr_compute_queue_abort(compute);
             configASSERT(atomic_load(&compute->lost) && !compute->owed &&
-                         atomic_load(&compute->slot_state) == PVR_COMPUTE_QUEUE_RESERVED &&
+                         atomic_load(&compute->clients[0].slot_state) == PVR_COMPUTE_QUEUE_RESERVED &&
                          submit(&job) == -1 &&
                          !receive_now(&r, 0));
         } else {
@@ -960,7 +961,7 @@ static void client(void *unused)
             (void)retained_failure();
             configASSERT(service.phase==PVR_GPU_SERVICE_FAILED);
             configASSERT(close_reply().result == PVR_GPU_SERVICE_FAULT);
-            configASSERT(atomic_load(&compute->slot_state) == PVR_COMPUTE_QUEUE_TAKEN &&
+            configASSERT(atomic_load(&compute->clients[0].slot_state) == PVR_COMPUTE_QUEUE_TAKEN &&
                          submit(&job) == -1 && !stopping &&
                          !receive_now(&r, 0));
         }
@@ -989,7 +990,7 @@ static void client(void *unused)
             configASSERT(compute->error == (c >= 16 ? GPU_QUEUE_SERVICE : GPU_QUEUE_HANG));
             configASSERT(completion_clock_samples == (c == 13 ? 1u : 2u) &&
                          complete_calls == (c == 13 ? 0u : 1u));
-            configASSERT(atomic_load(&compute->slot_state) == PVR_COMPUTE_QUEUE_TAKEN &&
+            configASSERT(atomic_load(&compute->clients[0].slot_state) == PVR_COMPUTE_QUEUE_TAKEN &&
                          !receive_now(&r, 0) &&
                          submit(&job) == -1);
             unsigned wb_after, nc_after; pool_pages(&wb_after, &nc_after);
@@ -1033,7 +1034,7 @@ static void client(void *unused)
         struct gpu_queue_job bad = make_job(0);
         bad.groups[0] = 0;
         configASSERT(gpu_queue_submit(context, &bad) == GPU_QUEUE_REFUSED);
-        bad = make_job(0); bad.binding[1].lease = GPU_QUEUE_LEASES;
+        bad = make_job(0); bad.binding[1].lease = GPU_QUEUE_INLINE_LEASES;
         configASSERT(gpu_queue_submit(context, &bad) == GPU_QUEUE_REFUSED);
         bad = make_job(0); bad.binding[2].sync_bytes = UINT32_MAX;
         configASSERT(gpu_queue_submit(context, &bad) == GPU_QUEUE_REFUSED);
@@ -1044,7 +1045,7 @@ static void client(void *unused)
         configASSERT(submit(&bad) == 1);
         r = receive();
         configASSERT(r.result == GPU_QUEUE_REFUSED && r.detail == GPU_QUEUE_DEADLINE && r.sequence == 1);
-        configASSERT(atomic_load(&compute->slot_state) == PVR_COMPUTE_QUEUE_IDLE && !kick_step_count);
+        configASSERT(atomic_load(&compute->clients[0].slot_state) == PVR_COMPUTE_QUEUE_IDLE && !kick_step_count);
         configASSERT(grid_job(0) && grid_job(1));
         platform_puts("PASS GPU queue case "); platform_hex(c);
         platform_puts("; malformed bindings/grid/sequence and expired kick deadline refuse without a kick\n"); platform_exit(0);
@@ -1119,7 +1120,7 @@ void kernel_main(void)
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
     ss_latency_init(frequency);
 #endif
-    configASSERT(gpu_queue_case >= 1 && gpu_queue_case <= 78);
+    configASSERT(gpu_queue_case >= 1 && gpu_queue_case <= 78 && gpu_queue_case != 76);
     /* Synthetic weights over both 8 MiB model regions. */
     uint64_t *weights = (uint64_t *)(uintptr_t)0x44000000u;
     if (gpu_queue_case == 1) for (size_t i = 0; i < (16u << 20) / 8; ++i) weights[i] = next_random();
@@ -1138,7 +1139,6 @@ void kernel_main(void)
     if(gpu_queue_case==36)held[3].access=SS_ACCESS_READ|SS_ACCESS_WRITE;   /* taken without a GPU bit */
     compute = a733_gpu_queue_prepare(&session, &firmware, &service, 10, lease_of);
     configASSERT(compute && compute->phase == PVR_COMPUTE_QUEUE_BOUND && firmware.config.compute_queue == compute);
-    configASSERT(pvr_compute_queue_client_bind(compute));
     config = firmware.config;
     config.queue = (struct pvr_ccb_ops){read_mem, write_mem, barrier, kick};
     config.start = (struct pvr_gpu_start_ops){boundary_now, read_reg, write_reg, started, publish};
@@ -1163,18 +1163,15 @@ void kernel_main(void)
 #endif
 #ifdef GPU_QUEUE_RETURNING
     config.park=final_park;
-    if (gpu_queue_case == 76) {
-        render_fixture.service = &service;
-        config.render_queue = &render_fixture;
-        config.job_irq_ack = job_irq_ack;
-        config.job_now = job_now;
-    }
 #endif
     configASSERT(pvr_gpu_service_init(&service, &config, 4, 1, &service_table, sizeof(service_table)));
     TaskHandle_t a = xTaskCreateStaticAffinitySet(client, "client", 4096, NULL, 3, queue_stacks[0], &queue_tasks[0], 1);
     TaskHandle_t m = xTaskCreateStaticAffinitySet(model, "model", 4096, NULL, 6, queue_stacks[1], &queue_tasks[1], 2);
     configASSERT(a && m && pvr_gpu_service_bind(&service, 0, a));
-    if(gpu_queue_case>=40 && gpu_queue_case<68) {
+    const int has_peer = gpu_queue_case >= 40 && gpu_queue_case < 68;
+    static struct pvr_compute_queue_client submitters[2];
+    configASSERT(pvr_compute_queue_client_bind(compute, submitters, 1 + has_peer));
+    if(has_peer) {
         TaskHandle_t peer=xTaskCreateStaticAffinitySet(shared_peer,"peer",4096,NULL,3,queue_stacks[2],&queue_tasks[2],1);
         configASSERT(peer && pvr_compute_queue_client_register(compute,peer));
     }

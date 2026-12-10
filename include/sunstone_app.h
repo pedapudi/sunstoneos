@@ -87,24 +87,25 @@ struct ss_grant {
     uint64_t finish_by_us;          /* counter microseconds; 0 when resident */
 };
 
-/* Optional fixed composition of two trusted GPU applications. The immutable
- * image defines ss_gpu_share to consent to one shared program and the owner's
- * GPU memory. The peer's task, named name, at priority (at most the main
- * task's) with a stack of stack_bytes (1024 to OS_GPU_PEER_STACK_BYTES, a
- * multiple of 16), receives a GPU-only grant on the first worker core of the
- * owner and runs in the owner's address space, so it reaches the memory the
- * owner's leases name (gpu_queue_context_join). Both applications can address
- * the shared map. They must use disjoint writes or synchronize access until
- * each accepted job's record has been collected. The owner controls
- * create/open/close/recover and final session completion. The peer entry
- * returns after its work; the OS drains its owed record before publishing
- * completion. No descriptor means one application as before. */
+/* Optional composition of trusted GPU submitters in the application
+ * image. Each peer task receives a GPU-only grant on a distinct worker core
+ * of the owner and uses the owner's address space, program and GPU leases.
+ * Peers must use disjoint writes or synchronize access until each accepted
+ * job's record has been collected. The owner's main task controls context
+ * creation, device lifetime and final completion. The OS drains each peer's
+ * owed records after its entry returns. */
 struct ss_gpu_share {
     const char *name;
     uint32_t priority, stack_bytes;
     void (*main)(const struct ss_grant *);
     const struct gpu_queue_program *program;
 };
+struct ss_gpu_share_set {
+    const struct ss_gpu_share *peers;
+    unsigned count;
+};
+extern const struct ss_gpu_share_set ss_gpu_shares;
+/* A single peer can still be declared with the original symbol. */
 extern const struct ss_gpu_share ss_gpu_share;
 
 /* Calls from application to OS. All are plain function calls into the image

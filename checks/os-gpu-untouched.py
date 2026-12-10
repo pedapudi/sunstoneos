@@ -89,10 +89,14 @@ for name,fail_step,mutation in cases:
   slot=field(previous,'a733_fault_report','slot');sf(slot,'a733_fault_record','info',int(re.search(r'#define A733_FAULT_KIND_EXIT (\d+)',(ROOT/'include/a733_fault.h').read_text())[1]),8)
   sf(slot,'a733_fault_record','status',5,8);sf(slot,'a733_fault_record','detail',0x4750554c,8)
  state={'time_us':1000000,'scheduler':1,'suspended':False,'worker_ready':False,'worker_state':None,'setup':[],'getter':0,'queue_reads':0}
- clients=0x80014000;client_count=2  # application and thermal task, no peer
+ clients=SCRATCH + 0x14000
+ with_peer=bool(mutation and mutation.startswith('peer-'))
+ client_count=2+with_peer
+ submitters=SCRATCH + 0x16000
+ put(im.address('submitter_table','/apps/os/gpu.c'),submitters,8)
  put(im.address('client_table','/apps/os/gpu.c'),clients,8)
  put(im.address('client_table_bytes','/apps/os/gpu.c'),client_count*sizes['pvr_gpu_service_client']+(client_count+2)*sizes['pvr_gpu_service_message'],8)
- hooks={im.address(n):n for n in [*steps.values(),'xTaskGetSchedulerState','os_session_admitted','xTaskGetCurrentTaskHandle','ucPortGetCoreID','a733_smp_counter','vTaskSuspend','eTaskGetState','uxQueueMessagesWaiting']+(['os_application_activity_generation'] if thermal_layout is not None else [])}
+ hooks={im.address(n):n for n in [*steps.values(),'xTaskGetSchedulerState','os_session_admitted','os_large_umem','xTaskGetCurrentTaskHandle','ucPortGetCoreID','a733_smp_counter','vTaskSuspend','eTaskGetState','uxQueueMessagesWaiting']+(['os_application_activity_generation'] if thermal_layout is not None else [])}
  def ret(value=0):u.reg_write(UC_ARM64_REG_X0,value);u.reg_write(UC_ARM64_REG_PC,u.reg_read(UC_ARM64_REG_LR))
  def hook(cpu,address,size,unused):
   n=hooks.get(address)
@@ -100,6 +104,7 @@ for name,fail_step,mutation in cases:
   if n=='os_application_activity_generation':ret(1)
   elif n=='xTaskGetSchedulerState':ret(state['scheduler'])
   elif n=='os_session_admitted':ret(os)
+  elif n=='os_large_umem':ret(SCRATCH + 0x17000)
   elif n=='xTaskGetCurrentTaskHandle':ret(0x1234)
   elif n=='ucPortGetCoreID':ret(6)
   elif n=='a733_smp_counter':ret(state['time_us']*24)
@@ -116,7 +121,18 @@ for name,fail_step,mutation in cases:
    if stage==5:sf(power,'a733_gpu_platform','initialized',1)
    elif stage==10:
     sf(component,'pvr_compute_queue','owner',session,8);sf(component,'pvr_compute_queue','service',service,8)
-    sf(component,'pvr_compute_queue','phase',enums['PVR_COMPUTE_QUEUE_BOUND']);sf(component,'pvr_compute_queue','slot_state',enums['PVR_COMPUTE_QUEUE_CLOSED']);sf(component,'pvr_compute_queue','completions',0x8100,8)
+    sf(component,'pvr_compute_queue','phase',enums['PVR_COMPUTE_QUEUE_BOUND'])
+   elif stage==3:
+    sf(component,'pvr_compute_queue','clients',submitters,8)
+    sf(component,'pvr_compute_queue','client_count',1+with_peer)
+    sf(component,'pvr_compute_queue','client_capacity',1+with_peer)
+    sf(submitters,'pvr_compute_queue_client','task',0x1234,8)
+    sf(submitters,'pvr_compute_queue_client','completions',0x8100,8)
+    if with_peer:
+     peer=submitters+sizes['pvr_compute_queue_client']
+     sf(peer,'pvr_compute_queue_client','task',0x2234,8)
+     sf(peer,'pvr_compute_queue_client','completions',0x8400,8)
+     sf(clients+2*client_size,'pvr_gpu_service_client','task',0x2234,8)
    elif stage==11:
     sf(backend,'a733_gpu_backend','initialized',1);sf(backend,'a733_gpu_backend','phase',enums['A733_GPU_BACKEND_BOUND'])
     for key,val in [('service',service),('power',power),('memory',field(field(gpu,'gpu_private','firmware'),'a733_gpu_reserved','memory'))]:sf(backend,'a733_gpu_backend',key,val,8)
@@ -184,18 +200,28 @@ for name,fail_step,mutation in cases:
   elif mutation.startswith('service-recovery_'):
    member=mutation[len('service-'):]
    sf(service,'pvr_gpu_service',member,1,8 if member in ('recovery_detected','recovery_stop_deadline','recovery_ready_deadline') else 4)
-  elif mutation in ('application_sequence','timeline_serial','timeline_previous','completed_jobs',
+  elif mutation=='application_sequence':
+   sf(submitters,'pvr_compute_queue_client','sequence',1)
+  elif mutation in ('timeline_serial','timeline_previous','completed_jobs',
                     'reset_pending','recovering','close_pending','final_close'):
    sf(component,'pvr_compute_queue',mutation,1)
   elif mutation.startswith('peer-'):
-   peer=field(component,'pvr_compute_queue','peer')
-   sf(peer,'pvr_compute_queue_client','completions',0x8400,8)
+   peer=submitters+sizes['pvr_compute_queue_client']
    member=mutation[5:]
    if member in ('reserved','submitted'):
     sf(peer,'pvr_compute_queue_client','slot_state',enums['PVR_COMPUTE_QUEUE_'+member.upper()])
    elif member!='record':sf(peer,'pvr_compute_queue_client',member,1,8 if member=='not_after' else 4)
-  elif mutation in ('owed','context-generation','create-ticket','create-pending','unconsumed-record','crumb-pending'):
-   member={'owed':'owed','context-generation':'generation','create-ticket':'create_ticket','create-pending':'create_pending','unconsumed-record':'client_owed','crumb-pending':'crumb_pending'}[mutation]
+  elif mutation=='unconsumed-record':
+   # A refused constructor never binds application submitters. Inject a
+   # purported record only after attaching the fixture owner storage.
+   if fail_step:
+    sf(component,'pvr_compute_queue','clients',submitters,8)
+    sf(component,'pvr_compute_queue','client_count',1)
+    sf(component,'pvr_compute_queue','client_capacity',1)
+    sf(submitters,'pvr_compute_queue_client','completions',0x8100,8)
+   sf(submitters,'pvr_compute_queue_client','client_owed',1)
+  elif mutation in ('owed','context-generation','create-ticket','create-pending','crumb-pending'):
+   member={'owed':'owed','context-generation':'generation','create-ticket':'create_ticket','create-pending':'create_pending','crumb-pending':'crumb_pending'}[mutation]
    sf(component,'pvr_compute_queue',member,1,8 if member=='create_ticket' else 4)
  if fail_step==0:
   result=call('os_gpu_retire')
@@ -203,7 +229,7 @@ for name,fail_step,mutation in cases:
   # The supervisor now reaches the constructor's untouched proof through
   # the registered owner. Execute the actual claim and registry; no stub
   # supplies the completion result or substitutes a hardware proof.
-  assert call('os_cpu_return_failure',0x80004001,1,0x1234)==1
+  assert call('os_cpu_return_failure',SCRATCH + 0x4001,1,0x1234)==1
   assert call('os_cpu_return_failing')==1 and call('os_cpu_return_requested')==1
   outcome=call('os_quiesce_step')
   assert outcome==enums['OS_QUIESCE_DONE' if mutation is None else 'OS_QUIESCE_FAULT'],(name,outcome,state)

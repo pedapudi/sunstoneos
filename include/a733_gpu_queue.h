@@ -12,7 +12,6 @@
 #define A733_GPU_QUEUE_JOB_GPU (UINT64_C(0xda00000000) + 0x1e0000u)
 #define A733_GPU_QUEUE_PROGRAM_GPU (UINT64_C(0xe000000000) + 0x100000u)
 #define A733_GPU_QUEUE_PROGRAM_IMAGE_PAGES 18u
-#define A733_GPU_QUEUE_MAPS (GPU_QUEUE_LEASES + 2u + PVR_PROGRAM_REGIONS)
 /* Retained static storage, initialized once before scheduling. Context
  * creation acquires table pages in the worker; leases never clear user data. */
 struct a733_gpu_queue {
@@ -27,7 +26,8 @@ struct a733_gpu_queue {
     struct pvr_compute_program_result program_result;
     struct a733_gpu_vm_memory vm;
     struct pvr_gpu_vm_requirements requirements;
-    struct pvr_gpu_mapping maps[A733_GPU_QUEUE_MAPS];
+    struct pvr_gpu_mapping *maps;
+    unsigned map_count;
     uint64_t payload_pages[A733_GPU_QUEUE_PROGRAM_IMAGE_PAGES];
     size_t job_bytes, program_offset, program_bytes;
     uint64_t firmware_pages[PVR_COMPUTE_QUEUE_OBJECTS];

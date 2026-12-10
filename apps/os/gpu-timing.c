@@ -98,7 +98,10 @@ int __wrap_gpu_queue_submit(struct gpu_queue_context c,const struct gpu_queue_jo
     if(j && count<GPU_QUEUE_TIMING_CAPACITY) {
         r=&rows[count++];r->public.sequence=j->sequence;r->public.client=c.client;
         memcpy(r->public.groups,j->groups,sizeof(j->groups));
-        for(unsigned i=0;i<j->bindings && i<GPU_QUEUE_BINDINGS;++i)r->public.sync_bytes+=j->binding[i].sync_bytes;
+        if (gpu_queue_job_has_bindings(j)) {
+            const struct gpu_queue_binding *bindings = gpu_queue_job_bindings(j);
+            for (unsigned i = 0; i < j->bindings; ++i) r->public.sync_bytes += bindings[i].sync_bytes;
+        }
         r->public.ticks[GPU_TIMING_SUBMIT_BEGIN]=ticks();
     }
     int result=__real_gpu_queue_submit(c,j);

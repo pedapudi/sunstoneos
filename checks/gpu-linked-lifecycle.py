@@ -22,7 +22,7 @@ p.add_argument('--output', type=Path, required=True)
 a = p.parse_args()
 names = ['board_application', 'a733_board_session', 'pvr_gpu_service_request', 'pvr_gpu_service_reply',
          'gpu_application', 'a733_gpu_backend', 'a733_gpu_platform', 'a733_gpu_reserved',
-         'pvr_gpu_service', 'a733_gpu_backend_external', 'a733_gpu_queue', 'pvr_compute_queue']
+         'pvr_gpu_service', 'a733_gpu_backend_external', 'a733_gpu_queue', 'pvr_compute_queue', 'pvr_compute_queue_client']
 image = Image(a.image, layout_names=names)
 layouts = image.layouts
 if a.profile == 'os':
@@ -70,7 +70,9 @@ for case in (('retire', 'close-busy', 'critical-during-close') if a.profile == '
         put(image.address('os_gpu_client_task', '/apps/os/gpu.c'), 0x1234, 8)
         component=field(field(gpu, 'os_gpu_state', 'session'), 'a733_gpu_queue', 'component')
         setf(gpu, 'os_gpu_state', 'component', component, 8)
-        setf(component, 'pvr_compute_queue', 'completions', 0x8900, 8)
+        setf(component, 'pvr_compute_queue', 'clients', 0x80003000, 8)
+        setf(component, 'pvr_compute_queue', 'client_count', 1)
+        setf(0x80003000, 'pvr_compute_queue_client', 'completions', 0x8900, 8)
         setf(board, 'board_application', 'live_until', 3000000, 8)
         setf(field(board, 'board_application', 'session'), 'a733_board_session', 'deadline_us', 60000000, 8)
         service = field(gpu, 'os_gpu_state', 'service')

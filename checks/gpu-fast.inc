@@ -3,7 +3,7 @@
 struct fast_model_job {
     uint32_t serial, cccb, kccb;
     unsigned char *page;
-    unsigned char snapshot[PVR_COMPUTE_FAST_STRIDE];
+    unsigned char snapshot[512];
     uint64_t doorbell;
 };
 static struct fast_model_job fast_jobs[FAST_MODEL_JOBS];
@@ -15,7 +15,7 @@ void __real_pvr_compute_fast_unlock(struct pvr_compute_queue *);
 void __wrap_pvr_compute_fast_unlock(struct pvr_compute_queue *q)
 {
     if (gpu_queue_case==56 && !fast_recovery_interleave && xTaskGetCurrentTaskHandle()==service.worker &&
-        atomic_load(&q->fast.fault_through[0])) {
+        atomic_load(&q->clients[0].fault_through)) {
         fast_recovery_interleave=1;
         /* Fixture-only preemption point: preserve the transport lock while
          * the notified owner observes BUSY and registers its second wait. */
@@ -27,7 +27,7 @@ int __real_pvr_compute_fast_collect(struct pvr_compute_queue *,unsigned,uint32_t
 int __wrap_pvr_compute_fast_collect(struct pvr_compute_queue *q,unsigned client,uint32_t serial,uint32_t sequence,
     struct gpu_queue_record *record)
 {
-    if (gpu_queue_case==56 && atomic_load(&q->fast.locked) && atomic_load(&q->fast.fault_through[client]))
+    if (gpu_queue_case==56 && atomic_load(&q->fast.locked) && atomic_load(&q->clients[client].fault_through))
         ++fast_recovery_contention;
     return __real_pvr_compute_fast_collect(q,client,serial,sequence,record);
 }
@@ -43,13 +43,14 @@ static int fast_kick(void *ctx,unsigned offset,unsigned value,unsigned char *com
     uint64_t cdm=word(ring+80,8);
     configASSERT(cdm>=compute->job_gpu+PVR_COMPUTE_QUEUE_CDM);
     uint64_t slot=cdm-compute->job_gpu-PVR_COMPUTE_QUEUE_CDM;
-    configASSERT(!(slot%PVR_COMPUTE_FAST_STRIDE) && slot<compute->fast.capacity*PVR_COMPUTE_FAST_STRIDE);
+    configASSERT(!(slot%compute->job_stride) && slot<compute->fast.capacity*compute->job_stride);
     unsigned produced=atomic_load(&fast_produced);
     configASSERT(produced-atomic_load(&fast_consumed)<FAST_MODEL_JOBS && serial==produced+1);
     struct fast_model_job *j=&fast_jobs[produced%FAST_MODEL_JOBS];
     *j=(struct fast_model_job){.serial=serial,.cccb=cursor,.kccb=(uint32_t)word(resource(0),4),
         .page=compute->job_cpu+slot,.doorbell=now_us()};
-    memcpy(j->snapshot,j->page,sizeof(j->snapshot));
+    configASSERT(compute->job_stride <= sizeof(j->snapshot));
+    memcpy(j->snapshot,j->page,compute->job_stride);
     atomic_store_explicit(&fast_produced,produced+1,memory_order_release);
     return gpu_queue_case!=61 && gpu_queue_case!=67;
 }
@@ -59,7 +60,7 @@ static void fast_model(void *unused)
     for (;;) {
         if (atomic_exchange(&fast_unlock_request,0)) {
             uint64_t deadline=now_us()+100000;
-            while (!atomic_load(&compute->fast.lock_waiter[0])) configASSERT(now_us()<deadline);
+            while (!atomic_load(&compute->clients[0].lock_waiter)) configASSERT(now_us()<deadline);
             pvr_compute_fast_unlock(compute);
         }
         unsigned consumed=atomic_load_explicit(&fast_consumed,memory_order_relaxed);
@@ -75,7 +76,7 @@ static void fast_model(void *unused)
         /* Execution and publication take a further 17 us. The payload must
          * stay unchanged through completion, including pipelined jobs. */
         while (now_us()<j->doorbell+20 || atomic_load(&hold_completion)) {}
-        configASSERT(!memcmp(j->page,j->snapshot,sizeof(j->snapshot)));
+        configASSERT(!memcmp(j->page,j->snapshot,compute->job_stride));
         uint64_t output=word(j->page+96,8);
         uint32_t argument=(uint32_t)word(j->page+PVR_COMPUTE_QUEUE_ARGUMENTS+8,4);
         configASSERT(output>=FIXTURE_OUTPUT && output+4<=FIXTURE_OUTPUT+FIXTURE_OUTPUT_BYTES);
@@ -129,7 +130,7 @@ static void fast_cases(unsigned c)
         struct gpu_queue_job jobs[FAST_MODEL_JOBS];
         struct gpu_queue_fence fences[FAST_MODEL_JOBS];
         configASSERT(compute->fast.capacity == FAST_MODEL_JOBS &&
-            session.job_bytes > 4096 && session.job_bytes >= FAST_MODEL_JOBS * PVR_COMPUTE_FAST_STRIDE);
+            session.job_bytes > 4096 && session.job_bytes >= FAST_MODEL_JOBS * compute->job_stride);
         for (unsigned i = 0; i < FAST_MODEL_JOBS; ++i) jobs[i] = fast_job(i + 1, i);
         uint32_t rejected = 1;
         configASSERT(gpu_queue_submit_batch(context, jobs, FAST_MODEL_JOBS, (void *)jobs,
@@ -219,7 +220,7 @@ static void fast_cases(unsigned c)
         uint32_t accepted=0;
         configASSERT(gpu_queue_submit_batch(context,jobs,2,fences,&accepted)==GPU_QUEUE_FAULT && accepted==1 &&
             fences[0].serial==1 && fences[0].sequence==1 && !fences[1].serial && compute->fast.used==1 &&
-            atomic_load(&compute->client_owed)==1);
+            atomic_load(&compute->clients[0].client_owed)==1);
         platform_puts("PASS GPU queue case ");platform_hex(c);
         platform_puts("; an uncertain doorbell retains and reports the attempted batch prefix\n");platform_exit(0);
     }
@@ -231,19 +232,19 @@ static void fast_cases(unsigned c)
         configASSERT(gpu_queue_wait(context,&record,GPU_QUEUE_WAIT_FOREVER)==GPU_QUEUE_FAULT);
         if (c==58) {
             configASSERT(record.sequence==UINT32_C(0xa5a5a5a5) && compute->fast.used==1 &&
-                atomic_load(&compute->client_owed)==1 && atomic_load(&compute->lost) &&
+                atomic_load(&compute->clients[0].client_owed)==1 && atomic_load(&compute->lost) &&
                 compute->fast.fault_observed==2 && compute->fast.fault_submitted==1);
         } else {
             if (!(record.sequence==1 && record.detail==GPU_QUEUE_HANG && !compute->fast.used &&
-                    !atomic_load(&compute->client_owed) && fast_recovery_contention && reset_readbacks)) {
+                    !atomic_load(&compute->clients[0].client_owed) && fast_recovery_contention && reset_readbacks)) {
                 metric("fault-sequence",record.sequence);metric("fault-detail",record.detail);
-                metric("retained-slots",compute->fast.used);metric("owed",atomic_load(&compute->client_owed));
+                metric("retained-slots",compute->fast.used);metric("owed",atomic_load(&compute->clients[0].client_owed));
                 metric("recovery-contention",fast_recovery_contention);metric("reset-readbacks",reset_readbacks);
                 metric("service-phase",service.phase);metric("service-error",service.error);metric("queue-error",compute->error);
                 metric("irq-error",atomic_load(&compute->fast.irq_error));metric("fault-line",compute->fast.fault_line);
             }
             configASSERT(record.sequence==1 && record.detail==GPU_QUEUE_HANG && !compute->fast.used &&
-                !atomic_load(&compute->client_owed) && fast_recovery_contention && reset_readbacks);
+                !atomic_load(&compute->clients[0].client_owed) && fast_recovery_contention && reset_readbacks);
             configASSERT(gpu_queue_recover(context,1000)==GPU_QUEUE_OK);
             job=fast_job(2,0);
             configASSERT(gpu_queue_submit(context,&job)==GPU_QUEUE_OK &&
@@ -278,9 +279,9 @@ static void fast_cases(unsigned c)
             struct gpu_queue_job job=fast_job(i,i-1);
             configASSERT(gpu_queue_submit(context,&job)==GPU_QUEUE_OK);
         }
-        xTaskNotifyGiveIndexed(compute->peer.task,0);
+        xTaskNotifyGiveIndexed(compute->clients[1].task,0);
         configASSERT(ulTaskNotifyTakeIndexed(0,pdTRUE,portMAX_DELAY));
-        configASSERT(compute->fast.used==4 && atomic_load(&compute->peer.client_owed)==2);
+        configASSERT(compute->fast.used==4 && atomic_load(&compute->clients[1].client_owed)==2);
         atomic_store(&hold_completion,0);
         for (unsigned i=1;i<=2;++i) {
             struct gpu_queue_record record;
@@ -298,7 +299,7 @@ static void fast_cases(unsigned c)
         if (c==62) {
             configASSERT(compute->job_gpu==A733_GPU_QUEUE_JOB_GPU+64 &&
                 compute->job_cpu==(unsigned char *)compute->firmware[5].storage.cpu+64 &&
-                64 + compute->fast.capacity * PVR_COMPUTE_FAST_STRIDE <= session.job_bytes);
+                64 + compute->fast.capacity * compute->job_stride <= session.job_bytes);
             const unsigned char *root=(const unsigned char *)session.table_extent.cpu;
             uint64_t directory=(word(root+(A733_GPU_QUEUE_JOB_GPU>>30)*4,4)&~UINT64_C(15))<<8;
             const unsigned char *dir=root+(directory-session.table_extent.physical);
@@ -315,7 +316,7 @@ static void fast_cases(unsigned c)
             configASSERT(gpu_queue_submit_batch(context,jobs,4,fences,&accepted)==GPU_QUEUE_OK && accepted==4);
             struct gpu_queue_job full=fast_job(batch*4+5,0);
             configASSERT(gpu_queue_submit(context,&full)==GPU_QUEUE_BUSY);
-            configASSERT(compute->fast.used==4 && atomic_load(&compute->client_owed)==4);
+            configASSERT(compute->fast.used==4 && atomic_load(&compute->clients[0].client_owed)==4);
             /* Waiting for the last fence leaves earlier outputs owned. */
             struct gpu_queue_record record;
             configASSERT(gpu_queue_wait_fence(fences[3],&record,GPU_QUEUE_WAIT_FOREVER)==GPU_QUEUE_OK &&
@@ -368,7 +369,7 @@ static void fast_peer(void)
 {
     configASSERT(ulTaskNotifyTakeIndexed(0,pdTRUE,portMAX_DELAY));
     struct gpu_queue_context peer;
-    struct gpu_queue_lease_info leases[GPU_QUEUE_LEASES];
+    struct gpu_queue_lease_info leases[GPU_QUEUE_INLINE_LEASES];
     configASSERT(gpu_queue_context_join(&peer,leases)==GPU_QUEUE_OK);
     for (unsigned i=1;i<=2;++i) {
         struct gpu_queue_job job=fast_job(i,i+1);

@@ -42,13 +42,13 @@ uint32_t os_worker_cores(unsigned main_core)
 {return main_core<8?((main_core>=6?0xffu:SS_CORES_A55)&~(1u<<main_core)):0;}
 /* The worker core a single extra task takes first (the GPU peer): the main task's cluster, its pair before any other core.
  * Cores 0 and 1 carry the shared interrupts, the PMIC task and the NPU interrupt, so they come last. 8 when there is none. */
-unsigned os_first_worker(unsigned main_core)
+unsigned os_preferred_worker(uint32_t mask)
 {
     static const uint8_t preference[]={6,7,2,3,4,5,0,1};
-    const uint32_t mask=os_worker_cores(main_core);
     for(unsigned i=0;i<sizeof(preference);++i)if(mask>>preference[i]&1u)return preference[i];
     return 8;
 }
+unsigned os_first_worker(unsigned main_core) { return os_preferred_worker(os_worker_cores(main_core)); }
 /* Whether a task of the application can be the NPU queue's producer: the main task runs on the queue's core, or that core is
  * one of the granted worker cores, where the application creates the task. */
 int os_npu_core_granted(unsigned main_core,uint32_t worker_cores,unsigned npu_core)

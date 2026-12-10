@@ -4,6 +4,7 @@
 #include "a733_gpu_mapping.h"
 #include "pvr_compute_context.h"
 #include "a733_gpu_backend.h"
+#include "aarch64_device_memory.h"
 #include <string.h>
 
 extern unsigned char __device_pool_start[], __device_pool_end[], __uncached_pool_start[], __uncached_pool_end[];
@@ -13,7 +14,8 @@ enum { NEW, ACQUIRED, BUILT, BOUND, FAILED, REBUILDING };
  * rogue_hw_defs.h:47 gives its size. The PDS USC instruction offset is 32 bits. */
 #define USC_PREFETCH_BYTES 32u
 #define USC_HEAP_BYTES (UINT64_C(1) << 32)
-#define BLOCK (UINT64_C(2) << 20)
+#define BLOCK GPU_QUEUE_LEASE_ALIGN
+#define LEASE_ADDRESS_BYTES (UINT64_C(1) << 36)
 static const uint32_t context_bytes[PVR_COMPUTE_QUEUE_OBJECTS] = {232, 4, 32, 1024u, 32, 64};
 /* Firmware PDS and USC heap bases, programmed by the firmware's system
  * initialization, and the general heap of the pinned native profile. */
@@ -73,7 +75,12 @@ static int cancel_create(struct a733_gpu_queue *s)
     }
     s->payload_memory = s->table_memory = (struct umem_buf){0};
     s->payload_lease = s->table_lease = s->firmware_lease = (struct device_memory_lease){0};
-    s->component.fast.entry = NULL; s->component.fast.capacity = 0;
+    s->component.fast.entry = NULL;
+    s->component.fast.capacity = 0;
+    s->component.lease = NULL;
+    s->component.lease_count = 0;
+    s->maps = NULL;
+    s->map_count = 0;
     return 0;
 }
 /* The context-switch programs prove nothing beyond this construction. */
@@ -121,26 +128,27 @@ static int build_context(struct a733_gpu_queue *s)
     return 1;
 }
 
-static unsigned job_capacity(const struct pvr_compute_queue *q, const struct gpu_queue_context_config *c)
+static unsigned job_capacity(const struct pvr_compute_queue *q,
+    const struct gpu_queue_context_config *c, unsigned stride)
 {
     const unsigned direct = q->service->config.job_irq_ack != NULL;
     const unsigned prefix = c->payload_cache == GPU_QUEUE_PAYLOAD_UNCACHED ? 64 : 0;
     unsigned capacity = c->outstanding_jobs;
     if (!capacity) {
-        capacity = direct ? (PAGE - prefix) / PVR_COMPUTE_FAST_STRIDE : 1;
+        capacity = direct ? (PAGE - prefix) / stride : 1;
         if (!capacity) capacity = 1; /* A slot larger than one page needs one extent. */
     }
     /* The terminator is the first PDS mapping after the job span. */
     const uint64_t end = program_address(PVR_PROGRAM_PDS_TERMINATE);
     const uint64_t bytes = end - A733_GPU_QUEUE_JOB_GPU - prefix;
-    return (!direct && capacity > 1) || capacity > bytes / PVR_COMPUTE_FAST_STRIDE ? 0 : capacity;
+    return (!direct && capacity > 1) || capacity > bytes / stride ? 0 : capacity;
 }
 
-/* Allocate after lease admission. Each job needs one GPU-visible slot and
- * one CPU-only record. The ring independently applies backpressure when the
- * firmware has yet to consume its commands. */
+/* Each direct job needs one GPU-visible slot and a CPU-only record with
+ * the ranges it owns until collection. The worker transport needs the
+ * submitted binding and argument arrays for each registered caller. */
 static int acquire_context(struct a733_gpu_queue *s, const struct gpu_queue_context_config *c,
-                           unsigned capacity, size_t program_bytes)
+    unsigned capacity, unsigned stride, size_t program_bytes, unsigned max_bindings, unsigned max_argument_bytes)
 {
     struct a733_gpu_reserved *g = s->firmware;
     struct pvr_compute_queue *q = &s->component;
@@ -148,11 +156,17 @@ static int acquire_context(struct a733_gpu_queue *s, const struct gpu_queue_cont
     size_t images = 0;
     for (unsigned i = 0; i < PVR_PROGRAM_REGIONS; ++i) images += rounded(pvr_compute_program_bytes[i]);
     if (images != A733_GPU_QUEUE_PROGRAM_IMAGE_PAGES * PAGE) return 0;
-    const size_t job_bytes = rounded(prefix + (size_t)capacity * PVR_COMPUTE_FAST_STRIDE);
+    const size_t job_bytes = rounded(prefix + (size_t)capacity * stride);
     const size_t program_offset = prefix ? 0 : job_bytes;
     const size_t records_offset = program_offset + program_bytes + images;
-    /* The aperture bound also bounds host record storage. */
-    const size_t payload_bytes = records_offset + rounded(capacity * sizeof(*q->fast.entry));
+    const size_t leases_offset = records_offset + capacity * sizeof(*q->fast.entry);
+    const size_t maps_offset = leases_offset + c->lease_count * sizeof(*q->lease);
+    const unsigned map_count = c->lease_count + 2 + PVR_PROGRAM_REGIONS;
+    const size_t bindings_offset = maps_offset + map_count * sizeof(*s->maps);
+    const size_t bindings_bytes = max_bindings * sizeof(struct gpu_queue_binding);
+    const unsigned client_slots = q->service->config.job_irq_ack ? 0 : q->client_count;
+    const size_t args_offset = bindings_offset + (capacity + client_slots) * bindings_bytes;
+    const size_t payload_bytes = rounded(args_offset + client_slots * max_argument_bytes);
     const size_t firmware_bytes = (PVR_COMPUTE_QUEUE_OBJECTS - (prefix != 0)) * PAGE + (prefix ? job_bytes : 0);
     if (!acquire_wb(s, payload_bytes, &s->payload_memory, &s->payload_lease, &s->payload_extent) ||
         !acquire(g->nc_pool, s->owner, firmware_bytes, &s->firmware_lease, &s->firmware_extent)) {
@@ -161,6 +175,22 @@ static int acquire_context(struct a733_gpu_queue *s, const struct gpu_queue_cont
     s->job_bytes = job_bytes; s->program_offset = program_offset; s->program_bytes = program_bytes;
     q->fast.entry = (void *)(s->payload_extent.cpu + records_offset);
     q->fast.capacity = capacity;
+    q->lease = (void *)(s->payload_extent.cpu + leases_offset);
+    s->maps = (void *)(s->payload_extent.cpu + maps_offset);
+    s->map_count = map_count;
+    q->job_stride = stride;
+    q->max_bindings = max_bindings;
+    q->max_argument_bytes = max_argument_bytes;
+    uintptr_t binding_base = s->payload_extent.cpu + bindings_offset;
+    for (unsigned i = 0; i < capacity; ++i)
+        q->fast.entry[i].binding = (void *)(binding_base + i * bindings_bytes);
+    binding_base += capacity * bindings_bytes;
+    for (unsigned i = 0; i < client_slots; ++i) {
+        struct pvr_compute_queue_client_view view;
+        (void)pvr_compute_queue_client_view(q, i, &view);
+        view.slot->binding_data = (void *)(binding_base + i * bindings_bytes);
+        view.slot->argument_data = (void *)(s->payload_extent.cpu + args_offset + i * max_argument_bytes);
+    }
     for (unsigned i = 0; i < PVR_COMPUTE_QUEUE_OBJECTS; ++i) {
         q->firmware[i] = child(s->firmware_extent, i * PAGE, PAGE, s->firmware_pages + i);
         q->objects[i] = (struct pvr_mips_object){q->firmware[i].pages, 1, q->firmware_address[i], PVR_MIPS_UNCACHED};
@@ -171,44 +201,78 @@ static int acquire_context(struct a733_gpu_queue *s, const struct gpu_queue_cont
     return 1;
 }
 
+static int request_span(const struct gpu_queue_lease_request *requests, unsigned count)
+{
+    const size_t bytes = count * sizeof(*requests);
+    if ((uintptr_t)requests % _Alignof(struct gpu_queue_lease_request) ||
+        !a733_span_excl_nonempty(requests, bytes)) return 0;
+    const uintptr_t last = (uintptr_t)requests + bytes - 1;
+    for (uintptr_t address = (uintptr_t)requests;; address = (address & ~(uintptr_t)(PAGE - 1)) + PAGE) {
+        struct aarch64_translation translation;
+        if (!aarch64_device_translate(address, 0, &translation)) return 0;
+        if (address / PAGE == last / PAGE) return 1;
+    }
+}
+
 int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_context_config *c, uint32_t code_bytes)
 {
-    if (!s || s->stage != BOUND || s->component.phase != PVR_COMPUTE_QUEUE_BOUND || !c ||
-        !c->lease_count || c->lease_count > GPU_QUEUE_LEASES || c->reserved || c->priority>GPU_QUEUE_PRIORITY_HIGH ||
-        c->payload_cache>GPU_QUEUE_PAYLOAD_UNCACHED || (c->payload_cache && !s->component.service->config.job_irq_ack)) return 0;
+    if (!s || s->stage != BOUND || s->component.phase != PVR_COMPUTE_QUEUE_BOUND || !c || !c->program ||
+        !c->lease_count || c->lease_count > LEASE_ADDRESS_BYTES / BLOCK ||
+        (!c->lease_requests && c->lease_count > GPU_QUEUE_INLINE_LEASES) ||
+        (!c->max_bindings && c->max_argument_bytes) || c->reserved || c->priority > GPU_QUEUE_PRIORITY_HIGH ||
+        c->payload_cache > GPU_QUEUE_PAYLOAD_UNCACHED ||
+        (c->payload_cache && !s->component.service->config.job_irq_ack)) return 0;
     struct pvr_compute_queue *q = &s->component;
-    const unsigned capacity = job_capacity(q, c);
+    const int inline_program = c->program->abi == GPU_QUEUE_ABI_GRID_INLINE;
+    const unsigned inline_bindings = 1 + GPU_QUEUE_INLINE_BYTES / 8;
+    const unsigned max_bindings = c->max_bindings ? c->max_bindings :
+        (inline_program ? inline_bindings : GPU_QUEUE_INLINE_BINDINGS);
+    const unsigned max_arguments = c->max_bindings ? c->max_argument_bytes :
+        (inline_program ? GPU_QUEUE_INLINE_BYTES : GPU_QUEUE_INLINE_ARGUMENT_BYTES);
+    if (inline_program && (max_bindings > inline_bindings || max_arguments > GPU_QUEUE_INLINE_BYTES)) return 0;
+    const unsigned arg_block = inline_program ? 0 : 8 * (max_bindings - 1) + max_arguments;
+    const unsigned slot_bytes = PVR_COMPUTE_QUEUE_ARGUMENTS + arg_block;
+    /* Keep the original one-page default depth for callers using inline
+     * descriptors. Explicit declarations pack slots on cache-line boundaries. */
+    const unsigned stride = c->max_bindings ? (slot_bytes + 63) & ~63u : 512u;
+    const unsigned capacity = job_capacity(q, c, stride);
     const size_t program_bytes = rounded((uint64_t)code_bytes + USC_PREFETCH_BYTES);
     if (!capacity || !code_bytes || (code_bytes & 3) ||
         program_bytes > USC_HEAP_BYTES - (A733_GPU_QUEUE_PROGRAM_GPU - heap_base[1])) return 0;
+    const struct gpu_queue_lease_request *requests = c->lease_requests ? c->lease_requests : c->lease;
+    if (c->lease_requests && !request_span(requests, c->lease_count)) return 0;
+    for (unsigned i = 0; i < c->lease_count; ++i) {
+        const struct gpu_queue_lease_request *r = &requests[i];
+        if (!r->address || ((r->address | r->bytes) & (BLOCK - 1)) ||
+            r->address >= LEASE_ADDRESS_BYTES || r->bytes > LEASE_ADDRESS_BYTES - r->address) return 0;
+    }
+    if (!acquire_context(s, c, capacity, stride, program_bytes, max_bindings, max_arguments)) return 0;
     unsigned count = 0;
     for (unsigned i = 0; i < c->lease_count; ++i) {
-        const struct gpu_queue_lease_request *r = &c->lease[i];
+        const struct gpu_queue_lease_request *r = &requests[i];
         /* The memory is the application's, taken with a GPU bit (os_large_gpu_lease): the ledger keeps it apart from
          * every other extent, the image and the pools, and records the lease so that no release gives it back while
          * the session runs. */
         uint64_t held; unsigned a;
-        if (!s->lease_of(r->address, &held, &a)) return 0;
+        if (!s->lease_of(r->address, &held, &a)) return cancel_create(s);
         uint64_t bytes = held;
-        if (r->bytes) { if (r->bytes > held || (r->bytes & (BLOCK - 1))) return 0; bytes = r->bytes; }
+        if (r->bytes) { if (r->bytes > held) return cancel_create(s); bytes = r->bytes; }
         const uint64_t address = r->address;
-        if (!bytes || (address & (BLOCK - 1)) || (bytes & (BLOCK - 1)) ||
-            address >= (UINT64_C(1) << 36) || bytes > (UINT64_C(1) << 36) - address ||
+        if (!bytes || (bytes & (BLOCK - 1)) || bytes > LEASE_ADDRESS_BYTES - address ||
             !(a & SS_ACCESS_READ) || !(a & (SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE)) ||
             ((a & SS_ACCESS_WRITE) && (a & SS_ACCESS_GPU_WRITE)) ||
-            (a & ~(SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE))) return 0;
+            (a & ~(SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE))) return cancel_create(s);
         for (unsigned j = 0; j < i; ++j)
-            if (!a733_extents_disjoint_checked(address, bytes, q->lease[j].address, q->lease[j].bytes)) return 0;
+            if (!a733_extents_disjoint_checked(address, bytes, q->lease[j].address, q->lease[j].bytes)) return cancel_create(s);
         /* GPU output has no CPU write translation in the application's space, at EL0 or EL1: the memory was mapped
          * read-only there (app_space_set_access). The kernel's own view writes it only to zero it, before the clean. */
-        if (!a733_gpu_identity_mapped(address, bytes, 0xff, !!(a & SS_ACCESS_WRITE))) return 0;
+        if (!a733_gpu_identity_mapped(address, bytes, 0xff, !!(a & SS_ACCESS_WRITE))) return cancel_create(s);
         q->lease[i] = (struct gpu_queue_lease_info){address, bytes, a, 0};
         /* BRN 71317 forbids data pages larger than 256 KiB on this BVNC. */
         s->maps[count++] = (struct pvr_gpu_mapping){address, address, bytes, 18,
             ((a & SS_ACCESS_GPU_WRITE) ? 0 : PVR_GPU_VM_READ_ONLY) |
             ((a & (SS_ACCESS_WRITE | SS_ACCESS_GPU_WRITE)) ? PVR_GPU_VM_SLC_BYPASS : 0)};
     }
-    if (!acquire_context(s, c, capacity, program_bytes)) return 0;
     q->priority = c->priority;
     q->lease_count = c->lease_count;
     struct pvr_compute_program_config *p = &s->programs;
@@ -293,7 +357,7 @@ int a733_gpu_queue_reopen(struct a733_gpu_queue *s)
     if (!g || s->stage!=BUILT ||
         (recovering ? g->phase!=PVR_GPU_SERVICE_RECOVERING : g->phase!=PVR_GPU_SERVICE_STOPPED) ||
         q->phase!=PVR_COMPUTE_QUEUE_READY || q->final_close || q->owed || atomic_load(&q->lost) ||
-        (!recovering && (atomic_load(&q->slot_state)!=PVR_COMPUTE_QUEUE_CLOSED ||
+        (!recovering && (!pvr_compute_queue_clients_closed(q) ||
                        !pvr_compute_queue_clients_idle(q))) ||
         s->vm.phase!=A733_GPU_VM_MEMORY_PUBLISHED ||
         !a733_gpu_backend_stopped(g->config.context,g) ||
