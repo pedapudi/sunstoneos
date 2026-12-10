@@ -14,7 +14,7 @@ import harness
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--build', '{build:ret-gpu}', '--output', '{output}']]
-CHECK_INPUTS = ['platform/a733/gpu_render.c', 'include/a733_gpu_render.h', 'checks/gpu-render-replay.py']
+CHECK_INPUTS = ['platform/a733/gpu_render.c', 'include/a733_gpu_render.h', 'include/sunstone_accel_obs.h', 'checks/gpu-render-replay.py']
 SOURCES = ('checks/gpu-render-objects.c', 'drivers/gpu/pvr_cccb.c', 'drivers/gpu/pvr_fw_heap.c',
            'drivers/gpu/pvr_replay.c', 'drivers/gpu/pvr_gpu_events.c', 'drivers/gpu/pvr_gpu_vm.c',
            'drivers/gpu/pvr_job_stream.c', 'drivers/gpu/pvr_job_submit.c', 'drivers/gpu/pvr_job_sync.c',
@@ -37,7 +37,7 @@ def main():
     objects = []
     for unit in SOURCES:
         obj = args.output/(Path(unit).stem + '.o')
-        subprocess.run([harness.CLANG, '--target=aarch64-none-elf', *options, '-USUNSTONE_CRUMBS', '-Werror',
+        subprocess.run([harness.CLANG, '--target=aarch64-none-elf', *options, '-DSUNSTONE_SYSINFO=1', '-USUNSTONE_CRUMBS', '-Werror',
                         '-c', str(ROOT/unit), '-o', obj], check=True)
         objects.append(obj)
     image = args.output/'render-targets.elf'

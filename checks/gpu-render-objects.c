@@ -16,11 +16,35 @@ static uint64_t table_pages[4];
 static struct pvr_mips_buffer table;
 static unsigned exact, rescheduled, retry_tail, uncertain_tail, pending_count;
 static unsigned requested_fence, waits_seen, signalled, retry_observed;
+static unsigned observed_submissions, observed_completions, observed_faults, active, event_error;
 static unsigned char pending[3][32];
 static unsigned fail_line, cleanups_seen, growth_responses, retry_grow;
 
 #define CHECK(x) do { if (!(x)) return __LINE__; } while (0)
 #define CHECK_FW(x) do { if (!(x)) { fail_line = __LINE__; return PVR_CCB_INVALID; } } while (0)
+
+/* One accepted geometry kick opens a replay reservation, including while the final
+ * fragment waits for its fence. Cleanup and rejected requests have no reservation. */
+void os_accel_event(enum os_accel_source source, enum os_accel_event event, uint64_t value)
+{
+    if (source != OS_ACCEL_REPLAY || value) { event_error = __LINE__; return; }
+    switch (event) {
+    case OS_ACCEL_SUBMIT:
+        if (active) event_error = __LINE__;
+        ++observed_submissions; active = 1;
+        break;
+    case OS_ACCEL_COMPLETE:
+        if (!active || !renderer.current || !pvr_job_sync_value(renderer.current->completion))
+            event_error = __LINE__;
+        ++observed_completions; active = 0;
+        break;
+    case OS_ACCEL_FAULT: case OS_ACCEL_CANCEL:
+        if (active) ++observed_faults;
+        active = 0;
+        break;
+    default: event_error = __LINE__; break;
+    }
+}
 
 BaseType_t xTaskGetSchedulerState(void) { return taskSCHEDULER_NOT_STARTED; }
 
@@ -274,12 +298,15 @@ unsigned exercise(uint64_t package_bytes)
     CHECK(begin(GPU_RENDER_FRAME, 0, package_bytes) && complete_request());
     CHECK(rescheduled == 1 && !renderer.result.fence_blocked && !pending_count);
     CHECK(signalled == TARGETS + 6 && a733_gpu_render_completed(&renderer) == signalled);
+    CHECK(!active && observed_submissions == signalled && observed_completions == signalled && !observed_faults);
     /* A transport error after a kick leaves the GPU ownership uncertain. */
     requested_fence = 0; uncertain_tail = 1;
     CHECK(begin(GPU_RENDER_FRAME, 0, package_bytes) && !complete_request());
     CHECK(renderer.current->submitted.signal.payload && renderer.current->completion.payload && renderer.syncs.blocks);
     CHECK(renderer.heap.objects && a733_gpu_render_reset_stopped(&renderer));
     CHECK(!renderer.syncs.blocks && !renderer.syncs.failed && !renderer.heap.objects && !renderer.targets);
+    if (event_error) return event_error;
+    CHECK(!active && observed_submissions == signalled + 1 && observed_faults == 1);
 
     CHECK(ledger.free_bytes + ledger.meta_bytes == free_at_start);
     return 0;
