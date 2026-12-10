@@ -1,6 +1,7 @@
 # Bluetooth bring-up on the AIC8800D80
 
-Status: **design, stage 1 in progress.** Nothing Bluetooth has run on the board.
+Status: **stage 1 board-qualified** (reset and identification, run
+`1796889884602105660-0be27cca`); stage 2 (scan) is next.
 
 This document is for driver developers and the board coordinator. It states how
 the Orange Pi Zero 3W reaches the Bluetooth controller of its AIC8800D80 module,
@@ -86,11 +87,10 @@ supply, rail or PM1 write for Bluetooth, and the radio's vendor-order shutdown
 low at probe, high 10 ms after its power-on (`radio-platform/sunxi-bluetooth.c:101-107,310`).
 The AIC driver never touches it. The schematic routes the same net to the
 module's `BT_RST_N` through R61 and to `LPO` through R1130, both 0 Ω, and the
-installed module's use of that pin is unknown. SunstoneOS leaves PM2 as boot
-left it and records its function and data bit in the stage 1 result. If the
-controller does not answer HCI Reset, PM2 is the first difference from the
-vendor sequence to examine: drive it high before UART1 opens, as the rfkill
-power-on does.
+installed module's use of that pin is unknown. Boot leaves PM2 disabled
+(function 15, no pull), and the controller answers HCI Reset with PM2 in that
+state (stage 1 result below), so SunstoneOS leaves PM2 alone and records its
+configuration in the stage 1 result.
 
 **Host wakes Bluetooth (PM3, BT_WAKE, active high)** and **Bluetooth wakes host
 (PM4, BT_HOST_WAKE, active high)** (dts 2976-2982; schematic sheet 14 nets
@@ -166,6 +166,14 @@ Linux's initialization timeout of 10 s (`include/net/bluetooth/hci.h:442-443`).
 A controller that answers returns the run by about 25 s; one that never answers
 fails the first command 2 s after the PM3 sequence, about 19 s into the
 session.
+
+Result (run `1796889884602105660-0be27cca`, port 3-1): ready with no fault.
+HCI and LMP version 13 (Core 5.4), LE Supported (Controller) set, ACL buffers
+1,021 bytes × 9, SCO 255 bytes × 4, a nonzero address, no unsolicited event.
+Identification ended 38.3 ms after UART1 opened; 20 ms of that is the BT_WAKE
+gap, so the six commands took about 3 ms each. PM2 read function 15 (I/O
+disabled), so the controller runs without any drive on PM2. The return was
+normal, with UART1 closed before the module powered down.
 
 **Stage 2: scan.** Classic inquiry (General Inquiry Access Code, 5.12 s, results
 with RSSI) and a passive LE scan of the same length. The result counts the
