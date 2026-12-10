@@ -7,6 +7,7 @@ import struct
 FRAMES = 100
 HEADER = struct.Struct('<22I')
 FRAME = struct.Struct('<6I')
+FENCE = struct.Struct('<7I')
 SIZE = 64
 RESULTS = ('OK', 'BUSY', 'PARKED', 'REFUSED', 'FAULT', 'TIMEOUT')
 
@@ -28,13 +29,17 @@ def _distribution(values):
 
 
 def decode(payload):
-    if len(payload) != HEADER.size + FRAME.size * FRAMES + SIZE * SIZE * 4:
-        raise ValueError('The Vulkan replay result holds an 88-byte header, 100 frame records and a 64 x 64 RGBA image.')
+    image_start = HEADER.size + FRAME.size * FRAMES
+    image_end = image_start + SIZE * SIZE * 4
+    if len(payload) < HEADER.size:
+        raise ValueError('Short Vulkan replay header.')
     (magic, version, result, detail, frame, geometry, fragment, width, height, row_pitch, partial_low, partial_high,
      package_bytes, frames, identical, release_result, release_us, release_busy, grow_requests,
      grown_pages, resets, reset_value) = HEADER.unpack_from(payload)
-    if magic != 0x5052564b or version != 5:
+    if magic != 0x5052564b or version not in (5, 6):
         raise ValueError('Vulkan replay result identity differs.')
+    if len(payload) != image_end + (FENCE.size if version == 6 else 0):
+        raise ValueError('The Vulkan replay payload length differs from its version.')
     names = ('call_us', 'submit_us', 'kick_to_irq_us', 'irq_to_read_us', 'interrupts', 'resets')
     records = [dict(zip(names, FRAME.unpack_from(payload, HEADER.size + FRAME.size * i))) for i in range(FRAMES)]
     done = records[:frames]
@@ -54,5 +59,20 @@ def decode(payload):
     out['frames_2_on_kick_to_done_us'] = _distribution([r['kick_to_irq_us'] + r['irq_to_read_us'] for r in later])
     if result == 0:
         tool = _tool()
-        out.update(tool.compare_pixels(payload[HEADER.size + FRAME.size * FRAMES:], tool.BUILD))
+        out.update(tool.compare_pixels(payload[image_start:image_end], tool.BUILD))
+    if version == 6:
+        control, test, released, pre_geom, pre_frag, resume, blocked = FENCE.unpack_from(payload, image_end)
+        comparison = 'inconclusive'
+        if (result == release_result == detail == resets == 0 and frames == identical == frame == 3 and
+                (geometry, fragment) == (3, 6) and out['partial_renders'] == 0 and
+                out.get('pixels_outside_model') == out.get('marked_words') == 0 and 0 < control <= 1000):
+            if not released and 0 < test <= 1000:
+                comparison = 'greater-or-equal'
+            elif (released >= 50_000 and blocked == 1 and (pre_geom, pre_frag) == (2, 4) and
+                  0 < resume <= 1000 and abs(test - released - resume) <= 1):
+                comparison = 'equal'
+        out['fence'] = {'comparison': comparison, 'control_us': control, 'test_us': test,
+                        'kick_to_release_us': released, 'geometry_before_release': pre_geom,
+                        'fragment_before_release': pre_frag, 'release_to_done_us': resume,
+                        'dependency_cursor_at_fence': bool(blocked)}
     return out

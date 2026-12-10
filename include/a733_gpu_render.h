@@ -46,6 +46,7 @@ struct a733_gpu_render {
     /* The admitted leases: CPU (and physical) address and bytes. */
     uint64_t source, source_bytes, memory, memory_bytes, copied, cleaned, pm_pages, pm_base;
     uint64_t deadline, begun, kicked, epoch, ticket;
+    uint64_t fence_wake, fence_released; /* service time in us; counter at the CPU store */
     /* The target: built once, rendered frame by frame, released on RELEASE or
      * by the next BUILD (rebuild). next_memory is the BUILD's admitted lease. */
     unsigned target, rebuild;

@@ -31,6 +31,9 @@ struct gpu_render_replay {
     uint16_t package_lease, memory_lease;
     uint32_t operation; /* enum gpu_render_operation */
     uint64_t package_bytes, job_us;
+    /* FRAME diagnostic only: 0 for normal replay, 2 for the equality control,
+     * 1 to test a passed value. Both waits see a CPU word initialized to 2. */
+    uint32_t fence_probe;
 };
 /* result and detail are enum gpu_queue_result and enum gpu_queue_detail.
  * image is the address of the rendered image in the memory lease, readable
@@ -59,6 +62,10 @@ struct gpu_render_result {
     int64_t partial_renders;
     uint64_t image;
     uint32_t width, height, row_pitch;
+    /* Kick to CPU release of a pending diagnostic FENCE, both timelines at
+     * release, and release to completion read. Zero when there was no release. */
+    uint32_t fence_release_us, fence_geometry, fence_fragment, fence_resume_us;
+    uint32_t fence_blocked; /* dependency cursor named this FENCE at CPU release */
 };
 
 /* Owner task only, after gpu_queue_context_create. Waits at most wait_ticks
