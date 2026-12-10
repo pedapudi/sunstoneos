@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--sources', '{cache}/sources', '--output', '{output}']]
 CHECK_INPUTS = ['network/net.c', 'network/net.h', 'network/net_internal.h', 'network/net_lwip.c', 'network/lwip',
                 'network/sockring.c', 'network/sockring.h', 'network/reorder.c', 'network/reorder.h', 'network/tcp',
-                'checks/net-task.c', 'checks/net-task-sim.c', 'sources.lock.json']
+                'checks/net-task.c', 'checks/net-task-sim.c', 'patches/lwip-ip4_frag.c.patch', 'sources.lock.json']
 SOURCES = ['network/net.c', 'network/net_lwip.c', 'network/sockring.c', 'network/reorder.c', 'network/tcp/tcp.c',
            'network/tcp/tcp_in.c', 'network/tcp/tcp_out.c', 'network/tcp/tcp_loss.c', 'network/tcp/tcp_cc.c',
            'network/tcp/tcp_rate.c', 'network/tcp/tcp_bbr.c']
@@ -58,7 +58,16 @@ def main():
     lwip = args.sources / lock['directory'] / 'src'
     assert (lwip / 'core/init.c').exists(), f'lwIP is not fetched: python3 tools/fetch-sources.py lwip ({lwip})'
     include = ['-I', str(ROOT / 'network/lwip'), '-I', str(lwip / 'include')]
-    sources = [str(ROOT / s) for s in SOURCES] + [str(lwip / s) for s in LWIP]
+    sources = [str(ROOT / s) for s in SOURCES]
+    for name in LWIP:
+        source = lwip / name
+        patch = ROOT / 'patches' / ('lwip-' + source.name + '.patch')
+        if patch.exists():
+            generated = args.output / ('lwip-' + source.name)
+            run(['patch', '--fuzz=0', '--reject-file=-', '--output', str(generated), str(source), str(patch)],
+                args.output / ('patch-' + source.name + '.log'))
+            source = generated
+        sources.append(str(source))
     flags = ['-std=c11', '-g', '-Wall', '-Wextra', '-Werror', *include]
     lwip_flags = ['-Wno-error']  # lwIP's own warnings are not this repository's.
 

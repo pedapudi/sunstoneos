@@ -581,6 +581,92 @@ static void test_udp_fragments(void)
     net_destroy(net);
 }
 
+struct memory_budget { size_t bytes, limit; };
+
+static void *budget_alloc(void *ctx, size_t n)
+{
+    struct memory_budget *m = ctx;
+    if (n > m->limit - m->bytes)
+        return NULL;
+    void *p = calloc(1, n);
+    if (p)
+        m->bytes += n;
+    return p;
+}
+
+static void budget_release(void *ctx, void *p, size_t n)
+{
+    struct memory_budget *m = ctx;
+    m->bytes -= n;
+    free(p);
+}
+
+static void test_udp_reassembly(void)
+{
+    struct memory_budget memory = {.limit = SIZE_MAX};
+    struct net_env env = {.alloc = budget_alloc, .release = budget_release, .ctx = &memory, .secret = {7}};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500};
+    memcpy(dev.mac, mac, 6);
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    net_set_address(net, ADDR, 0xffffff00u, GW);
+    struct net_sock_opts o = {.tx_size = 4096, .rx_size = 4096};
+    struct net_sock *u = net_udp_open(net, 5000, &o);
+    struct ss_sock a;
+    attach(&a, u);
+    net_pass(net, 0);
+    nframes = 0;
+
+    uint8_t payload[599], packet[sizeof payload + 8], received[sizeof payload], f[42];
+    for (size_t i = 0; i < sizeof payload; ++i)
+        payload[i] = (uint8_t)(i * 13);
+    size_t n = udp_dgram(packet, GW, ADDR, 5001, 5000, payload, sizeof payload), len = 0;
+    size_t baseline = memory.bytes;
+    /* Two concurrent datagrams, each split into 76 fragments. The odd
+     * fragments arrive first and each stream includes its own final fragment. */
+    for (size_t parity = 0; parity < 2; ++parity) {
+        for (size_t i = 8 * (1 - parity); i < n; i += 16) {
+            size_t bytes = n - i < 8 ? n - i : 8;
+            uint16_t flags = (uint16_t)(i / 8) | (i + bytes < n ? 0x2000 : 0);
+            ip_frame(f, &len, GW, ADDR, 17, flags, packet + i, bytes);
+            net_rx(net, f, len, 1000);
+            ip_frame(f, &len, GW + 1, ADDR, 17, flags, packet + i, bytes);
+            if (i == 0)
+                wr16(f + 40, 0); /* UDP checksum optional for IPv4. */
+            net_rx(net, f, len, 1000);
+        }
+    }
+    net_pass(net, 1000);
+    uint32_t from;
+    CHECK(ss_sock_recvfrom(&a, received, sizeof received, &from, NULL) == sizeof received &&
+          from == GW && !memcmp(received, payload, sizeof received));
+    CHECK(ss_sock_recvfrom(&a, received, sizeof received, &from, NULL) == sizeof received &&
+          from == GW + 1 && !memcmp(received, payload, sizeof received));
+    CHECK(memory.bytes == baseline);
+
+    /* Allocation refusal drops only the incoming fragment. The incomplete
+     * datagram releases its held bytes on the next scheduled expiration. */
+    ip_frame(f, &len, GW, ADDR, 17, 0x2000, packet, 8);
+    net_rx(net, f, len, 1001);
+    CHECK(memory.bytes > baseline);
+    memory.limit = memory.bytes;
+    ip_frame(f, &len, GW, ADDR, 17, 0x2001, packet + 8, 8);
+    net_rx(net, f, len, 1001);
+    CHECK(memory.bytes == memory.limit);
+    memory.limit = SIZE_MAX;
+    uint64_t expiration = net_pass(net, 1001);
+    CHECK(expiration > 1001 && expiration != UINT64_MAX);
+    net_pass(net, expiration);
+    CHECK(memory.bytes == baseline);
+    nframes = 0;
+
+    ip_frame(f, &len, GW, ADDR, 17, 0x2000, packet, 8);
+    net_rx(net, f, len, expiration + 1);
+    CHECK(memory.bytes > baseline);
+    net_destroy(net);
+    CHECK(memory.bytes == 0);
+}
+
 int main(void)
 {
     test_reorder();
@@ -589,6 +675,7 @@ int main(void)
     test_ring_threads();
     test_task();
     test_udp_fragments();
+    test_udp_reassembly();
     if (failures) {
         printf("FAIL: %d\n", failures);
         return 1;

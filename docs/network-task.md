@@ -104,6 +104,15 @@ the record until the final fragment is committed.
 [RFC 791 §3.1](https://www.rfc-editor.org/rfc/rfc791#section-3.1),
 [RFC 768](https://www.rfc-editor.org/rfc/rfc768).
 
+The network allocator provides storage for incoming fragments and their
+datagram records. The reassembler groups fragments by IP addresses, protocol
+and identification, then checks for gaps between queued ranges. A datagram
+finishes when those ranges cover the payload through the final fragment.
+The task schedules the next expiration while fragments are held, so it
+releases incomplete datagrams even if traffic stops.
+[RFC 791 §3.2](https://www.rfc-editor.org/rfc/rfc791#section-3.2),
+[RFC 815](https://www.rfc-editor.org/rfc/rfc815).
+
 UDP ports belong to lwIP: each task socket binds an lwIP PCB that holds its port and receives nothing. lwIP's DHCP
 and DNS clients then cannot take a port a socket uses, nor a socket take theirs.
 
@@ -162,7 +171,7 @@ running one k times in a row has the effect of k periods passing. So:
 - DHCP's fine timer is due when a request times out, and its coarse timer at the lease's renewal, rebinding or
   expiry; both deadlines are read from `struct dhcp`.
 - DNS's timer resends queries, so it ticks each second while a lookup is outstanding.
-- ARP's and reassembly's timers only age entries, so they catch up on the ticks they missed before lwIP next runs, up
+- ARP's timer only ages entries, so they catch up on the ticks they missed before lwIP next runs, up
   to their longest age, past which more ticks change nothing. DNS's timer catches up its cache lifetimes the same
   way, up to `DNS_MAX_TTL` of one hour.
 

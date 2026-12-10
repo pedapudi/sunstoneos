@@ -37,8 +37,6 @@
 #define DNS_MAX_TTL 3600    /* Cached names expire within an hour, which bounds the catch-up of the DNS timer. */
 #define IP_REASSEMBLY 1
 #define IP_FRAG 1
-#define IP_REASS_MAX_PBUFS 45 /* The fragments of one 65,535-byte datagram at 1,480 bytes each: any datagram reassembles,
-                                and a fragment flood holds no more. */
 #define ETHARP_SUPPORT_STATIC_ENTRIES 0
 #define ARP_QUEUEING 0      /* A packet that waits for ARP stays in its socket's ring, not in lwIP. */
 

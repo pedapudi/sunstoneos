@@ -10,11 +10,12 @@
  *  - DHCP's fine timer is due when a request times out (request_timeout ticks of 500 ms), and its coarse timer at
  *    the lease's renewal, rebinding or expiry (ticks of 60 s); both are read from struct dhcp.
  *  - DNS's timer resends queries, so it ticks each second while a lookup is outstanding.
- *  - ARP's and reassembly's timers only age entries, so they catch up before lwIP's tables are used, up to their
- *    longest age (ARP_MAXAGE, IP_REASS_MAXAGE), past which more ticks change nothing; DNS's catches up its cache
- *    lifetimes the same way, up to DNS_MAX_TTL.
- * An idle link therefore wakes for nothing but the DHCP lease. */
+ *  - ARP catches up before its table is used, up to its longest age.
+ *  - Reassembly frees pending fragments when their datagram expires.
+ *  - DNS's cache catches up before lookup, up to DNS_MAX_TTL.
+ * An idle link with no pending datagrams wakes for the DHCP lease. */
 #include "net_internal.h"
+#include "lwip/sunstone_lwip_port.h"
 
 #include "lwip/dhcp.h"
 #include "lwip/prot/dhcp.h"
@@ -50,6 +51,8 @@ static struct {
 
 void *net_lwip_malloc(size_t size)
 {
+    if (size > SIZE_MAX - HEADER)
+        return NULL;
     uint8_t *p = g_net->env.alloc(g_net->env.ctx, size + HEADER);
     if (!p)
         return NULL;
@@ -57,7 +60,10 @@ void *net_lwip_malloc(size_t size)
     return p + HEADER;
 }
 
-void *net_lwip_calloc(size_t count, size_t size) { return net_lwip_malloc(count * size); } /* alloc zeroes. */
+void *net_lwip_calloc(size_t count, size_t size)
+{
+    return size && count > SIZE_MAX / size ? NULL : net_lwip_malloc(count * size);
+}
 
 void net_lwip_free(void *q)
 {
@@ -93,7 +99,7 @@ struct cyclic {
 
 enum { T_REASS, T_ARP, T_DHCP_COARSE, T_DHCP_FINE, T_DNS, T_COUNT };
 static struct cyclic g_timers[T_COUNT] = {
-    [T_REASS] = {ip_reass_tmr, IP_TMR_INTERVAL, 0},
+    [T_REASS] = {NULL, IP_TMR_INTERVAL, 0},
     [T_ARP] = {etharp_tmr, ARP_TMR_INTERVAL, 0},
     [T_DHCP_COARSE] = {dhcp_coarse_tmr, DHCP_COARSE_TIMER_MSECS, 0},
     [T_DHCP_FINE] = {dhcp_fine_tmr, DHCP_FINE_TIMER_MSECS, 0},
@@ -105,8 +111,6 @@ static uint64_t useful_ticks(int t)
 {
     struct dhcp *d = netif_dhcp_data(&g_netif);
     switch (t) {
-    case T_REASS:
-        return IP_REASS_MAXAGE + 1;
     case T_ARP:
         return ARP_MAXAGE + 1;
     case T_DNS:
@@ -126,6 +130,10 @@ static void catch_up(uint64_t now)
         if (!ticks)
             continue;
         c->last += ticks * period;
+        if (t == T_REASS) {
+            sunstone_reass_advance(ticks > IP_REASS_MAXAGE ? IP_REASS_MAXAGE + 1u : (unsigned)ticks);
+            continue;
+        }
         uint64_t runs = useful_ticks(t);
         for (uint64_t k = 0; k < ticks && k < runs; k++)
             c->run();
@@ -137,6 +145,11 @@ static uint64_t due(int t)
     struct cyclic *c = &g_timers[t];
     struct dhcp *d = netif_dhcp_data(&g_netif);
     uint64_t period = (uint64_t)c->period_ms * 1000, ticks = UINT64_MAX;
+    if (t == T_REASS) {
+        unsigned expiration = sunstone_reass_next_ticks();
+        if (expiration)
+            ticks = expiration;
+    }
     if (t == T_DHCP_FINE && d && d->state != DHCP_STATE_OFF && d->request_timeout)
         ticks = d->request_timeout;
     if (t == T_DHCP_COARSE && d && d->state != DHCP_STATE_OFF) {
@@ -157,9 +170,11 @@ uint64_t net_lwip_timers(struct net *n, uint64_t now)
     (void)n;
     catch_up(now);
     uint64_t next = UINT64_MAX;
-    for (int t = 0; t < T_COUNT; t++)
-        if (due(t) < next)
-            next = due(t);
+    for (int t = 0; t < T_COUNT; t++) {
+        uint64_t deadline = due(t);
+        if (deadline < next)
+            next = deadline;
+    }
     return next;
 }
 
@@ -251,6 +266,7 @@ void net_lwip_init(struct net *n)
 
 void net_lwip_fini(struct net *n)
 {
+    sunstone_reass_clear();
     dhcp_release_and_stop(&g_netif);
     dhcp_cleanup(&g_netif);
     raw_remove(g_raw_tcp);
