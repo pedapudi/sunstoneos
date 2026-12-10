@@ -6,7 +6,6 @@ import subprocess
 import sys
 GATE_RUNS = [[
     '--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2',
-    '--tcp', '{cache}/sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7',
     '--firmware', '{cache}/sources/radio/linux-firmware/aic/aic8800d80']]
 
 root = pathlib.Path(__file__).resolve().parents[1]
@@ -16,7 +15,6 @@ import radio_scan_prepare as prep
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=pathlib.Path, required=True)
 parser.add_argument('--freertos', type=pathlib.Path, required=True)
-parser.add_argument('--tcp', type=pathlib.Path, required=True)
 parser.add_argument('--firmware', type=pathlib.Path, required=True)
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
@@ -28,8 +26,7 @@ sources = ['checks/radio-scan-profile.c', 'drivers/net/a733_radio_platform.c', '
 binary = args.output/'radio-scan-profile'
 flags = ['-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-DSUNSTONE_AIC8800_RSN=1',
          '-DINCLUDE_xSemaphoreGetMutexHolder=1', '-Inetwork/include', '-Iinclude', '-I'+str(args.freertos/'include'),
-         '-I'+str(args.freertos/'portable/GCC/ARM_AARCH64_SRE'), '-I'+str(args.tcp/'source/include'),
-         '-I'+str(args.tcp/'source/portable/Compiler/GCC')]
+         '-I'+str(args.freertos/'portable/GCC/ARM_AARCH64_SRE')]
 build = subprocess.run(['/usr/bin/clang-21', *flags, *sources, '-o', str(binary)], cwd=root, capture_output=True, text=True)
 if build.returncode:
     sys.exit(build.stdout + build.stderr)

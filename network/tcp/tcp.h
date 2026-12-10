@@ -40,6 +40,10 @@ struct stcp_params {
     uint32_t initial_window;    /* 10 segments, RFC 6928. */
     enum stcp_cc cc;            /* BBR (docs/designs/tcp-bbr.md). NewReno and CUBIC reduce at every loss, so random
                                    loss on a radio link holds them far below the link's rate. */
+    uint32_t reset_ring;        /* Owed resets held between output calls: the most TCP segments one batch of input can
+                                   carry, so a batch never drops one. The network task sets it from its device's receive
+                                   burst; the default of 128 serves the TCP's own host checks. A reset dropped beyond that is sent again when the peer
+                                   retransmits the segment (RFC 9293 3.10.7.1). */
 };
 
 void stcp_params_default(struct stcp_params *p);
@@ -168,6 +172,7 @@ struct stcp_info {
     uint64_t bbr_bw, bbr_max_bw; /* Bandwidth used for control, and the filtered maximum, bytes per second. */
     uint32_t bbr_min_rtt_us;
     uint32_t bbr_inflight_hi, bbr_inflight_lo; /* Long-term and short-term inflight bounds; UINT32_MAX when unset. */
+    uint32_t bbr_extra_acked;   /* Aggregation allowance, bytes. */
     uint64_t bbr_rounds, bbr_probe_rtts;
 };
 enum stcp_bbr_state {

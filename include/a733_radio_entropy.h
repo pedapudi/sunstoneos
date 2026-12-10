@@ -12,6 +12,9 @@
 struct a733_radio_entropy_config {
     struct a733_ce_entropy *source;
     TaskHandle_t owner;
+    /* One other task that may draw while the owner refills, or NULL for none. The radio's network runs in the owner,
+     * so the board names none. */
+    TaskHandle_t consumer;
     SemaphoreHandle_t pool_mutex;
     struct a733_counter_clock *clock; /* Actual counter shared with CE's registry. */
     uint64_t qualification_record, request_timeout_us;
@@ -62,7 +65,7 @@ enum a733_radio_entropy_result a733_radio_entropy_poll(struct a733_radio_entropy
  * never starts/polls hardware after application or board authority is lost. */
 enum a733_radio_entropy_result a733_radio_entropy_retain(struct a733_radio_entropy *);
 /* Callback signatures match WPA2 and network configuration. Only the recorded
- * owner or the actual FreeRTOS IP task can consume. All-or-nothing, 1..256 bytes;
+ * owner or the configured consumer can consume. All-or-nothing, 1..256 bytes;
  * no allocation, CE access or device callback. Lock contention retries a fixed
  * number of times. Refusal leaves the output unchanged. bytes returns 1 or 0.
  * random32 and sequence return 1, 0 for temporary exhaustion or contention,

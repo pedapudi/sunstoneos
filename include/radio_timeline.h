@@ -14,11 +14,11 @@
  * RADIO_TIMELINE_AFTER events after it. When the span is too long, its first and last parts are kept and `cut` marks
  * the join. The longest RADIO_TIMELINE_GAPS silences are kept.
  *
- * An echo request to the board is followed from the owner's handing it to the IP task, through the IP task's taking
- * it and queueing the reply, to the owner's taking the reply and the end of the write that carries it. Inside the
- * current-flow uploads (RADIO_TIMELINE_ECHO_PHASE) every echo event is also kept in a list, so each echo the peer
- * timed (tools/lan_peer.py) can be split into its parts on the board, and the RADIO_TIMELINE_ECHO_WINDOWS echoes
- * longest on the board are kept with the events from shortly before the request to after the reply's write.
+ * Echo following: an echo request to the board is followed from its arrival (ECHO_RX) to the end of the write that
+ * carries its reply. Inside the current-flow uploads (RADIO_TIMELINE_ECHO_PHASE) every echo event is also kept in a
+ * list, and the RADIO_TIMELINE_ECHO_WINDOWS echoes longest on the board are kept with the events from shortly before
+ * the request to after the reply's write. The old network stack logged the echo events; the network task does not
+ * yet, so the echo list and windows stay empty.
  *
  * Any task may log; the slot is claimed atomically. The IP task's and the client's events take no part in finding
  * silences or following echoes, so the copying runs on the radio owner alone. A copy may catch an IP-task event half
@@ -38,25 +38,22 @@ enum radio_timeline_kind {
     RADIO_TL_WAKE,     /* a: bit 0 the radio's interrupt came during the wait, bits 3:1 why the network service's wait
                         * returned (sunstone_net.h wake_cause), b: why the owner's work check last answered (radio.c
                         * event_work, enum board_radio_wake) */
-    RADIO_TL_ENQUEUE,  /* a: lane (0 urgent, 1 bulk) plus 2 when the queue refused it, b: frames then in that lane */
-    RADIO_TL_DEQUEUE,  /* a: lane, b: frames left in that lane */
+    /* The kinds from ENQUEUE to ECHO_IP_READY, except PHASE, came from the old network stack's queues and IP task.
+     * Nothing logs them now; they keep their numbers so that the later kinds keep theirs. */
+    RADIO_TL_ENQUEUE,
+    RADIO_TL_DEQUEUE,
     RADIO_TL_PHASE,    /* a: the local exchange's phase (1 to 4; any other value ends the phases) */
-    RADIO_TL_NET_SUBMIT, /* a client's request to the network service: a operation (sunstone_net.h), b bytes / 4 */
-    RADIO_TL_NET_TAKE,   /* the service takes a request from its queue: a operation, b bytes / 4 */
-    RADIO_TL_NET_SEND,   /* the service's FreeRTOS_send for a request: a 0 bytes taken, 1 none (retried), 2 stream
-                          * full (retried), 3 an error; b bytes taken / 4 */
-    RADIO_TL_IP_EVENT,   /* the IP task takes an event from its queue: a the event (eIPEvent_t; 255 none, the wait timed
-                          * out), b events still queued */
-    /* An echo's events carry the low byte of its ICMP sequence in a; the peer numbers its echoes 1, 2, ... */
-    RADIO_TL_ECHO_RX,    /* the owner hands an echo request to the IP task: b events queued ahead of it */
-    RADIO_TL_ECHO_TAKE,  /* the IP task takes it: b events still queued behind it */
-    RADIO_TL_ECHO_REPLY, /* the IP task queues the reply: b frames then in the urgent lane */
-    RADIO_TL_ECHO_WRITE, /* the owner takes the reply from the urgent lane: b frames then in the bulk lane */
-    RADIO_TL_ECHO_SENT,  /* the write carrying the reply ended: b data frames in that write */
-    RADIO_TL_ECHO_IP,    /* in the list after ECHO_TAKE when core 0's load is kept (include/core_load.h): a the
-                          * sequence, b the request's time from hand-off to take in units of 10 us, and us not a time
-                          * but the IP task's microseconds running in it */
-    RADIO_TL_ECHO_IP_READY, /* as ECHO_IP: us the IP task's time ready but not running; b its time blocked, 10 us units */
+    RADIO_TL_NET_SUBMIT,
+    RADIO_TL_NET_TAKE,
+    RADIO_TL_NET_SEND,
+    RADIO_TL_IP_EVENT,
+    RADIO_TL_ECHO_RX,
+    RADIO_TL_ECHO_TAKE,
+    RADIO_TL_ECHO_REPLY,
+    RADIO_TL_ECHO_WRITE,
+    RADIO_TL_ECHO_SENT,
+    RADIO_TL_ECHO_IP,
+    RADIO_TL_ECHO_IP_READY,
     /* Core 0's load over the phase that has just ended (include/core_load.h), kept in the list only. In these events us
      * is not a time but the value named. Phase 0 is the time before the first phase or after the last. */
     RADIO_TL_LOAD_SPAN,  /* a the phase, us its length in microseconds */
@@ -65,10 +62,26 @@ enum radio_timeline_kind {
     RADIO_TL_LOAD_TASK,  /* a the task's index, b the phase, us its microseconds on core 0 less interrupts */
     RADIO_TL_LOAD_IRQ,   /* a the phase, b the interrupt number (65535 the rest), us microseconds in it */
     RADIO_TL_LOAD_IRQS,  /* a the phase, b the interrupt number, us how many were taken */
-    RADIO_TL_LOAD_IP,    /* a the phase, b 0 ready but not running, 1 blocked, 2 running; us the IP task's
-                          * microseconds so, on whichever core it runs */
+    RADIO_TL_LOAD_IP,    /* unused: kept so that the later kinds keep their numbers */
     RADIO_TL_LOAD_PASS,  /* a the phase, b the kind of owner pass (enum radio_timeline_pass), us their microseconds */
     RADIO_TL_LOAD_PASSES,/* a the phase, b the kind of owner pass, us how many */
+    /* The HTTP exchange's download, kept in the list only (apps/board/radio.c data_received): every 100 ms from the
+     * first response byte, b the milliseconds since it and us not a time but the body bytes received by then. */
+    RADIO_TL_DATA_BYTES,
+    /* The network task's TCP counts when a phase ends (struct aic8800_tcp_trace in aic8800_tcp_trace.h), kept in the
+     * list only: a the count (enum aic8800_tcp_count), b the phase that ended, us its value since the network started.
+     * a = AIC8800_TCP_COUNTS is the exchange connection's pacing waits since it opened (struct stcp_info). */
+    RADIO_TL_TCP_COUNT,
+    /* The network task's receive reordering when a phase ends (network/reorder.h, include/aic8800_netdev.h), kept in
+     * the list only: a the count (apps/board/radio.c reorder_counts), b the phase that ended, us its value since the
+     * network started. */
+    RADIO_TL_REORDER_COUNT,
+    /* The diagnostic profile build's regions so far when a phase ends (include/a733_radio_profile.h), kept in the list
+     * only: a the region (plus 128 for its count), b the phase that ended, us its microseconds or count. */
+    RADIO_TL_PROFILE,
+    /* The network task's download sampled every 100 ms by the owner (apps/board/radio.c sample_follow), kept in the list
+     * only: a the measure, b the milliseconds since the download phase began, us its value over the interval. */
+    RADIO_TL_SAMPLE,
     RADIO_TL_KINDS
 };
 struct radio_timeline_event { uint32_t us; uint8_t kind, a; uint16_t b; };
@@ -111,7 +124,7 @@ struct radio_timeline_echo_window {
     struct radio_timeline_gap_head head; struct radio_timeline_event event[RADIO_TIMELINE_ECHO_WINDOW_EVENTS]; };
 /* An echo request the owner has handed to the IP task: state 1 at the IP task, 2 its reply taken for the radio, 3 the
  * reply in a write that has started; 0 a free entry. */
-struct radio_timeline_echo { uint32_t rx_us, rx_seq, ip_us[3]; uint8_t sequence, state, followed; };
+struct radio_timeline_echo { uint32_t rx_us, rx_seq; uint8_t sequence, state, followed; };
 /* The record section's trailer (a733_radio_result.h, flag bit 23): it ends the section, after the gaps (each its head
  * and events: the silences, the echo windows and the echo list) and the tail events. */
 struct radio_timeline_trailer {
@@ -120,8 +133,6 @@ struct radio_timeline_trailer {
 };
 struct radio_timeline {
     uint64_t (*now_us)(void);
-    /* The IP task's time running, ready and blocked on core 0 (core_load_ip), when the image keeps core 0's load. */
-    void (*ip_times)(uint32_t us[3]);
     uint64_t origin_us;
     /* The frame stream's origin (radio.c lan_origin) on this timeline, UINT32_MAX before it: the peer's clock exchange
      * names the same instant (tools/lan_peer.py). */
@@ -144,9 +155,9 @@ struct radio_timeline {
     struct radio_timeline_event echo[RADIO_TIMELINE_ECHO_EVENTS];
     struct radio_timeline_event ring[RADIO_TIMELINE_EVENTS];
 };
-static inline void radio_timeline_start(struct radio_timeline *t,uint64_t (*now_us)(void),void (*ip_times)(uint32_t us[3]))
+static inline void radio_timeline_start(struct radio_timeline *t,uint64_t (*now_us)(void))
 {
-    memset(t,0,sizeof(*t));t->now_us=now_us;t->ip_times=ip_times;t->origin_us=now_us();t->stream_origin_us=UINT32_MAX;t->started=1;
+    memset(t,0,sizeof(*t));t->now_us=now_us;t->origin_us=now_us();t->stream_origin_us=UINT32_MAX;t->started=1;
 }
 static inline uint32_t radio_timeline_us(const struct radio_timeline *t){return (uint32_t)(t->now_us()-t->origin_us);}
 /* The oldest event the ring still holds whole. */
@@ -234,7 +245,6 @@ static inline void radio_timeline_echo(struct radio_timeline *t,unsigned kind,un
         }
         o[k]=(struct radio_timeline_echo){.rx_us=us,.rx_seq=seq,.sequence=(uint8_t)a,.state=1,
             .followed=t->phase==RADIO_TIMELINE_ECHO_PHASE};
-        if(t->ip_times)t->ip_times(o[k].ip_us);
     }else if(kind==RADIO_TL_ECHO_WRITE){
         int k=-1;
         for(unsigned i=0;i<RADIO_TIMELINE_ECHOES_OPEN;++i)
@@ -260,31 +270,13 @@ static inline void radio_timeline_echo(struct radio_timeline *t,unsigned kind,un
         }
     }
 }
-/* The IP task takes an echo request: its time running, ready and blocked since the owner handed the request on. The
- * owner's entry is read from the IP task; the hand-off through the IP task's queue orders the entry's writing first. */
-static inline void radio_timeline_echo_take(struct radio_timeline *t,unsigned a,uint32_t us)
-{
-    const struct radio_timeline_echo *o=NULL;
-    for(unsigned i=0;i<RADIO_TIMELINE_ECHOES_OPEN;++i){
-        const struct radio_timeline_echo *e=&t->open[i];
-        if(e->state==1&&e->sequence==(uint8_t)a&&(!o||o->rx_us-e->rx_us<(uint32_t)INT32_MAX))o=e;
-    }
-    if(!o)return;
-    uint32_t now[3];t->ip_times(now);
-    const uint32_t run=now[0]-o->ip_us[0],ready=now[1]-o->ip_us[1],blocked=now[2]-o->ip_us[2];
-    if(t->phase==RADIO_TIMELINE_ECHO_PHASE){ /* the list alone: us is not a time */
-        radio_timeline_list(t,RADIO_TL_ECHO_IP,a,(us-o->rx_us)/10u,run);
-        radio_timeline_list(t,RADIO_TL_ECHO_IP_READY,a,blocked/10u,ready);
-    }
-}
 static inline void radio_timeline_log(struct radio_timeline *t,unsigned kind,unsigned a,unsigned b)
 {
     if(!t||!t->started)return;
     const uint32_t us=radio_timeline_us(t),seq=radio_timeline_put(t,kind,a,b,us);
     const int echo=kind>=RADIO_TL_ECHO_RX&&kind<=RADIO_TL_ECHO_SENT;
     if(echo&&t->phase==RADIO_TIMELINE_ECHO_PHASE)radio_timeline_list(t,kind,a,b,us);
-    if(kind==RADIO_TL_ECHO_TAKE&&t->ip_times)radio_timeline_echo_take(t,a,us);
-    /* the IP task's and the client's */
+    /* events from tasks other than the owner */
     if(kind==RADIO_TL_ENQUEUE||kind==RADIO_TL_NET_SUBMIT||kind==RADIO_TL_IP_EVENT||kind==RADIO_TL_ECHO_TAKE||
        kind==RADIO_TL_ECHO_REPLY)return;
     radio_timeline_settle(t,seq,0);

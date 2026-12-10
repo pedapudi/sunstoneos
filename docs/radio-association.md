@@ -175,9 +175,8 @@ Required follow-on work includes the supplicant and EAPOL path, cryptographic
 handshakes, validated key installation/deletion and lifetime, replay handling,
 controlled-port authorization, protected management frames, supported WPA3 and
 enterprise profiles, firmware-initiated roaming and fast transition, and the
-network data stack. The [radio session](radio-session.md#explicit-healthy-reconnect-preserves-the-existing-service)
-moves between access points of one network with an ordinary disconnection and
-a new association. Credentials and key
+network data stack. The [radio session](radio-session.md) does not move between
+access points: a link loss fails the session. Credentials and key
 material are absent from the present API and evidence.
 
 ## Focused source and host evidence

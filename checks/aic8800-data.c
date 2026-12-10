@@ -263,6 +263,41 @@ static void aggregate_cases(void)
     chip.enabled=0;chip.queued=chip.received=0;aggregate_case=0;
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
 }
+/* The network task's in-place pair (aic8800_data_reserve and aic8800_data_commit) packs the bytes a copied send packs,
+ * with the payload 4-byte aligned. With confirmations asked for, the last frame lent carries the first confirmation
+ * host id, and the firmware's confirmation of it is consumed and counted. */
+static void in_place_cases(void)
+{
+    static uint8_t copied[3*1532];uint32_t ends[3];struct aic8800_data_result result;
+    checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
+    for(unsigned i=0;i<3;++i){ethernet[14]=(uint8_t)(0xa0+i);
+        assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),transport.deadline));}
+    memcpy(copied,data.request,sizeof(copied));memcpy(ends,data.ends,sizeof(ends));
+    checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
+    assert(aic8800_transport_data_room(&transport)==AIC8800_DATA_AGGREGATE);
+    assert(!aic8800_transport_data_reserve(&transport,sizeof(ethernet)+1));
+    for(unsigned i=0;i<3;++i){
+        uint8_t *p=aic8800_transport_data_reserve(&transport,sizeof(ethernet));assert(p&&!((uintptr_t)(p+14)&3u));
+        ethernet[14]=(uint8_t)(0xa0+i);memcpy(p,ethernet,sizeof(ethernet));
+        assert(aic8800_transport_data_commit(&transport,sizeof(ethernet),1,transport.deadline));
+    }
+    assert(aic8800_transport_data_room(&transport)==AIC8800_DATA_AGGREGATE-3u);
+    assert(!memcmp(data.request,copied,sizeof(copied))&&!memcmp(data.ends,ends,sizeof(ends)));
+    data.confirm=1;chip.enabled=1;chip.pool=40;chip.queued=chip.received=chip.wedged=chip.woke=chip.asleep=0;
+    m.card[1][3]=40;transport.flow_reference=1;aggregate_case=1;
+    aic8800_transport_data_flush(&transport);
+    for(unsigned i=0;i<1000&&!sent_data;++i)step();
+    const uint8_t *hostid=m.transmitted+2u*1532u+8u;
+    assert(sent_data==1&&last_frames==3&&(hostid[0]|(uint32_t)hostid[1]<<8|(uint32_t)hostid[2]<<16|(uint32_t)hostid[3]<<24)==
+        (0x80000000u|AIC8800_DATA_CONFIRM_BASE));
+    for(unsigned i=0;i<1000&&data.state!=AIC8800_DATA_DONE;++i)step();
+    assert(aic8800_transport_take_data_result(&transport,&result)&&result.bus_transferred);idle();
+    uint8_t notice[12];cfm(notice,1,0x80000000u|AIC8800_DATA_CONFIRM_BASE);chip.queued=0;rx(notice,sizeof(notice));
+    for(unsigned i=0;i<1000&&!data.confirmations;++i)step();
+    assert(data.confirmations==1&&!transport.held&&transport.state==AIC8800_TRANSPORT_RUNTIME);
+    transport.flow_reference=0;chip.enabled=0;chip.queued=0;aggregate_case=0;
+    checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
+}
 int main(int argc,char **argv)
 {
     assert(argc==3||(argc==4&&(!strcmp(argv[3],"--retained-disconnect")||!strcmp(argv[3],"--high-bit-cfm"))));FILE *f=fopen(argv[1],"rb");assert(f);assert(fread(expected,1536,2,f)==2&&fgetc(f)==EOF);assert(!fclose(f));
@@ -623,7 +658,7 @@ int main(int argc,char **argv)
     assert(wifi.answers==1u&&wifi.answer[0].rate==0x2c0bu&&wifi.answer[0].failed==77u&&!wifi.answer[0].rssi);
     bus_done();assert(sent_data==probe_sent+1&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);
     idle();chip.enabled=0;chip.queued=0;m.now+=2000;
-    aggregate_cases();
+    aggregate_cases();in_place_cases();
     /* A frame held at the reserve for its whole deadline while the chip delivers nothing: the chip has wedged, and
      * the transport fails so that the radio's failure shutdown runs and its record returns. */
     const unsigned wedge_sent=sent_data;
@@ -633,5 +668,5 @@ int main(int argc,char **argv)
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));late_bus=1;
     bus_done();assert(data.state==AIC8800_DATA_FAULT&&data.result.bus_transferred);retained_fault();
-    puts("AIC data: source descriptors, credits, packed transfers, EAPOL status, open-port authority, retained RX, reorder-flagged and A-MSDU receive, generation revocation and uncertain completion passed");return 0;
+    puts("AIC data: source descriptors, credits, packed transfers, in-place packing and transfer confirmations, EAPOL status, open-port authority, retained RX, reorder-flagged and A-MSDU receive, generation revocation and uncertain completion passed");return 0;
 }

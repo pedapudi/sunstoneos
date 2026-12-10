@@ -85,40 +85,6 @@
         }
       }
     },
-    "radio-network": {
-      "slowest_loaded_run_seconds": 5.5,
-      "kill_multiplier": 4,
-      "measured": {
-        "date": "2026-11-14",
-        "runs": 864,
-        "copies": 24,
-        "busy_processes": 36,
-        "load_average": 84,
-        "commands": 36,
-        "exit_statuses": {
-          "0": 302,
-          "1": 283,
-          "2": 279
-        }
-      }
-    },
-    "radio-network-dhcp-dns": {
-      "slowest_loaded_run_seconds": 8.4,
-      "kill_multiplier": 4,
-      "measured": {
-        "date": "2026-11-14",
-        "runs": 168,
-        "copies": 24,
-        "busy_processes": 36,
-        "load_average": 75,
-        "commands": 7,
-        "exit_statuses": {
-          "0": 121,
-          "1": 24,
-          "2": 23
-        }
-      }
-    },
     "latency-cause-model": {
       "slowest_loaded_run_seconds": 9.3,
       "kill_multiplier": 4,

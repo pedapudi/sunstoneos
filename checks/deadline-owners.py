@@ -68,8 +68,8 @@ GATE_RUNS = [['--elf', '{elf:sup}', '--elf', '{elf:headset}', '--elf', '{elf:ret
 CHECK_INPUTS = ['apps/os', 'apps/board', 'runtime/deadline.c', 'include/sunstone_deadline.h',
                 'include/sunstone_deadline_slot.h', 'apps/os/image-tables.c', 'tools/gate_images.py',
                 'cmake/sunstone-image.cmake', 'drivers/dma/dma_service.c', 'drivers/gpu/gpu_queue.c',
-                'drivers/gpu/pvr_gpu_service.c', 'drivers/net/a733_radio_events.c', 'drivers/net/sunstone_net.c',
-                'drivers/net/a733_radio_session.c', 'drivers/npu/npu_runtime_queue.c', 'drivers/npu/npu_service.c',
+                'drivers/gpu/pvr_gpu_service.c', 'drivers/net/a733_radio_events.c', 'drivers/net/aic8800_netdev.c',
+                'drivers/net/a733_radio_session.c', 'network', 'drivers/npu/npu_runtime_queue.c', 'drivers/npu/npu_service.c',
                 'drivers/npu/a733_npu_runtime.c', 'platform/a733/dma_pool_session.c', 'runtime/bg_load.c',
                 'apps/latency/workload.c', 'runtime/latency.c']
 OBJDUMP = '/usr/lib/llvm-21/bin/llvm-objdump'
@@ -92,12 +92,9 @@ ARRAYS = {'workload.c:wake_worker': (LATENCY_ROOT, 'wake_state', 'the latency wo
                                      'a loop, each with its own wake_state element')}
 # The static TCB of the application's main task (apps/os/application.c); its size is sizeof(StaticTask_t).
 MAIN_TASK_TCB = 'main_task_state'
-# Creations whose task can register but that the OS never creates, with the reason.
-EXCLUDED = {
-    'sunstone_net.c:worker': 'the network service creates its own worker only in sunstone_net_init; the OS binds the '
-                             'service to board-net through sunstone_net_init_owned (drivers/net/a733_radio_session.c), '
-                             'which creates no task',
-}
+# Creations whose task can register but that the OS never creates, with the reason. None now: the network task runs inside
+# the radio owner's event loop (drivers/net/a733_radio_events.c) and creates no task of its own.
+EXCLUDED = {}
 # Functions that register and that no registering task reaches by direct calls, with the task each runs in.
 CALLBACKS = {
     'audio.c:mask': 'the I2S stream\'s retirement callback (dma_service_bind_retirement), called by the dma-service worker, '

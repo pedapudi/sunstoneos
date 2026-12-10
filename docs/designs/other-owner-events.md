@@ -108,14 +108,13 @@ the host return checks do not qualify those paths.
 
 ## Network and SDIO completion use a retained event binding
 
-The socket owner in `drivers/net/sunstone_net.c` blocks on notifications and
-precise request deadlines when a transport supplies the
-[network event contract](network-owner-events.md). The native radio binding
-uses INTID 194 for command, FIFO and card-function events. Its owner preserves
-platform admission and waits through the registered deadline facility. Normal
-and failed shutdown require interrupt retirement before controller clocks close.
-The unbound composition retains its polling reference. Software request,
-cancellation, DNS, socket and disposal publications are implemented and
-host-tested. Physical SDIO interrupts and the 25 MHz FIFO service margin remain
+The radio owner, which runs the network task ([network-task.md](../network-task.md)),
+blocks on notifications and precise deadlines (`board_radio_owner_wait` in
+`apps/board/radio.c`). The native radio binding uses INTID 194 for command,
+FIFO and card-function events. The owner preserves platform admission and waits
+through the registered deadline facility. Normal and failed shutdown require
+interrupt retirement before controller clocks close. The unbound composition,
+which has no network, retains its polling reference. The network task's
+notifications from client tasks are implemented and host-tested. Physical SDIO interrupts and the 25 MHz FIFO service margin remain
 unqualified. OS images select the generated route and notification waits,
 including the shared Bluetooth owner's earliest deadline.

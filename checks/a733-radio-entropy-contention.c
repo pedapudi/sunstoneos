@@ -22,7 +22,6 @@ static struct model *live_model;
 struct backing {struct model model;StaticSemaphore_t mutex;struct a733_counter_clock clock;};
 struct qualification {struct a733_ce_session *engine;};
 TaskHandle_t xTaskGetCurrentTaskHandle(void) {return current;}
-TaskHandle_t FreeRTOS_GetIPTaskHandle(void) {return IP;}
 BaseType_t xTaskGetSchedulerState(void) {return scheduler;}
 int a733_counter_clock_now(void *cookie,uint64_t *value)
 {assert(((struct a733_counter_clock *)cookie)->initialized);*value=live_model->now;return 1;}
@@ -43,7 +42,7 @@ static void init(void)
     q.engine=b.model.service.engine;scheduler=taskSCHEDULER_NOT_STARTED;current=OWNER;mutex_owner=NULL;
     live_model=&b.model;b.clock.initialized=1;atomic_init(&b.clock.failed,0);
     b.model.registry.now=a733_counter_clock_now;b.model.registry.context=&b.clock;
-    struct a733_radio_entropy_config c={.source=&b.model.service,.owner=OWNER,
+    struct a733_radio_entropy_config c={.source=&b.model.service,.owner=OWNER,.consumer=IP,
         .pool_mutex=(SemaphoreHandle_t)&b.mutex,.qualification_record=19,.request_timeout_us=1000,
         .clock=&b.clock,.provider_state=&b,.provider_bytes=sizeof(b),.qualified=qualified,
         .qualification_context=&q,.qualification_bytes=sizeof(q)};
@@ -115,7 +114,7 @@ int main(void)
     assert(a733_radio_entropy_random32(&a,&word)==-1 && atomic_load(&a.fault) && !a.count);
     for(size_t i=0;i<sizeof(a.reservoir);++i)assert(!a.reservoir[i]);
 
-    /* Interleave the real owner publish loop with IP-task consumption. */
+    /* Interleave the real owner publish loop with the consumer's draws. */
     init();pthread_t owner,ip;
     assert(!pthread_create(&owner,NULL,owner_thread,NULL) && !pthread_create(&ip,NULL,ip_thread,NULL));
     assert(!pthread_join(owner,NULL) && !pthread_join(ip,NULL));

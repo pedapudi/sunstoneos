@@ -3,7 +3,7 @@
 
 The cmake command of `configure.py SRC BUILD` carries every pinned dependency path, derived from sources.lock.json and nothing written twice. In
 a scratch cache whose directories are named after the lock file's pins, the check requires:
-  paths       each dependency option names the directory the lock pins (FreeRTOS, TinyUSB, FreeRTOS+TCP and wpa_supplicant by revision,
+  paths       each dependency option names the directory the lock pins (FreeRTOS, TinyUSB and wpa_supplicant by revision,
               the toolchain headers and root, the GPU firmware), the newest SMP runtime and the host linker; the toolchain file is the
               source tree's, MIMUS_DIR is the local_worktree of apps/mimus/source.json, and the caller's options come last;
   override    a -D of the caller's replaces the pinned option, and that dependency may then be absent;
@@ -49,7 +49,6 @@ def main():
     sources, stacks, host = cache / 'sources', cache / 'sources/radio/stacks', cache / 'host'
     toolchain = host / lock['aarch64-newlib-toolchain']['directory']
     layout = {'freertos': sources / lock['freertos']['directory'], 'tinyusb': sources / lock['tinyusb']['directory'],
-              'tcp': stacks / ('FreeRTOS-Plus-TCP-' + lock['freertos-tcp']['revision']),
               'rsn': stacks / ('wpa_supplicant-' + lock['wpa-supplicant']['revision']),
               'headers': toolchain / 'aarch64-none-elf/include', 'newlib': toolchain,
               'bt_security': sources / 'bluetooth-security-zephyr-v4.2.1', 'bt_sbc': sources / 'bluetooth-msbc'}
@@ -72,7 +71,7 @@ def main():
     # paths
     command = configure.command(source, out / 'build', ['-DSUNSTONE_A733_OS=ON', '-G', 'Ninja'], cache)
     assert command[:5] == ['cmake', '-S', str(source), '-B', str(out / 'build')] and command[-3:] == ['-DSUNSTONE_A733_OS=ON', '-G', 'Ninja'], command
-    expect = {'FREERTOS_DIR': layout['freertos'], 'TINYUSB_DIR': layout['tinyusb'], 'SUNSTONE_TCP_DIR': layout['tcp'],
+    expect = {'FREERTOS_DIR': layout['freertos'], 'TINYUSB_DIR': layout['tinyusb'],
               'SUNSTONE_RSN_DIR': layout['rsn'], 'SUNSTONE_NETWORK_C_HEADERS': layout['headers'], 'NEWLIB_ROOT': layout['newlib'],
               'NEWLIB_SMP_ROOT': host / 'newlib-smp-bbbb', 'SUNSTONE_LLD': cache / dependencies.LLVM_BIN / 'ld.lld',
               'SUNSTONE_GPU_FIRMWARE': sources / lock['gpu-firmware']['archive'], 'SUNSTONE_BT_SECURITY_DIR': layout['bt_security'],
@@ -87,18 +86,18 @@ def main():
     assert '-DFREERTOS_DIR=/elsewhere' in command and not any(c.startswith('-DFREERTOS_DIR=%s' % layout['freertos']) for c in command)
     passed.append('a -D of the caller replaces the pinned option and its dependency may be absent')
     # refusal
-    shutil.rmtree(layout['tcp'])
+    shutil.rmtree(layout['rsn'])
     try:
         configure.command(source, out / 'build', [], cache)
         raise AssertionError('missing dependencies were accepted')
     except dependencies.MissingDependency as error:
         text = str(error)
         assert 'freertos' in text and 'python3 tools/fetch-sources.py freertos' in text, text
-        assert 'tcp' in text and 'python3 tools/fetch-sources.py freertos-tcp' in text, text
-        assert str(layout['freertos']) in text and str(layout['tcp']) in text, text
+        assert 'rsn' in text and 'python3 tools/fetch-sources.py wpa-supplicant' in text, text
+        assert str(layout['freertos']) in text and str(layout['rsn']) in text, text
     shutil.rmtree(mimus)
     try:
-        configure.command(source, out / 'build', ['-DFREERTOS_DIR=/e', '-DSUNSTONE_TCP_DIR=/e'], cache)
+        configure.command(source, out / 'build', ['-DFREERTOS_DIR=/e', '-DSUNSTONE_RSN_DIR=/e'], cache)
         raise AssertionError('a missing mimus checkout was accepted')
     except dependencies.MissingDependency as error:
         assert 'git clone https://example.invalid/mimus.git' in str(error) and 'checkout 0123abc' in str(error), str(error)

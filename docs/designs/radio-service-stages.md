@@ -428,7 +428,7 @@ The exchange measures what the stack and the radio deliver to an application. Ea
 through the network service.
 
 The first board run had a four-segment receive window (5,840 bytes) and measured 1.01 Mbit/s. The window is now the
-path's bandwidth-delay product, and the stack acknowledges every second segment ([radio-network.md](../radio-network.md)):
+path's bandwidth-delay product, and the stack acknowledges every second segment ([radio-network.md](../history/radio-network-freertos-tcp.md)):
 
 - **Link rate.** The radio claims the source's HT, VHT and HE capabilities ([radio-wifi.md](../radio-wifi.md)). On
   board 3-1 the access point sent HE MCS 11 at 20 MHz with a 0.8 µs guard interval, 143.4 Mbit/s. One 1,460-byte
@@ -442,7 +442,7 @@ path's bandwidth-delay product, and the stack acknowledges every second segment 
   now sized for the 99th-percentile path rather than the one path measured: the slowest link's rate, the SD bus at
   100 Mbit/s (four lines at 25 MHz), times a 134 ms round trip, the 99th percentile of 9.03 billion RTTs measured from an
   ISP's core to the internet (Sundberg et al., ACM IMC 2024). That is 1,148 segments, 1,676,080 bytes, with window
-  scaling ([radio-network.md](../radio-network.md)).
+  scaling ([radio-network.md](../history/radio-network-freertos-tcp.md)).
 - **Body size.** 4 MiB takes about 1.4 s at 23.9 Mbit/s, so the sender's ramp to the full window, two or three round
   trips, is under 5% of the body time. At the first run's 1 Mbit/s it takes 34 s, inside the startup deadline.
 
@@ -593,7 +593,7 @@ the stream after 2 s of silence.
   round trip grows. The prediction of 2.5 to 7 Mbit/s assumed a round trip of 3.3 to 9 ms. The measured round trip was
   13.5 ms, and the two-segment rate over it matches within 5%. The earlier run of this image's predecessor (entry
   1796809103107680923-6537b8bb) failed its first upload send: the network service took the stack's `-ENOSPC` for a
-  full send stream as a failure ([radio-network.md](../radio-network.md)).
+  full send stream as a failure ([radio-network.md](../history/radio-network-freertos-tcp.md)).
 - **Download.** Over a 2,621 ms window the owner's other work took 1,590 ms (61%), idle 632 ms (24%), other waits
   224 ms (9%), card 139 ms (5%), scheduling 28 ms and cache maintenance 9 ms. Without the owner's other work the body
   would take 1,031 ms, 32.5 Mbit/s, above the air's 23.9. Idle fell from 52% on the internet path (run 663ac163) to 24%.
@@ -664,7 +664,7 @@ driver had last read the clock 15 us before, so the owner was running, but nothi
 stage's end takes the network offline and waits for the IP task's fence, and the offline adapter polled nothing, so
 a request in flight at that moment waited out its deadline whenever the fence took longer than 100 ms. The offline
 adapter now polls the dispatcher until the transport's request and its own frame finish
-([radio-network.md](../radio-network.md)). Neither deadline nesting nor the card was the cause.
+([radio-network.md](../history/radio-network-freertos-tcp.md)). Neither deadline nesting nor the card was the cause.
 
 ## Entropy and credentials gate association only
 

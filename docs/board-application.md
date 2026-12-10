@@ -214,9 +214,11 @@ returns the existing 72-byte header and optional copied sector. Fresh epoch,
 generation and lease identify each prepared session; the response binds epoch,
 generation and the profile hash. There is no separate challenge field.
 
-Supervised radio input uses the 1,872-byte radio profile. Profile versions three
-and five are the native client and listener profiles; supervised input uses
-version four or six, and boot converts it to three or five respectively.
+Supervised radio input uses the 1,872-byte radio profile. The scanning station's
+profile is version seven; supervised input uses version eight, and boot converts
+it to seven. Versions three to six, the full station's client and listener
+profiles, are refused at admission: their TCP exchanges ran on a socket service
+that no longer exists.
 Uploaded platform/CE handoffs and absolute deadline fields must be zero. After
 validating the raw session/profile hash, boot copies the profile into private
 lifetime storage. It derives handoffs from the admitted generation, a forty-second
@@ -234,8 +236,11 @@ The coordinator's live command is `tools/check-a733-board-supervised.py` with
 `--supervised-manual-reconnect`. Its bounded capture remains separate from offline
 preparation and file decoding. Native frame receipt establishes only the
 selected operation: selection two reports USB0/provider service; selection three
-also requires the verified TCP response; selections zero and one require the
-copied sector. Independent watchdog behavior is not part of this experiment.
+would require a verified TCP response, but that response belonged to the full
+station's exchange, which ran on the removed FreeRTOS+TCP service. Admission now
+refuses a full-station profile, so no admitted profile produces it
+([board radio](board-radio.md)).
+Selections zero and one require the copied sector. Independent watchdog behavior is not part of this experiment.
 
 The software-only supervised checkpoint is retained under
 `~/.cache/sunstoneos/evidence/board-supervised-20261017/batch1/`. The complete

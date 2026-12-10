@@ -3,14 +3,16 @@
 #include "aic8800_wifi.h"
 #include "a733_range.h"
 /* Startup runs in the vendor's order for the D80 (rwnx_cfg80211_init, then ndo_open, in rwnx_main.c): stack start and
- * firmware version, the RF setup, MAC, reset, version, ME configuration, channels, the vendor channel-access setting
- * (aic_ipc_setting), start, coexistence (station), then the interface. docs/radio-wifi.md lists each message. */
-enum { STACK_START, FW_VERSION, POWER, CALIBRATE, MAC, RESET, VERSION, ME_CONFIG, CHANNELS, CHANNEL_ACCESS, START,
+ * firmware version, the RF setup, MAC, reset, version, ME configuration, channels, start, coexistence (station), then
+ * the interface. The vendor's IP-camera build (CONFIG_FOR_IPCAM, which the Allwinner build enables) also sends a
+ * channel-access request after the channels (aic_ipc_setting); this driver does not, so the station contends with the
+ * access point's advertised EDCA parameters, as IEEE 802.11 requires. docs/radio-wifi.md lists each message. */
+enum { STACK_START, FW_VERSION, POWER, CALIBRATE, MAC, RESET, VERSION, ME_CONFIG, CHANNELS, START,
     COEX, ADD_IF, SCAN, CONNECT, DISCONNECT, PROBE };
 /* PROBE is MM_GET_STA_INFO_REQ (0x75, sta_idx; rwnx_msg_tx.c rwnx_send_get_sta_info_req): an answer shows the firmware
  * alive and carries the station's transmit rate and failed transmissions (lmac_msg.h struct mm_get_sta_info_cfm). */
-static const uint16_t ids[]={0x7b,0x80,0x77,0x69,0x73,0,4,0x1400,0x1402,0x7e,2,0x65,6,0x1000,0x1800,0x1803,0x75};
-static const uint16_t sizes[]={4,1,69,24,4,0,0,112,254,32,72,16,10,376,320,4,1};
+static const uint16_t ids[]={0x7b,0x80,0x77,0x69,0x73,0,4,0x1400,0x1402,2,0x65,6,0x1000,0x1800,0x1803,0x75};
+static const uint16_t sizes[]={4,1,69,24,4,0,0,112,254,72,16,10,376,320,4,1};
 static uint16_t le16(const uint8_t *p){return (uint16_t)(p[0]|(uint16_t)p[1]<<8);}
 static uint32_t le32(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static void put16(uint8_t *p,uint16_t v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
@@ -164,7 +166,10 @@ void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
         static const uint8_t he[55]={0,0,0x02,0,0,0, 0x06,0xe0,0x2b,0x58,0x0d,0xc0,0xcf,0x04,0x02,0x30,0,0,
             0xfe,0xff,0xfe,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff, 0x38,0x1c,0xc7,0x07};
         for(unsigned i=0;i<sizeof(ht);++i)p[i]=ht[i];
-        put32(p+32,0x03987132);put16(p+36,0xfffe);put16(p+38,390);put16(p+40,0xfffe);put16(p+42,390);
+        /* VHT capabilities: the source's word 0x03987132 less MU beamformer (bit 19). A station is never an MU
+         * beamformer; the source claims one only because the firmware-feature check that would clear it is compiled
+         * out. */
+        put32(p+32,0x03907132);put16(p+36,0xfffe);put16(p+38,390);put16(p+40,0xfffe);put16(p+42,390);
         for(unsigned i=0;i<sizeof(he);++i)p[44+i]=he[i];
         /* The vendor's 1,000 ms frame lifetime (RWNX_TX_LIFETIME_MS), phy_bw_max 80 MHz, then HT, VHT and HE
          * supported. ps_on and dpsm follow the admitted power mode, which VERSION cleared without the PS feature;
@@ -182,11 +187,6 @@ void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
         }
         p[252]=(uint8_t)counts[0];p[253]=(uint8_t)counts[1];break;
     }
-    case CHANNEL_ACCESS:
-        /* The vendor's channel-access setting (aic_ipc_setting, CONFIG_FOR_IPCAM): CHANNEL_ACCESS_REQ with the
-         * best-effort EDCA word 0x138542, 30 retries, rate-control retries 2, 2 and 7, and 1 and 2 Mbit/s removed. The
-         * interface index is still 0 when the vendor sends it, before ADD_IF. */
-        put32(p,1);put32(p+8,0x138542);p[21]=30;p[25]=2;p[26]=2;p[27]=7;p[29]=1;break;
     /* U-APSD timeout 300 ms only when the firmware offers U-APSD (MM_FEAT_UAPSD_BIT, 3), as rwnx_handle_dynparams. */
     case START:put32(p+64,(w->version[5]>>3&1u)?300u:0u);put16(p+68,20);break;
     /* Bluetooth on and null-CTS protection, as ndo_open sends it for a station (rwnx_send_coex_req(hw,0,1)). */
@@ -285,6 +285,26 @@ static int elements(const uint8_t *p,unsigned bytes)
 {
     unsigned at=0;while(at<bytes){if(bytes-at<2||p[at+1]>bytes-at-2)return 0;at+=2+p[at+1];}return 1;
 }
+/* The access point's EDCA parameters from the WMM parameter element of its association response (vendor element 221,
+ * OUI 00:50:f2, type 2, subtype 1; WMM specification 2.2.2): after OUI, type, subtype, version, QoS info and a
+ * reserved byte, four records of ACI/AIFSN (AIFSN bits 3:0, ACI 6:5: 0 best effort, 1 background, 2 video, 3 voice),
+ * ECWmin bits 3:0 and ECWmax 7:4, and the TXOP limit in 32 us units, each kept for its hardware queue as an edcaACxReg
+ * word. */
+static void ap_edca(struct aic8800_wifi *w,const uint8_t *p,unsigned bytes)
+{
+    static const uint8_t queue[4]={1,0,2,3};
+    w->ap_edca_found=0;
+    for(unsigned at=0;at+2u<=bytes;at+=2u+p[at+1]){
+        const uint8_t *e=p+at+2;
+        if(p[at]!=221||p[at+1]<24||e[0]!=0x00||e[1]!=0x50||e[2]!=0xf2||e[3]!=2||e[4]!=1)continue;
+        for(unsigned i=0;i<4;++i){
+            const uint8_t *a=e+8+4*i;
+            w->ap_edca[queue[a[0]>>5&3u]]=(uint32_t)(a[0]&15u)|(uint32_t)(a[1]&15u)<<4|(uint32_t)(a[1]>>4)<<8|
+                (uint32_t)le16(a+2)<<12;
+        }
+        w->ap_edca_found=1;return;
+    }
+}
 static void station_link(struct aic8800_wifi *w,enum aic8800_wifi_link link)
 {
     /* Ordinary confirmations/indications do not resolve unsupported roaming.
@@ -318,7 +338,8 @@ static enum aic8800_codec_result station_response(struct aic8800_wifi *w,
         if(e.request_ie_bytes>800||e.response_ie_bytes>800-e.request_ie_bytes||
             !elements(p+20,e.request_ie_bytes)||!elements(p+20+e.request_ie_bytes,e.response_ie_bytes))goto malformed;
         for(unsigned i=0;i<6;++i)e.bssid[i]=p[2+i];
-        for(unsigned i=0;i<4;++i)e.ac_parameters[i]=le32(p+836+i*4);
+        for(unsigned i=0;i<4;++i)e.ac_parameters[i]=w->reported_edca[i]=le32(p+836+i*4);
+        ap_edca(w,p+20+e.request_ie_bytes,e.response_ie_bytes);
         if(!e.status) {
             const struct aic8800_wifi_channel *c=&w->config.channels[w->target.channel_index];
             for(unsigned i=0;i<6;++i)if(e.bssid[i]!=w->target.bssid[i])goto malformed;

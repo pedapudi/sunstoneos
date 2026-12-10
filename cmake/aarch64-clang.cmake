@@ -37,7 +37,7 @@ function(sunstone_path_maps output)
     math(EXPR application_index "${application_index} + 1")
   endforeach()
   foreach(pair ${application_maps} "cache|${cache_root}" "sources|${SUNSTONE_SOURCE_CACHE}" "freertos|${FREERTOS_DIR}"
-      "tinyusb|${TINYUSB_DIR}" "tcp|${SUNSTONE_TCP_DIR}" "rsn|${SUNSTONE_RSN_DIR}"
+      "tinyusb|${TINYUSB_DIR}" "rsn|${SUNSTONE_RSN_DIR}"
       "newlib|${NEWLIB_ROOT}" "newlib-smp|${NEWLIB_SMP_ROOT}" "c-headers|${SUNSTONE_NETWORK_C_HEADERS}"
       "src|${source_root}" "build|${CMAKE_BINARY_DIR}")
     string(FIND "${pair}" "|" split)
