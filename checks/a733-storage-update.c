@@ -223,7 +223,8 @@ int main(int argc,char **argv)
     field(m.card.csd,48,22,(uint32_t)(g.sectors/1024-1));
     dma_enabled=!strncmp(argv[4],"dma",3);
     dma_failure=!strcmp(argv[4],"dma-before")?1:!strcmp(argv[4],"dma-after")?2:!strcmp(argv[4],"dma-loss")?3:!strcmp(argv[4],"dma-deadline")?4:0;
-    sd_profile=(dma_enabled||!strcmp(argv[4],"hs"))?SUNXI_MMC_SD_HIGH_SPEED4:SUNXI_MMC_SD_LEGACY;
+    int short_budget=!strcmp(argv[4],"pio-short")||!strcmp(argv[4],"hs-short");
+    sd_profile=(dma_enabled||!strncmp(argv[4],"hs",2))?SUNXI_MMC_SD_HIGH_SPEED4:SUNXI_MMC_SD_LEGACY;
     if(sd_profile) {
         /* Switch class, 25 MHz TRAN_SPEED, PERI0 400 MHz output and PF0-5 routing. */
         field(m.card.csd,84,12,21|(1u<<10));field(m.card.csd,96,8,0x32);
@@ -276,6 +277,8 @@ int main(int argc,char **argv)
             n=(uint32_t)bytes;assert(fwrite(&n,1,4,stdout)==4&&fwrite(response,1,bytes,stdout)==bytes&&!fflush(stdout));
             continue;
         }
+        if(short_budget&&operation==A733_STORAGE_BACKUP&&service.read_blocks==0)
+            m.power.now=g.deadline_us-850000u;
         assert(a733_storage_channel_submit(&channel,request,n));
         for(unsigned i=0;i<30000&&!atomic_load(&channel.lost);++i) {
             progress();if(a733_storage_channel_response(&channel,response,sizeof(response),&bytes))break;

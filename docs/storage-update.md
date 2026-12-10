@@ -209,13 +209,16 @@ the original write deadline. No profile has
 been used with physical media.
 
 The native maintenance image uses descriptor DMA for reads at SD profile two.
-Other profiles use PIO. A 64-sector read at the profile-zero rate of 400 kHz
-on one data line takes about 656 ms on the wire. Framing and card access
-consume part of the request's remaining deadline. INFO carries the encoded grant
-followed by the admitted sector count as a little-endian 32-bit word. The host
-uses that stride and refuses a missing count or one outside the response
-capacity. The USB stream sends each response through its 2 KiB FIFO. A response
-includes 72 bytes of framing, so it ends with a short packet.
+Other profiles use PIO. At 400 kHz on one data line, a sector takes 10.285 ms
+on the wire. The PIO stride budgets the 100 ms access interval before each
+sector, the transfer at the active clock and width, and command traffic for
+read, stop and end-of-card status. At that clock the command budget is 2.693 ms,
+so nine sectors fit the one-second request. INFO carries the encoded grant
+and the stride as a little-endian 32-bit word. The host uses the same stride
+throughout the backup. The service refuses a chunk whose time would exceed the
+remaining session time. The USB stream sends each response through its 2 KiB
+FIFO. A response includes 72 bytes of framing, so it ends with a short packet.
+[SD Physical Layer Simplified Specification 9.10 §§4.4 and 4.6.2.1](https://www.sdcard.org/wp-content/themes/sdcard-org/dl.php?f=Part1PhysicalLayerSimplifiedSpecificationVer9.10Fin_20231201.pdf)
 
 A 1 MiB backup requires 32 requests at the full response capacity. The DMA
 profile registers descriptors for that capacity and one terminator.
@@ -287,14 +290,15 @@ card model that stays in programming state for 500 ms after each CMD24 completes
 a two-sector update; one that stays busy for one second retains the first write
 as uncertain.
 A PIO profile-two case extends the card model with the SD capability and switch
-commands. It runs a 20-sector backup in one command, then an update and a
+commands. It runs a 20-sector backup in three commands, then an update and a
 restoration of the same range. Host cases check
 that the BACKUP stride comes from INFO and that a zero, oversized or missing
 count refuses.
 The focused `checks/a733-storage-update.py --dma-only` selection runs a
 67-sector DMA backup in batches of 64 and three, followed by 67 one-sector PIO
 writes with DMA readback. It checks cache failure, transport loss and deadline
-retention and the same 67-sector read with PIO. The linked maintenance
+retention, the same 67-sector read with PIO, and an eight-sector PIO tail with
+850 ms remaining at the legacy and high-speed bus rates. The linked maintenance
 image's private DMA admission/cache adapter and USB task (mapped pages,
 supplied-pointer refusal, both request bounds, a 32 KiB streamed response and
 final-IN progress publication) have no retained image check. These checks
