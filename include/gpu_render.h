@@ -20,20 +20,23 @@
  * wrote. memory_lease is GPU-writable memory the CPU only reads; the render
  * path copies the package into it, maps each buffer there at its recorded GPU
  * address and takes the parameter-manager pages after the copy. Free lists
- * grow on the firmware's request from the rest of memory_lease, up to each
- * list's maximum. A BUILD while a target exists releases that target first.
+ * grow on request up to each list's maximum. PM pages use the rest of the
+ * work range first, then additional GPU memory from the kernel ledger. A BUILD while a target exists releases that target first.
  * FRAME renders the next frame on the target: it writes the frame's commands
  * and kicks them; the leases must be the target's. RELEASE releases the
- * target's firmware objects and address space. Both leases belong to the
+ * target's firmware objects and address space. CREATE builds an additional
+ * target in a disjoint range of a work lease, keeping existing targets live.
+ * FRAME and RELEASE select it by the two leases and work_offset. BUILD replaces
+ * the default BUILD target. Both leases belong to the
  * context. job_us bounds each request from its admission to its end. */
-enum gpu_render_operation { GPU_RENDER_BUILD, GPU_RENDER_FRAME, GPU_RENDER_RELEASE };
+enum gpu_render_operation { GPU_RENDER_BUILD, GPU_RENDER_FRAME, GPU_RENDER_RELEASE, GPU_RENDER_CREATE };
 struct gpu_render_replay {
     uint16_t package_lease, memory_lease;
     uint32_t operation; /* enum gpu_render_operation */
     uint64_t package_bytes, job_us;
-    /* FRAME diagnostic only: 0 for normal replay, 2 for the equality control,
-     * 1 to test a passed value. Both waits see a CPU word initialized to 2. */
-    uint32_t fence_probe;
+    /* FRAME diagnostic. Both waits see a CPU word initialized to 2. */
+    uint32_t fence_probe; /* zero for normal operation, 2 for the control, 1 for the test */
+    uint64_t work_offset, work_bytes; /* page-aligned; zero length means the rest of memory_lease */
 };
 /* result and detail are enum gpu_queue_result and enum gpu_queue_detail.
  * image is the address of the rendered image in the memory lease, readable
