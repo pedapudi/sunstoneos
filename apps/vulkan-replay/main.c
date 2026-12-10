@@ -6,6 +6,7 @@
 #include "../queue-add/program.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include <stddef.h>
 #include <string.h>
 
 void vulkan_replay_main(const struct ss_grant *grant);
@@ -35,8 +36,11 @@ struct replay_result {
     uint32_t resets, reset_value;        /* all frames' reset notifications; the last one's fields */
     struct replay_frame frames_record[FRAMES];
     uint8_t image[IMAGE_BYTES];          /* the last frame's image */
+    struct {
+        uint32_t control_us, test_us, release_us, geometry, fragment, resume_us, blocked;
+    } fence; /* emitted only for the two FENCE trials following BUILD */
 };
-_Static_assert(sizeof(struct replay_result) == 88 + 24 * FRAMES + IMAGE_BYTES, "replay result");
+_Static_assert(offsetof(struct replay_result, fence) == 88 + 24 * FRAMES + IMAGE_BYTES, "replay result");
 
 void vulkan_replay_init(void)
 {
@@ -44,7 +48,12 @@ void vulkan_replay_init(void)
 }
 void vulkan_replay_main(const struct ss_grant *grant)
 {
-    if (grant->region_count != 1) ss_fail(1);
+    /* The original one-input session measures repeated frames. A second
+     * input selects the FENCE comparison on the same immutable package. */
+    const int fence = grant->region_count == 2 && grant->regions[1].bytes == 8 &&
+        !memcmp(grant->regions[1].base, "FENCE212", 8);
+    if (grant->region_count != 1 && !fence) ss_fail(1);
+    const unsigned frames = fence ? 3 : FRAMES;
     const uint64_t bytes = grant->regions[REGION_PACKAGE].bytes;
     const void *input = grant->regions[REGION_PACKAGE].base;
     if (bytes < 64 || memcmp(input, MAGIC, sizeof(MAGIC))) ss_fail(2);
@@ -67,11 +76,12 @@ void vulkan_replay_main(const struct ss_grant *grant)
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(frequency));
     static struct replay_result result;
     static uint8_t first[IMAGE_BYTES];
-    result = (struct replay_result){.magic = UINT32_C(0x5052564b), .version = 5, .package_bytes = (uint32_t)bytes};
+    result = (struct replay_result){.magic = UINT32_C(0x5052564b), .version = fence ? 6 : 5, .package_bytes = (uint32_t)bytes};
     struct gpu_render_result out = {0};
-    for (unsigned f = 0; f < FRAMES; ++f) {
+    for (unsigned f = 0; f < frames; ++f) {
         uint64_t began, ended;
         __asm__ volatile("isb\n mrs %0,cntvct_el0" : "=r"(began)::"memory");
+        request.fence_probe = !fence || !f ? 0 : f == 1 ? 2 : 1;
         const int r = gpu_render_replay(context, &request, 500, &out);
         __asm__ volatile("isb\n mrs %0,cntvct_el0" : "=r"(ended)::"memory");
         result.result = (uint32_t)r; result.detail = out.detail; result.frame = out.frame;
@@ -83,6 +93,15 @@ void vulkan_replay_main(const struct ss_grant *grant)
         result.frames_record[f] = (struct replay_frame){.call_us = (uint32_t)((ended - began) * 1000000u / frequency),
             .submit_us = out.submit_us, .kick_to_irq_us = out.kick_to_irq_us, .irq_to_read_us = out.irq_to_read_us,
             .interrupts = out.interrupts, .resets = out.resets};
+        if (fence && f == 1) result.fence.control_us = out.kick_to_done_us;
+        if (fence && f == 2) {
+            result.fence.test_us = out.kick_to_done_us;
+            result.fence.release_us = out.fence_release_us;
+            result.fence.geometry = out.fence_geometry;
+            result.fence.fragment = out.fence_fragment;
+            result.fence.resume_us = out.fence_resume_us;
+            result.fence.blocked = out.fence_blocked;
+        }
         result.resets += out.resets;
         if (out.resets) result.reset_value = out.reset_value;
         if (r != GPU_QUEUE_OK || out.width != 64 || out.height != 64 || out.row_pitch < 256) break;
@@ -94,13 +113,16 @@ void vulkan_replay_main(const struct ss_grant *grant)
         request.operation = GPU_RENDER_FRAME;
         if (!(f % 16)) ss_progress();
     }
-    if (result.frames == FRAMES) {
+    if (result.frames == frames) {
         request.operation = GPU_RENDER_RELEASE;
+        request.fence_probe = 0;
         struct gpu_render_result released = {0};
         result.release_result = (uint32_t)gpu_render_replay(context, &request, 500, &released);
+        result.resets += released.resets;
+        if (released.resets) result.reset_value = released.reset_value;
         result.release_us = released.release_us; result.release_busy = released.release_busy;
     }
     ss_progress();
     if (gpu_queue_close(context, 4000) != GPU_QUEUE_OK) ss_fail(5);
-    ss_finish(&result, sizeof(result));
+    ss_finish(&result, fence ? sizeof(result) : offsetof(struct replay_result, fence));
 }

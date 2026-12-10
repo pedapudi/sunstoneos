@@ -74,3 +74,9 @@ foreach(property INCLUDE_DIRECTORIES COMPILE_OPTIONS LINK_OPTIONS LINK_DEPENDS C
 endforeach()
 target_compile_definitions(i2s-file-model PRIVATE I2S_FILE_CHECK=1)
 set_target_properties(i2s-file-model PROPERTIES SUFFIX ".elf")
+# The SMP port runs the partitioned kernel only (cmake/scheduler-partitioned.cmake).
+foreach(target IN ITEMS i2s-stream-model i2s-duplex-model i2s-duplex-retention-model i2s-cyclic-model i2s-runtime-model i2s-file-model)
+  if(TARGET ${target})
+    sunstone_scheduler_partitioned_bind(${target} "${smp_build}")
+  endif()
+endforeach()

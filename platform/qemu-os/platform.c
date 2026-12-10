@@ -13,6 +13,7 @@
 #include "sunstone_deadline.h"
 #include "irq_table.h"
 #include "qemu_os.h"
+extern void ss_kernel_timebase(uint64_t epoch, uint64_t period);
 #include "os_space.h"
 #include "os_memory_tables.h"
 #ifdef SUNSTONE_A733_HW_FACTS
@@ -31,6 +32,35 @@
 static uint64_t level1[512] __attribute__((section(".tables"), aligned(4096)));
 static uint64_t level2[512] __attribute__((section(".tables"), aligned(4096)));
 static uint64_t table_alias[512] __attribute__((section(".tables"), aligned(4096)));
+/* The level-2 pages of slots 2 and 3 for the application image area (area_tables). */
+static uint64_t area_level2[2][512] __attribute__((section(".tables"), aligned(4096)));
+extern const char __app_image_start[] __attribute__((weak)), __app_rodata_start[] __attribute__((weak)),
+    __app_data_start[] __attribute__((weak)), __app_image_end[] __attribute__((weak));
+/* The application image area as the A733 table builder maps it (platform/a733-smp-cached/memory.c, area_tables): each
+ * slot it occupies becomes 2 MiB blocks with the slot's attributes, text read-only and executable at EL1 and EL0, read-only
+ * data read-only, data read-write at EL1 and EL0. */
+static int area_tables(void)
+{
+    const uint64_t text = (uintptr_t)__app_image_start, rodata = (uintptr_t)__app_rodata_start,
+                   data = (uintptr_t)__app_data_start, end = (uintptr_t)__app_image_end;
+    if (text == end) return 1;
+    if (((text | rodata | data | end) & 0x1fffffUL) || text < 0x80000000UL || rodata < text || data < rodata ||
+        end < data || end > 0x100000000UL) return 0;
+    for (uint64_t slot = text >> 30; slot <= (end - 1) >> 30; ++slot) {
+        const uint64_t block = level1[slot];
+        if ((block & 3) != 1) return 0;
+        for (unsigned j = 0; j < 512; ++j) {
+            const uint64_t pa = (slot << 30) + (uint64_t)j * 0x200000UL;
+            uint64_t d = (block & ~0x0000ffffc0000000UL) | pa;
+            if (pa >= text && pa < rodata) d = (d | (3UL << 6)) & ~((1UL << 53) | (1UL << 54));
+            else if (pa >= rodata && pa < data) d |= 3UL << 6;
+            else if (pa >= data && pa < end) d |= 1UL << 6;
+            area_level2[slot - 2][j] = d;
+        }
+        level1[slot] = (uintptr_t)area_level2[slot - 2] | 3;
+    }
+    return 1;
+}
 uint64_t *os_kernel_l1_mutable(void) { return (uint64_t *)(uintptr_t)OS_KERNEL_TABLE_ALIAS_BASE; }
 uint64_t *os_kernel_l2_mutable(void) { return (uint64_t *)(uintptr_t)(OS_KERNEL_TABLE_ALIAS_BASE + 4096); }
 static uint64_t level1_head[OS_KERNEL_L1_HEAD];
@@ -213,9 +243,12 @@ void platform_init(void) {
     for (unsigned i = 128; i < slot1_end; ++i)
         level2[i] = (0x40000000UL + i * 0x200000UL) | (1UL << 54) | (1UL << 53) | (1UL << 11) | (1UL << 10) | (3UL << 8) | (1UL << 2) | 1;
     level2[(0x41c00000UL - 0x40000000UL) >> 21] = 0;
+    configASSERT(area_tables());
     const uint64_t table_flags = (1UL << 54) | (1UL << 53) | (1UL << 10) | (3UL << 8) | (1UL << 2) | 3;
     table_alias[0] = (uintptr_t)level1 | table_flags;
     table_alias[1] = (uintptr_t)level2 | table_flags;
+    for (unsigned slot = 2; slot < 4; ++slot)
+        table_alias[OS_KERNEL_AREA_ALIAS_INDEX(slot)] = (uintptr_t)area_level2[slot - 2] | table_flags;
     level2[(OS_KERNEL_TABLE_ALIAS_BASE - 0x40000000UL) >> 21] = (uintptr_t)table_alias | 3;
     for (unsigned i = 0; i < OS_KERNEL_L1_HEAD; ++i) level1_head[i] = level1[i];
     /* Code is read-only at both EL0 and EL1; data lies in later blocks. */
@@ -251,7 +284,10 @@ void platform_secondary(void) {
 void platform_tick_setup(void) {
     configASSERT(core() == 0);
     tick_interval = frequency() / configTICK_RATE_HZ;
-    next_tick = raw_counter(); platform_tick_ack();
+    const uint64_t epoch = raw_counter();
+    next_tick = epoch; platform_tick_ack();
+    /* Tick n of kernel time begins at epoch + n periods, as on the board (platform/a733-smp-cached/platform.c). */
+    ss_kernel_timebase(epoch, tick_interval);
     uint64_t enable = 1;
     __asm__ volatile("msr cntp_ctl_el0, %0\n isb" :: "r"(enable) : "memory");
 }
