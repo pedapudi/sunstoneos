@@ -618,6 +618,10 @@ static int gpu_return_body(uint64_t completed)
      * can collect the final reply. No other owner can resume it. */
     vTaskSuspend(gpu.service.worker);
     gpu.retired=1;gpu.accepted_ticket=0;
+#ifdef SUNSTONE_GPU_RENDER
+    /* The receipt counts completed GPU work: compute jobs and render jobs. */
+    completed+=a733_gpu_render_completed(&gpu.render);
+#endif
     const uint64_t report[8]={UINT64_C(0x3152475033333741),OS_GPU_RETURN_VERSION,sizeof(report),
         board.session.epoch,board.session.generation,completed,63,OS_GPU_RETURN_VALUE};
     return_report(report);

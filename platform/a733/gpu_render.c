@@ -86,6 +86,8 @@ uint64_t a733_gpu_render_wake(const struct a733_gpu_render *r, uint64_t now)
     if (r->phase == RENDER) return r->deadline;
     return now + 1000 < r->deadline ? now + 1000 : r->deadline;
 }
+uint64_t a733_gpu_render_completed(const struct a733_gpu_render *r)
+{ return atomic_load_explicit(&r->state, memory_order_acquire) == A733_GPU_RENDER_DONE; }
 int a733_gpu_render_busy(const struct a733_gpu_render *r)
 { return a733_gpu_render_active(r) && r->phase != RENDER; }
 

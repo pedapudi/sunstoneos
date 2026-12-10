@@ -67,6 +67,9 @@ int a733_gpu_render_active(const struct a733_gpu_render *);
 /* Active with CPU work or a firmware acceptance pending, not GPU rendering. */
 int a733_gpu_render_busy(const struct a733_gpu_render *);
 uint64_t a733_gpu_render_wake(const struct a733_gpu_render *, uint64_t now);
+/* Completed render jobs, for the GPU return receipt: 1 after a replay that
+ * finished OK, otherwise 0. */
+uint64_t a733_gpu_render_completed(const struct a733_gpu_render *);
 /* Service failure: the replay ends FAILED, its memory retained. */
 void a733_gpu_render_abort(struct a733_gpu_render *);
 #endif
