@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdatomic.h>
 #include "a733_gpu_power.h"
+#include "a733_range.h"
 
 #define A733_GPU_RESOURCE_CLIENTS 16u
 #define A733_GPU_RESOURCE_GUARDS 16u
@@ -78,6 +79,14 @@ struct a733_gpu_resource_manager {
     uint32_t initialized, failed, stage, last_value;
     struct a733_gpu_resource_rail rail;
 };
+/* The initialized manager owns its embedded storage and its declared client array. */
+static inline int a733_gpu_resources_storage_disjoint(const struct a733_gpu_resource_manager *m,
+    const void *p,size_t bytes)
+{
+    return a733_ranges_disjoint(m,sizeof(*m),p,bytes) &&
+        (!m->clients || (m->client_count<=SIZE_MAX/sizeof(*m->clients) &&
+            a733_ranges_disjoint(m->clients,m->client_count*sizeof(*m->clients),p,bytes)));
+}
 /* Initialize zeroed storage once, before concurrent access. Context and callback
  * storage must remain stable; ops must not overlap manager. One manager controls
  * these resources globally. Client IDs are trusted privileged registrations.

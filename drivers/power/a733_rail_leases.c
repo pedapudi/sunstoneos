@@ -15,7 +15,7 @@ static int external(const struct a733_rail_leases *m,const void *p,size_t n)
 {
     return a733_rail_storage_disjoint(m,p,n) &&
         a733_clock_storage_disjoint(m->binding.clocks,p,n) &&
-        a733_ranges_disjoint(m->binding.gpu,sizeof(*m->binding.gpu),p,n);
+        a733_gpu_resources_storage_disjoint(m->binding.gpu,p,n);
 }
 static enum a733_rail_result enter(struct a733_rail_leases *m)
 {
@@ -68,10 +68,13 @@ int a733_rail_leases_init(struct a733_rail_leases *m,const struct a733_rail_bind
         !b.gpu->initialized || atomic_load(&b.clocks->failed) || b.gpu->failed || b.clocks->authority ||
         b.now!=b.clocks->now || b.context!=b.clocks->context ||
         !a733_clock_storage_disjoint(b.clocks,m,sizeof(*m)) ||
-        !a733_ranges_disjoint(m,sizeof(*m),b.gpu,sizeof(*b.gpu)) ||
+        !a733_gpu_resources_storage_disjoint(b.gpu,m,sizeof(*m)) ||
         !a733_clock_storage_disjoint(b.clocks,b.gpu,sizeof(*b.gpu)) ||
         !a733_clock_storage_disjoint(b.clocks,holders,bytes) ||
-        !a733_ranges_disjoint(b.gpu,sizeof(*b.gpu),holders,bytes))return 0;
+        !a733_gpu_resources_storage_disjoint(b.gpu,b.clocks,sizeof(*b.clocks)) ||
+        (b.clocks->holders && !a733_gpu_resources_storage_disjoint(b.gpu,b.clocks->holders,
+            sizeof(*b.clocks->holders)*b.clocks->holder_count)) ||
+        !a733_gpu_resources_storage_disjoint(b.gpu,holders,bytes))return 0;
     const unsigned bits=count>1 ? 32u-(unsigned)__builtin_clz(count-1) : 0u;
     *m=(struct a733_rail_leases){.self=m,.holders=holders,.holder_count=count,
         .index_mask=(unsigned)((UINT64_C(1)<<bits)-1),.index_bits=bits,

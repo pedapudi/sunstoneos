@@ -56,7 +56,7 @@ int a733_pmic_consumer_storage(struct a733_pmic *p,const void *v,size_t n)
     return p && p->self==p && p->rails && p->clocks && p->pins &&
         a733_ranges_disjoint(v,n,p,sizeof(*p)) && a733_rail_storage_disjoint(p->rails,v,n) &&
         a733_clock_storage_disjoint(p->clocks,v,n) && a733_ranges_disjoint(v,n,p->pins,sizeof(*p->pins)) &&
-        a733_ranges_disjoint(v,n,p->rails->binding.gpu,sizeof(*p->rails->binding.gpu)) &&
+        a733_gpu_resources_storage_disjoint(p->rails->binding.gpu,v,n) &&
         a733_pmic_outside(p,v,n)==1;
 }
 int a733_pmic_consumer_init(struct a733_pmic_consumer *c,const struct a733_pmic_consumer_config *v)

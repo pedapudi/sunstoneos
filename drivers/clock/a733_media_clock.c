@@ -50,7 +50,10 @@ int a733_media_clock_init(struct a733_media_clock *p,const struct a733_media_clo
     for (unsigned i=0;i<6;++i) for (unsigned j=i+1;j<6;++j)
         if (!a733_ranges_disjoint(objects[i],sizes[i],objects[j],sizes[j])) return 0;
     for(unsigned i=0;i<sizeof(objects)/sizeof(*objects);++i)
-        if(objects[i]!=registry && !a733_clock_storage_disjoint(registry,objects[i],sizes[i]))return 0;
+        if ((objects[i]!=registry && !a733_clock_storage_disjoint(registry,objects[i],sizes[i])) ||
+            (objects[i]!=manager && !a733_gpu_resources_storage_disjoint(manager,objects[i],sizes[i]))) return 0;
+    if (registry->holders && !a733_gpu_resources_storage_disjoint(manager,registry->holders,
+        sizeof(*registry->holders)*registry->holder_count)) return 0;
     a733_clock_mask_t shared=A733_CLOCK_FABRIC|A733_CLOCK_OSC|A733_POWER_DCDC2,exclusive=0;
     unsigned selected[3];
     for (unsigned i=0;i<3;++i) {

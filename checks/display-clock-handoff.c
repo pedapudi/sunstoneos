@@ -13,6 +13,7 @@ static struct native_model {
     struct a733_clock_holder clock_holders[4];
 
     struct a733_gpu_resource_manager manager;
+    struct a733_gpu_resource_client client;
     struct a733_media_clock media;
     struct a733_display_pll pll;
     uint32_t ccu[0x2000/4],domains[10][3],osc,pck;
@@ -113,14 +114,16 @@ static void prepare_sources(void)
     for(unsigned i=0;i<10;++i)n.domains[i][0]=n.domains[i][2]=8;
     assert(a733_clock_leases_init(&n.registry,source_now,&n,A733_CLOCK_HOLDERS(n.clock_holders)));
     const struct a733_gpu_resource_ops go={source_now,source_read,gpu_update,gpu_rail};
-    assert(a733_gpu_resources_init(&n.manager,&go,&n));
+    n.client.id=2;
+    assert(a733_gpu_resources_init_clients(&n.manager,&go,&n,&n.client,1));
     uint64_t token;struct a733_gpu_power_resources ready;
     assert(a733_gpu_resources_acquire(&n.manager,2,A733_GPU_RESOURCE_PCK,1000000,&token,&ready)==A733_GPU_RESOURCE_OK);
-    struct a733_gpu_resource_lease pck=n.manager.leases[2];
+    struct a733_gpu_resource_lease pck=n.client.lease;
     struct a733_media_clock_config mc={.owner=4,.handoff=99,.deadline_us=1000000,
         .groups=A733_MEDIA_DE|A733_MEDIA_VO0,.fabric={0x03000003,0x83000001,0x81000001},
         .rate_hz={150000000,300000000,300000000}};
     const struct a733_media_clock_ops mo={source_now,media_auth,source_enter,source_leave,source_retain,source_read,source_write};
+    assert(!a733_media_clock_init(&n.media,&mc,&mo,&n,&n.registry,&n.manager,2,&n.client.lease));
     assert(a733_media_clock_init(&n.media,&mc,&mo,&n,&n.registry,&n.manager,2,&pck));n.setup=0;
     enum a733_media_clock_result mr=A733_MEDIA_PENDING;
     for(unsigned i=0;mr==A733_MEDIA_PENDING && i<100;++i)mr=a733_media_clock_poll(&n.media);
