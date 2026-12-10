@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Exercise the Bluetooth peripheral fixture through this host's BlueZ central.
+
+Start with system Python before building the session. The tool publishes its
+28-byte input once LE discovery is active. It connects only to the advertiser
+carrying the input's random nonce in its Service Data. Its JSON record holds operation
+results and timings without device identifiers or attribute values.
+"""
+import argparse
+import json
+import math
+import secrets
+import signal
+import time
+from pathlib import Path
+
+import dbus
+import dbus.mainloop.glib
+from gi.repository import GLib
+
+try:
+    from gi.repository import GLibUnix
+    signal_add = GLibUnix.signal_add
+except ImportError:
+    signal_add = GLib.unix_signal_add
+
+BLUEZ = 'org.bluez'
+MANAGER = 'org.freedesktop.DBus.ObjectManager'
+PROPERTIES = 'org.freedesktop.DBus.Properties'
+ADAPTER = 'org.bluez.Adapter1'
+DEVICE = 'org.bluez.Device1'
+SERVICE = 'org.bluez.GattService1'
+CHARACTERISTIC = 'org.bluez.GattCharacteristic1'
+METHOD_SECONDS = 5
+CONNECT_SECONDS = 8
+EXCHANGE_SECONDS = 24
+
+
+class FixtureError(Exception):
+    pass
+
+
+def fixture_uuid(number):
+    """The fixed service and characteristic UUID family in bluetooth-check/peripheral.c."""
+    return f'a7b8f017-9229-4da4-a703-469d2617f0{number:02x}'
+
+
+def payload(seed, tag, length=16):
+    return bytes(seed[i % len(seed)] ^ ((29 * i + tag) & 0xff) for i in range(length))
+
+
+def publish_input(path, data):
+    temporary = path.with_name(path.name + '.pending')
+    temporary.write_bytes(data)
+    temporary.replace(path)
+
+
+class Central:
+    def __init__(self):
+        self.loop = GLib.MainLoop()
+        self.stopped = False
+        self.devices = {}
+        self.watch = set()
+        self.received = {}
+        self.adapter = None
+        self.device = None
+        self.discovering = False
+        self.filtered = False
+
+    def interface(self, path, interface):
+        return dbus.Interface(self.bus.get_object(BLUEZ, path, introspect=False), interface)
+
+    def open(self):
+        dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+        self.bus = dbus.SystemBus()
+        self.manager = self.interface('/', MANAGER)
+        self.bus.add_signal_receiver(self.added, bus_name=BLUEZ, dbus_interface=MANAGER,
+                                     signal_name='InterfacesAdded')
+        self.bus.add_signal_receiver(self.changed, bus_name=BLUEZ, dbus_interface=PROPERTIES,
+                                     signal_name='PropertiesChanged', path_keyword='path')
+        self.bus.add_signal_receiver(self.removed, bus_name=BLUEZ, dbus_interface=MANAGER,
+                                     signal_name='InterfacesRemoved')
+        managed = self.manager.GetManagedObjects(timeout=METHOD_SECONDS)
+        for path, interfaces in managed.items():
+            if interfaces.get(ADAPTER, {}).get('Powered'):
+                self.adapter = path
+                break
+        if self.adapter is None:
+            raise FixtureError('no-powered-adapter')
+        for path, interfaces in managed.items():
+            if DEVICE in interfaces:
+                self.update_device(path, interfaces[DEVICE])
+
+    def update_device(self, path, properties):
+        if path.rpartition('/')[0] != self.adapter:
+            return
+        saved = self.devices.setdefault(path, {})
+        for key in ('ServiceData', 'ServicesResolved'):
+            if key in properties:
+                saved[key] = properties[key]
+        self.loop.quit()
+
+    def added(self, path, interfaces):
+        if DEVICE in interfaces:
+            self.update_device(path, interfaces[DEVICE])
+
+    def removed(self, path, interfaces):
+        if DEVICE in interfaces:
+            self.devices.pop(path, None)
+            self.loop.quit()
+
+    def changed(self, interface, changed, invalidated, path):
+        if interface == DEVICE:
+            saved = self.devices.get(path, {})
+            for key in invalidated:
+                saved.pop(key, None)
+            self.update_device(path, changed)
+        elif interface == CHARACTERISTIC and path in self.watch and 'Value' in changed:
+            self.received[path] = bytes(changed['Value'])
+            self.loop.quit()
+
+    def stop(self):
+        self.stopped = True
+        self.loop.quit()
+        return GLib.SOURCE_REMOVE
+
+    def wait(self, condition, deadline, failure):
+        while not self.stopped:
+            result = condition()
+            if result:
+                return result
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise FixtureError(failure)
+
+            def expired():
+                self.loop.quit()
+                return GLib.SOURCE_CONTINUE  # The caller removes the source after each wake.
+
+            source = GLib.timeout_add(math.ceil(remaining * 1000), expired)
+            try:
+                self.loop.run()
+            finally:
+                GLib.source_remove(source)
+        raise FixtureError('stopped')
+
+    def discover(self):
+        adapter = self.interface(self.adapter, ADAPTER)
+        discovery = dbus.Dictionary({'UUIDs': dbus.Array([fixture_uuid(1)], signature='s'), 'Transport': 'le'},
+                                    signature='sv')
+        adapter.SetDiscoveryFilter(discovery, timeout=METHOD_SECONDS)
+        self.filtered = True
+        adapter.StartDiscovery(timeout=METHOD_SECONDS)
+        self.discovering = True
+
+    def stop_discovery(self):
+        if self.discovering:
+            self.discovering = False
+            self.interface(self.adapter, ADAPTER).StopDiscovery(timeout=METHOD_SECONDS)
+
+    def find(self, nonce, deadline):
+        def candidate():
+            return next((path for path, properties in self.devices.items()
+                         if bytes(properties.get('ServiceData', {}).get(fixture_uuid(1), ())) == nonce), None)
+        return self.wait(candidate, deadline, 'advertisement-timeout')
+
+    def characteristics(self, deadline):
+        self.wait(lambda: self.devices.get(self.device, {}).get('ServicesResolved'),
+                  deadline, 'service-resolution-timeout')
+        managed = self.manager.GetManagedObjects(timeout=method_timeout(deadline))
+        paths = {
+            path for path, interfaces in managed.items()
+            if interfaces.get(SERVICE, {}).get('Device') == self.device
+            and interfaces[SERVICE].get('Primary') and interfaces[SERVICE].get('UUID') == fixture_uuid(1)
+        }
+        characteristics = {
+            interfaces[CHARACTERISTIC]['UUID']: path for path, interfaces in managed.items()
+            if interfaces.get(CHARACTERISTIC, {}).get('Service') in paths
+        }
+        if any(fixture_uuid(i) not in characteristics for i in range(2, 7)):
+            raise FixtureError('fixture-table-missing')
+        return [characteristics[fixture_uuid(i)] for i in range(2, 7)]
+
+    def close(self, record):
+        if self.device is not None:
+            try:
+                self.interface(self.device, DEVICE).Disconnect(timeout=METHOD_SECONDS)
+                record['disconnected'] = True
+            except dbus.DBusException as error:
+                if error.get_dbus_name() == 'org.bluez.Error.NotConnected':
+                    record['disconnected'] = True
+                else:
+                    record['cleanup_errors'].append('disconnect')
+        try:
+            self.stop_discovery()
+        except dbus.DBusException:
+            record['cleanup_errors'].append('stop-discovery')
+        if self.filtered:
+            try:
+                self.interface(self.adapter, ADAPTER).SetDiscoveryFilter(dbus.Dictionary({}, signature='sv'),
+                                                                        timeout=METHOD_SECONDS)
+            except dbus.DBusException:
+                record['cleanup_errors'].append('clear-filter')
+
+
+def method_timeout(deadline, limit=METHOD_SECONDS):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise FixtureError('exchange-timeout')
+    return min(remaining, limit)
+
+
+def check(record, operation, condition):
+    record['checks'][operation] = bool(condition)
+    if not condition:
+        raise FixtureError(operation)
+
+
+def exchange(central, seed, record, deadline):
+    record['stage'] = 'discover-services'
+    long_path, stored_path, deferred_path, notify_path, indicate_path = central.characteristics(deadline)
+    record['characteristics'] = 5
+    long_value = central.interface(long_path, CHARACTERISTIC)
+    stored = central.interface(stored_path, CHARACTERISTIC)
+    deferred = central.interface(deferred_path, CHARACTERISTIC)
+    empty = dbus.Dictionary({}, signature='sv')
+    request = dbus.Dictionary({'type': 'request'}, signature='sv')
+
+    record['stage'] = 'long-read'
+    raw = bytes(long_value.ReadValue(empty, timeout=method_timeout(deadline)))
+    record['read_bytes'] = len(raw)
+    check(record, 'long-read', raw == payload(seed, 0, 300))
+
+    record['stage'] = 'stored-write'
+    expected = payload(seed, 1)
+    stored.WriteValue(dbus.ByteArray(expected), request, timeout=method_timeout(deadline))
+    recorded = bytes(stored.ReadValue(empty, timeout=method_timeout(deadline)))
+    check(record, 'stored-write', recorded == expected)
+
+    record['stage'] = 'deferred-write'
+    deferred.WriteValue(dbus.ByteArray(payload(seed, 2)), request, timeout=method_timeout(deadline))
+    record['checks']['deferred-write'] = True
+    record['stage'] = 'deferred-read'
+    raw = bytes(deferred.ReadValue(empty, timeout=method_timeout(deadline)))
+    check(record, 'deferred-read', raw == payload(seed, 3))
+
+    for path, operation, tag in ((notify_path, 'notification', 4), (indicate_path, 'indication', 5)):
+        record['stage'] = operation
+        central.watch.add(path)
+        central.interface(path, CHARACTERISTIC).StartNotify(timeout=method_timeout(deadline))
+        central.wait(lambda: path in central.received, deadline, operation + '-timeout')
+        check(record, operation, central.received.pop(path) == payload(seed, tag))
+        central.watch.remove(path)
+
+
+def run(args, central, record):
+    nonce, seed = secrets.token_bytes(12), secrets.token_bytes(16)
+    record['stage'] = 'prepare'
+    central.open()
+    central.discover()
+    started = time.monotonic()
+    publish_input(args.input, nonce + seed)
+    record['stage'] = 'scan'
+    central.device = central.find(nonce, started + args.seconds)
+    record['advertisement_seen'] = True
+    found = time.monotonic()
+    deadline = found + EXCHANGE_SECONDS
+    central.stop_discovery()
+    record['stage'] = 'connect'
+    central.interface(central.device, DEVICE).Connect(timeout=method_timeout(deadline, CONNECT_SECONDS))
+    record['connected'] = True
+    record['connect_ms'] = round((time.monotonic() - found) * 1000, 3)
+    exchange(central, seed, record, deadline)
+    record['exchange_ms'] = round((time.monotonic() - found) * 1000, 3)
+    record['stage'] = 'complete'
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('--input', type=Path, required=True, help='where to publish the run input')
+    parser.add_argument('--record', type=Path, required=True, help='where to write operation results')
+    parser.add_argument('--seconds', type=int, default=1800, help='maximum scan duration including the board queue wait')
+    args = parser.parse_args(argv)
+    if args.seconds < 1:
+        parser.error('--seconds must be positive')
+    record = {'stage': 'prepare', 'advertisement_seen': False, 'connected': False, 'disconnected': False,
+              'checks': {}, 'errors': [], 'cleanup_errors': []}
+    central = Central()
+    signal_sources = []
+    try:
+        for number in (signal.SIGINT, signal.SIGTERM):
+            signal_sources.append(signal_add(GLib.PRIORITY_DEFAULT, number, central.stop))
+        run(args, central, record)
+    except FixtureError as error:
+        record['errors'].append(str(error))
+    except dbus.DBusException as error:
+        record['errors'].append(error.get_dbus_name() or type(error).__name__)
+    except Exception as error:
+        record['errors'].append(type(error).__name__)
+    finally:
+        try:
+            central.close(record)
+        finally:
+            for source in signal_sources:
+                if GLib.MainContext.default().find_source_by_id(source):
+                    GLib.source_remove(source)
+            args.record.write_text(json.dumps(record, indent=1, sort_keys=True) + '\n')
+    return int(bool(record['errors'] or record['cleanup_errors']))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
