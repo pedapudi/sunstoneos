@@ -134,6 +134,7 @@ static struct ss_gpu_vk_request render(uint64_t target, struct streams *s)
 }
 static int prepare(void)
 {
+    static struct pvr_gpu_service_client client = {.task = (TaskHandle_t)1};
     const struct umem_range ram = {0x50000000, 32 << 20};
     const struct umem_hooks hooks = {.maintain = maintain, .convert_chunk = convert};
     CHECK(umem_init(&ledger, &hooks, cells, sizeof(cells)/umem_cell_bytes(), policy, ram.offset, sizeof(policy),
@@ -150,7 +151,8 @@ static int prepare(void)
     service.queue.phase = PVR_CCB_ACTIVE;
     service.queue.ops.kick = kick_model;
     service.queue.ops.barrier = release_barrier;
-    service.clients[0].task = (TaskHandle_t)1;
+    service.clients = &client;
+    service.client_count = 1;
     return 0;
 }
 
