@@ -10,6 +10,9 @@ extern "C" {
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
 struct latency_top_report;
 void ss_latency_top_init(uint64_t period_us);
+#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
+void ss_latency_top_select_irq_writer(uint64_t original);
+#endif
 int ss_latency_top_enabled(void);
 void ss_latency_top_run(void);
 void ss_latency_top_stop(void);

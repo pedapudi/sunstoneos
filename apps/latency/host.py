@@ -1520,22 +1520,36 @@ def missing_periods(cores, frequency):
 
 
 TOP_MAGIC = 0x5353544F50524E31
+TOP_IRQ_WRITERS = {0x5353495251415430: 'revised', 0x5353495251415431: 'original'}
 TOP_REPORT = struct.Struct('<16Q')
+IRQ_COMPARISON_REPORT = struct.Struct('<32Q')
 
 
 def peel_top(payload):
-    if len(payload) < TOP_REPORT.size or struct.unpack_from('<Q', payload, len(payload) - TOP_REPORT.size)[0] != TOP_MAGIC:
-        return payload, None
-    return payload[:-TOP_REPORT.size], TOP_REPORT.unpack_from(payload, len(payload) - TOP_REPORT.size)
+    if len(payload) >= IRQ_COMPARISON_REPORT.size:
+        words = IRQ_COMPARISON_REPORT.unpack_from(payload, len(payload) - IRQ_COMPARISON_REPORT.size)
+        if words[0] in TOP_IRQ_WRITERS:
+            return payload[:-IRQ_COMPARISON_REPORT.size], words
+    if len(payload) >= TOP_REPORT.size:
+        words = TOP_REPORT.unpack_from(payload, len(payload) - TOP_REPORT.size)
+        if words[0] == TOP_MAGIC:
+            return payload[:-TOP_REPORT.size], words
+    return payload, None
 
 
 def decode_top(words, bounds, frequency, cores):
     (_, period, scans, first, last, end, elapsed, size, cpu, tasks, irqs, mask,
-     idle_begin, idle_end, first_idle_at, last_idle_at) = words
+     idle_begin, idle_end, first_idle_at, last_idle_at) = words[:16]
+    writer = {}
+    if words[0] in TOP_IRQ_WRITERS:
+        counts, ticks = words[16:24], words[24:32]
+        if len(words) != 32 or not all(counts) or not all(ticks):
+            raise ValueError('IRQ writer has no counted or timed interrupts on a measured CPU')
+        writer = {'irq_writer': TOP_IRQ_WRITERS[words[0]], 'irq_counts': list(counts), 'irq_outer_ticks': list(ticks)}
     if not period:
-        if any(words[2:]):
+        if any(words[2:16]):
             raise ValueError('disabled top reader reported activity')
-        return {'period_us': 0, 'scans': 0}
+        return {**writer, 'period_us': 0, 'scans': 0}
     if (scans < 2 or not bounds[0] <= first < last < end <= bounds[1] or
             not size or not 0 < elapsed <= end - first):
         raise ValueError('fewer than two complete top scans with output inside the busy phase')
@@ -1547,7 +1561,7 @@ def decode_top(words, bounds, frequency, cores):
                  for w in core['raw_wakes']) for core in cores]
     if not all(wakes):
         raise ValueError('top reader window did not overlap a busy wake on each measured core')
-    return {'period_us': period, 'scans': scans, 'first_start': first, 'last_start': last,
+    return {**writer, 'period_us': period, 'scans': scans, 'first_start': first, 'last_start': last,
             'busy_start_to_first_scan_us': (first - bounds[0]) * 1e6 / frequency,
             'last_scan_to_busy_end_us': (bounds[1] - end) * 1e6 / frequency,
             'busy_wakes_in_reader_window_per_cpu': wakes,

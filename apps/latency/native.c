@@ -91,11 +91,19 @@ void latency_init(void)
     uint64_t frequency;
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(frequency));
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
-    if (grant->region_count != 1 || grant->regions[0].bytes != sizeof(uint64_t))
+    struct {
+        uint64_t period_us;
+#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
+        uint64_t original_irq_writer;
+#endif
+    } options;
+    if (grant->region_count != 1 || grant->regions[0].bytes != sizeof(options))
         ss_fail(0xb10);
-    uint64_t period_us;
-    memcpy(&period_us, grant->regions[0].base, sizeof(period_us));
-    ss_latency_top_init(period_us);
+    memcpy(&options, grant->regions[0].base, sizeof(options));
+    ss_latency_top_init(options.period_us);
+#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
+    ss_latency_top_select_irq_writer(options.original_irq_writer);
+#endif
 #endif
     ss_latency_init(frequency);
     latency_workload_init();
