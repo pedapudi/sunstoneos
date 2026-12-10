@@ -2373,7 +2373,11 @@ class Queue:
     @contextlib.contextmanager
     def admission(self, args, argv):
         """Keep policy fixed from selecting the daemon through publication (never through --wait)."""
-        with (self.root/'admission.lock').open('a') as lock:
+        lock_path = self.root/'admission.lock'
+        inherited = os.environ.pop('SUNSTONE_BOARD_ADMISSION_FD', None)
+        with (lock_path.open('a') if inherited is None else os.fdopen(int(inherited), 'a')) as lock:
+            require(os.path.samestat(os.fstat(lock.fileno()), lock_path.stat()), 'Incorrect queue admission lock.')
+            os.set_inheritable(lock.fileno(), False)
             fcntl.flock(lock, fcntl.LOCK_SH)
             record = self.root/'daemon.json'
             source = (args.host_tree or ROOT).resolve()
@@ -2392,7 +2396,8 @@ class Queue:
                     revisions.require_policy(policy, ROOT, working_files=True)
                 command = [sys.executable, '-B', str(policy/'tools/board.py'), *argv, '--host-tree', str(source)]
                 require((policy/'tools/board_revisions.py').is_file(), 'The selected policy revision predates branch sessions.')
-                os.execv(sys.executable, command)
+                os.set_inheritable(lock.fileno(), True)
+                os.execve(sys.executable, command, dict(os.environ, SUNSTONE_BOARD_ADMISSION_FD=str(lock.fileno())))
             revisions.require_policy(policy, source, working_files=True)
             revision = revisions.head(source)
             tree = revisions.snapshot(self.revision_store, source, revision)
