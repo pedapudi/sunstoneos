@@ -238,7 +238,7 @@ static void mode_note(struct sunxi_mmc *h, unsigned from, unsigned to, enum sunx
     if (h->card.mode_steps < SUNXI_MMC_MODE_LOG)
         h->card.mode_log[h->card.mode_steps] = (struct sunxi_mmc_mode_event){(uint8_t)from, (uint8_t)to, (uint8_t)why, h->card.signal_1v8,
             fault ? (uint8_t)fault->result.error : 0u, fault ? (uint8_t)fault->protocol : 0u, fault ? (uint16_t)(fault->result.interrupts & 0xffffu) : 0u,
-            fault ? (uint16_t)(fault->result.tbc0 / 512u) : 0u, fault ? fault->result.desc_index : 0u,
+            fault ? (uint16_t)(fault->result.tbc0 / 512u > UINT16_MAX ? UINT16_MAX : fault->result.tbc0 / 512u) : 0u, fault ? fault->result.desc_index : 0u,
             fault ? sunxi_mmc_idst4(fault->result.dma_status) : 0u, fault ? sunxi_mmc_piece_class(fault->write_request.blocks) : 0u};
     if (h->card.mode_steps < 255) ++h->card.mode_steps;
 }

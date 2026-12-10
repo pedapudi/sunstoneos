@@ -203,8 +203,8 @@ been used with physical media.
 
 The native maintenance image uses descriptor DMA for reads at SD profile two.
 Other profiles use PIO. A 64-sector read at the profile-zero rate of 400 kHz
-on one data line takes about 656 ms on the wire, plus framing and card access
-time, within the one-second request deadline. INFO carries the encoded grant
+on one data line takes about 656 ms on the wire. Framing and card access
+consume part of the request's remaining deadline. INFO carries the encoded grant
 followed by the admitted sector count as a little-endian 32-bit word. The host
 uses that stride and refuses a missing count or one outside the response
 capacity. The USB stream sends each response through its 2 KiB FIFO. A response
