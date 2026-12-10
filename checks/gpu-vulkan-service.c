@@ -11,6 +11,7 @@
 #undef exercise
 #include "a733_gpu_vulkan.h"
 #include "pvr_render_target.h"
+#include "pvr_job_stream.h"
 #include "sunstone_deadline.h"
 #include "sunstone_gpu_vulkan.h"
 #include <stdlib.h>
@@ -18,7 +19,11 @@
 struct streams {
     uint32_t geom_flags, pr_flags, frag_flags;
     unsigned char geom[40], pr[384], frag[384];
+    uint64_t compute_registers[7];
+    uint32_t compute_flags, transfer_flags;
+    unsigned char compute[44], transfer[176];
 };
+_Static_assert(offsetof(struct streams, compute_registers) == 824, "model input layout");
 static const struct streams *input;
 static TaskHandle_t current_task;
 static uint64_t ticket_seq;
@@ -27,6 +32,10 @@ enum { FRAME_COUNT = 7 };
 static uint32_t pair_count, frame_context[FRAME_COUNT], frame_hwrt[FRAME_COUNT];
 static uint64_t geom_word[FRAME_COUNT], notifications;
 static unsigned hold_second_tail, interrupt_at_admission;
+enum { DISPATCH_COUNT = 4 };
+static unsigned dispatch_count, retry_dispatch, hold_dispatch;
+static uint32_t dispatch_context[DISPATCH_COUNT], dispatch_waits[DISPATCH_COUNT], dispatch_signals[DISPATCH_COUNT];
+static uint64_t dispatch_word[DISPATCH_COUNT], engine_ids[2];
 
 BaseType_t xTaskGetSchedulerState(void) { return taskSCHEDULER_RUNNING; }
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return current_task; }
@@ -89,6 +98,41 @@ int pvr_gpu_service_wait_event(struct pvr_gpu_service *s, uint64_t seq, uint64_t
     return SUNSTONE_DEADLINE_NOTIFIED;
 }
 
+static int record_dispatch(const unsigned char *ctx, const unsigned char *kick, uint32_t dm)
+{
+    const unsigned char *control = lookup(pvr_get32(ctx)), *ring = lookup(pvr_get32(ctx + 4));
+    CHECK_FW(control && ring && lookup(pvr_get32(ctx+24)) && lookup(pvr_get32(ctx+136)));
+    CHECK_FW(pvr_get32(ctx+32) == 1 && pvr_get32(ctx+144) == os_large_gpu_asid());
+    if (dm == 4) CHECK_FW(!memcmp(ctx+152, input->compute_registers, sizeof(input->compute_registers)));
+    unsigned id = dispatch_count;
+    CHECK_FW(id < DISPATCH_COUNT);
+    uint32_t pos = pvr_get32(control + 4), end = pvr_get32(kick + 12), mask = pvr_get32(kick + 16);
+    unsigned task = 0, update = 0;
+    while (pos != end) {
+        const unsigned char *cmd = ring + pos, *payload = cmd + PVR_CCCB_HEADER_BYTES;
+        uint32_t type = pvr_get32(cmd), bytes = pvr_get32(cmd+4);
+        CHECK_FW(bytes <= mask && pos + PVR_CCCB_HEADER_BYTES + bytes <= mask + 1);
+        if (type == (PVR_CCB_MAGIC | PVR_CCCB_TASK | (dm == 4 ? 205u : 202u))) {
+            CHECK_FW(!task && !update && bytes == (dm == 4 ? PVR_JOB_COMPUTE_BYTES : PVR_JOB_TRANSFER_BYTES));
+            CHECK_FW(pvr_get32(cmd+8) == pvr_get32(cmd+12) && pvr_get32(cmd+8));
+            dispatch_word[id] = pvr_get64(payload + (dm == 4 ? 8 : 80));
+            task = 1;
+        } else if (type == (PVR_CCB_MAGIC | 212)) {
+            CHECK_FW(!task && bytes == 8 && lookup(pvr_get32(payload)) && pvr_get32(payload+4) == 1);
+            ++dispatch_waits[id];
+        } else if (type == (PVR_CCB_MAGIC | 213)) {
+            CHECK_FW(task && !update && (bytes == 8 || bytes == 16));
+            dispatch_signals[id] = bytes == 16;
+            update = 1;
+        }
+        pos = (pos + PVR_CCCB_HEADER_BYTES + bytes) & mask;
+    }
+    CHECK_FW(task && update);
+    dispatch_context[id] = pvr_get32(ctx+140);
+    ++dispatch_count;
+    return 1;
+}
+
 enum pvr_ccb_result pvr_ccb_submit_noreply(struct pvr_ccb *q, const void *cmd, uint64_t now, uint64_t deadline)
 {
     const unsigned char *kick = cmd;
@@ -115,6 +159,22 @@ enum pvr_ccb_result pvr_ccb_submit_noreply(struct pvr_ccb *q, const void *cmd, u
         }
         CHECK_FW(found);
         ++pair_count;
+    }
+    if (pvr_get32(kick) == (PVR_CCB_MAGIC | 101)) {
+        const unsigned char *ctx = lookup(pvr_get32(kick + 8));
+        CHECK_FW(ctx);
+        const uint32_t id = pvr_get32(ctx+140), dm = pvr_get32(ctx+60);
+        if (dm == 4 || (engine_ids[1] && id == engine_ids[1])) {
+            CHECK_FW((dm == 4 && id == engine_ids[0]) || (dm == 3 && id == engine_ids[1]));
+            if (retry_dispatch) { retry_dispatch = 0; return PVR_CCB_AGAIN; }
+            CHECK_FW(record_dispatch(ctx, kick, dm) == 1);
+            if (hold_dispatch) {
+                CHECK_FW(!pending_count);
+                memcpy(pending[pending_count++], kick+8, 32);
+                hold_dispatch = 0;
+                return PVR_CCB_OK;
+            }
+        }
     }
     if (hold_second_tail && pair_count == 2 && pvr_get32(kick) == (PVR_CCB_MAGIC | 101)) {
         CHECK_FW(!pending_count);
@@ -163,6 +223,85 @@ static int prepare(void)
     service.queue.ops.barrier = release_barrier;
     service.clients = &client;
     service.client_count = 1;
+    return 0;
+}
+
+static int dispatch_exercise(struct ss_gpu_vk_request unmap_pds)
+{
+    struct ss_gpu_vk_request create = {.op=SS_GPU_VK_ENGINE_CREATE,.space=space_id,
+        .engine={.kind=SS_GPU_VK_COMPUTE,.priority=1}};
+    memcpy(create.engine.switch_regs, input->compute_registers, sizeof(create.engine.switch_regs));
+    struct ss_gpu_vk_request invalid = create;
+    invalid.engine.switch_regs[4] |= 1; /* reserved low PDS address bit */
+    CHECK(call(invalid) == SS_GPU_VK_REFUSED);
+    CHECK(call(create) == SS_GPU_VK_OK && (engine_ids[0] = reply.id));
+    CHECK(call(unmap_pds) == SS_GPU_VK_REFUSED);
+    create.engine.kind = SS_GPU_VK_TRANSFER;
+    memset(create.engine.switch_regs, 0, sizeof(create.engine.switch_regs));
+    CHECK(call(create) == SS_GPU_VK_OK && (engine_ids[1] = reply.id));
+    CHECK(operation(SS_GPU_VK_SPACE_DROP, 0) == SS_GPU_VK_REFUSED);
+    unsigned char first[sizeof(input->transfer)], second[sizeof(input->transfer)];
+    memcpy(first, input->transfer, sizeof(first));
+    memcpy(second, first, sizeof(second));
+    const uint64_t transfer0 = pvr_get64(first+8), transfer1 = transfer0 ^ 0x40;
+    pvr_put64(second+8, transfer1);
+    const struct ss_gpu_vk_stream cs = {input->compute,sizeof(input->compute),input->compute_flags};
+    struct ss_gpu_vk_stream ts[] = {{first,sizeof(first),input->transfer_flags},
+                                    {second,sizeof(second),input->transfer_flags}};
+    uint64_t ready, complete;
+    CHECK(operation(SS_GPU_VK_SYNC_CREATE, 0) == SS_GPU_VK_OK && (ready = reply.id));
+    CHECK(operation(SS_GPU_VK_SYNC_CREATE, 0) == SS_GPU_VK_OK && (complete = reply.id));
+    struct ss_gpu_vk_request copy = {.op=SS_GPU_VK_ENGINE_SUBMIT,.space=space_id,.id=engine_ids[1],
+        .dispatch={.streams=ts,.count=2,.wait=ready,.signal=complete}};
+    ts[1].bytes -= 4;
+    CHECK(call(copy) == SS_GPU_VK_REFUSED);
+    ts[1].bytes = sizeof(second);
+    CHECK(call(copy) == SS_GPU_VK_OK);
+    memset(first, 0, sizeof(first));
+    memset(second, 0, sizeof(second));
+    ts[0] = (struct ss_gpu_vk_stream){0};
+    ts[1] = (struct ss_gpu_vk_stream){0};
+    CHECK(!a733_gpu_render_poll(&renderer) && !dispatch_count && value(complete,0));
+    CHECK(operation(SS_GPU_VK_ENGINE_DROP, engine_ids[1]) == SS_GPU_VK_REFUSED);
+    struct ss_gpu_vk_request compute = {.op=SS_GPU_VK_ENGINE_SUBMIT,.space=space_id,.id=engine_ids[0],
+        .dispatch={.streams=&cs,.count=1,.signal=ready}};
+    CHECK(call(compute) == SS_GPU_VK_OK);
+    retry_dispatch = 1;
+    CHECK(!a733_gpu_render_poll(&renderer) && !dispatch_count && !retry_dispatch);
+    CHECK(a733_gpu_render_poll(&renderer) == 1 && dispatch_count == 1);
+    CHECK(value(ready,1) && a733_gpu_render_completed(&renderer) == FRAME_COUNT+1);
+    CHECK(a733_gpu_render_poll(&renderer) == 1 && dispatch_count == 2);
+    CHECK(value(complete,0) && a733_gpu_render_completed(&renderer) == FRAME_COUNT+2);
+    hold_dispatch = 1;
+    CHECK(a733_gpu_render_poll(&renderer) == 1 && dispatch_count == 3 && pending_count == 1);
+    CHECK(value(complete,0) && a733_gpu_render_completed(&renderer) == FRAME_COUNT+2);
+    interrupt_at_admission = 1;
+    const struct ss_gpu_vk_point point = {complete,0};
+    const struct ss_gpu_vk_request wait = {.op=SS_GPU_VK_SYNC_WAIT,.space=space_id,
+        .sync={.points=&point,.count=1}};
+    CHECK(ss_gpu_vk_wait(&wait,UINT64_MAX) == SS_GPU_VK_OK && !interrupt_at_admission && !pending_count);
+    CHECK(a733_gpu_render_completed(&renderer) == FRAME_COUNT+3);
+    CHECK(dispatch_context[0] == engine_ids[0] && dispatch_context[1] == engine_ids[1] &&
+          dispatch_context[2] == engine_ids[1] && dispatch_word[0] == pvr_get64(input->compute+8) &&
+          dispatch_word[1] == transfer0 && dispatch_word[2] == transfer1);
+    CHECK(!dispatch_waits[0] && dispatch_waits[1] == 1 && !dispatch_waits[2] &&
+          dispatch_signals[0] && !dispatch_signals[1] && dispatch_signals[2]);
+    CHECK(event(105, engine_ids[1], 0));
+    ts[0] = (struct ss_gpu_vk_stream){input->transfer,sizeof(input->transfer),input->transfer_flags};
+    copy.dispatch.count = 1;
+    CHECK(call(copy) == SS_GPU_VK_REFUSED);
+    compute.dispatch.signal = 0;
+    CHECK(call(compute) == SS_GPU_VK_OK);
+    CHECK(a733_gpu_render_poll(&renderer) == 1 && a733_gpu_render_poll(&renderer) == 1);
+    CHECK(dispatch_count == DISPATCH_COUNT && a733_gpu_render_completed(&renderer) == FRAME_COUNT+DISPATCH_COUNT);
+    for (unsigned i = 0; i < 2; ++i) {
+        const unsigned cleanups = cleanups_seen;
+        CHECK(operation(SS_GPU_VK_ENGINE_DROP, engine_ids[i]) == SS_GPU_VK_OK);
+        CHECK(cleanups_seen == cleanups+1 && event(105, engine_ids[i], 0));
+        CHECK(operation(SS_GPU_VK_ENGINE_DROP, engine_ids[i]) == SS_GPU_VK_REFUSED);
+    }
+    CHECK(operation(SS_GPU_VK_SYNC_DROP, ready) == SS_GPU_VK_OK);
+    CHECK(operation(SS_GPU_VK_SYNC_DROP, complete) == SS_GPU_VK_OK);
     return 0;
 }
 
@@ -351,6 +490,7 @@ unsigned exercise(const struct streams *raw)
     CHECK(pair_count == FRAME_COUNT && frame_context[6] == targets[1]);
     CHECK(a733_gpu_render_completed(&renderer) == FRAME_COUNT && !fail_line);
     CHECK(operation(SS_GPU_VK_TARGET_DROP, targets[1]) == SS_GPU_VK_OK);
+    if ((rc = dispatch_exercise(maps[2]))) return rc;
     for (unsigned i = 0; i < 2; ++i) CHECK(operation(SS_GPU_VK_LIST_DROP, local_lists[i]) == SS_GPU_VK_OK);
     CHECK(operation(SS_GPU_VK_LIST_DROP, t->lists[1]) == SS_GPU_VK_OK);
     CHECK(operation(SS_GPU_VK_SYNC_DROP, timeline) == SS_GPU_VK_OK);

@@ -21,11 +21,11 @@ GATE_RUNS = [['--build', '{build:ret-gpu}', '--output', '{output}']]
 CHECK_INPUTS = ['platform/a733/gpu_render.c', 'include/a733_gpu_render.h',
                 'checks/gpu-render-objects.c', 'tools/gpu-vulkan.py']
 SOURCES = ('checks/gpu-vulkan-service.c', 'platform/a733/gpu_vulkan.c', 'platform/a733/gpu_vulkan_space.c',
-           'platform/a733/gpu_vulkan_target.c', 'platform/a733/gpu_space.c',
+           'platform/a733/gpu_vulkan_engine.c', 'platform/a733/gpu_vulkan_target.c', 'platform/a733/gpu_space.c',
            'drivers/gpu/pvr_cccb.c', 'drivers/gpu/pvr_fw_heap.c', 'drivers/gpu/pvr_gpu_vm_space.c',
            'drivers/gpu/pvr_replay.c', 'drivers/gpu/pvr_gpu_events.c', 'drivers/gpu/pvr_gpu_vm.c',
            'drivers/gpu/pvr_job_stream.c', 'drivers/gpu/pvr_job_submit.c', 'drivers/gpu/pvr_job_sync.c',
-           'drivers/gpu/pvr_render_context.c', 'drivers/gpu/pvr_render_target.c', 'drivers/gpu/pvr_vk_sync.c',
+           'drivers/gpu/pvr_compute_context.c', 'drivers/gpu/pvr_render_context.c', 'drivers/gpu/pvr_render_target.c', 'drivers/gpu/pvr_vk_sync.c',
            'platform/a733/gpu_vm_memory.c', 'kernel/umem/umem.c', 'runtime/memory.c')
 
 
@@ -50,10 +50,43 @@ def streams(path):
     return struct.pack('<III', *(flags for _, flags, _ in jobs)) + b''.join(raw for _, _, raw in jobs)
 
 
+
+def dispatch_streams(path):
+    if path:
+        calls = runpy.run_path(str(ROOT/'tools/gpu-vulkan.py'))['calls']
+        jobs = {}
+        state = None
+        context_type = None
+        for kind, args in calls(path):
+            if kind == 7:
+                context_type = struct.unpack_from('<I', args[1])[0]
+            elif kind == 'state' and context_type == 1:
+                size, extension = struct.unpack_from('<II', args[0])
+                assert size == 64 and len(args[0]) == size and not extension
+                if state is None:
+                    state = args[0][8:]
+            elif kind == 'job' and len(args) == 2:
+                job, raw = args
+                dm, _, flags, size = struct.unpack_from('<4I', job)
+                if dm in (2, 3):
+                    assert size == len(raw)
+                    jobs.setdefault(dm, (flags, raw))
+        assert state is not None and len(jobs) == 2
+        compute, transfer = jobs[2], jobs[3]
+    else:
+        face = (0x40 << 32) | 0x80
+        state = struct.pack('<7Q', face, 2, face, 2, face, face, face)
+        compute = 0, struct.pack('<IIQ', 44, 0, 44) + bytes(28)
+        transfer = 1, struct.pack('<IIQ', 176, 0, 55) + bytes(160)
+    assert len(compute[1]) == 44 and len(transfer[1]) == 176
+    return state + struct.pack('<II', compute[0], transfer[0]) + compute[1] + transfer[1]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build', required=True, type=Path, help='configured A733 OS build')
     parser.add_argument('--calls', type=Path, help='use the geometry, partial and final streams from a Mesa calls.txt')
+    parser.add_argument('--dispatch-calls', type=Path, help='use Mesa compute context and compute/transfer streams')
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -82,7 +115,7 @@ def main():
             if seg['p_type'] == 'PT_LOAD' and seg['p_filesz']:
                 u.mem_write(seg['p_vaddr'], seg.data())
         entry = elf.header.e_entry
-    u.mem_write(0x61000000, streams(args.calls))
+    u.mem_write(0x61000000, streams(args.calls) + bytes(4) + dispatch_streams(args.dispatch_calls))
     u.reg_write(UC_ARM64_REG_SP, 0x413fff00)
     u.reg_write(UC_ARM64_REG_LR, 0x413ffff0)
     u.reg_write(UC_ARM64_REG_X0, 0x61000000)
@@ -93,7 +126,7 @@ def main():
     assert u.reg_read(UC_ARM64_REG_PC) == 0x413ffff0, 'worker did not finish'
     line = u.reg_read(UC_ARM64_REG_X0)
     assert not line, f'FAIL gpu-vulkan-service.c line {line}'
-    print('PASS native Vulkan worker, private BO mappings, shared lists, deferred two-queue work, 64-bit join and retirement')
+    print('PASS native Vulkan worker, private BO mappings, shared lists, deferred render and dispatch work, transactional transfer batches, 64-bit join and retirement')
 
 
 if __name__ == '__main__':
