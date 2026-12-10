@@ -1,3 +1,6 @@
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+#include "ss_account.h"
+#endif
 #ifdef SUNSTONE_LATENCY_PRECISE
 #include "sunstone_deadline.h"
 #endif
@@ -349,6 +352,11 @@ void ss_latency_record_at(unsigned core, unsigned region, uint64_t start,
         m->start = start;
         m->site = site;
     }
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+    if (region == SS_LAT_SCHED_IDLE || region == SS_LAT_SCHED_BUSY)
+        ss_account_rt_publish(core, region == SS_LAT_SCHED_IDLE ? SS_ACCOUNT_WAKE_IDLE : SS_ACCOUNT_WAKE_BUSY,
+                              end, m->count, m->maximum, 0, 0);
+#endif
     if (elapsed > limits[region] && !m->first_over_ticks) {
         m->first_over_start = start;
         m->first_over_ticks = elapsed;
