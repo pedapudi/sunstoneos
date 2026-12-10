@@ -81,12 +81,19 @@ two-segment window, and it stalls when the adapter does not re-arm the waiting s
 A production image must link the same adapter, allocator, stack sources,
 configuration, and socket disposal hook with its qualified platform binding.
 
-## Network service tasks run on core 0; their clients do not
+## Network service tasks run on the service core and the network core; their clients do not
 
-The radio owner, which runs the network service and the transport, and the IP task run on core 0, the service core.
-The owner runs at priority 4, above the IP task at 3, so frames drain toward the chip as soon as the IP task produces
-them. A client of the service is application code and runs on the application cores, 1 to 5 for an A55 task
-(`A733_SMP_A55_MASK` less `A733_SMP_SERVICE_MASK`, [include/a733_smp_placement.h](../include/a733_smp_placement.h)).
+A build that starts the network reserves an A55 core for it, the network core, core 5
+([service placement, rule 5](designs/service-placement.md#the-rule)):
+
+- With FreeRTOS+TCP, the IP task runs on the network core. The radio owner, which runs the transport, stays on core 0,
+  the service core, with its interrupt.
+- With the network task, which runs inside the radio owner, the owner and its interrupt run on the network core
+  (`A733_SMP_RADIO_CORE`). Core 0 then carries only the other services, under 1% of it during a 250 Mbit/s download.
+
+The owner runs at priority 4 and the IP task at 3. A client of the service is application code and runs on the
+application cores, 1 to 4 for an A55 task (`A733_SMP_APPLICATION_MASK`, the A55 cores outside the service mask and the
+network core, [include/a733_smp_placement.h](../include/a733_smp_placement.h)).
 Its requests cross cores into the service, and a full send stream holds the request at the socket until an
 acknowledgement frees room.
 

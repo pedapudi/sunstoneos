@@ -18,7 +18,7 @@ struct core_load_report {
     struct { uint32_t id, us, count; } irq[CORE_LOAD_IRQS];
     uint32_t ip_run_us, ip_ready_us, ip_blocked_us; /* the IP task, on whichever core it runs */
 };
-/* Core 0's load since the previous call, which starts the next span. Core 0 only. */
+/* Core 0's load since the previous call, which starts the next span. Any core; one caller at a time. */
 void core_load_take(struct core_load_report *out);
 /* The IP task's time running, ready and blocked since boot, in microseconds (wrapping). */
 void core_load_ip(uint32_t us[3]);
