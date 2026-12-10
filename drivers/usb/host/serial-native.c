@@ -94,6 +94,7 @@ void os_usb_serial_native_poll(void) {
  if(stopping) return;
  for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++) {
   struct native_port *p=&ports[n]; tusb_desc_device_t d; uint32_t h[5];
+  if(ss_usb_serial_waiting_page(n)) (void)sunstone_cdch_rx_start((uint8_t)n);
   /* An identified port's halt record follows the host's: republish the identity when it changes. */
   if(p->attached && p->identify==3 && transport && transport->ops->halts && transport->ops->halts(transport,p->address,h)==1 &&
      (h[0]!=p->id.halts || h[4]!=p->id.clears)) {

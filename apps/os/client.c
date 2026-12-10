@@ -553,8 +553,8 @@ void board_host_task(void *unused)
 #ifdef SUNSTONE_A733_OS_USB_JPEG
         decode_poll();
 #endif
-        os_usb_serial_native_poll();
         os_usb_service_dispatch();
+        os_usb_serial_native_poll();
 #endif
         os_application_host_observed(r==A733_USB2_READY);
         if(r==A733_USB2_READY&&!serve()){why=6;break;}

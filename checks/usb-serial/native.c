@@ -9,11 +9,12 @@
 extern bool sunstone_serial_prepare(unsigned,uint8_t,uint8_t,uint8_t);
 enum { PAGES=8, RETAINED=6 };
 static _Alignas(64) uint8_t pages[PAGES][4096];
-static bool used[PAGES]; static unsigned releases, writes, connected, disconnected,refills;
+static bool used[PAGES],shared_pool_busy; static unsigned releases, writes, connected, disconnected,refills;
 static sunstone_usb_complete completion; static void *completion_ctx;
 static uint8_t *submitted; static struct ss_usb_serial_buffer published;
 static int acquire(struct sunstone_usb_transport *t,uint8_t a,uint8_t e,uint8_t **p,size_t *c,uint64_t *token) {
- (void)t;(void)a;(void)e; for(unsigned i=0;i<PAGES;i++) if(!used[i]) { used[i]=true; *p=pages[i]; *c=4096; *token=i+1; return 1; } return 0;
+ (void)t;(void)a;(void)e; if(shared_pool_busy)return 0;
+ for(unsigned i=0;i<PAGES;i++) if(!used[i]) { used[i]=true; *p=pages[i]; *c=4096; *token=i+1; return 1; } return 0;
 }
 static int release(struct sunstone_usb_transport *t,uint8_t a,uint8_t e,uint64_t token) {
  (void)t;(void)a;(void)e; assert(token && token<=PAGES && used[token-1]); used[token-1]=false; releases++; return 1;
@@ -98,8 +99,15 @@ int main(void) {
  }
  const unsigned prior=RETAINED+2;
  assert(releases==prior);
+ /* Other endpoints may hold every shared page while this port has room. */
+ shared_pool_busy=true;
+ assert(!ss_usb_serial_rx_buffer(0,&cookie,&cap)&&ss_usb_serial_waiting_page(0));
+ shared_pool_busy=false;
+ const unsigned prior_refills=refills;
+ os_usb_serial_native_poll();
+ assert(refills==prior_refills+1);
  uint64_t old=published.token;
- p=ss_usb_serial_rx_buffer(0,&cookie,&cap); assert(p);
+ p=ss_usb_serial_rx_buffer(0,&cookie,&cap); assert(p&&!ss_usb_serial_waiting_page(0));
  ss_usb_serial_detach(0); assert(disconnected==1 && releases==prior && !published_identity.attachment);
  assert(!sunstone_serial_prepare(0,1,0x81,2));
  os_usb_serial_native_quiesce(1); assert(releases==prior+1);

@@ -22,7 +22,9 @@ One additional slot supports the active USB transfer. Without a declaration,
 the adapter sizes for one completed page and one active transfer.
 Each page holds up to 4096 bytes and comes from the shared non-cacheable USB
 page pool. The adapter continues reception behind the application's held view
-while slots and pages are available. The application releases one view before
+while slots and pages are available. A port waiting for shared pages retries
+on owner wakes, including wakes caused by a release from another class.
+The application releases one view before
 acquiring the next. No payload copy occurs between controller completion and
 application access.
 

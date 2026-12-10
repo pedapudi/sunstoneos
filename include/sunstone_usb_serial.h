@@ -39,6 +39,9 @@ bool ss_usb_serial_attach(unsigned port, uint64_t generation, uint16_t packet, b
 void ss_usb_serial_detach(unsigned port);
 /* Call only after the controller proves all old endpoint DMA has stopped. */
 void ss_usb_serial_quiesced(unsigned port);
+/* An attached port has room for a receive but the shared DMA pool refused it.
+ * Retry on owner wakes so pages returned by other classes can refill it. */
+bool ss_usb_serial_waiting_page(unsigned port);
 uint8_t *ss_usb_serial_rx_buffer(unsigned port, uint64_t *cookie, size_t *capacity);
 bool ss_usb_serial_rx_complete(unsigned port, uint64_t cookie, size_t bytes, bool success);
 bool ss_usb_serial_peek(unsigned port, struct ss_usb_serial_view *view);

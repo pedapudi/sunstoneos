@@ -13,7 +13,7 @@ struct port {
  struct ss_usb_serial_stats stats;
  const struct ss_usb_serial_buffer_ops *ops; void *context;
  uint64_t generation, next_cookie; uint16_t packet;
- bool attached, ftdi;
+ bool attached, ftdi, waiting_page;
 };
 static struct port ports[SS_USB_SERIAL_PORTS];
 /* Compatibility clients hold one completed page while the endpoint receives. */
@@ -79,7 +79,7 @@ bool ss_usb_serial_attach(unsigned n, uint64_t gen, uint16_t packet, bool ftdi) 
 }
 void ss_usb_serial_detach(unsigned n) {
  struct port *p=get(n); if(!p || !p->attached) return;
- p->attached=false;
+ p->attached=false;p->waiting_page=false;
  for(unsigned i=0;i<p->depth;i++) {
   struct slot *s=&p->slots[i];
   if(s->state==DMA) s->state=RETIRED;
@@ -91,15 +91,20 @@ void ss_usb_serial_quiesced(unsigned n) {
  struct port *p=get(n); if(!p || p->attached) return;
  for(unsigned i=0;i<p->depth;i++) if(p->slots[i].state==RETIRED) free_slot(p,n,&p->slots[i]);
 }
+bool ss_usb_serial_waiting_page(unsigned n)
+{struct port *p=get(n);return p&&p->attached&&p->waiting_page;}
 uint8_t *ss_usb_serial_rx_buffer(unsigned n,uint64_t *cookie,size_t *capacity) {
  struct port *p=get(n); if(!p || !p->attached || !cookie || !capacity) return NULL;
  for(unsigned i=0;i<p->depth;i++) if(p->slots[i].state==DMA) return NULL;
+ p->waiting_page=false;
  for(unsigned i=0;i<p->depth;i++) {
   struct slot *s=&p->slots[i]; if(s->state!=FREE) continue;
   if(p->next_cookie==UINT64_MAX) return NULL;
   if(p->ops) {
    size_t size=0;
-   if(p->ops->acquire(p->context,n,&s->data,&size,&s->dma_token) || !s->data) return NULL;
+   if(p->ops->acquire(p->context,n,&s->data,&size,&s->dma_token) || !s->data) {
+    p->waiting_page=true;return NULL;
+   }
    if(size<SS_USB_SERIAL_BUFFER) { free_slot(p,n,s); return NULL; }
   }
   s->cookie=++p->next_cookie; s->state=DMA; s->offset=0; s->bytes=0;
