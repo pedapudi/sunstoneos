@@ -1,0 +1,117 @@
+"""Prepare five session inputs or decode the cube's pixel comparisons."""
+import argparse
+import hashlib
+import itertools
+import math
+import os
+from pathlib import Path
+import struct
+import subprocess
+
+HERE = Path(__file__).resolve().parent
+CACHE = Path.home() / '.cache/sunstoneos'
+FRAMES, SIZE = 60, 64
+HEADER = struct.Struct('<4Ii2I256s')
+FRAME = struct.Struct('<6I')
+
+
+def transform(frame):
+    # Rotate about Y through one revolution at a fixed X tilt. This is a
+    # column-major orthographic clip transform, with depth in [0, 1].
+    c, s = math.cos(math.tau * frame / FRAMES), math.sin(math.tau * frame / FRAMES)
+    a, b = math.cos(math.pi / 7), math.sin(math.pi / 7)
+    return struct.pack('<16f', .5*c, .5*b*s, -.2*a*s, 0,
+                       0, .5*a, .2*b, 0,
+                       .5*s, -.5*b*c, .2*a*c, 0,
+                       0, 0, .5, 1)
+
+
+def edges(matrix):
+    # For this convex cube an edge is visible if either adjacent face points
+    # toward decreasing depth. Project only these edges. A pixel centre less
+    # than one pixel from the resulting finite segment belongs to the edge.
+    m = struct.unpack('<16f', matrix)
+    points = list(itertools.product((-1, 1), repeat=3))
+
+    def project(p):
+        return [(sum(m[4*i+j] * p[i] for i in range(3)) + 1) * SIZE / 2 for j in (0, 1)]
+
+    mask = bytearray(SIZE * SIZE // 8)
+    for p in points:
+        for axis in range(3):
+            if p[axis] > 0 or all(p[i] * m[4*i+2] >= 0 for i in range(3) if i != axis):
+                continue
+            q = list(p)
+            q[axis] = 1
+            x0, y0 = project(p)
+            x1, y1 = project(q)
+            dx, dy = x1 - x0, y1 - y0
+            length2 = dx*dx + dy*dy
+            for y in range(max(0, math.floor(min(y0,y1)-1)), min(SIZE, math.ceil(max(y0,y1)+1))):
+                for x in range(max(0, math.floor(min(x0,x1)-1)), min(SIZE, math.ceil(max(x0,x1)+1))):
+                    u, v = x + .5 - x0, y + .5 - y0
+                    t = min(1, max(0, (u*dx + v*dy) / length2)) if length2 else 0
+                    if (u-t*dx)**2 + (v-t*dy)**2 < 1:
+                        pixel = y*SIZE + x
+                        mask[pixel//8] |= 1 << (pixel % 8)
+    return mask
+
+
+def prepare(out, mesa, icd):
+    out.mkdir(parents=True, exist_ok=True)
+    host = CACHE / 'gpu-producer-host'
+    env = {**os.environ, 'LD_LIBRARY_PATH': str(host / 'usr/lib/x86_64-linux-gnu')}
+    paths = []
+    for stage in ('vert', 'frag'):
+        shader = out / f'cube.{stage}.spv'
+        subprocess.run([host/'usr/bin/spirv-as', '--target-env', 'vulkan1.1', HERE/f'cube.{stage}.spvasm',
+                        '-o', shader], env=env, check=True)
+        subprocess.run([host/'usr/bin/spirv-val', '--target-env', 'vulkan1.1', shader], env=env, check=True)
+        paths.append(shader)
+    matrices, reference, mask = (out / name for name in ('matrices.bin', 'reference.bgra', 'edge-mask.bin'))
+    transforms = [transform(f) for f in range(FRAMES)]
+    matrices.write_bytes(b''.join(transforms))
+    mask.write_bytes(b''.join(edges(m) for m in transforms))
+    exe = out / 'cube-reference'
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-I', mesa/'include',
+                    HERE/'cube.c', HERE/'reference.c', '-ldl', '-o', exe], check=True)
+    subprocess.run([exe, icd, *paths, matrices, reference], env={**os.environ, 'MESA_SHADER_CACHE_DISABLE': 'true'},
+                   check=True)
+    raw = reference.read_bytes()
+    stride = SIZE * SIZE * 4
+    if len(raw) != FRAMES * stride or len({raw[k:k+stride] for k in range(0, len(raw), stride)}) != FRAMES:
+        raise ValueError('Expected 60 distinct complete reference frames.')
+    for path in [*paths, matrices, reference, mask]:
+        print(hashlib.sha256(path.read_bytes()).hexdigest(), path)
+
+
+def decode(payload):
+    if len(payload) != HEADER.size + FRAMES * FRAME.size:
+        raise ValueError('Cube result length differs.')
+    magic, version, count, line, status, compile_us, driver_version, device = HEADER.unpack_from(payload)
+    if (magic, version) != (0x45425543, 1) or count > FRAMES:
+        raise ValueError('Invalid cube result header.')
+    records = list(FRAME.iter_unpack(payload[HEADER.size:]))[:count]
+    inside = sum(r[1] for r in records)
+    edge = sum(r[2] for r in records)
+    out = {'device': device.split(b'\0', 1)[0].decode(), 'driver_version': driver_version,
+           'vk_result': status, 'failure_line': line, 'pipeline_compile_us': compile_us, 'frames': count,
+           'pixels_compared': count * SIZE * SIZE, 'interior_differences': inside, 'edge_differences': edge,
+           'byte_identical': count == FRAMES and not (status or line or inside or edge),
+           'frame_submit_to_fence_us': [r[0] for r in records]}
+    for f, (_, interior, boundary, pixel, expected, actual) in enumerate(records):
+        if interior or boundary:
+            out['first_difference'] = {'frame': f, 'x': pixel % SIZE, 'y': pixel // SIZE,
+                                       'expected_bgra': expected.to_bytes(4, 'little').hex(),
+                                       'actual_bgra': actual.to_bytes(4, 'little').hex()}
+            break
+    return out
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', required=True, type=Path)
+    parser.add_argument('--mesa', type=Path, default=CACHE / 'build/gpu-vulkan/mesa-src')
+    parser.add_argument('--icd', type=Path, default=Path('/usr/lib/x86_64-linux-gnu/libvulkan_lvp.so'))
+    args = parser.parse_args()
+    prepare(args.out, args.mesa, args.icd)
