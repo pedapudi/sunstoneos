@@ -1,7 +1,9 @@
 # Bluetooth bring-up on the AIC8800D80
 
-Status: **stage 1 board-qualified** (reset and identification, run
-`1796889884602105660-0be27cca`); stage 2 (scan) is next.
+Status: **stages 1 and 2 board-qualified** (reset and identification, run
+`1796889884602105660-0be27cca`; inquiry and passive LE scan, run
+`1796890370817918806-f8e67c4c`). Stage 3 (one connection) waits for a peer
+device that the owner chooses.
 
 This document is for driver developers and the board coordinator. It states how
 the Orange Pi Zero 3W reaches the Bluetooth controller of its AIC8800D80 module,
@@ -201,6 +203,13 @@ LE scan, each for 10.24 s (Linux's `DISCOV_BREDR_INQUIRY_LEN` and
 of each kind and keeps a histogram of each responder's strongest RSSI in 10 dB
 bins. The application compares addresses only in its own memory and clears
 them before it finishes; the result and the evidence carry no address or name.
+
+Result (run `1796890370817918806-f8e67c4c`, port 3-1): both scans done with no
+fault. The inquiry completed with status 0 and found no discoverable BR/EDR
+device. The LE scan delivered 61 reports from 16 distinct advertisers, none
+without RSSI; their strongest RSSI ranged from -90 to -31 dBm, nine of them
+between -80 and -71 dBm. The image's launch phase took 25.48 s against
+stage 1's 5.00 s: the two 10.24 s scans. The return was normal.
 
 **Stage 3: one connection.** This stage needs a peer device that the owner
 chooses and controls. Connecting to a device found in the scan would touch
