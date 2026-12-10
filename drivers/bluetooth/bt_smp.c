@@ -21,6 +21,7 @@
  * ble_sm_sc.c. Advance one operation at a time on the HCI owner's task. */
 #include "bt_smp.h"
 #include "bt_smp_crypto.h"
+#include "a733_range.h"
 
 #include <string.h>
 
@@ -110,7 +111,7 @@ static int identity_valid(const uint8_t *addr)
 
 static void restart_timer(struct bt_smp *s, uint64_t now)
 {
-    s->deadline = now > UINT64_MAX - SMP_TIMEOUT_US ? UINT64_MAX : now + SMP_TIMEOUT_US;
+    s->deadline = a733_deadline_after_saturating(now, SMP_TIMEOUT_US);
 }
 
 static void failed(struct bt_smp *s, unsigned status, int notify_peer)

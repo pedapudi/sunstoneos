@@ -89,7 +89,7 @@ CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns
                 'apps/board/FreeRTOSConfig.h', 'apps/camera/FreeRTOSConfig.h', 'apps/hdmi/FreeRTOSConfig.h',
                 'CMakeLists.txt', 'cmake', 'tools/gate_images.py', 'tools/integration-gate.py', 'checks/fp-context.S',
                 # the application table whose init hook and main the walk excludes
-                'apps/os/application.h', 'apps/os/image-tables.c')
+                'apps/os/application.h', 'apps/os/image-tables.c', 'apps/bluetooth-hid-check/bond_disk.c')
 VECTORS = 'a733_cached_el1_vectors'
 # Functions that reach FP code and whose addresses only task code, boot code or the secondary cores' EL3 entry uses
 # (the application's init hook and main are excluded through ss_application, rule 4, not here):
@@ -97,7 +97,12 @@ VECTORS = 'a733_cached_el1_vectors'
 APP = 'apps/cpu-npu-concurrency/main.c'
 FP_TASK = 'the FP-context task entry of the diagnostic, which creates one per core; check_fp_context (checks/fp-context.S) ' \
           'verifies that its own FP registers survive task switches'
+BOND_DISK = 'apps/bluetooth-hid-check/bond_disk.c'
+BOND_DISK_IO = ('an in-memory block device callback on the HID check application task’s private FAT32 volume; '
+                'only the application task uses that volume through the SDK file API')
 TASK_ONLY = {
+    ('disk_read', BOND_DISK): ((BOND_DISK,), BOND_DISK_IO),
+    ('disk_write', BOND_DISK): ((BOND_DISK,), BOND_DISK_IO),
     ('a733_cpu_secondary_continue', 'continue.S'): (
         ('platform/a733/cpu_entry_native.c',), 'the EL3 continuation that a powered-on secondary core branches to from '
         'a733_cpu_secondary_entry; it parks unless it runs at EL3, and its boot path reaches os_application_prepare'),
