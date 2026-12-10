@@ -94,6 +94,16 @@ clients, is copied into a pbuf and given to lwIP. Two raw PCBs hand reassembled 
 task's transports (`lwip:core/ipv4/ip4.c:731` calls raw input before the protocol switch). The UDP one declines a
 datagram for a port the task does not serve, so lwIP's clients still receive theirs.
 
+An IPv4 UDP socket accepts up to 65,507 payload bytes if its transmit ring can
+hold the record. IPv4's 16-bit total length includes the 20-byte base header
+and UDP's eight-byte header. For a record larger than the link MTU, the network
+task computes the UDP checksum over the record and emits fragments with one
+identification value and offsets in eight-byte units. Each fragment is copied
+from the ring directly into the device's transmit buffer. The sender retains
+the record until the final fragment is committed.
+[RFC 791 §3.1](https://www.rfc-editor.org/rfc/rfc791#section-3.1),
+[RFC 768](https://www.rfc-editor.org/rfc/rfc768).
+
 UDP ports belong to lwIP: each task socket binds an lwIP PCB that holds its port and receives nothing. lwIP's DHCP
 and DNS clients then cannot take a port a socket uses, nor a socket take theirs.
 

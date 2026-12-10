@@ -520,6 +520,67 @@ static void test_task(void)
     net_destroy(net);
 }
 
+static void test_udp_fragments(void)
+{
+    static uint8_t payload[SS_IPV4_UDP_MAX_BYTES], dgram[SS_IPV4_UDP_MAX_BYTES + 8];
+    struct net_env env = {.alloc = xalloc, .release = xfree, .secret = {7}};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500, .rx_burst = 57344};
+    memcpy(dev.mac, mac, 6);
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    net_set_address(net, ADDR, 0xffffff00u, GW);
+    net_pass(net, 0); /* Gratuitous ARP. */
+    nframes = 0;
+    arp_reply(1000);
+
+    /* One byte moves the following payload across an odd ring boundary. */
+    struct net_sock_opts o = {.tx_size = sizeof payload + SS_RECORD_HEADER + 1, .rx_size = sizeof dgram};
+    struct net_sock *u = net_udp_open(net, 5000, &o);
+    struct ss_sock a;
+    attach(&a, u);
+    CHECK(ss_sock_sendto(&a, GW, 5001, "x", 1) == 1);
+    net_pass(net, 1000);
+    CHECK(nframes == 1 && atomic_load(&a.sh->tx_cons) == SS_RECORD_HEADER + 1);
+    nframes = 0;
+
+    for (size_t i = 0; i < sizeof payload; i++)
+        payload[i] = (uint8_t)(i * 13);
+    CHECK(ss_sock_sendto(&a, GW, 5001, payload, sizeof payload + 1) == 0);
+    CHECK(ss_sock_sendto(&a, GW, 5001, payload, sizeof payload) == sizeof payload);
+    room = 1;
+    net_pass(net, 1001);
+    CHECK(nframes == 1 && atomic_load(&a.sh->tx_cons) == SS_RECORD_HEADER + 1);
+    room = 64;
+    net_pass(net, 1002);
+    CHECK(nframes == (sizeof dgram + 1479) / 1480);
+    CHECK(atomic_load(&a.sh->tx_cons) == sizeof payload + 2 * SS_RECORD_HEADER + 1);
+
+    size_t offset = 0;
+    uint16_t id = rd16(frames[0] + 18);
+    for (unsigned i = 0; i < nframes; ++i) {
+        const uint8_t *ip = frames[i] + 14;
+        size_t bytes = rd16(ip + 2) - 20;
+        uint16_t flags = rd16(ip + 6);
+        CHECK(rd16(ip + 4) == id && (flags & 0x1fff) * 8 == offset && bytes <= 1480 &&
+              offset + bytes <= sizeof dgram && frame_len[i] == 34 + bytes);
+        CHECK((i + 1 < nframes) ? (flags & 0x2000) && bytes % 8 == 0 : !(flags & 0x2000));
+        CHECK(stcp_csum_fold(stcp_csum_add(0, ip, 20)) == 0);
+        if (offset + bytes <= sizeof dgram)
+            memcpy(dgram + offset, ip + 20, bytes);
+        offset += bytes;
+    }
+    CHECK(offset == sizeof dgram);
+    CHECK(rd16(dgram) == 5000 && rd16(dgram + 2) == 5001 && rd16(dgram + 4) == sizeof dgram);
+    CHECK(memcmp(payload, dgram + 8, sizeof payload) == 0);
+    uint32_t pseudo = (ADDR >> 16) + (ADDR & 0xffff) + (GW >> 16) + (GW & 0xffff) + 17 + sizeof dgram;
+    CHECK(stcp_csum_fold(stcp_csum_add(pseudo, dgram, sizeof dgram)) == 0);
+
+    nframes = 0;
+    net_sock_close(u);
+    net_pass(net, 1003);
+    net_destroy(net);
+}
+
 int main(void)
 {
     test_reorder();
@@ -527,6 +588,7 @@ int main(void)
     test_ring_indices();
     test_ring_threads();
     test_task();
+    test_udp_fragments();
     if (failures) {
         printf("FAIL: %d\n", failures);
         return 1;

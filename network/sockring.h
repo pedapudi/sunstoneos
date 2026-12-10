@@ -37,6 +37,10 @@
 #define SS_ST_ERROR_SHIFT 8
 
 #define SS_RECORD_HEADER 8u
+/* RFC 791 §3.1 and RFC 768. SunstoneOS emits the base IPv4 header. */
+#define SS_IPV4_HEADER_BYTES 20u
+#define SS_UDP_HEADER_BYTES 8u
+#define SS_IPV4_UDP_MAX_BYTES (UINT16_MAX - SS_IPV4_HEADER_BYTES - SS_UDP_HEADER_BYTES)
 
 /* The shared page. The application writes the first cache line and the kernel the second, so neither side's writes
  * take the other's line. */
