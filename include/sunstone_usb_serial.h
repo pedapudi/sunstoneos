@@ -7,9 +7,8 @@
 #include "a733_xhci.h"
 /* Each serial port is a function of one attached device, so the ports follow
  * the host's device records (A733_XHCI_DEVICES). A receive buffer is one
- * retained controller page, A733_XHCI_TRANSFER_BYTES; a single bulk TRB could
- * carry up to 64 KiB - 1 (xHCI 1.2 section 6.4.1.1 gives 17 bits), so the page
- * is the bound. The receive slots follow the client's declared backlog.
+ * retained controller page, A733_XHCI_TRANSFER_BYTES. The receive slots
+ * follow the client's declared backlog.
  * One additional page can belong to the controller's active transfer. */
 #ifndef SS_USB_SERIAL_PORTS
 #define SS_USB_SERIAL_PORTS A733_XHCI_DEVICES

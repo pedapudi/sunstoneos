@@ -1653,7 +1653,7 @@ struct sunstone_usb_transport *a733_usb2_transport(struct a733_usb2_native *n)
 {return n&&n->self==n&&n->generic_host?&n->transport:NULL;}
 int a733_usb2_device_report(const struct a733_usb2_native *n,unsigned index,struct a733_usb2_device_report *out)
 {
-    if(!n||n->self!=n||!n->generic_host||index>=a733_xhci_device_count(&n->core)||!out)return 0;
+    if(!n||n->self!=n||!n->generic_host||!n->descriptors||index>=a733_xhci_device_count(&n->core)||!out)return 0;
     const struct a733_usb2_generic *g=&n->descriptors[index].generic;const struct a733_xhci_device *d=&n->core.devices[index];
     tusb_desc_device_t device;
     if(!g->ready||!g->mounted||d->detach||!tuh_descriptor_get_device_local(d->address,&device))return 0;

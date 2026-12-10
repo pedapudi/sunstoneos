@@ -104,7 +104,7 @@ cache maintenance or translation invalidation and must fail the model.
 `checks/usb-ledger-memory.py` checks USB counts, shared CMake composition,
 typed parent leases and refusal paths at 24 and 127 records.
 `checks/usb-hid-ledger.py` checks cached parser allocation, callback readiness
-and retained failure paths at both counts.
+and failure paths at one and 127 enabled slots.
 `checks/usb-ledger-alias.py` executes the cold table builder, OS constructor,
 translation readbacks and alias update in a linked USB image. It verifies
 payload-only permissions and the absence of a linked NC arena.

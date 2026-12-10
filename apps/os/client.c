@@ -71,7 +71,8 @@ static void port_snapshot(void)
 {
     port_report.version=1;port_report.count=0;port_report.device_id=board.typec.provider.device_id;
     port_report.polarity=(uint8_t)board.host.platform.attachment.polarity;port_report.revision=board.host.platform.revision;
-    for(unsigned i=0;i<A733_XHCI_DEVICES&&port_report.count<3;++i)
+    const unsigned capacity=sizeof(port_report.device)/sizeof(port_report.device[0]);
+    for(unsigned i=0;i<a733_xhci_device_count(&board.host.core)&&port_report.count<capacity;++i)
         port_report.count+=(uint8_t)a733_usb2_device_report(&board.host,i,&port_report.device[port_report.count]);
 }
 size_t os_usb_port_report(void *out,size_t max)
@@ -387,9 +388,14 @@ static int usb_return_waits(unsigned step,uint32_t state){usb_return_state=step|
 /* The controller stop's phase, the command it waits on, and the first device's teardown and endpoint states. */
 static uint32_t usb_stop_state(void)
 {
-    const struct a733_xhci *x=&board.host.core;const struct a733_xhci_device *d=&x->devices[0];
-    return (x->stop_phase&15u)|(x->command_kind&31u)<<4|(d->detach&3u)<<9|
-        (d->endpoints[0].pending&15u)<<12|(d->endpoints[1].pending&15u)<<16|(d->endpoints[2].pending&15u)<<20;
+    const struct a733_xhci *x=&board.host.core;
+    uint32_t state=(x->stop_phase&15u)|(x->command_kind&31u)<<4;
+    if(!a733_xhci_device_count(x))return state;
+    const struct a733_xhci_device *d=&x->devices[0];
+    state|=(d->detach&3u)<<9;
+    for(unsigned i=0;i<3&&i<a733_xhci_endpoint_count(d);++i)
+        state|=(d->endpoints[i].pending&15u)<<(12+4*i);
+    return state;
 }
 static int usb_return_poll(uint64_t deadline)
 {
@@ -620,7 +626,8 @@ uint32_t os_usb_host_snapshot(void);
  * (14:12). */
 uint32_t os_usb_host_snapshot(void)
 {
-    const struct a733_xhci *x=&board.host.core;const unsigned ready=x->devices[0].port_ready;
+    const struct a733_xhci *x=&board.host.core;
+    const unsigned ready=a733_xhci_device_count(x)?x->devices[0].port_ready:0;
     return (x->announced?1u:0u)|(x->detaching?2u:0u)|(x->connected?4u:0u)|(ready<7?ready:7u)<<3|
         (board.host.mounted?1u:0u)<<6|(os_usb_serial_native_state()&7u)<<7|(x->last_portsc&3u)<<10|
         (board.host.attach_notices<7?board.host.attach_notices:7u)<<12;

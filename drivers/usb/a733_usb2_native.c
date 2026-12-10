@@ -145,8 +145,8 @@ static int write32(void *cookie,uint32_t off,uint32_t v)
         ((h->require_ss||h->companion_root)&&h->usb2_companion_port&&off==op+0x400+16*(h->usb2_companion_port-1)));
     allowed|=rt&&(off==rt+0x20||off==rt+0x24||off==rt+0x28);
     allowed|=db&&off==db;
-    for(unsigned i=0;i<A733_XHCI_DEVICES;++i)
-        allowed|=db&&h->devices[i].slot&&off==db+4*h->devices[i].slot;
+    for(unsigned i=0;!allowed&&db&&i<a733_xhci_device_count(h);++i)
+        allowed=h->devices[i].slot&&off==db+4*h->devices[i].slot;
     if(!allowed)return 0;
     a733_mmio_write32_dsb_sy_both(0x06a00000u+off,v);return 1;
 }
