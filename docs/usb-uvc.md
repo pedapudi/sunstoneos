@@ -36,11 +36,14 @@ resynchronizing.
 
 The application calls `ss_usb_camera_open` with the number of completed
 frames it needs to retain. The class adds one slot for the frame under
-assembly. The first acquire opens one retained frame if the application
+assembly. Applications share the lease state and receive read-only frame and
+slice metadata. The first acquire opens one retained frame if the application
 supplies no declaration. Each frame can reference at most 1024 USB page
 leases. The negotiated frame size bounds its bytes. The shared USB page
 pool also limits how many frames can remain intact at a given resolution
-and packet size. Bulk input must preserve UVC payload
+and packet size. Probe rejects a depth that cannot fit even if each transfer
+fills its payload. Short payloads and pages retained by other USB classes can
+use the remaining capacity. Bulk input must preserve UVC payload
 boundaries: a short USB packet or negotiated maximum payload terminates a payload.
 The transport adapter supplies start and end markers through the fragment entry
 point.

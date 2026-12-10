@@ -84,7 +84,6 @@ uint32_t os_usb_host_state(void);
 #endif
 #ifdef SUNSTONE_A733_OS_USB_JPEG
 #include "sunstone_usb_service.h"
-#include "sunstone_usb_serial.h"
 #include "sunstone_usb_jpeg.h"
 #include "../jpeg/a733_jpeg_application.h"
 #include "a733_usb_memory.h"

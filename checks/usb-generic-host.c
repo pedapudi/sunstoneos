@@ -25,6 +25,7 @@ void usb2_native_mapping_check(void){assert(0);}
 void usb2_source_reference(uint32_t *p){(void)p;assert(0);}
 /* No input queue is opened: the classes reach this fixture's own input callback. */
 int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base){(void)bytes;(void)access;(void)base;assert(0);return -1;}
+int os_memory_held_release(void *base){(void)base;assert(0);return -1;}
 void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes){(void)bytes;(void)align;(void)attributes;return 0;}
 static struct ss_grant application_grant;
 const struct ss_grant *ss_grant(void){return &application_grant;}
@@ -432,7 +433,7 @@ int main(int argc,char **argv)
         assert(!sunstone_usb_hid_mount(&state,1,0,1,extended_hid,extended_hid_bytes,66,input,NULL));
         assert(!state.layout&&!state.input&&!state.mounted);
     }
-    fixture_class=!strncmp(argv[1],"hid",3)?1:!strncmp(argv[1],"serial",6)?2:!strcmp(argv[1],"iso")?3:!strcmp(argv[1],"bulk")?4:!strcmp(argv[1],"mjpeg")?5:6;
+    fixture_class=!strncmp(argv[1],"hid",3)?1:!strncmp(argv[1],"serial",6)?2:!strncmp(argv[1],"iso",3)?3:!strcmp(argv[1],"bulk")?4:!strcmp(argv[1],"mjpeg")?5:6;
     direct_write=!strcmp(argv[1],"serial-direct")||!strcmp(argv[1],"serial-stale");
     application_grant.devices=SS_DEVICE_USB_KEYBOARD|SS_DEVICE_USB_MOUSE|SS_DEVICE_USB_SERIAL|SS_DEVICE_USB_CAMERA;
     const struct os_usb_service_ops ops={.release=released,.write=write_serial,
@@ -536,7 +537,17 @@ int main(int argc,char **argv)
         if(fixture_class==5||fixture_class==6)assert(a733_usb2_camera_select_format(&n,SUNSTONE_UVC_MJPEG));
         if(fixture_class==6){assert(a733_usb2_camera_start(&n)==-1&&!n.failed);puts("PASS explicit MJPEG selection refuses an unsupported encoding");return 0;}
         assert(a733_usb2_camera_start_depth(&n,A733_XHCI_ISOCH_BUFFERS)==-1);
-        assert(a733_usb2_camera_start_depth(&n,6)==1);
+        const int refused=!strcmp(argv[1],"iso-depth-refused");
+        assert(a733_usb2_camera_start_depth(&n,refused?6:4)==1);
+        if(refused){
+            int r=1;
+            for(unsigned k=0;k<20000&&r==1&&!n.failed;++k){
+                poll();r=a733_usb2_camera_start_depth(&n,6);
+            }
+            assert(r==-1&&!n.failed&&!packets&&!a733_usb2_camera_mode(&n));
+            puts("PASS negotiated isochronous frame depth exceeding DMA page backing is refused");
+            return 0;
+        }
         const struct sunstone_uvc_frame *f=NULL;
         if(fixture_class==5)assert(a733_usb2_camera_select_format(&n,SUNSTONE_UVC_MJPEG));
         for(unsigned k=0;k<20000&&!f&&!n.failed;++k){poll();f=a733_usb2_camera_acquire(&n);}

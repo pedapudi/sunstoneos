@@ -1677,6 +1677,22 @@ static void camera_disconnect(uint8_t address)
     camera.ready=camera.starting=camera.active=0;
     sunstone_uvc_disconnect(&camera.stream);
 }
+/* Even full payloads occupy one retained page each. Reserve the assembler
+ * and at least one active transfer when testing the negotiated page budget. */
+static int camera_depth_fits(const struct sunstone_uvc_negotiation *n,unsigned frames)
+{
+    const unsigned limit=n->alt.type==1?n->alt.capacity:A733_XHCI_TRANSFER_BYTES;
+    unsigned payload=n->payload<limit?n->payload:limit;
+    if(n->alt.type==1){
+        if(payload<=2)return 0;
+        payload-=2; /* Every isochronous payload has at least a two-byte UVC header. */
+    }
+    uint64_t bytes=n->mode.format==SUNSTONE_UVC_YUYV?
+        (uint64_t)n->mode.width*n->mode.height*2:n->maximum;
+    if(!payload||!bytes||bytes>n->maximum)return 0;
+    const uint64_t pages=(bytes+payload-1)/payload;
+    return pages<=(A733_XHCI_ISOCH_BUFFERS-1u)/frames;
+}
 static void camera_control_done(void *context,unsigned result,size_t actual)
 {
     (void)context;
@@ -1685,6 +1701,13 @@ static void camera_control_done(void *context,unsigned result,size_t actual)
     int next=sunstone_uvc_negotiate_complete(&camera.negotiation,(int)result,actual);
     if(next<0){camera.failed=1;camera.starting=0;return;}
     if(next){
+        if(camera.negotiation.phase==3){ /* GET_CUR PROBE is complete. */
+            if(!camera_depth_fits(&camera.negotiation,camera.frame_count)){
+                camera.failed=1;camera.starting=0;return;
+            }
+            if(!camera.frames)camera.frames=usb_host_zalloc((size_t)camera.frame_count*sizeof(*camera.frames));
+            if(!camera.frames){camera.failed=1;camera.starting=0;return;}
+        }
         camera.control_pending=1;
         if(!transport_control(&host->transport,(uint8_t)camera.address,camera.negotiation.setup,
             camera.negotiation.data,camera_control_done,NULL)){camera.failed=1;camera.starting=0;}
@@ -1730,11 +1753,7 @@ int a733_usb2_camera_start_depth(struct a733_usb2_native *n,unsigned retained)
        camera.catalog.mode[i].width==640&&camera.catalog.mode[i].height==480){selected=i;break;}
     if(selected==UINT32_MAX){if(camera.preferred_format)return -1;selected=0;}
     if(sunstone_uvc_negotiate_begin(&camera.negotiation,&camera.catalog,&camera.catalog.mode[selected])!=1)return -1;
-    if(!camera.frames){
-        camera.frames=usb_host_zalloc((size_t)count*sizeof(*camera.frames));
-        if(!camera.frames)return -1;
-        camera.frame_count=count;
-    }
+    camera.frame_count=count;
     camera.starting=1;camera.control_pending=1;
     if(!transport_control(&n->transport,(uint8_t)camera.address,camera.negotiation.setup,camera.negotiation.data,camera_control_done,NULL)){
         camera.starting=0;camera.control_pending=0;camera.failed=1;return -1;

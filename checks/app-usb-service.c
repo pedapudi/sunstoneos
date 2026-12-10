@@ -6,18 +6,29 @@
 enum { EVENTS=4 };
 static _Alignas(16) unsigned char queue[EVENTS*(sizeof(struct ss_input_event)+sizeof(unsigned))];
 static unsigned taken,refuse_memory;
-static void *camera_memory;
+static void *camera_views,*camera_states;
+static unsigned refuse_camera_state,camera_rollbacks;
 int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
 {
     assert(base);
-    if(access==(SS_MEMORY_READ|SS_MEMORY_WRITE)){
-        assert(!camera_memory&&bytes>0);
-        camera_memory=calloc(1,(size_t)bytes);assert(camera_memory);
-        *base=camera_memory;return SS_MEMORY_OK;
+    if(bytes!=sizeof(queue)){
+        const unsigned write=SS_MEMORY_READ|SS_MEMORY_WRITE;
+        assert(access==SS_MEMORY_READ||access==write);
+        if(access==write&&refuse_camera_state)return SS_MEMORY_NO_SPACE;
+        void **memory=access==write?&camera_states:&camera_views;
+        assert(!*memory&&bytes>0);
+        *memory=calloc(1,(size_t)bytes);assert(*memory);
+        *base=*memory;return SS_MEMORY_OK;
     }
     assert(bytes==sizeof(queue)&&access==SS_MEMORY_READ);++taken;
     if(refuse_memory)return SS_MEMORY_NO_SPACE;
     *base=queue;return SS_MEMORY_OK;
+}
+int os_memory_held_release(void *base)
+{
+    assert(base==camera_views&&!camera_states);
+    free(base);camera_views=NULL;++camera_rollbacks;
+    return SS_MEMORY_OK;
 }
 static struct ss_grant grant;
 static int live=1,writes,wakes,configured,configurations,changes;
@@ -121,6 +132,8 @@ int main(void)
     assert(ss_usb_camera_open(6)==-1);
     grant.devices|=SS_DEVICE_USB_CAMERA;
     assert(ss_usb_camera_open(0)==-1&&ss_usb_camera_open(UINT32_MAX)==-1);
+    refuse_camera_state=1;assert(ss_usb_camera_open(6)==-1&&camera_rollbacks==1);
+    assert(!camera_views&&!camera_states);refuse_camera_state=0;
     assert(ss_usb_camera_open(6)==1&&ss_usb_camera_open(6)==1&&ss_usb_camera_open(5)==-1);
     os_usb_service_connected(SS_DEVICE_USB_CAMERA);
     const struct ss_usb_frame_slice slice={(void *)bytes,3};
@@ -156,5 +169,5 @@ int main(void)
     /* A camera disconnect retires only the camera leases; the serial array is larger, so its bound must not index them. */
     os_usb_service_disconnected(SS_DEVICE_USB_CAMERA|SS_DEVICE_USB_SERIAL);
     assert(ss_usb_serial_write_result(10,&actual)==-1&&actual==0);
-    free(camera_memory);return 0;
+    free(camera_views);free(camera_states);return 0;
 }
