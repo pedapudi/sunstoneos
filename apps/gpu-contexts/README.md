@@ -14,7 +14,9 @@ receipt must count three jobs. The result includes the three context generations
 checksums and times from kick to completion.
 
 Select `SUNSTONE_APPLICATION=gpu-contexts` and `SUNSTONE_A733_OS_GPU=ON`. The
-session grants the GPU, uses `host.py` to decode the result and reserves 56 result
-bytes. It has no input files. The nine waits each have a one-second bound. Allow
-12 seconds for the application, including input preparation and output checks,
-plus the standard five-second return reserve.
+returning session grants the GPU and CPU clocks, uses `host.py` to decode the
+result and reserves 56 result bytes. It has no input files. Nine context and
+fence waits and four submission waits each have a one-second bound. A submission
+waits only while the service reports `GPU_QUEUE_PARKED`. Allow 16 seconds for the
+application, including input preparation and output checks, plus the standard
+five-second return reserve.

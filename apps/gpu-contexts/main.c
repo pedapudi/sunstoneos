@@ -3,6 +3,7 @@
 #include "gpu_queue.h"
 #include "../queue-add/program.h"
 #include "FreeRTOS.h"
+#include "task.h"
 
 enum { ELEMENTS = 65, STRIDE = 1024, JOB_US = 200000, JOBS = 3 };
 #define WAIT_TICKS pdMS_TO_TICKS(1000)
@@ -39,6 +40,19 @@ static void fill(unsigned char *input, const struct gpu_queue_job *job)
         words[i] = UINT32_MAX - 3u * i;
         words[ELEMENTS + i] = 7u * i + 9u + job->sequence;
     }
+}
+
+static int submit_ready(struct gpu_queue_context context, const struct gpu_queue_job *job,
+                        struct gpu_queue_fence *fence)
+{
+    const TickType_t began = xTaskGetTickCount();
+    int result;
+    while ((result = gpu_queue_submit_fence(context, job, fence)) == GPU_QUEUE_PARKED) {
+        if (ss_live() < 0 || xTaskGetTickCount() - began >= WAIT_TICKS) break;
+        ss_progress();
+        vTaskDelay(1);
+    }
+    return result;
 }
 
 static void collect(struct gpu_queue_fence fence, const struct gpu_queue_job *job, const unsigned char *output,
@@ -89,11 +103,11 @@ void gpu_contexts_main(const struct ss_grant *grant)
                                      .primary = primary.generation, .secondary = secondary.generation};
     fill(input, &first);
     fill(input, &second);
-    expect(gpu_queue_submit_fence(primary, &first, &first_fence), GPU_QUEUE_OK, 4);
-    result.overlapping = gpu_queue_submit_fence(secondary, &overlap, &second_fence);
+    expect(submit_ready(primary, &first, &first_fence), GPU_QUEUE_OK, 4);
+    result.overlapping = submit_ready(secondary, &overlap, &second_fence);
     expect(result.overlapping, GPU_QUEUE_BUSY, 5);
     if (second_fence.serial) ss_fail(6);
-    expect(gpu_queue_submit_fence(secondary, &second, &second_fence), GPU_QUEUE_OK, 7);
+    expect(submit_ready(secondary, &second, &second_fence), GPU_QUEUE_OK, 7);
     if (!primary.generation || secondary.generation <= primary.generation || first_fence.serial != 1 ||
         second_fence.serial != 1) ss_fail(8);
     collect(second_fence, &second, output, &result, 1);
@@ -106,7 +120,7 @@ void gpu_contexts_main(const struct ss_grant *grant)
     fill(input, &third);
     result.stale = gpu_queue_submit(secondary, &third);
     expect(result.stale, GPU_QUEUE_REFUSED, 19);
-    expect(gpu_queue_submit_fence(recreated, &third, &third_fence), GPU_QUEUE_OK, 20);
+    expect(submit_ready(recreated, &third, &third_fence), GPU_QUEUE_OK, 20);
     if (third_fence.serial != 1) ss_fail(21);
     collect(third_fence, &third, output, &result, 2);
     expect(gpu_queue_context_destroy(recreated, WAIT_TICKS), GPU_QUEUE_OK, 22);
