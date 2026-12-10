@@ -67,4 +67,39 @@ int pvr_gpu_vm_require(const struct pvr_gpu_mapping *maps, size_t count,
  */
 int pvr_gpu_vm_build(const struct pvr_gpu_mapping *maps, size_t count,
                       const struct pvr_gpu_vm_tables *tables, void *context, size_t context_bytes);
+
+/* A live GPU address space, edited one range at a time (drivers/gpu/pvr_gpu_vm_space.c), for a context whose mappings
+ * change while it lives, as a Vulkan device's do (docs/designs/gpu-vulkan-on-board.md). The tables have the formats of
+ * pvr_gpu_vm_build. Table pages come from the provider when a range first needs them and stay with the space until
+ * the caller discards it: a page the GPU's MMU may have cached can be reused only after an MMU flush, and the pages a
+ * space holds are bounded by the largest set of regions it has mapped at once.
+ *
+ * Edits are not seen by a running GPU until the caller flushes the GPU's MMU caches before the next kick
+ * (pvr_gpu_service_mmu_flush). Memory that a range mapped may be reused only after that flush has completed. */
+struct pvr_gpu_vm_pages {
+    void *ctx;
+    /* A 4 KiB table page: its physical address, or 0 when none is left. The space zeroes and publishes it. */
+    uint64_t (*get)(void *ctx);
+    /* The CPU address of a page that get returned. */
+    void *(*cpu)(void *ctx, uint64_t physical);
+    /* Make CPU writes to [cpu, cpu + bytes) of a table page visible to the GPU, a cache clean; 0 on failure. */
+    int (*publish)(void *ctx, void *cpu, size_t bytes);
+};
+struct pvr_gpu_vm_space {
+    struct pvr_gpu_vm_pages pages;
+    uint64_t root;            /* physical address of the catalogue page */
+    uint32_t table_pages;     /* pages taken from the provider, the catalogue included */
+};
+/* Take the catalogue page and write the 32-byte firmware memory-context record, as pvr_gpu_vm_build does. 1 on success. */
+int pvr_gpu_vm_space_init(struct pvr_gpu_vm_space *, const struct pvr_gpu_vm_pages *, void *context, size_t context_bytes);
+/* Map one span (struct pvr_gpu_mapping, checked as pvr_gpu_vm_build checks it). Refused, with no table entry changed,
+ * when a page is already mapped or its 2 MiB region has a leaf table of another page size that still maps a page.
+ * 1 on success; 0 on refusal or when the provider has no page, with no page mapped (new empty tables may stay
+ * linked). A failed publish also returns 0; the space is then inconsistent and must be discarded. */
+int pvr_gpu_vm_map(struct pvr_gpu_vm_space *, const struct pvr_gpu_mapping *);
+/* Unmap [address, address + bytes): every page in it must be mapped and lie whole inside it. 1 on success; 0 on
+ * refusal, with no entry changed. */
+int pvr_gpu_vm_unmap(struct pvr_gpu_vm_space *, uint64_t address, uint64_t bytes);
+/* The leaf entry that maps address, for checks and fault reports: 1 and *entry, or 0 when unmapped. */
+int pvr_gpu_vm_translate(const struct pvr_gpu_vm_space *, uint64_t address, uint64_t *entry);
 #endif

@@ -352,7 +352,10 @@ def main():
             [('bool voluntary = cpu->explicit_yield;', 'bool voluntary = cpu->yield_tail;')],
             failure('checks/scheduler-partitioned-qemu.c', line(fixture,
                 '    configASSERT(deferred_peer_ran == 0);'))),
-        'empty-sgi': ('port', [('#if !configSS_PARTITIONED_SCHEDULER', '#if 1')],
+        # The SGI handler requests a switch, as the global FreeRTOS scheduler's port did.
+        'empty-sgi': ('port', [('         * interrupt requests no switch. */\n',
+                                '         * interrupt requests no switch. */\n'
+                                '        ullPortYieldRequired[ portGET_CORE_ID_FROM_ISR() ] = pdTRUE;\n')],
             failure('checks/scheduler-partitioned-qemu.c', line(fixture,
                 '        configASSERT(__atomic_load_n(&switches[0], __ATOMIC_ACQUIRE) == before);'))),
         'freeze-after-mark': ('adapter',
