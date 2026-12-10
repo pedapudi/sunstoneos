@@ -199,6 +199,9 @@ _Static_assert(sizeof(struct ss_g2d_done) == 248 && offsetof(struct ss_g2d_done,
                "apps/g2d-check/host.py decodes this layout");
 /* Run one operation on the open engine and wait for its completion interrupt; done receives the record. */
 int ss_g2d_run(const struct ss_g2d_job *job, struct ss_g2d_done *done);
+/* Absolute system-counter microseconds. Zero uses the application's run
+ * deadline. Without a run deadline, supply a finite deadline. */
+int ss_g2d_run_until(const struct ss_g2d_job *,struct ss_g2d_done *,uint64_t deadline_us);
 /* Power, clock and reset the engine (the vendor's g2d_open order) and read its identity. */
 int ss_g2d_open(struct ss_g2d_info *info);
 /* Gate and reset the engine (the vendor's g2d_release order). The DE_SYS reset is asserted only when the DE and DI

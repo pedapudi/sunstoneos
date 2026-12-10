@@ -18,6 +18,7 @@
 #include "dma_address_width.h"
 #include "gicv3_spi.h"
 #include "iommu.h"
+#include "media-deadline.h"
 #include "owner-memory.h"
 #include "app_large.h"
 #include "a733_storage_digest.h"
@@ -52,8 +53,6 @@
 #define VD_CALL_US 500000u
 #define VD_BUSY_US 500u /* the block after the binding gives up on a busy registry or register lock */
 #define VE UINT32_C(0x01c0e000)
-/* The bound on the completion interrupt after the trigger, inside the decode's own VD_CALL_US. */
-#define VD_JOB_US 100000u
 #define VD_GUARD 4096u     /* an unmapped page on each side of every decoder buffer, in memory and in device addresses */
 #define VD_POISON 0xa5u
 #define VD_TOKEN VD_OWNER  /* the binding's admission token: the session's grant of the device to this owner */
@@ -99,7 +98,7 @@ static struct {
     struct os_device_fault dev;
     atomic_uint request;
     unsigned op;int result;
-    uint64_t limit;
+    uint64_t limit, job_deadline;
     TaskHandle_t waiter;
 } vd={.dev={.site=0x941,.owner=&owner},.gic={GICD,VD_INTID}};
 static StaticTask_t owner_tcb;
@@ -496,8 +495,8 @@ static int do_decode(void)
     memset(o,0,sizeof(*o));
     o->magic=SS_VIDEO_DECODE_DONE_MAGIC;o->bytes=sizeof(*o);
     os_device_clear_fault(&vd.dev);
-    vd.limit=lease_now()+VD_CALL_US;
-    if(vd.limit>session_deadline())vd.limit=session_deadline();
+    vd.limit=os_media_return_clip(vd.job_deadline,board.session.deadline_us);
+    if(!timely())return refuse(VD_STEP_DECODE_TIMEOUT,0);
     RECORD(vd.info.decode.begin_ticks=ss_counter_ticks();)
     const struct ss_video_decode_jpeg *j=&vd.job;
     if(vd.decoded)return refuse(VD_STEP_DECODE,1);
@@ -549,7 +548,7 @@ static int do_decode(void)
     if(a733_video_jpeg_poll(r)<0||r->state!=A733_VIDEO_JPEG_WAIT)return decode_fault(VD_STEP_DECODE_RUN,at(r));
     o->trigger_ticks=trigger;RECORD(vd.info.decode.trigger_ticks=trigger;)
     /* Nothing polls the decoder: the owner blocks until the handler's notification or the bound. */
-    const uint64_t until=now_us()+VD_JOB_US;
+    const uint64_t until=vd.limit;
     while(!atomic_load_explicit(&vd.irq_seen,memory_order_acquire)){
         if(now_us()>=until){
             /* Disarmed first: a handler that already took the interrupt sets irq_seen, which is read once more. */
@@ -709,7 +708,7 @@ int os_video_decode_start(void)
 
 /* --- application calls ---------------------------------------------------------------------------------------------- */
 static int granted(void){const struct ss_grant *g=ss_grant();return g&&(g->devices&SS_DEVICE_VIDEO_DECODE)&&owner;}
-static int call(unsigned op,const struct ss_video_decode_jpeg *job)
+static int call(unsigned op,const struct ss_video_decode_jpeg *job,uint64_t deadline_us)
 {
     if(!granted()||atomic_load(&vd.dev.quiesce_wanted))return -1;
     const unsigned state=atomic_load_explicit(&vd.request,memory_order_acquire);
@@ -720,15 +719,22 @@ static int call(unsigned op,const struct ss_video_decode_jpeg *job)
         return r;
     }
     if(state==POSTED)return vd.op==op?0:-1;
-    if(job)vd.job=*job;
+    if(job){
+        uint64_t deadline=os_media_job_deadline(ss_grant(),deadline_us);
+        if(deadline<=now_us())return -1;
+        vd.job=*job;vd.job_deadline=deadline;
+    }
     vd.op=op;vd.waiter=xTaskGetCurrentTaskHandle();
     atomic_store_explicit(&vd.request,POSTED,memory_order_release);
     xTaskNotifyGive(owner);
     return 0;
 }
-int ss_video_decode_open(void){return call(OPEN_OP,NULL);}
-int ss_video_decode_close(void){return call(CLOSE_OP,NULL);}
-int ss_video_decode_jpeg(const struct ss_video_decode_jpeg *job){return job?call(DECODE_OP,job):-1;}
+int ss_video_decode_open(void){return call(OPEN_OP,NULL,0);}
+int ss_video_decode_close(void){return call(CLOSE_OP,NULL,0);}
+int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *job,uint64_t deadline_us)
+{return job?call(DECODE_OP,job,deadline_us):-1;}
+int ss_video_decode_jpeg(const struct ss_video_decode_jpeg *job)
+{return ss_video_decode_jpeg_until(job,0);}
 int ss_video_decode_done(struct ss_video_decode_done *out)
 {
     if(!granted()||!out)return -1;

@@ -39,6 +39,9 @@ struct ss_video_decode_done {
     uint64_t trigger_ticks, irq_ticks, done_ticks;
 };
 int ss_video_decode_jpeg(const struct ss_video_decode_jpeg *job);
+/* Absolute system-counter microseconds. Zero uses the application's run
+ * deadline. Without a run deadline, supply a finite deadline. */
+int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *,uint64_t deadline_us);
 /* Copy the answer of the latest decode into out: 1 copied, 0 none yet, -1 not granted. */
 int ss_video_decode_done(struct ss_video_decode_done *out);
 /* 1 with the step and value of the check that refused or failed, 0 when none, -1 when the device is not granted. */

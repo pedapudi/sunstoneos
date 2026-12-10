@@ -321,7 +321,7 @@ class Registers:
 
 def run_case(image, parts, fields, name, width, height, stride, offset, refuse_cache=False, completes=True,
              stuck=False, launch_fault=False, attach_fault=False, close=False, blits=(), update_sticks=False,
-             fills=1, rotates=(), stray=None, converts=()):
+             fills=1, rotates=(), stray=None, converts=(), irq_delay=0):
     uc = harness_machine()
     low = min(a for a, _, _ in parts) & ~0xfff
     high = (max(a + n for a, _, n in parts) + 0xfff) & ~0xfff
@@ -352,6 +352,7 @@ def run_case(image, parts, fields, name, width, height, stride, offset, refuse_c
         put(at + slot['flags'], 1); put(at + slot['state'], 2)
     # The open service with one posted fill.
     put(field('dev.phase'), OPEN); put(field('op'), RUN_OP); put(field('request'), POSTED)
+    put(field('job_deadline'), 240_000 if completes else 140_000, 8)
     job = field('job')
     jl, sl = image.layouts['ss_g2d_job'], image.layouts['ss_g2d_surface']
     job_bytes = max(jl.values()) + 4                   # the job's last member is a 32-bit word
@@ -449,6 +450,13 @@ def run_case(image, parts, fields, name, width, height, stride, offset, refuse_c
             engine.deferred.pop(0)()                   # the launched operation's own finish, after the stray
             state['time'] += 5
         if engine.launched and engine.line() and get(field('armed')):
+            if irq_delay and not state['irq_entered']:
+                if state['time'] + irq_delay >= target:
+                    state['time'] = target
+                    ret(m, 1)
+                    return
+                state['time'] += irq_delay
+                state['ticks'] += irq_delay * 24
             # The interrupt: the image's handler runs and returns to the waiter's caller.
             state['irq_entered'] += 1
             if state['irq_entered'] > STORM:
@@ -959,7 +967,8 @@ def main():
     assert 'g2d' in fields, 'no g2d state in ' + UNIT
     rows, failures = [], []
     cases = [('surface-%dx%d-stride%d-offset%d' % s, s, {}) for s in shapes()]
-    cases += [('cache-refusal', stage2(), {'refuse_cache': True}), ('timeout', stage2(), {'completes': False})]
+    cases += [('cache-refusal', stage2(), {'refuse_cache': True}), ('timeout', stage2(), {'completes': False}),
+              ('surface-late-irq', stage2(), {'irq_delay': 130_000})]
     closes = {'timeout-close': ({'completes': False}, STEP_RUN_TIMEOUT, True),
               'timeout-stuck-close': ({'completes': False, 'stuck': True}, STEP_RUN_TIMEOUT, False),
               'launch-fault-close': ({'launch_fault': True}, STEP_RUN_LAUNCH, True),

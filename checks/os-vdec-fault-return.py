@@ -229,6 +229,7 @@ def run_case(image, parts, layout, enums, name, stuck=None, uncertain=False, app
 
     board = image.address('board')
     put(board + L['board_application']['session'] + L['a733_board_session']['deadline_us'], 60_000_000, 8)
+    put(vd + layout['job_deadline'], 240_000, 8)
 
     def ret(m, value=None):
         if value is not None:
@@ -594,6 +595,9 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         base = w * h + plane * 24 * 16
         for y in range(16):
             uc.mem_write(chroma + plane * stride * 32 // 4 + y * stride // 2, reference[base + y * 24:base + (y + 1) * 24])
+    wait_until, wait_at = state['waits'][-1]
+    assert wait_until == 240_000 and wait_until - wait_at > 130_000
+    state['time'] += 130_000
     context = uc.context_save()
     call(image.address('os_video_decode_irq'), stack=STACKS + 0xc0000)
     uc.context_restore(context)

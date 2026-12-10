@@ -19,6 +19,7 @@
 #include "app_large.h"
 #include "gicv3_spi.h"
 #include "iommu.h"
+#include "media-deadline.h"
 #include "owner-memory.h"
 #include "a733_gpu_resources.h"
 #include "a733_mapping_check.h"
@@ -52,9 +53,6 @@ _Static_assert(OS_GPU_CLIENT==7u,"the G2D client choice skips the GPU queue's cl
 /* Bound of one open or close, inside the session deadline: the supply verification (5,160 + 100,000 us after provider
  * start), the domain transition (10,000 us) and the register sequence, with margin. */
 #define G2D_CALL_US 500000u
-/* Bound of one operation from the update bit to the task-end interrupt: the vendor's WAIT_CMD_TIME_MS for one frame
- * (g2d_driver_i.h 42-44). */
-#define G2D_JOB_US 100000u
 #define G2D_MASTER 10u
 #define G2D_RCQ_BYTES 4096u
 #define G2D_RCQ_HEADER_BYTES 128u /* eight 16-byte block headers, the last the zero-dirty terminator */
@@ -90,7 +88,7 @@ static struct {
     struct os_device_fault dev;
     atomic_uint request;
     unsigned op;int result;
-    uint64_t limit;
+    uint64_t limit, job_deadline;
     TaskHandle_t waiter;
     /* Operations. job and done belong to the owner task while a RUN_OP request is posted. */
     struct ss_g2d_job job;
@@ -507,12 +505,12 @@ static void surface_lines(const struct large_slot *l,const struct ss_g2d_surface
 {
     plane_lines(l,f->offset,f->stride,f->height,at,bytes);
 }
-/* The wait for the armed operation's finish, bounded by the vendor's 100 ms: the handler's seen (1 the armed kind
+/* Wait under the admitted job deadline for the handler's result (1 the armed kind
  * finished, 2 it did not), or -1 after a timeout, which fails the operation with the block's status word (status_off,
  * 0x24 for the mixer, ROT_INT for the rotator). */
 static int await_finish(struct ss_g2d_done *d,unsigned status_off)
 {
-    const uint64_t until=now_us()+G2D_JOB_US;
+    const uint64_t until=g2d.limit;
     while(!atomic_load_explicit(&g2d.irq_seen,memory_order_acquire)){
         if(now_us()>=until){
             /* Disarmed first: a handler that already took the interrupt sets irq_seen, which is read once more. The
@@ -580,6 +578,7 @@ static int do_rotate(const struct ss_g2d_job *j,struct ss_g2d_done *d,const stru
     if(!aarch64_device_cache(AARCH64_CACHE_CLEAN,source_at,source_bytes))return run_refuse(G2D_STEP_RUN_CACHE,2);
     __asm__ volatile("dsb sy":::"memory");
     const unsigned rot_int=A733_G2D_ROT_BASE+A733_G2D_ROT_INT,rot_ctl=A733_G2D_ROT_BASE+A733_G2D_ROT_CTL;
+    if (!timely()) return run_refuse(G2D_STEP_RUN_TIMEOUT,0);
     uint32_t v=0;
     /* Writing one clears the finish status and leaves the interrupt disabled. */
     if(!g2d_wr(rot_int,A733_G2D_ROT_INT_DONE)||!g2d_rd(rot_int,&v)||(v&A733_G2D_ROT_INT_DONE))
@@ -589,6 +588,7 @@ static int do_rotate(const struct ss_g2d_job *j,struct ss_g2d_done *d,const stru
     if(!g2d_rd(rot_ctl,&d->rot_ctl)||d->rot_ctl!=words[0].value)return fail(G2D_STEP_RUN_LAUNCH,4);
     atomic_store_explicit(&g2d.armed,A733_G2D_IRQ_ROTATE,memory_order_release);
     if(!g2d_wr(words[A733_G2D_ROT_WORDS-2].offset,words[A733_G2D_ROT_WORDS-2].value))return fail(G2D_STEP_RUN_LAUNCH,2);
+    if (!timely()) {atomic_store(&g2d.armed,0);return fail(G2D_STEP_RUN_TIMEOUT,0);}
     d->launch_ticks=ss_counter_ticks();
     if(!g2d_wr(words[A733_G2D_ROT_WORDS-1].offset,words[A733_G2D_ROT_WORDS-1].value))return fail(G2D_STEP_RUN_LAUNCH,3);
     const int seen=await_finish(d,rot_int);
@@ -607,6 +607,7 @@ static int do_rotate(const struct ss_g2d_job *j,struct ss_g2d_done *d,const stru
  * update bit; the handler completes it. The caller has built the command page and maintained the CPU caches. */
 static int mixer_run(struct ss_g2d_done *d,uintptr_t at,size_t bytes)
 {
+    if (!timely()) return run_refuse(G2D_STEP_RUN_TIMEOUT,0);
     /* g2d_mixer_apply writes the update bit to 0 before each job and never relies on the engine clearing it; the
      * engine must then read idle: update off and the mixer not started. */
     uint32_t v=0;
@@ -620,6 +621,7 @@ static int mixer_run(struct ss_g2d_done *d,uintptr_t at,size_t bytes)
         return fail(G2D_STEP_RUN_LAUNCH,1);
     atomic_store_explicit(&g2d.armed,A733_G2D_IRQ_MIXER,memory_order_release);
     if(!g2d_wr(0x20,0x10))return fail(G2D_STEP_RUN_LAUNCH,2);
+    if (!timely()) {atomic_store(&g2d.armed,0);return fail(G2D_STEP_RUN_TIMEOUT,0);}
     d->launch_ticks=ss_counter_ticks();
     if(!g2d_wr(0x28,1))return fail(G2D_STEP_RUN_LAUNCH,3);
     const int seen=await_finish(d,0x24);
@@ -692,8 +694,8 @@ static int do_run(void)
     memset(d,0,sizeof(*d));
     d->magic=SS_G2D_DONE_MAGIC;d->bytes=sizeof(*d);d->submit_ticks=ss_counter_ticks();
     os_device_clear_fault(&g2d.dev);
-    g2d.limit=lease_now()+G2D_CALL_US;
-    if(g2d.limit>session_deadline())g2d.limit=session_deadline();
+    g2d.limit=os_media_return_clip(g2d.job_deadline,board.session.deadline_us);
+    if(!timely())return run_refuse(G2D_STEP_RUN_TIMEOUT,0);
     if(atomic_load(&g2d.irq_seen)||atomic_load(&g2d.stray))
         return run_refuse(G2D_STEP_RUN_IRQ,atomic_load(&g2d.irq_seen)|atomic_load(&g2d.stray)<<8);
     atomic_store(&g2d.stray_finishes,0);g2d.stray_word=0;
@@ -889,15 +891,21 @@ int ss_g2d_fault(uint32_t *step,uint32_t *value)
     if(value)*value=g2d.dev.fault_value;
     return g2d.dev.fault_step?1:0;
 }
-int ss_g2d_run(const struct ss_g2d_job *job,struct ss_g2d_done *done)
+int ss_g2d_run_until(const struct ss_g2d_job *job,struct ss_g2d_done *done,uint64_t deadline_us)
 {
     if(!job)return -1;
     const unsigned state=atomic_load_explicit(&g2d.request,memory_order_acquire);
-    if(granted()&&state!=POSTED&&state!=DONE)g2d.job=*job;
+    if(granted()&&state!=POSTED&&state!=DONE){
+        uint64_t deadline=os_media_job_deadline(ss_grant(),deadline_us);
+        if(deadline<=now_us())return -1;
+        g2d.job=*job;g2d.job_deadline=deadline;
+    }
     const int r=call(RUN_OP);
     if(r!=0&&done&&g2d.done.magic==SS_G2D_DONE_MAGIC)*done=g2d.done;
     return r;
 }
+int ss_g2d_run(const struct ss_g2d_job *job,struct ss_g2d_done *done)
+{return ss_g2d_run_until(job,done,0);}
 static int ready(void){return atomic_load(&g2d.request)==DONE||atomic_load(&g2d.dev.phase)==OS_DEVICE_FAULT;}
 void ss_g2d_wait(uint32_t wait_us)
 {
