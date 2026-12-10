@@ -989,6 +989,13 @@ static int hw_set_write_region(uint8_t *base, size_t bytes)
     write_region = base; write_region_bytes = bytes;
     return 1;
 }
+static int release_write_region(uint8_t *base, size_t bytes)
+{
+    if (!base || write_region != base || write_region_bytes != bytes) return 0;
+    write_region = NULL;
+    write_region_bytes = 0;
+    return 1;
+}
 static int in_region(const uint8_t *p, size_t bytes)
 {
     uintptr_t a = (uintptr_t)p;
@@ -1070,7 +1077,7 @@ const struct os_sd_hw *os_sd_open_owner(void)
     }
     if (!armed) { irq_live = 0; (void)DIAG(9, 3); return 0; }
     hw = (struct os_sd_hw){d, card.sectors, card.sector_addressed, hw_allocation_unit, hw_enable_writes, hw_write_piece, hw_live,
-                           hw_set_write_region, hw_wait_async, hw_owner_sleep_us, hw_owner_wakes, hw_irq_counts, os_sd_close_owner, hw_closed};
+                           hw_set_write_region, hw_wait_async, hw_owner_sleep_us, hw_owner_wakes, hw_irq_counts, os_sd_close_owner, hw_closed, release_write_region};
     return &hw;
 }
 void os_sd_close_owner(void)
