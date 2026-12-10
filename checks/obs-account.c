@@ -17,7 +17,24 @@ bool os_obs_app_lifetime_ended(void) { return false; }
 const char *os_obs_app_name(void) { return "account-test"; }
 static uint64_t t;
 static unsigned cpu;
-uint64_t ss_account_test_ticks(void) { return t; }
+static struct ss_obs_reader collision_irq;
+static unsigned collision_edges, in_counter_read;
+uint64_t ss_account_test_ticks(void)
+{
+    /* Stop each outer writer just after it marks its line odd. A reader on
+     * another CPU may attempt both snapshots without waiting for the writer. */
+    if (collision_edges && !in_counter_read) {
+        in_counter_read=1;
+        struct ss_account_cpu sample;
+        assert(ss_account_cpu(cpu,&sample)==-EAGAIN);
+        _Alignas(max_align_t) char bytes[1024];
+        struct ss_obs_buf b={.data=bytes,.capacity=sizeof(bytes)};
+        assert(ss_obs_read(&collision_irq,&b)==-EAGAIN);
+        in_counter_read=0;
+        --collision_edges;
+    }
+    return t;
+}
 uint64_t ss_account_test_frequency(void) { return 24000000; }
 unsigned ss_account_test_cpu(void) { return cpu; }
 bool ss_kernel_account_metadata(unsigned slot, uint64_t incarnation, unsigned *priority,
@@ -109,6 +126,9 @@ static uint64_t val(struct ss_obs_reader *r,unsigned field)
 }
 void vApplicationIRQHandler(uint64_t id)
 {
+    /* Live reads below observe the stable open IRQ, between the two edges. */
+    unsigned detect_exit=collision_edges;
+    collision_edges=0;
     if (id==71) {
         t=144;
         struct ss_account_cpu sample;
@@ -119,9 +139,13 @@ void vApplicationIRQHandler(uint64_t id)
         ss_account_irq_dispatch(1,1);
         t=160;
     } else if (id==1) t=151;
+    collision_edges=detect_exit;
 }
 int main(void)
 {
+#ifdef SS_ACCOUNT_TEST_ORIGINAL
+    ss_account_benchmark_irq_mode(true);
+#endif
 #ifdef SS_OBS_TEST_PORT_HEAP
     void *first=pvPortMalloc(1); /* heap_4 initializes its free list on first use */
     assert(first); vPortFree(first);
@@ -145,7 +169,11 @@ int main(void)
     assert(val(&task,6)==30 && val(&task,4)==30);
 #endif
     t=140;
+    collision_irq=find("irq","irq/1/71");
+    collision_edges=2;
     ss_account_irq_dispatch(71,0);
+    assert(!collision_edges);
+    ss_obs_close(&collision_irq);
     ss_account_irq_dispatch(1023,0);
     assert(val(&irq,0)==1 && val(&irq,1)==20);
     assert(val(&nested,0)==1 && val(&nested,1)==0);

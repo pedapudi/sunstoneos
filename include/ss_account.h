@@ -34,6 +34,9 @@ bool ss_kernel_account_metadata(unsigned slot, uint64_t incarnation, unsigned *p
                                 uint64_t *affinity, unsigned *state);
 void ss_account_switch_out(unsigned core, struct ss_account_task *);
 void ss_account_switch_in(unsigned core, struct ss_account_task *, bool idle);
+#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
+void ss_account_benchmark_irq_mode(bool original);
+#endif
 void ss_account_irq_dispatch(uint64_t intid, uint64_t nesting);
 void ssKernelAccountFirst(void);
 #endif

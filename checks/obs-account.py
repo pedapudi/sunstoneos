@@ -22,6 +22,7 @@ def main():
     for name, flags in [
         ('all-cores', []),
         ('fallback', ['-DSUNSTONE_SYSINFO_NO_RT_TASK_TIME=1']),
+        ('original-irq', ['-DSUNSTONE_ACCOUNT_IRQ_COMPARE', '-DSS_ACCOUNT_TEST_ORIGINAL']),
         ('shared-heap', ['-DSS_OBS_TEST_PORT_HEAP', '-I', str(HOST), '-I', str(KERNEL / 'include'),
                          str(KERNEL / 'portable/MemMang/heap_4.c')]),
     ]:
