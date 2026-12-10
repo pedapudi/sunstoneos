@@ -10,8 +10,4 @@ struct latency_top_report {
     uint64_t first_idle_ticks, last_idle_ticks, first_idle_at, last_idle_at;
 };
 _Static_assert(sizeof(struct latency_top_report) == 128, "top session trailer");
-void latency_top_init(const struct ss_grant *grant, struct latency_top_report *report);
-int latency_top_enabled(void);
-void latency_top_run(void);
-void latency_top_stop(void);
 #endif

@@ -6,6 +6,7 @@
 #include "workload.h"
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
 #include "top.h"
+#include <string.h>
 #endif
 #ifdef SUNSTONE_LATENCY_DMA
 #include "sunstone_dma.h"
@@ -90,7 +91,11 @@ void latency_init(void)
     uint64_t frequency;
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(frequency));
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
-    latency_top_init(grant, &result.top);
+    if (grant->region_count != 1 || grant->regions[0].bytes != sizeof(uint64_t))
+        ss_fail(0xb10);
+    uint64_t period_us;
+    memcpy(&period_us, grant->regions[0].base, sizeof(period_us));
+    ss_latency_top_init(period_us);
 #endif
     ss_latency_init(frequency);
     latency_workload_init();
@@ -140,6 +145,9 @@ void latency_main(const struct ss_grant *grant)
     ss_latency_cause_arm();
 #endif
     latency_workload_run(&result.latency);
+#ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+    ss_latency_top_snapshot(&result.top);
+#endif
     if (!at_top()) ss_fail(0xb03);
     ss_activity_end(1);
     ss_finish(&result, sizeof(result));

@@ -510,7 +510,7 @@ static void load_worker(void *argument)
     (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     if (!LATENCY_STREAMS(c)) {
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
-        if (c == A733_SMP_SERVICE_CORE && latency_top_enabled()) latency_top_run();
+        if (c == A733_SMP_SERVICE_CORE && ss_latency_top_enabled()) ss_latency_top_run();
 #endif
         atomic_store_explicit(&load[c].stopped, 1, memory_order_release);
         vTaskSuspend(NULL);
@@ -658,7 +658,7 @@ void latency_workload_init(void)
         unsigned priority = 1;
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
         /* The SSH service runs commands at priority 3. */
-        if (c == A733_SMP_SERVICE_CORE && latency_top_enabled()) priority = 3;
+        if (c == A733_SMP_SERVICE_CORE && ss_latency_top_enabled()) priority = 3;
 #endif
         load_task[c] = ss_task_create_static_affinity_set(load_worker, "latency-memory", 1024,
             (void *)(uintptr_t)c, priority, load_stack[c], &load_state[c], 1U << c);
@@ -713,7 +713,7 @@ void latency_workload_run(struct latency_result *out)
 #endif
     for (unsigned c = 0; c < LATENCY_CORES; ++c) {
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
-        if (c == A733_SMP_SERVICE_CORE && latency_top_enabled()) continue;
+        if (c == A733_SMP_SERVICE_CORE && ss_latency_top_enabled()) continue;
 #endif
         xTaskNotifyGive(load_task[c]);
     }
@@ -723,7 +723,7 @@ void latency_workload_run(struct latency_result *out)
     latency_dma_model_start();
     ss_latency_phase_set(SS_LAT_BUSY);
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
-    if (latency_top_enabled()) xTaskNotifyGive(load_task[A733_SMP_SERVICE_CORE]);
+    if (ss_latency_top_enabled()) xTaskNotifyGive(load_task[A733_SMP_SERVICE_CORE]);
 #endif
 #ifdef SUNSTONE_LATENCY_NPU
     /* Off, on, on, off: one run spans the two on sub-phases, warmed before the first and drained after the second. */
@@ -745,8 +745,8 @@ void latency_workload_run(struct latency_result *out)
 #endif
     wait_samples(LATENCY_IDLE_SAMPLES + LATENCY_BUSY_SAMPLES);
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
-    if (latency_top_enabled()) {
-        latency_top_stop();
+    if (ss_latency_top_enabled()) {
+        ss_latency_top_stop();
         xTaskNotifyGive(load_task[A733_SMP_SERVICE_CORE]);
     }
 #endif
