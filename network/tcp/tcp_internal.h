@@ -249,6 +249,7 @@ struct stcp_stack {
     struct stcp_env env;
     struct stcp_params p;
     struct stcp_conn **table;
+    struct stcp_conn *last_conn; /* 1-entry MRU cache for table_find; cleared on removal. */
     uint32_t table_size, conn_count;
     struct stcp_conn *all;
     struct stcp_conn *pend_head, *pend_tail;
@@ -280,10 +281,11 @@ static inline uint32_t seg_end(const struct seg *g) { return g->seq + g->len; }
 static inline struct seg *seg_at(struct stcp_conn *c, uint32_t i) { return &c->segs[(c->seg_head + i) % c->seg_cap]; }
 
 /* tcp_in.c */
-void stcp_conn_input(struct stcp_conn *c, const uint8_t *seg, size_t len, uint64_t now);
+void stcp_conn_input(struct stcp_conn *c, const uint8_t *seg, size_t len, uint64_t now, bool pre_copied);
 
 /* tcp_out.c */
 uint32_t stcp_window_to_advertise(struct stcp_conn *c);
+uint32_t stcp_pseudo_sum(uint32_t src, uint32_t dst, size_t len);
 
 /* tcp_loss.c: scoreboard, RTT, RACK-TLP, RTO. */
 struct sack_block { uint32_t start, end; };

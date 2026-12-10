@@ -156,6 +156,8 @@ static void table_remove(struct stcp_stack *s, struct stcp_conn *c)
 {
     if (!c->in_table)
         return;
+    if (s->last_conn == c)
+        s->last_conn = NULL;
     uint32_t h = tuple_hash(s, c->laddr, c->lport, c->raddr, c->rport) & (s->table_size - 1);
     for (struct stcp_conn **p = &s->table[h]; *p; p = &(*p)->hash_next)
         if (*p == c) {
@@ -169,10 +171,15 @@ static void table_remove(struct stcp_stack *s, struct stcp_conn *c)
 static struct stcp_conn *table_find(struct stcp_stack *s, uint32_t laddr, uint16_t lport, uint32_t raddr,
                                     uint16_t rport)
 {
+    struct stcp_conn *c = s->last_conn;
+    if (c && c->laddr == laddr && c->lport == lport && c->raddr == raddr && c->rport == rport)
+        return c;
     uint32_t h = tuple_hash(s, laddr, lport, raddr, rport) & (s->table_size - 1);
-    for (struct stcp_conn *c = s->table[h]; c; c = c->hash_next)
-        if (c->laddr == laddr && c->lport == lport && c->raddr == raddr && c->rport == rport)
+    for (c = s->table[h]; c; c = c->hash_next)
+        if (c->laddr == laddr && c->lport == lport && c->raddr == raddr && c->rport == rport) {
+            s->last_conn = c;
             return c;
+        }
     return NULL;
 }
 
@@ -184,6 +191,8 @@ uint32_t stcp_ts_now(const struct stcp_conn *c, uint64_t now)
 
 struct stcp_conn *stcp_conn_new(struct stcp_stack *s, const struct stcp_open *o, uint64_t now)
 {
+    if (o->tx_size == 0 || o->rx_size == 0)
+        return NULL;
     struct stcp_conn *c = stcp_alloc(s, sizeof *c);
     if (!c)
         return NULL;
@@ -207,7 +216,7 @@ struct stcp_conn *stcp_conn_new(struct stcp_stack *s, const struct stcp_open *o,
     c->rx = ring_alloc(s, c->rx_size);
     c->segs = stcp_alloc(s, c->seg_cap * sizeof *c->segs);
     c->ooo = stcp_alloc(s, c->ooo_cap * sizeof *c->ooo);
-    if (!c->tx || !c->rx || !c->segs || !c->ooo || o->tx_size == 0 || o->rx_size == 0) {
+    if (!c->tx || !c->rx || !c->segs || !c->ooo) {
         ring_free(s, c->tx, c->tx_size);
         ring_free(s, c->rx, c->rx_size);
         stcp_free(s, c->segs, c->seg_cap * sizeof *c->segs);
@@ -764,6 +773,11 @@ uint64_t stcp_timers(struct stcp_stack *s, uint64_t now)
     return s->heap_n ? s->heap[0]->heap_key : UINT64_MAX;
 }
 
+uint64_t stcp_next_deadline(const struct stcp_stack *s)
+{
+    return s->heap_n ? s->heap[0]->heap_key : UINT64_MAX;
+}
+
 /* Input demultiplexing (RFC 9293 3.10.7). */
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
@@ -798,21 +812,50 @@ static void reset_for(struct stcp_stack *s, uint32_t src, uint32_t dst, const ui
 
 void stcp_input(struct stcp_stack *s, uint32_t src, uint32_t dst, const uint8_t *seg, size_t len, uint64_t now)
 {
-    if (len < TCP_HEADER || (seg[12] >> 4) * 4u < TCP_HEADER || (seg[12] >> 4) * 4u > len)
+    if (len < TCP_HEADER)
         return;
-    /* RFC 9293 3.1 (MUST-2, MUST-3): verify the checksum. */
-    if (stcp_checksum(src, dst, seg, len) != 0)
+    uint32_t hl = (seg[12] >> 4) * 4u;
+    if (hl < TCP_HEADER || hl > len)
         return;
     uint16_t sport = rd16(seg), dport = rd16(seg + 2);
     struct stcp_conn *c = table_find(s, dst, dport, src, sport);
     if (c) {
-        stcp_conn_input(c, seg, len, now);
+        uint8_t flags = seg[13];
+        uint32_t datalen = (uint32_t)(len - hl);
+        bool copied = false;
+        /* Single-pass RX fast path: on an established in-order data segment that fits
+         * inside free ring space strictly before any OOO block, verify the checksum
+         * while copying directly into the unexposed tail of c->rx. A bad checksum
+         * returns immediately without advancing rcv_nxt or modifying connection state. */
+        if (c->state == STCP_ESTABLISHED && datalen > 0 && !(flags & (TH_SYN | TH_RST))) {
+            uint32_t seq = rd32(seg + 4);
+            uint32_t rcv_space = (uint32_t)((c->rx_seq + c->rx_size) - c->rcv_nxt);
+            if (seq == c->rcv_nxt && datalen <= rcv_space && SEQ_LEQ(seq + datalen, c->rcv_adv) &&
+                (c->ooo_count == 0 || SEQ_LEQ(seq + datalen, c->ooo[0].start))) {
+                uint32_t sum = stcp_pseudo_sum(src, dst, len);
+                sum = stcp_csum_add(sum, seg, hl);
+                uint32_t at = (uint32_t)(((uint64_t)c->rx_idx + (seq - c->rx_seq)) % c->rx_size);
+                uint32_t first = c->rx_size - at < datalen ? c->rx_size - at : datalen;
+                sum = stcp_csum_copy(c->rx + at, seg + hl, first, sum, false);
+                if (datalen > first)
+                    sum = stcp_csum_copy(c->rx, seg + hl + first, datalen - first, sum, first & 1);
+                if (stcp_csum_fold(sum) != 0)
+                    return;
+                copied = true;
+            }
+        }
+        /* RFC 9293 3.1 (MUST-2, MUST-3): verify the checksum. */
+        if (!copied && stcp_checksum(src, dst, seg, len) != 0)
+            return;
+        stcp_conn_input(c, seg, len, now, copied);
         if (c->state == STCP_CLOSED && c->released && !c->pending)
             conn_free(c);
         else
             stcp_deadline_sync(c);
         return;
     }
+    if (stcp_checksum(src, dst, seg, len) != 0)
+        return;
     uint8_t flags = seg[13];
     struct stcp_listener *l = find_listener(s, dst, dport);
     /* RFC 9293 3.10.7.2 (LISTEN): a RST is ignored, an ACK is reset, and a SYN opens a connection. */
@@ -834,7 +877,7 @@ void stcp_input(struct stcp_stack *s, uint32_t src, uint32_t dst, const uint8_t 
     l->half_open++;
     table_insert(s, c);
     c->state = STCP_LISTEN;
-    stcp_conn_input(c, seg, len, now);
+    stcp_conn_input(c, seg, len, now, false);
     if (c->state == STCP_CLOSED && c->released && !c->pending)
         conn_free(c);
     else
