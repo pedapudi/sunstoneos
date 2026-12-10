@@ -54,6 +54,7 @@ int pvr_free_lists_init(struct pvr_free_lists *s,const struct pvr_free_list_conf
     for(unsigned i=0;i<count;++i) {
         const struct pvr_free_list_config *c=&configs[i];
         if(c->resource.kind!=PVR_GPU_RESOURCE_FREELIST || !c->resource.owner || !c->resource.token ||
+           (c->resource.id & (UINT32_C(1)<<31)) || /* reconstruction failure, pvr_rogue_fwif.h:1037 */
            c->maximum_pages>PVR_PM_MAX_FREELIST_PAGES || c->initial_pages<minimum ||
            c->initial_pages>c->maximum_pages || c->grow_pages>c->maximum_pages || c->threshold>100 ||
            ((c->initial_pages|c->maximum_pages|c->grow_pages)&3) ||

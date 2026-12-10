@@ -190,6 +190,9 @@ static void capacity(void)
 static void validation_cases(void)
 {
     setup();memset(&manager,0,sizeof(manager));
+    configs[1].resource.id=UINT32_C(0x80000001);
+    assert(!pvr_free_lists_init(&manager,configs,2,storage,25,&ops,&manager,&queue,0,100000));
+    configs[1].resource.id=1;
     configs[1].gpu_address=configs[0].gpu_address+16;
     unsigned before=calls;
     assert(!pvr_free_lists_init(&manager,configs,2,storage,25,&ops,&manager,&queue,0,100000));
