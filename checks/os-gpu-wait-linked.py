@@ -17,7 +17,7 @@ import hashlib
 import json
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
-from harness import machine as harness_machine, Image, hook_addresses, skip_crumbs
+from harness import machine as harness_machine, Image, hook_addresses, map_segments, skip_crumbs
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_SP, UC_ARM64_REG_LR, UC_ARM64_REG_PC
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
@@ -36,14 +36,12 @@ with a.image.open('rb') as stream:
                 enums[die.attributes['DW_AT_name'].value.decode()]=die.attributes['DW_AT_const_value'].value
 
 def ev(name):return enums[name]
+SCRATCH=0x50000000
 results=[]
 for case in ('timely-record','timeout-then-late-record','owed-fault-record','wrong-caller','stale-handle',
              'parked-submit','revoked-submit','invalid-bindings','create-ticket-timeout','create-ready-timeout'):
     u=harness_machine()
-    u.mem_map(0x41000000,0x1200000)
-    for address,data in image.parts:
-        if data:u.mem_write(address,data)
-    u.mem_map(0x80000000,0x100000)
+    map_segments(u,image.segments,extra=((SCRATCH,0x100000),))
     skip_crumbs(u,image)
     def put(address,value,size=4):u.mem_write(address,int(value).to_bytes(size,'little'))
     def get(address,size=4):return int.from_bytes(u.mem_read(address,size),'little')
@@ -52,12 +50,12 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
     def ret(value=0):
         u.reg_write(UC_ARM64_REG_X0,value);u.reg_write(UC_ARM64_REG_PC,u.reg_read(UC_ARM64_REG_LR))
     def call(name,*args):
-        u.reg_write(UC_ARM64_REG_SP,0x800ff000);u.reg_write(UC_ARM64_REG_LR,0x80000000)
+        u.reg_write(UC_ARM64_REG_SP,SCRATCH+0xff000);u.reg_write(UC_ARM64_REG_LR,SCRATCH)
         for i,value in enumerate(args):u.reg_write(UC_ARM64_REG_X0+i,value)
-        u.emu_start(image.address(name),0x80000000,count=1000000)
-        assert u.reg_read(UC_ARM64_REG_PC)==0x80000000,(case,name,'instruction budget')
+        u.emu_start(image.address(name),SCRATCH,count=1000000)
+        assert u.reg_read(UC_ARM64_REG_PC)==SCRATCH,(case,name,'instruction budget')
         return u.reg_read(UC_ARM64_REG_X0)&0xffffffff
-    q=0x80010000;service=0x80030000;job=0x80050000;output=0x80051000;worker=0x7777
+    q=SCRATCH+0x10000;service=SCRATCH+0x30000;job=SCRATCH+0x50000;output=SCRATCH+0x51000;worker=0x7777
     state={'scheduler':1,'task':0x1234,'ticks':0,'receive':0,'sends':0,'collect':0,'available':True,'live':1,
            'time':0,'sequence':0,'publish_at':None,'waits':0,'wakes':0,'expiries':0,'publications':0,
            'registered':0,'worker_wakes':0}
@@ -128,7 +126,7 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
     assert call('pvr_compute_queue_client_bind',q)==1
     state['scheduler']=2
     if case.startswith('create-'):
-        config=0x80060000;program=0x80061000
+        config=SCRATCH+0x60000;program=SCRATCH+0x61000
         sf(config,'gpu_queue_context_config','program',program,8)
         sf(config,'gpu_queue_context_config','lease_count',1)
         state['available']=False

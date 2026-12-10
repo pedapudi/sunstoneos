@@ -27,9 +27,8 @@ def load(name, path):
 
 def machine(image):
     u = harness.machine()
-    u.mem_map(0x40000000, 0x08000000)
-    for address, data in image.parts:
-        u.mem_write(address, data)
+    # The benchmark reads the low DRAM blocks in addition to its own segments.
+    harness.map_segments(u, image.segments, extra=((0x40000000, 0x08000000),))
     u.reg_write(UC_ARM64_REG_SP, 0x47e00000)
     u.reg_write(UC_ARM64_REG_LR, 0x47fff000)
     return u
@@ -102,16 +101,21 @@ class PublicationModel(LEDGER.Model):
         return super().code(u, address, size, unused)
 
     def reserve_region(self):
+        base = 0x80000000
+        if self.image.symbols.get('__app_image_end', set()) - {0}:
+            end = self.image.address('__app_image_end')
+            base = max(base, (end + LEDGER.GIB - 1) & ~(LEDGER.GIB - 1))
         owner = self.read(self.image.address('owner_asid', unit='apps/os/large.c'), 2)
         assert owner, 'prepared ledger has no application ASID'
         request, result = LEDGER.SCRATCH, LEDGER.SCRATCH + 256
         self.u.mem_write(request, bytes(128))
-        fields = {'bytes': (0x200000, 8), 'align': (0x200000, 8), 'base': (0x80000000, 8),
+        fields = {'bytes': (0x200000, 8), 'align': (0x200000, 8), 'base': (base, 8),
                   'owner': (owner, 2), 'flags': (9, 2), 'access': (3, 1)}
         for name, (value, width) in fields.items():
             self.u.mem_write(request + self.field('umem_request', name), value.to_bytes(width, 'little'))
         assert self.call('umem_alloc', self.ledger, request, result) == 0
-        assert self.describe(0x80000000) == dict(base=0x80000000, bytes=0x200000, owner=owner, policy=0)
+        assert self.describe(base) == dict(base=base, bytes=0x200000, owner=owner, policy=0)
+        return base
 
 
 def publication(image, tcr, variant='normal'):
@@ -119,19 +123,19 @@ def publication(image, tcr, variant='normal'):
     # The ledger's own boot-table preparation is covered by ledger-nc.py.
     # Finish it before observing the separate application-table publication.
     model.bootstrap()
-    model.reserve_region()
+    region = model.reserve_region()
     model.tracking = True
     model.u.emu_start(image.address('os_large_prepare'), 0, count=1000000)
     trace = model.trace
     assert trace['published']
     root = model.read(image.address('space', unit='apps/os/large.c') + model.field('app_space', 'root'))
     assert root == model.arena, 'the builder did not use the application table arena'
-    child = model.read(root + 2 * 8)
+    child = model.read(root + (region // LEDGER.GIB) * 8)
     assert child & 3 == 3, 'a partial upper region does not get a private L2 table'
     child &= 0x0000fffffffff000
     assert model.arena <= child < model.arena + 13 * 4096
     descriptor = model.read(child)
-    assert descriptor & 0x0000ffffffe00000 == 0x80000000 and descriptor & (3 << 6) == 1 << 6
+    assert descriptor & 0x0000ffffffe00000 == region and descriptor & (3 << 6) == 1 << 6
     assert model.read(child + 8) & (3 << 6) == 0, 'a neighboring EL1-only block becomes visible at EL0'
     if tcr & 0xf00:
         assert trace['maintenance'] == 0 and trace['barrier'] == 'ish', trace

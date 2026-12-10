@@ -12,7 +12,9 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_PSTATE
-from harness import Image, machine, save
+from harness import Image, machine, save, map_segments
+
+SCRATCH = 0x50000000
 
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
 UNIT = '/drivers/gpu/pvr_gpu_service.c'
@@ -45,12 +47,8 @@ def load(image_path):
 def run(image_path, case):
     image, enums, performance = load(image_path)
     u = machine()
-    u.mem_map(0x41000000, 0x2000000)
-    u.mem_map(0x80000000, 0x40000)
-    for address, data in image.parts:
-        if data:
-            u.mem_write(address, data)
-    service, queue, task = 0x80001000, 0x80010000, 0x80024000
+    map_segments(u, image.segments, extra=((SCRATCH, 0x40000),))
+    service, queue, task = SCRATCH + 0x1000, SCRATCH + 0x10000, SCRATCH + 0x24000
     state = {'now': 100, 'wakes': 0, 'waits': [], 'blocked': False, 'index': None, 'samples': 0}
     measured_idle = case in ('idle-measured', 'idle-immediate', 'idle-clock-reversal', 'idle-duration-overflow')
 
@@ -75,11 +73,11 @@ def run(image_path, case):
         set_field(service, 'pvr_gpu_service', 'idle_wait_us', 0xfffffffffffffff0)
     config = field(service, 'pvr_gpu_service', 'config')
     set_field(config, 'pvr_gpu_service_config', 'compute_queue', queue)
-    set_field(config, 'pvr_gpu_service_config', 'job_irq_ack', 0x80000200)
+    set_field(config, 'pvr_gpu_service_config', 'job_irq_ack', SCRATCH + 0x200)
     start_ops = field(config, 'pvr_gpu_service_config', 'start')
-    set_field(start_ops, 'pvr_gpu_start_ops', 'now', 0x80000100)
+    set_field(start_ops, 'pvr_gpu_start_ops', 'now', SCRATCH + 0x100)
     irq_ops = field(config, 'pvr_gpu_service_config', 'irq')
-    put(irq_ops, 0x80000200)
+    put(irq_ops, SCRATCH + 0x200)
     fast = field(queue, 'pvr_compute_queue', 'fast')
     set_field(fast, 'pvr_compute_fast', 'enabled', 1, 4)
     client = field(service, 'pvr_gpu_service', 'clients')
@@ -113,8 +111,8 @@ def run(image_path, case):
         set_field(start, 'pvr_gpu_start', 'phase', enums['PVR_GPU_START_RUNNING'], 4)
         set_field(start, 'pvr_gpu_start', 'deadline', 12345)
         ops = field(start, 'pvr_gpu_start', 'ops')
-        set_field(ops, 'pvr_gpu_start_ops', 'now', 0x80000100)
-        set_field(ops, 'pvr_gpu_start_ops', 'started', 0x80000110)
+        set_field(ops, 'pvr_gpu_start_ops', 'now', SCRATCH + 0x100)
+        set_field(ops, 'pvr_gpu_start_ops', 'started', SCRATCH + 0x110)
         step = field(start, 'pvr_gpu_start', 'steps')
         set_field(step, 'pvr_gpu_start_step', 'kind', enums['WAIT_BOOT'], 4)
         if case == 'lifecycle-retry-overhead':
@@ -123,7 +121,7 @@ def run(image_path, case):
             set_field(wait, 'a733_gpu_wait', 'kind', 1, 4)
         elif case == 'platform-retry-overhead':
             set_field(service, 'pvr_gpu_service', 'phase', enums['PVR_GPU_SERVICE_ENABLING'], 4)
-            backend, platform = 0x80027000, 0x80029000
+            backend, platform = SCRATCH + 0x27000, SCRATCH + 0x29000
             set_field(config, 'pvr_gpu_service_config', 'context', backend)
             set_field(config, 'pvr_gpu_service_config', 'next_wait', image.address('next_wait', '/platform/a733/gpu_backend.c'))
             set_field(backend, 'a733_gpu_backend', 'power', platform)
@@ -156,9 +154,9 @@ def run(image_path, case):
             hooks[image.address(name)] = name
     if case != 'worker-start-wait':
         hooks[image.address('step', UNIT)] = 'step'
-    hooks[0x80000100] = 'clock'
-    hooks[0x80000110] = 'started'
-    hooks[0x80000200] = 'mask'
+    hooks[SCRATCH + 0x100] = 'clock'
+    hooks[SCRATCH + 0x110] = 'started'
+    hooks[SCRATCH + 0x200] = 'mask'
 
     def ret(value=0):
         u.reg_write(UC_ARM64_REG_X0, value)
@@ -275,11 +273,11 @@ def run(image_path, case):
 
     u.hook_add(UC_HOOK_CODE, hook)
     u.reg_write(UC_ARM64_REG_PSTATE, 4)
-    u.reg_write(UC_ARM64_REG_SP, 0x8003f000)
-    u.reg_write(UC_ARM64_REG_LR, 0x80000000)
+    u.reg_write(UC_ARM64_REG_SP, SCRATCH + 0x3f000)
+    u.reg_write(UC_ARM64_REG_LR, SCRATCH)
     u.reg_write(UC_ARM64_REG_X0, service)
     if measured_idle:
-        u.reg_write(UC_ARM64_REG_X0 + 1, 0x80026000)
+        u.reg_write(UC_ARM64_REG_X0 + 1, SCRATCH + 0x26000)
         u.reg_write(UC_ARM64_REG_X0 + 2, 0)
         function = image.address('wait_request', UNIT)
     elif case == 'close-performance-busy':
@@ -293,7 +291,7 @@ def run(image_path, case):
         else:
             u.reg_write(UC_ARM64_REG_X0, queue)
             u.reg_write(UC_ARM64_REG_X0 + 1, 1)
-            u.reg_write(UC_ARM64_REG_X0 + 2, 0x80025000)
+            u.reg_write(UC_ARM64_REG_X0 + 2, SCRATCH + 0x25000)
             u.reg_write(UC_ARM64_REG_X0 + 3, 12345)
             u.reg_write(UC_ARM64_REG_X0 + 4, 0)
             function = image.address('direct_wait_until', '/drivers/gpu/gpu_queue.c')
@@ -305,19 +303,19 @@ def run(image_path, case):
         function = image.address('pvr_gpu_service_wait_event')
     else:
         function = image.address('worker', UNIT)
-    u.emu_start(function, 0x80000000, count=10000000)
+    u.emu_start(function, SCRATCH, count=10000000)
     if measured_idle:
-        assert u.reg_read(UC_ARM64_REG_PC) == 0x80000000
+        assert u.reg_read(UC_ARM64_REG_PC) == SCRATCH
         values = [get(field(service, 'pvr_gpu_service', name)) for name in
                   ('event_wakes', 'deadline_wakes', 'idle_wakes', 'idle_wait_us')]
         duration = 0xffffffffffffffff if case in ('idle-clock-reversal', 'idle-duration-overflow') else 0 if case == 'idle-immediate' else 1000000
         assert values == [1, 0, 1, duration], (case, values)
         state['owner_counters'] = values
     elif case == 'close-performance-busy':
-        assert u.reg_read(UC_ARM64_REG_PC) == 0x80000000
+        assert u.reg_read(UC_ARM64_REG_PC) == SCRATCH
         assert u.reg_read(UC_ARM64_REG_X0) == 0 and not state['waits']
     elif direct_case:
-        assert u.reg_read(UC_ARM64_REG_PC) == 0x80000000, (case, 'execution budget')
+        assert u.reg_read(UC_ARM64_REG_PC) == SCRATCH, (case, 'execution budget')
         assert state['waits'] == [12345], state
         assert state['index'] == 2, 'direct waiter cleanup used an application-owned index'
         # A refused deadline wait is a fault: no retry can succeed.
@@ -328,13 +326,13 @@ def run(image_path, case):
             assert get(field(fast, 'pvr_compute_fast', 'pending'), 4) == 1
             assert get(field(queue, 'pvr_compute_queue', 'client_owed'), 4) == 1
     elif case == 'client-notify-phase':
-        assert u.reg_read(UC_ARM64_REG_PC) == 0x80000000, (case, 'execution budget')
+        assert u.reg_read(UC_ARM64_REG_PC) == SCRATCH, (case, 'execution budget')
         published = get(field(service, 'pvr_gpu_service', 'event_phase'), 4)
         assert published == enums['PVR_GPU_SERVICE_READY'], ('client published the worker phase', published)
         assert get(field(service, 'pvr_gpu_service', 'event_sequence')) == 6
         assert get(field(client, 'pvr_gpu_service_client', 'event_gave'), 4) == 1 and state['notified'] == 1, state
     elif client_case:
-        assert u.reg_read(UC_ARM64_REG_PC) == 0x80000000, (case, 'execution budget')
+        assert u.reg_read(UC_ARM64_REG_PC) == SCRATCH, (case, 'execution budget')
         assert u.reg_read(UC_ARM64_REG_X0) == (1 if case == 'expiry' else 0)
         assert state['waits'] == ([] if case == 'before-arm' else [12345])
         assert get(field(client, 'pvr_gpu_service_client', 'event_waiting'), 4) == 0

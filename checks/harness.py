@@ -246,6 +246,29 @@ def artifact_refused(action, directory):
     assert snapshot() == before, 'Refused artifact creation changed its destination'
 
 
+def load_segments(elf):
+    """Return the virtual address, memory size and file bytes of every load segment."""
+    return [(int(segment['p_vaddr']), int(segment['p_memsz']), segment.data())
+            for segment in elf.iter_segments() if segment['p_type'] == 'PT_LOAD']
+
+
+def map_segments(machine, segments, extra=()):
+    """Map the ELF memory extents and any additional ranges the fixture models."""
+    ranges = [(address, size) for address, size, _ in segments] + list(extra)
+    pages = []
+    for low, high in sorted((address & ~0xfff, (address + size + 0xfff) & ~0xfff)
+                            for address, size in ranges if size):
+        if pages and low <= pages[-1][1]:
+            pages[-1][1] = max(high, pages[-1][1])
+        else:
+            pages.append([low, high])
+    for low, high in pages:
+        machine.mem_map(low, high - low)
+    for address, _, data in segments:
+        if data:
+            machine.mem_write(address, data)
+
+
 class Image:
     """Loadable segments, symbols, functions and structure layouts of an ELF image.
 
@@ -265,7 +288,8 @@ class Image:
             e = ELFFile(f)
             dwarf = e.get_dwarf_info()
             expressions = DWARFExprParser(dwarf.structs)
-            self.parts = [(int(p['p_vaddr']), p.data()) for p in e.iter_segments() if p['p_type'] == 'PT_LOAD']
+            self.segments = load_segments(e)
+            self.parts = [(address, data) for address, _, data in self.segments]
             self.symbols = {}
             self.functions = {}
             self.variables = {}

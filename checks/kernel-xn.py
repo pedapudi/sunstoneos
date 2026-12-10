@@ -60,9 +60,7 @@ class Image:
     def __init__(self, path):
         with open(path, 'rb') as f:
             elf = ELFFile(f)
-            # The application image area's bytes are left out: the table builder reads only its symbols.
-            self.parts = [(int(p['p_vaddr']), p.data()) for p in elf.iter_segments()
-                          if p['p_type'] == 'PT_LOAD' and not APP_AREA[0] <= p['p_vaddr'] < APP_AREA[1]]
+            self.segments = harness.load_segments(elf)
             self.symbols = {}
             for s in elf.get_section_by_name('.symtab').iter_symbols():
                 self.symbols.setdefault(s.name, set()).add(int(s['st_value']))

@@ -54,10 +54,8 @@ class Model:
     def __init__(self, image, variant='normal'):
         self.image, self.variant = image, variant
         self.u = harness.machine()
-        self.u.mem_map(0x40000000, 0x10000000)
-        self.u.mem_map(ALIAS, 0x6000)
-        for address, data in image.parts:
-            self.u.mem_write(address, data)
+        # The fixture also models the low DRAM backing and the writable table aliases.
+        harness.map_segments(self.u, image.segments, extra=((0x40000000, 0x10000000), (ALIAS, 0x6000)))
         self.root = image.address('a733_cached_el1_l1')
         self.slot1 = image.address('a733_cached_el1_l2')
         self.ledger = image.address('ledger', unit='apps/os/large.c')

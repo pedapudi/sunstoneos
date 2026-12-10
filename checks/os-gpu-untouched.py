@@ -12,8 +12,10 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
-from harness import machine as harness_machine, Image, save, refused, skip_crumbs, seal_lifetime
+from harness import machine as harness_machine, Image, save, refused, skip_crumbs, seal_lifetime, map_segments
 ROOT=Path(__file__).resolve().parents[1]
+SCRATCH = 0x50000000
+
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--image',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--case',action='append');p.add_argument('--session',type=Path)
 a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False)
@@ -70,9 +72,8 @@ if a.case:
 epoch,generation=struct.unpack_from('<2Q',a.session.read_bytes(),24) if a.session else (11,12)
 rows=[]
 for name,fail_step,mutation in cases:
- u=harness_machine();u.mem_map(0x41000000,0x1200000);u.mem_map(0x80000000,0x20000)
- for address,data in im.parts:
-  if data:u.mem_write(address,data)
+ u=harness_machine()
+ map_segments(u, im.segments, extra=((SCRATCH, 0x20000),))
  skip_crumbs(u,im);seal_lifetime(u,im)
  def put(address,value,n=4):u.mem_write(address,int(value).to_bytes(n,'little'))
  def get(address,n=4):return int.from_bytes(u.mem_read(address,n),'little')
@@ -80,7 +81,7 @@ for name,fail_step,mutation in cases:
  gpu=im.address('gpu','/apps/os/gpu.c');power=field(gpu,'gpu_private','power');backend=field(gpu,'gpu_private','backend');service=field(gpu,'gpu_private','service')
  session=field(gpu,'gpu_private','session');component=field(session,'a733_gpu_queue','component');pmic=field(power,'a733_gpu_platform','pmic')
  controller=field(power,'a733_gpu_platform','power');row=field(controller,'a733_gpu_power','row')
- board=im.address('board');bs=field(board,'board_application','session');os=0x80002000
+ board=im.address('board');bs=field(board,'board_application','session');os=SCRATCH + 0x2000
  # Modeled current board metadata; no evidence file or physical authority.
  sf(bs,'a733_board_session','deadline_us',60000000,8);sf(bs,'a733_board_session','epoch',epoch,8);sf(bs,'a733_board_session','generation',generation,8)
  put(im.address('os_gpu_client_task','/apps/os/gpu.c'),0x1234,8)
@@ -126,8 +127,8 @@ for name,fail_step,mutation in cases:
    ret(field(field(gpu,'gpu_private','firmware'),'a733_gpu_reserved','config') if stage==9 else component if stage==10 else enums['A733_PMIC_READY'] if stage==6 else 1)
  u.hook_add(UC_HOOK_CODE,hook)
  def call(fn,arg=0,arg1=0,arg2=0):
-  u.reg_write(UC_ARM64_REG_SP,0x8001f000);u.reg_write(UC_ARM64_REG_LR,0x80000000);u.reg_write(UC_ARM64_REG_X0,arg);u.reg_write(UC_ARM64_REG_X1,arg1);u.reg_write(UC_ARM64_REG_X2,arg2)
-  u.emu_start(im.address(fn,'apps/os/thermal.c' if fn=='record_reading' else None),0x80000000,count=2000000);assert u.reg_read(UC_ARM64_REG_PC)==0x80000000,fn
+  u.reg_write(UC_ARM64_REG_SP,SCRATCH + 0x1f000);u.reg_write(UC_ARM64_REG_LR,SCRATCH);u.reg_write(UC_ARM64_REG_X0,arg);u.reg_write(UC_ARM64_REG_X1,arg1);u.reg_write(UC_ARM64_REG_X2,arg2)
+  u.emu_start(im.address(fn,'apps/os/thermal.c' if fn=='record_reading' else None),SCRATCH,count=2000000);assert u.reg_read(UC_ARM64_REG_PC)==SCRATCH,fn
   return u.reg_read(UC_ARM64_REG_X0)
  client_size=sizes['pvr_gpu_service_client']
  # Constructor ownership and refusal branches execute with the actual image.
@@ -230,16 +231,16 @@ for name,fail_step,mutation in cases:
   (a.output/(name+'-report.bin')).write_bytes(raw)
   result_address=im.address('ss_result_record')
   if fail_step==0:
-   text=b'MODEL ONLY CPU return with GPU never opened\n';u.mem_write(0x80001000,text)
+   text=b'MODEL ONLY CPU return with GPU never opened\n';u.mem_write(SCRATCH + 0x1000,text)
    # ss_finish's record is the one admission published (os_result_memory, apps/os/application.c), here in scratch.
-   result_address=0x80010000
+   result_address=SCRATCH + 0x10000
    put(im.address('published','/apps/os/application.c'),result_address,8)
    put(im.address('published_capacity','/apps/os/application.c'),len(text),8)
    fixed=im.address('ss_result_record');sf(fixed,'ss_result','magic',0x31544c5553455241,8);sf(fixed,'ss_result','status',3,8)
    sf(result_address,'ss_result','magic',0x31544c5553455241,8)
    sf(result_address,'ss_result','status',1,8)
    sf(result_address,'ss_result','payload_bytes',len(text),8)
-   call('os_cpu_return_begin',0x80001000,len(text))
+   call('os_cpu_return_begin',SCRATCH + 0x1000,len(text))
   else:
    assert get(field(result_address,'ss_result','magic'),8)==0x31544c5553455241
    assert get(field(result_address,'ss_result','status'),8)==2
