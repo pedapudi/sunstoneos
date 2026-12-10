@@ -47,7 +47,8 @@ def failures(result):
                   result['close_us'] <= CLOSE_US) else ['The board did not complete the fragmented UDP exchange in budget.']
 
 
-def serve(sock, token, wait, *, require_fragmentation=True):
+def serve(sock, token, wait, progress, *, require_fragmentation=True):
+    progress['stage'] = 'request'
     request = payload(token, 0, PAYLOAD_BYTES)
     until = time.monotonic() + wait
     while (remaining := until - time.monotonic()) > 0:
@@ -60,24 +61,28 @@ def serve(sock, token, wait, *, require_fragmentation=True):
             break
     else:
         raise TimeoutError('No board datagram arrived before the peer deadline.')
+    progress.update(stage='route', board_to_peer_bytes=len(data))
     sock.connect(board)
     mtu = sock.getsockopt(socket.IPPROTO_IP, IP_MTU)
+    progress['peer_mtu'] = mtu
     if require_fragmentation and mtu >= PAYLOAD_BYTES + 20 + 8:
         raise ValueError('The peer route MTU does not require IPv4 fragmentation.')
+    progress['stage'] = 'reply'
     sock.settimeout(EXCHANGE_US / 1_000_000)
     start = time.monotonic_ns()
+    progress['peer_processing_us'] = (start - received) / 1000
     sent = sock.send(payload(token, 1, PAYLOAD_BYTES))
     if sent != PAYLOAD_BYTES:
         raise ValueError('Linux did not send the complete reply datagram.')
+    progress.update(stage='acknowledgment', peer_to_board_bytes=sent)
     ack = sock.recv(TOKEN_BYTES + 1)
     ack_at = time.monotonic_ns()
     if ack != payload(token, 2, TOKEN_BYTES):
         raise ValueError('Board acknowledgment differs from its expected payload.')
+    progress.update(stage='confirmation', peer_reply_to_ack_us=(ack_at - start) / 1000)
     if sock.send(payload(token, 3, TOKEN_BYTES)) != TOKEN_BYTES:
         raise ValueError('Linux did not send the complete confirmation.')
-    return {'status': 'passed', 'board_to_peer_bytes': len(data), 'peer_to_board_bytes': sent,
-            'peer_mtu': mtu, 'peer_processing_us': (start - received) / 1000,
-            'peer_reply_to_ack_us': (ack_at - start) / 1000}
+    progress.update(status='passed', stage='complete')
 
 
 def main():
@@ -104,17 +109,18 @@ def main():
     source = args.input.read_bytes()
     if len(source) != INPUT_BYTES:
         parser.error('Invalid peer input length.')
+    result = {'status': 'failed', 'stage': 'bind'}
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.setsockopt(socket.IPPROTO_IP, IP_MTU_DISCOVER, IP_PMTUDISC_DONT)
             sock.bind((socket.inet_ntop(socket.AF_INET, source[:4]), PEER_PORT))
-            result = serve(sock, source[4:], args.wait)
+            serve(sock, source[4:], args.wait, result)
     except TimeoutError:
-        result = {'status': 'failed', 'error': 'A peer receive timed out.'}
+        result['error'] = 'A peer receive timed out.'
     except OSError as error:
-        result = {'status': 'failed', 'error': 'Peer socket operation failed.', 'errno': error.errno}
+        result.update(error='Peer socket operation failed.', errno=error.errno)
     except ValueError as error:
-        result = {'status': 'failed', 'error': str(error)}
+        result['error'] = str(error)
     args.out.write_text(json.dumps(result, indent=2) + '\n')
     return result['status'] != 'passed'
 

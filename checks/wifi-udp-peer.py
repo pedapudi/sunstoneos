@@ -3,6 +3,7 @@
 import importlib.util
 from pathlib import Path
 import socket
+from unittest import mock
 from concurrent.futures import ThreadPoolExecutor
 
 GATE_RUNS = [[]]
@@ -23,16 +24,35 @@ def main():
         server.bind(('localhost', 0))
         board.settimeout(2)
         board.connect(server.getsockname())
-        running = pool.submit(PEER.serve, server, token, 2, require_fragmentation=False)
+        result = {}
+        running = pool.submit(PEER.serve, server, token, 2, result, require_fragmentation=False)
         board.send(bytes(2048))
         board.send(request)
         assert board.recv(2049) == PEER.payload(token, 1, 2048)
         board.send(PEER.payload(token, 2, 8))
         assert board.recv(9) == PEER.payload(token, 3, 8)
-        result = running.result(2)
+        running.result(2)
         assert result['status'] == 'passed'
+        assert result['stage'] == 'complete'
         assert result['board_to_peer_bytes'] == result['peer_to_board_bytes'] == 2048
         assert result['peer_reply_to_ack_us'] > 0
+    # Linux queued the reply but the board did not acknowledge it. Preserve
+    # the completed stages and route MTU for diagnosis.
+    sock = mock.Mock()
+    sock.recvfrom.return_value = (request, object())
+    sock.getsockopt.return_value = 1500
+    sock.send.return_value = 2048
+    sock.recv.side_effect = TimeoutError
+    progress = {}
+    try:
+        PEER.serve(sock, token, 2, progress)
+    except TimeoutError:
+        assert progress['stage'] == 'acknowledgment'
+        assert progress['board_to_peer_bytes'] == progress['peer_to_board_bytes'] == 2048
+        assert progress['peer_mtu'] == 1500
+    else:
+        raise AssertionError('The missing acknowledgment should time out.')
+
     valid = PEER.RESULT.pack(0, 2048, 2048, 0, 240, 2400, 240)
     assert PEER.decode(valid)['exchange_us'] == 100
     assert not PEER.failures(PEER.decode(valid))
