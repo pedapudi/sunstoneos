@@ -152,7 +152,10 @@ function(add_sunstone_image target)
   endif()
   list(APPEND inputs ${app_inputs} "${SUNSTONE_SOURCE_ROOT}/apps/os/image-tables.c"
     "${SUNSTONE_SOURCE_ROOT}/cmake/sunstone-application.cmake"
-    "${SUNSTONE_SOURCE_ROOT}/cmake/sunstone-image.cmake")
+    "${SUNSTONE_SOURCE_ROOT}/cmake/sunstone-image.cmake"
+    "${SUNSTONE_SOURCE_ROOT}/apps/os/passive-idle-stack.S"
+    "${SUNSTONE_SOURCE_ROOT}/tools/os-passive-idle-stack.py"
+    "${SUNSTONE_SOURCE_ROOT}/tools/task-stack-depth.py")
   list(REMOVE_DUPLICATES inputs)
   set(identity "sunstone-image-1;${name};${IMAGE_LIFETIME};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}")
   set(identity_text "sunstone-image-1;${name};${IMAGE_LIFETIME};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}")
@@ -182,6 +185,17 @@ function(add_sunstone_image target)
   file(WRITE "${output}/${target}-build-id.c" "const unsigned char a733_smp_build_id[32]={${id_bytes}};\n")
   file(WRITE "${output}/build-id.txt" "${build_id}\n")
   target_sources(${target} PRIVATE "${output}/${target}-build-id.c")
+  get_filename_component(cache_root "${SUNSTONE_SOURCE_CACHE}/.." ABSOLUTE)
+  find_program(SUNSTONE_STACK_PYTHON NAMES python3 HINTS "${cache_root}/venv/bin" REQUIRED)
+  set(stack_size_tool "${SUNSTONE_SOURCE_ROOT}/tools/os-passive-idle-stack.py")
+  set(stack_graph_tool "${SUNSTONE_SOURCE_ROOT}/tools/task-stack-depth.py")
+  target_sources(${target} PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/passive-idle-stack.S")
+  set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${stack_size_tool}" "${stack_graph_tool}")
+  add_custom_command(TARGET ${target} POST_BUILD
+    COMMAND "${SUNSTONE_STACK_PYTHON}" -B "${stack_size_tool}"
+      "$<TARGET_FILE:${target}>" --report "${output}/passive-idle-stack.json"
+    BYPRODUCTS "${output}/passive-idle-stack.json"
+    VERBATIM)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${inputs})
   set(symbol_arguments)
   # The report of which objects call the strict and which the unaligned memory routines (cmake/codegen-align.cmake).
