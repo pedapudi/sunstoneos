@@ -15,13 +15,12 @@ static void init_dma(const char *which)
     reg[0]=0x01100040;reg[1]=(1u<<24)|(1u<<8)|3;reg[4]=(0x20u<<16)|1|4|8;reg[5]=0x2000;reg[6]=0x1000;
     if(segments){
         reg[1]=(112u<<24)|(1u<<8)|3;
-        if(strcmp(which,"event-segments-refused"))reg[2]=1u<<4;
+        if(strcmp(which,"event-segments-align"))reg[2]=1u<<4;
     }
     if(!strcmp(which,"six-records"))reg[1]=(1u<<24)|(1u<<8)|A733_XHCI_DEVICES;
     reg[0x80/4]=0x02000002;reg[0x84/4]=0x20425355;reg[0x88/4]=0x101;reg[0x44/4]=1;reg[0x48/4]=1;
     const struct a733_xhci_ops ops={cn,current,live,rd,wr,wr64,barrier,outside,notice};
     assert(a733_xhci_init(&x,&ops,&pool,&pool,lease,7,now+10000000,now+100000000));
-    if(!strcmp(which,"event-segments-refused")){retained();return;}
     if(!strcmp(which,"full-speed"))model_speed=1;
     UNTIL(portsc_reads&&(portsc&BIT(9)));step();attach(1);enumerate(1);
 }
@@ -270,11 +269,30 @@ static void event_segments(void)
     assert(saw_second);
     puts("PASS xHCI event segments across 64 KiB with the matching dequeue segment index");
 }
+static void port_event_lag(void)
+{
+    const unsigned before=notice_count,old_index=x.event_index;
+    /* Hardware exposes CSC before the matching ring entry is visible. */
+    portsc=(portsc&~(1u|2u|(15u<<10)))|BIT(17);
+    UNTIL(notice_count>before);
+    assert((portsc&BIT(17))&&x.event_index==old_index);
+    assert(notice_count==before+1&&notices[before].kind==A733_XHCI_REMOVE);
+    event(34,UINT64_C(1)<<24,1,0,0,0);
+    UNTIL(!(portsc&BIT(17)));
+    assert(x.event_index!=old_index&&notice_count==before+1);
+    assert((get64(&reg[0x1038/4])&~UINT64_C(15))==x.event_pa+16*x.event_index);
+    puts("PASS early disconnect removal preserves the port latch until event retirement");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2);init_dma(argv[1]);
     if(!strcmp(argv[1],"event-segments"))event_segments();
-    else if(!strcmp(argv[1],"event-segments-refused"))assert(x.failed&&!x.publication);
+    else if(!strcmp(argv[1],"event-segments-align")){
+        assert(x.event_segments==1&&reg[0x1028/4]==1&&!(x.event_pa&65535));
+        assert(x.event_trbs>256&&get32(x.erst+8)==x.event_trbs);
+        puts("PASS xHCI event ring relocates a sole segment to a 64 KiB boundary");
+    }
+    else if(!strcmp(argv[1],"port-event-lag"))port_event_lag();
     else if(!strcmp(argv[1],"address-reuse"))address_reuse();
     else if(!strcmp(argv[1],"irq-dma"))irq_dma();
     else if(!strcmp(argv[1],"legacy-iso"))legacy_iso();

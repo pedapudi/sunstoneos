@@ -43,8 +43,9 @@ DEVICE-owned during operation and is never returned to the allocator.
 The controller programs the event segment from the maximum outstanding
 endpoint requests admitted by the reported slot count and the image, the
 queued isochronous descriptors and one active command. It accounts for a
-port change before and after acknowledgment, an isochronous overrun, a Stop
-Endpoint completion that races an event, and the free dequeue entry. The host
+port change per root port, an isochronous overrun, a Stop Endpoint completion
+that races an event, and the free dequeue entry. The owner acknowledges a root
+port only after publishing the dequeue of its event (xHCI 1.2 section 4.19.2). The host
 splits contiguous backing at 64 KiB boundaries, programs up to the controller's
 reported ERST limit, and publishes the dequeue segment index. The [xHCI 1.2 specification, sections 4.9.4,
 4.19.2 and table 6-95](https://www.intel.ie/content/dam/www/public/us/en/documents/technical-specifications/extensible-host-controler-interface-usb-xhci.pdf#page=515)

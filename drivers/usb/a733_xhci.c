@@ -67,6 +67,7 @@ enum { C_ENABLE=9,C_DISABLE=10,C_ADDRESS=11,C_CONFIGURE=12,C_EVALUATE=13,C_RESET
 #define DETACH_US 5000000u /* Teardown bound; pinned Linux XHCI_CMD_DEFAULT_TIMEOUT. */
 #define COMMAND_US 5000000u /* Command ring bound; pinned Linux XHCI_CMD_DEFAULT_TIMEOUT. */
 #define ISOCH_US 100000u /* Bound between isochronous ring events while TDs are on the ring. */
+#define PORT_CHANGES UINT32_C(0xfe0000)
 #define PRESERVE (UINT32_C(0xe000000)|UINT32_C(0xc000)|BIT(9)|UINT32_C(0x1e0)) /* PORTSC RWS fields. */
 enum { T_NORMAL=1,T_SETUP=2,T_DATA=3,T_STATUS=4,T_ADDRESS_STATUS=5 };
 enum { CONTROL_IDLE,CONTROL_SETUP,CONTROL_DATA,CONTROL_STATUS };
@@ -238,6 +239,17 @@ static void pages(struct a733_xhci *x,unsigned j)
 static int event_layout(struct a733_xhci *x,unsigned trbs)
 {
     const unsigned trb_bytes=sizeof(*x->events);
+    unsigned capacity=EVENT_BYTES/trb_bytes;
+#if SUNSTONE_USB_HOST_GENERIC
+    /* A controller with one ERST entry can still consume a ring of up to
+     * 4096 TRBs when the ring starts at the next 64 KiB boundary. */
+    const unsigned room=(unsigned)(65536-(x->event_pa&65535))/trb_bytes;
+    if(x->erst_max==1&&trbs>room){
+        if(trbs>65536/trb_bytes||room>capacity)return 0;
+        x->events+=room;x->event_pa+=room*trb_bytes;
+        capacity-=room;
+    }
+#endif
     unsigned filled=0;
     while(filled<trbs){
         const uint64_t address=x->event_pa+(uint64_t)filled*trb_bytes;
@@ -246,7 +258,7 @@ static int event_layout(struct a733_xhci *x,unsigned trbs)
         if(count>room)count=room;
         if(count<16)count=16;
         unsigned segment=x->event_segments;
-        if(segment==64/16||segment==x->erst_max||count>room||filled+count>EVENT_BYTES/trb_bytes)return 0;
+        if(segment==64/16||segment==x->erst_max||count>room||filled+count>capacity)return 0;
         uint8_t *entry=x->erst+16*segment;
         put64(entry,address);put32(entry+8,count);
         ++x->event_segments;filled+=count;
@@ -273,12 +285,12 @@ static int layout(struct a733_xhci *x)
     /* One completion per admitted endpoint, one active command and one
      * extra Force Stopped Event if that command races a normal IOC. An
      * isochronous endpoint can retire all its submitted TDs and post an
-     * overrun. Reserve the free dequeue entry and room for a root port to
-     * report a change before and after the software acknowledgment. */
+     * overrun. A root port cannot post another change until its existing
+     * event is retired and its PORTSC change bits are acknowledged. */
     unsigned slots=x->cap_slots<A733_XHCI_DEVICES?x->cap_slots:A733_XHCI_DEVICES;
     unsigned endpoints=slots*A733_XHCI_ENDPOINTS;
     if(endpoints>A733_XHCI_DMA_ENDPOINTS)endpoints=A733_XHCI_DMA_ENDPOINTS;
-    if(!event_layout(x,endpoints+2*x->cap_ports+A733_XHCI_ISOCH_MAX_TDS+3))return 0;
+    if(!event_layout(x,endpoints+x->cap_ports+A733_XHCI_ISOCH_MAX_TDS+3))return 0;
     if(x->scratchpads){put64(x->dcbaa,x->erst_pa+64);for(unsigned i=0;i<x->scratchpads;++i)put64(x->scratch+8*i,base+SCRATCH_BASE+4096*i);}
     x->command_cycle=x->event_cycle=1;
     /* Fixed pages avoid cached aliases and keep every DMA pointer stable. */
@@ -857,6 +869,7 @@ static int command_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
     }
     return 0;
 }
+static int port(struct a733_xhci *x,int change_event);
 static int event_step(struct a733_xhci *x)
 {
     if(!barrier(x))return -1;
@@ -872,18 +885,28 @@ static int event_step(struct a733_xhci *x)
     if(type==32)return transfer_event(x,&event)?1:-1;
     if(type==33)return command_event(x,&event)?1:-1;
     if(type==34){
-        unsigned port=event.parameter_lo>>24;if((event.status>>24)!=1)return -1;
-        if(port==x->usb2_port)return 1;
-        if((x->require_ss||x->companion_root)&&port==x->usb2_companion_port){
-            uint32_t v,off=x->operational+0x400+(port-1)*16;
-            if(!rd(x,off,&v)||(v&BIT(3)))return -1;
-            return wr(x,off,(v&(0xe00c200u|0x1e0u))|(v&0xfe0000u))?1:-1;
+        const unsigned id=event.parameter_lo>>24;
+        if((event.status>>24)!=1||!id||id>x->cap_ports||
+           (id!=x->usb2_port&&(!(x->require_ss||x->companion_root)||id!=x->usb2_companion_port)))return -1;
+        uint32_t v,off=x->operational+0x400+(id-1)*16;
+        if(id==x->usb2_port&&!x->stop_phase){
+            if(!port(x,1))return -1;
+            v=x->last_portsc;
+        }else if(!rd(x,off,&v)||(v&BIT(3)))return -1;
+        if(v&PORT_CHANGES){
+            /* xHCI 1.2 section 4.19.2: PORTSC can change before its event
+             * arrives. Publish the dequeued event before rearming this port. */
+            if(x->irq_mode){
+                if(!wr64(x,x->runtime+0x38,event_dequeue(x,0)))return -1;
+                x->irq_events=0;x->irq_asserted=1;
+            }
+            if(!wr(x,off,(v&PRESERVE)|(v&PORT_CHANGES)))return -1;
         }
-        return -1;
+        return 1;
     }
     return -1;
 }
-static int port(struct a733_xhci *x)
+static int port(struct a733_xhci *x,int change_event)
 {
     struct a733_xhci_device *d=&x->devices[0];
     uint32_t v,offset=x->operational+0x400+(x->usb2_port-1)*16;
@@ -898,14 +921,15 @@ static int port(struct a733_xhci *x)
         if(!x->announced){x->connected=0;return 1;}
         /* Only a reported connect-status change starts an orderly detach; a
          * lost CCS without CSC is uncertain. Children are torn down first. */
-        if(!(v&BIT(17))||!wr(x,offset,(v&PRESERVE)|(v&UINT32_C(0xfe0000))))return 0;
+        if(!(v&BIT(17)))return 0;
         x->connected=0;x->detaching=1;x->removed=1;
         for(unsigned j=0;j<A733_XHCI_DEVICES;++j)if(x->devices[j].port_ready&&!x->devices[j].detach)detach(x,&x->devices[j]);
         notify(x,A733_XHCI_REMOVE,d->address,0,0,0);return 1;
     }
     x->connected=1;
-    /* Preserve only RWS fields; writing back PED would disable the port. */
-    if((v&UINT32_C(0xfe0000))&&!wr(x,offset,(v&PRESERVE)|(v&UINT32_C(0xfe0000))))return 0;
+    /* Wait for the event to retire the initial CSC before announcing it,
+     * so a later poll cannot mistake that same CSC for a disconnect. */
+    if(!x->announced&&(v&BIT(17))&&!change_event)return 1;
     if(x->require_ss){
         unsigned speed=(v>>10)&15;uint32_t pmsc;
         if(!rd(x,offset+4,&pmsc)||(pmsc&0xffff))return 0;
@@ -1043,7 +1067,7 @@ int a733_xhci_work_pending(const struct a733_xhci *x)
          * the port already shows, need no hardware event: without these the owner slept until its lifetime
          * deadline with the port torn down (entry 1796806319758883979-5cd2eb7e). */
         if(x->detaching){for(unsigned j=0;j<A733_XHCI_DEVICES;++j)if(x->devices[j].detach)return 0;return 1;}
-        if(!x->announced&&(x->last_portsc&1))return 1;
+        if(!x->announced&&(x->last_portsc&(1|BIT(17)))==1)return 1;
         for(unsigned j=0;j<A733_XHCI_DEVICES;++j){
             const struct a733_xhci_device *d=&x->devices[j];
             if(d->detach)continue;
@@ -1148,7 +1172,7 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
         }
         x->phase=P_ACTIVE;break;
     case P_ACTIVE:
-        if(!rd(x,x->operational+4,&v)||(v&(1|BIT(2)|BIT(11)|BIT(12)))||!port(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
+        if(!rd(x,x->operational+4,&v)||(v&(1|BIT(2)|BIT(11)|BIT(12)))||!port(x,0)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if(x->failed){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         if(!x->irq_mode||x->irq_service){int e=event_step(x);if(e<0){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(e>0)break;}
         if(isoch_expired(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
