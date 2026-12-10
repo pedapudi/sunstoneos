@@ -180,9 +180,11 @@ extern const size_t ssh_builtin_count;
 /* Channel input and output for the SFTP server: bytes taken from the input ring, and bytes sent as channel data. */
 size_t ssh_chan_read(struct ssh_chan *ch, uint8_t *out, size_t n);
 size_t ssh_chan_write(struct ssh_chan *ch, const uint8_t *data, size_t n, bool err);
+#ifndef SSH_NO_FILE_PROVIDER
 bool ssh_sftp_start(struct ssh_chan *ch);
 bool ssh_sftp_poll(struct ssh_chan *ch);
 void ssh_sftp_free(struct ssh_chan *ch);
+#endif
 
 /* ML-KEM-768 (ssh_mlkem.c): the encapsulation of the hybrid key exchange. False when the public key fails FIPS 203's
  * modulus check. */

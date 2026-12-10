@@ -2,6 +2,12 @@
  * an exec request (docs/designs/ssh.md 7, 8). */
 #include "ssh_internal.h"
 
+#ifdef SSH_NO_FILE_PROVIDER
+/* No channel in this composition can enter file transfer mode. */
+static inline bool ssh_sftp_start(struct ssh_chan *ch) { (void)ch; return false; }
+static inline bool ssh_sftp_poll(struct ssh_chan *ch) { (void)ch; return false; }
+static inline void ssh_sftp_free(struct ssh_chan *ch) { (void)ch; }
+#endif
 
 #define DATA_HEADER 9u          /* type, recipient channel, string length */
 #define EXT_HEADER 13u          /* the same with the data type code */

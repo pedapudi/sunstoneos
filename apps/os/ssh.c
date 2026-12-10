@@ -162,6 +162,10 @@ static int authorized_keys(void *ctx,const uint8_t **data,size_t *bytes)
     return 1;
 }
 
+static const struct ssh_env os_ssh_environment = {
+    .alloc = zalloc, .release = release, .entropy = entropy, .authorized_keys = authorized_keys,
+};
+
 /* Timer jitter: the counter's increments across a fixed memory walk, 512 times, hashed. Its entropy is not assessed
  * (SP 800-90B), so the design credits it with none; it is mixed in so that a TRNG fault alone does not make the
  * generator's state predictable. */
@@ -515,7 +519,6 @@ static void task(void *unused)
     while(!done(&ssh.entropy))(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
     ssh.entropy_busy=false;
     if(ssh.entropy.result!=1||!seed_first())for(;;)(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
-    const struct ssh_env env={.alloc=zalloc,.release=release,.entropy=entropy,.authorized_keys=authorized_keys};
     /* The engine's table: the application's commands first, so a name there replaces any other, then the service's. */
     const size_t count=ssh.app_count+SSH_COMMAND_COUNT;
     ssh.table=count?zalloc(NULL,count*sizeof *ssh.table):NULL;
@@ -524,7 +527,7 @@ static void task(void *unused)
         ssh.table[i]=(struct ssh_command){ssh.app[i].name,ssh.app[i].help,app_step,(void *)(uintptr_t)i,app_stop};
     for(size_t i=0;i<SSH_COMMAND_COUNT;++i)ssh.table[ssh.app_count+i]=SSH_COMMANDS[i];
     const struct ssh_config config={.commands=ssh.table,.command_count=count};
-    ssh.server=ssh_server_create(&env,&config);
+    ssh.server=ssh_server_create(&os_ssh_environment,&config);
     ssh.listen=(struct sunstone_net_call){.port=ssh.request.port?ssh.request.port:22u,.backlog=SSH_BACKLOG,
         .ring_bytes=SSH_RING_BYTES};
     if(ssh.server)post(&ssh.listen,SUNSTONE_NET_CALL_LISTEN);
