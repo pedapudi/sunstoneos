@@ -43,7 +43,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-25 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+26 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -72,4 +72,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796904924722117037-595a496e` | 2026-12-10 | 3-3 | `21111039a787` | returned | passed | run_total 31.175 s, launch_s 15.77 s, connect_ms 67.1 ms, find_ms 119.9 ms, read_ms 100.3 ms, close_ms 48.6 ms, interval_ms 50 ms, latency 0, supervision_ms 3000 ms, value_match 1, disconnect_reason 22, frames_in 4, frames_out 4, frames_dropped 0, att_served 2, target_reports 10, le_reports 108, le_distinct 20, le_adv_ind 92, le_adv_nonconn_ind 16, le_multi_type_responders 0, normal_return 1 |
 | `1796918557860911347-7d253014` | 2026-12-10 | 3-1 | `e5e6a586dba3` | returned | failed | run_total 20.693 s, host_buffer_size_a_status 17, host_buffer_size_b_status 17, host_buffer_size_c_status 17, normal_return 1 |
 | `1796919001405714410-6eddf6f0` | 2026-12-10 | 3-1 | `730f9b1aa28f` | returned | passed | run_total 22.878 s, connect_ms 217.7 ms, discover_ms 548.9 ms, read_ms 200.8 ms, write_ms 99.2 ms, subscribe_ms 100 ms, notify_ms 1307.5 ms, close_ms 49.2 ms, interval_ms 50 ms, att_mtu 247, characteristics 3, descriptors 1, read_length 300, read_match 1, notifications_received 65, notifications_dropped 35, dropped_reported 35, notifications_in_order 65, content_ok 65, events_max 64, frames_dropped 0, frames_in 80, frames_out 15, disconnect_reason 22, peer_writes_matching 1, normal_return 1 |
+| `1796933763101959819-cbfcfdbf` | 2026-12-10 | 3-1 | `c41ffe44b2aa` | returned | failed | run_total 20.997 s, bluetooth_ready 1.16835e+07 us, advertising_start 36 us, connections 0 |
 <!-- evidence-table:end -->
