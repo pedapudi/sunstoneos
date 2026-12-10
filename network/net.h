@@ -109,6 +109,10 @@ void net_sock_close(struct net_sock *s);
 struct ss_shared *net_sock_shared(struct net_sock *s, uint8_t **tx, uint8_t **rx);
 struct stcp_conn *net_sock_tcp(struct net_sock *s);
 uint16_t net_sock_port(const struct net_sock *s);
+/* The application that sleeps on a socket, which env->wake_app identifies by it; NULL until set. Set in the task's
+ * context. A socket that net_tcp_accept returns has its listener's. */
+void net_sock_set_app(struct net_sock *s, void *app);
+void *net_sock_app(const struct net_sock *s);
 
 struct net_stats {
     uint64_t rx_frames, rx_batches, tx_frames, passes;

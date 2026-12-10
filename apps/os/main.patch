@@ -17,7 +17,7 @@
  #ifdef SUNSTONE_BOARD_USB2_IRQ
  #include "host_irq.h"
  #endif
-@@ -26,6 +36,12 @@
+@@ -26,6 +36,16 @@
  struct board_application board;
  struct board_provider providers;
  static struct board_radio radio;
@@ -27,6 +27,10 @@
 +extern void os_module_poll(void) __attribute__((weak));
 +extern uint64_t os_module_next_deadline(uint64_t) __attribute__((weak));
 +extern int os_headset_quiesce_pending(void) __attribute__((weak));
++/* The Bluetooth controller service (apps/os/bluetooth.c) is this module's other client; absent outside the radio station. */
++extern void os_bluetooth_poll(void) __attribute__((weak));
++extern uint64_t os_bluetooth_next_deadline(uint64_t) __attribute__((weak));
++extern int os_bluetooth_closed(void) __attribute__((weak));
  static struct board_radio_profile admitted_profile;
  #ifdef SUNSTONE_BOARD_SUPERVISED
  static struct board_radio_profile runtime_profile;
@@ -198,7 +202,7 @@
          if(!board_live(NULL)){
              (void)board_radio_external_failure(&radio);
              atomic_store_explicit(&board.radio_result,3,memory_order_release);
-@@ -181,34 +270,103 @@
+@@ -181,34 +270,109 @@
                  atomic_store_explicit(&board.radio_result,3,memory_order_release);
                  /* A failure that left nothing powered (a guard refusal, or a completed failure shutdown) is not a
                   * board failure: the session ends normally with the record. */
@@ -214,7 +218,9 @@
 +radio_return_wait:
 +        /* The same owner task serves the module's Bluetooth client when the session grants the headset. */
 +        if(os_module_poll&&os_granted(OS_GRANT_HEADSET))os_module_poll();
-+        if(parked&&(!os_headset_quiesce_pending||!os_headset_quiesce_pending()))PARK(board_radio_trail(&radio));
++        if(os_bluetooth_poll)os_bluetooth_poll();
++        if(parked&&(!os_headset_quiesce_pending||!os_headset_quiesce_pending())&&
++           (!os_bluetooth_closed||os_bluetooth_closed()))PARK(board_radio_trail(&radio));
 +        /* A failed radio stops reporting, so the resident watchdog resets the board; a guard refusal changed nothing and keeps reporting. */
 +        if(atomic_load_explicit(&board.radio_result,memory_order_acquire)!=3||a733_radio_platform_clean(&radio.platform))BOARD_PROGRESS(OS_SERVICE_RADIO);
 +#ifdef SUNSTONE_A733_RADIO_IRQ
@@ -223,6 +229,10 @@
 +            uint64_t module_until=os_module_next_deadline(until);
 +            if(!module_until)until=0;
 +            else if(module_until<until)until=module_until;
++        }
++        if(until&&os_bluetooth_next_deadline){
++            uint64_t bluetooth_until=os_bluetooth_next_deadline(until);
++            if(bluetooth_until<until)until=bluetooth_until;
 +        }
 +        int waited=until?board_radio_owner_wait(&radio,until):-1;
 +        if(waited<0){

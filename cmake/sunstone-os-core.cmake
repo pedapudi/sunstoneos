@@ -24,6 +24,11 @@ option(SUNSTONE_A733_OS_GPU_RECOVERY_TEST
   "Withhold one completion until the ordinary job deadline in a qualification image" OFF)
 set(SUNSTONE_A733_OS_GPU_BISECT "" CACHE STRING
   "GPU diagnostic limit: constructor, firmware, jobs:N or layer:K")
+# The render path beside the compute queue (include/gpu_render.h): two firmware pages and the replay code.
+option(SUNSTONE_GPU_RENDER "Link the GPU render path into the OS image" OFF)
+if(SUNSTONE_GPU_RENDER AND NOT SUNSTONE_A733_OS_GPU)
+  message(FATAL_ERROR "SUNSTONE_GPU_RENDER requires SUNSTONE_A733_OS_GPU")
+endif()
 option(SUNSTONE_GPU_FAST_TIMING "Capture optional GPU IRQ-entry counter timestamps" OFF)
 option(SUNSTONE_NPU_WAKE_TIMING "Capture the NPU interrupt entry and producer resume counters in the EL0 ring" OFF)
 option(SUNSTONE_ACCEL_PLL_WATCH "Read PLL_NPU around every PLL_GPU0 write and at the next NPU completion" OFF)
@@ -195,6 +200,9 @@ set(os_generated "${os_build}/boot.c" "${os_build}/continue-sealed.S" "${os_buil
 list(APPEND os_added apps/os/radio.c apps/os/wifi_credential.c drivers/net/a733_radio_events.c)
 if(SUNSTONE_A733_OS_RADIO_SCAN)
   list(APPEND os_added apps/os/radio_scan.c apps/os/ce_probe.c)
+  # The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).
+  # It is in every radio station image; a session that declares the bluetooth device starts it.
+  list(APPEND os_added apps/os/bluetooth.c drivers/bluetooth/bt_h4.c drivers/bluetooth/bt_hci.c drivers/bluetooth/bt_le.c)
   # The data stage's measurement peer (tools/lan_peer.py) is found by a UDP broadcast. Some access points drop
   # broadcasts between stations; a build for such a network names the peer's IPv4 address here, and each second ask
   # goes to it. Leave it empty in any build whose image is kept or shared: the address is the local network's.
@@ -349,13 +357,16 @@ if(SUNSTONE_A733_OS_GPU)
     drivers/gpu/a733_gpu_platform_native.c drivers/gpu/pvr_compute_mode.c drivers/gpu/pvr_compute_service.c
     drivers/gpu/pvr_compute_package.c drivers/gpu/pvr_compute_job.c drivers/gpu/pvr_compute_programs.c
     drivers/gpu/pvr_compute_context.c drivers/gpu/gpu_queue.c
-    drivers/gpu/pvr_compute_queue.c drivers/gpu/pvr_compute_fast.c runtime/gpu_call.S drivers/gpu/pvr_cccb.c drivers/gpu/pvr_gpu_vm.c
+    drivers/gpu/pvr_compute_queue.c runtime/gpu_call.S drivers/gpu/pvr_cccb.c drivers/gpu/pvr_gpu_vm.c
     drivers/gpu/pvr_render_target.c drivers/gpu/pvr_render_programs.c drivers/gpu/pvr_render_draw.c
     drivers/gpu/pvr_render_texture.c drivers/gpu/pvr_render_context.c drivers/gpu/pvr_render_job.c
     drivers/gpu/pvr_render_service.c drivers/gpu/pvr_gpu_service.c drivers/gpu/pvr_gpu_flush.c drivers/gpu/pvr_firmware.c
     drivers/gpu/pvr_mips.c drivers/gpu/pvr_fw_state.c drivers/gpu/pvr_ccb.c drivers/gpu/pvr_gpu_start.c
     drivers/gpu/pvr_gpu_control.c drivers/gpu/pvr_gpu_stop.c drivers/gpu/pvr_free_list.c
     drivers/gpu/pvr_gpu_events.c)
+  if(SUNSTONE_GPU_RENDER)
+    list(APPEND os_added platform/a733/gpu_render.c drivers/gpu/pvr_replay.c)
+  endif()
   # The GPU service's performance-mode hooks, which the OS performance service drives.
   list(APPEND os_added drivers/gpu/a733_gpu_performance.c drivers/gpu/pvr_gpu_clock.c)
   if(SUNSTONE_ACCEL_NSI_COUNTERS)
@@ -423,6 +434,7 @@ if(SUNSTONE_A733_HW_FACTS)
   endif()
   list(APPEND os_added platform/a733/hw_facts.c platform/a733/hw_facts_a733.c)
 endif()
+list(REMOVE_DUPLICATES os_added)
 list(TRANSFORM os_added PREPEND "${os_root}/")
 option(SUNSTONE_PMU_ACCOUNT "Enable per-core PMU counters with EL0 read access for region accounting (needs SUNSTONE_IRQ_COUNT)" OFF)
 option(SUNSTONE_PMU_RESULT "Prefix returning application results with main-core PMU activity counts" OFF)
@@ -485,7 +497,10 @@ foreach(service audio headset gpu npu radio video-core video-decode video-encode
     if(service STREQUAL "audio" AND source MATCHES "/(apps/os/audio\\.c|drivers/audio/|drivers/dma/|platform/a733/dma[^/]*)")
       set(selected TRUE)
     elseif(service STREQUAL "headset" AND source MATCHES "/(apps/os/headset\\.c|apps/bluetooth/|drivers/bluetooth/|drivers/uart/a733_uart_platform|bluetooth/|sbc/)")
-      set(selected TRUE)
+      # The radio station's Bluetooth controller service keeps the H4 transport and HCI worker in the core.
+      if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND source MATCHES "/drivers/bluetooth/bt_(h4|hci|le)\\.c$"))
+        set(selected TRUE)
+      endif()
     elseif(service STREQUAL "gpu" AND source MATCHES "/(apps/os/gpu\\.c|drivers/gpu/pvr_|drivers/gpu/a733_gpu_(power|platform|performance)|platform/a733/gpu_(reserved|mimus|compute_reserved|graphics_memory|memory|vm_memory|backend)|gpu-firmware\\.S)")
       set(selected TRUE)
     elseif(service STREQUAL "npu" AND source MATCHES "/(apps/os/npu[^/]*|drivers/npu/|platform/a733/npu_native\\.c|npu-models\\.c|npu_admitted_models\\.c)")
@@ -555,6 +570,22 @@ endif()
 add_library(sunstone-a733-os-sd OBJECT EXCLUDE_FROM_ALL "${os_root}/apps/os/large_sd.c")
 target_link_libraries(sunstone-a733-os-sd PRIVATE sunstone-os-settings)
 list(APPEND os_external_inputs "${os_root}/apps/os/large_sd.c")
+# The SSH service (apps/os/ssh.c) with its engine (network/ssh) and Monocypher's primitives, pinned in sources.lock.json
+# (python3 tools/fetch-sources.py monocypher). An image links it when its application lists sunstone-a733-os-ssh in
+# LIBRARIES; the definition puts its start entry in the image's tables (apps/os/os-services.h).
+set(os_monocypher "${SUNSTONE_SOURCE_CACHE}/monocypher-4.0.2/src")
+if(EXISTS "${os_monocypher}/monocypher.c")
+  set(os_ssh_sources apps/os/ssh.c network/ssh/ssh_transport.c network/ssh/ssh_auth.c network/ssh/ssh_channel.c
+    network/ssh/ssh_commands.c network/ssh/ssh_crypto.c network/ssh/ssh_sftp.c network/ssh/ssh_drbg.c)
+  list(TRANSFORM os_ssh_sources PREPEND "${os_root}/")
+  list(APPEND os_ssh_sources "${os_monocypher}/monocypher.c" "${os_monocypher}/optional/monocypher-ed25519.c")
+  add_library(sunstone-a733-os-ssh OBJECT EXCLUDE_FROM_ALL ${os_ssh_sources})
+  target_link_libraries(sunstone-a733-os-ssh PRIVATE sunstone-os-settings)
+  target_include_directories(sunstone-a733-os-ssh PRIVATE "${os_root}/network" "${os_root}/network/ssh"
+    "${os_monocypher}" "${os_monocypher}/optional")
+  target_compile_definitions(sunstone-a733-os-ssh PRIVATE SUNSTONE_A733_OS_SSH=1 INTERFACE SUNSTONE_A733_OS_SSH=1)
+  list(APPEND os_external_inputs ${os_ssh_sources})
+endif()
 add_library(sunstone-os-settings INTERFACE)
 foreach(property COMPILE_OPTIONS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_FEATURES LINK_OPTIONS LINK_LIBRARIES)
   get_target_property(value sunstone-a733-board ${property})
@@ -624,6 +655,9 @@ if(SUNSTONE_A733_OS_GPU)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_GPU=1 ${os_gpu_bisect_definitions})
   if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST)
     target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_GPU_RECOVERY_TEST=1)
+  endif()
+  if(SUNSTONE_GPU_RENDER)
+    target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_GPU_RENDER=1)
   endif()
   set_source_files_properties("${os_root}/drivers/gpu/a733_gpu_platform_native.c" TARGET_DIRECTORY sunstone-a733-os-core
     PROPERTIES COMPILE_OPTIONS "-iquote${os_root}/platform/a733")

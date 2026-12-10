@@ -2,6 +2,7 @@
  * in docs/radio-transport.md; no Linux driver code or allocation is used. */
 #define AIC8800_SITE_FILE 4u
 #include "aic8800_sdio_transport.h"
+#include "aic8800_wire.h"
 #ifdef SUNSTONE_RADIO_CEILING
 #include "aic8800_ceiling.h"
 #endif
@@ -93,7 +94,7 @@ static int host_ready_due(const struct aic8800_sdio_transport *t)
 static int power_quiet(const struct aic8800_sdio_transport *t)
 {
     return t->state == AIC8800_TRANSPORT_RUNTIME && !t->power.starting && t->runtime && t->runtime->state == AIC8800_RUNTIME_RECEIVING &&
-        !t->held && !t->pending && t->cursor == t->rx_bytes &&
+        !t->rx_paused && !t->pending && t->cursor == t->rx_bytes &&
         !(t->data && (t->data->state == AIC8800_DATA_REQUEST || t->data->state == AIC8800_DATA_WAITING)) &&
         !(t->wifi && (t->wifi->state == AIC8800_WIFI_PREPARING || t->wifi->state == AIC8800_WIFI_REQUEST ||
                       t->wifi->state == AIC8800_WIFI_WAITING)) &&
@@ -125,22 +126,20 @@ static void hold_end(struct aic8800_sdio_transport *t,uint64_t now)
 #define RX_TIMEOUT_BYTES 4096u
 static int independent(const struct aic8800_sdio_transport *t, const void *p, size_t n)
 {
-    if (!a733_span_excl(p, n) ||
-        a733_extents_overlap_prechecked((uintptr_t)t, sizeof(*t), (uintptr_t)p, n) ||
-        a733_extents_overlap_prechecked((uintptr_t)t->card, sizeof(*t->card), (uintptr_t)p, n) ||
-        a733_extents_overlap_prechecked((uintptr_t)t->card->host, sizeof(*t->card->host), (uintptr_t)p, n)) return 0;
-    if (t->receive_owner && a733_extents_overlap_prechecked((uintptr_t)t->receive_owner,t->receive_owner_bytes,(uintptr_t)p,n)) return 0;
-    if (t->security && a733_extents_overlap_prechecked((uintptr_t)t->security, sizeof(*t->security), (uintptr_t)p, n)) return 0;
-    if (t->supplicant && a733_extents_overlap_prechecked((uintptr_t)t->supplicant, sizeof(*t->supplicant), (uintptr_t)p, n)) return 0;
-    if (t->data && a733_extents_overlap_prechecked((uintptr_t)t->data, sizeof(*t->data), (uintptr_t)p, n)) return 0;
-    if (t->wifi && a733_extents_overlap_prechecked((uintptr_t)t->wifi, sizeof(*t->wifi), (uintptr_t)p, n)) return 0;
-    if (t->runtime && a733_extents_overlap_prechecked((uintptr_t)t->runtime, sizeof(*t->runtime), (uintptr_t)p, n)) return 0;
-    if (t->firmware) {
-        if (a733_extents_overlap_prechecked((uintptr_t)t->firmware, sizeof(*t->firmware), (uintptr_t)p, n)) return 0;
+    if (!a733_span_excl(p, n)) return 0;
+    const struct { const void *base; size_t size; } spans[] = {
+        { t, sizeof(*t) }, { t->card, sizeof(*t->card) }, { t->card->host, sizeof(*t->card->host) },
+        { t->security, sizeof(*t->security) }, { t->supplicant, sizeof(*t->supplicant) },
+        { t->data, sizeof(*t->data) }, { t->wifi, sizeof(*t->wifi) },
+        { t->runtime, sizeof(*t->runtime) }, { t->firmware, sizeof(*t->firmware) }
+    };
+    for (unsigned i = 0; i < sizeof(spans) / sizeof(spans[0]); ++i)
+        if (spans[i].base && a733_extents_overlap_prechecked((uintptr_t)spans[i].base, spans[i].size, (uintptr_t)p, n))
+            return 0;
+    if (t->firmware)
         for (unsigned i = 0; i < AIC8800_FIRMWARE_BLOBS; ++i)
             if (a733_extents_overlap_prechecked((uintptr_t)t->firmware->config.blobs[i].data,
                                                 t->firmware->config.blobs[i].bytes, (uintptr_t)p, n)) return 0;
-    }
     return 1;
 }
 static void fail_at(struct aic8800_sdio_transport *t, enum aic8800_transport_error e, unsigned site)
@@ -164,55 +163,58 @@ static void fail_at(struct aic8800_sdio_transport *t, enum aic8800_transport_err
     t->last_result = t->card->host->result;
 }
 #define fail(t, e) fail_at((t), (e), AIC8800_SITE)
-static int observe_work(struct aic8800_sdio_transport *t, uint64_t *now);
-static int observe(struct aic8800_sdio_transport *t, uint64_t *now)
+static int observe_at(struct aic8800_sdio_transport *t, uint64_t now)
 {
-    A733_PROFILE_BEGIN(began);
-    const int ok = observe_work(t, now);
-    A733_PROFILE_END(A733_PROFILE_OBSERVE, began);
-    return ok;
-}
-static int observe_work(struct aic8800_sdio_transport *t, uint64_t *now)
-{
-    if (!sunxi_sdio_time(t->card->host, now)) { fail(t, AIC8800_TRANSPORT_HOST_ERROR); return 0; }
-    if (*now >= t->deadline || (t->enable_deadline && *now >= t->enable_deadline)) {
+    if (!a733_monotonic_advance(now, &t->card->host->last_now)) {
+        fail(t, AIC8800_TRANSPORT_HOST_ERROR); return 0;
+    }
+    if (now >= t->deadline || (t->enable_deadline && now >= t->enable_deadline)) {
         fail(t, AIC8800_TRANSPORT_TIMEOUT); return 0;
     }
     if (t->runtime) {
-        aic8800_runtime_observe(t->runtime, t, *now);
+        aic8800_runtime_observe(t->runtime, t, now);
         if (t->runtime->state == AIC8800_RUNTIME_FAULT) {
             fail(t, AIC8800_TRANSPORT_RUNTIME_ERROR); return 0;
         }
     }
     if (t->wifi) {
-        aic8800_wifi_observe(t->wifi, t, *now);
+        aic8800_wifi_observe(t->wifi, t, now);
         if (t->wifi->state == AIC8800_WIFI_FAULT) { fail(t, AIC8800_TRANSPORT_WIFI_ERROR); return 0; }
     }
     if (t->data) {
         /* A data frame that waited past its deadline for the chip's buffers is dropped alone; the transport stays up. */
-        if (!t->data_tx && aic8800_data_expire(t->data, t, *now)) {
+        if (!t->data_tx && aic8800_data_expire(t->data, t, now)) {
             /* A frame held for buffers for its whole deadline while the chip delivered nothing, or after the stall
              * probe: the chip keeps the frames it holds and sends none, which no busy medium explains (a busy medium
              * still delivers the peer's replies). The radio has failed, and its failure shutdown returns the record; a
              * frame late behind traffic is dropped alone. */
             const int wedged = t->flow.hold_since && (!t->flow.rx_since_hold || t->probe.stage == 4u);
-            ++t->flow.expired; hold_end(t, *now);
+            ++t->flow.expired; hold_end(t, now);
             if (wedged) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); return 0; }
         }
-        aic8800_data_observe(t->data, t, *now);
+        aic8800_data_observe(t->data, t, now);
         if (t->data->state == AIC8800_DATA_FAULT) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); return 0; }
     }
-    if(t->security) {
-        aic8800_security_observe(t->security,t,*now);
-        if(t->security->state==AIC8800_SECURITY_FAULT) {fail(t,AIC8800_TRANSPORT_DATA_ERROR);return 0;}
+    if (t->security) {
+        aic8800_security_observe(t->security, t, now);
+        if (t->security->state == AIC8800_SECURITY_FAULT) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); return 0; }
     }
 #ifdef SUNSTONE_AIC8800_RSN
-    if(t->supplicant) {
-        aic8800_supplicant_observe(t->supplicant,*now);
-        if(t->supplicant->state==AIC8800_SUPPLICANT_FAULT) {fail(t,AIC8800_TRANSPORT_DATA_ERROR);return 0;}
+    if (t->supplicant) {
+        aic8800_supplicant_observe(t->supplicant, now);
+        if (t->supplicant->state == AIC8800_SUPPLICANT_FAULT) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); return 0; }
     }
 #endif
     return 1;
+}
+static int observe(struct aic8800_sdio_transport *t, uint64_t *now)
+{
+    A733_PROFILE_BEGIN(began);
+    int ok = 0;
+    if (!sunxi_sdio_time(t->card->host, now)) fail(t, AIC8800_TRANSPORT_HOST_ERROR);
+    else ok = observe_at(t, *now);
+    A733_PROFILE_END(A733_PROFILE_OBSERVE, began);
+    return ok;
 }
 /* Why aic8800_transport_init would refuse, by group (zero: it would not). The groups let a failed adoption name its
  * cause in the record: 1 pointers, overlap, initialization and state; 2 the transport config; 3 function count and
@@ -249,8 +251,8 @@ int aic8800_transport_init(struct aic8800_sdio_transport *t, struct sdio_card *c
                           const struct aic8800_transport_config *cfg)
 {
     if (aic8800_transport_init_refusals(t, c, cfg)) return 0;
-    struct aic8800_sdio_transport initial = {0};
-    initial.card = c; initial.config = *cfg; initial.initialized = 1; *t = initial; return 1;
+    memset(t, 0, sizeof(*t));
+    t->card = c; t->config = *cfg; t->initialized = 1; return 1;
 }
 int aic8800_transport_setup(struct aic8800_sdio_transport *t, uint64_t deadline)
 {
@@ -283,7 +285,7 @@ int aic8800_transport_load_firmware(struct aic8800_sdio_transport *t,
                                   struct aic8800_firmware *f, uint64_t deadline)
 {
     if (!t || !t->initialized || t->entered || t->state != AIC8800_TRANSPORT_COMPLETE ||
-        t->held || t->pending || t->firmware || t->card->host->state != SUNXI_SDIO_READY ||
+        t->rx_paused || t->pending || t->firmware || t->card->host->state != SUNXI_SDIO_READY ||
         !independent(t, f, sizeof(*f)) || !f->initialized || f->state != AIC8800_FW_NEW ||
         deadline <= t->card->host->last_now) return 0;
     for (unsigned i = 0; i < AIC8800_FIRMWARE_BLOBS; ++i)
@@ -297,7 +299,7 @@ int aic8800_transport_start_runtime(struct aic8800_sdio_transport *t,
                                   struct aic8800_runtime *r, uint64_t deadline)
 {
     if (!t || !t->initialized || t->entered || t->state != AIC8800_TRANSPORT_START_CONFIRMED ||
-        t->held || t->pending || t->runtime || !t->firmware ||
+        t->rx_paused || t->pending || t->runtime || !t->firmware ||
         t->firmware->state != AIC8800_FW_START_CONFIRMED || t->card->host->state != SUNXI_SDIO_READY ||
         !independent(t, r, sizeof(*r)) || !r->initialized || r->state != AIC8800_RUNTIME_NEW ||
         deadline <= t->card->host->last_now) return 0;
@@ -312,7 +314,7 @@ static int data_busy(const struct aic8800_sdio_transport *t)
 int aic8800_transport_renew_runtime(struct aic8800_sdio_transport *t, uint64_t deadline)
 {
     if (!t || !t->initialized || t->entered || t->state != AIC8800_TRANSPORT_RUNTIME ||
-        !t->runtime || t->runtime->state != AIC8800_RUNTIME_RECEIVING || t->held || t->pending ||
+        !t->runtime || t->runtime->state != AIC8800_RUNTIME_RECEIVING || t->rx_paused || t->pending ||
         data_busy(t) || t->cursor != t->rx_bytes || t->card->host->state != SUNXI_SDIO_READY ||
         t->card->host->last_now >= t->deadline || deadline <= t->deadline ||
         (t->wifi && t->wifi->state != AIC8800_WIFI_READY && t->wifi->state != AIC8800_WIFI_SCAN_DONE) ||
@@ -325,7 +327,7 @@ int aic8800_transport_renew_runtime(struct aic8800_sdio_transport *t, uint64_t d
 static int runtime_idle(const struct aic8800_sdio_transport *t)
 {
     return t && t->initialized && !t->entered && t->state == AIC8800_TRANSPORT_RUNTIME &&
-        t->runtime && t->runtime->state == AIC8800_RUNTIME_RECEIVING && !t->power.starting && !t->held && !t->pending &&
+        t->runtime && t->runtime->state == AIC8800_RUNTIME_RECEIVING && !t->power.starting && !t->rx_paused && !t->pending &&
         t->cursor == t->rx_bytes && t->card->host->state == SUNXI_SDIO_READY &&
         (t->phase == RUNTIME_STEP || t->phase == RX_STATUS);
 }
@@ -367,22 +369,10 @@ int aic8800_transport_disconnect(struct aic8800_sdio_transport *t,uint16_t reaso
     if(ok){t->phase=RUNTIME_STEP;t->wait_until=0;}
     t->entered=0;return ok;
 }
-int aic8800_transport_peek_station(const struct aic8800_sdio_transport *t,struct aic8800_wifi_station_event *out)
-{
-    if(!t||!t->initialized||t->entered||!t->wifi||!t->held||!t->wifi->station_held||
-        t->unrelated.record!=t->wifi->station_record||!independent(t,out,sizeof(*out)))return 0;
-    *out=t->wifi->station_event;return 1;
-}
-int aic8800_transport_peek_scan(const struct aic8800_sdio_transport *t, struct aic8800_wifi_scan_result *out)
-{
-    if (!t || !t->initialized || t->entered || !t->wifi || !t->held || !t->wifi->held ||
-        t->unrelated.record != t->wifi->held_record || !independent(t, out, sizeof(*out))) return 0;
-    *out = t->wifi->result; return 1;
-}
 int aic8800_transport_take_scan(struct aic8800_sdio_transport *t, struct aic8800_wifi_scan_summary *out)
 {
     if (!runtime_idle(t) || !t->wifi || t->wifi->state != AIC8800_WIFI_SCAN_DONE ||
-        t->wifi->held || !independent(t, out, sizeof(*out))) return 0;
+        !independent(t, out, sizeof(*out))) return 0;
     *out = t->wifi->summary; t->wifi->state = AIC8800_WIFI_READY; return 1;
 }
 int aic8800_transport_start_data(struct aic8800_sdio_transport *t,struct aic8800_data *d)
@@ -420,12 +410,6 @@ int aic8800_transport_take_data_result(struct aic8800_sdio_transport *t,struct a
     if(!t||!t->initialized||t->entered||t->state!=AIC8800_TRANSPORT_RUNTIME||!t->data||
         t->data->state!=AIC8800_DATA_DONE||(t->supplicant&&t->supplicant->action_active)||!independent(t,out,sizeof(*out)))return 0;
     *out=t->data->result;t->data->state=AIC8800_DATA_IDLE;return 1;
-}
-int aic8800_transport_peek_data(const struct aic8800_sdio_transport *t,struct aic8800_data_frame *out)
-{
-    if(!t||!t->initialized||t->entered||!t->data||!t->held||!t->data->held||
-        t->unrelated.record!=t->data->held_record||!independent(t,out,sizeof(*out)))return 0;
-    *out=t->data->frame;return 1;
 }
 #ifdef SUNSTONE_AIC8800_RSN
 int aic8800_transport_start_security(struct aic8800_sdio_transport *t,struct aic8800_security *sec,
@@ -646,6 +630,7 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
     A733_PROFILE_END(A733_PROFILE_SUBMIT, submit);
     if (r.command == 53 && (r.argument >> 31)) A733_PROFILE_ISSUED(A733_PROFILE_CMD53_WRITE);
     else if (r.command == 52) A733_PROFILE_ISSUED(A733_PROFILE_CMD52);
+    else if (r.command == 53) A733_PROFILE_ISSUED(A733_PROFILE_CMD53_READ);
     t->pending = 1; return 1;
 }
 static void advanced(struct aic8800_sdio_transport *t)
@@ -773,7 +758,7 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             const unsigned room = value > DATA_RESERVE ? value - DATA_RESERVE : 0u;
 #ifdef SUNSTONE_RADIO_CEILING
             /* The ceiling measurement sets its own cap for each of its segments, 0 for none (aic8800_ceiling.h). */
-            const unsigned cap = aic8800_ceiling_active(t->data->ceiling, CEILING_TX) ? t->data->ceiling->cap :
+            const unsigned cap = (t->data && aic8800_ceiling_active(t->data->ceiling, CEILING_TX)) ? t->data->ceiling->cap :
                 t->flow_reference ? 0u : AIC8800_FRAME_CAP;
 #else
             const unsigned cap = t->flow_reference ? 0u : AIC8800_FRAME_CAP;
@@ -920,11 +905,14 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
     default: ++t->phase; break;
     }
 }
+static int active_state(const struct aic8800_sdio_transport *t)
+{
+    return t->state == AIC8800_TRANSPORT_SETUP || t->state == AIC8800_TRANSPORT_IDENTITY ||
+        t->state == AIC8800_TRANSPORT_FIRMWARE || t->state == AIC8800_TRANSPORT_RUNTIME;
+}
 int aic8800_transport_event_work(const struct aic8800_sdio_transport *t,uint64_t now)
 {
-    if(!t||!t->initialized||t->held||t->pending||
-       (t->state!=AIC8800_TRANSPORT_SETUP&&t->state!=AIC8800_TRANSPORT_IDENTITY&&
-        t->state!=AIC8800_TRANSPORT_FIRMWARE&&t->state!=AIC8800_TRANSPORT_RUNTIME))return 0;
+    if(!t||!t->initialized||t->rx_paused||t->pending||!active_state(t))return 0;
     if(t->wait_until>now)return 0;
 #ifdef SUNSTONE_AIC8800_RSN
     if(t->runtime&&event_actions(t))return 1;
@@ -992,89 +980,179 @@ static void aggregate_done(struct aic8800_sdio_transport *t)
     if (t->codec_result != AIC8800_CODEC_OK) fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR);
     else t->state = AIC8800_TRANSPORT_COMPLETE;
 }
-static void parse(struct aic8800_sdio_transport *t, uint64_t now)
+static uint64_t assoc_gen(const struct aic8800_sdio_transport *t) { return t->wifi ? t->wifi->association_generation : 0; }
+static int report_record(struct aic8800_sdio_transport *t, enum aic8800_dispatch_record_kind kind,
+    uint8_t type, uint8_t has_msg, uint16_t id, const uint8_t *p, size_t record_bytes, size_t consumed)
 {
-    if (t->held) return;
-    if (t->cursor == t->rx_bytes) { aggregate_done(t); return; }
-    struct aic8800_sdio_response r;
-    if (t->runtime)
-        t->codec_result = aic8800_runtime_response(t->runtime, t, t->rx + t->cursor,
-            t->rx_bytes - t->cursor, now, &r);
-    else if (t->firmware)
-        t->codec_result = aic8800_firmware_response(t->firmware, t, t->rx + t->cursor,
-            t->rx_bytes - t->cursor, now, &r);
-    else if (t->expected == SETUP_OPERATION)
-        t->codec_result = aic8800_sdio_decode_bootstrap_setup_response(t->rx + t->cursor,
-            t->rx_bytes - t->cursor, &r);
-    else t->codec_result = aic8800_sdio_decode_identity_response(t->rx + t->cursor,
-        t->rx_bytes - t->cursor, (enum aic8800_identity_register)t->expected, &r);
-    if (t->codec_result == AIC8800_CODEC_END) { aggregate_done(t); return; }
-    if (t->codec_result == AIC8800_CODEC_OK || t->codec_result == AIC8800_CODEC_UNRELATED)
-        trace_record(t, r.transport_type, r.has_message, r.message_id);
-    if (t->runtime) {
-        if (t->runtime->state == AIC8800_RUNTIME_FAULT) { fail(t, AIC8800_TRANSPORT_RUNTIME_ERROR); return; }
-        if (t->wifi && t->codec_result == AIC8800_CODEC_UNRELATED) {
-            /* What the Wi-Fi worker held when it was asked, for the transport trace. */
-            const struct aic8800_wifi *w = t->wifi;
-            t->trace_parse_wifi = (uint8_t)(((unsigned)w->state & 15u) | (w->station_held ? 16u : 0) |
-                (r.has_message && aic8800_wifi_takes(w, r.message_id, r.parameters, r.parameter_bytes) ? 32u : 0) | 128u);
-            t->trace_parse_phase = w->phase;
-            const int awaited = t->wifi->state == AIC8800_WIFI_WAITING && r.has_message &&
-                r.message_id == t->wifi->expected_cfm;
-            t->codec_result = aic8800_wifi_response(t->wifi, t, &r, now);
-            if (t->wifi->state == AIC8800_WIFI_FAULT) { fail(t, AIC8800_TRANSPORT_WIFI_ERROR); return; }
-            if (awaited && t->codec_result == AIC8800_CODEC_OK) slow_confirmation(t, now);
+    if (t->dispatcher) {
+        if (!t->dispatch_record(t->dispatcher, kind, assoc_gen(t), type, has_msg, id, p, record_bytes)) {
+            fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR); return 0;
         }
-        if(t->security && t->codec_result == AIC8800_CODEC_UNRELATED) {
-            t->codec_result=aic8800_security_response(t->security,t,&r,now);
-            if(t->codec_result==AIC8800_CODEC_OK&&t->security->state==AIC8800_SECURITY_DONE)slow_confirmation(t,now);
-            if(t->security->state==AIC8800_SECURITY_FAULT) {
-                t->unrelated=r;t->held=1;fail(t,AIC8800_TRANSPORT_DATA_ERROR);return;
-            }
-        }
-        if(t->data && t->codec_result == AIC8800_CODEC_UNRELATED) {
-            t->codec_result=aic8800_data_response(t->data,t,&r,now);
-            if(t->data->state==AIC8800_DATA_FAULT) {
-                t->unrelated=r;t->held=1;fail(t,AIC8800_TRANSPORT_DATA_ERROR);return;
-            }
-        }
+    } else if (t->unclaimed_cb) {
+        struct aic8800_sdio_response ur = { .record = p, .record_bytes = record_bytes, .consumed = consumed,
+            .transport_type = type, .has_message = has_msg, .message_id = id,
+            .parameter_bytes = has_msg && record_bytes >= 16 ? aic8800_le16(p + 10) : 0,
+            .parameters = has_msg && record_bytes >= 16 ? p + 16 : NULL };
+        t->unclaimed_cb(t->unclaimed_ctx, &ur);
+    }
+    return 1;
+}
+struct data_cb_ctx { struct aic8800_sdio_transport *t; uint64_t now; };
+static int deliver_data_cb(void *ctx, const struct aic8800_data_frame *frame, int has_seq, int last)
+{
+    struct data_cb_ctx *c = ctx;
+    struct aic8800_sdio_transport *t = c->t;
+    if (frame->eapol) {
 #ifdef SUNSTONE_AIC8800_RSN
-        if(t->supplicant&&t->data->held&&t->data->held_record==r.record&&t->data->frame.eapol&&
-            aic8800_supplicant_receive(t->supplicant,&t->data->frame,now)) {
-            aic8800_data_consumed(t->data,t,r.record);t->codec_result=AIC8800_CODEC_OK;
-        }
-        if(t->supplicant&&t->supplicant->state==AIC8800_SUPPLICANT_FAULT) {
-            t->unrelated=r;t->held=1;fail(t,AIC8800_TRANSPORT_DATA_ERROR);return;
+        if (t->supplicant) {
+            int taken = aic8800_supplicant_receive(t->supplicant, frame, c->now);
+            if (t->supplicant->state == AIC8800_SUPPLICANT_FAULT) return -1;
+            if (taken) return 1;
         }
 #endif
-        if (t->codec_result == AIC8800_CODEC_OK) t->cursor += r.consumed;
-        else if (t->codec_result == AIC8800_CODEC_UNRELATED) { t->unrelated = r; t->held = 1; }
-        else fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR);
-        return;
+        if (t->dispatcher)
+            return t->dispatch_event(t->dispatcher, AIC8800_DISPATCH_EAPOL, frame->generation,
+                NULL, frame->ethernet, frame->bytes);
     }
+    if (t->rx_cb) return t->rx_cb(t->rx_ctx, frame, has_seq, last);
+    if (t->discarded_data != UINT64_MAX) ++t->discarded_data;
+    return 1;
+}
+static int drain_bootstrap_record(struct aic8800_sdio_transport *t, uint8_t *p, size_t avail, uint64_t now)
+{
+    struct aic8800_sdio_response r;
+    t->codec_result = t->firmware ? aic8800_firmware_response(t->firmware, t, p, avail, now, &r)
+        : t->expected == SETUP_OPERATION ? aic8800_sdio_decode_bootstrap_setup_response(p, avail, &r)
+        : aic8800_sdio_decode_identity_response(p, avail, (enum aic8800_identity_register)t->expected, &r);
+    if (t->codec_result == AIC8800_CODEC_END) { aggregate_done(t); return 0; }
+    if (t->codec_result != AIC8800_CODEC_OK && t->codec_result != AIC8800_CODEC_UNRELATED) {
+        fail(t, t->firmware && t->firmware->state == AIC8800_FW_FAULT ?
+            AIC8800_TRANSPORT_FIRMWARE_ERROR : AIC8800_TRANSPORT_MESSAGE_ERROR);
+        return 0;
+    }
+    trace_record(t, r.transport_type, r.has_message, r.message_id);
     if (t->firmware) {
-        if (t->firmware->state == AIC8800_FW_FAULT) { fail(t, AIC8800_TRANSPORT_FIRMWARE_ERROR); return; }
-        if (t->codec_result == AIC8800_CODEC_OK) t->cursor += r.consumed;
-        else if (t->codec_result == AIC8800_CODEC_UNRELATED) { t->unrelated = r; t->held = 1; }
-        else fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR);
-        return;
+        if (t->firmware->state == AIC8800_FW_FAULT) { fail(t, AIC8800_TRANSPORT_FIRMWARE_ERROR); return 0; }
+        if (t->codec_result == AIC8800_CODEC_UNRELATED && t->unclaimed_cb) t->unclaimed_cb(t->unclaimed_ctx, &r);
+    } else {
+        int have = t->expected == SETUP_OPERATION ? t->setup_confirmed : t->have[t->expected];
+        if (t->codec_result == AIC8800_CODEC_OK && !have) {
+            if (t->expected == SETUP_OPERATION) {
+                t->setup_confirmation = (struct aic8800_sdio_response){ .is_memory_write = 1,
+                    .message_id = r.message_id, .parameter_bytes = r.parameter_bytes,
+                    .address = r.address, .value = r.value };
+                t->setup_confirmed = 1;
+            } else {
+                t->confirmations[t->expected] = (struct aic8800_sdio_response){ .is_memory_read = 1,
+                    .address = r.address, .value = r.value };
+                t->have[t->expected] = 1;
+            }
+        } else if (t->unclaimed_cb) t->unclaimed_cb(t->unclaimed_ctx, &r);
     }
-    int have = t->expected == SETUP_OPERATION ? t->setup_confirmed : t->have[t->expected];
-    if (t->codec_result == AIC8800_CODEC_OK && !have) {
-        if (t->expected == SETUP_OPERATION) {
-            t->setup_confirmation = (struct aic8800_sdio_response){ .is_memory_write = 1,
-                .message_id = r.message_id, .parameter_bytes = r.parameter_bytes,
-                .address = r.address, .value = r.value };
-            t->setup_confirmed = 1;
+    t->cursor += r.consumed; advanced(t); return 1;
+}
+/* Parse the CMD53 receive aggregate once, in wire order. Data frames go in place
+ * through aic8800_data_rx straight to the network (or supplicant / dispatcher);
+ * control, management, TX confirmation and print records run in the same loop. */
+static void drain_rx(struct aic8800_sdio_transport *t, uint64_t now)
+{
+    while (t->phase == PARSE && !t->rx_paused && t->state != AIC8800_TRANSPORT_FAULT) {
+        if (t->cursor == t->rx_bytes) { aggregate_done(t); break; }
+        uint8_t *p = t->rx + t->cursor;
+        size_t avail = t->rx_bytes - t->cursor;
+        if (!t->runtime) { if (!drain_bootstrap_record(t, p, avail, now)) break; continue; }
+        if (avail < 4) { t->codec_result = AIC8800_CODEC_TRUNCATED; fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR); break; }
+        size_t length = aic8800_le16(p);
+        uint8_t type = p[2], base = type & 0x7fu;
+        if (!length) { t->codec_result = AIC8800_CODEC_END; aggregate_done(t); break; }
+        size_t record_bytes = (type & 0x10) ? length + 4u : length + 60u;
+        size_t consumed = (type & 0x10) ? 4u + ((length + 3u) & ~(size_t)3u) : (record_bytes + 3u) & ~(size_t)3u;
+        if (consumed > avail) { t->codec_result = AIC8800_CODEC_TRUNCATED; fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR); break; }
+        enum aic8800_dispatch_record_kind diag_kind = AIC8800_DISPATCH_UNCLAIMED;
+        uint8_t has_msg = 0; uint16_t id = 0;
+        if (!(type & 0x10)) {
+            trace_record(t, type, 0, 0);
+            if (t->data) {
+                struct data_cb_ctx dctx = { .t = t, .now = now };
+                int rc = aic8800_data_rx(t->data, t, p, record_bytes, deliver_data_cb, &dctx);
+                if (rc == 1) goto advance;
+                if (rc == -2) { t->rx_paused = 1; break; }
+                if (rc < 0) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); break; }
+            }
+            diag_kind = AIC8800_DISPATCH_UNSUPPORTED_DATA;
+        } else if (base == 0x12) {
+            trace_record(t, type, 0, 0);
+            if (t->data) {
+                int rc = aic8800_data_tx_cfm(t->data, t, p, record_bytes);
+                if (rc > 0) goto advance;
+                if (rc < 0) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); break; }
+            }
+        } else if (base == 0x13) {
+            trace_record(t, type, 0, 0); diag_kind = AIC8800_DISPATCH_PRINT;
+        } else if (base != 0x11) {
+            trace_record(t, type, 0, 0);
         } else {
-            t->confirmations[t->expected] = (struct aic8800_sdio_response){ .is_memory_read = 1,
-                .address = r.address, .value = r.value };
-            t->have[t->expected] = 1;
+            if (length < 12) { t->codec_result = AIC8800_CODEC_MALFORMED; fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR); break; }
+            id = aic8800_le16(p + 4); uint16_t parameters = aic8800_le16(p + 10); has_msg = 1;
+            int valid = parameters <= AIC8800_SDIO_MAX_PARAMETERS && parameters <= length - 12;
+            int taken_rt = aic8800_runtime_takes(t->runtime, id);
+            int taken_wi = aic8800_wifi_takes(t->wifi, id, valid ? p + 16 : NULL, valid ? parameters : SIZE_MAX);
+            int taken_sec = aic8800_security_takes(t->security, id);
+            if (!taken_rt && !taken_wi && !taken_sec) {
+                if (!valid && !t->dispatcher) { t->codec_result = AIC8800_CODEC_MALFORMED; fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR); break; }
+#ifdef SUNSTONE_RADIO_CEILING
+                if (id == 0x140b && valid && t->data) aic8800_ceiling_indication(t->data->ceiling, p + 16, parameters);
+#endif
+                trace_record(t, type, 1, id);
+                diag_kind = valid ? AIC8800_DISPATCH_UNCLAIMED : AIC8800_DISPATCH_MALFORMED_UNCLAIMED;
+            } else {
+                if (!valid) { t->codec_result = AIC8800_CODEC_MALFORMED; fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR); break; }
+                if (taken_wi && t->dispatcher && t->dispatch_event_full(t->dispatcher) &&
+                    (id == 0x1004 || id == 0x1802 || id == 0x1805 || (id == 0x1801 && parameters >= 1 && p[16]))) {
+                    t->rx_paused = 1; break;
+                }
+                struct aic8800_sdio_response r = { .record = p, .record_bytes = record_bytes, .consumed = consumed,
+                    .transport_type = type, .has_message = 1, .message_id = id,
+                    .parameter_bytes = parameters, .parameters = p + 16 };
+                trace_record(t, type, 1, id);
+                if (taken_rt) {
+                    t->codec_result = aic8800_runtime_response(t->runtime, t, p, avail, now, &r);
+                    if (t->runtime->state == AIC8800_RUNTIME_FAULT) { fail(t, AIC8800_TRANSPORT_RUNTIME_ERROR); break; }
+                } else if (taken_wi) {
+                    const struct aic8800_wifi *w = t->wifi;
+                    t->trace_parse_wifi = (uint8_t)(((unsigned)w->state & 15u) | 32u | 128u);
+                    t->trace_parse_phase = w->phase;
+                    const int awaited = w->state == AIC8800_WIFI_WAITING && id == w->expected_cfm;
+                    unsigned ev = AIC8800_WIFI_NO_EVENT;
+                    t->codec_result = aic8800_wifi_response(t->wifi, t, &r, now, &ev);
+                    if (t->wifi->state == AIC8800_WIFI_FAULT) { fail(t, AIC8800_TRANSPORT_WIFI_ERROR); break; }
+                    if (awaited && t->codec_result == AIC8800_CODEC_OK) slow_confirmation(t, now);
+                    if (ev && t->dispatcher) {
+                        int pushed = ev == AIC8800_WIFI_EVENT_SCAN
+                            ? t->dispatch_event(t->dispatcher, AIC8800_DISPATCH_SCAN, assoc_gen(t),
+                                &t->wifi->result, t->wifi->result.frame, t->wifi->result.frame_bytes)
+                            : t->dispatch_event(t->dispatcher, AIC8800_DISPATCH_STATION, assoc_gen(t),
+                                &t->wifi->station_event, t->wifi->station_event.payload, t->wifi->station_event.bytes);
+                        if (pushed <= 0) { fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR); break; }
+                    } else if (ev && t->unclaimed_cb) t->unclaimed_cb(t->unclaimed_ctx, &r);
+                    if (ev == AIC8800_WIFI_EVENT_STATION && t->data && t->data->state != AIC8800_DATA_IDLE) {
+                        aic8800_data_observe(t->data, t, now);
+                        if (t->data->state == AIC8800_DATA_FAULT) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); break; }
+                    }
+                } else {
+                    t->codec_result = aic8800_security_response(t->security, t, &r, now);
+                    if (t->codec_result == AIC8800_CODEC_OK && t->security->state == AIC8800_SECURITY_DONE)
+                        slow_confirmation(t, now);
+                    if (t->security->state == AIC8800_SECURITY_FAULT) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); break; }
+                }
+                if (t->codec_result != AIC8800_CODEC_OK) { fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR); break; }
+                goto advance;
+            }
         }
-        t->cursor += r.consumed;
-    } else if (t->codec_result == AIC8800_CODEC_OK || t->codec_result == AIC8800_CODEC_UNRELATED) {
-        t->unrelated = r; t->held = 1;
-    } else fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR);
+        if (!report_record(t, diag_kind, type, has_msg, id, p, record_bytes, consumed)) break;
+advance:
+        t->cursor += consumed; t->codec_result = AIC8800_CODEC_OK; advanced(t);
+    }
 }
 /* The host has ended the pending request: take its result and act on it. 0 when the transport failed. */
 static int finish_request(struct aic8800_sdio_transport *t, uint64_t *now)
@@ -1086,138 +1164,88 @@ static int finish_request(struct aic8800_sdio_transport *t, uint64_t *now)
     A733_PROFILE_BEGIN(completion);
     completed(t, *now);
     A733_PROFILE_END(A733_PROFILE_COMPLETED, completion);
-    if(t->state!=AIC8800_TRANSPORT_FAULT&&t->card->host->request.command==53&&
-        t->last_result.error==SUNXI_SDIO_NO_ERROR&&t->last_result.transferred&&
-        t->completed_transfers!=UINT64_MAX)++t->completed_transfers;
+    if (t->state != AIC8800_TRANSPORT_FAULT && t->card->host->request.command == 53 &&
+        t->last_result.error == SUNXI_SDIO_NO_ERROR && t->last_result.transferred &&
+        t->completed_transfers != UINT64_MAX) ++t->completed_transfers;
     return 1;
 }
-static void poll_receive(struct aic8800_sdio_transport *t,const void *owner)
+void aic8800_transport_set_rx(struct aic8800_sdio_transport *t, aic8800_transport_rx_fn cb, void *ctx)
+{ if (t && t->initialized && !t->entered) { t->rx_cb = cb; t->rx_ctx = ctx; } }
+void aic8800_transport_set_unclaimed(struct aic8800_sdio_transport *t, aic8800_transport_unclaimed_fn cb, void *ctx)
+{ if (t && t->initialized && !t->entered) { t->unclaimed_cb = cb; t->unclaimed_ctx = ctx; } }
+void aic8800_transport_fault(struct aic8800_sdio_transport *t)
+{ if (t && t->initialized && !t->entered && t->state != AIC8800_TRANSPORT_FAULT) fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR); }
+static void poll_step(struct aic8800_sdio_transport *t, uint64_t now, int read_clock)
 {
-    uint64_t now;
-    if (!t || !t->initialized || t->entered || t->receive_owner!=owner ||
-        (t->state != AIC8800_TRANSPORT_SETUP && t->state != AIC8800_TRANSPORT_IDENTITY &&
-         t->state != AIC8800_TRANSPORT_FIRMWARE && t->state != AIC8800_TRANSPORT_RUNTIME)) return;
+    if (!t || !t->initialized || t->entered || !active_state(t)) return;
     t->entered = 1;
     A733_PROFILE_BEGIN(transport);
     enum aic8800_transport_state state = t->state;
-    uint8_t phase = t->phase, pending = t->pending, held = t->held;
+    uint8_t phase = t->phase, pending = t->pending, paused = t->rx_paused;
     size_t cursor = t->cursor;
     uint64_t host_progress = t->card->host->progress;
-    unsigned timer_fired=0;
-    if (!observe(t, &now)) goto out;
+    unsigned timer_fired = 0; int did_cmd53 = 0;
+    /* A caller's reading taken before another call read the clock (the session's lease renewal, say) is older than
+     * the host's last reading but is no clock regression: the later reading stands. */
+    if (!read_clock && now < t->card->host->last_now) now = t->card->host->last_now;
+    if (!(read_clock ? observe(t, &now) : observe_at(t, now))) goto out;
 #ifdef SUNSTONE_AIC8800_RSN
     if(t->card->host->events)timer_fired=(unsigned)event_timers(t,now);
     if(t->state==AIC8800_TRANSPORT_FAULT)goto out;
 #endif
     if (t->pending) {
-        A733_PROFILE_BEGIN(host_poll);
-        sunxi_sdio_poll(t->card->host);
+        A733_PROFILE_BEGIN(host_poll); sunxi_sdio_poll(t->card->host);
         A733_PROFILE_END(A733_PROFILE_HOST_POLL, host_poll);
         if (t->card->host->state == SUNXI_SDIO_FAULT) { fail(t, AIC8800_TRANSPORT_HOST_ERROR); goto out; }
         if (t->card->host->state != SUNXI_SDIO_DONE) goto post;
         A733_PROFILE_END(A733_PROFILE_HOST_DONE, host_poll);
+        if (t->card->host->request.command == 53) did_cmd53 = 1;
         if (!finish_request(t, &now)) goto out;
-        /* Parsing a newly received aggregate starts on the next worker call. */
-        if (t->phase == PARSE) goto post;
     }
-    /* Issue the request now rather than on the next call: each call costs the owner a whole service step (about 12 us
-     * in run 1796847385247123140-45917259), and a CMD53 write took four of them. A request the controller ended in
-     * the poll that issued it (a register access at a fast clock, sunxi_sdio_poll) is acted on at once and the next
-     * is admitted, so the register accesses of one bus cycle (a credit reading, the status read after a transfer, the
-     * receive length) cost no service steps and no wakes. A CMD53 ends the call: the controller's interrupt ends it. */
-    for (int chained = 0, stepped = 0; t->state == AIC8800_TRANSPORT_SETUP || t->state == AIC8800_TRANSPORT_IDENTITY ||
-        t->state == AIC8800_TRANSPORT_FIRMWARE || t->state == AIC8800_TRANSPORT_RUNTIME; chained = 1) {
-        if (t->phase == PARSE) { if (!chained) parse(t, now); break; }
+    for (int chained = 0, stepped = 0; active_state(t); chained = 1) {
+        if (t->phase == PARSE) {
+            A733_PROFILE_BEGIN(parse);
+            drain_rx(t, now);
+            A733_PROFILE_END(A733_PROFILE_PARSE, parse);
+            if (t->state == AIC8800_TRANSPORT_FAULT || t->phase == PARSE ||
+                (t->wifi && t->wifi->completion_deadline) ||
+                (t->security && t->security->completion_deadline) ||
+                (t->data && t->data->completion_deadline)) break;
+            stepped = 0; continue;
+        }
         const uint8_t before = t->phase;
         A733_PROFILE_BEGIN(admission);
         if (!admit(t, now)) fail(t, AIC8800_TRANSPORT_HOST_ERROR);
         A733_PROFILE_END(A733_PROFILE_ADMIT, admission);
         if (t->state == AIC8800_TRANSPORT_FAULT) break;
-        /* Within a chain, one admission that only chose the next step (RUNTIME_STEP to CREDIT, say) is followed by
-         * the admission of that step; one that waits, or a second choice in a row, ends the chain. */
         if (!t->pending) { if (chained && !stepped && t->phase != before) { stepped = 1; continue; } break; }
         stepped = 0;
-        A733_PROFILE_BEGIN(issue);
-        sunxi_sdio_poll(t->card->host);
+        if (did_cmd53 && !t->card->host->config.dma && (t->phase == TX || t->phase == RX)) break;
+        A733_PROFILE_BEGIN(issue); sunxi_sdio_poll(t->card->host);
         A733_PROFILE_END(A733_PROFILE_HOST_POLL, issue);
         if (t->card->host->state == SUNXI_SDIO_FAULT) { fail(t, AIC8800_TRANSPORT_HOST_ERROR); goto out; }
         if (t->card->host->state != SUNXI_SDIO_DONE) break;
+        if (t->card->host->request.command == 53) did_cmd53 = 1;
         if (!finish_request(t, &now)) goto out;
     }
 post:
-    if (t->state != AIC8800_TRANSPORT_FAULT) (void)observe(t, &now);
+    if (t->state != AIC8800_TRANSPORT_FAULT &&
+        ((t->runtime && t->runtime->binding_seen && !t->runtime->binding_confirmed) ||
+         (t->wifi && t->wifi->completion_deadline) || (t->security && t->security->completion_deadline) ||
+         (t->data && t->data->completion_deadline)))
+        (void)observe(t, &now);
 out:
-    if (t->state != state || t->phase != phase || t->pending != pending || t->held != held ||
+    if (t->state != state || t->phase != phase || t->pending != pending || t->rx_paused != paused ||
         t->cursor != cursor || t->card->host->progress != host_progress || timer_fired) advanced(t);
     A733_PROFILE_END(A733_PROFILE_TRANSPORT, transport);
     t->entered = 0;
 }
-int aic8800_transport_peek(const struct aic8800_sdio_transport *t, struct aic8800_sdio_response *out)
-{
-    if (!t || !t->initialized || t->entered || !t->held || !independent(t, out, sizeof(*out))) return 0;
-    *out = t->unrelated; return 1;
-}
-static int consume_receive(struct aic8800_sdio_transport *t,const void *owner)
-{
-    if (!t || !t->initialized || t->entered || t->receive_owner!=owner || !t->held || t->state == AIC8800_TRANSPORT_FAULT) return 0;
-    uint64_t now;
-    t->entered=1;if(!observe(t,&now)){t->entered=0;return 0;}
-    if (t->data) aic8800_data_consumed(t->data, t, t->unrelated.record);
-    if (t->wifi) aic8800_wifi_consumed(t->wifi, t, t->unrelated.record);
-    /* A remaining A-MSDU subframe keeps the same record held. */
-    if (!t->data || !t->data->held || t->data->held_record != t->unrelated.record) {
-        t->cursor += t->unrelated.consumed; t->held = 0;
-    }
-    advanced(t);
-    int ok=observe(t,&now);t->entered=0;return ok;
-}
-
-void aic8800_transport_poll(struct aic8800_sdio_transport *t){poll_receive(t,NULL);}
+void aic8800_transport_poll_at(struct aic8800_sdio_transport *t, uint64_t now) { poll_step(t, now, 0); }
+void aic8800_transport_poll(struct aic8800_sdio_transport *t) { poll_step(t, 0, 1); }
 void aic8800_transport_card_interrupt(struct aic8800_sdio_transport *t)
 {
     if (t && t->initialized && !t->pending && t->card->host->events && !t->card->host->sdio_pending &&
         t->card->host->state == SUNXI_SDIO_READY) sunxi_sdio_poll(t->card->host);
-}
-int aic8800_transport_consume(struct aic8800_sdio_transport *t){return consume_receive(t,NULL);}
-void aic8800_transport_poll_receive(struct aic8800_sdio_transport *t,const void *owner)
-{if(owner)poll_receive(t,owner);}
-int aic8800_transport_consume_receive(struct aic8800_sdio_transport *t,const void *owner)
-{return owner&&consume_receive(t,owner);}
-int aic8800_transport_claim_receive(struct aic8800_sdio_transport *t,const void *owner,size_t bytes)
-{
-    if(!t||!t->initialized||t->entered||t->receive_owner||t->state!=AIC8800_TRANSPORT_RUNTIME||
-        !bytes||!independent(t,owner,bytes)||t->pending||t->card->host->state!=SUNXI_SDIO_READY)return 0;
-    uint64_t now;t->entered=1;int ok=observe(t,&now);
-    if(ok){t->receive_owner=owner;t->receive_owner_bytes=bytes;}
-    t->entered=0;return ok;
-}
-int aic8800_transport_receive_view(const struct aic8800_sdio_transport *t,const void *owner,
-    const uint8_t **record,size_t *available)
-{
-    if(!t||!owner||t->receive_owner!=owner||t->entered||t->pending||t->held||
-        t->state!=AIC8800_TRANSPORT_RUNTIME||t->phase!=PARSE||t->cursor>=t->rx_bytes||
-        !independent(t,record,sizeof(*record))||!independent(t,available,sizeof(*available))||
-        a733_extents_overlap_prechecked((uintptr_t)record,sizeof(*record),(uintptr_t)available,sizeof(*available)))return 0;
-    *record=t->rx+t->cursor;*available=t->rx_bytes-t->cursor;return 1;
-}
-int aic8800_transport_retire_record(struct aic8800_sdio_transport *t,const void *owner,
-    const uint8_t *record,size_t consumed)
-{
-    const uint8_t *current;size_t available;
-    if(!aic8800_transport_receive_view(t,owner,&current,&available)||record!=current||available<4)return 0;
-    size_t length=(size_t)record[0]|(size_t)record[1]<<8;
-    if(!length)return 0;
-    size_t expected=(record[2]&0x10)?4+((length+3)&~(size_t)3):((length+60+3)&~(size_t)3);
-    if(consumed!=expected||consumed>available)return 0;
-    uint64_t now;t->entered=1;int ok=observe(t,&now);
-    if(ok)trace_record(t,record[2],(record[2]&0x7f)==0x11&&length>=12,(uint16_t)(record[4]|(unsigned)record[5]<<8));
-    if(ok){t->cursor+=consumed;advanced(t);ok=observe(t,&now);}
-    t->entered=0;return ok;
-}
-void aic8800_transport_fault_receive(struct aic8800_sdio_transport *t,const void *owner)
-{
-    if(t&&owner&&t->receive_owner==owner&&!t->entered&&t->state==AIC8800_TRANSPORT_RUNTIME)
-        fail(t,AIC8800_TRANSPORT_MESSAGE_ERROR);
 }
 /* The in-place pair needs no idle transport: the worker's request is the transfer's own buffer, which no transfer has
  * borrowed while room is nonzero, and the transport takes packed frames at its next step (admit, RUNTIME_STEP). */

@@ -8,6 +8,9 @@
 #include "a733_fault.h"
 #include "a733_gpu_backend.h"
 #include "a733_gpu_queue.h"
+#ifdef SUNSTONE_GPU_RENDER
+#include "a733_gpu_render.h"
+#endif
 #include "application.h"
 #include "irq_table.h"
 #include "a733_smp_placement.h"
@@ -36,6 +39,9 @@ static struct {
     struct a733_gpu_platform power;
     struct a733_gpu_reserved firmware;
     struct a733_gpu_queue session;
+#ifdef SUNSTONE_GPU_RENDER
+    struct a733_gpu_render render;
+#endif
     struct a733_gpu_backend backend;
     struct pvr_gpu_service service;
     struct pvr_compute_queue *component;
@@ -161,6 +167,10 @@ static int gpu_start_body(unsigned core)
         (size_t)(gpu_firmware_end-gpu_firmware),400000000))return start_refused(9);
     if(!(gpu.component=a733_gpu_queue_prepare(&gpu.session,&gpu.firmware,&gpu.service,OS_GPU_SESSION_OWNER,
                                             os_large_gpu_lease)))return start_refused(10);
+#ifdef SUNSTONE_GPU_RENDER
+    if(!a733_gpu_render_prepare(&gpu.render,&gpu.firmware,&gpu.service,gpu.component,OS_GPU_SESSION_OWNER))
+        return start_refused(15);
+#endif
     if(!a733_gpu_backend_bind(&gpu.backend,&gpu.service,&gpu.firmware.config,&gpu.firmware.memory,&gpu.power,
                              &external))return start_refused(11);
     if(!service_init(core))return start_refused(12);
@@ -444,7 +454,7 @@ static int gpu_return_untouched_body(int supervisor)
     const int cold=!unconstructed&&!gpu.constructor_refusal;
     const TaskHandle_t client=unconstructed?os_application_main_task():os_gpu_client_task;
     if(!client || (!supervisor&&xTaskGetCurrentTaskHandle()!=client) ||
-       (unconstructed&&(os_gpu_client_task||!ss_grant())) || gpu.constructor_refusal>14 ||
+       (unconstructed&&(os_gpu_client_task||!ss_grant())) || gpu.constructor_refusal>15 ||
        (cold ? (!gpu.started || gpu.component!=m || !p->initialized || !b->initialized ||
                 !s->initialized || !s->worker) : (gpu.started || gpu.component)) ||
        gpu.opened || gpu.parked || gpu.failed || gpu.retired || gpu.manual_closed || gpu.epoch || gpu.accepted_ticket ||
@@ -608,6 +618,10 @@ static int gpu_return_body(uint64_t completed)
      * can collect the final reply. No other owner can resume it. */
     vTaskSuspend(gpu.service.worker);
     gpu.retired=1;gpu.accepted_ticket=0;
+#ifdef SUNSTONE_GPU_RENDER
+    /* The receipt counts completed GPU work: compute jobs and render jobs. */
+    completed+=a733_gpu_render_completed(&gpu.render);
+#endif
     const uint64_t report[8]={UINT64_C(0x3152475033333741),OS_GPU_RETURN_VERSION,sizeof(report),
         board.session.epoch,board.session.generation,completed,63,OS_GPU_RETURN_VALUE};
     return_report(report);

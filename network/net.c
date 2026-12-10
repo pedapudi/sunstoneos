@@ -1,6 +1,12 @@
 /* The network task (net.h): receive demultiplexing, frame building, the choice of the next frame, UDP sockets and
  * the kernel's side of the shared socket rings. */
 #include "net_internal.h"
+#ifdef SUNSTONE_RADIO_PROFILE
+#include "a733_radio_profile.h" /* the radio owner's diagnostic profile (include/a733_radio_profile.h) */
+#else
+#define A733_PROFILE_BEGIN(name) do{}while(0)
+#define A733_PROFILE_END(region,name) do{}while(0)
+#endif
 
 #include <string.h>
 
@@ -551,7 +557,9 @@ void net_rx(struct net *n, const uint8_t *f, size_t len, uint64_t now)
         if (ip[0] >> 4 == 4 && ihl >= IP && total >= ihl && total <= len - ETH && !(rd16(ip + 6) & 0x3fff) &&
             n->addr && rd32(ip + 16) == n->addr && stcp_csum_fold(stcp_csum_add(0, ip, ihl)) == 0) {
             if (ip[9] == 6) {
+                A733_PROFILE_BEGIN(tcp_in);
                 stcp_input(n->tcp, rd32(ip + 12), n->addr, ip + ihl, total - ihl, now);
+                A733_PROFILE_END(A733_PROFILE_TCP_INPUT, tcp_in);
                 return;
             }
             if (ip[9] == 17 && net_udp_input(n, rd32(ip + 12), n->addr, ip + ihl, total - ihl))
@@ -696,14 +704,19 @@ uint64_t net_pass(struct net *n, uint64_t now)
     /* Rule 2: each socket woken or still awake is read once in this pass. */
     struct net_sock *polled = n->polled;
     n->polled = NULL;
+    A733_PROFILE_BEGIN(taken);
     for (struct net_sock *s = polled; s; s = s->poll_next)
         if (s->kind != SK_CONTROL)
             sock_take(s);
+    A733_PROFILE_END(A733_PROFILE_NET_SOCKETS, taken);
     if (n->accept_waiting)
         accept_queued(n);
     if (stcp_resets_pending(n->tcp))
         flow_activate(&n->control);
+    A733_PROFILE_BEGIN(out);
     output(n, now);
+    A733_PROFILE_END(A733_PROFILE_NET_OUTPUT, out);
+    A733_PROFILE_BEGIN(published);
     while (n->dirty) {
         struct net_sock *s = n->dirty;
         n->dirty = s->dirty_next;
@@ -711,6 +724,7 @@ uint64_t net_pass(struct net *n, uint64_t now)
         if (s->kind != SK_CONTROL)
             sock_publish(s);
     }
+    A733_PROFILE_END(A733_PROFILE_NET_SOCKETS, published);
     /* Rule 3: each socket read this pass goes to sleep unless the application published meanwhile. */
     for (struct net_sock *s = polled, *nx; s; s = nx) {
         nx = s->poll_next;
@@ -727,7 +741,9 @@ uint64_t net_pass(struct net *n, uint64_t now)
         *p = s->grave_next;
         sock_free(s);
     }
-    uint64_t t = stcp_timers(n->tcp, now);
+    uint64_t t = stcp_next_deadline(n->tcp);
+    if (t <= now)
+        t = stcp_timers(n->tcp, now);
     if (t < next)
         next = t;
     if (n->polled || atomic_load_explicit(&n->notified, memory_order_relaxed))
@@ -811,6 +827,7 @@ struct net_sock *net_tcp_accept(struct net_sock *l)
     l->acc_head = s->acc_next;
     if (!l->acc_head)
         l->acc_tail = NULL;
+    s->app = l->app;
     return s;
 }
 
@@ -888,3 +905,5 @@ struct ss_shared *net_sock_shared(struct net_sock *s, uint8_t **tx, uint8_t **rx
 
 struct stcp_conn *net_sock_tcp(struct net_sock *s) { return s->c; }
 uint16_t net_sock_port(const struct net_sock *s) { return s->lport; }
+void net_sock_set_app(struct net_sock *s, void *app) { s->app = app; }
+void *net_sock_app(const struct net_sock *s) { return s->app; }

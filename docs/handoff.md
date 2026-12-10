@@ -86,7 +86,7 @@ Three focused workstreams remain active:
 
 - [Scheduler waits and task reporting](https://github.com/pedapudi/sunstoneos/issues/13): the boot-reporting correction and interrupt-encoding guard are host-tested. Owner-local precise waits, keyed expiry completion and the saved race/latency diagnostics still need integration and qualification.
 - [Public UART service](https://github.com/pedapudi/sunstoneos/issues/14): the API, stream engine and owner lifecycle are host-tested and the native loopback image builds. Physical internal loopback, header I/O and electrical behavior remain unqualified.
-- [Joined NPU application submissions](https://github.com/pedapudi/sunstoneos/issues/15): preserve the sequence-registration draft while adapting it to current resource declarations, tensor ownership and power-owner behavior.
+- [Joined NPU application submissions](https://github.com/pedapudi/sunstoneos/issues/15): every completion item has landed and is qualified on the board, including a joined job that starts from the gated idle state ([joined command sequences](designs/npu-resources.md#joined-command-sequences)); the issue can close.
 
 [Full tickless idle](https://github.com/pedapudi/sunstoneos/issues/16) and [larger read-only SD DMA transfers](https://github.com/pedapudi/sunstoneos/issues/17) are deferred behind correctness and required device functionality.
 

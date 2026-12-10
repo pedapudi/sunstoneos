@@ -165,7 +165,7 @@ def main():
     spec=importlib.util.spec_from_file_location('events',ROOT/'checks/event-misc-application.py')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     platform=(ROOT/'drivers/net/a733_radio_platform.c').read_text()
-    names=('host_timeout_capture','host_time','owned_call','host_access','host_read','host_write','host_barrier','a733_radio_platform_event_prepare')
+    names=('host_timeout_capture','observe_owned','host_time_checked','host_time','owned_call','host_access','host_read','host_write','host_barrier','a733_radio_platform_event_prepare')
     (a.output/'radio-host-access.inc').write_text('\n'.join(module.function(platform,n) for n in names))
     production=(ROOT/'drivers/net/a733_radio_events.c').read_text()
     (a.output/'radio-events.inc').write_text(production)

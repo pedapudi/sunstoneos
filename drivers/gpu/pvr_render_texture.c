@@ -3,6 +3,7 @@
  * Copyright (c) 2022, 2025 Imagination Technologies Ltd. See LICENSE.pvr.
  */
 #include "pvr_render_texture.h"
+#include "pvr_internal.h"
 #include "pvr_render_job.h"
 #include <string.h>
 static const unsigned char texture_pds[768]={
@@ -283,8 +284,8 @@ static const uint32_t batch_usc_offset[PVR_RENDER_BATCH_BLENDS]={PVR_RENDER_BATC
     PVR_RENDER_BATCH_BLEND_USC0,PVR_RENDER_BATCH_BLEND_USC1,PVR_RENDER_BATCH_BLEND_USC2,PVR_RENDER_BATCH_BLEND_USC3};
 static const uint32_t batch_pds_offset[PVR_RENDER_BATCH_BLENDS]={PVR_RENDER_BATCH_OPAQUE_PDS,
     PVR_RENDER_BATCH_BLEND_PDS0,PVR_RENDER_BATCH_BLEND_PDS1,PVR_RENDER_BATCH_BLEND_PDS2,PVR_RENDER_BATCH_BLEND_PDS3};
-static void put32(void *p,uint32_t n) { memcpy(p,&n,4); }
-static void put64(void *p,uint64_t n) { memcpy(p,&n,8); }
+static inline void put32(void *p, uint32_t n) { pvr_put32(p, n); }
+static inline void put64(void *p, uint64_t n) { pvr_put64(p, n); }
 /* n/2 is exactly representable for admitted positive dimensions. Construct its
  * binary32 bits without enabling floating-point state in privileged tasks. */
 static uint32_t half_bits(uint32_t n)

@@ -1,4 +1,6 @@
 #include "pvr_compute_service.h"
+#include "pvr_render_service.h"
+#include "pvr_internal.h"
 #include "a733_range.h"
 #include "a733_mmio.h"
 #include "pvr_compute_context.h"
@@ -27,8 +29,7 @@ static const struct pvr_compute_program_span *logical(const struct pvr_compute_s
 }
 static const struct pvr_mips_buffer *system_buffer(const struct pvr_gpu_service_config *c,unsigned i)
 { return i<3?&c->firmware_buffers[i]:&c->resources[i-3]; }
-static int pa(uint64_t p)
-{ return p&&!(p&4095)&&p<(UINT64_C(1)<<36)&&!(p>=0x1fc00000&&p<0x1fc04000); }
+static int pa(uint64_t p) { return pvr_phys_page36_valid(p); }
 static int mapped_access(const struct pvr_mips_buffer *b,unsigned page,unsigned attr,int write)
 { return a733_gpu_page_mapped((uintptr_t)b->storage.cpu+(size_t)page*PAGE,b->pages[page],attr,write); }
 static int mapped(const struct pvr_mips_buffer *b,unsigned page,unsigned attr)
@@ -495,3 +496,90 @@ int pvr_compute_service_event(struct pvr_compute_service *s,const unsigned char 
     }
     return 1;
 }
+
+/* ---- Fixed-compute service request/reply adapter ---- */
+enum pvr_gpu_service_result pvr_compute_service_exec_op(struct pvr_gpu_service *s, const struct pvr_gpu_service_message *m)
+{
+    struct pvr_compute_service *c = s->config.compute;
+    const struct pvr_gpu_service_request *r = &m->request;
+    int render_busy = s->config.render && s->config.render->phase != PVR_RENDER_SERVICE_READY &&
+        s->config.render->phase != PVR_RENDER_SERVICE_COMPLETE;
+    if (r->operation == PVR_GPU_SERVICE_COMPUTE_OUTPUT) {
+        if (!c || m->compute_first_word >= pvr_compute_job_result_words(c->config->job)) return PVR_GPU_SERVICE_INVALID;
+        if (m->compute_sequence && m->compute_sequence != c->job.sequence) return PVR_GPU_SERVICE_INVALID;
+        return c->phase == PVR_COMPUTE_SERVICE_COMPLETE ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_BUSY;
+    }
+    if (r->operation == PVR_GPU_SERVICE_COMPUTE_CANCEL) {
+        if (!c) return PVR_GPU_SERVICE_INVALID;
+        pvr_compute_service_abort(c, PVR_COMPUTE_SERVICE_CANCELLED);
+        pvr_gpu_service_fault(s, PVR_GPU_SERVICE_COMPUTATION);
+        return PVR_GPU_SERVICE_OK;
+    }
+    if (render_busy) return PVR_GPU_SERVICE_BUSY;
+    if (!c) return PVR_GPU_SERVICE_INVALID;
+    if (r->operation == PVR_GPU_SERVICE_COMPUTE_INPUT) {
+        if (atomic_load_explicit(&c->input_state, memory_order_acquire) != 2 ||
+            c->input_ticket != m->ticket || c->input_client != m->client) return PVR_GPU_SERVICE_INVALID;
+        if (!pvr_gpu_service_deadline(s, r->timeout_us)) return PVR_GPU_SERVICE_FAULT;
+        int ok = pvr_compute_service_replace(c, m->compute_sequence, c->input_copy, c->input_bytes, s->deadline);
+        if (ok < 0) { pvr_gpu_service_fault(s, PVR_GPU_SERVICE_COMPUTATION); return PVR_GPU_SERVICE_FAULT; }
+        return ok ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_INVALID;
+    }
+    if (r->operation != PVR_GPU_SERVICE_COMPUTE) return PVR_GPU_SERVICE_INVALID;
+    if (c->phase != PVR_COMPUTE_SERVICE_READY && c->phase != PVR_COMPUTE_SERVICE_COMPLETE) return PVR_GPU_SERVICE_BUSY;
+    if (!pvr_gpu_service_deadline(s, r->timeout_us)) return PVR_GPU_SERVICE_FAULT;
+    if (pvr_compute_service_begin(c, s->deadline) != 1) { pvr_gpu_service_fault(s, PVR_GPU_SERVICE_COMPUTATION); return PVR_GPU_SERVICE_FAULT; }
+    return PVR_GPU_SERVICE_OK;
+}
+void pvr_compute_service_fill_reply(struct pvr_gpu_service *s, const struct pvr_gpu_service_message *m, struct pvr_gpu_service_reply *reply)
+{
+    struct pvr_compute_service *c = s->config.compute;
+    if (!c) return;
+    if (m->request.operation == PVR_GPU_SERVICE_COMPUTE_INPUT &&
+        atomic_load_explicit(&c->input_state, memory_order_acquire) == 2 &&
+        c->input_ticket == m->ticket && c->input_client == m->client)
+        atomic_store_explicit(&c->input_state, 0, memory_order_release);
+    reply->compute_phase = c->phase; reply->compute_error = c->error;
+    reply->compute_job_error = c->job.error; reply->compute_sequence = c->job.sequence;
+    if (m->request.operation == PVR_GPU_SERVICE_COMPUTE_OUTPUT && reply->result == PVR_GPU_SERVICE_OK) {
+        reply->compute_first_word = m->compute_first_word;
+        reply->compute_total_words = pvr_compute_job_result_words(c->config->job);
+        reply->compute_word_count = reply->compute_total_words - reply->compute_first_word;
+        if (reply->compute_word_count > 32) reply->compute_word_count = 32;
+        memcpy(reply->compute_words, c->job.results + reply->compute_first_word, reply->compute_word_count * 4);
+    }
+}
+static int compute_read(struct pvr_gpu_service *s, uint64_t epoch, uint32_t seq, uint32_t first, TickType_t wait, uint64_t *ticket)
+{
+    unsigned slot; struct pvr_gpu_service_client *cl;
+    if (!ticket || wait == portMAX_DELAY || first >= PVR_COMPUTE_PACKAGE_OUTPUT / 4 || !(cl = pvr_gpu_service_caller(s, &slot))) return 0;
+    struct pvr_gpu_service_message m = {.request = {PVR_GPU_SERVICE_COMPUTE_OUTPUT, 0},
+        .epoch = epoch, .client = slot, .compute_first_word = first, .compute_sequence = seq};
+    return pvr_gpu_service_enqueue(s, cl, &m, wait, ticket);
+}
+int pvr_gpu_service_compute_read_sequence(struct pvr_gpu_service *s, uint32_t seq, uint32_t first, TickType_t wait, uint64_t *t)
+{ return seq && compute_read(s, pvr_gpu_service_epoch(s), seq, first, wait, t); }
+int pvr_gpu_service_compute_read(struct pvr_gpu_service *s, uint32_t first, TickType_t wait, uint64_t *t)
+{ return compute_read(s, pvr_gpu_service_epoch(s), 0, first, wait, t); }
+int pvr_gpu_service_compute_read_epoch(struct pvr_gpu_service *s, uint64_t epoch, uint32_t seq, uint32_t first, TickType_t wait, uint64_t *t)
+{ return epoch && seq && compute_read(s, epoch, seq, first, wait, t); }
+int pvr_gpu_service_compute_input_epoch(struct pvr_gpu_service *s, uint64_t epoch, uint32_t seq,
+    const void *input, size_t bytes, uint64_t timeout, TickType_t wait, uint64_t *ticket)
+{
+    unsigned slot; struct pvr_gpu_service_client *cl;
+    if (!ticket || !seq || !a733_span_excl_nonempty(input, bytes) || bytes > PVR_COMPUTE_PACKAGE_INPUT ||
+        !timeout || timeout > INT64_MAX || wait == portMAX_DELAY || !(cl = pvr_gpu_service_caller(s, &slot)) ||
+        cl->pending || cl->next_ticket == UINT64_MAX || !s->config.compute) return 0;
+    struct pvr_compute_service *c = s->config.compute;
+    const struct pvr_compute_package *p = c->config->job->package;
+    unsigned empty = 0;
+    if (!p || bytes != p->input_bytes || !a733_extents_disjoint_prechecked((uintptr_t)input, bytes, (uintptr_t)c, sizeof(*c)) ||
+        !atomic_compare_exchange_strong_explicit(&c->input_state, &empty, 1, memory_order_acquire, memory_order_relaxed)) return 0;
+    struct pvr_gpu_service_message m = {.request = {PVR_GPU_SERVICE_COMPUTE_INPUT, timeout}, .epoch = epoch, .client = slot, .compute_sequence = seq};
+    memcpy(c->input_copy, input, bytes); c->input_bytes = (uint32_t)bytes; c->input_ticket = cl->next_ticket + 1; c->input_client = slot;
+    atomic_store_explicit(&c->input_state, 2, memory_order_release);
+    if (!pvr_gpu_service_enqueue(s, cl, &m, wait, ticket)) { atomic_store_explicit(&c->input_state, 0, memory_order_release); return 0; }
+    return 1;
+}
+int pvr_gpu_service_compute_input(struct pvr_gpu_service *s, uint32_t seq, const void *in, size_t n, uint64_t to, TickType_t w, uint64_t *t)
+{ return pvr_gpu_service_compute_input_epoch(s, pvr_gpu_service_epoch(s), seq, in, n, to, w, t); }

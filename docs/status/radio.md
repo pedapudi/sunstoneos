@@ -18,6 +18,9 @@ Every OS image links the radio station, and it starts in a session that grants t
 | CE TRNG entropy for bring-up (unqualified) | board-tested, unqualified | 32 bytes in about 4 ms | [records](../evidence/radio.jsonl) |
 | Wi-Fi association with WPA2-PSK (CCMP), keys installed, port opened, orderly shutdown and return | board-qualified | link secured 0.42 s after connect | [design](../designs/radio-service-stages.md), [records](../evidence/radio.jsonl) |
 | IPv4, DHCP and DNS (address stage, stage limit 6) | board-tested | query 17 ms after the ACK, answered in 31 ms | [radio-wifi.md](../radio-wifi.md), [design](../designs/radio-service-stages.md), open work 1 to 3 |
+| Bluetooth controller over UART1 H4: HCI Reset and identification on the radio owner (`SS_DEVICE_BLUETOOTH`) | board-qualified | Core 5.4 controller identified 38 ms after UART1 opens | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
+| Bluetooth discovery: BR/EDR inquiry and passive LE scan, reports to the application (`ss_bluetooth_scan`, `ss_bluetooth_report`) | board-qualified | 16 LE advertisers in a 10.24 s scan | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
+| Bluetooth LE link as central and ATT client: one connection, GATT read, disconnection (`ss_bluetooth_connect`, `ss_bluetooth_att_request`) | board-qualified | connected in 67 ms; 16-byte value read and matched in about two 50 ms intervals | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
 | Bluetooth HFP audio gateway with voice-recognition activation | host-tested | `drivers/bluetooth/bt_hfp_ag.c` 11,572 B with call control off | [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-budgets` |
 | TCP data exchange with a public host (data stage, stage limit 7) | board-tested | 90,000,000 bytes at 117.7 Mbit/s on the network task (entry 1796886247402774358-bb878b7e) | [design](../designs/radio-service-stages.md#the-data-stage-fetches-a-known-number-of-bytes-from-a-public-host-over-tcp), open work 2 |
 | WPA3 SAE association, top-rate SDIO, headset interoperability | open | none | open work 4 to 6 |
@@ -38,7 +41,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-20 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+23 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -62,4 +65,7 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796747141052374431-c4c9e84d` | 2026-12-08 | 3-1 | `20ab705efeed` | returned | failed | run_total 25.347 s |
 | `1796747268403234937-2074617f` | 2026-12-08 | 3-1 | `17611547593e` | returned | failed | run_total 34.524 s |
 | `1796886247402774358-bb878b7e` | 2026-12-09 | 3-1 | `8a411e916794` | returned | passed | run_total 37.322 s, body_bytes 9e+07 B, throughput 117.7 Mbit/s, tcp_duplicate_segments 4, reorder_copies_dropped 0 |
+| `1796889884602105660-0be27cca` | 2026-12-10 | 3-1 | `9c0fe39ed981` | returned | passed | run_total 20.06 s, hci_version 13, lmp_version 13, manufacturer 2875 raw, acl_mtu 1021 bytes, acl_packets 9, sco_mtu 255 bytes, sco_packets 4, le_supported 1, address_present 1, open_to_ready_us 38318 us, firmware_seen_us 1.15389e+07 us, unsolicited 0, pm2_function 15 raw, normal_return 1 |
+| `1796890370817918806-f8e67c4c` | 2026-12-10 | 3-1 | `fa72163e9fc2` | returned | passed | run_total 41.09 s, inquiry_reports 0, inquiry_distinct 0, le_reports 61, le_distinct 16, le_rssi_below_minus80 2, le_rssi_minus80_to_minus71 9, le_rssi_minus70_to_minus51 3, le_rssi_minus50_to_minus31 2, overflow 0, launch_s 25.48 s, normal_return 1 |
+| `1796904924722117037-595a496e` | 2026-12-10 | 3-3 | `21111039a787` | returned | passed | run_total 31.175 s, launch_s 15.77 s, connect_ms 67.1 ms, find_ms 119.9 ms, read_ms 100.3 ms, close_ms 48.6 ms, interval_ms 50 ms, latency 0, supervision_ms 3000 ms, value_match 1, disconnect_reason 22, frames_in 4, frames_out 4, frames_dropped 0, att_served 2, target_reports 10, le_reports 108, le_distinct 20, le_adv_ind 92, le_adv_nonconn_ind 16, le_multi_type_responders 0, normal_return 1 |
 <!-- evidence-table:end -->

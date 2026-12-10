@@ -26,7 +26,7 @@ int a733_radio_events_init(struct a733_radio_events *e,struct a733_radio_platfor
        !a733_ranges_disjoint(e,sizeof(*e),p,sizeof(*p))||
        xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED||!sunxi_sdio_bind_events(&p->host))return 0;
     e->platform=p;e->owner=owner;e->irq=(struct gicv3_spi){GIC,194};e->masked=1;
-    atomic_init(&e->pending,0);atomic_init(&e->failed,0);
+    atomic_init(&e->pending,0);atomic_init(&e->failed,0);atomic_init(&e->interrupts,0);
     p->interrupt_retire=a733_radio_events_retire;p->interrupt_context=e;
     e->initialized=1;return 1;
 }
@@ -63,7 +63,7 @@ void a733_radio_events_irq(struct a733_radio_events *e)
         if(!gicv3_spi_mask(&e->irq))atomic_store_explicit(&e->failed,1,memory_order_release);
     }
     atomic_store_explicit(&e->pending,1,memory_order_release);
-    ++e->interrupts;
+    atomic_fetch_add_explicit(&e->interrupts,1,memory_order_relaxed);
     uint64_t none=0;
     (void)atomic_compare_exchange_strong_explicit(&e->irq_us,&none,sunstone_deadline_now_us(),memory_order_relaxed,
         memory_order_relaxed);

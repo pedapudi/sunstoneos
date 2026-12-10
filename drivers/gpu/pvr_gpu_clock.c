@@ -7,6 +7,7 @@
  * Permission notice: drivers/gpu/LICENSE.pvr.
  */
 #include "pvr_gpu_clock.h"
+#include "pvr_internal.h"
 #include "a733_gpu_opp.h"
 #include "a733_range.h"
 
@@ -43,14 +44,12 @@ int pvr_gpu_clock_resume(struct pvr_gpu_clock *s,uint32_t rate,uint64_t deadline
         (rate!=A733_GPU_CORE_HZ && rate!=A733_GPU_LOW_HZ))return 0;
     s->rate=rate;s->deadline=deadline;s->phase=PVR_GPU_CLOCK_PUBLISH;return 1;
 }
-static void put32(unsigned char *p,uint32_t v)
-{for(unsigned i=0;i<4;++i)p[i]=(unsigned char)(v>>(8*i));}
 static int send(struct pvr_gpu_clock *s,unsigned which,uint64_t t)
 {
     unsigned char command[PVR_CCB_COMMAND_BYTES]={0};
-    put32(command,PVR_CCB_MAGIC|(which==1 ? 204u : 107u));
-    put32(command+8,which==1 ? s->rate : 2u);
-    if(which!=1)put32(command+12,which==0 ? 1u : 2u);
+    pvr_put32(command,PVR_CCB_MAGIC|(which==1 ? 204u : 107u));
+    pvr_put32(command+8,which==1 ? s->rate : 2u);
+    if(which!=1)pvr_put32(command+12,which==0 ? 1u : 2u);
     enum pvr_ccb_result r=pvr_ccb_submit(s->control->queue,command,t,s->deadline,&s->token[which]);
     if(r==PVR_CCB_AGAIN)return 0;
     if(r!=PVR_CCB_OK)return fail(s,PVR_GPU_CLOCK_COMMAND);
