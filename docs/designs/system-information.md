@@ -22,7 +22,7 @@ freshness deadline carry that deadline. Readers can skip unfamiliar fields by na
 
 | Objects | Source and representative fields |
 | --- | --- |
-| `cpu/<core>`, `task/<id>` | Boot topology supplies core type (enum). The generic timer supplies counter frequency (Hz). Task registration supplies name (string), initial priority and initial affinity mask (unsigned, unitless). The scheduler supplies execution state (enum). Per-core slices supply run time (unsigned ticks), including idle tasks. |
+| `cpu/<core>`, `task/<id>` | Boot topology supplies core type (enum). The generic timer supplies counter frequency (Hz). Task registration supplies name (string), initial priority and initial affinity mask (unsigned, unitless). The scheduler supplies execution state (enum). Core 0 supplies run time (unsigned ticks), including its idle task. The other cores expose task inventory and IRQ counters. |
 | `irq/<core>/<intid>`, `rt/<core>/<path>` | The interrupt port supplies entry count and outer interrupt time (ticks). A measured release path supplies sample count, worst wake and absolute period jitter (ns), and missed declared deadlines (count). Path and epoch distinguish ISR entry, task wake and benchmark phase. |
 | `device/<instance>`, `usb/<port-path>` | Linked service declaration, grant and owner supply class, admitted/open/fault state and last fault code. The USB host publishes attachment generation, bus/port, descriptor class, vendor and product IDs at enumeration. A linked controller and a device attached to it are different objects. |
 | `thermal/{cpub,ddr,npu,cpul,gpu}`, `clock/<domain>`, `rail/<output>` | Thermal policy supplies temperature (signed m°C), level and freshness. Clock and rail owners publish last verified rate (Hz), source, enabled state and voltage (µV) where known. Distinguish a programmed setpoint from a measured supply voltage. |
@@ -104,8 +104,11 @@ different objects can have different sample times. A class scan carries its firs
 
 ## CPU time and interrupt cost on cores 1–7
 
-The native scheduler charges tasks at dispatch and the interrupt port counts entries. The radio timeline
-samples CPU 0 with a private cursor. The benchmark IRQ recorder retains its diagnostic bins.
+The shipping configuration charges task time on core 0. Cores 1–7 skip both switch hooks and expose their
+interrupt counts, outer interrupt time and task inventory. A task that can run on an untimed core has no
+whole-task CPU percentage. Its observed core 0 ticks remain available. The radio timeline samples core 0
+with a private cursor. The benchmark IRQ recorder retains its diagnostic bins.
+The comparison build sets `SUNSTONE_SYSINFO_NO_RT_TASK_TIME=OFF` to measure the cost of charging every core.
 [Scheduler](../../kernel/scheduler/freertos.c) · [Accounting](../../runtime/obs-account.c) · [Radio cursor](../../apps/os/core_load.c)
 
 Each core writes one aligned accounting line containing sequence, running task ID, switch-in tick, IRQ ticks in
