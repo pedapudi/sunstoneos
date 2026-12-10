@@ -46,6 +46,7 @@ TODAY = {
     'runner_dram': (0x40000000, 0x100000000),
     'fel_bytes_per_second': 550000,
     'boot_slot_load': (0x41000000, 0x47000000),
+    'app_area': (0x80000000, 0x100000000),
 }
 
 
@@ -252,6 +253,10 @@ def check_shape(record):
     require(record['boot_slot_load'] == (code[0], window[1]), 'boot slot range is not the image range through the window')
     require(record['runner_dram'][0] == record['dram'][0] and record['runner_dram'][1] <= 1 << 32,
             'runner range lies outside FEL reach (a 32-bit address)')
+    app = record['app_area']
+    require(app[0] == record['upper_area'][0] and app[0] % block == 0 and app[1] <= record['runner_dram'][1],
+            'the application image area does not start the upper memory inside FEL reach')
+    require(app[1] - image['code'][0] <= 1 << 32, 'ADRP from the OS core does not reach the end of the application area')
 
 
 def check_placement(record):
@@ -325,10 +330,16 @@ def check_image(path, record):
                if s['st_shndx'] != 'SHN_UNDEF'}
     image, monitor = record['image'], record['monitor']
     require(elf['e_entry'] == image['entry'], '%s: entry differs' % path)
+    app = record['app_area']
     for segment in elf.iter_segments():
         if segment['p_type'] != 'PT_LOAD' or not segment['p_memsz']:
             continue
         low, high = segment['p_paddr'], segment['p_paddr'] + segment['p_memsz']
+        if app[0] <= low:
+            # The application image area: whole 2 MiB blocks below its end, never writable and executable at once.
+            require(high <= app[1] and not low % (2 * MIB) and segment['p_flags'] & 3 != 3 and segment['p_vaddr'] == low,
+                    '%s: application segment [%#x, %#x) outside the area or writable and executable' % (path, low, high))
+            continue
         require(image['image_ram'][0] <= low and high <= image['image_ram'][1], '%s: segment [%#x, %#x) outside image RAM' % (path, low, high))
         if segment['p_flags'] & 1:
             require(high <= image['code'][1], '%s: executable segment outside CODE' % path)
@@ -342,9 +353,68 @@ def check_image(path, record):
     return symbols
 
 
+# A linked test image with the application image area: the OS core's fixed records, and application text, read-only data
+# and data on their own 2 MiB blocks from 0x80000000.
+TEST_SCRIPT = """ENTRY(_start)
+SECTIONS {
+    .text 0x41000000 : { *(.text.core) }
+    .bss_core 0x41400000 (NOLOAD) : { . += 0x1000; __bss_end = .; }
+    .app_text 0x80000000 : { *(.text.app) }
+    .app_rodata ALIGN(0x200000) : { *(.rodata.app) }
+    .app_data ALIGN(0x200000) : { *(.data.app) . += 0x300000; }
+    __a733_smp_result = 0x42000000; __a733_smp_contract = 0x42004000;
+    __monitor_bss_start = 0x42005000; __tables_end = 0x42200000;
+}
+"""
+TEST_SOURCE = """.section .text.core,"ax"
+.global _start
+_start: b app
+.section .text.app,"ax"
+app: adrp x0, value
+ b _start
+.section .rodata.app,"a"
+value: .quad 1
+.section .data.app,"aw"
+.quad 2
+"""
+
+
+def check_app_area_image(record, directory):
+    """Link the test image and show that the tools take its application area from the program headers alone: its extents,
+    the image check, and placement around it; an area that ends above 4 GiB is refused."""
+    import subprocess
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / 'app-area.s').write_text(TEST_SOURCE)
+    (directory / 'app-area.ld').write_text(TEST_SCRIPT)
+    linker = Path.home() / '.cache/sunstoneos/host/usr/bin/ld.lld-21'
+    subprocess.run(['clang-21', '--target=aarch64-none-elf', '-c', str(directory / 'app-area.s'), '-o', str(directory / 'app-area.o')],
+                   check=True)
+    subprocess.run([str(linker), '-T', str(directory / 'app-area.ld'), str(directory / 'app-area.o'), '-o',
+                    str(directory / 'app-area.elf')], check=True)
+    extents = memory_layout.app_extents(directory / 'app-area.elf')
+    app = record['app_area'][0]
+    require(extents == [(app, 2 * MIB), (app + 2 * MIB, 2 * MIB), (app + 4 * MIB, 4 * MIB)],
+            'application extents from the program headers: %r' % (extents,))
+    check_image(directory / 'app-area.elf', record)
+    abi = load_module('layout_app_area', ROOT / 'tools/sunstone_abi.py')
+    area_bytes = record['slot1_area'][1] - record['slot1_area'][0]
+    require(abi.place([area_bytes - 8 * MIB, 100 * MIB], extents)[1] == app + 8 * MIB,
+            'a span in the upper memory does not follow the application area')
+    (directory / 'app-high.ld').write_text(TEST_SCRIPT.replace('.app_text 0x80000000', '.app_text 0xffe00000'))
+    subprocess.run([str(linker), '-T', str(directory / 'app-high.ld'), str(directory / 'app-area.o'), '-o',
+                    str(directory / 'app-high.elf')], check=True)
+    try:
+        memory_layout.app_extents(directory / 'app-high.elf')
+    except ValueError:
+        pass
+    else:
+        fail('an application area that ends above 4 GiB was accepted')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--output', type=Path, help='directory for a JSON copy of the record')
+    parser.add_argument('--output', type=Path, required=True,
+                        help='directory for a JSON copy of the record and the linked test image')
     parser.add_argument('--image', type=Path, action='append', default=[], help='a linked image to place against the record')
     args = parser.parse_args()
     record = memory_layout.record()
@@ -358,13 +428,12 @@ def main():
     check_device_ranges()
     check_consumers(record)
     check_placement(record)
+    check_app_area_image(record, args.output / 'app-area')
     check_pools(record, args.image)
     for image in args.image:
         check_image(image, record)
-    if args.output:
-        args.output.mkdir(parents=True, exist_ok=True)
-        import json
-        (args.output / 'layout.json').write_text(json.dumps(memory_layout.hexed(record), indent=2, sort_keys=True) + '\n')
+    import json
+    (args.output / 'layout.json').write_text(json.dumps(memory_layout.hexed(record), indent=2, sort_keys=True) + '\n')
     print('memory-layout: passed (%d image%s)' % (len(args.image), '' if len(args.image) == 1 else 's'))
 
 

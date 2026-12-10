@@ -345,6 +345,15 @@ def main():
         r = run([*owner[:-1], '-o', 'RekeyLimit=1M', owner[-1], 'cat'], data)
         check('16 MiB with a key re-exchange every MiB arrive intact', r.returncode == 0 and
               hashlib.sha256(r.stdout).digest() == hashlib.sha256(data).digest(), f'status {r.returncode}')
+        proc = subprocess.Popen([*owner, 'hold'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        proc.stdin.write(b'x' * 4096)
+        proc.stdin.flush()
+        time.sleep(1)
+        proc.kill()
+        proc.wait(10)
+        r = run([*owner, 'hold'], b'y' * 4096)
+        check('a command whose input ends exits 0', r.returncode == 0, repr(r.returncode))
         shell_session(out, keys['owner'], server.port)
         sftp_tests(out, keys['owner'], server.port, root)
 
@@ -366,6 +375,8 @@ def main():
         log = server.stop()
     check('the altered packet failed authentication', 'disconnect 5: packet authentication failed' in log)
     check('the line with options was reported', 'a line with options grants nothing' in log)
+    check("a running command's stop hook runs once when its connection drops", log.count('hold stopped') == 1,
+          str(log.count('hold stopped')))
     check('no sanitizer report', 'ERROR: AddressSanitizer' not in log and 'runtime error' not in log)
 
     grace = Server(out, 'grace', authorized, '--grace-ms', '1000')

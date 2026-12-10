@@ -9,6 +9,9 @@
 #include "sunstone_deadline.h"
 #include "a733_smp_placement.h"
 #include "sockring.h"
+#ifdef SUNSTONE_SSH_PROFILE
+#include "boot.h"
+#endif
 #include "ssh.h"
 #include "ssh_drbg.h"
 #include <stdatomic.h>
@@ -34,6 +37,22 @@ void sunstone_net_memory_release(void *memory);
 /* The announce socket's rings: one datagram and its record header fit many times over. */
 #define SSH_ANNOUNCE_RING 4096u
 
+/* Where a connection's time goes, built with SUNSTONE_SSH_PROFILE only (CMake option of that name), in counter ticks
+ * (A733_SMP_COUNTER_HZ): the engine's input (decryption and the messages), its poll (the commands, with encryption of
+ * their output), the copy of its output to the socket, and the service's waits, split by what it waited for. The stats
+ * command prints them for the previous connection; tools/ssh_board.py --profile reads them. */
+enum { ST_INPUT, ST_POLL, ST_COPY, ST_WAIT_INPUT, ST_WAIT_ROOM, ST_STAGES };
+#ifdef SUNSTONE_SSH_PROFILE
+#define SSH_LONG_WAIT_TICKS (A733_SMP_COUNTER_HZ/100u) /* 10 ms: a wait this long is a stall at a Wi-Fi round trip */
+struct conn_stats {
+    uint64_t ticks[ST_STAGES],waits[ST_STAGES],long_waits[ST_STAGES],longest[ST_STAGES];
+    uint64_t first,last;            /* the first received byte taken and the last byte sent */
+    uint64_t in_bytes,out_bytes,passes;
+    uint32_t packets_in,packets_out;
+    unsigned waiting;               /* the stage the service's next wait counts in: ST_WAIT_INPUT, ST_WAIT_ROOM, or 0 */
+};
+#endif
+
 struct conn {
     struct conn *next;
     struct ssh_conn *ssh;
@@ -42,6 +61,9 @@ struct conn {
     struct sunstone_net_call close;
     bool eof, closing;
     bool held;      /* Received bytes wait that the engine cannot take until its output leaves. */
+#ifdef SUNSTONE_SSH_PROFILE
+    struct conn_stats stats;
+#endif
 };
 
 static struct {
@@ -63,10 +85,46 @@ static struct {
     uint8_t announce[SS_SSH_ANNOUNCE_BYTES];
     struct ssh_server *server;
     struct conn *conns;
+    struct app_command *app;            /* the application's commands, copied by ss_ssh_serve */
+    size_t app_count;
+    struct ssh_command *table;          /* the engine's: the application's commands, then the service's */
+    struct ss_ssh_run *runs;            /* service only */
+    struct ss_ssh_run *pending, *pending_tail; /* under the critical section */
+    struct acceptor *acceptors;         /* under the critical section */
+#ifdef SUNSTONE_SSH_PROFILE
+    struct conn_stats last;         /* the previous connection's, for the stats command */
+#endif
 } ssh;
 
 static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
+
+/* --- application commands (include/sunstone_ssh.h struct ss_ssh_command) ----------------------------------------------
+ * A run's bookkeeping and its words live in the kernel heap, which EL0 may write (docs/memory-protection.md), so the
+ * application's calls reach them; its shared page and rings live in the memory the accepting task gives, which EL1 maps
+ * at the same address. The service treats the application's indices as untrusted (ss_kernel_read). Lifetime: the
+ * service makes the run at the command's first step and queues it; a task takes it with ss_ssh_accept; after
+ * ss_ssh_exit the service sends the remaining output and the status, sets done, and the application, woken, sets
+ * released; the service then frees it. A channel that ends first sets the run gone and done, or frees it at once if
+ * no task has taken it. */
+struct ss_ssh_run {
+    struct ss_ssh_run *next_pending;    /* the queue for ss_ssh_accept, under the critical section */
+    struct ss_ssh_run *next_run;        /* the service's runs */
+    unsigned command;
+    int argc;
+    char **argv;                        /* argc + 1 pointers, then the words */
+    size_t argv_bytes;
+    bool accepted;                      /* under the critical section; the rings are attached with it */
+    struct ss_kernel kernel;            /* the service's side */
+    struct ss_sock app;                 /* the application's side */
+    _Atomic(TaskHandle_t) waiter;       /* the application's task in ss_ssh_wait or ss_ssh_exit */
+    _Atomic unsigned state;             /* SS_SSH_INTERRUPTED, SS_SSH_GONE */
+    int status;
+    _Atomic unsigned exited, done, released;
+};
+_Static_assert(sizeof(struct ss_shared)<=128u,"SS_SSH_RUN_BYTES counts a 128-byte shared page");
+struct app_command { char *name, *help; };
+struct acceptor { struct acceptor *next; TaskHandle_t task; };
 /* The deepest call chain, the hybrid key exchange's ML-KEM-768 encapsulation (process_one, ssh_mlkem768_encapsulate,
  * libcrux's ind_cpa_encrypt and SHAKE-256), takes 36,272 bytes by the frames clang -fstack-usage reports for this
  * image's flags; a preemption saves about 800 bytes of registers (Q0 to Q31, FPSR, FPCR, X0 to X30, SPSR, ELR) on the
@@ -146,6 +204,200 @@ static void statistics(uint8_t out[24])
 
 static void kernel_call(void *ctx){sunstone_net_call_notify(ctx);}
 
+/* The application's side wakes the service through its rings' kernel call (network/sockring.h rule 3). */
+static void wake_service(void *ctx){(void)ctx;xTaskNotifyGive(owner);}
+static void wake_waiter(struct ss_ssh_run *r)
+{
+    TaskHandle_t t=atomic_load_explicit(&r->waiter,memory_order_acquire);
+    if(t)os_application_wake_task(t);
+}
+static void run_free(struct ss_ssh_run *r)
+{
+    for(struct ss_ssh_run **p=&ssh.runs;*p;p=&(*p)->next_run)if(*p==r){*p=r->next_run;break;}
+    vPortFree(r->argv);vPortFree(r);
+}
+/* The channel is gone or the application broke the ring protocol: reads and writes end, and a task in ss_ssh_exit or
+ * ss_ssh_wait returns. */
+static void run_gone(struct ss_ssh_run *r)
+{
+    r->kernel.status|=SS_ST_ERROR;(void)ss_kernel_publish(&r->kernel);
+    atomic_fetch_or_explicit(&r->state,SS_SSH_GONE,memory_order_release);
+    atomic_store_explicit(&r->done,1,memory_order_release);
+    wake_waiter(r);
+}
+static struct ss_ssh_run *run_new(struct ssh_cmd *cmd)
+{
+    const int argc=ssh_cmd_argc(cmd);
+    size_t words=0;
+    for(int i=0;i<argc;++i)words+=strlen(ssh_cmd_arg(cmd,i))+1u;
+    struct ss_ssh_run *r=pvPortMalloc(sizeof *r);
+    const size_t bytes=((size_t)argc+1u)*sizeof(char *)+words;
+    char **argv=pvPortMalloc(bytes);
+    if(!r||!argv){vPortFree(r);vPortFree(argv);return NULL;}
+    memset(r,0,sizeof *r);
+    char *w=(char *)(argv+argc+1);
+    for(int i=0;i<argc;++i){const size_t n=strlen(ssh_cmd_arg(cmd,i))+1u;memcpy(w,ssh_cmd_arg(cmd,i),n);argv[i]=w;w+=n;}
+    argv[argc]=NULL;
+    *r=(struct ss_ssh_run){.command=(unsigned)(uintptr_t)ssh_cmd_ctx(cmd),.argc=argc,.argv=argv,.argv_bytes=bytes,
+        .next_run=ssh.runs};
+    ssh.runs=r;
+    taskENTER_CRITICAL();
+    if(ssh.pending_tail)ssh.pending_tail->next_pending=r;else ssh.pending=r;
+    ssh.pending_tail=r;
+    for(struct acceptor *a=ssh.acceptors;a;a=a->next)os_application_wake_task(a->task);
+    taskEXIT_CRITICAL();
+    return r;
+}
+/* An application command's step: input from the channel into the input ring, output from the output ring into the
+ * channel, the interrupt and the end. */
+static int app_step(struct ssh_cmd *cmd)
+{
+    uint64_t *state=ssh_cmd_state(cmd);
+    struct ss_ssh_run *r=(struct ss_ssh_run *)(uintptr_t)state[0];
+    if(!r){
+        if(!(r=run_new(cmd))){(void)ssh_cmd_write_err(cmd,"out of memory\n",14);return 1;}
+        state[0]=(uintptr_t)r;
+        return SSH_CMD_MORE;
+    }
+    taskENTER_CRITICAL();
+    const bool accepted=r->accepted;
+    taskEXIT_CRITICAL();
+    if(!accepted)return SSH_CMD_MORE;
+    if(atomic_load_explicit(&r->done,memory_order_acquire))return SSH_CMD_MORE; /* gone: stop comes next */
+    const unsigned exited=atomic_load_explicit(&r->exited,memory_order_acquire);
+    struct ss_kernel *k=&r->kernel;
+    if(!ss_kernel_read(k)){run_gone(r);state[0]=0;return 1;}
+    for(size_t room,have;(room=k->rx_size-(size_t)(k->rx_prod-k->rx_seen))&&(have=ssh_cmd_readable(cmd));){
+        const size_t at=(size_t)(k->rx_prod%k->rx_size),wrap=k->rx_size-at;
+        size_t n=room<have?room:have;if(n>wrap)n=wrap;
+        k->rx_prod+=ssh_cmd_read(cmd,k->rx+at,n);
+    }
+    if(ssh_cmd_input_ended(cmd))k->status|=SS_ST_EOF;
+    for(size_t have;(have=(size_t)(k->tx_seen-k->tx_cons));){
+        const size_t at=(size_t)(k->tx_cons%k->tx_size),wrap=k->tx_size-at;
+        const size_t taken=ssh_cmd_write(cmd,k->tx+at,have<wrap?have:wrap);
+        if(!taken)break;
+        k->tx_cons+=taken;
+    }
+    bool wake=false;
+    if(ssh_cmd_interrupted(cmd)&&!(atomic_load_explicit(&r->state,memory_order_relaxed)&SS_SSH_INTERRUPTED)){
+        atomic_fetch_or_explicit(&r->state,SS_SSH_INTERRUPTED,memory_order_release);wake=true;}
+    const bool end=exited&&k->tx_cons==k->tx_seen;
+    if(ss_kernel_publish(k))wake=true;
+    if(end){atomic_store_explicit(&r->done,1,memory_order_release);wake=true;}
+    if(wake)wake_waiter(r);
+    if(!end)return SSH_CMD_MORE;
+    state[0]=0;
+    return r->status&255;
+}
+static void app_stop(struct ssh_cmd *cmd)
+{
+    struct ss_ssh_run *r=(struct ss_ssh_run *)(uintptr_t)ssh_cmd_state(cmd)[0];
+    if(!r)return;
+    bool taken;
+    taskENTER_CRITICAL();
+    if(!(taken=r->accepted)){
+        struct ss_ssh_run **p=&ssh.pending,*prev=NULL;
+        for(;*p&&*p!=r;prev=*p,p=&(*p)->next_pending){}
+        if(*p){*p=r->next_pending;if(ssh.pending_tail==r)ssh.pending_tail=prev;}
+    }
+    taskEXIT_CRITICAL();
+    if(taken)run_gone(r);else run_free(r);
+}
+/* The service's loop: frees runs the application released. */
+static void runs_sweep(void)
+{
+    for(struct ss_ssh_run *r=ssh.runs,*next;r;r=next){
+        next=r->next_run;
+        if(atomic_load_explicit(&r->released,memory_order_acquire))run_free(r);
+    }
+}
+/* Runs whose rings the service reads: taken and not done. */
+static bool run_live(struct ss_ssh_run *r)
+{
+    taskENTER_CRITICAL();
+    const bool accepted=r->accepted;
+    taskEXIT_CRITICAL();
+    return accepted&&!atomic_load_explicit(&r->done,memory_order_acquire);
+}
+
+#ifdef SUNSTONE_SSH_PROFILE
+static uint64_t profile_now(void){return a733_smp_counter();}
+/* Adds the time since *since to the stage and moves *since to now. */
+static void profile_stage(struct conn *k,unsigned stage,uint64_t *since)
+{const uint64_t t=a733_smp_counter();k->stats.ticks[stage]+=t-*since;*since=t;}
+static void profile_pass(struct conn *k){++k->stats.passes;}
+static void profile_in(struct conn *k,size_t bytes,uint64_t at)
+{if(!k->stats.in_bytes)k->stats.first=at;k->stats.in_bytes+=bytes;}
+static void profile_out(struct conn *k,size_t bytes){k->stats.out_bytes+=bytes;}
+static void profile_moved(struct conn *k,uint64_t at){if(k->stats.out_bytes)k->stats.last=at;}
+static void profile_closed(struct conn *k)
+{ssh_conn_packets(k->ssh,&k->stats.packets_in,&k->stats.packets_out);ssh.last=k->stats;}
+static void profile_waiting(struct conn *k,size_t output,unsigned what)
+{k->stats.waiting=output?ST_WAIT_ROOM:what?ST_WAIT_INPUT:0u;}
+/* The service's wait since `since` counts for each connection in the stage it waited in. */
+static void profile_waited(uint64_t since)
+{
+    const uint64_t waited=a733_smp_counter()-since;
+    for(struct conn *k=ssh.conns;k;k=k->next){
+        struct conn_stats *st=&k->stats;
+        if(k->closing||!st->waiting||!st->in_bytes)continue;
+        st->ticks[st->waiting]+=waited;++st->waits[st->waiting];
+        if(waited>=SSH_LONG_WAIT_TICKS)++st->long_waits[st->waiting];
+        if(waited>st->longest[st->waiting])st->longest[st->waiting]=waited;
+    }
+}
+
+/* The stats command: the previous connection's struct conn_stats, one stage per line, times in microseconds. */
+static char *put_text(char *p,const char *s){while(*s)*p++=*s++;return p;}
+static char *put_u64(char *p,uint64_t v)
+{
+    char d[20];unsigned n=0;
+    do{d[n++]=(char)('0'+v%10u);v/=10u;}while(v);
+    while(n)*p++=d[--n];
+    return p;
+}
+static uint64_t ticks_us(uint64_t t){return t/(A733_SMP_COUNTER_HZ/1000000u);}
+static int stats_cmd(struct ssh_cmd *cmd)
+{
+    static const char *const names[ST_STAGES]={"input","poll","copy","wait-input","wait-room"};
+    const struct conn_stats *st=&ssh.last;
+    char text[640],*p=text;
+    p=put_text(p,"us ");p=put_u64(p,ticks_us(st->last-st->first));
+    p=put_text(p," bytes-in ");p=put_u64(p,st->in_bytes);p=put_text(p," bytes-out ");p=put_u64(p,st->out_bytes);
+    p=put_text(p," packets-in ");p=put_u64(p,st->packets_in);p=put_text(p," packets-out ");p=put_u64(p,st->packets_out);
+    p=put_text(p," passes ");p=put_u64(p,st->passes);p=put_text(p,"\n");
+    for(unsigned i=0;i<ST_STAGES;++i){
+        p=put_text(p,names[i]);p=put_text(p," us ");p=put_u64(p,ticks_us(st->ticks[i]));
+        if(i>=ST_WAIT_INPUT){
+            p=put_text(p," waits ");p=put_u64(p,st->waits[i]);p=put_text(p," over-10ms ");p=put_u64(p,st->long_waits[i]);
+            p=put_text(p," longest-us ");p=put_u64(p,ticks_us(st->longest[i]));
+        }
+        p=put_text(p,"\n");
+    }
+    const size_t n=(size_t)(p-text);
+    if(ssh_cmd_room(cmd)<n)return SSH_CMD_MORE;
+    return ssh_cmd_write(cmd,text,n)==n?0:1;
+}
+static const struct ssh_command commands[]={
+    {"stats","where the previous connection's time went",stats_cmd,NULL,NULL},
+};
+#define SSH_COMMANDS commands
+#define SSH_COMMAND_COUNT (sizeof commands/sizeof commands[0])
+#else
+static uint64_t profile_now(void){return 0;}
+static void profile_stage(struct conn *k,unsigned stage,uint64_t *since){(void)k;(void)stage;(void)since;}
+static void profile_pass(struct conn *k){(void)k;}
+static void profile_in(struct conn *k,size_t bytes,uint64_t at){(void)k;(void)bytes;(void)at;}
+static void profile_out(struct conn *k,size_t bytes){(void)k;(void)bytes;}
+static void profile_moved(struct conn *k,uint64_t at){(void)k;(void)at;}
+static void profile_closed(struct conn *k){(void)k;}
+static void profile_waiting(struct conn *k,size_t output,unsigned what){(void)k;(void)output;(void)what;}
+static void profile_waited(uint64_t since){(void)since;}
+#define SSH_COMMANDS ((const struct ssh_command *)0)
+#define SSH_COMMAND_COUNT 0u
+#endif
+
 /* The first seed: the TRNG's bytes with the jitter digest as entropy input, the statistics as the nonce. */
 static bool seed_first(void)
 {
@@ -168,19 +420,22 @@ static uint64_t service(struct conn *k)
 {
     uint64_t next=UINT64_MAX;
     for(bool moved=true;moved;){
-        moved=false;
+        moved=false;profile_pass(k);
         const uint64_t t=now_us();
         const uint8_t *p1,*p2;size_t n1,n2;
         k->held=false;
+        uint64_t since=profile_now();
         if(ss_sock_rx_peek(&k->ring,&p1,&n1,&p2,&n2)){
             size_t used=ssh_conn_input(k->ssh,p1,n1,t);
             if(used==n1&&n2)used+=ssh_conn_input(k->ssh,p2,n2,t);
-            if(used){ss_sock_rx_consume(&k->ring,used);moved=true;}
+            if(used){ss_sock_rx_consume(&k->ring,used);moved=true;profile_in(k,used,since);}
             else k->held=true;
         }else if(!k->eof&&(ss_sock_status(&k->ring)&(SS_ST_EOF|SS_ST_ERROR))){
             k->eof=true;ssh_conn_eof(k->ssh,t);moved=true;
         }
+        profile_stage(k,ST_INPUT,&since);
         next=ssh_conn_poll(k->ssh,t);
+        profile_stage(k,ST_POLL,&since);
         const uint8_t *out;
         size_t n=ssh_conn_output(k->ssh,&out);
         if(n){
@@ -190,8 +445,11 @@ static uint64_t service(struct conn *k)
                 size_t a=n<m1?n:m1,b=n-a<m2?n-a:m2;
                 memcpy(q1,out,a);memcpy(q2,out+a,b);
                 ss_sock_tx_commit(&k->ring,a+b);ssh_conn_sent(k->ssh,a+b);moved=true;
+                profile_out(k,a+b);
             }
         }
+        profile_stage(k,ST_COPY,&since);
+        if(moved)profile_moved(k,since);
     }
     return next;
 }
@@ -258,7 +516,14 @@ static void task(void *unused)
     ssh.entropy_busy=false;
     if(ssh.entropy.result!=1||!seed_first())for(;;)(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
     const struct ssh_env env={.alloc=zalloc,.release=release,.entropy=entropy,.authorized_keys=authorized_keys};
-    const struct ssh_config config={0};
+    /* The engine's table: the application's commands first, so a name there replaces any other, then the service's. */
+    const size_t count=ssh.app_count+SSH_COMMAND_COUNT;
+    ssh.table=count?zalloc(NULL,count*sizeof *ssh.table):NULL;
+    if(count&&!ssh.table)for(;;)(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+    for(size_t i=0;i<ssh.app_count;++i)
+        ssh.table[i]=(struct ssh_command){ssh.app[i].name,ssh.app[i].help,app_step,(void *)(uintptr_t)i,app_stop};
+    for(size_t i=0;i<SSH_COMMAND_COUNT;++i)ssh.table[ssh.app_count+i]=SSH_COMMANDS[i];
+    const struct ssh_config config={.commands=ssh.table,.command_count=count};
     ssh.server=ssh_server_create(&env,&config);
     ssh.listen=(struct sunstone_net_call){.port=ssh.request.port?ssh.request.port:22u,.backlog=SSH_BACKLOG,
         .ring_bytes=SSH_RING_BYTES};
@@ -272,6 +537,7 @@ static void task(void *unused)
     }
 
     for(;;){
+        runs_sweep();
         if(ssh.entropy_busy&&done(&ssh.entropy)){ssh.entropy_busy=false;if(ssh.entropy.result==1)reseed();}
         if(ssh.accept_busy&&done(&ssh.accept)){
             ssh.accept_busy=false;
@@ -293,6 +559,7 @@ static void task(void *unused)
             const uint8_t *out;
             const size_t waiting=ssh_conn_output(k->ssh,&out);
             if(ssh_conn_done(k->ssh)&&(!waiting||(ss_sock_status(&k->ring)&SS_ST_ERROR))){
+                profile_closed(k);
                 ss_sock_shutdown(&k->ring);
                 k->close=(struct sunstone_net_call){.sock=k->sock};post(&k->close,SUNSTONE_NET_CALL_CLOSE);
                 k->closing=true;pk=&k->next;continue;
@@ -300,17 +567,24 @@ static void task(void *unused)
             if(d<next)next=d;
             /* Received bytes the engine refused wait for its output to leave, so the wait is then for TX room alone. */
             const unsigned what=(k->held?0u:SS_WAIT_RX)|(waiting?SS_WAIT_TX:0u);
+            profile_waiting(k,waiting,what);
             if(what&&!ss_sock_wait_prepare(&k->ring,what))again=true;
             pk=&k->next;
         }
         if(!ssh.accept_busy&&!ss_sock_wait_prepare(&ssh.listener,SS_WAIT_RX))again=true;
+        for(struct ss_ssh_run *r=ssh.runs;r;r=r->next_run)if(run_live(r)&&!ss_kernel_sleep(&r->kernel))again=true;
         if(!again){
             const uint64_t t=now_us();
             TickType_t ticks=portMAX_DELAY;
             if(next!=UINT64_MAX)ticks=next<=t?0:(TickType_t)((next-t+999u)/1000u*configTICK_RATE_HZ/1000u)+1u;
-            if(ticks)(void)ulTaskNotifyTake(pdTRUE,ticks);
+            if(ticks){
+                const uint64_t since=profile_now();
+                (void)ulTaskNotifyTake(pdTRUE,ticks);
+                profile_waited(since);
+            }
         }
         ss_sock_wait_done(&ssh.listener);
+        for(struct ss_ssh_run *r=ssh.runs;r;r=r->next_run)if(run_live(r))ss_kernel_awake(&r->kernel);
         for(struct conn *k=ssh.conns;k;k=k->next)if(!k->closing)ss_sock_wait_done(&k->ring);
     }
 }
@@ -331,11 +605,118 @@ int ss_ssh_serve(const struct ss_ssh *config)
 {
     unsigned idle=0;
     if(!owner||!ss_grant()||!config||(config->authorized_keys_bytes&&!config->authorized_keys)||
-       !atomic_compare_exchange_strong(&ssh.requested,&idle,3u))return 0;
+       (config->command_count&&!config->commands)||!atomic_compare_exchange_strong(&ssh.requested,&idle,3u))return 0;
+    /* The application's commands, copied here, where its memory is mapped: the service's task does not see it. */
+    size_t bytes=config->command_count*sizeof(struct app_command);
+    for(size_t i=0;i<config->command_count;++i){
+        const struct ss_ssh_command *c=&config->commands[i];
+        if(!c->name||!*c->name){atomic_store(&ssh.requested,0u);return 0;}
+        bytes+=strlen(c->name)+1u+(c->help?strlen(c->help):0u)+1u;
+    }
+    if(config->command_count){
+        struct app_command *app=pvPortMalloc(bytes);
+        if(!app){atomic_store(&ssh.requested,0u);return 0;}
+        char *w=(char *)(app+config->command_count);
+        for(size_t i=0;i<config->command_count;++i){
+            const struct ss_ssh_command *c=&config->commands[i];
+            size_t n=strlen(c->name)+1u;memcpy(w,c->name,n);app[i].name=w;w+=n;
+            n=c->help?strlen(c->help):0u;memcpy(w,c->help?c->help:"",n);w[n]=0;app[i].help=w;w+=n+1u;
+        }
+        ssh.app=app;ssh.app_count=config->command_count;
+    }
     ssh.request=*config;ssh.waiter=xTaskGetCurrentTaskHandle();
     atomic_store_explicit(&ssh.requested,1,memory_order_release);
     xTaskNotifyGive(owner);
     while(!answered())
         if(os_application_wait_unless(now_us()+1000000u,answered)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x75a);
     return ssh.answer;
+}
+
+/* --- the application's side of its commands' runs -------------------------------------------------------------------- */
+static int serving(void){return answered()&&ssh.answer;}
+static int pending_ready(void *ctx){(void)ctx;return __atomic_load_n(&ssh.pending,__ATOMIC_ACQUIRE)!=NULL;}
+struct ss_ssh_run *ss_ssh_accept(void *memory,uint32_t input_bytes,uint32_t output_bytes,uint64_t until_us,
+                                 unsigned *command,int *argc,const char *const **argv)
+{
+    if(!serving()||!ssh.app_count||!memory||((uintptr_t)memory&63u)||!input_bytes||!output_bytes||!command||!argc||!argv)
+        return NULL;
+    struct acceptor self={NULL,xTaskGetCurrentTaskHandle()};
+    taskENTER_CRITICAL();
+    self.next=ssh.acceptors;ssh.acceptors=&self;
+    taskEXIT_CRITICAL();
+    struct ss_ssh_run *r=NULL;
+    for(;;){
+        taskENTER_CRITICAL();
+        if((r=ssh.pending)){
+            ssh.pending=r->next_pending;if(!ssh.pending)ssh.pending_tail=NULL;
+            struct ss_shared *sh=memory;
+            uint8_t *input=(uint8_t *)memory+128u,*output=input+input_bytes;
+            memset(sh,0,sizeof *sh);
+            ss_kernel_init(&r->kernel,sh,output,output_bytes,input,input_bytes);
+            ss_sock_attach(&r->app,sh,output,input,wake_service,NULL);
+            r->accepted=true;
+        }
+        taskEXIT_CRITICAL();
+        if(r||now_us()>=until_us)break;
+        if(os_application_wait_ready(until_us,pending_ready,NULL)==SUNSTONE_DEADLINE_ERROR)break;
+    }
+    taskENTER_CRITICAL();
+    for(struct acceptor **p=&ssh.acceptors;*p;p=&(*p)->next)if(*p==&self){*p=self.next;break;}
+    taskEXIT_CRITICAL();
+    if(!r)return NULL;
+    *command=r->command;*argc=r->argc;*argv=(const char *const *)r->argv;
+    xTaskNotifyGive(owner);
+    return r;
+}
+static bool gone(const struct ss_ssh_run *r)
+{return (atomic_load_explicit(&r->state,memory_order_acquire)&SS_SSH_GONE)!=0;}
+size_t ss_ssh_read(struct ss_ssh_run *r,void *data,size_t n){return !r||gone(r)?0:ss_sock_recv(&r->app,data,n);}
+size_t ss_ssh_write(struct ss_ssh_run *r,const void *data,size_t n)
+{return !r||gone(r)||atomic_load_explicit(&r->exited,memory_order_relaxed)?0:ss_sock_send(&r->app,data,n);}
+unsigned ss_ssh_state(const struct ss_ssh_run *r)
+{
+    if(!r)return SS_SSH_GONE;
+    unsigned st=atomic_load_explicit(&r->state,memory_order_acquire);
+    const uint32_t status=ss_sock_status(&r->app);
+    if(status&SS_ST_ERROR)st|=SS_SSH_GONE;
+    if((status&SS_ST_EOF)&&atomic_load_explicit(&r->app.sh->rx_prod,memory_order_acquire)==r->app.rx_cons)
+        st|=SS_SSH_INPUT_ENDED;
+    return st;
+}
+struct run_wait { struct ss_ssh_run *run; unsigned what; };
+static int run_ready(void *ctx)
+{
+    const struct run_wait *w=ctx;
+    if(atomic_load_explicit(&w->run->state,memory_order_acquire)&(SS_SSH_INTERRUPTED|SS_SSH_GONE))return 1;
+    return !ss_sock_wait_prepare(&w->run->app,(w->what&SS_SSH_INPUT?SS_WAIT_RX:0u)|(w->what&SS_SSH_ROOM?SS_WAIT_TX:0u));
+}
+int ss_ssh_wait(struct ss_ssh_run *r,unsigned what,uint64_t until_us)
+{
+    if(!r||!(what&(SS_SSH_INPUT|SS_SSH_ROOM)))return 0;
+    atomic_store_explicit(&r->waiter,xTaskGetCurrentTaskHandle(),memory_order_release);
+    struct run_wait w={r,what};
+    int ready;
+    /* A wake can be stale (given for an earlier wait), so the test, not the wake, ends the wait. */
+    while(!(ready=run_ready(&w))&&now_us()<until_us&&
+          os_application_wait_ready(until_us,run_ready,&w)!=SUNSTONE_DEADLINE_ERROR){}
+    ss_sock_wait_done(&r->app);
+    return ready;
+}
+static int run_done(void *ctx){return atomic_load_explicit(&((struct ss_ssh_run *)ctx)->done,memory_order_acquire)!=0;}
+void ss_ssh_exit(struct ss_ssh_run *r,int status)
+{
+    if(!r)return;
+    atomic_store_explicit(&r->waiter,xTaskGetCurrentTaskHandle(),memory_order_release);
+    r->status=status&255;
+    ss_sock_shutdown(&r->app);
+    atomic_store_explicit(&r->exited,1,memory_order_release);
+    xTaskNotifyGive(owner);
+    /* The service ends the run within its next passes, or the channel's end does; only the session's end stops the wait,
+     * and the run then stays the service's. */
+    const uint64_t until=ss_grant()->finish_by_us;
+    while(!run_done(r))
+        if(now_us()>=until||os_application_wait_ready(until,run_done,r)==SUNSTONE_DEADLINE_ERROR)return;
+    /* The last access: the service frees the run once it sees this. */
+    atomic_store_explicit(&r->released,1,memory_order_release);
+    xTaskNotifyGive(owner);
 }

@@ -225,6 +225,7 @@ void ssh_conn_sent(struct ssh_conn *c, size_t n)
 }
 
 bool ssh_conn_done(const struct ssh_conn *c) { return c->phase == PH_DONE; }
+void ssh_conn_packets(const struct ssh_conn *c, uint32_t *received, uint32_t *sent) { *received = c->rx.seq; *sent = c->tx.seq; }
 unsigned ssh_conn_reason(const struct ssh_conn *c) { return c->reason; }
 
 void ssh_conn_eof(struct ssh_conn *c, uint64_t now_us)

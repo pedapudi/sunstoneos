@@ -106,6 +106,10 @@ elseif(SUNSTONE_APPLICATION STREQUAL "rtc-crystal")
   add_sunstone_application(rtc-crystal
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/rtc-crystal/main.c")
   add_sunstone_image(sunstone-a733-os-rtc-crystal LIFETIME ${os_lifetime} APPLICATION rtc-crystal)
+elseif(SUNSTONE_APPLICATION STREQUAL "counter-skew")
+  add_sunstone_application(counter-skew
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/counter-skew/main.c")
+  add_sunstone_image(sunstone-a733-os-counter-skew LIFETIME ${os_lifetime} APPLICATION counter-skew)
 elseif(SUNSTONE_APPLICATION STREQUAL "memcpy-bench")
   add_sunstone_application(memcpy-bench
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/memcpy-bench/main.c")
