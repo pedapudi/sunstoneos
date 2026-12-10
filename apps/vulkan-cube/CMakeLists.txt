@@ -1,3 +1,5 @@
+get_target_property(mesa_archive sunstone-mesa-vulkan IMPORTED_LOCATION)
 add_sunstone_application(vulkan-cube
   SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/main.c" "${CMAKE_CURRENT_SOURCE_DIR}/cube.c"
-  LIBRARIES sunstone-mesa-vulkan)
+  LIBRARIES sunstone-mesa-vulkan sunstone-mesa-runtime
+  INPUTS "${mesa_archive}")
