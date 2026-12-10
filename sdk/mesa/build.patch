@@ -1,0 +1,121 @@
+--- a/meson.build
++++ b/meson.build
+@@ -1828,7 +1828,7 @@
+ 
+ # check for dl support
+ dep_dl = null_dep
+-if host_machine.system() != 'windows'
++if host_machine.system() not in ['windows', 'sunstone']
+   if not cc.has_function('dlopen')
+     dep_dl = cc.find_library('dl', required : true)
+   endif
+@@ -1849,7 +1849,7 @@
+ endif
+ 
+ # Determine whether or not the rt library is needed for time functions
+-if host_machine.system() == 'windows' or cc.has_function('clock_gettime')
++if host_machine.system() in ['windows', 'sunstone'] or cc.has_function('clock_gettime')
+   dep_clock = null_dep
+ else
+   dep_clock = cc.find_library('rt')
+@@ -1890,6 +1890,8 @@
+   # to pthread for MinGW, so leave the dependency null_dep for Windows. For Windows linking to
+   # kernel32 is enough for c11/threads.h and it's already linked by meson by default
+   dep_thread = null_dep
++elif host_machine.system() == 'sunstone'
++  dep_thread = declare_dependency(compile_args : '-DHAVE_PTHREAD')
+ else
+   dep_thread = dependency('threads')
+ endif
+--- a/src/imagination/vulkan/meson.build
++++ b/src/imagination/vulkan/meson.build
+@@ -29,7 +29,15 @@
+   ],
+ )
+ 
+-pvr_files = files(
++if host_machine.system() == 'sunstone'
++  pvr_winsys_files = files(
++    'winsys/sunstone/pvr_sunstone.c',
++    'winsys/sunstone/pvr_sunstone_bo.c',
++    'winsys/sunstone/pvr_sunstone_jobs.c',
++    'winsys/sunstone/pvr_sunstone_sync.c',
++  )
++else
++  pvr_winsys_files = files(
+   'winsys/powervr/pvr_drm.c',
+   'winsys/powervr/pvr_drm_bo.c',
+   'winsys/powervr/pvr_drm_job_compute.c',
+@@ -37,6 +45,10 @@
+   'winsys/powervr/pvr_drm_job_render.c',
+   'winsys/powervr/pvr_drm_job_transfer.c',
+   'winsys/pvr_winsys.c',
++  )
++endif
++
++pvr_files = pvr_winsys_files + files(
+   'winsys/pvr_winsys_helper.c',
+   'pvr_bo.c',
+   'pvr_csb.c',
+@@ -74,8 +86,12 @@
+   idep_pvr_driver_ds,
+   idep_vulkan_runtime,
+   idep_vulkan_util,
+-  idep_vulkan_wsi,
+-]
++]
++if host_machine.system() == 'sunstone'
++  pvr_deps += idep_vulkan_wsi_headers
++else
++  pvr_deps += idep_vulkan_wsi
++endif
+ 
+ pvr_flags = [
+   imagination_c_args,
+@@ -176,6 +192,25 @@
+ endforeach
+ 
+ 
++if host_machine.system() == 'sunstone'
++  static_library(
++    'sunstone_mesa_vulkan',
++    [pvr_files, pvr_entrypoints, pvr_drirc, u_format_pack_h],
++    include_directories : [pvr_includes, inc_imagination, inc_include, inc_src],
++    link_whole : [
++      powervr_per_arch_libs, libpowervr_common, libpowervr_compiler,
++      libpowervr_pds, libpowervr_pdsc, libpowervr_pdsc_precomp, libpowervr_uscgen,
++      libvulkan_lite_runtime, libvulkan_runtime, libvulkan_instance,
++      libpvr_driver_ds, libvulkan_util, libvtn, _libnir, libcompiler,
++      _libmesa_util, libmesa_util_links, _libmesa_util_c11, _libxmlconfig, blake3,
++    ],
++    dependencies : [pvr_deps, idep_nir_headers],
++    c_args : pvr_flags,
++    gnu_symbol_visibility : 'hidden',
++  )
++  subdir_done()
++endif
++
+ libvulkan_powervr_mesa = shared_library(
+   'vulkan_powervr_mesa',
+   [pvr_files, pvr_entrypoints, pvr_drirc, u_format_pack_h],
+--- a/src/imagination/vulkan/meson.build
++++ b/src/imagination/vulkan/meson.build
+@@ -55,7 +55,6 @@
+   'pvr_rt_dataset.c',
+   'pvr_spm.c',
+   'pvr_usc.c',
+-  'pvr_wsi.c',
+   'pvr_utrace.c',
+ )
+ 
+@@ -115,6 +114,10 @@
+   'pvr_arch_xfb.c',
+ )
+ 
++if host_machine.system() != 'sunstone'
++  pvr_files += files('pvr_wsi.c')
++endif
++
+ if with_imagination_srv
+   pvr_files += files(
+     'winsys/pvrsrvkm/pvr_srv.c',

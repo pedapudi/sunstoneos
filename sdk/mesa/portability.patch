@@ -1,0 +1,185 @@
+--- a/src/util/detect_os.h
++++ b/src/util/detect_os.h
+@@ -14,6 +14,13 @@
+ 
+ #ifndef DETECT_OS_H
+ #define DETECT_OS_H
++
++#ifdef HAVE_SUNSTONEOS
++#define DETECT_OS_SUNSTONE 1
++#define DETECT_OS_POSIX_LITE 1
++#else
++#define DETECT_OS_SUNSTONE 0
++#endif
+ 
+ #if defined(__linux__)
+ #define DETECT_OS_LINUX 1
+--- a/src/util/u_endian.h
++++ b/src/util/u_endian.h
+@@ -87,6 +87,10 @@
+ #define UTIL_ARCH_LITTLE_ENDIAN 1
+ #define UTIL_ARCH_BIG_ENDIAN 0
+ 
++#elif defined(HAVE_SUNSTONEOS)
++#define UTIL_ARCH_LITTLE_ENDIAN (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
++#define UTIL_ARCH_BIG_ENDIAN (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
++
+ #elif defined(__OPENCL_VERSION__)
+ 
+ #define UTIL_ARCH_LITTLE_ENDIAN 1
+--- a/src/util/os_time.c
++++ b/src/util/os_time.c
+@@ -86,6 +86,10 @@
+    time.tv_nsec = (usecs % 1000000) * 1000;
+    while (clock_nanosleep(CLOCK_MONOTONIC, 0, &time, &time) == EINTR);
+ 
++#elif DETECT_OS_SUNSTONE
++   struct timespec time = {usecs / 1000000, (usecs % 1000000) * 1000};
++   while (nanosleep(&time, &time) == -1 && errno == EINTR)
++      ;
+ #elif DETECT_OS_POSIX
+    usleep(usecs);
+ 
+--- a/src/util/os_misc.c
++++ b/src/util/os_misc.c
+@@ -61,6 +61,8 @@
+ #  include <android/log.h>
+ #  include <sys/system_properties.h>
+ #elif DETECT_OS_LINUX || DETECT_OS_CYGWIN || DETECT_OS_SOLARIS || DETECT_OS_HURD || DETECT_OS_MANAGARM
++#  include <unistd.h>
++#elif DETECT_OS_SUNSTONE
+ #  include <unistd.h>
+ #elif DETECT_OS_OPENBSD || DETECT_OS_FREEBSD
+ #  include <sys/resource.h>
+@@ -415,6 +417,8 @@
+ #elif DETECT_OS_FUCHSIA
+    *size = zx_system_get_physmem();
+    return true;
++#elif DETECT_OS_SUNSTONE
++   return false;
+ #else
+ #error unexpected platform in os_misc.c
+    return false;
+@@ -515,6 +519,9 @@
+ #elif DETECT_OS_APPLE
+    *size = PAGE_SIZE;
+    return true;
++#elif DETECT_OS_SUNSTONE
++   *size = 4096;
++   return true;
+ #else
+ #error unexpected platform in os_sysinfo.c
+    return false;
+--- a/src/util/log.c
++++ b/src/util/log.c
+@@ -142,7 +142,7 @@
+ 
+    mesa_log_file = stderr;
+ 
+-#if !DETECT_OS_WINDOWS
++#if !DETECT_OS_WINDOWS && !DETECT_OS_SUNSTONE
+    if (__normal_user()) {
+       FILE *fp = NULL;
+ 
+--- a/src/util/u_dl.c
++++ b/src/util/u_dl.c
+@@ -29,7 +29,7 @@
+ 
+ #include "detect_os.h"
+ 
+-#if DETECT_OS_POSIX_LITE
++#if DETECT_OS_POSIX_LITE && !DETECT_OS_SUNSTONE
+ #include <dlfcn.h>
+ #endif
+ #if DETECT_OS_WINDOWS
+@@ -44,7 +44,7 @@
+ struct util_dl_library *
+ util_dl_open(const char *filename)
+ {
+-#if DETECT_OS_POSIX_LITE
++#if DETECT_OS_POSIX_LITE && !DETECT_OS_SUNSTONE
+    return (struct util_dl_library *)dlopen(filename, RTLD_LAZY | RTLD_LOCAL);
+ #elif DETECT_OS_WINDOWS
+    return (struct util_dl_library *)LoadLibraryA(filename);
+@@ -58,7 +58,7 @@
+ util_dl_get_proc_address(struct util_dl_library *library,
+                          const char *procname)
+ {
+-#if DETECT_OS_POSIX_LITE
++#if DETECT_OS_POSIX_LITE && !DETECT_OS_SUNSTONE
+    return (util_dl_proc) pointer_to_func(dlsym((void *)library, procname));
+ #elif DETECT_OS_WINDOWS
+    return (util_dl_proc)GetProcAddress((HMODULE)library, procname);
+@@ -104,7 +104,7 @@
+ void
+ util_dl_close(struct util_dl_library *library)
+ {
+-#if DETECT_OS_POSIX_LITE
++#if DETECT_OS_POSIX_LITE && !DETECT_OS_SUNSTONE
+    dlclose((void *)library);
+ #elif DETECT_OS_WINDOWS
+    FreeLibrary((HMODULE)library);
+@@ -117,7 +117,7 @@
+ const char *
+ util_dl_error(void)
+ {
+-#if DETECT_OS_POSIX_LITE
++#if DETECT_OS_POSIX_LITE && !DETECT_OS_SUNSTONE
+    return dlerror();
+ #elif DETECT_OS_WINDOWS
+    return "unknown error";
+--- a/src/util/texcompress_astc_luts.h
++++ b/src/util/texcompress_astc_luts.h
+@@ -25,6 +25,10 @@
+ #include <mutex>
+ #include <unordered_map>
+ #include <vector>
++
++#ifdef HAVE_SUNSTONEOS
++#include "util/simple_mtx.h"
++#endif
+ 
+ namespace Granite
+ {
+@@ -117,7 +121,18 @@
+                 unsigned lut_height = 0;
+         };
+ 
+-        std::mutex table_lock;
++#ifdef HAVE_SUNSTONEOS
++        struct TableMutex
++        {
++                simple_mtx_t mutex = SIMPLE_MTX_INITIALIZER;
++                ~TableMutex() { simple_mtx_destroy(&mutex); }
++                void lock() { simple_mtx_lock(&mutex); }
++                void unlock() { simple_mtx_unlock(&mutex); }
++        };
++#else
++        using TableMutex = std::mutex;
++#endif
++        TableMutex table_lock;
+         std::unordered_map<unsigned, PartitionTable> tables;
+ 
+         PartitionTable &get_partition_table(unsigned width, unsigned height);
+--- a/src/util/texcompress_astc_luts.cpp
++++ b/src/util/texcompress_astc_luts.cpp
+@@ -349,7 +349,7 @@
+ 
+ ASTCLutHolder::PartitionTable &ASTCLutHolder::get_partition_table(unsigned width, unsigned height)
+ {
+-	std::lock_guard<std::mutex> holder{table_lock};
++	std::lock_guard<TableMutex> holder{table_lock};
+ 	auto itr = tables.find(width * 16 + height);
+ 	if (itr != tables.end())
+ 	{
+--- a/src/vulkan/runtime/vk_instance.c
++++ b/src/vulkan/runtime/vk_instance.c
+@@ -38,7 +38,7 @@
+ #include "compiler/glsl_types.h"
+ #endif
+ 
+-#ifndef _WIN32
++#if HAVE_RENDERDOC_INTEGRATION
+ #include "dlfcn.h"
+ #endif
+ 
