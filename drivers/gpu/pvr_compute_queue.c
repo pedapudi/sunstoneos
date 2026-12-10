@@ -566,11 +566,10 @@ int pvr_compute_fast_poll(struct pvr_compute_queue *q)
     q->phase = PVR_COMPUTE_QUEUE_IN_FLIGHT; q->deadline = first->deadline; q->kicked = first->kicked; q->owed = 1;
     if (now >= first->deadline) {
         /* The job whose deadline expired is the guilty one, as drm_sched_stop()
-         * names the timed-out job (drivers/gpu/drm/scheduler/sched_main.c:438). */
-        if (latch_fault(q, GPU_QUEUE_HANG, first->serial, __LINE__)) {
-            q->fast.guilty = first->serial;
-            pvr_gpu_crumb_fail(PVR_GPU_CRUMB_QUEUE, GPU_QUEUE_HANG, __LINE__, first->serial, PVR_GPU_CRUMB_HERE());
-        }
+         * names the timed-out job (drivers/gpu/drm/scheduler/sched_main.c:438).
+         * Recovery handles it, so it is not a board failure record; the
+         * recovery breadcrumbs carry the guilty serial. */
+        if (latch_fault(q, GPU_QUEUE_HANG, first->serial, __LINE__)) q->fast.guilty = first->serial;
         q->error = GPU_QUEUE_HANG;
         return -1;
     }

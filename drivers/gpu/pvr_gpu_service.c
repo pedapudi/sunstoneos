@@ -623,7 +623,7 @@ static int begin_recovery(struct pvr_gpu_service *s)
     ops.now=service_clock;
     if (!pvr_gpu_stop_init_unacknowledged(&s->stop,&s->control,s->config.firmware,
             s->config.firmware_bytes,&ops,s->config.context,s->deadline)) return 0;
-    sunstone_crumb(SUNSTONE_CRUMB_GPU_RECOVERY_STOP,q->timeline_serial);
+    sunstone_crumb(SUNSTONE_CRUMB_GPU_RECOVERY_STOP,q->fast.guilty ? q->fast.guilty : q->timeline_serial);
     return 1;
 }
 /* A compute job or render the worker polls, from its admission until it
