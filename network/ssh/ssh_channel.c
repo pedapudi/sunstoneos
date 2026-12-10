@@ -56,13 +56,14 @@ size_t ssh_chan_write(struct ssh_chan *ch, const uint8_t *data, size_t n, bool e
     struct ssh_conn *c = ch->conn;
     uint8_t *p = c->payload;
     size_t used = 0, out = 0;
-    bool lf = false;
+    bool lf = false, cr = ch->previous_cr;
     if (ch->pending_lf) p[header + out++] = '\n';
     while (used < n && out < limit) {
-        if (ch->pty && data[used] == '\n') {
+        if (ch->pty && !cr && data[used] == '\n') {
             p[header + out++] = '\r';
             if (out == limit) { ++used; lf = true; break; }
         }
+        cr = data[used] == '\r';
         p[header + out++] = data[used++];
     }
     p[0] = err ? SSH_MSG_CHANNEL_EXTENDED_DATA : SSH_MSG_CHANNEL_DATA;
@@ -71,6 +72,7 @@ size_t ssh_chan_write(struct ssh_chan *ch, const uint8_t *data, size_t n, bool e
     ssh_put_be32(p + header - 4, (uint32_t)out);
     if (!ssh_send(c, p, header + out)) return 0;
     ch->pending_lf = lf;
+    ch->previous_cr = cr;
     ch->peer_window -= (uint32_t)out;
     ++ch->progress;
     return used;
@@ -292,7 +294,13 @@ static void take_data(struct ssh_chan *ch, const uint8_t *data, size_t n)
     }
     for (size_t i = 0; i < n; i++) {
         /* On a terminal, Ctrl-C interrupts a running command instead of reaching its input. */
-        if (ch->pty && ch->program && data[i] == 0x03) { ch->interrupted = true; ch->unacked++; continue; }
+        if (ch->program && data[i] == 0x03) {
+            /* The terminal discards input preceding its interrupt; later bytes belong to the new prompt. */
+            ch->interrupted = true;
+            ch->unacked += (uint32_t)ch->in_len + 1;
+            ch->in_head = ch->in_len = 0;
+            continue;
+        }
         ch->in[(ch->in_head + ch->in_len) % ch->window] = data[i];
         ch->in_len++;
     }
