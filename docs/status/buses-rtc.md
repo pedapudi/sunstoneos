@@ -25,6 +25,7 @@ records. These results do not qualify every exposed bus or reset scenario.
 | RTC RC-mode progression | qualified on the board | 1 s in about 1.1 s | `buses-rtc-rtc-rc-progression` |
 | RTC calendar, crystal initialization, non-waking alarms | host-tested | | [RTC](../rtc-application.md) |
 | RTC crystal selection at open, calendar set, alarm and retention | qualified on the board (read after the alarm unrun) | the OS selects the 32.768 kHz crystal when healthy; RTC second 0.99993 s of counter time (-72 ppm; RC was 1.19 s); alarm at target + 1 RTC s | [design](../designs/rtc-rc-alarm.md) |
+| POSIX wall clock synchronized over Wi-Fi | host-tested | one initial step, then slew for corrections below 125 ms. The combined rate correction is bounded at 500 ppm. | [Wall clock design](../designs/wall-clock.md) |
 | Watchdog expiry, retained breadcrumbs, FEL recovery | qualified on the board | | `buses-rtc-watchdog-fel-return`; [watchdog](../watchdog.md) |
 | LEDs, buttons, infrared, Ethernet, debug | open | | [board wiring](../board-wiring.md) |
 
@@ -85,6 +86,11 @@ fault breadcrumbs and FEL recovery have evidence in the record
 `buses-rtc-watchdog-fel-return` of the same file.
 
 Calendar setting, cold crystal initialization, non-waking alarms and a serialized two-client service are implemented. Returning RTC images need the current watchdog, breadcrumb and runner integration. See [RTC](../rtc-application.md), [alarm qualification](../../apps/rtc/qualification.md) and [watchdog](../watchdog.md).
+
+The POSIX wall clock uses system counter time and a UTC correction from the
+network task. The modeled server checks the initial step, subsequent slew,
+and clock status reporting. The Wi-Fi run remains pending.
+[Wall clock design](../designs/wall-clock.md)
 
 ## Remaining functions
 

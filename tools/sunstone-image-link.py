@@ -235,7 +235,7 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     header = ''.join((kit / name).read_text() for name in
                      ('sunstone_app.h', 'gpu_queue.h', 'gpu_render.h', 'sunstone_latency.h', 'sunstone_dma.h', 'sunstone_storage.h',
                       'sunstone_npu_queue.h', 'sunstone_i2c.h', 'sunstone_rtc.h', 'sunstone_serial.h', 'sunstone_gpio.h', 'sunstone_pwm.h',
-                      'sunstone_ble.h'))
+                      'sunstone_ble.h', 'sunstone_time.h'))
     # As services arrive, read their public headers when present in the checkout.
     header += ''.join((kit / name).read_text() for name in ('sunstone_g2d.h', 'sunstone_video_decode.h', 'sunstone_video_encode.h',
                                                          'sunstone_ssh.h', 'sunstone_gpu_vulkan.h')
@@ -247,6 +247,8 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     # A measurement call, not part of the application kit: an image built with SUNSTONE_TLBI_ISSUER links the issuer's
     # sample copy (include/sunstone_tlbi.h), which the scheduler measurement application reads.
     public_calls.add('sunstone_tlbi_sample')
+    # POSIX's clocks, which the OS implements over its wall clock (include/sunstone_time.h, runtime/wallclock.c).
+    public_calls |= {'clock_gettime', 'clock_getres'}
     # Likewise an image built with SUNSTONE_VIDEO_DECODE_MEASURE links the video decoder's stage-1 record copy
     # (apps/vdec-check/record.h), which the vdec-check application reads.
     public_calls.add('vdec_check_record')
