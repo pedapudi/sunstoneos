@@ -11,7 +11,8 @@ enum ss_gpu_vk_op {
     SS_GPU_VK_LIST_CREATE, SS_GPU_VK_LIST_DROP, SS_GPU_VK_TARGET_CREATE, SS_GPU_VK_TARGET_DROP,
     SS_GPU_VK_RENDER, SS_GPU_VK_SYNC_CREATE, SS_GPU_VK_SYNC_DROP, SS_GPU_VK_SYNC_RESET,
     SS_GPU_VK_SYNC_MOVE, SS_GPU_VK_SYNC_VALUE, SS_GPU_VK_SYNC_SIGNAL, SS_GPU_VK_SYNC_WAIT, SS_GPU_VK_SYNC_JOIN, SS_GPU_VK_QUERY,
-    SS_GPU_VK_PM_BO_CREATE, SS_GPU_VK_PM_BO_DROP
+    SS_GPU_VK_PM_BO_CREATE, SS_GPU_VK_PM_BO_DROP,
+    SS_GPU_VK_ENGINE_CREATE, SS_GPU_VK_ENGINE_DROP, SS_GPU_VK_ENGINE_SUBMIT
 };
 enum ss_gpu_vk_status { SS_GPU_VK_OK, SS_GPU_VK_PENDING, SS_GPU_VK_REFUSED, SS_GPU_VK_NO_MEMORY,
                         SS_GPU_VK_LOST, SS_GPU_VK_TIMEOUT };
@@ -34,6 +35,20 @@ struct ss_gpu_vk_render {
     struct ss_gpu_vk_stream geom, partial, fragment; /* bytes == 0 omits final fragment */
     uint64_t geom_wait, geom_signal, frag_wait, frag_signal;
 };
+enum ss_gpu_vk_engine { SS_GPU_VK_COMPUTE, SS_GPU_VK_TRANSFER };
+struct ss_gpu_vk_engine_create {
+    enum ss_gpu_vk_engine kind;
+    uint32_t priority;
+    /* Compute PDS store0, store1, terminate0, terminate1, resume0, store0_b, resume0_b. */
+    uint64_t switch_regs[7];
+};
+struct ss_gpu_vk_dispatch {
+    /* The service snapshots the complete submission and retires its streams
+     * in order. The first waits and the last signals. */
+    const struct ss_gpu_vk_stream *streams;
+    size_t count;
+    uint64_t wait, signal;
+};
 struct ss_gpu_vk_sync {
     uint64_t value, source;            /* create/signal/join value, move source ID */
     uint32_t timeline, wait_any;
@@ -48,6 +63,8 @@ struct ss_gpu_vk_request {
         struct ss_gpu_vk_list list;
         struct ss_gpu_vk_target target;
         struct ss_gpu_vk_render render;
+        struct ss_gpu_vk_engine_create engine;
+        struct ss_gpu_vk_dispatch dispatch;
         struct ss_gpu_vk_sync sync;
     };
 };
