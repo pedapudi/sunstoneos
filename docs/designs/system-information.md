@@ -150,34 +150,32 @@ shared lock, atomic fetch-add or interprocessor interrupt. [Scheduler selection]
   100 times the change in run ticks divided by elapsed counter ticks. Each reader keeps its own baseline by ID and
   starts a new interval on creation or counter reset.
 
-The linked A733 latency ELF with RT task timing enabled has SHA-256
-`ebca2cdf683340eeb9f01cb3e04dc8a1c544f01e098fecb44758cf116f5e2251`. The table counts instructions on
-its taken paths on cores 1–7. The switch includes both calls, their argument loads, local IRQ masking and returns.
-The IRQ count includes the accounting wrapper's stack frame and call to the existing handler. Handler work and
-the exception frame are common to both images and fall outside the count. The SPI paths include the call to
-`a733_irq_table_row` and its successful lookup. [Switch and IRQ code](../../runtime/obs-account.c) · [SPI lookup](../../platform/a733-smp-cached/irq_table.c)
+The table gives the additional instructions executed on cores 1–7 in the linked A733 comparison image
+with the shipping IRQ writer and task timing on core 0 only. Its ELF SHA-256 is
+`4cac1123fe7a04637d0c5dde3155e933605830e7e30fd19f25782c45f699c9a9`. A switch tests the core number
+at switch-out and at dispatch. An outer IRQ reads the virtual counter twice, once on each edge. Arm orders
+reads of this counter on the same core. Each changed payload word gets a release store. A reader that sees
+a new word synchronizes through its acquire fence and detects the writer's odd sequence or a later
+publication. The final even release publishes all the fields together. [Counter semantics](https://support.arm.com/documentation/111180/2025-09_ASL1/AArch64-Registers/CNTVCT-EL0--Counter-timer-Virtual-Count-Register) · [IRQ writer and reader](../../runtime/obs-account.c)
 
-| Path | Instructions | Writable 64-byte counter lines | Estimated cycles, A55 / A76 |
+| Path on cores 1–7 | Instructions | Writable 64-byte counter lines | Estimated cycles, A55 / A76 |
 | --- | ---: | ---: | ---: |
-| Switch from a non-idle task and dispatch | 74 | 2 | 102 / 83 |
-| Switch from idle and dispatch | 77 | 2 | 109 / 86 |
-| Outermost private IRQ | 65 | 2 | 94 / 75 |
+| Task switch | 2 | 0 | 3 / 5 |
+| Outermost private IRQ | 62 | 2 | 77 / 59 |
 | Nested private IRQ | 31 | 1 | 42 / 32 |
-| Outermost routed SPI | 88 | 2 | 126 / 85 |
+| Outermost routed SPI | 85 | 2 | 109 / 72 |
 | Nested routed SPI | 54 | 1 | 74 / 49 |
 
-A switch writes the core line and the outgoing task's cell. It can read five further lines for two task
-accounting pointers, the selected ready entry's TCB pointer, the TCB's idle flag and the selected observation
-ID. An outer IRQ writes the core and IRQ lines. A nested IRQ only increments its IRQ count. All four IRQ paths
-also save registers in a 48-byte frame spanning one or two stack lines. A routed SPI reads the route index
-and route row. These are data accesses. Cache residency determines which ones require a refill.
+An outer IRQ writes one core line and one IRQ line. A nested IRQ increments the count in its IRQ line.
+The wrapper saves registers in a 48-byte frame spanning one or two stack lines. A routed SPI also reads
+two lookup lines. [Scheduler guards](../../kernel/scheduler/freertos.c) · [IRQ route lookup](../../platform/a733-smp-cached/irq_table.c)
 
-LLVM 21 `llvm-mca` models each executed instruction once on Cortex-A55 and Cortex-A76, with
-`--iterations=1 --noalias=false --call-latency=1`. The estimates sum switch-out and dispatch separately, and
-IRQ entry and exit separately. For example, non-idle switch-out and dispatch take 41 and 33 instructions.
-The model assumes warm data and omits branch misses, cache-line transfers and board-specific barrier and
-system-register latency. Qualification compares the worst busy-phase wake on each core over three board runs
-with its baseline plus 1 µs, both with no reader and with `top` sampling. [Latency criterion](scheduler-realtime.md)
+LLVM 21 `llvm-mca` models the executed instructions on each core type using
+`--iterations=1 --noalias=false --call-latency=1`. The IRQ figures include the wrapper, the call and return,
+and a successful lookup for each SPI. The common exception frame and existing handler work are outside this
+count. Warm-cycle estimates omit cache refills, pipeline interference and the board's system-register
+latencies. The board qualification compares the largest busy wake on each core, including the first wake,
+over three runs per condition. [Latency criterion](scheduler-realtime.md)
 
 ## Boot and following the log
 
