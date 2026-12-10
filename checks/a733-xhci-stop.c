@@ -145,10 +145,9 @@ int main(int argc,char **argv)
             enumerate(1);
             if(is("iso")){
                 assert(a733_xhci_open_isoch(&x,1,0x81,1024,1,now+1000000));
-                struct a733_xhci_endpoint *e=&x.devices[0].endpoints[1];UNTIL(e->configured);
+                struct a733_xhci_endpoint *e=&x.devices[0].endpoints[x.isoch.endpoint];UNTIL(e->configured);
                 assert(a733_xhci_isoch_start(&x,1,0x81));UNTIL(x.isoch.count>x.isoch.done);
-                unsigned i=x.isoch.head;
-                event(32,x.isoch.trb[i],1,0,e->number,x.devices[0].slot);UNTIL(x.isoch.done);
+                event(32,x.isoch.td[x.isoch.head].trb,1,0,e->number,x.devices[0].slot);UNTIL(x.isoch.done);
                 const uint8_t *data;unsigned bytes;uint64_t token;
                 assert(a733_xhci_isoch_acquire(&x,1,0x81,&data,&bytes,&token)==1&&bytes==1024);
                 stop_bells=doorbells;done(now+1000000);

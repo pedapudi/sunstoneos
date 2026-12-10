@@ -184,8 +184,15 @@ static void event(unsigned type,uint64_t pointer,unsigned code,unsigned remainin
     if(++event_index==n.core.event_trbs){event_index=0;event_cycle^=1;}
     ++events_made;
 }
-/* The core reads PORTSC on every poll; before Run/Stop the event ring is not yet published. */
-static void port_event(void){if(reg[0x40/4]&1)event(34,UINT64_C(1)<<24,1,0,0,0);}
+/* xHCI 1.2 section 4.19.2: PSCEG is the OR of PORTSC change bits while
+ * running. A latched pre-start change generates an event when HCH clears. */
+static void port_event(void)
+{
+    static unsigned previous;
+    const unsigned level=!(reg[0x44/4]&1)&&!!(reg[0x440/4]&0xfe0000u);
+    if(level&&!previous)event(34,UINT64_C(1)<<24,1,0,0,0);
+    previous=level;
+}
 static uint8_t *output(unsigned slot){return cpu(get64(cpu(get64(&reg[0x70/4])+8*slot,8)),2048);}
 static struct dev *resolve(unsigned route,unsigned root_port,unsigned tt_port)
 {
@@ -478,7 +485,10 @@ static int ww(void *v,uint32_t off,uint32_t value)
     if(off==0x440){
         assert(!(value&2));
         reg[off/4]=(reg[off/4]&~(value&0xfe0000u)&~BIT(9))|(value&BIT(9));
-        if(value&BIT(4)){if(root&&root->present){root_enabled=1;reg[off/4]|=BIT(21);}}
+        port_event();
+        if((value&BIT(4))&&root&&root->present){
+            root_enabled=1;reg[off/4]|=BIT(21);port_event();
+        }
         return 1;
     }
     if(off==0x2000){command_kick=1;return 1;}
@@ -488,7 +498,11 @@ static int ww(void *v,uint32_t off,uint32_t value)
         return 1;
     }
     reg[off/4]=value;
-    if(off==0x40){if(value&2){reg[0x40/4]=0;reg[0x44/4]=1;}else if(value&1)reg[0x44/4]=0;}
+    if(off==0x40){
+        if(value&2)reg[0x40/4]=0;
+        reg[0x44/4]=!(reg[0x40/4]&1);
+        port_event();
+    }
     if(off==0x5c){command_deq=get64(&reg[0x58/4])&~UINT64_C(63);command_cycle=reg[0x58/4]&1;}
     return 1;
 }
