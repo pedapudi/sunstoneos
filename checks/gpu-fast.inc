@@ -147,7 +147,7 @@ static void independent_cases(const struct gpu_queue_context_config *creation)
     configASSERT(gpu_queue_submit(recreated, &next) == GPU_QUEUE_OK);
     configASSERT(gpu_queue_wait(recreated, &record, 3000) == GPU_QUEUE_OK && record.sequence == 9);
     configASSERT(gpu_queue_context_destroy(recreated, 3000) == GPU_QUEUE_OK);
-    configASSERT(compute->completed_jobs == 3 && live_cleanups == 2 && !umem_check(&live_ledger));
+    configASSERT(compute->completed_jobs == 3 && live_cleanups == 2 && live_cleanup_busy == 1 && !umem_check(&live_ledger));
     platform_puts("PASS GPU queue case ");platform_hex(79);
     platform_puts("; independent compute contexts share IRQs and power, isolate writable ranges and retire stale handles\n");
     platform_exit(0);

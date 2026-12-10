@@ -39,7 +39,7 @@ static struct a733_gpu_reserved firmware;
 static struct a733_gpu_queue session;
 static struct pvr_fw_heap live_heap;
 static struct umem live_ledger;
-static unsigned live_cleanups;
+static unsigned live_cleanups, live_cleanup_busy;
 #define LIVE_MEMORY UINT64_C(0x47000000)
 static _Alignas(64) unsigned char live_cells[8192], live_policy[4];
 static int convert_live(void *unused, uint64_t chunk, unsigned policy)
@@ -274,9 +274,14 @@ static int kick(void *ctx, uint32_t off, uint32_t value)
         } else {
             struct pvr_compute_queue *q = pvr_compute_queue_next(compute);
             while (q && q->firmware_address[0] != word(command+12,4)) q = pvr_compute_queue_next(q);
-            configASSERT(q && q->retired && !q->fast.used && !word(command+8,4));
-            ++live_cleanups;
-            put(resource(2)+slot*4,4,1);
+            configASSERT(q && q->retired && !q->fast.used && q->owner->allocation.id && !word(command+8,4));
+            if (gpu_queue_case == 79 && !live_cleanup_busy) {
+                ++live_cleanup_busy;
+                put(resource(2)+slot*4,4,3);
+            } else {
+                ++live_cleanups;
+                put(resource(2)+slot*4,4,1);
+            }
         }
         put(resource(0)+128,4,next);
         fixture_executed();

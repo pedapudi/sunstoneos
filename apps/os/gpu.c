@@ -199,7 +199,7 @@ static int gpu_start_body(unsigned core)
     gpu.firmware.config.compute_heap = &gpu.render.heap;
 #else
     if (!pvr_fw_heap_init(&gpu.compute_heap, gpu.session.ledger, &gpu.firmware.memory.firmware[2]))
-        return start_refused(15);
+        return start_refused(10);
     gpu.firmware.config.compute_heap = &gpu.compute_heap;
 #endif
     if(!a733_gpu_backend_bind(&gpu.backend,&gpu.service,&gpu.firmware.config,&gpu.firmware.memory,&gpu.power,
