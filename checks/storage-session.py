@@ -59,6 +59,8 @@ def terms(c):
     expected = {'K_READ': (step + read_worst, 0, 0), 'K_ASYNC_READ': (step + read_worst, 0, 0), 'K_WRITE': (step + write_worst, 0, 0),
                 'K_CLASSIFIED_WRITE': (step + write_worst, 0, 0), 'K_ENABLE': (step, progress_read, read_worst - progress_read),
                 'K_UNIT': (step + read + pause, 0, 0), 'K_REGION': (step, 0, 0), 'K_TRANSACTION': (step, 0, 0),
+                # A drained region release checks its identity and clears its registration without a card command.
+                'K_RELEASE_REGION': (step, 0, 0),
                 'K_CLOSE': (step + gic * pause + close_worst, 0, 0), 'K_WRITE_RANGE': (step + write_worst + progress_write, sector, 0)}
     assert table(c) == expected, (table(c), expected)
     assert c['OS_SD_BOUND_LOADER_US'] == step + progress_read
