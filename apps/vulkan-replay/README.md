@@ -27,3 +27,26 @@ frames 2 to 100.
 Select `SUNSTONE_APPLICATION=vulkan-replay`, `SUNSTONE_A733_OS_GPU=ON` and
 `SUNSTONE_GPU_RENDER=ON`; the target is `sunstone-a733-os-vulkan-replay`. The
 session's one input is `replay.bin`; the result is 18,872 bytes.
+
+## Comparing the firmware FENCE word
+
+Give the session a second input containing the eight ASCII bytes `FENCE212`
+to run the comparison. Keep the same first input as the 100-frame replay and
+reserve 18,900 result bytes. The application builds the target with one frame
+and draws two more frames. Before each of those draws the CPU writes 2 to the
+same uncached word. Geometry waits on an ordinary firmware FENCE (opcode 212)
+with a required value of 2 for the control and 1 for the test.
+
+If geometry is still pending 50 ms after the test kick, the worker checks which
+command the firmware dependency cursor points to. It writes 1 to the word and
+rings the firmware scheduler's uncounted GP doorbell so the firmware rechecks
+the queues. The queue cursor and wake follow `pvr_rogue_fwif_shared.h:105–130`
+and `rgxfwutils.c:3905–3910,3974–3979` at kernel revision `2ac08e8c`.
+
+The version 6 result appends seven 32-bit words. They record the two
+kick-to-completion times, the time from test kick to CPU release, the geometry
+and fragment timelines before release, the time from release to completion,
+and whether the dependency cursor pointed at the test FENCE. Times are in
+microseconds. The decoder reports equality, greater-or-equal or an inconclusive
+comparison. A completed run renders three frames and records three GPU jobs
+in its separate device receipt.

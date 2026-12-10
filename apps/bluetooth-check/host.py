@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Host side of bluetooth-check: the 416-byte result that ss_finish returns (apps/bluetooth-check/main.c).
+"""Decode the 400-byte result that bluetooth-check returns (apps/bluetooth-check/main.c).
 
 The result is the radio station's status, struct ss_bluetooth_status (include/sunstone_app.h), a summary of the scan
 for the run's peer (tools/bluetooth_peer.py) and a summary of the LE link to it. It holds the controller's versions,
-features, supported commands and buffer sizes, the host buffers declared for flow control, the session's counts of
-advertising reports, L2CAP frames, ATT traffic and returned packets; for the scan, the reports taken and SCAN_DONE's
+features, supported commands and buffer sizes, the session's counts of advertising reports, L2CAP frames and ATT
+traffic, the scan's report count and SCAN_DONE's
 status; and for the link the connection parameters and ATT_MTU, each GATT operation's status and time, whether the
 read value matched (both reads), the notifications' count, order and content, the dropped notifications counted by
 the OS and reported in the events, and the second read's status. It holds no address, name or value."""
 import struct
 
 RADIO = struct.Struct('<4I')
-BLUETOOTH = struct.Struct('<4I4B6H8s64s4B4x3Q6H6I7I4I4I')
+BLUETOOTH = struct.Struct('<4I4B6H8s64s4B4x3Q2H6I7I5I4x')
 SCAN = struct.Struct('<4I')
 LINK = struct.Struct('<22I4H7Q')
 INPUT_BYTES = 96
@@ -62,12 +62,12 @@ def decode(payload):
     stage, failed, done, reserved = RADIO.unpack_from(payload)
     (state, fault, detail, unsolicited, hci_version, lmp_version, address_present, sco_mtu, hci_revision,
      lmp_subversion, manufacturer, acl_mtu, acl_packets, sco_packets, features, commands, pm2_function, pm2_pull,
-     pm2_level, reserved1, firmware_us, open_us, ready_us, le_acl_length, le_acl_packets, host_length, host_share,
-     host_packets, reserved2, received, filtered, repeated, dropped, unfiltered, queued, connections, frames_in,
+     pm2_level, reserved1, firmware_us, open_us, ready_us, le_acl_length, le_acl_packets,
+     received, filtered, repeated, dropped, unfiltered, queued, connections, frames_in,
      frames_out, frames_dropped, frames_overflow, signal_replies, smp_replies, att_served, att_unexpected,
-     notifications, indications, packets_returned, returns_sent, held_max, events_max) = \
+     notifications, indications, events_max) = \
         BLUETOOTH.unpack_from(payload, RADIO.size)
-    if (reserved or reserved1 or reserved2 or failed > 1 or done != 1 or state not in (1, 2) or
+    if (reserved or reserved1 or failed > 1 or done != 1 or state not in (1, 2) or
             fault >= len(FAULTS)):
         raise ValueError('bluetooth-check result has an invalid field.')
     offset = RADIO.size + BLUETOOTH.size
@@ -87,7 +87,6 @@ def decode(payload):
                           'le_supported': bool(features[4] & 0x40),
                           'pm2': {'function': pm2_function, 'pull': pm2_pull, 'level': pm2_level},
                           'firmware_us': firmware_us, 'open_us': open_us, 'ready_us': ready_us},
-            # host_length to packets_held_max stay 0: the controller refuses Host Buffer Size (include/bt_le.h).
             'buffers': {'le_acl_length': le_acl_length, 'le_acl_packets': le_acl_packets},
             'reports': {'received': received, 'filtered': filtered, 'repeated': repeated, 'dropped': dropped,
                         'unfiltered': unfiltered, 'queued': queued},
