@@ -71,7 +71,7 @@ def main():
     manifest = json.loads((args.sources.parent / 'manifest.json').read_text())
     headers = ['pvr_rogue_fwif.h', 'pvr_rogue_defs.h', 'pvr_rogue_cr_defs.h',
                'pvr_rogue_fwif_common.h', 'pvr_rogue_fwif_shared.h',
-               'pvr_rogue_fwif_shared_check.h', 'pvr_rogue_fwif_check.h']
+               'pvr_rogue_fwif_shared_check.h', 'pvr_rogue_fwif_check.h', 'pvr_rogue_fwif_client.h', 'pvr_rogue_fwif_client_check.h']
     inputs = []
     for name in headers + ['pvr_cccb.c', 'pvr_cccb.h']:
         data = (args.sources / name).read_bytes()
@@ -96,7 +96,8 @@ def main():
     reference += '\n'.join(extract(source, p) for p in prefixes)
     reference += '#undef pvr_cccb\n'
     (args.output / 'reference.h').write_text(reference)
-    sources = ['checks/pvr-cccb.c', 'drivers/gpu/pvr_cccb.c', 'drivers/gpu/pvr_ccb.c']
+    sources = ['checks/pvr-cccb.c', 'drivers/gpu/pvr_cccb.c', 'drivers/gpu/pvr_ccb.c',
+               'drivers/gpu/pvr_job_stream.c', 'drivers/gpu/pvr_job_submit.c']
     binary = args.output / 'check'
     command = [args.compiler, '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer',
@@ -107,7 +108,8 @@ def main():
     run = subprocess.run([str(binary)], text=True, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, timeout=10)
     (args.output / 'check.log').write_text(run.stdout)
-    for name in sources + ['checks/pvr-cccb.py', 'include/pvr_cccb.h', 'include/pvr_ccb.h']:
+    for name in sources + ['checks/pvr-cccb.py', 'include/pvr_cccb.h', 'include/pvr_ccb.h',
+                           'checks/pvr-job-submit.inc', 'include/pvr_job_stream.h', 'include/pvr_job_submit.h']:
         data = (root / name).read_bytes()
         inputs.append(dict(path=str(root / name), sha256=hashlib.sha256(data).hexdigest()))
         target = args.output / 'as-built' / name

@@ -8,9 +8,8 @@ capacity hints, topology-driven placement and reservations.
 Each CPU owns its scheduling state. A task, queue, semaphore, mutex, event group,
 stream buffer, notification or timer API call keeps its FreeRTOS signature and
 semantics. Drivers keep direct ISR-to-task notifications. The application kit
-adds topology queries and work splitting. The fork is the default kernel in SMP
-images (`SUNSTONE_PARTITIONED_SCHEDULER=ON`); `-DSUNSTONE_PARTITIONED_SCHEDULER=OFF`
-builds the global FIFO-lock kernel as the control.
+adds topology queries and work splitting. The fork is the kernel of every SMP
+image; the SMP port's tick and interrupt exit call it directly.
 
 The [reviewed research](scheduler-research.md) ranks removal of shared scheduler
 ownership first. ghOSt contributes sequence-tagged observations, validated remote
@@ -49,9 +48,11 @@ are open.
 
 The pinned upstream kernel is `97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2`.
 Reproducible patches are the fork boundary; downloaded upstream source stays in
-the cache. Owned code lives under `kernel/scheduler/`. `configSS_PARTITIONED_SCHEDULER`
-selects the fork. The partitioned patches apply to a generated source tree that
-already carries the SMP patches (`cmake/scheduler-partitioned.cmake`).
+the cache. Owned code lives under `kernel/scheduler/`. The partitioned patches
+apply to a generated source tree that already carries the SMP patches
+(`cmake/scheduler-partitioned.cmake`). Each routed API's body is its route alone;
+the generated `tasks.c` keeps no upstream body, scheduler list helper or
+task-creation path that the routes replace.
 
 | Source | Change | Preserved contract |
 | --- | --- | --- |

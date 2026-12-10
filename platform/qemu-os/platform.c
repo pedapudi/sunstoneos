@@ -13,6 +13,7 @@
 #include "sunstone_deadline.h"
 #include "irq_table.h"
 #include "qemu_os.h"
+extern void ss_kernel_timebase(uint64_t epoch, uint64_t period);
 #include "os_space.h"
 #include "os_memory_tables.h"
 #ifdef SUNSTONE_A733_HW_FACTS
@@ -283,7 +284,10 @@ void platform_secondary(void) {
 void platform_tick_setup(void) {
     configASSERT(core() == 0);
     tick_interval = frequency() / configTICK_RATE_HZ;
-    next_tick = raw_counter(); platform_tick_ack();
+    const uint64_t epoch = raw_counter();
+    next_tick = epoch; platform_tick_ack();
+    /* Tick n of kernel time begins at epoch + n periods, as on the board (platform/a733-smp-cached/platform.c). */
+    ss_kernel_timebase(epoch, tick_interval);
     uint64_t enable = 1;
     __asm__ volatile("msr cntp_ctl_el0, %0\n isb" :: "r"(enable) : "memory");
 }

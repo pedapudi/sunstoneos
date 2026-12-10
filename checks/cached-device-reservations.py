@@ -85,6 +85,9 @@ target_link_options(cached-device-check PRIVATE -nostdlib -static -Wl,--gc-secti
   "-Wl,-T,{ROOT}/platform/a733-smp-cached/link.ld" "-Wl,-Map,{build}/cached-device-check.map")
 set_target_properties(cached-device-check PROPERTIES SUFFIX ".elf"
   LINK_DEPENDS "{ROOT}/platform/a733-smp-cached/link.ld")
+# The image links the SMP port, which runs the partitioned kernel only (cmake/scheduler-partitioned.cmake).
+get_directory_property(a733_kernel DIRECTORY "{ROOT}" DEFINITION a733_build)
+sunstone_scheduler_partitioned_bind(cached-device-check "${{a733_kernel}}")
 # Compile the actual primary handoff caller as well; the harness does not run GIC setup.
 add_library(cached-device-continuation OBJECT "{ROOT}/platform/a733-smp-cached/continue.c")
 foreach(property IN ITEMS INCLUDE_DIRECTORIES COMPILE_OPTIONS COMPILE_DEFINITIONS)

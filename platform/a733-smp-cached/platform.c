@@ -19,9 +19,7 @@ static uint32_t probe_lock,probe_count,probe_arrived[8],probe_finished[8],probe_
 struct a733_smp_core_result a733_smp_core_results[8] __attribute__((aligned(128)));
 extern uint64_t a733_smp_diagnostic_deadline(void);
 extern void FreeRTOS_SGI_Handler(void);
-#if configSS_PARTITIONED_SCHEDULER
 extern void ss_kernel_timebase(uint64_t epoch,uint64_t period);
-#endif
 #if configSS_LOCAL_TIMERS
 extern void ss_kernel_local_timer_irq(void);
 #endif
@@ -156,10 +154,8 @@ void platform_tick_setup(void)
     tick_state.interval=A733_SMP_COUNTER_HZ/configTICK_RATE_HZ;
     const uint64_t epoch=a733_smp_counter();
     tick_state.next=epoch;platform_tick_ack();
-#if configSS_PARTITIONED_SCHEDULER
     /* Tick n of kernel time begins at epoch + n periods. */
     ss_kernel_timebase(epoch,tick_state.interval);
-#endif
     uint64_t one=1;
     __asm__ volatile("msr cntp_ctl_el0,%0\n isb"::"r"(one):"memory");
 }
