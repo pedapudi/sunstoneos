@@ -10,18 +10,25 @@
 #include "a733_display_modes.h"
 #include <string.h>
 #include "a733_range.h"
+struct hdmi_mode_match { enum a733_hdmi_mode mode; int found; };
+static void match_mode(void *context,const struct sunstone_display_mode *m)
+{
+    struct hdmi_mode_match *match=context;
+    enum a733_hdmi_mode mode;
+    if(!match->found&&a733_hdmi_mode_from_pixel(m,&mode)==SUNSTONE_MODE_OK&&mode==match->mode)match->found=1;
+}
 int a733_hdmi_edid_accept(const uint8_t *e,size_t n,enum a733_hdmi_mode mode,
-                         enum a733_hdmi_range range){
-    struct sunstone_display_modes modes;struct a733_hdmi_timing timing;
+                         enum a733_hdmi_range range)
+{
+    struct sunstone_edid_info info;
+    struct a733_hdmi_timing timing;
+    struct hdmi_mode_match match={.mode=mode};
     if((range!=A733_HDMI_LIMITED&&range!=A733_HDMI_FULL)||
-       a733_hdmi_timing(mode,&timing)!=1||n>A733_HDMI_EDID_BYTES||
-       sunstone_display_edid_parse(e,n,&modes)!=SUNSTONE_EDID_OK||!modes.hdmi||
-       (modes.max_tmds_hz&&modes.max_tmds_hz<timing.pixel_hz)||
-       (range==A733_HDMI_FULL&&!modes.rgb_range_selectable))return -1;
-    for(size_t i=0;i<modes.count;++i){enum a733_hdmi_mode found;
-        if(a733_hdmi_mode_from_pixel(&modes.modes[i],&found)==SUNSTONE_MODE_OK&&found==mode)return 1;
-    }
-    return -1;
+       a733_hdmi_timing(mode,&timing)!=1||
+       sunstone_display_edid_scan(e,n,&info,match_mode,&match)!=SUNSTONE_EDID_OK||
+       !info.hdmi||(info.max_tmds_hz&&info.max_tmds_hz<timing.pixel_hz)||
+       (range==A733_HDMI_FULL&&!info.rgb_range_selectable))return -1;
+    return match.found?1:-1;
 }
 static int fail(struct a733_hdmi *s,enum a733_hdmi_error e){
     if(!s || s->self!=s)return -1;
@@ -120,10 +127,11 @@ static int edid_read(struct a733_hdmi *s){
         if(a733_hdmi_write(b,A733_HDMI_BASE+0x105,1,2)!=1)return -1;
         r=hpd(s);if(r<0)return -1;if(!r)return fail(s,A733_HDMI_SINK);
         ++s->position;s->phase=0;
-        if(s->position==128){
-            unsigned sum=0;for(unsigned i=0;i<128;++i)sum+=s->edid[i];
-            if((sum&255) || s->edid[126]>3)return fail(s,A733_HDMI_EDID_INVALID);
-            s->edid_size=(uint16_t)((s->edid[126]+1)*128);
+        if(s->position==SUNSTONE_EDID_BLOCK_BYTES){
+            unsigned blocks;
+            if(sunstone_display_edid_blocks(s->edid,&blocks)!=SUNSTONE_EDID_OK)
+                return fail(s,A733_HDMI_EDID_INVALID);
+            s->edid_size=(uint16_t)(blocks*SUNSTONE_EDID_BLOCK_BYTES);
         }
         if(s->position==s->edid_size){
             if(a733_hdmi_edid_accept(s->edid,s->edid_size,b->request.mode,b->request.range)!=1)
@@ -258,7 +266,7 @@ static int poll_inner(struct a733_hdmi *s){
             if(a733_hdmi_write(b,A733_HDMI_BASE+0x7e09,1,0)!=1)return -1;
         }else if(a733_hdmi_field(b,&ddc_setup[s->index-1])!=1)return -1;
         if(++s->index==sizeof(ddc_setup)/sizeof(ddc_setup[0])+1){
-            s->edid_size=128;s->state=A733_HDMI_EDID;s->index=0;}
+            s->edid_size=SUNSTONE_EDID_BLOCK_BYTES;s->state=A733_HDMI_EDID;s->index=0;}
         return 0;
     case A733_HDMI_EDID:
         r=edid_read(s);if(r<0)return -1;
