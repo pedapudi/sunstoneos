@@ -73,6 +73,8 @@ struct conn {
     struct ss_sock ring;
     struct sunstone_net_call close;
     bool eof, closing;
+    unsigned restart; /* 1 while the reply is queued, 2 while TCP awaits its acknowledgment */
+    uint64_t restart_ack;
     bool held;      /* Received bytes wait that the engine cannot take until its output leaves. */
 #ifdef SUNSTONE_SSH_PROFILE
     struct conn_stats stats;
@@ -88,6 +90,8 @@ static struct {
     TaskHandle_t stop_waiter;
     int stop_answer;
     _Atomic unsigned restart_requested;
+    bool restart_reply; /* SSH task only, consumed after it steps the requesting connection */
+    struct sunstone_net_call end_serve;
 
     uint8_t *keys;
     size_t keys_bytes;
@@ -721,6 +725,20 @@ static int configure_commands(struct ssh_config *config)
 static void python_wake_ssh(void) { wake_service(NULL); }
 #endif
 
+/* Once the engine has copied the reply and channel status into the socket,
+ * wait for the peer's cumulative acknowledgment. A disconnected caller can
+ * leave immediately. Only the SSH task owns the connection and these states. */
+static void restart_progress(struct conn *k,size_t waiting,bool ended)
+{
+    if(ssh.restart_reply){k->restart=1;ssh.restart_reply=false;}
+    if(!k->restart)return;
+    if(k->restart==1&&!waiting){k->restart=2;k->restart_ack=k->ring.tx_prod;}
+    if(!ended&&(k->restart!=2||(int64_t)(atomic_load_explicit(&k->ring.sh->tx_cons,memory_order_acquire)-k->restart_ack)<0))return;
+    k->restart=0;
+    atomic_store_explicit(&ssh.restart_requested,1,memory_order_release);
+    os_application_wake_main();
+}
+
 /* ss_ssh_stop: ends every connection, whose channels close their files and remove unfinished replacements, unmounts the
  * volume, answers, and serves no more. A socket whose close the network does not perform (its serve stage has ended) keeps
  * its connection's record. */
@@ -745,6 +763,8 @@ static void stop_service(void)
 #ifdef SSH_FILES
     clean=os_ssh_files_unmount();
 #endif
+    if(clean&&atomic_load_explicit(&ssh.restart_requested,memory_order_acquire))
+        post(&ssh.end_serve,SUNSTONE_NET_CALL_END_SERVE);
     ssh.stop_answer=clean;
     atomic_store_explicit(&ssh.stop,2,memory_order_release);
     os_application_wake_task(ssh.stop_waiter);
@@ -828,6 +848,7 @@ static void task(void *unused)
             const uint8_t *out;
             const size_t waiting=ssh_conn_output(k->ssh,&out);
             if(ssh_conn_done(k->ssh)&&(!waiting||(ss_sock_status(&k->ring)&SS_ST_ERROR))){
+                restart_progress(k,waiting,true);
                 profile_closed(k);
                 ss_sock_shutdown(&k->ring);
                 k->close=(struct sunstone_net_call){.sock=k->sock};post(&k->close,SUNSTONE_NET_CALL_CLOSE);
@@ -838,6 +859,9 @@ static void task(void *unused)
             const unsigned what=(k->held?0u:SS_WAIT_RX)|(waiting?SS_WAIT_TX:0u);
             profile_waiting(k,waiting,what);
             if(what&&!ss_sock_wait_prepare(&k->ring,what))again=true;
+            /* The kernel publishes acknowledged stream bytes and wakes a registered
+             * socket waiter. Test after registration to cover an ACK during this pass. */
+            restart_progress(k,waiting,false);
             pk=&k->next;
         }
         if(!ssh.accept_busy&&!ss_sock_wait_prepare(&ssh.listener,SS_WAIT_RX))again=true;
@@ -930,13 +954,9 @@ int ss_ssh_serve(const struct ss_ssh *config)
 /* --- the application's side of its commands' runs -------------------------------------------------------------------- */
 static int serving(void){return answered()&&ssh.answer==1;}
 static int stopped(void){return atomic_load_explicit(&ssh.stop,memory_order_acquire)==2;}
-int os_ssh_request_restart(void)
-{
-    if(!ssh.request.allow_restart||!os_returning()||!serving()||atomic_load(&ssh.stop))return 0;
-    atomic_store_explicit(&ssh.restart_requested,1,memory_order_release);
-    os_application_wake_main();
-    return 1;
-}
+int os_ssh_restart_allowed(void)
+{return ssh.request.allow_restart&&os_returning()&&serving()&&!atomic_load(&ssh.stop);}
+void os_ssh_restart_reply(void){ssh.restart_reply=true;}
 int ss_ssh_restart_requested(void)
 {return atomic_load_explicit(&ssh.restart_requested,memory_order_acquire)!=0;}
 int ss_ssh_stop(void)
