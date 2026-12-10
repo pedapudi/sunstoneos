@@ -4,7 +4,7 @@
  * See LICENSE.pvr for retained terms.
  */
 #include "pvr_cccb.h"
-#include "a733_range.h"
+#include "pvr_internal.h"
 #include <string.h>
 
 static int outside(const struct pvr_cccb *s, const void *p, size_t n)
@@ -12,10 +12,8 @@ static int outside(const struct pvr_cccb *s, const void *p, size_t n)
     return a733_ranges_disjoint_nonempty(s,sizeof(*s),p,n) &&
         a733_ranges_disjoint_nonempty(s->queue,sizeof(*s->queue),p,n);
 }
-static void put32(unsigned char *p, uint32_t v)
-{ for (unsigned i=0;i<4;++i) p[i]=(unsigned char)(v>>(8*i)); }
-static uint32_t get32(const unsigned char *p)
-{ return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
+#define put32 pvr_put32
+#define get32 pvr_get32
 static int type_valid(uint32_t type)
 {
     uint32_t id=type&0x7fff;
@@ -156,8 +154,16 @@ enum pvr_cccb_result pvr_cccb_try_submit(struct pvr_cccb *s,const struct pvr_ccc
     if (!s || now<s->last_now || deadline<=now ||
         !pvr_cccb_begin(s,commands,count,NULL,0,deadline)) return PVR_CCCB_INVALID;
     s->last_now=now;
-    if (!space(s)) return PVR_CCCB_FAULT;
-    if (s->phase==PVR_CCCB_SPACE) {s->phase=PVR_CCCB_IDLE; return PVR_CCCB_AGAIN;}
+    /* Firmware only advances CCCB_CONTROL.read forward, so cached s->read is a
+     * conservative lower bound on free space; refresh on insufficient space. */
+    uint32_t mask=s->size-1, remaining=s->size-s->write, required=s->total;
+    if (required+PVR_CCCB_HEADER_BYTES>remaining) required+=remaining;
+    if (((s->read-s->write+mask)&mask)<required) {
+        if (!space(s)) return PVR_CCCB_FAULT;
+        if (s->phase==PVR_CCCB_SPACE) {s->phase=PVR_CCCB_IDLE; return PVR_CCCB_AGAIN;}
+    } else {
+        s->cursor=s->write; s->phase=PVR_CCCB_WRITE;
+    }
     /* Each step writes a header, a <=256-byte payload chunk or padding.
      * The admitted fixed command list bounds this loop; it never polls HW. */
     while (s->phase==PVR_CCCB_WRITE)

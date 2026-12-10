@@ -101,20 +101,11 @@ static void scan_application(void)
     assert(!aic8800_dispatch_init(&bootstrap_dispatch,&transport));
     uint64_t deadline=m.now+(mode==2?400:3000);
     assert(aic8800_transport_scan(&transport,deadline));
-    int identity_checked=0;
     for(unsigned i=0;i<3500;++i){
-        const uint8_t *record;size_t available;
-        if(!identity_checked&&aic8800_transport_receive_view(&transport,&bootstrap_dispatch,&record,&available)){
-            assert(available>=16);unsigned before=m.accesses;
-            aic8800_transport_poll(&transport);assert(m.accesses==before);
-            assert(!aic8800_transport_retire_record(&transport,&data,record,16));
-            assert(!aic8800_transport_retire_record(&transport,&bootstrap_dispatch,record+4,16));
-            assert(!aic8800_transport_retire_record(&transport,&bootstrap_dispatch,record,1));identity_checked=1;
-        }
         dispatcher_step();
-        if(bootstrap_dispatch.faulted||(bootstrap_dispatch.event_count==4&&transport.held))break;
+        if(bootstrap_dispatch.faulted||(bootstrap_dispatch.event_count==4&&transport.rx_paused))break;
     }
-    assert(identity_checked&&scan_commands==1);
+    assert(scan_commands==1);
     if(mode>=3){
         /* The transport's parser refused the record; the dispatcher only follows, so it names no line of its own. */
         assert(bootstrap_dispatch.faulted&&!bootstrap_dispatch.fault_line&&transport.state==AIC8800_TRANSPORT_FAULT&&!wifi.summary.accepted);
@@ -122,14 +113,24 @@ static void scan_application(void)
         unsigned accesses=m.accesses;dispatcher_step();assert(accesses==m.accesses);
         platform_puts("PASS dispatcher: ambiguous or active malformed confirmation retains terminal ownership\n");return;
     }
-    assert(!bootstrap_dispatch.faulted&&bootstrap_dispatch.event_count==4&&wifi.held&&transport.held);
-    assert(!aic8800_transport_consume(&transport));
-    /* A held record reports no transport work at any time; only the consumer's drain can publish the pass that
-     * places it (apps/board/radio.c, board run 1794712987077481541-5b26ea3e). */
+    assert(!bootstrap_dispatch.faulted&&bootstrap_dispatch.event_count==4&&transport.rx_paused&&transport.cursor<transport.rx_bytes);
+    /* A paused event queue reports no transport work at any time; only the consumer's drain can publish the pass that
+     * resumes it (apps/board/radio.c, board run 1794712987077481541-5b26ea3e). */
     assert(!aic8800_transport_event_work(&transport,UINT64_MAX));
     if(mode==2){
         while(!bootstrap_dispatch.faulted)dispatcher_step();
-        assert(transport.state==AIC8800_TRANSPORT_FAULT&&transport.held&&!wifi.summary.accepted);
+        assert(transport.state==AIC8800_TRANSPORT_FAULT&&transport.rx_paused&&transport.cursor<transport.rx_bytes&&!wifi.summary.accepted);
+        /* Verify the 4 already-copied events survive in exact order and the 5th raw record stays intact at cursor. */
+        uint64_t last=0;
+        for(unsigned i=0;i<4;++i){
+            struct aic8800_dispatch_event e;
+            assert(aic8800_dispatch_take_event(&bootstrap_dispatch,&e));
+            assert(e.kind==AIC8800_DISPATCH_SCAN&&e.sequence>last&&e.bytes==41&&!e.metadata.scan.frame);
+            assert(e.payload[40]==(uint8_t)('0'+i));last=e.sequence;
+        }
+        assert(!bootstrap_dispatch.event_count&&le16(transport.rx+transport.cursor+4)==0x1004&&transport.rx[transport.cursor+68]=='4');
+        unsigned accesses=m.accesses;dispatcher_step();assert(accesses==m.accesses);
+        platform_puts("PASS dispatcher: event backpressure deadline retains raw and ordered copied events\n");return;
     }
     uint64_t last=0;
     for(unsigned i=0;i<5;++i){
@@ -138,12 +139,7 @@ static void scan_application(void)
         assert(aic8800_dispatch_take_event(&bootstrap_dispatch,&e));
         assert(e.kind==AIC8800_DISPATCH_SCAN&&e.sequence>last&&e.bytes==41&&!e.metadata.scan.frame);
         assert(e.payload[40]==(uint8_t)('0'+i));last=e.sequence;
-        if(mode!=2)for(unsigned j=0;j<4;++j)dispatcher_step();
-    }
-    if(mode==2){
-        assert(transport.held&&!bootstrap_dispatch.event_count&&bootstrap_dispatch.terminal_event_record);
-        unsigned accesses=m.accesses;dispatcher_step();assert(accesses==m.accesses);
-        platform_puts("PASS dispatcher: event backpressure deadline retains raw and ordered copied events\n");return;
+        for(unsigned j=0;j<4;++j)dispatcher_step();
     }
     for(unsigned i=0;i<200&&wifi.state!=AIC8800_WIFI_SCAN_DONE;++i)dispatcher_step();
     assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&wifi.summary.accepted&&wifi.summary.received==5);

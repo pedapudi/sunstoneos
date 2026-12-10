@@ -36,7 +36,7 @@ static unsigned start(unsigned mode,uint32_t features)
         else if(id==4){n=28;put32(p+20,features);p[24]=8;p[26]=4;}
         else if(id==6){n=2;p[1]=1;}
         struct aic8800_sdio_response r={.has_message=1,.message_id=(uint16_t)(id+1),.parameters=p,.parameter_bytes=n};
-        assert(aic8800_wifi_response(&w,&owner,&r,++now)==AIC8800_CODEC_OK);
+        assert(aic8800_wifi_response(&w,&owner,&r,++now,NULL)==AIC8800_CODEC_OK);
     }
     assert(w.state==AIC8800_WIFI_READY&&configured&&w.vif==1);
     return w.power_mode;

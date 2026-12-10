@@ -666,6 +666,20 @@ a request in flight at that moment waited out its deadline whenever the fence to
 adapter now polls the dispatcher until the transport's request and its own frame finish
 ([radio-network.md](../history/radio-network-freertos-tcp.md)). Neither deadline nesting nor the card was the cause.
 
+## The serve stage keeps the network up for the OS services' sockets
+
+Status: **implemented; not yet run on the board.**
+
+`--radio-stage-limit 8` (`BOARD_RADIO_STAGE_SERVE`) runs the address stage with the same profile and bounds. Once its
+resolve has replied, the network stays up for the OS services' calls (`struct sunstone_net_call` in
+`include/sunstone_net.h`) until the startup deadline, instead of parking at once. The deadline ends the stage normally:
+the network parks without a DHCP release, the session returns to the management layer, and the module shuts down in
+order, as at the end of the address stage. A resolve that has not replied by the deadline fails the stage as it does
+in the address stage. The SSH server is the first service that uses it ([the SSH design](ssh.md#2-layers-and-placement)):
+its listening socket, accepts, closes, its announce's UDP socket and TRNG bytes are calls that the radio owner
+performs at its next pass (`apps/board/radio.c` `owner_calls`), and the sockets wake the service's own task
+(`net_sock_set_app`). Each completed call returns the session's run identity, which the SSH announce carries.
+
 ## Entropy and credentials gate association only
 
 Enumeration, firmware loading and the scan need neither entropy qualification

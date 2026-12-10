@@ -49,32 +49,69 @@ static uint64_t tail_bytes(const uint8_t *p, size_t n)
     return acc;
 }
 
-uint32_t stcp_csum_add(uint32_t sum, const uint8_t *p, size_t n)
+static uint64_t tail_copy(uint8_t *dst, const uint8_t *src, size_t n)
 {
     uint64_t acc = 0;
+    if (n >= 4) {
+        uint32_t w;
+        memcpy(&w, src, 4);
+        memcpy(dst, &w, 4);
+        acc += w;
+        src += 4, dst += 4, n -= 4;
+    }
+    if (n >= 2) {
+        uint16_t w;
+        memcpy(&w, src, 2);
+        memcpy(dst, &w, 2);
+        acc += w;
+        src += 2, dst += 2, n -= 2;
+    }
+    if (n) {
+        uint16_t w = 0;
+        dst[0] = src[0];
+        memcpy(&w, src, 1); /* The odd byte is the first of a word whose second byte is zero. */
+        acc += w;
+    }
+    return acc;
+}
+
+uint32_t stcp_csum_add(uint32_t sum, const uint8_t *p, size_t n)
+{
+    uint64_t acc0 = 0, acc1 = 0;
     for (; n >= 8; p += 8, n -= 8) {
         uint64_t w;
         memcpy(&w, p, 8);
-        acc += (uint32_t)w;
-        acc += w >> 32;
+        acc0 += (uint32_t)w;
+        acc1 += w >> 32;
     }
-    acc += tail_bytes(p, n);
+    uint64_t acc = acc0 + acc1 + tail_bytes(p, n);
     return fold((uint64_t)sum + to_be16_sum(fold(acc)));
 }
 
 /* Copy n bytes and add them to the sum. odd says the bytes start at an odd offset of the summed stream. */
 uint32_t stcp_csum_copy(uint8_t *dst, const uint8_t *src, size_t n, uint32_t sum, bool odd)
 {
-    uint64_t acc = 0;
-    for (; n >= 8; src += 8, dst += 8, n -= 8) {
+    uint64_t acc0 = 0, acc1 = 0;
+    for (; n >= 16; src += 16, dst += 16, n -= 16) {
+        uint64_t w0, w1;
+        memcpy(&w0, src, 8);
+        memcpy(&w1, src + 8, 8);
+        memcpy(dst, &w0, 8);
+        memcpy(dst + 8, &w1, 8);
+        acc0 += (uint32_t)w0;
+        acc1 += w0 >> 32;
+        acc0 += (uint32_t)w1;
+        acc1 += w1 >> 32;
+    }
+    if (n >= 8) {
         uint64_t w;
         memcpy(&w, src, 8);
         memcpy(dst, &w, 8);
-        acc += (uint32_t)w;
-        acc += w >> 32;
+        acc0 += (uint32_t)w;
+        acc1 += w >> 32;
+        src += 8, dst += 8, n -= 8;
     }
-    memcpy(dst, src, n);
-    acc += tail_bytes(src, n);
+    uint64_t acc = acc0 + acc1 + tail_copy(dst, src, n);
     uint32_t s = to_be16_sum(fold(acc));
     if (odd)
         s = ((s & 0xff) << 8) | (s >> 8);
@@ -83,14 +120,14 @@ uint32_t stcp_csum_copy(uint8_t *dst, const uint8_t *src, size_t n, uint32_t sum
 
 uint16_t stcp_csum_fold(uint32_t sum) { return (uint16_t)~fold(sum); }
 
-static uint32_t pseudo_sum(uint32_t src, uint32_t dst, size_t len)
+uint32_t stcp_pseudo_sum(uint32_t src, uint32_t dst, size_t len)
 {
     return (src >> 16) + (src & 0xffff) + (dst >> 16) + (dst & 0xffff) + 6u + (uint32_t)len;
 }
 
 uint16_t stcp_checksum(uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
 {
-    return stcp_csum_fold(stcp_csum_add(pseudo_sum(src, dst, len), seg, len));
+    return stcp_csum_fold(stcp_csum_add(stcp_pseudo_sum(src, dst, len), seg, len));
 }
 
 static void wr16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 8), p[1] = (uint8_t)v; }
@@ -189,9 +226,9 @@ static size_t emit(struct stcp_conn *c, uint8_t *buf, size_t room, const struct 
         if (c->sack_ok && (o->flags & TH_ACK) && (c->ooo_count || c->dsack.start != c->dsack.end)) {
             /* Blocks go in what space the payload leaves; a segment with no room for them leaves the ACK owed, so a
              * pure ACK carries them in the same pass. */
-            size_t mtu_room = c->mtu - 40u - ol - o->datalen;
-            size_t space = (room - TCP_HEADER - ol - o->datalen) < mtu_room ? room - TCP_HEADER - ol - o->datalen
-                                                                            : mtu_room;
+            size_t mtu_cap = c->mtu > 40u + ol + o->datalen ? c->mtu - 40u - ol - o->datalen : 0;
+            size_t buf_cap = room > TCP_HEADER + ol + o->datalen ? room - TCP_HEADER - ol - o->datalen : 0;
+            size_t space = buf_cap < mtu_cap ? buf_cap : mtu_cap;
             if (TCP_OPTIONS_MAX - ol < space)
                 space = TCP_OPTIONS_MAX - ol;
             unsigned max = space >= 4 + 8 ? (unsigned)((space - 4) / 8) : 0;
@@ -217,7 +254,7 @@ static size_t emit(struct stcp_conn *c, uint8_t *buf, size_t room, const struct 
     buf[13] = o->flags;
     wr16(buf + 14, wnd);
     wr16(buf + 16, 0), wr16(buf + 18, 0);
-    uint32_t sum = stcp_csum_add(pseudo_sum(c->laddr, c->raddr, hl + o->datalen), buf, hl);
+    uint32_t sum = stcp_csum_add(stcp_pseudo_sum(c->laddr, c->raddr, hl + o->datalen), buf, hl);
     if (o->datalen) {
         uint32_t at = (uint32_t)(((uint64_t)c->tx_idx + (o->g->seq + (o->g->flags & SEG_SYN ? 1 : 0) - c->tx_seq)) %
                                  c->tx_size);

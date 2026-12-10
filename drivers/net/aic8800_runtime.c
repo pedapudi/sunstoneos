@@ -3,6 +3,7 @@
 #include "aic8800_runtime.h"
 #include "a733_range.h"
 #include "a733_storage_digest.h"
+#include <string.h>
 
 static uint8_t majority(uint8_t a,uint8_t b,uint8_t c) { return (uint8_t)((a&b)^(a&c)^(b&c)); }
 static uint8_t choose(uint8_t a,uint8_t b,uint8_t c) { return (uint8_t)((a&b)^(~a&c)); }
@@ -37,8 +38,7 @@ int aic8800_runtime_init(struct aic8800_runtime *r,const struct aic8800_runtime_
 {
     if(!a733_span_excl(r,sizeof(*r))||!a733_span_excl(c,sizeof(*c))||a733_extents_overlap_prechecked((uintptr_t)r,sizeof(*r),(uintptr_t)c,sizeof(*c))||
        r->initialized||!c->read_platform_id||!c->binding_timeout)return 0;
-    struct aic8800_runtime initial={0};initial.config=*c;initial.initialized=1;initial.binding_status=255;
-    *r=initial;return 1;
+    memset(r,0,sizeof(*r));r->config=*c;r->initialized=1;r->binding_status=255;return 1;
 }
 static int challenge(struct aic8800_runtime *r,const uint8_t *bytes,uint64_t now)
 {

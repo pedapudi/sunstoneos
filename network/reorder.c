@@ -121,10 +121,12 @@ static enum reorder_verdict decide(struct reorder *r, unsigned tid, uint16_t seq
         d = REORDER_WINDOW - 1;
     }
     if (d == 0) {
-        if (now - t->gap_since > r->fill_wait_max_us)
-            r->fill_wait_max_us = (uint32_t)(now - t->gap_since);
+        uint64_t wait = now >= t->gap_since ? now - t->gap_since : 0;
+        uint32_t wait32 = wait > UINT32_MAX ? UINT32_MAX : (uint32_t)wait;
+        if (wait32 > r->fill_wait_max_us)
+            r->fill_wait_max_us = wait32;
         r->filled_gaps++;
-        r->fill_wait_us += now - t->gap_since;
+        r->fill_wait_us += wait;
         pass(t, true);
         r->release_after = true; /* The held MPDUs that follow go after this one's subframes. */
         return REORDER_PASS;

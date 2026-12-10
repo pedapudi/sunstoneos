@@ -4,47 +4,20 @@
  * Copyright (c) 2023 Imagination Technologies Ltd. See LICENSE.pvr.
  */
 #include "pvr_gpu_start.h"
-#include "a733_range.h"
+#include "pvr_internal.h"
 #include <string.h>
 
 enum { PUBLISH, CHECK_CLEAR, WRITE, READ_FENCE, READ_SLC, WRITE_SLC, DELAY, WAIT_BOOT };
-static uint64_t read64(const unsigned char *p)
-{
-    uint64_t v = 0;
-    for (unsigned i = 0; i < 8; ++i) v |= (uint64_t)p[i] << (8 * i);
-    return v;
-}
-static int bit(const unsigned char *p, unsigned i) { return (p[i / 8] >> (i % 8)) & 1; }
 static int features(const unsigned char *image, const struct pvr_fw_plan *p,
                     uint32_t *options, uint32_t *slc)
 {
-    static const unsigned char values[] = {
-        1,3,9,10,11,12,13,14,20,21,23,24,25,26,28,29,30,31,36,42,43,44,46,51,52,57,60,63,66,67,68
-    };
-    const uint32_t *n = p->device_info_counts;
-    const unsigned char *info = image + p->device_info_offset, *f = info + 48;
-    if (n[0] != 1 || n[1] != 1 || n[2] != 2 || read64(f + 8) >> 7 ||
-        read64(info + 32) >> 12 || read64(info + 40) >> 8 || !bit(info + 32, 9)) return 0;
-    const unsigned char *params = f + 16;
-    unsigned index = 0, found = 0;
-    uint64_t line = 0;
-    for (unsigned i = 0; i < sizeof(values); ++i) {
-        unsigned id = values[i];
-        if (!bit(f, id)) continue;
-        if (index == n[3]) return 0;
-        uint64_t value = read64(params + index++ * 8);
-        switch (id) {
-        case 28: if (value != 1) return 0; found |= 1; break;
-        case 36: if (value != 36) return 0; found |= 2; break;
-        case 44: line = value; found |= 4; break;
-        case 46: if (value != 16) return 0; found |= 8; break;
-        case 60: if (value != 40) return 0; found |= 16; break;
-        }
-    }
-    if (index != n[3] || found != 31 || !line || line > UINT16_MAX || (line & (line - 1))) return 0;
-    *options = (uint32_t)(bit(f, 32) | bit(f, 48) << 1);
-    *slc = 0x200000u | (line < 1024 ? 1u : 0u) |
-        (bit(info + 32, 11) && !bit(f, 16) ? 0x1000000u : 0u);
+    struct pvr_fw_device_features d;
+    if (!pvr_fw_parse_device_info(image, p, 1, &d) || d.found_mask != 31 ||
+        !d.slc_line_size || d.slc_line_size > UINT16_MAX ||
+        (d.slc_line_size & (d.slc_line_size - 1))) return 0;
+    *options = (uint32_t)(((d.features_lo >> 32) & 1u) | (((d.features_lo >> 48) & 1u) << 1));
+    *slc = 0x200000u | (d.slc_line_size < 1024 ? 1u : 0u) |
+        (((d.errata >> 11) & 1u) && !((d.features_lo >> 16) & 1u) ? 0x1000000u : 0u);
     return 1;
 }
 static int valid_boot(const struct pvr_mips_boot *b)
@@ -60,8 +33,7 @@ static int valid_boot(const struct pvr_mips_boot *b)
         if (w->offset != expected[i].offset || w->width != expected[i].width) return 0;
         if (i == 2 || i == 4 || i == 6 || i == 8) {
             uint64_t address = w->value & ~UINT64_C(4095);
-            if ((w->value & 4095) != 12 || !address || address >= (UINT64_C(1) << 36) ||
-                (address >= 0x1fc00000 && address < 0x1fc04000)) return 0;
+            if ((w->value & 4095) != 12 || !pvr_phys_page36_valid(address)) return 0;
         } else if (w->value != expected[i].value) return 0;
     }
     return b->writes[2].value == b->writes[4].value &&

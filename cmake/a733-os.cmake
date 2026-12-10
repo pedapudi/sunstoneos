@@ -154,6 +154,19 @@ elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
   target_sources(sunstone-a733-os-radio-scan PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
   target_link_options(sunstone-a733-os-radio-scan PRIVATE
     -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vApplicationIRQHandler)
+elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
+  # The SSH server's board stages (docs/designs/ssh.md 11): the radio station's serve stage keeps the Wi-Fi network up
+  # while the SSH service serves; built like radio-scan, with the SSH service linked.
+  if(NOT SUNSTONE_A733_OS_RADIO_SCAN OR NOT TARGET sunstone-a733-os-ssh)
+    message(FATAL_ERROR "ssh-shell needs SUNSTONE_A733_OS_RADIO_SCAN=ON and Monocypher (tools/fetch-sources.py monocypher)")
+  endif()
+  add_sunstone_application(ssh-shell
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/ssh-shell/main.c"
+    LIBRARIES sunstone-a733-os-ssh)
+  add_sunstone_image(sunstone-a733-os-ssh-shell LIFETIME ${os_lifetime} APPLICATION ssh-shell)
+  target_sources(sunstone-a733-os-ssh-shell PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
+  target_link_options(sunstone-a733-os-ssh-shell PRIVATE
+    -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vApplicationIRQHandler)
 elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
   # The 1 GiB region needs the upper memory mapped, which the table builder does only after the address-test
   # decode check (cmake/a733-smp-cached.cmake).

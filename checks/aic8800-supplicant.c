@@ -131,6 +131,11 @@ static int security_write(void *ctx,uint32_t off,uint32_t value)
     }
     return ok;
 }
+static unsigned sup_rx_count, sup_raw_count;
+static struct aic8800_data_frame sup_last_rx;
+static uint8_t sup_last_eth[1514];
+static int on_sup_rx(void *ctx,const struct aic8800_data_frame *f,int follow,int last);
+static void on_sup_raw(void *ctx,const struct aic8800_sdio_response *r);
 static void checkpoint(void)
 {
     reset_model();host.state=SUNXI_SDIO_READY;host.card_hz=375000;
@@ -172,6 +177,9 @@ static void checkpoint(void)
     assert(!aic8800_supplicant_claim(&sae,&transport,&security,m.now,m.now+50000)&&!sae.owner&&!security.owner);
 #endif
     assert(aic8800_transport_start_security(&transport,&security,&supplicant,m.now+50000));
+    sup_rx_count=sup_raw_count=0;
+    aic8800_transport_set_rx(&transport,on_sup_rx,NULL);
+    aic8800_transport_set_unclaimed(&transport,on_sup_raw,NULL);
     entropy_calls=key_adds=deletes=ports=eapol_tx=trace_n=0;entropy_return=1;reject_key=drop_reply=uncertain_tx=unacked_once=0;hold_response=0;expected_eapol=6;
 }
 static unsigned rx_frame(uint8_t *p,const uint8_t *eapol,unsigned n,int encrypted,uint64_t pn,unsigned keyid,int group)
@@ -189,10 +197,29 @@ static void inject(unsigned index)
 {
     idle();assert(!m.card[1][4]);memset(receive,0,sizeof(receive));rx_frame(receive,vectors[index],sizes[index],0,0,0,0);m.card[1][4]=1;
 }
+static int on_sup_rx(void *ctx,const struct aic8800_data_frame *f,int follow,int last)
+{
+    (void)ctx;(void)follow;(void)last;
+    sup_last_rx=*f;memcpy(sup_last_eth,f->ethernet,f->bytes);sup_last_rx.ethernet=sup_last_eth;
+    ++sup_rx_count;if(window)++window_data;return 1;
+}
+static void on_sup_raw(void *ctx,const struct aic8800_sdio_response *r){(void)ctx;(void)r;++sup_raw_count;}
+static void wait_sup_rx(void)
+{
+    unsigned base=sup_rx_count;
+    for(unsigned i=0;i<1000&&sup_rx_count==base&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();
+    assert(sup_rx_count==base+1u);
+}
+static void wait_sup_raw(void)
+{
+    unsigned base=sup_raw_count,rbase=sup_rx_count;
+    for(unsigned i=0;i<1000&&sup_raw_count==base&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();
+    assert(sup_raw_count==base+1u&&sup_rx_count==rbase);
+}
 static void settled(void)
 {
     for(unsigned i=0;i<4000;++i) {
-        step();assert(!transport.held);
+        step();assert(!transport.rx_paused);
         if(transport.state==AIC8800_TRANSPORT_FAULT)break;
         if(!m.card[1][4]&&!transport.pending&&transport.cursor==transport.rx_bytes&&
             !supplicant.count&&!supplicant.deferred_bytes&&!supplicant.action_active&&!supplicant.port_pending&&
@@ -225,13 +252,12 @@ int main(int argc,char **argv)
         assert(trace[5]==36&&trace[6]==0x1000a&&trace[7]==5124);
         inject(9);settled();assert(key_adds==3&&eapol_tx==4);
         uint8_t record[128]={0},payload[]={1,2,3,4};unsigned n=rx_frame(record,payload,4,1,10,0,0);record[98]=8;record[99]=0;
-        idle();memset(receive,0,sizeof(receive));memcpy(receive,record,n);m.card[1][4]=1;until_held();
-        struct aic8800_data_frame view;assert(aic8800_transport_peek_data(&transport,&view)&&view.encrypted&&!view.eapol);
-        assert(aic8800_transport_consume(&transport));idle();
+        idle();memset(receive,0,sizeof(receive));memcpy(receive,record,n);m.card[1][4]=1;wait_sup_rx();
+        assert(sup_last_rx.encrypted&&!sup_last_rx.eapol);idle();
         /* The firmware checks the packet number, as the reference host assumes (rwnx_rx.c): the host delivers a
          * repeated or lower number it is handed. */
-        for(unsigned i=0;i<2;++i){memset(receive,0,sizeof(receive));memcpy(receive,record,n);m.card[1][4]=1;until_held();
-            assert(aic8800_transport_peek_data(&transport,&view)&&view.encrypted);assert(aic8800_transport_consume(&transport));idle();
+        for(unsigned i=0;i<2;++i){memset(receive,0,sizeof(receive));memcpy(receive,record,n);m.card[1][4]=1;wait_sup_rx();
+            assert(sup_last_rx.encrypted);idle();
             n=rx_frame(record,payload,4,1,3,0,0);record[98]=8;record[99]=0;}
         /* Run 22efd11d: MM_GET_STA_INFO_REQ, read once a second during the upload, left the Wi-Fi worker busy, and the
          * security worker took that for a lost link: it revoked authorization for good, and every later data record
@@ -240,17 +266,16 @@ int main(int argc,char **argv)
          * after its answer, and the port stays open. */
         assert(aic8800_security_open(&security)&&aic8800_wifi_probe(&wifi,&transport,m.now,m.now+60000));
         n=rx_frame(record,payload,4,1,30,0,0);record[98]=8;record[99]=0;
-        idle();memset(receive,0,sizeof(receive));memcpy(receive,record,n);m.card[1][4]=1;until_held();
+        idle();memset(receive,0,sizeof(receive));memcpy(receive,record,n);m.card[1][4]=1;wait_sup_rx();
         assert(wifi.probing&&wifi.state!=AIC8800_WIFI_READY&&aic8800_security_open(&security)&&security.authorized);
-        assert(aic8800_transport_peek_data(&transport,&view)&&view.encrypted&&!view.eapol&&view.ethernet[12]==8);
-        assert(aic8800_transport_consume(&transport));idle();
+        assert(sup_last_rx.encrypted&&!sup_last_rx.eapol&&sup_last_rx.ethernet[12]==8);idle();
         for(unsigned i=0;i<400&&!probes;++i)step();
         assert(probes==1&&wifi.probing&&aic8800_security_open(&security));
         uint8_t info[12]={0};memset(receive,0,sizeof(receive));message(receive,0x76,info,12);m.card[1][4]=1;
         for(unsigned i=0;i<400&&wifi.probing;++i)step();
         assert(!wifi.probing&&wifi.state==AIC8800_WIFI_READY&&wifi.answers==1&&aic8800_security_open(&security));
-        idle();memset(receive,0,sizeof(receive));memcpy(receive,record,n);m.card[1][4]=1;until_held();
-        assert(aic8800_transport_peek_data(&transport,&view)&&view.encrypted);assert(aic8800_transport_consume(&transport));idle();
+        idle();memset(receive,0,sizeof(receive));memcpy(receive,record,n);m.card[1][4]=1;wait_sup_rx();
+        assert(sup_last_rx.encrypted);idle();
         assert(!data.rx_seen[5]);
         assert(aic8800_transport_retire_security(&transport,m.now+10000));
         for(unsigned i=0;i<3000&&supplicant.state!=AIC8800_SUPPLICANT_RETIRED;++i)step();
@@ -284,9 +309,7 @@ int main(int argc,char **argv)
     if(!strcmp(argv[2],"bad-mic")) {
         inject(5);settled();vectors[7][81]^=1;inject(7);settled();
         assert(!key_adds&&!ports&&eapol_tx==1&&!aic8800_security_open(&security));
-        vectors[7][81]^=1;vectors[7][2]=0xff;inject(7);until_held();
-        struct aic8800_data_frame invalid;assert(!aic8800_transport_peek_data(&transport,&invalid));
-        assert(aic8800_transport_consume(&transport));idle();
+        vectors[7][81]^=1;vectors[7][2]=0xff;inject(7);wait_sup_raw();idle();
         assert(!key_adds&&!ports&&eapol_tx==1);m.now=supplicant.deadline;step();
         assert(supplicant.state==AIC8800_SUPPLICANT_FAULT);retained_fault();
         puts("RSN input refusal: invalid MIC and oversized EAPOL length do not install keys or authorize data");return 0;
@@ -322,12 +345,10 @@ int main(int argc,char **argv)
                 }else ++m.now;
             }else ++m.now;
             aic8800_dispatch_poll(&dispatcher);
-            struct aic8800_data_frame f;
-            if(aic8800_dispatch_peek_data(&dispatcher,&f)){assert(aic8800_dispatch_consume_data(&dispatcher));++window_data;}
             struct aic8800_dispatch_event e;while(aic8800_dispatch_take_event(&dispatcher,&e))++window_events;
             struct aic8800_dispatch_record r;while(aic8800_dispatch_take_record(&dispatcher,&r))++window_records;
             if(transport.state==AIC8800_TRANSPORT_FAULT||dispatcher.faulted)break;
-            int quiet=!m.card[1][4]&&!window_held_blocks&&!transport.pending&&!transport.held&&transport.cursor==transport.rx_bytes&&
+            int quiet=!m.card[1][4]&&!window_held_blocks&&!transport.pending&&!transport.rx_paused&&transport.cursor==transport.rx_bytes&&
                 !supplicant.count&&!supplicant.action_active&&!supplicant.port_pending&&!supplicant.deferred_bytes&&
                 data.state==AIC8800_DATA_IDLE&&security.state==AIC8800_SECURITY_IDLE;
             if(quiet&&!eapol_tx){memset(receive,0,sizeof(receive));rx_frame(receive,vectors[5],sizes[5],0,0,0,0);m.card[1][4]=1;}
