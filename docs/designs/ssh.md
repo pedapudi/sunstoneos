@@ -1,0 +1,384 @@
+# An SSH server for SunstoneOS
+
+Status: **design; nothing implemented.** Stage 1 of the [stages](#11-stages) below.
+
+The server gives three uses, in this order of delivery:
+
+1. an interactive shell on the board;
+2. file transfer with SFTP, which OpenSSH's `sftp` and `scp` both use;
+3. remote control by another computer, such as a robot's main computer: exec requests, and TCP forwarding to the
+   board's own sockets.
+
+It implements the SSH transport, authentication and connection protocols (RFC 4253, RFC 4252, RFC 4254) with one key
+exchange, one host-key type, two ciphers and public-key authentication only. OpenSSH 10.2 on the development host is
+the interoperability reference. Paths beginning `net:` are in the network task's files as they stand on the branch that
+moves the board's Wi-Fi network onto [the SunstoneOS TCP](../network-tcp.md); every other path is in this tree.
+
+## 1. What exists
+
+### The TCP and its sockets
+
+- **The TCP** (`network/tcp/`, [the TCP](../network-tcp.md)) has passive open: `stcp_listen` and `stcp_accept`
+  (`network/tcp/tcp.h:93-95`) with a listen backlog. Its sockets are two rings indexed by sequence number. The reserve,
+  commit, peek and consume calls (`tcp.h:103-110`) give in-place access in at most two parts, so a sender can encrypt
+  straight into the TX ring. BBR is the default congestion control ([the BBR design](tcp-bbr.md)).
+- **The network task** owns every socket and runs in the radio owner on core 0 (`net:docs/network-task.md`, "On the
+  board"). It opens listening sockets with `net_tcp_listen` and accepts with `net_tcp_accept` (`net:network/net.h:100,103`).
+  An application reaches a socket through a shared page and the two rings (`network/sockring.h`); the side that waits sets
+  a flag, and the other side wakes it only when the flag is set.
+- **What is missing for a server.** The task wakes one client task for every socket: `wake_app` notifies
+  `aic8800_netdev.client` whatever the socket (`net:drivers/net/aic8800_netdev.c:30`). Sockets are opened only by the
+  radio owner, on a request word from that one client (`net:apps/board/radio.c:1294`, `owner_serve`), and that path
+  connects; it never listens. The application socket interface is stage 4 of [the network stack](network-stack.md#8-stages)
+  and is not built (`net:docs/network-task.md:324`).
+
+### Cryptography
+
+- **No X25519, Ed25519, ChaCha20, Poly1305 or SHA-512 exists in the tree.** OpenSSL 3.5.9 is pinned for WPA3 SAE, but
+  it is configured with `no-ecx no-chacha no-poly1305` (`cmake/openssl.cmake:14-25`) and is built only for the host
+  model of the radio network, not for a board image.
+- **SHA-256** exists in portable C with no OS dependency (`drivers/storage/storage_digest.c`,
+  `include/a733_storage_digest.h:5-9`), with an optional path that uses the CPU's SHA-256 instructions
+  (`a733_storage_digest.h:10-14`).
+- **The crypto engine (CE)** hashes and runs AES in ECB, CBC and CTR, with GCM built from engine CTR and a CPU GHASH
+  (`docs/security-engines.md:87-89`). Each request carries at most 2,048 bytes (`docs/crypto-cipher.md:5-6`).
+  Completion is polled once per RTOS tick (`docs/security-engines.md:130-131`). In the OS image the engine belongs to
+  the radio service (`docs/status/security.md:37`). Its board-qualified scope is none (`docs/status/security.md:7`).
+- **The CPU's own instructions.** `ID_AA64ISAR0_EL1` reads 0x100010211120 on all eight cores
+  (`docs/hardware/a733-facts.json`, `cpu.id_aa64isar0_el1`): AES is 2, so the AES and the 64-bit polynomial multiply
+  (PMULL) instructions are present, and SHA2 is 1, so SHA-256 is accelerated and SHA-512 is not. Every task saves the
+  SIMD registers on a context switch (`configUSE_TASK_FPU_SUPPORT 2`, `include/FreeRTOSConfig.h:71`).
+
+### Entropy
+
+The only source is the CE's true random number generator (TRNG), whose 32-byte blocks are conditioned by SHA-256 in
+the engine. Its status is **board-tested, unqualified** (`docs/status/radio.md:18`): it delivers 32 bytes in about
+4 ms on the board, but its health tests run at hardware defaults and nothing characterizes the source
+(`docs/entropy.md:20-25`), so "no production key may come from it" (`docs/status/radio.md:10`). The radio owner holds
+a 256-byte reservoir that only its own task may draw from (`os_ce_entropy_bytes`, `apps/os/ce_probe.c:256`). No
+generator for other services exists; the lwIP random function is an xorshift generator (`network/net_lwip.c:77`) and
+must not be used for keys.
+
+### Shell, tasks and the application
+
+- **No command interpreter or console exists.** `_read` returns `ENOSYS` (`runtime/newlib.c:111-116`); `_write`
+  reaches a weak `platform_puts`, which the eight-core platform does not define (`runtime/newlib.c:85`). There is no
+  process, file-descriptor table, environment or `exec`.
+- **One application per image** (`docs/application-guide.md:17`), linked into the image and started once; owners
+  reclaim nothing when it ends (`docs/application-guide.md:436`). Applications run at EL0 in their own translation
+  table but are trusted: kernel memory is writable from EL0 (`docs/application-guide.md:29-34`). Calls into the OS are
+  function calls; an EL1 owner task does the device work (`docs/designs/app-abi.md`).
+- **Service placement.** A task of the kernel's table created without an affinity runs on `A733_SMP_SERVICE_MASK`,
+  which is core 0 unless the build sets another set of A55 cores that includes core 0
+  (`include/a733_smp_placement.h:36-40`, [service placement](service-placement.md)). An application's task without an
+  affinity runs on the other A55 cores (`a733_smp_placement.h:31`).
+
+### Storage
+
+- **The FAT32 read-write service** (`drivers/storage/fat32_rw.c`, the POSIX-like `include/sunstone_fs.h`) is qualified
+  on the board for create, append, fsync, rename, replace and unlink across mounts, and for two power cuts
+  (`docs/status/storage.md`). Files are append-only: opening a non-empty file for writing without `O_APPEND` gives
+  `ENOTSUP` (`drivers/storage/sunstone_fs.c:63`) and a writable descriptor cannot seek (`sunstone_fs.c:175`).
+  `O_TRUNC` replaces a file atomically. `ss_stat` gives only the size and whether the path is a directory
+  (`include/sunstone_fs.h:49`). **There is no directory listing** at any layer (`include/fat32_rw.h:166-169`).
+- **The SD owner** (`apps/os/sd_owner.c`) is a service task, woken by INTID 193 on core 0, and exists only in images
+  built with `SUNSTONE_A733_OS_SD_WRITE` (`cmake/sunstone-os-core.cmake:5`). One task writes a volume; a second
+  writer's request is refused (`docs/sd-card.md:250`). Writes stay inside the data partition named by a bounds record
+  that the runner delivers, and each written card needs the coordinator's approval (`docs/sd-card.md:189-197`).
+
+## 2. Layers and placement
+
+```
+ host (ssh, sftp)                     core 0 (the service mask)                               cores 1 to 5
+ +--------------+   Wi-Fi   +------------------------------------------------+   rings   +------------------+
+ |  OpenSSH     | <=======> | radio owner: network task, TCP                 |           | application task |
+ +--------------+           |   ^ socket rings (TCP RX and TX)               |           | (its commands)   |
+                            |   v                                            |           +------------------+
+                            | SSH service task: transport, authentication,   | <=======> channel rings
+                            |   connection, shell, SFTP                      |
+                            |   -> SD owner (files), entropy request          |
+                            +------------------------------------------------+
+```
+
+- **The protocol engine** is OS-free C in `network/ssh/`, like the TCP: it takes the bytes that arrived on a
+  connection and the time, and writes the bytes to send. It calls an environment for random bytes, the host key, the
+  authorized keys, commands and files. The host checks compile the same files the image links.
+- **The SSH service task** runs the engine for every connection. It is a task of the kernel's table created with the
+  default service affinity, so it runs where the network task runs and wakes it without a cross-core interrupt. It
+  sleeps until a socket or channel wake, or its earliest deadline; it has no periodic timer.
+- **The application starts the server** with one SDK call that declares its configuration (section 7): the source of
+  the authorized keys, the ring sizes and the commands the application adds. An image whose application makes no such
+  call has no server.
+
+## 3. The protocol subset
+
+| Layer | Implemented | Refused or not offered |
+| --- | --- | --- |
+| Transport, RFC 4253 | Version exchange; binary packets up to 35,000 bytes, the size every implementation must accept (section 6.1); `KEXINIT`, key exchange, `NEWKEYS`; rekeying at the peer's request, and by the server at 2^31 packets in either direction, so that the 32-bit sequence number never wraps under one key (RFC 4344 section 3.1); `IGNORE`, `DEBUG`, `UNIMPLEMENTED`, `DISCONNECT`; strict key exchange (`kex-strict-s-v00@openssh.com`, OpenSSH `PROTOCOL` 1.10) | Compression; any algorithm below that is not listed |
+| Key exchange | `curve25519-sha256` (RFC 8731), also under its older name `curve25519-sha256@libssh.org` | Diffie-Hellman groups, NIST curves, post-quantum hybrids |
+| Host key | `ssh-ed25519` (RFC 8709) | RSA, ECDSA, certificates |
+| Ciphers | `chacha20-poly1305@openssh.com` (OpenSSH `PROTOCOL.chacha20poly1305`); `aes256-gcm@openssh.com` (RFC 5647 with OpenSSH's naming, stage 5) | CBC and CTR modes; separate MACs, since both ciphers authenticate |
+| Authentication, RFC 4252 | `none` (answered with the method list), `publickey` with `ssh-ed25519` keys, including the query without a signature (`PK_OK`) | Passwords, keyboard-interactive, host-based |
+| Connection, RFC 4254 | `session` channels with `pty-req`, `window-change`, `env` (accepted and ignored), `shell`, `exec`, `subsystem sftp`, `signal`, `exit-status`; `direct-tcpip` to the board's own listening sockets (stage 6); per-channel windows | `x11-req`, agent forwarding, `tcpip-forward` (forwarding from the board to the client) |
+| SFTP | Version 3 (`draft-ietf-secsh-filexfer-02`), the version OpenSSH speaks | Later versions; extensions other than `limits@openssh.com` |
+
+Strict key exchange closes the prefix-truncation attack on ChaCha20-Poly1305 (CVE-2023-48795): when both sides offer
+it, each resets its packet sequence numbers at `NEWKEYS` and disconnects on any unexpected message during the first
+exchange. OpenSSH offers it since version 9.6.
+
+Every offered cipher authenticates its packets, so the MAC negotiation of RFC 4253 section 7.1 never selects a MAC.
+The `KEXINIT` still lists `hmac-sha2-256`, because the name list must not be empty; a peer that picks it has picked a
+non-authenticating cipher, which the list does not contain.
+
+## 4. Algorithms and the code that computes them
+
+| Function | Algorithm | Code |
+| --- | --- | --- |
+| Key agreement | X25519 (RFC 7748) | Monocypher `crypto_x25519` |
+| Host key signature, user key verification | Ed25519 with SHA-512 (RFC 8032) | Monocypher `crypto_ed25519_sign`, `crypto_ed25519_check` |
+| Exchange hash and key derivation | SHA-256 (FIPS 180-4) | `storage_digest` |
+| Cipher | ChaCha20 with a 64-bit nonce, and Poly1305 (RFC 8439 primitives, OpenSSH's construction) | Monocypher `crypto_chacha20_djb`, `crypto_poly1305` |
+| Cipher, stage 5 | AES-256 in GCM (FIPS 197, SP 800-38D) | New: the CPU's AES and PMULL instructions |
+| Random bytes | ChaCha20 keystream with fast key erasure, keyed from the TRNG | New, in the engine (section 5) |
+| Comparison of tags and keys | Constant time | Monocypher `crypto_verify16`, `crypto_verify32` |
+
+**Monocypher 4.0.2** supplies the curve arithmetic and the stream cipher. Writing X25519 and Ed25519 from the RFCs
+is possible, but their field arithmetic is where carry errors and data-dependent timing occur, and neither shows up
+in interoperability tests. Monocypher is portable C99 in 3,456 lines (`monocypher.c` and `optional/monocypher-ed25519.c`),
+allocates nothing, runs in constant time with respect to secrets, and was audited by Cure53 in 2020 (its
+`CHANGELOG.md`, version 3.1.0). It is dual-licensed BSD-2-Clause or CC0-1.0; SunstoneOS takes it under BSD-2-Clause
+and keeps the notice. Its archive is pinned in `sources.lock.json` as `monocypher`
+(`https://monocypher.org/download/monocypher-4.0.2.tar.gz`, SHA-256
+`38d07179738c0c90677dba3ceb7a7b8496bcfea758ba1a53e803fed30ae0879c`) and fetched by `tools/fetch-sources.py`, as lwIP
+is. Enabling X25519, Ed25519 and ChaCha20 in the pinned OpenSSL would add a library of about 990 KB of code
+(`docs/radio-security.md:184-186`) with a heap-allocating interface, for the same functions.
+
+**AES-GCM runs on the CPU's instructions, not on the crypto engine.** An SSH packet is encrypted and authenticated
+before the next one is built, so the cipher's latency adds to every keystroke's echo and every SFTP request. The
+engine's request limit of 2,048 bytes splits a 32 KiB SFTP packet into 16 requests, each completed at the next 1 ms
+tick, and each needs cache maintenance of its buffers. The AES instructions take the same cache lines the packet
+already occupies and finish in the calling task. Measurements on other Cortex-A cores put AES-256-GCM with these
+instructions at about 2 to 4 cycles per byte, and a portable ChaCha20-Poly1305 at about 10 to 15; both figures are
+estimates for this chip until stage 5 measures them. At an SFTP rate of 30 MB/s on a 1.8 GHz core 0, the estimates
+give 3 to 7% of the core for AES-GCM and 17 to 25% for ChaCha20-Poly1305. Core 0 also carries the network task,
+which takes 40 to 80% of it at 250 Mbit/s, so the difference matters for bulk transfer. A client chooses the first
+cipher in its own list that the server offers (RFC 4253 section 7.1), and OpenSSH lists ChaCha20-Poly1305 first; the
+server therefore offers only `aes256-gcm@openssh.com` once stage 5 shows its cost is lower on the board, and keeps
+ChaCha20-Poly1305 for builds without that code.
+
+ChaCha20-Poly1305 comes first because it needs no SIMD code and is the cipher OpenSSH selects by default, so the
+shell stage depends on nothing that the host cannot test directly.
+
+## 5. Randomness and the host key
+
+The server needs random bytes for its ephemeral X25519 key in each key exchange, for the 16-byte cookie of each
+`KEXINIT`, and once for the host key. Ed25519 signatures are deterministic (RFC 8032 section 5.1.6), so signing needs
+none.
+
+- **Generator.** A ChaCha20 keystream generator with fast key erasure: each request takes one 64-byte block per 32
+  bytes asked for plus one block whose output replaces the key, so a later compromise of the task's memory does not
+  reveal earlier output. It is keyed from 32 TRNG bytes when the server starts, and mixed with 32 fresh TRNG bytes
+  (the new key is ChaCha20's output keyed by the old key XOR the fresh bytes) before each key exchange and before the
+  host key is made.
+- **Source.** The TRNG belongs to the radio owner, which runs the network task. The server asks the owner for 32
+  bytes through the same request word that opens its sockets (section 8); a reply takes at most one TRNG block, about
+  4 ms. A key exchange that finds no reply waits for it; the server never falls back to another source.
+- **What an unqualified source means for the keys.** The generator adds no entropy; its output is as unpredictable as
+  the 32 TRNG bytes behind it. Nothing yet measures the TRNG's min-entropy, so the strength of the host key and of
+  each session's keys is unknown. A weak host key lets a peer on the network impersonate the board to a client that
+  trusts that key; weak ephemeral keys expose the sessions recorded by an observer, including past ones. Each host key
+  file therefore records the entropy record the image admitted, as the network's configuration does
+  (`net:drivers/net/aic8800_netdev.h`, `entropy_record`). Once the TRNG is qualified, the server replaces a host key
+  made under an unqualified record at its next start, and clients see one host-key change.
+- **Storage.** The host key is an Ed25519 seed of 32 bytes. It is written once, in OpenSSH's private-key format
+  without a passphrase (`openssh-key-v1`, OpenSSH `PROTOCOL.key`), to `/ssh/host_ed25519` on the card's data
+  partition, beside `/ssh/host_ed25519.pub` in the public-key format. The owner can then pin the board in
+  `known_hosts` from the card, and `ssh-keygen -l -f` prints its fingerprint. Until stage 4 stores it, the key is made
+  at start and held in memory, so each boot presents a new host key.
+
+## 6. Authentication
+
+Only public-key authentication exists. The server reads `/ssh/authorized_keys` on the card when a connection asks to
+authenticate, so a key added on the card takes effect on the next connection. The board-run images of stages 2 and 3
+take the file's bytes from a session input instead (`docs/application-guide.md:193-198`), because those images do not
+mount the card.
+
+- **Format.** OpenSSH's `authorized_keys` lines: an optional options field, the key type, the base64 key and a
+  comment. Only `ssh-ed25519` lines grant access.
+- **Lines with options are refused, not ignored.** An option such as `from=` or `command=` restricts the key. Ignoring
+  it would give the key more access than its owner wrote, so a line with options grants nothing and the server
+  records that it skipped it. Supporting `command=` is a later decision.
+- **The user name** is accepted whatever it is; there is one user, and the key decides.
+- **Signature check.** The signed data is the session identifier, the request fields and the public key, as RFC 4252
+  section 7 specifies; the key must match a line byte for byte, and `crypto_ed25519_check` must accept the signature.
+  A failure counts toward the connection's limit of attempts (section 7).
+
+## 7. Resource model
+
+Every connection and channel is an object allocated when it opens and freed when it closes. No table has a fixed
+number of entries; memory is the bound, as [the unified memory design](unified-memory.md) requires. The sizes come
+from the configuration the application declares, or from protocol limits:
+
+| Memory | Size | Source of the size |
+| --- | --- | --- |
+| TCP rings of a connection | Declared `tx_size`, `rx_size`; the network's default is 1 MiB each | The bandwidth-delay product: 1 MiB is 300 Mbit/s for 27 ms ([the network stack](network-stack.md#32-a-socket-is-a-pair-of-byte-rings-shared-with-the-application)) |
+| Packet buffers of a connection | 35,000 bytes in, 35,000 bytes out, plus 16-byte tags | RFC 4253 section 6.1 |
+| Key-exchange state | About 300 bytes, freed after `NEWKEYS` | X25519 keys, the exchange hash input |
+| Channel receive window | Declared by the channel's consumer: the shell's line buffer, the application's channel ring, or the SFTP server's write queue | RFC 4254 section 5.2: the window is the data the server has room to hold, so the peer never sends more than that |
+| Channel object | Under 256 bytes | |
+
+- **Encryption is the copy.** Outgoing packets are built in the out buffer and encrypted into the TCP TX ring through
+  `stcp_tx_reserve` and `stcp_tx_commit`. Incoming packets are decrypted from the RX ring into the in buffer. Each
+  byte is copied once in each direction, by the cipher.
+- **Channels do not block each other.** Each channel's window is space its consumer already holds, so a packet for a
+  channel is always taken from the TCP ring when it arrives, and a stalled channel holds back only its own peer.
+- **Unauthenticated connections.** A peer on the network can open connections without a key, and each one holds its
+  rings and buffers. The configuration therefore declares the memory the server may spend on connections that have
+  not authenticated; a connection that would exceed it is reset at accept. A connection must authenticate within
+  120 s (OpenSSH's `LoginGraceTime` default) and is closed after 6 failed attempts (OpenSSH's `MaxAuthTries`); both
+  bound how long and how often an unauthenticated peer holds that memory. Authenticated connections are bounded only
+  by memory, since the key's owner controls the board anyway.
+
+## 8. The connection layer: shell, exec, SFTP and forwarding
+
+### Channels run commands from one table
+
+There are no processes. A **command** is a name with a handler; the shell's command line and an `exec` request both
+name one. The server keeps one table of commands: the OS's built-in ones and those the application registers when it
+starts the server. A channel that runs a command has an input stream, an output stream and an exit status, which
+reach the client as channel data and `exit-status` (RFC 4254 section 6.10).
+
+- **Built-in commands** run in the SSH task on the service core. Each is a step function: it runs until it has
+  written what the channel's window allows or has nothing more to do, and is called again when the window opens, input
+  arrives or its deadline passes. The SSH task never blocks in a command. The first set reads state only: `help`,
+  `uptime`, `net` (the network task's counters and each connection's `stcp_info`), `load` (core time per task,
+  `include/core_load.h`), and `exit`. File commands (`ls`, `cat`, `rm`, `mv`, `mkdir`) come with storage in stage 4.
+- **Application commands** run in the application's own task, on its cores. Their channel is a pair of rings with the
+  socket protocol of `network/sockring.h`: the SSH task is the kernel side and the application's task the other. An
+  application command therefore reads and writes the channel as it would a stream socket, and the SSH task never runs
+  application code. This is how a robot's main computer controls the robot: `ssh board arm-status` or a long-lived
+  `ssh board telemetry` stream, each a command the application registered.
+
+### The shell is a line editor over the command table
+
+A `shell` request starts a line editor on the channel. With a `pty-req` it echoes typed characters, handles
+backspace, Ctrl-C (discards the line or interrupts the running command), Ctrl-D (ends the session on an empty line),
+Ctrl-U, and writes CR LF for each line feed; without one it reads lines as sent. Each line is split into words at
+spaces, with double quotes grouping words, and the first word names the command. There is no pipe, redirection,
+variable or job control: a command runs to completion or until Ctrl-C, and the prompt returns.
+
+### SFTP
+
+The `sftp` subsystem implements version 3 over the card's data partition, in the SSH task, as the volume's one writing
+task. It maps the operations onto `sunstone_fs.h`:
+
+| SFTP | File service | Gap |
+| --- | --- | --- |
+| `OPEN` for reading, `READ` at any offset, `CLOSE` | `ss_open`, `ss_lseek`, `ss_read`, `ss_close` | None |
+| `OPEN` with `CREAT` and `TRUNC`, `WRITE` at increasing offsets | `O_TRUNC` replace, `ss_write` | A `WRITE` must start at the file's current end, since writable files are append-only. OpenSSH's `sftp put` sends its writes in offset order, so this holds for it; a write elsewhere gets `SSH_FX_OP_UNSUPPORTED` |
+| `STAT`, `LSTAT`, `FSTAT` | `ss_stat`, `ss_fstat` | Size and type only; no times or permissions |
+| `REMOVE`, `MKDIR`, `RENAME` | `ss_unlink`, `ss_mkdir`, `ss_rename` | Rename within one directory only (`EXDEV` otherwise) |
+| `OPENDIR`, `READDIR` | None | **A directory listing must be added to the FAT32 service** by its owner |
+| `RMDIR`, `REALPATH`, `SETSTAT` | `ss_unlink` on an empty directory; path normalization in the server; `SETSTAT` accepted without effect | Whether `fwr_unlink` removes an empty directory needs a check |
+
+Pipelined requests are served in arrival order. A `READ` reply is built in the out buffer from the file service's
+buffer, so a file's bytes are copied once into the packet and once by the cipher into the TCP ring.
+
+### Forwarding to the board's sockets
+
+A `direct-tcpip` channel (`ssh -L`) connects to a listening socket on the board, so a host can reach an application's
+TCP service through the SSH connection without opening it to the network. The channel's data moves between the
+channel and the new connection's rings. Connections to other hosts are refused: forwarding off the board is not a use
+the owner named. This stage waits for application sockets, stage 4 of [the network stack](network-stack.md#8-stages).
+
+## 9. The real-time cores
+
+The real-time guarantees are judged on cores 1 to 7 ([scheduler realtime](scheduler-realtime.md); the service-core
+ruling of 2026-11-14 in [the handoff](../handoff.md), open decision on the service core). The server touches them only in these ways:
+
+- **Placement.** The SSH task is a service task with the default service affinity. Its wakes come from the network
+  task, the SD owner and its own deadline, all on the service mask, so it sends no software-generated interrupt to
+  cores 1 to 7. The only cross-core wakes it makes are to an application task that runs one of the application's
+  commands, which the application asked for.
+- **No page-table or cache maintenance.** The cipher and hashes run on the CPU in cached memory that the task already
+  owns, so no buffer needs a clean or invalidate, and the server maps nothing; a page-table change would broadcast a
+  TLB invalidation to every core. Its objects come from the heap, which grows in 2 MiB steps from the ledger
+  (`runtime/newlib.c:16-23`); a connection's memory is allocated at accept, not per packet.
+- **No masked spans of its own.** The task uses task notifications and the ring protocol's atomics, and no critical
+  section.
+- **The shared L3.** All eight cores share the 1 MiB L3 (`docs/hardware/a733-facts.md`, CPU identity). An SFTP
+  transfer streams its file and ring data through it and can evict a real-time task's lines, which raises that task's
+  worst-case time. No placement avoids this. Stage 5 measures it: the latency workload's worst busy wake on cores 1 to
+  7 during a full-rate SFTP transfer, against the same workload with an idle network, by the criterion of the
+  service-core ruling (the maximum over three runs within 1 µs of the baseline's maximum).
+
+Core 0's own load is reported for each stage: the SSH task's time per transferred megabyte from `core_load`, beside
+the network task's.
+
+## 10. Host testing against OpenSSH
+
+`checks/ssh.py` builds the engine with Monocypher and a host driver that serves it over a Linux TCP socket on the
+loopback interface. The host's OpenSSH `ssh` and `sftp` connect to it with a key pair and a `known_hosts` file made in
+the check's output directory. This tests the SSH protocol against OpenSSH; the SunstoneOS TCP's agreement with Linux
+on the wire is already tested by `checks/net-tcp-linux.py`. The check covers:
+
+- known-answer tests for each primitive: RFC 7748 section 5.2 (X25519), RFC 8032 section 7.1 (Ed25519), RFC 8439
+  section 2.5.2 (Poly1305), RFC 8439 section 2.4.2 (ChaCha20), FIPS 180-4's examples (SHA-256), and the AES-256
+  test cases of the GCM specification (SP 800-38D's reference document); the OpenSSH packet construction itself is
+  checked by interoperation;
+- the shell: a scripted session through `ssh -tt`, with each command's output compared;
+- exec: exit statuses, and 16 MiB through an echo command in each direction compared byte for byte;
+- refusals: a key not in `authorized_keys`, a line with options, a tampered packet (the server disconnects with
+  `MAC_ERROR`), a wrong-length packet, and a peer that never authenticates (closed at the grace time in simulated time);
+- rekeying: `ssh -o RekeyLimit=1M` with 16 MiB of data;
+- SFTP, with a temporary directory behind the file interface: `put`, `get`, `ls`, `rename`, `rm`, `mkdir`, `rmdir`
+  and a pipelined 64 MiB transfer, compared by SHA-256.
+
+The engine and its host driver also run under AddressSanitizer and UndefinedBehaviorSanitizer, and a parser test
+feeds each message type truncated at every byte.
+
+## 11. Stages
+
+Each stage lands separately and is confirmed by one board run on the OS image with the Wi-Fi network. The board run
+finds the host the way the network's LAN peer does: the board broadcasts a request that names the run's session epoch
+and the peer on the host answers it (`tools/lan_peer.py`). The host then runs OpenSSH against the address the request
+came from. No address appears in a record. The host's key pair is made for each run, and its public key is the run's
+session input.
+
+| Stage | Change | Board run that confirms it |
+| --- | --- | --- |
+| 1 | This design | None |
+| 2 | Transport, `curve25519-sha256`, `ssh-ed25519`, ChaCha20-Poly1305, public-key authentication, the shell and its built-in commands; host key made at start; authorized keys from the session input; the server's socket requests to the network owner | The host's `ssh -tt` logs in over Wi-Fi, runs `uptime`, `net` and `load`, and exits; login completes within 1 s of the TCP connection; the board returns normally |
+| 3 | `exec`, application commands over channel rings, `exit-status` | `ssh board echo` carries 64 MiB in each direction intact; exit statuses arrive; the SSH task's and the network task's core 0 time per MiB are recorded |
+| 4 | SFTP, the stored host key, `authorized_keys` from the card, file commands in the shell; needs the directory listing and a card-write approval | `sftp` puts and gets 64 MiB, lists, renames and removes; SHA-256 matches; `/ssh/host_ed25519.pub` fetched over SFTP equals the key the server presented. The next run predicts the same host key |
+| 5 | AES-256-GCM on the AES and PMULL instructions; the real-time measurement | SFTP rate and core 0 time per MiB with each cipher; the latency workload's worst busy wake on cores 1 to 7 during SFTP against an idle network, three runs each |
+| 6 | `direct-tcpip` to the board's listening sockets, after application sockets exist | `ssh -L` to an application's TCP echo carries 16 MiB intact |
+
+The time budget of each run is written in its evidence record before the run. The fixed parts are the image's
+association and DHCP time, from the network's existing runs, and the transfers at the measured upload and download
+rates; the run's deadline is their sum with the margin the record states.
+
+## 12. Work owned elsewhere
+
+- **The network's server sockets** (`net:apps/board/radio.c`, `net:drivers/net/aic8800_netdev.c`): a request for a
+  listening socket, an accept, a close and 32 TRNG bytes from a task other than the radio client, and a wake for each
+  socket's own task in place of the one client. This is the first part of the network's stage 4.
+- **A directory listing** in `fat32_rw.c` and `sunstone_fs.h`, and confirmation that an empty directory can be removed.
+- **Card writes outside a runner session.** Writes are admitted today only by a runner-delivered bounds record. A
+  robot that keeps a host key and receives files over SFTP needs a write grant that the image itself carries.
+
+## 13. Decisions for the owner
+
+1. **Unqualified entropy.** Stages 2 to 5 make the host key and every session key from the TRNG while it is
+   unqualified, as the Wi-Fi association already does for bring-up. The alternative is to wait for the TRNG's
+   qualification before any board run of the server.
+2. **The cipher for bulk transfer.** AES-256-GCM on the CPU's AES instructions, offered alone once stage 5 shows its
+   lower core 0 cost, in place of the crypto engine, whose 2,048-byte requests and tick-polled completion add up to
+   16 ms to each 32 KiB packet.
+3. **Who starts the server.** The application starts it with its declaration (section 2). The alternative is an OS
+   service in every image with the network, configured from the card, so that a board stays reachable whatever
+   application it runs.
+4. **The card's one writer.** SFTP makes the SSH task the volume's writing task. An application that also writes the
+   card must then pass its writes to that task, or the two take the volume in turn.
+5. **User key types.** Only Ed25519 user keys are accepted. RSA keys (`rsa-sha2-256`) would need big-number
+   arithmetic for verification.
