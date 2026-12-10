@@ -57,6 +57,9 @@ static int dispatch_write(void *ctx,uint32_t off,uint32_t value)
         else if(mode==4){receive[0]=4;receive[2]=0x11;}
         else{
             at+=scan_result_packet(receive+at,0,2);
+            /* This interface's result on 2417 MHz, a channel the scan did not ask for: the worker skips it and
+             * consumes it, so the dispatcher never sees it unclaimed or claimed. */
+            {const unsigned n=scan_result_packet(receive+at,9,1);receive[at+20]=0x71;at+=n;}
             const uint8_t foreign_done[]={2,0,5};at+=control(receive+at,0x1001,foreign_done,3);
             /* Lengths as the reference reads them (rwnx_cmds.c, rwnx_msg_rx.c): an SM_CONNECT_IND longer than the
              * 852 bytes read and an SM_DISCONNECT_IND of the 5 bytes read are judged by their fields, not claimed
@@ -118,7 +121,8 @@ static void scan_application(void)
     }
     assert(identity_checked&&scan_commands==1);
     if(mode>=3){
-        assert(bootstrap_dispatch.faulted&&transport.state==AIC8800_TRANSPORT_FAULT&&!wifi.summary.accepted);
+        /* The transport's parser refused the record; the dispatcher only follows, so it names no line of its own. */
+        assert(bootstrap_dispatch.faulted&&!bootstrap_dispatch.fault_line&&transport.state==AIC8800_TRANSPORT_FAULT&&!wifi.summary.accepted);
         assert(!bootstrap_dispatch.retired_records&&transport.cursor<transport.rx_bytes);
         unsigned accesses=m.accesses;dispatcher_step();assert(accesses==m.accesses);
         platform_puts("PASS dispatcher: ambiguous or active malformed confirmation retains terminal ownership\n");return;
@@ -148,6 +152,7 @@ static void scan_application(void)
     }
     for(unsigned i=0;i<200&&wifi.state!=AIC8800_WIFI_SCAN_DONE;++i)dispatcher_step();
     assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&wifi.summary.accepted&&wifi.summary.received==5);
+    assert(wifi.summary.skipped==1&&wifi.skips.by_reason[AIC8800_WIFI_SKIP_CHANNEL]==1&&!bootstrap_dispatch.fault_line);
     assert(bootstrap_dispatch.retired_records==5&&bootstrap_dispatch.discarded_diagnostics==1);
     /* The result for another interface (vif 2) is the one scan result retired without an event. */
     assert(bootstrap_dispatch.unclaimed_scan_results==1);

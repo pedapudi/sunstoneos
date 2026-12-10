@@ -74,9 +74,13 @@ consuming the failed raw record. No event can reopen a revoked network generatio
 
 The dispatcher distinguishes an unclaimed message from an ambiguous response.
 A complete command header supplies the message ID and declared parameter length.
-The dispatcher compares that identity with active binding, Wi-Fi, security,
-and asynchronous station or scan ownership before deciding whether retirement
-is permitted.
+The dispatcher asks each worker whether it takes that message in its current
+state (`aic8800_runtime_takes`, `aic8800_security_takes`, `aic8800_wifi_takes`)
+before deciding whether retirement is permitted. Each worker's response handler
+applies the same function, so a message the dispatcher claims is one the worker
+consumes, holds as an event or stops on. A claimed message that is none of these
+still faults the dispatcher, and the record's transport trace names the line of
+that fault.
 
 Valid foreign-VIF and duplicate scan or station indications follow the existing
 Wi-Fi consumer's ownership rules. A duplicate association indication cannot

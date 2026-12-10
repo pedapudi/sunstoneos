@@ -36,6 +36,14 @@ MUTANTS = [
     ("drivers/net/aic8800_wifi.c", "if(r->parameter_bytes<852)goto malformed;",
      "if(r->parameter_bytes!=852)goto malformed;", "SM_CONNECT_IND must be exactly 852 bytes"),
 ]
+# Each mutant leaves a record the worker takes (aic8800_wifi_takes) unconsumed, unheld and unstopped, which the dispatcher
+# faults on as claimed but unpublished, as both records did while the dispatcher kept its own copy of the rule.
+MUTANTS += [
+    ("drivers/net/aic8800_wifi.c", "return got?AIC8800_CODEC_UNRELATED:AIC8800_CODEC_OK;",
+     "return AIC8800_CODEC_UNRELATED;", "a skipped scan result is left unrelated"),
+    ("drivers/net/aic8800_wifi.c", "if(p[8]){w->link=AIC8800_WIFI_LINK_UNRESOLVED;goto malformed;}",
+     "if(p[8]){w->link=AIC8800_WIFI_LINK_UNRESOLVED;return AIC8800_CODEC_UNRELATED;}", "a roamed connection is left unrelated"),
+]
 HEADERS = ["include/aic8800_wifi.h", "include/aic8800_security.h", "include/aic8800_data.h", "include/aic8800_runtime.h", "include/aic8800_firmware.h",
            "include/aic8800_sdio_transport.h", "include/aic8800_sdio_codec.h", "include/sunxi_sdio.h",
            "include/sdio_card.h", "include/aic8800_fault_site.h", "checks/aic8800-runtime.c", "checks/aic8800-sdio-transport.c", "checks/sdio-controller.c"]

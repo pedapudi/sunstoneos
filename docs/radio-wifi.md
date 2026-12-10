@@ -326,13 +326,21 @@ reuse and new transfers; neither another result nor completion can overwrite it.
 `aic8800_transport_peek_scan` returns a borrowed view valid until generic
 `aic8800_transport_consume`. Consumers must copy asynchronous work before
 consuming it. Output views cannot overlap any retained radio object or artifact.
-The frame is whatever a nearby station transmitted. A frame shorter than a
+The frame is whatever a nearby station transmitted. A result too short for its
+header, on a channel outside the configured list, with a frame shorter than a
 beacon's fixed fields, longer than the storage or than its message, of a type
 other than beacon or probe response, or with an element that overruns the frame
-or a second SSID is skipped: the summary counts it in `skipped`, and its record
-stays raw for the generic consumer, as another interface's result does. The
-source passes such frames to cfg80211, which drops them. A result on a channel
-outside the configured list is a firmware error and still stops the worker.
+or a second SSID is skipped: the summary counts it in `skipped` and by reason
+in `skips`, and the worker consumes its record. The source passes such frames to
+cfg80211, which drops them. Another interface's result is not the worker's and
+stays raw for the generic consumer.
+
+`aic8800_wifi_takes` is the worker's one rule for which messages it takes in its
+current state. `aic8800_wifi_response` returns a message unrelated only when that
+rule declines it; a message it takes is consumed, held as an event or stops the
+worker. The dispatcher's claim asks the same function (`docs/radio-dispatch.md`),
+and `checks/aic8800-wifi.py` feeds every message type in every worker state to
+both and requires them to agree.
 
 After completion and aggregate drain, `aic8800_transport_take_scan` copies the
 summary and acknowledges it. This permits another scan. The summary distinguishes

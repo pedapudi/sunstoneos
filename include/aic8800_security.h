@@ -52,6 +52,10 @@ int aic8800_security_delete(struct aic8800_security *,const void *,unsigned slot
 int aic8800_security_port(struct aic8800_security *,const void *,int opened,uint64_t,uint64_t);
 void aic8800_security_observe(struct aic8800_security *,const void *,uint64_t);
 int aic8800_security_sent(struct aic8800_security *,const void *);
+/* 1 when the worker takes this message: the confirmation it waits for. The response handler and the dispatcher's
+ * claim both ask it. NULL takes nothing. */
+static inline int aic8800_security_takes(const struct aic8800_security *s,uint16_t id)
+{return s&&s->state==AIC8800_SECURITY_WAITING&&id==s->expected_cfm;}
 enum aic8800_codec_result aic8800_security_response(struct aic8800_security *,const void *,
     const struct aic8800_sdio_response *,uint64_t);
 void aic8800_security_stop(struct aic8800_security *,const void *);

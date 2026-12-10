@@ -624,7 +624,7 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
         else {
             t->trace_tx_id=(uint16_t)(t->tx[8]|(unsigned)t->tx[9]<<8);t->trace_tx_flags=1u;t->trace_rx_records=0;
             t->trace_rx_last_id=0;memset(t->trace_rx_kind,0,sizeof(t->trace_rx_kind));t->trace_rx_aggregates=0;
-            t->trace_status_reads=0;t->trace_tx_at=0;
+            t->trace_status_reads=0;t->trace_tx_at=0;t->trace_parse_wifi=t->trace_parse_phase=0;
         }
         ok = sdio_card_cmd53(t->card, 1, 0x10, 1, 0, 512, t->data_tx ? t->data->request : t->tx,
                      t->tx_bytes, &r);
@@ -994,6 +994,11 @@ static void parse(struct aic8800_sdio_transport *t, uint64_t now)
     if (t->runtime) {
         if (t->runtime->state == AIC8800_RUNTIME_FAULT) { fail(t, AIC8800_TRANSPORT_RUNTIME_ERROR); return; }
         if (t->wifi && t->codec_result == AIC8800_CODEC_UNRELATED) {
+            /* What the Wi-Fi worker held when it was asked, for the transport trace. */
+            const struct aic8800_wifi *w = t->wifi;
+            t->trace_parse_wifi = (uint8_t)(((unsigned)w->state & 15u) | (w->station_held ? 16u : 0) |
+                (r.has_message && aic8800_wifi_takes(w, r.message_id, r.parameters, r.parameter_bytes) ? 32u : 0) | 128u);
+            t->trace_parse_phase = w->phase;
             const int awaited = t->wifi->state == AIC8800_WIFI_WAITING && r.has_message &&
                 r.message_id == t->wifi->expected_cfm;
             t->codec_result = aic8800_wifi_response(t->wifi, t, &r, now);

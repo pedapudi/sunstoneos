@@ -40,6 +40,7 @@ struct aic8800_dispatch {
     uint16_t recent_ids[AIC8800_DISPATCH_RECENT];
     uint32_t recent_count;
     unsigned event_head,event_count,record_head,record_count;
+    uint16_t fault_line; /* The aic8800_dispatch.c line of the first fault, 0 none. */
     uint8_t initialized,entered,faulted;
 };
 /* Sole privileged receive owner. Fresh zero storage remains pinned for the

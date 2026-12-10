@@ -146,6 +146,17 @@ def main():
         'interrupts': 0, 'wakes': 1, 'host_saw_sdio_latch': False, 'controller_read': True,
         'controller_sdio_latch': False, 'controller_sdio_unmasked': True, 'gic_masked': False,
         'slowest_confirmed_id': None, 'slowest_confirmation_ms': None}, decoded['transport_trace']
+    # Version 10 grows the trace to 32 bytes: the dispatcher's fault line, and the Wi-Fi worker as the held record reached
+    # it, here a scan result it did not take while it waited in the scan phase with no station event held.
+    v10 = bytearray(traced)
+    struct.pack_into('<I', v10, 8, 10)
+    struct.pack_into('<I', v10, 12, len(RECORD) + len(entry) + 16 + 48 + 16 + 16 + 32)
+    decoded = radio_result.decode(bytes(v10) + entry + struct.pack('<4I', 3, 12, 2, 4) + tail + rsn + site + trace +
+                                  struct.pack('<H2B', 84, 3 | 128, 13))
+    assert decoded['fault_site']['expected_cfm'] == 37 and decoded['rsn']['group'] == 'TKIP', decoded
+    assert decoded['transport_trace']['tx_id'] == 36 and decoded['transport_trace']['dispatcher_fault_line'] == 84 and \
+        decoded['transport_trace']['wifi_at_parse'] == {'state': 'waiting', 'phase': 'scan', 'station_held': False,
+                                                         'took_record': False}, decoded['transport_trace']
     # Authorized: the trace alone, after the RSN summary, naming the slowest confirmation (a key add, 5.9 s).
     alone = bytearray(full)
     struct.pack_into('<I', alone, 12, len(RECORD) + len(entry) + 16 + 48 + 16 + 28)

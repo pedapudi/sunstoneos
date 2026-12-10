@@ -109,6 +109,9 @@ struct aic8800_sdio_transport {
     /* The slowest security confirmation accepted so far: its request's message id and ms from that write. */
     uint16_t trace_slow_id, trace_slow_ms;
     uint8_t trace_tx_flags, trace_credit, trace_rx_kind[4], trace_rx_aggregates, trace_status_reads;
+    /* The Wi-Fi worker as the last record reached it: bits 3:0 its state, 4 a station event held, 5 it took the
+     * record (aic8800_wifi_takes), 7 set once a record reached it; and its phase. */
+    uint8_t trace_parse_wifi, trace_parse_phase;
     /* The last flow-control reading a data frame took, as read, and the chip's capacity, its first reading once the
      * runtime started (aic8800_sdio_transport.c, data flow control); and, after a
      * reading that held the frame back, the host clock at which to read again unless a received record comes first

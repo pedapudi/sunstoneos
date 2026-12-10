@@ -20,9 +20,9 @@ enum a733_radio_stage {
 };
 #define A733_RADIO_RESULT_MAGIC UINT64_C(0x3152444152333337) /* bytes "733RADR1" */
 /* Version 3 adds the scan counts (head flags bit 10) and the RSN summary (bit 11); version 4 the address section (bit
- * 14); version 5 the data section (bit 15); version 6 the data stage's time split (bit 16); version 7 the radio owner's flow section (bit 17); version 8 the scan skips (bit 20); version 9 the event timeline (bit 23, radio_timeline.h), before the scan skips. The image exports the version it writes as os_radio_result_version, and admission refuses an image whose version
+ * 14); version 5 the data section (bit 15); version 6 the data stage's time split (bit 16); version 7 the radio owner's flow section (bit 17); version 8 the scan skips (bit 20); version 9 the event timeline (bit 23, radio_timeline.h), before the scan skips; version 10 grows the transport trace from 28 to 32 bytes (include/aic8800_fault_site.h). The image exports the version it writes as os_radio_result_version, and admission refuses an image whose version
  * the runner's decoder lacks. */
-#define A733_RADIO_RESULT_VERSION 9u
+#define A733_RADIO_RESULT_VERSION 10u
 /* Four supplies are observed (DCDC1, DCDC8, BLDO5, CLDO1); SDIO defines
  * function numbers 0 to 7. Both are protocol or topology counts, not caps. */
 #define A733_RADIO_RESULT_RAILS 4u
