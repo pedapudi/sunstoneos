@@ -9,7 +9,7 @@ import subprocess
 import sys
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
 from unicorn import UC_HOOK_CODE
-from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_LR
+from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X2, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_LR
 
 ROOT=Path(__file__).resolve().parents[1]
 CHECK_INPUTS=['cmake/usb-host-devices.cmake','include/a733_usb_memory.h','include/a733_memory_uncached.h',
@@ -55,7 +55,8 @@ class Machine:
             self.trace.append('pool')
             if self.fail_pool:
                 u.reg_write(UC_ARM64_REG_X0,0);u.reg_write(UC_ARM64_REG_PC,u.reg_read(UC_ARM64_REG_LR));return
-        if address==self.image.address('os_owner_memory_below'):self.trace.append('owner')
+        if address==self.image.address('os_owner_memory_below'):
+            self.trace.append('owner' if u.reg_read(UC_ARM64_REG_X2) else 'records')
         if address==self.image.address('os_usb_memory_alias'):self.trace.append('alias')
         op=next(self.decoder.disasm(bytes(u.mem_read(address,4)),address))
         if op.mnemonic=='mrs':
@@ -82,11 +83,11 @@ def native_cases(image,count):
     assert m.call('a733_memory_uncached_prepare')==1 and m.words()==(0,)*10
     assert m.call('fixture_to_app',payload,1)==0 and m.call('fixture_from_app',alias,1)==0
     p=m.call('a733_memory_uncached_init');assert p
-    assert m.trace==['owner','alias','pool'],m.trace
+    assert m.trace==['owner','records','alias','pool'],m.trace
     assert m.words()[:9]==(total,0x200000,1,1<<32,1,1,base,parent,0),m.words()
     assert struct.unpack('<3Q',m.uc.mem_read(p,24))==(base,base,total)
     assert m.call('a733_memory_uncached_init')==p and m.call('a733_usb_memory_parent_base')==base
-    assert m.trace==['owner','alias','pool']
+    assert m.trace==['owner','records','alias','pool'] and m.words()[9]
     assert m.call('fixture_pool_valid',0)==1
     for variant in range(1,8):assert m.call('fixture_pool_valid',variant)==0,variant
     assert m.call('fixture_pool_valid',0)==1
@@ -101,21 +102,23 @@ def native_cases(image,count):
     for a,z in ((alias-1,1),(alias,0),(alias+0x400000,1),(alias+0x3fffff,2),(alias,(1<<64)-1)):
         assert m.call('fixture_from_app',a,z)==0,(hex(a),z)
     cases.append('payload-only-alias-and-bounds')
-    for mode,expected in ((1,['owner']),(2,['owner','alias'])):
+    for mode,expected,case in ((1,['owner'],'allocation-refused'),
+                               (2,['owner','records','alias'],'alias-refused-retains-memory'),
+                               (3,['owner','records'],'records-refused-retains-memory')):
         m=Machine(image);m.put('fixture_mode',mode)
         assert not m.call('a733_memory_uncached_init') and m.trace==expected
         assert not m.call('a733_usb_memory_parent_base')
         assert not m.call('a733_memory_uncached_init') and m.trace==expected
         assert not m.call('fixture_to_app',payload,1)
-        cases.append('allocation-refused' if mode==1 else 'alias-refused-retains-memory')
+        cases.append(case)
     for invalid in (base+4096,(1<<32)-0x200000,(1<<64)-0x200000):
         m=Machine(image);m.put('fixture_base',invalid,8)
         assert not m.call('a733_memory_uncached_init') and m.trace==['owner']
     cases.append('unaligned-and-unreachable-refused')
     m=Machine(image);m.fail_pool=True
-    assert not m.call('a733_memory_uncached_init') and m.trace==['owner','alias','pool']
+    assert not m.call('a733_memory_uncached_init') and m.trace==['owner','records','alias','pool']
     assert not m.call('a733_usb_memory_parent_base')
-    assert not m.call('a733_memory_uncached_init') and m.trace==['owner','alias','pool']
+    assert not m.call('a733_memory_uncached_init') and m.trace==['owner','records','alias','pool']
     cases.append('typed-pool-refused-retains-memory')
     m=Machine(image);m.put('fixture_scheduler',1)
     assert not m.call('a733_memory_uncached_init') and not m.trace

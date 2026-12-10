@@ -10,7 +10,8 @@ static int parent(void)
  if(!d->pool || !d->pool->initialized || d->extent.bytes!=16384 ||
  d->extent.cpu!=d->extent.physical)return 0;
  struct device_memory_allocation *a=device_memory_lookup(d->pool,d->lease);
- return a && !memcmp(a,&d->allocation,sizeof(*a)) && a->state==DEVICE_MEMORY_DEVICE;
+ return a&&a->owner==d->allocation.owner&&a->generation==d->allocation.generation&&
+     a->first==d->allocation.first&&a->pages==d->allocation.pages&&a->state==DEVICE_MEMORY_DEVICE;
 }
 static _Noreturn void fatal(void *v)
 {(void)v;atomic_store_explicit(&uart.failed,1,memory_order_release);board_fail(NULL);for(;;)vTaskDelay(1);}

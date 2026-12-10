@@ -57,7 +57,7 @@ static int parent(const struct a733_dma_pool_session *s)
        s->lease.owner!=owned_lease.owner || s->lease.generation!=owned_lease.generation ||
        !same_extent(s->extent,owned_extent) || !owned_pool || !owned_pool->initialized ||
        !same_extent(owned_pool->backing,pool_extent) ||
-       owned_lease.slot>=DEVICE_MEMORY_MAX_ALLOCATIONS) return 0;
+       owned_lease.slot>=owned_pool->allocation_capacity) return 0;
     /* This exact permanent slot has no writers after boot. Other consumers may
      * mutate their slots under the common pool serialization contract. */
     const struct device_memory_allocation *r=&owned_pool->allocations[owned_lease.slot];

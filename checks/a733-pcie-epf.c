@@ -7,6 +7,7 @@
 #include <sys/mman.h>
 static struct a733_pcie_epf_test client;
 static struct device_memory_pool memory;
+static struct device_memory_allocation pool_records[sizeof(client.leases)/sizeof(client.leases[0]) + 1];
 static unsigned oversize_bar,wide_bar,irq_armed,irq_count,irq_stopped,submitted;
 static uint8_t output[4096];
 static int epf_read(void *v,uintptr_t a,unsigned width,uint32_t *out)
@@ -45,7 +46,7 @@ static void begin(unsigned wide,unsigned bar)
  wide_bar=wide;irq_armed=irq_count=irq_stopped=submitted=0;
  *pmic_model_word(&model,0x20000010)=wide?4:0;
 
- assert(device_memory_pool_init(&memory,0x41c00000,0x41c00000,2*1024*1024));
+ assert(device_memory_pool_init(&memory,0x41c00000,0x41c00000,2*1024*1024, pool_records, sizeof(pool_records) / sizeof(pool_records[0])));
  const struct a733_pcie_epf_config c={.identity=91,.timeout_us=10000,.vendor=0x1234,.device=0x5678,.bar=bar};
  const struct a733_pcie_epf_irq irq={arm,event,stop,NULL};
  assert(a733_pcie_epf_init(&client,&port,&c,&memory,&irq));

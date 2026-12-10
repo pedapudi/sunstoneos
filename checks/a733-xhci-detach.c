@@ -30,6 +30,7 @@
 #define HOLD 1000000u /* The bound the core once put on a held transfer; a NAKed transfer now outlives it. */
 static _Alignas(4096) uint8_t dma[A733_XHCI_MEMORY_BYTES];
 static struct device_memory_pool pool;
+static struct device_memory_allocation pool_record;
 static struct device_memory_lease lease;
 #ifndef SUNSTONE_XHCI_FIXTURE_CORE
 static struct a733_xhci x;
@@ -249,7 +250,7 @@ int main(int argc,char **argv)
 {
     mode=argc>1?argv[1]:"direct";struct device_memory_extent extent;
     if(is("power-off"))portsc=5u<<5; /* Software had powered the port off; the core must power it. */
-    assert(device_memory_pool_init(&pool,(uintptr_t)dma,PHYS,sizeof(dma))&&device_memory_acquire(&pool,99,sizeof(dma),&lease,&extent));
+    assert(device_memory_pool_init(&pool,(uintptr_t)dma,PHYS,sizeof(dma), &pool_record, 1)&&device_memory_acquire(&pool,99,sizeof(dma),&lease,&extent));
     reg[0]=0x01100040;reg[1]=(1u<<24)|(1u<<8)|3;reg[4]=(0x20u<<16)|1|4|8;reg[5]=0x2000;reg[6]=0x1000;
     reg[0x80/4]=0x02000002;reg[0x84/4]=0x20425355;reg[0x88/4]=0x101;reg[0x44/4]=1;reg[0x48/4]=1;
     const struct a733_xhci_ops ops={cn,current,live,rd,wr,wr64,barrier,outside,notice};

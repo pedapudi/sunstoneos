@@ -489,7 +489,7 @@ static void notice(void *v,const struct a733_xhci_notice *e){if(e->kind==A733_XH
 static void start_core(void)
 {
     struct device_memory_extent e;
-    assert(device_memory_pool_init(&n.private_pool,(uintptr_t)dma,PHYS,sizeof(dma)));
+    assert(device_memory_pool_init(&n.private_pool,(uintptr_t)dma,PHYS,sizeof(dma),&n.private_record,1));
     assert(device_memory_acquire(&n.private_pool,99,sizeof(dma),&n.memory,&e));
     const struct a733_xhci_ops ops={cn,current,live,rr,ww,w64,barrier,out,notice};
     reg[0]=0x01100040;reg[1]=(1u<<24)|(1u<<8)|3;reg[4]=(0x20u<<16)|1|4|8;reg[5]=0x2000;reg[6]=0x1000;

@@ -6,6 +6,22 @@
 
 extern unsigned char __device_pool_start[], __device_pool_end[], __heap_end[];
 static struct device_memory_pool boot_pool;
+#if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
+static struct device_memory_allocation boot_pool_records[(A733_DEVICE_WB_END - A733_DEVICE_WB_START) / DEVICE_MEMORY_PAGE];
+#elif defined(SUNSTONE_CAMERA_EXTERNAL_POOL)
+static struct device_memory_allocation boot_pool_records[(A733_CAMERA_POOL_END - A733_CAMERA_POOL_START) / DEVICE_MEMORY_PAGE];
+#else
+/* A local WB reservation is inside the image and ends before the session.
+ * One record per page covers any reservation within that interval. */
+static struct device_memory_allocation boot_pool_records[(0x41f00000u - 0x41000000u) / DEVICE_MEMORY_PAGE];
+#endif
+static int init_pool(uintptr_t start, uintptr_t end, enum device_memory_class memory_class)
+{
+    const size_t count = device_memory_record_count(end - start);
+    return count <= sizeof(boot_pool_records) / sizeof(boot_pool_records[0]) &&
+        device_memory_pool_init_typed(&boot_pool, start, start, end - start, memory_class,
+                                      DEVICE_MEMORY_WRITE_BACK, boot_pool_records, count);
+}
 
 #if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
 int a733_memory_reservations_prepare(void)
@@ -19,8 +35,7 @@ int a733_memory_reservations_prepare(void)
     return start == A733_DEVICE_WB_START && end == A733_DEVICE_WB_END &&
         a733_mapping_check_stride(aarch64_device_translate, start, start, end - start,
                                   A733_DEVICE_MEMORY_BLOCK, &wb) &&
-        device_memory_pool_init_typed(&boot_pool, start, start, end - start, DEVICE_MEMORY_CLASS_DMA32,
-                                      DEVICE_MEMORY_WRITE_BACK);
+        init_pool(start, end, DEVICE_MEMORY_CLASS_DMA32);
 }
 
 struct device_memory_pool *a733_memory_reservations_init(void)
@@ -60,7 +75,7 @@ static int init_local(void)
 {
     uintptr_t start = (uintptr_t)__device_pool_start, end = (uintptr_t)__device_pool_end;
     if (start == end) return 1;
-    if (!device_memory_pool_init(&boot_pool, start, start, end - start)) return 0;
+    if (!init_pool(start, end, DEVICE_MEMORY_CLASS_NONE)) return 0;
     __atomic_store_n(&published, &boot_pool, __ATOMIC_RELEASE);
     return 1;
 }

@@ -85,7 +85,7 @@ int npu_entry_checkpoint_ready(uint64_t epoch,uint64_t generation,uint64_t lease
         device_memory_lookup(p,app.lease)!=NULL;
 #else
         p->next_generation==1 && p->clean_end==0 && p->memory_class==DEVICE_MEMORY_CLASS_NONE &&
-        zero_bytes(p->allocations,sizeof(p->allocations));
+        !p->issued && !p->active && !p->available;
 #endif
 }
 void a733_smp_diagnostic_start(void)

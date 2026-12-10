@@ -115,6 +115,7 @@ struct a733_usb2_native {
     struct a733_xhci core;
     struct a733_xhci_ops core_ops;
     struct device_memory_pool *parent_pool,private_pool;
+    struct device_memory_allocation private_record;
     struct device_memory_lease parent,memory;
     struct device_memory_extent backing;
     uint64_t last_now,read_deadline;

@@ -11,8 +11,9 @@ static unsigned char device[BYTES] __attribute__((aligned(4096)));
 static void allocation_cases(void)
 {
     struct device_memory_pool pool = {0}, second = {0};
-    assert(device_memory_pool_init(&pool, (uintptr_t)cpu, PHYSICAL, BYTES));
-    assert(device_memory_pool_init(&second, (uintptr_t)device, PHYSICAL + BYTES, BYTES));
+    struct device_memory_allocation records[2], second_record;
+    assert(device_memory_pool_init(&pool, (uintptr_t)cpu, PHYSICAL, BYTES, records, 2));
+    assert(device_memory_pool_init(&second, (uintptr_t)device, PHYSICAL + BYTES, BYTES, &second_record, 1));
     struct device_memory_lease a, b, stale;
     struct device_memory_extent extent;
     assert(!device_memory_acquire(&pool, 1, 1, (void *)cpu, &extent));
@@ -34,7 +35,39 @@ static void allocation_cases(void)
     assert(a.generation == UINT64_MAX && !pool.next_generation);
     assert(device_memory_release(&pool, a));
     assert(!device_memory_acquire(&pool, 1, 1, &a, &extent));
-    assert(!device_memory_pool_init(&pool, (uintptr_t)cpu, PHYSICAL, BYTES));
+    assert(!device_memory_pool_init(&pool, (uintptr_t)cpu, PHYSICAL, BYTES, records, 2));
+}
+
+static void large_pool(void)
+{
+    /* Each declaration consumes one page. Test more than 32 live leases and
+     * backing bigger than the old 768 MiB software ceiling. */
+    enum { COUNT = 48 };
+    const uintptr_t base = 0x48000000;
+    const size_t bytes = (size_t)1 << 30;
+    struct device_memory_pool pool = {0};
+    struct device_memory_allocation records[COUNT];
+    struct device_memory_lease leases[COUNT], refused;
+    struct device_memory_extent extent;
+    assert(!device_memory_pool_init(&pool, base, base, bytes,
+                                   (struct device_memory_allocation *)base, COUNT));
+    assert(device_memory_pool_init(&pool, base, base, bytes, records, COUNT));
+    for (unsigned i = 0; i < COUNT; ++i) {
+        assert(device_memory_acquire(&pool, i + 1, DEVICE_MEMORY_PAGE, &leases[i], &extent));
+        assert(extent.cpu == base + (size_t)i * DEVICE_MEMORY_PAGE && extent.bytes == DEVICE_MEMORY_PAGE);
+        assert(device_memory_describe(&pool, leases[i], &extent, NULL));
+    }
+    assert(!device_memory_acquire(&pool, COUNT + 1, DEVICE_MEMORY_PAGE, &refused, &extent));
+    struct device_memory_lease old = leases[COUNT / 2];
+    assert(device_memory_release(&pool, old));
+    assert(device_memory_acquire(&pool, COUNT + 1, DEVICE_MEMORY_PAGE, &refused, &extent));
+    assert(extent.cpu == base + (COUNT / 2) * DEVICE_MEMORY_PAGE);
+    assert(!device_memory_describe(&pool, old, &extent, NULL));
+    assert(!device_memory_describe(&pool, refused, (void *)records, NULL));
+    for (unsigned i = 0; i < COUNT; ++i)
+        assert(device_memory_release(&pool, i == COUNT / 2 ? refused : leases[i]));
+    assert(device_memory_acquire(&pool, 1, bytes, &refused, &extent) && extent.bytes == bytes);
+    assert(!device_memory_acquire(&pool, 1, DEVICE_MEMORY_PAGE, &leases[0], &extent));
 }
 
 /* The runner compiles the pool with DEVICE_MEMORY_POOL_TRACE; this records
@@ -62,10 +95,11 @@ static void transition_cases(void)
                                                        DEVICE_MEMORY_RETAINED};
     for (unsigned s = 0; s < 3; ++s) for (unsigned retain = 0; retain < 2; ++retain) {
         struct device_memory_pool pool = {0};
+        struct device_memory_allocation record;
         struct device_memory_lease l;
         struct device_memory_extent e, d;
         enum device_memory_state state;
-        assert(device_memory_pool_init(&pool, (uintptr_t)cpu, PHYSICAL, BYTES));
+        assert(device_memory_pool_init(&pool, (uintptr_t)cpu, PHYSICAL, BYTES, &record, 1));
         assert(device_memory_acquire(&pool, 7, 4096, &l, &e));
         if (sources[s] == DEVICE_MEMORY_DEVICE) device_memory_lookup(&pool, l)->state = DEVICE_MEMORY_DEVICE;
         if (sources[s] == DEVICE_MEMORY_RETAINED) assert(device_memory_retain(&pool, l));
@@ -79,8 +113,7 @@ static void transition_cases(void)
         if (!done) assert(!memcmp(&before, &pool.allocations[l.slot], sizeof(before)));
         else if (retain) assert(pool.allocations[l.slot].state == DEVICE_MEMORY_RETAINED);
         else {
-            static const struct device_memory_allocation empty;
-            assert(!memcmp(&empty, &pool.allocations[l.slot], sizeof(empty)));
+            assert(!record.owner && !record.generation && !record.first && !record.pages && !record.state);
             assert(!device_memory_describe(&pool, l, &d, &state));
         }
         /* A stale or foreign lease changes nothing and describes nothing. */
@@ -101,9 +134,10 @@ static void transition_cases(void)
 static void cache_cases(void)
 {
     struct device_memory_pool pool = {0}, nc = {0};
+    struct device_memory_allocation records[2], nc_record;
     struct device_memory_lease a, b;
     struct device_memory_extent e;
-    assert(device_memory_pool_init(&pool, (uintptr_t)cpu, PHYSICAL, BYTES));
+    assert(device_memory_pool_init(&pool, (uintptr_t)cpu, PHYSICAL, BYTES, records, 2));
     cleaned = 0;
     assert(device_memory_acquire(&pool, 1, 3 * 4096, &a, &e) && !cleaned && pool.clean_end == 3);
     assert(device_memory_acquire(&pool, 1, 2 * 4096, &b, &e) && !cleaned && pool.clean_end == 5);
@@ -117,12 +151,12 @@ static void cache_cases(void)
     assert(cleaned == 9 * 4096 && pool.clean_end == 10);
     assert(device_memory_release(&pool, a));
     assert(device_memory_pool_init_typed(&nc, (uintptr_t)device, PHYSICAL + BYTES, BYTES,
-                                         DEVICE_MEMORY_CLASS_NONE, DEVICE_MEMORY_NON_CACHEABLE));
+                                         DEVICE_MEMORY_CLASS_NONE, DEVICE_MEMORY_NON_CACHEABLE, &nc_record, 1));
     cleaned = 0;
     assert(device_memory_acquire(&nc, 1, 4096, &b, &e) && !cleaned);
     assert(device_memory_release(&nc, b) && device_memory_acquire(&nc, 1, 4096, &b, &e) && !cleaned);
     assert(!device_memory_pool_init_typed(&nc, (uintptr_t)device, PHYSICAL, BYTES,
-                                          DEVICE_MEMORY_CLASS_DMA32 + 1, DEVICE_MEMORY_WRITE_BACK));
+                                          DEVICE_MEMORY_CLASS_DMA32 + 1, DEVICE_MEMORY_WRITE_BACK, &nc_record, 1));
     assert(!depth && max_depth == 1);
 }
 
@@ -131,6 +165,7 @@ int main(void)
     allocation_cases();
     transition_cases();
     cache_cases();
+    large_pool();
     puts("PASS reservations: generations, complete extents, stale and cross-pool leases, exhaustion, "
          "retain and release from every state, lock-free describe and clean watermark");
     return 0;

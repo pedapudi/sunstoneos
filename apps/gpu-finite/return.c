@@ -28,20 +28,28 @@ static int private_pointer(const void *p,size_t bytes)
     return bytes&&start>=lo&&start<hi&&bytes<=hi-start;
 }
 static int parent(const struct device_memory_pool *p,const struct device_memory_lease *lease,
-    const struct device_memory_extent *extent,uint64_t owner,uintptr_t start,unsigned pages,unsigned *slots)
+    const struct device_memory_extent *extent,uint64_t owner,uintptr_t start,unsigned pages)
 {
     if(lease->pool!=(uintptr_t)p||lease->owner!=owner||!lease->generation||
-       lease->slot>=DEVICE_MEMORY_MAX_ALLOCATIONS||(*slots&(1u<<lease->slot))||
+       lease->slot>=p->issued||
        extent->cpu!=start||extent->physical!=start||extent->bytes!=(size_t)pages*4096)return 0;
     const struct device_memory_allocation *a=&p->allocations[lease->slot];
     if(a->state!=DEVICE_MEMORY_DEVICE||a->owner!=owner||a->generation!=lease->generation||
        a->first!=(start-p->backing.cpu)/4096||a->pages!=pages||p->next_generation<=a->generation)return 0;
-    *slots|=1u<<lease->slot;return 1;
+    return 1;
 }
 static int pool(const struct device_memory_pool *p,uintptr_t start,size_t bytes)
 {
     return private_pointer(p,sizeof(*p))&&p->initialized==1&&p->backing.cpu==start&&
-        p->backing.physical==start&&p->backing.bytes==bytes;
+        p->backing.physical==start&&p->backing.bytes==bytes&&p->issued<=p->allocation_capacity&&
+        p->allocation_capacity<=device_memory_record_count(bytes)&&
+        private_pointer(p->allocations,p->allocation_capacity*sizeof(*p->allocations));
+}
+static unsigned held(const struct device_memory_pool *p)
+{
+    unsigned count=0;
+    for(unsigned i=0;i<p->issued;++i)count+=p->allocations[i].state!=DEVICE_MEMORY_FREE;
+    return count;
 }
 int gpu_return_allocations(void)
 {
@@ -51,17 +59,11 @@ int gpu_return_allocations(void)
     if(wb==nc||!pool(wb,GPU_RETURN_WB_START,0x30000000)||!pool(nc,0x78000000,0x01000000)||
        c->binding.firmware!=f||c->binding.session!=c||c->binding.service!=&app.service||
        c->binding.wb!=wb||c->binding.nc!=nc||c->binding.owner!=10)return 0;
-    unsigned ws=0,ns=0;
-    if(!parent(wb,&f->wb_lease,&f->wb_extent,9,GPU_RETURN_WB_START,34,&ws)||
-       !parent(wb,&c->payload_lease,&c->payload_extent,10,GPU_RETURN_PAYLOAD_START,88,&ws)||
-       !parent(wb,&c->table_lease,&c->table_extent,10,GPU_RETURN_TABLE_START,12,&ws)||
-       !parent(nc,&f->nc_lease,&f->nc_extent,9,0x78000000,45,&ns)||
-       !parent(nc,&c->firmware_lease,&c->firmware_extent,10,0x7802d000,6,&ns))return 0;
-    for(unsigned i=0;i<DEVICE_MEMORY_MAX_ALLOCATIONS;++i){
-        if(!(ws&(1u<<i))&&wb->allocations[i].state!=DEVICE_MEMORY_FREE)return 0;
-        if(!(ns&(1u<<i))&&nc->allocations[i].state!=DEVICE_MEMORY_FREE)return 0;
-    }
-    return 1;
+    return parent(wb,&f->wb_lease,&f->wb_extent,9,GPU_RETURN_WB_START,34)&&
+       parent(wb,&c->payload_lease,&c->payload_extent,10,GPU_RETURN_PAYLOAD_START,88)&&
+       parent(wb,&c->table_lease,&c->table_extent,10,GPU_RETURN_TABLE_START,12)&&
+       parent(nc,&f->nc_lease,&f->nc_extent,9,0x78000000,45)&&
+       parent(nc,&c->firmware_lease,&c->firmware_extent,10,0x7802d000,6)&&held(wb)==3&&held(nc)==2;
 }
 static int state(const struct gpu_boot_contract *contract)
 {
