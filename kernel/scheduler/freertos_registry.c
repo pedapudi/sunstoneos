@@ -57,8 +57,8 @@ unsigned ss_kernel_handle_register(struct ss_kernel_registry *r, void *task,
         struct ss_owner_descriptor *d = &r->descriptor[slot];
         if (r->registered[slot] || !ss_owner_references_retired(d))
             continue;
+        if (!r->next_incarnation) return SS_KERNEL_NO_SLOT;
         uint64_t incarnation = r->next_incarnation++;
-        if (!incarnation) return SS_KERNEL_NO_SLOT;
         if (initialize) initialize(context, slot, incarnation);
         if (!ss_owner_reopen(d, task, incarnation, true)) continue;
         r->registered[slot] = r->mapped[slot] = true;
@@ -108,6 +108,36 @@ void ss_kernel_handle_put(struct ss_kernel_pin *pin)
 {
     if (pin->descriptor) ss_owner_put(pin->descriptor);
     *pin = (struct ss_kernel_pin){ .slot = SS_KERNEL_NO_SLOT };
+}
+
+static bool observes(const struct ss_owner_descriptor *d, uint64_t incarnation)
+{
+    /* When this load sees a reopened slot, the corresponding incarnation
+     * store precedes it and cannot be mistaken for the preceding lifetime. */
+    return atomic_load_explicit(&d->admission, memory_order_acquire) &&
+           atomic_load_explicit(&d->incarnation, memory_order_acquire) == incarnation;
+}
+
+bool ss_kernel_read_metadata(const struct ss_owner_descriptor *d, uint64_t incarnation,
+                             struct ss_kernel_metadata_fields fields, unsigned *priority,
+                             uint64_t *affinity, unsigned *execution)
+{
+    if (!observes(d, incarnation)) return false;
+#ifdef SS_KERNEL_TEST_METADATA_REUSE
+    extern void ss_kernel_test_metadata_reuse(void);
+    ss_kernel_test_metadata_reuse();
+#endif
+    unsigned p = atomic_load_explicit(fields.priority, memory_order_acquire);
+    uint64_t a = atomic_load_explicit(fields.affinity, memory_order_acquire);
+    unsigned e = atomic_load_explicit(fields.execution, memory_order_acquire);
+    /* Seeing even one release-store from a later lifetime makes the old
+     * close happen-before this admission check. It must see either a closed
+     * slot or a newer incarnation. No retiring task waits for observation. */
+    if (!observes(d, incarnation)) return false;
+    *priority = p;
+    *affinity = a;
+    *execution = e;
+    return true;
 }
 
 bool ss_kernel_handle_close(struct ss_kernel_registry *r, unsigned slot)

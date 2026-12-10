@@ -50,6 +50,16 @@ bool ss_kernel_handle_pin(struct ss_kernel_registry *, void *,
 bool ss_kernel_handle_pin_with(struct ss_kernel_registry *, const struct ss_owner_backend *,
                                void *, struct ss_kernel_pin *);
 void ss_kernel_handle_put(struct ss_kernel_pin *);
+/* Read only permanent atomic slot storage. A generic task handle or a TCB
+ * still requires a pin. Writers release-store these fields, including on reuse. */
+struct ss_kernel_metadata_fields {
+    const _Atomic unsigned *priority;
+    const _Atomic uint64_t *affinity;
+    const _Atomic unsigned *execution;
+};
+bool ss_kernel_read_metadata(const struct ss_owner_descriptor *, uint64_t incarnation,
+                             struct ss_kernel_metadata_fields, unsigned *priority,
+                             uint64_t *affinity, unsigned *execution);
 /* Close before owner eviction and publisher retirement. Retire neither spins
  * nor frees memory. The administrator retries it after acknowledgments, with
  * brief API interrupt exclusion and no object/control lock held. */

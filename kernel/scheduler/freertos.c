@@ -776,7 +776,11 @@ static void ssKernelSlotInitialize(void *opaque, unsigned slot, uint64_t incarna
     struct ssKernelCreation *creation = opaque;
     TCB_t *t = creation->task;
     struct ssKernelTask *s = &ssKernelTasks[slot];
-    *s = (struct ssKernelTask){0};
+    /* Readers can still validate the old incarnation while this slot is
+     * reused. Leave its first four atomics to the individual stores below.
+     * In particular no memset may race a load of execution or effective. */
+    size_t tail = offsetof(struct ssKernelTask, notification);
+    memset((char *)s + tail, 0, sizeof *s - tail);
 #ifdef SUNSTONE_SYSINFO_ACCOUNT
     s->account = creation->account;
 #endif
@@ -791,10 +795,10 @@ static void ssKernelSlotInitialize(void *opaque, unsigned slot, uint64_t incarna
         s->notification[n].owner_context = s;
     }
     atomic_init(&s->owner, creation->owner);
-    atomic_init(&s->execution, SS_K_READY);
+    atomic_store_explicit(&s->execution, SS_K_READY, memory_order_release);
     atomic_init(&s->transfer_execution, SS_K_READY);
     atomic_init(&s->outcome, SS_K_WAITING);
-    atomic_init(&s->effective, (unsigned)t->uxPriority);
+    atomic_store_explicit(&s->effective, (unsigned)t->uxPriority, memory_order_release);
     atomic_init(&s->base, (unsigned)t->uxPriority);
     atomic_init(&s->donation, 0);
     atomic_init(&s->mutexes, 0);
@@ -888,7 +892,7 @@ static void ssKernelBootstrap(void)
         configASSERT(atomic_load_explicit(&s->owner, memory_order_relaxed) == c);
         configASSERT(ss_owner_remove(&ssKernelCPUs[c].run, &s->ready));
         ssKernelCPUs[c].run.current = &s->ready;
-        atomic_store_explicit(&s->execution, SS_K_RUNNING, memory_order_relaxed);
+        atomic_store_explicit(&s->execution, SS_K_RUNNING, memory_order_release);
         s->off_cpu = false;
     }
 }
@@ -917,14 +921,9 @@ void ssKernelAccountFirst(void)
 bool ss_kernel_account_metadata(unsigned slot, uint64_t incarnation, unsigned *priority,
                                 uint64_t *affinity, unsigned *state)
 {
-    struct ss_owner_descriptor *d = &ssKernelRegistry.descriptor[slot];
-    if (!ss_owner_pin(d, incarnation, NULL)) return false;
     struct ssKernelTask *s = &ssKernelTasks[slot];
-    *state = atomic_load_explicit(&s->execution, memory_order_acquire);
-    *priority = atomic_load_explicit(&s->effective, memory_order_acquire);
-    *affinity = atomic_load_explicit(&ssKernelControl.slot[slot].affinity, memory_order_acquire);
-    ss_owner_put(d);
-    return true;
+    struct ss_kernel_metadata_fields fields = {&s->effective, &ssKernelControl.slot[slot].affinity, &s->execution};
+    return ss_kernel_read_metadata(&ssKernelRegistry.descriptor[slot], incarnation, fields, priority, affinity, state);
 }
 #endif
 
