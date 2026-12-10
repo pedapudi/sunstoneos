@@ -10,6 +10,7 @@ struct gpu_texture_session {
     uint64_t magic,version,bytes,width,height;
 };
 #define GPU_APPLICATION_SESSION_BYTES sizeof(struct gpu_texture_session)
+void gpu_application_sample_capacity(uint32_t *stride,uint32_t *height);
 int gpu_application_texture_geometry(uint32_t *,uint32_t *);
 unsigned gpu_application_texture_profile(void);
 #elif defined(SUNSTONE_GPU_PROGRAM_APPLICATION)

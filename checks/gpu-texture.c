@@ -15,7 +15,7 @@
 void kernel_main(void);
 extern void platform_exit_privileged(unsigned) __attribute__((noreturn));
 static unsigned model_ready,stopping,isolated,frame_width,frame_height;
-static unsigned char source[PVR_RENDER_TEXTURE_GEOMETRY_BYTES+PVR_RENDER_TEXTURE_MAX_BYTES];
+static unsigned char source[PVR_RENDER_TEXTURE_GEOMETRY_BYTES+1920u*1080u*4u];
 /* READY is modeled: the pools are prepared directly, without the boot record
  * and table-profile checks of a733_device_memory_prepare(). */
 int a733_device_memory_ready(void){return model_ready;}

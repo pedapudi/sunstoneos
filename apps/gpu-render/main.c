@@ -493,9 +493,11 @@ void a733_smp_diagnostic_start(void)
        !a733_gpu_platform_bind_pmic(&app.power,&app.shared.gpu_native,&app.shared.pmic,&lifetime,9))platform_panic("GPU supply",7);
 #ifndef SUNSTONE_GPU_COMPUTE_APPLICATION
 #ifdef SUNSTONE_GPU_RUNTIME_TEXTURE
-    uint32_t width,height;
+    uint32_t width,height,sample_stride,sample_height;
+    gpu_application_sample_capacity(&sample_stride,&sample_height);
     if(!gpu_application_texture_geometry(&width,&height))platform_panic("GPU texture session",7);
-    const struct a733_gpu_graphics_profile profile={{width,height,16384},1024,1024,25,5000000};
+    const struct a733_gpu_graphics_profile profile={{width,height,16384},1024,1024,25,5000000,
+        .sample_stride=sample_stride,.sample_height=sample_height};
 #else
     const struct a733_gpu_graphics_profile profile={{64,64,32},28,4,25,1000000};
 #endif

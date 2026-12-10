@@ -14,6 +14,7 @@ ROOT=Path(__file__).resolve().parents[2]
 def module(name,path):
     spec=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 board=module('gpu_board_preparation',ROOT/'apps/board/prepare.py')
+texture_wire=module('gpu_texture',Path(__file__).with_name('texture.py'))
 base=board.base
 require,digest,save_json=board.require,board.digest,board.save_json
 SCHEMA='a733-gpu-supervised-bundle-v2'
@@ -33,9 +34,7 @@ def validate_admission(record,image_hash,template_hash,cache=None,frozen=False):
 
 def session_check(raw):
     if len(raw)==632:
-        magic,version,size,width,height=struct.unpack_from('<5Q',raw,592)
-        require(magic==0x4153373347545831 and version in (1,2,3) and size==632 and 0<width<=1920 and 0<height<=1080,
-                'Invalid GPU texture session envelope.')
+        texture_wire.session_geometry(raw)
         raw=raw[:592]
     if len(raw)==8944:
         require(struct.unpack_from('<4Q',raw,592)==(0x4153373347505031,1,8944,8288),
@@ -178,7 +177,7 @@ def image_manifest_check(manifest,image,session=None):
         offset=first-int(parts[0]['p_vaddr'])
         require(parts[0].data()[offset:offset+size]==struct.pack('<2Q',0x4750555458543031,2),
                 'GPU texture marker differs.')
-    version=struct.unpack_from('<Q',session,600)[0] if texture is not None and session is not None else 0
+    version=texture_wire.session_geometry(session)[0]-1 if texture is not None and session is not None else 0
     if version>=2:
         # Session versions 2 and 3 select graphics profiles 3 and 4.
         name,magic=('gpu_depth_blend_marker',0x4750554450424c31) if version==2 else ('gpu_batch_marker',0x4750554241544331)
