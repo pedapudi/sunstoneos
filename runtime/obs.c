@@ -10,6 +10,7 @@
 extern void os_obs_directory_lock(void);
 extern void os_obs_directory_unlock(void);
 extern const char *os_obs_app_name(void);
+extern bool os_obs_app_lifetime_ended(void);
 
 struct ss_obs_object {
     struct ss_obs_writer *publisher;
@@ -33,8 +34,23 @@ static struct {
     struct ss_obs_object **entries;      /* sorted by monotonically assigned id */
     size_t count, capacity;
     ss_obs_id last;
-    bool app_ended;
+    atomic_bool app_ended;
 } directory;
+
+/* Synchronous failure can interrupt the allocator or the directory itself.
+ * The failure path already publishes its terminal state atomically. An open
+ * reader observes it immediately, and the next task-context directory access
+ * removes the retired entries from the index. */
+static bool app_ended(void)
+{
+    return atomic_load_explicit(&directory.app_ended, memory_order_acquire) || os_obs_app_lifetime_ended();
+}
+
+static void reap_failed_app(void)
+{
+    if (!atomic_load_explicit(&directory.app_ended, memory_order_acquire) && os_obs_app_lifetime_ended())
+        os_obs_app_end();
+}
 
 static bool add_bytes(size_t *size, size_t count, size_t element)
 {
@@ -275,7 +291,7 @@ static int register_object(const struct ss_obs_def *def, bool application, struc
     atomic_init(&o->live, true);
     error = insertion_lock();
     if (error) goto fail;
-    if (application && directory.app_ended) error = -ENOENT;
+    if (application && app_ended()) error = -ENOENT;
     else if (directory.last == UINT64_MAX) error = -EOVERFLOW;
     else {
         o->id = directory.last + 1;
@@ -306,7 +322,7 @@ int os_obs_register(const struct ss_obs_def *def, struct ss_obs_writer *writer)
 int ss_app_obs_register(const char *instance, const struct ss_obs_schema *schema, struct ss_obs_writer *writer)
 {
     const char *app = os_obs_app_name();
-    if (!app) return -ENOENT;
+    if (!app || app_ended()) return -ENOENT;
     if (!valid_component(app, strlen(app)) || !schema || !valid_path(instance, false)) return -EINVAL;
     size_t bytes = sizeof("app//");
     if (!add_bytes(&bytes, strlen(app), 1) || !add_bytes(&bytes, strlen(instance), 1)) return -EOVERFLOW;
@@ -331,6 +347,7 @@ int ss_obs_next(struct ss_obs_cursor *cursor, const char *class_name, struct ss_
     size_t n = class_name ? strlen(class_name) : 0;
     if (class_name && !valid_component(class_name, n)) return -EINVAL;
     if (cursor->after == UINT64_MAX) return 0;
+    reap_failed_app();
     os_obs_directory_lock();
     if (!cursor->last) cursor->last = directory.last;
     int result = 0;
@@ -357,6 +374,7 @@ int ss_obs_next(struct ss_obs_cursor *cursor, const char *class_name, struct ss_
 int ss_obs_open(ss_obs_id id, struct ss_obs_reader *reader)
 {
     if (!reader || reader->object) return -EINVAL;
+    reap_failed_app();
     os_obs_directory_lock();
     struct ss_obs_object *o = lookup(id);
     if (o) {
@@ -370,7 +388,8 @@ int ss_obs_open(ss_obs_id id, struct ss_obs_reader *reader)
 static int check_buffer(const struct ss_obs_reader *reader, struct ss_obs_buf *buf, size_t bytes, size_t alignment)
 {
     if (!reader || !reader->object || !buf) return -EINVAL;
-    if (!atomic_load_explicit(&reader->object->live, memory_order_acquire)) return -ENOENT;
+    if (!atomic_load_explicit(&reader->object->live, memory_order_acquire) ||
+        (reader->object->application && app_ended())) return -ENOENT;
     buf->needed = bytes;
     if (!buf->data || buf->capacity < bytes) return -ENOSPC;
     return (uintptr_t)buf->data % alignment ? -EINVAL : 0;
@@ -462,6 +481,7 @@ int ss_obs_publish(struct ss_obs_writer *writer, const struct ss_obs_sample *sam
     /* Application shutdown can revoke a writer while another application task
      * publishes. Pin by ID for this one call; no pointer in its handle outlives
      * the application. OS producers serialize retirement with their final write. */
+    if (app_ended()) return -ENOENT;
     os_obs_directory_lock();
     o = lookup(writer->id);
     int error = !o ? -ENOENT : o->publisher != writer || !o->application ? -EPERM : 0;
@@ -532,7 +552,7 @@ void os_obs_app_end(void)
 {
     struct ss_obs_object *retired = NULL;
     os_obs_directory_lock();
-    directory.app_ended = true;
+    atomic_store_explicit(&directory.app_ended, true, memory_order_release);
     size_t keep = 0;
     for (size_t i = 0; i < directory.count; ++i) {
         struct ss_obs_object *o = directory.entries[i];
