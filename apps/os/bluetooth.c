@@ -35,6 +35,7 @@
 #include "gicv3_spi.h"
 #include "bt_hci.h"
 #include "bt_le.h"
+#include "bt_unique.h"
 #include "sunstone_crumb.h"
 #include "sunstone_deadline.h"
 #include <stdatomic.h>
@@ -125,6 +126,11 @@ static struct {
     /* The application's request, taken by the owner. */
     atomic_uint request_kind;
     _Atomic uint32_t request_ms, kind_requested, state, fault, status, reports;
+    /* Application only: the duplicate filter of a scan started with ss_bluetooth_scan_unique, applied as the
+     * application takes reports, and its counts of reports dropped as duplicates and delivered unfiltered. */
+    struct bt_unique unique;
+    unsigned unique_on;
+    _Atomic uint32_t repeats, unfiltered;
 } scan;
 
 /* The LE link and its ATT client exchange. att_state: the application writes the request and sets REQUESTED; the owner
@@ -685,6 +691,8 @@ static void link_advance(void)
     s->link_status=le->status;s->link_reason=le->reason;
     s->le_acl_length=le->acl_length;s->le_acl_packets=(uint16_t)le->acl_capacity;
     s->link_interval=le->interval;s->link_latency=le->latency;s->link_supervision=le->supervision;
+    s->link_updates=le->updates;s->link_connected_interval=le->connected_interval;
+    s->link_connected_latency=le->connected_latency;s->link_connected_supervision=le->connected_supervision;
     s->frames_in=le->frames_in;s->frames_out=le->frames_out;s->frames_dropped=le->dropped+link.att_dropped;
     s->signal_replies=le->signal_replies;s->smp_replies=le->smp_replies;
     if(state!=before){atomic_store_explicit(&link.state,state,memory_order_release);os_application_wake_main();}
@@ -885,10 +893,12 @@ int ss_bluetooth_status(struct ss_bluetooth_status *status)
     status->scan_fault=atomic_load_explicit(&scan.fault,memory_order_relaxed);
     status->scan_status=atomic_load_explicit(&scan.status,memory_order_relaxed);
     status->scan_reports=atomic_load_explicit(&scan.reports,memory_order_relaxed);
+    status->scan_repeats=atomic_load_explicit(&scan.repeats,memory_order_relaxed);
+    status->scan_unfiltered=atomic_load_explicit(&scan.unfiltered,memory_order_relaxed);
     status->link_state=atomic_load_explicit(&link.state,memory_order_acquire);
     return 1;
 }
-int ss_bluetooth_scan(unsigned kind,uint32_t duration_ms)
+static int scan_start(unsigned kind,uint32_t duration_ms,void *table,size_t bytes)
 {
     if(!granted()||(kind!=SS_BLUETOOTH_INQUIRY&&kind!=SS_BLUETOOTH_LE_PASSIVE)||!duration_ms||
        (kind==SS_BLUETOOTH_INQUIRY&&duration_ms>INQUIRY_UNITS_MAX*(INQUIRY_UNIT_US/1000u)))return -1;
@@ -901,22 +911,37 @@ int ss_bluetooth_scan(unsigned kind,uint32_t duration_ms)
            SS_BLUETOOTH_SCAN_RUNNING,memory_order_acq_rel,memory_order_acquire))return 0;
     atomic_store_explicit(&scan.fault,0,memory_order_relaxed);atomic_store_explicit(&scan.status,0,memory_order_relaxed);
     atomic_store_explicit(&scan.reports,0,memory_order_relaxed);
+    atomic_store_explicit(&scan.repeats,0,memory_order_relaxed);atomic_store_explicit(&scan.unfiltered,0,memory_order_relaxed);
+    scan.unique_on=table!=0;
+    if(table)bt_unique_init(&scan.unique,table,bytes);
     atomic_store_explicit(&scan.request_ms,duration_ms,memory_order_relaxed);
     atomic_store_explicit(&scan.kind_requested,kind,memory_order_relaxed);
     atomic_store_explicit(&scan.request_kind,kind,memory_order_release);
     if(board.handles[5])xTaskNotifyGive(board.handles[5]);
     return 1;
 }
+int ss_bluetooth_scan(unsigned kind,uint32_t duration_ms){return scan_start(kind,duration_ms,0,0);}
+int ss_bluetooth_scan_unique(unsigned kind,uint32_t duration_ms,void *table,size_t bytes)
+{
+    if(!table||bytes<8u+((8u-((uintptr_t)table&7u))&7u))return -1;
+    return scan_start(kind,duration_ms,table,bytes);
+}
 int ss_bluetooth_report(struct ss_bluetooth_report *report)
 {
     if(!report||!granted())return 0;
-    const unsigned tail=atomic_load_explicit(&scan.tail,memory_order_relaxed);
-    if(tail==atomic_load_explicit(&scan.head,memory_order_acquire))return 0;
-    *report=scan.ring[tail%REPORTS];
-    atomic_store_explicit(&scan.tail,tail+1,memory_order_release);
-    /* The owner left an event waiting for room: it continues now. */
-    if(atomic_exchange_explicit(&scan.blocked,0,memory_order_acq_rel)&&board.handles[5])xTaskNotifyGive(board.handles[5]);
-    return 1;
+    for(;;){
+        const unsigned tail=atomic_load_explicit(&scan.tail,memory_order_relaxed);
+        if(tail==atomic_load_explicit(&scan.head,memory_order_acquire))return 0;
+        *report=scan.ring[tail%REPORTS];
+        atomic_store_explicit(&scan.tail,tail+1,memory_order_release);
+        /* The owner left an event waiting for room: it continues now. */
+        if(atomic_exchange_explicit(&scan.blocked,0,memory_order_acq_rel)&&board.handles[5])xTaskNotifyGive(board.handles[5]);
+        if(!scan.unique_on)return 1;
+        const int added=bt_unique_add(&scan.unique,report->address_type,report->address);
+        if(added==1)return 1;
+        if(added<0){atomic_fetch_add_explicit(&scan.unfiltered,1,memory_order_relaxed);return 1;}
+        atomic_fetch_add_explicit(&scan.repeats,1,memory_order_relaxed);
+    }
 }
 static void wake_owner(void){if(board.handles[5])xTaskNotifyGive(board.handles[5]);}
 static int link_busy(uint32_t l)

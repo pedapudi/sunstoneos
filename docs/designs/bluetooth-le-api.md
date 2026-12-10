@@ -1,0 +1,161 @@
+# Bluetooth LE application interface
+
+Status: **design, for review**. The board runs one LE link through the calls in
+`include/sunstone_app.h` (`ss_bluetooth_connect`, `ss_bluetooth_att_request`);
+[bluetooth-bringup.md](bluetooth-bringup.md) has those runs. The calls below
+replace them. The scan duplicate filter (`ss_bluetooth_scan_unique`) is
+implemented and becomes the scan's unique-report option.
+
+Line references are to Zephyr v4.2.1 (`include/zephyr/bluetooth/`) and NimBLE
+1.8.0 (`nimble/host/include/host/`); section references are to the Bluetooth
+Core Specification 5.4.
+
+Applications use Bluetooth LE in three roles: as a central (a robot reading a
+sensor tag), as a peripheral (a sensor or a phone companion serving its
+readings), and with LE Secure Connections pairing for either. The interface
+covers those roles with one request call per operation and one event queue.
+
+## Requests in, events out
+
+The Bluetooth controller service runs on the radio owner task
+(`apps/os/bluetooth.c`) and performs every HCI, L2CAP, ATT and Security Manager
+step. No application code runs on that task.
+
+- **Requests.** Each call checks its arguments, posts one request and returns at
+  once: 1 posted, 0 busy (retry after the next event), -1 invalid. A request
+  that completes later reports its result as an event that carries the request's
+  link and operation.
+- **Events.** The service queues fixed-size records (`struct ss_ble_event`, a
+  type, a link number and a payload of at most one ATT_MTU) in a ring of the
+  size the application declares. `ss_ble_event(&event)` takes the oldest record
+  and returns 0 when none is queued. Queuing an event gives the wake hint of the
+  task that takes events, so its `ss_wait_until` returns early. When the ring is
+  full, the service stops reading the controller (UART flow control) until the
+  application takes an event, as the scan reports do now. Link supervision runs
+  in the controller, so a slow application delays its own events only.
+
+Zephyr and NimBLE run the application's code on the host's own thread: Zephyr
+through per-object callbacks (`bt_conn_cb`, `bt_gatt_discover_func_t`), NimBLE
+through one event function per GAP procedure (`ble_gap_event_fn`,
+`ble_gap.h:1315`) whose `struct ble_gap_event` carries a type
+(`BLE_GAP_EVENT_CONNECT`, `_DISC`, `_NOTIFY_RX`, `_ENC_CHANGE`;
+`ble_gap.h:169-220`).
+This interface takes NimBLE's single tagged event stream and delivers it through
+the queue, so the radio owner's stack depth and timing never depend on the
+application.
+
+## Declaration
+
+A session uses Bluetooth by granting `SS_DEVICE_BLUETOOTH` together with
+`SS_DEVICE_RADIO`, as today. The application states what it needs in a
+constant that the OS reads at start, as `ss_wifi` does for the Wi-Fi station:
+
+```c
+const struct ss_ble ss_ble = {
+    .roles = SS_BLE_CENTRAL | SS_BLE_PERIPHERAL,
+    .links = 2,             /* per-link state is sized from this */
+    .events = 64,           /* event ring entries */
+    .scan_unique = 256,     /* advertisers a unique scan tells apart */
+    .att_mtu = 247,         /* offered in Exchange MTU; at most 517 */
+    .services = services,   /* the GATT server's table, or NULL */
+    .io = SS_BLE_IO_DISPLAY_YES_NO, .bonding = 1,
+};
+```
+
+The OS sizes its tables from these fields. A connection beyond the controller's
+own limit fails with the controller's status (0x09, Connection Limit Exceeded).
+
+## Central
+
+- **Scan:** `ss_ble_scan(const struct ss_ble_scan *)`: passive or active,
+  interval, window and duration, and filters applied before a report is queued:
+  advertised service UUID, address, minimum RSSI, and unique reports. Unique
+  reports use the host filter keyed on address and address type, as Core 5.4
+  Vol 6 Part B 4.4.3.5 defines a duplicate; this controller's own filter forgets
+  advertisers. The filter's table comes from the declaration's `scan_unique`
+  entry count. Zephyr and NimBLE expose duplicate filtering as one flag
+  (`BT_LE_SCAN_OPT_FILTER_DUPLICATE`, `bluetooth.h:2522`; `filter_duplicates` in
+  `struct ble_gap_disc_params`, `ble_gap.h:437`), which sets the controller's
+  filter; neither header describes a host table.
+- **Connect:** `ss_ble_connect(address type, address, parameters, timeout)`
+  returns a link number. Events: `CONNECTED` with the parameters,
+  `DISCONNECTED` with the reason, `PARAMS_UPDATED`, and `PARAM_REQUEST`, which
+  the application answers with `ss_ble_param_reply`. The service unmasks the LE
+  Remote Connection Parameter Request event, so every change the peer asks for
+  reaches the application (Vol 6 Part B 5.1.7.2; Zephyr's `le_param_req`,
+  `conn.h:1735`; NimBLE's `BLE_GAP_EVENT_CONN_UPDATE_REQ`).
+- **GATT client:** `ss_ble_gatt(link, const struct ss_ble_gatt_op *)` with one
+  of: discover primary services (all or by UUID), characteristics, descriptors;
+  read by handle, by UUID, or long; write with or without response; subscribe
+  and unsubscribe (a write of the Client Characteristic Configuration
+  descriptor). ATT allows one outstanding request per bearer (Vol 3 Part F
+  3.3.2), so a second request on the link returns busy. Results arrive as
+  `GATT_RESULT` events, one per discovered entry and one at the end; incoming
+  `NOTIFICATION` and `INDICATION` events carry the handle and value, and the
+  service confirms an indication once its event is queued. The operations follow
+  Zephyr's `bt_gatt_discover`, `bt_gatt_read`, `bt_gatt_write` and
+  `bt_gatt_subscribe` (`gatt.h:1889-2286`) and NimBLE's `ble_gattc_*`
+  (`ble_gatt.h:356-579`).
+
+## Peripheral
+
+- **Advertise:** `ss_ble_advertise(const struct ss_ble_advertising *)`: legacy
+  advertising (31 bytes of data and of scan response), connectable or not,
+  interval range; `ss_ble_advertise_stop()`. A connection from a central
+  arrives as `CONNECTED`.
+- **GATT server:** the declared table lists services, each with characteristics
+  that give a UUID, properties, the security level each access needs, and either
+  a value in application memory or the deferred flag. The service answers reads
+  of a stored value itself, so a read costs no round trip to the application;
+  `ss_ble_gatt_set` replaces a value between reads. A write to a stored value
+  updates it and queues `WRITTEN`. A deferred characteristic queues
+  `READ_REQUEST` or `WRITE_REQUEST`, which the application answers with
+  `ss_ble_gatt_reply` within ATT's 30 s transaction timeout (Vol 3 Part F
+  3.3.3). Zephyr (`BT_GATT_SERVICE_DEFINE`, `gatt.h:843`) and NimBLE
+  (`ble_gatts_add_svcs` with `struct ble_gatt_svc_def`, `ble_gatt.h:867,1064`)
+  both take a static table and call an access function per read or write
+  (`bt_gatt_attr_read_func_t`, `gatt.h:169`; `access_cb`, `ble_gatt.h:841`).
+  This interface keeps the static table and replaces the access function with a
+  stored value or a deferred request.
+- **Notify and indicate:** `ss_ble_notify(link, handle, data)` and
+  `ss_ble_indicate(...)`, the latter with an `INDICATED` event on the peer's
+  confirmation. The service holds each link's Client Characteristic
+  Configuration values and refuses a notification the peer has not enabled
+  (Zephyr `bt_gatt_notify_cb`, `bt_gatt_indicate`; NimBLE `ble_gatts_notify`,
+  `ble_gatts_indicate`, `ble_gatt.h:718,803`).
+
+## Security
+
+- **Pairing:** LE Secure Connections only (Vol 3 Part H 2.3.5.6). The P-256
+  key pair and Diffie-Hellman key come from the controller's LE Read Local
+  P-256 Public Key and LE Generate DHKey commands, which its supported-command
+  record from stage 1 lists (octet 34, bits 1 and 2). The confirm and key
+  functions f4, f5, f6 and g2 use AES-CMAC on the host. The declared IO
+  capability selects Just Works, Numeric Comparison or Passkey Entry. Events:
+  `PASSKEY_DISPLAY`, `PASSKEY_REQUEST`, `NUMERIC_COMPARE` (answered with
+  `ss_ble_security_reply`) and `ENCRYPTED` with the reached level.
+  `ss_ble_secure(link, level)` starts pairing or encryption, as Zephyr's
+  `bt_conn_set_security` (`conn.h:1504`) and NimBLE's
+  `ble_gap_security_initiate` (`ble_gap.h:2350`) do.
+- **Bonds:** a bond is one record per peer: the peer's identity address and
+  IRK, the long-term key, the security level, and the Client Characteristic
+  Configuration values, which persist for a bonded client (Vol 3 Part G
+  3.3.3.3). The OS never touches storage from the radio owner. A `BONDED` event
+  carries the record; `ss_ble_bond_save(path, record)` writes it from the
+  application's task through the SDK file API (`include/sunstone_fs.h`), and
+  `ss_ble_bond_load(path)` hands stored bonds to the service before the first
+  connection. Because files are append-only, a save appends the record and a
+  load keeps each peer's last record. A peer's random private address resolves
+  through the controller's resolving list, filled from the loaded IRKs. NimBLE
+  divides the work the same way: the host asks the application's store
+  (`store_read_cb`, `store_write_cb`, `ble_hs.h:349-352`).
+
+## Order of work
+
+1. Event queue, declaration and central role, with the scan filter moved into
+   the service; board run: connect, discover, read, write, subscribe to this
+   host's peer.
+2. Peripheral: advertising and the declared server table; board run with this
+   host as central.
+3. Security and bonds; board run pairing with this host, then reconnecting
+   encrypted after a restart from the stored bond.

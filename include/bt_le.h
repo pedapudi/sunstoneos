@@ -36,7 +36,10 @@ struct bt_le {
     unsigned acl_capacity, acl_credits;
     uint8_t peer_type, peer[6];
     uint64_t connect_by;
+    /* The link's parameters: interval, latency and supervision timeout as LE Connection Complete set them
+     * (connected_*) and as they stand after the Connection Update Completes that succeeded (updates counts those). */
     uint16_t handle, interval, latency, supervision;
+    uint16_t connected_interval, connected_latency, connected_supervision, updates;
     /* status: the first refused command's or failed completion's HCI status; reason: the disconnection's. */
     uint8_t status, reason;
     struct bt_le_frame tx[BT_LE_TX];

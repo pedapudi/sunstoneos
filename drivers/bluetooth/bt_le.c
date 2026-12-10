@@ -53,6 +53,7 @@ int bt_le_connect(struct bt_le *le,uint8_t type,const uint8_t address[6],uint64_
     if(le->state!=BT_LE_IDLE&&le->state!=BT_LE_CLOSED)return -1;
     le->peer_type=type;copy(le->peer,address,6);le->connect_by=deadline;
     le->status=0;le->reason=0;le->handle=0;le->interval=le->latency=le->supervision=0;
+    le->connected_interval=le->connected_latency=le->connected_supervision=le->updates=0;
     le->tx_head=le->tx_tail=0;le->sending=0;le->rx_length=le->rx_expected=le->rx_ready=le->rx_dropping=0;
     le->want=OP_LE_CREATE_CONNECTION;le->state=BT_LE_CONNECTING;
     return 1;
@@ -202,6 +203,8 @@ static int connection_complete(struct bt_le *le,const uint8_t *p,unsigned n)
     /* The central role, with the advertiser this object asked for. */
     if(p[6]!=0||p[7]!=le->peer_type||!same(p+8,le->peer,6))return fault(le);
     le->handle=le16(p+4)&0xfffu;le->interval=le16(p+14);le->latency=le16(p+16);le->supervision=le16(p+18);
+    le->connected_interval=le->interval;le->connected_latency=le->latency;le->connected_supervision=le->supervision;
+    le->updates=0;
     le->acl_credits=le->acl_capacity;
     if(le->state==BT_LE_CANCELLING){le->state=BT_LE_CONNECTED;return bt_le_disconnect(le)==1?1:fault(le);}
     le->state=BT_LE_CONNECTED;
@@ -240,7 +243,7 @@ int bt_le_record(struct bt_le *le,const struct bt_h4_record *rec)
     if(event==EV_LE_META&&n>=1){
         if(p[2]==LE_CONNECTION_COMPLETE)return connection_complete(le,p,n);
         if(p[2]==LE_CONNECTION_UPDATE_COMPLETE&&n==10&&(le16(p+4)&0xfffu)==le->handle&&le->state==BT_LE_CONNECTED){
-            if(!p[3]){le->interval=le16(p+6);le->latency=le16(p+8);le->supervision=le16(p+10);}
+            if(!p[3]){le->interval=le16(p+6);le->latency=le16(p+8);le->supervision=le16(p+10);++le->updates;}
             return 1;
         }
     }

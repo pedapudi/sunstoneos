@@ -4,6 +4,7 @@
 #include "bt-hci.c"
 #undef main
 #include "bt_le.h"
+#include "bt_unique.h"
 
 /* Number Of Completed Packets (Core 5.4 Vol 4 Part E 7.7.19). */
 #define EV_COMPLETED_PACKETS 0x13u
@@ -62,6 +63,11 @@ static void le_link(void)
     const uint8_t frame[12]={HCI_ACLDATA_PKT,0x40,0x00,7,0,3,0,4,0,0x03,23,0};
     assert(f.tn==at+12 && !memcmp(f.tx+at,frame,12) && le.acl_credits==2 && le.frames_out==1);
     const uint8_t done[5]={1,0x40,0,1,0};event(&f,EV_COMPLETED_PACKETS,done,5);route(&f,&le);assert(le.acl_credits==3);
+    /* LE Connection Update Complete replaces the parameters and is counted; Connection Complete's values stay. */
+    const uint8_t updated[10]={0x03,0,0x40,0,0x28,0,0,0,0x2c,0x01};event(&f,0x3e,updated,10);route(&f,&le);
+    assert(le.supervision==300 && le.updates==1 && le.connected_supervision==0x2a && le.connected_interval==0x28);
+    const uint8_t rejected[10]={0x03,0x1a,0x40,0,0x18,0,0,0,0x64,0};event(&f,0x3e,rejected,10);route(&f,&le);
+    assert(le.supervision==300 && le.interval==0x28 && le.updates==1);
     /* A parameter update request is refused and a Security Request answered with Pairing Not Supported. */
     const uint8_t update[16]={12,0,5,0,0x12,7,8,0,0x18,0,0x28,0,0,0,0x2a,0};acl_in(&f,0x2040,update,16);route(&f,&le);
     at=sent(&f,&le);
@@ -94,8 +100,21 @@ static void le_link(void)
     puts("LE link: buffers, connection, ATT delivery and LE-U framing, credits, signalling and SMP replies, "
          "reassembly, disconnection and cancellation.");
 }
+/* The host's duplicate filter: each address and address type once, a full table reports -1 and records nothing. */
+static void unique(void)
+{
+    uint64_t memory[17];struct bt_unique set;uint8_t a[6]={1,2,3,4,5,6};
+    bt_unique_init(&set,(char *)memory+3,8*16+5);assert(set.capacity==16);
+    for(unsigned i=0;i<16;++i){a[0]=(uint8_t)i;assert(bt_unique_add(&set,1,a)==1);}
+    for(unsigned i=0;i<16;++i){a[0]=(uint8_t)i;assert(bt_unique_add(&set,1,a)==0);}
+    a[0]=0;assert(bt_unique_add(&set,0,a)==-1);
+    a[0]=99;assert(bt_unique_add(&set,1,a)==-1 && set.count==16);
+    bt_unique_init(&set,memory,7);assert(!set.capacity && bt_unique_add(&set,0,a)==-1);
+    puts("Duplicate filter: one report per address and address type, a full table records nothing.");
+}
 int main(void)
 {
     le_link();
+    unique();
     return 0;
 }

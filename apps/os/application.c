@@ -324,6 +324,8 @@ void os_wifi_credential_poll(void)
 void ss_radio_status(struct ss_radio_status *status){*status=(struct ss_radio_status){0};}
 int ss_bluetooth_status(struct ss_bluetooth_status *status){(void)status;return 0;}
 int ss_bluetooth_scan(unsigned kind,uint32_t duration_ms){(void)kind;(void)duration_ms;return -1;}
+int ss_bluetooth_scan_unique(unsigned kind,uint32_t duration_ms,void *table,size_t bytes)
+{(void)kind;(void)duration_ms;(void)table;(void)bytes;return -1;}
 int ss_bluetooth_report(struct ss_bluetooth_report *report){(void)report;return 0;}
 int ss_bluetooth_connect(uint8_t address_type,const uint8_t address[6],uint32_t timeout_ms)
 {(void)address_type;(void)address;(void)timeout_ms;return -1;}

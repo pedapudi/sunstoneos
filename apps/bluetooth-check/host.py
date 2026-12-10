@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host side of bluetooth-check: the 408-byte result that ss_finish returns (apps/bluetooth-check/main.c).
+"""Host side of bluetooth-check: the 424-byte result that ss_finish returns (apps/bluetooth-check/main.c).
 
 The result is the radio station's status, struct ss_bluetooth_status (include/sunstone_app.h), a summary of the passive
 LE scan and a summary of the LE link to the run's peer (tools/bluetooth_peer.py). It holds the controller's versions,
@@ -9,7 +9,7 @@ the characteristic's value matched the input. It holds no address, name or value
 import struct
 
 RADIO = struct.Struct('<4I')
-BLUETOOTH = struct.Struct('<4I4B6H8s64s4B5I3Q4I6H7I3Q')
+BLUETOOTH = struct.Struct('<4I4B6H8s64s4B7I3Q4I10H7I3Q')
 SCAN = struct.Struct('<7I8H5H4H6H3H')
 LINK = struct.Struct('<12I4Q')
 INPUT_BYTES = 48
@@ -67,18 +67,24 @@ def decode(payload):
     stage, failed, done, reserved = RADIO.unpack_from(payload)
     (state, fault, detail, unsolicited, hci_version, lmp_version, address_present, sco_mtu, hci_revision,
      lmp_subversion, manufacturer, acl_mtu, acl_packets, sco_packets, features, commands, pm2_function, pm2_pull,
-     pm2_level, reserved1, scan_state, scan_kind, scan_fault, scan_status, scan_reports, firmware_us, open_us,
+     pm2_level, reserved1, scan_state, scan_kind, scan_fault, scan_status, scan_reports, scan_repeats,
+     scan_unfiltered, firmware_us, open_us,
      ready_us, link_state, link_status, link_reason, link_fault, le_acl_length, le_acl_packets, interval, latency,
-     supervision, reserved2, frames_in, frames_out, frames_dropped, signal_replies, smp_replies, att_served,
+     supervision, updates, connected_interval, connected_latency, connected_supervision, reserved2, frames_in, frames_out, frames_dropped, signal_replies, smp_replies, att_served,
      att_unsolicited, connect_us, connected_us, closed_us) = BLUETOOTH.unpack_from(payload, RADIO.size)
     if (reserved or reserved1 or reserved2 or failed > 1 or done != 1 or state not in (1, 2) or
             fault >= len(FAULTS) or link_state >= len(LINK_STATES)):
         raise ValueError('bluetooth-check result has an invalid field.')
     offset = RADIO.size + BLUETOOTH.size
+    passive = scan(SCAN.unpack_from(payload, offset))
+    passive.update({'repeats_dropped': scan_repeats, 'unfiltered': scan_unfiltered})
     summary = link(LINK.unpack_from(payload, offset + SCAN.size))
     summary['connect_us'] = connected_us - connect_us if connected_us else 0
     summary.update({'hci_status': link_status, 'disconnect_reason': link_reason, 'fault': link_fault,
                     'interval_ms': interval * 1.25, 'latency': latency, 'supervision_ms': supervision * 10,
+                    'at_connection': {'interval_ms': connected_interval * 1.25, 'latency': connected_latency,
+                                      'supervision_ms': connected_supervision * 10},
+                    'updates': updates,
                     'frames_in': frames_in, 'frames_out': frames_out, 'frames_dropped': frames_dropped,
                     'signal_replies': signal_replies, 'smp_replies': smp_replies, 'att_served': att_served,
                     'att_unsolicited': att_unsolicited})
@@ -93,7 +99,7 @@ def decode(payload):
                           'le_supported': bool(features[4] & 0x40),
                           'pm2': {'function': pm2_function, 'pull': pm2_pull, 'level': pm2_level},
                           'firmware_us': firmware_us, 'open_us': open_us, 'ready_us': ready_us},
-            'le_passive': scan(SCAN.unpack_from(payload, offset)), 'link': summary}
+            'le_passive': passive, 'link': summary}
 
 
 def expected(values):

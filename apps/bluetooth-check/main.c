@@ -1,6 +1,6 @@
 /* bluetooth-check: the application of the Bluetooth bring-up image (docs/designs/bluetooth-bringup.md). It waits until
- * the Bluetooth controller service is ready and runs a passive LE scan of DISCOVERY_MS, counting reports by event type
- * and address type and per responder. The session's one input names a peer for this run: an LE GATT service UUID, a
+ * the Bluetooth controller service is ready and runs a passive LE scan of DISCOVERY_MS with the OS's duplicate filter
+ * (ss_bluetooth_scan_unique), counting reports by event type and address type and per responder. The session's one input names a peer for this run: an LE GATT service UUID, a
  * characteristic UUID in it and the characteristic's value (tools/bluetooth_peer.py advertises and serves them). The
  * application connects to the first advertiser whose advertising data lists that service, finds the service's handle
  * range (ATT Find By Type Value), reads the characteristic by its UUID (ATT Read By Type), compares the value with the
@@ -61,12 +61,14 @@ struct bluetooth_check_result {
     struct link_summary link;
 };
 _Static_assert(sizeof(struct peer_input) == 48, "the input tools/bluetooth_peer.py writes");
-_Static_assert(sizeof(struct ss_bluetooth_status) == 232, "the Bluetooth status layout of apps/bluetooth-check/host.py");
+_Static_assert(sizeof(struct ss_bluetooth_status) == 248, "the Bluetooth status layout of apps/bluetooth-check/host.py");
 _Static_assert(sizeof(struct scan_summary) == 80, "the scan summary layout of apps/bluetooth-check/host.py");
 _Static_assert(sizeof(struct link_summary) == 80, "the link summary layout of apps/bluetooth-check/host.py");
-_Static_assert(sizeof(struct bluetooth_check_result) == 408, "bluetooth-check result size is the --result-bytes of its session");
+_Static_assert(sizeof(struct bluetooth_check_result) == 424, "bluetooth-check result size is the --result-bytes of its session");
 
 static struct { uint8_t address[6], type, event_types; int8_t rssi; uint32_t reports; } seen[RESPONDERS];
+/* The OS's duplicate filter for the scan: one 8-byte entry per responder this application tells apart. */
+static uint64_t unique[RESPONDERS];
 static struct { uint8_t address[6], type, found; } target;
 static struct bluetooth_check_result result;
 
@@ -131,7 +133,8 @@ static void take(struct scan_summary *s, unsigned *count, const struct peer_inpu
 static void discover(struct scan_summary *s, const struct peer_input *in, uint64_t until)
 {
     int started;
-    while (!(started = ss_bluetooth_scan(SS_BLUETOOTH_LE_PASSIVE, DISCOVERY_MS))) wait(until);
+    while (!(started = ss_bluetooth_scan_unique(SS_BLUETOOTH_LE_PASSIVE, DISCOVERY_MS, unique, sizeof(unique))))
+        wait(until);
     if (started < 0) { s->state = SS_BLUETOOTH_SCAN_FAILED; return; }
     unsigned count = 0;
     struct ss_bluetooth_status status;
