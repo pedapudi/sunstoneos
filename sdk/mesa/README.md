@@ -22,12 +22,12 @@ cmake --build "$B/os" --target sunstone-a733-os-vulkan-cube
 ```
 
 The SDK writes an AArch64 archive and a manifest. Its relocatable link resolves
-Mesa's weak dispatch references before collecting unused sections. The size
+available Mesa dispatch entries before collecting unused sections. The size
 report sums allocated text, read-only data, initialized writable data and
-zeroed data. The application link adds the test and the SDK runtime shim.
-Inspect the final ELF load segments and its link map to measure the occupied
-application image area, which includes alignment between permission domains.
-The Mesa core relies on per-task TLS for both the driver and the C11 shim.
+zeroed data. The image packs the SDK archive and the fixture objects into the
+application area, with the runtime shim alongside newlib. The ELF load segments
+give the occupied extent, including alignment between permission domains. The
+driver and the C11 shim both use per-task TLS.
 
 For the reference scene, exact pixel comparison and return layout, see
 [the cube fixture](../../apps/vulkan-cube/README.md). The device's off-screen
