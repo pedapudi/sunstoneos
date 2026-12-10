@@ -14,7 +14,7 @@ struct os_obs_scan {
     uint64_t first_ticks, last_ticks;
     size_t cpu_rows, task_rows, irq_rows;
     unsigned cpu_mask;
-    uint64_t cpu0_idle_ticks;
+    uint64_t cpu0_idle_ticks, cpu0_sample_ticks;
     bool cpu0_idle_valid;
 };
 struct os_obs_view *os_obs_view_open(const char *command, const char *path_filter);
