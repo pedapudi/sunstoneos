@@ -303,7 +303,7 @@ def prepare_image(path):
     image = harness.Image(path, layout_names=layouts)
     image.tcr = ledger.a733_tcr.for_image(path)
     assert image.tcr == ledger.a733_tcr.CACHED_WALK, 'USB ledger cases require cacheable table walks'
-    image.sizes = ledger.structure_sizes(path, ('umem_policy_table',))
+    image.sizes = ledger.structure_sizes(path, ('umem_policy_table', 'umem_cell', 'device_memory_allocation'))
     image.admitted_storage = ledger.variable_storage(path, 'apps/os/large.c', 'admitted')
     image.devices = array_count(path, 'a733_xhci', 'devices')
     image.endpoints = array_count(path, 'a733_xhci_device', 'endpoints')
@@ -340,7 +340,12 @@ def main():
     assert model.call('a733_usb_memory_parent_base') == 0
     pool = model.call('a733_memory_uncached_init')
     assert pool and model.call('a733_usb_memory_pool_valid', pool) == 1
-    assert model.owner_calls == [(image.backing_bytes, BLOCK, 1, 1 << 32)]
+    records_count = image.backing_bytes // PAGE
+    records_bytes = records_count * image.sizes['device_memory_allocation']
+    assert model.owner_calls == [(image.backing_bytes, BLOCK, 1, 1 << 32), (records_bytes, 0, 0, 0)]
+    records = model.read(pool + image.layouts['device_memory_pool']['allocations'])
+    assert model.read(pool + image.layouts['device_memory_pool']['allocation_capacity'], 4) == records_count
+    assert model.describe(records) == dict(base=records, bytes=(records_bytes + PAGE - 1) & ~(PAGE - 1), owner=0xffff, policy=0)
     assert len(model.alias_calls) == 1
     binding = model.alias_calls[0]
     assert binding['status'] == 1 and binding['bytes'] == image.parent_bytes and binding['phase'] == 'complete'

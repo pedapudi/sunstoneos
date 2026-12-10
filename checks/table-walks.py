@@ -258,7 +258,7 @@ def main():
         image = harness.Image(path, layout_names=('umem', 'umem_request', 'umem_buf', 'umem_extent',
             'umem_el1_map', 'umem_policy_table', 'app_space'))
         tcr = image.tcr = a733_tcr.for_image(path)
-        image.sizes = LEDGER.structure_sizes(path, ('umem_policy_table',))
+        image.sizes = LEDGER.structure_sizes(path, ('umem_policy_table', 'umem_cell'))
         report = dict(image=str(path), tcr=hex(tcr), publication=publication(image, tcr), loop=loop(image))
         harness.refused(lambda: publication(image, tcr, 'missing-barrier'), 'completion barrier', AssertionError)
         if not tcr & 0xf00:
