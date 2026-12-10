@@ -2014,12 +2014,69 @@ def session_files():
     return sorted(seen)
 
 
+C_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|[A-Za-z_]\w*|\d[\w.]*|->|<<=|>>=|\+\+|--|<<|>>|[<>=!]=|&&|\|\||'
+                     r'##|\S')
+C_COMMENT = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*.*?\*/|//[^\n]*', re.S)
+
+
+def session_content(name, data):
+    """What a session file gives the session, for comparing two revisions of it.
+
+    A Python file is its tokens without comments. A C or assembly file is its tokens without comments, each preprocessor line
+    kept whole; a header also drops its file-scope declarations of functions (a statement with a parenthesised declarator
+    and no body, initializer or typedef), which change no layout, constant or code the tools read. Other files are their
+    bytes. So comments, layout of the text and new or changed prototypes compare equal, and a changed macro, struct, enum,
+    initializer, function body or include does not."""
+    if name.endswith('.py'):
+        import io, tokenize
+        try:
+            tokens = tokenize.tokenize(io.BytesIO(data).readline)
+            return tuple((t.type, t.string) for t in tokens if t.type not in (tokenize.COMMENT, tokenize.NL))
+        except (tokenize.TokenError, SyntaxError):
+            return data
+    if not name.endswith(('.c', '.h', '.S', '.inc')):
+        return data
+    text = C_COMMENT.sub(lambda m: m.group(0) if m.group(0)[0] in '"\'' else ' ', data.decode(errors='replace'))
+    text = re.sub(r'\\\n', ' ', text)
+    out, statement, braces = [], [], []
+    def top():
+        return all(kind == 'extern' for kind in braces)
+    for line in text.split('\n'):
+        if line.lstrip().startswith('#'):
+            out.append(('#', ' '.join(C_TOKEN.findall(line))))
+            continue
+        for token in C_TOKEN.findall(line):
+            statement.append(token)
+            if token == '{':
+                # extern "C" { ... } scopes nothing: its declarations stay at file scope. A brace after ')' opens a body.
+                kind = 'extern' if statement[-3:-1] == ['extern', '"C"'] else 'body' if statement[-2:-1] == [')'] else 'block'
+                braces.append(kind)
+                if kind == 'extern':
+                    out.extend(statement)
+                    statement = []
+            elif token == '}':
+                kind = braces.pop() if braces else 'block'
+                if kind == 'extern' or (kind == 'body' and top()):
+                    out.extend(statement)
+                    statement = []
+            elif token == ';' and top():
+                prototype = name.endswith('.h') and statement[0] != 'typedef' and '{' not in statement and \
+                    '=' not in statement and any(t == '(' and i and re.match(r'[A-Za-z_]', statement[i-1])
+                                                 for i, t in enumerate(statement))
+                if not prototype:
+                    out.extend(statement)
+                statement = []
+    out.extend(statement)
+    return tuple(out)
+
+
 def require_daemon_code(queue_root):
     """Refuse a pre-flight that ran code the daemon will not run.
 
     serve() records its checkout and the revision it started from in daemon.json. The runner the daemon starts prepares and admits
-    the session with the files of that revision, so a check or submission from another checkout is valid only if every session file is
-    the same as in the started revision, whatever the checkout's HEAD has advanced to since."""
+    the session with the files of that revision, so a check or submission from another checkout is valid only if every session file
+    gives the session the same content as in the started revision (session_content), whatever the checkout's HEAD has advanced to
+    since."""
     record = Path(queue_root)/'daemon.json'
     if not record.is_file():
         return
@@ -2033,7 +2090,7 @@ def require_daemon_code(queue_root):
     differing = []
     for name in session_files():
         shown = subprocess.run(['git', '-C', str(daemon), 'show', revision+':'+name], capture_output=True)
-        if shown.returncode or shown.stdout != (ROOT/name).read_bytes():
+        if shown.returncode or session_content(name, shown.stdout) != session_content(name, (ROOT/name).read_bytes()):
             differing.append(name)
     require(not differing, 'the daemon runs %s; these session files differ: %s; land them and restart the daemon first'
             % (revision[:12], ', '.join(differing)))
