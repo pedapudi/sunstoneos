@@ -31,6 +31,12 @@ int os_usb_serial_native_start(struct sunstone_usb_transport *t) {
  if(!t || !t->ops || !t->ops->acquire || !t->ops->release || !t->ops->submit) return -1;
  transport=t; return 1;
 }
+int os_usb_serial_native_depth(unsigned retained) {
+ if(stopping || !transport || !ss_usb_serial_set_retained(retained)) return -1;
+ for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++)
+  if(ports[n].attached) (void)sunstone_cdch_rx_start((uint8_t)n);
+ return 1;
+}
 bool sunstone_serial_prepare(unsigned n,uint8_t address,uint8_t in,uint8_t out) {
  if(stopping || !transport || n>=SS_USB_SERIAL_PORTS || (tx.busy && tx.port==n) || configs[n].busy || !transport->ops->acquire || !transport->ops->release) return false;
  /* Retired callbacks retain the old address until quiescence and release. */

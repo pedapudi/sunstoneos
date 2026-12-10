@@ -84,6 +84,7 @@ uint32_t os_usb_host_state(void);
 #endif
 #ifdef SUNSTONE_A733_OS_USB_JPEG
 #include "sunstone_usb_service.h"
+#include "sunstone_usb_serial.h"
 #include "sunstone_usb_jpeg.h"
 #include "../jpeg/a733_jpeg_application.h"
 #include "a733_usb_memory.h"
@@ -130,6 +131,7 @@ int ss_usb_camera_decode(uint64_t token,struct ss_usb_decoded_frame *view)
 #endif
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
 #include "sunstone_usb_service.h"
+#include "sunstone_usb_serial.h"
 #include "sunstone_usb_hid.h"
 #include "sunstone_usb_transport.h"
 #include "a733_usb_memory.h"
@@ -145,6 +147,8 @@ int os_usb_serial_native_control(unsigned);
 void os_usb_serial_native_cancel(unsigned);
 void os_usb_serial_native_poll(void);
 void os_usb_serial_native_stopped(void);
+static int usb_serial_depth(void *unused,unsigned retained)
+{(void)unused;return os_usb_serial_native_depth(retained);}
 static int usb_configure(void *unused,const struct ss_usb_serial_line *line)
 {(void)unused;return os_usb_serial_native_configure(line);}
 static int usb_configured(void *unused)
@@ -508,7 +512,8 @@ void board_host_task(void *unused)
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
     const struct os_usb_service_ops service_ops={.wake=usb_request_wake,
         .release=usb_release,.write=usb_write,.configure=usb_configure,
-        .configured=usb_configured,.changed=usb_changed,.control=usb_control,.cancel=usb_cancel};
+        .configured=usb_configured,.changed=usb_changed,.control=usb_control,.cancel=usb_cancel,
+        .serial_depth=usb_serial_depth};
     os_usb_service_init(&service_ops,NULL);
     a733_usb2_generic_enable(&board.host);
     a733_usb2_set_input(&board.host,usb_input,NULL);

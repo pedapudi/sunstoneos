@@ -51,6 +51,7 @@ int os_usb_serial_native_configure(const struct ss_usb_serial_line *l){(void)l;a
 int os_usb_serial_native_configured(void){assert(0);return 0;}
 int a733_usb2_camera_start_depth(struct a733_usb2_native *n,unsigned frames)
 {(void)n;(void)frames;assert(0);return -1;}
+int os_usb_serial_native_depth(unsigned n){(void)n;assert(0);return -1;}
 unsigned os_usb_service_camera_depth(void){return 0;}
 void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes)
 {(void)bytes;(void)align;(void)attributes;assert(0);return NULL;}

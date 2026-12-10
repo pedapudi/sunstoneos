@@ -9,12 +9,9 @@
 #include "sunstone_usb_serial.h"
 #include "sunstone_usb_uvc.h"
 #include "owner-memory.h"
-/* Lease tables follow the drivers that fill them: every receive buffer of
- * every serial port can be leased at once. A frame has at most SUNSTONE_UVC_SLICES
- * pages, one per shared data page. The input queue is a depth, not a format
- * limit: the application gives it at ss_input_open, from its report rate and
- * the longest it can be away from ss_input_event. */
-#define serial_SLOTS (SS_USB_SERIAL_PORTS*SS_USB_SERIAL_SLOTS)
+/* The serial class publishes one view at a time, including a view borrowed
+ * by TX. The camera publishes up to its client's declared frame count. */
+#define serial_SLOTS 1u
 struct lease { atomic_uint state; uint64_t token; }; /* free, ready, held, release */
 static struct { struct lease lease; struct ss_usb_serial_buffer value; } serial[serial_SLOTS];
 static struct { struct lease lease; struct ss_usb_camera_frame value;
@@ -23,6 +20,9 @@ static struct { struct lease lease; struct ss_usb_camera_frame value;
 #endif
 } *camera;
 static atomic_uint camera_slots,camera_opening;
+enum { SERIAL_OPEN_IDLE,SERIAL_OPEN_CLAIMED,SERIAL_OPEN_PENDING,SERIAL_OPEN_DONE,SERIAL_OPEN_FAILED };
+static atomic_uint serial_open;
+static unsigned serial_retained;
 /* The queue's events and their epochs, which ss_input_open takes from the ledger. value is published last: the USB task
  * reads mask and epoch only after it sees value. mask is the depth less one. */
 static struct { atomic_uint write,read,opening; unsigned mask; _Atomic(struct ss_input_event *) value; } input;
@@ -61,6 +61,20 @@ int ss_input_open(uint32_t events)
     atomic_store_explicit(&input.value,(struct ss_input_event *)m,memory_order_release);return 1;
 }
 static void wake(void){if(ops.wake)ops.wake(context);}
+int ss_usb_serial_open(unsigned retained)
+{
+    if(!retained||retained>=A733_XHCI_ISOCH_BUFFERS||!allowed(SS_DEVICE_USB_SERIAL))return -1;
+    unsigned state=SERIAL_OPEN_IDLE;
+    if(atomic_compare_exchange_strong_explicit(&serial_open,&state,SERIAL_OPEN_CLAIMED,
+        memory_order_acq_rel,memory_order_acquire)){
+        serial_retained=retained;
+        atomic_store_explicit(&serial_open,SERIAL_OPEN_PENDING,memory_order_release);
+        wake();return 0;
+    }
+    if(state==SERIAL_OPEN_CLAIMED)return 0;
+    if(serial_retained!=retained||state==SERIAL_OPEN_FAILED)return -1;
+    return state==SERIAL_OPEN_DONE?1:0;
+}
 unsigned os_usb_service_camera_depth(void)
 {return atomic_load_explicit(&camera_slots,memory_order_acquire);}
 int ss_usb_camera_open(unsigned frames)
@@ -332,6 +346,12 @@ unsigned os_usb_service_busy(void)
 }
 void os_usb_service_dispatch(void)
 {
+    if(atomic_load_explicit(&serial_open,memory_order_acquire)==SERIAL_OPEN_PENDING){
+        int r=!atomic_load_explicit(&retiring,memory_order_acquire)&&ops.serial_depth?
+            ops.serial_depth(context,serial_retained):-1;
+        atomic_store_explicit(&serial_open,r==1?SERIAL_OPEN_DONE:SERIAL_OPEN_FAILED,memory_order_release);
+        changed();
+    }
     if(atomic_load_explicit(&retiring,memory_order_acquire)){
         unsigned cfg=atomic_load_explicit(&config.state,memory_order_acquire);
         if(cfg==1){config.result=-1;atomic_store_explicit(&config.state,3,memory_order_release);changed();}
@@ -351,8 +371,10 @@ void os_usb_service_dispatch(void)
     }
     for(unsigned i=0;i<serial_SLOTS;++i){
         if(atomic_load_explicit(&serial[i].lease.state,memory_order_acquire)==3){
-            if(ops.release)ops.release(context,SS_DEVICE_USB_SERIAL,serial[i].lease.token);
-            atomic_store_explicit(&serial[i].lease.state,0,memory_order_release);}
+            const uint64_t token=serial[i].lease.token;
+            /* Releasing the native view may immediately publish the next one. */
+            atomic_store_explicit(&serial[i].lease.state,0,memory_order_release);
+            if(ops.release)ops.release(context,SS_DEVICE_USB_SERIAL,token);}
     }
     for(unsigned i=0;i<camera_SLOTS;++i){
         if(atomic_load_explicit(&camera[i].lease.state,memory_order_acquire)==3){

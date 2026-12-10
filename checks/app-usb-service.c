@@ -37,12 +37,14 @@ static int write(void *c,uint64_t sequence,const void *p,size_t bytes)
 static int configure(void *c,const struct ss_usb_serial_line *line)
 {(void)c;assert(line->baud==1000000&&line->bits==8);++configurations;return 1;}
 static int config_result(void *c){(void)c;return configured;}
-static unsigned controls,control_lines;
+static unsigned controls,control_lines,declares;
+static int serial_depth(void *c,unsigned retained)
+{(void)c;assert(retained==7);++declares;return 1;}
 static int control(void *c,unsigned lines){(void)c;++controls;control_lines=lines;return 1;}
 int main(void)
 {
     const struct os_usb_service_ops ops={.wake=wake,.release=release,.write=write,
-        .configure=configure,.configured=config_result,.changed=changed,.control=control};
+        .configure=configure,.configured=config_result,.changed=changed,.control=control,.serial_depth=serial_depth};
     os_usb_service_init(&ops,0);
     /* Before the open the queue has no reader: an event is dropped, and the application's read is refused. */
     struct ss_input_event early={.kind=SS_INPUT_KEY,.usage=4},read;
@@ -56,12 +58,16 @@ int main(void)
     assert(ss_input_event(&read)==0);grant.devices=0;
     char bytes[]="abc";struct ss_usb_serial_buffer value={7,1,(void *)bytes,3},out;
     assert(ss_usb_serial_acquire(&out)==-1);
+    assert(ss_usb_serial_open(7)==-1);
     grant.devices=SS_DEVICE_USB_SERIAL;assert(ss_usb_serial_acquire(&out)==0);
+    assert(ss_usb_serial_open(0)==-1&&ss_usb_serial_open(UINT32_MAX)==-1);
+    assert(ss_usb_serial_open(7)==0&&ss_usb_serial_open(6)==-1&&!declares);
+    os_usb_service_dispatch();assert(ss_usb_serial_open(7)==1&&declares==1);
     os_usb_service_connected(grant.devices);
     assert(os_usb_service_serial(&value)==1);assert(os_usb_service_serial(&value)==-1);
     assert(ss_usb_serial_acquire(&out)==1&&out.data==(void *)bytes);
     assert(ss_usb_serial_acquire(&out)==0);assert(ss_usb_serial_release(8)==-1);
-    assert(ss_usb_serial_write(9,bytes,3)==1&&wakes==1);size_t actual=99;
+    assert(ss_usb_serial_write(9,bytes,3)==1&&wakes==2);size_t actual=99;
     assert(ss_usb_serial_write_result(9,&actual)==0);os_usb_service_dispatch();assert(writes==1);
     os_usb_service_disconnected(grant.devices);assert(ss_usb_serial_acquire(&out)==-1);
     live=-1;assert(ss_usb_serial_write_result(9,&actual)==0);

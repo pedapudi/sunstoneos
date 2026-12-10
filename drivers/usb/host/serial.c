@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "sunstone_usb_serial.h"
+#include "usb-host-memory.h"
 #include <string.h>
 enum { FREE, DMA, READY, LEASED, RETIRED };
 struct slot {
@@ -7,13 +8,36 @@ struct slot {
  uint64_t cookie, lease, dma_token; size_t bytes, offset; unsigned state;
 };
 struct port {
- struct slot slots[SS_USB_SERIAL_SLOTS];
+ struct slot *slots;
+ unsigned depth, capacity;
  struct ss_usb_serial_stats stats;
  const struct ss_usb_serial_buffer_ops *ops; void *context;
  uint64_t generation, next_cookie; uint16_t packet;
  bool attached, ftdi;
 };
 static struct port ports[SS_USB_SERIAL_PORTS];
+/* Compatibility clients hold one completed page while the endpoint receives. */
+static unsigned receive_depth=1+1;
+static bool reserve(struct port *p,unsigned count)
+{
+ if(count<=p->capacity)return true;
+ struct slot *slots=usb_host_zalloc((size_t)count*sizeof(*slots));
+ if(!slots)return false;
+ if(p->depth)memcpy(slots,p->slots,(size_t)p->depth*sizeof(*slots));
+ usb_host_free(p->slots);
+ p->slots=slots;p->capacity=count;return true;
+}
+bool ss_usb_serial_set_retained(unsigned retained)
+{
+ if(!retained||retained>=A733_XHCI_ISOCH_BUFFERS)return false;
+ const unsigned count=retained+1; /* The active IN transfer owns its own page. */
+ if(count<receive_depth)return false;
+ for(unsigned n=0;n<SS_USB_SERIAL_PORTS;++n)
+  if(ports[n].ops&&!reserve(&ports[n],count))return false;
+ for(unsigned n=0;n<SS_USB_SERIAL_PORTS;++n)
+  if(ports[n].ops)ports[n].depth=count;
+ receive_depth=count;return true;
+}
 __attribute__((weak)) void ss_usb_serial_ready(unsigned p) { (void)p; }
 __attribute__((weak)) void ss_usb_serial_changed(unsigned p, bool a) { (void)p; (void)a; }
 static struct port *get(unsigned p) { return p < SS_USB_SERIAL_PORTS ? &ports[p] : NULL; }
@@ -23,32 +47,40 @@ static void free_slot(struct port *p,unsigned n,struct slot *s) {
 }
 bool ss_usb_serial_backend(unsigned n,const struct ss_usb_serial_buffer_ops *ops,void *ctx) {
  struct port *p=get(n); if(!p || p->attached || !ops || !ops->acquire || !ops->release) return false;
- for(unsigned i=0;i<SS_USB_SERIAL_SLOTS;i++) if(p->slots[i].state!=FREE) return false;
+ for(unsigned i=0;i<p->depth;i++) if(p->slots[i].state!=FREE) return false;
+ if(!reserve(p,receive_depth))return false;
+ p->depth=receive_depth;
+ memset(p->slots,0,(size_t)p->depth*sizeof(*p->slots));
  p->ops=ops; p->context=ctx; return true;
 }
-bool ss_usb_serial_bind(unsigned n,uint8_t *buffers[SS_USB_SERIAL_SLOTS]) {
- struct port *p=get(n); if(!p || !buffers || p->attached) return false;
- for(unsigned i=0;i<SS_USB_SERIAL_SLOTS;i++) {
-  if(p->slots[i].state!=FREE || !buffers[i] || ((uintptr_t)buffers[i]&63)) return false;
+bool ss_usb_serial_bind(unsigned n,uint8_t *const *buffers,unsigned count) {
+ struct port *p=get(n);
+ if(!p || !buffers || p->attached || p->ops || !count ||
+    (uint64_t)count*sizeof(*p->slots)>SIZE_MAX) return false;
+ for(unsigned i=0;i<p->depth;i++) if(p->slots[i].state!=FREE) return false;
+ for(unsigned i=0;i<count;i++) {
+  if(!buffers[i] || ((uintptr_t)buffers[i]&63)) return false;
   for(unsigned j=0;j<i;j++) {
    uintptr_t a=(uintptr_t)buffers[i], b=(uintptr_t)buffers[j];
    if(a>b ? a-b<SS_USB_SERIAL_BUFFER : b-a<SS_USB_SERIAL_BUFFER) return false;
   }
  }
- for(unsigned i=0;i<SS_USB_SERIAL_SLOTS;i++) p->slots[i].data=buffers[i];
+ if(!reserve(p,count))return false;
+ p->depth=count;
+ for(unsigned i=0;i<count;i++) p->slots[i].data=buffers[i];
  return true;
 }
 bool ss_usb_serial_attach(unsigned n, uint64_t gen, uint16_t packet, bool ftdi) {
  struct port *p=get(n);
- if(!p || !gen || !packet || packet>1024 || (packet&(packet-1)) || p->attached || gen<=p->generation) return false;
- for(unsigned i=0;i<SS_USB_SERIAL_SLOTS;i++) if(p->slots[i].state!=FREE || (!p->ops && !p->slots[i].data)) return false;
+ if(!p || !p->depth || !gen || !packet || packet>1024 || (packet&(packet-1)) || p->attached || gen<=p->generation) return false;
+ for(unsigned i=0;i<p->depth;i++) if(p->slots[i].state!=FREE || (!p->ops && !p->slots[i].data)) return false;
  p->generation=gen; p->packet=packet; p->ftdi=ftdi; p->attached=true;
  ss_usb_serial_changed(n,true); return true;
 }
 void ss_usb_serial_detach(unsigned n) {
  struct port *p=get(n); if(!p || !p->attached) return;
  p->attached=false;
- for(unsigned i=0;i<SS_USB_SERIAL_SLOTS;i++) {
+ for(unsigned i=0;i<p->depth;i++) {
   struct slot *s=&p->slots[i];
   if(s->state==DMA) s->state=RETIRED;
   else if(s->state==READY) { p->stats.dropped+=s->bytes-s->offset; free_slot(p,n,s); }
@@ -57,12 +89,12 @@ void ss_usb_serial_detach(unsigned n) {
 }
 void ss_usb_serial_quiesced(unsigned n) {
  struct port *p=get(n); if(!p || p->attached) return;
- for(unsigned i=0;i<SS_USB_SERIAL_SLOTS;i++) if(p->slots[i].state==RETIRED) free_slot(p,n,&p->slots[i]);
+ for(unsigned i=0;i<p->depth;i++) if(p->slots[i].state==RETIRED) free_slot(p,n,&p->slots[i]);
 }
 uint8_t *ss_usb_serial_rx_buffer(unsigned n,uint64_t *cookie,size_t *capacity) {
  struct port *p=get(n); if(!p || !p->attached || !cookie || !capacity) return NULL;
- for(unsigned i=0;i<SS_USB_SERIAL_SLOTS;i++) if(p->slots[i].state==DMA) return NULL;
- for(unsigned i=0;i<SS_USB_SERIAL_SLOTS;i++) {
+ for(unsigned i=0;i<p->depth;i++) if(p->slots[i].state==DMA) return NULL;
+ for(unsigned i=0;i<p->depth;i++) {
   struct slot *s=&p->slots[i]; if(s->state!=FREE) continue;
   if(p->next_cookie==UINT64_MAX) return NULL;
   if(p->ops) {
@@ -77,7 +109,7 @@ uint8_t *ss_usb_serial_rx_buffer(unsigned n,uint64_t *cookie,size_t *capacity) {
 }
 bool ss_usb_serial_rx_complete(unsigned n,uint64_t cookie,size_t bytes,bool success) {
  struct port *p=get(n); if(!p) return false;
- for(unsigned i=0;i<SS_USB_SERIAL_SLOTS;i++) {
+ for(unsigned i=0;i<p->depth;i++) {
   struct slot *s=&p->slots[i]; if(s->cookie!=cookie || (s->state!=DMA && s->state!=RETIRED)) continue;
   if(s->state==RETIRED || !p->attached) { free_slot(p,n,s); p->stats.stale++; return false; }
   if(!success || bytes>SS_USB_SERIAL_BUFFER) { free_slot(p,n,s); p->stats.errors++; return false; }
@@ -89,7 +121,7 @@ bool ss_usb_serial_rx_complete(unsigned n,uint64_t cookie,size_t bytes,bool succ
 bool ss_usb_serial_peek(unsigned n,struct ss_usb_serial_view *v) {
  struct port *p=get(n); if(!p || !v || !p->attached) return false;
  struct slot *s=NULL;
- for(unsigned i=0;i<SS_USB_SERIAL_SLOTS;i++) {
+ for(unsigned i=0;i<p->depth;i++) {
   struct slot *t=&p->slots[i];
   if((t->state==READY || t->state==LEASED) && (!s || t->cookie<s->cookie)) s=t;
  }
@@ -108,7 +140,7 @@ bool ss_usb_serial_peek(unsigned n,struct ss_usb_serial_view *v) {
 }
 bool ss_usb_serial_rx_release(unsigned n,uint64_t token) {
  struct port *p=get(n); if(!p) return false;
- for(unsigned i=0;i<SS_USB_SERIAL_SLOTS;i++) {
+ for(unsigned i=0;i<p->depth;i++) {
   struct slot *s=&p->slots[i]; if(s->lease!=token || s->state!=LEASED) continue;
   size_t count=s->bytes-s->offset; if(p->ftdi && count>p->packet) count=p->packet;
   p->stats.released+=count; s->offset+=count;

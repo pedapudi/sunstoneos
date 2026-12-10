@@ -422,6 +422,11 @@ struct ss_usb_serial_buffer {
     const uint8_t *data;
     size_t bytes;
 };
+/* Declare the retained receive pages, including the application's held view
+ * and completed pages queued behind it. The active USB transfer has a separate
+ * page. Returns 1 on admission, 0 pending (repeat after ss_usb_wait), or -1 on
+ * refusal. Without a declaration the service can retain one completed page. */
+int ss_usb_serial_open(unsigned retained);
 int ss_usb_serial_acquire(struct ss_usb_serial_buffer *buffer);
 int ss_usb_serial_release(uint64_t token);
 /* The caller keeps data immutable until write_result returns 1, 2 or -1: 1 written, 2 cancelled by

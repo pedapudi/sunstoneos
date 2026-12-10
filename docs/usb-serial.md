@@ -16,11 +16,15 @@ hashes, licenses and execution locations.
 ## Receive ownership prevents reuse during application access
 
 The USB task is the only caller of the [serial adapter](../include/sunstone_usb_serial.h).
-The transport supplies four noncacheable 4096-byte DMA pages per endpoint.
-The serial adapter submits one transfer at a time and retains completed pages
-until their application views are released. It can submit another free page
-while the application retains a previous page. No payload copy occurs between
-controller completion and application access.
+The application declares the receive backlog with `ss_usb_serial_open`.
+The adapter sizes each attached port's slot records from that declaration.
+One additional slot supports the active USB transfer. Without a declaration,
+the adapter sizes for one completed page and one active transfer.
+Each page holds up to 4096 bytes and comes from the shared non-cacheable USB
+page pool. The adapter continues reception behind the application's held view
+while slots and pages are available. The application releases one view before
+acquiring the next. No payload copy occurs between controller completion and
+application access.
 
 A full receive pool stops rearming the endpoint and increments backpressure.
 USB bulk flow control then limits host reception. A bridge may still overflow
