@@ -11,6 +11,17 @@ const struct a733_board_session *board_session_snapshot(void);
  * board prefix. Its contract admission fixes the span length; bytes past the
  * sealed length read as zero. */
 const void *board_session_sealed(void);
+/* A linked standalone device declares its ordinary PCK client from the
+ * authenticated session it already uses at provider startup. */
+int board_application_pck_client(unsigned *);
+#define BOARD_SESSION_PCK_CLIENT(type, admitted_session) \
+    int board_application_pck_client(unsigned *client) \
+    { \
+        const type *s=admitted_session(); \
+        if(!s || (uint64_t)s->pck_client>UINT32_MAX)return 0; \
+        *client=(unsigned)s->pck_client; \
+        return 1; \
+    }
 /* The OS image (apps/os/sealed.c): the lifetime that EL3 admission verified
  * from the contract magic (enum a733_lifetime), copied with the session; 0
  * before the session is sealed. */

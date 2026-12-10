@@ -27,7 +27,7 @@ int dsi_profile_valid(const struct dsi_session *s)
 {
  if(!s||s->magic!=DSI_PROFILE_MAGIC||(s->version!=1&&s->version!=2)||s->bytes!=4096||s->board.workload!=2||
  !s->owner||!s->board_id||!s->panel_id||!s->authority||!s->pll_profile_id||!s->pll_profile_generation||
- !s->reference_generation||!s->rail_generation||!s->inactive_epoch||!s->recovery_generation||s->pck_client>=16||
+ !s->reference_generation||!s->rail_generation||!s->inactive_epoch||!s->recovery_generation||s->pck_client>UINT32_MAX||
  s->owner==s->board.pmic_owner||s->owner==s->board.usb0_owner)return 0;
  for(unsigned i=0;i<4;++i)if(zero(s->facts[i],32))return 0;
  if(s->version==1){if(!zero(s->reserved,sizeof(s->reserved)))return 0;}

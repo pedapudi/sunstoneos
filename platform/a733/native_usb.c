@@ -183,7 +183,7 @@ int a733_native_usb_init_clients(struct a733_native_usb *n,const struct a733_nat
     struct a733_clock_holder *clock_holders,unsigned clock_holder_count,
     struct a733_gpu_resource_client *pck_clients,size_t pck_client_count)
 {
-    if(!pck_clients || !pck_client_count)return 0;
+    if(!pck_clients)return 0;
     return native_usb_init(n,b,live,fail,context,rail_holders,rail_holder_count,clock_holders,clock_holder_count,
         pck_clients,pck_client_count);
 }

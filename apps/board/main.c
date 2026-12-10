@@ -414,6 +414,30 @@ static int host_admit(void *context,const struct a733_usb2_platform_config *c)
 #endif
             a733_smp_counter())?1:-1;
 }
+#ifndef SUNSTONE_A733_OS
+#ifdef SUNSTONE_BOARD_APPLICATION
+extern int board_application_pck_client(unsigned *) __attribute__((weak));
+#endif
+static int board_providers_init(const struct a733_native_usb_config *config)
+{
+    static struct a733_gpu_resource_client clients[1 /* USB2 */
+#ifdef SUNSTONE_BOARD_APPLICATION
+        +1 /* The linked device's sealed declaration. */
+#endif
+    ];
+    size_t count=0;
+    if(a733_board_host_workload(board.session.workload))
+        clients[count++].id=board.session.pck_client;
+#ifdef SUNSTONE_BOARD_APPLICATION
+    if(board_application_pck_client){
+        if(!board_application_pck_client(&clients[count].id))return 0;
+        ++count;
+    }
+#endif
+    return a733_native_usb_init_clients(&providers.shared,config,board_live,board_fail,NULL,
+        A733_RAIL_HOLDERS(board_rail_holders),A733_CLOCK_HOLDERS(board_clock_holders),clients,count);
+}
+#endif
 void a733_smp_diagnostic_start(void)
 {
     if(!a733_smp_device_preparation_admitted())platform_panic("board bootstrap",1);
@@ -472,8 +496,7 @@ void a733_smp_diagnostic_start(void)
 #ifdef SUNSTONE_BOARD_APPLICATION
     if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
 #endif
-    if(!a733_native_usb_init(&providers.shared,&b,board_live,board_fail,NULL,
-        A733_RAIL_HOLDERS(board_rail_holders),A733_CLOCK_HOLDERS(board_clock_holders)))platform_panic("board shared providers",4);
+    if(!board_providers_init(&b))platform_panic("board shared providers",4);
     TaskFunction_t functions[]={pmic,board_usb0_task,typec,power,board_host_task,radio_owner,radio_client,supervise};
     const char *names[]={"board-pmic","board-usb0","board-typec","board-power","board-usb2","board-radio","board-net","board-watchdog"};
     for(unsigned i=0;i<8;++i){
