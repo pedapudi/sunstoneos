@@ -12,22 +12,24 @@ MAGIC = b'SOSRASD1'
 DESCRIPTOR_BYTES = 24
 
 
-def read_record(read, descriptor, ram):
+def read_record(read, descriptor, ram, *, radio=radio_result, entropy=ce_probe_result):
     """read(address, size, name) returns bytes. Returns the decoded record and the raw bytes."""
     if len(descriptor) != DESCRIPTOR_BYTES or descriptor[:8] != MAGIC:
         raise ValueError('radio result descriptor absent: the service published nothing')
     address, length = struct.unpack_from('<2Q', descriptor, 8)
-    if length == ce_probe_result.SIZE and address % 8 == 0 and ram[0] <= address and address + length <= ram[1]:
+    if address % 8 or not (ram[0] <= address < address + length <= ram[1]):
+        raise ValueError('radio result descriptor names memory outside image RAM')
+    if length == entropy.SIZE:
         # The entropy stage publishes its fixed 96-byte record (include/a733_ce_probe.h) through the same descriptor.
         data = read(address, length, 'ce-probe-result')
-        if len(data) == length and data[:8] == struct.pack('<Q', ce_probe_result.MAGIC):
-            return ce_probe_result.decode(data), data
-    if address % 8 or length < radio_result.HEAD_BYTES or not (ram[0] <= address and address + length <= ram[1]):
-        raise ValueError('radio result descriptor names memory outside image RAM')
-    head = read(address, radio_result.HEAD_BYTES, 'radio-head')
-    if radio_result.record_length(head) != length:
+        if len(data) == length and data[:8] == struct.pack('<Q', entropy.MAGIC):
+            return entropy.decode(data), data
+    if not 0 < radio.HEAD_BYTES <= length:
+        raise ValueError('radio result header is outside the published record')
+    head = read(address, radio.HEAD_BYTES, 'radio-head')
+    if radio.record_length(head) != length:
         raise ValueError('radio result length differs between its descriptor and its head')
     data = read(address, length, 'radio-result')
     if len(data) != length:
         raise ValueError('radio result read came back short')
-    return radio_result.decode(data), data
+    return radio.decode(data), data

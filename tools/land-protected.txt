@@ -6,6 +6,8 @@
 
 # The board runner, its image preparation and its power control decide what runs on a board.
 tools/board.py
+tools/board_revisions.py
+tools/board-policy-paths.txt
 tools/board_images.py
 tools/board_probe.py
 tools/sd_read_only_scan.py
