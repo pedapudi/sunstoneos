@@ -334,7 +334,6 @@ static void publish_tables(const void *base, size_t bytes)
  * aliases ascend from the end of the physical identity map. They never share
  * a level-1 slot because their EL0 permissions differ. */
 #define STACK_VA_END (UINT64_C(1) << (64 - (A733_CPU_COHERENCE_TCR & 63)))
-#define STACK_EL1_ONLY (UINT64_C(1) << 61) /* APTable denies EL0 access. */
 static uint64_t system_stack_top = STACK_VA_END;
 static uint64_t application_stack_end = APP_REGION_LIMIT;
 
@@ -391,7 +390,7 @@ static void *system_stack_allocate(uint64_t bytes)
             root[l1] = (uintptr_t)directory | APP_PTE_TABLE;
             publish_tables(root + l1, sizeof(*root));
             if (admitted) {
-                space.root[l1] = root[l1] | STACK_EL1_ONLY;
+                space.root[l1] = root[l1] | APP_PTE_TABLE_NO_EL0;
                 publish_tables(space.root + l1, sizeof(*root));
             }
         }
@@ -487,7 +486,7 @@ int os_large_application_stacks(const uint32_t *requested, void **stacks, unsign
     for (unsigned i = 0; i < l2_count; ++i) {
         uint64_t descriptor = (uintptr_t)l2[i] | APP_PTE_TABLE;
         space.root[root_slot + i] = descriptor;
-        kernel_root[root_slot + i] = descriptor | STACK_EL1_ONLY;
+        kernel_root[root_slot + i] = descriptor | APP_PTE_TABLE_NO_EL0;
     }
     publish_tables(space.root + root_slot, l2_count * sizeof(*space.root));
     publish_tables(kernel_root + root_slot, l2_count * sizeof(*kernel_root));
@@ -561,7 +560,7 @@ int os_large_prepare(void)
     }
     uint64_t *kernel_root = os_kernel_l1_mutable();
     for (unsigned i = system_stack_top / APP_REGION_GIB; i < 512; ++i)
-        if (kernel_root[i]) space.root[i] = kernel_root[i] | STACK_EL1_ONLY;
+        if (kernel_root[i]) space.root[i] = kernel_root[i] | APP_PTE_TABLE_NO_EL0;
     publish_tables(arena_pages, sizeof arena_pages);
     unsigned tables = 0;
     for (unsigned slot = 1; slot < 2 + UMEM_POLICY_UPPER_SLOTS; ++slot)

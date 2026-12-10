@@ -344,12 +344,15 @@ uint64_t app_space_el0_descriptor_with(const struct app_space *s, uint64_t va, i
                                        uint64_t (*read)(void *, uint64_t), void *ctx)
 {
     if (!s || !s->root_physical || (va >> 39)) return 0;
+    const uint64_t deny = APP_PTE_TABLE_NO_EL0 | (write ? APP_PTE_TABLE_READ_ONLY : 0);
     unsigned shift = 30;
     uint64_t d = read(ctx, s->root_physical + ((va >> 30) & 511) * 8);
     if ((d & 3) == 3) {
+        if (d & deny) return 0;
         shift = 21;
         d = read(ctx, (d & APP_PTE_ADDR_MASK) + ((va >> 21) & 511) * 8);
         if ((d & 3) == 3) {
+            if (d & deny) return 0;
             shift = 12;
             d = read(ctx, (d & APP_PTE_ADDR_MASK) + ((va >> 12) & 511) * 8);
             if ((d & 3) != 3) return 0;                    /* a level-3 leaf has bits [1:0] = 0b11 */

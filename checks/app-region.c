@@ -50,6 +50,31 @@ static uint64_t read_word(uint64_t pa)
 
 static uint64_t read_word_ctx(void *ctx, uint64_t pa) { (void)ctx; return read_word(pa); }
 
+static void stack_alias_permissions(void)
+{
+    memset(arena_pages, 0, 3 * sizeof arena_pages[0]);
+    const struct app_space space = {.root = arena_pages[0], .root_physical = arena_pa};
+    const uint64_t address = UINT64_C(511) << 30;
+    uint64_t *parent[] = {&arena_pages[0][511], &arena_pages[1][0]};
+    *parent[0] = (arena_pa + 4096) | APP_PTE_TABLE;
+    *parent[1] = (arena_pa + 8192) | APP_PTE_TABLE;
+    arena_pages[2][1] = UINT64_C(0x48000000) | APP_PTE_TABLE | APP_PTE_AF | APP_PTE_AP_EL0_RW;
+    assert(!app_space_el0_descriptor_with(&space, address, 1, NULL, read_word_ctx, NULL));
+    for (unsigned level = 0; level < 2; ++level) {
+        uint64_t descriptor = *parent[level];
+        uint64_t physical = 0;
+        assert(app_space_el0_descriptor_with(&space, address + 4096, 1, &physical, read_word_ctx, NULL));
+        assert(physical == UINT64_C(0x48000000));
+        *parent[level] = descriptor | APP_PTE_TABLE_READ_ONLY;
+        assert(app_space_el0_descriptor_with(&space, address + 4096, 0, NULL, read_word_ctx, NULL));
+        assert(!app_space_el0_descriptor_with(&space, address + 4096, 1, NULL, read_word_ctx, NULL));
+        *parent[level] = descriptor | APP_PTE_TABLE_NO_EL0;
+        assert(!app_space_el0_descriptor_with(&space, address + 4096, 0, NULL, read_word_ctx, NULL));
+        assert(!app_space_el0_descriptor_with(&space, address + 4096, 1, NULL, read_word_ctx, NULL));
+        *parent[level] = descriptor;
+    }
+}
+
 /* ttbr0: table base | ASID << 48. kind: 0 EL0 read, 1 EL0 write, 2 EL1 read, 3 EL1 write. */
 static struct result walk(uint64_t ttbr0, uint64_t va, int kind)
 {
@@ -863,6 +888,7 @@ int main(void)
     policy_table_cases();
     image_area_cases();
     runtime_access_cases();
+    stack_alias_permissions();
     puts("app-region host check passed");
     return 0;
 }
