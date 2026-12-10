@@ -186,7 +186,8 @@ def run(image_path, case):
         elif name == 'sunstone_deadline_now_us':
             ret(state['now'])
         elif name == 'sunstone_deadline_register':
-            ret(0 if case == 'close-wait-refused' else 1)
+            assert not (client_case or direct_case), 'GPU client registered a deadline slot'
+            ret(1)
         elif name == 'sunstone_deadline_notify_index':
             ret(2)
         elif name == 'xTaskGetCurrentTaskHandle':
@@ -246,13 +247,15 @@ def run(image_path, case):
             ret(enums['GPU_QUEUE_OK'])
         elif name in ('sunstone_deadline_wait_until', 'sunstone_deadline_task_wait_until'):
             state['waits'].append(args[0])
+            if name == 'sunstone_deadline_task_wait_until':
+                assert args[1] == 2, ('GPU wait used a different index from its producer', args)
             assert not get(field(fast, 'pvr_compute_fast', 'locked'), 4), 'owner slept while the transport lock remained held'
             if lifecycle_case:
                 assert args[0] == 150, ('mature retry did not release the CPU', state)
                 uc.emu_stop()
             elif direct_case:
                 assert args[0] == 12345, ('absolute deadline rounded to a tick', args)
-                if case == 'direct-wait-refused':
+                if case in ('direct-wait-refused', 'close-wait-refused'):
                     ret(0xffffffffffffffff)
                     return
                 state['now'] = args[0] if case == 'direct-expiry' else args[0] - 1

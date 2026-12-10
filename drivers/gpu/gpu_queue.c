@@ -152,9 +152,6 @@ int gpu_queue_context_create(const struct gpu_queue_context_config *c, uint32_t 
     if (!caller(q, 0) || !c || !out || !info) return GPU_QUEUE_REFUSED;
     if (atomic_load(&q->lost)) return GPU_QUEUE_FAULT;
     if (q->final_close || q->create_done) return GPU_QUEUE_REFUSED;
-#ifdef SUNSTONE_A733_OS
-    if (!pvr_gpu_service_deadline_register(q->service)) return GPU_QUEUE_FAULT;
-#endif
     if (!q->create_pending) {
         if (!c->program || !pvr_compute_queue_runtime_program(c->program) || !c->lease_count ||
             c->lease_count > GPU_QUEUE_LEASES || c->reserved || c->priority > GPU_QUEUE_PRIORITY_HIGH ||
@@ -436,9 +433,6 @@ int gpu_queue_context_join(struct gpu_queue_context *out, struct gpu_queue_lease
     if (!caller(q, 1) || !out || !info) return GPU_QUEUE_REFUSED;
     if (atomic_load(&q->lost)) return GPU_QUEUE_FAULT;
     if (atomic_load(&q->create_done) != 1) return GPU_QUEUE_BUSY;
-#ifdef SUNSTONE_A733_OS
-    if (!pvr_gpu_service_deadline_register(q->service)) return GPU_QUEUE_FAULT;
-#endif
     *out = (struct gpu_queue_context){q->generation, 1};
     memcpy(info, q->lease, q->lease_count * sizeof(*info));
     return GPU_QUEUE_OK;

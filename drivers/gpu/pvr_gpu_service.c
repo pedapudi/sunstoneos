@@ -1703,20 +1703,11 @@ int pvr_gpu_service_enqueue(struct pvr_gpu_service *s, struct pvr_gpu_service_cl
 }
 #ifdef SUNSTONE_A733_OS
 extern unsigned sunstone_deadline_notify_index(void);
-int pvr_gpu_service_deadline_register(struct pvr_gpu_service *s)
-{
-    unsigned slot;
-    struct pvr_gpu_service_client *c = pvr_gpu_service_caller(s, &slot); (void)slot;
-    if (!c) return 0;
-    if (c->deadline_registered) return 1;
-    if (!sunstone_deadline_register()) return 0;
-    c->deadline_registered = 1; return 1;
-}
 int pvr_gpu_service_wait_event(struct pvr_gpu_service *s, uint64_t sequence, uint64_t until)
 {
     unsigned slot;
     struct pvr_gpu_service_client *c = pvr_gpu_service_caller(s, &slot); (void)slot;
-    if (!c || !until || !pvr_gpu_service_deadline_register(s)) return SUNSTONE_DEADLINE_ERROR;
+    if (!c || !until) return SUNSTONE_DEADLINE_ERROR;
     taskENTER_CRITICAL();
     c->event_index = sunstone_deadline_notify_index();
     atomic_store_explicit(&c->event_waiting, 1, memory_order_seq_cst);
@@ -1725,7 +1716,7 @@ int pvr_gpu_service_wait_event(struct pvr_gpu_service *s, uint64_t sequence, uin
     if (changed) atomic_store_explicit(&c->event_waiting, 0, memory_order_release);
     taskEXIT_CRITICAL();
     if (changed) return SUNSTONE_DEADLINE_NOTIFIED;
-    int result = sunstone_deadline_wait_until(until);
+    int result = sunstone_deadline_task_wait_until(until, c->event_index);
     taskENTER_CRITICAL();
     atomic_store_explicit(&c->event_waiting, 0, memory_order_release);
     if (c->event_gave) (void)ulTaskNotifyTakeIndexed(c->event_index, pdTRUE, 0);

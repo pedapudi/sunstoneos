@@ -60,11 +60,11 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
     q=0x80010000;service=0x80030000;job=0x80050000;output=0x80051000;worker=0x7777
     state={'scheduler':1,'task':0x1234,'ticks':0,'receive':0,'sends':0,'collect':0,'available':True,'live':1,
            'time':0,'sequence':0,'publish_at':None,'waits':0,'wakes':0,'expiries':0,'publications':0,
-           'registered':0,'worker_wakes':0}
+           'worker_wakes':0}
     names=('xTaskGetSchedulerState','xTaskGetCurrentTaskHandle','xTaskGetTickCount',
            'xQueueGenericSend','xQueueReceive','pvr_compute_queue_runtime_sync',
            'pvr_gpu_service_send_epoch','pvr_gpu_service_collect','pvr_compute_queue_runtime_opened',
-           'sunstone_deadline_now_us','xTaskGenericNotify','pvr_gpu_service_deadline_register',
+           'sunstone_deadline_now_us','xTaskGenericNotify',
            'pvr_gpu_service_event_sequence','pvr_gpu_service_wait_event','pvr_gpu_service_notify_clients')
     hooks={image.address(n):n for n in names}
     def hook(machine,address,size,unused):
@@ -82,8 +82,6 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
             # A submission notifies the service worker after queueing its wake.
             assert args[0]==worker and args[1]==0 and args[3]==ev('eIncrement'),args
             state['worker_wakes']+=1;ret(1)
-        elif name=='pvr_gpu_service_deadline_register':
-            assert args[0]==service;state['registered']+=1;ret(1)
         elif name=='pvr_gpu_service_event_sequence':assert args[0]==service;ret(state['sequence'])
         elif name=='pvr_gpu_service_notify_clients':
             assert args[0]==service;state['publications']+=1;state['sequence']+=1;ret()
@@ -143,7 +141,7 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
         sent=state['sends'];state['available']=True
         sf(q,'pvr_compute_queue','generation',1)
         assert call('gpu_queue_context_create',config,10,output,output+64)==ev('GPU_QUEUE_OK')
-        assert state['sends']==sent and get(output)==1 and state['waits']==1 and state['registered']==2
+        assert state['sends']==sent and get(output)==1 and state['waits']==1
     else:
         sf(q,'pvr_compute_queue','generation',1)
         sf(q,'pvr_compute_queue','create_done',1)
