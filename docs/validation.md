@@ -281,53 +281,31 @@ calls, and `session-lifetime` and `a733-radio-platform` start no guest; none rea
 
 ### The cause ping
 
-The latency cause model (`latency-partitioned-pmu-model`) ends its QEMU run with `FAIL src/apps/latency/model.c:0x34` since the
-tick-footprint step moved to one TCG thread with a fixed icount: the cacheline ping of `apps/latency/cause-ping.c` between CPU0 and CPU1
-timed out after 27 of 256 exchanges (status 4 of the pair 0 row; the local reference completed 256, and the CPU0-CPU6 pair was aborted
-before it began). The step passed anyway, because it judges only the busy-tick trace.
+[The cause-model check](../checks/latency-cause-model.py) requires 256 cache-line
+exchanges between CPU0 and CPU1 and another 256 between CPU0 and CPU6. It then
+relinks the image with a peer that reports a sequence error after the fourth
+exchange. The guest must fail with a peer error or a failed ping assertion.
+[The tick-footprint check](../checks/tick-footprint-budget.py) stops the guest
+after recording its 240 busy-tick windows.
 
-It is an artefact of the round-robin icount, not a defect of the ping or the scheduler. The ping is a handshake between two cores: each
-exchange waits for the peer's turn, and on one TCG thread a turn comes after the other seven vCPUs have had theirs, so an exchange costs
-about 9 ms of guest time against the ping's 250 ms deadline (a quarter of the application's one-second progress window; a longer deadline
-runs into the controller's own progress check, `workload.c:0x117`). Run on QEMU's multi-threaded TCG, where the cores run in parallel as on
-the board, the same image completes every exchange: 64 of 64 runs passed, 10 alone and 54 beside 24 busy processes with up to eight
-copies at once, the slowest in 5.8 s. The images at `caa8d7c67` (before the step moved), `f7eb88ad1` (the move) and `97d2317c3` (the ping's
-kit task creation) all pass multi-threaded and fail on one thread, so no landing since 09:30 (tcb-lines, fastpath-cycles, outbox)
-changed it. The failing single-thread run is also not repeatable: alone it ended at `model.c:0x34`, and six copies beside busy processes
-ended at `workload.c:0x117`.
+The cause-model check runs QEMU on a single translation thread with the guest
+clock driven by executed instructions. The guest run budget is 12 s and both
+sets of exchanges share a 250 ms deadline. Host scheduling can delay the check's
+completion without advancing either guest deadline. The host hang bound is
+37.2 s in [the gate configuration](../tools/gate-slots.json).
 
-Nothing required the model's `PASS latency cause model` line: `checks/tick-footprint-budget.py` ran the image to trace it and its comment
-left the model's functional assertions to "its own checks", of which there were none. Two changes:
+The [emulated ping](../apps/latency/cause-ping.c) executes `YIELD` on a failed
+turn poll so QEMU can schedule the peer before the polling vCPU spends its
+remaining instruction budget. Other vCPUs execute `WFI` in
+the [idle hook](../checks/scheduler-partitioned-qemu-config/FreeRTOSConfig.h)
+until a timer or SGI interrupts them. The cause model completed both exchange series
+in 4.0 ms of guest time using `YIELD` and 80.0 ms when the poll used a full
+vCPU time slice. Both measurements used the same emulator and idle hook.
 
-- `checks/tick-footprint-budget.py` stops the guest (SIGTERM, which lets the plugin write the trace) once the plugin holds the last of its
-  240 windows, so it runs what the step needs and shows no verdict it ignores.
-- `checks/latency-cause-model.py` runs the image on the multi-threaded guest and requires the PASS line, then rebuilds the image with the
-  peer reporting a sequence error after the fourth exchange (the changed copy of `cause-ping.c` compiled with the image's own flags and
-  linked with its own link command) and requires the model to fail at its ping assertion. It runs on real threads, so it holds the timing
-  lock (`timing_checks` in `tools/gate-slots.json`), and its kill limit is 4 times the slowest loaded run, 9.3 s (see "A run the host stops").
-
-The model failed on 15 to 25 of 96 runs beside eight busy processes on the multi-threaded guest, in four ways, all from the host's
-scheduling of the vCPUs and none from the ping or the scheduler. The check now passes 96 of 96 runs under the same load, and passed four
-whole runs of itself, pass and mutant halves, beside eight busy processes.
-
-- `model.c` asserted that every busy wake lies inside its phase window. The tick hook released a wake for a tick that came due before the
-  phase began whenever the interrupt reached CPU0 late (a host stall of up to 78 ms was measured); the recorder places a sample in the phase
-  that holds its whole interval, so such a wake counted toward the phase without being in its window. The hook now releases only ticks that
-  came due inside the phase. A wake that runs after the end of its phase still fails (a mutant that adds 2^40 counts to the running stamp
-  fails the model).
-- The wake-segment model asserted that all 128 busy wakes of a core link to an interrupt chain. A chain a later interrupt replaces before the
-  woken task finishes its bookkeeping is counted unlinked, by design (`ss_wake_seg_running`), and a stalled core does that to about one wake
-  in a hundred. It now requires every wake to be linked or unlinked and more than half to be linked, so a recorder that links none fails.
-- It asserted that a core CPU0 releases arms no timer. CPU1 and CPU6, the cores of the cause ping, arm timers for the ping's waits while the
-  recorder is still armed, three to seven times on a loaded host; the other cores must still arm none.
-- It asserted two complete busy ticks. A tick is complete only when no core still holds its previous wake, and a loaded host left one in
-  two of 96 runs. It now requires one, and a second exactly when more than one was filed.
-
-The broken-ping half expected `model.c:0x34` to be the first FAIL line. On a host loaded enough that the guest's own run budget (12 s of guest time)
-ran out first, the run ended at `workload.c`'s budget failure and the check reported that the broken ping did not fail the model. The peer
-that meets the planted sequence error now reports it when it happens (`ss_latency_cause_ping_failed`, a weak no-op outside the model), and
-the check accepts a non-zero exit without the PASS line and either that report or the ping assertion. A run that ends at the budget failure
-without either is repeated, up to three times, in both halves.
+The wake-segment profiles account for every busy wake, require a majority of
+wakes to link to their interrupt record, and require at least one complete busy
+tick. The timer-arm check allows CPU1 and CPU6 to arm timers during the ping
+after the wake phases.
 
 ### One tree, one build id
 
@@ -420,11 +398,7 @@ with the owner losing one slot's hint in one round and requires it to fail with 
 the shared-owner composition model of the concurrent-accelerator branch, whose deadline "the GPU retirement did not start during the NPU
 job" read the GPU thread's active flag: on a loaded host the GPU thread ran the whole retirement between two looks of the NPU thread, the
 flag was clear again, and the wait ran to its model-time limit (2,009,498 µs against 2,009,497). The retirement has started once it is
-active or done. The latency cause model's ping timed out in 6 of 24 runs at a load average of 84 with eight copies at once beside 36 busy
-processes (host time again: 250 ms for a core the host did not schedule). The check runs as a timing step, and there the image's own
-bounds hold: 193 runs made four at once under the timing lock, at load averages up to 75, all passed, with the ping at most 84.9 ms of
-its 250 ms and the run at most 2.2 s of its 12 s budget. The check runs each image once; the model prints its ping statuses before its
-assertion, and a planted sequence error is reported by its peer as status 5.
+active or done. [The latency cause check](#the-cause-ping) uses an instruction-counted guest clock to set progress deadlines.
 
 ### Gate slots and the timing lock
 

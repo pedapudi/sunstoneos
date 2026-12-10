@@ -43,6 +43,12 @@ def policy_changes(policy, session, revision='HEAD'):
     return sorted(set(filter(None, changed.split('\0'))))
 
 
+def policy_changes_between(policy, tree, base, revision):
+    """Policy paths (by the daemon's pathspecs) that differ between two commits of TREE."""
+    changed = git(tree, 'diff', '--name-only', '-z', '--no-renames', base, revision, '--', *policy_paths(policy))
+    return sorted(set(filter(None, changed.split('\0'))))
+
+
 def blob(tree, path, revision='HEAD'):
     """The Git object ID of PATH at REVISION, or "deleted"."""
     entry = git(tree, 'ls-tree', '-z', revision, '--', path).rstrip('\0')

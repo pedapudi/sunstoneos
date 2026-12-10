@@ -165,7 +165,7 @@ int sunstone_deadline_wait_until(uint64_t until)
     TaskHandle_t self;
     struct sunstone_deadline_slot *s=own(&self);
     if(!s)return SUNSTONE_DEADLINE_ERROR;
-    if(!until||until>UINT64_MAX/24){
+    if(!until||until==UINT64_MAX){
         taskENTER_CRITICAL();s->failed=1;taskEXIT_CRITICAL();
         return SUNSTONE_DEADLINE_ERROR;
     }
@@ -176,17 +176,20 @@ int sunstone_deadline_wait_until(uint64_t until)
     if(s->sequence==UINT64_MAX){
         s->failed=1;taskEXIT_CRITICAL();return SUNSTONE_DEADLINE_ERROR;
     }
+    const uint64_t now=sunstone_deadline_now_us();
+    const uint64_t key=until>now?sunstone_deadline_counter(until):UINT64_MAX;
+    if(!key){
+        s->failed=1;taskEXIT_CRITICAL();return SUNSTONE_DEADLINE_ERROR;
+    }
     ++s->sequence;s->last_deadline=until;s->woken_us=0;
     const unsigned index=s->own_index?s->own_index-1:sunstone_deadline_notify_index();
     s->index=index;
-    uint64_t now=sunstone_deadline_now_us();
     if(now>=until){
         /* A matured hold still creates an observation certificate. There is
          * no hardware alarm, and real progress must follow the caller's check. */
         s->woken_us=now;taskEXIT_CRITICAL();return SUNSTONE_DEADLINE_EXPIRED;
     }
     atomic_store_explicit(&s->deadline,until,memory_order_release);
-    const uint64_t key=sunstone_deadline_counter(until);
     /* CPU0's path publishes inside the critical section that arms the slot, so it takes the shared kernel lock once.
      * The critical section keeps the task on its CPU while this decides. */
     const bool own=ss_kernel_own_deadlines&&key!=UINT64_MAX&&ss_kernel_own_deadlines();

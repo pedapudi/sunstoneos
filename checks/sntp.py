@@ -23,7 +23,7 @@ import harness
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['network/sntp.c', 'network/sntp.h', 'runtime/wallclock.c', 'include/wallclock.h', 'include/sunstone_time.h',
-                'checks/sntp.c', 'checks/sntp.py']
+                'include/a733_counter_time.h', 'checks/sntp.c', 'checks/sntp.py']
 GATE_RUNS = [['--output', '{output}']]
 MUTANTS = {
     'offset sign': ('network/sntp.c', '.offset = ((t2 - t1) + (t3 - t4)) / 2', '.offset = ((t1 - t2) + (t4 - t3)) / 2'),
