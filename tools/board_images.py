@@ -856,7 +856,9 @@ def prepare(args, info, live, out, *, dma_binding=None):
         # a file of the bundle. Only its extent is known here, so the preservation list can cover it.
         wifi = load('runner_wifi_credential', ROOT/'tools/wifi-credential.py')
         plan['credential'] = {'address': wifi.RECORD_ADDRESS, 'bytes': wifi.RECORD_BYTES}
-    plan['cpu_grant_raises'] = cpu_grant_raises(admitted['extents'].get(records.CPU_GRANT))
+    # A fixed-format (non-generic) session has no daemon-decoded grant: None makes the runner restore the rails
+    # (board.py rail_restore_choice), the same as a grant record it cannot read.
+    plan['cpu_grant_raises'] = cpu_grant_raises(admitted['extents'].get(records.CPU_GRANT)) if admitted else None
     plan['preserve_regions'] = preservation_regions(plan)
     validate_uploads(plan)
     return plan
