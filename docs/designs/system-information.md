@@ -75,11 +75,14 @@ removes the name, marks the record dead, and releases the writer's reference aft
 Open readers keep the observation storage alive until close. A racing read can return its preceding complete sample
 or report retirement. A reader cannot retain an owner's TCB, socket, driver pointer or application buffer.
 
-A shell view retains a reader for each object in its selected classes, in creation order. It reserves its array
-outside the directory lock and takes all references together under the lock. Each subsequent scan checks the
-creation and removal counters. If both are unchanged, it reads the same objects without entering the directory.
-A change rebuilds the list. A failed allocation preserves the previous references and reports the failure.
-Each view releases its own references on replacement or close. [Registry implementation](../../runtime/obs.c)
+The periodic shell reader groups its retained objects by the command's class order. Within each class it
+keeps creation order. An unfiltered inventory keeps global creation order. The reader allocates the array
+outside the directory lock and takes the references under the lock.
+Each scan checks the creation and removal counters. When both are unchanged, it visits each row once and
+reads the immutable field schema through its existing reference. Applications receive their own schema copy.
+A membership change rebuilds the array. A failed allocation preserves the previous references, and an
+interrupted scan preserves the last complete rate baseline. Closing a view releases its references.
+[Registry](../../runtime/obs.c) · [Shell reader](../../apps/os/obs-view.c)
 
 Task registration copies the name before scheduling. The scheduler keeps its slot storage for the whole boot.
 A task reader checks admission and incarnation, loads the slot's atomic execution state, effective priority and
@@ -117,10 +120,12 @@ interrupt counts, outer interrupt time and task inventory. A task that can run o
 whole-task CPU percentage. Its observed core 0 ticks remain available. The radio timeline samples core 0
 with a private cursor. The benchmark IRQ recorder retains its diagnostic bins.
 The comparison build sets `SUNSTONE_SYSINFO_NO_RT_TASK_TIME=OFF` to measure the cost of charging every core.
-Both builds exceed the 1 µs wake allowance. With RT task timing disabled, cores 1, 5, 6 and 7
-exceed it without a reader, and cores 2, 5, 6 and 7 exceed it with `top` sampling every 10 ms.
-Core 5 has the largest increases over its three-run base maximum (5.417 µs with no reader, 9.250 µs
-with `top`). Both operating conditions remain outside real-time qualification. [Matched board runs](../evidence/sysinfo-latency.jsonl)
+Full task timing exceeds the 1 µs wake allowance. With RT task timing disabled, the final interleaved
+comparison has one no-reader miss. Core 1 increases by 1.583 µs across the three runs, within its
+2.917 µs base spread. With `top` scanning every 10 ms, cores 2, 5 and 7 exceed the allowance. Core 2
+increases by 1.167 µs against a 1.625 µs spread. Core 5 increases by 6.750 µs against 2.875 µs,
+and core 7 by 1.917 µs against 0.958 µs. Both conditions remain outside real-time qualification.
+[Interleaved A733 runs](../evidence/sysinfo-latency.jsonl)
 
 [Scheduler](../../kernel/scheduler/freertos.c) · [Accounting](../../runtime/obs-account.c) · [Radio cursor](../../apps/os/core_load.c)
 
@@ -152,7 +157,7 @@ shared lock, atomic fetch-add or interprocessor interrupt. [Scheduler selection]
 
 The table gives the additional instructions executed on cores 1–7 in the linked A733 comparison image
 with the shipping IRQ writer and task timing on core 0 only. Its ELF SHA-256 is
-`4cac1123fe7a04637d0c5dde3155e933605830e7e30fd19f25782c45f699c9a9`. A switch tests the core number
+`38ee34334b3b9019c51fc22d136774bc65dae2fe5f8d2642ac450a7272b8fd20`. A switch tests the core number
 at switch-out and at dispatch. An outer IRQ reads the virtual counter twice, once on each edge. Arm orders
 reads of this counter on the same core. Each changed payload word gets a release store. A reader that sees
 a new word synchronizes through its acquire fence and detects the writer's odd sequence or a later
@@ -168,7 +173,9 @@ publication. The final even release publishes all the fields together. [Counter 
 
 An outer IRQ writes one core line and one IRQ line. A nested IRQ increments the count in its IRQ line.
 The wrapper saves registers in a 48-byte frame spanning one or two stack lines. A routed SPI also reads
-two lookup lines. [Scheduler guards](../../kernel/scheduler/freertos.c) · [IRQ route lookup](../../platform/a733-smp-cached/irq_table.c)
+two lookup lines. Core 0 charges a non-idle task switch under the port's existing IRQ exclusion. With
+argument setup, its two accounting hooks execute 72 instructions, estimated at 99 warm A55 cycles.
+[Scheduler guards](../../kernel/scheduler/freertos.c) · [IRQ route lookup](../../platform/a733-smp-cached/irq_table.c)
 
 LLVM 21 `llvm-mca` models the executed instructions on each core type using
 `--iterations=1 --noalias=false --call-latency=1`. The IRQ figures include the wrapper, the call and return,
@@ -294,13 +301,13 @@ scan a live stack or open a device.
 
 ## Qualification
 
-The returning A733 SSH session exercises the registry, streams, card script and raw REPL. Its script performs
+The returning A733 SSH session at `68cb6a38d` exercises the registry, streams, card script and raw REPL. Its script performs
 6,207 garbage collections while the host verifies 196,608 echoed bytes over Wi-Fi in 500 ms. The session
 recovers its starting free memory, closes the card and returns to FEL with the rails restored.
 [SSH run and card capture](../evidence/system-information.jsonl)
 
-The scheduler fixture measures the cost of
-accounting and of a running reader with the same workload, placement and clock points in each condition.
+The scheduler fixture measures accounting and the active reader at `8b6e2ce12` against main
+`b8af0e94b`, with the same workload, placement and clock points in each condition.
 
 | Capability | Host check | Physical check |
 | --- | --- | --- |
@@ -310,7 +317,10 @@ accounting and of a running reader with the same workload, placement and clock p
 | 4. Streams, log, navigation and device/network commands | Drive shell and exec with OpenSSH. Exercise wrap, stalled windows, early pipe exit, a lost/oversized log record, disconnect and storage refusal. Compare a card command to the file API. Test DNS/ICMP completion, timeout and cancellation and the supervisor reboot request in a model. | Attach after boot, observe an early marker, follow a later event, read a known file through a pipe, inspect USB/clock/rail/link state, resolve a test name and receive the echo reply from the fixture peer. Check redirected bytes on an authorized data partition when the storage grant permits. |
 | 5. Embedded MicroPython | Run the port with a host channel and files. Compare typed fields with the C reader, force GC with live register/stack roots, interrupt a compute loop, and check cold restart, missing raw APIs and raw-REPL transfer. Record the target link delta. | Execute a known card script that reads the same stable registry object as the shell, force GC during radio traffic, interrupt it, then attach through the host `mpremote` bridge. Check service progress, deadlines, heap return and script output. |
 
-The scheduler comparison uses **three runs per condition**.
+The scheduler comparison alternates the base and candidate three times with the reader idle, then repeats
+the same sequence with the candidate reader active. Each condition uses the controls measured beside it.
+The comparison tool accepts the three controls for the active reader through `--top-base`.
+[Comparison tool](../../apps/latency/compare-sysinfo.py)
 For each core 1 through 7 separately, take the maximum busy-phase wake across those runs, including the first wake
 after the load step. The candidate must stay at or below that core's base maximum plus 1 µs. Report core 0 too.
 If active reading misses, withhold that operating condition from qualification. The SSH fixture counts completed
