@@ -87,7 +87,6 @@ static int texture_kick(void *ctx,uint32_t off,uint32_t value)
         configASSERT(word((void *)(base()+l.geometry+PVR_RENDER_TEXTURE_VERTEX_BYTES),2)==0);
         uint32_t ppp=(uint32_t)word((void *)(base()+8192+0xf108),4);
         if(graphics.draw==3) {
-            configASSERT(graphics.requirements.table_pages==27 && graphics.vm.tables.page_count==27);
             configASSERT(((ppp>>17)&7)==(frame==1?1:3) && ((ppp>>21)&1)==(frame==2) && ((ppp>>24)&7)==(frame==2));
             configASSERT(word((void *)(base()+8192+0xf114),4)==(frame==1?2304u:2560u));
             configASSERT(word(graphics.submission.image.fragment+144,8)==PVR_RENDER_DEPTH_ADDRESS);
@@ -175,7 +174,12 @@ static void texture_client(void *unused)
     configASSERT(r.result==PVR_GPU_SERVICE_OK);
     for(unsigned i=0;i<14000;++i) {vTaskDelay(1);r=request(PVR_GPU_SERVICE_STATUS,0);
         configASSERT(r.result==PVR_GPU_SERVICE_OK);if(r.phase==PVR_GPU_SERVICE_READY)break;}
-    configASSERT(r.phase==PVR_GPU_SERVICE_READY && graphics.requirements.table_pages==(graphics.draw==3?27u:17u));
+    configASSERT(r.phase==PVR_GPU_SERVICE_READY);
+    size_t n=0;
+    while(n<sizeof(graphics.maps)/sizeof(graphics.maps[0]) && graphics.maps[n].bytes)++n;
+    struct pvr_gpu_vm_requirements required;
+    configASSERT(pvr_gpu_vm_require(graphics.maps,n,&required) &&
+        required.table_pages==graphics.vm.tables.page_count && required.table_bytes==graphics.vm.tables.bytes);
     uint64_t ticket;struct pvr_render_texture_layout l;configASSERT(pvr_render_texture_layout_profile(frame_width,frame_height,graphics.draw,&l));
     for(unsigned frame=1;frame<=2;++frame) {
         unsigned count=(gpu_render_case>=3)?4:65536,vertex_bytes=count*24;
