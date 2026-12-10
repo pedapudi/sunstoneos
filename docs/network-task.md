@@ -113,7 +113,9 @@ datagram records. The reassembler groups fragments by IP addresses, protocol
 and identification, then checks for gaps between queued ranges. A datagram
 finishes when those ranges cover the payload through the final fragment.
 The task schedules the next expiration while fragments are held, so it
-releases incomplete datagrams even if traffic stops.
+releases incomplete datagrams even if traffic stops. If the allocator
+refuses an incoming packet, the task may reclaim the oldest incomplete
+datagram and retry once. It preserves any assembly the packet belongs to.
 [RFC 791 §3.2](https://www.rfc-editor.org/rfc/rfc791#section-3.2),
 [RFC 815](https://www.rfc-editor.org/rfc/rfc815).
 

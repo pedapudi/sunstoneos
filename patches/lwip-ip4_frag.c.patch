@@ -64,7 +64,7 @@
        LWIP_DEBUGF(IP_REASS_DEBUG, ("ip_reass_tmr: timer dec %"U16_F"\n", (u16_t)r->timer));
        prev = r;
        r = r->next;
-@@ -146,25 +134,41 @@
+@@ -146,25 +134,61 @@
        /* get the next pointer before freeing */
        r = r->next;
        /* free the helper struct and all enqueued pbufs */
@@ -111,6 +111,26 @@
 +  return ticks;
 +}
 +
++/* The list is newest first. If timers tie, keep the latter candidate. */
++int
++sunstone_reass_reclaim(const struct ip_hdr *incoming)
++{
++  struct ip_reassdata *oldest = NULL, *oldest_prev = NULL, *prev = NULL;
++  for (struct ip_reassdata *r = reassdatagrams; r; r = r->next) {
++    if ((!incoming || !(IP_ADDRESSES_AND_ID_MATCH(&r->iphdr, incoming))) &&
++        (!oldest || r->timer <= oldest->timer)) {
++      oldest = r;
++      oldest_prev = prev;
++    }
++    prev = r;
++  }
++  if (!oldest) {
++    return 0;
++  }
++  ip_reass_free_complete_datagram(oldest, oldest_prev, 0);
++  return 1;
++}
++
 +void
 +sunstone_reass_clear(void)
 +{
@@ -125,7 +145,7 @@
    struct pbuf *p;
    struct ip_reass_helper *iprh;
  
-@@ -175,7 +179,7 @@
+@@ -175,7 +199,7 @@
  
    MIB2_STATS_INC(mib2.ipreasmfails);
  #if LWIP_ICMP
@@ -134,7 +154,7 @@
      iprh = (struct ip_reass_helper *)ipr->p->payload;
      if (iprh->start == 0) {
        /* The first fragment was received, send ICMP time exceeded. */
-@@ -185,9 +189,6 @@
+@@ -185,9 +209,6 @@
        /* Then, copy the original header into it. */
        SMEMCPY(p->payload, &ipr->iphdr, IP_HLEN);
        icmp_time_exceeded(p, ICMP_TE_FRAG);
@@ -144,7 +164,7 @@
        pbuf_free(p);
      }
    }
-@@ -202,102 +203,24 @@
+@@ -202,102 +223,24 @@
      pcur = p;
      /* get the next pointer before freeing */
      p = iprh->next_pbuf;
@@ -254,7 +274,7 @@
    }
    memset(ipr, 0, sizeof(struct ip_reassdata));
    ipr->timer = IP_REASS_MAXAGE;
-@@ -508,7 +431,7 @@
+@@ -508,7 +451,7 @@
    struct ip_hdr *fraghdr;
    struct ip_reassdata *ipr;
    struct ip_reass_helper *iprh;
@@ -263,7 +283,7 @@
    u8_t hlen;
    int valid;
    int is_last;
-@@ -533,22 +456,9 @@
+@@ -533,22 +476,9 @@
    }
    len = (u16_t)(len - hlen);
  
@@ -289,7 +309,7 @@
    }
  
    /* Look for the datagram the fragment belongs to in the current datagram queue,
-@@ -567,7 +477,7 @@
+@@ -567,7 +497,7 @@
  
    if (ipr == NULL) {
      /* Enqueue a new datagram into the datagram queue */
@@ -298,7 +318,7 @@
      /* Bail if unable to enqueue */
      if (ipr == NULL) {
        goto nullreturn;
-@@ -586,15 +496,23 @@
+@@ -586,15 +516,23 @@
    /* At this point, we have either created a new entry or pointing
     * to an existing one */
  
@@ -329,7 +349,7 @@
    /* find the right place to insert this pbuf */
    /* @todo: trim pbufs if fragments are overlapping */
    valid = ip_reass_chain_frag_into_datagram_and_validate(ipr, p, is_last);
-@@ -603,10 +521,6 @@
+@@ -603,10 +541,6 @@
    }
    /* if we come here, the pbuf has been enqueued */
  
@@ -340,7 +360,7 @@
    if (is_last) {
      u16_t datagram_len = (u16_t)(offset + len);
      ipr->datagram_len = datagram_len;
-@@ -640,14 +554,31 @@
+@@ -640,14 +574,31 @@
  
      p = ipr->p;
  
@@ -380,7 +400,7 @@
      }
  
      /* find the previous entry in the linked list */
-@@ -664,18 +595,12 @@
+@@ -664,18 +615,12 @@
      /* release the sources allocate for the fragment queue entry */
      ip_reass_dequeue_datagram(ipr, ipr_prev);
  

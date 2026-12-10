@@ -295,8 +295,21 @@ void net_lwip_input(struct net *n, const uint8_t *frame, size_t len)
 {
     catch_up(n->now);
     struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)len, PBUF_RAM);
-    if (!p)
-        return;
+    if (!p) {
+        const size_t ethernet_header = 14;
+        struct ip_hdr incoming;
+        const struct ip_hdr *fragment = NULL;
+        if (len >= ethernet_header + IP_HLEN && frame[12] == 8 && frame[13] == 0) {
+            memcpy(&incoming, frame + ethernet_header, IP_HLEN);
+            if (lwip_ntohs(IPH_OFFSET(&incoming)) & (IP_MF | IP_OFFMASK))
+                fragment = &incoming;
+        }
+        if (!sunstone_reass_reclaim(fragment))
+            return;
+        p = pbuf_alloc(PBUF_RAW, (u16_t)len, PBUF_RAM);
+        if (!p)
+            return;
+    }
     pbuf_take(p, frame, (u16_t)len);
     if (g_netif.input(p, &g_netif) != ERR_OK)
         pbuf_free(p);

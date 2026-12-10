@@ -3,10 +3,12 @@
 
 #include "lwip/ip_addr.h"
 #include "lwip/pbuf.h"
+#include "lwip/prot/ip4.h"
 
 uint16_t sunstone_ip4_next_id(void);
 void sunstone_reass_advance(unsigned ticks);
 unsigned sunstone_reass_next_ticks(void);
+int sunstone_reass_reclaim(const struct ip_hdr *incoming);
 void sunstone_reass_clear(void);
 
 uint64_t sunstone_dns_now_us(void);

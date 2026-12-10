@@ -688,6 +688,23 @@ static void test_udp_reassembly(void)
 
     ip_frame(f, &len, GW, ADDR, 17, 0x2000, packet, 8);
     net_rx(net, f, len, expiration + 1);
+    ip_frame(f, &len, GW, ADDR, 17, 0x2001, packet + 8, 8);
+    net_rx(net, f, len, expiration + 1);
+    CHECK(memory.bytes > baseline);
+    memory.limit = memory.bytes;
+    /* A nonfragment packet can reclaim an old incomplete datagram. */
+    memset(f, 0, sizeof f);
+    memcpy(f, mac, 6), memcpy(f + 6, gw_mac, 6), wr16(f + 12, 0x0806);
+    wr16(f + 14, 1), wr16(f + 16, 0x0800), f[18] = 6, f[19] = 4, wr16(f + 20, 1);
+    memcpy(f + 22, gw_mac, 6), wr32(f + 28, GW), wr32(f + 38, ADDR);
+    net_rx(net, f, sizeof f, expiration + 2);
+    memory.limit = SIZE_MAX;
+    net_pass(net, expiration + 2);
+    CHECK(nframes == 1 && rd16(frames[0] + 20) == 2 && memory.bytes == baseline);
+    nframes = 0;
+
+    ip_frame(f, &len, GW, ADDR, 17, 0x2000, packet, 8);
+    net_rx(net, f, len, expiration + 3);
     CHECK(memory.bytes > baseline);
     net_destroy(net);
     CHECK(memory.bytes == 0);
