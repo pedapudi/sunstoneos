@@ -262,14 +262,6 @@ static void host_timeout_capture(struct a733_radio_platform *p,uint64_t seen)
     for(unsigned i=0;i<7u;++i)if(p->ops.read(p->cookie,SDC+off[i],to[i])!=1)return;
     c->state|=16384u;
 }
-static int host_time_checked(struct a733_radio_platform *p,uint64_t *out);
-static int host_time(void *cookie,uint64_t *out)
-{
-    A733_PROFILE_BEGIN(clock);
-    const int ok=host_time_checked(cookie,out);
-    A733_PROFILE_END(A733_PROFILE_HOST_TIME,clock);
-    return ok;
-}
 static int host_time_checked(struct a733_radio_platform *p,uint64_t *out)
 {
     if(p->fault||p->ops.current(p->cookie)!=1)return 0;
@@ -285,6 +277,13 @@ static int host_time_checked(struct a733_radio_platform *p,uint64_t *out)
         sunxi_sdio_stop(&p->host,SUNXI_SDIO_TIMEOUT);fail(p);return 0;
     }
     p->host_checked=1;*out=p->last_now;return 1;
+}
+static int host_time(void *cookie,uint64_t *out)
+{
+    A733_PROFILE_BEGIN(clock);
+    const int ok=host_time_checked(cookie,out);
+    A733_PROFILE_END(A733_PROFILE_HOST_TIME,clock);
+    return ok;
 }
 /* Inside one controller call (sunxi_sdio_poll, sunxi_sdio_ack_irq, sunxi_sdio_event_prepare), whose entry read the
  * time through host_time and so checked the owner task and the deadline, SDC1's own registers are accessed plainly, as

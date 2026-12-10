@@ -5,6 +5,7 @@
 #include "a733_radio_events.h"
 #include "sunxi_smhc.h"
 #include "a733_range.h"
+#include "a733_radio_profile.h" /* the production functions' profile marks, which compile to nothing here */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
