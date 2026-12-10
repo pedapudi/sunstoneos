@@ -9,6 +9,7 @@
 #include "task.h"
 #include "app_large.h"
 #include "app_region.h"
+#include "owner-memory.h"
 #include "../board/application.h"
 #include "../board/session.h"
 #include "os.h"
@@ -697,7 +698,8 @@ const struct os_large_device *os_large_device(void)
     descriptors = (volatile struct sunxi_mmc_dma_descriptor *)extent.cpu;
     descriptor_slots = extent.bytes / sizeof *descriptors;
     buffer_bytes = (size_t)sunxi_mmc_dma_blocks(descriptor_slots) * SUNXI_MMC_BLOCK_BYTES;
-    buffers = aligned_alloc(64, SD_BUFFER_COUNT * buffer_bytes);
+    buffers = os_owner_memory_below(SD_BUFFER_COUNT * buffer_bytes, 64, OS_MEMORY_CACHED,
+                                    UINT64_C(1) << 34);
     if (!buffers) {
         if (device_memory_release(pool, descriptor_lease) == 1) descriptor_lease = (struct device_memory_lease){0};
         return DIAGP(3, 1);
@@ -824,7 +826,6 @@ void os_large_device_close(void)
         return;
     }
     descriptor_lease=(struct device_memory_lease){0};opened=0;
-    free(buffers);
     buffers = NULL;
     os_sd_pf_closed = (uint8_t)(8u | platform.pf_found);
 #ifndef OS_SD_WRITE
