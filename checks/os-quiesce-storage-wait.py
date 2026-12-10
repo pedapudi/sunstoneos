@@ -9,8 +9,9 @@ sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('owner_check',ROOT/'checks/os-quiesce-storage.py')
 owner_check=importlib.util.module_from_spec(spec);spec.loader.exec_module(owner_check)
-CHECK_INPUTS=['apps/os/large_sd.c','apps/os/cpu-return.h','drivers/storage/storage_wait.c', 'drivers/storage/sunxi_mmc.c',
-              'include/storage_wait.h','checks/os-quiesce-storage-wait.c','checks/os-quiesce-storage-lock.c',
+CHECK_INPUTS=['apps/os/large_sd.c','apps/os/cpu-return.h','apps/os/sd_hw.h','drivers/storage/storage_wait.c',
+              'drivers/storage/sunxi_mmc.c','include/storage_wait.h','include/sunxi_mmc.h',
+              'checks/os-quiesce-storage-wait.c','checks/os-quiesce-storage-lock.c',
               'drivers/storage/a733_mmc_platform_native.c','platform/a733/shared_locks.c','checks/platform-lock-step.py']
 
 def main():
@@ -19,7 +20,8 @@ def main():
     source=(ROOT/'apps/os/large_sd.c').read_text()
     helpers='\n'.join(owner_check.function(source,n) for n in ['sd_deadline','sd_attempt_deadline','read_attempt_us','sd_time_left','sd_admission','sd_pause','recover_blocking'])
     helpers+='\n'+owner_check.function((ROOT/'drivers/storage/sunxi_mmc.c').read_text(),'sunxi_mmc_au_sectors')
-    helpers+='\nstruct drive { enum a733_mmc_platform_result r; int (*poll)(void); };\n'
+    drive=source.index('struct drive {')
+    helpers+='\n'+source[drive:source.index('};',drive)+2]+'\n'
     helpers+='static volatile enum sunxi_mmc_wait last_hint;\nstatic _Atomic uint64_t recheck_count,sleep_us,sleep_count;\n'
     helpers+='\n'.join(owner_check.function(source,n) for n in ['dr_poll','recheck_for','dr_hint','dr_now','dr_sleep','dr_live','drive_platform','sd_poll','async_poll','hw_wait_async','hw_write_piece','hw_allocation_unit'])
     start=source.index('/* Restore the clock, the pins and the rail when the last region has loaded. */')

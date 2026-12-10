@@ -21,7 +21,7 @@ static struct {struct {atomic_uint pmic_ready;} shared;} providers;
 static struct a733_mmc_platform platform;
 static struct a733_mmc_platform_config config={.deadline_us=5000000,.lifetime_deadline_us=60000000};
 static struct sunxi_mmc_result result;
-static struct sunxi_mmc_card card;
+static struct sunxi_mmc_card card={.card_hz=25000000,.bus_width=4};
 static unsigned blocks_in_flight;
 static int async_value;
 static uint64_t last_sector;
@@ -35,6 +35,8 @@ static uint64_t os_sd_write_pieces,os_sd_write_sectors,os_sd_mode[5],busy_total;
 static uint64_t first_fault_detail, saved_where;
 static unsigned first_fault_piece, first_fault_idst, saved_aux, restarts;
 static uint64_t clock_us, closing;
+static uint64_t write_allowances[3];
+static unsigned write_progress_calls;
 static int requested, scenario, starts, polls, takes, recoveries, close_calls, retained, released, sleeps;
 static int opened=1;
 static unsigned reopened;
@@ -52,6 +54,12 @@ static int in_region(const uint8_t *p,size_t n){(void)p;(void)n;return 1;}
 static int write_fail(unsigned s,enum a733_mmc_platform_result r,uint64_t b,uint32_t n)
 {(void)s;(void)r;(void)b;(void)n;return 0;}
 static int recover_fail(unsigned s,enum a733_mmc_platform_result r){(void)s;(void)r;return 0;}
+void os_sd_write_progress(uint64_t allowance_us)
+{
+    if(scenario!=0)return;
+    assert(write_progress_calls<sizeof write_allowances/sizeof *write_allowances);
+    write_allowances[write_progress_calls++]=allowance_us;
+}
 static void record_mode(void){}
 static void irq_suspend(void){}
 static int irq_resume(void){return 1;}
@@ -77,7 +85,16 @@ enum a733_mmc_platform_result a733_mmc_platform_read(struct a733_mmc_platform *p
 }
 enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p)
 {
-    (void)p;assert(!closing||clock_us<closing);++polls;
+    assert(p==&platform && (!closing||clock_us<closing));++polls;
+    if(scenario==0){
+        if(polls==1){
+            p->core.result.transferred_bytes=SUNXI_MMC_BLOCK_BYTES/2;
+            return A733_MMC_PENDING;
+        }
+        p->core.result.transferred_bytes=SUNXI_MMC_BLOCK_BYTES;
+        p->core.result.submitted=SUNXI_MMC_BLOCK_BYTES;
+        return A733_MMC_COMPLETE;
+    }
     if(scenario==14)return clock_us>=150000u?A733_MMC_COMPLETE:A733_MMC_PENDING;
     if(scenario==15){
         if(!recoveries)return clock_us>=90000u?A733_MMC_ERROR:A733_MMC_PENDING;
@@ -90,7 +107,7 @@ enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p
     if(scenario==11){requested=1;closing=1000;clock_us+=200;return A733_MMC_PENDING;}
     if(scenario==3){requested=1;closing=1000;return A733_MMC_ERROR;}
     if(scenario==5)return A733_MMC_COMPLETE;
-    return polls>1&&scenario==0?A733_MMC_COMPLETE:A733_MMC_PENDING;
+    return A733_MMC_PENDING;
 }
 enum a733_mmc_platform_result a733_mmc_platform_take(struct a733_mmc_platform *p,struct sunxi_mmc_result *r,uint64_t d)
 {
@@ -130,7 +147,6 @@ int main(int argc,char **argv)
     if(scenario>=14){
         /* The owner receives no interrupt. A timer must collect the large
          * read after the one-sector budget, including one actual restart. */
-        card.card_hz=25000000; card.bus_width=4;
         blocks_in_flight=last_count=2040;
         last_dma=payload;
         if(scenario==16)config.lifetime_deadline_us=150000u;
@@ -151,7 +167,13 @@ int main(int argc,char **argv)
     else {
         uint32_t unit=0;
         int r=scenario==4?hw_allocation_unit(&unit):hw_write_piece(1,1,payload);
-        if(scenario==0)assert(r==1&&starts==1&&takes==1);
+        if(scenario==0){
+            assert(r==1&&starts==1&&takes==1);
+            assert(write_progress_calls==3);
+            assert(write_allowances[0]==OS_SD_BOUND_WRITE_US);
+            assert(write_allowances[1]==OS_SD_WRITE_PROGRESS_US);
+            assert(write_allowances[2]==OS_SD_WRITE_STOP_US+OS_SD_PAUSE_US);
+        }
         else assert(!r);
         if(scenario==2||scenario==8)assert(!starts&&!polls);
         else assert(starts==1);
