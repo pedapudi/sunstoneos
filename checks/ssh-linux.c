@@ -207,10 +207,22 @@ static uint64_t service(struct client *k)
     }
 }
 
+/* hold: discards its input until it ends (status 0) or an interrupt (130). Its stop hook logs the channel's end while
+ * it runs, as the OS's application commands free their run there (apps/os/ssh.c app_stop). */
+static int hold(struct ssh_cmd *cmd)
+{
+    uint8_t sink[4096];
+    while (ssh_cmd_readable(cmd)) (void)ssh_cmd_read(cmd, sink, sizeof sink);
+    if (ssh_cmd_interrupted(cmd)) return 130;
+    return ssh_cmd_input_ended(cmd) ? 0 : SSH_CMD_MORE;
+}
+static void hold_stop(struct ssh_cmd *cmd) { (void)cmd; fprintf(stderr, "ssh: hold stopped\n"); }
+static const struct ssh_command commands[] = { { "hold", "discard input until it ends", hold, NULL, hold_stop } };
+
 int main(int argc, char **argv)
 {
     const char *port_file = NULL;
-    struct ssh_config config = { 0 };
+    struct ssh_config config = { .commands = commands, .command_count = 1 };
     for (int i = 1; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "--port-file")) port_file = argv[i + 1];
         else if (!strcmp(argv[i], "--authorized-keys")) keys_path = argv[i + 1];

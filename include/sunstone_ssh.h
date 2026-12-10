@@ -8,6 +8,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* An application command (docs/designs/ssh.md, "Application commands run on the application's cores"): a client runs
+ * it by name, by exec or from the shell, and a task of the application takes each run with ss_ssh_accept. The name
+ * replaces a built-in command of the same name. The service copies the name and help line during ss_ssh_serve. */
+struct ss_ssh_command {
+    const char *name;
+    const char *help;                   /* one line for the shell's help command */
+};
+
 struct ss_ssh {
     uint16_t port;                      /* 0: 22 */
     /* The public keys that may log in, in OpenSSH's authorized_keys format; only ssh-ed25519 lines without options
@@ -20,6 +28,8 @@ struct ss_ssh {
      * public key (32 bytes), integers little-endian (tools/ssh_board.py). The datagram is not authenticated: the host
      * key in it serves a host's known_hosts only as far as the network is trusted. */
     uint16_t announce;
+    const struct ss_ssh_command *commands;
+    size_t command_count;
 };
 #define SS_SSH_ANNOUNCE_MAGIC "sunstone-ssh"
 #define SS_SSH_ANNOUNCE_BYTES (sizeof(SS_SSH_ANNOUNCE_MAGIC) - 1u + 8u + 2u + 32u)
@@ -27,5 +37,39 @@ struct ss_ssh {
 /* 1 when the service has taken the configuration; it listens once the radio's network is up and serves until the
  * session ends. 0 when the image lacks the service, the call repeats, or the arguments are refused. */
 int ss_ssh_serve(const struct ss_ssh *config);
+
+/* One run of an application command. Its bytes move on two rings in the memory the accepting task gives: the input
+ * ring holds what the client sent and the command has not read, the output ring what the command wrote and the client
+ * has not taken. The input ring bounds the input rate to input_bytes per round trip, beside the channel's own window
+ * (struct ssh_config channel_window); the output ring lets the command write while the cipher and the client's window
+ * catch up. */
+struct ss_ssh_run;
+/* The memory a run needs: its shared indices (one 128-byte page header) and its two rings. */
+#define SS_SSH_RUN_BYTES(input_bytes, output_bytes) (128u + (uint64_t)(input_bytes) + (uint64_t)(output_bytes))
+/* Waits until until_us (sunstone_deadline_now_us) for the next run of one of the application's commands. memory, at
+ * least SS_SSH_RUN_BYTES(input_bytes, output_bytes) bytes, 64-byte aligned, readable and writable (ss_memory_acquire),
+ * belongs to the run until ss_ssh_exit returns. Returns the run with the index of its command in struct ss_ssh
+ * commands and its words (argv[0] the command's name; they stay valid until ss_ssh_exit returns), or NULL at until_us,
+ * for refused arguments, or when no server serves. Several tasks may accept; each run goes to one. */
+struct ss_ssh_run *ss_ssh_accept(void *memory, uint32_t input_bytes, uint32_t output_bytes, uint64_t until_us,
+                                 unsigned *command, int *argc, const char *const **argv);
+/* Copies up to n bytes of input; 0 when none waits (see ss_ssh_state for its end). */
+size_t ss_ssh_read(struct ss_ssh_run *run, void *data, size_t n);
+/* Copies up to n bytes of output into the output ring; returns the bytes taken, 0 when the ring is full or the run is
+ * gone. On a terminal each line feed reaches the client as CR LF. */
+size_t ss_ssh_write(struct ss_ssh_run *run, const void *data, size_t n);
+#define SS_SSH_INPUT 1u                 /* wait: input to read, or the input's end */
+#define SS_SSH_ROOM 2u                  /* wait: room in the output ring */
+/* Waits until what is there, until the run is interrupted or gone, or until until_us. 1 when it returned for the
+ * run, 0 at until_us. */
+int ss_ssh_wait(struct ss_ssh_run *run, unsigned what, uint64_t until_us);
+#define SS_SSH_INPUT_ENDED 1u           /* the client sent EOF and every input byte was read */
+#define SS_SSH_INTERRUPTED 2u           /* Ctrl-C on a terminal, or the client's INT signal; it stays set */
+#define SS_SSH_GONE 4u                  /* the channel closed or the connection dropped: writes take nothing */
+unsigned ss_ssh_state(const struct ss_ssh_run *run);
+/* Ends the run with status (0 to 255) after the output written so far: returns once that output has left the ring or
+ * the run is gone, and the memory is the application's again. At the grant's finish_by_us it returns without that, and
+ * the memory stays the run's to the session's end. The run must not be used afterwards. */
+void ss_ssh_exit(struct ss_ssh_run *run, int status);
 
 #endif

@@ -6,7 +6,10 @@
 #include "monocypher-ed25519.h"
 
 
-static const char KEX_NAMES[] = "curve25519-sha256,curve25519-sha256@libssh.org";
+/* mlkem768x25519-sha256 (draft-ietf-sshm-mlkem-hybrid-kex) first, OpenSSH 10's default, then X25519 alone for
+ * clients without it. */
+static const char KEX_HYBRID[] = "mlkem768x25519-sha256";
+static const char KEX_NAMES[] = "mlkem768x25519-sha256,curve25519-sha256,curve25519-sha256@libssh.org";
 static const char KEX_STRICT[] = "kex-strict-s-v00@openssh.com";
 static const char KEX_STRICT_CLIENT[] = "kex-strict-c-v00@openssh.com";
 static const char HOSTKEY_NAME[] = "ssh-ed25519";
@@ -222,6 +225,7 @@ void ssh_conn_sent(struct ssh_conn *c, size_t n)
 }
 
 bool ssh_conn_done(const struct ssh_conn *c) { return c->phase == PH_DONE; }
+void ssh_conn_packets(const struct ssh_conn *c, uint32_t *received, uint32_t *sent) { *received = c->rx.seq; *sent = c->tx.seq; }
 unsigned ssh_conn_reason(const struct ssh_conn *c) { return c->reason; }
 
 void ssh_conn_eof(struct ssh_conn *c, uint64_t now_us)
@@ -312,10 +316,13 @@ static bool handle_kexinit(struct ssh_conn *c, const uint8_t *payload, size_t le
         ssh_disconnect(c, SSH_DISCONNECT_KEY_EXCHANGE_FAILED, "no common algorithm");
         return true;
     }
+    negotiate(lists[0], lens[0], KEX_NAMES, &chosen);
+    c->hybrid = !strncmp(chosen, KEX_HYBRID, sizeof KEX_HYBRID - 1) && chosen[sizeof KEX_HYBRID - 1] == ',';
     /* A guessed first key-exchange packet is ignored when the guess differs from the negotiated algorithms
-     * (RFC 4253 7). */
-    if (follows && !(first_name_is(lists[0], lens[0], "curve25519-sha256") ||
-                     first_name_is(lists[0], lens[0], "curve25519-sha256@libssh.org")))
+     * (RFC 4253 7). The two X25519 names are one method. */
+    if (follows && (c->hybrid ? !first_name_is(lists[0], lens[0], KEX_HYBRID)
+                              : !(first_name_is(lists[0], lens[0], "curve25519-sha256") ||
+                                  first_name_is(lists[0], lens[0], "curve25519-sha256@libssh.org"))))
         c->ignore_next = true;
     if (follows && !first_name_is(lists[1], lens[1], HOSTKEY_NAME)) c->ignore_next = true;
     c->kexinit_peer = zalloc(c->server, len);
@@ -327,7 +334,8 @@ static bool handle_kexinit(struct ssh_conn *c, const uint8_t *payload, size_t le
     return true;
 }
 
-/* K is the shared secret as an mpint (RFC 8731 3.1), H the exchange hash. Output n bytes of key for one letter
+/* K is the shared secret as the method encodes it (an mpint for X25519, RFC 8731 3.1; a string for the hybrid), H the
+ * exchange hash. Output n bytes of key for one letter
  * (RFC 4253 7.2): K1 = HASH(K || H || X || session_id), Kn = HASH(K || H || K1 || ... || Kn-1). */
 static void derive(const uint8_t *k, size_t klen, const uint8_t h[32], const uint8_t sid[32], char letter,
                    uint8_t *out, size_t n)
@@ -359,32 +367,57 @@ static void host_key_blob(const struct ssh_server *s, struct ssh_wr *w)
     ssh_put_string(w, s->host_public, 32);
 }
 
-/* False when no entropy is ready; the packet is processed again later. */
+/* False when no entropy is ready; the packet is processed again later. The X25519 method (RFC 8731) and the hybrid
+ * (draft-ietf-sshm-mlkem-hybrid-kex) share the message numbers and the reply's layout. In the hybrid, the client's
+ * value is its ML-KEM-768 encapsulation key followed by its X25519 public key; the server's is the ciphertext followed by
+ * its X25519 public key; K is SHA-256 of the ML-KEM shared secret followed by the X25519 one, encoded as a string. */
 static bool handle_ecdh_init(struct ssh_conn *c, const uint8_t *payload, size_t len)
 {
     struct ssh_rd r = { payload + 1, len - 1, false };
     size_t qlen;
     const uint8_t *q_c = ssh_get_string(&r, &qlen);
-    if (r.bad || qlen != 32 || !c->kexinit_received || c->reply_sent) {
-        ssh_disconnect(c, SSH_DISCONNECT_PROTOCOL_ERROR, "unexpected or malformed ECDH_INIT");
+    const size_t kem = c->hybrid ? SSH_MLKEM768_PUBLIC : 0, kem_out = c->hybrid ? SSH_MLKEM768_CIPHERTEXT : 0;
+    if (r.bad || qlen != kem + 32 || !c->kexinit_received || c->reply_sent) {
+        ssh_disconnect(c, SSH_DISCONNECT_PROTOCOL_ERROR, "unexpected or malformed key exchange init");
         return true;
     }
     struct ssh_server *s = c->server;
     if (!reseed(s)) return false;
-    uint8_t secret[32], q_s[32], shared[32], h[32];
+    uint8_t secret[32], q_s[SSH_MLKEM768_CIPHERTEXT + 32], shared[64], h[32];
     static const uint8_t zero[32];
+    if (c->hybrid) {
+        uint8_t random[32];
+        ssh_rng_bytes(&s->rng, random, sizeof random);
+        const bool valid = ssh_mlkem768_encapsulate(q_c, random, q_s, shared);
+        crypto_wipe(random, sizeof random);
+        if (!valid) {
+            ssh_disconnect(c, SSH_DISCONNECT_KEY_EXCHANGE_FAILED, "invalid ML-KEM-768 public key");
+            return true;
+        }
+    }
+    uint8_t *x25519 = shared + (c->hybrid ? 32 : 0);   /* the hybrid hashes ML-KEM's secret, then this one */
     ssh_rng_bytes(&s->rng, secret, 32);
-    crypto_x25519_public_key(q_s, secret);
-    crypto_x25519(shared, secret, q_c);
+    crypto_x25519_public_key(q_s + kem_out, secret);
+    crypto_x25519(x25519, secret, q_c + kem);
     crypto_wipe(secret, sizeof secret);
-    if (!crypto_verify32(shared, zero)) {   /* RFC 8731 3: a low-order point gives zero; refuse it. */
+    if (!crypto_verify32(x25519, zero)) {
+        /* RFC 8731 3: a low-order point gives zero; refuse it. */
+        crypto_wipe(shared, sizeof shared);
         ssh_disconnect(c, SSH_DISCONNECT_KEY_EXCHANGE_FAILED, "X25519 result is zero");
         return true;
     }
     uint8_t kbuf[40];
     struct ssh_wr kw = { kbuf, 0, sizeof kbuf, false };
-    ssh_put_mpint(&kw, shared, 32);
+    if (c->hybrid) {
+        uint8_t k[32];
+        storage_digest_bytes(shared, 64, k);
+        ssh_put_string(&kw, k, 32);
+        crypto_wipe(k, sizeof k);
+    } else {
+        ssh_put_mpint(&kw, shared, 32);
+    }
     crypto_wipe(shared, sizeof shared);
+    const size_t qslen = kem_out + 32;
 
     uint8_t keyblob[64];
     struct ssh_wr bw = { keyblob, 0, sizeof keyblob, false };
@@ -397,19 +430,19 @@ static bool handle_ecdh_init(struct ssh_conn *c, const uint8_t *payload, size_t 
     ssh_sha256_string(&d, c->kexinit_peer, c->kexinit_peer_len);
     ssh_sha256_string(&d, c->kexinit_ours, c->kexinit_ours_len);
     storage_digest_add(&d, keyblob, bw.n);
-    ssh_sha256_string(&d, q_c, 32);
-    ssh_sha256_string(&d, q_s, 32);
+    ssh_sha256_string(&d, q_c, qlen);
+    ssh_sha256_string(&d, q_s, qslen);
     storage_digest_add(&d, kbuf, kw.n);
     storage_digest_end(&d, h);
     if (!c->first_kex_done) memcpy(c->session_id, h, 32);
 
     uint8_t sig[64];
     crypto_ed25519_sign(sig, s->host_secret, h, 32);
-    uint8_t b[256];
+    uint8_t b[256 + SSH_MLKEM768_CIPHERTEXT];
     struct ssh_wr w = { b, 0, sizeof b, false };
     ssh_put_u8(&w, SSH_MSG_KEX_ECDH_REPLY);
     ssh_put_bytes(&w, keyblob, bw.n);
-    ssh_put_string(&w, q_s, 32);
+    ssh_put_string(&w, q_s, qslen);
     ssh_put_u32(&w, 4 + sizeof HOSTKEY_NAME - 1 + 4 + 64);
     ssh_put_cstring(&w, HOSTKEY_NAME);
     ssh_put_string(&w, sig, 64);

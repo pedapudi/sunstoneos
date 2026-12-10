@@ -6,6 +6,8 @@ UndefinedBehaviorSanitizer, runs the primitives' known-answer tests, then serves
 (checks/ssh-linux.c) and drives it with the host's OpenSSH client:
 
 - a shell session through a terminal: help, quoting, line editing, Ctrl-C of a running command, exit with a status;
+- the key exchange: mlkem768x25519-sha256 negotiated with OpenSSH's defaults, curve25519-sha256 with a client that
+  offers only it, and the engine's ML-KEM-768 encapsulation decapsulated by OpenSSL;
 - exec requests: output, an unknown command's status 127, and 16 MiB through `cat` compared byte for byte;
 - a client-initiated key re-exchange every MiB (RekeyLimit) during 16 MiB;
 - SFTP with OpenSSH's sftp and scp: directories, upload and download of 20 MB, rename, removal, replacing an existing
@@ -36,8 +38,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--monocypher', '{cache}/sources/monocypher-4.0.2', '--output', '{output}']]
 ENGINE = ['network/ssh/ssh_drbg.c', 'network/ssh/ssh_transport.c', 'network/ssh/ssh_auth.c', 'network/ssh/ssh_channel.c',
           'network/ssh/ssh_commands.c', 'network/ssh/ssh_crypto.c', 'network/ssh/ssh_sftp.c',
-          'drivers/storage/storage_digest.c']
-CHECK_INPUTS = ['network/ssh', 'drivers/storage/storage_digest.c', 'include/a733_storage_digest.h',
+          'network/ssh/ssh_mlkem.c', 'drivers/storage/storage_digest.c']
+CHECK_INPUTS = ['network/ssh', 'third_party/libcrux-mlkem768', 'drivers/storage/storage_digest.c', 'include/a733_storage_digest.h',
                 'checks/ssh-linux.c', 'checks/ssh-kat.c']
 SANITIZER_ENV = {**harness.SANITIZER_ENV, 'ASAN_OPTIONS': 'detect_leaks=1'}
 
@@ -53,10 +55,12 @@ def check(name, ok, detail=''):
 def build(out, monocypher):
     src = monocypher / 'src'
     flags = ['-std=c11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror', '-g', '-O1', *harness.SANITIZE,
-             f'-I{ROOT / "network/ssh"}', f'-I{ROOT / "include"}', f'-I{src}', f'-I{src / "optional"}']
+             f'-I{ROOT / "network/ssh"}', f'-I{ROOT / "include"}', f'-I{ROOT / "third_party/libcrux-mlkem768"}',
+             f'-I{src}', f'-I{src / "optional"}']
     lib = [str(src / 'monocypher.c'), str(src / 'optional/monocypher-ed25519.c')]
     for name, main, sources in [('ssh-kat', 'checks/ssh-kat.c', ['network/ssh/ssh_crypto.c',
                                                                     'network/ssh/ssh_drbg.c',
+                                                                    'network/ssh/ssh_mlkem.c',
                                                                     'drivers/storage/storage_digest.c']),
                                 ('ssh-linux', 'checks/ssh-linux.c', ENGINE)]:
         subprocess.run([str(harness.CLANG), *flags, str(ROOT / main), *[str(ROOT / s) for s in sources], *lib,
@@ -249,6 +253,39 @@ class Tamper:
                 pass
 
 
+def mlkem_against_openssl(out):
+    """The engine's ML-KEM-768 encapsulation, decapsulated by OpenSSL (an independent FIPS 203 implementation): the
+    shared secrets agree for fresh keys, and an encapsulation key with a coefficient at or above q is refused."""
+    listed = subprocess.run(['openssl', 'list', '-kem-algorithms'], capture_output=True, text=True).stdout
+    if 'ML-KEM-768' not in listed:
+        check('OpenSSL offers ML-KEM-768 for the cross-check', False, 'OpenSSL 3.5 or later is needed')
+        return
+    agreed = 0
+    for i in range(4):
+        key, ek, rnd, enc, ct, ss = (out / f'mlkem-{i}.{x}' for x in ('pem', 'ek', 'rnd', 'enc', 'ct', 'ss'))
+        subprocess.run(['openssl', 'genpkey', '-algorithm', 'ML-KEM-768', '-out', str(key)], check=True)
+        spki = subprocess.run(['openssl', 'pkey', '-in', str(key), '-pubout', '-outform', 'DER'], check=True,
+                              capture_output=True).stdout
+        ek.write_bytes(spki[-1184:])    # the SubjectPublicKeyInfo ends with the raw encapsulation key
+        rnd.write_bytes(os.urandom(32))
+        r = subprocess.run([str(out / 'ssh-kat'), '--mlkem', str(ek), str(rnd), str(enc)],
+                           env={**os.environ, **SANITIZER_ENV})
+        if r.returncode:
+            break
+        data = enc.read_bytes()
+        ct.write_bytes(data[:1088])
+        subprocess.run(['openssl', 'pkeyutl', '-decap', '-inkey', str(key), '-in', str(ct), '-secret', str(ss)],
+                       check=True, capture_output=True)
+        agreed += ss.read_bytes() == data[1088:]
+    check('ML-KEM-768 encapsulation agrees with OpenSSL decapsulation for 4 keys', agreed == 4, f'{agreed} of 4')
+    bad = bytearray((out / 'mlkem-0.ek').read_bytes())
+    bad[0], bad[1] = 0xff, bad[1] | 0x0f    # the first 12-bit coefficient becomes 4095, above q = 3329
+    (out / 'mlkem-bad.ek').write_bytes(bytes(bad))
+    r = subprocess.run([str(out / 'ssh-kat'), '--mlkem', str(out / 'mlkem-bad.ek'), str(out / 'mlkem-0.rnd'),
+                        str(out / 'mlkem-bad.enc')], env={**os.environ, **SANITIZER_ENV})
+    check('an encapsulation key with a coefficient above q is refused', r.returncode == 2, str(r.returncode))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
@@ -265,6 +302,7 @@ def main():
     kat = subprocess.run([str(out / 'ssh-kat')], capture_output=True, text=True, env={**os.environ, **SANITIZER_ENV})
     print(kat.stdout, end='')
     check('known-answer tests', kat.returncode == 0)
+    mlkem_against_openssl(out)
 
     keys = {}
     for name in ('owner', 'stranger'):
@@ -288,8 +326,12 @@ def main():
     server = Server(out, 'server', authorized, '--sftp-root', str(root))
     try:
         owner = ssh_args(out, keys['owner'], server.port)
-        r = run([*owner, 'echo', 'one', 'two'])
+        r = run([*owner[:-1], '-v', owner[-1], 'echo', 'one', 'two'])
         check('exec writes the output', r.returncode == 0 and r.stdout == b'one two\n', repr(r))
+        check("OpenSSH's default client negotiates mlkem768x25519-sha256",
+              b'kex: algorithm: mlkem768x25519-sha256' in r.stderr)
+        r = run([*owner[:-1], '-o', 'KexAlgorithms=curve25519-sha256', owner[-1], 'echo', 'x25519'])
+        check('a client offering X25519 alone still logs in', r.returncode == 0 and r.stdout == b'x25519\n', repr(r))
         r = run([*owner, 'no-such-command'])
         check('an unknown command exits 127 with a message on standard error',
               r.returncode == 127 and b'no-such-command: unknown command' in r.stderr, repr(r))
@@ -303,6 +345,15 @@ def main():
         r = run([*owner[:-1], '-o', 'RekeyLimit=1M', owner[-1], 'cat'], data)
         check('16 MiB with a key re-exchange every MiB arrive intact', r.returncode == 0 and
               hashlib.sha256(r.stdout).digest() == hashlib.sha256(data).digest(), f'status {r.returncode}')
+        proc = subprocess.Popen([*owner, 'hold'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        proc.stdin.write(b'x' * 4096)
+        proc.stdin.flush()
+        time.sleep(1)
+        proc.kill()
+        proc.wait(10)
+        r = run([*owner, 'hold'], b'y' * 4096)
+        check('a command whose input ends exits 0', r.returncode == 0, repr(r.returncode))
         shell_session(out, keys['owner'], server.port)
         sftp_tests(out, keys['owner'], server.port, root)
 
@@ -324,6 +375,8 @@ def main():
         log = server.stop()
     check('the altered packet failed authentication', 'disconnect 5: packet authentication failed' in log)
     check('the line with options was reported', 'a line with options grants nothing' in log)
+    check("a running command's stop hook runs once when its connection drops", log.count('hold stopped') == 1,
+          str(log.count('hold stopped')))
     check('no sanitizer report', 'ERROR: AddressSanitizer' not in log and 'runtime error' not in log)
 
     grace = Server(out, 'grace', authorized, '--grace-ms', '1000')

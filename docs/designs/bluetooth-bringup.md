@@ -1,10 +1,9 @@
 # Bluetooth bring-up on the AIC8800D80
 
-Status: **stages 1 and 2 board-qualified** (reset and identification, run
+Status: **stages 1 to 3 board-qualified** (reset and identification, run
 `1796889884602105660-0be27cca`; inquiry and passive LE scan, run
-`1796890370817918806-f8e67c4c`). Stage 3 (one LE connection to this host's
-adapter and one GATT read) is implemented and host-checked; its board run
-follows.
+`1796890370817918806-f8e67c4c`; one LE connection to this host's adapter and
+one GATT read, run `1796904924722117037-595a496e`).
 
 This document is for driver developers and the board coordinator. It states how
 the Orange Pi Zero 3W reaches the Bluetooth controller of its AIC8800D80 module,
@@ -151,6 +150,9 @@ After identification the service sets the event mask and reads the LE buffers
 state with `ss_bluetooth_status()`. The controller's own BD_ADDR is reported
 only as present or absent, and no peer address is reported.
 
+The application calls named in this section and the next are the bring-up's;
+[bluetooth-le-api.md](bluetooth-le-api.md) replaces them.
+
 Discovery runs on the same owner. `ss_bluetooth_scan()` starts either a BR/EDR
 inquiry or a passive LE scan, and the application takes each response with
 `ss_bluetooth_report()`: kind, address type, LE event type, RSSI, address and,
@@ -284,3 +286,35 @@ Linux's `HCI_LE_CONN_TIMEOUT` of 20 s and each ATT transaction 30 s, both inside
 the application's grant, so a stall fails the run cleanly at the grant's end.
 Budget: ready about 16.8 s into the session, the scan to about 27.1 s, the link
 done by about 29 s, a launch phase of about 16 s against stage 2's 25.48 s.
+
+Result (run `1796904924722117037-595a496e`): the launch phase took 15.77 s. The
+scan heard the peer 10 times. The link connected 67 ms after the request, at a
+50 ms interval with latency 0. Find By Type Value took 120 ms and Read By Type
+100 ms, about two intervals each, and the value matched. Disconnection Complete
+came 49 ms after the request with reason 0x16, and no frame was dropped. Two
+predictions missed. The link ended with a 3000 ms supervision timeout instead
+of the 420 ms requested, and the run's records cannot say which side set it:
+the status kept only the link's last parameters, with no count of LE Connection
+Update Complete events. The records do narrow it. No L2CAP signalling arrived,
+so the peer's host did not ask. A peer's link-layer request (Core 5.4 Vol 6
+Part B 5.1.7.2) for a timeout other than the 420 ms this host gave must reach
+the host, and with the LE Remote Connection Parameter Request event masked, as
+it is by default, the central's link layer must reject it. A conforming
+controller therefore either set 3000 ms in Connection Complete itself or
+started an update of its own. The status now also keeps the parameters that
+LE Connection Complete reported and the number of successful updates, which
+the next run decodes as `at_connection` and `updates`. The peer
+tool's count record is missing: its process ended before writing it, and both
+of its exit paths wrote the record when tested afterwards.
+
+The scan also settles the repeated reports of stage 2. It heard 108 reports
+from 20 advertisers (92 ADV_IND and 16 ADV_NONCONN_IND), and no advertiser was
+reported under two event types. A filter keyed on the event type would not
+repeat an advertiser that keeps one type, so the controller's duplicate filter
+forgets addresses: its table holds fewer than the 20 advertisers heard.
+The host therefore filters duplicates itself for a scan that asks for it
+(`ss_bluetooth_scan_unique`, `drivers/bluetooth/bt_unique.c`): a table that the
+application supplies holds each delivered advertiser's address and address
+type, and a report whose pair is already in it is dropped and counted.
+bluetooth-check scans that way, so its next run reports each advertiser once
+and counts the controller's repeats as `repeats_dropped`.
