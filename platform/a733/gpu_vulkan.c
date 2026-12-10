@@ -133,7 +133,9 @@ static void answer(int status)
 }
 static int lost(void)
 {
-    atomic_store(&vk.lost, 1);
+    /* A CPU wait may be between its last predicate reply and arming its
+     * notification. Include loss in that same generation counter. */
+    if (!atomic_exchange(&vk.lost, 1)) changed();
     if (atomic_load(&vk.rpc) == RPC_ACTIVE || a733_vk_staged()) answer(SS_GPU_VK_LOST);
     return -1;
 }
@@ -314,8 +316,8 @@ static int run_job(uint64_t now)
     const uint32_t done = j->has_fragment ? j->frag.done.value : j->partial.done.value;
     const uint32_t f = __atomic_load_n(t->timeline_cpu[1], __ATOMIC_ACQUIRE);
     const uint32_t g = __atomic_load_n(t->timeline_cpu[0], __ATOMIC_ACQUIRE);
-    if (f > done || f < j->partial.done.value - 1 || g > j->geom.done.value || g < j->geom.done.value - 1)
-        return lost();
+    if (f > (j->kicked_tail ? done : j->partial.done.value) || f < j->partial.done.value - 1 ||
+        g > j->geom.done.value || g < j->geom.done.value - 1) return lost();
     if (f != done) {
         if (now >= j->deadline) return lost();
         if (!j->geometry_reached && g == j->geom.done.value) {
@@ -653,6 +655,7 @@ int ss_gpu_vk_wait(const struct ss_gpu_vk_request *q, uint64_t absolute_timeout_
         if (sunstone_deadline_now_us() >= end) return SS_GPU_VK_TIMEOUT;
         struct pvr_gpu_service *s = vk.r->service;
         const uint64_t seq = pvr_gpu_service_event_sequence(s);
+        if (atomic_load(&vk.lost)) return SS_GPU_VK_LOST;
         if (vk.predicate_generation != atomic_load_explicit(&vk.progress, memory_order_acquire)) continue;
         if (pvr_gpu_service_wait_event(s, seq, end) == SUNSTONE_DEADLINE_ERROR) return SS_GPU_VK_LOST;
     }
