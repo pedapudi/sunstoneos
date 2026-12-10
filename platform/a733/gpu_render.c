@@ -117,7 +117,7 @@ static void finish(struct a733_gpu_render *r, unsigned result, unsigned detail, 
     r->line = line;
     r->result.frame = r->frame;
     r->result.grow_requests = r->grow_requests; r->result.grown_pages = r->grown_pages;
-    r->result.resets = r->resets; r->result.reset_value = r->reset_value;
+    r->result.resets = r->resets; r->result.reset_value = r->reset_value; r->resets = 0;
     /* A refusal leaves the device in service; only a fault ends replays. */
     atomic_store_explicit(&r->state, result == GPU_QUEUE_FAULT ? A733_GPU_RENDER_FAILED : A733_GPU_RENDER_DONE,
                           memory_order_release);
@@ -193,7 +193,7 @@ int a733_gpu_render_begin(struct a733_gpu_render *r, const struct pvr_gpu_servic
         atomic_store_explicit(&r->state, A733_GPU_RENDER_IDLE, memory_order_release);
         return 0;
     }
-    r->waiting = 0; r->resets = 0; r->reset_flags = 0; r->reset_value = 0;
+    r->waiting = 0;
     atomic_store_explicit(&r->interrupts, 0, memory_order_relaxed); r->deadline = deadline; r->epoch = r->service->epoch;
     r->result = (struct gpu_render_result){0};
     r->begun = counter();
@@ -225,7 +225,10 @@ int a733_gpu_render_begin(struct a733_gpu_render *r, const struct pvr_gpu_servic
 int a733_gpu_render_event(struct a733_gpu_render *r, const unsigned char command[PVR_CCB_COMMAND_BYTES])
 {
     struct pvr_gpu_event e;
-    if (r != instance || !a733_gpu_render_active(r) || !r->target ||
+    /* The target's objects live in the firmware from its first kick to its
+     * release, between requests too; the next request's first step answers
+     * a growth request that arrives between them. */
+    if (r != instance || !r->target ||
         pvr_gpu_event_decode(command, PVR_CCB_COMMAND_BYTES, &e) != PVR_GPU_EVENT_DECODE_OK) return 0;
     if (e.kind == PVR_GPU_EVENT_RESET) {
         /* Reason, engine and job, or the low word of the faulting address
