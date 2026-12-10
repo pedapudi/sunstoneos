@@ -16,7 +16,7 @@
 #include "a733_gic_priority.h"
 #include "sunstone_control.h"
 #include "control_ring.h"
-#if defined(SUNSTONE_LATENCY) && ( configSS_PARTITIONED_SCHEDULER == 1 )
+#if defined(SUNSTONE_LATENCY)
 #include "sunstone_latency.h"
 #endif
 
@@ -495,7 +495,7 @@ unsigned ulSunstoneControlQuiescent(void)
 #if ( INCLUDE_eTaskGetState == 1 )
 static unsigned task_frame_suspended(TaskHandle_t task)
 {
-#if defined(SUNSTONE_LATENCY) && ( configSS_PARTITIONED_SCHEDULER == 1 )
+#if defined(SUNSTONE_LATENCY)
     return ss_latency_task_suspended(task);
 #else
     return eTaskGetState(task) == eSuspended;
@@ -619,7 +619,6 @@ unsigned ulSunstoneControlWorst(unsigned core, unsigned rank, struct ss_control_
     return 1;
 }
 /* Present only in a fork image built with SUNSTONE_OWNER_COUNTERS; the weak copy keeps other images linking. */
-__attribute__((weak)) uint64_t ulSunstonePhase(unsigned cpu, unsigned phase, unsigned field) { (void)cpu; (void)phase; (void)field; return 0; }
 __attribute__((weak)) uint64_t ulSunstoneOwnerCounters(unsigned cpu, unsigned which) { (void)cpu; (void)which; return 0; }
 /* Interrupts of a control core that ended a wfi: count, longest and count over 5 us, and the histogram. */
 unsigned ulSunstoneControlWfi(unsigned core, uint64_t *count, uint64_t *max_ticks, uint64_t *over5, const uint32_t **bins)

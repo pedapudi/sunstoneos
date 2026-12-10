@@ -29,3 +29,9 @@ if(SUNSTONE_GPU_FIRMWARE)
   set_target_properties(gpu-irq-model PROPERTIES SUFFIX ".elf"
     LINK_DEPENDS "${gpu_service_linker};${gpu_linker_inputs}")
 endif()
+# The SMP port runs the partitioned kernel only (cmake/scheduler-partitioned.cmake).
+foreach(target IN ITEMS gpu-irq-model)
+  if(TARGET ${target})
+    sunstone_scheduler_partitioned_bind(${target} "${smp_build}")
+  endif()
+endforeach()

@@ -17,9 +17,7 @@ extern void _start(void);
 extern volatile uint8_t ucPrimaryCoreInitDoneFlag;
 extern volatile uint8_t ucSecondaryCoresReadyFlags[];
 extern void FreeRTOS_SGI_Handler(void);
-#if configSS_PARTITIONED_SCHEDULER
 extern void ss_kernel_timebase(uint64_t epoch, uint64_t period);
-#endif
 /* With local timers, PPI 30 on cores 1-7 is each core's own scheduler timer
  * (kernel/scheduler/freertos.c). */
 #if configSS_LOCAL_TIMERS
@@ -201,10 +199,8 @@ void platform_tick_setup(void) {
     tick_interval = frequency() / configTICK_RATE_HZ;
     const uint64_t epoch = counter();
     next_tick = epoch; platform_tick_ack();
-#if configSS_PARTITIONED_SCHEDULER
     /* Tick n of kernel time begins at epoch + n periods. */
     ss_kernel_timebase(epoch, tick_interval);
-#endif
     uint64_t enable = 1;
     __asm__ volatile("msr cntp_ctl_el0, %0\n isb" :: "r"(enable) : "memory");
 }
@@ -274,55 +270,50 @@ uint32_t qemu_smp_timer_irqs[configNUMBER_OF_CORES], qemu_smp_deadline_irqs, qem
 #define IRQ_COUNT(counter) ((void)0)
 #endif
 void vApplicationIRQHandler(uint64_t interrupt) {
+    const unsigned c = core();
 #ifdef SS_WAKE
-    {
-        unsigned c = core();
-        if (c && ss_wake_period) {
-            if (interrupt == WAKE_IRQ && wake_armed[c]) {
-                uint64_t now = counter();
-                wake_next[c] += ss_wake_period;
-                if (wake_next[c] <= now) wake_next[c] = now + ss_wake_period / 2;
-                uint64_t on = ss_wake_stop ? 0 : 1;
-                __asm__ volatile("msr cntp_cval_el0, %0\n msr cntp_ctl_el0, %1\n isb" :: "r"(wake_next[c]), "r"(on) : "memory");
-                if (!ss_wake_stop) ss_wake_isr(c);
-                return;
-            }
-            if (!wake_armed[c]) wake_arm();
+    if (c && ss_wake_period) {
+        if (interrupt == WAKE_IRQ && wake_armed[c]) {
+            uint64_t now = counter();
+            wake_next[c] += ss_wake_period;
+            if (wake_next[c] <= now) wake_next[c] = now + ss_wake_period / 2;
+            uint64_t on = ss_wake_stop ? 0 : 1;
+            __asm__ volatile("msr cntp_cval_el0, %0\n msr cntp_ctl_el0, %1\n isb" :: "r"(wake_next[c]), "r"(on) : "memory");
+            if (!ss_wake_stop) ss_wake_isr(c);
+            return;
         }
+        if (!wake_armed[c]) wake_arm();
     }
 #endif
 #ifdef SS_STORM
-    {
-        unsigned c = core();
-        if (interrupt == STORM_IRQ && storm_armed[c]) {
-            uint64_t now = counter();
-            storm_next[c] += storm_period;
-            if (storm_next[c] <= now) storm_next[c] = now + storm_period / 2;
-            __asm__ volatile("msr cntv_cval_el0, %0\n isb" :: "r"(storm_next[c]) : "memory");
-            ++ss_storm_count[c];
-            return;
-        }
-        if (!storm_armed[c]) storm_arm();
+    if (interrupt == STORM_IRQ && storm_armed[c]) {
+        uint64_t now = counter();
+        storm_next[c] += storm_period;
+        if (storm_next[c] <= now) storm_next[c] = now + storm_period / 2;
+        __asm__ volatile("msr cntv_cval_el0, %0\n isb" :: "r"(storm_next[c]) : "memory");
+        ++ss_storm_count[c];
+        return;
     }
+    if (!storm_armed[c]) storm_arm();
 #endif
 #if configSS_LOCAL_TIMERS
-    if (interrupt == TIMER_IRQ && core()) { IRQ_COUNT(qemu_smp_timer_irqs[core()]); ss_kernel_local_timer_irq(); }
+    if (interrupt == TIMER_IRQ && c) { IRQ_COUNT(qemu_smp_timer_irqs[c]); ss_kernel_local_timer_irq(); }
     else
 #endif
-    if (interrupt == TIMER_IRQ) { IRQ_COUNT(qemu_smp_timer_irqs[core()]); FreeRTOS_Tick_Handler(); }
+    if (interrupt == TIMER_IRQ) { IRQ_COUNT(qemu_smp_timer_irqs[c]); FreeRTOS_Tick_Handler(); }
 #ifdef SUNSTONE_TASK_DEADLINES
-    else if (interrupt == DEADLINE_IRQ && !core()) { IRQ_COUNT(qemu_smp_deadline_irqs); sunstone_deadline_irq(); }
+    else if (interrupt == DEADLINE_IRQ && !c) { IRQ_COUNT(qemu_smp_deadline_irqs); sunstone_deadline_irq(); }
 #elif defined(SUNSTONE_LATENCY_NPU)
-    else if (interrupt == DEADLINE_IRQ && !core()) latency_npu_model_irq();
+    else if (interrupt == DEADLINE_IRQ && !c) latency_npu_model_irq();
 #endif
     else if (interrupt <= 3) { /* SGI 0 and the band SGIs (kernel/scheduler/bands.h) */
-        IRQ_COUNT(qemu_smp_sgi_irqs[core()]);
+        IRQ_COUNT(qemu_smp_sgi_irqs[c]);
 #if configSS_BAND_SGIS
-        __atomic_fetch_add(&qemu_smp_sgis[core()][interrupt], 1, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&qemu_smp_sgis[c][interrupt], 1, __ATOMIC_RELAXED);
 #endif
         FreeRTOS_SGI_Handler();
 #ifdef SUNSTONE_TASK_DEADLINES
-        if (!core()) sunstone_deadline_rearm();
+        if (!c) sunstone_deadline_rearm();
 #endif
     }
     else if (interrupt < 1020) platform_panic("unexpected interrupt", interrupt);

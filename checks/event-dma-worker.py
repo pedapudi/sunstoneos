@@ -102,6 +102,7 @@ static int xQueueSend(unsigned q,const void *in,unsigned ticks){
  (void)in;assert(!ticks);if(selected==9){assert(q==2);++replies;return 1;}
  assert(selected>=7&&service.retirement_senders==1);return 0;
 }
+static int scheduler_running(void){return 1;}
 static struct dma_service_client *caller(struct dma_service *s,unsigned *slot){assert(s==&service);*slot=0;return &s->clients[0];}
 static void xTaskNotifyGive(unsigned task){assert(task==service.worker);++publisher_wakes;}
 static int execute(struct dma_service *s,const struct dma_service_message *m,unsigned *period)
