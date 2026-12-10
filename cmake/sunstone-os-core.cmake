@@ -24,6 +24,11 @@ option(SUNSTONE_A733_OS_GPU_RECOVERY_TEST
   "Withhold one completion until the ordinary job deadline in a qualification image" OFF)
 set(SUNSTONE_A733_OS_GPU_BISECT "" CACHE STRING
   "GPU diagnostic limit: constructor, firmware, jobs:N or layer:K")
+# The render path beside the compute queue (include/gpu_render.h): two firmware pages and the replay code.
+option(SUNSTONE_GPU_RENDER "Link the GPU render path into the OS image" OFF)
+if(SUNSTONE_GPU_RENDER AND NOT SUNSTONE_A733_OS_GPU)
+  message(FATAL_ERROR "SUNSTONE_GPU_RENDER requires SUNSTONE_A733_OS_GPU")
+endif()
 option(SUNSTONE_GPU_FAST_TIMING "Capture optional GPU IRQ-entry counter timestamps" OFF)
 option(SUNSTONE_NPU_WAKE_TIMING "Capture the NPU interrupt entry and producer resume counters in the EL0 ring" OFF)
 option(SUNSTONE_ACCEL_PLL_WATCH "Read PLL_NPU around every PLL_GPU0 write and at the next NPU completion" OFF)
@@ -359,6 +364,9 @@ if(SUNSTONE_A733_OS_GPU)
     drivers/gpu/pvr_mips.c drivers/gpu/pvr_fw_state.c drivers/gpu/pvr_ccb.c drivers/gpu/pvr_gpu_start.c
     drivers/gpu/pvr_gpu_control.c drivers/gpu/pvr_gpu_stop.c drivers/gpu/pvr_free_list.c
     drivers/gpu/pvr_gpu_events.c)
+  if(SUNSTONE_GPU_RENDER)
+    list(APPEND os_added platform/a733/gpu_render.c drivers/gpu/pvr_replay.c)
+  endif()
   # The GPU service's performance-mode hooks, which the OS performance service drives.
   list(APPEND os_added drivers/gpu/a733_gpu_performance.c drivers/gpu/pvr_gpu_clock.c)
   if(SUNSTONE_ACCEL_NSI_COUNTERS)
@@ -648,6 +656,9 @@ if(SUNSTONE_A733_OS_GPU)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_GPU=1 ${os_gpu_bisect_definitions})
   if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST)
     target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_GPU_RECOVERY_TEST=1)
+  endif()
+  if(SUNSTONE_GPU_RENDER)
+    target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_GPU_RENDER=1)
   endif()
   set_source_files_properties("${os_root}/drivers/gpu/a733_gpu_platform_native.c" TARGET_DIRECTORY sunstone-a733-os-core
     PROPERTIES COMPILE_OPTIONS "-iquote${os_root}/platform/a733")
