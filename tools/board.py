@@ -2027,7 +2027,7 @@ def require_daemon_code(queue_root):
     daemon = Path(running['root'])
     if daemon.resolve() == ROOT.resolve():
         return
-    # The revision the daemon started from, not the checkout's HEAD now: bringup advances while a daemon keeps running.
+    # The revision the daemon started from, not the checkout's HEAD now: main advances while a daemon keeps running.
     revision = running.get('started_revision') or ''
     require(revision, 'daemon.json names no started_revision; restart the daemon')
     differing = []

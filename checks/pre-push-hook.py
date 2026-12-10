@@ -82,13 +82,13 @@ def git(cwd, *args, check=True, stdin=None):
 class Repo:
     def __init__(self, base):
         self.origin, self.work = base / 'origin.git', base / 'work'
-        git(base, 'init', '-q', '--bare', '-b', 'bringup', str(self.origin))
-        git(base, 'init', '-q', '-b', 'bringup', str(self.work))
+        git(base, 'init', '-q', '--bare', '-b', 'main', str(self.origin))
+        git(base, 'init', '-q', '-b', 'main', str(self.work))
         git(self.work, 'remote', 'add', 'origin', str(self.origin))
         git(self.work, 'config', 'core.hooksPath', str(HOOKS))
         self.write('README.md', 'base\n')
         self.commit('Add the base')
-        self.push('bringup')
+        self.push('main')
         self.branches = 0
 
     def write(self, name, text):
@@ -103,7 +103,7 @@ class Repo:
     def branch(self):
         self.branches += 1
         name = f'case-{self.branches}'
-        git(self.work, 'checkout', '-q', '-b', name, 'bringup')
+        git(self.work, 'checkout', '-q', '-b', name, 'main')
         return name
 
     def push(self, branch):
