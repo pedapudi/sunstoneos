@@ -219,6 +219,7 @@ int sunstone_deadline_task_wait_until(uint64_t until)
     struct sunstone_deadline_slot *s=own(&self);
     if(s)return wait_recorded(s,until);
     if(!self||!until||until>UINT64_MAX/24)return SUNSTONE_DEADLINE_ERROR;
+    if(sunstone_deadline_now_us()>=until)return SUNSTONE_DEADLINE_EXPIRED;
     const unsigned index=sunstone_deadline_notify_index();
     const int outcome=precise_take(index,sunstone_deadline_counter(until));
     if(outcome)return outcome==2?SUNSTONE_DEADLINE_EXPIRED:SUNSTONE_DEADLINE_NOTIFIED;
