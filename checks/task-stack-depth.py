@@ -46,6 +46,7 @@ unsigned entry(unsigned n)
 }
 
 unsigned cycle(unsigned n) { return n ? cycle(n - 1) + sink : sink; }
+unsigned bounded_cycle(unsigned n) { return cycle(n & 3); }
 unsigned dynamic(unsigned n)
 {
     if (!n) return 0;
@@ -128,11 +129,11 @@ def check(args):
     targets = [{'table': 'callbacks', 'offset': offset} for offset in (0, 8)]
     spec = output / 'spec.json'
 
-    def run(name, symbol, transfers=None, error=None, another=None):
+    def run(name, symbol, transfers=None, error=None, another=None, bounded=None):
         roots = {'task': symbol}
         if another:
             roots['another'] = another
-        spec.write_text(json.dumps({'roots': roots, 'indirect': transfers or {}}))
+        spec.write_text(json.dumps({'roots': roots, 'indirect': transfers or {}, 'bounded': bounded or {}}))
         result = output / (name + '.json')
         diagnostic = output / (name + '-diagnostics.json')
         command = [sys.executable, str(ROOT / 'tools/task-stack-depth.py'), image,
@@ -164,6 +165,14 @@ def check(args):
     recursive = run('recursion', 'cycle', error='recursion through cycle+', another='fixed_entry')
     assert 'task.c:' in recursive['task']['errors'][0]
     assert recursive['another']['disassembled_frames']['assembly_frame'] == 48
+    cycle_dump = subprocess.check_output([str(Path(args.clang).with_name('llvm-objdump')), '-d',
+                                          '--disassemble-symbols=cycle', image], text=True)
+    cycle_start = int(re.search(r'^([\da-f]+) <cycle>:', cycle_dump, re.M)[1], 16)
+    cycle_call = int(re.search(r'^\s*([\da-f]+):.*\bbl\b.*<cycle>', cycle_dump, re.M)[1], 16)
+    bounded = {'cycle': {hex(cycle_call - cycle_start): {'target': 'cycle', 'max_active': 3}}}
+    finite = run('bounded-recursion', 'bounded_cycle', bounded=bounded)
+    assert finite['bytes'] == frames['bounded_cycle'] + 4 * frames['cycle']
+    assert [frame[0].split('@', 1)[0] for frame in finite['path']].count('cycle') == 4
     run('unbalanced', 'unbalanced', error='inconsistent SP at control-flow join')
     run('independent-write', 'independent_write', error='unresolved br x8')
     run('dynamic', 'dynamic', error='no stack size')

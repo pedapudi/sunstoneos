@@ -23,6 +23,10 @@ An omitted site still requires a linked target.
 For routines without compiler records the tool walks their instructions and
 requires a consistent, constant stack displacement on each control-flow path.
 An unknown frame, unresolved transfer or recursion prevents writing sizes.
+A proven recursion limit goes in "bounded" at the caller and instruction
+offset, with a "target" and the integer "max_active" count. A zero count
+excludes that edge in the selected workload. All cycles must cross a
+bounded edge. The proof of the bound belongs to the registration or caller.
 Use --diagnostics to identify which task entries need another proof.
 """
 
@@ -31,6 +35,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 import json
+from itertools import product
 from pathlib import Path
 import struct
 
@@ -549,6 +554,54 @@ def components(nodes):
         seen.update(group)
 
 
+def bounded_transfers(image, nodes, spec):
+    limits = {}
+    for caller, sites in spec.get('bounded', {}).items():
+        address = image.target(caller)
+        for offset, site in sites.items():
+            pc = address + int(offset, 0)
+            target = image.target(site['target'])
+            maximum = site['max_active']
+            if type(maximum) is not int or maximum < 0 or (target, pc) not in nodes.get(address, ()):
+                raise StackError(f'{image.site(address, pc)}: invalid bounded transfer to {image.label(target)}')
+            key = (address, target, pc)
+            if key in limits:
+                raise StackError(f'{image.site(address, pc)}: transfer specified twice')
+            limits[key] = maximum
+    return limits
+
+
+def longest_paths(nodes, frames, limits):
+    """Solve cycles along acyclic edges for each proven remaining nesting depth."""
+    best = {}
+    for group in reversed(list(components(nodes))):
+        cuts = sorted(key for key in limits if key[0] in group and key[1] in group)
+        indexes = {key: i for i, key in enumerate(cuts)}
+        regular = {a: [(b, pc) for b, pc in nodes[a] if b in group and (a, b, pc) not in indexes] for a in group}
+        order = postorder(regular, sorted(group))
+        values = {}
+        full = tuple(limits[key] for key in cuts)
+        for remaining in product(*(range(n + 1) for n in full)):
+            for caller in order:
+                most, path = 0, None
+                for target, pc in nodes[caller]:
+                    if target not in group:
+                        size, suffix = best[target]
+                    else:
+                        cut = indexes.get((caller, target, pc))
+                        budget = remaining
+                        if cut is not None:
+                            if remaining[cut] == 0:
+                                continue
+                            budget = remaining[:cut] + (remaining[cut] - 1,) + remaining[cut + 1:]
+                        size, suffix = values[target, budget]
+                    if size > most:
+                        most, path = size, suffix
+                values[caller, remaining] = frames[caller] + most, (caller, path)
+        best.update((a, values[a, full]) for a in group)
+    return best
+
+
 def depths(image, spec):
     resolved = {}
     for function, entries in spec.get('indirect', {}).items():
@@ -562,14 +615,22 @@ def depths(image, spec):
     report = {}
     for name, entry in spec['roots'].items():
         try:
-            roots[name] = image.target(entry)
+            if isinstance(entry, int):
+                if entry not in image.functions:
+                    raise StackError(f'{entry:#x} is not a sized function entry')
+                roots[name] = entry
+            else:
+                roots[name] = image.target(entry)
         except StackError as error:
             report[name] = {'status': 'incomplete', 'errors': [str(error)]}
     nodes, frames, derived, problems = graph(image, roots.values(), resolved)
+    limits = bounded_transfers(image, nodes, spec)
+    nodes = {a: [(b, pc) for b, pc in edges if limits.get((a, b, pc), 1) > 0] for a, edges in nodes.items()}
+    unbounded = {a: [(b, pc) for b, pc in edges if (a, b, pc) not in limits] for a, edges in nodes.items()}
     recursive = {}
-    for group in components(nodes):
+    for group in components(unbounded):
         cycle_sites = [(caller, pc, target) for caller in sorted(group)
-                       for target, pc in nodes[caller] if target in group]
+                       for target, pc in unbounded[caller] if target in group]
         if cycle_sites:
             sites = '\n    '.join(f'{image.site(caller, pc)} -> {image.label(target)}'
                                   for caller, pc, target in cycle_sites)
@@ -577,6 +638,7 @@ def depths(image, spec):
             # All reachable entries for this group can reach all of its edges.
             recursive[first] = f'recursion through {sites}'
 
+    complete = set()
     for name, root in roots.items():
         order = postorder(nodes, (root,))
         errors = [error for address in order for error in problems[address]]
@@ -584,12 +646,19 @@ def depths(image, spec):
         if errors:
             report[name] = {'status': 'incomplete', 'errors': errors}
         else:
-            best = {}
-            for address in order:
-                size, path = max((best[child] for child, _ in nodes[address]), default=(0, []))
-                best[address] = frames[address] + size, [(image.label(address), frames[address]), *path]
-            report[name] = {'status': 'proven', 'bytes': best[root][0], 'path': best[root][1]}
+            report[name] = {'status': 'proven'}
+            complete.update(order)
         report[name]['disassembled_frames'] = {image.label(a): derived[a] for a in order if a in derived}
+    best = longest_paths({a: nodes[a] for a in nodes if a in complete}, frames, limits)
+    for name, root in roots.items():
+        if report[name]['status'] != 'proven':
+            continue
+        size, path = best[root]
+        calls = []
+        while path is not None:
+            address, path = path
+            calls.append([image.label(address), frames[address]])
+        report[name].update(bytes=size, path=calls)
     return report
 
 
