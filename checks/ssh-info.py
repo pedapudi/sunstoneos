@@ -20,7 +20,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     exe = out / 'ssh-info'
     subprocess.run([CLANG, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-g', '-O1', *SANITIZE,
-                    '-Iinclude', '-Inetwork/ssh', '-Iapps/os', 'runtime/obs.c', 'runtime/obs-log.c',
+                    '-Wl,--wrap=realloc', '-Iinclude', '-Inetwork/ssh', '-Iapps/os', 'runtime/obs.c', 'runtime/obs-log.c',
                     'apps/os/obs-view.c', 'apps/os/ssh-info.c', 'checks/ssh-info.c', '-o', exe],
                    cwd=ROOT, check=True, env=environment())
     result = subprocess.run([exe], check=True, capture_output=True, text=True, env=environment())

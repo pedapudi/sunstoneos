@@ -122,18 +122,34 @@ void os_obs_view_use_cursor(struct os_obs_view *v)
 
 void os_obs_view_begin(struct os_obs_view *v)
 {
-    struct observations reuse = v->previous;
-    v->previous = v->current;
-    v->current = reuse;
+    bool retry = v->begun && !v->done;
+    if (v->next_row == inventory_row) {
+        struct observations *into = retry ? &v->current : &v->previous;
+        v->refresh_error = os_obs_inventory_refresh(&v->inventory, v->sel->classes);
+        if (v->refresh_error) return;
+        /* A full scan already knows how many rows it can sample. A filtered
+         * scan uses its last match count and grows only for matching rows. */
+        size_t last_count = retry ? v->previous.len : v->current.len;
+        size_t needed = v->filter ? last_count : v->inventory.count;
+        if (needed > into->capacity) {
+            struct observation *p = grow(into->v, needed, sizeof *p, &into->capacity);
+            if (!p) { v->refresh_error = -ENOMEM; return; }
+            into->v = p;
+        }
+    }
+    /* Retry an interrupted scan in its own buffer, preserving its baseline. */
+    if (!retry) {
+        struct observations reuse = v->previous;
+        v->previous = v->current;
+        v->current = reuse;
+        v->baseline = v->sel->rates && !v->begun;
+    }
     v->current.len = 0;
     v->previous_index = 0;
     v->group = 0;
     v->index = 0;
     v->cursor = (struct ss_obs_cursor){0};
-    if (v->next_row == inventory_row)
-        v->refresh_error = os_obs_inventory_refresh(&v->inventory, v->sel->classes);
     v->scan = (struct os_obs_scan){0};
-    v->baseline = v->sel->rates && !v->begun;
     v->begun = true;
     v->matched = v->sampled = v->done = false;
 }
@@ -384,9 +400,9 @@ int os_obs_view_next(struct os_obs_view *v, const char **line, size_t *bytes)
 {
     *line = NULL;
     *bytes = 0;
+    if (v->refresh_error) return v->refresh_error;
     if (!v->begun) return -EINVAL;
     if (v->done) return 0;
-    if (v->refresh_error) return v->refresh_error;
     const char *group = v->sel->classes ? v->sel->classes[v->group] : NULL;
     int rc = v->next_row(v, group, line, bytes);
     if (rc) return rc;

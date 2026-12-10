@@ -9,6 +9,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Fail only the allocation under test. The production command can retry the
+ * next scan with its last successful baseline. */
+void *__real_realloc(void *,size_t);
+static bool fail_realloc;
+static size_t realloc_calls, last_request;
+void *__wrap_realloc(void *p, size_t n)
+{
+    ++realloc_calls;
+    last_request = n;
+    if (fail_realloc) { fail_realloc = false; return NULL; }
+    return __real_realloc(p,n);
+}
+
 #define COUNT(a) (sizeof(a) / sizeof(*(a)))
 struct ssh_cmd {
     uint64_t state[4], now, wake;
@@ -249,6 +262,60 @@ static void rates(void)
     ss_obs_retire(&cpu); ss_obs_retire(&irq); ss_obs_retire(&task);
 }
 
+static void rate_storage(void)
+{
+    const struct ss_obs_field ticks = {.name="run_ticks", .type=SS_OBS_U64, .kind=SS_OBS_COUNTER};
+    struct ss_obs_writer rows[8] = {0};
+    declare(rows,"task/0",&ticks,1);
+    set(rows,100,&VALUE(10),1);
+    struct os_obs_view *full = os_obs_view_open("top",NULL);
+    assert(full);
+    size_t calls = realloc_calls;
+    os_obs_view_begin(full);
+    assert(realloc_calls == calls + 1);
+    size_t one = last_request;
+    char out[4096]; drain(full,out,sizeof out);
+    assert(!*out);
+    for (size_t i=1; i<COUNT(rows); ++i) {
+        char path[sizeof "task/7"];
+        snprintf(path,sizeof path,"task/%zu",i);
+        declare(&rows[i],path,&ticks,1);
+    }
+    set(rows,200,&VALUE(35),1);
+    fail_realloc = true; os_obs_view_begin(full);
+    const char *line; size_t n;
+    assert(os_obs_view_next(full,&line,&n) == -ENOMEM && !fail_realloc);
+    os_obs_view_begin(full);
+    assert(last_request == COUNT(rows)*one);
+    drain(full,out,sizeof out);
+    assert(strstr(out,"task/0 cpu=25.0%") && strstr(out,"task/7 cpu=unavailable"));
+
+    struct os_obs_view *one_task = os_obs_view_open("top","task/0");
+    assert(one_task);
+    calls = realloc_calls;
+    os_obs_view_begin(one_task);
+    assert(realloc_calls == calls); /* Other tasks need no space in this scan. */
+    drain(one_task,out,sizeof out);
+    set(rows,300,&VALUE(45),1);
+    calls = realloc_calls;
+    os_obs_view_begin(one_task);
+    assert(realloc_calls == calls+1 && last_request == one);
+    drain(one_task,out,sizeof out);
+    assert(strstr(out,"task/0 cpu=10.0%") && !strstr(out,"task/1"));
+    for (size_t i=1; i<COUNT(rows); ++i) ss_obs_retire(&rows[i]);
+    calls = realloc_calls;
+    os_obs_view_begin(full);
+    assert(realloc_calls == calls); /* One row fits in the first baseline's buffer. */
+    /* Stop the scan at its first completed task row. A retry measures from
+     * the completed t=200 sample even though this pass had reached t=300. */
+    do { assert(os_obs_view_next(full,&line,&n)==1); } while (!n);
+    assert(strstr(line,"task/0 cpu=10.0%"));
+    sample(full,out,sizeof out);
+    assert(strstr(out,"task/0 cpu=10.0%") && !strstr(out,"task/1"));
+    os_obs_view_close(one_task); os_obs_view_close(full);
+    ss_obs_retire(rows);
+}
+
 static void until_asleep(struct ssh_cmd *cmd)
 {
     const struct ssh_command *def = command("log");
@@ -294,6 +361,7 @@ int main(void)
 {
     status();
     rates();
+    rate_storage();
     logging();
     puts("PASS registry status, private load samples, partial writes, boot log and follow deadlines");
     return 0;
