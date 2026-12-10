@@ -59,6 +59,11 @@ struct aic8800_netdev {
      * acknowledgements of the frames handed to net_rx and committed (aic8800_tcp_trace.h). */
     uint8_t trace;
     struct aic8800_tcp_trace tcp;
+#ifdef SUNSTONE_RADIO_CEILING
+    /* The driver-level measurement (aic8800_ceiling.h), set by the radio owner after activation, or NULL. While it
+     * transmits it packs its own datagrams and no pass runs; while it receives it takes the peer's datagrams. */
+    struct aic8800_ceiling *ceiling;
+#endif
 };
 /* On the owner task, with the transport idle and the data port open (aic8800_transport_attachment_ready). The
  * network's secret takes four words from config->random32; DHCP starts when config->dhcp asks for it, otherwise the

@@ -25,6 +25,12 @@ static int task_ready(struct board_radio *r);
 #ifdef SUNSTONE_A733_RADIO_IRQ
 #include "sunstone_deadline.h"
 #include "core_load.h"
+#ifdef SUNSTONE_RADIO_CEILING
+#include "aic8800_ceiling.h"
+/* The driver-level measurement (aic8800_ceiling.h), which replaces the local exchange's phases in this build. */
+static struct aic8800_ceiling ceiling;
+static uint32_t ceiling_answers; /* the station statistics answers already kept */
+#endif
 #ifdef SUNSTONE_RADIO_PROFILE
 struct a733_radio_profile a733_radio_profile;
 /* The profile of the upload phase, carried in the record's host timeout section in place of a timeout that did not
@@ -433,6 +439,12 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
             load_follow(r,0); /* the load from here is the first phase's */
             r->session.transport.timeline=r->timeline;
         }
+#ifdef SUNSTONE_RADIO_CEILING
+        if(!r->session.netdev.ceiling){
+            r->session.netdev.ceiling=&ceiling;
+            if(r->session.transport.data)r->session.transport.data->ceiling=&ceiling;
+        }
+#endif
         phase_follow(r,blocked);
         radio_timeline_log(r->timeline,RADIO_TL_SLEEP,reason,NETWORK_DEPTH);
         /* As the service's wait (sunstone_net.c worker_wait) without its request queue: the client's requests arrive
@@ -1082,8 +1094,19 @@ static void station_poll(struct board_radio *r)
             }
         }
     }
+#ifdef SUNSTONE_RADIO_CEILING
+    /* The measurement keeps every answer with its time, and samples from the resolve to the exchange's end. */
+    for(;ceiling_answers<w->answers;++ceiling_answers)
+        if(w->answers-ceiling_answers<=AIC8800_WIFI_ANSWERS){
+            const unsigned at=ceiling_answers%AIC8800_WIFI_ANSWERS;
+            aic8800_ceiling_station(&ceiling,w->answer[at].rate,w->answer[at].failed);
+        }
+#define SAMPLING 1
+#define SAMPLE_US CEILING_STATION_US
+#else
 #define SAMPLING atomic_load_explicit(&r->sampling,memory_order_acquire)
 #define SAMPLE_US STATION_US
+#endif
 #ifdef SUNSTONE_A733_RADIO_IRQ
     if(!SAMPLING||atomic_load_explicit(&r->data_done,memory_order_acquire)){
         r->sample_due=0;return;}
@@ -1445,6 +1468,11 @@ static enum board_radio_result poll_once(struct board_radio *r)
                 /* Authorized. The trace keeps the slowest confirmation. Without the address stage this is the end. */
                 if(r->assoc.stage<6){
                     r->assoc.stage=6;r->assoc.ms_authorized=(uint32_t)(now/1000u)&0xffffu;
+#ifdef SUNSTONE_RADIO_CEILING
+                    /* The measurement's origin is the handshake's end; the credit indications are kept from here. */
+                    aic8800_ceiling_start(&ceiling,sunstone_deadline_now_us);
+                    if(r->session.transport.data)r->session.transport.data->ceiling=&ceiling;
+#endif
                     if(r->config.report_memory.allocate){struct aic8800_transport_trace trace;capture_trace(r,&trace);
                         a733_radio_report_trace(&r->report,&trace);}
                     wipe_pmk(r);
@@ -1459,10 +1487,21 @@ static enum board_radio_result poll_once(struct board_radio *r)
                 /* The network attaches once the transport is idle and the owner holds the words for the network's
                  * secret; until then each pass tries again. */
                 address_refill(r);
+#if defined(SUNSTONE_RADIO_CEILING)&&CEILING_HOLD_US
+                /* The network's start waits CEILING_HOLD_US after the handshake (aic8800_ceiling.h). */
+                if(aic8800_ceiling_us(&ceiling)<CEILING_HOLD_US){
+                    r->sample_due=ceiling.origin_us+CEILING_HOLD_US; /* the owner's wake at the hold's end */
+                    return publish(r,BOARD_RADIO_PENDING);
+                }
+                r->sample_due=0;
+#endif
                 if(atomic_load_explicit(&r->net_random_put,memory_order_relaxed)-
                    atomic_load_explicit(&r->net_random_take,memory_order_acquire)>=ADDRESS_START_WORDS&&
                    a733_radio_session_start_network(&r->session,&r->config.network)){
                     r->stage=ONLINE;atomic_store_explicit(&r->network_started,1,memory_order_release);
+#ifdef SUNSTONE_RADIO_CEILING
+                    ceiling.head.network_us=aic8800_ceiling_us(&ceiling);
+#endif
 #ifdef SUNSTONE_A733_RADIO_IRQ
                     xTaskNotifyGive(r->config.network.clients[0]);
 #endif
@@ -1820,8 +1859,12 @@ static void data_submit(struct board_radio *r)
  * DTIM beacon, 102.4 ms times the DTIM period (commonly 1 to 3), and answers at once. */
 #define LAN_ANSWER_US 500000u
 #define LAN_ATTEMPTS 4u
-/* 'G' and the uploads' duration in milliseconds, 16 bits little-endian. */
+/* 'G' and the uploads' duration in milliseconds, 16 bits little-endian; the ceiling build's peer sends 'G' alone. */
+#ifdef SUNSTONE_RADIO_CEILING
+#define LAN_GO_BYTES 1u
+#else
 #define LAN_GO_BYTES 3u
+#endif
 /* 100 kB frames at 30 per second are 24 Mbit/s, a compressed camera stream; 150 slots are 5 s. */
 #define LAN_FRAME_BYTES 100000u
 #define LAN_FRAMES 150u
@@ -1837,6 +1880,13 @@ static const uint8_t lan_named[4]={SUNSTONE_LAN_PEER};
 #endif
 enum {LAN_OPEN_UDP=1,LAN_ASK,LAN_ANSWER,LAN_CLOSE_UDP,LAN_OPEN,LAN_CONNECT,LAN_GO,LAN_UP,LAN_DOWN,LAN_ACK,LAN_STREAM,LAN_CLOSE,
     LAN_DONE,LAN_STATION,LAN_REPORT,LAN_UP_END};
+#ifdef SUNSTONE_RADIO_CEILING
+enum {LAN_CEILING_C=LAN_UP_END+1,LAN_CEILING_TX,LAN_CEILING_X,LAN_CEILING_E,LAN_CEILING_REPORT,LAN_CEILING_K};
+/* The ceiling build (aic8800_ceiling.h) runs after the peer's 'G': the client sends 'C' and the owner runs the TX
+ * measurement; the client then starts the RX measurement and sends 'X', after which the peer sends UDP until it sends 'E'.
+ * The client then sends the report (aic8800_ceiling_report) and closes once the peer answers 'K', since a close discards
+ * what the socket has not yet sent. */
+#endif
 /* After each upload: wait for the owner's station statistics (LAN_STATION), then send them to the peer as LAN_REPORT_BYTES:
  * "SSTA", the rate_info and the failed transmissions, little-endian (tools/lan_peer.py). */
 #define LAN_REPORT_BYTES 12u
@@ -1886,11 +1936,31 @@ static void lan_reply(struct board_radio *r,const struct sunstone_net_reply *rep
         if(r->lan_bytes<LAN_GO_BYTES)break;
         r->lan_bytes=0;
         if(r->lan_go[0]!='G'){d->flags|=A733_RADIO_DATA_MALFORMED;r->lan_step=LAN_CLOSE;break;}
+#ifdef SUNSTONE_RADIO_CEILING
+        r->lan_step=LAN_CEILING_C;break;}
+    case LAN_CEILING_C:
+        atomic_store_explicit(&r->lan_phase,1,memory_order_release);
+        atomic_store_explicit(&ceiling.mode,CEILING_TX,memory_order_release);xTaskNotifyGive(r->events.owner);
+        r->lan_step=LAN_CEILING_TX;break;
+    case LAN_CEILING_X:r->lan_step=LAN_CEILING_E;break;
+    case LAN_CEILING_E:
+        if(reply->bytes!=1u||reply->payload[0]!='E'){d->flags|=A733_RADIO_DATA_MALFORMED;}
+        atomic_store_explicit(&ceiling.mode,CEILING_STOP,memory_order_release);xTaskNotifyGive(r->events.owner);
+        r->lan_bytes=0;r->lan_step=LAN_CEILING_REPORT;break;
+    case LAN_CEILING_REPORT:
+        r->lan_bytes+=lan_taken(reply,ceiling.head.bytes-r->lan_bytes);
+        if(r->lan_bytes==ceiling.head.bytes)r->lan_step=LAN_CEILING_K;
+        break;
+    case LAN_CEILING_K:
+        if(reply->bytes!=1u||reply->payload[0]!='K')d->flags|=A733_RADIO_DATA_MALFORMED;
+        r->lan_step=LAN_CLOSE;break;
+#else
         const unsigned ms=(unsigned)r->lan_go[1]|(unsigned)r->lan_go[2]<<8;
         if(!ms){d->flags|=A733_RADIO_DATA_MALFORMED;r->lan_step=LAN_CLOSE;break;}
         r->lan_up_until=now+(uint64_t)ms*1000u;
         r->lan_bytes=0;r->lan_step=LAN_UP;atomic_store_explicit(&r->sampling,1,memory_order_release);
         atomic_store_explicit(&r->lan_phase,r->lan_round<2u?r->lan_round+1u:2u,memory_order_release);break;}
+#endif
     case LAN_UP:
         r->lan_bytes+=lan_taken(reply,UINT32_MAX-r->lan_bytes);
         if(now>=r->lan_up_until)r->lan_step=LAN_UP_END;
@@ -1948,6 +2018,21 @@ static void lan_submit(struct board_radio *r)
     }
     if(r->lan_step==LAN_STREAM&&!lan_frame(r,now))return;
     if(r->lan_step==LAN_DONE){data_finish(r);return;}
+#ifdef SUNSTONE_RADIO_CEILING
+    /* The owner ends the TX measurement and acknowledges the RX one's stop; look again each millisecond. */
+    if(r->lan_step==LAN_CEILING_TX){
+        if(!aic8800_ceiling_active(&ceiling,CEILING_TX_DONE)){r->lan_until=now+1000u;return;}
+        r->lan_until=0;ceiling.head.rx_start_us=aic8800_ceiling_us(&ceiling);
+        atomic_store_explicit(&r->lan_phase,3,memory_order_release);
+        atomic_store_explicit(&ceiling.mode,CEILING_RX,memory_order_release);xTaskNotifyGive(r->events.owner);
+        r->lan_step=LAN_CEILING_X;
+    }
+    if(r->lan_step==LAN_CEILING_REPORT&&!r->lan_bytes){
+        if(!aic8800_ceiling_active(&ceiling,CEILING_STOPPED)){r->lan_until=now+1000u;return;}
+        r->lan_until=0;atomic_store_explicit(&r->lan_phase,4,memory_order_release);
+        if(!ceiling.head.bytes)(void)aic8800_ceiling_report_bytes(&ceiling);
+    }
+#endif
     if(r->lan_step==LAN_STATION){
         /* The owner answers within the Wi-Fi worker's confirmation bound; look again each millisecond. */
         if(atomic_load_explicit(&r->station_done,memory_order_acquire)<r->lan_round){r->lan_until=now+1000u;return;}
@@ -1976,6 +2061,15 @@ static void lan_submit(struct board_radio *r)
     case LAN_UP_END:q.operation=SUNSTONE_NET_SEND;q.bytes=1;q.payload[0]='E';break;
     case LAN_DOWN:q.operation=SUNSTONE_NET_RECEIVE;q.bytes=SUNSTONE_NET_BYTES;step=4;break;
     case LAN_ACK:q.operation=SUNSTONE_NET_SEND;q.bytes=1;q.payload[0]='D';break;
+#ifdef SUNSTONE_RADIO_CEILING
+    case LAN_CEILING_C:q.operation=SUNSTONE_NET_SEND;q.bytes=1;q.payload[0]='C';break;
+    case LAN_CEILING_X:q.operation=SUNSTONE_NET_SEND;q.bytes=1;q.payload[0]='X';break;
+    case LAN_CEILING_E:case LAN_CEILING_K:q.operation=SUNSTONE_NET_RECEIVE;q.bytes=1;step=4;break;
+    case LAN_CEILING_REPORT:{
+        const uint32_t left_bytes=ceiling.head.bytes-r->lan_bytes;
+        q.operation=SUNSTONE_NET_SEND;q.bytes=(uint16_t)(left_bytes<SUNSTONE_NET_BYTES?left_bytes:SUNSTONE_NET_BYTES);
+        q.bytes=(uint16_t)aic8800_ceiling_report(&ceiling,r->lan_bytes,q.payload,q.bytes);break;}
+#endif
     case LAN_REPORT:{
         const unsigned i=r->lan_round-1u<LAN_UPLOADS?r->lan_round-1u:LAN_UPLOADS-1u;
         const uint32_t words[3]={0x41545353u,r->station_rate[i],r->station_failed[i]}; /* "SSTA" */

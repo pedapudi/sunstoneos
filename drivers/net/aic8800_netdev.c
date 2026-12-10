@@ -6,6 +6,9 @@
 #include "sunstone_deadline.h"
 #include "task.h"
 #include <string.h>
+#ifdef SUNSTONE_RADIO_CEILING
+#include "aic8800_ceiling.h"
+#endif
 void *sunstone_net_memory(size_t bytes);
 void sunstone_net_memory_release(void *memory);
 /* The network task asks for zeroed memory; the image's allocator may hand out used pages. */
@@ -37,6 +40,83 @@ static uint8_t *tx_reserve(void *ctx,size_t bytes)
     if(!n->frame)n->refused=1;
     return (uint8_t *)n->frame;
 }
+#ifdef SUNSTONE_RADIO_CEILING
+/* The ceiling's datagram to the peer: its Ethernet header and IPv4 addresses from the board's own frames to the peer,
+ * UDP between CEILING_PORT on both ends without a checksum, and the payload's magic, id, the time it was packed and
+ * whether it is a VO frame. */
+static unsigned ceiling_datagram(struct aic8800_ceiling *c,uint32_t id,int vo)
+{
+    const unsigned ip=vo?CEILING_VO_IP_BYTES:CEILING_BE_IP_BYTES;uint8_t *p=c->scratch,*q=p+14;
+    memcpy(p,c->ethernet,14);
+    memset(q,0,ip);q[0]=0x45;q[2]=(uint8_t)(ip>>8);q[3]=(uint8_t)ip;q[6]=0x40;q[8]=64;q[9]=17;
+    if(vo)q[1]=0xc0; /* DSCP CS6, which an access point maps to user priority 6, AC_VO */
+    memcpy(q+12,c->source,4);memcpy(q+16,c->destination,4);
+    uint32_t sum=0;for(unsigned i=0;i<20;i+=2)sum+=(uint32_t)q[i]<<8|q[i+1];
+    while(sum>>16)sum=(sum&0xffffu)+(sum>>16);
+    q[10]=(uint8_t)(~sum>>8);q[11]=(uint8_t)~sum;
+    q[20]=q[22]=(uint8_t)(CEILING_PORT>>8);q[21]=q[23]=(uint8_t)CEILING_PORT;q[24]=(uint8_t)((ip-20u)>>8);q[25]=(uint8_t)(ip-20u);
+    const uint32_t words[3]={CEILING_MAGIC_TX,id,aic8800_ceiling_us(c)};memcpy(q+28,words,sizeof(words));q[40]=(uint8_t)!!vo;
+    return 14u+ip;
+}
+/* The board's TCP frames to the peer give the ceiling its addresses. */
+static void ceiling_template(struct aic8800_ceiling *c,const uint8_t *p,unsigned bytes)
+{
+    if(!c||c->have_template||bytes<54||p[12]!=8||p[13]!=0||p[14]!=0x45||p[23]!=6||
+       ((unsigned)p[36]<<8|p[37])!=CEILING_PORT)return;
+    memcpy(c->ethernet,p,14);memcpy(c->source,p+26,4);memcpy(c->destination,p+30,4);c->have_template=1;
+}
+/* The ceiling's TX measurement: packs its datagrams in place of the network task's output, which waits. */
+static void ceiling_send(struct aic8800_netdev *n,struct aic8800_sdio_transport *t)
+{
+    struct aic8800_ceiling *c=n->ceiling;
+    const uint32_t us=aic8800_ceiling_us(c);
+    if(!c->started){
+        c->started=1;c->head.tx_start_us=c->head.segment_us[0]=us;c->vo_next_us=us;c->head.credit_pool=t->credit_pool;}
+    /* The segment now running: each starts when the one before has run its length, and its VO frames, if any, from its
+     * start rather than in a burst making up for the segments before. */
+    while(c->segment<CEILING_SEGMENTS&&us-c->head.segment_us[c->segment]>=ceiling_segments[c->segment].us)
+        if(++c->segment<CEILING_SEGMENTS){c->head.segment_us[c->segment]=us;c->vo_next_us=us;}
+    if(!c->have_template||c->segment>=CEILING_SEGMENTS){
+        c->confirm=0;c->head.tx_end_us=us;atomic_store_explicit(&c->mode,CEILING_TX_DONE,memory_order_release);
+        return;
+    }
+    c->cap=ceiling_segments[c->segment].cap;c->vo_on=ceiling_segments[c->segment].vo;
+    c->confirm=ceiling_segments[c->segment].confirm;
+    uint64_t deadline;
+    if(!a733_deadline_after(t->card->host->last_now,n->tx_timeout,&deadline))return;
+    if(deadline>t->deadline)deadline=t->deadline;
+    if(c->vo_on&&us-c->vo_next_us<0x80000000u&&c->head.vo_packed<CEILING_VO){
+        const uint32_t id=c->head.vo_packed;const unsigned bytes=ceiling_datagram(c,id,1);
+        if(aic8800_transport_send_data_class(t,c->scratch,bytes,1,3u,deadline)){
+            c->vo[id]=(struct aic8800_ceiling_vo){id,us,0};c->head.vo=++c->head.vo_packed;
+            c->vo_next_us+=CEILING_VO_US;}
+    }
+    for(;;){
+        const unsigned bytes=ceiling_datagram(c,c->next_id,0);
+        if(!aic8800_transport_send_data_class(t,c->scratch,bytes,0,1u,deadline))break;
+        ++c->next_id;c->head.be_packed=c->next_id;
+    }
+}
+/* The measurement's turn in a poll: 1 while it transmits, when it has packed in place of the pass. At its stop it
+ * records the receive's end and erases the peer's addresses. */
+static int ceiling_step(struct aic8800_netdev *n)
+{
+    struct aic8800_ceiling *c=n->ceiling;
+    if(!c)return 0;
+    n->transport->data->ceiling=c;
+    const unsigned mode=atomic_load_explicit(&c->mode,memory_order_acquire);
+    if(mode==CEILING_TX){ceiling_send(n,n->transport);return 1;}
+    if(mode==CEILING_STOP){
+        c->head.rx_end_us=aic8800_ceiling_us(c);c->head.rx_dropped=(uint32_t)n->rx_dropped;
+        memset(c->ethernet,0,14);memset(c->source,0,4);memset(c->destination,0,4);memset(c->scratch,0,sizeof(c->scratch));
+        atomic_store_explicit(&c->mode,CEILING_STOPPED,memory_order_release);
+    }
+    return 0;
+}
+static int ceiling_holds(const struct aic8800_netdev *n){return aic8800_ceiling_active(n->ceiling,CEILING_TX);}
+#else
+static int ceiling_holds(const struct aic8800_netdev *n){(void)n;return 0;}
+#endif
 static void tx_commit(void *ctx,size_t bytes,unsigned priority)
 {
     /* The 802.1D user priority's access category (lmac_mac.h enum mac_ac: 0 BK, 1 BE, 2 VI, 3 VO), as the vendor's
@@ -48,6 +128,9 @@ static void tx_commit(void *ctx,size_t bytes,unsigned priority)
     if(!a733_deadline_after(now,n->tx_timeout,&deadline)||deadline>t->deadline)deadline=t->deadline;
     aic8800_address_observe(&n->address_trace,1,n->frame,bytes,now);
     if(n->trace)aic8800_tcp_sent(&n->tcp,n->frame,bytes);
+#ifdef SUNSTONE_RADIO_CEILING
+    ceiling_template(n->ceiling,n->frame,(unsigned)bytes); /* before the commit moves the frame's header */
+#endif
     if(aic8800_transport_data_commit(t,bytes,ac[priority&7u],deadline))++n->tx_frames;
     else{++n->tx_refused;n->refused=1;}
     if(n->room)--n->room;
@@ -121,6 +204,10 @@ static int drain(struct aic8800_netdev *n)
         if(f.generation!=n->generation)return 0;
         const uint8_t *record=t->data->held_record;
         if(n->parked)++n->rx_dropped;
+#ifdef SUNSTONE_RADIO_CEILING
+        /* The receive measurement counts and takes the peer's datagrams; the network task never sees them. */
+        else if(aic8800_ceiling_received(n->ceiling,f.ethernet,f.bytes,f.sequence,f.tid,f.amsdu)){}
+#endif
         else{
             aic8800_address_observe(&n->address_trace,0,f.ethernet,f.bytes,t->card->host->last_now);
             if(follow)++n->rx_subframes;
@@ -161,6 +248,9 @@ int aic8800_netdev_poll(struct aic8800_netdev *n)
     if(n->received&&!t->held&&t->cursor>=t->rx_bytes){
         net_rx_end(n->net,n->now);n->received=0;++n->rx_transfers;n->next=0;
     }
+#ifdef SUNSTONE_RADIO_CEILING
+    if(ceiling_step(n))return 1;
+#endif
     const int woken=atomic_exchange_explicit(&n->wake,0,memory_order_acq_rel);
     if(woken||n->next<=n->now||(n->starved&&aic8800_transport_data_room(t))){
         n->refused=0;
@@ -175,12 +265,12 @@ int aic8800_netdev_work(const struct aic8800_netdev *n,uint64_t now)
     const struct aic8800_sdio_transport *t=n->transport;const struct aic8800_data *d=t->data;
     /* A result to take, unless the supplicant's action holds it (aic8800_transport_take_data_result). */
     if(d->state==AIC8800_DATA_DONE&&!d->result.eapol&&!(t->supplicant&&t->supplicant->action_active))return 1;
-    return !n->parked&&(atomic_load_explicit(&n->wake,memory_order_acquire)||n->next<=now||
+    return !n->parked&&!ceiling_holds(n)&&(atomic_load_explicit(&n->wake,memory_order_acquire)||n->next<=now||
         reorder_deadline(&n->reorder)<=now||(n->starved&&aic8800_transport_data_room(t)));
 }
 uint64_t aic8800_netdev_deadline(const struct aic8800_netdev *n)
 {
-    if(!n||!n->initialized||n->failed||n->parked)return UINT64_MAX;
+    if(!n||!n->initialized||n->failed||n->parked||ceiling_holds(n))return UINT64_MAX;
     const uint64_t held=reorder_deadline(&n->reorder);
     return held<n->next?held:n->next;
 }

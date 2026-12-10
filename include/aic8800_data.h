@@ -2,6 +2,7 @@
 #define SUNSTONE_AIC8800_DATA_H
 #include "aic8800_wifi.h"
 struct aic8800_security;
+struct aic8800_ceiling;
 #define AIC8800_DATA_ETHERNET_BYTES 1514u
 #define AIC8800_DATA_PACKET_BYTES 1536u
 /* Ordinary frames packed into one CMD53, as the vendor's aicwf_sdio_aggr does (aic8800_fdrv/aicwf_sdio.c): each frame
@@ -83,6 +84,9 @@ struct aic8800_data {
     uint8_t confirm;
     uint32_t confirm_next;
     uint64_t confirmations;
+#ifdef SUNSTONE_RADIO_CEILING
+    struct aic8800_ceiling *ceiling; /* the driver-level measurement (aic8800_ceiling.h), or NULL */
+#endif
     /* The CMD53 write of the packed frames: whole 64-byte lines, which descriptor DMA reads. */
     _Alignas(64) uint8_t request[AIC8800_DATA_REQUEST_BYTES];
     uint8_t ethernet[AIC8800_DATA_ETHERNET_BYTES];
