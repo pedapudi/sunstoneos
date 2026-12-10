@@ -56,9 +56,6 @@ void ss_kernel_perturb(enum ss_kernel_perturb_site site)
 #endif
 #ifdef SUNSTONE_SCHED_LATENCY_TRACE
 static struct { _Alignas(SS_CACHE_LINE) struct ss_sched_trace_lock value; } ssSchedTraceLocks[SS_OBJECT_SLOTS + 1];
-#ifndef SUNSTONE_LOCK_TAS_CONTROL
-#define SUNSTONE_LOCK_TAS_CONTROL 0
-#endif
 extern uint32_t ulSunstoneTraceTaskTickets(void);
 #define SS_LTRACE_BEGIN(id, site, serving, next, tickets) \
     const uint64_t ss_trace_generation = atomic_load_explicit(&ssSchedTraceLocks[id].value.generation, memory_order_acquire); \
@@ -68,7 +65,7 @@ extern uint32_t ulSunstoneTraceTaskTickets(void);
     const uint64_t ss_trace_generation = atomic_load_explicit(&ssSchedTraceLocks[0].value.generation, memory_order_acquire); \
     const uint32_t ss_trace_word = ulSunstoneTraceTaskTickets(); \
     struct ss_sched_trace_wait ss_trace_wait = ss_sched_trace_lock_begin(&ssSchedTraceLocks[0].value, 0, site, \
-        ss_trace_word & UINT32_C(0xffff), ss_trace_word >> 16, !SUNSTONE_LOCK_TAS_CONTROL); \
+        ss_trace_word & UINT32_C(0xffff), ss_trace_word >> 16, 1); \
     if (ss_trace_wait.holder_generation != ss_trace_generation) ss_trace_wait.flags &= ~SS_SCHED_WAIT_TICKETS
 #define SS_LTRACE_ACQUIRED(core, id) ss_sched_trace_lock_acquired(&ssSchedTraceLocks[id].value, core, &ss_trace_wait)
 #define SS_LTRACE_RELEASE(id) ss_sched_trace_lock_release(&ssSchedTraceLocks[id].value)
@@ -81,6 +78,37 @@ extern uint32_t ulSunstoneTraceTaskTickets(void);
 #define SS_SERVICE_TRACE_BEGIN const uint64_t ss_service_begin = ss_sched_trace_now()
 #define SS_SERVICE_TRACE_END(core, part) ss_sched_trace_service(core, part, ss_service_begin, ss_sched_trace_now())
 #endif
+#define SS_LTRACE_SERVICE_PASS(c) ss_sched_trace_service_pass(c)
+#define SS_LTRACE_SWITCH_BEGIN(c) ss_sched_trace_switch_begin(c)
+#define SS_LTRACE_SWITCH_END(c, slot) ss_sched_trace_switch_end(c, slot)
+#define SS_LTRACE_DRAIN_BEGIN(c) ss_sched_trace_drain_begin(c)
+#define SS_LTRACE_DRAIN_END(c) ss_sched_trace_drain_end(c)
+#define SS_LTRACE_SELF_SUSPEND_PARKED(c, slot) ss_sched_trace_self_suspend_parked(c, slot)
+#define SS_LTRACE_IRQ_BEGIN(c) const bool trace_owner = ss_sched_trace_irq_begin(c, ss_sched_trace_now())
+#define SS_LTRACE_IRQ_GUARD(c) do { if (trace_owner) ss_sched_trace_irq_guard(c); } while (0)
+#define SS_LTRACE_IRQ_FAST(c) do { if (trace_owner) ss_sched_trace_irq_fast(c); } while (0)
+#define SS_LTRACE_IRQ_STAMP(c, n) do { if (trace_owner) ss_sched_trace_irq_stamp(c, n); } while (0)
+#define SS_LTRACE_IRQ_END(c, r) do { if (trace_owner) { ss_sched_trace_irq_stamp(c, 3); ss_sched_trace_irq_end(c, (unsigned)(r)); } } while (0)
+#define SS_LTRACE_CMD_DECL(name, cmd, sl, fl) \
+    struct ss_sched_trace_command name = { .command = (cmd), .slot = (sl), .flags = (fl), .stamp = {ss_sched_trace_now()} }
+#define SS_LTRACE_CMD_FLAG(name, bit) ((name).flags |= (bit))
+#define SS_LTRACE_CMD_SLOT(name, sl) ((name).slot = (sl))
+#define SS_LTRACE_CMD_STAMP(name, n) ((name).stamp[n] = ss_sched_trace_now())
+#define SS_LTRACE_CMD_FINISH(name) do { \
+    for (unsigned ss_i = 1; ss_i < 6; ++ss_i) \
+        if (!(name).stamp[ss_i]) (name).stamp[ss_i] = (name).stamp[ss_i - 1]; \
+    (name).stamp[6] = ss_sched_trace_now(); \
+    ss_sched_trace_command(ssKernelCPUId(), &(name)); \
+} while (0)
+#define SS_LTRACE_SELF_SUSPEND_OPEN(c, t) ss_sched_trace_self_suspend_open(c, &(t))
+#define SS_LTRACE_MASK_NOW(var) const uint64_t var = ss_sched_trace_now()
+#define SS_LTRACE_DIRECT_SUSPEND_BEGIN(c, t, mb) do { (t).stamp[3] = (mb); ss_sched_trace_direct_suspend_begin(c, &(t)); } while (0)
+#define SS_LTRACE_DIRECT_SUSPEND_MARK(c) ss_sched_trace_direct_suspend_mark(c)
+#define SS_LTRACE_SELF_SUSPEND_END(c, t, mb, extra) do { \
+    (t).flags |= (extra); (t).stamp[3] = (mb); \
+    (t).stamp[4] = (t).stamp[5] = (t).stamp[6] = ss_sched_trace_now(); \
+    ss_sched_trace_command(c, &(t)); \
+} while (0)
 #else
 #define SS_LTRACE_BEGIN(id, site, serving, next, tickets) ((void)0)
 #define SS_LTRACE_GLOBAL_BEGIN(site) ((void)0)
@@ -88,6 +116,51 @@ extern uint32_t ulSunstoneTraceTaskTickets(void);
 #define SS_LTRACE_RELEASE(id) ((void)0)
 #define SS_SERVICE_TRACE_BEGIN ((void)0)
 #define SS_SERVICE_TRACE_END(core, part) ((void)0)
+#define SS_LTRACE_SERVICE_PASS(c) ((void)0)
+#define SS_LTRACE_SWITCH_BEGIN(c) ((void)0)
+#define SS_LTRACE_SWITCH_END(c, slot) ((void)0)
+#define SS_LTRACE_DRAIN_BEGIN(c) ((void)0)
+#define SS_LTRACE_DRAIN_END(c) ((void)0)
+#define SS_LTRACE_SELF_SUSPEND_PARKED(c, slot) ((void)0)
+#define SS_LTRACE_IRQ_BEGIN(c) ((void)0)
+#define SS_LTRACE_IRQ_GUARD(c) ((void)0)
+#define SS_LTRACE_IRQ_FAST(c) ((void)0)
+#define SS_LTRACE_IRQ_STAMP(c, n) ((void)0)
+#define SS_LTRACE_IRQ_END(c, r) ((void)0)
+#define SS_LTRACE_CMD_DECL(name, cmd, sl, fl) ((void)0)
+#define SS_LTRACE_CMD_FLAG(name, bit) ((void)0)
+#define SS_LTRACE_CMD_SLOT(name, sl) ((void)0)
+#define SS_LTRACE_CMD_STAMP(name, n) ((void)0)
+#define SS_LTRACE_CMD_FINISH(name) ((void)0)
+#define SS_LTRACE_SELF_SUSPEND_OPEN(c, t) ((void)0)
+#define SS_LTRACE_MASK_NOW(var) ((void)0)
+#define SS_LTRACE_DIRECT_SUSPEND_BEGIN(c, t, mb) ((void)0)
+#define SS_LTRACE_DIRECT_SUSPEND_MARK(c) ((void)0)
+#define SS_LTRACE_SELF_SUSPEND_END(c, t, mb, extra) ((void)0)
+#endif
+#ifdef SUNSTONE_SCHED_PMU
+#define SS_SPMU_BEGIN(c, direct, current) \
+    const unsigned pmu_kind = (direct) ? SS_SCHED_PMU_SELECT_SELF : SS_SCHED_PMU_SELECT_OTHER; \
+    (void)ss_sched_pmu_prepare(c, pmu_kind); \
+    unsigned char pmu_scope; \
+    (void)ss_sched_pmu_begin_scope(c, pmu_kind, (current) ? (current)->slot : UINT32_MAX, (direct) ? SS_SCHED_PMU_SELF : 0, &pmu_scope)
+#define SS_SPMU_END(c) ((void)ss_sched_pmu_end_scope(c, &pmu_scope))
+#else
+#define SS_SPMU_BEGIN(c, direct, current) ((void)0)
+#define SS_SPMU_END(c) ((void)0)
+#endif
+#ifdef SUNSTONE_LATENCY_CAUSE
+#define SS_CAUSE_SGI_BEGIN(c) ss_latency_cause_sgi_begin(c)
+#define SS_CAUSE_SGI_SENT(c) ss_latency_cause_sgi_sent(c)
+#define SS_CAUSE_SGI_END(c) ss_latency_cause_sgi_end(c)
+#define SS_CAUSE_MASK_TAIL_BEGIN() ss_latency_cause_mask_tail_begin()
+#define SS_CAUSE_MASK_TAIL_END() ss_latency_cause_mask_tail_end()
+#else
+#define SS_CAUSE_SGI_BEGIN(c) ((void)0)
+#define SS_CAUSE_SGI_SENT(c) ((void)0)
+#define SS_CAUSE_SGI_END(c) ((void)0)
+#define SS_CAUSE_MASK_TAIL_BEGIN() ((void)0)
+#define SS_CAUSE_MASK_TAIL_END() ((void)0)
 #endif
 enum ssKernelExecution { SS_K_READY, SS_K_RUNNING, SS_K_BLOCKED, SS_K_SUSPENDED, SS_K_DEAD, SS_K_TRANSFERRING };
 enum ssKernelWait { SS_K_NONE, SS_K_DELAY, SS_K_EVENT, SS_K_NOTIFICATION };
@@ -276,105 +349,17 @@ static bool ssKernelInitialized;
 static _Atomic unsigned ssKernelLoad[configNUMBER_OF_CORES];
 static unsigned ssKernelIdleNext;
 
-#ifdef SUNSTONE_PMU_ACCOUNT
-/* Measurement: cycles, L1D refills, L2D refills and backend stall cycles spent in the
- * publish-and-wake paths, per CPU (counters: runtime/irq_count.c). Region 0 is
- * ssKernelPublishReference, region 1 ssKernelService (called around the exit of every
- * interrupt on the owner). Written by the CPU itself; 32-bit counter differences. */
-static struct { uint64_t v[4]; unsigned long entries; } ssKernelPmu[configNUMBER_OF_CORES][2];
-static inline void ssPmuRead(uint32_t o[4])
-{
-    uint64_t c, a, b, s;
-    __asm__ volatile("mrs %0, pmccntr_el0\n mrs %1, pmevcntr0_el0\n mrs %2, pmevcntr1_el0\n mrs %3, pmevcntr2_el0"
-                     : "=r"(c), "=r"(a), "=r"(b), "=r"(s) :: "memory");
-    o[0] = (uint32_t)c; o[1] = (uint32_t)a; o[2] = (uint32_t)b; o[3] = (uint32_t)s;
-}
-#define SS_PMU_ENTER uint32_t ss_pmu0[4]; ssPmuRead(ss_pmu0)
-#define SS_PMU_LEAVE(region) do { uint32_t ss_pmu1[4]; ssPmuRead(ss_pmu1); unsigned ss_core = (unsigned)portGET_CORE_ID(); \
-    for (unsigned k = 0; k < 4; ++k) ssKernelPmu[ss_core][region].v[k] += (uint32_t)(ss_pmu1[k] - ss_pmu0[k]); \
-    ++ssKernelPmu[ss_core][region].entries; } while (0)
-unsigned long ulSunstoneKernelPmu(unsigned core, unsigned region, unsigned counter)
-{
-    if (core >= configNUMBER_OF_CORES || region >= 2 || counter > 4) return 0;
-    return counter == 4 ? ssKernelPmu[core][region].entries : (unsigned long)ssKernelPmu[core][region].v[counter];
-}
-#else
-#define SS_PMU_ENTER ((void)0)
-#define SS_PMU_LEAVE(region) ((void)0)
-#endif
-#ifdef SUNSTONE_OWNER_COUNTERS
-/* Measurement: how long each phase of the wake path takes on each CPU, in counter ticks of 41.7 ns: the count, the sum,
- * the longest and the count over 5 us. Written by the CPU itself. Phases: 0 notification, 1 interrupt-exit work, 2 service
- * pass, 3 control drain, 4 incoming hints, 5 idle pull, 6 deadline expiry, 7 slice refresh, 8 yield tail, 9 task switch. */
-#define SS_PHASES 10u
-struct ssPhase { uint64_t n, sum, max, over5, pad[4]; };
-static struct ssPhase ssPhases[configNUMBER_OF_CORES][SS_PHASES] __attribute__((aligned(64)));
-static inline uint64_t ssPhaseNow(void)
-{
-    uint64_t t;
-    __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(t) :: "memory");
-    return t;
-}
-#define SS_PH_BEGIN const uint64_t ssph_t0 = ssPhaseNow()
-#define SS_PH_END(phase) do { const uint64_t d = ssPhaseNow() - ssph_t0; struct ssPhase *x = &ssPhases[ssKernelCPUId()][phase]; \
-    ++x->n; x->sum += d; if (d > x->max) x->max = d; if (d > 120) ++x->over5; } while (0)
-uint64_t ulSunstonePhase(unsigned cpu, unsigned phase, unsigned field)
-{
-    if (cpu >= configNUMBER_OF_CORES || phase >= SS_PHASES || field > 3) return 0;
-    const struct ssPhase *x = &ssPhases[cpu][phase];
-    return field == 0 ? x->n : field == 1 ? x->sum : field == 2 ? x->max : x->over5;
-}
-#else
-#define SS_PH_BEGIN ((void)0)
-#define SS_PH_END(phase) ((void)0)
-#endif
-#ifdef SUNSTONE_IRQ_COUNT
-/* Measurement: which call sites send SGIs, to which CPU. One table per sending
- * CPU, written by that CPU only; read after the measured interval. */
-#define SS_SGI_SITES 24u
-static struct { uintptr_t site; unsigned target; unsigned long count; } ssKernelSgiSites[configNUMBER_OF_CORES][SS_SGI_SITES];
-static __attribute__((noinline)) void ssKernelSgiCount(uintptr_t site, unsigned cpu)
-{
-    unsigned self = (unsigned)portGET_CORE_ID();
-    for (unsigned i = 0; i < SS_SGI_SITES; ++i) {
-        if (ssKernelSgiSites[self][i].site == site && ssKernelSgiSites[self][i].target == cpu) {
-            __atomic_store_n(&ssKernelSgiSites[self][i].count, ssKernelSgiSites[self][i].count + 1, __ATOMIC_RELAXED);
-            return;
-        }
-        if (!ssKernelSgiSites[self][i].site) {
-            ssKernelSgiSites[self][i].target = cpu;
-            __atomic_store_n(&ssKernelSgiSites[self][i].count, 1, __ATOMIC_RELAXED);
-            __atomic_store_n(&ssKernelSgiSites[self][i].site, site, __ATOMIC_RELEASE);
-            return;
-        }
-    }
-}
-unsigned long ulSunstoneSgiSite(unsigned sender, unsigned index, unsigned long *site, unsigned *target)
-{
-    if (sender >= configNUMBER_OF_CORES || index >= SS_SGI_SITES) return 0;
-    *site = __atomic_load_n(&ssKernelSgiSites[sender][index].site, __ATOMIC_ACQUIRE);
-    *target = ssKernelSgiSites[sender][index].target;
-    return *site ? __atomic_load_n(&ssKernelSgiSites[sender][index].count, __ATOMIC_RELAXED) : 0;
-}
-#endif
-static __attribute__((noinline)) void ssKernelSGI(void *context, unsigned cpu)
+static void ssKernelSGI(void *context, unsigned cpu)
 {
     (void)context;
     /* The active owner observes all remaining local publications before it
      * returns. One continuation replaces per-record local SGIs and SVCs. */
     if (cpu == (unsigned)portGET_CORE_ID() && ssKernelCPUs[cpu].control_draining) return;
-#ifdef SUNSTONE_IRQ_COUNT
-    if (xSchedulerRunning) ssKernelSgiCount((uintptr_t)__builtin_return_address(0), cpu);
-#endif
     if (xSchedulerRunning) {
-#ifdef SUNSTONE_LATENCY_CAUSE
-        ss_latency_cause_sgi_begin(cpu);
-        ss_latency_cause_sgi_sent(cpu);
-#endif
+        SS_CAUSE_SGI_BEGIN(cpu);
+        SS_CAUSE_SGI_SENT(cpu);
         portYIELD_CORE((BaseType_t)cpu);
-#ifdef SUNSTONE_LATENCY_CAUSE
-        ss_latency_cause_sgi_end(cpu);
-#endif
+        SS_CAUSE_SGI_END(cpu);
     }
 }
 /* True when PSTATE.I is set on this CPU (an exception handler, or code that masked all interrupts). */
@@ -399,22 +384,15 @@ unsigned ss_band_switch_on(unsigned core)
 #if configSS_BAND_SGIS
 /* The publication SGI of a task of `priority`: its band's SGI (bands.h). The
  * owner's DSB ISHST precedes it, as for ssKernelSGI. */
-static __attribute__((noinline)) void ssKernelPublishSGI(void *context, unsigned cpu, unsigned priority)
+static void ssKernelPublishSGI(void *context, unsigned cpu, unsigned priority)
 {
     (void)context;
     if (cpu == (unsigned)portGET_CORE_ID() && ssKernelCPUs[cpu].control_draining) return;
-#ifdef SUNSTONE_IRQ_COUNT
-    if (xSchedulerRunning) ssKernelSgiCount((uintptr_t)__builtin_return_address(0), cpu);
-#endif
     if (xSchedulerRunning) {
-#ifdef SUNSTONE_LATENCY_CAUSE
-        ss_latency_cause_sgi_begin(cpu);
-        ss_latency_cause_sgi_sent(cpu);
-#endif
+        SS_CAUSE_SGI_BEGIN(cpu);
+        SS_CAUSE_SGI_SENT(cpu);
         vInterruptCore(ss_band(priority), (uint8_t)cpu);
-#ifdef SUNSTONE_LATENCY_CAUSE
-        ss_latency_cause_sgi_end(cpu);
-#endif
+        SS_CAUSE_SGI_END(cpu);
     }
 }
 /* One line: a publication reads the publish and context members, and the
@@ -598,14 +576,10 @@ static bool ssKernelCanPreempt(void)
 static inline __attribute__((always_inline)) void ssKernelForce(unsigned cpu)
 {
     /* Controls and retirement are urgent regardless of running priority. */
-#ifdef SUNSTONE_LATENCY_CAUSE
-    ss_latency_cause_sgi_begin(cpu);
-#endif
+    SS_CAUSE_SGI_BEGIN(cpu);
     ss_owner_barrier(&ssKernelBackend);
     ssKernelSGI(NULL, cpu);
-#ifdef SUNSTONE_LATENCY_CAUSE
-    ss_latency_cause_sgi_end(cpu);
-#endif
+    SS_CAUSE_SGI_END(cpu);
 }
 #if configSS_BAND_SGIS
 /* CPU c, with the API mask held: its running task is now of `priority`, so
@@ -627,14 +601,10 @@ static inline __attribute__((always_inline)) void ssKernelBandSet(unsigned c, un
 static inline void ssKernelSignalPending(unsigned c)
 {
     int top = ss_owner_pending_top(&ssKernelCPUs[c].run);
-#ifdef SUNSTONE_LATENCY_CAUSE
-    ss_latency_cause_sgi_begin(c);
-#endif
+    SS_CAUSE_SGI_BEGIN(c);
     ss_owner_barrier(&ssKernelBackend);
     if (top >= 0) ssKernelPublishSGI(NULL, c, (unsigned)top);
-#ifdef SUNSTONE_LATENCY_CAUSE
-    ss_latency_cause_sgi_end(c);
-#endif
+    SS_CAUSE_SGI_END(c);
 }
 #else
 #define ssKernelBandSet(c, priority) ((void)0)
@@ -876,9 +846,6 @@ static bool ssKernelAdmitTask(TCB_t *task)
 static void ssKernelControlDrain(void);
 static void ssKernelPullServe(unsigned);
 static uint64_t ssKernelPullTargets(struct ssKernelCPU *, unsigned);
-#ifndef SS_SERVICE_PASSES
-#define SS_SERVICE_PASSES 1u
-#endif
 static void ssKernelPullIdle(unsigned, bool);
 static void ssKernelCommandsFinish(bool);
 static void ssKernelWait(unsigned, uint64_t, uint64_t);
@@ -889,7 +856,6 @@ static void ssKernelCommandsDetach(void);
  * writer per source outbox. */
 static void ssKernelPublishReference(struct ss_kernel_pin pin)
 {
-    SS_PMU_ENTER;
     struct ssKernelTask *s = &ssKernelTasks[pin.slot];
     unsigned priority = atomic_load_explicit(&s->effective, memory_order_acquire);
     struct ss_control_route route;
@@ -908,7 +874,6 @@ static void ssKernelPublishReference(struct ss_kernel_pin pin)
             ss_owner_publish(&ssKernelCPUs[cpu].run, self, pin.slot, priority);
     }
     ss_kernel_handle_put(&pin);
-    SS_PMU_LEAVE(0);
 }
 static void ssKernelFlush(void)
 {
@@ -947,123 +912,6 @@ static void ssKernelDefer(struct ss_kernel_pin pin)
     cpu->publication[slot / 64] |= UINT64_C(1) << (slot % 64);
 }
 
-#ifdef SUNSTONE_OBJECT_TRACE
-/* Measurement: who waits for, and who holds, the object locks. Each CPU keeps a direct-mapped table keyed by
- * (object, caller) of the lock acquisitions it made: count, wait and hold of the task-side lock (lock 0) and the
- * interrupt-side lock (lock 1), and waits over 5 us. A second table keyed by (waiter, holder) counts the waits over
- * 5 us against the acquisition that last took that lock before the waiter arrived. A CPU writes only its own tables;
- * the holder words are the one shared line per lock, written once per acquisition. Read after the measured interval. */
-#define SS_TRACE_ENTRIES 128u
-#define SS_TRACE_PAIRS 64u
-#define SS_TRACE_LONG 120u /* 5 us in counter ticks */
-struct ssTraceEntry {
-    uintptr_t object, site, valid;
-    uint64_t count[2], wait_sum[2], wait_max[2], hold_sum[2], hold_max[2], long_wait[2];
-};
-struct ssTracePair {
-    uintptr_t object, site, holder_object, holder_site;
-    uint64_t count, wait_sum, wait_max, valid, lock, holder_core;
-};
-struct ssTraceHolder { uintptr_t object, site; uint64_t core; };
-/* Holder words: the two global locks, then a pair per object lock slot. */
-static struct { _Alignas(SS_CACHE_LINE) struct ssTraceHolder h; } ssTraceHolders[2 + 2 * (SS_OBJECT_SLOTS + 1)];
-static struct {
-    _Alignas(SS_CACHE_LINE) struct ssTraceEntry entry[SS_TRACE_ENTRIES];
-    struct ssTracePair pair[SS_TRACE_PAIRS];
-    uint64_t overflow, pair_overflow;
-    struct ssTraceEntry *current[2];
-    uint64_t acquired[2];
-} ssTrace[configNUMBER_OF_CORES];
-static inline uint64_t ssTraceNow(void)
-{
-    uint64_t t;
-    __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(t) :: "memory");
-    return t;
-}
-static struct ssTraceEntry *ssTraceFind(unsigned c, uintptr_t object, uintptr_t site)
-{
-    unsigned index = (unsigned)((((object >> 4) * 0x9e3779b1u) ^ ((site >> 2) * 0x85ebca6bu)) >> 7) % SS_TRACE_ENTRIES;
-    struct ssTraceEntry *e = &ssTrace[c].entry[index];
-    if (e->valid && (e->object != object || e->site != site)) { ++ssTrace[c].overflow; return NULL; }
-    if (!e->valid) { e->valid = 1; e->object = object; e->site = site; }
-    return e;
-}
-static inline struct ssTraceHolder ssTraceArrive(unsigned holder)
-{
-    return ssTraceHolders[holder].h;
-}
-/* The lock is held; start is the counter before the lock call. */
-static inline void ssTraceLocked(unsigned c, int lock, unsigned holder, uint64_t start, struct ssTraceHolder arrived,
-                                 uintptr_t object, uintptr_t site)
-{
-    const uint64_t now = ssTraceNow();
-    const uint64_t wait = now - start;
-    struct ssTraceEntry *e = ssTraceFind(c, object, site);
-    ssTrace[c].current[lock] = e;
-    ssTrace[c].acquired[lock] = now;
-    if (e) {
-        ++e->count[lock];
-        e->wait_sum[lock] += wait;
-        if (wait > e->wait_max[lock]) e->wait_max[lock] = wait;
-        if (wait > SS_TRACE_LONG) ++e->long_wait[lock];
-    }
-    if (wait > SS_TRACE_LONG) {
-        unsigned index = (unsigned)(((((object >> 4) * 0x9e3779b1u) ^ ((site >> 2) * 0x85ebca6bu) ^
-                                      ((arrived.object >> 4) * 0xc2b2ae35u) ^ ((arrived.site >> 2) * 0x27d4eb2fu)) >> 5) + (unsigned)lock) % SS_TRACE_PAIRS;
-        struct ssTracePair *pr = &ssTrace[c].pair[index];
-        if (pr->valid && (pr->object != object || pr->site != site || pr->holder_object != arrived.object ||
-                          pr->holder_site != arrived.site || pr->lock != (uint64_t)lock)) ++ssTrace[c].pair_overflow;
-        else {
-            if (!pr->valid) { pr->valid = 1; pr->object = object; pr->site = site; pr->holder_object = arrived.object;
-                              pr->holder_site = arrived.site; pr->lock = (uint64_t)lock; pr->holder_core = arrived.core; }
-            ++pr->count; pr->wait_sum += wait;
-            if (wait > pr->wait_max) pr->wait_max = wait;
-        }
-    }
-    ssTraceHolders[holder].h = (struct ssTraceHolder){ object, site, c };
-}
-static inline void ssTraceReleased(unsigned c, int lock)
-{
-    struct ssTraceEntry *e = ssTrace[c].current[lock];
-    if (!e) return;
-    const uint64_t hold = ssTraceNow() - ssTrace[c].acquired[lock];
-    e->hold_sum[lock] += hold;
-    if (hold > e->hold_max[lock]) e->hold_max[lock] = hold;
-}
-/* Rows of one CPU's entries: index 0 to SS_TRACE_ENTRIES - 1. Returns 0 past the table or for an empty row. */
-unsigned ulSunstoneObjectTraceEntry(unsigned core, unsigned index, uint64_t out[14])
-{
-    if (core >= configNUMBER_OF_CORES || index >= SS_TRACE_ENTRIES || !ssTrace[core].entry[index].valid) return 0;
-    const struct ssTraceEntry *e = &ssTrace[core].entry[index];
-    out[0] = e->object; out[1] = e->site;
-    for (unsigned l = 0; l < 2; ++l) {
-        out[2 + 6 * l] = e->count[l]; out[3 + 6 * l] = e->wait_sum[l]; out[4 + 6 * l] = e->wait_max[l];
-        out[5 + 6 * l] = e->hold_sum[l]; out[6 + 6 * l] = e->hold_max[l]; out[7 + 6 * l] = e->long_wait[l];
-    }
-    return 1;
-}
-unsigned ulSunstoneObjectTracePair(unsigned core, unsigned index, uint64_t out[9])
-{
-    if (core >= configNUMBER_OF_CORES || index >= SS_TRACE_PAIRS || !ssTrace[core].pair[index].valid) return 0;
-    const struct ssTracePair *p = &ssTrace[core].pair[index];
-    out[0] = p->object; out[1] = p->site; out[2] = p->holder_object; out[3] = p->holder_site; out[4] = p->holder_core;
-    out[5] = p->lock; out[6] = p->count; out[7] = p->wait_sum; out[8] = p->wait_max;
-    return 1;
-}
-uint64_t ulSunstoneObjectTraceOverflow(unsigned core, unsigned which)
-{
-    return core >= configNUMBER_OF_CORES ? 0 : which ? ssTrace[core].pair_overflow : ssTrace[core].overflow;
-}
-#define SS_TR_START(c, lock, holder) const uint64_t tr_start_##lock = ssTraceNow(); \
-    const struct ssTraceHolder tr_arrived_##lock = ssTraceArrive(holder); (void)(c)
-#define SS_TR_LOCKED(c, lock, holder, object, site) ssTraceLocked(c, lock, holder, tr_start_##lock, tr_arrived_##lock, object, site)
-#define SS_TR_RELEASED(c, lock) ssTraceReleased(c, lock)
-#else
-#define SS_TR_START(c, lock, holder) ((void)0)
-#define SS_TR_LOCKED(c, lock, holder, object, site) ((void)0)
-#define SS_TR_RELEASED(c, lock) ((void)0)
-#endif
-
 #ifdef SUNSTONE_LATENCY
 #include "sunstone_latency.h"
 /* The recorder pairs an acquisition with a release per lock; lock 0 is the interrupt lock, lock 1 the task lock. */
@@ -1087,18 +935,15 @@ static __attribute__((noinline)) void ssKernelObjectEnterAt(uintptr_t object, ui
     struct ssKernelCPU *cpu = &ssKernelCPUs[c];
     if (!cpu->object_depth) {
         ++cpu->preempt;
-        SS_TR_START(c, 0, 0);
         SS_LTRACE_GLOBAL_BEGIN(site);
         portGET_TASK_LOCK((BaseType_t)c);
         SS_LTRACE_ACQUIRED(c, 0);
-        SS_TR_LOCKED(c, 0, 0, object, site);
     }
     if (!cpu->critical_depth) {
         cpu->object_mask = irq;
-        SS_TR_START(c, 1, 1);
         portGET_ISR_LOCK((BaseType_t)c);
-        SS_TR_LOCKED(c, 1, 1, object, site);
     }
+    (void)object;
     ++cpu->object_depth;
     ++cpu->critical_depth;
 }
@@ -1110,10 +955,8 @@ void ssKernelObjectExit(void)
     configASSERT(cpu->object_depth && cpu->critical_depth && cpu->preempt);
     --cpu->object_depth;
     if (--cpu->critical_depth) return;
-    SS_TR_RELEASED(c, 1);
     portRELEASE_ISR_LOCK((BaseType_t)c);
     if (!cpu->object_depth) {
-        SS_TR_RELEASED(c, 0);
         SS_LTRACE_RELEASE(0);
         portRELEASE_TASK_LOCK((BaseType_t)c);
         ssKernelFlush();
@@ -1133,11 +976,9 @@ static __attribute__((noinline)) UBaseType_t ssKernelObjectEnterFromISRAt(uintpt
     UBaseType_t irq = portSET_INTERRUPT_MASK();
     unsigned c = ssKernelCPUId();
     struct ssKernelCPU *cpu = &ssKernelCPUs[c];
-    if (!cpu->isr_depth++) {
-        SS_TR_START(c, 1, 1);
+    (void)object; (void)site;
+    if (!cpu->isr_depth++)
         portGET_ISR_LOCK((BaseType_t)c);
-        SS_TR_LOCKED(c, 1, 1, object, site);
-    }
     return irq;
 }
 __attribute__((noinline)) UBaseType_t ssKernelObjectEnterFromISR(void) { return ssKernelObjectEnterFromISRAt(0, (uintptr_t)__builtin_return_address(0)); }
@@ -1147,7 +988,6 @@ void ssKernelObjectExitFromISR(UBaseType_t irq)
     struct ssKernelCPU *cpu = &ssKernelCPUs[c];
     configASSERT(cpu->isr_depth);
     if (!--cpu->isr_depth) {
-        SS_TR_RELEASED(c, 1);
         portRELEASE_ISR_LOCK((BaseType_t)c);
         ssKernelFlush();
     }
@@ -1160,13 +1000,12 @@ static __attribute__((noinline)) void ssKernelObjectSuspendAt(uintptr_t object, 
     UBaseType_t irq = ssKernelTaskMask();
     unsigned c = ssKernelCPUId();
     struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    (void)object;
     if (!cpu->object_depth) {
         ++cpu->preempt;
-        SS_TR_START(c, 0, 0);
         SS_LTRACE_GLOBAL_BEGIN(site);
         portGET_TASK_LOCK((BaseType_t)c);
         SS_LTRACE_ACQUIRED(c, 0);
-        SS_TR_LOCKED(c, 0, 0, object, site);
     }
     ++cpu->object_depth;
     ++cpu->suspend_depth;
@@ -1181,7 +1020,6 @@ BaseType_t ssKernelObjectResume(void)
     configASSERT(cpu->suspend_depth && cpu->object_depth && !cpu->critical_depth);
     --cpu->suspend_depth;
     if (!--cpu->object_depth) {
-        SS_TR_RELEASED(c, 0);
         SS_LTRACE_RELEASE(0);
         portRELEASE_TASK_LOCK((BaseType_t)c);
         ssKernelFlush();
@@ -1266,12 +1104,11 @@ unsigned ss_kernel_test_object_slot(const void *object) { return ssObjectSlot(ob
 /* Take the interrupt-side lock of a slot, if this CPU does not hold it already; the mask is raised. */
 static inline void ssObjectIAcquire(struct ssKernelCPU *cpu, unsigned c, unsigned slot, const void *object, uintptr_t site)
 {
+    (void)c; (void)object; (void)site;
     if (!(cpu->o_critical + cpu->o_isr)) {
         cpu->i_slot = slot;
-        SS_TR_START(c, 1, 2 + 2 * slot + 1);
         SS_LAT_START(0);
         ssTicketAcquire(&ssObjectLocks[slot].isr);
-        SS_TR_LOCKED(c, 1, 2 + 2 * slot + 1, (uintptr_t)object, site);
         SS_LAT_ACQUIRED(c, 0, site);
     } else configASSERT(cpu->i_slot == slot);
 }
@@ -1279,17 +1116,15 @@ static bool ssObjectITryAcquire(struct ssKernelCPU *cpu, unsigned c, unsigned sl
 {
     (void)c;
     configASSERT(!(cpu->o_critical + cpu->o_isr));
-    SS_TR_START(c, 1, 2 + 2 * slot + 1);
     SS_LAT_START(0);
     if (!ssTicketTryAcquire(&ssObjectLocks[slot].isr)) return false;
     cpu->i_slot = slot;
-    SS_TR_LOCKED(c, 1, 2 + 2 * slot + 1, 0, 0);
     SS_LAT_ACQUIRED(c, 0, 0);
     return true;
 }
 static inline void ssObjectIRelease(struct ssKernelCPU *cpu, unsigned c, uintptr_t site)
 {
-    SS_TR_RELEASED(c, 1);
+    (void)c; (void)site;
     SS_LAT_RELEASING(c, 0, site);
     ssTicketRelease(&ssObjectLocks[cpu->i_slot].isr);
     ssKernelWaitSetRelease(&ssObjectRepairWait[cpu->i_slot]);
@@ -1303,14 +1138,12 @@ static __attribute__((noinline)) void ssKernelObjectEnterOnAt(const void *object
     if (!cpu->o_depth) {
         ++cpu->preempt;
         cpu->t_slot = slot;
-        SS_TR_START(c, 0, 2 + 2 * slot);
         SS_LAT_START(1);
         SS_LTRACE_BEGIN(slot + 1, site,
             atomic_load_explicit(&ssObjectLocks[slot].task.serving, memory_order_relaxed),
             atomic_load_explicit(&ssObjectLocks[slot].task.next, memory_order_relaxed), 1);
         ssTicketAcquire(&ssObjectLocks[slot].task);
         SS_LTRACE_ACQUIRED(c, slot + 1);
-        SS_TR_LOCKED(c, 0, 2 + 2 * slot, (uintptr_t)object, site);
         SS_LAT_ACQUIRED(c, 1, site);
     } else configASSERT(cpu->t_slot == slot);
     if (!cpu->o_critical) cpu->o_mask = irq;
@@ -1328,7 +1161,6 @@ void ssKernelObjectLeave(void)
     if (--cpu->o_critical) return;
     if (!cpu->o_isr) ssObjectIRelease(cpu, c, 0);
     if (!cpu->o_depth) {
-        SS_TR_RELEASED(c, 0);
         SS_LAT_RELEASING(c, 1, 0);
         SS_LTRACE_RELEASE(cpu->t_slot + 1);
         ssTicketRelease(&ssObjectLocks[cpu->t_slot].task);
@@ -1383,14 +1215,12 @@ static __attribute__((noinline)) void ssKernelObjectSuspendOnAt(const void *obje
     if (!cpu->o_depth) {
         ++cpu->preempt;
         cpu->t_slot = slot;
-        SS_TR_START(c, 0, 2 + 2 * slot);
         SS_LAT_START(1);
         SS_LTRACE_BEGIN(slot + 1, site,
             atomic_load_explicit(&ssObjectLocks[slot].task.serving, memory_order_relaxed),
             atomic_load_explicit(&ssObjectLocks[slot].task.next, memory_order_relaxed), 1);
         ssTicketAcquire(&ssObjectLocks[slot].task);
         SS_LTRACE_ACQUIRED(c, slot + 1);
-        SS_TR_LOCKED(c, 0, 2 + 2 * slot, (uintptr_t)object, site);
         SS_LAT_ACQUIRED(c, 1, site);
     } else configASSERT(cpu->t_slot == slot);
     ++cpu->o_depth;
@@ -1406,7 +1236,6 @@ BaseType_t ssKernelObjectResumeOn(void)
     configASSERT(cpu->o_suspend && cpu->o_depth && !cpu->o_critical);
     --cpu->o_suspend;
     if (!--cpu->o_depth) {
-        SS_TR_RELEASED(c, 0);
         SS_LAT_RELEASING(c, 1, 0);
         SS_LTRACE_RELEASE(cpu->t_slot + 1);
         ssTicketRelease(&ssObjectLocks[cpu->t_slot].task);
@@ -1701,51 +1530,39 @@ static void ssKernelExpired(void *context, const struct ss_deadline_result *resu
  * batch or one that arrived after the drain, or object repair. */
 static bool ssKernelServiceOnce(unsigned c, struct ssKernelCPU *cpu)
 {
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-    ss_sched_trace_service_pass(c);
-#endif
+    SS_LTRACE_SERVICE_PASS(c);
     if (!cpu->selecting && cpu->idle_pull_deferred) {
         cpu->idle_pull_deferred = false;
         if (atomic_load_explicit(&ssKernelIdleMask, memory_order_acquire) & (UINT64_C(1) << c))
             ssKernelPullIdle(c, true);
     }
     if (!cpu->selecting) {
-        SS_PH_BEGIN;
         SS_SERVICE_TRACE_BEGIN;
         ssKernelControlDrain();
         SS_SERVICE_TRACE_END(c, 0);
-        SS_PH_END(3);
     }
     {
-        SS_PH_BEGIN;
         SS_SERVICE_TRACE_BEGIN;
         ss_owner_drain(&cpu->run, ssKernelInspect, NULL);
         SS_SERVICE_TRACE_END(c, 1);
-        SS_PH_END(4);
     }
     if (!cpu->selecting) {
-        SS_PH_BEGIN;
         SS_SERVICE_TRACE_BEGIN;
         ssKernelPullServe(c);
         SS_SERVICE_TRACE_END(c, 2);
-        SS_PH_END(5);
     }
     /* Event timeout completion edits object metadata. Exception entry does
      * that maintenance before selection; newly due work gets another entry. */
     if (!cpu->selecting) {
-        SS_PH_BEGIN;
         SS_SERVICE_TRACE_BEGIN;
         ss_deadline_expire(&cpu->deadlines, ssKernelKeyNow(), SS_DEADLINE_BATCH,
                            ssKernelExpired, NULL);
         SS_SERVICE_TRACE_END(c, 3);
-        SS_PH_END(6);
     }
     {
-        SS_PH_BEGIN;
         SS_SERVICE_TRACE_BEGIN;
         ssKernelSliceRefresh(c, false);
         SS_SERVICE_TRACE_END(c, 4);
-        SS_PH_END(7);
     }
     if (atomic_load_explicit(&cpu->slice_deadline, memory_order_relaxed) <= ssKernelNow()) {
         cpu->yield_tail = true;
@@ -1782,14 +1599,7 @@ static void SS_SERVICE_DEFINITION(void)
 #if defined(__aarch64__)
     if (disabled) __asm__ volatile("msr daifclr, #2" ::: "memory");
 #endif
-    SS_PH_BEGIN;
-    SS_PMU_ENTER;
-    /* Work that arrived during the pass is taken by the next pass here. A new
-     * exception entry costs an SGI, the exception and a full service entry, a
-     * long span when the memory system is busy, so it is the last resort. */
-    bool more = ssKernelServiceOnce(c, cpu);
-    for (unsigned pass = 1; more && pass < SS_SERVICE_PASSES; ++pass) more = ssKernelServiceOnce(c, cpu);
-    if (more) {
+    if (ssKernelServiceOnce(c, cpu)) {
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
         ++ssKernelContinuations;
 #endif
@@ -1803,8 +1613,6 @@ static void SS_SERVICE_DEFINITION(void)
     }
     /* The pass expired deadlines, adopted tasks and refreshed the slice. */
     ssKernelLocalArm(c, cpu);
-    SS_PMU_LEAVE(1);
-    SS_PH_END(2);
     --cpu->service_depth;
     cpu->control_open_mask = previous_open;
 #if defined(__aarch64__)
@@ -1826,7 +1634,6 @@ static bool ssKernelDispatch(void *context, unsigned cpu)
 static void ssKernelSwitch(unsigned c)
 {
     configASSERT(c == ssKernelCPUId());
-    SS_PH_BEGIN;
     struct ssKernelCPU *cpu = &ssKernelCPUs[c];
     const bool direct = cpu->direct_suspend;
     const bool mandatory = direct || ssKernelNeedsFrame(cpu);
@@ -1838,18 +1645,8 @@ static void ssKernelSwitch(unsigned c)
         cpu->reschedule = true;
         return;
     }
-#ifdef SUNSTONE_SCHED_PMU
-    unsigned pmu_kind=direct?SS_SCHED_PMU_SELECT_SELF:SS_SCHED_PMU_SELECT_OTHER;
-    (void)ss_sched_pmu_prepare(c,pmu_kind);
-#endif
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-    ss_sched_trace_switch_begin(c);
-#endif
-#ifdef SUNSTONE_SCHED_PMU
-    unsigned char pmu_scope;
-    (void)ss_sched_pmu_begin_scope(c,pmu_kind,
-        cpu->run.current?cpu->run.current->slot:UINT32_MAX,direct?SS_SCHED_PMU_SELF:0,&pmu_scope);
-#endif
+    SS_LTRACE_SWITCH_BEGIN(c);
+    SS_SPMU_BEGIN(c, direct, cpu->run.current);
     struct ss_owner_task *previous = cpu->run.current;
 #if ( configUSE_TASK_PREEMPTION_DISABLE == 1 )
     struct ss_owner_descriptor *previous_reference = previous ?
@@ -1969,13 +1766,8 @@ static void ssKernelSwitch(unsigned c)
     /* A task that blocked with a timeout inserted its deadline before this
      * selection. */
     ssKernelLocalArm(c, cpu);
-#ifdef SUNSTONE_SCHED_PMU
-    (void)ss_sched_pmu_end_scope(c,&pmu_scope);
-#endif
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-    ss_sched_trace_switch_end(c, selected->slot);
-#endif
-    SS_PH_END(9);
+    SS_SPMU_END(c);
+    SS_LTRACE_SWITCH_END(c, selected->slot);
 }
 #ifdef SUNSTONE_SCHED_LATENCY_TRACE
 void ss_sched_trace_wake(unsigned core, uint64_t ready, uint64_t running, unsigned busy)
@@ -2005,44 +1797,34 @@ bool ss_latency_task_suspended(void *task)
 }
 #endif
 #ifdef SUNSTONE_OWNER_COUNTERS
-/* Owner-work drains by CPU (measurement): from the outermost interrupt exit, skipped by the mask guard there, and
- * from the tick. Each CPU writes its own line. */
-static struct { uint64_t exit_work, exit_skipped, tick_work, service_run, exit_max, yield_max, exit_over5, yield_over5, exit_raised, skip_pending, fast_switch, pad[5]; } ssOwnerCounters[8] __attribute__((aligned(64)));
+/* Owner-work counters by CPU (measurement, read by linked QEMU checks). Each CPU writes its own line. */
+static struct {
+    _Alignas(SS_CACHE_LINE) uint64_t exit_work, exit_skipped, tick_work, service_run, skip_pending, fast_switch;
+} ssOwnerCounters[configNUMBER_OF_CORES];
 extern uint64_t ullPortYieldRequired[];
 uint64_t ulSunstoneOwnerCounters(unsigned cpu, unsigned which)
 {
-    if (cpu >= 8 || which > 10) return 0;
-    const uint64_t *row = &ssOwnerCounters[cpu].exit_work;
-    return row[which];
+    if (cpu >= configNUMBER_OF_CORES) return 0;
+    const typeof(ssOwnerCounters[0]) *row = &ssOwnerCounters[cpu];
+    switch (which) {
+    case 0: return row->exit_work;
+    case 1: return row->exit_skipped;
+    case 2: return row->tick_work;
+    case 3: return row->service_run;
+    case 9: return row->skip_pending;
+    case 10: return row->fast_switch;
+    default: return 0;
+    }
 }
 #define SS_OWNER_COUNT(field) (++ssOwnerCounters[ssKernelCPUId()].field)
 /* A skipped exit that leaves a switch request pending: the outer exit must find it still set. */
 #define SS_OWNER_PENDING() do { if (ullPortYieldRequired[ssKernelCPUId()]) SS_OWNER_COUNT(skip_pending); } while (0)
-static inline uint64_t ssOwnerClock(void)
-{
-    uint64_t t;
-    __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(t) :: "memory");
-    return t;
-}
-/* Time with PSTATE.I set spent in C, in counter ticks of 41.7 ns: the longest and the count over 5 us. */
-static inline void ssOwnerSpan(uint64_t begin, bool yield)
-{
-    const uint64_t length = ssOwnerClock() - begin;
-    typeof(ssOwnerCounters[0]) *row = &ssOwnerCounters[ssKernelCPUId()];
-    uint64_t *max = yield ? &row->yield_max : &row->exit_max, *over = yield ? &row->yield_over5 : &row->exit_over5;
-    if (length > *max) *max = length;
-    if (length > 120) ++*over;
-}
 #else
 #define SS_OWNER_COUNT(field) ((void)0)
 #define SS_OWNER_PENDING() ((void)0)
-#define ssOwnerClock() 0
-#define ssOwnerSpan(begin, yield) ((void)(begin))
 #endif
 void ssKernelOwnerYieldTail(void)
 {
-    SS_PH_BEGIN;
-    const uint64_t span_begin = ssOwnerClock();
     UBaseType_t irq = portSET_INTERRUPT_MASK();
     struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
     UBaseType_t previous_open = cpu->control_open_mask;
@@ -2058,8 +1840,6 @@ void ssKernelOwnerYieldTail(void)
     cpu->reschedule = true;
     cpu->control_open_mask = previous_open;
     portCLEAR_INTERRUPT_MASK(irq);
-    ssOwnerSpan(span_begin, true);
-    SS_PH_END(8);
 }
 void ssKernelOwnerYield(void)
 {
@@ -2202,42 +1982,24 @@ BaseType_t ssKernelOwnerIRQExit(void)
     __asm__ volatile("mrs %0, icc_pmr_el1" : "=r"(pmr));
     if (pmr <= portMAX_API_PRIORITY_MASK) { SS_OWNER_COUNT(exit_skipped); SS_OWNER_PENDING(); return 2; } /* tells the exit path not to switch tasks */
     SS_OWNER_COUNT(exit_work);
-    const uint64_t begin = ssOwnerClock();
-    SS_PH_BEGIN;
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-    const bool trace_owner = ss_sched_trace_irq_begin(ssKernelCPUId(), ss_sched_trace_now());
-#endif
-#if !defined(SS_KERNEL_TEST_IRQ_SLOW)
-    bool ready = ssKernelIRQSwitchReady(ssKernelCPUId(), &ssKernelCPUs[ssKernelCPUId()]);
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-    if (trace_owner) ss_sched_trace_irq_guard(ssKernelCPUId());
-#endif
+    const unsigned c = ssKernelCPUId();
+    SS_LTRACE_IRQ_BEGIN(c);
+    bool ready = ssKernelIRQSwitchReady(c, &ssKernelCPUs[c]);
+    SS_LTRACE_IRQ_GUARD(c);
     if (ready) {
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-        if (trace_owner) ss_sched_trace_irq_fast(ssKernelCPUId());
-#endif
+        SS_LTRACE_IRQ_FAST(c);
         SS_OWNER_COUNT(fast_switch);
-        SS_OWNER_COUNT(exit_raised);
         ssKernelIRQTestComplete(true);
-        ssOwnerSpan(begin, false);
-        SS_PH_END(1);
         return pdTRUE;
     }
-#elif defined(SUNSTONE_SCHED_LATENCY_TRACE)
-    if (trace_owner) ss_sched_trace_irq_guard(ssKernelCPUId());
-#endif
     /* Service masks local queue commits, then opens PMR and DAIF.I for each
      * bounded control batch's FIFO preparation and release. Nested API IRQs
      * publish incoming hints while that batch excludes owner reentry. */
     const UBaseType_t previous = (UBaseType_t)pmr;
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-    if (trace_owner) ss_sched_trace_irq_stamp(ssKernelCPUId(), 1);
-#endif
+    SS_LTRACE_IRQ_STAMP(c, 1);
     const BaseType_t result = ssKernelOwnerIRQExitWork();
     ssKernelIRQTestComplete(false);
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-    if (trace_owner) ss_sched_trace_irq_stamp(ssKernelCPUId(), 2);
-#endif
+    SS_LTRACE_IRQ_STAMP(c, 2);
     /* Set PSTATE.I before restoring the mask: portCLEAR_INTERRUPT_MASK_FROM_ISR clears it after the write, and an
      * ordinary interrupt taken then would be a second outermost exit inside this one. */
     __asm__ volatile("msr daifset, #2\n dsb sy\n isb\n msr icc_pmr_el1, %0\n dsb sy\n isb" :: "r"((uint64_t)previous) : "memory");
@@ -2247,15 +2009,7 @@ BaseType_t ssKernelOwnerIRQExit(void)
      * stays open until the next instrumented clear on this core, up to a tick later on an idle core. */
     if (previous > portMAX_API_PRIORITY_MASK) ss_latency_mask_close(portGET_CORE_ID(), (uintptr_t)__builtin_return_address(0));
 #endif
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-    if (trace_owner) {
-        ss_sched_trace_irq_stamp(ssKernelCPUId(), 3);
-        ss_sched_trace_irq_end(ssKernelCPUId(), (unsigned)result);
-    }
-#endif
-    ssOwnerSpan(begin, false);
-    SS_PH_END(1);
-    if (result == pdTRUE) SS_OWNER_COUNT(exit_raised);
+    SS_LTRACE_IRQ_END(c, result);
     return result;
 #endif
 }
@@ -2322,8 +2076,6 @@ static BaseType_t ssKernelTick(void)
      * CPU0 already owns that entry; a local SGI would repeat the same work. */
     return ssKernelCPUs[0].reschedule && !ssKernelCPUs[0].preempt ? pdTRUE : pdFALSE;
 }
-/* Test hook: the depth of the interrupt-lock sections when a waiter is inserted into an event list. */
-extern void ss_kernel_test_event_insert(unsigned isr_depth) __attribute__((weak));
 static void ssKernelEventBlock(List_t *list, TickType_t value, TickType_t ticks,
                                bool unordered, bool indefinite)
 {
@@ -2339,7 +2091,6 @@ static void ssKernelEventBlock(List_t *list, TickType_t value, TickType_t ticks,
     configASSERT(self->o_depth);
     s->event_slot = self->t_slot;
     UBaseType_t irq = ssObjectIsrEnterSlot(self->t_slot, list, (uintptr_t)__builtin_return_address(0));
-    if (ss_kernel_test_event_insert) ss_kernel_test_event_insert(self->o_isr + self->o_critical);
     if (unordered) {
         listSET_LIST_ITEM_VALUE(&t->xEventListItem, value | taskEVENT_LIST_ITEM_VALUE_IN_USE);
         vListInsertEnd(list, &t->xEventListItem);
@@ -2382,7 +2133,6 @@ static BaseType_t ssKernelNotify(TaskHandle_t task, UBaseType_t index,
         SS_NOTIFY_OVERWRITE, SS_NOTIFY_NO_OVERWRITE
     };
     configASSERT((unsigned)action < sizeof(actions) / sizeof(actions[0]));
-    SS_PH_BEGIN;
     /* An interrupt handler runs with PSTATE.I set, so no API-level interrupt can enter the section and raising the priority
      * mask would only cost two data synchronization barriers and two instruction barriers on each side. Interrupts above
      * the API mask never call the kernel. */
@@ -2391,13 +2141,9 @@ static BaseType_t ssKernelNotify(TaskHandle_t task, UBaseType_t index,
     struct ss_kernel_pin pin;
     if (!ssKernelHandlePin(task, &pin)) {
         if (masked_by_exception) {} else if (from_isr) {
-#ifdef SUNSTONE_LATENCY_CAUSE
-            ss_latency_cause_mask_tail_begin();
-#endif
+            SS_CAUSE_MASK_TAIL_BEGIN();
             portCLEAR_INTERRUPT_MASK_FROM_ISR(irq);
-#ifdef SUNSTONE_LATENCY_CAUSE
-            ss_latency_cause_mask_tail_end();
-#endif
+            SS_CAUSE_MASK_TAIL_END();
         } else portCLEAR_INTERRUPT_MASK(irq);
         return pdFAIL;
     }
@@ -2417,15 +2163,10 @@ static BaseType_t ssKernelNotify(TaskHandle_t task, UBaseType_t index,
         if (woken && (local_higher || ssKernelCPUs[c].reschedule)) *woken = pdTRUE;
     } else ss_kernel_handle_put(&pin);
     if (masked_by_exception) {} else if (from_isr) {
-#ifdef SUNSTONE_LATENCY_CAUSE
-            ss_latency_cause_mask_tail_begin();
-#endif
-            portCLEAR_INTERRUPT_MASK_FROM_ISR(irq);
-#ifdef SUNSTONE_LATENCY_CAUSE
-            ss_latency_cause_mask_tail_end();
-#endif
-        } else portCLEAR_INTERRUPT_MASK(irq);
-    SS_PH_END(0);
+        SS_CAUSE_MASK_TAIL_BEGIN();
+        portCLEAR_INTERRUPT_MASK_FROM_ISR(irq);
+        SS_CAUSE_MASK_TAIL_END();
+    } else portCLEAR_INTERRUPT_MASK(irq);
     return result.accepted ? pdPASS : pdFAIL;
 }
 static uint32_t ssKernelNotifyWait(UBaseType_t index, uint32_t clear_entry,
@@ -2584,8 +2325,6 @@ static bool ssKernelControlPrepare(void *context, unsigned c, unsigned slot)
         uint64_t pmr, daif;
         __asm__ volatile("mrs %0, icc_pmr_el1\n mrs %1, daif" : "=r"(pmr), "=r"(daif));
         configASSERT(pmr > portMAX_API_PRIORITY_MASK && !(daif & UINT64_C(0x80)));
-        extern void ss_kernel_test_control_prepare(unsigned, unsigned) __attribute__((weak));
-        if (ss_kernel_test_control_prepare) ss_kernel_test_control_prepare(c, slot);
     }
 #endif
     uint64_t bit = UINT64_C(1) << (slot % 64);
@@ -2698,9 +2437,7 @@ static void SS_CONTROL_DRAIN_DEFINITION(void)
     }
     if (!cpu->service_depth) cpu->control_seen[0] = cpu->control_seen[1] = 0;
     cpu->control_draining = true;
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-    ss_sched_trace_drain_begin(c);
-#endif
+    SS_LTRACE_DRAIN_BEGIN(c);
     if (xSchedulerRunning) {
         if (exception) portCLEAR_INTERRUPT_MASK_FROM_ISR(open);
         else portCLEAR_INTERRUPT_MASK(open);
@@ -2714,9 +2451,7 @@ static void SS_CONTROL_DRAIN_DEFINITION(void)
         if (exception) (void)portSET_INTERRUPT_MASK_FROM_ISR();
         else (void)portSET_INTERRUPT_MASK();
     }
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-    ss_sched_trace_drain_end(c);
-#endif
+    SS_LTRACE_DRAIN_END(c);
     cpu->control_draining = false;
     gate = atomic_load_explicit(&ssKernelControl.gate_phase, memory_order_acquire);
     if (xSchedulerRunning && (gate == SS_GATE_ACQUIRING || gate == SS_GATE_HELD)) {
@@ -2791,12 +2526,10 @@ static bool ssKernelApplyMasked(void *context, unsigned slot, void *task,
         atomic_store_explicit(&s->execution, state->dead ? SS_K_DEAD : SS_K_SUSPENDED,
                                memory_order_release);
         if (!s->off_cpu) {
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
             /* An exit that parks the interrupted task completes its own
              * published self-suspension; the task never returns to record it. */
             if ((suspension & SS_CONTROL_SELF) && cpu->run.current == &s->ready)
-                ss_sched_trace_self_suspend_parked(c, slot);
-#endif
+                SS_LTRACE_SELF_SUSPEND_PARKED(c, slot);
             s->offcpu_wait = true;
             ss_control_park_on(&ssKernelControl, c, slot, &s->off_cpu);
             cpu->reschedule = true;
@@ -3532,31 +3265,21 @@ static void ssKernelPullIdle(unsigned c, bool idle)
  * one atomic state/fence word and cannot block behind an interrupted FIFO. */
 static bool ssKernelSuspendCurrent(TCB_t *current)
 {
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-    struct ss_sched_trace_command trace = { .command = SS_K_SUSPEND,
-        .flags = 1u | 4u | 16u | 64u, .stamp = {ss_sched_trace_now()} };
-#endif
     unsigned slot = current->uxOwnerSlot;
     struct ssKernelTask *s = &ssKernelTasks[slot];
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-    trace.slot = slot;
-    trace.stamp[1] = ss_sched_trace_now();
+    SS_LTRACE_CMD_DECL(trace, SS_K_SUSPEND, slot, 1u | 4u | 16u | 64u);
+    SS_LTRACE_CMD_STAMP(trace, 1);
     /* An exception exit may complete this suspension from here until the
      * mask below; the open record lets that exit's selection record it. */
-    ss_sched_trace_self_suspend_open(ssKernelCPUId(), &trace);
-#endif
+    SS_LTRACE_SELF_SUSPEND_OPEN(ssKernelCPUId(), trace);
     bool changed = ss_control_suspend_current(&ssKernelControl, slot, ssKernelCPUId());
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-    trace.stamp[2] = ss_sched_trace_now();
-#endif
+    SS_LTRACE_CMD_STAMP(trace, 2);
 #if defined(SS_KERNEL_TEST_ADMIN_ENTER) || defined(SS_SCHED_TRACE_TEST_EXIT_SUSPEND)
     extern void ss_kernel_test_self_suspend_published(void) __attribute__((weak));
     if (ss_kernel_test_self_suspend_published) ss_kernel_test_self_suspend_published();
 #endif
     for (;;) {
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-        uint64_t mask_begin = ss_sched_trace_now();
-#endif
+        SS_LTRACE_MASK_NOW(mask_begin);
         UBaseType_t irq = portSET_INTERRUPT_MASK();
         unsigned c = ssKernelCPUId();
         struct ssKernelCPU *cpu = &ssKernelCPUs[c];
@@ -3572,12 +3295,7 @@ static bool ssKernelSuspendCurrent(TCB_t *current)
             atomic_store_explicit(&s->execution, SS_K_SUSPENDED, memory_order_release);
             cpu->direct_suspend = cpu->reschedule = true;
             ssKernelForce(c);
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-            trace.flags |= 8u;
-            trace.stamp[3] = mask_begin;
-            trace.stamp[4] = trace.stamp[5] = trace.stamp[6] = ss_sched_trace_now();
-            ss_sched_trace_command(c, &trace);
-#endif
+            SS_LTRACE_SELF_SUSPEND_END(c, trace, mask_begin, 8u);
             portCLEAR_INTERRUPT_MASK(irq);
             return changed;
         }
@@ -3592,18 +3310,11 @@ static bool ssKernelSuspendCurrent(TCB_t *current)
         if (!(suspension & (SS_CONTROL_SELF | SS_CONTROL_SELF_FRAME))) {
             /* An interrupt may have fulfilled this suspend and its later
              * resume before the caller reaches its local transition. */
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-            trace.stamp[3] = mask_begin;
-            trace.stamp[4] = trace.stamp[5] = trace.stamp[6] = ss_sched_trace_now();
-            ss_sched_trace_command(c, &trace);
-#endif
+            SS_LTRACE_SELF_SUSPEND_END(c, trace, mask_begin, 0u);
             portCLEAR_INTERRUPT_MASK(irq);
             return changed;
         }
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-        trace.stamp[3] = mask_begin;
-        ss_sched_trace_direct_suspend_begin(c, &trace);
-#endif
+        SS_LTRACE_DIRECT_SUSPEND_BEGIN(c, trace, mask_begin);
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
         extern void ss_kernel_test_before_self_suspend(uint64_t *, uint64_t) __attribute__((weak));
         if (ss_kernel_test_before_self_suspend)
@@ -3614,9 +3325,7 @@ static bool ssKernelSuspendCurrent(TCB_t *current)
             (!atomic_load_explicit(&s->cleanup_shield, memory_order_acquire) || (suspension & SS_CONTROL_SELF));
         atomic_store_explicit(&s->execution, SS_K_SUSPENDED, memory_order_release);
         cpu->direct_suspend = cpu->reschedule = true;
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-        ss_sched_trace_direct_suspend_mark(c);
-#endif
+        SS_LTRACE_DIRECT_SUSPEND_MARK(c);
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
         extern void ss_kernel_test_self_suspend(unsigned, bool, bool, bool, bool) __attribute__((weak));
         if (ss_kernel_test_self_suspend)
@@ -3641,35 +3350,18 @@ static bool ssKernelCommand(TaskHandle_t handle, enum ssKernelCommand command,
     if (xSchedulerRunning && handle == current && command == SS_K_SUSPEND && !from_isr)
         return ssKernelSuspendCurrent(current);
     UBaseType_t irq = from_isr ? portSET_INTERRUPT_MASK_FROM_ISR() : ssKernelTaskMask();
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-    struct ss_sched_trace_command trace_command = { .command = command, .slot = UINT64_MAX,
-        .flags = (handle == current ? 1u : 0u) | (from_isr ? 2u : 0u) | (xSchedulerRunning ? 4u : 0u),
-        .stamp = {ss_sched_trace_now()} };
-#define SS_COMMAND_STAMP(n) (trace_command.stamp[n] = ss_sched_trace_now())
-#define SS_COMMAND_FINISH() do { \
-    for (unsigned ss_i = 1; ss_i < 6; ++ss_i) \
-        if (!trace_command.stamp[ss_i]) trace_command.stamp[ss_i] = trace_command.stamp[ss_i - 1]; \
-    trace_command.stamp[6] = ss_sched_trace_now(); \
-    ss_sched_trace_command(ssKernelCPUId(), &trace_command); \
-} while (0)
-#else
-#define SS_COMMAND_STAMP(n) ((void)0)
-#define SS_COMMAND_FINISH() ((void)0)
-#endif
+    SS_LTRACE_CMD_DECL(trace_command, command, UINT64_MAX,
+        (handle == current ? 1u : 0u) | (from_isr ? 2u : 0u) | (xSchedulerRunning ? 4u : 0u));
     struct ss_kernel_pin pin;
     if (!ssKernelHandlePin(handle, &pin)) {
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-        trace_command.flags |= 32u;
-#endif
-        SS_COMMAND_STAMP(1);
-        SS_COMMAND_FINISH();
+        SS_LTRACE_CMD_FLAG(trace_command, 32u);
+        SS_LTRACE_CMD_STAMP(trace_command, 1);
+        SS_LTRACE_CMD_FINISH(trace_command);
         if (from_isr) portCLEAR_INTERRUPT_MASK_FROM_ISR(irq); else portCLEAR_INTERRUPT_MASK(irq);
         return false;
     }
-    SS_COMMAND_STAMP(1);
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-    trace_command.slot = pin.slot;
-#endif
+    SS_LTRACE_CMD_STAMP(trace_command, 1);
+    SS_LTRACE_CMD_SLOT(trace_command, pin.slot);
     bool resume_cleanup_self = command == SS_K_RESUME &&
         atomic_load_explicit(&ssKernelTasks[pin.slot].cleanup_shield, memory_order_acquire) &&
         (ss_control_suspension(&ssKernelControl, pin.slot) & SS_CONTROL_SELF);
@@ -3681,15 +3373,15 @@ static bool ssKernelCommand(TaskHandle_t handle, enum ssKernelCommand command,
         if (resumed && atomic_load_explicit(&s->owner, memory_order_acquire) == c &&
             atomic_load_explicit(&s->effective, memory_order_acquire) > cpu->run.current->priority)
             cpu->reschedule = true;
-        SS_COMMAND_STAMP(2);
+        SS_LTRACE_CMD_STAMP(trace_command, 2);
         ss_kernel_handle_put(&pin);
-        SS_COMMAND_FINISH();
+        SS_LTRACE_CMD_FINISH(trace_command);
         if (from_isr) portCLEAR_INTERRUPT_MASK_FROM_ISR(irq); else portCLEAR_INTERRUPT_MASK(irq);
         return resumed;
     }
     struct ssKernelMutation mutation = { .command = command, .argument = argument, .slot = pin.slot };
     uint64_t sequence = ss_control_publish(&ssKernelControl, pin.slot, ssKernelMutate, &mutation);
-    SS_COMMAND_STAMP(2);
+    SS_LTRACE_CMD_STAMP(trace_command, 2);
     bool changed = mutation.changed;
     if (!xSchedulerRunning) {
         /* Boot has no running owner on another CPU and no task stack to save.
@@ -3702,7 +3394,7 @@ static bool ssKernelCommand(TaskHandle_t handle, enum ssKernelCommand command,
         if (changed && task->ready.queued)
             configASSERT(ss_owner_remove(&ssKernelCPUs[owner].run, &task->ready));
         ss_kernel_handle_put(&pin);
-        SS_COMMAND_FINISH();
+        SS_LTRACE_CMD_FINISH(trace_command);
         if (from_isr) portCLEAR_INTERRUPT_MASK_FROM_ISR(irq); else portCLEAR_INTERRUPT_MASK(irq);
         return changed;
     }
@@ -3710,9 +3402,7 @@ static bool ssKernelCommand(TaskHandle_t handle, enum ssKernelCommand command,
     unsigned slot = pin.slot;
     struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
     if (ssKernelHolds(cpu) || cpu->preempt) {
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-        trace_command.flags |= 8u;
-#endif
+        SS_LTRACE_CMD_FLAG(trace_command, 8u);
         /* Logical desired state is committed now. Owner consumption and task
          * acknowledgments wait until the caller releases compatibility I. */
         if (cpu->command_reference[slot].descriptor) ss_kernel_handle_put(&pin);
@@ -3722,7 +3412,7 @@ static bool ssKernelCommand(TaskHandle_t handle, enum ssKernelCommand command,
         cpu->command_no_wait[slot] = from_isr || self;
         cpu->command_delete[slot] |= command == SS_K_DELETE;
         if (self && changed) cpu->reschedule = true;
-        SS_COMMAND_FINISH();
+        SS_LTRACE_CMD_FINISH(trace_command);
         if (from_isr) portCLEAR_INTERRUPT_MASK_FROM_ISR(irq); else portCLEAR_INTERRUPT_MASK(irq);
         return changed;
     }
@@ -3742,38 +3432,25 @@ static bool ssKernelCommand(TaskHandle_t handle, enum ssKernelCommand command,
         if (ss_kernel_test_self_delete_mark) ss_kernel_test_self_delete_mark(ssKernelCPUId());
 #endif
         ss_kernel_handle_put(&pin);
-        SS_COMMAND_FINISH();
+        SS_LTRACE_CMD_FINISH(trace_command);
         if (from_isr) portCLEAR_INTERRUPT_MASK_FROM_ISR(irq); else portCLEAR_INTERRUPT_MASK(irq);
         portYIELD();
         configASSERT(false); /* Deleted tasks cannot regain execution. */
         return changed;
     }
     if (atomic_load_explicit(&ssKernelTasks[slot].owner, memory_order_acquire) == ssKernelCPUId()) {
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-        trace_command.flags |= 16u;
-#endif
-        SS_COMMAND_STAMP(3);
-        /* Only an unmasked maintenance point consumes general controls. */
-        if (!xSchedulerRunning) ssKernelControlDrain();
-        SS_COMMAND_STAMP(4);
+        SS_LTRACE_CMD_FLAG(trace_command, 16u);
+        SS_LTRACE_CMD_STAMP(trace_command, 3);
+        SS_LTRACE_CMD_STAMP(trace_command, 4);
         ssKernelSliceRefresh(ssKernelCPUId(), false);
-        SS_COMMAND_STAMP(5);
-    }
-    if (!from_isr && changed && self && command == SS_K_SUSPEND) {
-        /* No reference is kept on a stack that can remain suspended forever.
-         * Returning here requires that this same task was resumed alive. */
-        ss_kernel_handle_put(&pin);
-        SS_COMMAND_FINISH();
-        if (from_isr) portCLEAR_INTERRUPT_MASK_FROM_ISR(irq); else portCLEAR_INTERRUPT_MASK(irq);
-        portYIELD();
-        return changed;
+        SS_LTRACE_CMD_STAMP(trace_command, 5);
     }
     uint64_t incarnation = pin.incarnation;
     /* The caller's stack can disappear at the first unmask. Retain only a
      * permanent slot/incarnation cookie across acknowledgment waits; cleanup
      * completion also satisfies a command whose target has since retired. */
     ss_kernel_handle_put(&pin);
-    SS_COMMAND_FINISH();
+    SS_LTRACE_CMD_FINISH(trace_command);
     if (from_isr) portCLEAR_INTERRUPT_MASK_FROM_ISR(irq); else portCLEAR_INTERRUPT_MASK(irq);
     if (!from_isr && changed) {
         if (self && command == SS_K_AFFINITY) portYIELD();
@@ -3785,8 +3462,6 @@ static bool ssKernelCommand(TaskHandle_t handle, enum ssKernelCommand command,
     if (!from_isr && ssKernelCPUs[ssKernelCPUId()].reschedule && ssKernelCanPreempt()) portYIELD();
     return changed;
 }
-#undef SS_COMMAND_STAMP
-#undef SS_COMMAND_FINISH
 static void ssKernelCommandsDetach(void)
 {
     struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
