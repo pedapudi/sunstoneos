@@ -240,6 +240,19 @@ stays bound to the identity it ran:
 | USB observer | `144491f5679836f651aabe0a84e91cee41e9057418266dfc89a96aa3dcd6b4f0` | `2c7773bfd399465a3def5f795bd45944f069913a4d7a9ab3f13e877cd4625458` |
 | Supervised observer | `83ea52a2b4a287cf53fd9a6e1fea572fba6236ee999ebb2360dbbd42a8b63206` | `fe89501ef8801cbd9d69aab3b1c6902e3d4ab9f2db64cd0b5b38c6b2d050f2aa` |
 
+## Each task keeps its own thread pointer
+
+A switch saves `TPIDR_EL0` in the second word of the saved X30 pair, which the
+upstream port leaves unused, and the restore writes it back: one `MRS` and one
+store when a task stops, one load and one `MSR` when one resumes. Exception
+entry and exit leave the register alone, as Linux does (`tls_thread_switch` in
+`arch/arm64/kernel/process.c`), because no EL1 code uses it.
+`pxPortInitialiseStack` gives each new task its thread-local block (the
+[application guide](application-guide.md#one-application-has-many-tasks)
+describes it) and puts the block's thread pointer, or 0 in an image without
+thread-local data, in the initial frame. Every linker script that links the port
+lays out the `.tdata` and `.tbss` template and defines its bounds.
+
 ## Concurrency evidence
 
 The focused check uses four statically allocated tasks. A producer on core zero

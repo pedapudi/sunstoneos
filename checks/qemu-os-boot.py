@@ -689,6 +689,22 @@ def main():
         application = image.application('el0-abort', ['checks/qemu-os/el0-abort-main.c'])
         return image.build(application)
 
+    def build_thread_local(name, keep_pointer=True):
+        """The thread-local application on the owner scheduler. Without keep_pointer, the port's context restore
+        leaves TPIDR_EL0 as it was (the negative control)."""
+        class Unrestored(Image):
+            def prepare_kernel(self):
+                k = super().prepare_kernel()
+                port = k / 'portASM.S'
+                text = port.read_text()
+                restore = '   MSR TPIDR_EL0, X0\n'
+                assert text.count(restore) == 1, 'the port no longer restores TPIDR_EL0 in one place'
+                port.write_text(text.replace(restore, ''))
+                return k
+        image = (Image if keep_pointer else Unrestored)(out / name, partitioned=True)
+        application = image.application('thread-local', ['checks/qemu-os/thread-local-main.c'])
+        return image.build(application)
+
     def build_large(name, large):
         """An application whose session lists large regions, on the board with 4 GiB of RAM and the upper map."""
         image = Image(out / name, extra_defines=['-DQEMU_OS_UPPER=1'])
@@ -811,6 +827,8 @@ def main():
         latency_elf = pool.submit(build_latency)
         latency_direct_elf = pool.submit(build_latency_direct)
         el0_elf = pool.submit(build_el0_abort)
+        tls_elf = pool.submit(build_thread_local, 'build-thread-local')
+        tls_unrestored_elf = pool.submit(build_thread_local, 'build-thread-local-unrestored', False)
         facts_elf = pool.submit(build_facts)
         large_elf = pool.submit(build_large, 'build-large', large_region(LARGE_FILE, LARGE_DIGEST))
         large_nodigest_elf = pool.submit(build_large, 'build-large-nodigest', large_region(LARGE_FILE))
@@ -844,6 +862,7 @@ def main():
             partitioned_elf.result(), partitioned_latency_elf.result(), prestart_elf.result(), facts_elf.result())
     built = time.monotonic() - started
     no_usb_elf = no_usb_elf.result()
+    tls_elf, tls_unrestored_elf = tls_elf.result(), tls_unrestored_elf.result()
 
     def run_case(name, elf, scenario_bytes, input_bytes=data, memory='512M', extra_inputs=(), cpu_critical=0, lifetime=None,
                  apb1=(0, 24000000)):
@@ -1008,6 +1027,25 @@ def main():
     state = lines(c.output, 'APP-TASK-STATE')
     c.require(state and state[0]['state'] == '3', 'the faulting task is not suspended: %s' % state)
     c.require(c.finished is None, 'the application went on past the fault')
+
+    # 8a. C11 thread_local at EL0 (checks/qemu-os/thread-local-main.c): two tasks on core 2 switch at every tick
+    # interrupt and every delay of the peer; each keeps its own block and thread pointer. The image's thread-local
+    # template is the PT_TLS segment that the port's linker script lays out.
+    c = run_case('thread-local', tls_elf, scenario(usb_ready_ms=usb_delay_ms))
+    c.clean()
+    c.require(c.finished is not None and c.finished['status'] == '1', 'the application did not finish')
+    tls_failures, tls_rounds, main_pointer, peer_pointer = struct.unpack('<4Q', bytes.fromhex(c.finished['result'])[:32])
+    c.require(tls_failures == 0 and tls_rounds == 200, 'thread-local failures %d in %d rounds' % (tls_failures, tls_rounds))
+    c.require(main_pointer != peer_pointer, 'the two tasks share the thread pointer %#x' % main_pointer)
+    segment = [p for p in host.ELFFile(open(tls_elf, 'rb')).iter_segments() if p['p_type'] == 'PT_TLS']
+    c.require(len(segment) == 1 and segment[0]['p_align'] == 64 and segment[0]['p_filesz'] >= 8,
+              'the image has no PT_TLS segment of the application\'s alignment: %s' % [dict(p.header) for p in segment])
+    # Negative control: a restore that leaves TPIDR_EL0 unchanged lets a task use another task's block, or a thread
+    # pointer of 0, and the application must not finish clean.
+    c = run_case('thread-local-unrestored', tls_unrestored_elf, scenario(usb_ready_ms=usb_delay_ms))
+    c.require(c.finished is None or c.finished['status'] != '1' or
+              struct.unpack('<Q', bytes.fromhex(c.finished['result'])[:8])[0] != 0,
+              'the application finished clean without the TPIDR_EL0 restore')
 
     # 9. The private owner scheduler on the same board. The board's first task changes its core
     # affinity before the scheduler starts, and the cores enter with an SP_EL0 that lies in the
@@ -1446,7 +1484,7 @@ def main():
     summary = {'large_region_switch_cost': switch_cost, 'passed': True, 'physical_access': False, 'seconds': round(elapsed, 2), 'build_seconds': round(built, 2),
                'qemu_sha256': hashlib.sha256(QEMU.read_bytes()).hexdigest(),
                'images': {p.parent.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                          for p in (os_elf, no_usb_elf, control_elf, latency_elf, el0_elf, partitioned_elf,
+                          for p in (os_elf, no_usb_elf, control_elf, latency_elf, el0_elf, tls_elf, partitioned_elf,
                                     partitioned_latency_elf, prestart_elf, facts_elf)},
                'cases': [{'name': r.name, 'status': r.status, 'wall_seconds': round(r.seconds, 3),
                           'failure': r.failure and r.failure['line'], 'main': r.main and r.main['line'],
