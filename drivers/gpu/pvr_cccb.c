@@ -148,11 +148,13 @@ static int write_step(struct pvr_cccb *s)
     return 1;
 }
 
-enum pvr_cccb_result pvr_cccb_try_submit(struct pvr_cccb *s,const struct pvr_cccb_command *commands,
-    unsigned count,uint64_t now,uint64_t deadline)
+/* Write the commands and leave the ring STAGED with its KICK built; nothing
+ * is published to the firmware. AGAIN (no space) leaves the ring IDLE. */
+static enum pvr_cccb_result stage_now(struct pvr_cccb *s,const struct pvr_cccb_command *commands,
+    unsigned count,const uint32_t *cleanup,unsigned cleanups,uint64_t now,uint64_t deadline)
 {
     if (!s || now<s->last_now || deadline<=now ||
-        !pvr_cccb_begin(s,commands,count,NULL,0,deadline)) return PVR_CCCB_INVALID;
+        !pvr_cccb_begin(s,commands,count,cleanup,cleanups,deadline)) return PVR_CCCB_INVALID;
     s->last_now=now;
     /* Firmware only advances CCCB_CONTROL.read forward, so cached s->read is a
      * conservative lower bound on free space; refresh on insufficient space. */
@@ -170,10 +172,51 @@ enum pvr_cccb_result pvr_cccb_try_submit(struct pvr_cccb *s,const struct pvr_ccc
         if (!write_step(s)) return fail(s,PVR_CCCB_IO);
     if (s->ops.barrier(s->context,PVR_CCB_RELEASE)!=1) return fail(s,PVR_CCCB_IO);
     put32(s->kick+12,s->cursor);
+    s->phase=PVR_CCCB_STAGED;
+    return PVR_CCCB_OK;
+}
+static enum pvr_cccb_result kick_now(struct pvr_cccb *s,const struct pvr_cccb_command *commands,
+    unsigned count,const uint32_t *cleanup,unsigned cleanups,uint64_t now,uint64_t deadline)
+{
+    enum pvr_cccb_result staged=stage_now(s,commands,count,cleanup,cleanups,now,deadline);
+    if (staged!=PVR_CCCB_OK) return staged;
     enum pvr_ccb_result result=pvr_ccb_submit_noreply(s->queue,s->kick,now,deadline);
     if (result==PVR_CCB_AGAIN) {s->cursor=s->write;s->phase=PVR_CCCB_IDLE;return PVR_CCCB_AGAIN;}
     if (result!=PVR_CCB_OK) return fail(s,PVR_CCCB_QUEUE);
     s->write=s->cursor;s->phase=PVR_CCCB_IDLE;
+    return PVR_CCCB_OK;
+}
+enum pvr_cccb_result pvr_cccb_try_submit(struct pvr_cccb *s,const struct pvr_cccb_command *commands,
+    unsigned count,uint64_t now,uint64_t deadline)
+{ return kick_now(s,commands,count,NULL,0,now,deadline); }
+enum pvr_cccb_result pvr_cccb_try_kick(struct pvr_cccb *s,const struct pvr_cccb_command *commands,
+    unsigned count,const uint32_t *cleanup,unsigned cleanups,uint64_t now,uint64_t deadline)
+{ return kick_now(s,commands,count,cleanup,cleanups,now,deadline); }
+enum pvr_cccb_result pvr_cccb_try_kick_pair(struct pvr_cccb *g,struct pvr_cccb *f,
+    const struct pvr_cccb_command *geometry,unsigned geometry_count,
+    const struct pvr_cccb_command *fragment,unsigned fragment_count,
+    const uint32_t *cleanup,unsigned cleanups,uint64_t now,uint64_t deadline)
+{
+    if (!g || !f || g==f || g->queue!=f->queue || g->epoch!=f->epoch) return PVR_CCCB_INVALID;
+    enum pvr_cccb_result r=stage_now(g,geometry,geometry_count,cleanup,cleanups,now,deadline);
+    if (r!=PVR_CCCB_OK) return r;
+    /* The partial-render fragment carries no cleanup records: the geometry
+     * job retains the dataset (pvr_cccb_send_kccb_combined_kick). */
+    r=stage_now(f,fragment,fragment_count,NULL,0,now,deadline);
+    if (r!=PVR_CCCB_OK) {
+        if (g->phase==PVR_CCCB_STAGED) {g->cursor=g->write;g->phase=PVR_CCCB_IDLE;}
+        return r;
+    }
+    unsigned char kick[PVR_CCB_COMMAND_BYTES]={0};
+    put32(kick,PVR_CCB_MAGIC|117u);
+    memcpy(kick+8,g->kick+8,32); memcpy(kick+40,f->kick+8,32);
+    enum pvr_ccb_result result=pvr_ccb_submit_noreply(g->queue,kick,now,deadline);
+    if (result==PVR_CCB_AGAIN) {
+        g->cursor=g->write;g->phase=PVR_CCCB_IDLE;f->cursor=f->write;f->phase=PVR_CCCB_IDLE;
+        return PVR_CCCB_AGAIN;
+    }
+    if (result!=PVR_CCB_OK) {(void)fail(f,PVR_CCCB_QUEUE);return fail(g,PVR_CCCB_QUEUE);}
+    g->write=g->cursor;g->phase=PVR_CCCB_IDLE;f->write=f->cursor;f->phase=PVR_CCCB_IDLE;
     return PVR_CCCB_OK;
 }
 

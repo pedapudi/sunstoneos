@@ -88,6 +88,16 @@ int pvr_cccb_begin(struct pvr_cccb *, const struct pvr_cccb_command *, unsigned 
  * completion is tracked by the producer's timeline, without a return slot. */
 enum pvr_cccb_result pvr_cccb_try_submit(struct pvr_cccb *,const struct pvr_cccb_command *,unsigned,
     uint64_t now,uint64_t deadline);
+/* The same with cleanup records in the KICK, as a job that retains an HWRT
+ * dataset sends it (drm/imagination pvr_cccb_send_kccb_kick). */
+enum pvr_cccb_result pvr_cccb_try_kick(struct pvr_cccb *,const struct pvr_cccb_command *,unsigned,
+    const uint32_t *cleanup,unsigned cleanups,uint64_t now,uint64_t deadline);
+/* Geometry and partial-render fragment commands on their two rings, started by
+ * one combined KICK (pvr_cccb_send_kccb_combined_kick); the cleanup records go
+ * with the geometry half. Either both rings publish or neither does. */
+enum pvr_cccb_result pvr_cccb_try_kick_pair(struct pvr_cccb *geometry,struct pvr_cccb *fragment,
+    const struct pvr_cccb_command *,unsigned,const struct pvr_cccb_command *,unsigned,
+    const uint32_t *cleanup,unsigned cleanups,uint64_t now,uint64_t deadline);
 
 /* One bounded step: format 32 bytes, sample ring space, write at most 256 bytes,
  * publish, submit one KICK, or collect its return. The owner must separately
