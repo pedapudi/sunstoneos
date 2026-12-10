@@ -299,7 +299,10 @@ enum aic8800_codec_result aic8800_data_response(struct aic8800_data *d,const voi
         /* Reference indexes modulo 256, which discards the hostid flag. Keep
          * all 31 sequence bits; bit31 may be retained or stripped by firmware. */
         if(d->state!=AIC8800_DATA_WAITING||(index&0x7fffffffu)!=d->result.sequence||!status){
-            if(d->confirm&&(index&0x7fffffffu)>=AIC8800_DATA_CONFIRM_BASE){++d->confirmations;return AIC8800_CODEC_OK;}
+            if(d->confirm&&(index&0x7fffffffu)>=AIC8800_DATA_CONFIRM_BASE){
+                ++d->confirmations;d->confirm_acked+=(status>>3)&1u;d->confirm_unacked+=(status>>1)&1u;
+                d->confirm_unsent+=(status>>2)&1u;d->confirm_singles+=p[1]==1u;d->confirm_ampdu_sum+=p[1];
+                return AIC8800_CODEC_OK;}
             return aic8800_ceiling_confirmed(d->ceiling,index,status)?AIC8800_CODEC_OK:AIC8800_CODEC_UNRELATED;
         }
         d->result.raw_status=status;d->result.raw_index=index;d->result.firmware_status_valid=1;

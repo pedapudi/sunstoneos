@@ -443,7 +443,11 @@ static void tcp_sample(struct board_radio *r)
  * on the card (us), 36 its waits with nothing queued (us); from the transport's interval (aic8800_sdio_transport.h
  * sample): 37 flow-control readings, 38 their minimum, 39 their median, 40 their sum, 41 receive status reads,
  * 42 those that found records, 43 the blocks found, 44 the most found at once; 45 the most host frames in the chip
- * (on the bus, not confirmed) and 46 at the sample; and at the sample: 25 the last MPDU's format and bandwidth byte,
+ * (on the bus, not confirmed) and 46 at the sample; 47 transfers written; transfer confirmations by status
+ * (aic8800_data.h): 48 acknowledged, 49 not acknowledged after the chip's retries, 50 not sent, 51 sent as a singleton,
+ * 52 their A-MPDU sizes summed; the firmware's statistics for the access point's station, asked every 100 ms
+ * (station_poll): 53 the answers so far, and the last one's 54 transmit rate (hal_desc.h union rwnx_rate_ctrl_info)
+ * and 55 failed transmissions; and at the sample: 25 the last MPDU's format and bandwidth byte,
  * 26 its MCS byte, 27 the body bytes received, 28 the interval in microseconds. */
 static void sample_follow(struct board_radio *r,uint64_t now)
 {
@@ -451,16 +455,23 @@ static void sample_follow(struct board_radio *r,uint64_t now)
     struct aic8800_netdev *n=&r->session.netdev;const struct aic8800_data *d=r->session.transport.data;
     if(!n->initialized||!d)return;
     struct aic8800_sdio_transport *tr=&r->session.transport;
-    const uint64_t v[17]={d->rx_mpdus,d->rx_ampdus,d->rx_retries,d->rx_rate_sum,(uint64_t)d->rx_rssi_sum,n->rx_frames,
+    const uint64_t v[23]={d->rx_mpdus,d->rx_ampdus,d->rx_retries,d->rx_rate_sum,(uint64_t)d->rx_rssi_sum,n->rx_frames,
         n->reorder.held_frames,aic8800_netdev_sent(n),d->confirmations,tr->flow.holds_cap,tr->flow.holds_reserve,
         r->platform.host.counts.reads,r->platform.host.counts.read_blocks,r->waits.sched,r->waits.irq_wakes,
-        r->waits.card,r->waits.idle};
+        r->waits.card,r->waits.idle,d->transfers,d->confirm_acked,d->confirm_unacked,d->confirm_unsent,
+        d->confirm_singles,d->confirm_ampdu_sum};
     if(!r->sample_at||now-r->sample_at>=100000u){
         if(r->sample_at){
             struct radio_timeline *t=r->timeline;const unsigned ms=(unsigned)((now-r->sample_origin)/1000u);
             for(unsigned k=0;k<AIC8800_TCPS_COUNT;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,k,ms,n->tcp.sample[k]);
             for(unsigned k=0;k<9u;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,16u+k,ms,(uint32_t)(v[k]-r->sample_last[k]));
             for(unsigned k=9;k<17u;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,20u+k,ms,(uint32_t)(v[k]-r->sample_last[k]));
+            for(unsigned k=17;k<23u;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,30u+k,ms,(uint32_t)(v[k]-r->sample_last[k]));
+            const struct aic8800_wifi *w=&r->session.wifi;
+            radio_timeline_list(t,RADIO_TL_SAMPLE,53,ms,w->answers);
+            if(w->answers){const unsigned at=(w->answers-1u)%AIC8800_WIFI_ANSWERS;
+                radio_timeline_list(t,RADIO_TL_SAMPLE,54,ms,w->answer[at].rate);
+                radio_timeline_list(t,RADIO_TL_SAMPLE,55,ms,w->answer[at].failed);}
             const typeof(tr->sample) *c=&tr->sample;
             unsigned median=0;
             for(uint32_t seen=0;median<128u;++median)if((seen+=c->credit_hist[median])*2u>c->credit_reads)break;
@@ -477,7 +488,7 @@ static void sample_follow(struct board_radio *r,uint64_t now)
             radio_timeline_list(t,RADIO_TL_SAMPLE,28,ms,(uint32_t)(now-r->sample_at));
         }else r->sample_origin=now;
         r->sample_at=now;
-        for(unsigned k=0;k<17u;++k)r->sample_last[k]=v[k];
+        for(unsigned k=0;k<23u;++k)r->sample_last[k]=v[k];
         for(unsigned k=0;k<AIC8800_TCPS_COUNT;++k)n->tcp.sample[k]=0;
         memset(&tr->sample,0,sizeof(tr->sample));n->in_chip_max=0;
     }
@@ -1274,6 +1285,13 @@ static void station_poll(struct board_radio *r)
             }
         }
     }
+#ifdef SUNSTONE_NETWORK_TASK
+    /* The download's 100 ms samples (sample_follow) list the station's statistics: ask for them as often. */
+    if(r->timeline&&r->phase_seen==3u&&!r->station_asking){
+        const uint64_t us=sunstone_deadline_now_us();
+        if(us-r->station_sampled>=100000u&&station_ask(r)){r->station_asking=2;r->station_sampled=us;}
+    }
+#endif
 #ifdef SUNSTONE_RADIO_CEILING
     /* The measurement keeps every answer with its time, and samples from the resolve to the exchange's end. */
     for(;ceiling_answers<w->answers;++ceiling_answers)

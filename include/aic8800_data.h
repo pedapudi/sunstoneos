@@ -94,6 +94,11 @@ struct aic8800_data {
     uint8_t confirm;
     uint32_t confirm_next;
     uint64_t confirmations;
+    /* Those confirmations by their status (hal_desc.h union rwnx_hw_txstatus): acknowledged by the peer, sent and not
+     * acknowledged after the chip's retries (retry_required), not sent (sw_retry_required); and by the size of the
+     * A-MPDU that carried the transfer's last frame (struct tx_cfm_tag ampdu_size: 1 a singleton, 0 not the last of
+     * its A-MPDU): singletons, and the sizes summed. */
+    uint64_t confirm_acked, confirm_unacked, confirm_unsent, confirm_singles, confirm_ampdu_sum;
     /* The CMD53 write of the packed frames: whole 64-byte lines, which descriptor DMA reads. */
     _Alignas(64) uint8_t request[AIC8800_DATA_REQUEST_BYTES];
     uint8_t ethernet[AIC8800_DATA_ETHERNET_BYTES];
