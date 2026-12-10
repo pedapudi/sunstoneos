@@ -607,13 +607,14 @@ static unsigned smp_offset(const struct bt_le_link *l)
         if(le16(l->rx+offset+2u)==BT_LE_CID_SMP)return offset;
     return l->rx_open;
 }
-const uint8_t *bt_le_receive_smp(const struct bt_le *le,unsigned i,size_t *n)
+const uint8_t *bt_le_receive_smp(const struct bt_le *le,unsigned i,size_t *n,unsigned *security)
 {
     const struct bt_le_link *l=at(le,i);
     if(l->state!=BT_LE_CONNECTED)return 0;
     const unsigned offset=smp_offset(l);
     if(offset==l->rx_open)return 0;
     *n=rx_length(l->rx+offset);
+    *security=le16(l->rx+offset)>>14;
     return l->rx+offset+4u;
 }
 void bt_le_receive_smp_release(struct bt_le *le,unsigned i)

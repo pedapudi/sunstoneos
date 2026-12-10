@@ -97,6 +97,7 @@ static enum ss_hogp_event_type notify(uint8_t link, uint16_t handle, uint32_t dr
                                       const uint8_t *data, uint16_t length)
 {
     ble = (struct ss_ble_event){.type = SS_BLE_EVENT_NOTIFICATION, .link = link, .handle = handle,
+                                .security = SS_BLE_ENCRYPTED,
                                 .dropped = dropped, .length = length};
     memcpy(ble.data, data, length);
     return ss_hogp_event(&client, &ble, &hid);
@@ -150,6 +151,8 @@ static void nominal(void)
     assert(hid.service == 32 && hid.report_id == 1 && hid.length == sizeof(motion) && hid.dropped == 6);
     assert(hid.data == ble.data && !memcmp(hid.data, motion, sizeof(motion)));
     assert(notify(LINK, 5, 0, key_report, sizeof(key_report)) == SS_HOGP_INPUT && !hid.dropped);
+    ble.security = SS_BLE_OPEN;
+    assert(ss_hogp_event(&client, &ble, &hid) == SS_HOGP_NONE);
     disconnect();
     assert(notify(LINK, 5, 0, key_report, sizeof(key_report)) == SS_HOGP_NONE);
 }

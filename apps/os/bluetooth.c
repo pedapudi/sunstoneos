@@ -774,8 +774,9 @@ static int declaration_valid(void)
  * need; Linux sets the same bit. */
 static void configure(void)
 {
-    static const uint8_t mask[8]={0xff,0xff,0xff,0xff,0xff,0x1f,0x00,0x20};
     if(bt.mask_step==0){
+        uint8_t mask[8]={0xff,0xff,0xff,0xff,0xff,0x1f,0x00,0x20};
+        if(&ss_ble&&ss_ble.security)mask[5]|=0x80u; /* Encryption Key Refresh Complete */
         const int r=bt_hci_request(&bt.hci,0x0c01,mask,8,now_us()+COMMAND_US);
         if(r<0)ABANDON(F_SETUP,1);
         if(r==1){bt.mask_step=1;bt.mask_tag=bt.hci.command_tag;}

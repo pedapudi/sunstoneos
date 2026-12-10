@@ -40,7 +40,8 @@ class MockBlueZ(dbus.service.Object):
         self.error = None
 
     def fixture(self, path, interface):
-        return dbus.Interface(self.bus.get_object(self.owner, path, introspect=False), interface)
+        owner = self.owner if path == hid.AGENT_PATH else self.application_owner
+        return dbus.Interface(self.bus.get_object(owner, path, introspect=False), interface)
 
     def fail(self, error):
         self.error = error
@@ -48,7 +49,7 @@ class MockBlueZ(dbus.service.Object):
 
     @dbus.service.method(hid.OBJECT_MANAGER, out_signature='a{oa{sa{sv}}}')
     def GetManagedObjects(self):
-        result = {ADAPTER_PATH: {hid.ADAPTER: {'Powered': True, 'Pairable': True},
+        result = {ADAPTER_PATH: {hid.ADAPTER: {'Powered': True, 'Pairable': False},
                                  hid.GATT_MANAGER: {}, hid.ADV_MANAGER: {}}}
         if self.pairings == 2:
             result[SERVICE_PATH] = {hid.SERVICE: {'Device': dbus.ObjectPath(DEVICE_PATH)}}
@@ -78,8 +79,10 @@ class MockBlueZ(dbus.service.Object):
     def UnregisterAgent(self, path):
         self.owner = None
 
-    @dbus.service.method(hid.GATT_MANAGER, in_signature='oa{sv}', async_callbacks=('reply', 'fail'))
-    def RegisterApplication(self, path, options, reply, fail):
+    @dbus.service.method(hid.GATT_MANAGER, in_signature='oa{sv}', async_callbacks=('reply', 'fail'),
+                         sender_keyword='sender')
+    def RegisterApplication(self, path, options, reply, fail, sender):
+        self.application_owner = sender
         def registered(objects):
             self.registrations += 1
             self.characteristics = [p for p, interfaces in objects.items()
@@ -145,6 +148,7 @@ class MockBlueZ(dbus.service.Object):
     @dbus.service.method(hid.DEVICE, async_callbacks=('reply', 'fail'))
     def Pair(self, reply, fail):
         self.test.assertFalse(self.bonded)
+        self.test.assertTrue(self.pairable)
         self.pairings += 1
 
         def authorized():
@@ -218,6 +222,21 @@ class MockBlueZ(dbus.service.Object):
     def Disconnect(self):
         self.test.assertEqual(self.writes, 1)
 
+    @dbus.service.method(AGENT_MANAGER, in_signature='o')
+    def RequestDefaultAgent(self, path):
+        self.test.assertEqual(path, hid.AGENT_PATH)
+        self.test.assertIsNotNone(self.owner)
+
+    @dbus.service.method(hid.PROPERTIES, in_signature='ss', out_signature='v')
+    def Get(self, interface, key):
+        self.test.assertEqual((interface, key), (hid.ADAPTER, 'Pairable'))
+        return dbus.Boolean(getattr(self, 'pairable', False))
+
+    @dbus.service.method(hid.PROPERTIES, in_signature='ssv')
+    def Set(self, interface, key, value):
+        self.test.assertEqual((interface, key), (hid.ADAPTER, 'Pairable'))
+        self.pairable = bool(value)
+
 
 class PeerTest(unittest.TestCase):
     def test_preserve_an_existing_bond(self):
@@ -254,6 +273,7 @@ class PeerTest(unittest.TestCase):
                                   'central_paired': True, 'protected_read': True, 'protected_write': True})
         self.assertEqual((mock.registrations, mock.pairings, mock.reports, mock.writes, mock.removals), (2, 2, 4, 1, 2))
         self.assertFalse(mock.bonded)
+        self.assertFalse(mock.pairable)
         self.assertIsNone(mock.owner)
 
 

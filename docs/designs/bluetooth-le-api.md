@@ -2,7 +2,8 @@
 
 The central role is board-qualified in run `1796919001405714410-6eddf6f0`.
 The peripheral role is board-qualified in run `1796933909321172563-ef1228c2`.
-Security and bonds remain open. The calls below replace the bring-up's
+The SDK also implements LE Secure Connections, application-managed bonds, and HID input.
+The calls below replace the bring-up's
 `ss_bluetooth_scan`, `ss_bluetooth_report`, `ss_bluetooth_connect` and
 `ss_bluetooth_att_request` ([bluetooth-bringup.md](bluetooth-bringup.md) has
 their board runs); the bring-up's duplicate filter is the scan's unique-report
@@ -13,10 +14,9 @@ Line references are to Zephyr v4.2.1 (`include/zephyr/bluetooth/`) and NimBLE
 1.8.0 (`nimble/host/include/host/`); section references are to the Bluetooth
 Core Specification 5.4.
 
-Applications use Bluetooth LE in three roles: as a central (a robot reading a
-sensor tag), as a peripheral (a sensor or a phone companion serving its
-readings), and with LE Secure Connections pairing for either. The interface
-covers those roles with one request call per operation and one event queue.
+Applications can connect as a central or advertise as a peripheral. Both roles
+support LE Secure Connections. One application task posts requests and reads
+results from an event queue.
 
 ## Requests in, events out
 
@@ -100,9 +100,9 @@ the specification gives each kind of event.
   scan. A kind is queued once until the application takes it: a second
   parameter change waits and is queued after the first is taken, and the link
   layer runs one parameter request at a time (Vol 6 Part B 5.1.7). A link number
-  is reused only after its `DISCONNECTED` event is taken. Step 3 adds the
-  security events (encryption change and the pairing prompts) on the same
-  terms.
+  is reused only after its `DISCONNECTED` event is taken. A secure declaration
+  adds one reserved entry each for a pairing prompt, an encryption result and a
+  bond update.
 
 ## Declaration
 
@@ -127,8 +127,9 @@ SS_BLE_DECLARE(SS_BLE_CENTRAL, 2, 64, 256, 247);
 
 `SS_BLE_DECLARE_SERVER` adds the server table to the same declaration. A
 connection beyond the controller's own limit fails with status 0x09
-(Connection Limit Exceeded). Security will add the IO capability and bonding
-to the declaration.
+(Connection Limit Exceeded). The `SS_BLE_DECLARE_SECURE` and
+`SS_BLE_DECLARE_SECURE_SERVER` variants add an IO capability and the number
+of bonds the application can store. Declare zero bonds for unbonded pairing.
 
 ## Central
 
@@ -209,44 +210,70 @@ response. Deferred writes use Write Request.
 The link retains a request when the event ring is full. Write Commands can
 be dropped and counted under the receive-store policy above.
 
-**Server updates.** CCC bits belong to the connection and start at zero
-(Vol 3 Part G §3.3.3.3). The owner checks the matching bit before sending
+**Server updates.** Client Characteristic Configuration (CCC) bits belong to
+the connection. They start at zero and are restored after the peer proves a
+stored long-term key (Vol 3 Part G §3.3.3.3). The owner checks the matching bit before sending
 `ss_ble_notify` or `ss_ble_indicate` and reports a refused operation in its
 completion event. Only one indication may await confirmation per link
 (Vol 3 Part F §§3.3.2, 3.4.7). Its `INDICATED` event marks confirmation.
 
 ## Security
 
-- **Pairing:** LE Secure Connections only (Vol 3 Part H 2.3.5.6). The P-256
-  key pair and Diffie-Hellman key come from the controller's LE Read Local
-  P-256 Public Key and LE Generate DHKey commands, which its supported-command
-  record from stage 1 lists (octet 34, bits 1 and 2). The confirm and key
-  functions f4, f5, f6 and g2 use AES-CMAC on the host. The declared IO
-  capability selects Just Works, Numeric Comparison or Passkey Entry. Events:
-  `PASSKEY_DISPLAY`, `PASSKEY_REQUEST`, `NUMERIC_COMPARE` (answered with
-  `ss_ble_security_reply`) and `ENCRYPTED` with the reached level.
-  `ss_ble_secure(link, level)` starts pairing or encryption, as Zephyr's
-  `bt_conn_set_security` (`conn.h:1504`) and NimBLE's
-  `ble_gap_security_initiate` (`ble_gap.h:2350`) do.
-- **Bonds:** a bond is one record per peer: the peer's identity address and
-  IRK, the long-term key, the security level, and the Client Characteristic
-  Configuration values, which persist for a bonded client (Vol 3 Part G
-  3.3.3.3). The OS never touches storage from the radio owner. A `BONDED` event
-  carries the record; `ss_ble_bond_save(path, record)` writes it from the
-  application's task through the SDK file API (`include/sunstone_fs.h`), and
-  `ss_ble_bond_load(path)` hands stored bonds to the service before the first
-  connection. Because files are append-only, a save appends the record and a
-  load keeps each peer's last record. A peer's random private address resolves
-  through the controller's resolving list, filled from the loaded IRKs. NimBLE
-  divides the work the same way: the host asks the application's store
-  (`store_read_cb`, `store_write_cb`, `ble_hs.h:349-352`).
+The radio owner runs the Security Manager Protocol (SMP) on its fixed L2CAP
+channel. It takes complete SMP packets even while an ATT request waits for
+application queue space. The controller generates a P-256 key pair, the shared
+Diffie-Hellman key, and nonces with HCI. The host uses NimBLE's AES-CMAC
+message layouts for f4, f5, f6 and g2 with the existing radio AES backend
+(Core 5.4 Vol 3 Part H §§2.2.6–2.2.9 and 2.3.5.6). One pairing holds the
+controller's private key until it obtains the shared key. Each pairing reads
+a fresh local public key.
 
-## Order of work
+`ss_ble_secure(link, level)` requests encryption or authenticated encryption.
+The central starts pairing or uses a sufficient stored long-term key (LTK).
+The peripheral sends a Security Request so the central can make that choice.
+Secure declarations also accept peer-initiated pairing. The declared IO
+capability and the pairing exchange select Just Works, Numeric Comparison or
+Passkey Entry. The application gets the six-digit value in `PASSKEY_DISPLAY`
+or `NUMERIC_COMPARE`. It responds to `PASSKEY_REQUEST` and `NUMERIC_COMPARE`
+with the event token in `ss_ble_security_reply`. The `ENCRYPTED` event gives
+the security level and indicates whether the link reused an LTK. Pairing
+requires LE Secure Connections with a 16-byte key.
 
-1. Event queue, declaration and central role, with the scan filter moved into
-   the service; board run: connect, discover, read, write, subscribe to this
-   host's peer.
-2. Peripheral: advertising and the declared server table; board run with this
-   host as central.
-3. Security and bonds; board run pairing with this host, then reconnecting
-   encrypted after a restart from the stored bond.
+The radio owner tags each received ATT PDU with the security level at its
+first ACL fragment. A request received before encryption cannot gain the
+permissions of a request received after encryption by waiting in the queue.
+
+### The application stores bonds and CCC updates
+
+A successful `BONDED` event carries an identity address, optional Identity
+Resolving Key (IRK), LTK and security level. Later `BONDED` events carry CCC
+changes for the same bond. The application writes each record with
+`ss_ble_bond_save(fs, path, record)` in its own task. Save appends a
+versioned record and synchronizes the file. The radio owner has no file
+descriptor and issues no storage requests. The bond file contains key
+material and belongs in application-controlled storage.
+
+`ss_ble_bond_load(fs, path)` replaces the runtime table while the application
+has no active links, initiations or advertisements. The loader applies the
+last key and the later CCC records for each identity. The radio owner resolves
+a peer's resolvable private address using the cached IRKs when it connects.
+SMP still uses the addresses from the connection exchange. A matching
+identity selects the candidate LTK. Successful link encryption establishes
+that the peer also has the key. The service restores saved CCC values after
+that proof.
+
+## HID input through the SDK
+
+The HID-over-GATT client in `include/sunstone_hogp.h` runs in the application
+task. After the link encrypts, call `ss_hogp_start` with arrays sized for the
+HID services and input reports the application supports. Forward the link's
+Bluetooth events to `ss_hogp_event`. The client discovers HID services,
+reads each Report Map and reads Report Reference descriptors to identify
+input reports. It writes the matching CCC descriptors to subscribe in Report
+Protocol. Each input event gives the service handle, Report ID, report bytes
+and notification drop count. The application interprets the bytes against the
+Report Map. The client also runs discovery and subscription after reconnect.
+
+`apps/bluetooth-hid-check` exercises both pairing roles and HID Report
+Protocol. It saves and reloads a bond through the SDK file API on a
+RAM-backed FAT32 volume for the read-only returning session.

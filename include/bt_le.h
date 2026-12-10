@@ -137,7 +137,7 @@ const uint8_t *bt_le_receive(const struct bt_le *, unsigned i, size_t *n);
 void bt_le_receive_release(struct bt_le *, unsigned i);
 unsigned bt_le_receive_security(const struct bt_le *, unsigned i);
 /* Take the first SMP PDU without waiting for an ATT consumer. The stored bytes remain valid until release. */
-const uint8_t *bt_le_receive_smp(const struct bt_le *, unsigned i, size_t *n);
+const uint8_t *bt_le_receive_smp(const struct bt_le *, unsigned i, size_t *n, unsigned *security);
 void bt_le_receive_smp_release(struct bt_le *, unsigned i);
 /* Earliest connect deadline before until. */
 uint64_t bt_le_next_deadline(const struct bt_le *, uint64_t until);

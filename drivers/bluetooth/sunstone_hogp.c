@@ -254,7 +254,8 @@ enum ss_hogp_event_type ss_hogp_event(struct ss_hogp *client, const struct ss_bl
         return SS_HOGP_DISCONNECTED;
     }
     if (client->phase == FAILED) return SS_HOGP_NONE;
-    if (event->type == SS_BLE_EVENT_NOTIFICATION) return notify(client, event, out);
+    if (event->type == SS_BLE_EVENT_NOTIFICATION)
+        return event->security >= SS_BLE_ENCRYPTED ? notify(client, event, out) : SS_HOGP_NONE;
     if (client->phase == READY) return SS_HOGP_NONE;
     if (event->type == SS_BLE_EVENT_GATT_DONE) {
         if (client->status || event->status) return fail(client, out, client->status ? client->status : event->status);

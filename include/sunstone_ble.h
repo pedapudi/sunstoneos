@@ -261,7 +261,7 @@ extern const struct ss_ble ss_ble;
     static uint8_t ss_ble_ccc_storage_[(links_) * (sizeof(attrs_) / sizeof((attrs_)[0]))];                    \
     SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, (attrs_),                             \
                        sizeof(attrs_) / sizeof((attrs_)[0]), ss_ble_ccc_storage_, 0, 0, 0, NULL, NULL, NULL)
-#define SS_BLE_SECURITY_BYTES 768u
+#define SS_BLE_SECURITY_BYTES 544u
 #define SS_BLE_SECURITY_STORAGE(links_, bonds_)                                                             \
     static _Alignas(16) uint8_t ss_ble_security_storage_[(links_)][SS_BLE_SECURITY_BYTES];                   \
     static struct ss_ble_bond ss_ble_bonds_[(bonds_) ? (bonds_) : 1u]

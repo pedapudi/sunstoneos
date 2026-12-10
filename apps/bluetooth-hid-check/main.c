@@ -257,7 +257,7 @@ static int encrypt(int reconnect)
 {
     if (reconnect && !central->security) {
         int r = ss_ble_secure(link, SS_BLE_ENCRYPTED);
-        if (r != 1) return failed(REQUEST, r);
+        if (r < 0) return failed(REQUEST, r);
     }
     while (!central->security || (!reconnect && !central->bonds)) {
         if (!next()) return 0;

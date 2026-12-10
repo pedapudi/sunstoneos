@@ -8,7 +8,8 @@
 enum {
     LE_RAND = 0x2018, LE_START_ENCRYPTION = 0x2019, LE_LTK_REPLY = 0x201a, LE_LTK_NEGATIVE = 0x201b,
     LE_PUBLIC_KEY = 0x2025, LE_DHKEY = 0x2026,
-    EVT_ENCRYPTION = 0x08, EVT_COMMAND_COMPLETE = 0x0e, EVT_COMMAND_STATUS = 0x0f, EVT_LE_META = 0x3e,
+    EVT_ENCRYPTION = 0x08, EVT_COMMAND_COMPLETE = 0x0e, EVT_COMMAND_STATUS = 0x0f,
+    EVT_KEY_REFRESH = 0x30, EVT_LE_META = 0x3e,
     EVT_LTK = 0x05, EVT_PUBLIC_KEY = 0x08, EVT_DHKEY = 0x09,
     HCI_INVALID_PARAMETERS = 0x12, HCI_KEY_MISSING = 0x06, HCI_TIMEOUT = 0x22,
 };
@@ -30,7 +31,7 @@ struct link_security {
     uint8_t random[16];
     unsigned random_used;
 };
-_Static_assert(sizeof(struct link_security) <= SS_BLE_SECURITY_BYTES, "declared security storage is too small");
+_Static_assert(sizeof(struct link_security) == SS_BLE_SECURITY_BYTES, "declared security storage must match link state");
 
 void *aes_encrypt_init(const uint8_t *key, size_t length);
 int aes_encrypt(void *, const uint8_t *in, uint8_t *out);
@@ -345,7 +346,7 @@ static void encryption_event(struct bt_le_security *host, unsigned link, const u
 {
     struct link_security *sec = security_at(host, link);
     struct bt_le_link *le = bt_le_link(host->le, link);
-    const unsigned status = p[2], enabled = !status && p[5];
+    const unsigned status = p[2], enabled = !status && (p[0] == EVT_KEY_REFRESH || p[5] == 1u);
     sec->encryption_by = 0;
     if (sec->restore == RESTORE_WAIT) {
         if (enabled && sec->replacement != NO_PEER) {
@@ -415,7 +416,7 @@ int bt_le_security_record(struct bt_le_security *host, const struct bt_h4_record
         }
         return 1;
     }
-    const int encrypt = p[0] == EVT_ENCRYPTION && length == 4u;
+    const int encrypt = (p[0] == EVT_ENCRYPTION && length == 4u) || (p[0] == EVT_KEY_REFRESH && length == 3u);
     const int ltk = p[0] == EVT_LE_META && length == 13u && p[2] == EVT_LTK;
     if (!encrypt && !ltk)
         return 0;
@@ -669,9 +670,15 @@ void bt_le_security_step(struct bt_le_security *host, unsigned link, uint64_t no
         atomic_store_explicit(&sec->reply, 0, memory_order_release);
     }
     for (size_t length; !sec->result_pending;) {
-        const uint8_t *p = bt_le_receive_smp(host->le, link, &length);
+        unsigned security;
+        const uint8_t *p = bt_le_receive_smp(host->le, link, &length, &security);
         if (!p)
             break;
+        /* Identity information belongs to phase 3 and must arrive encrypted. */
+        if (length && (p[0] == 0x08u || p[0] == 0x09u) && !security) {
+            bt_le_receive_smp_release(host->le, link);
+            continue;
+        }
         const unsigned incoming = length == 2 && p[0] == 0x0bu && !le->peripheral;
         if (incoming && !bt_smp_active(&sec->smp) && sec->restore == RESTORE_NONE) {
             unsigned idle = 0;

@@ -51,17 +51,20 @@ static void complete(struct fixture *f,unsigned opcode,const void *ret,unsigned 
 }
 /* Setup: LE Read Buffer Size (27-byte packets, 3 of them), then the LE event mask with Remote Connection Parameter
  * Request. No host flow control: this controller refuses Host Buffer Size. */
-static void setup(struct fixture *f,struct bt_le *le)
+static void setup_mode(struct fixture *f,struct bt_le *le,unsigned security)
 {
     init(f);initialize_all(f);
     assert(bt_le_init(le,&f->hci,500,storage,STRIDE,LINKS,MTU)==1 && f->hci.acl_owner==le && le->state==BT_LE_SETUP);
+    le->security=security;
     size_t at=sent(f,le);command_at(f,at,0x2002,0,0);
     const uint8_t buffers[4]={0,27,0,3};complete(f,0x2002,buffers,4);route(f,le);
     assert(le->acl_length==27 && le->acl_capacity==3);
     const uint8_t ok=0;
-    at=sent(f,le);const uint8_t mask[8]={0x3f};command_at(f,at,0x2001,mask,8);complete(f,0x2001,&ok,1);route(f,le);
+    at=sent(f,le);const uint8_t mask[8]={security?0xbfu:0x3fu,(uint8_t)security};
+    command_at(f,at,0x2001,mask,8);complete(f,0x2001,&ok,1);route(f,le);
     assert(le->state==BT_LE_IDLE && bt_le_link(le,0)->rx_capacity==7*251);
 }
+static void setup(struct fixture *f,struct bt_le *le){setup_mode(f,le,0);}
 /* A setup command the controller refuses ends the session with a fault that names the command and its status. */
 static void setup_refused(void)
 {
@@ -252,6 +255,31 @@ static void peripheral_cases(void)
     event(&f,0x3e,incoming,sizeof(incoming));route(&f,&le);
     assert(l->state==BT_LE_CONNECTED&&!l->confirmed&&l->peripheral);
     puts("LE peripheral: incoming connection, confirmation behind an ATT request, late connection retirement and link reuse.");
+}
+
+static void security_store(void)
+{
+    struct fixture f;struct bt_le le;setup_mode(&f,&le,1);connect(&f,&le,0,0x40);
+    const uint8_t read[]={3,0,4,0,0x0a,1,0};
+    const uint8_t identity[]={8,0,6,0,0x09,0,1,2,3,4,5,6};
+    acl_in(&f,0x2040,read,sizeof(read));
+    acl_in(&f,0x2040,identity,sizeof(identity));
+    route(&f,&le);
+    bt_le_link(&le,0)->security=SS_BLE_ENCRYPTED;
+    size_t length=0;unsigned security=0xff;
+    const uint8_t *p=bt_le_receive_smp(&le,0,&length,&security);
+    assert(p&&length==8&&p[0]==0x09&&security==SS_BLE_OPEN);
+    bt_le_receive_smp_release(&le,0);
+    assert(bt_le_receive(&le,0,&length)&&length==3&&bt_le_receive_security(&le,0)==SS_BLE_OPEN);
+    bt_le_receive_release(&le,0);
+    assert(!bt_le_receive(&le,0,&length)&&!bt_le_receive_smp(&le,0,&length,&security));
+    acl_in(&f,0x2040,identity,sizeof(identity));route(&f,&le);
+    p=bt_le_receive_smp(&le,0,&length,&security);
+    assert(p&&length==8&&security==SS_BLE_ENCRYPTED);
+    uint8_t key[65]={0x0c};
+    assert(bt_le_send(&le,0,BT_LE_CID_SMP,0,key,sizeof(key))==1);
+    assert(bt_le_send(&le,0,BT_LE_CID_SMP,0,key,sizeof(key))==0);
+    puts("LE security: ECC event mask, independent SMP delivery, and ACL security at receipt.");
 }
 
 /* --- GATT client --------------------------------------------------------------------------------------------------- */
@@ -471,6 +499,7 @@ int main(void)
     receive_store();
     link_cases();
     peripheral_cases();
+    security_store();
     gatt();
     gatt_server();
     unique();

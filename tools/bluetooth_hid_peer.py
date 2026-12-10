@@ -286,8 +286,7 @@ class Peer:
         managed = self.call(self.manager.GetManagedObjects)
         self.adapter = next((path for path, interfaces in sorted(managed.items())
                              if GATT_MANAGER in interfaces and ADV_MANAGER in interfaces
-                             and interfaces.get(ADAPTER, {}).get('Powered')
-                             and interfaces[ADAPTER].get('Pairable')), None)
+                             and interfaces.get(ADAPTER, {}).get('Powered')), None)
         if self.adapter is None:
             raise FixtureError('bonding-and-advertising-unavailable')
         self.bus.add_signal_receiver(self.observe, bus_name=BLUEZ, dbus_interface=PROPERTIES,
@@ -364,15 +363,31 @@ class Peer:
             raise FixtureError('bond-state-unavailable')
         return bool(properties['Bonded'])
 
-    def pair(self):
+    def pair(self, incoming=False):
         properties = self.properties()
         if self.bond_present(properties) or properties.get('Paired') or properties.get('Trusted'):
             raise FixtureError('existing-pairing')
+        adapter_properties = self.interface(self.adapter, PROPERTIES)
+        pairable = self.call(adapter_properties.Get, ADAPTER, 'Pairable')
         self.created_bond = self.bonding = self.device
         try:
+            if not self.agent_registered:
+                self.call(self.agent_manager.RegisterAgent, dbus.ObjectPath(AGENT_PATH), 'NoInputNoOutput')
+                self.agent_registered = True
+            # Pair on an existing inbound ATT connection uses the controller's
+            # IO capability. BlueZ programs it from the default agent and
+            # reinstates the previous agent when this one unregisters.
+            if incoming:
+                self.call(self.agent_manager.RequestDefaultAgent, dbus.ObjectPath(AGENT_PATH))
+            if not pairable:
+                self.call(adapter_properties.Set, ADAPTER, 'Pairable', dbus.Boolean(True))
             self.call(self.interface(self.device, DEVICE).Pair, seconds=PAIR_SECONDS)
         finally:
             self.bonding = None
+            if not pairable:
+                self.call(adapter_properties.Set, ADAPTER, 'Pairable', dbus.Boolean(False), cleanup=True)
+            if incoming:
+                self.unregister_agent()
         if not self.bond_present(self.properties()):
             raise FixtureError('pair-without-bond')
 
@@ -407,7 +422,7 @@ class Peer:
         else:
             self.board = self.device
             self.record['stage'] = 'peripheral-pairing'
-            self.pair()
+            self.pair(incoming=True)
             self.record['peripheral_paired'] = True
 
         self.record['stage'] = 'encrypted-hid-reconnect' if reconnect else 'encrypted-hid'
@@ -516,6 +531,7 @@ class Peer:
     def unregister_agent(self):
         if self.agent_registered:
             self.call(self.agent_manager.UnregisterAgent, dbus.ObjectPath(AGENT_PATH), cleanup=True)
+            self.agent_registered = False
 
 
 def main(argv=None):
