@@ -368,11 +368,25 @@ void *os_owner_memory_below(uint64_t bytes, uint64_t align, unsigned attributes,
 #ifdef SUNSTONE_IMAGE_TASK_COUNTS
 void *os_scheduler_owner_memory(uint64_t bytes, uint64_t align)
 {
-    if (scheduler_memory_base) return NULL;
-    void *memory = os_owner_memory(bytes, align, OS_MEMORY_EL0_WRITE);
-    if (!memory) return NULL;
-    scheduler_memory_base = (uintptr_t)memory;
-    scheduler_memory_bytes = (bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1);
+    if (scheduler_memory_base || admitted || !bytes || bytes > APP_REGION_LIMIT ||
+        (align & (align - 1)) || !ledger_prepare()) return NULL;
+    if (align < APP_REGION_BLOCK) align = APP_REGION_BLOCK;
+    struct umem_request request = {
+        .bytes = (bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1),
+        .align = align, .owner = UMEM_OWNER_KERNEL, .flags = UMEM_RAW,
+        .access = UMEM_PROT_READ | UMEM_PROT_WRITE
+    };
+    uint64_t free_base, free_bytes;
+    if (umem_largest(&ledger, &request, &free_base, &free_bytes) || free_bytes < request.bytes) return NULL;
+    /* Keep the low end of the free extent available to application regions. */
+    request.base = (free_base + free_bytes - request.bytes) & ~(align - 1);
+    request.flags |= UMEM_AT;
+    struct umem_buf backing;
+    if (request.base < free_base || umem_alloc(&ledger, &request, &backing)) return NULL;
+    void *memory = (void *)(uintptr_t)backing.base;
+    memset(memory, 0, (size_t)backing.bytes);
+    scheduler_memory_base = backing.base;
+    scheduler_memory_bytes = backing.bytes;
     return memory;
 }
 
