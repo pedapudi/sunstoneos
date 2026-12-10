@@ -158,6 +158,26 @@ def main():
              'actual-empty-input-bundle-and-result', 'changed-frozen-input',
              'actual-slot-generation-binder', 'assigned-slot-refused',
              'slot-binder-CPU-generation', 'slot-binder-no-cluster-preserved']
+    # The staging decoder accepts the larger framing and still enforces an
+    # individual image's sealed capacity when the producer supplies it.
+    old_capacity = 4096
+    large_records = b''.join(host.abi.LARGE.pack(index, 0, 0, 0, 0, b'', b'') for index in range(16))
+    large_wire = bytearray(wire + host.EXTENT.pack(host.LARGE, len(large_records)) + large_records)
+    count, = struct.unpack_from('<I', large_wire, host.PREFIX_BYTES + 20)
+    struct.pack_into('<II', large_wire, host.PREFIX_BYTES + 16, len(large_wire), count + 1)
+    assert len(large_wire) > old_capacity
+    assert host.session_decode(large_wire, identity)['extents'][host.LARGE] == large_records
+    refused(lambda: host.session_decode(large_wire + bytes(host.STAGING_BYTES + 1 - len(large_wire))),
+            'outside the staging or sealed extent')
+    large_wire[-host.abi.LARGE.size] = 0
+    refused(lambda: host.session_decode(large_wire, identity), 'Malformed large-region records.')
+    large_services = {**services, host.LARGE: large_records}
+    rebuilt = host.session_bytes(prefix, large_services, run_desc, 0, host.BIND_SID)
+    assert host.session_decode(rebuilt, identity)['extents'][host.LARGE] == large_records
+    refused(lambda: host.session_bytes(prefix, large_services, run_desc, 0, host.BIND_SID, capacity=old_capacity),
+            'outside the staging or sealed extent')
+    cases += ['policy-session-above-4KiB', 'policy-staging-overflow-refused',
+              'policy-large-record-index-checked', 'linked-session-producer-bound']
     image_raw = image.read_bytes()
     elf = host.image_info(image)['elf']
     table = elf.get_section_by_name('.symtab')
