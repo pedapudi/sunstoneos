@@ -261,6 +261,7 @@ def write_new(path, data):
 
 def allocate(args):
     pair_a, pair_b = args.training_record_a, args.training_record_b
+    unit = getattr(args, 'allocation_unit_sectors', None)
     if bool(pair_a) != bool(pair_b) or (args.training_record and pair_a):
         raise ValueError('Supply both training-record copies, or one legacy unit')
     fd, card_sectors = open_image(args.backup)
@@ -277,8 +278,7 @@ def allocate(args):
         os.close(fd)
     allocation = {'schema': 2, 'kind': ALLOCATION_KIND, 'owner': 'SunstoneOS',
                   'card_sectors': card_sectors, 'headers': HEADER_SECTORS,
-                  **({'allocation_unit_sectors': args.allocation_unit_sectors}
-                     if args.allocation_unit_sectors is not None else {}),
+                  **({'allocation_unit_sectors': unit} if unit is not None else {}),
                   'slots': {'A': parse_extent(args.slot_a), 'B': parse_extent(args.slot_b)},
                   **({'training_record': parse_extent(args.training_record)} if args.training_record else {}),
                   **({'training_records': {'A': parse_extent(pair_a), 'B': parse_extent(pair_b)}} if pair_a else {}),

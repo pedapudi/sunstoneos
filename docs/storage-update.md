@@ -45,7 +45,12 @@ changes several ranges needs one backup and one write session for each.
 - a plan from `boot-slots.py plan` or `boot-slots.py rollback`, with its files;
 - the boot-slot allocation record that assigns the slot regions;
 - an ordinary-file image of the card's current contents;
-- a card record that identifies the card and the board that holds it.
+- a card record that identifies the card and the board that holds it;
+- for schema 2, the read-only SD backup probe's `run/output.bin`, supplied
+  as `--sd-status-report`. The planner checks the report's CID and sector
+  capacity against the card record. It compares the larger default or UHS
+  allocation unit in the raw ACMD13 response with the allocation and records
+  the report's SHA-256. [Read-only SD backup probe](../apps/sd-backup-probe/README.md)
 
 The card record is a JSON object with `kind` 1 (SD), `host` 0 (SDC0), `cid`
 as four 32-bit words, `sectors` equal to the image size, and `target` with the

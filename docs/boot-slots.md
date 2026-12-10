@@ -53,8 +53,9 @@ Schema 2 records can include `allocation_unit_sectors` from the target
 card's SD Status. Each slot, record and partition occupies separate card
 allocation units from the other mutable regions. Each extent reserves its
 exact sectors for writes, and the planner checks whole-unit separation.
-An allocation without geometry supports ordinary-file planning. Physical
-update planning requires the reported geometry for schema 2. Historical
+An allocation without geometry supports ordinary-file planning. Schema 2
+physical update planning verifies the geometry, CID and capacity against
+a read-only SD backup probe report from the target card. Historical
 schema 1 allocations retain their 4 MiB validation and remain readable. The
 slot header on the card remains version 1.
 [SD Physical Layer Simplified Specification 9.10 §§4.10.2.4, 4.10.2.9, 4.13.1.1](https://www.sdcard.org/wp-content/themes/sdcard-org/dl.php?f=Part1PhysicalLayerSimplifiedSpecificationVer9.10Fin_20231201.pdf)
@@ -343,7 +344,8 @@ against and applies to.
    backup exists.
 2. Run `boot-slots.py allocate --backup BACKUP --slot-a FIRST:BLOCKS --slot-b
    FIRST:BLOCKS --allocation-unit-sectors AU --output allocation.json`.
-   Use the target card's reported allocation unit for `AU`. The record
+   Use the larger of the target card's reported default and UHS allocation
+   units for `AU`. The record
    binds the card size, the backup hash and the partition sector hash.
 3. Package the loader with `prepare-microsd-boot.py`, then plan:
    `boot-slots.py plan --allocation allocation.json --card-image WORKING
@@ -356,7 +358,8 @@ against and applies to.
 4. Apply the plan to the working copy and run `boot-slots.py verify` on it.
    Only the verified plan's extents may be written to the card.
    `storage-update.py plan` turns them into one bounded storage session per
-   changed extent ([planning a boot-card update](storage-update.md#a-boot-slot-plan-becomes-one-session-per-changed-range)).
+   changed extent. Supply the read-only capture as `--sd-status-report`
+   for schema 2. [Planning a boot-card update](storage-update.md#a-boot-slot-plan-becomes-one-session-per-changed-range)
 
 **Update.** Plan against a current image of the card. The tool selects the
 standby slot, the one the loader would not choose, and sets its generation one

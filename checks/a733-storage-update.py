@@ -26,6 +26,7 @@ def refused(action):
 
 def planned_card_update(host,fixture,base,Session,passed):
     """Plan a boot-card install from a boot-slot plan, then run each session."""
+    from sd_status_fixture import backup_status
     slots=host.tool_module('boot_slots','boot-slots.py')
     work=fixture/'card-plan';work.mkdir()
     sectors=131072
@@ -55,12 +56,19 @@ def planned_card_update(host,fixture,base,Session,passed):
     unmeasured = work/'unmeasured.json'
     unmeasured.write_text(json.dumps({k:v for k,v in json.loads(allocation.read_text()).items()
                                      if k != 'allocation_unit_sectors'}))
-    unmeasured_plan = work/'unmeasured-plan.json'
+    unmeasured_plan = slot_plan.parent/'unmeasured-plan.json'
     unmeasured_plan.write_text(json.dumps(dict(json.loads(slot_plan.read_text()),
                                                allocation_sha256=slots.sha(unmeasured.read_bytes()))))
-    refused(lambda:host.plan(unmeasured_plan,unmeasured,image,record,work/'refused-geometry'))
-    refused(lambda:host.plan(slot_plan,allocation,image,dict(record,kind=2),work/'refused-card'))
-    planned=host.plan(slot_plan,allocation,image,record,work/'update-plan')
+    status=backup_status(record,8,4096,uhs_code=9,uhs_sectors=8192)
+    refused(lambda:host.plan(slot_plan,allocation,image,record,work/'refused-missing-status'))
+    refused(lambda:host.plan(unmeasured_plan,unmeasured,image,record,work/'refused-geometry',sd_status_report=status))
+    refused(lambda:host.plan(slot_plan,allocation,image,dict(record,cid=[1,2,3,4]),work/'refused-cid',sd_status_report=status))
+    refused(lambda:host.plan(slot_plan,allocation,image,record,work/'refused-capacity',
+                             sd_status_report=backup_status(dict(record,sectors=sectors+1),9,8192)))
+    refused(lambda:host.plan(slot_plan,allocation,image,record,work/'refused-au',sd_status_report=backup_status(record,8,4096)))
+    refused(lambda:host.plan(slot_plan,allocation,image,dict(record,kind=2),work/'refused-card',sd_status_report=status))
+    planned=host.plan(slot_plan,allocation,image,record,work/'update-plan',sd_status_report=status)
+    assert planned['sd_status_report_sha256']==slots.sha(status)
     sessions=planned['sessions']
     assert [s['name'] for s in sessions]==['payload','header','boot0','monitor-package'] and not planned['skipped']
     assert [(s['first'],s['blocks']) for s in sessions[2:]]==[(16,480),(32800,34)]
@@ -70,11 +78,11 @@ def planned_card_update(host,fixture,base,Session,passed):
     passed.append('boot-slot plan with container becomes four single-range sessions; gaps and the stock backup unit stay unplanned')
     # A changed card, a write outside its region and a foreign session refuse.
     changed=work/'changed.img';changed.write_bytes(original[:8192*512]+b'x'+original[8192*512+1:])
-    refused(lambda:host.plan(slot_plan,allocation,changed,record,work/'refused-changed'))
+    refused(lambda:host.plan(slot_plan,allocation,changed,record,work/'refused-changed',sd_status_report=status))
     forged=work/'forged-plan';shutil.copytree(work/'slot-plan',forged)
     value=json.loads((forged/'plan.json').read_text());value['writes'][3]['first_sector']=24576
     (forged/'plan.json').write_text(json.dumps(value))
-    refused(lambda:host.plan(forged/'plan.json',allocation,image,record,work/'refused-region'))
+    refused(lambda:host.plan(forged/'plan.json',allocation,image,record,work/'refused-region',sd_status_report=status))
     store=host.ProtectedDirectory(work/'update-plan')
     try:
         for index,session in enumerate(sessions):
@@ -109,7 +117,7 @@ def planned_card_update(host,fixture,base,Session,passed):
     try:assert slots.public(slots.inspect(fd,count))['selected']=='A'
     finally:os.close(fd)
     passed.append('each planned session runs a connected backup and update; slot A verifies and no other sector changes')
-    again=host.plan(slot_plan,allocation,image,record,work/'repeat-plan')
+    again=host.plan(slot_plan,allocation,image,record,work/'repeat-plan',sd_status_report=status)
     assert not again['sessions'] and [s['name'] for s in again['skipped']]==['payload','header','boot0','monitor-package']
     passed.append('ranges that already hold their planned bytes are skipped')
 
@@ -250,7 +258,7 @@ def main():
         run(flags+['-M','-MF',evidence/f'host-{i}.d',source],f'host-dependencies-{i}.log')
     for i, source in enumerate(native_sources):
         run(native+['-M','-MF',evidence/f'native-{i}.d',source],f'native-dependencies-{i}.log')
-    paths = {root/s for s in sources+native_sources+['checks/a733-mmc-sdc3.c','checks/sunxi-mmc-write.c','checks/a733-mmc-platform.py','checks/a733-mmc-sdc3.py','checks/sunxi-mmc-write.py']+['checks/a733-storage-update.py','tools/storage-update.py','tools/boot-slots.py','tools/card_ddr_layout.py','tools/check-a733-smp.py','checks/sunxi-mmc.c','checks/a733-mmc-platform.c']}
+    paths = {root/s for s in sources+native_sources+['checks/a733-mmc-sdc3.c','checks/sunxi-mmc-write.c','checks/a733-mmc-platform.py','checks/a733-mmc-sdc3.py','checks/sunxi-mmc-write.py']+['checks/a733-storage-update.py','tools/storage-update.py','tools/boot-slots.py','tools/card_ddr_layout.py','tools/check-a733-smp.py','checks/sunxi-mmc.c','checks/a733-mmc-platform.c','checks/sd_status_fixture.py','apps/sd-backup-probe/input.py']}
     paths.add(Path(compiler).resolve())
     for dep in evidence.glob('*.d'):
         paths.update((root/p).resolve() for p in dep.read_text().replace('\\\n',' ').split(':',1)[1].split())

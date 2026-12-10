@@ -447,7 +447,7 @@ def prepare_restore(store, current_backup, original_backup, launch, qualificatio
 
 
 def tool_module(name, filename):
-    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).parent / filename)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -478,7 +478,29 @@ def plan_region(name, slot):
     return name
 
 
-def plan(slot_plan_path, allocation_path, card_image, card, output):
+def verify_allocation_geometry(slots, report, card, expected):
+    probe = tool_module('sd_status_probe', '../apps/sd-backup-probe/input.py')
+    o = probe.OFFSET
+    require(report is not None and o['sector'] <= len(report) <= probe.REPORT_BYTES,
+            'A schema 2 update needs the target card\'s read-only SD Status report.')
+
+    def word(name):
+        return struct.unpack_from('<Q', report, o[name])[0]
+
+    require(struct.unpack_from('<2Q', report) == (probe.REPORT_MAGIC, 2) and
+            word('reason') == 0 and word('clock_off') == 1 and word('status_result') == 1,
+            'Expected a completed read-only SD backup probe with a successful ACMD13.')
+    require(struct.unpack_from('<4Q', report, o['cid']) == tuple(card['cid']) and
+            word('sectors') == card['sectors'],
+            'SD Status report belongs to another card.')
+    units = (0, *slots.SD_ALLOCATION_UNITS)
+    legacy = units[report[o['sd_status'] + 10] >> 4]
+    uhs = units[report[o['sd_status'] + 14] & 15] or legacy
+    require(legacy and (legacy, uhs) == (word('au_sectors'), word('au_sectors_uhs')) and
+            expected == max(legacy, uhs), 'Allocation differs from the target card\'s reported allocation unit.')
+
+
+def plan(slot_plan_path, allocation_path, card_image, card, output, *, sd_status_report=None):
     """Turn a boot-slot plan into ordered single-range sessions.
 
     Reads only ordinary files and writes a new private plan directory. Each
@@ -500,9 +522,9 @@ def plan(slot_plan_path, allocation_path, card_image, card, output):
     try:
         require(sectors == slot_plan['card_sectors'], 'Card image size differs from the boot-slot plan.')
         regions = slots.check_allocation(slot_allocation, sectors, slots.read_at(fd, 0, 1))
-        require(slot_allocation['schema'] == 1 or 'allocation_unit_sectors' in slot_allocation,
-                'A new allocation needs the target card\'s SD Status allocation unit for physical updates.')
         card = card_record(card, sectors)
+        if slot_allocation['schema'] == 2:
+            verify_allocation_geometry(slots, sd_status_report, card, slot_allocation.get('allocation_unit_sectors'))
         owned = {'boot0': BOOT0_REGION, 'monitor-package': PACKAGE_REGION}
         for s in 'AB':
             owned['header-' + s] = (slots.HEADER_SECTORS[s], 1)
@@ -569,6 +591,8 @@ def plan(slot_plan_path, allocation_path, card_image, card, output):
                   stock_backup_unit=dict(first=STOCK_BACKUP_UNIT[0], blocks=STOCK_BACKUP_UNIT[1],
                                          sha256=slots.sha(stock), zero=not any(stock)),
                   sessions=[session for session, _, _ in sessions], skipped=skipped)
+    if slot_allocation['schema'] == 2:
+        result['sd_status_report_sha256'] = slots.sha(sd_status_report)
     with ProtectedDirectory(output, create=True) as store:
         for session, data, allocation in sessions:
             fd = store.create(session['candidate'])
@@ -585,6 +609,7 @@ def main(argv=None):
     planner = sub.add_parser('plan', help='Turn a boot-slot plan into single-range sessions')
     for name in ('slot-plan', 'allocation', 'card-image', 'card', 'output'):
         planner.add_argument('--' + name, type=Path, required=True)
+    planner.add_argument('--sd-status-report', type=Path, help='Read-only SD backup probe output for a schema 2 allocation')
     prep = sub.add_parser('prepare')
     for name in ('backup', 'candidate', 'launch', 'allocation', 'output'):
         prep.add_argument('--' + name, type=Path, required=True)
@@ -594,7 +619,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.operation == 'plan':
         result = plan(args.slot_plan, args.allocation, args.card_image,
-                      json.loads(args.card.read_text()), args.output)
+                      json.loads(args.card.read_text()), args.output,
+                      sd_status_report=args.sd_status_report.read_bytes() if args.sd_status_report else None)
         print(json.dumps(result, indent=2))
         return 0
     if (args.plan is None) != (args.session is None):
