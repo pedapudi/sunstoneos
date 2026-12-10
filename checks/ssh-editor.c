@@ -182,9 +182,12 @@ int main(void)
     assert(strstr(fixture.output, "\ncat\ncd\n"));
     pump(&ch, "\025ps x; ec\t"); draft(&ch, "ps x; echo ");
     pump(&ch, "\025echo x|ps 'task.r\t"); draft(&ch, "echo x|ps task.radio ");
+    pump(&ch, "\025watch 1 ec\t"); draft(&ch, "watch 1 echo ");
+    pump(&ch, "\025watch 1 ps task.w\t"); draft(&ch, "watch 1 ps task.worker ");
+    pump(&ch, "\025cd card/\t"); draft(&ch, "cd card/subdir/");
     pump(&ch, "\025ps > card/fi\t"); draft(&ch, "ps > card/file\\ one ");
     pump(&ch, "\025cat card/su\t"); draft(&ch, "cat card/subdir/");
-    assert(fixture.abandoned == 2);
+    assert(fixture.abandoned == 3);
     fixture.hold_open = true;
     pump(&ch, "\025cat ca\t"); assert(fixture.pending == 1);
     pump(&ch, "\003"); draft(&ch, ""); assert(!fixture.pending);
@@ -197,7 +200,7 @@ int main(void)
     pump(&ch, "cat ca\t");
     assert(fixture.pending == 1);
     ssh_editor_free(&ch);
-    assert(!fixture.pending && fixture.abandoned == 3 && !fixture.allocated);
+    assert(!fixture.pending && fixture.abandoned == 4 && !fixture.allocated);
 
     ch.editor = (struct ssh_editor){0};
     ch.pty = false;

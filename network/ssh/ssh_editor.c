@@ -199,7 +199,7 @@ struct ssh_completion {
     void *ticket;
     int fd;
     enum ssh_file_op op;
-    bool failed;
+    bool failed, directories_only;
 };
 
 static char *copy_word(struct ssh_chan *ch, const char *s, size_t n)
@@ -303,6 +303,11 @@ static bool completion_context(struct ssh_chan *ch, struct ssh_completion *c, bo
                 c->command_bytes = n + 1;
                 c->command = copy_word(ch, c->buffer, n);
                 if (!c->command) return false;
+            } else if (!*file && c->command && !strcmp(c->command, "watch")) {
+                /* After watch's interval, the next word names the command it runs. */
+                release(ch, c->command, c->command_bytes);
+                c->command = NULL;
+                c->command_bytes = 0;
             }
             *file = false;
             break;
@@ -345,6 +350,7 @@ static void start_completion(struct ssh_chan *ch)
     } else if (file || !s->config.complete_object ||
                !s->config.complete_object(s->env.ctx, c->command, c->prefix, candidate, c)) {
         if (s->config.fs || s->config.files) {
+            c->directories_only = !file && c->command && (!strcmp(c->command, "cd") || !strcmp(c->command, "rmdir"));
             const char *slash = strrchr(c->prefix, '/');
             c->dir_bytes = slash ? (size_t)(slash + 1 - c->prefix) : 0;
             memcpy(c->buffer, c->prefix, c->dir_bytes);
@@ -361,9 +367,11 @@ static bool poll_completion(struct ssh_chan *ch)
 {
     struct ssh_completion *c = ch->editor.completion;
     for (;;) {
-        struct ssh_file_request r = { .op = c->op, .fd = c->fd, .path = c->directory };
+        struct ssh_file_request r = { .op = c->op, .fd = c->fd };
         size_t room = c->buffer_bytes - c->dir_bytes - 1;
-        if (c->op == SSH_FILE_READDIR) {
+        if (c->op == SSH_FILE_OPENDIR) {
+            r.path = c->directory;
+        } else {
             r.data = c->buffer + c->dir_bytes;
             r.bytes = room;
         }
@@ -377,6 +385,7 @@ static bool poll_completion(struct ssh_chan *ch)
             if (result == -ENAMETOOLONG) continue; /* The iterator advances past this entry. */
             if (result < 0) c->failed = true;
             if (result <= 0) break;
+            if (c->directories_only && !r.st.directory) continue;
             const char *end = memchr(r.data, 0, room);
             if (!end) { c->failed = true; break; }
             if (r.st.directory) {
