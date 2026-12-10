@@ -31,13 +31,16 @@ def snapshot(store, tree, revision):
     return target
 
 
-def require_policy(policy, session):
+def require_policy(policy, session, *, working_files=False):
     """Use only the daemon revision's pathspecs. Diff both trees, including deletions."""
     patterns = (policy/'tools/board-policy-paths.txt').read_text().splitlines()
     paths = [':(top,glob)' + line for line in patterns if line and not line.startswith('#')]
     revision = head(policy)
     # Worktrees share the object database. A separate clone must contain the policy commit.
     changed = git(session, 'diff', '--name-only', '-z', '--no-renames', revision, 'HEAD', '--', *paths)
+    if working_files:
+        changed += git(session, 'diff', '--name-only', '-z', '--no-renames', 'HEAD', '--', *paths)
+        changed += git(session, 'ls-files', '--others', '--exclude-standard', '-z', '--', *paths)
     if changed:
         raise ValueError('Board safety policy differs from daemon %s: %s' %
-                         (revision[:12], ', '.join(changed.rstrip('\0').split('\0'))))
+                         (revision[:12], ', '.join(sorted(set(changed.rstrip('\0').split('\0'))))))

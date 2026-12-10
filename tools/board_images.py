@@ -790,9 +790,13 @@ def prepare(args, info, live, out, *, dma_binding=None):
     request = struct.pack('<Q', 0x415337334f534c31) + request[8:]
     contract = bytearray(contract)
     struct.pack_into('<Q', contract, 184, len(session))
-    host_admission = preflight_admission(args.image, session, bytes(contract), watchdog['session_seconds'], lifetime,
-                                         source_tree=tree if pinned else None, binary=getattr(args, 'admission_harness', None),
-                                         image_origin=getattr(args, 'image_origin', None))
+    unavailable = getattr(args, 'admission_unavailable', None)
+    if unavailable:
+        host_admission = {'admitted': None, 'unavailable': unavailable}
+    else:
+        host_admission = preflight_admission(args.image, session, bytes(contract), watchdog['session_seconds'], lifetime,
+                                             source_tree=tree if pinned else None, binary=getattr(args, 'admission_harness', None),
+                                             image_origin=getattr(args, 'image_origin', None))
     uploads = []
     for i, part in enumerate(parts):
         if part['data']:

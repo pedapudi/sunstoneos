@@ -1991,6 +1991,17 @@ def result_summary(result, limit=1500):
 
 def check_image(args):
     """Apply launch admission and prepare uploads without constructing a USB owner."""
+    check_wifi_stage(args)
+    wifi = getattr(args, 'wifi', None)
+    if wifi:
+        load_wifi(wifi)
+    if args.kind == 'rail-helper':
+        require(images.sha(args.image) == state.RAIL_HELPER_SHA256, 'Rail helper binary differs from the pinned one.')
+        report = {'admitted': True, 'physical_access': False, 'image_sha256': images.sha(args.image),
+                  'preflight': {'admitted': None, 'preflight': 'not applicable', 'reason': 'pinned rail helper'}}
+        save(evidence_directory(args.evidence)/'admission.json', report)
+        print(json.dumps(report, indent=2))
+        return 0
     descriptor = args.descriptor or Path(str(args.image)+'.board.json')
     manifest = None
     if args.kind == 'npu' and 'ss_result_record' not in images.symbols(args.image):
@@ -2011,10 +2022,9 @@ def check_image(args):
         print(json.dumps(report, indent=2))
         return 0
     live = json.loads(args.state.read_text()) if args.state else {}
-    dma_binding = images.dma_admission(args, info, live if live.get('identity') is not None else None)
     require(info.get('native_probe') or info.get('card_fel_recovery') or live.get('words'),
             'Offline application preparation requires --state with captured words.')
-    plan = images.prepare(args, info, live, evidence/'bundle', dma_binding=dma_binding)
+    plan = offline_plan(args, info, live, evidence/'bundle')
     report = {'admitted': True, 'physical_access': False, 'image_sha256': images.sha(args.image),
               'watchdog': plan['watchdog'],
               'uploads': [{'address': a, 'file': str(p), 'sha256': images.sha(p)} for a, p in plan['uploads']]}
@@ -2059,6 +2069,15 @@ def check_preflight(args, info, plan):
     return apply_override(args, plan.get('host_admission') or {'admitted': None, 'unavailable': 'no host admission in the plan'})
 
 
+def offline_plan(args, info, live, out):
+    # Offline preparation can use the identity in the capture or the signed-off template.
+    # run_image independently verifies the live instance under the port lock before reset.
+    dma = images.dma_admission(args, info, live if live.get('identity') is not None else None)
+    if dma is not None:
+        dma = images.bind_dma_identity(dma, args, dma.identity)
+    return images.prepare(args, info, live, out, dma_binding=dma)
+
+
 def preflight_submission(args, source, directory):
     """Run the image's own EL3 admission on the session the runner will send, before the submission is queued.
 
@@ -2092,7 +2111,6 @@ def preflight_record(args, source, directory):
     if pinned:
         images.policy(info, args)
         images.load('storage_bounds', ROOT/'tools/storage_bounds.py').verify_delivered(args)
-        images.dma_admission(args, info)
     if not info.get('generic') or info.get('finite_npu') or info.get('native_probe'):
         return {'admitted': None, 'preflight': 'not applicable', 'reason': 'not a typed-session OS image'}
     if not images.enters_image(args):
@@ -2108,7 +2126,10 @@ def preflight_record(args, source, directory):
     import tempfile
     with tempfile.TemporaryDirectory(prefix='preflight-', dir=CACHE) as scratch:
         try:
-            plan = images.prepare(frozen, info, {'words': words}, Path(scratch)/'bundle', dma_binding=None)
+            if pinned:
+                plan = offline_plan(frozen, info, {'words': words}, Path(scratch)/'bundle')
+            else:
+                plan = images.prepare(frozen, info, {'words': words}, Path(scratch)/'bundle', dma_binding=None)
         except images.AdmissionRefusal:
             raise
         except (ValueError, OSError, KeyError) as error:
@@ -2360,9 +2381,12 @@ class Queue:
                 ref = 'refs/heads/main' if self.root == CACHE/'board-queue' else 'HEAD'
                 policy = revisions.snapshot(self.revision_store, ROOT, revisions.head(ROOT, ref))
             if policy != ROOT:
+                if source != ROOT:
+                    revisions.require_policy(policy, ROOT, working_files=True)
                 command = [sys.executable, '-B', str(policy/'tools/board.py'), *argv, '--host-tree', str(source)]
                 require((policy/'tools/board_revisions.py').is_file(), 'The selected policy revision predates branch sessions.')
                 os.execv(sys.executable, command)
+            revisions.require_policy(policy, source, working_files=True)
             revision = revisions.head(source)
             tree = revisions.snapshot(self.revision_store, source, revision)
             revisions.require_policy(policy, tree)
@@ -2481,6 +2505,8 @@ class Queue:
                     harness = directory/'host_admission'
                     shutil.copy2(preflight['harness'], harness)
                     options['admission_harness'] = preflight['harness'] = str(harness)
+                elif preflight.get('unavailable'):
+                    options['admission_unavailable'] = preflight['unavailable']
             else:
                 preflight = preflight_submission(args, source, directory)
         except (ValueError, OSError):
@@ -2759,13 +2785,13 @@ class Queue:
                 command += [flag,str(value)]
         return command
 
-    def exec_revision(self, source, revision, once, daemon_lock, admission_lock, follow_main):
+    def exec_revision(self, source, revision, once, daemon_lock, admission_lock, follow_main, previous=None):
         tree = revisions.snapshot(self.revision_store, source, revision)
         for lock in (daemon_lock, admission_lock):
             os.set_inheritable(lock.fileno(), True)
         env = dict(os.environ, SUNSTONE_BOARD_SERVE=json.dumps({
             'daemon': daemon_lock.fileno(), 'admission': admission_lock.fileno(),
-            'source_root': str(source), 'follow_main': follow_main}))
+            'source_root': str(source), 'follow_main': follow_main, 'previous_revision': previous}))
         cmd = [sys.executable, '-B', str(tree/'tools/board.py'), '--queue', str(self.root), 'serve']
         os.execve(sys.executable, cmd + (['--once'] if once else []), env)
 
@@ -2777,7 +2803,16 @@ class Queue:
                 with (self.root/'admission.lock').open('a') as admission:
                     fcntl.flock(admission, fcntl.LOCK_EX)
                     follow = revisions.git(ROOT, 'rev-parse', '--abbrev-ref', 'HEAD') == 'main'
-                    self.exec_revision(ROOT, revisions.head(ROOT), once, daemon, admission, follow)
+                    revision = revisions.head(ROOT)
+                    with self.locked() as state:
+                        # Resume the policy that actually served this queue. A submission cannot
+                        # nominate the revision of the physical daemon.
+                        record = self.root/'daemon.json'
+                        if state['jobs'] and record.is_file():
+                            previous = json.loads(record.read_text())
+                            if previous.get('session_protocol') == 1 and previous['source_root'] == str(ROOT):
+                                revision = previous['started_revision']
+                    self.exec_revision(ROOT, revision, once, daemon, admission, follow)
         locks = json.loads(inherited)
         with os.fdopen(locks['daemon'], 'a') as daemon:
             os.set_inheritable(daemon.fileno(), False)
@@ -2785,7 +2820,8 @@ class Queue:
             revision = revisions.head(ROOT)
             with os.fdopen(locks['admission'], 'a'):
                 save(self.root/'daemon.json', {'root': str(ROOT), 'source_root': str(source), 'pid': os.getpid(),
-                                              'session_protocol': 1, 'started_revision': revision})
+                                              'session_protocol': 1, 'started_revision': revision,
+                                              'previous_revision': locks['previous_revision']})
                 print('Serving board queue %s at %s' % (self.root, revision), flush=True)
             self.serve(once, daemon, source if locks['follow_main'] else None, revision)
 
@@ -2805,7 +2841,7 @@ class Queue:
                 if revision != started:
                     print('Idle board daemon updating from %s to %s' % (started, revision), flush=True)
                     self.event('daemon-reexec', previous_revision=started, revision=revision)
-                    self.exec_revision(source, revision, once, daemon, admission, True)
+                    self.exec_revision(source, revision, once, daemon, admission, True, started)
 
     def serve(self, once=False, daemon=None, source=None, revision=None):
         # Embedded host fixtures can exercise the queue loop with their own child backend.
@@ -2953,9 +2989,6 @@ def run_options(parser, submit=False):
     parser.add_argument('--decode-application', action='store_true', help='Use the application decoder and its default inputs when available.')
     parser.add_argument('--records', type=Path, help='Board, thermal and CPU session records for a generic image.')
     parser.add_argument('--template', type=Path, help='Typed-session bundle, or legacy bundle with board/ and assets/.')
-    if not submit:
-        parser.add_argument('--session-revision', help=argparse.SUPPRESS)
-        parser.add_argument('--admission-harness', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--host-tree', type=Path, help='Host source tree for image geometry, session preparation and return validation.')
     parser.add_argument('--input', action='append', type=Path, default=[])
     parser.add_argument('--wifi', metavar='NAME', help='Deliver the Wi-Fi credential NAME (created by tools/wifi-credential.py) to the board as a separate input. '
@@ -2977,6 +3010,9 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command',required=True)
     run = commands.add_parser('run')
     run_options(run)
+    run.add_argument('--session-revision', help=argparse.SUPPRESS)
+    run.add_argument('--admission-harness', type=Path, help=argparse.SUPPRESS)
+    run.add_argument('--admission-unavailable', help=argparse.SUPPRESS)
     run.add_argument('--evidence',type=Path)
     check = commands.add_parser('check')
     run_options(check)

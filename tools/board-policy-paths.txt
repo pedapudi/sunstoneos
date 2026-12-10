@@ -27,6 +27,7 @@ patches/sunxi-a733-sram.patch
 boot/a733/launch-survey.S
 boot/a733/rearm-stage2.S
 boot/a733/upload-digest.S
+apps/board/prepare.py
 apps/board/launch.c
 platform/a733-smp-supervised/launch.c
 platform/a733-smp-observe/launch.S
@@ -37,6 +38,7 @@ platform/a733-smp-cached/boot.h
 tools/memory_layout.py
 tools/dma-nonsecure-access.py
 tools/session_lifetime.py
+tools/session-facts.json
 tools/radio_result_channel.py
 apps/os/cpu-return-host.py
 apps/npu-finite/*.py
@@ -91,6 +93,7 @@ include/sunstone_session.h
 include/a733_board_application.h
 apps/os/cpu-return-entry.c
 apps/os/sealed-lifetime.h
+apps/os/lifetime.c
 
 # Storage authority, card identification, backup-first writes and boot selection.
 tools/storage_bounds.py
