@@ -430,9 +430,7 @@ unsigned a733_mmc_platform_init_detail(struct a733_mmc_platform *p,
         if(((sd&&pin!=2)||(!sd&&pin!=0&&pin!=5))&&c->desired[i].pull!=1)return __LINE__;
     }
     struct a733_pmic_lifetime identity;
-    enum a733_pmic_status status=a733_pmic_identity(pmic,&identity);
-    if(status==A733_PMIC_BUSY)return __LINE__;
-    if(status!=A733_PMIC_READY)return __LINE__;
+    if(a733_pmic_identity(pmic,&identity)!=A733_PMIC_READY)return __LINE__;
     unsigned slot=a733_mmc_slot(c->kind,c->emmc_host);
     *p=(struct a733_mmc_platform){.config=*c,.ops=*o,.cookie=cookie,.clocks=clocks,.pins=pins,
         .rails=rails,.pmic=pmic,.power=identity,.shared=shared,.deadline=c->deadline_us,

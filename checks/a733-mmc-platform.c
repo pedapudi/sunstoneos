@@ -179,19 +179,16 @@ int main(int argc,char **argv)
     struct a733_mmc_platform candidate={0};
     struct a733_mmc_platform_config config=m.platform.config;
     atomic_store(&m.power.provider.busy,1);
-    const unsigned busy_line=a733_mmc_platform_init_detail(&candidate,&config,&m.platform.ops,&m,
-        &m.power.clocks,&m.power.pins,&m.power.rails,&m.power.provider);
-    assert(busy_line&&!candidate.initialized&&!m.accesses);
+    assert(a733_mmc_platform_init_detail(&candidate,&config,&m.platform.ops,&m,
+        &m.power.clocks,&m.power.pins,&m.power.rails,&m.power.provider)==0);
+    assert(candidate.initialized&&!m.accesses&&atomic_load(&m.power.provider.busy));
     atomic_store(&m.power.provider.busy,0);
+    candidate=(struct a733_mmc_platform){0};
     config.expected[0].function=2;
     const unsigned pin_line=a733_mmc_platform_init_detail(&candidate,&config,&m.platform.ops,&m,
         &m.power.clocks,&m.power.pins,&m.power.rails,&m.power.provider);
-    assert(pin_line&&pin_line!=busy_line&&!candidate.initialized&&!m.accesses);
-    config.expected[0].function=0;
-    assert(a733_mmc_platform_init_detail(&candidate,&config,&m.platform.ops,&m,
-        &m.power.clocks,&m.power.pins,&m.power.rails,&m.power.provider)==0);
-    assert(candidate.initialized&&!m.accesses);
-    printf("MMC init refusal: PMIC busy at %u and inherited pin mux at %u\n",busy_line,pin_line);
+    assert(pin_line&&!candidate.initialized&&!m.accesses);
+    puts("MMC init uses immutable PMIC identity while the transaction lock is held");
     uint8_t buffer[512];struct sunxi_mmc_result result;struct sunxi_mmc_card card;
     for(unsigned k=SUNXI_MMC_SD;k<=SUNXI_MMC_EMMC;++k) {
         storage_setup((enum sunxi_mmc_kind)k);ready_storage();
