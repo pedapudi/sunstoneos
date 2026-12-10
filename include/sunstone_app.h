@@ -181,8 +181,8 @@ void ss_radio_status(struct ss_radio_status *status);
 /* The Bluetooth controller of the radio module (docs/designs/bluetooth-bringup.md), in every radio station image, for a
  * session that grants SS_DEVICE_BLUETOOTH with SS_DEVICE_RADIO. The OS starts it once the radio firmware runs:
  * UART1 H4 at 1,500,000 baud, HCI Reset, the controller's identification and its event mask, then, for an application
- * that declares Bluetooth LE use (include/sunstone_ble.h), the LE buffers, controller-to-host flow control and the LE
- * event mask. The identification fields are fixed once state leaves STARTING; the counters cover the whole session.
+ * that declares Bluetooth LE use (include/sunstone_ble.h), the LE buffers and event mask. The identification fields
+ * are fixed once state leaves STARTING. The counters cover the whole session.
  * Times are counter microseconds; the controller's own address is reported only as present or absent. fault is the
  * first failed step (enum in apps/os/bluetooth.c), detail its code. */
 enum { SS_BLUETOOTH_STARTING, SS_BLUETOOTH_READY, SS_BLUETOOTH_FAILED };
@@ -193,9 +193,8 @@ struct ss_bluetooth_status {
     uint8_t features[8], commands[64];                 /* Read Local Supported Features and Commands, as returned */
     uint8_t pm2_function, pm2_pull, pm2_level, reserved; /* PM2 (bt_rst_n in the device tree) as boot left it */
     uint64_t firmware_us, open_us, ready_us;           /* firmware seen started, UART1 opened, ready */
-    /* The controller's LE ACL buffers, shared by every link, and the host buffers declared to it with Host Buffer Size:
-     * packets of host_length bytes, host_share per link and host_packets in all. */
-    uint16_t le_acl_length, le_acl_packets, host_length, host_share, host_packets, reserved2;
+    /* The controller's LE ACL buffers, shared by every link. */
+    uint16_t le_acl_length, le_acl_packets;
     /* Advertising reports: received; left out by a scan filter, as a repeat of a unique scan, or for want of a free
      * event entry; queued without the unique filter because its table was full; and queued. */
     uint32_t reports_received, reports_filtered, reports_repeated, reports_dropped, reports_unfiltered, reports_queued;
@@ -204,9 +203,7 @@ struct ss_bluetooth_status {
      * responses that answered no request; notifications and indications received. */
     uint32_t connections, frames_in, frames_out, frames_dropped, frames_overflow, signal_replies, smp_replies;
     uint32_t att_served, att_unexpected, notifications, indications;
-    /* Flow control: packets returned to the controller and the Host Number Of Completed Packets commands that returned
-     * them, the most packets one link kept, and the most events queued at once. */
-    uint32_t packets_returned, returns_sent, packets_held_max, events_max;
+    uint32_t events_max;                              /* most events queued at once */
 };
 /* 1 with a snapshot, 0 in an image without the service or a session without the radio. */
 int ss_bluetooth_status(struct ss_bluetooth_status *status);

@@ -221,7 +221,7 @@ def qemu_checks(build, emulator, output, cpus):
                 for instruction in decoder.disasm(bytes.fromhex(match[1]), 0):
                     instructions.add(instruction.mnemonic)
             # vPortRecursiveLock takes a ticket with LDADDA and releases with STLRH; no exclusive-load take exists.
-            # Under the partitioned scheduler the tick takes no global lock, so only the kernel model, which takes
+            # The partitioned kernel's tick takes no global lock, so only the kernel model, which takes
             # both locks itself, is sure to run a take; the other images must still run no exclusive-load loop.
             locked = name == "smp-kernel-model"
             if locked:

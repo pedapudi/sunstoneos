@@ -1,7 +1,6 @@
 # Build the complete private fork as one configuration and source unit.
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/patch.cmake")
-option(SUNSTONE_PARTITIONED_SCHEDULER "Select the private owner scheduler in SMP images" ON)
 
 include("${CMAKE_CURRENT_LIST_DIR}/current-tcb.cmake")
 function(sunstone_scheduler_partitioned_prepare output smp_tasks)
@@ -47,6 +46,8 @@ endfunction()
 function(sunstone_scheduler_partitioned_sources variable output)
   get_filename_component(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
   set(sources "${${variable}}")
+  # The fork replaces the kernel's own task source as well as its object sources.
+  list(TRANSFORM sources REPLACE "^${FREERTOS_DIR}/tasks\\.c$" "${output}/tasks.c")
   foreach(name queue event_groups stream_buffer timers)
     list(TRANSFORM sources REPLACE "^${FREERTOS_DIR}/${name}\\.c$" "${output}/${name}.c")
   endforeach()
@@ -64,21 +65,27 @@ function(sunstone_scheduler_partitioned_bind target output)
   get_target_property(sources ${target} SOURCES)
   sunstone_scheduler_partitioned_sources(sources "${output}")
   set_property(TARGET ${target} PROPERTY SOURCES "${sources}")
-  # The include path and definition sit on the sources themselves, so an image that copies this target's sources
+  # The include path sits on the sources themselves, so an image that copies this target's sources
   # (get_target_property ... SOURCES) compiles the object-locked kernel files with the adapter they need.
-  set(kernel_sources "${output}/tasks.c" "${output}/queue.c" "${output}/event_groups.c" "${output}/stream_buffer.c" "${output}/timers.c")
+  set(generated "${output}/tasks.c" "${output}/queue.c" "${output}/event_groups.c" "${output}/stream_buffer.c" "${output}/timers.c")
+  set(owned)
   foreach(name owner notification deadline freertos_registry freertos_control)
-    list(APPEND kernel_sources "${root}/kernel/scheduler/${name}.c")
+    list(APPEND owned "${root}/kernel/scheduler/${name}.c")
   endforeach()
-  set_source_files_properties(${kernel_sources} PROPERTIES COMPILE_OPTIONS "-mgeneral-regs-only"
-    INCLUDE_DIRECTORIES "${output}/include;${root}/kernel/scheduler" COMPILE_DEFINITIONS "configSS_PARTITIONED_SCHEDULER=1")
+  set_source_files_properties(${owned} PROPERTIES COMPILE_OPTIONS "-mgeneral-regs-only"
+    INCLUDE_DIRECTORIES "${output}/include;${root}/kernel/scheduler")
+  # The generated tasks.c keeps upstream lists and helpers that only some configurations' paths use (tracing, tickless
+  # idle, deferred deletion); the routes use none of them, and a configuration without
+  # those paths leaves them unused.
+  set_source_files_properties(${generated} PROPERTIES
+    COMPILE_OPTIONS "-mgeneral-regs-only;-Wno-unused-function;-Wno-unused-variable;-Wno-unused-const-variable"
+    INCLUDE_DIRECTORIES "${output}/include;${root}/kernel/scheduler")
   target_include_directories(${target} BEFORE PRIVATE "${output}/include" "${root}/kernel/scheduler")
   # CPUs 1-7 arm their own one-shot timers (docs/designs/scheduler-partitioned.md, "One-shot local timers replace
   # periodic scheduler ticks"); a platform that never publishes the counter time base keeps CPU0's periodic release.
   # Two builds own PPI 30 on CPUs 1-7 themselves: the control interrupt measurement and the QEMU checks that set
   # the target property SUNSTONE_TIMER_PPI_CHECK.
   set(local_timers "$<NOT:$<OR:$<BOOL:${SUNSTONE_CONTROL_IRQ}>,$<BOOL:${SUNSTONE_LATENCY_CONTROL}>,$<BOOL:$<TARGET_PROPERTY:SUNSTONE_TIMER_PPI_CHECK>>>>")
-  target_compile_definitions(${target} PRIVATE configSS_PARTITIONED_SCHEDULER=1
-    "$<${local_timers}:SUNSTONE_LOCAL_TIMERS=1>")
+  target_compile_definitions(${target} PRIVATE "$<${local_timers}:SUNSTONE_LOCAL_TIMERS=1>")
   target_compile_options(${target} PRIVATE -march=armv8.1-a+lse)
 endfunction()
