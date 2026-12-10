@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Execute grant-controlled USB0 task creation and application readiness.
 
-Session admission, task allocation, pins, PMIC/GPU binding and power-domain
+Session admission, scheduler storage and task allocation, pins, PMIC/GPU binding and power-domain
 construction are modeled. The linked board start, native provider binding,
 application readiness and service health selection execute. No hardware access.
 """
@@ -22,7 +22,7 @@ CHECK_INPUTS = ['apps/os/main.patch', 'apps/os/application.c', 'apps/os/session.
                 'apps/os/services.c', 'apps/os/os-services.h', 'platform/a733/native_usb.c',
                 'include/sunstone_app.h', 'include/a733_native_usb.h', 'apps/os/grants.c',
                 'tools/session.py', 'checks/resident-linked.py', 'apps/board/main.c',
-                'apps/board/application.h', 'apps/os/start.c']
+                'apps/board/application.h', 'apps/os/start.c', 'apps/os/image-tables.c']
 spec = importlib.util.spec_from_file_location('resident_linked', ROOT / 'checks/resident-linked.py')
 linked = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(linked)
@@ -43,7 +43,7 @@ class Boot(linked.Model):
                           ('a733_smp_device_preparation_admitted', 'a733_board_session_valid',
                            'board_application_pins', 'a733_pmic_native_init', 'a733_pmic_init',
                            'a733_gpu_resources_native_use_pmic', 'a733_power_domains_native_init',
-                           'a733_power_domains_init', 'board_application_start')})
+                           'a733_power_domains_init', 'os_scheduler_tasks_prepare', 'board_application_start')})
         self.hooks[self.s['board_session_snapshot']] = lambda: self.session
         self.hooks[self.s['vTaskCoreAffinitySet']] = lambda: 0
         self.hooks[self.s['a733_native_usb_init']] = self.native_init
