@@ -62,6 +62,7 @@ import shlex
 import struct
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'checks'))
@@ -168,7 +169,7 @@ class Image:
                     self.symbols[symbol.name].add(value)
         self.starts = sorted(self.names)
         self.functions = set(self.sized)
-        self.units = self.read_map(map_path)
+        self.units = self.read_map(map_path, build / 'CMakeFiles' / (elf_path.stem + '-application.dir') / 'link.txt')
         self.taken = self.address_taken()
         self.app_relocations = self.application_relocations(elf)
 
@@ -249,14 +250,25 @@ class Image:
     def name(self, address):
         return self.names.get(address, hex(address))
 
-    def read_map(self, path):
+    def read_map(self, path, archive_link):
         """Input section ranges of the linker map: (start, end, unit path or library member)."""
+        members = collections.defaultdict(set)
+        if archive_link.is_file():
+            for line in archive_link.read_text().splitlines():
+                words = shlex.split(line)
+                archive = next((w for w in words if Path(w).name == 'libsunstone-app.a'), None)
+                if archive:
+                    for unit in words[words.index(archive) + 1:]:
+                        members[f'{archive}({Path(unit).name})'].add(unit)
         ranges = []
         for line in path.read_text().splitlines():
             match = re.match(r'\s*([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)\s+\d+\s+(\S+?):\((\S+)\)', line)
             if match and int(match.group(2), 16):
                 start = int(match.group(1), 16)
-                ranges.append((start, start + int(match.group(2), 16), match.group(3)))
+                unit = match.group(3)
+                candidates = members.get(unit, ())
+                ranges.append((start, start + int(match.group(2), 16),
+                               next(iter(candidates)) if len(candidates) == 1 else unit))
         ranges.sort()
         self.range_starts = [r[0] for r in ranges]
         return ranges
@@ -561,6 +573,27 @@ def linked_images(build):
     return found
 
 
+def relocation_image(build, target, original, scratch):
+    """Relink for the audit and verify that the loadable code and data match."""
+    from elftools.elf.elffile import ELFFile
+
+    with original.open('rb') as stream:
+        elf = ELFFile(stream)
+        table = elf.get_section_by_name('.symtab')
+        if not table or not table.get_symbol_by_name(APPLICATION):
+            return original
+        loaded = harness.load_segments(elf)
+    audited = scratch / original.name
+    link = build / 'CMakeFiles' / (target + '.dir') / 'link.txt'
+    words = [w if not w.startswith('-Wl,-Map,') else '-Wl,-Map,' + str(scratch / 'image.map')
+             for w in shlex.split(link.read_text())]
+    words[words.index('-o') + 1] = str(audited)
+    subprocess.run([*words, '-Wl,--emit-relocs'], cwd=build, check=True)
+    with audited.open('rb') as stream:
+        assert harness.load_segments(ELFFile(stream)) == loaded, 'Relinking changed the load segments of %s' % original
+    return audited
+
+
 UNSAVED = re.compile(r'^-DSUNSTONE_IRQ_FP_UNSAVED(:BOOL)?=(ON|1|TRUE|YES|Y)$', re.I)
 
 
@@ -671,8 +704,10 @@ def main():
             if not elf.is_file():
                 continue
             assert map_path and map_path.is_file(), 'no linker map for %s' % elf
-            result = prove(build, elf, map_path)
-            results.append(dict(result, target=target, build=str(build)))
+            with tempfile.TemporaryDirectory(dir=args.output) as scratch:
+                audit = relocation_image(build, target, elf, Path(scratch).resolve())
+                result = prove(build, audit, map_path)
+            results.append(dict(result, image=str(elf), target=target, build=str(build)))
             walked.add(target)
     unwalked = sorted(set(configured) - walked)
     assert not unwalked, ('these executables link a port with configSS_IRQ_SAVES_FP 0, but no build given to the check '
