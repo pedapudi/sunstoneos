@@ -237,7 +237,8 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
     int result=0;
     const int kept=is_main&&atomic_exchange_explicit(&main_wake_pending,0,memory_order_acq_rel);
     if(!kept&&!(ready&&ready(context))){
-        result=sunstone_deadline_registered()?sunstone_deadline_wait_until(until):slotless_wait_until(until);
+        const int has_slot=is_main||sunstone_deadline_registered();
+        result=has_slot?sunstone_deadline_wait_until(until):slotless_wait_until(until);
     }
     os_wait_end(&self);
     return result;
