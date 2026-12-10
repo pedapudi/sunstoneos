@@ -52,9 +52,13 @@ struct aic8800_identity_admission {
     uint32_t address, value;
     uint8_t awake, no_outstanding_debug_operations;
 };
-/* The most chip buffers in use at which a data frame may still go (aic8800_sdio_transport.c, data flow control): about
- * the frames one aggregate carries, so the chip can fill an aggregate while a reply waits behind at most that many. */
-#define AIC8800_FRAME_CAP 16u
+/* The most chip buffers in use at which a data frame may still go (aic8800_sdio_transport.c, data flow control): the
+ * frames one A-MPDU carries (the 64-frame block-ack window), so the chip can fill an aggregate while a reply waits behind
+ * at most that many. In the firmware ceiling runs 1796858714874382612-42528839, 1796859109526203886-0eb940be and
+ * 1796859310471302682-8f8cb0ea (docs/designs/network-stack.md, Q) a cap of 16 sent 16,900 frames a second (203 Mbit/s)
+ * with a p99 of 32 ms from a transfer's end to the peer, 64 sent 21,900 (259 Mbit/s) at 22 ms, and no cap 27,900
+ * (335 Mbit/s) at 29 ms: 16 cost a fifth of the send rate against 64 and bought no latency. */
+#define AIC8800_FRAME_CAP 64u
 /* How long a data frame held for buffers waits before the stall probe runs: well beyond any round trip measured on the
  * board (idle ping p50 6 ms, max 40 ms), within which a chip that is sending frees buffers as the peer acknowledges. */
 #define AIC8800_PROBE_AFTER_MS 100u

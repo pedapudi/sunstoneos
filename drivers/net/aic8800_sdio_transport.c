@@ -785,7 +785,8 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             } else {
                 /* At the cap, read again when the measured drain has freed half the cap, so the transfer that follows
                  * carries that many frames while the other half keeps the air busy: refilling takes one reading and
-                 * one write, tens of microseconds, against the 1.3 ms the air takes for 8 frames at 74 Mbit/s. At 200
+                 * one write, tens of microseconds, against the 1.4 ms the air takes for half a cap of 64 at 21,900
+                 * frames a second. At 200
                  * MHz a bus frame time is 15 us, and re-reading that often in run 1796848337953452091-81247584 held
                  * frames at the cap 4,969 times in its upload, sent one frame per transfer as each buffer came free,
                  * and spent the owner's time on readings. Without a measurement yet, one bus frame time; at most the
