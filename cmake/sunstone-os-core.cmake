@@ -365,7 +365,7 @@ if(SUNSTONE_A733_OS_GPU)
     drivers/gpu/pvr_gpu_control.c drivers/gpu/pvr_gpu_stop.c drivers/gpu/pvr_free_list.c
     drivers/gpu/pvr_gpu_events.c)
   if(SUNSTONE_GPU_RENDER)
-    list(APPEND os_added platform/a733/gpu_render.c drivers/gpu/pvr_replay.c)
+    list(APPEND os_added platform/a733/gpu_render.c drivers/gpu/pvr_replay.c drivers/gpu/pvr_job_stream.c)
   endif()
   # The GPU service's performance-mode hooks, which the OS performance service drives.
   list(APPEND os_added drivers/gpu/a733_gpu_performance.c drivers/gpu/pvr_gpu_clock.c)
