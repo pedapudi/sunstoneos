@@ -277,8 +277,9 @@ of FreeRTOS+TCP. FreeRTOS+TCP stays linked, because the board's sources name it,
   phases and its timings are those of the FreeRTOS+TCP build, so `tools/lan_peer.py` and `tools/radio_result.py`
   serve both builds.
 
-The option builds only the local exchange: the HTTP exchange, the TCP profiles and the driver-level measurement
-(`SUNSTONE_RADIO_CEILING`) use the old service's sockets or queues, and the build refuses or skips them. A link loss
+The option builds the local exchange and the HTTP exchange, whose requests go through the same client operations. The
+TCP profiles and the driver-level measurement (`SUNSTONE_RADIO_CEILING`) use the old service's sockets or queues, and
+the build refuses or skips them. A link loss
 fails the session in place of the old adapter's recovery, and a fixed address has no name server, since the task
 takes its name server from DHCP.
 

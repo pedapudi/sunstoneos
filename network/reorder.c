@@ -8,6 +8,14 @@
 
 static uint16_t sn_diff(uint16_t a, uint16_t b) { return (uint16_t)((a - b) & SN_MASK); }
 
+/* The window start moves past one number, which was delivered or skipped. */
+static void pass(struct reorder_tid *t, bool delivered)
+{
+    const uint64_t bit = (uint64_t)1 << (t->start % REORDER_WINDOW);
+    t->passed = delivered ? t->passed | bit : t->passed & ~bit;
+    t->start = (uint16_t)((t->start + 1) & SN_MASK);
+}
+
 void reorder_init(struct reorder *r, uint32_t hold_us, uint32_t frame_max, reorder_deliver *deliver, void *ctx,
                   void *(*alloc)(void *, size_t), void (*release)(void *, void *, size_t))
 {
@@ -37,7 +45,7 @@ static void release_run(struct reorder *r, struct reorder_tid *t, uint64_t now)
         size_t len = t->len[slot];
         t->len[slot] = 0;
         t->held--;
-        t->start = (uint16_t)((t->start + 1) & SN_MASK);
+        pass(t, true);
         r->deliver(r->ctx, t->store + (size_t)slot * r->frame_max, len);
     }
     if (t->held)
@@ -53,13 +61,18 @@ static void advance_to(struct reorder *r, struct reorder_tid *t, uint16_t to)
             size_t len = t->len[slot];
             t->len[slot] = 0;
             t->held--;
+            pass(t, true);
             r->deliver(r->ctx, t->store + (size_t)slot * r->frame_max, len);
         } else {
             r->skipped_gaps++;
+            pass(t, false);
         }
-        t->start = (uint16_t)((t->start + 1) & SN_MASK);
     }
-    t->start = to;
+    /* The numbers left before `to` were never received. */
+    if (sn_diff(to, t->start) >= REORDER_WINDOW)
+        t->passed = 0, t->start = to;
+    while (t->start != to)
+        pass(t, false);
 }
 
 void reorder_rx(struct reorder *r, unsigned tid, uint16_t seq, const uint8_t *frame, size_t len, uint64_t now)
@@ -73,15 +86,23 @@ void reorder_rx(struct reorder *r, unsigned tid, uint16_t seq, const uint8_t *fr
     if (!t->started) {
         t->started = true;
         t->start = seq;
+        t->passed = 0;
     }
     uint16_t d = sn_diff(seq, t->start);
     if (d == 0 && !t->held) {
-        t->start = (uint16_t)((seq + 1) & SN_MASK);
+        pass(t, true);
         r->deliver(r->ctx, frame, len);
         return;
     }
     if (d >= SN_HALF) {
+        const uint64_t bit = (uint64_t)1 << (seq % REORDER_WINDOW);
+        if (sn_diff(t->start, seq) <= REORDER_WINDOW && (t->passed & bit)) {
+            r->delivered_duplicates++;
+            return;
+        }
         r->late_frames++;
+        if (sn_diff(t->start, seq) <= REORDER_WINDOW)
+            t->passed |= bit; /* A second copy of this late frame is a duplicate. */
         r->deliver(r->ctx, frame, len);
         return;
     }
@@ -92,7 +113,9 @@ void reorder_rx(struct reorder *r, unsigned tid, uint16_t seq, const uint8_t *fr
     if (d == 0) {
         if (now - t->gap_since > r->fill_wait_max_us)
             r->fill_wait_max_us = (uint32_t)(now - t->gap_since);
-        t->start = (uint16_t)((seq + 1) & SN_MASK);
+        r->filled_gaps++;
+        r->fill_wait_us += now - t->gap_since;
+        pass(t, true);
         r->deliver(r->ctx, frame, len);
         release_run(r, t, now);
         return;
@@ -158,12 +181,10 @@ void reorder_timers(struct reorder *r, uint64_t now)
             continue;
         /* The gap is given up: skip to the first held frame and deliver from there. */
         r->expired_holds++;
-        uint16_t to = t->start;
-        while (!t->len[to % REORDER_WINDOW]) {
-            to = (uint16_t)((to + 1) & SN_MASK);
+        while (!t->len[t->start % REORDER_WINDOW]) {
+            pass(t, false);
             r->skipped_gaps++;
         }
-        t->start = to;
         release_run(r, t, now);
     }
 }

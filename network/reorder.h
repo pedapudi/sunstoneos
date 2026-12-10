@@ -9,9 +9,13 @@
  *  - A frame inside the window is copied into the TID's store until the gap before it fills, or until `hold` has
  *    passed since the gap was first held; then the window skips to the first held frame.
  *  - A frame beyond the window moves the window so the frame is its last number, releasing the held frames below.
- *  - A frame behind the window start, a retransmission whose gap was already skipped, is delivered at once: TCP takes
- *    a late segment, where dropping it would cost a retransmission.
- *  - A duplicate of a held frame is dropped.
+ *  - A frame behind the window start whose number was skipped, a retransmission that came after its gap was given up,
+ *    is delivered at once: TCP takes a late segment, where dropping it would cost a retransmission.
+ *  - A duplicate is dropped: a number already held, or one of the 64 numbers behind the window start that was
+ *    delivered. 802.11's receive reordering discards every frame behind the window start; the vendor driver
+ *    delivers them all (vendor:rwnx_rx.c:1588-1611, 1651-1653), which hands TCP a copy of each frame the access
+ *    point resends after a lost block acknowledgement. Each TID keeps one bit per number behind its start to tell
+ *    the two apart.
  *  - A QoS frame the firmware does not mark ends the TID's agreement: the held frames are delivered in sequence and
  *    the window starts again at the next marked frame (vendor:rwnx_rx.c:1210-1268, 2241-2245).
  *
@@ -36,6 +40,9 @@ struct reorder_tid {
     uint16_t held;
     uint64_t gap_since;         /* When the oldest wait began, while frames are held. */
     uint16_t len[REORDER_WINDOW]; /* 0: empty slot. */
+    /* Bit n % 64: the last number n the window start passed with that slot was delivered (not skipped). Together the
+     * bits cover the 64 numbers behind the start. */
+    uint64_t passed;
     uint8_t *store;
 };
 
@@ -47,6 +54,8 @@ struct reorder {
     void *(*alloc)(void *ctx, size_t bytes);
     void (*release)(void *ctx, void *p, size_t bytes);
     uint64_t held_frames, late_frames, duplicates, dropped_no_memory;
+    uint64_t delivered_duplicates; /* Frames behind the window start whose number was delivered, dropped. */
+    uint64_t filled_gaps, fill_wait_us; /* Gaps whose frame arrived while later frames were held, and their total wait. */
     uint64_t skipped_gaps;      /* Sequence numbers given up, by the hold or by a frame beyond the window. */
     uint64_t expired_holds;     /* Gaps given up because `hold` passed. */
     uint64_t flushes;           /* Agreements ended by an unmarked frame (reorder_flush). */

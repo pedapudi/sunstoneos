@@ -196,7 +196,9 @@ This stack does the same.
    agreement to deliver each TID's frames in sequence order, and this chip's firmware does not reorder
    ([radio data](../radio-data.md)), so the host must. Without reordering, every resent frame makes the board send
    duplicate TCP acknowledgements, which the peer reads as packet loss, and a UDP application receives datagrams out
-   of order. Copying the frame means no receive buffer stays in use after its pass.
+   of order. Copying the frame means no receive buffer stays in use after its pass. When a block acknowledgement is
+   lost, the access point resends frames the board already has; the store drops a copy of a frame it holds or has
+   delivered, as the standard requires, where the vendor's driver delivers it again (network/reorder.h).
 
    The store costs one sequence comparison per frame while frames arrive in order, and its memory is allocated only
    at the first gap. It is sized for the worst case, because the rate of resent frames depends on the link. On a bench

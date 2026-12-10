@@ -47,6 +47,7 @@ static void tx_commit(void *ctx,size_t bytes,unsigned priority)
     uint64_t deadline;
     if(!a733_deadline_after(now,n->tx_timeout,&deadline)||deadline>t->deadline)deadline=t->deadline;
     aic8800_address_observe(&n->address_trace,1,n->frame,bytes,now);
+    if(n->trace)aic8800_tcp_sent(&n->tcp,n->frame,bytes);
     if(aic8800_transport_data_commit(t,bytes,ac[priority&7u],deadline))++n->tx_frames;
     else{++n->tx_refused;n->refused=1;}
     if(n->room)--n->room;
@@ -56,6 +57,7 @@ static const struct net_dev_ops ops={tx_room,tx_reserve,tx_commit,tx_flush};
 static void deliver(void *ctx,const uint8_t *frame,size_t len)
 {
     struct aic8800_netdev *n=ctx;
+    if(n->trace)aic8800_tcp_received(&n->tcp,frame,len);
     net_rx(n->net,frame,len,n->now);++n->rx_frames;++n->received;
 }
 static int fault(struct aic8800_netdev *n){n->failed=1;return 0;}
@@ -109,7 +111,7 @@ static int drain(struct aic8800_netdev *n)
 {
     struct aic8800_sdio_transport *t=n->transport;
     struct aic8800_data_frame f;
-    unsigned follow=0;
+    unsigned follow=0,first_withheld=0;
     while(aic8800_dispatch_peek_data(n->dispatcher,&f)){
         if(f.generation!=n->generation)return 0;
         const uint8_t *record=t->data->held_record;
@@ -120,9 +122,11 @@ static int drain(struct aic8800_netdev *n)
             if(!f.reorder&&f.tid<REORDER_TIDS&&unicast)reorder_flush(&n->reorder,f.tid);
             unsigned tid=f.reorder&&f.tid<REORDER_TIDS&&unicast&&!follow?f.tid:REORDER_NO_TID;
             if(follow)++n->rx_subframes;
-            const uint64_t lost=n->reorder.dropped_no_memory;
+            const uint64_t lost=n->reorder.dropped_no_memory,delivered=n->rx_frames;
             reorder_rx(&n->reorder,tid,(uint16_t)(f.sequence>>4),f.ethernet,f.bytes,n->now);
             n->rx_dropped+=n->reorder.dropped_no_memory-lost;
+            if(follow&&first_withheld)++n->rx_follow_bypass;
+            if(!follow)first_withheld=n->rx_frames==delivered;
         }
         if(!aic8800_dispatch_consume_data(n->dispatcher))return 0;
         follow=f.amsdu&&t->data->held&&t->data->held_record==record;
