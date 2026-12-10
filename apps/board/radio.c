@@ -448,7 +448,8 @@ static void tcp_sample(struct board_radio *r)
  * 52 their A-MPDU sizes summed; the firmware's statistics for the access point's station, asked every 100 ms
  * (station_poll): 53 the answers so far, and the last one's 54 transmit rate (hal_desc.h union rwnx_rate_ctrl_info)
  * and 55 failed transmissions; at the first sample (ms 0), the channel-access words by hardware queue (aic8800_wifi.h):
- * 56 to 59 as the access point advertised them (60 1 if it did) and 61 to 64 as the firmware reported them; and at
+ * 56 to 59 as the access point advertised them (60 1 if it did) and 61 to 64 as the firmware reported them, and 65
+ * the firmware's feature bits (MM_VERSION_CFM features, lmac_msg.h enum mm_features); and at
  * the sample: 25 the last MPDU's format and bandwidth byte,
  * 26 its MCS byte, 27 the body bytes received, 28 the interval in microseconds. */
 static void sample_follow(struct board_radio *r,uint64_t now)
@@ -493,6 +494,7 @@ static void sample_follow(struct board_radio *r,uint64_t now)
             for(unsigned k=0;k<4u;++k){radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,56u+k,0,w->ap_edca[k]);
                 radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,61u+k,0,w->reported_edca[k]);}
             radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,60,0,w->ap_edca_found);
+            radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,65,0,w->version[5]);
         }
         r->sample_at=now;
         for(unsigned k=0;k<23u;++k)r->sample_last[k]=v[k];
