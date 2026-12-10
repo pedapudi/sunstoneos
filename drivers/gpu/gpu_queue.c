@@ -227,18 +227,8 @@ int pvr_gpu_call_dispatch(unsigned operation,void *argument)
     if (live!=1) return live<0?GPU_QUEUE_FAULT:GPU_QUEUE_PARKED;
     if (operation==FAST_BATCH) {
         struct fast_batch_call *batch=argument;
-        unsigned count=batch->count;
-        if (!count || count>GPU_QUEUE_DEPTH) return GPU_QUEUE_REFUSED;
-        batch->accepted=0;
-        for (unsigned i=0;i<count;++i) {
-            int result=pvr_compute_fast_submit(q,batch->context.client,&batch->job[i],&batch->fence[i]);
-            if (result!=GPU_QUEUE_OK) {
-                if (result==GPU_QUEUE_FAULT && batch->fence[i]) ++batch->accepted;
-                return result;
-            }
-            ++batch->accepted;
-        }
-        return GPU_QUEUE_OK;
+        return pvr_compute_fast_submit_batch(q,batch->context.client,batch->job,batch->count,
+            batch->fence,&batch->accepted);
     }
     return pvr_compute_fast_submit(q,a->context.client,&a->job,&a->fence);
 }
@@ -317,9 +307,8 @@ static int direct_wait(struct pvr_compute_queue *q,struct gpu_queue_context c,
 #else
                 if (!budget || (budget!=portMAX_DELAY && !remaining(begin,budget))) return GPU_QUEUE_TIMEOUT;
 #endif
-                (void)ulTaskNotifyTakeIndexed(PVR_COMPUTE_FAST_NOTIFY,pdTRUE,0);
-                atomic_store_explicit(&q->fast.lock_waiter[c.client],1,memory_order_release);
-                if (!atomic_load_explicit(&q->fast.locked,memory_order_acquire) || atomic_load(&q->lost)) {
+                atomic_store_explicit(&q->fast.lock_waiter[c.client],1,memory_order_seq_cst);
+                if (!atomic_load_explicit(&q->fast.locked,memory_order_seq_cst) || atomic_load(&q->lost)) {
                     direct_wait_clear(&q->fast.lock_waiter[c.client]);
                     continue;
                 }
@@ -343,18 +332,18 @@ static int direct_wait(struct pvr_compute_queue *q,struct gpu_queue_context c,
 #else
         if (!budget || (budget!=portMAX_DELAY && !remaining(begin,budget))) return GPU_QUEUE_TIMEOUT;
 #endif
-        /* Clear stale notifications BEFORE publishing the waiter, then
-         * recheck. An IRQ in either gap cannot lose the wakeup. */
-        (void)ulTaskNotifyTakeIndexed(PVR_COMPUTE_FAST_NOTIFY,pdTRUE,0);
-        atomic_store_explicit(&q->fast.waiter[c.client],target,memory_order_release);
+        /* Publish the waiter before rechecking completion/fault state so an
+         * IRQ or unlock in either gap cannot lose the wakeup; direct_wait_clear
+         * already drained the index on exit from the prior wait. */
+        atomic_store_explicit(&q->fast.waiter[c.client],target,memory_order_seq_cst);
         if (atomic_load(&q->lost)) {
             direct_wait_clear(&q->fast.waiter[c.client]);
             return GPU_QUEUE_FAULT;
         }
-        if (((!atomic_load_explicit(&q->fast.irq_error,memory_order_acquire) &&
-              target<=atomic_load_explicit(&q->fast.completed,memory_order_acquire)) ||
-             target<=atomic_load_explicit(&q->fast.fault_through[c.client],memory_order_acquire)) &&
-            !atomic_load_explicit(&q->fast.locked,memory_order_acquire)) {
+        if (((!atomic_load_explicit(&q->fast.irq_error,memory_order_seq_cst) &&
+              target<=atomic_load_explicit(&q->fast.completed,memory_order_seq_cst)) ||
+             target<=atomic_load_explicit(&q->fast.fault_through[c.client],memory_order_seq_cst)) &&
+            !atomic_load_explicit(&q->fast.locked,memory_order_seq_cst)) {
             direct_wait_clear(&q->fast.waiter[c.client]);
             continue;
         }
@@ -396,17 +385,7 @@ int gpu_queue_submit(struct gpu_queue_context c,const struct gpu_queue_job *job)
     int live=pvr_compute_queue_runtime_sync();
     if (live<0) return GPU_QUEUE_FAULT;
     if (!live) return GPU_QUEUE_PARKED;
-    if (!job || !job->bindings || job->bindings>GPU_QUEUE_BINDINGS || job->reserved ||
-        job->argument_bytes>GPU_QUEUE_ARGUMENT_BYTES || !job->groups[0] || !job->groups[1] || !job->groups[2])
-        return GPU_QUEUE_REFUSED;
-    if (job->sequence<=atomic_load(v.sequence) || job->sequence==UINT32_MAX) return GPU_QUEUE_REFUSED;
-    for (unsigned i=0;i<job->bindings;++i) {
-        const struct gpu_queue_binding *b=&job->binding[i];
-        if (b->lease>=q->lease_count || b->reserved) return GPU_QUEUE_REFUSED;
-        const struct gpu_queue_lease_info *l=&q->lease[b->lease];
-        if (b->address>=l->bytes || b->sync_offset>l->bytes || b->sync_bytes>l->bytes-b->sync_offset)
-            return GPU_QUEUE_REFUSED;
-    }
+    if (pvr_compute_queue_admit_job(q,c.client,job,0)) return GPU_QUEUE_REFUSED;
     unsigned idle=PVR_COMPUTE_QUEUE_IDLE;
     if (!atomic_compare_exchange_strong(v.slot_state,&idle,PVR_COMPUTE_QUEUE_RESERVED))
         return idle==PVR_COMPUTE_QUEUE_CLOSED?GPU_QUEUE_PARKED:GPU_QUEUE_BUSY;
@@ -520,8 +499,25 @@ int gpu_queue_context_join(struct gpu_queue_context *out,struct gpu_queue_lease_
     *out=(struct gpu_queue_context){q->generation,1};
     memcpy(info,q->lease,q->lease_count*sizeof(*info)); return GPU_QUEUE_OK;
 }
+/* Unified lifetime transition and recovery across event-driven (SUNSTONE_A733_OS)
+ * and tick-based builds. Keeps lifetime_until symbol for linked OS checks. */
+struct lifetime_budget {
 #ifdef SUNSTONE_A733_OS
-static int lifetime_until(struct gpu_queue_context c,uint64_t until,unsigned operation)
+    uint64_t until;
+#else
+    TickType_t began, budget;
+#endif
+};
+static int lifetime_collect(struct pvr_compute_queue *q,struct lifetime_budget b,struct pvr_gpu_service_reply *reply)
+{
+#ifdef SUNSTONE_A733_OS
+    const int collected=collect_until(q,&q->close_ticket,b.until,reply);
+    return collected<=0?wait_failure(collected):GPU_QUEUE_OK;
+#else
+    return collect(q,&q->close_ticket,remaining(b.began,b.budget),reply)?GPU_QUEUE_OK:GPU_QUEUE_TIMEOUT;
+#endif
+}
+static int lifetime_run(struct gpu_queue_context c,struct lifetime_budget b,unsigned operation)
 {
     struct pvr_compute_queue *q=instance;
     if(!caller(q,0) || c.client || c.generation!=q->generation || atomic_load(&q->create_done)!=1)
@@ -534,18 +530,26 @@ static int lifetime_until(struct gpu_queue_context c,uint64_t until,unsigned ope
     if(operation==PVR_GPU_SERVICE_CLOSE){
         while(atomic_load(&q->client_owed)){
             struct gpu_queue_record record;
+#ifdef SUNSTONE_A733_OS
             if(q->service->config.job_irq_ack){
-                int result=direct_wait_until(q,c,&record,until,0,0);
+                int result=direct_wait_until(q,c,&record,b.until,0,0);
                 if(result!=GPU_QUEUE_OK)return result;
             }else{
-                const int received=record_until(q,q->completions,&record,until);
+                const int received=record_until(q,q->completions,&record,b.until);
                 if(received<=0)return wait_failure(received);
                 atomic_store(&q->client_owed,0);
                 if(record.result!=GPU_QUEUE_OK)return record.result;
             }
+#else
+            int r=gpu_queue_wait(c,&record,(uint32_t)remaining(b.began,b.budget));
+            if(r==GPU_QUEUE_TIMEOUT)return r;
+            if(r==GPU_QUEUE_FAULT){atomic_store(&q->close_pending,0);return r;}
+#endif
         }
         if(!pvr_compute_queue_clients_idle(q))return GPU_QUEUE_BUSY;
     }
+    /* A pending ticket owns this lifecycle operation across caller timeouts.
+     * Once accepted, STATUS observes its final phase without reissuing it. */
     for(;;){
         struct pvr_gpu_service_reply reply;
         if(!q->close_ticket){
@@ -555,8 +559,8 @@ static int lifetime_until(struct gpu_queue_context c,uint64_t until,unsigned ope
             transition=operation+1+(request==operation?256u:(transition&256u)?256u:512u);
             atomic_store(&q->close_pending,transition);
         }
-        const int collected=collect_until(q,&q->close_ticket,until,&reply);
-        if(collected<=0)return wait_failure(collected);
+        int r=lifetime_collect(q,b,&reply);
+        if(r!=GPU_QUEUE_OK)return r;
         if(reply.result!=PVR_GPU_SERVICE_OK){
             atomic_store(&q->close_pending,0);
             return reply.result==PVR_GPU_SERVICE_FAULT?GPU_QUEUE_FAULT:
@@ -570,19 +574,31 @@ static int lifetime_until(struct gpu_queue_context c,uint64_t until,unsigned ope
             return GPU_QUEUE_OK;
         }
         transition=atomic_load(&q->close_pending);
+#ifdef SUNSTONE_A733_OS
         /* The initial STATUS may need the requested transition first. */
         if(!(transition&256u))continue;
         for(;;){
             uint64_t sequence=pvr_gpu_service_event_sequence(q->service);
             unsigned phase=pvr_gpu_service_event_phase(q->service);
             if(phase==desired || phase==PVR_GPU_SERVICE_FAILED)break;
-            const int waited=event_wait(q,sequence,until);
+            const int waited=event_wait(q,sequence,b.until);
             if(waited<=0)return wait_failure(waited);
         }
+#else
+        if(!remaining(b.began,b.budget))return GPU_QUEUE_TIMEOUT;
+        vTaskDelay(1);
+#endif
     }
 }
+#ifdef SUNSTONE_A733_OS
+static __attribute__((noinline)) int lifetime_until(struct gpu_queue_context c,uint64_t until,unsigned operation)
+{return lifetime_run(c,(struct lifetime_budget){.until=until},operation);}
 static int lifetime(struct gpu_queue_context c,uint32_t ticks,unsigned operation)
 {return lifetime_until(c,queue_until(ticks),operation);}
+#else
+static int lifetime(struct gpu_queue_context c,uint32_t ticks,unsigned operation)
+{return lifetime_run(c,(struct lifetime_budget){.began=xTaskGetTickCount(),.budget=(TickType_t)ticks},operation);}
+#endif
 int gpu_queue_close(struct gpu_queue_context c,uint32_t ticks)
 {return lifetime(c,ticks,PVR_GPU_SERVICE_CLOSE);}
 int gpu_queue_open(struct gpu_queue_context c,uint32_t ticks)
@@ -592,93 +608,31 @@ int gpu_queue_recover(struct gpu_queue_context c,uint32_t ticks)
     struct pvr_compute_queue *q=instance;
     if(!caller(q,0) || c.client || c.generation!=q->generation || atomic_load(&q->create_done)!=1)
         return GPU_QUEUE_REFUSED;
-    uint64_t until=queue_until(ticks);
+#ifdef SUNSTONE_A733_OS
+    struct lifetime_budget b={.until=queue_until(ticks)};
+#else
+    struct lifetime_budget b={.began=xTaskGetTickCount(),.budget=(TickType_t)ticks};
+#endif
     if(q->close_ticket){
         struct pvr_gpu_service_reply reply;
-        const int collected=collect_until(q,&q->close_ticket,until,&reply);
-        if(collected<=0)return wait_failure(collected);
+        int r=lifetime_collect(q,b,&reply);
+        if(r!=GPU_QUEUE_OK)return r;
     }
     atomic_store(&q->close_pending,0);
     for(;;){
+#ifdef SUNSTONE_A733_OS
         uint64_t sequence=pvr_gpu_service_event_sequence(q->service);
+#endif
         if(!atomic_load(&q->recovering)){
             if(atomic_load(&q->lost))return GPU_QUEUE_FAULT;
-            return lifetime_until(c,until,PVR_GPU_SERVICE_OPEN);
+            return lifetime_run(c,b,PVR_GPU_SERVICE_OPEN);
         }
-        const int waited=event_wait(q,sequence,until);
+#ifdef SUNSTONE_A733_OS
+        const int waited=event_wait(q,sequence,b.until);
         if(waited<=0)return wait_failure(waited);
-    }
-}
 #else
-static int lifetime(struct gpu_queue_context c,uint32_t ticks,unsigned operation)
-{
-    struct pvr_compute_queue *q=instance;
-    if (!caller(q,0) || c.client || c.generation!=q->generation ||
-        atomic_load(&q->create_done)!=1) return GPU_QUEUE_REFUSED;
-    if (atomic_load(&q->lost)) return GPU_QUEUE_FAULT;
-    if (atomic_load(&q->final_close)) return GPU_QUEUE_PARKED;
-    unsigned transition=atomic_load(&q->close_pending);
-    if (transition && (transition&255u)!=operation+1) return GPU_QUEUE_BUSY;
-    atomic_store(&q->close_pending,transition?transition:operation+1);
-    TickType_t began=xTaskGetTickCount(),budget=(TickType_t)ticks;
-    if (operation==PVR_GPU_SERVICE_CLOSE) {
-        while (atomic_load(&q->client_owed)) {
-            struct gpu_queue_record record;
-            int r=gpu_queue_wait(c,&record,(uint32_t)remaining(began,budget));
-            if (r==GPU_QUEUE_TIMEOUT) return r;
-            if (r==GPU_QUEUE_FAULT) {atomic_store(&q->close_pending,0);return r;}
-        }
-        if (!pvr_compute_queue_clients_idle(q)) return GPU_QUEUE_BUSY;
-    }
-    /* A pending ticket owns this lifecycle operation across caller timeouts.
-     * Once accepted, STATUS observes its final phase without reissuing it. */
-    for (;;) {
-        struct pvr_gpu_service_reply reply;
-        if (!q->close_ticket) {
-            unsigned request=(transition&256u)?PVR_GPU_SERVICE_STATUS:
-                (transition&512u)?operation:PVR_GPU_SERVICE_STATUS;
-            if (!send(q,request,&q->close_ticket)) return GPU_QUEUE_BUSY;
-            transition=operation+1+(request==operation?256u:(transition&256u)?256u:512u);
-            atomic_store(&q->close_pending,transition);
-        }
-        if (!collect(q,&q->close_ticket,remaining(began,budget),&reply)) return GPU_QUEUE_TIMEOUT;
-        if (reply.result==PVR_GPU_SERVICE_FAULT) {atomic_store(&q->close_pending,0);return GPU_QUEUE_FAULT;}
-        if (reply.result==PVR_GPU_SERVICE_BUSY) {atomic_store(&q->close_pending,0);return GPU_QUEUE_BUSY;}
-        if (reply.result!=PVR_GPU_SERVICE_OK) {atomic_store(&q->close_pending,0);return GPU_QUEUE_REFUSED;}
-        if (reply.phase==(operation==PVR_GPU_SERVICE_CLOSE?PVR_GPU_SERVICE_STOPPED:PVR_GPU_SERVICE_READY)) {
-            atomic_store(&q->close_pending,0);
-            if (operation==PVR_GPU_SERVICE_CLOSE) pvr_compute_queue_runtime_closed();
-            else pvr_compute_queue_runtime_opened(atomic_load_explicit(&q->service->published_epoch,memory_order_acquire));
-            return GPU_QUEUE_OK;
-        }
-        transition=atomic_load(&q->close_pending);
-        if (!remaining(began,budget)) return GPU_QUEUE_TIMEOUT;
+        if(!remaining(b.began,b.budget))return GPU_QUEUE_TIMEOUT;
         vTaskDelay(1);
-    }
-}
-int gpu_queue_close(struct gpu_queue_context c,uint32_t ticks)
-{return lifetime(c,ticks,PVR_GPU_SERVICE_CLOSE);}
-int gpu_queue_open(struct gpu_queue_context c,uint32_t ticks)
-{return lifetime(c,ticks,PVR_GPU_SERVICE_OPEN);}
-int gpu_queue_recover(struct gpu_queue_context c,uint32_t ticks)
-{
-    struct pvr_compute_queue *q=instance;
-    if (!caller(q,0) || c.client || c.generation!=q->generation ||
-        atomic_load(&q->create_done)!=1) return GPU_QUEUE_REFUSED;
-    TickType_t began=xTaskGetTickCount(),budget=(TickType_t)ticks;
-    if (q->close_ticket) {
-        struct pvr_gpu_service_reply reply;
-        if (!collect(q,&q->close_ticket,budget,&reply)) return GPU_QUEUE_TIMEOUT;
-    }
-    atomic_store(&q->close_pending,0);
-    for (;;) {
-        if (!atomic_load(&q->recovering)) {
-            if (atomic_load(&q->lost)) return GPU_QUEUE_FAULT;
-            return lifetime(c,remaining(began,budget),PVR_GPU_SERVICE_OPEN);
-        }
-        if (!remaining(began,budget)) return GPU_QUEUE_TIMEOUT;
-        vTaskDelay(1);
-    }
-}
-
 #endif
+    }
+}

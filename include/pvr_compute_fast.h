@@ -34,6 +34,9 @@ struct pvr_compute_fast {
     atomic_uint pending[GPU_QUEUE_CLIENTS];
     atomic_uint fault_through[GPU_QUEUE_CLIENTS];
     atomic_uint_fast64_t done_us[PVR_COMPUTE_FAST_DEPTH];
+#ifdef SUNSTONE_A733_OS
+    atomic_uint_fast64_t armed_deadline;
+#endif
 #ifdef SUNSTONE_GPU_FAST_TIMING
     atomic_uint_fast64_t irq_counter[PVR_COMPUTE_FAST_DEPTH],last_irq[GPU_QUEUE_CLIENTS],last_wake[GPU_QUEUE_CLIENTS];
 #endif
@@ -53,6 +56,13 @@ int pvr_compute_fast_lock(struct pvr_compute_queue *);
 void pvr_compute_fast_unlock(struct pvr_compute_queue *);
 /* Called only after device IRQ acknowledgement completed. The ISR variant
  * uses FromISR notification APIs; neither operation takes the transport lock. */
+/* Caller holds pvr_gpu_service_irq_lock; returns bitmask of clients to wake. */
+unsigned pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *
+#ifdef SUNSTONE_GPU_FAST_TIMING
+    ,uint64_t irq_counter
+#endif
+    );
+void pvr_compute_fast_notify_mask(struct pvr_compute_queue *, unsigned mask, BaseType_t *woken);
 void pvr_compute_fast_snapshot(struct pvr_compute_queue *, BaseType_t *woken
 #ifdef SUNSTONE_GPU_FAST_TIMING
     ,uint64_t irq_counter
@@ -61,6 +71,8 @@ void pvr_compute_fast_snapshot(struct pvr_compute_queue *, BaseType_t *woken
 void pvr_compute_fast_ready(struct pvr_compute_queue *);
 void pvr_compute_fast_seal(struct pvr_compute_queue *);
 int pvr_compute_fast_submit(struct pvr_compute_queue *, unsigned, const struct gpu_queue_job *, uint32_t *);
+int pvr_compute_fast_submit_batch(struct pvr_compute_queue *, unsigned, const struct gpu_queue_job *,
+    unsigned count, uint32_t *fences, uint32_t *accepted);
 int pvr_compute_fast_collect(struct pvr_compute_queue *,unsigned,uint32_t serial,uint32_t sequence,
     struct gpu_queue_record *);
 int pvr_compute_fast_poll(struct pvr_compute_queue *);

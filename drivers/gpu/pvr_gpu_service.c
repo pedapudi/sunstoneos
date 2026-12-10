@@ -45,31 +45,71 @@ static BaseType_t request_send(struct pvr_gpu_service *s,const struct pvr_gpu_se
 #endif
     return result;
 }
+#if defined(__aarch64__) || defined(__arm__)
+#define PVR_CPU_PAUSE() __asm__ volatile("yield" ::: "memory")
+#else
+#define PVR_CPU_PAUSE() __asm__ volatile("" ::: "memory")
+#endif
+/* Task-side GPU IRQ lock: masks local IRQs via taskENTER_CRITICAL (safe from
+ * EL0, EL1 and host/Unicorn models) then acquires the per-GPU atomic lock.
+ * Lock order is strictly global-critical -> irq_lock; the ISR only takes
+ * irq_lock (never calling FreeRTOS APIs while holding it), so no cycle exists. */
+void pvr_gpu_service_irq_lock(struct pvr_gpu_service *s)
+{
+    taskENTER_CRITICAL();
+    while (atomic_exchange_explicit(&s->irq_lock,1,memory_order_acquire))
+        PVR_CPU_PAUSE();
+}
+void pvr_gpu_service_irq_unlock(struct pvr_gpu_service *s)
+{
+    atomic_store_explicit(&s->irq_lock,0,memory_order_release);
+    taskEXIT_CRITICAL();
+}
+static UBaseType_t irq_lock_from_isr(struct pvr_gpu_service *s)
+{
+    UBaseType_t saved=portSET_INTERRUPT_MASK_FROM_ISR();
+    while (atomic_exchange_explicit(&s->irq_lock,1,memory_order_acquire))
+        PVR_CPU_PAUSE();
+    return saved;
+}
+static void irq_unlock_from_isr(struct pvr_gpu_service *s,UBaseType_t saved)
+{
+    atomic_store_explicit(&s->irq_lock,0,memory_order_release);
+    portCLEAR_INTERRUPT_MASK_FROM_ISR(saved);
+}
 #ifdef SUNSTONE_A733_OS
 /* The caller holds the critical section. */
-static void notify_waiting_clients(struct pvr_gpu_service *s)
+static void deliver_waiting_clients(struct pvr_gpu_service *s)
 {
-    atomic_fetch_add_explicit(&s->event_sequence,1,memory_order_release);
     for(unsigned i=0;i<PVR_GPU_SERVICE_CLIENTS;++i){
         struct pvr_gpu_service_client *c=&s->clients[i];
-        if(c->event_waiting){c->event_gave=1;xTaskNotifyGiveIndexed(c->task,c->event_index);}
+        if(atomic_load_explicit(&c->event_waiting,memory_order_relaxed)){
+            c->event_gave=1;
+            xTaskNotifyGiveIndexed(c->task,c->event_index);
+        }
     }
 }
 void pvr_gpu_service_notify_clients(struct pvr_gpu_service *s)
 {
-    taskENTER_CRITICAL();
-    notify_waiting_clients(s);
-    taskEXIT_CRITICAL();
+    /* Dekker-ordered against wait_event: bump sequence before checking
+     * event_waiting so zero-waiter fast collects never take the SMP lock. */
+    atomic_fetch_add_explicit(&s->event_sequence,1,memory_order_seq_cst);
+    unsigned waiting=0;
+    for(unsigned i=0;i<PVR_GPU_SERVICE_CLIENTS;++i)
+        waiting|=atomic_load_explicit(&s->clients[i].event_waiting,memory_order_seq_cst);
+    if(waiting){
+        taskENTER_CRITICAL();
+        deliver_waiting_clients(s);
+        taskEXIT_CRITICAL();
+    }
 }
 /* Worker only: s->phase is the worker's own field. The release store of the
  * phase precedes the sequence increment, so a client that observes the new
  * sequence with an acquire load also observes this phase or a later one. */
 static void publish_phase(struct pvr_gpu_service *s)
 {
-    taskENTER_CRITICAL();
     atomic_store_explicit(&s->event_phase,s->phase,memory_order_release);
-    notify_waiting_clients(s);
-    taskEXIT_CRITICAL();
+    pvr_gpu_service_notify_clients(s);
 }
 unsigned pvr_gpu_service_event_phase(struct pvr_gpu_service *s)
 {return atomic_load_explicit(&s->event_phase,memory_order_acquire);}
@@ -163,24 +203,24 @@ static int allocations(struct pvr_gpu_service *s, const struct pvr_gpu_service_c
     return free_list_allocations(s, c);
 }
 /* Interrupt state is shared with an ISR that may run on another core.
- * FreeRTOS SMP critical sections mask local API-safe interrupts and hold the
- * kernel lock, preventing a rearm from passing an in-flight mask operation. */
+ * The per-GPU IRQ lock masks local API-safe interrupts and serializes ISR,
+ * mask/rearm, service_ack, and fast-path seal without taking global SMP locks. */
 static int interrupt_mask(struct pvr_gpu_service *s)
 {
     if (!s->config.irq.mask) return 1;
-    taskENTER_CRITICAL();
+    pvr_gpu_service_irq_lock(s);
     if (!s->irq_masked && !s->irq_fault) {
         s->irq_masked = 1;
         if (!s->config.irq.mask(s->config.context)) s->irq_fault = 1;
     }
     int ok = !s->irq_fault;
-    taskEXIT_CRITICAL();
+    pvr_gpu_service_irq_unlock(s);
     return ok;
 }
 static int interrupt_rearm(struct pvr_gpu_service *s)
 {
     if (!s->config.irq.rearm) return 1;
-    taskENTER_CRITICAL();
+    pvr_gpu_service_irq_lock(s);
     if (s->irq_masked && !s->irq_fault) {
         int result = s->config.irq.rearm(s->config.context);
         if (result < 0) s->irq_fault = 1;
@@ -188,7 +228,7 @@ static int interrupt_rearm(struct pvr_gpu_service *s)
         else if (result != 0 || ++s->irq_deferred >= PVR_GPU_SERVICE_IRQ_REARM_ATTEMPTS) s->irq_fault = 1;
     }
     int ok = !s->irq_fault;
-    taskEXIT_CRITICAL();
+    pvr_gpu_service_irq_unlock(s);
     return ok;
 }
 int pvr_gpu_service_interrupt(struct pvr_gpu_service *s, BaseType_t *woken)
@@ -199,18 +239,24 @@ int pvr_gpu_service_interrupt(struct pvr_gpu_service *s, BaseType_t *woken)
 #endif
     if (!s || s != instance || !s->initialized || !s->config.irq.mask || !woken) return 0;
     SS_LATENCY_EVENT_BEGIN(SS_LAT_GPU);
-    UBaseType_t saved = taskENTER_CRITICAL_FROM_ISR();
+    UBaseType_t saved = irq_lock_from_isr(s);
     struct pvr_compute_queue *q=s->config.compute_queue;
+    unsigned notify_mask=0;
     if (q && s->config.job_irq_ack && !s->irq_masked && !s->irq_fault &&
         atomic_load_explicit(&q->fast.enabled,memory_order_acquire)) {
         if (!s->config.job_irq_ack(s->config.context)) s->irq_fault=1;
         else {
-            PVR_COMPUTE_SNAPSHOT(q,woken,irq_counter);
+#ifdef SUNSTONE_GPU_FAST_TIMING
+            notify_mask=pvr_compute_fast_snapshot_locked(q,irq_counter);
+#else
+            notify_mask=pvr_compute_fast_snapshot_locked(q);
+#endif
             /* Event queue work belongs to the service. A job-only interrupt
              * leaves delivery enabled and never traverses that task. */
             const volatile uint32_t *events=s->config.resources[PVR_FW_EVENT_CONTROL].storage.cpu;
             if (!atomic_load_explicit(&q->fast.irq_error,memory_order_acquire) && events[0]==events[32]) {
-                taskEXIT_CRITICAL_FROM_ISR(saved);
+                irq_unlock_from_isr(s,saved);
+                if (notify_mask) pvr_compute_fast_notify_mask(q,notify_mask,woken);
                 return 1;
             }
         }
@@ -219,28 +265,43 @@ int pvr_gpu_service_interrupt(struct pvr_gpu_service *s, BaseType_t *woken)
         s->irq_masked = 1;
         if (!s->config.irq.mask(s->config.context)) s->irq_fault = 1;
     }
-    if (!s->irq_wake_pending) {
+    int send_wake = !s->irq_wake_pending;
+    if (send_wake) s->irq_wake_pending = 1;
+    int ok = !s->irq_fault;
+    irq_unlock_from_isr(s, saved);
+    if (notify_mask) pvr_compute_fast_notify_mask(q,notify_mask,woken);
+    if (send_wake) {
         const struct pvr_gpu_service_message wake = {.client = PVR_GPU_SERVICE_CLIENTS};
-        if (xQueueSendFromISR(s->requests, &wake, woken) == pdTRUE) s->irq_wake_pending = 1;
+        if (xQueueSendFromISR(s->requests, &wake, woken) != pdTRUE) {
+            UBaseType_t again = irq_lock_from_isr(s);
+            s->irq_wake_pending = 0;
+            irq_unlock_from_isr(s, again);
+        }
 #ifdef SUNSTONE_A733_OS
-        vTaskNotifyGiveFromISR(s->worker,woken);
+        else vTaskNotifyGiveFromISR(s->worker,woken);
 #endif
     }
-    int ok = !s->irq_fault;
-    taskEXIT_CRITICAL_FROM_ISR(saved);
     return ok;
 }
 static int service_ack(void *context,uint32_t offset,uint32_t value)
 {
     struct pvr_gpu_service *s=instance;
     if (!s || context!=s->config.context) return 0;
-    taskENTER_CRITICAL();
+    pvr_gpu_service_irq_lock(s);
     int ok=s->config.control.write32(context,offset,value);
     /* An ACK by control must acquire timelines too; otherwise it could clear
      * a completion arriving while job interrupts are masked for event work. */
-    if (ok && s->config.compute_queue && s->config.job_irq_ack)
-        PVR_COMPUTE_SNAPSHOT(s->config.compute_queue,NULL,0);
-    taskEXIT_CRITICAL();
+    unsigned notify_mask=0;
+    struct pvr_compute_queue *q=s->config.compute_queue;
+    if (ok && q && s->config.job_irq_ack) {
+#ifdef SUNSTONE_GPU_FAST_TIMING
+        notify_mask=pvr_compute_fast_snapshot_locked(q,0);
+#else
+        notify_mask=pvr_compute_fast_snapshot_locked(q);
+#endif
+    }
+    pvr_gpu_service_irq_unlock(s);
+    if (notify_mask) pvr_compute_fast_notify_mask(q,notify_mask,NULL);
     return ok;
 }
 #ifdef PVR_GPU_PERFORMANCE
@@ -1420,21 +1481,31 @@ static uint64_t wait_deadline(struct pvr_gpu_service *s)
         if(now+GPU_LIFECYCLE_RETRY_US<end)end=now+GPU_LIFECYCLE_RETRY_US;
     }
 #endif
+#define PVR_GPU_SERVICE_WAIT_CONTENTION UINT64_MAX
     if(s->config.compute_queue){
         struct pvr_compute_queue *q=s->config.compute_queue;
         if(s->config.job_irq_ack){
-            /* A direct submission notifies us after publishing its deadline.
+            /* A direct submission notifies us when no earlier deadline is armed.
              * Serialize this snapshot with the caller that updates the ring. */
             if(!pvr_compute_fast_lock(q)){
                 atomic_store_explicit(&q->owner_waiting,1,memory_order_release);
                 if(!atomic_load_explicit(&q->fast.locked,memory_order_acquire))xTaskNotifyGive(s->worker);
-                return 0;
+                return PVR_GPU_SERVICE_WAIT_CONTENTION;
+            }
+            if(atomic_load_explicit(&q->fast.irq_error,memory_order_acquire)){
+                atomic_store_explicit(&q->fast.armed_deadline,0,memory_order_release);
+                pvr_compute_fast_unlock(q);
+                xTaskNotifyGive(s->worker);
+                return PVR_GPU_SERVICE_WAIT_CONTENTION;
             }
             uint32_t complete=atomic_load_explicit(&q->fast.completed,memory_order_acquire);
+            uint64_t job_end=0;
             for(unsigned i=0;i<PVR_COMPUTE_FAST_DEPTH;++i){
                 const struct pvr_compute_fast_entry *e=&q->fast.entry[i];
-                if(e->serial>complete && !e->fault && e->deadline<end)end=e->deadline;
+                if(e->serial>complete && !e->fault && (!job_end || e->deadline<job_end))job_end=e->deadline;
             }
+            atomic_store_explicit(&q->fast.armed_deadline,job_end,memory_order_release);
+            if(job_end && job_end<end)end=job_end;
             pvr_compute_fast_unlock(q);
         }else{
             uint64_t job;
@@ -1455,7 +1526,10 @@ static int wait_request(struct pvr_gpu_service *s,struct pvr_gpu_service_message
 {
     if(xQueueReceive(s->requests,m,0)==pdTRUE)return 1;
     int result;
-    if(until)result=sunstone_deadline_wait_until(until);
+    if(until==PVR_GPU_SERVICE_WAIT_CONTENTION){
+        (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+        result=SUNSTONE_DEADLINE_NOTIFIED;
+    }else if(until)result=sunstone_deadline_wait_until(until);
     else {
         uint64_t began=sunstone_deadline_now_us();
         (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
@@ -1565,7 +1639,9 @@ message_ready:
         }
 #endif
         if (message.client == PVR_GPU_SERVICE_CLIENTS && !message.ticket) {
-            taskENTER_CRITICAL(); s->irq_wake_pending = 0; taskEXIT_CRITICAL();
+            pvr_gpu_service_irq_lock(s);
+            s->irq_wake_pending = 0;
+            pvr_gpu_service_irq_unlock(s);
             continue;
         }
         if (message.client == PVR_GPU_SERVICE_CLIENTS && message.ticket == PVR_GPU_SERVICE_QUEUE_WAKE &&
@@ -1715,14 +1791,16 @@ int pvr_gpu_service_wait_event(struct pvr_gpu_service *s,uint64_t sequence,uint6
     struct pvr_gpu_service_client *c=caller(s,&slot);(void)slot;
     if(!c || !until || !pvr_gpu_service_deadline_register(s))return SUNSTONE_DEADLINE_ERROR;
     taskENTER_CRITICAL();
-    c->event_index=sunstone_deadline_notify_index();c->event_waiting=1;c->event_gave=0;
-    int changed=sequence!=pvr_gpu_service_event_sequence(s);
-    if(changed)c->event_waiting=0;
+    c->event_index=sunstone_deadline_notify_index();
+    atomic_store_explicit(&c->event_waiting,1,memory_order_seq_cst);
+    c->event_gave=0;
+    int changed=sequence!=atomic_load_explicit(&s->event_sequence,memory_order_seq_cst);
+    if(changed)atomic_store_explicit(&c->event_waiting,0,memory_order_release);
     taskEXIT_CRITICAL();
     if(changed)return SUNSTONE_DEADLINE_NOTIFIED;
     int result=sunstone_deadline_wait_until(until);
     taskENTER_CRITICAL();
-    c->event_waiting=0;
+    atomic_store_explicit(&c->event_waiting,0,memory_order_release);
     if(c->event_gave)(void)ulTaskNotifyTakeIndexed(c->event_index,pdTRUE,0);
     c->event_gave=0;
     taskEXIT_CRITICAL();
@@ -1754,8 +1832,9 @@ int pvr_gpu_service_performance(struct pvr_gpu_service *s,enum a733_perf_action 
 int pvr_gpu_service_send_epoch(struct pvr_gpu_service *s,uint64_t epoch, const struct pvr_gpu_service_request *r,
                          TickType_t wait, uint64_t *ticket)
 {
-    if (!r || !ticket || wait == portMAX_DELAY || r->operation==PVR_GPU_SERVICE_PERFORMANCE || r->operation==PVR_GPU_SERVICE_COMPUTE_INPUT ||
-        r->operation==PVR_GPU_SERVICE_DRAW) return 0;
+    if (!r || !ticket || wait == portMAX_DELAY || r->operation==PVR_GPU_SERVICE_PERFORMANCE ||
+        r->operation==PVR_GPU_SERVICE_COMPUTE_INPUT || r->operation==PVR_GPU_SERVICE_DRAW ||
+        r->operation==PVR_GPU_SERVICE_TEXTURE) return 0;
     unsigned slot; struct pvr_gpu_service_client *c = caller(s, &slot);
     if (!c || atomic_load_explicit(&s->quiesce.state,memory_order_acquire) ||
         c->pending || c->next_ticket == UINT64_MAX) return 0;

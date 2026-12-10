@@ -78,10 +78,9 @@ def queue_calls():
     for path, calls in (('drivers/gpu/pvr_compute_queue.c', ('pvr_compute_job_grid_pds_abi(page,p.abi',
                                                              'pvr_compute_job_grid_pds_abi(slot,p.abi',
                                                              'pvr_compute_job_grid_pds_abi(page,q->abi',
-                                                             'pvr_compute_job_grid_inline(page,q->lease,&q->job)',
+                                                             'pvr_compute_job_grid_inline(page,q->lease,job)',
                                                              'pvr_compute_job_pds_data_units(q->abi)')),
-                        ('drivers/gpu/pvr_compute_fast.c', ('pvr_compute_job_grid_inline(page,q->lease,job)',
-                                                            'pvr_compute_job_pds_data_units(q->abi)'))):
+                        ('drivers/gpu/pvr_compute_fast.c', ('pvr_compute_queue_stage_slot(',))):
         text = (ROOT / path).read_text()
         for call in calls:
             if text.count(call) != 1:

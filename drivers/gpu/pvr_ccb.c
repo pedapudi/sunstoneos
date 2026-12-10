@@ -152,13 +152,32 @@ enum pvr_ccb_result pvr_ccb_submit(struct pvr_ccb *q, const void *command,
     return PVR_CCB_OK;
 }
 
+static inline uint32_t direct_read32(const volatile unsigned char *addr)
+{
+#if defined(__aarch64__)
+    return a733_mmio_read32_dmb_oshld_after((uintptr_t)addr);
+#else
+    uint32_t v = *(const volatile uint32_t *)addr;
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return v;
+#endif
+}
+static inline void direct_write32_release(volatile unsigned char *addr, uint32_t value)
+{
+#if defined(__aarch64__)
+    a733_mmio_write32_dmb_oshst_before((uintptr_t)addr, value);
+#else
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    *(volatile uint32_t *)addr = value;
+#endif
+}
 static inline void direct_barrier(void)
 {
 #if defined(__aarch64__)
     a733_mmio_dsb_sy();
 #else
     /* Pure-host transport fixtures have ordinary shared RAM. Native A733
-     * publication above requires device-write completion through DSB SY. */
+     * doorbell publication below requires completion through DSB SY. */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 #endif
 }
@@ -178,8 +197,7 @@ static enum pvr_ccb_result submit_direct(struct pvr_ccb *q,const void *command,u
     if (deadline<=now) return PVR_CCB_EXPIRED;
     q->last_now=now;
     const uint32_t mask=PVR_CCB_HOST_SLOTS-1;
-    direct_barrier();
-    uint32_t read=*(volatile uint32_t *)(q->direct.control+READ_OFFSET);
+    uint32_t read=direct_read32(q->direct.control+READ_OFFSET);
     /* Firmware may still expose the previous read offset. Never poll it;
      * retain one empty slot and return AGAIN when the sampled ring is full. */
     if (read>mask || ((read-q->host_read)&mask)>((q->host_write-q->host_read)&mask))
@@ -194,11 +212,10 @@ static enum pvr_ccb_result submit_direct(struct pvr_ccb *q,const void *command,u
         uint64_t word;__builtin_memcpy(&word,source+i,8);*(volatile uint64_t *)(destination+i)=word;
     }
     *(volatile uint32_t *)(q->direct.returns+old*4)=0;
-    /* Vendor pvr_ccb.c publication: command bytes complete before the
-     * write-offset store, which completes before the MTS kick. */
-    direct_barrier();
+    /* Vendor pvr_ccb.c publication: command bytes reach Normal-NC before the
+     * write-offset store (DMB OSHST), which completes before the MTS doorbell. */
     q->host_write=next;++q->serial;
-    *(volatile uint32_t *)(q->direct.control+WRITE_OFFSET)=next;
+    direct_write32_release(q->direct.control+WRITE_OFFSET,next);
     direct_barrier();
     if (q->direct.doorbell(q->direct.context)!=1) return direct_fault(q,3,read,__LINE__);
     return PVR_CCB_OK;
