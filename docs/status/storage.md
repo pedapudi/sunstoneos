@@ -65,7 +65,7 @@ with loader close, but excludes interrupted writes and transport recovery
 Board results are records in [`docs/evidence/storage.jsonl`](../evidence/storage.jsonl); add one with `tools/evidence.py add`. Design records are in [sd-uhs](../evidence/sd-uhs.jsonl), [sd-uhs-recovery](../evidence/sd-uhs-recovery.jsonl), [sd-dma](../evidence/sd-dma.jsonl), [storage-write](../evidence/storage-write.jsonl), [mmc-multiblock-write](../evidence/mmc-multiblock-write.jsonl), [region-test-file-write](../evidence/region-test-file-write.jsonl) and [spi-native-dma](../evidence/spi-native-dma.jsonl). Earlier prose evidence is in [the historical log](../history/status-storage-20261101.md).
 
 <!-- evidence-table:begin -->
-79 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+81 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -148,4 +148,6 @@ Board results are records in [`docs/evidence/storage.jsonl`](../evidence/storage
 | `1796807437582117648-bbe6394c` | 2026-12-09 | 3-3 | `204a8469189d` | returned | passed | run_total 23.359 s, cut_marker 3.4603e+07 B, cut_size 3.4603e+07 B, cut_records 33, cut_mismatches 0, cut_recoveries 1, cut_recovered_clusters 0 |
 | `1796807528689342208-86b4b9db` | 2026-12-09 | 3-3 | `658b491cb649` | watchdog-reset | passed | run_total 71.491 s |
 | `1796807608969171821-563dcda0` | 2026-12-09 | 3-3 | `658b491cb649` | returned | passed | run_total 20.721 s, cut_marker 6.81574e+06 B, cut_size 6.81574e+06 B, cut_records 104, cut_mismatches 0, cut_recoveries 1, cut_recovered_clusters 4 |
+| `1796942029989883388-ac113207` | 2026-12-10 | 3-3 | `16a840ab07d1` | returned | passed | run_total 9.733 s, captured_sectors 33, identification 298.912 ms, sd_status 0.54 ms, card_clock 50 MHz |
+| `1796942084769081500-cc8ce592` | 2026-12-10 | 3-3 | `82a585398c95` | returned | passed | run_total 20.991 s, writers 9, readers 9, path 278 bytes, verified 528384 bytes, card_clock 150 MHz, identification_and_authorization 648.661 ms, mbr_read 0.821 ms, max_write 0.093 ms, max_fsync 123.809 ms, max_read 12.284 ms, retire 6.286 ms |
 <!-- evidence-table:end -->

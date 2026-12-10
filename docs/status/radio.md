@@ -57,7 +57,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-31 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+33 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -92,4 +92,6 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796909264985528854-cb41312c` | 2026-12-10 | 3-1 | `e0e337060011` | returned | passed | run_total 42.205 s, low_offer_rate 20 Mbit/s, low_offer_datagrams 2500, low_offer_loss 0 %, high_offer_rate 100 Mbit/s, high_offer_loss 5.2 %, datagram_bytes 1500 B |
 | `1796918557860911347-7d253014` | 2026-12-10 | 3-1 | `e5e6a586dba3` | returned | failed | run_total 20.693 s, host_buffer_size_a_status 17, host_buffer_size_b_status 17, host_buffer_size_c_status 17, normal_return 1 |
 | `1796919001405714410-6eddf6f0` | 2026-12-10 | 3-1 | `730f9b1aa28f` | returned | passed | run_total 22.878 s, connect_ms 217.7 ms, discover_ms 548.9 ms, read_ms 200.8 ms, write_ms 99.2 ms, subscribe_ms 100 ms, notify_ms 1307.5 ms, close_ms 49.2 ms, interval_ms 50 ms, att_mtu 247, characteristics 3, descriptors 1, read_length 300, read_match 1, notifications_received 65, notifications_dropped 35, dropped_reported 35, notifications_in_order 65, content_ok 65, events_max 64, frames_dropped 0, frames_in 80, frames_out 15, disconnect_reason 22, peer_writes_matching 1, normal_return 1 |
+| `1796938710179093978-5cd5a30a` | 2026-12-10 | 3-1 | `0ebfa9dd12ce` | returned | failed | run_total 39.628 s, launch 21.0237 s, board_udp_sent 2048 bytes, board_udp_validated 0 bytes, post_tx_sdio_reads_512 34 reads, post_tx_sdio_reads_1024 1 reads, post_tx_sdio_largest_read 1024 bytes, post_tx_sdio_largest_read_delay 5.02534 s, normal_rom_return 1 |
+| `1796942129429942993-86b898b0` | 2026-12-10 | 3-1 | `2b6ced482c5f` | returned | passed | run_total 30.155 s, board_to_peer 2048 bytes, peer_to_board 2048 bytes, peer_route_mtu 1500 bytes, board_exchange 48.324 ms, peer_ack 7.211 ms, sdio_receive 2560 bytes |
 <!-- evidence-table:end -->
