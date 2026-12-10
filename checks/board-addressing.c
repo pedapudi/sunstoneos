@@ -39,7 +39,7 @@ int main(void)
         struct board_radio_profile bad=raw;
         switch(mutation){
         case 0:bad.network_dhcp=2;break;
-        case 1:bad.network_reserved[0]=BOARD_RADIO_STAGE_DATA+1;break;
+        case 1:bad.network_reserved[0]=BOARD_RADIO_STAGE_SERVE+1;break;
         case 2:bad.network_reserved[1]=0;break;
         case 3:bad.network_reserved[2]=1;break;
         case 4:bad.address_timeout_ticks=0;break;

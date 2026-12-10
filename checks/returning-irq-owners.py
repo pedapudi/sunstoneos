@@ -41,6 +41,8 @@ GRANTED = {
     'os_audio_irq': ('AUDIO', 'apps/os/audio.c: the I2S stream starts only under os_granted(OS_GRANT_AUDIO)'),
     'os_radio_irq': ('RADIO', 'apps/os/session.c: the radio device bit grants the radio station'),
     'os_headset_uart_irq': ('HEADSET', 'apps/os/session.c: the headset device bit grants the headset'),
+    'os_bluetooth_irq': ('RADIO', 'apps/os/session.c: the bluetooth device bit needs the radio device, and '
+                         'apps/os/bluetooth.c opens UART1 only under both'),
     'os_dma0_irq': ('DMA', 'apps/os/dma.c: the RAM-copy service owns DMA0 when granted, else the I2S stream'),
 }
 # Handlers whose owner no grant gates. The Type-C, power and USB2 owners start for host workloads, which the returning
