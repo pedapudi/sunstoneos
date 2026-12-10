@@ -183,3 +183,14 @@
  #include "dlfcn.h"
  #endif
  
+--- a/src/util/u_debug.h
++++ b/src/util/u_debug.h
+@@ -418,7 +418,7 @@
+ static inline bool
+ __normal_user(void)
+ {
+-#if defined(_WIN32)
++#if defined(_WIN32) || defined(HAVE_SUNSTONEOS)
+    return true;
+ #else
+    return geteuid() == getuid() && getegid() == getgid();

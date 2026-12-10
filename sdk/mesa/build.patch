@@ -83,7 +83,7 @@
 +    include_directories : [pvr_includes, inc_imagination, inc_include, inc_src],
 +    link_whole : [
 +      powervr_per_arch_libs, libpowervr_common, libpowervr_compiler,
-+      libpowervr_pds, libpowervr_pdsc, libpowervr_pdsc_precomp, libpowervr_uscgen,
++      libpowervr_pds, libpowervr_pdsc,
 +      libvulkan_lite_runtime, libvulkan_runtime, libvulkan_instance,
 +      libpvr_driver_ds, libvulkan_util, libvtn, _libnir, libcompiler,
 +      _libmesa_util, libmesa_util_links, _libmesa_util_c11, _libxmlconfig, blake3,
@@ -119,3 +119,17 @@
  if with_imagination_srv
    pvr_files += files(
      'winsys/pvrsrvkm/pvr_srv.c',
+--- a/src/util/meson.build
++++ b/src/util/meson.build
+@@ -407,7 +407,10 @@
+ endif
+ xmlconfig_deps += dep_regex
+ 
+-c_xmlconfig_arg = '-DWITH_XMLCONFIG=@0@'.format(use_xmlconfig.to_int())
++c_xmlconfig_arg = ['-DWITH_XMLCONFIG=@0@'.format(use_xmlconfig.to_int())]
++if host_machine.system() == 'sunstone'
++  c_xmlconfig_arg += '-DNO_REGEX'
++endif
+ 
+ _libxmlconfig = static_library(
+   'xmlconfig',

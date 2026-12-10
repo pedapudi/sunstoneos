@@ -72,7 +72,7 @@ def cross_file(path, newlib, smp):
          '-DHAVE_SUNSTONEOS=1', '-D_GNU_SOURCE', '-I' + str(HERE / 'runtime/include'),
          '-isystem', str(smp / 'aarch64-none-elf/include'), '-isystem', str(sysroot / 'include'),
          '-idirafter', str(ROOT / 'include'), '-include', 'alloca.h']
-    cxx = ['-isystem', str(sysroot / 'include/c++/14.3.1'),
+    cxx = ['-fno-use-cxa-atexit', '-isystem', str(sysroot / 'include/c++/14.3.1'),
            '-isystem', str(sysroot / 'include/c++/14.3.1/aarch64-none-elf'), *c]
     link = ['--target=aarch64-none-elf', '--ld-path=' + str(LLD), '-nostdlib',
             '-L' + str(target_lib), '-L' + str(sysroot / 'lib'), '-L' + str(gcc_lib)]
