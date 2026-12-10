@@ -286,6 +286,26 @@ static int elements(const uint8_t *p,unsigned bytes)
 {
     unsigned at=0;while(at<bytes){if(bytes-at<2||p[at+1]>bytes-at-2)return 0;at+=2+p[at+1];}return 1;
 }
+/* The access point's EDCA parameters from the WMM parameter element of its association response (vendor element 221,
+ * OUI 00:50:f2, type 2, subtype 1; WMM specification 2.2.2): after OUI, type, subtype, version, QoS info and a
+ * reserved byte, four records of ACI/AIFSN (AIFSN bits 3:0, ACI 6:5: 0 best effort, 1 background, 2 video, 3 voice),
+ * ECWmin bits 3:0 and ECWmax 7:4, and the TXOP limit in 32 us units, each kept for its hardware queue as an edcaACxReg
+ * word. */
+static void ap_edca(struct aic8800_wifi *w,const uint8_t *p,unsigned bytes)
+{
+    static const uint8_t queue[4]={1,0,2,3};
+    w->ap_edca_found=0;
+    for(unsigned at=0;at+2u<=bytes;at+=2u+p[at+1]){
+        const uint8_t *e=p+at+2;
+        if(p[at]!=221||p[at+1]<24||e[0]!=0x00||e[1]!=0x50||e[2]!=0xf2||e[3]!=2||e[4]!=1)continue;
+        for(unsigned i=0;i<4;++i){
+            const uint8_t *a=e+8+4*i;
+            w->ap_edca[queue[a[0]>>5&3u]]=(uint32_t)(a[0]&15u)|(uint32_t)(a[1]&15u)<<4|(uint32_t)(a[1]>>4)<<8|
+                (uint32_t)le16(a+2)<<12;
+        }
+        w->ap_edca_found=1;return;
+    }
+}
 static void station_link(struct aic8800_wifi *w,enum aic8800_wifi_link link)
 {
     /* Ordinary confirmations/indications do not resolve unsupported roaming.
@@ -321,7 +341,8 @@ static enum aic8800_codec_result station_response(struct aic8800_wifi *w,
         if(e.request_ie_bytes>800||e.response_ie_bytes>800-e.request_ie_bytes||
             !elements(p+20,e.request_ie_bytes)||!elements(p+20+e.request_ie_bytes,e.response_ie_bytes))goto malformed;
         for(unsigned i=0;i<6;++i)e.bssid[i]=p[2+i];
-        for(unsigned i=0;i<4;++i)e.ac_parameters[i]=le32(p+836+i*4);
+        for(unsigned i=0;i<4;++i)e.ac_parameters[i]=w->reported_edca[i]=le32(p+836+i*4);
+        ap_edca(w,p+20+e.request_ie_bytes,e.response_ie_bytes);
         if(!e.status) {
             const struct aic8800_wifi_channel *c=&w->config.channels[w->target.channel_index];
             for(unsigned i=0;i<6;++i)if(e.bssid[i]!=w->target.bssid[i])goto malformed;

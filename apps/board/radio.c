@@ -447,7 +447,9 @@ static void tcp_sample(struct board_radio *r)
  * (aic8800_data.h): 48 acknowledged, 49 not acknowledged after the chip's retries, 50 not sent, 51 sent as a singleton,
  * 52 their A-MPDU sizes summed; the firmware's statistics for the access point's station, asked every 100 ms
  * (station_poll): 53 the answers so far, and the last one's 54 transmit rate (hal_desc.h union rwnx_rate_ctrl_info)
- * and 55 failed transmissions; and at the sample: 25 the last MPDU's format and bandwidth byte,
+ * and 55 failed transmissions; at the first sample (ms 0), the channel-access words by hardware queue (aic8800_wifi.h):
+ * 56 to 59 as the access point advertised them (60 1 if it did) and 61 to 64 as the firmware reported them; and at
+ * the sample: 25 the last MPDU's format and bandwidth byte,
  * 26 its MCS byte, 27 the body bytes received, 28 the interval in microseconds. */
 static void sample_follow(struct board_radio *r,uint64_t now)
 {
@@ -486,7 +488,12 @@ static void sample_follow(struct board_radio *r,uint64_t now)
             radio_timeline_list(t,RADIO_TL_SAMPLE,26,ms,d->rx_mcs);
             radio_timeline_list(t,RADIO_TL_SAMPLE,27,ms,(uint32_t)r->data.body_bytes);
             radio_timeline_list(t,RADIO_TL_SAMPLE,28,ms,(uint32_t)(now-r->sample_at));
-        }else r->sample_origin=now;
+        }else{
+            r->sample_origin=now;const struct aic8800_wifi *w=&r->session.wifi;
+            for(unsigned k=0;k<4u;++k){radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,56u+k,0,w->ap_edca[k]);
+                radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,61u+k,0,w->reported_edca[k]);}
+            radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,60,0,w->ap_edca_found);
+        }
         r->sample_at=now;
         for(unsigned k=0;k<23u;++k)r->sample_last[k]=v[k];
         for(unsigned k=0;k<AIC8800_TCPS_COUNT;++k)n->tcp.sample[k]=0;

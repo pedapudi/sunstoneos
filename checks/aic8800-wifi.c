@@ -159,6 +159,17 @@ static void confirmation_lengths(void)
     assert(w.link==AIC8800_WIFI_LINK_DOWN&&w.state!=AIC8800_WIFI_FAULT);
     assert(length_case(&w,14,0x1802,p,900)==AIC8800_CODEC_UNRELATED&&w.station_held&&w.station_event.bytes==852);
     length_refused(&w,14,0x1802,p,851);
+    /* The access point's EDCA parameters come from the WMM parameter element of its association response, each record
+     * to its hardware queue by ACI (best effort 1, background 0, video 2, voice 3), and the firmware's report from
+     * ac_param: here the WMM specification's default access point values. */
+    {
+        static const uint8_t wmm[26]={221,24,0x00,0x50,0xf2,2,1,1,0,0, 0x03,0xa4,0,0, 0x27,0xa4,0,0, 0x42,0x43,94,0,
+            0x62,0x32,47,0};
+        memset(p,0,sizeof(p));p[0]=1;p[9]=1;p[16]=sizeof(wmm);memcpy(p+20,wmm,sizeof(wmm));put32(p+836+4,0x138542);
+        assert(length_case(&w,14,0x1802,p,852)==AIC8800_CODEC_UNRELATED&&w.ap_edca_found);
+        assert(w.ap_edca[0]==0xa47&&w.ap_edca[1]==0xa43&&w.ap_edca[2]==0x5e432&&w.ap_edca[3]==0x2f322);
+        assert(w.reported_edca[1]==0x138542&&!w.reported_edca[0]);
+    }
     /* SM_DISCONNECT_IND: reason, vif_idx, ft_over_ds and reassoc; the sixth byte is padding. */
     memset(p,0,sizeof(p));p[2]=1;
     assert(length_case(&w,14,0x1805,p,5)==AIC8800_CODEC_UNRELATED&&w.station_held&&w.link==AIC8800_WIFI_LINK_DOWN);

@@ -123,6 +123,13 @@ struct aic8800_wifi {
 #define AIC8800_WIFI_ANSWERS 4u
     struct { uint32_t rate, failed; int8_t rssi; } answer[AIC8800_WIFI_ANSWERS];
     uint32_t answers;
+    /* The channel-access (EDCA) parameters of each hardware queue (rwnx_tx.h: 0 background, 1 best effort, 2 video,
+     * 3 voice) as edcaACxReg words (rwnx_main.c rwnx_cfg80211_set_txq_params: AIFSN bits 3:0, ECWmin 7:4, ECWmax 11:8,
+     * TXOP limit in 32 us units from bit 12): ap_edca as the access point advertises them in its association response
+     * (the WMM parameter element), ap_edca_found set when that element was there; and reported_edca as the firmware's
+     * connection indication reports them (lmac_msg.h struct sm_connect_ind ac_param). */
+    uint32_t ap_edca[4], reported_edca[4];
+    uint8_t ap_edca_found;
     uint8_t initialized, phase, mac[6], max_vifs, vif, scan_done, held;
     uint8_t request[512], last_cfm[1024], frame[AIC8800_WIFI_FRAME_BYTES];
 };
