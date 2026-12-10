@@ -2,6 +2,7 @@
 #define OS_OBS_DEVICES_H
 
 #include "sunstone_obs.h"
+#include <stdatomic.h>
 
 struct a733_pmic_snapshot;
 struct a733_thermal_policy;
@@ -9,6 +10,7 @@ struct umem;
 struct os_obs_device {
     struct ss_obs_writer writer;
     unsigned class_id, admitted, phase, fault, detail;
+    _Atomic uint64_t port_fault;  /* The first recorded fault, including IRQ failures. */
 };
 enum os_obs_device_class {
     OS_OBS_SENSOR, OS_OBS_I2C, OS_OBS_SERIAL, OS_OBS_HEADER, OS_OBS_RTC,
@@ -19,6 +21,15 @@ int os_obs_devices_start(void);
 int os_obs_device_register(struct os_obs_device *, const char *name,
                            enum os_obs_device_class, int admitted, int has_phase);
 void os_obs_device_state(struct os_obs_device *, unsigned phase, unsigned fault, unsigned detail);
+static inline void os_obs_port_fault(struct os_obs_device *d,unsigned step,unsigned detail)
+{
+    atomic_store_explicit(&d->port_fault,((uint64_t)step<<32)|detail,memory_order_relaxed);
+}
+static inline void os_obs_port_state(struct os_obs_device *d,unsigned phase)
+{
+    uint64_t fault=atomic_load_explicit(&d->port_fault,memory_order_relaxed);
+    os_obs_device_state(d,phase,fault>>32,(unsigned)fault);
+}
 int os_i2c_obs_start(void);
 int os_serial_obs_start(void);
 int os_hio_obs_start(void);

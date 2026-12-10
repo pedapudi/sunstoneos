@@ -129,9 +129,20 @@ int os_i2c_pins(struct a733_pin_handoff *pins)
 }
 
 /* --- failure and waiting -------------------------------------------------------------------------------------------- */
+/* A refused operation can record a fault and return to CLOSED. Interrupts
+ * also report failures; the observer copies the two fault words as a pair. */
+static void note(struct bus *b,unsigned step,uint32_t detail)
+{
+    if(!b->fault){
+        b->fault=step;b->fault_detail=detail;
+#ifdef SUNSTONE_SYSINFO
+        os_obs_port_fault(&b->obs,step,detail);
+#endif
+    }
+}
 static void fail(struct bus *b,unsigned step,uint32_t detail)
 {
-    if(!b->fault){b->fault=step;b->fault_detail=detail;}
+    note(b,step,detail);
     atomic_store_explicit(&b->live,0,memory_order_release);
     atomic_store_explicit(&b->phase,FAULT,memory_order_release);
 }
@@ -279,7 +290,7 @@ static int teardown(struct bus *b,enum stage stage,int check_idle,uint64_t limit
  * failure recorded. Only a teardown that itself fails retains the bus. */
 static void abandon(struct bus *b,enum stage stage,unsigned step,uint32_t detail)
 {
-    if(!b->fault){b->fault=step;b->fault_detail=detail;}
+    note(b,step,detail);
     b->open_failed=1;
     (void)teardown(b,stage,0,lease_now()+50000,now_us()+50000);
 }
@@ -426,9 +437,8 @@ static void owner_task_body(void)
                 }
             }
 #ifdef SUNSTONE_SYSINFO
-            /* Fault details are committed before phase becomes FAULT (including an ISR fault). */
             unsigned state=atomic_load_explicit(&b->phase,memory_order_acquire);
-            os_obs_device_state(&b->obs,state,state==FAULT?b->fault:0,state==FAULT?b->fault_detail:0);
+            os_obs_port_state(&b->obs,state);
 #endif
             if(phase!=CLOSED)all_closed=0;
         }

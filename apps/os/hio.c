@@ -156,13 +156,22 @@ int os_hio_pins(struct a733_pin_handoff *pins)
 }
 
 /* --- failure -------------------------------------------------------------------------------------------------------- */
+/* A refused operation can record a fault and return to CLOSED. Interrupts
+ * also report failures; the observer copies the two fault words as a pair. */
+static void note(struct slot *s,unsigned step,uint32_t detail)
+{
+    if(!s->fault){
+        s->fault=step;s->fault_detail=detail;
+#ifdef SUNSTONE_SYSINFO
+        os_obs_port_fault(&s->obs,step,detail);
+#endif
+    }
+}
 static void fail(struct slot *s,unsigned step,uint32_t detail)
 {
-    if(!s->fault){s->fault=step;s->fault_detail=detail;}
+    note(s,step,detail);
     atomic_store_explicit(&s->phase,FAULT,memory_order_release);
 }
-/* Record the first failure without retaining the slot: a step that wrote nothing leaves the pin closed. */
-static void note(struct slot *s,unsigned step,uint32_t detail){if(!s->fault){s->fault=step;s->fault_detail=detail;}}
 static void notify(struct slot *s)
 {
     atomic_fetch_add_explicit(&event_seq,1,memory_order_release);
@@ -520,7 +529,7 @@ static void observe_slot(unsigned i)
     if(i>=slot_count)return;
     struct slot *s=&slots[i];
     unsigned phase=atomic_load_explicit(&s->phase,memory_order_acquire);
-    os_obs_device_state(&s->obs,phase==PWM_OPEN?GPIO_OPEN:phase,phase==FAULT?s->fault:0,phase==FAULT?s->fault_detail:0);
+    os_obs_port_state(&s->obs,phase==PWM_OPEN?GPIO_OPEN:phase);
 }
 int os_hio_obs_start(void)
 {
