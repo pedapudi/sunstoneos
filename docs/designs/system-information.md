@@ -107,7 +107,7 @@ samples CPU 0 with a private cursor. The benchmark IRQ recorder retains its diag
 [Scheduler](../../kernel/scheduler/freertos.c) · [Accounting](../../runtime/obs-account.c) · [Radio cursor](../../apps/os/core_load.c)
 
 Each core writes one aligned accounting line containing sequence, running task ID, switch-in tick, IRQ ticks in
-the current slice and outer IRQ entry tick. The task's observation record owns a cumulative tick cell for each eligible core.
+the current slice and outer IRQ entry tick. The task's observation record owns a cumulative tick cell for each hardware core.
 The cells survive until the scheduler stops charging them and the last reader closes. Distinct writers occupy
 distinct cache lines. Allocate a cell for each hardware core at task admission so that an affinity change preserves the total. IRQ rows hold count and outer ticks, indexed directly by
 private ID (the GIC's 32 SGI/PPI IDs per core) or the routed SPI's table index.
@@ -132,25 +132,34 @@ shared lock, atomic fetch-add or interprocessor interrupt. [Scheduler selection]
   100 times the change in run ticks divided by elapsed counter ticks. Each reader keeps its own baseline by ID and
   starts a new interval on creation or counter reset.
 
-The table estimates **added accounting work** from a core with no instrumentation. “Lines” counts distinct writable
-64-byte telemetry lines. Selecting a task also reads its accounting address from the scheduler descriptor. An SPI
-needs the existing route index, whose lookup can touch another read-only line. The cost assumes these addresses
-are already available. It excludes the scheduler's own data, instruction fetches and stack spills.
-The cycle estimates use LLVM 21 `llvm-mca` for one execution of each straight-line update, with operands addressed,
-`-noalias=false`, and separate Cortex-A55 and Cortex-A76 models.
+The linked A733 latency ELF with RT task timing enabled has SHA-256
+`ebca2cdf683340eeb9f01cb3e04dc8a1c544f01e098fecb44758cf116f5e2251`. The table counts instructions on
+its taken paths on cores 1–7. The switch includes both calls, their argument loads, local IRQ masking and returns.
+The IRQ count includes the accounting wrapper's stack frame and call to the existing handler. Handler work and
+the exception frame are common to both images and fall outside the count. The SPI paths include the call to
+`a733_irq_table_row` and its successful lookup. [Switch and IRQ code](../../runtime/obs-account.c) · [SPI lookup](../../platform/a733-smp-cached/irq_table.c)
 
-| Event | Added work | Lines | Estimated cycles, A55 / A76 |
-| --- | --- | ---: | ---: |
-| Switch out and dispatch | Two ordered counter reads. Charge and stop the old slice, then start the new one. | 2 (core and outgoing task) | 40 / 36 |
-| Outer IRQ, entry and exit | Two ordered counter reads. Count the IRQ, add elapsed ticks to the slice and the IRQ row. | 2 (core and ID) | 52 / 45 |
-| Nested IRQ | Count by ID with a relaxed load, add and store. | 1 | 8 / 9 |
+| Path | Instructions | Writable 64-byte counter lines | Estimated cycles, A55 / A76 |
+| --- | ---: | ---: | ---: |
+| Switch from a non-idle task and dispatch | 74 | 2 | 102 / 83 |
+| Switch from idle and dispatch | 77 | 2 | 109 / 86 |
+| Outermost private IRQ | 65 | 2 | 94 / 75 |
+| Nested private IRQ | 31 | 1 | 42 / 32 |
+| Outermost routed SPI | 88 | 2 | 126 / 85 |
+| Nested routed SPI | 54 | 1 | 74 / 49 |
 
-Each timed update models eight instructions for sequence open, fence, timestamp and sequence close
-(`ldr/add/str/dmb ish/isb/mrs/add/stlr`). Charging the outgoing slice adds seven instructions and dispatch adds two,
-using paired loads/stores for adjacent words. IRQ entry adds four and exit adds nine. The model gives 25 + 15
-and 21 + 15 cycles for a switch, respectively. Board barrier latency, pointer loads, routing branches, any additional
-masking, cache refills and invalidations from readers require measurement. Even a read from core 0 can make the next
-store by core 6 reclaim its line. The physical criterion applies with and without active readers.
+A switch writes the core line and the outgoing task's cell. It can read five further lines for two task
+accounting pointers, the selected ready entry's TCB pointer, the TCB's idle flag and the selected observation
+ID. An outer IRQ writes the core and IRQ lines. A nested IRQ only increments its IRQ count. All four IRQ paths
+also save registers in a 48-byte frame spanning one or two stack lines. A routed SPI reads the route index
+and route row. These are data accesses. Cache residency determines which ones require a refill.
+
+LLVM 21 `llvm-mca` models each executed instruction once on Cortex-A55 and Cortex-A76, with
+`--iterations=1 --noalias=false --call-latency=1`. The estimates sum switch-out and dispatch separately, and
+IRQ entry and exit separately. For example, non-idle switch-out and dispatch take 41 and 33 instructions.
+The model assumes warm data and omits branch misses, cache-line transfers and board-specific barrier and
+system-register latency. Qualification compares the worst busy-phase wake on each core over three board runs
+with its baseline plus 1 µs, both with no reader and with `top` sampling. [Latency criterion](scheduler-realtime.md)
 
 ## Boot and following the log
 
