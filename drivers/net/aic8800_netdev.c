@@ -5,6 +5,7 @@
 #include "aic8800_supplicant.h"
 #include "sunstone_deadline.h"
 #include "task.h"
+#include "a733_radio_profile.h"
 #include <string.h>
 void *sunstone_net_memory(size_t bytes);
 void sunstone_net_memory_release(void *memory);
@@ -58,7 +59,9 @@ static void deliver(void *ctx,const uint8_t *frame,size_t len)
 {
     struct aic8800_netdev *n=ctx;
     if(n->trace)aic8800_tcp_received(&n->tcp,frame,len);
+    A733_PROFILE_BEGIN(input);
     net_rx(n->net,frame,len,n->now);++n->rx_frames;++n->received;
+    A733_PROFILE_END(A733_PROFILE_NET_RX,input);
 }
 static int fault(struct aic8800_netdev *n){n->failed=1;return 0;}
 static int linked(const struct aic8800_netdev *n,const struct aic8800_sdio_transport *t)
@@ -149,8 +152,14 @@ int aic8800_netdev_poll(struct aic8800_netdev *n)
      * stack in one pass and its end is seen at once. */
     for(;;){
         const uint64_t progress=t->progress;
+        A733_PROFILE_BEGIN(dispatch);
         aic8800_dispatch_poll(n->dispatcher);
-        if(n->dispatcher->faulted||t->state==AIC8800_TRANSPORT_FAULT||!linked(n,t)||!drain(n))return fault(n);
+        A733_PROFILE_END(A733_PROFILE_NET_DISPATCH,dispatch);
+        if(n->dispatcher->faulted||t->state==AIC8800_TRANSPORT_FAULT||!linked(n,t))return fault(n);
+        A733_PROFILE_BEGIN(drained);
+        const int drained_ok=drain(n);
+        A733_PROFILE_END(A733_PROFILE_NET_DRAIN,drained);
+        if(!drained_ok)return fault(n);
         if(t->progress==progress||t->cursor>=t->rx_bytes)break;
     }
     /* The last packed frames have left: taking the result returns the worker to idle, ready to pack. */
@@ -159,12 +168,16 @@ int aic8800_netdev_poll(struct aic8800_netdev *n)
     if(n->parked)return 1;
     if(reorder_deadline(&n->reorder)<=n->now)reorder_timers(&n->reorder,n->now);
     if(n->received&&!t->held&&t->cursor>=t->rx_bytes){
+        A733_PROFILE_BEGIN(ended);
         net_rx_end(n->net,n->now);n->received=0;++n->rx_transfers;n->next=0;
+        A733_PROFILE_END(A733_PROFILE_NET_RX_END,ended);
     }
     const int woken=atomic_exchange_explicit(&n->wake,0,memory_order_acq_rel);
     if(woken||n->next<=n->now||(n->starved&&aic8800_transport_data_room(t))){
         n->refused=0;
+        A733_PROFILE_BEGIN(passed);
         n->next=net_pass(n->net,n->now);
+        A733_PROFILE_END(A733_PROFILE_NET_PASS,passed);
         n->starved=n->refused||!n->room;
     }
     return 1;

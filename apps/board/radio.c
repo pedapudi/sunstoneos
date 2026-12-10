@@ -46,10 +46,10 @@ static void profile_report(struct a733_radio_report *report)
 {
     if(report->has_host_timeout)return;
     uint8_t *b=(uint8_t *)&report->host_timeout;
-    _Static_assert(sizeof(report->host_timeout)==80u&&A733_PROFILE_REGIONS<=14u,"profile layout");
+    _Static_assert(sizeof(report->host_timeout)==80u,"profile layout");
     for(unsigned i=0;i<80u;++i)b[i]=0;
     for(unsigned i=0;i<8u;++i)b[40u+i]=(uint8_t)"SSPROFL1"[i];
-    for(unsigned i=0;i<A733_PROFILE_REGIONS;++i){
+    for(unsigned i=0;i<A733_PROFILE_REGIONS&&i<14u;++i){
         const uint64_t ticks=a733_radio_profile.ticks[i]/16u,count=a733_radio_profile.count[i];
         const uint64_t v=(ticks<(1u<<22)?ticks:(1u<<22)-1u)|(count<(1u<<18)?count:(1u<<18)-1u)<<22;
         uint8_t *at=b+(i<8u?i*5u:48u+(i-8u)*5u);
@@ -358,6 +358,14 @@ static void load_follow(struct board_radio *r,unsigned ended)
     const uint64_t replaced=r->session.sockets.network.acks_replaced;
 #endif
     for(unsigned k=0;k<AIC8800_TCP_COUNTS;++k)radio_timeline_list(t,RADIO_TL_TCP_COUNT,k,ended,tcp->count[k]);
+#ifdef SUNSTONE_RADIO_PROFILE
+    /* The profile so far, each region's microseconds (a its index) and count (a its index plus 128). */
+    for(unsigned k=0;k<A733_PROFILE_REGIONS;++k){
+        const uint64_t us=a733_radio_profile.ticks[k]/24u;
+        radio_timeline_list(t,RADIO_TL_PROFILE,k,ended,us>UINT32_MAX?UINT32_MAX:(uint32_t)us);
+        radio_timeline_list(t,RADIO_TL_PROFILE,k|128u,ended,a733_radio_profile.count[k]);
+    }
+#endif
     radio_timeline_list(t,RADIO_TL_TCP_COUNT,AIC8800_TCP_COUNTS,ended,replaced>UINT32_MAX?UINT32_MAX:(uint32_t)replaced);
     struct radio_timeline_passes *p=&t->passes[ended<5u?ended:0u];
     for(unsigned k=0;k<RADIO_PASS_KINDS;++k){
@@ -436,7 +444,7 @@ static void phase_follow(struct board_radio *r,uint64_t now)
 #endif
     r->phase_seen=phase;
 #ifdef SUNSTONE_RADIO_PROFILE
-    a733_radio_profile.on=phase==2u; /* the current upload */
+    a733_radio_profile.on=phase==2u||phase==3u; /* an upload or the download */
 #endif
     if(phase-1u>=4u)return;
     r->has_phases=1;r->phase_at=now;phase_counts(r,r->phase_base);
@@ -1414,7 +1422,9 @@ enum board_radio_result board_radio_poll(struct board_radio *r)
 {
 #ifdef SUNSTONE_A733_RADIO_IRQ
     const uint64_t began=sunstone_deadline_now_us();
+    A733_PROFILE_BEGIN(pass);
     const enum board_radio_result result=poll_once(r);
+    A733_PROFILE_END(A733_PROFILE_OWNER_PASS,pass);
     if(r&&r->self==r){++r->profile[0];r->profile[2]+=sunstone_deadline_now_us()-began;}
     return result;
 #else

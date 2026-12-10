@@ -1,4 +1,5 @@
 #include "a733_radio_session.h"
+#include "a733_radio_profile.h"
 #include "a733_range.h"
 #include <string.h>
 #ifndef SUNSTONE_AIC8800_RSN
@@ -343,7 +344,9 @@ enum a733_radio_session_result a733_radio_session_poll(struct a733_radio_session
     case NETWORK:{
         const uint64_t began=profile_now(s);
 #ifdef SUNSTONE_NETWORK_TASK
+        A733_PROFILE_BEGIN(device);
         const int polled=aic8800_netdev_poll(&s->netdev);
+        A733_PROFILE_END(A733_PROFILE_NETDEV,device);
 #else
         const int polled=sunstone_net_poll_owned(&s->sockets);
 #endif
