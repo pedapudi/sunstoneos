@@ -187,6 +187,78 @@ static void confirmation_lengths(void)
         }
     }
 }
+/* The dispatcher claims a record by aic8800_wifi_takes and faults on one it claimed that the worker neither consumed,
+ * held nor stopped on (aic8800_dispatch.c). Every record type in every worker state, station event held or not: the
+ * handler takes exactly the records the predicate names. A scan result the worker skips is consumed, not left over. */
+static struct aic8800_wifi agreement_before, agreement_after;
+static unsigned agreement_records(uint8_t records[][1024],uint16_t *ids,uint16_t *bytes)
+{
+    unsigned n=0;
+    #define RECORD(id_,len_) (ids[n]=(id_),bytes[n]=(len_),memset(records[n],0,1024),records[n++]+16)
+    static const uint16_t cfms[]={0x7c,0x81,0x78,0x6a,0x74,1,5,0x1401,0x1403,0x7f,3,0x66,7,0x1009,0x1801,0x1804,0x76};
+    for(unsigned i=0;i<sizeof(cfms)/sizeof(cfms[0]);++i){(void)RECORD(cfms[i],0);(void)RECORD(cfms[i],32);}
+    (void)RECORD(0x7ffe,4);
+    static const uint8_t vifs[]={1,2,255};
+    for(unsigned v=0;v<4;++v)for(unsigned kind=0;kind<4;++kind){
+        uint8_t *q=RECORD(0x1004,54);q[0]=42;q[4]=0x6c;q[5]=9;q[8]=v<3?vifs[v]:1;q[9]=(uint8_t)-48;q[12]=0x80;
+        q[48]=0;q[49]=4;memcpy(q+50,"test",4);
+        if(kind==1)q[4]=0x71;      /* 2417 MHz: not a configured channel */
+        if(kind==2)q[12]=0x40;     /* a probe request */
+        if(kind==3)q[49]=31;       /* an element past the frame */
+    }
+    (void)RECORD(0x1004,8);
+    for(unsigned v=1;v<=2;++v){uint8_t *q=RECORD(0x1001,3);q[0]=(uint8_t)v;q[2]=1;}
+    (void)RECORD(0x1001,2);
+    for(unsigned v=1;v<=2;++v)for(unsigned reassoc=0;reassoc<2;++reassoc){uint8_t *q=RECORD(0x1805,5);q[0]=3;q[2]=(uint8_t)v;q[4]=(uint8_t)reassoc;}
+    (void)RECORD(0x1805,3);
+    for(unsigned v=1;v<=2;++v)for(unsigned roamed=0;roamed<2;++roamed)for(unsigned status=0;status<2;++status){
+        uint8_t *q=RECORD(0x1802,900);q[0]=(uint8_t)status;q[8]=(uint8_t)roamed;q[9]=(uint8_t)v;}
+    (void)RECORD(0x1802,100);
+    for(unsigned status=0;status<2;++status){uint8_t *q=RECORD(0x1801,1);q[0]=(uint8_t)status;}
+    #undef RECORD
+    return n;
+}
+static void claim_agreement(void)
+{
+    static uint8_t records[96][1024];static uint16_t ids[96],bytes[96];
+    const unsigned count=agreement_records(records,ids,bytes);assert(count<=96);
+    static const enum aic8800_wifi_state states[]={AIC8800_WIFI_PREPARING,AIC8800_WIFI_REQUEST,AIC8800_WIFI_WAITING,
+        AIC8800_WIFI_READY,AIC8800_WIFI_SCAN_DONE};
+    static const uint16_t sent[]={0x7b,0x80,0x77,0x69,0x73,0,4,0x1400,0x1402,0x7e,2,0x65,6,0x1000,0x1800,0x1803,0x75};
+    unsigned taken=0,left=0,skipped=0;
+    for(unsigned s=0;s<sizeof(states)/sizeof(states[0]);++s)for(unsigned phase=0;phase<17;++phase)
+    for(unsigned link=0;link<=AIC8800_WIFI_SECURED;++link)for(unsigned flags=0;flags<64;++flags)for(unsigned i=0;i<=count;++i){
+        struct aic8800_wifi *w=&agreement_before;*w=ready_wifi;
+        w->state=states[s];w->phase=(uint8_t)phase;w->expected_cfm=phase==13?0x1009:(uint16_t)(sent[phase]+1);
+        w->link=(enum aic8800_wifi_link)link;w->deadline=UINT64_MAX;w->command_deadline=w->completion_deadline=0;
+        w->station_held=flags&1;w->station_indicated=!!(flags&2);w->station_accepted=!!(flags&4);
+        w->summary.accepted=!!(flags&8);w->scan_done=!!(flags&16);w->held=!!(flags&32);
+        static const uint8_t other[1];
+        if(w->station_held)w->station_record=other;
+        if(w->held)w->held_record=other;
+        /* The last case carries no message: no worker takes it. */
+        const int message_record=i<count;const unsigned k=message_record?i:0;
+        const struct aic8800_sdio_response r={.record=records[k],.record_bytes=16u+bytes[k],.consumed=(16u+bytes[k]+3u)&~3u,
+            .transport_type=0x11,.has_message=(uint8_t)message_record,.message_id=ids[k],.parameters=records[k]+16,
+            .parameter_bytes=bytes[k]};
+        const int takes=message_record&&aic8800_wifi_takes(w,ids[k],records[k]+16,bytes[k]);
+        /* Parameters the parser cannot bound are judged as too short, without reading them. */
+        assert(aic8800_wifi_takes(w,ids[k],NULL,SIZE_MAX)==aic8800_wifi_takes(w,ids[k],records[k]+16,0));
+        struct aic8800_wifi *a=&agreement_after;*a=*w;
+        const enum aic8800_codec_result result=aic8800_wifi_response(a,&transport,&r,w->last_now);
+        const int held=(a->held&&a->held_record==r.record)||(a->station_held&&a->station_record==r.record);
+        const int handled=result!=AIC8800_CODEC_UNRELATED||held||a->state==AIC8800_WIFI_FAULT;
+        if(handled!=takes){
+            fprintf(stderr,"claim %d, handling %d: state %u phase %u link %u flags %#x id %#x bytes %u result %d\n",
+                takes,handled,(unsigned)states[s],phase,link,flags,ids[k],bytes[k],(int)result);
+            abort();
+        }
+        if(a->summary.skipped!=w->summary.skipped){assert(result==AIC8800_CODEC_OK&&!held);++skipped;}
+        if(takes)++taken;else ++left;
+    }
+    assert(taken&&left&&skipped);
+    printf("claim agreement: %u records taken, %u left, %u skipped results consumed\n",taken,left,skipped);
+}
 int main(int argc,char **argv)
 {
     assert(argc==3||(argc==4&&!strcmp(argv[3],"completion-deadline")));FILE *f=fopen(argv[1],"rb");assert(f);
@@ -279,6 +351,7 @@ int main(int argc,char **argv)
      assert(aic8800_wifi_expected_kbit(1,-67,ies,sizeof(ies),&width)==144068&&width==80);
      assert(aic8800_wifi_expected_kbit(1,-90,ies,sizeof(ies),&width)==1000);
      ies[1]=200;assert(aic8800_wifi_expected_kbit(1,-40,ies,sizeof(ies),&width)==54000&&width==20);} /* malformed: no element read */
-    puts("AIC Wi-Fi: source ABI/sequence, calibration, management, binding serialization, passive scan, expected rates, retained failures and confirmation lengths passed");
+    claim_agreement();
+    puts("AIC Wi-Fi: claim agreement, source ABI/sequence, calibration, management, binding serialization, passive scan, expected rates, retained failures and confirmation lengths passed");
     return 0;
 }

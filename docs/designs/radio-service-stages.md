@@ -36,7 +36,7 @@ a 232-byte head that gives the total length and the access point count, then one
 44-byte entry per access point, then the 16-byte scan counts when head flags
 bit 10 is set, then the 48-byte association tail when bit 9 is set, then the
 16-byte RSN summary when bit 11 is set, then the 16-byte fault site when bit 12
-is set, then the 28-byte transport trace when bit 13 is set, then the 64-byte address section when bit 14 is set, then
+is set, then the transport trace when bit 13 is set (32 bytes from version 10, 28 before), then the 64-byte address section when bit 14 is set, then
 the 36-byte data section when bit 15 is set. The head carries the record version (5 since the data section). The image exports the version it
 writes as `os_radio_result_version`, and admission refuses an image whose
 version the runner's `tools/radio_result.py` does not read, naming both
@@ -215,7 +215,10 @@ arrived in time leaves its latency in the record. It holds:
 - the dispatcher's queued events and diagnostic records by kind, the held
   record's transport type, and the status of the last data confirmation;
 - the request id of the slowest security command that was confirmed, and the
-  time from its write to its confirmation in milliseconds.
+  time from its write to its confirmation in milliseconds;
+- the `aic8800_dispatch.c` line of the dispatcher's first fault, and the Wi-Fi
+  worker's state, phase and held station event as the last command response
+  reached it, with whether it took that response (version 10).
 
 The `window:events` variants of `checks/aic8800-supplicant.py` give three
 distinct traces for a key add: `silent` (nothing came: no records, latch

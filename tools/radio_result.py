@@ -15,7 +15,8 @@ ASSOC_BYTES = 48
 SCAN_COUNTS_BYTES = 16   # struct a733_radio_scan_counts, present when head flags bit 10 is set
 RSN_BYTES = 16           # struct a733_radio_rsn, present when head flags bit 11 is set
 FAULT_BYTES = 16         # struct aic8800_fault_site, present when head flags bit 12 is set
-TRACE_BYTES = 28         # struct aic8800_transport_trace, present when head flags bit 13 is set
+TRACE_BYTES = 32         # struct aic8800_transport_trace, present when head flags bit 13 is set
+TRACE_BYTES_28 = 28      # the transport trace before version 10 added the dispatcher's line and the Wi-Fi parse state
 ADDRESS_BYTES = 64       # struct aic8800_address_record, present when head flags bit 14 is set
 DATA_BYTES = 36          # struct a733_radio_data, present when head flags bit 15 is set
 TIMING_BYTES = 60        # struct a733_radio_timing, present when head flags bit 16 is set
@@ -56,7 +57,7 @@ STOP_REASONS = ['external', 'deadline', 'completion', 'clock', 'link', 'generati
 TRANSPORT_ERRORS = ['none', 'host', 'timeout', 'setup', 'rx-bounds', 'unsupported-irq', 'message', 'firmware',
                     'runtime', 'wifi', 'data']
 # Record versions this decoder reads (A733_RADIO_RESULT_VERSION). Admission refuses an image that writes another.
-VERSIONS = (2, 3, 4, 5, 6, 7, 8, 9)
+VERSIONS = (2, 3, 4, 5, 6, 7, 8, 9, 10)
 RSN_CHECKS = ['passed', 'no-element', 'too-long', 'malformed', 'group-not-ccmp', 'pairwise-no-ccmp', 'mfp-required',
               'no-psk', 'other']
 # Suite types under OUI 00-0F-AC (IEEE 802.11-2020 Table 9-149 and Table 9-151).
@@ -84,6 +85,11 @@ def record_length(head):
     if version not in VERSIONS or head_bytes != HEAD_BYTES or ap_bytes != AP_BYTES or total < HEAD_BYTES:
         raise ValueError('unsupported radio result version')
     return total
+
+
+def trace_size(data):
+    """The transport trace's length in this record's version."""
+    return TRACE_BYTES if struct.unpack_from('<I', data, 8)[0] >= 10 else TRACE_BYTES_28
 
 
 def decode(data):
@@ -130,7 +136,7 @@ def decode(data):
     ap_count = struct.unpack_from('<I', data, 216)[0]
     tail = (ASSOC_BYTES if flags_of(data) & 512 else 0) + (SCAN_COUNTS_BYTES if flags_of(data) & 1024 else 0) + \
         (RSN_BYTES if flags_of(data) & 2048 else 0) + (FAULT_BYTES if flags_of(data) & 4096 else 0) + \
-        (TRACE_BYTES if flags_of(data) & 8192 else 0) + (ADDRESS_BYTES if flags_of(data) & 16384 else 0) + \
+        (trace_size(data) if flags_of(data) & 8192 else 0) + (ADDRESS_BYTES if flags_of(data) & 16384 else 0) + \
         (DATA_BYTES if flags_of(data) & 32768 else 0) + (TIMING_BYTES if flags_of(data) & 65536 else 0) + \
         (FLOW_BYTES if flags_of(data) & 131072 else 0) + (STATION_BYTES if flags_of(data) & 262144 else 0) + \
         (PHASES_BYTES if flags_of(data) & 524288 else 0)
@@ -275,7 +281,7 @@ def decode(data):
             'ms_connect_mod_65536': values['ms_connect'], 'ms_authorized_mod_65536': values['ms_authorized']}
     result['rsn'] = None
     fault_bytes = FAULT_BYTES if flags & 4096 else 0
-    trace_bytes = TRACE_BYTES if flags & 8192 else 0
+    trace_bytes = trace_size(data) if flags & 8192 else 0
     address_bytes = ADDRESS_BYTES if flags & 16384 else 0
     data_bytes = DATA_BYTES if flags & 32768 else 0
     timing_bytes = TIMING_BYTES if flags & 65536 else 0
@@ -696,14 +702,26 @@ PHASES = ['block-lo-read', 'block-hi-read', 'block-lo-write', 'block-hi-write', 
           'probe-awake', 'power-sleep', 'power-wake', 'power-awake', 'soft-read', 'soft-clear', 'setup-wake',
           'setup-awake', 'host-ready', 'host-byte-mode', 'host-wake', 'host-awake']
 RECORD_KINDS = ['unclaimed', 'print', 'unsupported-data', 'malformed-unclaimed']
+# enum aic8800_wifi_state and the Wi-Fi worker's phases (drivers/net/aic8800_wifi.c), for the trace's parse state.
+WIFI_STATES = ['new', 'preparing', 'request', 'waiting', 'ready', 'scan-done', 'fault']
+WIFI_PHASES = ['stack-start', 'fw-version', 'power', 'calibrate', 'mac', 'reset', 'version', 'me-config', 'channels',
+               'channel-access', 'start', 'coex', 'add-if', 'scan', 'connect', 'disconnect', 'probe']
 
 
 def decode_transport_trace(raw):
     """The transport trace (include/aic8800_fault_site.h): what the bus did after the last command write."""
     (tx_id, tx_flags, credit, tx_age_ms, rx_records, responses, data, data_cfms, others, aggregates, status_reads,
      last_id, phase, last_status, queued, kinds, held_type, data_cfm, irq_wakes, irq, slow_id, slow_ms) = struct.unpack(
-        '<H2BHH6BH8BHH', raw)
+        '<H2BHH6BH8BHH', raw[:TRACE_BYTES_28])
     records = queued & 15
+    extra = {}
+    if len(raw) == TRACE_BYTES:
+        line, parse, wifi_phase = struct.unpack_from('<H2B', raw, TRACE_BYTES_28)
+        state = parse & 15
+        extra = {'dispatcher_fault_line': line or None, 'wifi_at_parse': {
+            'state': WIFI_STATES[state] if state < len(WIFI_STATES) else state,
+            'phase': WIFI_PHASES[wifi_phase] if wifi_phase < len(WIFI_PHASES) else wifi_phase,
+            'station_held': bool(parse & 16), 'took_record': bool(parse & 32)} if parse & 128 else None}
     return {
         'tx_id': tx_id, 'tx_submitted': bool(tx_flags & 1), 'tx_completed': bool(tx_flags & 2),
         'data_write_after': bool(tx_flags & 4), 'irq_wait': bool(tx_flags & 8), 'record_held': bool(tx_flags & 16),
@@ -721,7 +739,7 @@ def decode_transport_trace(raw):
         'host_saw_sdio_latch': bool(irq & 1), 'controller_read': bool(irq & 2),
         'controller_sdio_latch': bool(irq & 4) if irq & 2 else None,
         'controller_sdio_unmasked': bool(irq & 8) if irq & 2 else None, 'gic_masked': bool(irq & 16),
-        'slowest_confirmed_id': slow_id or None, 'slowest_confirmation_ms': slow_ms if slow_id else None}
+        'slowest_confirmed_id': slow_id or None, 'slowest_confirmation_ms': slow_ms if slow_id else None, **extra}
 
 
 def decode_stall_crumbs(esr, elr, far):

@@ -702,7 +702,7 @@ int main(void)
         assert(bytes==a733_radio_report_bytes(report)&&bytes==sizeof(report->head)+2*sizeof(struct a733_radio_result_ap)+
             sizeof(struct a733_radio_scan_counts)+sizeof(struct a733_radio_assoc)+sizeof(struct a733_radio_rsn)+
             sizeof(struct aic8800_transport_trace));
-        assert(report->has_trace&&!report->has_fault&&(record[37]&32u)&&!memcmp(record+bytes-28,&report->trace,28));
+        assert(report->has_trace&&!report->has_fault&&(record[37]&32u)&&!memcmp(record+bytes-sizeof(struct aic8800_transport_trace),&report->trace,sizeof(struct aic8800_transport_trace)));
         for(size_t i=0;i+8<=bytes;++i)assert(memcmp(record+i,cred_ssid,8)&&memcmp(record+i,cred_pmk,8));
         a733_radio_report_release(&app.report);
         /* No candidate, and a missing credential, end as a retained failure with the record. */
@@ -796,7 +796,7 @@ int main(void)
                     /* Authorized: the trace alone names the slowest confirmation. */
                     assert(app.report.has_trace&&!app.report.has_fault&&app.report.trace.slow_id==36&&app.report.trace.slow_ms==5900);
                     uint8_t encoded[1024];size_t n=a733_radio_report_encode(&app.report,encoded,sizeof(encoded));
-                    assert(n&&!(encoded[37]&16u)&&(encoded[37]&32u)&&!memcmp(encoded+n-28,&app.report.trace,28));
+                    assert(n&&!(encoded[37]&16u)&&(encoded[37]&32u)&&!memcmp(encoded+n-sizeof(struct aic8800_transport_trace),&app.report.trace,sizeof(struct aic8800_transport_trace)));
                 }
                 app.session.transport.pending=0;app.session.transport.held=0;app.platform.host.state=SUNXI_SDIO_READY;shutdown_ok=1;
                 assert(board_radio_shutdown(&app,5000));
@@ -822,7 +822,7 @@ int main(void)
                 assert(failed->has_trace&&irq_views==2&&tr->tx_id==36&&(tr->tx_flags&(1u|2u|8u))==(1u|2u|8u)&&tr->credit==4&&
                     tr->status_reads==1&&!tr->rx_records&&(tr->irq&(2u|4u|8u))==(2u|4u|8u)&&tr->held_type==255u);
                 assert(n==a733_radio_report_bytes(failed)&&(encoded[37]&16u)&&(encoded[37]&32u)&&
-                    !memcmp(encoded+n-28,tr,28)&&!memcmp(encoded+n-44,f,16));
+                    !memcmp(encoded+n-sizeof(struct aic8800_transport_trace),tr,sizeof(struct aic8800_transport_trace))&&!memcmp(encoded+n-sizeof(struct aic8800_transport_trace)-16,f,16));
                 /* The controller did not fault and moved no data: the function records' pad bytes stay zero. Its
                  * first fault fills them, in order, with struct a733_radio_sdio; a later one changes only the peak
                  * level and the longest read, which keep their largest values. */
@@ -1010,7 +1010,7 @@ int main(void)
                 assert(done->has_flow&&(encoded[38]&2u)&&!memcmp(encoded+n-80,&done->flow,80)&&done->flow.passes&&
                     (done->flow.in_use>>16&255u)==AIC8800_FRAME_CAP&&!done->flow.probe);
                 assert(n==a733_radio_report_bytes(done)&&(encoded[37]&64u)&&(encoded[37]&32u)&&!memcmp(encoded+n-80-64,a,64)&&
-                    !memcmp(encoded+n-80-92,&done->trace,28));
+                    !memcmp(encoded+n-80-64-sizeof(struct aic8800_transport_trace),&done->trace,sizeof(struct aic8800_transport_trace)));
                 /* The answer's address is in neither the record nor the board object. */
                 for(size_t i=0;i+4<=n;++i)assert(memcmp(encoded+i,answer,4));
                 for(size_t i=0;i+4<=sizeof(app);++i)assert(memcmp((const uint8_t *)&app+i,answer,4));

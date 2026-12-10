@@ -98,7 +98,7 @@ enum aic8800_codec_result aic8800_security_response(struct aic8800_security *s,c
 {
     if(!s||s->owner!=owner||!r)return AIC8800_CODEC_UNRELATED;
     aic8800_security_observe(s,owner,now);if(s->state==AIC8800_SECURITY_FAULT)return AIC8800_CODEC_MALFORMED;
-    if(s->state!=AIC8800_SECURITY_WAITING||!r->has_message||r->message_id!=s->expected_cfm)return AIC8800_CODEC_UNRELATED;
+    if(!r->has_message||!aic8800_security_takes(s,r->message_id))return AIC8800_CODEC_UNRELATED;
     s->seen_cfm_bytes=r->parameter_bytes;s->seen_cfm_status=r->parameter_bytes?r->parameters[0]:0;
     /* As the reference's command manager (rwnx_cmds.c), a confirmation is read for the fields used and its
      * parameter length is not otherwise checked: MM_KEY_ADD_CFM's status and hw_key_idx are its first two
